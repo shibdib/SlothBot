@@ -618,6 +618,34 @@ Object.defineProperty(Room.prototype, 'energyIncome', {
 const STORE_SKIP_NORMAL = new Set([STRUCTURE_NUKER, STRUCTURE_TOWER, STRUCTURE_SPAWN, STRUCTURE_EXTENSION]);
 const STORE_COUNTS_UNUSED = new Set([STRUCTURE_STORAGE, STRUCTURE_TERMINAL, STRUCTURE_CONTAINER, STRUCTURE_FACTORY]);
 
+let creepStoreTick = -1;
+let creepStoreByRoom = null;
+
+function myCreepsByRoom() {
+    if (creepStoreTick === Game.time) return creepStoreByRoom;
+    creepStoreTick = Game.time;
+    creepStoreByRoom = Object.create(null);
+    const creeps = Game.creeps;
+    for (const name in creeps) {
+        const c = creeps[name];
+        if (!c || !c.my || !c.pos) continue;
+        const rn = c.pos.roomName;
+        let list = creepStoreByRoom[rn];
+        if (!list) list = creepStoreByRoom[rn] = [];
+        list.push(c);
+    }
+    return creepStoreByRoom;
+}
+
+function structuresForStore(room) {
+    // Claimed rooms: Game.structures already holds storage, terminal, factory,
+    // labs, and containers. room.impassibleStructures is a FIND_STRUCTURES.
+    if (room.controller && room.controller.my && typeof ownedStructuresByRoom === 'function') {
+        return ownedStructuresByRoom(room.name);
+    }
+    return room.impassibleStructures;
+}
+
 function ensureRoomResourceScan(room) {
     if (room._resourceScanTick === Game.time) return;
     room._resourceScanTick = Game.time;
@@ -629,7 +657,9 @@ function ensureRoomResourceScan(room) {
         map[resource] = (map[resource] || 0) + amount;
     };
 
-    for (const s of room.impassibleStructures) {
+    const structures = structuresForStore(room);
+    for (let i = 0; i < structures.length; i++) {
+        const s = structures[i];
         if (!s.store) continue;
         const structType = s.structureType;
         const skipNormal = STORE_SKIP_NORMAL.has(structType);
@@ -643,7 +673,11 @@ function ensureRoomResourceScan(room) {
         }
     }
 
-    for (const c of room.myCreeps) {
+    const creeps = (room.controller && room.controller.my)
+        ? (myCreepsByRoom()[room.name] || [])
+        : room.myCreeps;
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
         for (const resource in c.store) {
             const amount = c.store[resource];
             if (!amount) continue;
@@ -1803,8 +1837,15 @@ const singleList = [STRUCTURE_OBSERVER, STRUCTURE_POWER_SPAWN, STRUCTURE_EXTRACT
 
 Room.prototype._ensureStructuresByType = function _ensureStructuresByType() {
     if (!this._structuresByType || this._structuresByType_ts !== Game.time) {
-        this.structures;
-        this._structuresByType = _.groupBy(this._structures, s => s.structureType);
+        const mine = this.controller && this.controller.my;
+        // Neutral structures (invader cores, keeper lairs, portals) are not in
+        // Game.structures. Claimed rooms don't have those; unowned rooms still find.
+        if (mine && typeof ownedStructuresByRoom === 'function') {
+            this._structuresByType = _.groupBy(ownedStructuresByRoom(this.name), s => s.structureType);
+        } else {
+            this.structures;
+            this._structuresByType = _.groupBy(this._structures, s => s.structureType);
+        }
         this._structuresByType_ts = Game.time;
     }
     return this._structuresByType;

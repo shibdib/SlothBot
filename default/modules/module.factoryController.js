@@ -98,7 +98,10 @@ class FactoryControl {
 
     static canExportEnergy(room) {
         if (!room.terminal) return false;
-        if (room._canExportEnergyTick === Game.time) return room._canExportEnergy;
+        // shouldStopProduction asks this every tick, but the factory cannot
+        // change recipes until its cooldown. The hungry-room scan is the same
+        // answer for that whole window.
+        if (room._canExportEnergyUntil > Game.time) return room._canExportEnergy;
         const terminal = room.terminal;
         const surplus = terminal.store[RESOURCE_ENERGY] - TERMINAL_ENERGY_BUFFER;
         let ok = false;
@@ -116,7 +119,7 @@ class FactoryControl {
                 }
             }
         }
-        room._canExportEnergyTick = Game.time;
+        room._canExportEnergyUntil = Game.time + 10;
         room._canExportEnergy = ok;
         return ok;
     }

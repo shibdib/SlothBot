@@ -482,13 +482,14 @@ function centerRange(x, y, center) {
 
 function computeSkAvoid(roomName, creep, options) {
     const intel = typeof INTEL !== 'undefined' ? INTEL[roomName] : undefined;
-    const room = Game.rooms[roomName];
     const nameIsSk = roomIsSkName(roomName, intel);
+    // Keeper lairs exist only in SK rooms. Touching keeperLairs here used to
+    // FIND_STRUCTURES on the first move in every owned room.
+    if (!nameIsSk) return null;
+    const room = Game.rooms[roomName];
     const mem = creep && creep.memory;
     let sks = [];
     if (room) sks = sourceKeepers(room);
-    const hasLairs = !!(room && room.keeperLairs && room.keeperLairs.length);
-    if (!nameIsSk && !hasLairs && !sks.length) return null;
 
     const onSiteAttacker = !!(mem && mem.role === 'SKAttacker' && mem.destination === roomName);
     const ignoreKeeper = (options && options.ignoreKeeper)
@@ -551,6 +552,11 @@ function skAvoidCenters(roomName, creep, options) {
 }
 
 function skRoutePoints(roomName) {
+    // Lair and source tiles. Live keeper coordinates change every few ticks and
+    // forced a fresh 50×50 grid plus exit BFS inside every findRoute callback.
+    // The in-room matrix still steps around the live keeper.
+    const intel = typeof INTEL !== 'undefined' ? INTEL[roomName] : undefined;
+    if (intel && intel.skDangerPoints && intel.skDangerPoints.length) return intel.skDangerPoints;
     const avoid = computeSkAvoid(roomName, null, {skKeepersOnly: true});
     if (!avoid || avoid.rim) return avoid ? [] : null;
     return avoid.centers;

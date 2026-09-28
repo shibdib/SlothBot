@@ -130,11 +130,19 @@ module.exports.status = function () {
             return str;
         };
 
+        const creepByColony = Object.create(null);
+        for (const creepName in Game.creeps) {
+            const mem = Game.creeps[creepName].memory;
+            const colony = mem && mem.colony;
+            if (!colony) continue;
+            creepByColony[colony] = (creepByColony[colony] || 0) + 1;
+        }
+
         (global.MY_ROOMS || []).forEach(roomName => {
             const room = Game.rooms[roomName];
             if (!room || !room.controller) return;
 
-            const roomCreeps = _.filter(Game.creeps, c => c.memory && c.memory.colony === room.name).length;
+            const roomCreeps = creepByColony[room.name] || 0;
             const cpuArr = global.ROOM_CPU_ARRAY || {};
             const avgCpu = cpuArr[room.name] ? (_.round(average(cpuArr[room.name]), 1) || '0.0') : '0.0';
             const lowPowerText = room.memory.noRemote ? '<font color="#FF4500">*</font>' : ' ';

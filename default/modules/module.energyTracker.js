@@ -19,7 +19,61 @@ const profiler = require("tools.profiler");
 const WINDOW = 50;
 const TRACKER = {};
 const COLONY = {};
+const FLOW_IDS = Object.create(null);
 const EXTRA_KINDS = ['terminal', 'renewal', 'nuke', 'factory', 'power', 'boost'];
+
+// First character of a room name is only E or W, so charCodeAt(0) puts the
+// whole empire in one bucket. Hash the full name.
+function roomSlot(name, buckets) {
+    let h = 5381;
+    const s = name || '';
+    for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+    return buckets > 0 ? h % buckets : 0;
+}
+
+let upgraderWorkTick = -1;
+let upgraderWork = null;
+
+function upgraderWorkIn(roomName) {
+    if (upgraderWorkTick !== Game.time) {
+        upgraderWorkTick = Game.time;
+        upgraderWork = Object.create(null);
+        const creeps = Game.creeps;
+        for (const creepName in creeps) {
+            const c = creeps[creepName];
+            if (!c || c.spawning || !c.pos) continue;
+            const mem = c.memory;
+            if (!mem || mem.role !== 'upgrader') continue;
+            upgraderWork[c.pos.roomName] = (upgraderWork[c.pos.roomName] || 0) + c.getActiveBodyparts(WORK);
+        }
+    }
+    return (upgraderWork && upgraderWork[roomName]) || 0;
+}
+
+// Source, tower, and link ids. Rebuilding them from room.towers / room.links
+// on every event tick FIND_STRUCTURES'd each visible remote on the same tick.
+function flowIds(room) {
+    const name = room.name;
+    const hit = FLOW_IDS[name];
+    if (hit && hit.until > Game.time) return hit;
+    const sourceIds = new Set();
+    const sources = room.sources || [];
+    for (let i = 0; i < sources.length; i++) sourceIds.add(sources[i].id);
+    const towerIds = new Set();
+    const towers = room.towers || [];
+    for (let i = 0; i < towers.length; i++) towerIds.add(towers[i].id);
+    const linkIds = new Set();
+    const links = room.links || [];
+    for (let i = 0; i < links.length; i++) linkIds.add(links[i].id);
+    const rec = {
+        sourceIds: sourceIds,
+        towerIds: towerIds,
+        linkIds: linkIds,
+        until: Game.time + 120 + roomSlot(name, 60),
+    };
+    FLOW_IDS[name] = rec;
+    return rec;
+}
 
 function extraExpenseFor(roomName) {
     const bags = global.ENERGY_EXPENSE;
@@ -74,23 +128,10 @@ function tickRoom(room) {
     let upg = 0;
 
     if (events.length) {
-        if (room._flowIdsTick !== Game.time) {
-            room._flowIdsTick = Game.time;
-            const sourceIds = new Set();
-            for (const src of room.sources) sourceIds.add(src.id);
-            const towerIds = new Set();
-            const towers = room.towers;
-            if (towers) for (const t of towers) towerIds.add(t.id);
-            const linkIds = new Set();
-            const links = room.links;
-            if (links) for (const l of links) linkIds.add(l.id);
-            room._flowSourceIds = sourceIds;
-            room._flowTowerIds = towerIds;
-            room._flowLinkIds = linkIds;
-        }
-        const sourceIds = room._flowSourceIds;
-        const towerIds = room._flowTowerIds;
-        const linkIds = room._flowLinkIds;
+        const ids = flowIds(room);
+        const sourceIds = ids.sourceIds;
+        const towerIds = ids.towerIds;
+        const linkIds = ids.linkIds;
         for (let i = 0; i < events.length; i++) {
             const e = events[i];
             const d = e.data;
@@ -136,15 +177,7 @@ function tickRoom(room) {
     // Terminal/renewal/nuke/factory/power/boost bumps from last tick (ENERGY_EXPENSE
     // has not been rolled yet) sit on the same sample as last tick's event log.
     exp += extraExpenseFor(room.name);
-    let theoryUpg = 0;
-    if (room.controller && room.controller.my) {
-        const creeps = room.myCreeps;
-        for (let i = 0; i < creeps.length; i++) {
-            if (creeps[i].memory.role === 'upgrader') {
-                theoryUpg += creeps[i].getActiveBodyparts(WORK);
-            }
-        }
-    }
+    const theoryUpg = (room.controller && room.controller.my) ? upgraderWorkIn(room.name) : 0;
 
     // Belt-and-braces: if anything above produced a non-finite value, zero it. This
     // keeps a single bad event from poisoning the running sum.
@@ -272,6 +305,7 @@ function pruneStale() {
     }
     for (const name in TRACKER) if (!alive.has(name)) delete TRACKER[name];
     for (const name in COLONY) if (!alive.has(name)) delete COLONY[name];
+    for (const name in FLOW_IDS) if (!alive.has(name)) delete FLOW_IDS[name];
 }
 
 // Called once per game tick from main.world.js before stateManager runs.
@@ -311,7 +345,7 @@ function runAll() {
                 seen.add(rName);
                 const room = Game.rooms[rName];
                 if (!room) continue;
-                if ((Game.time + (rName.charCodeAt(0) || 0)) % 3 !== 0) continue;
+                if (roomSlot(rName, 3) !== (Game.time % 3)) continue;
                 try {
                     const flow = tickRoom(room);
                     colonyInc[home] = (colonyInc[home] || 0) + flow.inc;
@@ -333,4 +367,4 @@ function runAll() {
 
 profiler.registerObject({tickRoom, snapshot, colonySnapshot, colonyTrend, runAll}, 'EnergyTracker');
 
-module.exports = {tickRoom, snapshot, colonySnapshot, colonyTrend, runAll};
+module.exports = {tickRoom, snapshot, colonySnapshot, colonyTrend, runAll, roomSlot};

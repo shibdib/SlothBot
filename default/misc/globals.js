@@ -106,11 +106,15 @@ let globals = function () {
     let structureRoomCacheTick = -1;
     let structureRoomCache = Object.create(null);
     let constructionSiteRoomCache = Object.create(null);
+    let ownedByRoomTick = -1;
+    let ownedByRoomMap = null;
 
     global.invalidateStructureRoomCaches = function () {
         structureRoomCacheTick = -1;
         structureRoomCache = Object.create(null);
         constructionSiteRoomCache = Object.create(null);
+        ownedByRoomTick = -1;
+        ownedByRoomMap = null;
         for (const roomName in Game.rooms) {
             const room = Game.rooms[roomName];
             if (room && room._invalidateStructureCaches) room._invalidateStructureCaches();
@@ -1268,6 +1272,27 @@ let globals = function () {
         structureRoomCache = Object.create(null);
         constructionSiteRoomCache = Object.create(null);
     }
+
+    // One Game.structures walk per tick. Owned-room typed lists (labs, storage,
+    // links) used to room.find(FIND_STRUCTURES) the first time each room was
+    // touched, so a ledger or factory pass billed every colony's find to one room.
+    global.ownedStructuresByRoom = function (roomName) {
+        if (ownedByRoomTick !== Game.time) {
+            ownedByRoomTick = Game.time;
+            ownedByRoomMap = Object.create(null);
+            const structures = Game.structures;
+            for (const id in structures) {
+                const s = structures[id];
+                if (!s || !s.pos) continue;
+                const rn = s.pos.roomName;
+                let list = ownedByRoomMap[rn];
+                if (!list) list = ownedByRoomMap[rn] = [];
+                list.push(s);
+            }
+        }
+        if (!roomName) return ownedByRoomMap;
+        return ownedByRoomMap[roomName] || [];
+    };
 
     // Per room, not every visible room. The old pass FIND_STRUCTURES'd the whole
     // empire on the first .structures touch and billed 100–170 CPU to whichever

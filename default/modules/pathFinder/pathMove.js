@@ -242,6 +242,14 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
 
     if (creep.memory && creep.memory._shibMove !== undefined) delete creep.memory._shibMove;
 
+    // A tired creep cannot step. Searching before this return meant a fatigued
+    // hauler paid findRoute and then discarded the result, every tired tick.
+    if (!pathOnly && !creep.spawning && !creep.className && creep.fatigue > 0
+        && typeof creep.hasActiveBodyparts === 'function' && creep.hasActiveBodyparts(MOVE)) {
+        if (!creep.memory.military) creep.idleFor(1);
+        return true;
+    }
+
     // Long-distance: walk the findRoute room list one hop at a time so
     // PathFinder is never asked to search more rooms than it is allowed.
     if (!pathOnly && !options.flee && !options.portal) {
@@ -341,12 +349,6 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
     }
 
     if (creep.spawning) return false;
-
-    // Fatigue handling — no RoomVisual (was free-but-not-free CPU every tired tick).
-    if (!creep.className && creep.fatigue > 0 && creep.hasActiveBodyparts(MOVE)) {
-        if (!creep.memory.military) creep.idleFor(1);
-        return true;
-    }
 
     if (creep.memory.keeper) options.ignoreKeeper = creep.memory.keeper;
 

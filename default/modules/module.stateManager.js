@@ -176,7 +176,7 @@ class StateManager {
             upgrade: Math.round(roomSnap.upgrade),
         };
 
-        const offset = (room.name.charCodeAt(0) || 0) % 5;
+        const offset = energyTracker.roomSlot(room.name, 5);
         const diagDue = !room.energyDiag || (Game.time % 5 === offset);
         if (!diagDue) return;
 
