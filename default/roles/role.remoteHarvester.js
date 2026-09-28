@@ -112,7 +112,9 @@ class RoleRemoteHarvester {
 
     combatFlee() {
         if (!civilianShouldFlee(this.creep)) return false;
-        this.creep.memory.onContainer = undefined;
+        // Clear before fleeHome/idleFor — the role does not run while idle,
+        // so a leftover stationary lock would keep them unbumpable in the bunker.
+        setHarvestLock(this.creep, false, false);
         this.creep.fleeHome(true);
         return true;
     }
@@ -134,18 +136,19 @@ class RoleRemoteHarvester {
         // A construction site has no hits. onContainer used to stay set and
         // this shortcut harvested for 49 ticks between build attempts.
         if (!this.container || !this.container.hits) {
-            this.creep.memory.onContainer = undefined;
+            setHarvestLock(this.creep, false, false);
             return false;
         }
         if (Game.time % 50 === 0) return false;
         if (!this.creep.pos.isEqualTo(this.container.pos)) {
-            this.creep.memory.onContainer = undefined;
+            setHarvestLock(this.creep, false, false);
             return false;
         }
+        setHarvestLock(this.creep, true, true);
         if (this.handleContainer()) return true;
         const result = this.creep.harvest(this.source);
         if (result === ERR_NOT_IN_RANGE) {
-            this.creep.memory.onContainer = undefined;
+            setHarvestLock(this.creep, false, false);
         } else if (result === ERR_NOT_ENOUGH_RESOURCES) {
             this.onSourceEmpty();
         }
@@ -155,14 +158,14 @@ class RoleRemoteHarvester {
     housekeeping() {
         // SK Safety - Throttled
         if (this.isSkRoom() && this.creep.skSafety()) {
-            this.creep.memory.onContainer = undefined;
+            setHarvestLock(this.creep, false, false);
             return true;
         }
 
         // Don't sit on keepers while the SKAttacker is queued, spawning, traveling, or dead.
         const dest = this.creep.memory.destination;
         if (dest && skGuardBlocksWork(this.creep.memory.colony, dest)) {
-            this.creep.memory.onContainer = undefined;
+            setHarvestLock(this.creep, false, false);
             if (this.creep.room.name === this.creep.memory.colony) {
                 this.creep.idleFor(10);
                 return true;
@@ -211,7 +214,7 @@ class RoleRemoteHarvester {
 
         // Periodically check the container
         if (this.creep.memory.onContainer && this.container && !this.creep.pos.isEqualTo(this.container.pos)) {
-            this.creep.memory.onContainer = undefined;
+            setHarvestLock(this.creep, false, false);
         }
         return false;
     }
@@ -225,6 +228,7 @@ class RoleRemoteHarvester {
             if (!dest || typeof dest !== 'string') return this.creep.recycleCreep();
 
             if (this.creep.room.name !== dest) {
+                setHarvestLock(this.creep, false, false);
                 if (remoteCombatBlocksMining(dest)) {
                     if (this.creep.room.name === this.creep.memory.colony) {
                         this.creep.idleFor(10);
@@ -274,10 +278,10 @@ class RoleRemoteHarvester {
      */
     moveToContainerSpot() {
         if (this.creep.pos.isEqualTo(this.container.pos)) {
-            this.creep.memory.onContainer = true;
+            setHarvestLock(this.creep, true, true);
             return true;
         }
-        this.creep.memory.onContainer = undefined;
+        setHarvestLock(this.creep, false, false);
         const occupant = this.container.pos.checkForCreep();
         const blocked = occupant && occupant.id !== this.creep.id;
         if (!blocked) {
@@ -350,7 +354,7 @@ class RoleRemoteHarvester {
         const padPos = (this.container && this.container.pos) || findBestContainerPos(this.source);
         if (padPos) {
             if (!this.creep.pos.isEqualTo(padPos)) {
-                this.creep.memory.onContainer = undefined;
+                setHarvestLock(this.creep, false, false);
                 const occupant = padPos.checkForCreep && padPos.checkForCreep();
                 if (occupant && occupant.id !== this.creep.id) {
                     if (!this.creep.pos.isNearTo(padPos)) {
@@ -360,9 +364,11 @@ class RoleRemoteHarvester {
                     return this.creep.shibMove(padPos, {range: 0});
                 }
             } else if (this.container && this.container.hits) {
-                this.creep.memory.onContainer = true;
+                setHarvestLock(this.creep, true, true);
             } else {
-                this.creep.memory.onContainer = undefined;
+                // Standing on the construction site: unbumpable, but not onContainer
+                // (a site has no hits; the harvest shortcut must not skip build).
+                setHarvestLock(this.creep, false, true);
             }
         } else if (!this.creep.pos.isNearTo(this.source)) {
             return this.creep.shibMove(this.source);
@@ -398,6 +404,12 @@ class RoleRemoteHarvester {
             this.creep.memory.energyId = dropped.id;
         }
     }
+}
+
+function setHarvestLock(creep, onFinishedPad, onWorkTile) {
+    if (!creep.memory.other) creep.memory.other = {};
+    creep.memory.onContainer = onFinishedPad ? true : undefined;
+    creep.memory.other.stationary = onWorkTile ? true : undefined;
 }
 
 function updateHaulingRequired(creep, sourceInfo, onlyIfChanged) {

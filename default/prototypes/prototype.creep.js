@@ -361,11 +361,16 @@ Object.defineProperty(Creep.prototype, "idle", {
             return 0;
         }
 
+        if (this.memory.moveBlocked === Game.time) {
+            return heap.idle;
+        }
+
         if (!heap.idleSet) {
             const militaryCreep = this.hasActiveBodyparts(ATTACK) || this.hasActiveBodyparts(RANGED_ATTACK);
             const noMove = !this.hasActiveBodyparts(MOVE);
             const parked = isIdleParked(this);
             const role = (this.memory && this.memory.role) || '';
+            const harvestParked = parked && role.includes('Harvester');
             let nearSource = false;
             try {
                 const nearby = this.pos.lookForNearby(LOOK_SOURCES, true, 2);
@@ -374,10 +379,12 @@ Object.defineProperty(Creep.prototype, "idle", {
             }
             // Only sit next to impassible buildings when in position with no MOVE
             // (harvesters, upgraders, hub). Military holding a rampart stays put.
+            // Parked harvesters may sit on the pad road. Off-pad remote harvesters
+            // step off bunker roads so haul can reach storage.
             if ((militaryCreep && this.pos.checkForRampart()) || (noMove && parked)) {
                 heap.idleSet = true;
             } else if ((!parked && nearIdleBlockingStructure(this)) ||
-                (!role.includes('Harvester') && (this.pos.checkForRoad() || this.pos.checkForContainer() || nearSource))) {
+                (!harvestParked && (this.pos.checkForRoad() || this.pos.checkForContainer() || nearSource))) {
                 // 0-MOVE and not on a work tile: keep the role running so they can be towed.
                 if (noMove) {
                     delete heap.idle;
@@ -2356,6 +2363,8 @@ Creep.prototype.recycleCreep = function () {
     this.clearBoostLabs();
     if (!this.hasActiveBodyparts(MOVE) && !MY_ROOMS.includes(this.room.name)) return this.suicide();
     this.memory.recycling = true;
+    this.memory.onContainer = undefined;
+    if (this.memory.other) this.memory.other.stationary = undefined;
     // Clear claim-TTL abort so pathing home is not blocked by applyClaimRouting.
     delete this.memory._claimAbort;
     const allSpawns = this.room.spawns || [];

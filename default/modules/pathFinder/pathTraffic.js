@@ -9,6 +9,16 @@ function creepTrafficPriority(creep) {
     return PRIORITIES[creep.memory?.role] || 10;
 }
 
+// Off the harvest pad a remoteHarvester still has spawn priority 4, which
+// beats remoteHauler (4.5). Without this they plug bunker corridors after
+// fleeing home and haulers cannot shove them.
+function isYieldingRemoteHarvester(creep) {
+    if (!creep || !creep.memory || creep.memory.role !== 'remoteHarvester') return false;
+    if (creep.memory.onContainer) return false;
+    if (creep.memory.other && creep.memory.other.stationary) return false;
+    return true;
+}
+
 // WaitFor longbows parked in their spawn colony should step aside for
 // economy traffic. Do not yield while renewing or standing at a boost lab.
 function isHomeRoomYieldingSquad(creep) {
@@ -30,6 +40,8 @@ function isHomeRoomYieldingSquad(creep) {
 }
 
 function creepWinsTraffic(creep, other) {
+    if (isYieldingRemoteHarvester(other) && !isYieldingRemoteHarvester(creep)) return true;
+    if (isYieldingRemoteHarvester(creep) && !isYieldingRemoteHarvester(other)) return false;
     const myPriority = creepTrafficPriority(creep);
     const theirPriority = creepTrafficPriority(other);
     if (myPriority !== theirPriority) return myPriority < theirPriority;
