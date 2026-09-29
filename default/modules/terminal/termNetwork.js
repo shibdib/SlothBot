@@ -168,6 +168,7 @@ function computeEffectiveSupply(supply, equivalence) {
 }
 
 function buildLedger() {
+    const t0 = Game.cpu.getUsed();
     const equivalence = buildEquivalenceMap();
     const resources = trackedResources();
     const supply = collectSupply(resources);
@@ -198,12 +199,17 @@ function buildLedger() {
     };
 
     state.ledger = ledger;
+    const spent = Game.cpu.getUsed() - t0;
+    if (spent >= 8 && typeof noteHot === 'function') noteHot('ldgr', marketHub || '?', spent);
     return state.ledger;
 }
 
 function getLedger(force = false) {
     if (state.ledger && state.ledger.tick === Game.time) return state.ledger;
     if (!force && state.ledger && state.ledger.tick + LEDGER_TTL > Game.time) return state.ledger;
+    const used = Game.cpu.getUsed();
+    const tickLimit = (Game.cpu && Game.cpu.tickLimit) || 500;
+    if (state.ledger && (used > tickLimit * 0.7 || tickLimit - used < 80)) return state.ledger;
     return buildLedger();
 }
 

@@ -35,6 +35,10 @@ Object.assign(TerminalControl.prototype, {
 
         state.lastRun[roomName] = Game.time;
 
+        const usedNow = Game.cpu.getUsed();
+        const tickLimitNow = (Game.cpu && Game.cpu.tickLimit) || 500;
+        if (usedNow > tickLimitNow * 0.7 || tickLimitNow - usedNow < 80) return;
+
         if (!Memory._banker) Memory._banker = {};
         if (Memory._banker.spendingAccount == null) {
             Memory._banker.spendingAccount = getSpendingAccount();

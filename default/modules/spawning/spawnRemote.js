@@ -435,7 +435,6 @@ function assignNeighborRemotes(room) {
 }
 
 function refreshRemoteRoomTargets(room) {
-    spawnState.lastRemoteRefresh[room.name] = Game.time;
     if (!ROOM_REMOTE_TARGETS[room.name]) ROOM_REMOTE_TARGETS[room.name] = [];
 
     remoteMining.pruneRoomRemoteTargets(room.name, room);
@@ -444,8 +443,15 @@ function refreshRemoteRoomTargets(room) {
     const probeNew = remoteMining.shouldProbeNewRemotes(room);
     const candidates = remoteMining.getCandidateRemotesForProbe(room);
     let scoutedOne = false;
+    let finished = true;
+    const tickLimit = (Game.cpu && Game.cpu.tickLimit) || 500;
 
     for (let i = 0; i < candidates.length; i++) {
+        const used = Game.cpu.getUsed();
+        if (used > tickLimit * 0.7 || tickLimit - used < 80) {
+            finished = false;
+            break;
+        }
         const rName = candidates[i];
         ensureSkIntel(rName);
         if (isSkRoom(rName) && !remoteMining.isAllowedSkRoom(room.name, rName)) continue;
@@ -482,8 +488,17 @@ function refreshRemoteRoomTargets(room) {
     const skRooms = remoteMining.getColonySkRooms(room.name);
     for (let i = 0; i < skRooms.length; i++) attachSectorCenter(room, skRooms[i]);
 
+    if (!finished) {
+        const prev = spawnState.remoteRoomTargets[room.name] || [];
+        for (let i = 0; i < prev.length; i++) activeRemotes.add(prev[i]);
+        spawnState.remoteRoomTargets[room.name] = [...activeRemotes];
+        updateContestedAndBlocked(room);
+        return;
+    }
+
     remoteMining.pruneRoomRemoteTargets(room.name, room);
     spawnState.remoteRoomTargets[room.name] = [...activeRemotes];
+    spawnState.lastRemoteRefresh[room.name] = Game.time;
 
     updateContestedAndBlocked(room);
 }

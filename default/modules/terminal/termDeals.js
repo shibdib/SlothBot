@@ -29,17 +29,32 @@ Object.assign(TerminalControl.prototype, {
         if (terminal.store.getFreeCapacity() < TERMINAL_CAPACITY * 0.2) return false;
 
         const energyPrice = this.getEnergyValue(globalOrders);
+        const t0 = Game.cpu.getUsed();
+        const tickLimit = (Game.cpu && Game.cpu.tickLimit) || 500;
+        const hot = () => {
+            const used = Game.cpu.getUsed();
+            return used > tickLimit * 0.7 || tickLimit - used < 80;
+        };
 
-        for (let mineral of shuffle(_.union(BASE_MINERALS, ALL_BOOSTS, ALL_COMMODITIES))) {
+        // Only what this terminal holds. Walking ALL_COMMODITIES + boosts
+        // slice-sorted the whole order book for resources we cannot sell.
+        const held = Object.keys(terminal.store);
+        for (let i = 0; i < held.length; i++) {
+            if (hot()) break;
+            const mineral = held[i];
             if (!(terminal.store[mineral] > 0) || !canEmpireSell(mineral)) continue;
 
-            const activeBuys = ordersFor(mineral, ORDER_BUY, true).slice().sort((a, b) => b.price - a.price);
-            const activeSells = ordersFor(mineral, ORDER_SELL, true).slice().sort((a, b) => a.price - b.price);
-
-            if (!activeBuys.length || !activeSells.length) continue;
-
-            let highestBuy = activeBuys[0];
-            let lowestSell = activeSells[0];
+            const buyList = ordersFor(mineral, ORDER_BUY, true);
+            const sellList = ordersFor(mineral, ORDER_SELL, true);
+            if (!buyList.length || !sellList.length) continue;
+            let highestBuy = buyList[0];
+            let lowestSell = sellList[0];
+            for (let b = 1; b < buyList.length; b++) {
+                if (buyList[b].price > highestBuy.price) highestBuy = buyList[b];
+            }
+            for (let s = 1; s < sellList.length; s++) {
+                if (sellList[s].price < lowestSell.price) lowestSell = sellList[s];
+            }
 
             if (highestBuy.price <= lowestSell.price) continue;
 
@@ -69,10 +84,18 @@ Object.assign(TerminalControl.prototype, {
             }
         }
 
-        if (Game.market.credits < getCreditFloor()) return false;
+        if (hot() || Game.market.credits < getCreditFloor()) {
+            const spent = Game.cpu.getUsed() - t0;
+            if (spent >= 8 && typeof noteHot === 'function') noteHot('deal', terminal.room.name, spent);
+            return false;
+        }
 
-        const procureResources = _.union(BASE_MINERALS, COMPRESSED_COMMODITIES.filter(r => r !== RESOURCE_BATTERY));
-        for (let mineral of shuffle(procureResources)) {
+        const procureResources = BASE_MINERALS.concat(
+            (COMPRESSED_COMMODITIES || []).filter(r => r !== RESOURCE_BATTERY)
+        );
+        for (let i = 0; i < procureResources.length; i++) {
+            if (hot()) break;
+            const mineral = procureResources[i];
             if (!shouldProcureResource(mineral)) continue;
 
             let marketHistory = latestMarketHistory(mineral);
@@ -83,8 +106,8 @@ Object.assign(TerminalControl.prototype, {
 
             const sells = ordersFor(mineral, ORDER_SELL, true);
             const cheapSells = [];
-            for (let i = 0; i < sells.length; i++) {
-                if (sells[i].price <= bargainPrice) cheapSells.push(sells[i]);
+            for (let s = 0; s < sells.length; s++) {
+                if (sells[s].price <= bargainPrice) cheapSells.push(sells[s]);
             }
 
             if (cheapSells.length > 0) {
@@ -112,6 +135,8 @@ Object.assign(TerminalControl.prototype, {
                 }
             }
         }
+        const spent = Game.cpu.getUsed() - t0;
+        if (spent >= 8 && typeof noteHot === 'function') noteHot('deal', terminal.room.name, spent);
         return false;
     }
 

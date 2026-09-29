@@ -62,9 +62,14 @@ class ObserverControl {
         const observer = room.observer;
         if (!observer) return;
 
+        const tRun = Game.cpu.getUsed();
         const roomName = room.name;
         const currentTime = Game.time;
         const state = this.getState();
+        const noteRun = () => {
+            const spent = Game.cpu.getUsed() - tRun;
+            if (spent >= 12 && typeof noteHot === 'function') noteHot('obs', roomName, spent);
+        };
 
         if (currentTime - (state.lastPrune | 0) > TUNING.PRUNE_INTERVAL_TICKS) {
             this.pruneState(state);
@@ -76,26 +81,35 @@ class ObserverControl {
             global._obsIntelSpent = 0;
         }
 
-        if (!this.processPreviousObservation(roomName, observer, state, currentTime)) return;
+        if (!this.processPreviousObservation(roomName, observer, state, currentTime)) {
+            noteRun();
+            return;
+        }
+
+        const usedNow = Game.cpu.getUsed();
+        const tickLimitNow = (Game.cpu && Game.cpu.tickLimit) || 500;
+        if (usedNow > tickLimitNow * 0.7 || tickLimitNow - usedNow < 80) {
+            noteRun();
+            return;
+        }
 
         const manualTarget = this.getManualTarget(state);
         if (manualTarget && this.resolveManualHandler(state, currentTime) === roomName) {
             this.handleManualObservation(roomName, observer, state, manualTarget);
+            noteRun();
+            return;
+        }
+
+        const throttled = (state.lastRun[roomName] | 0) + TUNING.THROTTLE_TICKS > currentTime;
+        // Check claim/support bypass without walking the full strategic list.
+        // getReachableStrategic used to run on every RCL8 every tick just to
+        // decide whether throttle applied.
+        if (throttled && !this.hasThrottleBypass(roomName, currentTime, state)) {
+            noteRun();
             return;
         }
 
         const reachable = this.getReachableStrategic(roomName, currentTime, state);
-        const priorities = this.getStrategicPriorities(currentTime);
-        const topPriority = reachable.length ? (priorities[reachable[0]] || 0) : 0;
-        const throttled = (state.lastRun[roomName] | 0) + TUNING.THROTTLE_TICKS > currentTime;
-
-        // Only claim / support bypass throttle. Maintenance of ancient intel still
-        // happens on the unthrottled tick (findOldestIntelTarget fallback below).
-        // Filling throttled ticks with maintenance re-ran areExitsReachable on every
-        // observer every tick (~15 heavy intel refreshes) and blew CPU.
-        if (throttled && topPriority < TUNING.THROTTLE_BYPASS_PRIORITY) {
-            return;
-        }
 
         state.lastRun[roomName] = currentTime;
 
@@ -104,6 +118,28 @@ class ObserverControl {
         if (targetRoom && !hasCreepVision(targetRoom, currentTime)) {
             this.issueObservation(observer, roomName, targetRoom, state);
         }
+        noteRun();
+    }
+
+    hasThrottleBypass(roomName, currentTime, state) {
+        const base = parseRoomName(roomName);
+        if (!base) return false;
+        const inRange = (target) => {
+            if (!target || hasCreepVision(target, currentTime)) return false;
+            if (isRecentlyObserved(target, currentTime, state)) return false;
+            const pos = parseRoomName(target);
+            return !!(pos && chebyshev(base, pos) <= OBSERVER_RANGE);
+        };
+        const claim = Memory.claimTarget && Memory.claimTarget.room;
+        if (inRange(claim)) return true;
+        const idx = global.getIntelIndexes ? global.getIntelIndexes(currentTime) : null;
+        const support = idx && idx.requestingSupport;
+        if (support) {
+            for (let i = 0; i < support.length; i++) {
+                if (inRange(support[i])) return true;
+            }
+        }
+        return false;
     }
 
     processPreviousObservation(roomName, observer, state, currentTime) {
@@ -117,8 +153,10 @@ class ObserverControl {
             // on every ancient-room observe even when obstacles is already known.
             const used = Game.cpu.getUsed();
             const limit = (Game.cpu && Game.cpu.limit) || 20;
+            const tickLimit = (Game.cpu && Game.cpu.tickLimit) || 500;
+            const remain = tickLimit - used;
             const spentAlready = global._obsIntelSpent || 0;
-            if (spentAlready >= 35 || used > limit) {
+            if (spentAlready >= 20 || used > tickLimit * 0.7 || remain < 80) {
                 stampCheapObservation(observed);
                 delete state.observedRooms[roomName];
                 delete state.observeAttempts[roomName];
@@ -128,7 +166,9 @@ class ObserverControl {
             observed.cacheRoomIntel();
             const intelCpu = Game.cpu.getUsed() - t0;
             global._obsIntelSpent = spentAlready + intelCpu;
-            if (Game.cpu.getUsed() < limit) observer.operationPlanner(observed);
+            if (Game.cpu.getUsed() < limit && tickLimit - Game.cpu.getUsed() >= 80) {
+                observer.operationPlanner(observed);
+            }
             if (typeof noteObsCpu === 'function') {
                 noteObsCpu(roomName, previous, intelCpu, Game.cpu.getUsed() - t0);
             }
@@ -392,6 +432,10 @@ class ObserverControl {
         const base = parseRoomName(roomName);
         if (!base) return null;
 
+        const usedNow = Game.cpu.getUsed();
+        const tickLimitNow = (Game.cpu && Game.cpu.tickLimit) || 500;
+        if (usedNow > tickLimitNow * 0.7 || tickLimitNow - usedNow < 80) return null;
+
         const inFlight = getInFlightTargets(state);
         const directions = this.getDirections();
         const candidates = [];
@@ -401,7 +445,9 @@ class ObserverControl {
         for (const [dx, dy] of directions) {
             const target = formatRoomName(base.x + dx, base.y + dy);
 
-            if (roomStatus(target) === 'closed') continue;
+            // Rooms we have already seen are not closed. getRoomStatus on a cold
+            // 10-range neighborhood is ~70 CPU after a global reset.
+            if (!INTEL[target] && roomStatus(target) === 'closed') continue;
             if (hasCreepVision(target, currentTime)) continue;
             if (inFlight.has(target)) continue;
             if (isRecentlyObserved(target, currentTime, state)) continue;
@@ -549,13 +595,17 @@ function addNearbyHighways(add, currentTime) {
     const range = TUNING.HIGHWAY_SWEEP_RANGE;
     const seen = new Set();
     const isHighway = global.isHighwayRoomName;
+    const roomNum = (n) => (n < 0 ? -n - 1 : n);
     for (const home of owned) {
         const hp = parseRoomName(home);
         if (!hp) continue;
         for (let dx = -range; dx <= range; dx++) {
             for (let dy = -range; dy <= range; dy++) {
                 if (!dx && !dy) continue;
-                const name = formatRoomName(hp.x + dx, hp.y + dy);
+                const wx = hp.x + dx;
+                const wy = hp.y + dy;
+                if (roomNum(wx) % 10 !== 0 && roomNum(wy) % 10 !== 0) continue;
+                const name = formatRoomName(wx, wy);
                 if (!name || seen.has(name)) continue;
                 if (isHighway ? !isHighway(name) : !isHighwayName(name)) continue;
                 seen.add(name);

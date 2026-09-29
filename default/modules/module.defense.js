@@ -94,65 +94,44 @@ class DefenseManager {
     }
 
     rampartManager() {
-        const roomName = this.room.name;
-        const currentTick = Game.time;
-
-        // Cache room state once per tick
-        if (!ROOM_STATE_CACHE[roomName] || ROOM_STATE_CACHE[roomName].tick !== currentTick) {
-            const allies = this.room.creeps.filter(c =>
-                c.owner && _.includes(FRIENDLIES, c.owner.username) && !c.my
-            );
-            ROOM_STATE_CACHE[roomName] = {
-                ramparts: this.room.ramparts,
-                allies,
-                hostileCreeps: this.room.hostileCreeps,
-                tick: currentTick
-            };
-        }
-
-        const state = ROOM_STATE_CACHE[roomName];
+        const room = this.room;
+        const ramparts = room.ramparts;
+        if (!ramparts.length) return;
 
         if (!RAMPART_ACCESS) {
             global.RAMPARTS_SET = true;
-            for (let rampart of state.ramparts) {
-                if (rampart.isPublic) rampart.setPublic(false);
-            }
+            setRampartsPublic(room, ramparts, false);
             return;
         }
 
         global.RAMPARTS_SET = false;
-
-        if (!state.hostileCreeps.length) {
-            for (let rampart of state.ramparts) {
-                if (!rampart.isPublic) rampart.setPublic(true);
-            }
+        const hostiles = room.hostileCreeps;
+        if (!hostiles.length) {
+            setRampartsPublic(room, ramparts, true);
             return;
         }
 
-        if (state.allies.length) {
-            for (let rampart of state.ramparts) {
-                if (rampart.isPublic) {
-                    const closestHostile = rampart.pos.findClosestByRange(state.hostileCreeps);
-                    if (closestHostile && rampart.pos.getRangeTo(closestHostile) <= 1) {
-                        rampart.setPublic(false);
-                    }
-                } else {
-                    const closestHostile = rampart.pos.findClosestByRange(state.hostileCreeps);
-                    if (closestHostile && rampart.pos.getRangeTo(closestHostile) > 1) {
-                        rampart.setPublic(true);
-                    }
-                }
-            }
-        } else if (state.hostileCreeps.length) {
-            for (let rampart of state.ramparts) {
-                if (rampart.isPublic) rampart.setPublic(false);
-            }
+        const allies = room.creeps.filter(c =>
+            c.owner && typeof FRIENDLIES !== 'undefined' && FRIENDLIES.includes(c.owner.username) && !c.my
+        );
+        if (!allies.length) {
+            setRampartsPublic(room, ramparts, false);
+            return;
         }
 
-        for (let rampart of state.ramparts) {
-            if (rampart.isPublic && rampart.pos.checkForObstacleStructure()) {
-                rampart.setPublic(false);
-            }
+        // Allies + hostiles: close ramparts next to a hostile. Do not
+        // findClosestByRange on every rampart (that was 40–50 CPU in a bunker).
+        room._rampartAccessState = 'mixed';
+        const close = new Set();
+        for (let i = 0; i < hostiles.length; i++) {
+            const near = hostiles[i].pos.findInRange(ramparts, 1);
+            for (let j = 0; j < near.length; j++) close.add(near[j].id);
+        }
+        for (let i = 0; i < ramparts.length; i++) {
+            const rampart = ramparts[i];
+            const wantPublic = !close.has(rampart.id);
+            if (rampart.isPublic !== wantPublic) rampart.setPublic(wantPublic);
+            if (wantPublic && rampart.pos.checkForObstacleStructure()) rampart.setPublic(false);
         }
     }
 
@@ -262,6 +241,19 @@ class DefenseManager {
         delete room.memory.safeModeDeferred;
         activateSafeMode(room, crisis);
     }
+}
+
+function setRampartsPublic(room, ramparts, wantPublic) {
+    const state = wantPublic ? 'open' : 'closed';
+    if (room._rampartAccessState === state && room._rampartAccessCount === ramparts.length) return;
+    for (let i = 0; i < ramparts.length; i++) {
+        const rampart = ramparts[i];
+        let publicNow = wantPublic;
+        if (publicNow && rampart.pos.checkForObstacleStructure()) publicNow = false;
+        if (rampart.isPublic !== publicNow) rampart.setPublic(publicNow);
+    }
+    room._rampartAccessState = state;
+    room._rampartAccessCount = ramparts.length;
 }
 
 profiler.registerClass(DefenseManager, 'DefenseManager');

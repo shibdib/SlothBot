@@ -50,6 +50,11 @@ class Colony {
             const spent = Game.cpu.getUsed() - start;
             if (spent >= 5) room[key] = spent;
         };
+        const tickLimit = (Game.cpu && Game.cpu.tickLimit) || 500;
+        const skipHeavy = () => {
+            const used = Game.cpu.getUsed();
+            return used > tickLimit * 0.7 || tickLimit - used < 80;
+        };
 
         let t = Game.cpu.getUsed();
         this.labController();
@@ -61,11 +66,13 @@ class Colony {
             mark('_colonyLinkCpu', t);
         }
 
-        t = Game.cpu.getUsed();
-        this.terminalController();
-        mark('_colonyTermCpu', t);
+        if (!skipHeavy()) {
+            t = Game.cpu.getUsed();
+            this.terminalController();
+            mark('_colonyTermCpu', t);
+        }
 
-        if (this.room.level >= 8) {
+        if (this.room.level >= 8 && !skipHeavy()) {
             const since = global.ticksSinceLastGlobalReset ? global.ticksSinceLastGlobalReset() : 99;
             const dangerTicks = global.POST_RESET_DANGER_TICKS || 150;
             if (since > dangerTicks - 1 || ((this.room.name.charCodeAt(1) || 0) % 3 === since % 3)) {
@@ -75,7 +82,7 @@ class Colony {
             }
         }
 
-        if (this.room.factory) {
+        if (this.room.factory && !skipHeavy()) {
             const since = global.ticksSinceLastGlobalReset ? global.ticksSinceLastGlobalReset() : 99;
             if (since > 15 || ((this.room.name.charCodeAt(3) || 0) % 2 === since % 2)) {
                 t = Game.cpu.getUsed();

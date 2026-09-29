@@ -287,78 +287,78 @@ let helpers = function () {
         }
     };
 
+    // History is a daily series. Re-fetching every call (and scanning the full
+    // order book when history was empty) was a 40–60 CPU terminal spike.
+    const MARKET_HISTORY_TTL = 1000;
     global.latestMarketHistory = function (resource) {
-        if (!MARKET_HISTORY[resource] || MARKET_HISTORY[resource].tick !== Game.time) {
-            let history = Game.market.getHistory(resource);
-            if (Array.isArray(history) && history.length > 0) {
-                const prices = history.map(entry => entry.avgPrice);
-                const chronological = prices.slice();
-                const totalVolume = history.reduce((sum, entry) => sum + entry.volume, 0);
-                const lastNAvg = (n) => {
-                    const slice = chronological.slice(-n);
-                    return slice.reduce((sum, price) => sum + price, 0) / slice.length;
-                };
-                const lastPrice = chronological.length ? chronological[chronological.length - 1] : 0;
-                const sorted = prices.slice().sort((a, b) => a - b);
-                const median = sorted[Math.floor(sorted.length / 2)];
-                const mean = prices.reduce((sum, price) => sum + price, 0) / prices.length;
-                const variance = prices.reduce((sum, price) => sum + Math.pow(price - mean, 2), 0) / prices.length;
-                const stdDev = Math.sqrt(variance);
-                const mode = prices.slice().sort((a, b) =>
-                    prices.filter(v => v === a).length
-                    - prices.filter(v => v === b).length
-                ).pop();
-                const range = Math.max(...prices) - Math.min(...prices);
-                const entries = history.length;
-
-                MARKET_HISTORY[resource] = {
-                    data: {
-                        avg: median.toFixed(2),
-                        mean: mean.toFixed(2),
-                        highest: Math.max(...prices).toFixed(2),
-                        lowest: Math.min(...prices).toFixed(2),
-                        trend: (lastPrice - chronological[0]).toFixed(2),
-                        trend5: lastNAvg(5).toFixed(2),
-                        trend10: lastNAvg(10).toFixed(2),
-                        trend20: lastNAvg(20).toFixed(2),
-                        last: lastPrice.toFixed(2),
-                        totalVolume: totalVolume,
-                        median: median.toFixed(2),
-                        stdDev: stdDev.toFixed(2),
-                        mode: mode.toFixed(2),
-                        range: range.toFixed(2),
-                        entries: entries
-                    },
-                    tick: Game.time
-                };
-            }
+        const cached = MARKET_HISTORY[resource];
+        if (cached && cached.data && cached.tick && Game.time - cached.tick < MARKET_HISTORY_TTL) {
+            return cached.data;
         }
-        // Fallback
-        if (!MARKET_HISTORY[resource]) {
-            const cheapestOrder = _.min(getAllOrders().filter(order => order.amount >= 50 && order.resourceType === resource &&
-                order.type === ORDER_SELL && !MY_ROOMS.includes(order.roomName)), 'price');
-            const highestOrder = _.max(getAllOrders().filter(order => order.amount >= 50 && order.resourceType === resource &&
-                order.type === ORDER_SELL && !MY_ROOMS.includes(order.roomName)), 'price');
-            MARKET_HISTORY[resource] = {};
-            MARKET_HISTORY[resource].data = {};
-            if (cheapestOrder && cheapestOrder.id) {
-                MARKET_HISTORY[resource].data.avg = cheapestOrder.price;
-                MARKET_HISTORY[resource].data.median = cheapestOrder.price;
-                MARKET_HISTORY[resource].data.highest = highestOrder.price;
-                MARKET_HISTORY[resource].data.lowest = cheapestOrder.price;
-            } else {
-                MARKET_HISTORY[resource].data.avg = 1;
-                MARKET_HISTORY[resource].data.median = 1;
-                MARKET_HISTORY[resource].data.highest = 1;
-                MARKET_HISTORY[resource].data.lowest = 1;
-            }
-            MARKET_HISTORY[resource].data.entries = 1;
+        let history;
+        try {
+            history = Game.market.getHistory(resource);
+        } catch (e) {
+            history = null;
         }
+        if (Array.isArray(history) && history.length > 0) {
+            const prices = history.map(entry => entry.avgPrice);
+            const chronological = prices.slice();
+            const totalVolume = history.reduce((sum, entry) => sum + (entry.volume || 0), 0);
+            const lastNAvg = (n) => {
+                const slice = chronological.slice(-n);
+                return slice.reduce((sum, price) => sum + price, 0) / slice.length;
+            };
+            const lastPrice = chronological.length ? chronological[chronological.length - 1] : 0;
+            const sorted = prices.slice().sort((a, b) => a - b);
+            const median = sorted[Math.floor(sorted.length / 2)];
+            const mean = prices.reduce((sum, price) => sum + price, 0) / prices.length;
+            const variance = prices.reduce((sum, price) => sum + Math.pow(price - mean, 2), 0) / prices.length;
+            const stdDev = Math.sqrt(variance);
+            const counts = Object.create(null);
+            let mode = prices[0];
+            let modeCount = 0;
+            for (let i = 0; i < prices.length; i++) {
+                const p = prices[i];
+                const n = (counts[p] || 0) + 1;
+                counts[p] = n;
+                if (n > modeCount) {
+                    modeCount = n;
+                    mode = p;
+                }
+            }
+            const range = Math.max(...prices) - Math.min(...prices);
+            MARKET_HISTORY[resource] = {
+                data: {
+                    avg: median.toFixed(2),
+                    mean: mean.toFixed(2),
+                    highest: Math.max(...prices).toFixed(2),
+                    lowest: Math.min(...prices).toFixed(2),
+                    trend: (lastPrice - chronological[0]).toFixed(2),
+                    trend5: lastNAvg(5).toFixed(2),
+                    trend10: lastNAvg(10).toFixed(2),
+                    trend20: lastNAvg(20).toFixed(2),
+                    last: lastPrice.toFixed(2),
+                    totalVolume: totalVolume,
+                    median: median.toFixed(2),
+                    stdDev: stdDev.toFixed(2),
+                    mode: Number(mode).toFixed(2),
+                    range: range.toFixed(2),
+                    entries: history.length
+                },
+                tick: Game.time
+            };
+            return MARKET_HISTORY[resource].data;
+        }
+        MARKET_HISTORY[resource] = {
+            data: {
+                avg: 1, mean: 1, highest: 1, lowest: 1, trend: 0,
+                trend5: 1, trend10: 1, trend20: 1, last: 1,
+                totalVolume: 0, median: 1, stdDev: 0, mode: 1, range: 0, entries: 0
+            },
+            tick: Game.time
+        };
         return MARKET_HISTORY[resource].data;
-
-        function getAllOrders() {
-            return Game.market.getAllOrders()
-        }
     }
 
     /**

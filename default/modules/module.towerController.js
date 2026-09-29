@@ -59,41 +59,63 @@ module.exports.towerController = function (room) {
         for (const s of room.towers) addCritical(s);
         for (const s of room.labs) addCritical(s);
 
-        const combatBarriers = hasHostiles
-            ? room.barriers.filter(b =>
-                b && b.structureType &&
-                b.hits < CRITICAL_BARRIER_HP &&
-                hostiles.some(h => h.pos.getRangeTo(b) <= COMBAT_BARRIER_RANGE))
-            : [];
+        const combatBarriers = [];
+        if (hasHostiles) {
+            const seen = new Set();
+            for (let h = 0; h < hostiles.length; h++) {
+                const near = hostiles[h].pos.findInRange(FIND_STRUCTURES, COMBAT_BARRIER_RANGE);
+                for (let i = 0; i < near.length; i++) {
+                    const b = near[i];
+                    if (!b || seen.has(b.id)) continue;
+                    if (b.structureType !== STRUCTURE_RAMPART && b.structureType !== STRUCTURE_WALL) continue;
+                    if (!(b.hits < CRITICAL_BARRIER_HP)) continue;
+                    seen.add(b.id);
+                    combatBarriers.push(b);
+                }
+            }
+        }
 
         const injuredFriendlies = room.friendlyCreeps.filter(c => c.hits < c.hitsMax);
 
         let dyingRamparts = [];
         const dyingInfra = [];
+        let peaceScanTick;
         if (!hasHostiles) {
-            const saveHits = typeof RAMPART_TOWER_SAVE_HITS === 'number' ? RAMPART_TOWER_SAVE_HITS : 1000;
-            const claimed = wallerClaimedTargetIds(room);
-            const ramparts = room.ramparts || [];
-            for (let i = 0; i < ramparts.length; i++) {
-                const r = ramparts[i];
-                if (r && r.hits > 0 && r.hits < saveHits && !claimed.has(r.id)) dyingRamparts.push(r);
-            }
-            const containers = room.containers || [];
-            for (let i = 0; i < containers.length; i++) {
-                const c = containers[i];
-                if (c && c.hits > 0 && c.hits < c.hitsMax * 0.2) dyingInfra.push(c);
-            }
-            let keep = null;
-            try {
-                keep = require('planGeomRoads').getOwnedRoadKeepSet(room);
-            } catch (e) { /* ignore */
-            }
-            const roads = room.roads || [];
-            for (let i = 0; i < roads.length; i++) {
-                const s = roads[i];
-                if (!s || s.hits <= 0 || s.hits >= s.hitsMax * 0.2) continue;
-                if (keep && !keep.has(s.pos.x + 'x' + s.pos.y)) continue;
-                dyingInfra.push(s);
+            const prev = towerCache[cacheKey];
+            const peaceDue = !prev || prev.hasHostiles || !prev.peaceScanTick
+                || prev.peaceScanTick + 10 <= currentTime;
+            if (!peaceDue && prev) {
+                dyingRamparts = prev.dyingRamparts || [];
+                if (prev.dyingInfra) {
+                    for (let i = 0; i < prev.dyingInfra.length; i++) dyingInfra.push(prev.dyingInfra[i]);
+                }
+                peaceScanTick = prev.peaceScanTick;
+            } else {
+                const saveHits = typeof RAMPART_TOWER_SAVE_HITS === 'number' ? RAMPART_TOWER_SAVE_HITS : 1000;
+                const claimed = wallerClaimedTargetIds(room);
+                const ramparts = room.ramparts || [];
+                for (let i = 0; i < ramparts.length; i++) {
+                    const r = ramparts[i];
+                    if (r && r.hits > 0 && r.hits < saveHits && !claimed.has(r.id)) dyingRamparts.push(r);
+                }
+                const containers = room.containers || [];
+                for (let i = 0; i < containers.length; i++) {
+                    const c = containers[i];
+                    if (c && c.hits > 0 && c.hits < c.hitsMax * 0.2) dyingInfra.push(c);
+                }
+                let keep = null;
+                try {
+                    keep = require('planGeomRoads').getOwnedRoadKeepSet(room);
+                } catch (e) { /* ignore */
+                }
+                const roads = room.roads || [];
+                for (let i = 0; i < roads.length; i++) {
+                    const s = roads[i];
+                    if (!s || s.hits <= 0 || s.hits >= s.hitsMax * 0.2) continue;
+                    if (keep && !keep.has(s.pos.x + 'x' + s.pos.y)) continue;
+                    dyingInfra.push(s);
+                }
+                peaceScanTick = currentTime;
             }
         }
 
@@ -105,7 +127,8 @@ module.exports.towerController = function (room) {
             dyingRamparts,
             dyingInfra,
             injuredFriendlies,
-            hasHostiles
+            hasHostiles,
+            peaceScanTick
         };
     }
 

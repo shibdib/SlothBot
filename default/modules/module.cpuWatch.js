@@ -236,6 +236,17 @@ function installHooks() {
             return result;
         };
     }
+    if (typeof Game !== 'undefined' && Game.market && Game.market.getHistory) {
+        const origHistory = Game.market.getHistory.bind(Game.market);
+        Game.market.getHistory = function (resource) {
+            resetHookStats();
+            const t0 = Game.cpu.getUsed();
+            const result = origHistory(resource);
+            marketCpu += Game.cpu.getUsed() - t0;
+            marketCalls++;
+            return result;
+        };
+    }
 }
 
 function abbrRole(role) {
