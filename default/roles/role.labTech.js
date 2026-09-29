@@ -4,7 +4,8 @@
 
 const profiler = require("tools.profiler");
 const FactoryControl = require('module.factoryController');
-const {getRoomKeepAmount, getOperationalProtectAmount, getRoomOperationalNeed} = require('termKeep');
+const {getRoomKeepAmount, getOperationalProtectAmount, getRoomOperationalNeed, boostSet} = require('termKeep');
+const {getCachedMyOrders} = require('termCache');
 const {isCoreRoom} = require('module.colonyProfile');
 const {roomCanFillNuker, roomCanProcessPower, noteNukerEnergyDeposit, towerFillFloor, lowestTowerUnder, TOWER_FILL_URGENT} = require('spawnFlow');
 const {hasLiveHubManager, hubManagerAdjacentTo} = require('spawnHub');
@@ -27,6 +28,26 @@ const LAB_HUB_INPUT_TARGET = 2500;
 const LAB_OUTPUT_DRAIN_MIN = 500;
 const LAB_OUTPUT_ENERGY_REFILL = 400;
 const WAREHOUSE_PLAN_TTL = 20;
+
+let sellTargetTick = -1;
+let sellTargetsByRoom = null;
+
+function roomSellTargets(roomName) {
+    if (sellTargetTick !== Game.time) {
+        sellTargetTick = Game.time;
+        sellTargetsByRoom = Object.create(null);
+        const orders = getCachedMyOrders() || {};
+        for (const id in orders) {
+            const order = orders[id];
+            if (!order || order.type !== ORDER_SELL || !order.roomName || !order.resourceType) continue;
+            let byRes = sellTargetsByRoom[order.roomName];
+            if (!byRes) byRes = sellTargetsByRoom[order.roomName] = Object.create(null);
+            const amt = Math.min(order.remainingAmount || 0, REACTION_AMOUNT);
+            if (amt > (byRes[order.resourceType] || 0)) byRes[order.resourceType] = amt;
+        }
+    }
+    return sellTargetsByRoom[roomName] || (sellTargetsByRoom[roomName] = Object.create(null));
+}
 
 function empireRemoteNeed(skipRoom) {
     if (global._empNeedTick !== Game.time) {
@@ -995,13 +1016,8 @@ class RoleLabTech {
     }
 
     getSellOrderTerminalTarget(resource) {
-        let target = 0;
-        for (const id in Game.market.orders) {
-            const order = Game.market.orders[id];
-            if (order.roomName !== this.room.name || order.type !== ORDER_SELL || order.resourceType !== resource) continue;
-            target = Math.max(target, Math.min(order.remainingAmount, REACTION_AMOUNT));
-        }
-        return target;
+        if (!resource) return 0;
+        return roomSellTargets(this.room.name)[resource] || 0;
     }
 
     getTerminalExportSlice(resource) {
@@ -1458,11 +1474,9 @@ class RoleLabTech {
         if (terminalFree < BALANCE_MIN_TRANSFER) return null;
         if (this.isStructureNearFull(terminal) && !this.isStructureNearFull(storage)) return null;
 
-        for (const id in Game.market.orders) {
-            const order = Game.market.orders[id];
-            if (order.roomName !== this.room.name || order.type !== ORDER_SELL) continue;
-            const res = order.resourceType;
-            const sellTarget = this.getSellOrderTerminalTarget(res);
+        const targets = roomSellTargets(this.room.name);
+        for (const res in targets) {
+            const sellTarget = targets[res];
             if (!sellTarget) continue;
             const amountNeeded = sellTarget - (terminal.store[res] || 0);
             if (amountNeeded >= BALANCE_MIN_TRANSFER && (storage.store[res] || 0) > 0) {
@@ -1723,10 +1737,11 @@ class RoleLabTech {
         if (terminalFree < 1000 || this.isStructureNearFull(storage)) return null;
 
         const candidates = [];
+        const boosts = boostSet();
         for (const resource of Object.keys(storage.store)) {
             if (resource === RESOURCE_ENERGY) continue;
             const keep = this.getKeepAmount(resource);
-            const isBoost = typeof ALL_BOOSTS !== 'undefined' && ALL_BOOSTS.includes(resource);
+            const isBoost = !!(boosts && boosts.has(resource));
             if (!keep && !isBoost) continue;
             const deficit = this.getTerminalShortfall(terminal, resource);
             if (deficit < BALANCE_MIN_TRANSFER || !(storage.store[resource] > 0)) continue;

@@ -10,7 +10,8 @@ const {
     getPressureProtectAmount,
     getOperationalProtectAmount,
     getRoomOperationalNeed,
-    isHubRoom
+    isHubRoom,
+    boostSet,
 } = require('termKeep');
 const {getDerivedCommodityAmount} = require('termCache');
 const FactoryControl = require('module.factoryController');
@@ -63,10 +64,15 @@ function shouldEvacuateToHub(room) {
 }
 
 function getRoomLabNeeds(room) {
+    if (room._labNeedsTick === Game.time && room._labNeeds) return room._labNeeds;
     const needs = new Set();
-    for (const lab of room.labs || []) {
-        if (lab.memory && lab.memory.itemNeeded) needs.add(lab.memory.itemNeeded);
+    const labs = room.labs || [];
+    for (let i = 0; i < labs.length; i++) {
+        const mem = labs[i].memory;
+        if (mem && mem.itemNeeded) needs.add(mem.itemNeeded);
     }
+    room._labNeeds = needs;
+    room._labNeedsTick = Game.time;
     return needs;
 }
 
@@ -130,7 +136,8 @@ function getExportFloor(room, resource, pressureRelief = false) {
     }
     // Never strip a real stockpile (launch combat T3 / hub warehouse). Rooms
     // whose keep is only operational still donate surplus to labs elsewhere.
-    if (typeof ALL_BOOSTS !== 'undefined' && ALL_BOOSTS.includes(resource)) {
+    const boosts = boostSet();
+    if (boosts && boosts.has(resource)) {
         return Math.max(getRoomKeepAmount(room, resource) || 0, getOperationalProtectAmount(room, resource) || 0);
     }
     return getRoomResourceDemand(room, resource) || 0;
@@ -1040,8 +1047,11 @@ function planTransfers(ledger) {
     planEnergyTransfers(transfers, profiles);
     planSurplusEnergyToCores(transfers, profiles);
 
+    const supply = ledger.supply || {};
+    const effective = ledger.effectiveSupply || {};
     for (const resource of resources) {
         if (resource === RESOURCE_ENERGY || resource === RESOURCE_BATTERY) continue;
+        if (!(supply[resource] > 0) && !(effective[resource] > 0)) continue;
         planResourceTransfers(transfers, resource, profiles);
     }
 

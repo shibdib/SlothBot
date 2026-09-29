@@ -493,11 +493,21 @@ class FactoryControl {
     }
 
     canUnpackMineral(room, factoryLevel) {
-        const minerals = unpackMinerals();
-        for (let i = 0; i < minerals.length; i++) {
-            if (this.isValidProductionTarget(minerals[i], room, factoryLevel)) return true;
+        if (room._unpackMineralTick === Game.time && room._unpackMineralLevel === factoryLevel) {
+            return room._unpackMineral;
         }
-        return false;
+        const minerals = unpackMinerals();
+        let ok = false;
+        for (let i = 0; i < minerals.length; i++) {
+            if (this.isValidProductionTarget(minerals[i], room, factoryLevel)) {
+                ok = true;
+                break;
+            }
+        }
+        room._unpackMineralTick = Game.time;
+        room._unpackMineralLevel = factoryLevel;
+        room._unpackMineral = ok;
+        return ok;
     }
 
     isValidProductionTarget(resource, room, factoryLevel) {

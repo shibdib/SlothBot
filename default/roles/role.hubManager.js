@@ -112,10 +112,14 @@ class RoleHubManager {
     spawnNeed() {
         if (this._spawnNeedTick === Game.time) return this._spawnNeed;
         const pos = this.creep.pos;
-        const need = pos.findInRange(FIND_MY_STRUCTURES, 1, {
-            filter: s => (s.structureType === STRUCTURE_SPAWN || s.structureType === STRUCTURE_EXTENSION)
-                && s.store.getFreeCapacity(RESOURCE_ENERGY) > 0
-        });
+        const need = [];
+        const add = (s) => {
+            if (s && s.store && s.store.getFreeCapacity(RESOURCE_ENERGY) > 0 && pos.isNearTo(s)) need.push(s);
+        };
+        const spawns = this.room.spawns || [];
+        for (let i = 0; i < spawns.length; i++) add(spawns[i]);
+        const extensions = this.room.extensions || [];
+        for (let i = 0; i < extensions.length; i++) add(extensions[i]);
         this._spawnNeedTick = Game.time;
         this._spawnNeed = need;
         return need;

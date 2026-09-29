@@ -11,6 +11,19 @@ const STALL_GRACE = CREEP_LIFE_TIME;
 const WORKING_STOCK = 6000;
 const REACTION_RANGE = 2;
 
+let uniqueBoostList = null;
+
+function uniqueProduceBoosts() {
+    if (uniqueBoostList && uniqueBoostList.length) return uniqueBoostList;
+    uniqueBoostList = [...new Set([
+        ...(typeof BASE_COMPOUNDS !== 'undefined' ? BASE_COMPOUNDS : []),
+        ...(typeof TIER_3_BOOSTS !== 'undefined' ? TIER_3_BOOSTS : []),
+        ...(typeof TIER_2_BOOSTS !== 'undefined' ? TIER_2_BOOSTS : []),
+        ...(typeof TIER_1_BOOSTS !== 'undefined' ? TIER_1_BOOSTS : []),
+    ])];
+    return uniqueBoostList;
+}
+
 class LabManager {
     constructor(room) {
         this.primaryLabs = {};
@@ -289,24 +302,25 @@ class LabManager {
         return components.every(input => this.getAvailableInput(room, input) >= this.getInputStopThreshold(room, input));
     }
 
-    boostDeficitSort(room, a, b) {
-        return (this.getProductionCutoff(b) - room.store(b)) - (this.getProductionCutoff(a) - room.store(a));
-    }
-
     findBoostToProduce(room) {
         const priority = this.tryPriority(room);
         if (priority) return priority;
-        const boostList = [...new Set([...BASE_COMPOUNDS, ...TIER_3_BOOSTS, ...TIER_2_BOOSTS, ...TIER_1_BOOSTS])]
-            .sort((a, b) => this.boostDeficitSort(room, a, b));
-        let belowCap = false;
-        for (const boost of boostList) {
+        const boostList = uniqueProduceBoosts();
+        const scored = [];
+        for (let i = 0; i < boostList.length; i++) {
+            const boost = boostList[i];
             const cutOff = this.getProductionCutoff(boost);
-            if (room.store(boost) >= cutOff) continue;
-            belowCap = true;
-            if (this.checkForInputs(room, boost)) return boost;
+            const stored = room.store(boost) || 0;
+            if (stored >= cutOff) continue;
+            scored.push({boost, deficit: cutOff - stored});
         }
-        if (!belowCap) {
+        if (!scored.length) {
             if (!goOverCap[room.name]) goOverCap[room.name] = 2; else goOverCap[room.name]++;
+            return null;
+        }
+        scored.sort((a, b) => b.deficit - a.deficit);
+        for (let i = 0; i < scored.length; i++) {
+            if (this.checkForInputs(room, scored[i].boost)) return scored[i].boost;
         }
         return null;
     }

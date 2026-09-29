@@ -5,7 +5,7 @@
  */
 
 const state = require('termState');
-const {getRoomKeepAmount} = require('termKeep');
+const {getRoomKeepAmount, boostSet} = require('termKeep');
 const FactoryControl = require('module.factoryController');
 const profiler = require('tools.profiler');
 
@@ -239,10 +239,12 @@ function canEmpireSell(resource, ledger = state.ledger) {
         return true;
     }
 
-    if (BASE_MINERALS.includes(resource) || ALL_BOOSTS.includes(resource) || resource === RESOURCE_GHODIUM) {
+    const boosts = boostSet();
+    const isBoost = !!(boosts && boosts.has(resource));
+    if ((typeof BASE_MINERALS !== 'undefined' && BASE_MINERALS.includes(resource)) || isBoost || resource === RESOURCE_GHODIUM) {
         const effective = ledger.effectiveSupply[resource] || 0;
         const demand = ledger.demand[resource] || 0;
-        const margin = ALL_BOOSTS.includes(resource) ? demand * 0.5 : 0;
+        const margin = isBoost ? demand * 0.5 : 0;
         if (effective < demand + margin) return false;
         return true;
     }

@@ -280,6 +280,7 @@ function empireHasSpareBoostType(boostType, minAmount = 100) {
 
 module.exports = {
     UPGRADE_BOOST_WORKING_STOCK,
+    boostSet,
     getRoomKeepAmount,
     getPressureProtectAmount,
     getOperationalProtectAmount,
