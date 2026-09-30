@@ -5,6 +5,7 @@ const profiler = require("tools.profiler");
 const {empireOpsPaused} = require('hcReadiness');
 const {energyTarget: colonyEnergyTarget, rawEnergyTarget: colonyRawEnergyTarget} = require('module.colonyProfile');
 const {roomCanBurnSurplus, usableEnergyState: roomUsableEnergyState} = require('spawnFlow');
+const {compressedSet} = require('termKeep');
 let tickTracker = {};
 let cooldownTracker = {};
 
@@ -15,8 +16,22 @@ const TERMINAL_BATTERY_SEND_MAX = 2000;
 const PACK_START_MULT = 1.10;
 const PACK_ALWAYS_MULT = 1.20;
 
+let unpackMineralLookup = null;
+
+function unpackMineralSet() {
+    if (!unpackMineralLookup) {
+        unpackMineralLookup = new Set([...(typeof BASE_MINERALS !== 'undefined' ? BASE_MINERALS : []), RESOURCE_GHODIUM]);
+    }
+    return unpackMineralLookup;
+}
+
 function isUnpackMineral(resource) {
-    return resource === RESOURCE_GHODIUM || BASE_MINERALS.includes(resource);
+    return unpackMineralSet().has(resource);
+}
+
+function isCompressedCommodity(resource) {
+    const set = compressedSet();
+    return !!(set && set.has(resource));
 }
 
 function unpackMinerals() {
@@ -383,7 +398,7 @@ class FactoryControl {
             }
         }
 
-        const compressing = COMPRESSED_COMMODITIES.includes(producing);
+        const compressing = isCompressedCommodity(producing);
         const inputFloor = compressing ? REACTION_AMOUNT : 0;
         if (Object.keys(commodity.components).some(r => {
             if (r === RESOURCE_ENERGY) return false;
@@ -545,7 +560,7 @@ class FactoryControl {
 
         return Object.keys(commodity.components).every(component => {
             const required = commodity.components[component];
-            const compressing = COMPRESSED_COMMODITIES.includes(resource) && component !== RESOURCE_ENERGY;
+            const compressing = isCompressedCommodity(resource) && component !== RESOURCE_ENERGY;
             const stock = compressing ? compressionInputStock(room, component) : (room.store(component) || 0);
             if (stock < required) return false;
             if (!compressing) return true;

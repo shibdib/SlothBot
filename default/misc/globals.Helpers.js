@@ -210,13 +210,27 @@ let helpers = function () {
      * @param resource
      * @returns {number}
      */
+    let resourceTotalTick = -1;
+    let resourceTotals = null;
+
     global.getResourceTotal = function (resource) {
-        let amount = 0;
-        for (let roomName of MY_ROOMS) {
-            let room = Game.rooms[roomName];
-            amount += room.store(resource);
+        if (resourceTotalTick !== Game.time) {
+            resourceTotalTick = Game.time;
+            resourceTotals = Object.create(null);
+            const rooms = typeof MY_ROOMS !== 'undefined' ? MY_ROOMS : [];
+            for (let i = 0; i < rooms.length; i++) {
+                const room = Game.rooms[rooms[i]];
+                if (!room || typeof room.store !== 'function') continue;
+                room.store(RESOURCE_ENERGY);
+                const bag = room._resourceStore;
+                if (!bag) continue;
+                for (const res in bag) {
+                    resourceTotals[res] = (resourceTotals[res] || 0) + bag[res];
+                }
+            }
         }
-        return amount;
+        if (!resource) return 0;
+        return resourceTotals[resource] || 0;
     }
 
     /**

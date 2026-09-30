@@ -436,17 +436,43 @@ Object.defineProperty(Room.prototype, 'powerCreeps', {
     configurable: true
 });
 
+function nameInList(name, set, list) {
+    if (!name) return false;
+    if (set && set.has) return set.has(name);
+    return !!(list && list.includes(name));
+}
+
 Object.defineProperty(Room.prototype, 'hostileCreeps', {
     get: function () {
         if (!this._Hostilecreeps) {
-            this._Hostilecreeps = _.filter(this.creeps, c => {
+            const out = [];
+            const friendSet = typeof FRIENDLIES_SET !== 'undefined' ? FRIENDLIES_SET : null;
+            const hostileSet = typeof HOSTILES_SET !== 'undefined' ? HOSTILES_SET : null;
+            const isEnemy = (owner) => {
+                if (!owner || owner === 'Source Keeper') return false;
+                if (nameInList(owner, friendSet, typeof FRIENDLIES !== 'undefined' ? FRIENDLIES : null)
+                    && !nameInList(owner, hostileSet, typeof HOSTILES !== 'undefined' ? HOSTILES : null)) {
+                    return false;
+                }
+                return true;
+            };
+            const creeps = this.creeps;
+            for (let i = 0; i < creeps.length; i++) {
+                const c = creeps[i];
                 const owner = safeOwnerName(c);
-                return owner && !safeIsMy(c) && (!FRIENDLIES.includes(owner) || HOSTILES.includes(owner)) && owner !== 'Source Keeper';
-            });
-            this._Hostilecreeps = this._Hostilecreeps.concat(_.filter(this.powerCreeps, c => {
+                if (!owner || safeIsMy(c) || !isEnemy(owner)) continue;
+                out.push(c);
+            }
+            const power = this.powerCreeps;
+            for (let i = 0; i < power.length; i++) {
+                const c = power[i];
                 const owner = safeOwnerName(c);
-                return owner && !safeIsMy(c) && (!FRIENDLIES.includes(owner) || HOSTILES.includes(owner));
-            }));
+                if (!owner || safeIsMy(c)) continue;
+                if (nameInList(owner, friendSet, typeof FRIENDLIES !== 'undefined' ? FRIENDLIES : null)
+                    && !nameInList(owner, hostileSet, typeof HOSTILES !== 'undefined' ? HOSTILES : null)) continue;
+                out.push(c);
+            }
+            this._Hostilecreeps = out;
         }
         return this._Hostilecreeps;
     },
@@ -1738,23 +1764,45 @@ Room.prototype.invaderCheck = function () {
         return false;
     }
 
-    const hostileCombatPower = _.sum(hostileCreeps.filter(c => c.hasActiveBodyparts(ATTACK) || c.hasActiveBodyparts(RANGED_ATTACK)), 'combatPower') || 1;
-    const alliedCombatPower = _.sum(friendlyCreeps.filter(c => c.hasActiveBodyparts(ATTACK) || c.hasActiveBodyparts(RANGED_ATTACK)), 'combatPower');
+    let hostileCombatPower = 0;
+    let alliedCombatPower = 0;
+    const armedInvaders = [];
+    const ownerSeen = Object.create(null);
+    const ownerArray = [];
+    let bodyHeat = 0;
+    for (let i = 0; i < hostileCreeps.length; i++) {
+        const c = hostileCreeps[i];
+        const armed = c.hasActiveBodyparts(ATTACK) || c.hasActiveBodyparts(RANGED_ATTACK);
+        if (armed) hostileCombatPower += c.combatPower || 0;
+        if (armed || c.hasActiveBodyparts(HEAL) || c.getActiveBodyparts(WORK)) armedInvaders.push(c);
+        const owner = safeOwnerName(c);
+        if (owner && !ownerSeen[owner]) {
+            ownerSeen[owner] = true;
+            ownerArray.push(owner);
+        }
+        bodyHeat += (c.body && c.body.length) || 0;
+    }
+    if (!hostileCombatPower) hostileCombatPower = 1;
+    for (let i = 0; i < friendlyCreeps.length; i++) {
+        const c = friendlyCreeps[i];
+        if (c.hasActiveBodyparts(ATTACK) || c.hasActiveBodyparts(RANGED_ATTACK)) {
+            alliedCombatPower += c.combatPower || 0;
+        }
+    }
 
     roomData.hostilePower = hostileCombatPower;
     roomData.friendlyPower = alliedCombatPower;
 
-    const armedInvaders = hostileCreeps.filter(c =>
-        c.hasActiveBodyparts(ATTACK) || c.hasActiveBodyparts(RANGED_ATTACK) || c.hasActiveBodyparts(HEAL) || c.getActiveBodyparts(WORK)
-    );
-
     roomData.tickDetected = Game.time;
     roomData.numberOfHostiles = Math.max(roomData.numberOfHostiles || 0, hostileCreeps.length);
 
-    const ownerArray = _.uniq(hostileCreeps.map(c => safeOwnerName(c)).filter(Boolean));
-
     if (armedInvaders.length) {
-        roomData.invaderTTL = Math.max(...armedInvaders.map(c => c.ticksToLive)) + Game.time;
+        let maxTtl = 0;
+        for (let i = 0; i < armedInvaders.length; i++) {
+            const ttl = armedInvaders[i].ticksToLive || 0;
+            if (ttl > maxTtl) maxTtl = ttl;
+        }
+        roomData.invaderTTL = maxTtl + Game.time;
         roomData.lastInvaderSighting = Game.time;
         if (invaderAlert[this.name] + 25 < Game.time) {
             invaderAlert[this.name] = Game.time;
@@ -1764,7 +1812,18 @@ Room.prototype.invaderCheck = function () {
 
     const updateThreatLevel = () => {
         if (!armedInvaders.length) return 1;
-        const boosted = armedInvaders.find(c => safeOwnerName(c) !== 'Invader' && c.body.find(b => b.type === HEAL && b.boost));
+        let boosted = false;
+        for (let i = 0; i < armedInvaders.length; i++) {
+            const c = armedInvaders[i];
+            if (safeOwnerName(c) === 'Invader' || !c.body) continue;
+            for (let p = 0; p < c.body.length; p++) {
+                if (c.body[p].type === HEAL && c.body[p].boost) {
+                    boosted = true;
+                    break;
+                }
+            }
+            if (boosted) break;
+        }
         const leadOwner = safeOwnerName(armedInvaders[0]);
         if (armedInvaders.length > 1 && (leadOwner !== 'Invader' || ownerArray.length > 1)) {
             roomData.lastPlayerSighting = Game.time;
@@ -1780,7 +1839,7 @@ Room.prototype.invaderCheck = function () {
     };
 
     roomData.threatLevel = updateThreatLevel();
-    if (roomData.threatLevel >= 3) roomData.roomHeat = (roomData.roomHeat || 0) + _.sum(hostileCreeps, 'body.length') * 0.25;
+    if (roomData.threatLevel >= 3) roomData.roomHeat = (roomData.roomHeat || 0) + bodyHeat * 0.25;
 
     return roomData.threatLevel > 0;
 };
@@ -1850,12 +1909,19 @@ Room.prototype._ensureStructuresByType = function _ensureStructuresByType() {
         const mine = this.controller && this.controller.my;
         // Neutral structures (invader cores, keeper lairs, portals) are not in
         // Game.structures. Claimed rooms don't have those; unowned rooms still find.
-        if (mine && typeof ownedStructuresByRoom === 'function') {
-            this._structuresByType = _.groupBy(ownedStructuresByRoom(this.name), s => s.structureType);
-        } else {
-            this.structures;
-            this._structuresByType = _.groupBy(this._structures, s => s.structureType);
+        const list = (mine && typeof ownedStructuresByRoom === 'function')
+            ? ownedStructuresByRoom(this.name)
+            : (this.structures || []);
+        const byType = Object.create(null);
+        for (let i = 0; i < list.length; i++) {
+            const s = list[i];
+            if (!s) continue;
+            const t = s.structureType;
+            let bag = byType[t];
+            if (!bag) bag = byType[t] = [];
+            bag.push(s);
         }
+        this._structuresByType = byType;
         this._structuresByType_ts = Game.time;
     }
     return this._structuresByType;

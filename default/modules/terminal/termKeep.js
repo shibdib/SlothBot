@@ -57,13 +57,21 @@ function isHubRoom(room) {
     return !!(room && Memory._banker && Memory._banker.marketHub === room.name);
 }
 
-function isCombatT3Boost(resource) {
-    if (!resource || typeof BOOST_USE === 'undefined' || !BOOST_USE) return false;
+let combatT3Set = null;
+
+function combatT3BoostSet() {
+    if (combatT3Set) return combatT3Set;
+    combatT3Set = new Set();
+    if (typeof BOOST_USE === 'undefined' || !BOOST_USE) return combatT3Set;
     for (let i = 0; i < COMBAT_BOOST_TYPES.length; i++) {
         const tiers = BOOST_USE[COMBAT_BOOST_TYPES[i]];
-        if (tiers && tiers[0] === resource) return true;
+        if (tiers && tiers[0]) combatT3Set.add(tiers[0]);
     }
-    return false;
+    return combatT3Set;
+}
+
+function isCombatT3Boost(resource) {
+    return !!(resource && combatT3BoostSet().has(resource));
 }
 
 function isUpgradeBoost(resource) {
@@ -281,6 +289,8 @@ function empireHasSpareBoostType(boostType, minAmount = 100) {
 module.exports = {
     UPGRADE_BOOST_WORKING_STOCK,
     boostSet,
+    compressedSet,
+    mineralSet,
     getRoomKeepAmount,
     getPressureProtectAmount,
     getOperationalProtectAmount,

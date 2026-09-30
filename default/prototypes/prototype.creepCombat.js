@@ -30,7 +30,8 @@ function structActive(s) {
 
 function isFriendlyCombatRoom(room) {
     if (!room) return false;
-    if (MY_ROOMS.includes(room.name)) return true;
+    if (typeof MY_ROOM_SET !== 'undefined' && MY_ROOM_SET && MY_ROOM_SET.has(room.name)) return true;
+    if (typeof MY_ROOMS !== 'undefined' && MY_ROOMS && MY_ROOMS.includes(room.name)) return true;
     if (room.controller?.my) return true;
     if (room.user && FRIENDLIES.includes(room.user)) return true;
     const intel = INTEL[room.name];
@@ -45,9 +46,12 @@ function roomHasInvaderThreat(room) {
     const intel = INTEL[room.name];
     if (intel?.invaderCore && intel.invaderCore > Game.time) return true;
     if (room.hostileCreeps.some(c => c.owner?.username === 'Invader')) return true;
-    return room.structures.some(s =>
-        s.structureType === STRUCTURE_INVADER_CORE || structOwner(s) === 'Invader'
-    );
+    if (room.invaderCore) return true;
+    const towers = room.towers || [];
+    for (let i = 0; i < towers.length; i++) {
+        if (structOwner(towers[i]) === 'Invader') return true;
+    }
+    return false;
 }
 
 function roomHasResolvableCombatThreat(room) {

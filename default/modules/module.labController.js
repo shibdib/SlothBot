@@ -24,6 +24,18 @@ function uniqueProduceBoosts() {
     return uniqueBoostList;
 }
 
+function activeLabs(room) {
+    if (room._activeLabsTick === Game.time) return room._activeLabs;
+    const labs = room.labs || [];
+    const out = [];
+    for (let i = 0; i < labs.length; i++) {
+        if (labs[i] && labs[i].isActive()) out.push(labs[i]);
+    }
+    room._activeLabsTick = Game.time;
+    room._activeLabs = out;
+    return out;
+}
+
 class LabManager {
     constructor(room) {
         this.primaryLabs = {};
@@ -37,14 +49,14 @@ class LabManager {
         const idle = !room.memory.producingBoost && runNext[room.name] && runNext[room.name] > Game.time;
         if (idle && !room.memory.dangerousAttack) {
             if (!lastClean[room.name] || lastClean[room.name] + 100 < Game.time) {
-                const idleLabs = room.labs.filter(l => l.isActive());
+                const idleLabs = activeLabs(room);
                 if (idleLabs.length) this.cleanLabs(idleLabs);
                 lastClean[room.name] = Game.time;
             }
             return;
         }
 
-        const labs = room.labs.filter(l => l.isActive());
+        const labs = activeLabs(room);
         if (!labs.length) return;
 
         if (!lastClean[room.name] || lastClean[room.name] + 100 < Game.time) {
@@ -104,7 +116,7 @@ class LabManager {
     }
 
     manageActiveLabs(room, labs) {
-        this.hub = this.getLabHub(room);
+        if (!this.hub) this.hub = this.getLabHub(room);
         if (!this.hub || this.hub.length < 2) {
             this.stopProduction(room, 'Hub labs missing.');
             return;
@@ -303,8 +315,14 @@ class LabManager {
     }
 
     findBoostToProduce(room) {
+        if (room._boostPickTick === Game.time) return room._boostPick;
+        const pick = (boost) => {
+            room._boostPickTick = Game.time;
+            room._boostPick = boost;
+            return boost;
+        };
         const priority = this.tryPriority(room);
-        if (priority) return priority;
+        if (priority) return pick(priority);
         const boostList = uniqueProduceBoosts();
         const scored = [];
         for (let i = 0; i < boostList.length; i++) {
@@ -316,13 +334,13 @@ class LabManager {
         }
         if (!scored.length) {
             if (!goOverCap[room.name]) goOverCap[room.name] = 2; else goOverCap[room.name]++;
-            return null;
+            return pick(null);
         }
         scored.sort((a, b) => b.deficit - a.deficit);
         for (let i = 0; i < scored.length; i++) {
-            if (this.checkForInputs(room, scored[i].boost)) return scored[i].boost;
+            if (this.checkForInputs(room, scored[i].boost)) return pick(scored[i].boost);
         }
-        return null;
+        return pick(null);
     }
 
     tryPriority(room) {
@@ -428,6 +446,17 @@ class LabManager {
     }
 
     getLabHub(room) {
+        if (room._labHubPairTick === Game.time) {
+            this.primaryLabs[room.name] = room._labHubIds;
+            return room._labHubPair;
+        }
+        const remember = (pair) => {
+            room._labHubPairTick = Game.time;
+            room._labHubPair = pair;
+            room._labHubIds = pair ? pair.map(l => l.id) : undefined;
+            this.primaryLabs[room.name] = room._labHubIds;
+            return pair;
+        };
         // C4: plan.anchors.lab first.
         let labXY = null;
         try {
@@ -436,53 +465,52 @@ class LabManager {
         } catch (e) {
             labXY = room.memory.labHub;
         }
-        if (!labXY) {
-            this.primaryLabs[room.name] = undefined;
-            return null;
-        }
+        if (!labXY) return remember(null);
 
-        const hubPos = new RoomPosition(labXY.x, labXY.y, room.name);
-        const hubLabs = room.labs.filter(lab =>
-            lab.isActive() &&
-            lab.pos.x === hubPos.x &&
-            (lab.pos.y === hubPos.y || lab.pos.y === hubPos.y + 1)
-        );
+        const labs = activeLabs(room);
+        const hubLabs = [];
+        for (let i = 0; i < labs.length; i++) {
+            const lab = labs[i];
+            if (lab.pos.x === labXY.x && (lab.pos.y === labXY.y || lab.pos.y === labXY.y + 1)) {
+                hubLabs.push(lab);
+            }
+        }
 
         if (hubLabs.length >= 2) {
             hubLabs.sort((a, b) => a.pos.y - b.pos.y || a.pos.x - b.pos.x);
-            const pair = hubLabs.slice(0, 2);
-            this.primaryLabs[room.name] = pair.map(l => l.id);
-            return pair;
+            return remember(hubLabs.slice(0, 2));
         }
 
-        const hubSites = room.constructionSites.filter(s =>
-            s.structureType === STRUCTURE_LAB &&
-            s.pos.x === hubPos.x &&
-            (s.pos.y === hubPos.y || s.pos.y === hubPos.y + 1)
-        );
+        const sites = room.constructionSites || [];
+        let hubSites = 0;
+        for (let i = 0; i < sites.length; i++) {
+            const s = sites[i];
+            if (s.structureType === STRUCTURE_LAB && s.pos.x === labXY.x
+                && (s.pos.y === labXY.y || s.pos.y === labXY.y + 1)) {
+                hubSites++;
+            }
+        }
 
         // Hub pair still building — keep anchor to avoid re-running the expensive search.
-        if (hubLabs.length + hubSites.length > 0) {
-            this.primaryLabs[room.name] = undefined;
-            return null;
-        }
+        if (hubLabs.length + hubSites > 0) return remember(null);
 
         // Labs exist elsewhere but not at the anchor — recover a vertical pair if possible.
-        if (room.labs.length >= 2) {
-            const active = room.labs.filter(l => !l.isActive || l.isActive());
-            for (const lab of active) {
-                const partner = active.find(l => l.id !== lab.id && l.pos.x === lab.pos.x && l.pos.y === lab.pos.y + 1);
-                if (partner) {
-                    // C5: commit via plan anchors (no dual-write labHub).
-                    try {
-                        require('planAnchors').commitLabHub(room, {x: lab.pos.x, y: lab.pos.y}, true);
-                    } catch (e) {
-                        room.memory.labHub = {x: lab.pos.x, y: lab.pos.y};
-                        room.memory.labHubPartial = true;
+        if (labs.length >= 2) {
+            for (let i = 0; i < labs.length; i++) {
+                const lab = labs[i];
+                for (let j = 0; j < labs.length; j++) {
+                    if (i === j) continue;
+                    const partner = labs[j];
+                    if (partner.pos.x === lab.pos.x && partner.pos.y === lab.pos.y + 1) {
+                        try {
+                            require('planAnchors').commitLabHub(room, {x: lab.pos.x, y: lab.pos.y}, true);
+                        } catch (e) {
+                            room.memory.labHub = {x: lab.pos.x, y: lab.pos.y};
+                            room.memory.labHubPartial = true;
+                        }
+                        const pair = [lab, partner].sort((a, b) => a.pos.y - b.pos.y || a.pos.x - b.pos.x);
+                        return remember(pair);
                     }
-                    const pair = [lab, partner].sort((a, b) => a.pos.y - b.pos.y || a.pos.x - b.pos.x);
-                    this.primaryLabs[room.name] = pair.map(l => l.id);
-                    return pair;
                 }
             }
         }
@@ -499,8 +527,7 @@ class LabManager {
             delete room.memory.labHub;
             delete room.memory.labHubPartial;
         }
-        this.primaryLabs[room.name] = undefined;
-        return null;
+        return remember(null);
     }
 }
 

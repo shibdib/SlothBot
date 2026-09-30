@@ -231,6 +231,8 @@ class DiplomacyControl {
             ['Shibdib'],
             MANUAL_FRIENDS
         ).filter(u => u && !Memory.tempHostiles[u]);
+        global.FRIENDLIES_SET = new Set(global.FRIENDLIES);
+        global.HOSTILES_SET = new Set(HOSTILES || []);
 
         return global.FRIENDLIES;
     }

@@ -162,6 +162,7 @@ module.exports.loop = function () {
                     }
                     if (ownedRooms.length) {
                         global.MY_ROOMS = ownedRooms.map((r) => r.name);
+                        global.MY_ROOM_SET = new Set(global.MY_ROOMS);
                         global.MAX_LEVEL = Math.max(...ownedRooms.map((r) => r.controller.level));
                         global.MIN_LEVEL = Math.min(...ownedRooms.map((r) => r.controller.level));
 

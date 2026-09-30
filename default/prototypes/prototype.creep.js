@@ -36,6 +36,7 @@ const {
     RCL8_CONTROLLER_LINK_MIN, towerFillFloor, closestTowerUnder,
 } = require('spawnFlow');
 const {isOptionalSiegeBoost} = require('bodySiegeBoosts');
+const {hasLiveHubManager} = require('spawnHub');
 
 const exitTileCache = {};
 
@@ -50,6 +51,36 @@ function getRoomExits(room) {
 }
 
 const REMOTE_REPAIRABLE = new Set([STRUCTURE_ROAD, STRUCTURE_CONTAINER, STRUCTURE_WALL, STRUCTURE_RAMPART]);
+const NO_REMOTE_HAULER_PICKUP = new Set(['hauler', 'shuttle', 'remoteHauler', 'upgrader']);
+const CONTAINER_ENERGY_ROLES = new Set(['shuttle', 'remoteHauler', 'drone']);
+
+function hungrySpawnEnergy(room) {
+    const need = [];
+    const spawns = room.spawns || [];
+    for (let i = 0; i < spawns.length; i++) {
+        const s = spawns[i];
+        if (s && s.store && s.store.getFreeCapacity(RESOURCE_ENERGY) > 0) need.push(s);
+    }
+    const extensions = room.extensions || [];
+    for (let i = 0; i < extensions.length; i++) {
+        const s = extensions[i];
+        if (s && s.store && s.store.getFreeCapacity(RESOURCE_ENERGY) > 0) need.push(s);
+    }
+    return need;
+}
+
+function roomHaulers(room) {
+    if (room._haulerListTick === Game.time) return room._haulerList;
+    const list = [];
+    const creeps = room.myCreeps || [];
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (c && c.memory && c.memory.role === 'hauler' && !c.spawning) list.push(c);
+    }
+    room._haulerListTick = Game.time;
+    room._haulerList = list;
+    return list;
+}
 // Spawn/storage/extractor must land before we spend energy on the RCL dump.
 // Extensions/labs are not urgent enough to let roads and containers finish decaying.
 const URGENT_BUILD_TYPES = [
@@ -733,7 +764,7 @@ Creep.prototype.locateEnergy = function (room = this.room) {
         }
     }
 
-    if (!room.storage && room.controller && room.controller.my && !['hauler', 'shuttle', 'remoteHauler', 'upgrader'].includes(this.memory.role)) {
+    if (!room.storage && room.controller && room.controller.my && !NO_REMOTE_HAULER_PICKUP.has(this.memory.role)) {
         for (let i = 0; i < myCreeps.length; i++) {
             const c = myCreeps[i];
             if ((c.memory.role === 'remoteHauler' || c.memory.role === 'powerHauler') && c.store[RESOURCE_ENERGY] > 0 && !c.memory.storageDestination && c.pos.getRangeTo(room.controller) <= 10) {
@@ -745,7 +776,7 @@ Creep.prototype.locateEnergy = function (room = this.room) {
     if (this.memory.role === 'hauler') {
         if (factoryUnpackingEnergy(room)) return claimEnergy(room.factory.id);
         const hubLink = Game.getObjectById(room.memory.hubLink);
-        const hubManaged = room.myCreeps.some(c => c.memory && c.memory.role === 'hubManager');
+        const hubManaged = hasLiveHubManager(room);
         if (!hubManaged && hubLink && hubLink.store[RESOURCE_ENERGY] > 0) {
             const upgrader = room.myCreeps.find(c => c.memory.role === 'upgrader' && c.memory.other && c.memory.other.stationary);
             const controllerLink = Game.getObjectById(room.memory.controllerLink);
@@ -786,7 +817,7 @@ Creep.prototype.locateEnergy = function (room = this.room) {
         if (r.amount >= (myCreepsFilter(r.id) + filterPenalty) * (freeCapacity * 0.25)) potentialEnergy.push(r);
     }
 
-    if (['shuttle', 'remoteHauler', 'drone'].includes(this.memory.role) || !room.storage
+    if (CONTAINER_ENERGY_ROLES.has(this.memory.role) || !room.storage
         || room.myCreeps.length < 4 || (room.energyState || 0) < 2) {
         const ctrlContainer = global.resolveControllerContainer(room);
         const skipSourcePads = this.memory.role === 'remoteBuilder' || this.memory.role === 'roadBuilder';
@@ -803,8 +834,7 @@ Creep.prototype.locateEnergy = function (room = this.room) {
     }
 
     if ((room.energyState || 0) < 2) {
-        const hubManaged = this.memory.role === 'hauler'
-            && room.myCreeps.some(c => c.memory && c.memory.role === 'hubManager');
+        const hubManaged = this.memory.role === 'hauler' && hasLiveHubManager(room);
         potentialEnergy = potentialEnergy.concat(room.links.filter(s => {
             if (!s.store[RESOURCE_ENERGY]) return false;
             if (hubManaged && s.id === room.memory.hubLink) return false;
@@ -876,19 +906,25 @@ Creep.prototype.haulerDelivery = function () {
         }
     }
 
-    let targets = [];
-    const allSpawnExtensions = (this.room.spawns || []).concat(this.room.extensions || []);
+    let targets = hungrySpawnEnergy(this.room);
     const allLabs = this.room.labs || [];
 
-    targets = allSpawnExtensions.filter(s => s.store.getFreeCapacity(RESOURCE_ENERGY) > 0);
     if (targets.length) {
-        const roomHaulers = this.room.myCreeps.filter(c => c.memory.role === 'hauler' && !c.spawning);
-        if (roomHaulers.length >= 2) {
+        const haulers = roomHaulers(this.room);
+        if (haulers.length >= 2) {
             if (this.memory.haulerGroup === undefined) {
-                const otherGroups = new Set(roomHaulers.filter(c => c.name !== this.name && c.memory.haulerGroup !== undefined).map(c => c.memory.haulerGroup));
+                const otherGroups = new Set();
+                for (let i = 0; i < haulers.length; i++) {
+                    if (haulers[i].name !== this.name && haulers[i].memory.haulerGroup !== undefined) {
+                        otherGroups.add(haulers[i].memory.haulerGroup);
+                    }
+                }
                 if (otherGroups.size === 0) {
-                    const sorted = [...roomHaulers].sort((a, b) => a.name.localeCompare(b.name));
-                    this.memory.haulerGroup = sorted.findIndex(c => c.name === this.name) === 0 ? 0 : 1;
+                    let firstName = haulers[0].name;
+                    for (let i = 1; i < haulers.length; i++) {
+                        if (haulers[i].name < firstName) firstName = haulers[i].name;
+                    }
+                    this.memory.haulerGroup = this.name === firstName ? 0 : 1;
                 } else {
                     this.memory.haulerGroup = otherGroups.has(0) ? 1 : 0;
                 }
@@ -897,17 +933,25 @@ Creep.prototype.haulerDelivery = function () {
             if (!extHeap.extensionGroups || extHeap.extensionGroupLevel !== this.room.level) {
                 const hub = this.room.hub;
                 if (hub) {
-                    const allExt = allSpawnExtensions.filter(s => s.structureType === STRUCTURE_EXTENSION);
-                    extHeap.extensionGroups = [
-                        allExt.filter(e => e.pos.x < hub.x).map(e => e.id),
-                        allExt.filter(e => e.pos.x >= hub.x).map(e => e.id)
-                    ];
+                    const left = [];
+                    const right = [];
+                    const extensions = this.room.extensions || [];
+                    for (let i = 0; i < extensions.length; i++) {
+                        const e = extensions[i];
+                        if (e.pos.x < hub.x) left.push(e.id);
+                        else right.push(e.id);
+                    }
+                    extHeap.extensionGroups = [left, right];
                     extHeap.extensionGroupLevel = this.room.level;
                 }
             }
             if (extHeap.extensionGroups && this.memory.haulerGroup !== undefined) {
                 const myExtensionIds = new Set(extHeap.extensionGroups[this.memory.haulerGroup]);
-                const grouped = targets.filter(s => s.structureType === STRUCTURE_SPAWN || myExtensionIds.has(s.id));
+                const grouped = [];
+                for (let i = 0; i < targets.length; i++) {
+                    const s = targets[i];
+                    if (s.structureType === STRUCTURE_SPAWN || myExtensionIds.has(s.id)) grouped.push(s);
+                }
                 if (grouped.length) targets = grouped;
             }
         } else {
@@ -920,8 +964,7 @@ Creep.prototype.haulerDelivery = function () {
     const hubLink = Game.getObjectById(this.room.memory.hubLink);
     const controllerLink = Game.getObjectById(this.room.memory.controllerLink);
     const rcl = (this.room.controller && this.room.controller.level) || this.room.level || 0;
-    const hubManagerLive = (this.room.myCreeps || []).some(c =>
-        c.memory && c.memory.role === 'hubManager' && !c.spawning);
+    const hubManagerLive = hasLiveHubManager(this.room);
     const controllerEnergy = controllerLink ? (controllerLink.store[RESOURCE_ENERGY] || 0) : 0;
     const hubOpen = hubLink && controllerLink && hubLink.store.getFreeCapacity(RESOURCE_ENERGY) > 0;
     // Hub manager stages RCL8 maintenance. With no manager, a hauler has to put

@@ -4,7 +4,13 @@
 
 const profiler = require("tools.profiler");
 const FactoryControl = require('module.factoryController');
-const {getRoomKeepAmount, getOperationalProtectAmount, getRoomOperationalNeed, boostSet} = require('termKeep');
+const {
+    getRoomKeepAmount,
+    getOperationalProtectAmount,
+    getRoomOperationalNeed,
+    boostSet,
+    compressedSet
+} = require('termKeep');
 const {getCachedMyOrders} = require('termCache');
 const {isCoreRoom} = require('module.colonyProfile');
 const {roomCanFillNuker, roomCanProcessPower, noteNukerEnergyDeposit, towerFillFloor, lowestTowerUnder, TOWER_FILL_URGENT} = require('spawnFlow');
@@ -396,7 +402,7 @@ class RoleLabTech {
             for (let i = 0; i < contents.length; i++) {
                 const res = contents[i];
                 if (!(factory.store[res] > 0)) continue;
-                if (typeof RESOURCES_ALL !== 'undefined' && !RESOURCES_ALL.includes(res)) continue;
+
                 if (res === RESOURCE_BATTERY && FactoryControl.shouldContinueBatteryUnpack(this.room)) continue;
                 if (res === RESOURCE_ENERGY && FactoryControl.shouldPackBatteries(this.room)
                     && !FactoryControl.shouldContinueBatteryUnpack(this.room)) continue;
@@ -1004,7 +1010,8 @@ class RoleLabTech {
         const target = required * 10;
         if (inFactory >= target) return 0;
         let amount = Math.min(target - inFactory, available, creepFree, factory.store.getFreeCapacity());
-        if (COMPRESSED_COMMODITIES.includes(factory.memory.producing)
+        const compressed = compressedSet();
+        if (compressed && compressed.has(factory.memory.producing)
             && resource !== RESOURCE_ENERGY && resource !== RESOURCE_BATTERY) {
             amount = Math.min(amount, FactoryControl.compressionWarehouseSpare(this.room, resource));
         }
@@ -1030,7 +1037,8 @@ class RoleLabTech {
             return TERMINAL_EXPORT_CEILING;
         }
         const warehouse = isCoreRoom(this.room);
-        if (COMPRESSED_COMMODITIES.includes(resource) && !warehouse) return TERMINAL_EXPORT_CEILING;
+        const compressed = compressedSet();
+        if (compressed && compressed.has(resource) && !warehouse) return TERMINAL_EXPORT_CEILING;
         if (keep) return Math.min(keep, TERMINAL_EXPORT_CEILING);
         return warehouse ? TERMINAL_EXPORT_CEILING : IDLE_TERMINAL_SLICE;
     }
@@ -1241,7 +1249,8 @@ class RoleLabTech {
             const commodity = COMMODITIES[factory.memory.producing];
             if (commodity && commodity.components[resource]) {
                 let target = commodity.components[resource] * 10;
-                if (COMPRESSED_COMMODITIES.includes(factory.memory.producing)
+                const compressed = compressedSet();
+                if (compressed && compressed.has(factory.memory.producing)
                     && resource !== RESOURCE_ENERGY && resource !== RESOURCE_BATTERY) {
                     target = Math.min(target, FactoryControl.compressionWarehouseSpare(this.room, resource));
                 }

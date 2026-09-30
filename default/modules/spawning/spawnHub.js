@@ -78,13 +78,22 @@ function spawnDirectionsForRole(spawn, room, role) {
 }
 
 function hasLiveHubManager(room) {
-    const creeps = room && room.myCreeps;
-    if (!creeps) return false;
-    for (let i = 0; i < creeps.length; i++) {
-        const c = creeps[i];
-        if (c && c.memory && c.memory.role === 'hubManager' && !c.spawning) return true;
+    if (!room) return false;
+    if (room._hubMgrTick === Game.time) return room._hubMgrLive;
+    room._hubMgrTick = Game.time;
+    const creeps = room.myCreeps;
+    let live = false;
+    if (creeps) {
+        for (let i = 0; i < creeps.length; i++) {
+            const c = creeps[i];
+            if (c && c.memory && c.memory.role === 'hubManager' && !c.spawning) {
+                live = true;
+                break;
+            }
+        }
     }
-    return false;
+    room._hubMgrLive = live;
+    return live;
 }
 
 /** Hub manager never walks, so it can only fill a structure it is standing next to. */

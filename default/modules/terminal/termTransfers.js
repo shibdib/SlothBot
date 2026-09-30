@@ -12,6 +12,7 @@ const {
     getRoomOperationalNeed,
     isHubRoom,
     boostSet,
+    compressedSet,
 } = require('termKeep');
 const {getDerivedCommodityAmount} = require('termCache');
 const FactoryControl = require('module.factoryController');
@@ -78,7 +79,8 @@ function getRoomLabNeeds(room) {
 
 function compressedUnpackDemand(room, resource) {
     if (!room || !room.factory || resource === RESOURCE_BATTERY) return 0;
-    if (typeof COMPRESSED_COMMODITIES === 'undefined' || !COMPRESSED_COMMODITIES.includes(resource)) return 0;
+    const compressed = compressedSet();
+    if (!compressed || !compressed.has(resource)) return 0;
     const {buildEquivalenceMap} = require('termNetwork');
     const entries = buildEquivalenceMap()[resource];
     if (!entries || !entries.length) return 0;

@@ -258,6 +258,7 @@ class World {
             const room = Game.rooms[roomName];
             if (!room) {
                 global.MY_ROOMS = global.MY_ROOMS.filter((r) => r !== roomName);
+                global.MY_ROOM_SET = new Set(global.MY_ROOMS);
                 continue;
             }
 

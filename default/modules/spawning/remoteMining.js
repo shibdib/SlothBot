@@ -1166,11 +1166,37 @@ function intelObservationTick(intel) {
 }
 
 function visionHasArmedHostiles(room) {
-    return room.hostileCreeps.some(c => {
+    const hostiles = room.hostileCreeps;
+    for (let i = 0; i < hostiles.length; i++) {
+        const c = hostiles[i];
         const owner = c.owner && c.owner.username;
-        if (!owner || owner === 'Source Keeper') return false;
-        return c.hasActiveBodyparts(ATTACK) || c.hasActiveBodyparts(RANGED_ATTACK);
-    });
+        if (!owner || owner === 'Source Keeper') continue;
+        if (c.hasActiveBodyparts(ATTACK) || c.hasActiveBodyparts(RANGED_ATTACK)) return true;
+    }
+    return false;
+}
+
+function visHasHostileTower(room) {
+    const towers = room.towers || [];
+    for (let i = 0; i < towers.length; i++) {
+        if (towers[i] && !towers[i].my) return true;
+    }
+    return false;
+}
+
+function visHasInvaderCore(room) {
+    return !!room.invaderCore;
+}
+
+let combatBlockTick = -1;
+const skCombatBlockCache = Object.create(null);
+const remoteCombatBlockCache = Object.create(null);
+
+function resetCombatBlockCache() {
+    if (combatBlockTick === Game.time) return;
+    combatBlockTick = Game.time;
+    for (const key in skCombatBlockCache) delete skCombatBlockCache[key];
+    for (const key in remoteCombatBlockCache) delete remoteCombatBlockCache[key];
 }
 
 function armedCombatPower(creeps, includeHeal) {
@@ -1201,9 +1227,15 @@ function visionCombatCovered(room) {
 // of head start before ranged range, enough to reach a nearby exit.
 const CIVILIAN_FLEE_RANGE = 12;
 
+function isOwnedRoomName(name) {
+    if (!name) return false;
+    if (typeof MY_ROOM_SET !== 'undefined' && MY_ROOM_SET && MY_ROOM_SET.has) return MY_ROOM_SET.has(name);
+    return typeof MY_ROOMS !== 'undefined' && MY_ROOMS && MY_ROOMS.includes(name);
+}
+
 function civilianShouldFlee(creep) {
     const room = creep.room;
-    if (!room || MY_ROOMS.includes(room.name)) return false;
+    if (!room || isOwnedRoomName(room.name)) return false;
     // hostileCreeps already excludes Source Keepers, so SK rooms still flee
     // invaders/players at CIVILIAN_FLEE_RANGE and kite keepers via skSafety.
     const towers = room.towers || [];
@@ -1226,18 +1258,25 @@ function civilianShouldFlee(creep) {
  * previous invader wave must not drop the assignment forever once we have no vision.
  */
 function skCombatBlocksMining(remoteName) {
+    if (!remoteName) return false;
+    resetCombatBlockCache();
+    if (skCombatBlockCache[remoteName] !== undefined) return skCombatBlockCache[remoteName];
     const intel = INTEL[remoteName];
-    if (!intel) return false;
+    if (!intel) {
+        skCombatBlockCache[remoteName] = false;
+        return false;
+    }
     const vis = Game.rooms[remoteName];
     if (vis) {
-        if (vis.structures.some(s => s.structureType === STRUCTURE_TOWER && !s.my)) return true;
-        if (vis.structures.some(s => s.structureType === STRUCTURE_INVADER_CORE)) return true;
-        return visionHasArmedHostiles(vis);
+        const blocked = visHasHostileTower(vis) || visHasInvaderCore(vis) || visionHasArmedHostiles(vis);
+        skCombatBlockCache[remoteName] = blocked;
+        return blocked;
     }
-    if (intel.invaderCore && intel.invaderCore > Game.time) return true;
-    if (intel.invaderTTL && intel.invaderTTL > Game.time) return true;
-    if (intel.threatLevel > 1 && intelObservationTick(intel) + 300 > Game.time) return true;
-    return false;
+    const blocked = !!(intel.invaderCore && intel.invaderCore > Game.time)
+        || !!(intel.invaderTTL && intel.invaderTTL > Game.time)
+        || !!(intel.threatLevel > 1 && intelObservationTick(intel) + 300 > Game.time);
+    skCombatBlockCache[remoteName] = blocked;
+    return blocked;
 }
 
 /**
@@ -1246,20 +1285,27 @@ function skCombatBlocksMining(remoteName) {
  * invader wave must not freeze the remote after vision (and threatLevel) goes stale.
  */
 function remoteCombatBlocksMining(remoteName) {
+    if (!remoteName) return false;
+    resetCombatBlockCache();
+    if (remoteCombatBlockCache[remoteName] !== undefined) return remoteCombatBlockCache[remoteName];
     const intel = INTEL[remoteName];
-    if (!intel) return false;
+    if (!intel) {
+        remoteCombatBlockCache[remoteName] = false;
+        return false;
+    }
     const vis = Game.rooms[remoteName];
     if (vis) {
-        if (vis.structures.some(s => s.structureType === STRUCTURE_TOWER && !s.my)) return true;
-        if (vis.structures.some(s => s.structureType === STRUCTURE_INVADER_CORE)) return true;
-        if (!visionHasArmedHostiles(vis)) return false;
-        return !visionCombatCovered(vis);
+        let blocked = visHasHostileTower(vis) || visHasInvaderCore(vis);
+        if (!blocked && visionHasArmedHostiles(vis)) blocked = !visionCombatCovered(vis);
+        remoteCombatBlockCache[remoteName] = blocked;
+        return blocked;
     }
-    if (intel.invaderCore && intel.invaderCore > Game.time) return true;
-    if (intel.invaderTTL && intel.invaderTTL > Game.time) return true;
-    if (intel.threatLevel > 1 && intelObservationTick(intel) + 300 > Game.time) return true;
-    if (intel.roomHeat > 250 && intelObservationTick(intel) + CREEP_LIFE_TIME > Game.time) return true;
-    return false;
+    const blocked = !!(intel.invaderCore && intel.invaderCore > Game.time)
+        || !!(intel.invaderTTL && intel.invaderTTL > Game.time)
+        || !!(intel.threatLevel > 1 && intelObservationTick(intel) + 300 > Game.time)
+        || !!(intel.roomHeat > 250 && intelObservationTick(intel) + CREEP_LIFE_TIME > Game.time);
+    remoteCombatBlockCache[remoteName] = blocked;
+    return blocked;
 }
 
 function shouldSkipRemotePrune(colonyRoom, remoteName) {

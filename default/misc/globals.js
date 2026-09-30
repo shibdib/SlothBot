@@ -1781,7 +1781,10 @@ let globals = function () {
     global.THREATS = [];
     global.WAR_TARGETS = [];
     global.MY_ROOMS = [];
+    global.MY_ROOM_SET = new Set();
     global.FRIENDLIES = [];
+    global.FRIENDLIES_SET = new Set();
+    global.HOSTILES_SET = new Set();
 
     // Declare intel cache
 
