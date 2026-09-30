@@ -28,6 +28,35 @@ function liveExtractorContainer(room, mineralPos) {
     return null;
 }
 
+/** Built extractor sitting on a deposit that still has resources, plus its pad. */
+function extractorOnDeposit(room, mineral) {
+    if (!room || !mineral || !(mineral.mineralAmount > 0)) return false;
+    const extractor = room.extractor;
+    if (!extractor || !extractor.pos.isEqualTo(mineral.pos)) return false;
+    return !!liveExtractorContainer(room, mineral.pos);
+}
+
+function pickHarvestableDeposit(room, thorium, mineral) {
+    if (extractorOnDeposit(room, thorium)) return thorium;
+    if (extractorOnDeposit(room, mineral)) return mineral;
+    return null;
+}
+
+function queueMineralHarvester(room, deposit, isThorium) {
+    const other = isThorium
+        ? {assignedMineral: deposit.id, thorium: true, source: deposit.id}
+        : {assignedMineral: deposit.id, source: deposit.id};
+    // Ahead of remotes so a ready pad is never parked behind remote staffing.
+    queueCreepIfNeeded({
+        room, role: 'mineralHarvester',
+        priority: PRIORITIES.remoteHarvester - 0.5,
+        numberNeeded: 1,
+        misc: {boosts: [WORK]},
+        assignment: deposit.id,
+        other
+    });
+}
+
 function colonyIntelFresh(room) {
     const exits = Game.map.describeExits(room.name);
     for (const dir in exits) {
@@ -179,9 +208,11 @@ function miscCreepQueue(room) {
     const season = typeof IS_SEASON !== 'undefined' && IS_SEASON;
     const thorium = season ? room.thorium : null;
     const miningThorium = !!(rcl >= 6 && thorium && thorium.mineralAmount > 0);
+    const harvestDeposit = rcl >= 6 ? pickHarvestableDeposit(room, thorium, room.mineral) : null;
 
     clearRoomRoleQueue(room.name, 'labTech');
-    if (energyState >= 2 && room.storage && (room.terminal || room.factory || miningThorium)) {
+    if ((energyState >= 2 && room.storage && (room.terminal || room.factory || miningThorium))
+        || (harvestDeposit && (room.storage || room.terminal))) {
         queueCreepIfNeeded({room, role: 'labTech', priority: PRIORITIES.mineralHarvester, numberNeeded: 1});
     }
 
@@ -204,6 +235,14 @@ function miscCreepQueue(room) {
         }
     }
 
+    // Extractors unlock at RCL 6. A built extractor + pad on a deposit with
+    // remaining resources must be harvested — energy, flow, and combat do not
+    // park it. Thorium first when the extractor sits on it.
+    clearRoomRoleQueue(room.name, 'mineralHarvester');
+    if (harvestDeposit) {
+        queueMineralHarvester(room, harvestDeposit, !!(thorium && harvestDeposit.id === thorium.id));
+    }
+
     if (room.memory.dangerousAttack) return;
 
     const explorerCount = getExplorerNeededCount(room);
@@ -218,49 +257,6 @@ function miscCreepQueue(room) {
             numberNeeded: explorerCount
         });
     }
-
-    // Extractors unlock at RCL 6. Mine as soon as the pad container exists.
-    // Thorium first (non-renewable, dropped ore decays); regular mineral after.
-    let queuedMineralHarvester = false;
-
-    if (miningThorium && liveExtractorContainer(room, thorium.pos)) {
-        queueCreepIfNeeded({
-            room, role: 'mineralHarvester',
-            priority: PRIORITIES.priority,
-            numberNeeded: 1,
-            misc: {boosts: [WORK]},
-            assignment: thorium.id,
-            other: {assignedMineral: thorium.id, thorium: true, source: thorium.id}
-        });
-        queuedMineralHarvester = true;
-    }
-
-    if (!queuedMineralHarvester) {
-        const mineral = room.mineral;
-        const mineralPad = rcl >= 6 && mineral && mineral.mineralAmount
-            && liveExtractorContainer(room, mineral.pos);
-        let spawnRegular = false;
-        if (mineralPad && !miningThorium) {
-            if (season) {
-                spawnRegular = true;
-            } else if (room.storage
-                && room.storage.store.getFreeCapacity() >= STORAGE_CAPACITY * 0.1) {
-                const {flowStressed} = getFlowContext(room);
-                spawnRegular = energyState >= 1 && !flowStressed;
-            }
-        }
-        if (spawnRegular) {
-            queueCreepIfNeeded({
-                room, role: 'mineralHarvester',
-                priority: PRIORITIES.mineralHarvester,
-                numberNeeded: 1, misc: {boosts: [WORK]},
-                assignment: mineral.id,
-                other: {assignedMineral: mineral.id, source: mineral.id}
-            });
-            queuedMineralHarvester = true;
-        }
-    }
-    if (!queuedMineralHarvester) clearRoomRoleQueue(room.name, 'mineralHarvester');
 
     const needyBorderPatrol = findNeedyBorderPatrol(room.name);
     let needsBorderResponse = MY_ROOMS.find(r => {
