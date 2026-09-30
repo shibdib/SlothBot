@@ -6,6 +6,7 @@
 
 module.exports.processBuildQueue = require('spawnBuild').processBuildQueue;
 module.exports.essentialCreepQueue = require('spawnEssential').essentialCreepQueue;
+module.exports.queueRoomDefenders = require('spawnEssential').queueRoomDefenders;
 module.exports.miscCreepQueue = require('spawnMisc').miscCreepQueue;
 module.exports.remoteCreepQueue = require('spawnRemote').remoteCreepQueue;
 module.exports.globalCreepQueue = require('spawnGlobal').globalCreepQueue;

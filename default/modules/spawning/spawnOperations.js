@@ -266,7 +266,11 @@ function buildOperationsSignature() {
     for (const k of Object.keys(aux).sort()) {
         const o = aux[k];
         if (!o) continue;
-        sig += `a:${k}:${o.type || ''}:${o.tick || 0}:${o.level || 0}:${o.priority || 0}:${o.complete ? 1 : 0}:${o.haulers || 0}:${o.guards || 0};`;
+        const intel = INTEL[k];
+        const rebuildThreat = o.type === 'rebuild' && intel
+            ? `${intel.threatLevel || 0}:${intel.requestingSupport ? 1 : 0}`
+            : '';
+        sig += `a:${k}:${o.type || ''}:${o.tick || 0}:${o.level || 0}:${o.priority || 0}:${o.complete ? 1 : 0}:${o.haulers || 0}:${o.guards || 0}:${o.waitFor || 0}:${o.cannotHold ? 1 : 0}:${rebuildThreat};`;
     }
     return sig;
 }
@@ -388,10 +392,15 @@ function computeOpLevelTarget(target, opMemory, intel) {
             return 1;
         case 'claim':
             return 5;
-        case 'rebuild':
-            // Drones can come from any expansion-capable room. MAX_LEVEL-1
-            // left rebuilds unassigned unless an RCL 7+ origin was aux-ready.
+        case 'rebuild': {
+            // Drones from any expansion-capable room. A duo/quad needs a
+            // combat origin or the wave is a 4-part body walking into a raid.
+            const waitFor = opMemory.waitFor || 0;
+            const cap = typeof MAX_LEVEL === 'number' ? MAX_LEVEL : 8;
+            if (waitFor >= 4) return Math.min(7, cap);
+            if (waitFor >= 2) return Math.min(6, cap);
             return 4;
+        }
         case 'power':
             // 20 HEAL + 20 MOVE is 6000 energy; RCL 7 caps at 5600.
             return 8;
@@ -664,13 +673,22 @@ function heaviestQueuedEntry(targetRoom, fallback) {
     }
     if (aux && aux.type === 'rebuild') {
         const globalQueue = CREEP_QUEUES['global'];
+        let drone;
+        let squad;
         if (globalQueue) {
             for (const key in globalQueue) {
                 const e = globalQueue[key];
-                if (entryTarget(e) === targetRoom && e.role === 'drone') return e;
+                if (entryTarget(e) !== targetRoom) continue;
+                if (e.role === 'drone') drone = e;
+                if (e.role === 'longbowSquad' || e.role === 'longbow') squad = e;
             }
         }
+        // Combat must not be the probe while drones are queued — a longbow
+        // that fails generation used to leave the room with zero drones.
+        if (drone) return drone;
+        if (squad) return squad;
         if (fallback && fallback.role === 'drone') return fallback;
+        if (fallback && (fallback.role === 'longbowSquad' || fallback.role === 'longbow')) return fallback;
         return {role: 'drone', destination: targetRoom};
     }
     const globalQueue = CREEP_QUEUES['global'];
@@ -765,9 +783,10 @@ function evaluateAssignmentCandidate(myRoom, targetRoom, level, creepInfo, loads
     // Power needs controller 8 + 6k spawn energy, not a complete 60-extension
     // bunker. room.level is energy-tier, so one missing RCL8 extension is 7
     // and used to reject every origin.
+    const rebuildDrones = flags.isRebuild && creepInfo && creepInfo.role === 'drone';
     if (flags.isPower) {
         if (!roomCanSpawnPowerTeam(myRoom)) return null;
-    } else if (flags.isRebuild || flags.isReactor) {
+    } else if (rebuildDrones || flags.isReactor) {
         // Fresh RCL 6: controller is 6, room.level stays 5 until the extra
         // extensions finish. Score feed cannot wait on a complete bunker.
         if (myRoom.level < level && myRoom.controller.level < level) return null;
@@ -782,13 +801,16 @@ function evaluateAssignmentCandidate(myRoom, targetRoom, level, creepInfo, loads
 
     // Power is RCL 8 + a 6k healer body. HARASS readiness also requires
     // energyState >= 1 (>250k at RCL 8), which left planned banks unassigned.
-    // Rebuild must still assign from a plain RCL 4+ spawn.
+    // Rebuild drones still assign from a plain RCL 4+ spawn. A rebuild duo/quad
+    // uses combat-ready origins so the wave can actually win.
     // Reactor is the season score pipeline — same as those, do not wait on
     // energyState 1 at RCL 6.
-    if (!flags.isPower && !flags.isRebuild && !flags.isReactor) {
-        const tier = flags.isHelper || flags.isAuxiliary || flags.isScout
-            ? OP_TIER.HARASS
-            : getOpTier({type: flags.opType}, creepInfo);
+    if (!flags.isPower && !rebuildDrones && !flags.isReactor) {
+        const tier = (flags.isRebuild && creepInfo && (creepInfo.role === 'longbowSquad' || creepInfo.role === 'longbow'))
+            ? OP_TIER.DENIAL
+            : (flags.isHelper || flags.isAuxiliary || flags.isScout
+                ? OP_TIER.HARASS
+                : getOpTier({type: flags.opType}, creepInfo));
         if (!isRoomReadyForTier(myRoom, tier)) return null;
     }
     if (flags.isScout && !roomHasStableWorkingSet(myRoom)) return null;
@@ -801,7 +823,7 @@ function evaluateAssignmentCandidate(myRoom, targetRoom, level, creepInfo, loads
 
     const spawnCap = CONTROLLER_STRUCTURES[STRUCTURE_SPAWN][myRoom.level] || 1;
     const load = loads[key] || 0;
-    if (!flags.isRebuild && load >= spawnCap * LOAD_PER_SPAWN_CAP) return null;
+    if (!rebuildDrones && load >= spawnCap * LOAD_PER_SPAWN_CAP) return null;
 
     const generated = tryGenerateAssignableBody(myRoom, creepInfo);
     if (!generated) return null;

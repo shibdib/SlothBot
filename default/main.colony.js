@@ -32,13 +32,13 @@ class Colony {
         this.creepManager();
         room._colonyCreepsCpu = Game.cpu.getUsed() - tCreeps;
 
-        const tSpawn = Game.cpu.getUsed();
-        this.creepSpawningController();
-        room._colonySpawnCpu = Game.cpu.getUsed() - tSpawn;
-
         const tDef = Game.cpu.getUsed();
         this.defenseController();
         room._colonyDefenseCpu = Game.cpu.getUsed() - tDef;
+
+        const tSpawn = Game.cpu.getUsed();
+        this.creepSpawningController();
+        room._colonySpawnCpu = Game.cpu.getUsed() - tSpawn;
 
         this.runOtherControllers(room);
 
@@ -160,6 +160,7 @@ class Colony {
 
     creepSpawningController() {
         this.room._spawnEnergyState = this.energyState;
+        spawning.queueRoomDefenders(this.room);
         spawning.processBuildQueue(this.room);
 
         const name = this.room.name;
@@ -183,8 +184,8 @@ class Colony {
         };
 
         runQueue('essentialSpawning', spawning.essentialCreepQueue, spawnState.essentialTick, spawnState.ESSENTIAL_INTERVAL, '_colonySpawnEssCpu');
-        runQueue('miscSpawning', spawning.miscCreepQueue, spawnState.miscTick, spawnState.MISC_INTERVAL, '_colonySpawnMiscCpu');
         runQueue('remoteSpawning', spawning.remoteCreepQueue, spawnState.remoteTick, spawnState.REMOTE_INTERVAL, '_colonySpawnRemoteCpu');
+        runQueue('miscSpawning', spawning.miscCreepQueue, spawnState.miscTick, spawnState.MISC_INTERVAL, '_colonySpawnMiscCpu');
     }
 
     storeCpuData(used) {

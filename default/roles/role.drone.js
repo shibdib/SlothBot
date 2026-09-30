@@ -5,6 +5,7 @@
 const profiler = require("tools.profiler");
 const {isCriticalBuildStructureType, roomHasCriticalBuildSites, roomMissingUpgradePad} = require('bodyHelpers');
 const {towerFillFloor, closestTowerUnder, lowestTowerUnder, TOWER_FILL_URGENT} = require('spawnFlow');
+const {rebuildIsSafe} = require('hcAuxiliaryOps');
 
 class RoleDrone {
     constructor(creep) {
@@ -60,9 +61,17 @@ class RoleDrone {
         
         // Handle returning to overlord
         if (this.creep.memory.destination && this.room.name !== this.creep.memory.destination && !this.creep.memory.remoteMining && !this.creep.memory.energyDestination) {
+            if (rebuildDronesBlocked(this.creep.memory.destination) || rebuildDestGone(this.creep.memory.destination)) {
+                this.creep.memory.destination = undefined;
+                return this.creep.goToHub();
+            }
             const destination = new RoomPosition(25, 25, this.creep.memory.destination);
             this.creep.shibMove(destination, {range: 20});
             return true;
+        }
+        if (this.creep.memory.destination === this.room.name && rebuildDronesShouldFlee(this.room.name)) {
+            this.creep.memory.destination = undefined;
+            return this.creep.goToHub();
         }
 
         // Handle case of carry something besides energy
@@ -512,6 +521,26 @@ function isRebuildBootstrap(creep, room) {
     const aux = Memory.auxiliaryTargets && Memory.auxiliaryTargets[room.name];
     if (aux && aux.type === 'rebuild') return true;
     return !!room.memory.buildersNeeded;
+}
+
+function rebuildAux(roomName) {
+    const aux = Memory.auxiliaryTargets && Memory.auxiliaryTargets[roomName];
+    return aux && aux.type === 'rebuild' ? aux : null;
+}
+
+function rebuildDronesBlocked(roomName) {
+    if (!rebuildAux(roomName)) return false;
+    return !rebuildIsSafe(roomName);
+}
+
+function rebuildDronesShouldFlee(roomName) {
+    const aux = rebuildAux(roomName);
+    return !!(aux && aux.cannotHold);
+}
+
+function rebuildDestGone(roomName) {
+    if (rebuildAux(roomName)) return false;
+    return !!(typeof MY_ROOMS !== 'undefined' && MY_ROOMS && !MY_ROOMS.includes(roomName));
 }
 
 // RCL dumps spawn extension sites that used to yank drones off decaying

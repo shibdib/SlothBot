@@ -32,6 +32,38 @@ const POWER_EXIT_HOP = 1;
 const POWER_SKIP_LOG_INTERVAL = 100;
 let lastPowerSkipLog = 0;
 
+const REBUILD_ABANDON_TICKS = 200;
+const REBUILD_ABANDON_MAX_RCL = 3;
+
+function rebuildIsSafe(roomName) {
+    const room = Game.rooms[roomName];
+    if (room && room.controller && room.controller.my && room.controller.safeMode) return true;
+    const intel = typeof INTEL !== 'undefined' ? INTEL[roomName] : null;
+    if (!intel) return true;
+    const hostile = intel.hostilePower || 0;
+    const friendly = intel.friendlyPower || 0;
+    if (hostile > friendly) {
+        if (intel.requestingSupport) return false;
+        if ((intel.threatLevel || 0) >= 2) return false;
+        if (room && room.memory && room.memory.dangerousAttack) return false;
+    }
+    return true;
+}
+
+function rebuildShouldAbandon(room, op) {
+    if (!room || !op || op.manual) return false;
+    if (typeof FORCE_CLAIM !== 'undefined' && FORCE_CLAIM && FORCE_CLAIM === room.name) return false;
+    if (!op.cannotHold || op.cannotHold + REBUILD_ABANDON_TICKS > Game.time) return false;
+    const controller = room.controller;
+    if (!controller || !controller.my) return false;
+    if (controller.safeMode || controller.safeModeAvailable) return false;
+    if (room.spawns && room.spawns.length) return false;
+    if (controller.level > REBUILD_ABANDON_MAX_RCL) return false;
+    const intel = typeof INTEL !== 'undefined' ? INTEL[room.name] : null;
+    if (!intel || (intel.threatLevel || 0) < 3) return false;
+    return true;
+}
+
 function auxEntryEligible(r, cache, roomName) {
     const name = roomName || (r && r.name);
     if (!name || !r || cache[name] || r.hostile) return false;
@@ -346,5 +378,7 @@ module.exports = {
 
     auxiliaryOperations,
     powerDebug,
+    rebuildIsSafe,
+    rebuildShouldAbandon,
 
 };

@@ -9,6 +9,8 @@
  */
 
 
+const {rebuildShouldAbandon} = require('hcAuxiliaryOps');
+
 function powerTeamInRoom(roomName) {
     for (const name in Game.creeps) {
         const c = Game.creeps[name];
@@ -128,6 +130,12 @@ function manageAuxiliary() {
                 if (Game.rooms[key] && !Game.rooms[key].memory.buildersNeeded) {
                     log.a(`Canceling rebuild in ${roomLink(key)} â€” rebuilt.`, 'HIGH COMMAND: ');
                     delete Memory.auxiliaryTargets[key];
+                    continue;
+                }
+                if (rebuildShouldAbandon(Game.rooms[key], target)) {
+                    log.a(`Abandoning ${roomLink(key)} — cannot hold rebuild against current threat.`, 'HIGH COMMAND: ');
+                    if (typeof abandonRoom === 'function') abandonRoom(Game.rooms[key], true);
+                    else delete Memory.auxiliaryTargets[key];
                     continue;
                 }
                 break;

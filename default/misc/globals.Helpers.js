@@ -22,7 +22,8 @@ let helpers = function () {
         // Suicide all creeps associated with this room, plus inbound claimers
         _.forEach(Game.creeps, (creep) => {
             if (creep.memory.colony === roomName) creep.suicide();
-            else if (creep.memory.destination === roomName && creep.memory.role === 'claimer') creep.suicide();
+            else if (creep.memory.destination === roomName &&
+                (creep.memory.role === 'claimer' || creep.memory.role === 'drone')) creep.suicide();
         });
 
         // Remove impassible structures

@@ -8,7 +8,8 @@ const spawnState = require('spawnState');
 const state = require('hcState');
 const {getEmpireReadiness} = require('hcReadiness');
 const {collectThreatRemotes} = require('harassUtils');
-const {getCreepCount} = require('spawnCounts');
+const {getCreepCount, getBodyAbilityPower} = require('spawnCounts');
+const {rebuildIsSafe} = require('hcAuxiliaryOps');
 const {queueCreepIfNeeded, pruneQueueCache, clearOpQueueRole} = require('spawnQueue');
 const {buildOperationsSignature, pruneEmptyOperations, getPriority, resolvePendingAssignments} = require('spawnOperations');
 const {getSiegeTowerDamage} = require('module.bodyGenerator');
@@ -70,6 +71,84 @@ function rebuildNeedsGuard(roomName) {
     if (!profile) return false;
     if (Number.isFinite(profile.hostileHops) && profile.hostileHops <= 3) return true;
     return (profile.pressure || 0) >= 15;
+}
+
+const REBUILD_WIN_MARGIN = 1.25;
+let rebuildSquadPowerCache = {tick: -1, one: 0};
+
+function estimateLongbowSquadPower() {
+    if (rebuildSquadPowerCache.tick === Game.time) return rebuildSquadPowerCache.one;
+    let best = null;
+    const rooms = typeof MY_ROOMS !== 'undefined' ? MY_ROOMS : [];
+    for (let i = 0; i < rooms.length; i++) {
+        const room = Game.rooms[rooms[i]];
+        if (!room) continue;
+        if (!best || room.level > best.level) best = room;
+        if (best.level >= (typeof MAX_LEVEL === 'number' ? MAX_LEVEL : 8)) break;
+    }
+    let one = 0;
+    if (best) {
+        try {
+            const ap = getBodyAbilityPower(best, 'longbowSquad');
+            one = (ap.attack || 0) + (ap.effectiveHeal || 0) + ((ap.defense || 0) / 100);
+        } catch (e) {
+            one = 0;
+        }
+    }
+    rebuildSquadPowerCache = {tick: Game.time, one};
+    return one;
+}
+
+function planRebuildForce(roomName) {
+    const intel = (typeof INTEL !== 'undefined' && INTEL[roomName]) || {};
+    const threat = intel.threatLevel || 0;
+    const hostile = intel.hostilePower || 0;
+    const friendly = intel.friendlyPower || 0;
+    const need = Math.max(0, hostile * REBUILD_WIN_MARGIN - friendly);
+    const one = estimateLongbowSquadPower();
+    const duo = one * 2;
+    const quad = one * 4;
+
+    if (threat <= 2) return {waitFor: 2, canWin: true, boosted: false};
+
+    if (one > 0 && need <= duo) return {waitFor: 2, canWin: true, boosted: true};
+    if (one > 0 && need <= quad) return {waitFor: 4, canWin: true, boosted: true};
+
+    let strengthOutclassed = false;
+    const owners = intel.hostileOwners;
+    if (owners && owners.length && typeof userStrength === 'function') {
+        const maxAttacker = userStrength(_.max(owners, (o) => userStrength(o)));
+        strengthOutclassed = (maxAttacker >= 7 && MAX_LEVEL < 7) || (maxAttacker > MAX_LEVEL + 1);
+    }
+    if (!one && !strengthOutclassed) return {waitFor: 4, canWin: true, boosted: true};
+    return {waitFor: 4, canWin: false, boosted: true};
+}
+
+function logRebuildHold(operation, message) {
+    if (operation.secureLogged && operation.secureLogged + 100 > Game.time) return;
+    operation.secureLogged = Game.time;
+    log.a(message, 'HIGH COMMAND: ');
+}
+
+function queueRebuildSquad(key, priority, plan) {
+    const misc = {waitFor: plan.waitFor};
+    if (plan.boosted) misc.boosts = [RANGED_ATTACK, HEAL, MOVE];
+    queueCreepIfNeeded({
+        role: 'longbowSquad',
+        priority,
+        numberNeeded: plan.waitFor,
+        destination: key,
+        closestRoom: true,
+        operation: 'rebuild',
+        misc
+    });
+}
+
+function queueRebuildDrones(key, rebuildPriority) {
+    queueCreepIfNeeded({
+        role: 'drone', priority: rebuildPriority + getCreepCount(undefined, 'drone', key),
+        numberNeeded: 6, destination: key, misc: {boosts: [WORK]}, closestRoom: true
+    });
 }
 
 function queueHarassmentCreeps() {
@@ -188,26 +267,41 @@ function globalCreepQueue() {
                     else if (rebuildRoom.storage && rebuildRoom.terminal) rebuildPriority = PRIORITIES.drone;
                     else rebuildPriority = 3;
                 }
-                queueCreepIfNeeded({
-                    role: 'drone', priority: rebuildPriority + getCreepCount(undefined, 'drone', key),
-                    numberNeeded: 6, destination: key, misc: {boosts: [WORK]}, closestRoom: true
-                });
-                let skipGuard = false;
-                const intel = INTEL[key];
-                if (intel && intel.threatLevel > 1) {
-                    const owners = intel.hostileOwners;
-                    if (owners && owners.length) {
-                        const maxLevelOfAttacker = userStrength(_.max(owners, (o) => userStrength(o)));
-                        if ((maxLevelOfAttacker >= 7 && MAX_LEVEL < 7) || (maxLevelOfAttacker > MAX_LEVEL + 1)) {
-                            skipGuard = true;
+                const safe = rebuildIsSafe(key);
+                if (safe) {
+                    if (operation.cannotHold) delete operation.cannotHold;
+                    clearOpQueueRole('longbowSquad', key, 'rebuild');
+                    queueRebuildDrones(key, rebuildPriority);
+                    if (operation.waitFor) delete operation.waitFor;
+                    if (rebuildNeedsGuard(key)) {
+                        queueRebuildSquad(key, priority + 1, {waitFor: 2, canWin: true, boosted: false});
+                    }
+                } else {
+                    clearOpQueueRole('drone', key);
+                    const plan = planRebuildForce(key);
+                    if (plan.canWin) {
+                        if (operation.cannotHold) delete operation.cannotHold;
+                        operation.waitFor = plan.waitFor;
+                        clearOpQueueRole('longbowSquad', key, 'rebuild');
+                        queueRebuildSquad(key, priority, plan);
+                        logRebuildHold(operation,
+                            `Rebuild in ${roomLink(key)} held — sending ${plan.waitFor === 4 ? 'quad' : 'duo'} to secure.`);
+                    } else {
+                        clearOpQueueRole('longbowSquad', key, 'rebuild');
+                        if (operation.waitFor) delete operation.waitFor;
+                        if (!operation.cannotHold) operation.cannotHold = Game.time;
+                        logRebuildHold(operation,
+                            `Rebuild in ${roomLink(key)} cannot be secured by a duo/quad.`);
+                        if (!rebuildRoom) {
+                            queueCreepIfNeeded({
+                                role: 'scout',
+                                priority: PRIORITIES.high,
+                                numberNeeded: 1,
+                                destination: key,
+                                closestRoom: true
+                            });
                         }
                     }
-                }
-                if (!skipGuard && rebuildNeedsGuard(key)) {
-                    queueCreepIfNeeded({
-                        role: 'longbowSquad', priority: priority + 1, numberNeeded: 2, destination: key,
-                        misc: {waitFor: 2}, closestRoom: true
-                    });
                 }
                 break;
             }

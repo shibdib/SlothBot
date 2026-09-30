@@ -7,7 +7,7 @@
 const spawnState = require('spawnState');
 const {getFlowContext, spawnEnergyState} = require('spawnFlow');
 const {getCreepCount, getBodyAbilityPower} = require('spawnCounts');
-const {queueCreepIfNeeded, clearRoomRoleQueue} = require('spawnQueue');
+const {queueCreepIfNeeded, clearRoomRoleQueue, clearOpQueueRole} = require('spawnQueue');
 const {roomHasStableWorkingSet} = require('bodyHelpers');
 
 function liveExtractorContainer(room, mineralPos) {
@@ -72,6 +72,92 @@ function getExplorerNeededCount(room) {
     return 2;
 }
 
+function ownedRoomNeedsHelp(other, intel) {
+    if (!other) return false;
+    if (intel && intel.requestingSupport) return true;
+    if (other.memory.dangerousAttack) return true;
+    if ((other.memory.defenseCooldown || 0) > Game.time) return true;
+    return !!other.memory.earlyWarning;
+}
+
+function findOwnedDefenseTarget(room) {
+    const rooms = MY_ROOMS || [];
+    let best = null;
+    let bestDist = Infinity;
+    for (let i = 0; i < rooms.length; i++) {
+        const r = rooms[i];
+        if (r === room.name) continue;
+        const other = Game.rooms[r];
+        if (!ownedRoomNeedsHelp(other, INTEL[r])) continue;
+        if (!room.routeSafe(r, 3, 999, 15)) continue;
+        const dist = Game.map.getRoomLinearDistance(room.name, r);
+        if (dist < bestDist) {
+            bestDist = dist;
+            best = r;
+        }
+    }
+    return best;
+}
+
+function isClosestDefenseOrigin(room, dest) {
+    const minLevel = Math.max(4, (typeof MAX_LEVEL === 'number' ? MAX_LEVEL : 1) - 1);
+    let best = room.name;
+    let bestDist = Game.map.getRoomLinearDistance(room.name, dest);
+    const rooms = MY_ROOMS || [];
+    for (let i = 0; i < rooms.length; i++) {
+        const r = Game.rooms[rooms[i]];
+        if (!r || r.name === room.name) continue;
+        if (r.level < minLevel) continue;
+        if (r.memory.dangerousAttack) continue;
+        const dist = Game.map.getRoomLinearDistance(r.name, dest);
+        if (dist < bestDist || (dist === bestDist && r.name < best)) {
+            bestDist = dist;
+            best = r.name;
+        }
+    }
+    return best === room.name;
+}
+
+function longbowCombatPower(room) {
+    try {
+        const ap = getBodyAbilityPower(room, 'longbow');
+        return (ap.attack || 0) + (ap.effectiveHeal || 0) + ((ap.defense || 0) / 100);
+    } catch (e) {
+        return 0;
+    }
+}
+
+function queueBorderPatrol(room, dest) {
+    const intel = (typeof INTEL !== 'undefined' && INTEL[dest]) || {};
+    const threat = intel.threatLevel || 0;
+    const hostile = intel.hostilePower || 0;
+    const one = longbowCombatPower(room);
+    if (threat >= 3) {
+        const duoPower = one * 2;
+        const waitFor = (threat >= 4 || (one > 0 && duoPower * 1.25 < hostile)) ? 4 : 2;
+        clearOpQueueRole('longbow', dest, 'borderPatrol');
+        queueCreepIfNeeded({
+            room, role: 'longbowSquad',
+            priority: PRIORITIES.borderPatrol,
+            numberNeeded: waitFor,
+            destination: dest,
+            operation: 'borderPatrol',
+            misc: {waitFor, boosts: [RANGED_ATTACK, HEAL, MOVE]}
+        });
+        return;
+    }
+    clearOpQueueRole('longbowSquad', dest, 'borderPatrol');
+    const needed = Math.max(1, Math.min(4, Math.ceil((Math.max(hostile, 1) * 1.5) / Math.max(one, 1))));
+    queueCreepIfNeeded({
+        room, role: 'longbow',
+        priority: PRIORITIES.borderPatrol,
+        numberNeeded: needed,
+        destination: dest,
+        operation: 'borderPatrol',
+        other: {power: Math.max(0, hostile * 1.5 - (intel.friendlyPower || 0))}
+    });
+}
+
 function findNeedyBorderPatrol(roomName) {
     const pool = (global.world && global.world.militaryCreeps) || Game.creeps;
     const list = Array.isArray(pool) ? pool : Object.values(pool);
@@ -99,24 +185,20 @@ function miscCreepQueue(room) {
         queueCreepIfNeeded({room, role: 'labTech', priority: PRIORITIES.mineralHarvester, numberNeeded: 1});
     }
 
-    if (room.level >= MAX_LEVEL - 1 && room.level >= 4) {
-        const needsDefense = _.find(MY_ROOMS, r => {
-            const other = Game.rooms[r];
-            const intel = INTEL[r];
-            return r !== room.name && other &&
-                (intel?.requestingSupport ||
-                    (other.memory.defenseCooldown || 0) > Game.time) &&
-                room.routeSafe(r, 3, 999, 15);
-        });
-        if (needsDefense) {
+    if (room.level >= MAX_LEVEL - 1 && room.level >= 4 && !room.memory.dangerousAttack) {
+        const needsDefense = findOwnedDefenseTarget(room);
+        if (needsDefense && isClosestDefenseOrigin(room, needsDefense)) {
+            const destIntel = INTEL[needsDefense] || {};
+            const waitFor = ((destIntel.threatLevel || 0) >= 4) ? 4 : 2;
             const {trendOk} = getFlowContext(room);
+            const hot = destIntel.requestingSupport || (Game.rooms[needsDefense] && Game.rooms[needsDefense].memory.dangerousAttack);
             queueCreepIfNeeded({
                 room,
                 role: 'longbowSquad',
-                priority: energyState > 1 && room.storage && trendOk ? PRIORITIES.priority : PRIORITIES.secondary,
-                numberNeeded: 2,
+                priority: (hot || (energyState > 1 && room.storage && trendOk)) ? PRIORITIES.priority : PRIORITIES.secondary,
+                numberNeeded: waitFor,
                 destination: needsDefense,
-                misc: {waitFor: 2, boosts: [RANGED_ATTACK, HEAL]},
+                misc: {waitFor, boosts: [RANGED_ATTACK, HEAL, MOVE]},
                 operation: 'guard'
             });
         }
@@ -180,8 +262,6 @@ function miscCreepQueue(room) {
     }
     if (!queuedMineralHarvester) clearRoomRoleQueue(room.name, 'mineralHarvester');
 
-    const ap = getBodyAbilityPower(room, 'longbow');
-    const longbowPower = ap.attack + ap.effectiveHeal + (ap.defense / 100);
     const needyBorderPatrol = findNeedyBorderPatrol(room.name);
     let needsBorderResponse = MY_ROOMS.find(r => {
         const other = Game.rooms[r];
@@ -195,35 +275,12 @@ function miscCreepQueue(room) {
     // Beat remotes (haulers, harvesters, reservers, road builders). A foothold
     // in a remote is more expensive than delayed remote staffing.
     if (needyBorderPatrol) {
-        const dest = needyBorderPatrol.memory.destination;
-        const live = getCreepCount(undefined, 'longbow', dest, 'borderPatrol');
-        queueCreepIfNeeded({
-            room, role: 'longbow', priority: PRIORITIES.borderPatrol,
-            numberNeeded: Math.min(4, live + 1),
-            destination: dest, operation: 'borderPatrol'
-        });
-    } else if (room.memory.borderPatrol && INTEL[room.memory.borderPatrol] &&
-        INTEL[room.memory.borderPatrol].hostilePower < (longbowPower * (energyState + 1))) {
-        const borderIntel = INTEL[room.memory.borderPatrol];
-        const power = borderIntel ? (borderIntel.hostilePower * 1.5) - (borderIntel.friendlyPower || 0) : 50;
-        if (power > 0) {
-            queueCreepIfNeeded({
-                room, role: 'longbow', priority: PRIORITIES.borderPatrol,
-                numberNeeded: borderIntel.hostilePower / longbowPower,
-                destination: room.memory.borderPatrol, operation: 'borderPatrol', other: {power}
-            });
-        }
-    } else if (energyState && needsBorderResponse && INTEL[needsBorderResponse] &&
-        INTEL[needsBorderResponse].hostilePower < longbowPower) {
-        const responseIntel = INTEL[needsBorderResponse];
-        const power = responseIntel ? (responseIntel.hostilePower * 1.5) - (responseIntel.friendlyPower || 0) : 50;
-        if (power > 0) {
-            queueCreepIfNeeded({
-                room, role: 'longbow', priority: PRIORITIES.borderPatrol,
-                numberNeeded: responseIntel.hostilePower / longbowPower,
-                destination: needsBorderResponse, operation: 'borderPatrol', other: {power}
-            });
-        }
+        queueBorderPatrol(room, needyBorderPatrol.memory.destination);
+    } else if (room.memory.borderPatrol && INTEL[room.memory.borderPatrol]) {
+        queueBorderPatrol(room, room.memory.borderPatrol);
+        room.memory.requestingBorderResponse = undefined;
+    } else if (energyState && needsBorderResponse && INTEL[needsBorderResponse]) {
+        queueBorderPatrol(room, needsBorderResponse);
     } else if (room.memory.borderPatrol) {
         room.memory.requestingBorderResponse = room.memory.borderPatrol;
     } else {

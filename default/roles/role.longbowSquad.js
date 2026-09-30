@@ -1575,7 +1575,7 @@ class RoleLongbowSquad {
 
     cancelledDestAtHome(creep) {
         const dest = creep.memory.destination;
-        if (!dest || ['borderPatrol', 'guard', 'harass'].includes(creep.memory.operation)) return false;
+        if (!dest || ['borderPatrol', 'guard', 'harass', 'rebuild'].includes(creep.memory.operation)) return false;
         const siegeOp = creep.memory.operation === 'roomDenial' || creep.memory.operation === 'stronghold';
         if (siegeOp ? this.destSiegeLive(dest) : this.destOpLive(dest)) return false;
         const home = (creep.memory.misc && creep.memory.misc.formColony) || creep.memory.colony;
@@ -2909,7 +2909,7 @@ class RoleLongbowSquad {
         const dest = creep.memory.destination;
         const siegeOp = creep.memory.operation === 'roomDenial' || creep.memory.operation === 'stronghold';
         const destGone = dest && (siegeOp ? !this.destSiegeLive(dest) : !this.destOpLive(dest));
-        if (destGone && !['borderPatrol', 'guard'].includes(creep.memory.operation)) {
+        if (destGone && !['borderPatrol', 'guard', 'rebuild'].includes(creep.memory.operation)) {
             const home = (creep.memory.misc && creep.memory.misc.formColony) || creep.memory.colony;
             const atHome = !!(home && creep.room.name === home);
             if (!this.isSquadCommitted(creep) && atHome) return false;
@@ -3589,6 +3589,7 @@ class RoleLongbowSquad {
                 break;
             case 'guard':
             case 'reactor':
+            case 'rebuild':
                 this.creep.guardRoom();
                 break;
             case 'stronghold':

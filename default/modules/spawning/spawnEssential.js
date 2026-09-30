@@ -5,7 +5,7 @@
  */
 
 const spawnState = require('spawnState');
-const {getFlowContext, spawnEnergyState} = require('spawnFlow');
+const {getFlowContext, spawnEnergyState, usableEnergyState} = require('spawnFlow');
 const {getCreepCount} = require('spawnCounts');
 const {queueCreepIfNeeded, clearRoomRoleQueue} = require('spawnQueue');
 const {empireOpsPaused} = require('hcReadiness');
@@ -22,24 +22,113 @@ const {isHubManagerSlotReady, recycleHubSlotIntruder} = require('spawnHub');
 const {relocateHubObserver} = require('planCore');
 
 const SECOND_WALLER_WORK = 30;
+const DEFENDER_MAX = 6;
+const PLAYER_HOSTILE_PARTS = [ATTACK, RANGED_ATTACK, WORK, CLAIM];
 
-function roomNeedsRampartBootstrap(room) {
-    const floor = typeof RAMPART_BOOTSTRAP_HITS === 'number' ? RAMPART_BOOTSTRAP_HITS : 3000;
-    let work = 0;
+function creepHasDefenseParts(creep) {
+    if (!creep) return false;
+    for (let i = 0; i < PLAYER_HOSTILE_PARTS.length; i++) {
+        if (creep.hasActiveBodyparts(PLAYER_HOSTILE_PARTS[i])) return true;
+    }
+    return false;
+}
+
+function countArmedHostiles(room) {
+    const hostiles = room.hostileCreeps || [];
+    let n = 0;
+    for (let i = 0; i < hostiles.length; i++) {
+        if (creepHasDefenseParts(hostiles[i])) n++;
+    }
+    return n;
+}
+
+function intelArmedThreat(intel) {
+    return !!(intel && (intel.threatLevel || 0) >= 2);
+}
+
+function adjacentArmedThreat(room) {
+    const exits = Game.map.describeExits(room.name);
+    if (!exits) return false;
+    for (const dir in exits) {
+        if (intelArmedThreat(INTEL[exits[dir]])) return true;
+    }
+    return false;
+}
+
+function assignedRemoteArmedThreat(room) {
+    if (intelArmedThreat(INTEL[room.memory && room.memory.borderPatrol])) return true;
+    const targets = typeof ROOM_REMOTE_TARGETS !== 'undefined' ? ROOM_REMOTE_TARGETS[room.name] : null;
+    if (!targets) return false;
+    for (let i = 0; i < targets.length; i++) {
+        const rName = targets[i] && targets[i].room;
+        if (rName && intelArmedThreat(INTEL[rName])) return true;
+    }
+    return false;
+}
+
+function roomNeedsDefenders(room) {
+    if ((room.memory.defenseCooldown || 0) > Game.time) return true;
+    if (room.memory.earlyWarning || room.memory.dangerousAttack) return true;
+    if (countArmedHostiles(room) > 0) return true;
+    if (intelArmedThreat(INTEL[room.name])) return true;
+    if (adjacentArmedThreat(room)) return true;
+    return assignedRemoteArmedThreat(room);
+}
+
+function defenderCountFor(room) {
+    const armed = countArmedHostiles(room);
+    if (armed) return Math.min(DEFENDER_MAX, Math.max(2, armed));
+    const intel = INTEL[room.name];
+    if (intel && (intel.threatLevel || 0) >= 4) return 4;
+    if (intel && (intel.threatLevel || 0) >= 3) return 3;
+    return 2;
+}
+
+function queueRoomDefenders(room) {
+    if (!room || !room.controller || !room.controller.my) return;
+    if (!roomNeedsDefenders(room)) return;
+    const liveAttack = countArmedHostiles(room) > 0 || room.memory.dangerousAttack;
+    queueCreepIfNeeded({
+        room, role: 'defender',
+        priority: liveAttack ? PRIORITIES.hauler : PRIORITIES.defender,
+        numberNeeded: defenderCountFor(room), misc: {boosts: [ATTACK, RANGED_ATTACK]}
+    });
+}
+
+function rampartHitsFloor() {
+    return typeof RAMPART_BOOTSTRAP_HITS === 'number' ? RAMPART_BOOTSTRAP_HITS : 3000;
+}
+
+function rampartSafeHits() {
+    return typeof SAFE_RAMPART_HITS === 'number' ? SAFE_RAMPART_HITS : 10000;
+}
+
+function countRampartsBelow(room, hits) {
+    let n = 0;
     const ramparts = room.ramparts || [];
     for (let i = 0; i < ramparts.length; i++) {
-        if (ramparts[i].hits < floor) {
-            work++;
-            if (work >= SECOND_WALLER_WORK) return true;
-        }
+        if (ramparts[i].hits < hits) n++;
     }
+    return n;
+}
+
+function wallerThickenHits(rcl, spendState) {
+    if (rcl >= 8) {
+        if (spendState >= 3) return 2000000;
+        if (spendState >= 2) return 500000;
+        return rampartSafeHits();
+    }
+    if (spendState >= 3) return 500000;
+    if (spendState >= 2) return 200000;
+    return rampartSafeHits();
+}
+
+function roomNeedsRampartBootstrap(room) {
+    if (countRampartsBelow(room, rampartHitsFloor()) > 0) return true;
     const sites = room.constructionSites || [];
     for (let i = 0; i < sites.length; i++) {
         const t = sites[i].structureType;
-        if (t === STRUCTURE_RAMPART || t === STRUCTURE_WALL) {
-            work++;
-            if (work >= SECOND_WALLER_WORK) return true;
-        }
+        if (t === STRUCTURE_RAMPART || t === STRUCTURE_WALL) return true;
     }
     return false;
 }
@@ -93,14 +182,7 @@ function essentialCreepQueue(room) {
     if (!spawnState.throttleReady(spawnState.essentialTick, room.name, spawnState.ESSENTIAL_INTERVAL)) return;
     const energyState = spawnEnergyState(room);
 
-    if ((room.memory.defenseCooldown || 0) > Game.time || room.memory.earlyWarning) {
-        let targetAmount = room.hostileCreeps.length ? room.hostileCreeps.length : 2;
-        if (targetAmount > 6) targetAmount = 6;
-        queueCreepIfNeeded({
-            room, role: 'defender', priority: PRIORITIES.defender,
-            numberNeeded: targetAmount, misc: {boosts: [ATTACK, RANGED_ATTACK]}
-        });
-    }
+    queueRoomDefenders(room);
 
     if (room.memory.testDefense) {
         let targetAmount = room.hostileCreeps.length ? room.hostileCreeps.length : 2;
@@ -179,18 +261,34 @@ function essentialCreepQueue(room) {
         } catch (e) { /* optional */
         }
         const bootstrap = roomNeedsRampartBootstrap(room) || missingSeal || barrierSites > 0;
-        // Climbing rooms only keep the seal alive. Thickening to 100k–5M waits for RCL8.
+        const spendState = usableEnergyState(room);
+        const rcl = room.controller.level;
+        const dying = countRampartsBelow(room, rampartHitsFloor());
+        const unsafe = countRampartsBelow(room, rampartSafeHits());
+        const thin = countRampartsBelow(room, wallerThickenHits(rcl, spendState));
+        const sealUnsafe = unsafe > 0;
+        // Stocked rooms dump into the seal. Climbing rooms used to wait for RCL8
+        // even with hundreds of thousands of energy and paper ramparts.
         let wallerCount = 0;
-        if (bootstrap) wallerCount = 1;
-        else if (room.controller.level >= 8) wallerCount = 1;
-        if (energyState >= 1 && bootstrap && (barrierSites >= 5 || missingSeal)) wallerCount = 2;
-        if (room.controller.level < 8 && spareIncome < 10) {
+        if (bootstrap || sealUnsafe) wallerCount = 1;
+        else if (rcl >= 8) wallerCount = 1;
+        else if (spendState >= 2 && thin > 0) wallerCount = 1;
+        if (spendState >= 1 && (dying >= SECOND_WALLER_WORK || barrierSites >= 5 || missingSeal)) {
+            wallerCount = Math.max(wallerCount, 2);
+        }
+        if (spendState >= 2 && thin >= SECOND_WALLER_WORK) wallerCount = Math.max(wallerCount, 2);
+        if (spendState >= 3 && thin > 0) wallerCount = Math.max(wallerCount, 2);
+        if (rcl < 8 && spendState < 2 && spareIncome < 10) {
             wallerCount = Math.min(wallerCount, 1);
         }
         if (wallerCount) {
+            const urgentWalls = bootstrap || sealUnsafe;
+            const pumping = thin > 0 && spendState >= 2;
+            const wallerPriority = urgentWalls ? PRIORITIES.drone + 1
+                : (pumping ? PRIORITIES.upgrader : PRIORITIES.remoteBuilder);
             queueCreepIfNeeded({
                 room, role: 'waller',
-                priority: bootstrap ? PRIORITIES.drone + 1 : PRIORITIES.remoteBuilder,
+                priority: wallerPriority,
                 numberNeeded: wallerCount, misc: {boosts: [WORK]}
             });
         }
@@ -328,4 +426,4 @@ function essentialCreepQueue(room) {
     }
 }
 
-module.exports = {essentialCreepQueue};
+module.exports = {essentialCreepQueue, queueRoomDefenders};

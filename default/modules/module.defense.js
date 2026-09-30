@@ -76,7 +76,13 @@ class DefenseManager {
             let warn;
             for (const dir in exits) {
                 const intel = INTEL[exits[dir]];
-                if (intel && intel.threatLevel > 4) {
+                if (!intel) continue;
+                const threat = intel.threatLevel || 0;
+                if (threat >= 3) {
+                    warn = true;
+                    break;
+                }
+                if (threat >= 2 && intel.owner === MY_USERNAME) {
                     warn = true;
                     break;
                 }
