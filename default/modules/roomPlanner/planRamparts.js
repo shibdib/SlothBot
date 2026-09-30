@@ -39,6 +39,8 @@ const {
     resolveTowerHubList,
     getWalkwaySpots,
     isWalkwayTile,
+    nearPlannedSeal,
+    minDistToRoomExit,
     roomAllowsRcl8DefenseLayer,
     roomSafeForSealConversion,
     roomControllerLevel,
@@ -655,8 +657,11 @@ function rampartBuilder(room, layout = undefined, count = false, options = {}) {
                 if (buildRampartAround(room.mineral.pos)) counter++;
             }
             if (PROTECT_CONTROLLER && room.controller) {
-                if (counter >= 3) return true;
-                if (buildRampartAround(room.controller.pos)) counter++;
+                const cp = room.controller.pos;
+                if (nearPlannedSeal(room, cp.x, cp.y, 3) || minDistToRoomExit(room, cp.x, cp.y) <= 5) {
+                    if (counter >= 3) return true;
+                    if (buildRampartAround(cp)) counter++;
+                }
             }
             if (PROTECT_STRUCTURES && rcl >= 8) {
                 for (let structure of room.structures) {

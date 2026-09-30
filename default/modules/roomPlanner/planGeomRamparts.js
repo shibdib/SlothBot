@@ -1173,15 +1173,52 @@ function structureDistToEdge(x, y) {
     return Math.min(x, y, 49 - x, 49 - y);
 }
 
-function isBorderMinCutStructure(x, y) {
-    return structureDistToEdge(x, y) <= PERIMETER_BUILD_INSET;
+function minDistToRoomExit(room, x, y) {
+    const terrain = Game.map.getRoomTerrain(room.name);
+    let min = Infinity;
+    for (let i = 0; i < 50; i++) {
+        if (!(terrain.get(i, 0) & TERRAIN_MASK_WALL)) {
+            const d = chebyDistance(x, y, i, 0);
+            if (d < min) min = d;
+        }
+        if (!(terrain.get(i, 49) & TERRAIN_MASK_WALL)) {
+            const d = chebyDistance(x, y, i, 49);
+            if (d < min) min = d;
+        }
+        if (!(terrain.get(0, i) & TERRAIN_MASK_WALL)) {
+            const d = chebyDistance(x, y, 0, i);
+            if (d < min) min = d;
+        }
+        if (!(terrain.get(49, i) & TERRAIN_MASK_WALL)) {
+            const d = chebyDistance(x, y, 49, i);
+            if (d < min) min = d;
+        }
+    }
+    return min;
+}
+
+function nearPlannedSeal(room, x, y, dist) {
+    const spots = getPerimeterSpots(room.name);
+    if (!spots || !spots.length) return false;
+    const max = dist != null ? dist : 1;
+    for (let i = 0; i < spots.length; i++) {
+        if (chebyDistance(x, y, spots[i].x, spots[i].y) <= max) return true;
+    }
+    return false;
+}
+
+/** Fighting-line structures only — not every tile near a terrain-backed map edge. */
+function isBorderMinCutStructure(room, x, y) {
+    if (nearPlannedSeal(room, x, y, 1)) return true;
+    if (hasPerimeterSpots(room.name)) return false;
+    return minDistToRoomExit(room, x, y) <= PERIMETER_BUILD_INSET;
 }
 
 function getBorderRampartTiles(room, layout) {
     const tiles = [];
     const seen = new Set();
     const add = (x, y) => {
-        if (!isBorderMinCutStructure(x, y)) return;
+        if (!isBorderMinCutStructure(room, x, y)) return;
         const key = xyKey(x, y);
         if (seen.has(key)) return;
         seen.add(key);
@@ -1366,11 +1403,26 @@ function isOnSourcePad(pos, room) {
     return false;
 }
 
+const PROTECTIVE_UNDERLAY = {
+    [STRUCTURE_SPAWN]: 1,
+    [STRUCTURE_STORAGE]: 1,
+    [STRUCTURE_TERMINAL]: 1,
+    [STRUCTURE_TOWER]: 1,
+    [STRUCTURE_LINK]: 1,
+    [STRUCTURE_LAB]: 1,
+    [STRUCTURE_FACTORY]: 1,
+    [STRUCTURE_NUKER]: 1,
+    [STRUCTURE_OBSERVER]: 1,
+    [STRUCTURE_POWER_SPAWN]: 1,
+    [STRUCTURE_EXTRACTOR]: 1,
+};
+
 function hasBarrierUnderlay(pos) {
-    return pos.lookFor(LOOK_STRUCTURES).some(s =>
-        s.structureType !== STRUCTURE_RAMPART &&
-        s.structureType !== STRUCTURE_WALL &&
-        s.structureType !== STRUCTURE_ROAD);
+    const structs = pos.lookFor(LOOK_STRUCTURES);
+    for (let i = 0; i < structs.length; i++) {
+        if (PROTECTIVE_UNDERLAY[structs[i].structureType]) return true;
+    }
+    return false;
 }
 
 function isNearNewPerimeterSpot(pos, newSpotSet) {
@@ -1424,9 +1476,9 @@ function isRemovableStrayBarrier(pos, room, perimeterSpotSet) {
     if (isOnSourcePad(pos, room)) return false;
     if (isQuadTrapTile(pos, room)) return false;
     if (isWalkwayTile(pos, room)) return false;
-    if (room.controller && pos.isNearTo(room.controller)) return false;
-    if (room.mineral && pos.isNearTo(room.mineral)) return false;
-    if (room.thorium && pos.isNearTo(room.thorium)) return false;
+    if (room.controller && pos.isNearTo(room.controller) && nearPlannedSeal(room, pos.x, pos.y, 2)) return false;
+    if (room.mineral && pos.isNearTo(room.mineral) && nearPlannedSeal(room, pos.x, pos.y, 2)) return false;
+    if (room.thorium && pos.isNearTo(room.thorium) && nearPlannedSeal(room, pos.x, pos.y, 2)) return false;
     return true;
 }
 
@@ -2213,6 +2265,8 @@ module.exports = {
     hasBarrierUnderlay,
     isOnSourcePad,
     getBorderRampartTiles,
+    nearPlannedSeal,
+    minDistToRoomExit,
     shouldBuildPerimeterTile,
     choosePerimeterBarrierType,
     getRampartWalkCorridors,
