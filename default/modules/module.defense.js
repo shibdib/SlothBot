@@ -137,7 +137,7 @@ class DefenseManager {
             const rampart = ramparts[i];
             const wantPublic = !close.has(rampart.id);
             if (rampart.isPublic !== wantPublic) rampart.setPublic(wantPublic);
-            if (wantPublic && rampart.pos.checkForObstacleStructure()) rampart.setPublic(false);
+            if (wantPublic && rampartCoversObstacle(room, rampart)) rampart.setPublic(false);
         }
     }
 
@@ -249,13 +249,37 @@ class DefenseManager {
     }
 }
 
+function obstaclePosSet(room) {
+    if (room._obstaclePosTick === Game.time && room._obstaclePosSet) return room._obstaclePosSet;
+    const set = new Set();
+    const structs = room.structures || [];
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (!s || !s.pos) continue;
+        if (OBSTACLE_OBJECT_TYPES.includes(s.structureType)) set.add(s.pos.x + 'x' + s.pos.y);
+    }
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        const s = sites[i];
+        if (!s || !s.pos) continue;
+        if (OBSTACLE_OBJECT_TYPES.includes(s.structureType)) set.add(s.pos.x + 'x' + s.pos.y);
+    }
+    room._obstaclePosTick = Game.time;
+    room._obstaclePosSet = set;
+    return set;
+}
+
+function rampartCoversObstacle(room, rampart) {
+    return obstaclePosSet(room).has(rampart.pos.x + 'x' + rampart.pos.y);
+}
+
 function setRampartsPublic(room, ramparts, wantPublic) {
     const state = wantPublic ? 'open' : 'closed';
     if (room._rampartAccessState === state && room._rampartAccessCount === ramparts.length) return;
     for (let i = 0; i < ramparts.length; i++) {
         const rampart = ramparts[i];
         let publicNow = wantPublic;
-        if (publicNow && rampart.pos.checkForObstacleStructure()) publicNow = false;
+        if (publicNow && rampartCoversObstacle(room, rampart)) publicNow = false;
         if (rampart.isPublic !== publicNow) rampart.setPublic(publicNow);
     }
     room._rampartAccessState = state;

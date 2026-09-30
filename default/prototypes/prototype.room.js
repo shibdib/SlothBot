@@ -1680,6 +1680,14 @@ Room.prototype.determineBestAttackRoute = function (origin) {
 
 let invaderAlert = {};
 
+function ownedWithinLinear(roomName, maxDist) {
+    const owned = typeof MY_ROOMS !== 'undefined' ? MY_ROOMS : [];
+    for (let i = 0; i < owned.length; i++) {
+        if (Game.map.getRoomLinearDistance(roomName, owned[i]) <= maxDist) return true;
+    }
+    return false;
+}
+
 Room.prototype.invaderCheck = function () {
     if (!INTEL[this.name]) return false;
     const roomData = INTEL[this.name];
@@ -1691,7 +1699,9 @@ Room.prototype.invaderCheck = function () {
 
     const {hostileCreeps, friendlyCreeps} = this;
 
-    if ((roomData.owner && roomData.owner !== MY_USERNAME) || (roomData.reservation && roomData.reservation !== MY_USERNAME) || findClosestOwnedRoom(this.name, true) > 2) {
+    const foreignOwner = roomData.owner && roomData.owner !== MY_USERNAME;
+    const foreignRes = roomData.reservation && roomData.reservation !== MY_USERNAME;
+    if (foreignOwner || foreignRes || !ownedWithinLinear(this.name, 2)) {
         Object.assign(roomData, {
             numberOfHostiles: undefined, alertEmail: undefined, friendlyPower: undefined,
             hostilePower: undefined, requestingSupport: undefined, invaderTTL: undefined,

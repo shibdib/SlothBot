@@ -467,17 +467,35 @@ function shouldStarveHubUpgraders(room) {
     const mem = Memory.season;
     if (!mem || !mem.hubs || mem.hubs.indexOf(room.name) === -1) return false;
     if (room.controller.level < 6) return false;
+    // Surplus on the controller. A stuffed hub that refuses to upgrade just
+    // parks energy; funnel to harvest rooms is a separate pipe.
+    let usable = 0;
+    try {
+        usable = require('spawnFlow').usableEnergyState(room);
+    } catch (e) {
+        usable = room.energyState || 0;
+    }
+    if (usable >= 2) return false;
+
     const owned = typeof MY_ROOMS !== 'undefined' ? MY_ROOMS : [];
+    let lowerWithThorium = false;
+    let otherRcl6 = false;
     for (let i = 0; i < owned.length; i++) {
         if (owned[i] === room.name) continue;
         const other = Game.rooms[owned[i]];
         if (!other || !other.controller || !other.controller.my) continue;
-        if (other.controller.level >= 6) continue;
+        if (other.controller.level >= 6) {
+            otherRcl6 = true;
+            continue;
+        }
         const amt = (typeof INTEL !== 'undefined' && INTEL[owned[i]] && INTEL[owned[i]].thoriumAmount);
         const node = other.thorium && other.thorium.mineralAmount;
-        if ((amt != null && amt > 0) || (node > 0)) return true;
+        if ((amt != null && amt > 0) || (node > 0)) lowerWithThorium = true;
     }
-    return false;
+    // Last RCL6 needs to climb for the second spawn. Hold energy only when
+    // another hub can already cover that and this room is below target.
+    if (!otherRcl6) return false;
+    return lowerWithThorium;
 }
 
 function isSeasonHub(roomName) {

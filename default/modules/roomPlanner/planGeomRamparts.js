@@ -1321,20 +1321,26 @@ function isPerimeterHolePlaceable(room, pos) {
 }
 
 function perimeterHasMissingBuilt(room) {
+    if (room._missingSealTick === Game.time && room._missingSeal !== undefined) return room._missingSeal;
     const spots = getPerimeterSpots(room.name);
-    if (!spots.length) return false;
-    const built = getBuiltBarrierKeySet(room);
-    for (let i = 0; i < spots.length; i++) {
-        const p = spots[i];
-        if (built.has(xyKey(p.x, p.y))) continue;
-        const pos = new RoomPosition(p.x, p.y, room.name);
-        const why = shouldBuildPerimeterTile(pos, room);
-        // Never-buildable / already sealed: do not keep the room "incomplete".
-        if (why === 'unbuildable' || why === 'denylist' || why === 'terrainWall' || why === 'towerHub') continue;
-        if (why === 'hasRampart' || why === 'hasBarrier' || why === 'hasBarrierSite') continue;
-        return true;
+    let missing = false;
+    if (spots.length) {
+        const built = getBuiltBarrierKeySet(room);
+        for (let i = 0; i < spots.length; i++) {
+            const p = spots[i];
+            if (built.has(xyKey(p.x, p.y))) continue;
+            const pos = new RoomPosition(p.x, p.y, room.name);
+            const why = shouldBuildPerimeterTile(pos, room);
+            // Never-buildable / already sealed: do not keep the room "incomplete".
+            if (why === 'unbuildable' || why === 'denylist' || why === 'terrainWall' || why === 'towerHub') continue;
+            if (why === 'hasRampart' || why === 'hasBarrier' || why === 'hasBarrierSite') continue;
+            missing = true;
+            break;
+        }
     }
-    return false;
+    room._missingSealTick = Game.time;
+    room._missingSeal = missing;
+    return missing;
 }
 
 /** True when at least one seal hole can actually be sited this tick. */

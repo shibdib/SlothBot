@@ -62,12 +62,12 @@ module.exports.towerController = function (room) {
         const combatBarriers = [];
         if (hasHostiles) {
             const seen = new Set();
+            const barriers = room.barriers || [];
             for (let h = 0; h < hostiles.length; h++) {
-                const near = hostiles[h].pos.findInRange(FIND_STRUCTURES, COMBAT_BARRIER_RANGE);
+                const near = hostiles[h].pos.findInRange(barriers, COMBAT_BARRIER_RANGE);
                 for (let i = 0; i < near.length; i++) {
                     const b = near[i];
                     if (!b || seen.has(b.id)) continue;
-                    if (b.structureType !== STRUCTURE_RAMPART && b.structureType !== STRUCTURE_WALL) continue;
                     if (!(b.hits < CRITICAL_BARRIER_HP)) continue;
                     seen.add(b.id);
                     combatBarriers.push(b);
@@ -196,8 +196,9 @@ module.exports.towerController = function (room) {
                 keep = require('planGeomRoads').getOwnedRoadKeepSet(room);
             } catch (e) { /* ignore */
             }
-            repairCandidates = room.structures.filter((s) => {
-                if (s.structureType !== STRUCTURE_ROAD || s.hits >= s.hitsMax * 0.5) return false;
+            const roads = room.roads || [];
+            repairCandidates = roads.filter((s) => {
+                if (!s || s.hits >= s.hitsMax * 0.5) return false;
                 return !keep || keep.has(s.pos.x + 'x' + s.pos.y);
             }).sort(
                 (a, b) => (a.hits / a.hitsMax) - (b.hits / b.hitsMax)

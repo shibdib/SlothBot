@@ -1559,15 +1559,37 @@ let globals = function () {
     }
 
     // Config
+    let boostAmountSets = null;
+
+    function getBoostAmountSets() {
+        if (boostAmountSets) return boostAmountSets;
+        boostAmountSets = {
+            double: new Set([
+                ...(typeof LAB_WAR_PRIORITY !== 'undefined' ? LAB_WAR_PRIORITY : []),
+                ...(typeof LAB_PEACE_PRIORITY !== 'undefined' ? LAB_PEACE_PRIORITY : []),
+                ...(typeof BUY_THESE_BOOSTS !== 'undefined' ? BUY_THESE_BOOSTS : []),
+            ]),
+            full: new Set([
+                ...(typeof TIER_3_BOOSTS !== 'undefined' ? TIER_3_BOOSTS : []),
+                ...(typeof BASE_COMPOUNDS !== 'undefined' ? BASE_COMPOUNDS : []),
+            ]),
+            half: new Set([
+                ...(typeof TIER_2_BOOSTS !== 'undefined' ? TIER_2_BOOSTS : []),
+                ...(typeof TIER_1_BOOSTS !== 'undefined' ? TIER_1_BOOSTS : []),
+            ]),
+        };
+        return boostAmountSets;
+    }
+
     global.BOOST_AMOUNT = function (room, boost) {
         const base = room.level === 6 ? 5000 : room.level === 7 ? 25000 : 50000;
         if (!boost) return base;
         // T3 is the end-goal stockpile (largest target). T1/T2 are intermediate —
         // we want plenty for conversion and direct-use boosting, but at half the volume.
-        if (LAB_WAR_PRIORITY.includes(boost) || LAB_PEACE_PRIORITY.includes(boost) || BUY_THESE_BOOSTS.includes(boost)) return base * 2;
-        if (TIER_3_BOOSTS.includes(boost) || BASE_COMPOUNDS.includes(boost)) return base;
-        if (TIER_2_BOOSTS.includes(boost)) return Math.floor(base * 0.5);
-        if (TIER_1_BOOSTS.includes(boost)) return Math.floor(base * 0.5);
+        const sets = getBoostAmountSets();
+        if (sets.double.has(boost)) return base * 2;
+        if (sets.full.has(boost)) return base;
+        if (sets.half.has(boost)) return Math.floor(base * 0.5);
         return base;
     };
     global.DUMP_AMOUNT = 50000; // Fills buys (or if overflowing it will offload to other terminals)

@@ -421,15 +421,21 @@ class FactoryControl {
             (room.terminal ? room.terminal.store.getFreeCapacity() : 0);
         const spaceTight = totalFree < FACTORY_MIN_FREE_SPACE;
 
-        // Highest deficit first. Unpack uses keep (REACTION_AMOUNT); bars use dump cap.
-        const deficitSort = (a, b) => {
-            return (productionCap(b) - room.store(b)) - (productionCap(a) - room.store(a));
+        const byDeficit = (list) => {
+            const scored = [];
+            for (let i = 0; i < list.length; i++) {
+                const resource = list[i];
+                scored.push({resource, deficit: productionCap(resource) - (room.store(resource) || 0)});
+            }
+            scored.sort((a, b) => b.deficit - a.deficit);
+            return scored;
         };
 
         // Labs need the mineral, not the bar. Beats battery packing.
-        for (const resource of unpackMinerals().sort(deficitSort)) {
-            if (this.isValidProductionTarget(resource, room, factoryLevel)) {
-                this.setProduction(factory, resource, 'decompressing');
+        const unpack = byDeficit(unpackMinerals());
+        for (let i = 0; i < unpack.length; i++) {
+            if (this.isValidProductionTarget(unpack[i].resource, room, factoryLevel)) {
+                this.setProduction(factory, unpack[i].resource, 'decompressing');
                 return;
             }
         }
@@ -441,9 +447,15 @@ class FactoryControl {
         }
 
         // Compression frees space; still run it when storage is tight.
-        for (const resource of [...COMPRESSED_COMMODITIES].filter(r => r !== RESOURCE_BATTERY).sort(deficitSort)) {
-            if (this.isValidProductionTarget(resource, room, factoryLevel)) {
-                this.setProduction(factory, resource, 'compressing');
+        const compressed = [];
+        const bars = typeof COMPRESSED_COMMODITIES !== 'undefined' ? COMPRESSED_COMMODITIES : [];
+        for (let i = 0; i < bars.length; i++) {
+            if (bars[i] !== RESOURCE_BATTERY) compressed.push(bars[i]);
+        }
+        const pack = byDeficit(compressed);
+        for (let i = 0; i < pack.length; i++) {
+            if (this.isValidProductionTarget(pack[i].resource, room, factoryLevel)) {
+                this.setProduction(factory, pack[i].resource, 'compressing');
                 return;
             }
         }
