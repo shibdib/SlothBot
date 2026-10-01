@@ -707,6 +707,7 @@ function findSectorCenterRoute(from, center, options = {}) {
 }
 
 function nativeFindRoute(origin, destination) {
+    if (origin === destination) return [origin];
     const route = Game.map.findRoute(origin, destination);
     if (typeof route === 'number' || !route || !route.length) return [];
     const path = [];
@@ -844,6 +845,8 @@ function deleteRoute(from, to) {
 module.exports = {
 
     findRoute,
+
+    nativeFindRoute,
 
     findSectorCenterRoute,
 

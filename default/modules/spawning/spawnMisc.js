@@ -8,7 +8,7 @@ const spawnState = require('spawnState');
 const {getFlowContext, spawnEnergyState} = require('spawnFlow');
 const {getCreepCount, getBodyAbilityPower} = require('spawnCounts');
 const {queueCreepIfNeeded, clearRoomRoleQueue, clearOpQueueRole} = require('spawnQueue');
-const {roomHasStableWorkingSet} = require('bodyHelpers');
+const {roomHasStableWorkingSet, roomInSpawnRecovery} = require('bodyHelpers');
 
 function liveExtractorContainer(room, mineralPos) {
     if (!room || !mineralPos) return null;
@@ -202,6 +202,7 @@ function findNeedyBorderPatrol(roomName) {
 }
 
 function miscCreepQueue(room) {
+    if (roomInSpawnRecovery(room)) return;
     if (!spawnState.throttleReady(spawnState.miscTick, room.name, spawnState.MISC_INTERVAL)) return;
     const energyState = spawnEnergyState(room);
     const rcl = (room.controller && room.controller.level) || room.level || 0;

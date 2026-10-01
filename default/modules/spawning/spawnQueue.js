@@ -8,7 +8,7 @@ const generator = require('module.bodyGenerator');
 const {getCreepCount, creepExpiringSoon, invalidateCreepCountCache} = require('spawnCounts');
 const {collectGlobalOperations, releaseAssignmentIfStuck, generatedBodyMissingBoosts} = require('spawnOperations');
 const {usableEnergyState} = require('spawnFlow');
-const {roomInSpawnRecovery} = require('bodyHelpers');
+const {roomInSpawnRecovery, isRecoverySpawnRole} = require('bodyHelpers');
 const {roleNamePrefix} = require('prototype.creep');
 
 let queueCache = {};
@@ -127,7 +127,8 @@ function queueCreepIfNeeded(spawnInfo) {
     // low TTL is not a replacement signal (renew in place).
     if (spawnInfo.role === 'hubManager' && count >= spawnInfo.numberNeeded) return false;
 
-    const expireReplace = spawnInfo.role !== 'hubManager'
+    const expireReplace = !spawnInfo.noExpireReplace
+        && spawnInfo.role !== 'hubManager'
         && count <= spawnInfo.numberNeeded
         && creepExpiringSoon(spawnInfo.room, spawnInfo.role, spawnInfo.destination, spawnInfo.operation, spawnInfo.colony, assignment, waveWait);
     if (count < spawnInfo.numberNeeded || expireReplace) {
@@ -153,6 +154,9 @@ function queueCreep(room = undefined, priority, options = {}, global = undefined
     if (typeof cache !== 'object') cache = {};
 
     const cacheKey = queueCacheKey(options.role, options.destination, options.other, options.misc, options.operation, options.assignment);
+    const siblingOther = Object.assign({}, options.other || {}, {reboot: !(options.other && options.other.reboot)});
+    const siblingKey = queueCacheKey(options.role, options.destination, siblingOther, options.misc, options.operation, options.assignment);
+    if (siblingKey !== cacheKey && cache[siblingKey]) delete cache[siblingKey];
 
     if (cache[cacheKey] && cache[cacheKey].priority <= priority) {
         if (options.numberNeeded) cache[cacheKey].numberNeeded = options.numberNeeded;
@@ -336,8 +340,13 @@ function computeSortPriority(item, room) {
 
 function prepareQueueItems(merged, room) {
     const items = [];
+    const recovery = roomInSpawnRecovery(room);
     for (const key in merged) {
         const creep = merged[key];
+        if (recovery) {
+            if (creep.operation || !isRecoverySpawnRole(creep.role)) continue;
+            if (creep.destination && creep.destination !== room.name) continue;
+        }
         const target = creep.destination && (creep.other && creep.other.assignment
             ? creep.other.assignment
             : creep.destination);

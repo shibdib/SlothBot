@@ -1719,22 +1719,33 @@ Room.prototype.invaderCheck = function () {
     const roomData = INTEL[this.name];
     const previousCheck = roomData.lastInvaderCheck || Game.time;
 
-    const cooldown = (roomData.numberOfHostiles || roomData.threatLevel) ? 3 : 15;
-    if (roomData.lastInvaderCheck && roomData.lastInvaderCheck + cooldown > Game.time) return false;
-    roomData.lastInvaderCheck = Game.time;
-
-    const {hostileCreeps, friendlyCreeps} = this;
-
-    const foreignOwner = roomData.owner && roomData.owner !== MY_USERNAME;
-    const foreignRes = roomData.reservation && roomData.reservation !== MY_USERNAME;
+    // Live controller beats stale INTEL.owner — cacheRoomIntel may not have
+    // run yet this tick, and a neighbor's garrison must not stamp threatLevel.
+    const controller = this.controller;
+    const owner = controller ? (controller.owner && controller.owner.username) : roomData.owner;
+    const reservation = controller
+        ? (controller.reservation && controller.reservation.username)
+        : roomData.reservation;
+    const foreignOwner = owner && owner !== MY_USERNAME;
+    const foreignRes = reservation && reservation !== MY_USERNAME;
     if (foreignOwner || foreignRes || !ownedWithinLinear(this.name, 2)) {
+        const oldSkip = INTEL[this.name];
         Object.assign(roomData, {
             numberOfHostiles: undefined, alertEmail: undefined, friendlyPower: undefined,
             hostilePower: undefined, requestingSupport: undefined, invaderTTL: undefined,
             roomHeat: undefined, threatLevel: undefined, hostileOwners: undefined
         });
+        roomData.lastInvaderCheck = Game.time;
+        INTEL[this.name] = roomData;
+        if (global.updateIntelIndex) global.updateIntelIndex(this.name, oldSkip, roomData);
         return false;
     }
+
+    const cooldown = (roomData.numberOfHostiles || roomData.threatLevel) ? 3 : 15;
+    if (roomData.lastInvaderCheck && roomData.lastInvaderCheck + cooldown > Game.time) return false;
+    roomData.lastInvaderCheck = Game.time;
+
+    const {hostileCreeps, friendlyCreeps} = this;
 
     if (!hostileCreeps.length) {
         if (roomData.lastInvaderSighting) roomData.lastInvaderSighting = undefined;

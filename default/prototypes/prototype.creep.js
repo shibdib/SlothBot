@@ -396,6 +396,14 @@ Object.defineProperty(Creep.prototype, "idle", {
             return heap.idle;
         }
 
+        // 0-MOVE off a work tile must keep running so they can request a tow.
+        // idleFor used to park them on the spawn apron and block eggs.
+        if (!this.className && !this.hasActiveBodyparts(MOVE) && !isIdleParked(this)) {
+            delete heap.idle;
+            delete heap.idleSet;
+            return 0;
+        }
+
         if (!heap.idleSet) {
             const militaryCreep = this.hasActiveBodyparts(ATTACK) || this.hasActiveBodyparts(RANGED_ATTACK);
             const noMove = !this.hasActiveBodyparts(MOVE);

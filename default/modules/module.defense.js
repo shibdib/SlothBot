@@ -77,6 +77,10 @@ class DefenseManager {
             for (const dir in exits) {
                 const intel = INTEL[exits[dir]];
                 if (!intel) continue;
+                // Other players' rooms always look "hot" (their own garrison).
+                // Only unowned/ours staging next door is an incoming attack.
+                if (intel.owner && intel.owner !== MY_USERNAME) continue;
+                if (intel.reservation && intel.reservation !== MY_USERNAME) continue;
                 const threat = intel.threatLevel || 0;
                 if (threat >= 3) {
                     warn = true;

@@ -26,8 +26,12 @@ class RoleRemoteHarvester {
         this.source = this.resolveSource();
         const dest = this.creep.memory.destination;
         const skGuarded = dest && skGuardRoom(this.creep.memory.colony, dest);
-        // Site completion and SK rooms need a live object, not a 50-tick stale id.
-        if (this.creep.memory.onContainer && Game.time % 50 !== 0
+        // Corridor/travel: the pad is in dest. Resolving it here used to
+        // findInRange(FIND_STRUCTURES) for every RH stacked in a hop room.
+        if (dest && this.creep.room.name !== dest) {
+            this.container = Game.getObjectById(this.creep.memory.containerID)
+                || Game.getObjectById(this.creep.memory.containerSite);
+        } else if (this.creep.memory.onContainer && Game.time % 50 !== 0
             && !this.creep.memory.containerSite && !skGuarded) {
             this.container = Game.getObjectById(this.creep.memory.containerID)
                 || Game.getObjectById(this.creep.memory.containerSite);
@@ -167,7 +171,7 @@ class RoleRemoteHarvester {
         if (dest && skGuardBlocksWork(this.creep.memory.colony, dest)) {
             setHarvestLock(this.creep, false, false);
             if (this.creep.room.name === this.creep.memory.colony) {
-                this.creep.idleFor(10);
+                waitOffSpawn(this.creep);
                 return true;
             }
             this.creep.fleeHome(true);
@@ -231,7 +235,7 @@ class RoleRemoteHarvester {
                 setHarvestLock(this.creep, false, false);
                 if (remoteCombatBlocksMining(dest)) {
                     if (this.creep.room.name === this.creep.memory.colony) {
-                        this.creep.idleFor(10);
+                        waitOffSpawn(this.creep);
                         return;
                     }
                     this.creep.fleeHome(true);
@@ -404,6 +408,84 @@ class RoleRemoteHarvester {
             this.creep.memory.energyId = dropped.id;
         }
     }
+}
+
+const SPAWN_STEP = [
+    [0, -1, TOP], [1, -1, TOP_RIGHT], [1, 0, RIGHT], [1, 1, BOTTOM_RIGHT],
+    [0, 1, BOTTOM], [-1, 1, BOTTOM_LEFT], [-1, 0, LEFT], [-1, -1, TOP_LEFT],
+];
+
+function minSpawnRange(room, x, y) {
+    const spawns = room.spawns || [];
+    let min = 99;
+    for (let i = 0; i < spawns.length; i++) {
+        const s = spawns[i];
+        if (!s || !s.my || !s.pos) continue;
+        const r = Math.max(Math.abs(s.pos.x - x), Math.abs(s.pos.y - y));
+        if (r < min) min = r;
+    }
+    return min;
+}
+
+function onSpawnApron(creep, range) {
+    return minSpawnRange(creep.room, creep.pos.x, creep.pos.y) <= (range || 1);
+}
+
+function tileWalkable(room, x, y) {
+    if (x < 2 || x > 47 || y < 2 || y > 47) return false;
+    if (room.getTerrain().get(x, y) === TERRAIN_MASK_WALL) return false;
+    const hub = room.hub;
+    if (hub && hub.x === x && hub.y === y) return false;
+    return true;
+}
+
+/** Idle remotes were parking on the spawn and blocking eggs. */
+function waitOffSpawn(creep) {
+    const {x, y} = creep.pos;
+    if (x <= 2 || x >= 47 || y <= 2 || y >= 47) {
+        const nx = x <= 2 ? 4 : x >= 47 ? 45 : x;
+        const ny = y <= 2 ? 4 : y >= 47 ? 45 : y;
+        creep.shibMove(new RoomPosition(nx, ny, creep.room.name), {range: 0});
+        return true;
+    }
+    if (onSpawnApron(creep, 2)) {
+        if (stepOffSpawnApron(creep)) return true;
+        creep.shibMove(new RoomPosition(25, 25, creep.room.name), {range: 8});
+        return true;
+    }
+    return creep.idleFor(10);
+}
+
+function stepOffSpawnApron(creep) {
+    const room = creep.room;
+    const {x, y} = creep.pos;
+    for (let i = 0; i < SPAWN_STEP.length; i++) {
+        const nx = x + SPAWN_STEP[i][0];
+        const ny = y + SPAWN_STEP[i][1];
+        if (minSpawnRange(room, nx, ny) <= 2) continue;
+        if (!tileWalkable(room, nx, ny)) continue;
+        if (creep.move(SPAWN_STEP[i][2]) === OK) return true;
+    }
+    let best = null;
+    let bestScore = Infinity;
+    for (let dx = -4; dx <= 4; dx++) {
+        for (let dy = -4; dy <= 4; dy++) {
+            if (!dx && !dy) continue;
+            const nx = x + dx;
+            const ny = y + dy;
+            const spawnRange = minSpawnRange(room, nx, ny);
+            if (spawnRange <= 2) continue;
+            if (!tileWalkable(room, nx, ny)) continue;
+            const score = dx * dx + dy * dy - spawnRange * 4;
+            if (score < bestScore) {
+                bestScore = score;
+                best = {x: nx, y: ny};
+            }
+        }
+    }
+    if (!best) return false;
+    creep.shibMove(new RoomPosition(best.x, best.y, room.name), {range: 0});
+    return true;
 }
 
 function setHarvestLock(creep, onFinishedPad, onWorkTile) {

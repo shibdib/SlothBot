@@ -281,10 +281,7 @@ function placeSourceContainers(room) {
         if (existing) {
             // V1 always wrote distanceToHub when missing (assumes hub). Guard hub.
             if (!source.memory.distanceToHub && room.hub) {
-                try {
-                    source.memory.distanceToHub = source.pos.findPathTo(room.hub).length;
-                } catch (e) { /* ignore */
-                }
+                source.memory.distanceToHub = pathLengthToHub(source.pos, room.hub);
             }
             details.push({source: source.id, status: 'have'});
             continue;
@@ -369,6 +366,38 @@ function getControllerPlacementPositions(room) {
 }
 
 /**
+ * Walk length to hub, once per tile per tick. Sorting used to call findPathTo
+ * on every compare (~n log n pathfinds) and billed 150 CPU as planner:economy.
+ */
+function pathLengthToHub(pos, hub) {
+    if (!pos || !hub) return 0;
+    const room = Game.rooms[pos.roomName];
+    if (room) {
+        if (room._hubPathTick !== Game.time) {
+            room._hubPathTick = Game.time;
+            room._hubPathLen = Object.create(null);
+        }
+        const key = pos.x + '_' + pos.y;
+        if (room._hubPathLen[key] !== undefined) return room._hubPathLen[key];
+        let len;
+        try {
+            const path = pos.findPathTo(hub, {ignoreCreeps: true, maxRooms: 1});
+            len = path && path.length ? path.length : pos.getRangeTo(hub);
+        } catch (e) {
+            len = pos.getRangeTo(hub);
+        }
+        room._hubPathLen[key] = len;
+        return len;
+    }
+    try {
+        const path = pos.findPathTo(hub, {ignoreCreeps: true, maxRooms: 1});
+        return path && path.length ? path.length : pos.getRangeTo(hub);
+    } catch (e) {
+        return pos.getRangeTo(hub);
+    }
+}
+
+/**
  * Sort candidates: closer to hub first (path length), prefer range-1 to controller.
  * @param {Room} room
  * @param {RoomPosition[]} positions
@@ -377,19 +406,19 @@ function getControllerPlacementPositions(room) {
 function sortControllerContainerPositions(room, positions) {
     const hub = room.hub;
     const controller = room.controller;
-    return positions.slice().sort((a, b) => {
-        if (controller) {
-            const ra = a.getRangeTo(controller);
-            const rb = b.getRangeTo(controller);
-            if (ra !== rb) return ra - rb;
-        }
-        if (!hub) return 0;
-        try {
-            return a.findPathTo(hub).length - b.findPathTo(hub).length;
-        } catch (e) {
-            return a.getRangeTo(hub) - b.getRangeTo(hub);
-        }
-    });
+    const scored = [];
+    for (let i = 0; i < positions.length; i++) {
+        const p = positions[i];
+        scored.push({
+            p,
+            rc: controller ? p.getRangeTo(controller) : 0,
+            ph: hub ? pathLengthToHub(p, hub) : 0,
+        });
+    }
+    scored.sort((a, b) => (a.rc - b.rc) || (a.ph - b.ph));
+    const out = [];
+    for (let i = 0; i < scored.length; i++) out.push(scored[i].p);
+    return out;
 }
 
 /**
@@ -787,13 +816,7 @@ function buildSourceLink(room, source) {
 
     // Walk steps, not Chebyshev: a source 6 tiles across walls is still a shuttle slog.
     if (room.hub) {
-        let walk = Infinity;
-        try {
-            const path = sourceContainer.pos.findPathTo(room.hub, {ignoreCreeps: true, maxRooms: 1});
-            if (path && path.length) walk = path.length;
-        } catch (e) {
-            walk = sourceContainer.pos.getRangeTo(room.hub);
-        }
+        const walk = pathLengthToHub(sourceContainer.pos, room.hub);
         if (walk <= 8) {
             return {ok: false, reason: 'near-hub'};
         }

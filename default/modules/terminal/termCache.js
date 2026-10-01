@@ -13,7 +13,7 @@ const state = require('termState');
 const {buildEquivalenceMap} = require('termNetwork');
 
 
-const GLOBAL_ORDERS_TTL = 50;
+const GLOBAL_ORDERS_TTL = 250;
 
 function indexGlobalOrders(orders) {
     const byResource = Object.create(null);

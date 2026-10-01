@@ -14,7 +14,8 @@ const {
     remoteSourcePadBuilt,
     remoteHaulerMinCarry,
     roomNeedsSpawnReboot,
-    roomHasStableWorkingSet
+    roomHasStableWorkingSet,
+    roomInSpawnRecovery
 } = require('bodyHelpers');
 const {remoteBuildersNeeded, colonyNeedsRoadWork} = require('planGeomRoads');
 const remoteMining = require('remoteMining');
@@ -363,7 +364,7 @@ function maybeScoutUnknownExits(room) {
 function roomReadyForRemotes(room) {
     if (!room.controller) return false;
     if (room.level < 2) return false;
-    if (roomNeedsSpawnReboot(room)) return false;
+    if (roomNeedsSpawnReboot(room) || roomInSpawnRecovery(room)) return false;
     return true;
 }
 
@@ -1051,6 +1052,7 @@ function handleInvaderCore(room, remoteName) {
 
 function remoteCreepQueue(room) {
     if (typeof REMOTE_MINING !== 'undefined' && !REMOTE_MINING) return;
+    if (roomInSpawnRecovery(room)) return;
     if (!spawnState.throttleReady(spawnState.remoteTick, room.name, spawnState.REMOTE_INTERVAL)) return;
     maybeScoutUnknownExits(room);
     assignNeighborRemotes(room);

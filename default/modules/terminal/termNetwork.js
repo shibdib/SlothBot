@@ -5,7 +5,7 @@
  */
 
 const state = require('termState');
-const {getRoomKeepAmount, boostSet} = require('termKeep');
+const {getRoomKeepAmount, addRoomKeepDemand, boostSet} = require('termKeep');
 const FactoryControl = require('module.factoryController');
 const profiler = require('tools.profiler');
 
@@ -89,15 +89,12 @@ function collectDemand(resources) {
     const {getRoomEffective, getRoomResourceDemand} = require('termTransfers');
     const demand = {};
     const urgent = [];
+    const resourceSet = resources instanceof Set ? resources : new Set(resources);
 
-    for (const resource of resources) {
-        let need = 0;
-        for (const name of MY_ROOMS) {
-            const room = Game.rooms[name];
-            if (!room) continue;
-            need += getRoomKeepAmount(room, resource);
-        }
-        if (need) demand[resource] = need;
+    for (const name of MY_ROOMS) {
+        const room = Game.rooms[name];
+        if (!room) continue;
+        addRoomKeepDemand(room, demand, resourceSet);
     }
 
     for (const name of MY_ROOMS) {

@@ -33,7 +33,7 @@ const LAB_HUB_INPUT_LOW = 1000;
 const LAB_HUB_INPUT_TARGET = 2500;
 const LAB_OUTPUT_DRAIN_MIN = 500;
 const LAB_OUTPUT_ENERGY_REFILL = 400;
-const WAREHOUSE_PLAN_TTL = 20;
+const WAREHOUSE_PLAN_TTL = 50;
 
 let sellTargetTick = -1;
 let sellTargetsByRoom = null;

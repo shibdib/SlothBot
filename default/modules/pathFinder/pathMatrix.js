@@ -13,7 +13,7 @@ const profiler = require('tools.profiler');
 const {MATRIX_CACHE, ROOM_BASE_MATRIX_CACHE} = require('pathState');
 
 const {hashStructures, applyLookObstaclesToMatrix, lookObstacleHash} = require('pathUtils');
-const {isHomeRoomYieldingSquad} = require('pathTraffic');
+const {isHomeRoomYieldingSquad, getOccupancyPaint} = require('pathTraffic');
 
 // Terrain never changes. Structure-hash misses used to re-walk 2500 tiles.
 const TERRAIN_MATRIX = Object.create(null);
@@ -262,23 +262,43 @@ function getMatrix(roomName, creep, options) {
 }
 
 function addCreepsToMatrix(room, matrix, creep, options) {
+    const paint = getOccupancyPaint(room);
     const skSelf = !!(creep instanceof Creep && creep.memory && creep.memory.role === 'SKAttacker');
-    const occupiedCost = skSelf ? 8 : 100;
-    if (options.ignoreCreeps) {
-        if (creep instanceof Creep && creep.room.name === room.name) {
-            const nearby = creep.pos.findInRange(room.creeps.concat(room.powerCreeps), 5);
-            for (const c of nearby) {
-                if (c.id === creep.id) continue;
-                matrix.set(c.pos.x, c.pos.y, occupiedCost);
-            }
-        }
-    } else {
-        for (const c of room.creeps.concat(room.powerCreeps)) {
-            if (creep && c.id === creep.id) continue;
-            matrix.set(c.pos.x, c.pos.y, occupiedCost);
+    const me = creep && creep.id;
+
+    const walls = paint.walls;
+    for (let i = 0; i < walls.length; i++) {
+        matrix.set(walls[i].x, walls[i].y, 255);
+    }
+
+    if (!options.ignoreCreeps) {
+        const cost = skSelf ? 8 : 255;
+        const all = paint.all;
+        for (let i = 0; i < all.length; i++) {
+            const p = all[i];
+            if (me && p.id === me) continue;
+            if (matrix.get(p.x, p.y) < cost) matrix.set(p.x, p.y, cost);
         }
     }
+
+    applyTowPairMatrix(room, matrix, creep);
     return matrix;
+}
+
+/** Trailer + truck tiles are walls to everyone except the pair. */
+function applyTowPairMatrix(room, matrix, creep) {
+    const creeps = room.myCreeps;
+    if (!creeps || !creeps.length) return;
+    const me = creep && creep.id;
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || !c.memory || !c.pos) continue;
+        const mem = c.memory;
+        if (!(mem.trailer || (mem.towCreep && mem.towDestination))) continue;
+        const partner = mem.trailer || mem.towCreep;
+        const cost = (me === c.id || me === partner) ? 1 : 255;
+        matrix.set(c.pos.x, c.pos.y, cost);
+    }
 }
 
 function addHostilesToMatrix(room, matrix) {

@@ -368,13 +368,13 @@ function buildShuttle(gen) {
 
 function buildStationaryHarvester(gen) {
     const maxWork = Math.max(1, Math.floor((gen.energyAmount - BODYPART_COST[CARRY]) / BODYPART_COST[WORK]));
-    // Early drones (2–4 MOVE) cannot pull a 5W harvester. 0-MOVE only after
-    // storage, when real trucks exist. Walk until then.
-    const move = isColonyEarlyRush(gen.room) ? 1 : 0;
-    if (roomInSpawnRecovery(gen.room, gen.creepInfo) || gen.room.level < 2) {
-        const work = move
-            ? Math.max(1, Math.floor((gen.energyAmount - BODYPART_COST[CARRY] - BODYPART_COST[MOVE]) / BODYPART_COST[WORK]))
-            : maxWork;
+    const recovery = roomInSpawnRecovery(gen.room, gen.creepInfo);
+    // Early drones (2–4 MOVE) cannot pull a 5W harvester. Cheap recovery
+    // haulers are loaded filling the spawn, so they never tow. Walk until
+    // a real truck exists.
+    const move = (isColonyEarlyRush(gen.room) || recovery || gen.room.level < 2) ? 1 : 0;
+    if (recovery || gen.room.level < 2) {
+        const work = Math.max(1, Math.floor((gen.energyAmount - BODYPART_COST[CARRY] - BODYPART_COST[MOVE]) / BODYPART_COST[WORK]));
         return {work, carry: 1, move};
     }
     const baseSaturation = Math.ceil(SOURCE_ENERGY_CAPACITY / (HARVEST_POWER * ENERGY_REGEN_TIME));

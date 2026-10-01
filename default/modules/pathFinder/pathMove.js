@@ -10,7 +10,7 @@
 
 
 const profiler = require('tools.profiler');
-const {DEFAULT_MAXOPS, MAZE_MAXOPS, STATE_STUCK} = require('pathState');
+const {DEFAULT_MAXOPS, MAZE_MAXOPS, STATE_REPATH} = require('pathState');
 
 const {
     normalizePos, clearTrailerTowState,
@@ -193,11 +193,14 @@ const {getMatrix, skAdviseStep, skStepOut} = require('pathMatrix');
 const {
     creepWinsTraffic,
     findOccupyingCreep,
+    tileOccupant,
     findYieldDirection,
     yieldOccupant,
     isBumperCandidate,
     isHomeRoomYieldingSquad,
     markMoveBlocked,
+    tryTrafficSwap,
+    tryStepAround,
 } = require('pathTraffic');
 
 function shibMove(creep, heading, options = {}, pathOnly = false) {
@@ -389,22 +392,15 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
         }
     }
 
-    // Stuck detection
-    if (pathState.pathPosTime >= STATE_STUCK) {
+    // PathFinder around creeps only after local bump/swap/step-around has failed.
+    if (pathState.pathPosTime >= STATE_REPATH) {
         if (creepBumping(creep, pathState, options)) {
             if (pathState) pathState.pathPosTime--;
             return;
         }
-        if (!creep.memory._shibStuckRepath || creep.memory._shibStuckRepath + 10 < Game.time) {
-            creep.memory._shibStuckRepath = Game.time;
-            pathState = ensureShibMove(creep);
-            pathState.pathPosTime = 0;
-            delete pathState.path;
-            delete pathState.pathPos;
-            const stuckOptions = Object.assign({}, options, {ignoreCreeps: false, useCache: false});
-            return shibPath(creep, heading, pathState, origin, target, stuckOptions);
-        }
-        return false;
+        const blocked = nextPosFromPath(pathState, creep);
+        if (blocked && tryStepAround(creep, blocked, heading)) return;
+        return repathAroundCreeps(creep, heading, pathState, origin, target, options);
     }
 
     // Execute existing path
@@ -540,6 +536,21 @@ function executePath(creep, pathInfo, options, origin, heading, target) {
     const nextPos = creep.pos.positionAtDirection(nextDirection);
 
     if (pathInfo.pathPosTime && handleBarrier(creep, nextPos, options)) return true;
+
+    if (nextPos && nextPos.roomName === creep.room.name) {
+        const occupant = tileOccupant(creep.room, nextPos, creep.id);
+        if (occupant && creep.memory.trailer !== occupant.id) {
+            const standing = occupant.pos.x === nextPos.x && occupant.pos.y === nextPos.y
+                && occupant.pos.roomName === nextPos.roomName;
+            if (standing && creepBumping(creep, pathInfo, options)) return true;
+            if (tryStepAround(creep, nextPos, heading)) return true;
+            if (pathInfo.pathPosTime >= STATE_REPATH) {
+                const rerouted = repathAroundCreeps(creep, heading, pathInfo, origin, target, options);
+                if (rerouted) return rerouted;
+            }
+            return true;
+        }
+    }
 
     const moveResult = creep.move(nextDirection);
     if (moveResult === OK || moveResult === ERR_TIRED) {
@@ -799,6 +810,25 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
 }
 
 
+function nextPosFromPath(pathInfo, creep) {
+    if (!pathInfo || !pathInfo.path || !pathInfo.path.length || !creep || !creep.pos) return null;
+    const dir = parseInt(pathInfo.path[0], 10);
+    return dir ? creep.pos.positionAtDirection(dir) : null;
+}
+
+function repathAroundCreeps(creep, heading, pathInfo, origin, target, options) {
+    if (creep.memory._shibStuckRepath === Game.time) return false;
+    if (creep.memory._shibStuckRepath && creep.memory._shibStuckRepath + 10 >= Game.time) {
+        return false;
+    }
+    creep.memory._shibStuckRepath = Game.time;
+    pathInfo.pathPosTime = 0;
+    delete pathInfo.path;
+    delete pathInfo.pathPos;
+    const around = Object.assign({}, options, {ignoreCreeps: false, useCache: false});
+    return shibPath(creep, heading, pathInfo, origin, target || heading, around);
+}
+
 /**
  * Stuck recovery when the next path tile is blocked.
  * Returns true only if this tick issued a move that can free progress.
@@ -824,6 +854,12 @@ function creepBumping(creep, pathInfo, options) {
     if (tryPullSwapThrough(creep, bumpCreep, nextDirection)) {
         if (ICONS?.traffic) bumpCreep.say(ICONS.traffic, true);
         markMoveBlocked(bumpCreep);
+        return true;
+    }
+
+    // 1b) Head-on MOVE swap when the blocker wants our tile.
+    if (tryTrafficSwap(creep, bumpCreep, nextDirection)) {
+        if (ICONS?.traffic) bumpCreep.say(ICONS.traffic, true);
         return true;
     }
 

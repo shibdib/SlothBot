@@ -1350,49 +1350,62 @@ function resolveControllerContainer(room, syncMemory = false) {
 }
 
 
+let sourceAdjTick = -1;
+const sourceAdjContainers = Object.create(null);
+const sourceAdjSites = Object.create(null);
+
+function resetSourceAdjCaches() {
+    if (typeof Game === 'undefined' || sourceAdjTick === Game.time) return;
+    sourceAdjTick = Game.time;
+    for (const k in sourceAdjContainers) delete sourceAdjContainers[k];
+    for (const k in sourceAdjSites) delete sourceAdjSites[k];
+}
+
 function sourceContainersAdjacent(source) {
     if (!source) return [];
-    const seen = new Set();
+    resetSourceAdjCaches();
+    const cached = sourceAdjContainers[source.id];
+    if (cached) return cached;
     const out = [];
-    const add = (s) => {
-        if (!s || s.structureType !== STRUCTURE_CONTAINER || !s.pos.isNearTo(source) || seen.has(s.id)) return;
-        seen.add(s.id);
-        out.push(s);
-    };
-    if (global.posStructuresInRange) {
-        for (const s of global.posStructuresInRange(source.pos, 1, {filter: {structureType: STRUCTURE_CONTAINER}})) add(s);
-    }
     const room = Game.rooms[source.pos.roomName];
-    if (room) {
-        for (const s of source.pos.findInRange(FIND_STRUCTURES, 1, {filter: {structureType: STRUCTURE_CONTAINER}})) add(s);
-        if (room.containers) {
-            for (const s of room.containers) {
-                if (s.pos.isNearTo(source)) add(s);
-            }
+    const list = room && room.containers;
+    if (list && list.length) {
+        for (let i = 0; i < list.length; i++) {
+            const s = list[i];
+            if (s && s.structureType === STRUCTURE_CONTAINER && s.pos.isNearTo(source)) out.push(s);
+        }
+    } else if (global.posStructuresInRange) {
+        const nearby = global.posStructuresInRange(source.pos, 1, {filter: {structureType: STRUCTURE_CONTAINER}});
+        for (let i = 0; i < nearby.length; i++) {
+            const s = nearby[i];
+            if (s && s.structureType === STRUCTURE_CONTAINER && s.pos.isNearTo(source)) out.push(s);
         }
     }
+    sourceAdjContainers[source.id] = out;
     return out;
 }
 
 function sourceContainerSitesAdjacent(source) {
     if (!source) return [];
-    const seen = new Set();
+    resetSourceAdjCaches();
+    const cached = sourceAdjSites[source.id];
+    if (cached) return cached;
     const out = [];
-    const add = (s) => {
-        if (!s || s.structureType !== STRUCTURE_CONTAINER || !s.pos.isNearTo(source) || seen.has(s.id)) return;
-        seen.add(s.id);
-        out.push(s);
-    };
-    if (global.posConstructionSitesInRange) {
-        for (const s of global.posConstructionSitesInRange(source.pos, 1, {filter: {structureType: STRUCTURE_CONTAINER}})) add(s);
-    }
     const room = Game.rooms[source.pos.roomName];
-    if (room) {
-        for (const s of source.pos.findInRange(FIND_CONSTRUCTION_SITES, 1, {filter: {structureType: STRUCTURE_CONTAINER}})) add(s);
-        if (room.constructionSites) {
-            for (const s of room.constructionSites) add(s);
+    const list = room && room.constructionSites;
+    if (list && list.length) {
+        for (let i = 0; i < list.length; i++) {
+            const s = list[i];
+            if (s && s.structureType === STRUCTURE_CONTAINER && s.pos.isNearTo(source)) out.push(s);
+        }
+    } else if (global.posConstructionSitesInRange) {
+        const nearby = global.posConstructionSitesInRange(source.pos, 1, {filter: {structureType: STRUCTURE_CONTAINER}});
+        for (let i = 0; i < nearby.length; i++) {
+            const s = nearby[i];
+            if (s && s.structureType === STRUCTURE_CONTAINER && s.pos.isNearTo(source)) out.push(s);
         }
     }
+    sourceAdjSites[source.id] = out;
     return out;
 }
 
@@ -1510,13 +1523,32 @@ function containerCandidatePositions(source) {
 /** Place a source-container site if none exists. Harvester still harvests; builders build. */
 function ensureSourceContainerSite(source, room) {
     if (!source) return null;
+    if (source._ensuredSiteTick === Game.time && source._ensuredSite !== undefined) {
+        return source._ensuredSite;
+    }
     room = room || Game.rooms[source.pos.roomName];
     const built = resolveSourceContainer(source, room);
-    if (built) return built;
+    if (built) {
+        source._ensuredSiteTick = Game.time;
+        source._ensuredSite = built;
+        return built;
+    }
     const existing = resolveSourceContainerSite(source);
-    if (existing) return existing;
-    if (!room || !canPlaceConstructionSite(room)) return null;
-    if (!canPlaceStructureType(room, STRUCTURE_CONTAINER) && !freeRemoteContainerSlot(room)) return null;
+    if (existing) {
+        source._ensuredSiteTick = Game.time;
+        source._ensuredSite = existing;
+        return existing;
+    }
+    if (!room || !canPlaceConstructionSite(room)) {
+        source._ensuredSiteTick = Game.time;
+        source._ensuredSite = null;
+        return null;
+    }
+    if (!canPlaceStructureType(room, STRUCTURE_CONTAINER) && !freeRemoteContainerSlot(room)) {
+        source._ensuredSiteTick = Game.time;
+        source._ensuredSite = null;
+        return null;
+    }
 
     const spots = containerCandidatePositions(source);
     for (let i = 0; i < spots.length; i++) {
@@ -1524,16 +1556,25 @@ function ensureSourceContainerSite(source, room) {
         if (buildPos.checkForWall() || buildPos.checkForObstacleStructure()) continue;
         const existingSite = buildPos.checkForConstructionSites();
         if (existingSite) {
-            if (existingSite.structureType === STRUCTURE_CONTAINER) return existingSite;
+            if (existingSite.structureType === STRUCTURE_CONTAINER) {
+                source._ensuredSiteTick = Game.time;
+                source._ensuredSite = existingSite;
+                return existingSite;
+            }
             if (existingSite.structureType === STRUCTURE_ROAD && i === 0) {
                 existingSite.remove();
             }
             continue;
         }
         if (tryCreateConstructionSite(buildPos, STRUCTURE_CONTAINER) === OK) {
-            return resolveSourceContainerSite(source);
+            const placed = resolveSourceContainerSite(source);
+            source._ensuredSiteTick = Game.time;
+            source._ensuredSite = placed;
+            return placed;
         }
     }
+    source._ensuredSiteTick = Game.time;
+    source._ensuredSite = null;
     return null;
 }
 

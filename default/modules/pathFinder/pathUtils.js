@@ -50,7 +50,9 @@ function stripLegacyShibMemory() {
 
 // Stall and handoff state. Kept off Memory — those writes were paid every tow tick.
 const TOW_RUNTIME = Object.create(null);
-const MAX_TOW_PLAINS_GAP = 15;
+// Plains ticks between steps while pulling. 15 let 1-MOVE drones crawl a
+// 5W harvester and stall the bunker. 2 is a slow step, still a real truck.
+const MAX_TOW_PLAINS_GAP = 2;
 
 function forgetMem(mem, key) {
     if (mem && mem[key] !== undefined) mem[key] = undefined;
@@ -155,11 +157,29 @@ function towPullStats(truck, trailerWeight) {
     return {move, margin, gap: towPlainsGap(move, weight)};
 }
 
+function truckWeightForTow(creep, empty) {
+    if (!creep) return 0;
+    return empty ? bodyMoveWeight(creep) : getCreepMoveWeight(creep);
+}
+
+/** Spawn gate: body can pull this trailer weight when empty. */
 function canHaulEmptyWeight(creep, trailerWeight) {
-    if (!creep || creep.spawning || !creep.hasActiveBodyparts || !creep.hasActiveBodyparts(MOVE)) return false;
+    return canMoveTrailerWeight(creep, trailerWeight, true);
+}
+
+/** Live pull: MOVE covers body + current cargo + trailer within MAX_TOW_PLAINS_GAP. */
+function canMoveTrailerWeight(creep, trailerWeight, empty) {
+    if (!creep || creep.spawning || creep.className) return false;
+    if (!creep.hasActiveBodyparts || !creep.hasActiveBodyparts(MOVE)) return false;
     if (isCombatTowExempt(creep)) return false;
     const move = creep.getActiveBodyparts(MOVE);
-    return towPlainsGap(move, bodyMoveWeight(creep) + (trailerWeight || 0)) <= MAX_TOW_PLAINS_GAP;
+    const weight = truckWeightForTow(creep, empty) + (trailerWeight || 0);
+    return towPlainsGap(move, weight) <= MAX_TOW_PLAINS_GAP;
+}
+
+function canMoveTrailer(truck, trailer) {
+    if (!truck || !trailer) return false;
+    return canMoveTrailerWeight(truck, getCreepMoveWeight(trailer), false);
 }
 
 function needsTow(creep) {
@@ -172,17 +192,21 @@ function isPullSwapBlocker(creep) {
     return !!(creep.memory.towDestination && (needsTow(creep) || creep.memory.towCreep));
 }
 
+function isParkedWorkTile(creep) {
+    const mem = creep && creep.memory;
+    if (!mem) return false;
+    if (mem.onContainer || mem.inPlace || mem.role === 'hubManager') return true;
+    return !!(mem.other && mem.other.stationary);
+}
+
 function canTowCreep(puller, trailer) {
-    if (!puller || !trailer || puller.className) return false;
-    const pullerMove = puller.getActiveBodyparts(MOVE);
-    if (!pullerMove) return false;
-    return pullerMove >= getCreepMoveWeight(puller) + getCreepMoveWeight(trailer);
+    return canMoveTrailer(puller, trailer);
 }
 
 function canPullCreep(puller, pullee) {
     if (!puller || !pullee || puller.className || !puller.pos.isNearTo(pullee)) return false;
     if (pullee.memory?.trailer) return false;
-    return canTowCreep(puller, pullee);
+    return canMoveTrailer(puller, pullee);
 }
 
 function isCombatTowExempt(creep) {
@@ -193,18 +217,18 @@ function isCombatTowExempt(creep) {
 // Eligible to pull, including a truck already paired with `trailer`.
 // A spawning creep still has its full body, and pull returns ERR_BUSY.
 // Parked creeps do not reach runTowTruck unless the pair is cleared here.
+// Cargo is allowed when MOVE still covers body + cargo + trailer.
 function towTruckEligible(creep, trailer) {
     if (!creep || !creep.my || creep.className || creep.spawning) return false;
     if (trailer && creep.id === trailer.id) return false;
     const mem = creep.memory;
     if (!mem) return false;
-    if (mem.onContainer || mem.inPlace) return false;
+    if (isParkedWorkTile(creep)) return false;
     if (mem.trailer && (!trailer || mem.trailer !== trailer.id)) return false;
     if (needsTow(creep) && mem.towDestination) return false;
     if (!creep.hasActiveBodyparts(MOVE)) return false;
     if (isCombatTowExempt(creep)) return false;
-    // runTowTruck refuses loaded trucks, so assigning them never results in a pull.
-    if (creep.store.getUsedCapacity()) return false;
+    if (trailer && !canMoveTrailer(creep, trailer)) return false;
     return true;
 }
 
@@ -220,7 +244,7 @@ function isImmobileBlocker(creep) {
 
 function tryPullSwapThrough(mover, blocker, nextDirection) {
     if (!nextDirection || !mover || !blocker || !isPullSwapBlocker(blocker)) return false;
-    if (blocker.memory?.other?.stationary || blocker.memory?.grouped) return false;
+    if (isParkedWorkTile(blocker) || blocker.memory?.grouped) return false;
     if (!mover.pos.isNearTo(blocker)) return false;
     if (!canPullCreep(mover, blocker)) return false;
 
@@ -412,8 +436,7 @@ function getMoveWeight(creep, options = {}) {
     }
 
     const move = creep.getActiveBodyparts(MOVE);
-    let weight = creep.body.filter(p => p.type !== MOVE && p.type !== CARRY).length;
-    weight += _.ceil(_.sum(creep.store) / 50) || 0;
+    let weight = getCreepMoveWeight(creep);
 
     if (creep.memory.trailer) {
         const trailer = Game.getObjectById(creep.memory.trailer);
@@ -569,9 +592,12 @@ module.exports = {
     sweepTowRuntime,
     towPullStats,
     canHaulEmptyWeight,
+    canMoveTrailer,
+    canMoveTrailerWeight,
     MAX_TOW_PLAINS_GAP,
     towTruckEligible,
     needsTow,
+    isParkedWorkTile,
     isPullSwapBlocker,
     isImmobileBlocker,
     canTowCreep,

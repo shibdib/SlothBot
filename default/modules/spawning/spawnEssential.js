@@ -13,6 +13,7 @@ const {planShuttleForSource, planUpgraderNeed} = require('bodyEconomic');
 const {
     roomHasCriticalBuildSites,
     roomNeedsSpawnReboot,
+    roomInSpawnRecovery,
     getOwnedExtensionDeficit,
     roomHasLiveTowTruck,
     isColonyEarlyRush,
@@ -42,8 +43,18 @@ function countArmedHostiles(room) {
     return n;
 }
 
+function intelIsOtherPlayerHold(intel) {
+    if (!intel) return false;
+    if (intel.owner && intel.owner !== MY_USERNAME) return true;
+    if (intel.reservation && intel.reservation !== MY_USERNAME) return true;
+    return false;
+}
+
 function intelArmedThreat(intel) {
-    return !!(intel && (intel.threatLevel || 0) >= 2);
+    // A neighbor owned by someone else always has armed creeps. That garrison
+    // is not an incoming attack on this room.
+    if (!intel || intelIsOtherPlayerHold(intel)) return false;
+    return (intel.threatLevel || 0) >= 2;
 }
 
 function adjacentArmedThreat(room) {
@@ -184,7 +195,8 @@ function essentialCreepQueue(room) {
 
     queueRoomDefenders(room);
 
-    if (room.memory.testDefense) {
+    const recovery = roomInSpawnRecovery(room);
+    if (!recovery && room.memory.testDefense) {
         let targetAmount = room.hostileCreeps.length ? room.hostileCreeps.length : 2;
         if (targetAmount > 6) targetAmount = 6;
         queueCreepIfNeeded({
@@ -232,9 +244,14 @@ function essentialCreepQueue(room) {
         earlyRush, importantBuilds, hasCriticalBuilds, hasRoadMaintenance,
         decayingContainers, flowHealthy, spareIncome,
     });
+    // Collapsed rooms need a truck before harvesters can land. Storage rooms
+    // queue a hauler; pre-storage rooms have to spawn the drone first.
+    if (recovery && droneCount < 1 && !getCreepCount(room, 'hauler')) droneCount = 1;
     // Income creeps first while the room can only spend spawn regen — except
     // early rush, where drones *are* the income/build/upgrade crew.
-    const dronePriority = (earlyRush && !wantDedicatedUpgrader) ? 1 : PRIORITIES.drone;
+    const dronePriority = ((recovery && !getCreepCount(room, 'drone') && !room.storage && !room.memory.protoStorage)
+        || (earlyRush && !wantDedicatedUpgrader))
+        ? 1 : PRIORITIES.drone;
     const liveDrones = getCreepCount(room, 'drone');
     // First drone stays with defenders. Extra drones used to sit at 4–5 and
     // starve remote miners; they belong with builders.
@@ -245,10 +262,16 @@ function essentialCreepQueue(room) {
     queueCreepIfNeeded({
         room, role: 'drone', priority: droneQueuePriority,
         numberNeeded: droneCount,
-        rebootCondition: spawnReboot
+        rebootCondition: spawnReboot || recovery
     });
 
-    if (room.controller && room.controller.level >= BUNKER_LEVEL) {
+    if (recovery) {
+        clearRoomRoleQueue(room.name, 'waller');
+        clearRoomRoleQueue(room.name, 'upgrader');
+        clearRoomRoleQueue(room.name, 'hubManager');
+    }
+
+    if (!recovery && room.controller && room.controller.level >= BUNKER_LEVEL) {
         let barrierSites = 0;
         const sites = room.constructionSites || [];
         for (let i = 0; i < sites.length; i++) {
@@ -296,8 +319,9 @@ function essentialCreepQueue(room) {
 
     // Wait until 5 extensions (room.level 2 / 550 cap) so the harvester is 5W
     // and a drone is free to tow. Until then drones harvest themselves.
-    // Per-source so expireReplace can land the next 0-MOVE body before the old one dies.
-    if (room.level >= 2 && roomHasLiveTowTruck(room)) {
+    // Recovery bodies walk (1 MOVE); do not wait on a truck or overlap extras.
+    if (recovery) clearRoomRoleQueue(room.name, 'stationaryHarvester');
+    if (room.level >= 2 && (recovery || roomHasLiveTowTruck(room))) {
         const sources = room.sources || [];
         const anyHarvester = getCreepCount(room, 'stationaryHarvester');
         for (let i = 0; i < sources.length; i++) {
@@ -308,7 +332,8 @@ function essentialCreepQueue(room) {
                 numberNeeded: 1,
                 assignment: sourceId,
                 other: {source: sourceId},
-                rebootCondition: spawnReboot || !anyHarvester
+                rebootCondition: spawnReboot || recovery || !anyHarvester,
+                noExpireReplace: recovery
             });
         }
     }
@@ -319,7 +344,7 @@ function essentialCreepQueue(room) {
         if (room.controller && room.controller.level >= 8) relocateHubObserver(room);
         // 0-MOVE occupies the hub; do not queue a replacement while any
         // hubManager exists (including low TTL). Renew in place instead.
-        if (isHubManagerSlotReady(room) && !spawnReboot && !getCreepCount(room, 'hubManager')) {
+        if (isHubManagerSlotReady(room) && !spawnReboot && !recovery && !getCreepCount(room, 'hubManager')) {
             queueCreepIfNeeded({
                 room, role: 'hubManager', priority: PRIORITIES.hubManager,
                 numberNeeded: 1,
@@ -331,7 +356,7 @@ function essentialCreepQueue(room) {
         queueCreepIfNeeded({
             room, role: 'hauler', priority,
             numberNeeded: haulerAmount,
-            rebootCondition: spawnReboot || !getCreepCount(room, 'hauler') || !energyState
+            rebootCondition: spawnReboot || recovery || !getCreepCount(room, 'hauler') || !energyState
         });
     }
 
@@ -358,7 +383,7 @@ function essentialCreepQueue(room) {
             queueCreepIfNeeded({
                 room, role: 'shuttle', priority: shuttlePriority,
                 numberNeeded: plan.count,
-                rebootCondition: spawnReboot || room.myCreeps.length < 4 || plan.reboot,
+                rebootCondition: spawnReboot || recovery || room.myCreeps.length < 4 || plan.reboot,
                 other: plan.other,
                 assignment: source.id
             });
@@ -409,7 +434,7 @@ function essentialCreepQueue(room) {
         } catch (e) { /* season optional */
         }
     }
-    if (upgraderAmount > 0) {
+    if (upgraderAmount > 0 && !recovery) {
         const fastTrack = (room.controller.level < 8) ||
             (energyState > 1 && room.storage && trendOk) ||
             (earlyRush && harvesterCount && energyState >= 2);

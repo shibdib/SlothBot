@@ -13,6 +13,7 @@ let _haulersBySource = {};
 let _haulersScanned = false;
 let _siegeDuoCache = {};
 let _roleDestCache = {};
+let _recoveryCache = {};
 
 function ensureTickCaches() {
     if (_cacheTick === Game.time) return;
@@ -22,6 +23,7 @@ function ensureTickCaches() {
     _haulersScanned = false;
     _siegeDuoCache = {};
     _roleDestCache = {};
+    _recoveryCache = {};
 }
 
 function colonyRoadsBuilt(roomName) {
@@ -160,13 +162,61 @@ function countRoleInRoom(room, role) {
     return n;
 }
 
+const RECOVERY_SPAWN_ROLES = {
+    drone: true,
+    stationaryHarvester: true,
+    hauler: true,
+    shuttle: true,
+    defender: true,
+};
+
+function isRecoverySpawnRole(role) {
+    return !!(role && RECOVERY_SPAWN_ROLES[role]);
+}
+
+function countRecoveryEconomyCreeps(room) {
+    const creeps = room && room.myCreeps;
+    if (!creeps || !creeps.length) return 0;
+    let n = 0;
+    for (let i = 0; i < creeps.length; i++) {
+        const role = creeps[i] && creeps[i].memory && creeps[i].memory.role;
+        if (role === 'drone' || role === 'stationaryHarvester' || role === 'hauler' || role === 'shuttle') n++;
+    }
+    return n;
+}
+
+/** Skeleton harvest+haul count a collapsed room rebuilds before extras resume. */
+function recoveryEconomyTarget(room) {
+    const sources = (room && room.sources && room.sources.length) || 0;
+    const harvest = (sources && room.level >= 2) ? sources : 1;
+    return harvest + 2;
+}
+
+/**
+ * Harvest + haul needed before cheap 300-energy recovery can end.
+ * Storage rooms need a hauler; pre-storage drones haul. Stationary
+ * harvesters once the room can spawn them (level 2 / 550).
+ */
+function roomHasRecoveryWorkingSet(room) {
+    if (!room || !room.controller) return false;
+    const hasHaul = creepRoleInRoom(room, 'hauler')
+        || creepRoleInRoom(room, 'shuttle')
+        || (!roomUsesDedicatedHauler(room) && creepRoleInRoom(room, 'drone'));
+    if (!hasHaul) return false;
+    const sources = (room.sources && room.sources.length) || 0;
+    if (sources && room.level >= 2) {
+        return countRoleInRoom(room, 'stationaryHarvester') >= sources;
+    }
+    return creepRoleInRoom(room, 'drone') || creepRoleInRoom(room, 'stationaryHarvester');
+}
+
 /**
  * Local harvest and haul are actually staffed. New rooms skip scouts/explorers
  * until drones (or stationary harvesters) and a hauler/shuttle are working.
  */
 function roomHasStableWorkingSet(room) {
     if (!room || !room.controller) return false;
-    if (roomNeedsSpawnReboot(room)) return false;
+    if (roomInSpawnRecovery(room)) return false;
     if (!creepRoleInRoom(room, 'shuttle') && !creepRoleInRoom(room, 'hauler')) return false;
 
     const sources = (room.sources && room.sources.length) || 0;
@@ -239,8 +289,30 @@ function roomSpawnEnergyStuck(room) {
     return roomNeedsSpawnReboot(room);
 }
 
+function computeRoomInSpawnRecovery(room) {
+    if (roomNeedsSpawnReboot(room)) return true;
+    // Early rooms grow with extension capacity once a drone can fill the spawn.
+    if (isColonyEarlyRush(room)) return false;
+    if (roomHasRecoveryWorkingSet(room)) return false;
+    // Healthy rooms missing one harvester stay on full-size replacements.
+    return countRecoveryEconomyCreeps(room) < recoveryEconomyTarget(room);
+}
+
+/**
+ * Collapsed developed room rebuilding at spawn-regen energy. Cheap bodies
+ * and local income only until harvest+haul are staffed. A reboot item still
+ * caps that one body even after the room itself has left recovery.
+ */
 function roomInSpawnRecovery(room, creepInfo) {
-    return roomNeedsSpawnReboot(room, creepInfo);
+    if (creepInfo && creepInfo.other && creepInfo.other.reboot) return true;
+    if (!room) return false;
+    ensureTickCaches();
+    if (Object.prototype.hasOwnProperty.call(_recoveryCache, room.name)) {
+        return _recoveryCache[room.name];
+    }
+    const result = computeRoomInSpawnRecovery(room);
+    _recoveryCache[room.name] = result;
+    return result;
 }
 
 function isColonyEarlyRush(room) {
@@ -426,6 +498,8 @@ module.exports = {
     roomNeedsSpawnReboot,
     roomSpawnEnergyStuck,
     roomInSpawnRecovery,
+    roomHasRecoveryWorkingSet,
+    isRecoverySpawnRole,
     recoverySpawnEnergy,
     isColonyEarlyRush,
     roomHasLiveTowTruck,

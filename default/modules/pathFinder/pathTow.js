@@ -10,9 +10,9 @@ const {
     canActAsTowTruck,
     towTruckEligible,
     towPullStats,
+    canMoveTrailer,
     towRuntime,
     sweepTowRuntime,
-    MAX_TOW_PLAINS_GAP,
     endTow,
     releaseTruckRef,
     clearTrailerTowState,
@@ -177,7 +177,7 @@ function pairStillGood(truck, trailer) {
     if (!isPairedTow(truck, trailer)) return false;
     if (truckOnHandoffTile(truck, trailer)) return true;
     if (!towTruckEligible(truck, trailer)) return false;
-    return towPullStats(truck, getCreepMoveWeight(trailer)).gap <= MAX_TOW_PLAINS_GAP;
+    return canMoveTrailer(truck, trailer);
 }
 
 function gatherTowTruckCandidates(room, trailer, busyTrucks) {
@@ -217,9 +217,8 @@ function pickTowTruck(trailer, candidates) {
             bestCapable = true;
             continue;
         }
+        if (!canMoveTrailer(truck, trailer)) continue;
         const stats = towPullStats(truck, trailerWeight);
-        // A 1-MOVE creep on a 50-part trailer crawls for the whole haul.
-        if (stats.gap > MAX_TOW_PLAINS_GAP) continue;
         const capable = stats.gap === 0;
         if (!capable && bestCapable) continue;
         const range = trailer.pos.getRangeTo(truck);
@@ -404,6 +403,8 @@ function assignTowForTrailer(trailer, busyTrucks) {
     trailer.memory.towCreep = truck.id;
     truck.memory.trailer = trailer.id;
     busyTrucks.add(truck.id);
+    // Trailer roles often run after the truck. Start the pull this tick.
+    runTowTruck(truck);
     return true;
 }
 
@@ -449,6 +450,7 @@ function dropTruck(truck, trailer) {
 
 function runTowTruck(truck) {
     if (!truck.memory.trailer) return false;
+    if (truck._towRanTick === Game.time) return true;
     const trailer = Game.getObjectById(truck.memory.trailer);
     if (!trailer) {
         endTow(truck, null);
@@ -492,6 +494,7 @@ function runTowTruck(truck) {
     // haul on the tick the truck could move again.
     if (truck.fatigue) {
         rt.lastTowProgress = Game.time;
+        truck._towRanTick = Game.time;
         return true;
     }
 
@@ -516,12 +519,14 @@ function runTowTruck(truck) {
     if (pullResult === ERR_NOT_IN_RANGE) {
         adjustMovement(truck, trailer);
         truck.shibMove(trailer, {range: 1});
+        truck._towRanTick = Game.time;
         return true;
     }
 
     if (pullResult === OK) {
         trailer.move(truck);
         moveToTowDestination(truck, trailer, towDestination);
+        truck._towRanTick = Game.time;
         return true;
     }
 

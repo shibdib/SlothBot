@@ -4,7 +4,7 @@
  * Shared remote mining route cache, scoring, and discovery helpers.
  */
 
-const {findRoute, getRoute} = require('pathRoute');
+const {getRoute, nativeFindRoute} = require('pathRoute');
 const {ENERGY_ACCRUAL_FLOOR} = require('spawnFlow');
 
 const MINING_ROUTE_TTL = 1500;
@@ -1009,7 +1009,9 @@ function probeMiningRoute(colonyName, remoteName, options = {}) {
         return (stale && stale.route && stale.route.length) ? stale : null;
     }
 
-    const route = findRoute(colonyName, remoteName);
+    // Mining only needs hop count. Intel-weighted findRoute can spend 25 CPU
+    // in the callback; three live probes billed ~72 as remoteCreepQueue.
+    const route = nativeFindRoute(colonyName, remoteName);
     if (!route.length) return null;
     if (route.length > routeMax) return null;
     if (!routeAcceptable(route)) return null;

@@ -16,7 +16,7 @@ const {
 } = require('hcReadiness');
 const {usableEnergyState} = require('spawnFlow');
 const {isOptionalSiegeBoost} = require('bodySiegeBoosts');
-const {roomHasStableWorkingSet} = require('bodyHelpers');
+const {roomHasStableWorkingSet, roomInSpawnRecovery} = require('bodyHelpers');
 const {scoreOriginMinLevel, empireDistance, empirePriority} = require('hcUtils');
 const {getColonyRole} = require('module.colonyProfile');
 
@@ -349,6 +349,7 @@ function collectGlobalOperations(room) {
 }
 
 function considerGlobalEntry(room, entry) {
+    if (roomInSpawnRecovery(room)) return null;
     if (!entry.destination) {
         if (entry.operation === 'harass') {
             if (!isRoomReadyForTier(room, OP_TIER.HARASS)) return null;
@@ -778,6 +779,7 @@ function assignmentFlags(targetRoom, creepInfo) {
 
 function evaluateAssignmentCandidate(myRoom, targetRoom, level, creepInfo, loads, flags) {
     if (!myRoom || !myRoom.controller) return null;
+    if (roomInSpawnRecovery(myRoom)) return null;
     const key = myRoom.name;
     if (key === targetRoom) return null;
     // Power needs controller 8 + 6k spawn energy, not a complete 60-extension

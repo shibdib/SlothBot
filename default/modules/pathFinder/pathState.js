@@ -15,7 +15,10 @@ const DEFAULT_MAXOPS = 1500;
 // returns incomplete and the creep walks into the nearest wall instead.
 const MAZE_MAXOPS = 12000;
 
-const STATE_STUCK = 2;
+const STATE_STUCK = 1;
+
+// PathFinder around creeps only after local bump/swap/step-around has failed.
+const STATE_REPATH = 5;
 
 const FLEE_RANGE = 4;
 
@@ -38,6 +41,8 @@ module.exports = {
     MAZE_MAXOPS,
 
     STATE_STUCK,
+
+    STATE_REPATH,
 
     FLEE_RANGE,
 

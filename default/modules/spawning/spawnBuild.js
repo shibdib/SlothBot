@@ -7,7 +7,7 @@
 const spawnState = require('spawnState');
 const {usableEnergyState} = require('spawnFlow');
 const {getCreepCount} = require('spawnCounts');
-const {ownedSpawnCount, isColonyEarlyRush} = require('bodyHelpers');
+const {ownedSpawnCount, isColonyEarlyRush, roomInSpawnRecovery} = require('bodyHelpers');
 const {
     getQueue, generateCreepName, queueCacheKey,
     isWaitForLongbowWave, pickActiveWave, waveSpawnDemand, maxMilitaryReserve,
@@ -393,10 +393,11 @@ function processBuildQueue(room) {
     if (!formingWave && !_.size(queue)) return;
 
     const currentTick = Game.time;
-    // Early rooms need the spawn every time it is free; 5-tick idle between
-    // 12-tick drone eggs is a large RCL 1–4 tax.
+    // Early rooms and collapsed recoveries need the spawn every time it is
+    // free; 5-tick idle between 12-tick eggs is a large tax.
     const earlyRush = isColonyEarlyRush(room);
-    if (!formingWave && !earlyRush && !spawnState.throttleReady(spawnState.buildTick, room.name, 5)) return;
+    const recovery = roomInSpawnRecovery(room);
+    if (!formingWave && !earlyRush && !recovery && !spawnState.throttleReady(spawnState.buildTick, room.name, 5)) return;
     spawnState.buildTick[room.name] = currentTick;
 
     const totalSpawns = room.spawns || [];

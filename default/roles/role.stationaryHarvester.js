@@ -13,11 +13,27 @@ class RoleStationaryHarvester {
 
     performRoleActions() {
         if (!this.creep.memory.other) this.creep.memory.other = {};
+        if (this.recycleImmobileRecovery()) return;
         if (!this.creep.memory.other.source) {
             this.findSource();
         } else {
             this.harvestSource();
         }
+    }
+
+    recycleImmobileRecovery() {
+        if (this.creep.spawning || this.creep.memory.onContainer) return false;
+        if (this.creep.hasActiveBodyparts(MOVE)) return false;
+        if (this.creep.memory.towCreep) return false;
+        let recovery = false;
+        try {
+            recovery = require('bodyHelpers').roomInSpawnRecovery(this.room);
+        } catch (e) {
+            return false;
+        }
+        if (!recovery) return false;
+        this.creep.suicide();
+        return true;
     }
 
     findSource() {

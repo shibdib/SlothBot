@@ -186,6 +186,90 @@ function getRoomKeepAmount(room, resource) {
     return amount;
 }
 
+/**
+ * Add this room's keep amounts into `demand`. Only resources the room can
+ * actually keep — the old cartesian (every tracked resource × every colony)
+ * rebuilt keep for ~80 types in 25 rooms and billed ~40 as tm.
+ */
+function addRoomKeepDemand(room, demand, resourceSet) {
+    if (!room || !demand) return;
+    const add = (res) => {
+        if (!res || (resourceSet && !resourceSet.has(res))) return;
+        const amt = getRoomKeepAmount(room, res);
+        if (amt) demand[res] = (demand[res] || 0) + amt;
+    };
+
+    add(RESOURCE_POWER);
+    add(RESOURCE_BATTERY);
+    if (typeof IS_SEASON !== 'undefined' && IS_SEASON
+        && typeof RESOURCE_THORIUM !== 'undefined') {
+        add(RESOURCE_THORIUM);
+    }
+
+    const labs = room.labs || [];
+    for (let i = 0; i < labs.length; i++) {
+        const mem = labs[i].memory;
+        if (!mem) continue;
+        if (mem.itemNeeded) add(mem.itemNeeded);
+        if (mem.neededBoost) add(mem.neededBoost);
+    }
+    if (room.memory) {
+        if (room.memory.neededCommodity) add(room.memory.neededCommodity);
+        if (room.memory.producingBoost) add(room.memory.producingBoost);
+        if (room.memory.commodityProduction) {
+            add(room.memory.commodityProduction);
+            const comm = COMMODITIES[room.memory.commodityProduction];
+            if (comm && comm.components) {
+                for (const c in comm.components) add(c);
+            }
+        }
+    }
+    if (room.mineral) add(room.mineral.mineralType);
+
+    const hubOrCore = isHubRoom(room) || isCoreRoom(room);
+    if (hubOrCore) {
+        const boosts = boostSet();
+        if (boosts) {
+            for (const b of boosts) add(b);
+        }
+        const minerals = mineralSet();
+        if (minerals) {
+            for (const m of minerals) add(m);
+        }
+    } else if (isLaunchRoom(room)) {
+        const t3 = combatT3BoostSet();
+        for (const b of t3) add(b);
+        const minerals = mineralSet();
+        if (minerals && room.terminal) {
+            for (const m of minerals) {
+                if (roomUsesResource(room, m)) add(m);
+            }
+        }
+        if (roomCanUseUpgradeBoosts(room) && typeof BOOST_USE !== 'undefined'
+            && BOOST_USE && BOOST_USE.upgrade) {
+            for (let i = 0; i < BOOST_USE.upgrade.length; i++) add(BOOST_USE.upgrade[i]);
+        }
+    } else {
+        const minerals = mineralSet();
+        if (minerals && room.terminal) {
+            for (const m of minerals) {
+                if (roomUsesResource(room, m)) add(m);
+            }
+        }
+        if (roomCanUseUpgradeBoosts(room) && typeof BOOST_USE !== 'undefined'
+            && BOOST_USE && BOOST_USE.upgrade) {
+            for (let i = 0; i < BOOST_USE.upgrade.length; i++) add(BOOST_USE.upgrade[i]);
+        }
+    }
+
+    if (room.factory) {
+        const compressed = compressedSet();
+        if (compressed) {
+            for (const c of compressed) add(c);
+        }
+    }
+}
+
 function computeRoomKeepAmount(room, resource) {
     if (typeof IS_SEASON !== 'undefined' && IS_SEASON
         && typeof RESOURCE_THORIUM !== 'undefined' && resource === RESOURCE_THORIUM) {
@@ -292,6 +376,7 @@ module.exports = {
     compressedSet,
     mineralSet,
     getRoomKeepAmount,
+    addRoomKeepDemand,
     getPressureProtectAmount,
     getOperationalProtectAmount,
     getRoomOperationalNeed,
