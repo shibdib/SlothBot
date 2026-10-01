@@ -106,7 +106,7 @@ function ownedRoomNeedsHelp(other, intel) {
     if (intel && intel.requestingSupport) return true;
     if (other.memory.dangerousAttack) return true;
     if ((other.memory.defenseCooldown || 0) > Game.time) return true;
-    return !!other.memory.earlyWarning;
+    return false;
 }
 
 function findOwnedDefenseTarget(room) {

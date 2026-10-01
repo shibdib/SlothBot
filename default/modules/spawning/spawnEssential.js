@@ -18,6 +18,7 @@ const {
     roomHasLiveTowTruck,
     isColonyEarlyRush,
     roomMissingUpgradePad,
+    roomHasStableWorkingSet,
 } = require('bodyHelpers');
 const {isHubManagerSlotReady, recycleHubSlotIntruder} = require('spawnHub');
 const {relocateHubObserver} = require('planCore');
@@ -66,24 +67,16 @@ function adjacentArmedThreat(room) {
     return false;
 }
 
-function assignedRemoteArmedThreat(room) {
-    if (intelArmedThreat(INTEL[room.memory && room.memory.borderPatrol])) return true;
-    const targets = typeof ROOM_REMOTE_TARGETS !== 'undefined' ? ROOM_REMOTE_TARGETS[room.name] : null;
-    if (!targets) return false;
-    for (let i = 0; i < targets.length; i++) {
-        const rName = targets[i] && targets[i].room;
-        if (rName && intelArmedThreat(INTEL[rName])) return true;
-    }
-    return false;
+function liveDefenseThreat(room) {
+    if ((room.memory.defenseCooldown || 0) > Game.time) return true;
+    if (room.memory.dangerousAttack) return true;
+    if (countArmedHostiles(room) > 0) return true;
+    return intelArmedThreat(INTEL[room.name]);
 }
 
-function roomNeedsDefenders(room) {
-    if ((room.memory.defenseCooldown || 0) > Game.time) return true;
-    if (room.memory.earlyWarning || room.memory.dangerousAttack) return true;
-    if (countArmedHostiles(room) > 0) return true;
-    if (intelArmedThreat(INTEL[room.name])) return true;
-    if (adjacentArmedThreat(room)) return true;
-    return assignedRemoteArmedThreat(room);
+function neighborDefenseThreat(room) {
+    if (room.memory.earlyWarning) return true;
+    return adjacentArmedThreat(room);
 }
 
 function defenderCountFor(room) {
@@ -97,12 +90,27 @@ function defenderCountFor(room) {
 
 function queueRoomDefenders(room) {
     if (!room || !room.controller || !room.controller.my) return;
-    if (!roomNeedsDefenders(room)) return;
+    const live = liveDefenseThreat(room);
+    const neighbor = !live && neighborDefenseThreat(room);
+    if (!live && !neighbor) {
+        clearRoomRoleQueue(room.name, 'defender');
+        return;
+    }
+    // Neighbor staging is not a siege. Two boosted bodies parked harvest,
+    // haul, and the first drone. Border patrol already covers assigned remotes.
+    if (neighbor && (usableEnergyState(room) < 1 || !roomHasStableWorkingSet(room))) {
+        clearRoomRoleQueue(room.name, 'defender');
+        return;
+    }
     const liveAttack = countArmedHostiles(room) > 0 || room.memory.dangerousAttack;
+    // Boosts change the queue key; drop the other variant first.
+    clearRoomRoleQueue(room.name, 'defender');
     queueCreepIfNeeded({
         room, role: 'defender',
-        priority: liveAttack ? PRIORITIES.hauler : PRIORITIES.defender,
-        numberNeeded: defenderCountFor(room), misc: {boosts: [ATTACK, RANGED_ATTACK]}
+        priority: liveAttack ? PRIORITIES.hauler
+            : (live ? PRIORITIES.defender : PRIORITIES.borderPatrol),
+        numberNeeded: live ? defenderCountFor(room) : 1,
+        misc: live ? {boosts: [ATTACK, RANGED_ATTACK]} : {}
     });
 }
 
