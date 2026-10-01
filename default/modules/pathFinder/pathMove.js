@@ -400,7 +400,9 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
         }
         const blocked = nextPosFromPath(pathState, creep);
         if (blocked && tryStepAround(creep, blocked, heading)) return;
-        return repathAroundCreeps(creep, heading, pathState, origin, target, options);
+        const rerouted = repathAroundCreeps(creep, heading, pathState, origin, target, options);
+        if (rerouted) return rerouted;
+        if (!pathState.path || !pathState.path.length) return rerouted;
     }
 
     // Execute existing path

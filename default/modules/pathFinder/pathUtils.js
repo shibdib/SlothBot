@@ -188,8 +188,10 @@ function needsTow(creep) {
 
 function isPullSwapBlocker(creep) {
     if (!creep || creep.className) return false;
-    if (!creep.hasActiveBodyparts(MOVE)) return true;
-    return !!(creep.memory.towDestination && (needsTow(creep) || creep.memory.towCreep));
+    if (typeof creep.hasActiveBodyparts === 'function' && !creep.hasActiveBodyparts(MOVE)) return true;
+    const mem = creep.memory;
+    if (!mem) return false;
+    return !!(mem.towDestination && (needsTow(creep) || mem.towCreep));
 }
 
 function isParkedWorkTile(creep) {
@@ -243,7 +245,8 @@ function isImmobileBlocker(creep) {
 }
 
 function tryPullSwapThrough(mover, blocker, nextDirection) {
-    if (!nextDirection || !mover || !blocker || !isPullSwapBlocker(blocker)) return false;
+    if (!nextDirection || !mover || !blocker || !blocker.my) return false;
+    if (!isPullSwapBlocker(blocker)) return false;
     if (isParkedWorkTile(blocker) || blocker.memory?.grouped) return false;
     if (!mover.pos.isNearTo(blocker)) return false;
     if (!canPullCreep(mover, blocker)) return false;

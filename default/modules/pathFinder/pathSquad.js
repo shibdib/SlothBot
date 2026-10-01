@@ -42,7 +42,7 @@ const {
     onExitTile
 } = require('pathFormation');
 const {
-    findOccupyingCreep,
+    tileOccupant,
     yieldOccupant,
     isBumperCandidate,
     isHomeRoomYieldingSquad,
@@ -272,10 +272,8 @@ function occupantOn(pos, squadIds, leaderId) {
     if (!pos) return null;
     const room = Game.rooms[pos.roomName];
     if (!room) return null;
-    const creep = pos.checkForCreep();
-    if (creep && !squadIds.has(creep.id)) return creep;
-    const mine = findOccupyingCreep(room, pos, leaderId);
-    return mine && !squadIds.has(mine.id) ? mine : null;
+    const creep = tileOccupant(room, pos, leaderId);
+    return creep && !squadIds.has(creep.id) ? creep : null;
 }
 
 function isPermanentSquadBlocker(blocker) {
@@ -317,6 +315,10 @@ function clearSquadFootprint(leader, packed, direction) {
         seen.add(blocker.id);
         if (isPermanentSquadBlocker(blocker)) {
             dropSquadPath(leader);
+            return false;
+        }
+        if (blocker.pos.x !== occupied[i].pos.x || blocker.pos.y !== occupied[i].pos.y
+            || blocker.pos.roomName !== occupied[i].pos.roomName) {
             return false;
         }
         if (!isBumperCandidate(blocker)) return false;
