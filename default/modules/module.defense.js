@@ -5,7 +5,7 @@ const profiler = require("tools.profiler");
 const towers = require('module.towerController');
 const {addToMad} = require('hcNukes');
 const {getFlowContext} = require('spawnFlow');
-const {notify, formatElapsed} = require('module.notifications');
+const {notify, formatElapsed, compactNumber} = require('module.notifications');
 const ROOM_STATE_CACHE = {};
 const PLAYER_HOSTILE_PARTS = [ATTACK, RANGED_ATTACK, WORK, CLAIM];
 
@@ -600,51 +600,73 @@ const HOSTILE_PART_LABELS = {
     [CLAIM]: 'CLM',
 };
 
+const HOSTILE_PART_ORDER = NOTIFY_COMBAT_PARTS.concat([CLAIM]);
+const MAX_NOTIFY_OWNERS = 4;
+
 function describeHostileForces(hostiles) {
     const owners = {};
     for (const creep of hostiles) {
-        const name = creep.owner.username;
+        const name = creep.owner && creep.owner.username;
+        if (!name) continue;
         if (!owners[name]) owners[name] = {creeps: 0, parts: {}};
         owners[name].creeps++;
-        for (const part of NOTIFY_COMBAT_PARTS.concat([CLAIM])) {
-            if (creep.hasActiveBodyparts(part)) {
-                owners[name].parts[part] = (owners[name].parts[part] || 0) + 1;
-            }
+        for (const part of HOSTILE_PART_ORDER) {
+            const n = creep.getActiveBodyparts(part);
+            if (n) owners[name].parts[part] = (owners[name].parts[part] || 0) + n;
         }
     }
 
-    return Object.keys(owners).sort().map((name) => {
+    const names = Object.keys(owners).sort();
+    const shown = names.slice(0, MAX_NOTIFY_OWNERS).map((name) => {
         const entry = owners[name];
-        const partStr = Object.keys(entry.parts)
+        const partStr = HOSTILE_PART_ORDER
+            .filter((part) => entry.parts[part])
             .map((part) => `${entry.parts[part]}${HOSTILE_PART_LABELS[part] || part}`)
             .join('+');
-        return `${name} x${entry.creeps} [${partStr}]`;
-    }).join(', ');
+        return partStr ? `${name} x${entry.creeps} [${partStr}]` : `${name} x${entry.creeps}`;
+    });
+    if (names.length > MAX_NOTIFY_OWNERS) shown.push(`+${names.length - MAX_NOTIFY_OWNERS}`);
+    return shown.join(', ');
 }
 
-function buildHostileNotificationMessage(room, reason, assessment, ownersKey) {
-    const lines = [
-        `${room.name} under attack [${reason}]`,
-        `Attackers: ${describeHostileForces(assessment.threatening)}`,
-    ];
+function buildHostileNotificationMessage(room, reason, assessment, firstAlert) {
+    const lines = [`[${reason}]`];
+    const forces = describeHostileForces(assessment.threatening);
+    if (forces) lines.push(forces);
 
     if (assessment.nearestCritical && assessment.minRange !== undefined) {
-        lines.push(`Nearest target: ${assessment.nearestCritical} (${assessment.minRange} tiles away)`);
+        lines.push(`${assessment.nearestCritical} @${assessment.minRange}`);
     }
-    if (assessment.structureDamage) lines.push('Critical structure damage detected');
-    lines.push(`Threat ${assessment.threatLevel}/5, combat power ${assessment.hostilePower} vs ${assessment.friendlyPower} friendly`);
+    if (assessment.structureDamage) lines.push('structure dmg');
+    lines.push(`threat ${assessment.threatLevel}/5 ${compactNumber(assessment.hostilePower)}vs${compactNumber(assessment.friendlyPower)}`);
 
     if (room.controller && room.controller.safeMode) {
-        lines.push(`Safe mode active (${room.controller.safeMode} ticks remaining)`);
+        lines.push(`safemode ${room.controller.safeMode}`);
     }
 
     const activeTowers = room.towers
         ? room.towers.filter(t => t.store[RESOURCE_ENERGY] >= TOWER_ENERGY_COST).length
         : 0;
-    if (activeTowers) lines.push(`${activeTowers} tower(s) available`);
+    if (activeTowers) lines.push(`${activeTowers} tower${activeTowers === 1 ? '' : 's'}`);
 
-    lines.push(`Owners: ${ownersKey}`);
+    if (firstAlert && reason !== 'INITIAL') {
+        lines.push(`elapsed ${formatElapsed(Game.time - firstAlert)}`);
+    }
+
     return lines.join('. ');
+}
+
+function defenseNotify(roomName, message, extra = {}) {
+    const live = typeof roomLink === 'function' ? roomLink(roomName) : roomName;
+    const histLog = typeof roomHistoryLink === 'function' ? roomHistoryLink(roomName, 'hist') : undefined;
+    const histMail = typeof roomHistoryNotifyLink === 'function' ? roomHistoryNotifyLink(roomName, 'hist') : undefined;
+    notify(message, {
+        channel: 'defense',
+        immediate: extra.immediate !== false,
+        logTag: extra.logTag || 'DEFENSE',
+        logPrefix: histLog ? `${live} ${histLog}` : live,
+        emailPrefix: histMail ? `${roomName} ${histMail}` : roomName,
+    });
 }
 
 function sendHostileNotification(room, hostileOwners, threatening) {
@@ -681,14 +703,8 @@ function sendHostileNotification(room, hostileOwners, threatening) {
 
     if (INTEL[room.name]) INTEL[room.name].alertEmail = true;
 
-    const historyLink = roomHistoryLink(room.name);
-    const summary = buildHostileNotificationMessage(room, reason, assessment, ownersKey);
-
-    notify(summary, {
-        channel: 'defense',
-        logTag: 'DEFENSE',
-        logPrefix: historyLink,
-    });
+    const firstAlert = (state && state.firstAlert) || Game.time;
+    defenseNotify(room.name, buildHostileNotificationMessage(room, reason, assessment, firstAlert));
 }
 
 function clearHostileAlert(room) {
@@ -698,12 +714,7 @@ function clearHostileAlert(room) {
 
     if (!state.notified || (state.peakThreat || 0) < NOTIFY_MIN_THREAT) return;
     const duration = Game.time - (state.firstAlert || Game.time);
-    const summary = `${room.name} [ALL CLEAR] attack ended after ${formatElapsed(duration)}. Peak: ${state.peakHostiles} hostiles, threat ${state.peakThreat}/5, owners ${state.ownersKey}`;
-    notify(summary, {
-        channel: 'defense',
-        logTag: 'DEFENSE',
-        logPrefix: roomLink(room.name),
-    });
+    defenseNotify(room.name, `[ALL CLEAR] ${formatElapsed(duration)}. peak ${state.peakHostiles} hostiles, threat ${state.peakThreat}/5, ${state.ownersKey}`);
 }
 
 function activateSafeMode(room, crisis = {}) {
@@ -716,18 +727,15 @@ function activateSafeMode(room, crisis = {}) {
     const ownerArray = _.uniq(room.hostileCreeps.map(c => c.owner && c.owner.username).filter(Boolean));
     const intel = INTEL[room.name] || {};
     const summary = [
-        `${room.name} SAFE MODE activated`,
-        `trigger: ${(crisis.reasons || []).join(',') || 'unknown'}`,
-        `vitality=${crisis.vitality || scoreRoomVitality(room)} urgency=${crisis.urgency || 0}`,
-        `threat=${intel.threatLevel || 0} power ${intel.hostilePower || 0}/${intel.friendlyPower || 0}`,
-        `charges left=${room.controller.safeModeAvailable}`,
-        `attackers=${ownerArray.join(',') || 'none'}`,
+        'SAFE MODE',
+        (crisis.reasons || []).join(',') || 'unknown',
+        `vit ${crisis.vitality || scoreRoomVitality(room)} urg ${crisis.urgency || 0}`,
+        `threat ${intel.threatLevel || 0} ${compactNumber(intel.hostilePower || 0)}vs${compactNumber(intel.friendlyPower || 0)}`,
+        `${room.controller.safeModeAvailable} charges`,
+        ownerArray.join(',') || 'none',
     ].join('. ');
 
-    notify(summary, {
-        channel: 'defense',
-        logTag: 'DEFENSE COMMAND',
-    });
+    defenseNotify(room.name, summary, {logTag: 'DEFENSE COMMAND'});
     return result;
 }
 

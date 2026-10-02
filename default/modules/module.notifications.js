@@ -8,6 +8,7 @@
 const {getMilitaryCreeps} = require('hcUtils');
 
 const DEFAULT_GROUP_MINUTES = 30;
+const NOTIFY_EMAIL_LIMIT = 1000;
 
 function isChannelEnabled(channel) {
     if (channel === 'siege') return typeof SIEGE_NOTIFY === 'undefined' || !!SIEGE_NOTIFY;
@@ -53,6 +54,7 @@ function notify(message, options = {}) {
         let emailMessage = message;
         if (options.emailPrefix) emailMessage = `${options.emailPrefix} ${emailMessage}`;
         if (options.emailExtra) emailMessage = `${emailMessage}. ${options.emailExtra}`;
+        if (emailMessage.length > NOTIFY_EMAIL_LIMIT) emailMessage = emailMessage.slice(0, NOTIFY_EMAIL_LIMIT);
         Game.notify(emailMessage, group);
     }
     const display = options.logPrefix ? `${options.logPrefix} ${message}` : message;
@@ -476,6 +478,7 @@ module.exports = {
     compactNumber,
     formatElapsed,
     DEFAULT_GROUP_MINUTES,
+    NOTIFY_EMAIL_LIMIT,
     reviewSieges,
     notifySiegeLaunch,
     notifySiegeEvent,
