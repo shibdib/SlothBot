@@ -11,8 +11,11 @@
  *   - All act paths use siteBudget (shadow-safe; soft priority).
  *   - Remote exit links only at RCL8 (V1 comment said RCL8; code had no gate).
  *   - Second source link only at RCL7+ (matches V1 comment; V1 relied on link cap).
- *   - Controller-within-5-of-hub: skip controller-link *requirement* so hub/source2
- *     can proceed (V1 returned false forever and stalled later links).
+ *   - Controller-within-5-of-hub used to skip the dedicated controller link
+ *     (V1 stalled later links; V2 stopped stalling but still skipped placement).
+ *     The hub receiver is never bound as controllerLink, and upgrade range is 3,
+ *     so a controller 4–5 from the hub cannot dual-use the bunker link. Always
+ *     place a dedicated controller link when a slot exists.
  *   - In-progress higher-priority link site stops lower steps same tick (V1 return true).
  *   - Source within 2 of controller: one shared link (harvest dump + upgrade);
  *     controller container keeps off the shared-link tile.
@@ -32,6 +35,7 @@ const {
     hasSourceContainerSite,
     isControllerLinkPos,
     isControllerAreaLink,
+    CONTROLLER_LINK_MAX_RANGE,
     isControllerNeighborSource,
     getControllerNeighborSource,
     hasSharedSourceControllerLink,
@@ -857,18 +861,32 @@ function buildSourceLink(room, source) {
     return {ok: false, reason: 'no-pos'};
 }
 
+function hubLinkPosForControllerRange(room) {
+    const existing = room.memory && room.memory.hubLink && Game.getObjectById(room.memory.hubLink);
+    if (existing && existing.pos) return existing.pos;
+    return hubLinkPreferredPos(room);
+}
+
+function hubLinkRangeToController(room) {
+    if (!room || !room.controller) return undefined;
+    const pos = hubLinkPosForControllerRange(room);
+    if (!pos) return undefined;
+    return pos.getRangeTo(room.controller);
+}
+
 /**
- * True when controller (or its container base) is close enough to hub that a
- * dedicated controller link is skipped (V1 used range > 5 to place).
+ * Dedicated controller-link skip. V1 used controller/container Chebyshev ≤ 5
+ * from the hub tile and never placed; V2 kept that skip so later links could
+ * proceed. The hub receiver is never bound as controllerLink
+ * (`isControllerAreaLink` excludes it) and upgraders need the link within
+ * CONTROLLER_LINK_MAX_RANGE (3), so a controller 4–5 from the hub cannot
+ * dual-use the bunker link. Always place a dedicated controller link when a
+ * slot exists.
  * @param {Room} room
- * @param {number} level
+ * @param {number} [_level]
  */
-function isControllerLinkSkippedNearHub(room, level) {
-    if (!room.hub || !room.controller) return false;
-    const controllerContainer = resolveControllerContainer(room);
-    const base = level === 8 ? room.controller : (controllerContainer || room.controller);
-    if (!base || !base.pos) return false;
-    return base.pos.getRangeTo(room.hub) <= 5;
+function isControllerLinkSkippedNearHub(_room, _level) {
+    return false;
 }
 
 function controllerRcl(room) {
@@ -1120,8 +1138,8 @@ function extraHasLink(extras, link) {
 
 /**
  * Keep at most: 1 hub (stamp tile, or a ring fallback only if the stamp is a
- * wall), 1 dump per source, 1 controller-area (skipped when the controller is
- * next to the hub), 1 remote per active exit. Everything else is extra.
+ * wall), 1 dump per source, 1 controller-area (hub receiver is never this slot),
+ * 1 remote per active exit. Everything else is extra.
  * @param {Room} room
  */
 function classifyRoomLinks(room) {
@@ -1632,71 +1650,66 @@ function placeLinks(room) {
                 details.push({step: 'controller', reason: 'found'});
             } else {
                 room.memory.controllerLink = undefined;
-                if (skipControllerNearHub) {
-                    // V1 returned false forever here; V2 skips requirement so hub/source2 proceed.
-                    details.push({step: 'controller', reason: 'near-hub-skip'});
-                } else {
-                    const srcCont = neighborSourceContainer(room);
-                    let site = null;
-                    if (srcCont) {
+                const srcCont = neighborSourceContainer(room);
+                let site = null;
+                if (srcCont) {
+                    site = _.find(
+                        srcCont.pos.findInRange(FIND_CONSTRUCTION_SITES, 1),
+                        s => s.structureType === STRUCTURE_LINK && isControllerLinkPos(s.pos, room)
+                    );
+                }
+                if (!site) {
+                    const controllerContainer = resolveControllerContainer(room);
+                    const base = rcl === 8 ? room.controller : controllerContainer || room.controller;
+                    const range = room.controller && base && base.id === room.controller.id ? 2 : 1;
+                    if (base && base.pos) {
                         site = _.find(
-                            srcCont.pos.findInRange(FIND_CONSTRUCTION_SITES, 1),
+                            base.pos.findInRange(FIND_CONSTRUCTION_SITES, range),
                             s => s.structureType === STRUCTURE_LINK && isControllerLinkPos(s.pos, room)
                         );
                     }
-                    if (!site) {
-                        const controllerContainer = resolveControllerContainer(room);
-                        const base = rcl === 8 ? room.controller : controllerContainer || room.controller;
-                        const range = room.controller && base && base.id === room.controller.id ? 2 : 1;
-                        if (base && base.pos) {
-                            site = _.find(
-                                base.pos.findInRange(FIND_CONSTRUCTION_SITES, range),
-                                s => s.structureType === STRUCTURE_LINK && isControllerLinkPos(s.pos, room)
-                            );
-                        }
-                    }
-                    if (site) {
-                        details.push({step: 'controller', reason: 'site', busy: true});
-                        return {placed, details, reason: 'controller-site'};
-                    }
+                }
+                if (site) {
+                    details.push({step: 'controller', reason: 'site', busy: true});
+                    return {placed, details, reason: 'controller-site'};
+                }
 
-                    let candidates = collectControllerLinkCandidates(room, srcCont, false);
-                    if (!candidates.length && shareWithNeighbor) {
-                        candidates = collectControllerLinkCandidates(room, srcCont, true);
+                let candidates = collectControllerLinkCandidates(room, srcCont, false);
+                if (!candidates.length && shareWithNeighbor) {
+                    candidates = collectControllerLinkCandidates(room, srcCont, true);
+                }
+                for (let i = 0; i < candidates.length; i++) {
+                    if (placed >= MAX_SITES_PER_SUBPHASE) break;
+                    const position = candidates[i];
+                    const res = tryPlace(room, 'links', position, STRUCTURE_LINK);
+                    if (res.ok) {
+                        placed++;
+                        noteLayerTile(room, 'links', position);
+                        if (shareWithNeighbor && srcCont && position.isNearTo(srcCont)) {
+                            details.push({
+                                step: 'controller',
+                                status: 'placed',
+                                x: position.x,
+                                y: position.y,
+                                shadow: res.shadow,
+                                kind: 'shared',
+                            });
+                        } else {
+                            details.push({
+                                step: 'controller',
+                                status: 'placed',
+                                x: position.x,
+                                y: position.y,
+                                shadow: res.shadow,
+                            });
+                        }
+                        break;
                     }
-                    for (let i = 0; i < candidates.length; i++) {
-                        if (placed >= MAX_SITES_PER_SUBPHASE) break;
-                        const position = candidates[i];
-                        const res = tryPlace(room, 'links', position, STRUCTURE_LINK);
-                        if (res.ok) {
-                            placed++;
-                            noteLayerTile(room, 'links', position);
-                            if (shareWithNeighbor && srcCont && position.isNearTo(srcCont)) {
-                                details.push({
-                                    step: 'controller',
-                                    status: 'placed',
-                                    x: position.x,
-                                    y: position.y,
-                                    shadow: res.shadow,
-                                    kind: 'shared',
-                                });
-                            } else {
-                                details.push({
-                                    step: 'controller',
-                                    status: 'placed',
-                                    x: position.x,
-                                    y: position.y,
-                                    shadow: res.shadow,
-                                });
-                            }
-                            break;
-                        }
-                        if (res.code === FailureCodes.SITE_BUDGET_ROOM
-                            || res.code === FailureCodes.SITE_BUDGET_GLOBAL
-                            || res.code === FailureCodes.BUDGET_RESERVED_FOR_HIGHER) {
-                            details.push({step: 'controller', reason: 'no-budget'});
-                            break;
-                        }
+                    if (res.code === FailureCodes.SITE_BUDGET_ROOM
+                        || res.code === FailureCodes.SITE_BUDGET_GLOBAL
+                        || res.code === FailureCodes.BUDGET_RESERVED_FOR_HIGHER) {
+                        details.push({step: 'controller', reason: 'no-budget'});
+                        break;
                     }
                 }
             }
@@ -1735,7 +1748,7 @@ function placeLinks(room) {
     }
 
     // 4. Second source link whenever a slot remains. RCL6 is 3 links: a shared
-    // controller/source or skipped controller leaves room for the other source.
+    // controller/source link leaves room for the other source.
     if (placed < MAX_SITES_PER_SUBPHASE && canPlaceNonHub() && currentLinks + placed < linkLimit
         && sortedSources.length > 1) {
         if (deferNeighborSourceLink(sortedSources[1])) {
@@ -2326,7 +2339,7 @@ function placeEconomy(room) {
  */
 const ECONOMY_PARITY_NOTES = [
     'siteBudget + shadow for all places (not planUtils.tryCreate)',
-    'controller within 5 of hub: skip controller-link requirement (V1 stalled later links)',
+    'always place a dedicated controller link; hub receiver is never the upgrade pad',
     'second source link whenever a slot remains (shared/skipped controller frees RCL6)',
     'remote exit links RCL>=8 explicit (V1 comment only)',
     'source link uses resolveSourceContainer (V1 memory-only could miss after wipe)',
@@ -2379,6 +2392,9 @@ function inspectEconomy(room) {
         energyLevel,
         hasStorage: !!room.storage,
         skipControllerNearHub,
+        controllerRangeToHub: (room.hub && room.controller) ? room.controller.pos.getRangeTo(room.hub) : undefined,
+        hubLinkRangeToController: hubLinkRangeToController(room),
+        controllerLinkMaxRange: CONTROLLER_LINK_MAX_RANGE,
         neighborSource: (getControllerNeighborSource(room) || {}).id,
         sharedSourceControllerLink: hasSharedSourceControllerLink(room) || undefined,
         sources: (room.sources || []).map(s => ({
