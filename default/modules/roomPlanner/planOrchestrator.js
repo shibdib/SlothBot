@@ -27,7 +27,7 @@ const {
 // Wave D: pure signals from geom facades
 const {needsOwnedRoadWork} = require('planGeomRoads');
 // planRoads / planRamparts loaded lazily in phases to avoid circular requires
-const {getExtensionDeficit} = require('planGeomExtensions');
+const {getExtensionDeficit, DYNAMIC_ACCESS_REPAIR_INTERVAL} = require('planGeomExtensions');
 
 const {
     isPlannerEnabled,
@@ -683,9 +683,13 @@ function runRoomPhases(room, lastRun, ctx, report) {
     };
 
     const runExtensions = () => {
-        if (room.controller.level < 2 || extDeficit <= 0) return;
+        if (room.controller.level < 2) return;
         if (!actors.hasSpawnOrSpawnSite(room)) return;
-        if (!(forceLayout || shouldRunLayout(lastRun))) return;
+        const accessDue = !!(room.memory.dynamicLayout
+            && (!room.memory.dynamicAccessRepairTick
+                || room.memory.dynamicAccessRepairTick + DYNAMIC_ACCESS_REPAIR_INTERVAL <= Game.time));
+        if (extDeficit <= 0 && !accessDue) return;
+        if (!(forceLayout || shouldRunLayout(lastRun) || accessDue)) return;
         safeRun(PHASE.EXTENSIONS, () => {
             const extRes = extLayer.placeExtensions(room);
             report.extensionsDetail = extRes;

@@ -7,11 +7,15 @@
  * World placement: planExtensions (siteBudget tick + console helpers).
  *
  * Implementation lives here (no longer a re-export shim of planExtensions).
+ *
+ * Dynamic rooms use a hub-relative checkerboard. Walk is 8-connected on the
+ * off-color (corridor) tiles. Labs, storage, towers, and links sit on that
+ * color and can seal a path; relocating 1–2 extensions reopens it.
  */
 
 const {extensionPositionCache, dynamicLayoutCache} = require('planState');
 
-const {bunkerTemplate, coreTemplate, reservedHubTileKeys, labTemplate} = require('planTemplates');
+const {bunkerTemplate, coreTemplate, reservedHubTileKeys, labTemplate, labRoadTemplate} = require('planTemplates');
 
 const {
     roomConstructionSiteBudget,
@@ -38,6 +42,8 @@ const EXTENSION_MAX_WRAP = 4;
 // v7: hub-relative checkerboard (diagonals from hub) + reserved specials ring.
 // v8: walk-distance scoring, wrap prune, queue growth (no Chebyshev wall jump).
 // v9: exclude committed lab-stamp tiles so the flood cannot cover the hub.
+// Access repair (planned stamps in the blocked set + relocate 1–2 live
+// extensions) does not bump this — a bump would reshuffle every packed blob.
 const EXTENSION_LAYOUT_VERSION = 9;
 
 /** C4: plan.anchors.hub first, then room.hub / legacy bunkerHub. */
@@ -53,6 +59,8 @@ function resolveHubXY(room) {
 
 const DYNAMIC_EXTENSION_TARGET = 60;
 const DYNAMIC_EXTENSION_CANDIDATE_CAP = 120;
+/** Live access repair: one cheap BFS most ticks; relocate at most two extensions. */
+const DYNAMIC_ACCESS_REPAIR_INTERVAL = 25;
 const CARDINALS = [[0, -1], [0, 1], [-1, 0], [1, 0]];
 const OCTALS = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
 
@@ -150,17 +158,20 @@ function addChebyshevRing(excluded, cx, cy, radius) {
     }
 }
 
+function resolveLabHubXY(room) {
+    try {
+        const res = require('planDoc').getLabHub(room);
+        if (res && res.hub) return res.hub;
+    } catch (e) { /* ignore */
+    }
+    return room.memory && room.memory.labHub ? room.memory.labHub : null;
+}
+
 function labStampKeys(room) {
     if (!room) return new Set();
     if (room._labStampKeysTick === Game.time && room._labStampKeys) return room._labStampKeys;
     const keys = new Set();
-    let hub;
-    try {
-        const res = require('planDoc').getLabHub(room);
-        hub = res && res.hub;
-    } catch (e) {
-        hub = room.memory && room.memory.labHub;
-    }
+    const hub = resolveLabHubXY(room);
     if (hub && labTemplate) {
         for (let i = 0; i < labTemplate.length; i++) {
             keys.add(`${hub.x + labTemplate[i].x},${hub.y + labTemplate[i].y}`);
@@ -168,6 +179,22 @@ function labStampKeys(room) {
     }
     room._labStampKeys = keys;
     room._labStampKeysTick = Game.time;
+    return keys;
+}
+
+/** Walk collar around the lab stamp — labTech stands here; extensions must not fill it. */
+function labCollarKeys(room) {
+    if (!room) return new Set();
+    if (room._labCollarKeysTick === Game.time && room._labCollarKeys) return room._labCollarKeys;
+    const keys = new Set();
+    const hub = resolveLabHubXY(room);
+    if (hub && labRoadTemplate) {
+        for (let i = 0; i < labRoadTemplate.length; i++) {
+            keys.add(`${hub.x + labRoadTemplate[i].x},${hub.y + labRoadTemplate[i].y}`);
+        }
+    }
+    room._labCollarKeys = keys;
+    room._labCollarKeysTick = Game.time;
     return keys;
 }
 
@@ -212,6 +239,8 @@ function buildLayoutExcluded(room, hubOverride) {
         }
         const labKeys = labStampKeys(room);
         for (const k of labKeys) excluded.add(k);
+        const collar = labCollarKeys(room);
+        for (const k of collar) excluded.add(k);
     }
     return excluded;
 }
@@ -268,6 +297,7 @@ function isWithinAnchorClearance(room, pos) {
 function getExtensionClearanceViolation(room, pos, excluded, options) {
     if (!excluded) excluded = buildLayoutExcluded(room);
     if (labStampKeys(room).has(`${pos.x},${pos.y}`)) return 'labStamp';
+    if (labCollarKeys(room).has(`${pos.x},${pos.y}`)) return 'labCollar';
     if (excluded.has(`${pos.x},${pos.y}`)) return 'bunkerCore';
     if (!room.memory || !room.memory.dynamicLayout) return null;
     const exitClearance = options && options.exitClearance != null
@@ -287,6 +317,19 @@ function classifyExtensionTile(room, pos, excluded, options) {
     const violation = getExtensionClearanceViolation(room, pos, excluded, options);
     if (violation) return violation;
     return 'ok';
+}
+
+function tileHoldsExtension(room, pos) {
+    if (!pos) return false;
+    const structs = (pos.lookFor && pos.lookFor(LOOK_STRUCTURES)) || [];
+    for (let i = 0; i < structs.length; i++) {
+        if (structs[i].structureType === STRUCTURE_EXTENSION) return true;
+    }
+    const sites = (pos.lookFor && pos.lookFor(LOOK_CONSTRUCTION_SITES)) || [];
+    for (let i = 0; i < sites.length; i++) {
+        if (sites[i].structureType === STRUCTURE_EXTENSION) return true;
+    }
+    return false;
 }
 
 
@@ -676,7 +719,17 @@ function findExtensionCandidatesNearHub(room) {
 
 function filterValidExtensionTiles(room, tiles) {
     const excluded = buildLayoutExcluded(room);
-    return tiles.filter(({x, y}) => classifyExtensionTile(room, new RoomPosition(x, y, room.name), excluded) === 'ok');
+    return tiles.filter(({x, y}) => {
+        const pos = new RoomPosition(x, y, room.name);
+        const reason = classifyExtensionTile(room, pos, excluded);
+        if (reason === 'ok') return true;
+        // Built / sited extensions are impassible, but they still belong in the
+        // packed plan. Dropping them used to shrink the pack every place tick.
+        if (reason === 'impassible' || reason === 'structure' || reason === 'site') {
+            return tileHoldsExtension(room, pos) && !getExtensionClearanceViolation(room, pos, excluded);
+        }
+        return false;
+    });
 }
 
 function tileKey(x, y) {
@@ -781,9 +834,40 @@ function collectHubComponentExtensionCandidates(room, hub, excluded, flood, cap,
     return candidates;
 }
 
+function addPlannedObstacleTiles(room, blocked) {
+    const hub = resolveHubXY(room);
+    if (hub && room.memory && room.memory.dynamicLayout && coreTemplate) {
+        for (let e = 0; e < coreTemplate.length; e++) {
+            const entry = coreTemplate[e];
+            if (!entry || !OBSTACLE_OBJECT_TYPES.includes(entry.structureType)) continue;
+            const pos = entry.pos || [];
+            for (let i = 0; i < pos.length; i++) {
+                blocked.add(tileKey(hub.x + pos[i].x, hub.y + pos[i].y));
+            }
+        }
+    }
+    const labKeys = labStampKeys(room);
+    for (const k of labKeys) blocked.add(k);
+    try {
+        const towers = require('planDoc').getTowerHubs(room) || [];
+        for (let i = 0; i < towers.length; i++) {
+            if (towers[i] && towers[i].x != null) blocked.add(tileKey(towers[i].x, towers[i].y));
+        }
+    } catch (e) { /* ignore */
+    }
+    if (room.memory && room.memory.dynamicLayout) {
+        const assignments = getDynamicSpecialAssignments(room) || [];
+        for (let i = 0; i < assignments.length; i++) {
+            blocked.add(tileKey(assignments[i].x, assignments[i].y));
+        }
+    }
+}
+
 /**
  * Static blocked tiles for layout *pathing* only.
- * - Terrain walls + real obstacle buildings
+ * - Terrain walls + real obstacle buildings + planned obstacle stamps
+ *   (core / lab / towers / specials). Walking through a future lab or spawn
+ *   is what later seals a checkerboard corridor.
  * - NOT constructed walls/ramparts (perimeter seal would make exits/sources look
  *   "already unreachable" and force a 0-extension plan)
  * - NOT the extension excluded set (spawn apron must stay walkable for path checks)
@@ -807,8 +891,18 @@ function buildLayoutBlockedSet(room, terrain) {
             blocked.add(tileKey(s.pos.x, s.pos.y));
         }
     }
-    // Core stamps that already exist as buildings are covered above; planned-only stamps
-    // (e.g. empty spawn tile) stay walkable for access BFS.
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        const s = sites[i];
+        if (!s || !s.pos) continue;
+        const t = s.structureType;
+        if (t === STRUCTURE_ROAD || t === STRUCTURE_RAMPART || t === STRUCTURE_CONTAINER) continue;
+        if (t === STRUCTURE_WALL || t === STRUCTURE_EXTENSION) continue;
+        if (OBSTACLE_OBJECT_TYPES.includes(t)) {
+            blocked.add(tileKey(s.pos.x, s.pos.y));
+        }
+    }
+    addPlannedObstacleTiles(room, blocked);
     return blocked;
 }
 
@@ -874,6 +968,21 @@ function collectCriticalAccessGroups(room, terrain, blocked) {
         if (tiles.length) groups.push({id: 'exit:' + dir + ':' + exits[dir], tiles});
     }
 
+    const labHub = resolveLabHubXY(room);
+    if (labHub && labRoadTemplate) {
+        const tiles = [];
+        for (let i = 0; i < labRoadTemplate.length; i++) {
+            const x = labHub.x + labRoadTemplate[i].x;
+            const y = labHub.y + labRoadTemplate[i].y;
+            if (x < 0 || x > 49 || y < 0 || y > 49) continue;
+            const key = tileKey(x, y);
+            if (blocked.has(key)) continue;
+            if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
+            tiles.push({x, y, key});
+        }
+        if (tiles.length) groups.push({id: 'lab', tiles});
+    }
+
     return groups;
 }
 
@@ -910,75 +1019,16 @@ function collectLayoutPathSeeds(room, terrain, blocked) {
 }
 
 /**
- * BFS from seeds (8-connected, matching creep movement). Returns true only if
- * every access group has ≥1 reachable tile. Early-exits once all are satisfied.
+ * BFS from seeds (8-connected, matching creep movement). Full flood — callers
+ * that also need refill-stand reachability cannot early-exit.
  */
-function accessGroupsReachable(seeds, blocked, extensionSet, groups) {
-    if (!groups.length) return true;
-    const need = [];
-    const tileToGroup = Object.create(null);
-    for (let g = 0; g < groups.length; g++) {
-        need.push(true);
-        const tiles = groups[g].tiles;
-        for (let t = 0; t < tiles.length; t++) {
-            const key = tiles[t].key;
-            if (!tileToGroup[key]) tileToGroup[key] = [];
-            tileToGroup[key].push(g);
-        }
-    }
-    let remaining = groups.length;
-    const reached = new Set();
-    const q = [];
-    const hitGroup = (key) => {
-        const list = tileToGroup[key];
-        if (!list) return;
-        for (let i = 0; i < list.length; i++) {
-            const gi = list[i];
-            if (!need[gi]) continue;
-            need[gi] = false;
-            remaining--;
-        }
-    };
-
-    for (let i = 0; i < seeds.length; i++) {
-        const s = seeds[i];
-        if (blocked.has(s.key) || extensionSet.has(s.key)) continue;
-        if (reached.has(s.key)) continue;
-        reached.add(s.key);
-        q.push(s.x, s.y);
-        hitGroup(s.key);
-    }
-    let qi = 0;
-    while (qi < q.length && remaining > 0) {
-        const x = q[qi++];
-        const y = q[qi++];
-        for (const [dx, dy] of OCTALS) {
-            const nx = x + dx;
-            const ny = y + dy;
-            if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
-            const key = tileKey(nx, ny);
-            if (reached.has(key) || blocked.has(key) || extensionSet.has(key)) continue;
-            reached.add(key);
-            q.push(nx, ny);
-            hitGroup(key);
-            if (remaining <= 0) break;
-        }
-    }
-    return remaining <= 0;
-}
-
-function listFailedAccessGroups(seeds, blocked, extensionSet, groups) {
-    const failed = [];
-    for (let g = 0; g < groups.length; g++) {
-        // Per-group check via full flood is wasteful; reuse one flood.
-        break;
-    }
-    // Single flood then test each group.
+function floodWalkReached(seeds, blocked, extraSet) {
+    const extra = extraSet || new Set();
     const reached = new Set();
     const q = [];
     for (let i = 0; i < seeds.length; i++) {
         const s = seeds[i];
-        if (blocked.has(s.key) || extensionSet.has(s.key) || reached.has(s.key)) continue;
+        if (blocked.has(s.key) || extra.has(s.key) || reached.has(s.key)) continue;
         reached.add(s.key);
         q.push(s.x, s.y);
     }
@@ -987,18 +1037,74 @@ function listFailedAccessGroups(seeds, blocked, extensionSet, groups) {
         const x = q[qi++];
         const y = q[qi++];
         for (const [dx, dy] of OCTALS) {
-            const nx = x + dx, ny = y + dy;
+            const nx = x + dx;
+            const ny = y + dy;
             if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
             const key = tileKey(nx, ny);
-            if (reached.has(key) || blocked.has(key) || extensionSet.has(key)) continue;
+            if (reached.has(key) || blocked.has(key) || extra.has(key)) continue;
             reached.add(key);
             q.push(nx, ny);
         }
     }
+    return reached;
+}
+
+function groupsHitFromReached(reached, groups) {
+    if (!groups.length) return true;
+    for (let g = 0; g < groups.length; g++) {
+        const tiles = groups[g].tiles;
+        let hit = false;
+        for (let t = 0; t < tiles.length; t++) {
+            if (reached.has(tiles[t].key)) {
+                hit = true;
+                break;
+            }
+        }
+        if (!hit) return false;
+    }
+    return true;
+}
+
+function accessGroupsReachable(seeds, blocked, extensionSet, groups) {
+    if (!groups.length) return true;
+    return groupsHitFromReached(floodWalkReached(seeds, blocked, extensionSet), groups);
+}
+
+function listFailedAccessGroups(seeds, blocked, extensionSet, groups) {
+    const failed = [];
+    const reached = floodWalkReached(seeds, blocked, extensionSet);
     for (let g = 0; g < groups.length; g++) {
         if (!groups[g].tiles.some(t => reached.has(t.key))) failed.push(groups[g].id);
     }
     return failed;
+}
+
+function existingExtensionTiles(room) {
+    const out = [];
+    const seen = new Set();
+    const add = (x, y) => {
+        const key = tileKey(x, y);
+        if (seen.has(key)) return;
+        seen.add(key);
+        out.push({x, y, key});
+    };
+    const exts = room.extensions || [];
+    for (let i = 0; i < exts.length; i++) {
+        if (exts[i] && exts[i].pos) add(exts[i].pos.x, exts[i].pos.y);
+    }
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        const s = sites[i];
+        if (s && s.structureType === STRUCTURE_EXTENSION && s.pos) add(s.pos.x, s.pos.y);
+    }
+    return out;
+}
+
+function liveExtensionSet(room) {
+    const set = new Set();
+    const tiles = existingExtensionTiles(room);
+    for (let i = 0; i < tiles.length; i++) set.add(tiles[i].key);
+    return set;
 }
 
 /** Extension must keep at least one cardinal walkable neighbour for refill creeps. */
@@ -1013,6 +1119,17 @@ function extensionHasWalkAccess(x, y, blocked, extensionSet) {
     return false;
 }
 
+/** Cardinal neighbour that is on the hub-reachable walk (refill stand). */
+function extensionHasReachedStand(x, y, reached) {
+    for (const [dx, dy] of CARDINALS) {
+        const nx = x + dx;
+        const ny = y + dy;
+        if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
+        if (reached.has(tileKey(nx, ny))) return true;
+    }
+    return false;
+}
+
 /**
  * Only enforce access groups that are already reachable with the static blocked set.
  * Groups sealed by existing walls/terrain (outside the base) must not zero the plan.
@@ -1020,7 +1137,10 @@ function extensionHasWalkAccess(x, y, blocked, extensionSet) {
 function filterCurrentlyReachableGroups(seeds, blocked, groups) {
     if (!groups.length) return [];
     const empty = new Set();
-    return groups.filter(g => accessGroupsReachable(seeds, blocked, empty, [g]));
+    const failed = listFailedAccessGroups(seeds, blocked, empty, groups);
+    if (!failed.length) return groups;
+    const failSet = new Set(failed);
+    return groups.filter(g => !failSet.has(g.id));
 }
 
 /**
@@ -1057,13 +1177,20 @@ function selectConnectivitySafeExtensions(room, candidates, seeds, groups, block
 
     const tryChoose = (c) => {
         if (!c || extensionSet.has(c.key) || blocked.has(c.key)) return false;
+        // Collar/stamp are excluded from candidates but live extensions can still
+        // sit there from an older pack — do not seed them back into the blob.
+        if (labStampKeys(room).has(c.key) || labCollarKeys(room).has(c.key)) return false;
         extensionSet.add(c.key);
         if (!extensionHasWalkAccess(c.x, c.y, blocked, extensionSet)) {
             extensionSet.delete(c.key);
             return false;
         }
-        if (activeGroups.length &&
-            !accessGroupsReachable(seeds, blocked, extensionSet, activeGroups)) {
+        const reached = floodWalkReached(seeds, blocked, extensionSet);
+        if (activeGroups.length && !groupsHitFromReached(reached, activeGroups)) {
+            extensionSet.delete(c.key);
+            return false;
+        }
+        if (!extensionHasReachedStand(c.x, c.y, reached)) {
             extensionSet.delete(c.key);
             return false;
         }
@@ -1084,6 +1211,12 @@ function selectConnectivitySafeExtensions(room, candidates, seeds, groups, block
         }
     };
 
+    // Keep what is already built so regen does not pretend those tiles are walkable.
+    const existing = existingExtensionTiles(room);
+    for (let i = 0; i < existing.length; i++) {
+        if (tryChoose(existing[i])) enqueueNeighbors(existing[i]);
+    }
+
     for (let i = 0; i < ordered.length && !chosen.length; i++) {
         if (tryChoose(ordered[i])) enqueueNeighbors(ordered[i]);
     }
@@ -1098,6 +1231,103 @@ function selectConnectivitySafeExtensions(room, candidates, seeds, groups, block
         tryChoose(ordered[i]);
     }
     return chosen;
+}
+
+function liveAccessContext(room) {
+    const terrain = Game.map.getRoomTerrain(room.name);
+    const blocked = buildLayoutBlockedSet(room, terrain);
+    const groups = collectCriticalAccessGroups(room, terrain, blocked);
+    const seeds = collectLayoutPathSeeds(room, terrain, blocked);
+    const activeGroups = filterCurrentlyReachableGroups(seeds, blocked, groups);
+    const extensionSet = liveExtensionSet(room);
+    return {blocked, seeds, groups, activeGroups, extensionSet};
+}
+
+function extensionTouchesBlocked(x, y, blocked) {
+    for (let i = 0; i < OCTALS.length; i++) {
+        const nx = x + OCTALS[i][0];
+        const ny = y + OCTALS[i][1];
+        if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
+        if (blocked.has(tileKey(nx, ny))) return true;
+    }
+    return false;
+}
+
+/**
+ * If current extensions + live/planned obstacles seal an access group, pick
+ * 1–2 extensions whose removal restores a walk. Pure — caller destroys.
+ * @param {Room} room
+ * @returns {{ok: boolean, tiles: {x:number,y:number,key:string}[], failed?: string[]}}
+ */
+function pickDynamicAccessRepair(room) {
+    if (!room || !room.memory || !room.memory.dynamicLayout || !room.controller) {
+        return {ok: true, tiles: []};
+    }
+    const ctx = liveAccessContext(room);
+    const reached = floodWalkReached(ctx.seeds, ctx.blocked, ctx.extensionSet);
+    const groupsOk = !ctx.activeGroups.length || groupsHitFromReached(reached, ctx.activeGroups);
+    const tiles = existingExtensionTiles(room);
+    if (groupsOk) {
+        const collar = labCollarKeys(room);
+        const stamp = labStampKeys(room);
+        const stranded = [];
+        let labHit = false;
+        let strandHit = false;
+        for (let i = 0; i < tiles.length; i++) {
+            const t = tiles[i];
+            const onLab = collar.has(t.key) || stamp.has(t.key);
+            if (onLab || !extensionHasReachedStand(t.x, t.y, reached)) {
+                stranded.push(t);
+                if (onLab) labHit = true;
+                else strandHit = true;
+            }
+        }
+        if (!stranded.length) return {ok: true, tiles: []};
+        const hub = resolveHubXY(room);
+        if (hub) {
+            stranded.sort((a, b) => chebyDelta(b.x, b.y, hub.x, hub.y) - chebyDelta(a.x, a.y, hub.x, hub.y)
+                || b.y - a.y || b.x - a.x);
+        }
+        const failed = [];
+        if (labHit) failed.push('lab-collar');
+        if (strandHit) failed.push('stranded-extension');
+        return {ok: false, tiles: stranded.slice(0, 2), failed};
+    }
+
+    const hub = resolveHubXY(room);
+    const blockedNeighbors = [];
+    for (let i = 0; i < tiles.length; i++) {
+        if (extensionTouchesBlocked(tiles[i].x, tiles[i].y, ctx.blocked)) blockedNeighbors.push(tiles[i]);
+    }
+    const order = (blockedNeighbors.length ? blockedNeighbors : tiles).slice();
+    if (hub) {
+        order.sort((a, b) => chebyDelta(b.x, b.y, hub.x, hub.y) - chebyDelta(a.x, a.y, hub.x, hub.y)
+            || b.y - a.y || b.x - a.x);
+    }
+
+    const tryDrop = (keys) => {
+        const next = new Set(ctx.extensionSet);
+        for (let i = 0; i < keys.length; i++) next.delete(keys[i]);
+        return accessGroupsReachable(ctx.seeds, ctx.blocked, next, ctx.activeGroups);
+    };
+
+    const singles = order.length > 16 ? order.slice(0, 16) : order;
+    for (let i = 0; i < singles.length; i++) {
+        if (tryDrop([singles[i].key])) return {ok: false, tiles: [singles[i]]};
+    }
+    const pairSrc = singles.length > 10 ? singles.slice(0, 10) : singles;
+    for (let i = 0; i < pairSrc.length; i++) {
+        for (let j = i + 1; j < pairSrc.length; j++) {
+            if (tryDrop([pairSrc[i].key, pairSrc[j].key])) {
+                return {ok: false, tiles: [pairSrc[i], pairSrc[j]]};
+            }
+        }
+    }
+    return {
+        ok: false,
+        tiles: [],
+        failed: listFailedAccessGroups(ctx.seeds, ctx.blocked, ctx.extensionSet, ctx.activeGroups),
+    };
 }
 
 /**
@@ -1448,6 +1678,7 @@ module.exports = {
     DYNAMIC_SPECIAL_STRUCTURES,
     DYNAMIC_SPECIAL_SITE_TYPES,
     DYNAMIC_SPECIAL_EXTENSION_DEFICIT_GATE,
+    DYNAMIC_ACCESS_REPAIR_INTERVAL,
     isHubRelativeExtensionParity,
 
     resolveHubXY,
@@ -1469,6 +1700,8 @@ module.exports = {
     shouldDeferDynamicSpecials,
     getDynamicSpecialAssignments,
     collectCriticalAccessGroups,
+    pickDynamicAccessRepair,
+    clearDynamicExtensionPlanOnly,
     auditExtensionClearance,
     auditExtensionPlacement,
     diagnoseExtensionBlockers,

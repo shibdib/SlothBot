@@ -18,6 +18,7 @@ const {
     getExtensionDeficit,
     DYNAMIC_SPECIAL_EXTENSION_DEFICIT_GATE,
     DYNAMIC_SPECIAL_STRUCTURES,
+    DYNAMIC_ACCESS_REPAIR_INTERVAL,
     getDynamicSpecialAssignments,
     buildLayoutExcluded,
     getExtensionClearanceViolation,
@@ -25,6 +26,8 @@ const {
     classifySourceAccessTile,
     EXTENSION_LAYOUT_VERSION,
     clearDynamicLayoutMemory,
+    clearDynamicExtensionPlanOnly,
+    pickDynamicAccessRepair,
     getExtensionPlacementLimit,
     getExtensionBatchMax,
     getExtensionPositions,
@@ -916,6 +919,70 @@ function findFallbackCandidates(room) {
  *   clearance?: *
  * }}
  */
+/**
+ * When labs/towers/links land on a checkerboard corridor they can seal access.
+ * Destroy 1–2 extensions that reopen a walk, then regen so replacements avoid
+ * the new obstacle. Throttled; no-ops when access is already OK.
+ * @param {Room} room
+ * @returns {{ok: boolean, repaired: number, skipped?: string, tiles?: object[], failed?: string[]}}
+ */
+function repairDynamicExtensionAccess(room) {
+    if (!room || !room.memory || !room.memory.dynamicLayout) {
+        return {ok: true, repaired: 0, skipped: 'not-dynamic'};
+    }
+    if (isPlannerShadow(room)) return {ok: true, repaired: 0, skipped: 'shadow'};
+    const last = room.memory.dynamicAccessRepairTick || 0;
+    if (last && last + DYNAMIC_ACCESS_REPAIR_INTERVAL > Game.time) {
+        return {ok: true, repaired: 0, skipped: 'throttle'};
+    }
+    room.memory.dynamicAccessRepairTick = Game.time;
+
+    const pick = pickDynamicAccessRepair(room);
+    if (pick.ok) return {ok: true, repaired: 0};
+    if (!pick.tiles || !pick.tiles.length) {
+        return {ok: false, repaired: 0, failed: pick.failed};
+    }
+
+    let repaired = 0;
+    for (let i = 0; i < pick.tiles.length; i++) {
+        const t = pick.tiles[i];
+        const pos = new RoomPosition(t.x, t.y, room.name);
+        const structs = pos.lookFor(LOOK_STRUCTURES) || [];
+        for (let s = 0; s < structs.length; s++) {
+            if (structs[s].structureType !== STRUCTURE_EXTENSION) continue;
+            try {
+                if (structs[s].destroy() === OK) repaired++;
+            } catch (e) { /* ignore */
+            }
+        }
+        const sites = pos.lookFor(LOOK_CONSTRUCTION_SITES) || [];
+        for (let s = 0; s < sites.length; s++) {
+            if (sites[s].structureType !== STRUCTURE_EXTENSION) continue;
+            try {
+                if (sites[s].remove() === OK) repaired++;
+            } catch (e) { /* ignore */
+            }
+        }
+    }
+    if (repaired) {
+        if (room._invalidateStructureCaches) room._invalidateStructureCaches();
+        invalidateRoomConstructionSiteCache(room);
+        clearDynamicExtensionPlanOnly(room);
+        try {
+            invalidateRampartSpots(room, {soft: true});
+        } catch (e) { /* optional */
+        }
+        log.a(`${room.name} relocated ${repaired} extension(s) to restore dynamic access`
+            + ` (${pick.tiles.map(t => t.x + ',' + t.y).join('; ')})`, 'PLANNER');
+    }
+    return {
+        ok: repaired > 0,
+        repaired,
+        tiles: pick.tiles,
+        failed: pick.failed,
+    };
+}
+
 function placeExtensions(room, options) {
     const opts = options || {};
 
@@ -938,6 +1005,9 @@ function placeExtensions(room, options) {
     const shadow = isPlannerShadow(room);
     // Clearance can destroy wrong-type sites/structures — skip in shadow.
     const clearance = shadow ? {skipped: 'shadow'} : ensureExtensionClearance(room);
+    const accessRepair = (!shadow && room.memory.dynamicLayout)
+        ? repairDynamicExtensionAccess(room)
+        : undefined;
     const deficit = getExtensionDeficit(room);
     if (deficit <= 0) {
         delete room.memory.plannerExtensionSkip;
@@ -951,6 +1021,7 @@ function placeExtensions(room, options) {
             freed: 0,
             reason: 'none-needed',
             clearance,
+            accessRepair,
             shadow: shadow || undefined,
         };
     }
@@ -1016,7 +1087,8 @@ function placeExtensions(room, options) {
     if (plan.mode === 'dynamic') {
         placed = placeFromCandidates(room, plan.extensions, limit);
         method = placed ? 'dynamic' : undefined;
-        if (!placed && deficit > 0) {
+        // Unguarded flood can sit back on the choke we just opened.
+        if (!placed && deficit > 0 && !(accessRepair && accessRepair.repaired)) {
             const fallback = findFallbackCandidates(room);
             placed = placeFromCandidates(room, fallback, limit);
             if (placed) method = 'dynamic-fallback';
@@ -1087,6 +1159,7 @@ function placeExtensions(room, options) {
         shadow: shadow || undefined,
         reason: placed ? undefined : 'place-failed',
         clearance,
+        accessRepair,
     };
 }
 
@@ -1174,6 +1247,8 @@ function inspectExtensions(room) {
         hasSpawnOrSite: hasSpawnOrSpawnSite(room),
         lastSkip: room.memory.plannerExtensionSkip || null,
         lastPlace: room.memory.plannerExtensionLast || null,
+        accessRepairTick: room.memory.dynamicAccessRepairTick || undefined,
+        liveAccess: room.memory.dynamicLayout ? pickDynamicAccessRepair(room) : undefined,
         docLayer: doc && doc.layers && doc.layers.extensions
             ? {
                 tiles: doc.layers.extensions.packed ? doc.layers.extensions.packed.length : 0,
@@ -1192,6 +1267,7 @@ module.exports = Object.assign({}, geom, {
     placeSourceExtensions,
     placeFromCandidates,
     inspectExtensions,
+    repairDynamicExtensionAccess,
     buildSourceExtensions,
     placeExtensionsDynamically,
     placeBunkerExtensions,

@@ -60,7 +60,7 @@ const {plannerShouldStop, canAffordMinCut} = require('planState');
 
 const LAB_HUB_SEARCH_COOLDOWN = 500;
 const LAB_HUB_SEARCH_CPU_RESERVE = 10;
-const LAB_HUB_PATH_MAX_OPS = 4000;
+const LAB_OCTALS = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
 const HUB_EXTENSION_VALIDATE_COOLDOWN = 500;
 const HUB_COLLAR_SNAP_COOLDOWN = 50;
 const HUB_SEARCH_MIN = 7;
@@ -812,8 +812,10 @@ function labStampStillUsable(room, hub, partial) {
             free++;
         }
     }
-    if (free >= 3) return true;
-    return !!(partial && free >= 2);
+    if (!(free >= 3 || (partial && free >= 2))) return false;
+    const ctx = buildLabSearchContext(room, false);
+    if (!ctx) return false;
+    return labStampReachableFromHub(ctx, hub.x, hub.y);
 }
 
 function recoverLabHubFromLabs(room) {
@@ -1033,14 +1035,65 @@ function forEachChebyshevRing(hubX, hubY, range, xMin, xMax, yMin, yMax, fn) {
     }
 }
 
+function floodLabWalk(ctx, extraBlocked) {
+    const terrain = ctx.terrain;
+    const blocked = ctx.blocked;
+    const reached = new Set();
+    const q = [];
+    const trySeed = (x, y) => {
+        if (x < 0 || x > 49 || y < 0 || y > 49) return;
+        const key = x + ',' + y;
+        if (reached.has(key) || blocked.has(key) || extraBlocked.has(key)) return;
+        if (terrain.get(x, y) === TERRAIN_MASK_WALL) return;
+        reached.add(key);
+        q.push(x, y);
+    };
+    const hub = ctx.bunkerHub;
+    trySeed(hub.x, hub.y);
+    for (let i = 0; i < LAB_OCTALS.length; i++) {
+        trySeed(hub.x + LAB_OCTALS[i][0], hub.y + LAB_OCTALS[i][1]);
+    }
+    let qi = 0;
+    while (qi < q.length) {
+        const x = q[qi++];
+        const y = q[qi++];
+        for (let i = 0; i < LAB_OCTALS.length; i++) {
+            trySeed(x + LAB_OCTALS[i][0], y + LAB_OCTALS[i][1]);
+        }
+    }
+    return reached;
+}
+
+/**
+ * Each placeable lab tile needs a hub-reachable stand. Default PathFinder
+ * ignores structures, so a stamp behind the extension blob looked connected.
+ */
+function labStampReachableFromHub(ctx, cx, cy) {
+    const extraBlocked = new Set();
+    for (let i = 0; i < labTemplate.length; i++) {
+        extraBlocked.add((cx + labTemplate[i].x) + ',' + (cy + labTemplate[i].y));
+    }
+    const reached = floodLabWalk(ctx, extraBlocked);
+    const perims = ctx.labPerimeter;
+    let sawValid = false;
+    for (let i = 0; i < labTemplate.length; i++) {
+        if (!isLabTileValid(ctx, cx, cy, i)) continue;
+        sawValid = true;
+        const perim = perims[i];
+        let ok = false;
+        for (let p = 0; p < perim.length; p++) {
+            if (reached.has((cx + perim[p].x) + ',' + (cy + perim[p].y))) {
+                ok = true;
+                break;
+            }
+        }
+        if (!ok) return false;
+    }
+    return sawValid;
+}
+
 function pathToLabHubOk(ctx, candidate) {
-    const result = PathFinder.search(
-        ctx.bunkerHub,
-        {pos: new RoomPosition(candidate.x, candidate.y, ctx.bunkerHub.roomName), range: 1},
-        {maxRooms: 1, maxOps: LAB_HUB_PATH_MAX_OPS}
-    );
-    if (result.incomplete) return false;
-    return result.path.length <= candidate.score * 2 + 8;
+    return labStampReachableFromHub(ctx, candidate.x, candidate.y);
 }
 
 function pickLabHubCandidate(ctx, candidates, preferExtraLabs) {
@@ -1055,7 +1108,7 @@ function pickLabHubCandidate(ctx, candidates, preferExtraLabs) {
         const c = candidates[i];
         if (pathToLabHubOk(ctx, c)) return {chosen: c, walkable: true};
     }
-    return {chosen: candidates[0], walkable: false};
+    return {chosen: null, walkable: false};
 }
 
 /**
@@ -1070,7 +1123,6 @@ function searchLabHubByRing(ctx, minProduction) {
         Math.max(hubX - ctx.xMin, ctx.xMax - hubX),
         Math.max(hubY - ctx.yMin, ctx.yMax - hubY)
     );
-    let fallback = null;
     for (let r = 0; r <= maxRange; r++) {
         if (labSearchCpuExceeded()) {
             return {chosen: null, incomplete: true};
@@ -1090,9 +1142,8 @@ function searchLabHubByRing(ctx, minProduction) {
         if (pick.walkable && pick.chosen) {
             return {chosen: pick.chosen, incomplete: false};
         }
-        if (!fallback && pick.chosen) fallback = pick.chosen;
     }
-    return {chosen: fallback, incomplete: false};
+    return {chosen: null, incomplete: false};
 }
 
 function commitFoundLabHub(room, chosen, partial) {
