@@ -59,12 +59,25 @@ Creep.prototype.shibKite = function (fleeRange = FLEE_RANGE) {
 Creep.prototype.hide = function () {
     if (!this.hasActiveBodyparts(MOVE)) return false;
 
-    const options = getMoveWeight(this);
-    const threats = this.room.creeps.filter(c => c.id !== this.id)
-        .concat(this.room.structures)
-        .concat(this.room.constructionSites);
+    // Armed hostiles / keepers / lairs only. Fleeing every road and wall was
+    // hundreds of PathFinder goals and billed ~80 CPU as scouts in one room.
+    const threats = gatherThreats(this, 5);
+    const towers = this.room.towers || [];
+    for (let i = 0; i < towers.length; i++) {
+        const t = towers[i];
+        if (t && !t.my && t.store && (t.store[RESOURCE_ENERGY] || 0) >= TOWER_ENERGY_COST) {
+            threats.push(t);
+        }
+    }
+    if (!threats.length) return false;
 
-    const result = PathFinder.search(this.pos, threats.map(a => ({pos: a.pos, range: 5})), {
+    const options = getMoveWeight(this);
+    const goals = [];
+    for (let i = 0; i < threats.length; i++) {
+        goals.push({pos: threats[i].pos, range: 5});
+    }
+
+    const result = PathFinder.search(this.pos, goals, {
         flee: true,
         maxRooms: 1,
         roomCallback: (roomName) => {

@@ -20,12 +20,15 @@ class RoleScout {
             this.creep.recycleCreep();
             return;
         }
-        if (dest === this.creep.room.name) {
-            const intel = INTEL[this.room.name];
+        if (this.abandonUnsafeDest(dest)) return;
+        if (dest !== this.creep.room.name) {
+            this.scoutRoom();
+            return;
+        }
+        const intel = INTEL[this.room.name];
+        if (!intel || intel.lastObservation !== Game.time) {
             this.room.cacheRoomIntel(!(intel && intel.cached));
         }
-        if (this.abandonUnsafeDest(dest)) return;
-        this.housekeeping();
         this.scoutRoom();
         this.creep.moveToHostileConstructionSites();
     }
@@ -35,9 +38,7 @@ class RoleScout {
         const room = this.creep.room;
         const inDest = dest && room.name === dest;
         if (inDest) {
-            const towered = room.structures.some(s => s.structureType === STRUCTURE_TOWER && !s.my);
-            const core = room.structures.some(s => s.structureType === STRUCTURE_INVADER_CORE);
-            if (towered || core) {
+            if (roomIsScoutUnsafe(room)) {
                 this.creep.suicide();
                 return true;
             }
@@ -57,6 +58,23 @@ class RoleScout {
     scoutRoom() {
         this.creep.scoutRoom();
     }
+}
+
+function roomIsScoutUnsafe(room) {
+    if (!room) return false;
+    if (room._scoutUnsafeTick === Game.time) return room._scoutUnsafe;
+    let unsafe = false;
+    const towers = room.towers || [];
+    for (let i = 0; i < towers.length; i++) {
+        if (towers[i] && !towers[i].my) {
+            unsafe = true;
+            break;
+        }
+    }
+    if (!unsafe && room.invaderCore) unsafe = true;
+    room._scoutUnsafeTick = Game.time;
+    room._scoutUnsafe = unsafe;
+    return unsafe;
 }
 
 profiler.registerClass(RoleScout, 'Scout');

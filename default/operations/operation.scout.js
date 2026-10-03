@@ -44,6 +44,9 @@ function refreshRoomIntel(room, force = false) {
 }
 
 function operationPlanner(room) {
+    if (!room) return;
+    if (room._opPlannerTick === Game.time) return;
+    room._opPlannerTick = Game.time;
     if (Memory.targetRooms[room.name]) {
         forwardObserver(room);
     } else {

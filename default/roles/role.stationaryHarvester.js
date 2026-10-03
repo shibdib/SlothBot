@@ -65,11 +65,21 @@ class RoleStationaryHarvester {
             const container = cachedSourceContainer(this.creep, source, this.room);
             const standPos = container || global.resolveSourceContainerSite(source);
             if (standPos) {
-                if (!this.creep.pos.isEqualTo(standPos.pos)) {
-                    return this.creep.shibMove(standPos, {range: 0});
+                if (this.creep.pos.isEqualTo(standPos.pos)) {
+                    this.creep.memory.onContainer = true;
+                    return this.harvestSource();
                 }
-                this.creep.memory.onContainer = true;
-                return this.harvestSource();
+                const occupant = standPos.pos.checkForCreep && standPos.pos.checkForCreep();
+                if (occupant && occupant.id !== this.creep.id) {
+                    if (!this.creep.pos.isNearTo(standPos)) {
+                        return this.creep.shibMove(standPos, {range: 1});
+                    }
+                    this.creep.memory.other.stationary = true;
+                    const result = this.creep.harvest(source);
+                    if (result === ERR_NOT_IN_RANGE) this.creep.shibMove(source);
+                    return;
+                }
+                return this.creep.shibMove(standPos, {range: 0});
             }
             if (this.creep.pos.getRangeTo(source) > 1) {
                 return this.creep.shibMove(source);
@@ -226,7 +236,11 @@ function extensionFiller(creep) {
     if (!creep.memory.extensionsFound) {
         creep.memory.extensionsFound = true;
         const container = Game.getObjectById(creep.memory.containerID) || creep;
-        const nearby = creep.room.impassibleStructures.filter(s => s.structureType === STRUCTURE_SPAWN || s.structureType === STRUCTURE_EXTENSION);
+        const nearby = [];
+        const spawns = creep.room.spawns || [];
+        for (let i = 0; i < spawns.length; i++) nearby.push(spawns[i]);
+        const exts = creep.room.extensions || [];
+        for (let i = 0; i < exts.length; i++) nearby.push(exts[i]);
         const extension = container.pos.findInRange(nearby, 1);
         creep.memory.nearbyFill = _.pluck(extension, 'id');
         return false;
