@@ -27,7 +27,10 @@ const {
 const {getMiningRouteRooms, skGuardBlocksWork} = require('remoteMining');
 
 const COSTS = {
-    owned: {wall: 255, swamp: 75, plain: 45, road: 1, container: 255},
+    // Swamp matches plain: a paved swamp tile is the same move cost as a paved
+    // plain, so the owned net is the shortest tile path. 75 vs 45 used to add
+    // extra plains forever to skip one swamp.
+    owned: {wall: 255, swamp: 45, plain: 45, road: 1, container: 255},
     // wall must be 255 — PathFinder treats lower costs as walkable and will
     // route through terrain walls, producing unbuildable "desired" tiles.
     // Containers are 255: a stationary harvester/upgrader sits on them, so the
@@ -41,7 +44,7 @@ const MATRIX_HEAP = {owned: Object.create(null), remote: Object.create(null)};
 const TERRAIN_MATRIX = Object.create(null);
 const FAILED_PATH_RETRY = 50;
 /** Bump when desired-set geometry changes (lab collar, walkway, extension spurs, …) so packed plans rebuild. */
-const OWNED_ROAD_PLAN_REV = 4;
+const OWNED_ROAD_PLAN_REV = 6;
 const ROAD_CARDINALS = [[0, -1], [0, 1], [-1, 0], [1, 0]];
 /** One-shot: recompute packed without adopting leftover live roads, then prune extras. */
 const OWNED_ROAD_CLEANUP_REV = 1;
@@ -405,11 +408,16 @@ function getRoadOrigin(room) {
 function getLayoutRoadTiles(room) {
     const tiles = new Set();
     if (!room.hub || room.memory.dynamicLayout) return tiles;
+    const terrain = Game.map.getRoomTerrain(room.name);
 
     for (const entry of bunkerTemplate) {
         if (entry.structureType !== STRUCTURE_ROAD) continue;
         for (const offset of entry.pos) {
-            tiles.add(getPosKey({x: room.hub.x + offset.x, y: room.hub.y + offset.y}));
+            const x = room.hub.x + offset.x;
+            const y = room.hub.y + offset.y;
+            if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+            if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
+            tiles.add(getPosKey({x, y}));
         }
     }
     return tiles;
@@ -503,10 +511,9 @@ function getHarvestStandGoal(room, harvestPos) {
             if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
             const pos = new RoomPosition(x, y, room.name);
             if (pos.isExit() || tileHasRoadAvoid(pos)) continue;
-            const hasRoad = !!(pos.checkForRoad && pos.checkForRoad());
             const swamp = terrain.get(x, y) === TERRAIN_MASK_SWAMP;
             const dist = origin ? origin.getRangeTo(pos) : 0;
-            const score = (hasRoad ? 0 : 100) + (swamp ? 20 : 0) + dist;
+            const score = (swamp ? 20 : 0) + dist;
             if (score < bestScore) {
                 bestScore = score;
                 best = pos;
@@ -571,12 +578,6 @@ function getOwnedExitNeighborRooms(room) {
     const owned = typeof MY_ROOMS !== 'undefined' ? MY_ROOMS : [];
     for (let i = 0; i < owned.length; i++) {
         if (neighborSet.has(owned[i])) useful.add(owned[i]);
-    }
-
-    // Remotes assigned but no cached route yet — still pave every edge so
-    // haulers aren't stuck in an unpaved room until probeMiningRoute runs.
-    if (!useful.size && remotes.length) {
-        for (const neighbor of neighborSet) useful.add(neighbor);
     }
     return useful;
 }
@@ -809,7 +810,6 @@ function addDynamicExtensionSpurs(room, network, connector, layout, matrix, avoi
     if (!room.memory || !room.memory.dynamicLayout) return;
     const goals = collectDynamicExtensionRoadGoals(room);
     if (!goals.length) return;
-    applyCorridorBias(matrix, room);
     const anchorPos = origin || (room.spawns[0] && room.spawns[0].pos);
     if (!anchorPos) return;
     goals.sort((a, b) =>
@@ -841,15 +841,23 @@ function buildConnectorTiles(room, layout) {
     let pathsAttempted = 0;
     const avoid = collectAvoidRoadKeys(room);
     const matrix = ensureRoomMatrix(room.name, 'owned').clone();
+    const terrain = Game.map.getRoomTerrain(room.name);
 
     for (const key of [...network]) {
-        if (avoid.has(key)) {
+        const parts = key.split('x');
+        const x = Number(parts[0]);
+        const y = Number(parts[1]);
+        if (avoid.has(key)
+            || x < 1 || x > 48 || y < 1 || y > 48
+            || terrain.get(x, y) === TERRAIN_MASK_WALL) {
             network.delete(key);
             continue;
         }
         markTileOnMatrix(matrix, key, 'owned');
         markPlannedTile(room.name, 'owned', key);
     }
+
+    if (room.memory && room.memory.dynamicLayout) applyCorridorBias(matrix, room);
 
     const anchorPos = origin || (room.spawns[0] && room.spawns[0].pos);
     if (!anchorPos) return {connector, pathFailures: 1, pathsAttempted: 1};
@@ -980,13 +988,51 @@ function ownedRoadFingerprint(room) {
     return fp;
 }
 
+function isOwnedExitBand(pos) {
+    return pos.x <= 1 || pos.x >= 48 || pos.y <= 1 || pos.y >= 48;
+}
+
+/**
+ * Site order: economy spokes (hub-out, swamp first), then lab collar, then
+ * exit band, then RCL8 walkway. Packed/hydrate order is y-major scanline,
+ * which scattered the 4-site queue across the room.
+ */
+function sortOwnedRoadMissing(room, missing) {
+    if (!missing || missing.length <= 1) return missing;
+    const origin = getRoadOrigin(room);
+    const terrain = Game.map.getRoomTerrain(room.name);
+    const labRing = getLabRingRoadTiles(room);
+    const walkway = getWalkwayRoadTiles(room);
+    const klass = (pos) => {
+        const key = pos.x + 'x' + pos.y;
+        if (walkway.has(key)) return 3;
+        if (isOwnedExitBand(pos)) return 2;
+        if (labRing.has(key)) return 1;
+        return 0;
+    };
+    missing.sort((a, b) => {
+        const ca = klass(a);
+        const cb = klass(b);
+        if (ca !== cb) return ca - cb;
+        const ra = origin ? origin.getRangeTo(a) : 0;
+        const rb = origin ? origin.getRangeTo(b) : 0;
+        if (ra !== rb) return ra - rb;
+        const sa = terrain.get(a.x, a.y) === TERRAIN_MASK_SWAMP ? 0 : 1;
+        const sb = terrain.get(b.x, b.y) === TERRAIN_MASK_SWAMP ? 0 : 1;
+        return sa - sb;
+    });
+    return missing;
+}
+
 function refreshRoadPlanMissing(room, plan) {
     const missing = [];
     let tilesDone = true;
+    let packable = 0;
     for (const key of plan.desired) {
         const parts = key.split('x');
         const pos = new RoomPosition(Number(parts[0]), Number(parts[1]), room.name);
         if (pos.isExit() || tileHasRoadAvoid(pos)) continue;
+        packable++;
         if (isRoadSatisfied(pos)) continue;
         // A structure on the tile cannot be paved. It must not keep the
         // network incomplete, or half-move never turns on.
@@ -994,11 +1040,14 @@ function refreshRoadPlanMissing(room, plan) {
         tilesDone = false;
         missing.push(pos);
     }
-    plan.missing = missing;
+    plan.missing = sortOwnedRoadMissing(room, missing);
     const hasWork = plan.targetCount > 0 && plan.origin;
+    // Empty packable + targets still due means PathFinder only hit avoid tiles.
+    // Marking complete here left extra.complete set with packed=[] and the
+    // live queue never visited the room again.
     plan.complete = tilesDone
         && (plan.pathFailures || 0) === 0
-        && (plan.desired.size > 0 || !hasWork);
+        && (packable > 0 || !hasWork);
     return plan;
 }
 
@@ -1024,8 +1073,18 @@ function persistedCleanupRev(room) {
     }
 }
 
+function persistedPlanRev(room) {
+    try {
+        const extra = getPersistedRoadLayer(room) && getPersistedRoadLayer(room).extra;
+        return extra && extra.planRev;
+    } catch (e) {
+        return undefined;
+    }
+}
+
 function shouldSeedPackedPlan(room) {
-    return persistedCleanupRev(room) === OWNED_ROAD_CLEANUP_REV;
+    return persistedCleanupRev(room) === OWNED_ROAD_CLEANUP_REV
+        && persistedPlanRev(room) === OWNED_ROAD_PLAN_REV;
 }
 
 function persistOwnedRoadPlan(room, plan, extraMeta) {
@@ -1050,6 +1109,7 @@ function persistOwnedRoadPlan(room, plan, extraMeta) {
             targetCount: plan.targetCount || 0,
             fingerprint: plan.fingerprint,
             computedTick: plan.computedTick || Game.time,
+            planRev: OWNED_ROAD_PLAN_REV,
         }, extraMeta || {});
         // Only stamp cleanupRev on a fresh compute. Hydrating leftover packed
         // and then persisting would skip the one-shot strict replan.
@@ -1057,6 +1117,9 @@ function persistOwnedRoadPlan(room, plan, extraMeta) {
         else if (prevCleanupRev) extra.cleanupRev = prevCleanupRev;
         doc.layers.roads.extra = extra;
         setRoadsBuiltFlag(room, plan.complete ? true : undefined);
+        room._roadKeepTick = undefined;
+        room._roadKeepSet = undefined;
+        room._needsRoadWorkTick = undefined;
         return doc;
     } catch (e) {
         return null;
@@ -1065,7 +1128,7 @@ function persistOwnedRoadPlan(room, plan, extraMeta) {
 
 function hydrateRoadPlanFromDoc(room, fingerprint) {
     const layer = getPersistedRoadLayer(room);
-    if (!layer || !layer.packed || !layer.extra) return null;
+    if (!layer || !layer.packed || !layer.packed.length || !layer.extra) return null;
     const extra = layer.extra;
     if (extra.fingerprint !== fingerprint) return null;
     if (typeof extra.pathFailures !== 'number') return null;
@@ -1112,9 +1175,14 @@ function shouldRetryFailedPaths(plan) {
 function seedPackedRoadTiles(room, network) {
     const layer = getPersistedRoadLayer(room);
     if (!layer || !layer.packed || !layer.packed.length) return;
+    const terrain = Game.map.getRoomTerrain(room.name);
     const tiles = unpackTiles(layer.packed);
     for (let i = 0; i < tiles.length; i++) {
-        const pos = new RoomPosition(tiles[i].x, tiles[i].y, room.name);
+        const x = tiles[i].x;
+        const y = tiles[i].y;
+        if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+        if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
+        const pos = new RoomPosition(x, y, room.name);
         if (pos.isExit() || tileHasRoadAvoid(pos)) continue;
         network.add(getPosKey(pos));
     }
@@ -1157,7 +1225,10 @@ function getRoadPlan(room, options) {
     const heap = PLAN_CACHE[room.name];
     const needsCleanupReplan = persistedCleanupRev(room) !== OWNED_ROAD_CLEANUP_REV;
 
-    if (!force && !needsCleanupReplan && heap && heap.fingerprint === fingerprint && !shouldRetryFailedPaths(heap.plan)) {
+    const heapUsable = heap && heap.fingerprint === fingerprint
+        && !shouldRetryFailedPaths(heap.plan)
+        && (heap.plan.desired.size > 0 || !(heap.plan.targetCount > 0 && heap.plan.origin));
+    if (!force && !needsCleanupReplan && heapUsable) {
         return refreshRoadPlanMissing(room, heap.plan);
     }
 
@@ -1910,6 +1981,34 @@ function isOwnedRoomRoadEligible(room) {
 }
 
 /**
+ * Packed desired tiles with no live road and no road site.
+ * extra.complete / roadsBuilt ignore existing pavement, so a room that lost
+ * its roads stayed idle until a 200-tick verify.
+ */
+function packedOwnedRoadsNeedPlacement(room) {
+    const layer = getPersistedRoadLayer(room);
+    if (!layer || !layer.packed || !layer.packed.length) return true;
+    const keep = getOwnedRoadKeepSet(room);
+    if (!keep || !keep.size) return true;
+    const covered = new Set();
+    const roads = room.roads || [];
+    for (let i = 0; i < roads.length; i++) {
+        const road = roads[i];
+        if (!road || !road.pos) continue;
+        const key = road.pos.x + 'x' + road.pos.y;
+        if (keep.has(key)) covered.add(key);
+    }
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        const site = sites[i];
+        if (!site || site.structureType !== STRUCTURE_ROAD || !site.pos) continue;
+        const key = site.pos.x + 'x' + site.pos.y;
+        if (keep.has(key)) covered.add(key);
+    }
+    return covered.size < keep.size;
+}
+
+/**
  * True when the owned road net is not marked complete.
  * Complete requires packed tiles satisfied and pathFailures === 0.
  * Stale fingerprints (new blockers/containers/exits) must replan even if a
@@ -1922,12 +2021,14 @@ function needsOwnedRoadWork(room) {
     if (isOwnedRoomRoadEligible(room)
         && !(Memory.pauseOwnedRoads && Memory.pauseOwnedRoads > Game.time)) {
         if (persistedCleanupRev(room) !== OWNED_ROAD_CLEANUP_REV) result = true;
+        else if (persistedPlanRev(room) !== OWNED_ROAD_PLAN_REV) result = true;
         else if (!getRoadsBuiltFlag(room)) result = true;
         else {
             try {
                 const extra = room.memory && room.memory.plan && room.memory.plan.layers
                     && room.memory.plan.layers.roads && room.memory.plan.layers.roads.extra;
                 if (!extra || extra.fingerprint !== ownedRoadFingerprint(room)) result = true;
+                else if (packedOwnedRoadsNeedPlacement(room)) result = true;
                 else if (hasOffPlanOwnedRoads(room)) result = true;
             } catch (e) {
                 result = true;
@@ -2013,8 +2114,10 @@ module.exports = {
     tileHasRoadAvoid,
     isOwnedRoomRoadEligible,
     needsOwnedRoadWork,
+    packedOwnedRoadsNeedPlacement,
     hasOffPlanOwnedRoads,
     getOwnedRoadKeepSet,
+    OWNED_ROAD_PLAN_REV,
     OWNED_ROAD_CLEANUP_REV,
     countRoadConstructionSites,
     getRoomRoadStructures,

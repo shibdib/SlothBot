@@ -33,7 +33,7 @@ const {stepInlandOffExit, isSquadCreep} = require('pathFormation');
 const {skInShot, skStepOut} = require('pathMatrix');
 const {
     roomCanBurnSurplus, roomCanFillNuker, ENERGY_ACCRUAL_FLOOR, noteNukerEnergyDeposit, roomHasPositiveFlow,
-    RCL8_CONTROLLER_LINK_MIN, towerFillFloor, closestTowerUnder,
+    RCL8_CONTROLLER_LINK_MIN, towerFillFloor, closestTowerUnder, lowestTowerUnder,
 } = require('spawnFlow');
 const {isOptionalSiegeBoost} = require('bodySiegeBoosts');
 const {hasLiveHubManager} = require('spawnHub');
@@ -81,6 +81,82 @@ function roomHaulers(room) {
     room._haulerList = list;
     return list;
 }
+
+function isRoomStockpile(room, dest) {
+    if (!room || !dest) return false;
+    if (room.storage && dest.id === room.storage.id) return true;
+    if (room.terminal && dest.id === room.terminal.id) return true;
+    return !!(room.memory && room.memory.protoStorage && dest.id === room.memory.protoStorage);
+}
+
+/**
+ * True when a hauler should withdraw energy from storage/terminal/protoStorage.
+ * Mirrors the non-stockpile sinks in haulerDelivery. Without this, empty rooms
+ * pull from storage and dump straight back into it.
+ */
+function haulerNeedsStockpileEnergy(room) {
+    if (!room) return false;
+    if (room._haulerStockpileTick === Game.time) return room._haulerStockpileNeed;
+    room._haulerStockpileTick = Game.time;
+    room._haulerStockpileNeed = computeHaulerNeedsStockpileEnergy(room);
+    return room._haulerStockpileNeed;
+}
+
+function computeHaulerNeedsStockpileEnergy(room) {
+    if (hungryFillIndex(room)) return true;
+    if (lowestTowerUnder(room, towerFillFloor(room))) return true;
+
+    const storageEnergy = room.storage ? (room.storage.store[RESOURCE_ENERGY] || 0) : 0;
+    if (room.terminal && storageEnergy > 0
+        && room.terminal.store.getFreeCapacity() > 0
+        && (room.terminal.store[RESOURCE_ENERGY] || 0) < terminalEnergyTarget()) {
+        return true;
+    }
+
+    if (room.nuker && roomCanFillNuker(room) && room.nuker.store.getFreeCapacity(RESOURCE_ENERGY)) return true;
+
+    const hubLink = Game.getObjectById(room.memory.hubLink);
+    const controllerLink = Game.getObjectById(room.memory.controllerLink);
+    const rcl = (room.controller && room.controller.level) || room.level || 0;
+    const hubManagerLive = hasLiveHubManager(room);
+    const controllerEnergy = controllerLink ? (controllerLink.store[RESOURCE_ENERGY] || 0) : 0;
+    const hubOpen = hubLink && controllerLink && hubLink.store.getFreeCapacity(RESOURCE_ENERGY) > 0;
+    if (hubOpen && (
+        (rcl < 8 && (room.energyState || 0) >= 2 && roomHasPositiveFlow(room))
+        || (rcl >= 8 && !hubManagerLive && controllerEnergy < RCL8_CONTROLLER_LINK_MIN
+            && (room.rawEnergy || 0) > 10000)
+    )) {
+        return true;
+    }
+
+    if (!room.memory.controllerLink && (rcl < 8 || roomCanBurnSurplus(room))) {
+        const controllerContainer = global.resolveControllerContainer && global.resolveControllerContainer(room);
+        if (controllerContainer && controllerContainer.store.getFreeCapacity(RESOURCE_ENERGY) > 200) return true;
+    }
+    if (rcl < 8 || roomCanBurnSurplus(room)) {
+        const controllerContainer = Game.getObjectById(room.memory.controllerContainer)
+            || (global.resolveControllerContainer && global.resolveControllerContainer(room));
+        if (controllerContainer && !controllerContainer.store.getUsedCapacity(RESOURCE_ENERGY)) return true;
+    }
+
+    const haulerEnergyInfo = room.energyInfo;
+    const haulerTrend = (haulerEnergyInfo && haulerEnergyInfo.trend) || 0;
+    if ((room.energyState || 0) >= 2 && haulerTrend >= 0) {
+        const allLabs = room.labs || [];
+        const producingBoost = room.memory.producingBoost;
+        const labStructMem = room.memory._structureMemory;
+        for (let i = 0; i < allLabs.length; i++) {
+            const s = allLabs[i];
+            if (s.store.getFreeCapacity(RESOURCE_ENERGY) <= 0) continue;
+            if (producingBoost) return true;
+            const mem = labStructMem && labStructMem[s.id];
+            if (mem && (mem.itemNeeded || mem.neededBoost)) return true;
+        }
+    }
+
+    return false;
+}
+
 // Spawn/storage/extractor must land before we spend energy on the RCL dump.
 // Extensions/labs are not urgent enough to let roads and containers finish decaying.
 const URGENT_BUILD_TYPES = [
@@ -711,8 +787,16 @@ Creep.prototype.withdrawResource = function (destination = undefined, resourceTy
 Creep.prototype.locateEnergy = function (room = this.room) {
     if (this.memory.energyDestination) {
         const dest = Game.getObjectById(this.memory.energyDestination);
-        if (dest && (dest.amount || (dest.store && dest.store.getUsedCapacity(RESOURCE_ENERGY) > 0))) return true;
-        delete this.memory.energyDestination;
+        if (dest && (dest.amount || (dest.store && dest.store.getUsedCapacity(RESOURCE_ENERGY) > 0))) {
+            if (this.memory.role === 'hauler' && isRoomStockpile(room, dest) && !haulerNeedsStockpileEnergy(room)) {
+                delete this.memory.energyDestination;
+                clearShibMove(this);
+            } else {
+                return true;
+            }
+        } else {
+            delete this.memory.energyDestination;
+        }
     }
 
     const freeCapacity = this.store.getFreeCapacity();
@@ -809,12 +893,13 @@ Creep.prototype.locateEnergy = function (room = this.room) {
         const protoStorage = room.memory.protoStorage ? Game.getObjectById(room.memory.protoStorage) : undefined;
         const storageEnergy = room.storage ? (room.storage.store[RESOURCE_ENERGY] || 0) : 0;
         const terminalEnergy = room.terminal ? (room.terminal.store[RESOURCE_ENERGY] || 0) : 0;
+        const pullStockpile = this.memory.role !== 'hauler' || haulerNeedsStockpileEnergy(room);
         // storageEnergy > 0 is required: `0 > terminalEnergy - BUFFER` is true whenever the terminal is below the buffer.
-        if (storageEnergy > 0 && storageEnergy > (room.terminal ? terminalEnergy - TERMINAL_ENERGY_BUFFER : 0)) {
+        if (pullStockpile && storageEnergy > 0 && storageEnergy > (room.terminal ? terminalEnergy - TERMINAL_ENERGY_BUFFER : 0)) {
             potentialEnergy.push(room.storage);
-        } else if (terminalEnergy > TERMINAL_ENERGY_BUFFER) {
+        } else if (pullStockpile && terminalEnergy > TERMINAL_ENERGY_BUFFER) {
             potentialEnergy.push(room.terminal);
-        } else if (protoStorage && protoStorage.store[RESOURCE_ENERGY] > 0) {
+        } else if (pullStockpile && protoStorage && protoStorage.store[RESOURCE_ENERGY] > 0) {
             potentialEnergy.push(protoStorage);
         }
     }
@@ -1034,6 +1119,8 @@ Creep.prototype.haulerDelivery = function () {
         }
     }
 
+    // Leftover after a cancelled fill. locateEnergy will not pull this back
+    // out of storage unless a real sink exists.
     const fallback = this.room.storage || this.room.terminal;
     if (fallback && fallback.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
         this.memory.storageDestination = fallback.id;

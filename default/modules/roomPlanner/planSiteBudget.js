@@ -56,7 +56,7 @@ const MAX_ROAD_SITES_PER_TICK = 5;
  * Hard cap on queued road sites. Roads are the lowest-priority type and must
  * not fill the room cap (5 on shardX) even after layout is complete.
  */
-const MAX_ROAD_SITES_QUEUED = 3;
+const MAX_ROAD_SITES_QUEUED = 4;
 /** Match planRamparts ensure hot path (maxPlace 3). */
 const MAX_RAMPART_SITES_PER_TICK = 3;
 
@@ -408,6 +408,8 @@ function freeIdleRoadSites(room, want) {
     if (freed) {
         invalidateRoomConstructionSiteCache(room);
         if (room._invalidateStructureCaches) room._invalidateStructureCaches();
+        room._needsRoadWorkTick = undefined;
+        room._needsRoadWork = undefined;
     }
     return freed;
 }

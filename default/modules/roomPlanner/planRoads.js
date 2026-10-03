@@ -20,6 +20,7 @@ const {
     ownedRoadFingerprint,
     refreshRoadPlanMissing,
     needsOwnedRoadWork,
+    packedOwnedRoadsNeedPlacement,
     isOwnedRoomRoadEligible,
     getRoadOrigin,
     getRoadTargets,
@@ -486,16 +487,25 @@ function placeOwnedRoads(room, options) {
     });
 }
 
+function placeOwnedRoadsProgress(room, verify) {
+    const before = countRoadConstructionSites(room);
+    placeOwnedRoads(room, {
+        layoutPending: computeLayoutPending(room),
+        verify,
+    });
+    const after = countRoadConstructionSites(room);
+    return Math.max(0, after - before);
+}
+
 /**
- * Global progress for owned roads — one eligible room per call.
- * Room-phase placement is verify-only; this is the live queue.
+ * Global progress for owned roads — live queue.
+ * Room-phase placement is verify-only.
  */
 function ensureOwnedRoadsProgress() {
     if (Memory.pauseOwnedRoads && Memory.pauseOwnedRoads > Game.time) return 0;
     const bucket = Game.cpu && Game.cpu.bucket != null ? Game.cpu.bucket : 10000;
     if (bucket < 2000 && Game.time % 5 !== 0) return 0;
     if (bucket < 5000 && Game.time % 3 !== 0) return 0;
-    if (bucket >= 5000 && Game.time % 2 !== 0) return 0;
 
     const owned = listVisibleOwnedRooms();
     const rooms = [];
@@ -505,30 +515,22 @@ function ensureOwnedRoadsProgress() {
     if (!rooms.length) return 0;
 
     const start = ownedRoadEnsureCursor % rooms.length;
-    ownedRoadEnsureCursor = start + 1;
+    const maxRooms = bucket >= 8000 ? 2 : 1;
+    let placed = 0;
+    let served = 0;
 
-    let workRoom = null;
-    let verify = false;
-    for (let offset = 0; offset < rooms.length; offset++) {
+    for (let offset = 0; offset < rooms.length && served < maxRooms; offset++) {
         const room = rooms[(start + offset) % rooms.length];
-        if (needsOwnedRoadWork(room)) {
-            workRoom = room;
-            break;
-        }
+        if (!needsOwnedRoadWork(room)) continue;
+        placed += placeOwnedRoadsProgress(room, false);
+        served++;
+        ownedRoadEnsureCursor = start + offset + 1;
     }
-    if (!workRoom) {
-        if (bucket < 5000 || Game.time % VERIFY_EVERY !== 0) return 0;
-        workRoom = rooms[start % rooms.length];
-        verify = true;
-    }
+    if (served) return placed;
 
-    const before = countRoadConstructionSites(workRoom);
-    placeOwnedRoads(workRoom, {
-        layoutPending: computeLayoutPending(workRoom),
-        verify,
-    });
-    const after = countRoadConstructionSites(workRoom);
-    return Math.max(0, after - before);
+    ownedRoadEnsureCursor = start + 1;
+    if (bucket < 5000 || Game.time % VERIFY_EVERY !== 0) return 0;
+    return placeOwnedRoadsProgress(rooms[start % rooms.length], true);
 }
 
 /**
@@ -562,6 +564,11 @@ function inspectRoads(room) {
         && room.memory.plan.layers.roads.extra
             ? room.memory.plan.layers.roads.extra.cleanupRev
             : null,
+        planRev: room.memory.plan && room.memory.plan.layers && room.memory.plan.layers.roads
+        && room.memory.plan.layers.roads.extra
+            ? room.memory.plan.layers.roads.extra.planRev
+            : null,
+        packedNeedPlacement: packedOwnedRoadsNeedPlacement(room),
         strayRoads: plan && plan.desired
             ? (room.roads || []).filter(s => s && !plan.desired.has(getPosKey(s.pos))).length
             : undefined,

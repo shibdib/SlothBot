@@ -28,12 +28,14 @@ class RoleHauler {
     }
 
     deliverResource() {
-        if (!this.creep.haulerDelivery() && this.creep.store.getUsedCapacity() > 0) return;
+        if (!this.creep.haulerDelivery() && this.creep.store.getUsedCapacity() > 0) {
+            this.creep.idleFor(5);
+        }
     }
 
     findResource() {
         if (!this.creep.memory.energyDestination) this.creep.clearShibMove();
-        if (this.creep.memory.energyDestination || this.creep.locateEnergy()) {
+        if (this.creep.locateEnergy()) {
             this.creep.withdrawResource()
         } else {
             this.creep.idleFor(5);
