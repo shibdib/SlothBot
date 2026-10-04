@@ -12,6 +12,7 @@ const {
 } = require('remoteMining');
 const {travelRouteHops} = require('pathRoute');
 const {towerFillFloor, closestTowerUnder} = require('spawnFlow');
+const {findYieldDirection, markMoveBlocked} = require('pathTraffic');
 
 class RoleRemoteHauler {
     constructor(creep) {
@@ -125,6 +126,7 @@ class RoleRemoteHauler {
     }
 
     findResource() {
+        vacateHarvestPad(this.creep);
         const other = this.memory.other || (this.memory.other = {});
         const remoteRoom = other.remoteRoom;
         if (remoteRoom && this.room.name !== remoteRoom) {
@@ -174,6 +176,13 @@ class RoleRemoteHauler {
                 this.memory.energyDestination = harvester.id;
                 return this.creep.withdrawResource();
             }
+        }
+
+        const padPile = pileAtAssignment(this.creep, other, harvester);
+        if (padPile) {
+            stampPickup(other, padPile.pos);
+            this.memory.energyDestination = padPile.id;
+            return this.creep.withdrawResource();
         }
 
         if (other.source) {
@@ -357,15 +366,28 @@ function energyWaitingAtAssignment(creep) {
     if (harvester && harvester.store && harvester.store[RESOURCE_ENERGY] > 0) return true;
     const piles = creep.room.droppedEnergy;
     if (piles) {
-        const anchor = (container && container.pos) || assignmentAnchor(other, creep.room);
+        const anchor = (container && container.pos) || assignmentAnchor(other, creep.room)
+            || (harvester && harvester.pos);
         for (let i = 0; i < piles.length; i++) {
-            if (piles[i].amount < 50) continue;
+            if (piles[i].amount < 20) continue;
             if (anchor) {
                 if (piles[i].pos.getRangeTo(anchor) <= 3) return true;
             } else if (creep.pos.getRangeTo(piles[i]) <= 3) return true;
         }
     }
     return false;
+}
+
+function pileAtAssignment(creep, other, harvester) {
+    const piles = creep.room.droppedEnergy;
+    if (!piles || !piles.length) return null;
+    if (harvester && harvester.pos && harvester.pos.roomName === creep.room.name) {
+        const hit = nearestInRange(piles, harvester.pos, 1);
+        if (hit) return hit;
+    }
+    const anchor = assignmentAnchor(other, creep.room);
+    if (anchor) return nearestInRange(piles, anchor, 1);
+    return null;
 }
 
 function nearestEnergyPile(pos, room, range) {
@@ -421,9 +443,40 @@ function nearestInRange(list, anchor, range, minAmount) {
     return best;
 }
 
+function harvestPadPos(creep) {
+    const container = Game.getObjectById(creep.memory.containerID);
+    if (container && container.pos) return container.pos;
+    const other = creep.memory.other || {};
+    if (other.pickupX != null && other.pickupY != null) {
+        const roomName = other.remoteRoom || creep.room.name;
+        return new RoomPosition(other.pickupX, other.pickupY, roomName);
+    }
+    const harvester = other.harvester && Game.getObjectById(other.harvester);
+    if (harvester && harvester.memory && harvester.memory.onContainer
+        && harvester.room && harvester.room.name === creep.room.name) {
+        return harvester.pos;
+    }
+    return undefined;
+}
+
+/** Haulers pick up at range 1. Sitting on the pad blocks the harvester. */
+function vacateHarvestPad(creep) {
+    if (creep.memory && creep.memory.moveBlocked === Game.time) return false;
+    const remote = creep.memory.other && creep.memory.other.remoteRoom;
+    if (remote && creep.room.name !== remote) return false;
+    const pad = harvestPadPos(creep);
+    if (!pad || pad.roomName !== creep.room.name || !creep.pos.isEqualTo(pad)) return false;
+    const dir = findYieldDirection(creep, pad);
+    if (!dir) return false;
+    creep.move(dir);
+    markMoveBlocked(creep);
+    return true;
+}
+
 function moveToPickupPad(creep, other, harvester) {
     const container = Game.getObjectById(creep.memory.containerID);
     if (container) {
+        if (creep.pos.isEqualTo(container.pos)) return vacateHarvestPad(creep);
         if (creep.pos.getRangeTo(container) > 1) {
             creep.shibMove(container, {range: 1});
             return true;
@@ -434,6 +487,7 @@ function moveToPickupPad(creep, other, harvester) {
     const park = assignmentAnchor(other, creep.room)
         || (harvester && harvester.memory.onContainer && harvester.pos);
     if (park) {
+        if (creep.pos.isEqualTo(park)) return vacateHarvestPad(creep);
         if (creep.pos.getRangeTo(park) > 1) {
             creep.shibMove(park, {range: 1});
             return true;

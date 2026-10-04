@@ -6,7 +6,12 @@
  */
 
 const profiler = require("tools.profiler");
-const {setRoadsBuiltFlag, ensureSourceContainerSite, roomHasUnbuiltSourcePad} = require('planUtils');
+const {
+    setRoadsBuiltFlag,
+    ensureSourceContainerSite,
+    roomHasUnbuiltSourcePad,
+    sourceHasBuiltContainer
+} = require('planUtils');
 const {getCreepCount} = require('spawnCounts');
 const {skGuardRoom, getMiningRouteRooms, skGuardBlocksWork} = require('remoteMining');
 const {travelRouteHops} = require('pathRoute');
@@ -80,29 +85,49 @@ class RoleRemoteBuilder {
     }
 
     getEnergy() {
-        if (this.creep.isFull) {
+        const here = this.creep.room;
+        const colony = this.creep.memory.colony;
+        const padSite = here.name !== colony && roomHasUnbuiltSourcePad(here);
+
+        // Any carry is enough to spend on a live pad; do not wait to fill.
+        if (this.creep.isFull || (padSite && this.creep.store[RESOURCE_ENERGY])) {
             this.creep.memory.working = true;
             return;
         }
         this.creep.memory.constructionSite = undefined;
         this.creep.memory.task = undefined;
 
-        // Prefer storage / containers / drops. Do not compete with remote harvesters.
-        if (!this.creep.memory.harvest && (this.creep.memory.energyDestination || this.creep.locateEnergy())) {
+        if (this.creep.memory.energyDestination) {
             this.creep.say('Energy!', true);
             this.creep.withdrawResource();
             return;
         }
 
-        const colony = this.creep.memory.colony;
+        if (this.pickupPadDrops()) return;
+
+        // Prefer storage / containers / drops. Do not compete with remote harvesters.
+        if (!this.creep.memory.harvest && this.creep.locateEnergy()) {
+            this.creep.say('Energy!', true);
+            this.creep.withdrawResource();
+            return;
+        }
+
+        // Unbuilt pad: wait for the next drop instead of stripping the source
+        // or walking home with an empty store.
+        if (padSite) {
+            this.creep.memory.harvest = undefined;
+            this.creep.idleFor(2);
+            return;
+        }
+
         const colonyRoom = Game.rooms[colony];
         const colonyLevel = (colonyRoom && colonyRoom.level) || 0;
         // RCL7+: never strip sources. Empty in a remote: refill at home instead
         // of idling next to the pad we just stopped stealing from.
         if (colonyLevel >= 7
-            || (this.creep.room.controller && this.creep.room.controller.my && this.creep.room.level >= 3)) {
+            || (here.controller && here.controller.my && here.level >= 3)) {
             this.creep.memory.harvest = undefined;
-            if (colony && this.creep.room.name !== colony) {
+            if (colony && here.name !== colony) {
                 this.travelTo(colony);
                 return;
             }
@@ -133,6 +158,16 @@ class RoleRemoteBuilder {
             delete this.creep.memory.harvest;
             this.creep.idleFor(5);
         }
+    }
+
+    pickupPadDrops() {
+        if (!roomHasUnbuiltSourcePad(this.creep.room)) return false;
+        const pile = nearestUnbuiltPadDrop(this.creep);
+        if (!pile) return false;
+        this.creep.memory.energyDestination = pile.id;
+        this.creep.memory.harvest = undefined;
+        this.creep.say('Energy!', true);
+        return this.creep.withdrawResource();
     }
 
     getActiveConstructionSite() {
@@ -350,6 +385,37 @@ class RoleRemoteBuilder {
             ? {type: 'transit', remote: info.remote}
             : {type: 'remote'};
     }
+}
+
+function nearestUnbuiltPadDrop(creep) {
+    const room = creep.room;
+    const piles = room.droppedEnergy;
+    if (!piles || !piles.length) return null;
+    const sources = room.sources || [];
+    if (!sources.length) return null;
+    let best = null;
+    let bestR = 99;
+    for (let i = 0; i < piles.length; i++) {
+        const p = piles[i];
+        if (!p.amount) continue;
+        let nearPad = false;
+        for (let s = 0; s < sources.length; s++) {
+            const src = sources[s];
+            if (!src || !src.pos) continue;
+            if (sourceHasBuiltContainer(src, room)) continue;
+            if (p.pos.getRangeTo(src) <= 2) {
+                nearPad = true;
+                break;
+            }
+        }
+        if (!nearPad) continue;
+        const d = creep.pos.getRangeTo(p);
+        if (d < bestR) {
+            best = p;
+            bestR = d;
+        }
+    }
+    return best;
 }
 
 profiler.registerClass(RoleRemoteBuilder, 'RemoteBuilder');

@@ -19,11 +19,14 @@ function creepTrafficPriority(creep) {
 
 // Off the harvest pad a remoteHarvester still has spawn priority 4, which
 // beats remoteHauler (4.5). Without this they plug bunker corridors after
-// fleeing home and haulers cannot shove them.
+// fleeing home and haulers cannot shove them. In the assigned remote they
+// keep that priority so a hauler sitting on the pad yields.
 function isYieldingRemoteHarvester(creep) {
     if (!creep || !creep.memory || creep.memory.role !== 'remoteHarvester') return false;
     if (creep.memory.onContainer) return false;
     if (creep.memory.other && creep.memory.other.stationary) return false;
+    const dest = creep.memory.destination;
+    if (dest && creep.room && creep.room.name === dest) return false;
     return true;
 }
 

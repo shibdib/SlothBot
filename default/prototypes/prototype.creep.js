@@ -517,21 +517,25 @@ Object.defineProperty(Creep.prototype, "idle", {
             const noMove = !this.hasActiveBodyparts(MOVE);
             const parked = isIdleParked(this);
             const role = (this.memory && this.memory.role) || '';
-            const harvestParked = parked && role.includes('Harvester');
+            const harvestRole = role.includes('Harvester');
+            const harvestParked = parked && harvestRole;
             let nearSource = false;
             try {
                 const nearby = this.pos.lookForNearby(LOOK_SOURCES, true, 2);
                 nearSource = !!(nearby && nearby[0]);
             } catch (e) { /* look can throw on some servers */
             }
+            // Harvesters idle on the pad through regen. Forcing them off
+            // (nearSource / pad road) just walks them back next tick.
+            const stayForHarvest = harvestParked || (harvestRole && nearSource);
             // Only sit next to impassible buildings when in position with no MOVE
             // (harvesters, upgraders, hub). Military holding a rampart stays put.
-            // Parked harvesters may sit on the pad road. Off-pad remote harvesters
-            // step off bunker roads so haul can reach storage.
+            // Off-pad remote harvesters still step off bunker roads so haul
+            // can reach storage.
             if ((militaryCreep && this.pos.checkForRampart()) || (noMove && parked)) {
                 heap.idleSet = true;
             } else if ((!parked && nearIdleBlockingStructure(this)) ||
-                (!harvestParked && (this.pos.checkForRoad() || this.pos.checkForContainer() || nearSource))) {
+                (!stayForHarvest && (this.pos.checkForRoad() || this.pos.checkForContainer() || nearSource))) {
                 // 0-MOVE and not on a work tile: keep the role running so they can be towed.
                 if (noMove) {
                     delete heap.idle;

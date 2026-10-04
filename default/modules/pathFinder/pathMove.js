@@ -599,8 +599,19 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
             return true;
         }
         if (advice === 'hold' || advice === 'repath') return true;
+        const dir = creep.pos.getDirectionTo(heading);
+        const nextPos = dir ? creep.pos.positionAtDirection(dir) : null;
+        if (nextPos && nextPos.roomName === creep.room.name) {
+            const occupant = findOccupyingCreep(creep.room, nextPos, creep.id);
+            if (occupant && (!creep.memory || creep.memory.trailer !== occupant.id)) {
+                // Range-0 onto a parked creep: bump/swap. A raw move() is dropped
+                // by the engine when the occupant is idle, so the hauler never yields.
+                if (creepBumping(creep, {path: String(dir)}, options)) return true;
+                return true;
+            }
+        }
         clearShibMove(creep);
-        return creep.move(creep.pos.getDirectionTo(heading));
+        return creep.move(dir);
     }
 
     // Cached path?

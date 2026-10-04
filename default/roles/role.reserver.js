@@ -3,8 +3,10 @@
  */
 
 const profiler = require("tools.profiler");
-const {getMiningRouteRooms} = require('remoteMining');
+const {getMiningRouteRooms, controllerReserveSlots} = require('remoteMining');
 const {travelRouteHops} = require('pathRoute');
+
+const STAND_OFFSETS = [[-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 1], [1, -1], [1, 0], [1, 1]];
 
 class RoleReserver {
     constructor(creep) {
@@ -157,6 +159,11 @@ class RoleReserver {
                 this.creep.memory.inPlace = true;
                 return;
             }
+            if (extraReserverShouldRecycle(this.creep, controller)) {
+                return this.creep.recycleCreep();
+            }
+            const stand = pickReserveStand(this.creep, controller);
+            if (stand) return this.creep.shibMove(stand, {range: 0});
             return this.creep.shibMove(controller, {range: 1});
         }
 
@@ -195,8 +202,7 @@ class RoleReserver {
                     this.creep.signController(controller, _.sample(RESERVE_ROOM_SIGNS));
                     this.creep.memory.signed = true;
                 }
-                const intel = INTEL[this.room.name];
-                if (intel && !intel.reserverCap) intel.reserverCap = controller.pos.countOpenTerrainAround();
+                controllerReserveSlots(this.room.name);
                 break;
             case ERR_NOT_IN_RANGE:
                 this.creep.memory.inPlace = undefined;
@@ -215,8 +221,59 @@ class RoleReserver {
             ? controller.reservation.ticksToEnd : 0;
         intel.reservationExpires = Game.time + ticks;
         intel.reservation = MY_USERNAME;
-        if (!intel.reserverCap) intel.reserverCap = controller.pos.countOpenTerrainAround();
+        controllerReserveSlots(this.room.name);
     }
+}
+
+function walkableControllerTiles(controller) {
+    const tiles = [];
+    if (!controller || !controller.pos) return tiles;
+    const terrain = Game.map.getRoomTerrain(controller.pos.roomName);
+    const x0 = controller.pos.x;
+    const y0 = controller.pos.y;
+    const roomName = controller.pos.roomName;
+    for (let i = 0; i < STAND_OFFSETS.length; i++) {
+        const x = x0 + STAND_OFFSETS[i][0];
+        const y = y0 + STAND_OFFSETS[i][1];
+        if (x < 0 || x > 49 || y < 0 || y > 49) continue;
+        if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
+        const pos = new RoomPosition(x, y, roomName);
+        if (pos.checkForObstacleStructure && pos.checkForObstacleStructure()) continue;
+        tiles.push(pos);
+    }
+    return tiles;
+}
+
+function pickReserveStand(creep, controller) {
+    const tiles = walkableControllerTiles(controller);
+    let occupied = null;
+    for (let i = 0; i < tiles.length; i++) {
+        const pos = tiles[i];
+        if (creep.pos.isEqualTo(pos)) return pos;
+        const occ = pos.checkForCreep && pos.checkForCreep();
+        if (!occ || occ.id === creep.id) return pos;
+        if (!occupied) occupied = pos;
+    }
+    return occupied;
+}
+
+function extraReserverShouldRecycle(creep, controller) {
+    if (!controller || creep.pos.isNearTo(controller)) return false;
+    const tiles = walkableControllerTiles(controller);
+    if (!tiles.length) return true;
+    let takenByOther = 0;
+    let occupantTtl = 0;
+    for (let i = 0; i < tiles.length; i++) {
+        const occ = tiles[i].checkForCreep && tiles[i].checkForCreep();
+        if (!occ || occ.id === creep.id || !occ.my) continue;
+        if (occ.memory && occ.memory.role === 'reserver') {
+            takenByOther++;
+            const ttl = occ.ticksToLive || 0;
+            if (ttl > occupantTtl) occupantTtl = ttl;
+        }
+    }
+    if (takenByOther < tiles.length) return false;
+    return occupantTtl > 50;
 }
 
 profiler.registerClass(RoleReserver, 'Reserver');

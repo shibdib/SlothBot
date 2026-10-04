@@ -17,6 +17,7 @@ const {
     findBestContainerPos,
     ensureSourceContainerSite,
 } = require('planUtils');
+const {isBumperCandidate} = require('pathTraffic');
 
 class RoleRemoteHarvester {
     constructor(creep) {
@@ -277,7 +278,9 @@ class RoleRemoteHarvester {
     }
 
     /**
-     * Stand on the container/site. Occupied tile: stay at range 1 and harvest.
+     * Stand on the container/site. A bumpable friendly (hauler on the pad) is
+     * claimed with range 0 so traffic can shove them. Unbumpable occupants
+     * (parked harvester, enemy): stay at range 1 and harvest.
      * Transfer into the pad if a friendly is sitting on it (does not consume WORK).
      */
     moveToContainerSpot() {
@@ -288,15 +291,16 @@ class RoleRemoteHarvester {
         setHarvestLock(this.creep, false, false);
         const occupant = this.container.pos.checkForCreep();
         const blocked = occupant && occupant.id !== this.creep.id;
-        if (!blocked) {
+        const bumpable = blocked && occupant.my && isBumperCandidate(occupant);
+        if (!blocked || bumpable) {
             this.creep.shibMove(this.container, {range: 0});
-            return false;
-        }
-        if (!this.creep.pos.isNearTo(this.container)) {
+            if (!blocked) return false;
+            if (!this.creep.pos.isNearTo(this.container)) return false;
+        } else if (!this.creep.pos.isNearTo(this.container)) {
             this.creep.shibMove(this.container, {range: 1});
             return false;
         }
-        if (occupant.my && this.creep.store[RESOURCE_ENERGY] && this.container.store
+        if (occupant && occupant.my && this.creep.store[RESOURCE_ENERGY] && this.container.store
             && this.container.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
             this.creep.transfer(this.container, RESOURCE_ENERGY);
         }
@@ -307,6 +311,22 @@ class RoleRemoteHarvester {
         const container = this.container;
         if (container && container.hits && container.hits < this.container.hitsMax) {
             if (this.creep.store[RESOURCE_ENERGY]) this.creep.repair(container);
+            return;
+        }
+        if (container && container.progressTotal && !container.hits) {
+            if (this.creep.store[RESOURCE_ENERGY]) {
+                this.creep.build(container);
+                return;
+            }
+            const dropped = energyOnTile(this.creep.pos);
+            if (dropped) {
+                this.creep.pickup(dropped);
+                return;
+            }
+            const dest = this.creep.memory.destination;
+            if (!(this.isSkRoom() || (dest && skGuardRoom(this.creep.memory.colony, dest)))) {
+                this.creep.idleFor(3);
+            }
             return;
         }
         if (!container || !container.progressTotal) {
@@ -360,12 +380,14 @@ class RoleRemoteHarvester {
             if (!this.creep.pos.isEqualTo(padPos)) {
                 setHarvestLock(this.creep, false, false);
                 const occupant = padPos.checkForCreep && padPos.checkForCreep();
-                if (occupant && occupant.id !== this.creep.id) {
-                    if (!this.creep.pos.isNearTo(padPos)) {
-                        return this.creep.shibMove(padPos, {range: 1});
-                    }
-                } else {
-                    return this.creep.shibMove(padPos, {range: 0});
+                const blocked = occupant && occupant.id !== this.creep.id;
+                const bumpable = blocked && occupant.my && isBumperCandidate(occupant);
+                if (!blocked || bumpable) {
+                    this.creep.shibMove(padPos, {range: 0});
+                    if (!blocked) return;
+                    if (!this.creep.pos.isNearTo(padPos)) return;
+                } else if (!this.creep.pos.isNearTo(padPos)) {
+                    return this.creep.shibMove(padPos, {range: 1});
                 }
             } else if (this.container && this.container.hits) {
                 setHarvestLock(this.creep, true, true);
@@ -380,15 +402,31 @@ class RoleRemoteHarvester {
 
         const site = this.container && this.container.progressTotal && !this.container.hits
             ? this.container : null;
-        if (site && this.creep.store[RESOURCE_ENERGY]) {
+        const sourceEnergy = this.source && this.source.energy;
+        const carry = this.creep.store[RESOURCE_ENERGY] || 0;
+
+        // Harvest every tick the source has energy so overflow drops for haulers
+        // and builders. Build only as fallback: regen window, or carry-full with
+        // no builder on the pad.
+        if (site && carry && (!sourceEnergy || (!this.creep.store.getFreeCapacity() && !padBuilderActive(this.room, site.id)))) {
             this.creep.build(site);
+            this.handleDroppedResources();
             return;
+        }
+        if (site && !sourceEnergy && !carry) {
+            const dropped = energyOnTile(this.creep.pos);
+            if (dropped) {
+                this.creep.pickup(dropped);
+                this.handleDroppedResources();
+                return;
+            }
         }
 
         this.handleDroppedResources();
 
         const result = this.creep.harvest(this.source);
         if (result === OK) {
+            this.handleDroppedResources();
             if (!this.creep.memory.other.haulingRequired) {
                 const sourceInfo = _.find(ROOM_REMOTE_TARGETS[this.creep.memory.colony], (s) => s.source === this.creep.memory.other.source);
                 if (sourceInfo) updateHaulingRequired(this.creep, sourceInfo);
@@ -402,10 +440,13 @@ class RoleRemoteHarvester {
 
     handleDroppedResources() {
         // Stamp only. Pickup would consume the harvest intent on a 1-CARRY body.
-        const dropped = this.creep.pos.lookFor(LOOK_RESOURCES)[0];
+        const dropped = energyOnTile(this.creep.pos);
         if (dropped) {
             this.creep.memory.energyAmount = dropped.amount;
             this.creep.memory.energyId = dropped.id;
+        } else {
+            this.creep.memory.energyAmount = undefined;
+            this.creep.memory.energyId = undefined;
         }
     }
 }
@@ -492,6 +533,38 @@ function setHarvestLock(creep, onFinishedPad, onWorkTile) {
     if (!creep.memory.other) creep.memory.other = {};
     creep.memory.onContainer = onFinishedPad ? true : undefined;
     creep.memory.other.stationary = onWorkTile ? true : undefined;
+}
+
+function energyOnTile(pos) {
+    if (!pos) return null;
+    const looks = pos.lookFor(LOOK_RESOURCES);
+    for (let i = 0; i < looks.length; i++) {
+        if (looks[i].resourceType === RESOURCE_ENERGY && looks[i].amount > 0) return looks[i];
+    }
+    return null;
+}
+
+function padBuilderActive(room, siteId) {
+    if (!room) return false;
+    if (room._padBuilderTick === Game.time && room._padBuilderSite === siteId) return room._padBuilderActive;
+    room._padBuilderTick = Game.time;
+    room._padBuilderSite = siteId;
+    const creeps = room.myCreeps || [];
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        const role = c.memory && c.memory.role;
+        if (role !== 'remoteBuilder' && role !== 'roadBuilder') continue;
+        if (siteId && c.memory.constructionSite === siteId) {
+            room._padBuilderActive = true;
+            return true;
+        }
+        if (c.store && c.store[RESOURCE_ENERGY]) {
+            room._padBuilderActive = true;
+            return true;
+        }
+    }
+    room._padBuilderActive = false;
+    return false;
 }
 
 function updateHaulingRequired(creep, sourceInfo, onlyIfChanged) {

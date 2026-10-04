@@ -152,6 +152,22 @@ function reservationTicksLeft(roomName) {
     return Math.max(0, intel.reservationExpires - Game.time);
 }
 
+/** Walkable tiles around the controller. Ignores creeps so occupancy is not the cap. */
+function controllerReserveSlots(roomName) {
+    if (!roomName) return 1;
+    const vis = Game.rooms[roomName];
+    const controller = vis && vis.controller;
+    if (controller && controller.pos && controller.pos.countOpenTerrainAround) {
+        const cap = controller.pos.countOpenTerrainAround(false, true);
+        const intel = typeof INTEL !== 'undefined' && INTEL[roomName];
+        if (intel) intel.reserverCap = cap;
+        return cap;
+    }
+    const intel = typeof INTEL !== 'undefined' && INTEL[roomName];
+    if (intel && intel.reserverCap > 0) return intel.reserverCap;
+    return 1;
+}
+
 function colonyNeedsRemoteIncome(room) {
     if (!room) return true;
     const energyState = room.energyState || 0;
@@ -1950,6 +1966,7 @@ module.exports = {
     sourcePickScore,
     colonyNeedsRemoteIncome,
     reservationTicksLeft,
+    controllerReserveSlots,
     estimateHaulingRequired,
     sourceHaulersNeeded,
     isRemoteSourceWorthMining,
