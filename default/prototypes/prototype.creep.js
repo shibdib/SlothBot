@@ -69,6 +69,38 @@ function hungrySpawnEnergy(room) {
     return need;
 }
 
+function stationaryUpgrader(room) {
+    if (room._statUpgTick === Game.time) return room._statUpg;
+    room._statUpgTick = Game.time;
+    const creeps = room.myCreeps || [];
+    let found = null;
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (c && c.memory && c.memory.role === 'upgrader' && c.memory.other && c.memory.other.stationary) {
+            found = c;
+            break;
+        }
+    }
+    room._statUpg = found;
+    return found;
+}
+
+function roomEnergyPiles(room) {
+    if (room._energyPilesTick === Game.time) return room._energyPiles;
+    const piles = [];
+    const tombs = room.tombstones || [];
+    for (let i = 0; i < tombs.length; i++) {
+        if (tombs[i].store[RESOURCE_ENERGY] > 0) piles.push(tombs[i]);
+    }
+    const ruins = room.ruins || [];
+    for (let i = 0; i < ruins.length; i++) {
+        if (ruins[i].store[RESOURCE_ENERGY] > 0) piles.push(ruins[i]);
+    }
+    room._energyPiles = piles;
+    room._energyPilesTick = Game.time;
+    return piles;
+}
+
 function roomHaulers(room) {
     if (room._haulerListTick === Game.time) return room._haulerList;
     const list = [];
@@ -870,7 +902,7 @@ Creep.prototype.locateEnergy = function (room = this.room) {
         const hubLink = Game.getObjectById(room.memory.hubLink);
         const hubManaged = hasLiveHubManager(room);
         if (!hubManaged && hubLink && hubLink.store[RESOURCE_ENERGY] > 0) {
-            const upgrader = room.myCreeps.find(c => c.memory.role === 'upgrader' && c.memory.other && c.memory.other.stationary);
+            const upgrader = stationaryUpgrader(room);
             const controllerLink = Game.getObjectById(room.memory.controllerLink);
             const controllerEnergy = controllerLink ? controllerLink.store[RESOURCE_ENERGY] : 0;
             const hubEnergy = hubLink.store[RESOURCE_ENERGY];
@@ -885,8 +917,8 @@ Creep.prototype.locateEnergy = function (room = this.room) {
         }
     }
 
-    for (let i = 0; i < room.tombstones.length; i++) if (room.tombstones[i].store[RESOURCE_ENERGY] > 0) potentialEnergy.push(room.tombstones[i]);
-    for (let i = 0; i < room.ruins.length; i++) if (room.ruins[i].store[RESOURCE_ENERGY] > 0) potentialEnergy.push(room.ruins[i]);
+    const piles = roomEnergyPiles(room);
+    for (let i = 0; i < piles.length; i++) potentialEnergy.push(piles[i]);
     if (factoryUnpackingEnergy(room)) potentialEnergy.push(room.factory);
 
     if (this.memory.role !== 'shuttle') {
@@ -1039,13 +1071,22 @@ Creep.prototype.haulerDelivery = function () {
                 }
             }
             if (extHeap.extensionGroups && this.memory.haulerGroup !== undefined) {
-                const myExtensionIds = new Set(extHeap.extensionGroups[this.memory.haulerGroup]);
-                const grouped = [];
-                for (let i = 0; i < targets.length; i++) {
-                    const s = targets[i];
-                    if (s.structureType === STRUCTURE_SPAWN || myExtensionIds.has(s.id)) grouped.push(s);
+                if (!this.room._haulerGroupSets || this.room._haulerGroupSetsTick !== Game.time) {
+                    this.room._haulerGroupSetsTick = Game.time;
+                    this.room._haulerGroupSets = [
+                        new Set(extHeap.extensionGroups[0] || []),
+                        new Set(extHeap.extensionGroups[1] || []),
+                    ];
                 }
-                if (grouped.length) targets = grouped;
+                const myExtensionIds = this.room._haulerGroupSets[this.memory.haulerGroup];
+                if (myExtensionIds) {
+                    const grouped = [];
+                    for (let i = 0; i < targets.length; i++) {
+                        const s = targets[i];
+                        if (s.structureType === STRUCTURE_SPAWN || myExtensionIds.has(s.id)) grouped.push(s);
+                    }
+                    if (grouped.length) targets = grouped;
+                }
             }
         } else {
             delete this.memory.haulerGroup;

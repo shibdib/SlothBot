@@ -547,9 +547,9 @@ function runRoomPhases(room, lastRun, ctx, report) {
         if (room.memory && room.memory.dynamicLayout
             && room.controller && room.controller.level >= (typeof BUNKER_LEVEL === 'number' ? BUNKER_LEVEL : 6)) {
             try {
-                require('planGeomExtensions').getExtensionPositions(room);
                 const geom = require('planGeomRamparts');
-                if (!geom.hasPerimeterSpots(room.name)) {
+                if (!geom.hasPerimeterSpots(room.name) && !geom.perimeterFailIsCurrent(room)) {
+                    require('planGeomExtensions').getExtensionPositions(room);
                     require('planRamparts').recalculateRampartsForRoom(room, undefined, {
                         destroyOffPlan: false,
                         holdCleanup: false,

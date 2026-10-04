@@ -179,6 +179,15 @@ class FactoryControl {
     }
 
     static factoryBatteryInboundNeed(room) {
+        if (!room) return 0;
+        if (room._batInNeedTick === Game.time) return room._batInNeed;
+        room._batInNeedTick = Game.time;
+        const need = FactoryControl._factoryBatteryInboundNeed(room);
+        room._batInNeed = need;
+        return need;
+    }
+
+    static _factoryBatteryInboundNeed(room) {
         if (!room?.terminal || !FactoryControl.shouldContinueBatteryUnpack(room)) return 0;
         let need = 0;
         const factory = room.factory;

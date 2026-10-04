@@ -1388,12 +1388,22 @@ function persistDynamicExtensionPacks(room, extPacked, corrPacked, access) {
             } catch (e) { /* ignore */
             }
         }
-        if (!plan || !plan.layers) return;
+        if (!plan || !plan.layers) return false;
         if (!plan.layers.extensions) {
             plan.layers.extensions = {packed: null, rev: 0, access: null, extra: null};
         }
         if (!plan.layers.corridors) {
             plan.layers.corridors = {packed: null, rev: 0, access: null, extra: null};
+        }
+        const prev = plan.layers.extensions.packed;
+        let same = !!(prev && extPacked && prev.length === extPacked.length);
+        if (same) {
+            for (let i = 0; i < prev.length; i++) {
+                if (prev[i] !== extPacked[i]) {
+                    same = false;
+                    break;
+                }
+            }
         }
         plan.layers.extensions.packed = extPacked && extPacked.length ? extPacked.slice() : [];
         plan.layers.extensions.rev = EXTENSION_LAYOUT_VERSION;
@@ -1409,8 +1419,10 @@ function persistDynamicExtensionPacks(room, extPacked, corrPacked, access) {
         plan.meta = plan.meta || {};
         plan.meta.layoutVersions = plan.meta.layoutVersions || {};
         plan.meta.layoutVersions.extensions = EXTENSION_LAYOUT_VERSION;
+        return !same;
     } catch (e) { /* ignore */
     }
+    return false;
 }
 
 function computeDynamicLayoutTiles(room) {
@@ -1448,20 +1460,19 @@ function computeDynamicLayoutTiles(room) {
             clearDynamicExtensionPlanOnly(room);
         } else {
             const extensions = filterValidExtensionTiles(room, kept);
-            if (!extensions.length && getExtensionDeficit(room) > 0) {
-                clearDynamicExtensionPlanOnly(room);
-            } else {
-                const layout = {
-                    extensions,
-                    corridors: unpackPackedTiles(stored.corrPacked),
-                    access: stored.access,
-                    tick: Game.time,
-                    packSource: stored.source,
-                };
-                dynamicLayoutCache[room.name] = layout;
-                extensionPositionCache[room.name] = layout.extensions;
-                return layout;
-            }
+            // Keep the packed plan even when every tile is currently occupied
+            // or blocked. Wiping it regenerated connectivity every planner
+            // visit (~150 CPU) while the room still had a deficit.
+            const layout = {
+                extensions,
+                corridors: unpackPackedTiles(stored.corrPacked),
+                access: stored.access,
+                tick: Game.time,
+                packSource: stored.source,
+            };
+            dynamicLayoutCache[room.name] = layout;
+            extensionPositionCache[room.name] = layout.extensions;
+            return layout;
         }
     } else if ((room.memory.plan && room.memory.plan.layers
             && room.memory.plan.layers.extensions
@@ -1514,11 +1525,13 @@ function computeDynamicLayoutTiles(room) {
     dynamicLayoutCache[room.name] = layout;
     extensionPositionCache[room.name] = extensions;
     // C3: dual-write plan.layers + legacy dynamic* packs.
-    persistDynamicExtensionPacks(room, packTiles(extensions), packTiles(corridors), access);
+    const packChanged = persistDynamicExtensionPacks(room, packTiles(extensions), packTiles(corridors), access);
     if (room.memory.dynamicExtensions) room.memory.dynamicExtensions = undefined;
-    try {
-        require('planGeomRamparts').invalidateRampartSpots(room, {soft: true});
-    } catch (e) { /* ignore */
+    if (packChanged) {
+        try {
+            require('planGeomRamparts').invalidateRampartSpots(room, {soft: true});
+        } catch (e) { /* ignore */
+        }
     }
     log.a(
         `${room.name} dynamic layout: ${extensions.length} ext, ${corridors.length} corridors, ` +

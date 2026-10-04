@@ -217,10 +217,20 @@ function towerEnergyCap() {
     return typeof TOWER_CAPACITY === 'number' ? TOWER_CAPACITY : 1000;
 }
 
+const towersEngagedTick = {};
+
+function markTowersEngaged(roomName) {
+    if (!roomName) return;
+    towersEngagedTick[roomName] = Game.time;
+}
+
 function roomTowerThreat(room) {
     if (!room) return false;
+    if (room._towersEngaged) return true;
+    const engaged = towersEngagedTick[room.name];
+    if (engaged === Game.time || engaged === Game.time - 1) return true;
     if (room.memory && room.memory.dangerousAttack) return true;
-    return !!(typeof INTEL !== 'undefined' && INTEL[room.name] && INTEL[room.name].threatLevel);
+    return false;
 }
 
 /** Energy level haulers should bring a tower back up to. */
@@ -288,4 +298,6 @@ module.exports = {
     towerFillFloor,
     closestTowerUnder,
     lowestTowerUnder,
+    roomTowerThreat,
+    markTowersEngaged,
 };

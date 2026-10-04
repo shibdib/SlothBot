@@ -4,7 +4,7 @@
 
 'use strict';
 
-const {ENERGY_ACCRUAL_FLOOR} = require('spawnFlow');
+const {ENERGY_ACCRUAL_FLOOR, markTowersEngaged} = require('spawnFlow');
 
 const towerCache = {};
 const drainState = {};
@@ -13,6 +13,9 @@ const DRAIN_BLACKLIST_TICKS = 50;
 const DRAIN_NO_PROGRESS_SHOTS = 4;
 const COMBAT_BARRIER_RANGE = 8;
 const TOWER_SAVE_RESERVE = 700;
+// About to melee/dismantle — not "somewhere in the room". Border kites sit ~10
+// tiles from structures; 5 is inside the seal envelope, outside the exit dance.
+const STRUCTURE_THREAT_RANGE = 5;
 
 // Tower repair is ~80 HP/energy at optimal and 20 at falloff — strictly worse than a
 // WORK creep (~100 HP/energy). Only fire when a creep won't make it in time.
@@ -149,10 +152,14 @@ module.exports.towerController = function (room) {
             const pick = findBestTarget(room, towers, cache.hostiles, roomDrain, room.friendlyCreeps);
             if (pick && pick.target) {
                 updateDrainTracking(roomDrain, pick.target, currentTime, pick.expectProgress);
-                for (const tower of towers) {
-                    if (tower.store[RESOURCE_ENERGY] >= TOWER_ENERGY_COST) tower.attack(pick.target);
+                const fired = pick.mode === 'kill'
+                    ? fireKillShots(towers, pick.target)
+                    : fireAllShots(towers, pick.target);
+                if (fired) {
+                    attacked = true;
+                    room._towersEngaged = true;
+                    markTowersEngaged(room.name);
                 }
-                attacked = true;
             }
         }
 
@@ -240,67 +247,145 @@ function armedFriendlyNear(hostile, friendlies) {
     for (let i = 0; i < friendlies.length; i++) {
         const f = friendlies[i];
         if (!f || f.pos.getRangeTo(hostile) > 3) continue;
-        if (f.hasActiveBodyparts(ATTACK) || f.hasActiveBodyparts(RANGED_ATTACK) || f.hasActiveBodyparts(HEAL)) {
+        if (f.hasActiveBodyparts(ATTACK) || f.hasActiveBodyparts(RANGED_ATTACK)) {
             return true;
         }
     }
     return false;
 }
 
-/** Player edge-dancers with no fight in range. Invaders walking in are not drain. */
-function isEdgeDrain(hostile, friendlies) {
+function isInvader(hostile) {
     const owner = hostile.owner && hostile.owner.username;
-    if (owner === 'Invader') return false;
-    return !armedFriendlyNear(hostile, friendlies);
+    return owner === 'Invader';
+}
+
+function hasOffensiveParts(hostile) {
+    return !!(hostile.hasActiveBodyparts(ATTACK)
+        || hostile.hasActiveBodyparts(RANGED_ATTACK)
+        || hostile.hasActiveBodyparts(WORK)
+        || hostile.hasActiveBodyparts(CLAIM));
+}
+
+function nearAnchors(hostile, room, range) {
+    const pos = hostile.pos;
+    const check = (s) => s && pos.getRangeTo(s) <= range;
+    if (check(room.storage) || check(room.terminal) || check(room.factory)
+        || check(room.nuker) || check(room.powerSpawn) || check(room.controller)) {
+        return true;
+    }
+    const lists = [room.spawns, room.towers, room.labs];
+    for (let l = 0; l < lists.length; l++) {
+        const list = lists[l];
+        if (!list) continue;
+        for (let i = 0; i < list.length; i++) {
+            if (check(list[i])) return true;
+        }
+    }
+    return false;
+}
+
+/** WORK/ATTACK/RANGED/CLAIM about to hit the base. Idle border kites are not this. */
+function isStructureThreat(hostile, room) {
+    if (!hasOffensiveParts(hostile)) return false;
+    if (hostile.hasActiveBodyparts(CLAIM) && room.controller
+        && hostile.pos.getRangeTo(room.controller) <= 1) {
+        return true;
+    }
+    if (nearAnchors(hostile, room, STRUCTURE_THREAT_RANGE)) return true;
+    const barriers = room.barriers || [];
+    return hostile.pos.findInRange(barriers, STRUCTURE_THREAT_RANGE).length > 0;
 }
 
 function findBestTarget(room, towers, hostiles, roomDrain, friendlies) {
     const currentTime = Game.time;
     const storageLow = !room.energyState;
 
-    let bestKillable = null;
-    let bestKillableScore = -Infinity;
-    let bestFallback = null;
-    let bestFallbackScore = -Infinity;
+    let bestKill = null;
+    let bestKillScore = -Infinity;
+    let bestDefend = null;
+    let bestDefendScore = -Infinity;
 
     for (const hostile of hostiles) {
-        const x = hostile.pos.x;
-        const y = hostile.pos.y;
-        if ((x === 0 || x === 49 || y === 0 || y === 49) && isEdgeDrain(hostile, friendlies)) continue;
-
         const ds = roomDrain[hostile.id];
         const blacklisted = !!(ds && ds.blacklistedUntil > currentTime);
 
         const rawDamage = computeTowerDamageTo(hostile, towers);
-        const effectiveDamage = rawDamage * computeToughMultiplier(hostile);
+        const toughMult = computeToughMultiplier(hostile);
+        const effectiveDamage = rawDamage * toughMult;
         const totalHeal = computeHealCapacity(hostile) + computeNearbyAllyHeal(hostile, hostiles);
         const net = effectiveDamage - totalHeal;
+        const killThisTick = !blacklisted && effectiveDamage >= hostile.hits;
+        const structureThreat = isStructureThreat(hostile, room);
+        const cover = armedFriendlyNear(hostile, friendlies);
+        const invader = isInvader(hostile);
+
+        // Player kites: unboosted 50-parts at the border, 10 tiles from the base,
+        // duck out before they die. net>0 is not a kill if they leave this tick.
+        // Only spend energy on a finish-this-tick, structure contact, a friendly
+        // already in the fight, or invaders who walk in and stay.
+        if (!killThisTick && !structureThreat && !cover && !invader) continue;
 
         let score = net;
-        if (hostile.hasActiveBodyparts(HEAL)) score += 5000;
-        else if (hostile.hasActiveBodyparts(ATTACK) || hostile.hasActiveBodyparts(RANGED_ATTACK)) score += 3000;
-        else if (hostile.hasActiveBodyparts(WORK)) score += 1500;
+        if (killThisTick) score += 20000;
+        if (structureThreat) {
+            if (hostile.hasActiveBodyparts(WORK)) score += 8000;
+            else if (hostile.hasActiveBodyparts(ATTACK) || hostile.hasActiveBodyparts(RANGED_ATTACK)) score += 6000;
+            else if (hostile.hasActiveBodyparts(CLAIM)) score += 4000;
+        }
+        if (cover) score += 2500;
+        if (hostile.hasActiveBodyparts(HEAL)) score += 1000;
         score += (1 - hostile.hits / hostile.hitsMax) * 500;
 
-        const killable = !blacklisted && net > 0
-            && !(storageLow && net < rawDamage * 0.25);
-        if (killable && score > bestKillableScore) {
-            bestKillableScore = score;
-            bestKillable = hostile;
+        if (killThisTick && score > bestKillScore) {
+            bestKillScore = score;
+            bestKill = hostile;
         }
 
-        // Unkillable / blacklisted tank: still shoot healers so they self-heal
-        // instead of topping the partner. That is how a pair gets broken.
         if (blacklisted && !hostile.hasActiveBodyparts(HEAL)) continue;
-        if (score > bestFallbackScore) {
-            bestFallbackScore = score;
-            bestFallback = hostile;
+        const defend = structureThreat || cover || (invader && !killThisTick);
+        if (defend && !(storageLow && net < rawDamage * 0.25 && !structureThreat) && score > bestDefendScore) {
+            bestDefendScore = score;
+            bestDefend = hostile;
         }
     }
 
-    if (bestKillable) return {target: bestKillable, expectProgress: true};
-    if (bestFallback) return {target: bestFallback, expectProgress: false};
+    if (bestKill) return {target: bestKill, expectProgress: true, mode: 'kill'};
+    if (bestDefend) return {target: bestDefend, expectProgress: false, mode: 'defend'};
     return null;
+}
+
+function fireAllShots(towers, target) {
+    let fired = 0;
+    for (let i = 0; i < towers.length; i++) {
+        const tower = towers[i];
+        if ((tower.store[RESOURCE_ENERGY] || 0) < TOWER_ENERGY_COST) continue;
+        tower.attack(target);
+        fired++;
+    }
+    return fired;
+}
+
+/** Closest/hardest towers first, stop once this tick's damage would finish them. */
+function fireKillShots(towers, target) {
+    const toughMult = computeToughMultiplier(target);
+    const need = toughMult > 0 ? target.hits / toughMult : target.hits;
+    const shots = [];
+    for (let i = 0; i < towers.length; i++) {
+        const tower = towers[i];
+        if ((tower.store[RESOURCE_ENERGY] || 0) < TOWER_ENERGY_COST) continue;
+        const dmg = TOWER_POWER_FROM_RANGE(tower.pos.getRangeTo(target), TOWER_POWER_ATTACK) * getTowerBoost(tower);
+        shots.push({tower, dmg});
+    }
+    shots.sort((a, b) => b.dmg - a.dmg);
+    let acc = 0;
+    let fired = 0;
+    for (let i = 0; i < shots.length; i++) {
+        if (fired && acc >= need) break;
+        shots[i].tower.attack(target);
+        acc += shots[i].dmg;
+        fired++;
+    }
+    return fired;
 }
 
 function computeTowerDamageTo(target, towers) {

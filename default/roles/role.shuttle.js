@@ -3,7 +3,7 @@
  */
 
 const profiler = require("tools.profiler");
-const {towerFillFloor, closestTowerUnder, lowestTowerUnder, TOWER_FILL_URGENT} = require('spawnFlow');
+const {towerFillFloor, closestTowerUnder, lowestTowerUnder, TOWER_FILL_URGENT, roomTowerThreat} = require('spawnFlow');
 
 class RoleShuttle {
     constructor(creep) {
@@ -101,8 +101,7 @@ class RoleShuttle {
     }
 
     roomUnderTowerThreat() {
-        if (this.room.memory && this.room.memory.dangerousAttack) return true;
-        return !!(typeof INTEL !== 'undefined' && INTEL[this.room.name] && INTEL[this.room.name].threatLevel);
+        return roomTowerThreat(this.room);
     }
 
     deliverTower(floor) {
@@ -149,9 +148,7 @@ class RoleShuttle {
 
 function shuttleShouldRefillTowers(room) {
     if (!room || !room.storage || !(room.storage.store[RESOURCE_ENERGY] > 0)) return false;
-    const attack = (room.memory && room.memory.dangerousAttack)
-        || (typeof INTEL !== 'undefined' && INTEL[room.name] && INTEL[room.name].threatLevel);
-    const floor = attack ? towerFillFloor(room) : TOWER_FILL_URGENT;
+    const floor = roomTowerThreat(room) ? towerFillFloor(room) : TOWER_FILL_URGENT;
     return !!lowestTowerUnder(room, floor);
 }
 

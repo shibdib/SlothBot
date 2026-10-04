@@ -546,6 +546,25 @@ function storePerimeterSeedFp(room, layout) {
     if (!room || !room.memory) return;
     room.memory.perimeterSeedFp = protectSeedFingerprint(room, layout);
     room.memory.perimeterPlanRev = PERIMETER_PLAN_REV;
+    delete room.memory.perimeterFailFp;
+    delete room.memory.perimeterFailTick;
+}
+
+const PERIMETER_FAIL_RETRY = 1500;
+
+function storePerimeterFail(room, layout) {
+    if (!room || !room.memory) return;
+    room.memory.perimeterFailFp = protectSeedFingerprint(room, layout);
+    room.memory.perimeterFailTick = Game.time;
+}
+
+function perimeterFailIsCurrent(room, layout) {
+    if (!room || !room.memory) return false;
+    const fp = room.memory.perimeterFailFp;
+    const tick = room.memory.perimeterFailTick;
+    if (!fp || tick == null) return false;
+    if (Game.time - tick > PERIMETER_FAIL_RETRY) return false;
+    return fp === protectSeedFingerprint(room, layout);
 }
 
 function perimeterCacheValid(room, layout) {
@@ -1699,6 +1718,10 @@ function initializeRampartSpots(room, layout, count) {
         room._perimeterComputeOk = true;
         return count ? getPerimeterSpots(room.name).length : undefined;
     }
+    if (perimeterFailIsCurrent(room, layout)) {
+        room._perimeterComputeOk = false;
+        return count ? 0 : undefined;
+    }
     if (plannerShouldStop() || !canAffordMinCut()) {
         return count ? 0 : undefined;
     }
@@ -1729,6 +1752,7 @@ function initializeRampartSpots(room, layout, count) {
             storeWalkwaySpots(room.name, '', []);
             room._perimeterComputeOk = false;
             if (room.memory) delete room.memory.perimeterSeedFp;
+            storePerimeterFail(room, tmpl);
         } else {
             storePerimeterSeedFp(room, tmpl);
             if (Game.time % 100 === 0) {
@@ -2249,6 +2273,7 @@ module.exports = {
     getBuiltBarrierKeySet,
     invalidateRampartSpots,
     perimeterCacheValid,
+    perimeterFailIsCurrent,
     protectSeedFingerprint,
     getDynamicExtensionProtectTiles,
     initializeRampartSpots,

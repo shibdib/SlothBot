@@ -316,20 +316,31 @@ function spawnQueuedCreep(room, availableSpawn, queuedBuild, body) {
     const name = generateCreepName(role, room.level);
 
     let energyStructures;
-    if (spawnState.energyOrder[availableSpawn.room.name]) {
-        try {
-            const parsed = JSON.parse(spawnState.energyOrder[availableSpawn.room.name]);
-            energyStructures = parsed.map(s => Game.getObjectById(s.id)).filter(s => s);
-            if (!energyStructures.length) energyStructures = undefined;
-        } catch (e) {
-            energyStructures = undefined;
+    const spawnRoom = availableSpawn.room;
+    if (spawnState.energyOrder[spawnRoom.name]) {
+        if (spawnRoom._energyOrderTick === Game.time && spawnRoom._energyOrderStructs !== undefined) {
+            energyStructures = spawnRoom._energyOrderStructs;
+        } else {
+            try {
+                const parsed = JSON.parse(spawnState.energyOrder[spawnRoom.name]);
+                energyStructures = parsed.map(s => Game.getObjectById(s.id)).filter(s => s);
+                if (!energyStructures.length) energyStructures = undefined;
+            } catch (e) {
+                energyStructures = undefined;
+            }
+            spawnRoom._energyOrderTick = Game.time;
+            spawnRoom._energyOrderStructs = energyStructures;
         }
     }
 
-    const moveParts = _.filter(body, b => b === MOVE).length;
-    const attackParts = _.filter(body, b => b === ATTACK || b === RANGED_ATTACK).length;
-    const healParts = _.filter(body, b => b === HEAL).length;
-    const claimParts = _.filter(body, b => b === CLAIM).length;
+    let moveParts = 0, attackParts = 0, healParts = 0, claimParts = 0;
+    for (let i = 0; i < body.length; i++) {
+        const p = body[i];
+        if (p === MOVE) moveParts++;
+        else if (p === ATTACK || p === RANGED_ATTACK) attackParts++;
+        else if (p === HEAL) healParts++;
+        else if (p === CLAIM) claimParts++;
+    }
 
     let miscMem = misc;
     if (misc && misc.waitFor > 1) {

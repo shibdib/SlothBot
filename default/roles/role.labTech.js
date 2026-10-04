@@ -13,7 +13,15 @@ const {
 } = require('termKeep');
 const {getCachedMyOrders} = require('termCache');
 const {isCoreRoom} = require('module.colonyProfile');
-const {roomCanFillNuker, roomCanProcessPower, noteNukerEnergyDeposit, towerFillFloor, lowestTowerUnder, TOWER_FILL_URGENT} = require('spawnFlow');
+const {
+    roomCanFillNuker,
+    roomCanProcessPower,
+    noteNukerEnergyDeposit,
+    towerFillFloor,
+    lowestTowerUnder,
+    TOWER_FILL_URGENT,
+    roomTowerThreat
+} = require('spawnFlow');
 const {hasLiveHubManager, hubManagerAdjacentTo} = require('spawnHub');
 
 const BALANCE_MIN_TRANSFER = 100;
@@ -142,8 +150,14 @@ class RoleLabTech {
     }
 
     startNextBatch() {
+        const room = this.room;
+        if (room._labTechNoTaskTick === Game.time) {
+            this.creep.idleFor(5);
+            return false;
+        }
         const initial = this.findTask();
         if (!initial) {
+            room._labTechNoTaskTick = Game.time;
             this.creep.idleFor(5);
             return false;
         }
@@ -156,8 +170,7 @@ class RoleLabTech {
     }
 
     roomUnderTowerThreat() {
-        if (this.room.memory && this.room.memory.dangerousAttack) return true;
-        return !!(typeof INTEL !== 'undefined' && INTEL[this.room.name] && INTEL[this.room.name].threatLevel);
+        return roomTowerThreat(this.room);
     }
 
     findBatteryConversionTask(factory, storage, terminal) {

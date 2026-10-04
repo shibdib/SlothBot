@@ -1432,14 +1432,11 @@ function isTowerTileBlockedByWorld(room, x, y) {
  */
 function sampleHubWallTiles(room, hubX, hubY, terrain) {
     try {
-        if (typeof ROOM_RAMPART_SPOTS !== 'undefined' && ROOM_RAMPART_SPOTS[room.name]) {
-            const raw = ROOM_RAMPART_SPOTS[room.name];
-            const spots = typeof raw === 'string' ? JSON.parse(raw) : raw;
-            if (Array.isArray(spots) && spots.length) {
-                return spots.map(function (p) {
-                    return {x: p.x, y: p.y};
-                });
-            }
+        const spots = require('planGeomRamparts').getPerimeterSpots(room.name);
+        if (spots && spots.length) {
+            return spots.map(function (p) {
+                return {x: p.x, y: p.y};
+            });
         }
     } catch (e) { /* fall through to stamp ring */
     }

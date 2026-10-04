@@ -160,8 +160,7 @@ function resolveDroneCount(room, ctx) {
     const energyState = spawnEnergyState(room);
 
     const siteCount = room.constructionSites.length;
-    const infraDecay = (hasRoadMaintenance && hasRoadMaintenance.length > 0)
-        || (decayingContainers && decayingContainers.length > 0);
+    const infraDecay = !!hasRoadMaintenance || !!decayingContainers;
     const hasBuildWork = importantBuilds || hasCriticalBuilds || siteCount > 0;
     const hasWork = hasBuildWork || infraDecay;
 
@@ -214,7 +213,15 @@ function essentialCreepQueue(room) {
     }
 
     const {energyInfo, trend, trendOk, flowHealthy, spareIncome} = getFlowContext(room);
-    const importantBuilds = _.some(room.constructionSites, s => s.structureType !== STRUCTURE_ROAD && s.structureType !== STRUCTURE_WALL && s.structureType !== STRUCTURE_RAMPART);
+    const sites = room.constructionSites || [];
+    let importantBuilds = false;
+    for (let i = 0; i < sites.length; i++) {
+        const t = sites[i].structureType;
+        if (t !== STRUCTURE_ROAD && t !== STRUCTURE_WALL && t !== STRUCTURE_RAMPART) {
+            importantBuilds = true;
+            break;
+        }
+    }
     const roadLevel = typeof ROAD_LEVEL !== 'undefined' ? ROAD_LEVEL : 4;
     const maintainOwnedRoads = !!(room.storage && room.spawns && room.spawns.length
         && (room.controller.level || room.level || 0) >= roadLevel);
@@ -225,13 +232,26 @@ function essentialCreepQueue(room) {
         } catch (e) { /* ignore */
         }
     }
-    const hasRoadMaintenance = maintainOwnedRoads
-        ? (room.roads || []).filter(s => {
-            if (!s || s.hits >= s.hitsMax * 0.5) return false;
-            return !keepRoads || keepRoads.has(s.pos.x + 'x' + s.pos.y);
-        })
-        : [];
-    const decayingContainers = _.filter(room.containers || [], s => s.hits < s.hitsMax * 0.5);
+    let hasRoadMaintenance = false;
+    if (maintainOwnedRoads) {
+        const roads = room.roads || [];
+        for (let i = 0; i < roads.length; i++) {
+            const s = roads[i];
+            if (!s || s.hits >= s.hitsMax * 0.5) continue;
+            if (!keepRoads || keepRoads.has(s.pos.x + 'x' + s.pos.y)) {
+                hasRoadMaintenance = true;
+                break;
+            }
+        }
+    }
+    let decayingContainers = false;
+    const containers = room.containers || [];
+    for (let i = 0; i < containers.length; i++) {
+        if (containers[i] && containers[i].hits < containers[i].hitsMax * 0.5) {
+            decayingContainers = true;
+            break;
+        }
+    }
     const harvesterCount = getCreepCount(room, 'stationaryHarvester');
     const earlyRush = isColonyEarlyRush(room);
 

@@ -50,7 +50,11 @@ function buildEquivalenceMap() {
     return map;
 }
 
+let trackedResTick = -1;
+let trackedResCache = null;
+
 function trackedResources() {
+    if (trackedResTick === Game.time && trackedResCache) return trackedResCache;
     const set = new Set([
         ...BASE_MINERALS,
         ...ALL_BOOSTS,
@@ -74,6 +78,8 @@ function trackedResources() {
             }
         }
     }
+    trackedResTick = Game.time;
+    trackedResCache = set;
     return set;
 }
 

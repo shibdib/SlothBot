@@ -77,22 +77,38 @@ function getRoomLabNeeds(room) {
     return needs;
 }
 
+function compressedUnpackDemandBag(room) {
+    if (!room || !room.factory) return null;
+    if (room._unpackDemandTick === Game.time) return room._unpackDemand;
+    const bag = Object.create(null);
+    const compressed = compressedSet();
+    if (compressed) {
+        const {buildEquivalenceMap} = require('termNetwork');
+        const eq = buildEquivalenceMap();
+        for (const resource of compressed) {
+            if (resource === RESOURCE_BATTERY) continue;
+            const entries = eq[resource];
+            if (!entries || !entries.length) continue;
+            let extra = 0;
+            for (let i = 0; i < entries.length; i++) {
+                const {base, ratio} = entries[i];
+                if (!base || !ratio) continue;
+                const mineralNeed = getRoomKeepAmount(room, base) || 0;
+                const mineralHave = room.store(base) || 0;
+                extra = Math.max(extra, Math.ceil(Math.max(0, mineralNeed - mineralHave) / ratio));
+            }
+            if (extra) bag[resource] = extra;
+        }
+    }
+    room._unpackDemand = bag;
+    room._unpackDemandTick = Game.time;
+    return bag;
+}
+
 function compressedUnpackDemand(room, resource) {
     if (!room || !room.factory || resource === RESOURCE_BATTERY) return 0;
-    const compressed = compressedSet();
-    if (!compressed || !compressed.has(resource)) return 0;
-    const {buildEquivalenceMap} = require('termNetwork');
-    const entries = buildEquivalenceMap()[resource];
-    if (!entries || !entries.length) return 0;
-    let extra = 0;
-    for (let i = 0; i < entries.length; i++) {
-        const {base, ratio} = entries[i];
-        if (!base || !ratio) continue;
-        const mineralNeed = getRoomKeepAmount(room, base) || 0;
-        const mineralHave = room.store(base) || 0;
-        extra = Math.max(extra, Math.ceil(Math.max(0, mineralNeed - mineralHave) / ratio));
-    }
-    return extra;
+    const bag = compressedUnpackDemandBag(room);
+    return (bag && bag[resource]) || 0;
 }
 
 function getRoomResourceDemand(room, resource) {

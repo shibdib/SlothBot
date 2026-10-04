@@ -25,6 +25,7 @@ const {
     shouldComputeBunkerRampartSpots,
     invalidateRampartSpots,
     perimeterCacheValid,
+    perimeterFailIsCurrent,
     initializeRampartSpots,
     auditRampartRecalc,
     isRemovableStrayBarrier,
@@ -317,7 +318,8 @@ function purgeOrphanBarriers(room) {
 
 function consumePerimeterDirty(room) {
     if (!room || !room.memory || !room.memory._perimeterDirty) return false;
-    if (!shouldComputeBunkerRampartSpots(room) || perimeterCacheValid(room)) {
+    if (!shouldComputeBunkerRampartSpots(room) || perimeterCacheValid(room)
+        || perimeterFailIsCurrent(room)) {
         delete room.memory._perimeterDirty;
         return false;
     }
@@ -340,6 +342,9 @@ function recalculateRampartsForRoom(room, layout, options = {}) {
     if (!(options && options.force) && perimeterCacheValid(room, layout)) {
         if (room && room.memory) delete room.memory._perimeterDirty;
         return {spots: getPerimeterSpots(room.name).length, skipped: 'cache'};
+    }
+    if (!(options && options.force) && perimeterFailIsCurrent(room, layout)) {
+        return {spots: 0, skipped: 'fail_fp'};
     }
     if (plannerShouldStop() || !canAffordMinCut()) {
         if (room && room.memory) room.memory._perimeterDirty = 1;
