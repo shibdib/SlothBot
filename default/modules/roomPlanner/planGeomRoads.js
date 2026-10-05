@@ -24,7 +24,7 @@ const {
     isRemoteRoadRoomEligible,
     roomConstructionSiteBudget,
 } = require('planUtils');
-const {getMiningRouteRooms, skGuardBlocksWork} = require('remoteMining');
+const {getMiningRouteRooms, skGuardBlocksWork, remoteCombatBlocksMining} = require('remoteMining');
 
 const COSTS = {
     // Swamp matches plain: a paved swamp tile is the same move cost as a paved
@@ -1747,6 +1747,7 @@ function roomNeedsRoadWorkByName(roomName, colony) {
     const intel = INTEL[roomName];
     if (!intel) return false;
     if (skGuardBlocksWork(colony, roomName)) return false;
+    if (remoteCombatBlocksMining(roomName)) return false;
     const context = isColonyRoadRoom(roomName, colony);
     if (!context) return false;
     const room = Game.rooms[roomName];
@@ -1761,6 +1762,7 @@ function getColonyRoadWorkRooms(colony) {
         return cached.rooms.slice();
     }
     const rooms = getColonyRoadRooms(colony).filter((entry) => {
+        if (skGuardBlocksWork(colony, entry.room) || remoteCombatBlocksMining(entry.room)) return false;
         const vis = Game.rooms[entry.room];
         if (vis && roomHasUnbuiltSourcePad(vis)) return true;
         return roomNeedsRoadWorkByName(entry.room, colony);
@@ -1820,13 +1822,19 @@ function pickRoadWorkRoom(colony, creepName, excludeRoom) {
 
     const buildRooms = work.filter(e => roomNeedsBuildWorkByName(e.room, colony));
     const raw = buildRooms.length ? buildRooms : work;
-    const pickList = excludeRoom ? raw.filter(e => e.room !== excludeRoom) : raw;
+    const pickList = raw.filter(e => {
+        if (excludeRoom && e.room === excludeRoom) return false;
+        if (skGuardBlocksWork(colony, e.room) || remoteCombatBlocksMining(e.room)) return false;
+        return true;
+    });
     if (!pickList.length) return null;
 
     if (creepName) {
         const creep = Game.creeps[creepName];
         const current = creep && creep.memory.destination;
-        if (current && current !== excludeRoom && pickList.some(e => e.room === current)) return current;
+        if (current && current !== excludeRoom
+            && !skGuardBlocksWork(colony, current) && !remoteCombatBlocksMining(current)
+            && pickList.some(e => e.room === current)) return current;
     }
 
     const claims = countRemoteBuilderClaims(colony, creepName);

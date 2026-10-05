@@ -492,14 +492,6 @@ Object.defineProperty(Creep.prototype, "idle", {
             return 0;
         }
 
-        if (this.memory.runCooldown && this.memory.ranFrom && INTEL[this.memory.ranFrom] && !INTEL[this.memory.ranFrom].numberOfHostiles) {
-            delete heap.idle;
-            delete heap.idleSet;
-            delete this.memory.ranFrom;
-            delete this.memory.runCooldown;
-            return 0;
-        }
-
         if (this.memory.moveBlocked === Game.time) {
             return heap.idle;
         }
@@ -1540,7 +1532,8 @@ Creep.prototype.borderCheck = function () {
         return false;
     }
 
-    if (dest && dest !== this.room.name) {
+    if (dest && dest !== this.room.name
+        && !this.memory.runCooldown && !this.memory.ranFrom && !this.memory.recycling) {
         const exits = Game.map.describeExits(this.room.name);
         if (exits && (
             (x === 49 && exits[RIGHT] === dest) ||

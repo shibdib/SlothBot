@@ -926,6 +926,15 @@ function findFallbackCandidates(room) {
  * @param {Room} room
  * @returns {{ok: boolean, repaired: number, skipped?: string, tiles?: object[], failed?: string[]}}
  */
+function liveAccessFingerprint(room) {
+    const exts = room.extensions ? room.extensions.length : 0;
+    const sites = room.constructionSites ? room.constructionSites.length : 0;
+    const structs = room.structures ? room.structures.length : 0;
+    const lab = room.memory && room.memory.labHub
+        ? (room.memory.labHub.x + ',' + room.memory.labHub.y) : '';
+    return exts + ':' + sites + ':' + structs + ':' + lab;
+}
+
 function repairDynamicExtensionAccess(room) {
     if (!room || !room.memory || !room.memory.dynamicLayout) {
         return {ok: true, repaired: 0, skipped: 'not-dynamic'};
@@ -935,7 +944,13 @@ function repairDynamicExtensionAccess(room) {
     if (last && last + DYNAMIC_ACCESS_REPAIR_INTERVAL > Game.time) {
         return {ok: true, repaired: 0, skipped: 'throttle'};
     }
+    const fp = liveAccessFingerprint(room);
+    if (room.memory.dynamicAccessFp === fp && last && last + 1500 > Game.time) {
+        room.memory.dynamicAccessRepairTick = Game.time;
+        return {ok: true, repaired: 0, skipped: 'fp'};
+    }
     room.memory.dynamicAccessRepairTick = Game.time;
+    room.memory.dynamicAccessFp = fp;
 
     const pick = pickDynamicAccessRepair(room);
     if (pick.ok) return {ok: true, repaired: 0};

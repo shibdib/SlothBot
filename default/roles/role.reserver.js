@@ -3,7 +3,7 @@
  */
 
 const profiler = require("tools.profiler");
-const {getMiningRouteRooms, controllerReserveSlots} = require('remoteMining');
+const {getMiningRouteRooms, controllerReserveSlots, civilianShouldFlee} = require('remoteMining');
 const {travelRouteHops} = require('pathRoute');
 
 const STAND_OFFSETS = [[-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 1], [1, -1], [1, 0], [1, 1]];
@@ -17,6 +17,12 @@ class RoleReserver {
     }
 
     performRoleActions() {
+        if (civilianShouldFlee(this.creep)) {
+            this.creep.memory.inPlace = undefined;
+            if (this.creep.memory.other) this.creep.memory.other.stationary = undefined;
+            this.creep.fleeHome(true);
+            return;
+        }
         if (this.stationaryReserve()) return;
 
         // SK check only when relevant — skSafety scans hostiles/structures every call.

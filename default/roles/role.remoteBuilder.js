@@ -13,8 +13,10 @@ const {
     sourceHasBuiltContainer
 } = require('planUtils');
 const {getCreepCount} = require('spawnCounts');
-const {skGuardRoom, getMiningRouteRooms, skGuardBlocksWork} = require('remoteMining');
+const {skGuardRoom, getMiningRouteRooms, skGuardBlocksWork, remoteCombatBlocksMining} = require('remoteMining');
 const {travelRouteHops} = require('pathRoute');
+
+const ROAD_SKIP_TICKS = 300;
 
 const SCAN_INTERVAL = 5;
 const REMOTE_BUILDER_ROLES = ['remoteBuilder', 'roadBuilder'];
@@ -42,6 +44,8 @@ class RoleRemoteBuilder {
 
     performRoleActions() {
         if (this.creep.fleeHome()) {
+            const skip = this.creep.memory.ranFrom || this.creep.memory.destination;
+            this.skipWorkRoom(skip);
             this.creep.memory.task = undefined;
             this.creep.memory.constructionSite = undefined;
             this.creep.memory.destination = undefined;
@@ -57,8 +61,7 @@ class RoleRemoteBuilder {
             const sitePos = site && site.pos;
             if (dest === here.name && (this.creep.skThreatNear(this.creep.pos)
                 || (sitePos && this.creep.skThreatNear(sitePos)))) {
-                this.creep.memory.skRoadSkip = here.name;
-                this.creep.memory.skRoadSkipUntil = Game.time + 300;
+                this.skipWorkRoom(here.name);
                 this.releaseRoom(here);
                 return;
             }
@@ -67,11 +70,10 @@ class RoleRemoteBuilder {
 
         const dest = this.creep.memory.destination;
         const colony = this.creep.memory.colony;
-        if (dest && skGuardBlocksWork(colony, dest)) {
-            this.creep.memory.destination = undefined;
-            this.creep.memory.constructionSite = undefined;
-            this.creep.memory.task = undefined;
-            if (here.name !== colony) {
+        if (dest && dest !== colony && this.workRoomBlocked(dest)) {
+            this.skipWorkRoom(dest);
+            this.releaseRoom({name: dest});
+            if (here.name !== colony && remoteCombatBlocksMining(here.name)) {
                 this.creep.fleeHome(true);
                 return;
             }
@@ -213,8 +215,13 @@ class RoleRemoteBuilder {
 
         const colony = this.creep.memory.colony;
         let destination = this.creep.memory.destination;
+        if (destination && destination !== colony && this.workRoomBlocked(destination)) {
+            this.skipWorkRoom(destination);
+            this.releaseRoom({name: destination});
+            destination = undefined;
+        }
         if (!destination || destination === colony) {
-            if (!this.shouldRunRoadScan()) {
+            if (!this._droppedBlocked && !this.shouldRunRoadScan()) {
                 this.creep.idleFor(SCAN_INTERVAL - 1);
                 return;
             }
@@ -303,6 +310,20 @@ class RoleRemoteBuilder {
             : dest;
         const route = colony ? getMiningRouteRooms(colony, remote) : [];
         travelRouteHops(this.creep, dest, route, {range: 20});
+    }
+
+    skipWorkRoom(roomName) {
+        if (!roomName || roomName === this.creep.memory.colony) return;
+        this.creep.memory.skRoadSkip = roomName;
+        this.creep.memory.skRoadSkipUntil = Game.time + ROAD_SKIP_TICKS;
+        this._droppedBlocked = true;
+    }
+
+    workRoomBlocked(roomName) {
+        if (!roomName) return false;
+        const colony = this.creep.memory.colony;
+        if (skGuardBlocksWork(colony, roomName)) return true;
+        return remoteCombatBlocksMining(roomName);
     }
 
     pickDestination() {

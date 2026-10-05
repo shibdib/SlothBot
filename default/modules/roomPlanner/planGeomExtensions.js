@@ -1175,6 +1175,7 @@ function selectConnectivitySafeExtensions(room, candidates, seeds, groups, block
     const ordered = candidates.slice().sort((a, b) =>
         a.walk - b.walk || a.cheby - b.cheby || a.y - b.y || a.x - b.x);
 
+    let reached = null;
     const tryChoose = (c) => {
         if (!c || extensionSet.has(c.key) || blocked.has(c.key)) return false;
         // Collar/stamp are excluded from candidates but live extensions can still
@@ -1185,13 +1186,16 @@ function selectConnectivitySafeExtensions(room, candidates, seeds, groups, block
             extensionSet.delete(c.key);
             return false;
         }
-        const reached = floodWalkReached(seeds, blocked, extensionSet);
+        const prev = reached;
+        reached = floodWalkReached(seeds, blocked, extensionSet);
         if (activeGroups.length && !groupsHitFromReached(reached, activeGroups)) {
             extensionSet.delete(c.key);
+            reached = prev;
             return false;
         }
         if (!extensionHasReachedStand(c.x, c.y, reached)) {
             extensionSet.delete(c.key);
+            reached = prev;
             return false;
         }
         chosen.push({x: c.x, y: c.y});
@@ -1212,10 +1216,18 @@ function selectConnectivitySafeExtensions(room, candidates, seeds, groups, block
     };
 
     // Keep what is already built so regen does not pretend those tiles are walkable.
+    // Seed them all, then flood once — per-tile floods here were ~130 CPU.
     const existing = existingExtensionTiles(room);
     for (let i = 0; i < existing.length; i++) {
-        if (tryChoose(existing[i])) enqueueNeighbors(existing[i]);
+        const e = existing[i];
+        if (!e.key) e.key = tileKey(e.x, e.y);
+        if (extensionSet.has(e.key) || blocked.has(e.key)) continue;
+        if (labStampKeys(room).has(e.key) || labCollarKeys(room).has(e.key)) continue;
+        extensionSet.add(e.key);
+        chosen.push({x: e.x, y: e.y});
+        enqueueNeighbors(e);
     }
+    reached = floodWalkReached(seeds, blocked, extensionSet);
 
     for (let i = 0; i < ordered.length && !chosen.length; i++) {
         if (tryChoose(ordered[i])) enqueueNeighbors(ordered[i]);
@@ -1345,11 +1357,10 @@ function resolveStoredDynamicPacks(room) {
         const planRev = extLayer && (extLayer.rev
             || (plan.meta && plan.meta.layoutVersions && plan.meta.layoutVersions.extensions));
         if (extLayer && extLayer.packed && extLayer.packed.length
-            && corrLayer && corrLayer.packed && corrLayer.packed.length
             && planRev === EXTENSION_LAYOUT_VERSION) {
             return {
                 extPacked: extLayer.packed,
-                corrPacked: corrLayer.packed,
+                corrPacked: (corrLayer && corrLayer.packed) || [],
                 version: planRev,
                 source: 'plan',
                 access: extLayer.access || null,
@@ -1359,11 +1370,11 @@ function resolveStoredDynamicPacks(room) {
     } catch (e) { /* ignore */
     }
 
-    if (mem.dynamicExtensionsPacked && mem.dynamicCorridorPacked
+    if (mem.dynamicExtensionsPacked && mem.dynamicExtensionsPacked.length
         && mem.dynamicExtensionsVersion === EXTENSION_LAYOUT_VERSION) {
         return {
             extPacked: mem.dynamicExtensionsPacked,
-            corrPacked: mem.dynamicCorridorPacked,
+            corrPacked: mem.dynamicCorridorPacked || [],
             version: mem.dynamicExtensionsVersion,
             source: 'legacy',
             access: null,
@@ -1446,20 +1457,14 @@ function computeDynamicLayoutTiles(room) {
     const stored = resolveStoredDynamicPacks(room);
     if (stored) {
         const packedHub = stored.access && stored.access.hub;
-        const hubOk = packedHub && packedHub.x === hub.x && packedHub.y === hub.y;
-        let wrapDropped = 0;
+        // Missing access.hub is an old pack, not a moved hub. Wiping it
+        // regenerated connectivity (~130 CPU) on every layout tick.
+        const hubMoved = packedHub && (packedHub.x !== hub.x || packedHub.y !== hub.y);
         const raw = unpackPackedTiles(stored.extPacked);
-        const kept = [];
-        if (hubOk) {
-            for (let i = 0; i < raw.length; i++) {
-                if (tileIsWrapAround(room, raw[i])) wrapDropped++;
-                else kept.push(raw[i]);
-            }
-        }
-        if (!hubOk || wrapDropped >= 3) {
+        if (hubMoved) {
             clearDynamicExtensionPlanOnly(room);
         } else {
-            const extensions = filterValidExtensionTiles(room, kept);
+            const extensions = filterValidExtensionTiles(room, raw);
             // Keep the packed plan even when every tile is currently occupied
             // or blocked. Wiping it regenerated connectivity every planner
             // visit (~150 CPU) while the room still had a deficit.

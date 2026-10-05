@@ -2208,7 +2208,10 @@ RoleLabTech.planWarehouseTask = function (room, carry) {
             if (task.amount) task.amount = Math.min(task.amount, cap);
             return task;
         }
-        heap.warehousePlanTick = 0;
+        // Stale source: keep the TTL so every hub/labTech tick does not
+        // rebuild findBalancingTask (~40 CPU).
+        heap.warehousePlan = null;
+        return null;
     }
     const used = (typeof Game !== 'undefined' && Game.cpu && Game.cpu.getUsed) ? Game.cpu.getUsed() : 0;
     const limit = (typeof Game !== 'undefined' && Game.cpu && Game.cpu.limit) || 20;

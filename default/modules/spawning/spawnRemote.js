@@ -1028,7 +1028,12 @@ function processRemoteSpecificTasks(room, remoteName) {
 }
 
 function shouldSkipRemote(room, remoteName) {
-    if (Memory.avoidRemotes && _.includes(Memory.avoidRemotes, remoteName)) return true;
+    const avoid = Memory.avoidRemotes;
+    if (avoid && avoid.length) {
+        for (let i = 0; i < avoid.length; i++) {
+            if (avoid[i] === remoteName) return true;
+        }
+    }
     if (!INTEL[remoteName]) return true;
     if (remoteMining.allyHoldsRemote(remoteName)) return true;
     if (isSkRoom(remoteName) && !skMiningAllowed(room)) return true;

@@ -1262,11 +1262,65 @@ function civilianShouldFlee(creep) {
         if (t && !t.my && t.store && t.store[RESOURCE_ENERGY] >= TOWER_ENERGY_COST) return true;
     }
     const hostiles = room.hostileCreeps;
-    if (!hostiles || !hostiles.length) return false;
-    for (let i = 0; i < hostiles.length; i++) {
-        const h = hostiles[i];
-        if (!h.hasActiveBodyparts(ATTACK) && !h.hasActiveBodyparts(RANGED_ATTACK)) continue;
-        if (creep.pos.getRangeTo(h) <= CIVILIAN_FLEE_RANGE) return true;
+    if (hostiles && hostiles.length) {
+        for (let i = 0; i < hostiles.length; i++) {
+            const h = hostiles[i];
+            if (!h.hasActiveBodyparts(ATTACK) && !h.hasActiveBodyparts(RANGED_ATTACK)) continue;
+            if (creep.pos.getRangeTo(h) <= CIVILIAN_FLEE_RANGE) return true;
+        }
+    }
+    // Player took the remote: damaged civilians go home instead of mining
+    // into a room we do not hold.
+    if (creep.hits < creep.hitsMax && !remoteIsHeld(room.name)) return true;
+    return false;
+}
+
+/** Our reservation/ownership, or unreserved. Player reserved/owned is not held. */
+function remoteIsHeld(roomName) {
+    if (!roomName) return false;
+    if (isOwnedRoomName(roomName)) return true;
+    const vis = Game.rooms[roomName];
+    const controller = vis && vis.controller;
+    if (controller) {
+        const owner = controller.owner && controller.owner.username;
+        if (owner) return owner === MY_USERNAME;
+        const res = controller.reservation && controller.reservation.username;
+        return !res || res === MY_USERNAME || res === 'Invader';
+    }
+    const intel = typeof INTEL !== 'undefined' && INTEL[roomName];
+    if (!intel) return true;
+    if (intel.owner && intel.owner !== MY_USERNAME) return false;
+    if (intel.level) return false;
+    const res = intel.reservation;
+    if (res && res !== MY_USERNAME && res !== 'Invader') return false;
+    return true;
+}
+
+const PLAYER_SIGHTING_HOT = 600;
+
+function remoteOriginStillHot(roomName) {
+    if (!roomName || isOwnedRoomName(roomName)) return false;
+    const vis = Game.rooms[roomName];
+    if (vis) {
+        const towers = vis.towers || [];
+        for (let i = 0; i < towers.length; i++) {
+            const t = towers[i];
+            if (t && !t.my && t.store && t.store[RESOURCE_ENERGY] >= TOWER_ENERGY_COST) return true;
+        }
+        const hostiles = vis.hostileCreeps || [];
+        for (let i = 0; i < hostiles.length; i++) {
+            const h = hostiles[i];
+            if (h.hasActiveBodyparts(ATTACK) || h.hasActiveBodyparts(RANGED_ATTACK)) return true;
+        }
+        return false;
+    }
+    const intel = typeof INTEL !== 'undefined' && INTEL[roomName];
+    if (!intel) return false;
+    if (intel.invaderTTL && intel.invaderTTL > Game.time) return true;
+    if (intel.lastPlayerSighting && intel.lastPlayerSighting + PLAYER_SIGHTING_HOT > Game.time) return true;
+    if (intel.threatLevel >= 3) {
+        const seen = intelObservationTick(intel);
+        if (seen && seen + PLAYER_SIGHTING_HOT > Game.time) return true;
     }
     return false;
 }
@@ -1628,7 +1682,7 @@ function maybeRefreshRemoteIntel(rName) {
 // Heap cache for visible-path remote scores — pathOnly shibMove never hits creep path cache.
 // Must outlive remoteCreepQueue's CREEP_LIFE_TIME refresh. 500 meant every
 // refresh recached every source with a 4000-op pathOnly search (~80 CPU).
-const SCORE_PATH_TTL = 1600;
+const SCORE_PATH_TTL = 3200;
 let scorePathCacheTick = -1;
 /** @type {Object.<string, {tick: number, cost: number}>} */
 const scorePathCache = Object.create(null);
@@ -1675,6 +1729,14 @@ function calculateRemoteSourceScore(room, source, colonyName) {
 
     const cached = getCachedSourceScore(source.id, colonyName);
     if (cached !== null) return cached;
+
+    // Hop estimate already says this remote is worth mining. Skip the
+    // 4000-op pathOnly search that billed ~80 as remoteCreepQueue.
+    if (estimate < max - SCORE_BORDERLINE_MARGIN
+        && isRemoteSourceScoreAcceptable(colonyName, room.name, estimate)) {
+        setCachedSourceScore(source.id, colonyName, estimate);
+        return estimate;
+    }
 
     const route = getMiningRouteRooms(colonyName, room.name);
     // No known mining route: estimate only — never cold multi-room PathFinder + findRoute.
@@ -1989,6 +2051,8 @@ module.exports = {
     skCombatBlocksMining,
     remoteCombatBlocksMining,
     civilianShouldFlee,
+    remoteIsHeld,
+    remoteOriginStillHot,
     isAllowedSkRoom,
     isExitNeighbor,
     allyHoldsRemote,

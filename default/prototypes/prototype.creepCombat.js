@@ -1,6 +1,10 @@
 const {stepInlandOffExit} = require('pathFormation');
 const {skInShot, skStepOut} = require('pathMatrix');
 const {getShibMove} = require('pathUtils');
+const {remoteIsHeld, remoteOriginStillHot} = require('remoteMining');
+
+const UNCONTROLLED_RECYCLE = 200;
+const PLAYER_CAMP_RECYCLE = 500;
 
 function structOwner(s) {
     if (s && typeof s.safeOwnerName === 'function') return s.safeOwnerName();
@@ -909,6 +913,7 @@ function clearFleeMemory(creep) {
     delete creep.memory.ranFrom;
     delete creep.memory.fleeDestination;
     delete creep.memory.runCooldown;
+    delete creep.memory.fleeHomeSince;
 }
 
 function fleeRoomIsOwnedSafe(room) {
@@ -918,19 +923,19 @@ function fleeRoomIsOwnedSafe(room) {
     return !!(owner && FRIENDLIES.includes(owner));
 }
 
-function fleeOriginStillHot(roomName) {
-    if (!roomName) return false;
-    const vis = Game.rooms[roomName];
-    if (vis) {
-        const hostiles = vis.hostileCreeps || [];
-        for (let i = 0; i < hostiles.length; i++) {
-            const h = hostiles[i];
-            if (h.hasActiveBodyparts(ATTACK) || h.hasActiveBodyparts(RANGED_ATTACK)) return true;
-        }
-        return false;
+function shouldRecycleOffRemote(creep, origin, controlled, originHot) {
+    if (!origin) return false;
+    const intel = typeof INTEL !== 'undefined' && INTEL[origin];
+    if (intel && (intel.level || (intel.owner && intel.owner !== MY_USERNAME)
+        || (intel.reservation && intel.reservation !== MY_USERNAME && intel.reservation !== 'Invader'))) {
+        return true;
     }
-    const intel = INTEL[roomName];
-    return !!(intel && intel.invaderTTL && intel.invaderTTL > Game.time);
+    const waited = creep.memory.fleeHomeSince ? Game.time - creep.memory.fleeHomeSince : 0;
+    if (!controlled && waited >= UNCONTROLLED_RECYCLE) return true;
+    const playerCamp = intel && ((intel.threatLevel >= 3)
+        || (intel.lastPlayerSighting && intel.lastPlayerSighting + 600 > Game.time));
+    if (playerCamp && waited >= PLAYER_CAMP_RECYCLE) return true;
+    return false;
 }
 
 function civilianLocalThreat(creep) {
@@ -952,31 +957,39 @@ function civilianLocalThreat(creep) {
 }
 
 Creep.prototype.fleeHome = function (force = false) {
-    if (this.hits < this.hitsMax) force = true;
-
     const atSafeHome = fleeRoomIsOwnedSafe(this.room);
     const localThreat = !atSafeHome && civilianLocalThreat(this);
-    const originHot = fleeOriginStillHot(this.memory.ranFrom);
-
-    // Room we ran from (or this room) is clear — stop. Stale runCooldown used
-    // to yank civilians back out of a re-secured remote every trip.
-    if (!localThreat && !originHot) {
-        clearFleeMemory(this);
-        return false;
+    if (!atSafeHome && (force || localThreat || this.hits < this.hitsMax)) {
+        if (!this.memory.ranFrom) this.memory.ranFrom = this.room.name;
     }
+
+    const origin = this.memory.ranFrom;
+    const originHot = remoteOriginStillHot(origin);
+    const controlled = !origin || remoteIsHeld(origin);
+
     if (atSafeHome && !localThreat) {
-        if (this.memory.runCooldown && Game.time <= this.memory.runCooldown && originHot) {
-            this.idleFor(Math.max(1, (this.memory.runCooldown - Game.time) / 2));
-            return true;
+        const stay = !!(origin && (originHot || !controlled || this.hits < this.hitsMax));
+        if (!stay) {
+            clearFleeMemory(this);
+            return false;
         }
+        if (!this.memory.fleeHomeSince) this.memory.fleeHomeSince = Game.time;
+        this.memory.runCooldown = Game.time + 25;
+        if (parkOffExit(this)) return true;
+        if (this.store && this.store.getUsedCapacity() > 0) return false;
+        if (shouldRecycleOffRemote(this, origin, controlled, originHot)) {
+            return this.recycleCreep();
+        }
+        this.idleFor(10);
+        return true;
+    }
+
+    if (!localThreat && !originHot && this.hits === this.hitsMax && controlled) {
         clearFleeMemory(this);
         return false;
     }
 
-    if (!force && !this.memory.runCooldown && !localThreat &&
-        (this.hits === this.hitsMax || (!INTEL[this.room.name]?.lastCombat || INTEL[this.room.name].lastCombat + 10 < Game.time))) {
-        return false;
-    }
+    if (!force && !localThreat && !origin && this.hits === this.hitsMax) return false;
 
     if (!this.memory.ranFrom) this.memory.ranFrom = this.room.name;
 
@@ -986,18 +999,29 @@ Creep.prototype.fleeHome = function (force = false) {
     this.memory.fleeDestination = closest;
 
     if (this.room.name !== closest) {
-        if (!this.memory.runCooldown || this.memory.runCooldown < Game.time) {
-            this.memory.runCooldown = Game.time + 50;
-        }
+        this.memory.runCooldown = Game.time + 50;
         this.shibMove(new RoomPosition(25, 25, closest), {range: 15});
-    } else if (this.memory.runCooldown && Game.time <= this.memory.runCooldown) {
-        this.idleFor((this.memory.runCooldown - Game.time) / 2);
     } else {
-        clearFleeMemory(this);
-        return false;
+        this.memory.runCooldown = Game.time + 25;
+        if (parkOffExit(this)) return true;
+        this.idleFor(10);
     }
     return true;
 };
+
+function parkOffExit(creep) {
+    if (creep.pos.isExit && creep.pos.isExit()) {
+        if (stepInlandOffExit(creep)) return true;
+        creep.shibMove(new RoomPosition(25, 25, creep.room.name), {range: 15});
+        return true;
+    }
+    const {x, y} = creep.pos;
+    if (x > 2 && x < 47 && y > 2 && y < 47) return false;
+    const dest = creep.room.storage || creep.room.terminal
+        || (creep.room.spawns && creep.room.spawns[0]);
+    creep.shibMove(dest || new RoomPosition(25, 25, creep.room.name), {range: 15});
+    return true;
+}
 
 Creep.prototype.canIWin = function (range = 50, inbound = undefined) {
     if (this.room.controller?.safeMode && this.room.controller.owner?.username !== MY_USERNAME) return false;
