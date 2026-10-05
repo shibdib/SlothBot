@@ -50,6 +50,36 @@ function mineralSet() {
     return BASE_MINERALS_SET;
 }
 
+// Storage + terminal + factory + labs. Never room.store(): that walks every
+// creep and dropped pile, and the first terminal/hub of the shuffle paid
+// that scan on all 25 rooms (~76 ledger / ~80 hub manager).
+function warehouseBag(room) {
+    if (!room) return null;
+    if (room._whBagTick === Game.time) return room._whBag;
+    const bag = Object.create(null);
+    const add = (store) => {
+        if (!store) return;
+        for (const res in store) {
+            const amt = store[res];
+            if (amt) bag[res] = (bag[res] || 0) + amt;
+        }
+    };
+    if (room.storage) add(room.storage.store);
+    if (room.terminal) add(room.terminal.store);
+    if (room.factory) add(room.factory.store);
+    const labs = room.labs || [];
+    for (let i = 0; i < labs.length; i++) add(labs[i].store);
+    room._whBag = bag;
+    room._whBagTick = Game.time;
+    return bag;
+}
+
+function warehouseAmount(room, resource) {
+    if (!room || !resource) return 0;
+    const bag = warehouseBag(room);
+    return (bag && bag[resource]) || 0;
+}
+
 let upgradePrefTick = -1;
 let upgradePref = null;
 
@@ -79,11 +109,31 @@ function isUpgradeBoost(resource) {
         && BOOST_USE.upgrade.includes(resource));
 }
 
+function roomEnergyOk(room, minState) {
+    if (room._energyStateTick === Game.time && room._energyStateCached != null) {
+        return room._energyStateCached >= minState;
+    }
+    if (room._usableEnergyTick === Game.time && room._usableEnergyState != null) {
+        return room._usableEnergyState >= minState;
+    }
+    const energy = warehouseAmount(room, RESOURCE_ENERGY);
+    if (minState <= 1) return energy > 0;
+    let target = 0;
+    try {
+        target = require('module.colonyProfile').rawEnergyTarget(room) || 0;
+    } catch (e) {
+        target = 0;
+    }
+    if (!(target > 0)) return true;
+    if (minState >= 3) return energy > target * 1.5;
+    return energy >= target;
+}
+
 function roomCanUseUpgradeBoosts(room) {
     if (!room || !room.terminal || !(room.labs && room.labs.length)) return false;
     if (room.level < 6) return false;
-    if (!room.energyState) return false;
-    if (room.level === 8 && room.energyState < 2) return false;
+    if (!roomEnergyOk(room, 1)) return false;
+    if (room.level === 8 && !roomEnergyOk(room, 2)) return false;
     return true;
 }
 
@@ -108,8 +158,8 @@ function getRoomUpgradeBoostNeed(room, resource) {
     if (!roomCanUseUpgradeBoosts(room) || !isUpgradeBoost(resource)) return 0;
     const tiers = BOOST_USE.upgrade;
     let haveAll = 0;
-    for (let i = 0; i < tiers.length; i++) haveAll += room.store(tiers[i]) || 0;
-    const haveThis = room.store(resource) || 0;
+    for (let i = 0; i < tiers.length; i++) haveAll += warehouseAmount(room, tiers[i]);
+    const haveThis = warehouseAmount(room, resource);
     if (haveAll >= UPGRADE_BOOST_WORKING_STOCK) {
         return haveThis > 0 ? Math.min(haveThis, UPGRADE_BOOST_WORKING_STOCK) : 0;
     }
@@ -332,7 +382,7 @@ function getPressureProtectAmount(room, resource) {
     const storageCritical = isStorageCapacityCritical(room);
 
     if (resource === RESOURCE_ENERGY) {
-        if ((room.energyState || 0) < 2) return Infinity;
+        if (!roomEnergyOk(room, 2)) return Infinity;
         const buffer = typeof TERMINAL_ENERGY_BUFFER !== 'undefined' ? TERMINAL_ENERGY_BUFFER : 15000;
         if (storageCritical) return buffer;
         const storageReserve = typeof STORAGE_ENERGY_RESERVE !== 'undefined' ? STORAGE_ENERGY_RESERVE : 25000;
@@ -375,6 +425,8 @@ module.exports = {
     boostSet,
     compressedSet,
     mineralSet,
+    warehouseBag,
+    warehouseAmount,
     getRoomKeepAmount,
     addRoomKeepDemand,
     getPressureProtectAmount,

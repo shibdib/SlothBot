@@ -5,7 +5,7 @@ const profiler = require("tools.profiler");
 const {empireOpsPaused} = require('hcReadiness');
 const {energyTarget: colonyEnergyTarget, rawEnergyTarget: colonyRawEnergyTarget} = require('module.colonyProfile');
 const {roomCanBurnSurplus, usableEnergyState: roomUsableEnergyState} = require('spawnFlow');
-const {compressedSet} = require('termKeep');
+const {compressedSet, warehouseAmount} = require('termKeep');
 let tickTracker = {};
 let cooldownTracker = {};
 
@@ -105,17 +105,28 @@ class FactoryControl {
         return roomUsableEnergyState(room);
     }
 
+    static unpackEnergyState(room) {
+        if (room && room._usableEnergyTick === Game.time) return room._usableEnergyState;
+        const energy = warehouseAmount(room, RESOURCE_ENERGY);
+        const target = FactoryControl.rawEnergyTarget(room);
+        if (!(target > 0)) return 2;
+        if (energy > target * 1.5) return 3;
+        if (energy >= target) return 2;
+        if (energy > target * 0.5) return 1;
+        return 0;
+    }
+
     static needsBatteryUnpack(room) {
         const batteryCost = FactoryControl.batteryBatchCost();
-        if (room.store(RESOURCE_BATTERY) < batteryCost) return false;
-        const energyState = FactoryControl.usableEnergyState(room);
+        if (warehouseAmount(room, RESOURCE_BATTERY) < batteryCost) return false;
+        const energyState = FactoryControl.unpackEnergyState(room);
         if (energyState >= 2) return false;
         if (energyState === 0) return true;
         return FactoryControl.roomSpareIncome(room) < 0;
     }
 
     static batteryUnpackRecovered(room) {
-        const energyState = FactoryControl.usableEnergyState(room);
+        const energyState = FactoryControl.unpackEnergyState(room);
         if (energyState >= 2) return true;
         if (energyState === 0) return false;
         const ei = room.energyInfo;
@@ -124,7 +135,7 @@ class FactoryControl {
     }
 
     static shouldContinueBatteryUnpack(room) {
-        if (room.store(RESOURCE_BATTERY) < FactoryControl.batteryBatchCost()) return false;
+        if (warehouseAmount(room, RESOURCE_BATTERY) < FactoryControl.batteryBatchCost()) return false;
         return !FactoryControl.batteryUnpackRecovered(room);
     }
 

@@ -9,7 +9,8 @@ const {
     getOperationalProtectAmount,
     getRoomOperationalNeed,
     boostSet,
-    compressedSet
+    compressedSet,
+    warehouseAmount,
 } = require('termKeep');
 const {getCachedMyOrders} = require('termCache');
 const {isCoreRoom} = require('module.colonyProfile');
@@ -119,7 +120,7 @@ function empireRemoteNeed(skipRoom) {
             for (const res in seen) {
                 const need = getRoomOperationalNeed(dest, res);
                 if (!need) continue;
-                const have = dest.store(res) || 0;
+                const have = warehouseAmount(dest, res);
                 if (have < need) bag[res] = need - have;
             }
             byRoom[name] = bag;
@@ -1249,7 +1250,7 @@ class RoleLabTech {
             const inStorage = storage.store[resource] || 0;
             if (inStorage < BALANCE_MIN_TRANSFER) continue;
             const protect = getOperationalProtectAmount(this.room, resource);
-            const spare = (this.room.store(resource) || 0) - protect;
+            const spare = warehouseAmount(this.room, resource) - protect;
             if (spare < BALANCE_MIN_TRANSFER) continue;
             const inTerminal = terminal.store[resource] || 0;
             if (inTerminal >= need) continue;

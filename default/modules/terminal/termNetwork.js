@@ -5,7 +5,7 @@
  */
 
 const state = require('termState');
-const {getRoomKeepAmount, addRoomKeepDemand, boostSet} = require('termKeep');
+const {getRoomKeepAmount, addRoomKeepDemand, boostSet, warehouseBag, warehouseAmount} = require('termKeep');
 const FactoryControl = require('module.factoryController');
 const profiler = require('tools.profiler');
 
@@ -85,8 +85,16 @@ function trackedResources() {
 
 function collectSupply(resources) {
     const supply = {};
-    for (const resource of resources) {
-        supply[resource] = getResourceTotal(resource);
+    const names = typeof MY_ROOMS !== 'undefined' ? MY_ROOMS : [];
+    for (let i = 0; i < names.length; i++) {
+        const room = Game.rooms[names[i]];
+        if (!room) continue;
+        const bag = warehouseBag(room);
+        if (!bag) continue;
+        for (const resource in bag) {
+            if (resources && !resources.has(resource)) continue;
+            supply[resource] = (supply[resource] || 0) + bag[resource];
+        }
     }
     return supply;
 }
@@ -130,7 +138,7 @@ function collectDemand(resources) {
         if (batteryNeed > 0) {
             demand[RESOURCE_BATTERY] = Math.max(demand[RESOURCE_BATTERY] || 0, batteryNeed);
             if (room.terminal) {
-                const stored = room.store(RESOURCE_BATTERY);
+                const stored = warehouseAmount(room, RESOURCE_BATTERY);
                 if (stored < batteryNeed * 0.5) {
                     urgent.push({resource: RESOURCE_BATTERY, room: name, deficit: batteryNeed - stored});
                 }

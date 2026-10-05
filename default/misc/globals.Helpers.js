@@ -411,9 +411,19 @@ let helpers = function () {
 
         const currentTime = Game.time;
         const rooms = [];
-        for (const name in INTEL) {
-            const r = INTEL[name];
-            if (r && r.owner === user) rooms.push(r);
+        const idx = global.getIntelIndexes ? global.getIntelIndexes(currentTime) : null;
+        if (idx && idx.byOwner) {
+            const owned = idx.byOwner[user];
+            if (owned) {
+                for (let i = 0; i < owned.length; i++) {
+                    if (owned[i]) rooms.push(owned[i]);
+                }
+            }
+        } else {
+            for (const name in INTEL) {
+                const r = INTEL[name];
+                if (r && r.owner === user) rooms.push(r);
+            }
         }
 
         if (!rooms.length) {
