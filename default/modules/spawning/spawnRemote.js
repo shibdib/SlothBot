@@ -14,7 +14,6 @@ const {
     remoteSourcePadBuilt,
     remoteHaulerMinCarry,
     roomNeedsSpawnReboot,
-    roomHasStableWorkingSet,
     roomInSpawnRecovery
 } = require('bodyHelpers');
 const {remoteBuildersNeeded, colonyNeedsRoadWork} = require('planGeomRoads');
@@ -309,55 +308,30 @@ function passesNoRoadSpawnGate(colonyRoom, sourceEntry) {
 }
 
 /**
- * Queue one scout toward a hop-viable remote that still lacks source IDs (needs vision).
- * Returns true if a scout was requested so callers can stop after one per refresh.
+ * Drop leftover 1-MOVE remote-intel scouts. Operation scouts live on
+ * targetRooms / auxiliaryTargets and stay queued.
  */
-function maybeScoutRemoteCandidate(room, rName) {
-    if (!roomHasStableWorkingSet(room)) return false;
-    if (Game.rooms[rName]) return false;
-    if (scoutBlockedByThreat(rName)) return false;
-    const rec = remoteMining.getMiningRouteRecord(rName, room.name);
-    if (!rec || rec.estimateScore > REMOTE_DISTANCE_MAX) return false;
-    if (getCreepCount(undefined, 'scout', rName) || countQueuedRole(room.name, 'scout', rName)) return true;
-    if (getCreepCount(undefined, 'explorer', rName)) return true;
-    queueCreepIfNeeded({
-        room,
-        role: 'scout',
-        priority: PRIORITIES.high,
-        numberNeeded: 1,
-        destination: rName,
-    });
-    return true;
+function purgeRemoteIntelScouts(room) {
+    const queue = CREEP_QUEUES[room.name];
+    if (!queue) return;
+    for (const key in queue) {
+        const entry = queue[key];
+        if (!entry || entry.role !== 'scout') continue;
+        const dest = entry.destination;
+        if (dest && Memory.targetRooms && Memory.targetRooms[dest]) continue;
+        if (dest && Memory.auxiliaryTargets && Memory.auxiliaryTargets[dest]) continue;
+        delete queue[key];
+    }
 }
 
 /**
- * First-visit scout for an adjacent room that has no INTEL.sources yet.
- * remoteIntelEligible / maybeScoutRemoteCandidate never see those rooms.
+ * Explorers skip SK (keepers). The attacker is the first visitor and fills source IDs.
  */
-function maybeScoutUnknownExits(room) {
-    const exits = Game.map.describeExits(room.name);
-    if (!exits) return false;
-    for (const dir in exits) {
-        const rName = exits[dir];
-        if (!rName || Game.rooms[rName]) continue;
-        if (typeof roomStatus === 'function' && roomStatus(rName) === 'closed') continue;
-        if (MY_ROOMS && MY_ROOMS.includes(rName)) continue;
-        const intel = INTEL[rName];
-        if (intel && (intel.owner || intel.sources)) continue;
-        if (remoteMining.isSkRoomName(rName) && !skMiningAllowed(room)) continue;
-        if (scoutBlockedByThreat(rName)) continue;
-        if (getCreepCount(undefined, 'scout', rName) || countQueuedRole(room.name, 'scout', rName)) return true;
-        if (getCreepCount(undefined, 'explorer', rName)) return true;
-        queueCreepIfNeeded({
-            room,
-            role: 'scout',
-            priority: PRIORITIES.high,
-            numberNeeded: 1,
-            destination: rName,
-        });
-        return true;
-    }
-    return false;
+function maybeSkFirstVisit(room, rName) {
+    if (!isSkRoom(rName) || !skMiningAllowed(room)) return;
+    if (!remoteMining.isAllowedSkRoom(room.name, rName)) return;
+    if (skTowersOrCombatBlock(rName) || scoutBlockedByThreat(rName)) return;
+    handleSkCreeps(room, rName);
 }
 
 /** Local harvest still wins on spawn priority. Energy state must not hide remotes. */
@@ -365,21 +339,6 @@ function roomReadyForRemotes(room) {
     if (!room.controller) return false;
     if (room.level < 2) return false;
     if (roomNeedsSpawnReboot(room) || roomInSpawnRecovery(room)) return false;
-    return true;
-}
-
-function maybeScoutAdjacent(room, rName) {
-    if (Game.rooms[rName]) return false;
-    if (scoutBlockedByThreat(rName)) return false;
-    if (getCreepCount(undefined, 'scout', rName) || countQueuedRole(room.name, 'scout', rName)) return true;
-    if (getCreepCount(undefined, 'explorer', rName)) return true;
-    queueCreepIfNeeded({
-        room,
-        role: 'scout',
-        priority: PRIORITIES.high,
-        numberNeeded: 1,
-        destination: rName,
-    });
     return true;
 }
 
@@ -418,7 +377,9 @@ function assignNeighborRemotes(room) {
 
         if (intel && intel.sources === 0) continue;
         if (!intel || !intel.sources) {
-            maybeScoutAdjacent(room, rName);
+            // Explorers (or the SK attacker) fill first vision. A dedicated
+            // 1-MOVE scout per unknown exit used to park until death.
+            maybeSkFirstVisit(room, rName);
             continue;
         }
 
@@ -426,12 +387,11 @@ function assignNeighborRemotes(room) {
         remoteMining.trackRemoteRoom(rName, room);
         remoteMining.maybeRefreshRemoteIntel(rName);
         if (ingestColonyRemoteSources(room, rName, {adjacent: true})) continue;
-        // Already assigned, or already have source IDs: ingest returning false
-        // used to mean "need vision" and spawned a scout every remote tick.
-        // Combat-blocked SK has no workers, so that was a death loop.
+        // Already assigned, or already have source IDs. Missing IDs used to
+        // spawn a scout every remote tick; explorers now walk those gaps.
         const assigned = (ROOM_REMOTE_TARGETS[room.name] || []).some(s => s.room === rName);
         if (assigned || remoteMining.hasRemoteSourceDataForColony(room.name, rName)) continue;
-        maybeScoutAdjacent(room, rName);
+        maybeSkFirstVisit(room, rName);
     }
 }
 
@@ -443,7 +403,6 @@ function refreshRemoteRoomTargets(room) {
     const activeRemotes = new Set();
     const probeNew = remoteMining.shouldProbeNewRemotes(room);
     const candidates = remoteMining.getCandidateRemotesForProbe(room);
-    let scoutedOne = false;
     let finished = true;
     const tickLimit = (Game.cpu && Game.cpu.tickLimit) || 500;
 
@@ -473,7 +432,7 @@ function refreshRemoteRoomTargets(room) {
                 if (!probeNew) continue;
                 const rec = remoteMining.probeMiningRoute(room.name, rName, {allowLive: true});
                 if (!rec || !rec.safe || rec.estimateScore > REMOTE_DISTANCE_MAX) continue;
-                if (!scoutedOne) scoutedOne = maybeScoutRemoteCandidate(room, rName);
+                // Source IDs come from explorer/observer vision, not a parked scout.
             }
         } else {
             // Assigned remotes: soft-extend only (no live findRoute).
@@ -742,9 +701,6 @@ function attachSectorCenter(room, skRoomName) {
     const rec = remoteMining.probeMiningRoute(room.name, center, {allowLive: true});
     if (!hasSkAttackerCoverage(skRoomName)) return;
     remoteMining.maybeRefreshRemoteIntel(center);
-    if (!Game.rooms[center] && (!intel || !intel.remoteSourceData || !intel.remoteSourceData.length)) {
-        maybeScoutRemoteCandidate(room, center);
-    }
     if (rec && rec.safe) ingestColonyRemoteSources(room, center);
 }
 
@@ -1067,7 +1023,7 @@ function remoteCreepQueue(room) {
     if (typeof REMOTE_MINING !== 'undefined' && !REMOTE_MINING) return;
     if (roomInSpawnRecovery(room)) return;
     if (!spawnState.throttleReady(spawnState.remoteTick, room.name, spawnState.REMOTE_INTERVAL)) return;
-    maybeScoutUnknownExits(room);
+    purgeRemoteIntelScouts(room);
     assignNeighborRemotes(room);
     // Local 5W harvesters still beat remotes on priority. Energy state never
     // blocks queueing a next-door harvester.

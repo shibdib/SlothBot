@@ -20,6 +20,13 @@ class RoleScout {
             this.creep.recycleCreep();
             return;
         }
+        // Remote-intel scouts are retired. Explorers fill those rooms; keep
+        // only operation scouts (targetRooms / auxiliaryTargets).
+        if (!(Memory.targetRooms && Memory.targetRooms[dest])
+            && !(Memory.auxiliaryTargets && Memory.auxiliaryTargets[dest])) {
+            this.creep.recycleCreep();
+            return;
+        }
         if (this.abandonUnsafeDest(dest)) return;
         if (dest !== this.creep.room.name) {
             this.scoutRoom();

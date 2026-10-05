@@ -43,6 +43,39 @@ const LAB_OUTPUT_DRAIN_MIN = 500;
 const LAB_OUTPUT_ENERGY_REFILL = 400;
 const WAREHOUSE_PLAN_TTL = 50;
 
+function warehouseInventoryFp(room) {
+    const storage = room.storage;
+    const terminal = room.terminal;
+    const factory = room.factory;
+    let fp = '';
+    if (storage && storage.store) {
+        fp += storage.store.getUsedCapacity() + ':' + (storage.store[RESOURCE_ENERGY] || 0);
+    }
+    fp += '|';
+    if (terminal && terminal.store) {
+        fp += terminal.store.getUsedCapacity() + ':' + (terminal.store[RESOURCE_ENERGY] || 0);
+    }
+    fp += '|';
+    if (factory && factory.memory && factory.memory.producing) fp += factory.memory.producing;
+    return fp;
+}
+
+function warehouseTaskFromCache(cached, cap) {
+    if (!cached) return null;
+    const src = Game.getObjectById(cached.withdrawTarget);
+    const dest = Game.getObjectById(cached.deliveryTarget);
+    if (!src || !dest || !(src.store[cached.resource] || 0)) return null;
+    const task = {
+        withdrawTarget: cached.withdrawTarget,
+        deliveryTarget: cached.deliveryTarget,
+        resource: cached.resource,
+        amount: cached.amount,
+    };
+    if (cached.swapReverse) task.swapReverse = cached.swapReverse;
+    if (task.amount) task.amount = Math.min(task.amount, cap);
+    return task;
+}
+
 let sellTargetTick = -1;
 let sellTargetsByRoom = null;
 
@@ -1515,32 +1548,37 @@ class RoleLabTech {
         if (!urgent && this.usableFree(storage) < BALANCE_MIN_TRANSFER) return null;
         if (urgent && storageFree < BALANCE_MIN_TRANSFER) return null;
 
-        const resources = Object.keys(terminal.store)
-            .filter(r => r !== RESOURCE_ENERGY)
-            .sort((a, b) => (terminal.store[b] || 0) - (terminal.store[a] || 0));
-
         const destCap = urgent ? storageFree : this.usableFree(storage);
-        for (const resource of resources) {
+        let bestRes = null;
+        let bestAmt = 0;
+        for (const resource in terminal.store) {
+            if (resource === RESOURCE_ENERGY) continue;
             const excess = this.getTerminalDrainSurplus(terminal, resource, urgent);
-            if (excess < BALANCE_MIN_TRANSFER) continue;
-            const task = this.makeBalanceTask(terminal, storage, resource, Math.min(excess, 5000, destCap),
-                urgent ? {emergency: true} : undefined);
-            if (task) return task;
+            if (excess > bestAmt) {
+                bestAmt = excess;
+                bestRes = resource;
+            }
         }
-        return null;
+        if (!bestRes || bestAmt < BALANCE_MIN_TRANSFER) return null;
+        return this.makeBalanceTask(terminal, storage, bestRes, Math.min(bestAmt, 5000, destCap),
+            urgent ? {emergency: true} : undefined);
     }
 
     pickStorageOverflowResource(storage) {
-        const resources = Object.keys(storage.store)
-            .filter(r => r !== RESOURCE_ENERGY && r !== RESOURCE_BATTERY)
-            .sort((a, b) => (storage.store[b] || 0) - (storage.store[a] || 0));
-        for (const resource of resources) {
+        let best = null;
+        let bestExcess = 0;
+        for (const resource in storage.store) {
+            if (resource === RESOURCE_ENERGY || resource === RESOURCE_BATTERY) continue;
             const inStorage = storage.store[resource] || 0;
             const retain = this.getStorageRetainTarget(resource) || 0;
             const excess = Math.max(0, inStorage - retain);
-            if (excess >= BALANCE_MIN_TRANSFER) return {resource, excess};
+            if (excess > bestExcess) {
+                bestExcess = excess;
+                best = {resource, excess};
+            }
         }
-        return null;
+        if (!best || best.excess < BALANCE_MIN_TRANSFER) return null;
+        return best;
     }
 
     findTerminalFeeEnergy(storage, terminal) {
@@ -1650,14 +1688,17 @@ class RoleLabTech {
         // slot is an export slot for the warehouse pile.
         if (!storageCongested && this.isStructureNearFull(terminal)) return null;
 
-        const resources = Object.keys(storage.store)
-            .filter(r => r !== RESOURCE_ENERGY)
-            .sort((a, b) => (storage.store[b] || 0) - (storage.store[a] || 0));
-
-        for (const resource of resources) {
+        let batteryTask = null;
+        let bestRes = null;
+        let bestAmount = 0;
+        let bestOpts;
+        for (const resource in storage.store) {
+            if (resource === RESOURCE_ENERGY) continue;
             if (resource === RESOURCE_BATTERY) {
-                const batteryTask = this.findBatteryStorageBalance(storage, terminal);
-                if (batteryTask && batteryTask.withdrawTarget === storage.id) return batteryTask;
+                if (!batteryTask) {
+                    const t = this.findBatteryStorageBalance(storage, terminal);
+                    if (t && t.withdrawTarget === storage.id) batteryTask = t;
+                }
                 continue;
             }
 
@@ -1681,12 +1722,16 @@ class RoleLabTech {
                 maxToTerminal = Math.min(maxToTerminal, exportCeiling - inTerminal);
             }
 
-            const task = this.makeBalanceTask(storage, terminal, resource,
-                Math.min(excess, 5000, maxToTerminal),
-                storageCongested ? {allowCongestedTerminal: true} : undefined);
-            if (task) return task;
+            const amount = Math.min(excess, 5000, maxToTerminal);
+            if (amount > bestAmount) {
+                bestAmount = amount;
+                bestRes = resource;
+                bestOpts = storageCongested ? {allowCongestedTerminal: true} : undefined;
+            }
         }
-        return null;
+        if (batteryTask) return batteryTask;
+        if (!bestRes) return null;
+        return this.makeBalanceTask(storage, terminal, bestRes, bestAmount, bestOpts);
     }
 
     findOverflowRelief(storage, terminal) {
@@ -1730,11 +1775,8 @@ class RoleLabTech {
         const terminalFree = terminal.store.getFreeCapacity();
         if (terminalFree < BALANCE_MIN_TRANSFER) return null;
 
-        const resources = Object.keys(storage.store)
-            .filter(r => r !== RESOURCE_ENERGY && r !== RESOURCE_BATTERY)
-            .sort((a, b) => (storage.store[b] || 0) - (storage.store[a] || 0));
-
-        for (const resource of resources) {
+        for (const resource in storage.store) {
+            if (resource === RESOURCE_ENERGY || resource === RESOURCE_BATTERY) continue;
             if (this.getKeepAmount(resource)) continue;
             const inStorage = storage.store[resource] || 0;
             if (inStorage < BALANCE_MIN_TRANSFER) continue;
@@ -2195,21 +2237,21 @@ RoleLabTech.planWarehouseTask = function (room, carry) {
     if (heap && heap.warehousePlanTick && heap.warehousePlanTick + WAREHOUSE_PLAN_TTL > Game.time) {
         const cached = heap.warehousePlan;
         if (!cached) return null;
-        const src = Game.getObjectById(cached.withdrawTarget);
-        const dest = Game.getObjectById(cached.deliveryTarget);
-        if (src && dest && (src.store[cached.resource] || 0) > 0) {
-            const task = {
-                withdrawTarget: cached.withdrawTarget,
-                deliveryTarget: cached.deliveryTarget,
-                resource: cached.resource,
-                amount: cached.amount,
-            };
-            if (cached.swapReverse) task.swapReverse = cached.swapReverse;
-            if (task.amount) task.amount = Math.min(task.amount, cap);
-            return task;
-        }
+        const task = warehouseTaskFromCache(cached, cap);
+        if (task) return task;
         // Stale source: keep the TTL so every hub/labTech tick does not
         // rebuild findBalancingTask (~40 CPU).
+        heap.warehousePlan = null;
+        return null;
+    }
+    // Inventory unchanged since the last plan: same answer, skip the rebuild.
+    const fp = warehouseInventoryFp(room);
+    if (heap && heap.warehousePlanFp === fp && heap.warehousePlanTick) {
+        heap.warehousePlanTick = Game.time;
+        const cached = heap.warehousePlan;
+        if (!cached) return null;
+        const task = warehouseTaskFromCache(cached, cap);
+        if (task) return task;
         heap.warehousePlan = null;
         return null;
     }
@@ -2236,6 +2278,7 @@ RoleLabTech.planWarehouseTask = function (room, carry) {
     if (heap) {
         heap.warehousePlanTick = Game.time;
         heap.warehousePlan = task || null;
+        heap.warehousePlanFp = fp;
     }
     if (!task) return null;
     if (task.amount) task.amount = Math.min(task.amount, cap);

@@ -643,6 +643,12 @@ Object.defineProperty(Room.prototype, 'energyIncome', {
 
 const STORE_SKIP_NORMAL = new Set([STRUCTURE_NUKER, STRUCTURE_TOWER, STRUCTURE_SPAWN, STRUCTURE_EXTENSION]);
 const STORE_COUNTS_UNUSED = new Set([STRUCTURE_STORAGE, STRUCTURE_TERMINAL, STRUCTURE_CONTAINER, STRUCTURE_FACTORY]);
+// Store-bearing types only. Walking Game.structures / owned lists used to
+// touch every wall, rampart, and road in the room (~500 intents) per scan.
+const STORE_SCAN_TYPES = [
+    STRUCTURE_STORAGE, STRUCTURE_TERMINAL, STRUCTURE_FACTORY, STRUCTURE_LAB,
+    STRUCTURE_CONTAINER, STRUCTURE_LINK, STRUCTURE_POWER_SPAWN,
+];
 
 let creepStoreTick = -1;
 let creepStoreByRoom = null;
@@ -683,7 +689,18 @@ function ensureRoomResourceScan(room) {
         map[resource] = (map[resource] || 0) + amount;
     };
 
-    const structures = structuresForStore(room);
+    let structures;
+    if (room.controller && room.controller.my && typeof room._ensureStructuresByType === 'function') {
+        const byType = room._ensureStructuresByType();
+        structures = [];
+        for (let t = 0; t < STORE_SCAN_TYPES.length; t++) {
+            const list = byType[STORE_SCAN_TYPES[t]];
+            if (!list) continue;
+            for (let i = 0; i < list.length; i++) structures.push(list[i]);
+        }
+    } else {
+        structures = structuresForStore(room);
+    }
     for (let i = 0; i < structures.length; i++) {
         const s = structures[i];
         if (!s.store) continue;

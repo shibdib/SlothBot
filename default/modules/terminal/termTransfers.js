@@ -223,8 +223,40 @@ function canUseTerminal(roomName) {
     return !state.usedTerminals[roomName] || state.usedTerminals[roomName].tick <= Game.time;
 }
 
+const txFactorByPair = Object.create(null);
+let termHoldTick = -1;
+let termHoldIndex = null;
+
+function roomsHoldingInTerminal(resource) {
+    if (termHoldTick !== Game.time) {
+        termHoldTick = Game.time;
+        termHoldIndex = Object.create(null);
+        const names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
+        for (let i = 0; i < names.length; i++) {
+            const room = Game.rooms[names[i]];
+            const term = room && room.terminal;
+            if (!term || !term.store) continue;
+            for (const res in term.store) {
+                if (!(term.store[res] > 0)) continue;
+                let list = termHoldIndex[res];
+                if (!list) list = termHoldIndex[res] = [];
+                list.push(names[i]);
+            }
+        }
+    }
+    return (termHoldIndex && termHoldIndex[resource]) || [];
+}
+
 function txCost(from, to, amount) {
-    return Game.market.calcTransactionCost(amount, from, to);
+    if (!from || !to || !(amount > 0)) return 0;
+    if (from === to) return 0;
+    const key = from + ':' + to;
+    let factor = txFactorByPair[key];
+    if (factor === undefined) {
+        factor = 1 - Math.exp(-Game.map.getRoomLinearDistance(from, to) / 30);
+        txFactorByPair[key] = factor;
+    }
+    return Math.ceil(amount * factor);
 }
 
 function maxAffordableByEnergy(from, to, energy) {
@@ -278,13 +310,15 @@ function planResourceTransfers(transfers, resource, profiles, options = {}) {
     deficits.sort((a, b) => b.need - a.need);
 
     const exportable = [];
-    for (const profile of profiles) {
-        if (sourceNames && !sourceNames.has(profile.name)) continue;
-        const room = Game.rooms[profile.name];
-        if (!room?.terminal || !canUseTerminal(profile.name)) continue;
+    const holders = roomsHoldingInTerminal(resource);
+    for (let i = 0; i < holders.length; i++) {
+        const name = holders[i];
+        if (sourceNames && !sourceNames.has(name)) continue;
+        const room = Game.rooms[name];
+        if (!room?.terminal || !canUseTerminal(name)) continue;
         const amount = getTerminalExportable(room, resource, pressureRelief);
         if (amount < RESOURCE_SEND_MIN) continue;
-        exportable.push({name: profile.name, amount});
+        exportable.push({name, amount});
     }
 
     for (const dest of deficits) {
@@ -1050,9 +1084,10 @@ function planTransfers(ledger) {
 
     const resources = Object.keys(ledger.demand || {});
     // Bars before minerals so inbound bars count against dest mineral need.
+    const compressed = compressedSet();
     resources.sort((a, b) => {
-        const ac = COMPRESSED_COMMODITIES.includes(a) && a !== RESOURCE_BATTERY ? 0 : 1;
-        const bc = COMPRESSED_COMMODITIES.includes(b) && b !== RESOURCE_BATTERY ? 0 : 1;
+        const ac = compressed && compressed.has(a) && a !== RESOURCE_BATTERY ? 0 : 1;
+        const bc = compressed && compressed.has(b) && b !== RESOURCE_BATTERY ? 0 : 1;
         return ac - bc;
     });
     const transfers = [];

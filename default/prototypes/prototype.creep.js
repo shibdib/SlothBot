@@ -430,8 +430,169 @@ function isNearRoomSource(creep) {
 function isIdleParked(creep) {
     const mem = creep.memory;
     if (!mem) return false;
+    const role = mem.role;
+    if ((role === 'remoteHarvester' || role === 'remoteBuilder' || role === 'roadBuilder' || role === 'reserver')
+        && creep.room && creep.room.controller && creep.room.controller.my) {
+        return false;
+    }
+    if (role === 'remoteHarvester' && mem.destination
+        && creep.room && creep.room.name !== mem.destination) {
+        return false;
+    }
     return !!(mem.onContainer || mem.inPosition || mem.inPlace || mem.role === 'hubManager');
 }
+
+function ownedHubPos(room) {
+    if (!room) return null;
+    if (room.hub) return room.hub;
+    if (room.storage) return room.storage.pos;
+    if (room.terminal) return room.terminal.pos;
+    const spawns = room.spawns;
+    if (spawns && spawns.length && spawns[0] && spawns[0].pos) return spawns[0].pos;
+    return null;
+}
+
+function spawnApronRange(room, x, y) {
+    const spawns = room.spawns || [];
+    let min = 99;
+    for (let i = 0; i < spawns.length; i++) {
+        const s = spawns[i];
+        if (!s || !s.my || !s.pos) continue;
+        const r = Math.max(Math.abs(s.pos.x - x), Math.abs(s.pos.y - y));
+        if (r < min) min = r;
+    }
+    return min;
+}
+
+function parkTileScore(pos, hub, room, ignoreId, goal) {
+    if (!pos) return -Infinity;
+    if (pos.checkForWall && pos.checkForWall()) return -Infinity;
+    if (pos.checkForObstacleStructure && pos.checkForObstacleStructure()) return -Infinity;
+    if (pos.isExit && pos.isExit()) return -Infinity;
+    if (pos.checkIfOutOfBounds && pos.checkIfOutOfBounds()) return -Infinity;
+    const occupant = pos.checkForCreep && pos.checkForCreep();
+    if (occupant && occupant.id !== ignoreId) return -Infinity;
+    let score = 0;
+    if (hub) score += pos.getRangeTo(hub) * 10;
+    if (goal) score += (thisRangeDelta(pos, goal, hub)) * 8;
+    if (pos.checkForRoad && pos.checkForRoad()) score -= 6;
+    else score += 4;
+    if (spawnApronRange(room, pos.x, pos.y) <= 2) score -= 12;
+    return score;
+}
+
+function thisRangeDelta(pos, goal, hub) {
+    if (!goal) return 0;
+    const from = hub ? hub.getRangeTo(goal) : 0;
+    return from - pos.getRangeTo(goal);
+}
+
+function nameSpread(name) {
+    let h = 0;
+    for (let i = 0; i < name.length; i++) h = (h + name.charCodeAt(i) * (i + 1)) | 0;
+    return (Math.abs(h) % 9) - 4;
+}
+
+function destExitParkGoal(room, destRoom, creepName) {
+    if (!room || !destRoom || destRoom === room.name) return null;
+    const exits = Game.map.describeExits(room.name);
+    if (!exits) return null;
+    const dirs = [TOP, RIGHT, BOTTOM, LEFT];
+    let bestDir = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < dirs.length; i++) {
+        const n = exits[dirs[i]];
+        if (!n) continue;
+        const dist = n === destRoom ? -1 : Game.map.getRoomLinearDistance(n, destRoom);
+        if (dist < bestDist) {
+            bestDist = dist;
+            bestDir = dirs[i];
+        }
+    }
+    if (!bestDir) return null;
+    const spread = nameSpread(creepName || '');
+    let x = 25;
+    let y = 25;
+    if (bestDir === TOP) {
+        x = 25 + spread;
+        y = 4;
+    } else if (bestDir === BOTTOM) {
+        x = 25 + spread;
+        y = 45;
+    } else if (bestDir === LEFT) {
+        x = 4;
+        y = 25 + spread;
+    } else {
+        x = 45;
+        y = 25 + spread;
+    }
+    x = Math.max(4, Math.min(45, x));
+    y = Math.max(4, Math.min(45, y));
+    return new RoomPosition(x, y, room.name);
+}
+
+function radialParkGoal(room, pos, hub, creepName) {
+    if (!hub) return null;
+    let dx = pos.x - hub.x;
+    let dy = pos.y - hub.y;
+    if (!dx && !dy) {
+        const dirs = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+        const pick = dirs[Math.abs(nameSpread(creepName || '')) % 4];
+        dx = pick[0];
+        dy = pick[1];
+    }
+    const dist = Math.max(Math.abs(dx), Math.abs(dy), 1);
+    const spread = nameSpread(creepName || '');
+    const tx = Math.max(4, Math.min(45, Math.round(hub.x + (dx / dist) * 12) + (Math.abs(dx) < Math.abs(dy) ? spread : 0)));
+    const ty = Math.max(4, Math.min(45, Math.round(hub.y + (dy / dist) * 12) + (Math.abs(dy) <= Math.abs(dx) ? spread : 0)));
+    if (tx === hub.x && ty === hub.y) return null;
+    return new RoomPosition(tx, ty, room.name);
+}
+
+/**
+ * Keep waiting remotes off the hub ring, spawn apron, and bunker roads.
+ * Returns true only if a move was issued that can change position.
+ */
+Creep.prototype.parkOffBunkerTraffic = function (allowPath) {
+    const room = this.room;
+    if (!room || !room.controller || !room.controller.my) return false;
+    if (this.fatigue > 0) return false;
+
+    if (this.pos.isExit && this.pos.isExit()) {
+        if (stepInlandOffExit(this)) return true;
+    }
+
+    const hub = ownedHubPos(room);
+    const hubRange = hub ? this.pos.getRangeTo(hub) : 99;
+    const onRoad = !!(this.pos.checkForRoad && this.pos.checkForRoad());
+    const {x, y} = this.pos;
+    const nearEdge = x <= 2 || x >= 47 || y <= 2 || y >= 47;
+    const onApron = spawnApronRange(room, x, y) <= 2;
+    const dest = this.memory && this.memory.destination;
+    const goal = destExitParkGoal(room, dest, this.name) || radialParkGoal(room, this.pos, hub, this.name);
+    const clear = hubRange > 8 && !nearEdge && !onApron;
+    if (clear && (!onRoad || hubRange > 10)) return false;
+    if (goal && this.pos.getRangeTo(goal) <= 1 && hubRange > 6 && !onApron) return false;
+
+    let bestDir = 0;
+    let bestScore = parkTileScore(this.pos, hub, room, this.id, goal);
+    for (let dir = 1; dir <= 8; dir++) {
+        const pos = this.pos.getAdjacentPosition(dir);
+        const score = parkTileScore(pos, hub, room, this.id, goal);
+        if (score > bestScore) {
+            bestScore = score;
+            bestDir = dir;
+        }
+    }
+    if (bestDir) {
+        const result = this.move(bestDir);
+        return result === OK || result === ERR_TIRED;
+    }
+    if (!allowPath || !goal) return false;
+    if (this.pos.getRangeTo(goal) <= 1) return false;
+    this.shibMove(goal, {range: 1});
+    return true;
+};
 
 // Access tiles around bunker obstacles. Walls/controller/power banks are
 // excluded: almost every bunker tile is next to a wall, and combat waits on banks.
@@ -511,6 +672,10 @@ Object.defineProperty(Creep.prototype, "idle", {
             const role = (this.memory && this.memory.role) || '';
             const harvestRole = role.includes('Harvester');
             const harvestParked = parked && harvestRole;
+            const dest = this.memory && this.memory.destination;
+            const ownedHome = this.room.controller && this.room.controller.my;
+            const offAssignedRemote = (role === 'remoteHarvester' && dest && this.room.name !== dest)
+                || ((role === 'remoteBuilder' || role === 'roadBuilder' || role === 'reserver') && ownedHome);
             let nearSource = false;
             try {
                 const nearby = this.pos.lookForNearby(LOOK_SOURCES, true, 2);
@@ -519,13 +684,16 @@ Object.defineProperty(Creep.prototype, "idle", {
             }
             // Harvesters idle on the pad through regen. Forcing them off
             // (nearSource / pad road) just walks them back next tick.
-            const stayForHarvest = harvestParked || (harvestRole && nearSource);
+            // Fled remotes next to a colony source must not camp the bunker.
+            const stayForHarvest = !offAssignedRemote && (harvestParked || (harvestRole && nearSource));
             // Only sit next to impassible buildings when in position with no MOVE
             // (harvesters, upgraders, hub). Military holding a rampart stays put.
             // Off-pad remote harvesters still step off bunker roads so haul
             // can reach storage.
             if ((militaryCreep && this.pos.checkForRampart()) || (noMove && parked)) {
                 heap.idleSet = true;
+            } else if (offAssignedRemote && this.parkOffBunkerTraffic(false)) {
+                return heap.idle || 1;
             } else if ((!parked && nearIdleBlockingStructure(this)) ||
                 (!stayForHarvest && (this.pos.checkForRoad() || this.pos.checkForContainer() || nearSource))) {
                 // 0-MOVE and not on a work tile: keep the role running so they can be towed.
@@ -784,9 +952,10 @@ Creep.prototype.withdrawResource = function (destination = undefined, resourceTy
             delete this.memory.energyDestination;
             clearShibMove(this);
             return true;
-        } else if (result === ERR_NOT_IN_RANGE) {
-            return this.shibMove(destination);
         }
+        if (result === ERR_NOT_IN_RANGE) return this.shibMove(destination);
+        delete this.memory.energyDestination;
+        return false;
     }
 
     if (destination.store && destination.store[resourceType]) {
@@ -795,16 +964,28 @@ Creep.prototype.withdrawResource = function (destination = undefined, resourceTy
             this.memory.lastWithdraw = destination.id;
             delete this.memory.energyDestination;
             clearShibMove(this);
-        } else if (result === ERR_NOT_IN_RANGE) this.shibMove(destination);
-        return true;
+            return true;
+        }
+        if (result === ERR_NOT_IN_RANGE) {
+            this.shibMove(destination);
+            return true;
+        }
+        delete this.memory.energyDestination;
+        return false;
     } else if (destination.amount) {
         const result = this.pickup(destination);
         if (result === OK) {
             this.memory.lastWithdraw = destination.id;
             delete this.memory.energyDestination;
             clearShibMove(this);
-        } else if (result === ERR_NOT_IN_RANGE) this.shibMove(destination);
-        return true;
+            return true;
+        }
+        if (result === ERR_NOT_IN_RANGE) {
+            this.shibMove(destination);
+            return true;
+        }
+        delete this.memory.energyDestination;
+        return false;
     }
 
     delete this.memory.energyDestination;

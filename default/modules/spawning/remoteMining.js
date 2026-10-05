@@ -1374,8 +1374,7 @@ function remoteCombatBlocksMining(remoteName) {
     }
     const blocked = !!(intel.invaderCore && intel.invaderCore > Game.time)
         || !!(intel.invaderTTL && intel.invaderTTL > Game.time)
-        || !!(intel.threatLevel > 1 && intelObservationTick(intel) + 300 > Game.time)
-        || !!(intel.roomHeat > 250 && intelObservationTick(intel) + CREEP_LIFE_TIME > Game.time);
+        || !!(intel.threatLevel > 1 && intelObservationTick(intel) + 300 > Game.time);
     remoteCombatBlockCache[remoteName] = blocked;
     return blocked;
 }

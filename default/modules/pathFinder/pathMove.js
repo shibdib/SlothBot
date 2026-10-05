@@ -14,7 +14,7 @@ const {DEFAULT_MAXOPS, MAZE_MAXOPS, STATE_REPATH} = require('pathState');
 
 const {
     normalizePos, clearTrailerTowState,
-    tryPullSwapThrough, isPullSwapBlocker, isImmobileBlocker,
+    tryPullSwapThrough, isPullSwapBlocker, isImmobileBlocker, isParkedWorkTile,
     getShibMove, setShibMove, ensureShibMove, clearShibMove,
     roomNeedsMazeOps, getMoveWeight, inRangeSameRoom,
 } = require('pathUtils');
@@ -201,6 +201,8 @@ const {
     markMoveBlocked,
     tryTrafficSwap,
     tryStepAround,
+    occupantIsLeaving,
+    occupantWantsPos,
 } = require('pathTraffic');
 
 function shibMove(creep, heading, options = {}, pathOnly = false) {
@@ -541,16 +543,12 @@ function executePath(creep, pathInfo, options, origin, heading, target) {
 
     if (nextPos && nextPos.roomName === creep.room.name) {
         const occupant = tileOccupant(creep.room, nextPos, creep.id);
-        if (occupant && creep.memory.trailer !== occupant.id) {
+        if (occupant && (!creep.memory || creep.memory.trailer !== occupant.id)) {
             const standing = occupant.pos.x === nextPos.x && occupant.pos.y === nextPos.y
                 && occupant.pos.roomName === nextPos.roomName;
             if (standing && creepBumping(creep, pathInfo, options)) return true;
-            if (tryStepAround(creep, nextPos, heading)) return true;
-            if (pathInfo.pathPosTime >= STATE_REPATH) {
-                const rerouted = repathAroundCreeps(creep, heading, pathInfo, origin, target, options);
-                if (rerouted) return rerouted;
-            }
-            return true;
+            // Bump/swap failed: still issue the path step. Engine follow/swap/no-op
+            // is how a hub ring keeps moving. Waiting here froze every reserved tile.
         }
     }
 
@@ -607,7 +605,6 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
                 // Range-0 onto a parked creep: bump/swap. A raw move() is dropped
                 // by the engine when the occupant is idle, so the hauler never yields.
                 if (creepBumping(creep, {path: String(dir)}, options)) return true;
-                return true;
             }
         }
         clearShibMove(creep);
@@ -863,6 +860,11 @@ function creepBumping(creep, pathInfo, options) {
         return false;
     }
 
+    // Same-direction leader: do not shove them off the road. Caller follows.
+    if (occupantIsLeaving(bumpCreep, nextPosition, creep) && !occupantWantsPos(bumpCreep, creep.pos)) {
+        return false;
+    }
+
     // 1) Pull-swap through immobile / tow-waiting blockers when weight allows.
     if (tryPullSwapThrough(creep, bumpCreep, nextDirection)) {
         if (ICONS?.traffic) bumpCreep.say(ICONS.traffic, true);
@@ -877,7 +879,8 @@ function creepBumping(creep, pathInfo, options) {
     }
 
     // 2) Cannot clear: stationary work, squad, immobile, or tow-waiting (pull-swap failed).
-    if (bumpCreep.memory?.other?.stationary ||
+    if (isParkedWorkTile(bumpCreep) ||
+        bumpCreep.memory?.other?.stationary ||
         (bumpCreep.memory?.grouped && !isHomeRoomYieldingSquad(bumpCreep)) ||
         isImmobileBlocker(bumpCreep) ||
         isPullSwapBlocker(bumpCreep) ||
@@ -899,8 +902,9 @@ function creepBumping(creep, pathInfo, options) {
     // Committed squads stay in formation — never self-yield off the 2×2.
     if (groupedMover && !isHomeRoomYieldingSquad(creep)) return false;
 
-    // 4) We lose priority: only step aside onto a free tile (no forced dance / random).
-    // Clear path so the next move builds a route that accounts for the higher-priority creep.
+    // 4) We lose priority: step aside only when the winner is coming onto our tile.
+    // Reversing because someone is idle/ahead in a 1-wide corridor is the bounce.
+    if (!occupantWantsPos(bumpCreep, creep.pos)) return false;
     const selfYield = findYieldDirection(creep, nextPosition);
     if (selfYield) {
         creep.move(selfYield);

@@ -109,6 +109,18 @@ function missingBasicIntel(intel, roomName) {
     return true;
 }
 
+/** Adjacent / claimed remotes still need a walk-in for source IDs. */
+function needsRemoteSourceIds(intel, hop) {
+    if (!intel || intel.owner || !intel.sources) return false;
+    if (intel.remoteSourceData && intel.remoteSourceData.length) return false;
+    // Colony BFS stamps adjacent exits as hop 0.
+    if (hop <= 1) return true;
+    if (intel.remoteRoom && intel.remoteRoom.length) return true;
+    // Distant rooms that already got a heavy cache couldn't parent a colony.
+    if (intel.cached) return false;
+    return hop <= 4;
+}
+
 function intelCompleteEnough(intel, roomName, now) {
     if (!intel) return false;
     if (missingBasicIntel(intel, roomName) || needsHubCheck(intel)) return false;
@@ -147,6 +159,7 @@ function getColonyGapRooms() {
                 let kind = 0;
                 if (missingBasicIntel(intel, neighbor)) kind = 1;
                 else if (skipDangerous(neighbor, intel)) continue;
+                else if (needsRemoteSourceIds(intel, hop)) kind = 1;
                 else if (needsHubCheck(intel)) kind = 2;
                 else if (isSeason() && isCenterName(neighbor) && intel.reactor == null && !intel.cached) kind = 3;
                 else if (isSeason() && season.needsThoriumIntel(intel)) kind = 3;
@@ -170,7 +183,8 @@ function getColonyGapRooms() {
         if (!roomName || seen.has(roomName) || isOwnedHome(roomName)) continue;
         if (roomStatus(roomName) === 'closed' || isSkName(roomName)) continue;
         const intel = INTEL[roomName];
-        if (intel && intelCompleteEnough(intel, roomName, Game.time)) continue;
+        if (intel && intelCompleteEnough(intel, roomName, Game.time)
+            && !needsRemoteSourceIds(intel, 1)) continue;
         if (skipDangerous(roomName, intel) && intel && intel.sources != null) continue;
         gaps.push({room: roomName, hop: 3, kind: needsHubCheck(intel) ? 2 : 1});
         seen.add(roomName);
@@ -346,7 +360,10 @@ class RoleExplorer {
         }
         if (!candidates.length) return false;
 
-        const incomplete = candidates.filter(n => !intelCompleteEnough(INTEL[n], n, Game.time));
+        const incomplete = candidates.filter(n => {
+            const intel = INTEL[n];
+            return !intelCompleteEnough(intel, n, Game.time) || needsRemoteSourceIds(intel, 1);
+        });
         const pool = incomplete.length ? incomplete : candidates;
         const available = pool.filter(n => explorerAssigned(n) < MAX_EXPLORERS_PER_DEST);
         if (!available.length) return false;
@@ -452,7 +469,8 @@ class RoleExplorer {
 
                     const intel = INTEL[neighbor];
                     if (skipDangerous(neighbor, intel) && intel && intel.sources != null) continue;
-                    if (intelCompleteEnough(intel, neighbor, currentTime)) continue;
+                    if (intelCompleteEnough(intel, neighbor, currentTime)
+                        && !needsRemoteSourceIds(intel, hop)) continue;
 
                     let score = hop * 80;
 
@@ -495,6 +513,7 @@ class RoleExplorer {
         const intel = INTEL[room.name];
         if (room.sources && room.sources.length === 2 && (!room.controller || !room.controller.owner)
             && (!intel || !intel.hubCheckAt)) return true;
+        if (needsRemoteSourceIds(intel, 0)) return true;
         if (isSeason() && isCenterName(room.name) && (!intel || (intel.reactor == null && !intel.cached))) return true;
         return false;
     }
@@ -502,6 +521,7 @@ class RoleExplorer {
     roomNeedsIntel() {
         const intel = INTEL[this.room.name];
         if (missingBasicIntel(intel, this.room.name) || needsHubCheck(intel)) return true;
+        if (needsRemoteSourceIds(intel, 0)) return true;
         if (isSeason() && isCenterName(this.room.name) && (!intel || (intel.reactor == null && !intel.cached))) return true;
         if (isHighwayName(this.room.name) && (!intel || !intel.lastObservation
             || intel.lastObservation + INTEL_REFRESH_TICKS < Game.time)) return true;

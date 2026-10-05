@@ -26,6 +26,9 @@ class RoleRemoteHarvester {
         if (!this.creep.memory.other) this.creep.memory.other = {};
         this.source = this.resolveSource();
         const dest = this.creep.memory.destination;
+        if (dest && this.creep.room.name !== dest) {
+            setHarvestLock(this.creep, false, false);
+        }
         const skGuarded = dest && skGuardRoom(this.creep.memory.colony, dest);
         // Corridor/travel: the pad is in dest. Resolving it here used to
         // findInRange(FIND_STRUCTURES) for every RH stacked in a hop room.
@@ -234,7 +237,7 @@ class RoleRemoteHarvester {
 
             if (this.creep.room.name !== dest) {
                 setHarvestLock(this.creep, false, false);
-                if (remoteCombatBlocksMining(dest)) {
+                if (remoteCombatBlocksMining(dest) || skGuardBlocksWork(this.creep.memory.colony, dest)) {
                     if (this.creep.room.name === this.creep.memory.colony) {
                         waitOffSpawn(this.creep);
                         return;
@@ -482,6 +485,7 @@ function tileWalkable(room, x, y) {
 
 /** Idle remotes were parking on the spawn and blocking eggs. */
 function waitOffSpawn(creep) {
+    if (creep.parkOffBunkerTraffic && creep.parkOffBunkerTraffic(true)) return true;
     const {x, y} = creep.pos;
     if (x <= 2 || x >= 47 || y <= 2 || y >= 47) {
         const nx = x <= 2 ? 4 : x >= 47 ? 45 : x;
@@ -491,8 +495,6 @@ function waitOffSpawn(creep) {
     }
     if (onSpawnApron(creep, 2)) {
         if (stepOffSpawnApron(creep)) return true;
-        creep.shibMove(new RoomPosition(25, 25, creep.room.name), {range: 8});
-        return true;
     }
     return creep.idleFor(10);
 }

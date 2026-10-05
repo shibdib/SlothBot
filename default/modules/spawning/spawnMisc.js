@@ -67,34 +67,24 @@ function colonyIntelFresh(room) {
         if (!intel || !intel.lastObservation || intel.lastObservation + CREEP_LIFE_TIME < Game.time) return false;
         if (intel.sources == null && !(global.isHighwayRoomName && isHighwayRoomName(r))
             && !(global.isSectorCenterRoomName && isSectorCenterRoomName(r))) return false;
+        // Source count from a cheap observer stamp is not enough to staff remotes.
+        // SK rooms skip explorers; the attacker fills those IDs.
+        if (intel.sources && !intel.owner && !(intel.remoteSourceData && intel.remoteSourceData.length)
+            && !(global.isSourceKeeperRoomName && isSourceKeeperRoomName(r))) return false;
     }
     return true;
 }
 
-let observerCoverageTick = -1;
-let observerCoverage = false;
-
-function empireHasObserver() {
-    if (observerCoverageTick === Game.time) return observerCoverage;
-    observerCoverageTick = Game.time;
-    observerCoverage = false;
-    const rooms = MY_ROOMS || [];
-    for (let i = 0; i < rooms.length; i++) {
-        const r = Game.rooms[rooms[i]];
-        if (r && r.observer) {
-            observerCoverage = true;
-            break;
-        }
-    }
-    return observerCoverage;
-}
-
 function getExplorerNeededCount(room) {
     if (!roomHasStableWorkingSet(room)) return 0;
-    // Any live observer covers this job (range 10). Scouts still peek unknown exits.
-    if (room.observer || empireHasObserver()) return 0;
 
     const rcl = (room.controller && room.controller.level) || room.level || 0;
+    // A local observer covers adjacent snapshots. One RCL8 observer must not
+    // zero explorers empire-wide — those rooms used to spawn a 1-MOVE scout
+    // per unknown remote instead.
+    if (room.observer && colonyIntelFresh(room)) return 0;
+    if (room.observer) return 1;
+
     if (!room.storage && rcl <= 4) return 3;
     if (!room.storage || rcl <= 5) return 2;
     if (colonyIntelFresh(room)) return 1;
@@ -249,7 +239,8 @@ function miscCreepQueue(room) {
     const explorerCount = getExplorerNeededCount(room);
     if (explorerCount > 0) {
         // Season used to queue explorers at 1 and starve the RCL4–5 dump.
-        const explorerPriority = (season && rcl >= 4)
+        // Incomplete neighbor intel used to be a high-priority scout per remote.
+        const explorerPriority = (!colonyIntelFresh(room) || (season && rcl >= 4))
             ? PRIORITIES.high : PRIORITIES.medium;
         queueCreepIfNeeded({
             colony: room,

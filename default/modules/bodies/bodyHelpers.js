@@ -211,7 +211,7 @@ function roomHasRecoveryWorkingSet(room) {
 }
 
 /**
- * Local harvest and haul are actually staffed. New rooms skip scouts/explorers
+ * Local harvest and haul are actually staffed. New rooms skip explorers
  * until drones (or stationary harvesters) and a hauler/shuttle are working.
  */
 function roomHasStableWorkingSet(room) {

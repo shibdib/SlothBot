@@ -54,7 +54,11 @@ class RoleDrone {
 
         // Adjacent spawn/extension fill. Do not return — transfer and move are
         // the same tick; returning here glued drones to the bunker.
-        if (this.creep.store[RESOURCE_ENERGY]) this.creep.opportunisticFill();
+        // RCL1 praise dumps into the controller; walking past spawn used to
+        // siphon every harvest into the unused 300 pool.
+        if (this.creep.store[RESOURCE_ENERGY] && !droneRoomFlags(this.room).rcl1Praise) {
+            this.creep.opportunisticFill();
+        }
 
         // If damaged move to safety
         if (this.creep.hits < this.creep.hitsMax && (!this.creep.hasActiveBodyparts(WORK) || !this.creep.hasActiveBodyparts(CARRY))) return this.creep.goToHub();
@@ -118,7 +122,7 @@ class RoleDrone {
             }
         }
 
-        if (!flags.hasHauler && energy > 0 && (flags.spawnNeedsFill || flags.towerUrgent)) {
+        if (!flags.rcl1Praise && !flags.hasHauler && energy > 0 && (flags.spawnNeedsFill || flags.towerUrgent)) {
             const task = this.creep.memory.task;
             if (task === 'build' || task === 'repair' || task === 'upgrade' || task === 'waller') {
                 delete this.creep.memory.task;
@@ -144,6 +148,13 @@ class RoleDrone {
                 }
                 if (spawnAnchorRampartWork(this.creep, this.room)) return;
             }
+        }
+
+        // Three RCL1 drones are the upgrade crew. Praise before spawn-fill and
+        // roads so the room hits RCL2 (other roles unlock there).
+        if (flags.rcl1Praise && energy > 0) {
+            if (this.creep.memory.task && this.creep.memory.task !== 'upgrade') clearDroneTaskForUpgrade(this.creep);
+            if (this.upgrading(true)) return;
         }
 
         const buildTask = this.creep.memory.task;
@@ -510,6 +521,7 @@ function droneRoomFlags(room) {
         threatLevel: (INTEL[room.name] && INTEL[room.name].threatLevel) || 0,
         leftoverUpgrade: shouldLeftoverUpgrade(room),
         hasBuilderWork,
+        rcl1Praise: rcl1PraiseReady(room),
     };
     droneFlagsCache[room.name] = flags;
     return flags;
@@ -610,6 +622,9 @@ function hasLiveHauler(room) {
 }
 
 function spawnEnergyNeedsFill(room) {
+    // Three RCL1 drones dump into the controller. Parking spawn energy
+    // blocked the 200-energy RCL1→2 upgrade.
+    if (rcl1PraiseReady(room)) return false;
     const cap = room.energyCapacityAvailable || 0;
     const avail = room.energyAvailable || 0;
     if (cap <= SPAWN_ENERGY_CAPACITY) return avail < cap;
@@ -660,6 +675,24 @@ function shouldInterruptForSpawnFill(creep, room) {
     if (!spawnEnergyNeedsFill(room)) return false;
     const task = creep.memory.task;
     return task === 'build' || task === 'repair' || task === 'upgrade' || task === 'waller';
+}
+
+const RCL1_PRAISE_DRONES = 3;
+
+function countRoomDrones(room) {
+    const creeps = room.myCreeps || [];
+    let n = 0;
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (c && c.memory && c.memory.role === 'drone') n++;
+    }
+    return n;
+}
+
+function rcl1PraiseReady(room) {
+    if (!room || !room.controller || !room.controller.my) return false;
+    if (room.controller.level !== 1) return false;
+    return countRoomDrones(room) >= RCL1_PRAISE_DRONES;
 }
 
 function shouldLeftoverUpgrade(room) {

@@ -191,23 +191,36 @@ const builders = {
     },
 
     defender(gen) {
+        const energy = gen.energyAmount || 0;
         const halfMove = gen.room.level >= 4 || undefined;
         const moveRatio = halfMove ? 0.5 : 1;
-        const meleeMan = gen.room.myCreeps.filter((c) => c.memory.role === 'defender' && c.hasActiveBodyparts(ATTACK));
-        let heal, attack, rangedAttack;
+        const moveCost = BODYPART_COST[MOVE] * moveRatio;
+        const healPair = BODYPART_COST[HEAL] + moveCost;
+        const attackPair = BODYPART_COST[ATTACK] + moveCost;
+        const rangedPair = BODYPART_COST[RANGED_ATTACK] + moveCost;
+        const creeps = gen.room.myCreeps || [];
+        const meleeMan = creeps.filter((c) => c.memory && c.memory.role === 'defender' && c.hasActiveBodyparts(ATTACK));
+        const wantRanged = meleeMan.length && meleeMan.length >= (gen.room.hostileCreeps || []).length / 4;
+        const combatPair = wantRanged ? rangedPair : attackPair;
 
-        if (meleeMan.length && meleeMan.length >= gen.room.hostileCreeps.length / 4) {
-            heal = Math.max(Math.floor(gen.energyAmount * 0.15 / (BODYPART_COST[HEAL] + (BODYPART_COST[MOVE] * moveRatio))), 1);
-            heal = Math.min(heal, 6);
-            const remainingEnergy = gen.energyAmount - (heal * (BODYPART_COST[HEAL] + (BODYPART_COST[MOVE] * moveRatio)));
-            rangedAttack = Math.floor(remainingEnergy / (BODYPART_COST[RANGED_ATTACK] + (BODYPART_COST[MOVE] * moveRatio))) || 1;
-            rangedAttack = Math.min(rangedAttack, 49 - heal);
+        // 300-energy RCL1 cannot buy HEAL+MOVE (300) plus a combat pair.
+        // Flooring heal/attack to 1 used to emit a 430 body the spawn cannot form.
+        let heal;
+        if (energy >= healPair + combatPair) {
+            const share = wantRanged ? 0.15 : 0.1;
+            heal = Math.max(1, Math.floor(energy * share / healPair));
+            heal = Math.min(heal, wantRanged ? 6 : 4, Math.floor((energy - combatPair) / healPair));
+            if (heal < 1) heal = undefined;
+        }
+
+        const remainingEnergy = energy - ((heal || 0) * healPair);
+        let attack, rangedAttack;
+        if (wantRanged) {
+            rangedAttack = Math.floor(remainingEnergy / rangedPair) || 1;
+            rangedAttack = Math.min(rangedAttack, 49 - (heal || 0));
         } else {
-            heal = Math.max(Math.floor(gen.energyAmount * 0.1 / (BODYPART_COST[HEAL] + (BODYPART_COST[MOVE] * moveRatio))), 1);
-            heal = Math.min(heal, 4);
-            const remainingEnergy = gen.energyAmount - (heal * (BODYPART_COST[HEAL] + (BODYPART_COST[MOVE] * moveRatio)));
-            attack = Math.floor(remainingEnergy / (BODYPART_COST[ATTACK] + (BODYPART_COST[MOVE] * moveRatio))) || 1;
-            attack = Math.min(attack, 49 - heal);
+            attack = Math.floor(remainingEnergy / attackPair) || 1;
+            attack = Math.min(attack, 49 - (heal || 0));
         }
         return {heal, attack, rangedAttack, halfMove};
     },

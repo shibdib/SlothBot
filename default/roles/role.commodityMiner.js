@@ -14,11 +14,12 @@ class RoleCommodityMiner {
 
     performRoleActions() {
         if (this.housekeeping()) return;
-        if (!this.creep.memory.deposit && this.room.name !== this.creep.memory.destination && !_.sum(this.creep.store)) {
+        const carried = this.creep.store.getUsedCapacity();
+        if (!this.creep.memory.deposit && this.room.name !== this.creep.memory.destination && !carried) {
             this.travelToDeposit();
         } else if (this.creep.memory.deposit && !this.creep.isFull && this.creep.ticksToLive > this.creep.memory.tickCutoff) {
             this.harvest();
-        } else if (_.sum(this.creep.store)) {
+        } else if (carried) {
             this.creep.memory.deposit = undefined;
             this.returnResource();
         } else {
@@ -38,7 +39,7 @@ class RoleCommodityMiner {
         // SK Safety - Throttled
         if ((this.room.memory.sk || (INTEL[this.room.name] && INTEL[this.room.name].sk)) && this.creep.skSafety()) return true;
 
-        if (!_.sum(this.creep.store)) {
+        if (!this.creep.store.getUsedCapacity()) {
             const dest = this.creep.memory.destination;
             if (dest && skGuardBlocksWork(this.creep.memory.colony, dest)) {
                 if (this.room.name === this.creep.memory.colony) {
@@ -73,9 +74,18 @@ class RoleCommodityMiner {
             const skRoom = this.creep.memory.other.skRoom || this.creep.memory.destination;
             const targets = colony && ROOM_REMOTE_TARGETS[colony];
             // Empty targets after a global reset are a cache miss, not a drop.
-            if (targets && targets.length && !targets.some(s => s.room === skRoom)) {
-                this.creep.recycleCreep();
-                return true;
+            if (targets && targets.length) {
+                let listed = false;
+                for (let i = 0; i < targets.length; i++) {
+                    if (targets[i] && targets[i].room === skRoom) {
+                        listed = true;
+                        break;
+                    }
+                }
+                if (!listed) {
+                    this.creep.recycleCreep();
+                    return true;
+                }
             }
         } else if (!Memory.auxiliaryTargets[this.creep.memory.destination]) {
             this.creep.recycleCreep();
@@ -93,7 +103,8 @@ class RoleCommodityMiner {
         // Clear the deposit if needed
         if (!deposit || (!deposit.depositType && !deposit.mineralAmount)) return this.creep.memory.deposit = undefined;
         // Refresh the operation
-        if (Memory.auxiliaryTargets[this.creep.memory.destination]) Memory.auxiliaryTargets[this.creep.memory.destination].tick = Game.time;
+        const aux = Memory.auxiliaryTargets[this.creep.memory.destination];
+        if (aux && (!aux.tick || aux.tick + 10 < Game.time)) aux.tick = Game.time;
         switch (this.creep.harvest(deposit)) {
             case OK:
                 if (!this.creep.memory.other) this.creep.memory.other = {};
@@ -141,8 +152,15 @@ class RoleCommodityMiner {
     }
 
     findDeposit() {
-        //Find Deposit
-        let deposit = _.find(this.room.deposits, (d) => (d.depositType || d.mineralAmount));
+        const deposits = this.room.deposits || [];
+        let deposit = null;
+        for (let i = 0; i < deposits.length; i++) {
+            const d = deposits[i];
+            if (d && (d.depositType || d.mineralAmount)) {
+                deposit = d;
+                break;
+            }
+        }
         // If no deposits check for a mineral in rooms without a controller (SK / sector center).
         if (!deposit && this.room.mineral && this.room.mineral.mineralAmount && !this.room.controller) {
             deposit = this.room.mineral;

@@ -194,9 +194,31 @@ function isPullSwapBlocker(creep) {
     return !!(mem.towDestination && (needsTow(creep) || mem.towCreep));
 }
 
+const HOME_YIELD_REMOTE_ROLES = {
+    remoteHarvester: true,
+    remoteBuilder: true,
+    roadBuilder: true,
+    reserver: true,
+};
+
+/** In the colony or a hop room — not on the assigned remote work tile. */
+function isOffAssignedRemote(creep) {
+    const mem = creep && creep.memory;
+    if (!mem || !HOME_YIELD_REMOTE_ROLES[mem.role]) return false;
+    const room = creep.room;
+    if (!room) return true;
+    if (room.controller && room.controller.my) return true;
+    const dest = mem.destination;
+    if (dest && room.name === dest) return false;
+    return true;
+}
+
 function isParkedWorkTile(creep) {
     const mem = creep && creep.memory;
     if (!mem) return false;
+    // Leftover pad/build locks after fleeing home used to make remotes
+    // unbumpable walls on the hub ring.
+    if (isOffAssignedRemote(creep)) return false;
     if (mem.onContainer || mem.inPlace || mem.role === 'hubManager') return true;
     return !!(mem.other && mem.other.stationary);
 }
@@ -601,6 +623,7 @@ module.exports = {
     towTruckEligible,
     needsTow,
     isParkedWorkTile,
+    isOffAssignedRemote,
     isPullSwapBlocker,
     isImmobileBlocker,
     canTowCreep,

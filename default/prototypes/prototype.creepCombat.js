@@ -968,7 +968,7 @@ Creep.prototype.fleeHome = function (force = false) {
     const controlled = !origin || remoteIsHeld(origin);
 
     if (atSafeHome && !localThreat) {
-        const stay = !!(origin && (originHot || !controlled || this.hits < this.hitsMax));
+        const stay = !!(origin && (originHot || !controlled));
         if (!stay) {
             clearFleeMemory(this);
             return false;
@@ -976,7 +976,6 @@ Creep.prototype.fleeHome = function (force = false) {
         if (!this.memory.fleeHomeSince) this.memory.fleeHomeSince = Game.time;
         this.memory.runCooldown = Game.time + 25;
         if (parkOffExit(this)) return true;
-        if (this.store && this.store.getUsedCapacity() > 0) return false;
         if (shouldRecycleOffRemote(this, origin, controlled, originHot)) {
             return this.recycleCreep();
         }
@@ -1000,7 +999,9 @@ Creep.prototype.fleeHome = function (force = false) {
 
     if (this.room.name !== closest) {
         this.memory.runCooldown = Game.time + 50;
-        this.shibMove(new RoomPosition(25, 25, closest), {range: 15});
+        // Range 22: enter the room and stay near the edge. Range 15 walked
+        // them onto the hub ring.
+        this.shibMove(new RoomPosition(25, 25, closest), {range: 22});
     } else {
         this.memory.runCooldown = Game.time + 25;
         if (parkOffExit(this)) return true;
@@ -1010,17 +1011,23 @@ Creep.prototype.fleeHome = function (force = false) {
 };
 
 function parkOffExit(creep) {
+    if (typeof creep.parkOffBunkerTraffic === 'function' && creep.parkOffBunkerTraffic(true)) return true;
     if (creep.pos.isExit && creep.pos.isExit()) {
         if (stepInlandOffExit(creep)) return true;
-        creep.shibMove(new RoomPosition(25, 25, creep.room.name), {range: 15});
+        const {x, y} = creep.pos;
+        const nx = x <= 2 ? 4 : x >= 47 ? 45 : x;
+        const ny = y <= 2 ? 4 : y >= 47 ? 45 : y;
+        creep.shibMove(new RoomPosition(nx, ny, creep.room.name), {range: 0});
         return true;
     }
     const {x, y} = creep.pos;
-    if (x > 2 && x < 47 && y > 2 && y < 47) return false;
-    const dest = creep.room.storage || creep.room.terminal
-        || (creep.room.spawns && creep.room.spawns[0]);
-    creep.shibMove(dest || new RoomPosition(25, 25, creep.room.name), {range: 15});
-    return true;
+    if (x <= 2 || x >= 47 || y <= 2 || y >= 47) {
+        const nx = x <= 2 ? 4 : x >= 47 ? 45 : x;
+        const ny = y <= 2 ? 4 : y >= 47 ? 45 : y;
+        creep.shibMove(new RoomPosition(nx, ny, creep.room.name), {range: 0});
+        return true;
+    }
+    return false;
 }
 
 Creep.prototype.canIWin = function (range = 50, inbound = undefined) {

@@ -96,6 +96,12 @@ function queueRoomDefenders(room) {
         clearRoomRoleQueue(room.name, 'defender');
         return;
     }
+    // RCL1 is a 3-drone praise rush. Intel/cooldown ghosts queued a 430-energy
+    // healer the 300 spawn cannot form. Fight only when armed hostiles are here.
+    if (room.controller.level < 2 && countArmedHostiles(room) === 0) {
+        clearRoomRoleQueue(room.name, 'defender');
+        return;
+    }
     // Neighbor staging is not a siege. Two boosted bodies parked harvest,
     // haul, and the first drone. Border patrol already covers assigned remotes.
     if (neighbor && (usableEnergyState(room) < 1 || !roomHasStableWorkingSet(room))) {

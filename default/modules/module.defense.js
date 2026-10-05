@@ -131,10 +131,21 @@ class DefenseManager {
 
         // Allies + hostiles: close ramparts next to a hostile. Do not
         // findClosestByRange on every rampart (that was 40–50 CPU in a bunker).
-        room._rampartAccessState = 'mixed';
-        const close = new Set();
+        let fp = ramparts.length + ':';
         for (let i = 0; i < hostiles.length; i++) {
-            const near = hostiles[i].pos.findInRange(ramparts, 1);
+            fp += hostiles[i].pos.x + 'x' + hostiles[i].pos.y + ',';
+        }
+        if (room._rampartAccessState === 'mixed' && room._rampartMixedFp === fp
+            && room._rampartAccessCount === ramparts.length) {
+            return;
+        }
+        room._rampartAccessState = 'mixed';
+        room._rampartMixedFp = fp;
+        room._rampartAccessCount = ramparts.length;
+        const close = new Set();
+        const rampMap = towers.structurePosMap(ramparts, room, '_rampartPosMap');
+        for (let i = 0; i < hostiles.length; i++) {
+            const near = towers.structuresNearPos(rampMap, hostiles[i].pos, 1);
             for (let j = 0; j < near.length; j++) close.add(near[j].id);
         }
         for (let i = 0; i < ramparts.length; i++) {

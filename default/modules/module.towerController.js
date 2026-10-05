@@ -65,9 +65,9 @@ module.exports.towerController = function (room) {
         const combatBarriers = [];
         if (hasHostiles) {
             const seen = new Set();
-            const barriers = room.barriers || [];
+            const barrierMap = structurePosMap(room.barriers || [], room, '_barrierPosMap');
             for (let h = 0; h < hostiles.length; h++) {
-                const near = hostiles[h].pos.findInRange(barriers, COMBAT_BARRIER_RANGE);
+                const near = structuresNearPos(barrierMap, hostiles[h].pos, COMBAT_BARRIER_RANGE);
                 for (let i = 0; i < near.length; i++) {
                     const b = near[i];
                     if (!b || seen.has(b.id)) continue;
@@ -292,8 +292,40 @@ function isStructureThreat(hostile, room) {
         return true;
     }
     if (nearAnchors(hostile, room, STRUCTURE_THREAT_RANGE)) return true;
-    const barriers = room.barriers || [];
-    return hostile.pos.findInRange(barriers, STRUCTURE_THREAT_RANGE).length > 0;
+    const barrierMap = structurePosMap(room.barriers || [], room, '_barrierPosMap');
+    return structuresNearPos(barrierMap, hostile.pos, STRUCTURE_THREAT_RANGE).length > 0;
+}
+
+function structurePosMap(list, room, cacheKey) {
+    const tickKey = cacheKey + 'Tick';
+    if (room[tickKey] === Game.time && room[cacheKey]) return room[cacheKey];
+    const map = Object.create(null);
+    if (list) {
+        for (let i = 0; i < list.length; i++) {
+            const s = list[i];
+            if (!s || !s.pos) continue;
+            map[s.pos.x + 'x' + s.pos.y] = s;
+        }
+    }
+    room[tickKey] = Game.time;
+    room[cacheKey] = map;
+    return map;
+}
+
+function structuresNearPos(map, pos, range) {
+    const out = [];
+    if (!map || !pos) return out;
+    const x0 = Math.max(0, pos.x - range);
+    const x1 = Math.min(49, pos.x + range);
+    const y0 = Math.max(0, pos.y - range);
+    const y1 = Math.min(49, pos.y + range);
+    for (let x = x0; x <= x1; x++) {
+        for (let y = y0; y <= y1; y++) {
+            const s = map[x + 'x' + y];
+            if (s) out.push(s);
+        }
+    }
+    return out;
 }
 
 function findBestTarget(room, towers, hostiles, roomDrain, friendlies) {
@@ -488,3 +520,6 @@ function cleanupDrainState(roomDrain, currentTime) {
         if (expiry < currentTime || !Game.getObjectById(id)) delete roomDrain[id];
     }
 }
+
+module.exports.structurePosMap = structurePosMap;
+module.exports.structuresNearPos = structuresNearPos;

@@ -543,11 +543,12 @@ function dumpTo(creep, dest) {
 }
 
 function waitOffOwnedExit(creep) {
+    if (creep.parkOffBunkerTraffic && creep.parkOffBunkerTraffic(true)) return true;
     const {x, y} = creep.pos;
     if (x <= 2 || x >= 47 || y <= 2 || y >= 47) {
-        const dest = creep.room.storage || creep.room.terminal
-            || (creep.room.spawns && creep.room.spawns[0]);
-        creep.shibMove(dest || new RoomPosition(25, 25, creep.room.name), {range: 15});
+        const nx = x <= 2 ? 4 : x >= 47 ? 45 : x;
+        const ny = y <= 2 ? 4 : y >= 47 ? 45 : y;
+        creep.shibMove(new RoomPosition(nx, ny, creep.room.name), {range: 0});
         return true;
     }
     return creep.idleFor(10);

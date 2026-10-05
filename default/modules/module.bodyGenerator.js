@@ -244,14 +244,24 @@ class ModuleBodyGenerator {
 
         let i = 0;
         let currentCostBody = [...toughArray, ...moveArray, ...bodyArray, ...healArray];
-        while (this.bodyCost(currentCostBody) > this.energyAmount && bodyArray.length > 1 && i < 50) {
+        while (this.bodyCost(currentCostBody) > this.energyAmount && i < 50) {
             i++;
-            if (bodyArray.length > 1 && bodyArray[bodyArray.length - 1] === CARRY && bodyArray.filter(p => p === WORK).length > 1) {
-                const wi = bodyArray.lastIndexOf(WORK);
-                if (wi >= 0) bodyArray.splice(wi, 1);
-                else bodyArray.pop();
+            if (bodyArray.length > 1) {
+                if (bodyArray[bodyArray.length - 1] === CARRY && bodyArray.filter(p => p === WORK).length > 1) {
+                    const wi = bodyArray.lastIndexOf(WORK);
+                    if (wi >= 0) bodyArray.splice(wi, 1);
+                    else bodyArray.pop();
+                } else {
+                    bodyArray.pop();
+                }
+            } else if (healArray.length > 1) {
+                healArray.pop();
+            } else if (toughArray.length) {
+                toughArray.pop();
+            } else if (healArray.length && bodyArray.length) {
+                healArray.pop();
             } else {
-                bodyArray.pop();
+                break;
             }
             rebuildMoves();
             currentCostBody = [...toughArray, ...moveArray, ...bodyArray, ...healArray];
@@ -279,6 +289,8 @@ class ModuleBodyGenerator {
         if (generatedBody.length > 50) {
             generatedBody = generatedBody.slice(0, 50);
         }
+
+        if (!generatedBody.length || this.bodyCost(generatedBody) > this.energyAmount) return false;
 
         bodyCache[cacheKey] = generatedBody;
         return {body: generatedBody, info: this.creepInfo};

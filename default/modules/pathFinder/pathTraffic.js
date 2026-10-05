@@ -11,23 +11,18 @@ const {
     isParkedWorkTile,
     isImmobileBlocker,
     isPullSwapBlocker,
+    isOffAssignedRemote,
 } = require('pathUtils');
 
 function creepTrafficPriority(creep) {
     return PRIORITIES[creep.memory?.role] || 10;
 }
 
-// Off the harvest pad a remoteHarvester still has spawn priority 4, which
-// beats remoteHauler (4.5). Without this they plug bunker corridors after
-// fleeing home and haulers cannot shove them. In the assigned remote they
-// keep that priority so a hauler sitting on the pad yields.
+// Off the assigned remote, harvesters/builders/reservers plug bunker
+// corridors after fleeing home. Yield even with leftover pad/build locks.
+// In the assigned remote they keep spawn priority (pad / controller / site).
 function isYieldingRemoteHarvester(creep) {
-    if (!creep || !creep.memory || creep.memory.role !== 'remoteHarvester') return false;
-    if (creep.memory.onContainer) return false;
-    if (creep.memory.other && creep.memory.other.stationary) return false;
-    const dest = creep.memory.destination;
-    if (dest && creep.room && creep.room.name === dest) return false;
-    return true;
+    return isOffAssignedRemote(creep);
 }
 
 // WaitFor longbows parked in their spawn colony should step aside for
@@ -82,6 +77,7 @@ function isBumperCandidate(creep) {
     return !!(creep &&
         creep.my &&
         (creep.className || !creep.fatigue) &&
+        !isParkedWorkTile(creep) &&
         !creep.memory?.other?.stationary &&
         (!creep.memory?.grouped || isHomeRoomYieldingSquad(creep)) &&
         (creep.className || creep.hasActiveBodyparts(MOVE)));
@@ -91,8 +87,61 @@ function posIndex(x, y) {
     return x + y * 50;
 }
 
+function oppositeDirection(dir) {
+    return ((dir + 3) % 8) + 1;
+}
+
+function intendedPos(creep) {
+    if (!creep || !creep.room) return null;
+    const t = roomTraffic(creep.room);
+    const dest = t && t.byCreep[creep.id];
+    if (dest && dest.x >= 0) {
+        return {x: dest.x, y: dest.y, roomName: creep.room.name};
+    }
+    const bm = getShibMove(creep);
+    if (!bm || !bm.path || !bm.path.length || !creep.pos) return null;
+    const d = parseInt(bm.path[0], 10);
+    if (!d) return null;
+    return creep.pos.positionAtDirection(d) || null;
+}
+
+function alreadyRanThisTick(creep, mover) {
+    if (!creep || !mover) return false;
+    const theirPri = movementSortPriority(creep);
+    const ourPri = movementSortPriority(mover);
+    if (theirPri < ourPri) return true;
+    if (theirPri === ourPri && creep.name.localeCompare(mover.name) < 0) return true;
+    return false;
+}
+
+/** Standing creep whose intent or next path step leaves `tilePos`. */
+function occupantIsLeaving(creep, tilePos, mover) {
+    if (!creep || !creep.pos || !tilePos) return false;
+    if (creep.pos.x !== tilePos.x || creep.pos.y !== tilePos.y) return false;
+    const t = creep.room && roomTraffic(creep.room);
+    const dest = t && t.byCreep[creep.id];
+    if (dest) {
+        if (dest.x < 0) return true;
+        return dest.x !== tilePos.x || dest.y !== tilePos.y;
+    }
+    const next = intendedPos(creep);
+    if (!next) return false;
+    if (next.x === tilePos.x && next.y === tilePos.y && next.roomName === tilePos.roomName) return false;
+    if (!creep.className && (creep.fatigue > 0 || creep.spawning)) return false;
+    // Leftover path after they already idled this tick is not a leave.
+    if (alreadyRanThisTick(creep, mover)) return false;
+    return true;
+}
+
+function occupantWantsPos(creep, pos) {
+    if (!creep || !pos) return false;
+    const next = intendedPos(creep);
+    return !!(next && next.x === pos.x && next.y === pos.y && next.roomName === pos.roomName);
+}
+
 function isOccupancyWallCreep(creep) {
     if (!creep || creep.spawning || creep.className) return false;
+    if (isYieldingRemoteHarvester(creep)) return false;
     if (isParkedWorkTile(creep) || isImmobileBlocker(creep)) return true;
     if (creep.memory && creep.memory.other && creep.memory.other.stationary) return true;
     if (creep.memory && creep.memory.grouped && !isHomeRoomYieldingSquad(creep)) return true;
@@ -221,7 +270,12 @@ function isTileWalkable(pos, ignoreCreepId, ignoreIds) {
     const room = Game.rooms[pos.roomName];
     if (room) {
         const occupant = tileOccupant(room, pos, ignoreCreepId);
-        if (occupant && occupant.id !== ignoreCreepId && !(ignoreIds && ignoreIds.has(occupant.id))) return false;
+        if (occupant && occupant.id !== ignoreCreepId && !(ignoreIds && ignoreIds.has(occupant.id))) {
+            // Standing creep already stepping off this tick: yield can take the tile.
+            const standing = occupant.pos.x === pos.x && occupant.pos.y === pos.y
+                && occupant.pos.roomName === pos.roomName;
+            if (!(standing && occupantIsLeaving(occupant, pos))) return false;
+        }
     }
     return true;
 }
@@ -334,10 +388,13 @@ function tryStepAround(creep, blockedPos, heading) {
     if (!creep || !creep.pos) return false;
     const goal = heading && heading.pos ? heading.pos : heading;
     const fromRange = (goal && goal.roomName === creep.pos.roomName) ? creep.pos.getRangeTo(goal) : 0;
+    const blockedDir = blockedPos ? creep.pos.getDirectionTo(blockedPos) : 0;
+    const reverseDir = blockedDir ? oppositeDirection(blockedDir) : 0;
     let bestDir = null;
     let bestScore = -Infinity;
 
     for (let dir = 1; dir <= 8; dir++) {
+        if (dir === reverseDir) continue;
         const pos = creep.pos.getAdjacentPosition(dir);
         if (!pos) continue;
         if (blockedPos && pos.x === blockedPos.x && pos.y === blockedPos.y && pos.roomName === blockedPos.roomName) continue;
@@ -345,6 +402,9 @@ function tryStepAround(creep, blockedPos, heading) {
         let score = 0;
         if (goal && goal.roomName === pos.roomName) {
             const range = pos.getRangeTo(goal);
+            // 1-wide tunnels only offer reverse; stepping farther from the goal
+            // is the bounce (forward next tick, back this tick).
+            if (range > fromRange) continue;
             score += (fromRange - range) * 10;
             score -= range;
         }
@@ -379,4 +439,6 @@ module.exports = {
     tryStepAround,
     getOccupancyPaint,
     isOccupancyWallCreep,
+    occupantIsLeaving,
+    occupantWantsPos,
 };
