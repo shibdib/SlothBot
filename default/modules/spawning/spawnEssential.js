@@ -9,7 +9,7 @@ const {getFlowContext, spawnEnergyState, usableEnergyState} = require('spawnFlow
 const {getCreepCount} = require('spawnCounts');
 const {queueCreepIfNeeded, clearRoomRoleQueue} = require('spawnQueue');
 const {empireOpsPaused} = require('hcReadiness');
-const {planShuttleForSource, planUpgraderNeed} = require('bodyEconomic');
+const {planShuttleForSource, planUpgraderNeed, planEarlyDroneNeed} = require('bodyEconomic');
 const {
     roomHasCriticalBuildSites,
     roomNeedsSpawnReboot,
@@ -199,7 +199,7 @@ function resolveDroneCount(room, ctx) {
         if (infraDecay && energyState >= 1 && flowHealthy) return 2;
         return 1;
     } else if (earlyRush) {
-        count = hasWork ? (hasCriticalBuilds ? 4 : 3) : 3;
+        count = planEarlyDroneNeed(room, {hasWork, hasCriticalBuilds});
     } else if (room.storage) {
         if (!hasWork) count = energyState ? 1 : 0;
         else if (infraDecay && energyState >= 1) count = 2;
@@ -291,7 +291,7 @@ function essentialCreepQueue(room) {
     const hasCriticalBuilds = roomHasCriticalBuildSites(room) || extensionDeficit > 0 || missingUpgradePad;
 
     const spawnReboot = roomNeedsSpawnReboot(room);
-    // Early-rush drones are the build/upgrade crew until RCL3 extensions finish.
+    // Early-rush drones mine, haul, and build until RCL3 extensions finish.
     // After that a dedicated upgrader should beat extra drones to the spawn.
     const wantDedicatedUpgrader = !(earlyRush && (room.controller.level < 3 || extensionDeficit > 0));
 

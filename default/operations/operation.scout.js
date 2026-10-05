@@ -1,10 +1,10 @@
 /*
  * Copyright for Bob "Shibdib" Sardinia - See license file for more information,(c) 2023.
  */
-const {getMilitaryCreeps} = require('hcUtils');
+const {getMilitaryCreeps, isSectorCrushRoom, crushSkipsCooldown} = require('hcUtils');
 const {notifySiegeEnd} = require('module.notifications');
 const {SIEGE_REQUIRED_BOOSTS, SIEGE_OPTIONAL_BOOSTS} = require('bodySiegeBoosts');
-const {canLaunchNewRoomDenial} = require('hcMilitaryOps');
+const {canLaunchNewRoomDenial, tryOpenSectorCrush} = require('hcMilitaryOps');
 const {promoteToRoomDenial} = require('hcTargets');
 const {markAsPending} = require('hcSustainability');
 
@@ -51,6 +51,7 @@ function operationPlanner(room) {
         forwardObserver(room);
     } else {
         refreshRoomIntel(room);
+        tryOpenSectorCrush(room.name);
     }
 }
 
@@ -138,6 +139,10 @@ function convertRoomDenialToGuard(room) {
     op.optionalBoosts = undefined;
     op.camping = true;
     op.tick = Game.time;
+    if (typeof HOLD_SECTOR !== 'undefined' && HOLD_SECTOR
+        && typeof myRoomInSectorCheck === 'function' && myRoomInSectorCheck(room.name)) {
+        op.sectorCrush = true;
+    }
     // Wave/casualty counters are siege-era. Occupying until unowned
     // must not inherit a max-waves or unsustainable cancel.
     op.waves = undefined;
@@ -169,6 +174,16 @@ function handleGuardOperation(room) {
         targetRoom.tick = Game.time;
     }
 
+    const towers = (room.towers || []).length;
+    const intel = INTEL[room.name];
+    if (towers && (targetRoom.sectorCrush || targetRoom.camping) && intel && canLaunchNewRoomDenial(intel)) {
+        promoteToRoomDenial(room.name);
+        targetRoom.camping = undefined;
+        log.a(`Guard in ${roomLink(room.name)} promoted to room denial — towers up.`, 'HIGH COMMAND: ');
+        handleRoomDenialOperation(room);
+        return;
+    }
+
     updateRoomLevel(room);
     handleCleanerAndClaimAttacker(room);
 }
@@ -179,20 +194,36 @@ function handleScoutOperation(room) {
     const intel = INTEL[room.name];
     if (!intel) return;
     const owner = intel.owner;
+    const op = Memory.targetRooms[room.name];
+    const sector = !!(op && op.sectorCrush) || isSectorCrushRoom(intel, room.name);
     const isHostile = owner && _.pluck(WAR_TARGETS, 'user').includes(owner);
+    const ownedHostile = owner && !FRIENDLIES.includes(owner);
 
     if (intel.sk && towers.length) {
-        Memory.targetRooms[room.name].type = 'stronghold';
-        Memory.targetRooms[room.name].boosts = SIEGE_REQUIRED_BOOSTS.slice();
-        Memory.targetRooms[room.name].optionalBoosts = SIEGE_OPTIONAL_BOOSTS.slice();
-    } else if (isHostile && canLaunchNewRoomDenial(intel)) {
+        op.type = 'stronghold';
+        op.boosts = SIEGE_REQUIRED_BOOSTS.slice();
+        op.optionalBoosts = SIEGE_OPTIONAL_BOOSTS.slice();
+    } else if (ownedHostile && (isHostile || sector) && (towers.length || intel.towers) && canLaunchNewRoomDenial(intel)) {
         promoteToRoomDenial(room.name);
+        if (sector) op.sectorCrush = true;
         log.a(`Room ${roomLink(room.name)} converted to room denial operation.`, 'HIGH COMMAND: ');
+    } else if (sector && ownedHostile) {
+        if (towers.length || intel.towers) {
+            // Towers we cannot siege yet — stay scout until canLaunchNewRoomDenial.
+            return;
+        }
+        op.type = 'guard';
+        op.camping = true;
+        op.sectorCrush = true;
+        log.a(`Room ${roomLink(room.name)} converted to camping guard [sector crush].`, 'HIGH COMMAND: ');
     } else if (isHostile && (towers.length || intel.towers)) {
-        Memory.targetRooms[room.name].type = 'remoteDenial';
+        op.type = 'remoteDenial';
         log.a(`Room ${roomLink(room.name)} converted to remote denial operation.`, 'HIGH COMMAND: ');
     } else {
-        Memory.targetRooms[room.name].type = 'guard';
+        op.type = 'guard';
+        if (ownedHostile && (isHostile || crushSkipsCooldown(intel, room.name))) {
+            op.camping = true;
+        }
         log.a(`Room ${roomLink(room.name)} converted to guard operation.`, 'HIGH COMMAND: ');
     }
     updateRoomLevel(room);

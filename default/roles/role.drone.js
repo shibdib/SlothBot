@@ -17,6 +17,12 @@ class RoleDrone {
     performRoleActions() {
         this.creep.say('🤖', true);
         if (this.houseKeeping()) return;
+        const flags = droneRoomFlags(this.room);
+        if (flags.harvestSitters && flags.harvestSitters[this.creep.id]) {
+            this.creep.memory.working = undefined;
+            this.energyCollection();
+            return;
+        }
         const energy = this.creep.store.getUsedCapacity(RESOURCE_ENERGY) || 0;
         if (energy === 0) {
             this.creep.memory.working = undefined;
@@ -40,11 +46,13 @@ class RoleDrone {
         // Boosting
         if (this.creep.tryToBoost()) return true;
 
+        const flags = droneRoomFlags(this.room);
+        const sitter = flags.harvestSitters && flags.harvestSitters[this.creep.id];
         const usedCapacity = this.creep.store.getUsedCapacity();
         if (usedCapacity === 0) {
             delete this.creep.memory.working;
             // Keep task / constructionSite / currentTarget across refills.
-        } else if (this.creep.isFull) {
+        } else if (this.creep.isFull && !sitter) {
             delete this.creep.memory.energyDestination;
             delete this.creep.memory.source;
             delete this.creep.memory.harvest;
@@ -56,7 +64,7 @@ class RoleDrone {
         // the same tick; returning here glued drones to the bunker.
         // RCL1 praise dumps into the controller; walking past spawn used to
         // siphon every harvest into the unused 300 pool.
-        if (this.creep.store[RESOURCE_ENERGY] && !droneRoomFlags(this.room).rcl1Praise) {
+        if (this.creep.store[RESOURCE_ENERGY] && !flags.rcl1Praise && !sitter) {
             this.creep.opportunisticFill();
         }
 
@@ -150,8 +158,8 @@ class RoleDrone {
             }
         }
 
-        // Three RCL1 drones are the upgrade crew. Praise before spawn-fill and
-        // roads so the room hits RCL2 (other roles unlock there).
+        // RCL1 extras dump into the controller. Harvest sitters stay on the
+        // source so regen is not missed while the pack praises.
         if (flags.rcl1Praise && energy > 0) {
             if (this.creep.memory.task && this.creep.memory.task !== 'upgrade') clearDroneTaskForUpgrade(this.creep);
             if (this.upgrading(true)) return;
@@ -286,28 +294,37 @@ class RoleDrone {
         this.creep.memory.other.stationary = undefined;
         this.creep.memory.working = undefined;
 
+        const flags = droneRoomFlags(this.room);
+        const sitterSourceId = flags.harvestSitters && flags.harvestSitters[this.creep.id];
+
         // Always re-validate via locateEnergy — a cached id can point at an emptied store.
-        if (this.creep.locateEnergy()) {
+        // Sitters keep mining (overflow drops) so extras can pick up.
+        if (!sitterSourceId && this.creep.locateEnergy()) {
             this.creep.say('Energy!', true);
             return this.creep.withdrawResource();
         }
 
         // Emergency harvesting if no storage or low on energy
         if (!this.room.storage || this.room.storage.store.getUsedCapacity(RESOURCE_ENERGY) < 1000) {
-            let source = Game.getObjectById(this.creep.memory.source);
+            let source = Game.getObjectById(sitterSourceId || this.creep.memory.source);
             const sources = this.room.sources;
             const assigned = droneSourceCounts(this.room, this.creep.id);
 
-            const activelyHarvesting = source && source.energy > 0 && this.creep.pos.isNearTo(source);
-            const slots = source ? sourceHarvestSlots(source) : 0;
-            const overstacked = source && !activelyHarvesting && (assigned[source.id] || 0) >= slots;
-            const needsReeval = !source
-                || source.energy === 0
-                || overstacked;
+            if (sitterSourceId) {
+                this.creep.memory.source = sitterSourceId;
+                source = Game.getObjectById(sitterSourceId) || source;
+            } else {
+                const activelyHarvesting = source && source.energy > 0 && this.creep.pos.isNearTo(source);
+                const slots = source ? sourceHarvestSlots(source) : 0;
+                const overstacked = source && !activelyHarvesting && (assigned[source.id] || 0) >= slots;
+                const needsReeval = !source
+                    || source.energy === 0
+                    || overstacked;
 
-            if (needsReeval) {
-                source = selectBestDroneSource(this.creep, sources, assigned);
-                this.creep.memory.source = source ? source.id : undefined;
+                if (needsReeval) {
+                    source = selectBestDroneSource(this.creep, sources, assigned);
+                    this.creep.memory.source = source ? source.id : undefined;
+                }
             }
 
             const intel = INTEL[this.room.name];
@@ -320,14 +337,21 @@ class RoleDrone {
                 } else if (result === ERR_NOT_IN_RANGE) {
                     this.creep.shibMove(source, {range: 1});
                 } else if (result === ERR_NOT_ENOUGH_RESOURCES) {
-                    delete this.creep.memory.source;
-                    // Don't path onto an empty source — that stacked the pack waiting.
-                    const regen = source.ticksToRegeneration || 5;
-                    this.creep.idleFor(Math.min(regen, 15));
+                    if (sitterSourceId) {
+                        this.creep.memory.other.stationary = true;
+                        if (!this.creep.pos.isNearTo(source)) this.creep.shibMove(source, {range: 1});
+                    } else {
+                        delete this.creep.memory.source;
+                        // Don't path onto an empty source — that stacked the pack waiting.
+                        const regen = source.ticksToRegeneration || 5;
+                        this.creep.idleFor(Math.min(regen, 15));
+                    }
                 }
                 return true;
             }
         }
+
+        if (!sitterSourceId && parkNearSelfHarvest(this.creep, this.room)) return true;
 
         // Remote mining ONLY if the room literally has 0 sources (e.g. corridors)
         if (this.room.sources.length === 0) {
@@ -522,6 +546,7 @@ function droneRoomFlags(room) {
         leftoverUpgrade: shouldLeftoverUpgrade(room),
         hasBuilderWork,
         rcl1Praise: rcl1PraiseReady(room),
+        harvestSitters: assignHarvestSitters(room),
     };
     droneFlagsCache[room.name] = flags;
     return flags;
@@ -622,7 +647,7 @@ function hasLiveHauler(room) {
 }
 
 function spawnEnergyNeedsFill(room) {
-    // Three RCL1 drones dump into the controller. Parking spawn energy
+    // RCL1 praise dumps into the controller. Parking spawn energy
     // blocked the 200-energy RCL1→2 upgrade.
     if (rcl1PraiseReady(room)) return false;
     const cap = room.energyCapacityAvailable || 0;
@@ -755,6 +780,88 @@ function sourceHarvestSlots(source) {
     return Math.max(1, source.pos.countOpenTerrainAround(false, true));
 }
 
+function parkNearSelfHarvest(creep, room) {
+    if (!creep || !room || room.storage) return false;
+    const sources = room.sources || [];
+    let best = null, bestRange = Infinity;
+    for (let i = 0; i < sources.length; i++) {
+        const source = sources[i];
+        if (!source || sourceHasStationaryHarvester(room, source)) continue;
+        const range = creep.pos.getRangeTo(source);
+        if (range < bestRange) {
+            bestRange = range;
+            best = source;
+        }
+    }
+    if (!best || bestRange <= 2) return false;
+    creep.shibMove(best, {range: 2});
+    return true;
+}
+
+// Keep as many drones on open source tiles as pickups can haul. Extra drones
+// grab the overflow; sitters harvest even when full so regen is not skipped.
+function assignHarvestSitters(room) {
+    const assigned = Object.create(null);
+    if (!room || room.storage) return assigned;
+    const drones = [];
+    let workSum = 0;
+    const creeps = room.myCreeps || [];
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || c.spawning || !c.memory || c.memory.role !== 'drone') continue;
+        drones.push(c);
+        workSum += c.getActiveBodyparts ? c.getActiveBodyparts(WORK) : 1;
+    }
+    if (drones.length < 2) return assigned;
+
+    const sources = room.sources || [];
+    const open = [];
+    let slotsTotal = 0;
+    for (let i = 0; i < sources.length; i++) {
+        const source = sources[i];
+        if (!source || sourceHasStationaryHarvester(room, source)) continue;
+        const slots = sourceHarvestSlots(source);
+        if (!slots) continue;
+        open.push({source, slots});
+        slotsTotal += slots;
+    }
+    if (!slotsTotal) return assigned;
+
+    const work = Math.max(1, Math.round(workSum / drones.length));
+    const harvestRate = work * ((typeof HARVEST_POWER === 'number' && HARVEST_POWER) || 2);
+    const praise = room.controller && room.controller.level === 1;
+    const building = !praise && room.constructionSites && room.constructionSites.length;
+    const pickupRate = building ? 2 : 0.7;
+    const balanced = Math.floor(drones.length * pickupRate / (harvestRate + pickupRate));
+    let remaining = Math.min(slotsTotal, drones.length - 1, Math.max(1, balanced));
+    if (remaining < 1) return assigned;
+
+    const used = Object.create(null);
+    for (let s = 0; s < open.length && remaining > 0; s++) {
+        const source = open[s].source;
+        const take = Math.min(open[s].slots, remaining);
+        for (let k = 0; k < take; k++) {
+            let best = null, bestScore = Infinity;
+            for (let i = 0; i < drones.length; i++) {
+                const d = drones[i];
+                if (used[d.id]) continue;
+                const near = d.pos.isNearTo(source) ? 0 : 1;
+                const already = d.memory.source === source.id ? 0 : 1;
+                const score = near * 1000 + already * 100 + d.pos.getRangeTo(source);
+                if (score < bestScore) {
+                    bestScore = score;
+                    best = d;
+                }
+            }
+            if (!best) break;
+            used[best.id] = 1;
+            assigned[best.id] = source.id;
+            remaining--;
+        }
+    }
+    return assigned;
+}
+
 function droneSourceCounts(room, exceptId) {
     const counts = {};
     const creeps = room.myCreeps || [];
@@ -782,16 +889,29 @@ function sourceHasStationaryHarvester(room, source) {
 // Prefers sources with energy and a free harvest tile. Counts drones already
 // walking there, not only those standing adjacent — otherwise the pack all
 // picks the closest source from spawn and stacks in traffic.
+function sitterCountBySource(room) {
+    const flags = droneRoomFlags(room);
+    const sitters = flags && flags.harvestSitters;
+    const counts = {};
+    if (!sitters) return counts;
+    for (const id in sitters) {
+        const sourceId = sitters[id];
+        if (sourceId) counts[sourceId] = (counts[sourceId] || 0) + 1;
+    }
+    return counts;
+}
+
 function selectBestDroneSource(creep, sources, assignedCounts) {
     if (!sources.length) return null;
     const assigned = assignedCounts || droneSourceCounts(creep.room, creep.id);
+    const sitterTaken = sitterCountBySource(creep.room);
     let best = null, bestScore = -Infinity;
     for (let i = 0; i < sources.length; i++) {
         const source = sources[i];
         if (!source.energy) continue;
         if (sourceHasStationaryHarvester(creep.room, source)) continue;
         const slots = sourceHarvestSlots(source);
-        const taken = assigned[source.id] || 0;
+        const taken = Math.max(assigned[source.id] || 0, sitterTaken[source.id] || 0);
         if (taken >= slots) continue;
         const distance = creep.pos.getRangeTo(source);
         const score = (slots - taken) * 80 - distance * 4;

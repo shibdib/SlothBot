@@ -1046,21 +1046,24 @@ Creep.prototype.locateEnergy = function (room = this.room) {
         return false;
     }
 
-    // Handle hostile storages and terminals. Empty them then destroy if empty.
-    const hostileStorages = room.hostileStructures.filter(s => s.structureType === STRUCTURE_STORAGE || s.structureType === STRUCTURE_TERMINAL);
-    if (hostileStorages.length) {
-        for (let i = 0; i < hostileStorages.length; i++) {
-            const s = hostileStorages[i];
-            if (s.store[RESOURCE_ENERGY] > 0) {
-                const result = this.withdraw(s, RESOURCE_ENERGY);
-                if (result === OK) {
-                    delete this.memory.energyDestination;
-                    return true;
-                } else if (result === ERR_NOT_IN_RANGE) {
-                    this.shibMove(s);
+    // Hostile storage/terminal loot. Owned rooms have none; skip the
+    // structures walk that hostileStructures pays on every first hauler.
+    if (!(room.controller && room.controller.my)) {
+        const hostileStorages = room.hostileStructures.filter(s => s.structureType === STRUCTURE_STORAGE || s.structureType === STRUCTURE_TERMINAL);
+        if (hostileStorages.length) {
+            for (let i = 0; i < hostileStorages.length; i++) {
+                const s = hostileStorages[i];
+                if (s.store[RESOURCE_ENERGY] > 0) {
+                    const result = this.withdraw(s, RESOURCE_ENERGY);
+                    if (result === OK) {
+                        delete this.memory.energyDestination;
+                        return true;
+                    } else if (result === ERR_NOT_IN_RANGE) {
+                        this.shibMove(s);
+                    }
+                } else {
+                    s.destroy();
                 }
-            } else {
-                s.destroy();
             }
         }
     }

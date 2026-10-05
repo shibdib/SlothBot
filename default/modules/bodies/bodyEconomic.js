@@ -156,6 +156,156 @@ function planUpgraderNeed(room, flow = {}) {
     return {count, maxWork};
 }
 
+function sourceOpenSlots(source) {
+    if (!source || !source.pos || !source.pos.countOpenTerrainAround) return 1;
+    return Math.max(1, source.pos.countOpenTerrainAround(false, true));
+}
+
+function sourceHasLiveHarvester(room, source) {
+    if (!room || !source) return false;
+    const creeps = room.myCreeps || [];
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || c.spawning || !c.memory || c.memory.role !== 'stationaryHarvester') continue;
+        const assigned = (c.memory.other && c.memory.other.source) || c.memory.source || c.memory.assignment;
+        if (assigned === source.id) return true;
+    }
+    return false;
+}
+
+function roomHasPickupHauler(room) {
+    const creeps = room.myCreeps || [];
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || c.spawning || !c.memory) continue;
+        const role = c.memory.role;
+        if (role === 'shuttle' || role === 'hauler') return true;
+    }
+    return false;
+}
+
+function typicalDroneWorkCarry(room) {
+    const creeps = room.myCreeps || [];
+    let work = 0, carry = 0, n = 0;
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || c.spawning || !c.memory || c.memory.role !== 'drone') continue;
+        work += c.getActiveBodyparts(WORK);
+        carry += c.getActiveBodyparts(CARRY);
+        n++;
+    }
+    if (n) return {work: Math.max(1, Math.round(work / n)), carry: Math.max(1, Math.round(carry / n))};
+    const energy = (room && room.energyCapacityAvailable) || SPAWN_ENERGY_CAPACITY || 300;
+    return {
+        work: Math.max(1, Math.floor(energy * 0.42 / BODYPART_COST[WORK])),
+        carry: Math.max(1, Math.floor(energy * 0.20 / BODYPART_COST[CARRY])),
+    };
+}
+
+function estimateDroneWorkRange(room, hasWork) {
+    const sources = room.sources || [];
+    if (!sources.length) return 8;
+    let dest = room.controller;
+    if (hasWork && room.spawns && room.spawns[0]) dest = room.spawns[0];
+    if (!dest) return 8;
+    let sum = 0, n = 0;
+    for (let i = 0; i < sources.length; i++) {
+        if (!sources[i] || !sources[i].pos) continue;
+        sum += sources[i].pos.getRangeTo(dest);
+        n++;
+    }
+    return n ? Math.max(3, Math.round(sum / n)) : 8;
+}
+
+function droppedEnergyNearSources(room) {
+    const piles = room.droppedEnergy || [];
+    const sources = room.sources || [];
+    if (!piles.length || !sources.length) return 0;
+    let amount = 0;
+    for (let i = 0; i < piles.length; i++) {
+        const pile = piles[i];
+        if (!pile) continue;
+        for (let s = 0; s < sources.length; s++) {
+            if (pile.pos.getRangeTo(sources[s]) <= 2) {
+                amount += pile.amount || 0;
+                break;
+            }
+        }
+    }
+    return amount;
+}
+
+/**
+ * Early-rush drones mine until stationary harvesters land. Self-harvest needs
+ * sitters on open source tiles plus pickups so regen is not missed while the
+ * pack walks off full. Once harvesters drop and a shuttle/hauler exists, this
+ * is just the build/upgrade crew.
+ */
+function planEarlyDroneNeed(room, ctx = {}) {
+    const hasWork = !!ctx.hasWork;
+    const hasCriticalBuilds = !!ctx.hasCriticalBuilds;
+    const rcl = (room.controller && room.controller.level) || 1;
+    const {work, carry} = typicalDroneWorkCarry(room);
+    const harvestPower = (typeof HARVEST_POWER === 'number' && HARVEST_POWER) || 2;
+    const buildPower = (typeof BUILD_POWER === 'number' && BUILD_POWER) || 5;
+    const upgradePower = (typeof UPGRADE_CONTROLLER_POWER === 'number' && UPGRADE_CONTROLLER_POWER) || 1;
+    const regenTime = (typeof ENERGY_REGEN_TIME === 'number' && ENERGY_REGEN_TIME) || 300;
+    const carryEach = (typeof CARRY_CAPACITY === 'number' ? CARRY_CAPACITY : 50) * carry;
+
+    const sources = room.sources || [];
+    let selfSlots = 0;
+    let selfHarvestRate = 0;
+    let dropRate = 0;
+    for (let i = 0; i < sources.length; i++) {
+        const source = sources[i];
+        if (!source) continue;
+        const cap = source.energyCapacity || SOURCE_ENERGY_CAPACITY || 3000;
+        const regen = cap / regenTime;
+        if (sourceHasLiveHarvester(room, source)) {
+            dropRate += regen;
+            continue;
+        }
+        const slots = sourceOpenSlots(source);
+        selfSlots += slots;
+        selfHarvestRate += Math.min(regen, slots * work * harvestPower);
+    }
+
+    if (!selfSlots && roomHasPickupHauler(room)) {
+        if (hasCriticalBuilds) return 2;
+        return hasWork ? 2 : 1;
+    }
+
+    const spendingUpgrade = rcl === 1 || !hasWork;
+    const spendPower = (spendingUpgrade ? upgradePower : buildPower) * work;
+    const range = estimateDroneWorkRange(room, hasWork && rcl > 1);
+    const spendTicks = Math.max(1, Math.ceil(carryEach / Math.max(1, spendPower)));
+    const pickupRate = carryEach / (1 + 2 * range + spendTicks);
+
+    let sitters = selfSlots;
+    if (selfHarvestRate > 0) {
+        sitters = Math.min(sitters, Math.max(1, Math.ceil(selfHarvestRate / (work * harvestPower))));
+    } else {
+        sitters = 0;
+    }
+
+    const haulRate = selfHarvestRate || dropRate;
+    let pickups;
+    if (haulRate > 0 && pickupRate > 0) {
+        pickups = Math.max(1, Math.ceil(haulRate / pickupRate));
+    } else {
+        pickups = hasWork ? 2 : 1;
+        sitters = 0;
+    }
+    if (droppedEnergyNearSources(room) >= 100) pickups++;
+    if (hasCriticalBuilds) pickups = Math.max(pickups, 2);
+
+    let count = sitters + pickups;
+    if (rcl === 1 || selfSlots) count = Math.max(count, 3);
+
+    const cap = rcl <= 1 ? 6 : (rcl <= 2 ? 8 : 6);
+    return Math.max(1, Math.min(count, cap));
+}
+
 function buildUpgrader(gen) {
     const hasLink = !!liveControllerLink(gen.room);
     const hasContainer = !!liveControllerContainer(gen.room);
@@ -471,6 +621,7 @@ module.exports = {
     planShuttleForSource,
     maxStationaryUpgraderWork,
     planUpgraderNeed,
+    planEarlyDroneNeed,
     hubManagerCarry,
     hubManagerNeedsBiggerBody,
 };

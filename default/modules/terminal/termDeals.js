@@ -29,6 +29,9 @@ Object.assign(TerminalControl.prototype, {
         if (terminal.store.getFreeCapacity() < TERMINAL_CAPACITY * 0.2) return false;
 
         const energyPrice = this.getEnergyValue(globalOrders);
+        const from = terminal.room.name;
+        const transferFactor = dest => 1 - Math.exp(-Game.map.getRoomLinearDistance(from, dest) / 30);
+        const transactionCost = (amount, dest) => Math.ceil(amount * transferFactor(dest));
         const t0 = Game.cpu.getUsed();
         const tickLimit = (Game.cpu && Game.cpu.tickLimit) || 500;
         const hot = () => {
@@ -64,18 +67,18 @@ Object.assign(TerminalControl.prototype, {
 
             let amount = maxAmount;
             while (amount >= 10) {
-                if (terminal.store[RESOURCE_ENERGY] >= Game.market.calcTransactionCost(amount, terminal.room.name, highestBuy.roomName)) break;
+                if (terminal.store[RESOURCE_ENERGY] >= transactionCost(amount, highestBuy.roomName)) break;
                 amount = Math.floor(amount * 0.75);
             }
             if (amount < 10) continue;
 
-            let costToSell = Game.market.calcTransactionCost(amount, terminal.room.name, highestBuy.roomName) * energyPrice;
+            let costToSell = transactionCost(amount, highestBuy.roomName) * energyPrice;
             let netProfit = spread * amount - costToSell;
 
             const minArbitrageProfit = this.getCreditTrend() > 0 ? 100 : 150;
             if (netProfit <= minArbitrageProfit) continue;
 
-            const sellTxCost = Game.market.calcTransactionCost(amount, terminal.room.name, highestBuy.roomName);
+            const sellTxCost = transactionCost(amount, highestBuy.roomName);
             if (!canAffordSend(sellTxCost)) continue;
             if (Game.market.deal(highestBuy.id, amount, terminal.room.name) === OK) {
                 recordMarketEnergyCost(terminal.room.name, sellTxCost);
@@ -112,8 +115,8 @@ Object.assign(TerminalControl.prototype, {
 
             if (cheapSells.length > 0) {
                 let bestDeal = cheapSells.sort((a, b) => {
-                    let costA = Game.market.calcTransactionCost(100, terminal.room.name, a.roomName) * energyPrice / 100;
-                    let costB = Game.market.calcTransactionCost(100, terminal.room.name, b.roomName) * energyPrice / 100;
+                    let costA = transactionCost(100, a.roomName) * energyPrice / 100;
+                    let costB = transactionCost(100, b.roomName) * energyPrice / 100;
                     return (a.price + costA) - (b.price + costB);
                 })[0];
 
@@ -121,7 +124,7 @@ Object.assign(TerminalControl.prototype, {
 
                 let buyAmount = Math.min(bestDeal.remainingAmount, 1000);
                 let cost = (bestDeal.price * buyAmount);
-                let transCost = Game.market.calcTransactionCost(buyAmount, terminal.room.name, bestDeal.roomName);
+                let transCost = transactionCost(buyAmount, bestDeal.roomName);
 
                 if (cost < Memory._banker.spendingAccount && transCost < terminal.store[RESOURCE_ENERGY]
                     && canAffordSend(transCost) && canAffordCredits(cost, {allowNegativeTrend: true})) {

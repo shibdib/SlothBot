@@ -965,12 +965,16 @@ function unassignRoom(destination, logEntry, options = {}) {
 
 function getPriority(operationRoom) {
     const military = !!(Memory.targetRooms && Memory.targetRooms[operationRoom]);
-    const range = military ? empireDistance(operationRoom) : findClosestOwnedRoom(operationRoom, true);
-    const typeMulti = military ? 1 : 2;
     const op = Memory.targetRooms[operationRoom] || Memory.auxiliaryTargets[operationRoom];
     const colonyName = (op && op.assignedRoom) || findClosestOwnedRoom(operationRoom, false, 1);
     const colony = colonyName && Game.rooms[colonyName];
     const energyMulti = colony && usableEnergyState(colony) < 2 ? 1.5 : 1;
+    if (op && (op.sectorCrush || (typeof HOLD_SECTOR !== 'undefined' && HOLD_SECTOR
+        && typeof myRoomInSectorCheck === 'function' && myRoomInSectorCheck(operationRoom)))) {
+        return Math.round(PRIORITIES.priority * energyMulti * 10) / 10;
+    }
+    const range = military ? empireDistance(operationRoom) : findClosestOwnedRoom(operationRoom, true);
+    const typeMulti = military ? 1 : 2;
     return Math.round(empirePriority(range) * typeMulti * energyMulti * 10) / 10;
 }
 

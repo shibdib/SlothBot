@@ -92,51 +92,42 @@ let helpers = function () {
     };
 
     /**
-     * Check if two rooms share the same sector (5x5 grid)
+     * Highway-cell sector size. Screeps highways sit on multiples of 10;
+     * a sector is the 10×10 block between them (center at 5,5).
+     */
+    const SECTOR_SIZE = 10;
+
+    function sectorKey(coords) {
+        if (!coords || isNaN(coords.x) || isNaN(coords.y)) return null;
+        return (coords.x < 0 ? 'W' : 'E')
+            + Math.floor(Math.abs(coords.x) / SECTOR_SIZE)
+            + (coords.y < 0 ? 'S' : 'N')
+            + Math.floor(Math.abs(coords.y) / SECTOR_SIZE);
+    }
+
+    /**
+     * Check if two rooms share the same highway sector (10×10 cell).
      * @param {string} roomA - First room name (e.g., "E5N3")
      * @param {string} roomB - Second room name (e.g., "E7N4")
      * @returns {boolean}
      */
     global.sameSectorCheck = function (roomA, roomB) {
-        const coordsA = getRoomCoords(roomA);
-        const coordsB = getRoomCoords(roomB);
-        if (isNaN(coordsA.x) || isNaN(coordsA.y) || isNaN(coordsB.x) || isNaN(coordsB.y)) {
-            return false;
-        }
-        if ((coordsA.x < 0) !== (coordsB.x < 0) || (coordsA.y < 0) !== (coordsB.y < 0)) {
-            return false;
-        }
-        const sectorX_A = Math.floor(Math.abs(coordsA.x) / 5);
-        const sectorY_A = Math.floor(Math.abs(coordsA.y) / 5);
-        const sectorX_B = Math.floor(Math.abs(coordsB.x) / 5);
-        const sectorY_B = Math.floor(Math.abs(coordsB.y) / 5);
-        return sectorX_A === sectorX_B && sectorY_A === sectorY_B;
+        const keyA = sectorKey(getRoomCoords(roomA));
+        const keyB = sectorKey(getRoomCoords(roomB));
+        return !!(keyA && keyB && keyA === keyB);
     };
 
     /**
-     * Check if any owned room is in the same sector as the given room
+     * Check if any owned room is in the same highway sector as the given room.
      * @param {string} room - Room to compare against (e.g., "E5N3")
      * @returns {boolean}
      */
     global.myRoomInSectorCheck = function (room) {
-        const coords = getRoomCoords(room);
-        if (isNaN(coords.x) || isNaN(coords.y) || !Array.isArray(MY_ROOMS)) {
-            return false;
-        }
-        const sectorX = Math.floor(Math.abs(coords.x) / 5);
-        const sectorY = Math.floor(Math.abs(coords.y) / 5);
-        const xIsNegative = coords.x < 0;
-        const yIsNegative = coords.y < 0;
+        const key = sectorKey(getRoomCoords(room));
+        if (!key || !Array.isArray(MY_ROOMS)) return false;
         for (const myRoom of MY_ROOMS) {
-            const myCoords = getRoomCoords(myRoom);
-            if (isNaN(myCoords.x) || isNaN(myCoords.y)) continue;
-            if ((myCoords.x < 0) === xIsNegative && (myCoords.y < 0) === yIsNegative) {
-                const mySectorX = Math.floor(Math.abs(myCoords.x) / 5);
-                const mySectorY = Math.floor(Math.abs(myCoords.y) / 5);
-                if (sectorX === mySectorX && sectorY === mySectorY) {
-                    return true;
-                }
-            }
+            const myKey = sectorKey(getRoomCoords(myRoom));
+            if (myKey && myKey === key) return true;
         }
         return false;
     };

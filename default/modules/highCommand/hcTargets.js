@@ -8,10 +8,10 @@ const {getPriority, scoreOriginDistance, siegeOpLevel, isSiegeCounted} = require
 const {notifySiegeLaunch} = require('module.notifications');
 const {SIEGE_REQUIRED_BOOSTS, SIEGE_OPTIONAL_BOOSTS} = require('bodySiegeBoosts');
 
-function setTarget(room, operation, level = 1, military = true) {
+function setTarget(room, operation, level = 1, military = true, flags) {
     let cache = Memory.targetRooms || {};
     if (!military) cache = Memory.auxiliaryTargets || {};
-    cache[room] = {
+    const entry = {
         tick: Game.time,
         type: operation,
         level: level,
@@ -19,6 +19,11 @@ function setTarget(room, operation, level = 1, military = true) {
         // Sieges need more waves to break fortified rooms; harassment ops can cancel sooner
         waveLimit: operation === 'roomDenial' ? 12 : (operation === 'stronghold' ? 8 : 4)
     };
+    if (flags && flags.sectorCrush) entry.sectorCrush = true;
+    if ((flags && flags.camping) || (flags && flags.sectorCrush && operation === 'guard')) {
+        entry.camping = true;
+    }
+    cache[room] = entry;
     if (operation === 'remoteDenial') {
         const sm = INTEL[room] && INTEL[room].safemode;
         if (sm > Game.time) cache[room].dDay = sm;
@@ -32,7 +37,8 @@ function setTarget(room, operation, level = 1, military = true) {
     if (operation === 'roomDenial') notifySiegeLaunch(room);
     const dist = scoreOriginDistance(room, operation);
     const distLabel = Number.isFinite(dist) ? dist.toFixed(1) : '?';
-    return log.a(`${operation} operation planned for ${roomLink(room)} owned by ${INTEL[room].owner || 'N/A'} (Empire center ${distLabel} rooms)`, 'HIGH COMMAND: ');
+    const crushNote = entry.sectorCrush ? ' [sector crush]' : '';
+    return log.a(`${operation} operation planned for ${roomLink(room)} owned by ${INTEL[room].owner || 'N/A'} (Empire center ${distLabel} rooms)${crushNote}`, 'HIGH COMMAND: ');
 }
 
 /**
@@ -42,8 +48,11 @@ function setTarget(room, operation, level = 1, military = true) {
 function promoteToRoomDenial(roomName) {
     const intel = INTEL[roomName] || {};
     const existing = Memory.targetRooms && Memory.targetRooms[roomName];
+    const sectorCrush = !!(existing && existing.sectorCrush)
+        || (typeof HOLD_SECTOR !== 'undefined' && HOLD_SECTOR
+            && typeof myRoomInSectorCheck === 'function' && myRoomInSectorCheck(roomName));
     if (!existing) {
-        setTarget(roomName, 'roomDenial', siegeOpLevel(intel.towers));
+        setTarget(roomName, 'roomDenial', siegeOpLevel(intel.towers), true, {sectorCrush});
         return;
     }
     existing.type = 'roomDenial';
@@ -51,6 +60,8 @@ function promoteToRoomDenial(roomName) {
     existing.waveLimit = 12;
     existing.priority = getPriority(roomName, 'roomDenial');
     existing.tick = Game.time;
+    existing.camping = undefined;
+    if (sectorCrush) existing.sectorCrush = true;
     if (intel.towers) {
         existing.boosts = SIEGE_REQUIRED_BOOSTS.slice();
         existing.optionalBoosts = SIEGE_OPTIONAL_BOOSTS.slice();

@@ -14,6 +14,7 @@ const {
     warTargetUserSet,
     keepOffensiveOp,
     isSiegeCounted,
+    isSectorCrushOp,
 } = require('hcUtils');
 const {stampOperationCooldown} = require('hcTargets');
 const {notifySiegeEnd} = require('module.notifications');
@@ -28,6 +29,7 @@ function manageMilitary() {
     for (const key in Memory.targetRooms) {
         const op = Memory.targetRooms[key];
         if (!op) continue;
+        if (op.sectorCrush) continue;
         if (isSiegeCounted(op)) activeSiege++;
         else if (!['stronghold', 'nukes'].includes(op.type)) activeNonSiege++;
     }
@@ -130,7 +132,7 @@ function manageMilitary() {
 
             case 'guard':
                 staleMulti *= (target.level + 1);
-                if (target.camping) {
+                if (target.camping || isSectorCrushOp(target, key)) {
                     staleMulti = 9999;
                     const campIntel = INTEL[key];
                     if (campIntel && (!campIntel.owner || FRIENDLIES.includes(campIntel.owner))) {
@@ -140,6 +142,7 @@ function manageMilitary() {
                         activeNonSiege--;
                         continue;
                     }
+                    if (!target.camping && isSectorCrushOp(target, key)) target.camping = true;
                     break;
                 }
                 if (activeNonSiege > operationLimit) {
@@ -268,6 +271,7 @@ function trimOutsideSiegeRing(activeSiege, warTargetUsers) {
         const op = Memory.targetRooms[key];
         if (!op || op.manual || op.type !== 'roomDenial') continue;
         if (hasPendingNuke(op)) continue;
+        if (isSectorCrushOp(op, key)) continue;
         const dist = empireDistance(key);
         if (dist <= cap) inRing.push({key, op, dist});
         else outRing.push({key, op, dist});
@@ -291,6 +295,7 @@ function trimExcessSieges(activeSiege) {
         const op = Memory.targetRooms[key];
         if (!op || op.manual || op.type !== 'roomDenial') continue;
         if (hasPendingNuke(op)) continue;
+        if (isSectorCrushOp(op, key)) continue;
         sieges.push({key, op, dist: empireDistance(key)});
     }
     sieges.sort((a, b) => b.dist - a.dist);

@@ -101,21 +101,22 @@ function ownedRoomNeedsHelp(other, intel) {
 
 function findOwnedDefenseTarget(room) {
     const rooms = MY_ROOMS || [];
-    let best = null;
-    let bestDist = Infinity;
+    const needy = [];
     for (let i = 0; i < rooms.length; i++) {
         const r = rooms[i];
         if (r === room.name) continue;
         const other = Game.rooms[r];
         if (!ownedRoomNeedsHelp(other, INTEL[r])) continue;
-        if (!room.routeSafe(r, 3, 999, 15)) continue;
         const dist = Game.map.getRoomLinearDistance(room.name, r);
-        if (dist < bestDist) {
-            bestDist = dist;
-            best = r;
-        }
+        if (dist > 15) continue;
+        needy.push({name: r, dist});
     }
-    return best;
+    if (!needy.length) return null;
+    needy.sort((a, b) => a.dist - b.dist || (a.name < b.name ? -1 : 1));
+    for (let i = 0; i < needy.length; i++) {
+        if (room.routeSafe(needy[i].name, 3, 999, 15)) return needy[i].name;
+    }
+    return null;
 }
 
 function isClosestDefenseOrigin(room, dest) {

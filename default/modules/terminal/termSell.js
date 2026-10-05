@@ -7,7 +7,7 @@
 const {hasRoomOrder, hasEmpireOrder, recordCreatedOrder, ordersFor} = require('termCache');
 const {recordMarketEnergyCost, canAffordSend} = require('termBudget');
 const {recordTransferEnergyCost, markTerminalsUsed} = require('termTransfers');
-const {getRoomKeepAmount} = require('termKeep');
+const {getRoomKeepAmount, boostSet} = require('termKeep');
 
 const TerminalControl = require('termClass');
 
@@ -70,6 +70,7 @@ Object.assign(TerminalControl.prototype, {
         if (Game.market.credits <= 0) return false;
 
         let listed = false;
+        const boosts = boostSet();
         for (let resource of Object.keys(terminal.store)) {
             if (resource === RESOURCE_ENERGY || resource === RESOURCE_BATTERY) {
                 if (!this.allowEnergySell(terminal)) continue;
@@ -79,7 +80,7 @@ Object.assign(TerminalControl.prototype, {
             // One empire listing per resource. Surplus is already pipeline/keep-adjusted.
             if (hasEmpireOrder(myOrders, resource, ORDER_BUY)) continue;
             if (hasEmpireOrder(myOrders, resource, ORDER_SELL)) continue;
-            if ((!SELL_BOOSTS || terminal.room.level < 8) && ALL_BOOSTS.includes(resource)) continue;
+            if ((!SELL_BOOSTS || terminal.room.level < 8) && boosts && boosts.has(resource)) continue;
 
             let sellAmount = this.computeSellableAmount(terminal, resource);
             if (sellAmount < FIRE_SALE_MIN) continue;
@@ -130,15 +131,17 @@ Object.assign(TerminalControl.prototype, {
         const energy = terminal.store[RESOURCE_ENERGY] || 0;
         const energyPrice = this.getEnergyValue(globalOrders);
 
+        const transferFactor = destRoom => 1 - Math.exp(-Game.map.getRoomLinearDistance(from, destRoom) / 30);
+        const transactionCost = (amount, destRoom) => Math.ceil(amount * transferFactor(destRoom));
         const maxAffordable = (destRoom) => {
-            const factor = 1 - Math.exp(-Game.map.getRoomLinearDistance(from, destRoom) / 30);
+            const factor = transferFactor(destRoom);
             if (factor <= 0) return energy;
             return Math.floor(energy / factor);
         };
         const isHostile = roomName => INTEL[roomName] && HOSTILES.includes(INTEL[roomName].user);
 
         const netProfit = (order, amount) => {
-            const fee = Game.market.calcTransactionCost(amount, from, order.roomName);
+            const fee = transactionCost(amount, order.roomName);
             return amount * order.price - fee * energyPrice;
         };
 
@@ -150,11 +153,12 @@ Object.assign(TerminalControl.prototype, {
             return (terminal.store[b] || 0) - (terminal.store[a] || 0);
         });
 
+        const boosts = boostSet();
         for (const resource of sortedKeys) {
             if (resource === RESOURCE_OPS || resource === RESOURCE_POWER) continue;
             if ((resource === RESOURCE_ENERGY || resource === RESOURCE_BATTERY)
                 && !this.allowEnergySell(terminal)) continue;
-            if ((!SELL_BOOSTS || terminal.room.level < 8) && ALL_BOOSTS.includes(resource)) continue;
+            if ((!SELL_BOOSTS || terminal.room.level < 8) && boosts && boosts.has(resource)) continue;
 
             let sellAmount = this.computeSellableAmount(terminal, resource);
             if (sellAmount < FIRE_SALE_MIN) continue;
@@ -186,17 +190,17 @@ Object.assign(TerminalControl.prototype, {
             let amount = Math.min(sellAmount, best.remainingAmount);
             if (resource === RESOURCE_ENERGY) {
                 while (amount >= FIRE_SALE_MIN) {
-                    const fee = Game.market.calcTransactionCost(amount, from, best.roomName);
+                    const fee = transactionCost(amount, best.roomName);
                     if (amount + fee <= energy) break;
                     amount = Math.floor(amount * 0.75);
                 }
-            } else if (Game.market.calcTransactionCost(amount, from, best.roomName) > energy) {
+            } else if (transactionCost(amount, best.roomName) > energy) {
                 amount = maxAffordable(best.roomName);
             }
             if (amount < FIRE_SALE_MIN) continue;
             if (amount * best.price < 5) continue;
 
-            const txCost = Game.market.calcTransactionCost(amount, from, best.roomName);
+            const txCost = transactionCost(amount, best.roomName);
             if (!canAffordSend(txCost)) continue;
             if (Game.market.deal(best.id, amount, from) !== OK) continue;
 

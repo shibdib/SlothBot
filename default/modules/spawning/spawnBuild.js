@@ -29,11 +29,9 @@ function shuttleNeedsRenew(creep) {
 }
 
 function determineEnergyOrder(room) {
-    if (!room.hub || room.hub.x == null) {
-        const planner = require('module.roomPlanner');
-        planner.findHub(room);
-        if (!room.hub || room.hub.x == null) return false;
-    }
+    // Room.hub is the stored bunker only. Searching here re-ran ensureCoreHub
+    // every consume in rooms with no plan (~50 CPU, billed as spawn).
+    if (!room.hub || room.hub.x == null) return false;
     if (spawnState.energyOrder[room.name] && spawnState.orderStored[room.name] + 750 >= Game.time) return true;
 
     const sourceExtIds = new Set();
@@ -67,6 +65,14 @@ function updateRoomAndGlobalQueue(room, building) {
     }
 }
 
+function creepHasBoost(creep) {
+    const body = creep.body;
+    for (let i = 0; i < body.length; i++) {
+        if (body[i].boost) return true;
+    }
+    return false;
+}
+
 function renewNearbyCreepIfNeeded(room, availableSpawn) {
     const renewInfo = room.energyInfo;
     const renewTrend = (renewInfo && renewInfo.trend) || 0;
@@ -78,24 +84,29 @@ function renewNearbyCreepIfNeeded(room, availableSpawn) {
     if (!energyState) return;
     const strict = energyState < 2 || renewTrend < -3;
 
-    const nearbyCreeps = _.filter(room.myCreeps, c => {
-        if (!RENEW_ROLES.has(c.memory.role) || _.find(c.body, b => b.boost) || !c.pos.isNearTo(availableSpawn) || c.ticksToLive >= CREEP_LIFE_TIME) return false;
-        // Stale 0-MOVE hub managers must die so a larger RCL body can land.
-        if (c.memory.role === 'hubManager' && hubManagerNeedsBiggerBody(c)) return false;
-        if (!strict) return true;
-        // In strict/lean: renew income producers, the hub manager, and shuttles clearing source backlog
-        return c.memory.role === 'stationaryHarvester' || c.memory.role === 'hubManager' || shuttleNeedsRenew(c);
-    });
+    const creeps = room.myCreeps;
+    let creepToRenew = null;
+    let lowestTtl = Infinity;
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        const role = c.memory && c.memory.role;
+        if (!RENEW_ROLES.has(role)) continue;
+        if (creepHasBoost(c) || !c.pos.isNearTo(availableSpawn) || c.ticksToLive >= CREEP_LIFE_TIME) continue;
+        if (role === 'hubManager' && hubManagerNeedsBiggerBody(c)) continue;
+        if (strict && role !== 'stationaryHarvester' && role !== 'hubManager' && !shuttleNeedsRenew(c)) continue;
+        if (c.ticksToLive < lowestTtl) {
+            lowestTtl = c.ticksToLive;
+            creepToRenew = c;
+        }
+    }
+    if (!creepToRenew) return;
 
-    if (nearbyCreeps.length) {
-        const creepToRenew = _.min(nearbyCreeps, c => c.ticksToLive);
-        const before = availableSpawn.store[RESOURCE_ENERGY] || 0;
-        if (availableSpawn.renewCreep(creepToRenew) === OK) {
-            const after = availableSpawn.store[RESOURCE_ENERGY] || 0;
-            const cost = before - after;
-            if (cost > 0) {
-                if (global.bumpEnergyExpense) global.bumpEnergyExpense('renewal', room.name, cost);
-            }
+    const before = availableSpawn.store[RESOURCE_ENERGY] || 0;
+    if (availableSpawn.renewCreep(creepToRenew) === OK) {
+        const after = availableSpawn.store[RESOURCE_ENERGY] || 0;
+        const cost = before - after;
+        if (cost > 0) {
+            if (global.bumpEnergyExpense) global.bumpEnergyExpense('renewal', room.name, cost);
         }
     }
 }

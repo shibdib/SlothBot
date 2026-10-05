@@ -49,8 +49,7 @@ function roomDenialLaunchOk(intel) {
     if (NO_DIRECT_ATTACKS.includes(intel.owner)) return false;
     if (intel.safemode > Game.time) return false;
     if (!siegeLevel(intel.towers)) return false;
-    const crushNew = NEW_SPAWN_DENIAL && (intel.level || 0) <= 3;
-    if (!crushNew && (intel.lastSiege || 0) + ATTACK_COOLDOWN >= Game.time) return false;
+    if (!crushSkipsCooldown(intel) && (intel.lastSiege || 0) + ATTACK_COOLDOWN >= Game.time) return false;
     return true;
 }
 
@@ -58,8 +57,7 @@ const SIEGE_RING = 3;
 
 function roomSiegeLaunchable(intel) {
     if (!roomDenialLaunchOk(intel)) return false;
-    const crushNew = NEW_SPAWN_DENIAL && (intel.level || 0) <= 3;
-    if (!crushNew && (intel.lastOperation || 0) + ATTACK_COOLDOWN >= Game.time) return false;
+    if (!crushSkipsCooldown(intel) && (intel.lastOperation || 0) + ATTACK_COOLDOWN >= Game.time) return false;
     return true;
 }
 
@@ -81,14 +79,54 @@ function warTargetUserSet() {
     return set;
 }
 
+function isFreshSpawn(intel) {
+    return !!intel && (intel.level || 0) <= 3;
+}
+
+/**
+ * Non-friendly owner in a highway sector we occupy. Independent of WAR_TARGETS.
+ */
+function isSectorCrushRoom(intel, roomName) {
+    if (typeof HOLD_SECTOR === 'undefined' || !HOLD_SECTOR) return false;
+    if (!intel) return false;
+    const name = roomName || intel.name;
+    const owner = intelOwner(intel);
+    if (!name || !owner || owner === MY_USERNAME) return false;
+    if (intel.sk) return false;
+    if (typeof FRIENDLIES !== 'undefined' && FRIENDLIES.includes(owner)) return false;
+    if (typeof NO_DIRECT_ATTACKS !== 'undefined' && NO_DIRECT_ATTACKS.includes(owner)) return false;
+    if (checkForNap(owner)) return false;
+    if (typeof myRoomInSectorCheck !== 'function' || !myRoomInSectorCheck(name)) return false;
+    return true;
+}
+
+function isSectorCrushOp(op, roomName) {
+    if (op && op.sectorCrush) return true;
+    if (!roomName) return false;
+    const intel = typeof INTEL !== 'undefined' ? INTEL[roomName] : null;
+    return isSectorCrushRoom(intel, roomName);
+}
+
+/** Fresh RCL<=3: skip ATTACK_COOLDOWN in our sector, or globally when NEW_SPAWN_DENIAL. */
+function crushSkipsCooldown(intel, roomName) {
+    if (!isFreshSpawn(intel)) return false;
+    if (typeof NEW_SPAWN_DENIAL !== 'undefined' && NEW_SPAWN_DENIAL) return true;
+    return isSectorCrushRoom(intel, roomName);
+}
+
 /**
  * Start requires WAR_TARGETS (top 3). Cancel/safemode-convert is looser so
- * list flicker does not immediately drop a live op.
+ * list flicker does not immediately drop a live op. Sector crush stays until
+ * the room is unowned even if the owner falls off the war list.
  */
 function keepOffensiveOp(owner, roomName, warUsers) {
     if (!owner) return false;
     if (warUsers && warUsers.has(owner)) return true;
     if (typeof THREATS !== 'undefined' && THREATS && THREATS.includes(owner)) return true;
+    if (typeof HOLD_SECTOR !== 'undefined' && HOLD_SECTOR
+        && roomName && typeof myRoomInSectorCheck === 'function' && myRoomInSectorCheck(roomName)) {
+        return true;
+    }
     const bubble = typeof DEFENSIVE_BUBBLE !== 'undefined' ? DEFENSIVE_BUBBLE : 1;
     const dist = empireDistance(roomName);
     return Number.isFinite(dist) && dist <= bubble;
@@ -248,7 +286,7 @@ function scoreTarget(roomName, type) {
     const strengthGap = userStrength(r.owner) - (global.MY_STRENGTH || MAX_LEVEL);
     if (strengthGap > 0) score += strengthGap * distance * 8;
 
-    if (HOLD_SECTOR && myRoomInSectorCheck(roomName)) score -= 150;
+    if (HOLD_SECTOR && myRoomInSectorCheck(roomName)) score -= 2000;
     score += Math.max(0, (Game.time - (r.cached || 0)) / 100);
 
     return score;
@@ -292,6 +330,10 @@ function empirePriority(range) {
 }
 
 function getPriority(room, type) {
+    if (typeof HOLD_SECTOR !== 'undefined' && HOLD_SECTOR
+        && typeof myRoomInSectorCheck === 'function' && myRoomInSectorCheck(room)) {
+        return PRIORITIES.priority;
+    }
     return empirePriority(scoreOriginDistance(room, type));
 }
 
@@ -555,5 +597,9 @@ module.exports = {
     warTargetUserSet,
     keepOffensiveOp,
     isSiegeCounted,
+    isFreshSpawn,
+    isSectorCrushRoom,
+    isSectorCrushOp,
+    crushSkipsCooldown,
 
 };

@@ -59,6 +59,23 @@ function compressionInputStock(room, resource) {
     return n;
 }
 
+// Hungry dest for energy export. Never call dest.store / dest.energyState:
+// those scan every store structure in rooms the colony shuffle has not
+// visited yet (factory 85 on the first producing room).
+function destLooksEnergyHungry(dest) {
+    if (dest._energyStateTick === Game.time && dest._energyStateCached != null) {
+        return dest._energyStateCached < 2;
+    }
+    if (dest._usableEnergyTick === Game.time && dest._usableEnergyState != null) {
+        return dest._usableEnergyState < 2;
+    }
+    const warehouse = (dest.storage ? dest.storage.store[RESOURCE_ENERGY] || 0 : 0)
+        + (dest.terminal.store[RESOURCE_ENERGY] || 0);
+    const target = colonyRawEnergyTarget(dest);
+    if (!(target > 0)) return false;
+    return warehouse < target;
+}
+
 class FactoryControl {
     constructor() {
     }
@@ -127,8 +144,9 @@ class FactoryControl {
                 if (name === room.name) continue;
                 const dest = Game.rooms[name];
                 if (!dest || !dest.terminal) continue;
-                if (!FactoryControl.needsBatteryUnpack(dest) && dest.energyState >= 2) continue;
-                if (Game.market.calcTransactionCost(amount, room.name, name) < amount * 0.25) {
+                if (!destLooksEnergyHungry(dest)) continue;
+                const factor = 1 - Math.exp(-Game.map.getRoomLinearDistance(room.name, name) / 30);
+                if (Math.ceil(amount * factor) < amount * 0.25) {
                     ok = true;
                     break;
                 }
@@ -265,9 +283,19 @@ class FactoryControl {
 
         // Continue uses shouldStop only. isValidProductionTarget is the start gate;
         // applying its stockpile cap here would abort unpack at 25% of keep.
+        // Cooldown ticks cannot produce; skip the store/recipe walk unless an
+        // energy recipe's usable-energy fingerprint changed.
         if (factory.memory.producing) {
-            if (this.shouldStopProduction(room, factory)) {
-                this.clearProduction(factory);
+            const producing = factory.memory.producing;
+            const energyRecipe = producing === RESOURCE_ENERGY || producing === RESOURCE_BATTERY;
+            const energyFp = `${FactoryControl.usableEnergyState(room)}|${Math.floor((room.rawEnergy || 0) / 2000)}`;
+            const skipStop = factory.cooldown && (!energyRecipe || room._factoryStopFp === energyFp);
+            if (!skipStop) {
+                if (this.shouldStopProduction(room, factory)) {
+                    this.clearProduction(factory);
+                } else {
+                    room._factoryStopFp = energyFp;
+                }
             }
         }
 
@@ -284,7 +312,15 @@ class FactoryControl {
 
         // Decide on new production if not currently producing
         if (!factory.memory.producing) {
-            this.decideProduction(room, factory, factoryLevel);
+            const st = room.storage ? room.storage.store.getUsedCapacity() : 0;
+            const tm = room.terminal ? room.terminal.store.getUsedCapacity() : 0;
+            const fc = factory.store.getUsedCapacity();
+            const invFp = `${st}|${tm}|${fc}|${room.energyState}|${Math.floor((room.rawEnergy || 0) / 2000)}`;
+            if (room._factoryNoRecipeFp !== invFp) {
+                this.decideProduction(room, factory, factoryLevel);
+                if (!factory.memory.producing) room._factoryNoRecipeFp = invFp;
+                else delete room._factoryNoRecipeFp;
+            }
         }
 
         // Produce if still selected. Do not re-apply isValid start caps here.

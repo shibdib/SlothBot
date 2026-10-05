@@ -335,6 +335,25 @@ class ObserverControl {
             const r = INTEL[rName];
             if (r) add(rName, 95);
         }
+        if (typeof HOLD_SECTOR !== 'undefined' && HOLD_SECTOR && idx.byOwner
+            && typeof myRoomInSectorCheck === 'function') {
+            const friendSet = typeof FRIENDLIES !== 'undefined' ? FRIENDLIES : [];
+            for (const owner in idx.byOwner) {
+                if (!owner || owner === MY_USERNAME || friendSet.includes(owner)) continue;
+                if (owner === 'Invader' || owner === 'Source Keeper') continue;
+                const list = idx.byOwner[owner];
+                if (!list) continue;
+                for (let i = 0; i < list.length; i++) {
+                    const r = list[i];
+                    if (!r || !r.name || r.owner !== owner) continue;
+                    if (!myRoomInSectorCheck(r.name)) continue;
+                    const fresh = (r.level || 0) <= 3;
+                    if (r.ownerChanged || fresh) add(r.name, 96);
+                    else if (isIntelStale(r, currentTime) || needsHeavyIntel(r, currentTime)) add(r.name, 93);
+                    else add(r.name, 86);
+                }
+            }
+        }
         for (const rName of (idx.threats || [])) {
             const r = INTEL[rName];
             if (r && r.threatLevel > 3) add(rName, 82);
