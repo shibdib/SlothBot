@@ -26,6 +26,8 @@ const {relocateHubObserver} = require('planCore');
 const SECOND_WALLER_WORK = 30;
 const DEFENDER_MAX = 6;
 const PLAYER_HOSTILE_PARTS = [ATTACK, RANGED_ATTACK, WORK, CLAIM];
+// Same lead as defense.js safeModeManager. Enough ticks to form a real wave.
+const SAFEMODE_DEFENDER_LEAD = 750;
 
 function creepHasDefenseParts(creep) {
     if (!creep) return false;
@@ -79,7 +81,15 @@ function neighborDefenseThreat(room) {
     return adjacentArmedThreat(room);
 }
 
+function comfortableOwnSafeMode(room) {
+    const sm = room.controller && room.controller.safeMode;
+    return !!(sm && sm > SAFEMODE_DEFENDER_LEAD);
+}
+
 function defenderCountFor(room) {
+    if (comfortableOwnSafeMode(room)) {
+        return (room.hostileCreeps || []).length > 0 ? 1 : 0;
+    }
     const armed = countArmedHostiles(room);
     if (armed) return Math.min(DEFENDER_MAX, Math.max(2, armed));
     const intel = INTEL[room.name];
@@ -90,6 +100,17 @@ function defenderCountFor(room) {
 
 function queueRoomDefenders(room) {
     if (!room || !room.controller || !room.controller.my) return;
+    if (comfortableOwnSafeMode(room)) {
+        const needed = defenderCountFor(room);
+        clearRoomRoleQueue(room.name, 'defender');
+        if (!needed) return;
+        queueCreepIfNeeded({
+            room, role: 'defender',
+            priority: PRIORITIES.defender,
+            numberNeeded: needed,
+        });
+        return;
+    }
     const live = liveDefenseThreat(room);
     const neighbor = !live && neighborDefenseThreat(room);
     if (!live && !neighbor) {

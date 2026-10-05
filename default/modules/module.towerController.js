@@ -148,7 +148,9 @@ module.exports.towerController = function (room) {
         const roomDrain = drainState[cacheKey];
 
         let attacked = false;
-        if (cache.hasHostiles) {
+        // Safemode blocks hostile actions, not tower shots. Healers still soak
+        // and drain energy, so do not chase kills — a defender cleans up.
+        if (cache.hasHostiles && !ownSafeModeActive(room)) {
             const pick = findBestTarget(room, towers, cache.hostiles, roomDrain, room.friendlyCreeps);
             if (pick && pick.target) {
                 updateDrainTracking(roomDrain, pick.target, currentTime, pick.expectProgress);
@@ -224,6 +226,11 @@ module.exports.towerController = function (room) {
         }
     }
 };
+
+function ownSafeModeActive(room) {
+    const controller = room && room.controller;
+    return !!(controller && controller.safeMode && controller.my);
+}
 
 function wallerClaimedTargetIds(room) {
     const ids = new Set();

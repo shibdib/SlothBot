@@ -145,6 +145,16 @@ function isValidHostileTarget(target) {
     return true;
 }
 
+/** Hostiles cannot act in our safemode. Close and kill — no ramparts or kiting. */
+function ownSafeModeActive(room) {
+    const controller = room && room.controller;
+    return !!(controller && controller.safeMode && (controller.my || room.user === MY_USERNAME));
+}
+
+function clearAssignedRampart(creep) {
+    if (creep && creep.memory && creep.memory.assignedRampart) delete creep.memory.assignedRampart;
+}
+
 /*
  * Copyright for Bob "Shibdib" Sardinia - See license file for more information,(c) 2023.
  *
@@ -195,6 +205,12 @@ Object.defineProperty(Creep.prototype, 'combatPower', {
 
 Creep.prototype.handleMilitaryCreep = function (barrier = false, rampart = true, ignoreBorder = true, guardLocation = undefined, guardRange = 8) {
     if (this.room.controller?.safeMode && this.room.user !== MY_USERNAME) return false;
+
+    if (ownSafeModeActive(this.room)) {
+        rampart = false;
+        ignoreBorder = false;
+        clearAssignedRampart(this);
+    }
 
     if (this.hasActiveBodyparts(HEAL)) this.healInRange();
 
@@ -482,13 +498,16 @@ Creep.prototype.attackHostile = function (hostile) {
     const lastRange = this.memory.lastRange || range;
     this.memory.lastRange = range;
 
+    const reckless = ownSafeModeActive(this.room);
     let moveTarget = hostile;
 
-    const rampartCover = this.pos.findClosestByPath(this.room.ramparts, {
-        filter: r => structMy(r) && !r.pos.checkForObstacleStructure() && !r.pos.checkForConstructionSites() &&
-            (!r.pos.checkForCreep() || r.pos.isEqualTo(this.pos)) && r.pos.getRangeTo(hostile) <= 1
-    });
-    if (rampartCover) moveTarget = rampartCover;
+    if (!reckless) {
+        const rampartCover = this.pos.findClosestByPath(this.room.ramparts, {
+            filter: r => structMy(r) && !r.pos.checkForObstacleStructure() && !r.pos.checkForConstructionSites() &&
+                (!r.pos.checkForCreep() || r.pos.isEqualTo(this.pos)) && r.pos.getRangeTo(hostile) <= 1
+        });
+        if (rampartCover) moveTarget = rampartCover;
+    }
 
     if (this.hasActiveBodyparts(RANGED_ATTACK) && range <= 3) {
         const nearby = this.pos.findInRange(this.room.hostileCreeps, 2);
@@ -508,8 +527,7 @@ Creep.prototype.attackHostile = function (hostile) {
             return true;
         }
         if (range > 1) {
-            // Only kite when truly disadvantaged
-            if (hostile instanceof Creep && range >= lastRange &&
+            if (!reckless && hostile instanceof Creep && range >= lastRange &&
                 hostile.hasActiveBodyparts(RANGED_ATTACK) && this.hits < this.hitsMax * 0.75) {
                 this.memory.kiteCount = (this.memory.kiteCount || 0) + 1;
                 if (this.memory.kiteCount > 4 || this.hits < this.hitsMax * 0.5) {
@@ -709,6 +727,10 @@ function moveAlongRamparts(creep, destPos) {
 }
 
 Creep.prototype.fightFromRampart = function (hostile = undefined) {
+    if (ownSafeModeActive(this.room)) {
+        clearAssignedRampart(this);
+        return false;
+    }
     const target = hostile || this.findClosestEnemy(false, true);
     if (!target || !isValidHostileTarget(target) || !target.pos || !(this.hasActiveBodyparts(ATTACK) || this.hasActiveBodyparts(RANGED_ATTACK))) return false;
 
@@ -729,6 +751,7 @@ Creep.prototype.fightFromRampart = function (hostile = undefined) {
 
 function stepAwayFromTarget(creep, target) {
     if (!creep.hasActiveBodyparts(MOVE) || creep.fatigue || creep.pos.checkForRampart()) return false;
+    if (ownSafeModeActive(creep.room)) return false;
     const pos = creep.pos;
     const current = pos.getRangeTo(target);
     const terrain = Game.map.getRoomTerrain(pos.roomName);
@@ -759,8 +782,9 @@ Creep.prototype.fightRanged = function (target) {
     if (!target || !isValidHostileTarget(target) || !this.hasActiveBodyparts(RANGED_ATTACK)) return false;
 
     const range = this.pos.getRangeTo(target);
+    const reckless = ownSafeModeActive(this.room);
 
-    if (MY_ROOMS.includes(this.room.name)) {
+    if (!reckless && MY_ROOMS.includes(this.room.name)) {
         const rampartCover = selectStickyFightingRampart(this, target);
         if (rampartCover) {
             if (!this.pos.isEqualTo(rampartCover.pos)) moveAlongRamparts(this, rampartCover.pos);
@@ -783,7 +807,7 @@ Creep.prototype.fightRanged = function (target) {
         return true;
     }
 
-    if (!MY_ROOMS.includes(this.room.name)) {
+    if (!reckless && !MY_ROOMS.includes(this.room.name)) {
         const dangerTower = this.room.impassibleStructures.find(s =>
             s.structureType === STRUCTURE_TOWER && isStructureCombatHostile(s) &&
             s.isActive() && s.store[RESOURCE_ENERGY] >= TOWER_ENERGY_COST && this.pos.getRangeTo(s) <= 5
@@ -802,13 +826,13 @@ Creep.prototype.fightRanged = function (target) {
     const targetOnEdge = target.pos && (target.pos.x <= 1 || target.pos.x >= 48
         || target.pos.y <= 1 || target.pos.y >= 48);
     // Assigned dest: do not walk onto the portal to finish a flee.
-    const targetRange = (armedCreep || (defendDest && targetOnEdge)) ? 3 : 1;
+    const targetRange = reckless ? 1 : ((armedCreep || (defendDest && targetOnEdge)) ? 3 : 1);
 
     if (range <= targetRange) {
         const nearby = this.pos.findInRange(this.room.hostileCreeps, 2);
         if (nearby.length >= 2) this.rangedMassAttack();
         else this.rangedAttack(target);
-        if (range < targetRange) stepAwayFromTarget(this, target);
+        if (!reckless && range < targetRange) stepAwayFromTarget(this, target);
     } else {
         this.shibMove(target, {range: targetRange});
         this.attackInRange();
@@ -1032,6 +1056,7 @@ function parkOffExit(creep) {
 
 Creep.prototype.canIWin = function (range = 50, inbound = undefined) {
     if (this.room.controller?.safeMode && this.room.controller.owner?.username !== MY_USERNAME) return false;
+    if (ownSafeModeActive(this.room)) return true;
     if (this.room.name === this.memory.colony || !roomHasResolvableCombatThreat(this.room)) return true;
     if (!INTEL[this.room.name]) return true;
 
@@ -1119,6 +1144,16 @@ Creep.prototype.moveToRoomExit = function (towardRoom) {
 };
 
 Creep.prototype.findDefensivePosition = function (target) {
+    if (ownSafeModeActive(this.room)) {
+        clearAssignedRampart(this);
+        if ((this.room.hostileCreeps || []).length) return false;
+        if (!MY_ROOMS.includes(this.room.name)) return true;
+        const fallback = new RoomPosition(25, 25, this.room.name);
+        if (this.pos.getRangeTo(fallback) <= 12) this.idleFor(5);
+        else this.shibMove(fallback, {range: 12});
+        return true;
+    }
+
     if (target && target !== this && target.id !== this.id) return this.fightFromRampart(target);
 
     const rampart = getAssignedRampart(this);
