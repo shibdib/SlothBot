@@ -582,7 +582,7 @@ function stampThoriumIntel(room, intel) {
 function isPossibleClaimIntel(intel) {
     if (!intel || intel.owner) return false;
     if (intel.obstacles) return false;
-    return !!(intel.hubCheck || intel.sources === 2);
+    return intel.sources === 2;
 }
 
 function needsThoriumIntel(intel) {

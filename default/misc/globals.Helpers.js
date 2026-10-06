@@ -859,6 +859,8 @@ let helpers = function () {
 
     function intelIndexClaimCandidate(r, ct, roomName) {
         if (!r || !r.hubCheck || r.owner) return false;
+        // 1-source rooms are remotes, not colonies. No next-door-source exception.
+        if (r.sources !== 2) return false;
         if (!r.cached || r.cached + 10000 <= ct) return false;
         if (r.noClaim && r.noClaim >= ct) return false;
         const name = roomName || r.name;

@@ -58,9 +58,9 @@ class ExpansionControl {
     }
 
     /**
-     * Sticky claim targets must stay valid: not owned, not hostile-reserved,
-     * not our remote, not an ally natural remote, and not past lifetime.
-     * FORCE_CLAIM bypasses remote/ally gates (manual override).
+     * Sticky claim targets must stay valid: two sources, not owned, not
+     * hostile-reserved, not our remote, not an ally natural remote, and not
+     * past lifetime. FORCE_CLAIM bypasses remote/ally/source gates (manual).
      */
     isClaimTargetStillValid(roomName, {allowForce = false} = {}) {
         if (Memory.noClaim && Memory.noClaim.includes(roomName)) return false;
@@ -75,6 +75,7 @@ class ExpansionControl {
         const targetIntel = INTEL[roomName];
         if (!targetIntel) return false;
         if (targetIntel.owner) return false;
+        if (targetIntel.sources !== 2) return false;
 
         const hostileReservation = targetIntel.reservation &&
             targetIntel.reservation !== MY_USERNAME && targetIntel.reservation !== 'Invader';
@@ -106,8 +107,8 @@ class ExpansionControl {
     }
 
     /**
-     * Drop queued claim/rebuild missions that violate own-remote or ally-remote rules.
-     * FORCE_CLAIM rooms are left alone.
+     * Drop queued claim/rebuild missions that violate source, own-remote, or
+     * ally-remote rules. FORCE_CLAIM rooms are left alone.
      */
     purgeInvalidClaimMissions() {
         const targets = Memory.auxiliaryTargets;
@@ -126,6 +127,12 @@ class ExpansionControl {
 
             const intel = INTEL[roomName];
             if (intel && intel.owner === MY_USERNAME) continue; // already claimed — let op finish/clean
+
+            if (intel && intel.sources !== 2) {
+                log.a(`Canceling ${t.type} mission for ${roomLink(roomName)}: sources=${intel.sources} (need 2)`, 'EXPANSION CONTROL:');
+                delete targets[roomName];
+                continue;
+            }
 
             const ownRemote = this.getOwnRemoteBlock(intel || {}, roomName);
             const allyRemote = this.getAllyRemoteBlock(roomName);
@@ -179,6 +186,7 @@ class ExpansionControl {
         const intel = INTEL[roomName];
         if (!intel) return 'no intel';
         if (intel.owner) return `owned by ${intel.owner}`;
+        if (intel.sources !== 2) return `sources=${intel.sources} (need 2)`;
         if (intel.reservation && intel.reservation !== MY_USERNAME && intel.reservation !== 'Invader') {
             return `reserved by ${intel.reservation}`;
         }
@@ -202,6 +210,7 @@ class ExpansionControl {
             for (const roomName of idx.claimCandidates) {
                 const room = INTEL[roomName];
                 if (!room) continue;
+                if (room.sources !== 2) continue;
                 if (Memory.noClaim && Memory.noClaim.includes(roomName)) continue;
                 if (this.checkNeighboringRooms(room.name) && findClosestOwnedRoom(room.name, true) <= 14) {
                     worthy.push(room);
@@ -211,6 +220,7 @@ class ExpansionControl {
             for (const roomName in INTEL) {
                 const room = INTEL[roomName];
                 if (!room || !room.hubCheck || room.owner) continue;
+                if (room.sources !== 2) continue;
                 if (room.cached + 10000 <= Game.time) continue;
                 if (room.noClaim && room.noClaim >= Game.time) continue;
                 if (Memory.noClaim && Memory.noClaim.includes(roomName)) continue;
@@ -402,6 +412,10 @@ class ExpansionControl {
     calculateRoomScore(room, friendlyRooms, enemyRooms) {
         let score = 10000;
 
+        if (room.sources !== 2) {
+            return {rejectReason: `sources=${room.sources} (need 2)`};
+        }
+
         if (room.failedClaim) {
             if (room.failedClaim >= 5) {
                 return {rejectReason: `failedClaim=${room.failedClaim} (>=5)`};
@@ -564,9 +578,13 @@ class ExpansionControl {
             return;
         }
 
-        // Final gate before launching (skip remote/ally gates only for FORCE_CLAIM)
+        // Final gate before launching (skip remote/ally/source gates only for FORCE_CLAIM)
         if (!(FORCE_CLAIM && roomName === FORCE_CLAIM)) {
             const intel = INTEL[roomName];
+            if (!intel || intel.sources !== 2) {
+                this.clearClaimTarget(!intel ? 'no intel' : `sources=${intel.sources} (need 2)`);
+                return;
+            }
             const ownRemote = this.getOwnRemoteBlock(intel || {}, roomName);
             if (ownRemote) {
                 this.clearClaimTarget(ownRemote.rejectReason);
@@ -629,7 +647,7 @@ class ExpansionControl {
             ? [...idx.claimCandidates]
             : Object.keys(INTEL).filter((name) => {
                 const room = INTEL[name];
-                return room && room.hubCheck && !room.owner && (!room.cached || room.cached + 10000 > Game.time);
+                return room && room.hubCheck && room.sources === 2 && !room.owner && (!room.cached || room.cached + 10000 > Game.time);
             });
 
         const worthyReject = {};

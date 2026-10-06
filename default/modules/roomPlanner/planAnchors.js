@@ -69,6 +69,15 @@ const HUB_SEARCH_MAX = 42;
 const HUB_SEARCH_FAIL_COOLDOWN = 500;
 const HUB_SEAL_WEIGHT = 4;
 const HUB_SECTOR_WEIGHT = 10;
+// Core stamp is cheby 1. Reaching cheby 3 means a creep left the spawn cluster.
+const SPAWN_EGRESS_CHEBY = 3;
+const SPAWN_EGRESS_BFS_CHEBY = 4;
+// 4x4 footprint: core + spawn apron (north) + one column east of storage.
+// All 16 tiles must be open — an extra column on the other side does not count.
+const HUB_BLOCK_DX0 = -1;
+const HUB_BLOCK_DX1 = 2;
+const HUB_BLOCK_DY0 = -2;
+const HUB_BLOCK_DY1 = 1;
 // Fallback ring around the hub when no seal exists yet (RCL < bunker).
 const TOWER_HUB_MIN_DIST = 2;
 const TOWER_HUB_FALLBACK_MIN_DIST = 4;
@@ -325,9 +334,106 @@ function coreStampsTerrainValid(room, x, y, options, anchors) {
     return true;
 }
 
+function coreObstacleKeys(hub) {
+    const keys = new Set();
+    if (!hub) return keys;
+    for (let e = 0; e < coreTemplate.length; e++) {
+        const entry = coreTemplate[e];
+        if (!entry || !OBSTACLE_OBJECT_TYPES.includes(entry.structureType)) continue;
+        const pos = entry.pos || [];
+        for (let p = 0; p < pos.length; p++) {
+            keys.add((hub.x + pos[p].x) + ',' + (hub.y + pos[p].y));
+        }
+    }
+    return keys;
+}
+
+function spawnOffsets() {
+    for (let e = 0; e < coreTemplate.length; e++) {
+        if (coreTemplate[e].structureType === STRUCTURE_SPAWN) return coreTemplate[e].pos || [];
+    }
+    return [];
+}
+
+/**
+ * Dynamic hub is a 4x4 block of open terrain (hub at (1,2) in that block):
+ *   x = hub-1 .. hub+2
+ *   y = hub-2 .. hub+1
+ * That is the 3x3 core, the spawn apron, and the column east of storage.
+ */
+function coreBlockOpen(hub, anchors) {
+    if (!hub || !anchors || !anchors.terrain) return false;
+    const terrain = anchors.terrain;
+    for (let dx = HUB_BLOCK_DX0; dx <= HUB_BLOCK_DX1; dx++) {
+        const x = hub.x + dx;
+        if (x < 2 || x > 47) return false;
+        for (let dy = HUB_BLOCK_DY0; dy <= HUB_BLOCK_DY1; dy++) {
+            const y = hub.y + dy;
+            if (y < 2 || y > 47) return false;
+            if (terrain.get(x, y) === TERRAIN_MASK_WALL) return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * After the core stamp lands, each spawn is boxed by the other stamps. Creeps
+ * must walk off a spawn onto open ground and out of the cluster. A pocket
+ * with open stamp tiles but walls on the apron traps every spawn.
+ */
+function coreHasSpawnEgress(hub, anchors) {
+    if (!hub || !anchors || !anchors.terrain) return false;
+    const terrain = anchors.terrain;
+    const blocked = coreObstacleKeys(hub);
+    const offs = spawnOffsets();
+    const seen = new Set();
+    const q = [];
+    for (let i = 0; i < offs.length; i++) {
+        const sx = hub.x + offs[i].x;
+        const sy = hub.y + offs[i].y;
+        for (let dx = -1; dx <= 1; dx++) {
+            for (let dy = -1; dy <= 1; dy++) {
+                if (!dx && !dy) continue;
+                const x = sx + dx;
+                const y = sy + dy;
+                if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+                if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
+                const key = x + ',' + y;
+                if (blocked.has(key) || seen.has(key)) continue;
+                seen.add(key);
+                q.push(x, y);
+            }
+        }
+    }
+    if (!q.length) return false;
+    let qi = 0;
+    while (qi < q.length) {
+        const x = q[qi++];
+        const y = q[qi++];
+        if (Math.max(Math.abs(x - hub.x), Math.abs(y - hub.y)) >= SPAWN_EGRESS_CHEBY) return true;
+        for (let dx = -1; dx <= 1; dx++) {
+            for (let dy = -1; dy <= 1; dy++) {
+                if (!dx && !dy) continue;
+                const nx = x + dx;
+                const ny = y + dy;
+                if (Math.max(Math.abs(nx - hub.x), Math.abs(ny - hub.y)) > SPAWN_EGRESS_BFS_CHEBY) continue;
+                if (nx < 1 || nx > 48 || ny < 1 || ny > 48) continue;
+                if (terrain.get(nx, ny) === TERRAIN_MASK_WALL) continue;
+                const key = nx + ',' + ny;
+                if (blocked.has(key) || seen.has(key)) continue;
+                seen.add(key);
+                q.push(nx, ny);
+            }
+        }
+    }
+    return false;
+}
+
 function coreHubFitsAt(room, hub) {
     if (!hub || !isOpenHubTile(room, hub.x, hub.y)) return false;
-    return coreStampsTerrainValid(room, hub.x, hub.y, {requireLink: false});
+    const anchors = hubSearchAnchors(room);
+    if (!coreStampsTerrainValid(room, hub.x, hub.y, {requireLink: false}, anchors)) return false;
+    return coreBlockOpen(hub, anchors);
 }
 
 function coreCandidateDistanceOk(room, x, y, sources) {
@@ -354,6 +460,7 @@ function coreLayoutCanFit(room) {
             if (!hubLinkTileBuildable(room, {x, y})) continue;
             if (!coreStampsTerrainValid(room, x, y, {requireLink: true}, anchors)) continue;
             if (!coreCandidateDistanceOk(room, x, y, sources)) continue;
+            if (!coreBlockOpen({x, y}, anchors)) continue;
             return true;
         }
     }
@@ -379,6 +486,7 @@ function pickHubNearSpawn(room, spawn) {
         const p = preferred[i];
         if (!hubTileClearOfObstacles(room, p.x, p.y)) continue;
         if (isValidHubPosition(p, room, sources, anchors)) return {hub: p, dynamic: false};
+        if (!coreBlockOpen(p, anchors)) continue;
         if (!fallback) fallback = {hub: p, dynamic: true};
     }
     return fallback;
@@ -453,6 +561,10 @@ function maybeSnapHubToLiveCollar(room) {
     room.memory.hubCollarSnapTick = Game.time + HUB_COLLAR_SNAP_COOLDOWN;
 
     const keepDynamic = !!(room.memory.dynamicLayout || inferred.dynamic);
+    if (keepDynamic && inferred.from === 'spawn'
+        && !coreBlockOpen(inferred.hub, hubSearchAnchors(room))) {
+        return false;
+    }
     if (keepDynamic) clearDynamicLayoutMemory(room);
     commitCoreHub(room, inferred.hub, keepDynamic ? {dynamicLayout: true} : undefined);
     if (typeof log !== 'undefined' && log.a) {
@@ -489,6 +601,7 @@ function maybePromoteUnfitStampToDynamic(room) {
     if (getPlanMode(room) === 'dynamic') return false;
     const hub = resolveHub(room);
     if (!hub || isValidHubPosition(hub, room)) return false;
+    if (!coreBlockOpen(hub, hubSearchAnchors(room))) return false;
     clearDynamicLayoutMemory(room);
     const ok = commitCoreHub(room, hub, {dynamicLayout: true});
     if (ok && typeof log !== 'undefined' && log.a) {
@@ -532,30 +645,63 @@ function reclassifyHub(room) {
     };
 }
 
-function hubEconomyParts(room, p, sources) {
-    let nearest = Infinity;
+function hubAnchorPoints(room, sources) {
+    const pts = [];
     const list = sources || [];
     for (let i = 0; i < list.length; i++) {
         const src = list[i];
         if (!src) continue;
-        const d = xyCheby(p.x, p.y, src);
-        if (d < nearest) nearest = d;
+        const pos = src.pos || src;
+        if (pos && pos.x != null) pts.push(pos);
     }
-    const sourceDist = (nearest === Infinity ? 25 : nearest) * 2;
-    const controllerDist = room.controller ? xyCheby(p.x, p.y, room.controller.pos) * 1.5 : 0;
-    const edgeBonus = Math.min(p.x, 49 - p.x, p.y, 49 - p.y) * 0.3;
+    if (room.controller && room.controller.pos) pts.push(room.controller.pos);
+    return pts;
+}
+
+function hubEconomyParts(room, p, sources) {
+    const pts = hubAnchorPoints(room, sources);
+    let nearestSource = Infinity;
+    const list = sources || [];
+    for (let i = 0; i < list.length; i++) {
+        if (!list[i]) continue;
+        const d = xyCheby(p.x, p.y, list[i]);
+        if (d < nearestSource) nearestSource = d;
+    }
+    const sourceDist = (nearestSource === Infinity ? 25 : nearestSource);
+    const controllerDist = room.controller ? xyCheby(p.x, p.y, room.controller.pos) : 0;
+
+    let sx = 0, sy = 0;
+    for (let i = 0; i < pts.length; i++) {
+        sx += pts[i].x;
+        sy += pts[i].y;
+    }
+    const n = pts.length || 1;
+    const cx = sx / n;
+    const cy = sy / n;
+    const centroidDist = Math.max(Math.abs(p.x - cx), Math.abs(p.y - cy));
+    // Sit between sources and controller. Centroid dominates; mean range is a tiebreak.
+    const meanRange = pts.length
+        ? pts.reduce((s, t) => s + xyCheby(p.x, p.y, t), 0) / pts.length
+        : 25;
     return {
         sourceDist,
         controllerDist,
-        edgeBonus,
-        economy: sourceDist + controllerDist - edgeBonus,
+        centroid: {x: Math.round(cx * 10) / 10, y: Math.round(cy * 10) / 10},
+        centroidDist: Math.round(centroidDist * 10) / 10,
+        economy: centroidDist * 4 + meanRange,
     };
 }
 
+function hubDefenseBand(sectors) {
+    if (sectors <= 3) return 0;
+    if (sectors <= 5) return 1;
+    return 2;
+}
+
 /**
- * Rank hub candidates by stamp-seal size (dead ends / terrain pockets first),
- * then source + controller distance. Full bunker fit is selected by the caller;
- * this only ranks within a candidate set.
+ * Rank hub candidates: choke band first (1–3 exit sectors tie, so a far
+ * 1-sector corner cannot beat a 2–3 sector pocket between sources and
+ * controller), then centroid economy, then tighter stamp ring.
  */
 function pickDefensibleHub(room, candidates, template, sources) {
     if (!candidates || !candidates.length) return null;
@@ -567,10 +713,17 @@ function pickDefensibleHub(room, candidates, template, sources) {
         const eco = hubEconomyParts(room, p, sources);
         p._ring = geom.countOpenStampRing(terrain, p.x, p.y, radius);
         p._sectors = geom.countOpenExitSectors(terrain, p.x, p.y);
-        p._pre = p._sectors * HUB_SECTOR_WEIGHT + p._ring * HUB_SEAL_WEIGHT + eco.economy;
+        p._band = hubDefenseBand(p._sectors);
         p._economy = eco.economy;
+        p._centroidDist = eco.centroidDist;
+        p._pre = p._band * 100 + p._economy + p._ring * HUB_SEAL_WEIGHT * 0.05;
     }
-    candidates.sort((a, b) => a._pre - b._pre || a.x - b.x || a.y - b.y);
+    candidates.sort((a, b) => a._band - b._band
+        || a._economy - b._economy
+        || a._ring - b._ring
+        || a._sectors - b._sectors
+        || a.x - b.x
+        || a.y - b.y);
     return candidates[0];
 }
 
@@ -586,6 +739,7 @@ function findCoreHub(room, options) {
             if (!hubLinkTileBuildable(room, {x, y})) continue;
             if (!coreStampsTerrainValid(room, x, y, {requireLink: true}, anchors)) continue;
             if (!coreCandidateDistanceOk(room, x, y, sources)) continue;
+            if (!coreBlockOpen({x, y}, anchors)) continue;
             possiblePos.push({x, y});
         }
     }
@@ -602,9 +756,11 @@ function findCoreHub(room, options) {
     commitCoreHub(room, bestPos, {dynamicLayout: true});
     if (typeof log !== 'undefined' && log.a) {
         log.a(room.name + ' cannot fit full bunker — using dynamic layout at (' + bestPos.x + ', ' + bestPos.y
-            + ') seal=' + (bestPos._seal != null ? bestPos._seal : '?')
+            + ') band=' + (bestPos._band != null ? bestPos._band : '?')
+            + ' sectors=' + (bestPos._sectors != null ? bestPos._sectors : '?')
             + ' ring=' + (bestPos._ring != null ? bestPos._ring : '?')
-            + ' sectors=' + (bestPos._sectors != null ? bestPos._sectors : '?'));
+            + ' centroid=' + (bestPos._centroidDist != null ? bestPos._centroidDist : '?')
+            + ' economy=' + (bestPos._economy != null ? Math.round(bestPos._economy) : '?'));
     }
     return true;
 }
@@ -666,14 +822,18 @@ function findHub(room, isHubCheck) {
         const inferred = inferHubFromLiveCollar(room);
         if (inferred && inferred.hub && hubTileClearOfObstacles(room, inferred.hub.x, inferred.hub.y)) {
             const dynamic = !!(room.memory.dynamicLayout || inferred.dynamic);
-            if (dynamic) clearDynamicLayoutMemory(room);
-            commitCoreHub(room, inferred.hub, dynamic ? {dynamicLayout: true} : undefined);
-            if (typeof log !== 'undefined' && log.a) {
-                log.a(room.name + ' hub recovered from ' + inferred.from
-                    + (dynamic ? ' (dynamic)' : '') + '.');
+            const boxedSpawn = dynamic && inferred.from === 'spawn'
+                && !coreBlockOpen(inferred.hub, hubSearchAnchors(room));
+            if (!boxedSpawn) {
+                if (dynamic) clearDynamicLayoutMemory(room);
+                commitCoreHub(room, inferred.hub, dynamic ? {dynamicLayout: true} : undefined);
+                if (typeof log !== 'undefined' && log.a) {
+                    log.a(room.name + ' hub recovered from ' + inferred.from
+                        + (dynamic ? ' (dynamic)' : '') + '.');
+                }
+                validateHubExtensionCapacity(room);
+                return finishHubSearch(room, t0, true, false);
             }
-            validateHubExtensionCapacity(room);
-            return finishHubSearch(room, t0, true, false);
         }
     }
 
@@ -709,9 +869,9 @@ function findHub(room, isHubCheck) {
         if (typeof log !== 'undefined' && log.a) {
             log.a('Hub at (' + choice.x + ', ' + choice.y + ') in ' + room.name
                 + ' — ' + choice.placeable + ' bunker extension slots'
-                + ' seal=' + (choice._seal != null ? choice._seal : '?')
+                + ' sectors=' + (choice._sectors != null ? choice._sectors : '?')
                 + ' ring=' + (choice._ring != null ? choice._ring : '?')
-                + ' sectors=' + (choice._sectors != null ? choice._sectors : '?'));
+                + ' economy=' + (choice._economy != null ? Math.round(choice._economy) : '?'));
         }
         return finishHubSearch(room, t0, true, false);
     }
@@ -755,10 +915,13 @@ function ensureCoreHub(room, options) {
                     + ') is unusable (terrain wall); snapping to collar or re-searching.');
             }
             const inferred = inferHubFromLiveCollar(room);
-            if (inferred && inferred.hub && isOpenHubTile(room, inferred.hub.x, inferred.hub.y)) {
-                const keepDynamic = !!(room.memory.dynamicLayout || inferred.dynamic);
-                if (keepDynamic) clearDynamicLayoutMemory(room);
-                commitCoreHub(room, inferred.hub, keepDynamic ? {dynamicLayout: true} : undefined);
+            const inferredOk = inferred && inferred.hub && isOpenHubTile(room, inferred.hub.x, inferred.hub.y);
+            const inferredDynamic = inferredOk && !!(room.memory.dynamicLayout || inferred.dynamic);
+            const inferredBoxed = inferredDynamic && inferred.from === 'spawn'
+                && !coreBlockOpen(inferred.hub, hubSearchAnchors(room));
+            if (inferredOk && !inferredBoxed) {
+                if (inferredDynamic) clearDynamicLayoutMemory(room);
+                commitCoreHub(room, inferred.hub, inferredDynamic ? {dynamicLayout: true} : undefined);
             } else if (!findCoreHub(room, {preferHub: after})) {
                 const spawn = room.spawns && (room.spawns.find(s => s.name !== 'auto') || room.spawns[0]);
                 const near = pickHubNearSpawn(room, spawn);
@@ -767,6 +930,7 @@ function ensureCoreHub(room, options) {
             after = resolveHub(room);
         }
         maybePromoteUnfitStampToDynamic(room);
+        maybeReseatBoxedDynamicHub(room);
         after = resolveHub(room);
         syncAnchorsToPlan(room);
         const moved = after && before
@@ -2908,6 +3072,142 @@ function processTowerLayoutResetQueue() {
     return result;
 }
 
+function roomHasBuiltCollar(room) {
+    if (!room) return false;
+    if (room.storage || room.terminal) return true;
+    return !!(room.spawns && room.spawns.length);
+}
+
+function clearHubAnchor(room) {
+    if (!room || !room.memory) return;
+    const plan = getPlan(room);
+    if (plan && plan.anchors) plan.anchors.hub = null;
+    delete room.memory.bunkerHub;
+    delete room.memory.hubSearchFailTick;
+    delete room.memory.hubCollarSnapTick;
+    room._hub = undefined;
+    clearDynamicLayoutMemory(room);
+}
+
+/**
+ * Empty dynamic rooms that landed in a spawn-trapping pocket. Skip once a
+ * spawn/storage/terminal exists — moving the hub then orphans the collar.
+ */
+function maybeReseatBoxedDynamicHub(room) {
+    if (!room || !room.memory || !room.memory.dynamicLayout) return false;
+    if (roomHasBuiltCollar(room)) return false;
+    const hub = resolveHub(room);
+    if (!hub) return false;
+    const anchors = hubSearchAnchors(room);
+    if (coreBlockOpen(hub, anchors)) return false;
+    if (typeof log !== 'undefined' && log.a) {
+        log.a(room.name + ' dynamic hub (' + hub.x + ',' + hub.y
+            + ') has no 4x4 footprint — re-searching.', 'PLANNER');
+    }
+    clearHubAnchor(room);
+    return findHub(room);
+}
+
+function hubScoreSnapshot(room, hub) {
+    if (!hub) return null;
+    const sources = room.sources && room.sources.length ? room.sources : room.find(FIND_SOURCES);
+    const anchors = hubSearchAnchors(room, sources);
+    const geom = require('planGeomRamparts');
+    const terrain = anchors.terrain;
+    const dynamic = !!(room.memory && room.memory.dynamicLayout);
+    const tmpl = dynamic ? coreTemplate : bunkerTemplate;
+    const eco = hubEconomyParts(room, hub, sources);
+    const sectors = geom.countOpenExitSectors(terrain, hub.x, hub.y);
+    const offs = spawnOffsets();
+    const spawnTiles = [];
+    for (let i = 0; i < offs.length; i++) {
+        spawnTiles.push({x: hub.x + offs[i].x, y: hub.y + offs[i].y});
+    }
+    return {
+        x: hub.x,
+        y: hub.y,
+        sectors,
+        band: hubDefenseBand(sectors),
+        ring: geom.countOpenStampRing(terrain, hub.x, hub.y, geom.templateStampRadius(tmpl)),
+        sourceDist: eco.sourceDist,
+        controllerDist: eco.controllerDist,
+        centroid: eco.centroid,
+        centroidDist: eco.centroidDist,
+        economy: Math.round(eco.economy * 10) / 10,
+        stampFits: isValidHubPosition(hub, room, sources, anchors),
+        block4x4: coreBlockOpen(hub, anchors),
+        spawnEgress: coreHasSpawnEgress(hub, anchors),
+        spawnTiles,
+    };
+}
+
+/** Console: defensibility + spawn-apron check for the current hub. */
+function inspectHub(room) {
+    if (!room) return {error: 'no room'};
+    const hub = resolveHub(room);
+    return {
+        room: room.name,
+        mode: getPlanMode(room),
+        dynamicLayout: !!(room.memory && room.memory.dynamicLayout),
+        hub: hubScoreSnapshot(room, hub),
+        rank: '4x4, then choke band (1–3 sectors tie) → centroid economy → ring',
+    };
+}
+
+/** Console: score an arbitrary tile the same way reseat ranks candidates. */
+function scoreHubTile(room, x, y) {
+    if (!room) return {error: 'no room'};
+    if (x == null || y == null) return {error: 'need x,y', room: room.name};
+    const score = hubScoreSnapshot(room, {x: +x, y: +y});
+    const sources = room.sources && room.sources.length ? room.sources : room.find(FIND_SOURCES);
+    const anchors = hubSearchAnchors(room, sources);
+    return {
+        room: room.name,
+        ok: coreCandidateDistanceOk(room, +x, +y, sources)
+            && score.block4x4
+            && coreStampsTerrainValid(room, +x, +y, {requireLink: true}, anchors),
+        current: hubScoreSnapshot(room, resolveHub(room)),
+        tile: score,
+    };
+}
+
+/**
+ * Console: drop the planned hub and re-search with a 4x4 footprint + defense rank.
+ * Refuses when storage/terminal exist unless {force:true}. An existing spawn
+ * that is off the new stamp is left for you to destroy.
+ */
+function reseatHub(room, options) {
+    if (!room) return {error: 'no room'};
+    const force = !!(options && options.force);
+    const before = resolveHub(room);
+    const beforeScore = hubScoreSnapshot(room, before);
+    const builtHeavy = !!(room.storage || room.terminal);
+    if (builtHeavy && !force) {
+        return {
+            error: 'developed-collar',
+            room: room.name,
+            hub: beforeScore,
+            hint: 'planner.reseatHub(name, {force:true}) re-searches. Destroy off-plan storage/terminal/spawn yourself.',
+        };
+    }
+    clearHubAnchor(room);
+    const ok = findHub(room);
+    const after = resolveHub(room);
+    const spawn = room.spawns && room.spawns[0];
+    const spawnOnPlan = !!(after && spawn && spawnOnCoreStamp(after, spawn));
+    return {
+        room: room.name,
+        ok: !!ok && !!after,
+        mode: getPlanMode(room),
+        before: beforeScore,
+        after: hubScoreSnapshot(room, after),
+        orphanSpawn: !!(spawn && !spawnOnPlan),
+        hint: spawn && !spawnOnPlan
+            ? 'Destroy the off-plan spawn (and its site), then planner.ensureSpawn(room) places the stamp spawn.'
+            : undefined,
+    };
+}
+
 // ---------------------------------------------------------------------------
 // Diagnostics
 // ---------------------------------------------------------------------------
@@ -2940,6 +3240,7 @@ function inspectAnchors(room) {
         resolved,
         hubValid: !!resolved.hub,
         stampFits: !!(resolved.hub && isValidHubPosition(resolved.hub, room)),
+        hubScore: hubScoreSnapshot(room, resolved.hub),
         hubValidate: {
             cooldownUntil: validateUntil || null,
             onCooldown: validateUntil > Game.time,
@@ -2996,6 +3297,9 @@ module.exports = {
     validateHubExtensionCapacity,
     maybePromoteUnfitStampToDynamic,
     reclassifyHub,
+    inspectHub,
+    scoreHubTile,
+    reseatHub,
     // Lab
     findLabHub,
     ensureLabHub,

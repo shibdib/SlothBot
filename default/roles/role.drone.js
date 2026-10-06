@@ -179,6 +179,10 @@ class RoleDrone {
             }
         }
 
+        if (this.creep.memory.task === 'upgrade' && !droneMayPraise(this.creep, flags)) {
+            delete this.creep.memory.task;
+        }
+
         if (this.creep.memory.task && this.taskedOut()) return;
 
         // Fill spawn/extensions before sites until a live shuttle or hauler exists.
@@ -236,7 +240,8 @@ class RoleDrone {
 
     continueUpgrade() {
         const controller = this.room.controller;
-        if (!controller || !controller.my || controller.upgradeBlocked || !droneMayUpgrade(controller)) {
+        if (!controller || !controller.my || controller.upgradeBlocked || !droneMayUpgrade(controller)
+            || !droneMayPraise(this.creep, droneRoomFlags(this.room))) {
             delete this.creep.memory.task;
             return false;
         }
@@ -413,6 +418,10 @@ class RoleDrone {
 
         const controller = this.room.controller;
         if (!controller || !controller.my || controller.upgradeBlocked || !droneMayUpgrade(controller)) return false;
+        if (!droneMayPraise(this.creep, droneRoomFlags(this.room))) {
+            if (this.creep.memory.task === 'upgrade') delete this.creep.memory.task;
+            return false;
+        }
 
         if (!force) {
             if (!controllerDowngradeUrgent(this.room) && !this.creep.memory.task) return false;
@@ -535,6 +544,7 @@ function droneRoomFlags(room) {
         if (t !== STRUCTURE_WALL && t !== STRUCTURE_RAMPART) hasBuilderWork = true;
         if (t === STRUCTURE_SPAWN || t === STRUCTURE_TOWER) spawnTowerSites = true;
     }
+    const harvestSitters = assignHarvestSitters(room);
     const flags = {
         downgradeUrgent: controllerDowngradeUrgent(room),
         criticalBuild: roomHasCriticalBuildSites(room) || roomMissingUpgradePad(room),
@@ -546,7 +556,8 @@ function droneRoomFlags(room) {
         leftoverUpgrade: shouldLeftoverUpgrade(room),
         hasBuilderWork,
         rcl1Praise: rcl1PraiseReady(room),
-        harvestSitters: assignHarvestSitters(room),
+        harvestSitters,
+        praiseCapId: pickRcl2PraiseDrone(room, hasBuilderWork, harvestSitters),
     };
     droneFlagsCache[room.name] = flags;
     return flags;
@@ -718,6 +729,36 @@ function rcl1PraiseReady(room) {
     if (!room || !room.controller || !room.controller.my) return false;
     if (room.controller.level !== 1) return false;
     return countRoomDrones(room) >= RCL1_PRAISE_DRONES;
+}
+
+function pickRcl2PraiseDrone(room, hasBuilderWork, harvestSitters) {
+    if (!hasBuilderWork || !room.controller || room.controller.level !== 2) return undefined;
+    const sitters = harvestSitters || {};
+    const creeps = room.myCreeps || [];
+    let best = null;
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || c.spawning || !c.memory || c.memory.role !== 'drone') continue;
+        if (sitters[c.id]) continue;
+        if (!best) {
+            best = c;
+            continue;
+        }
+        const cUp = c.memory.task === 'upgrade';
+        const bUp = best.memory.task === 'upgrade';
+        if (cUp !== bUp) {
+            if (cUp) best = c;
+            continue;
+        }
+        if (c.id < best.id) best = c;
+    }
+    return best ? best.id : undefined;
+}
+
+function droneMayPraise(creep, flags) {
+    if (!flags || !flags.praiseCapId) return true;
+    if (flags.downgradeUrgent) return true;
+    return creep.id === flags.praiseCapId;
 }
 
 function shouldLeftoverUpgrade(room) {

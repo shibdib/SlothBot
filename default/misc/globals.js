@@ -382,6 +382,29 @@ let globals = function () {
             if (r.error) return r;
             return _plannerMod().reclassifyHub(r.room);
         },
+        /**
+         * Defensibility (exit sectors, stamp ring) + spawn-apron egress + economy.
+         */
+        inspectHub(roomName) {
+            const r = _plannerRoom(roomName);
+            if (r.error) return r;
+            return _plannerMod().inspectHub(r.room);
+        },
+        /** Compare a tile to the current hub: planner.scoreHub('E1N1', 24, 20) */
+        scoreHub(roomName, x, y) {
+            const r = _plannerRoom(roomName);
+            if (r.error) return r;
+            return _plannerMod().scoreHubTile(r.room, x, y);
+        },
+        /**
+         * Drop the planned hub and re-search. Refuses a built storage/terminal
+         * collar unless {force:true}.
+         */
+        reseatHub(roomName, opts) {
+            const r = _plannerRoom(roomName);
+            if (r.error) return r;
+            return _plannerMod().reseatHub(r.room, opts);
+        },
 
         // ── Inspect ───────────────────────────────────────────────────────
         anchors(roomName) {

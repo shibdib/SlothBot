@@ -95,6 +95,12 @@ function stampExplorerHubCheck(room) {
     if (!room) return;
     if (!INTEL[room.name]) INTEL[room.name] = {name: room.name};
     const intel = INTEL[room.name];
+    // Claim candidates require 2 sources. Do not spend hubCheck CPU on remotes
+    // that only needed source IDs, and drop leftover true stamps.
+    if (!room.sources || room.sources.length !== 2) {
+        if (intel.hubCheck) intel.hubCheck = false;
+        return;
+    }
     if (intel.hubCheckAt) return;
     try {
         intel.hubCheck = !!require('planAnchors').hubCheck(room);
