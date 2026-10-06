@@ -16,17 +16,22 @@ const POWER_MIN_AMOUNT = 1000;
 const POWER_MIN_SPACE = 1;
 const POWER_TRAVEL_PER_ROOM = 50;
 const POWER_MAX_ATTACKERS = 3;
-const POWER_MAX_OPS = 2;
+const POWER_OPS_FLOOR = 2;
+const POWER_OPS_CAP = 4;
 const POWER_HAULER_CARRY = 1250;
 const POWER_HEALER_COST = 6000;
-// Unboosted 25 ATTACK. Attackers are not queued with boosts; they only
-// boost if matching HEAL is already in labs. Do not plan on T3 DPS.
+const POWER_HEALERS_PER_ATTACKER = 2;
+// 25 ATTACK. Attackers boost when matching HEAL is in labs; TTL math uses
+// the best matching ATTACK/HEAL tier the empire actually has.
 const POWER_ATTACK_PARTS = 25;
-const POWER_ATTACK_DPS = POWER_ATTACK_PARTS * (typeof ATTACK_POWER !== 'undefined' ? ATTACK_POWER : 30);
+const POWER_ATTACK_POWER = typeof ATTACK_POWER !== 'undefined' ? ATTACK_POWER : 30;
 const POWER_BANK_MAX_HITS = typeof POWER_BANK_HITS !== 'undefined' ? POWER_BANK_HITS : 2000000;
+const POWER_BOOST_MINERAL = typeof LAB_BOOST_MINERAL !== 'undefined' ? LAB_BOOST_MINERAL : 30;
+const POWER_BOOST_FACTORS = [4, 3, 2];
 // 50-part attacker (150t) + 2× 40-part healers on 2–3 RCL8 spawns, then
 // attackers idle at home until two healers exist (role.powerAttacker).
 const POWER_TEAM_SPAWN = 250;
+let powerBoostCache = {tick: -1, mult: 1};
 // Same as replacementLeadTime: linear ignores the walk from spawn to exit.
 const POWER_EXIT_HOP = 1;
 const POWER_SKIP_LOG_INTERVAL = 100;
@@ -91,12 +96,53 @@ function roomCanSpawnPower(room) {
         && (room.energyCapacityAvailable || 0) >= POWER_HEALER_COST);
 }
 
-function anyPowerOrigin() {
-    if (!MY_ROOMS) return false;
+function countPowerOrigins() {
+    if (!MY_ROOMS) return 0;
+    let n = 0;
     for (let i = 0; i < MY_ROOMS.length; i++) {
-        if (roomCanSpawnPower(Game.rooms[MY_ROOMS[i]])) return true;
+        if (roomCanSpawnPower(Game.rooms[MY_ROOMS[i]])) n++;
     }
-    return false;
+    return n;
+}
+
+function anyPowerOrigin() {
+    return countPowerOrigins() > 0;
+}
+
+function powerMaxOps() {
+    const origins = countPowerOrigins();
+    if (!origins) return 0;
+    const bucket = (typeof Game !== 'undefined' && Game.cpu && Game.cpu.bucket) || 0;
+    if (bucket < 500) return 0;
+    // One extra concurrent bank per extra RCL8 origin. 1 origin stays at 2.
+    let cap = Math.min(POWER_OPS_CAP, Math.max(POWER_OPS_FLOOR, origins + 1));
+    if (bucket < 2000) cap = Math.min(cap, POWER_OPS_FLOOR);
+    return cap;
+}
+
+function powerBoostMultiplier() {
+    if (powerBoostCache.tick === Game.time) return powerBoostCache.mult;
+    let mult = 1;
+    if (typeof BOOST_USE !== 'undefined' && BOOST_USE[ATTACK] && BOOST_USE[HEAL]
+        && typeof getResourceTotal === 'function') {
+        const atkTiers = BOOST_USE[ATTACK];
+        const healTiers = BOOST_USE[HEAL];
+        const atkNeed = POWER_ATTACK_PARTS * POWER_BOOST_MINERAL;
+        const healNeed = 20 * POWER_BOOST_MINERAL * POWER_HEALERS_PER_ATTACKER;
+        for (let t = 0; t < POWER_BOOST_FACTORS.length; t++) {
+            if (!atkTiers[t] || !healTiers[t]) continue;
+            if (getResourceTotal(atkTiers[t]) >= atkNeed && getResourceTotal(healTiers[t]) >= healNeed) {
+                mult = POWER_BOOST_FACTORS[t];
+                break;
+            }
+        }
+    }
+    powerBoostCache = {tick: Game.time, mult};
+    return mult;
+}
+
+function powerAttackDps() {
+    return POWER_ATTACK_PARTS * POWER_ATTACK_POWER * powerBoostMultiplier();
 }
 
 function forEachPowerRoom(cb) {
@@ -142,7 +188,7 @@ function powerTravelTicks(linear) {
 function powerTimeNeeded(r, linear) {
     const hits = r.powerHits != null ? r.powerHits : POWER_BANK_MAX_HITS;
     const attackers = powerAttackersFor(r);
-    const dps = attackers * POWER_ATTACK_DPS;
+    const dps = attackers * powerAttackDps();
     const travel = powerTravelTicks(linear);
     const mineTicks = Math.ceil(hits / dps);
     // One unboosted life after travel is 750*(1500-travel) ≈ 0.8–1.1M, so a
@@ -193,15 +239,15 @@ function powerBankSkipReason(rName, r, cache) {
     const left = r.power - Game.time;
     const need = powerTimeNeeded(r, origin.linear);
     if (left < need) {
-        return `ttl ${left} < ${need} (${origin.linear} rooms, ${powerAttackersFor(r)} unboosted atk, ${r.powerAmount || '?'} power)`;
+        return `ttl ${left} < ${need} (${origin.linear} rooms, ${powerAttackersFor(r)} atk x${powerBoostMultiplier()}, ${r.powerAmount || '?'} power)`;
     }
     return null;
 }
 
 function planPowerTeam(r) {
-    // One unboosted 25-ATTACK body deals ~750 DPS. After travel that is well
-    // under 2M hits in a single life, so never drop to a lone attacker just
-    // because the bank has TTL left.
+    // One 25-ATTACK body is 750 DPS unboosted, 3000 at T3. After travel an
+    // unboosted life is well under 2M hits, so never drop to a lone attacker
+    // just because the bank has TTL left.
     const attackers = powerAttackersFor(r);
     const haulers = Math.max(1, Math.ceil((r.powerAmount || POWER_MIN_AMOUNT) / POWER_HAULER_CARRY));
     return {attackers, haulers};
@@ -228,16 +274,17 @@ function auxiliaryOperations() {
     // froze banks in otherwise healthy RCL 8 rooms (energyState 0 is still
     // <250k at RCL 8). Only skip when the bucket is in emergency.
     const bucket = (typeof Game !== 'undefined' && Game.cpu && Game.cpu.bucket) || 0;
-    const canLaunchPower = anyPowerOrigin() && activePowerOps < POWER_MAX_OPS && bucket >= 500;
+    const maxOps = powerMaxOps();
+    const canLaunchPower = anyPowerOrigin() && activePowerOps < maxOps && bucket >= 500;
 
     if (!canLaunchPower) {
         let why;
-        if (activePowerOps >= POWER_MAX_OPS) why = `${activePowerOps} ops already running`;
-        else if (bucket < 500) why = `bucket ${bucket}`;
+        if (bucket < 500) why = `bucket ${bucket}`;
+        else if (activePowerOps >= maxOps) why = `${activePowerOps}/${maxOps} ops already running`;
         else why = powerOriginSkipReason();
         logPowerSkip(why);
     } else {
-        const slots = POWER_MAX_OPS - activePowerOps;
+        const slots = maxOps - activePowerOps;
         const candidates = [];
         let skipNote = null;
         let skipAmount = -1;
@@ -344,7 +391,8 @@ function powerDebug(roomName) {
         if (cache[key] && cache[key].type === 'power' && !cache[key].complete) activePower++;
     }
     const bucketOk = bucket >= 500;
-    log.a(`t=${Game.time} maxRCL=${typeof MAX_LEVEL !== 'undefined' ? MAX_LEVEL : '?'} bucket=${bucket} stock=${stock} origin=${anyPowerOrigin()} powerOps=${activePower}/${POWER_MAX_OPS} canLaunch=${anyPowerOrigin() && activePower < POWER_MAX_OPS && bucketOk}`, 'POWER DEBUG: ');
+    const maxOps = powerMaxOps();
+    log.a(`t=${Game.time} maxRCL=${typeof MAX_LEVEL !== 'undefined' ? MAX_LEVEL : '?'} bucket=${bucket} stock=${stock} origin=${countPowerOrigins()} boost=${powerBoostMultiplier()}x powerOps=${activePower}/${maxOps} canLaunch=${anyPowerOrigin() && activePower < maxOps && bucketOk}`, 'POWER DEBUG: ');
     if (MY_ROOMS) {
         for (let i = 0; i < MY_ROOMS.length; i++) {
             const room = Game.rooms[MY_ROOMS[i]];

@@ -5,7 +5,7 @@
  */
 
 const {getRoute, nativeFindRoute} = require('pathRoute');
-const {ENERGY_ACCRUAL_FLOOR} = require('spawnFlow');
+const {ENERGY_ACCRUAL_FLOOR, usableEnergyState} = require('spawnFlow');
 
 const MINING_ROUTE_TTL = 1500;
 const DEFAULT_ROUTE_MAX = 3;
@@ -128,9 +128,17 @@ function cpuOverageThrottle(room) {
     return cpuOverageCount(room) >= CPU_OVERAGE_THROTTLE;
 }
 
-function maxSkRoomsPerColony() {
-    const v = cfg('SK_MINING_MAX_ROOMS', 1);
-    return v > 0 ? v : 1;
+function maxSkRoomsPerColony(colonyName) {
+    const cap = cfg('SK_MINING_MAX_ROOMS', 2);
+    const hard = cap > 0 ? cap : 1;
+    if (hard <= 1) return 1;
+    const room = colonyName && Game.rooms[colonyName];
+    if (!room || room.level < 8) return 1;
+    if (cpuOverageCount(room) >= CPU_OVERAGE_THROTTLE) return 1;
+    const bucket = (typeof Game !== 'undefined' && Game.cpu && Game.cpu.bucket) || 0;
+    if (bucket < 2000) return 1;
+    if (usableEnergyState(room) < 2) return 1;
+    return Math.min(hard, 2);
 }
 
 const HARVESTER_E_PER_TICK = 0.85;
@@ -614,7 +622,7 @@ function getColonySkRooms(colonyName) {
 /** Assigned SK rooms, plus intel-owned SK if prune already dropped the paper claim. */
 function getColonySkGuardRooms(colonyName) {
     const assigned = getColonySkRooms(colonyName).filter(r => isExitNeighbor(colonyName, r));
-    const cap = maxSkRoomsPerColony();
+    const cap = maxSkRoomsPerColony(colonyName);
     if (assigned.length >= cap) return assigned;
     const seen = new Set(assigned);
     const out = assigned.slice();
@@ -791,7 +799,7 @@ function isAllowedSkRoom(colonyName, remoteName) {
     if (!isExitNeighbor(colonyName, remoteName)) return false;
     const assigned = getColonySkRooms(colonyName);
     if (assigned.indexOf(remoteName) !== -1) return true;
-    if (assigned.length < maxSkRoomsPerColony()) return true;
+    if (assigned.length < maxSkRoomsPerColony(colonyName)) return true;
     return assignedSkHasNonAdjacent(colonyName, assigned);
 }
 
@@ -877,7 +885,7 @@ function pruneExcessSkRooms(colonyName) {
     }
 
     const skRooms = Object.keys(byRoom).filter(isSkRoomName);
-    const maxSk = maxSkRoomsPerColony();
+    const maxSk = maxSkRoomsPerColony(colonyName);
     let hasNonAdjacent = false;
     for (let i = 0; i < skRooms.length; i++) {
         if (!isExitNeighbor(colonyName, skRooms[i])) {

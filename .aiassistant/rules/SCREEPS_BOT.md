@@ -134,7 +134,10 @@ fifth role.
 - Warehouse **is** core.
 - Combat pad **is** launch.
 - Factory/commodity assignment is already per-room mineral (`commodityProduction`), not a geography role.
-- Power processing and SK mining are room features, not empire roles.
+- Power processing and SK mining are room features, not empire roles. RCL 8
+  colonies mine a second adjacent SK room when CPU/bucket/energy allow (`SK_MINING_MAX_ROOMS` cap). Power bank ops scale
+  with RCL 8 origins (2–4)
+  and TTL math uses the matching ATTACK/HEAL boost tier in stock.
 
 A fifth role would overlap these four and make keep/spawn/routing branch on two flags for the same room. If a room is
 misbehaving, force its role or fix the keep/routing rules — do not invent a new type.
@@ -396,6 +399,9 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
 - **2026-10-06** — roomDenial melee: RCL 7+ queues boosted siegeDuo (heal sized for
   one focused body; two pairs vs 4–6 towers) with longbow escort. Nuke follow-up
   is that melee wave. Unowned siege rooms queue claim/rebuild (2 sources, unused GCL).
+- **2026-10-06** — SK/power scale: RCL 8 mines a second adjacent SK room when
+  CPU/bucket/energy allow (`SK_MINING_MAX_ROOMS` 2). Power ops scale with RCL 8
+  origins (2–4) and plan TTL on stocked ATTACK/HEAL boosts.
 
 ---
 
