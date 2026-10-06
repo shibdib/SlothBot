@@ -174,7 +174,8 @@ function queueHarassmentCreeps() {
 
     const threatCount = (THREATS && THREATS.length) || 0;
     const warCount = (global.WAR_TARGETS && WAR_TARGETS.length) || 0;
-    if (!threatCount && !warCount) return;
+    const campaignOn = !!(Memory._campaign && Memory._campaign.user);
+    if (!threatCount && !warCount && !campaignOn) return;
 
     const remotePool = collectThreatRemotes();
     if (!remotePool.length) return;
@@ -183,7 +184,7 @@ function queueHarassmentCreeps() {
     const hardCap = typeof HARASSMENT_MAX === 'number' ? HARASSMENT_MAX : 3;
     const budget = Math.min(
         Math.max(1, Math.ceil(readiness.combatReady * ratio)),
-        Math.max(threatCount, warCount),
+        Math.max(threatCount, warCount, campaignOn ? 1 : 0),
         remotePool.length,
         hardCap
     );

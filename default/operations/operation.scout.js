@@ -1,7 +1,7 @@
 /*
  * Copyright for Bob "Shibdib" Sardinia - See license file for more information,(c) 2023.
  */
-const {getMilitaryCreeps, isSectorCrushRoom, crushSkipsCooldown} = require('hcUtils');
+const {getMilitaryCreeps, isSectorCrushRoom, crushSkipsCooldown, isCampaignUser} = require('hcUtils');
 const {notifySiegeEnd} = require('module.notifications');
 const {SIEGE_REQUIRED_BOOSTS, SIEGE_OPTIONAL_BOOSTS} = require('bodySiegeBoosts');
 const {canLaunchNewRoomDenial, tryOpenSectorCrush} = require('hcMilitaryOps');
@@ -205,7 +205,8 @@ function handleScoutOperation(room) {
     const owner = intel.owner;
     const op = Memory.targetRooms[room.name];
     const sector = !!(op && op.sectorCrush) || isSectorCrushRoom(intel, room.name);
-    const isHostile = owner && _.pluck(WAR_TARGETS, 'user').includes(owner);
+    const isHostile = owner && (isCampaignUser(owner)
+        || (!Memory._campaign && WAR_TARGETS && _.pluck(WAR_TARGETS, 'user').includes(owner)));
     const ownedHostile = owner && !FRIENDLIES.includes(owner);
 
     if (intel.sk && towers.length) {

@@ -332,7 +332,9 @@ profiler.registerClass(DefenseManager, 'DefenseManager');
 module.exports = DefenseManager;
 
 function empireAtWar() {
-    return !!((global.WAR_TARGETS && WAR_TARGETS.length) || (global.THREATS && THREATS.length));
+    return !!((global.WAR_TARGETS && WAR_TARGETS.length)
+        || (global.THREATS && THREATS.length)
+        || (Memory._campaign && Memory._campaign.user));
 }
 
 function getThreateningPlayerHostiles(room) {

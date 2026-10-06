@@ -15,6 +15,7 @@ const {
     keepOffensiveOp,
     isSiegeCounted,
     isSectorCrushOp,
+    isCampaignTarget,
 } = require('hcUtils');
 const {stampOperationCooldown} = require('hcTargets');
 const {notifySiegeEnd} = require('module.notifications');
@@ -263,6 +264,22 @@ function manageMilitary() {
 }
 
 function trimOutsideSiegeRing(activeSiege, warTargetUsers) {
+    const campaign = Memory._campaign;
+    if (campaign && campaign.user) {
+        for (const key in Memory.targetRooms) {
+            const op = Memory.targetRooms[key];
+            if (!op || op.manual || op.type !== 'roomDenial') continue;
+            if (hasPendingNuke(op)) continue;
+            if (isSectorCrushOp(op, key)) continue;
+            const owner = INTEL[key] && intelOwner(INTEL[key]);
+            if (isCampaignTarget(owner, key)) continue;
+            log.a(`Canceling roomDenial in ${roomLink(key)} — not the campaign.`, 'HIGH COMMAND: ');
+            stampOperationCooldown(key, op);
+            delete Memory.targetRooms[key];
+            activeSiege--;
+        }
+        return activeSiege;
+    }
     if (!warTargetUsers || !warTargetUsers.size) return activeSiege;
     const dMin = minEmpireDist(warTargetUsers);
     if (!Number.isFinite(dMin)) return activeSiege;
@@ -300,7 +317,14 @@ function trimExcessSieges(activeSiege) {
         if (isSectorCrushOp(op, key)) continue;
         sieges.push({key, op, dist: empireDistance(key)});
     }
-    sieges.sort((a, b) => b.dist - a.dist);
+    sieges.sort((a, b) => {
+        const ownerA = INTEL[a.key] && intelOwner(INTEL[a.key]);
+        const ownerB = INTEL[b.key] && intelOwner(INTEL[b.key]);
+        const campA = isCampaignTarget(ownerA, a.key) ? 1 : 0;
+        const campB = isCampaignTarget(ownerB, b.key) ? 1 : 0;
+        if (campA !== campB) return campA - campB;
+        return b.dist - a.dist;
+    });
     for (let i = 0; i < sieges.length && activeSiege > state.SIEGE_LIMIT; i++) {
         const s = sieges[i];
         log.a(`Canceling roomDenial in ${roomLink(s.key)} — over siege limit.`, 'HIGH COMMAND: ');

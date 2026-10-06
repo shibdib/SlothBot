@@ -105,6 +105,11 @@ let helpers = function () {
             + Math.floor(Math.abs(coords.y) / SECTOR_SIZE);
     }
 
+    global.getSectorKey = function (roomName) {
+        if (!roomName) return null;
+        return sectorKey(getRoomCoords(roomName));
+    };
+
     /**
      * Check if two rooms share the same highway sector (10×10 cell).
      * @param {string} roomA - First room name (e.g., "E5N3")
@@ -822,6 +827,8 @@ let helpers = function () {
                 if (war[i] && war[i].user === user) return true;
             }
         }
+        const camp = Memory._campaign;
+        if (camp && camp.user === user) return true;
         return false;
     }
 

@@ -151,6 +151,7 @@ function siegeBoostBand(roomName) {
 
 function isActiveWarEnemy(user) {
     if (!user) return false;
+    if (Memory._campaign && Memory._campaign.user === user) return true;
     if (typeof HOSTILES !== 'undefined' && HOSTILES && HOSTILES.includes(user)) return true;
     if (typeof ENEMIES !== 'undefined' && ENEMIES && ENEMIES.includes(user)) return true;
     if (typeof THREATS !== 'undefined' && THREATS && THREATS.includes(user)) return true;

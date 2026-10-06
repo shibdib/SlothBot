@@ -215,6 +215,10 @@ expensive operations in frequently called code.
 - `room.memory.forceRole` — optional sticky override (`core`/`frontier`/`launch`/`outpost`)
 - `Memory._banker.marketHub` — single market-desk room name (a core when any core exists)
 - `Memory._funnelRoom` — single RCL&lt;8 energy-sink room (sticky until 8 or attack)
+- `Memory._campaign` — sticky war campaign `{user, sector, rooms[], phase, focus, started, reason}`. One
+  user + highway 10×10 until that cell is clear. Diplomacy still ranks `WAR_TARGETS`; high command
+  prosecutes this object. `reason`: `manual` / `holdSector` / `worthy` / `opportunistic`. `phase`:
+  `strip` / `siege` / `occupy` / `claim` / `hold`. In-sector hostiles (`HOLD_SECTOR`) beat a far raid.
 - `Memory.noClaim` — room-name array; manual `abandonRoom` / abandon flag. Expansion will not auto-claim these. Remove
   flag or delete the entry to allow reclaim. Manual claim flags still work.
 - `creep.memory` — role, target, squad info, working state, traffic data
@@ -402,6 +406,10 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
 - **2026-10-06** — SK/power scale: RCL 8 mines a second adjacent SK room when
   CPU/bucket/energy allow (`SK_MINING_MAX_ROOMS` 2). Power ops scale with RCL 8
   origins (2–4) and plan TTL on stocked ATTACK/HEAL boosts.
+- **2026-10-06** — Campaign war: high command prosecutes one `Memory._campaign`
+  (user + highway sector) instead of raiding `WAR_TARGETS`. Strip remotes, then
+  siege/occupy/claim the focus; `HOLD_SECTOR` is local police and beats a far
+  raid. Console `campaign()`, HUD `CAMP` line, `diplomacyReport`.
 
 ---
 

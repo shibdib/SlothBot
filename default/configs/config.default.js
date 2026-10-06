@@ -61,7 +61,7 @@ global.HARASSMENT_BUDGET_RATIO = 0.15; // Share of combat-ready rooms used as ha
 global.HARASSMENT_MAX = 3; // Hard cap on simultaneous harassers
 global.REMOTE_DENIAL_MAX_WITH_HARASS = 1; // Fallback remote denial if harassment has no remotes
 global.REMOTE_DENIAL_MAX_WITHOUT_HARASS = 3;
-global.HOLD_SECTOR = true; // Stamp out non-friendlies in highway sectors we occupy (camping occupy / least force)
+global.HOLD_SECTOR = true; // In-sector hostiles become the campaign (local police) and beat a far raid
 global.NEW_SPAWN_DENIAL = false; // Also crush RCL<=3 war-target rooms outside our sectors (skips attack cooldown)
 global.NCP_HOSTILE = false; // Always attack users of open source bots
 global.ATTACK_COOLDOWN = 1500; //Time between attacks on a room

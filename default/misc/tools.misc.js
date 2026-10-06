@@ -219,6 +219,10 @@ module.exports.status = function () {
             } else if (enemies.length > 0) {
                 log.a(`⚔️ Hostile Empires: <font color="#FF4500">${enemies.join(", ")}</font>`, ' ');
             }
+            const camp = Memory._campaign;
+            if (camp && camp.user) {
+                log.a(`🎯 Campaign: ${camp.user} ${camp.sector || ''} ${camp.phase || ''} focus ${camp.focus || '-'}`, ' ');
+            }
             if (activeHarassers.length > 0) {
                 const targetRooms = _.uniq(activeHarassers.map(c => c.memory.targetRoom || c.memory.destination).filter(Boolean)).join(", ");
                 log.a(`🎯 Harassment: ${activeHarassers.length} units raiding ${targetRooms || 'threat remotes'}`, ' ');

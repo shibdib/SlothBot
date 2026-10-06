@@ -114,14 +114,29 @@ function crushSkipsCooldown(intel, roomName) {
     return isSectorCrushRoom(intel, roomName);
 }
 
+function isCampaignUser(user) {
+    const c = Memory._campaign;
+    return !!(c && user && c.user === user);
+}
+
+function isCampaignTarget(owner, roomName) {
+    const c = Memory._campaign;
+    if (!c || !c.user) return false;
+    if (owner && owner !== c.user) return false;
+    if (!roomName) return true;
+    if (c.sector && typeof getSectorKey === 'function') return getSectorKey(roomName) === c.sector;
+    if (c.focus === roomName) return true;
+    return !!(c.rooms && c.rooms.indexOf(roomName) !== -1);
+}
+
 /**
- * Start requires WAR_TARGETS (top 3). Cancel/safemode-convert is looser so
- * list flicker does not immediately drop a live op. Sector crush stays until
- * the room is unowned even if the owner falls off the war list.
+ * Keep a live op. A campaign holds its user+sector; leftover war-list raids
+ * drop. Threats, in-sector police, and the defensive bubble still hold.
+ * With no campaign, WAR_TARGETS still keep (pre-pick / peace leftover).
  */
 function keepOffensiveOp(owner, roomName, warUsers) {
     if (!owner) return false;
-    if (warUsers && warUsers.has(owner)) return true;
+    if (isCampaignTarget(owner, roomName)) return true;
     if (typeof THREATS !== 'undefined' && THREATS && THREATS.includes(owner)) return true;
     if (typeof HOLD_SECTOR !== 'undefined' && HOLD_SECTOR
         && roomName && typeof myRoomInSectorCheck === 'function' && myRoomInSectorCheck(roomName)) {
@@ -129,7 +144,9 @@ function keepOffensiveOp(owner, roomName, warUsers) {
     }
     const bubble = typeof DEFENSIVE_BUBBLE !== 'undefined' ? DEFENSIVE_BUBBLE : 1;
     const dist = empireDistance(roomName);
-    return Number.isFinite(dist) && dist <= bubble;
+    if (Number.isFinite(dist) && dist <= bubble) return true;
+    if (Memory._campaign && Memory._campaign.user) return false;
+    return !!(warUsers && warUsers.has(owner));
 }
 
 function minEmpireDist(owners) {
@@ -234,6 +251,8 @@ function isClosestStretchDest(intel, dMin, owners) {
 
 function siegeLaunchAllowed(intel) {
     if (!roomDenialLaunchOk(intel) || !intel.name) return false;
+    if (isCampaignTarget(intel.owner, intel.name)) return true;
+    if (Memory._campaign && Memory._campaign.user) return false;
     const warUsers = warTargetUserSet();
     if (intel.owner && !warUsers.has(intel.owner)) return false;
     const dMin = minEmpireDist(warUsers);
@@ -595,6 +614,8 @@ module.exports = {
     listAutoSieges,
 
     warTargetUserSet,
+    isCampaignUser,
+    isCampaignTarget,
     keepOffensiveOp,
     isSiegeCounted,
     isFreshSpawn,

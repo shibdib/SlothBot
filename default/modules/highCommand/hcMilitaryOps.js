@@ -3,18 +3,13 @@
  *
  * Military operation planning and target selection.
  *
- * HOLD_SECTOR crush runs first: any non-friendly owner in a highway sector
- * we occupy is opened immediately (camping occupy for naked/fresh rooms,
- * roomDenial for bunkers). Independent of WAR_TARGETS. Fresh RCL<=3 skips
- * ATTACK_COOLDOWN. Established rooms use the normal siege path and cooldown.
+ * Memory._campaign (hcCampaign) is the attack roster: one user + highway
+ * sector until that cell is clear. Diplomacy still ranks WAR_TARGETS; this
+ * planner does not loop that list.
  *
- * Sieges open rooms in a 3-hop Manhattan ring around the closest war-target
- * dest to the empire center, regardless of owner. Unused SIEGE_LIMIT stays
- * idle. If the ring is on cooldown, one stretch dest is allowed — but only
- * with a T3 combat stockpile and an active enemy. Peace is fine.
- * Occupy / remoteDenial stay one non-siege op per user, nearest users first.
- * Strongholds stay on their own track (one at a time, never while
- * invulnerable).
+ * holdSector campaigns reuse planSectorCrush (camping occupy / roomDenial
+ * in a sector we already occupy). War campaigns open one focus room
+ * (siege > occupy > remoteDenial). Strongholds stay on their own track.
  */
 
 const state = require('hcState');
@@ -26,9 +21,6 @@ const {
     roomDenialLaunchOk,
     countActiveSieges,
     empireDistance,
-    SIEGE_RING,
-    minEmpireDist,
-    allowSiegeStretch,
     siegeLaunchAllowed,
     isSiegeCounted,
     isFreshSpawn,
@@ -38,16 +30,16 @@ const {
 } = require('hcUtils');
 const {setTarget, stampOperationCooldown, promoteToRoomDenial} = require('hcTargets');
 const {notifySiegeLaunch} = require('module.notifications');
+const {refreshCampaign} = require('hcCampaign');
 const {getOpsPauseReason} = require('hcReadiness');
 const {
     siegeAffordable,
     getSiegeGateReason,
     resetSiegeGateReason,
-    noteSiegeGateReason,
-    getCombatBoostStocks
 } = require('hcSiegeBoost');
 
 const SKIP_LOG_INTERVAL = 500;
+const CAMPAIGN_STRIP_TICKS = 800;
 
 function logPlanSkip(reason) {
     state.lastPlanSkip = reason;
@@ -60,10 +52,11 @@ function clearPlanSkip() {
     state.lastPlanSkip = null;
 }
 
-function collectWarCandidates(idx, warTargetUsers) {
+function collectWarCandidates(idx, warTargetUsers, campaign) {
     const byOwner = {};
     let total = 0;
     const ct = Game.time;
+    const campaignSector = campaign && campaign.sector;
     for (const user of warTargetUsers) {
         const rooms = idx.byOwner[user];
         if (!rooms) continue;
@@ -75,7 +68,10 @@ function collectWarCandidates(idx, warTargetUsers) {
             if (FRIENDLIES.includes(r.owner)) continue;
             if (Memory.nonCombatRooms && Memory.nonCombatRooms.includes(r.name)) continue;
             if (checkForNap(r.owner)) continue;
-            if (!crushSkipsCooldown(r, r.name) && (r.lastOperation || 0) + ATTACK_COOLDOWN >= ct) continue;
+            if (campaignSector && typeof getSectorKey === 'function'
+                && getSectorKey(r.name) !== campaignSector) continue;
+            if (!crushSkipsCooldown(r, r.name) && !campaignSector
+                && (r.lastOperation || 0) + ATTACK_COOLDOWN >= ct) continue;
             list.push(r);
         }
         if (list.length) {
@@ -172,31 +168,6 @@ function applyMission(pick) {
     });
 }
 
-function removeCandidate(rooms, roomName) {
-    for (let i = 0; i < rooms.length; i++) {
-        if (rooms[i] && rooms[i].name === roomName) {
-            rooms.splice(i, 1);
-            return;
-        }
-    }
-}
-
-function flattenCandidates(candidates) {
-    const rooms = [];
-    for (const user in candidates.byOwner) {
-        const list = candidates.byOwner[user];
-        for (let i = 0; i < list.length; i++) rooms.push(list[i]);
-    }
-    return rooms;
-}
-
-function removeCandidateEverywhere(candidates, rooms, roomName) {
-    removeCandidate(rooms, roomName);
-    for (const user in candidates.byOwner) {
-        removeCandidate(candidates.byOwner[user], roomName);
-    }
-}
-
 function crushOpBlocks(roomName) {
     const op = Memory.targetRooms && Memory.targetRooms[roomName];
     if (!op) return false;
@@ -282,7 +253,7 @@ function openSectorCrush(intel) {
     return applySectorCrush(intel, mission);
 }
 
-function planSectorCrush(idx) {
+function planSectorCrush(idx, campaign) {
     if (typeof HOLD_SECTOR === 'undefined' || !HOLD_SECTOR) return 0;
     if (!OFFENSIVE_OPERATIONS) return 0;
     if (!state.ALLOW_NEW_OPS) return 0;
@@ -297,6 +268,11 @@ function planSectorCrush(idx) {
             if (!r || !r.name || !r.owner || r.owner !== owner) continue;
             if (Memory.nonCombatRooms && Memory.nonCombatRooms.includes(r.name)) continue;
             if (!isSectorCrushRoom(r, r.name)) continue;
+            if (campaign) {
+                if (campaign.user && r.owner !== campaign.user) continue;
+                if (campaign.sector && typeof getSectorKey === 'function'
+                    && getSectorKey(r.name) !== campaign.sector) continue;
+            }
             if (crushOpBlocks(r.name)
                 && !(Memory.targetRooms[r.name]
                     && Memory.targetRooms[r.name].sectorCrush
@@ -376,18 +352,12 @@ function militaryOperations() {
     }
 
     const idx = global.getIntelIndexes ? global.getIntelIndexes() : {byOwner: {}, strongholdActive: new Set()};
-
-    const warTargetUsers = new Set();
-    for (let i = 0; i < WAR_TARGETS.length; i++) {
-        const t = WAR_TARGETS[i];
-        if (t && t.user) warTargetUsers.add(t.user);
-    }
+    const campaign = refreshCampaign(idx);
 
     let activeStrongholds = 0;
     let activeNonSiege = 0;
     let activeSiege = 0;
     let activeRemoteDenials = 0;
-    const ownersWithNonSiege = new Set();
 
     for (const key in Memory.targetRooms) {
         const op = Memory.targetRooms[key];
@@ -398,7 +368,6 @@ function militaryOperations() {
         else {
             activeNonSiege++;
             if (op.type === 'remoteDenial') activeRemoteDenials++;
-            if (INTEL[key] && INTEL[key].owner) ownersWithNonSiege.add(INTEL[key].owner);
         }
     }
 
@@ -434,7 +403,7 @@ function militaryOperations() {
         }
     }
 
-    const crushed = planSectorCrush(idx);
+    const crushed = campaign && campaign.reason === 'holdSector' ? planSectorCrush(idx, campaign) : 0;
     if (crushed) clearPlanSkip();
 
     if (!OFFENSIVE_OPERATIONS || !state.OFFENSIVE_ALLOWED) {
@@ -450,120 +419,79 @@ function militaryOperations() {
         return;
     }
 
-    const candidates = collectWarCandidates(idx, warTargetUsers);
+    if (campaign && campaign.reason === 'holdSector') {
+        clearPlanSkip();
+        return;
+    }
 
-    if (!candidates.total) {
-        if (!crushed) {
-            if (!warTargetUsers.size) logPlanSkip('no war targets');
-            else logPlanSkip('no eligible rooms (cooldown or filtered)');
-        }
+    if (!campaign) {
+        logPlanSkip('no campaign');
         return;
     }
 
     const atCapacity = activeSiege >= state.SIEGE_LIMIT && activeNonSiege >= state.OPERATION_LIMIT;
     if (atCapacity) return;
 
+    const focus = campaign.focus;
+    if (!focus) {
+        logPlanSkip('campaign has no focus');
+        return;
+    }
+
+    const existing = Memory.targetRooms[focus];
+    if (existing) {
+        if (existing.type === 'remoteDenial'
+            && !(existing.dDay && existing.dDay > Game.time)
+            && (!campaign.stripUntil || Game.time >= campaign.stripUntil)) {
+            delete Memory.targetRooms[focus];
+            campaign.stripUntil = undefined;
+        } else {
+            clearPlanSkip();
+            return;
+        }
+    }
+
+    const candidates = collectWarCandidates(idx, new Set([campaign.user]), campaign);
+    const rooms = (candidates.byOwner[campaign.user] || []).filter(r => r.name === focus);
+    if (!rooms.length) {
+        logPlanSkip('no eligible campaign room (cooldown or filtered)');
+        return;
+    }
+
     const harassPool = idx.harassRemotes ? idx.harassRemotes.size : 0;
     const harassCoversRemotes = HARASSMENT_OPERATIONS && harassPool > 0;
     const maxRemoteDenial = HARASSMENT_OPERATIONS
         ? (REMOTE_DENIAL_MAX_WITH_HARASS || 1)
         : Math.min(REMOTE_DENIAL_MAX_WITHOUT_HARASS || 3, state.OPERATION_LIMIT);
-    const siegeCooldown = ATTACK_COOLDOWN;
-
-    const orderedUsers = [];
-    const distByUser = {};
-    for (let i = 0; i < WAR_TARGETS.length; i++) {
-        const t = WAR_TARGETS[i];
-        if (!t || !t.user) continue;
-        orderedUsers.push(t);
-        distByUser[t.user] = minEmpireDist(t.user);
-    }
-    orderedUsers.sort((a, b) => (distByUser[a.user] || Infinity) - (distByUser[b.user] || Infinity));
-
-    let planned = 0;
-    let considered = 0;
-    resetSiegeGateReason();
-
-    if (activeSiege < state.SIEGE_LIMIT) {
-        const rooms = flattenCandidates(candidates);
-        if (rooms.length) {
-            considered++;
-            const dMin = minEmpireDist(warTargetUsers);
-            const ringMax = Number.isFinite(dMin) ? dMin + SIEGE_RING : undefined;
-            while (activeSiege < state.SIEGE_LIMIT) {
-                const pick = pickMissionForUser(rooms, {
-                    siegeCooldown,
-                    allowSiege: true,
-                    allowOccupy: false,
-                    allowDenial: false,
-                    maxDist: ringMax,
-                });
-                if (pick) {
-                    applyMission(pick);
-                    removeCandidateEverywhere(candidates, rooms, pick.room);
-                    planned++;
-                    activeSiege++;
-                    continue;
-                }
-                if (!allowSiegeStretch(warTargetUsers, dMin)) break;
-                const stocks = getCombatBoostStocks();
-                if (!stocks.stockpile) {
-                    noteSiegeGateReason(stocks.stockpileReason || 'no combat stockpile');
-                    break;
-                }
-                const stretch = pickMissionForUser(rooms, {
-                    siegeCooldown,
-                    allowSiege: true,
-                    allowOccupy: false,
-                    allowDenial: false,
-                    minDist: ringMax,
-                });
-                if (!stretch) break;
-                applyMission(stretch);
-                removeCandidateEverywhere(candidates, rooms, stretch.room);
-                planned++;
-                activeSiege++;
-                break;
-            }
-        }
-    }
-
-    const allowOccupy = () => activeNonSiege < state.OPERATION_LIMIT;
-    const allowDenial = () => !harassCoversRemotes
+    const allowDenial = !harassCoversRemotes
         && activeRemoteDenials < maxRemoteDenial
         && activeNonSiege < state.OPERATION_LIMIT;
 
-    const planNonSiegeForUser = (user) => {
-        if (ownersWithNonSiege.has(user)) return;
-        if (!allowOccupy() && !allowDenial()) return;
-        const rooms = candidates.byOwner[user];
-        if (!rooms) return;
-        considered++;
-        const pick = pickMissionForUser(rooms, {
-            siegeCooldown,
-            allowSiege: false,
-            allowOccupy: allowOccupy(),
-            allowDenial: allowDenial(),
-        });
-        if (!pick) return;
-        applyMission(pick);
-        removeCandidate(rooms, pick.room);
-        planned++;
-        ownersWithNonSiege.add(user);
-        activeNonSiege++;
-        if (pick.type === 'remoteDenial') activeRemoteDenials++;
-    };
-
-    for (let i = 0; i < orderedUsers.length; i++) {
-        if (!allowOccupy() && !allowDenial()) break;
-        planNonSiegeForUser(orderedUsers[i].user);
-    }
-
-    if (planned || crushed) {
+    const focusIntel = rooms[0];
+    if (campaign.stripped !== focus
+        && allowDenial
+        && focusIntel.towers
+        && roomHasRemote(focus, campaign.user)) {
+        applyMission(missionPick('remoteDenial', focusIntel, 1));
+        campaign.stripped = focus;
+        campaign.stripUntil = Game.time + CAMPAIGN_STRIP_TICKS;
         clearPlanSkip();
         return;
     }
-    if (considered) logPlanSkip(getSiegeGateReason() || 'no matching mission (siege/occupy/remotes)');
+
+    resetSiegeGateReason();
+    const pick = pickMissionForUser(rooms, {
+        siegeCooldown: ATTACK_COOLDOWN,
+        allowSiege: activeSiege < state.SIEGE_LIMIT,
+        allowOccupy: activeNonSiege < state.OPERATION_LIMIT,
+        allowDenial,
+    });
+    if (pick) {
+        applyMission(pick);
+        clearPlanSkip();
+        return;
+    }
+    logPlanSkip(getSiegeGateReason() || 'no matching mission (siege/occupy/remotes)');
 }
 
 module.exports = {

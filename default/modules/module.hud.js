@@ -425,6 +425,16 @@ class HUD {
             y += rowH;
         }
 
+        const camp = Memory._campaign;
+        if (camp && camp.user) {
+            const campText = `CAMP ${camp.phase || 'hold'} ${camp.user} ${camp.focus || camp.sector || ''}`;
+            this.drawHudRow(room, x, y, width, campText, camp.reason || null, {
+                leftColor: '#e08a6a', leftFont: '0.32 Tahoma',
+                rightColor: '#aeb9c4', rightFont: '0.32 Tahoma'
+            });
+            y += rowH;
+        }
+
         return y;
     }
 

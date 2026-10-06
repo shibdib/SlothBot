@@ -614,6 +614,15 @@ global.diplomacyReport = function () {
         console.log(`\nNo active war targets.`);
     }
 
+    const camp = Memory._campaign;
+    if (camp && camp.user) {
+        const age = camp.started != null ? currentTime - camp.started : '?';
+        console.log(`\nCampaign: ${camp.user}  ${camp.sector || '-'}  ${camp.phase || 'hold'}  focus ${camp.focus || '-'}  [${camp.reason || '-'}]  age ${age}`);
+        if (camp.rooms && camp.rooms.length) console.log(`  rooms: ${camp.rooms.join(', ')}`);
+    } else {
+        console.log(`\nNo active campaign.`);
+    }
+
     const others = [];
     const candidates = collectWarCandidateNames(ownerToRooms, manualSet);
     for (let i = 0; i < candidates.length; i++) {
