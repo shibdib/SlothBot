@@ -6,14 +6,13 @@
  * Created by Bob on 7/12/2017.
  *
  * Specialties (memory.specialty):
- *   eco        — one 2-source room at 100% regen; leftover ticks fill extensions.
+ *   eco        — stationed: power spawn first, launch spawns second, regen leftover.
  *   lab        — roam producing rooms and OPERATE_LAB.
  *   factory    — roam factories whose level matches memory.factoryLevel.
  *   generalist — legacy mixed kit; stationed like eco, no new factory upgrades.
  *
- * REGEN_SOURCE is 300 duration / 100 cooldown. Three sources is the mechanical
- * max at 0 travel, but owned rooms have 2 sources, so eco coverage is 1:1:
- * both sources at 100% and leftover ticks for extensions/tower/spawn.
+ * GPL stations the first eco on a power spawn (OPERATE_POWER) before minting
+ * more. processPower runs only in that room. Then one per launch room.
  */
 
 const {
@@ -26,19 +25,27 @@ const {
     getLowestMyOperator,
     needMoreEcoOperators,
     needMoreLabOperators,
+    getStationCoverage,
+    isStationCoverageRoom,
+    isProcessCandidate,
+    getPowerProcessRoomNames,
+    hasPowerOperator,
+    SPAWN_READY_LEVEL,
 } = require('powerSpec');
 
 const SOURCE_REFRESH = 40;
 const LAB_REFRESH = 80;
 const FACTORY_REFRESH = 80;
+const SPAWN_REFRESH = 200;
+const POWER_REFRESH = 200;
 
 const ECO_PLAN = [
     {power: PWR_GENERATE_OPS, max: 5},
-    {power: PWR_OPERATE_EXTENSION, max: 5},
-    {power: PWR_REGEN_SOURCE, max: 5},
-    {power: PWR_OPERATE_TOWER, max: 1},
     {power: PWR_OPERATE_SPAWN, max: 5},
     {power: PWR_OPERATE_POWER, max: 5},
+    {power: PWR_OPERATE_EXTENSION, max: 5},
+    {power: PWR_OPERATE_TOWER, max: 1},
+    {power: PWR_REGEN_SOURCE, max: 5},
 ];
 
 const LAB_PLAN = [
@@ -98,7 +105,8 @@ function operatorHungerScore(room) {
     const state = room.energyState || 0;
     const spare = (room.energyInfo && room.energyInfo.spareIncome) || 0;
     const rclPenalty = room.level >= 8 ? 0 : 200;
-    return state * 1000 + spare + rclPenalty;
+    const spawns = (room.spawns && room.spawns.length) || 0;
+    return state * 1000 + spare + rclPenalty - spawns * 100;
 }
 
 function roomsTakenByEco(exceptId) {
@@ -123,17 +131,16 @@ function roomsTakenByLab(exceptId) {
     return taken;
 }
 
-function pickEcoRoom(exceptId) {
-    const taken = roomsTakenByEco(exceptId);
+function pickBestRoom(names, taken, scoreFn) {
+    const scoreOf = scoreFn || operatorHungerScore;
     let best = null;
     let bestScore = Infinity;
-    if (!MY_ROOMS) return null;
-    for (let i = 0; i < MY_ROOMS.length; i++) {
-        const name = MY_ROOMS[i];
+    for (let i = 0; i < names.length; i++) {
+        const name = names[i];
         if (taken[name]) continue;
         const room = Game.rooms[name];
-        if (!room || !room.controller || room.level < 7) continue;
-        const score = operatorHungerScore(room);
+        if (!room || !room.controller || !room.controller.my) continue;
+        const score = scoreOf(room);
         if (score < bestScore || (score === bestScore && (!best || name < best))) {
             bestScore = score;
             best = name;
@@ -142,12 +149,58 @@ function pickEcoRoom(exceptId) {
     return best;
 }
 
+function processStationScore(room) {
+    const state = room.energyState || 0;
+    const spare = (room.energyInfo && room.energyInfo.spareIncome) || 0;
+    return -(state * 1000 + spare);
+}
+
+function processStationTaken(exceptId) {
+    const taken = roomsTakenByEco(exceptId);
+    const cores = getStationCoverage().process;
+    for (let i = 0; i < cores.length; i++) {
+        if (taken[cores[i]]) return true;
+    }
+    return false;
+}
+
+function pickEcoRoom(exceptId) {
+    const taken = roomsTakenByEco(exceptId);
+    const coverage = getStationCoverage();
+    if (!processStationTaken(exceptId)) {
+        const core = pickBestRoom(coverage.process, taken, processStationScore);
+        if (core) return core;
+    }
+    const launch = pickBestRoom(coverage.launch, taken);
+    if (launch) return launch;
+    const process = pickBestRoom(coverage.process, taken, processStationScore);
+    if (process) return process;
+    if (!MY_ROOMS) return null;
+    const leftover = [];
+    for (let i = 0; i < MY_ROOMS.length; i++) {
+        const name = MY_ROOMS[i];
+        if (taken[name] || isStationCoverageRoom(name)) continue;
+        const room = Game.rooms[name];
+        if (!room || !room.controller || room.level < 7) continue;
+        leftover.push(name);
+    }
+    return pickBestRoom(leftover, taken);
+}
+
 function assignEcoRoom(powerCreep) {
     const dest = powerCreep.memory.destinationRoom;
     const taken = roomsTakenByEco(powerCreep.id);
     const destRoom = dest && Game.rooms[dest];
-    const destValid = !!(destRoom && destRoom.controller && destRoom.controller.my && destRoom.level >= 7 && !taken[dest]);
-    if (destValid) return dest;
+    const destValid = !!(destRoom && destRoom.controller && destRoom.controller.my && !taken[dest]);
+    if (destValid && isProcessCandidate(destRoom)) return dest;
+    if (!processStationTaken(powerCreep.id)) {
+        const pick = pickEcoRoom(powerCreep.id);
+        if (pick && pick !== dest) powerCreep.memory.destinationRoom = pick;
+        return pick || dest;
+    }
+    const destCoverage = destValid && isStationCoverageRoom(dest);
+    if (destCoverage) return dest;
+    if (destValid && destRoom.level >= 7 && !needMoreEcoOperators()) return dest;
     const pick = pickEcoRoom(powerCreep.id);
     if (pick && pick !== dest) powerCreep.memory.destinationRoom = pick;
     return pick || dest;
@@ -356,11 +409,24 @@ function tryExtensions(powerCreep) {
 
 function trySpawn(powerCreep) {
     if (!canUse(powerCreep, PWR_OPERATE_SPAWN)) return false;
-    const spawn = _.find(powerCreep.room.impassibleStructures, s => isMine(s) && s.structureType === STRUCTURE_SPAWN
-        && s.spawning && s.spawning.remainingTime >= 15 && powerEffectTicks(s, PWR_OPERATE_SPAWN) < 50);
-    if (!spawn) return false;
+    const spawns = powerCreep.room.spawns && powerCreep.room.spawns.length
+        ? powerCreep.room.spawns
+        : _.filter(powerCreep.room.impassibleStructures, s => isMine(s) && s.structureType === STRUCTURE_SPAWN);
+    let best = null;
+    let bestTicks = Infinity;
+    for (let i = 0; i < spawns.length; i++) {
+        const s = spawns[i];
+        if (!isMine(s)) continue;
+        const ticks = powerEffectTicks(s, PWR_OPERATE_SPAWN);
+        if (ticks >= SPAWN_REFRESH) continue;
+        if (ticks < bestTicks) {
+            bestTicks = ticks;
+            best = s;
+        }
+    }
+    if (!best) return false;
     powerCreep.say('SPAWN', true);
-    return abilitySwitch(powerCreep, PWR_OPERATE_SPAWN, spawn);
+    return abilitySwitch(powerCreep, PWR_OPERATE_SPAWN, best);
 }
 
 function tryMineral(powerCreep) {
@@ -410,8 +476,11 @@ function tryStorage(powerCreep) {
 
 function tryOperatePower(powerCreep) {
     if (!canUse(powerCreep, PWR_OPERATE_POWER)) return false;
+    if (!isProcessCandidate(powerCreep.room)) return false;
+    const exclusive = getPowerProcessRoomNames();
+    if (exclusive.length && exclusive[0] !== powerCreep.room.name) return false;
     const spawn = _.find(powerCreep.room.impassibleStructures, s => isMine(s) && s.structureType === STRUCTURE_POWER_SPAWN
-        && powerEffectTicks(s, PWR_OPERATE_POWER) < 50);
+        && powerEffectTicks(s, PWR_OPERATE_POWER) < POWER_REFRESH);
     if (!spawn) return false;
     powerCreep.say('POWER', true);
     return abilitySwitch(powerCreep, PWR_OPERATE_POWER, spawn);
@@ -440,10 +509,10 @@ function tryDepositOps(powerCreep) {
 
 function doEcoWork(powerCreep, generalist) {
     if (tryTower(powerCreep)) return true;
-    if (trySource(powerCreep, pickRoomSource(powerCreep.room))) return true;
-    if (tryExtensions(powerCreep)) return true;
     if (trySpawn(powerCreep)) return true;
     if (tryOperatePower(powerCreep)) return true;
+    if (trySource(powerCreep, pickRoomSource(powerCreep.room))) return true;
+    if (tryExtensions(powerCreep)) return true;
     if (generalist && tryMineral(powerCreep)) return true;
     if (generalist && tryFactory(powerCreep)) return true;
     if (generalist && tryLab(powerCreep)) return true;
@@ -508,10 +577,11 @@ function canUpgrade(powerCreep) {
     const lowest = getLowestMyOperator();
     if (lowest.id && lowest.id !== powerCreep.id) return false;
     const spec = powerCreep.memory.specialty;
-    if (powerCreep.level >= 11) {
-        if ((spec === SPECIALTY_ECO || spec === SPECIALTY_GENERALIST) && needMoreEcoOperators()) return false;
-        if (spec === SPECIALTY_LAB && needMoreLabOperators()) return false;
+    if ((spec === SPECIALTY_ECO || spec === SPECIALTY_GENERALIST) && needMoreEcoOperators() && hasPowerOperator()) {
+        const spawn = powerCreep.powers && powerCreep.powers[PWR_OPERATE_SPAWN];
+        if (spawn && spawn.level >= SPAWN_READY_LEVEL) return false;
     }
+    if (spec === SPECIALTY_LAB && powerCreep.level >= 11 && needMoreLabOperators()) return false;
     return true;
 }
 
@@ -566,32 +636,64 @@ function handleOpsInventory(powerCreep) {
     return false;
 }
 
-function handleRenew(powerCreep) {
-    if (powerCreep.ticksToLive > 1000) return false;
-    let spawn = _.filter(powerCreep.room.impassibleStructures, s => isMine(s) && s.structureType === STRUCTURE_POWER_SPAWN)[0]
-        || _.filter(powerCreep.room.impassibleStructures, s => s.structureType === STRUCTURE_POWER_BANK)[0];
-    if (!spawn) {
-        for (let r of MY_ROOMS) {
-            const room = Game.rooms[r];
-            if (!room) continue;
-            spawn = _.filter(room.impassibleStructures, s => isMine(s) && s.structureType === STRUCTURE_POWER_SPAWN)[0];
-            if (spawn) break;
+function ownedPowerSpawn(room) {
+    if (!room) return null;
+    const spawn = room.powerSpawn;
+    if (!spawn || !isMine(spawn)) return null;
+    try {
+        if (spawn.isActive && !spawn.isActive()) return null;
+    } catch (e) { /* missing isActive */
+    }
+    return spawn;
+}
+
+function renewLeadTicks(fromRoom, spawnRoom) {
+    if (!fromRoom || !spawnRoom || fromRoom === spawnRoom) return 400;
+    const linear = Game.map.getRoomLinearDistance(fromRoom, spawnRoom) || 1;
+    return Math.min(2000, linear * 80 + 400);
+}
+
+function findNearestPowerSpawn(powerCreep) {
+    const here = ownedPowerSpawn(powerCreep.room);
+    if (here) return here;
+    const from = powerCreep.room && powerCreep.room.name;
+    let best = null;
+    let bestDist = Infinity;
+    const names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
+    for (let i = 0; i < names.length; i++) {
+        const room = Game.rooms[names[i]];
+        const spawn = ownedPowerSpawn(room);
+        if (!spawn) continue;
+        const dist = from ? (Game.map.getRoomLinearDistance(from, names[i]) || 0) : 0;
+        if (dist < bestDist || (dist === bestDist && names[i] < (best.room && best.room.name))) {
+            bestDist = dist;
+            best = spawn;
         }
     }
+    return best;
+}
+
+function handleRenew(powerCreep) {
+    if (powerCreep.ticksToLive > 2000) return false;
+    const spawn = findNearestPowerSpawn(powerCreep);
     if (!spawn) return false;
-    switch (powerCreep.renew(spawn)) {
-        case OK:
-            return false;
-        case ERR_NOT_IN_RANGE:
-            powerCreep.shibMove(spawn, {range: 1});
-            return true;
-        default:
-            return false;
+    const from = powerCreep.room && powerCreep.room.name;
+    if (powerCreep.ticksToLive > renewLeadTicks(from, spawn.room.name)) return false;
+    const result = powerCreep.renew(spawn);
+    if (result === OK) return false;
+    if (powerCreep.room && powerCreep.room.powerSpawn
+        && powerCreep.pos.isEqualTo(powerCreep.room.powerSpawn.pos)) {
+        powerCreep.stepOffPowerSpawn();
+        return true;
     }
+    powerCreep.shibMove(spawn, {range: 1});
+    return true;
 }
 
 module.exports.role = function (powerCreep) {
     if (!powerCreep.ticksToLive) return;
+    if (handleRenew(powerCreep)) return;
+    if (powerCreep.stepOffPowerSpawn()) return;
     if (powerCreep.borderCheck()) return;
     ensureSpecialty(powerCreep);
     upgradePowers(powerCreep);
@@ -599,7 +701,6 @@ module.exports.role = function (powerCreep) {
         powerCreep.usePower(PWR_GENERATE_OPS);
     }
     if (handleOpsInventory(powerCreep)) return;
-    if (handleRenew(powerCreep)) return;
     if (!powerCreep.level) return powerCreep.idleFor(10);
 
     const assigned = assignOperator(powerCreep);

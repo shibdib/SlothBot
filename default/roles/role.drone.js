@@ -64,7 +64,13 @@ class RoleDrone {
         // the same tick; returning here glued drones to the bunker.
         // RCL1 praise dumps into the controller; walking past spawn used to
         // siphon every harvest into the unused 300 pool.
-        if (this.creep.store[RESOURCE_ENERGY] && !flags.rcl1Praise && !sitter) {
+        // Builders skip this: hub extensions sit next to spawn, so a drip
+        // emptied them before jobManager could spend the cargo on the site.
+        // Feeders and a dry spawn still drip so replacements can form.
+        const feeder = flags.spawnFeeders && flags.spawnFeeders[this.creep.id];
+        const mayDrip = !flags.hasBuilderWork || flags.hasHauler || flags.spawnNeedsFill || feeder
+            || this.creep.memory.task === 'haul';
+        if (this.creep.store[RESOURCE_ENERGY] && !flags.rcl1Praise && !sitter && mayDrip) {
             this.creep.opportunisticFill();
         }
 
@@ -130,7 +136,8 @@ class RoleDrone {
             }
         }
 
-        if (!flags.rcl1Praise && !flags.hasHauler && energy > 0 && (flags.spawnNeedsFill || flags.towerUrgent)) {
+        if (!flags.rcl1Praise && !flags.hasHauler && energy > 0 && (flags.spawnNeedsFill || flags.towerUrgent
+            || (flags.spawnFeeders && flags.spawnFeeders[this.creep.id]))) {
             const task = this.creep.memory.task;
             if (task === 'build' || task === 'repair' || task === 'upgrade' || task === 'waller') {
                 delete this.creep.memory.task;
@@ -382,7 +389,9 @@ class RoleDrone {
             return false;
         }
         if (!this.creep.store.getUsedCapacity(RESOURCE_ENERGY)) return false;
-        if (!spawnEnergyNeedsFill(this.room) && !closestTowerUnder(this.creep.pos, this.room, towerFillFloor(this.room))) {
+        const flags = droneRoomFlags(this.room);
+        const isFeeder = flags.spawnFeeders && flags.spawnFeeders[this.creep.id];
+        if (!flags.spawnNeedsFill && !isFeeder && !closestTowerUnder(this.creep.pos, this.room, towerFillFloor(this.room))) {
             if (this.creep.memory.task === 'haul') {
                 delete this.creep.memory.task;
                 delete this.creep.memory.storageDestination;
@@ -545,19 +554,21 @@ function droneRoomFlags(room) {
         if (t === STRUCTURE_SPAWN || t === STRUCTURE_TOWER) spawnTowerSites = true;
     }
     const harvestSitters = assignHarvestSitters(room);
+    const praiseCapId = pickRcl2PraiseDrone(room, hasBuilderWork, harvestSitters);
     const flags = {
         downgradeUrgent: controllerDowngradeUrgent(room),
         criticalBuild: roomHasCriticalBuildSites(room) || roomMissingUpgradePad(room),
         spawnTowerSites,
         hasHauler: hasLiveHauler(room),
-        spawnNeedsFill: spawnEnergyNeedsFill(room),
+        spawnNeedsFill: spawnEnergyNeedsFill(room, hasBuilderWork),
+        spawnFeeders: pickSpawnFeeders(room, harvestSitters, praiseCapId, hasBuilderWork),
         towerUrgent: !!lowestTowerUnder(room, TOWER_FILL_URGENT),
         threatLevel: (INTEL[room.name] && INTEL[room.name].threatLevel) || 0,
         leftoverUpgrade: shouldLeftoverUpgrade(room),
         hasBuilderWork,
         rcl1Praise: rcl1PraiseReady(room),
         harvestSitters,
-        praiseCapId: pickRcl2PraiseDrone(room, hasBuilderWork, harvestSitters),
+        praiseCapId,
     };
     droneFlagsCache[room.name] = flags;
     return flags;
@@ -657,16 +668,62 @@ function hasLiveHauler(room) {
     return false;
 }
 
-function spawnEnergyNeedsFill(room) {
+function spawnEnergyNeedsFill(room, hasBuilderWork) {
     // RCL1 praise dumps into the controller. Parking spawn energy
     // blocked the 200-energy RCL1→2 upgrade.
     if (rcl1PraiseReady(room)) return false;
     const cap = room.energyCapacityAvailable || 0;
     const avail = room.energyAvailable || 0;
     if (cap <= SPAWN_ENERGY_CAPACITY) return avail < cap;
+    // Yank the whole pack only when a 300 body cannot form. Feeders (below)
+    // keep topping the extra extension energy so the next drone can spawn.
+    if (hasBuilderWork) return avail < SPAWN_ENERGY_CAPACITY;
     // Opportunistic fill tops off while walking. Only pull every drone off
     // build/upgrade when the spawn cannot form a real body.
     return avail < Math.max(SPAWN_ENERGY_CAPACITY + 50, cap * 0.35);
+}
+
+function pickSpawnFeeders(room, harvestSitters, praiseCapId, hasBuilderWork) {
+    const assigned = Object.create(null);
+    if (!hasBuilderWork || !room || !room.controller || !room.controller.my) return assigned;
+    if (hasLiveHauler(room) || rcl1PraiseReady(room)) return assigned;
+    const cap = room.energyCapacityAvailable || 0;
+    const avail = room.energyAvailable || 0;
+    if (cap <= 0 || avail >= cap) return assigned;
+
+    const sitters = harvestSitters || {};
+    const pickups = [];
+    const creeps = room.myCreeps || [];
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || c.spawning || !c.memory || c.memory.role !== 'drone') continue;
+        if (sitters[c.id]) continue;
+        if (praiseCapId && c.id === praiseCapId) continue;
+        pickups.push(c);
+    }
+    if (!pickups.length) return assigned;
+
+    let want = 1;
+    if (pickups.length >= 3 && avail < SPAWN_ENERGY_CAPACITY + 50) want = 2;
+    if (avail >= SPAWN_ENERGY_CAPACITY) want = Math.min(want, Math.max(0, pickups.length - 1));
+    want = Math.min(want, pickups.length);
+    if (!want) return assigned;
+
+    const spawn = room.spawns && room.spawns[0];
+    pickups.sort((a, b) => {
+        const aHaul = a.memory.task === 'haul' ? 0 : 1;
+        const bHaul = b.memory.task === 'haul' ? 0 : 1;
+        if (aHaul !== bHaul) return aHaul - bHaul;
+        const aBuild = (a.memory.task === 'build' || a.memory.task === 'repair') ? 1 : 0;
+        const bBuild = (b.memory.task === 'build' || b.memory.task === 'repair') ? 1 : 0;
+        if (aBuild !== bBuild) return aBuild - bBuild;
+        const aRange = spawn ? a.pos.getRangeTo(spawn) : 25;
+        const bRange = spawn ? b.pos.getRangeTo(spawn) : 25;
+        if (aRange !== bRange) return aRange - bRange;
+        return a.id < b.id ? -1 : 1;
+    });
+    for (let i = 0; i < want; i++) assigned[pickups[i].id] = 1;
+    return assigned;
 }
 
 function pickSpawnFillTarget(creep) {
@@ -708,7 +765,7 @@ function pickSpawnFillTarget(creep) {
 function shouldInterruptForSpawnFill(creep, room) {
     if (hasLiveHauler(room)) return false;
     if (!creep.store.getUsedCapacity(RESOURCE_ENERGY)) return false;
-    if (!spawnEnergyNeedsFill(room)) return false;
+    if (!spawnEnergyNeedsFill(room, droneRoomFlags(room).hasBuilderWork)) return false;
     const task = creep.memory.task;
     return task === 'build' || task === 'repair' || task === 'upgrade' || task === 'waller';
 }

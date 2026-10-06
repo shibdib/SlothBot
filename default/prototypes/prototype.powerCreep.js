@@ -18,17 +18,25 @@ function powerIdleState(creep) {
     return heap;
 }
 
+const POWER_RENEW_WAKE_TTL = 2000;
+
 Object.defineProperty(PowerCreep.prototype, "idle", {
     configurable: true,
     get: function () {
         const heap = powerIdleState(this);
+        if (this.ticksToLive && this.ticksToLive <= POWER_RENEW_WAKE_TTL) {
+            delete heap.idle;
+            return 0;
+        }
         if (heap.idle === undefined) return 0;
         if (heap.idle <= Game.time) {
             delete heap.idle;
             return 0;
         }
         this.say(_.sample([ICONS.wait23, ICONS.wait21, ICONS.wait19, ICONS.wait17, ICONS.wait13, ICONS.wait11, ICONS.wait7, ICONS.wait10, ICONS.wait3, ICONS.wait1]), true);
-        if (this.pos.checkForRoad()) {
+        if (this.stepOffPowerSpawn()) {
+            return heap.idle;
+        } else if (this.pos.checkForRoad()) {
             this.moveRandom();
         } else if (global.roomMySpawns) {
             const spawns = global.roomMySpawns(this.room);
@@ -103,6 +111,17 @@ PowerCreep.prototype.idleFor = function (ticks = 0) {
     } else {
         this.idle = 0;
     }
+};
+
+/**
+ * Spawned operators land on the power spawn. Step off so the tile can spawn
+ * again and hub/lab techs can fill it.
+ */
+PowerCreep.prototype.stepOffPowerSpawn = function () {
+    const spawn = this.room && this.room.powerSpawn;
+    if (!spawn || !this.pos.isEqualTo(spawn.pos)) return false;
+    this.moveRandom();
+    return true;
 };
 
 /**

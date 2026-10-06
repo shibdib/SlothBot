@@ -19,6 +19,7 @@ const {
     needMoreEcoOperators,
     needMoreLabOperators,
     getRegenSourceOperatorForRoom,
+    stationedOperatorsSpawnReady,
 } = require('powerSpec');
 const operatorRole = require('powerRole.operator');
 
@@ -87,9 +88,11 @@ function nextOperatorSpec() {
     const sparePowerLevels = getSparePowerLevels();
     if (sparePowerLevels <= 5) return null;
     const lowestOperator = getLowestMyOperator();
-    if (lowestOperator.id && lowestOperator.level < 11) return null;
 
-    if (needMoreEcoOperators()) return {specialty: SPECIALTY_ECO};
+    if (needMoreEcoOperators()) {
+        if (lowestOperator.id && !stationedOperatorsSpawnReady()) return null;
+        return {specialty: SPECIALTY_ECO};
+    }
 
     if (lowestOperator.id && lowestOperator.level < 14) return null;
 

@@ -163,7 +163,12 @@ class ObserverControl {
                 return true;
             }
             const t0 = used;
-            observed.cacheRoomIntel();
+            global._intelSkipHeavy = true;
+            try {
+                observed.cacheRoomIntel();
+            } finally {
+                global._intelSkipHeavy = false;
+            }
             const intelCpu = Game.cpu.getUsed() - t0;
             global._obsIntelSpent = spentAlready + intelCpu;
             if (Game.cpu.getUsed() < limit && tickLimit - Game.cpu.getUsed() >= 80) {
@@ -456,6 +461,15 @@ class ObserverControl {
         if (usedNow > tickLimitNow * 0.7 || tickLimitNow - usedNow < 80) return null;
 
         const inFlight = getInFlightTargets(state);
+        if (!state.oldestPick) state.oldestPick = {};
+        const cachedPick = state.oldestPick[roomName];
+        if (cachedPick && cachedPick.tick + TUNING.EMPTY_SWEEP_BACKOFF_TICKS > currentTime) {
+            const t = cachedPick.target;
+            if (t && INTEL[t] && !hasCreepVision(t, currentTime) && !inFlight.has(t)
+                && !isRecentlyObserved(t, currentTime, state)) {
+                return t;
+            }
+        }
         const directions = this.getDirections();
         const candidates = [];
 
@@ -464,9 +478,9 @@ class ObserverControl {
         for (const [dx, dy] of directions) {
             const target = formatRoomName(base.x + dx, base.y + dy);
 
-            // Rooms we have already seen are not closed. getRoomStatus on a cold
-            // 10-range neighborhood is ~70 CPU after a global reset.
-            if (!INTEL[target] && roomStatus(target) === 'closed') continue;
+            // Skip Game.map.getRoomStatus. A cold 10-range neighborhood is ~70 CPU.
+            // Unknown rooms are explorer work; observers refresh existing INTEL.
+            if (!INTEL[target]) continue;
             if (hasCreepVision(target, currentTime)) continue;
             if (inFlight.has(target)) continue;
             if (isRecentlyObserved(target, currentTime, state)) continue;
@@ -487,7 +501,9 @@ class ObserverControl {
 
         delete state.lastEmptySweep[roomName];
         candidates.sort((a, b) => a.age - b.age); // oldest (smallest timestamp or 0=never) first
-        return candidates[0].target;
+        const pick = candidates[0].target;
+        state.oldestPick[roomName] = {tick: currentTime, target: pick};
+        return pick;
     }
 
     getDirections() {

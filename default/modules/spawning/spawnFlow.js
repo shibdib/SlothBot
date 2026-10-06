@@ -107,8 +107,8 @@ function roomCanBurnSurplus(room) {
 
 /**
  * Nuker energy is a one-time fill from the stockpile (up to 300k) and is not
- * counted in rawEnergy. Only a core that is already processing power fills
- * one. A launch room's surplus is shipped to that core instead.
+ * counted in rawEnergy. Only a room that is already processing power fills
+ * one. Surplus elsewhere ships to that room instead.
  */
 function roomCanFillNuker(room) {
     return roomCanProcessPower(room);
@@ -136,10 +136,10 @@ let powerProcessNames = null;
 let powerSinkKeep = 0;
 
 /**
- * Cores hold the empire power and, once they are above 1.5× their stockpile
- * target, burn it. Launch and frontier rooms keep none, so their stock is
- * shipped in. If no core has a power spawn, a surplus room burns it so the
- * pile is not stranded.
+ * Empire power warehouses in the room a power operator is assigned to — the
+ * active power spawn they buff. processPower runs only there (energyState 3)
+ * so OPERATE_POWER hits every tick. Other rooms keep none and ship in. With
+ * no assigned operator, surplus RCL8 spawns still burn so GPL is not stranded.
  *
  * Spare income is the wrong signal. processPower spends 50 energy/tick and
  * that cost is booked into spareIncome, so a flow check shuts the spawn off
@@ -170,9 +170,32 @@ function refreshPowerSinks() {
             fallback.push(room.name);
         }
     }
-    const chosen = holders.length ? holders : fallback;
-    powerHoldNames = new Set(chosen);
-    powerProcessNames = new Set(holders.length ? ready : fallback);
+    let assigned = [];
+    try {
+        assigned = require('powerSpec').getPowerProcessRoomNames() || [];
+    } catch (e) {
+        assigned = [];
+    }
+    const assignedHold = [];
+    const assignedReady = [];
+    for (let i = 0; i < assigned.length; i++) {
+        const room = Game.rooms[assigned[i]];
+        if (!room || !roomHasActivePowerSpawn(room)) continue;
+        assignedHold.push(assigned[i]);
+        if ((spawnEnergyState(room) || 0) >= 3) assignedReady.push(assigned[i]);
+    }
+    // Operator on a power spawn: that room is the only sink. Do not burn
+    // unbuffed spawns even if this one is energy-poor this tick.
+    let chosen;
+    if (assigned.length) {
+        chosen = assignedHold;
+        powerHoldNames = new Set(assignedHold);
+        powerProcessNames = new Set(assignedReady);
+    } else {
+        chosen = holders.length ? holders : fallback;
+        powerHoldNames = new Set(chosen);
+        powerProcessNames = new Set(holders.length ? ready : fallback);
+    }
     let total = 0;
     if (chosen.length && typeof getResourceTotal === 'function') {
         total = getResourceTotal(RESOURCE_POWER) || 0;

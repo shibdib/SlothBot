@@ -55,6 +55,12 @@ const NO_REMOTE_HAULER_PICKUP = new Set(['hauler', 'shuttle', 'remoteHauler', 'u
 const CONTAINER_ENERGY_ROLES = new Set(['shuttle', 'remoteHauler', 'drone']);
 
 function hungrySpawnEnergy(room) {
+    if (room._hungrySpawnTick === Game.time) return room._hungrySpawn;
+    if ((room.energyAvailable || 0) >= (room.energyCapacityAvailable || 0)) {
+        room._hungrySpawn = [];
+        room._hungrySpawnTick = Game.time;
+        return room._hungrySpawn;
+    }
     const need = [];
     const spawns = room.spawns || [];
     for (let i = 0; i < spawns.length; i++) {
@@ -66,6 +72,8 @@ function hungrySpawnEnergy(room) {
         const s = extensions[i];
         if (s && s.store && s.store.getFreeCapacity(RESOURCE_ENERGY) > 0) need.push(s);
     }
+    room._hungrySpawn = need;
+    room._hungrySpawnTick = Game.time;
     return need;
 }
 

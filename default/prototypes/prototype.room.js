@@ -1108,6 +1108,8 @@ Room.prototype.cacheRoomIntel = function (force = false) {
     }
     INTEL[this.name] = roomIntel;
 
+        if (global._intelSkipHeavy) return;
+
     // === HEAVY UPDATE (forced, or by cadence) ===
     // My rooms refresh on CREEP_LIFE_TIME so rampart/spawn data stays fresh for MY_STRENGTH
     // and siege-defense decisions. Other players' rooms stay on the 5x cadence — they're

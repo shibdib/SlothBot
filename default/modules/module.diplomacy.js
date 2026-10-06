@@ -81,13 +81,16 @@ function noteHostileTowers(room) {
 
     const intel = INTEL[room.name];
     if (intel && intel.towers) return;
-    if (!room.towers.length) return;
-
-    const hostileTower = room.towers.find(t => !t.my);
-    if (hostileTower && (!intel || !intel.towers)) {
-        room.cacheRoomIntel(true);
-        purgeBadRoute(room.name);
+    const towers = room.towers || [];
+    if (!towers.length) return;
+    let n = 0;
+    for (let i = 0; i < towers.length; i++) {
+        if (towers[i] && !towers[i].my) n++;
     }
+    if (!n) return;
+    if (!INTEL[room.name]) INTEL[room.name] = {name: room.name};
+    INTEL[room.name].towers = n;
+    purgeBadRoute(room.name);
 }
 
 function applyOwnedHostileStanding(room, currentTime) {
@@ -241,51 +244,54 @@ class DiplomacyControl {
         const {room, hits, hitsMax, memory} = creep;
         const currentTime = Game.time;
 
-        if (!INTEL[room.name]) room.cacheRoomIntel();
+        const damaged = hits < (memory._lastHits || hitsMax);
+        memory._lastHits = hits;
+
+        if (!INTEL[room.name]) INTEL[room.name] = {name: room.name};
 
         const owned = !!(room.controller && room.controller.my);
         if (!owned) noteHostileTowers(room);
 
-        const damaged = hits < (memory._lastHits || hitsMax);
-        memory._lastHits = hits;
-        if (!damaged && !room.hostileCreeps.length) return;
+        if (!damaged) {
+            if (room._threatQuietTick === currentTime) return;
+            if (!room.hostileCreeps.length) {
+                room._threatQuietTick = currentTime;
+                return;
+            }
+        } else {
+            const intel = INTEL[room.name];
+            intel.lastCombat = currentTime;
+            intel.pathingPenalty = currentTime;
+            intel.armedHostile = currentTime;
 
-        if (damaged) {
-            if (!INTEL[room.name]) return;
-
-            INTEL[room.name].lastCombat = currentTime;
-            INTEL[room.name].pathingPenalty = currentTime;
-            INTEL[room.name].armedHostile = currentTime;
-
-            const isHostileRoom = INTEL[room.name].user && !FRIENDLIES.includes(INTEL[room.name].user);
+            const friendSet = typeof FRIENDLIES_SET !== 'undefined' ? FRIENDLIES_SET : null;
+            const ownerIsFriend = intel.user && (friendSet ? friendSet.has(intel.user) : FRIENDLIES.includes(intel.user));
+            const isHostileRoom = intel.user && !ownerIsFriend;
             if (isHostileRoom) purgeBadRoute(room.name);
             if (isHostileRoom && memory.destination !== room.name) return;
 
-            const nearbyHostiles = _.uniq(
-                room.creeps
-                    .filter(c =>
-                        c.owner &&
-                        c.owner.username !== MY_USERNAME &&
-                        ((c.hasActiveBodyparts(RANGED_ATTACK) && c.pos.inRangeTo(creep, 3)) ||
-                            (c.hasActiveBodyparts(ATTACK) && c.pos.isNearTo(creep)))
-                    )
-                    .map(c => c.owner.username)
-            );
-
-            for (const user of nearbyHostiles) {
-                if (user === MY_USERNAME || user === 'Invader' || user === 'Source Keeper') continue;
+            const hostiles = room.hostileCreeps || [];
+            const seen = Object.create(null);
+            for (let i = 0; i < hostiles.length; i++) {
+                const c = hostiles[i];
+                const user = c.owner && c.owner.username;
+                if (!user || user === MY_USERNAME || user === 'Invader' || user === 'Source Keeper') continue;
+                if (seen[user]) continue;
+                const ranged = c.hasActiveBodyparts(RANGED_ATTACK) && c.pos.inRangeTo(creep, 3);
+                const melee = c.hasActiveBodyparts(ATTACK) && c.pos.isNearTo(creep);
+                if (!ranged && !melee) continue;
+                seen[user] = true;
 
                 if (!Memory._userList) Memory._userList = {};
                 const cache = Memory._userList;
                 const userEntry = cache[user] || {standing: 0};
 
-                // Combat-only cooldown. Trespass lastAction must not suppress aggression stamps.
                 if ((userEntry.lastAggression || 0) + TRACK_THREAT_COOLDOWN > currentTime) continue;
 
-                const multiplier = (INTEL[room.name].user === MY_USERNAME) ? 3 : 1.0;
+                const multiplier = intel.user === MY_USERNAME ? 3 : 1.0;
+                const friendlyUser = friendSet ? friendSet.has(user) : FRIENDLIES.includes(user);
                 let standing = userEntry.standing || 0;
-
-                standing -= (FRIENDLIES.includes(user) ? 1.5 : 3.5) * multiplier;
+                standing -= (friendlyUser ? 1.5 : 3.5) * multiplier;
                 standing = Math.max(standing, STANDING_FLOOR);
 
                 userEntry.standing = standing;

@@ -138,6 +138,11 @@ fifth role.
   colonies mine a second adjacent SK room when CPU/bucket/energy allow (`SK_MINING_MAX_ROOMS` cap). Power bank ops scale
   with RCL 8 origins (2–4)
   and TTL math uses the matching ATTACK/HEAL boost tier in stock.
+- Power operators (GPL): first eco sits on a **power spawn** and takes `OPERATE_POWER` before more are minted.
+  While that operator is assigned, `processPower` and power keep run **only in that room** so the buff hits every
+  tick. Unbuffed spawns do not process as a fallback. Then one operator per **launch** room (`OPERATE_SPAWN`).
+  Extra existing ecos regen leftover rooms. Labs after spawn/power coverage. Factory only for an uncovered factory
+  level.
 
 A fifth role would overlap these four and make keep/spawn/routing branch on two flags for the same room. If a room is
 misbehaving, force its role or fix the keep/routing rules — do not invent a new type.
@@ -412,6 +417,11 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   `misc.loadout = 'melee'` (packed 2×2 / duo snake, ATTACK+HEAL). Ranged sieges
   unchanged. `siegeDuo` is no longer queued; leftover siegeDuo still run.
   Unowned siege rooms queue claim/rebuild (2 sources, unused GCL).
+- **2026-10-06** — Spawn-first GPL: first eco stations on a power spawn and
+  takes `OPERATE_POWER` before more are minted. While assigned, that room is
+  the only `processPower` / power-keep site. Then launch rooms (`OPERATE_SPAWN`).
+  Stop minting 1:1 with RCL 7 rooms; leftover ecos still regen. Labs after
+  spawn T3 coverage.
 
 ---
 

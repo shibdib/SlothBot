@@ -32,14 +32,113 @@ function isEcoCover(powerCreep) {
     return spec === SPECIALTY_ECO || spec === SPECIALTY_GENERALIST;
 }
 
-function rcl7RoomCount() {
-    if (!MY_ROOMS) return 0;
-    let n = 0;
-    for (let i = 0; i < MY_ROOMS.length; i++) {
-        const room = Game.rooms[MY_ROOMS[i]];
-        if (room && room.controller && room.controller.my && room.level >= 7) n++;
+const SPAWN_READY_LEVEL = 3;
+
+let coverageTick = -1;
+let coverageCache = {launch: [], process: [], all: []};
+let processDestTick = -1;
+let processDestCache = {ranked: [], unranked: []};
+
+function isProcessCandidate(room) {
+    if (!room || !room.controller || !room.controller.my) return false;
+    const spawn = room.powerSpawn;
+    if (!spawn) return false;
+    try {
+        if (spawn.isActive && !spawn.isActive()) return false;
+    } catch (e) { /* missing isActive */
     }
-    return n;
+    return true;
+}
+
+function roomProcessScore(room) {
+    const state = room.energyState || 0;
+    const spare = (room.energyInfo && room.energyInfo.spareIncome) || 0;
+    return -(state * 1000 + spare);
+}
+
+function getStationCoverage() {
+    if (coverageTick === Game.time) return coverageCache;
+    coverageTick = Game.time;
+    const launch = [];
+    const process = [];
+    const all = [];
+    const seen = {};
+    const names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
+    let isLaunch = function () {
+        return false;
+    };
+    try {
+        isLaunch = require('module.colonyProfile').isLaunchRoom;
+    } catch (e) { /* profile unavailable */
+    }
+    for (let i = 0; i < names.length; i++) {
+        const name = names[i];
+        const room = Game.rooms[name];
+        if (!room || !room.controller || !room.controller.my) continue;
+        const launchRoom = !!isLaunch(room);
+        const processRoom = isProcessCandidate(room);
+        if (!launchRoom && !processRoom) continue;
+        if (processRoom) process.push(name);
+        if (launchRoom) launch.push(name);
+        if (!seen[name]) {
+            seen[name] = true;
+            all.push(name);
+        }
+    }
+    coverageCache = {launch, process, all};
+    return coverageCache;
+}
+
+function operatePowerLevel(powerCreep) {
+    const p = powerCreep.powers && powerCreep.powers[PWR_OPERATE_POWER];
+    return (p && p.level) || 0;
+}
+
+function collectPowerProcessDests() {
+    if (processDestTick === Game.time) return processDestCache;
+    processDestTick = Game.time;
+    let best = null;
+    let bestPower = -1;
+    let bestScore = Infinity;
+    let ranked = 0;
+    for (const name in Game.powerCreeps) {
+        const c = Game.powerCreeps[name];
+        if (!c || !c.my || !isEcoCover(c) || !c.memory) continue;
+        const dest = c.memory.destinationRoom || (c.room && c.room.name);
+        if (!dest) continue;
+        const room = Game.rooms[dest];
+        if (!isProcessCandidate(room)) continue;
+        const level = operatePowerLevel(c);
+        if (level >= 1) ranked++;
+        const score = roomProcessScore(room);
+        if (level > bestPower
+            || (level === bestPower && (score < bestScore || (score === bestScore && dest < best)))) {
+            best = dest;
+            bestPower = level;
+            bestScore = score;
+        }
+    }
+    processDestCache = {best, bestPower, ranked};
+    return processDestCache;
+}
+
+function getPowerProcessRoomNames() {
+    const dests = collectPowerProcessDests();
+    return dests.best ? [dests.best] : [];
+}
+
+function hasPowerOperator() {
+    if (!getStationCoverage().process.length) return true;
+    return collectPowerProcessDests().ranked > 0;
+}
+
+function isStationCoverageRoom(roomName) {
+    if (!roomName) return false;
+    const all = getStationCoverage().all;
+    for (let i = 0; i < all.length; i++) {
+        if (all[i] === roomName) return true;
+    }
+    return false;
 }
 
 function ecoOperatorCount() {
@@ -50,6 +149,30 @@ function ecoOperatorCount() {
         if (isEcoCover(c)) n++;
     }
     return n;
+}
+
+function spawnOperateLevel(powerCreep) {
+    const p = powerCreep.powers && powerCreep.powers[PWR_OPERATE_SPAWN];
+    return (p && p.level) || 0;
+}
+
+function stationedOperatorsSpawnReady() {
+    if (ecoOperatorCount() === 0) return true;
+    if (!hasPowerOperator()) return false;
+    const stationed = [];
+    const leftovers = [];
+    for (const name in Game.powerCreeps) {
+        const c = Game.powerCreeps[name];
+        if (!c || !c.my || !isEcoCover(c)) continue;
+        const dest = c.memory && c.memory.destinationRoom;
+        if (dest && isStationCoverageRoom(dest)) stationed.push(c);
+        else leftovers.push(c);
+    }
+    const check = stationed.length ? stationed : leftovers;
+    for (let i = 0; i < check.length; i++) {
+        if (spawnOperateLevel(check[i]) < SPAWN_READY_LEVEL) return false;
+    }
+    return true;
 }
 
 function labOperatorCount() {
@@ -73,7 +196,9 @@ function producingBoostCount() {
 }
 
 function needMoreEcoOperators() {
-    return ecoOperatorCount() < rcl7RoomCount();
+    const coverage = getStationCoverage().all;
+    if (!coverage.length) return false;
+    return ecoOperatorCount() < coverage.length;
 }
 
 function needMoreLabOperators() {
@@ -113,4 +238,11 @@ module.exports = {
     needMoreEcoOperators,
     needMoreLabOperators,
     getRegenSourceOperatorForRoom,
+    getStationCoverage,
+    isStationCoverageRoom,
+    isProcessCandidate,
+    getPowerProcessRoomNames,
+    hasPowerOperator,
+    stationedOperatorsSpawnReady,
+    SPAWN_READY_LEVEL,
 };

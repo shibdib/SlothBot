@@ -625,15 +625,20 @@ function safemodeGeneration(creep) {
     if (memory.safemodeCheck || creep.room.name !== memory.colony) return false;
     memory.safemodeCheck = true;
 
+    const ghodiumHave = ((creep.room.storage && creep.room.storage.store[RESOURCE_GHODIUM]) || 0)
+        + ((creep.room.terminal && creep.room.terminal.store[RESOURCE_GHODIUM]) || 0);
     if (creep.store.getFreeCapacity() < SAFE_MODE_COST ||
-        creep.room.store(RESOURCE_GHODIUM) < SAFE_MODE_COST ||
+        ghodiumHave < SAFE_MODE_COST ||
         creep.room.controller.safeModeAvailable >= 2) {
         return false;
     }
 
     if (creep.store[RESOURCE_GHODIUM] < SAFE_MODE_COST) {
-        const ghodiumStorage = _.find(creep.room.impassibleStructures,
-            s => s.store && s.store[RESOURCE_GHODIUM]);
+        const ghodiumStorage = (creep.room.storage && (creep.room.storage.store[RESOURCE_GHODIUM] || 0) >= SAFE_MODE_COST)
+            ? creep.room.storage
+            : (creep.room.terminal && (creep.room.terminal.store[RESOURCE_GHODIUM] || 0) >= SAFE_MODE_COST)
+                ? creep.room.terminal
+                : null;
         if (ghodiumStorage) {
             const result = creep.withdraw(ghodiumStorage, RESOURCE_GHODIUM, SAFE_MODE_COST);
             if (result === ERR_NOT_IN_RANGE) {
