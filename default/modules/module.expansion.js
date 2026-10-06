@@ -564,7 +564,7 @@ class ExpansionControl {
         return bonusTable[mineralType] || 200;
     }
 
-    claimOperation(claimTarget) {
+    claimOperation(claimTarget, options = {}) {
         const roomName = claimTarget.room;
 
         if (Memory.noClaim && Memory.noClaim.includes(roomName)) {
@@ -596,7 +596,7 @@ class ExpansionControl {
         if (!Memory.auxiliaryTargets) Memory.auxiliaryTargets = {};
 
         const forceClaim = !!(FORCE_CLAIM && roomName === FORCE_CLAIM);
-        const cpu = forceClaim ? {ok: true} : canSpareCpuForRoom();
+        const cpu = (forceClaim || options.fromSiege) ? {ok: true} : canSpareCpuForRoom();
 
         const hasStorage = MY_ROOMS.some(r => Game.rooms[r] && Game.rooms[r].storage);
         if (limit > MY_ROOMS.length && MAX_LEVEL >= 4 && hasStorage && !Memory.auxiliaryTargets[roomName] && cpu.ok) {
@@ -742,4 +742,39 @@ class ExpansionControl {
 }
 
 profiler.registerClass(ExpansionControl, 'ExpansionControl');
+
+function tryQueueClaimMission(roomName, options = {}) {
+    if (!roomName) return false;
+    if (Memory.noClaim && Memory.noClaim.includes(roomName)) return false;
+
+    const intel = typeof INTEL !== 'undefined' ? INTEL[roomName] : null;
+    const force = !!(typeof FORCE_CLAIM !== 'undefined' && FORCE_CLAIM && roomName === FORCE_CLAIM);
+    const live = Game.rooms[roomName];
+    const liveOwner = live && live.controller && live.controller.owner && live.controller.owner.username;
+    if (liveOwner) return false;
+    if (!live && intel && intel.owner) return false;
+    if (!force && (!intel || intel.sources !== 2)) return false;
+
+    if (!Memory.auxiliaryTargets) Memory.auxiliaryTargets = {};
+    const aux = Memory.auxiliaryTargets[roomName];
+    if (aux && (aux.type === 'claim' || aux.type === 'rebuild')) return true;
+
+    const expansion = new ExpansionControl();
+    expansion.claimTarget = Memory.claimTarget || {};
+    if (!force && expansion.getAllyRemoteBlock(roomName)) return false;
+
+    if (expansion.checkForActiveClaims(Memory.auxiliaryTargets)) {
+        if (!Memory.claimTarget || Memory.claimTarget.room !== roomName) {
+            Memory.claimTarget = {room: roomName, tick: Game.time};
+            log.a(`Siege ${roomLink(roomName)} unowned — sticky claim after current expansion.`, 'EXPANSION CONTROL:');
+        }
+        return false;
+    }
+
+    expansion.claimOperation({room: roomName, tick: Game.time}, {fromSiege: !!options.fromSiege});
+    const queued = Memory.auxiliaryTargets[roomName];
+    return !!(queued && (queued.type === 'claim' || queued.type === 'rebuild'));
+}
+
+ExpansionControl.tryQueueClaimMission = tryQueueClaimMission;
 module.exports = ExpansionControl;

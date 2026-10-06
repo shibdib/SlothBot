@@ -142,28 +142,42 @@ function buildLongbowFamily(gen) {
 }
 
 function buildSiegeDuo(gen) {
-    const dest = gen.creepInfo.destination;
+    const dest = gen.creepInfo && gen.creepInfo.destination;
     const {unpairedHealers, unpairedAttackers} = getSiegeDuoUnpaired(dest);
+    const waitFor = (gen.creepInfo && gen.creepInfo.misc && gen.creepInfo.misc.waitFor) || 2;
+    // Towers focus one body. Each pair has one healer; waitFor 4 stacks two
+    // pairs so heal is pooled (exposure 0.5). Exposure 2 used to size the
+    // healer for two stacked bodies and failed to build at RCL 6–7.
+    const healExposure = 2 / Math.max(2, waitFor);
     let tough, toughData, attack, heal;
+
+    const committed = liveWaveMoveBoost(gen, waitFor);
+    const moveData = committed || checkForNeededMove(gen, waitFor);
+    const moveFactor = moveData.factor || 1;
+    const moveShare = BODYPART_COST[MOVE] / moveFactor;
 
     if (unpairedHealers > unpairedAttackers) {
         if (wantsListedBoost(gen, TOUGH)) {
-            toughData = checkForNeededTough(gen, 2);
-            tough = toughData.count;
-            pinToughBoost(gen, toughData, tough);
+            const desiredTough = checkForNeededTough(gen, 1, false, moveFactor);
+            if (desiredTough.boost && desiredTough.count) {
+                toughData = desiredTough;
+                tough = desiredTough.count;
+                pinToughBoost(gen, toughData, tough);
+            }
         }
-        attack = Math.floor(gen.energyAmount / (BODYPART_COST[ATTACK] + BODYPART_COST[MOVE])) || 1;
-        attack = Math.min(attack, getMaxSiegeCombatBudget() - (tough || 0));
+        const toughEnergy = (tough || 0) * (BODYPART_COST[TOUGH] + moveShare);
+        attack = Math.floor((gen.energyAmount - toughEnergy) / (BODYPART_COST[ATTACK] + moveShare)) || 1;
+        attack = Math.min(attack, getMaxSiegeCombatBudget(moveFactor) - (tough || 0));
     } else {
         const siegeDamage = getSiegeTowerDamage(INTEL[dest]);
         if (wantsHealBoost(gen) && siegeDamage) {
             heal = false;
             if (wantsListedBoost(gen, TOUGH)) {
-                const desiredTough = checkForNeededTough(gen, 2);
+                const desiredTough = checkForNeededTough(gen, 1, false, moveFactor);
                 for (let t = desiredTough.count; t >= 0; t -= 2) {
                     toughData = t === desiredTough.count ? desiredTough : {boost: desiredTough.boost, count: t};
                     const toughModifier = toughData.boost ? toughMulti[toughData.boost] : 1;
-                    heal = checkForNeededHeal(gen, 2, toughModifier, false, t);
+                    heal = checkForNeededHeal(gen, healExposure, toughModifier, false, t, moveFactor);
                     if (heal) {
                         tough = t;
                         pinToughBoost(gen, toughData, t);
@@ -171,16 +185,21 @@ function buildSiegeDuo(gen) {
                     }
                 }
             } else {
-                heal = checkForNeededHeal(gen, 2, 1, false, 0);
+                heal = checkForNeededHeal(gen, healExposure, 1, false, 0, moveFactor);
             }
             if (!heal) return false;
         } else {
-            heal = Math.floor((gen.energyAmount * 0.3) / (BODYPART_COST[HEAL] + BODYPART_COST[MOVE]));
+            heal = Math.floor((gen.energyAmount * 0.3) / (BODYPART_COST[HEAL] + moveShare));
             heal = Math.min(heal, 6);
             if (wantsHealBoost(gen)) pinAvailableHealBoost(gen, heal);
         }
     }
-    return {tough, toughData, attack, heal};
+    if (moveData.boost && gen.creepInfo) {
+        if (!gen.creepInfo.neededBoosts) gen.creepInfo.neededBoosts = {};
+        gen.creepInfo.neededBoosts.moveBoost = moveData.boost;
+        gen.creepInfo.neededBoosts.moveFactor = moveFactor;
+    }
+    return {tough, toughData, attack, heal, moveFactor};
 }
 
 const builders = {

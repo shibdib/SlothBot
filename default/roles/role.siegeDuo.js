@@ -20,6 +20,8 @@ const RETREAT_RECOVERY_THRESHOLD = 0.8;
 // because two creeps could read the cache and race for the same candidate.
 let _pairCacheTick = -1;
 let _siegeDuoPairs = {};
+let _waveHereTick = -1;
+let _waveHereCache = {};
 
 function getSiegeDuoPairsByDestination() {
     if (_pairCacheTick === Game.time) return _siegeDuoPairs;
@@ -40,6 +42,40 @@ function getSiegeDuoPairsByDestination() {
         for (const name in Game.creeps) acc(Game.creeps[name]);
     }
     return _siegeDuoPairs;
+}
+
+function siegeWaveKey(creep) {
+    const dest = (creep.memory && creep.memory.destination) || '';
+    const waitFor = (creep.memory && creep.memory.misc && creep.memory.misc.waitFor) || 2;
+    return `${dest}|${waitFor}|${creep.room.name}`;
+}
+
+function countSiegeWaveInRoom(creep) {
+    if (_waveHereTick !== Game.time) {
+        _waveHereTick = Game.time;
+        _waveHereCache = {};
+    }
+    const key = siegeWaveKey(creep);
+    if (Object.prototype.hasOwnProperty.call(_waveHereCache, key)) return _waveHereCache[key];
+    const dest = creep.memory.destination;
+    const waitFor = (creep.memory.misc && creep.memory.misc.waitFor) || 2;
+    let n = 0;
+    const acc = (c) => {
+        if (!c.my || c.spawning || !c.memory || c.memory.role !== 'siegeDuo') return;
+        if (c.memory.destination !== dest) return;
+        if (((c.memory.misc && c.memory.misc.waitFor) || 2) !== waitFor) return;
+        if (!c.memory.boostAttempt) return;
+        if (c.room.name !== creep.room.name) return;
+        n++;
+    };
+    const military = global.world && global.world.militaryCreeps;
+    if (military) {
+        for (let i = 0; i < military.length; i++) acc(military[i]);
+    } else {
+        for (const name in Game.creeps) acc(Game.creeps[name]);
+    }
+    _waveHereCache[key] = n;
+    return n;
 }
 
 class RoleSiegeDuo {
@@ -221,6 +257,11 @@ class RoleSiegeDuo {
                 break;
             case 'roomDenial':
                 this.creep.denyRoom();
+                this.recordDuoSiegeWave();
+                break;
+            default:
+                if (this.creep.memory.destination) this.destinationManagement();
+                else this.creep.handleMilitaryCreep();
                 break;
         }
     }
@@ -289,7 +330,39 @@ class RoleSiegeDuo {
         if (this.creep.memory.initialFormUp) return true;
         partner = partner || Game.getObjectById(this.creep.memory.partner);
         if (!partner) return false;
-        return !!(this.creep.memory.boostAttempt && partner.memory.boostAttempt);
+        if (!(this.creep.memory.boostAttempt && partner.memory.boostAttempt)) return false;
+        const waitFor = this.creep.memory.misc && this.creep.memory.misc.waitFor;
+        if (!(waitFor > 2)) return true;
+        if (countSiegeWaveInRoom(this.creep) >= waitFor) return true;
+        return this.waveAssembleTimeout();
+    }
+
+    waveReadyToHop() {
+        const waitFor = this.creep.memory.misc && this.creep.memory.misc.waitFor;
+        if (!(waitFor > 2) || this.creep.memory.initialFormUp) return true;
+        if (countSiegeWaveInRoom(this.creep) >= waitFor) return true;
+        return this.waveAssembleTimeout();
+    }
+
+    waveAssembleTimeout() {
+        const dest = this.creep.memory.destination;
+        const onPad = dest && (this.creep.room.name === dest || this.onDestFacingExit(this.creep, dest));
+        if (!onPad) return false;
+        if (!this.creep.memory.wavePadSince) this.creep.memory.wavePadSince = Game.time;
+        return Game.time - this.creep.memory.wavePadSince > 200;
+    }
+
+    recordDuoSiegeWave() {
+        const creep = this.creep;
+        if (creep.memory.siegeWaveRecorded) return;
+        const op = creep.memory.operation;
+        if (op !== 'roomDenial' && op !== 'stronghold') return;
+        const waitFor = creep.memory.misc && creep.memory.misc.waitFor;
+        if (!(waitFor > 1)) return;
+        const dest = creep.memory.destination;
+        if (!dest || creep.room.name !== dest) return;
+        creep.memory.siegeWaveRecorded = true;
+        require('hcTargets').recordSiegeWave(dest);
     }
 
     isPartnerNearby(partner, leader) {
@@ -409,6 +482,7 @@ class RoleSiegeDuo {
         if (!partner || partner.room.name !== creep.room.name || !partner.pos.isNearTo(creep.pos)) {
             return true;
         }
+        if (!this.waveReadyToHop()) return true;
         if (!this.destLandingOpen(creep.pos, dir, dest)) return true;
 
         if (creep.move(dir) !== OK) return true;

@@ -174,6 +174,11 @@ Duo and quad units are preferred combat formations.
 - CPU-efficient pathing (leverage existing traffic management patterns where possible)
 - Support for both offensive and defensive squad usage
 
+**roomDenial (RCL 7+):** boosted `siegeDuo` is the bunker crack (one pair vs 1–3 towers, two pairs vs 4–6 so heal
+pools). `longbowSquad` escorts (clear defenders, hold the exit). Unboosted longbows pressure dest remotes. RCL 6 stays
+ranged-only. Nuke hold is scouts; 1500 ticks before impact `beginNukeFollowUp` resets waves and the same melee+escort
+path forms. When the controller drops, queue a 2-source claim/rebuild instead of walking away.
+
 Note: The reference repo already contains `role.siegeDuo.js` and squad-style roles. Quad work was listed as ongoing.
 
 ### CPU Optimization
@@ -388,6 +393,9 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   so expansion will not auto-claim it again. `claimClear` does not. Remove flag clears it.
 - **2026-10-06** — RCL funnel job: unused GCL may convert a 2-source own remote; cores dump
   energy into one RCL&lt;8 room until 8; that room scales upgraders and holds remotes.
+- **2026-10-06** — roomDenial melee: RCL 7+ queues boosted siegeDuo (heal sized for
+  one focused body; two pairs vs 4–6 towers) with longbow escort. Nuke follow-up
+  is that melee wave. Unowned siege rooms queue claim/rebuild (2 sources, unused GCL).
 
 ---
 

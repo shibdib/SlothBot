@@ -184,7 +184,7 @@ class ModuleBodyGenerator {
 
         // Longbows kite off-road (swamps, dest interiors). halfMove is a road
         // assumption — MOVE boosts use moveFactor, never this flag.
-        if (['longbow', 'longbowSquad', 'testSquad'].includes(this.role)) {
+        if (['longbow', 'longbowSquad', 'testSquad', 'siegeDuo'].includes(this.role)) {
             halfMove = undefined;
         }
         const moveFatigue = (moveFactor && moveFactor > 1) ? moveFactor : 1;

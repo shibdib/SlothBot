@@ -7,6 +7,13 @@ const {SIEGE_REQUIRED_BOOSTS, SIEGE_OPTIONAL_BOOSTS} = require('bodySiegeBoosts'
 const {canLaunchNewRoomDenial, tryOpenSectorCrush} = require('hcMilitaryOps');
 const {promoteToRoomDenial} = require('hcTargets');
 const {markAsPending} = require('hcSustainability');
+const {tryQueueClaimMission} = require('module.expansion');
+
+function maybeClaimFallenRoom(roomName, controller) {
+    const owner = controller && controller.owner && controller.owner.username;
+    if (owner) return false;
+    return tryQueueClaimMission(roomName, {fromSiege: true});
+}
 
 Creep.prototype.scoutRoom = function () {
     const destination = this.memory.destination;
@@ -112,6 +119,7 @@ function handleRoomDenialOperation(room) {
     if (!room.controller || !room.controller.owner || FRIENDLIES.includes(room.controller.owner.username)) {
         log.a(`Canceling room denial operation in ${roomLink(room.name)} as it is no longer owned.`, 'HIGH COMMAND: ');
         notifySiegeEnd(room.name, 'SUCCESS', Memory.targetRooms[room.name]);
+        maybeClaimFallenRoom(room.name, room.controller);
         delete Memory.targetRooms[room.name];
         return;
     }
@@ -168,6 +176,7 @@ function handleGuardOperation(room) {
         if (!owner || FRIENDLIES.includes(owner)) {
             log.a(`Canceling guard in ${roomLink(room.name)} as it is no longer owned.`, 'HIGH COMMAND: ');
             notifySiegeEnd(room.name, 'SUCCESS', targetRoom);
+            maybeClaimFallenRoom(room.name, room.controller);
             delete Memory.targetRooms[room.name];
             return;
         }

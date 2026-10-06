@@ -19,6 +19,7 @@ const {
 const {stampOperationCooldown} = require('hcTargets');
 const {notifySiegeEnd} = require('module.notifications');
 const {tryOffensiveNuke, beginNukeFollowUp, hasPendingNuke} = require('hcNukes');
+const {tryQueueClaimMission} = require('module.expansion');
 
 function manageMilitary() {
     if (!Memory.targetRooms || !_.size(Memory.targetRooms)) return;
@@ -138,6 +139,7 @@ function manageMilitary() {
                     if (campIntel && (!campIntel.owner || FRIENDLIES.includes(campIntel.owner))) {
                         log.a(`Canceling guard in ${roomLink(key)} — room is no longer owned.`, 'HIGH COMMAND: ');
                         notifySiegeEnd(key, 'SUCCESS', target);
+                        if (!campIntel.owner) tryQueueClaimMission(key, {fromSiege: true});
                         delete Memory.targetRooms[key];
                         activeNonSiege--;
                         continue;

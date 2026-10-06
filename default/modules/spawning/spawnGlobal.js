@@ -13,7 +13,7 @@ const {rebuildIsSafe} = require('hcAuxiliaryOps');
 const {queueCreepIfNeeded, pruneQueueCache, clearOpQueueRole} = require('spawnQueue');
 const {buildOperationsSignature, pruneEmptyOperations, getPriority, resolvePendingAssignments} = require('spawnOperations');
 const {getSiegeTowerDamage} = require('module.bodyGenerator');
-const {SIEGE_REQUIRED_BOOSTS, SIEGE_OPTIONAL_BOOSTS, siegeLabBoosts} = require('bodySiegeBoosts');
+const {SIEGE_REQUIRED_BOOSTS, SIEGE_OPTIONAL_BOOSTS, siegeLabBoosts, siegeMeleeLabBoosts} = require('bodySiegeBoosts');
 const {isNukeHold} = require('hcNukes');
 const {getColonyProfile} = require('module.colonyProfile');
 
@@ -36,8 +36,21 @@ function unownedNeighborRemotes(roomName) {
 function clearRoomDenialCombatQueue(key) {
     clearOpQueueRole('longbow', key, 'roomDenial');
     clearOpQueueRole('longbowSquad', key, 'roomDenial');
+    clearOpQueueRole('siegeDuo', key, 'roomDenial');
     clearOpQueueRole('longbow', key, 'remoteDenial');
     clearOpQueueRole('longbowSquad', key, 'remoteDenial');
+}
+
+function queueSiegeMelee(key, priority, waitFor, labBoosts) {
+    queueCreepIfNeeded({
+        role: 'siegeDuo',
+        priority,
+        numberNeeded: waitFor,
+        destination: key,
+        closestRoom: true,
+        operation: 'roomDenial',
+        misc: {waitFor: waitFor, boosts: labBoosts}
+    });
 }
 
 // Unboosted solos on the dest's remotes. Independent (no waitFor): a forming
@@ -405,8 +418,6 @@ function globalCreepQueue() {
                     operation.boosts = SIEGE_REQUIRED_BOOSTS.slice();
                     operation.optionalBoosts = SIEGE_OPTIONAL_BOOSTS.slice();
                     const siegeDamage = getSiegeTowerDamage(rdIntel) || rdTowers * 600;
-                    // Melee siegeDuo is not used here: the healer is sized for two
-                    // stacked bodies and cannot be built at RCL 6 against even one tower.
                     // Solos need a recent dest look with no armed hostiles. Missing
                     // that used to keep sending boosted singles into unseen defenders.
                     const destSeen = rdIntel.lastObservation
@@ -415,6 +426,7 @@ function globalCreepQueue() {
                         || (rdIntel.armedHostile && Game.time - rdIntel.armedHostile < CREEP_LIFE_TIME));
                     const useSolo = siegeDamage <= 960 && destSeen && !defenders && rdWaves < 2;
                     const labBoosts = siegeLabBoosts();
+                    const meleeOk = MAX_LEVEL >= 7 && !useSolo;
                     // RCL7 has no observers. A scout in dest is how we see
                     // ramparts on the landing tiles before/during the 2×2 hop.
                     if (!Game.rooms[key]) {
@@ -428,6 +440,7 @@ function globalCreepQueue() {
                     }
                     if (useSolo) {
                         clearOpQueueRole('longbowSquad', key, 'roomDenial');
+                        clearOpQueueRole('siegeDuo', key, 'roomDenial');
                         clearOpQueueRole('longbow', key, 'remoteDenial');
                         queueCreepIfNeeded({
                             role: 'longbow',
@@ -439,14 +452,31 @@ function globalCreepQueue() {
                             misc: {boosts: labBoosts}
                         });
                     } else {
-                        const waitFor = (rdWaves >= 2 || siegeDamage > 960) ? 4 : 2;
                         clearOpQueueRole('longbow', key, 'roomDenial');
-                        queueCreepIfNeeded({
-                            role: 'longbowSquad', priority, numberNeeded: waitFor, destination: key,
-                            misc: {waitFor: waitFor, boosts: labBoosts},
-                            closestRoom: true,
-                            operation: 'roomDenial'
-                        });
+                        if (meleeOk) {
+                            if (!operation.optionalBoosts.includes(ATTACK)) operation.optionalBoosts.push(ATTACK);
+                            const meleeWaitFor = (rdTowers >= 4 || siegeDamage > 1800) ? 4 : 2;
+                            const escortWaitFor = defenders ? 4 : 2;
+                            queueSiegeMelee(key, priority, meleeWaitFor, siegeMeleeLabBoosts());
+                            queueCreepIfNeeded({
+                                role: 'longbowSquad',
+                                priority: priority + 1,
+                                numberNeeded: escortWaitFor,
+                                destination: key,
+                                misc: {waitFor: escortWaitFor, boosts: labBoosts},
+                                closestRoom: true,
+                                operation: 'roomDenial'
+                            });
+                        } else {
+                            clearOpQueueRole('siegeDuo', key, 'roomDenial');
+                            const waitFor = (rdWaves >= 2 || siegeDamage > 960) ? 4 : 2;
+                            queueCreepIfNeeded({
+                                role: 'longbowSquad', priority, numberNeeded: waitFor, destination: key,
+                                misc: {waitFor: waitFor, boosts: labBoosts},
+                                closestRoom: true,
+                                operation: 'roomDenial'
+                            });
+                        }
                         queueSiegeRemotePressure(key, priority);
                     }
                 } else {
@@ -497,6 +527,7 @@ function globalCreepQueue() {
             case 'guard':
                 clearOpQueueRole('longbow', key, 'roomDenial');
                 clearOpQueueRole('longbowSquad', key, 'roomDenial');
+                clearOpQueueRole('siegeDuo', key, 'roomDenial');
                 clearOpQueueRole('longbow', key, 'remoteDenial');
                 clearOpQueueRole('longbowSquad', key, 'remoteDenial');
                 if (opLevel <= 1) {
