@@ -12,7 +12,9 @@ let _lastRejectLog = 0;
 let _terrainCache = {}; // Terrain is static — cache forever
 
 const GREENFIELD_BORDER_BONUS = 3000;
-/** How long after last active remote work we still treat a room as "ours" for claim blocking. */
+/** Prefer unmined greenfield over converting a remote; unused GCL still claims remotes. */
+const OWN_REMOTE_CLAIM_PENALTY = 4000;
+/** How long after last active remote work we still treat a room as "ours" for claim scoring. */
 const OWN_REMOTE_PROTECT_WINDOW = 1500;
 
 function routeDistance(from, to) {
@@ -59,8 +61,9 @@ class ExpansionControl {
 
     /**
      * Sticky claim targets must stay valid: two sources, not owned, not
-     * hostile-reserved, not our remote, not an ally natural remote, and not
-     * past lifetime. FORCE_CLAIM bypasses remote/ally/source gates (manual).
+     * hostile-reserved, not an ally natural remote, and not past lifetime.
+     * Own remotes are allowed (score penalty) so unused GCL gets spent.
+     * FORCE_CLAIM bypasses remote/ally/source gates (manual).
      */
     isClaimTargetStillValid(roomName, {allowForce = false} = {}) {
         if (Memory.noClaim && Memory.noClaim.includes(roomName)) return false;
@@ -85,9 +88,6 @@ class ExpansionControl {
             return false;
         }
 
-        const ownRemote = this.getOwnRemoteBlock(targetIntel, roomName);
-        if (ownRemote) return false;
-
         const allyRemote = this.getAllyRemoteBlock(roomName);
         if (allyRemote) return false;
 
@@ -107,8 +107,9 @@ class ExpansionControl {
     }
 
     /**
-     * Drop queued claim/rebuild missions that violate source, own-remote, or
-     * ally-remote rules. FORCE_CLAIM rooms are left alone.
+     * Drop queued claim/rebuild missions that violate source or ally-remote
+     * rules. Own remotes stay queued so unused GCL can convert them.
+     * FORCE_CLAIM rooms are left alone.
      */
     purgeInvalidClaimMissions() {
         const targets = Memory.auxiliaryTargets;
@@ -134,12 +135,10 @@ class ExpansionControl {
                 continue;
             }
 
-            const ownRemote = this.getOwnRemoteBlock(intel || {}, roomName);
             const allyRemote = this.getAllyRemoteBlock(roomName);
-            if (!ownRemote && !allyRemote) continue;
+            if (!allyRemote) continue;
 
-            const reason = (ownRemote && ownRemote.rejectReason) || (allyRemote && allyRemote.rejectReason);
-            log.a(`Canceling ${t.type} mission for ${roomLink(roomName)}: ${reason}`, 'EXPANSION CONTROL:');
+            log.a(`Canceling ${t.type} mission for ${roomLink(roomName)}: ${allyRemote.rejectReason}`, 'EXPANSION CONTROL:');
             delete targets[roomName];
         }
     }
@@ -193,8 +192,6 @@ class ExpansionControl {
         if (this.claimTarget.tick != null && this.claimTarget.tick + CREEP_LIFE_TIME < Game.time) {
             return 'expired';
         }
-        const ownRemote = this.getOwnRemoteBlock(intel, roomName);
-        if (ownRemote) return ownRemote.rejectReason;
         const allyRemote = this.getAllyRemoteBlock(roomName);
         if (allyRemote) return allyRemote.rejectReason;
         if (typeof IS_SEASON !== 'undefined' && IS_SEASON && intel.thoriumAmount === 0) {
@@ -371,7 +368,7 @@ class ExpansionControl {
         return [...parents];
     }
 
-    /** Hard block: never claim rooms we already mine as remotes. */
+    /** Rooms we already mine as remotes. Score penalty, not a hard block. */
     getOwnRemoteBlock(room, roomName) {
         if (!room && !roomName) return null;
         const parents = this.getOwnRemoteParents(room || {}, roomName || (room && room.name));
@@ -424,12 +421,7 @@ class ExpansionControl {
         }
 
         const ownRemote = this.getOwnRemoteBlock(room, room.name);
-        if (ownRemote) {
-            return {
-                rejectReason: ownRemote.rejectReason,
-                remoteClaim: ownRemote.remoteClaim,
-            };
-        }
+        if (ownRemote) score -= OWN_REMOTE_CLAIM_PENALTY;
 
         const allyRemote = this.getAllyRemoteBlock(room.name);
         if (allyRemote) {
@@ -540,7 +532,9 @@ class ExpansionControl {
 
         if (myRoomInSectorCheck(room.name)) score += 7000;
 
-        return {claimValue: score};
+        const result = {claimValue: score};
+        if (ownRemote) result.remoteClaim = ownRemote.remoteClaim;
+        return result;
     }
 
     getSwampPenalty(roomName) {
@@ -583,11 +577,6 @@ class ExpansionControl {
             const intel = INTEL[roomName];
             if (!intel || intel.sources !== 2) {
                 this.clearClaimTarget(!intel ? 'no intel' : `sources=${intel.sources} (need 2)`);
-                return;
-            }
-            const ownRemote = this.getOwnRemoteBlock(intel || {}, roomName);
-            if (ownRemote) {
-                this.clearClaimTarget(ownRemote.rejectReason);
                 return;
             }
             const allyRemote = this.getAllyRemoteBlock(roomName);

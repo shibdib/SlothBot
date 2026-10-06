@@ -14,7 +14,7 @@ const {
     isLiveCombatReady,
     getCombatReadyFailReason,
 } = require('hcReadiness');
-const {getColonyRole, rawEnergyTarget} = require('module.colonyProfile');
+const {getColonyRole, rawEnergyTarget, isFunnelRoom} = require('module.colonyProfile');
 
 const VALID_ROOM_NAME = /^[WE]\d+[NS]\d+$/;
 const ROOM_NAME_PARSE = /^([WE])(\d+)([NS])(\d+)$/;
@@ -407,7 +407,8 @@ class HUD {
             : `${stockPct}%`;
         const role = (diag && diag.colonyRole) || getColonyRole(room);
         const roleTag = {launch: 'LNCH', frontier: 'FRNT', core: 'CORE', outpost: 'OUTP'}[role] || '';
-        const roomStatus = `${roleTag}  ${crFlag}  ${stockLabel}`;
+        const funnelTag = isFunnelRoom(room) ? ' FUNL' : '';
+        const roomStatus = `${roleTag}${funnelTag}  ${crFlag}  ${stockLabel}`;
 
         room.visual.text(roomStatus, x + width - pad, y + 0.11, {
             color: crColor, align: 'right', font: '0.34 Tahoma'

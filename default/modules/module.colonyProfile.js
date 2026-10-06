@@ -548,6 +548,88 @@ function energyTarget(room) {
     return stockpileTarget(room);
 }
 
+/**
+ * Funnel is a job, not a colony role: one RCL<8 room at a time is the empire
+ * energy sink until it hits 8. Sticky in Memory._funnelRoom like marketHub.
+ */
+let funnelCache = {tick: -1, name: null};
+
+function roomCanReceiveFunnel(room) {
+    if (!room || !room.controller || !room.controller.my) return false;
+    if ((room.level || 0) >= 8) return false;
+    if (room.memory && room.memory.dangerousAttack) return false;
+    return true;
+}
+
+function funnelPickKey(room) {
+    const hasTerm = room.terminal ? 0 : 1;
+    const rcl = room.level || 0;
+    const total = (room.controller && room.controller.progressTotal) || 1;
+    const frac = (room.controller && room.controller.progress) ? room.controller.progress / total : 0;
+    return hasTerm * 1e9 + rcl * 1e6 + Math.floor((1 - frac) * 1e5);
+}
+
+function empireHasRcl8Terminal() {
+    const names = ownedNames();
+    for (let i = 0; i < names.length; i++) {
+        const room = Game.rooms[names[i]];
+        if (room && (room.level || 0) >= 8 && room.terminal) return true;
+    }
+    return false;
+}
+
+function pickFunnelRoom() {
+    if (funnelCache.tick === Game.time) return funnelCache.name;
+    const names = ownedNames();
+    const sticky = Memory._funnelRoom;
+    const stickyRoom = sticky && Game.rooms[sticky];
+    if (stickyRoom && roomCanReceiveFunnel(stickyRoom)) {
+        let keepSticky = true;
+        if (!stickyRoom.terminal) {
+            for (let i = 0; i < names.length; i++) {
+                const room = Game.rooms[names[i]];
+                if (room && room.terminal && roomCanReceiveFunnel(room)) {
+                    keepSticky = false;
+                    break;
+                }
+            }
+        }
+        if (keepSticky) {
+            funnelCache = {tick: Game.time, name: sticky};
+            return sticky;
+        }
+    }
+
+    let best = null;
+    let bestKey = Infinity;
+    for (let i = 0; i < names.length; i++) {
+        const name = names[i];
+        const room = Game.rooms[name];
+        if (!roomCanReceiveFunnel(room)) continue;
+        const key = funnelPickKey(room);
+        if (key < bestKey || (key === bestKey && (!best || name < best))) {
+            best = name;
+            bestKey = key;
+        }
+    }
+
+    if (best !== Memory._funnelRoom) {
+        if (best && typeof log !== 'undefined' && log.a) {
+            const room = Game.rooms[best];
+            log.a(`RCL funnel target ${roomLink(best)} (RCL ${(room && room.level) || '?'})`, 'EMPIRE:');
+        }
+        if (best) Memory._funnelRoom = best;
+        else delete Memory._funnelRoom;
+    }
+    funnelCache = {tick: Game.time, name: best};
+    return best;
+}
+
+function isFunnelRoom(roomOrName) {
+    const name = resolveName(roomOrName);
+    return !!(name && pickFunnelRoom() === name);
+}
+
 function setForceRole(roomName, role) {
     const room = Game.rooms[roomName];
     if (!room) return false;
@@ -595,6 +677,8 @@ if (typeof global !== 'undefined') {
             const stock = room ? `${Math.round(stockpileTarget(room) / 1000)}k` : '';
             console.log(`  ${name.padEnd(10)} ${String(p.role).padEnd(10)} ${hull.padEnd(5)} ${hopsLabel(p.hostileHops).padStart(4)} ${String(p.pressure || 0).padStart(4)} ${raw.padStart(5)} ${stock.padStart(6)} ${eligible.padEnd(8)} ${sticky}${forced}`);
         }
+        const funnel = pickFunnelRoom();
+        if (funnel) console.log(`  funnel: ${funnel}`);
         return profiles;
     };
 }
@@ -617,5 +701,8 @@ module.exports = {
     stockpileTarget,
     rawEnergyTarget,
     baseEnergyTarget,
+    pickFunnelRoom,
+    isFunnelRoom,
+    empireHasRcl8Terminal,
     setForceRole,
 };

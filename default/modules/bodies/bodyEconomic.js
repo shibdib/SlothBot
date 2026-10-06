@@ -119,9 +119,29 @@ function upgradeAccrualFloor(room, grossSpare) {
     return ENERGY_ACCRUAL_FLOOR;
 }
 
+function isFunnelUpgradeRoom(room) {
+    try {
+        return require('module.colonyProfile').isFunnelRoom(room);
+    } catch (e) {
+        return false;
+    }
+}
+
+function funnelStoredEnergy(room) {
+    if (room && room._rawEnergyTick === Game.time && room._rawEnergy != null) return room._rawEnergy;
+    try {
+        return require('termKeep').warehouseAmount(room, RESOURCE_ENERGY) || 0;
+    } catch (e) {
+        return 0;
+    }
+}
+
+const FUNNEL_UPGRADER_CAP = 4;
+
 /**
  * How many upgraders a room should run. Prefer one body that fills the spawn
  * cap; only add a second when RCL energy cannot put the spare on one creep.
+ * The funnel room spends inbound stock, not only local spare.
  */
 function planUpgraderNeed(room, flow = {}) {
     const rcl = (room.controller && room.controller.level) || room.level || 0;
@@ -136,13 +156,21 @@ function planUpgraderNeed(room, flow = {}) {
     const trend = flow.trend || 0;
     const effectiveSpare = Math.min(spareIncome, spareIncome + trend * 50);
     const existingWork = (room.energyDiag && room.energyDiag.upgradeExpense) || 0;
+    const funnel = isFunnelUpgradeRoom(room);
 
     let count = 1;
-    const grossSpare = existingWork + effectiveSpare;
-    let upgradeBudget = grossSpare - upgradeAccrualFloor(room, grossSpare);
-    if (hasLink) {
-        const feedCap = upgraderFeedWorkCap(room);
-        if (feedCap) upgradeBudget = Math.min(upgradeBudget, feedCap);
+    let upgradeBudget;
+    if (funnel) {
+        const stored = funnelStoredEnergy(room);
+        const stockRate = stored > 5000 ? stored / CREEP_LIFE_TIME : 0;
+        upgradeBudget = existingWork + effectiveSpare + stockRate - ENERGY_ACCRUAL_FLOOR;
+    } else {
+        const grossSpare = existingWork + effectiveSpare;
+        upgradeBudget = grossSpare - upgradeAccrualFloor(room, grossSpare);
+        if (hasLink) {
+            const feedCap = upgraderFeedWorkCap(room);
+            if (feedCap) upgradeBudget = Math.min(upgradeBudget, feedCap);
+        }
     }
     if (upgradeBudget > 0) {
         count = Math.max(1, Math.ceil(upgradeBudget / Math.max(1, maxWork)));
@@ -151,8 +179,7 @@ function planUpgraderNeed(room, flow = {}) {
     const stand = container && container.pos && container.pos.countOpenTerrainAround
         ? Math.max(1, container.pos.countOpenTerrainAround())
         : 2;
-    // Spare remote income used to sit in storage because a ~22W body capped at 1.
-    count = Math.min(count, stand, 2);
+    count = Math.min(count, stand, funnel ? FUNNEL_UPGRADER_CAP : 2);
     return {count, maxWork};
 }
 
@@ -343,10 +370,12 @@ function buildUpgrader(gen) {
                 let feedCap = Math.floor(sourceRate * linked) + 1;
                 // Receiver has no cooldown. Hub can drip ~800/40 ticks from storage/remotes.
                 const stored = (gen.room.rawEnergy || 0) > 1000;
+                const funnel = isFunnelUpgradeRoom(gen.room);
                 // Hub only drips to the controller at energyState 2+ (RCL < 8)
                 // or when RCL8 is not pulling the link back to storage.
                 const hubFeedsController = gen.room.memory.hubLink && (
-                    (gen.room.controller.level < 8 && (bodyEnergyState(gen.room) || 0) >= 2)
+                    funnel
+                    || (gen.room.controller.level < 8 && (bodyEnergyState(gen.room) || 0) >= 2)
                     || (gen.room.controller.level >= 8 && (bodyEnergyState(gen.room) >= 2 || stored))
                 );
                 if (hubFeedsController) {
@@ -361,12 +390,15 @@ function buildUpgrader(gen) {
         // spareIncome is already net of upgrade. Size to gross spare minus a
         // state-scaled accrual floor: dump at energyState 2+, keep more of the
         // income for storage while the room is below target.
-        const ei = gen.room.energyInfo;
-        const currentUpgrade = (ei && ei.upgrade) || (gen.room.energyDiag && gen.room.energyDiag.upgradeExpense) || 0;
-        const grossSpare = (gen.spareIncome || 0) + currentUpgrade;
-        if (grossSpare || gen.spareIncome < 0) {
-            const upgradeBudget = Math.max(1, Math.floor(grossSpare - upgradeAccrualFloor(gen.room, grossSpare)));
-            work = Math.min(work, upgradeBudget);
+        const funnel = isFunnelUpgradeRoom(gen.room);
+        if (!funnel) {
+            const ei = gen.room.energyInfo;
+            const currentUpgrade = (ei && ei.upgrade) || (gen.room.energyDiag && gen.room.energyDiag.upgradeExpense) || 0;
+            const grossSpare = (gen.spareIncome || 0) + currentUpgrade;
+            if (grossSpare || gen.spareIncome < 0) {
+                const upgradeBudget = Math.max(1, Math.floor(grossSpare - upgradeAccrualFloor(gen.room, grossSpare)));
+                work = Math.min(work, upgradeBudget);
+            }
         }
         // Match controller-link feed so a leftover dump body is not rebuilt
         // at 18W while the link only drips 5W.

@@ -26,6 +26,10 @@ const UPGRADER_FEED_WORK_RECOVERING = 12;
 function upgraderFeedWorkCap(room) {
     const rcl = (room && room.controller && room.controller.level) || (room && room.level) || 0;
     if (rcl >= 8) return;
+    try {
+        if (require('module.colonyProfile').isFunnelRoom(room)) return;
+    } catch (e) { /* colonyProfile optional at boot */
+    }
     const state = usableEnergyState(room);
     if (state <= 0) return UPGRADER_FEED_WORK_POOR;
     if (state === 1) return UPGRADER_FEED_WORK_RECOVERING;

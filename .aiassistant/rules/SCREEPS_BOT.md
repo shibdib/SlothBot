@@ -110,13 +110,19 @@ segment publish, and credit logic live there so we do not bid against ourselves.
 core exists (scored by energy, RCL, storage headroom, distance from hostiles). If the empire is all frontier, the hub
 falls back to the best available room and that room temporarily gets warehouse keep.
 
+**RCL funnel** is also a job, not a role: `Memory._funnelRoom`. One owned RCL &lt; 8 room at a time is the empire energy
+sink until it hits 8. Prefer a room that can receive (has a terminal); sticky until RCL 8 or attack. Cores donate
+energy (batteries when the fee is steep). That room scales upgraders off inbound stock and holds remotes while an RCL 8
+terminal exists. Unused GCL may convert a 2-source own remote (score penalty vs greenfield).
+
 **How stock is supposed to move**
 
 1. Frontier/outpost keep only what they are using. Extra bars and idle boosts load into the terminal and ship.
-2. Hungry rooms (labs, launch T3, core keep) pull first — bars count as mineral supply and are planned before raw
-   minerals.
-3. Whatever is still extra goes to the **nearest core with space**, not only the market hub.
-4. Cores fill each other via normal demand (keep), not via “everything piles in one room.”
+2. The funnel room (RCL &lt; 8) pulls empire energy next, ahead of core warehousing.
+3. Hungry rooms (labs, launch T3, core keep) pull first among minerals — bars count as mineral supply and are planned
+   before raw minerals.
+4. Whatever energy is still extra goes to the **nearest core with space**, not only the market hub.
+5. Cores fill each other via normal demand (keep), not via “everything piles in one room.”
 
 `isFrontierRoom()` is a helper that is true for **frontier or launch** (anything on the border). Do not treat it as a
 fifth role.
@@ -124,6 +130,7 @@ fifth role.
 **Do we need more types?** No. Do not add `hub`, `warehouse`, `factory`, or `lab` as colony roles.
 
 - Hub is a job on a core (above).
+- Funnel is a job on one RCL&lt;8 room (`Memory._funnelRoom`).
 - Warehouse **is** core.
 - Combat pad **is** launch.
 - Factory/commodity assignment is already per-room mineral (`commodityProduction`), not a geography role.
@@ -199,6 +206,7 @@ expensive operations in frequently called code.
 - `room.memory.colonyProfile` — `{role, hull, hostileHops, pressure, launchEligible, forced, tick}`
 - `room.memory.forceRole` — optional sticky override (`core`/`frontier`/`launch`/`outpost`)
 - `Memory._banker.marketHub` — single market-desk room name (a core when any core exists)
+- `Memory._funnelRoom` — single RCL&lt;8 energy-sink room (sticky until 8 or attack)
 - `Memory.noClaim` — room-name array; manual `abandonRoom` / abandon flag. Expansion will not auto-claim these. Remove
   flag or delete the entry to allow reclaim. Manual claim flags still work.
 - `creep.memory` — role, target, squad info, working state, traffic data
@@ -378,7 +386,9 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   only when the live body is under the 16-CARRY target.
 - **2026-09-09** — Manual `abandonRoom` / abandon flag appends the room to `Memory.noClaim`
   so expansion will not auto-claim it again. `claimClear` does not. Remove flag clears it.
+- **2026-10-06** — RCL funnel job: unused GCL may convert a 2-source own remote; cores dump
+  energy into one RCL&lt;8 room until 8; that room scales upgraders and holds remotes.
 
 ---
 
-**Last updated:** 2026-09-09
+**Last updated:** 2026-10-06

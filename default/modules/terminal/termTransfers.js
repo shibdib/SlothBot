@@ -17,7 +17,14 @@ const {
 } = require('termKeep');
 const {getDerivedCommodityAmount} = require('termCache');
 const FactoryControl = require('module.factoryController');
-const {getColonyRole, isCoreRoom, stockpileTarget, rawEnergyTarget} = require('module.colonyProfile');
+const {
+    getColonyRole,
+    isCoreRoom,
+    stockpileTarget,
+    rawEnergyTarget,
+    pickFunnelRoom,
+    isFunnelRoom
+} = require('module.colonyProfile');
 const {ENERGY_ACCRUAL_FLOOR} = require('spawnFlow');
 const profiler = require('tools.profiler');
 
@@ -512,7 +519,8 @@ function energyRoleBonus(srcRoom, destRoom) {
     const destRole = getColonyRole(destRoom);
     const srcRole = getColonyRole(srcRoom);
     let bonus = 0;
-    if (destRole === 'launch') bonus += 1.5;
+    if (isFunnelRoom(destRoom)) bonus += 5;
+    else if (destRole === 'launch') bonus += 1.5;
     else if (destRole === 'frontier') bonus += 0.75;
     else if (destRole === 'outpost') bonus += 0.5;
     if (srcRole === 'launch') bonus -= 1;
@@ -556,7 +564,14 @@ function energyInboundFloor(destRoom) {
 }
 
 function energyFeeCap(destRoom) {
-    return cheapEnergyState(destRoom) < 1 ? ALLY_FEE_MAX : 0.25;
+    if (isFunnelRoom(destRoom) || cheapEnergyState(destRoom) < 1) return ALLY_FEE_MAX;
+    return 0.25;
+}
+
+function empireHasFunnelSink() {
+    const name = pickFunnelRoom();
+    const room = name && Game.rooms[name];
+    return !!(room && room.terminal);
 }
 
 function stockEnergy(room) {
@@ -565,14 +580,93 @@ function stockEnergy(room) {
     return cheapRawEnergy(room) + batteryEquiv;
 }
 
-/**
- * Launch and frontier rooms keep 1.5× their stockpile target (the combat reserve).
- * Anything above that ships to a core, even when the core is already comfortable
- * and the donor's live income is flat. Cores are where power is processed.
- */
+/** One climbing room pulls empire spare until RCL 8. */
+function planFunnelEnergy(transfers, profiles) {
+    const destName = pickFunnelRoom();
+    if (!destName) return;
+    const destRoom = Game.rooms[destName];
+    if (!destRoom || !destRoom.terminal || !canUseTerminal(destName)) return;
+    if (destRoom.memory.dangerousAttack || isRoomCapacityPressured(destRoom)) return;
+
+    const destTermFree = destRoom.terminal.store.getFreeCapacity(RESOURCE_ENERGY);
+    if (destTermFree < ENERGY_INBOUND_MIN) return;
+    const storage = destRoom.storage;
+    if (storage && storage.store.getFreeCapacity() < ENERGY_SEND_MIN) return;
+
+    const desiredEnergy = Math.min(
+        RESOURCE_SEND_MAX * 2,
+        destTermFree,
+        storage ? storage.store.getFreeCapacity() : destTermFree
+    );
+    const destHasFactory = !!destRoom.factory;
+    const destBatFree = destHasFactory ? destRoom.terminal.store.getFreeCapacity(RESOURCE_BATTERY) : 0;
+
+    const candidates = [];
+    for (let i = 0; i < profiles.length; i++) {
+        const srcName = profiles[i].name;
+        if (srcName === destName) continue;
+        const srcRoom = Game.rooms[srcName];
+        if (!srcRoom || !srcRoom.terminal || !canUseTerminal(srcName)) continue;
+        if (srcRoom.memory.dangerousAttack) continue;
+        if (!canDonateEnergy(srcRoom) && !canDonateStockpile(srcRoom)) continue;
+
+        const srcRole = getColonyRole(srcRoom);
+        const roleScore = srcRole === 'core' ? 3 : srcRole === 'frontier' ? 2 : srcRole === 'launch' ? 0 : 1;
+
+        const energyAmount = terminalExportableEnergy(srcRoom.terminal, destName, desiredEnergy);
+        let energyFeeRatio = 1;
+        if (energyAmount >= ENERGY_SEND_MIN) {
+            const cost = txCost(srcName, destName, energyAmount);
+            energyFeeRatio = cost / energyAmount;
+            if (cost <= energyAmount * ALLY_FEE_MAX) {
+                candidates.push({
+                    from: srcName,
+                    to: destName,
+                    resource: RESOURCE_ENERGY,
+                    amount: energyAmount,
+                    kind: 'energy',
+                    funnel: true,
+                    score: 10000 + roleScore * 100 + (energyAmount - cost) / (1 + cost),
+                });
+            }
+        }
+
+        if (destHasFactory && destBatFree >= BATTERY_SEND_MIN) {
+            const keep = getRoomResourceDemand(srcRoom, RESOURCE_BATTERY);
+            const surplus = Math.min(
+                srcRoom.terminal.store[RESOURCE_BATTERY] || 0,
+                Math.max(0, warehouseAmount(srcRoom, RESOURCE_BATTERY) - keep)
+            );
+            if (surplus >= BATTERY_SEND_MIN) {
+                const bAmount = FactoryControl.terminalBatterySendAmount(
+                    Math.min(surplus, destBatFree), destBatFree);
+                if (bAmount >= BATTERY_SEND_MIN) {
+                    const cost = txCost(srcName, destName, bAmount);
+                    if (cost <= bAmount * ALLY_FEE_MAX) {
+                        const batBonus = energyFeeRatio > 0.25 ? 200 : 0;
+                        candidates.push({
+                            from: srcName,
+                            to: destName,
+                            resource: RESOURCE_BATTERY,
+                            amount: bAmount,
+                            kind: 'energy',
+                            funnel: true,
+                            score: 10000 + batBonus + roleScore * 100 + bAmount / (1 + cost),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    candidates.sort((a, b) => b.score - a.score);
+    if (candidates[0]) addTransfer(transfers, candidates[0]);
+}
+
 function planSurplusEnergyToCores(transfers, profiles) {
-    // A room below its target gets the spare first. Cores get the rest.
-    if (empireEnergyHungry(profiles)) return;
+    // Climbing rooms take empire spare first. Cores warehouse the rest.
+    // Launch/frontier keep 1.5× stockpile; excess still ships to cores after that.
+    if (empireHasFunnelSink() || empireEnergyHungry(profiles)) return;
     const dests = [];
     for (let i = 0; i < profiles.length; i++) {
         const room = Game.rooms[profiles[i].name];
@@ -633,7 +727,8 @@ function planEnergyTransfers(transfers, profiles) {
     for (const profile of profiles) {
         const destRoom = Game.rooms[profile.name];
         if (!destRoom?.terminal || !canUseTerminal(profile.name)) continue;
-        if (!FactoryControl.needsBatteryUnpack(destRoom) && cheapEnergyState(destRoom) >= 2) continue;
+        const funnelDest = isFunnelRoom(destRoom);
+        if (!funnelDest && !FactoryControl.needsBatteryUnpack(destRoom) && cheapEnergyState(destRoom) >= 2) continue;
 
         const destFree = destRoom.terminal.store.getFreeCapacity(RESOURCE_ENERGY);
         const inboundFloor = energyInboundFloor(destRoom);
@@ -641,7 +736,13 @@ function planEnergyTransfers(transfers, profiles) {
 
         const energyGap = Math.max(0, FactoryControl.rawEnergyTarget(destRoom) - cheapRawEnergy(destRoom));
         const minSend = destFree >= ENERGY_SEND_MIN ? ENERGY_SEND_MIN : inboundFloor;
-        const desired = Math.min(RESOURCE_SEND_MAX * 2, destFree, Math.max(minSend, Math.floor(energyGap)));
+        let desired = Math.min(RESOURCE_SEND_MAX * 2, destFree, Math.max(minSend, Math.floor(energyGap)));
+        if (funnelDest) {
+            const storageFree = destRoom.storage
+                ? destRoom.storage.store.getFreeCapacity()
+                : destFree;
+            desired = Math.min(RESOURCE_SEND_MAX * 2, destFree, Math.max(minSend, storageFree));
+        }
         const feeCap = energyFeeCap(destRoom);
 
         const candidates = [];
@@ -1123,6 +1224,7 @@ function planTransfers(ledger) {
     // Evacuate overfull rooms before normal battery/energy/resource balancing.
     planPressureTransfers(transfers, profiles);
     planEnergyRescue(transfers, profiles);
+    planFunnelEnergy(transfers, profiles);
     planBatteryTransfers(transfers, profiles);
     planEnergyTransfers(transfers, profiles);
     planSurplusEnergyToCores(transfers, profiles);
@@ -1199,7 +1301,8 @@ function executeTransfer(terminal, transfer) {
     recordTransferEnergyCost(terminal, resource, amount, to);
     markTerminalsUsed(terminal.room.name, to, resource);
 
-    const label = transfer.kind === 'pressure' ? (transfer.ally ? `Pressure relief (ally ${transfer.ally})` : 'Pressure relief')
+    const label = transfer.funnel ? 'RCL funnel'
+        : transfer.kind === 'pressure' ? (transfer.ally ? `Pressure relief (ally ${transfer.ally})` : 'Pressure relief')
         : transfer.kind === 'hub' ? 'Hub feed'
             : transfer.kind === 'ally' ? `Ally ${transfer.ally}` : 'Balancing';
     const msg = `${label}: ${amount} ${resource} to ${roomLink(to)} from ${roomLink(terminal.room.name)}`;

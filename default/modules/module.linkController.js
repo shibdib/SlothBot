@@ -4,6 +4,7 @@ const {
     ENERGY_ACCRUAL_FLOOR, upgraderFeedWorkCap,
     RCL8_CONTROLLER_LINK_TARGET, RCL8_CONTROLLER_LINK_MIN,
 } = require('spawnFlow');
+const {isFunnelRoom} = require('module.colonyProfile');
 
 const CONTROLLER_LINK_RANGE = 3;
 const UPGRADER_STARVE_THRESHOLD = 0.65;
@@ -74,6 +75,7 @@ function buildLinkPolicy(room, hubLink, controllerLink) {
         && downgradeTicks < CONTROLLER_DOWNGRADE[8] * 0.25;
     const spareIncome = (energyInfo && energyInfo.spareIncome) || 0;
     const spareOk = spareIncome >= ENERGY_ACCRUAL_FLOOR;
+    const funnel = isFunnelRoom(room);
 
     return {
         upgraderDuty,
@@ -91,11 +93,12 @@ function buildLinkPolicy(room, hubLink, controllerLink) {
         maintainController: rcl >= 8,
         allowHubToController: (rcl >= 8 && needsControllerDrip) ||
             downgradeRisk ||
+            funnel ||
             (rcl < 8 && energyState >= 2 && spareOk) ||
             (rcl < 8 && energyState === 1 && needsControllerDrip && spareOk),
         allowControllerOverflow: isStockpiling && hubFill >= HUB_OVERFLOW_RATIO && upgraderStarved,
         recycleControllerSurplus: controllerEnergy > controllerTarget && (
-            rcl >= 8 || energyState < 2
+            rcl >= 8 || (!funnel && energyState < 2)
         ),
     };
 }

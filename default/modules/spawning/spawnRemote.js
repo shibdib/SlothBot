@@ -18,6 +18,7 @@ const {
 } = require('bodyHelpers');
 const {remoteBuildersNeeded, colonyNeedsRoadWork} = require('planGeomRoads');
 const remoteMining = require('remoteMining');
+const {isFunnelRoom, empireHasRcl8Terminal} = require('module.colonyProfile');
 
 function maxRemoteHaulerCarryParts(roomLevel, onRoads) {
     const halfMove = onRoads;
@@ -339,6 +340,8 @@ function roomReadyForRemotes(room) {
     if (!room.controller) return false;
     if (room.level < 2) return false;
     if (roomNeedsSpawnReboot(room) || roomInSpawnRecovery(room)) return false;
+    // Empire energy is dumping here — spend spawn on upgraders, not new remotes.
+    if (isFunnelRoom(room) && empireHasRcl8Terminal()) return false;
     return true;
 }
 
@@ -1024,6 +1027,9 @@ function remoteCreepQueue(room) {
     if (roomInSpawnRecovery(room)) return;
     if (!spawnState.throttleReady(spawnState.remoteTick, room.name, spawnState.REMOTE_INTERVAL)) return;
     purgeRemoteIntelScouts(room);
+    // Do not claim neighbors as remotes while the empire is funneling this
+    // room — that would steal staffed remotes from RCL8 parents.
+    if (isFunnelRoom(room) && empireHasRcl8Terminal()) return;
     assignNeighborRemotes(room);
     // Local 5W harvesters still beat remotes on priority. Energy state never
     // blocks queueing a next-door harvester.
