@@ -165,7 +165,11 @@ class DefenseManager {
             return false;
         }
 
-        this.room.memory.nuke = _.min(nukes, 'timeToLand').timeToLand;
+        let soonest = nukes[0].timeToLand;
+        for (let i = 1; i < nukes.length; i++) {
+            if (nukes[i].timeToLand < soonest) soonest = nukes[i].timeToLand;
+        }
+        this.room.memory.nuke = soonest;
 
         const launchRoom = nukes[0].launchRoomName;
         const launchIntel = INTEL[launchRoom];
@@ -173,26 +177,49 @@ class DefenseManager {
             addToMad(launchIntel.owner);
         }
 
-        const criticalStructures = this.room.structures.filter(s => [STRUCTURE_SPAWN, STRUCTURE_STORAGE, STRUCTURE_TERMINAL, STRUCTURE_FACTORY, STRUCTURE_POWER_SPAWN].includes(s.structureType));
+        const criticalStructures = [];
+        const addCrit = (s) => {
+            if (s) criticalStructures.push(s);
+        };
+        addCrit(this.room.storage);
+        addCrit(this.room.terminal);
+        addCrit(this.room.factory);
+        addCrit(this.room.powerSpawn);
+        const spawns = this.room.spawns || [];
+        for (let i = 0; i < spawns.length; i++) addCrit(spawns[i]);
 
-        for (let nuke of nukes) {
+        const covered = new Set();
+        const ramparts = this.room.ramparts || [];
+        for (let i = 0; i < ramparts.length; i++) {
+            const r = ramparts[i];
+            if (r && r.pos) covered.add(r.pos.x + 'x' + r.pos.y);
+        }
+        const sites = this.room.constructionSites || [];
+        for (let i = 0; i < sites.length; i++) {
+            const s = sites[i];
+            if (s && s.pos) covered.add(s.pos.x + 'x' + s.pos.y);
+        }
+
+        for (let n = 0; n < nukes.length; n++) {
+            const nuke = nukes[n];
             if (nuke.timeToLand <= 75) {
-                for (let c of this.room.myCreeps) {
-                    c.memory.fleeNukeTime = currentTick + nuke.timeToLand + 2;
-                    c.memory.fleeNukeRoom = roomName;
+                const creeps = this.room.myCreeps || [];
+                for (let c = 0; c < creeps.length; c++) {
+                    creeps[c].memory.fleeNukeTime = currentTick + nuke.timeToLand + 2;
+                    creeps[c].memory.fleeNukeRoom = roomName;
                 }
                 return true;
             }
 
-            const nearbyStructures = [];
-            for (let s of criticalStructures) {
-                if (nuke.pos.getRangeTo(s.pos) <= 5) nearbyStructures.push(s);
-            }
-
-            for (let structure of nearbyStructures) {
-                if (structure.pos.checkForConstructionSites() || structure.pos.checkForRampart()) continue;
+            for (let s = 0; s < criticalStructures.length; s++) {
+                const structure = criticalStructures[s];
+                if (nuke.pos.getRangeTo(structure.pos) > 5) continue;
+                const key = structure.pos.x + 'x' + structure.pos.y;
+                if (covered.has(key)) continue;
                 const {tryCreateConstructionSite} = require('planUtils');
-                tryCreateConstructionSite(structure.pos, STRUCTURE_RAMPART);
+                if (tryCreateConstructionSite(structure.pos, STRUCTURE_RAMPART) === OK) {
+                    covered.add(key);
+                }
             }
         }
         return true;

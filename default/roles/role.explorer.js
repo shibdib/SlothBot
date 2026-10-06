@@ -91,6 +91,19 @@ function skipDangerous(roomName, intel) {
     return false;
 }
 
+function stampExplorerHubCheck(room) {
+    if (!room) return;
+    if (!INTEL[room.name]) INTEL[room.name] = {name: room.name};
+    const intel = INTEL[room.name];
+    if (intel.hubCheckAt) return;
+    try {
+        intel.hubCheck = !!require('planAnchors').hubCheck(room);
+    } catch (e) {
+        intel.hubCheck = false;
+    }
+    intel.hubCheckAt = Game.time;
+}
+
 function needsHubCheck(intel) {
     if (!intel || intel.owner || intel.obstacles) return false;
     if (intel.sources !== 2) return false;
@@ -532,11 +545,11 @@ class RoleExplorer {
         if (this.room) {
             const intel = INTEL[this.room.name];
             const highway = isHighwayName(this.room.name);
-            const force = this.needsForceIntel();
-            if (force || highway || !intel || !intel.lastObservation || intel.lastObservation + INTEL_REFRESH_TICKS < Game.time) {
-                this.room.cacheRoomIntel(force);
+            if (highway || !intel || !intel.lastObservation || intel.lastObservation + INTEL_REFRESH_TICKS < Game.time) {
+                this.room.cacheRoomIntel(false);
                 this.room.invaderCheck();
             }
+            if (this.needsForceIntel()) stampExplorerHubCheck(this.room);
         }
 
         const hostiles = this.room.hostileCreeps && this.room.hostileCreeps.length;

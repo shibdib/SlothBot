@@ -22,6 +22,7 @@ const {
 } = require('bodyHelpers');
 const {isHubManagerSlotReady, recycleHubSlotIntruder} = require('spawnHub');
 const {relocateHubObserver} = require('planCore');
+const {warehouseAmount} = require('termKeep');
 
 const SECOND_WALLER_WORK = 30;
 const DEFENDER_MAX = 6;
@@ -149,13 +150,18 @@ function rampartSafeHits() {
     return typeof SAFE_RAMPART_HITS === 'number' ? SAFE_RAMPART_HITS : 10000;
 }
 
-function countRampartsBelow(room, hits) {
-    let n = 0;
+function countRampartsByHits(room, dyingHits, unsafeHits, thinHits) {
+    let dying = 0;
+    let unsafe = 0;
+    let thin = 0;
     const ramparts = room.ramparts || [];
     for (let i = 0; i < ramparts.length; i++) {
-        if (ramparts[i].hits < hits) n++;
+        const h = ramparts[i].hits;
+        if (h < dyingHits) dying++;
+        if (h < unsafeHits) unsafe++;
+        if (h < thinHits) thin++;
     }
-    return n;
+    return {dying, unsafe, thin};
 }
 
 function wallerThickenHits(rcl, spendState) {
@@ -167,16 +173,6 @@ function wallerThickenHits(rcl, spendState) {
     if (spendState >= 3) return 500000;
     if (spendState >= 2) return 200000;
     return rampartSafeHits();
-}
-
-function roomNeedsRampartBootstrap(room) {
-    if (countRampartsBelow(room, rampartHitsFloor()) > 0) return true;
-    const sites = room.constructionSites || [];
-    for (let i = 0; i < sites.length; i++) {
-        const t = sites[i].structureType;
-        if (t === STRUCTURE_RAMPART || t === STRUCTURE_WALL) return true;
-    }
-    return false;
 }
 
 function resolveDroneCount(room, ctx) {
@@ -242,12 +238,11 @@ function essentialCreepQueue(room) {
     const {energyInfo, trend, trendOk, flowHealthy, spareIncome} = getFlowContext(room);
     const sites = room.constructionSites || [];
     let importantBuilds = false;
+    let barrierSites = 0;
     for (let i = 0; i < sites.length; i++) {
         const t = sites[i].structureType;
-        if (t !== STRUCTURE_ROAD && t !== STRUCTURE_WALL && t !== STRUCTURE_RAMPART) {
-            importantBuilds = true;
-            break;
-        }
+        if (t === STRUCTURE_RAMPART || t === STRUCTURE_WALL) barrierSites++;
+        else if (t !== STRUCTURE_ROAD) importantBuilds = true;
     }
     const roadLevel = typeof ROAD_LEVEL !== 'undefined' ? ROAD_LEVEL : 4;
     const maintainOwnedRoads = !!(room.storage && room.spawns && room.spawns.length
@@ -327,23 +322,19 @@ function essentialCreepQueue(room) {
     }
 
     if (!recovery && room.controller && room.controller.level >= BUNKER_LEVEL) {
-        let barrierSites = 0;
-        const sites = room.constructionSites || [];
-        for (let i = 0; i < sites.length; i++) {
-            const t = sites[i].structureType;
-            if (t === STRUCTURE_RAMPART || t === STRUCTURE_WALL) barrierSites++;
-        }
         let missingSeal = false;
         try {
             missingSeal = require('planGeomRamparts').perimeterHasMissingBuilt(room);
         } catch (e) { /* optional */
         }
-        const bootstrap = roomNeedsRampartBootstrap(room) || missingSeal || barrierSites > 0;
         const spendState = usableEnergyState(room);
         const rcl = room.controller.level;
-        const dying = countRampartsBelow(room, rampartHitsFloor());
-        const unsafe = countRampartsBelow(room, rampartSafeHits());
-        const thin = countRampartsBelow(room, wallerThickenHits(rcl, spendState));
+        const hits = countRampartsByHits(room, rampartHitsFloor(), rampartSafeHits(),
+            wallerThickenHits(rcl, spendState));
+        const dying = hits.dying;
+        const unsafe = hits.unsafe;
+        const thin = hits.thin;
+        const bootstrap = dying > 0 || missingSeal || barrierSites > 0;
         const sealUnsafe = unsafe > 0;
         // Stocked rooms dump into the seal. Climbing rooms used to wait for RCL8
         // even with hundreds of thousands of energy and paper ramparts.
@@ -456,7 +447,7 @@ function essentialCreepQueue(room) {
         upgraderAmount = 1;
     } else {
         const need = planUpgraderNeed(room, {spareIncome, trend: (energyInfo && energyInfo.trend) || 0});
-        const stored = (room.rawEnergy || 0) > 1000;
+        const stored = warehouseAmount(room, RESOURCE_ENERGY) > 1000;
         if (energyState || stored) upgraderAmount = need.count;
         // Live body is a reboot leftover. Allow one overlap so a full-size
         // replacement can spawn; the small one retires once energy is ready.

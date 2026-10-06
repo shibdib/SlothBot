@@ -1147,7 +1147,7 @@ Room.prototype.cacheRoomIntel = function (force = false) {
 
         // Exit PathFinder is for claim candidates. Foreign-owned rooms are not claims;
         // up to 12 searches here was billed as observer intel with no pf counter.
-    if (force || roomIntel.obstacles === undefined || roomIntel.ownerChanged) {
+        if (roomIntel.obstacles === undefined || roomIntel.ownerChanged) {
         const foreign = roomIntel.owner && roomIntel.owner !== MY_USERNAME;
         if (foreign) roomIntel.obstacles = true;
         else roomIntel.obstacles = !areExitsReachable(this);

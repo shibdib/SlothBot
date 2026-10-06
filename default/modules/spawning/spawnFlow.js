@@ -55,7 +55,12 @@ function usableEnergyState(room) {
         } catch (e) {
             target = 0;
         }
-        const energy = room.rawEnergy || 0;
+        let energy;
+        if (room._rawEnergyTick === Game.time && room._rawEnergy != null) {
+            energy = room._rawEnergy;
+        } else {
+            energy = require('termKeep').warehouseAmount(room, RESOURCE_ENERGY);
+        }
         if (!(target > 0)) state = 2;
         else if (energy > target * 1.5) state = 3;
         else if (energy >= target) state = 2;

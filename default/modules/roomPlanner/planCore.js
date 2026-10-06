@@ -339,8 +339,6 @@ function relocateHubObserver(room) {
     const hub = room.hub;
     if (!hub) return {ok: false, reason: 'no-hub'};
 
-    reclaimHubCollarTile(room, new RoomPosition(hub.x + hubLinkOffset.x, hub.y + hubLinkOffset.y, room.name), STRUCTURE_LINK);
-
     const dest = plannedObserverPos(room);
     if (!dest) return {ok: false, reason: 'no-dest'};
 
@@ -348,6 +346,8 @@ function relocateHubObserver(room) {
     if (observer && observer.pos.x === dest.x && observer.pos.y === dest.y) {
         return {ok: true, reason: 'already'};
     }
+
+    reclaimHubCollarTile(room, new RoomPosition(hub.x + hubLinkOffset.x, hub.y + hubLinkOffset.y, room.name), STRUCTURE_LINK);
 
     const freed = freeTileForSpecial(room, dest, STRUCTURE_OBSERVER);
     const destReady = freed === true || (freed && freed.already);

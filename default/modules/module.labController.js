@@ -2,6 +2,7 @@
  * Copyright for Bob "Shibdib" Sardinia - See license file for more information,(c) 2023.
  */
 const profiler = require("tools.profiler");
+const {warehouseAmount, warehouseEmpireAmount} = require('termKeep');
 const runNext = {};
 const lastClean = {};
 const goOverCap = {};
@@ -147,7 +148,7 @@ class LabManager {
         const boost = room.memory.producingBoost;
         if (!boost) return null;
 
-        if (room.store(boost) >= this.getProductionCutoff(boost)) {
+        if (warehouseAmount(room, boost) >= this.getProductionCutoff(boost)) {
             return {reason: 'Boost cap reached.', chain: true};
         }
 
@@ -201,7 +202,7 @@ class LabManager {
 
     isValidProductionTarget(room, boost) {
         if (!boost || !BOOST_COMPONENTS[boost]) return false;
-        if (room.store(boost) >= this.getProductionCutoff(boost)) return false;
+        if (warehouseAmount(room, boost) >= this.getProductionCutoff(boost)) return false;
         return this.inputsStillViable(room, boost);
     }
 
@@ -249,7 +250,7 @@ class LabManager {
     }
 
     getAvailableInput(room, resource) {
-        let amount = room.store(resource) || 0;
+        let amount = warehouseAmount(room, resource);
         const factory = room.factory;
         if (factory && factory.store) {
             const producing = factory.memory && factory.memory.producing;
@@ -328,7 +329,7 @@ class LabManager {
         for (let i = 0; i < boostList.length; i++) {
             const boost = boostList[i];
             const cutOff = this.getProductionCutoff(boost);
-            const stored = room.store(boost) || 0;
+            const stored = warehouseAmount(room, boost);
             if (stored >= cutOff) continue;
             scored.push({boost, deficit: cutOff - stored});
         }
@@ -357,8 +358,8 @@ class LabManager {
         if (!components || !components.length) return null;
 
         const cutoff = isGoal ? this.getProductionCutoff(boost) : this.getWorkingStock(boost);
-        const current = (globalCheck && isGoal) ? getResourceTotal(boost)
-            : (isGoal ? room.store(boost) : this.getAvailableInput(room, boost));
+        const current = (globalCheck && isGoal) ? warehouseEmpireAmount(boost)
+            : (isGoal ? warehouseAmount(room, boost) : this.getAvailableInput(room, boost));
         if (current >= cutoff) return null;
 
         if (this.checkForInputs(room, boost)) return boost;

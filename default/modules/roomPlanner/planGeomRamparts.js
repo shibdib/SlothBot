@@ -1376,20 +1376,43 @@ function isPerimeterHolePlaceable(room, pos) {
     return true;
 }
 
+function perimeterBarrierSiteKeySet(room) {
+    if (room._barrierSiteKeyTick === Game.time && room._barrierSiteKeys) return room._barrierSiteKeys;
+    const set = new Set();
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        const s = sites[i];
+        if (!s || !s.pos) continue;
+        if (s.structureType !== STRUCTURE_RAMPART && s.structureType !== STRUCTURE_WALL) continue;
+        set.add(xyKey(s.pos.x, s.pos.y));
+    }
+    room._barrierSiteKeys = set;
+    room._barrierSiteKeyTick = Game.time;
+    return set;
+}
+
 function perimeterHasMissingBuilt(room) {
     if (room._missingSealTick === Game.time && room._missingSeal !== undefined) return room._missingSeal;
     const spots = getPerimeterSpots(room.name);
     let missing = false;
     if (spots.length) {
         const built = getBuiltBarrierKeySet(room);
+        const sites = perimeterBarrierSiteKeySet(room);
+        const towerHubs = resolveTowerHubList(room);
+        const terrain = Game.map.getRoomTerrain(room.name);
+        const hubSet = new Set();
+        for (let i = 0; i < towerHubs.length; i++) {
+            const h = towerHubs[i];
+            if (h) hubSet.add(xyKey(h.x, h.y));
+        }
         for (let i = 0; i < spots.length; i++) {
             const p = spots[i];
-            if (built.has(xyKey(p.x, p.y))) continue;
+            const key = xyKey(p.x, p.y);
+            if (built.has(key) || sites.has(key) || hubSet.has(key)) continue;
+            if (terrain.get(p.x, p.y) === TERRAIN_MASK_WALL) continue;
+            if (isSiteDenylisted(room, p.x, p.y)) continue;
             const pos = new RoomPosition(p.x, p.y, room.name);
-            const why = shouldBuildPerimeterTile(pos, room);
-            // Never-buildable / already sealed: do not keep the room "incomplete".
-            if (why === 'unbuildable' || why === 'denylist' || why === 'terrainWall' || why === 'towerHub') continue;
-            if (why === 'hasRampart' || why === 'hasBarrier' || why === 'hasBarrierSite') continue;
+            if (isNaturalUnbuildableTile(pos, room)) continue;
             missing = true;
             break;
         }

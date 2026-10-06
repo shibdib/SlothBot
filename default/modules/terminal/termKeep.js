@@ -80,6 +80,33 @@ function warehouseAmount(room, resource) {
     return (bag && bag[resource]) || 0;
 }
 
+let empireWhTick = -1;
+let empireWhBag = null;
+
+function warehouseEmpireBag() {
+    if (empireWhTick === Game.time) return empireWhBag;
+    empireWhTick = Game.time;
+    const bag = Object.create(null);
+    const rooms = typeof MY_ROOMS !== 'undefined' ? MY_ROOMS : [];
+    for (let i = 0; i < rooms.length; i++) {
+        const room = Game.rooms[rooms[i]];
+        if (!room) continue;
+        const local = warehouseBag(room);
+        if (!local) continue;
+        for (const res in local) {
+            bag[res] = (bag[res] || 0) + local[res];
+        }
+    }
+    empireWhBag = bag;
+    return bag;
+}
+
+function warehouseEmpireAmount(resource) {
+    if (!resource) return 0;
+    const bag = warehouseEmpireBag();
+    return (bag && bag[resource]) || 0;
+}
+
 let upgradePrefTick = -1;
 let upgradePref = null;
 
@@ -427,6 +454,8 @@ module.exports = {
     mineralSet,
     warehouseBag,
     warehouseAmount,
+    warehouseEmpireBag,
+    warehouseEmpireAmount,
     getRoomKeepAmount,
     addRoomKeepDemand,
     getPressureProtectAmount,

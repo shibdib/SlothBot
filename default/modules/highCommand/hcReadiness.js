@@ -38,7 +38,16 @@ function roomStockpileRatio(room) {
     const diag = room.energyDiag;
     // Spendable stock vs the liquid operating target. Batteries cannot pay
     // a spawn queue, so combat-ready ignores compressed energy.
-    const energy = (room.storage || room.terminal) ? (room.rawEnergy || 0) : ((diag && diag.stockEnergy) || 0);
+    let energy;
+    if (room.storage || room.terminal) {
+        if (room._rawEnergyTick === Game.time && room._rawEnergy != null) {
+            energy = room._rawEnergy;
+        } else {
+            energy = require('termKeep').warehouseAmount(room, RESOURCE_ENERGY);
+        }
+    } else {
+        energy = (diag && diag.stockEnergy) || 0;
+    }
     let target = diag && diag.rawTarget;
     if (!(target > 0)) {
         try {

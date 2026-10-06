@@ -7,6 +7,7 @@ const energyTracker = require("module.energyTracker");
 const {isLiveCombatReady, isLiveAuxReady, isRoomStruggling} = require('hcReadiness');
 const {stockpileTarget, rawEnergyTarget, getColonyRole} = require('module.colonyProfile');
 const {ENERGY_ACCRUAL_FLOOR} = require('spawnFlow');
+const {warehouseAmount} = require('termKeep');
 const LAST_UPDATE = {};
 const ENERGY_TRACKER = {};
 
@@ -197,8 +198,6 @@ class StateManager {
             samples: snap.samples || 0,
         };
 
-        // Read energyState once — getter may enqueue ally energy requests.
-        const energyState = room.energyState;
         const combatReady = isLiveCombatReady(room);
         if (combatReady) {
             if (room.memory.combatReady !== true) room.memory.combatReady = true;
@@ -214,8 +213,10 @@ class StateManager {
             room.memory.auxilaryReady = undefined;
         }
 
-        const batteryEquiv = Math.floor((room.store(RESOURCE_BATTERY) / 50) * 600 * 0.9);
-        const rawEnergy = room.rawEnergy || 0;
+        const batteryEquiv = Math.floor((warehouseAmount(room, RESOURCE_BATTERY) / 50) * 600 * 0.9);
+        const rawEnergy = (room._rawEnergyTick === Game.time && room._rawEnergy != null)
+            ? room._rawEnergy
+            : warehouseAmount(room, RESOURCE_ENERGY);
         const stockEnergy = rawEnergy + batteryEquiv;
         const stockTarget = stockpileTarget(room);
         const rawTarget = rawEnergyTarget(room);
