@@ -65,6 +65,16 @@ function liveWaveMoveBoost(gen, waitFor) {
     return found;
 }
 
+function squadLoadout(gen) {
+    const misc = gen.creepInfo && gen.creepInfo.misc;
+    return (misc && misc.loadout) || 'ranged';
+}
+
+function buildLongbowSquad(gen) {
+    if (squadLoadout(gen) === 'melee') return buildSiegeDuo(gen);
+    return buildLongbowFamily(gen);
+}
+
 function buildLongbowFamily(gen) {
     let tough, toughData, heal, rangedAttack;
 
@@ -156,7 +166,8 @@ function buildSiegeDuo(gen) {
     const moveFactor = moveData.factor || 1;
     const moveShare = BODYPART_COST[MOVE] / moveFactor;
 
-    if (unpairedHealers > unpairedAttackers) {
+    const attackSlots = Math.max(1, Math.floor(waitFor / 2));
+    if (unpairedAttackers < attackSlots && unpairedAttackers <= unpairedHealers) {
         if (wantsListedBoost(gen, TOUGH)) {
             const desiredTough = checkForNeededTough(gen, 1, false, moveFactor);
             if (desiredTough.boost && desiredTough.count) {
@@ -246,7 +257,7 @@ const builders = {
 
     longbow: buildLongbowFamily,
     testSquad: buildLongbowFamily,
-    longbowSquad: buildLongbowFamily,
+    longbowSquad: buildLongbowSquad,
     siegeDuo: buildSiegeDuo,
 
     SKAttacker(gen) {

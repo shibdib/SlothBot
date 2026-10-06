@@ -117,6 +117,13 @@ function processCreepForCache(counts, creep) {
         if (operation) incrementCreepCount(counts, `${role}_noDest_${operation}_w:${waveSize}`, creep);
         if (destination && operation) incrementCreepCount(counts, `${role}_${destination}_${operation}_w:${waveSize}`, creep);
     }
+    const loadout = creep.memory.misc && creep.memory.misc.loadout;
+    if (loadout && destination && operation) {
+        incrementCreepCount(counts, `${role}_${destination}_${operation}_l:${loadout}`, creep);
+        if (waveSize > 1) {
+            incrementCreepCount(counts, `${role}_${destination}_${operation}_w:${waveSize}_l:${loadout}`, creep);
+        }
+    }
 }
 
 function incrementCreepCount(counts, key, creep) {
@@ -140,7 +147,7 @@ function creepWaveSize(creep) {
     return misc.waitFor || 0;
 }
 
-function countLookupKey(role, room, destination, operation, colony, assignment, waitFor) {
+function countLookupKey(role, room, destination, operation, colony, assignment, waitFor, loadout) {
     const colonyKey = colony && (typeof colony === 'string' ? colony : colony.name);
     let key;
     if (assignment) key = `${role}_${assignment}`;
@@ -153,12 +160,13 @@ function countLookupKey(role, room, destination, operation, colony, assignment, 
     else if (!destination && !operation && !room) key = `${role}_noDest_noOp_noColony`;
     else return '';
     if (waitFor > 1 && !assignment && (destination || operation)) key += `_w:${waitFor}`;
+    if (loadout && destination && operation) key += `_l:${loadout}`;
     return key;
 }
 
-function getCreepCount(room = undefined, role, destination = undefined, operation = undefined, colony = undefined, assignment = undefined, waitFor = undefined) {
+function getCreepCount(room = undefined, role, destination = undefined, operation = undefined, colony = undefined, assignment = undefined, waitFor = undefined, loadout = undefined) {
     updateCreepCountCache();
-    const key = countLookupKey(role, room, destination, operation, colony, assignment, waitFor);
+    const key = countLookupKey(role, room, destination, operation, colony, assignment, waitFor, loadout);
     if (!key) return 0;
     const data = CREEP_COUNT_CACHE.counts[key];
     return data ? data.count : 0;
@@ -201,9 +209,9 @@ function replacementLeadTime(role, bodyLen, origin, destination) {
     return spawnTime + travel + REPLACEMENT_BUFFER + overlap;
 }
 
-function creepExpiringSoon(room = undefined, role, destination = undefined, operation = undefined, colony = undefined, assignment = undefined, waitFor = undefined) {
+function creepExpiringSoon(room = undefined, role, destination = undefined, operation = undefined, colony = undefined, assignment = undefined, waitFor = undefined, loadout = undefined) {
     updateCreepCountCache();
-    const key = countLookupKey(role, room, destination, operation, colony, assignment, waitFor);
+    const key = countLookupKey(role, room, destination, operation, colony, assignment, waitFor, loadout);
     if (!key) return false;
 
     const data = CREEP_COUNT_CACHE.counts[key];

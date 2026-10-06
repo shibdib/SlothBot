@@ -177,10 +177,11 @@ Duo and quad units are preferred combat formations.
 - CPU-efficient pathing (leverage existing traffic management patterns where possible)
 - Support for both offensive and defensive squad usage
 
-**roomDenial (RCL 7+):** boosted `siegeDuo` is the bunker crack (one pair vs 1–3 towers, two pairs vs 4–6 so heal
-pools). `longbowSquad` escorts (clear defenders, hold the exit). Unboosted longbows pressure dest remotes. RCL 6 stays
-ranged-only. Nuke hold is scouts; 1500 ticks before impact `beginNukeFollowUp` resets waves and the same melee+escort
-path forms. When the controller drops, queue a 2-source claim/rebuild instead of walking away.
+**roomDenial (RCL 7+):** one `longbowSquad` with `misc.loadout = 'melee'` (ATTACK+HEAL bodies, waitFor 2 vs 1–3
+towers / waitFor 4 vs 4–6 so heal pools). Same 2×2 hop as ranged. RCL 6 stays ranged-only. Unboosted longbows pressure
+dest remotes. Leftover `siegeDuo` creeps still run until they die. Nuke hold is scouts; 1500 ticks before impact
+`beginNukeFollowUp` resets waves and the same melee squad forms. When the controller drops, queue a 2-source
+claim/rebuild instead of walking away.
 
 Note: The reference repo already contains `role.siegeDuo.js` and squad-style roles. Quad work was listed as ongoing.
 
@@ -400,9 +401,6 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   so expansion will not auto-claim it again. `claimClear` does not. Remove flag clears it.
 - **2026-10-06** — RCL funnel job: unused GCL may convert a 2-source own remote; cores dump
   energy into one RCL&lt;8 room until 8; that room scales upgraders and holds remotes.
-- **2026-10-06** — roomDenial melee: RCL 7+ queues boosted siegeDuo (heal sized for
-  one focused body; two pairs vs 4–6 towers) with longbow escort. Nuke follow-up
-  is that melee wave. Unowned siege rooms queue claim/rebuild (2 sources, unused GCL).
 - **2026-10-06** — SK/power scale: RCL 8 mines a second adjacent SK room when
   CPU/bucket/energy allow (`SK_MINING_MAX_ROOMS` 2). Power ops scale with RCL 8
   origins (2–4) and plan TTL on stocked ATTACK/HEAL boosts.
@@ -410,6 +408,10 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   (user + highway sector) instead of raiding `WAR_TARGETS`. Strip remotes, then
   siege/occupy/claim the focus; `HOLD_SECTOR` is local police and beats a far
   raid. Console `campaign()`, HUD `CAMP` line, `diplomacyReport`.
+- **2026-10-06** — Squad loadout: roomDenial melee is `longbowSquad` with
+  `misc.loadout = 'melee'` (packed 2×2 / duo snake, ATTACK+HEAL). Ranged sieges
+  unchanged. `siegeDuo` is no longer queued; leftover siegeDuo still run.
+  Unowned siege rooms queue claim/rebuild (2 sources, unused GCL).
 
 ---
 

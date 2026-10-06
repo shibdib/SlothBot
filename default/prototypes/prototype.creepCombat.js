@@ -1447,6 +1447,7 @@ Creep.prototype.formSquad = function () {
             c.memory.destination === destination &&
             c.memory.operation === operation &&
             rolesCompatible(c) &&
+            ((c.memory.misc && c.memory.misc.loadout) || '') === ((creep.memory.misc && creep.memory.misc.loadout) || '') &&
             ((c.memory.leader && leaderHasOpenSlot(c, maxMembers + 1))
                 || !c.memory.grouped);
 
@@ -1501,8 +1502,13 @@ Creep.prototype.formSquad = function () {
                 return;
             }
             // Lower name is always leader so both creeps agree regardless of
-            // who runs findGroup first this tick.
-            if (creep.name < peer.name) {
+            // who runs findGroup first this tick. Melee loadout prefers ATTACK
+            // in front so the healer trails.
+            const melee = creep.memory.misc && creep.memory.misc.loadout === 'melee';
+            const creepAtk = melee && creep.hasActiveBodyparts(ATTACK);
+            const peerAtk = melee && peer.hasActiveBodyparts(ATTACK);
+            const creepLeads = creepAtk !== peerAtk ? creepAtk : creep.name < peer.name;
+            if (creepLeads) {
                 if (!creep.memory.oldRole) creep.memory.oldRole = creep.memory.role;
                 creep.memory.role = 'longbowSquad';
                 creep.memory.leader = true;

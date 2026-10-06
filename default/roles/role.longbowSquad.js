@@ -283,7 +283,7 @@ class RoleLongbowSquad {
         }
 
         // Combat actions first — range-aware mass-vs-focused decision
-        this.fireRangedAction(creep);
+        this.fireSquadCombat(creep);
 
         this.updateOrientation(creep);
 
@@ -298,8 +298,8 @@ class RoleLongbowSquad {
             return;
         }
 
-        // Melee on the dest pad still kites inland. Skipping here ate ATTACK hits.
-        if (!forming && this.kiteFromMelee(creep)) return;
+        // Ranged kites off ATTACK threats. Melee loadout stays in swing range.
+        if (!forming && !this.isMeleeLoadout(creep) && this.kiteFromMelee(creep)) return;
 
         // New waitFor waves stay in the colony until full, renewed, and boosted.
         if (this.holdForWave(creep)) return;
@@ -396,16 +396,17 @@ class RoleLongbowSquad {
         if (leader.memory.target) this.creep.memory.target = leader.memory.target;
         this.creep.memory.quadWiden = leader.memory.quadWiden || undefined;
 
-        // Combat fires first so it isn't lost when kite/move return early
-        if (this.room.hostileCreeps.length || this.room.hostileStructures.length) {
-            this.fireRangedAction(this.creep);
-        }
+        // Combat fires first so it isn't lost when kite/move return early.
+        // Always run: breach walls may sit on memory.target without being in
+        // hostileStructures, and melee needs the adjacent swing.
+        this.fireSquadCombat(this.creep);
 
         const waitFor = this.creep.memory.misc && this.creep.memory.misc.waitFor;
         const forming = waitFor > 1 && !this.isSquadCommitted(this.creep);
 
         // Uncommitted waitFor (home or walking in) must reach holdForWave.
-        if (!forming && !leader.memory.quadSnake && this.kiteFromMelee(this.creep)) return;
+        if (!forming && !leader.memory.quadSnake && !this.isMeleeLoadout(this.creep)
+            && this.kiteFromMelee(this.creep)) return;
 
         if (waitFor > 1 && !this.isSquadCommitted(this.creep)) {
             if (this.holdForWave(this.creep)) return;
@@ -561,7 +562,7 @@ class RoleLongbowSquad {
         }
         // Walls used as breach targets are not always in hostileStructures
         // (unowned / not in that filter). Fire off memory.target anyway.
-        this.fireRangedAction(creep);
+        this.fireSquadCombat(creep);
 
         if (waitFor > 1 && !committed) {
             if (this.holdForWave(creep)) return;
@@ -772,7 +773,7 @@ class RoleLongbowSquad {
         for (const s of slots) {
             if (s.roomName !== creep.pos.roomName) continue;
             if (occupied.has(`${s.x},${s.y},${s.roomName}`)) continue;
-            const d = creep.pos.getRangeTo(s);
+            const d = creep.pos.getRangeTo(s) + this.meleeSlotBias(creep, leader, s);
             if (d < bestDist) {
                 bestDist = d;
                 bestSlot = s;
@@ -3233,6 +3234,55 @@ class RoleLongbowSquad {
     }
 
     /* ====================== COMBAT HELPERS ====================== */
+
+    isMeleeLoadout(creep) {
+        return !!(creep && creep.memory && creep.memory.misc && creep.memory.misc.loadout === 'melee');
+    }
+
+    meleeSlotBias(creep, leader, slot) {
+        if (!this.isMeleeLoadout(leader) || !slot || !leader || !leader.pos) return 0;
+        if (slot.roomName && slot.roomName !== leader.pos.roomName) return 0;
+        // Leader is the front corner of the 2×2. Cardinals sit mid, diagonal is
+        // the back rank. Tie-break only (0.01) so a closer empty slot still wins.
+        const back = Math.abs(slot.x - leader.pos.x) + Math.abs(slot.y - leader.pos.y);
+        const wantFront = creep.hasActiveBodyparts(ATTACK) || creep.hasActiveBodyparts(WORK);
+        return wantFront ? back * 0.01 : -back * 0.01;
+    }
+
+    fireSquadCombat(creep) {
+        this.fireRangedAction(creep);
+        this.fireMeleeAction(creep);
+    }
+
+    fireMeleeAction(creep) {
+        const canAttack = creep.hasActiveBodyparts(ATTACK);
+        const canWork = creep.hasActiveBodyparts(WORK);
+        if (!canAttack && !canWork) return;
+
+        const swing = (target) => {
+            if (!target || !target.pos || !creep.pos.isNearTo(target)) return false;
+            if (canAttack) {
+                creep.attack(target);
+                return true;
+            }
+            if (target.hits) {
+                creep.dismantle(target);
+                return true;
+            }
+            return false;
+        };
+
+        if (swing(Game.getObjectById(creep.memory.target))) return;
+
+        const creeps = creep.room.hostileCreeps || [];
+        for (let i = 0; i < creeps.length; i++) {
+            if (swing(creeps[i])) return;
+        }
+        const structs = creep.room.hostileStructures || [];
+        for (let i = 0; i < structs.length; i++) {
+            if (swing(structs[i])) return;
+        }
+    }
 
     fireRangedAction(creep) {
         if (!creep.hasActiveBodyparts(RANGED_ATTACK)) return;

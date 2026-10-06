@@ -43,13 +43,13 @@ function clearRoomDenialCombatQueue(key) {
 
 function queueSiegeMelee(key, priority, waitFor, labBoosts) {
     queueCreepIfNeeded({
-        role: 'siegeDuo',
+        role: 'longbowSquad',
         priority,
         numberNeeded: waitFor,
         destination: key,
         closestRoom: true,
         operation: 'roomDenial',
-        misc: {waitFor: waitFor, boosts: labBoosts}
+        misc: {waitFor: waitFor, boosts: labBoosts, loadout: 'melee'}
     });
 }
 
@@ -457,17 +457,9 @@ function globalCreepQueue() {
                         if (meleeOk) {
                             if (!operation.optionalBoosts.includes(ATTACK)) operation.optionalBoosts.push(ATTACK);
                             const meleeWaitFor = (rdTowers >= 4 || siegeDamage > 1800) ? 4 : 2;
-                            const escortWaitFor = defenders ? 4 : 2;
+                            clearOpQueueRole('siegeDuo', key, 'roomDenial');
+                            clearOpQueueRole('longbowSquad', key, 'roomDenial');
                             queueSiegeMelee(key, priority, meleeWaitFor, siegeMeleeLabBoosts());
-                            queueCreepIfNeeded({
-                                role: 'longbowSquad',
-                                priority: priority + 1,
-                                numberNeeded: escortWaitFor,
-                                destination: key,
-                                misc: {waitFor: escortWaitFor, boosts: labBoosts},
-                                closestRoom: true,
-                                operation: 'roomDenial'
-                            });
                         } else {
                             clearOpQueueRole('siegeDuo', key, 'roomDenial');
                             const waitFor = (rdWaves >= 2 || siegeDamage > 960) ? 4 : 2;

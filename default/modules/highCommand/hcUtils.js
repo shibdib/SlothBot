@@ -90,7 +90,7 @@ function isSectorCrushRoom(intel, roomName) {
     if (typeof HOLD_SECTOR === 'undefined' || !HOLD_SECTOR) return false;
     if (!intel) return false;
     const name = roomName || intel.name;
-    const owner = intelOwner(intel);
+    const owner = intel.owner;
     if (!name || !owner || owner === MY_USERNAME) return false;
     if (intel.sk) return false;
     if (typeof FRIENDLIES !== 'undefined' && FRIENDLIES.includes(owner)) return false;

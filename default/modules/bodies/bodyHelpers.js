@@ -440,6 +440,13 @@ function creepBodyHas(c, part) {
     return false;
 }
 
+function isMeleeSquadCreep(c) {
+    if (!c || !c.memory) return false;
+    const role = c.memory.oldRole || c.memory.role;
+    if (role === 'siegeDuo') return true;
+    return role === 'longbowSquad' && c.memory.misc && c.memory.misc.loadout === 'melee';
+}
+
 function getSiegeDuoUnpaired(dest) {
     ensureTickCaches();
     if (_siegeDuoCache[dest]) return _siegeDuoCache[dest];
@@ -448,8 +455,9 @@ function getSiegeDuoUnpaired(dest) {
     let unpairedAttackers = 0;
     for (const name in Game.creeps) {
         const c = Game.creeps[name];
-        if (!c.my || c.memory.role !== 'siegeDuo' || c.memory.destination !== dest) continue;
-        if (c.memory.partner && Game.getObjectById(c.memory.partner)) continue;
+        if (!c.my || c.memory.destination !== dest) continue;
+        if (!isMeleeSquadCreep(c)) continue;
+        if (c.memory.role === 'siegeDuo' && c.memory.partner && Game.getObjectById(c.memory.partner)) continue;
         if (creepBodyHas(c, ATTACK)) unpairedAttackers++;
         else if (creepBodyHas(c, HEAL)) unpairedHealers++;
     }
