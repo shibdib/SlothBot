@@ -529,13 +529,14 @@ function runRoomPhases(room, lastRun, ctx, report) {
         // Plan dual-write; capacity validation on cooldown only.
         safeRun(PHASE.HUB, () => {
             anchors.syncAnchorsToPlan(room);
+            const promoted = anchors.maybePromoteUnfitStampToDynamic(room);
             const until = room.memory.hubExtensionValidateTick;
             if (!until || until <= Game.time) {
                 report.hubEnsure = anchors.ensureCoreHub(room);
             } else {
                 report.hubEnsure = {
                     ok: true,
-                    source: 'cooldown',
+                    source: promoted ? 'stamp-unfit-dynamic' : 'cooldown',
                     validateCooldownUntil: until,
                     remaining: until - Game.time,
                 };

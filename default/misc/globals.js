@@ -187,7 +187,7 @@ let globals = function () {
      * Ensure (place via siteBudget):
      *   ensureAnchors | ensureSpawn | placeTowers | ensureExtensions | ensureCore
      *   ensureEconomy | ensureRoads | ensureRamparts | ensurePerimeter
-     *   resetTowers | queueTowerReset | towerResetQueue
+     *   resetTowers | queueTowerReset | towerResetQueue | reclassifyHub
      *
      * Tick: orchestrator + plan* act + siteBudget. Memory.planner = pause/shadow only.
      * Errors: Memory._plannerOrchestratorError | _plannerPhaseError | _plannerSyncError
@@ -371,6 +371,16 @@ let globals = function () {
                 mode: mod.getPlanMode(r.room),
                 plan: mod.inspectPlan(r.room),
             };
+        },
+        /**
+         * Keep the current hub; switch bunker → dynamic when the stamp cannot fit.
+         * Use on a fresh spawn that recovered the hub from the spawn tile but
+         * committed stamp because the hub-link tile was open.
+         */
+        reclassifyHub(roomName) {
+            const r = _plannerRoom(roomName);
+            if (r.error) return r;
+            return _plannerMod().reclassifyHub(r.room);
         },
 
         // ── Inspect ───────────────────────────────────────────────────────

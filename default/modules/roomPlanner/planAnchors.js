@@ -51,6 +51,7 @@ const {
     getHub,
     getTowerHubs,
     getLabHub,
+    getPlanMode,
     isValidHub,
     syncToLegacy,
 } = require('planDoc');
@@ -360,6 +361,8 @@ function coreLayoutCanFit(room) {
 }
 
 // Core/bunker spawns sit north of the hub. Hub is south, SE, or SW of the spawn.
+// Stamp vs dynamic is the full bunker template (same as the grid search), not
+// just whether the hub-link tile is open.
 function pickHubNearSpawn(room, spawn) {
     if (!room || !spawn) return null;
     const sx = spawn.pos.x;
@@ -369,11 +372,13 @@ function pickHubNearSpawn(room, spawn) {
         {x: sx, y: sy + 1},
         {x: sx - 1, y: sy + 1},
     ];
+    const sources = room.sources && room.sources.length ? room.sources : room.find(FIND_SOURCES);
+    const anchors = hubSearchAnchors(room, sources);
     let fallback = null;
     for (let i = 0; i < preferred.length; i++) {
         const p = preferred[i];
         if (!hubTileClearOfObstacles(room, p.x, p.y)) continue;
-        if (hubLinkTileBuildable(room, p)) return {hub: p, dynamic: false};
+        if (isValidHubPosition(p, room, sources, anchors)) return {hub: p, dynamic: false};
         if (!fallback) fallback = {hub: p, dynamic: true};
     }
     return fallback;
@@ -411,7 +416,7 @@ function inferHubFromLiveCollar(room) {
         : null;
     const asResult = (hub, from) => ({
         hub,
-        dynamic: !hubLinkTileBuildable(room, hub),
+        dynamic: !isValidHubPosition(hub, room),
         from,
     });
 
@@ -437,22 +442,12 @@ function inferHubFromLiveCollar(room) {
 function maybeSnapHubToLiveCollar(room) {
     const current = resolveHub(room);
     if (hubMatchesLiveCollar(room, current)) {
-        if (current && !hubLinkTileBuildable(room, current) && !room.memory.dynamicLayout) {
-            clearDynamicLayoutMemory(room);
-            commitCoreHub(room, current, {dynamicLayout: true});
-            return true;
-        }
-        return false;
+        return maybePromoteUnfitStampToDynamic(room);
     }
     const inferred = inferHubFromLiveCollar(room);
     if (!inferred || !inferred.hub) return false;
     if (current && current.x === inferred.hub.x && current.y === inferred.hub.y) {
-        if (!hubLinkTileBuildable(room, inferred.hub) && !room.memory.dynamicLayout) {
-            clearDynamicLayoutMemory(room);
-            commitCoreHub(room, inferred.hub, {dynamicLayout: true});
-            return true;
-        }
-        return false;
+        return maybePromoteUnfitStampToDynamic(room);
     }
     if (room.memory.hubCollarSnapTick && room.memory.hubCollarSnapTick > Game.time) return false;
     room.memory.hubCollarSnapTick = Game.time + HUB_COLLAR_SNAP_COOLDOWN;
@@ -468,7 +463,7 @@ function maybeSnapHubToLiveCollar(room) {
 }
 
 function isValidHubPosition(pos, room, sources, anchors) {
-    if (!isOpenHubTile(room, pos.x, pos.y)) return false;
+    if (!pos || !isOpenHubTile(room, pos.x, pos.y)) return false;
     if (!hubLinkTileBuildable(room, pos)) return false;
     const ctx = anchors || hubSearchAnchors(room, sources);
     const layoutTemplate = bunkerTemplate;
@@ -483,6 +478,58 @@ function isValidHubPosition(pos, room, sources, anchors) {
         }
     }
     return true;
+}
+
+/**
+ * Spawn-collar recovery used to mark stamp whenever the hub-link tile was open.
+ * Keep the hub; switch to dynamic when the bunker template cannot fit there.
+ */
+function maybePromoteUnfitStampToDynamic(room) {
+    if (!room || !room.memory) return false;
+    if (getPlanMode(room) === 'dynamic') return false;
+    const hub = resolveHub(room);
+    if (!hub || isValidHubPosition(hub, room)) return false;
+    clearDynamicLayoutMemory(room);
+    const ok = commitCoreHub(room, hub, {dynamicLayout: true});
+    if (ok && typeof log !== 'undefined' && log.a) {
+        log.a(room.name + ' bunker stamp cannot fit at (' + hub.x + ',' + hub.y
+            + ') — switching to dynamic layout.', 'PLANNER');
+    }
+    return ok;
+}
+
+/** Console: re-run stamp-vs-dynamic at the current hub (does not move the hub). */
+function reclassifyHub(room) {
+    if (!room) return {error: 'no room'};
+    const before = getPlanMode(room);
+    const hubBefore = resolveHub(room);
+    const stampFitsBefore = !!(hubBefore && isValidHubPosition(hubBefore, room));
+    let switched = false;
+    if (!hubBefore) {
+        const result = ensureCoreHub(room);
+        const hub = resolveHub(room);
+        return {
+            room: room.name,
+            hub,
+            modeBefore: before,
+            mode: getPlanMode(room),
+            stampFits: !!(hub && isValidHubPosition(hub, room)),
+            dynamicLayout: !!(room.memory && room.memory.dynamicLayout),
+            source: result && result.source,
+            switched: !!(result && result.ok && getPlanMode(room) !== before),
+        };
+    }
+    switched = maybePromoteUnfitStampToDynamic(room);
+    const hub = resolveHub(room);
+    return {
+        room: room.name,
+        hub,
+        modeBefore: before,
+        mode: getPlanMode(room),
+        stampFits: stampFitsBefore,
+        dynamicLayout: !!(room.memory && room.memory.dynamicLayout),
+        switched,
+    };
 }
 
 function hubEconomyParts(room, p, sources) {
@@ -589,6 +636,7 @@ function findHub(room, isHubCheck) {
         && room.controller.owner.username === MY_USERNAME) {
         if (!isHubCheck) {
             maybeSnapHubToLiveCollar(room);
+            maybePromoteUnfitStampToDynamic(room);
             validateHubExtensionCapacity(room);
         }
         clearHubSearchFail(room);
@@ -695,6 +743,7 @@ function ensureCoreHub(room, options) {
 
     const before = resolveHub(room);
     const existed = !!before;
+    const beforeMode = getPlanMode(room);
 
     if (existed) {
         // Existing hub: do not findHub. That scan is 50–150 CPU and was the
@@ -716,19 +765,19 @@ function ensureCoreHub(room, options) {
                 if (near) commitCoreHub(room, near.hub, {dynamicLayout: true});
             }
             after = resolveHub(room);
-        } else if (after && !hubLinkTileBuildable(room, after) && !room.memory.dynamicLayout) {
-            clearDynamicLayoutMemory(room);
-            commitCoreHub(room, after, {dynamicLayout: true});
         }
+        maybePromoteUnfitStampToDynamic(room);
+        after = resolveHub(room);
         syncAnchorsToPlan(room);
-        const switched = after && before
+        const moved = after && before
             && (after.x !== before.x || after.y !== before.y);
+        const modeSwitched = beforeMode !== getPlanMode(room);
         return {
             ok: !!after,
             hub: after,
             existed: true,
-            source: switched ? 'collar-snap' : 'existing',
-            switched: switched || undefined,
+            source: moved ? 'collar-snap' : (modeSwitched ? 'stamp-unfit-dynamic' : 'existing'),
+            switched: moved || modeSwitched || undefined,
             validateCooldownUntil: room.memory.hubExtensionValidateTick || null,
         };
     }
@@ -2890,6 +2939,7 @@ function inspectAnchors(room) {
         /** Effective anchors used for placement (plan first). */
         resolved,
         hubValid: !!resolved.hub,
+        stampFits: !!(resolved.hub && isValidHubPosition(resolved.hub, room)),
         hubValidate: {
             cooldownUntil: validateUntil || null,
             onCooldown: validateUntil > Game.time,
@@ -2944,6 +2994,8 @@ module.exports = {
     findCoreHub,
     ensureCoreHub,
     validateHubExtensionCapacity,
+    maybePromoteUnfitStampToDynamic,
+    reclassifyHub,
     // Lab
     findLabHub,
     ensureLabHub,
