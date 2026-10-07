@@ -1282,6 +1282,49 @@ function pickLinkUpgradeStand(room, link, taken) {
     return bestSoft || best;
 }
 
+/**
+ * Tile on or next to the controller container for a stationary upgrader.
+ * Must stay in upgrade range (3) and adjacent to the pad so extras can withdraw.
+ * Prefers the pad itself; adjacent tiles that cannot reach the controller are skipped.
+ * @param {Room} room
+ * @param {StructureContainer} container
+ * @param {Object<string, boolean>} [taken] map of `x_y` already claimed
+ * @returns {RoomPosition|null}
+ */
+function pickContainerUpgradeStand(room, container, taken) {
+    if (!room || !room.controller || !container || !container.pos) return null;
+    const ctrl = room.controller.pos;
+    const claimed = taken || {};
+    const origin = container.pos;
+    let best = null;
+    let bestScore = -Infinity;
+
+    const consider = (x, y, onPad) => {
+        if (x < 1 || x > 48 || y < 1 || y > 48) return;
+        if (claimed[`${x}_${y}`]) return;
+        const pos = new RoomPosition(x, y, origin.roomName);
+        if (pos.getRangeTo(ctrl) > 3) return;
+        if (!onPad) {
+            if (pos.checkForWall() || pos.checkForObstacleStructure()) return;
+        }
+        let score = 3 - pos.getRangeTo(ctrl);
+        if (onPad) score += 10;
+        if (score > bestScore) {
+            bestScore = score;
+            best = pos;
+        }
+    };
+
+    consider(origin.x, origin.y, true);
+    for (let xOff = -1; xOff <= 1; xOff++) {
+        for (let yOff = -1; yOff <= 1; yOff++) {
+            if (!xOff && !yOff) continue;
+            consider(origin.x + xOff, origin.y + yOff, false);
+        }
+    }
+    return best;
+}
+
 function controllerContainersNear(room) {
     if (!room.controller) return [];
     if (global.posStructuresInRange) {
@@ -1727,6 +1770,8 @@ module.exports = {
     shouldSkipControllerContainer,
 
     pickLinkUpgradeStand,
+
+    pickContainerUpgradeStand,
 
     linkUpgradeStandPenalty,
 

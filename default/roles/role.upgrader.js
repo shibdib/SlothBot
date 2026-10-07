@@ -5,7 +5,12 @@
 const profiler = require("tools.profiler");
 const {planUpgraderNeed} = require('bodyEconomic');
 const {liveControllerLink, roomExpectsUpgradePad} = require('bodyHelpers');
-const {pickLinkUpgradeStand, linkUpgradeStandPenalty, hasSharedSourceControllerLink} = require('planUtils');
+const {
+    pickLinkUpgradeStand,
+    pickContainerUpgradeStand,
+    linkUpgradeStandPenalty,
+    hasSharedSourceControllerLink,
+} = require('planUtils');
 
 const RETIRE_INTERVAL = 10;
 const retireCache = {};
@@ -114,28 +119,33 @@ class RoleUpgrader {
         }
         this.creep.memory.other.stationary = true;
         this.creep.memory.other.noMove = true;
+        const canFeed = this.canWithdrawHere();
+        const inUpgradeRange = this.creep.pos.getRangeTo(this.room.controller) <= 3;
+        if (this.creep.memory.inPosition && (!canFeed || !inUpgradeRange)) {
+            this.creep.memory.inPosition = undefined;
+        }
         // Handle getting in place. Re-pick immediately when parked on the
         // harvest pad / hub-access tile of a shared controller/source link.
         const blockingStand = this.link && linkUpgradeStandPenalty(this.room, this.creep.pos) <= -40;
         if (!this.creep.memory.inPosition || Game.time % 100 === 0 || blockingStand) {
             if (!this.link && this.container) {
-                if (this.creep.pos.isEqualTo(this.container.pos) || this.creep.pos.isNearTo(this.container)) this.creep.memory.inPosition = true;
-                else return this.creep.shibMove(this.container, {range: 0});
+                const targetPos = this.findContainerUpgradePosition();
+                if (targetPos) {
+                    if (!this.tryOccupyStand(targetPos)) return;
+                } else if (canFeed && inUpgradeRange) {
+                    this.creep.memory.inPosition = true;
+                } else {
+                    return this.creep.shibMove(this.container, {range: 1});
+                }
             } else if (this.link && (!this.container || hasSharedSourceControllerLink(this.room))) {
                 const targetPos = this.findLinkUpgradePosition();
-                if (targetPos && this.creep.pos.isEqualTo(targetPos)) this.creep.memory.inPosition = true;
-                else if (targetPos) {
-                    const occ = targetPos.checkForCreep && targetPos.checkForCreep();
-                    const handoff = occ && (occ.id === this.creep.memory.towCreep
-                        || (occ.memory && occ.memory.trailer === this.creep.id));
-                    if (occ && !handoff && occ.id !== this.creep.id && this.creep.pos.isNearTo(targetPos)
-                        && this.creep.pos.getRangeTo(this.room.controller) <= 3) {
-                        this.creep.memory.inPosition = true;
-                    } else return this.creep.shibMove(targetPos, {range: 0});
+                if (targetPos) {
+                    if (!this.tryOccupyStand(targetPos)) return;
+                } else if (this.creep.pos.isNearTo(this.link) && inUpgradeRange && !blockingStand) {
+                    this.creep.memory.inPosition = true;
+                } else {
+                    return this.creep.shibMove(this.link, {range: 1});
                 }
-                else if (this.creep.pos.isNearTo(this.link) && this.creep.pos.getRangeTo(this.room.controller) <= 3
-                    && !blockingStand) this.creep.memory.inPosition = true;
-                else return this.creep.shibMove(this.link, {range: 1});
             } else if (this.container && this.link) {
                 if (this.creep.pos.isEqualTo(this.container.pos) || this.creep.pos.isNearTo(this.link)) this.creep.memory.inPosition = true;
                 else if (!this.container.pos.checkForCreep()) return this.creep.shibMove(this.container, {range: 0});
@@ -147,6 +157,10 @@ class RoleUpgrader {
         if (result === OK) {
             this.withdraw();
         } else if (result === ERR_NOT_IN_RANGE) {
+            const stand = this.creep.memory.upgradeStandPos || this.creep.memory.linkUpgradePos;
+            if (stand) {
+                return this.creep.shibMove(new RoomPosition(stand.x, stand.y, stand.roomName || this.room.name), {range: 0});
+            }
             this.creep.shibMove(this.room.controller, {range: 3});
         } else if (result === ERR_NOT_ENOUGH_RESOURCES) {
             this.withdraw();
@@ -176,20 +190,104 @@ class RoleUpgrader {
         }
     }
 
-    findLinkUpgradePosition() {
+    collectTakenStands() {
         const taken = {};
-        for (const c of this.room.myCreeps) {
-            if (c.id !== this.creep.id && c.memory.role === 'upgrader' && c.memory.linkUpgradePos) {
-                const p = c.memory.linkUpgradePos;
-                taken[`${p.x}_${p.y}`] = true;
+        const creeps = this.room.myCreeps || [];
+        for (let i = 0; i < creeps.length; i++) {
+            const c = creeps[i];
+            if (!c || c.id === this.creep.id || !c.memory || c.memory.role !== 'upgrader' || c.memory.recycling) continue;
+            const p = c.memory.upgradeStandPos || c.memory.linkUpgradePos;
+            if (p) taken[`${p.x}_${p.y}`] = true;
+            else if (c.memory.inPosition) taken[`${c.pos.x}_${c.pos.y}`] = true;
+        }
+        return taken;
+    }
+
+    rememberStand(pos) {
+        if (!pos) {
+            this.creep.memory.upgradeStandPos = undefined;
+            this.creep.memory.linkUpgradePos = undefined;
+            return;
+        }
+        const rec = {x: pos.x, y: pos.y, roomName: pos.roomName};
+        this.creep.memory.upgradeStandPos = rec;
+        this.creep.memory.linkUpgradePos = rec;
+    }
+
+    canWithdrawHere() {
+        if (this.container && (this.creep.pos.isEqualTo(this.container.pos) || this.creep.pos.isNearTo(this.container))) {
+            return true;
+        }
+        return !!(this.link && this.creep.pos.isNearTo(this.link));
+    }
+
+    tryOccupyStand(targetPos) {
+        if (!targetPos) return false;
+        if (this.creep.pos.isEqualTo(targetPos)) {
+            this.creep.memory.inPosition = true;
+            return true;
+        }
+        const occ = targetPos.checkForCreep && targetPos.checkForCreep();
+        const handoff = occ && (occ.id === this.creep.memory.towCreep
+            || (occ.memory && occ.memory.trailer === this.creep.id));
+        if (occ && !handoff && occ.id !== this.creep.id
+            && this.creep.pos.getRangeTo(this.room.controller) <= 3
+            && this.canWithdrawHere()) {
+            this.rememberStand(this.creep.pos);
+            this.creep.memory.inPosition = true;
+            return true;
+        }
+        this.creep.shibMove(targetPos, {range: 0});
+        return false;
+    }
+
+    containerStandValid(pos) {
+        if (!pos || !this.container || !this.room.controller) return false;
+        if (pos.roomName && pos.roomName !== this.room.name) return false;
+        if (pos.getRangeTo(this.room.controller) > 3) return false;
+        const onPad = pos.isEqualTo(this.container.pos);
+        if (!onPad && !pos.isNearTo(this.container)) return false;
+        if (pos.checkForWall()) return false;
+        if (!onPad && pos.checkForObstacleStructure()) return false;
+        return true;
+    }
+
+    findLinkUpgradePosition() {
+        const taken = this.collectTakenStands();
+        const existing = this.creep.memory.upgradeStandPos || this.creep.memory.linkUpgradePos;
+        if (existing && !taken[`${existing.x}_${existing.y}`]) {
+            const pos = new RoomPosition(existing.x, existing.y, existing.roomName || this.room.name);
+            if (this.link && pos.isNearTo(this.link) && pos.getRangeTo(this.room.controller) <= 3
+                && !pos.checkForWall() && !pos.checkForObstacleStructure()) {
+                this.rememberStand(pos);
+                return pos;
             }
         }
         const picked = pickLinkUpgradeStand(this.room, this.link, taken);
         if (picked) {
-            this.creep.memory.linkUpgradePos = {x: picked.x, y: picked.y, roomName: picked.roomName};
+            this.rememberStand(picked);
             return picked;
         }
-        this.creep.memory.linkUpgradePos = undefined;
+        this.rememberStand(undefined);
+        return undefined;
+    }
+
+    findContainerUpgradePosition() {
+        const taken = this.collectTakenStands();
+        const existing = this.creep.memory.upgradeStandPos || this.creep.memory.linkUpgradePos;
+        if (existing && !taken[`${existing.x}_${existing.y}`]) {
+            const pos = new RoomPosition(existing.x, existing.y, existing.roomName || this.room.name);
+            if (this.containerStandValid(pos)) {
+                this.rememberStand(pos);
+                return pos;
+            }
+        }
+        const picked = pickContainerUpgradeStand(this.room, this.container, taken);
+        if (picked) {
+            this.rememberStand(picked);
+            return picked;
+        }
+        this.rememberStand(undefined);
         return undefined;
     }
 
