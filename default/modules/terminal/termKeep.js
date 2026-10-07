@@ -169,10 +169,9 @@ function preferredUpgradeBoost() {
     upgradePrefTick = Game.time;
     upgradePref = null;
     if (typeof BOOST_USE === 'undefined' || !BOOST_USE || !BOOST_USE.upgrade) return null;
-    const totalFn = typeof getResourceTotal === 'function' ? getResourceTotal : () => 0;
     for (let i = 0; i < BOOST_USE.upgrade.length; i++) {
         const t = BOOST_USE.upgrade[i];
-        if ((totalFn(t) || 0) >= UPGRADE_BOOST_WORKING_STOCK) {
+        if ((warehouseEmpireAmount(t) || 0) >= UPGRADE_BOOST_WORKING_STOCK) {
             upgradePref = t;
             return t;
         }

@@ -3,6 +3,7 @@
  */
 
 const profiler = require("tools.profiler");
+const {warehouseAmount} = require('termKeep');
 
 const POWER_HIT_BACK = typeof POWER_BANK_HIT_BACK !== 'undefined' ? POWER_BANK_HIT_BACK : 0.5;
 const POWER_HAULER_CARRY = 1250;
@@ -177,7 +178,7 @@ function powerAttackBoostsAvailable(room, creep) {
     const attackTiers = BOOST_USE[ATTACK];
     for (let t = 0; t < attackTiers.length; t++) {
         if (t < healIdx) continue;
-        if ((room.store(attackTiers[t]) || 0) >= attackNeed) return true;
+        if ((warehouseAmount(room, attackTiers[t]) || 0) >= attackNeed) return true;
     }
     return false;
 }

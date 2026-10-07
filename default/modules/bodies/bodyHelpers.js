@@ -40,6 +40,23 @@ function colonyRoadsBuilt(roomName) {
     return _roadsBuiltCache[roomName];
 }
 
+// Half-MOVE only after the owned room is allowed to place roads. Adjacent
+// mining routes omit the colony, so a paved remote used to count as roaded
+// while the bunker was still plains.
+function ownedColonyAllowsHalfMove(colonyName) {
+    const room = Game.rooms[colonyName];
+    if (!room) return false;
+    try {
+        return require('planGeomRoads').isOwnedRoomRoadEligible(room);
+    } catch (e) {
+        const roadLevel = typeof ROAD_LEVEL !== 'undefined' ? ROAD_LEVEL : 4;
+        return !!(room.storage
+            && room.spawns && room.spawns.length
+            && room.controller && room.controller.my
+            && (room.controller.level || room.level || 0) >= roadLevel);
+    }
+}
+
 function isSkRoom(roomName) {
     return !!(INTEL[roomName] && INTEL[roomName].sk)
         || (global.isSourceKeeperRoomName && global.isSourceKeeperRoomName(roomName));
@@ -382,9 +399,10 @@ function routeHasBuiltRoads(colonyName, destName, options = {}) {
         rooms = routeRoomNames(route);
     }
     if (!rooms.length) return false;
-    // The haul is the mining route (transit rooms and the remote), not the
-    // bunker. Owned-plan leftovers were keeping colonyRoadsBuilt false, so a
-    // paved remote never spawned a half-move body.
+    if (!ownedColonyAllowsHalfMove(colonyName)) return false;
+    // Mining route is transit + remote. Adjacent remotes omit the colony.
+    // After the owned room is road-eligible, skip leftover extra.complete so a
+    // paved remote can still spawn a half-move body.
     let hops = 0;
     for (let i = 0; i < rooms.length; i++) {
         if (rooms[i] === colonyName) continue;

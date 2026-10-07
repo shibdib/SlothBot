@@ -16,6 +16,7 @@ const {
 
 
 const {spawnDirectionsForRole, hubSlotSpawnDirection} = require('spawnHub');
+const {warehouseAmount} = require('termKeep');
 
 const RENEW_ROLES = new Set(['hauler', 'shuttle', 'stationaryHarvester', 'upgrader', 'hubManager']);
 const {assessSourceHaulBacklog, hubManagerNeedsBiggerBody} = require('bodyEconomic');
@@ -152,7 +153,7 @@ function preReserveBoostLab(room, creepName, neededBoosts, body, role, misc) {
             const amount = partCount * LAB_BOOST_MINERAL;
             let chosen = null;
             for (const tier of tiers) {
-                if (room.store(tier) >= amount + (pendingByResource[tier] || 0)) {
+                if (warehouseAmount(room, tier) >= amount + (pendingByResource[tier] || 0)) {
                     chosen = tier;
                     break;
                 }
@@ -395,6 +396,7 @@ function spawnQueuedCreep(room, availableSpawn, queuedBuild, body) {
         if (cost > 0 && global.bumpEnergyExpense) {
             const mil = !!(military || (typeof COMBAT_ROLES !== 'undefined' && COMBAT_ROLES.includes(role)));
             global.bumpEnergyExpense(mil ? 'military' : 'spawn', availableSpawn.room.name, cost);
+            if (global.noteEnergySpawn) global.noteEnergySpawn(role, availableSpawn.room.name, cost, mil);
         }
         if (neededBoosts || (misc && misc.boosts)) {
             preReserveBoostLab(availableSpawn.room, name, neededBoosts, body, role, misc);

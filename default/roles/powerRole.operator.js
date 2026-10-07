@@ -608,7 +608,14 @@ function upgradeSwitch(powerCreep, power) {
 }
 
 function handleOpsInventory(powerCreep) {
-    if (powerCreep.room.store(RESOURCE_OPS) && _.size(powerCreep.powers) > 1 && powerCreep.store[RESOURCE_OPS] < powerCreep.store.getCapacity(RESOURCE_OPS) * 0.5) {
+    let opsStock = 0;
+    try {
+        opsStock = require('termKeep').warehouseAmount(powerCreep.room, RESOURCE_OPS) || 0;
+    } catch (e) {
+        opsStock = ((powerCreep.room.storage && powerCreep.room.storage.store[RESOURCE_OPS]) || 0)
+            + ((powerCreep.room.terminal && powerCreep.room.terminal.store[RESOURCE_OPS]) || 0);
+    }
+    if (opsStock && _.size(powerCreep.powers) > 1 && powerCreep.store[RESOURCE_OPS] < powerCreep.store.getCapacity(RESOURCE_OPS) * 0.5) {
         let store;
         if (powerCreep.room.storage && powerCreep.room.storage.store[RESOURCE_OPS]) store = powerCreep.room.storage;
         else if (powerCreep.room.terminal && powerCreep.room.terminal.store[RESOURCE_OPS]) store = powerCreep.room.terminal;

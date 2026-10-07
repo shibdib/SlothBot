@@ -4,6 +4,8 @@
  * Siege boost sizing: TOUGH/HEAL parts vs tower damage and lab stock.
  */
 
+const {warehouseAmount} = require('termKeep');
+
 const toughMulti = {GO: 0.75, GHO2: 0.55, XGHO2: 0.35};
 
 // HEAL/TOUGH gate the siege body. RA/ATTACK/MOVE are lab wish-list only.
@@ -45,7 +47,7 @@ function checkForNeededMove(gen, squadSize = 1) {
         const factor = moveFatigueFactor(boost);
         if (factor < 2) continue;
         const moveParts = Math.ceil(getMaxSiegeCombatBudget(factor) / factor);
-        if (gen.room.store(boost) >= LAB_BOOST_MINERAL * moveParts * squadSize) {
+        if (warehouseAmount(gen.room, boost) >= LAB_BOOST_MINERAL * moveParts * squadSize) {
             return {boost, factor, moveParts};
         }
     }
@@ -121,7 +123,7 @@ function checkForNeededHeal(gen, exposureBodies = 1, toughModifier = 1, rangedPa
         const rawHeals = tier.amount;
         if (rawHeals > MAX_HEAL_PARTS || rawHeals < 1) return 0;
         if (rawHeals * energyPerHealPair + reservedEnergy > gen.energyAmount) return 0;
-        if (gen.room.store(tier.boost) < 30 * rawHeals) return 0;
+        if (warehouseAmount(gen.room, tier.boost) < 30 * rawHeals) return 0;
         return rawHeals;
     }
 
@@ -176,7 +178,7 @@ function checkForNeededTough(gen, squadSize = 1, rangedCreep = false, moveFactor
     // returning 0 when we could still field 4 T3 instead of 6.
     for (let t = partCount; t >= 2; t -= 2) {
         for (const boost of BOOST_USE[TOUGH]) {
-            if (gen.room.store(boost) >= 30 * t * squadSize) {
+            if (warehouseAmount(gen.room, boost) >= 30 * t * squadSize) {
                 return {boost: boost, count: t};
             }
         }
@@ -191,7 +193,7 @@ function pinAvailableHealBoost(gen, healCount) {
     const needed = LAB_BOOST_MINERAL * healCount * wave;
     for (let t = 0; t < BOOST_USE[HEAL].length; t++) {
         const boost = BOOST_USE[HEAL][t];
-        if (gen.room.store(boost) < needed) continue;
+        if (warehouseAmount(gen.room, boost) < needed) continue;
         if (!gen.creepInfo.neededBoosts) gen.creepInfo.neededBoosts = {};
         const nb = gen.creepInfo.neededBoosts;
         nb.boostPart = HEAL;

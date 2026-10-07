@@ -111,19 +111,26 @@ function maxStationaryUpgraderWork(room, energyAmount) {
  * Overflow (state 2+) keeps the +10 dump floor. Below target, keep a share of
  * gross spare so energyState 0 does not freeze the rest of the economy.
  */
+function preStorageRoom(room) {
+    return !!(room && !room.storage && !room.terminal);
+}
+
 function upgradeAccrualFloor(room, grossSpare) {
     const spare = grossSpare > 0 ? grossSpare : 0;
-    // Pre-storage rooms have nowhere to accrue. Hold a little only while the
-    // spawn itself is dry; otherwise dump into the controller.
-    if (!room.storage && !room.terminal) {
-        const state = bodyEnergyState(room);
-        if (state <= 0) return Math.max(ENERGY_ACCRUAL_FLOOR, spare * 0.35);
-        return 0;
-    }
+    // Pre-storage rooms have nowhere to accrue.
+    if (preStorageRoom(room)) return 0;
     const state = bodyEnergyState(room);
     if (state <= 0) return Math.max(ENERGY_ACCRUAL_FLOOR, spare * 0.55);
     if (state === 1) return Math.max(ENERGY_ACCRUAL_FLOOR, spare * 0.35);
     return ENERGY_ACCRUAL_FLOOR;
+}
+
+function upgradeStandCount(room, container, hasLink) {
+    if (hasLink) return 3;
+    if (container && container.pos && container.pos.countOpenTerrainAround) {
+        return Math.max(1, container.pos.countOpenTerrainAround(false, true) + 1);
+    }
+    return 2;
 }
 
 function isFunnelUpgradeRoom(room) {
@@ -182,21 +189,27 @@ function upgradeDumpBacklog(room) {
 function planUpgraderNeed(room, flow = {}) {
     const rcl = (room.controller && room.controller.level) || room.level || 0;
     const maxWork = maxStationaryUpgraderWork(room);
-    if (rcl >= 8) return {count: 1, maxWork};
+    if (rcl >= 8) return {count: 1, maxWork, backlog: 0};
 
     const container = liveControllerContainer(room);
     const hasLink = !!liveControllerLink(room);
-    if (!container && !hasLink) return {count: 1, maxWork};
+    const backlog = upgradeDumpBacklog(room);
+    if (!container && !hasLink) return {count: 1, maxWork, backlog};
+
+    const stands = upgradeStandCount(room, container, hasLink);
+    // Spawn-fill energyState and spareIncome assume a warehouse. Pre-storage
+    // energy lives on the ground and in haulers. Always run at least 2; a
+    // tight pad still passes energy between adjacent bodies (RCL < 4).
+    if (preStorageRoom(room)) {
+        return {count: Math.min(3, Math.max(2, stands)), maxWork, backlog};
+    }
 
     const spareIncome = flow.spareIncome || 0;
     const trend = flow.trend || 0;
-    const backlog = upgradeDumpBacklog(room);
     const regen = (typeof ENERGY_REGEN_TIME === 'number' && ENERGY_REGEN_TIME) || 300;
     const backlogRate = backlog > 0 ? backlog / regen : 0;
-    // Negative trend is a drain problem when cargo/drops are already piled.
-    // Applying it here kept RCL2 at 1W-pack while haulers sat full.
     let effectiveSpare = spareIncome;
-    if (trend < 0 && backlog < DUMP_BACKLOG_SPAWN && (room.storage || room.terminal)) {
+    if (trend < 0 && backlog < DUMP_BACKLOG_SPAWN) {
         effectiveSpare = spareIncome + trend * 50;
     }
     const existingWork = (room.energyDiag && room.energyDiag.upgradeExpense) || 0;
@@ -220,16 +233,7 @@ function planUpgraderNeed(room, flow = {}) {
         count = Math.max(1, Math.ceil(upgradeBudget / Math.max(1, maxWork)));
     }
 
-    let stands = 2;
-    if (hasLink) {
-        stands = 3;
-    } else if (container && container.pos && container.pos.countOpenTerrainAround) {
-        // Ignore creeps: a parked 0-MOVE body must not shrink the cap.
-        // +1 for sitting on the container itself.
-        stands = Math.max(1, container.pos.countOpenTerrainAround(false, true) + 1);
-    }
-    const earlyDump = !room.storage && !room.terminal && rcl <= 3;
-    const packCap = funnel ? FUNNEL_UPGRADER_CAP : (earlyDump ? 3 : 2);
+    const packCap = funnel ? FUNNEL_UPGRADER_CAP : 2;
     count = Math.min(count, stands, packCap);
     return {count, maxWork, backlog};
 }
@@ -442,7 +446,8 @@ function buildUpgrader(gen) {
         // state-scaled accrual floor: dump at energyState 2+, keep more of the
         // income for storage while the room is below target.
         const funnel = isFunnelUpgradeRoom(gen.room);
-        if (!funnel) {
+        const preStorage = preStorageRoom(gen.room);
+        if (!funnel && !preStorage) {
             const ei = gen.room.energyInfo;
             const currentUpgrade = (ei && ei.upgrade) || (gen.room.energyDiag && gen.room.energyDiag.upgradeExpense) || 0;
             const grossSpare = (gen.spareIncome || 0) + currentUpgrade;
@@ -453,14 +458,13 @@ function buildUpgrader(gen) {
         }
         // Match controller-link feed so a leftover dump body is not rebuilt
         // at 18W while the link only drips 5W.
-        if (hasLink) {
+        if (hasLink && !preStorage) {
             const feedCap = upgraderFeedWorkCap(gen.room);
             if (feedCap) work = Math.min(work, feedCap);
         }
         // 5W is hasDedicatedUpgrader's floor — smaller and drones leftover-upgrade.
-        // True famine (empty spawn, no stock) may drop to 1W so the body can spawn.
         const stored = (gen.room.rawEnergy || 0) > 1000;
-        if ((bodyEnergyState(gen.room) || stored) && affordableWork >= 5) {
+        if ((preStorage || bodyEnergyState(gen.room) || stored) && affordableWork >= 5) {
             work = Math.max(work, 5);
         }
 

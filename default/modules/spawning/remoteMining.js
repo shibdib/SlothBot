@@ -194,17 +194,27 @@ function roomRoadsBuiltFlag(roomName) {
 }
 
 function miningRouteHasRoads(colonyName, destName) {
-    const rooms = getMiningRouteRooms(colonyName, destName);
-    // A one-hop route is stored as [remote]. Length used to require 2, so an
-    // adjacent paved remote never counted as roaded.
-    if (!rooms || !rooms.length) return false;
-    let hops = 0;
-    for (let i = 0; i < rooms.length; i++) {
-        if (rooms[i] === colonyName) continue;
-        hops++;
-        if (!roomRoadsBuiltFlag(rooms[i])) return false;
+    // Same gate as bodyHelpers.routeHasBuiltRoads: a paved remote is not a
+    // roaded haul while the owned room is still below ROAD_LEVEL / storage.
+    try {
+        return require('bodyHelpers').routeHasBuiltRoads(colonyName, destName);
+    } catch (e) {
+        const rooms = getMiningRouteRooms(colonyName, destName);
+        if (!rooms || !rooms.length) return false;
+        const colony = Game.rooms[colonyName];
+        const roadLevel = typeof ROAD_LEVEL !== 'undefined' ? ROAD_LEVEL : 4;
+        if (!colony || !colony.storage
+            || (colony.controller.level || colony.level || 0) < roadLevel) {
+            return false;
+        }
+        let hops = 0;
+        for (let i = 0; i < rooms.length; i++) {
+            if (rooms[i] === colonyName) continue;
+            hops++;
+            if (!roomRoadsBuiltFlag(rooms[i])) return false;
+        }
+        return hops > 0;
     }
-    return hops > 0;
 }
 
 function sourceHarvestRate(colonyRoom, sourceEntry) {

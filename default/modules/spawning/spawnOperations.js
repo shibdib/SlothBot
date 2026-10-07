@@ -19,6 +19,7 @@ const {isOptionalSiegeBoost} = require('bodySiegeBoosts');
 const {roomHasStableWorkingSet, roomInSpawnRecovery} = require('bodyHelpers');
 const {scoreOriginMinLevel, empireDistance, empirePriority} = require('hcUtils');
 const {getColonyRole} = require('module.colonyProfile');
+const {warehouseAmount} = require('termKeep');
 
 const CLAIM_ROLES = new Set(['claimer', 'claimAttacker', 'reserver', 'reactorClaimer']);
 const HELPER_ROLES = new Set(['cleaner', 'claimAttacker', 'remoteHauler']);
@@ -159,7 +160,7 @@ function generatedBodyMissingBoosts(room, body, creepInfo) {
         if (expectedCount && count < expectedCount) return true;
         const bodies = waveBodiesNeedingBoost(creepInfo, boost);
         if (bodies <= 0) return false;
-        return room.store(boost) < LAB_BOOST_MINERAL * count * bodies;
+        return warehouseAmount(room, boost) < LAB_BOOST_MINERAL * count * bodies;
     };
 
     if (missing(nb.boostPart, nb.boost, nb.amount)) return true;
@@ -190,7 +191,7 @@ function optionalBoostPenalty(room, creepInfo, body) {
         const tiers = BOOST_USE[part];
         let stockedTier = -1;
         for (let t = 0; t < tiers.length; t++) {
-            if (room.store(tiers[t]) >= needed) {
+            if (warehouseAmount(room, tiers[t]) >= needed) {
                 stockedTier = t;
                 break;
             }
@@ -211,7 +212,7 @@ function waveBoostShortfall(room, body, part, resource, wave) {
     if (!resource || !part || wave <= 1 || !body || !body.length) return 0;
     const count = bodyPartCount(body, part);
     if (!count) return 0;
-    const covered = Math.floor(room.store(resource) / (LAB_BOOST_MINERAL * count));
+    const covered = Math.floor(warehouseAmount(room, resource) / (LAB_BOOST_MINERAL * count));
     return Math.max(0, wave - covered);
 }
 

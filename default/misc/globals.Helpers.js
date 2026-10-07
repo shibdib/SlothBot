@@ -214,15 +214,31 @@ let helpers = function () {
             resourceTotalTick = Game.time;
             resourceTotals = Object.create(null);
             const rooms = typeof MY_ROOMS !== 'undefined' ? MY_ROOMS : [];
+            let bagFn = null;
+            try {
+                bagFn = require('termKeep').warehouseBag;
+            } catch (e) { /* bootstrap */
+            }
             for (let i = 0; i < rooms.length; i++) {
                 const room = Game.rooms[rooms[i]];
-                if (!room || typeof room.store !== 'function') continue;
-                room.store(RESOURCE_ENERGY);
-                const bag = room._resourceStore;
-                if (!bag) continue;
-                for (const res in bag) {
-                    resourceTotals[res] = (resourceTotals[res] || 0) + bag[res];
+                if (!room) continue;
+                const bag = bagFn ? bagFn(room) : null;
+                if (bag) {
+                    for (const res in bag) {
+                        resourceTotals[res] = (resourceTotals[res] || 0) + bag[res];
+                    }
+                    continue;
                 }
+                const add = (store) => {
+                    if (!store) return;
+                    for (const res in store) {
+                        const amt = store[res];
+                        if (amt) resourceTotals[res] = (resourceTotals[res] || 0) + amt;
+                    }
+                };
+                if (room.storage) add(room.storage.store);
+                if (room.terminal) add(room.terminal.store);
+                if (room.factory) add(room.factory.store);
             }
         }
         if (!resource) return 0;

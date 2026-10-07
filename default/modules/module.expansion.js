@@ -6,6 +6,7 @@ const profiler = require("tools.profiler");
 const {findRoute} = require('pathRoute');
 const {canSpareCpuForRoom} = require('hcReadiness');
 const season = require('module.season');
+const remoteMining = require('remoteMining');
 
 let _lastRun = 0;
 let _lastRejectLog = 0;
@@ -61,7 +62,8 @@ class ExpansionControl {
 
     /**
      * Sticky claim targets must stay valid: two sources, not owned, not
-     * hostile-reserved, not an ally natural remote, and not past lifetime.
+     * hostile-reserved, not an ally natural remote, at least one mineable
+     * remote neighbor, and not past lifetime.
      * Own remotes are allowed (score penalty) so unused GCL gets spent.
      * FORCE_CLAIM bypasses remote/ally/source gates (manual).
      */
@@ -91,6 +93,8 @@ class ExpansionControl {
         const allyRemote = this.getAllyRemoteBlock(roomName);
         if (allyRemote) return false;
 
+        if (this.noRemoteReject(roomName)) return false;
+
         if (typeof IS_SEASON !== 'undefined' && IS_SEASON && targetIntel.thoriumAmount === 0) {
             return false;
         }
@@ -107,9 +111,9 @@ class ExpansionControl {
     }
 
     /**
-     * Drop queued claim/rebuild missions that violate source or ally-remote
-     * rules. Own remotes stay queued so unused GCL can convert them.
-     * FORCE_CLAIM rooms are left alone.
+     * Drop queued claim/rebuild missions that violate source, ally-remote,
+     * or no-mineable-remote rules. Own remotes stay queued so unused GCL
+     * can convert them. FORCE_CLAIM rooms are left alone.
      */
     purgeInvalidClaimMissions() {
         const targets = Memory.auxiliaryTargets;
@@ -136,9 +140,16 @@ class ExpansionControl {
             }
 
             const allyRemote = this.getAllyRemoteBlock(roomName);
-            if (!allyRemote) continue;
+            if (allyRemote) {
+                log.a(`Canceling ${t.type} mission for ${roomLink(roomName)}: ${allyRemote.rejectReason}`, 'EXPANSION CONTROL:');
+                delete targets[roomName];
+                continue;
+            }
 
-            log.a(`Canceling ${t.type} mission for ${roomLink(roomName)}: ${allyRemote.rejectReason}`, 'EXPANSION CONTROL:');
+            const noRemotes = this.noRemoteReject(roomName, {requireKnown: true});
+            if (!noRemotes) continue;
+
+            log.a(`Canceling ${t.type} mission for ${roomLink(roomName)}: ${noRemotes}`, 'EXPANSION CONTROL:');
             delete targets[roomName];
         }
     }
@@ -194,6 +205,8 @@ class ExpansionControl {
         }
         const allyRemote = this.getAllyRemoteBlock(roomName);
         if (allyRemote) return allyRemote.rejectReason;
+        const noRemotes = this.noRemoteReject(roomName);
+        if (noRemotes) return noRemotes;
         if (typeof IS_SEASON !== 'undefined' && IS_SEASON && intel.thoriumAmount === 0) {
             return 'no thorium';
         }
@@ -406,6 +419,83 @@ class ExpansionControl {
         return null;
     }
 
+    /**
+     * Exit neighbors this colony could actually remote after claiming.
+     * Local sources are not remotes. Owned rooms, hostile/ally reservations,
+     * and ally-natural remotes (allyHoldsRemote) are occupied.
+     * Our own reserved remotes still count — the new colony would take them.
+     */
+    getClaimRemoteAccess(roomName) {
+        const neighboring = Object.values(Game.map.describeExits(roomName) || {});
+        let sources = 0;
+        let unscouted = 0;
+        let occupied = 0;
+        let empty = 0;
+
+        for (let i = 0; i < neighboring.length; i++) {
+            const neighbor = neighboring[i];
+            if (MY_ROOMS && MY_ROOMS.includes(neighbor)) {
+                occupied++;
+                continue;
+            }
+            const intel = INTEL[neighbor];
+            if (!intel) {
+                unscouted++;
+                continue;
+            }
+            if (intel.owner) {
+                occupied++;
+                continue;
+            }
+            if (isNonSelfFriendly(intel.reservation) || isNonSelfFriendly(intel.user)) {
+                occupied++;
+                continue;
+            }
+            const heldReservation = intel.reservation &&
+                intel.reservation !== MY_USERNAME && intel.reservation !== 'Invader';
+            if (heldReservation) {
+                occupied++;
+                continue;
+            }
+            if (remoteMining.allyHoldsRemote(neighbor)) {
+                occupied++;
+                continue;
+            }
+            if (intel.sources == null) {
+                unscouted++;
+                continue;
+            }
+            const nSources = intel.sources || 0;
+            if (!nSources) {
+                empty++;
+                continue;
+            }
+            sources += nSources;
+        }
+
+        return {
+            sources,
+            unscouted,
+            occupied,
+            empty,
+            neighbors: neighboring.length,
+            rejectReason: `no remote sources (neighbors=${neighboring.length}, occupied=${occupied}, empty=${empty}, unscouted=${unscouted})`,
+        };
+    }
+
+    /**
+     * @param {string} roomName
+     * @param {{requireKnown?: boolean}} [options] - if true, unscouted neighbors
+     *   do not count; used so we do not launch a claimer into a highway pocket.
+     * @returns {string|null}
+     */
+    noRemoteReject(roomName, {requireKnown = false} = {}) {
+        const access = this.getClaimRemoteAccess(roomName);
+        if (access.sources > 0) return null;
+        if (!requireKnown && access.unscouted > 0) return null;
+        return access.rejectReason;
+    }
+
     calculateRoomScore(room, friendlyRooms, enemyRooms) {
         let score = 10000;
 
@@ -486,27 +576,14 @@ class ExpansionControl {
             else if (distance < 6) score -= 250;
         }
 
-        // Count accessible remote sources from neighboring rooms
-        const neighboring = Object.values(Game.map.describeExits(room.name));
-        let unscoutedNeighbors = 0;
-        const sourceCount = neighboring.reduce((sum, r) => {
-            const intel = INTEL[r];
-            if (!intel) {
-                unscoutedNeighbors++;
-                return sum;
-            }
-            if (intel.owner) return sum;
-            // Do not count ally-held neighbors as expansion "remote source" value
-            if (isNonSelfFriendly(intel.reservation)) return sum;
-            return sum + (intel.sources || 0);
-        }, room.sources || 0);
-
-        if (!sourceCount) {
-            return {
-                rejectReason: `no remote sources (neighbors=${neighboring.length}, unscouted=${unscoutedNeighbors})`,
-            };
+        // Neighbor remotes only. Own sources used to seed this count, so a
+        // 2-source pocket surrounded by our/ally rooms never hit the reject.
+        const remoteAccess = this.getClaimRemoteAccess(room.name);
+        if (!remoteAccess.sources && !remoteAccess.unscouted) {
+            return {rejectReason: remoteAccess.rejectReason};
         }
-        score += sourceCount * 250;
+        score += remoteAccess.sources * 250;
+        if (remoteAccess.unscouted) score += remoteAccess.unscouted * 100;
 
         score -= this.getSwampPenalty(room.name);
 
@@ -582,6 +659,13 @@ class ExpansionControl {
             const allyRemote = this.getAllyRemoteBlock(roomName);
             if (allyRemote) {
                 this.clearClaimTarget(allyRemote.rejectReason);
+                return;
+            }
+            const remoteAccess = this.getClaimRemoteAccess(roomName);
+            if (!remoteAccess.sources) {
+                // Keep a sticky target while neighbors are unscouted so expansion
+                // scouts fill intel. Drop it once every exit is known-empty.
+                if (!remoteAccess.unscouted) this.clearClaimTarget(remoteAccess.rejectReason);
                 return;
             }
         }
@@ -665,6 +749,8 @@ class ExpansionControl {
             if (scoredRoom && scoredRoom.claimValue != null && scoredRoom.claimValue > -Infinity) {
                 const entry = {room: room.name, claimValue: scoredRoom.claimValue};
                 if (scoredRoom.remoteClaim) entry.remoteClaim = scoredRoom.remoteClaim;
+                const access = this.getClaimRemoteAccess(room.name);
+                entry.remotes = `${access.sources}s occ=${access.occupied} empty=${access.empty} unscout=${access.unscouted}`;
                 scored.push(entry);
             } else {
                 let reason = scoredRoom?.rejectReason;
@@ -762,6 +848,7 @@ function tryQueueClaimMission(roomName, options = {}) {
     const expansion = new ExpansionControl();
     expansion.claimTarget = Memory.claimTarget || {};
     if (!force && expansion.getAllyRemoteBlock(roomName)) return false;
+    if (!force && expansion.noRemoteReject(roomName, {requireKnown: true})) return false;
 
     if (expansion.checkForActiveClaims(Memory.auxiliaryTargets)) {
         if (!Memory.claimTarget || Memory.claimTarget.room !== roomName) {

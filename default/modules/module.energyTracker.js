@@ -38,7 +38,16 @@ const HOUR_BAG_KINDS = {
 };
 const EMAIL_LIMIT = 950;
 const MIN_HOUR_TICKS = 200;
-const CAT_ORDER = ['upg', 'bld', 'rpr', 'twr', 'lnk', 'eco', 'mil', 'pwr', 'trm', 'fac', 'rnw', 'bst', 'nuk'];
+const CAT_ORDER = ['upg', 'bld', 'rpr', 'twr', 'lnk', 'pwr', 'trm', 'fac', 'rnw', 'bst', 'nuk'];
+const EMPTY_SOURCE_SET = new Set();
+const ROLE_ABBR = {
+    remoteHauler: 'rh', remoteHarvester: 'rm', stationaryHarvester: 'sh',
+    drone: 'dr', hauler: 'ha', upgrader: 'up', waller: 'wa', hubManager: 'hm',
+    labTech: 'lt', remoteBuilder: 'rb', longbowSquad: 'lq', longbow: 'lb',
+    SKAttacker: 'sk', commodityMiner: 'cm', reserver: 'rs', shuttle: 'st',
+    roadBuilder: 'rd', explorer: 'ex', scout: 'sc', defender: 'df',
+    attacker: 'atk', claimer: 'cl', powerHauler: 'ph',
+};
 
 function roomSlot(name, buckets) {
     let h = 5381;
@@ -137,7 +146,7 @@ function colonyGetOrInit(homeName) {
     return c;
 }
 
-function sourceAudit(room, harvestedIds) {
+function sourceAudit(room, harvestedIds, assignedIds) {
     const sources = room.sources || [];
     const regen = (typeof ENERGY_REGEN_TIME === 'number' && ENERGY_REGEN_TIME) || 300;
     const fallbackCap = (typeof SOURCE_ENERGY_CAPACITY === 'number' && SOURCE_ENERGY_CAPACITY) || 3000;
@@ -148,6 +157,7 @@ function sourceAudit(room, harvestedIds) {
     for (let i = 0; i < sources.length; i++) {
         const src = sources[i];
         if (!src) continue;
+        if (assignedIds && !assignedIds.has(src.id)) continue;
         const cap = src.energyCapacity || fallbackCap;
         pot += cap / regen;
         const ttr = src.ticksToRegeneration;
@@ -163,7 +173,26 @@ function sourceAudit(room, harvestedIds) {
     return {pot, idle, waste, cont};
 }
 
-function tickRoom(room) {
+function remoteAssignedByRoom() {
+    const map = Object.create(null);
+    const homes = global.MY_ROOMS || [];
+    const targets = global.ROOM_REMOTE_TARGETS;
+    if (!targets) return map;
+    for (let i = 0; i < homes.length; i++) {
+        const list = targets[homes[i]];
+        if (!list) continue;
+        for (let j = 0; j < list.length; j++) {
+            const s = list[j];
+            if (!s || !s.room || !s.source) continue;
+            let set = map[s.room];
+            if (!set) map[s.room] = set = new Set();
+            set.add(s.source);
+        }
+    }
+    return map;
+}
+
+function tickRoom(room, assignedIds) {
     const events = room.getEventLog();
     let inc = 0;
     let upg = 0;
@@ -184,7 +213,7 @@ function tickRoom(room) {
             if (!d) continue;
             switch (e.event) {
                 case EVENT_HARVEST:
-                    if (sourceIds.has(d.targetId)) {
+                    if (sourceIds.has(d.targetId) && (!assignedIds || assignedIds.has(d.targetId))) {
                         inc += d.amount || 0;
                         if (!harvestedIds) harvestedIds = new Set();
                         harvestedIds.add(d.targetId);
@@ -221,7 +250,7 @@ function tickRoom(room) {
     const eventExp = upg + bld + rpr + twr + lnk;
     let exp = eventExp + extra;
     let theoryUpg = (room.controller && room.controller.my) ? upgraderWorkIn(room.name) : 0;
-    const audit = sourceAudit(room, harvestedIds);
+    const audit = sourceAudit(room, harvestedIds, assignedIds);
 
     if (!isFinite(inc)) inc = 0;
     if (!isFinite(exp)) exp = 0;
@@ -383,16 +412,34 @@ function emptyHour() {
     return {
         startTick: Game.time,
         cat: {upg: 0, bld: 0, rpr: 0, twr: 0, lnk: 0, trm: 0, rnw: 0, nuk: 0, fac: 0, pwr: 0, bst: 0, eco: 0, mil: 0},
+        ecoRoles: Object.create(null),
+        milRoles: Object.create(null),
         rooms: Object.create(null),
         stock0: null,
     };
+}
+
+function roleAbbr(role) {
+    return ROLE_ABBR[role] || (role ? String(role).slice(0, 3) : '?');
+}
+
+function noteSpawn(role, roomName, cost, military) {
+    if (!(cost > 0)) return;
+    const h = getHour();
+    const abbr = roleAbbr(role);
+    const bag = military ? h.milRoles : h.ecoRoles;
+    if (!bag) return;
+    bag[abbr] = (bag[abbr] || 0) + cost;
 }
 
 function getHour() {
     if (!global._energyHour || global._energyHour.startTick == null) {
         global._energyHour = emptyHour();
     }
-    return global._energyHour;
+    const h = global._energyHour;
+    if (!h.ecoRoles) h.ecoRoles = Object.create(null);
+    if (!h.milRoles) h.milRoles = Object.create(null);
+    return h;
 }
 
 function hourRoom(name) {
@@ -568,6 +615,8 @@ function buildRates(h) {
     let pot = 0;
     let homeH = 0;
     let remH = 0;
+    let homePot = 0;
+    let remPot = 0;
     let idle = 0;
     let waste = 0;
     let cont = 0;
@@ -587,22 +636,31 @@ function buildRates(h) {
         idle += idl;
         waste += w;
         cont += ctn;
-        if (r.home) homeH += inc;
-        else remH += inc;
+        if (r.home) {
+            homeH += inc;
+            homePot += p;
+        } else {
+            remH += inc;
+            remPot += p;
+        }
         const colName = r.colony || name;
         let col = colonies[colName];
         if (!col) {
             col = colonies[colName] = {
-                name: colName, inc: 0, pot: 0, idle: 0, exp: 0, homeInc: 0, remInc: 0,
+                name: colName, inc: 0, pot: 0, idle: 0, exp: 0,
+                homeInc: 0, remInc: 0, homePot: 0, remPot: 0,
             };
         }
         col.inc += inc;
         col.pot += p;
         col.idle += idl;
         col.exp += exp;
-        if (r.home) col.homeInc += inc;
-        else {
+        if (r.home) {
+            col.homeInc += inc;
+            col.homePot += p;
+        } else {
             col.remInc += inc;
+            col.remPot += p;
             remotes.push({name, inc, pot: p, idle: idl, colony: colName});
         }
     }
@@ -614,26 +672,150 @@ function buildRates(h) {
         cat[k] = v;
         spend += v;
     }
-    return {ticks, harvest, pot, homeH, remH, idle, waste, cont, spend, cat, colonies, remotes};
+    return {
+        ticks, harvest, pot, homeH, remH, homePot, remPot,
+        idle, waste, cont, spend, cat, colonies, remotes,
+    };
 }
 
-function colonyLine(col) {
+function snapshotCoverage() {
+    const assignedBySource = Object.create(null);
+    const assignedByColony = Object.create(null);
+    const homes = global.MY_ROOMS || [];
+    let homeNeed = 0;
+    for (let i = 0; i < homes.length; i++) {
+        const home = homes[i];
+        const room = Game.rooms[home];
+        if (room && room.sources) homeNeed += room.sources.length;
+        const list = global.ROOM_REMOTE_TARGETS && global.ROOM_REMOTE_TARGETS[home];
+        assignedByColony[home] = 0;
+        if (!list) continue;
+        for (let j = 0; j < list.length; j++) {
+            const s = list[j];
+            if (!s || !s.source) continue;
+            assignedBySource[s.source] = {room: s.room, colony: home};
+            assignedByColony[home]++;
+        }
+    }
+
+    let skGuard = function () {
+        return false;
+    };
+    try {
+        skGuard = require('remoteMining').skGuardBlocksWork;
+    } catch (e) { /* optional */
+    }
+
+    let shLive = 0;
+    let shTow = 0;
+    let rmLive = 0;
+    let rmTransit = 0;
+    let rmSk = 0;
+    const rmByColony = Object.create(null);
+    const rmBySource = Object.create(null);
+    const rmByDest = Object.create(null);
+
+    for (const name in Game.creeps) {
+        const c = Game.creeps[name];
+        if (!c || !c.my || c.spawning) continue;
+        const mem = c.memory;
+        if (!mem) continue;
+        if (mem.role === 'stationaryHarvester') {
+            shLive++;
+            if (!c.hasActiveBodyparts(MOVE) && !mem.onContainer) shTow++;
+        } else if (mem.role === 'remoteHarvester') {
+            rmLive++;
+            const dest = mem.destination;
+            const colony = mem.colony;
+            const sid = mem.other && mem.other.source;
+            if (sid) rmBySource[sid] = (rmBySource[sid] || 0) + 1;
+            if (colony) rmByColony[colony] = (rmByColony[colony] || 0) + 1;
+            if (dest) rmByDest[dest] = (rmByDest[dest] || 0) + 1;
+            if (dest && c.room.name !== dest) rmTransit++;
+            if (dest && colony && skGuard(colony, dest)) rmSk++;
+        }
+    }
+
+    let rmNeed = 0;
+    let rmMiss = 0;
+    for (const sid in assignedBySource) {
+        rmNeed++;
+        if (!rmBySource[sid]) rmMiss++;
+    }
+
+    return {
+        shLive, homeNeed, rmLive, rmNeed, rmMiss, rmTransit, rmSk, shTow,
+        rmByColony, assignedByColony, rmByDest,
+    };
+}
+
+function empireRawTarget() {
+    let target = 0;
+    const names = global.MY_ROOMS || [];
+    let rawEnergyTarget;
+    try {
+        rawEnergyTarget = require('module.colonyProfile').rawEnergyTarget;
+    } catch (e) {
+        return 0;
+    }
+    for (let i = 0; i < names.length; i++) {
+        const room = Game.rooms[names[i]];
+        if (!room) continue;
+        target += rawEnergyTarget(room) || 0;
+    }
+    return target;
+}
+
+function roleBagLine(bag, ticks, prefix) {
+    if (!bag || !ticks) return prefix || '';
+    const rows = [];
+    for (const k in bag) {
+        const v = bag[k] / ticks;
+        if (v >= 0.5) rows.push({k, v});
+    }
+    if (!rows.length) return prefix || '';
+    rows.sort((a, b) => b.v - a.v);
+    const bits = [];
+    for (let i = 0; i < rows.length && i < 5; i++) bits.push(rows[i].k + compact(rows[i].v));
+    return prefix ? prefix + '=' + bits.join(',') : bits.join(',');
+}
+
+function remoteLeakReason(name, cov) {
+    const bits = [];
+    const live = (cov.rmByDest && cov.rmByDest[name]) || 0;
+    bits.push('rm' + live);
+    if (!Game.rooms[name]) bits.push('nv');
+    const intel = typeof INTEL !== 'undefined' && INTEL[name];
+    if (intel) {
+        if ((intel.threatLevel || 0) >= 2) bits.push('th' + intel.threatLevel);
+        if (intel.sk) bits.push('sk');
+        if (intel.invaderCore) bits.push('core');
+        if (intel.reservation && intel.reservation !== MY_USERNAME && intel.reservation !== 'Invader') bits.push('res');
+    }
+    return bits.join(' ');
+}
+
+function colonyLine(col, cov) {
     const room = Game.rooms[col.name];
     const rcl = room && room.controller ? room.controller.level : '?';
     const tag = roleTag(room);
     const state = room && room.energyState != null ? room.energyState : '?';
     const net = col.inc - col.exp;
     const stressed = room && room.energyInfo && room.energyInfo.flowStressed ? '!' : '';
-    const idleBit = col.idle >= 0.5 ? ` i${Math.round(col.idle)}` : '';
-    return `${stressed}${col.name} ${rcl}${tag} ${signed(net)} ${compact(col.inc)}/${compact(col.pot)}${idleBit} e${state}`;
+    const homeBit = col.homePot >= 1 ? ` h${compact(col.homeInc)}/${compact(col.homePot)}` : '';
+    const remBit = col.remPot >= 1 ? ` r${compact(col.remInc)}/${compact(col.remPot)}` : '';
+    const rmNeed = cov && cov.assignedByColony ? (cov.assignedByColony[col.name] || 0) : 0;
+    const rmLive = cov && cov.rmByColony ? (cov.rmByColony[col.name] || 0) : 0;
+    const rmBit = rmNeed ? ` rm${rmLive}/${rmNeed}` : '';
+    return `${stressed}${col.name} ${rcl}${tag} ${signed(net)}${homeBit}${remBit}${rmBit} e${state}`;
 }
 
-function remoteLine(r) {
-    const idleBit = r.idle >= 0.5 ? ` i${Math.round(r.idle)}` : '';
-    return `${r.name} ${compact(r.inc)}/${compact(r.pot)}${idleBit}`;
+function remoteLine(r, cov) {
+    const why = remoteLeakReason(r.name, cov || {});
+    return `${r.name} ${compact(r.inc)}/${compact(r.pot)} ${why}`;
 }
 
-function catLine(cat) {
+function catLine(cat, h, ticks) {
     const parts = [];
     for (let i = 0; i < CAT_ORDER.length; i++) {
         const k = CAT_ORDER[i];
@@ -641,6 +823,8 @@ function catLine(cat) {
         if (!(v >= 0.5)) continue;
         parts.push(`${k}${compact(v)}`);
     }
+    if (cat.eco >= 0.5) parts.push(roleBagLine(h.ecoRoles, ticks, 'eco' + compact(cat.eco)));
+    if (cat.mil >= 0.5) parts.push(roleBagLine(h.milRoles, ticks, 'mil' + compact(cat.mil)));
     return parts.length ? parts.join(' ') : 'spend0';
 }
 
@@ -662,6 +846,22 @@ function sortColonies(colonies) {
     return rows;
 }
 
+function coverageLine(cov, rates) {
+    if (!cov) return '';
+    const bits = [
+        `sh${cov.shLive}/${cov.homeNeed}`,
+        `rm${cov.rmLive}/${cov.rmNeed}`,
+    ];
+    if (cov.rmMiss) bits.push('miss' + cov.rmMiss);
+    if (cov.rmTransit) bits.push('walk' + cov.rmTransit);
+    if (cov.rmSk) bits.push('sk' + cov.rmSk);
+    if (cov.shTow) bits.push('tow' + cov.shTow);
+    const idleBit = rates.idle >= 0.5 ? ` idle${compact(rates.idle)}` : '';
+    const contBit = rates.cont >= 1000 ? ` pad${compact(rates.cont)}` : '';
+    const wasteBit = rates.waste >= 50 ? ` waste${compact(rates.waste)}/t` : '';
+    return bits.join(' ') + idleBit + contBit + wasteBit;
+}
+
 function buildHourMessage(h, rates, stock1) {
     const secs = elapsedSeconds(h);
     const mins = Math.max(1, Math.round(secs / 60));
@@ -671,23 +871,25 @@ function buildHourMessage(h, rates, stock1) {
     const dRaw = (stock1.raw || 0) - (stock0.raw || 0);
     const dBat = (stock1.battery || 0) - (stock0.battery || 0);
     const vis = remoteVision();
-    const visBit = vis.assigned ? ` rem${vis.seen}/${vis.assigned}` : '';
-    const idleBit = rates.idle >= 0.5 ? ` idle${compact(rates.idle)}` : '';
-    const contBit = rates.cont >= 1000 ? ` pad${compact(rates.cont)}` : '';
-    const wasteBit = rates.waste >= 50 ? ` waste${compact(rates.waste)}/t` : '';
+    const visBit = vis.assigned ? ` vis${vis.seen}/${vis.assigned}` : '';
     const batBit = Math.abs(dBat) >= 1000 ? ` bat${signed(dBat)}` : '';
     const stBit = stateMix();
+    const tgt = empireRawTarget();
+    const tgtBit = tgt > 0 ? '/' + compact(tgt) : '';
+    const cov = snapshotCoverage();
+    const homePct = rates.homePot > 0 ? Math.round(100 * rates.homeH / rates.homePot) : 0;
+    const remPct = rates.remPot > 0 ? Math.round(100 * rates.remH / rates.remPot) : 0;
 
     const parts = [
-        `[E] t${Game.time} ${mins}m ${rates.ticks}t ${signed(rates.harvest)}/-${compact(rates.spend)} net${signed(net)} Δstk${signed(dRaw)}${batBit} raw${compact(stock1.raw)} ${stBit}`,
-        `hv ${compact(rates.homeH)}+${compact(rates.remH)}/${compact(rates.pot)} ${pct}%${idleBit}${contBit}${wasteBit}${visBit}`,
-        catLine(rates.cat),
+        `[E] t${Game.time} ${mins}m ${rates.ticks}t ${signed(rates.harvest)}/-${compact(rates.spend)} net${signed(net)} Δstk${signed(dRaw)}${batBit} raw${compact(stock1.raw)}${tgtBit} ${stBit}`,
+        `hv h${compact(rates.homeH)}/${compact(rates.homePot)} ${homePct}% r${compact(rates.remH)}/${compact(rates.remPot)} ${remPct}% tot${pct}% ${coverageLine(cov, rates)}${visBit}`,
+        catLine(rates.cat, h, rates.ticks),
     ];
 
     const cols = sortColonies(rates.colonies);
     const colBits = [];
     for (let i = 0; i < cols.length && colBits.length < 6; i++) {
-        colBits.push(colonyLine(cols[i]));
+        colBits.push(colonyLine(cols[i], cov));
     }
     if (colBits.length) parts.push(colBits.join(', '));
 
@@ -695,7 +897,7 @@ function buildHourMessage(h, rates, stock1) {
     remotes.sort((a, b) => (a.inc / Math.max(1, a.pot)) - (b.inc / Math.max(1, b.pot)));
     const remBits = [];
     for (let i = 0; i < remotes.length && remBits.length < 3; i++) {
-        remBits.push(remoteLine(remotes[i]));
+        remBits.push(remoteLine(remotes[i], cov));
     }
     if (remBits.length) parts.push('leak ' + remBits.join(', '));
 
@@ -748,13 +950,14 @@ function runAll() {
     const colonyInc = {};
     const colonyExp = {};
     const seen = new Set();
+    const assignedRemotes = remoteAssignedByRoom();
 
     for (let i = 0; i < global.MY_ROOMS.length; i++) {
         const name = global.MY_ROOMS[i];
         const room = Game.rooms[name];
         if (!room) continue;
         try {
-            const flow = tickRoom(room);
+            const flow = tickRoom(room, null);
             colonyInc[name] = (colonyInc[name] || 0) + flow.inc;
             colonyExp[name] = (colonyExp[name] || 0) + flow.exp;
             noteEventFlow(name, flow, true, name);
@@ -778,6 +981,7 @@ function runAll() {
                     delete REMOTE_LAST[rName];
                     continue;
                 }
+                const allowed = assignedRemotes[rName] || EMPTY_SOURCE_SET;
                 if (roomSlot(rName, 3) !== (Game.time % 3)) {
                     const last = REMOTE_LAST[rName];
                     if (last && last.tick > Game.time - 5) {
@@ -787,7 +991,7 @@ function runAll() {
                     continue;
                 }
                 try {
-                    const flow = tickRoom(room);
+                    const flow = tickRoom(room, allowed);
                     colonyInc[home] = (colonyInc[home] || 0) + flow.inc;
                     colonyExp[home] = (colonyExp[home] || 0) + flow.exp;
                     REMOTE_LAST[rName] = {inc: flow.inc, exp: flow.exp, tick: Game.time};
@@ -830,11 +1034,20 @@ function testNotify() {
 if (typeof global !== 'undefined') {
     global.energyHourStatus = status;
     global.energyHourTest = testNotify;
+    global.noteEnergySpawn = noteSpawn;
 }
 
-profiler.registerObject({tickRoom, snapshot, colonySnapshot, colonyTrend, runAll, finishTick}, 'EnergyTracker');
+profiler.registerObject({
+    tickRoom,
+    snapshot,
+    colonySnapshot,
+    colonyTrend,
+    runAll,
+    finishTick,
+    noteSpawn
+}, 'EnergyTracker');
 
 module.exports = {
     tickRoom, snapshot, colonySnapshot, colonyTrend, runAll, roomSlot, finishTick,
-    status, testNotify,
+    noteSpawn, status, testNotify,
 };

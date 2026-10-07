@@ -13,6 +13,7 @@ const {
 const {travelRouteHops} = require('pathRoute');
 const {towerFillFloor, closestTowerUnder} = require('spawnFlow');
 const {findYieldDirection, markMoveBlocked} = require('pathTraffic');
+const {hasLiveHubManager} = require('spawnHub');
 
 class RoleRemoteHauler {
     constructor(creep) {
@@ -503,6 +504,24 @@ function repairRouteRoad(creep) {
     if (road && road.hits < road.hitsMax) creep.repair(road);
 }
 
+function liveColonyLink(id) {
+    if (!id) return null;
+    const obj = Game.getObjectById(id);
+    if (!obj || obj.structureType !== STRUCTURE_LINK || !obj.store) return null;
+    if (obj.isActive && !obj.isActive()) return null;
+    return obj;
+}
+
+/** Controller pad is the dump until hub/controller links and a hub manager exist. */
+function colonyControllerPadDump(colony) {
+    if (!colony || !colony.controller || colony.controller.level >= 8) return null;
+    if (liveColonyLink(colony.memory && colony.memory.controllerLink)) return null;
+    if (liveColonyLink(colony.memory && colony.memory.hubLink) && hasLiveHubManager(colony)) return null;
+    const pad = global.resolveControllerContainer && global.resolveControllerContainer(colony);
+    if (!pad || !pad.store || pad.store.getFreeCapacity(RESOURCE_ENERGY) <= 0) return null;
+    return pad;
+}
+
 function isRemoteDumpTarget(colony, dest, exitLinkId) {
     if (!dest || !colony) return false;
     if (exitLinkId && dest.id === exitLinkId) return true;
@@ -511,6 +530,8 @@ function isRemoteDumpTarget(colony, dest, exitLinkId) {
     if (colony.protoStorage && dest.id === colony.protoStorage.id) return true;
     if (dest.structureType === STRUCTURE_TOWER && dest.my
         && (dest.store[RESOURCE_ENERGY] || 0) < towerFillFloor(colony)) return true;
+    const pad = global.resolveControllerContainer && global.resolveControllerContainer(colony);
+    if (pad && dest.id === pad.id) return true;
     return false;
 }
 
@@ -601,11 +622,22 @@ function dropOff(creep) {
         }
     }
 
+    const pad = colonyControllerPadDump(colony);
     if (memory.storageDestination) {
         const dest = Game.getObjectById(memory.storageDestination);
-        if (isRemoteDumpTarget(colony, dest, memory.exitLink)
+        const stickyWarehouse = dest && (
+            (colony.storage && dest.id === colony.storage.id)
+            || (colony.terminal && dest.id === colony.terminal.id)
+            || (colony.protoStorage && dest.id === colony.protoStorage.id)
+        );
+        if (!(pad && stickyWarehouse)
+            && isRemoteDumpTarget(colony, dest, memory.exitLink)
             && dest.store.getFreeCapacity(RESOURCE_ENERGY) > 0) return;
         memory.storageDestination = undefined;
+    }
+    if (pad) {
+        memory.storageDestination = pad.id;
+        return;
     }
 
     if (colony.storage && colony.storage.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {

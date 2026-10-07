@@ -1779,6 +1779,17 @@ const BOOST_RENEW_INITIAL = CREEP_LIFE_TIME * 0.85;
 const BOOST_RENEW_WAITING = CREEP_LIFE_TIME * 0.95;
 const SOLO_BOOST_WAIT_TICKS = 300;
 
+function warehouseStock(room, resource) {
+    if (!room || !resource) return 0;
+    try {
+        return require('termKeep').warehouseAmount(room, resource) || 0;
+    } catch (e) {
+        return ((room.storage && room.storage.store[resource]) || 0)
+            + ((room.terminal && room.terminal.store[resource]) || 0)
+            + ((room.factory && room.factory.store[resource]) || 0);
+    }
+}
+
 // Shared with module.creepSpawning.preReserveBoostLab.
 global.WORK_BOOST_BY_ROLE = {
     drone: 'build',
@@ -1799,7 +1810,7 @@ global.findAvailableBoostTier = function (room, boostType, amountNeeded) {
     const tiers = BOOST_USE[boostType];
     if (!tiers) return null;
     for (const resource of tiers) {
-        if (room.store(resource) >= amountNeeded) return resource;
+        if (warehouseStock(room, resource) >= amountNeeded) return resource;
     }
     return null;
 };
@@ -1811,21 +1822,21 @@ function buildBoostPlan(creep, requestedBodyParts) {
 
     if (nb && nb.boost) {
         const amount = creep.getActiveBodyparts(nb.boostPart) * BOOST_AMOUNT_PER_PART;
-        if (amount && creep.room.store(nb.boost) >= amount) {
+        if (amount && warehouseStock(creep.room, nb.boost) >= amount) {
             plan[nb.boost] = {boost: nb.boost, amount, type: nb.boostPart};
             preReservedParts.add(nb.boostPart);
         }
     }
     if (nb && nb.toughBoost) {
         const amount = creep.getActiveBodyparts(TOUGH) * BOOST_AMOUNT_PER_PART;
-        if (amount && creep.room.store(nb.toughBoost) >= amount) {
+        if (amount && warehouseStock(creep.room, nb.toughBoost) >= amount) {
             plan[nb.toughBoost] = {boost: nb.toughBoost, amount, type: TOUGH};
             preReservedParts.add(TOUGH);
         }
     }
     if (nb && nb.moveBoost) {
         const amount = creep.getActiveBodyparts(MOVE) * BOOST_AMOUNT_PER_PART;
-        if (amount && creep.room.store(nb.moveBoost) >= amount) {
+        if (amount && warehouseStock(creep.room, nb.moveBoost) >= amount) {
             plan[nb.moveBoost] = {boost: nb.moveBoost, amount, type: MOVE};
             preReservedParts.add(MOVE);
         }
@@ -1888,7 +1899,7 @@ function addAvailableOptionalBoosts(creep, plan) {
         if (!unboosted) continue;
         const amount = unboosted * BOOST_AMOUNT_PER_PART;
         let resource;
-        if (part === MOVE && nb && nb.moveBoost && creep.room.store(nb.moveBoost) >= amount) {
+        if (part === MOVE && nb && nb.moveBoost && warehouseStock(creep.room, nb.moveBoost) >= amount) {
             resource = nb.moveBoost;
         } else {
             resource = findAvailableBoostTier(creep.room, part, amount);
@@ -2306,7 +2317,7 @@ function applyBoost(creep, entryKey) {
     const {boost: boostNeeded, amount: amountNeeded, type: boostType} =
         creep.memory.boosts.requestedBoosts[entryKey];
 
-    if (creep.room.store(boostNeeded) < amountNeeded) {
+    if (warehouseStock(creep.room, boostNeeded) < amountNeeded) {
         if (isWaitForWave(creep)) return false;
         const orphan = getEntryLab(creep, entryKey, boostNeeded);
         if (orphan) releaseBoostLab(creep, orphan, amountNeeded);

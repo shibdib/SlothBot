@@ -63,17 +63,57 @@ function compressionInputStock(room, resource) {
 // those scan every store structure in rooms the colony shuffle has not
 // visited yet (factory 85 on the first producing room).
 function destLooksEnergyHungry(dest) {
+    if (!dest) return false;
     if (dest._energyStateTick === Game.time && dest._energyStateCached != null) {
         return dest._energyStateCached < 2;
     }
     if (dest._usableEnergyTick === Game.time && dest._usableEnergyState != null) {
         return dest._usableEnergyState < 2;
     }
-    const warehouse = (dest.storage ? dest.storage.store[RESOURCE_ENERGY] || 0 : 0)
-        + (dest.terminal.store[RESOURCE_ENERGY] || 0);
+    const warehouse = warehouseAmount(dest, RESOURCE_ENERGY);
     const target = colonyRawEnergyTarget(dest);
     if (!(target > 0)) return false;
     return warehouse < target;
+}
+
+let hungryDestTick = -1;
+let hungryDestNames = null;
+
+function hungryEnergyDestNames() {
+    if (hungryDestTick === Game.time && hungryDestNames) return hungryDestNames;
+    hungryDestTick = Game.time;
+    const names = [];
+    const rooms = typeof MY_ROOMS !== 'undefined' ? MY_ROOMS : [];
+    for (let i = 0; i < rooms.length; i++) {
+        const dest = Game.rooms[rooms[i]];
+        if (!dest || !dest.terminal) continue;
+        if (destLooksEnergyHungry(dest)) names.push(rooms[i]);
+    }
+    hungryDestNames = names;
+    return names;
+}
+
+let assignedCommTick = -1;
+let assignedCommodities = null;
+
+function roomsAssignedCommodities() {
+    if (assignedCommTick === Game.time && assignedCommodities) return assignedCommodities;
+    assignedCommTick = Game.time;
+    assignedCommodities = Object.create(null);
+    const rooms = typeof MY_ROOMS !== 'undefined' ? MY_ROOMS : [];
+    for (let i = 0; i < rooms.length; i++) {
+        const other = Game.rooms[rooms[i]];
+        if (!other || !other.memory || !other.memory.commodityProduction) continue;
+        const otherFactory = other.factory;
+        if (!otherFactory) continue;
+        try {
+            if (!otherFactory.isActive()) continue;
+        } catch (e) {
+            continue;
+        }
+        assignedCommodities[other.memory.commodityProduction] = rooms[i];
+    }
+    return assignedCommodities;
 }
 
 class FactoryControl {
@@ -150,12 +190,10 @@ class FactoryControl {
         let ok = false;
         if (surplus >= 5000) {
             const amount = Math.min(surplus, 10000);
-            for (let i = 0; i < MY_ROOMS.length; i++) {
-                const name = MY_ROOMS[i];
+            const hungry = hungryEnergyDestNames();
+            for (let i = 0; i < hungry.length; i++) {
+                const name = hungry[i];
                 if (name === room.name) continue;
-                const dest = Game.rooms[name];
-                if (!dest || !dest.terminal) continue;
-                if (!destLooksEnergyHungry(dest)) continue;
                 const factor = 1 - Math.exp(-Game.map.getRoomLinearDistance(room.name, name) / 30);
                 if (Math.ceil(amount * factor) < amount * 0.25) {
                     ok = true;
@@ -326,7 +364,7 @@ class FactoryControl {
             const st = room.storage ? room.storage.store.getUsedCapacity() : 0;
             const tm = room.terminal ? room.terminal.store.getUsedCapacity() : 0;
             const fc = factory.store.getUsedCapacity();
-            const invFp = `${st}|${tm}|${fc}|${room.energyState}|${Math.floor((room.rawEnergy || 0) / 2000)}`;
+            const invFp = `${st}|${tm}|${fc}|${FactoryControl.usableEnergyState(room)}|${Math.floor((room.rawEnergy || 0) / 2000)}`;
             if (room._factoryNoRecipeFp !== invFp) {
                 this.decideProduction(room, factory, factoryLevel);
                 if (!factory.memory.producing) room._factoryNoRecipeFp = invFp;
@@ -557,17 +595,12 @@ class FactoryControl {
         if (!room.mineral || !room.mineral.mineralType) return;
         const roomResource = room.mineral.mineralType;
         if (!room.memory.commodityProduction) {
+            const assigned = roomsAssignedCommodities();
             for (const commodity in COMMODITY_RESOURCE_TYPES) {
-                const alreadyProducing = MY_ROOMS.some(name => {
-                    if (name === room.name) return false;
-                    const otherRoom = Game.rooms[name];
-                    if (!otherRoom || otherRoom.memory.commodityProduction !== commodity) return false;
-                    const otherFactory = otherRoom.factory;
-                    return otherFactory && this._factoryIsActive(otherFactory);
-                });
-                if (alreadyProducing) continue;
+                if (assigned[commodity] && assigned[commodity] !== room.name) continue;
                 if (COMMODITY_RESOURCE_TYPES[commodity] === roomResource) {
                     room.memory.commodityProduction = commodity;
+                    assigned[commodity] = room.name;
                     log.a(`${roomLink(room.name)} is producing ${commodity} for tier 0.`, 'FACTORY CONTROL:');
                     return;
                 }

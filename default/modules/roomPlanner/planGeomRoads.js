@@ -1811,6 +1811,17 @@ function roomNeedsBuildWorkByName(roomName, colony) {
     return !!(plan.missing && plan.missing.length);
 }
 
+// Build vs repair from intel/sites/pads. getColonyRoadWorkRooms already
+// PathFinder'd unfinished rooms; re-calling getRemoteRoadPlan here used to
+// bill the first remoteBuilder of a colony for every remote's corridor.
+function roomLooksLikeBuildWork(roomName) {
+    const vis = Game.rooms[roomName];
+    if (vis && roomHasUnbuiltSourcePad(vis)) return true;
+    if (vis && countRoadConstructionSites(vis) > 0) return true;
+    const intel = INTEL[roomName];
+    return !!(intel && !intel.roadsBuilt);
+}
+
 /**
  * Pick an unfinished remote/transit room. Prefer least-claimed rooms so multiple
  * remoteBuilders spread out instead of stacking on one hash bucket.
@@ -1820,7 +1831,7 @@ function pickRoadWorkRoom(colony, creepName, excludeRoom) {
     const work = getColonyRoadWorkRooms(colony);
     if (!work.length) return null;
 
-    const buildRooms = work.filter(e => roomNeedsBuildWorkByName(e.room, colony));
+    const buildRooms = work.filter(e => roomLooksLikeBuildWork(e.room));
     const raw = buildRooms.length ? buildRooms : work;
     const pickList = raw.filter(e => {
         if (excludeRoom && e.room === excludeRoom) return false;

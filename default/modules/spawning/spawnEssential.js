@@ -519,10 +519,10 @@ function essentialCreepQueue(room) {
     } else {
         const need = planUpgraderNeed(room, {spareIncome, trend: (energyInfo && energyInfo.trend) || 0});
         const stored = warehouseAmount(room, RESOURCE_ENERGY) > 1000;
-        dumpStuck = (need.backlog || 0) >= DUMP_BACKLOG_SPAWN;
-        // Spawn fill is not the stockpile. Ground/cargo piles mean the drain
-        // is short, even when energyState is 0.
-        if (energyState || stored || dumpStuck) upgraderAmount = need.count;
+        const preStorage = !room.storage && !room.terminal;
+        dumpStuck = preStorage || (need.backlog || 0) >= DUMP_BACKLOG_SPAWN;
+        // energyState is spawn-fill pre-storage. Do not use it to cap the pack.
+        if (preStorage || energyState || stored || dumpStuck) upgraderAmount = need.count;
         // Live body is a reboot leftover. Allow one overlap so a full-size
         // replacement can spawn; the small one retires once energy is ready.
         if (need.maxWork >= 8 && (energyState >= 1 || stored || dumpStuck)) {
@@ -552,8 +552,7 @@ function essentialCreepQueue(room) {
         const fastTrack = (room.controller.level < 8) ||
             (energyState > 1 && room.storage && trendOk) ||
             (earlyRush && harvesterCount && energyState >= 2);
-        // Dump backlog: extra upgraders beat shuttle spam. Haulers still
-        // win the first slot; queue adds +count so #2 sits at ~2.25.
+        // Pre-storage extras beat shuttle spam. Queue adds +count so #2 is ~2.25.
         const priority = dumpStuck ? PRIORITIES.hauler - 0.75
             : (fastTrack ? PRIORITIES.drone - 0.5 : PRIORITIES.upgrader);
         queueCreepIfNeeded({
