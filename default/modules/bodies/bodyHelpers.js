@@ -47,7 +47,10 @@ function ownedColonyAllowsHalfMove(colonyName) {
     const room = Game.rooms[colonyName];
     if (!room) return false;
     try {
-        return require('planGeomRoads').isOwnedRoomRoadEligible(room);
+        const roads = require('planGeomRoads');
+        if (roads.isOwnedRoomRoadEligible(room)) return true;
+        if (!roads.isOwnedHaulSpineEligible(room)) return false;
+        return !!require('planUtils').getRoadsBuiltFlag(room);
     } catch (e) {
         const roadLevel = typeof ROAD_LEVEL !== 'undefined' ? ROAD_LEVEL : 4;
         return !!(room.storage

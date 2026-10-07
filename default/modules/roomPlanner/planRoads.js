@@ -22,6 +22,8 @@ const {
     needsOwnedRoadWork,
     packedOwnedRoadsNeedPlacement,
     isOwnedRoomRoadEligible,
+    isOwnedHaulSpineEligible,
+    ownedRoadNetIsSpineOnly,
     getRoadOrigin,
     getRoadTargets,
     countRoadConstructionSites,
@@ -384,7 +386,7 @@ function placeOwnedRoads(room, options) {
         });
     }
 
-    if (!isOwnedRoomRoadEligible(room)) {
+    if (!isOwnedHaulSpineEligible(room)) {
         setRoadsBuiltFlag(room, undefined);
         return {
             ok: cleaned > 0,
@@ -510,7 +512,7 @@ function ensureOwnedRoadsProgress() {
     const owned = listVisibleOwnedRooms();
     const rooms = [];
     for (let i = 0; i < owned.length; i++) {
-        if (isOwnedRoomRoadEligible(owned[i])) rooms.push(owned[i]);
+        if (isOwnedHaulSpineEligible(owned[i])) rooms.push(owned[i]);
     }
     if (!rooms.length) return 0;
 
@@ -549,7 +551,9 @@ function inspectRoads(room) {
 
     return {
         room: room.name,
-        eligible: isOwnedRoomRoadEligible(room),
+        eligible: isOwnedHaulSpineEligible(room),
+        fullNet: isOwnedRoomRoadEligible(room),
+        spineOnly: ownedRoadNetIsSpineOnly(room),
         needsWork: needsOwnedRoadWork(room),
         complete: plan ? plan.complete : false,
         roadSites: countRoadConstructionSites(room),

@@ -209,8 +209,13 @@ function wallerThickenHits(rcl, spendState) {
 }
 
 function resolveWallerNeed(room, barrierSites, spareIncome) {
-    const bunkerLevel = typeof BUNKER_LEVEL === 'number' ? BUNKER_LEVEL : 6;
-    if (!room.controller || room.controller.level < bunkerLevel) {
+    let allowsSeal = false;
+    try {
+        allowsSeal = require('planGeomRamparts').roomAllowsBunkerPerimeter(room);
+    } catch (e) {
+        allowsSeal = !!(room.controller && room.controller.level >= 6 && room.towers && room.towers.length);
+    }
+    if (!allowsSeal) {
         return {wallerCount: 0, urgentWalls: false, pumping: false};
     }
     let missingSeal = false;

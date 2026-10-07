@@ -519,6 +519,31 @@ function shouldSkipStructure() {
     return false;
 }
 
+function isExtraClaimRoom() {
+    return typeof MY_ROOMS !== 'undefined' && MY_ROOMS && MY_ROOMS.length > 1;
+}
+
+function isFriendlyUser(name) {
+    if (!name || name === MY_USERNAME) return true;
+    if (name === 'Invader' || name === 'Source Keeper') return true;
+    return !!(typeof FRIENDLIES !== 'undefined' && FRIENDLIES && FRIENDLIES.includes(name));
+}
+
+function roomHasHostileNeighbor(room) {
+    if (!room) return false;
+    const self = typeof INTEL !== 'undefined' ? INTEL[room.name] : null;
+    if (self && (self.threatLevel || 0) >= 3) return true;
+    const exits = Game.map.describeExits(room.name);
+    if (!exits) return false;
+    for (const dir in exits) {
+        const intel = typeof INTEL !== 'undefined' ? INTEL[exits[dir]] : null;
+        if (!intel) continue;
+        if (intel.owner && !isFriendlyUser(intel.owner)) return true;
+        if (intel.reservation && !isFriendlyUser(intel.reservation)) return true;
+    }
+    return false;
+}
+
 
 function getUndefendedExits(roomName) {
     const neighbouring = Game.map.describeExits(roomName);
@@ -1702,6 +1727,10 @@ module.exports = {
     freeRemoteContainerSlot,
 
     shouldSkipStructure,
+
+    isExtraClaimRoom,
+    isFriendlyUser,
+    roomHasHostileNeighbor,
 
     getUndefendedExits,
 

@@ -12,7 +12,7 @@
  */
 
 const {bunkerTemplate, labRoadTemplate} = require('planTemplates');
-const {ensurePlan, getPlan, packTiles, unpackTiles, getLabHub} = require('planDoc');
+const {ensurePlan, getPlan, packTiles, unpackTiles, getLabHub, getHub} = require('planDoc');
 const {
     setRoadsBuiltFlag,
     getRoadsBuiltFlag,
@@ -23,6 +23,7 @@ const {
     isRoadPlaceable,
     isRemoteRoadRoomEligible,
     roomConstructionSiteBudget,
+    isExtraClaimRoom,
 } = require('planUtils');
 const {getMiningRouteRooms, skGuardBlocksWork, remoteCombatBlocksMining} = require('remoteMining');
 
@@ -407,6 +408,7 @@ function getRoadOrigin(room) {
 
 function getLayoutRoadTiles(room) {
     const tiles = new Set();
+    if (ownedRoadNetIsSpineOnly(room)) return tiles;
     if (!room.hub || room.memory.dynamicLayout) return tiles;
     const terrain = Game.map.getRoomTerrain(room.name);
 
@@ -651,10 +653,14 @@ function getRoadTargets(room) {
         add(source.pos);
     }
 
+    const spineOnly = ownedRoadNetIsSpineOnly(room);
+
     // room.mineral excludes Thorium; season extractor is on the Thorium tile.
     // Path to a walkable stand, not the mineral tile (extractor is unwalkable).
-    if (room.thorium) addHarvestRoadTarget(room, room.thorium.pos, add);
-    if (room.mineral) addHarvestRoadTarget(room, room.mineral.pos, add);
+    if (!spineOnly) {
+        if (room.thorium) addHarvestRoadTarget(room, room.thorium.pos, add);
+        if (room.mineral) addHarvestRoadTarget(room, room.mineral.pos, add);
+    }
 
     const usefulExits = getOwnedExitNeighborRooms(room);
     for (const neighbor of usefulExits) {
@@ -666,12 +672,13 @@ function getRoadTargets(room) {
         add(goal);
     }
 
-    // C4: plan.anchors.lab first.
-    const lab = getLabHub(room);
-    if (lab && lab.hub) {
-        add(new RoomPosition(lab.hub.x, lab.hub.y, room.name));
-    } else if (room.memory.labHub) {
-        add(new RoomPosition(room.memory.labHub.x, room.memory.labHub.y, room.name));
+    if (!spineOnly) {
+        const lab = getLabHub(room);
+        if (lab && lab.hub) {
+            add(new RoomPosition(lab.hub.x, lab.hub.y, room.name));
+        } else if (room.memory.labHub) {
+            add(new RoomPosition(room.memory.labHub.x, room.memory.labHub.y, room.name));
+        }
     }
 
     return targets;
@@ -807,6 +814,7 @@ function commitOwnedRoadPath(room, path, network, connector, layout, matrix, avo
 }
 
 function addDynamicExtensionSpurs(room, network, connector, layout, matrix, avoid, origin) {
+    if (ownedRoadNetIsSpineOnly(room)) return;
     if (!room.memory || !room.memory.dynamicLayout) return;
     const goals = collectDynamicExtensionRoadGoals(room);
     if (!goals.length) return;
@@ -966,6 +974,7 @@ function ownedRoadFingerprint(room) {
         'r' + OWNED_ROAD_PLAN_REV,
         origin ? `${origin.x},${origin.y}` : 'no',
         room.memory && room.memory.dynamicLayout ? 'd' : 'b',
+        ownedRoadNetIsSpineOnly(room) ? 'sp' : 'full',
         room.controller && room.controller.level >= 8 ? 'w8' : 'w0',
         'ww' + walkwayRoadFingerprint(room),
         'ex' + dynamicExtRoadFingerprint(room),
@@ -1195,10 +1204,12 @@ function computeOwnedRoadPlan(room, fingerprint) {
     // PathFinder ties do not rebuild a parallel corridor every fingerprint bump.
     if (shouldSeedPackedPlan(room)) seedPackedRoadTiles(room, networkSeed);
     const built = buildConnectorTiles(room, networkSeed);
-    const labRing = getLabRingRoadTiles(room);
-    for (const key of labRing) built.connector.add(key);
-    const walkway = getWalkwayRoadTiles(room);
-    for (const key of walkway) built.connector.add(key);
+    if (!ownedRoadNetIsSpineOnly(room)) {
+        const labRing = getLabRingRoadTiles(room);
+        for (const key of labRing) built.connector.add(key);
+        const walkway = getWalkwayRoadTiles(room);
+        for (const key of walkway) built.connector.add(key);
+    }
     const desired = new Set([...networkSeed, ...built.connector]);
     const targets = getRoadTargets(room);
     const origin = getRoadOrigin(room);
@@ -1985,18 +1996,36 @@ function clearOwnedRoomRoadCaches(roomName) {
     clearRemoteRoadVerifyCache(roomName);
 }
 
+function ownedRoomHasHub(room) {
+    try {
+        if (getHub(room)) return true;
+    } catch (e) { /* ignore */
+    }
+    return !!(room.memory && room.memory.bunkerHub && room.memory.bunkerHub.x !== undefined);
+}
+
+/** Full bunker extra: storage + ROAD_LEVEL. */
 function isOwnedRoomRoadEligible(room) {
     if (!room || !room.controller || !room.controller.my) return false;
     if (!room.storage || !(room.spawns && room.spawns.length)) return false;
     const roadLevel = typeof ROAD_LEVEL !== 'undefined' ? ROAD_LEVEL : 4;
     if ((room.controller.level || room.level || 0) < roadLevel) return false;
-    // C4: plan hub or legacy bunkerHub.
-    try {
-        if (!require('planDoc').getHub(room)) return false;
-    } catch (e) {
-        if (!(room.memory.bunkerHub && room.memory.bunkerHub.x !== undefined)) return false;
-    }
-    return true;
+    return ownedRoomHasHub(room);
+}
+
+/** Spawn/controller/sources/exits. Extra claims start at RCL2; first room at 3. */
+function isOwnedHaulSpineEligible(room) {
+    if (!room || !room.controller || !room.controller.my) return false;
+    if (!(room.spawns && room.spawns.length)) return false;
+    if (!ownedRoomHasHub(room)) return false;
+    const rcl = room.controller.level || 0;
+    if (rcl >= 3) return true;
+    if (rcl >= 2) return isExtraClaimRoom();
+    return false;
+}
+
+function ownedRoadNetIsSpineOnly(room) {
+    return isOwnedHaulSpineEligible(room) && !isOwnedRoomRoadEligible(room);
 }
 
 /**
@@ -2037,7 +2066,7 @@ function needsOwnedRoadWork(room) {
     if (!room) return false;
     if (room._needsRoadWorkTick === Game.time) return !!room._needsRoadWork;
     let result = false;
-    if (isOwnedRoomRoadEligible(room)
+    if (isOwnedHaulSpineEligible(room)
         && !(Memory.pauseOwnedRoads && Memory.pauseOwnedRoads > Game.time)) {
         if (persistedCleanupRev(room) !== OWNED_ROAD_CLEANUP_REV) result = true;
         else if (persistedPlanRev(room) !== OWNED_ROAD_PLAN_REV) result = true;
@@ -2048,7 +2077,7 @@ function needsOwnedRoadWork(room) {
                     && room.memory.plan.layers.roads && room.memory.plan.layers.roads.extra;
                 if (!extra || extra.fingerprint !== ownedRoadFingerprint(room)) result = true;
                 else if (packedOwnedRoadsNeedPlacement(room)) result = true;
-                else if (hasOffPlanOwnedRoads(room)) result = true;
+                else if (!ownedRoadNetIsSpineOnly(room) && hasOffPlanOwnedRoads(room)) result = true;
             } catch (e) {
                 result = true;
             }
@@ -2079,7 +2108,7 @@ function getOwnedRoadKeepSet(room) {
     if (room._roadKeepTick === Game.time) return room._roadKeepSet;
     room._roadKeepTick = Game.time;
     room._roadKeepSet = null;
-    if (!isOwnedRoomRoadEligible(room)) return null;
+    if (!isOwnedHaulSpineEligible(room)) return null;
     const layer = getPersistedRoadLayer(room);
     if (!layer || !layer.packed || !layer.packed.length) return null;
     const extra = layer.extra || {};
@@ -2132,6 +2161,8 @@ module.exports = {
     tileHasRoadBlockingStructure,
     tileHasRoadAvoid,
     isOwnedRoomRoadEligible,
+    isOwnedHaulSpineEligible,
+    ownedRoadNetIsSpineOnly,
     needsOwnedRoadWork,
     packedOwnedRoadsNeedPlacement,
     hasOffPlanOwnedRoads,

@@ -1982,9 +1982,13 @@ function selectTowerHubs(room) {
             }
         }
     } else {
-        const bunkerLevel = typeof BUNKER_LEVEL === 'number' ? BUNKER_LEVEL : 6;
-        if (room.memory && room.memory.dynamicLayout
-            && room.controller && room.controller.level >= bunkerLevel) {
+        let atSeal = false;
+        try {
+            atSeal = require('planGeomRamparts').roomAllowsBunkerPerimeter(room);
+        } catch (e) {
+            atSeal = !!(room.controller && room.controller.level >= 6);
+        }
+        if (room.memory && room.memory.dynamicLayout && atSeal) {
             return {
                 hubs: [],
                 candidateCount: 0,
@@ -1992,7 +1996,7 @@ function selectTowerHubs(room) {
                 reason: 'no_seal',
             };
         }
-        const preBunker = !room.controller || room.controller.level < bunkerLevel;
+        const preBunker = !atSeal;
         candidates = collectHubRingCandidates(
             room, hubXY, blocked, srcPos, ctrlPos, extensionStamp, preBunker, undefined, walls);
     }
@@ -2097,7 +2101,13 @@ function recoverTowerHubsFromWorld(room) {
 
 /** Expand the perimeter wrap to new tower hubs without tearing down the current seal. */
 function refreshPerimeterAfterTowerHubs(room) {
-    if (!room || !room.controller || room.controller.level < (typeof BUNKER_LEVEL === 'number' ? BUNKER_LEVEL : 6)) {
+    let atSeal = false;
+    try {
+        atSeal = require('planGeomRamparts').roomAllowsBunkerPerimeter(room);
+    } catch (e) {
+        atSeal = !!(room.controller && room.controller.level >= 6);
+    }
+    if (!atSeal) {
         return;
     }
     if (plannerShouldStop() || !canAffordMinCut()) {
@@ -2344,8 +2354,12 @@ function ensureTowerHubs(room, options) {
         }
     }
 
-    const bunkerLevel = typeof BUNKER_LEVEL === 'number' ? BUNKER_LEVEL : 6;
-    const atBunker = !!(room.controller && room.controller.level >= bunkerLevel);
+    let atBunker = false;
+    try {
+        atBunker = require('planGeomRamparts').roomAllowsBunkerPerimeter(room);
+    } catch (e) {
+        atBunker = !!(room.controller && room.controller.level >= 6);
+    }
     const hasRecordedSeal = !!(room.memory.towerSealLocked
         || (room.memory.towerSealKey && room.memory.towerSealKey !== 'none'));
     let postResetHold = false;

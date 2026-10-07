@@ -96,19 +96,26 @@ class RoleStationaryHarvester {
             }
         }
 
-        // Harvest while the source is live so overflow still feeds drones.
-        // Finish the pad from dropped energy during the regen window.
-        if (!container && site && this.creep.pos.isEqualTo(site.pos) && !source.energy) {
+        // Drones skip source pads through RCL2 / extension deficit. Finish the
+        // site from harvest carry — regen-only build never ran because fill
+        // emptied carry and idleFor skipped the empty window.
+        if (!container && site && this.creep.pos.isEqualTo(site.pos)) {
             const carry = this.creep.store[RESOURCE_ENERGY] || 0;
-            if (carry) {
+            const sourceEnergy = source.energy;
+            if (carry && (!sourceEnergy || !this.creep.store.getFreeCapacity())) {
                 this.creep.build(site);
-                const dropped = this.creep.pos.lookFor(LOOK_RESOURCES)[0];
+                const dropped = this.creep.pos.lookFor(LOOK_ENERGY)[0];
                 if (dropped) this.creep.pickup(dropped);
                 return;
             }
-            const dropped = this.creep.pos.lookFor(LOOK_RESOURCES)[0];
-            if (dropped) {
-                this.creep.pickup(dropped);
+            if (!sourceEnergy) {
+                const dropped = this.creep.pos.lookFor(LOOK_ENERGY)[0];
+                if (dropped) {
+                    this.creep.pickup(dropped);
+                    return;
+                }
+                const regen = source.ticksToRegeneration || 1;
+                this.creep.idleFor(Math.max(1, Math.min(5, regen)));
                 return;
             }
         }
@@ -134,7 +141,7 @@ class RoleStationaryHarvester {
 
         // Transfer/withdraw is a different intent — never skip harvest for it.
         if (this.creep.store[RESOURCE_ENERGY]) {
-            depositEnergy(this.creep, source, container);
+            if (container || !site) depositEnergy(this.creep, source, container);
         } else if (this.creep.store.getFreeCapacity() && container && container.store[RESOURCE_ENERGY] > 0) {
             const link = sourceDumpLink(this.room, source, container);
             if (link && link.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {

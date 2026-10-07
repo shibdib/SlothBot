@@ -545,8 +545,12 @@ function runRoomPhases(room, lastRun, ctx, report) {
     }
 
     safeRun(PHASE.ANCHORS, () => {
-        if (room.memory && room.memory.dynamicLayout
-            && room.controller && room.controller.level >= (typeof BUNKER_LEVEL === 'number' ? BUNKER_LEVEL : 6)) {
+        let atSeal = false;
+        try {
+            atSeal = require('planGeomRamparts').roomAllowsBunkerPerimeter(room);
+        } catch (e) { /* optional */
+        }
+        if (room.memory && room.memory.dynamicLayout && atSeal) {
             try {
                 const geom = require('planGeomRamparts');
                 if (!geom.hasPerimeterSpots(room.name) && !geom.perimeterFailIsCurrent(room)) {

@@ -642,8 +642,23 @@ function colonyRemoteBuilderTotal(colonyName) {
         + countQueuedRemoteBuilders(colonyName);
 }
 
+function extraClaimHoldsRemoteBuilders(room) {
+    try {
+        if (!require('planUtils').isExtraClaimRoom()) return false;
+    } catch (e) {
+        if (!(typeof MY_ROOMS !== 'undefined' && MY_ROOMS && MY_ROOMS.length > 1)) return false;
+    }
+    if (room.storage) return false;
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        if (sites[i].structureType === STRUCTURE_STORAGE) return false;
+    }
+    return true;
+}
+
 function handleRemoteBuilder(room) {
     if (room.memory.remotePenalty || Game.cpu.bucket < BUCKET_MAX * 0.35) return;
+    if (extraClaimHoldsRemoteBuilders(room)) return;
     const colony = room.name;
     const remoteTargets = ROOM_REMOTE_TARGETS[colony];
     if (!remoteTargets || !remoteTargets.length) return;

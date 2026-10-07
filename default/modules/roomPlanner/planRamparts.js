@@ -1028,7 +1028,7 @@ function ensurePerimeterSites(room, options = {}) {
                 reason: 'rcl_too_low',
                 rcl: room.controller && room.controller.level,
                 roomLevel: room.level,
-                bunkerLevel: BUNKER_LEVEL,
+                allowsPerimeter: false,
                 placed: 0,
             });
         }
@@ -1387,7 +1387,6 @@ function perimeterRevStale(room) {
  * incomplete seals with zero sites until a lucky auxiliary layout turn re-inited.
  */
 function ensureAllIncompletePerimetersDirect() {
-    if (typeof BUNKER_LEVEL === 'undefined') return 0;
     // Skip every other tick when bucket is healthy; harder skip when low.
     const bucket = Game.cpu && Game.cpu.bucket != null ? Game.cpu.bucket : 10000;
     if (bucket < 2000 && Game.time % 5 !== 0) return 0;
@@ -1798,7 +1797,6 @@ let perimeterEnsureCursor = 0;
  * @returns {number} sites placed (approx)
  */
 function ensureAllIncompletePerimeters() {
-    if (typeof BUNKER_LEVEL === 'undefined') return 0;
     const bucket = Game.cpu && Game.cpu.bucket != null ? Game.cpu.bucket : 10000;
     if (bucket < 2000 && Game.time % 5 !== 0) return 0;
     if (bucket < 5000 && Game.time % 3 !== 0) return 0;

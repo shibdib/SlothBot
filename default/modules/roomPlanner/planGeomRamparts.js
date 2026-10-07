@@ -35,6 +35,7 @@ const {
     canPlaceConstructionSite, tryCreateConstructionSite, canPlaceConstructedWall,
     filterPerimeterBarrierSpots, isPerimeterPlanTile, roomConstructionSiteBudget,
     isNaturalUnbuildableTile, isSiteDenylisted,
+    isExtraClaimRoom, roomHasHostileNeighbor,
 } = require('planUtils');
 
 const PERIMETER_ORPHAN_EXIT_CLEARANCE = 5;
@@ -1681,7 +1682,7 @@ function getProtectedAreaBounds(layout, room) {
 }
 
 function shouldComputeBunkerRampartSpots(room) {
-    return !!(room.controller && room.controller.level >= BUNKER_LEVEL && room.hub);
+    return roomAllowsBunkerPerimeter(room);
 }
 
 const parsedSpotsCache = {};
@@ -1720,7 +1721,7 @@ function auditRampartRecalc(room, layout) {
         controllerLevel: room.controller && room.controller.level,
         roomLevel: room.level,
         energyCapacity: room.energyCapacityAvailable,
-        bunkerLevelRequired: BUNKER_LEVEL,
+        allowsPerimeter: roomAllowsBunkerPerimeter(room),
         hasHub: !!room.hub,
         bunkerHub: room.memory.bunkerHub,
         canCompute: shouldComputeBunkerRampartSpots(room),
@@ -1822,10 +1823,32 @@ function auditOrphanBarriers(room) {
     return {count: orphans.length, orphans, perimeterSpots: newSpots.length};
 }
 
+/**
+ * Seal when we can defend it. Quiet first room waits until RCL6; extra claims
+ * start at 5; a hostile neighbor or player-scale threat starts at 4.
+ */
+function roomAllowsBunkerPerimeter(room) {
+    if (!room || !room.controller || !room.controller.my) return false;
+    if (!(room.spawns && room.spawns.length)) return false;
+    if (!(room.towers && room.towers.length)) return false;
+    let hub = room.hub;
+    if (!hub) {
+        try {
+            hub = require('planDoc').getHub(room);
+        } catch (e) {
+            hub = room.memory && room.memory.bunkerHub;
+        }
+    }
+    if (!hub) return false;
+    const rcl = room.controller.level || 0;
+    if (rcl < 4) return false;
+    if (roomHasHostileNeighbor(room)) return true;
+    if (isExtraClaimRoom()) return rcl >= 5;
+    return rcl >= 6;
+}
+
 function bunkerLevelAllowsPerimeter(room) {
-    const rcl = room.controller && room.controller.level;
-    if (rcl != null) return rcl >= BUNKER_LEVEL;
-    return !!(room.level >= BUNKER_LEVEL);
+    return roomAllowsBunkerPerimeter(room);
 }
 
 function shouldBuildPerimeterTile(pos, room) {
@@ -2292,6 +2315,7 @@ module.exports = {
     isOnPerimeterPlanTile,
     isPerimeterHolePlaceable,
     bunkerLevelAllowsPerimeter,
+    roomAllowsBunkerPerimeter,
     shouldComputeBunkerRampartSpots,
     getBuiltBarrierKeySet,
     invalidateRampartSpots,

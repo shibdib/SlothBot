@@ -73,7 +73,6 @@ global.SELL_ENERGY = false;
 
 // Room Build
 // Rampart levels
-global.BUNKER_LEVEL = 6;
 global.SPECIAL_RAMPARTS = 8; // What level do we build ramparts on important structures/controller/sources/on-ramps
 global.PROTECT_STRUCTURES = true; // Rampart significant structures (tied to the above)
 global.PROTECT_CONTROLLER = true; // Build ramparts around the controller
