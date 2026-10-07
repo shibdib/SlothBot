@@ -12,6 +12,7 @@ const {
     isColonyEarlyRush,
     liveControllerLink,
     liveControllerContainer,
+    roomHasLiveTowTruck,
 } = require('bodyHelpers');
 const {getRegenSourceOperatorForRoom} = require('powerSpec');
 const {ENERGY_ACCRUAL_FLOOR, upgraderFeedWorkCap, usableEnergyState} = require('spawnFlow');
@@ -604,23 +605,18 @@ function buildShuttle(gen) {
 }
 
 function buildStationaryHarvester(gen) {
-    const maxWork = Math.max(1, Math.floor((gen.energyAmount - BODYPART_COST[CARRY]) / BODYPART_COST[WORK]));
     const recovery = roomInSpawnRecovery(gen.room, gen.creepInfo);
-    // Early drones (2–4 MOVE) cannot pull a 5W harvester. Cheap recovery
-    // haulers are loaded filling the spawn, so they never tow. Walk until
-    // a real truck exists.
-    const move = (isColonyEarlyRush(gen.room) || recovery || gen.room.level < 2) ? 1 : 0;
+    // 0-MOVE once a drone/shuttle/hauler can pull 5W+1C. Walk only when that
+    // truck is missing (or RCL1, before stationary harvest is queued).
+    const move = (gen.room.level < 2 || !roomHasLiveTowTruck(gen.room)) ? 1 : 0;
+    const moveCost = move ? BODYPART_COST[MOVE] : 0;
+    const maxWork = Math.max(1, Math.floor((gen.energyAmount - BODYPART_COST[CARRY] - moveCost) / BODYPART_COST[WORK]));
     if (recovery || gen.room.level < 2) {
-        const work = Math.max(1, Math.floor((gen.energyAmount - BODYPART_COST[CARRY] - BODYPART_COST[MOVE]) / BODYPART_COST[WORK]));
-        return {work, carry: 1, move};
+        return {work: maxWork, carry: 1, move};
     }
     const baseSaturation = Math.ceil(SOURCE_ENERGY_CAPACITY / (HARVEST_POWER * ENERGY_REGEN_TIME));
     let work = Math.min(harvestWorkParts(gen.room), maxWork);
     work = Math.min(Math.max(baseSaturation, work), maxWork);
-    if (move) {
-        const walkMax = Math.max(1, Math.floor((gen.energyAmount - BODYPART_COST[CARRY] - BODYPART_COST[MOVE]) / BODYPART_COST[WORK]));
-        work = Math.min(work, walkMax);
-    }
     return {work, carry: 1, move};
 }
 
