@@ -44,10 +44,10 @@ Object.assign(TerminalControl.prototype, {
             Memory._banker.spendingAccount = getSpendingAccount();
         }
 
-        const looksLikeHub = Memory._banker.marketHub === roomName;
-        // Only the hub force-rebuilds. Pressured satellites reuse the plan (25-tick TTL).
-        if (looksLikeHub || !state.ledger) getLedger(true);
-        else getLedger();
+        // 25-tick ledger TTL. executeTransfer clamps to live terminal.store,
+        // so a stale plan cannot oversend. Force-rebuild used to bill 50–78
+        // as ldgr whenever the hub (or a pressured hub on a 5-tick cadence) ran.
+        getLedger();
 
         const hub = isMarketHub(roomName);
         const seasonNoMarket = typeof IS_SEASON !== 'undefined' && IS_SEASON;

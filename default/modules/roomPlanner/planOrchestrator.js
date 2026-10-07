@@ -155,7 +155,7 @@ function needsEarlyEconomy(room) {
                 result = true;
             }
         }
-        if (!result && level >= 3) {
+        if (!result && level >= 2) {
             const sources = room.sources || [];
             for (let i = 0; i < sources.length; i++) {
                 const s = sources[i];

@@ -130,18 +130,12 @@ function getRoomResourceDemand(room, resource) {
     return need;
 }
 
-function inboundMineralEquivalent(roomName, resource, transfers) {
-    const {getInboundPlannedAmount} = require('termMarket');
-    let total = getInboundPlannedAmount(roomName, resource, transfers);
+function inboundMineralEquivalent(roomName, resource) {
+    let total = inboundOf(roomName, resource);
     if (!BASE_MINERALS.includes(resource) && resource !== RESOURCE_GHODIUM) return total;
-    const {buildEquivalenceMap} = require('termNetwork');
-    const eq = buildEquivalenceMap();
-    for (const product in eq) {
-        const entries = eq[product];
-        for (let i = 0; i < entries.length; i++) {
-            if (entries[i].base !== resource) continue;
-            total += getInboundPlannedAmount(roomName, product, transfers) * entries[i].ratio;
-        }
+    const forms = compressedFormsOf(resource);
+    for (let i = 0; i < forms.length; i++) {
+        total += inboundOf(roomName, forms[i].product) * forms[i].ratio;
     }
     return total;
 }
@@ -320,9 +314,25 @@ function scoreTransfer(need, cost, bonus = 0) {
     return need / (1 + cost) + bonus;
 }
 
+let inboundIndex = null;
+
+function resetInboundIndex() {
+    inboundIndex = Object.create(null);
+}
+
+function inboundOf(roomName, resource) {
+    if (!inboundIndex || !roomName || !resource) return 0;
+    const bag = inboundIndex[roomName];
+    return (bag && bag[resource]) || 0;
+}
+
 function addTransfer(transfers, transfer) {
     if (transfer.amount < minSendAmount(transfer.resource)) return;
     transfers.push(transfer);
+    if (!inboundIndex) inboundIndex = Object.create(null);
+    let bag = inboundIndex[transfer.to];
+    if (!bag) bag = inboundIndex[transfer.to] = Object.create(null);
+    bag[transfer.resource] = (bag[transfer.resource] || 0) + transfer.amount;
 }
 
 function planResourceTransfers(transfers, resource, profiles, options = {}) {
@@ -335,7 +345,7 @@ function planResourceTransfers(transfers, resource, profiles, options = {}) {
         const demand = getRoomResourceDemand(room, resource);
         if (!demand) continue;
         const effective = getRoomEffective(room, resource);
-        const inbound = inboundMineralEquivalent(profile.name, resource, transfers);
+        const inbound = inboundMineralEquivalent(profile.name, resource);
         const need = demand - effective - inbound;
         if (need < RESOURCE_SEND_MIN) continue;
         deficits.push({name: profile.name, need, demand});
@@ -399,17 +409,25 @@ function planResourceTransfers(transfers, resource, profiles, options = {}) {
     }
 }
 
+let formsByBase = null;
+
 function compressedFormsOf(base) {
-    const {buildEquivalenceMap} = require('termNetwork');
-    const eq = buildEquivalenceMap();
-    const out = [];
-    for (const product in eq) {
-        const entries = eq[product];
-        for (let i = 0; i < entries.length; i++) {
-            if (entries[i].base === base) out.push({product, ratio: entries[i].ratio});
+    if (!formsByBase) {
+        formsByBase = Object.create(null);
+        const {buildEquivalenceMap} = require('termNetwork');
+        const eq = buildEquivalenceMap();
+        for (const product in eq) {
+            const entries = eq[product];
+            for (let i = 0; i < entries.length; i++) {
+                const b = entries[i].base;
+                if (!b) continue;
+                let list = formsByBase[b];
+                if (!list) list = formsByBase[b] = [];
+                list.push({product, ratio: entries[i].ratio});
+            }
         }
     }
-    return out;
+    return formsByBase[base] || [];
 }
 
 function planUrgentTransfers(transfers, ledger, profiles) {
@@ -916,14 +934,13 @@ function planAllyTransfers(transfers, ledger, profiles) {
     }
 }
 
-function listCoreWarehouses(profiles, resource, transfers) {
-    const {getInboundPlannedAmount} = require('termMarket');
+function listCoreWarehouses(profiles, resource) {
     const dests = [];
     for (const profile of profiles) {
         const room = Game.rooms[profile.name];
         if (!room?.terminal || !isCoreRoom(room)) continue;
         if (!canUseTerminal(profile.name) || isRoomCapacityPressured(room)) continue;
-        const inbound = getInboundPlannedAmount(profile.name, resource, transfers);
+        const inbound = inboundOf(profile.name, resource);
         const destFree = room.terminal.store.getFreeCapacity(resource) - inbound;
         if (destFree < RESOURCE_SEND_MIN) continue;
         dests.push({name: profile.name, free: destFree});
@@ -967,7 +984,7 @@ function planHubConsolidation(transfers, ledger, profiles) {
             const amount = getTerminalExportable(room, resource, evacuate);
             if (amount < RESOURCE_SEND_MIN) continue;
 
-            const dests = listCoreWarehouses(profiles, resource, transfers);
+            const dests = listCoreWarehouses(profiles, resource);
             let dest = pickNearestWarehouse(profile.name, dests);
             if (!dest && fallbackHub && fallbackHub !== profile.name) {
                 const hubRoom = Game.rooms[fallbackHub];
@@ -1005,7 +1022,6 @@ function planHubConsolidation(transfers, ledger, profiles) {
  * market fire-sales while an owned room has free terminal capacity.
  */
 function planPressureTransfers(transfers, profiles) {
-    const {getInboundPlannedAmount} = require('termMarket');
     const pressured = [];
     for (const profile of profiles) {
         const room = Game.rooms[profile.name];
@@ -1042,7 +1058,7 @@ function planPressureTransfers(transfers, profiles) {
                 if (!destRoom?.terminal || !canUseTerminal(profile.name)) continue;
                 if (isRoomCapacityPressured(destRoom)) continue;
 
-                const inbound = getInboundPlannedAmount(profile.name, resource, transfers);
+                const inbound = inboundOf(profile.name, resource);
                 const destFree = destRoom.terminal.store.getFreeCapacity(resource) - inbound;
                 if (destFree < destFreeMin) continue;
 
@@ -1203,6 +1219,7 @@ function planEnergyRescue(transfers, profiles) {
 }
 
 function planTransfers(ledger) {
+    resetInboundIndex();
     const profiles = MY_ROOMS
         .map(name => Game.rooms[name])
         .filter(room => room && room.terminal)

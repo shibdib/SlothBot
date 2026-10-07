@@ -9,7 +9,7 @@
  */
 
 
-const {getRoomKeepAmount, getPressureProtectAmount} = require('termKeep');
+const {getRoomKeepAmount, getPressureProtectAmount, warehouseAmount} = require('termKeep');
 const {
     canEmpireSell: empireCanSell,
     getEffectiveSupply,
@@ -64,7 +64,7 @@ Object.assign(TerminalControl.prototype, {
             const room = Game.rooms[name];
             if (!room) continue;
             if (room.memory.producingBoost === resource) {
-                reserve += Math.max(0, BOOST_AMOUNT(room, resource) - room.store(resource));
+                reserve += Math.max(0, BOOST_AMOUNT(room, resource) - warehouseAmount(room, resource));
             }
             for (const lab of room.labs || []) {
                 if (lab.memory?.itemNeeded === resource) {
@@ -127,7 +127,7 @@ Object.assign(TerminalControl.prototype, {
         const protect = getPressureProtectAmount(terminal.room, resource);
         if (!isFinite(protect)) return 0;
 
-        const roomTotal = terminal.room.store(resource) || 0;
+        const roomTotal = warehouseAmount(terminal.room, resource) || 0;
         const roomSurplus = Math.max(0, roomTotal - protect);
         if (roomSurplus < 100) return 0;
         const outsideTerminal = Math.max(0, roomTotal - inTerminal);

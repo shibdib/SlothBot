@@ -1032,6 +1032,42 @@ function findBestContainerPos(source) {
     return bestPos;
 }
 
+function parkedSourceHarvester(source) {
+    if (!source || !source.pos) return null;
+    const room = Game.rooms[source.pos.roomName];
+    const creeps = room && room.myCreeps;
+    if (!creeps || !creeps.length) return null;
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || c.spawning || !c.memory) continue;
+        if (c.memory.role !== 'stationaryHarvester') continue;
+        const assigned = (c.memory.other && c.memory.other.source) || c.memory.source;
+        if (assigned !== source.id) continue;
+        if (c.pos && c.pos.isNearTo(source)) return c;
+    }
+    return null;
+}
+
+/**
+ * Prefer a parked harvester's tile so a 0-MOVE miner does not need a retow
+ * onto the pad. Fall back to the scored best tile.
+ * @param {Source} source
+ * @returns {RoomPosition|undefined}
+ */
+function preferredSourceContainerPos(source) {
+    const best = findBestContainerPos(source);
+    const parked = parkedSourceHarvester(source);
+    if (!parked || !parked.pos) return best;
+    const pos = parked.pos;
+    if (!pos.isNearTo(source) || (pos.checkForWall && pos.checkForWall())) return best;
+    if (pos.checkForObstacleStructure && pos.checkForObstacleStructure()) return best;
+    const site = pos.checkForConstructionSites && pos.checkForConstructionSites();
+    if (site && site.structureType !== STRUCTURE_CONTAINER && site.structureType !== STRUCTURE_ROAD) {
+        return best;
+    }
+    return pos;
+}
+
 function determineTowerDamage(range) {
     if (range <= TOWER_OPTIMAL_RANGE) return TOWER_POWER_ATTACK;
     const falloff = typeof TOWER_FALLOFF === 'number' ? TOWER_FALLOFF : 0.75;
@@ -1662,6 +1698,7 @@ module.exports = {
     isRoadPlaceable,
 
     findBestContainerPos,
+    preferredSourceContainerPos,
 
     determineTowerDamage,
 

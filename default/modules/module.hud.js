@@ -345,7 +345,9 @@ class HUD {
         const spendDetail = `upg ${diag.upgradeExpense} · drn ${diag.maintenanceExpense || diag.droneExpense || 0} · spn ${diag.spawnExpense} · mil ${diag.militarySpawnExpense || 0}`;
 
         this.drawHudSeparator(room, x, y, width);
-        this.drawHudRowSplit(room, x, y, width, 'Income', `+${info.income}/t`, `harv ${diag.statHarv} · rem ${diag.remoteHarv}`, {
+        const pot = (info && info.harvestPot) || diag.harvestPot;
+        const potBit = pot ? ` · ${info.income}/${Math.round(pot)}` : '';
+        this.drawHudRowSplit(room, x, y, width, 'Income', `+${info.income}/t`, `harv ${diag.statHarv} · rem ${diag.remoteHarv}${potBit}`, {
             leftColor: '#5dade2', valueColor: '#5dade2', subColor: '#607080'
         });
         y += rowH;

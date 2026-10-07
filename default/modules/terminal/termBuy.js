@@ -25,7 +25,7 @@ const {
     maxBarBuyPrice
 } = require('termMarket');
 const {hasRoomOrder, recordCreatedOrder, ordersFor} = require('termCache');
-const {empireHasSpareBoostType} = require('termKeep');
+const {empireHasSpareBoostType, warehouseAmount} = require('termKeep');
 const FactoryControl = require('module.factoryController');
 
 const TerminalControl = require('termClass');
@@ -276,7 +276,7 @@ Object.assign(TerminalControl.prototype, {
 
         // CRIT only. LOW rooms unpack batteries / take empire energy instead of locking credits.
         if (BUY_ENERGY && !terminal.room.energyState && Game.market.credits > BUY_ENERGY_CREDIT_BUFFER
-            && terminal.room.store(RESOURCE_BATTERY) < FactoryControl.batteryBatchCost()) {
+            && warehouseAmount(terminal.room, RESOURCE_BATTERY) < FactoryControl.batteryBatchCost()) {
             const energyHist = latestMarketHistory(RESOURCE_ENERGY);
             const histAvg = parseFloat(energyHist.median) || parseFloat(energyHist.avg) || 1;
             const currentEnergyBuyOrders = ordersFor(RESOURCE_ENERGY, ORDER_BUY, true).filter(o => o.remainingAmount >= 500);

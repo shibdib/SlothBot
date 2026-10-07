@@ -159,6 +159,8 @@ class StateManager {
         const renewalExp = global.prevTickRenewalEnergyExpense ? (global.prevTickRenewalEnergyExpense[room.name] || 0) : 0;
         const nukeExp = global.prevTickNukeEnergyExpense ? (global.prevTickNukeEnergyExpense[room.name] || 0) : 0;
         const factoryExp = global.prevTickFactoryEnergyExpense ? (global.prevTickFactoryEnergyExpense[room.name] || 0) : 0;
+        const powerExp = global.prevTickPowerEnergyExpense ? (global.prevTickPowerEnergyExpense[room.name] || 0) : 0;
+        const boostExp = global.prevTickBoostEnergyExpense ? (global.prevTickBoostEnergyExpense[room.name] || 0) : 0;
         const expense = Math.round(snap.expense) + spawnExpense + militarySpawnExpense;
         const spareIncome = income - expense;
         const flowSpare = spareIncome + militarySpawnExpense;
@@ -175,6 +177,7 @@ class StateManager {
         room.energyInfo = {
             income, expense, spareIncome, flowSpare, trend, upgraderDuty, flowStressed, militarySpawnExpense,
             upgrade: Math.round(roomSnap.upgrade),
+            harvestPot: Math.round(snap.harvestPot || 0),
         };
 
         const offset = energyTracker.roomSlot(room.name, 5);
@@ -194,8 +197,14 @@ class StateManager {
             renewalExpense: renewalExp,
             nukeExpense: nukeExp,
             factoryExpense: factoryExp,
+            powerExpense: powerExp,
+            boostExpense: boostExp,
             militarySpawnExpense,
             samples: snap.samples || 0,
+            harvestPot: Math.round(snap.harvestPot || 0),
+            idleSources: snap.idleSources || 0,
+            harvestHome: Math.round(roomSnap.income || 0),
+            lastFlow: roomSnap.last || undefined,
         };
 
         const combatReady = isLiveCombatReady(room);
@@ -279,7 +288,7 @@ class StateManager {
             const goalType = room.level === 6 ? 1 : room.level === 7 ? 2 : 0;
             funnelRequests.push({
                 goalType: goalType,
-                maxAmount: Math.min((room.controller.progressTotal - room.controller.progress) - room.energy, 200000),
+                maxAmount: Math.min((room.controller.progressTotal - room.controller.progress) - warehouseAmount(room, RESOURCE_ENERGY), 200000),
                 timeout: Game.time + CREEP_LIFE_TIME,
                 roomName: room.name,
                 terminal: true

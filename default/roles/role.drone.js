@@ -3,7 +3,10 @@
  */
 
 const profiler = require("tools.profiler");
-const {isCriticalBuildStructureType, roomHasCriticalBuildSites, roomMissingUpgradePad} = require('bodyHelpers');
+const {
+    isCriticalBuildStructureType, roomHasCriticalBuildSites, roomMissingUpgradePad,
+    isSourcePadConstructionSite, droneDefersSourcePadSites,
+} = require('bodyHelpers');
 const {towerFillFloor, closestTowerUnder, lowestTowerUnder, TOWER_FILL_URGENT} = require('spawnFlow');
 const {rebuildIsSafe} = require('hcAuxiliaryOps');
 
@@ -548,10 +551,13 @@ function droneRoomFlags(room) {
     let hasBuilderWork = false;
     let spawnTowerSites = false;
     const sites = room.constructionSites || [];
+    const deferSourcePads = droneDefersSourcePadSites(room);
     for (let i = 0; i < sites.length; i++) {
         const t = sites[i].structureType;
-        if (t !== STRUCTURE_WALL && t !== STRUCTURE_RAMPART) hasBuilderWork = true;
         if (t === STRUCTURE_SPAWN || t === STRUCTURE_TOWER) spawnTowerSites = true;
+        if (t === STRUCTURE_WALL || t === STRUCTURE_RAMPART) continue;
+        if (deferSourcePads && isSourcePadConstructionSite(room, sites[i])) continue;
+        hasBuilderWork = true;
     }
     const harvestSitters = assignHarvestSitters(room);
     const praiseCapId = pickRcl2PraiseDrone(room, hasBuilderWork, harvestSitters);

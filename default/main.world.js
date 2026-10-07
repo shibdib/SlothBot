@@ -77,6 +77,8 @@ class World {
         rollEnergyExpense('renewal', 'prevTickRenewalEnergyExpense', 'renewalEnergyExpense');
         rollEnergyExpense('nuke', 'prevTickNukeEnergyExpense', 'nukeEnergyExpense');
         rollEnergyExpense('factory', 'prevTickFactoryEnergyExpense', 'factoryEnergyExpense');
+        rollEnergyExpense('power', 'prevTickPowerEnergyExpense');
+        rollEnergyExpense('boost', 'prevTickBoostEnergyExpense');
 
         // Season 11 Thorium/reactor pipeline (no-op off shardSeason).
         season.run();
@@ -142,6 +144,14 @@ class World {
         try {
             require('hcReadiness').noteTickCpu();
         } catch (e) { /* ignore */
+        }
+
+        // Spawn/power/terminal bags for this tick are full. Fold into the hourly
+        // digest after the economy has actually spent.
+        try {
+            energyTracker.finishTick();
+        } catch (e) {
+            log.e(`energyTracker.finishTick failed: ${e.stack || e}`);
         }
     }
 

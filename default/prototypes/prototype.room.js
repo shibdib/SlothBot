@@ -261,6 +261,19 @@ Object.defineProperty(Room.prototype, 'impassibleStructures', {
     configurable: true
 });
 
+function warehouseResource(room, resource) {
+    if (!room.storage && !room.terminal) {
+        return room.store(resource, true) || 0;
+    }
+    try {
+        return require('termKeep').warehouseAmount(room, resource) || 0;
+    } catch (e) {
+        return ((room.storage && room.storage.store[resource]) || 0)
+            + ((room.terminal && room.terminal.store[resource]) || 0)
+            + ((room.factory && room.factory.store[resource]) || 0);
+    }
+}
+
 const ENERGY_STATE_CACHE = {};
 const ENERGY_STATE_CACHE_TTL = 25;
 Object.defineProperty(Room.prototype, 'energyState', {
@@ -284,8 +297,19 @@ Object.defineProperty(Room.prototype, 'energyState', {
             return this._energyStateCached;
         }
 
-        const batteryEquiv = Math.floor((this.store(RESOURCE_BATTERY) / 50) * 600 * 0.9);
-        let energy = this.rawEnergy + batteryEquiv;
+        // Pre-storage rooms cannot hit the 125k stockpile target. Score spawn fill
+        // so shuttles/upgraders are not reboot-capped the tick 20 extensions finish.
+        // Do this before warehouse/store so a 26-room shuffle does not scan creeps.
+        if (!this.storage && !this.terminal) {
+            const cap = this.energyCapacityAvailable || SPAWN_ENERGY_CAPACITY;
+            const avail = this.energyAvailable || 0;
+            if (avail >= cap * 0.9 || cap <= SPAWN_ENERGY_CAPACITY) this._energyState = 3;
+            else if (avail >= cap * 0.5) this._energyState = 2;
+            else if (avail >= SPAWN_ENERGY_CAPACITY) this._energyState = 1;
+            else this._energyState = 0;
+        } else {
+            const batteryEquiv = Math.floor((warehouseResource(this, RESOURCE_BATTERY) / 50) * 600 * 0.9);
+            let energy = warehouseResource(this, RESOURCE_ENERGY) + batteryEquiv;
         let target;
         try {
             target = require('module.colonyProfile').stockpileTarget(this);
@@ -297,16 +321,7 @@ Object.defineProperty(Room.prototype, 'energyState', {
                 : Math.max(this.level * 31250, Math.min(Math.round(upgradeCost * progressFraction) * 0.7, STORAGE_CAPACITY * 0.5));
         }
 
-        // Pre-storage rooms cannot hit the 125k stockpile target. Score spawn fill
-        // so shuttles/upgraders are not reboot-capped the tick 20 extensions finish.
-        if (!this.storage && !this.terminal) {
-            const cap = this.energyCapacityAvailable || SPAWN_ENERGY_CAPACITY;
-            const avail = this.energyAvailable || 0;
-            if (avail >= cap * 0.9 || cap <= SPAWN_ENERGY_CAPACITY) this._energyState = 3;
-            else if (avail >= cap * 0.5) this._energyState = 2;
-            else if (avail >= SPAWN_ENERGY_CAPACITY) this._energyState = 1;
-            else this._energyState = 0;
-        } else if (energy > target * 1.5) this._energyState = 3;
+            if (energy > target * 1.5) this._energyState = 3;
         else if (energy >= target) this._energyState = 2;
         else if (energy > target * 0.5) this._energyState = 1;
         else this._energyState = 0;
@@ -332,6 +347,7 @@ Object.defineProperty(Room.prototype, 'energyState', {
                 const idx = requests.findIndex(r => r.resourceType === RESOURCE_ENERGY && r.roomName === this.name);
                 if (idx !== -1) requests.splice(idx, 1);
             }
+        }
         }
 
         ENERGY_STATE_CACHE[this.name] = {state: this._energyState, tick: Game.time};
@@ -566,7 +582,8 @@ Object.defineProperty(Room.prototype, 'energy', {
     get: function () {
         if (this._energyTick !== Game.time) {
             this._energyTick = Game.time;
-            this._energy = this.store(RESOURCE_ENERGY, true) + ((this.store(RESOURCE_BATTERY) / 50) * 600);
+            this._energy = warehouseResource(this, RESOURCE_ENERGY)
+                + ((warehouseResource(this, RESOURCE_BATTERY) / 50) * 600);
         }
         return this._energy;
     },
@@ -578,7 +595,7 @@ Object.defineProperty(Room.prototype, 'rawEnergy', {
     get: function () {
         if (this._rawEnergyTick !== Game.time) {
             this._rawEnergyTick = Game.time;
-            this._rawEnergy = this.store(RESOURCE_ENERGY, true);
+            this._rawEnergy = warehouseResource(this, RESOURCE_ENERGY);
         }
         return this._rawEnergy;
     },

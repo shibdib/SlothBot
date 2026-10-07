@@ -608,7 +608,7 @@ function economySiteReserve(room) {
             need++;
         }
     }
-    if (level >= 3) {
+    if (level >= 2) {
         const sources = room.sources || [];
         for (let i = 0; i < sources.length; i++) {
             const s = sources[i];

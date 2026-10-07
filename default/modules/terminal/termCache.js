@@ -11,6 +11,7 @@
 
 const state = require('termState');
 const {buildEquivalenceMap} = require('termNetwork');
+const {warehouseBag} = require('termKeep');
 
 
 const GLOBAL_ORDERS_TTL = 250;
@@ -141,9 +142,10 @@ function derivedCommodityTotals(room) {
     if (!room) return Object.create(null);
     if (room._derivedCommodityTick === Game.time) return room._derivedCommodity;
     const equivalence = buildEquivalenceMap();
+    const bag = warehouseBag(room);
     const totals = Object.create(null);
     for (const product of Object.keys(equivalence)) {
-        const qty = room.store(product) || 0;
+        const qty = (bag && bag[product]) || 0;
         if (!qty) continue;
         const entries = equivalence[product];
         for (let i = 0; i < entries.length; i++) {

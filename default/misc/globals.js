@@ -1783,7 +1783,10 @@ let globals = function () {
     // Memory blob still costs CPU even with the parse-skip hack.
     global.ROOM_HEAP = CACHE.ROOM_HEAP = {};
     global.CREEP_HEAP = CACHE.CREEP_HEAP = {};
-    global.ENERGY_EXPENSE = CACHE.ENERGY_EXPENSE = {terminal: {}, renewal: {}, nuke: {}, factory: {}};
+    global.ENERGY_EXPENSE = CACHE.ENERGY_EXPENSE = {
+        terminal: {}, renewal: {}, nuke: {}, factory: {},
+        power: {}, boost: {}, spawn: {}, military: {},
+    };
     global.HUD_DATA = CACHE.HUD_DATA = {};
     global.ERROR_LOGS = CACHE.ERROR_LOGS = [];
     global.DEFENSE_ALERTS = CACHE.DEFENSE_ALERTS = {};

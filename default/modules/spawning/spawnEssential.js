@@ -8,8 +8,7 @@ const spawnState = require('spawnState');
 const {getFlowContext, spawnEnergyState, usableEnergyState} = require('spawnFlow');
 const {getCreepCount} = require('spawnCounts');
 const {queueCreepIfNeeded, clearRoomRoleQueue} = require('spawnQueue');
-const {empireOpsPaused} = require('hcReadiness');
-const {planShuttleForSource, planUpgraderNeed, planEarlyDroneNeed} = require('bodyEconomic');
+const {planShuttleForSource, planUpgraderNeed, planEarlyDroneNeed, DUMP_BACKLOG_SPAWN} = require('bodyEconomic');
 const {
     roomHasCriticalBuildSites,
     roomNeedsSpawnReboot,
@@ -29,6 +28,28 @@ const DEFENDER_MAX = 6;
 const PLAYER_HOSTILE_PARTS = [ATTACK, RANGED_ATTACK, WORK, CLAIM];
 // Same lead as defense.js safeModeManager. Enough ticks to form a real wave.
 const SAFEMODE_DEFENDER_LEAD = 750;
+
+// ---------------------------------------------------------------------------
+// Queue helpers
+// ---------------------------------------------------------------------------
+
+function liveLink(id) {
+    if (!id) return null;
+    const obj = Game.getObjectById(id);
+    return (obj && obj.structureType === STRUCTURE_LINK) ? obj : null;
+}
+
+function queueRoleOrClear(spawnInfo) {
+    if (spawnInfo.numberNeeded > 0) {
+        queueCreepIfNeeded(spawnInfo);
+        return;
+    }
+    if (spawnInfo.room) clearRoomRoleQueue(spawnInfo.room.name, spawnInfo.role);
+}
+
+// ---------------------------------------------------------------------------
+// Defenders
+// ---------------------------------------------------------------------------
 
 function creepHasDefenseParts(creep) {
     if (!creep) return false;
@@ -54,18 +75,25 @@ function intelIsOtherPlayerHold(intel) {
     return false;
 }
 
-function intelArmedThreat(intel) {
-    // A neighbor owned by someone else always has armed creeps. That garrison
-    // is not an incoming attack on this room.
+function intelOwnRoomThreat(intel) {
     if (!intel || intelIsOtherPlayerHold(intel)) return false;
     return (intel.threatLevel || 0) >= 2;
 }
 
-function adjacentArmedThreat(room) {
+// Matches defense.js earlyWarning. Invaders in an adjacent remote are threat 2
+// and belong to border patrol, not a home-room defender.
+function intelIncomingNeighborThreat(intel) {
+    if (!intel || intelIsOtherPlayerHold(intel)) return false;
+    const threat = intel.threatLevel || 0;
+    if (threat >= 3) return true;
+    return threat >= 2 && intel.owner === MY_USERNAME;
+}
+
+function adjacentIncomingThreat(room) {
     const exits = Game.map.describeExits(room.name);
     if (!exits) return false;
     for (const dir in exits) {
-        if (intelArmedThreat(INTEL[exits[dir]])) return true;
+        if (intelIncomingNeighborThreat(INTEL[exits[dir]])) return true;
     }
     return false;
 }
@@ -74,12 +102,12 @@ function liveDefenseThreat(room) {
     if ((room.memory.defenseCooldown || 0) > Game.time) return true;
     if (room.memory.dangerousAttack) return true;
     if (countArmedHostiles(room) > 0) return true;
-    return intelArmedThreat(INTEL[room.name]);
+    return intelOwnRoomThreat(INTEL[room.name]);
 }
 
 function neighborDefenseThreat(room) {
     if (room.memory.earlyWarning) return true;
-    return adjacentArmedThreat(room);
+    return adjacentIncomingThreat(room);
 }
 
 function comfortableOwnSafeMode(room) {
@@ -132,15 +160,20 @@ function queueRoomDefenders(room) {
     }
     const liveAttack = countArmedHostiles(room) > 0 || room.memory.dangerousAttack;
     // Boosts change the queue key; drop the other variant first.
+    // Cooldown/intel after the fight is one unboosted body, not a boosted wave.
     clearRoomRoleQueue(room.name, 'defender');
     queueCreepIfNeeded({
         room, role: 'defender',
         priority: liveAttack ? PRIORITIES.hauler
             : (live ? PRIORITIES.defender : PRIORITIES.borderPatrol),
-        numberNeeded: live ? defenderCountFor(room) : 1,
-        misc: live ? {boosts: [ATTACK, RANGED_ATTACK]} : {}
+        numberNeeded: liveAttack ? defenderCountFor(room) : 1,
+        misc: liveAttack ? {boosts: [ATTACK, RANGED_ATTACK]} : {}
     });
 }
+
+// ---------------------------------------------------------------------------
+// Wallers
+// ---------------------------------------------------------------------------
 
 function rampartHitsFloor() {
     return typeof RAMPART_BOOTSTRAP_HITS === 'number' ? RAMPART_BOOTSTRAP_HITS : 3000;
@@ -174,6 +207,50 @@ function wallerThickenHits(rcl, spendState) {
     if (spendState >= 2) return 200000;
     return rampartSafeHits();
 }
+
+function resolveWallerNeed(room, barrierSites, spareIncome) {
+    const bunkerLevel = typeof BUNKER_LEVEL === 'number' ? BUNKER_LEVEL : 6;
+    if (!room.controller || room.controller.level < bunkerLevel) {
+        return {wallerCount: 0, urgentWalls: false, pumping: false};
+    }
+    let missingSeal = false;
+    try {
+        missingSeal = require('planGeomRamparts').perimeterHasMissingBuilt(room);
+    } catch (e) { /* optional */
+    }
+    const spendState = usableEnergyState(room);
+    const rcl = room.controller.level;
+    const hits = countRampartsByHits(room, rampartHitsFloor(), rampartSafeHits(),
+        wallerThickenHits(rcl, spendState));
+    const dying = hits.dying;
+    const unsafe = hits.unsafe;
+    const thin = hits.thin;
+    const bootstrap = dying > 0 || missingSeal || barrierSites > 0;
+    const sealUnsafe = unsafe > 0;
+    // Stocked rooms dump into the seal. Climbing rooms used to wait for RCL8
+    // even with hundreds of thousands of energy and paper ramparts.
+    let wallerCount = 0;
+    if (bootstrap || sealUnsafe) wallerCount = 1;
+    else if (rcl >= 8) wallerCount = 1;
+    else if (spendState >= 2 && thin > 0) wallerCount = 1;
+    if (spendState >= 1 && (dying >= SECOND_WALLER_WORK || barrierSites >= 5 || missingSeal)) {
+        wallerCount = Math.max(wallerCount, 2);
+    }
+    if (spendState >= 2 && thin >= SECOND_WALLER_WORK) wallerCount = Math.max(wallerCount, 2);
+    if (spendState >= 3 && thin > 0) wallerCount = Math.max(wallerCount, 2);
+    if (rcl < 8 && spendState < 2 && spareIncome < 10) {
+        wallerCount = Math.min(wallerCount, 1);
+    }
+    return {
+        wallerCount,
+        urgentWalls: bootstrap || sealUnsafe,
+        pumping: thin > 0 && spendState >= 2,
+    };
+}
+
+// ---------------------------------------------------------------------------
+// Drones
+// ---------------------------------------------------------------------------
 
 function resolveDroneCount(room, ctx) {
     const {
@@ -219,23 +296,7 @@ function resolveDroneCount(room, ctx) {
     return Math.max(1, Math.min(count, incomeCap));
 }
 
-function essentialCreepQueue(room) {
-    if (!spawnState.throttleReady(spawnState.essentialTick, room.name, spawnState.ESSENTIAL_INTERVAL)) return;
-    const energyState = spawnEnergyState(room);
-
-    queueRoomDefenders(room);
-
-    const recovery = roomInSpawnRecovery(room);
-    if (!recovery && room.memory.testDefense) {
-        let targetAmount = room.hostileCreeps.length ? room.hostileCreeps.length : 2;
-        if (targetAmount > 6) targetAmount = 6;
-        queueCreepIfNeeded({
-            room, role: 'test', priority: PRIORITIES.defender,
-            numberNeeded: targetAmount
-        });
-    }
-
-    const {energyInfo, trend, trendOk, flowHealthy, spareIncome} = getFlowContext(room);
+function scanOwnedWork(room) {
     const sites = room.constructionSites || [];
     let importantBuilds = false;
     let barrierSites = 0;
@@ -244,6 +305,7 @@ function essentialCreepQueue(room) {
         if (t === STRUCTURE_RAMPART || t === STRUCTURE_WALL) barrierSites++;
         else if (t !== STRUCTURE_ROAD) importantBuilds = true;
     }
+
     const roadLevel = typeof ROAD_LEVEL !== 'undefined' ? ROAD_LEVEL : 4;
     const maintainOwnedRoads = !!(room.storage && room.spawns && room.spawns.length
         && (room.controller.level || room.level || 0) >= roadLevel);
@@ -266,6 +328,7 @@ function essentialCreepQueue(room) {
             }
         }
     }
+
     let decayingContainers = false;
     const containers = room.containers || [];
     for (let i = 0; i < containers.length; i++) {
@@ -274,6 +337,32 @@ function essentialCreepQueue(room) {
             break;
         }
     }
+
+    return {importantBuilds, barrierSites, hasRoadMaintenance, decayingContainers};
+}
+
+// ---------------------------------------------------------------------------
+// Essential queue
+// ---------------------------------------------------------------------------
+
+function essentialCreepQueue(room) {
+    if (!spawnState.throttleReady(spawnState.essentialTick, room.name, spawnState.ESSENTIAL_INTERVAL)) return;
+    const energyState = spawnEnergyState(room);
+
+    queueRoomDefenders(room);
+
+    const recovery = roomInSpawnRecovery(room);
+    if (!recovery && room.memory.testDefense) {
+        let targetAmount = room.hostileCreeps.length ? room.hostileCreeps.length : 2;
+        if (targetAmount > 6) targetAmount = 6;
+        queueCreepIfNeeded({
+            room, role: 'test', priority: PRIORITIES.defender,
+            numberNeeded: targetAmount
+        });
+    }
+
+    const {energyInfo, trend, trendOk, flowHealthy, spareIncome} = getFlowContext(room);
+    const {importantBuilds, barrierSites, hasRoadMaintenance, decayingContainers} = scanOwnedWork(room);
     const harvesterCount = getCreepCount(room, 'stationaryHarvester');
     const earlyRush = isColonyEarlyRush(room);
 
@@ -286,10 +375,14 @@ function essentialCreepQueue(room) {
     const hasCriticalBuilds = roomHasCriticalBuildSites(room) || extensionDeficit > 0 || missingUpgradePad;
 
     const spawnReboot = roomNeedsSpawnReboot(room);
-    // Early-rush drones mine, haul, and build until RCL3 extensions finish.
-    // After that a dedicated upgrader should beat extra drones to the spawn.
-    const wantDedicatedUpgrader = !(earlyRush && (room.controller.level < 3 || extensionDeficit > 0));
+    // Parked upgrader once the 5 RCL2 extensions exist (550). Extra RCL3
+    // extensions used to drop that slot and stall the 135k dump.
+    const wantDedicatedUpgrader = !(earlyRush && (
+        room.controller.level < 2
+        || (room.controller.level === 2 && extensionDeficit > 0)
+    ));
 
+    // -- Drones --
     let droneCount = resolveDroneCount(room, {
         earlyRush, importantBuilds, hasCriticalBuilds, hasRoadMaintenance,
         decayingContainers, flowHealthy, spareIncome,
@@ -308,8 +401,7 @@ function essentialCreepQueue(room) {
     const droneQueuePriority = (liveDrones && dronePriority > 1)
         ? PRIORITIES.upgrader
         : dronePriority;
-
-    queueCreepIfNeeded({
+    queueRoleOrClear({
         room, role: 'drone', priority: droneQueuePriority,
         numberNeeded: droneCount,
         rebootCondition: spawnReboot || recovery
@@ -321,53 +413,24 @@ function essentialCreepQueue(room) {
         clearRoomRoleQueue(room.name, 'hubManager');
     }
 
-    if (!recovery && room.controller && room.controller.level >= BUNKER_LEVEL) {
-        let missingSeal = false;
-        try {
-            missingSeal = require('planGeomRamparts').perimeterHasMissingBuilt(room);
-        } catch (e) { /* optional */
-        }
-        const spendState = usableEnergyState(room);
-        const rcl = room.controller.level;
-        const hits = countRampartsByHits(room, rampartHitsFloor(), rampartSafeHits(),
-            wallerThickenHits(rcl, spendState));
-        const dying = hits.dying;
-        const unsafe = hits.unsafe;
-        const thin = hits.thin;
-        const bootstrap = dying > 0 || missingSeal || barrierSites > 0;
-        const sealUnsafe = unsafe > 0;
-        // Stocked rooms dump into the seal. Climbing rooms used to wait for RCL8
-        // even with hundreds of thousands of energy and paper ramparts.
-        let wallerCount = 0;
-        if (bootstrap || sealUnsafe) wallerCount = 1;
-        else if (rcl >= 8) wallerCount = 1;
-        else if (spendState >= 2 && thin > 0) wallerCount = 1;
-        if (spendState >= 1 && (dying >= SECOND_WALLER_WORK || barrierSites >= 5 || missingSeal)) {
-            wallerCount = Math.max(wallerCount, 2);
-        }
-        if (spendState >= 2 && thin >= SECOND_WALLER_WORK) wallerCount = Math.max(wallerCount, 2);
-        if (spendState >= 3 && thin > 0) wallerCount = Math.max(wallerCount, 2);
-        if (rcl < 8 && spendState < 2 && spareIncome < 10) {
-            wallerCount = Math.min(wallerCount, 1);
-        }
-        if (wallerCount) {
-            const urgentWalls = bootstrap || sealUnsafe;
-            const pumping = thin > 0 && spendState >= 2;
-            const wallerPriority = urgentWalls ? PRIORITIES.drone + 1
-                : (pumping ? PRIORITIES.upgrader : PRIORITIES.remoteBuilder);
-            queueCreepIfNeeded({
-                room, role: 'waller',
-                priority: wallerPriority,
-                numberNeeded: wallerCount, misc: {boosts: [WORK]}
-            });
-        }
+    // -- Wallers --
+    if (!recovery) {
+        const {wallerCount, urgentWalls, pumping} = resolveWallerNeed(room, barrierSites, spareIncome);
+        const wallerPriority = urgentWalls ? PRIORITIES.drone + 1
+            : (pumping ? PRIORITIES.upgrader : PRIORITIES.remoteBuilder);
+        queueRoleOrClear({
+            room, role: 'waller',
+            priority: wallerPriority,
+            numberNeeded: wallerCount, misc: {boosts: [WORK]}
+        });
     }
 
+    // -- Stationary harvesters --
     // Wait until 5 extensions (room.level 2 / 550 cap) so the harvester is 5W
     // and a drone is free to tow. Until then drones harvest themselves.
     // Recovery bodies walk (1 MOVE); do not wait on a truck or overlap extras.
-    if (recovery) clearRoomRoleQueue(room.name, 'stationaryHarvester');
-    if (room.level >= 2 && (recovery || roomHasLiveTowTruck(room))) {
+    const canQueueHarvesters = room.level >= 2 && (recovery || roomHasLiveTowTruck(room));
+    if (canQueueHarvesters) {
         const sources = room.sources || [];
         const anyHarvester = getCreepCount(room, 'stationaryHarvester');
         for (let i = 0; i < sources.length; i++) {
@@ -382,19 +445,23 @@ function essentialCreepQueue(room) {
                 noExpireReplace: recovery
             });
         }
+    } else {
+        clearRoomRoleQueue(room.name, 'stationaryHarvester');
     }
 
+    // -- Hub + hauler --
     const protoStorage = room.memory.protoStorage ? Game.getObjectById(room.memory.protoStorage) : undefined;
     if (room.storage || protoStorage) {
         recycleHubSlotIntruder(room);
         if (room.controller && room.controller.level >= 8) relocateHubObserver(room);
         // 0-MOVE occupies the hub; do not queue a replacement while any
         // hubManager exists (including low TTL). Renew in place instead.
+        // Do not reboot-cap: other.reboot sizes the body to 300 (6 CARRY).
+        // 16 CARRY empties a hub link in one withdraw.
         if (isHubManagerSlotReady(room) && !spawnReboot && !recovery && !getCreepCount(room, 'hubManager')) {
             queueCreepIfNeeded({
                 room, role: 'hubManager', priority: PRIORITIES.hubManager,
                 numberNeeded: 1,
-                rebootCondition: true
             });
         }
         const haulerAmount = 1;
@@ -402,25 +469,29 @@ function essentialCreepQueue(room) {
         queueCreepIfNeeded({
             room, role: 'hauler', priority,
             numberNeeded: haulerAmount,
-            rebootCondition: spawnReboot || recovery || !getCreepCount(room, 'hauler') || !energyState
+            rebootCondition: spawnReboot || recovery
         });
     }
 
+    // -- Shuttles --
     // Shuttles empty stationary harvesters. Until every source has one, drones haul.
     // A cheaper shuttle at priority 1 used to spawn instead of the missing harvester.
     const sources = (room.sources && room.sources.length) || 0;
+    clearRoomRoleQueue(room.name, 'shuttle');
     if (sources && harvesterCount >= sources) {
+        const hubLink = liveLink(room.memory.hubLink);
+        const controllerLink = liveLink(room.memory.controllerLink);
         for (const source of room.sources) {
-            let sourceLink = source.memory.link && Game.getObjectById(source.memory.link);
+            let sourceLink = liveLink(source.memory.link);
             if (!sourceLink && source.memory.link) source.memory.link = undefined;
             // Hub is a receiver, not a harvest dump. A near-hub source that bound the
             // hub link still needs a shuttle (planner skipped a dedicated source link).
-            if (sourceLink && room.memory.hubLink && sourceLink.id === room.memory.hubLink) {
+            if (sourceLink && hubLink && sourceLink.id === hubLink.id) {
                 source.memory.link = undefined;
                 sourceLink = undefined;
             }
-            // Source link + any receiver (hub or controller) is cheaper than a shuttle.
-            if (sourceLink && (room.memory.hubLink || room.memory.controllerLink)) continue;
+            // Source link + a live receiver (hub or controller) is cheaper than a shuttle.
+            if (sourceLink && (hubLink || controllerLink)) continue;
             const plan = planShuttleForSource(room, source, {trend, spareIncome});
             const hasShuttle = getCreepCount(room, 'shuttle', undefined, undefined, undefined, source.id);
             const shuttlePriority = spawnReboot
@@ -434,13 +505,13 @@ function essentialCreepQueue(room) {
                 assignment: source.id
             });
         }
-    } else {
-        clearRoomRoleQueue(room.name, 'shuttle');
     }
 
+    // -- Upgraders --
     let upgraderAmount = 1;
-    // Drones already dump leftover energy into the controller below RCL 4.
-    // A dedicated upgrader during an extension deficit starves the builders.
+    let dumpStuck = false;
+    // RCL1 / incomplete RCL2 extensions: drones praise and build. A parked
+    // upgrader at RCL3+ sits on the pad and does not steal extension cargo.
     if (!wantDedicatedUpgrader) {
         upgraderAmount = 0;
     } else if (room.controller.level === 8) {
@@ -448,10 +519,13 @@ function essentialCreepQueue(room) {
     } else {
         const need = planUpgraderNeed(room, {spareIncome, trend: (energyInfo && energyInfo.trend) || 0});
         const stored = warehouseAmount(room, RESOURCE_ENERGY) > 1000;
-        if (energyState || stored) upgraderAmount = need.count;
+        dumpStuck = (need.backlog || 0) >= DUMP_BACKLOG_SPAWN;
+        // Spawn fill is not the stockpile. Ground/cargo piles mean the drain
+        // is short, even when energyState is 0.
+        if (energyState || stored || dumpStuck) upgraderAmount = need.count;
         // Live body is a reboot leftover. Allow one overlap so a full-size
         // replacement can spawn; the small one retires once energy is ready.
-        if (need.maxWork >= 8 && (energyState >= 1 || stored)) {
+        if (need.maxWork >= 8 && (energyState >= 1 || stored || dumpStuck)) {
             const live = room.myCreeps || [];
             let bestWork = 0;
             let liveCount = 0;
@@ -467,16 +541,10 @@ function essentialCreepQueue(room) {
             }
         }
     }
-    if (missingUpgradePad) {
-        upgraderAmount = 0;
-        clearRoomRoleQueue(room.name, 'upgrader');
-    }
+    if (missingUpgradePad) upgraderAmount = 0;
     if (upgraderAmount > 0 && typeof IS_SEASON !== 'undefined' && IS_SEASON) {
         try {
-            if (require('module.season').shouldStarveHubUpgraders(room)) {
-                upgraderAmount = 0;
-                clearRoomRoleQueue(room.name, 'upgrader');
-            }
+            if (require('module.season').shouldStarveHubUpgraders(room)) upgraderAmount = 0;
         } catch (e) { /* season optional */
         }
     }
@@ -484,9 +552,10 @@ function essentialCreepQueue(room) {
         const fastTrack = (room.controller.level < 8) ||
             (energyState > 1 && room.storage && trendOk) ||
             (earlyRush && harvesterCount && energyState >= 2);
-        // Strictly ahead of drone (3) so the first upgrader is not starved by
-        // drone #1 after a stable sort. Harvesters (1) and haulers (2) still win.
-        const priority = fastTrack ? PRIORITIES.drone - 0.5 : PRIORITIES.upgrader;
+        // Dump backlog: extra upgraders beat shuttle spam. Haulers still
+        // win the first slot; queue adds +count so #2 sits at ~2.25.
+        const priority = dumpStuck ? PRIORITIES.hauler - 0.75
+            : (fastTrack ? PRIORITIES.drone - 0.5 : PRIORITIES.upgrader);
         queueCreepIfNeeded({
             room, role: 'upgrader', priority,
             numberNeeded: upgraderAmount, misc: {boosts: [WORK]},
@@ -494,6 +563,8 @@ function essentialCreepQueue(room) {
             // 100k RCL5 room into a 1W/4C egg (300 energy) every replacement.
             rebootCondition: spawnReboot
         });
+    } else {
+        clearRoomRoleQueue(room.name, 'upgrader');
     }
 }
 

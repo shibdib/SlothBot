@@ -112,8 +112,15 @@ function maxStationaryUpgraderWork(room, energyAmount) {
  * gross spare so energyState 0 does not freeze the rest of the economy.
  */
 function upgradeAccrualFloor(room, grossSpare) {
-    const state = bodyEnergyState(room);
     const spare = grossSpare > 0 ? grossSpare : 0;
+    // Pre-storage rooms have nowhere to accrue. Hold a little only while the
+    // spawn itself is dry; otherwise dump into the controller.
+    if (!room.storage && !room.terminal) {
+        const state = bodyEnergyState(room);
+        if (state <= 0) return Math.max(ENERGY_ACCRUAL_FLOOR, spare * 0.35);
+        return 0;
+    }
+    const state = bodyEnergyState(room);
     if (state <= 0) return Math.max(ENERGY_ACCRUAL_FLOOR, spare * 0.55);
     if (state === 1) return Math.max(ENERGY_ACCRUAL_FLOOR, spare * 0.35);
     return ENERGY_ACCRUAL_FLOOR;
@@ -137,11 +144,40 @@ function funnelStoredEnergy(room) {
 }
 
 const FUNNEL_UPGRADER_CAP = 4;
+const DUMP_BACKLOG_ROLES = {shuttle: 1, hauler: 1, drone: 1};
+/** Spawn extra drain once this much energy is sitting in cargo/drops/pads. */
+const DUMP_BACKLOG_SPAWN = 1000;
+
+function upgradeDumpBacklog(room) {
+    if (!room) return 0;
+    if (room._upgradeDumpTick === Game.time && room._upgradeDumpBacklog != null) {
+        return room._upgradeDumpBacklog;
+    }
+    let energy = 0;
+    const piles = room.droppedEnergy || [];
+    for (let i = 0; i < piles.length; i++) energy += piles[i].amount || 0;
+    const containers = room.containers || [];
+    for (let i = 0; i < containers.length; i++) {
+        const s = containers[i];
+        if (s && s.store) energy += s.store[RESOURCE_ENERGY] || 0;
+    }
+    const creeps = room.myCreeps || [];
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || !c.memory || !DUMP_BACKLOG_ROLES[c.memory.role]) continue;
+        energy += (c.store && c.store[RESOURCE_ENERGY]) || 0;
+    }
+    room._upgradeDumpTick = Game.time;
+    room._upgradeDumpBacklog = energy;
+    return energy;
+}
 
 /**
  * How many upgraders a room should run. Prefer one body that fills the spawn
  * cap; only add a second when RCL energy cannot put the spare on one creep.
  * The funnel room spends inbound stock, not only local spare.
+ * Pre-storage RCL2–3 dump leftover into extra 5–7W bodies (cap 3). A 10 e/t
+ * warehouse floor plus a creep-blocked stand used to lock those rooms at 1.
  */
 function planUpgraderNeed(room, flow = {}) {
     const rcl = (room.controller && room.controller.level) || room.level || 0;
@@ -154,7 +190,15 @@ function planUpgraderNeed(room, flow = {}) {
 
     const spareIncome = flow.spareIncome || 0;
     const trend = flow.trend || 0;
-    const effectiveSpare = Math.min(spareIncome, spareIncome + trend * 50);
+    const backlog = upgradeDumpBacklog(room);
+    const regen = (typeof ENERGY_REGEN_TIME === 'number' && ENERGY_REGEN_TIME) || 300;
+    const backlogRate = backlog > 0 ? backlog / regen : 0;
+    // Negative trend is a drain problem when cargo/drops are already piled.
+    // Applying it here kept RCL2 at 1W-pack while haulers sat full.
+    let effectiveSpare = spareIncome;
+    if (trend < 0 && backlog < DUMP_BACKLOG_SPAWN && (room.storage || room.terminal)) {
+        effectiveSpare = spareIncome + trend * 50;
+    }
     const existingWork = (room.energyDiag && room.energyDiag.upgradeExpense) || 0;
     const funnel = isFunnelUpgradeRoom(room);
 
@@ -165,7 +209,7 @@ function planUpgraderNeed(room, flow = {}) {
         const stockRate = stored > 5000 ? stored / CREEP_LIFE_TIME : 0;
         upgradeBudget = existingWork + effectiveSpare + stockRate - ENERGY_ACCRUAL_FLOOR;
     } else {
-        const grossSpare = existingWork + effectiveSpare;
+        const grossSpare = existingWork + effectiveSpare + backlogRate;
         upgradeBudget = grossSpare - upgradeAccrualFloor(room, grossSpare);
         if (hasLink) {
             const feedCap = upgraderFeedWorkCap(room);
@@ -176,11 +220,18 @@ function planUpgraderNeed(room, flow = {}) {
         count = Math.max(1, Math.ceil(upgradeBudget / Math.max(1, maxWork)));
     }
 
-    const stand = container && container.pos && container.pos.countOpenTerrainAround
-        ? Math.max(1, container.pos.countOpenTerrainAround())
-        : 2;
-    count = Math.min(count, stand, funnel ? FUNNEL_UPGRADER_CAP : 2);
-    return {count, maxWork};
+    let stands = 2;
+    if (hasLink) {
+        stands = 3;
+    } else if (container && container.pos && container.pos.countOpenTerrainAround) {
+        // Ignore creeps: a parked 0-MOVE body must not shrink the cap.
+        // +1 for sitting on the container itself.
+        stands = Math.max(1, container.pos.countOpenTerrainAround(false, true) + 1);
+    }
+    const earlyDump = !room.storage && !room.terminal && rcl <= 3;
+    const packCap = funnel ? FUNNEL_UPGRADER_CAP : (earlyDump ? 3 : 2);
+    count = Math.min(count, stands, packCap);
+    return {count, maxWork, backlog};
 }
 
 function sourceOpenSlots(source) {
@@ -653,6 +704,8 @@ module.exports = {
     planShuttleForSource,
     maxStationaryUpgraderWork,
     planUpgraderNeed,
+    upgradeDumpBacklog,
+    DUMP_BACKLOG_SPAWN,
     planEarlyDroneNeed,
     hubManagerCarry,
     hubManagerNeedsBiggerBody,

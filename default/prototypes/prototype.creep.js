@@ -426,6 +426,16 @@ function isSourceAdjacentContainer(room, structure) {
     return false;
 }
 
+function droneDefersSourcePadSites(room) {
+    if (!room || !room.controller || !room.controller.my) return false;
+    if (room.controller.level < 3) return true;
+    try {
+        return require('bodyHelpers').getOwnedExtensionDeficit(room) > 0;
+    } catch (e) {
+        return false;
+    }
+}
+
 function isNearRoomSource(creep) {
     const sources = creep.room.sources;
     for (let i = 0; i < sources.length; i++) {
@@ -1315,7 +1325,13 @@ Creep.prototype.haulerDelivery = function () {
 
     if (!this.room.memory.controllerLink && (rcl < 8 || roomCanBurnSurplus(this.room))) {
         const controllerContainer = global.resolveControllerContainer(this.room);
-        if (controllerContainer && controllerContainer.store.getFreeCapacity(RESOURCE_ENERGY) > 200) targets.push(controllerContainer);
+        if (controllerContainer) {
+            const free = controllerContainer.store.getFreeCapacity(RESOURCE_ENERGY) || 0;
+            // Pre-storage: keep topping the pad. >200 free left haulers full
+            // while 5W could not drain 2000 and drops piled at the sources.
+            const minFree = (this.room.storage || this.room.terminal) ? 200 : 0;
+            if (free > minFree) targets.push(controllerContainer);
+        }
     }
 
     if (this.room.terminal && this.room.terminal.store.getFreeCapacity() > this.store[RESOURCE_ENERGY] && this.room.terminal.store.getUsedCapacity(RESOURCE_ENERGY) < terminalEnergyTarget()) targets.push(this.room.terminal);
@@ -1504,9 +1520,16 @@ Creep.prototype.constructionWork = function (scope) {
         if (padContainer.length) return build(this.pos.findClosestByRange(padContainer));
     }
 
+    const deferSourcePads = droneDefersSourcePadSites(room);
     for (const type of URGENT_BUILD_TYPES) {
         const list = sites.byType[type];
-        if (list && list.length) return build(list[0]);
+        if (!list || !list.length) continue;
+        if (type === STRUCTURE_CONTAINER && deferSourcePads) {
+            const filtered = available(list).filter(s => !isSourceAdjacentContainer(room, s));
+            if (filtered.length) return build(filtered[0]);
+            continue;
+        }
+        return build(list[0]);
     }
 
     fillScanDamage(scan, room, {containers: true, roads: allowRoads});
@@ -1537,7 +1560,10 @@ Creep.prototype.constructionWork = function (scope) {
     const spareIncome = (room.energyInfo && room.energyInfo.spareIncome) || 0;
     if (spareIncome >= ENERGY_ACCRUAL_FLOOR && (
         room.energyState >= 3 || (room.energyState >= 1 && trend >= 0))) {
-        if (sites.misc.length) return buildClosest(sites.misc);
+        const misc = deferSourcePads
+            ? sites.misc.filter(s => !isSourceAdjacentContainer(room, s))
+            : sites.misc;
+        if (misc.length) return buildClosest(misc);
         site = weakestByHitsRatio(available(damage.containers).filter(s => s.hits < s.hitsMax * 0.75));
         if (site) return repair(site, site.hitsMax * 0.75);
         fillScanDamage(scan, room, {other: true});

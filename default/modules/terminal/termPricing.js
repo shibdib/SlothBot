@@ -19,6 +19,7 @@ const {
 } = require('termMarket');
 const FactoryControl = require('module.factoryController');
 const {getCreditFloor, getSpendingAccount, canAffordCredits, recordCreditSpend} = require('termBudget');
+const {warehouseAmount} = require('termKeep');
 
 const TerminalControl = require('termClass');
 
@@ -299,7 +300,7 @@ Object.assign(TerminalControl.prototype, {
                         this.cancelOrder(order, 'Energy surplus detected');
                         continue;
                     }
-                    if (orderRoom.store(RESOURCE_BATTERY) >= FactoryControl.batteryBatchCost()) {
+                    if (warehouseAmount(orderRoom, RESOURCE_BATTERY) >= FactoryControl.batteryBatchCost()) {
                         this.cancelOrder(order, 'Unpack batteries before buying energy');
                         continue;
                     }
@@ -368,7 +369,7 @@ Object.assign(TerminalControl.prototype, {
                 if (this.getCreditTrend() < 0 && order.resourceType !== RESOURCE_ENERGY) continue;
                 let terminal = Game.rooms[order.roomName].terminal;
                 let keepAmount = this.determineKeepAmount(order.resourceType);
-                let currentStored = terminal.room.store(order.resourceType);
+                let currentStored = warehouseAmount(terminal.room, order.resourceType);
                 if (terminal && currentStored < keepAmount * 0.8 && order.remainingAmount < REACTION_AMOUNT * 0.5) {
                     let extendAmount = REACTION_AMOUNT - order.remainingAmount;
                     let marketHistory = latestMarketHistory(order.resourceType);

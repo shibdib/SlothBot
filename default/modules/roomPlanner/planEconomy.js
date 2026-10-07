@@ -27,6 +27,7 @@
 const {labTemplate, hubLinkOffset, coreTemplate, reservedHubTileKeys} = require('planTemplates');
 const {
     findBestContainerPos,
+    preferredSourceContainerPos,
     isControllerContainerPos,
     resolveControllerContainer,
     hasControllerContainerSite,
@@ -270,9 +271,22 @@ function noteLayerTile(room, layerName, pos) {
 // ---------------------------------------------------------------------------
 
 function placeSourceContainers(room) {
-    // V1 sourceBuilder uses room.controller.level >= 3
-    if (!room.controller || room.controller.level < 3) {
+    // Site at RCL2 after extensions. Drones skip these pads until RCL3 so
+    // harvest overflow still feeds the controller.
+    if (!room.controller || room.controller.level < 2) {
         return {placed: 0, reason: 'rcl'};
+    }
+    // Auxiliary placeEconomy still runs while deferEconomyForExtensions is on.
+    // Do not occupy a room slot with a source pad until this RCL's extensions
+    // are sited — that is the RCL2–4 bottleneck.
+    if (!room.storage && room.controller.level <= 4) {
+        let extDeficit = 0;
+        try {
+            extDeficit = require('planGeomExtensions').getExtensionDeficit(room);
+        } catch (e) {
+            extDeficit = 0;
+        }
+        if (extDeficit > 0) return {placed: 0, reason: 'extensions'};
     }
     let placed = 0;
     const details = [];
@@ -299,10 +313,26 @@ function placeSourceContainers(room) {
             // and another needs place, V1 continues the loop — allow continue.
             continue;
         }
-        const containerSite = findBestContainerPos(source);
-        if (!containerSite || containerSite.checkForConstructionSites()) {
+        const containerSite = preferredSourceContainerPos(source) || findBestContainerPos(source);
+        if (!containerSite) {
             details.push({source: source.id, status: 'no-pos'});
             continue;
+        }
+        const existingSite = containerSite.checkForConstructionSites && containerSite.checkForConstructionSites();
+        if (existingSite) {
+            if (existingSite.structureType === STRUCTURE_CONTAINER) {
+                details.push({source: source.id, status: 'site', busy: true});
+                continue;
+            }
+            if (existingSite.structureType === STRUCTURE_ROAD && !isPlannerShadow(room)) {
+                try {
+                    existingSite.remove();
+                } catch (e) { /* ignore */
+                }
+            } else {
+                details.push({source: source.id, status: 'no-pos'});
+                continue;
+            }
         }
         const res = tryPlace(room, 'sources', containerSite, STRUCTURE_CONTAINER);
         if (res.ok) {
@@ -2262,6 +2292,8 @@ function placeExtractorContainer(room, extractor) {
  * Controller container is placed before source containers when missing: RCL climb
  * (especially RCL4 upgrade) is gated harder by controller energy than by source pads,
  * and a single room site slot must not be spent on a second source while upgrade starves.
+ * Source pads may site at RCL2 after extensions; drones leave those sites alone until
+ * RCL3 so harvesters finish them from regen overflow.
  * @param {Room} room
  */
 function placeEconomy(room) {
@@ -2346,6 +2378,7 @@ const ECONOMY_PARITY_NOTES = [
     'mineral container tries next free tile on non-budget fail (V1 first tile only)',
     'order: controller → sources → mineral (RCL6, no storage gate) → [storage] labs → links',
     'missing containers: early phase before core/extensions + site-slot reclaim of idle roads/barriers',
+    'source pads site at RCL2 after extensions; drones skip them until RCL3 (harvester regen build)',
     'source within 2 of controller: shared controller/source link; controller container avoids that tile',
     'stray/duplicate links destroyed (one/tick) so hub/source/controller can use the cap',
     'hub stamp tile (0,1) wins over ring fallbacks; fallbacks only when that tile is a wall',
@@ -2450,7 +2483,7 @@ function inspectEconomy(room) {
             };
         })(),
         gates: {
-            sourceContainers: level >= 3,
+            sourceContainers: level >= 2,
             controllerContainer: level >= 2 && level < 8 && !shouldSkipControllerContainer(room),
             links: level >= 5 && !!room.storage,
             mineral: level >= 6,

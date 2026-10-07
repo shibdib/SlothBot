@@ -109,6 +109,22 @@ function roomMissingUpgradePad(room) {
     return roomExpectsUpgradePad(room) && !roomHasUpgradePad(room);
 }
 
+function isSourcePadConstructionSite(room, site) {
+    if (!room || !site || site.structureType !== STRUCTURE_CONTAINER) return false;
+    const sources = room.sources || [];
+    for (let i = 0; i < sources.length; i++) {
+        if (site.pos && site.pos.isNearTo(sources[i])) return true;
+    }
+    return false;
+}
+
+/** Drones skip source pads at RCL2 and while this RCL's extensions are still incomplete. */
+function droneDefersSourcePadSites(room) {
+    if (!room || !room.controller || !room.controller.my) return false;
+    if (room.controller.level < 3) return true;
+    return getOwnedExtensionDeficit(room) > 0;
+}
+
 /** Built + sited extensions still short of this RCL's cap. */
 function getOwnedExtensionDeficit(room) {
     if (!room || !room.controller) return 0;
@@ -500,6 +516,8 @@ module.exports = {
     roomExpectsUpgradePad,
     roomHasUpgradePad,
     roomMissingUpgradePad,
+    isSourcePadConstructionSite,
+    droneDefersSourcePadSites,
     getOwnedExtensionDeficit,
     roomUsesDedicatedHauler,
     roomHasExtensionFiller,

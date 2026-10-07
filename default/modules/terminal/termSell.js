@@ -7,7 +7,7 @@
 const {hasRoomOrder, hasEmpireOrder, recordCreatedOrder, ordersFor} = require('termCache');
 const {recordMarketEnergyCost, canAffordSend} = require('termBudget');
 const {recordTransferEnergyCost, markTerminalsUsed} = require('termTransfers');
-const {getRoomKeepAmount, boostSet} = require('termKeep');
+const {getRoomKeepAmount, boostSet, warehouseAmount} = require('termKeep');
 
 const TerminalControl = require('termClass');
 
@@ -232,7 +232,7 @@ Object.assign(TerminalControl.prototype, {
 
         let need = 0;
         const roomKeep = getRoomKeepAmount(room, resourceType) || 0;
-        const have = room.store(resourceType) || 0;
+        const have = warehouseAmount(room, resourceType) || 0;
         if (roomKeep > have) need = Math.max(need, roomKeep - have);
 
         for (const lab of room.labs || []) {

@@ -391,6 +391,11 @@ function spawnQueuedCreep(room, availableSpawn, queuedBuild, body) {
     }
 
     if (spawnResult === OK) {
+        const cost = global.UNIT_COST ? global.UNIT_COST(body) : 0;
+        if (cost > 0 && global.bumpEnergyExpense) {
+            const mil = !!(military || (typeof COMBAT_ROLES !== 'undefined' && COMBAT_ROLES.includes(role)));
+            global.bumpEnergyExpense(mil ? 'military' : 'spawn', availableSpawn.room.name, cost);
+        }
         if (neededBoosts || (misc && misc.boosts)) {
             preReserveBoostLab(availableSpawn.room, name, neededBoosts, body, role, misc);
         }

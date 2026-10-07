@@ -432,7 +432,7 @@ function empireHasSpareBoost(resource, minAmount = 100) {
     for (let i = 0; i < MY_ROOMS.length; i++) {
         const room = Game.rooms[MY_ROOMS[i]];
         if (!room) continue;
-        const spare = (room.store(resource) || 0) - getOperationalProtectAmount(room, resource);
+        const spare = warehouseAmount(room, resource) - getOperationalProtectAmount(room, resource);
         if (spare >= minAmount) return true;
     }
     return false;

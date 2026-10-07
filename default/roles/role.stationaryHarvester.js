@@ -61,40 +61,54 @@ class RoleStationaryHarvester {
         if (!source) return;
         this.creep.memory.assignment = this.creep.memory.other.source;
 
-        if (!this.creep.memory.onContainer) {
-            const container = cachedSourceContainer(this.creep, source, this.room);
-            const standPos = container || global.resolveSourceContainerSite(source);
-            if (standPos) {
-                if (this.creep.pos.isEqualTo(standPos.pos)) {
-                    this.creep.memory.onContainer = true;
-                    return this.harvestSource();
-                }
-                const occupant = standPos.pos.checkForCreep && standPos.pos.checkForCreep();
-                if (occupant && occupant.id !== this.creep.id) {
-                    if (!this.creep.pos.isNearTo(standPos)) {
-                        return this.creep.shibMove(standPos, {range: 1});
-                    }
-                    this.creep.memory.other.stationary = true;
-                    const result = this.creep.harvest(source);
-                    if (result === ERR_NOT_IN_RANGE) this.creep.shibMove(source);
-                    return;
-                }
-                return this.creep.shibMove(standPos, {range: 0});
-            }
-            if (this.creep.pos.getRangeTo(source) > 1) {
-                return this.creep.shibMove(source);
-            }
-            this.creep.memory.onContainer = true;
-            return this.harvestSource();
+        const container = cachedSourceContainer(this.creep, source, this.room);
+        const site = !container && global.resolveSourceContainerSite
+            ? global.resolveSourceContainerSite(source) : null;
+        const standPos = container || site;
+        if (standPos && !this.creep.pos.isEqualTo(standPos.pos)) {
+            this.creep.memory.onContainer = undefined;
         }
 
-        const container = cachedSourceContainer(this.creep, source, this.room);
-        if (!container && this.creep.store[RESOURCE_ENERGY]) {
-            const site = this.creep.pos.lookFor(LOOK_CONSTRUCTION_SITES)[0];
-            if (site && site.structureType === STRUCTURE_CONTAINER) {
+        if (!this.creep.memory.onContainer) {
+            if (standPos) {
+                if (this.creep.pos.isEqualTo(standPos.pos)) {
+                    // Lock only on a finished pad. A site has no hits; stay
+                    // unlocked so regen ticks still build (same as remotes).
+                    if (container) this.creep.memory.onContainer = true;
+                    else this.creep.memory.other.stationary = true;
+                } else {
+                    const occupant = standPos.pos.checkForCreep && standPos.pos.checkForCreep();
+                    if (occupant && occupant.id !== this.creep.id) {
+                        if (!this.creep.pos.isNearTo(standPos)) {
+                            return this.creep.shibMove(standPos, {range: 1});
+                        }
+                        this.creep.memory.other.stationary = true;
+                        const result = this.creep.harvest(source);
+                        if (result === ERR_NOT_IN_RANGE) this.creep.shibMove(source);
+                        return;
+                    }
+                    return this.creep.shibMove(standPos, {range: 0});
+                }
+            } else if (this.creep.pos.getRangeTo(source) > 1) {
+                return this.creep.shibMove(source);
+            } else if (container) {
+                this.creep.memory.onContainer = true;
+            }
+        }
+
+        // Harvest while the source is live so overflow still feeds drones.
+        // Finish the pad from dropped energy during the regen window.
+        if (!container && site && this.creep.pos.isEqualTo(site.pos) && !source.energy) {
+            const carry = this.creep.store[RESOURCE_ENERGY] || 0;
+            if (carry) {
                 this.creep.build(site);
                 const dropped = this.creep.pos.lookFor(LOOK_RESOURCES)[0];
                 if (dropped) this.creep.pickup(dropped);
+                return;
+            }
+            const dropped = this.creep.pos.lookFor(LOOK_RESOURCES)[0];
+            if (dropped) {
+                this.creep.pickup(dropped);
                 return;
             }
         }
