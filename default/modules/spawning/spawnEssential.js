@@ -269,7 +269,10 @@ function resolveDroneCount(room, ctx) {
     const hasBuildWork = importantBuilds || hasCriticalBuilds || siteCount > 0;
     const hasWork = hasBuildWork || infraDecay;
 
-    if (!hasWork && !energyState) return 0;
+    // Pre-storage energyState is spawn-fill. Once extensions and the upgrade
+    // pad exist it looks like famine, but drones still haul, praise, and keep
+    // the controller container alive.
+    if (!hasWork && !energyState && !earlyRush) return 0;
 
     let count;
     if (room.level >= 7) {
@@ -336,8 +339,22 @@ function scanOwnedWork(room) {
 
     let decayingContainers = false;
     const containers = room.containers || [];
+    const ctrl = room.controller;
+    const sources = room.sources || [];
     for (let i = 0; i < containers.length; i++) {
-        if (containers[i] && containers[i].hits < containers[i].hitsMax * 0.5) {
+        const c = containers[i];
+        if (!c || !c.hitsMax) continue;
+        let economy = !!(ctrl && c.pos.getRangeTo(ctrl) <= 3);
+        if (!economy) {
+            for (let s = 0; s < sources.length; s++) {
+                if (c.pos.isNearTo(sources[s])) {
+                    economy = true;
+                    break;
+                }
+            }
+        }
+        const ratio = economy ? 0.9 : 0.5;
+        if (c.hits < c.hitsMax * ratio) {
             decayingContainers = true;
             break;
         }

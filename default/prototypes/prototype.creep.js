@@ -426,6 +426,12 @@ function isSourceAdjacentContainer(room, structure) {
     return false;
 }
 
+function isEconomyContainer(room, structure) {
+    if (!structure || structure.structureType !== STRUCTURE_CONTAINER) return false;
+    if (isSourceAdjacentContainer(room, structure)) return true;
+    return !!(room.controller && structure.pos.getRangeTo(room.controller) <= 3);
+}
+
 function droneDefersSourcePadSites(room) {
     if (!room || !room.controller || !room.controller.my) return false;
     if (room.controller.level < 3) return true;
@@ -1534,6 +1540,11 @@ Creep.prototype.constructionWork = function (scope) {
 
     fillScanDamage(scan, room, {containers: true, roads: allowRoads});
     const damagedRoads = allowRoads ? plannedRoads() : [];
+
+    // Upgrade/source pads decay in 500-tick steps. Waiting for 50% left the
+    // controller container rotting while drones praised or despawned.
+    site = available(damage.containers).find(s => isEconomyContainer(room, s) && s.hits < s.hitsMax);
+    if (site) return repair(site, site.hitsMax);
 
     // Keep existing roads/containers alive through an RCL dump. New extensions
     // used to starve this until swamp roads and source containers hit 0.
