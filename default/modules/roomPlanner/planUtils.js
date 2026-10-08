@@ -321,6 +321,9 @@ function structureTypeLimit(room, structureType) {
 }
 
 function countBuiltStructuresOfType(room, structureType) {
+    if (room._structuresOfType) {
+        return room._structuresOfType(structureType).length;
+    }
     if (room._ensureStructuresByType) {
         const list = room._ensureStructuresByType()[structureType];
         return list ? list.length : 0;
