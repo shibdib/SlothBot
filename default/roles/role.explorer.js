@@ -95,18 +95,17 @@ function stampExplorerHubCheck(room) {
     if (!room) return;
     if (!INTEL[room.name]) INTEL[room.name] = {name: room.name};
     const intel = INTEL[room.name];
-    // Claim candidates require 2 sources. Do not spend hubCheck CPU on remotes
-    // that only needed source IDs, and drop leftover true stamps.
+    // Claim candidates require 2 sources. The bunker 7–42 grid scan is 20–150
+    // CPU and is the post-claim planner's job. Stamp eligibility from vision:
+    // two sources and no owner/obstacles. Dynamic cores can still fit later.
     if (!room.sources || room.sources.length !== 2) {
-        if (intel.hubCheck) intel.hubCheck = false;
+        intel.hubCheck = false;
+        intel.hubCheckAt = Game.time;
         return;
     }
     if (intel.hubCheckAt) return;
-    try {
-        intel.hubCheck = !!require('planAnchors').hubCheck(room);
-    } catch (e) {
-        intel.hubCheck = false;
-    }
+    const owned = !!(room.controller && room.controller.owner);
+    intel.hubCheck = !owned && !intel.obstacles;
     intel.hubCheckAt = Game.time;
 }
 

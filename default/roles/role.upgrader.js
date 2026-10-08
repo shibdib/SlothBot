@@ -16,6 +16,13 @@ const RETIRE_INTERVAL = 10;
 const retireCache = {};
 const retireBuiltAt = {};
 
+function standRecheckDue(creep) {
+    const n = creep.name;
+    let h = 0;
+    for (let i = 0; i < n.length; i++) h = (h + n.charCodeAt(i) * (i + 1)) | 0;
+    return (Game.time + (h >>> 0)) % 100 === 0;
+}
+
 function getUpgraderRetireState(room) {
     const cached = retireCache[room.name];
     const builtAt = retireBuiltAt[room.name] || 0;
@@ -127,7 +134,7 @@ class RoleUpgrader {
         // Handle getting in place. Re-pick immediately when parked on the
         // harvest pad / hub-access tile of a shared controller/source link.
         const blockingStand = this.link && linkUpgradeStandPenalty(this.room, this.creep.pos) <= -40;
-        if (!this.creep.memory.inPosition || Game.time % 100 === 0 || blockingStand) {
+        if (!this.creep.memory.inPosition || standRecheckDue(this.creep) || blockingStand) {
             if (!this.link && this.container) {
                 const targetPos = this.findContainerUpgradePosition();
                 if (targetPos) {

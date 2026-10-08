@@ -96,6 +96,13 @@ function getWallerTargetIds(roomName) {
     return wallerTargetCache[roomName] || null;
 }
 
+function noteWallerTarget(roomName, id) {
+    if (!id || !roomName) return;
+    getWallerTargetIds(roomName);
+    if (!wallerTargetCache[roomName]) wallerTargetCache[roomName] = new Set();
+    wallerTargetCache[roomName].add(id);
+}
+
 function getRampartRepairState(room) {
     if (!room.controller || !room.controller.my) return {urgent: false, bootstrap: false};
     if (urgentTick !== Game.time) {
@@ -354,6 +361,8 @@ class RoleWaller {
         if (barriersNeedUrgentRepair(this.room)) return false;
         if (this.creep.memory.task && this.creep.memory.task !== 'build' && this.creep.memory.task !== 'repair') return false;
         if (this.creep.memory.constructionSite) return this.continueBuild();
+        if (this._constructionScanTried) return false;
+        this._constructionScanTried = true;
         if (this.creep.constructionWork('barriers') && this.creep.builderFunction()) return true;
         return false;
     }
@@ -414,13 +423,17 @@ class RoleWaller {
             }
 
             let target;
+            const claimed = getWallerTargetIds(this.room.name);
+            const myId = this.creep.memory.currentTarget;
+            const open = (list) => list.filter((s) => !claimed || !claimed.has(s.id) || s.id === myId);
             if (threatLevel) {
-                target = _.min(pool, 'hits');
+                const critical = pool.filter((s) => s.hits < 5000);
+                const pickPool = critical.length ? critical : pool;
+                const available = open(pickPool);
+                const pickFrom = available.length ? available : pickPool;
+                target = _.min(pickFrom, 'hits');
             } else {
-                const claimed = getWallerTargetIds(this.room.name);
-                const available = pool.filter((s) =>
-                    !claimed || !claimed.has(s.id) || this.creep.memory.currentTarget === s.id
-                );
+                const available = open(pool);
                 const pickFrom = available.length ? available : pool;
                 const minHits = _.min(pickFrom, 'hits').hits;
                 const jitterThreshold = bootstrap ? 500 : (maintenance ? 100000 : 25000);
@@ -429,6 +442,7 @@ class RoleWaller {
             }
 
             if (target) {
+                noteWallerTarget(this.room.name, target.id);
                 this.creep.memory.currentTarget = target.id;
                 this.creep.memory.task = 'waller';
                 this.creep.memory.wallMaintenance = maintenance ? 1 : undefined;

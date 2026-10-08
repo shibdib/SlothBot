@@ -55,10 +55,12 @@ function creepWinsTraffic(creep, other) {
 }
 
 function movementSortPriority(creep) {
+    // Occupants include hostiles/allies with no memory (creepBumping).
+    const mem = creep && creep.memory;
     // Tow trucks act before roles so pull + trailer follow stay coherent.
-    if (creep.memory.trailer) return -1;
+    if (mem && mem.trailer) return -1;
     // Active trailers last — they only request tow / wait for pull.
-    if (creep.memory.towDestination && creep.memory.towCreep) return 100;
+    if (mem && mem.towDestination && mem.towCreep) return 100;
     return creepTrafficPriority(creep);
 }
 

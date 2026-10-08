@@ -831,6 +831,22 @@ function repathAroundCreeps(creep, heading, pathInfo, origin, target, options) {
     if (creep.memory._shibStuckRepath && creep.memory._shibStuckRepath + 10 >= Game.time) {
         return false;
     }
+
+    // Packed bunkers: several haulers/drones stalling on a movable friendly
+    // used to each fire ignoreCreeps:false PathFinder (10–40 CPU, billed as
+    // the role). Traffic bump/swap already ran; wait a tick for them to move.
+    // Parked / 0-MOVE / squad blockers still get a real around-creeps search.
+    const blocked = nextPosFromPath(pathInfo, creep);
+    const occ = blocked && creep.room && findOccupyingCreep(creep.room, blocked, creep.id);
+    if (occ && occ.my && !creep.memory.military
+        && !isImmobileBlocker(occ) && !isParkedWorkTile(occ)
+        && !(occ.memory && occ.memory.grouped)) {
+        // Stamp the cooldown so a still-blocked creep maze-searches ~10 ticks later.
+        creep.memory._shibStuckRepath = Game.time;
+        pathInfo.pathPosTime = 0;
+        return true;
+    }
+
     creep.memory._shibStuckRepath = Game.time;
     pathInfo.pathPosTime = 0;
     delete pathInfo.path;

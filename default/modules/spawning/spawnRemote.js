@@ -31,6 +31,63 @@ function maxRemoteHarvesters(room) {
     return remoteMining.remoteSourceStaffCap(room);
 }
 
+function assignedRemoteSourceSet(roomName) {
+    const set = new Set();
+    const list = ROOM_REMOTE_TARGETS[roomName] || [];
+    for (let i = 0; i < list.length; i++) {
+        if (list[i] && list[i].source) set.add(list[i].source);
+    }
+    return set;
+}
+
+function mustStaffRemoteCount(room, ranked) {
+    let n = 0;
+    for (let i = 0; i < ranked.length; i++) {
+        const s = ranked[i];
+        if (remoteMining.isExitNeighbor(room.name, s.room) || remoteMining.isKeeperYieldRoom(s.room)) n++;
+    }
+    return n;
+}
+
+function spawnRemoteHarvesterCap(room, ranked) {
+    return Math.max(maxRemoteHarvesters(room), mustStaffRemoteCount(room, ranked));
+}
+
+function remoteHarvesterCountsTowardCap(creep, assigned) {
+    if (!creep || !creep.memory) return false;
+    const sid = creep.memory.other && creep.memory.other.source;
+    if (!sid || !assigned.has(sid)) return false;
+    const dest = creep.memory.destination;
+    const colony = creep.memory.colony;
+    if (dest && colony && remoteMining.skGuardBlocksWork(colony, dest)) return false;
+    return true;
+}
+
+function countCappedRemoteHarvesters(roomName, assigned) {
+    scanColonyRemoteCreeps();
+    const scan = colonyRemoteCreepScan[roomName];
+    if (!scan) return 0;
+    let n = 0;
+    for (let i = 0; i < scan.harvesters.length; i++) {
+        if (remoteHarvesterCountsTowardCap(scan.harvesters[i], assigned)) n++;
+    }
+    return n;
+}
+
+function countQueuedHarvestersForAssigned(colonyName, assigned) {
+    const queue = CREEP_QUEUES[colonyName];
+    if (!queue) return 0;
+    let n = 0;
+    for (const key in queue) {
+        const entry = queue[key];
+        if (!entry || entry.role !== 'remoteHarvester') continue;
+        const sid = entry.assignment || (entry.other && entry.other.source);
+        if (sid && !assigned.has(sid)) continue;
+        n++;
+    }
+    return n;
+}
+
 function shouldDeprioritizeRemotes(room) {
     const {spareIncome, flowHealthy} = getFlowContext(room);
     const energyState = usableEnergyState(room);
@@ -61,16 +118,6 @@ function countQueuedRole(colonyName, role, destination) {
     for (const key in queue) {
         const entry = queue[key];
         if (entry.role === role && entry.destination === destination) n++;
-    }
-    return n;
-}
-
-function countQueuedHarvesters(colonyName) {
-    const queue = CREEP_QUEUES[colonyName];
-    if (!queue) return 0;
-    let n = 0;
-    for (const key in queue) {
-        if (queue[key] && queue[key].role === 'remoteHarvester') n++;
     }
     return n;
 }
@@ -388,7 +435,6 @@ function assignNeighborRemotes(room) {
 
         remoteMining.ensureAdjacentMiningRoute(room.name, rName);
         remoteMining.trackRemoteRoom(rName, room);
-        remoteMining.maybeRefreshRemoteIntel(rName);
         if (ingestColonyRemoteSources(room, rName, {adjacent: true})) continue;
         // Already assigned, or already have source IDs. Missing IDs used to
         // spawn a scout every remote tick; explorers now walk those gaps.
@@ -444,7 +490,6 @@ function refreshRemoteRoomTargets(room) {
 
         remoteMining.trackRemoteRoom(rName, room);
         activeRemotes.add(rName);
-        remoteMining.maybeRefreshRemoteIntel(rName);
         ingestColonyRemoteSources(room, rName);
     }
 
@@ -718,7 +763,6 @@ function attachSectorCenter(room, skRoomName) {
     remoteMining.trackRemoteRoom(center, room);
     const rec = remoteMining.probeMiningRoute(room.name, center, {allowLive: true});
     if (!hasSkAttackerCoverage(skRoomName)) return;
-    remoteMining.maybeRefreshRemoteIntel(center);
     if (rec && rec.safe) ingestColonyRemoteSources(room, center);
 }
 
@@ -751,7 +795,15 @@ function remoteHarvesterRank(room, sourceEntry) {
     return adjacent * 100000 + keeper * 10000 + remoteMining.sourcePickScore(sourceEntry);
 }
 
+let rankedSourcesTick = -1;
+const rankedSourcesCache = {};
+
 function rankRemoteSources(room) {
+    if (rankedSourcesTick !== Game.time) {
+        rankedSourcesTick = Game.time;
+        for (const key in rankedSourcesCache) delete rankedSourcesCache[key];
+    }
+    if (rankedSourcesCache[room.name]) return rankedSourcesCache[room.name];
     const remoteSource = ROOM_REMOTE_TARGETS[room.name] || [];
     const ranked = [];
     for (let i = 0; i < remoteSource.length; i++) {
@@ -766,11 +818,12 @@ function rankRemoteSources(room) {
         ranked.push(s);
     }
     ranked.sort((a, b) => remoteHarvesterRank(room, a) - remoteHarvesterRank(room, b));
+    rankedSourcesCache[room.name] = ranked;
     return ranked;
 }
 
 function keptRemoteSourceIds(room, ranked) {
-    const maxH = maxRemoteHarvesters(room);
+    const maxH = spawnRemoteHarvesterCap(room, ranked);
     const keep = new Set();
     for (let i = 0; i < ranked.length && keep.size < maxH; i++) {
         if (ranked[i].source) keep.add(ranked[i].source);
@@ -783,14 +836,15 @@ function handleRemoteHarvesters(room) {
     const remoteSource = ROOM_REMOTE_TARGETS[room.name];
     if (!remoteSource || !remoteSource.length) return;
 
-    const maxH = maxRemoteHarvesters(room);
-    const live = getCreepCount(undefined, 'remoteHarvester', undefined, undefined, room.name);
-    const queued = countQueuedHarvesters(room.name);
+    const ranked = rankRemoteSources(room);
+    const maxH = spawnRemoteHarvesterCap(room, ranked);
+    const assigned = assignedRemoteSourceSet(room.name);
+    const live = countCappedRemoteHarvesters(room.name, assigned);
+    const queued = countQueuedHarvestersForAssigned(room.name, assigned);
     const slots = live + queued;
-    // Over the cap, do not replace. The extra bodies have to die off.
+    // Over the cap, do not replace. Orphans / SK-home waiters do not fill this.
     if (slots > maxH) return;
 
-    const ranked = rankRemoteSources(room);
     const needsSpawn = [];
     for (let i = 0; i < ranked.length; i++) {
         const s = ranked[i];
@@ -894,6 +948,11 @@ function handleRemoteHaulers(room) {
 
     const ranked = rankRemoteSources(room);
     const keep = keptRemoteSourceIds(room, ranked);
+    const targets = ROOM_REMOTE_TARGETS[room.name] || [];
+    const srcById = new Map();
+    for (let i = 0; i < targets.length; i++) {
+        if (targets[i] && targets[i].source) srcById.set(targets[i].source, targets[i]);
+    }
     const rankBySource = new Map();
     let allowed = 0;
     const seenKeep = new Set();
@@ -942,7 +1001,7 @@ function handleRemoteHaulers(room) {
         }
         let targetCapacity = harvester.memory.other.haulingRequired;
         if (!targetCapacity) {
-            const srcInfo = _.find(ROOM_REMOTE_TARGETS[room.name], s => s.source === sourceId);
+            const srcInfo = srcById.get(sourceId);
             const power = harvester.getActiveBodyparts
                 ? harvester.getActiveBodyparts(WORK) * HARVEST_POWER : 0;
             targetCapacity = remoteMining.estimateHaulingRequired(
@@ -1065,7 +1124,6 @@ function remoteCreepQueue(room) {
     if (since > 1 && (forceRefresh || (refreshDue && remoteMining.refreshStaggerDue(room.name, forceRefresh)))) {
         refreshRemoteRoomTargets(room);
         if (homeIntel) homeIntel.refreshRemotes = undefined;
-        assignNeighborRemotes(room);
     }
 
     ingestAdjacentSkRooms(room);

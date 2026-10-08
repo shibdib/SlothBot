@@ -159,6 +159,24 @@ function getOwnedExtensionDeficit(room) {
     return Math.max(0, need - have);
 }
 
+/**
+ * RCL3 just unlocked 5 more extensions and the first tower. Starve extra
+ * upgraders until those are built so drones dump harvest into the sites.
+ * Sites do not count — energy must land in completed structures.
+ */
+function roomNeedsRcl3StructureDump(room) {
+    if (!room || !room.controller || !room.controller.my) return false;
+    if (room.controller.level !== 3) return false;
+    const extTable = typeof CONTROLLER_STRUCTURES !== 'undefined'
+        ? CONTROLLER_STRUCTURES[STRUCTURE_EXTENSION] : null;
+    const extNeed = extTable ? (extTable[3] || 10) : 10;
+    if ((room.extensions || []).length < extNeed) return true;
+    const towerTable = typeof CONTROLLER_STRUCTURES !== 'undefined'
+        ? CONTROLLER_STRUCTURES[STRUCTURE_TOWER] : null;
+    const towerNeed = towerTable ? (towerTable[3] || 1) : 1;
+    return (room.towers || []).length < towerNeed;
+}
+
 function ownedSpawnCount(room) {
     if (!room) return 1;
     if (global.roomMySpawns) {
@@ -277,6 +295,21 @@ function roomHasLiveTowTruck(room) {
         if (role !== 'drone' && role !== 'shuttle' && role !== 'hauler') continue;
         if (c.memory.onContainer || c.memory.inPlace) continue;
         if (canHaulEmptyWeight(c, MIN_HARVESTER_TOW_WEIGHT)) return true;
+    }
+    return false;
+}
+
+/** A 0-MOVE harvester is already waiting off the pad — do not stack another tow. */
+function roomHasOffPadImmobileHarvester(room) {
+    const creeps = room && room.myCreeps;
+    if (!creeps || !creeps.length) return false;
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || c.spawning || !c.memory) continue;
+        if (c.memory.role !== 'stationaryHarvester') continue;
+        if (c.memory.onContainer) continue;
+        if (c.hasActiveBodyparts(MOVE)) continue;
+        return true;
     }
     return false;
 }
@@ -540,6 +573,7 @@ module.exports = {
     isSourcePadConstructionSite,
     droneDefersSourcePadSites,
     getOwnedExtensionDeficit,
+    roomNeedsRcl3StructureDump,
     roomUsesDedicatedHauler,
     roomHasExtensionFiller,
     roomNeedsSpawnReboot,
@@ -550,6 +584,7 @@ module.exports = {
     recoverySpawnEnergy,
     isColonyEarlyRush,
     roomHasLiveTowTruck,
+    roomHasOffPadImmobileHarvester,
     roomHasStableWorkingSet,
     harvesterWorkCapUnlocked,
     routeHasBuiltRoads,

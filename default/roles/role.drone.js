@@ -488,11 +488,12 @@ class RoleDrone {
             return this.continueWall();
         }
 
-        if (this.room.constructionSites.length) {
-            const rampartSite = _.find(this.room.constructionSites, (s) => s.structureType === STRUCTURE_RAMPART || s.structureType === STRUCTURE_WALL);
-            if (rampartSite && rampartSite.id) {
+        const sites = this.room.constructionSites || [];
+        for (let i = 0; i < sites.length; i++) {
+            const t = sites[i].structureType;
+            if (t === STRUCTURE_RAMPART || t === STRUCTURE_WALL) {
                 this.creep.memory.task = 'build';
-                this.creep.memory.constructionSite = rampartSite.id;
+                this.creep.memory.constructionSite = sites[i].id;
                 return this.continueBuild();
             }
         }
@@ -500,35 +501,7 @@ class RoleDrone {
         delete this.creep.memory.currentTarget;
         delete this.creep.memory.targetWallHits;
 
-        const quadTrapWalls = new Set((this.room.memory.quadTrapWalls || []).map(p => `${p.x},${p.y}`));
-        const combatFaces = new Set((this.room.memory.quadTrapCombatFaces || []).map(p => `${p.x},${p.y}`));
-        const barrierStructures = this.room.barriers.filter(s => {
-            const trapKey = `${s.pos.x},${s.pos.y}`;
-            const tripwire = s.structureType === STRUCTURE_WALL
-                && quadTrapWalls.has(trapKey)
-                && !combatFaces.has(trapKey);
-            const cap = tripwire ? 20000 : 100000;
-            return s.hits < cap;
-        });
-
-        if (!barrierStructures.length) return false;
-
-        let target;
-        if (threatLevel) {
-            target = _.min(barrierStructures, 'hits');
-        } else {
-            const available = barrierStructures.filter(s =>
-                !this.room.myCreeps.some(c => c.memory.currentTarget === s.id && c.id !== this.creep.id)
-            );
-            if (available.length) {
-                const minHits = _.min(available, 'hits').hits;
-                const candidates = available.filter(s => s.hits <= minHits + 25000);
-                target = this.creep.pos.findClosestByRange(candidates);
-            } else {
-                target = _.min(barrierStructures, 'hits');
-            }
-        }
-
+        const target = pickDroneWallTarget(this.creep, this.room, threatLevel);
         if (!target) return false;
         this.creep.memory.currentTarget = target.id;
         this.creep.memory.task = 'waller';
@@ -541,6 +514,99 @@ module.exports = RoleDrone;
 
 let droneFlagsTick = -1;
 const droneFlagsCache = {};
+let droneWallTick = -1;
+const droneWallByRoom = {};
+
+function droneWallState(room) {
+    if (droneWallTick !== Game.time) {
+        droneWallTick = Game.time;
+        for (const key in droneWallByRoom) delete droneWallByRoom[key];
+    }
+    if (droneWallByRoom[room.name]) return droneWallByRoom[room.name];
+
+    const mem = room.memory || {};
+    const quadTrapWalls = new Set();
+    const traps = mem.quadTrapWalls || [];
+    for (let i = 0; i < traps.length; i++) {
+        const p = traps[i];
+        if (p) quadTrapWalls.add(`${p.x},${p.y}`);
+    }
+    const combatFaces = new Set();
+    const faces = mem.quadTrapCombatFaces || [];
+    for (let i = 0; i < faces.length; i++) {
+        const p = faces[i];
+        if (p) combatFaces.add(`${p.x},${p.y}`);
+    }
+
+    const pool = [];
+    const barriers = room.barriers || [];
+    for (let i = 0; i < barriers.length; i++) {
+        const s = barriers[i];
+        const trapKey = `${s.pos.x},${s.pos.y}`;
+        const tripwire = s.structureType === STRUCTURE_WALL
+            && quadTrapWalls.has(trapKey)
+            && !combatFaces.has(trapKey);
+        if (s.hits < (tripwire ? 20000 : 100000)) pool.push(s);
+    }
+
+    const claimed = new Set();
+    const creeps = room.myCreeps || [];
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (c && c.memory && c.memory.currentTarget) claimed.add(c.memory.currentTarget);
+    }
+
+    const state = {pool, claimed};
+    droneWallByRoom[room.name] = state;
+    return state;
+}
+
+function pickDroneWallTarget(creep, room, threatLevel) {
+    const state = droneWallState(room);
+    const pool = state.pool;
+    if (!pool.length) return null;
+    const claimed = state.claimed;
+    const myId = creep.memory.currentTarget;
+
+    if (threatLevel) {
+        const critical = [];
+        for (let i = 0; i < pool.length; i++) {
+            if (pool[i].hits < 5000) critical.push(pool[i]);
+        }
+        const pickFrom = critical.length ? critical : pool;
+        let best = null;
+        for (let i = 0; i < pickFrom.length; i++) {
+            const s = pickFrom[i];
+            if (claimed.has(s.id) && s.id !== myId) continue;
+            if (!best || s.hits < best.hits) best = s;
+        }
+        if (!best && critical.length) {
+            for (let i = 0; i < critical.length; i++) {
+                if (!best || critical[i].hits < best.hits) best = critical[i];
+            }
+        }
+        if (best) claimed.add(best.id);
+        return best;
+    }
+
+    const available = [];
+    for (let i = 0; i < pool.length; i++) {
+        const s = pool[i];
+        if (!claimed.has(s.id) || s.id === myId) available.push(s);
+    }
+    const pickFrom = available.length ? available : pool;
+    let minHits = pickFrom[0].hits;
+    for (let i = 1; i < pickFrom.length; i++) {
+        if (pickFrom[i].hits < minHits) minHits = pickFrom[i].hits;
+    }
+    const candidates = [];
+    for (let i = 0; i < pickFrom.length; i++) {
+        if (pickFrom[i].hits <= minHits + 25000) candidates.push(pickFrom[i]);
+    }
+    const target = creep.pos.findClosestByRange(candidates);
+    if (target) claimed.add(target.id);
+    return target;
+}
 
 function droneRoomFlags(room) {
     if (droneFlagsTick !== Game.time) {
@@ -986,6 +1052,8 @@ function sourceHasStationaryHarvester(room, source) {
         const assigned = (c.memory.other && c.memory.other.source) || c.memory.source;
         if (assigned !== source.id) continue;
         if (c.memory.onContainer || c.pos.isNearTo(source)) return true;
+        // 0-MOVE inbound: leave the drone free to tow instead of sitting.
+        if (!c.hasActiveBodyparts(MOVE)) return true;
     }
     return false;
 }

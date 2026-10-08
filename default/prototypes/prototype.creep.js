@@ -208,6 +208,7 @@ const PRIORITY_BUILD_TYPES = [
     STRUCTURE_CONTAINER, STRUCTURE_LINK, STRUCTURE_LAB, STRUCTURE_FACTORY, STRUCTURE_POWER_SPAWN,
 ];
 const INFRA_DECAY_RATIO = 0.5;
+const CONTAINER_REPAIR_RATIO = 0.75;
 
 function constructionSiteOwner(site) {
     if (site.safeOwnerName) return site.safeOwnerName();
@@ -388,8 +389,19 @@ function weakestByHitsRatio(structures) {
 
 function weakestBarrierNearHostiles(barriers, hostiles) {
     let weakest = null;
-    for (const s of barriers) {
-        if (!s.pos.findInRange(hostiles, 5).length) continue;
+    for (let i = 0; i < barriers.length; i++) {
+        const s = barriers[i];
+        const sp = s.pos;
+        let near = false;
+        for (let j = 0; j < hostiles.length; j++) {
+            const hp = hostiles[j].pos;
+            if (hp.roomName !== sp.roomName) continue;
+            if (Math.max(Math.abs(sp.x - hp.x), Math.abs(sp.y - hp.y)) <= 5) {
+                near = true;
+                break;
+            }
+        }
+        if (!near) continue;
         if (!weakest || s.hits < weakest.hits) weakest = s;
     }
     return weakest;
@@ -424,12 +436,6 @@ function isSourceAdjacentContainer(room, structure) {
         if (structure.pos.isNearTo(sources[i])) return true;
     }
     return false;
-}
-
-function isEconomyContainer(room, structure) {
-    if (!structure || structure.structureType !== STRUCTURE_CONTAINER) return false;
-    if (isSourceAdjacentContainer(room, structure)) return true;
-    return !!(room.controller && structure.pos.getRangeTo(room.controller) <= 3);
 }
 
 function droneDefersSourcePadSites(room) {
@@ -1412,10 +1418,21 @@ Creep.prototype.constructionWork = function (scope) {
         let site = available(damage.walls).find(s => s.hits < 5000) || available(damage.ramparts).find(s => s.hits < 5000);
         if (site) return repair(site, 12500);
         if (intel && intel.threatLevel && (!this.room.controller || !this.room.controller.safeMode)) {
-            const dangerous = room.hostileCreeps.filter(c =>
-                c.hasActiveBodyparts(ATTACK) || c.hasActiveBodyparts(RANGED_ATTACK) || c.hasActiveBodyparts(WORK));
-            const near = dangerous.length && weakestBarrierNearHostiles(damage.allBarriers, dangerous);
-            if (near) return repair(near, near.hits + 25000);
+            if (!scan._combatNearDone) {
+                const dangerous = [];
+                const hostiles = room.hostileCreeps || [];
+                for (let i = 0; i < hostiles.length; i++) {
+                    const c = hostiles[i];
+                    if (c.hasActiveBodyparts(ATTACK) || c.hasActiveBodyparts(RANGED_ATTACK)
+                        || c.hasActiveBodyparts(WORK)) dangerous.push(c);
+                }
+                scan._combatNear = dangerous.length
+                    ? weakestBarrierNearHostiles(damage.allBarriers, dangerous)
+                    : null;
+                scan._combatNearDone = true;
+            }
+            const near = scan._combatNear;
+            if (near && !claimedIds.has(near.id)) return repair(near, near.hits + 25000);
         }
         return false;
     };
@@ -1541,15 +1558,10 @@ Creep.prototype.constructionWork = function (scope) {
     fillScanDamage(scan, room, {containers: true, roads: allowRoads});
     const damagedRoads = allowRoads ? plannedRoads() : [];
 
-    // Upgrade/source pads decay in 500-tick steps. Waiting for 50% left the
-    // controller container rotting while drones praised or despawned.
-    site = available(damage.containers).find(s => isEconomyContainer(room, s) && s.hits < s.hitsMax);
-    if (site) return repair(site, site.hitsMax);
-
-    // Keep existing roads/containers alive through an RCL dump. New extensions
-    // used to starve this until swamp roads and source containers hit 0.
-    site = available(damage.containers).find(s => s.hits < s.hitsMax * INFRA_DECAY_RATIO);
-    if (site) return repair(site, site.hitsMax * 0.65);
+    // Start container repair at 50%, stop at 75%. Topping economy pads to
+    // hitsMax used to eat the RCL3 extension/tower dump.
+    site = weakestByHitsRatio(available(damage.containers).filter(s => s.hits < s.hitsMax * INFRA_DECAY_RATIO));
+    if (site) return repair(site, site.hitsMax * CONTAINER_REPAIR_RATIO);
 
     site = weakestByHitsRatio(available(damagedRoads).filter(s => s.hits < s.hitsMax * INFRA_DECAY_RATIO));
     if (site) return repair(site, site.hitsMax * 0.8);
@@ -1575,10 +1587,8 @@ Creep.prototype.constructionWork = function (scope) {
             ? sites.misc.filter(s => !isSourceAdjacentContainer(room, s))
             : sites.misc;
         if (misc.length) return buildClosest(misc);
-        site = weakestByHitsRatio(available(damage.containers).filter(s => s.hits < s.hitsMax * 0.75));
-        if (site) return repair(site, site.hitsMax * 0.75);
         fillScanDamage(scan, room, {other: true});
-        site = available(damage.containers)[0] || available(damagedRoads)[0] || available(damage.other)[0];
+        site = available(damagedRoads)[0] || available(damage.other)[0];
         if (site) return repair(site, site.hitsMax);
     }
 

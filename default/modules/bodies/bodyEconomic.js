@@ -13,6 +13,8 @@ const {
     liveControllerLink,
     liveControllerContainer,
     roomHasLiveTowTruck,
+    roomHasOffPadImmobileHarvester,
+    roomNeedsRcl3StructureDump,
 } = require('bodyHelpers');
 const {getRegenSourceOperatorForRoom} = require('powerSpec');
 const {ENERGY_ACCRUAL_FLOOR, upgraderFeedWorkCap, usableEnergyState} = require('spawnFlow');
@@ -104,7 +106,11 @@ function maxStationaryUpgraderWork(room, energyAmount) {
     const energy = energyAmount != null ? energyAmount : (room.energyCapacityAvailable || 0);
     const carry = upgraderCarryCount(room, energy);
     const carryCost = BODYPART_COST[CARRY] * carry;
-    return Math.max(1, Math.min(49, Math.floor((energy - carryCost) / BODYPART_COST[WORK]) || 1));
+    let work = Math.max(1, Math.min(49, Math.floor((energy - carryCost) / BODYPART_COST[WORK]) || 1));
+    // 5W is hasDedicatedUpgrader's floor. Stay there through the RCL3
+    // extension/tower dump so replacements do not balloon as cap grows.
+    if (roomNeedsRcl3StructureDump(room)) work = Math.min(work, 5);
+    return work;
 }
 
 /**
@@ -198,6 +204,11 @@ function planUpgraderNeed(room, flow = {}) {
     if (!container && !hasLink) return {count: 1, maxWork, backlog};
 
     const stands = upgradeStandCount(room, container, hasLink);
+    // Keep one parked 5W so the controller still ticks. Extra bodies used to
+    // eat the harvest that should finish RCL3 extensions and the first tower.
+    if (roomNeedsRcl3StructureDump(room)) {
+        return {count: 1, maxWork, backlog};
+    }
     // Spawn-fill energyState and spareIncome assume a warehouse. Pre-storage
     // energy lives on the ground and in haulers. Always run at least 2; a
     // tight pad still passes energy between adjacent bodies (RCL < 4).
@@ -354,6 +365,7 @@ function planEarlyDroneNeed(room, ctx = {}) {
     }
 
     if (!selfSlots && roomHasPickupHauler(room)) {
+        if (roomNeedsRcl3StructureDump(room)) return 3;
         if (hasCriticalBuilds) return 2;
         return hasWork ? 2 : 1;
     }
@@ -381,6 +393,7 @@ function planEarlyDroneNeed(room, ctx = {}) {
     }
     if (droppedEnergyNearSources(room) >= 100) pickups++;
     if (hasCriticalBuilds) pickups = Math.max(pickups, 2);
+    if (roomNeedsRcl3StructureDump(room)) pickups = Math.max(pickups, 3);
 
     let count = sitters + pickups;
     if (rcl === 1 || selfSlots) count = Math.max(count, 3);
@@ -606,9 +619,15 @@ function buildShuttle(gen) {
 
 function buildStationaryHarvester(gen) {
     const recovery = roomInSpawnRecovery(gen.room, gen.creepInfo);
-    // 0-MOVE once a drone/shuttle/hauler can pull 5W+1C. Walk only when that
-    // truck is missing (or RCL1, before stationary harvest is queued).
-    const move = (gen.room.level < 2 || !roomHasLiveTowTruck(gen.room)) ? 1 : 0;
+    // 0-MOVE once a warehouse truck can pull 5W+1C. Pre-storage drones are
+    // the upgrade/build crew, so a 0-MOVE egg sits in spawn while they praise.
+    // Walk also when a 0-MOVE is already off-pad — do not stack tows.
+    const walk = recovery
+        || gen.room.level < 2
+        || preStorageRoom(gen.room)
+        || !roomHasLiveTowTruck(gen.room)
+        || roomHasOffPadImmobileHarvester(gen.room);
+    const move = walk ? 1 : 0;
     const moveCost = move ? BODYPART_COST[MOVE] : 0;
     const maxWork = Math.max(1, Math.floor((gen.energyAmount - BODYPART_COST[CARRY] - moveCost) / BODYPART_COST[WORK]));
     if (recovery || gen.room.level < 2) {

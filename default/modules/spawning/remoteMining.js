@@ -1431,8 +1431,11 @@ function shouldSkipRemotePrune(colonyRoom, remoteName) {
 }
 
 // Heap list is wiped on global reset. Vision can re-paper one source before
-// the rest, which looks like a prune to empty haulers. Re-add live workers first.
+// the rest, which looks like a prune to empty haulers. Re-add live workers
+// only in that window — mid-life bodies must not restore a pruned source
+// and refill the spawn cap.
 function seedTargetsFromLiveWorkers(colonyName) {
+    if (global.isPostResetDangerWindow && !global.isPostResetDangerWindow()) return;
     if (!ROOM_REMOTE_TARGETS[colonyName]) ROOM_REMOTE_TARGETS[colonyName] = [];
     const targets = ROOM_REMOTE_TARGETS[colonyName];
     const have = new Set();

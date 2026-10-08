@@ -14,7 +14,7 @@ const {
     roomNeedsSpawnReboot,
     roomInSpawnRecovery,
     getOwnedExtensionDeficit,
-    roomHasLiveTowTruck,
+    roomNeedsRcl3StructureDump,
     isColonyEarlyRush,
     roomMissingUpgradePad,
     roomHasStableWorkingSet,
@@ -291,6 +291,7 @@ function resolveDroneCount(room, ctx) {
         count = hasCriticalBuilds ? 2 : (energyState >= 2 ? 2 : 1);
     }
 
+    if (roomNeedsRcl3StructureDump(room)) return Math.max(count, 3);
     if (count <= 1) return count;
     // Pre-storage drones are the economy (harvest, haul, build, upgrade).
     // spareIncome is often negative while they build — do not cap them.
@@ -339,22 +340,10 @@ function scanOwnedWork(room) {
 
     let decayingContainers = false;
     const containers = room.containers || [];
-    const ctrl = room.controller;
-    const sources = room.sources || [];
     for (let i = 0; i < containers.length; i++) {
         const c = containers[i];
         if (!c || !c.hitsMax) continue;
-        let economy = !!(ctrl && c.pos.getRangeTo(ctrl) <= 3);
-        if (!economy) {
-            for (let s = 0; s < sources.length; s++) {
-                if (c.pos.isNearTo(sources[s])) {
-                    economy = true;
-                    break;
-                }
-            }
-        }
-        const ratio = economy ? 0.9 : 0.5;
-        if (c.hits < c.hitsMax * ratio) {
+        if (c.hits < c.hitsMax * 0.5) {
             decayingContainers = true;
             break;
         }
@@ -394,7 +383,9 @@ function essentialCreepQueue(room) {
     // energy capacity/income). Matches the "always build" priority in constructionWork.
     const extensionDeficit = getOwnedExtensionDeficit(room);
     const missingUpgradePad = roomMissingUpgradePad(room);
-    const hasCriticalBuilds = roomHasCriticalBuildSites(room) || extensionDeficit > 0 || missingUpgradePad;
+    const rcl3Dump = roomNeedsRcl3StructureDump(room);
+    const hasCriticalBuilds = roomHasCriticalBuildSites(room) || extensionDeficit > 0
+        || missingUpgradePad || rcl3Dump;
 
     const spawnReboot = roomNeedsSpawnReboot(room);
     // Parked upgrader once the 5 RCL2 extensions exist (550). Extra RCL3
@@ -421,7 +412,7 @@ function essentialCreepQueue(room) {
     // First drone stays with defenders. Extra drones used to sit at 4–5 and
     // starve remote miners; they belong with builders.
     const droneQueuePriority = (liveDrones && dronePriority > 1)
-        ? PRIORITIES.upgrader
+        ? (rcl3Dump ? PRIORITIES.drone : PRIORITIES.upgrader)
         : dronePriority;
     queueRoleOrClear({
         room, role: 'drone', priority: droneQueuePriority,
@@ -448,10 +439,9 @@ function essentialCreepQueue(room) {
     }
 
     // -- Stationary harvesters --
-    // Wait until 5 extensions (room.level 2 / 550 cap) so the harvester is 5W
-    // and a drone is free to tow. Until then drones harvest themselves.
-    // Recovery bodies walk (1 MOVE); do not wait on a truck or overlap extras.
-    const canQueueHarvesters = room.level >= 2 && (recovery || roomHasLiveTowTruck(room));
+    // Wait until 5 extensions (room.level 2 / 550 cap) so the harvester is 5W.
+    // Walking vs 0-MOVE is chosen in buildStationaryHarvester.
+    const canQueueHarvesters = room.level >= 2;
     if (canQueueHarvesters) {
         const sources = room.sources || [];
         const anyHarvester = getCreepCount(room, 'stationaryHarvester');
@@ -575,7 +565,9 @@ function essentialCreepQueue(room) {
             (energyState > 1 && room.storage && trendOk) ||
             (earlyRush && harvesterCount && energyState >= 2);
         // Pre-storage extras beat shuttle spam. Queue adds +count so #2 is ~2.25.
-        const priority = dumpStuck ? PRIORITIES.hauler - 0.75
+        // RCL3 dump: let extra drones take spawn before this 5W replacement.
+        const priority = rcl3Dump ? PRIORITIES.upgrader
+            : dumpStuck ? PRIORITIES.hauler - 0.75
             : (fastTrack ? PRIORITIES.drone - 0.5 : PRIORITIES.upgrader);
         queueCreepIfNeeded({
             room, role: 'upgrader', priority,

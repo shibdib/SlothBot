@@ -18,6 +18,7 @@ const {
     ensureSourceContainerSite,
 } = require('planUtils');
 const {isBumperCandidate} = require('pathTraffic');
+const {getCreepCount} = require('spawnCounts');
 
 class RoleRemoteHarvester {
     constructor(creep) {
@@ -170,6 +171,8 @@ class RoleRemoteHarvester {
             return true;
         }
 
+        if (this.retargetOrRecycle()) return true;
+
         // Don't sit on keepers while the SKAttacker is queued, spawning, traveling, or dead.
         const dest = this.creep.memory.destination;
         if (dest && skGuardBlocksWork(this.creep.memory.colony, dest)) {
@@ -180,20 +183,6 @@ class RoleRemoteHarvester {
             }
             this.creep.fleeHome(true);
             return true;
-        }
-
-        // Recycle when this source was pruned from colony targets (grace in-transit creeps).
-        // Empty targets after a global reset are a cache miss, not a drop.
-        if (Game.time % 50 === 0 && this.creep.memory.colony && this.creep.memory.other && this.creep.memory.other.source) {
-            const targets = ROOM_REMOTE_TARGETS[this.creep.memory.colony];
-            const sourceId = this.creep.memory.other.source;
-            const dest = this.creep.memory.destination;
-            const stillAssigned = targets && targets.some(s => s.source === sourceId);
-            if (targets && targets.length && !stillAssigned && (!dest || this.creep.room.name === dest)) {
-                if (!(global.isPostResetDangerWindow && global.isPostResetDangerWindow())) {
-                    return this.creep.recycleCreep();
-                }
-            }
         }
 
         // Throttled viability check - recycle if the remote is no longer assigned to this colony
@@ -225,6 +214,31 @@ class RoleRemoteHarvester {
             setHarvestLock(this.creep, false, false);
         }
         return false;
+    }
+
+    /**
+     * Source pruned from this colony: bind an unstaffed assigned source, else recycle.
+     * Must run at home too — fled bodies used to wait for dest and fill the spawn cap.
+     */
+    retargetOrRecycle() {
+        const colony = this.creep.memory.colony;
+        if (!colony) return false;
+        const atHome = this.creep.room.name === colony;
+        if (!atHome && Game.time % 50 !== 0) return false;
+        const targets = ROOM_REMOTE_TARGETS[colony];
+        // Empty list after a global reset is a cache miss, not a drop.
+        if (!targets || !targets.length) return false;
+        const sourceId = this.creep.memory.other && this.creep.memory.other.source;
+        if (sourceId && targets.some(s => s.source === sourceId)) return false;
+        const pick = pickRetargetSource(this.creep, targets);
+        if (pick) {
+            bindRemoteSource(this.creep, pick);
+            this.source = Game.getObjectById(pick.source) || undefined;
+            this.container = undefined;
+            return false;
+        }
+        if (global.isPostResetDangerWindow && global.isPostResetDangerWindow()) return false;
+        return this.creep.recycleCreep();
     }
 
     harvestSource() {
@@ -481,6 +495,46 @@ function tileWalkable(room, x, y) {
     const hub = room.hub;
     if (hub && hub.x === x && hub.y === y) return false;
     return true;
+}
+
+let retargetClaimTick = -1;
+const retargetClaimed = new Set();
+
+function pickRetargetSource(creep, targets) {
+    if (retargetClaimTick !== Game.time) {
+        retargetClaimTick = Game.time;
+        retargetClaimed.clear();
+    }
+    const colony = creep.memory.colony;
+    const dest = creep.memory.destination;
+    let fallback = null;
+    for (let i = 0; i < targets.length; i++) {
+        const s = targets[i];
+        if (!s || !s.source || !s.room) continue;
+        if (retargetClaimed.has(s.source)) continue;
+        if (getCreepCount(undefined, 'remoteHarvester', s.room, undefined, undefined, s.source)) continue;
+        if (skGuardBlocksWork(colony, s.room) || remoteCombatBlocksMining(s.room)) continue;
+        if (s.room === dest) {
+            retargetClaimed.add(s.source);
+            return s;
+        }
+        if (!fallback) fallback = s;
+    }
+    if (fallback) retargetClaimed.add(fallback.source);
+    return fallback;
+}
+
+function bindRemoteSource(creep, pick) {
+    if (!creep.memory.other) creep.memory.other = {};
+    creep.memory.destination = pick.room;
+    creep.memory.other.source = pick.source;
+    creep.memory.assignment = pick.source;
+    creep.memory.other.skRoom = skGuardRoom(creep.memory.colony, pick.room) || undefined;
+    creep.memory.onContainer = undefined;
+    creep.memory.containerID = undefined;
+    creep.memory.containerSite = undefined;
+    retargetClaimed.add(pick.source);
+    setHarvestLock(creep, false, false);
 }
 
 /** Idle remotes were parking on the spawn and blocking eggs. */

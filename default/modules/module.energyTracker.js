@@ -13,7 +13,8 @@
  *
  * Hourly Game.notify digest (heap accumulator, Memory.energyWatch last-send only)
  * ranks harvest vs source potential and spend by kind so a weak economy is locatable
- * in one 950-char email.
+ * in one 1000-char email. Room names are HTML-entity cloaked so Game.notify
+ * does not expand them into live-room <a> links and truncate the leak tail.
  *
  * State lives in module-heap (lost on global reset; refills over WINDOW ticks).
  */
@@ -36,7 +37,7 @@ const HOUR_BAG_KINDS = {
     spawn: 'eco',
     military: 'mil',
 };
-const EMAIL_LIMIT = 950;
+const EMAIL_LIMIT = 1000;
 const MIN_HOUR_TICKS = 200;
 const CAT_ORDER = ['upg', 'bld', 'rpr', 'twr', 'lnk', 'pwr', 'trm', 'fac', 'rnw', 'bst', 'nuk'];
 const EMPTY_SOURCE_SET = new Set();
@@ -544,14 +545,48 @@ function signed(n) {
     return (v > 0 ? '+' : '') + compact(v);
 }
 
-function pack(parts) {
+function pack(parts, limit) {
     let msg = '';
     for (let i = 0; i < parts.length; i++) {
         const part = parts[i];
         if (!part) continue;
         const add = msg ? '. ' + part : part;
-        if (msg.length + add.length > EMAIL_LIMIT) break;
+        if (limit && msg.length + add.length > limit) break;
         msg += add;
+    }
+    return msg;
+}
+
+// Game.notify auto-links /[EW]\d+[NS]\d+/ into long <a href> tags and then
+// truncates the HTML at 1000 chars. Entity-encode NSEW so the email still
+// renders E35S17 while the linker never matches.
+function cloakRoom(name) {
+    if (!name) return '';
+    let out = '';
+    for (let i = 0; i < name.length; i++) {
+        const c = name.charAt(i);
+        if (c === 'E' || c === 'W' || c === 'N' || c === 'S') out += '&#' + c.charCodeAt(0) + ';';
+        else out += c;
+    }
+    return out;
+}
+
+function cloakRooms(text) {
+    return text.replace(/[EW]\d+[NS]\d+/g, cloakRoom);
+}
+
+function appendFit(msg, items, sep, firstPrefix, limit) {
+    let n = 0;
+    for (let i = 0; i < items.length; i++) {
+        const add = (n === 0 ? firstPrefix : sep) + items[i];
+        if (limit && msg.length + add.length > limit) break;
+        msg += add;
+        n++;
+    }
+    const left = items.length - n;
+    if (left > 0) {
+        const tag = ' +' + left;
+        if (!limit || msg.length + tag.length <= limit) msg += tag;
     }
     return msg;
 }
@@ -584,7 +619,7 @@ function stateMix() {
     for (let i = 0; i < counts.length; i++) {
         if (counts[i]) bits.push(`${i}:${counts[i]}`);
     }
-    return bits.length ? 'st ' + bits.join(' ') : '';
+    return bits.length ? 'st' + bits.join(',') : '';
 }
 
 function remoteVision() {
@@ -711,9 +746,18 @@ function snapshotCoverage() {
     let rmLive = 0;
     let rmTransit = 0;
     let rmSk = 0;
+    let rmFlee = 0;
+    let rmOrphan = 0;
     const rmByColony = Object.create(null);
+    const rmStaffedByColony = Object.create(null);
+    const rmOrphanByColony = Object.create(null);
+    const rmStaffedSeen = Object.create(null);
     const rmBySource = Object.create(null);
     const rmByDest = Object.create(null);
+    const rmFleeByDest = Object.create(null);
+    const rmFleeByColony = Object.create(null);
+    const rmSkByDest = Object.create(null);
+    const rmSkByColony = Object.create(null);
 
     for (const name in Game.creeps) {
         const c = Game.creeps[name];
@@ -728,24 +772,48 @@ function snapshotCoverage() {
             const dest = mem.destination;
             const colony = mem.colony;
             const sid = mem.other && mem.other.source;
+            const assigned = sid && assignedBySource[sid];
             if (sid) rmBySource[sid] = (rmBySource[sid] || 0) + 1;
             if (colony) rmByColony[colony] = (rmByColony[colony] || 0) + 1;
             if (dest) rmByDest[dest] = (rmByDest[dest] || 0) + 1;
-            if (dest && c.room.name !== dest) rmTransit++;
-            if (dest && colony && skGuard(colony, dest)) rmSk++;
+            if (assigned && assigned.colony) {
+                if (sid && !rmStaffedSeen[sid]) {
+                    rmStaffedSeen[sid] = 1;
+                    rmStaffedByColony[assigned.colony] = (rmStaffedByColony[assigned.colony] || 0) + 1;
+                }
+            } else {
+                rmOrphan++;
+                if (colony) rmOrphanByColony[colony] = (rmOrphanByColony[colony] || 0) + 1;
+            }
+            if (dest && c.room.name !== dest) {
+                rmTransit++;
+                if (colony && c.room.name === colony) {
+                    rmFlee++;
+                    rmFleeByDest[dest] = (rmFleeByDest[dest] || 0) + 1;
+                    rmFleeByColony[colony] = (rmFleeByColony[colony] || 0) + 1;
+                }
+            }
+            if (dest && colony && skGuard(colony, dest)) {
+                rmSk++;
+                rmSkByDest[dest] = (rmSkByDest[dest] || 0) + 1;
+                rmSkByColony[colony] = (rmSkByColony[colony] || 0) + 1;
+            }
         }
     }
 
     let rmNeed = 0;
     let rmMiss = 0;
+    let rmStaffed = 0;
     for (const sid in assignedBySource) {
         rmNeed++;
         if (!rmBySource[sid]) rmMiss++;
+        else rmStaffed++;
     }
 
     return {
-        shLive, homeNeed, rmLive, rmNeed, rmMiss, rmTransit, rmSk, shTow,
-        rmByColony, assignedByColony, rmByDest,
+        shLive, homeNeed, rmLive, rmNeed, rmMiss, rmStaffed, rmTransit, rmSk, shTow,
+        rmFlee, rmOrphan, rmByColony, rmStaffedByColony, rmOrphanByColony, rmFleeByColony, rmSkByColony,
+        assignedByColony, rmByDest, rmFleeByDest, rmSkByDest,
     };
 }
 
@@ -776,7 +844,7 @@ function roleBagLine(bag, ticks, prefix) {
     if (!rows.length) return prefix || '';
     rows.sort((a, b) => b.v - a.v);
     const bits = [];
-    for (let i = 0; i < rows.length && i < 5; i++) bits.push(rows[i].k + compact(rows[i].v));
+    for (let i = 0; i < rows.length && i < 8; i++) bits.push(rows[i].k + compact(rows[i].v));
     return prefix ? prefix + '=' + bits.join(',') : bits.join(',');
 }
 
@@ -784,11 +852,15 @@ function remoteLeakReason(name, cov) {
     const bits = [];
     const live = (cov.rmByDest && cov.rmByDest[name]) || 0;
     bits.push('rm' + live);
+    const flee = cov.rmFleeByDest && cov.rmFleeByDest[name];
+    if (flee) bits.push('fl' + flee);
     if (!Game.rooms[name]) bits.push('nv');
+    const skg = cov.rmSkByDest && cov.rmSkByDest[name];
+    if (skg) bits.push('skg');
     const intel = typeof INTEL !== 'undefined' && INTEL[name];
     if (intel) {
         if ((intel.threatLevel || 0) >= 2) bits.push('th' + intel.threatLevel);
-        if (intel.sk) bits.push('sk');
+        if (intel.sk && !skg) bits.push('sk');
         if (intel.invaderCore) bits.push('core');
         if (intel.reservation && intel.reservation !== MY_USERNAME && intel.reservation !== 'Invader') bits.push('res');
     }
@@ -805,9 +877,15 @@ function colonyLine(col, cov) {
     const homeBit = col.homePot >= 1 ? ` h${compact(col.homeInc)}/${compact(col.homePot)}` : '';
     const remBit = col.remPot >= 1 ? ` r${compact(col.remInc)}/${compact(col.remPot)}` : '';
     const rmNeed = cov && cov.assignedByColony ? (cov.assignedByColony[col.name] || 0) : 0;
-    const rmLive = cov && cov.rmByColony ? (cov.rmByColony[col.name] || 0) : 0;
-    const rmBit = rmNeed ? ` rm${rmLive}/${rmNeed}` : '';
-    return `${stressed}${col.name} ${rcl}${tag} ${signed(net)}${homeBit}${remBit}${rmBit} e${state}`;
+    const rmStaffed = cov && cov.rmStaffedByColony ? (cov.rmStaffedByColony[col.name] || 0) : 0;
+    const rmOrphan = cov && cov.rmOrphanByColony ? (cov.rmOrphanByColony[col.name] || 0) : 0;
+    const rmFlee = cov && cov.rmFleeByColony ? (cov.rmFleeByColony[col.name] || 0) : 0;
+    const rmSk = cov && cov.rmSkByColony ? (cov.rmSkByColony[col.name] || 0) : 0;
+    let rmBit = rmNeed || rmStaffed || rmOrphan || rmFlee || rmSk ? ` rm${rmStaffed}/${rmNeed}` : '';
+    if (rmOrphan) rmBit += ' o' + rmOrphan;
+    if (rmFlee) rmBit += ' f' + rmFlee;
+    if (rmSk) rmBit += ' sk' + rmSk;
+    return `${stressed}${col.name} ${rcl}${tag}:${signed(net)}${homeBit}${remBit}${rmBit} e${state}`;
 }
 
 function remoteLine(r, cov) {
@@ -850,9 +928,11 @@ function coverageLine(cov, rates) {
     if (!cov) return '';
     const bits = [
         `sh${cov.shLive}/${cov.homeNeed}`,
-        `rm${cov.rmLive}/${cov.rmNeed}`,
+        `rm${cov.rmStaffed != null ? cov.rmStaffed : cov.rmLive}/${cov.rmNeed}`,
     ];
     if (cov.rmMiss) bits.push('miss' + cov.rmMiss);
+    if (cov.rmOrphan) bits.push('orph' + cov.rmOrphan);
+    if (cov.rmFlee) bits.push('fl' + cov.rmFlee);
     if (cov.rmTransit) bits.push('walk' + cov.rmTransit);
     if (cov.rmSk) bits.push('sk' + cov.rmSk);
     if (cov.shTow) bits.push('tow' + cov.shTow);
@@ -862,7 +942,7 @@ function coverageLine(cov, rates) {
     return bits.join(' ') + idleBit + contBit + wasteBit;
 }
 
-function buildHourMessage(h, rates, stock1) {
+function buildHourMessage(h, rates, stock1, limit, cloak) {
     const secs = elapsedSeconds(h);
     const mins = Math.max(1, Math.round(secs / 60));
     const net = rates.harvest - rates.spend;
@@ -881,37 +961,49 @@ function buildHourMessage(h, rates, stock1) {
     const remPct = rates.remPot > 0 ? Math.round(100 * rates.remH / rates.remPot) : 0;
 
     const parts = [
-        `[E] t${Game.time} ${mins}m ${rates.ticks}t ${signed(rates.harvest)}/-${compact(rates.spend)} net${signed(net)} Δstk${signed(dRaw)}${batBit} raw${compact(stock1.raw)}${tgtBit} ${stBit}`,
-        `hv h${compact(rates.homeH)}/${compact(rates.homePot)} ${homePct}% r${compact(rates.remH)}/${compact(rates.remPot)} ${remPct}% tot${pct}% ${coverageLine(cov, rates)}${visBit}`,
+        `[E] t${Game.time} ${mins}m ${rates.ticks}t ${signed(rates.harvest)}/-${compact(rates.spend)} n${signed(net)} stk${signed(dRaw)}${batBit} raw${compact(stock1.raw)}${tgtBit} ${stBit}`,
+        `hv h${compact(rates.homeH)}/${compact(rates.homePot)} ${homePct}% r${compact(rates.remH)}/${compact(rates.remPot)} ${remPct}% t${pct}% ${coverageLine(cov, rates)}${visBit}`,
         catLine(rates.cat, h, rates.ticks),
     ];
 
     const cols = sortColonies(rates.colonies);
     const colBits = [];
-    for (let i = 0; i < cols.length && colBits.length < 6; i++) {
-        colBits.push(colonyLine(cols[i], cov));
+    for (let i = 0; i < cols.length; i++) {
+        let line = colonyLine(cols[i], cov);
+        if (cloak) line = cloakRooms(line);
+        colBits.push(line);
     }
-    if (colBits.length) parts.push(colBits.join(', '));
 
     const remotes = rates.remotes.filter(r => r.pot >= 5 && r.inc / r.pot < 0.7);
     remotes.sort((a, b) => (a.inc / Math.max(1, a.pot)) - (b.inc / Math.max(1, b.pot)));
     const remBits = [];
-    for (let i = 0; i < remotes.length && remBits.length < 3; i++) {
-        remBits.push(remoteLine(remotes[i], cov));
+    for (let i = 0; i < remotes.length; i++) {
+        let line = remoteLine(remotes[i], cov);
+        if (cloak) line = cloakRooms(line);
+        remBits.push(line);
     }
-    if (remBits.length) parts.push('leak ' + remBits.join(', '));
 
-    return pack(parts);
+    let msg = pack(parts, limit);
+    let leakReserve = 0;
+    if (limit && remBits.length) {
+        const fullLeak = appendFit('', remBits, ';', '. leak ', 0);
+        leakReserve = Math.min(fullLeak.length, 320, Math.max(0, limit - msg.length - 80));
+    }
+    const colLimit = limit ? limit - leakReserve : 0;
+    if (colBits.length) msg = appendFit(msg, colBits, ';', msg ? '. ' : '', colLimit);
+    if (remBits.length) msg = appendFit(msg, remBits, ';', msg ? '. leak ' : 'leak ', limit);
+    return msg;
 }
 
-function sendHour(message) {
-    if (message.length > EMAIL_LIMIT) message = message.slice(0, EMAIL_LIMIT);
-    Game.notify(message, 0);
-    if (typeof log !== 'undefined' && log.a) log.a(message, 'ENERGY: ');
-    else console.log(message);
+function sendHour(h, rates, stock1) {
+    const email = buildHourMessage(h, rates, stock1, EMAIL_LIMIT, true);
+    const text = buildHourMessage(h, rates, stock1, 0, false);
+    Game.notify(email.length > EMAIL_LIMIT ? email.slice(0, EMAIL_LIMIT) : email, 0);
+    if (typeof log !== 'undefined' && log.a) log.a(text, 'ENERGY: ');
+    else console.log(text);
     const watch = watchMem();
     watch.lastNotify = Game.time;
-    watch.last = message;
+    watch.last = text;
 }
 
 function maybeNotifyHourly(force) {
@@ -929,7 +1021,7 @@ function maybeNotifyHourly(force) {
     const stock1 = empireStock();
     if (!h.stock0) h.stock0 = stock1;
     const rates = buildRates(h);
-    sendHour(buildHourMessage(h, rates, stock1));
+    sendHour(h, rates, stock1);
     global._energyHour = emptyHour();
     global._energyHour.stock0 = empireStock();
     return true;
