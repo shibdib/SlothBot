@@ -324,9 +324,16 @@ class DiplomacyControl {
         if (!diplomacyCache.tick || diplomacyCache.tick !== currentTime) {
             const tempHostileNames = Object.keys(Memory.tempHostiles);
 
-            // Use centrally maintained index (one full INTEL walk per tick max, shared across modules)
-            const indexes = global.getIntelIndexes ? global.getIntelIndexes(currentTime) : {byOwner: {}};
-            const ownerToRooms = indexes.byOwner || {};
+            // Standing decay does not need INTEL. War-target rebuild (every 25
+            // ticks) is the only diplomacy path that walks byOwner. Forcing
+            // getIntelIndexes here billed 20–50 as house every tick.
+            const forceWarRebuild = !Memory.warTargets || !Memory._lastWarTargetsBuild
+                || Memory._lastWarTargetsBuild + WAR_TARGETS_REBUILD_COOLDOWN <= currentTime;
+            let ownerToRooms = {};
+            if (forceWarRebuild) {
+                const indexes = global.getIntelIndexes ? global.getIntelIndexes(currentTime) : {byOwner: {}};
+                ownerToRooms = indexes.byOwner || {};
+            }
 
             // Composite strength of our own empire — comparison baseline for highCommand
             // (siege feasibility, candidate filter, scoreTarget gap penalty).

@@ -691,12 +691,29 @@ let helpers = function () {
      * @returns {void}
      */
     global.purgeBadRoute = function (roomName) {
-        let routeCache = ROUTE_CACHE;
-        try {
-            routeCache = _.filter(routeCache, (r) => !JSON.parse(r.route).includes(roomName));
-            CACHE.ROUTE_CACHE = routeCache;
-        } catch (e) {
-
+        if (!roomName) return;
+        const cache = (global.CACHE && CACHE.ROUTE_CACHE) || global.ROUTE_CACHE;
+        if (cache) {
+            for (const key in cache) {
+                const entry = cache[key];
+                if (!entry) continue;
+                let route = entry.route;
+                if (typeof route === 'string') {
+                    try {
+                        route = JSON.parse(route);
+                    } catch (e) {
+                        delete cache[key];
+                        continue;
+                    }
+                }
+                if (Array.isArray(route) && route.indexOf(roomName) !== -1) delete cache[key];
+            }
+        }
+        const table = global.CACHE && CACHE.ROUTE_DISTANCE;
+        if (table) {
+            for (const key in table) {
+                if (key.indexOf(roomName) !== -1) delete table[key];
+            }
         }
     }
 
@@ -832,9 +849,22 @@ let helpers = function () {
     // Replaces multiple O(|INTEL|) loops in diplomacy, highCommand, explorer, observer, HUD etc.
     // Updated incrementally on intel changes for mid-tick accuracy.
 
+    // Room exits never change. describeExits on every unowned INTEL room
+    // during rebuildIntelIndexes was 20–50 CPU billed as house/rq.
+    const ROOM_EXITS_CACHE = Object.create(null);
+    global.roomExits = function (roomName) {
+        if (!roomName) return null;
+        if (ROOM_EXITS_CACHE[roomName] !== undefined) return ROOM_EXITS_CACHE[roomName];
+        const exits = Game.map.describeExits(roomName);
+        ROOM_EXITS_CACHE[roomName] = exits || null;
+        return ROOM_EXITS_CACHE[roomName];
+    };
+
     function isHarassOwner(user) {
         if (!user) return false;
-        if (global.FRIENDLIES && FRIENDLIES.includes(user)) return false;
+        if (global.FRIENDLIES_SET) {
+            if (global.FRIENDLIES_SET.has(user)) return false;
+        } else if (global.FRIENDLIES && FRIENDLIES.includes(user)) return false;
         if (global.NO_DIRECT_ATTACKS && NO_DIRECT_ATTACKS.includes(user)) return false;
         if (global.THREATS && THREATS.includes(user)) return true;
         const war = global.WAR_TARGETS;
@@ -856,10 +886,15 @@ let helpers = function () {
 
     function intelIndexHarassRemote(roomName, r, ct) {
         if (!r || r.owner || r.towers) return false;
+        if (!r.sources || r.isHighway || r.sk) return false;
         if (r.safemode && r.safemode > ct) return false;
-        const exits = Game.map.describeExits(roomName);
-        if (!exits || Object.values(exits).length <= 1) return false;
-        for (const neighbor of Object.values(exits)) {
+        const exits = global.roomExits(roomName);
+        if (!exits) return false;
+        let n = 0;
+        for (const dir in exits) n++;
+        if (n <= 1) return false;
+        for (const dir in exits) {
+            const neighbor = exits[dir];
             const ni = global.INTEL && INTEL[neighbor];
             if (!ni || !intelIndexThreatUser(ni.owner)) continue;
             if (ni.safemode && ni.safemode > ct) continue;
@@ -901,9 +936,9 @@ let helpers = function () {
 
     function intelIndexRefreshHarassNeighborhood(idx, roomName, ct) {
         intelIndexRefreshHarass(idx, roomName, ct);
-        const exits = Game.map.describeExits(roomName);
+        const exits = global.roomExits(roomName);
         if (!exits) return;
-        for (const neighbor of Object.values(exits)) intelIndexRefreshHarass(idx, neighbor, ct);
+        for (const dir in exits) intelIndexRefreshHarass(idx, exits[dir], ct);
     }
 
     global.INTEL_INDEX = {
@@ -925,6 +960,7 @@ let helpers = function () {
 
     global.rebuildIntelIndexes = function (currentTime = Game.time) {
         if (global.INTEL_INDEX && global.INTEL_INDEX.tick === currentTime) return global.INTEL_INDEX;
+        const t0 = (typeof Game !== 'undefined' && Game.cpu && Game.cpu.getUsed) ? Game.cpu.getUsed() : 0;
         const byOwner = {};
         const power = new Set();
         const commodity = new Set();
@@ -976,6 +1012,8 @@ let helpers = function () {
             harassRemotes,
             claimCandidates,
         };
+        const spent = ((typeof Game !== 'undefined' && Game.cpu && Game.cpu.getUsed) ? Game.cpu.getUsed() : t0) - t0;
+        if (spent >= 6 && typeof noteHot === 'function') noteHot('idx', 'intel', spent);
         return global.INTEL_INDEX;
     };
 

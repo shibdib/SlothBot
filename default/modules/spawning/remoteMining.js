@@ -670,7 +670,7 @@ function isExitNeighbor(fromName, toName) {
     const key = fromName + '|' + toName;
     const cached = EXIT_NEIGHBOR_CACHE[key];
     if (cached !== undefined) return cached;
-    const exits = Game.map.describeExits(fromName);
+    const exits = (typeof roomExits === 'function' ? roomExits(fromName) : Game.map.describeExits(fromName));
     let ok = false;
     if (exits) {
         for (const dir in exits) {
@@ -729,6 +729,13 @@ function borderingOwnedColonies(remoteName) {
         if (!colony || !ownedSet.has(colony)) continue;
         const room = Game.rooms[colony];
         if (!room || (room.memory && room.memory.noRemote)) continue;
+        // Funnel spends spawn on upgraders. Leaving it in the adjacent
+        // auction parks the remote on a room that will not staff it.
+        try {
+            const {isFunnelRoom, empireHasRcl8Terminal} = require('module.colonyProfile');
+            if (isFunnelRoom(room) && empireHasRcl8Terminal()) continue;
+        } catch (e) { /* optional */
+        }
         out.push(colony);
     }
     return out;
@@ -1556,10 +1563,9 @@ function getCandidateRemotesForProbe(colonyRoom) {
     }
 
     // Discovery pool: unowned sources within linear range.
-    const unowned = idx && idx.unownedSources ? [...idx.unownedSources] : [];
+    const unowned = idx && idx.unownedSources;
     const pool = [];
-    for (let i = 0; i < unowned.length; i++) {
-        const rName = unowned[i];
+    if (unowned) for (const rName of unowned) {
         if (seen.has(rName)) continue;
         if (!remoteIntelEligible(colonyRoom, rName)) continue;
         const linear = Game.map.getRoomLinearDistance(colony, rName);

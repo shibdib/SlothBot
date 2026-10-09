@@ -34,7 +34,7 @@ const ROLE_ABBR = {
     drone: 'dr', hauler: 'ha', upgrader: 'up', waller: 'wa', hubManager: 'hm',
     labTech: 'lt', remoteBuilder: 'rb', longbowSquad: 'lq', longbow: 'lb',
     SKAttacker: 'sk', commodityMiner: 'cm', reserver: 'rs', shuttle: 'st',
-    roadBuilder: 'rd', explorer: 'ex', scout: 'sc',
+    roadBuilder: 'rd', explorer: 'ex', scout: 'sc', mineralHarvester: 'mh',
 };
 
 const PHASE_ABBR = {
@@ -68,7 +68,9 @@ let pfByRoom = null;
 let marketCalls = 0;
 let marketCpu = 0;
 let roleCpu = null;
+let roleCount = null;
 let roleRooms = null;
+let roleRoomCount = null;
 let obsNotes = null;
 let intelNotes = null;
 let hotNotes = null;
@@ -86,7 +88,9 @@ function resetHookStats() {
     marketCalls = 0;
     marketCpu = 0;
     roleCpu = Object.create(null);
+    roleCount = Object.create(null);
     roleRooms = Object.create(null);
+    roleRoomCount = Object.create(null);
     obsNotes = [];
     intelNotes = [];
     hotNotes = [];
@@ -97,14 +101,16 @@ function noteRoleCpu(role, spent, room) {
     resetHookStats();
     const key = role || '?';
     roleCpu[key] = (roleCpu[key] || 0) + spent;
-    if (room && spent >= 6) {
+    roleCount[key] = (roleCount[key] || 0) + 1;
+    if (room && spent >= 5) {
         const rk = key + '@' + room;
         roleRooms[rk] = (roleRooms[rk] || 0) + spent;
+        roleRoomCount[rk] = (roleRoomCount[rk] || 0) + 1;
     }
 }
 
 function noteHot(tag, room, spent) {
-    if (!(spent >= 8)) return;
+    if (!(spent >= 6)) return;
     resetHookStats();
     hotNotes.push({t: tag || 'hot', r: room || '?', c: Math.round(spent)});
 }
@@ -278,26 +284,32 @@ function hookBits() {
     }
     if (roleCpu) {
         const rows = [];
-        for (const role in roleCpu) rows.push({role: role, cpu: roleCpu[role]});
+        for (const role in roleCpu) rows.push({role: role, cpu: roleCpu[role], n: (roleCount && roleCount[role]) || 0});
         rows.sort((a, b) => b.cpu - a.cpu);
         const hot = [];
         for (let i = 0; i < rows.length && hot.length < 4; i++) {
             if (rows[i].cpu < 10) break;
-            hot.push(`${abbrRole(rows[i].role)}${rows[i].cpu.toFixed(0)}`);
+            let bit = `${abbrRole(rows[i].role)}${rows[i].cpu.toFixed(0)}`;
+            if (rows[i].n > 1) bit += `x${rows[i].n}`;
+            hot.push(bit);
         }
         if (hot.length) parts.push(hot.join(','));
     }
     if (roleRooms) {
         const rows = [];
-        for (const key in roleRooms) rows.push({key: key, cpu: roleRooms[key]});
+        for (const key in roleRooms) {
+            rows.push({key: key, cpu: roleRooms[key], n: (roleRoomCount && roleRoomCount[key]) || 0});
+        }
         rows.sort((a, b) => b.cpu - a.cpu);
         const bits = [];
-        for (let i = 0; i < rows.length && bits.length < 2; i++) {
-            if (rows[i].cpu < 8) break;
+        for (let i = 0; i < rows.length && bits.length < 3; i++) {
+            if (rows[i].cpu < 6) break;
             const at = rows[i].key.indexOf('@');
             const role = at > 0 ? rows[i].key.slice(0, at) : rows[i].key;
             const room = at > 0 ? rows[i].key.slice(at + 1) : '?';
-            bits.push(`${abbrRole(role)}@${room}:${rows[i].cpu.toFixed(0)}`);
+            let bit = `${abbrRole(role)}@${room}:${rows[i].cpu.toFixed(0)}`;
+            if (rows[i].n > 1) bit += `x${rows[i].n}`;
+            bits.push(bit);
         }
         if (bits.length) parts.push(bits.join(','));
     }
@@ -328,7 +340,7 @@ function hookBits() {
     if (hotNotes && hotNotes.length) {
         hotNotes.sort((a, b) => b.c - a.c);
         const bits = [];
-        for (let i = 0; i < hotNotes.length && bits.length < 3; i++) {
+        for (let i = 0; i < hotNotes.length && bits.length < 4; i++) {
             bits.push(`${hotNotes[i].t}:${hotNotes[i].r}:${hotNotes[i].c}`);
         }
         if (bits.length) parts.push(bits.join(','));
@@ -396,7 +408,7 @@ function formatPhases(phases) {
     for (let i = 0; i < phases.length; i++) {
         const p = phases[i];
         const delta = p.spent != null ? p.spent : p.cpu - prev;
-        if (delta >= 10) rows.push({label: phaseLabel(p), delta: delta});
+        if (delta >= 8) rows.push({label: phaseLabel(p), delta: delta});
         prev = p.cpu;
     }
     rows.sort((a, b) => b.delta - a.delta);
@@ -559,7 +571,7 @@ function reportSpike(kind, used, limit, tickLimit, phases) {
         hookBits(),
         formatPhases(phases),
         plannerBits(),
-        topRooms(3),
+        topRooms(4),
         armProfiler(AUTO_PROFILE_TICKS) ? 'arm15' : '',
     ]));
 }
@@ -616,7 +628,7 @@ function endTick() {
     watch.lastBucket = Game.cpu.bucket;
     watch.prevHooks = hookBits();
     watch.prevPhases = formatPhases(h.phases);
-    watch.prevRooms = topRooms(3);
+    watch.prevRooms = topRooms(4);
     if (h.lastPf && h.lastPf.r) {
         watch.prevPf = `${h.lastPf.r} ops${h.lastPf.ops || 0} u${h.lastPf.u || 0}`;
     } else {

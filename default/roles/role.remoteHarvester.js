@@ -226,8 +226,12 @@ class RoleRemoteHarvester {
         const atHome = this.creep.room.name === colony;
         if (!atHome && Game.time % 50 !== 0) return false;
         const targets = ROOM_REMOTE_TARGETS[colony];
-        // Empty list after a global reset is a cache miss, not a drop.
-        if (!targets || !targets.length) return false;
+        const postReset = global.isPostResetDangerWindow && global.isPostResetDangerWindow();
+        // Empty list after a global reset is a cache miss. Funnel/steal empty is a drop.
+        if (!targets || !targets.length) {
+            if (postReset) return false;
+            return this.creep.recycleCreep();
+        }
         const sourceId = this.creep.memory.other && this.creep.memory.other.source;
         if (sourceId && targets.some(s => s.source === sourceId)) return false;
         const pick = pickRetargetSource(this.creep, targets);
@@ -237,7 +241,7 @@ class RoleRemoteHarvester {
             this.container = undefined;
             return false;
         }
-        if (global.isPostResetDangerWindow && global.isPostResetDangerWindow()) return false;
+        if (postReset) return false;
         return this.creep.recycleCreep();
     }
 

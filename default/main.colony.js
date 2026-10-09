@@ -31,6 +31,7 @@ class Colony {
         const tCreeps = Game.cpu.getUsed();
         this.creepManager();
         room._colonyCreepsCpu = Game.cpu.getUsed() - tCreeps;
+        room._colonyCreepCount = this.creeps.length;
 
         const tDef = Game.cpu.getUsed();
         this.defenseController();

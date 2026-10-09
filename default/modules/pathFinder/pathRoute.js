@@ -78,7 +78,7 @@ function routeCacheKey(from, to, options = {}) {
     const avoidKey = roomsAvoid && roomsAvoid.length
         ? `_av${roomsAvoid.slice().sort().join(',')}` : '';
     const nx = typeof options === 'object' && options.noSkCrossing ? '_nx' : '';
-    return `${from}_${to}${shortest ? '_short' : ''}${offRoad ? '_off' : ''}${avoidKey}_c7${nx}`;
+    return `${from}_${to}${shortest ? '_short' : ''}${offRoad ? '_off' : ''}${avoidKey}_c8${nx}`;
 }
 
 function roomIsSk(roomName, intel) {
@@ -87,18 +87,24 @@ function roomIsSk(roomName, intel) {
 }
 
 function hostileTowersInRoom(intel) {
-    if (!intel || !intel.towers || !intel.owner) return false;
-    if (typeof FRIENDLIES !== 'undefined' && FRIENDLIES.includes(intel.owner)) return false;
+    if (!intel || !intel.towers) return false;
+    // SK strongholds have towers and no controller owner. Requiring owner
+    // let power teams (and anyone else) transit Invader tower rooms.
+    if (intel.owner && typeof FRIENDLIES !== 'undefined' && FRIENDLIES.includes(intel.owner)) return false;
     return true;
+}
+
+function skHasInvaderCore(intel) {
+    return !!(intel && intel.invaderCore && intel.invaderCore > Game.time);
 }
 
 // In-room matrix already hugs the rim / live keepers. Route cost should skip
 // an SK room when an equal-length plains path exists, not when a highway lap
 // of 8–12 rooms exists. Unscouted SK used to be 25 vs highway 2.
-// Invader towers mean a stronghold — blocked, same as player towers.
+// Invader towers / a live core mean a stronghold — blocked, same as player towers.
 function skTransitCost(roomName, intel, shortest) {
     if (!roomIsSk(roomName, intel)) return null;
-    if (hostileTowersInRoom(intel)) return Infinity;
+    if (hostileTowersInRoom(intel) || skHasInvaderCore(intel)) return Infinity;
     return shortest ? 1.2 : 4;
 }
 
@@ -249,7 +255,8 @@ function isRoomBlocked(roomName, origin, destination, options) {
     if (rStatus === 'closed' || (intel && !intel.isHighway && rStatus !== roomStatus(origin))) return true;
     if (isAvoided(roomName, options)) return true;
     if (Memory.avoidRooms?.includes(roomName)) return true;
-    if (intel?.owner && !FRIENDLIES.includes(intel.owner) && intel.towers) return true;
+    if (hostileTowersInRoom(intel)) return true;
+    if (roomIsSk(roomName, intel) && skHasInvaderCore(intel)) return true;
     if (options.blockHostileOwned && intel?.owner && !FRIENDLIES.includes(intel.owner)) return true;
     return false;
 }
@@ -325,6 +332,7 @@ function roomCost(roomName, origin, destination, options, fromRoomName) {
     const intel = INTEL[roomName];
     const skCost = skRouteCost(roomName, intel, !!options.shortest, fromRoomName, destination,
         !!(options && options.noSkCrossing));
+    if (skCost === Infinity) return Infinity;
 
     if (options.shortest) {
         if (intel?.user === MY_USERNAME) return 0.9;
@@ -761,7 +769,7 @@ function findRoute(origin, destination, options = {}) {
                 if (Memory.avoidRooms?.includes(roomName)) return Infinity;
                 const intel = INTEL[roomName];
                 if (intel && !intel.isHighway && rStatus !== originStatus) return Infinity;
-                if (intel?.owner && !FRIENDLIES.includes(intel.owner) && intel.towers) return Infinity;
+                if (hostileTowersInRoom(intel)) return Infinity;
                 const skCost = skRouteCost(roomName, intel, true, fromRoomName, destination, true);
                 if (skCost != null) return skCost;
                 return intel?.isHighway ? 1 : 1.2;

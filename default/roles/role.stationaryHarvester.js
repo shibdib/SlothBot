@@ -40,8 +40,17 @@ class RoleStationaryHarvester {
         if (!this.creep.findSource()) {
             // Use myCreeps — room.creeps includes hostiles
             const harvesters = this.room.myCreeps.filter(c => c.memory.role === 'stationaryHarvester' && c.id !== this.creep.id);
-            const oldestHarvester = _.min(harvesters.filter(c => c.ticksToLive < 500), 'ticksToLive')
-                || harvesters.find(c => c.memory.other && c.memory.other.reboot);
+            let oldestHarvester;
+            let oldestTtl = 500;
+            for (let i = 0; i < harvesters.length; i++) {
+                const h = harvesters[i];
+                if (h.ticksToLive < oldestTtl) {
+                    oldestTtl = h.ticksToLive;
+                    oldestHarvester = h;
+                } else if (!oldestHarvester && h.memory.other && h.memory.other.reboot) {
+                    oldestHarvester = h;
+                }
+            }
             if (!oldestHarvester || !oldestHarvester.id) return this.creep.suicide();
             const inherited = oldestHarvester.memory.other && oldestHarvester.memory.other.source;
             if (!inherited) return;
@@ -184,9 +193,14 @@ function bindSourceLink(creep, source, container) {
         creep.memory.link = undefined;
     }
     if (!link) {
-        link = _.find(container.pos.findInRange(creep.room.links, 1),
-            (s) => isSourceDumpLink(creep.room, source, s, container));
-        if (link) source.memory.link = link.id;
+        const nearby = container.pos.findInRange(creep.room.links, 1);
+        for (let i = 0; i < nearby.length; i++) {
+            if (isSourceDumpLink(creep.room, source, nearby[i], container)) {
+                link = nearby[i];
+                source.memory.link = link.id;
+                break;
+            }
+        }
     }
     if (link) creep.memory.link = link.id;
     creep.memory.other.linkCheck = true;
@@ -263,7 +277,11 @@ function extensionFiller(creep) {
         const exts = creep.room.extensions || [];
         for (let i = 0; i < exts.length; i++) nearby.push(exts[i]);
         const extension = container.pos.findInRange(nearby, 1);
-        creep.memory.nearbyFill = _.pluck(extension, 'id');
+        const ids = [];
+        for (let i = 0; i < extension.length; i++) {
+            if (extension[i] && extension[i].id) ids.push(extension[i].id);
+        }
+        creep.memory.nearbyFill = ids;
         return false;
     }
     if (creep.memory.nearbyFill && creep.memory.nearbyFill.length && creep.opportunisticFill()) return true;

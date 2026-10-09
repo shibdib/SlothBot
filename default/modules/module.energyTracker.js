@@ -558,14 +558,14 @@ function pack(parts, limit) {
 }
 
 // Game.notify auto-links /[EW]\d+[NS]\d+/ into long <a href> tags and then
-// truncates the HTML at 1000 chars. Entity-encode NSEW so the email still
-// renders E35S17 while the linker never matches.
+// truncates the HTML at 1000 chars. Lowercase N/S keeps the name readable
+// and the same length; HTML entities were +8/room and still got sliced.
 function cloakRoom(name) {
     if (!name) return '';
     let out = '';
     for (let i = 0; i < name.length; i++) {
         const c = name.charAt(i);
-        if (c === 'E' || c === 'W' || c === 'N' || c === 'S') out += '&#' + c.charCodeAt(0) + ';';
+        if (c === 'N' || c === 'S') out += c.toLowerCase();
         else out += c;
     }
     return out;
@@ -736,8 +736,13 @@ function snapshotCoverage() {
     let skGuard = function () {
         return false;
     };
+    let combatBlocks = function () {
+        return false;
+    };
     try {
-        skGuard = require('remoteMining').skGuardBlocksWork;
+        const rm = require('remoteMining');
+        skGuard = rm.skGuardBlocksWork;
+        combatBlocks = rm.remoteCombatBlocksMining;
     } catch (e) { /* optional */
     }
 
@@ -804,16 +809,24 @@ function snapshotCoverage() {
     let rmNeed = 0;
     let rmMiss = 0;
     let rmStaffed = 0;
+    let rmSkNeed = 0;
+    let rmCmb = 0;
     for (const sid in assignedBySource) {
         rmNeed++;
-        if (!rmBySource[sid]) rmMiss++;
-        else rmStaffed++;
+        if (rmBySource[sid]) {
+            rmStaffed++;
+            continue;
+        }
+        rmMiss++;
+        const a = assignedBySource[sid];
+        if (a && a.colony && a.room && skGuard(a.colony, a.room)) rmSkNeed++;
+        else if (a && a.room && combatBlocks(a.room)) rmCmb++;
     }
 
     return {
         shLive, homeNeed, rmLive, rmNeed, rmMiss, rmStaffed, rmTransit, rmSk, shTow,
         rmFlee, rmOrphan, rmByColony, rmStaffedByColony, rmOrphanByColony, rmFleeByColony, rmSkByColony,
-        assignedByColony, rmByDest, rmFleeByDest, rmSkByDest,
+        assignedByColony, rmByDest, rmFleeByDest, rmSkByDest, rmSkNeed, rmCmb,
     };
 }
 
@@ -885,6 +898,16 @@ function colonyLine(col, cov) {
     if (rmOrphan) rmBit += ' o' + rmOrphan;
     if (rmFlee) rmBit += ' f' + rmFlee;
     if (rmSk) rmBit += ' sk' + rmSk;
+    if (room && room.memory) {
+        if (room.memory.noRemote) rmBit += ' nr';
+        else if (room.memory.remotePenalty) rmBit += ' pen';
+        else if ((room.memory.cpuOverage || 0) >= 16) rmBit += ' cpu';
+    }
+    try {
+        const {isFunnelRoom, empireHasRcl8Terminal} = require('module.colonyProfile');
+        if (isFunnelRoom(col.name) && empireHasRcl8Terminal()) rmBit += ' fn';
+    } catch (e) { /* optional */
+    }
     return `${stressed}${col.name} ${rcl}${tag}:${signed(net)}${homeBit}${remBit}${rmBit} e${state}`;
 }
 
@@ -931,6 +954,8 @@ function coverageLine(cov, rates) {
         `rm${cov.rmStaffed != null ? cov.rmStaffed : cov.rmLive}/${cov.rmNeed}`,
     ];
     if (cov.rmMiss) bits.push('miss' + cov.rmMiss);
+    if (cov.rmSkNeed) bits.push('skn' + cov.rmSkNeed);
+    if (cov.rmCmb) bits.push('cmb' + cov.rmCmb);
     if (cov.rmOrphan) bits.push('orph' + cov.rmOrphan);
     if (cov.rmFlee) bits.push('fl' + cov.rmFlee);
     if (cov.rmTransit) bits.push('walk' + cov.rmTransit);
@@ -987,7 +1012,7 @@ function buildHourMessage(h, rates, stock1, limit, cloak) {
     let leakReserve = 0;
     if (limit && remBits.length) {
         const fullLeak = appendFit('', remBits, ';', '. leak ', 0);
-        leakReserve = Math.min(fullLeak.length, 320, Math.max(0, limit - msg.length - 80));
+        leakReserve = Math.min(fullLeak.length, 160, Math.max(0, limit - msg.length - 40));
     }
     const colLimit = limit ? limit - leakReserve : 0;
     if (colBits.length) msg = appendFit(msg, colBits, ';', msg ? '. ' : '', colLimit);

@@ -42,23 +42,33 @@ const LAB_HUB_INPUT_LOW = 1000;
 const LAB_HUB_INPUT_TARGET = 2500;
 const LAB_OUTPUT_DRAIN_MIN = 500;
 const LAB_OUTPUT_ENERGY_REFILL = 400;
-const WAREHOUSE_PLAN_TTL = 50;
+const WAREHOUSE_PLAN_TTL = 200;
+const WAREHOUSE_REBUILD_STAGGER = 25;
+const ENERGY_FP_BUCKET = 10000;
+const USED_FP_BUCKET = 5000;
+
+function warehouseStoreFp(store) {
+    if (!store) return '0';
+    const used = store.getUsedCapacity() || 0;
+    const energy = store[RESOURCE_ENERGY] || 0;
+    const free = store.getFreeCapacity() || 0;
+    const cap = used + free;
+    const near = cap > 0 && free < cap * 0.1 ? '1' : '0';
+    return Math.floor(used / USED_FP_BUCKET) + ':' + Math.floor(energy / ENERGY_FP_BUCKET) + ':' + near;
+}
 
 function warehouseInventoryFp(room) {
-    const storage = room.storage;
-    const terminal = room.terminal;
     const factory = room.factory;
-    let fp = '';
-    if (storage && storage.store) {
-        fp += storage.store.getUsedCapacity() + ':' + (storage.store[RESOURCE_ENERGY] || 0);
-    }
+    let fp = warehouseStoreFp(room.storage && room.storage.store);
     fp += '|';
-    if (terminal && terminal.store) {
-        fp += terminal.store.getUsedCapacity() + ':' + (terminal.store[RESOURCE_ENERGY] || 0);
-    }
+    fp += warehouseStoreFp(room.terminal && room.terminal.store);
     fp += '|';
     if (factory && factory.memory && factory.memory.producing) fp += factory.memory.producing;
     return fp;
+}
+
+function warehousePhase(roomName) {
+    return ((roomName.charCodeAt(1) || 0) + (roomName.charCodeAt(3) || 0)) % WAREHOUSE_REBUILD_STAGGER;
 }
 
 function warehouseTaskFromCache(cached, cap) {
@@ -2235,33 +2245,28 @@ RoleLabTech.planWarehouseTask = function (room, carry) {
     if (!room || !room.storage || !room.terminal) return null;
     const cap = carry || 0;
     const heap = global.roomHeap ? global.roomHeap(room.name) : null;
-    if (heap && heap.warehousePlanTick && heap.warehousePlanTick + WAREHOUSE_PLAN_TTL > Game.time) {
-        const cached = heap.warehousePlan;
-        if (!cached) return null;
-        const task = warehouseTaskFromCache(cached, cap);
+    const reuse = (cached) => warehouseTaskFromCache(cached, cap);
+
+    // Live cached task: keep using it. Exact energy counts used to change the
+    // fingerprint every tick and rebuild findBalancingTask (~40 CPU) billed
+    // as hubManager.
+    if (heap && heap.warehousePlan) {
+        const task = reuse(heap.warehousePlan);
         if (task) return task;
-        // Stale source: keep the TTL so every hub/labTech tick does not
-        // rebuild findBalancingTask (~40 CPU).
         heap.warehousePlan = null;
-        return null;
     }
-    // Inventory unchanged since the last plan: same answer, skip the rebuild.
+
     const fp = warehouseInventoryFp(room);
-    if (heap && heap.warehousePlanFp === fp && heap.warehousePlanTick) {
-        heap.warehousePlanTick = Game.time;
-        const cached = heap.warehousePlan;
-        if (!cached) return null;
-        const task = warehouseTaskFromCache(cached, cap);
-        if (task) return task;
-        heap.warehousePlan = null;
+    if (heap && heap.warehousePlanFp === fp && heap.warehousePlanTick
+        && heap.warehousePlanTick + WAREHOUSE_PLAN_TTL > Game.time) {
         return null;
     }
-    const used = (typeof Game !== 'undefined' && Game.cpu && Game.cpu.getUsed) ? Game.cpu.getUsed() : 0;
-    const limit = (typeof Game !== 'undefined' && Game.cpu && Game.cpu.limit) || 20;
-    if (used > limit) return heap && heap.warehousePlan || null;
-    // After a global reset every hub recomputes. Spread first plans across 20 ticks.
-    const phase = ((room.name.charCodeAt(1) || 0) + (room.name.charCodeAt(3) || 0)) % WAREHOUSE_PLAN_TTL;
-    if (!(heap && heap.warehousePlanTick) && Game.time % WAREHOUSE_PLAN_TTL !== phase) return null;
+
+    // One room rebuilds per stagger tick. Full-store plans are 40–80 CPU.
+    if (Game.time % WAREHOUSE_REBUILD_STAGGER !== warehousePhase(room.name)) {
+        return null;
+    }
+
     const planner = Object.create(RoleLabTech.prototype);
     planner.room = room;
     planner.creep = {
@@ -2272,10 +2277,10 @@ RoleLabTech.planWarehouseTask = function (room, carry) {
             getUsedCapacity: () => 0,
         },
     };
-    const t0 = used;
+    const t0 = (typeof Game !== 'undefined' && Game.cpu && Game.cpu.getUsed) ? Game.cpu.getUsed() : 0;
     const task = planner.findBalancingTask(room.storage, room.terminal);
     const spent = ((typeof Game !== 'undefined' && Game.cpu && Game.cpu.getUsed) ? Game.cpu.getUsed() : t0) - t0;
-    if (spent >= 8 && typeof noteHot === 'function') noteHot('wh', room.name, spent);
+    if (spent >= 6 && typeof noteHot === 'function') noteHot('wh', room.name, spent);
     if (heap) {
         heap.warehousePlanTick = Game.time;
         heap.warehousePlan = task || null;

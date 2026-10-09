@@ -160,10 +160,21 @@ class World {
         // Timing
         if (Memory.tickCooldowns !== undefined) delete Memory.tickCooldowns;
 
-        // Silence Alerts (Every 2500 Ticks)
-        if (Game.time % 2500 === 0) {
-            const structures = Object.values(Game.structures);
-            structures.forEach((building) => building.notifyWhenAttacked(false));
+        // Silence alerts in slices. One Object.values(Game.structures) pass
+        // every 2500 ticks was a 20–40 CPU house spike on a 26-room empire.
+        {
+            const structures = Game.structures;
+            const ids = Object.keys(structures);
+            const n = ids.length;
+            if (n) {
+                const slice = Math.max(1, Math.ceil(n / 50));
+                const start = (Game.time % 50) * slice;
+                const end = Math.min(n, start + slice);
+                for (let i = start; i < end; i++) {
+                    const building = structures[ids[i]];
+                    if (building && building.notifyWhenAttacked) building.notifyWhenAttacked(false);
+                }
+            }
         }
 
         // Track mined minerals
@@ -180,7 +191,10 @@ class World {
         }
 
         // Diplomacy Manager — run every tick so FRIENDLIES / THREATS / ENEMIES are current immediately after reset.
+        const tDip = Game.cpu.getUsed();
         new DiplomacyControl().run();
+        const dipSpent = Game.cpu.getUsed() - tDip;
+        if (dipSpent >= 8 && typeof noteHot === 'function') noteHot('dip', 'world', dipSpent);
     }
 
     hudManager() {
@@ -283,12 +297,13 @@ class World {
                 }
                 new colony(room, this.colonyCreeps[roomName] || []);
                 const spent = Game.cpu.getUsed() - t0;
-                if (spent >= 12) {
+                if (spent >= 10) {
                     const bits = [];
                     const add = (label, value) => {
-                        if (value >= 8) bits.push(label + value.toFixed(0));
+                        if (value >= 6) bits.push(label + value.toFixed(0));
                     };
                     add('c', room._colonyCreepsCpu || 0);
+                    if ((room._colonyCreepCount || 0) >= 8) bits.push('n' + room._colonyCreepCount);
                     add('sp', room._colonySpawnCpu || 0);
                     add('es', room._colonySpawnEssCpu || 0);
                     add('mq', room._colonySpawnMiscCpu || 0);

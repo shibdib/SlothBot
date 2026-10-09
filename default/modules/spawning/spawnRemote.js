@@ -217,15 +217,15 @@ function queuedSkRoom(entry) {
 /** Pick up an SK room that shares an exit, even if a diagonal SK is already assigned. */
 function ingestAdjacentSkRooms(room) {
     if (!skMiningAllowed(room)) return;
-    const exits = Game.map.describeExits(room.name);
-    if (!exits) return;
-    for (const neighbor of Object.values(exits)) {
+    const neighbors = roomExitValues(room.name);
+    for (const neighbor of neighbors) {
         if (!isSkRoom(neighbor)) continue;
         if (!remoteMining.isAllowedSkRoom(room.name, neighbor)) continue;
         if (remoteMining.isRemoteClaimedByOther(room.name, neighbor)) continue;
         if (skTowersOrCombatBlock(neighbor)) continue;
         ensureSkIntel(neighbor);
-        remoteMining.probeMiningRoute(room.name, neighbor, {allowLive: true});
+        const have = remoteMining.getMiningRouteRecord(neighbor, room.name);
+        remoteMining.probeMiningRoute(room.name, neighbor, {allowLive: !have});
         ingestColonyRemoteSources(room, neighbor);
     }
 }
@@ -393,10 +393,18 @@ function roomReadyForRemotes(room) {
 }
 
 /** Exit neighbors are always assigned. Own-room split, ally skip, else compete. */
+function roomExitValues(roomName) {
+    const exits = (typeof roomExits === 'function' ? roomExits(roomName) : Game.map.describeExits(roomName));
+    if (!exits) return [];
+    const out = [];
+    for (const dir in exits) out.push(exits[dir]);
+    return out;
+}
+
 function assignNeighborRemotes(room) {
-    const exits = Game.map.describeExits(room.name);
-    if (!exits) return;
-    for (const rName of Object.values(exits)) {
+    const neighbors = roomExitValues(room.name);
+    if (!neighbors.length) return;
+    for (const rName of neighbors) {
         if (!rName || (MY_ROOMS && MY_ROOMS.includes(rName))) continue;
         if (typeof roomStatus === 'function' && roomStatus(rName) === 'closed') continue;
         if (typeof roomStatus === 'function' && roomStatus(room.name) && roomStatus(rName) !== roomStatus(room.name)) {
@@ -446,8 +454,6 @@ function assignNeighborRemotes(room) {
 
 function refreshRemoteRoomTargets(room) {
     if (!ROOM_REMOTE_TARGETS[room.name]) ROOM_REMOTE_TARGETS[room.name] = [];
-
-    remoteMining.pruneRoomRemoteTargets(room.name, room);
 
     const activeRemotes = new Set();
     const probeNew = remoteMining.shouldProbeNewRemotes(room);
@@ -512,8 +518,7 @@ function refreshRemoteRoomTargets(room) {
 }
 
 function updateContestedAndBlocked(room) {
-    const exits = Game.map.describeExits(room.name) || {};
-    const exitRooms = Object.values(exits);
+    const exitRooms = roomExitValues(room.name);
 
     const contestedRemote = exitRooms.find(r => remoteMining.isContestedRemoteCandidate(room, r));
     if (contestedRemote) {
@@ -574,14 +579,14 @@ function handleContestedRoom(room) {
 }
 
 function handleBlockedRoom(room) {
-    const exits = Game.map.describeExits(room.name);
-    if (!exits) {
+    const exitRooms = roomExitValues(room.name);
+    if (!exitRooms.length) {
         spawnState.blockedRemotes[room.name] = undefined;
         return;
     }
 
     let firstBlocked;
-    for (const remoteName of Object.values(exits)) {
+    for (const remoteName of exitRooms) {
         if (!remoteMining.isBlockedRemoteCandidate(room, remoteName)) continue;
         if (!firstBlocked) firstBlocked = remoteName;
         const intel = INTEL[remoteName];
@@ -1102,8 +1107,12 @@ function remoteCreepQueue(room) {
     if (!spawnState.throttleReady(spawnState.remoteTick, room.name, spawnState.REMOTE_INTERVAL)) return;
     purgeRemoteIntelScouts(room);
     // Do not claim neighbors as remotes while the empire is funneling this
-    // room — that would steal staffed remotes from RCL8 parents.
-    if (isFunnelRoom(room) && empireHasRcl8Terminal()) return;
+    // room — that would steal staffed remotes from RCL8 parents. Prune so
+    // leftover paper claims drop and parents can take the exits.
+    if (isFunnelRoom(room) && empireHasRcl8Terminal()) {
+        remoteMining.pruneRoomRemoteTargets(room.name, room);
+        return;
+    }
     assignNeighborRemotes(room);
     // Local 5W harvesters still beat remotes on priority. Energy state never
     // blocks queueing a next-door harvester.
@@ -1121,8 +1130,12 @@ function remoteCreepQueue(room) {
     const forceRefresh = !!(homeIntel && homeIntel.refreshRemotes);
     const refreshDue = !spawnState.lastRemoteRefresh[room.name]
         || spawnState.lastRemoteRefresh[room.name] + CREEP_LIFE_TIME < Game.time;
+    let didRefresh = false;
     if (since > 1 && (forceRefresh || (refreshDue && remoteMining.refreshStaggerDue(room.name, forceRefresh)))) {
+        const tRf = Game.cpu.getUsed();
         refreshRemoteRoomTargets(room);
+        didRefresh = true;
+        if (typeof noteHot === 'function') noteHot('rq.rf', room.name, Game.cpu.getUsed() - tRf);
         if (homeIntel) homeIntel.refreshRemotes = undefined;
     }
 
@@ -1169,7 +1182,9 @@ function remoteCreepQueue(room) {
 
     if (room.memory.noRemote) return;
 
-    remoteMining.pruneRoomRemoteTargets(room.name, room);
+    // Refresh already pruned at the end of that pass.
+    const tStaff = Game.cpu.getUsed();
+    if (!didRefresh) remoteMining.pruneRoomRemoteTargets(room.name, room);
     assignNeighborRemotes(room);
     purgeUnguardedSkQueue(room);
     handleRemoteHarvesters(room);
@@ -1177,6 +1192,7 @@ function remoteCreepQueue(room) {
     handleRemoteBuilder(room);
 
     if (spawnState.contestedRemotes[room.name]) handleContestedRoom(room);
+    if (typeof noteHot === 'function') noteHot('rq.st', room.name, Game.cpu.getUsed() - tStaff);
 }
 
 module.exports = {remoteCreepQueue};
