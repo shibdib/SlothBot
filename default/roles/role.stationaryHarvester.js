@@ -134,6 +134,15 @@ class RoleStationaryHarvester {
             return;
         }
 
+        // Full carry + full pad is ERR_FULL until a truck visits. Drop the
+        // cargo so the next tick can harvest; work and drop are separate intents.
+        if (!this.creep.store.getFreeCapacity() && (container || !site)) {
+            depositEnergy(this.creep, source, container);
+            if (!this.creep.store.getFreeCapacity() && this.creep.store[RESOURCE_ENERGY]) {
+                this.creep.drop(RESOURCE_ENERGY);
+            }
+        }
+
         const harvestResult = this.creep.harvest(source);
         if (harvestResult === ERR_NOT_IN_RANGE) {
             const standPos = container || global.resolveSourceContainerSite(source);

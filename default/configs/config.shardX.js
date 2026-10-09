@@ -14,6 +14,9 @@ global.PIXEL_BUFFER = 1000; // Sell any pixels above this amount
 global.DESIRED_LOGGING_LEVEL = 4; //Set level 1-5 (5 being most info)
 global.TOWER_FIRST = false; // Set to true to have towers built before spawns
 global.FORCE_CLAIM = undefined;
+global.CPU_SPIKE_NOTIFY = true; // Email Game.notify on tick timeouts and abnormal CPU spikes
+global.ENERGY_HOURLY_NOTIFY = true; // Email Game.notify hourly energy income/spend audit
+global.ENERGY_HOURLY_MINUTES = 60; // Real-time minutes between energy audit emails
 
 // Diplomacy
 global.AVOID_ALLIED_SECTORS = true; // Try not to claim rooms in allied sectors
@@ -49,8 +52,6 @@ global.SK_MINING_MAX_ROOMS = 2; // Cap per colony. RCL7 stays at 1; RCL8 uses 2 
 
 // Combat Settings
 global.OFFENSIVE_OPERATIONS = true; // Room attacks (occupy / remote denial / siege). Harassment is independent.
-global.ENERGY_HOURLY_NOTIFY = true; // Email Game.notify hourly energy income/spend audit
-global.ENERGY_HOURLY_MINUTES = 60; // Real-time minutes between energy audit emails
 global.OFFENSIVE_NUKES = true; // Escalate stalled roomDenial sieges with nukes
 global.OFFENSIVE_NUKE_RESERVE = 1; // Keep this many loaded nukers available for MAD retaliation
 global.OFFENSIVE_NUKE_COOLDOWN = 50000; // Ticks between proactive nuke launches (matches nuke land time)

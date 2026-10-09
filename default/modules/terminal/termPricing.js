@@ -20,6 +20,7 @@ const {
 const FactoryControl = require('module.factoryController');
 const {getCreditFloor, getSpendingAccount, canAffordCredits, recordCreditSpend} = require('termBudget');
 const {warehouseAmount} = require('termKeep');
+const {ordersFor} = require('termCache');
 
 const TerminalControl = require('termClass');
 
@@ -400,12 +401,17 @@ Object.assign(TerminalControl.prototype, {
 
     calculatePrice(orderType, resource, currentPrice = null) {
         const marketHistory = latestMarketHistory(resource);
-        // Find competitors (ignore tiny dust orders < 10 to avoid baiting)
-        const competitors = this.getGlobalOrders().filter(o =>
-            o.resourceType === resource &&
-            (o.remainingAmount || o.amount) >= 10 &&
-            !MY_ROOMS.includes(o.roomName)
-        );
+        // Indexed foreign book — do not scan Game.market.getAllOrders per order.
+        const buyBook = ordersFor(resource, ORDER_BUY, true);
+        const sellBook = ordersFor(resource, ORDER_SELL, true);
+        const keepSized = (list) => {
+            const out = [];
+            for (let i = 0; i < list.length; i++) {
+                const o = list[i];
+                if ((o.remainingAmount || o.amount) >= 10) out.push(o);
+            }
+            return out;
+        };
 
         const avgPrice = parseFloat(marketHistory.avg) || 1;
         const lastDay = parseFloat(marketHistory.last) || avgPrice;
@@ -413,8 +419,8 @@ Object.assign(TerminalControl.prototype, {
         let maxAcceptable = avgPrice * 1.5; // Don't pay more than 150% of avg
 
         if (orderType === ORDER_SELL) {
-            const activeSells = competitors.filter(o => o.type === ORDER_SELL).sort((a, b) => a.price - b.price);
-            const activeBuys = competitors.filter(o => o.type === ORDER_BUY).sort((a, b) => b.price - a.price);
+            const activeSells = keepSized(sellBook).sort((a, b) => a.price - b.price);
+            const activeBuys = keepSized(buyBook).sort((a, b) => b.price - a.price);
             const bestBuy = activeBuys.length ? activeBuys[0].price : 0;
             // Live book, not the 14-day mean. Never undercut the best bid; 50% of last-day is the dump floor.
             const minAcceptable = Math.max(bestBuy, lastDay * 0.5, 0.001);
@@ -436,7 +442,7 @@ Object.assign(TerminalControl.prototype, {
             }
             return Math.max(minAcceptable, trend5 || lastDay);
         } else { // ORDER_BUY
-            let activeBuys = competitors.filter(o => o.type === ORDER_BUY).sort((a, b) => b.price - a.price); // Descending
+            let activeBuys = keepSized(buyBook).sort((a, b) => b.price - a.price);
 
             if (activeBuys.length > 0) {
                 let highestCompetitor = activeBuys[0].price;

@@ -34,7 +34,7 @@ const mincut = require('util.minCut');
 const {
     canPlaceConstructionSite, tryCreateConstructionSite, canPlaceConstructedWall,
     filterPerimeterBarrierSpots, isPerimeterPlanTile, roomConstructionSiteBudget,
-    isNaturalUnbuildableTile, isSiteDenylisted,
+    isNaturalUnbuildableTile, isNaturalUnbuildableXY, isSiteDenylisted,
     isExtraClaimRoom, roomHasHostileNeighbor,
 } = require('planUtils');
 
@@ -70,11 +70,18 @@ const PRIMARY_HUB_TYPES = [
 
 /** C4: plan.anchors.towers first, legacy towerHubs fallback. */
 function resolveTowerHubList(room) {
+    if (room && room._towerHubListTick === Game.time && room._towerHubList) return room._towerHubList;
+    let list;
     try {
-        return require('planDoc').getTowerHubs(room) || [];
+        list = require('planDoc').getTowerHubs(room) || [];
     } catch (e) {
-        return (room.memory && room.memory.towerHubs) || [];
+        list = (room && room.memory && room.memory.towerHubs) || [];
     }
+    if (room) {
+        room._towerHubList = list;
+        room._towerHubListTick = Game.time;
+    }
+    return list;
 }
 
 /** C4: plan.anchors.lab first. */
@@ -1326,11 +1333,9 @@ function getRampartWalkCorridors(room) {
 }
 
 function isLiveBarrier(s) {
-    if (!s || !s.pos || !s.id) return false;
+    if (!s || !s.pos) return false;
     if (s.structureType !== STRUCTURE_RAMPART && s.structureType !== STRUCTURE_WALL) return false;
-    if (!(s.hits > 0)) return false;
-    // Stale cached lists can keep destroyed objects with a leftover .pos.
-    return !!Game.getObjectById(s.id);
+    return s.hits > 0;
 }
 
 /** Built barrier keys for a room — one structure scan, reused for incomplete checks. */
@@ -1345,10 +1350,8 @@ function getBuiltBarrierKeySet(room) {
             set.add(xyKey(b.pos.x, b.pos.y));
         }
     };
-    addList(room.barriers);
     addList(room.ramparts);
-    addList(room.walls);
-    addList(room.constructedWalls);
+    addList(room.constructedWalls || room.walls);
     room._barrierKeySet = set;
     room._barrierKeySetTick = Game.time;
     return set;
@@ -1392,9 +1395,24 @@ function perimeterBarrierSiteKeySet(room) {
     return set;
 }
 
+function perimeterSealFingerprint(room, spots) {
+    const ramp = (room.ramparts && room.ramparts.length) || 0;
+    const walls = ((room.constructedWalls && room.constructedWalls.length)
+        || (room.walls && room.walls.length) || 0);
+    const sites = (room.constructionSites && room.constructionSites.length) || 0;
+    return (spots.length || 0) + ':' + ramp + ':' + walls + ':' + sites;
+}
+
 function perimeterHasMissingBuilt(room) {
     if (room._missingSealTick === Game.time && room._missingSeal !== undefined) return room._missingSeal;
     const spots = getPerimeterSpots(room.name);
+    const fp = perimeterSealFingerprint(room, spots);
+    if (room._missingSealFp === fp && room._missingSealCached !== undefined
+        && room._missingSealFpTick && Game.time - room._missingSealFpTick < 25) {
+        room._missingSeal = room._missingSealCached;
+        room._missingSealTick = Game.time;
+        return room._missingSeal;
+    }
     let missing = false;
     if (spots.length) {
         const built = getBuiltBarrierKeySet(room);
@@ -1412,14 +1430,16 @@ function perimeterHasMissingBuilt(room) {
             if (built.has(key) || sites.has(key) || hubSet.has(key)) continue;
             if (terrain.get(p.x, p.y) === TERRAIN_MASK_WALL) continue;
             if (isSiteDenylisted(room, p.x, p.y)) continue;
-            const pos = new RoomPosition(p.x, p.y, room.name);
-            if (isNaturalUnbuildableTile(pos, room)) continue;
+            if (isNaturalUnbuildableXY(room, p.x, p.y)) continue;
             missing = true;
             break;
         }
     }
     room._missingSealTick = Game.time;
     room._missingSeal = missing;
+    room._missingSealFp = fp;
+    room._missingSealFpTick = Game.time;
+    room._missingSealCached = missing;
     return missing;
 }
 

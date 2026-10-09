@@ -454,6 +454,8 @@ function essentialCreepQueue(room) {
         });
     }
 
+    const tRest = Game.cpu.getUsed();
+
     // -- Stationary harvesters --
     // Wait until 5 extensions (room.level 2 / 550 cap) so the harvester is 5W.
     // Walking vs 0-MOVE is chosen in buildStationaryHarvester.
@@ -600,6 +602,7 @@ function essentialCreepQueue(room) {
         clearRoomRoleQueue(room.name, 'upgrader');
     }
 
+    mark('rest', tRest);
     const spent = Game.cpu.getUsed() - t0;
     if (spent >= 8 && typeof noteHot === 'function') {
         noteHot(hotTag ? 'es.' + hotTag : 'es', room.name, spent);

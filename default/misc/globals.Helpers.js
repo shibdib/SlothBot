@@ -941,8 +941,11 @@ let helpers = function () {
         for (const dir in exits) intelIndexRefreshHarass(idx, exits[dir], ct);
     }
 
+    const INTEL_INDEX_TTL = 15;
+
     global.INTEL_INDEX = {
         tick: 0,
+        builtAt: 0,
         byOwner: {},
         power: new Set(),
         commodity: new Set(),
@@ -993,11 +996,13 @@ let helpers = function () {
             if (r.activeRemote && r.activeRemote + 500 > ct) activeRemotes.add(roomName);
             if (intelIndexStrongholdActive(r, ct)) strongholdActive.add(roomName);
             if (intelIndexMineralCandidate(r)) mineralCandidates.add(roomName);
-            if (intelIndexHarassRemote(roomName, r, ct)) harassRemotes.add(roomName);
+            if (!r.owner && r.sources && !r.towers && !r.isHighway && !r.sk
+                && intelIndexHarassRemote(roomName, r, ct)) harassRemotes.add(roomName);
             if (intelIndexClaimCandidate(r, ct, roomName)) claimCandidates.add(roomName);
         }
         global.INTEL_INDEX = {
             tick: currentTime,
+            builtAt: currentTime,
             byOwner,
             power,
             commodity,
@@ -1017,11 +1022,19 @@ let helpers = function () {
         return global.INTEL_INDEX;
     };
 
+    function intelIndexIsFresh(currentTime) {
+        const idx = global.INTEL_INDEX;
+        if (!idx) return false;
+        if (idx.tick === currentTime) return true;
+        return !!(idx.builtAt && currentTime - idx.builtAt < INTEL_INDEX_TTL);
+    }
+
     global.updateIntelIndex = function (roomName, oldIntel, newIntel, currentTime = Game.time) {
-        if (!global.INTEL_INDEX || global.INTEL_INDEX.tick !== currentTime) {
+        if (!intelIndexIsFresh(currentTime)) {
             global.rebuildIntelIndexes(currentTime);
             return;
         }
+        if (global.INTEL_INDEX.tick !== currentTime) global.INTEL_INDEX.tick = currentTime;
         const idx = global.INTEL_INDEX;
         const ct = currentTime;
 
@@ -1071,9 +1084,11 @@ let helpers = function () {
 
     // Helper to get (and ensure built) indexes for this tick
     global.getIntelIndexes = function (currentTime = Game.time) {
-        if (!global.INTEL_INDEX || global.INTEL_INDEX.tick !== currentTime) {
-            global.rebuildIntelIndexes(currentTime);
+        if (intelIndexIsFresh(currentTime)) {
+            if (global.INTEL_INDEX.tick !== currentTime) global.INTEL_INDEX.tick = currentTime;
+            return global.INTEL_INDEX;
         }
+        global.rebuildIntelIndexes(currentTime);
         return global.INTEL_INDEX;
     };
 }

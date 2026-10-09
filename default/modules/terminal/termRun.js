@@ -44,10 +44,23 @@ Object.assign(TerminalControl.prototype, {
             Memory._banker.spendingAccount = getSpendingAccount();
         }
 
+        const t0 = Game.cpu.getUsed();
+        let hotTag = '';
+        let hotCpu = 0;
+        const mark = (tag, start) => {
+            const part = Game.cpu.getUsed() - start;
+            if (part > hotCpu) {
+                hotCpu = part;
+                hotTag = tag;
+            }
+        };
+        try {
         // 25-tick ledger TTL. executeTransfer clamps to live terminal.store,
         // so a stale plan cannot oversend. Force-rebuild used to bill 50–78
         // as ldgr whenever the hub (or a pressured hub on a 5-tick cadence) ran.
+            const tLdgr = Game.cpu.getUsed();
         getLedger();
+            mark('ldgr', tLdgr);
 
         const hub = isMarketHub(roomName);
         const seasonNoMarket = typeof IS_SEASON !== 'undefined' && IS_SEASON;
@@ -55,17 +68,27 @@ Object.assign(TerminalControl.prototype, {
         const myOrders = seasonNoMarket ? {} : getCachedMyOrders();
 
         if (hub && !seasonNoMarket) {
+            const tHk = Game.cpu.getUsed();
             this.pruneNonHubOrders(myOrders);
             runHousekeeping(this, globalOrders, myOrders);
+            mark('hk', tHk);
         }
 
         const terminal = this.room.terminal;
 
         // Overfull rooms: list sell orders (no cooldown), then evacuate, then fire-sale.
         if (pressured) {
+            const tPress = Game.cpu.getUsed();
             if (!seasonNoMarket) this.placePressureSellOrders(terminal, myOrders);
-            if (this.relieveStoragePressure(terminal)) return;
-            if (!seasonNoMarket && runActiveMarket(this, globalOrders)) return;
+            if (this.relieveStoragePressure(terminal)) {
+                mark('xfer', tPress);
+                return;
+            }
+            if (!seasonNoMarket && runActiveMarket(this, globalOrders)) {
+                mark('mkt', tPress);
+                return;
+            }
+            mark('mkt', tPress);
         }
 
         const NETWORK_PRIORITY = ['urgent', 'pressure', 'battery', 'energy', 'ally'];
@@ -73,22 +96,43 @@ Object.assign(TerminalControl.prototype, {
         const hasPriorityOutbound = planned.some(t =>
             t.from === roomName && NETWORK_PRIORITY.concat('resource').includes(t.kind)
         );
+            const tXfer = Game.cpu.getUsed();
         if (this.emergencyEnergy(terminal)) return;
         if (!hub && !hasPriorityOutbound && this.executePlannedTransfers(terminal, {kinds: ['hub']})) return;
         if (this.executePlannedTransfers(terminal, {kinds: NETWORK_PRIORITY})) return;
+            mark('xfer', tXfer);
 
         // Hub surplus sells before keep-fills so the tick is not spent restocking satellites.
         if (!seasonNoMarket && hub && this.hasSellableSurplus(terminal)) {
-            if (runActiveMarket(this, globalOrders, {skipBuys: true})) return;
+            const tMkt = Game.cpu.getUsed();
+            if (runActiveMarket(this, globalOrders, {skipBuys: true})) {
+                mark('mkt', tMkt);
+                return;
+            }
             runPassiveMarket(this, globalOrders, myOrders);
+            mark('mkt', tMkt);
             return;
         }
 
         if (this.executePlannedTransfers(terminal)) return;
 
         if (seasonNoMarket) return;
-        if (runActiveMarket(this, globalOrders)) return;
-        if (runPassiveMarket(this, globalOrders, myOrders)) return;
+            const tMkt = Game.cpu.getUsed();
+            if (runActiveMarket(this, globalOrders)) {
+                mark('mkt', tMkt);
+                return;
+            }
+            if (runPassiveMarket(this, globalOrders, myOrders)) {
+                mark('mkt', tMkt);
+                return;
+            }
+            mark('mkt', tMkt);
+        } finally {
+            const spent = Game.cpu.getUsed() - t0;
+            if (spent >= 8 && typeof noteHot === 'function') {
+                noteHot(hotTag ? 'tm.' + hotTag : 'tm', roomName, spent);
+            }
+        }
     },
 
     getGlobalOrders() {

@@ -576,18 +576,26 @@ function isValidRampartPosition(position) {
  * Source / mineral (incl. thorium) / controller / reactor — walkable but
  * createConstructionSite always returns ERR_INVALID_TARGET.
  */
-function isNaturalUnbuildableTile(pos, room) {
-    if (!pos) return false;
-    if (pos.checkForMineral && pos.checkForMineral()) return true;
-    const rm = room || Game.rooms[pos.roomName];
-    if (!rm) return false;
-    if (rm.controller && rm.controller.pos.x === pos.x && rm.controller.pos.y === pos.y) return true;
-    const sources = rm.sources || [];
+function isNaturalUnbuildableXY(room, x, y) {
+    if (!room) return false;
+    const ctrl = room.controller;
+    if (ctrl && ctrl.pos && ctrl.pos.x === x && ctrl.pos.y === y) return true;
+    const mineral = room.mineral;
+    if (mineral && mineral.pos && mineral.pos.x === x && mineral.pos.y === y) return true;
+    const sources = room.sources || [];
     for (let i = 0; i < sources.length; i++) {
         const s = sources[i];
-        if (s && s.pos && s.pos.x === pos.x && s.pos.y === pos.y) return true;
+        if (s && s.pos && s.pos.x === x && s.pos.y === y) return true;
     }
-    if (typeof LOOK_REACTORS !== 'undefined') {
+    return false;
+}
+
+function isNaturalUnbuildableTile(pos, room) {
+    if (!pos) return false;
+    const rm = room || Game.rooms[pos.roomName];
+    if (isNaturalUnbuildableXY(rm, pos.x, pos.y)) return true;
+    if (!rm) return false;
+    if (typeof LOOK_REACTORS !== 'undefined' && typeof IS_SEASON !== 'undefined' && IS_SEASON) {
         try {
             if (pos.lookFor(LOOK_REACTORS).length) return true;
         } catch (e) { /* ignore */
@@ -1744,6 +1752,7 @@ module.exports = {
     bridgePerimeterGaps,
     canPlaceConstructedWall,
     isNaturalUnbuildableTile,
+    isNaturalUnbuildableXY,
     isSiteDenylisted,
     isOnOwnedRoadPlan,
     isPlannedConstructionSite,

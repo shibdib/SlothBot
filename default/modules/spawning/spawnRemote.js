@@ -170,16 +170,13 @@ function haulerExpiringSoon(creep, remoteRoom) {
 function maxHaulersForSource(room, dest, keeperYield) {
     if (room.memory.remotePenalty) return 1;
     if (Game.cpu.bucket < BUCKET_MAX * 0.35) return 1;
-    // Same cut as a normal remote. Keeper used to return first and keep 4–6.
-    if (remoteMining.cpuOverageThrottle(room)) return 1;
+    // Drop sources under CPU pressure (staff cap). A 1-hauler floor on a
+    // 13 e/t SK source fills the pad and the harvester used to stop mining.
+    let max = 2;
     if (keeperYield) {
-        // Center is colony → SK → center (2 hops) at 4000-energy sources.
-        const max = remoteMining.isSectorCenterRoomName(dest) ? 6 : 4;
-        return remoteMining.applyCpuOverageCap(room, max);
+        max = remoteMining.isSectorCenterRoomName(dest) ? 6 : 4;
     }
-    // RCL7+: one fat road hauler. Second only while the route is unpaved.
-    if ((room.level || 0) >= 7 && routeHasBuiltRoads(room.name, dest)) return 1;
-    return 2;
+    return remoteMining.applyCpuOverageCap(room, max);
 }
 
 function hasSkAttackerCoverage(remoteName) {
@@ -1144,6 +1141,7 @@ function remoteCreepQueue(room) {
         remoteMining.pruneRoomRemoteTargets(room.name, room);
         return;
     }
+    const tAs = Game.cpu.getUsed();
     assignNeighborRemotes(room);
     // Local 5W harvesters still beat remotes on priority. Energy state never
     // blocks queueing a next-door harvester.
@@ -1210,6 +1208,7 @@ function remoteCreepQueue(room) {
     }
 
     handleBlockedRoom(room);
+    if (typeof noteHot === 'function') noteHot('rq.as', room.name, Game.cpu.getUsed() - tAs);
 
     if (room.memory.noRemote) return;
 

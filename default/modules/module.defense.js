@@ -38,14 +38,31 @@ class DefenseManager {
     run() {
         if (Game.time % 1000 === 0) this._pruneRoomStateCache();
 
+        const t0 = Game.cpu.getUsed();
+        let hotTag = '';
+        let hotCpu = 0;
+        const mark = (tag, start) => {
+            const part = Game.cpu.getUsed() - start;
+            if (part > hotCpu) {
+                hotCpu = part;
+                hotTag = tag;
+            }
+        };
+
+        const tTw = t0;
         towers.towerController(this.room);
+        mark('tw', tTw);
+
+        const tInv = Game.cpu.getUsed();
         this.room.invaderCheck();
+        mark('inv', tInv);
 
         const intel = INTEL[this.room.name];
-        const armedHostiles = this.room.hostileCreeps.filter(c =>
+        const hostiles = this.room.hostileCreeps;
+        const armedHostiles = hostiles.length ? hostiles.filter(c =>
             PLAYER_HOSTILE_PARTS.some(p => c.hasActiveBodyparts(p))
-        );
-        const playerArmed = armedHostiles.filter(c => c.owner && c.owner.username !== 'Invader');
+        ) : [];
+        const playerArmed = armedHostiles.length ? armedHostiles.filter(c => c.owner && c.owner.username !== 'Invader') : [];
         const underAttack = armedHostiles.length > 0;
 
         // towerController used to set this — labTech, shuttle, terminal, and spawn still read it
@@ -67,12 +84,16 @@ class DefenseManager {
             if (this.room.memory.safeModeDeferred) delete this.room.memory.safeModeDeferred;
         }
 
-        if (!global.RAMPARTS_SET || RAMPART_ACCESS) this.rampartManager();
+        if (!global.RAMPARTS_SET || RAMPART_ACCESS) {
+            const tRm = Game.cpu.getUsed();
+            this.rampartManager();
+            mark('rm', tRm);
+        }
 
         if (Game.time % 100 === 0) this.handleNukeAttack();
 
         if (Game.time % 10 === 0) {
-            const exits = Game.map.describeExits(this.room.name) || {};
+            const exits = (typeof global.roomExits === 'function' ? global.roomExits(this.room.name) : Game.map.describeExits(this.room.name)) || {};
             let warn;
             for (const dir in exits) {
                 const intel = INTEL[exits[dir]];
@@ -94,6 +115,10 @@ class DefenseManager {
             if (this.room.memory.earlyWarning !== warn) {
                 this.room.memory.earlyWarning = warn || undefined;
             }
+        }
+        const spent = Game.cpu.getUsed() - t0;
+        if (spent >= 8 && typeof noteHot === 'function') {
+            noteHot(hotTag ? 'df.' + hotTag : 'df', this.room.name, spent);
         }
     }
 

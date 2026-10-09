@@ -164,9 +164,16 @@ Object.assign(TerminalControl.prototype, {
             if (sellAmount < FIRE_SALE_MIN) continue;
 
             const candidates = ordersFor(resource, ORDER_BUY, true);
+            let bestPrice = 0;
+            for (let i = 0; i < candidates.length; i++) {
+                const p = candidates[i].price;
+                if (p > bestPrice) bestPrice = p;
+            }
+            const priceFloor = bestPrice * 0.85;
             const orders = [];
             for (let i = 0; i < candidates.length; i++) {
                 const o = candidates[i];
+                if (o.price < priceFloor) continue;
                 if (o.roomName === from) continue;
                 if (isHostile(o.roomName)) continue;
                 const affordable = Math.min(sellAmount, o.remainingAmount, maxAffordable(o.roomName));

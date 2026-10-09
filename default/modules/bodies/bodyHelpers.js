@@ -283,7 +283,7 @@ function roomHasStableWorkingSet(room) {
 // 5 WORK + 1 CARRY. 0-MOVE harvesters wait until some truck body can pull that.
 const MIN_HARVESTER_TOW_WEIGHT = 6;
 
-/** Live drone/shuttle/hauler whose MOVE can pull a 5W harvester on plains. */
+/** Live shuttle/hauler whose MOVE can pull a 5W harvester on plains. */
 function roomHasLiveTowTruck(room) {
     const creeps = room && room.myCreeps;
     if (!creeps || !creeps.length) return false;
@@ -292,7 +292,9 @@ function roomHasLiveTowTruck(room) {
         const c = creeps[i];
         if (!c || c.spawning || !c.memory) continue;
         const role = c.memory.role;
-        if (role !== 'drone' && role !== 'shuttle' && role !== 'hauler') continue;
+        // Drones are the build/upgrade crew. Counting them parked 0-MOVE
+        // harvesters on the spawn while they sat on construction.
+        if (role !== 'shuttle' && role !== 'hauler') continue;
         if (c.memory.onContainer || c.memory.inPlace) continue;
         if (canHaulEmptyWeight(c, MIN_HARVESTER_TOW_WEIGHT)) return true;
     }

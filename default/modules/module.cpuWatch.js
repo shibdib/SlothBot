@@ -340,7 +340,7 @@ function hookBits() {
     if (hotNotes && hotNotes.length) {
         hotNotes.sort((a, b) => b.c - a.c);
         const bits = [];
-        for (let i = 0; i < hotNotes.length && bits.length < 4; i++) {
+        for (let i = 0; i < hotNotes.length && bits.length < 6; i++) {
             bits.push(`${hotNotes[i].t}:${hotNotes[i].r}:${hotNotes[i].c}`);
         }
         if (bits.length) parts.push(bits.join(','));

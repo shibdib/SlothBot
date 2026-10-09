@@ -619,8 +619,8 @@ function buildShuttle(gen) {
 
 function buildStationaryHarvester(gen) {
     const recovery = roomInSpawnRecovery(gen.room, gen.creepInfo);
-    // 0-MOVE once a warehouse truck can pull 5W+1C. Pre-storage drones are
-    // the upgrade/build crew, so a 0-MOVE egg sits in spawn while they praise.
+    // 0-MOVE once a shuttle/hauler can pull 5W+1C. Drones are the build crew
+    // and used to count as a truck, which parked a 0-MOVE egg on spawn.
     // Walk also when a 0-MOVE is already off-pad — do not stack tows.
     const walk = recovery
         || gen.room.level < 2

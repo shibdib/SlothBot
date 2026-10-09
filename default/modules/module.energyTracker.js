@@ -767,6 +767,11 @@ function snapshotCoverage() {
     const rmSkByDest = Object.create(null);
     const rmSkByColony = Object.create(null);
     const shByColony = Object.create(null);
+    const shTowByColony = Object.create(null);
+    const rhBySource = Object.create(null);
+    const rhStaffedByColony = Object.create(null);
+    const rhStaffedSeen = Object.create(null);
+    let rhLive = 0;
 
     for (const name in Game.creeps) {
         const c = Game.creeps[name];
@@ -777,7 +782,10 @@ function snapshotCoverage() {
             shLive++;
             const home = mem.colony || (c.room && c.room.name);
             if (home) shByColony[home] = (shByColony[home] || 0) + 1;
-            if (!c.hasActiveBodyparts(MOVE) && !mem.onContainer) shTow++;
+            if (!c.hasActiveBodyparts(MOVE) && !mem.onContainer) {
+                shTow++;
+                if (home) shTowByColony[home] = (shTowByColony[home] || 0) + 1;
+            }
         } else if (mem.role === 'remoteHarvester') {
             rmLive++;
             const dest = mem.destination;
@@ -809,6 +817,15 @@ function snapshotCoverage() {
                 rmSkByDest[dest] = (rmSkByDest[dest] || 0) + 1;
                 rmSkByColony[colony] = (rmSkByColony[colony] || 0) + 1;
             }
+        } else if (mem.role === 'remoteHauler') {
+            rhLive++;
+            const sid = mem.other && mem.other.source;
+            const assigned = sid && assignedBySource[sid];
+            if (sid) rhBySource[sid] = (rhBySource[sid] || 0) + 1;
+            if (assigned && assigned.colony && sid && !rhStaffedSeen[sid]) {
+                rhStaffedSeen[sid] = 1;
+                rhStaffedByColony[assigned.colony] = (rhStaffedByColony[assigned.colony] || 0) + 1;
+            }
         }
     }
 
@@ -817,22 +834,28 @@ function snapshotCoverage() {
     let rmStaffed = 0;
     let rmSkNeed = 0;
     let rmCmb = 0;
+    let rhStaffed = 0;
+    const rmSkNeedByColony = Object.create(null);
     for (const sid in assignedBySource) {
         rmNeed++;
+        if (rhBySource[sid]) rhStaffed++;
         if (rmBySource[sid]) {
             rmStaffed++;
             continue;
         }
         rmMiss++;
         const a = assignedBySource[sid];
-        if (a && a.colony && a.room && skGuard(a.colony, a.room)) rmSkNeed++;
-        else if (a && a.room && combatBlocks(a.room)) rmCmb++;
+        if (a && a.colony && a.room && skGuard(a.colony, a.room)) {
+            rmSkNeed++;
+            rmSkNeedByColony[a.colony] = (rmSkNeedByColony[a.colony] || 0) + 1;
+        } else if (a && a.room && combatBlocks(a.room)) rmCmb++;
     }
 
     return {
         shLive, homeNeed, rmLive, rmNeed, rmMiss, rmStaffed, rmTransit, rmSk, shTow,
         rmFlee, rmOrphan, rmByColony, rmStaffedByColony, rmOrphanByColony, rmFleeByColony, rmSkByColony,
-        assignedByColony, homeNeedByColony, shByColony, rmByDest, rmFleeByDest, rmSkByDest, rmSkNeed, rmCmb,
+        assignedByColony, homeNeedByColony, shByColony, shTowByColony, rmByDest, rmFleeByDest, rmSkByDest,
+        rmSkNeed, rmSkNeedByColony, rmCmb, rhLive, rhStaffed, rhStaffedByColony,
     };
 }
 
@@ -906,7 +929,9 @@ function colonyLine(col, cov) {
     const homeBit = homeShort ? ` h${compact(col.homeInc)}/${compact(col.homePot)}` : '';
     const shNeed = cov && cov.homeNeedByColony ? (cov.homeNeedByColony[col.name] || 0) : 0;
     const shLive = cov && cov.shByColony ? (cov.shByColony[col.name] || 0) : 0;
+    const shTow = cov && cov.shTowByColony ? (cov.shTowByColony[col.name] || 0) : 0;
     const shBit = shNeed && shLive < shNeed ? ` sh${shLive}/${shNeed}` : '';
+    const towBit = shTow ? ` tow${shTow}` : '';
     const rmNeed = cov && cov.assignedByColony ? (cov.assignedByColony[col.name] || 0) : 0;
     const remBit = (rmNeed || col.remInc >= 1) && col.remPot >= 1
         ? ` r${compact(col.remInc)}/${compact(col.remPot)}` : '';
@@ -914,10 +939,14 @@ function colonyLine(col, cov) {
     const rmOrphan = cov && cov.rmOrphanByColony ? (cov.rmOrphanByColony[col.name] || 0) : 0;
     const rmFlee = cov && cov.rmFleeByColony ? (cov.rmFleeByColony[col.name] || 0) : 0;
     const rmSk = cov && cov.rmSkByColony ? (cov.rmSkByColony[col.name] || 0) : 0;
-    let rmBit = rmNeed || rmStaffed || rmOrphan || rmFlee || rmSk ? ` rm${rmStaffed}/${rmNeed}` : '';
+    const rmSkNeed = cov && cov.rmSkNeedByColony ? (cov.rmSkNeedByColony[col.name] || 0) : 0;
+    const rhStaffed = cov && cov.rhStaffedByColony ? (cov.rhStaffedByColony[col.name] || 0) : 0;
+    let rmBit = rmNeed || rmStaffed || rmOrphan || rmFlee || rmSk || rmSkNeed ? ` rm${rmStaffed}/${rmNeed}` : '';
+    if (rmNeed && rhStaffed < rmNeed) rmBit += ` rh${rhStaffed}/${rmNeed}`;
     if (rmOrphan) rmBit += ' o' + rmOrphan;
     if (rmFlee) rmBit += ' f' + rmFlee;
     if (rmSk) rmBit += ' sk' + rmSk;
+    if (rmSkNeed) rmBit += ' skn' + rmSkNeed;
     if (room && room.memory) {
         if (room.memory.noRemote) rmBit += ' nr';
         else if (room.memory.remotePenalty) rmBit += ' pen';
@@ -925,7 +954,7 @@ function colonyLine(col, cov) {
     }
     if (colonyIsFunnel(col.name)) rmBit += ' fn';
     const eBit = state !== 0 && state !== '0' ? ` e${state}` : '';
-    return `${stressed}${col.name} ${rcl}${tag}:${signed(net)}${homeBit}${shBit}${remBit}${rmBit}${eBit}`;
+    return `${stressed}${col.name} ${rcl}${tag}:${signed(net)}${homeBit}${shBit}${towBit}${remBit}${rmBit}${eBit}`;
 }
 
 function remoteLine(r, cov) {
@@ -972,6 +1001,7 @@ function coverageLine(cov, rates) {
     const bits = [
         `sh${cov.shLive}/${cov.homeNeed}`,
         `rm${cov.rmStaffed != null ? cov.rmStaffed : cov.rmLive}/${cov.rmNeed}`,
+        `rh${cov.rhStaffed != null ? cov.rhStaffed : cov.rhLive}/${cov.rmNeed}`,
     ];
     if (cov.rmMiss) bits.push('miss' + cov.rmMiss);
     if (cov.rmSkNeed) bits.push('skn' + cov.rmSkNeed);

@@ -366,34 +366,31 @@ class RoleRemoteHarvester {
     }
 
     handleContainer() {
-        if (this.container.hits) {
-            const store = this.container.store;
-            const containerStore = store ? store.getUsedCapacity() : 0;
-            const damaged = this.container.hits < this.container.hitsMax;
-            const sourceEmpty = !this.source || !this.source.energy;
-            const full = store && !store.getFreeCapacity(RESOURCE_ENERGY);
-            const carry = this.creep.store[RESOURCE_ENERGY];
-            if (damaged && (sourceEmpty || full)) {
-                if (carry) {
-                    this.creep.repair(this.container);
-                    return true;
-                }
-                if (sourceEmpty && store && store[RESOURCE_ENERGY]) {
-                    this.creep.withdraw(this.container, RESOURCE_ENERGY);
-                    return true;
-                }
-            }
-            this.creep.memory.energyAmount = containerStore;
-            this.creep.memory.energyId = this.container.id;
-            // Full pad: leave energy in the source instead of dropping, unless
-            // we still need one harvest tick to load carry for repair.
-            if (full && !sourceEmpty && (carry || !damaged)) {
-                this.handleDroppedResources();
+        if (!this.container.hits) return false;
+        const store = this.container.store;
+        const containerStore = store ? store.getUsedCapacity() : 0;
+        const damaged = this.container.hits < this.container.hitsMax;
+        const sourceEmpty = !this.source || !this.source.energy;
+        const full = store && !store.getFreeCapacity(RESOURCE_ENERGY);
+        const carry = this.creep.store[RESOURCE_ENERGY];
+        // Repair only on an empty source. Skipping harvest while the pad is
+        // full left ~half the remote potential in the source until regen.
+        if (damaged && sourceEmpty) {
+            if (carry) {
+                this.creep.repair(this.container);
                 return true;
             }
-            return false;
+            if (store && store[RESOURCE_ENERGY]) {
+                this.creep.withdraw(this.container, RESOURCE_ENERGY);
+                return true;
+            }
         }
-
+        if (carry && store && store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
+            this.creep.transfer(this.container, RESOURCE_ENERGY);
+        }
+        this.creep.memory.energyAmount = containerStore;
+        this.creep.memory.energyId = this.container.id;
+        if (full) this.handleDroppedResources();
         return false;
     }
 

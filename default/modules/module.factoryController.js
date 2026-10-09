@@ -70,10 +70,14 @@ function destLooksEnergyHungry(dest) {
     if (dest._usableEnergyTick === Game.time && dest._usableEnergyState != null) {
         return dest._usableEnergyState < 2;
     }
-    const warehouse = warehouseAmount(dest, RESOURCE_ENERGY);
+    // Storage + terminal energy only. warehouseAmount builds the full bag
+    // (labs/factory) for every dest on the first factory of the shuffle.
+    let energy = 0;
+    if (dest.storage) energy += dest.storage.store[RESOURCE_ENERGY] || 0;
+    if (dest.terminal) energy += dest.terminal.store[RESOURCE_ENERGY] || 0;
     const target = colonyRawEnergyTarget(dest);
     if (!(target > 0)) return false;
-    return warehouse < target;
+    return energy < target;
 }
 
 let hungryDestTick = -1;
@@ -298,6 +302,16 @@ class FactoryControl {
     run(room) {
         const factory = room.factory;
         if (!factory || !this._factoryIsActive(factory) || room.nukes.length) return;
+        const t0 = Game.cpu.getUsed();
+        try {
+            this._runFactory(room, factory);
+        } finally {
+            const spent = Game.cpu.getUsed() - t0;
+            if (spent >= 8 && typeof noteHot === 'function') noteHot('fc', room.name, spent);
+        }
+    }
+
+    _runFactory(room, factory) {
 
         const currentTime = Game.time;
         const factoryLevel = factory.level || 0;

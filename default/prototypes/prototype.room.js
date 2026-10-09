@@ -898,7 +898,7 @@ Room.prototype.cacheRoomIntel = function (force = false) {
 
         // Invader Core — collapse tick is attackable life; invuln is stored separately
         // so planners can refuse to launch while the core takes no damage.
-        const invaderCore = structures.find(s => s.structureType === STRUCTURE_INVADER_CORE);
+        const invaderCore = owned ? null : structures.find(s => s.structureType === STRUCTURE_INVADER_CORE);
         if (invaderCore) {
             const effects = invaderCore.effects || [];
             const collapse = effects.find(e => e.effect === EFFECT_COLLAPSE_TIMER);

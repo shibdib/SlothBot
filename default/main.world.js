@@ -93,7 +93,7 @@ class World {
 
         // Manage rooms
         this.colonyManager();
-        cpuWatch.mark('colonies', null, this._unmarkedColonyCpu || 0);
+        cpuWatch.mark('colonies', this._unmarkedColonyCount ? String(this._unmarkedColonyCount) : null, this._unmarkedColonyCpu || 0);
 
         // Manage military creeps
         this.militaryCreepManager();
@@ -277,6 +277,7 @@ class World {
         // Rooms under the per-room mark threshold. Reported as cols so the
         // phase is their sum, not whatever cheap rooms happened to run last.
         let unmarked = 0;
+        let unmarkedCount = 0;
 
         for (const roomName of rooms) {
             const room = Game.rooms[roomName];
@@ -297,10 +298,10 @@ class World {
                 }
                 new colony(room, this.colonyCreeps[roomName] || []);
                 const spent = Game.cpu.getUsed() - t0;
-                if (spent >= 10) {
+                if (spent >= 8) {
                     const bits = [];
                     const add = (label, value) => {
-                        if (value >= 6) bits.push(label + value.toFixed(0));
+                        if (value >= 5) bits.push(label + value.toFixed(0));
                     };
                     add('c', room._colonyCreepsCpu || 0);
                     if ((room._colonyCreepCount || 0) >= 8) bits.push('n' + room._colonyCreepCount);
@@ -318,6 +319,7 @@ class World {
                     cpuWatch.mark('colony', detail, spent);
                 } else {
                     unmarked += spent;
+                    unmarkedCount++;
                 }
             } catch (e) {
                 log.e(`Colony Module experienced an error in room ${roomLink(roomName)}`);
@@ -326,6 +328,7 @@ class World {
             }
         }
         this._unmarkedColonyCpu = unmarked;
+        this._unmarkedColonyCount = unmarkedCount;
     }
 
     handleCreepError(creep, error) {
