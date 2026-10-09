@@ -12,6 +12,7 @@ const {roomInSpawnRecovery, isRecoverySpawnRole} = require('bodyHelpers');
 const {roleNamePrefix} = require('prototype.creep');
 
 let queueCache = {};
+const QUEUE_BODY_TTL = 5;
 
 function miscCacheSegment(misc) {
     if (!misc || !Object.keys(misc).length) return '';
@@ -28,24 +29,37 @@ function queueCacheKey(role, destination, other, misc, operation, assignment) {
     return `c_${role}_${destination || ''}_${source}_${reboot}_${miscCacheSegment(misc)}_${operation || ''}`;
 }
 
+function eachMyCreep(fn) {
+    const pool = global.world && global.world.militaryCreeps;
+    if (Array.isArray(pool) && pool.length) {
+        for (let i = 0; i < pool.length; i++) {
+            const c = pool[i];
+            if (c && c.my && c.memory) fn(c);
+        }
+        return;
+    }
+    for (const name in Game.creeps) {
+        const c = Game.creeps[name];
+        if (c && c.my && c.memory) fn(c);
+    }
+}
+
 function bumpFormingWaitFor(role, destination, operation, waitFor, loadout) {
     if (!(waitFor > 1)) return false;
     let bumped = false;
-    for (const name in Game.creeps) {
-        const c = Game.creeps[name];
-        if (!c.my || !c.memory) continue;
-        if (c.memory.initialFormUp || (c.memory.misc && c.memory.misc.sealed)) continue;
+    eachMyCreep((c) => {
+        if (c.memory.initialFormUp || (c.memory.misc && c.memory.misc.sealed)) return;
         const r = c.memory.oldRole || c.memory.role || '';
-        if (r !== role) continue;
-        if ((destination || '') !== (c.memory.destination || '')) continue;
-        if ((operation || '') !== (c.memory.operation || '')) continue;
-        if ((loadout || '') !== ((c.memory.misc && c.memory.misc.loadout) || '')) continue;
+        if (r !== role) return;
+        if ((destination || '') !== (c.memory.destination || '')) return;
+        if ((operation || '') !== (c.memory.operation || '')) return;
+        if ((loadout || '') !== ((c.memory.misc && c.memory.misc.loadout) || '')) return;
         const cur = c.memory.misc && c.memory.misc.waitFor;
-        if (!(cur > 1) || cur >= waitFor) continue;
+        if (!(cur > 1) || cur >= waitFor) return;
         if (!c.memory.misc) c.memory.misc = {};
         c.memory.misc.waitFor = waitFor;
         bumped = true;
-    }
+    });
     if (bumped) invalidateCreepCountCache();
     return bumped;
 }
@@ -506,18 +520,54 @@ function displayQueue(room, queue) {
     }
 }
 
+function queueSignature(operationQueue, roomQueue, room) {
+    let sig = (room.level || 0) + ':' + usableEnergyState(room) + ':';
+    const keys = [];
+    if (operationQueue) {
+        for (const key in operationQueue) keys.push(key);
+    }
+    if (roomQueue) {
+        for (const key in roomQueue) keys.push(key);
+    }
+    keys.sort();
+    return sig + keys.join(',');
+}
+
+function refreshQueueRemaining(items) {
+    if (!items) return;
+    for (let i = 0; i < items.length; i++) {
+        const creep = items[i];
+        if (!creep || !creep.wave) continue;
+        const waitFor = creep.misc && creep.misc.waitFor;
+        const needed = creep.numberNeeded || waitFor;
+        const live = getCreepCount(undefined, creep.role, creep.destination, creep.operation, undefined, undefined, waitFor, creep.misc && creep.misc.loadout);
+        creep.remaining = Math.max(0, needed - live);
+    }
+}
+
 function getQueue(room) {
     const cached = queueCache[room.name];
     if (cached && cached.tick === Game.time) return cached.queue;
 
     const operationQueue = collectGlobalOperations(room);
     const roomQueue = CREEP_QUEUES[room.name] || {};
+    const sig = queueSignature(operationQueue, roomQueue, room);
+
+    if (cached && cached.sig === sig && cached.builtAt + QUEUE_BODY_TTL > Game.time && cached.queue) {
+        refreshQueueRemaining(cached.queue);
+        cached.tick = Game.time;
+        if ((Game.time % 5) === 0) displayQueue(room, cached.queue);
+        return cached.queue;
+    }
+
     const merged = {};
     for (const key in operationQueue) merged[key] = copyQueueEntry(operationQueue[key], key);
     for (const key in roomQueue) merged[key] = copyQueueEntry(roomQueue[key], key);
+    const tPrep = Game.cpu.getUsed();
     const sorted = prepareQueueItems(merged, room);
-
-    queueCache[room.name] = {queue: sorted, tick: Game.time};
+    const prepSpent = Game.cpu.getUsed() - tPrep;
+    if (prepSpent >= 6 && typeof noteHot === 'function') noteHot('q', room.name, prepSpent);
+    queueCache[room.name] = {queue: sorted, tick: Game.time, builtAt: Game.time, sig};
     displayQueue(room, sorted);
     return sorted;
 }

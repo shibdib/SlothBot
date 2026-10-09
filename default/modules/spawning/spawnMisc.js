@@ -58,21 +58,34 @@ function queueMineralHarvester(room, deposit, isThorium) {
 }
 
 function colonyIntelFresh(room) {
-    const exits = Game.map.describeExits(room.name);
+    if (room._intelFreshTick === Game.time) return room._intelFresh;
+    const exits = (typeof global.roomExits === 'function' ? global.roomExits(room.name) : Game.map.describeExits(room.name)) || {};
+    let fresh = true;
     for (const dir in exits) {
         const r = exits[dir];
         const intel = INTEL[r];
         // tickDetected is only stamped on hostiles. Peaceful exits never
         // have it, so lastObservation is the actual "we looked" signal.
-        if (!intel || !intel.lastObservation || intel.lastObservation + CREEP_LIFE_TIME < Game.time) return false;
+        if (!intel || !intel.lastObservation || intel.lastObservation + CREEP_LIFE_TIME < Game.time) {
+            fresh = false;
+            break;
+        }
         if (intel.sources == null && !(global.isHighwayRoomName && isHighwayRoomName(r))
-            && !(global.isSectorCenterRoomName && isSectorCenterRoomName(r))) return false;
+            && !(global.isSectorCenterRoomName && isSectorCenterRoomName(r))) {
+            fresh = false;
+            break;
+        }
         // Source count from a cheap observer stamp is not enough to staff remotes.
         // SK rooms skip explorers; the attacker fills those IDs.
         if (intel.sources && !intel.owner && !(intel.remoteSourceData && intel.remoteSourceData.length)
-            && !(global.isSourceKeeperRoomName && isSourceKeeperRoomName(r))) return false;
+            && !(global.isSourceKeeperRoomName && isSourceKeeperRoomName(r))) {
+            fresh = false;
+            break;
+        }
     }
-    return true;
+    room._intelFreshTick = Game.time;
+    room._intelFresh = fresh;
+    return fresh;
 }
 
 function getExplorerNeededCount(room) {
@@ -99,22 +112,39 @@ function ownedRoomNeedsHelp(other, intel) {
     return false;
 }
 
-function findOwnedDefenseTarget(room) {
+let needyOwnedTick = -1;
+let needyOwnedList = [];
+
+function getNeedyOwnedRooms() {
+    if (needyOwnedTick === Game.time) return needyOwnedList;
+    needyOwnedTick = Game.time;
     const rooms = MY_ROOMS || [];
     const needy = [];
     for (let i = 0; i < rooms.length; i++) {
         const r = rooms[i];
-        if (r === room.name) continue;
         const other = Game.rooms[r];
         if (!ownedRoomNeedsHelp(other, INTEL[r])) continue;
+        needy.push(r);
+    }
+    needyOwnedList = needy;
+    return needy;
+}
+
+function findOwnedDefenseTarget(room) {
+    const needy = getNeedyOwnedRooms();
+    if (!needy.length) return null;
+    const rows = [];
+    for (let i = 0; i < needy.length; i++) {
+        const r = needy[i];
+        if (r === room.name) continue;
         const dist = Game.map.getRoomLinearDistance(room.name, r);
         if (dist > 15) continue;
-        needy.push({name: r, dist});
+        rows.push({name: r, dist});
     }
-    if (!needy.length) return null;
-    needy.sort((a, b) => a.dist - b.dist || (a.name < b.name ? -1 : 1));
-    for (let i = 0; i < needy.length; i++) {
-        if (room.routeSafe(needy[i].name, 3, 999, 15)) return needy[i].name;
+    if (!rows.length) return null;
+    rows.sort((a, b) => a.dist - b.dist || (a.name < b.name ? -1 : 1));
+    for (let i = 0; i < rows.length; i++) {
+        if (room.routeSafe(rows[i].name, 3, 999, 15)) return rows[i].name;
     }
     return null;
 }
@@ -139,12 +169,17 @@ function isClosestDefenseOrigin(room, dest) {
 }
 
 function longbowCombatPower(room) {
+    if (room._longbowPowerTick === Game.time && room._longbowPower != null) return room._longbowPower;
+    let power = 0;
     try {
         const ap = getBodyAbilityPower(room, 'longbow');
-        return (ap.attack || 0) + (ap.effectiveHeal || 0) + ((ap.defense || 0) / 100);
+        power = (ap.attack || 0) + (ap.effectiveHeal || 0) + ((ap.defense || 0) / 100);
     } catch (e) {
-        return 0;
+        power = 0;
     }
+    room._longbowPowerTick = Game.time;
+    room._longbowPower = power;
+    return power;
 }
 
 function queueBorderPatrol(room, dest) {
@@ -179,10 +214,20 @@ function queueBorderPatrol(room, dest) {
 }
 
 function findNeedyBorderPatrol(roomName) {
-    const pool = (global.world && global.world.militaryCreeps) || Game.creeps;
-    const list = Array.isArray(pool) ? pool : Object.values(pool);
-    for (let i = 0; i < list.length; i++) {
-        const c = list[i];
+    const pool = global.world && global.world.militaryCreeps;
+    if (Array.isArray(pool) && pool.length) {
+        for (let i = 0; i < pool.length; i++) {
+            const c = pool[i];
+            if (!c || !c.my || !c.memory) continue;
+            if (c.memory.operation !== 'borderPatrol') continue;
+            if (!c.memory.needsMoreSquadMembers || !c.memory.destination) continue;
+            if (c.memory.colony !== roomName) continue;
+            return c;
+        }
+        return undefined;
+    }
+    for (const name in Game.creeps) {
+        const c = Game.creeps[name];
         if (!c || !c.my || !c.memory) continue;
         if (c.memory.operation !== 'borderPatrol') continue;
         if (!c.memory.needsMoreSquadMembers || !c.memory.destination) continue;
@@ -195,6 +240,16 @@ function findNeedyBorderPatrol(roomName) {
 function miscCreepQueue(room) {
     if (roomInSpawnRecovery(room)) return;
     if (!spawnState.throttleReady(spawnState.miscTick, room.name, spawnState.MISC_INTERVAL)) return;
+    const t0 = Game.cpu.getUsed();
+    let hotTag = '';
+    let hotCpu = 0;
+    const mark = (tag, start) => {
+        const part = Game.cpu.getUsed() - start;
+        if (part > hotCpu) {
+            hotCpu = part;
+            hotTag = tag;
+        }
+    };
     const energyState = spawnEnergyState(room);
     const rcl = (room.controller && room.controller.level) || room.level || 0;
     const season = typeof IS_SEASON !== 'undefined' && IS_SEASON;
@@ -209,6 +264,7 @@ function miscCreepQueue(room) {
     }
 
     if (room.level >= MAX_LEVEL - 1 && room.level >= 4 && !room.memory.dangerousAttack) {
+        const tDef = Game.cpu.getUsed();
         const needsDefense = findOwnedDefenseTarget(room);
         if (needsDefense && isClosestDefenseOrigin(room, needsDefense)) {
             const destIntel = INTEL[needsDefense] || {};
@@ -225,6 +281,7 @@ function miscCreepQueue(room) {
                 operation: 'guard'
             });
         }
+        mark('def', tDef);
     }
 
     // Extractors unlock at RCL 6. A built extractor + pad on a deposit with
@@ -235,8 +292,19 @@ function miscCreepQueue(room) {
         queueMineralHarvester(room, harvestDeposit, !!(thorium && harvestDeposit.id === thorium.id));
     }
 
-    if (room.memory.dangerousAttack) return;
+    const noteMisc = () => {
+        const spent = Game.cpu.getUsed() - t0;
+        if (spent >= 8 && typeof noteHot === 'function') {
+            noteHot(hotTag ? 'mq.' + hotTag : 'mq', room.name, spent);
+        }
+    };
 
+    if (room.memory.dangerousAttack) {
+        noteMisc();
+        return;
+    }
+
+    const tEx = Game.cpu.getUsed();
     const explorerCount = getExplorerNeededCount(room);
     if (explorerCount > 0) {
         // Season used to queue explorers at 1 and starve the RCL4–5 dump.
@@ -250,15 +318,20 @@ function miscCreepQueue(room) {
             numberNeeded: explorerCount
         });
     }
+    mark('ex', tEx);
 
+    const tBp = Game.cpu.getUsed();
     const needyBorderPatrol = findNeedyBorderPatrol(room.name);
-    let needsBorderResponse = MY_ROOMS.find(r => {
+    let needsBorderResponse;
+    const rooms = MY_ROOMS || [];
+    for (let i = 0; i < rooms.length; i++) {
+        const r = rooms[i];
         const other = Game.rooms[r];
-        return other && other.memory.requestingBorderResponse && Game.map.getRoomLinearDistance(room.name, r) <= 4;
-    });
-    if (needsBorderResponse) {
-        const responseRoom = Game.rooms[needsBorderResponse];
-        needsBorderResponse = responseRoom && responseRoom.memory.requestingBorderResponse;
+        if (other && other.memory.requestingBorderResponse
+            && Game.map.getRoomLinearDistance(room.name, r) <= 4) {
+            needsBorderResponse = other.memory.requestingBorderResponse;
+            break;
+        }
     }
 
     // Beat remotes (haulers, harvesters, reservers, road builders). A foothold
@@ -275,6 +348,8 @@ function miscCreepQueue(room) {
     } else {
         room.memory.requestingBorderResponse = undefined;
     }
+    mark('bp', tBp);
+    noteMisc();
 }
 
 module.exports = {miscCreepQueue};

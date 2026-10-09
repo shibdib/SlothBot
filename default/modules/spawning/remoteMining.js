@@ -473,6 +473,32 @@ function isRemoteClaimedByOther(colonyName, remoteName, sourceId) {
     return false;
 }
 
+/** One keeper when two colonies both paper-claim the same remote. */
+function preferredColonyForRemote(remoteName) {
+    ensureClaimIndex();
+    const owners = roomOwnersIndex[remoteName];
+    if (!owners) return null;
+    const names = [];
+    for (const colony in owners) names.push(colony);
+    if (names.length <= 1) return names[0] || null;
+    const adj = pickColonyForAdjacentRemote(remoteName);
+    if (adj) {
+        for (let i = 0; i < names.length; i++) {
+            if (names[i] === adj) return adj;
+        }
+    }
+    names.sort((a, b) => {
+        const sa = colonyRemoteSeniority(a);
+        const sb = colonyRemoteSeniority(b);
+        if (sa !== sb) return sb - sa;
+        const liveA = !!(liveWorkIndex[a] && liveWorkIndex[a][remoteName]);
+        const liveB = !!(liveWorkIndex[b] && liveWorkIndex[b][remoteName]);
+        if (liveA !== liveB) return liveA ? -1 : 1;
+        return a < b ? -1 : a > b ? 1 : 0;
+    });
+    return names[0];
+}
+
 /** Patch claim index after removing a colony's paper claim on a remote. */
 function unindexColonyRemote(colony, remoteName, removedSources) {
     if (roomOwnersIndex && sourceOwnersIndex) {
@@ -654,6 +680,7 @@ function getColonySkGuardRooms(colonyName) {
                 }
             }
             if (!ours) continue;
+            if (allyHoldsRemote(name)) continue;
             seen.add(name);
             out.push(name);
             if (out.length >= cap) break;
@@ -697,6 +724,21 @@ function allyHoldsRemote(remoteName) {
     if (intel && (isAllyName(intel.owner) || isAllyName(intel.reservation))) {
         return true;
     }
+    const vis = Game.rooms[remoteName];
+    if (vis) {
+        const allied = vis.alliedCreeps;
+        if (allied) {
+            for (let i = 0; i < allied.length; i++) {
+                const c = allied[i];
+                if (!c) continue;
+                if (c.hasActiveBodyparts(WORK) || c.hasActiveBodyparts(ATTACK)
+                    || c.hasActiveBodyparts(RANGED_ATTACK) || c.hasActiveBodyparts(CLAIM)
+                    || c.hasActiveBodyparts(HEAL)) {
+                    return true;
+                }
+            }
+        }
+    }
     const exits = Game.map.describeExits(remoteName);
     if (!exits) return false;
     for (const neighbor of Object.values(exits)) {
@@ -716,6 +758,41 @@ function countColonyRemoteSources(colonyName, exceptRoom) {
         n++;
     }
     return n;
+}
+
+let seniorityTick = -1;
+const seniorityCache = Object.create(null);
+
+/** Established rooms keep shared exits. Fewest-sources gave every overlap to the empty extra claim. */
+function colonyRemoteSeniority(colonyName) {
+    if (seniorityTick !== Game.time) {
+        seniorityTick = Game.time;
+        for (const key in seniorityCache) delete seniorityCache[key];
+    }
+    if (seniorityCache[colonyName] != null) return seniorityCache[colonyName];
+    const room = Game.rooms[colonyName];
+    if (!room || !room.controller) {
+        seniorityCache[colonyName] = 0;
+        return 0;
+    }
+    let score = (room.level || 0) * 100;
+    if (room.storage) score += 30;
+    if (room.terminal) score += 10;
+    try {
+        const profile = require('module.colonyProfile');
+        if (profile.isFunnelRoom(room) && profile.empireHasRcl8Terminal()) {
+            seniorityCache[colonyName] = -10000;
+            return -10000;
+        }
+        const role = profile.getColonyRole(room);
+        if (role === 'core') score += 15;
+        else if (role === 'frontier') score += 8;
+        else if (role === 'launch') score -= 5;
+        else if (role === 'outpost') score -= 10;
+    } catch (e) { /* optional */
+    }
+    seniorityCache[colonyName] = score;
+    return score;
 }
 
 function borderingOwnedColonies(remoteName) {
@@ -754,21 +831,30 @@ function currentAdjacentClaimant(remoteName) {
     return null;
 }
 
-/** Own-room split: the bordering colony with the fewest remote sources wins. Ties keep the current claim. */
+/** Shared exits go to the established colony. Unique exits still go to the only neighbor. */
 function pickColonyForAdjacentRemote(remoteName) {
     const candidates = borderingOwnedColonies(remoteName);
     if (!candidates.length) return null;
     if (candidates.length === 1) return candidates[0];
     const current = currentAdjacentClaimant(remoteName);
-    candidates.sort((a, b) => {
-        const ca = countColonyRemoteSources(a, remoteName);
-        const cb = countColonyRemoteSources(b, remoteName);
-        if (ca !== cb) return ca - cb;
-        if (current === a) return -1;
-        if (current === b) return 1;
-        return a < b ? -1 : a > b ? 1 : 0;
-    });
-    return candidates[0];
+    let best = candidates[0];
+    let bestScore = colonyRemoteSeniority(best);
+    for (let i = 1; i < candidates.length; i++) {
+        const name = candidates[i];
+        const score = colonyRemoteSeniority(name);
+        if (score > bestScore || (score === bestScore && name < best)) {
+            best = name;
+            bestScore = score;
+        }
+    }
+    if (current) {
+        for (let i = 0; i < candidates.length; i++) {
+            if (candidates[i] !== current) continue;
+            if (colonyRemoteSeniority(current) >= bestScore) return current;
+            break;
+        }
+    }
+    return best;
 }
 
 function ensureAdjacentMiningRoute(colonyName, remoteName) {
@@ -813,6 +899,7 @@ function assignedSkHasNonAdjacent(colonyName, assigned) {
  */
 function isAllowedSkRoom(colonyName, remoteName) {
     if (!remoteName || !isSkRoomName(remoteName)) return true;
+    if (allyHoldsRemote(remoteName)) return false;
     if (!isExitNeighbor(colonyName, remoteName)) return false;
     const assigned = getColonySkRooms(colonyName);
     if (assigned.indexOf(remoteName) !== -1) return true;
@@ -1407,6 +1494,13 @@ function remoteCombatBlocksMining(remoteName) {
 function shouldSkipRemotePrune(colonyRoom, remoteName) {
     if (Memory.avoidRemotes && _.includes(Memory.avoidRemotes, remoteName)) return true;
     if (!INTEL[remoteName]) return true;
+    // Funnel keeps adj SK through the pickColony skip. Those claims sit
+    // unstaffed (spawn is for upgraders) and block RCL8 parents.
+    try {
+        const {isFunnelRoom, empireHasRcl8Terminal} = require('module.colonyProfile');
+        if (isFunnelRoom(colonyRoom) && empireHasRcl8Terminal()) return true;
+    } catch (e) { /* optional */
+    }
     if (isSectorCenterRoomName(remoteName)) {
         if (!isSectorCenterAddOn(colonyRoom.name, remoteName)) return true;
         if (INTEL[remoteName].owner || INTEL[remoteName].obstacles) return true;
@@ -1417,6 +1511,7 @@ function shouldSkipRemotePrune(colonyRoom, remoteName) {
     if (isSk && !(SK_MINING && colonyRoom.level >= SK_MINING_LEVEL)) return true;
     if (isSk) {
         if (!isExitNeighbor(colonyRoom.name, remoteName)) return true;
+        if (allyHoldsRemote(remoteName)) return true;
         // Invaders/cores pause spawn. Dropping the SK claim orphans the
         // sector-center add-on and forces a full restaff after the wave.
         return false;
@@ -1491,7 +1586,10 @@ function pruneRoomRemoteTargets(colonyName, colonyRoom) {
         if (shouldSkipRemotePrune(colonyRoom, s.room)) keep = false;
         else if (isExitNeighbor(colonyName, s.room)) {
             if (pickColonyForAdjacentRemote(s.room) !== colonyName) keep = false;
-        } else if (isRemoteClaimedByOther(colonyName, s.room, s.source)) keep = false;
+        } else if (isRemoteClaimedByOther(colonyName, s.room, s.source)) {
+            const prefer = preferredColonyForRemote(s.room);
+            if (prefer && prefer !== colonyName) keep = false;
+        }
         else if (!isRemoteSourceWorthMining(colonyRoom, s)) keep = false;
         if (keep) {
             kept.push(s);

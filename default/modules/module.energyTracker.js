@@ -716,12 +716,15 @@ function buildRates(h) {
 function snapshotCoverage() {
     const assignedBySource = Object.create(null);
     const assignedByColony = Object.create(null);
+    const homeNeedByColony = Object.create(null);
     const homes = global.MY_ROOMS || [];
     let homeNeed = 0;
     for (let i = 0; i < homes.length; i++) {
         const home = homes[i];
         const room = Game.rooms[home];
-        if (room && room.sources) homeNeed += room.sources.length;
+        const sources = room && room.sources ? room.sources.length : 0;
+        homeNeedByColony[home] = sources;
+        homeNeed += sources;
         const list = global.ROOM_REMOTE_TARGETS && global.ROOM_REMOTE_TARGETS[home];
         assignedByColony[home] = 0;
         if (!list) continue;
@@ -763,6 +766,7 @@ function snapshotCoverage() {
     const rmFleeByColony = Object.create(null);
     const rmSkByDest = Object.create(null);
     const rmSkByColony = Object.create(null);
+    const shByColony = Object.create(null);
 
     for (const name in Game.creeps) {
         const c = Game.creeps[name];
@@ -771,6 +775,8 @@ function snapshotCoverage() {
         if (!mem) continue;
         if (mem.role === 'stationaryHarvester') {
             shLive++;
+            const home = mem.colony || (c.room && c.room.name);
+            if (home) shByColony[home] = (shByColony[home] || 0) + 1;
             if (!c.hasActiveBodyparts(MOVE) && !mem.onContainer) shTow++;
         } else if (mem.role === 'remoteHarvester') {
             rmLive++;
@@ -826,7 +832,7 @@ function snapshotCoverage() {
     return {
         shLive, homeNeed, rmLive, rmNeed, rmMiss, rmStaffed, rmTransit, rmSk, shTow,
         rmFlee, rmOrphan, rmByColony, rmStaffedByColony, rmOrphanByColony, rmFleeByColony, rmSkByColony,
-        assignedByColony, rmByDest, rmFleeByDest, rmSkByDest, rmSkNeed, rmCmb,
+        assignedByColony, homeNeedByColony, shByColony, rmByDest, rmFleeByDest, rmSkByDest, rmSkNeed, rmCmb,
     };
 }
 
@@ -880,6 +886,15 @@ function remoteLeakReason(name, cov) {
     return bits.join(' ');
 }
 
+function colonyIsFunnel(name) {
+    try {
+        const {isFunnelRoom, empireHasRcl8Terminal} = require('module.colonyProfile');
+        return !!(isFunnelRoom(name) && empireHasRcl8Terminal());
+    } catch (e) {
+        return false;
+    }
+}
+
 function colonyLine(col, cov) {
     const room = Game.rooms[col.name];
     const rcl = room && room.controller ? room.controller.level : '?';
@@ -887,9 +902,14 @@ function colonyLine(col, cov) {
     const state = room && room.energyState != null ? room.energyState : '?';
     const net = col.inc - col.exp;
     const stressed = room && room.energyInfo && room.energyInfo.flowStressed ? '!' : '';
-    const homeBit = col.homePot >= 1 ? ` h${compact(col.homeInc)}/${compact(col.homePot)}` : '';
-    const remBit = col.remPot >= 1 ? ` r${compact(col.remInc)}/${compact(col.remPot)}` : '';
+    const homeShort = col.homePot >= 1 && col.homeInc / col.homePot < 0.85;
+    const homeBit = homeShort ? ` h${compact(col.homeInc)}/${compact(col.homePot)}` : '';
+    const shNeed = cov && cov.homeNeedByColony ? (cov.homeNeedByColony[col.name] || 0) : 0;
+    const shLive = cov && cov.shByColony ? (cov.shByColony[col.name] || 0) : 0;
+    const shBit = shNeed && shLive < shNeed ? ` sh${shLive}/${shNeed}` : '';
     const rmNeed = cov && cov.assignedByColony ? (cov.assignedByColony[col.name] || 0) : 0;
+    const remBit = (rmNeed || col.remInc >= 1) && col.remPot >= 1
+        ? ` r${compact(col.remInc)}/${compact(col.remPot)}` : '';
     const rmStaffed = cov && cov.rmStaffedByColony ? (cov.rmStaffedByColony[col.name] || 0) : 0;
     const rmOrphan = cov && cov.rmOrphanByColony ? (cov.rmOrphanByColony[col.name] || 0) : 0;
     const rmFlee = cov && cov.rmFleeByColony ? (cov.rmFleeByColony[col.name] || 0) : 0;
@@ -903,12 +923,9 @@ function colonyLine(col, cov) {
         else if (room.memory.remotePenalty) rmBit += ' pen';
         else if ((room.memory.cpuOverage || 0) >= 16) rmBit += ' cpu';
     }
-    try {
-        const {isFunnelRoom, empireHasRcl8Terminal} = require('module.colonyProfile');
-        if (isFunnelRoom(col.name) && empireHasRcl8Terminal()) rmBit += ' fn';
-    } catch (e) { /* optional */
-    }
-    return `${stressed}${col.name} ${rcl}${tag}:${signed(net)}${homeBit}${remBit}${rmBit} e${state}`;
+    if (colonyIsFunnel(col.name)) rmBit += ' fn';
+    const eBit = state !== 0 && state !== '0' ? ` e${state}` : '';
+    return `${stressed}${col.name} ${rcl}${tag}:${signed(net)}${homeBit}${shBit}${remBit}${rmBit}${eBit}`;
 }
 
 function remoteLine(r, cov) {
@@ -937,6 +954,9 @@ function sortColonies(colonies) {
         rows.push(colonies[name]);
     }
     rows.sort((a, b) => {
+        const aFn = colonyIsFunnel(a.name);
+        const bFn = colonyIsFunnel(b.name);
+        if (aFn !== bFn) return aFn ? 1 : -1;
         const aRatio = a.pot > 0 ? a.inc / a.pot : 1;
         const bRatio = b.pot > 0 ? b.inc / b.pot : 1;
         const aBad = aRatio < 0.85 || (a.inc - a.exp) < 5;
@@ -1012,7 +1032,7 @@ function buildHourMessage(h, rates, stock1, limit, cloak) {
     let leakReserve = 0;
     if (limit && remBits.length) {
         const fullLeak = appendFit('', remBits, ';', '. leak ', 0);
-        leakReserve = Math.min(fullLeak.length, 160, Math.max(0, limit - msg.length - 40));
+        leakReserve = Math.min(fullLeak.length, 100, Math.max(0, limit - msg.length - 40));
     }
     const colLimit = limit ? limit - leakReserve : 0;
     if (colBits.length) msg = appendFit(msg, colBits, ';', msg ? '. ' : '', colLimit);

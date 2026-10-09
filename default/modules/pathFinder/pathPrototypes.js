@@ -22,7 +22,7 @@ PowerCreep.prototype.clearShibMove = function () {
 
 const {shibMove} = require('pathMove');
 
-const {findRoute, getRoute, routeDistance} = require('pathRoute');
+const {findRoute, nativeFindRoute, getRoute, routeDistance} = require('pathRoute');
 
 const {getMatrix} = require('pathMatrix');
 
@@ -82,7 +82,11 @@ Room.prototype.routeSafe = function (destination = this.name, maxThreat = 2, max
     const cacheKey = `${this.name}.${dest}.${maxThreat}.${maxHeat}.${range}`;
     if (routeSafetyCache[cacheKey]?.expire > Game.time) return routeSafetyCache[cacheKey].status;
 
-    const route = findRoute(this.name, dest);
+    // Sister colonies: native BFS + INTEL on the path. Intel-weighted findRoute
+    // was 25 CPU per dest inside misc spawn (mq54).
+    const ownedSet = typeof MY_ROOM_SET !== 'undefined' ? MY_ROOM_SET : null;
+    const bothOwned = ownedSet && ownedSet.has && ownedSet.has(this.name) && ownedSet.has(dest);
+    const route = bothOwned ? nativeFindRoute(this.name, dest) : findRoute(this.name, dest);
     let safe = true;
     if (route?.length > range) safe = false;
     else if (route?.length) {

@@ -134,7 +134,10 @@ class RoleUpgrader {
         // Handle getting in place. Re-pick immediately when parked on the
         // harvest pad / hub-access tile of a shared controller/source link.
         const blockingStand = this.link && linkUpgradeStandPenalty(this.room, this.creep.pos) <= -40;
-        if (!this.creep.memory.inPosition || standRecheckDue(this.creep) || blockingStand) {
+        // A packed dump used to re-path every 100 ticks even when the stand
+        // was still valid (up@room:59). Stay put if we can still feed and upgrade.
+        const standOk = this.creep.memory.inPosition && canFeed && inUpgradeRange && !blockingStand;
+        if (!standOk && (!this.creep.memory.inPosition || standRecheckDue(this.creep) || blockingStand)) {
             if (!this.link && this.container) {
                 const targetPos = this.findContainerUpgradePosition();
                 if (targetPos) {
@@ -198,16 +201,25 @@ class RoleUpgrader {
     }
 
     collectTakenStands() {
-        const taken = {};
-        const creeps = this.room.myCreeps || [];
-        for (let i = 0; i < creeps.length; i++) {
-            const c = creeps[i];
-            if (!c || c.id === this.creep.id || !c.memory || c.memory.role !== 'upgrader' || c.memory.recycling) continue;
-            const p = c.memory.upgradeStandPos || c.memory.linkUpgradePos;
-            if (p) taken[`${p.x}_${p.y}`] = true;
-            else if (c.memory.inPosition) taken[`${c.pos.x}_${c.pos.y}`] = true;
+        const room = this.room;
+        if (room._upgraderTakenTick !== Game.time || !room._upgraderTaken) {
+            const taken = {};
+            const creeps = room.myCreeps || [];
+            for (let i = 0; i < creeps.length; i++) {
+                const c = creeps[i];
+                if (!c || !c.memory || c.memory.role !== 'upgrader' || c.memory.recycling) continue;
+                const p = c.memory.upgradeStandPos || c.memory.linkUpgradePos;
+                if (p) taken[`${p.x}_${p.y}`] = true;
+                else if (c.memory.inPosition) taken[`${c.pos.x}_${c.pos.y}`] = true;
+            }
+            room._upgraderTaken = taken;
+            room._upgraderTakenTick = Game.time;
         }
-        return taken;
+        const copy = Object.assign({}, room._upgraderTaken);
+        const mine = this.creep.memory.upgradeStandPos || this.creep.memory.linkUpgradePos;
+        if (mine) delete copy[`${mine.x}_${mine.y}`];
+        else if (this.creep.memory.inPosition) delete copy[`${this.creep.pos.x}_${this.creep.pos.y}`];
+        return copy;
     }
 
     rememberStand(pos) {

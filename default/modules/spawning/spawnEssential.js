@@ -90,7 +90,7 @@ function intelIncomingNeighborThreat(intel) {
 }
 
 function adjacentIncomingThreat(room) {
-    const exits = Game.map.describeExits(room.name);
+    const exits = (typeof global.roomExits === 'function' ? global.roomExits(room.name) : Game.map.describeExits(room.name));
     if (!exits) return false;
     for (const dir in exits) {
         if (intelIncomingNeighborThreat(INTEL[exits[dir]])) return true;
@@ -358,9 +358,21 @@ function scanOwnedWork(room) {
 
 function essentialCreepQueue(room) {
     if (!spawnState.throttleReady(spawnState.essentialTick, room.name, spawnState.ESSENTIAL_INTERVAL)) return;
+    const t0 = Game.cpu.getUsed();
+    let hotTag = '';
+    let hotCpu = 0;
+    const mark = (tag, start) => {
+        const part = Game.cpu.getUsed() - start;
+        if (part > hotCpu) {
+            hotCpu = part;
+            hotTag = tag;
+        }
+    };
     const energyState = spawnEnergyState(room);
 
+    const tDef = t0;
     queueRoomDefenders(room);
+    mark('df', tDef);
 
     const recovery = roomInSpawnRecovery(room);
     if (!recovery && room.memory.testDefense) {
@@ -373,7 +385,9 @@ function essentialCreepQueue(room) {
     }
 
     const {energyInfo, trend, trendOk, flowHealthy, spareIncome} = getFlowContext(room);
+    const tScan = Game.cpu.getUsed();
     const {importantBuilds, barrierSites, hasRoadMaintenance, decayingContainers} = scanOwnedWork(room);
+    mark('scan', tScan);
     const harvesterCount = getCreepCount(room, 'stationaryHarvester');
     const earlyRush = isColonyEarlyRush(room);
 
@@ -428,7 +442,9 @@ function essentialCreepQueue(room) {
 
     // -- Wallers --
     if (!recovery) {
+        const tWall = Game.cpu.getUsed();
         const {wallerCount, urgentWalls, pumping} = resolveWallerNeed(room, barrierSites, spareIncome);
+        mark('wall', tWall);
         const wallerPriority = urgentWalls ? PRIORITIES.drone + 1
             : (pumping ? PRIORITIES.upgrader : PRIORITIES.remoteBuilder);
         queueRoleOrClear({
@@ -465,7 +481,11 @@ function essentialCreepQueue(room) {
     const protoStorage = room.memory.protoStorage ? Game.getObjectById(room.memory.protoStorage) : undefined;
     if (room.storage || protoStorage) {
         recycleHubSlotIntruder(room);
-        if (room.controller && room.controller.level >= 8) relocateHubObserver(room);
+        if (room.controller && room.controller.level >= 8) {
+            const tObs = Game.cpu.getUsed();
+            relocateHubObserver(room);
+            mark('obs', tObs);
+        }
         // 0-MOVE occupies the hub; do not queue a replacement while any
         // hubManager exists (including low TTL). Renew in place instead.
         // Do not reboot-cap: other.reboot sizes the body to 300 (6 CARRY).
@@ -578,6 +598,11 @@ function essentialCreepQueue(room) {
         });
     } else {
         clearRoomRoleQueue(room.name, 'upgrader');
+    }
+
+    const spent = Game.cpu.getUsed() - t0;
+    if (spent >= 8 && typeof noteHot === 'function') {
+        noteHot(hotTag ? 'es.' + hotTag : 'es', room.name, spent);
     }
 }
 

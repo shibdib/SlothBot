@@ -284,7 +284,7 @@ class ObserverControl {
     }
 
     getStrategicPriorities(currentTime) {
-        if (strategicCache.tick === currentTime && strategicCache.priorityByRoom) {
+        if (strategicCache.tick && currentTime - strategicCache.tick < 5 && strategicCache.priorityByRoom) {
             return strategicCache.priorityByRoom;
         }
         this.buildStrategicCache(currentTime);
@@ -304,7 +304,7 @@ class ObserverControl {
         const claim = Memory.claimTarget?.room;
         if (claim) {
             add(claim, 100);
-            for (const neighbor of Object.values(Game.map.describeExits(claim) || {})) {
+            for (const neighbor of Object.values((global.roomExits ? global.roomExits(claim) : Game.map.describeExits(claim)) || {})) {
                 add(neighbor, 90);
                 if (needsHeavyIntel(INTEL[neighbor], currentTime)) add(neighbor, 92);
             }
@@ -392,7 +392,7 @@ class ObserverControl {
             if (!hr) continue;
             if (hr.memory?.borderPatrol) add(hr.memory.borderPatrol, 72);
             if (hr.memory?.earlyWarning) {
-                for (const neighbor of Object.values(Game.map.describeExits(home) || {})) {
+                for (const neighbor of Object.values((global.roomExits ? global.roomExits(home) : Game.map.describeExits(home)) || {})) {
                     if (isIntelStale(INTEL[neighbor], currentTime)) add(neighbor, 74);
                 }
             }
@@ -424,7 +424,7 @@ class ObserverControl {
         // Using the short isIntelStale here would constantly feed low-prio work and starve
         // exploratory refresh of truly ancient intel deeper in observer range.
         for (const home of global.MY_ROOMS || []) {
-            for (const neighbor of Object.values(Game.map.describeExits(home) || {})) {
+            for (const neighbor of Object.values((global.roomExits ? global.roomExits(home) : Game.map.describeExits(home)) || {})) {
                 const ni = INTEL[neighbor];
                 if (ni && ni.lastObservation && (currentTime - ni.lastObservation > TUNING.BACKGROUND_STALE_TICKS)) {
                     add(neighbor, 35);

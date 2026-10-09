@@ -9,7 +9,7 @@ const {getRoomKeepAmount, addRoomKeepDemand, boostSet, warehouseBag, warehouseAm
 const FactoryControl = require('module.factoryController');
 const profiler = require('tools.profiler');
 
-const LEDGER_TTL = 25;
+const LEDGER_TTL = 50;
 
 let equivalenceCache = null;
 

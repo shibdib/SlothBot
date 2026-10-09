@@ -265,7 +265,13 @@ class RoleRemoteHarvester {
                 }
                 const colony = this.creep.memory.colony;
                 const route = colony ? getMiningRouteRooms(colony, dest) : [];
-                return travelRouteHops(this.creep, dest, route, {range: 23});
+                const inOwned = typeof MY_ROOM_SET !== 'undefined' && MY_ROOM_SET && MY_ROOM_SET.has
+                    && MY_ROOM_SET.has(this.creep.room.name);
+                return travelRouteHops(this.creep, dest, route, {
+                    range: 23,
+                    hopOps: inOwned ? 800 : 2000,
+                    moveOptions: inOwned ? {ignoreCreeps: true} : undefined,
+                });
             }
             // Assigned sources are visible in dest. Stale id / empty claim: recycle.
             return this.creep.recycleCreep();

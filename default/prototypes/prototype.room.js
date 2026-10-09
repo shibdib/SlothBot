@@ -937,7 +937,10 @@ Room.prototype.cacheRoomIntel = function (force = false) {
                     const limitNow = Game.cpu.limit || 20;
                     const remainNow = ((Game.cpu && Game.cpu.tickLimit) || 500) - usedNow;
                     // Keep a previous face if the tick is already over the GCL limit.
-                    if ((usedNow > limitNow || remainNow < 80) && roomIntel.attackDirection) {
+                    // Observer light path must not PathFind attack routes.
+                    if (global._intelSkipHeavy) {
+                        /* leave previous attackDirection */
+                    } else if ((usedNow > limitNow || remainNow < 80) && roomIntel.attackDirection) {
                         /* leave attackAt stale so a cooler observe refreshes */
                     } else {
                         const tAtk = usedNow;
@@ -990,13 +993,17 @@ Room.prototype.cacheRoomIntel = function (force = false) {
                 // Same rule as heavy intel: foreign rooms are not claim candidates.
                 // areExitsReachable here was a dozen PathFinder searches on first vision.
                 const foreign = roomIntel.owner && roomIntel.owner !== MY_USERNAME;
-                if (foreign) roomIntel.obstacles = true;
-                else {
+                if (foreign) {
+                    roomIntel.obstacles = true;
+                    roomIntel.ownerChanged = undefined;
+                } else if (global._intelSkipHeavy) {
+                    /* observer: keep ownerChanged so a creep visit can PathFind */
+                } else {
                     const tEx = Game.cpu.getUsed();
                     roomIntel.obstacles = !areExitsReachable(this);
                     watchPart('ex', tEx);
+                    roomIntel.ownerChanged = undefined;
                 }
-                roomIntel.ownerChanged = undefined;
             }
         }
 
@@ -1047,7 +1054,7 @@ Room.prototype.cacheRoomIntel = function (force = false) {
             }
         }
 
-        if (this.sources.length && !roomIntel.owner) {
+        if (this.sources.length && !roomIntel.owner && !global._intelSkipHeavy) {
             const usedBoot = Game.cpu.getUsed();
             const limitBoot = Game.cpu.limit || 20;
             const remainBoot = ((Game.cpu && Game.cpu.tickLimit) || 500) - usedBoot;
@@ -1075,7 +1082,7 @@ Room.prototype.cacheRoomIntel = function (force = false) {
             const haveSourceData = roomIntel.remoteSourceData ? roomIntel.remoteSourceData.length : 0;
             const missingSourceData = haveSourceData < this.sources.length;
             const needsUpdate = staleScores || missingSourceData;
-            if (needsUpdate) {
+            if (needsUpdate && !global._intelSkipHeavy) {
                 const tSrc = Game.cpu.getUsed();
                 let lowestScore = Infinity;
                 let lowestRoom = roomIntel.remoteRoom[0];

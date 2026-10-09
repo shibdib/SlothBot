@@ -220,8 +220,12 @@ function ingestAdjacentSkRooms(room) {
     const neighbors = roomExitValues(room.name);
     for (const neighbor of neighbors) {
         if (!isSkRoom(neighbor)) continue;
-        if (!remoteMining.isAllowedSkRoom(room.name, neighbor)) continue;
-        if (remoteMining.isRemoteClaimedByOther(room.name, neighbor)) continue;
+        if (!remoteMining.isAllowedSkRoom(room.name, neighbor)
+            || remoteMining.allyHoldsRemote(neighbor)
+            || remoteMining.isRemoteClaimedByOther(room.name, neighbor)) {
+            remoteMining.dropRemoteFromColony(room.name, neighbor);
+            continue;
+        }
         if (skTowersOrCombatBlock(neighbor)) continue;
         ensureSkIntel(neighbor);
         const have = remoteMining.getMiningRouteRecord(neighbor, room.name);
@@ -271,7 +275,13 @@ function ingestColonyRemoteSources(colonyRoom, rName, options = {}) {
     const rec = remoteMining.getMiningRouteRecord(rName, colonyRoom.name);
     if (!rec) return false;
 
-    if (!adjacent && remoteMining.isRemoteClaimedByOther(colonyRoom.name, rName)) return false;
+    if (remoteMining.allyHoldsRemote(rName)) return false;
+    if (adjacent) {
+        const owner = remoteMining.pickColonyForAdjacentRemote(rName);
+        if (owner !== colonyRoom.name) return false;
+    } else if (remoteMining.isRemoteClaimedByOther(colonyRoom.name, rName)) {
+        return false;
+    }
 
     if (!ROOM_REMOTE_TARGETS[colonyRoom.name]) ROOM_REMOTE_TARGETS[colonyRoom.name] = [];
     const targets = ROOM_REMOTE_TARGETS[colonyRoom.name];
@@ -517,10 +527,31 @@ function refreshRemoteRoomTargets(room) {
     updateContestedAndBlocked(room);
 }
 
+function contestCandidateRooms(room) {
+    const exits = roomExitValues(room.name);
+    const seen = Object.create(null);
+    const out = [];
+    const add = (name) => {
+        if (!name || seen[name] || (MY_ROOMS && MY_ROOMS.includes(name))) return;
+        seen[name] = 1;
+        out.push(name);
+    };
+    for (let i = 0; i < exits.length; i++) add(exits[i]);
+    const targets = ROOM_REMOTE_TARGETS[room.name] || [];
+    for (let i = 0; i < targets.length; i++) {
+        const remote = targets[i] && targets[i].room;
+        if (!remote) continue;
+        const hops = roomExitValues(remote);
+        for (let j = 0; j < hops.length; j++) add(hops[j]);
+    }
+    return out;
+}
+
 function updateContestedAndBlocked(room) {
     const exitRooms = roomExitValues(room.name);
+    const contestPool = contestCandidateRooms(room);
 
-    const contestedRemote = exitRooms.find(r => remoteMining.isContestedRemoteCandidate(room, r));
+    const contestedRemote = contestPool.find(r => remoteMining.isContestedRemoteCandidate(room, r));
     if (contestedRemote) {
         if (spawnState.contestedRemotes[room.name] && spawnState.contestedRemotes[room.name] !== contestedRemote) {
             const prev = spawnState.contestedRemotes[room.name];

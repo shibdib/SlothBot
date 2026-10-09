@@ -536,7 +536,7 @@ function roomHasHostileNeighbor(room) {
     if (!room) return false;
     const self = typeof INTEL !== 'undefined' ? INTEL[room.name] : null;
     if (self && (self.threatLevel || 0) >= 3) return true;
-    const exits = Game.map.describeExits(room.name);
+    const exits = (typeof global.roomExits === 'function' ? global.roomExits(room.name) : Game.map.describeExits(room.name));
     if (!exits) return false;
     for (const dir in exits) {
         const intel = typeof INTEL !== 'undefined' ? INTEL[exits[dir]] : null;

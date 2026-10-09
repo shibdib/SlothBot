@@ -36,11 +36,13 @@ Creep.prototype.operationManager = function () {
 
 StructureObserver.prototype.operationPlanner = function (room) {
     if (!room) return;
-    // Intel was just written by ObserverControl.processPreviousObservation.
-    room.invaderCheck();
-    if (Memory.targetRooms[room.name] || (Memory.auxiliaryTargets && Memory.auxiliaryTargets[room.name])) {
+    const targeted = !!(Memory.targetRooms[room.name]
+        || (Memory.auxiliaryTargets && Memory.auxiliaryTargets[room.name]));
+    if (targeted) {
+        room.invaderCheck();
         return operationPlanner(room);
     }
+    if (room.hostileCreeps && room.hostileCreeps.length) room.invaderCheck();
 };
 
 function refreshRoomIntel(room, force = false) {

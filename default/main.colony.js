@@ -161,7 +161,6 @@ class Colony {
 
     creepSpawningController() {
         this.room._spawnEnergyState = this.energyState;
-        spawning.queueRoomDefenders(this.room);
         spawning.processBuildQueue(this.room);
 
         const name = this.room.name;

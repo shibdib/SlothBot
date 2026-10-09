@@ -339,10 +339,16 @@ function relocateHubObserver(room) {
     const hub = room.hub;
     if (!hub) return {ok: false, reason: 'no-hub'};
 
+    const observer = room.observer;
+    // Job is to free bunker (0,0) for the 0-MOVE hub manager. Scoring every
+    // candidate with lookFor on each essential tick was 10–40 CPU in dynamic rooms.
+    if (observer && (observer.pos.x !== hub.x || observer.pos.y !== hub.y)) {
+        return {ok: true, reason: 'already'};
+    }
+
     const dest = plannedObserverPos(room);
     if (!dest) return {ok: false, reason: 'no-dest'};
 
-    const observer = room.observer;
     if (observer && observer.pos.x === dest.x && observer.pos.y === dest.y) {
         return {ok: true, reason: 'already'};
     }
