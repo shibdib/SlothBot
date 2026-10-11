@@ -5,12 +5,13 @@
 const profiler = require("tools.profiler");
 const {routeHasBuiltRoads} = require('bodyHelpers');
 const {
-    effectiveHaulScore,
+    haulWalkTicks,
     getMiningRouteRooms,
     skGuardRoom,
     skGuardBlocksWork,
     remoteCombatBlocksMining,
-    civilianShouldFlee
+    civilianShouldFlee,
+    obstaclesBlockMining,
 } = require('remoteMining');
 const {travelRouteHops} = require('pathRoute');
 const {
@@ -195,7 +196,8 @@ class RoleRemoteHarvester {
             const destIsCenter = global.isSectorCenterRoomName && global.isSectorCenterRoomName(this.creep.memory.destination);
             const skUnsafe = (destIsSk || destIsCenter) && (!SK_MINING || !colony || colony.level < SK_MINING_LEVEL);
             // Transient combat is not a recycle: stay assigned, flee only in range.
-            if (hostile || intel.obstacles || dropped || skUnsafe || !intel.sources) {
+            if (hostile || obstaclesBlockMining(intel, this.creep.memory.colony, this.creep.memory.destination)
+                || dropped || skUnsafe || !intel.sources) {
                 if (hostile) this.room.cacheRoomIntel(true);
                 return this.creep.recycleCreep();
             }
@@ -633,7 +635,7 @@ function padBuilderActive(room, siteId) {
 function updateHaulingRequired(creep, sourceInfo, onlyIfChanged) {
     const roadsBuilt = routeHasBuiltRoads(creep.memory.colony, creep.memory.destination);
     const colony = Game.rooms[creep.memory.colony];
-    const haulScore = effectiveHaulScore(creep.memory.colony, creep.memory.destination, sourceInfo.score);
+    const walk = haulWalkTicks(creep.memory.colony, creep.memory.destination, sourceInfo.score);
     const power = creep.getActiveBodyparts(WORK) * HARVEST_POWER;
     const destIntel = INTEL[creep.memory.destination];
     const reserved = destIntel && destIntel.reservation === MY_USERNAME;
@@ -645,7 +647,7 @@ function updateHaulingRequired(creep, sourceInfo, onlyIfChanged) {
     if (onlyIfChanged && creep.memory.other.haulingRequired
         && creep.memory.other.haulingLinkFed === undefined
         && creep.memory.other.haulingScore === sourceInfo.score
-        && creep.memory.other.haulingEffectiveScore === haulScore
+        && creep.memory.other.haulingWalk === walk
         && creep.memory.other.haulingRoads === roadsBuilt
         && creep.memory.other.haulingSourceCap === sourceCap
         && creep.memory.other.haulingPower === power) {
@@ -654,18 +656,18 @@ function updateHaulingRequired(creep, sourceInfo, onlyIfChanged) {
     const maxRate = sourceCap / ENERGY_REGEN_TIME;
     const actualRate = Math.min(power, maxRate);
     creep.memory.other.haulingScore = sourceInfo.score;
-    creep.memory.other.haulingEffectiveScore = haulScore;
+    creep.memory.other.haulingWalk = walk;
     creep.memory.other.haulingRoads = roadsBuilt;
     creep.memory.other.haulingSourceCap = sourceCap;
     creep.memory.other.haulingPower = power;
     creep.memory.other.harvestRate = actualRate;
     delete creep.memory.other.haulingLinkFed;
-    // Total carry capacity (energy units) to clear one round-trip backlog. score ≈ one-way
-    // path cost; round trip ≈ 2×score ticks of production at actualRate.
-    // Hub+controller links do not shrink remote haul; exit-link dumps are opportunistic.
+    delete creep.memory.other.haulingEffectiveScore;
+    // Total carry to clear one round-trip backlog. walk is one-way ticks (score
+    // floored at hops*50); round trip ≈ 2×walk ticks of production at actualRate.
     let roundTripBuffer = roadsBuilt ? 1.25 : 1.4;
     if (keeperYield) roundTripBuffer += 0.15;
-    creep.memory.other.haulingRequired = actualRate * haulScore * 2 * roundTripBuffer;
+    creep.memory.other.haulingRequired = actualRate * walk * 2 * roundTripBuffer;
 }
 
 profiler.registerClass(RoleRemoteHarvester, 'RemoteHarvester');

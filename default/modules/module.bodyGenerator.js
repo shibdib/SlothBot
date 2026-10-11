@@ -27,7 +27,6 @@ const INCOME_BODY_ROLES = {
     shuttle: true,
     hauler: true,
     remoteHarvester: true,
-    remoteHauler: true,
 };
 const AVAILABLE_ENERGY_IDLE_TICKS = 30;
 
@@ -107,7 +106,12 @@ class ModuleBodyGenerator {
             if (shouldSpawnAtAvailableEnergy(this.room, this.role)) {
                 this.energyAmount = Math.min(this.energyAmount, this.room.energyAvailable);
             }
-            this.energyAmount = Math.min(this.energyAmount, liquidSpawnBudget(this.room));
+            // Fat remote haulers are a 1500-tick investment. liquidSpawnBudget
+            // on empty storage used to cost-trim them to 2 CARRY, which then
+            // occupied the source slot for a full life.
+            if (this.role !== 'remoteHauler') {
+                this.energyAmount = Math.min(this.energyAmount, liquidSpawnBudget(this.room));
+            }
         }
     }
 

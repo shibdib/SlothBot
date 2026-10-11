@@ -201,8 +201,9 @@ function replacementLeadTime(role, bodyLen, origin, destination) {
     // CLAIM TTL is 600. spawn+travel+80 was 250–320 live overlap (two walkers
     // for half a life). Cap overlap at spawn+80; travelers are ignored via minTTLAtDest.
     if (role === 'reserver') return spawnTime + RESERVER_OVERLAP;
-    // Same-room 0-MOVE: spawn + tow to the pad. No map hop.
-    if (role === 'stationaryHarvester') return spawnTime + 50;
+    // Same-room 0-MOVE: spawn + tow to the pad while the incumbent still
+    // harvests. 50 ticks missed the truck when it was across the bunker.
+    if (role === 'stationaryHarvester') return spawnTime + 120;
     // +1 hop: walk from spawn to the colony exit (linear distance ignores that).
     const travel = (replacementHops(origin, destination) + 1) * TICKS_PER_ROOM;
     const overlap = role === 'SKAttacker' ? SK_ATTACKER_OVERLAP : 0;

@@ -18,6 +18,17 @@ function creepTrafficPriority(creep) {
     return PRIORITIES[creep.memory?.role] || 10;
 }
 
+// Heap until-tick. Do not read creep.idle — that getter steps off roads.
+function isIdleWaiting(creep) {
+    if (!creep) return false;
+    const heap = typeof global.creepHeap === 'function' ? global.creepHeap(creep.name) : null;
+    let until;
+    if (heap && heap.idle !== undefined) until = heap.idle;
+    else if (creep.memory && creep.memory.idle !== undefined) until = creep.memory.idle;
+    else return false;
+    return until > Game.time;
+}
+
 // Off the assigned remote, harvesters/builders/reservers plug bunker
 // corridors after fleeing home. Yield even with leftover pad/build locks.
 // In the assigned remote they keep spawn priority (pad / controller / site).
@@ -46,6 +57,8 @@ function isHomeRoomYieldingSquad(creep) {
 }
 
 function creepWinsTraffic(creep, other) {
+    if (isIdleWaiting(other) && !isIdleWaiting(creep)) return true;
+    if (isIdleWaiting(creep) && !isIdleWaiting(other)) return false;
     if (isYieldingRemoteHarvester(other) && !isYieldingRemoteHarvester(creep)) return true;
     if (isYieldingRemoteHarvester(creep) && !isYieldingRemoteHarvester(other)) return false;
     const myPriority = creepTrafficPriority(creep);
@@ -61,6 +74,9 @@ function movementSortPriority(creep) {
     if (mem && mem.trailer) return -1;
     // Active trailers last — they only request tow / wait for pull.
     if (mem && mem.towDestination && mem.towCreep) return 100;
+    // Idle waiters skip the role. Run them after workers so a bump can
+    // claim the tile before the idle getter parks or moveRandoms.
+    if (isIdleWaiting(creep)) return 90;
     return creepTrafficPriority(creep);
 }
 
@@ -100,6 +116,8 @@ function intendedPos(creep) {
     if (dest && dest.x >= 0) {
         return {x: dest.x, y: dest.y, roomName: creep.room.name};
     }
+    // Idle waiters skip the role, so a leftover path is not a move this tick.
+    if (isIdleWaiting(creep)) return null;
     const bm = getShibMove(creep);
     if (!bm || !bm.path || !bm.path.length || !creep.pos) return null;
     const d = parseInt(bm.path[0], 10);
@@ -130,7 +148,7 @@ function occupantIsLeaving(creep, tilePos, mover) {
     if (!next) return false;
     if (next.x === tilePos.x && next.y === tilePos.y && next.roomName === tilePos.roomName) return false;
     if (!creep.className && (creep.fatigue > 0 || creep.spawning)) return false;
-    // Leftover path after they already idled this tick is not a leave.
+    // Leftover path after they already ran this tick is not a leave.
     if (alreadyRanThisTick(creep, mover)) return false;
     return true;
 }
@@ -284,7 +302,8 @@ function isTileWalkable(pos, ignoreCreepId, ignoreIds) {
 
 function scoreYieldTile(pos, contestedPos, yielder) {
     let score = 0;
-    if (yielder && isHomeRoomYieldingSquad(yielder)) {
+    const preferOffRoad = yielder && (isHomeRoomYieldingSquad(yielder) || isIdleWaiting(yielder));
+    if (preferOffRoad) {
         if (pos.checkForRoad()) score -= 8;
     } else if (pos.checkForRoad()) {
         score += 5;
@@ -347,6 +366,9 @@ function yieldOccupant(blocker, contestedPos, options = {}) {
 /** Mark a creep so later role logic cannot overwrite this tick's yield/bump move. */
 function markMoveBlocked(creep) {
     if (creep?.memory) creep.memory.moveBlocked = Game.time;
+    // Bump may have shoved them onto a road; re-evaluate idle parking next tick.
+    const heap = typeof global.creepHeap === 'function' && creep ? global.creepHeap(creep.name) : null;
+    if (heap) delete heap.idleSet;
 }
 
 /**
@@ -369,6 +391,7 @@ function tryTrafficSwap(mover, blocker, nextDirection) {
 
     if (!wantsOurTile) {
         if (intended) return false;
+        if (isIdleWaiting(blocker)) return false;
         const bm = getShibMove(blocker);
         if (!bm || !bm.path || !bm.path.length) return false;
         const d = parseInt(bm.path[0], 10);
@@ -435,6 +458,7 @@ module.exports = {
     yieldOccupant,
     isBumperCandidate,
     isHomeRoomYieldingSquad,
+    isIdleWaiting,
     isTileWalkable,
     markMoveBlocked,
     tryTrafficSwap,

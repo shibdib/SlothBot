@@ -13,6 +13,7 @@ const {
 } = require('planUtils');
 
 const RETIRE_INTERVAL = 10;
+const SURPLUS_GRACE = 50;
 const retireCache = {};
 const retireBuiltAt = {};
 
@@ -24,9 +25,9 @@ function standRecheckDue(creep) {
 }
 
 function getUpgraderRetireState(room) {
-    const cached = retireCache[room.name];
+    const prev = retireCache[room.name];
     const builtAt = retireBuiltAt[room.name] || 0;
-    if (cached && (builtAt === Game.time || builtAt + RETIRE_INTERVAL > Game.time)) return cached;
+    if (prev && (builtAt === Game.time || builtAt + RETIRE_INTERVAL > Game.time)) return prev;
 
     const energyInfo = room.energyInfo;
     const plan = planUpgraderNeed(room, {
@@ -35,14 +36,30 @@ function getUpgraderRetireState(room) {
     });
     const creeps = room.myCreeps || [];
     const pack = [];
+    let bestLiveWork = 0;
     for (let i = 0; i < creeps.length; i++) {
         const c = creeps[i];
         if (!c || !c.memory || c.memory.role !== 'upgrader' || c.memory.recycling) continue;
         if (c.spawning || (c.ticksToLive || 1500) < 200) continue;
         pack.push(c);
+        const w = c.getActiveBodyparts(WORK);
+        if (w > bestLiveWork) bestLiveWork = w;
     }
+    const over = pack.length > plan.count;
+    let hasLeftover = false;
+    if (over) {
+        for (let i = 0; i < pack.length; i++) {
+            const w = pack[i].getActiveBodyparts(WORK);
+            if (w <= 4 || (bestLiveWork >= 8 && w < bestLiveWork * 0.5)) {
+                hasLeftover = true;
+                break;
+            }
+        }
+    }
+    const surplusSince = over ? ((prev && prev.surplusSince) || Game.time) : 0;
+    const cullNow = over && (hasLeftover || (surplusSince && Game.time - surplusSince >= SURPLUS_GRACE));
     const cull = {};
-    if (pack.length > plan.count) {
+    if (cullNow) {
         pack.sort((a, b) => {
             const dw = b.getActiveBodyparts(WORK) - a.getActiveBodyparts(WORK);
             if (dw) return dw;
@@ -56,6 +73,8 @@ function getUpgraderRetireState(room) {
     const avail = room.energyAvailable || 0;
     const state = {
         cull,
+        bestLiveWork,
+        surplusSince,
         cullReboot: rcl < 8 && plan.maxWork >= 8 && ((room.energyState || 0) >= 1 || stored)
             && cap && avail >= cap * 0.85,
     };
@@ -108,16 +127,27 @@ class RoleUpgrader {
         if ((this.creep.ticksToLive || 1500) < 200) return false;
         const state = getUpgraderRetireState(this.room);
         if (state.cull[this.creep.id]) return true;
-        // Reboot leftovers (2–3W) only. Flow-scaled bodies must not suicide.
-        return !!(state.cullReboot && this.creep.getActiveBodyparts(WORK) <= 4);
+        // Reboot leftovers (2–3W) only, and only once a full body is live.
+        // Suiciding the only parked upgrader the tick spawn fill hits 85%
+        // is the RCL7 "upgrade a few ticks then die" loop.
+        const work = this.creep.getActiveBodyparts(WORK);
+        return !!(state.cullReboot && work <= 4 && state.bestLiveWork > work);
     }
 
     retireForPadRebuild() {
-        if (this.creep.store[RESOURCE_ENERGY] > 0 && this.creep.pos.getRangeTo(this.room.controller) <= 3) {
-            this.creep.upgradeController(this.room.controller);
+        const controller = this.room.controller;
+        const inRange = controller && this.creep.pos.getRangeTo(controller) <= 3;
+        if (this.creep.store[RESOURCE_ENERGY] > 0 && inRange) {
+            this.creep.upgradeController(controller);
+            return;
         }
-        if (!this.creep.hasActiveBodyparts(MOVE)) this.creep.suicide();
-        else this.creep.recycleCreep();
+        // Spawn already dropped the slot while the pad is down. Killing a
+        // 0-MOVE that can still praise (or be towed to range) just opens a gap.
+        if (!this.creep.hasActiveBodyparts(MOVE)) {
+            if (!inRange && controller) this.creep.shibMove(controller, {range: 3});
+            return;
+        }
+        this.creep.recycleCreep();
     }
 
     stationaryUpgrading() {

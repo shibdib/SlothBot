@@ -3,7 +3,10 @@
  */
 
 const profiler = require("tools.profiler");
-const {towerFillFloor, closestTowerUnder, lowestTowerUnder, TOWER_FILL_URGENT, roomTowerThreat} = require('spawnFlow');
+const {
+    towerFillFloor, closestTowerUnder, lowestTowerUnder, TOWER_FILL_URGENT, roomTowerThreat,
+    colonyControllerPadDump, resolveColonyWarehouse, shouldPreferControllerPad, spawnEnergyHungry,
+} = require('spawnFlow');
 
 class RoleShuttle {
     constructor(creep) {
@@ -23,7 +26,7 @@ class RoleShuttle {
 
     housekeeping() {
         this.creep.say(ICONS.haul, true);
-        if (Game.time % 5 === 0) this.creep.opportunisticFill();
+        if (this.creep.store[RESOURCE_ENERGY]) this.creep.opportunisticFill();
     }
 
     hauling() {
@@ -35,41 +38,39 @@ class RoleShuttle {
         // Half-empty (or any gap while under attack) beats the controller pad.
         if (this.deliverTower(this.roomUnderTowerThreat() ? towerFillFloor(this.room) : TOWER_FILL_URGENT)) return;
 
-        // Pre-RCL8: empty storage is energyState 0 (below the stockpile target),
-        // not famine. Keep feeding the upgrader or the controller stalls.
-        const rcl = (this.room.controller && this.room.controller.level) || this.room.level || 0;
-        if (this.room.storage && (rcl < 8 || this.room.energyState)) {
-            const controllerContainer = Game.getObjectById(this.room.memory.controllerContainer)
-                || (global.resolveControllerContainer && global.resolveControllerContainer(this.room));
-            if (controllerContainer && controllerContainer.store.getFreeCapacity(RESOURCE_ENERGY) > CONTAINER_CAPACITY * 0.5) {
-                const result = this.creep.transfer(controllerContainer, RESOURCE_ENERGY);
-                if (result === OK || result === ERR_NOT_IN_RANGE) {
-                    if (result === ERR_NOT_IN_RANGE) this.creep.shibMove(controllerContainer);
-                    return;
-                }
+        const warehouse = resolveColonyWarehouse(this.room);
+        const pad = colonyControllerPadDump(this.room);
+        const preferPad = !!(pad && shouldPreferControllerPad(this.room, warehouse));
+
+        // Spawn/extensions before pad or warehouse. Empty storage is famine for
+        // the spawn even if energyState 0 is "below target" rather than empty.
+        if (spawnEnergyHungry(this.room) && this.creep.haulerDelivery()) return;
+
+        if (preferPad) {
+            const result = this.creep.transfer(pad, RESOURCE_ENERGY);
+            if (result === OK || result === ERR_NOT_IN_RANGE) {
+                if (result === ERR_NOT_IN_RANGE) this.creep.shibMove(pad);
+                return;
             }
         }
 
         // Near-full towers still beat a storage dump.
         if (!this.roomUnderTowerThreat() && this.deliverTower(towerFillFloor(this.room))) return;
 
-        // Otherwise use the storage
-        const protoStorage = this.creep.room.memory.protoStorage ? Game.getObjectById(this.creep.room.memory.protoStorage) : undefined;
-        if (this.creep.room.storage || protoStorage) {
-            const storeTarget = this.creep.room.storage || protoStorage;
+        if (warehouse) {
             for (const resourceType in this.creep.store) {
-                const result = this.creep.transfer(storeTarget, resourceType);
-                if (result === OK) {
-                    break;
-                } else if (result === ERR_NOT_IN_RANGE) {
-                    this.creep.shibMove(storeTarget);
+                const result = this.creep.transfer(warehouse, resourceType);
+                if (result === OK) break;
+                if (result === ERR_NOT_IN_RANGE) {
+                    this.creep.shibMove(warehouse);
                     break;
                 }
             }
-        } else {
-            if (!this.creep.haulerDelivery()) {
-                this.creep.idleFor(this.creep.room.level);
-            }
+            return;
+        }
+
+        if (!this.creep.haulerDelivery()) {
+            this.creep.idleFor(this.creep.room.level);
         }
     }
 

@@ -273,6 +273,12 @@ class World {
 
     colonyManager() {
         const rooms = shuffle([...MY_ROOMS]); // Cache rooms to avoid global lookups
+        if (typeof ownedStructuresByRoom === 'function') {
+            const tSt = Game.cpu.getUsed();
+            ownedStructuresByRoom();
+            const stSpent = Game.cpu.getUsed() - tSt;
+            if (stSpent >= 6 && typeof noteHot === 'function') noteHot('st', 'owned', stSpent);
+        }
         spawning.resolvePendingAssignments();
         // Rooms under the per-room mark threshold. Reported as cols so the
         // phase is their sum, not whatever cheap rooms happened to run last.

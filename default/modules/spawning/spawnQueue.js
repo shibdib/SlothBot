@@ -26,7 +26,8 @@ function miscCacheSegment(misc) {
 function queueCacheKey(role, destination, other, misc, operation, assignment) {
     const reboot = other && other.reboot ? 'reboot' : '';
     const source = (other && other.source) || assignment || '';
-    return `c_${role}_${destination || ''}_${source}_${reboot}_${miscCacheSegment(misc)}_${operation || ''}`;
+    const haulSlot = (other && other.haulSlot != null) ? `_h${other.haulSlot}` : '';
+    return `c_${role}_${destination || ''}_${source}_${reboot}${haulSlot}_${miscCacheSegment(misc)}_${operation || ''}`;
 }
 
 function eachMyCreep(fn) {
@@ -556,7 +557,8 @@ function getQueue(room) {
     if (cached && cached.sig === sig && cached.builtAt + QUEUE_BODY_TTL > Game.time && cached.queue) {
         refreshQueueRemaining(cached.queue);
         cached.tick = Game.time;
-        if ((Game.time % 5) === 0) displayQueue(room, cached.queue);
+        // RoomVisuals last 1 tick; body gen stays on QUEUE_BODY_TTL.
+        displayQueue(room, cached.queue);
         return cached.queue;
     }
 

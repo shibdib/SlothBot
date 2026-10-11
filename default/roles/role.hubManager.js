@@ -23,18 +23,97 @@ const HUB_RENEW_START = 400;
 const HUB_RENEW_TARGET = CREEP_LIFE_TIME - 50;
 // Working stock left in storage/terminal so controller drip cannot empty the room.
 const CONTROLLER_FEED_FLOOR = 10000;
+const HUB_ADJ_TTL = 100;
 
 function adjacentTo(creep, obj) {
     return !!(creep && obj && obj.pos && creep.pos.isNearTo(obj));
 }
 
+function scanHubAdj(creep, other, pos) {
+    other.hubX = pos.x;
+    other.hubY = pos.y;
+    other.hubAdj = Game.time;
+    const spawns = [];
+    const exts = [];
+    const towers = [];
+    other.hubPower = undefined;
+    other.hubNuker = undefined;
+    const room = creep.room;
+    for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+            const x = pos.x + dx;
+            const y = pos.y + dy;
+            if (x < 0 || x > 49 || y < 0 || y > 49) continue;
+            const structs = room.lookForAt(LOOK_STRUCTURES, x, y);
+            if (!structs) continue;
+            for (let i = 0; i < structs.length; i++) {
+                const s = structs[i];
+                if (!s || !s.id) continue;
+                switch (s.structureType) {
+                    case STRUCTURE_SPAWN:
+                        spawns.push(s.id);
+                        break;
+                    case STRUCTURE_EXTENSION:
+                        exts.push(s.id);
+                        break;
+                    case STRUCTURE_TOWER:
+                        towers.push(s.id);
+                        break;
+                    case STRUCTURE_POWER_SPAWN:
+                        other.hubPower = s.id;
+                        break;
+                    case STRUCTURE_NUKER:
+                        other.hubNuker = s.id;
+                        break;
+                    default:
+                        break;
+                }
+            }
+        }
+    }
+    other.hubSpawns = spawns;
+    other.hubExts = exts;
+    other.hubTowers = towers;
+}
+
+function hubAdj(creep) {
+    const other = creep.memory.other || (creep.memory.other = {});
+    const pos = creep.pos;
+    if (other.hubAdj && other.hubX === pos.x && other.hubY === pos.y
+        && other.hubAdj + HUB_ADJ_TTL > Game.time) {
+        return other;
+    }
+    scanHubAdj(creep, other, pos);
+    return other;
+}
+
+function liveAdj(creep, ids) {
+    if (!ids || !ids.length) return [];
+    const out = [];
+    let missing = false;
+    for (let i = 0; i < ids.length; i++) {
+        const s = Game.getObjectById(ids[i]);
+        if (!s) {
+            missing = true;
+            continue;
+        }
+        out.push(s);
+    }
+    if (missing) {
+        const other = creep.memory.other;
+        if (other) other.hubAdj = 0;
+    }
+    return out;
+}
+
 function idleAdjacentSpawn(creep) {
-    const spawns = creep.room.spawns || [];
+    const adj = hubAdj(creep);
+    const spawns = liveAdj(creep, adj.hubSpawns);
     for (let i = 0; i < spawns.length; i++) {
         const spawn = spawns[i];
         if (!spawn || spawn.spawning) continue;
         try {
-            if (spawn.my && creep.pos.isNearTo(spawn)) return spawn;
+            if (spawn.my) return spawn;
         } catch (e) { /* spawn gone */
         }
     }
@@ -111,33 +190,31 @@ class RoleHubManager {
 
     spawnNeed() {
         if (this._spawnNeedTick === Game.time) return this._spawnNeed;
-        const pos = this.creep.pos;
-        const px = pos.x;
-        const py = pos.y;
+        const adj = hubAdj(this.creep);
         const need = [];
         const add = (s) => {
-            if (!s || !s.store || !s.pos) return;
-            if (Math.abs(s.pos.x - px) > 1 || Math.abs(s.pos.y - py) > 1) return;
+            if (!s || !s.store) return;
             if (s.store.getFreeCapacity(RESOURCE_ENERGY) > 0) need.push(s);
         };
-        const spawns = this.room.spawns || [];
+        const spawns = liveAdj(this.creep, adj.hubSpawns);
         for (let i = 0; i < spawns.length; i++) add(spawns[i]);
-        const extensions = this.room.extensions || [];
-        for (let i = 0; i < extensions.length; i++) add(extensions[i]);
+        const exts = liveAdj(this.creep, adj.hubExts);
+        for (let i = 0; i < exts.length; i++) add(exts[i]);
         this._spawnNeedTick = Game.time;
         this._spawnNeed = need;
         return need;
     }
 
     surplusSink() {
-        const powerSpawn = this.room.powerSpawn;
-        if (roomCanProcessPower(this.room) && powerSpawn && this.creep.pos.isNearTo(powerSpawn)
+        const adj = hubAdj(this.creep);
+        const powerSpawn = adj.hubPower ? Game.getObjectById(adj.hubPower) : null;
+        if (powerSpawn && roomCanProcessPower(this.room)
             && powerSpawn.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
             return powerSpawn;
         }
         if (!roomCanFillNuker(this.room)) return null;
-        const nuker = this.room.nuker;
-        if (nuker && this.creep.pos.isNearTo(nuker)) {
+        const nuker = adj.hubNuker ? Game.getObjectById(adj.hubNuker) : null;
+        if (nuker) {
             const need = nuker.store.getFreeCapacity(RESOURCE_ENERGY);
             if (need > 0 && this.room.rawEnergy >= need + 10000) return nuker;
         }
@@ -195,8 +272,9 @@ class RoleHubManager {
         }
 
         if ((this.creep.store[RESOURCE_POWER] || 0) > 0) {
-            const powerSpawn = this.room.powerSpawn;
-            if (roomCanProcessPower(this.room) && powerSpawn && adjacentTo(this.creep, powerSpawn)
+            const adj = hubAdj(this.creep);
+            const powerSpawn = adj.hubPower ? Game.getObjectById(adj.hubPower) : null;
+            if (powerSpawn && roomCanProcessPower(this.room)
                 && powerSpawn.store.getFreeCapacity(RESOURCE_POWER) > 0) {
                 this.creep.transfer(powerSpawn, RESOURCE_POWER);
                 return;
@@ -257,10 +335,11 @@ class RoleHubManager {
 
     adjacentLowTower() {
         const floor = towerFillFloor(this.room);
-        const towers = this.room.towers || [];
+        const adj = hubAdj(this.creep);
+        const towers = liveAdj(this.creep, adj.hubTowers);
         for (let i = 0; i < towers.length; i++) {
             const tower = towers[i];
-            if (!tower || !tower.store || !adjacentTo(this.creep, tower)) continue;
+            if (!tower || !tower.store) continue;
             if ((tower.store[RESOURCE_ENERGY] || 0) >= floor) continue;
             if (tower.store.getFreeCapacity(RESOURCE_ENERGY) <= 0) continue;
             return tower;
@@ -341,8 +420,9 @@ class RoleHubManager {
             return false;
         };
 
-        const powerSpawn = this.room.powerSpawn;
-        if (roomCanProcessPower(this.room) && powerSpawn && adjacentTo(this.creep, powerSpawn)
+        const adj = hubAdj(this.creep);
+        const powerSpawn = adj.hubPower ? Game.getObjectById(adj.hubPower) : null;
+        if (powerSpawn && roomCanProcessPower(this.room)
             && powerSpawn.store.getFreeCapacity(RESOURCE_POWER) > 0) {
             if (storage && (storage.store[RESOURCE_POWER] || 0) > 0 && adjacentTo(this.creep, storage)) {
                 this.creep.withdraw(storage, RESOURCE_POWER);

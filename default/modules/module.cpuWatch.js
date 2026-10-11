@@ -529,6 +529,10 @@ function canNotify() {
     return true;
 }
 
+function sinceResetNow() {
+    return global.ticksSinceLastGlobalReset ? global.ticksSinceLastGlobalReset() : 99;
+}
+
 function diedLabel(prevPhases, prevTick, missed, lastPf) {
     if (prevTick === Game.time - missed && prevPhases && prevPhases.length) {
         const last = prevPhases[prevPhases.length - 1];
@@ -540,23 +544,57 @@ function diedLabel(prevPhases, prevTick, missed, lastPf) {
     return 'noPhase';
 }
 
-function reportTimeout(missed, prevPhases, prevTick, lastPf) {
-    if (!canNotify()) return;
+function clearPendingTimeout(watch) {
+    delete watch.pendingTimeout;
+    delete watch.pendingRst;
+    delete watch.pendingLastCpu;
+    delete watch.pendingLastBucket;
+    delete watch.pendingPrevHooks;
+    delete watch.pendingPrevRooms;
+    delete watch.pendingPrevPhases;
+    delete watch.pendingPrevPf;
+    delete watch.pendingDied;
+}
+
+function stashTimeout(watch, missed, phases, prevTick, lastPf) {
+    if (watch.pendingTimeout) return;
+    watch.pendingTimeout = missed;
+    watch.pendingRst = sinceResetNow();
+    watch.pendingLastCpu = watch.lastCpu;
+    watch.pendingLastBucket = watch.lastBucket;
+    watch.pendingPrevHooks = watch.prevHooks;
+    watch.pendingPrevRooms = watch.prevRooms;
+    watch.pendingPrevPhases = watch.prevPhases;
+    watch.pendingPrevPf = watch.prevPf;
+    watch.pendingDied = diedLabel(phases, prevTick, missed, lastPf);
+}
+
+function reportTimeout() {
     const watch = watchMem();
-    const lastCpu = watch.lastCpu != null ? watch.lastCpu.toFixed(1) : '?';
-    const lastBucket = watch.lastBucket != null ? watch.lastBucket : '?';
+    const missed = watch.pendingTimeout;
+    if (!missed) return;
+    if (!canNotify()) {
+        clearPendingTimeout(watch);
+        return;
+    }
+    const rst = sinceResetNow();
+    const gapRst = watch.pendingRst != null ? watch.pendingRst : rst;
+    const lastCpuVal = watch.pendingLastCpu != null ? watch.pendingLastCpu : watch.lastCpu;
+    const lastCpu = lastCpuVal != null ? Number(lastCpuVal).toFixed(1) : '?';
+    const lastBucket = watch.pendingLastBucket != null ? watch.pendingLastBucket : watch.lastBucket;
     const limit = Game.cpu.limit || 20;
-    const died = diedLabel(prevPhases, prevTick, missed, lastPf);
+    const died = watch.pendingDied || 'noPhase';
+    const lastPfText = watch.pendingPrevPf;
+    const arm = rst > 15 && armProfiler(AUTO_PROFILE_TICKS);
     send(pack([
-        `[TO] -${missed} before ${Game.time} last ${lastCpu}/${limit} b${lastBucket}->${Game.cpu.bucket} ${contextBits()} died ${died}`,
-        lastPf && lastPf.r ? `lastPf ${lastPf.r} ops${lastPf.ops || 0} u${lastPf.u || 0}${lastPf.cb ? ' cb' + lastPf.cb : ''}` : '',
-        formatPhases(prevPhases),
-        watch.prevHooks ? `prev ${watch.prevHooks}` : '',
-        watch.prevPf ? `prevPf ${watch.prevPf}` : '',
-        watch.prevPhases || '',
-        watch.prevRooms || '',
-        armProfiler(AUTO_PROFILE_TICKS) ? 'arm15' : '',
+        `[TO] -${missed} before ${Game.time} last ${lastCpu}/${limit} b${lastBucket}->${Game.cpu.bucket} ${contextBits()} died ${died} rst${rst}${gapRst !== rst ? ' gapRst' + gapRst : ''}`,
+        lastPfText ? `prevPf ${lastPfText}` : '',
+        watch.pendingPrevHooks ? `prev ${watch.pendingPrevHooks}` : '',
+        watch.pendingPrevPhases || '',
+        watch.pendingPrevRooms || '',
+        arm ? 'arm15' : '',
     ]));
+    clearPendingTimeout(watch);
 }
 
 function reportSpike(kind, used, limit, tickLimit, phases) {
@@ -584,24 +622,18 @@ function startTick() {
     const prevEnded = h.ended;
     const prevLastPf = h.lastPf;
 
-    const sinceReset = global.ticksSinceLastGlobalReset ? global.ticksSinceLastGlobalReset() : 99;
+    const sinceReset = sinceResetNow();
 
     if (watch.completedTick != null && watch.completedTick < Game.time - 1) {
         const missed = Game.time - watch.completedTick - 1;
         const phases = (prevEnded !== prevTick && prevTick > watch.completedTick) ? prevPhases : null;
-        // Boot-skip ticks also call start/end. A gap right after a global reset
-        // may be the timeout that triggered the reset — stash and email once
-        // the boot ticks have completed, otherwise we overwrite completedTick
-        // and lose the signal.
-        if (sinceReset > 3) {
-            reportTimeout(missed, phases, prevTick, prevLastPf);
-            delete watch.pendingTimeout;
-        } else if (!watch.pendingTimeout) {
-            watch.pendingTimeout = missed;
-        }
-    } else if (watch.pendingTimeout && sinceReset > 3) {
-        reportTimeout(watch.pendingTimeout, null, 0, null);
-        delete watch.pendingTimeout;
+        // Boot-skip ticks call endTick and would overwrite lastCpu/hooks.
+        // Snapshot the pre-gap tick now; email after rst>3 so boot CPU is not
+        // billed as a live timeout with a later full-loop's 332/leftover rooms.
+        stashTimeout(watch, missed, phases, prevTick, prevLastPf);
+    }
+    if (watch.pendingTimeout && sinceReset > 3) {
+        reportTimeout();
     }
 
     h.tick = Game.time;

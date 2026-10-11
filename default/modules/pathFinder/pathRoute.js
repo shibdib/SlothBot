@@ -596,9 +596,12 @@ function travelRouteHops(creep, dest, route, options = {}) {
     const hopOps = options.hopOps || 2000;
     const extra = options.moveOptions || {};
 
-    let rooms = route && route.length ? route.slice() : [];
-    // Mining routes are stored colony→remote. Reverse when going home.
-    if (rooms.length && rooms[rooms.length - 1] !== dest) rooms.reverse();
+    let rooms = route && route.length ? route : [];
+    // Mining routes are stored colony→remote. Copy only when reversing home
+    // so INTEL.miningRoutes is not mutated.
+    if (rooms.length && rooms[rooms.length - 1] !== dest) {
+        rooms = rooms.slice().reverse();
+    }
     if (rooms.length && rooms.indexOf(creep.room.name) === -1) {
         rooms = [creep.room.name].concat(rooms);
     }
@@ -893,6 +896,12 @@ module.exports = {
     preferredExitAlong,
 
     applySameRoomDetour,
+
+    allowSameRoomDetour,
+
+    sameRoomDetourRooms,
+
+    sameRoomSearchNeedsDetour,
 
     SAME_ROOM_DETOUR_OPS,
 

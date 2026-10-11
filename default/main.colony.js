@@ -208,26 +208,42 @@ class Colony {
             else if (avgTick > limit * 0.9) budgetShare = 0.75;
             const roomCpuTarget = (limit * budgetShare) / roomCount;
             if (avgCpu > roomCpuTarget) {
-                let cpuOverCount = this.room.memory.cpuOverage || 0;
+                let cpuOverCount = Math.min(40, this.room.memory.cpuOverage || 0);
                 // remoteSourceStaffCap / maxHaulers scale down at 8/16/24/32 before these kill switches.
-                this.room.memory.cpuOverage = cpuOverCount + 1;
+                // Room share is ~10 vs a target that sits under that, so almost
+                // every room used to climb forever (cpu 12k) and freeze haulers
+                // at 1 while bucket was full. Cap 40; only climb when the room
+                // is well over share or the empire bucket is actually sliding.
+                const bucket = Game.cpu.bucket;
+                const meaningfullyOver = avgCpu > roomCpuTarget * 1.25;
+                const bucketPressure = bucket < BUCKET_MAX * 0.8;
+                if (meaningfullyOver || bucketPressure) {
+                    cpuOverCount = Math.min(40, cpuOverCount + 1);
+                    this.room.memory.cpuOverage = cpuOverCount;
+                } else if (cpuOverCount > 0) {
+                    cpuOverCount = cpuOverCount <= 2 ? 0 : cpuOverCount - 2;
+                    this.room.memory.cpuOverage = cpuOverCount || undefined;
+                }
                 const severe = avgCpu > roomCpuTarget * 2;
-                const bucketLow = Game.cpu.bucket < BUCKET_MAX * 0.25;
-                const bucketCritical = Game.cpu.bucket < BUCKET_MAX * 0.15;
+                const bucketLow = bucket < BUCKET_MAX * 0.25;
+                const bucketCritical = bucket < BUCKET_MAX * 0.15;
                 if ((cpuOverCount >= 80 && bucketCritical) || (severe && cpuOverCount >= 20 && bucketLow)) {
                     this.room.memory.cpuOverage = undefined;
                     this.room.memory.noRemote = Game.time + CREEP_LIFE_TIME;
                     this.suicideRemoteCreeps();
                     log.a(`${roomLink(this.room.name)} remotes disabled (severe CPU + low bucket).`, 'ROOM MANAGER:');
                     cpuUsageArray = [];
-                } else if ((cpuOverCount >= 40 && bucketLow) || (severe && cpuOverCount >= 2)) {
+                } else if ((cpuOverCount >= 40 && bucketLow) || (severe && cpuOverCount >= 2 && bucketLow)) {
                     this.room.memory.cpuOverage = undefined;
                     this.room.memory.remotePenalty = Game.time + 500;
                     log.a(`${roomLink(this.room.name)} remote spawning penalized to conserve CPU.`, 'ROOM MANAGER:');
                     cpuUsageArray = [];
                 }
             } else {
-                if (this.room.memory.cpuOverage) this.room.memory.cpuOverage--;
+                if (this.room.memory.cpuOverage) {
+                    const n = Math.min(40, this.room.memory.cpuOverage);
+                    this.room.memory.cpuOverage = n <= 2 ? undefined : n - 2;
+                }
                 if (this.room.memory.noRemote || this.room.memory.remotePenalty) this.handleNoRemote();
             }
         }

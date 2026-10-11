@@ -687,8 +687,8 @@ function myCreepsByRoom() {
 }
 
 function structuresForStore(room) {
-    // Claimed rooms: Game.structures holds owned stores (storage, terminal,
-    // factory, labs). Containers are unowned and come from the typed merge.
+    // Claimed rooms: Game.structures already has our stores, including
+    // player-built containers. Remotes still FIND_STRUCTURES.
     if (room.controller && room.controller.my && typeof ownedStructuresByRoom === 'function') {
         return ownedStructuresByRoom(room.name);
     }
@@ -708,9 +708,7 @@ function ensureRoomResourceScan(room) {
 
     let structures;
     if (room.controller && room.controller.my && typeof room._ensureStructuresByType === 'function') {
-        const byType = room._mergeUnownedStructuresByType
-            ? room._mergeUnownedStructuresByType()
-            : room._ensureStructuresByType();
+        const byType = room._ensureStructuresByType();
         structures = [];
         for (let t = 0; t < STORE_SCAN_TYPES.length; t++) {
             const list = byType[STORE_SCAN_TYPES[t]];
@@ -1959,17 +1957,11 @@ Room.prototype.towerData = function (towers) {
 /* Typed structure accessors — lazy per-tick index over this.structures (no ID round-trip). */
 const multipleList = [STRUCTURE_SPAWN, STRUCTURE_EXTENSION, STRUCTURE_ROAD, STRUCTURE_WALL, STRUCTURE_RAMPART, STRUCTURE_KEEPER_LAIR, STRUCTURE_PORTAL, STRUCTURE_LINK, STRUCTURE_TOWER, STRUCTURE_LAB, STRUCTURE_CONTAINER, STRUCTURE_POWER_BANK];
 const singleList = [STRUCTURE_OBSERVER, STRUCTURE_POWER_SPAWN, STRUCTURE_EXTRACTOR, STRUCTURE_NUKER, STRUCTURE_INVADER_CORE, STRUCTURE_FACTORY];
-const UNOWNED_STRUCTURE_TYPES = new Set([
-    STRUCTURE_CONTAINER, STRUCTURE_ROAD, STRUCTURE_WALL,
-    STRUCTURE_KEEPER_LAIR, STRUCTURE_PORTAL, STRUCTURE_POWER_BANK,
-    STRUCTURE_INVADER_CORE,
-]);
-
 Room.prototype._ensureStructuresByType = function _ensureStructuresByType() {
     if (!this._structuresByType || this._structuresByType_ts !== Game.time) {
         const mine = this.controller && this.controller.my;
-        // Game.structures is owned-only. Unowned types (containers, roads, walls,
-        // keeper lairs, portals, power banks, invader cores) are merged lazily.
+        // Owned rooms: Game.structures (already walked once per tick).
+        // Remotes: room.structures FIND_STRUCTURES for that room only.
         const list = (mine && typeof ownedStructuresByRoom === 'function')
             ? ownedStructuresByRoom(this.name)
             : (this.structures || []);
@@ -1984,32 +1976,15 @@ Room.prototype._ensureStructuresByType = function _ensureStructuresByType() {
         }
         this._structuresByType = byType;
         this._structuresByType_ts = Game.time;
-        this._unownedMerged = !mine;
     }
     return this._structuresByType;
 };
 
-Room.prototype._mergeUnownedStructuresByType = function _mergeUnownedStructuresByType() {
-    const byType = this._ensureStructuresByType();
-    if (this._unownedMerged) return byType;
-    this._unownedMerged = true;
-    const all = this.structures || [];
-    for (let i = 0; i < all.length; i++) {
-        const s = all[i];
-        if (!s || s.my) continue;
-        const t = s.structureType;
-        if (!UNOWNED_STRUCTURE_TYPES.has(t)) continue;
-        let bag = byType[t];
-        if (!bag) bag = byType[t] = [];
-        bag.push(s);
-    }
-    return byType;
-};
-
 Room.prototype._structuresOfType = function _structuresOfType(type) {
-    const byType = (this.controller && this.controller.my && UNOWNED_STRUCTURE_TYPES.has(type))
-        ? this._mergeUnownedStructuresByType()
-        : this._ensureStructuresByType();
+    // Owned rooms already have our roads/walls/containers in Game.structures.
+    // Merging unowned types used FIND_STRUCTURES and billed 30–55 to the first
+    // hauler, drone, waller, or es.scan that touched room.roads/containers.
+    const byType = this._ensureStructuresByType();
     return byType[type] || [];
 };
 
@@ -2018,7 +1993,6 @@ Room.prototype._invalidateStructureCaches = function _invalidateStructureCaches(
     this._structures_ts = undefined;
     this._structuresByType = undefined;
     this._structuresByType_ts = undefined;
-    this._unownedMerged = undefined;
 };
 
 multipleList.forEach(function (type) {

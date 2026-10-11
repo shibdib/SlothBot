@@ -16,9 +16,71 @@ class RoleStationaryHarvester {
         if (this.recycleImmobileRecovery()) return;
         if (!this.creep.memory.other.source) {
             this.findSource();
+        } else if (this.parkedHarvest()) {
+            return;
         } else {
             this.harvestSource();
         }
+    }
+
+    /**
+     * Locked on a finished pad: harvest + dump from cached ids only.
+     * Link and nearby-fill bind once per life. Unlock if the pad is gone
+     * or the creep is off the tile so harvestSource can walk back / rebuild.
+     */
+    parkedHarvest() {
+        if (!this.creep.memory.onContainer) return false;
+
+        const source = Game.getObjectById(this.creep.memory.other.source);
+        if (!source) return false;
+
+        const container = Game.getObjectById(this.creep.memory.containerID);
+        if (!container || !container.hits) {
+            this.creep.memory.onContainer = undefined;
+            this.creep.memory.containerID = undefined;
+            return false;
+        }
+        if (!this.creep.pos.isEqualTo(container.pos)) {
+            this.creep.memory.onContainer = undefined;
+            return false;
+        }
+
+        if (this.creep.memory.assignment !== this.creep.memory.other.source) {
+            this.creep.memory.assignment = this.creep.memory.other.source;
+        }
+        if (!this.creep.memory.other.stationary) this.creep.memory.other.stationary = true;
+        if (!this.creep.memory.other.linkCheck || !this.creep.memory.extensionsFound) {
+            ensureParkedSetup(this.creep, source, container);
+        }
+
+        if (!source.energy) {
+            onSourceEmpty(this.creep, source, container);
+            return true;
+        }
+
+        // Dump only when full. Transfer+harvest are different intents; store
+        // does not update until end of tick so a second dump is wasted CPU.
+        if (!this.creep.store.getFreeCapacity()) {
+            parkedDeposit(this.creep, source, container);
+            if (!this.creep.store.getFreeCapacity() && this.creep.store[RESOURCE_ENERGY]) {
+                this.creep.drop(RESOURCE_ENERGY);
+            }
+        }
+
+        const harvestResult = this.creep.harvest(source);
+        if (harvestResult === ERR_NOT_IN_RANGE) {
+            this.creep.memory.onContainer = undefined;
+            this.creep.memory.other.stationary = undefined;
+            return false;
+        }
+
+        if (!this.creep.store[RESOURCE_ENERGY] && container.store && container.store[RESOURCE_ENERGY] > 0) {
+            const link = cachedParkedLink(this.creep, source);
+            if (link && link.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
+                this.creep.withdraw(container, RESOURCE_ENERGY);
+            }
+        }
+        return true;
     }
 
     recycleImmobileRecovery() {
@@ -83,8 +145,10 @@ class RoleStationaryHarvester {
                 if (this.creep.pos.isEqualTo(standPos.pos)) {
                     // Lock only on a finished pad. A site has no hits; stay
                     // unlocked so regen ticks still build (same as remotes).
-                    if (container) this.creep.memory.onContainer = true;
-                    else this.creep.memory.other.stationary = true;
+                    if (container) {
+                        this.creep.memory.onContainer = true;
+                        ensureParkedSetup(this.creep, source, container);
+                    } else this.creep.memory.other.stationary = true;
                 } else {
                     const occupant = standPos.pos.checkForCreep && standPos.pos.checkForCreep();
                     if (occupant && occupant.id !== this.creep.id) {
@@ -102,6 +166,7 @@ class RoleStationaryHarvester {
                 return this.creep.shibMove(source);
             } else if (container) {
                 this.creep.memory.onContainer = true;
+                ensureParkedSetup(this.creep, source, container);
             }
         }
 
@@ -152,9 +217,6 @@ class RoleStationaryHarvester {
         }
         if (harvestResult === OK) {
             this.creep.memory.other.stationary = true;
-            if (container && (!this.creep.memory.other.linkCheck || Game.time % 50 === 0)) {
-                bindSourceLink(this.creep, source, container);
-            }
         }
 
         // Transfer/withdraw is a different intent — never skip harvest for it.
@@ -185,6 +247,40 @@ function cachedSourceContainer(creep, source, room) {
     return resolved;
 }
 
+function ensureParkedSetup(creep, source, container) {
+    if (!creep.memory.other) creep.memory.other = {};
+    if (!creep.memory.other.linkCheck) bindSourceLink(creep, source, container);
+    if (!creep.memory.extensionsFound) extensionFiller(creep);
+}
+
+function cachedParkedLink(creep, source) {
+    const id = creep.memory.link || (source && source.memory && source.memory.link);
+    if (!id) return null;
+    const roomMem = creep.room.memory;
+    if (roomMem && id === roomMem.hubLink) return null;
+    const link = Game.getObjectById(id);
+    if (!link || link.structureType !== STRUCTURE_LINK) {
+        creep.memory.link = undefined;
+        if (source && source.memory && source.memory.link === id) source.memory.link = undefined;
+        return null;
+    }
+    return link;
+}
+
+function parkedDeposit(creep, source, container) {
+    if (creep.memory.nearbyFill && creep.memory.nearbyFill.length) {
+        if (creep.opportunisticFill()) return;
+    }
+    const link = cachedParkedLink(creep, source);
+    if (link && link.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
+        creep.transfer(link, RESOURCE_ENERGY);
+        return;
+    }
+    if (container && container.store && container.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
+        creep.transfer(container, RESOURCE_ENERGY);
+    }
+}
+
 function sourceDumpLink(room, source, container) {
     const linkId = source && source.memory && source.memory.link;
     if (!linkId || linkId === room.memory.hubLink) return null;
@@ -194,7 +290,7 @@ function sourceDumpLink(room, source, container) {
 }
 
 function bindSourceLink(creep, source, container) {
-    if (!container || (creep.memory.other.linkCheck && Game.time % 50 !== 0)) return;
+    if (!container || (creep.memory.other && creep.memory.other.linkCheck)) return;
     let link = Game.getObjectById(source.memory.link);
     if (link && !isSourceDumpLink(creep.room, source, link, container)) {
         link = undefined;

@@ -465,9 +465,12 @@ function computeProfiles() {
 }
 
 function refreshColonyProfiles(force) {
+    // Same-tick hits used to rebuild ownedKey (slice+sort+join of MY_ROOMS)
+    // on every getColonyRole. planTransfers called that from the dest×src
+    // inner loop and billed ~100 of the 117 ldgr spike.
+    if (!force && cache.tick === Game.time && cache.profiles) return cache.profiles;
     const names = ownedNames();
     const key = ownedKey(names);
-    if (!force && cache.tick === Game.time && cache.profiles) return cache.profiles;
     if (!force && cache.computedAt > 0 && cache.computedAt + RECOMPUTE_TTL > Game.time
         && cache.roomKey === key) {
         cache.tick = Game.time;

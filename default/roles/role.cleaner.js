@@ -45,6 +45,17 @@ class RoleCleaner {
 
     cleanRoom() {
         let target = Game.getObjectById(this.creep.memory.target);
+        if (!target || this.creep.memory.lootTarget !== target.id) {
+            const loot = lootBarriers(this.creep);
+            if (loot && loot.length) {
+                target = loot[0].structure;
+                this.creep.memory.target = target.id;
+                this.creep.memory.lootTarget = target.id;
+                this.creep.memory.notBlocked = undefined;
+            } else {
+                this.creep.memory.lootTarget = undefined;
+            }
+        }
         if (target) {
             if (this.creep.pos.isNearTo(target)) {
                 if (this.creep.hasActiveBodyparts(WORK)) {
@@ -72,21 +83,58 @@ class RoleCleaner {
     }
 }
 
+function isFilledLootStore(structure) {
+    if (!structure) return false;
+    const type = structure.structureType;
+    if (type !== STRUCTURE_STORAGE && type !== STRUCTURE_TERMINAL) return false;
+    if (structure.my) return false;
+    const owner = structure.safeOwnerName ? structure.safeOwnerName() : (structure.owner && structure.owner.username);
+    if (owner === MY_USERNAME) return false;
+    return !!(structure.store && structure.store.getUsedCapacity());
+}
+
 function isCleanableObstacle(structure) {
     if (!structure) return false;
     const type = structure.structureType;
     if (type === STRUCTURE_CONTROLLER || type === STRUCTURE_ROAD || type === STRUCTURE_CONTAINER) return false;
     if (type === STRUCTURE_KEEPER_LAIR || type === STRUCTURE_POWER_BANK) return false;
+    if (isFilledLootStore(structure)) return false;
     const owner = structure.safeOwnerName ? structure.safeOwnerName() : (structure.owner && structure.owner.username);
     if (owner === MY_USERNAME) return false;
     return type === STRUCTURE_RAMPART || type === STRUCTURE_WALL
         || (typeof OBSTACLE_OBJECT_TYPES !== 'undefined' && OBSTACLE_OBJECT_TYPES.includes(type));
 }
 
+function lootStoreStructures(room) {
+    const out = [];
+    if (room.storage) out.push(room.storage);
+    if (room.terminal) out.push(room.terminal);
+    return out;
+}
+
+function lootBarriers(creep) {
+    const room = creep.room;
+    if (!room) return;
+    for (const store of lootStoreStructures(room)) {
+        if (!isFilledLootStore(store)) continue;
+        const blocked = findBestCleaningPath(creep, store.pos, 1);
+        if (blocked.structures.length) return blocked.structures;
+        const rampart = store.pos.checkForRampart && store.pos.checkForRampart();
+        if (rampart && isCleanableObstacle(rampart)) {
+            return [{pos: rampart.pos, structure: rampart}];
+        }
+    }
+}
+
 function blockedLocations(creep) {
     if (creep.memory.notBlocked) return;
     const room = creep.room;
     if (!room) return;
+
+    for (const source of room.sources) {
+        const blocked = findBestCleaningPath(creep, source.pos, 1);
+        if (blocked.structures.length) return blocked.structures;
+    }
 
     if (room.controller) {
         const toController = findBestCleaningPath(creep, room.controller.pos, 1);
@@ -97,11 +145,6 @@ function blockedLocations(creep) {
         if (INTEL[room.name]) {
             INTEL[room.name].claimClear = toController.complete || undefined;
         }
-    }
-
-    for (const source of room.sources) {
-        const blocked = findBestCleaningPath(creep, source.pos, 1);
-        if (blocked.structures.length) return blocked.structures;
     }
 
     const exits = Game.map.describeExits(room.name) || {};
@@ -131,6 +174,11 @@ function findBestCleaningPath(creep, target, range = 0) {
     const costMatrix = new PathFinder.CostMatrix();
     if (room.controller) costMatrix.set(room.controller.pos.x, room.controller.pos.y, 255);
     for (const structure of room.structures) {
+        // Keep filled stores impassable so we path to range 1 instead of through them.
+        if (isFilledLootStore(structure)) {
+            costMatrix.set(structure.pos.x, structure.pos.y, 255);
+            continue;
+        }
         if (!isCleanableObstacle(structure)) continue;
         // Never 255 — PathFinder must walk through blockers so we can target them.
         const cost = structure.hits

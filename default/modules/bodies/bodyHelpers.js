@@ -14,6 +14,7 @@ let _haulersScanned = false;
 let _siegeDuoCache = {};
 let _roleDestCache = {};
 let _recoveryCache = {};
+let _ownedExitRoadCache = {};
 
 function ensureTickCaches() {
     if (_cacheTick === Game.time) return;
@@ -24,6 +25,7 @@ function ensureTickCaches() {
     _siegeDuoCache = {};
     _roleDestCache = {};
     _recoveryCache = {};
+    _ownedExitRoadCache = {};
 }
 
 function colonyRoadsBuilt(roomName) {
@@ -78,6 +80,8 @@ function stableCreepInfoKey(creepInfo) {
         other.distanceToHub || '',
         other.haulUrgent ? 'urgent' : '',
         Math.round(other.harvestRate || 0),
+        Math.round(other.harvestAmount || 0),
+        other.haulSlot != null ? other.haulSlot : '',
         other.power || '',
         misc.waitFor || '',
         (misc.boosts || []).slice().sort().join('+'),
@@ -106,9 +110,28 @@ function isCriticalBuildStructureType(structureType) {
 }
 
 function liveControllerLink(room) {
-    if (!room || !room.memory) return null;
-    const obj = Game.getObjectById(room.memory.controllerLink);
-    return (obj && obj.structureType === STRUCTURE_LINK) ? obj : null;
+    if (!room) return null;
+    const remembered = room.memory && Game.getObjectById(room.memory.controllerLink);
+    if (remembered && remembered.structureType === STRUCTURE_LINK) return remembered;
+    // Memory is cleared when linkController rejects a hub-dual or inactive
+    // candidate. A link still in upgrade range is a live pad — do not treat
+    // that as missing or 0-MOVE upgraders suicide after a few praise ticks.
+    const ctrl = room.controller;
+    const links = room.links;
+    if (!ctrl || !links || !links.length) return null;
+    let best = null;
+    let bestRange = 4;
+    for (let i = 0; i < links.length; i++) {
+        const l = links[i];
+        if (!l || l.structureType !== STRUCTURE_LINK) continue;
+        if (l.isActive && !l.isActive()) continue;
+        const range = l.pos.getRangeTo(ctrl);
+        if (range <= 3 && range < bestRange) {
+            bestRange = range;
+            best = l;
+        }
+    }
+    return best;
 }
 
 function liveControllerContainer(room) {
@@ -316,6 +339,22 @@ function roomHasOffPadImmobileHarvester(room) {
     return false;
 }
 
+/** Incumbent is locked on this source pad — a 0-MOVE replacement can overlap a tow. */
+function sourceHasOnPadHarvester(room, sourceId) {
+    if (!room || !sourceId) return false;
+    const creeps = room.myCreeps;
+    if (!creeps || !creeps.length) return false;
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || c.spawning || !c.memory) continue;
+        if (c.memory.role !== 'stationaryHarvester') continue;
+        if (!c.memory.onContainer) continue;
+        const sid = (c.memory.other && c.memory.other.source) || c.memory.assignment;
+        if (sid === sourceId) return true;
+    }
+    return false;
+}
+
 function roomUsesDedicatedHauler(room) {
     return !!(room && (room.storage || (room.memory && room.memory.protoStorage)));
 }
@@ -415,6 +454,76 @@ function routeRoomNames(route) {
     return route.map(step => step.room);
 }
 
+/** First owned-room neighbor on the haul to dest. Adjacent remotes omit the colony on the mining route. */
+function firstHaulNeighbor(colonyName, destName, routeRooms) {
+    const exits = Game.map.describeExits(colonyName);
+    if (!exits) return null;
+    const neighborSet = new Set(Object.values(exits));
+    if (neighborSet.has(destName)) return destName;
+    const rooms = routeRooms && routeRooms.length
+        ? routeRooms
+        : getMiningRouteRooms(colonyName, destName);
+    if (!rooms || !rooms.length) return null;
+    const idx = rooms.indexOf(colonyName);
+    const hop = idx >= 0 && idx < rooms.length - 1 ? rooms[idx + 1]
+        : (idx < 0 ? rooms[0] : null);
+    return hop && neighborSet.has(hop) ? hop : null;
+}
+
+function inwardExitTile(edge) {
+    if (!edge) return null;
+    const x = edge.x <= 0 ? 1 : (edge.x >= 49 ? 48 : edge.x);
+    const y = edge.y <= 0 ? 1 : (edge.y >= 49 ? 48 : edge.y);
+    return new RoomPosition(x, y, edge.roomName);
+}
+
+/**
+ * Live road on the owned-room haul exit toward dest. Eligibility / remote
+ * roadsBuilt used to half-MOVE while the bunker-to-exit path was still plains.
+ */
+function ownedHaulExitHasRoad(colonyName, destName, routeRooms) {
+    ensureTickCaches();
+    const cacheKey = colonyName + '>' + destName;
+    if (Object.prototype.hasOwnProperty.call(_ownedExitRoadCache, cacheKey)) {
+        return _ownedExitRoadCache[cacheKey];
+    }
+    const room = Game.rooms[colonyName];
+    if (!room) return _ownedExitRoadCache[cacheKey] = false;
+    const hop = firstHaulNeighbor(colonyName, destName, routeRooms);
+    if (!hop) return _ownedExitRoadCache[cacheKey] = false;
+
+    let goal = null;
+    try {
+        goal = require('planGeomRoads').getOwnedExitGoal(room, hop);
+    } catch (e) { /* optional at boot */
+    }
+    if (!goal) {
+        const dir = Game.map.findExit(room.name, hop);
+        if (!(dir > 0)) return _ownedExitRoadCache[cacheKey] = false;
+        const tiles = room.find(dir);
+        if (!tiles || !tiles.length) return _ownedExitRoadCache[cacheKey] = false;
+        goal = inwardExitTile(tiles[Math.floor((tiles.length - 1) / 2)]);
+    }
+    if (!goal) return _ownedExitRoadCache[cacheKey] = false;
+
+    // Owned room.roads skips unowned roads (Game.structures). Look at the
+    // haul-exit tiles; a construction site is still plains for fatigue.
+    const hasRoad = (pos) => !!(pos && pos.checkForRoad && pos.checkForRoad());
+    if (hasRoad(goal)) return _ownedExitRoadCache[cacheKey] = true;
+    for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+            if (!dx && !dy) continue;
+            const x = goal.x + dx;
+            const y = goal.y + dy;
+            if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+            if (hasRoad(new RoomPosition(x, y, room.name))) {
+                return _ownedExitRoadCache[cacheKey] = true;
+            }
+        }
+    }
+    return _ownedExitRoadCache[cacheKey] = false;
+}
+
 function routeHasBuiltRoads(colonyName, destName, options = {}) {
     if (!colonyName || !destName) return false;
 
@@ -438,9 +547,10 @@ function routeHasBuiltRoads(colonyName, destName, options = {}) {
     }
     if (!rooms.length) return false;
     if (!ownedColonyAllowsHalfMove(colonyName)) return false;
+    if (!ownedHaulExitHasRoad(colonyName, destName, rooms)) return false;
     // Mining route is transit + remote. Adjacent remotes omit the colony.
-    // After the owned room is road-eligible, skip leftover extra.complete so a
-    // paved remote can still spawn a half-move body.
+    // extra.complete can still be false for labs/minerals; the haul-exit road
+    // is the owned-room gate, not leftover extra.
     let hops = 0;
     for (let i = 0; i < rooms.length; i++) {
         if (rooms[i] === colonyName) continue;
@@ -501,6 +611,20 @@ function countQueuedHaulersForSource(roomName, sourceId) {
         if (entry.role === 'remoteHauler' && entry.other && entry.other.source === sourceId) n++;
     }
     return n;
+}
+
+function haulerExpiringSoon(creep, remoteRoom) {
+    if (!creep || creep.spawning) return false;
+    const ttl = creep.ticksToLive;
+    if (!ttl || ttl === Infinity) return false;
+    const origin = creep.memory && creep.memory.colony;
+    let hops = (origin && remoteRoom) ? Game.map.getRoomLinearDistance(origin, remoteRoom) : 0;
+    if (origin && remoteRoom) {
+        const route = getMiningRouteRooms(origin, remoteRoom);
+        if (route && route.length) hops = Math.max(hops, route.length);
+    }
+    const spawnTime = 3 * ((creep.body && creep.body.length) || 0);
+    return ttl <= spawnTime + (hops + 1) * 50;
 }
 
 function creepBodyHas(c, part) {
@@ -587,6 +711,7 @@ module.exports = {
     isColonyEarlyRush,
     roomHasLiveTowTruck,
     roomHasOffPadImmobileHarvester,
+    sourceHasOnPadHarvester,
     roomHasStableWorkingSet,
     harvesterWorkCapUnlocked,
     routeHasBuiltRoads,
@@ -594,6 +719,7 @@ module.exports = {
     remoteHaulerMinCarry,
     getHaulersBySource,
     countQueuedHaulersForSource,
+    haulerExpiringSoon,
     creepBodyHas,
     getSiegeDuoUnpaired,
     countRoleForDestination,

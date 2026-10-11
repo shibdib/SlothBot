@@ -94,6 +94,22 @@ function effectiveHaulScore(colonyName, remoteName, score) {
     return Math.min(effective, max);
 }
 
+/**
+ * One-way walk ticks for haul capacity. Assignment score uses hop estimates
+ * (1-hop = 32) to skip PathFinder; actual road walks are ~50–80 plus in-room.
+ * Floor at hops*50+20 so adjacent remotes size for a typical 70-tick walk.
+ */
+function haulWalkTicks(colonyName, destName, score) {
+    const scored = effectiveHaulScore(colonyName, destName, score);
+    let hops = 1;
+    if (colonyName && destName) {
+        hops = Game.map.getRoomLinearDistance(colonyName, destName) || 1;
+        const route = getMiningRouteRooms(colonyName, destName);
+        if (route && route.length) hops = Math.max(hops, route.length);
+    }
+    return Math.max(scored || 0, hops * 50 + 20);
+}
+
 function maxRemoteRoomsForColony(colonyRoom) {
     const level = colonyRoom.level || 0;
     let max;
@@ -108,19 +124,25 @@ function maxRemoteRoomsForColony(colonyRoom) {
 const CPU_OVERAGE_THROTTLE = 8;
 
 function cpuOverageCount(room) {
-    return (room && room.memory && room.memory.cpuOverage) || 0;
+    const n = (room && room.memory && room.memory.cpuOverage) || 0;
+    return n > 40 ? 40 : n;
 }
 
 /**
  * Shrink remote staff as cpuOverage climbs, before remotePenalty/noRemote.
- * Hold 6 until 16; then 4 → 2 → 1.
+ * Hold 6 until 16; then 4 → 2 → 1. Skip the squeeze while the empire
+ * bucket is healthy — room-share overage is not a haul emergency.
  */
 function applyCpuOverageCap(room, baseCap) {
+    const bucket = (typeof Game !== 'undefined' && Game.cpu && Game.cpu.bucket) || 0;
+    const max = typeof BUCKET_MAX === 'number' ? BUCKET_MAX : 10000;
+    if (bucket >= max * 0.8) return baseCap;
     const overage = cpuOverageCount(room);
     let cap = baseCap;
     if (overage >= 32) cap = 1;
     else if (overage >= 24) cap = 2;
     else if (overage >= 16) cap = 4;
+    if (bucket >= max * 0.5 && cap < 2) cap = Math.min(baseCap, 2);
     return Math.min(baseCap, cap);
 }
 
@@ -207,6 +229,41 @@ function miningRouteHasRoads(colonyName, destName) {
             || (colony.controller.level || colony.level || 0) < roadLevel) {
             return false;
         }
+        const neighboring = Game.map.describeExits(colonyName) || {};
+        const neighborSet = new Set(Object.values(neighboring));
+        let hop = neighborSet.has(destName) ? destName : null;
+        if (!hop) {
+            const idx = rooms.indexOf(colonyName);
+            const next = idx >= 0 && idx < rooms.length - 1 ? rooms[idx + 1]
+                : (idx < 0 ? rooms[0] : null);
+            if (next && neighborSet.has(next)) hop = next;
+        }
+        if (!hop) return false;
+        const dir = Game.map.findExit(colonyName, hop);
+        if (!(dir > 0)) return false;
+        const edgeTiles = colony.find(dir);
+        if (!edgeTiles || !edgeTiles.length) return false;
+        const edge = edgeTiles[Math.floor((edgeTiles.length - 1) / 2)];
+        const gx = edge.x <= 0 ? 1 : (edge.x >= 49 ? 48 : edge.x);
+        const gy = edge.y <= 0 ? 1 : (edge.y >= 49 ? 48 : edge.y);
+        const goal = new RoomPosition(gx, gy, colonyName);
+        const hasRoad = (pos) => !!(pos && pos.checkForRoad && pos.checkForRoad());
+        let exitPaved = hasRoad(goal);
+        if (!exitPaved) {
+            for (let dx = -1; dx <= 1 && !exitPaved; dx++) {
+                for (let dy = -1; dy <= 1; dy++) {
+                    if (!dx && !dy) continue;
+                    const x = gx + dx;
+                    const y = gy + dy;
+                    if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+                    if (hasRoad(new RoomPosition(x, y, colonyName))) {
+                        exitPaved = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!exitPaved) return false;
         let hops = 0;
         for (let i = 0; i < rooms.length; i++) {
             if (rooms[i] === colonyName) continue;
@@ -227,33 +284,34 @@ function sourceHarvestRate(colonyRoom, sourceEntry) {
 }
 
 function maxHaulerCarryParts(roomLevel, onRoads) {
-    if (roomLevel < 7) return Math.max(2, roomLevel * 2);
+    if (roomLevel < 6) return Math.max(2, roomLevel * 2);
     const maxNonMove = Math.floor(50 / (1 + (onRoads ? 0.5 : 1)));
-    return Math.max(1, maxNonMove - 1);
+    const work = roomLevel >= 7 ? 1 : 0;
+    return Math.max(1, maxNonMove - work);
 }
 
 function estimateHaulingRequired(colonyName, destName, score, harvestPower) {
     if (!colonyName || !destName) return 0;
-    const haulScore = effectiveHaulScore(colonyName, destName, score);
+    const walk = haulWalkTicks(colonyName, destName, score);
     const colonyRoom = Game.rooms[colonyName];
     const rateCap = sourceHarvestRate(colonyRoom, {room: destName, score: score});
     const actualRate = harvestPower > 0 ? Math.min(harvestPower, rateCap) : rateCap;
     const roads = miningRouteHasRoads(colonyName, destName);
     let buffer = roads ? 1.25 : 1.4;
     if (isKeeperYieldRoom(destName)) buffer += 0.15;
-    return actualRate * haulScore * 2 * buffer;
+    return actualRate * walk * 2 * buffer;
 }
 
 function sourceHaulersNeeded(colonyRoom, sourceEntry) {
     const colonyName = colonyRoom && colonyRoom.name;
     const remoteName = sourceEntry && sourceEntry.room;
     if (!colonyName || !remoteName) return 1;
-    const score = effectiveHaulScore(colonyName, remoteName, sourceEntry.score);
+    const walk = haulWalkTicks(colonyName, remoteName, sourceEntry.score);
     const rate = sourceHarvestRate(colonyRoom, sourceEntry);
     const roads = miningRouteHasRoads(colonyName, remoteName);
     let buffer = roads ? 1.25 : 1.4;
     if (isKeeperYieldRoom(remoteName)) buffer += 0.15;
-    const required = rate * score * 2 * buffer;
+    const required = rate * walk * 2 * buffer;
     const oneCap = maxHaulerCarryParts(colonyRoom.level || 0, roads) * CARRY_CAPACITY;
     if (!oneCap) return 1;
     return Math.max(1, Math.ceil(required / oneCap));
@@ -289,9 +347,7 @@ function isRemoteSourceWorthMining(colonyRoom, sourceEntry) {
         return false;
     }
     const needed = sourceHaulersNeeded(colonyRoom, sourceEntry);
-    const roadCap = (colonyRoom.level || 0) >= 7
-    && miningRouteHasRoads(colonyRoom.name, sourceEntry.room) ? 1 : 2;
-    const haulers = Math.min(needed, roadCap);
+    const haulers = Math.min(needed, 2);
     if (sourceNetEnergyPerTick(colonyRoom, sourceEntry, haulers) <= 0) return false;
     // Surplus RCL7+: a second hauler is ~0.3 CPU for <1 e/t. A 1-hauler road
     // remote is still ~6 e/t net even if the uncapped formula wanted two.
@@ -715,6 +771,22 @@ function isExitNeighbor(fromName, toName) {
 function isAllyName(name) {
     if (!name || name === MY_USERNAME || name === 'Invader') return false;
     return typeof FRIENDLIES !== 'undefined' && FRIENDLIES.includes(name);
+}
+
+/** Ticks left on a non-us, non-Invader controller reservation. 0 if none. */
+function foreignReservationTicks(remoteName) {
+    if (!remoteName) return 0;
+    const vis = Game.rooms[remoteName];
+    if (vis && vis.controller && vis.controller.reservation) {
+        const r = vis.controller.reservation;
+        const user = r.username;
+        if (user && user !== MY_USERNAME && user !== 'Invader') return r.ticksToEnd || 1;
+    }
+    const intel = typeof INTEL !== 'undefined' && INTEL[remoteName];
+    if (!intel || !intel.reservation) return 0;
+    if (intel.reservation === MY_USERNAME || intel.reservation === 'Invader') return 0;
+    if (intel.reservationExpires) return Math.max(0, intel.reservationExpires - Game.time);
+    return 1;
 }
 
 /** Ally owns/reserves the remote, or an ally colony shares an exit with it. */
@@ -1251,7 +1323,8 @@ function remoteIntelEligible(colonyRoom, remoteName) {
     // Sector-center energy is an add-on to an adjacent SK room, not a discovered remote.
     if (isSectorCenterRoomName(remoteName)) return false;
     const intel = INTEL[remoteName];
-    if (!intel || !intel.sources || intel.owner || intel.obstacles) return false;
+    if (!intel || !intel.sources || intel.owner) return false;
+    if (obstaclesBlockMining(intel, colony, remoteName)) return false;
     if (intel.reservation && intel.reservation !== MY_USERNAME && intel.reservation !== 'Invader') return false;
     const isSk = !!(intel.sk || (global.isSourceKeeperRoomName && global.isSourceKeeperRoomName(remoteName)));
     if (isSk && !(SK_MINING && colonyRoom.level >= SK_MINING_LEVEL)) return false;
@@ -1503,7 +1576,7 @@ function shouldSkipRemotePrune(colonyRoom, remoteName) {
     }
     if (isSectorCenterRoomName(remoteName)) {
         if (!isSectorCenterAddOn(colonyRoom.name, remoteName)) return true;
-        if (INTEL[remoteName].owner || INTEL[remoteName].obstacles) return true;
+        if (INTEL[remoteName].owner || obstaclesBlockMining(INTEL[remoteName], colonyRoom.name, remoteName)) return true;
         if (INTEL[remoteName].roomHeat > 250 && intelObservationTick(INTEL[remoteName]) + CREEP_LIFE_TIME > Game.time) return true;
         return false;
     }
@@ -1517,18 +1590,21 @@ function shouldSkipRemotePrune(colonyRoom, remoteName) {
         return false;
     }
     if (allyHoldsRemote(remoteName)) return true;
-    // Next door: keep the assignment. Combat/reservation pause spawn, not the claim.
+    // Next door: keep the assignment. Combat/reservation/leftover bunker walls
+    // pause spawn or send cleaners; they must not drop a walkable-source claim.
     if (isExitNeighbor(colonyRoom.name, remoteName)) {
         if (INTEL[remoteName].owner && INTEL[remoteName].owner !== MY_USERNAME) return true;
-        if (INTEL[remoteName].obstacles) return true;
         if (pickColonyForAdjacentRemote(remoteName) !== colonyRoom.name) return true;
+        // Keep a walkable neighbor through a short reservation fight.
+        // A stable foreign reserver is 0 harvest and still counted as assigned.
+        if (foreignReservationTicks(remoteName) >= 400) return true;
         return false;
     }
     // Transient combat pauses spawn (shouldSkipRemote) but must not drop the
     // assignment — restaffing after every invader wave is an income hole.
     if (INTEL[remoteName].level || !INTEL[remoteName].sources) return true;
     if (INTEL[remoteName].reservation && ![MY_USERNAME, 'Invader'].includes(INTEL[remoteName].reservation)) return true;
-    if (INTEL[remoteName].obstacles) return true;
+    if (obstaclesBlockMining(INTEL[remoteName], colonyRoom.name, remoteName)) return true;
     return false;
 }
 
@@ -1991,6 +2067,17 @@ function isBlockedRemoteCandidate(colonyRoom, remoteName) {
     return true;
 }
 
+/**
+ * Leftover bunker walls mark INTEL.obstacles even when sources are still
+ * walkable from a neighboring colony. Adjacent rooms still mine; cleaners
+ * open the rest. Farther remotes stay skipped.
+ */
+function obstaclesBlockMining(intel, colonyName, remoteName) {
+    if (!intel || !intel.obstacles) return false;
+    if (colonyName && remoteName && isExitNeighbor(colonyName, remoteName)) return false;
+    return true;
+}
+
 const SK_UNGUARDED_RECYCLE_TICKS = 100;
 const SK_GUARD_DEPENDENT_ROLES = new Set([
     'remoteHarvester', 'remoteHauler', 'remoteBuilder', 'roadBuilder', 'commodityMiner',
@@ -2154,6 +2241,7 @@ module.exports = {
     reservationTicksLeft,
     controllerReserveSlots,
     estimateHaulingRequired,
+    haulWalkTicks,
     sourceHaulersNeeded,
     isRemoteSourceWorthMining,
     remoteSourceStaffCap,
@@ -2171,6 +2259,7 @@ module.exports = {
     shouldProcessRemote,
     isContestedRemoteCandidate,
     isBlockedRemoteCandidate,
+    obstaclesBlockMining,
     isSkRoomName,
     skCombatBlocksMining,
     remoteCombatBlocksMining,
@@ -2180,6 +2269,7 @@ module.exports = {
     isAllowedSkRoom,
     isExitNeighbor,
     allyHoldsRemote,
+    foreignReservationTicks,
     pickColonyForAdjacentRemote,
     ensureAdjacentMiningRoute,
     dropRemoteFromColony,

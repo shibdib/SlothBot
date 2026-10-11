@@ -3,6 +3,7 @@
  */
 
 const {getShibMove, clearShibMove} = require('pathUtils');
+const {findYieldDirection, markMoveBlocked} = require('pathTraffic');
 
 /**
  * Set the unit to idle-mode until recall tick
@@ -34,21 +35,31 @@ Object.defineProperty(PowerCreep.prototype, "idle", {
             return 0;
         }
         this.say(_.sample([ICONS.wait23, ICONS.wait21, ICONS.wait19, ICONS.wait17, ICONS.wait13, ICONS.wait11, ICONS.wait7, ICONS.wait10, ICONS.wait3, ICONS.wait1]), true);
+        if (this.memory && this.memory.moveBlocked === Game.time) {
+            return heap.idle;
+        }
         if (this.stepOffPowerSpawn()) {
             return heap.idle;
         } else if (this.pos.checkForRoad()) {
-            this.moveRandom();
+            const dir = findYieldDirection(this, this.pos);
+            if (dir) {
+                this.move(dir);
+                markMoveBlocked(this);
+            } else {
+                this.moveRandom();
+            }
+            return heap.idle;
         } else if (global.roomMySpawns) {
             const spawns = global.roomMySpawns(this.room);
             const closestSpawn = spawns.length ? this.pos.findClosestByRange(spawns) : null;
             if (closestSpawn && this.pos.getRangeTo(closestSpawn) === 1) {
                 this.moveRandom();
-            } else {
-                return heap.idle;
             }
+            return heap.idle;
         } else if (this.room.spawns && this.room.spawns.length &&
             this.pos.getRangeTo(this.pos.findClosestByRange(this.room.spawns)) === 1) {
             this.moveRandom();
+            return heap.idle;
         } else {
             return heap.idle;
         }
@@ -108,6 +119,7 @@ PowerCreep.prototype.goToHub = function (destination) {
 PowerCreep.prototype.idleFor = function (ticks = 0) {
     if (ticks > 0) {
         this.idle = Game.time + ticks;
+        clearShibMove(this);
     } else {
         this.idle = 0;
     }

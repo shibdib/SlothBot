@@ -120,6 +120,13 @@ function compressedUnpackDemand(room, resource) {
 }
 
 function getRoomResourceDemand(room, resource) {
+    if (!room || !resource) return 0;
+    if (!room._resDemand || room._resDemandTick !== Game.time) {
+        room._resDemand = Object.create(null);
+        room._resDemandTick = Game.time;
+    }
+    const cached = room._resDemand[resource];
+    if (cached !== undefined) return cached;
     // Keep includes launch combat T3 stockpiles and hub non-combat warehouses.
     let need = getRoomKeepAmount(room, resource);
     if (getRoomLabNeeds(room).has(resource)) need = Math.max(need, REACTION_AMOUNT);
@@ -127,6 +134,7 @@ function getRoomResourceDemand(room, resource) {
         need = Math.max(need, FactoryControl.factoryBatteryInboundNeed(room));
     }
     need = Math.max(need, compressedUnpackDemand(room, resource));
+    room._resDemand[resource] = need;
     return need;
 }
 
@@ -141,11 +149,19 @@ function inboundMineralEquivalent(roomName, resource) {
 }
 
 function getRoomEffective(room, resource) {
+    if (!room || !resource) return 0;
+    if (!room._effAmt || room._effAmtTick !== Game.time) {
+        room._effAmt = Object.create(null);
+        room._effAmtTick = Game.time;
+    }
+    const cached = room._effAmt[resource];
+    if (cached !== undefined) return cached;
     let amount = warehouseAmount(room, resource);
     // Bars only count where a factory can unpack them. RCL6 labs have no factory.
     if ((BASE_MINERALS.includes(resource) || resource === RESOURCE_GHODIUM) && room.factory) {
         amount += getDerivedCommodityAmount(room, resource);
     }
+    room._effAmt[resource] = amount;
     return amount;
 }
 
@@ -273,6 +289,17 @@ function roomsHoldingInTerminal(resource) {
         }
     }
     return (termHoldIndex && termHoldIndex[resource]) || [];
+}
+
+function terminalHeldResources() {
+    roomsHoldingInTerminal(RESOURCE_ENERGY);
+    const out = [];
+    if (!termHoldIndex) return out;
+    for (const resource in termHoldIndex) {
+        if (resource === RESOURCE_ENERGY || resource === RESOURCE_BATTERY) continue;
+        out.push(resource);
+    }
+    return out;
 }
 
 function txCost(from, to, amount) {
@@ -1227,7 +1254,10 @@ function planTransfers(ledger) {
 
     if (!profiles.length) return [];
 
-    const resources = Object.keys(ledger.demand || {});
+    // Only resources sitting in a terminal can be sent. Demand keys include
+    // every hub/core keep boost (~80) even when they live only in storage;
+    // walking those through dest×src scoring was most of the 117 ldgr spike.
+    const resources = terminalHeldResources();
     // Bars before minerals so inbound bars count against dest mineral need.
     const compressed = compressedSet();
     resources.sort((a, b) => {
@@ -1246,12 +1276,8 @@ function planTransfers(ledger) {
     planEnergyTransfers(transfers, profiles);
     planSurplusEnergyToCores(transfers, profiles);
 
-    const supply = ledger.supply || {};
-    const effective = ledger.effectiveSupply || {};
-    for (const resource of resources) {
-        if (resource === RESOURCE_ENERGY || resource === RESOURCE_BATTERY) continue;
-        if (!(supply[resource] > 0) && !(effective[resource] > 0)) continue;
-        planResourceTransfers(transfers, resource, profiles);
+    for (let i = 0; i < resources.length; i++) {
+        planResourceTransfers(transfers, resources[i], profiles);
     }
 
     planAllyTransfers(transfers, ledger, profiles);

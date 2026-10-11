@@ -8,12 +8,16 @@ const {
     getMiningRouteRooms,
     skGuardBlocksWork,
     remoteCombatBlocksMining,
-    civilianShouldFlee
+    civilianShouldFlee,
+    obstaclesBlockMining,
 } = require('remoteMining');
+const {getHaulersBySource, remoteSourcePadBuilt, haulerExpiringSoon} = require('bodyHelpers');
 const {travelRouteHops} = require('pathRoute');
-const {towerFillFloor, closestTowerUnder} = require('spawnFlow');
+const {
+    towerFillFloor, closestTowerUnder,
+    colonyControllerPadDump, resolveColonyWarehouse, shouldPreferControllerPad,
+} = require('spawnFlow');
 const {findYieldDirection, markMoveBlocked} = require('pathTraffic');
-const {hasLiveHubManager} = require('spawnHub');
 
 class RoleRemoteHauler {
     constructor(creep) {
@@ -65,7 +69,9 @@ class RoleRemoteHauler {
             const intel = INTEL[remoteRoom];
             const hostile = intel.level || (intel.reservation && intel.reservation !== MY_USERNAME && intel.reservation !== 'Invader');
             const dropped = Memory.avoidRemotes && Memory.avoidRemotes.includes(remoteRoom);
-            if (hostile || intel.obstacles || dropped) return this.creep.recycleCreep();
+            if (hostile || obstaclesBlockMining(intel, this.memory.colony, remoteRoom) || dropped) {
+                return this.creep.recycleCreep();
+            }
         }
         if (Game.time % 50 === 0 && this.memory.colony && this.memory.other && this.memory.other.source) {
             const targets = ROOM_REMOTE_TARGETS[this.memory.colony];
@@ -79,7 +85,13 @@ class RoleRemoteHauler {
                 }
             }
         }
+        if (Game.time % 50 === 0 && shouldRecycleUndersizedHauler(this.creep)) {
+            return this.creep.recycleCreep();
+        }
         if (!this.memory.exitLinkCheck && this.store.getUsedCapacity() > 0 && this.room.name === this.memory.colony) this.exitLinkCheck();
+        if (this.store[RESOURCE_ENERGY] && this.room.name === this.memory.colony) {
+            this.creep.opportunisticFill();
+        }
         if (this.store[RESOURCE_ENERGY]) repairRouteRoad(this.creep);
         this.creep.say(ICONS.haul2, true);
         return false;
@@ -150,6 +162,8 @@ class RoleRemoteHauler {
         if (this.memory.energyDestination && this.creep.withdrawResource()) {
             return true;
         }
+
+        if (this.lootAbandonedStores()) return true;
 
         const container = Game.getObjectById(this.memory.containerID);
         if (container && container.store) {
@@ -228,6 +242,30 @@ class RoleRemoteHauler {
         return false;
     }
 
+    lootAbandonedStores() {
+        if (this.room.controller && this.room.controller.my) return false;
+        const stores = [this.room.storage, this.room.terminal];
+        for (let i = 0; i < stores.length; i++) {
+            const s = stores[i];
+            if (!s || s.my || !s.store || !s.store.getUsedCapacity()) continue;
+            if (!storeHasWalkableApproach(s)) continue;
+            let resource;
+            if (s.store[RESOURCE_ENERGY]) resource = RESOURCE_ENERGY;
+            else {
+                for (const r in s.store) {
+                    if (s.store[r] > 0) {
+                        resource = r;
+                        break;
+                    }
+                }
+            }
+            if (!resource) continue;
+            this.memory.energyDestination = s.id;
+            return this.creep.withdrawResource(s, resource);
+        }
+        return false;
+    }
+
     randomLoot() {
         if (this.room.name === this.memory.colony) return false;
         const here = this.room.name;
@@ -274,6 +312,37 @@ class RoleRemoteHauler {
     }
 }
 
+function storeHasWalkableApproach(structure) {
+    const room = structure.room;
+    const pos = structure.pos;
+    if (!room) return false;
+    const terrain = room.getTerrain();
+    for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+            if (!dx && !dy) continue;
+            const x = pos.x + dx;
+            const y = pos.y + dy;
+            if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+            if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
+            const structs = room.lookForAt(LOOK_STRUCTURES, x, y);
+            let blocked = false;
+            for (let i = 0; i < structs.length; i++) {
+                const s = structs[i];
+                if (s.structureType === STRUCTURE_RAMPART && !s.my && !s.isPublic) {
+                    blocked = true;
+                    break;
+                }
+                if (typeof OBSTACLE_OBJECT_TYPES !== 'undefined' && OBSTACLE_OBJECT_TYPES.includes(s.structureType)) {
+                    blocked = true;
+                    break;
+                }
+            }
+            if (!blocked) return true;
+        }
+    }
+    return false;
+}
+
 function isHarvestDumpLink(room, link) {
     if (!room || !link) return true;
     if (room.memory.hubLink && link.id === room.memory.hubLink) return true;
@@ -282,6 +351,28 @@ function isHarvestDumpLink(room, link) {
     for (let i = 0; i < sources.length; i++) {
         const mem = sources[i].memory;
         if (mem && mem.link === link.id) return true;
+    }
+    return false;
+}
+
+const USEFUL_CARRY_PARTS = 16;
+
+function shouldRecycleUndersizedHauler(creep) {
+    if (!creep || creep.spawning) return false;
+    if (creep.store && creep.store.getUsedCapacity()) return false;
+    const other = creep.memory.other || {};
+    if (!other.source) return false;
+    const colony = Game.rooms[creep.memory.colony];
+    if (!colony || (colony.level || 0) < 7) return false;
+    if (!remoteSourcePadBuilt(other.source)) return false;
+    if (creep.getActiveBodyparts(CARRY) >= USEFUL_CARRY_PARTS) return false;
+    const peers = getHaulersBySource()[other.source] || [];
+    const dest = other.remoteRoom;
+    for (let i = 0; i < peers.length; i++) {
+        const p = peers[i];
+        if (!p || p.id === creep.id) continue;
+        if (haulerExpiringSoon(p, dest)) continue;
+        if (p.getActiveBodyparts(CARRY) >= USEFUL_CARRY_PARTS) return true;
     }
     return false;
 }
@@ -302,13 +393,19 @@ function shouldDeliver(creep) {
 function ttlTooLowToWait(creep) {
     const ttl = creep.ticksToLive;
     if (!ttl || ttl === Infinity) return false;
-    const colony = creep.memory.colony;
-    const remote = creep.memory.other && creep.memory.other.remoteRoom;
-    let hops = 1;
-    if (colony && remote) {
-        hops = Game.map.getRoomLinearDistance(colony, remote) || 1;
-        const route = getMiningRouteRooms(colony, remote);
-        if (route && route.length) hops = Math.max(hops, route.length);
+    const other = creep.memory.other || {};
+    let hops = other.haulHops;
+    if (!hops) {
+        hops = 1;
+        const colony = creep.memory.colony;
+        const remote = other.remoteRoom;
+        if (colony && remote) {
+            hops = Game.map.getRoomLinearDistance(colony, remote) || 1;
+            const route = getMiningRouteRooms(colony, remote);
+            if (route && route.length) hops = Math.max(hops, route.length);
+        }
+        other.haulHops = hops;
+        creep.memory.other = other;
     }
     return ttl < hops * 50 + 20;
 }
@@ -321,8 +418,7 @@ function pickupFromAssignedContainer(creep, container) {
     if (creep.pos.getRangeTo(container) > 1) {
         return creep.shibMove(container, {range: 1});
     }
-    const pile = nearestEnergyPile(container.pos, creep.room, 1)
-        || energyPileAt(container.pos, creep.room);
+    const pile = nearestEnergyPile(container.pos, creep.room, 1);
     if (pile) {
         creep.memory.energyDestination = pile.id;
         return creep.withdrawResource();
@@ -366,17 +462,12 @@ function energyWaitingAtAssignment(creep) {
     const harvester = Game.getObjectById(other.harvester);
     if (harvester && harvester.store && harvester.store[RESOURCE_ENERGY] > 0) return true;
     const piles = creep.room.droppedEnergy;
-    if (piles) {
-        const anchor = (container && container.pos) || assignmentAnchor(other, creep.room)
-            || (harvester && harvester.pos);
-        for (let i = 0; i < piles.length; i++) {
-            if (piles[i].amount < 20) continue;
-            if (anchor) {
-                if (piles[i].pos.getRangeTo(anchor) <= 3) return true;
-            } else if (creep.pos.getRangeTo(piles[i]) <= 3) return true;
-        }
-    }
-    return false;
+    if (!piles || !piles.length) return false;
+    const anchor = (container && container.pos)
+        || (other.pickupX != null ? {x: other.pickupX, y: other.pickupY} : null)
+        || (harvester && harvester.pos)
+        || creep.pos;
+    return !!nearestInRange(piles, anchor, 3, 20);
 }
 
 function pileAtAssignment(creep, other, harvester) {
@@ -386,36 +477,19 @@ function pileAtAssignment(creep, other, harvester) {
         const hit = nearestInRange(piles, harvester.pos, 1);
         if (hit) return hit;
     }
-    const anchor = assignmentAnchor(other, creep.room);
-    if (anchor) return nearestInRange(piles, anchor, 1);
+    if (other && other.pickupX != null && other.pickupY != null) {
+        return nearestInRange(piles, {x: other.pickupX, y: other.pickupY}, 1);
+    }
+    const src = other && other.source && Game.getObjectById(other.source);
+    if (src && src.pos && src.pos.roomName === creep.room.name) {
+        return nearestInRange(piles, src.pos, 1);
+    }
     return null;
 }
 
 function nearestEnergyPile(pos, room, range) {
     if (!pos || !room) return null;
-    const piles = pos.findInRange(FIND_DROPPED_RESOURCES, range, {
-        filter: r => r.resourceType === RESOURCE_ENERGY && r.amount > 0,
-    });
-    if (!piles || !piles.length) return null;
-    let best = null;
-    let bestR = range + 1;
-    for (let i = 0; i < piles.length; i++) {
-        const d = pos.getRangeTo(piles[i]);
-        if (d < bestR) {
-            best = piles[i];
-            bestR = d;
-        }
-    }
-    return best;
-}
-
-function energyPileAt(pos, room) {
-    if (!pos || !room) return null;
-    const looks = pos.lookFor(LOOK_RESOURCES);
-    for (let i = 0; i < looks.length; i++) {
-        if (looks[i].resourceType === RESOURCE_ENERGY && looks[i].amount > 0) return looks[i];
-    }
-    return null;
+    return nearestInRange(room.droppedEnergy, pos, range);
 }
 
 function assignmentAnchor(other, room) {
@@ -430,12 +504,15 @@ function assignmentAnchor(other, room) {
 
 function nearestInRange(list, anchor, range, minAmount) {
     if (!list || !list.length || !anchor) return null;
+    const ax = anchor.x;
+    const ay = anchor.y;
     let best = null;
     let bestR = range + 1;
     for (let i = 0; i < list.length; i++) {
         const r = list[i];
         if (minAmount && !(r.amount > minAmount)) continue;
-        const d = anchor.getRangeTo(r);
+        const p = r.pos || r;
+        const d = Math.max(Math.abs(p.x - ax), Math.abs(p.y - ay));
         if (d < bestR) {
             best = r;
             bestR = d;
@@ -463,10 +540,18 @@ function harvestPadPos(creep) {
 /** Haulers pick up at range 1. Sitting on the pad blocks the harvester. */
 function vacateHarvestPad(creep) {
     if (creep.memory && creep.memory.moveBlocked === Game.time) return false;
-    const remote = creep.memory.other && creep.memory.other.remoteRoom;
+    const other = creep.memory.other;
+    const remote = other && other.remoteRoom;
     if (remote && creep.room.name !== remote) return false;
-    const pad = harvestPadPos(creep);
-    if (!pad || pad.roomName !== creep.room.name || !creep.pos.isEqualTo(pad)) return false;
+    let pad;
+    if (other && other.pickupX != null && other.pickupY != null) {
+        if (creep.pos.x !== other.pickupX || creep.pos.y !== other.pickupY) return false;
+        pad = {x: other.pickupX, y: other.pickupY, roomName: creep.room.name};
+    } else {
+        pad = harvestPadPos(creep);
+        if (!pad || pad.roomName !== creep.room.name) return false;
+        if (creep.pos.x !== pad.x || creep.pos.y !== pad.y) return false;
+    }
     const dir = findYieldDirection(creep, pad);
     if (!dir) return false;
     creep.move(dir);
@@ -502,24 +587,6 @@ function repairRouteRoad(creep) {
     if (!creep.hasActiveBodyparts(WORK) || !creep.store[RESOURCE_ENERGY]) return;
     const road = creep.pos.checkForRoad && creep.pos.checkForRoad();
     if (road && road.hits < road.hitsMax) creep.repair(road);
-}
-
-function liveColonyLink(id) {
-    if (!id) return null;
-    const obj = Game.getObjectById(id);
-    if (!obj || obj.structureType !== STRUCTURE_LINK || !obj.store) return null;
-    if (obj.isActive && !obj.isActive()) return null;
-    return obj;
-}
-
-/** Controller pad is the dump until hub/controller links and a hub manager exist. */
-function colonyControllerPadDump(colony) {
-    if (!colony || !colony.controller || colony.controller.level >= 8) return null;
-    if (liveColonyLink(colony.memory && colony.memory.controllerLink)) return null;
-    if (liveColonyLink(colony.memory && colony.memory.hubLink) && hasLiveHubManager(colony)) return null;
-    const pad = global.resolveControllerContainer && global.resolveControllerContainer(colony);
-    if (!pad || !pad.store || pad.store.getFreeCapacity(RESOURCE_ENERGY) <= 0) return null;
-    return pad;
 }
 
 function isRemoteDumpTarget(colony, dest, exitLinkId) {
@@ -603,7 +670,6 @@ function dropOff(creep) {
     const colony = Game.rooms[memory.colony];
     if (!colony) return;
 
-    // Check for protoStorage
     if (colony.memory.protoStorage) colony.protoStorage = Game.getObjectById(colony.memory.protoStorage);
 
     if (storeSum > creep.store[RESOURCE_ENERGY]) {
@@ -622,34 +688,33 @@ function dropOff(creep) {
         }
     }
 
+    const warehouse = resolveColonyWarehouse(colony);
     const pad = colonyControllerPadDump(colony);
+    const preferPad = !!(pad && shouldPreferControllerPad(colony, warehouse));
+
     if (memory.storageDestination) {
         const dest = Game.getObjectById(memory.storageDestination);
-        const stickyWarehouse = dest && (
-            (colony.storage && dest.id === colony.storage.id)
-            || (colony.terminal && dest.id === colony.terminal.id)
-            || (colony.protoStorage && dest.id === colony.protoStorage.id)
-        );
-        if (!(pad && stickyWarehouse)
+        const destIsPad = pad && dest && dest.id === pad.id;
+        const destIsWarehouse = warehouse && dest && dest.id === warehouse.id;
+        const keep = dest
+            && dest.store
+            && dest.store.getFreeCapacity(RESOURCE_ENERGY) > 0
             && isRemoteDumpTarget(colony, dest, memory.exitLink)
-            && dest.store.getFreeCapacity(RESOURCE_ENERGY) > 0) return;
+            && !(destIsPad && !preferPad)
+            && !(destIsWarehouse && preferPad);
+        if (keep) return;
         memory.storageDestination = undefined;
     }
-    if (pad) {
+    if (preferPad) {
         memory.storageDestination = pad.id;
         return;
     }
-
-    if (colony.storage && colony.storage.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
-        memory.storageDestination = colony.storage.id;
-    } else if (colony.terminal && colony.terminal.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
-        memory.storageDestination = colony.terminal.id;
-    } else if (colony.protoStorage && colony.protoStorage.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
-        memory.storageDestination = colony.protoStorage.id;
-    } else {
-        const dump = colony.storage || colony.terminal || colony.protoStorage;
-        if (dump) creep.shibMove(dump, {range: 1});
+    if (warehouse) {
+        memory.storageDestination = warehouse.id;
+        return;
     }
+    // No warehouse: fill spawn/extensions (then the pad via haulerDelivery).
+    if (creep.room.name === colony.name) creep.haulerDelivery();
 }
 
 function safemodeGeneration(creep) {

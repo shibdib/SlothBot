@@ -7,8 +7,6 @@ const {
     isSkRoom,
     routeHasBuiltRoads,
     maxBodyNonMoveParts,
-    getHaulersBySource,
-    countQueuedHaulersForSource,
     remoteSourcePadBuilt,
     remoteHaulerMinCarry,
 } = require('bodyHelpers');
@@ -120,9 +118,6 @@ const builders = {
         const remoteRoomName = gen.creepInfo.other.remoteRoom;
         if (!remoteRoomName) return false;
         const sourceId = gen.creepInfo.other.source;
-        const otherAssignedHaulers = getHaulersBySource()[sourceId] || [];
-        const {haulerCarryCapacity} = require('spawnCounts');
-        const currentHaulingCapacity = _.sum(otherAssignedHaulers, haulerCarryCapacity);
 
         const fullRouteHasRoads = routeHasBuiltRoads(gen.room.name, remoteRoomName);
         const padBuilt = remoteSourcePadBuilt(sourceId);
@@ -130,12 +125,11 @@ const builders = {
         // harvester used to drip the 5k site; haulers were full-size and late.
         const work = (padBuilt && gen.room.level >= 7) ? 1 : 0;
         const minCarryParts = remoteHaulerMinCarry(gen.room.level, fullRouteHasRoads, padBuilt);
-        const queuedHaulers = countQueuedHaulersForSource(gen.room.name, sourceId);
-        const queuedCapacity = queuedHaulers * minCarryParts * CARRY_CAPACITY;
         const harvestAmount = gen.creepInfo.other.harvestAmount || 0;
-        const carryDeficit = Math.max(0, harvestAmount - currentHaulingCapacity - queuedCapacity);
-        const desiredCarry = carryDeficit > 0
-            ? Math.max(minCarryParts, Math.ceil(carryDeficit / CARRY_CAPACITY))
+        // Each body tries to cover the full round-trip need (capped at max).
+        // Fair-share vs pipeline diluted SK haulers to 25 CARRY when 32 was free.
+        const desiredCarry = harvestAmount > 0
+            ? Math.max(minCarryParts, Math.ceil(harvestAmount / CARRY_CAPACITY))
             : minCarryParts;
 
         let carry, halfMove;
@@ -149,7 +143,7 @@ const builders = {
         carry = Math.min(carry, desiredCarry);
 
         const maxNonMove = maxBodyNonMoveParts(!!halfMove);
-        const maxCarry = gen.room.level >= 7
+        const maxCarry = gen.room.level >= 6
             ? Math.max(1, maxNonMove - (work || 0))
             : gen.room.level * 2;
         carry = Math.min(carry, maxCarry);

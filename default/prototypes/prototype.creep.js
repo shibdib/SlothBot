@@ -29,11 +29,13 @@ const {
     pathIsSameRoomDetour,
     clearTrailerTowState
 } = require('pathUtils');
+const {findYieldDirection, markMoveBlocked, isTileWalkable} = require('pathTraffic');
 const {stepInlandOffExit, isSquadCreep} = require('pathFormation');
 const {skInShot, skStepOut} = require('pathMatrix');
 const {
     roomCanBurnSurplus, roomCanFillNuker, ENERGY_ACCRUAL_FLOOR, noteNukerEnergyDeposit, roomHasPositiveFlow,
     RCL8_CONTROLLER_LINK_MIN, towerFillFloor, closestTowerUnder, lowestTowerUnder,
+    shouldPreferControllerPad, resolveColonyWarehouse, colonyControllerPadDump,
 } = require('spawnFlow');
 const {isOptionalSiegeBoost} = require('bodySiegeBoosts');
 const {hasLiveHubManager} = require('spawnHub');
@@ -500,8 +502,7 @@ function parkTileScore(pos, hub, room, ignoreId, goal) {
     if (pos.checkForObstacleStructure && pos.checkForObstacleStructure()) return -Infinity;
     if (pos.isExit && pos.isExit()) return -Infinity;
     if (pos.checkIfOutOfBounds && pos.checkIfOutOfBounds()) return -Infinity;
-    const occupant = pos.checkForCreep && pos.checkForCreep();
-    if (occupant && occupant.id !== ignoreId) return -Infinity;
+    if (!isTileWalkable(pos, ignoreId)) return -Infinity;
     let score = 0;
     if (hub) score += pos.getRangeTo(hub) * 10;
     if (goal) score += (thisRangeDelta(pos, goal, hub)) * 8;
@@ -732,7 +733,14 @@ Object.defineProperty(Creep.prototype, "idle", {
                     delete heap.idleSet;
                     return 0;
                 }
-                return this.moveRandom();
+                const dir = findYieldDirection(this, this.pos);
+                if (dir) {
+                    this.move(dir);
+                    markMoveBlocked(this);
+                } else {
+                    this.moveRandom();
+                }
+                return heap.idle || 1;
             } else {
                 heap.idleSet = true;
             }
@@ -765,6 +773,7 @@ Creep.prototype.idleFor = function (ticks = 0) {
     if (this.hits < this.hitsMax && this.hasActiveBodyparts(HEAL)) return this.heal(this);
     if (ticks > 0) {
         this.idle = Game.time + ticks;
+        clearShibMove(this);
     } else {
         const heap = creepIdleState(this);
         delete heap.idle;
@@ -929,6 +938,12 @@ function hungryFillIndex(room) {
         for (const key in hungryFillCache) delete hungryFillCache[key];
     }
     if (hungryFillCache[room.name] !== undefined) return hungryFillCache[room.name];
+    // energyAvailable already counts spawn+extension energy. A full room has
+    // an empty 3x3 index — skip the 60-extension walk.
+    if ((room.energyAvailable || 0) >= (room.energyCapacityAvailable || 0)) {
+        hungryFillCache[room.name] = null;
+        return null;
+    }
     const map = {};
     let n = 0;
     const add = (s) => {
@@ -1023,6 +1038,88 @@ Creep.prototype.withdrawResource = function (destination = undefined, resourceTy
     return false;
 };
 
+function energyTargetCounts(room) {
+    if (room._energyTargetCounts && room._energyTargetCountsTick === Game.time) {
+        return room._energyTargetCounts;
+    }
+    const counts = Object.create(null);
+    const myCreeps = room.myCreeps || [];
+    for (let i = 0; i < myCreeps.length; i++) {
+        const dest = myCreeps[i].memory && myCreeps[i].memory.energyDestination;
+        if (dest) counts[dest] = (counts[dest] || 0) + 1;
+    }
+    room._energyTargetCounts = counts;
+    room._energyTargetCountsTick = Game.time;
+    return counts;
+}
+
+function closestByRange(pos, list) {
+    let best = null;
+    let bestR = Infinity;
+    for (let i = 0; i < list.length; i++) {
+        const obj = list[i];
+        const p = obj.pos || obj;
+        const r = Math.max(Math.abs(pos.x - p.x), Math.abs(pos.y - p.y));
+        if (r < bestR) {
+            bestR = r;
+            best = obj;
+        }
+    }
+    return best;
+}
+
+/** Dropped / piles / pads / links with energy, once per room per tick. */
+function energyPickupIndex(room) {
+    if (room._energyPickupTick === Game.time) return room._energyPickup;
+    room._energyPickupTick = Game.time;
+
+    const piles = roomEnergyPiles(room);
+    const dropped = room.droppedEnergy || [];
+    const sources = room.sources || [];
+    const sourcePadIds = Object.create(null);
+    const containers = [];
+    const roomContainers = room.containers || [];
+    for (let i = 0; i < roomContainers.length; i++) {
+        const s = roomContainers[i];
+        if (!s || !s.store || !(s.store[RESOURCE_ENERGY] > 0)) continue;
+        containers.push(s);
+        for (let j = 0; j < sources.length; j++) {
+            if (s.pos.isNearTo(sources[j])) {
+                sourcePadIds[s.id] = 1;
+                break;
+            }
+        }
+    }
+    const links = [];
+    const roomLinks = room.links || [];
+    for (let i = 0; i < roomLinks.length; i++) {
+        const s = roomLinks[i];
+        if (s && s.store && s.store[RESOURCE_ENERGY] > 0) links.push(s);
+    }
+    const ctrlContainer = global.resolveControllerContainer && global.resolveControllerContainer(room);
+    const protoStorage = room.memory && room.memory.protoStorage
+        ? Game.getObjectById(room.memory.protoStorage) : undefined;
+
+    room._energyPickup = {
+        piles,
+        dropped,
+        containers,
+        links,
+        sourcePadIds,
+        factory: factoryUnpackingEnergy(room) ? room.factory : null,
+        protoStorage,
+        storageEnergy: room.storage ? (room.storage.store[RESOURCE_ENERGY] || 0) : 0,
+        terminalEnergy: room.terminal ? (room.terminal.store[RESOURCE_ENERGY] || 0) : 0,
+        includeContainers: !room.storage || ((room.myCreeps && room.myCreeps.length) < 4) || (room.energyState || 0) < 2,
+        includeLinks: (room.energyState || 0) < 2,
+        ctrlContainerId: ctrlContainer && ctrlContainer.id,
+        hubLink: room.memory && room.memory.hubLink ? Game.getObjectById(room.memory.hubLink) : null,
+        controllerLink: room.memory && room.memory.controllerLink ? Game.getObjectById(room.memory.controllerLink) : null,
+        hubManaged: hasLiveHubManager(room),
+    };
+    return room._energyPickup;
+}
+
 Creep.prototype.locateEnergy = function (room = this.room) {
     if (this.memory.energyDestination) {
         const dest = Game.getObjectById(this.memory.energyDestination);
@@ -1039,21 +1136,8 @@ Creep.prototype.locateEnergy = function (room = this.room) {
     }
 
     const freeCapacity = this.store.getFreeCapacity();
-    const myCreeps = room.myCreeps;
-    let potentialEnergy = [];
-
-    if (!room._energyTargetCounts || room._energyTargetCountsTick !== Game.time) {
-        const counts = Object.create(null);
-        for (let i = 0; i < myCreeps.length; i++) {
-            const c = myCreeps[i];
-            const dest = c.memory && c.memory.energyDestination;
-            if (dest) counts[dest] = (counts[dest] || 0) + 1;
-        }
-        room._energyTargetCounts = counts;
-        room._energyTargetCountsTick = Game.time;
-    }
-    const targetCounts = room._energyTargetCounts;
-    const myCreepsFilter = (destinationId) => targetCounts[destinationId] || 0;
+    const targetCounts = energyTargetCounts(room);
+    const claimed = (id) => targetCounts[id] || 0;
     const claimEnergy = (id) => {
         this.memory.energyDestination = id;
         if (id) targetCounts[id] = (targetCounts[id] || 0) + 1;
@@ -1061,17 +1145,21 @@ Creep.prototype.locateEnergy = function (room = this.room) {
     };
 
     const isAlliedRoom = room.controller && room.controller.owner && !room.controller.my;
-
     if (isAlliedRoom) {
         if (room.controller.safeMode) return false;
-        for (let i = 0; i < room.droppedEnergy.length; i++) {
-            const r = room.droppedEnergy[i];
-            if (r.amount >= (myCreepsFilter(r.id) + 1) * (freeCapacity * 0.5)) potentialEnergy.push(r);
+        const potentialEnergy = [];
+        const dropped = room.droppedEnergy || [];
+        for (let i = 0; i < dropped.length; i++) {
+            const r = dropped[i];
+            if (r.amount >= (claimed(r.id) + 1) * (freeCapacity * 0.5)) potentialEnergy.push(r);
         }
-        if (room.storage && !room.storage.pos.checkForRampart(true) && room.storage.store[RESOURCE_ENERGY] > 0) potentialEnergy.push(room.storage);
-        if (room.terminal && !room.terminal.pos.checkForRampart(true) && room.terminal.store[RESOURCE_ENERGY] > TERMINAL_ENERGY_BUFFER) potentialEnergy.push(room.terminal);
-
-        const closest = this.pos.findClosestByRange(potentialEnergy);
+        if (room.storage && !room.storage.pos.checkForRampart(true) && room.storage.store[RESOURCE_ENERGY] > 0) {
+            potentialEnergy.push(room.storage);
+        }
+        if (room.terminal && !room.terminal.pos.checkForRampart(true) && room.terminal.store[RESOURCE_ENERGY] > TERMINAL_ENERGY_BUFFER) {
+            potentialEnergy.push(room.terminal);
+        }
+        const closest = closestByRange(this.pos, potentialEnergy);
         if (closest) return claimEnergy(closest.id);
         return false;
     }
@@ -1098,7 +1186,12 @@ Creep.prototype.locateEnergy = function (room = this.room) {
         }
     }
 
-    if (!room.storage && room.controller && room.controller.my && !NO_REMOTE_HAULER_PICKUP.has(this.memory.role)) {
+    const idx = energyPickupIndex(room);
+    const role = this.memory.role;
+    const potentialEnergy = [];
+
+    if (!room.storage && room.controller && room.controller.my && !NO_REMOTE_HAULER_PICKUP.has(role)) {
+        const myCreeps = room.myCreeps;
         for (let i = 0; i < myCreeps.length; i++) {
             const c = myCreeps[i];
             if ((c.memory.role === 'remoteHauler' || c.memory.role === 'powerHauler') && c.store[RESOURCE_ENERGY] > 0 && !c.memory.storageDestination && c.pos.getRangeTo(room.controller) <= 10) {
@@ -1107,13 +1200,12 @@ Creep.prototype.locateEnergy = function (room = this.room) {
         }
     }
 
-    if (this.memory.role === 'hauler') {
-        if (factoryUnpackingEnergy(room)) return claimEnergy(room.factory.id);
-        const hubLink = Game.getObjectById(room.memory.hubLink);
-        const hubManaged = hasLiveHubManager(room);
-        if (!hubManaged && hubLink && hubLink.store[RESOURCE_ENERGY] > 0) {
+    if (role === 'hauler') {
+        if (idx.factory) return claimEnergy(idx.factory.id);
+        const hubLink = idx.hubLink;
+        if (!idx.hubManaged && hubLink && hubLink.store[RESOURCE_ENERGY] > 0) {
             const upgrader = stationaryUpgrader(room);
-            const controllerLink = Game.getObjectById(room.memory.controllerLink);
+            const controllerLink = idx.controllerLink;
             const controllerEnergy = controllerLink ? controllerLink.store[RESOURCE_ENERGY] : 0;
             const hubEnergy = hubLink.store[RESOURCE_ENERGY];
             let preferHub = !room.storage || room.energyState <= 2 || !upgrader || !controllerLink ||
@@ -1127,60 +1219,52 @@ Creep.prototype.locateEnergy = function (room = this.room) {
         }
     }
 
-    const piles = roomEnergyPiles(room);
-    for (let i = 0; i < piles.length; i++) potentialEnergy.push(piles[i]);
-    if (factoryUnpackingEnergy(room)) potentialEnergy.push(room.factory);
+    for (let i = 0; i < idx.piles.length; i++) potentialEnergy.push(idx.piles[i]);
+    if (idx.factory) potentialEnergy.push(idx.factory);
 
-    if (this.memory.role !== 'shuttle') {
-        const protoStorage = room.memory.protoStorage ? Game.getObjectById(room.memory.protoStorage) : undefined;
-        const storageEnergy = room.storage ? (room.storage.store[RESOURCE_ENERGY] || 0) : 0;
-        const terminalEnergy = room.terminal ? (room.terminal.store[RESOURCE_ENERGY] || 0) : 0;
-        const pullStockpile = this.memory.role !== 'hauler' || haulerNeedsStockpileEnergy(room);
+    if (role !== 'shuttle') {
+        const pullStockpile = role !== 'hauler' || haulerNeedsStockpileEnergy(room);
         // storageEnergy > 0 is required: `0 > terminalEnergy - BUFFER` is true whenever the terminal is below the buffer.
-        if (pullStockpile && storageEnergy > 0 && storageEnergy > (room.terminal ? terminalEnergy - TERMINAL_ENERGY_BUFFER : 0)) {
+        if (pullStockpile && idx.storageEnergy > 0 && idx.storageEnergy > (room.terminal ? idx.terminalEnergy - TERMINAL_ENERGY_BUFFER : 0)) {
             potentialEnergy.push(room.storage);
-        } else if (pullStockpile && terminalEnergy > TERMINAL_ENERGY_BUFFER) {
+        } else if (pullStockpile && idx.terminalEnergy > TERMINAL_ENERGY_BUFFER) {
             potentialEnergy.push(room.terminal);
-        } else if (pullStockpile && protoStorage && protoStorage.store[RESOURCE_ENERGY] > 0) {
-            potentialEnergy.push(protoStorage);
+        } else if (pullStockpile && idx.protoStorage && idx.protoStorage.store[RESOURCE_ENERGY] > 0) {
+            potentialEnergy.push(idx.protoStorage);
         }
     }
 
-    const filterPenalty = this.memory.role === 'drone' ? 2 : 1;
-    for (let i = 0; i < room.droppedEnergy.length; i++) {
-        const r = room.droppedEnergy[i];
-        if (r.amount >= (myCreepsFilter(r.id) + filterPenalty) * (freeCapacity * 0.25)) potentialEnergy.push(r);
+    const filterPenalty = role === 'drone' ? 2 : 1;
+    for (let i = 0; i < idx.dropped.length; i++) {
+        const r = idx.dropped[i];
+        if (r.amount >= (claimed(r.id) + filterPenalty) * (freeCapacity * 0.25)) potentialEnergy.push(r);
     }
 
-    if (CONTAINER_ENERGY_ROLES.has(this.memory.role) || !room.storage
-        || room.myCreeps.length < 4 || (room.energyState || 0) < 2) {
-        const ctrlContainer = global.resolveControllerContainer(room);
-        const skipSourcePads = this.memory.role === 'remoteBuilder' || this.memory.role === 'roadBuilder';
-        const containers = room.containers;
+    if (CONTAINER_ENERGY_ROLES.has(role) || idx.includeContainers) {
+        const skipSourcePads = role === 'remoteBuilder' || role === 'roadBuilder';
+        const containers = idx.containers;
         for (let i = 0; i < containers.length; i++) {
             const s = containers[i];
-            if ((s.id !== (ctrlContainer && ctrlContainer.id) || room.level === 8) && s.store[RESOURCE_ENERGY] > 0) {
-                if (skipSourcePads && isSourceAdjacentContainer(room, s) && (s.store[RESOURCE_ENERGY] || 0) < 1600) continue;
-                if (!myCreepsFilter(s.id) || s.store[RESOURCE_ENERGY] > (myCreepsFilter(s.id) + 1) * (freeCapacity * 0.5)) {
-                    potentialEnergy.push(s);
-                }
+            if (s.id === idx.ctrlContainerId && room.level !== 8) continue;
+            if (skipSourcePads && idx.sourcePadIds[s.id] && (s.store[RESOURCE_ENERGY] || 0) < 1600) continue;
+            if (!claimed(s.id) || s.store[RESOURCE_ENERGY] > (claimed(s.id) + 1) * (freeCapacity * 0.5)) {
+                potentialEnergy.push(s);
             }
         }
     }
 
-    if ((room.energyState || 0) < 2) {
-        const hubManaged = this.memory.role === 'hauler' && hasLiveHubManager(room);
-        potentialEnergy = potentialEnergy.concat(room.links.filter(s => {
-            if (!s.store[RESOURCE_ENERGY]) return false;
-            if (hubManaged && s.id === room.memory.hubLink) return false;
-            return true;
-        }));
+    if (idx.includeLinks) {
+        const skipHub = role === 'hauler' && idx.hubManaged;
+        const hubId = room.memory && room.memory.hubLink;
+        for (let i = 0; i < idx.links.length; i++) {
+            const s = idx.links[i];
+            if (skipHub && s.id === hubId) continue;
+            potentialEnergy.push(s);
+        }
     }
 
-    if (potentialEnergy.length) {
-        const closest = this.pos.findClosestByRange(potentialEnergy);
-        if (closest) return claimEnergy(closest.id);
-    }
+    const closest = closestByRange(this.pos, potentialEnergy);
+    if (closest) return claimEnergy(closest.id);
     return false;
 };
 
@@ -1301,8 +1385,11 @@ Creep.prototype.haulerDelivery = function () {
         } else {
             delete this.memory.haulerGroup;
         }
-        this.memory.storageDestination = this.pos.findClosestByRange(targets).id;
-        return true;
+        const spawnTarget = closestByRange(this.pos, targets);
+        if (spawnTarget) {
+            this.memory.storageDestination = spawnTarget.id;
+            return true;
+        }
     }
 
     const hubLink = Game.getObjectById(this.room.memory.hubLink);
@@ -1336,19 +1423,20 @@ Creep.prototype.haulerDelivery = function () {
     }
 
     if (!this.room.memory.controllerLink && (rcl < 8 || roomCanBurnSurplus(this.room))) {
-        const controllerContainer = global.resolveControllerContainer(this.room);
-        if (controllerContainer) {
-            const free = controllerContainer.store.getFreeCapacity(RESOURCE_ENERGY) || 0;
-            // Pre-storage: keep topping the pad. >200 free left haulers full
-            // while 5W could not drain 2000 and drops piled at the sources.
-            const minFree = (this.room.storage || this.room.terminal) ? 200 : 0;
-            if (free > minFree) targets.push(controllerContainer);
+        const warehouse = resolveColonyWarehouse(this.room);
+        if (shouldPreferControllerPad(this.room, warehouse)) {
+            const pad = colonyControllerPadDump(this.room);
+            if (pad) {
+                const free = pad.store.getFreeCapacity(RESOURCE_ENERGY) || 0;
+                const minFree = (this.room.storage || this.room.terminal) ? 200 : 0;
+                if (free > minFree) targets.push(pad);
+            }
         }
     }
 
     if (this.room.terminal && this.room.terminal.store.getFreeCapacity() > this.store[RESOURCE_ENERGY] && this.room.terminal.store.getUsedCapacity(RESOURCE_ENERGY) < terminalEnergyTarget()) targets.push(this.room.terminal);
 
-    let target = this.pos.findClosestByRange(targets);
+    let target = closestByRange(this.pos, targets);
     if (target) {
         this.memory.storageDestination = target.id;
         return true;

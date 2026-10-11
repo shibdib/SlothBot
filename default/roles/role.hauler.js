@@ -34,7 +34,6 @@ class RoleHauler {
     }
 
     findResource() {
-        if (!this.creep.memory.energyDestination) this.creep.clearShibMove();
         if (this.creep.locateEnergy()) {
             this.creep.withdrawResource()
         } else {

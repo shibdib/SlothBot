@@ -376,7 +376,12 @@ RoomPosition.prototype.checkForRampart = function (active = undefined) {
  * @returns {*}
  */
 RoomPosition.prototype.checkForBarrierStructure = function () {
-    return _.find(lookStructuresAt(this), (s) => s.structureType === STRUCTURE_RAMPART || s.structureType === STRUCTURE_WALL);
+    const structures = lookStructuresAt(this);
+    for (let i = 0; i < structures.length; i++) {
+        const t = structures[i].structureType;
+        if (t === STRUCTURE_RAMPART || t === STRUCTURE_WALL) return structures[i];
+    }
+    return undefined;
 };
 
 /**

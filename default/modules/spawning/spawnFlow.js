@@ -130,6 +130,42 @@ function roomHasActivePowerSpawn(room) {
     return true;
 }
 
+function storeAmt(store, resource) {
+    return (store && store[resource]) || 0;
+}
+
+function roomStoreAmount(room, resource) {
+    if (!room) return 0;
+    return storeAmt(room.storage && room.storage.store, resource)
+        + storeAmt(room.terminal && room.terminal.store, resource)
+        + storeAmt(room.factory && room.factory.store, resource);
+}
+
+/** energyState 3 without warehouseBag / ally-request side effects. */
+function roomLooksEnergyRich(room) {
+    if (!room) return false;
+    if (room._spawnEnergyState !== undefined) return room._spawnEnergyState >= 3;
+    if (room._energyStateTick === Game.time && room._energyStateCached != null) {
+        return room._energyStateCached >= 3;
+    }
+    if (room._usableEnergyTick === Game.time && room._usableEnergyState != null) {
+        return room._usableEnergyState >= 3;
+    }
+    const energy = roomStoreAmount(room, RESOURCE_ENERGY);
+    const bats = roomStoreAmount(room, RESOURCE_BATTERY);
+    const equiv = energy + Math.floor((bats / 50) * 600 * 0.9);
+    let target = 0;
+    try {
+        const profile = require('module.colonyProfile');
+        target = (profile.stockpileTarget && profile.stockpileTarget(room))
+            || (profile.rawEnergyTarget && profile.rawEnergyTarget(room))
+            || 0;
+    } catch (e) { /* profile unavailable */
+    }
+    if (!(target > 0)) return equiv > 250000;
+    return equiv > target * 1.5;
+}
+
 let powerSinkTick = -1;
 let powerHoldNames = null;
 let powerProcessNames = null;
@@ -162,7 +198,7 @@ function refreshPowerSinks() {
     for (let i = 0; i < names.length; i++) {
         const room = Game.rooms[names[i]];
         if (!room || !room.terminal || !roomHasActivePowerSpawn(room)) continue;
-        const surplus = (spawnEnergyState(room) || 0) >= 3;
+        const surplus = roomLooksEnergyRich(room);
         if (isCore(room)) {
             holders.push(room.name);
             if (surplus) ready.push(room.name);
@@ -182,7 +218,7 @@ function refreshPowerSinks() {
         const room = Game.rooms[assigned[i]];
         if (!room || !roomHasActivePowerSpawn(room)) continue;
         assignedHold.push(assigned[i]);
-        if ((spawnEnergyState(room) || 0) >= 3) assignedReady.push(assigned[i]);
+        if (roomLooksEnergyRich(room)) assignedReady.push(assigned[i]);
     }
     // Operator on a power spawn: that room is the only sink. Do not burn
     // unbuffed spawns even if this one is energy-poor this tick.
@@ -197,8 +233,10 @@ function refreshPowerSinks() {
         powerProcessNames = new Set(holders.length ? ready : fallback);
     }
     let total = 0;
-    if (chosen.length && typeof getResourceTotal === 'function') {
-        total = getResourceTotal(RESOURCE_POWER) || 0;
+    if (chosen.length) {
+        for (let i = 0; i < names.length; i++) {
+            total += roomStoreAmount(Game.rooms[names[i]], RESOURCE_POWER);
+        }
     }
     if (!chosen.length || !(total > 0)) {
         powerSinkKeep = 0;
@@ -309,6 +347,60 @@ function lowestTowerUnder(room, floor) {
     return best;
 }
 
+function liveColonyLink(id) {
+    if (!id) return null;
+    const obj = Game.getObjectById(id);
+    if (!obj || obj.structureType !== STRUCTURE_LINK || !obj.store) return null;
+    if (obj.isActive && !obj.isActive()) return null;
+    return obj;
+}
+
+function colonyControllerPadDump(colony) {
+    if (!colony || !colony.controller || colony.controller.level >= 8) return null;
+    if (liveColonyLink(colony.memory && colony.memory.controllerLink)) return null;
+    try {
+        if (liveColonyLink(colony.memory && colony.memory.hubLink)
+            && require('spawnHub').hasLiveHubManager(colony)) return null;
+    } catch (e) { /* spawnHub optional at boot */
+    }
+    const pad = global.resolveControllerContainer && global.resolveControllerContainer(colony);
+    if (!pad || !pad.store || pad.store.getFreeCapacity(RESOURCE_ENERGY) <= 0) return null;
+    return pad;
+}
+
+function resolveColonyWarehouse(colony) {
+    if (!colony) return null;
+    if (colony.storage && colony.storage.store.getFreeCapacity(RESOURCE_ENERGY) > 0) return colony.storage;
+    if (colony.terminal && colony.terminal.store.getFreeCapacity(RESOURCE_ENERGY) > 0) return colony.terminal;
+    if (colony.memory && colony.memory.protoStorage) {
+        const proto = Game.getObjectById(colony.memory.protoStorage);
+        colony.protoStorage = proto;
+        if (proto && proto.store && proto.store.getFreeCapacity(RESOURCE_ENERGY) > 0) return proto;
+    }
+    return null;
+}
+
+function spawnEnergyHungry(colony) {
+    if (!colony) return false;
+    const cap = colony.energyCapacityAvailable || 0;
+    const avail = colony.energyAvailable || 0;
+    return cap > 0 && avail < cap * 0.85;
+}
+
+/**
+ * Controller pad only after spawn can refill and a small stockpile exists.
+ * Pre-link shuttle/remote dumps used to feed the pad while storage stayed empty.
+ */
+function shouldPreferControllerPad(colony, warehouse) {
+    if (!colony || !colonyControllerPadDump(colony)) return false;
+    if (spawnEnergyHungry(colony)) return false;
+    if (colony.storage || colony.terminal) return usableEnergyState(colony) >= 2;
+    if (warehouse && warehouse.store) {
+        return (warehouse.store[RESOURCE_ENERGY] || 0) >= CONTAINER_CAPACITY * 0.5;
+    }
+    return true;
+}
+
 module.exports = {
     ENERGY_ACCRUAL_FLOOR,
     RCL8_CONTROLLER_LINK_TARGET,
@@ -332,4 +424,8 @@ module.exports = {
     lowestTowerUnder,
     roomTowerThreat,
     markTowersEngaged,
+    colonyControllerPadDump,
+    resolveColonyWarehouse,
+    spawnEnergyHungry,
+    shouldPreferControllerPad,
 };

@@ -2149,6 +2149,7 @@ module.exports = {
     getLabRingRoadTiles,
     getConnectorRoadTiles: room => getRoadPlan(room).connector,
     getRoadTargets,
+    getOwnedExitGoal,
     findRoadPath,
     buildCostMatrix,
     pathTilesNeedRoads,

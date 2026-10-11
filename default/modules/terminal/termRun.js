@@ -44,6 +44,10 @@ Object.assign(TerminalControl.prototype, {
             Memory._banker.spendingAccount = getSpendingAccount();
         }
 
+        // Rebuild notes itself as ldgr on the market hub. Do not wrap it as
+        // tm.ldgr on the calling room — same 117 used to bill twice.
+        getLedger();
+
         const t0 = Game.cpu.getUsed();
         let hotTag = '';
         let hotCpu = 0;
@@ -55,13 +59,6 @@ Object.assign(TerminalControl.prototype, {
             }
         };
         try {
-        // 25-tick ledger TTL. executeTransfer clamps to live terminal.store,
-        // so a stale plan cannot oversend. Force-rebuild used to bill 50–78
-        // as ldgr whenever the hub (or a pressured hub on a 5-tick cadence) ran.
-            const tLdgr = Game.cpu.getUsed();
-        getLedger();
-            mark('ldgr', tLdgr);
-
         const hub = isMarketHub(roomName);
         const seasonNoMarket = typeof IS_SEASON !== 'undefined' && IS_SEASON;
         const globalOrders = seasonNoMarket ? [] : this.getGlobalOrders();

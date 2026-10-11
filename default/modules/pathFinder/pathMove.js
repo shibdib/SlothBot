@@ -33,6 +33,10 @@ const {
     attachRemoteDenialAvoid,
     filterAvoidedRooms,
     applySameRoomDetour,
+    allowSameRoomDetour,
+    sameRoomDetourRooms,
+    sameRoomSearchNeedsDetour,
+    SAME_ROOM_DETOUR_OPS,
 } = require('pathRoute');
 
 const {isSquadCreep, wouldEnterDest, posAfterMove, stepInlandOffExit} = require('pathFormation');
@@ -188,7 +192,7 @@ function applyLongDistanceHop(creep, origin, target, options) {
 
 const {getPath, cachePath, serializePath} = require('pathPathCache');
 
-const {getMatrix, skAdviseStep, skStepOut} = require('pathMatrix');
+const {getMatrix, skAdviseStep, skStepOut, roomIsSkName} = require('pathMatrix');
 
 const {
     creepWinsTraffic,
@@ -379,10 +383,21 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
         pathState.target.y !== target.y ||
         prevRange !== (options.range ?? 1);
     if (!pathState || targetChanged) {
-        pathState = setShibMove(creep, {});
         if (creep.memory) {
             delete creep.memory._mazeOpsRetry;
             delete creep.memory._pathRangeBump;
+        }
+        if (pathState && pathHeadsToward(creep, pathState, target, options.range ?? 1)) {
+            pathState.target = {x: target.x, y: target.y, roomName: target.roomName};
+            pathState.targetRoom = target.roomName;
+            if (!pathState.pathOptions) pathState.pathOptions = {};
+            pathState.pathOptions.range = options.range ?? 1;
+        } else {
+            const keptRoute = pathState && pathState.route;
+            const keptFull = pathState && pathState.fullRoute;
+            pathState = setShibMove(creep, {});
+            if (keptRoute) pathState.route = keptRoute;
+            if (keptFull) pathState.fullRoute = keptFull;
         }
     } else {
         const prevOff = pathState.pathOptions && pathState.pathOptions.offRoad;
@@ -459,6 +474,53 @@ function applySkAdvice(creep, pathInfo, advice) {
     return 'repath';
 }
 
+const DIR_DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+const DIR_DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+
+function stepXY(pos, dir) {
+    if (!pos || !dir) return null;
+    const x = pos.x + DIR_DX[dir];
+    const y = pos.y + DIR_DY[dir];
+    if (x < 0 || x > 49 || y < 0 || y > 49) return null;
+    return {x, y, roomName: pos.roomName};
+}
+
+/** Next cached step still closes on `target` — keep the path, skip a search. */
+function pathHeadsToward(creep, pathState, target, range) {
+    if (!creep || !creep.pos || !target || !pathState || !pathState.path) return false;
+    const dir = parseInt(pathState.path[0], 10);
+    if (!dir) return false;
+    const next = stepXY(creep.pos, dir);
+    if (!next) {
+        return !!(pathState.target && pathState.target.roomName === target.roomName
+            && target.roomName !== creep.pos.roomName);
+    }
+    if (target.roomName !== creep.pos.roomName) {
+        return !!(pathState.target && pathState.target.roomName === target.roomName);
+    }
+    const cur = Math.max(Math.abs(creep.pos.x - target.x), Math.abs(creep.pos.y - target.y));
+    if (cur <= range) return false;
+    const nxt = Math.max(Math.abs(next.x - target.x), Math.abs(next.y - target.y));
+    return nxt < cur;
+}
+
+function skipBarrierLook(room, options) {
+    if (options && options.tunnel) return false;
+    if (room && room.controller && room.controller.my) return true;
+    const intel = typeof INTEL !== 'undefined' ? INTEL[room && room.name] : undefined;
+    if (!intel || !intel.owner) return false;
+    if (typeof FRIENDLIES_SET !== 'undefined' && FRIENDLIES_SET) return FRIENDLIES_SET.has(intel.owner);
+    return typeof FRIENDLIES !== 'undefined' && FRIENDLIES.includes(intel.owner);
+}
+
+/** Parked miners, hubs, committed squads, hostiles: engine no-ops the step. */
+function occupantSkipBump(occupant) {
+    if (!occupant || !occupant.my) return true;
+    if (isParkedWorkTile(occupant)) return true;
+    if (occupant.memory && occupant.memory.grouped && !isHomeRoomYieldingSquad(occupant)) return true;
+    return false;
+}
+
 function executePath(creep, pathInfo, options, origin, heading, target) {
     if (!options.flee && heading && inRangeSameRoom(creep.pos, heading, options.range ?? 1)) {
         clearShibMove(creep);
@@ -468,17 +530,6 @@ function executePath(creep, pathInfo, options, origin, heading, target) {
 
     if (!pathInfo.path?.length) {
         return false;
-    }
-
-    const skDir = parseInt(pathInfo.path[0], 10);
-    if (skDir) {
-        const skNext = creep.pos.positionAtDirection(skDir);
-        const advice = skAdviseStep(creep, skNext, options);
-        if (advice) {
-            const acted = applySkAdvice(creep, pathInfo, advice);
-            if (acted === 'repath') return shibPath(creep, heading, pathInfo, origin, target || heading, options);
-            return true;
-        }
     }
 
     const posKey = `${creep.pos.x}.${creep.pos.y}.${creep.pos.roomName}`;
@@ -506,50 +557,62 @@ function executePath(creep, pathInfo, options, origin, heading, target) {
     const nextDirection = parseInt(pathInfo.path[0], 10);
     if (!nextDirection) return false;
 
-    const leavePos = posAfterMove(creep.pos, nextDirection);
-    const avoid = options.avoid && (Array.isArray(options.avoid) ? options.avoid : [options.avoid]);
-    if (leavePos && avoid && avoid.includes(leavePos.roomName)) {
-        clearShibMove(creep);
-        return false;
+    const nextXY = stepXY(creep.pos, nextDirection);
+    const intel = typeof INTEL !== 'undefined' ? INTEL[creep.room.name] : undefined;
+    if (nextXY && roomIsSkName(creep.room.name, intel)) {
+        const advice = skAdviseStep(creep, nextXY, options);
+        if (advice) {
+            const acted = applySkAdvice(creep, pathInfo, advice);
+            if (acted === 'repath') return shibPath(creep, heading, pathInfo, origin, target || heading, options);
+            return true;
+        }
     }
 
-    // Grouped duos/quads only enter dest via squadMove. Solo shibMove hops
-    // here are how a squad walked in 1-at-a-time chasing the leader.
-    const dest = creep.memory && creep.memory.destination;
-    if (dest && isSquadCreep(creep) && wouldEnterDest(creep.pos, nextDirection, dest)) {
-        clearShibMove(creep);
-        return false;
-    }
-    if (dest && creep.memory.operation === 'remoteDenial' && wouldEnterDest(creep.pos, nextDirection, dest)) {
-        clearShibMove(creep);
-        return false;
-    }
-
-    // Same-room path (combat, 25,25) must not wander out of dest — except a
-    // scored neighbor detour, whose next step is this portal.
-    const pathTargetRoom = pathInfo.target && pathInfo.target.roomName;
-    if (dest && creep.pos.roomName === dest && pathTargetRoom === dest && !pathInfo.sameRoomDetour) {
+    const mem = creep.memory;
+    const dest = mem && mem.destination;
+    if (!nextXY) {
         const leavePos = posAfterMove(creep.pos, nextDirection);
-        if (leavePos && leavePos.roomName !== dest) {
+        const avoid = options.avoid && (Array.isArray(options.avoid) ? options.avoid : [options.avoid]);
+        if (leavePos && avoid && avoid.includes(leavePos.roomName)) {
             clearShibMove(creep);
-            if (stepInlandOffExit(creep)) return true;
             return false;
         }
+        if (dest && isSquadCreep(creep) && wouldEnterDest(creep.pos, nextDirection, dest)) {
+            clearShibMove(creep);
+            return false;
+        }
+        if (dest && mem.operation === 'remoteDenial' && wouldEnterDest(creep.pos, nextDirection, dest)) {
+            clearShibMove(creep);
+            return false;
+        }
+        const pathTargetRoom = pathInfo.target && pathInfo.target.roomName;
+        if (dest && creep.pos.roomName === dest && pathTargetRoom === dest && !pathInfo.sameRoomDetour) {
+            if (leavePos && leavePos.roomName !== dest) {
+                clearShibMove(creep);
+                if (stepInlandOffExit(creep)) return true;
+                return false;
+            }
+        }
+        const exitMove = creep.move(nextDirection);
+        if (exitMove === OK || exitMove === ERR_TIRED || exitMove === ERR_BUSY) return true;
+        return false;
     }
 
-    const nextPos = creep.pos.positionAtDirection(nextDirection);
+    if (pathInfo.pathPosTime >= 2 && !skipBarrierLook(creep.room, options)) {
+        const nextPos = new RoomPosition(nextXY.x, nextXY.y, nextXY.roomName);
+        if (handleBarrier(creep, nextPos, options)) return true;
+    }
 
-    if (pathInfo.pathPosTime && handleBarrier(creep, nextPos, options)) return true;
-
-    if (nextPos && nextPos.roomName === creep.room.name) {
-        const occupant = tileOccupant(creep.room, nextPos, creep.id);
-        if (occupant && (!creep.memory || creep.memory.trailer !== occupant.id)) {
-            const standing = occupant.pos.x === nextPos.x && occupant.pos.y === nextPos.y
-                && occupant.pos.roomName === nextPos.roomName;
-            if (standing && creepBumping(creep, pathInfo, options)) return true;
-            // Bump/swap failed: still issue the path step. Engine follow/swap/no-op
-            // is how a hub ring keeps moving. Waiting here froze every reserved tile.
+    const occupant = tileOccupant(creep.room, nextXY, creep.id);
+    if (occupant && (!mem || mem.trailer !== occupant.id)) {
+        const standing = occupant.pos.x === nextXY.x && occupant.pos.y === nextXY.y
+            && occupant.pos.roomName === nextXY.roomName;
+        if (standing && !occupantSkipBump(occupant)
+            && creepBumping(creep, pathInfo, options, nextDirection, nextXY, occupant)) {
+            return true;
         }
+        // Bump/swap failed or unbumpable: still issue the path step. Engine
+        // follow/swap/no-op is how a hub ring keeps moving.
     }
 
     const moveResult = creep.move(nextDirection);
@@ -563,7 +626,9 @@ function executePath(creep, pathInfo, options, origin, heading, target) {
 function handleBarrier(creep, nextPos, options) {
     if (!nextPos) return false;
     const barrier = nextPos.checkForBarrierStructure();
-    if (!barrier || (INTEL[nextPos.roomName]?.owner && FRIENDLIES.includes(INTEL[nextPos.roomName].owner))) return false;
+    const owner = INTEL[nextPos.roomName] && INTEL[nextPos.roomName].owner;
+    if (!barrier || (owner && ((typeof FRIENDLIES_SET !== 'undefined' && FRIENDLIES_SET && FRIENDLIES_SET.has(owner))
+        || (typeof FRIENDLIES !== 'undefined' && FRIENDLIES.includes(owner))))) return false;
 
     if (options.tunnel || creep.hasActiveBodyparts(ATTACK) || creep.hasActiveBodyparts(WORK) || creep.hasActiveBodyparts(RANGED_ATTACK)) {
         creep.memory.barrierClearing = barrier.id;
@@ -590,21 +655,24 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
 
     // Early exit for adjacent same-room targets
     if (origin.roomName === target.roomName && creep.pos.isNearTo(heading)) {
-        const advice = skAdviseStep(creep, target, options);
-        if (advice === 'out') {
-            skStepOut(creep);
-            clearShibMove(creep);
-            return true;
+        const adjIntel = typeof INTEL !== 'undefined' ? INTEL[creep.room.name] : undefined;
+        if (roomIsSkName(creep.room.name, adjIntel)) {
+            const advice = skAdviseStep(creep, target, options);
+            if (advice === 'out') {
+                skStepOut(creep);
+                clearShibMove(creep);
+                return true;
+            }
+            if (advice === 'hold' || advice === 'repath') return true;
         }
-        if (advice === 'hold' || advice === 'repath') return true;
         const dir = creep.pos.getDirectionTo(heading);
-        const nextPos = dir ? creep.pos.positionAtDirection(dir) : null;
-        if (nextPos && nextPos.roomName === creep.room.name) {
-            const occupant = findOccupyingCreep(creep.room, nextPos, creep.id);
-            if (occupant && (!creep.memory || creep.memory.trailer !== occupant.id)) {
-                // Range-0 onto a parked creep: bump/swap. A raw move() is dropped
-                // by the engine when the occupant is idle, so the hauler never yields.
-                if (creepBumping(creep, {path: String(dir)}, options)) return true;
+        const nextXY = dir ? stepXY(creep.pos, dir) : null;
+        if (nextXY) {
+            const occupant = findOccupyingCreep(creep.room, nextXY, creep.id);
+            if (occupant && (!creep.memory || creep.memory.trailer !== occupant.id)
+                && !occupantSkipBump(occupant)
+                && creepBumping(creep, {path: String(dir)}, options, dir, nextXY, occupant)) {
+                return true;
             }
         }
         clearShibMove(creep);
@@ -685,6 +753,19 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
     }
     allowedRooms = filterAvoidedRooms(allowedRooms, options, [origin.roomName, target.roomName]);
 
+    const detourPending = !!(creep.memory && creep.memory._sameRoomDetourPending
+        && creep.memory._sameRoomDetourPending >= Game.time - 2
+        && origin.roomName === target.roomName);
+    if (detourPending) {
+        const detourRooms = sameRoomDetourRooms(origin.roomName, options);
+        if (detourRooms.length >= 2) {
+            allowedRooms = detourRooms;
+            options.sameRoomDetour = true;
+            options.sameRoomDetourRooms = detourRooms;
+        }
+        delete creep.memory._sameRoomDetourPending;
+    }
+
     const goals = options.hopGoals && options.hopGoals.length
         ? options.hopGoals
         : {pos: target, range: options.range};
@@ -704,19 +785,29 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
         }
         return result;
     };
-    // Same-room: stay in-room first. Neighbor corridors are a retry in
-    // applySameRoomDetour (incomplete or far longer than Chebyshev).
+    // Same-room: stay in-room first. Neighbor corridors retry next tick
+    // (applySameRoomDetour used to chain a second search this tick).
     // Multi-room: never cap below the allowed list (Math.min with maxRooms=7
     // used to abort 8+ room trips).
     let result = runSearch(
         allowedRooms,
-        options.maxOps,
-        origin.roomName === target.roomName
+        detourPending ? Math.max(options.maxOps || 0, SAME_ROOM_DETOUR_OPS) : options.maxOps,
+        origin.roomName === target.roomName && !detourPending
             ? 1
             : (allowedRooms.length ? allowedRooms.length + 2 : (options.maxRooms || 1)),
     );
-    result = applySameRoomDetour(origin, target, result, options, (rooms, maxOps) =>
-        runSearch(rooms, maxOps, rooms.length));
+    if (!detourPending
+        && allowSameRoomDetour(options, origin, target)
+        && sameRoomSearchNeedsDetour(origin, target, result)) {
+        const rooms = sameRoomDetourRooms(origin.roomName, options);
+        if (rooms.length >= 2) {
+            creep.memory._sameRoomDetourPending = Game.time;
+            pathInfo.target = {x: target.x, y: target.y, roomName: target.roomName};
+            pathInfo.targetRoom = target.roomName;
+            setShibMove(creep, pathInfo);
+            return false;
+        }
+    }
 
     if (!result.incomplete) {
         pathInfo.target = {x: target.x, y: target.y, roomName: target.roomName};
@@ -823,7 +914,7 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
 function nextPosFromPath(pathInfo, creep) {
     if (!pathInfo || !pathInfo.path || !pathInfo.path.length || !creep || !creep.pos) return null;
     const dir = parseInt(pathInfo.path[0], 10);
-    return dir ? creep.pos.positionAtDirection(dir) : null;
+    return dir ? stepXY(creep.pos, dir) : null;
 }
 
 function repathAroundCreeps(creep, heading, pathInfo, origin, target, options) {
@@ -860,19 +951,25 @@ function repathAroundCreeps(creep, heading, pathInfo, origin, target, options) {
  * Returns true only if this tick issued a move that can free progress.
  * Returns false so the caller can repath — never "succeed" while standing still.
  */
-function creepBumping(creep, pathInfo, options) {
+function creepBumping(creep, pathInfo, options, nextDirection, nextPosition, bumpCreep) {
     if (!pathInfo?.path?.length) return false;
 
-    const nextDirection = parseInt(pathInfo.path[0], 10);
-    if (!nextDirection) return false;
+    if (!nextDirection) {
+        nextDirection = parseInt(pathInfo.path[0], 10);
+        if (!nextDirection) return false;
+    }
 
-    const nextPosition = creep.pos.positionAtDirection(nextDirection);
-    if (!nextPosition) return false;
+    if (!nextPosition) {
+        nextPosition = stepXY(creep.pos, nextDirection);
+        if (!nextPosition) return false;
+    }
 
-    const bumpCreep = findOccupyingCreep(creep.room, nextPosition, creep.id);
+    if (!bumpCreep) {
+        bumpCreep = findOccupyingCreep(creep.room, nextPosition, creep.id);
+    }
 
     // No friendly on the next tile (structure, edge case, enemy): repath — do not random thrash.
-    if (!bumpCreep) {
+    if (!bumpCreep || !bumpCreep.my) {
         return false;
     }
 

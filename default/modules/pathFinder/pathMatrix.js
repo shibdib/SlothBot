@@ -243,22 +243,50 @@ function getBaseMatrix(roomName, creep, options) {
     return matrix;
 }
 
+let liveMatrixTick = -1;
+let LIVE_MATRIX = Object.create(null);
+
+function liveMatrixKey(roomName, creep, options) {
+    const flags = creepMoveFlags(creep);
+    const type = options.offRoad || options.tunnel ? 3 : options.ignoreRoads ? 2 : options.squad ? 4 : 1;
+    const ignore = options.ignoreCreeps !== false ? 1 : 0;
+    const flee = options.flee ? 1 : 0;
+    const skSelf = (creep && creep.memory && creep.memory.role === 'SKAttacker') ? 1 : 0;
+    const keeper = options.ignoreKeeper || '';
+    const who = ignore ? '' : (creep && creep.id || '');
+    let cap = 0;
+    if (type === 1 && creep && creep.store && typeof creep.store.getCapacity === 'function') {
+        cap = creep.store.getCapacity() || 0;
+    }
+    return `${roomName}_${type}_${ignore}_${flee}_${skSelf}_${keeper}_${who}_${cap}_${flags.hasAttack ? 1 : 0}_${flags.hasRanged ? 1 : 0}_${options.tunnel ? 1 : 0}`;
+}
+
 function getMatrix(roomName, creep, options) {
-    const room = Game.rooms[roomName];
-    let matrix = getBaseMatrix(roomName, creep, options).clone();
-
-    if (room) {
-        matrix = addCreepsToMatrix(room, matrix, creep, options);
-
-        const flags = creepMoveFlags(creep);
-        const armedEnemies = room.hostileCreeps.filter(c => !c.className && (c.hasActiveBodyparts(ATTACK) || c.hasActiveBodyparts(RANGED_ATTACK)));
-        if (creep instanceof Creep && armedEnemies.length) {
-            if ((!flags.hasAttack && !flags.hasRanged) || options.flee) {
-                matrix = addHostilesToMatrix(room, matrix);
+    if (liveMatrixTick !== Game.time) {
+        liveMatrixTick = Game.time;
+        LIVE_MATRIX = Object.create(null);
+    }
+    const key = liveMatrixKey(roomName, creep, options);
+    let matrix = LIVE_MATRIX[key];
+    if (!matrix) {
+        const room = Game.rooms[roomName];
+        matrix = getBaseMatrix(roomName, creep, options).clone();
+        if (room) {
+            matrix = addCreepsToMatrix(room, matrix, creep, options);
+            const flags = creepMoveFlags(creep);
+            const armedEnemies = room.hostileCreeps.filter(c => !c.className && (c.hasActiveBodyparts(ATTACK) || c.hasActiveBodyparts(RANGED_ATTACK)));
+            if (creep instanceof Creep && armedEnemies.length) {
+                if ((!flags.hasAttack && !flags.hasRanged) || options.flee) {
+                    matrix = addHostilesToMatrix(room, matrix);
+                }
             }
         }
+        matrix = addSksToMatrix(roomName, matrix, options, creep);
+        LIVE_MATRIX[key] = matrix;
     }
-    return addSksToMatrix(roomName, matrix, options, creep);
+    const room = Game.rooms[roomName];
+    if (room) matrix = applyTowPairRelief(room, matrix, creep);
+    return matrix;
 }
 
 function addCreepsToMatrix(room, matrix, creep, options) {
@@ -281,24 +309,35 @@ function addCreepsToMatrix(room, matrix, creep, options) {
         }
     }
 
-    applyTowPairMatrix(room, matrix, creep);
+    applyTowPairMatrix(room, matrix);
     return matrix;
 }
 
-/** Trailer + truck tiles are walls to everyone except the pair. */
-function applyTowPairMatrix(room, matrix, creep) {
+/** Trailer + truck tiles are walls on the shared matrix. Pair members get relief after cache. */
+function applyTowPairMatrix(room, matrix) {
     const creeps = room.myCreeps;
     if (!creeps || !creeps.length) return;
-    const me = creep && creep.id;
     for (let i = 0; i < creeps.length; i++) {
         const c = creeps[i];
         if (!c || !c.memory || !c.pos) continue;
         const mem = c.memory;
         if (!(mem.trailer || (mem.towCreep && mem.towDestination))) continue;
-        const partner = mem.trailer || mem.towCreep;
-        const cost = (me === c.id || me === partner) ? 1 : 255;
-        matrix.set(c.pos.x, c.pos.y, cost);
+        matrix.set(c.pos.x, c.pos.y, 255);
     }
+}
+
+function applyTowPairRelief(room, matrix, creep) {
+    if (!creep || !creep.memory || !creep.pos || creep.pos.roomName !== room.name) return matrix;
+    const mem = creep.memory;
+    if (!(mem.trailer || (mem.towCreep && mem.towDestination))) return matrix;
+    const personal = matrix.clone();
+    personal.set(creep.pos.x, creep.pos.y, 1);
+    const partnerId = mem.trailer || mem.towCreep;
+    const partner = partnerId && Game.getObjectById(partnerId);
+    if (partner && partner.pos && partner.pos.roomName === room.name) {
+        personal.set(partner.pos.x, partner.pos.y, 1);
+    }
+    return personal;
 }
 
 function addHostilesToMatrix(room, matrix) {
@@ -755,6 +794,7 @@ module.exports = {
     skAvoidCenters,
     skRoutePoints,
     skAdviseStep,
+    roomIsSkName,
     skInShot,
     skStepOut,
     skEscapeDirection,

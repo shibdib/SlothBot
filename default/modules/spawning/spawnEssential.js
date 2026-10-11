@@ -5,7 +5,7 @@
  */
 
 const spawnState = require('spawnState');
-const {getFlowContext, spawnEnergyState, usableEnergyState} = require('spawnFlow');
+const {getFlowContext, spawnEnergyState, usableEnergyState, spawnEnergyHungry} = require('spawnFlow');
 const {getCreepCount} = require('spawnCounts');
 const {queueCreepIfNeeded, clearRoomRoleQueue} = require('spawnQueue');
 const {planShuttleForSource, planUpgraderNeed, planEarlyDroneNeed, DUMP_BACKLOG_SPAWN} = require('bodyEconomic');
@@ -508,13 +508,14 @@ function essentialCreepQueue(room) {
     }
 
     // -- Shuttles --
-    // Shuttles empty stationary harvesters. Until every source has one, drones haul.
-    // A cheaper shuttle at priority 1 used to spawn instead of the missing harvester.
+    // Drain source pads even when a harvester is missing. Waiting for a full
+    // SH set left E57s11 with 1 miner, 2 full pads, and no shuttle.
     const sources = (room.sources && room.sources.length) || 0;
     clearRoomRoleQueue(room.name, 'shuttle');
-    if (sources && harvesterCount >= sources) {
+    if (sources) {
         const hubLink = liveLink(room.memory.hubLink);
         const controllerLink = liveLink(room.memory.controllerLink);
+        const shShort = harvesterCount < sources;
         for (const source of room.sources) {
             let sourceLink = liveLink(source.memory.link);
             if (!sourceLink && source.memory.link) source.memory.link = undefined;
@@ -526,7 +527,12 @@ function essentialCreepQueue(room) {
             }
             // Source link + a live receiver (hub or controller) is cheaper than a shuttle.
             if (sourceLink && (hubLink || controllerLink)) continue;
+            const hasHarvester = getCreepCount(room, 'stationaryHarvester', undefined, undefined, undefined, source.id);
+            const pad = source.memory.container ? Game.getObjectById(source.memory.container) : undefined;
+            const padEnergy = pad && pad.store ? (pad.store[RESOURCE_ENERGY] || 0) : 0;
+            if (!hasHarvester && padEnergy < 100) continue;
             const plan = planShuttleForSource(room, source, {trend, spareIncome});
+            if (shShort) plan.count = Math.min(plan.count, 1);
             const hasShuttle = getCreepCount(room, 'shuttle', undefined, undefined, undefined, source.id);
             const shuttlePriority = spawnReboot
                 ? PRIORITIES.hauler + (hasShuttle ? 1 : 0)
@@ -554,7 +560,9 @@ function essentialCreepQueue(room) {
         const need = planUpgraderNeed(room, {spareIncome, trend: (energyInfo && energyInfo.trend) || 0});
         const stored = warehouseAmount(room, RESOURCE_ENERGY) > 1000;
         const preStorage = !room.storage && !room.terminal;
-        dumpStuck = preStorage || (need.backlog || 0) >= DUMP_BACKLOG_SPAWN;
+        // Cargo/pad backlog, not "no storage". Pre-storage used to set dumpStuck
+        // and jump the upgrader ahead of haulers while spawn was empty.
+        dumpStuck = !spawnEnergyHungry(room) && (need.backlog || 0) >= DUMP_BACKLOG_SPAWN;
         // energyState is spawn-fill pre-storage. Do not use it to cap the pack.
         if (preStorage || energyState || stored || dumpStuck) upgraderAmount = need.count;
         // Live body is a reboot leftover. Allow one overlap so a full-size
@@ -583,13 +591,23 @@ function essentialCreepQueue(room) {
         }
     }
     if (upgraderAmount > 0 && !recovery) {
-        const fastTrack = (room.controller.level < 8) ||
+        let funnel = false;
+        try {
+            funnel = require('module.colonyProfile').isFunnelRoom(room);
+        } catch (e) { /* optional */
+        }
+        const energyOk = funnel || (!spawnEnergyHungry(room) && usableEnergyState(room) >= 2);
+        // RCL<8 used to fast-track even at energyState 0, so the upgrader beat
+        // remotes and extra drones in rooms that needed a stockpile.
+        const fastTrack = energyOk && (
+            (room.controller.level < 8) ||
             (energyState > 1 && room.storage && trendOk) ||
-            (earlyRush && harvesterCount && energyState >= 2);
+            (earlyRush && harvesterCount && energyState >= 2)
+        );
         // Pre-storage extras beat shuttle spam. Queue adds +count so #2 is ~2.25.
         // RCL3 dump: let extra drones take spawn before this 5W replacement.
         const priority = rcl3Dump ? PRIORITIES.upgrader
-            : dumpStuck ? PRIORITIES.hauler - 0.75
+            : (dumpStuck && energyOk) ? PRIORITIES.hauler - 0.75
             : (fastTrack ? PRIORITIES.drone - 0.5 : PRIORITIES.upgrader);
         queueCreepIfNeeded({
             room, role: 'upgrader', priority,

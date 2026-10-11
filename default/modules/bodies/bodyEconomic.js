@@ -14,10 +14,11 @@ const {
     liveControllerContainer,
     roomHasLiveTowTruck,
     roomHasOffPadImmobileHarvester,
+    sourceHasOnPadHarvester,
     roomNeedsRcl3StructureDump,
 } = require('bodyHelpers');
 const {getRegenSourceOperatorForRoom} = require('powerSpec');
-const {ENERGY_ACCRUAL_FLOOR, upgraderFeedWorkCap, usableEnergyState} = require('spawnFlow');
+const {ENERGY_ACCRUAL_FLOOR, upgraderFeedWorkCap, usableEnergyState, spawnEnergyHungry} = require('spawnFlow');
 
 function bodyEnergyState(room) {
     return usableEnergyState(room);
@@ -209,6 +210,13 @@ function planUpgraderNeed(room, flow = {}) {
     if (roomNeedsRcl3StructureDump(room)) {
         return {count: 1, maxWork, backlog};
     }
+    const funnel = isFunnelUpgradeRoom(room);
+    if (!funnel && spawnEnergyHungry(room)) {
+        return {count: 1, maxWork, backlog};
+    }
+    if (!funnel && !preStorageRoom(room) && bodyEnergyState(room) < 1) {
+        return {count: 1, maxWork, backlog};
+    }
     // Spawn-fill energyState and spareIncome assume a warehouse. Pre-storage
     // energy lives on the ground and in haulers. Always run at least 2; a
     // tight pad still passes energy between adjacent bodies (RCL < 4).
@@ -225,7 +233,6 @@ function planUpgraderNeed(room, flow = {}) {
         effectiveSpare = spareIncome + trend * 50;
     }
     const existingWork = (room.energyDiag && room.energyDiag.upgradeExpense) || 0;
-    const funnel = isFunnelUpgradeRoom(room);
 
     let count = 1;
     let upgradeBudget;
@@ -569,11 +576,8 @@ function buildHauler(gen) {
         ? maxBodyNonMoveParts(roadsBuilt)
         : (gen.room.level >= 6 ? gen.room.level * 2 : gen.room.level * 4);
     carry = Math.min(carry, maxHaulerCarry);
-    // Income logistics: never shrink haulers for flow stress. Undersized haulers
-    // leave energy in containers/drops and the room cannot recover.
-    if (!roomInSpawnRecovery(gen.room, gen.creepInfo) && !bodyEnergyState(gen.room)) {
-        carry = Math.max(1, Math.floor(carry * 0.25));
-    }
+    // Recovery already sizes from 300 energy. Shrinking at energyState 0
+    // left 8-CARRY haulers in 18 rooms and filled every source pad.
     return {carry, halfMove: roadsBuilt || undefined};
 }
 
@@ -603,30 +607,24 @@ function buildShuttle(gen) {
     const recovery = roomInSpawnRecovery(gen.room, gen.creepInfo);
     const minCarry = (haulUrgent && !recovery) ? Math.min(throughputFloor, affordable) : 1;
 
-    const criticalBootstrap = haulUrgent || roomHasCriticalBuildSites(gen.room);
-
-    // Same as haulers: only shrink on a barren reboot so the body can spawn.
-    // Haul backlog / harvest throughput stay at saturation otherwise.
-    if (!recovery && !bodyEnergyState(gen.room) && !haulUrgent) {
-        carry = Math.max(minCarry, Math.floor(carry * (criticalBootstrap ? 0.65 : 0.25)));
-    } else if (!recovery && !bodyEnergyState(gen.room)) {
-        carry = Math.max(minCarry, Math.floor(carry * 0.65));
-    }
-
     carry = Math.min(affordable, Math.max(minCarry, carry));
     return {carry, halfMove: roadsBuilt || undefined};
 }
 
 function buildStationaryHarvester(gen) {
     const recovery = roomInSpawnRecovery(gen.room, gen.creepInfo);
-    // 0-MOVE once a shuttle/hauler can pull 5W+1C. Drones are the build crew
-    // and used to count as a truck, which parked a 0-MOVE egg on spawn.
-    // Walk also when a 0-MOVE is already off-pad — do not stack tows.
+    // 0-MOVE is the 50-energy saver when a shuttle/hauler can pull 5W+1C onto
+    // an occupied pad during replacement overlap. A 1-MOVE 5W crawls 3–6
+    // ticks/tile; a truck on roads is ~1. Empty pads and stacked waiters walk
+    // — sitting at spawn for a tow costs 10 e/t, not 50 energy.
+    const info = gen.creepInfo || {};
+    const sourceId = info.assignment || (info.other && info.other.source);
     const walk = recovery
         || gen.room.level < 2
         || preStorageRoom(gen.room)
         || !roomHasLiveTowTruck(gen.room)
-        || roomHasOffPadImmobileHarvester(gen.room);
+        || roomHasOffPadImmobileHarvester(gen.room)
+        || !sourceHasOnPadHarvester(gen.room, sourceId);
     const move = walk ? 1 : 0;
     const moveCost = move ? BODYPART_COST[MOVE] : 0;
     const maxWork = Math.max(1, Math.floor((gen.energyAmount - BODYPART_COST[CARRY] - moveCost) / BODYPART_COST[WORK]));

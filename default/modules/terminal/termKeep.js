@@ -181,7 +181,7 @@ function preferredUpgradeBoost() {
 }
 
 function getRoomUpgradeBoostNeed(room, resource) {
-    if (!roomCanUseUpgradeBoosts(room) || !isUpgradeBoost(resource)) return 0;
+    if (!isUpgradeBoost(resource) || !roomCanUseUpgradeBoosts(room)) return 0;
     const tiers = BOOST_USE.upgrade;
     let haveAll = 0;
     for (let i = 0; i < tiers.length; i++) haveAll += warehouseAmount(room, tiers[i]);
@@ -207,7 +207,9 @@ function getRoomOperationalNeed(room, resource) {
         if (mem.itemNeeded === resource) need = Math.max(need, REACTION_AMOUNT);
         if (mem.neededBoost === resource) need = Math.max(need, mem.amount || 0);
     }
-    need = Math.max(need, getRoomUpgradeBoostNeed(room, resource));
+    if (isUpgradeBoost(resource)) {
+        need = Math.max(need, getRoomUpgradeBoostNeed(room, resource));
+    }
     return need;
 }
 

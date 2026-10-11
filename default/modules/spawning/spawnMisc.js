@@ -257,8 +257,13 @@ function miscCreepQueue(room) {
     const miningThorium = !!(rcl >= 6 && thorium && thorium.mineralAmount > 0);
     const harvestDeposit = rcl >= 6 ? pickHarvestableDeposit(room, thorium, room.mineral) : null;
 
+    // Labs, factory, terminal, and mineral pads all need a labTech. State 2
+    // used to park it below stockpile (~400k at RCL8), which froze reactions,
+    // packing, and boosts. Priority is already mineralHarvester so it still
+    // loses to harvest/haul/remotes.
     clearRoomRoleQueue(room.name, 'labTech');
-    if ((energyState >= 2 && room.storage && (room.terminal || room.factory || miningThorium))
+    if ((room.storage && (room.terminal || room.factory
+            || (room.labs && room.labs.length) || miningThorium))
         || (harvestDeposit && (room.storage || room.terminal))) {
         queueCreepIfNeeded({room, role: 'labTech', priority: PRIORITIES.mineralHarvester, numberNeeded: 1});
     }

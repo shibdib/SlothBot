@@ -8,9 +8,11 @@ const {
     getRoomKeepAmount,
     getOperationalProtectAmount,
     getRoomOperationalNeed,
+    getRoomUpgradeBoostNeed,
     boostSet,
     compressedSet,
     warehouseAmount,
+    warehouseBag,
 } = require('termKeep');
 const {getCachedMyOrders} = require('termCache');
 const {isCoreRoom} = require('module.colonyProfile');
@@ -112,26 +114,33 @@ function empireRemoteNeed(skipRoom) {
         global._empNeedTick = Game.time;
         const byRoom = Object.create(null);
         const rooms = typeof MY_ROOMS !== 'undefined' ? MY_ROOMS : [];
+        const upgradeTiers = (typeof BOOST_USE !== 'undefined' && BOOST_USE && BOOST_USE.upgrade) || [];
         for (let i = 0; i < rooms.length; i++) {
             const name = rooms[i];
             const dest = Game.rooms[name];
             if (!dest || !dest.terminal) continue;
-            const seen = Object.create(null);
+            const needBag = Object.create(null);
+            const addNeed = (res, amt) => {
+                if (!res || !(amt > 0)) return;
+                if (amt > (needBag[res] || 0)) needBag[res] = amt;
+            };
             const labs = dest.labs || [];
             for (let l = 0; l < labs.length; l++) {
                 const mem = labs[l].memory;
                 if (!mem) continue;
-                if (mem.itemNeeded) seen[mem.itemNeeded] = 1;
-                if (mem.neededBoost) seen[mem.neededBoost] = 1;
+                if (mem.itemNeeded) addNeed(mem.itemNeeded, REACTION_AMOUNT);
+                if (mem.neededBoost) addNeed(mem.neededBoost, mem.amount || 0);
             }
-            if (dest.memory.producingBoost) seen[dest.memory.producingBoost] = 1;
-            if (dest.memory.neededCommodity) seen[dest.memory.neededCommodity] = 1;
+            if (dest.memory.producingBoost) addNeed(dest.memory.producingBoost, REACTION_AMOUNT);
+            if (dest.memory.neededCommodity) addNeed(dest.memory.neededCommodity, REACTION_AMOUNT);
+            for (let u = 0; u < upgradeTiers.length; u++) {
+                addNeed(upgradeTiers[u], getRoomUpgradeBoostNeed(dest, upgradeTiers[u]));
+            }
+            const haveBag = warehouseBag(dest) || Object.create(null);
             const bag = Object.create(null);
-            for (const res in seen) {
-                const need = getRoomOperationalNeed(dest, res);
-                if (!need) continue;
-                const have = warehouseAmount(dest, res);
-                if (have < need) bag[res] = need - have;
+            for (const res in needBag) {
+                const have = haveBag[res] || 0;
+                if (have < needBag[res]) bag[res] = needBag[res] - have;
             }
             byRoom[name] = bag;
         }
@@ -1101,10 +1110,15 @@ class RoleLabTech {
     }
 
     getTerminalRetainFloor(resource) {
+        if (!this._retainFloor) this._retainFloor = Object.create(null);
+        const cached = this._retainFloor[resource];
+        if (cached !== undefined) return cached;
         const sell = this.getSellOrderTerminalTarget(resource);
         const localOp = getOperationalProtectAmount(this.room, resource);
         const slice = this.getTerminalExportSlice(resource);
-        return Math.max(slice, localOp || 0, sell);
+        const floor = Math.max(slice, localOp || 0, sell);
+        this._retainFloor[resource] = floor;
+        return floor;
     }
 
     getStructureCapacity(structure) {
