@@ -60,6 +60,7 @@ Object.assign(TerminalControl.prototype, {
             }
 
             if (highestBuy.price <= lowestSell.price) continue;
+            if (highestBuy.price < this.sellPriceFloor(mineral)) continue;
 
             let spread = highestBuy.price - lowestSell.price;
             let maxAmount = Math.min(highestBuy.remainingAmount, terminal.store[mineral], 1000);

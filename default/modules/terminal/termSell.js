@@ -169,7 +169,7 @@ Object.assign(TerminalControl.prototype, {
                 const p = candidates[i].price;
                 if (p > bestPrice) bestPrice = p;
             }
-            const priceFloor = bestPrice * 0.85;
+            const priceFloor = Math.max(bestPrice * 0.85, this.sellPriceFloor(resource));
             const orders = [];
             for (let i = 0; i < candidates.length; i++) {
                 const o = candidates[i];
@@ -404,10 +404,12 @@ Object.assign(TerminalControl.prototype, {
 
         const findBestBuyer = (resourceType, sellAmount) => {
             const energy = terminal.store[RESOURCE_ENERGY] || 0;
+            const floor = this.sellPriceFloor(resourceType);
             const candidates = ordersFor(resourceType, ORDER_BUY, true);
             const orders = [];
             for (let i = 0; i < candidates.length; i++) {
                 const o = candidates[i];
+                if (o.price < floor) continue;
                 if (o.roomName === terminal.pos.roomName) continue;
                 if (isHostile(o.roomName)) continue;
                 const affordable = Math.min(sellAmount, o.remainingAmount, maxAffordable(energy, o.roomName));
@@ -425,10 +427,12 @@ Object.assign(TerminalControl.prototype, {
         };
 
         const findAnyBuyer = (resourceType) => {
+            const floor = this.sellPriceFloor(resourceType, 0.5);
             const candidates = ordersFor(resourceType, ORDER_BUY, true);
             const orders = [];
             for (let i = 0; i < candidates.length; i++) {
                 const o = candidates[i];
+                if (o.price < floor) continue;
                 if (o.roomName === terminal.pos.roomName) continue;
                 if (isHostile(o.roomName)) continue;
                 if (o.remainingAmount >= FIRE_SALE_MIN) orders.push(o);
@@ -438,12 +442,14 @@ Object.assign(TerminalControl.prototype, {
         };
 
         const handleSale = (buyer, sellAmount, resourceType, fireSale = false) => {
+            const floor = this.sellPriceFloor(resourceType, fireSale ? 0.5 : 0.8);
+            if (!(buyer.price >= floor)) return false;
             sellAmount = Math.min(sellAmount, buyer.remainingAmount);
             if (transactionCost(sellAmount, buyer.roomName) > terminal.store[RESOURCE_ENERGY]) {
                 sellAmount = maxAffordable(terminal.store[RESOURCE_ENERGY], buyer.roomName);
             }
             if (sellAmount < FIRE_SALE_MIN) return false;
-            if (!fireSale && sellAmount * buyer.price < 5) return false;
+            if (sellAmount * buyer.price < 5) return false;
             const txCost = Game.market.calcTransactionCost(sellAmount, terminal.pos.roomName, buyer.roomName);
             if (!canAffordSend(txCost, {emergency: true})) return false;
             if (Game.market.deal(buyer.id, sellAmount, terminal.pos.roomName) !== OK) return false;

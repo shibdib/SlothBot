@@ -357,20 +357,20 @@ let helpers = function () {
             const range = Math.max(...prices) - Math.min(...prices);
             MARKET_HISTORY[resource] = {
                 data: {
-                    avg: median.toFixed(2),
-                    mean: mean.toFixed(2),
-                    highest: Math.max(...prices).toFixed(2),
-                    lowest: Math.min(...prices).toFixed(2),
-                    trend: (lastPrice - chronological[0]).toFixed(2),
-                    trend5: lastNAvg(5).toFixed(2),
-                    trend10: lastNAvg(10).toFixed(2),
-                    trend20: lastNAvg(20).toFixed(2),
-                    last: lastPrice.toFixed(2),
+                    avg: median.toFixed(5),
+                    mean: mean.toFixed(5),
+                    highest: Math.max(...prices).toFixed(5),
+                    lowest: Math.min(...prices).toFixed(5),
+                    trend: (lastPrice - chronological[0]).toFixed(5),
+                    trend5: lastNAvg(5).toFixed(5),
+                    trend10: lastNAvg(10).toFixed(5),
+                    trend20: lastNAvg(20).toFixed(5),
+                    last: lastPrice.toFixed(5),
                     totalVolume: totalVolume,
-                    median: median.toFixed(2),
-                    stdDev: stdDev.toFixed(2),
-                    mode: Number(mode).toFixed(2),
-                    range: range.toFixed(2),
+                    median: median.toFixed(5),
+                    stdDev: stdDev.toFixed(5),
+                    mode: Number(mode).toFixed(5),
+                    range: range.toFixed(5),
                     entries: history.length
                 },
                 tick: Game.time

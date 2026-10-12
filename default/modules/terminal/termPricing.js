@@ -1,13 +1,8 @@
 /*
-
  * Copyright for Bob "Shibdib" Sardinia - See license file for more information,(c) 2023.
-
  *
-
  * Order pricing, cleanup, and pixel sales.
-
  */
-
 
 const state = require('termState');
 const {
@@ -24,8 +19,18 @@ const {ordersFor} = require('termCache');
 
 const TerminalControl = require('termClass');
 
+// Sell-side anti-scalp. Decoy 0.001 listings used to pull us to lastDay*0.5.
+const SELL_FLOOR_RATIO = 0.8;
+const SELL_DECOY_RATIO = 0.7;
+const SELL_COMPETITOR_MIN_SIZE = 100;
+
 function isPendingOrder(order) {
     return !!(order && (order.pending || (typeof order.id === 'string' && order.id.startsWith('pending_'))));
+}
+
+function parseHistPrice(value) {
+    const n = parseFloat(value);
+    return n > 0 ? n : 0;
 }
 
 function pickDuplicateKeeper(group, orderType) {
@@ -88,6 +93,12 @@ Object.assign(TerminalControl.prototype, {
             let cost = newPrice > currentPrice ? (newPrice - currentPrice) * order.remainingAmount * 0.05 : 0;
             let availableCash = getSpendingAccount();
 
+            // A listing stuck below the floor is scalper bait. Cancel if we cannot raise it.
+            if (order.type === ORDER_SELL && newPrice > currentPrice && cost > availableCash) {
+                this.cancelOrder(order, 'Cannot afford to raise dump listing');
+                continue;
+            }
+
             // Only change the price if it's significantly different and we can afford the cost
             if (Math.abs(currentPrice - newPrice) > 0.001 && cost <= availableCash) {
                 if (Game.market.changeOrderPrice(order.id, newPrice) === OK) {
@@ -100,9 +111,9 @@ Object.assign(TerminalControl.prototype, {
     sellPixels() {
         if (Game.resources[PIXEL] && Game.resources[PIXEL] > PIXEL_BUFFER) {
             let sellAmount = Game.resources[PIXEL] - PIXEL_BUFFER;
-            let marketHistory = latestMarketHistory(PIXEL);
             const trend = this.getCreditTrend();
-            let minPrice = marketHistory.avg ? marketHistory.avg * (trend > 0 ? 0.95 : 0.8) : 1000;
+            let minPrice = this.sellPriceFloor(PIXEL, trend > 0 ? 0.95 : 0.8);
+            if (!(minPrice > 0)) minPrice = 1000;
 
             // Find best buyer globally (pixels don't have transaction costs)
             let orders = this.getGlobalOrders().filter(order =>
@@ -271,16 +282,7 @@ Object.assign(TerminalControl.prototype, {
                         }
                     }
                     if (group.length > 1) {
-                        let keeper = group[0];
-                        for (let i = 1; i < group.length; i++) {
-                            const candidate = group[i];
-                            if (candidate.price < keeper.price) {
-                                keeper = candidate;
-                                continue;
-                            }
-                            if (candidate.price > keeper.price) continue;
-                            if ((candidate.remainingAmount || 0) > (keeper.remainingAmount || 0)) keeper = candidate;
-                        }
+                        const keeper = pickDuplicateKeeper(group, ORDER_SELL);
                         for (const dup of group) {
                             if (dup.id !== keeper.id) {
                                 this.cancelOrder(dup, 'Empire already listing this resource');
@@ -349,19 +351,13 @@ Object.assign(TerminalControl.prototype, {
                 let terminal = Game.rooms[order.roomName].terminal;
                 if (terminal && terminal.store[order.resourceType] - order.remainingAmount > 1500) {
                     let availableAmount = terminal.store[order.resourceType] - order.remainingAmount;
-                    let marketHistory = latestMarketHistory(order.resourceType);
-                    if (marketHistory) {
-                        let currentPriceRatio = order.price / marketHistory.avg;
-
-                        // Don't extend if the current price is very poor, let pricingUpdate fix it first
-                        // We no longer cancel active orders just because of volatility since we actively manage price
-                        if (currentPriceRatio >= 0.75) {
-                            let cost = order.price * availableAmount * 0.05;
-                            if (cost <= Memory._banker.spendingAccount * 0.1) {
-                                if (Game.market.extendOrder(order.id, availableAmount) === OK) {
-                                    Memory._banker.spendingAccount -= cost;
-                                    log.w(`Extended sell order ${order.id} by ${availableAmount} ${order.resourceType} in ${roomLink(order.roomName)}`, "Market: ");
-                                }
+                    const floor = this.sellPriceFloor(order.resourceType);
+                    if (order.price >= floor) {
+                        let cost = order.price * availableAmount * 0.05;
+                        if (cost <= Memory._banker.spendingAccount * 0.1) {
+                            if (Game.market.extendOrder(order.id, availableAmount) === OK) {
+                                Memory._banker.spendingAccount -= cost;
+                                log.w(`Extended sell order ${order.id} by ${availableAmount} ${order.resourceType} in ${roomLink(order.roomName)}`, "Market: ");
                             }
                         }
                     }
@@ -399,48 +395,87 @@ Object.assign(TerminalControl.prototype, {
         }
     },
 
+    /**
+     * Typical market price from 14-day history. A single-day crash does not count.
+     */
+    fairSellPrice(resource) {
+        const history = latestMarketHistory(resource);
+        const median = parseHistPrice(history.median) || parseHistPrice(history.avg);
+        if (median > 0) return median;
+        const trend5 = parseHistPrice(history.trend5);
+        if (trend5 > 0) return trend5;
+        const last = parseHistPrice(history.last);
+        if (last > 0) return last;
+        return 1;
+    },
+
+    /**
+     * Minimum price we will list or deal at. Emergency dumps may pass a lower ratio.
+     */
+    sellPriceFloor(resource, ratio) {
+        if (ratio == null) ratio = SELL_FLOOR_RATIO;
+        return Math.max(this.fairSellPrice(resource) * ratio, 0.001);
+    },
+
     calculatePrice(orderType, resource, currentPrice = null) {
         const marketHistory = latestMarketHistory(resource);
         // Indexed foreign book — do not scan Game.market.getAllOrders per order.
         const buyBook = ordersFor(resource, ORDER_BUY, true);
         const sellBook = ordersFor(resource, ORDER_SELL, true);
-        const keepSized = (list) => {
+        const keepSized = (list, minSize) => {
+            const min = minSize || 10;
             const out = [];
             for (let i = 0; i < list.length; i++) {
                 const o = list[i];
-                if ((o.remainingAmount || o.amount) >= 10) out.push(o);
+                if ((o.remainingAmount || o.amount) >= min) out.push(o);
             }
             return out;
         };
 
-        const avgPrice = parseFloat(marketHistory.avg) || 1;
-        const lastDay = parseFloat(marketHistory.last) || avgPrice;
-        const trend5 = parseFloat(marketHistory.trend5) || lastDay;
+        const avgPrice = parseHistPrice(marketHistory.avg) || 1;
+        const lastDay = parseHistPrice(marketHistory.last) || avgPrice;
+        const trend5 = parseHistPrice(marketHistory.trend5) || lastDay;
         let maxAcceptable = avgPrice * 1.5; // Don't pay more than 150% of avg
 
         if (orderType === ORDER_SELL) {
-            const activeSells = keepSized(sellBook).sort((a, b) => a.price - b.price);
-            const activeBuys = keepSized(buyBook).sort((a, b) => b.price - a.price);
-            const bestBuy = activeBuys.length ? activeBuys[0].price : 0;
-            // Live book, not the 14-day mean. Never undercut the best bid; 50% of last-day is the dump floor.
-            const minAcceptable = Math.max(bestBuy, lastDay * 0.5, 0.001);
+            const fair = this.fairSellPrice(resource);
+            const minAcceptable = Math.max(fair * SELL_FLOOR_RATIO, 0.001);
+            const decoyCut = fair * SELL_DECOY_RATIO;
 
-            if (activeSells.length > 0) {
-                const lowestCompetitor = activeSells[0].price;
-
-                if (currentPrice !== null && currentPrice <= lowestCompetitor) {
-                    if (lowestCompetitor - currentPrice > 0.05 * currentPrice) {
-                        return Math.max(lowestCompetitor - 0.001, minAcceptable);
-                    }
-                    return currentPrice;
-                }
-
-                if (lowestCompetitor > minAcceptable) {
-                    return lowestCompetitor - 0.001;
-                }
-                return Math.max(minAcceptable, Math.min(trend5, lowestCompetitor));
+            const activeSells = keepSized(sellBook, SELL_COMPETITOR_MIN_SIZE)
+                .filter(o => o.price >= decoyCut)
+                .sort((a, b) => a.price - b.price);
+            const activeBuys = keepSized(buyBook, SELL_COMPETITOR_MIN_SIZE);
+            let bestBuy = 0;
+            for (let i = 0; i < activeBuys.length; i++) {
+                const p = activeBuys[i].price;
+                if (p > bestBuy) bestBuy = p;
             }
-            return Math.max(minAcceptable, trend5 || lastDay);
+            // A real bid at/above the floor is a price we should not undercut.
+            const floor = Math.max(minAcceptable, bestBuy >= minAcceptable ? bestBuy : 0);
+
+            let competitor = 0;
+            if (activeSells.length) {
+                competitor = activeSells[0].price;
+                // One cheap outlier just above the floor is still a decoy.
+                if (activeSells.length >= 3 && activeSells[0].price < activeSells[1].price * 0.95) {
+                    competitor = activeSells[1].price;
+                }
+            }
+
+            if (competitor > 0) {
+                if (currentPrice !== null && currentPrice <= competitor) {
+                    if (competitor - currentPrice > 0.05 * currentPrice) {
+                        return Math.max(competitor - 0.001, floor);
+                    }
+                    return Math.max(currentPrice, floor);
+                }
+                if (competitor > floor) {
+                    return competitor - 0.001;
+                }
+                return floor;
+            }
+            return Math.max(floor, trend5 || fair);
         } else { // ORDER_BUY
             let activeBuys = keepSized(buyBook).sort((a, b) => b.price - a.price);
 
