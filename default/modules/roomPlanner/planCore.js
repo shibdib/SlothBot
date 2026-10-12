@@ -12,6 +12,7 @@ const {
     isAttackRecoveryMode,
     shouldSkipStructure,
     safeStructureMy,
+    invalidateRoomConstructionSiteCache,
 } = require('planUtils');
 const {
     getDynamicSpecialAssignments,
@@ -308,9 +309,33 @@ function nearbyDynamicObserverTiles(room, hub) {
     return tiles;
 }
 
+function findObserverSite(room) {
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        if (sites[i].structureType === STRUCTURE_OBSERVER) return sites[i];
+    }
+    return null;
+}
+
+function isHubPos(hub, pos) {
+    return !!(hub && pos && pos.x === hub.x && pos.y === hub.y);
+}
+
 function plannedObserverPos(room) {
     const hub = room.hub;
     if (!hub) return null;
+    // Dynamic specials already picked the observer tile. An empty nearby
+    // extension-parity tile scores higher than a reclaimable assignment, which
+    // placed a second observer site and fought the specials layer.
+    if (room.memory.dynamicLayout) {
+        const assignments = getDynamicSpecialAssignments(room) || [];
+        for (let i = 0; i < assignments.length; i++) {
+            const a = assignments[i];
+            if (a.structureType !== STRUCTURE_OBSERVER) continue;
+            const pos = new RoomPosition(a.x, a.y, room.name);
+            if (scoreObserverDest(room, pos, hub) > 0) return pos;
+        }
+    }
     const candidates = room.memory.dynamicLayout
         ? nearbyDynamicObserverTiles(room, hub)
         : BUNKER_OBSERVER_CORNERS.map(off => new RoomPosition(hub.x + off.x, hub.y + off.y, room.name));
@@ -330,6 +355,10 @@ function plannedObserverPos(room) {
  * Move the RCL8 observer off bunker (0,0) so a 0-MOVE hub manager can spawn there.
  * Finished rooms never show an observer deficit (they already have one), so the
  * normal core stamp pass will not do this on its own.
+ *
+ * This is only a hub-clear. Placement belongs to placeSpecials (dynamic) or
+ * core stamps (bunker). RCL does not block extra observer *sites*, so placing
+ * here re-queued a second tile every tick while extensions deleted the idle one.
  */
 function relocateHubObserver(room) {
     if (!room || !room.controller || !room.controller.my || room.controller.level < 8) {
@@ -340,47 +369,59 @@ function relocateHubObserver(room) {
     if (!hub) return {ok: false, reason: 'no-hub'};
 
     const observer = room.observer;
+    const site = findObserverSite(room);
     // Job is to free bunker (0,0) for the 0-MOVE hub manager. Scoring every
     // candidate with lookFor on each essential tick was 10–40 CPU in dynamic rooms.
-    if (observer && (observer.pos.x !== hub.x || observer.pos.y !== hub.y)) {
+    if (observer && !isHubPos(hub, observer.pos)) {
         return {ok: true, reason: 'already'};
     }
 
-    const dest = plannedObserverPos(room);
-    if (!dest) return {ok: false, reason: 'no-dest'};
+    if (observer && isHubPos(hub, observer.pos)) {
+        const dest = plannedObserverPos(room);
+        if (!dest) return {ok: false, reason: 'no-dest'};
+        if (dest.x === hub.x && dest.y === hub.y) return {ok: false, reason: 'dest-hub'};
 
-    if (observer && observer.pos.x === dest.x && observer.pos.y === dest.y) {
-        return {ok: true, reason: 'already'};
-    }
+        reclaimHubCollarTile(room, new RoomPosition(hub.x + hubLinkOffset.x, hub.y + hubLinkOffset.y, room.name), STRUCTURE_LINK);
 
-    reclaimHubCollarTile(room, new RoomPosition(hub.x + hubLinkOffset.x, hub.y + hubLinkOffset.y, room.name), STRUCTURE_LINK);
+        const freed = freeTileForSpecial(room, dest, STRUCTURE_OBSERVER);
+        const destReady = freed === true || (freed && freed.already);
+        if (!destReady && (!freed || freed.ok === false)) {
+            return {ok: false, reason: 'dest-blocked'};
+        }
 
-    const freed = freeTileForSpecial(room, dest, STRUCTURE_OBSERVER);
-    const destReady = freed === true || (freed && freed.already);
-    if (!destReady && (!freed || freed.ok === false)) {
-        return {ok: false, reason: 'dest-blocked'};
-    }
-
-    if (observer) {
         try {
             if (observer.destroy() !== OK) return {ok: false, reason: 'destroy-fail'};
             if (room._invalidateStructureCaches) room._invalidateStructureCaches();
         } catch (e) {
             return {ok: false, reason: 'destroy-fail'};
         }
-        if (destReady) return {ok: true, reason: 'ready'};
-    } else if (destReady) {
-        return {ok: true, reason: 'already'};
+        if (destReady || (site && !isHubPos(hub, site.pos))) {
+            return {ok: true, reason: 'ready'};
+        }
+        if (shouldDeferDynamicSpecials(room)) return {ok: true, reason: 'defer'};
+
+        const placed = dest.createConstructionSite(STRUCTURE_OBSERVER);
+        if (placed === OK) {
+            invalidateRoomConstructionSiteCache(room);
+            if (typeof log !== 'undefined' && log.a) {
+                log.a(`${room.name} relocated observer off hub to (${dest.x},${dest.y})`, 'PLANNER');
+            }
+            return {ok: true, reason: 'placed', x: dest.x, y: dest.y};
+        }
+        return {ok: false, reason: 'place-fail', result: placed, x: dest.x, y: dest.y};
     }
 
-    const placed = dest.createConstructionSite(STRUCTURE_OBSERVER);
-    if (placed === OK) {
-        if (typeof log !== 'undefined' && log.a) {
-            log.a(`${room.name} relocated observer off hub to (${dest.x},${dest.y})`, 'PLANNER');
+    if (site && isHubPos(hub, site.pos)) {
+        try {
+            site.remove();
+        } catch (e) { /* ignore */
         }
-        return {ok: true, reason: 'placed', x: dest.x, y: dest.y};
+        invalidateRoomConstructionSiteCache(room);
+        if (room._invalidateStructureCaches) room._invalidateStructureCaches();
+        return {ok: true, reason: 'cleared-hub-site'};
     }
-    return {ok: false, reason: 'place-fail', result: placed, x: dest.x, y: dest.y};
+
+    return {ok: true, reason: site ? 'already' : 'none'};
 }
 
 const HUB_COLLAR_RECLAIM = [STRUCTURE_EXTENSION, STRUCTURE_CONTAINER, STRUCTURE_TOWER, STRUCTURE_WALL]
@@ -657,6 +698,20 @@ function placeSpecials(room, options) {
         return {placed: 0, destroyedExtensions: 0, details: [], skipped: 'rcl'};
     }
 
+    // Idle special sites are cancelled to free the room cap while extensions
+    // recover. Placing them again on empty assignment tiles re-queues the
+    // same observer/factory and fights freeSiteSlotsForExtensions.
+    if (specialsPlan.deferred) {
+        return {
+            placed: 0,
+            destroyedExtensions: 0,
+            details: [],
+            skipped: 'extension-deficit',
+            deficit: specialsPlan.deficit,
+            gate: specialsPlan.gate,
+        };
+    }
+
     const level = room.controller.level;
     const shadow = isPlannerShadow(room);
     let placed = 0;
@@ -681,14 +736,6 @@ function placeSpecials(room, options) {
         }
 
         const pos = new RoomPosition(a.x, a.y, room.name);
-        if (specialsPlan.deferred) {
-            const hasExt = (pos.lookFor(LOOK_STRUCTURES) || [])
-                .some(s => s.structureType === STRUCTURE_EXTENSION);
-            if (hasExt) {
-                details.push({type: a.structureType, x: a.x, y: a.y, status: 'defer-extension'});
-                continue;
-            }
-        }
 
         // Shadow: never remove/destroy blockers — only report readiness.
         if (shadow) {

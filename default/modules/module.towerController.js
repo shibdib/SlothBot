@@ -82,6 +82,7 @@ module.exports.towerController = function (room) {
 
         let dyingRamparts = [];
         const dyingInfra = [];
+        let peaceRoads = [];
         let peaceScanTick;
         if (!hasHostiles) {
             const prev = towerCache[cacheKey];
@@ -92,6 +93,7 @@ module.exports.towerController = function (room) {
                 if (prev.dyingInfra) {
                     for (let i = 0; i < prev.dyingInfra.length; i++) dyingInfra.push(prev.dyingInfra[i]);
                 }
+                peaceRoads = prev.peaceRoads || [];
                 peaceScanTick = prev.peaceScanTick;
             } else {
                 const saveHits = typeof RAMPART_TOWER_SAVE_HITS === 'number' ? RAMPART_TOWER_SAVE_HITS : 1000;
@@ -114,13 +116,21 @@ module.exports.towerController = function (room) {
                 const roads = room.roads || [];
                 for (let i = 0; i < roads.length; i++) {
                     const s = roads[i];
-                    if (!s || s.hits <= 0 || s.hits >= s.hitsMax * 0.2) continue;
+                    if (!s || s.hits <= 0) continue;
                     if (keep && !keep.has(s.pos.x + 'x' + s.pos.y)) continue;
-                    dyingInfra.push(s);
+                    const ratio = s.hits / s.hitsMax;
+                    if (ratio < 0.2) dyingInfra.push(s);
+                    else if (ratio < 0.5) peaceRoads.push(s);
                 }
+                peaceRoads.sort((a, b) => (a.hits / a.hitsMax) - (b.hits / b.hitsMax));
                 peaceScanTick = currentTime;
             }
         }
+
+        dyingRamparts.sort((a, b) => a.hits - b.hits);
+        dyingInfra.sort((a, b) => (a.hits / a.hitsMax) - (b.hits / b.hitsMax));
+        combatBarriers.sort((a, b) => a.hits - b.hits);
+        criticalStructures.sort((a, b) => (a.hits / a.hitsMax) - (b.hits / b.hitsMax));
 
         towerCache[cacheKey] = {
             tick: currentTime,
@@ -129,6 +139,7 @@ module.exports.towerController = function (room) {
             combatBarriers,
             dyingRamparts,
             dyingInfra,
+            peaceRoads,
             injuredFriendlies,
             hasHostiles,
             peaceScanTick
@@ -181,9 +192,8 @@ module.exports.towerController = function (room) {
         }
         if (currentTime % 200 === 0) cleanupDrainState(roomDrain, currentTime);
     } else {
-        const dyingRamparts = (cache.dyingRamparts || []).slice().sort((a, b) => a.hits - b.hits);
-        const dyingInfra = (cache.dyingInfra || []).slice().sort((a, b) => (a.hits / a.hitsMax) - (b.hits / b.hitsMax));
-        const damagedCriticalStructures = cache.criticalStructures.filter(s => s.hits < s.hitsMax);
+        const dyingRamparts = cache.dyingRamparts || [];
+        const dyingInfra = cache.dyingInfra || [];
         const towersCanSave = dyingRamparts.length && towers.some(t =>
             (t.store[RESOURCE_ENERGY] || 0) >= TOWER_SAVE_RESERVE);
         let repairCandidates;
@@ -192,26 +202,14 @@ module.exports.towerController = function (room) {
             repairCandidates = dyingRamparts;
             minEnergy = TOWER_SAVE_RESERVE;
         } else if (cache.combatBarriers.length) {
-            repairCandidates = cache.combatBarriers.slice().sort((a, b) => a.hits - b.hits);
+            repairCandidates = cache.combatBarriers;
         } else if (dyingInfra.length) {
             repairCandidates = dyingInfra;
         } else {
-            repairCandidates = damagedCriticalStructures.slice().sort((a, b) => (a.hits / a.hitsMax) - (b.hits / b.hitsMax));
+            repairCandidates = cache.criticalStructures;
         }
-        // Road repair is a discretionary 10-energy/tower sink — only when overflowing.
         if (!repairCandidates.length && repairAllowed) {
-            let keep = null;
-            try {
-                keep = require('planGeomRoads').getOwnedRoadKeepSet(room);
-            } catch (e) { /* ignore */
-            }
-            const roads = room.roads || [];
-            repairCandidates = roads.filter((s) => {
-                if (!s || s.hits >= s.hitsMax * 0.5) return false;
-                return !keep || keep.has(s.pos.x + 'x' + s.pos.y);
-            }).sort(
-                (a, b) => (a.hits / a.hitsMax) - (b.hits / b.hitsMax)
-            );
+            repairCandidates = cache.peaceRoads || [];
         }
 
         if (repairCandidates.length) {

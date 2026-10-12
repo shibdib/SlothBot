@@ -941,7 +941,7 @@ let helpers = function () {
         for (const dir in exits) intelIndexRefreshHarass(idx, exits[dir], ct);
     }
 
-    const INTEL_INDEX_TTL = 15;
+    const INTEL_INDEX_TTL = 50;
 
     global.INTEL_INDEX = {
         tick: 0,

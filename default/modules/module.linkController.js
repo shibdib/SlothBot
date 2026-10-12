@@ -95,7 +95,7 @@ function buildLinkPolicy(room, hubLink, controllerLink) {
             downgradeRisk ||
             funnel ||
             (rcl < 8 && energyState >= 2 && spareOk) ||
-            (rcl < 8 && energyState === 1 && needsControllerDrip && spareOk),
+            (rcl < 8 && needsControllerDrip),
         allowControllerOverflow: isStockpiling && hubFill >= HUB_OVERFLOW_RATIO && upgraderStarved,
         recycleControllerSurplus: controllerEnergy > controllerTarget && (
             rcl >= 8 || (!funnel && energyState < 2)
@@ -108,7 +108,7 @@ class LinkControl {
     }
 
     run(room) {
-        if (!room.structures.length) return;
+        if (!(room.links && room.links.length)) return;
         if (Game.time % 2 !== 0 && !room.memory.linkCooldown) return;
 
         const allLinks = room.links.filter(l => l.isActive());

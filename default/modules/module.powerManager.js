@@ -49,8 +49,8 @@ function uncoveredFactoryLevel() {
 }
 
 function getRoomPowerSpawn(room) {
-    if (!room || !room.structures) return undefined;
-    return room.structures.find(s => (s.safeIsMy ? s.safeIsMy() : false) && s.structureType === STRUCTURE_POWER_SPAWN);
+    if (!room) return undefined;
+    return room.powerSpawn;
 }
 
 function findSpawnForPowerCreep(powerCreep) {

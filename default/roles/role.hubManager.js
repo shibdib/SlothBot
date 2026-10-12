@@ -309,9 +309,12 @@ class RoleHubManager {
         // used to starve the controller on a full storage, because this creep
         // runs before link transfers and used to withdraw the hub every tick.
         if (rcl >= 8) return cEnergy < RCL8_CONTROLLER_LINK_MIN;
-        if ((this.room.energyState || 0) < 2) return false;
-        if (!roomHasPositiveFlow(this.room)) return false;
-        return cEnergy < LINK_CAPACITY * 0.5;
+        if ((this.room.energyState || 0) >= 2) {
+            if (!roomHasPositiveFlow(this.room)) return false;
+            return cEnergy < LINK_CAPACITY * 0.5;
+        }
+        // Below target: drip so the parked upgrader is not idle on an empty link.
+        return cEnergy < 200;
     }
 
     // Harvest already in the hub may still drip. Do not pull warehouse energy

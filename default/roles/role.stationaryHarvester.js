@@ -14,13 +14,49 @@ class RoleStationaryHarvester {
     performRoleActions() {
         if (!this.creep.memory.other) this.creep.memory.other = {};
         if (this.recycleImmobileRecovery()) return;
-        if (!this.creep.memory.other.source) {
-            this.findSource();
-        } else if (this.parkedHarvest()) {
-            return;
-        } else {
-            this.harvestSource();
+        if (!this.creep.memory.other.source) this.findSource();
+        if (this.yieldPadToReplacement()) return;
+        if (!this.creep.memory.other.source) return;
+        if (this.parkedHarvest()) return;
+        this.harvestSource();
+    }
+
+    /**
+     * Keep harvesting until the replacement can actually take the tile.
+     * Killing at spawn used to drop a 5W body for a reboot 1W still in tow.
+     * Once the new creep is in harvest range with enough WORK, the old one
+     * is only blocking the pad — the waiter sits ERR_FULL and never drops.
+     */
+    yieldPadToReplacement() {
+        const creep = this.creep;
+        if (creep.spawning) return false;
+        const sourceId = (creep.memory.other && creep.memory.other.source) || creep.memory.assignment;
+        if (!sourceId) return false;
+        const source = Game.getObjectById(sourceId);
+        if (!source) return false;
+
+        const myTtl = creep.ticksToLive || 0;
+        const myWork = creep.getActiveBodyparts(WORK);
+        const pad = Game.getObjectById(creep.memory.containerID)
+            || (source.memory && source.memory.container && Game.getObjectById(source.memory.container));
+        const creeps = this.room.myCreeps;
+        if (!creeps) return false;
+
+        for (let i = 0; i < creeps.length; i++) {
+            const other = creeps[i];
+            if (!other || other.id === creep.id || other.spawning || !other.memory) continue;
+            if (other.memory.role !== 'stationaryHarvester') continue;
+            const sid = (other.memory.other && other.memory.other.source) || other.memory.assignment;
+            if (sid !== sourceId) continue;
+            if ((other.ticksToLive || 0) <= myTtl) continue;
+            if (other.pos.getRangeTo(source) > 1) continue;
+            if (pad && !other.pos.isNearTo(pad) && !other.pos.isEqualTo(pad.pos)) continue;
+            const work = other.getActiveBodyparts(WORK);
+            if (work < myWork && work < 5) continue;
+            creep.suicide();
+            return true;
         }
+        return false;
     }
 
     /**
@@ -87,6 +123,10 @@ class RoleStationaryHarvester {
         if (this.creep.spawning || this.creep.memory.onContainer) return false;
         if (this.creep.hasActiveBodyparts(MOVE)) return false;
         if (this.creep.memory.towCreep) return false;
+        const sourceId = (this.creep.memory.other && this.creep.memory.other.source)
+            || this.creep.memory.assignment;
+        const source = sourceId && Game.getObjectById(sourceId);
+        if (source && this.creep.pos.getRangeTo(source) <= 1) return false;
         let recovery = false;
         try {
             recovery = require('bodyHelpers').roomInSpawnRecovery(this.room);
@@ -117,12 +157,8 @@ class RoleStationaryHarvester {
             const inherited = oldestHarvester.memory.other && oldestHarvester.memory.other.source;
             if (!inherited) return;
             this.creep.memory.other.source = inherited;
-            // Do NOT suicide the old one here. Let it run until natural death (or its own low TTL).
-            // This prevents killing a still-productive full-size harvester when the replacement
-            // was forced to spawn small (low energy bank) or is still being towed into position.
-            // The new creep now "claims" the source id (so findSource won't duplicate), and will
-            // tow/wait at range 1 until the spot frees. Eliminates harvest gaps on owned sources.
-            // Overlap is brief and only at replacement time; net win for sustained energy gain.
+            // Claim only. yieldPadToReplacement suicides the incumbent once this
+            // creep is in harvest range with enough WORK to take the pad.
         }
         if (this.creep.memory.other.source) this.creep.memory.assignment = this.creep.memory.other.source;
     }

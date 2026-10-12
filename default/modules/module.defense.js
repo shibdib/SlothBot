@@ -426,19 +426,32 @@ function scoreRoomVitality(room) {
 function assessStructureCrisis(room) {
     let worstRatio = 1;
     let worstType;
-    for (const structure of room.structures) {
-        if (!SAFEMODE_TIER1_STRUCTURES.includes(structure.structureType)) continue;
-        const ratio = structure.hits / structure.hitsMax;
+    const consider = (structure) => {
+        if (!structure || !SAFEMODE_TIER1_STRUCTURES.includes(structure.structureType)) return;
+        const max = structure.hitsMax || 1;
+        const ratio = structure.hits / max;
         if (ratio < worstRatio) {
             worstRatio = ratio;
             worstType = structure.structureType;
         }
-    }
+    };
+    const spawns = room.spawns || [];
+    for (let i = 0; i < spawns.length; i++) consider(spawns[i]);
+    consider(room.storage);
+    consider(room.terminal);
+    consider(room.factory);
+    consider(room.powerSpawn);
 
-    const spawnDead = !room.spawns.length;
-    const extensionDamage = room.structures.some(s =>
-        s.structureType === STRUCTURE_EXTENSION && s.hits < s.hitsMax * 0.85
-    );
+    const spawnDead = !spawns.length;
+    const exts = room.extensions || [];
+    let extensionDamage = false;
+    for (let i = 0; i < exts.length; i++) {
+        const s = exts[i];
+        if (s && s.hits < s.hitsMax * 0.85) {
+            extensionDamage = true;
+            break;
+        }
+    }
 
     return {
         spawnDead,
@@ -631,9 +644,21 @@ function assessNotificationThreat(room, threatening) {
         }
     }
 
-    const structureDamage = room.structures.some(s =>
-        NOTIFY_CRITICAL_STRUCTURES.includes(s.structureType) && s.hits < s.hitsMax
-    );
+    let structureDamage = false;
+    const considerHit = (s) => {
+        if (structureDamage || !s || s.hits >= s.hitsMax) return;
+        if (NOTIFY_CRITICAL_STRUCTURES.includes(s.structureType)) structureDamage = true;
+    };
+    const nSpawns = room.spawns || [];
+    for (let i = 0; i < nSpawns.length; i++) considerHit(nSpawns[i]);
+    const nTowers = room.towers || [];
+    for (let i = 0; i < nTowers.length; i++) considerHit(nTowers[i]);
+    const nExts = room.extensions || [];
+    for (let i = 0; i < nExts.length; i++) considerHit(nExts[i]);
+    considerHit(room.storage);
+    considerHit(room.terminal);
+    considerHit(room.factory);
+    considerHit(room.powerSpawn);
 
     const worthy = threatLevel >= 4 ||
         structureDamage ||

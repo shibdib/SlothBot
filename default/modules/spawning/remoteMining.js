@@ -229,7 +229,7 @@ function miningRouteHasRoads(colonyName, destName) {
             || (colony.controller.level || colony.level || 0) < roadLevel) {
             return false;
         }
-        const neighboring = Game.map.describeExits(colonyName) || {};
+        const neighboring = (typeof roomExits === 'function' ? roomExits(colonyName) : Game.map.describeExits(colonyName)) || {};
         const neighborSet = new Set(Object.values(neighboring));
         let hop = neighborSet.has(destName) ? destName : null;
         if (!hop) {
@@ -789,12 +789,20 @@ function foreignReservationTicks(remoteName) {
     return 1;
 }
 
+let allyHoldTick = -1;
+const allyHoldCache = Object.create(null);
+
 /** Ally owns/reserves the remote, or an ally colony shares an exit with it. */
 function allyHoldsRemote(remoteName) {
     if (!remoteName) return false;
+    if (allyHoldTick !== Game.time) {
+        allyHoldTick = Game.time;
+        for (const key in allyHoldCache) delete allyHoldCache[key];
+    }
+    if (remoteName in allyHoldCache) return allyHoldCache[remoteName];
     const intel = INTEL[remoteName];
     if (intel && (isAllyName(intel.owner) || isAllyName(intel.reservation))) {
-        return true;
+        return allyHoldCache[remoteName] = true;
     }
     const vis = Game.rooms[remoteName];
     if (vis) {
@@ -806,19 +814,20 @@ function allyHoldsRemote(remoteName) {
                 if (c.hasActiveBodyparts(WORK) || c.hasActiveBodyparts(ATTACK)
                     || c.hasActiveBodyparts(RANGED_ATTACK) || c.hasActiveBodyparts(CLAIM)
                     || c.hasActiveBodyparts(HEAL)) {
-                    return true;
+                    return allyHoldCache[remoteName] = true;
                 }
             }
         }
     }
-    const exits = Game.map.describeExits(remoteName);
-    if (!exits) return false;
-    for (const neighbor of Object.values(exits)) {
-        if (MY_ROOMS && MY_ROOMS.includes(neighbor)) continue;
+    const exits = (typeof roomExits === 'function' ? roomExits(remoteName) : Game.map.describeExits(remoteName));
+    if (!exits) return allyHoldCache[remoteName] = false;
+    for (const dir in exits) {
+        const neighbor = exits[dir];
+        if (!neighbor || isOwnedRoomName(neighbor)) continue;
         const nIntel = INTEL[neighbor];
-        if (nIntel && isAllyName(nIntel.owner)) return true;
+        if (nIntel && isAllyName(nIntel.owner)) return allyHoldCache[remoteName] = true;
     }
-    return false;
+    return allyHoldCache[remoteName] = false;
 }
 
 function countColonyRemoteSources(colonyName, exceptRoom) {
@@ -870,19 +879,19 @@ function colonyRemoteSeniority(colonyName) {
 function borderingOwnedColonies(remoteName) {
     const out = [];
     if (!remoteName || !MY_ROOMS) return out;
-    const exits = Game.map.describeExits(remoteName);
+    const exits = (typeof roomExits === 'function' ? roomExits(remoteName) : Game.map.describeExits(remoteName));
     if (!exits) return out;
-    const ownedSet = new Set(MY_ROOMS);
+    let funnelMod = null;
     for (const dir in exits) {
         const colony = exits[dir];
-        if (!colony || !ownedSet.has(colony)) continue;
+        if (!colony || !isOwnedRoomName(colony)) continue;
         const room = Game.rooms[colony];
         if (!room || (room.memory && room.memory.noRemote)) continue;
         // Funnel spends spawn on upgraders. Leaving it in the adjacent
         // auction parks the remote on a room that will not staff it.
         try {
-            const {isFunnelRoom, empireHasRcl8Terminal} = require('module.colonyProfile');
-            if (isFunnelRoom(room) && empireHasRcl8Terminal()) continue;
+            if (!funnelMod) funnelMod = require('module.colonyProfile');
+            if (funnelMod.isFunnelRoom(room) && funnelMod.empireHasRcl8Terminal()) continue;
         } catch (e) { /* optional */
         }
         out.push(colony);
@@ -890,21 +899,45 @@ function borderingOwnedColonies(remoteName) {
     return out;
 }
 
+let claimantTick = -1;
+let claimantByRemote = null;
+
 function currentAdjacentClaimant(remoteName) {
-    if (!MY_ROOMS) return null;
-    for (let i = 0; i < MY_ROOMS.length; i++) {
-        const colony = MY_ROOMS[i];
-        const targets = ROOM_REMOTE_TARGETS[colony];
-        if (!targets) continue;
-        for (let j = 0; j < targets.length; j++) {
-            if (targets[j] && targets[j].room === remoteName) return colony;
+    if (claimantTick !== Game.time) {
+        claimantTick = Game.time;
+        claimantByRemote = Object.create(null);
+        if (MY_ROOMS) {
+            for (let i = 0; i < MY_ROOMS.length; i++) {
+                const colony = MY_ROOMS[i];
+                const targets = ROOM_REMOTE_TARGETS[colony];
+                if (!targets) continue;
+                for (let j = 0; j < targets.length; j++) {
+                    const r = targets[j] && targets[j].room;
+                    if (r && !claimantByRemote[r]) claimantByRemote[r] = colony;
+                }
+            }
         }
     }
-    return null;
+    return claimantByRemote[remoteName] || null;
 }
+
+let pickAdjTick = -1;
+const pickAdjCache = Object.create(null);
 
 /** Shared exits go to the established colony. Unique exits still go to the only neighbor. */
 function pickColonyForAdjacentRemote(remoteName) {
+    if (!remoteName) return null;
+    if (pickAdjTick !== Game.time) {
+        pickAdjTick = Game.time;
+        for (const key in pickAdjCache) delete pickAdjCache[key];
+    }
+    if (remoteName in pickAdjCache) return pickAdjCache[remoteName];
+    const result = pickColonyForAdjacentRemoteUncached(remoteName);
+    pickAdjCache[remoteName] = result;
+    return result;
+}
+
+function pickColonyForAdjacentRemoteUncached(remoteName) {
     const candidates = borderingOwnedColonies(remoteName);
     if (!candidates.length) return null;
     if (candidates.length === 1) return candidates[0];
@@ -986,10 +1019,11 @@ function isSectorCenterRoomName(roomName) {
 /** Sector-center neighbor of an SK room, if the two share an exit. */
 function getAdjacentSectorCenter(roomName) {
     if (!roomName || !isSkRoomName(roomName)) return null;
-    const exits = Game.map.describeExits(roomName);
+    const exits = (typeof roomExits === 'function' ? roomExits(roomName) : Game.map.describeExits(roomName));
     if (!exits) return null;
-    for (const neighbor of Object.values(exits)) {
-        if (isSectorCenterRoomName(neighbor)) return neighbor;
+    for (const dir in exits) {
+        const neighbor = exits[dir];
+        if (neighbor && isSectorCenterRoomName(neighbor)) return neighbor;
     }
     return null;
 }
@@ -1265,7 +1299,7 @@ function colonyRemoteBlocked(colony) {
  * @param {boolean} [allowRecent] - keep a fresh track that has no targets yet
  */
 function colonyParentsRemote(colony, remoteName, allowRecent) {
-    if (!colony || !remoteName || !MY_ROOMS || !MY_ROOMS.includes(colony)) return false;
+    if (!colony || !remoteName || !isOwnedRoomName(colony)) return false;
     if (colonyRemoteBlocked(colony)) return false;
     if (colonyHasRemoteTarget(colony, remoteName)) return true;
     if (hasLiveRemoteWork(colony, remoteName)) return true;
@@ -1275,7 +1309,7 @@ function colonyParentsRemote(colony, remoteName, allowRecent) {
 function forgetRemoteParent(colony, remoteName) {
     if (!colony || !remoteName) return;
     if (colonyHasRemoteTarget(colony, remoteName)) return;
-    if (!colonyRemoteBlocked(colony) && MY_ROOMS && MY_ROOMS.includes(colony)
+    if (!colonyRemoteBlocked(colony) && isOwnedRoomName(colony)
         && hasLiveRemoteWork(colony, remoteName)) return;
     clearRemoteParentNote(remoteName, colony);
     const intel = INTEL[remoteName];
@@ -1309,7 +1343,7 @@ function trackRemoteRoom(remoteName, colonyRoom) {
     const owned = [];
     for (let i = 0; i < intel.remoteRoom.length; i++) {
         const parent = intel.remoteRoom[i];
-        if (MY_ROOMS && MY_ROOMS.includes(parent) && owned.indexOf(parent) === -1) owned.push(parent);
+        if (isOwnedRoomName(parent) && owned.indexOf(parent) === -1) owned.push(parent);
     }
     intel.remoteRoom = owned;
     if (intel.remoteRoom.indexOf(colony) === -1) intel.remoteRoom.push(colony);
@@ -1691,8 +1725,9 @@ function getCandidateRemotesForProbe(colonyRoom) {
     const probeMax = cfg('REMOTE_ROUTE_PROBE_MAX', DEFAULT_PROBE_MAX);
     const linearMax = cfg('REMOTE_LINEAR_MAX', DEFAULT_LINEAR_MAX);
 
-    const add = (rName, priority) => {
-        if (seen.has(rName) || !remoteIntelEligible(colonyRoom, rName)) return false;
+    const add = (rName, priority, alreadyEligible) => {
+        if (seen.has(rName)) return false;
+        if (!alreadyEligible && !remoteIntelEligible(colonyRoom, rName)) return false;
         // Discovery only: SK rooms must share an exit. Never pick up a second SK
         // unless this one is adjacent and an already-listed SK is not — prune then
         // keeps the adjacent room. Assigned SK (priority 0) still come through so
@@ -1741,24 +1776,22 @@ function getCandidateRemotesForProbe(colonyRoom) {
     const pool = [];
     if (unowned) for (const rName of unowned) {
         if (seen.has(rName)) continue;
-        if (!remoteIntelEligible(colonyRoom, rName)) continue;
         const linear = Game.map.getRoomLinearDistance(colony, rName);
         if (linear > linearMax) continue;
+        if (!remoteIntelEligible(colonyRoom, rName)) continue;
         const intel = INTEL[rName];
         pool.push({
             room: rName,
             sources: (intel && intel.sources) || 1,
             linear,
+            adj: isExitNeighbor(colony, rName) ? 0 : 1,
             stale: !intel || !intel.cached || intel.cached + 5000 < Game.time ? 1 : 0,
         });
     }
 
     pool.sort((a, b) => {
         if (b.sources !== a.sources) return b.sources - a.sources;
-        // Chebyshev linear==1 includes diagonals (2 hops). Prefer a shared exit.
-        const adjA = isExitNeighbor(colony, a.room) ? 0 : 1;
-        const adjB = isExitNeighbor(colony, b.room) ? 0 : 1;
-        if (adjA !== adjB) return adjA - adjB;
+        if (a.adj !== b.adj) return a.adj - b.adj;
         if (a.linear !== b.linear) return a.linear - b.linear;
         return b.stale - a.stale;
     });
@@ -1768,7 +1801,7 @@ function getCandidateRemotesForProbe(colonyRoom) {
     if (pool.length && slots > 0) {
         for (let i = 0; i < slots; i++) {
             const entry = pool[(cursor + i) % pool.length];
-            add(entry.room, 10 + entry.linear);
+            add(entry.room, 10 + entry.linear, true);
         }
         colonyRoom.memory.remoteProbeCursor = (cursor + slots) % pool.length;
     }
@@ -2058,7 +2091,7 @@ function isContestedRemoteCandidate(colonyRoom, remoteName) {
 
 function isBlockedRemoteCandidate(colonyRoom, remoteName) {
     if (!remoteName || !INTEL[remoteName]) return false;
-    if (MY_ROOMS && MY_ROOMS.includes(remoteName)) return false;
+    if (isOwnedRoomName(remoteName)) return false;
     if (roomStatus(remoteName) !== roomStatus(colonyRoom.name)) return false;
     const intel = INTEL[remoteName];
     if (!intel.obstacles) return false;

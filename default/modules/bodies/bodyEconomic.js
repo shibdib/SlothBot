@@ -134,11 +134,13 @@ function upgradeAccrualFloor(room, grossSpare) {
 }
 
 function upgradeStandCount(room, container, hasLink) {
+    // A walking hauler cannot keep 4 bodies fed. Link drip supports a small pack.
     if (hasLink) return 3;
     if (container && container.pos && container.pos.countOpenTerrainAround) {
-        return Math.max(1, container.pos.countOpenTerrainAround(false, true) + 1);
+        const around = container.pos.countOpenTerrainAround(false, true);
+        return Math.max(1, Math.min(2, around + 1));
     }
-    return 2;
+    return 1;
 }
 
 function isFunnelUpgradeRoom(room) {
@@ -188,11 +190,10 @@ function upgradeDumpBacklog(room) {
 }
 
 /**
- * How many upgraders a room should run. Prefer one body that fills the spawn
- * cap; only add a second when RCL energy cannot put the spare on one creep.
- * The funnel room spends inbound stock, not only local spare.
- * Pre-storage RCL2–3 dump leftover into extra 5–7W bodies (cap 3). A 10 e/t
- * warehouse floor plus a creep-blocked stand used to lock those rooms at 1.
+ * How many upgraders a room should run. Prefer one fed body; extras only when
+ * the room is at/above target so the pad/link is actually being filled.
+ * Funnel used to treat warehouse/1500 as WORK and pack 4 on an empty RCL4
+ * container while remotes stockpiled. Pre-storage extras need cargo on the pad.
  */
 function planUpgraderNeed(room, flow = {}) {
     const rcl = (room.controller && room.controller.level) || room.level || 0;
@@ -210,18 +211,21 @@ function planUpgraderNeed(room, flow = {}) {
     if (roomNeedsRcl3StructureDump(room)) {
         return {count: 1, maxWork, backlog};
     }
+
     const funnel = isFunnelUpgradeRoom(room);
-    if (!funnel && spawnEnergyHungry(room)) {
-        return {count: 1, maxWork, backlog};
-    }
-    if (!funnel && !preStorageRoom(room) && bodyEnergyState(room) < 1) {
-        return {count: 1, maxWork, backlog};
-    }
-    // Spawn-fill energyState and spareIncome assume a warehouse. Pre-storage
-    // energy lives on the ground and in haulers. Always run at least 2; a
-    // tight pad still passes energy between adjacent bodies (RCL < 4).
-    if (preStorageRoom(room)) {
+    const state = bodyEnergyState(room);
+    const preStorage = preStorageRoom(room);
+    const padEnergy = (container && container.store && container.store[RESOURCE_ENERGY]) || 0;
+
+    if (preStorage) {
+        const padBusy = padEnergy >= 200 || backlog >= DUMP_BACKLOG_SPAWN;
+        if (!padBusy) return {count: 1, maxWork, backlog};
         return {count: Math.min(3, Math.max(2, stands)), maxWork, backlog};
+    }
+    // Warehouse rooms: one body until spawn is fed and we are at stockpile
+    // target. Funnel stock/tick used to skip this and idle a 4-pack.
+    if (spawnEnergyHungry(room) || state < 2) {
+        return {count: 1, maxWork, backlog};
     }
 
     const spareIncome = flow.spareIncome || 0;
@@ -252,7 +256,11 @@ function planUpgraderNeed(room, flow = {}) {
         count = Math.max(1, Math.ceil(upgradeBudget / Math.max(1, maxWork)));
     }
 
-    const packCap = funnel ? FUNNEL_UPGRADER_CAP : 2;
+    let packCap = 2;
+    if (funnel) {
+        if (state >= 3) packCap = hasLink ? FUNNEL_UPGRADER_CAP : 2;
+        else packCap = hasLink ? 3 : 2;
+    }
     count = Math.min(count, stands, packCap);
     return {count, maxWork, backlog};
 }

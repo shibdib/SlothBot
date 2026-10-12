@@ -387,16 +387,70 @@ function spawnEnergyHungry(colony) {
     return cap > 0 && avail < cap * 0.85;
 }
 
+/** Keep this much on the controller container so a parked upgrader is not idle. */
+const CONTROLLER_PAD_DRIP = 200;
+
+function colonyWarehouseEnergy(colony) {
+    if (!colony) return 0;
+    if (colony._rawEnergyTick === Game.time && colony._rawEnergy != null) return colony._rawEnergy;
+    if (typeof colony.rawEnergy === 'number') return colony.rawEnergy;
+    try {
+        return require('termKeep').warehouseAmount(colony, RESOURCE_ENERGY) || 0;
+    } catch (e) {
+        let n = 0;
+        if (colony.storage && colony.storage.store) n += colony.storage.store[RESOURCE_ENERGY] || 0;
+        if (colony.terminal && colony.terminal.store) n += colony.terminal.store[RESOURCE_ENERGY] || 0;
+        return n;
+    }
+}
+
+function roomHasLiveUpgrader(room) {
+    const creeps = (room && room.myCreeps) || [];
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || c.spawning || !c.memory || c.memory.role !== 'upgrader' || c.memory.recycling) continue;
+        return true;
+    }
+    return false;
+}
+
+function controllerPadEnergy(pad) {
+    return (pad && pad.store && pad.store[RESOURCE_ENERGY]) || 0;
+}
+
 /**
- * Controller pad only after spawn can refill and a small stockpile exists.
- * Pre-link shuttle/remote dumps used to feed the pad while storage stayed empty.
+ * Pull warehouse energy onto the controller pad: drip while parked upgraders
+ * would idle, or fill from surplus at energyState 2+.
+ */
+function controllerPadNeedsHaulerFill(room) {
+    const pad = colonyControllerPadDump(room);
+    if (!pad) return false;
+    if (controllerPadEnergy(pad) < CONTROLLER_PAD_DRIP) return true;
+    return usableEnergyState(room) >= 2 && pad.store.getFreeCapacity(RESOURCE_ENERGY) > 200;
+}
+
+/**
+ * Spawn first. Then either dump surplus onto the pad (energyState 2+) or drip
+ * just enough that parked upgraders keep working. Remotes used to skip the
+ * pad until the stockpile target, which left 4 idle bodies on an empty RCL4
+ * container while storage filled.
  */
 function shouldPreferControllerPad(colony, warehouse) {
-    if (!colony || !colonyControllerPadDump(colony)) return false;
+    const pad = colonyControllerPadDump(colony);
+    if (!pad) return false;
     if (spawnEnergyHungry(colony)) return false;
-    if (colony.storage || colony.terminal) return usableEnergyState(colony) >= 2;
+    if (colony.storage || colony.terminal) {
+        if (usableEnergyState(colony) >= 2) return true;
+        if (controllerPadEnergy(pad) >= CONTROLLER_PAD_DRIP) return false;
+        if (!roomHasLiveUpgrader(colony)) return false;
+        const spawnFloor = typeof SPAWN_ENERGY_CAPACITY === 'number' ? SPAWN_ENERGY_CAPACITY : 300;
+        return colonyWarehouseEnergy(colony) >= spawnFloor;
+    }
     if (warehouse && warehouse.store) {
-        return (warehouse.store[RESOURCE_ENERGY] || 0) >= CONTAINER_CAPACITY * 0.5;
+        const stored = warehouse.store[RESOURCE_ENERGY] || 0;
+        if (stored >= CONTAINER_CAPACITY * 0.5) return true;
+        if (controllerPadEnergy(pad) >= CONTROLLER_PAD_DRIP || !roomHasLiveUpgrader(colony)) return false;
+        return stored > 0;
     }
     return true;
 }
@@ -428,4 +482,6 @@ module.exports = {
     resolveColonyWarehouse,
     spawnEnergyHungry,
     shouldPreferControllerPad,
+    CONTROLLER_PAD_DRIP,
+    controllerPadNeedsHaulerFill,
 };

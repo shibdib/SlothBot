@@ -1327,17 +1327,25 @@ let globals = function () {
         return ownedByRoomMap[roomName] || [];
     };
 
-    // Per room, not every visible room. The old pass FIND_STRUCTURES'd the whole
-    // empire on the first .structures touch and billed 100–170 CPU to whichever
-    // observer/creep happened to ask first.
+    // Per room, not every visible room. Typed accessors (room.towers, room.roads)
+    // use native type filters and must not force an empire Game.structures walk.
+    // this.structures FIND_STRUCTURES that room only (native, not the wrapped find
+    // which would recurse back through this cache).
     global.ensureRoomStructureCache = function (room) {
         if (!room) return [];
         resetStructureCachesIfNewTick();
         const cached = structureRoomCache[room.name];
         if (cached) return cached;
+        if (global.roomNeedsSafeFind && global.roomNeedsSafeFind(room)
+            && room.controller && room.controller.my && typeof ownedStructuresByRoom === 'function') {
+            const mine = ownedStructuresByRoom(room.name) || [];
+            structureRoomCache[room.name] = mine;
+            return mine;
+        }
         const list = [];
         try {
-            const found = room.find(FIND_STRUCTURES) || [];
+            const native = room.__nativeFind || room.find;
+            const found = native.call(room, FIND_STRUCTURES) || [];
             for (let i = 0; i < found.length; i++) list.push(found[i]);
         } catch (e) { /* corrupt room */
         }

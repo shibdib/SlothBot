@@ -158,15 +158,21 @@ class RoleUpgrader {
         this.creep.memory.other.noMove = true;
         const canFeed = this.canWithdrawHere();
         const inUpgradeRange = this.creep.pos.getRangeTo(this.room.controller) <= 3;
-        if (this.creep.memory.inPosition && (!canFeed || !inUpgradeRange)) {
+        const hasEnergy = (this.creep.store[RESOURCE_ENERGY] || 0) > 0;
+        // Only the link-adjacent tiles can withdraw. A funnel pack of 20 still
+        // upgrades from the other range-3 tiles. Clearing inPosition on !canFeed
+        // made those bodies shibMove every tick (up@room:62).
+        if (this.creep.memory.inPosition && !inUpgradeRange) {
+            this.creep.memory.inPosition = undefined;
+        }
+        if (this.creep.memory.inPosition && !hasEnergy && !canFeed) {
             this.creep.memory.inPosition = undefined;
         }
         // Handle getting in place. Re-pick immediately when parked on the
         // harvest pad / hub-access tile of a shared controller/source link.
         const blockingStand = this.link && linkUpgradeStandPenalty(this.room, this.creep.pos) <= -40;
-        // A packed dump used to re-path every 100 ticks even when the stand
-        // was still valid (up@room:59). Stay put if we can still feed and upgrade.
-        const standOk = this.creep.memory.inPosition && canFeed && inUpgradeRange && !blockingStand;
+        const standOk = this.creep.memory.inPosition && inUpgradeRange && !blockingStand
+            && (hasEnergy || canFeed);
         if (!standOk && (!this.creep.memory.inPosition || standRecheckDue(this.creep) || blockingStand)) {
             if (!this.link && this.container) {
                 const targetPos = this.findContainerUpgradePosition();

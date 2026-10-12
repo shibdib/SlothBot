@@ -687,10 +687,13 @@ function myCreepsByRoom() {
 }
 
 function structuresForStore(room) {
-    // Claimed rooms: Game.structures already has our stores, including
-    // player-built containers. Remotes still FIND_STRUCTURES.
-    if (room.controller && room.controller.my && typeof ownedStructuresByRoom === 'function') {
-        return ownedStructuresByRoom(room.name);
+    if (typeof room._structuresOfType === 'function') {
+        const out = [];
+        for (let t = 0; t < STORE_SCAN_TYPES.length; t++) {
+            const list = room._structuresOfType(STORE_SCAN_TYPES[t]);
+            for (let i = 0; i < list.length; i++) out.push(list[i]);
+        }
+        return out;
     }
     return room.impassibleStructures;
 }
@@ -706,18 +709,7 @@ function ensureRoomResourceScan(room) {
         map[resource] = (map[resource] || 0) + amount;
     };
 
-    let structures;
-    if (room.controller && room.controller.my && typeof room._ensureStructuresByType === 'function') {
-        const byType = room._ensureStructuresByType();
-        structures = [];
-        for (let t = 0; t < STORE_SCAN_TYPES.length; t++) {
-            const list = byType[STORE_SCAN_TYPES[t]];
-            if (!list) continue;
-            for (let i = 0; i < list.length; i++) structures.push(list[i]);
-        }
-    } else {
-        structures = structuresForStore(room);
-    }
+    const structures = structuresForStore(room);
     for (let i = 0; i < structures.length; i++) {
         const s = structures[i];
         if (!s.store) continue;
@@ -786,13 +778,21 @@ function isPowerBankMinedByOthers(room, powerBank) {
     return false;
 }
 
+function findStructuresOfType(room, type) {
+    if (typeof room._structuresOfType === 'function') {
+        return room._structuresOfType(type);
+    }
+    const native = room.__nativeFind || room.find;
+    return native.call(room, FIND_STRUCTURES, {filter: {structureType: type}}) || [];
+}
+
 function collectPowerBankIntel(room, roomIntel) {
     if (room._powerIntelTick === Game.time) return false;
     room._powerIntelTick = Game.time;
 
     if (room.sources.length > 0) return clearPowerBankIntel(roomIntel);
 
-    const powerBank = room.structures.find(s => s.structureType === STRUCTURE_POWER_BANK);
+    const powerBank = findStructuresOfType(room, STRUCTURE_POWER_BANK)[0];
     if (!powerBank) return clearPowerBankIntel(roomIntel);
 
     roomIntel.power = Game.time + powerBank.ticksToDecay;
@@ -859,7 +859,15 @@ Room.prototype.cacheRoomIntel = function (force = false) {
     // keeper lairs and were clearing sk, which let civilians walk in unguarded.
     // Owned rooms cannot be SK; skip the structure walk.
     const nameIsSk = !owned && global.isSourceKeeperRoomName && global.isSourceKeeperRoomName(this.name);
-    const hasKeeperLairs = !owned && this.structures.some(s => s.structureType === STRUCTURE_KEEPER_LAIR);
+        let keeperLairs = null;
+        if (!owned) {
+            if (nameIsSk && global._intelSkipHeavy && roomIntel.skDangerPoints) {
+                keeperLairs = [];
+            } else {
+                keeperLairs = findStructuresOfType(this, STRUCTURE_KEEPER_LAIR);
+            }
+        }
+        const hasKeeperLairs = !!(keeperLairs && keeperLairs.length);
     roomIntel.sk = hasKeeperLairs || nameIsSk;
     if (roomIntel.sk) {
         const seen = new Set();
@@ -870,7 +878,9 @@ Room.prototype.cacheRoomIntel = function (force = false) {
             seen.add(key);
             points.push({x, y});
         };
-        for (const lair of this.structures.filter(s => s.structureType === STRUCTURE_KEEPER_LAIR)) addPoint(lair.pos.x, lair.pos.y);
+        if (keeperLairs) {
+            for (let i = 0; i < keeperLairs.length; i++) addPoint(keeperLairs[i].pos.x, keeperLairs[i].pos.y);
+        }
         for (const src of this.sources) addPoint(src.pos.x, src.pos.y);
         if (this.mineral) addPoint(this.mineral.pos.x, this.mineral.pos.y);
         if (points.length) roomIntel.skDangerPoints = points;
@@ -881,7 +891,9 @@ Room.prototype.cacheRoomIntel = function (force = false) {
 
     // === LIGHT UPDATE (every ~150 ticks) ===
     if (!roomIntel.microUpdate || roomIntel.microUpdate + 150 < currentTime) {
-        const structures = this.structures;
+        // Native type filter — full this.structures FIND_STRUCTURES billed 30–55
+        // to observer light intel on SK/highway rooms.
+        const structuresOf = (type) => findStructuresOfType(this, type);
         // Remote eligibility / unownedSources key off INTEL.sources. Heavy intel
         // is 1 slot/tick and 7500 TTL for unowned rooms — stamp it here.
         roomIntel.sources = this.sources.length;
@@ -896,7 +908,7 @@ Room.prototype.cacheRoomIntel = function (force = false) {
 
         // Invader Core — collapse tick is attackable life; invuln is stored separately
         // so planners can refuse to launch while the core takes no damage.
-        const invaderCore = owned ? null : structures.find(s => s.structureType === STRUCTURE_INVADER_CORE);
+        const invaderCore = owned ? null : structuresOf(STRUCTURE_INVADER_CORE)[0];
         if (invaderCore) {
             const effects = invaderCore.effects || [];
             const collapse = effects.find(e => e.effect === EFFECT_COLLAPSE_TIMER);
@@ -923,10 +935,7 @@ Room.prototype.cacheRoomIntel = function (force = false) {
             if (newOwner !== roomIntel.owner) roomIntel.ownerChanged = true;
             roomIntel.owner = newOwner;
             if (roomIntel.owner && !isFriendlyOwner(roomIntel.owner)) {
-                const towerList = [];
-                for (let ti = 0; ti < structures.length; ti++) {
-                    if (structures[ti].structureType === STRUCTURE_TOWER) towerList.push(structures[ti]);
-                }
+                const towerList = structuresOf(STRUCTURE_TOWER);
                 const towerCount = towerList.length;
                 const attackFresh = roomIntel.attackAt && roomIntel.attackAt + 750 > currentTime
                     && roomIntel.attackTowers === towerCount;
@@ -1010,7 +1019,7 @@ Room.prototype.cacheRoomIntel = function (force = false) {
             const commodityDeposit = _.max(deposits.filter(d => d.ticksToDecay >= 2000), d => d.ticksToDecay);
             roomIntel.commodity = commodityDeposit?.depositType;
             roomIntel.commodityCooldown = commodityDeposit?.lastCooldown;
-            const portal = structures.find(s => s.structureType === STRUCTURE_PORTAL);
+            const portal = structuresOf(STRUCTURE_PORTAL)[0];
             roomIntel.portal = portal ? JSON.stringify({
                 destination: portal.destination,
                 ticks: portal.ticksToDecay
@@ -1029,7 +1038,7 @@ Room.prototype.cacheRoomIntel = function (force = false) {
 
         // SK towers
         if (roomIntel.sk) {
-            const towers = structures.filter(s => s.structureType === STRUCTURE_TOWER);
+            const towers = structuresOf(STRUCTURE_TOWER);
             if (towers.length) {
                 purgeBadRoute(this.name);
                 roomIntel.towers = towers.length;
@@ -1090,7 +1099,10 @@ Room.prototype.cacheRoomIntel = function (force = false) {
                 for (const source of this.sources) {
                     lowestScore = Infinity;
                     for (const colony of roomIntel.remoteRoom) {
-                        if (!MY_ROOMS.includes(colony)) continue;
+                        const ownedColony = (typeof MY_ROOM_SET !== 'undefined' && MY_ROOM_SET)
+                            ? MY_ROOM_SET.has(colony)
+                            : (MY_ROOMS && MY_ROOMS.includes(colony));
+                        if (!ownedColony) continue;
                         const distance = calculateDistanceToHub(this, source, colony);
                         if (distance < lowestScore) {
                             lowestScore = distance;
@@ -1254,12 +1266,10 @@ Room.prototype.cacheRoomIntel = function (force = false) {
         if (impact) roomIntel.nukeTarget = {x: impact.x, y: impact.y};
         else delete roomIntel.nukeTarget;
 
-        // Loot
-        roomIntel.loot = !this.hostileCreeps.length && this.structures.some(s =>
-            (s.structureType === STRUCTURE_STORAGE || s.structureType === STRUCTURE_TERMINAL) &&
-            _.sum(s.store) > 0 &&
-            !s.pos.checkForRampart()
-        );
+        // Loot — storage/terminal only. this.structures walked every wall.
+        const lootOf = (s) => s && s.store && _.sum(s.store) > 0 && !s.pos.checkForRampart();
+        roomIntel.loot = !this.hostileCreeps.length && (lootOf(this.storage) || lootOf(this.terminal))
+            ? true : undefined;
 
         // Heavier strength signals — counts and rampart sort. Light-update path handles
         // the fast-changing storage/terminal/controller fields.
@@ -1427,7 +1437,7 @@ function consumeHeavyIntelSlot() {
 
 function areExitsReachable(room) {
     if (!room.controller) return true;
-    const exits = Object.values(Game.map.describeExits(room.name) || {});
+    const exits = Object.values((typeof roomExits === 'function' ? roomExits(room.name) : Game.map.describeExits(room.name)) || {});
     if (!exits.length) return true;
 
     let costs = null;
@@ -1662,13 +1672,7 @@ function pickAttackRoute(room, origin, budget, towerList) {
 
     const originRoom = origin || attackRouteOrigin(room.name);
     let towers = towerList;
-    if (!towers) {
-        towers = [];
-        const structs = room.structures || [];
-        for (let i = 0; i < structs.length; i++) {
-            if (structs[i].structureType === STRUCTURE_TOWER) towers.push(structs[i]);
-        }
-    }
+    if (!towers) towers = room.towers || [];
     const armed = [];
     for (let i = 0; i < towers.length; i++) {
         const t = towers[i];
@@ -1954,38 +1958,37 @@ Room.prototype.towerData = function (towers) {
     return result;
 };
 
-/* Typed structure accessors — lazy per-tick index over this.structures (no ID round-trip). */
+/* Typed structure accessors — lazy native type find, cached per tick.
+ * Grouping Game.structures / this.structures billed every wall and road to the
+ * first room.towers / room.roads / store scan (~50 CPU unique as st/df.tw/es.wall). */
 const multipleList = [STRUCTURE_SPAWN, STRUCTURE_EXTENSION, STRUCTURE_ROAD, STRUCTURE_WALL, STRUCTURE_RAMPART, STRUCTURE_KEEPER_LAIR, STRUCTURE_PORTAL, STRUCTURE_LINK, STRUCTURE_TOWER, STRUCTURE_LAB, STRUCTURE_CONTAINER, STRUCTURE_POWER_BANK];
 const singleList = [STRUCTURE_OBSERVER, STRUCTURE_POWER_SPAWN, STRUCTURE_EXTRACTOR, STRUCTURE_NUKER, STRUCTURE_INVADER_CORE, STRUCTURE_FACTORY];
+const unownedStructureTypes = new Set([
+    STRUCTURE_ROAD, STRUCTURE_WALL, STRUCTURE_CONTAINER, STRUCTURE_PORTAL,
+    STRUCTURE_KEEPER_LAIR, STRUCTURE_POWER_BANK, STRUCTURE_INVADER_CORE,
+]);
 Room.prototype._ensureStructuresByType = function _ensureStructuresByType() {
     if (!this._structuresByType || this._structuresByType_ts !== Game.time) {
-        const mine = this.controller && this.controller.my;
-        // Owned rooms: Game.structures (already walked once per tick).
-        // Remotes: room.structures FIND_STRUCTURES for that room only.
-        const list = (mine && typeof ownedStructuresByRoom === 'function')
-            ? ownedStructuresByRoom(this.name)
-            : (this.structures || []);
-        const byType = Object.create(null);
-        for (let i = 0; i < list.length; i++) {
-            const s = list[i];
-            if (!s) continue;
-            const t = s.structureType;
-            let bag = byType[t];
-            if (!bag) bag = byType[t] = [];
-            bag.push(s);
-        }
-        this._structuresByType = byType;
+        this._structuresByType = Object.create(null);
         this._structuresByType_ts = Game.time;
     }
     return this._structuresByType;
 };
 
 Room.prototype._structuresOfType = function _structuresOfType(type) {
-    // Owned rooms already have our roads/walls/containers in Game.structures.
-    // Merging unowned types used FIND_STRUCTURES and billed 30–55 to the first
-    // hauler, drone, waller, or es.scan that touched room.roads/containers.
     const byType = this._ensureStructuresByType();
-    return byType[type] || [];
+    if (byType[type] !== undefined) return byType[type];
+    let list = [];
+    try {
+        const native = this.__nativeFind || this.find;
+        const mine = this.controller && this.controller.my && !unownedStructureTypes.has(type);
+        const findConst = mine ? FIND_MY_STRUCTURES : FIND_STRUCTURES;
+        list = native.call(this, findConst, {filter: {structureType: type}}) || [];
+    } catch (e) {
+        list = [];
+    }
+    byType[type] = list;
+    return list;
 };
 
 Room.prototype._invalidateStructureCaches = function _invalidateStructureCaches() {

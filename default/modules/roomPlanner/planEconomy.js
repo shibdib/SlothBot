@@ -2122,8 +2122,8 @@ function vacateLeftoverThoriumPads(room, mineral) {
     add(room.thorium && room.thorium.pos);
     add(rememberedThoriumPos(room));
 
-    const extractors = (room._ensureStructuresByType && room._ensureStructuresByType()[STRUCTURE_EXTRACTOR])
-        || [];
+    const extractors = (room._structuresOfType && room._structuresOfType(STRUCTURE_EXTRACTOR))
+        || (room.extractor ? [room.extractor] : []);
     for (let i = 0; i < extractors.length; i++) {
         add(extractors[i] && extractors[i].pos);
     }

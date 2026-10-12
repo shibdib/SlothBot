@@ -49,6 +49,7 @@ module.exports = {
     miscTick: {},
     remoteTick: {},
     lastRemoteRefresh: {},
+    lastRemotePrune: {},
     contestedRemotes: {},
     blockedRemotes: {},
     lastGlobalOpSignature: '',

@@ -437,6 +437,7 @@ function roomExitValues(roomName) {
 function assignNeighborRemotes(room) {
     const neighbors = roomExitValues(room.name);
     if (!neighbors.length) return;
+    const targets = ROOM_REMOTE_TARGETS[room.name] || [];
     for (const rName of neighbors) {
         if (!rName) continue;
         const owned = (typeof MY_ROOM_SET !== 'undefined' && MY_ROOM_SET)
@@ -470,6 +471,15 @@ function assignNeighborRemotes(room) {
         }
         if (!owner) continue;
 
+        let assigned = false;
+        for (let i = 0; i < targets.length; i++) {
+            if (targets[i] && targets[i].room === rName) {
+                assigned = true;
+                break;
+            }
+        }
+        if (assigned) continue;
+
         if (intel && intel.sources === 0) continue;
         if (!intel || !intel.sources) {
             // Explorers (or the SK attacker) fill first vision. A dedicated
@@ -481,10 +491,7 @@ function assignNeighborRemotes(room) {
         remoteMining.ensureAdjacentMiningRoute(room.name, rName);
         remoteMining.trackRemoteRoom(rName, room);
         if (ingestColonyRemoteSources(room, rName, {adjacent: true})) continue;
-        // Already assigned, or already have source IDs. Missing IDs used to
-        // spawn a scout every remote tick; explorers now walk those gaps.
-        const assigned = (ROOM_REMOTE_TARGETS[room.name] || []).some(s => s.room === rName);
-        if (assigned || remoteMining.hasRemoteSourceDataForColony(room.name, rName)) continue;
+        if (remoteMining.hasRemoteSourceDataForColony(room.name, rName)) continue;
         maybeSkFirstVisit(room, rName);
     }
 }
@@ -506,8 +513,6 @@ function refreshRemoteRoomTargets(room) {
         }
         const rName = candidates[i];
         ensureSkIntel(rName);
-        if (isSkRoom(rName) && !remoteMining.isAllowedSkRoom(room.name, rName)) continue;
-        if (!remoteMining.remoteIntelEligible(room, rName)) continue;
         if (remoteMining.isRemoteClaimedByOther(room.name, rName)) continue;
 
         const hasAssignment = (ROOM_REMOTE_TARGETS[room.name] || []).some(s => s.room === rName);
@@ -559,7 +564,11 @@ function contestCandidateRooms(room) {
     const seen = Object.create(null);
     const out = [];
     const add = (name) => {
-        if (!name || seen[name] || (MY_ROOMS && MY_ROOMS.includes(name))) return;
+        if (!name || seen[name]) return;
+        const owned = (typeof MY_ROOM_SET !== 'undefined' && MY_ROOM_SET)
+            ? MY_ROOM_SET.has(name)
+            : (MY_ROOMS && MY_ROOMS.includes(name));
+        if (owned) return;
         seen[name] = 1;
         out.push(name);
     };
@@ -1052,7 +1061,7 @@ function handleRemoteHaulers(room) {
             || (harvester.memory.other && harvester.memory.other.skRoom);
         if (guard && !hasSkAttackerCoverage(guard)) continue;
         const sourceId = harvester.memory.other.source;
-        if (!sourceId || seen.has(sourceId) || !keep.has(sourceId)) continue;
+        if (!sourceId || seen.has(sourceId)) continue;
         seen.add(sourceId);
         const allHaulers = scan.haulersBySource[sourceId] || [];
         let expiring = 0;
@@ -1073,7 +1082,9 @@ function handleRemoteHaulers(room) {
         const maxCarryPerHauler = maxRemoteHaulerCarryParts(room.level, onRoads);
         const destIntel = INTEL[dest];
         const keeperYield = remoteMining.isKeeperYieldRoom(dest) || !!(destIntel && destIntel.sk);
-        const maxHaulers = maxHaulersForSource(room, dest, keeperYield);
+        const maxHaulers = keep.has(sourceId)
+            ? maxHaulersForSource(room, dest, keeperYield)
+            : 1;
         const padBuilt = remoteSourcePadBuilt(sourceId);
         const minCarryPerHauler = remoteHaulerMinCarry(room.level, onRoads, padBuilt);
         let queuedHaulers = countQueuedHaulersForSource(room.name, sourceId);
@@ -1157,7 +1168,13 @@ function handleInvaderCore(room, remoteName) {
 
 function remoteCreepQueue(room) {
     if (typeof REMOTE_MINING !== 'undefined' && !REMOTE_MINING) return;
-    if (roomInSpawnRecovery(room)) return;
+    // Recovery still hauls live miners. Skipping the whole queue left
+    // E57s11 with remote pads full and rh0 while home rebuilt.
+    if (roomInSpawnRecovery(room)) {
+        if (!spawnState.throttleReady(spawnState.remoteTick, room.name, spawnState.REMOTE_INTERVAL)) return;
+        handleRemoteHaulers(room);
+        return;
+    }
     if (!spawnState.throttleReady(spawnState.remoteTick, room.name, spawnState.REMOTE_INTERVAL)) return;
     purgeRemoteIntelScouts(room);
     // Do not claim neighbors as remotes while the empire is funneling this
@@ -1197,8 +1214,6 @@ function remoteCreepQueue(room) {
 
     const tWork = Game.cpu.getUsed();
     ingestAdjacentSkRooms(room);
-    remoteMining.pruneExcessSkRooms(room.name);
-    remoteMining.pruneOrphanSectorCenters(room.name);
 
     scanColonyRemoteCreeps();
     const scan = colonyRemoteCreepScan[room.name];
@@ -1242,7 +1257,15 @@ function remoteCreepQueue(room) {
 
     // Refresh already pruned at the end of that pass.
     const tStaff = Game.cpu.getUsed();
-    if (!didRefresh) remoteMining.pruneRoomRemoteTargets(room.name, room);
+    if (didRefresh) {
+        spawnState.lastRemotePrune[room.name] = Game.time;
+    } else {
+        const lastPrune = spawnState.lastRemotePrune[room.name] || 0;
+        if (lastPrune + 50 <= Game.time) {
+            remoteMining.pruneRoomRemoteTargets(room.name, room);
+            spawnState.lastRemotePrune[room.name] = Game.time;
+        }
+    }
     purgeUnguardedSkQueue(room);
     handleRemoteHarvesters(room);
     handleRemoteHaulers(room);

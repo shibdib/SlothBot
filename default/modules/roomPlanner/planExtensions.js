@@ -177,6 +177,13 @@ function ensureDynamicSpecialStructures(room) {
             gate: DYNAMIC_SPECIAL_EXTENSION_DEFICIT_GATE,
         };
     }
+    if (deferred) {
+        return {
+            placed: 0, destroyedExtensions: 0, details: [], skipped: 'extension-deficit',
+            deferred, deficit: getExtensionDeficit(room),
+            gate: DYNAMIC_SPECIAL_EXTENSION_DEFICIT_GATE,
+        };
+    }
 
     let placed = 0;
     let destroyedExtensions = 0;
@@ -197,10 +204,6 @@ function ensureDynamicSpecialStructures(room) {
 
         const pos = new RoomPosition(a.x, a.y, room.name);
         const beforeExt = pos.lookFor(LOOK_STRUCTURES).filter(s => s.structureType === STRUCTURE_EXTENSION).length;
-        if (deferred && beforeExt) {
-            details.push({type: a.structureType, x: a.x, y: a.y, status: 'defer-extension'});
-            continue;
-        }
         if (!freeTileForDynamicSpecial(room, pos, a.structureType)) {
             details.push({type: a.structureType, x: a.x, y: a.y, status: 'blocked'});
             continue;

@@ -779,6 +779,7 @@ function snapshotCoverage() {
 
     let shLive = 0;
     let shTow = 0;
+    let shWait = 0;
     let shOnPad = 0;
     let rmLive = 0;
     let rmTransit = 0;
@@ -797,6 +798,7 @@ function snapshotCoverage() {
     const rmSkByColony = Object.create(null);
     const shByColony = Object.create(null);
     const shTowByColony = Object.create(null);
+    const shWaitByColony = Object.create(null);
     const shOnPadByColony = Object.create(null);
     const rhBySource = Object.create(null);
     const rhByDest = Object.create(null);
@@ -822,8 +824,13 @@ function snapshotCoverage() {
                 shOnPad++;
                 if (home) shOnPadByColony[home] = (shOnPadByColony[home] || 0) + 1;
             } else if (!c.hasActiveBodyparts(MOVE)) {
-                shTow++;
-                if (home) shTowByColony[home] = (shTowByColony[home] || 0) + 1;
+                if (mem.towCreep) {
+                    shTow++;
+                    if (home) shTowByColony[home] = (shTowByColony[home] || 0) + 1;
+                } else {
+                    shWait++;
+                    if (home) shWaitByColony[home] = (shWaitByColony[home] || 0) + 1;
+                }
             }
         } else if (mem.role === 'remoteHarvester') {
             rmLive++;
@@ -941,9 +948,9 @@ function snapshotCoverage() {
     if (!rhNeed) rhNeed = rmNeed;
 
     return {
-        shLive, homeNeed, rmLive, rmNeed, rmMiss, rmStaffed, rmTransit, rmSk, shTow, shOnPad,
+        shLive, homeNeed, rmLive, rmNeed, rmMiss, rmStaffed, rmTransit, rmSk, shTow, shWait, shOnPad,
         rmFlee, rmOrphan, rmByColony, rmStaffedByColony, rmOrphanByColony, rmFleeByColony, rmSkByColony,
-        assignedByColony, homeNeedByColony, shByColony, shTowByColony, shOnPadByColony,
+        assignedByColony, homeNeedByColony, shByColony, shTowByColony, shWaitByColony, shOnPadByColony,
         rmByDest, rmFleeByDest, rmSkByDest,
         rmSkNeed, rmSkNeedByColony, rmCmb, rhLive, rhStaffed, rhStaffedByColony, rhLiveByColony,
         rhByDest, rhNeed, rhNeedByDest, rhNeedByColony,
@@ -1029,11 +1036,12 @@ function colonyLine(col, cov) {
     const shLive = cov && cov.shByColony ? (cov.shByColony[col.name] || 0) : 0;
     const shOn = cov && cov.shOnPadByColony ? (cov.shOnPadByColony[col.name] || 0) : 0;
     const shTow = cov && cov.shTowByColony ? (cov.shTowByColony[col.name] || 0) : 0;
+    const shWait = cov && cov.shWaitByColony ? (cov.shWaitByColony[col.name] || 0) : 0;
     let shBit = '';
     if (shNeed) {
         shBit = shOn < shNeed || shLive < shNeed ? ` sh${shOn}/${shLive}/${shNeed}` : '';
     }
-    const towBit = shTow ? ` tow${shTow}` : '';
+    const towBit = (shWait ? ` wait${shWait}` : '') + (shTow ? ` tow${shTow}` : '');
     const rmNeed = cov && cov.assignedByColony ? (cov.assignedByColony[col.name] || 0) : 0;
     const remBit = (rmNeed || col.remInc >= 1) && col.remPot >= 1
         ? ` r${compact(col.remInc)}/${compact(col.remPot)}` : '';
@@ -1126,6 +1134,7 @@ function coverageLine(cov, rates) {
     if (cov.rmFlee) bits.push('fl' + cov.rmFlee);
     if (cov.rmTransit) bits.push('walk' + cov.rmTransit);
     if (cov.rmSk) bits.push('sk' + cov.rmSk);
+    if (cov.shWait) bits.push('wait' + cov.shWait);
     if (cov.shTow) bits.push('tow' + cov.shTow);
     if (cov.skaLive || cov.rmSkNeed) bits.push('ska' + (cov.skaOn || 0) + '/' + (cov.skaLive || 0));
     const idleBit = rates.idle >= 0.5 ? ` idle${compact(rates.idle)}` : '';

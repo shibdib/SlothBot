@@ -210,17 +210,30 @@ function pickBestPad(candidates, raw) {
 
 function collectHostileContacts() {
     const out = [];
-    if (typeof INTEL === 'undefined' || !INTEL) return out;
-    for (const name in INTEL) {
-        const intel = INTEL[name];
-        if (!intel || !intel.owner) continue;
-        if (isFriendlyUser(intel.owner)) continue;
+    const pushIntel = (intel, name) => {
+        if (!intel || !intel.owner) return;
+        if (isFriendlyUser(intel.owner)) return;
         const observed = intel.lastObservation || intel.cached;
-        if (observed && observed + 10000 < Game.time) continue;
+        if (observed && observed + 10000 < Game.time) return;
         const xy = roomNameToWorld(intel.name || name);
-        if (!xy) continue;
+        if (!xy) return;
         out.push({name: intel.name || name, xy});
+    };
+    const idx = (typeof global !== 'undefined' && global.getIntelIndexes) ? global.getIntelIndexes() : null;
+    if (idx && idx.byOwner) {
+        for (const user in idx.byOwner) {
+            if (isFriendlyUser(user)) continue;
+            const rooms = idx.byOwner[user];
+            if (!rooms) continue;
+            for (let i = 0; i < rooms.length; i++) {
+                const intel = rooms[i];
+                if (intel) pushIntel(intel, intel.name);
+            }
+        }
+        return out;
     }
+    if (typeof INTEL === 'undefined' || !INTEL) return out;
+    for (const name in INTEL) pushIntel(INTEL[name], name);
     return out;
 }
 
@@ -572,13 +585,22 @@ function funnelPickKey(room) {
     return hasTerm * 1e9 + rcl * 1e6 + Math.floor((1 - frac) * 1e5);
 }
 
+let rcl8TermTick = -1;
+let rcl8TermCached = false;
+
 function empireHasRcl8Terminal() {
+    if (rcl8TermTick === Game.time) return rcl8TermCached;
+    rcl8TermTick = Game.time;
+    rcl8TermCached = false;
     const names = ownedNames();
     for (let i = 0; i < names.length; i++) {
         const room = Game.rooms[names[i]];
-        if (room && (room.level || 0) >= 8 && room.terminal) return true;
+        if (room && (room.level || 0) >= 8 && room.terminal) {
+            rcl8TermCached = true;
+            break;
+        }
     }
-    return false;
+    return rcl8TermCached;
 }
 
 function pickFunnelRoom() {

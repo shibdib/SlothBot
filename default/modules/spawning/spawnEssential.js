@@ -525,14 +525,17 @@ function essentialCreepQueue(room) {
                 source.memory.link = undefined;
                 sourceLink = undefined;
             }
-            // Source link + a live receiver (hub or controller) is cheaper than a shuttle.
-            if (sourceLink && (hubLink || controllerLink)) continue;
             const hasHarvester = getCreepCount(room, 'stationaryHarvester', undefined, undefined, undefined, source.id);
             const pad = source.memory.container ? Game.getObjectById(source.memory.container) : undefined;
             const padEnergy = pad && pad.store ? (pad.store[RESOURCE_ENERGY] || 0) : 0;
+            // Linked harvest is cheaper until the pad actually backs up.
+            // Hub inbound saturation left RCL8 rooms at 2k/pad with no truck.
+            const padOverflow = padEnergy >= CONTAINER_CAPACITY * 0.5;
+            if (sourceLink && (hubLink || controllerLink) && !padOverflow) continue;
             if (!hasHarvester && padEnergy < 100) continue;
             const plan = planShuttleForSource(room, source, {trend, spareIncome});
             if (shShort) plan.count = Math.min(plan.count, 1);
+            if (sourceLink) plan.count = Math.min(plan.count, 1);
             const hasShuttle = getCreepCount(room, 'shuttle', undefined, undefined, undefined, source.id);
             const shuttlePriority = spawnReboot
                 ? PRIORITIES.hauler + (hasShuttle ? 1 : 0)

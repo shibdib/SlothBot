@@ -36,6 +36,7 @@ const {
     roomCanBurnSurplus, roomCanFillNuker, ENERGY_ACCRUAL_FLOOR, noteNukerEnergyDeposit, roomHasPositiveFlow,
     RCL8_CONTROLLER_LINK_MIN, towerFillFloor, closestTowerUnder, lowestTowerUnder,
     shouldPreferControllerPad, resolveColonyWarehouse, colonyControllerPadDump,
+    controllerPadNeedsHaulerFill,
 } = require('spawnFlow');
 const {isOptionalSiegeBoost} = require('bodySiegeBoosts');
 const {hasLiveHubManager} = require('spawnHub');
@@ -171,15 +172,7 @@ function computeHaulerNeedsStockpileEnergy(room) {
         return true;
     }
 
-    if (!room.memory.controllerLink && (rcl < 8 || roomCanBurnSurplus(room))) {
-        const controllerContainer = global.resolveControllerContainer && global.resolveControllerContainer(room);
-        if (controllerContainer && controllerContainer.store.getFreeCapacity(RESOURCE_ENERGY) > 200) return true;
-    }
-    if (rcl < 8 || roomCanBurnSurplus(room)) {
-        const controllerContainer = Game.getObjectById(room.memory.controllerContainer)
-            || (global.resolveControllerContainer && global.resolveControllerContainer(room));
-        if (controllerContainer && !controllerContainer.store.getUsedCapacity(RESOURCE_ENERGY)) return true;
-    }
+    if ((rcl < 8 || roomCanBurnSurplus(room)) && controllerPadNeedsHaulerFill(room)) return true;
 
     const haulerEnergyInfo = room.energyInfo;
     const haulerTrend = (haulerEnergyInfo && haulerEnergyInfo.trend) || 0;
@@ -1454,12 +1447,12 @@ Creep.prototype.haulerDelivery = function () {
         return true;
     }
 
-    // Fill controller container from spare energy. RCL8 stockpiles unless overflowing.
-    if (rcl < 8 || roomCanBurnSurplus(this.room)) {
-        const controllerContainer = Game.getObjectById(this.room.memory.controllerContainer)
-            || (global.resolveControllerContainer && global.resolveControllerContainer(this.room));
-        if (controllerContainer && !controllerContainer.store.getUsedCapacity(RESOURCE_ENERGY)) {
-            this.memory.storageDestination = controllerContainer.id;
+    // Drip the controller pad if parked upgraders would idle. Surplus fill
+    // already went through shouldPreferControllerPad above.
+    if ((rcl < 8 || roomCanBurnSurplus(this.room)) && controllerPadNeedsHaulerFill(this.room)) {
+        const pad = colonyControllerPadDump(this.room);
+        if (pad) {
+            this.memory.storageDestination = pad.id;
             return true;
         }
     }
@@ -1497,7 +1490,7 @@ Creep.prototype.constructionWork = function (scope) {
     const repair = (site, targetHits) => assign(site, 'repair', targetHits);
     const buildClosest = (list) => {
         const open = available(list);
-        return open.length && build(this.pos.findClosestByRange(open));
+        return open.length && build(closestByRange(this.pos, open) || open[0]);
     };
     let site;
 
@@ -1626,9 +1619,9 @@ Creep.prototype.constructionWork = function (scope) {
     ));
     if (ctrl && ctrl.my && ctrl.level >= 2 && !hasUpgradePad) {
         const padLink = available(sites.byType[STRUCTURE_LINK] || []).filter(s => s.pos.getRangeTo(ctrl) <= 4);
-        if (padLink.length) return build(this.pos.findClosestByRange(padLink));
+        if (padLink.length) return build(closestByRange(this.pos, padLink) || padLink[0]);
         const padContainer = available(sites.byType[STRUCTURE_CONTAINER] || []).filter(s => s.pos.getRangeTo(ctrl) <= 3);
-        if (padContainer.length) return build(this.pos.findClosestByRange(padContainer));
+        if (padContainer.length) return build(closestByRange(this.pos, padContainer) || padContainer[0]);
     }
 
     const deferSourcePads = droneDefersSourcePadSites(room);
