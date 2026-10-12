@@ -1091,37 +1091,36 @@ Room.prototype.cacheRoomIntel = function (force = false) {
             const needsUpdate = staleScores || missingSourceData;
             if (needsUpdate && !global._intelSkipHeavy) {
                 const tSrc = Game.cpu.getUsed();
-                let lowestScore = Infinity;
-                let lowestRoom = roomIntel.remoteRoom[0];
                 if (!roomIntel.remoteSourceData) roomIntel.remoteSourceData = [];
                 let filledNew = false;
 
-                for (const source of this.sources) {
-                    lowestScore = Infinity;
-                    for (const colony of roomIntel.remoteRoom) {
-                        const ownedColony = (typeof MY_ROOM_SET !== 'undefined' && MY_ROOM_SET)
-                            ? MY_ROOM_SET.has(colony)
-                            : (MY_ROOMS && MY_ROOMS.includes(colony));
-                        if (!ownedColony) continue;
-                        const distance = calculateDistanceToHub(this, source, colony);
-                        if (distance < lowestScore) {
-                            lowestScore = distance;
-                            lowestRoom = colony;
-                        }
-                    }
-                    if (lowestScore < Infinity) {
-                        updateRemoteSourceData(this, lowestRoom, source, lowestScore);
-                        const existing = roomIntel.remoteSourceData.find(s => s.source === source.id);
-                        if (existing) {
-                            existing.colony = lowestRoom;
-                            existing.score = lowestScore;
-                        } else {
-                            roomIntel.remoteSourceData.push({
-                                colony: lowestRoom,
-                                source: source.id,
-                                score: lowestScore
-                            });
-                            filledNew = true;
+                const parents = [];
+                for (const colony of roomIntel.remoteRoom) {
+                    const ownedColony = (typeof MY_ROOM_SET !== 'undefined' && MY_ROOM_SET)
+                        ? MY_ROOM_SET.has(colony)
+                        : (MY_ROOMS && MY_ROOMS.includes(colony));
+                    if (ownedColony) parents.push(colony);
+                }
+                const rm = getRemoteMining();
+                const lowestRoom = rm.pickColonyForRemote(this.name, parents) || parents[0];
+
+                if (lowestRoom) {
+                    for (const source of this.sources) {
+                        const lowestScore = calculateDistanceToHub(this, source, lowestRoom);
+                        if (lowestScore < Infinity) {
+                            updateRemoteSourceData(this, lowestRoom, source, lowestScore);
+                            const existing = roomIntel.remoteSourceData.find(s => s.source === source.id);
+                            if (existing) {
+                                existing.colony = lowestRoom;
+                                existing.score = lowestScore;
+                            } else {
+                                roomIntel.remoteSourceData.push({
+                                    colony: lowestRoom,
+                                    source: source.id,
+                                    score: lowestScore
+                                });
+                                filledNew = true;
+                            }
                         }
                     }
                 }

@@ -349,6 +349,7 @@ function ingestColonyRemoteSources(colonyRoom, rName, options = {}) {
                 }
             }
             if (!remoteMining.isRemoteSourceWorthMining(colonyRoom, {room: rName, source: sd.source, score})) continue;
+            if (!remoteMining.canIngestRemoteSource(colonyRoom, {room: rName, source: sd.source, score})) continue;
         } else if (!score) {
             score = rec.estimateScore || 32;
         }
@@ -887,7 +888,7 @@ function rankRemoteSources(room) {
         const adjacent = remoteMining.isExitNeighbor(room.name, s.room);
         if (shouldSkipRemote(room, s.room)) continue;
         if (!adjacent && remoteMining.isRemoteClaimedByOther(room.name, s.room, s.source)) continue;
-        if (!adjacent && !remoteMining.isRemoteSourceWorthMining(room, s)) continue;
+        if (!adjacent && !remoteMining.isRemoteSourceWorthMining(room, s, {assigned: true})) continue;
         const guard = remoteMining.skGuardRoom(room.name, s.room);
         if (guard && !hasSkAttackerCoverage(guard)) continue;
         if (!adjacent && !passesNoRoadSpawnGate(room, s)) continue;

@@ -394,7 +394,8 @@ class ExpansionControl {
 
     /**
      * Hard block: rooms that are natural remotes of FRIENDLIES (exit neighbor
-     * owned or reserved by a non-self friendly). Does not use activeRemote.
+     * owned or reserved by a non-self friendly). Mining uses the tighter
+     * allyHoldsRemote; expansion still will not claim next to an ally colony.
      */
     getAllyRemoteBlock(roomName) {
         const exits = Object.values(Game.map.describeExits(roomName) || {});
@@ -422,7 +423,8 @@ class ExpansionControl {
     /**
      * Exit neighbors this colony could actually remote after claiming.
      * Local sources are not remotes. Owned rooms, hostile/ally reservations,
-     * and ally-natural remotes (allyHoldsRemote) are occupied.
+     * and remotes an ally is holding (allyHoldsRemote: owner/reserve/WORK/CLAIM,
+     * or a closer ally colony we are not already mining) are occupied.
      * Our own reserved remotes still count — the new colony would take them.
      */
     getClaimRemoteAccess(roomName) {
