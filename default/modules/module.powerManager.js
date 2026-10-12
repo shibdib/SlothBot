@@ -22,6 +22,7 @@ const {
     stationedOperatorsSpawnReady,
 } = require('powerSpec');
 const operatorRole = require('powerRole.operator');
+const {sortCreepsForMovement} = require('pathTraffic');
 
 function hasFactoryPowerLevel(level) {
     for (const name in Game.powerCreeps) {
@@ -166,7 +167,7 @@ module.exports.powerControl = function () {
 
     if (!_.size(Game.powerCreeps)) return;
 
-    const powerCreeps = _.filter(Game.powerCreeps, c => c.my);
+    const powerCreeps = sortCreepsForMovement(_.filter(Game.powerCreeps, c => c.my));
     for (const powerCreep of powerCreeps) {
         if (powerCreep.ticksToLive) {
             const powerCreepRole = powerCreep.className === 'operator'

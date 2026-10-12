@@ -716,7 +716,7 @@ Object.defineProperty(Creep.prototype, "idle", {
             // can reach storage.
             if ((militaryCreep && this.pos.checkForRampart()) || (noMove && parked)) {
                 heap.idleSet = true;
-            } else if (offAssignedRemote && this.parkOffBunkerTraffic(false)) {
+            } else if (this.parkOffBunkerTraffic(false)) {
                 return heap.idle || 1;
             } else if ((!parked && nearIdleBlockingStructure(this)) ||
                 (!stayForHarvest && (this.pos.checkForRoad() || this.pos.checkForContainer() || nearSource))) {
@@ -726,14 +726,13 @@ Object.defineProperty(Creep.prototype, "idle", {
                     delete heap.idleSet;
                     return 0;
                 }
-                const dir = findYieldDirection(this, this.pos);
+                const dir = findYieldDirection(this, null, {improve: true});
                 if (dir) {
                     this.move(dir);
                     markMoveBlocked(this);
-                } else {
-                    this.moveRandom();
+                    return heap.idle || 1;
                 }
-                return heap.idle || 1;
+                heap.idleSet = true;
             } else {
                 heap.idleSet = true;
             }
@@ -767,6 +766,8 @@ Creep.prototype.idleFor = function (ticks = 0) {
     if (ticks > 0) {
         this.idle = Game.time + ticks;
         clearShibMove(this);
+        const heap = creepIdleState(this);
+        delete heap.idleSet;
     } else {
         const heap = creepIdleState(this);
         delete heap.idle;
@@ -2978,10 +2979,7 @@ Creep.prototype.moveRandom = function () {
     for (let i = 0; i < 8; i++) {
         let direction = directions[(startIndex + i) % 8];
         let pos = this.pos.getAdjacentPosition(direction);
-        if (!pos || pos.checkForWall() || pos.checkForObstacleStructure() || pos.checkIfOutOfBounds()) continue;
-        if (pos.isExit && pos.isExit()) continue;
-        const occupant = pos.checkForCreep();
-        if (occupant && occupant.id !== this.id) continue;
+        if (!pos || !isTileWalkable(pos, this.id)) continue;
         this.move(direction);
         return true;
     }

@@ -11,6 +11,7 @@
  * Dynamic rooms use a hub-relative checkerboard. Walk is 8-connected on the
  * off-color (corridor) tiles. Labs, storage, towers, and links sit on that
  * color and can seal a path; relocating 1–2 extensions reopens it.
+ * Extensions / factory / nuker / observer must stay on the extension color.
  */
 
 const {extensionPositionCache, dynamicLayoutCache} = require('planState');
@@ -42,9 +43,10 @@ const EXTENSION_MAX_WRAP = 4;
 // v7: hub-relative checkerboard (diagonals from hub) + reserved specials ring.
 // v8: walk-distance scoring, wrap prune, queue growth (no Chebyshev wall jump).
 // v9: exclude committed lab-stamp tiles so the flood cannot cover the hub.
+// v10: corridor-parity extensions are invalid (walk is the off-color).
 // Access repair (planned stamps in the blocked set + relocate 1–2 live
 // extensions) does not bump this — a bump would reshuffle every packed blob.
-const EXTENSION_LAYOUT_VERSION = 9;
+const EXTENSION_LAYOUT_VERSION = 10;
 
 /** C4: plan.anchors.hub first, then room.hub / legacy bunkerHub. */
 function resolveHubXY(room) {
@@ -300,6 +302,8 @@ function getExtensionClearanceViolation(room, pos, excluded, options) {
     if (labCollarKeys(room).has(`${pos.x},${pos.y}`)) return 'labCollar';
     if (excluded.has(`${pos.x},${pos.y}`)) return 'bunkerCore';
     if (!room.memory || !room.memory.dynamicLayout) return null;
+    const hub = resolveHubXY(room);
+    if (hub && !isHubRelativeExtensionParity(hub, pos.x, pos.y)) return 'wrongParity';
     const exitClearance = options && options.exitClearance != null
         ? options.exitClearance
         : EXTENSION_EXIT_CLEARANCE;
@@ -612,7 +616,6 @@ function getDynamicSpecialReservedKeys(room) {
     // power-spawn / nuker / observer tiles. Placement may still refuse to
     // destroy an extension for a special while deficit is high.
     for (const a of getDynamicSpecialAssignments(room)) {
-        if (structureExistsElsewhere(room, a.structureType, a.x, a.y)) continue;
         keys.add(`${a.x},${a.y}`);
     }
     return keys;
@@ -1181,6 +1184,7 @@ function selectConnectivitySafeExtensions(room, candidates, seeds, groups, block
         // Collar/stamp are excluded from candidates but live extensions can still
         // sit there from an older pack — do not seed them back into the blob.
         if (labStampKeys(room).has(c.key) || labCollarKeys(room).has(c.key)) return false;
+        if (hub && !isHubRelativeExtensionParity(hub, c.x, c.y)) return false;
         extensionSet.add(c.key);
         if (!extensionHasWalkAccess(c.x, c.y, blocked, extensionSet)) {
             extensionSet.delete(c.key);
@@ -1223,6 +1227,7 @@ function selectConnectivitySafeExtensions(room, candidates, seeds, groups, block
         if (!e.key) e.key = tileKey(e.x, e.y);
         if (extensionSet.has(e.key) || blocked.has(e.key)) continue;
         if (labStampKeys(room).has(e.key) || labCollarKeys(room).has(e.key)) continue;
+        if (hub && !isHubRelativeExtensionParity(hub, e.x, e.y)) continue;
         extensionSet.add(e.key);
         chosen.push({x: e.x, y: e.y});
         enqueueNeighbors(e);
@@ -1335,10 +1340,21 @@ function pickDynamicAccessRepair(room) {
             }
         }
     }
+    const failed = listFailedAccessGroups(ctx.seeds, ctx.blocked, ctx.extensionSet, ctx.activeGroups);
+    const labKeys = labStampKeys(room);
+    if (labKeys.size) {
+        const blockedNoLab = new Set();
+        ctx.blocked.forEach(function (key) {
+            if (!labKeys.has(key)) blockedNoLab.add(key);
+        });
+        if (accessGroupsReachable(ctx.seeds, blockedNoLab, ctx.extensionSet, ctx.activeGroups)) {
+            failed.push('lab-stamp-seal');
+        }
+    }
     return {
         ok: false,
         tiles: [],
-        failed: listFailedAccessGroups(ctx.seeds, ctx.blocked, ctx.extensionSet, ctx.activeGroups),
+        failed,
     };
 }
 

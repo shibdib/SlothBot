@@ -3,7 +3,7 @@
  */
 
 const {getShibMove, clearShibMove} = require('pathUtils');
-const {findYieldDirection, markMoveBlocked} = require('pathTraffic');
+const {findYieldDirection, markMoveBlocked, isTileWalkable} = require('pathTraffic');
 
 /**
  * Set the unit to idle-mode until recall tick
@@ -12,9 +12,15 @@ const {findYieldDirection, markMoveBlocked} = require('pathTraffic');
  */
 function powerIdleState(creep) {
     const heap = global.creepHeap ? global.creepHeap(creep.name) : {};
-    if (creep.memory && creep.memory.idle !== undefined) {
-        heap.idle = creep.memory.idle;
-        delete creep.memory.idle;
+    if (creep.memory) {
+        if (creep.memory.idle !== undefined) {
+            heap.idle = creep.memory.idle;
+            delete creep.memory.idle;
+        }
+        if (creep.memory.idleSet !== undefined) {
+            heap.idleSet = creep.memory.idleSet;
+            delete creep.memory.idleSet;
+        }
     }
     return heap;
 }
@@ -27,47 +33,56 @@ Object.defineProperty(PowerCreep.prototype, "idle", {
         const heap = powerIdleState(this);
         if (this.ticksToLive && this.ticksToLive <= POWER_RENEW_WAKE_TTL) {
             delete heap.idle;
+            delete heap.idleSet;
             return 0;
         }
         if (heap.idle === undefined) return 0;
         if (heap.idle <= Game.time) {
             delete heap.idle;
+            delete heap.idleSet;
             return 0;
         }
-        this.say(_.sample([ICONS.wait23, ICONS.wait21, ICONS.wait19, ICONS.wait17, ICONS.wait13, ICONS.wait11, ICONS.wait7, ICONS.wait10, ICONS.wait3, ICONS.wait1]), true);
+        if (this.pos.isExit && this.pos.isExit()) {
+            delete heap.idleSet;
+            return 0;
+        }
         if (this.memory && this.memory.moveBlocked === Game.time) {
             return heap.idle;
         }
-        if (this.stepOffPowerSpawn()) {
-            return heap.idle;
-        } else if (this.pos.checkForRoad()) {
-            const dir = findYieldDirection(this, this.pos);
-            if (dir) {
-                this.move(dir);
-                markMoveBlocked(this);
-            } else {
-                this.moveRandom();
-            }
-            return heap.idle;
-        } else if (global.roomMySpawns) {
-            const spawns = global.roomMySpawns(this.room);
-            const closestSpawn = spawns.length ? this.pos.findClosestByRange(spawns) : null;
-            if (closestSpawn && this.pos.getRangeTo(closestSpawn) === 1) {
-                this.moveRandom();
-            }
-            return heap.idle;
-        } else if (this.room.spawns && this.room.spawns.length &&
-            this.pos.getRangeTo(this.pos.findClosestByRange(this.room.spawns)) === 1) {
-            this.moveRandom();
-            return heap.idle;
-        } else {
+        if (heap._idleParkTick === Game.time) {
+            this.say(_.sample([ICONS.wait23, ICONS.wait21, ICONS.wait19, ICONS.wait17, ICONS.wait13, ICONS.wait11, ICONS.wait7, ICONS.wait10, ICONS.wait3, ICONS.wait1]), true);
             return heap.idle;
         }
+        heap._idleParkTick = Game.time;
+
+        if (this.stepOffPowerSpawn()) {
+            return heap.idle;
+        }
+
+        if (!heap.idleSet) {
+            if (this.parkOffBunkerTraffic && this.parkOffBunkerTraffic(true)) {
+                return heap.idle;
+            }
+            if (this.pos.checkForRoad && this.pos.checkForRoad()) {
+                const dir = findYieldDirection(this, null, {improve: true});
+                if (dir) {
+                    this.move(dir);
+                    markMoveBlocked(this);
+                    return heap.idle;
+                }
+            }
+            heap.idleSet = true;
+        }
+
+        this.say(_.sample([ICONS.wait23, ICONS.wait21, ICONS.wait19, ICONS.wait17, ICONS.wait13, ICONS.wait11, ICONS.wait7, ICONS.wait10, ICONS.wait3, ICONS.wait1]), true);
+        return heap.idle;
     },
     set: function (val) {
         const heap = powerIdleState(this);
-        if (!val) delete heap.idle;
-        else heap.idle = val;
+        if (!val) {
+            delete heap.idle;
+            delete heap.idleSet;
+        } else heap.idle = val;
     }
 });
 
@@ -120,10 +135,16 @@ PowerCreep.prototype.idleFor = function (ticks = 0) {
     if (ticks > 0) {
         this.idle = Game.time + ticks;
         clearShibMove(this);
+        const heap = powerIdleState(this);
+        delete heap.idleSet;
     } else {
         this.idle = 0;
     }
 };
+
+if (typeof Creep !== 'undefined' && Creep.prototype.parkOffBunkerTraffic) {
+    PowerCreep.prototype.parkOffBunkerTraffic = Creep.prototype.parkOffBunkerTraffic;
+}
 
 /**
  * Spawned operators land on the power spawn. Step off so the tile can spawn
@@ -132,7 +153,13 @@ PowerCreep.prototype.idleFor = function (ticks = 0) {
 PowerCreep.prototype.stepOffPowerSpawn = function () {
     const spawn = this.room && this.room.powerSpawn;
     if (!spawn || !this.pos.isEqualTo(spawn.pos)) return false;
-    this.moveRandom();
+    const dir = findYieldDirection(this, this.pos);
+    if (dir) {
+        this.move(dir);
+        markMoveBlocked(this);
+    } else {
+        this.moveRandom();
+    }
     return true;
 };
 
@@ -140,17 +167,15 @@ PowerCreep.prototype.stepOffPowerSpawn = function () {
  * Move randomly
  */
 PowerCreep.prototype.moveRandom = function () {
-    let start = Math.ceil(Math.random() * 8);
-    let direction = 0;
-    for (let i = start; i < start + 8; i++) {
-        direction = ((i - 1) % 8) + 1;
-        let pos = this.pos.getAdjacentPosition(direction);
-        if (!pos || pos.isExit() || pos.checkForWall() || pos.checkForObstacleStructure() || pos.checkForCreep()) {
-            continue;
-        }
-        break;
+    const startIndex = Math.floor(Math.random() * 8);
+    for (let i = 0; i < 8; i++) {
+        const direction = ((startIndex + i) % 8) + 1;
+        const pos = this.pos.getAdjacentPosition(direction);
+        if (!pos || !isTileWalkable(pos, this.id)) continue;
+        this.move(direction);
+        return true;
     }
-    this.move(direction);
+    return false;
 };
 
 /**

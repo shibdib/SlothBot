@@ -458,6 +458,36 @@ function reclaimHubCollarTile(room, pos, keepType) {
     return {ok: true, destroyed};
 }
 
+function findOwnedSpecial(room, structureType) {
+    const structs = room.structures || [];
+    for (let i = 0; i < structs.length; i++) {
+        if (structs[i].structureType === structureType) return structs[i];
+    }
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        if (sites[i].structureType === structureType) return sites[i];
+    }
+    return null;
+}
+
+function relocateOwnedSpecial(room, existing) {
+    if (!existing || !existing.pos) return false;
+    try {
+        if (typeof existing.hits === 'number' && existing.destroy) {
+            if (existing.destroy() !== OK) return false;
+        } else if (existing.remove) {
+            if (existing.remove() !== OK) return false;
+            invalidateRoomConstructionSiteCache(room);
+        } else {
+            return false;
+        }
+        if (room._invalidateStructureCaches) room._invalidateStructureCaches();
+        return true;
+    } catch (e) {
+        return false;
+    }
+}
+
 function freeTileForSpecial(room, pos, structureType) {
     if (!pos.lookFor) return tileIsFreeFor(pos, structureType);
 
@@ -729,8 +759,27 @@ function placeSpecials(room, options) {
             continue;
         }
 
-        const have = getStructureCounts(room)[a.structureType] || 0;
-        if (have >= allowed) {
+        const existing = findOwnedSpecial(room, a.structureType);
+        if (existing && (existing.pos.x !== a.x || existing.pos.y !== a.y)) {
+            if (shadow) {
+                details.push({
+                    type: a.structureType, x: a.x, y: a.y, status: 'misplaced',
+                    from: {x: existing.pos.x, y: existing.pos.y},
+                });
+                continue;
+            }
+            const moved = relocateOwnedSpecial(room, existing);
+            if (!moved) {
+                details.push({
+                    type: a.structureType, x: a.x, y: a.y, status: 'relocate-fail',
+                    from: {x: existing.pos.x, y: existing.pos.y},
+                });
+                continue;
+            }
+            if (typeof log !== 'undefined' && log.a) {
+                log.a(`${room.name} relocated ${a.structureType} off (${existing.pos.x},${existing.pos.y}) toward (${a.x},${a.y})`, 'PLANNER');
+            }
+        } else if (existing) {
             details.push({type: a.structureType, x: a.x, y: a.y, status: 'have'});
             continue;
         }

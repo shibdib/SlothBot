@@ -91,6 +91,10 @@ class World {
         this.stateManager();
         cpuWatch.mark('state');
 
+        // Idle operators park before colony movement so they do not
+        // step onto tiles haulers already reserved this tick.
+        this.parkIdlePowerCreeps();
+
         // Manage rooms
         this.colonyManager();
         cpuWatch.mark('colonies', this._unmarkedColonyCount ? String(this._unmarkedColonyCount) : null, this._unmarkedColonyCpu || 0);
@@ -249,6 +253,19 @@ class World {
 
     globalQueue() {
         spawning.globalCreepQueue();
+    }
+
+    parkIdlePowerCreeps() {
+        const pcs = Game.powerCreeps;
+        for (const name in pcs) {
+            const pc = pcs[name];
+            if (!pc || !pc.my || !pc.ticksToLive) continue;
+            try {
+                if (pc.idle) { /* getter parks off bunker traffic */
+                }
+            } catch (e) { /* park is best-effort */
+            }
+        }
     }
 
     powerCreepManager() {

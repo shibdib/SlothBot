@@ -197,13 +197,14 @@ const {getMatrix, skAdviseStep, skStepOut, roomIsSkName} = require('pathMatrix')
 const {
     creepWinsTraffic,
     findOccupyingCreep,
-    tileOccupant,
     findYieldDirection,
     yieldOccupant,
     isBumperCandidate,
     isHomeRoomYieldingSquad,
+    isIdleWaiting,
     markMoveBlocked,
     tryTrafficSwap,
+    tryIdleSwap,
     tryStepAround,
     occupantIsLeaving,
     occupantWantsPos,
@@ -603,11 +604,11 @@ function executePath(creep, pathInfo, options, origin, heading, target) {
         if (handleBarrier(creep, nextPos, options)) return true;
     }
 
-    const occupant = tileOccupant(creep.room, nextXY, creep.id);
+    // Standing occupant, not tileOccupant: an idle park intent marks the tile
+    // as leaving and would skip the shove.
+    const occupant = findOccupyingCreep(creep.room, nextXY, creep.id);
     if (occupant && (!mem || mem.trailer !== occupant.id)) {
-        const standing = occupant.pos.x === nextXY.x && occupant.pos.y === nextXY.y
-            && occupant.pos.roomName === nextXY.roomName;
-        if (standing && !occupantSkipBump(occupant)
+        if (!occupantSkipBump(occupant)
             && creepBumping(creep, pathInfo, options, nextDirection, nextXY, occupant)) {
             return true;
         }
@@ -973,8 +974,10 @@ function creepBumping(creep, pathInfo, options, nextDirection, nextPosition, bum
         return false;
     }
 
+    const idleBlocker = isIdleWaiting(bumpCreep);
     // Same-direction leader: do not shove them off the road. Caller follows.
-    if (occupantIsLeaving(bumpCreep, nextPosition, creep) && !occupantWantsPos(bumpCreep, creep.pos)) {
+    // Idle park/idle-step is not traffic — still shove them off our tile.
+    if (!idleBlocker && occupantIsLeaving(bumpCreep, nextPosition, creep) && !occupantWantsPos(bumpCreep, creep.pos)) {
         return false;
     }
 
@@ -1004,8 +1007,11 @@ function creepBumping(creep, pathInfo, options, nextDirection, nextPosition, bum
     const groupedMover = !!creep.memory?.grouped;
     // Packed/packing squads always shove civilians. longbowSquad is not in
     // PRIORITIES so they default to 10 and would lose to haulers.
-    if (groupedMover || creepWinsTraffic(creep, bumpCreep)) {
-        if (!yieldOccupant(bumpCreep, nextPosition)) return false;
+    // Idle waiters always yield; ignoreIds lets them step onto our tile.
+    if (idleBlocker || groupedMover || creepWinsTraffic(creep, bumpCreep)) {
+        const shoved = yieldOccupant(bumpCreep, nextPosition, {ignoreIds: new Set([creep.id])})
+            || tryIdleSwap(creep, bumpCreep, nextDirection);
+        if (!shoved) return false;
         const bumpMove = getShibMove(bumpCreep);
         if (bumpMove) bumpMove.pathPosTime = 0;
         creep.move(nextDirection);

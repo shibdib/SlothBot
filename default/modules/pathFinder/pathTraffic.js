@@ -22,6 +22,7 @@ function creepTrafficPriority(creep) {
 function isIdleWaiting(creep) {
     if (!creep) return false;
     const heap = typeof global.creepHeap === 'function' ? global.creepHeap(creep.name) : null;
+    if (heap && heap._idleParkTick === Game.time) return true;
     let until;
     if (heap && heap.idle !== undefined) until = heap.idle;
     else if (creep.memory && creep.memory.idle !== undefined) until = creep.memory.idle;
@@ -319,6 +320,7 @@ function scoreYieldTile(pos, contestedPos, yielder) {
  * options.ignoreIds — occupants that are vacating this tick
  * options.forbidden — "x,y,roomName" tiles the 2×2 is about to occupy
  * options.claimed — same-tick yield tiles already taken; mutated on pick
+ * options.improve — only step if the tile scores better than staying (idle park)
  */
 function findYieldDirection(creep, contestedPos, options = {}) {
     const blockedDir = contestedPos && !creep.pos.isEqualTo(contestedPos)
@@ -343,6 +345,10 @@ function findYieldDirection(creep, contestedPos, options = {}) {
             bestScore = score;
             bestDir = dir;
         }
+    }
+    if (options.improve) {
+        const stayScore = scoreYieldTile(creep.pos, contestedPos, creep);
+        if (!(bestScore > stayScore)) return null;
     }
     if (bestDir && claimed) {
         const pos = creep.pos.getAdjacentPosition(bestDir);
@@ -391,7 +397,6 @@ function tryTrafficSwap(mover, blocker, nextDirection) {
 
     if (!wantsOurTile) {
         if (intended) return false;
-        if (isIdleWaiting(blocker)) return false;
         const bm = getShibMove(blocker);
         if (!bm || !bm.path || !bm.path.length) return false;
         const d = parseInt(bm.path[0], 10);
@@ -405,6 +410,23 @@ function tryTrafficSwap(mover, blocker, nextDirection) {
     }
 
     mover.move(nextDirection);
+    return true;
+}
+
+/** Idle waiter has no third tile: swap onto the mover's tile. Last move() wins. */
+function tryIdleSwap(mover, blocker, nextDirection) {
+    if (!mover || !blocker || !nextDirection) return false;
+    if (!isIdleWaiting(blocker)) return false;
+    if (!isBumperCandidate(blocker)) return false;
+    if (isParkedWorkTile(blocker) || isImmobileBlocker(blocker) || isPullSwapBlocker(blocker)) return false;
+    if (!mover.pos.isNearTo(blocker)) return false;
+    const backDir = blocker.pos.getDirectionTo(mover);
+    if (!backDir) return false;
+    const moved = blocker.move(backDir);
+    if (moved !== OK && moved !== ERR_TIRED) return false;
+    markMoveBlocked(blocker);
+    mover.move(nextDirection);
+    if (typeof ICONS !== 'undefined' && ICONS && ICONS.traffic) blocker.say(ICONS.traffic, true);
     return true;
 }
 
@@ -462,6 +484,7 @@ module.exports = {
     isTileWalkable,
     markMoveBlocked,
     tryTrafficSwap,
+    tryIdleSwap,
     tryStepAround,
     getOccupancyPaint,
     isOccupancyWallCreep,

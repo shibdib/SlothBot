@@ -35,6 +35,7 @@ const {
     countPlaceableBunkerExtensions,
     findExtensionCandidatesNearHub,
     countOwnedOrSites,
+    isHubRelativeExtensionParity,
 } = geom;
 
 const {bunkerTemplate} = require('planTemplates');
@@ -512,6 +513,8 @@ function buildSourceExtensions(room, options) {
                 const pos = new RoomPosition(x, y, room.name);
                 if (pos.isEqualTo(link.pos)) continue;
                 if (classifySourceAccessTile(room, pos)) accessCandidates.push(pos);
+                if (hub && room.memory && room.memory.dynamicLayout
+                    && !isHubRelativeExtensionParity(hub, x, y)) continue;
                 if (classifyExtensionTile(room, pos, excluded) !== 'ok') continue;
                 if (hub && pos.getRangeTo(hub) <= 5) continue;
                 extensionCandidates.push(pos);
@@ -847,6 +850,8 @@ function findSpawnAdjacentExtensionCandidates(room) {
         || (room.constructionSites || []).find(s => s.structureType === STRUCTURE_SPAWN);
     if (!spawn) return [];
     const origin = spawn.pos;
+    const hub = room.hub;
+    const dynamic = !!(room.memory && room.memory.dynamicLayout);
     const terrain = Game.map.getRoomTerrain(room.name);
     const extensions = [];
     const visited = new Set([`${origin.x},${origin.y}`]);
@@ -864,6 +869,7 @@ function findSpawnAdjacentExtensionCandidates(room) {
             queue.push({x: nx, y: ny});
             const pos = new RoomPosition(nx, ny, room.name);
             if (pos.getRangeTo(origin) > 6) continue;
+            if (dynamic && hub && !isHubRelativeExtensionParity(hub, nx, ny)) continue;
             if (classifyExtensionTile(room, pos) !== 'ok') continue;
             extensions.push({x: nx, y: ny});
         }
@@ -897,7 +903,7 @@ function findFallbackCandidates(room) {
             visited.add(key);
             if (terrain.get(nx, ny) === TERRAIN_MASK_WALL) continue;
             queue.push({x: nx, y: ny});
-            if ((nx + ny) % 2 !== 0) continue;
+            if (hub && !isHubRelativeExtensionParity(hub, nx, ny)) continue;
             const pos = new RoomPosition(nx, ny, room.name);
             if (classifyExtensionTile(room, pos) !== 'ok') continue;
             extensions.push({x: nx, y: ny});
@@ -953,11 +959,21 @@ function repairDynamicExtensionAccess(room) {
         return {ok: true, repaired: 0, skipped: 'fp'};
     }
     room.memory.dynamicAccessRepairTick = Game.time;
-    room.memory.dynamicAccessFp = fp;
 
     const pick = pickDynamicAccessRepair(room);
-    if (pick.ok) return {ok: true, repaired: 0};
+    if (pick.ok) {
+        room.memory.dynamicAccessFp = fp;
+        return {ok: true, repaired: 0};
+    }
+    delete room.memory.dynamicAccessFp;
     if (!pick.tiles || !pick.tiles.length) {
+        if (pick.failed && pick.failed.indexOf('lab-stamp-seal') !== -1) {
+            const lastLog = room.memory.dynamicAccessLabSealLog || 0;
+            if (lastLog + 500 <= Game.time) {
+                room.memory.dynamicAccessLabSealLog = Game.time;
+                log.a(`${room.name} lab stamp seals room access ${JSON.stringify(pick.failed)}`, 'PLANNER');
+            }
+        }
         return {ok: false, repaired: 0, failed: pick.failed};
     }
 
@@ -1105,8 +1121,10 @@ function placeExtensions(room, options) {
     if (plan.mode === 'dynamic') {
         placed = placeFromCandidates(room, plan.extensions, limit);
         method = placed ? 'dynamic' : undefined;
-        // Unguarded flood can sit back on the choke we just opened.
-        if (!placed && deficit > 0 && !(accessRepair && accessRepair.repaired)) {
+        // Only flood when the connectivity plan is empty. Occupied plan tiles
+        // wait for the next batch — an unguarded flood sits on corridor chokes.
+        if (!placed && deficit > 0 && !plan.extensions.length
+            && !(accessRepair && accessRepair.repaired)) {
             const fallback = findFallbackCandidates(room);
             placed = placeFromCandidates(room, fallback, limit);
             if (placed) method = 'dynamic-fallback';
@@ -1125,11 +1143,13 @@ function placeExtensions(room, options) {
     }
 
     if (!placed && deficit > 0 && placed < limit) {
-        const spawnFallback = findSpawnAdjacentExtensionCandidates(room);
-        const more = placeFromCandidates(room, spawnFallback, limit);
-        if (more) {
-            placed += more;
-            method = 'spawn-adjacent';
+        if (!(plan.mode === 'dynamic' && plan.extensions.length)) {
+            const spawnFallback = findSpawnAdjacentExtensionCandidates(room);
+            const more = placeFromCandidates(room, spawnFallback, limit);
+            if (more) {
+                placed += more;
+                method = 'spawn-adjacent';
+            }
         }
     }
 

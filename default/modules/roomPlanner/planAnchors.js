@@ -132,6 +132,27 @@ function clearLabHubAnchor(room) {
     }
 }
 
+function removeLabSitesOnHub(room, hub) {
+    if (!room || !hub || !labTemplate || isPlannerShadow(room)) return 0;
+    const keys = new Set();
+    for (let i = 0; i < labTemplate.length; i++) {
+        keys.add((hub.x + labTemplate[i].x) + ',' + (hub.y + labTemplate[i].y));
+    }
+    let n = 0;
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        const s = sites[i];
+        if (!s || s.structureType !== STRUCTURE_LAB || !s.pos) continue;
+        if (!keys.has(s.pos.x + ',' + s.pos.y)) continue;
+        try {
+            if (s.remove() === OK) n++;
+        } catch (e) { /* ignore */
+        }
+    }
+    if (n) invalidateRoomConstructionSiteCache(room);
+    return n;
+}
+
 function resetSealAndTowersForHubMove(room) {
     if (!room || !room.memory) return;
     delete room.memory.towerSealLocked;
@@ -1018,7 +1039,15 @@ function isLabStampTileFreeOrReclaimable(room, x, y) {
 /** Keep a committed hub only if labs/sites exist on it or enough tiles can still take a lab. */
 function labStampStillUsable(room, hub, partial) {
     if (!room || !hub || !labTemplate) return false;
-    if (labStampLiveCount(room, hub) > 0) return true;
+    const live = labStampLiveCount(room, hub);
+    if (live > 0) {
+        // Built labs stay even on a choke — relocating a cluster is too expensive.
+        // Sites-only sealing hubs re-search so the first lab does not cut the room.
+        if ((room.labs || []).length > 0) return true;
+        const ctx = buildLabSearchContext(room, false);
+        if (!ctx) return true;
+        return labStampReachableFromHub(ctx, hub.x, hub.y);
+    }
     let free = 0;
     for (let i = 0; i < labTemplate.length; i++) {
         if (isLabStampTileFreeOrReclaimable(room, hub.x + labTemplate[i].x, hub.y + labTemplate[i].y)) {
@@ -1156,7 +1185,7 @@ function buildLabSearchContext(room, allowWalls) {
         ? {x: room.mineral.pos.x, y: room.mineral.pos.y}
         : null;
 
-    return {
+    const ctx = {
         bunkerHub,
         terrain,
         sourceXY,
@@ -1169,7 +1198,11 @@ function buildLabSearchContext(room, allowWalls) {
         xMax: Math.min(47, 48 - maxDx),
         yMin: Math.max(2, 1 - minDy),
         yMax: Math.min(47, 48 - maxDy),
+        roomName: room.name,
     };
+    ctx.accessGroups = collectLabAccessGroups(room, ctx);
+    ctx.baselineReached = floodLabWalk(ctx, new Set());
+    return ctx;
 }
 
 function isLabTileValid(ctx, cx, cy, index) {
@@ -1248,15 +1281,88 @@ function forEachChebyshevRing(hubX, hubY, range, xMin, xMax, yMin, yMax, fn) {
     }
 }
 
-function floodLabWalk(ctx, extraBlocked) {
+function pushLabWalkableAdj(tiles, ctx, x, y) {
+    for (let i = 0; i < LAB_OCTALS.length; i++) {
+        const nx = x + LAB_OCTALS[i][0];
+        const ny = y + LAB_OCTALS[i][1];
+        if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
+        const key = nx + ',' + ny;
+        if (ctx.blocked.has(key)) continue;
+        if (ctx.terrain.get(nx, ny) === TERRAIN_MASK_WALL) continue;
+        tiles.push({x: nx, y: ny, key});
+    }
+}
+
+function collectLabAccessGroups(room, ctx) {
+    const groups = [];
+    if (ctx.controllerXY) {
+        const tiles = [];
+        pushLabWalkableAdj(tiles, ctx, ctx.controllerXY.x, ctx.controllerXY.y);
+        if (tiles.length) groups.push({id: 'controller', tiles});
+    }
+    for (let i = 0; i < ctx.sourceXY.length; i++) {
+        const s = ctx.sourceXY[i];
+        const tiles = [];
+        pushLabWalkableAdj(tiles, ctx, s.x, s.y);
+        if (tiles.length) groups.push({id: 'source:' + i, tiles});
+    }
+    if (ctx.mineralXY) {
+        const tiles = [];
+        pushLabWalkableAdj(tiles, ctx, ctx.mineralXY.x, ctx.mineralXY.y);
+        if (tiles.length) groups.push({id: 'mineral', tiles});
+    }
+    const exits = Game.map.describeExits(room.name) || {};
+    const edge = {[TOP]: [], [RIGHT]: [], [BOTTOM]: [], [LEFT]: []};
+    for (let i = 0; i < 50; i++) {
+        if (ctx.terrain.get(i, 0) !== TERRAIN_MASK_WALL) edge[TOP].push({x: i, y: 0, key: i + ',0'});
+        if (ctx.terrain.get(i, 49) !== TERRAIN_MASK_WALL) edge[BOTTOM].push({x: i, y: 49, key: i + ',49'});
+        if (ctx.terrain.get(0, i) !== TERRAIN_MASK_WALL) edge[LEFT].push({x: 0, y: i, key: '0,' + i});
+        if (ctx.terrain.get(49, i) !== TERRAIN_MASK_WALL) edge[RIGHT].push({x: 49, y: i, key: '49,' + i});
+    }
+    for (const dir of [TOP, RIGHT, BOTTOM, LEFT]) {
+        if (!exits[dir]) continue;
+        const tiles = edge[dir].filter(t => !ctx.blocked.has(t.key));
+        if (tiles.length) groups.push({id: 'exit:' + dir, tiles});
+    }
+    return groups;
+}
+
+function labStampPreservesAccess(ctx, extraBlocked, reached) {
+    const groups = ctx.accessGroups;
+    if (!groups || !groups.length) return true;
+    let baseline = ctx.baselineReached;
+    let stampInBlocked = false;
+    extraBlocked.forEach(function (key) {
+        if (ctx.blocked.has(key)) stampInBlocked = true;
+    });
+    if (stampInBlocked || !baseline) {
+        baseline = floodLabWalk(ctx, new Set(), extraBlocked);
+    }
+    for (let g = 0; g < groups.length; g++) {
+        const tiles = groups[g].tiles;
+        let was = false;
+        let still = false;
+        for (let t = 0; t < tiles.length; t++) {
+            if (baseline.has(tiles[t].key)) was = true;
+            if (reached.has(tiles[t].key)) still = true;
+        }
+        if (was && !still) return false;
+    }
+    return true;
+}
+
+function floodLabWalk(ctx, extraBlocked, ignoreBlocked) {
     const terrain = ctx.terrain;
     const blocked = ctx.blocked;
+    const extra = extraBlocked || new Set();
+    const ignore = ignoreBlocked || new Set();
     const reached = new Set();
     const q = [];
     const trySeed = (x, y) => {
         if (x < 0 || x > 49 || y < 0 || y > 49) return;
         const key = x + ',' + y;
-        if (reached.has(key) || blocked.has(key) || extraBlocked.has(key)) return;
+        if (reached.has(key) || extra.has(key)) return;
+        if (!ignore.has(key) && blocked.has(key)) return;
         if (terrain.get(x, y) === TERRAIN_MASK_WALL) return;
         reached.add(key);
         q.push(x, y);
@@ -1302,7 +1408,8 @@ function labStampReachableFromHub(ctx, cx, cy) {
         }
         if (!ok) return false;
     }
-    return sawValid;
+    if (!sawValid) return false;
+    return labStampPreservesAccess(ctx, extraBlocked, reached);
 }
 
 function pathToLabHubOk(ctx, candidate) {
@@ -1429,6 +1536,7 @@ function ensureLabHub(room) {
         if (typeof log !== 'undefined' && log.a) {
             log.a(room.name + ' dropping stale lab hub at (' + existing.hub.x + ',' + existing.hub.y + ')', 'PLANNER');
         }
+        removeLabSitesOnHub(room, existing.hub);
         clearLabHubAnchor(room);
     }
 
