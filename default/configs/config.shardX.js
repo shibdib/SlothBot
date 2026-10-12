@@ -77,6 +77,7 @@ global.CREDIT_BUFFER = 5000000; // Never spend below this; spendingAccount also 
 global.TERMINAL_ENERGY_BUFFER = 15000; // Floor retained after sends, trades, and tx costs
 global.TERMINAL_ENERGY_TARGET = 35000; // Export-ready level (buffer + 10k send + tx headroom)
 global.SELL_BOOSTS = true; // If we should sell spare boosts or not
+global.SELL_POWER = true; // Sell power above the processing-room warehouse keep
 global.SELL_ENERGY = false;
 
 // Room Build

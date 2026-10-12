@@ -137,7 +137,9 @@ fifth role.
 - Power processing and SK mining are room features, not empire roles. RCL 8
   colonies mine a second adjacent SK room when CPU/bucket/energy allow (`SK_MINING_MAX_ROOMS` cap). Power bank ops scale
   with RCL 8 origins (2–4)
-  and TTL math uses the matching ATTACK/HEAL boost tier in stock.
+  and TTL math uses the matching ATTACK/HEAL boost tier in stock. New banks are
+  skipped while empire power is at the sink warehouse cap (`POWER_STOCK_TARGET`,
+  300k) and resume below half that. Surplus above keep is sold when `SELL_POWER`.
 - Power operators (GPL): first eco sits on a **power spawn** and takes `OPERATE_POWER` before more are minted.
   While that operator is assigned, `processPower` and power keep run **only in that room** so the buff hits every
   tick. Unbuffed spawns do not process as a fallback. Then one operator per **launch** room (`OPERATE_SPAWN`).

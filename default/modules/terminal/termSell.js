@@ -35,7 +35,7 @@ Object.assign(TerminalControl.prototype, {
 
         let listed = false;
         for (const resource of sorted) {
-            if (resource === RESOURCE_OPS || resource === RESOURCE_POWER) continue;
+            if (resource === RESOURCE_OPS) continue;
             if ((resource === RESOURCE_ENERGY || resource === RESOURCE_BATTERY)
                 && !this.allowEnergySell(terminal)) continue;
             if (hasRoomOrder(myOrders, terminal.pos.roomName, resource, ORDER_SELL)) continue;
@@ -155,7 +155,7 @@ Object.assign(TerminalControl.prototype, {
 
         const boosts = boostSet();
         for (const resource of sortedKeys) {
-            if (resource === RESOURCE_OPS || resource === RESOURCE_POWER) continue;
+            if (resource === RESOURCE_OPS) continue;
             if ((resource === RESOURCE_ENERGY || resource === RESOURCE_BATTERY)
                 && !this.allowEnergySell(terminal)) continue;
             if ((!SELL_BOOSTS || terminal.room.level < 8) && boosts && boosts.has(resource)) continue;

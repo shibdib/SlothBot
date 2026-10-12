@@ -102,7 +102,7 @@ Object.assign(TerminalControl.prototype, {
     hasSellableSurplus(terminal) {
         if (!terminal) return false;
         for (const resource of Object.keys(terminal.store)) {
-            if (resource === RESOURCE_OPS || resource === RESOURCE_POWER) continue;
+            if (resource === RESOURCE_OPS) continue;
             if (resource === RESOURCE_ENERGY || resource === RESOURCE_BATTERY) {
                 if (!this.allowEnergySell(terminal)) continue;
                 if (resource === RESOURCE_ENERGY && terminal.room.energyState < 3) continue;

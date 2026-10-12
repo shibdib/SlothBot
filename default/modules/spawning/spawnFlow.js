@@ -118,6 +118,10 @@ function roomCanFillNuker(room) {
 const POWER_SINK_FLOOR = 5000;
 /** Per-core cap. Terminal-sized so a launch room can empty into a core that still has energy in storage. */
 const POWER_SINK_CAP = 300000;
+/** Stop new power-bank ops at the warehouse cap. */
+const POWER_STOCK_TARGET = POWER_SINK_CAP;
+/** Resume banks only after we burn/sell well below the cap (hysteresis). */
+const POWER_STOCK_RESUME = Math.floor(POWER_SINK_CAP / 2);
 
 function roomHasActivePowerSpawn(room) {
     const spawn = room && room.powerSpawn;
@@ -170,6 +174,7 @@ let powerSinkTick = -1;
 let powerHoldNames = null;
 let powerProcessNames = null;
 let powerSinkKeep = 0;
+let powerHarvestOpen = true;
 
 /**
  * Empire power warehouses in the room a power operator is assigned to — the
@@ -263,6 +268,22 @@ function roomCanProcessPower(room) {
     if (!room || !room.name) return false;
     refreshPowerSinks();
     return powerProcessNames.has(room.name);
+}
+
+function empirePowerStock() {
+    return typeof getResourceTotal === 'function' ? (getResourceTotal(RESOURCE_POWER) || 0) : 0;
+}
+
+/**
+ * New power banks are expensive military ops. Pause them while the warehouse
+ * can feed processPower; resume after stock drops well below the cap so one
+ * processed tick does not spawn a 3-attacker wave.
+ */
+function empireNeedsPower() {
+    const stock = empirePowerStock();
+    if (stock >= POWER_STOCK_TARGET) powerHarvestOpen = false;
+    else if (stock < POWER_STOCK_RESUME) powerHarvestOpen = true;
+    return powerHarvestOpen;
 }
 
 function roomHasPositiveFlow(room) {
@@ -470,6 +491,10 @@ module.exports = {
     roomCanProcessPower,
     roomIsPowerSink,
     powerSinkKeepAmount,
+    empirePowerStock,
+    empireNeedsPower,
+    POWER_STOCK_TARGET,
+    POWER_STOCK_RESUME,
     roomHasPositiveFlow,
     noteNukerEnergyDeposit,
     TOWER_FILL_URGENT,

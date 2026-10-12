@@ -10,6 +10,12 @@
 
 
 const state = require('hcState');
+const {
+    empireNeedsPower,
+    empirePowerStock,
+    POWER_STOCK_TARGET,
+    POWER_STOCK_RESUME,
+} = require('spawnFlow');
 
 const POWER_MAX_RANGE = 12;
 const POWER_MIN_AMOUNT = 1000;
@@ -275,11 +281,13 @@ function auxiliaryOperations() {
     // <250k at RCL 8). Only skip when the bucket is in emergency.
     const bucket = (typeof Game !== 'undefined' && Game.cpu && Game.cpu.bucket) || 0;
     const maxOps = powerMaxOps();
-    const canLaunchPower = anyPowerOrigin() && activePowerOps < maxOps && bucket >= 500;
+    const needsPower = empireNeedsPower();
+    const canLaunchPower = anyPowerOrigin() && activePowerOps < maxOps && bucket >= 500 && needsPower;
 
     if (!canLaunchPower) {
         let why;
         if (bucket < 500) why = `bucket ${bucket}`;
+        else if (!needsPower) why = `stock ${empirePowerStock()} (resume below ${POWER_STOCK_RESUME})`;
         else if (activePowerOps >= maxOps) why = `${activePowerOps}/${maxOps} ops already running`;
         else why = powerOriginSkipReason();
         logPowerSkip(why);
@@ -384,7 +392,8 @@ function auxiliaryOperations() {
 
 function powerDebug(roomName) {
     const bucket = (typeof Game !== 'undefined' && Game.cpu && Game.cpu.bucket) || 0;
-    const stock = typeof getResourceTotal === 'function' ? getResourceTotal(RESOURCE_POWER) : 0;
+    const stock = empirePowerStock();
+    const needsPower = empireNeedsPower();
     const cache = Memory.auxiliaryTargets || {};
     let activePower = 0;
     for (const key in cache) {
@@ -392,7 +401,7 @@ function powerDebug(roomName) {
     }
     const bucketOk = bucket >= 500;
     const maxOps = powerMaxOps();
-    log.a(`t=${Game.time} maxRCL=${typeof MAX_LEVEL !== 'undefined' ? MAX_LEVEL : '?'} bucket=${bucket} stock=${stock} origin=${countPowerOrigins()} boost=${powerBoostMultiplier()}x powerOps=${activePower}/${maxOps} canLaunch=${anyPowerOrigin() && activePower < maxOps && bucketOk}`, 'POWER DEBUG: ');
+    log.a(`t=${Game.time} maxRCL=${typeof MAX_LEVEL !== 'undefined' ? MAX_LEVEL : '?'} bucket=${bucket} stock=${stock} need=${needsPower} (pause>=${POWER_STOCK_TARGET} resume<${POWER_STOCK_RESUME}) origin=${countPowerOrigins()} boost=${powerBoostMultiplier()}x powerOps=${activePower}/${maxOps} canLaunch=${anyPowerOrigin() && activePower < maxOps && bucketOk && needsPower}`, 'POWER DEBUG: ');
     if (MY_ROOMS) {
         for (let i = 0; i < MY_ROOMS.length; i++) {
             const room = Game.rooms[MY_ROOMS[i]];

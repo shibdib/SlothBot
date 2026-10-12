@@ -238,7 +238,10 @@ function getEmpireDemand(resource, ledger = state.ledger) {
 
 function canEmpireSell(resource, ledger = state.ledger) {
     if (!ledger) ledger = getLedger();
-    if (resource === RESOURCE_OPS || resource === RESOURCE_POWER) return false;
+    // OPS fuel operator powers; never list them. Power sells when the warehouse
+    // is above sink keep (SELL_POWER, default on).
+    if (resource === RESOURCE_OPS) return false;
+    if (resource === RESOURCE_POWER && typeof SELL_POWER !== 'undefined' && !SELL_POWER) return false;
 
     const equivalence = ledger.equivalence[resource];
     if (equivalence && equivalence.length) {
