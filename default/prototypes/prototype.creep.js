@@ -826,7 +826,7 @@ Creep.prototype.findSource = function (ignoreOthers = false) {
         const role = this.memory.role;
         for (const creep of this.room.myCreeps) {
             if (creep.id === this.id || creep.memory.role !== role) continue;
-            const sid = creep.memory.other && creep.memory.other.source;
+            const sid = (creep.memory.other && creep.memory.other.source) || creep.memory.assignment;
             if (sid) claimed.add(sid);
         }
         source = sources.find(s => !claimed.has(s.id));
@@ -969,6 +969,14 @@ Creep.prototype.opportunisticFill = function () {
     return false;
 };
 
+function withdrawMoveOpts(creep, destination) {
+    const pos = destination && destination.pos;
+    if (pos && creep.pos && pos.roomName === creep.pos.roomName) {
+        return {range: 1, maxRooms: 1, maxOps: 800};
+    }
+    return {range: 1};
+}
+
 Creep.prototype.withdrawResource = function (destination = undefined, resourceType = RESOURCE_ENERGY, amount = undefined) {
     if (!destination) destination = Game.getObjectById(this.memory.energyDestination);
     else this.memory.energyDestination = destination.id;
@@ -992,7 +1000,7 @@ Creep.prototype.withdrawResource = function (destination = undefined, resourceTy
             clearShibMove(this);
             return true;
         }
-        if (result === ERR_NOT_IN_RANGE) return this.shibMove(destination);
+        if (result === ERR_NOT_IN_RANGE) return this.shibMove(destination, withdrawMoveOpts(this, destination));
         delete this.memory.energyDestination;
         return false;
     }
@@ -1006,7 +1014,7 @@ Creep.prototype.withdrawResource = function (destination = undefined, resourceTy
             return true;
         }
         if (result === ERR_NOT_IN_RANGE) {
-            this.shibMove(destination);
+            this.shibMove(destination, withdrawMoveOpts(this, destination));
             return true;
         }
         delete this.memory.energyDestination;
@@ -1020,7 +1028,7 @@ Creep.prototype.withdrawResource = function (destination = undefined, resourceTy
             return true;
         }
         if (result === ERR_NOT_IN_RANGE) {
-            this.shibMove(destination);
+            this.shibMove(destination, withdrawMoveOpts(this, destination));
             return true;
         }
         delete this.memory.energyDestination;

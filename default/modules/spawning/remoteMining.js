@@ -182,20 +182,27 @@ function reservationTicksLeft(roomName) {
     return Math.max(0, intel.reservationExpires - Game.time);
 }
 
+const RESERVER_CAP_TTL = 200;
+const reserverCapCache = Object.create(null);
+
 /** Walkable tiles around the controller. Ignores creeps so occupancy is not the cap. */
 function controllerReserveSlots(roomName) {
     if (!roomName) return 1;
+    const cached = reserverCapCache[roomName];
+    if (cached && cached.tick + RESERVER_CAP_TTL > Game.time) return cached.cap;
+
+    const intel = typeof INTEL !== 'undefined' && INTEL[roomName];
     const vis = Game.rooms[roomName];
     const controller = vis && vis.controller;
     if (controller && controller.pos && controller.pos.countOpenTerrainAround) {
         const cap = controller.pos.countOpenTerrainAround(false, true);
-        const intel = typeof INTEL !== 'undefined' && INTEL[roomName];
         if (intel) intel.reserverCap = cap;
+        reserverCapCache[roomName] = {tick: Game.time, cap};
         return cap;
     }
-    const intel = typeof INTEL !== 'undefined' && INTEL[roomName];
-    if (intel && intel.reserverCap > 0) return intel.reserverCap;
-    return 1;
+    const cap = (intel && intel.reserverCap > 0) ? intel.reserverCap : 1;
+    reserverCapCache[roomName] = {tick: Game.time, cap};
+    return cap;
 }
 
 function colonyNeedsRemoteIncome(room) {
@@ -2033,14 +2040,6 @@ function getActiveRemoteRooms(colonyRoom, shouldSkipRemote, deps = {}) {
         if (isExitNeighbor(colony, s.room)
             || isRemoteSourceScoreAcceptable(colony, s.room, s.score, {allowMissingEstimate: true})) {
             rooms.add(s.room);
-        }
-    }
-
-    const cached = deps.cachedRemotes || [];
-    for (let i = 0; i < cached.length; i++) {
-        if (!shouldSkipRemote(colonyRoom, cached[i])
-            && !isRemoteClaimedByOther(colony, cached[i])) {
-            rooms.add(cached[i]);
         }
     }
 

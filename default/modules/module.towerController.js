@@ -445,7 +445,11 @@ function getTowerBoost(tower) {
 function computeToughMultiplier(creep) {
     // Damage hits TOUGH first; once the front TOUGH dies, the next absorbs.
     // Use the most-protective alive TOUGH as the worst-case (conservative) multiplier.
-    if (!creep.body) return 1;
+    if (creep._toughMultTick === Game.time) return creep._toughMult;
+    if (!creep.body) {
+        creep._toughMultTick = Game.time;
+        return creep._toughMult = 1;
+    }
     let mult = 1;
     for (const part of creep.body) {
         if (part.type !== TOUGH || part.hits === 0) continue;
@@ -454,7 +458,8 @@ function computeToughMultiplier(creep) {
             : 1;
         if (boost < mult) mult = boost;
     }
-    return mult;
+    creep._toughMultTick = Game.time;
+    return creep._toughMult = mult;
 }
 
 function healPartMultiplier(partType, boost) {
@@ -463,10 +468,14 @@ function healPartMultiplier(partType, boost) {
 }
 
 function healPartsPower(creep) {
+    if (creep._healPowerTick === Game.time) return creep._healPower;
     let melee = 0;
     let ranged = 0;
     const body = creep.body;
-    if (!body) return {melee: 0, ranged: 0};
+    if (!body) {
+        creep._healPowerTick = Game.time;
+        return creep._healPower = {melee: 0, ranged: 0};
+    }
     for (let i = 0; i < body.length; i++) {
         const part = body[i];
         if (part.type !== HEAL || part.hits === 0) continue;
@@ -474,7 +483,8 @@ function healPartsPower(creep) {
         melee += HEAL_POWER * mult;
         ranged += RANGED_HEAL_POWER * mult;
     }
-    return {melee, ranged};
+    creep._healPowerTick = Game.time;
+    return creep._healPower = {melee, ranged};
 }
 
 function computeHealCapacity(creep) {

@@ -1122,18 +1122,26 @@ function handleRemoteHaulers(room) {
 }
 
 function processRemoteSpecificTasks(room, remoteName) {
-    if (!remoteMining.shouldProcessRemote(room, remoteName, {
-        shouldSkipRemote,
-        getCreepCount,
-        countQueuedRole,
-    })) return;
-
+    if (!remoteName || !INTEL[remoteName]) return;
     remoteMining.trackRemoteRoom(remoteName, room);
     if (!isSkRoom(remoteName)) handleReservation(room, remoteName);
     if (INTEL[remoteName].invaderCore) handleInvaderCore(room, remoteName);
 }
 
+let skipRemoteTick = -1;
+let skipRemoteCache = Object.create(null);
+
 function shouldSkipRemote(room, remoteName) {
+    if (skipRemoteTick !== Game.time) {
+        skipRemoteTick = Game.time;
+        skipRemoteCache = Object.create(null);
+    }
+    const key = room.name + '|' + remoteName;
+    if (key in skipRemoteCache) return skipRemoteCache[key];
+    return skipRemoteCache[key] = shouldSkipRemoteUncached(room, remoteName);
+}
+
+function shouldSkipRemoteUncached(room, remoteName) {
     const avoid = Memory.avoidRemotes;
     if (avoid && avoid.length) {
         for (let i = 0; i < avoid.length; i++) {

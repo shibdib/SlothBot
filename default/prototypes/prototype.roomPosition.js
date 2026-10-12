@@ -86,9 +86,10 @@ RoomPosition.prototype.countOpenTerrainAround = function (borderBuild = false, i
     const offsets = [[-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 1], [1, -1], [1, 0], [1, 1]];
     const terrain = Game.map.getRoomTerrain(this.roomName);
     const room = Game.rooms[this.roomName];
-    let exits = room && room._exitTiles;
-    if (room && !exits) {
-        exits = room._exitTiles = room.find(FIND_EXIT);
+    let exits;
+    if (borderBuild && room) {
+        exits = room._exitTiles;
+        if (!exits) exits = room._exitTiles = room.find(FIND_EXIT);
     }
 
     for (let i = 0; i < offsets.length; i++) {

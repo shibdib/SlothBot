@@ -1753,12 +1753,35 @@ Room.prototype.determineBestAttackRoute = function (origin) {
 
 let invaderAlert = {};
 
+let nearbyOwnedTick = -1;
+const nearbyOwnedResult = Object.create(null);
+
 function ownedWithinLinear(roomName, maxDist) {
+    if (typeof MY_ROOM_SET !== 'undefined' && MY_ROOM_SET && MY_ROOM_SET.has(roomName)) return true;
+    if (nearbyOwnedTick !== Game.time) {
+        nearbyOwnedTick = Game.time;
+        for (const key in nearbyOwnedResult) delete nearbyOwnedResult[key];
+    }
+    if (roomName in nearbyOwnedResult) return nearbyOwnedResult[roomName];
     const owned = typeof MY_ROOMS !== 'undefined' ? MY_ROOMS : [];
     for (let i = 0; i < owned.length; i++) {
-        if (Game.map.getRoomLinearDistance(roomName, owned[i]) <= maxDist) return true;
+        if (Game.map.getRoomLinearDistance(roomName, owned[i]) <= maxDist) {
+            return nearbyOwnedResult[roomName] = true;
+        }
     }
-    return false;
+    return nearbyOwnedResult[roomName] = false;
+}
+
+function intelThreatIndexDirty(prevThreat, nextThreat, prevSupport, nextSupport) {
+    return (!!prevThreat !== !!nextThreat) || (!!prevSupport !== !!nextSupport);
+}
+
+function touchIntelIndex(roomName, oldData, newData, prevThreat, prevSupport) {
+    if (!global.updateIntelIndex) return;
+    if (!intelThreatIndexDirty(prevThreat, newData && newData.threatLevel, prevSupport, newData && newData.requestingSupport)) {
+        return;
+    }
+    global.updateIntelIndex(roomName, oldData, newData);
 }
 
 Room.prototype.invaderCheck = function () {
@@ -1777,6 +1800,8 @@ Room.prototype.invaderCheck = function () {
     const foreignRes = reservation && reservation !== MY_USERNAME;
     if (foreignOwner || foreignRes || !ownedWithinLinear(this.name, 2)) {
         const oldSkip = INTEL[this.name];
+        const prevThreat = roomData.threatLevel;
+        const prevSupport = roomData.requestingSupport;
         Object.assign(roomData, {
             numberOfHostiles: undefined, alertEmail: undefined, friendlyPower: undefined,
             hostilePower: undefined, requestingSupport: undefined, invaderTTL: undefined,
@@ -1784,7 +1809,7 @@ Room.prototype.invaderCheck = function () {
         });
         roomData.lastInvaderCheck = Game.time;
         INTEL[this.name] = roomData;
-        if (global.updateIntelIndex) global.updateIntelIndex(this.name, oldSkip, roomData);
+        touchIntelIndex(this.name, oldSkip, roomData, prevThreat, prevSupport);
         return false;
     }
 
@@ -1798,11 +1823,11 @@ Room.prototype.invaderCheck = function () {
         if (roomData.lastInvaderSighting) roomData.lastInvaderSighting = undefined;
         if (!roomData.roomHeat && !roomData.threatLevel) {
             if (roomData.tickDetected) roomData.tickDetected = undefined;
-            const old1 = INTEL[this.name];
             INTEL[this.name] = roomData;
-            if (global.updateIntelIndex) global.updateIntelIndex(this.name, old1, roomData);
             return false;
         }
+        const prevThreat = roomData.threatLevel;
+        const prevSupport = roomData.requestingSupport;
         roomData.roomHeat = Math.min(roomData.roomHeat || 0, 1000);
         const waitOut = 5;
         let reduction = Math.ceil((Game.time - previousCheck) / 5) * friendlyCreeps.length + 1;
@@ -1818,7 +1843,7 @@ Room.prototype.invaderCheck = function () {
         }
         const old2 = INTEL[this.name];
         INTEL[this.name] = roomData;
-        if (global.updateIntelIndex) global.updateIntelIndex(this.name, old2, roomData);
+        touchIntelIndex(this.name, old2, roomData, prevThreat, prevSupport);
         return false;
     }
 
@@ -1896,8 +1921,11 @@ Room.prototype.invaderCheck = function () {
         return 0;
     };
 
+    const prevThreat = roomData.threatLevel;
+    const prevSupport = roomData.requestingSupport;
     roomData.threatLevel = updateThreatLevel();
     if (roomData.threatLevel >= 3) roomData.roomHeat = (roomData.roomHeat || 0) + bodyHeat * 0.25;
+    touchIntelIndex(this.name, roomData, roomData, prevThreat, prevSupport);
 
     return roomData.threatLevel > 0;
 };

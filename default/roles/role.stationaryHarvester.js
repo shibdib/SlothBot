@@ -14,7 +14,14 @@ class RoleStationaryHarvester {
     performRoleActions() {
         if (!this.creep.memory.other) this.creep.memory.other = {};
         if (this.recycleImmobileRecovery()) return;
+        const bound = this.creep.memory.other.source && Game.getObjectById(this.creep.memory.other.source);
+        if (!bound || bound.pos.roomName !== this.room.name) {
+            this.creep.memory.other.source = undefined;
+            this.creep.memory.onContainer = undefined;
+            this.creep.memory.containerID = undefined;
+        }
         if (!this.creep.memory.other.source) this.findSource();
+        this.retargetEmptyHomeSource();
         if (this.yieldPadToReplacement()) return;
         if (!this.creep.memory.other.source) return;
         if (this.parkedHarvest()) return;
@@ -161,6 +168,50 @@ class RoleStationaryHarvester {
             // creep is in harvest range with enough WORK to take the pad.
         }
         if (this.creep.memory.other.source) this.creep.memory.assignment = this.creep.memory.other.source;
+    }
+
+    /**
+     * Two bodies on source A leaves source B idle for the hour (E57s11
+     * sh1/2/2 h7/20). Walk to the empty source; A's incumbent covers A until TTL.
+     */
+    retargetEmptyHomeSource() {
+        const creep = this.creep;
+        if (creep.memory.onContainer) return;
+        const sourceId = creep.memory.other && creep.memory.other.source;
+        if (!sourceId) return;
+        const sources = this.room.sources;
+        if (!sources || sources.length < 2) return;
+        const mySource = Game.getObjectById(sourceId);
+        if (mySource && creep.pos.getRangeTo(mySource) <= 1) return;
+
+        const claimedByOther = new Set();
+        let mySourceStaffed = false;
+        const creeps = this.room.myCreeps;
+        for (let i = 0; i < creeps.length; i++) {
+            const other = creeps[i];
+            if (!other || other.id === creep.id || other.spawning || !other.memory) continue;
+            if (other.memory.role !== 'stationaryHarvester') continue;
+            const sid = (other.memory.other && other.memory.other.source) || other.memory.assignment;
+            if (!sid) continue;
+            claimedByOther.add(sid);
+            if (sid !== sourceId) continue;
+            if (other.memory.onContainer) mySourceStaffed = true;
+            else if (mySource && other.pos.getRangeTo(mySource) <= 1) mySourceStaffed = true;
+        }
+        if (!mySourceStaffed) return;
+        let free;
+        for (let i = 0; i < sources.length; i++) {
+            if (!claimedByOther.has(sources[i].id)) {
+                free = sources[i];
+                break;
+            }
+        }
+        if (!free) return;
+        creep.memory.other.source = free.id;
+        creep.memory.assignment = free.id;
+        creep.memory.onContainer = undefined;
+        creep.memory.containerID = undefined;
+        creep.memory.other.stationary = undefined;
     }
 
     harvestSource() {
@@ -374,6 +425,7 @@ function onSourceEmpty(creep, source, container) {
         return;
     }
     if (!damaged) {
+        if (!creep.memory.onContainer && (!source || creep.pos.getRangeTo(source) > 1)) return;
         const regen = source.ticksToRegeneration || 1;
         creep.idleFor(Math.max(1, regen));
     }

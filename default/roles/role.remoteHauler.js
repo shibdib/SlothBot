@@ -425,7 +425,7 @@ function pickupFromAssignedContainer(creep, container) {
         return creep.withdrawResource();
     }
     if (creep.pos.getRangeTo(container) > 1) {
-        return creep.shibMove(container, {range: 1});
+        return creep.shibMove(container, {range: 1, maxRooms: 1, maxOps: 800});
     }
     const pile = nearestEnergyPile(container.pos, creep.room, 1);
     if (pile) {
@@ -573,7 +573,7 @@ function moveToPickupPad(creep, other, harvester) {
     if (container) {
         if (creep.pos.isEqualTo(container.pos)) return vacateHarvestPad(creep);
         if (creep.pos.getRangeTo(container) > 1) {
-            creep.shibMove(container, {range: 1});
+            creep.shibMove(container, {range: 1, maxRooms: 1, maxOps: 800});
             return true;
         }
         return false;
@@ -584,7 +584,7 @@ function moveToPickupPad(creep, other, harvester) {
     if (park) {
         if (creep.pos.isEqualTo(park)) return vacateHarvestPad(creep);
         if (creep.pos.getRangeTo(park) > 1) {
-            creep.shibMove(park, {range: 1});
+            creep.shibMove(park, {range: 1, maxRooms: 1, maxOps: 800});
             return true;
         }
         return false;
