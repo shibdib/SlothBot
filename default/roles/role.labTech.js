@@ -2294,7 +2294,7 @@ RoleLabTech.planWarehouseTask = function (room, carry) {
     const t0 = (typeof Game !== 'undefined' && Game.cpu && Game.cpu.getUsed) ? Game.cpu.getUsed() : 0;
     const task = planner.findBalancingTask(room.storage, room.terminal);
     const spent = ((typeof Game !== 'undefined' && Game.cpu && Game.cpu.getUsed) ? Game.cpu.getUsed() : t0) - t0;
-    if (spent >= 6 && typeof noteHot === 'function') noteHot('wh', room.name, spent);
+    if (typeof noteHot === 'function') noteHot('wh', room.name, spent);
     if (heap) {
         heap.warehousePlanTick = Game.time;
         heap.warehousePlan = task || null;

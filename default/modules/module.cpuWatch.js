@@ -11,6 +11,10 @@
  *     has the previous completed tick's pattern
  *   - arms Game.profiler.email() for a short window so a repeat yields function data
  *   - PathFinder.search wrap also clamps maxOps / skips when the tick is already hot
+ *
+ * Hourly Game.notify digest (heap accumulator, Memory.cpuWatch hourLast only)
+ * splits into [C] empire, [Cr] roles, [Ch] hot tags, [Cc] colonies so average
+ * tax is visible without waiting for a spike mail. Lost on global reset.
  */
 
 const profiler = require('tools.profiler');
@@ -24,6 +28,10 @@ const NOTIFY_COOLDOWN = 150;
 const AUTO_PROFILE_TICKS = 15;
 const MAX_PHASES = 40;
 const EMAIL_LIMIT = 950;
+const MAX_CPU_MAILS = 5;
+const MIN_HOUR_TICKS = 200;
+const HOT_SPIKE_MIN = 6;
+const HOT_ACCUM_MIN = 0.15;
 const PF_RESERVE = 40;
 const PF_CPU_CAP = 50;
 const PF_INCOMPLETE_CAP = 35;
@@ -110,9 +118,19 @@ function noteRoleCpu(role, spent, room) {
 }
 
 function noteHot(tag, room, spent) {
-    if (!(spent >= 6)) return;
+    if (!(spent >= HOT_ACCUM_MIN)) return;
     resetHookStats();
-    hotNotes.push({t: tag || 'hot', r: room || '?', c: Math.round(spent)});
+    const key = tag || 'hot';
+    const h = getCpuHour();
+    addBag(h.hot, key, spent);
+    if (room) {
+        let rooms = h.hotRooms[key];
+        if (!rooms) rooms = h.hotRooms[key] = Object.create(null);
+        addBag(rooms, room, spent);
+    }
+    if (spent >= HOT_SPIKE_MIN) {
+        hotNotes.push({t: key, r: room || '?', c: Math.round(spent)});
+    }
 }
 
 function noteMarketCpu(spent) {
@@ -614,6 +632,378 @@ function reportSpike(kind, used, limit, tickLimit, phases) {
     ]));
 }
 
+function hourNotifyEnabled() {
+    return typeof CPU_HOURLY_NOTIFY === 'undefined' || !!CPU_HOURLY_NOTIFY;
+}
+
+function hourSeconds() {
+    const m = typeof CPU_HOURLY_MINUTES === 'number' ? CPU_HOURLY_MINUTES : 60;
+    return Math.max(5, m) * 60;
+}
+
+function emptyCpuHour() {
+    return {
+        startTick: Game.time,
+        ticks: 0,
+        sumUsed: 0,
+        sumLimit: 0,
+        maxUsed: 0,
+        bucket0: null,
+        minBucket: Infinity,
+        lastBucket: 0,
+        overLimit: 0,
+        nearTimeout: 0,
+        spikes: 0,
+        leftover: 0,
+        leftoverN: 0,
+        phases: Object.create(null),
+        roles: Object.create(null),
+        hot: Object.create(null),
+        hotRooms: Object.create(null),
+        rooms: Object.create(null),
+        pfN: 0,
+        pfCpu: 0,
+        pfOps: 0,
+        pfInc: 0,
+        pfSkip: 0,
+        mktN: 0,
+        mktCpu: 0,
+        obsN: 0,
+        obsCpu: 0,
+        obsMax: 0,
+        intelN: 0,
+        intelCpu: 0,
+        intelMax: 0,
+    };
+}
+
+function getCpuHour() {
+    if (!global._cpuHour || global._cpuHour.startTick == null) {
+        global._cpuHour = emptyCpuHour();
+    }
+    const h = global._cpuHour;
+    if (!h.hot) h.hot = Object.create(null);
+    if (!h.hotRooms) h.hotRooms = Object.create(null);
+    if (!h.roles) h.roles = Object.create(null);
+    if (!h.phases) h.phases = Object.create(null);
+    if (!h.rooms) h.rooms = Object.create(null);
+    return h;
+}
+
+function addBag(bag, key, spent, count) {
+    if (!key || !(spent > 0)) return;
+    let row = bag[key];
+    if (!row) row = bag[key] = {s: 0, n: 0, m: 0};
+    row.s += spent;
+    row.n += count != null ? count : 1;
+    if (spent > row.m) row.m = spent;
+}
+
+function cpuCompact(n) {
+    const v = Number(n) || 0;
+    const a = Math.abs(v);
+    if (a >= 100) return String(Math.round(v));
+    const text = v.toFixed(1);
+    return text.endsWith('.0') ? text.slice(0, -2) : text;
+}
+
+function bucketCompact(n) {
+    const v = Math.round(Number(n) || 0);
+    const a = Math.abs(v);
+    if (a >= 10000) return Math.round(v / 1000) + 'k';
+    if (a >= 1000) {
+        const text = (v / 1000).toFixed(1);
+        return (text.endsWith('.0') ? text.slice(0, -2) : text) + 'k';
+    }
+    return String(v);
+}
+
+function cloakRoom(name) {
+    if (!name) return '';
+    return String(name).replace(/([EW])(\d+)([NS])(\d+)/i, (_, ew, x, ns, y) => {
+        return ew.toUpperCase() + x + '_' + ns.toLowerCase() + y;
+    });
+}
+
+function cloakRooms(text) {
+    return text.replace(/[EW]\d+[NS]\d+/g, cloakRoom);
+}
+
+function elapsedSeconds(h) {
+    const tickLen = (Memory.tickInfo && Memory.tickInfo.tickLength) || 3.5;
+    return Math.max(0, Game.time - h.startTick) * tickLen;
+}
+
+function topBag(bag, ticks, minAvg, limit) {
+    const rows = [];
+    if (!bag || !(ticks > 0)) return rows;
+    for (const key in bag) {
+        const row = bag[key];
+        const avg = row.s / ticks;
+        if (avg < minAvg) continue;
+        rows.push({key: key, avg: avg, n: row.n / ticks, max: row.m, sum: row.s, count: row.n});
+    }
+    rows.sort((a, b) => b.avg - a.avg);
+    if (limit && rows.length > limit) rows.length = limit;
+    return rows;
+}
+
+function phaseHourBit(row) {
+    const abbr = PHASE_ABBR[row.key];
+    const name = abbr !== undefined && abbr !== '' ? abbr : row.key;
+    return `${name}${cpuCompact(row.avg)}`;
+}
+
+function roleHourBit(row) {
+    const n = row.n >= 1 ? Math.round(row.n) : cpuCompact(row.n);
+    return `${abbrRole(row.key)}${cpuCompact(row.avg)}x${n}`;
+}
+
+function hotHourBit(row) {
+    let bit = `${row.key} ${cpuCompact(row.avg)}`;
+    if (row.max >= 8 && row.max > row.avg * 1.8) bit += ` max${cpuCompact(row.max)}`;
+    return bit;
+}
+
+function roomHourBit(row) {
+    return `${row.key} ${cpuCompact(row.avg)}`;
+}
+
+function foldHour(used, limit, tickLimit, phases, kind) {
+    const h = getCpuHour();
+    h.ticks++;
+    h.sumUsed += used;
+    h.sumLimit += limit;
+    if (used > h.maxUsed) h.maxUsed = used;
+    const bucket = Game.cpu.bucket;
+    if (h.bucket0 == null) h.bucket0 = bucket;
+    h.lastBucket = bucket;
+    if (bucket < h.minBucket) h.minBucket = bucket;
+    if (used > limit) h.overLimit++;
+    if (used >= tickLimit * NEAR_TIMEOUT_RATIO) h.nearTimeout++;
+    if (kind) h.spikes++;
+
+    if (phases && phases.length) {
+        let prev = 0;
+        for (let i = 0; i < phases.length; i++) {
+            const p = phases[i];
+            const delta = p.spent != null ? p.spent : p.cpu - prev;
+            prev = p.cpu;
+            if (!(delta > 0.2)) continue;
+            if (p.name === 'start' || p.name === 'end' || p.name === 'world') continue;
+            if (p.name === 'colonies') {
+                h.leftover += delta;
+                h.leftoverN++;
+                continue;
+            }
+            if (p.name === 'colony') continue;
+            addBag(h.phases, p.name, delta);
+        }
+    }
+
+    if (roleCpu) {
+        for (const role in roleCpu) {
+            addBag(h.roles, role, roleCpu[role], roleCount && roleCount[role]);
+        }
+    }
+
+    if (pfSearches || pfSkipped) {
+        h.pfN += pfSearches;
+        h.pfCpu += pfCpu;
+        h.pfOps += pfOps;
+        h.pfInc += pfIncomplete;
+        h.pfSkip += pfSkipped;
+    }
+    if (marketCalls) {
+        h.mktN += marketCalls;
+        h.mktCpu += marketCpu;
+    }
+    if (obsNotes) {
+        for (let i = 0; i < obsNotes.length; i++) {
+            const tot = obsNotes[i].tot || 0;
+            h.obsN++;
+            h.obsCpu += tot;
+            if (tot > h.obsMax) h.obsMax = tot;
+        }
+    }
+    if (intelNotes) {
+        for (let i = 0; i < intelNotes.length; i++) {
+            const c = intelNotes[i].c || 0;
+            h.intelN++;
+            h.intelCpu += c;
+            if (c > h.intelMax) h.intelMax = c;
+        }
+    }
+
+    const arr = typeof ROOM_CPU_ARRAY !== 'undefined' ? ROOM_CPU_ARRAY : null;
+    if (arr) {
+        for (const name in arr) {
+            const list = arr[name];
+            if (!list || !list.length) continue;
+            const last = list[list.length - 1];
+            if (last > 0) addBag(h.rooms, name, last);
+        }
+    }
+}
+
+function paginateCpuMails(tag, items, sep, limit, maxPages) {
+    const mails = [];
+    if (!items.length || !(maxPages > 0)) return mails;
+    let i = 0;
+    let page = 0;
+    while (i < items.length && page < maxPages) {
+        page++;
+        const head = page === 1 ? `[${tag}] ` : `[${tag}${page}] `;
+        let msg = head;
+        let n = 0;
+        while (i < items.length) {
+            const add = (n === 0 ? '' : sep) + items[i];
+            if (msg.length + add.length > limit) break;
+            msg += add;
+            n++;
+            i++;
+        }
+        if (!n) {
+            msg = (head + items[i]).slice(0, limit);
+            i++;
+        }
+        mails.push(msg);
+    }
+    if (i < items.length && mails.length) {
+        const tagLeft = ' +' + (items.length - i);
+        const last = mails[mails.length - 1];
+        if (last.length + tagLeft.length <= limit) mails[mails.length - 1] = last + tagLeft;
+    }
+    return mails;
+}
+
+function buildCpuHourRates(h) {
+    const ticks = Math.max(1, h.ticks);
+    return {
+        ticks: h.ticks,
+        avg: h.sumUsed / ticks,
+        limit: h.sumLimit / ticks,
+        max: h.maxUsed,
+        over: h.overLimit,
+        nt: h.nearTimeout,
+        spikes: h.spikes,
+        leftover: h.leftover / ticks,
+        dBucket: (h.lastBucket || 0) - (h.bucket0 || 0),
+        minBucket: h.minBucket === Infinity ? 0 : h.minBucket,
+        bucket0: h.bucket0 || 0,
+        bucket1: h.lastBucket || 0,
+        phases: topBag(h.phases, ticks, 1, 8),
+        roles: topBag(h.roles, ticks, 1, 12),
+        hot: topBag(h.hot, ticks, 0.4, 12),
+        rooms: topBag(h.rooms, ticks, 4, 16),
+        pfCpu: h.pfCpu / ticks,
+        pfN: h.pfN / ticks,
+        pfInc: h.pfInc / ticks,
+        pfSkip: h.pfSkip / ticks,
+        mktCpu: h.mktCpu / ticks,
+        obsCpu: h.obsCpu / ticks,
+        obsMax: h.obsMax,
+        intelCpu: h.intelCpu / ticks,
+        intelMax: h.intelMax,
+    };
+}
+
+function buildCpuEmpireMessage(h, rates, cloak) {
+    const secs = elapsedSeconds(h);
+    const mins = Math.max(1, Math.round(secs / 60));
+    const rooms = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS && MY_ROOMS.length) ? MY_ROOMS.length : 0;
+    const net = rates.avg - rates.limit;
+    const head = `[C] t${Game.time} ${mins}m ${rates.ticks}t ${cpuCompact(rates.avg)}/${cpuCompact(rates.limit)} n${net >= 0 ? '+' : ''}${cpuCompact(net)} max${cpuCompact(rates.max)} over${rates.over} nt${rates.nt} b${bucketCompact(rates.bucket0)}->${bucketCompact(rates.bucket1)} min${bucketCompact(rates.minBucket)} r${rooms} c${creepCount()}`;
+    const phaseBits = rates.phases.map(phaseHourBit);
+    if (rates.leftover >= 1) phaseBits.push('cols' + cpuCompact(rates.leftover));
+    if (rates.pfCpu >= 1) {
+        let pf = `pf${cpuCompact(rates.pfCpu)}`;
+        if (rates.pfInc >= 0.2) pf += ` ${cpuCompact(rates.pfInc)}i`;
+        if (rates.pfSkip >= 0.2) pf += ` skip${cpuCompact(rates.pfSkip)}`;
+        phaseBits.push(pf);
+    }
+    if (rates.mktCpu >= 1) phaseBits.push('mkt' + cpuCompact(rates.mktCpu));
+    if (rates.obsCpu >= 0.5) {
+        let ob = 'obs' + cpuCompact(rates.obsCpu);
+        if (rates.obsMax >= 12) ob += ` max${cpuCompact(rates.obsMax)}`;
+        phaseBits.push(ob);
+    }
+    if (rates.intelCpu >= 0.5) phaseBits.push('in' + cpuCompact(rates.intelCpu));
+    const ph = phaseBits.length ? 'ph ' + phaseBits.join(' ') : '';
+    const roleBits = rates.roles.slice(0, 6).map(roleHourBit);
+    const rl = roleBits.length ? 'rl ' + roleBits.join(',') : '';
+    const hotBits = rates.hot.slice(0, 6).map(hotHourBit);
+    const ht = hotBits.length ? 'hot ' + hotBits.join(',') : '';
+    let msg = pack([head, ph, rl, ht]);
+    return cloak ? cloakRooms(msg) : msg;
+}
+
+function hotRoomBits(h, tag, ticks) {
+    const rooms = h.hotRooms && h.hotRooms[tag];
+    if (!rooms) return '';
+    const rows = topBag(rooms, ticks, 0.3, 3);
+    if (!rows.length) return '';
+    return ' @' + rows.map((r) => `${r.key}:${cpuCompact(r.avg)}`).join(',');
+}
+
+function sendCpuHour(h, rates) {
+    const empire = buildCpuEmpireMessage(h, rates, true);
+    const empireFull = buildCpuEmpireMessage(h, rates, false);
+    const mails = [empire.length > EMAIL_LIMIT ? empire.slice(0, EMAIL_LIMIT) : empire];
+    let left = MAX_CPU_MAILS - mails.length;
+
+    const extraRoles = rates.roles.slice(6).map(roleHourBit);
+    const roleMails = paginateCpuMails('Cr', extraRoles, ',', EMAIL_LIMIT, extraRoles.length ? Math.min(1, left) : 0);
+    mails.push.apply(mails, roleMails);
+    left = MAX_CPU_MAILS - mails.length;
+
+    const hotLines = [];
+    for (let i = 0; i < rates.hot.length; i++) {
+        const row = rates.hot[i];
+        hotLines.push(hotHourBit(row) + hotRoomBits(h, row.key, rates.ticks));
+    }
+    const hotMails = paginateCpuMails('Ch', hotLines, '; ', EMAIL_LIMIT, left > 1 ? Math.max(1, Math.ceil(left / 2)) : left);
+    mails.push.apply(mails, hotMails);
+    left = MAX_CPU_MAILS - mails.length;
+
+    const roomLines = rates.rooms.map(roomHourBit);
+    const roomMails = paginateCpuMails('Cc', roomLines, '; ', EMAIL_LIMIT, left);
+    mails.push.apply(mails, roomMails);
+
+    for (let i = 0; i < mails.length; i++) Game.notify(mails[i], 0);
+
+    const textParts = [empireFull];
+    if (hotLines.length) textParts.push('hot ' + hotLines.join('; '));
+    if (roomLines.length) textParts.push('rooms ' + roomLines.join('; '));
+    const text = textParts.join('\n');
+    if (typeof log !== 'undefined' && log.a) log.a(text, 'CPU: ');
+    else console.log(text);
+    const watch = watchMem();
+    watch.hourNotify = Game.time;
+    watch.hourLast = text;
+    watch.hourMails = mails.length;
+}
+
+function maybeNotifyHourly(force) {
+    const h = getCpuHour();
+    const ticks = h.ticks;
+    if (!force) {
+        if (!hourNotifyEnabled()) return false;
+        if (ticks < MIN_HOUR_TICKS) return false;
+        const sinceReset = global.ticksSinceLastGlobalReset ? global.ticksSinceLastGlobalReset() : 99;
+        if (sinceReset < 50) return false;
+        if (elapsedSeconds(h) < hourSeconds()) return false;
+    } else if (ticks < 1) {
+        return false;
+    }
+    const rates = buildCpuHourRates(h);
+    sendCpuHour(h, rates);
+    global._cpuHour = emptyCpuHour();
+    const next = global._cpuHour;
+    next.bucket0 = Game.cpu.bucket;
+    return true;
+}
+
 function startTick() {
     const watch = watchMem();
     const h = heap();
@@ -669,7 +1059,9 @@ function endTick() {
 
     const kind = classify(used, limit, tickLimit);
     noteSample(used);
+    foldHour(used, limit, tickLimit, h.phases, kind);
     if (kind) reportSpike(kind, used, limit, tickLimit, h.phases);
+    maybeNotifyHourly(false);
 }
 
 function status() {
@@ -679,6 +1071,27 @@ function status() {
     console.log(`cpuWatch: completed ${watch.completedTick || '—'} lastCpu ${watch.lastCpu != null ? watch.lastCpu.toFixed(1) : '—'} avg ${avg.toFixed(1)} bucket ${Game.cpu.bucket} lastNotify ${watch.lastNotify || '—'}`);
     if (h && h.phases && h.phases.length) console.log(`  phases: ${formatPhases(h.phases)}`);
     return watch;
+}
+
+function hourStatus() {
+    const bag = global._cpuHour;
+    const watch = Memory.cpuWatch || {};
+    if (!bag || !bag.ticks) {
+        console.log('cpuHour: no hour accumulator (endTick has not folded this global)');
+        return watch;
+    }
+    const rates = buildCpuHourRates(bag);
+    const secs = elapsedSeconds(bag);
+    console.log(`cpuHour: ${Math.round(secs / 60)}m ${rates.ticks}t ${cpuCompact(rates.avg)}/${cpuCompact(rates.limit)} over${rates.over} b${bucketCompact(rates.bucket0)}->${bucketCompact(rates.bucket1)} lastNotify ${watch.hourNotify || '—'}`);
+    if (rates.hot.length) console.log('  hot: ' + rates.hot.slice(0, 8).map(hotHourBit).join(', '));
+    if (rates.roles.length) console.log('  rl: ' + rates.roles.slice(0, 8).map(roleHourBit).join(','));
+    if (watch.hourLast) console.log(`  last: ${watch.hourLast}`);
+    return watch;
+}
+
+function hourTest() {
+    const ok = maybeNotifyHourly(true);
+    return ok ? 'sent CPU hour email' : 'CPU hour email not sent (no samples yet)';
 }
 
 function testNotify() {
@@ -694,6 +1107,8 @@ function testNotify() {
 if (typeof global !== 'undefined') {
     global.cpuWatchStatus = status;
     global.cpuSpikeTest = testNotify;
+    global.cpuHourStatus = hourStatus;
+    global.cpuHourTest = hourTest;
     global.noteRoleCpu = noteRoleCpu;
     global.notePathFinderSearch = notePathFinderSearch;
     global.noteObsCpu = noteObsCpu;
@@ -708,6 +1123,8 @@ module.exports = {
     mark,
     status,
     testNotify,
+    hourStatus,
+    hourTest,
     cpuHeadroom,
     noteRoleCpu,
     notePathFinderSearch,

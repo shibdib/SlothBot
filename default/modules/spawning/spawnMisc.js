@@ -299,7 +299,7 @@ function miscCreepQueue(room) {
 
     const noteMisc = () => {
         const spent = Game.cpu.getUsed() - t0;
-        if (spent >= 8 && typeof noteHot === 'function') {
+        if (typeof noteHot === 'function') {
             noteHot(hotTag ? 'mq.' + hotTag : 'mq', room.name, spent);
         }
     };

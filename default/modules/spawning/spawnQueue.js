@@ -568,7 +568,7 @@ function getQueue(room) {
     const tPrep = Game.cpu.getUsed();
     const sorted = prepareQueueItems(merged, room);
     const prepSpent = Game.cpu.getUsed() - tPrep;
-    if (prepSpent >= 6 && typeof noteHot === 'function') noteHot('q', room.name, prepSpent);
+    if (typeof noteHot === 'function') noteHot('q', room.name, prepSpent);
     queueCache[room.name] = {queue: sorted, tick: Game.time, builtAt: Game.time, sig};
     displayQueue(room, sorted);
     return sorted;

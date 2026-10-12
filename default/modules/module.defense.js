@@ -117,7 +117,7 @@ class DefenseManager {
             }
         }
         const spent = Game.cpu.getUsed() - t0;
-        if (spent >= 8 && typeof noteHot === 'function') {
+        if (typeof noteHot === 'function') {
             noteHot(hotTag ? 'df.' + hotTag : 'df', this.room.name, spent);
         }
     }

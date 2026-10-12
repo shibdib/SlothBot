@@ -211,7 +211,7 @@ function buildLedger() {
 
     state.ledger = ledger;
     const spent = Game.cpu.getUsed() - t0;
-    if (spent >= 8 && typeof noteHot === 'function') noteHot('ldgr', marketHub || '?', spent);
+    if (typeof noteHot === 'function') noteHot('ldgr', marketHub || '?', spent);
     return state.ledger;
 }
 

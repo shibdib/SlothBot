@@ -1018,7 +1018,7 @@ let helpers = function () {
             claimCandidates,
         };
         const spent = ((typeof Game !== 'undefined' && Game.cpu && Game.cpu.getUsed) ? Game.cpu.getUsed() : t0) - t0;
-        if (spent >= 6 && typeof noteHot === 'function') noteHot('idx', 'intel', spent);
+        if (typeof noteHot === 'function') noteHot('idx', 'intel', spent);
         return global.INTEL_INDEX;
     };
 

@@ -194,7 +194,7 @@ class World {
         const tDip = Game.cpu.getUsed();
         new DiplomacyControl().run();
         const dipSpent = Game.cpu.getUsed() - tDip;
-        if (dipSpent >= 8 && typeof noteHot === 'function') noteHot('dip', 'world', dipSpent);
+        if (typeof noteHot === 'function') noteHot('dip', 'world', dipSpent);
     }
 
     hudManager() {

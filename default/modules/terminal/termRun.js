@@ -126,7 +126,7 @@ Object.assign(TerminalControl.prototype, {
             mark('mkt', tMkt);
         } finally {
             const spent = Game.cpu.getUsed() - t0;
-            if (spent >= 8 && typeof noteHot === 'function') {
+            if (typeof noteHot === 'function') {
                 noteHot(hotTag ? 'tm.' + hotTag : 'tm', roomName, spent);
             }
         }

@@ -89,7 +89,7 @@ Object.assign(TerminalControl.prototype, {
 
         if (hot() || Game.market.credits < getCreditFloor()) {
             const spent = Game.cpu.getUsed() - t0;
-            if (spent >= 8 && typeof noteHot === 'function') noteHot('deal', terminal.room.name, spent);
+            if (typeof noteHot === 'function') noteHot('deal', terminal.room.name, spent);
             return false;
         }
 
@@ -139,7 +139,7 @@ Object.assign(TerminalControl.prototype, {
             }
         }
         const spent = Game.cpu.getUsed() - t0;
-        if (spent >= 8 && typeof noteHot === 'function') noteHot('deal', terminal.room.name, spent);
+        if (typeof noteHot === 'function') noteHot('deal', terminal.room.name, spent);
         return false;
     }
 

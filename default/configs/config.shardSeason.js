@@ -15,6 +15,8 @@ global.DESIRED_LOGGING_LEVEL = 4; //Set level 1-5 (5 being most info)
 global.TOWER_FIRST = false; // Set to true to have towers built before spawns
 global.FORCE_CLAIM = undefined;
 global.CPU_SPIKE_NOTIFY = false; // Email Game.notify on tick timeouts and abnormal CPU spikes
+global.CPU_HOURLY_NOTIFY = false; // Email Game.notify hourly CPU average/role/hot-tag audit
+global.CPU_HOURLY_MINUTES = 60; // Real-time minutes between CPU audit emails
 global.ENERGY_HOURLY_NOTIFY = false; // Email Game.notify hourly energy income/spend audit
 global.ENERGY_HOURLY_MINUTES = 60; // Real-time minutes between energy audit emails
 

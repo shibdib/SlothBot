@@ -68,7 +68,7 @@ class ObserverControl {
         const state = this.getState();
         const noteRun = () => {
             const spent = Game.cpu.getUsed() - tRun;
-            if (spent >= 12 && typeof noteHot === 'function') noteHot('obs', roomName, spent);
+            if (typeof noteHot === 'function') noteHot('obs', roomName, spent);
         };
 
         if (currentTime - (state.lastPrune | 0) > TUNING.PRUNE_INTERVAL_TICKS) {

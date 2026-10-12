@@ -307,7 +307,7 @@ class FactoryControl {
             this._runFactory(room, factory);
         } finally {
             const spent = Game.cpu.getUsed() - t0;
-            if (spent >= 8 && typeof noteHot === 'function') noteHot('fc', room.name, spent);
+            if (typeof noteHot === 'function') noteHot('fc', room.name, spent);
         }
     }
 

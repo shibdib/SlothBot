@@ -779,7 +779,7 @@ function clearHubSearchFail(room) {
 
 function finishHubSearch(room, t0, ok, stampFail) {
     const spent = Game.cpu.getUsed() - t0;
-    if (spent >= 8 && typeof noteHot === 'function') noteHot('hub', room && room.name, spent);
+    if (typeof noteHot === 'function') noteHot('hub', room && room.name, spent);
     if (ok) clearHubSearchFail(room);
     else if (stampFail) stampHubSearchFail(room);
     return ok;

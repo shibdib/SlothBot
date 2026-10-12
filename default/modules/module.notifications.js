@@ -13,6 +13,7 @@ const NOTIFY_EMAIL_LIMIT = 1000;
 function isChannelEnabled(channel) {
     if (channel === 'siege') return typeof SIEGE_NOTIFY === 'undefined' || !!SIEGE_NOTIFY;
     if (channel === 'energy') return typeof ENERGY_HOURLY_NOTIFY === 'undefined' || !!ENERGY_HOURLY_NOTIFY;
+    if (channel === 'cpu') return typeof CPU_HOURLY_NOTIFY === 'undefined' || !!CPU_HOURLY_NOTIFY;
     return true;
 }
 
