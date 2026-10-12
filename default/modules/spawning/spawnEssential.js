@@ -359,14 +359,8 @@ function scanOwnedWork(room) {
 function essentialCreepQueue(room) {
     if (!spawnState.throttleReady(spawnState.essentialTick, room.name, spawnState.ESSENTIAL_INTERVAL)) return;
     const t0 = Game.cpu.getUsed();
-    let hotTag = '';
-    let hotCpu = 0;
     const mark = (tag, start) => {
-        const part = Game.cpu.getUsed() - start;
-        if (part > hotCpu) {
-            hotCpu = part;
-            hotTag = tag;
-        }
+        if (typeof noteHot === 'function') noteHot('es.' + tag, room.name, Game.cpu.getUsed() - start);
     };
     const energyState = spawnEnergyState(room);
 
@@ -454,7 +448,7 @@ function essentialCreepQueue(room) {
         });
     }
 
-    const tRest = Game.cpu.getUsed();
+    const tHv = Game.cpu.getUsed();
 
     // -- Stationary harvesters --
     // Wait until 5 extensions (room.level 2 / 550 cap) so the harvester is 5W.
@@ -478,7 +472,9 @@ function essentialCreepQueue(room) {
     } else {
         clearRoomRoleQueue(room.name, 'stationaryHarvester');
     }
+    mark('hv', tHv);
 
+    const tHa = Game.cpu.getUsed();
     // -- Hub + hauler --
     const protoStorage = room.memory.protoStorage ? Game.getObjectById(room.memory.protoStorage) : undefined;
     if (room.storage || protoStorage) {
@@ -506,7 +502,9 @@ function essentialCreepQueue(room) {
             rebootCondition: spawnReboot || recovery
         });
     }
+    mark('ha', tHa);
 
+    const tSh = Game.cpu.getUsed();
     // -- Shuttles --
     // Drain source pads even when a harvester is missing. Waiting for a full
     // SH set left E57s11 with 1 miner, 2 full pads, and no shuttle.
@@ -549,7 +547,9 @@ function essentialCreepQueue(room) {
             });
         }
     }
+    mark('sh', tSh);
 
+    const tUp = Game.cpu.getUsed();
     // -- Upgraders --
     let upgraderAmount = 1;
     let dumpStuck = false;
@@ -622,11 +622,11 @@ function essentialCreepQueue(room) {
     } else {
         clearRoomRoleQueue(room.name, 'upgrader');
     }
+    mark('up', tUp);
 
-    mark('rest', tRest);
     const spent = Game.cpu.getUsed() - t0;
     if (typeof noteHot === 'function') {
-        noteHot(hotTag ? 'es.' + hotTag : 'es', room.name, spent);
+        noteHot('es', room.name, spent);
     }
 }
 

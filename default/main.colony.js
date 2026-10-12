@@ -253,11 +253,14 @@ class Colony {
 
     suicideRemoteCreeps() {
         this.creeps
-            .filter(creep => {
+            .forEach(creep => {
                 const role = creep.memory && creep.memory.role;
-                return !!role && (role.includes('remote') || role.includes('SK'));
-            })
-            .forEach(creep => creep.suicide());
+                if (!role || !(role.includes('remote') || role.includes('SK'))) return;
+                // Keep live income. noRemote already blocks new spawns; killing
+                // miners/haulers emptied pads for 1500 ticks (miss20).
+                if (role === 'remoteHarvester' || role === 'remoteHauler') return;
+                creep.suicide();
+            });
     }
 
     handleNoRemote() {

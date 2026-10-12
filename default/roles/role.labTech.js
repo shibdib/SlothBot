@@ -46,6 +46,7 @@ const LAB_OUTPUT_DRAIN_MIN = 500;
 const LAB_OUTPUT_ENERGY_REFILL = 400;
 const WAREHOUSE_PLAN_TTL = 200;
 const WAREHOUSE_REBUILD_STAGGER = 25;
+const EMP_NEED_TTL = 25;
 const ENERGY_FP_BUCKET = 10000;
 const USED_FP_BUCKET = 5000;
 
@@ -110,7 +111,7 @@ function roomSellTargets(roomName) {
 }
 
 function empireRemoteNeed(skipRoom) {
-    if (global._empNeedTick !== Game.time) {
+    if (global._empNeedTick == null || Game.time - global._empNeedTick >= EMP_NEED_TTL) {
         global._empNeedTick = Game.time;
         const byRoom = Object.create(null);
         const rooms = typeof MY_ROOMS !== 'undefined' ? MY_ROOMS : [];
@@ -124,12 +125,14 @@ function empireRemoteNeed(skipRoom) {
                 if (!res || !(amt > 0)) return;
                 if (amt > (needBag[res] || 0)) needBag[res] = amt;
             };
-            const labs = dest.labs || [];
-            for (let l = 0; l < labs.length; l++) {
-                const mem = labs[l].memory;
-                if (!mem) continue;
-                if (mem.itemNeeded) addNeed(mem.itemNeeded, REACTION_AMOUNT);
-                if (mem.neededBoost) addNeed(mem.neededBoost, mem.amount || 0);
+            const structMem = dest.memory && dest.memory._structureMemory;
+            if (structMem) {
+                for (const id in structMem) {
+                    const mem = structMem[id];
+                    if (!mem) continue;
+                    if (mem.itemNeeded) addNeed(mem.itemNeeded, REACTION_AMOUNT);
+                    if (mem.neededBoost) addNeed(mem.neededBoost, mem.amount || 0);
+                }
             }
             if (dest.memory.producingBoost) addNeed(dest.memory.producingBoost, REACTION_AMOUNT);
             if (dest.memory.neededCommodity) addNeed(dest.memory.neededCommodity, REACTION_AMOUNT);
@@ -1847,35 +1850,60 @@ class RoleLabTech {
 
     findBalancingTask(storage, terminal) {
         if (!storage || !terminal) return null;
+        const roomName = this.room && this.room.name;
+        const mark = (tag, start) => {
+            if (typeof noteHot === 'function') {
+                noteHot('wh.' + tag, roomName, Game.cpu.getUsed() - start);
+            }
+        };
 
+        let t = Game.cpu.getUsed();
         const overflowTask = this.findOverflowRelief(storage, terminal);
+        mark('ov', t);
         if (overflowTask) return overflowTask;
 
+        t = Game.cpu.getUsed();
         const factoryTask = this.findFactoryStorageBalance(storage, terminal);
+        mark('fc', t);
         if (factoryTask) return factoryTask;
 
         const terminalUrgent = this.isStructureNearFull(terminal);
 
         // Drain export overflow before topping terminal for sells or keep targets.
+        t = Game.cpu.getUsed();
         const drainTask = this.findExcessTerminalToStorage(storage, terminal, terminalUrgent);
+        mark('dr', t);
         if (drainTask) return drainTask;
 
+        t = Game.cpu.getUsed();
         const energyTask = this.findEnergyStorageBalance(storage, terminal);
+        mark('en', t);
         if (energyTask) return energyTask;
 
+        t = Game.cpu.getUsed();
         const batteryTask = this.findBatteryStorageBalance(storage, terminal);
+        mark('ba', t);
         if (batteryTask) return batteryTask;
 
+        t = Game.cpu.getUsed();
         const sellTask = this.findSellOrderBalance(storage, terminal);
+        mark('sl', t);
         if (sellTask) return sellTask;
 
+        t = Game.cpu.getUsed();
         const networkBoost = this.findNetworkBoostExport(storage, terminal);
+        mark('net', t);
         if (networkBoost) return networkBoost;
 
+        t = Game.cpu.getUsed();
         const idleExport = this.findIdleExportToTerminal(storage, terminal);
+        mark('id', t);
         if (idleExport) return idleExport;
 
-        return this.findDeficitStorageToTerminal(storage, terminal);
+        t = Game.cpu.getUsed();
+        const deficit = this.findDeficitStorageToTerminal(storage, terminal);
+        mark('df', t);
+        return deficit;
     }
 
     // Chain compatible lab tasks to the primary so we make one trip for many

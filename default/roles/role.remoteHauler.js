@@ -29,14 +29,23 @@ class RoleRemoteHauler {
     }
 
     performRoleActions() {
-        if (this.combatFlee()) return;
-        if (this.housekeeping()) return;
-        if (shouldDeliver(this.creep)) {
+        const t0 = Game.cpu.getUsed();
+        let tag;
+        if (this.combatFlee()) tag = 'rh.fl';
+        else if (this.housekeeping()) tag = 'rh.hk';
+        else if (shouldDeliver(this.creep)) {
             this.deliverResource();
+            tag = 'rh.dl';
         } else if (this.memory.operation) {
             this.specialDuty();
+            tag = 'rh.op';
         } else {
             this.findResource();
+            tag = 'rh.pk';
+        }
+        if (tag && typeof noteHot === 'function') {
+            const spent = Game.cpu.getUsed() - t0;
+            if (spent >= 6) noteHot(tag, this.room.name, spent);
         }
     }
 

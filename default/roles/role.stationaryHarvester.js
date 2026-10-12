@@ -187,15 +187,19 @@ class RoleStationaryHarvester {
                     } else this.creep.memory.other.stationary = true;
                 } else {
                     const occupant = standPos.pos.checkForCreep && standPos.pos.checkForCreep();
-                    if (occupant && occupant.id !== this.creep.id) {
-                        if (!this.creep.pos.isNearTo(standPos)) {
-                            return this.creep.shibMove(standPos, {range: 1});
-                        }
+                    const blocked = occupant && occupant.id !== this.creep.id;
+                    if (blocked && !this.creep.pos.isNearTo(standPos)) {
+                        harvestIfInRange(this.creep, source, container);
+                        return this.creep.shibMove(standPos, {range: 1});
+                    }
+                    if (blocked) {
                         this.creep.memory.other.stationary = true;
-                        const result = this.creep.harvest(source);
-                        if (result === ERR_NOT_IN_RANGE) this.creep.shibMove(source);
+                        harvestIfInRange(this.creep, source, container);
                         return;
                     }
+                    // Empty pad: harvest this tick even if the 0-MOVE swap
+                    // onto the tile is still waiting on a truck.
+                    harvestIfInRange(this.creep, source, container);
                     return this.creep.shibMove(standPos, {range: 0});
                 }
             } else if (this.creep.pos.getRangeTo(source) > 1) {
@@ -373,6 +377,20 @@ function onSourceEmpty(creep, source, container) {
         const regen = source.ticksToRegeneration || 1;
         creep.idleFor(Math.max(1, regen));
     }
+}
+
+function harvestIfInRange(creep, source, container) {
+    if (!source || creep.pos.getRangeTo(source) > 1) return false;
+    if (!source.energy) return true;
+    if (!creep.store.getFreeCapacity()) {
+        depositEnergy(creep, source, container);
+        if (!creep.store.getFreeCapacity() && creep.store[RESOURCE_ENERGY]) {
+            creep.drop(RESOURCE_ENERGY);
+        }
+        return true;
+    }
+    creep.harvest(source);
+    return true;
 }
 
 // Dump carry into link / adjacent spawn / container. No work intent — harvest owns that.

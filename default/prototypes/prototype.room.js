@@ -1958,9 +1958,9 @@ Room.prototype.towerData = function (towers) {
     return result;
 };
 
-/* Typed structure accessors — lazy native type find, cached per tick.
- * Grouping Game.structures / this.structures billed every wall and road to the
- * first room.towers / room.roads / store scan (~50 CPU unique as st/df.tw/es.wall). */
+/* Typed structure accessors — one FIND_STRUCTURES per room per tick, then
+ * bucket by type. Per-type native finds used to rescan the room for towers,
+ * roads, ramparts, labs, … and bill 30–50 to whichever ran first. */
 const multipleList = [STRUCTURE_SPAWN, STRUCTURE_EXTENSION, STRUCTURE_ROAD, STRUCTURE_WALL, STRUCTURE_RAMPART, STRUCTURE_KEEPER_LAIR, STRUCTURE_PORTAL, STRUCTURE_LINK, STRUCTURE_TOWER, STRUCTURE_LAB, STRUCTURE_CONTAINER, STRUCTURE_POWER_BANK];
 const singleList = [STRUCTURE_OBSERVER, STRUCTURE_POWER_SPAWN, STRUCTURE_EXTRACTOR, STRUCTURE_NUKER, STRUCTURE_INVADER_CORE, STRUCTURE_FACTORY];
 const unownedStructureTypes = new Set([
@@ -1975,20 +1975,42 @@ Room.prototype._ensureStructuresByType = function _ensureStructuresByType() {
     return this._structuresByType;
 };
 
+Room.prototype._fillStructuresByType = function _fillStructuresByType(byType) {
+    if (byType._allFilled) return;
+    byType._allFilled = true;
+    let list;
+    if (this._structures && this._structures_ts === Game.time) {
+        list = this._structures;
+    } else {
+        list = global.roomStructuresFromGame ? global.roomStructuresFromGame(this) : [];
+        this._structures = list;
+        this._structures_ts = Game.time;
+    }
+    for (let i = 0; i < multipleList.length; i++) {
+        if (byType[multipleList[i]] === undefined) byType[multipleList[i]] = [];
+    }
+    for (let i = 0; i < singleList.length; i++) {
+        if (byType[singleList[i]] === undefined) byType[singleList[i]] = [];
+    }
+    const ownedRoom = this.controller && this.controller.my;
+    if (!list || !list.length) return;
+    for (let i = 0; i < list.length; i++) {
+        const s = list[i];
+        if (!s || !s.structureType) continue;
+        const t = s.structureType;
+        if (ownedRoom && !unownedStructureTypes.has(t) && !s.my) continue;
+        let bucket = byType[t];
+        if (!bucket) bucket = byType[t] = [];
+        bucket.push(s);
+    }
+};
+
 Room.prototype._structuresOfType = function _structuresOfType(type) {
     const byType = this._ensureStructuresByType();
     if (byType[type] !== undefined) return byType[type];
-    let list = [];
-    try {
-        const native = this.__nativeFind || this.find;
-        const mine = this.controller && this.controller.my && !unownedStructureTypes.has(type);
-        const findConst = mine ? FIND_MY_STRUCTURES : FIND_STRUCTURES;
-        list = native.call(this, findConst, {filter: {structureType: type}}) || [];
-    } catch (e) {
-        list = [];
-    }
-    byType[type] = list;
-    return list;
+    this._fillStructuresByType(byType);
+    if (byType[type] === undefined) byType[type] = [];
+    return byType[type];
 };
 
 Room.prototype._invalidateStructureCaches = function _invalidateStructureCaches() {

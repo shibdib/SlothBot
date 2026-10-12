@@ -39,13 +39,9 @@ class DefenseManager {
         if (Game.time % 1000 === 0) this._pruneRoomStateCache();
 
         const t0 = Game.cpu.getUsed();
-        let hotTag = '';
-        let hotCpu = 0;
         const mark = (tag, start) => {
-            const part = Game.cpu.getUsed() - start;
-            if (part > hotCpu) {
-                hotCpu = part;
-                hotTag = tag;
+            if (typeof noteHot === 'function') {
+                noteHot('df.' + tag, this.room.name, Game.cpu.getUsed() - start);
             }
         };
 
@@ -118,7 +114,7 @@ class DefenseManager {
         }
         const spent = Game.cpu.getUsed() - t0;
         if (typeof noteHot === 'function') {
-            noteHot(hotTag ? 'df.' + hotTag : 'df', this.room.name, spent);
+            noteHot('df', this.room.name, spent);
         }
     }
 

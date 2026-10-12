@@ -53,6 +53,11 @@ function mineralSet() {
 // Storage + terminal + factory + labs. Never room.store(): that walks every
 // creep and dropped pile, and the first terminal/hub of the shuffle paid
 // that scan on all 25 rooms (~76 ledger / ~80 hub manager).
+function structureTypesFilled(room) {
+    const byType = room && room._structuresByType;
+    return !!(byType && byType._allFilled && room._structuresByType_ts === Game.time);
+}
+
 function warehouseBag(room) {
     if (!room) return null;
     if (room._whBagTick === Game.time) return room._whBag;
@@ -66,11 +71,16 @@ function warehouseBag(room) {
     };
     if (room.storage) add(room.storage.store);
     if (room.terminal) add(room.terminal.store);
-    if (room.factory) add(room.factory.store);
-    const labs = room.labs || [];
-    for (let i = 0; i < labs.length; i++) add(labs[i].store);
-    room._whBag = bag;
-    room._whBagTick = Game.time;
+    // factory/labs getters FIND_STRUCTURES. A cold walk of all 26 rooms from
+    // hubManager.planWarehouseTask billed 40–80 as hm. Skip until this room
+    // already grouped structures this tick.
+    if (structureTypesFilled(room)) {
+        if (room.factory) add(room.factory.store);
+        const labs = room.labs || [];
+        for (let i = 0; i < labs.length; i++) add(labs[i].store);
+        room._whBag = bag;
+        room._whBagTick = Game.time;
+    }
     return bag;
 }
 
@@ -157,7 +167,7 @@ function roomEnergyOk(room, minState) {
 }
 
 function roomCanUseUpgradeBoosts(room) {
-    if (!room || !room.terminal || !(room.labs && room.labs.length)) return false;
+    if (!room || !room.terminal) return false;
     if (room.level < 6) return false;
     if (!roomEnergyOk(room, 1)) return false;
     if (room.level === 8 && !roomEnergyOk(room, 2)) return false;

@@ -104,6 +104,10 @@ function skMiningAllowed(room) {
     return SK_MINING && room.level >= SK_MINING_LEVEL;
 }
 
+function noteSpent(tag, room, start) {
+    if (typeof noteHot === 'function') noteHot(tag, room.name, Game.cpu.getUsed() - start);
+}
+
 function ensureSkIntel(roomName) {
     if (!global.isSourceKeeperRoomName || !global.isSourceKeeperRoomName(roomName)) return;
     const old = INTEL[roomName];
@@ -1213,8 +1217,11 @@ function remoteCreepQueue(room) {
     }
 
     const tWork = Game.cpu.getUsed();
+    let t = tWork;
     ingestAdjacentSkRooms(room);
+    noteSpent('rq.sk', room, t);
 
+    t = Game.cpu.getUsed();
     scanColonyRemoteCreeps();
     const scan = colonyRemoteCreepScan[room.name];
     const activeRemotes = remoteMining.getActiveRemoteRooms(room, shouldSkipRemote, {
@@ -1227,13 +1234,17 @@ function remoteCreepQueue(room) {
     // picked from the assignment list (and live workers) instead.
     const threat = findAssignedRemoteThreat(room, scan && scan.liveRemoteRooms);
     if (threat) handleThreatLevel(room, threat);
+    noteSpent('rq.act', room, t);
 
+    t = Game.cpu.getUsed();
     for (let i = 0; i < activeRemotes.length; i++) {
         processRemoteSpecificTasks(room, activeRemotes[i]);
     }
+    noteSpent('rq.proc', room, t);
 
     // SK guard is independent of harvest vision/threat gates. If the assignment
     // survived prune, always queue the attacker so the room can restaff.
+    t = Game.cpu.getUsed();
     if (skMiningAllowed(room)) {
         const guarded = new Set();
         const queueGuard = (name) => {
@@ -1249,14 +1260,18 @@ function remoteCreepQueue(room) {
         for (let i = 0; i < assignedSk.length; i++) queueGuard(assignedSk[i]);
         for (let i = 0; i < activeRemotes.length; i++) queueGuard(activeRemotes[i]);
     }
+    noteSpent('rq.gd', room, t);
 
+    t = Game.cpu.getUsed();
     handleBlockedRoom(room);
-    if (typeof noteHot === 'function') noteHot('rq.work', room.name, Game.cpu.getUsed() - tWork);
+    noteSpent('rq.blk', room, t);
+    noteSpent('rq.work', room, tWork);
 
     if (room.memory.noRemote) return;
 
     // Refresh already pruned at the end of that pass.
     const tStaff = Game.cpu.getUsed();
+    t = tStaff;
     if (didRefresh) {
         spawnState.lastRemotePrune[room.name] = Game.time;
     } else {
@@ -1267,12 +1282,22 @@ function remoteCreepQueue(room) {
         }
     }
     purgeUnguardedSkQueue(room);
+    noteSpent('rq.pr', room, t);
+
+    t = Game.cpu.getUsed();
     handleRemoteHarvesters(room);
+    noteSpent('rq.rh', room, t);
+
+    t = Game.cpu.getUsed();
     handleRemoteHaulers(room);
+    noteSpent('rq.ha', room, t);
+
+    t = Game.cpu.getUsed();
     handleRemoteBuilder(room);
+    noteSpent('rq.rb', room, t);
 
     if (spawnState.contestedRemotes[room.name]) handleContestedRoom(room);
-    if (typeof noteHot === 'function') noteHot('rq.st', room.name, Game.cpu.getUsed() - tStaff);
+    noteSpent('rq.st', room, tStaff);
 }
 
 module.exports = {remoteCreepQueue};
