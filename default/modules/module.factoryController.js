@@ -349,6 +349,7 @@ class FactoryControl {
         // Cooldown ticks cannot produce; skip the store/recipe walk unless an
         // energy recipe's usable-energy fingerprint changed.
         if (factory.memory.producing) {
+            const tSt = Game.cpu.getUsed();
             const producing = factory.memory.producing;
             const energyRecipe = producing === RESOURCE_ENERGY || producing === RESOURCE_BATTERY;
             const energyFp = `${FactoryControl.usableEnergyState(room)}|${Math.floor((room.rawEnergy || 0) / 2000)}`;
@@ -360,6 +361,7 @@ class FactoryControl {
                     room._factoryStopFp = energyFp;
                 }
             }
+            if (typeof noteHot === 'function') noteHot('fc.st', room.name, Game.cpu.getUsed() - tSt);
         }
 
         const lastRun = tickTracker[room.name] || 0;
@@ -380,7 +382,9 @@ class FactoryControl {
             const fc = factory.store.getUsedCapacity();
             const invFp = `${st}|${tm}|${fc}|${FactoryControl.usableEnergyState(room)}|${Math.floor((room.rawEnergy || 0) / 2000)}`;
             if (room._factoryNoRecipeFp !== invFp) {
+                const tDc = Game.cpu.getUsed();
                 this.decideProduction(room, factory, factoryLevel);
+                if (typeof noteHot === 'function') noteHot('fc.dc', room.name, Game.cpu.getUsed() - tDc);
                 if (!factory.memory.producing) room._factoryNoRecipeFp = invFp;
                 else delete room._factoryNoRecipeFp;
             }
@@ -415,7 +419,9 @@ class FactoryControl {
 
         // Handle targeted commodity production
         if (!factory.memory.producing) {
+            const tCm = Game.cpu.getUsed();
             this.commodityProduction(room, factory, factoryLevel);
+            if (typeof noteHot === 'function') noteHot('fc.cm', room.name, Game.cpu.getUsed() - tCm);
         }
     }
 

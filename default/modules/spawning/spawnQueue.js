@@ -360,6 +360,7 @@ function computeSortPriority(item, room) {
 function prepareQueueItems(merged, room) {
     const items = [];
     const recovery = roomInSpawnRecovery(room);
+    let bodyCpu = 0;
     for (const key in merged) {
         const creep = merged[key];
         if (recovery) {
@@ -377,7 +378,9 @@ function prepareQueueItems(merged, room) {
             body = creep.waveBody.slice();
             if (creep.waveNeededBoosts) creep.neededBoosts = Object.assign({}, creep.waveNeededBoosts);
         } else {
+            const tBody = Game.cpu.getUsed();
             const generatedInfo = new generator(room.level, creep.role, room, creep).generateBody();
+            bodyCpu += Game.cpu.getUsed() - tBody;
             if (!generatedInfo || !generatedInfo.body || !generatedInfo.body.length) {
                 if (waitForWave) markWaitForSpawnBlocked(cacheKey, true);
                 releaseAssignmentIfStuck(room, target, 'Unable to generate needed body.', creep);
@@ -424,6 +427,7 @@ function prepareQueueItems(merged, room) {
         items.push(creep);
     }
     items.sort((a, b) => a.sortPriority - b.sortPriority);
+    if (bodyCpu >= 0.15 && typeof noteHot === 'function') noteHot('q.bd', room.name, bodyCpu);
     return items;
 }
 

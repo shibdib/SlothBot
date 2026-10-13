@@ -49,14 +49,8 @@ Object.assign(TerminalControl.prototype, {
         getLedger();
 
         const t0 = Game.cpu.getUsed();
-        let hotTag = '';
-        let hotCpu = 0;
         const mark = (tag, start) => {
-            const part = Game.cpu.getUsed() - start;
-            if (part > hotCpu) {
-                hotCpu = part;
-                hotTag = tag;
-            }
+            if (typeof noteHot === 'function') noteHot('tm.' + tag, roomName, Game.cpu.getUsed() - start);
         };
         try {
         const hub = isMarketHub(roomName);
@@ -94,9 +88,18 @@ Object.assign(TerminalControl.prototype, {
             t.from === roomName && NETWORK_PRIORITY.concat('resource').includes(t.kind)
         );
             const tXfer = Game.cpu.getUsed();
-        if (this.emergencyEnergy(terminal)) return;
-        if (!hub && !hasPriorityOutbound && this.executePlannedTransfers(terminal, {kinds: ['hub']})) return;
-        if (this.executePlannedTransfers(terminal, {kinds: NETWORK_PRIORITY})) return;
+            if (this.emergencyEnergy(terminal)) {
+                mark('xfer', tXfer);
+                return;
+            }
+            if (!hub && !hasPriorityOutbound && this.executePlannedTransfers(terminal, {kinds: ['hub']})) {
+                mark('xfer', tXfer);
+                return;
+            }
+            if (this.executePlannedTransfers(terminal, {kinds: NETWORK_PRIORITY})) {
+                mark('xfer', tXfer);
+                return;
+            }
             mark('xfer', tXfer);
 
         // Hub surplus sells before keep-fills so the tick is not spent restocking satellites.
@@ -111,7 +114,11 @@ Object.assign(TerminalControl.prototype, {
             return;
         }
 
-        if (this.executePlannedTransfers(terminal)) return;
+            const tXfer2 = Game.cpu.getUsed();
+            if (this.executePlannedTransfers(terminal)) {
+                mark('xfer', tXfer2);
+                return;
+            }
 
         if (seasonNoMarket) return;
             const tMkt = Game.cpu.getUsed();
@@ -126,9 +133,7 @@ Object.assign(TerminalControl.prototype, {
             mark('mkt', tMkt);
         } finally {
             const spent = Game.cpu.getUsed() - t0;
-            if (typeof noteHot === 'function') {
-                noteHot(hotTag ? 'tm.' + hotTag : 'tm', roomName, spent);
-            }
+            if (typeof noteHot === 'function') noteHot('tm', roomName, spent);
         }
     },
 

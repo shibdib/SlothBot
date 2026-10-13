@@ -22,6 +22,10 @@
  *   - Stray / duplicate links (wrong tile, extra per source/controller, dead
  *     remote-exit, ring fallback while stamp tile is free) are destroyed one
  *     per tick so the cap can be spent on hub / source / controller.
+ *   - Source/controller/remote links prefer tiles off the owned road net.
+ *     Links are obstacles; landing on a live or packed road punches a hole.
+ *     Last-resort on-road placement drops the road fingerprint so GLOBAL_ROADS
+ *     replans a bypass next tick.
  */
 
 const {labTemplate, hubLinkOffset, coreTemplate, reservedHubTileKeys} = require('planTemplates');
@@ -47,6 +51,7 @@ const {
     markFreedSiteSlots,
     invalidateRoomConstructionSiteCache,
     creditRemovedConstructionSites,
+    setRoadsBuiltFlag,
 } = require('planUtils');
 const {invalidateRampartSpots} = require('planGeomRamparts');
 
@@ -722,6 +727,71 @@ function adjacentPositions(pos) {
     return out;
 }
 
+/**
+ * Larger than open-terrain (8) and range-2 vs range-3 (15) so an off-road
+ * range-3 tile beats an on-road range-2 tile. Shared-container (+80) still wins.
+ */
+const LINK_ON_ROAD_PENALTY = 25;
+
+function isPackedOwnedRoadTile(room, x, y) {
+    if (!room) return false;
+    const packed = room.memory && room.memory.plan && room.memory.plan.layers
+        && room.memory.plan.layers.roads && room.memory.plan.layers.roads.packed;
+    if (!packed || !packed.length) return false;
+    const n = x + y * 50;
+    for (let i = 0; i < packed.length; i++) {
+        if (packed[i] === n) return true;
+    }
+    return false;
+}
+
+function lookHasStructureType(objects, type) {
+    if (!objects) return false;
+    for (let i = 0; i < objects.length; i++) {
+        if (objects[i].structureType === type) return true;
+    }
+    return false;
+}
+
+/** Live road, road site, or packed desired tile — a link here splits the haul net. */
+function linkTileOnRoadNet(pos, room) {
+    if (!pos) return false;
+    if (lookHasStructureType(pos.lookFor(LOOK_STRUCTURES), STRUCTURE_ROAD)) return true;
+    if (lookHasStructureType(pos.lookFor(LOOK_CONSTRUCTION_SITES), STRUCTURE_ROAD)) return true;
+    const r = room || Game.rooms[pos.roomName];
+    return !!(r && isPackedOwnedRoadTile(r, pos.x, pos.y));
+}
+
+function noteLinkBrokeRoad(room, pos) {
+    if (!room) return;
+    room._needsRoadWorkTick = undefined;
+    room._roadFpTick = undefined;
+    room._roadKeepTick = undefined;
+    try {
+        const extra = room.memory && room.memory.plan && room.memory.plan.layers
+            && room.memory.plan.layers.roads && room.memory.plan.layers.roads.extra;
+        if (extra) extra.fingerprint = undefined;
+        setRoadsBuiltFlag(room, undefined);
+    } catch (e) { /* ignore */
+    }
+    try {
+        const geom = require('planGeomRoads');
+        geom.clearRoomMatrixCache(room.name, 'owned');
+        geom.clearRoomPlanCache(room.name);
+    } catch (e) { /* ignore */
+    }
+    if (typeof log !== 'undefined' && log.a) {
+        log.a(`${room.name} link on road net ${pos.x},${pos.y}; roads will replan`, 'PLANNER');
+    }
+}
+
+function tryPlaceLink(room, pos) {
+    const onRoad = linkTileOnRoadNet(pos, room);
+    const res = tryPlace(room, 'links', pos, STRUCTURE_LINK);
+    if (res.ok && onRoad) noteLinkBrokeRoad(room, pos);
+    return res;
+}
+
 function scoreControllerLinkCandidate(pos, room, sourceContainer) {
     let score = 0;
     const range = pos.getRangeTo(room.controller);
@@ -731,6 +801,7 @@ function scoreControllerLinkCandidate(pos, room, sourceContainer) {
     if (sourceContainer && pos.isNearTo(sourceContainer)) score += 80;
     if (pos.countOpenTerrainAround) score += pos.countOpenTerrainAround(true, true) || 0;
     if (pos.isNearTo(room.controller)) score -= 4;
+    if (linkTileOnRoadNet(pos, room)) score -= LINK_ON_ROAD_PENALTY;
     return score;
 }
 
@@ -865,6 +936,8 @@ function buildSourceLink(room, source) {
         let score = position.countOpenTerrainAround ? (position.countOpenTerrainAround(true, true) || 0) : 0;
         if (shared && isControllerLinkPos(position, room)) {
             score += 100 + scoreControllerLinkCandidate(position, room, sourceContainer);
+        } else if (linkTileOnRoadNet(position, room)) {
+            score -= LINK_ON_ROAD_PENALTY;
         }
         scored.push({position, score});
     }
@@ -872,7 +945,7 @@ function buildSourceLink(room, source) {
 
     for (let i = 0; i < scored.length; i++) {
         const position = scored[i].position;
-        const res = tryPlace(room, 'links', position, STRUCTURE_LINK);
+        const res = tryPlaceLink(room, position);
         if (res.ok) {
             try {
                 invalidateRampartSpots(room, {soft: true});
@@ -1711,7 +1784,7 @@ function placeLinks(room) {
                 for (let i = 0; i < candidates.length; i++) {
                     if (placed >= MAX_SITES_PER_SUBPHASE) break;
                     const position = candidates[i];
-                    const res = tryPlace(room, 'links', position, STRUCTURE_LINK);
+                    const res = tryPlaceLink(room, position);
                     if (res.ok) {
                         placed++;
                         noteLayerTile(room, 'links', position);
@@ -1818,30 +1891,39 @@ function placeLinks(room) {
             }
             if (covered) continue;
 
-            outer:
-                for (let xOff = -3; xOff <= 3; xOff++) {
-                    for (let yOff = -3; yOff <= 3; yOff++) {
-                        if (xOff === 0 && yOff === 0) continue;
-                        const x = startPos.x + xOff;
-                        const y = startPos.y + yOff;
-                        if (x < 1 || x > 48 || y < 1 || y > 48) continue;
-                        const pos = new RoomPosition(x, y, room.name);
-                        if (pos.checkForWall && pos.checkForWall()) continue;
-                        if (pos.checkForAllStructure && pos.checkForAllStructure()) continue;
-                        const res = tryPlace(room, 'links', pos, STRUCTURE_LINK);
-                        if (res.ok) {
-                            placed++;
-                            noteLayerTile(room, 'links', pos);
-                            details.push({step: 'remote', status: 'placed', x, y, neighbor});
-                            break outer;
-                        }
-                        if (res.code === FailureCodes.SITE_BUDGET_ROOM
-                            || res.code === FailureCodes.SITE_BUDGET_GLOBAL
-                            || res.code === FailureCodes.BUDGET_RESERVED_FOR_HIGHER) {
-                            break outer;
-                        }
-                    }
+            const remotePos = [];
+            for (let xOff = -3; xOff <= 3; xOff++) {
+                for (let yOff = -3; yOff <= 3; yOff++) {
+                    if (xOff === 0 && yOff === 0) continue;
+                    const x = startPos.x + xOff;
+                    const y = startPos.y + yOff;
+                    if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+                    const pos = new RoomPosition(x, y, room.name);
+                    if (pos.checkForWall && pos.checkForWall()) continue;
+                    if (pos.checkForAllStructure && pos.checkForAllStructure()) continue;
+                    remotePos.push(pos);
                 }
+            }
+            remotePos.sort((a, b) => {
+                const ra = linkTileOnRoadNet(a, room) ? 1 : 0;
+                const rb = linkTileOnRoadNet(b, room) ? 1 : 0;
+                return ra - rb;
+            });
+            for (let i = 0; i < remotePos.length; i++) {
+                const pos = remotePos[i];
+                const res = tryPlaceLink(room, pos);
+                if (res.ok) {
+                    placed++;
+                    noteLayerTile(room, 'links', pos);
+                    details.push({step: 'remote', status: 'placed', x: pos.x, y: pos.y, neighbor});
+                    break;
+                }
+                if (res.code === FailureCodes.SITE_BUDGET_ROOM
+                    || res.code === FailureCodes.SITE_BUDGET_GLOBAL
+                    || res.code === FailureCodes.BUDGET_RESERVED_FOR_HIGHER) {
+                    break;
+                }
+            }
         }
     }
 
@@ -2382,6 +2464,7 @@ const ECONOMY_PARITY_NOTES = [
     'source within 2 of controller: shared controller/source link; controller container avoids that tile',
     'stray/duplicate links destroyed (one/tick) so hub/source/controller can use the cap',
     'hub stamp tile (0,1) wins over ring fallbacks; fallbacks only when that tile is a wall',
+    'links prefer tiles off the owned road net; on-road placement invalidates the road fingerprint',
 ];
 
 /**

@@ -23,6 +23,7 @@ const {getCreepCount} = require('spawnCounts');
 
 class RoleRemoteHarvester {
     constructor(creep) {
+        const t0 = Game.cpu.getUsed();
         this.creep = creep;
         this.room = creep.room;
         if (!this.creep.memory.other) this.creep.memory.other = {};
@@ -44,7 +45,9 @@ class RoleRemoteHarvester {
         } else {
             this.refreshContainerTarget();
         }
+        const setupSpent = Game.cpu.getUsed() - t0;
         this.performRoleActions();
+        if (setupSpent >= 6 && typeof noteHot === 'function') noteHot('rm.ct', this.room.name, setupSpent);
     }
 
     resolveSource() {
@@ -114,10 +117,19 @@ class RoleRemoteHarvester {
     }
 
     performRoleActions() {
-        if (this.combatFlee()) return;
-        if (this.stationaryHarvest()) return;
-        if (this.housekeeping()) return;
-        this.harvestSource();
+        const t0 = Game.cpu.getUsed();
+        let tag;
+        if (this.combatFlee()) tag = 'rm.fl';
+        else if (this.stationaryHarvest()) tag = 'rm.sh';
+        else if (this.housekeeping()) tag = 'rm.hk';
+        else {
+            this.harvestSource();
+            tag = 'rm.hv';
+        }
+        if (tag && typeof noteHot === 'function') {
+            const spent = Game.cpu.getUsed() - t0;
+            if (spent >= 6) noteHot(tag, this.room.name, spent);
+        }
     }
 
     combatFlee() {

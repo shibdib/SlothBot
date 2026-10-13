@@ -241,14 +241,8 @@ function miscCreepQueue(room) {
     if (roomInSpawnRecovery(room)) return;
     if (!spawnState.throttleReady(spawnState.miscTick, room.name, spawnState.MISC_INTERVAL)) return;
     const t0 = Game.cpu.getUsed();
-    let hotTag = '';
-    let hotCpu = 0;
     const mark = (tag, start) => {
-        const part = Game.cpu.getUsed() - start;
-        if (part > hotCpu) {
-            hotCpu = part;
-            hotTag = tag;
-        }
+        if (typeof noteHot === 'function') noteHot('mq.' + tag, room.name, Game.cpu.getUsed() - start);
     };
     const energyState = spawnEnergyState(room);
     const rcl = (room.controller && room.controller.level) || room.level || 0;
@@ -298,10 +292,7 @@ function miscCreepQueue(room) {
     }
 
     const noteMisc = () => {
-        const spent = Game.cpu.getUsed() - t0;
-        if (typeof noteHot === 'function') {
-            noteHot(hotTag ? 'mq.' + hotTag : 'mq', room.name, spent);
-        }
+        if (typeof noteHot === 'function') noteHot('mq', room.name, Game.cpu.getUsed() - t0);
     };
 
     if (room.memory.dangerousAttack) {

@@ -14,7 +14,9 @@
  *
  * Hourly Game.notify digest (heap accumulator, Memory.cpuWatch hourLast only)
  * splits into [C] empire, [Cr] roles, [Ch] hot tags, [Cc] colonies so average
- * tax is visible without waiting for a spike mail. Lost on global reset.
+ * tax is visible without waiting for a spike mail. [Ch] also appends high-max
+ * tags whose average is below the tax cutoff, so rare 20–80 CPU storms show.
+ * Lost on global reset.
  */
 
 const profiler = require('tools.profiler');
@@ -31,6 +33,11 @@ const EMAIL_LIMIT = 950;
 const MAX_CPU_MAILS = 5;
 const MIN_HOUR_TICKS = 200;
 const HOT_SPIKE_MIN = 6;
+const HOT_NT_NOTES = 10;
+const HOT_HOUR_MIN_AVG = 0.4;
+const HOT_HOUR_AVG_LIMIT = 12;
+const HOT_HOUR_SPIKE_MIN = 12;
+const HOT_HOUR_SPIKE_EXTRA = 8;
 const HOT_ACCUM_MIN = 0.15;
 const PF_RESERVE = 40;
 const PF_CPU_CAP = 50;
@@ -243,9 +250,7 @@ function installHooks() {
                 row.c += spent;
                 if (result && result.incomplete) row.i++;
             }
-            if (spent >= 8 && hotNotes) {
-                hotNotes.push({t: 'pf', r: roomName, c: Math.round(spent)});
-            }
+            if (spent >= 8) noteHot('pf', roomName, spent);
             return result;
         };
     }
@@ -358,7 +363,7 @@ function hookBits() {
     if (hotNotes && hotNotes.length) {
         hotNotes.sort((a, b) => b.c - a.c);
         const bits = [];
-        for (let i = 0; i < hotNotes.length && bits.length < 6; i++) {
+        for (let i = 0; i < hotNotes.length && bits.length < HOT_NT_NOTES; i++) {
             bits.push(`${hotNotes[i].t}:${hotNotes[i].r}:${hotNotes[i].c}`);
         }
         if (bits.length) parts.push(bits.join(','));
@@ -748,6 +753,24 @@ function topBag(bag, ticks, minAvg, limit) {
     return rows;
 }
 
+function topBagWithSpikes(bag, ticks, minAvg, avgLimit, minMax, extraLimit) {
+    const avgRows = topBag(bag, ticks, minAvg, avgLimit);
+    if (!bag || !(minMax > 0) || !(extraLimit > 0)) return avgRows;
+    const seen = Object.create(null);
+    for (let i = 0; i < avgRows.length; i++) seen[avgRows[i].key] = true;
+    const spikes = [];
+    for (const key in bag) {
+        if (seen[key]) continue;
+        const row = bag[key];
+        if (!(row.m >= minMax)) continue;
+        spikes.push({key: key, avg: row.s / ticks, n: row.n / ticks, max: row.m, sum: row.s, count: row.n});
+    }
+    spikes.sort((a, b) => b.max - a.max || b.avg - a.avg);
+    if (spikes.length > extraLimit) spikes.length = extraLimit;
+    if (!spikes.length) return avgRows;
+    return avgRows.concat(spikes);
+}
+
 function phaseHourBit(row) {
     const abbr = PHASE_ABBR[row.key];
     const name = abbr !== undefined && abbr !== '' ? abbr : row.key;
@@ -894,7 +917,7 @@ function buildCpuHourRates(h) {
         bucket1: h.lastBucket || 0,
         phases: topBag(h.phases, ticks, 1, 8),
         roles: topBag(h.roles, ticks, 1, 12),
-        hot: topBag(h.hot, ticks, 0.4, 12),
+        hot: topBagWithSpikes(h.hot, ticks, HOT_HOUR_MIN_AVG, HOT_HOUR_AVG_LIMIT, HOT_HOUR_SPIKE_MIN, HOT_HOUR_SPIKE_EXTRA),
         rooms: topBag(h.rooms, ticks, 4, 16),
         pfCpu: h.pfCpu / ticks,
         pfN: h.pfN / ticks,

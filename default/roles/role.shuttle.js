@@ -16,11 +16,19 @@ class RoleShuttle {
     }
 
     performRoleActions() {
+        const t0 = Game.cpu.getUsed();
         this.housekeeping();
+        let tag;
         if (this.creep.store[RESOURCE_ENERGY]) {
             this.hauling();
+            tag = 'st.dl';
         } else {
             this.pickup();
+            tag = 'st.pk';
+        }
+        if (typeof noteHot === 'function') {
+            const spent = Game.cpu.getUsed() - t0;
+            if (spent >= 6) noteHot(tag, this.room.name, spent);
         }
     }
 

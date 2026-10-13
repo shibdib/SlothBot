@@ -11,11 +11,19 @@ class RoleHauler {
     }
 
     performRoleActions() {
+        const t0 = Game.cpu.getUsed();
         this.housekeeping()
+        let tag;
         if (this.creep.store.getUsedCapacity() > this.creep.store.getCapacity() * 0.2) {
             this.deliverResource();
+            tag = 'ha.dl';
         } else {
             this.findResource();
+            tag = 'ha.pk';
+        }
+        if (typeof noteHot === 'function') {
+            const spent = Game.cpu.getUsed() - t0;
+            if (spent >= 6) noteHot(tag, this.creep.room.name, spent);
         }
     }
 

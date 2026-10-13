@@ -59,6 +59,7 @@ function waitForSquadCountsTowardCap(creep) {
 function updateCreepCountCache() {
     const currentTick = Game.time;
     if (CREEP_COUNT_CACHE.tick === currentTick) return;
+    const t0 = Game.cpu.getUsed();
 
     const counts = {};
     const harvesterBySource = {};
@@ -79,6 +80,7 @@ function updateCreepCountCache() {
     CREEP_COUNT_CACHE.counts = counts;
     CREEP_COUNT_CACHE.harvesterBySource = harvesterBySource;
     CREEP_COUNT_CACHE.tick = currentTick;
+    if (typeof noteHot === 'function') noteHot('cnt', 'emp', Game.cpu.getUsed() - t0);
 }
 
 function getRemoteHarvesterForSource(sourceId) {
