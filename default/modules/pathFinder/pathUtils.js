@@ -238,10 +238,67 @@ function isCombatTowExempt(creep) {
         creep.hasActiveBodyparts(HEAL) || creep.hasActiveBodyparts(CLAIM);
 }
 
+function padCapacity() {
+    return (typeof CONTAINER_CAPACITY === 'number' && CONTAINER_CAPACITY) || 2000;
+}
+
+function sourcePadEnergy(source) {
+    if (!source || !source.memory) return 0;
+    const pad = source.memory.container && Game.getObjectById(source.memory.container);
+    if (!pad || !pad.store) return 0;
+    return pad.store[RESOURCE_ENERGY] || 0;
+}
+
+function roomHomePadsBacklogged(room) {
+    if (!room) return false;
+    const sources = room.sources || [];
+    const urgent = padCapacity() * 0.5;
+    for (let i = 0; i < sources.length; i++) {
+        if (sourcePadEnergy(sources[i]) >= urgent) return true;
+    }
+    const piles = room.droppedEnergy || [];
+    for (let i = 0; i < piles.length; i++) {
+        const r = piles[i];
+        if (!r || !(r.amount >= urgent)) continue;
+        for (let j = 0; j < sources.length; j++) {
+            if (r.pos.getRangeTo(sources[j].pos) <= 2) return true;
+        }
+    }
+    return false;
+}
+
+function shuttlePadBacklogged(creep) {
+    if (!creep || !creep.memory || creep.memory.role !== 'shuttle') return false;
+    const sid = creep.memory.assignment || (creep.memory.other && creep.memory.other.source);
+    if (!sid) return false;
+    return sourcePadEnergy(Game.getObjectById(sid)) >= padCapacity() * 0.5;
+}
+
+function lastHaulerInRoom(creep) {
+    if (!creep || !creep.memory || creep.memory.role !== 'hauler') return false;
+    const creeps = creep.room && creep.room.myCreeps;
+    if (!creeps) return true;
+    let n = 0;
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || c.spawning || !c.memory || c.memory.role !== 'hauler') continue;
+        n++;
+        if (n > 1) return false;
+    }
+    return true;
+}
+
+/** Shuttle on a full pad, or the last hauler while home pads are backing up. */
+function haulReservedForPad(creep) {
+    if (shuttlePadBacklogged(creep)) return true;
+    return lastHaulerInRoom(creep) && roomHomePadsBacklogged(creep.room);
+}
+
 // Eligible to pull, including a truck already paired with `trailer`.
 // A spawning creep still has its full body, and pull returns ERR_BUSY.
 // Parked creeps do not reach runTowTruck unless the pair is cleared here.
 // Cargo is allowed when MOVE still covers body + cargo + trailer.
+// Pad-urgent shuttles/last hauler stay on drain duty (E57s11 / E49s21).
 function towTruckEligible(creep, trailer) {
     if (!creep || !creep.my || creep.className || creep.spawning) return false;
     if (trailer && creep.id === trailer.id) return false;
@@ -252,6 +309,7 @@ function towTruckEligible(creep, trailer) {
     if (needsTow(creep) && mem.towDestination) return false;
     if (!creep.hasActiveBodyparts(MOVE)) return false;
     if (isCombatTowExempt(creep)) return false;
+    if (haulReservedForPad(creep)) return false;
     if (trailer && !canMoveTrailer(creep, trailer)) return false;
     return true;
 }
@@ -621,6 +679,8 @@ module.exports = {
     canMoveTrailerWeight,
     MAX_TOW_PLAINS_GAP,
     towTruckEligible,
+    haulReservedForPad,
+    roomHomePadsBacklogged,
     needsTow,
     isParkedWorkTile,
     isOffAssignedRemote,

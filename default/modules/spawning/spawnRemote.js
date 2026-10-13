@@ -256,8 +256,8 @@ function ingestAdjacentSkRooms(room) {
         if (skTowersOrCombatBlock(neighbor)) continue;
         ensureSkIntel(neighbor);
         const have = remoteMining.getMiningRouteRecord(neighbor, room.name);
-        remoteMining.probeMiningRoute(room.name, neighbor, {allowLive: !have});
-        ingestColonyRemoteSources(room, neighbor);
+        if (!have) remoteMining.probeMiningRoute(room.name, neighbor, {allowLive: true});
+        if (!colonyAlreadyIngestedRemote(room.name, neighbor)) ingestColonyRemoteSources(room, neighbor);
     }
 }
 
@@ -288,6 +288,19 @@ function purgeUnguardedSkQueue(room) {
         if (hasSkAttackerCoverage(guard)) continue;
         delete queue[key];
     }
+}
+
+function colonyAlreadyIngestedRemote(colonyName, rName) {
+    const intel = INTEL[rName];
+    const data = intel && intel.remoteSourceData;
+    if (!data || !data.length) return false;
+    const targets = ROOM_REMOTE_TARGETS[colonyName];
+    if (!targets || !targets.length) return false;
+    let n = 0;
+    for (let i = 0; i < targets.length; i++) {
+        if (targets[i] && targets[i].room === rName) n++;
+    }
+    return n >= data.length;
 }
 
 function ingestColonyRemoteSources(colonyRoom, rName, options = {}) {
@@ -349,10 +362,10 @@ function ingestColonyRemoteSources(colonyRoom, rName, options = {}) {
                 }
             }
             if (!remoteMining.isRemoteSourceWorthMining(colonyRoom, {room: rName, source: sd.source, score})) continue;
-            if (!remoteMining.canIngestRemoteSource(colonyRoom, {room: rName, source: sd.source, score})) continue;
         } else if (!score) {
             score = rec.estimateScore || 32;
         }
+        if (!remoteMining.canIngestRemoteSource(colonyRoom, {room: rName, source: sd.source, score})) continue;
 
         if (sd.colony !== colonyRoom.name) {
             sd.colony = colonyRoom.name;
@@ -476,6 +489,12 @@ function assignNeighborRemotes(room) {
         }
         if (!owner) continue;
 
+        const foreignTicks = remoteMining.foreignReservationTicks(rName);
+        if (foreignTicks >= 400) {
+            remoteMining.dropRemoteFromColony(room.name, rName);
+            continue;
+        }
+
         let assigned = false;
         for (let i = 0; i < targets.length; i++) {
             if (targets[i] && targets[i].room === rName) {
@@ -484,6 +503,8 @@ function assignNeighborRemotes(room) {
             }
         }
         if (assigned) continue;
+        if (foreignTicks > 0) continue;
+        if (remoteMining.colonyHomeHaulBacklogged(room)) continue;
 
         if (intel && intel.sources === 0) continue;
         if (!intel || !intel.sources) {
@@ -838,9 +859,11 @@ function attachSectorCenter(room, skRoomName) {
         if (intel.threatLevel > 1 || intel.roomHeat > 250) return;
     }
     remoteMining.trackRemoteRoom(center, room);
-    const rec = remoteMining.probeMiningRoute(room.name, center, {allowLive: true});
+    const rec = remoteMining.probeMiningRoute(room.name, center, {allowLive: false});
     if (!hasSkAttackerCoverage(skRoomName)) return;
-    if (rec && rec.safe) ingestColonyRemoteSources(room, center);
+    if (rec && rec.safe && !colonyAlreadyIngestedRemote(room.name, center)) {
+        ingestColonyRemoteSources(room, center);
+    }
 }
 
 function handleSectorCenterMineral(room, skRoomName) {
@@ -1230,20 +1253,27 @@ function remoteCreepQueue(room) {
     ingestAdjacentSkRooms(room);
     noteSpent('rq.sk', room, t);
 
-    t = Game.cpu.getUsed();
+    const tAct = Game.cpu.getUsed();
+    t = tAct;
     scanColonyRemoteCreeps();
+    noteSpent('rq.sc', room, t);
+
+    t = Game.cpu.getUsed();
     const scan = colonyRemoteCreepScan[room.name];
     const activeRemotes = remoteMining.getActiveRemoteRooms(room, shouldSkipRemote, {
         cachedRemotes: spawnState.remoteRoomTargets[room.name],
         liveRemoteRooms: scan && scan.liveRemoteRooms,
     });
     spawnState.remoteRoomTargets[room.name] = activeRemotes;
+    noteSpent('rq.ar', room, t);
 
+    t = Game.cpu.getUsed();
     // Combat-blocked remotes are dropped from activeRemotes, so patrol must be
     // picked from the assignment list (and live workers) instead.
     const threat = findAssignedRemoteThreat(room, scan && scan.liveRemoteRooms);
     if (threat) handleThreatLevel(room, threat);
-    noteSpent('rq.act', room, t);
+    noteSpent('rq.th', room, t);
+    noteSpent('rq.act', room, tAct);
 
     t = Game.cpu.getUsed();
     for (let i = 0; i < activeRemotes.length; i++) {
@@ -1262,8 +1292,10 @@ function remoteCreepQueue(room) {
             guarded.add(name);
             if (skTowersOrCombatBlock(name)) return;
             handleSkCreeps(room, name);
-            remoteMining.probeMiningRoute(room.name, name, {allowLive: false});
-            ingestColonyRemoteSources(room, name);
+            if (!remoteMining.getMiningRouteRecord(name, room.name)) {
+                remoteMining.probeMiningRoute(room.name, name, {allowLive: false});
+            }
+            if (!colonyAlreadyIngestedRemote(room.name, name)) ingestColonyRemoteSources(room, name);
         };
         const assignedSk = remoteMining.getColonySkGuardRooms(room.name);
         for (let i = 0; i < assignedSk.length; i++) queueGuard(assignedSk[i]);

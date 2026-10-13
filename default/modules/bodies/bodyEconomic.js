@@ -223,8 +223,9 @@ function planUpgraderNeed(room, flow = {}) {
         return {count: Math.min(3, Math.max(2, stands)), maxWork, backlog};
     }
     // Warehouse rooms: one body until spawn is fed and we are at stockpile
-    // target. Funnel stock/tick used to skip this and idle a 4-pack.
-    if (spawnEnergyHungry(room) || state < 2) {
+    // target. Pre-RCL7 still parks one; the body is sized from accrual, not
+    // the 5W drip cap. Funnel stock/tick used to skip this and idle a 4-pack.
+    if (spawnEnergyHungry(room) || (state < 2 && !funnel)) {
         return {count: 1, maxWork, backlog};
     }
 

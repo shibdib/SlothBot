@@ -599,9 +599,11 @@ function essentialCreepQueue(room) {
             funnel = require('module.colonyProfile').isFunnelRoom(room);
         } catch (e) { /* optional */
         }
-        const energyOk = funnel || (!spawnEnergyHungry(room) && usableEnergyState(room) >= 2);
-        // RCL<8 used to fast-track even at energyState 0, so the upgrader beat
-        // remotes and extra drones in rooms that needed a stockpile.
+        const energyOk = funnel || (!spawnEnergyHungry(room)
+            && (usableEnergyState(room) >= 2 || room.controller.level < 7));
+        // RCL7 used to fast-track even at energyState 0, so the upgrader beat
+        // remotes and extra drones in rooms that needed a stockpile. Pre-RCL7
+        // still accrues; the parked body has to actually spawn.
         const fastTrack = energyOk && (
             (room.controller.level < 8) ||
             (energyState > 1 && room.storage && trendOk) ||

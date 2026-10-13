@@ -469,6 +469,7 @@ function markLiveWork(colony, remote) {
 
 function ensureClaimIndex() {
     if (claimIndexTick === Game.time && liveWorkIndex) return;
+    const t0 = Game.cpu.getUsed();
     claimIndexTick = Game.time;
     liveWorkIndex = {};
     roomOwnersIndex = {};
@@ -519,6 +520,7 @@ function ensureClaimIndex() {
             if (s.source) sourceOwnersIndex[s.source] = colony;
         }
     }
+    if (typeof noteHot === 'function') noteHot('clm', 'emp', Game.cpu.getUsed() - t0);
 }
 
 function hasLiveRemoteWork(colonyName, remoteName) {
@@ -758,36 +760,31 @@ function getColonySkRooms(colonyName) {
     return rooms;
 }
 
-/** Assigned SK rooms, plus intel-owned SK if prune already dropped the paper claim. */
+/** Assigned SK rooms, plus exit-neighbor SK still tagged as ours if prune dropped the paper claim. */
 function getColonySkGuardRooms(colonyName) {
     const assigned = getColonySkRooms(colonyName).filter(r => isExitNeighbor(colonyName, r));
     const cap = maxSkRoomsPerColony(colonyName);
     if (assigned.length >= cap) return assigned;
     const seen = new Set(assigned);
     const out = assigned.slice();
-    const idx = global.getIntelIndexes ? global.getIntelIndexes() : null;
-    const pools = [];
-    if (idx && idx.activeRemotes) pools.push(idx.activeRemotes);
-    if (idx && idx.unownedSources) pools.push(idx.unownedSources);
-    for (let p = 0; p < pools.length && out.length < cap; p++) {
-        for (const name of pools[p]) {
-            if (seen.has(name) || !isSkRoomName(name)) continue;
-            if (!isExitNeighbor(colonyName, name)) continue;
-            const intel = INTEL[name];
-            if (!intel || !intel.remoteSourceData) continue;
-            let ours = false;
-            for (let i = 0; i < intel.remoteSourceData.length; i++) {
-                if (intel.remoteSourceData[i].colony === colonyName) {
-                    ours = true;
-                    break;
-                }
+    const exits = (typeof roomExits === 'function' ? roomExits(colonyName) : Game.map.describeExits(colonyName)) || {};
+    for (const dir in exits) {
+        if (out.length >= cap) break;
+        const name = exits[dir];
+        if (!name || seen.has(name) || !isSkRoomName(name)) continue;
+        const intel = INTEL[name];
+        const data = intel && intel.remoteSourceData;
+        if (!data || !data.length) continue;
+        let ours = false;
+        for (let i = 0; i < data.length; i++) {
+            if (data[i] && data[i].colony === colonyName) {
+                ours = true;
+                break;
             }
-            if (!ours) continue;
-            if (allyHoldsRemote(name)) continue;
-            seen.add(name);
-            out.push(name);
-            if (out.length >= cap) break;
         }
+        if (!ours || allyHoldsRemote(name)) continue;
+        seen.add(name);
+        out.push(name);
     }
     return out;
 }
@@ -824,16 +821,22 @@ function isAllyName(name) {
 function foreignReservationTicks(remoteName) {
     if (!remoteName) return 0;
     const vis = Game.rooms[remoteName];
-    if (vis && vis.controller && vis.controller.reservation) {
+    if (vis && vis.controller) {
         const r = vis.controller.reservation;
-        const user = r.username;
-        if (user && user !== MY_USERNAME && user !== 'Invader') return r.ticksToEnd || 1;
+        if (r && r.username && r.username !== MY_USERNAME && r.username !== 'Invader') {
+            return r.ticksToEnd || 1;
+        }
+        return 0;
     }
     const intel = typeof INTEL !== 'undefined' && INTEL[remoteName];
     if (!intel || !intel.reservation) return 0;
     if (intel.reservation === MY_USERNAME || intel.reservation === 'Invader') return 0;
-    if (intel.reservationExpires) return Math.max(0, intel.reservationExpires - Game.time);
-    return 1;
+    if (intel.reservationExpires) {
+        const left = intel.reservationExpires - Game.time;
+        if (left > 0) return left;
+    }
+    // Unvisioned foreign claim with no live expiry — treat as stable so prune drops it.
+    return 500;
 }
 
 let allyHoldTick = -1;
@@ -1538,12 +1541,46 @@ function remoteIntelEligible(colonyRoom, remoteName) {
     return true;
 }
 
+function sourceHaulUrgent(source, urgent) {
+    if (!source) return false;
+    const pad = source.memory && source.memory.container && Game.getObjectById(source.memory.container);
+    if (pad && pad.store && (pad.store[RESOURCE_ENERGY] || 0) >= urgent) return true;
+    const vis = source.room;
+    const piles = vis && vis.droppedEnergy;
+    if (!piles) return false;
+    for (let i = 0; i < piles.length; i++) {
+        const r = piles[i];
+        if (r && r.amount >= urgent && r.pos.getRangeTo(source.pos) <= 2) return true;
+    }
+    return false;
+}
+
+function colonyHomeHaulBacklogged(room) {
+    if (!room) return false;
+    const urgent = ((typeof CONTAINER_CAPACITY === 'number' && CONTAINER_CAPACITY) || 2000) * 0.5;
+    const sources = room.sources || [];
+    for (let i = 0; i < sources.length; i++) {
+        if (sourceHaulUrgent(sources[i], urgent)) return true;
+    }
+    const targets = ROOM_REMOTE_TARGETS[room.name] || [];
+    let remoteFull = 0;
+    for (let i = 0; i < targets.length; i++) {
+        const sid = targets[i] && targets[i].source;
+        if (!sid) continue;
+        const src = Game.getObjectById(sid);
+        if (src && sourceHaulUrgent(src, urgent)) remoteFull++;
+        if (remoteFull >= 2) return true;
+    }
+    return false;
+}
+
 function shouldProbeNewRemotes(room) {
     const ei = room.energyInfo;
     const energyState = room.energyState || 0;
     // Overflow + healthy flow: no new remotes. Otherwise keep probing — harvest is
     // how a room stops being net-negative, and blocking it is a death spiral.
     if (energyState >= 3 && ei && !ei.flowStressed && (ei.spareIncome || 0) >= ENERGY_ACCRUAL_FLOOR) return false;
+    if (colonyHomeHaulBacklogged(room)) return false;
     return true;
 }
 
@@ -1934,16 +1971,20 @@ function countAssignedRemoteRooms(colonyName, exceptRoom) {
 
 /**
  * New far remotes must beat the current worst assignment by SCORE_BORDERLINE_MARGIN
- * when the colony is at room or staff cap. Adjacent / SK always ingest.
+ * when the colony is at room or staff cap. Adjacent / SK ingest unless home pads
+ * are already backing up.
  */
 function canIngestRemoteSource(colonyRoom, sourceEntry) {
     if (!colonyRoom || !sourceEntry || !sourceEntry.room) return false;
     const colonyName = colonyRoom.name;
     const remoteName = sourceEntry.room;
-    if (isExitNeighbor(colonyName, remoteName) || isKeeperYieldRoom(remoteName)) return true;
     const targets = ROOM_REMOTE_TARGETS[colonyName] || [];
     for (let i = 0; i < targets.length; i++) {
         if (targets[i] && targets[i].source === sourceEntry.source) return true;
+    }
+    if (colonyHomeHaulBacklogged(colonyRoom)) return false;
+    if (isExitNeighbor(colonyName, remoteName) || isKeeperYieldRoom(remoteName)) return true;
+    for (let i = 0; i < targets.length; i++) {
         if (targets[i] && targets[i].room === remoteName) return true;
     }
     const score = sourceEntry.score;
@@ -2512,6 +2553,7 @@ module.exports = {
     pruneRemoteRoomParents,
     remoteIntelEligible,
     shouldProbeNewRemotes,
+    colonyHomeHaulBacklogged,
     hasRemoteSourceDataForColony,
     hasLiveRemoteWork,
     isRemoteClaimedByOther,

@@ -41,6 +41,13 @@ module.exports.towerController = function (room) {
     const cacheKey = room.name;
     const hostiles = room.hostileCreeps;
     const hasHostiles = hostiles.length > 0;
+    const energyInfo = room.energyInfo;
+    const trend = (energyInfo && energyInfo.trend) || 0;
+    const spareIncome = (energyInfo && energyInfo.spareIncome) || 0;
+    const repairAllowed = spareIncome >= ENERGY_ACCRUAL_FLOOR && (
+        room.energyState >= 3
+        || (room.energyState >= 1 && trend >= 0)
+    );
 
     const ratioThreshold = hasHostiles
         ? CRITICAL_STRUCTURE_RATIO_COMBAT
@@ -103,26 +110,28 @@ module.exports.towerController = function (room) {
                     const r = ramparts[i];
                     if (r && r.hits > 0 && r.hits < saveHits && !claimed.has(r.id)) dyingRamparts.push(r);
                 }
-                const containers = room.containers || [];
-                for (let i = 0; i < containers.length; i++) {
-                    const c = containers[i];
-                    if (c && c.hits > 0 && c.hits < c.hitsMax * 0.2) dyingInfra.push(c);
+                if (repairAllowed) {
+                    const containers = room.containers || [];
+                    for (let i = 0; i < containers.length; i++) {
+                        const c = containers[i];
+                        if (c && c.hits > 0 && c.hits < c.hitsMax * 0.2) dyingInfra.push(c);
+                    }
+                    let keep = null;
+                    try {
+                        keep = require('planGeomRoads').getOwnedRoadKeepSet(room);
+                    } catch (e) { /* ignore */
+                    }
+                    const roads = room.roads || [];
+                    for (let i = 0; i < roads.length; i++) {
+                        const s = roads[i];
+                        if (!s || s.hits <= 0) continue;
+                        if (keep && !keep.has(s.pos.x + 'x' + s.pos.y)) continue;
+                        const ratio = s.hits / s.hitsMax;
+                        if (ratio < 0.2) dyingInfra.push(s);
+                        else if (ratio < 0.5) peaceRoads.push(s);
+                    }
+                    peaceRoads.sort((a, b) => (a.hits / a.hitsMax) - (b.hits / b.hitsMax));
                 }
-                let keep = null;
-                try {
-                    keep = require('planGeomRoads').getOwnedRoadKeepSet(room);
-                } catch (e) { /* ignore */
-                }
-                const roads = room.roads || [];
-                for (let i = 0; i < roads.length; i++) {
-                    const s = roads[i];
-                    if (!s || s.hits <= 0) continue;
-                    if (keep && !keep.has(s.pos.x + 'x' + s.pos.y)) continue;
-                    const ratio = s.hits / s.hitsMax;
-                    if (ratio < 0.2) dyingInfra.push(s);
-                    else if (ratio < 0.5) peaceRoads.push(s);
-                }
-                peaceRoads.sort((a, b) => (a.hits / a.hitsMax) - (b.hits / b.hitsMax));
                 peaceScanTick = currentTime;
             }
         }
@@ -147,13 +156,6 @@ module.exports.towerController = function (room) {
     }
 
     const cache = towerCache[cacheKey];
-    const energyInfo = room.energyInfo;
-    const trend = (energyInfo && energyInfo.trend) || 0;
-    const spareIncome = (energyInfo && energyInfo.spareIncome) || 0;
-    const repairAllowed = spareIncome >= ENERGY_ACCRUAL_FLOOR && (
-        room.energyState >= 3
-        || (room.energyState >= 1 && trend >= 0)
-    );
     if (cache.hasHostiles || cache.injuredFriendlies.length) {
         if (!drainState[cacheKey]) drainState[cacheKey] = {};
         const roomDrain = drainState[cacheKey];

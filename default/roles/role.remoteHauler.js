@@ -628,7 +628,7 @@ function dumpTo(creep, dest) {
             return true;
         }
         if (result === ERR_NOT_IN_RANGE) {
-            creep.shibMove(dest);
+            creep.shibMove(dest, {range: 1, maxRooms: 1, maxOps: 800});
             return true;
         }
         if (result === ERR_FULL) {
@@ -645,7 +645,7 @@ function waitOffOwnedExit(creep) {
     if (x <= 2 || x >= 47 || y <= 2 || y >= 47) {
         const nx = x <= 2 ? 4 : x >= 47 ? 45 : x;
         const ny = y <= 2 ? 4 : y >= 47 ? 45 : y;
-        creep.shibMove(new RoomPosition(nx, ny, creep.room.name), {range: 0});
+        creep.shibMove(new RoomPosition(nx, ny, creep.room.name), {range: 0, maxRooms: 1, maxOps: 800});
         return true;
     }
     return creep.idleFor(10);

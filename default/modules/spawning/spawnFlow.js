@@ -15,17 +15,19 @@ const ENERGY_ACCRUAL_FLOOR = 10;
 const RCL8_CONTROLLER_LINK_TARGET = 400;
 const RCL8_CONTROLLER_LINK_MIN = 100;
 
-/** Controller-link WORK feed while RCL < 8 and the room is below target. */
+/** Controller-link WORK feed while RCL 7 and the room is below target. */
 const UPGRADER_FEED_WORK_POOR = 5;
 const UPGRADER_FEED_WORK_RECOVERING = 12;
 
 /**
- * WORK the controller link will actually feed. Undefined = no cap (RCL8 or
- * energyState 2+). Matches scaledControllerTarget in linkController.
+ * WORK the controller link will actually feed. Undefined = no cap (RCL8,
+ * RCL<7, funnel, or energyState 2+). Matches scaledControllerTarget in
+ * linkController. RCL7 keeps the 5/12W throttle so the RCL8 stockpile
+ * can actually form; pre-RCL7 sizes from upgradeAccrualFloor instead.
  */
 function upgraderFeedWorkCap(room) {
     const rcl = (room && room.controller && room.controller.level) || (room && room.level) || 0;
-    if (rcl >= 8) return;
+    if (rcl >= 8 || rcl < 7) return;
     try {
         if (require('module.colonyProfile').isFunnelRoom(room)) return;
     } catch (e) { /* colonyProfile optional at boot */
@@ -410,6 +412,8 @@ function spawnEnergyHungry(colony) {
 
 /** Keep this much on the controller container so a parked upgrader is not idle. */
 const CONTROLLER_PAD_DRIP = 200;
+/** Harvest buffer on the pad while RCL<7 is still below stockpile target. */
+const CONTROLLER_PAD_WORKING = 800;
 
 function colonyWarehouseEnergy(colony) {
     if (!colony) return 0;
@@ -454,7 +458,8 @@ function controllerPadNeedsHaulerFill(room) {
  * Spawn first. Then either dump surplus onto the pad (energyState 2+) or drip
  * just enough that parked upgraders keep working. Remotes used to skip the
  * pad until the stockpile target, which left 4 idle bodies on an empty RCL4
- * container while storage filled.
+ * container while storage filled. Pre-RCL7 delivers harvest up to a working
+ * buffer; warehouse pull stays a drip so the stockpile still grows.
  */
 function shouldPreferControllerPad(colony, warehouse) {
     const pad = colonyControllerPadDump(colony);
@@ -462,6 +467,8 @@ function shouldPreferControllerPad(colony, warehouse) {
     if (spawnEnergyHungry(colony)) return false;
     if (colony.storage || colony.terminal) {
         if (usableEnergyState(colony) >= 2) return true;
+        const rcl = (colony.controller && colony.controller.level) || colony.level || 0;
+        if (rcl < 7 && controllerPadEnergy(pad) < CONTROLLER_PAD_WORKING) return true;
         if (controllerPadEnergy(pad) >= CONTROLLER_PAD_DRIP) return false;
         if (!roomHasLiveUpgrader(colony)) return false;
         const spawnFloor = typeof SPAWN_ENERGY_CAPACITY === 'number' ? SPAWN_ENERGY_CAPACITY : 300;
@@ -508,5 +515,6 @@ module.exports = {
     spawnEnergyHungry,
     shouldPreferControllerPad,
     CONTROLLER_PAD_DRIP,
+    CONTROLLER_PAD_WORKING,
     controllerPadNeedsHaulerFill,
 };

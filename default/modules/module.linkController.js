@@ -40,8 +40,8 @@ function linkCapacity() {
  * How much energy the controller link should hold.
  * RCL8 is a 1-WORK body. Scale-by-WORK lands under the link send minimum, so
  * the standing buffer is a fixed batch large enough to actually be delivered.
- * Below RCL8 a leftover dump-sized upgrader must not keep the link full while
- * the room is below its stockpile target.
+ * RCL7 below target: a leftover dump-sized upgrader must not keep the link
+ * full while the RCL8 stockpile forms. Pre-RCL7 is uncapped (accrual floor).
  */
 function scaledControllerTarget(room, upgradeWork) {
     const cap = linkCapacity();
@@ -236,11 +236,13 @@ class LinkControl {
         }
 
         if (rcl < 8) {
-            if (energyState >= 2) {
+            // Pre-RCL7: harvest fills the work buffer, overflow is the stockpile.
+            // RCL7 below target still drips then stores so the RCL8 pile can form.
+            if (energyState >= 2 || rcl < 7) {
                 if (canSendToController) return controllerLink;
                 return canSendToHub ? hubLink : null;
             }
-            // Below target: keep a drip so praising does not stall, then storage.
+            // RCL7 below target: keep a drip so praising does not stall, then storage.
             if (canSendToController && policy.needsControllerDrip) return controllerLink;
             if (canSendToHub && !hubSaturated) return hubLink;
             if (canSendToController) return controllerLink;

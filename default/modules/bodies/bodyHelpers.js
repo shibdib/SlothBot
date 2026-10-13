@@ -310,7 +310,7 @@ const MIN_HARVESTER_TOW_WEIGHT = 6;
 function roomHasLiveTowTruck(room) {
     const creeps = room && room.myCreeps;
     if (!creeps || !creeps.length) return false;
-    const {canHaulEmptyWeight} = require('pathUtils');
+    const {canHaulEmptyWeight, haulReservedForPad} = require('pathUtils');
     for (let i = 0; i < creeps.length; i++) {
         const c = creeps[i];
         if (!c || c.spawning || !c.memory) continue;
@@ -319,6 +319,7 @@ function roomHasLiveTowTruck(room) {
         // harvesters on the spawn while they sat on construction.
         if (role !== 'shuttle' && role !== 'hauler') continue;
         if (c.memory.onContainer || c.memory.inPlace) continue;
+        if (haulReservedForPad(c)) continue;
         if (canHaulEmptyWeight(c, MIN_HARVESTER_TOW_WEIGHT)) return true;
     }
     return false;

@@ -180,17 +180,6 @@ function pairStillGood(truck, trailer) {
     return canMoveTrailer(truck, trailer);
 }
 
-function shuttlePadBacklogged(creep) {
-    if (!creep || !creep.memory || creep.memory.role !== 'shuttle') return false;
-    const sid = creep.memory.assignment || (creep.memory.other && creep.memory.other.source);
-    if (!sid) return false;
-    const source = Game.getObjectById(sid);
-    const cid = source && source.memory && source.memory.container;
-    const pad = cid && Game.getObjectById(cid);
-    if (!pad || !pad.store) return false;
-    return (pad.store[RESOURCE_ENERGY] || 0) >= CONTAINER_CAPACITY * 0.5;
-}
-
 function gatherTowTruckCandidates(room, trailer, busyTrucks) {
     if (!room) return [];
     const creeps = room.myCreeps;
@@ -201,19 +190,10 @@ function gatherTowTruckCandidates(room, trailer, busyTrucks) {
         seen.add(pinned.id);
         candidates.push(pinned);
     }
-    const eligible = [];
-    let hasNonShuttle = false;
     for (let i = 0; i < creeps.length; i++) {
         const creep = creeps[i];
         if (seen.has(creep.id) || busyTrucks.has(creep.id)) continue;
         if (!canActAsTowTruck(creep, trailer)) continue;
-        eligible.push(creep);
-        if (creep.memory.role !== 'shuttle') hasNonShuttle = true;
-    }
-    for (let i = 0; i < eligible.length; i++) {
-        const creep = eligible[i];
-        // E49s21 sat p5k/tow1: the shuttle pulled a miner while both pads filled.
-        if (hasNonShuttle && shuttlePadBacklogged(creep)) continue;
         seen.add(creep.id);
         candidates.push(creep);
     }
