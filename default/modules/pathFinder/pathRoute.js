@@ -547,12 +547,21 @@ function pickHopGoals(tiles, exitDir, preferred) {
     return picked;
 }
 
+function preferredExitCoord(exitDir, nextRoom, lookAheadRoom, alignPos) {
+    if (alignPos) {
+        if (exitDir === RIGHT || exitDir === LEFT) return alignPos.y;
+        if (exitDir === TOP || exitDir === BOTTOM) return alignPos.x;
+    }
+    return preferredExitAlong(exitDir, nextRoom, lookAheadRoom);
+}
+
 function exitHopTarget(fromRoom, nextRoom, fromPos, lookAheadRoom, options) {
     const exitDir = Game.map.findExit(fromRoom, nextRoom);
     if (!(exitDir > 0)) return null;
     const tiles = getWalkableExits(fromRoom, exitDir);
     if (!tiles.length) return null;
-    const preferred = preferredExitAlong(exitDir, nextRoom, lookAheadRoom);
+    const preferred = preferredExitCoord(exitDir, nextRoom, lookAheadRoom,
+        options && options.alignPos);
     const squadSize = options && options.squadSize;
     const chosen = squadSize >= 3
         ? pickSquadHopGoals(tiles, exitDir, preferred, nextRoom)
@@ -613,6 +622,23 @@ function travelRouteHops(creep, dest, route, options = {}) {
             const nextRoom = rooms[idx + 1];
             const claimExtra = options.claimRoute ? {claimRoute: rooms.slice(idx)} : {};
             if (nextRoom === dest) {
+                // Stay in this room and walk the dest-facing exit aligned to
+                // destPos. A 2-room search into dest leftover-paths a re-exit
+                // (SK blankets / maze) and bounces haulers on the portal.
+                const hop = exitHopTarget(creep.room.name, nextRoom, creep.pos, dest, {
+                    alignPos: destPos,
+                });
+                if (hop) {
+                    creep.shibMove(hop.pos, Object.assign({
+                        range: 0,
+                        hopGoals: hop.goals,
+                        hopExitDir: hop.exitDir,
+                        fullRoute: rooms,
+                        maxRooms: 1,
+                        maxOps: hopOps,
+                    }, extra, claimExtra));
+                    return true;
+                }
                 creep.shibMove(destPos, Object.assign({
                     range,
                     route: rooms.slice(idx, idx + 2),

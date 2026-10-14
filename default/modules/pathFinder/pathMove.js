@@ -153,7 +153,9 @@ function applyLongDistanceHop(creep, origin, target, options) {
     // Last hop into dest: walk this room's dest-facing exit. A 2-room search
     // to (25,25) range 23 never completes if keeper blankets seal that edge.
     if (nextRoom === destRoom || remaining <= HOP_AFTER) {
-        const lastHop = exitHopTarget(origin.roomName, nextRoom, origin, destRoom);
+        const lastHop = exitHopTarget(origin.roomName, nextRoom, origin, destRoom, {
+            alignPos: target,
+        });
         if (lastHop) {
             options.route = [origin.roomName];
             options.maxRooms = 1;
@@ -587,8 +589,11 @@ function executePath(creep, pathInfo, options, origin, heading, target) {
             return false;
         }
         const pathTargetRoom = pathInfo.target && pathInfo.target.roomName;
-        if (dest && creep.pos.roomName === dest && pathTargetRoom === dest && !pathInfo.sameRoomDetour) {
-            if (leavePos && leavePos.roomName !== dest) {
+        // In-room target: leftover last-hop (maxRooms 2) paths can re-exit
+        // through the previous room. Remote haulers store colony in
+        // memory.destination, so a dest-only gate misses them.
+        if (pathTargetRoom && creep.pos.roomName === pathTargetRoom && !pathInfo.sameRoomDetour) {
+            if (leavePos && leavePos.roomName !== pathTargetRoom) {
                 clearShibMove(creep);
                 if (stepInlandOffExit(creep)) return true;
                 return false;
