@@ -9,8 +9,8 @@ const {
     needsTow,
     canActAsTowTruck,
     towTruckEligible,
+    isCombatTowExempt,
     towPullStats,
-    canMoveTrailer,
     towRuntime,
     sweepTowRuntime,
     endTow,
@@ -21,19 +21,35 @@ const {
 } = require('pathUtils');
 
 const STALL_LIMIT = 30;
+const TOW_PICKUP_RANGE = 20;
 const EXIT_DIR_CACHE = Object.create(null);
 
 function getTowDestination(trailer) {
     const td = trailer.memory.towDestination;
-    if (!td) return null;
-    if (typeof td === 'object' && td.x !== undefined) {
-        return new RoomPosition(td.x, td.y, td.roomName);
+    if (!td) {
+        trailer._towDest = null;
+        return null;
     }
-    const obj = Game.getObjectById(td);
-    if (obj) return obj.pos;
-    const pos = trailer.memory.towDestinationPos;
-    if (pos) return new RoomPosition(pos.x, pos.y, pos.roomName);
-    return null;
+    if (trailer._towDestTick === Game.time && trailer._towDest) return trailer._towDest;
+    let pos = null;
+    if (typeof td === 'object' && td.x !== undefined) {
+        pos = new RoomPosition(td.x, td.y, td.roomName);
+    } else {
+        const obj = Game.getObjectById(td);
+        if (obj) pos = obj.pos;
+        else if (trailer.memory.towDestinationPos) {
+            const p = trailer.memory.towDestinationPos;
+            pos = new RoomPosition(p.x, p.y, p.roomName);
+        }
+    }
+    trailer._towDestTick = Game.time;
+    trailer._towDest = pos;
+    return pos;
+}
+
+function invalidateTowDestCache(trailer) {
+    trailer._towDestTick = undefined;
+    trailer._padTruckTick = undefined;
 }
 
 function trailerAtTowRange(trailer, towDestination) {
@@ -103,30 +119,41 @@ function serializableTowDestination(heading) {
     return snapshotTowDestination(heading);
 }
 
-function serializableTowOptions(options) {
-    const range = options && options.range;
-    return {range: range == null ? 1 : range};
+function sameTowDest(a, b) {
+    if (a === b) return true;
+    if (!a || !b) return false;
+    if (typeof a === 'object' && typeof b === 'object') {
+        return a.x === b.x && a.y === b.y && a.roomName === b.roomName;
+    }
+    return false;
 }
 
 function refreshTowDestination(trailer, heading, options) {
-    trailer.memory.towDestination = serializableTowDestination(heading);
-    trailer.memory.towOptions = serializableTowOptions(options);
+    const mem = trailer.memory;
+    const dest = serializableTowDestination(heading);
+    const range = options && options.range;
+    const nextRange = range == null ? 1 : range;
+    let changed = false;
+    if (!sameTowDest(mem.towDestination, dest)) {
+        mem.towDestination = dest;
+        changed = true;
+    }
+    if (!mem.towOptions || mem.towOptions.range !== nextRange) {
+        mem.towOptions = {range: nextRange};
+        changed = true;
+    }
     const snap = snapshotTowDestination(heading);
-    if (snap) trailer.memory.towDestinationPos = snap;
+    if (snap && !sameTowDest(mem.towDestinationPos, snap)) {
+        mem.towDestinationPos = snap;
+        changed = true;
+    }
+    if (changed) invalidateTowDestCache(trailer);
 }
 
 function requestTow(trailer, heading, options) {
     if (!needsTow(trailer)) {
         if (trailer.memory.towDestination) clearTrailerTowState(trailer);
         return false;
-    }
-
-    if (trailer.memory.towCreep) {
-        const truck = Game.getObjectById(trailer.memory.towCreep);
-        if (!pairStillGood(truck, trailer)) {
-            if (truck && truck.memory.trailer === trailer.id) releaseTruckRef(truck);
-            trailer.memory.towCreep = undefined;
-        }
     }
 
     const range = options.range ?? 1;
@@ -140,6 +167,13 @@ function requestTow(trailer, heading, options) {
         releasePadWait(trailer);
         return true;
     }
+
+    const existingId = trailer.memory.towCreep;
+    if (existingId) {
+        const truck = Game.getObjectById(existingId);
+        if (pairStillGood(truck, trailer)) return true;
+    }
+
     assignTowForTrailer(trailer);
     return true;
 }
@@ -160,75 +194,78 @@ function truckOnHandoffTile(truck, trailer) {
 
 // MOVE creep on a range-0 pad is the swap partner, including when it is carrying.
 function padOccupantTruck(trailer) {
+    if (trailer._padTruckTick === Game.time) return trailer._padTruck;
+    let occ = null;
     const opts = trailer.memory && trailer.memory.towOptions;
-    if (!opts || opts.range !== 0) return null;
-    const dest = getTowDestination(trailer);
-    if (!dest || dest.roomName !== trailer.pos.roomName || !trailer.pos.isNearTo(dest)) return null;
-    const occ = dest.checkForCreep && dest.checkForCreep();
-    if (!occ || occ.id === trailer.id || !occ.my || occ.spawning) return null;
-    if (!occ.hasActiveBodyparts || !occ.hasActiveBodyparts(MOVE)) return null;
-    if (occ.hasActiveBodyparts(ATTACK) || occ.hasActiveBodyparts(RANGED_ATTACK)
-        || occ.hasActiveBodyparts(HEAL) || occ.hasActiveBodyparts(CLAIM)) return null;
-    if (occ.memory && occ.memory.trailer && occ.memory.trailer !== trailer.id) return null;
+    if (opts && opts.range === 0) {
+        const dest = getTowDestination(trailer);
+        if (dest && dest.roomName === trailer.pos.roomName && trailer.pos.isNearTo(dest)) {
+            const found = dest.checkForCreep && dest.checkForCreep();
+            if (found && found.id !== trailer.id && found.my && !found.spawning
+                && found.hasActiveBodyparts && found.hasActiveBodyparts(MOVE)
+                && !isCombatTowExempt(found)
+                && !(found.memory && found.memory.trailer && found.memory.trailer !== trailer.id)) {
+                occ = found;
+            }
+        }
+    }
+    trailer._padTruckTick = Game.time;
+    trailer._padTruck = occ;
     return occ;
 }
 
 function pairStillGood(truck, trailer) {
     if (!isPairedTow(truck, trailer)) return false;
     if (truckOnHandoffTile(truck, trailer)) return true;
-    if (!towTruckEligible(truck, trailer)) return false;
-    return canMoveTrailer(truck, trailer);
+    return towTruckEligible(truck, trailer);
 }
 
 function gatherTowTruckCandidates(room, trailer, busyTrucks) {
     if (!room) return [];
+    const pinned = padOccupantTruck(trailer);
+    if (pinned) return [pinned];
     const creeps = room.myCreeps;
     const candidates = [];
-    const seen = new Set();
-    const pinned = padOccupantTruck(trailer);
-    if (pinned) {
-        seen.add(pinned.id);
-        candidates.push(pinned);
-    }
     for (let i = 0; i < creeps.length; i++) {
         const creep = creeps[i];
-        if (seen.has(creep.id) || busyTrucks.has(creep.id)) continue;
+        if (busyTrucks.has(creep.id)) continue;
         if (!canActAsTowTruck(creep, trailer)) continue;
-        seen.add(creep.id);
         candidates.push(creep);
     }
     return candidates;
 }
 
+function scoreTowTruck(truck, trailerWeight, range) {
+    const stats = towPullStats(truck, trailerWeight);
+    return range * 100 + stats.gap * 10 - Math.max(-20, Math.min(stats.margin, 20));
+}
+
 function pickTowTruck(trailer, candidates) {
     if (!candidates.length) return null;
+    if (candidates.length === 1) return candidates[0];
 
     const trailerWeight = getCreepMoveWeight(trailer);
-    const pinned = padOccupantTruck(trailer);
     let best = null;
     let bestScore = Infinity;
-    let bestCapable = false;
+    for (let i = 0; i < candidates.length; i++) {
+        const truck = candidates[i];
+        const range = trailer.pos.getRangeTo(truck);
+        if (range > TOW_PICKUP_RANGE) continue;
+        const score = scoreTowTruck(truck, trailerWeight, range);
+        if (score < bestScore) {
+            best = truck;
+            bestScore = score;
+        }
+    }
+    if (best) return best;
 
     for (let i = 0; i < candidates.length; i++) {
         const truck = candidates[i];
-        if (pinned && truck.id === pinned.id) {
-            best = truck;
-            bestScore = -1;
-            bestCapable = true;
-            continue;
-        }
-        if (!canMoveTrailer(truck, trailer)) continue;
-        const stats = towPullStats(truck, trailerWeight);
-        const capable = stats.gap === 0;
-        if (!capable && bestCapable) continue;
         const range = trailer.pos.getRangeTo(truck);
-        // One tile of distance beats any spare-MOVE advantage. Margin only
-        // breaks a tie so a far hauler is not pulled off its route.
-        const score = range * 100 - Math.max(-20, Math.min(stats.margin, 20));
-        if ((capable && !bestCapable) || score < bestScore) {
+        const score = scoreTowTruck(truck, trailerWeight, range);
+        if (score < bestScore) {
             best = truck;
             bestScore = score;
-            bestCapable = capable;
         }
     }
     return best;
@@ -372,20 +409,54 @@ function drawTowLinksForRoom(room) {
 }
 
 
+function freeBusySlot(truck, busyTrucks) {
+    if (!busyTrucks || !truck) return;
+    if (truck.memory && truck.memory.trailer) return;
+    busyTrucks.delete(truck.id);
+}
+
+function releaseArrivedTrailer(trailer, busyTrucks) {
+    const truckId = trailer.memory.towCreep;
+    const truck = truckId && Game.getObjectById(truckId);
+    if (truck && truck.memory.trailer === trailer.id) endTow(truck, trailer);
+    else clearTrailerTowState(trailer);
+    freeBusySlot(truck, busyTrucks);
+}
+
+// Arrived first so their truck is free before later trailers pick.
+// Range-0 pad handoff, then boosters, then everyone else.
+function trailerAssignRank(trailer) {
+    const dest = getTowDestination(trailer);
+    if (dest && trailerAtTowRange(trailer, dest)) return 0;
+    if (trailer.memory.towOptions && trailer.memory.towOptions.range === 0) return 1;
+    if (trailer.memory.boosts) return 2;
+    return 3;
+}
+
 function assignTowForTrailer(trailer, busyTrucks) {
     const room = trailer.room;
     if (!room || !needsTow(trailer) || !trailer.memory.towDestination) return false;
 
-    if (rangeZeroPadBlocked(trailer, getTowDestination(trailer))) {
-        releasePadWait(trailer);
+    const dest = getTowDestination(trailer);
+    if (dest && trailerAtTowRange(trailer, dest)) {
+        releaseArrivedTrailer(trailer, busyTrucks);
         return false;
     }
 
     if (!busyTrucks) {
         busyTrucks = new Set();
-        for (const creep of room.myCreeps) {
-            if (creep.memory.trailer) busyTrucks.add(creep.id);
+        const creeps = room.myCreeps;
+        for (let i = 0; i < creeps.length; i++) {
+            if (creeps[i].memory.trailer) busyTrucks.add(creeps[i].id);
         }
+    }
+
+    if (rangeZeroPadBlocked(trailer, dest)) {
+        const truckId = trailer.memory.towCreep;
+        const truck = truckId && Game.getObjectById(truckId);
+        releasePadWait(trailer);
+        freeBusySlot(truck, busyTrucks);
+        return false;
     }
 
     const existingId = trailer.memory.towCreep;
@@ -395,6 +466,7 @@ function assignTowForTrailer(trailer, busyTrucks) {
     if (existing) {
         if (existing.memory.trailer === trailer.id) releaseTruckRef(existing);
         trailer.memory.towCreep = undefined;
+        freeBusySlot(existing, busyTrucks);
     }
 
     const truck = pickTowTruck(trailer, gatherTowTruckCandidates(room, trailer, busyTrucks));
@@ -405,6 +477,7 @@ function assignTowForTrailer(trailer, busyTrucks) {
     busyTrucks.add(truck.id);
     // Trailer roles often run after the truck. Start the pull this tick.
     runTowTruck(truck);
+    freeBusySlot(truck, busyTrucks);
     return true;
 }
 
@@ -412,22 +485,19 @@ function assignTowsForRoom(room) {
     sweepTowRuntime();
     if (!room?.myCreeps?.length) return;
 
-    let needsAny = false;
-    for (const creep of room.myCreeps) {
-        if (needsTow(creep) && creep.memory.towDestination) {
-            needsAny = true;
-            break;
-        }
-    }
-    if (!needsAny) return;
-
+    const creeps = room.myCreeps;
     const busyTrucks = new Set();
-    for (const creep of room.myCreeps) {
+    const trailers = [];
+    for (let i = 0; i < creeps.length; i++) {
+        const creep = creeps[i];
         if (creep.memory.trailer) busyTrucks.add(creep.id);
+        if (needsTow(creep) && creep.memory.towDestination) trailers.push(creep);
     }
+    if (!trailers.length) return;
 
-    for (const trailer of room.myCreeps) {
-        assignTowForTrailer(trailer, busyTrucks);
+    trailers.sort((a, b) => trailerAssignRank(a) - trailerAssignRank(b));
+    for (let i = 0; i < trailers.length; i++) {
+        assignTowForTrailer(trailers[i], busyTrucks);
     }
 
     if (typeof PATHING_DEBUG !== 'undefined' && PATHING_DEBUG) drawTowLinksForRoom(room);
@@ -530,8 +600,14 @@ function runTowTruck(truck) {
         return true;
     }
 
-    // NOT_IN_RANGE is the only retry. Other results (unsupported pull, tired
-    // trailer) used to skip the truck's role for 3 ticks, then re-pair forever.
+    if (pullResult === ERR_BUSY) {
+        // Truck already used its action this tick (new pair from requestTow).
+        // Keep the pair so the next tick's early truck run can pull.
+        truck._towRanTick = Game.time;
+        return true;
+    }
+
+    // INVALID_TARGET / NOT_OWNER / etc. Re-pairing these used to loop forever.
     endTow(truck, trailer);
     return false;
 }

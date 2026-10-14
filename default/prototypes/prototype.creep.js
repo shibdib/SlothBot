@@ -618,6 +618,64 @@ Creep.prototype.parkOffBunkerTraffic = function (allowPath) {
     return true;
 };
 
+function isHaulTrafficTile(pos, room) {
+    if (!pos || !room) return false;
+    if (pos.checkForRoad && pos.checkForRoad()) return true;
+    if (spawnApronRange(room, pos.x, pos.y) <= 2) return true;
+    const hub = ownedHubPos(room);
+    return !!(hub && pos.getRangeTo(hub) <= 1);
+}
+
+function rangedWorkParkScore(pos, target, room, ignoreId) {
+    if (!pos) return -Infinity;
+    if (pos.checkForWall && pos.checkForWall()) return -Infinity;
+    if (pos.checkForObstacleStructure && pos.checkForObstacleStructure()) return -Infinity;
+    if (pos.isExit && pos.isExit()) return -Infinity;
+    if (pos.checkIfOutOfBounds && pos.checkIfOutOfBounds()) return -Infinity;
+    if (!isTileWalkable(pos, ignoreId)) return -Infinity;
+    let score = 0;
+    score -= pos.getRangeTo(target) * 3;
+    if (pos.checkForRoad && pos.checkForRoad()) score -= 8;
+    else score += 6;
+    if (spawnApronRange(room, pos.x, pos.y) <= 2) score -= 10;
+    const hub = ownedHubPos(room);
+    if (hub && pos.getRangeTo(hub) <= 1) score -= 8;
+    return score;
+}
+
+/**
+ * In-range repair/build: drop leftover path so traffic does not wait for a
+ * move that will never happen, then step off roads/apron toward the target.
+ */
+Creep.prototype.holdRangedWork = function (target, range = 3) {
+    clearShibMove(this);
+    if (!target || !target.pos) return false;
+    if (this.fatigue > 0) return false;
+    if (this.memory && this.memory.moveBlocked === Game.time) return false;
+    if (this.pos.getRangeTo(target) > range) return false;
+    const room = this.room;
+    if (!isHaulTrafficTile(this.pos, room)) return false;
+
+    let bestDir = 0;
+    let bestScore = rangedWorkParkScore(this.pos, target, room, this.id);
+    for (let dir = 1; dir <= 8; dir++) {
+        const pos = this.pos.getAdjacentPosition(dir);
+        if (!pos || pos.getRangeTo(target) > range) continue;
+        const score = rangedWorkParkScore(pos, target, room, this.id);
+        if (score > bestScore) {
+            bestScore = score;
+            bestDir = dir;
+        }
+    }
+    if (!bestDir) return false;
+    const result = this.move(bestDir);
+    if (result === OK) {
+        markMoveBlocked(this);
+        return true;
+    }
+    return false;
+};
+
 // Access tiles around bunker obstacles. Walls/controller/power banks are
 // excluded: almost every bunker tile is next to a wall, and combat waits on banks.
 function nearIdleBlockingStructure(creep) {
@@ -1424,7 +1482,7 @@ Creep.prototype.haulerDelivery = function () {
         }));
     }
 
-    if (!this.room.memory.controllerLink && (rcl < 8 || roomCanBurnSurplus(this.room))) {
+    if (rcl < 8 || roomCanBurnSurplus(this.room)) {
         const warehouse = resolveColonyWarehouse(this.room);
         if (shouldPreferControllerPad(this.room, warehouse)) {
             const pad = colonyControllerPadDump(this.room);
@@ -1742,6 +1800,12 @@ Creep.prototype.builderFunction = function () {
         switch (this.repair(construction)) {
             case OK:
                 if (isNearRoomSource(this)) this.moveRandom();
+                else if (construction.structureType === STRUCTURE_RAMPART
+                    || construction.structureType === STRUCTURE_WALL) {
+                    this.holdRangedWork(construction, 3);
+                } else {
+                    clearShibMove(this);
+                }
                 return true;
             case ERR_NOT_IN_RANGE:
                 this.memory.other.stationary = undefined;
@@ -1763,6 +1827,12 @@ Creep.prototype.builderFunction = function () {
         switch (this.build(construction)) {
             case OK:
                 if (isNearRoomSource(this)) this.moveRandom();
+                else if (construction.structureType === STRUCTURE_RAMPART
+                    || construction.structureType === STRUCTURE_WALL) {
+                    this.holdRangedWork(construction, 3);
+                } else {
+                    clearShibMove(this);
+                }
                 return true;
             case ERR_NOT_IN_RANGE:
                 this.memory.other.stationary = undefined;

@@ -287,11 +287,13 @@ class RoleDrone {
         const result = this.creep.repair(target);
         if (result === OK) {
             if (target.hits >= this.creep.memory.targetWallHits) {
+                this.creep.clearShibMove();
                 delete this.creep.memory.currentTarget;
                 delete this.creep.memory.targetWallHits;
                 delete this.creep.memory.task;
                 return false;
             }
+            this.creep.holdRangedWork(target, 3);
             return true;
         }
         if (result === ERR_NOT_IN_RANGE) {

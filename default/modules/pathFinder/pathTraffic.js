@@ -301,9 +301,15 @@ function isTileWalkable(pos, ignoreCreepId, ignoreIds) {
     return true;
 }
 
+function isRangedStationWork(creep) {
+    const task = creep && creep.memory && creep.memory.task;
+    return task === 'waller' || task === 'repair' || task === 'build';
+}
+
 function scoreYieldTile(pos, contestedPos, yielder) {
     let score = 0;
-    const preferOffRoad = yielder && (isHomeRoomYieldingSquad(yielder) || isIdleWaiting(yielder));
+    const preferOffRoad = yielder && (isHomeRoomYieldingSquad(yielder)
+        || isIdleWaiting(yielder) || isRangedStationWork(yielder));
     if (preferOffRoad) {
         if (pos.checkForRoad()) score -= 8;
     } else if (pos.checkForRoad()) {

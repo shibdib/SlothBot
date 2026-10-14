@@ -178,7 +178,10 @@ module.exports.powerControl = function () {
                     powerCreep.suicide();
                     continue;
                 }
-                if (powerCreep.idle) continue;
+                if (powerCreep.idle) {
+                    if (powerCreep.className === 'operator' && operatorRole.handleRenew(powerCreep)) continue;
+                    continue;
+                }
                 if (powerCreep.memory.fleeNukeTime && powerCreep.fleeNukeRoom()) return;
                 powerCreepRole.role(powerCreep);
             } catch (e) {

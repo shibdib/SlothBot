@@ -170,9 +170,10 @@ function canHaulEmptyWeight(creep, trailerWeight) {
 /** Live pull: MOVE covers body + current cargo + trailer within MAX_TOW_PLAINS_GAP. */
 function canMoveTrailerWeight(creep, trailerWeight, empty) {
     if (!creep || creep.spawning || creep.className) return false;
-    if (!creep.hasActiveBodyparts || !creep.hasActiveBodyparts(MOVE)) return false;
+    if (!creep.getActiveBodyparts) return false;
     if (isCombatTowExempt(creep)) return false;
     const move = creep.getActiveBodyparts(MOVE);
+    if (!move) return false;
     const weight = truckWeightForTow(creep, empty) + (trailerWeight || 0);
     return towPlainsGap(move, weight) <= MAX_TOW_PLAINS_GAP;
 }
@@ -234,8 +235,24 @@ function canPullCreep(puller, pullee) {
 }
 
 function isCombatTowExempt(creep) {
-    return creep.hasActiveBodyparts(ATTACK) || creep.hasActiveBodyparts(RANGED_ATTACK) ||
-        creep.hasActiveBodyparts(HEAL) || creep.hasActiveBodyparts(CLAIM);
+    if (!creep) return false;
+    if (creep._towCombatTick === Game.time) return creep._towCombat;
+    const body = creep.body;
+    let exempt = false;
+    if (body) {
+        for (let i = 0; i < body.length; i++) {
+            const part = body[i];
+            if (!part.hits) continue;
+            const t = part.type;
+            if (t === ATTACK || t === RANGED_ATTACK || t === HEAL || t === CLAIM) {
+                exempt = true;
+                break;
+            }
+        }
+    }
+    creep._towCombatTick = Game.time;
+    creep._towCombat = exempt;
+    return exempt;
 }
 
 function padCapacity() {
@@ -251,20 +268,33 @@ function sourcePadEnergy(source) {
 
 function roomHomePadsBacklogged(room) {
     if (!room) return false;
+    if (room._padsBacklogTick === Game.time) return room._padsBacklog;
     const sources = room.sources || [];
     const urgent = padCapacity() * 0.5;
+    let backlogged = false;
     for (let i = 0; i < sources.length; i++) {
-        if (sourcePadEnergy(sources[i]) >= urgent) return true;
-    }
-    const piles = room.droppedEnergy || [];
-    for (let i = 0; i < piles.length; i++) {
-        const r = piles[i];
-        if (!r || !(r.amount >= urgent)) continue;
-        for (let j = 0; j < sources.length; j++) {
-            if (r.pos.getRangeTo(sources[j].pos) <= 2) return true;
+        if (sourcePadEnergy(sources[i]) >= urgent) {
+            backlogged = true;
+            break;
         }
     }
-    return false;
+    if (!backlogged) {
+        const piles = room.droppedEnergy || [];
+        for (let i = 0; i < piles.length; i++) {
+            const r = piles[i];
+            if (!r || !(r.amount >= urgent)) continue;
+            for (let j = 0; j < sources.length; j++) {
+                if (r.pos.getRangeTo(sources[j].pos) <= 2) {
+                    backlogged = true;
+                    break;
+                }
+            }
+            if (backlogged) break;
+        }
+    }
+    room._padsBacklogTick = Game.time;
+    room._padsBacklog = backlogged;
+    return backlogged;
 }
 
 function shuttlePadBacklogged(creep) {
@@ -274,18 +304,28 @@ function shuttlePadBacklogged(creep) {
     return sourcePadEnergy(Game.getObjectById(sid)) >= padCapacity() * 0.5;
 }
 
+function roomHaulerCount(room) {
+    if (!room) return 0;
+    if (room._towHaulerTick === Game.time) return room._towHaulerCount;
+    const creeps = room.myCreeps;
+    let n = 0;
+    if (creeps) {
+        for (let i = 0; i < creeps.length; i++) {
+            const c = creeps[i];
+            if (!c || c.spawning || !c.memory || c.memory.role !== 'hauler') continue;
+            n++;
+        }
+    }
+    room._towHaulerTick = Game.time;
+    room._towHaulerCount = n;
+    return n;
+}
+
 function lastHaulerInRoom(creep) {
     if (!creep || !creep.memory || creep.memory.role !== 'hauler') return false;
-    const creeps = creep.room && creep.room.myCreeps;
-    if (!creeps) return true;
-    let n = 0;
-    for (let i = 0; i < creeps.length; i++) {
-        const c = creeps[i];
-        if (!c || c.spawning || !c.memory || c.memory.role !== 'hauler') continue;
-        n++;
-        if (n > 1) return false;
-    }
-    return true;
+    const room = creep.room;
+    if (!room || !room.myCreeps) return true;
+    return roomHaulerCount(room) <= 1;
 }
 
 /** Shuttle on a full pad, or the last hauler while home pads are backing up. */
@@ -299,17 +339,31 @@ function haulReservedForPad(creep) {
 // Parked creeps do not reach runTowTruck unless the pair is cleared here.
 // Cargo is allowed when MOVE still covers body + cargo + trailer.
 // Pad-urgent shuttles/last hauler stay on drain duty (E57s11 / E49s21).
+function towTruckBaseEligible(creep) {
+    if (!creep) return false;
+    if (creep._towEligTick === Game.time) return creep._towElig;
+    let ok = false;
+    if (creep.my && !creep.className && !creep.spawning) {
+        const mem = creep.memory;
+        if (mem
+            && !isParkedWorkTile(creep)
+            && !(needsTow(creep) && mem.towDestination)
+            && creep.hasActiveBodyparts(MOVE)
+            && !isCombatTowExempt(creep)
+            && !haulReservedForPad(creep)) {
+            ok = true;
+        }
+    }
+    creep._towEligTick = Game.time;
+    creep._towElig = ok;
+    return ok;
+}
+
 function towTruckEligible(creep, trailer) {
-    if (!creep || !creep.my || creep.className || creep.spawning) return false;
+    if (!towTruckBaseEligible(creep)) return false;
     if (trailer && creep.id === trailer.id) return false;
     const mem = creep.memory;
-    if (!mem) return false;
-    if (isParkedWorkTile(creep)) return false;
     if (mem.trailer && (!trailer || mem.trailer !== trailer.id)) return false;
-    if (needsTow(creep) && mem.towDestination) return false;
-    if (!creep.hasActiveBodyparts(MOVE)) return false;
-    if (isCombatTowExempt(creep)) return false;
-    if (haulReservedForPad(creep)) return false;
     if (trailer && !canMoveTrailer(creep, trailer)) return false;
     return true;
 }
@@ -688,6 +742,7 @@ module.exports = {
     isImmobileBlocker,
     canTowCreep,
     canActAsTowTruck,
+    isCombatTowExempt,
     canPullCreep,
     tryPullSwapThrough,
     normalizePos,

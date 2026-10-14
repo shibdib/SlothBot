@@ -25,17 +25,12 @@ function powerIdleState(creep) {
     return heap;
 }
 
-const POWER_RENEW_WAKE_TTL = 2000;
-
 Object.defineProperty(PowerCreep.prototype, "idle", {
     configurable: true,
     get: function () {
         const heap = powerIdleState(this);
-        if (this.ticksToLive && this.ticksToLive <= POWER_RENEW_WAKE_TTL) {
-            delete heap.idle;
-            delete heap.idleSet;
-            return 0;
-        }
+        // Renew is handled while idle (lead ticks, often 400). Clearing idle
+        // at 2000 TTL parked nobody and jammed bunker roads.
         if (heap.idle === undefined) return 0;
         if (heap.idle <= Game.time) {
             delete heap.idle;

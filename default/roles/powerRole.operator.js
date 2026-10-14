@@ -681,11 +681,12 @@ function findNearestPowerSpawn(powerCreep) {
 }
 
 function handleRenew(powerCreep) {
-    if (powerCreep.ticksToLive > 2000) return false;
+    if (!powerCreep.ticksToLive || powerCreep.ticksToLive > 2000) return false;
     const spawn = findNearestPowerSpawn(powerCreep);
     if (!spawn) return false;
     const from = powerCreep.room && powerCreep.room.name;
     if (powerCreep.ticksToLive > renewLeadTicks(from, spawn.room.name)) return false;
+    powerCreep.idle = 0;
     const result = powerCreep.renew(spawn);
     if (result === OK) return false;
     if (powerCreep.room && powerCreep.room.powerSpawn
@@ -696,6 +697,8 @@ function handleRenew(powerCreep) {
     powerCreep.shibMove(spawn, {range: 1});
     return true;
 }
+
+module.exports.handleRenew = handleRenew;
 
 module.exports.role = function (powerCreep) {
     if (!powerCreep.ticksToLive) return;

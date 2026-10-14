@@ -380,12 +380,10 @@ function liveColonyLink(id) {
 
 function colonyControllerPadDump(colony) {
     if (!colony || !colony.controller || colony.controller.level >= 8) return null;
+    // Hub manager is 0-MOVE on the hub. It can fill a controller link, not
+    // the container. RCL5 has two link slots (hub + source), so skipping the
+    // pad here left the upgrade container empty on a full storage.
     if (liveColonyLink(colony.memory && colony.memory.controllerLink)) return null;
-    try {
-        if (liveColonyLink(colony.memory && colony.memory.hubLink)
-            && require('spawnHub').hasLiveHubManager(colony)) return null;
-    } catch (e) { /* spawnHub optional at boot */
-    }
     const pad = global.resolveControllerContainer && global.resolveControllerContainer(colony);
     if (!pad || !pad.store || pad.store.getFreeCapacity(RESOURCE_ENERGY) <= 0) return null;
     return pad;
