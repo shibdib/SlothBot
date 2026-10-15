@@ -18,6 +18,7 @@ const {
     colonyControllerPadDump, resolveColonyWarehouse, shouldPreferControllerPad,
 } = require('spawnFlow');
 const {findYieldDirection, markMoveBlocked} = require('pathTraffic');
+const {stepInlandOffExit} = require('pathFormation');
 
 class RoleRemoteHauler {
     constructor(creep) {
@@ -148,9 +149,17 @@ class RoleRemoteHauler {
     }
 
     findResource() {
-        vacateHarvestPad(this.creep);
         const other = this.memory.other || (this.memory.other = {});
         const remoteRoom = other.remoteRoom;
+        // Portal tile in dest: PathFinder from 0/49 re-exits, and borderCheck
+        // lets loaded haulers sit here because destination is the colony.
+        if (remoteRoom && this.room.name === remoteRoom && this.creep.pos.isExit()) {
+            if (stepInlandOffExit(this.creep)) {
+                markMoveBlocked(this.creep);
+                return true;
+            }
+        }
+        vacateHarvestPad(this.creep);
         if (remoteRoom && this.room.name !== remoteRoom) {
             if (remoteCombatBlocksMining(remoteRoom)
                 || skGuardBlocksWork(this.memory.colony, remoteRoom)) {
@@ -395,8 +404,29 @@ function shouldDeliver(creep) {
     // Off dest (including SK flee): any cargo goes home. Do not scoop in the hallway.
     if (!remoteRoom || creep.room.name !== remoteRoom) return true;
     if (ttlTooLowToWait(creep)) return true;
+    // Just entered / still walking to the pad: finish the approach before
+    // dumping a trickle home from the portal.
+    if (!nearAssignment(creep)) return false;
     // Source empty / no pile: don't sit a regen cycle on a half load.
     return used >= CARRY_CAPACITY && !energyWaitingAtAssignment(creep);
+}
+
+function nearAssignment(creep) {
+    const other = creep.memory.other || {};
+    const container = Game.getObjectById(creep.memory.containerID);
+    if (container && container.pos && container.pos.roomName === creep.room.name
+        && creep.pos.getRangeTo(container) <= 3) return true;
+    if (other.pickupX != null && other.pickupY != null) {
+        const d = Math.max(Math.abs(creep.pos.x - other.pickupX), Math.abs(creep.pos.y - other.pickupY));
+        if (d <= 3) return true;
+    }
+    const harvester = other.harvester && Game.getObjectById(other.harvester);
+    if (harvester && harvester.pos && harvester.pos.roomName === creep.room.name
+        && creep.pos.getRangeTo(harvester) <= 3) return true;
+    const src = other.source && Game.getObjectById(other.source);
+    if (src && src.pos && src.pos.roomName === creep.room.name
+        && creep.pos.getRangeTo(src) <= 3) return true;
+    return false;
 }
 
 function ttlTooLowToWait(creep) {
@@ -427,7 +457,7 @@ function pickupFromAssignedContainer(creep, container) {
     if (creep.pos.getRangeTo(container) > 1) {
         return creep.shibMove(container, {range: 1, maxRooms: 1, maxOps: 800});
     }
-    const pile = nearestEnergyPile(container.pos, creep.room, 1);
+    const pile = nearestEnergyPile(container.pos, creep.room, 2);
     if (pile) {
         creep.memory.energyDestination = pile.id;
         return creep.withdrawResource();
@@ -467,38 +497,65 @@ function energyWaitingAtAssignment(creep) {
     const other = creep.memory.other || {};
     const container = Game.getObjectById(creep.memory.containerID);
     if (container && container.store && container.store[RESOURCE_ENERGY] > 0) return true;
-    if (container && nearestEnergyPile(container.pos, creep.room, 1)) return true;
+    if (container && energyPileAt(container.pos, creep.room, 1)) return true;
     const harvester = Game.getObjectById(other.harvester);
     if (harvester && harvester.store && harvester.store[RESOURCE_ENERGY] > 0) return true;
-    const piles = creep.room.droppedEnergy;
-    if (!piles || !piles.length) return false;
     const anchor = (container && container.pos)
-        || (other.pickupX != null ? {x: other.pickupX, y: other.pickupY} : null)
-        || (harvester && harvester.pos)
-        || creep.pos;
-    return !!nearestInRange(piles, anchor, 3, 20);
+        || (other.pickupX != null ? {x: other.pickupX, y: other.pickupY, roomName: creep.room.name} : null)
+        || (harvester && harvester.pos);
+    if (anchor && energyPileAt(anchor, creep.room, 3)) return true;
+    return false;
 }
 
 function pileAtAssignment(creep, other, harvester) {
-    const piles = creep.room.droppedEnergy;
-    if (!piles || !piles.length) return null;
     if (harvester && harvester.pos && harvester.pos.roomName === creep.room.name) {
-        const hit = nearestInRange(piles, harvester.pos, 1);
+        const hit = energyPileAt(harvester.pos, creep.room, 2);
         if (hit) return hit;
     }
     if (other && other.pickupX != null && other.pickupY != null) {
-        return nearestInRange(piles, {x: other.pickupX, y: other.pickupY}, 1);
+        return energyPileAt({x: other.pickupX, y: other.pickupY, roomName: creep.room.name}, creep.room, 2);
     }
     const src = other && other.source && Game.getObjectById(other.source);
     if (src && src.pos && src.pos.roomName === creep.room.name) {
-        return nearestInRange(piles, src.pos, 1);
+        return energyPileAt(src.pos, creep.room, 2);
     }
     return null;
 }
 
-function nearestEnergyPile(pos, room, range) {
+/** Pad overflow in SK rooms is filtered out of room.droppedEnergy. */
+function energyPileAt(pos, room, range) {
     if (!pos || !room) return null;
-    return nearestInRange(room.droppedEnergy, pos, range);
+    const roomName = pos.roomName || room.name;
+    if (roomName !== room.name) return null;
+    const x = pos.x;
+    const y = pos.y;
+    if (x == null || y == null) return null;
+    const lookRange = range || 0;
+    let best = null;
+    let bestR = lookRange + 1;
+    for (let dx = -lookRange; dx <= lookRange; dx++) {
+        for (let dy = -lookRange; dy <= lookRange; dy++) {
+            const d = Math.max(Math.abs(dx), Math.abs(dy));
+            if (d >= bestR) continue;
+            const tx = x + dx;
+            const ty = y + dy;
+            if (tx < 0 || tx > 49 || ty < 0 || ty > 49) continue;
+            const stuff = room.lookForAt(LOOK_RESOURCES, tx, ty);
+            if (!stuff || !stuff.length) continue;
+            for (let i = 0; i < stuff.length; i++) {
+                const r = stuff[i];
+                if (r.resourceType !== RESOURCE_ENERGY || !(r.amount > 0)) continue;
+                best = r;
+                bestR = d;
+                break;
+            }
+        }
+    }
+    return best;
+}
+
+function nearestEnergyPile(pos, room, range) {
+    return energyPileAt(pos, room, range);
 }
 
 function assignmentAnchor(other, room) {

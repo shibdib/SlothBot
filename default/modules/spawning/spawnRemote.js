@@ -168,7 +168,7 @@ function haulHops(colonyName, dest) {
     return hops;
 }
 
-function maxHaulersForSource(room, dest, keeperYield) {
+function maxHaulersForSource(room, dest, keeperYield, sourceId) {
     if (room.memory.remotePenalty) return 1;
     if (Game.cpu.bucket < BUCKET_MAX * 0.35) return 1;
     const hops = haulHops(room.name, dest);
@@ -181,6 +181,10 @@ function maxHaulersForSource(room, dest, keeperYield) {
     // Keep two on keeper sources even at high overage — one 32-CARRY body
     // cannot clear 13 e/t over a 70-tick walk.
     if (keeperYield && max < 2) max = 2;
+    const src = sourceId && Game.getObjectById(sourceId);
+    if (src && remoteMining.sourceHaulUrgent(src, 1000)) {
+        max = Math.min(max + 1, keeperYield ? max + 1 : 4);
+    }
     return max;
 }
 
@@ -739,6 +743,7 @@ function findAssignedRemoteThreat(room, extraRooms) {
 
 function handleReservation(room, remoteName) {
     if (room.level < 4 || isSkRoom(remoteName) || remoteMining.isSectorCenterRoomName(remoteName)) return;
+    if (remoteMining.foreignReservationTicks(remoteName) > 0) return;
     const assigned = (ROOM_REMOTE_TARGETS[room.name] || []).some(s => s.room === remoteName);
     if (!assigned
         && !getCreepCount(undefined, 'remoteHarvester', remoteName)
@@ -1066,7 +1071,7 @@ function handleRemoteHaulers(room) {
         seenKeep.add(sourceId);
         const destIntel = INTEL[dest];
         const keeperYield = remoteMining.isKeeperYieldRoom(dest) || !!(destIntel && destIntel.sk);
-        allowed += maxHaulersForSource(room, dest, keeperYield);
+        allowed += maxHaulersForSource(room, dest, keeperYield, sourceId);
         rankBySource.set(sourceId, remoteHarvesterRank(room, {
             room: dest,
             score: (harvester.memory.other && harvester.memory.other.score) || 0,
@@ -1111,7 +1116,7 @@ function handleRemoteHaulers(room) {
         const destIntel = INTEL[dest];
         const keeperYield = remoteMining.isKeeperYieldRoom(dest) || !!(destIntel && destIntel.sk);
         const maxHaulers = keep.has(sourceId)
-            ? maxHaulersForSource(room, dest, keeperYield)
+            ? maxHaulersForSource(room, dest, keeperYield, sourceId)
             : 1;
         const padBuilt = remoteSourcePadBuilt(sourceId);
         const minCarryPerHauler = remoteHaulerMinCarry(room.level, onRoads, padBuilt);

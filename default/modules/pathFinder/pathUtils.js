@@ -214,6 +214,20 @@ function isOffAssignedRemote(creep) {
     return true;
 }
 
+/**
+ * Room this creep is walking toward. Remote haulers store the colony in
+ * memory.destination; empty ones are going to other.remoteRoom.
+ */
+function creepTravelRoom(creep) {
+    const mem = creep && creep.memory;
+    if (!mem) return undefined;
+    if (mem.role === 'remoteHauler') {
+        const remote = mem.other && mem.other.remoteRoom;
+        if (remote && !(creep.store && creep.store.getUsedCapacity())) return remote;
+    }
+    return mem.destination;
+}
+
 function isParkedWorkTile(creep) {
     const mem = creep && creep.memory;
     if (!mem) return false;
@@ -738,6 +752,7 @@ module.exports = {
     needsTow,
     isParkedWorkTile,
     isOffAssignedRemote,
+    creepTravelRoom,
     isPullSwapBlocker,
     isImmobileBlocker,
     canTowCreep,

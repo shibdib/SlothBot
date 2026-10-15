@@ -39,7 +39,7 @@ const {
     SAME_ROOM_DETOUR_OPS,
 } = require('pathRoute');
 
-const {isSquadCreep, wouldEnterDest, posAfterMove, stepInlandOffExit} = require('pathFormation');
+const {isSquadCreep, wouldEnterDest, posAfterMove, stepInlandOffExit, onExitTile} = require('pathFormation');
 
 /**
  * Claim/reserver TTL gate for *mission* travel only.
@@ -295,6 +295,18 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
         clearShibMove(creep);
         creep.move(options.hopExitDir);
         return true;
+    }
+
+    // Same-room work from a portal tile: PathFinder from 0/49 is incomplete
+    // or re-exits. Step inland before arriving or searching.
+    if (!pathOnly && !options.flee && !options.portal && !options.hopExitDir
+        && !options.sameRoomDetour && origin.roomName === target.roomName
+        && onExitTile(origin)) {
+        if (stepInlandOffExit(creep)) {
+            markMoveBlocked(creep);
+            clearShibMove(creep);
+            return true;
+        }
     }
 
     if (!pathOnly && !options.flee && !options.portal && !(creep.memory && creep.memory.repathing)

@@ -1838,9 +1838,10 @@ function shouldSkipRemotePrune(colonyRoom, remoteName) {
     if (isExitNeighbor(colonyRoom.name, remoteName)) {
         if (INTEL[remoteName].owner && INTEL[remoteName].owner !== MY_USERNAME) return true;
         if (pickColonyForAdjacentRemote(remoteName) !== colonyRoom.name) return true;
-        // Keep a walkable neighbor through a short reservation fight.
-        // A stable foreign reserver is 0 harvest and still counted as assigned.
+        // Keep a walkable neighbor through a short visible reservation fight.
+        // Unvisioned foreign claims cannot be contested and sat on [Er] for hours.
         if (foreignReservationTicks(remoteName) >= 400) return true;
+        if (foreignReservationTicks(remoteName) > 0 && !Game.rooms[remoteName]) return true;
         return false;
     }
     // Transient combat pauses spawn (shouldSkipRemote) but must not drop the
@@ -1909,6 +1910,12 @@ function pruneRoomRemoteTargets(colonyName, colonyRoom) {
             const prefer = preferredColonyForRemote(s.room);
             if (prefer && prefer !== colonyName) keep = false;
         } else if (!isRemoteSourceWorthMining(colonyRoom, s, {assigned: true})) keep = false;
+        else if (!isSkRoomName(s.room) && !isSectorCenterRoomName(s.room)
+            && !hasLiveRemoteWork(colonyName, s.room)
+            && !remoteCombatBlocksMining(s.room)) {
+            // Far paper claims with no workers (E37s11 rm0 rh0/4 d5k for 11h).
+            keep = false;
+        }
         if (keep) {
             kept.push(s);
         } else if (s.source) {
@@ -2571,6 +2578,7 @@ module.exports = {
     remoteSourceStaffCap,
     applyCpuOverageCap,
     cpuOverageThrottle,
+    sourceHaulUrgent,
     pruneRoomRemoteTargets,
     getCandidateRemotesForProbe,
     bootstrapRemoteRoomOnVision,

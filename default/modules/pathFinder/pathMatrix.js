@@ -12,7 +12,7 @@
 const profiler = require('tools.profiler');
 const {MATRIX_CACHE, ROOM_BASE_MATRIX_CACHE} = require('pathState');
 
-const {hashStructures, applyLookObstaclesToMatrix, lookObstacleHash} = require('pathUtils');
+const {hashStructures, applyLookObstaclesToMatrix, lookObstacleHash, creepTravelRoom} = require('pathUtils');
 const {isHomeRoomYieldingSquad, getOccupancyPaint} = require('pathTraffic');
 
 // Terrain never changes. Structure-hash misses used to re-walk 2500 tiles.
@@ -446,7 +446,7 @@ function plainTicks(creep) {
 function leadTicks(creep, roomName) {
     if (!(creep instanceof Creep) || creep.pos.roomName !== roomName) return SK_ROUTE_LEAD;
     const tpt = plainTicks(creep);
-    const dest = creep.memory && creep.memory.destination;
+    const dest = creepTravelRoom(creep) || (creep.memory && creep.memory.destination);
     const x = creep.pos.x;
     const y = creep.pos.y;
     let tiles;
@@ -485,8 +485,12 @@ function onExitEdge(dir, x, y) {
 
 function harvestHole(creep, room) {
     if (!(creep instanceof Creep) || !creep.memory || !room) return null;
-    if (creep.memory.role !== 'remoteHarvester' || creep.memory.destination !== room.name) return null;
-    const id = creep.memory.other && creep.memory.other.source;
+    const role = creep.memory.role;
+    const other = creep.memory.other;
+    const assignedHere = (role === 'remoteHarvester' && creep.memory.destination === room.name)
+        || (role === 'remoteHauler' && other && other.remoteRoom === room.name);
+    if (!assignedHere) return null;
+    const id = other && other.source;
     if (!id) return null;
     const src = Game.getObjectById(id);
     if (!src || !src.pos || src.pos.roomName !== room.name) return null;
@@ -555,7 +559,7 @@ function computeSkAvoid(roomName, creep, options) {
         || (mem && mem.role === 'SKAttacker' && mem.keeper)
         || '';
     const ignoreLair = (mem && mem.role === 'SKAttacker' && mem.lair) || '';
-    const exitDir = exitDirToward(roomName, mem && mem.destination);
+    const exitDir = exitDirToward(roomName, creepTravelRoom(creep) || (mem && mem.destination));
     const hole = room ? harvestHole(creep, room) : null;
 
     if (!room) {
@@ -749,7 +753,11 @@ function skEscapeDirection(creep) {
             if (r < minR) minR = r;
         }
         if (minR <= curMin) continue;
-        const score = minR * 10 + (tile === TERRAIN_MASK_SWAMP ? 0 : 1);
+        let score = minR * 10 + (tile === TERRAIN_MASK_SWAMP ? 0 : 1);
+        const onExit = cx === 0 || cx === 49 || cy === 0 || cy === 49;
+        const nextExit = nx === 0 || nx === 49 || ny === 0 || ny === 49;
+        if (onExit && !nextExit) score += 20;
+        else if (nextExit) score -= 8;
         if (score > bestScore) {
             bestScore = score;
             bestDir = SK_DIRS[d][0];

@@ -27,7 +27,8 @@ const {
     getShibMove,
     pathLeavesForSameRoomTarget,
     pathIsSameRoomDetour,
-    clearTrailerTowState
+    clearTrailerTowState,
+    creepTravelRoom,
 } = require('pathUtils');
 const {findYieldDirection, markMoveBlocked, isTileWalkable} = require('pathTraffic');
 const {stepInlandOffExit, isSquadCreep} = require('pathFormation');
@@ -1903,7 +1904,7 @@ Creep.prototype.borderCheck = function () {
     this.attackInRange();
     this.healInRange(true);
 
-    const dest = this.memory && this.memory.destination;
+    const dest = creepTravelRoom(this);
     // Dest landing is a portal. Sitting here teleports back out.
     // Denial that cannot tank holds the portal on purpose (kite through it).
     // Packed waitFor waves slide via stepOffDestExit — yanking each body

@@ -570,11 +570,34 @@ function energyTarget(room) {
  */
 let funnelCache = {tick: -1, name: null};
 
+function roomHomeReadyForFunnel(room) {
+    if (!room.storage && !room.terminal) return false;
+    const sources = room.sources || [];
+    if (!sources.length) return true;
+    const creeps = room.myCreeps || [];
+    let onPad = 0;
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || c.spawning || !c.memory) continue;
+        if (c.memory.role !== 'stationaryHarvester') continue;
+        if (c.memory.onContainer) onPad++;
+    }
+    if (onPad < sources.length) return false;
+    const urgent = ((typeof CONTAINER_CAPACITY === 'number' && CONTAINER_CAPACITY) || 2000) * 0.5;
+    for (let i = 0; i < sources.length; i++) {
+        const src = sources[i];
+        const pad = src && src.memory && src.memory.container && Game.getObjectById(src.memory.container);
+        if (pad && pad.store && (pad.store[RESOURCE_ENERGY] || 0) >= urgent) return false;
+    }
+    return true;
+}
+
 function roomCanReceiveFunnel(room) {
     if (!room || !room.controller || !room.controller.my) return false;
     if ((room.level || 0) >= 8) return false;
     if (room.memory && room.memory.dangerousAttack) return false;
-    return true;
+    // E57s11 sat fn with h12/20 p4k while terminals dumped 300–500 e/t into full pads.
+    return roomHomeReadyForFunnel(room);
 }
 
 function funnelPickKey(room) {

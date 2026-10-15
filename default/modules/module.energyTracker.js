@@ -927,6 +927,9 @@ function snapshotCoverage() {
                 for (let j = 0; j < list.length; j++) {
                     const s = list[j];
                     if (!s || !s.room) continue;
+                    if (rm.foreignReservationTicks && rm.foreignReservationTicks(s.room) > 0) continue;
+                    if (rm.remoteCombatBlocksMining && rm.remoteCombatBlocksMining(s.room)) continue;
+                    if (rm.skGuardBlocksWork && rm.skGuardBlocksWork(home, s.room)) continue;
                     let n = neededFn(room, s);
                     if (!(n > 0) || !isFinite(n)) n = 1;
                     const keeper = rm.isKeeperYieldRoom && rm.isKeeperYieldRoom(s.room);

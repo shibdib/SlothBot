@@ -142,10 +142,7 @@ class DefenseManager {
             return;
         }
 
-        const allies = room.creeps.filter(c =>
-            c.owner && typeof FRIENDLIES !== 'undefined' && FRIENDLIES.includes(c.owner.username) && !c.my
-        );
-        if (!allies.length) {
+        if (!roomHasFriendlyVisitor(room)) {
             setRampartsPublic(room, ramparts, false);
             return;
         }
@@ -156,13 +153,15 @@ class DefenseManager {
         for (let i = 0; i < hostiles.length; i++) {
             fp += hostiles[i].pos.x + 'x' + hostiles[i].pos.y + ',';
         }
-        if (room._rampartAccessState === 'mixed' && room._rampartMixedFp === fp
-            && room._rampartAccessCount === ramparts.length) {
+        const store = rampartAccessStore(room);
+        const layoutFp = rampartLayoutFp(room, ramparts);
+        if (store.state === 'mixed' && store.mixedFp === fp && store.fp === layoutFp) {
             return;
         }
-        room._rampartAccessState = 'mixed';
-        room._rampartMixedFp = fp;
-        room._rampartAccessCount = ramparts.length;
+        store.state = 'mixed';
+        store.mixedFp = fp;
+        store.fp = layoutFp;
+        store.at = Game.time;
         const close = new Set();
         const rampMap = towers.structurePosMap(ramparts, room, '_rampartPosMap');
         for (let i = 0; i < hostiles.length; i++) {
@@ -312,23 +311,49 @@ class DefenseManager {
     }
 }
 
+const RAMPART_ACCESS_REFRESH = 50;
+
+function rampartAccessStore(room) {
+    const heap = (typeof global.roomHeap === 'function') ? global.roomHeap(room.name) : null;
+    if (!heap) return room._rampartAccessStore || (room._rampartAccessStore = {});
+    return heap.rampartAccess || (heap.rampartAccess = {});
+}
+
+function rampartLayoutFp(room, ramparts) {
+    const structs = room.structures;
+    const sites = room.constructionSites;
+    return (ramparts ? ramparts.length : 0) + ':' + (structs ? structs.length : 0) + ':' + (sites ? sites.length : 0);
+}
+
+function roomHasFriendlyVisitor(room) {
+    if (typeof FRIENDLIES === 'undefined' || !FRIENDLIES || !FRIENDLIES.length) return false;
+    const creeps = room.creeps;
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (c && c.owner && !c.my && FRIENDLIES.includes(c.owner.username)) return true;
+    }
+    return false;
+}
+
 function obstaclePosSet(room) {
-    if (room._obstaclePosTick === Game.time && room._obstaclePosSet) return room._obstaclePosSet;
-    const set = new Set();
+    const store = rampartAccessStore(room);
     const structs = room.structures || [];
+    const sites = room.constructionSites || [];
+    const fp = structs.length + ':' + sites.length;
+    if (store.obsFp === fp && store.obsSet) return store.obsSet;
+    const set = new Set();
     for (let i = 0; i < structs.length; i++) {
         const s = structs[i];
         if (!s || !s.pos) continue;
         if (OBSTACLE_OBJECT_TYPES.includes(s.structureType)) set.add(s.pos.x + 'x' + s.pos.y);
     }
-    const sites = room.constructionSites || [];
     for (let i = 0; i < sites.length; i++) {
         const s = sites[i];
         if (!s || !s.pos) continue;
         if (OBSTACLE_OBJECT_TYPES.includes(s.structureType)) set.add(s.pos.x + 'x' + s.pos.y);
     }
-    room._obstaclePosTick = Game.time;
-    room._obstaclePosSet = set;
+    store.obsFp = fp;
+    store.obsSet = set;
     return set;
 }
 
@@ -338,15 +363,21 @@ function rampartCoversObstacle(room, rampart) {
 
 function setRampartsPublic(room, ramparts, wantPublic) {
     const state = wantPublic ? 'open' : 'closed';
-    if (room._rampartAccessState === state && room._rampartAccessCount === ramparts.length) return;
+    const store = rampartAccessStore(room);
+    const fp = rampartLayoutFp(room, ramparts);
+    if (store.state === state && store.fp === fp && store.at && store.at + RAMPART_ACCESS_REFRESH > Game.time) {
+        return;
+    }
     for (let i = 0; i < ramparts.length; i++) {
         const rampart = ramparts[i];
         let publicNow = wantPublic;
         if (publicNow && rampartCoversObstacle(room, rampart)) publicNow = false;
         if (rampart.isPublic !== publicNow) rampart.setPublic(publicNow);
     }
-    room._rampartAccessState = state;
-    room._rampartAccessCount = ramparts.length;
+    store.state = state;
+    store.fp = fp;
+    store.at = Game.time;
+    store.mixedFp = undefined;
 }
 
 profiler.registerClass(DefenseManager, 'DefenseManager');
