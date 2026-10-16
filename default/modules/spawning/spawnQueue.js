@@ -12,7 +12,7 @@ const {roomInSpawnRecovery, isRecoverySpawnRole} = require('bodyHelpers');
 const {roleNamePrefix} = require('prototype.creep');
 
 let queueCache = {};
-const QUEUE_BODY_TTL = 5;
+const QUEUE_BODY_TTL = 20;
 
 function miscCacheSegment(misc) {
     if (!misc || !Object.keys(misc).length) return '';

@@ -78,6 +78,8 @@ function updateCreepCountCache() {
     const keyCache = CREEP_COUNT_CACHE.keysByName || (CREEP_COUNT_CACHE.keysByName = {});
     const gen = (CREEP_COUNT_CACHE.keyGen || 0) + 1;
     CREEP_COUNT_CACHE.keyGen = gen;
+    const remoteScan = {};
+    CREEP_COUNT_CACHE.remoteScan = remoteScan;
 
     for (const name in Game.creeps) {
         const creep = Game.creeps[name];
@@ -86,6 +88,7 @@ function updateCreepCountCache() {
         // SKAttacker restaff until the old body reached a spawn.
         if (creep.memory.recycling) continue;
         processCreepForCache(counts, creep, keyCache, gen);
+        indexRemoteCreep(remoteScan, creep);
         if (creep.memory.role === 'remoteHarvester') {
             const sourceId = creep.memory.other && creep.memory.other.source;
             if (sourceId) harvesterBySource[sourceId] = creep;
@@ -109,6 +112,49 @@ function getRemoteHarvesterForSource(sourceId) {
     if (!sourceId) return undefined;
     updateCreepCountCache();
     return CREEP_COUNT_CACHE.harvesterBySource[sourceId];
+}
+
+function ensureRemoteScanBucket(scan, colony) {
+    let bucket = scan[colony];
+    if (!bucket) {
+        bucket = scan[colony] = {
+            harvesters: [],
+            haulersBySource: {},
+            occupiedSources: new Set(),
+            liveRemoteRooms: new Set(),
+        };
+    }
+    return bucket;
+}
+
+function indexRemoteCreep(scan, creep) {
+    const colony = creep.memory.colony;
+    if (!colony) return;
+    const role = creep.memory.role;
+    if (role === 'remoteHarvester') {
+        const bucket = ensureRemoteScanBucket(scan, colony);
+        const source = creep.memory.other && creep.memory.other.source;
+        if (source) {
+            bucket.occupiedSources.add(source);
+            bucket.harvesters.push(creep);
+        }
+        if (creep.memory.destination) bucket.liveRemoteRooms.add(creep.memory.destination);
+    } else if (role === 'reserver' && creep.memory.destination) {
+        ensureRemoteScanBucket(scan, colony).liveRemoteRooms.add(creep.memory.destination);
+    } else if (role === 'remoteHauler') {
+        const other = creep.memory.other;
+        const sid = other && other.source;
+        if (!sid) return;
+        const bucket = ensureRemoteScanBucket(scan, colony);
+        if (!bucket.haulersBySource[sid]) bucket.haulersBySource[sid] = [];
+        bucket.haulersBySource[sid].push(creep);
+        if (other.remoteRoom) bucket.liveRemoteRooms.add(other.remoteRoom);
+    }
+}
+
+function getColonyRemoteCreepScan() {
+    updateCreepCountCache();
+    return CREEP_COUNT_CACHE.remoteScan || {};
 }
 
 function countKeySig(role, room, colony, destination, operation, assignment, waveSize, loadout) {
@@ -311,6 +357,7 @@ function invalidateCreepCountCache() {
 module.exports = {
     getCreepCount,
     getRemoteHarvesterForSource,
+    getColonyRemoteCreepScan,
     creepExpiringSoon,
     getBodyAbilityPower,
     haulerCarryCapacity,

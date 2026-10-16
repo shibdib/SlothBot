@@ -445,6 +445,8 @@ function pruneToStaffCap(colonyName, colonyRoom) {
 let claimIndexTick = -1;
 /** @type {Object.<string, Object.<string, boolean>>} colony -> remote -> true */
 let liveWorkIndex = null;
+/** @type {Object.<string, Object.<string, boolean>>} colony -> remote -> harvester/hauler/SKAttacker */
+let liveStaffIndex = null;
 /** @type {Object.<string, Object.<string, boolean>>} remote -> colony -> true (targets or live) */
 let roomOwnersIndex = null;
 /** @type {Object.<string, string>} sourceId -> colony */
@@ -458,6 +460,12 @@ const LIVE_REMOTE_ROLES = {
     SKAttacker: true,
     commodityMiner: true,
 };
+// Paper claims with only a reserver/builder sat in [Er] for hours (E37s11).
+const LIVE_REMOTE_STAFF_ROLES = {
+    remoteHarvester: true,
+    remoteHauler: true,
+    SKAttacker: true,
+};
 
 function markLiveWork(colony, remote) {
     if (!colony || !remote) return;
@@ -467,11 +475,18 @@ function markLiveWork(colony, remote) {
     roomOwnersIndex[remote][colony] = true;
 }
 
+function markLiveStaff(colony, remote) {
+    if (!colony || !remote) return;
+    if (!liveStaffIndex[colony]) liveStaffIndex[colony] = {};
+    liveStaffIndex[colony][remote] = true;
+}
+
 function ensureClaimIndex() {
     if (claimIndexTick === Game.time && liveWorkIndex) return;
     const t0 = Game.cpu.getUsed();
     claimIndexTick = Game.time;
     liveWorkIndex = {};
+    liveStaffIndex = {};
     roomOwnersIndex = {};
     sourceOwnersIndex = {};
 
@@ -484,10 +499,16 @@ function ensureClaimIndex() {
         if (!colony) continue;
         const role = mem.role;
         if (role === 'remoteHauler') {
-            if (mem.other && mem.other.remoteRoom) markLiveWork(colony, mem.other.remoteRoom);
+            if (mem.other && mem.other.remoteRoom) {
+                markLiveWork(colony, mem.other.remoteRoom);
+                markLiveStaff(colony, mem.other.remoteRoom);
+            }
             continue;
         }
-        if (LIVE_REMOTE_ROLES[role] && mem.destination) markLiveWork(colony, mem.destination);
+        if (LIVE_REMOTE_ROLES[role] && mem.destination) {
+            markLiveWork(colony, mem.destination);
+            if (LIVE_REMOTE_STAFF_ROLES[role]) markLiveStaff(colony, mem.destination);
+        }
     }
 
     // Spawn queues
@@ -498,10 +519,16 @@ function ensureClaimIndex() {
             const entry = queue[key];
             if (!entry) continue;
             if (entry.role === 'remoteHauler') {
-                if (entry.other && entry.other.remoteRoom) markLiveWork(colony, entry.other.remoteRoom);
+                if (entry.other && entry.other.remoteRoom) {
+                    markLiveWork(colony, entry.other.remoteRoom);
+                    markLiveStaff(colony, entry.other.remoteRoom);
+                }
                 continue;
             }
-            if (LIVE_REMOTE_ROLES[entry.role] && entry.destination) markLiveWork(colony, entry.destination);
+            if (LIVE_REMOTE_ROLES[entry.role] && entry.destination) {
+                markLiveWork(colony, entry.destination);
+                if (LIVE_REMOTE_STAFF_ROLES[entry.role]) markLiveStaff(colony, entry.destination);
+            }
         }
     }
 
@@ -526,6 +553,11 @@ function ensureClaimIndex() {
 function hasLiveRemoteWork(colonyName, remoteName) {
     ensureClaimIndex();
     return !!(liveWorkIndex[colonyName] && liveWorkIndex[colonyName][remoteName]);
+}
+
+function hasLiveRemoteStaff(colonyName, remoteName) {
+    ensureClaimIndex();
+    return !!(liveStaffIndex[colonyName] && liveStaffIndex[colonyName][remoteName]);
 }
 
 /** Paper claim with no live workers, held only through a foreign reservation. */
@@ -1825,6 +1857,7 @@ function shouldSkipRemotePrune(colonyRoom, remoteName) {
     }
     const isSk = !!(INTEL[remoteName].sk || (global.isSourceKeeperRoomName && global.isSourceKeeperRoomName(remoteName)));
     if (isSk && !(SK_MINING && colonyRoom.level >= SK_MINING_LEVEL)) return true;
+    if (isSk && (colonyRoom.energyCapacityAvailable || 0) < SK_ATTACKER_COST) return true;
     if (isSk) {
         if (!isExitNeighbor(colonyRoom.name, remoteName)) return true;
         if (allyHoldsRemote(remoteName)) return true;
@@ -1906,14 +1939,22 @@ function pruneRoomRemoteTargets(colonyName, colonyRoom) {
         if (shouldSkipRemotePrune(colonyRoom, s.room)) keep = false;
         else if (isExitNeighbor(colonyName, s.room)) {
             if (pickColonyForAdjacentRemote(s.room) !== colonyName) keep = false;
+            else if (!isSkRoomName(s.room)
+                && !hasLiveRemoteStaff(colonyName, s.room)
+                && !remoteCombatBlocksMining(s.room)
+                && foreignReservationTicks(s.room) > 0) {
+                // Adjacent paper behind a foreign reservation. Spawn skips it;
+                // keeping the claim parked E37s11 in [Er] for hours.
+                keep = false;
+            }
         } else if (isRemoteClaimedByOther(colonyName, s.room, s.source)) {
             const prefer = preferredColonyForRemote(s.room);
             if (prefer && prefer !== colonyName) keep = false;
         } else if (!isRemoteSourceWorthMining(colonyRoom, s, {assigned: true})) keep = false;
         else if (!isSkRoomName(s.room) && !isSectorCenterRoomName(s.room)
-            && !hasLiveRemoteWork(colonyName, s.room)
+            && !hasLiveRemoteStaff(colonyName, s.room)
             && !remoteCombatBlocksMining(s.room)) {
-            // Far paper claims with no workers (E37s11 rm0 rh0/4 d5k for 11h).
+            // Far paper with only a reserver/builder still counted as live work.
             keep = false;
         }
         if (keep) {
@@ -2409,6 +2450,7 @@ function obstaclesBlockMining(intel, colonyName, remoteName) {
 }
 
 const SK_UNGUARDED_RECYCLE_TICKS = 100;
+const SK_ATTACKER_COST = 4100;
 const SK_GUARD_DEPENDENT_ROLES = new Set([
     'remoteHarvester', 'remoteHauler', 'remoteBuilder', 'roadBuilder', 'commodityMiner',
 ]);
@@ -2563,6 +2605,8 @@ module.exports = {
     colonyHomeHaulBacklogged,
     hasRemoteSourceDataForColony,
     hasLiveRemoteWork,
+    hasLiveRemoteStaff,
+    SK_ATTACKER_COST,
     isRemoteClaimedByOther,
     claimRemoteForColony,
     stripRemoteFromOtherColonies,

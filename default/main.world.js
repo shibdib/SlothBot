@@ -107,12 +107,11 @@ class World {
         this.powerCreepManager();
         cpuWatch.mark('power');
 
-        // Update HUD -- defer for first few ticks after reset (room + map visuals add up)
+        // Visuals last one tick. Always enter the HUD so room dashboards and
+        // cached map layers can paint; heavy rebuilds throttle themselves.
         {
             const sinceReset = global.ticksSinceLastGlobalReset ? global.ticksSinceLastGlobalReset() : 99;
-            const used = Game.cpu.getUsed();
-            const limit = Game.cpu.limit || 20;
-            if (sinceReset > 5 && used < limit && (Game.cpu.bucket == null || Game.cpu.bucket > 2000)) {
+            if (sinceReset > 5) {
                 this.hudManager();
             }
         }

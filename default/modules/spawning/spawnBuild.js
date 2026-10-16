@@ -8,6 +8,7 @@ const spawnState = require('spawnState');
 const {usableEnergyState} = require('spawnFlow');
 const {getCreepCount} = require('spawnCounts');
 const {ownedSpawnCount, isColonyEarlyRush, roomInSpawnRecovery} = require('bodyHelpers');
+const remoteMining = require('remoteMining');
 const {
     getQueue, generateCreepName, queueCacheKey,
     isWaitForLongbowWave, pickActiveWave, waveSpawnDemand, maxMilitaryReserve,
@@ -231,6 +232,15 @@ const WAVE_FALLBACK_ROLES = new Set(['hauler', 'stationaryHarvester', 'shuttle']
 const ENERGY_HOLD_ROLES = new Set(['SKAttacker']);
 const ENERGY_HOLD_FALLBACK = new Set(['stationaryHarvester', 'hauler', 'shuttle', 'defender']);
 
+function energyHoldFallback(item, room) {
+    if (ENERGY_HOLD_FALLBACK.has(item.role)) return true;
+    // Next-door miners used to starve behind the 4100 hold. Far remotes wait.
+    if (item.role === 'remoteHarvester' && room && item.destination) {
+        return remoteMining.isExitNeighbor(room.name, item.destination);
+    }
+    return false;
+}
+
 function idleReserveCount(room, availableCount, owned, demand, busyWave, waitFor, waveStarted) {
     const cap = maxMilitaryReserve(owned, waitFor);
     let idleCap = Math.min(cap, demand) - busyWave;
@@ -293,18 +303,18 @@ function pickQueueItem(queue, energyLeft, energyCapacity, opts) {
                 waitingOnEnergy = true;
                 break;
             }
-            // SKAttacker is 4100. Hold only when the room can afford to save
-            // for it (state 2+). At 0/1 the hold starved local income and
-            // next-door miners while energy trickled in.
-            if (ENERGY_HOLD_ROLES.has(item.role) && opts.room
-                && usableEnergyState(opts.room) >= 2) {
+            // SKAttacker is 4100. Hold at every energy state so cheap remotes
+            // cannot drain the pad. Notify eN includes batteries; usableState
+            // 0/1 rooms with assigned SK never reached 4100 and sat ska0/skn12.
+            // Local SH/hauler/shuttle/defender and next-door miners still spawn.
+            if (ENERGY_HOLD_ROLES.has(item.role) && opts.room) {
                 holdForEnergy = true;
                 waitingOnEnergy = true;
                 continue;
             }
             continue;
         }
-        if (holdForEnergy && !ENERGY_HOLD_FALLBACK.has(item.role)) continue;
+        if (holdForEnergy && !energyHoldFallback(item, opts.room)) continue;
         return {item, cost, waitingOnEnergy: false};
     }
     return {item: null, cost: 0, waitingOnEnergy};

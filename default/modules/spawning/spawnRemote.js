@@ -6,7 +6,7 @@
 
 const spawnState = require('spawnState');
 const {getFlowContext, usableEnergyState} = require('spawnFlow');
-const {getCreepCount, creepExpiringSoon, haulerCarryCapacity} = require('spawnCounts');
+const {getCreepCount, creepExpiringSoon, haulerCarryCapacity, getColonyRemoteCreepScan} = require('spawnCounts');
 const {queueCreepIfNeeded, queueCreep} = require('spawnQueue');
 const {
     routeHasBuiltRoads,
@@ -101,7 +101,8 @@ function isSkRoom(roomName) {
 }
 
 function skMiningAllowed(room) {
-    return SK_MINING && room.level >= SK_MINING_LEVEL;
+    return SK_MINING && room.level >= SK_MINING_LEVEL
+        && (room.energyCapacityAvailable || 0) >= remoteMining.SK_ATTACKER_COST;
 }
 
 function noteSpent(tag, room, start) {
@@ -997,30 +998,9 @@ const colonyRemoteCreepScan = {};
 function scanColonyRemoteCreeps() {
     if (colonyRemoteCreepScanTick === Game.time) return;
     colonyRemoteCreepScanTick = Game.time;
+    const scan = getColonyRemoteCreepScan();
     for (const key in colonyRemoteCreepScan) delete colonyRemoteCreepScan[key];
-    for (const name in Game.creeps) {
-        const c = Game.creeps[name];
-        if (!c.my || !c.memory.colony || c.memory.recycling) continue;
-        const colony = c.memory.colony;
-        if (!colonyRemoteCreepScan[colony]) {
-            colonyRemoteCreepScan[colony] = {
-                harvesters: [], haulersBySource: {}, occupiedSources: new Set(), liveRemoteRooms: new Set(),
-            };
-        }
-        const bucket = colonyRemoteCreepScan[colony];
-        if (c.memory.role === 'remoteHarvester') {
-            if (c.memory.other && c.memory.other.source) bucket.occupiedSources.add(c.memory.other.source);
-            if (c.memory.destination) bucket.liveRemoteRooms.add(c.memory.destination);
-            if (c.memory.other && c.memory.other.source) bucket.harvesters.push(c);
-        } else if (c.memory.role === 'reserver' && c.memory.destination) {
-            bucket.liveRemoteRooms.add(c.memory.destination);
-        } else if (c.memory.role === 'remoteHauler' && c.memory.other && c.memory.other.source) {
-            const sid = c.memory.other.source;
-            if (!bucket.haulersBySource[sid]) bucket.haulersBySource[sid] = [];
-            bucket.haulersBySource[sid].push(c);
-            if (c.memory.other.remoteRoom) bucket.liveRemoteRooms.add(c.memory.other.remoteRoom);
-        }
-    }
+    for (const colony in scan) colonyRemoteCreepScan[colony] = scan[colony];
     for (const colony in CREEP_QUEUES) {
         if (!colonyRemoteCreepScan[colony]) {
             colonyRemoteCreepScan[colony] = {

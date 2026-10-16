@@ -64,6 +64,8 @@ const PORTAL_CIRCLE = {radius: 2.5, fill: '#00ffff', opacity: 0.65};
 const LOOT_CIRCLE = {radius: 2.2, fill: '#FFD700', opacity: 0.75};
 
 let _MapVisuals;
+let _lastStaticBuild = 0;
+let _roomHudCache = {};
 let _centerPosCache = {};
 let _lastMapCapLog = 0;
 let _ownedXYCache = {tick: 0, roomsKey: '', xy: []};
@@ -98,16 +100,31 @@ class HUD {
         if (!Memory.tickInfo) return;
 
         if (Memory._mapVisuals !== undefined) delete Memory._mapVisuals;
-        this._empireReadiness = state.EMPIRE_READINESS || getEmpireReadiness();
-        this._opCount = this.countMilitaryOps();
+
+        const used = Game.cpu.getUsed();
+        const limit = Game.cpu.limit || 20;
+        const bucket = Game.cpu.bucket;
+        // Room visuals last one tick. Rebuild when we have spare CPU; otherwise
+        // replay the last dashboard so the panel does not blink off.
+        const persistRoomHud = used >= limit || (bucket != null && bucket < 2000);
 
         this.updateGCLData();
+        if (!persistRoomHud) {
+            this._empireReadiness = state.EMPIRE_READINESS || getEmpireReadiness();
+            this._opCount = this.countMilitaryOps();
+        }
 
-        for (const roomName of this.getOwnedRooms()) {
+        const owned = this.getOwnedRooms();
+        const stillOwned = {};
+        for (const roomName of owned) {
+            stillOwned[roomName] = 1;
             const room = Game.rooms[roomName];
             if (!room) continue;
             this.updateRCLData(room);
-            this.renderDashboard(room);
+            this.paintRoomDashboard(room, persistRoomHud);
+        }
+        for (const name in _roomHudCache) {
+            if (!stillOwned[name]) delete _roomHudCache[name];
         }
 
         try {
@@ -256,6 +273,27 @@ class HUD {
         room.visual.rect(x, barY, width, barH, {fill: '#141c26', opacity: 0.95});
         const fillW = width * (clamped / 100);
         if (fillW > 0) room.visual.rect(x, barY, fillW, barH, {fill: color, opacity: 0.72});
+    }
+
+    paintRoomDashboard(room, persistOnly) {
+        if (persistOnly) {
+            const cached = _roomHudCache[room.name];
+            if (cached) room.visual.import(cached);
+            return;
+        }
+        let before = '';
+        try {
+            before = room.visual.export() || '';
+        } catch (e) {
+            before = '';
+        }
+        this.renderDashboard(room);
+        try {
+            const after = room.visual.export() || '';
+            _roomHudCache[room.name] = after.length >= before.length ? after.substring(before.length) : after;
+        } catch (e) {
+            delete _roomHudCache[room.name];
+        }
     }
 
     renderDashboard(room) {
@@ -654,12 +692,18 @@ class HUD {
         }
 
         // Import/rebuild static first. Import failure must not skip live owned/ops.
+        // Rebuild is deferred while CPU/bucket is tight so the map still paints
+        // from the last good export instead of going blank for a tick.
+        const cpuTight = Game.cpu.getUsed() >= (Game.cpu.limit || 20);
+        const bucketLow = bucket != null && bucket < 2000;
+        const stale = !_MapVisuals || (currentTime - _lastStaticBuild >= STATIC_REFRESH);
+        const refreshStatic = stale && (!_MapVisuals || (!cpuTight && !bucketLow));
         try {
-            const refreshStatic = !_MapVisuals || currentTime % STATIC_REFRESH === 0;
             if (refreshStatic) {
                 this.renderOwnedStatic(myRooms);
-                if (bucket >= 2000 && underBudget()) this.renderRemoteLinks(myRooms);
-                if (bucket >= 2000 && underBudget()) {
+                const full = !cpuTight && !bucketLow;
+                if (full && underBudget()) this.renderRemoteLinks(myRooms);
+                if (full && underBudget()) {
                     const ownedXY = getOwnedXY(myRooms);
                     const nearbySet = buildNearbySet(ownedXY, NEARBY_RANGE);
                     const lists = this.collectMapIntel(nearbySet, ownedXY);
@@ -674,6 +718,8 @@ class HUD {
                     if (underBudget()) this.renderScoutDots(nearbySet, lists.nearby, lists.far, currentTime);
                 }
                 _MapVisuals = Game.map.visual.export();
+                // Owned-only paints stay stale so the next spare tick rebuilds intel.
+                _lastStaticBuild = full ? currentTime : currentTime - STATIC_REFRESH;
             } else if (_MapVisuals) {
                 Game.map.visual.import(_MapVisuals);
             }
@@ -691,11 +737,11 @@ class HUD {
             return;
         }
 
-        if (bucket < 2000) return;
+        if (bucketLow) return;
         try {
             if (underBudget()) this.renderThreatsLive(currentTime);
             if (underBudget()) this.renderPowerLive(currentTime);
-            if (bucket >= 3000 && underBudget()) this.renderCreepTrails();
+            if (!cpuTight && bucket >= 3000 && underBudget()) this.renderCreepTrails();
         } catch (e) {
             logMapError('live-extra', e);
         }

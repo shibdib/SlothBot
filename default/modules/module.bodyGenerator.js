@@ -20,6 +20,7 @@ const siegeBoosts = require('bodySiegeBoosts');
 
 let bodyCache = {};
 let _bodyCacheTick = -1;
+const BODY_CACHE_FLUSH = 50;
 
 const INCOME_BODY_ROLES = {
     drone: true,
@@ -117,6 +118,7 @@ class ModuleBodyGenerator {
 
     getCacheKey() {
         const trendBucket = Math.round(this.trend);
+        const incomeBucket = Math.round(this.spareIncome);
         const dutyBucket = Math.round(this.upgraderDuty * 10);
         const energyState = usableEnergyState(this.room);
         const reboot = this.creepInfo && this.creepInfo.other && this.creepInfo.other.reboot;
@@ -131,7 +133,7 @@ class ModuleBodyGenerator {
             const sid = this.creepInfo && this.creepInfo.other && this.creepInfo.other.source;
             bootstrapFlag = remoteSourcePadBuilt(sid) ? 'pad' : 'drop';
         }
-        return `${this.energyAmount}.${this.role}.${this.spareIncome}.${trendBucket}.${dutyBucket}.${energyState}.${rebootString}.${recoveryString}.${bootstrapFlag}.${stableCreepInfoKey(this.creepInfo)}`;
+        return `${this.energyAmount}.${this.role}.${incomeBucket}.${trendBucket}.${dutyBucket}.${energyState}.${rebootString}.${recoveryString}.${bootstrapFlag}.${stableCreepInfoKey(this.creepInfo)}`;
     }
 
     buildRoleParts() {
@@ -145,7 +147,7 @@ class ModuleBodyGenerator {
     }
 
     generateBody() {
-        if (_bodyCacheTick !== Game.time) {
+        if (_bodyCacheTick === -1 || Game.time - _bodyCacheTick >= BODY_CACHE_FLUSH) {
             _bodyCacheTick = Game.time;
             bodyCache = {};
         }
