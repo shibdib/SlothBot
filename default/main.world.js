@@ -290,6 +290,10 @@ class World {
     colonyManager() {
         const rooms = shuffle([...MY_ROOMS]); // Cache rooms to avoid global lookups
         spawning.resolvePendingAssignments();
+        try {
+            require('spawnCounts').primeCreepCounts();
+        } catch (e) { /* counts fill on first getCreepCount */
+        }
         // Rooms under the per-room mark threshold. Reported as cols so the
         // phase is their sum, not whatever cheap rooms happened to run last.
         let unmarked = 0;

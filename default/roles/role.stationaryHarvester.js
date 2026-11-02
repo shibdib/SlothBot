@@ -4,6 +4,28 @@
 
 const profiler = require("tools.profiler");
 
+function homeHarvestersBySource(room) {
+    if (room._shBySourceTick === Game.time) return room._shBySource;
+    const map = Object.create(null);
+    const creeps = room.myCreeps;
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || c.spawning || !c.memory || c.memory.role !== 'stationaryHarvester') continue;
+        const sid = (c.memory.other && c.memory.other.source) || c.memory.assignment;
+        if (!sid) continue;
+        const list = map[sid] || (map[sid] = []);
+        list.push(c);
+    }
+    room._shBySourceTick = Game.time;
+    room._shBySource = map;
+    return map;
+}
+
+function homeHarvestersOnSource(room, sourceId) {
+    if (!sourceId) return [];
+    return homeHarvestersBySource(room)[sourceId] || [];
+}
+
 class RoleStationaryHarvester {
     constructor(creep) {
         this.creep = creep;
@@ -46,15 +68,10 @@ class RoleStationaryHarvester {
         const myWork = creep.getActiveBodyparts(WORK);
         const pad = Game.getObjectById(creep.memory.containerID)
             || (source.memory && source.memory.container && Game.getObjectById(source.memory.container));
-        const creeps = this.room.myCreeps;
-        if (!creeps) return false;
-
-        for (let i = 0; i < creeps.length; i++) {
-            const other = creeps[i];
-            if (!other || other.id === creep.id || other.spawning || !other.memory) continue;
-            if (other.memory.role !== 'stationaryHarvester') continue;
-            const sid = (other.memory.other && other.memory.other.source) || other.memory.assignment;
-            if (sid !== sourceId) continue;
+        const peers = homeHarvestersOnSource(this.room, sourceId);
+        for (let i = 0; i < peers.length; i++) {
+            const other = peers[i];
+            if (!other || other.id === creep.id || other.spawning) continue;
             if ((other.ticksToLive || 0) <= myTtl) continue;
             if (other.pos.getRangeTo(source) > 1) continue;
             if (pad && !other.pos.isNearTo(pad) && !other.pos.isEqualTo(pad.pos)) continue;
@@ -187,17 +204,17 @@ class RoleStationaryHarvester {
 
         const claimedByOther = new Set();
         let mySourceStaffed = false;
-        const creeps = this.room.myCreeps;
-        for (let i = 0; i < creeps.length; i++) {
-            const other = creeps[i];
-            if (!other || other.id === creep.id || other.spawning || !other.memory) continue;
-            if (other.memory.role !== 'stationaryHarvester') continue;
-            const sid = (other.memory.other && other.memory.other.source) || other.memory.assignment;
-            if (!sid) continue;
+        const bySource = homeHarvestersBySource(this.room);
+        for (const sid in bySource) {
             claimedByOther.add(sid);
             if (sid !== sourceId) continue;
-            if (other.memory.onContainer) mySourceStaffed = true;
-            else if (mySource && other.pos.getRangeTo(mySource) <= 1) mySourceStaffed = true;
+            const peers = bySource[sid];
+            for (let i = 0; i < peers.length; i++) {
+                const other = peers[i];
+                if (!other || other.id === creep.id) continue;
+                if (other.memory.onContainer) mySourceStaffed = true;
+                else if (mySource && other.pos.getRangeTo(mySource) <= 1) mySourceStaffed = true;
+            }
         }
         if (!mySourceStaffed) return;
         let free;

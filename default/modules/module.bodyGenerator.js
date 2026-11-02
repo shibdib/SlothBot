@@ -153,6 +153,10 @@ class ModuleBodyGenerator {
         }
 
         this.setEnergyAmount();
+        const cap = (this.room && this.room.energyCapacityAvailable) || this.energyAmount;
+        if (this.energyAmount < cap) {
+            this.energyAmount = Math.floor(this.energyAmount / 50) * 50;
+        }
 
         const cacheKey = this.getCacheKey();
         if (bodyCache[cacheKey]) {

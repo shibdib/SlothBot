@@ -56,24 +56,15 @@ function waitForSquadCountsTowardCap(creep) {
     return true;
 }
 
-function resetCountEntry(entry) {
-    entry.count = 0;
-    entry.minTTL = Infinity;
-    entry.bodyLen = 0;
-    entry.minTTLAtDest = Infinity;
-    entry.bodyLenAtDest = 0;
-}
-
 function updateCreepCountCache() {
     const currentTick = Game.time;
     if (CREEP_COUNT_CACHE.tick === currentTick) return;
     const t0 = Game.cpu.getUsed();
 
-    const counts = CREEP_COUNT_CACHE.counts || (CREEP_COUNT_CACHE.counts = {});
-    for (const key in counts) resetCountEntry(counts[key]);
-
-    const harvesterBySource = CREEP_COUNT_CACHE.harvesterBySource || (CREEP_COUNT_CACHE.harvesterBySource = {});
-    for (const sourceId in harvesterBySource) delete harvesterBySource[sourceId];
+    const counts = {};
+    CREEP_COUNT_CACHE.counts = counts;
+    const harvesterBySource = {};
+    CREEP_COUNT_CACHE.harvesterBySource = harvesterBySource;
 
     const keyCache = CREEP_COUNT_CACHE.keysByName || (CREEP_COUNT_CACHE.keysByName = {});
     const gen = (CREEP_COUNT_CACHE.keyGen || 0) + 1;
@@ -98,9 +89,6 @@ function updateCreepCountCache() {
     if (gen % 100 === 0) {
         for (const name in keyCache) {
             if (keyCache[name].gen !== gen) delete keyCache[name];
-        }
-        for (const key in counts) {
-            if (!counts[key].count) delete counts[key];
         }
     }
 
@@ -157,17 +145,25 @@ function getColonyRemoteCreepScan() {
     return CREEP_COUNT_CACHE.remoteScan || {};
 }
 
+function primeCreepCounts() {
+    updateCreepCountCache();
+}
+
 function countKeySig(role, room, colony, destination, operation, assignment, waveSize, loadout) {
     return role + '|' + room + '|' + colony + '|' + destination + '|' + operation + '|' + assignment + '|' + waveSize + '|' + (loadout || '');
 }
 
 function buildCountKeys(role, room, colony, destination, operation, assignment, waveSize, loadout) {
     const keys = [
-        `${role}_${room}_noDest_noOp`,
         `${role}_noDest_noOp_noColony`,
     ];
+    if (!destination || destination === room) {
+        keys.push(`${role}_${room}_noDest_noOp`);
+    }
     if (operation) {
-        keys.push(`${role}_${room}_noDest_${operation}`);
+        if (!destination || destination === room) {
+            keys.push(`${role}_${room}_noDest_${operation}`);
+        }
         keys.push(`${role}_noDest_${operation}`);
     }
     if (assignment) keys.push(`${role}_${assignment}`);
@@ -358,6 +354,7 @@ module.exports = {
     getCreepCount,
     getRemoteHarvesterForSource,
     getColonyRemoteCreepScan,
+    primeCreepCounts,
     creepExpiringSoon,
     getBodyAbilityPower,
     haulerCarryCapacity,
