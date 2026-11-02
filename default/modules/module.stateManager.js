@@ -6,7 +6,7 @@ const profiler = require("tools.profiler");
 const energyTracker = require("module.energyTracker");
 const {isLiveCombatReady, isLiveAuxReady, isRoomStruggling} = require('hcReadiness');
 const {stockpileTarget, rawEnergyTarget, getColonyRole} = require('module.colonyProfile');
-const {ENERGY_ACCRUAL_FLOOR} = require('spawnFlow');
+const {isFlowStressed} = require('spawnFlow');
 const {warehouseAmount} = require('termKeep');
 const LAST_UPDATE = {};
 const ENERGY_TRACKER = {};
@@ -164,7 +164,7 @@ class StateManager {
         const expense = Math.round(snap.expense) + spawnExpense + militarySpawnExpense;
         const spareIncome = income - expense;
         const flowSpare = spareIncome + militarySpawnExpense;
-        const flowStressed = spareIncome < ENERGY_ACCRUAL_FLOOR || trend < -2;
+        const flowStressed = isFlowStressed(room, spareIncome, trend, roomSnap);
 
         // Upgrader duty cycle = avg actual upgrade energy / avg theoretical WORK, both over
         // the same 50-tick window so a recent body resize doesn't skew the ratio. < 1 means

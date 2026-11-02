@@ -1609,9 +1609,9 @@ function colonyHomeHaulBacklogged(room) {
 function shouldProbeNewRemotes(room) {
     const ei = room.energyInfo;
     const energyState = room.energyState || 0;
-    // Overflow + healthy flow: no new remotes. Otherwise keep probing — harvest is
-    // how a room stops being net-negative, and blocking it is a death spiral.
-    if (energyState >= 3 && ei && !ei.flowStressed && (ei.spareIncome || 0) >= ENERGY_ACCRUAL_FLOOR) return false;
+    // Overflow + healthy flow: no new remotes. Spare can be negative from
+    // factory/repair at e3; flowStressed is what means the room is actually poor.
+    if (energyState >= 3 && ei && !ei.flowStressed) return false;
     if (colonyHomeHaulBacklogged(room)) return false;
     return true;
 }
@@ -1664,6 +1664,27 @@ function visHasHostileTower(room) {
 
 function visHasInvaderCore(room) {
     return !!room.invaderCore;
+}
+
+/** Towers/cores are not a short invader wave — paper claims sit in [Er] until dropped. */
+function remotePersistentBlock(remoteName) {
+    const vis = Game.rooms[remoteName];
+    if (vis) return visHasHostileTower(vis) || visHasInvaderCore(vis);
+    const intel = typeof INTEL !== 'undefined' && INTEL[remoteName];
+    return !!(intel && intel.invaderCore && intel.invaderCore > Game.time);
+}
+
+/**
+ * Adjacent paper with no harvester/hauler/SKAttacker (or queue). Keep through a
+ * live invader TTL; drop towers, cores, foreign res, and idle unstaffed neighbors.
+ */
+function adjacentPaperShouldDrop(colonyName, remoteName) {
+    if (!remoteName || isSkRoomName(remoteName)) return false;
+    if (hasLiveRemoteStaff(colonyName, remoteName)) return false;
+    if (remotePersistentBlock(remoteName)) return true;
+    if (foreignReservationTicks(remoteName) > 0) return true;
+    if (remoteCombatBlocksMining(remoteName)) return false;
+    return true;
 }
 
 let combatBlockTick = -1;
@@ -1866,8 +1887,8 @@ function shouldSkipRemotePrune(colonyRoom, remoteName) {
         return false;
     }
     if (allyHoldsRemote(remoteName)) return true;
-    // Next door: keep the assignment. Combat/reservation/leftover bunker walls
-    // pause spawn or send cleaners; they must not drop a walkable-source claim.
+    // Next door: keep the assignment through a short invader TTL. Unstaffed
+    // paper (towers, cores, foreign res, idle) drops in pruneRoomRemoteTargets.
     if (isExitNeighbor(colonyRoom.name, remoteName)) {
         if (INTEL[remoteName].owner && INTEL[remoteName].owner !== MY_USERNAME) return true;
         if (pickColonyForAdjacentRemote(remoteName) !== colonyRoom.name) return true;
@@ -1939,14 +1960,7 @@ function pruneRoomRemoteTargets(colonyName, colonyRoom) {
         if (shouldSkipRemotePrune(colonyRoom, s.room)) keep = false;
         else if (isExitNeighbor(colonyName, s.room)) {
             if (pickColonyForAdjacentRemote(s.room) !== colonyName) keep = false;
-            else if (!isSkRoomName(s.room)
-                && !hasLiveRemoteStaff(colonyName, s.room)
-                && !remoteCombatBlocksMining(s.room)
-                && foreignReservationTicks(s.room) > 0) {
-                // Adjacent paper behind a foreign reservation. Spawn skips it;
-                // keeping the claim parked E37s11 in [Er] for hours.
-                keep = false;
-            }
+            else if (adjacentPaperShouldDrop(colonyName, s.room)) keep = false;
         } else if (isRemoteClaimedByOther(colonyName, s.room, s.source)) {
             const prefer = preferredColonyForRemote(s.room);
             if (prefer && prefer !== colonyName) keep = false;
@@ -2651,6 +2665,7 @@ module.exports = {
     canIngestRemoteSource,
     ensureAdjacentMiningRoute,
     dropRemoteFromColony,
+    adjacentPaperShouldDrop,
     getColonySkRooms,
     getColonySkGuardRooms,
     pruneExcessSkRooms,

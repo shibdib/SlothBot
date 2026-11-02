@@ -6,6 +6,8 @@
 
 /** Energy/tick we try to keep as net surplus even at energyState 3. */
 const ENERGY_ACCRUAL_FLOOR = 10;
+/** Home harvest below this fraction of pot still stresses a stocked room. */
+const HOME_HARVEST_MISS = 0.85;
 
 /**
  * Standing energy in the RCL8 controller link. A 1-WORK upgrader spends 1/tick;
@@ -35,6 +37,19 @@ function upgraderFeedWorkCap(room) {
     const state = usableEnergyState(room);
     if (state <= 0) return UPGRADER_FEED_WORK_POOR;
     if (state === 1) return UPGRADER_FEED_WORK_RECOVERING;
+}
+
+/**
+ * Spare/trend stress only when the room cannot afford its economy. Stocked
+ * rooms spending surplus (factory, repair, haulers) are not stressed; a
+ * stocked room whose home sources sit idle still is.
+ */
+function isFlowStressed(room, spareIncome, trend, homeSnap) {
+    if (!(spareIncome < ENERGY_ACCRUAL_FLOOR || trend < -2)) return false;
+    if (usableEnergyState(room) < 2) return true;
+    if (!homeSnap || !(homeSnap.harvestPot >= 10)) return false;
+    return homeSnap.income < homeSnap.harvestPot * HOME_HARVEST_MISS
+        || (homeSnap.idleSources || 0) >= 1;
 }
 
 /** Per-tick energy state cached by Colony before spawn queues run. */
@@ -87,7 +102,7 @@ function getFlowContext(room) {
         : spareIncome + ((energyInfo && energyInfo.militarySpawnExpense) || 0);
     const flowStressed = energyInfo && typeof energyInfo.flowStressed === 'boolean'
         ? energyInfo.flowStressed
-        : spareIncome < ENERGY_ACCRUAL_FLOOR || trend < -2;
+        : isFlowStressed(room, spareIncome, trend);
     return {
         energyInfo,
         trend,
@@ -483,6 +498,7 @@ function shouldPreferControllerPad(colony, warehouse) {
 
 module.exports = {
     ENERGY_ACCRUAL_FLOOR,
+    isFlowStressed,
     RCL8_CONTROLLER_LINK_TARGET,
     RCL8_CONTROLLER_LINK_MIN,
     UPGRADER_FEED_WORK_POOR,

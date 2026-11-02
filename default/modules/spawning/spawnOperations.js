@@ -861,7 +861,9 @@ function computeAssignmentScore(myRoom, routeDistance, load, isAuxiliary) {
     const ei = myRoom.energyInfo;
     const trend = (ei && ei.trend) || 0;
     const flowSpare = roomMilitaryFlowSpare(myRoom);
-    const flowStressed = flowSpare < 0 || trend < -2;
+    const flowStressed = ei && typeof ei.flowStressed === 'boolean'
+        ? ei.flowStressed
+        : (energyState < 2 && (flowSpare < 0 || trend < -2));
     const stocked = roomStockpileRatio(myRoom) >= 0.8;
     const flowReady = (energyState >= 2 || stocked) && trend >= 0 && flowSpare >= 4;
 

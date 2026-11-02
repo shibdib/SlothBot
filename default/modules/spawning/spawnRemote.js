@@ -507,6 +507,12 @@ function assignNeighborRemotes(room) {
                 break;
             }
         }
+        if (shouldSkipRemote(room, rName)) {
+            if (assigned && remoteMining.adjacentPaperShouldDrop(room.name, rName)) {
+                remoteMining.dropRemoteFromColony(room.name, rName);
+            }
+            continue;
+        }
         if (assigned) continue;
         if (foreignTicks > 0) continue;
         if (remoteMining.colonyHomeHaulBacklogged(room)) continue;

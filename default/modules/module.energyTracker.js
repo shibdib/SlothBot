@@ -1001,6 +1001,11 @@ function remoteLeakReason(name, cov) {
     bits.push('rh' + rhLive + (rhNeed ? '/' + rhNeed : ''));
     const flee = cov.rmFleeByDest && cov.rmFleeByDest[name];
     if (flee) bits.push('fl' + flee);
+    try {
+        const rm = require('remoteMining');
+        if (rm.remoteCombatBlocksMining && rm.remoteCombatBlocksMining(name)) bits.push('cmb');
+    } catch (e) { /* optional */
+    }
     if (!Game.rooms[name]) bits.push('nv');
     const skg = cov.rmSkByDest && cov.rmSkByDest[name];
     if (skg) bits.push('skg');
@@ -1202,8 +1207,19 @@ function paginateMails(tag, items, sep, limit, maxPages) {
     return mails;
 }
 
+function leakRemoteCorrectlyPaused(r) {
+    if (!Game.rooms[r.name]) return true;
+    try {
+        const rm = require('remoteMining');
+        if (rm.foreignReservationTicks && rm.foreignReservationTicks(r.name) > 0) return true;
+        if (r.inc < 1 && rm.remoteCombatBlocksMining && rm.remoteCombatBlocksMining(r.name)) return true;
+    } catch (e) { /* optional */
+    }
+    return false;
+}
+
 function leakRemotes(rates) {
-    const remotes = rates.remotes.filter(r => r.pot >= 5 && r.inc / r.pot < 0.7);
+    const remotes = rates.remotes.filter(r => r.pot >= 5 && r.inc / r.pot < 0.7 && !leakRemoteCorrectlyPaused(r));
     remotes.sort((a, b) => (a.inc / Math.max(1, a.pot)) - (b.inc / Math.max(1, b.pot)));
     return remotes;
 }
