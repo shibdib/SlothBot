@@ -4,7 +4,8 @@
  * 0-MOVE bunker/dynamic-center balancer. Spawns onto hub (0,0) once the
  * hub link is built and never walks. Slot requires adjacent storage, hub
  * link, and spawn (terminal too if one exists). Renews in place unless the
- * body is under the 16-CARRY target. Owns hub-link drain, RCL8 controller maintenance, adjacent spawns,
+ * body is under the 16-CARRY target. Owns hub-link drain, RCL<8 stockpile dump
+ * into the controller link, RCL8 controller maintenance, adjacent spawns,
  * storage↔terminal warehouse (energy, minerals, batteries) when a terminal
  * exists, and surplus nuker / power-spawn energy when those structures are
  * in range. Dynamic rooms often place nuker and power spawn off the hub;
@@ -13,7 +14,7 @@
 
 const profiler = require('tools.profiler');
 const {
-    roomCanFillNuker, roomCanProcessPower, roomHasPositiveFlow, noteNukerEnergyDeposit,
+    roomCanFillNuker, roomCanProcessPower, noteNukerEnergyDeposit,
     RCL8_CONTROLLER_LINK_MIN, towerFillFloor,
 } = require('spawnFlow');
 const RoleLabTech = require('role.labTech');
@@ -310,8 +311,9 @@ class RoleHubManager {
         // runs before link transfers and used to withdraw the hub every tick.
         if (rcl >= 8) return cEnergy < RCL8_CONTROLLER_LINK_MIN;
         if ((this.room.energyState || 0) >= 2) {
-            if (!roomHasPositiveFlow(this.room)) return false;
-            return cEnergy < LINK_CAPACITY * 0.5;
+            // Stockpile dump. Spare is often negative while we burn the pile;
+            // that is the point. Keep the hub charged so the link can forward.
+            return true;
         }
         // Below target: drip so the parked upgrader is not idle on an empty link.
         return cEnergy < 200;
@@ -396,9 +398,9 @@ class RoleHubManager {
     pickup() {
         const hubLink = Game.getObjectById(this.room.memory.hubLink);
         const feedController = this.shouldFeedControllerFromHub(hubLink);
-        // Keep hub stocked while the controller link needs a refill, including
-        // the RCL8 maintenance buffer. Drain it only when spawn needs energy
-        // or that buffer is already full.
+        // Keep hub stocked while it is the controller pump (RCL<8 dump or
+        // RCL8 maintenance). Drain it only when spawn needs energy or that
+        // pump is off.
         if (hubLink && adjacentTo(this.creep, hubLink)
             && (hubLink.store[RESOURCE_ENERGY] || 0) > 0 && !feedController) {
             const task = this.creep.memory.warehouse;

@@ -1314,7 +1314,7 @@ Creep.prototype.locateEnergy = function (room = this.room) {
         }
     }
 
-    if (idx.includeLinks) {
+    if (idx.includeLinks && role !== 'shuttle') {
         const skipHub = role === 'hauler' && idx.hubManaged;
         const hubId = room.memory && room.memory.hubLink;
         for (let i = 0; i < idx.links.length; i++) {

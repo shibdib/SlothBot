@@ -100,10 +100,8 @@ class RoleShuttle {
 
         for (const resource of container.pos.lookFor(LOOK_RESOURCES)) track(resource);
 
-        if (!container.store.getFreeCapacity(RESOURCE_ENERGY)) {
-            for (const resource of this.room.droppedEnergy) {
-                if (resource.pos.getRangeTo(container.pos) <= 1) track(resource);
-            }
+        for (const resource of this.room.droppedEnergy) {
+            if (resource.pos.getRangeTo(container.pos) <= 1) track(resource);
         }
 
         return best;
@@ -123,8 +121,12 @@ class RoleShuttle {
     }
 
     pickup() {
+        const container = this.resolveAssignedContainer();
+
         if (this.creep.memory.energyDestination) {
-            return this.creep.withdrawResource();
+            const dest = Game.getObjectById(this.creep.memory.energyDestination);
+            if (dest && isAssignedPadPickup(dest, container) && this.creep.withdrawResource()) return;
+            this.creep.memory.energyDestination = undefined;
         }
 
         // Attack, or a tower under half: pull storage instead of waiting on the source pad.
@@ -134,7 +136,6 @@ class RoleShuttle {
             return;
         }
 
-        const container = this.resolveAssignedContainer();
         const overflow = this.findContainerOverflowDrop(container);
         if (overflow) {
             this.creep.memory.energyDestination = overflow.id;
@@ -147,12 +148,24 @@ class RoleShuttle {
             this.creep.withdrawResource();
             return;
         }
-        if (this.creep.locateEnergy()) {
-            this.creep.withdrawResource();
-        } else {
-            this.creep.idleFor(this.creep.room.level);
-        }
+
+        // Assigned pad is empty. Do not locateEnergy — that claims hub/controller
+        // links and walks them onto the bunker with a leftover path, so they
+        // never idle and look "leaving" (unbumpable).
+        this.waitIdle();
     }
+
+    waitIdle() {
+        this.creep.memory.energyDestination = undefined;
+        this.creep.idleFor(Math.max(5, this.creep.room.level || 1));
+    }
+}
+
+function isAssignedPadPickup(dest, container) {
+    if (!dest || !container) return false;
+    if (dest.id === container.id) return true;
+    if (dest.resourceType === RESOURCE_ENERGY && dest.pos && dest.pos.getRangeTo(container) <= 1) return true;
+    return false;
 }
 
 function shuttleShouldRefillTowers(room) {

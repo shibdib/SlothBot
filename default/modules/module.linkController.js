@@ -1,7 +1,7 @@
 const profiler = require("tools.profiler");
 const {isControllerAreaLink} = require('planUtils');
 const {
-    ENERGY_ACCRUAL_FLOOR, upgraderFeedWorkCap,
+    upgraderFeedWorkCap,
     RCL8_CONTROLLER_LINK_TARGET, RCL8_CONTROLLER_LINK_MIN,
 } = require('spawnFlow');
 const {isFunnelRoom} = require('module.colonyProfile');
@@ -73,9 +73,8 @@ function buildLinkPolicy(room, hubLink, controllerLink) {
     const downgradeRisk = rcl === 8 && downgradeTicks
         && typeof CONTROLLER_DOWNGRADE !== 'undefined'
         && downgradeTicks < CONTROLLER_DOWNGRADE[8] * 0.25;
-    const spareIncome = (energyInfo && energyInfo.spareIncome) || 0;
-    const spareOk = spareIncome >= ENERGY_ACCRUAL_FLOOR;
     const funnel = isFunnelRoom(room);
+    const dumpToController = rcl < 8 && energyState >= 2;
 
     return {
         upgraderDuty,
@@ -88,13 +87,14 @@ function buildLinkPolicy(room, hubLink, controllerLink) {
         energyState,
         hubSaturated: hubFill >= HUB_OVERFLOW_RATIO,
         needsControllerDrip,
+        dumpToController,
         // RCL8 upgrader is 1 WORK. Keeping that link fed is downgrade prevention,
         // not surplus burning, so spare income and duty do not gate it.
         maintainController: rcl >= 8,
         allowHubToController: (rcl >= 8 && needsControllerDrip) ||
             downgradeRisk ||
             funnel ||
-            (rcl < 8 && energyState >= 2 && spareOk) ||
+            dumpToController ||
             (rcl < 8 && needsControllerDrip),
         allowControllerOverflow: isStockpiling && hubFill >= HUB_OVERFLOW_RATIO && upgraderStarved,
         recycleControllerSurplus: controllerEnergy > controllerTarget && (
@@ -149,9 +149,10 @@ class LinkControl {
         const hubMin = policy.maintainController && policy.needsControllerDrip
             ? RCL8_CONTROLLER_LINK_MIN
             : HUB_DRIP_MIN;
+        const wantControllerFill = policy.needsControllerDrip || policy.dumpToController;
         if (!hubBusy && controllerLink && hubLink && !hubLink.cooldown &&
             policy.allowHubToController &&
-            policy.needsControllerDrip &&
+            wantControllerFill &&
             hubHeld >= hubMin &&
             controllerLink.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
             const remaining = Math.max(0, policy.controllerTarget - policy.controllerEnergy);
@@ -160,7 +161,7 @@ class LinkControl {
                 controllerLink.store.getFreeCapacity(RESOURCE_ENERGY),
                 remaining
             );
-            if (linkSendWorth(send, true) && hubLink.transferEnergy(controllerLink, send) === OK) {
+            if (linkSendWorth(send, policy.needsControllerDrip) && hubLink.transferEnergy(controllerLink, send) === OK) {
                 hubFreeRemaining = hubLink.store.getFreeCapacity(RESOURCE_ENERGY);
                 hubBusy = true;
             }
