@@ -1,0 +1,1508 @@
+/*
+ * PandaScreeps Grafana exporter.
+ *
+ * Reads heap snapshots the bot already computes (energyInfo, energyDiag,
+ * cpuWatch, banker, readiness, ops) and writes numbers-only JSON to a
+ * memory segment. PandaScreeps: source=segment 30 (grafana.pandascreeps.com).
+ * Segment storage keeps the blob out of main Memory stringify.
+ *
+ * Cheap every-tick sample() folds CPU phase deltas, spawn busy, and energy
+ * event spend into a heap window. Expensive keys (roles, minerals, defense,
+ * rclEta, heap) run only on the write tick. Existing keys keep their meaning.
+ *
+ * Console: grafanaStatus()  grafanaTest()
+ */
+
+const profiler = require('tools.profiler');
+const energyTracker = require('module.energyTracker');
+const {getEmpireReadiness} = require('hcReadiness');
+const state = require('hcState');
+
+const ROLE_CODE = {core: 0, frontier: 1, launch: 2, outpost: 3};
+const OP_CODE = {
+    scout: 1, guard: 2, harass: 3, remoteDenial: 4, roomDenial: 5,
+    stronghold: 6, borderPatrol: 7, power: 8, commodity: 9, claim: 10,
+    clean: 11, rebuild: 12,
+};
+const PHASE_CODE = {strip: 1, siege: 2, occupy: 3, claim: 4, hold: 5};
+const MAX_SEGMENT = 99000;
+const HEADROOM = 15;
+const MAX_REMOTES = 40;
+const MAX_TARGETS = 24;
+const HEAP_MB = 1048576;
+const SPAWN_IDLE_TICKS = 300;
+const PIXEL_HOUR = 3600;
+const DOWNGRADE_WARN = 5000;
+const SAFE_MODE_DURATION = typeof CONTROLLER_SAFE_MODE_DURATION === 'number' ? CONTROLLER_SAFE_MODE_DURATION : 20000;
+const EV_ATTACK = typeof EVENT_ATTACK !== 'undefined' ? EVENT_ATTACK : 1;
+const EV_DESTROYED = typeof EVENT_OBJECT_DESTROYED !== 'undefined' ? EVENT_OBJECT_DESTROYED : 2;
+const PHASE_SKIP = {start: 1, end: 1, world: 1, colony: 1, colonies: 1};
+const PHASE_RENAME = {graf: 'stats'};
+const MODULE_NAMES = ['spawning', 'creeps', 'towers', 'links', 'market', 'military', 'planner', 'stats'];
+const COLONY_CPU = [
+    ['_colonyCreepsCpu', 'creeps'],
+    ['_colonySpawnCpu', 'spawning'],
+    ['_colonyDefenseCpu', 'towers'],
+    ['_colonyLinkCpu', 'links'],
+    ['_colonyTermCpu', 'market'],
+];
+const KEY_UNSAFE = /[^A-Za-z0-9_]/g;
+
+const last = {tick: 0, cpu: 0, bytes: 0, skipped: ''};
+
+let mineralWatch = null;
+
+function enabled() {
+    return typeof GRAFANA_STATS !== 'undefined' && !!GRAFANA_STATS;
+}
+
+function segmentId() {
+    const id = typeof GRAFANA_SEGMENT === 'number' ? GRAFANA_SEGMENT : 30;
+    return id >= 0 && id <= 99 ? id : 30;
+}
+
+function interval() {
+    const n = typeof GRAFANA_INTERVAL === 'number' ? GRAFANA_INTERVAL : 20;
+    return n > 0 ? n : 20;
+}
+
+function num(v) {
+    const x = +v;
+    return isFinite(x) ? x : 0;
+}
+
+function round1(v) {
+    return Math.round(num(v) * 10) / 10;
+}
+
+function round4(v) {
+    return Math.round(num(v) * 10000) / 10000;
+}
+
+function keyName(s) {
+    if (s == null || s === '') return 'unknown';
+    const k = String(s).replace(KEY_UNSAFE, '_');
+    return k || 'unknown';
+}
+
+function memG() {
+    if (!Memory._grafana) Memory._grafana = {};
+    return Memory._grafana;
+}
+
+function lastSpawnMap() {
+    if (!global._grafanaLastSpawn) global._grafanaLastSpawn = Object.create(null);
+    return global._grafanaLastSpawn;
+}
+
+function shouldRun() {
+    if (!enabled()) return false;
+    if (Game.time % interval() !== 0) return false;
+    if (global.ticksSinceLastGlobalReset && global.ticksSinceLastGlobalReset() < 10) return false;
+    return true;
+}
+
+function storeEnergy(store, resource) {
+    if (!store) return 0;
+    return num(store[resource]);
+}
+
+function emptyWin() {
+    return {
+        n: 0,
+        lastSample: 0,
+        phases: Object.create(null),
+        spawnBusy: Object.create(null),
+        spawnSlots: Object.create(null),
+        spend: Object.create(null),
+        events: {creepsKilled: 0, creepsLost: 0, structuresLost: 0, safeModeActivated: 0},
+        safeRooms: Object.create(null),
+        transfers: 0,
+    };
+}
+
+function getWin() {
+    if (!global._grafanaWin) global._grafanaWin = emptyWin();
+    const w = global._grafanaWin;
+    if (!w.events) w.events = {creepsKilled: 0, creepsLost: 0, structuresLost: 0, safeModeActivated: 0};
+    if (!w.safeRooms) w.safeRooms = Object.create(null);
+    if (w.transfers == null) w.transfers = 0;
+    return w;
+}
+
+function resetWin() {
+    global._grafanaWin = emptyWin();
+}
+
+function addPhase(win, name, spent) {
+    if (!name || !(spent > 0) || !isFinite(spent)) return;
+    win.phases[name] = (win.phases[name] || 0) + spent;
+}
+
+function spendBag(win, roomName) {
+    let bag = win.spend[roomName];
+    if (!bag) {
+        bag = win.spend[roomName] = {upgrade: 0, build: 0, repair: 0, towers: 0};
+    }
+    return bag;
+}
+
+function sample() {
+    if (!enabled()) return;
+    const win = getWin();
+    if (win.lastSample === Game.time) return;
+
+    const h = global._cpuWatchHeap;
+    if (h && h.tick === Game.time && h.phases) {
+        let prev = 0;
+        for (let i = 0; i < h.phases.length; i++) {
+            const p = h.phases[i];
+            if (!p) continue;
+            const delta = p.spent != null ? p.spent : p.cpu - prev;
+            prev = p.cpu;
+            if (PHASE_SKIP[p.name]) continue;
+            addPhase(win, PHASE_RENAME[p.name] || p.name, delta);
+        }
+    }
+
+    const owned = global.MY_ROOMS;
+    if (owned) {
+        for (let i = 0; i < owned.length; i++) {
+            const name = owned[i];
+            const room = Game.rooms[name];
+            if (!room) continue;
+            for (let j = 0; j < COLONY_CPU.length; j++) {
+                addPhase(win, COLONY_CPU[j][1], room[COLONY_CPU[j][0]]);
+            }
+            const spawns = room.spawns;
+            if (spawns && spawns.length) {
+                let slots = 0;
+                let busy = 0;
+                for (let s = 0; s < spawns.length; s++) {
+                    const spawn = spawns[s];
+                    if (!spawn) continue;
+                    slots++;
+                    if (spawn.spawning) busy++;
+                }
+                if (slots) {
+                    win.spawnSlots[name] = (win.spawnSlots[name] || 0) + slots;
+                    win.spawnBusy[name] = (win.spawnBusy[name] || 0) + busy;
+                    if (busy) lastSpawnMap()[name] = Game.time;
+                }
+            }
+            const flow = energyTracker.snapshot(name).last;
+            if (flow) {
+                const bag = spendBag(win, name);
+                bag.upgrade += num(flow.upg);
+                bag.build += num(flow.bld);
+                bag.repair += num(flow.rpr);
+                bag.towers += num(flow.twr);
+            }
+            const ctrl = room.controller;
+            if (ctrl && ctrl.my && ctrl.safeMode && ctrl.safeMode >= SAFE_MODE_DURATION - 1) {
+                if (!win.safeRooms[name]) {
+                    win.safeRooms[name] = 1;
+                    win.events.safeModeActivated++;
+                }
+            }
+        }
+    }
+
+    for (const rName in Game.rooms) {
+        foldEvents(Game.rooms[rName], win);
+    }
+
+    try {
+        const used = require('termState').usedTerminals;
+        if (used) {
+            for (const k in used) {
+                if (used[k] && used[k].tick === Game.time) win.transfers++;
+            }
+        }
+    } catch (e) { /* boot */
+    }
+
+    win.n++;
+    win.lastSample = Game.time;
+}
+
+function foldEvents(room, win) {
+    if (!room || typeof room.getEventLog !== 'function') return;
+    const events = room.getEventLog();
+    if (!events || !events.length) return;
+    const myHits = Object.create(null);
+    for (let i = 0; i < events.length; i++) {
+        const e = events[i];
+        if (!e || e.event !== EV_ATTACK) continue;
+        const src = Game.getObjectById(e.objectId);
+        if (src && src.my && e.data && e.data.targetId) myHits[e.data.targetId] = 1;
+    }
+    for (let i = 0; i < events.length; i++) {
+        const e = events[i];
+        if (!e || e.event !== EV_DESTROYED || !e.data) continue;
+        if (e.data.type === 'creep') {
+            if (myHits[e.objectId]) win.events.creepsKilled++;
+        } else if (e.data.type) {
+            if (!myHits[e.objectId]) win.events.structuresLost++;
+        }
+    }
+}
+
+function noteCreepDeath(mem) {
+    if (!enabled() || !mem) return;
+    getWin().events.creepsLost++;
+    const dest = mem.destination;
+    if (!dest) return;
+    const g = memG();
+    if (!g.opLoss) g.opLoss = {};
+    g.opLoss[dest] = (g.opLoss[dest] || 0) + 1;
+}
+
+function noteAllyDecline(player, resource) {
+    if (!enabled() || !player || !resource) return;
+    const g = memG();
+    const pk = keyName(player);
+    const rk = keyName(resource);
+    if (!g.reqDeclined) g.reqDeclined = {};
+    if (!g.reqDeclined[pk]) g.reqDeclined[pk] = {};
+    g.reqDeclined[pk][rk] = (g.reqDeclined[pk][rk] || 0) + 1;
+}
+
+function addWatchList(w, list) {
+    if (!list) return;
+    for (let i = 0; i < list.length; i++) {
+        const k = list[i];
+        if (k && k !== RESOURCE_ENERGY) w[k] = 1;
+    }
+}
+
+function getMineralWatch() {
+    if (mineralWatch) return mineralWatch;
+    const w = Object.create(null);
+    addWatchList(w, typeof BASE_MINERALS !== 'undefined' ? BASE_MINERALS : null);
+    if (typeof ALL_BOOSTS !== 'undefined') {
+        addWatchList(w, ALL_BOOSTS);
+    } else {
+        addWatchList(w, typeof TIER_3_BOOSTS !== 'undefined' ? TIER_3_BOOSTS : null);
+        addWatchList(w, typeof TIER_2_BOOSTS !== 'undefined' ? TIER_2_BOOSTS : null);
+        addWatchList(w, typeof TIER_1_BOOSTS !== 'undefined' ? TIER_1_BOOSTS : null);
+        addWatchList(w, typeof BASE_COMPOUNDS !== 'undefined' ? BASE_COMPOUNDS : null);
+    }
+    addWatchList(w, typeof BASE_COMMODITIES !== 'undefined' ? BASE_COMMODITIES : null);
+    addWatchList(w, typeof COMPRESSED_COMMODITIES !== 'undefined' ? COMPRESSED_COMMODITIES : null);
+    mineralWatch = w;
+    return w;
+}
+
+function addStoreMinerals(store, into) {
+    if (!store) return;
+    const watch = getMineralWatch();
+    for (const key in store) {
+        if (!watch[key]) continue;
+        const amt = store[key];
+        if (!(amt > 0)) continue;
+        into[key] = (into[key] || 0) + amt;
+    }
+}
+
+function countKeys(obj) {
+    if (!obj) return 0;
+    let n = 0;
+    for (const _k in obj) n++;
+    return n;
+}
+
+function spawnQueueLen(roomName) {
+    if (typeof CREEP_QUEUES === 'undefined' || !CREEP_QUEUES) return 0;
+    return countKeys(CREEP_QUEUES[roomName]);
+}
+
+function toEnergyEq(resource, amount) {
+    const amt = num(amount);
+    if (!(amt > 0)) return 0;
+    if (resource === RESOURCE_ENERGY) return amt;
+    if (typeof RESOURCE_BATTERY !== 'undefined' && resource === RESOURCE_BATTERY
+        && typeof COMMODITIES !== 'undefined' && COMMODITIES[RESOURCE_ENERGY]) {
+        const def = COMMODITIES[RESOURCE_ENERGY];
+        const bat = def.components && def.components[RESOURCE_BATTERY];
+        if (bat && def.amount) return amt * def.amount / bat;
+    }
+    try {
+        const hist = typeof MARKET_HISTORY !== 'undefined' && MARKET_HISTORY && MARKET_HISTORY[resource];
+        const eHist = MARKET_HISTORY && MARKET_HISTORY[RESOURCE_ENERGY];
+        const p = hist && hist.data && parseFloat(hist.data.avg);
+        const ep = eHist && eHist.data && parseFloat(eHist.data.avg);
+        if (p > 0 && ep > 0) return amt * p / ep;
+    } catch (e) { /* no cache */
+    }
+    return amt;
+}
+
+function utcDay() {
+    return Math.floor(Date.now() / 86400000);
+}
+
+function otherParty(tx, outgoing) {
+    const side = outgoing ? tx.recipient : tx.sender;
+    const name = side && side.username;
+    if (!name) return 'npc';
+    if (typeof MY_USERNAME !== 'undefined' && name === MY_USERNAME) return null;
+    return name;
+}
+
+function bumpRes(bag, player, resource, amount, credits) {
+    let p = bag[player];
+    if (!p) p = bag[player] = {count: 0};
+    p.count++;
+    let r = p[resource];
+    if (!r || typeof r !== 'object') r = p[resource] = {a: 0, c: 0};
+    r.a += amount;
+    if (credits) r.c += credits;
+}
+
+function foldTx(tx, outgoing, g) {
+    if (!tx) return;
+    const other = otherParty(tx, outgoing);
+    if (!other) return;
+    const pk = keyName(other);
+    const rk = keyName(tx.resourceType || 'unknown');
+    const amount = num(tx.amount);
+    const credits = tx.order && tx.order.price ? num(tx.order.price) * amount : 0;
+    const bag = outgoing ? (g.tradeOut || (g.tradeOut = {})) : (g.tradeIn || (g.tradeIn = {}));
+    bumpRes(bag, pk, rk, amount, credits);
+
+    if (outgoing && tx.from && tx.to && amount > 0) {
+        try {
+            const fee = Game.market.calcTransactionCost(amount, tx.from, tx.to);
+            if (!g.energyCost) g.energyCost = {};
+            g.energyCost[pk] = (g.energyCost[pk] || 0) + num(fee);
+        } catch (e) { /* range */
+        }
+    }
+
+    if (tx.order) {
+        const day = utcDay();
+        if (g.dealsDay !== day) {
+            g.dealsDay = day;
+            g.deals = {};
+        }
+        if (!g.deals) g.deals = {};
+        let d = g.deals[rk];
+        if (!d) d = g.deals[rk] = {a: 0, c: 0};
+        d.a += amount;
+        d.c += credits;
+    }
+
+    const isAlly = other !== 'npc' && typeof FRIENDLIES !== 'undefined' && FRIENDLIES.indexOf(other) !== -1;
+    if (!isAlly || tx.order) return;
+    const eq = toEnergyEq(tx.resourceType, amount);
+    if (outgoing) {
+        if (!g.allySent) g.allySent = {};
+        if (!g.allySentEq) g.allySentEq = {};
+        g.allySent[pk] = (g.allySent[pk] || 0) + amount;
+        g.allySentEq[pk] = (g.allySentEq[pk] || 0) + eq;
+        if (!g.reqFulfilled) g.reqFulfilled = {};
+        if (!g.reqFulfilled[pk]) g.reqFulfilled[pk] = {};
+        g.reqFulfilled[pk][rk] = (g.reqFulfilled[pk][rk] || 0) + amount;
+    } else {
+        if (!g.allyRecv) g.allyRecv = {};
+        if (!g.allyRecvEq) g.allyRecvEq = {};
+        g.allyRecv[pk] = (g.allyRecv[pk] || 0) + amount;
+        g.allyRecvEq[pk] = (g.allyRecvEq[pk] || 0) + eq;
+        if (!g.reqFilled) g.reqFilled = {};
+        g.reqFilled[rk] = (g.reqFilled[rk] || 0) + amount;
+        if (!g.reqFillers) g.reqFillers = {};
+        if (!g.reqFillers[rk]) g.reqFillers[rk] = {};
+        g.reqFillers[rk][pk] = (g.reqFillers[rk][pk] || 0) + amount;
+    }
+}
+
+function processTxList(list, idKey, timeKey, outgoing, g) {
+    if (!list || !list.length) return;
+    const lastId = g[idKey];
+    const lastTime = g[timeKey] || 0;
+    let sawLast = !lastId;
+    if (lastId) {
+        for (let i = 0; i < list.length; i++) {
+            if (list[i] && list[i].transactionId === lastId) {
+                sawLast = true;
+                break;
+            }
+        }
+    }
+    const fresh = [];
+    for (let i = 0; i < list.length; i++) {
+        const tx = list[i];
+        if (!tx) continue;
+        if (sawLast) {
+            if (tx.transactionId === lastId) break;
+            fresh.push(tx);
+        } else {
+            if (lastTime && tx.time <= lastTime) break;
+            fresh.push(tx);
+        }
+    }
+    for (let i = fresh.length - 1; i >= 0; i--) foldTx(fresh[i], outgoing, g);
+    if (list[0] && list[0].transactionId) {
+        g[idKey] = list[0].transactionId;
+        g[timeKey] = list[0].time || lastTime;
+    }
+}
+
+function emitTradeSide(src) {
+    const out = Object.create(null);
+    if (!src) return out;
+    for (const player in src) {
+        const p = src[player];
+        if (!p) continue;
+        const rec = {count: num(p.count)};
+        for (const k in p) {
+            if (k === 'count') continue;
+            const r = p[k];
+            if (!r || typeof r !== 'object') continue;
+            rec[k] = {amount: num(r.a), credits: round4(r.c)};
+        }
+        out[player] = rec;
+    }
+    return out;
+}
+
+function processTrades() {
+    const g = memG();
+    const market = Game.market;
+    if (market) {
+        processTxList(market.incomingTransactions, 'txInId', 'txInTime', false, g);
+        processTxList(market.outgoingTransactions, 'txOutId', 'txOutTime', true, g);
+    }
+    const day = utcDay();
+    if (g.dealsDay !== day) {
+        g.dealsDay = day;
+        g.deals = {};
+    }
+}
+
+function reservationTicks(roomName) {
+    const vis = Game.rooms[roomName];
+    const ctrl = vis && vis.controller;
+    if (ctrl && ctrl.reservation) {
+        if (typeof MY_USERNAME !== 'undefined' && ctrl.reservation.username === MY_USERNAME) {
+            return ctrl.reservation.ticksToEnd || 0;
+        }
+        return 0;
+    }
+    const intel = typeof INTEL !== 'undefined' && INTEL[roomName];
+    if (!intel || intel.reservation !== MY_USERNAME) return 0;
+    if (!intel.reservationExpires) return 0;
+    return Math.max(0, intel.reservationExpires - Game.time);
+}
+
+function sendQueueLen(roomName) {
+    try {
+        const ledger = require('termState').ledger;
+        const list = ledger && ledger.plannedTransfers;
+        if (!list) return 0;
+        let n = 0;
+        for (let i = 0; i < list.length; i++) {
+            if (list[i] && list[i].from === roomName) n++;
+        }
+        return n;
+    } catch (e) {
+        return 0;
+    }
+}
+
+function hostileCombatParts(creep) {
+    if (!creep || !creep.body || typeof creep.getActiveBodyparts !== 'function') return 0;
+    return creep.getActiveBodyparts(ATTACK)
+        + creep.getActiveBodyparts(RANGED_ATTACK)
+        + creep.getActiveBodyparts(HEAL)
+        + creep.getActiveBodyparts(WORK);
+}
+
+function opProgress(roomName, op, intel) {
+    const type = op && op.type;
+    if (type === 'claim' || type === 'rebuild') {
+        const room = Game.rooms[roomName];
+        if (room && room.controller && room.controller.my) return 100;
+        return 0;
+    }
+    if (!intel) return 0;
+    if (!intel.owner || intel.owner === MY_USERNAME) return 100;
+    const towers = num(intel.towers);
+    return Math.max(0, Math.min(100, Math.round((1 - Math.min(towers, 6) / 6) * 100)));
+}
+
+function claimInProgress() {
+    const aux = Memory.auxiliaryTargets;
+    if (aux) {
+        for (const k in aux) {
+            const t = aux[k];
+            if (t && (t.type === 'claim' || t.type === 'rebuild')) return k;
+        }
+    }
+    return (Memory.claimTarget && Memory.claimTarget.room) || '';
+}
+
+function claimEtaFor(roomName) {
+    if (!roomName) return 0;
+    for (const n in Game.creeps) {
+        const c = Game.creeps[n];
+        const mem = c && c.memory;
+        if (!mem || (mem.role !== 'claimer' && mem.role !== 'claimAttacker')) continue;
+        if (mem.destination !== roomName) continue;
+        if (c.room && c.room.name === roomName) return 1;
+        if (c.room) return Math.max(1, Game.map.getRoomLinearDistance(c.room.name, roomName) * 50);
+    }
+    const owned = global.MY_ROOMS || [];
+    let min = 99;
+    for (let i = 0; i < owned.length; i++) {
+        const d = Game.map.getRoomLinearDistance(owned[i], roomName);
+        if (d < min) min = d;
+    }
+    return min >= 99 ? 0 : min * 50;
+}
+
+function claimCandidateCount() {
+    const idx = global.INTEL_INDEX;
+    if (idx && idx.claimCandidates && idx.claimCandidates.size) return idx.claimCandidates.size;
+    return 0;
+}
+
+function invaderCoreCount() {
+    const idx = global.INTEL_INDEX;
+    if (idx && idx.invaderCores && idx.invaderCores.size) return idx.invaderCores.size;
+    return 0;
+}
+
+function pixelLastHour() {
+    const ticks = global._grafanaPixelTicks;
+    if (!ticks || !ticks.length) return 0;
+    const cut = Game.time - PIXEL_HOUR;
+    let n = 0;
+    let w = 0;
+    for (let i = 0; i < ticks.length; i++) {
+        if (ticks[i] >= cut) {
+            ticks[w++] = ticks[i];
+            n++;
+        }
+    }
+    ticks.length = w;
+    return n;
+}
+
+function collectLabs(room) {
+    const labs = room && room.labs;
+    if (!labs || !labs.length) return {active: 0, idle: 0};
+    let active = 0;
+    for (let i = 0; i < labs.length; i++) {
+        if (labs[i] && labs[i].cooldown > 0) active++;
+    }
+    return {active, idle: Math.max(0, labs.length - active)};
+}
+
+function collectBoostsReady() {
+    const out = Object.create(null);
+    const list = typeof TIER_3_BOOSTS !== 'undefined' ? TIER_3_BOOSTS : [];
+    if (typeof getResourceTotal !== 'function') return out;
+    for (let i = 0; i < list.length; i++) {
+        const k = list[i];
+        const amt = getResourceTotal(k);
+        if (amt > 0) out[keyName(k)] = amt;
+    }
+    return out;
+}
+
+function collectMyOrders() {
+    const buy = Object.create(null);
+    const sell = Object.create(null);
+    const orders = Game.market && Game.market.orders;
+    if (!orders) return {buy, sell};
+    for (const id in orders) {
+        const o = orders[id];
+        if (!o || (o.remainingAmount || 0) <= 0) continue;
+        const rk = keyName(o.resourceType || 'unknown');
+        const bag = o.type === ORDER_BUY ? buy : sell;
+        let rec = bag[rk];
+        if (!rec) rec = bag[rk] = {remaining: 0, priceSum: 0};
+        rec.remaining += o.remainingAmount || 0;
+        rec.priceSum += num(o.price) * (o.remainingAmount || 0);
+    }
+    const finish = (bag) => {
+        const out = Object.create(null);
+        for (const k in bag) {
+            const rec = bag[k];
+            out[k] = {
+                remaining: rec.remaining,
+                price: rec.remaining ? round4(rec.priceSum / rec.remaining) : 0,
+            };
+        }
+        return out;
+    };
+    return {buy: finish(buy), sell: finish(sell)};
+}
+
+function collectCachedPrices() {
+    const out = Object.create(null);
+    if (typeof MARKET_HISTORY === 'undefined' || !MARKET_HISTORY) return out;
+    for (const res in MARKET_HISTORY) {
+        const row = MARKET_HISTORY[res];
+        if (!row || !row.data) continue;
+        const v = parseFloat(row.data.avg != null ? row.data.avg : row.data.median);
+        if (!isFinite(v) || v <= 0) continue;
+        out[keyName(res)] = {avg: round4(v)};
+    }
+    return out;
+}
+
+function collectDealsToday(g) {
+    const out = Object.create(null);
+    const deals = g && g.deals;
+    if (!deals) return out;
+    for (const k in deals) {
+        const d = deals[k];
+        if (!d) continue;
+        out[k] = {amount: num(d.a), credits: round4(d.c)};
+    }
+    return out;
+}
+
+function collectAllies(g) {
+    const out = Object.create(null);
+    const seen = Object.create(null);
+    const add = (name) => {
+        if (!name || name === MY_USERNAME) return;
+        const pk = keyName(name);
+        if (seen[pk]) return;
+        seen[pk] = 1;
+        const sent = num(g.allySent && g.allySent[pk]);
+        const recv = num(g.allyRecv && g.allyRecv[pk]);
+        const sentEq = num(g.allySentEq && g.allySentEq[pk]);
+        const recvEq = num(g.allyRecvEq && g.allyRecvEq[pk]);
+        out[pk] = {
+            isAlly: 1,
+            sentTotal: sent,
+            receivedTotal: recv,
+            netBalance: round1(recvEq - sentEq),
+        };
+    };
+    if (typeof FRIENDLIES !== 'undefined') {
+        for (let i = 0; i < FRIENDLIES.length; i++) add(FRIENDLIES[i]);
+    }
+    if (g.allySent) for (const k in g.allySent) add(k);
+    if (g.allyRecv) for (const k in g.allyRecv) add(k);
+    return out;
+}
+
+function requestList(user, kind) {
+    const ally = typeof ALLY_HELP_REQUESTS !== 'undefined' && ALLY_HELP_REQUESTS && ALLY_HELP_REQUESTS[user];
+    const list = ally && ally.requests && ally.requests[kind];
+    return Array.isArray(list) ? list : [];
+}
+
+function collectRequestsOut(g) {
+    const out = Object.create(null);
+    const mine = typeof MY_USERNAME !== 'undefined' ? MY_USERNAME : '';
+    const resources = requestList(mine, 'resource');
+    const funnel = requestList(mine, 'funnel');
+    const byRes = Object.create(null);
+    const add = (resource, amount, priority) => {
+        const rk = keyName(resource || RESOURCE_ENERGY);
+        let rec = byRes[rk];
+        if (!rec) rec = byRes[rk] = {open: 0, priority: 0};
+        rec.open += num(amount);
+        const p = num(priority);
+        if (p > rec.priority) rec.priority = p;
+    };
+    for (let i = 0; i < resources.length; i++) {
+        const r = resources[i];
+        if (r) add(r.resourceType, r.amount, r.priority);
+    }
+    for (let i = 0; i < funnel.length; i++) {
+        const r = funnel[i];
+        if (r) add(RESOURCE_ENERGY, r.maxAmount || r.amount, r.priority != null ? r.priority : 1);
+    }
+    for (const rk in byRes) {
+        const rec = byRes[rk];
+        rec.priority = rec.priority > 1 ? 1 : round4(rec.priority);
+        rec.filled = num(g.reqFilled && g.reqFilled[rk]);
+        const fillers = g.reqFillers && g.reqFillers[rk];
+        if (fillers && countKeys(fillers)) rec.fillers = fillers;
+        out[rk] = rec;
+    }
+    out.defense = requestList(mine, 'defense').length;
+    out.attack = requestList(mine, 'attack').length;
+    return out;
+}
+
+function collectRequestsIn(g) {
+    const out = Object.create(null);
+    if (typeof ALLY_HELP_REQUESTS === 'undefined' || !ALLY_HELP_REQUESTS) return out;
+    for (const user in ALLY_HELP_REQUESTS) {
+        if (!user || user === MY_USERNAME) continue;
+        if (typeof FRIENDLIES !== 'undefined' && FRIENDLIES.indexOf(user) === -1) continue;
+        const pk = keyName(user);
+        const rec = Object.create(null);
+        rec.defense = requestList(user, 'defense').length ? 1 : 0;
+        rec.attack = requestList(user, 'attack').length ? 1 : 0;
+        const resources = requestList(user, 'resource');
+        const funnel = requestList(user, 'funnel');
+        const add = (resource, amount, priority) => {
+            const rk = keyName(resource || RESOURCE_ENERGY);
+            let row = rec[rk];
+            if (!row || typeof row !== 'object') row = rec[rk] = {open: 0, priority: 0, fulfilled: 0, declined: 0};
+            row.open += num(amount);
+            const p = num(priority);
+            if (p > row.priority) row.priority = p;
+        };
+        for (let i = 0; i < resources.length; i++) {
+            const r = resources[i];
+            if (r) add(r.resourceType, r.amount, r.priority);
+        }
+        for (let i = 0; i < funnel.length; i++) {
+            const r = funnel[i];
+            if (r) add(RESOURCE_ENERGY, r.maxAmount || r.amount, r.priority != null ? r.priority : 1);
+        }
+        const fulfilled = g.reqFulfilled && g.reqFulfilled[pk];
+        const declined = g.reqDeclined && g.reqDeclined[pk];
+        for (const rk in rec) {
+            if (rk === 'defense' || rk === 'attack') continue;
+            const row = rec[rk];
+            row.priority = row.priority > 1 ? 1 : round4(row.priority);
+            row.fulfilled = num(fulfilled && fulfilled[rk]);
+            row.declined = num(declined && declined[rk]);
+        }
+        out[pk] = rec;
+    }
+    return out;
+}
+
+function pruneOpLoss(assignedTargets) {
+    const g = Memory._grafana;
+    if (!g || !g.opLoss) return;
+    for (const roomName in g.opLoss) {
+        if (!assignedTargets[roomName]) delete g.opLoss[roomName];
+    }
+}
+
+function collectOwned(room, name) {
+    const info = (room && room.energyInfo) || {};
+    const diag = (room && room.energyDiag) || {};
+    const ctrl = room && room.controller;
+    const intel = (typeof INTEL !== 'undefined' && INTEL[name]) || {};
+    const role = ROLE_CODE[diag.colonyRole];
+    let hostiles = 0;
+    try {
+        if (room && room.hostileCreeps) hostiles = room.hostileCreeps.length;
+    } catch (e) {
+        hostiles = 0;
+    }
+    return {
+        energyAvailable: num(room && room.energyAvailable),
+        energyCapacityAvailable: num(room && room.energyCapacityAvailable),
+        storageEnergy: storeEnergy(room && room.storage && room.storage.store, RESOURCE_ENERGY),
+        terminalEnergy: storeEnergy(room && room.terminal && room.terminal.store, RESOURCE_ENERGY),
+        controllerProgress: num(ctrl && ctrl.progress),
+        controllerProgressTotal: num(ctrl && ctrl.progressTotal),
+        controllerLevel: num((ctrl && ctrl.level) || (room && room.level)),
+        income: round1(info.income),
+        expense: round1(info.expense),
+        spare: round1(info.spareIncome),
+        trend: round1(info.trend),
+        harvestPot: round1(info.harvestPot != null ? info.harvestPot : diag.harvestPot),
+        idleSources: num(diag.idleSources),
+        upgrade: round1(info.upgrade),
+        duty: round1(info.upgraderDuty),
+        rawEnergy: Math.round(num(diag.rawEnergy)),
+        stockEnergy: Math.round(num(diag.stockEnergy)),
+        rawPct: num(diag.rawPct),
+        stockPct: num(diag.stockpilePct),
+        energyState: num(room && room.energyState),
+        role: role == null ? 3 : role,
+        combatReady: diag.liveCombatReady ? 1 : 0,
+        auxReady: diag.auxReady ? 1 : 0,
+        struggling: diag.struggling ? 1 : 0,
+        funnel: Memory._funnelRoom === name ? 1 : 0,
+        hub: (Memory._banker && Memory._banker.marketHub === name) ? 1 : 0,
+        threat: num(intel.threatLevel),
+        hostiles: hostiles,
+        towers: room && room.towers ? room.towers.length : 0,
+        upgradeExpense: num(diag.upgradeExpense),
+        spawnExpense: num(diag.spawnExpense),
+        militarySpawnExpense: num(diag.militarySpawnExpense),
+        safeMode: num(ctrl && ctrl.safeMode),
+    };
+}
+
+function collectRoles() {
+    const empire = Object.create(null);
+    const rooms = Object.create(null);
+    const assigned = Object.create(null);
+    let n = 0;
+    for (const name in Game.creeps) {
+        n++;
+        const mem = Game.creeps[name] && Game.creeps[name].memory;
+        if (!mem) continue;
+        if (mem.destination) assigned[mem.destination] = (assigned[mem.destination] || 0) + 1;
+        if (!mem.role) continue;
+        const role = mem.role;
+        empire[role] = (empire[role] || 0) + 1;
+        const colony = mem.colony;
+        if (!colony) continue;
+        let bag = rooms[colony];
+        if (!bag) bag = rooms[colony] = Object.create(null);
+        bag[role] = (bag[role] || 0) + 1;
+    }
+    return {empire, rooms, assigned, n};
+}
+
+function collectDefense(room) {
+    let rampartMin = 0;
+    let rampartSum = 0;
+    let rampartN = 0;
+    let wallMin = 0;
+    let wallN = 0;
+    let backlog = 0;
+    const structs = room && room.structures;
+    if (!structs) return {rampartMin: 0, rampartAvg: 0, wallMin: 0, repairBacklog: 0};
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (!s) continue;
+        const t = s.structureType;
+        if (t === STRUCTURE_RAMPART) {
+            const h = s.hits || 0;
+            if (!rampartN || h < rampartMin) rampartMin = h;
+            rampartSum += h;
+            rampartN++;
+            continue;
+        }
+        if (t === STRUCTURE_WALL) {
+            const h = s.hits || 0;
+            if (!wallN || h < wallMin) wallMin = h;
+            wallN++;
+            continue;
+        }
+        const max = s.hitsMax;
+        if (max > 0 && s.hits < max * 0.5) backlog++;
+    }
+    return {
+        rampartMin,
+        rampartAvg: rampartN ? Math.round(rampartSum / rampartN) : 0,
+        wallMin,
+        repairBacklog: backlog,
+    };
+}
+
+function rateOverWindow(current, prevVal, leveledUp, dt) {
+    if (!(dt > 0) || leveledUp || prevVal == null) return 0;
+    const delta = current - prevVal;
+    if (!(delta > 0)) return 0;
+    return delta / dt;
+}
+
+function cachedEnergyPrice() {
+    try {
+        const cache = typeof MARKET_HISTORY !== 'undefined' && MARKET_HISTORY && MARKET_HISTORY[RESOURCE_ENERGY];
+        if (!cache || !cache.data) return null;
+        const d = cache.data;
+        const v = parseFloat(d.avg != null ? d.avg : d.median);
+        if (!isFinite(v) || v <= 0) return null;
+        return round4(v);
+    } catch (e) {
+        return null;
+    }
+}
+
+function heapUsedMb() {
+    if (!Game.cpu || typeof Game.cpu.getHeapStatistics !== 'function') return null;
+    try {
+        const hs = Game.cpu.getHeapStatistics();
+        if (!hs || hs.used_heap_size == null) return null;
+        return round1(hs.used_heap_size / HEAP_MB);
+    } catch (e) {
+        return null;
+    }
+}
+
+function collectRemote(roomName) {
+    const snap = energyTracker.snapshot(roomName);
+    const intel = (typeof INTEL !== 'undefined' && INTEL[roomName]) || {};
+    const ticks = reservationTicks(roomName);
+    const pot = snap.harvestPot;
+    return {
+        income: round1(snap.income),
+        expense: round1(snap.expense),
+        harvestPot: round1(snap.harvestPot),
+        idleSources: num(snap.idleSources),
+        threat: num(intel.threatLevel),
+        reserved: ticks > 0 ? 1 : 0,
+        reservationTicks: ticks,
+        haulerUtil: pot > 0 ? Math.max(0, Math.min(100, round1(100 * snap.income / pot))) : 0,
+    };
+}
+
+function collectOps(cache, byType, targets, targetCount, military, assigned) {
+    let count = 0;
+    if (!cache) return 0;
+    const lossBag = Memory._grafana && Memory._grafana.opLoss;
+    for (const roomName in cache) {
+        const op = cache[roomName];
+        if (!op) continue;
+        count++;
+        const type = op.type || 'other';
+        byType[type] = (byType[type] || 0) + 1;
+        targetCount.seen[roomName] = 1;
+        if (targetCount.n >= MAX_TARGETS) continue;
+        targetCount.n++;
+        const intel = (typeof INTEL !== 'undefined' && INTEL[roomName]) || {};
+        targets[roomName] = {
+            type: OP_CODE[type] || 0,
+            level: num(op.level),
+            waves: num(op.waves),
+            threat: num(intel.threatLevel),
+            towers: num(intel.towers),
+            mil: military ? 1 : 0,
+            progress: opProgress(roomName, op, intel),
+            assigned: num(assigned && assigned[roomName]),
+            losses: num(lossBag && lossBag[roomName]),
+        };
+    }
+    return count;
+}
+
+function collectCombat(assigned) {
+    const byType = Object.create(null);
+    const targets = Object.create(null);
+    const targetCount = {n: 0, seen: Object.create(null)};
+    const ops = collectOps(Memory.targetRooms, byType, targets, targetCount, true, assigned);
+    const auxOps = collectOps(Memory.auxiliaryTargets, byType, targets, targetCount, false, assigned);
+    pruneOpLoss(targetCount.seen);
+    const camp = Memory._campaign;
+    return {
+        ops,
+        auxOps,
+        byType,
+        targets,
+        campaignPhase: camp && camp.phase ? (PHASE_CODE[camp.phase] || 0) : 0,
+        campaignRooms: camp && camp.rooms && camp.rooms.length ? camp.rooms.length : 0,
+    };
+}
+
+function bankerTotals() {
+    const out = {
+        buyCount: 0, buyAmount: 0, buyCredits: 0,
+        sellCount: 0, sellAmount: 0, sellCredits: 0,
+        energyBuyCredits: 0, energySellCredits: 0,
+    };
+    const stats = Memory._banker && Memory._banker.stats;
+    if (!stats) return out;
+    for (const key in stats) {
+        const s = stats[key];
+        if (!s) continue;
+        if (key.indexOf('buy_') === 0) {
+            out.buyCount += s.count || 0;
+            out.buyAmount += s.amount || 0;
+            out.buyCredits += s.credits || 0;
+            if (key === 'buy_energy') out.energyBuyCredits = s.credits || 0;
+        } else if (key.indexOf('sell_') === 0) {
+            out.sellCount += s.count || 0;
+            out.sellAmount += s.amount || 0;
+            out.sellCredits += s.credits || 0;
+            if (key === 'sell_energy') out.energySellCredits = s.credits || 0;
+        }
+    }
+    return out;
+}
+
+function marketOrders() {
+    let count = 0;
+    let remaining = 0;
+    const orders = Game.market && Game.market.orders;
+    if (!orders) return {count: 0, remaining: 0};
+    for (const id in orders) {
+        const o = orders[id];
+        if (!o) continue;
+        const left = o.remainingAmount || 0;
+        if (left <= 0) continue;
+        count++;
+        remaining += left;
+    }
+    return {count, remaining};
+}
+
+function collectByModule(win) {
+    const n = win.n > 0 ? win.n : 1;
+    const byModule = Object.create(null);
+    for (let i = 0; i < MODULE_NAMES.length; i++) {
+        const name = MODULE_NAMES[i];
+        let sum = win.phases[name] || 0;
+        if (name === 'stats') sum += last.cpu || 0;
+        byModule[name] = round1(sum / n);
+    }
+    for (const name in win.phases) {
+        if (byModule[name] != null) continue;
+        const avg = win.phases[name] / n;
+        if (avg >= 0.05) byModule[name] = round1(avg);
+    }
+    return byModule;
+}
+
+function decorateOwned(rec, name, room, win, roleBag, empireMinerals, prev, empireAlerts) {
+    const n = win.n > 0 ? win.n : 1;
+    const slots = win.spawnSlots[name] || 0;
+    rec.spawnUtil = slots ? round1(100 * (win.spawnBusy[name] || 0) / slots) : 0;
+    rec.spawnQueue = spawnQueueLen(name);
+
+    const level = rec.controllerLevel;
+    const total = rec.controllerProgressTotal;
+    rec.rclPct = (level >= 8 || !(total > 0)) ? 0 : round1(100 * rec.controllerProgress / total);
+    const dt = prev && prev.tick ? Game.time - prev.tick : 0;
+    const prevRcl = prev && prev.rcl && prev.rcl[name];
+    const leveled = !!(prevRcl && prevRcl.l != null && prevRcl.l !== level);
+    const rate = rateOverWindow(rec.controllerProgress, prevRcl && prevRcl.p, leveled, dt);
+    const remain = total - rec.controllerProgress;
+    rec.rclEta = (rec.rclPct > 0 && rate > 0 && remain > 0) ? Math.round(remain / rate) : 0;
+
+    if (roleBag && countKeys(roleBag)) rec.roles = roleBag;
+
+    if (room) {
+        const minerals = Object.create(null);
+        addStoreMinerals(room.storage && room.storage.store, minerals);
+        addStoreMinerals(room.terminal && room.terminal.store, minerals);
+        if (countKeys(minerals)) {
+            rec.minerals = minerals;
+            for (const k in minerals) empireMinerals[k] = (empireMinerals[k] || 0) + minerals[k];
+        }
+        const def = collectDefense(room);
+        rec.defense = {
+            rampartMin: def.rampartMin,
+            rampartAvg: def.rampartAvg,
+            wallMin: def.wallMin,
+        };
+        rec.repairBacklog = def.repairBacklog;
+    } else {
+        rec.defense = {rampartMin: 0, rampartAvg: 0, wallMin: 0};
+        rec.repairBacklog = 0;
+    }
+
+    const spend = win.spend[name];
+    const diag = (room && room.energyDiag) || {};
+    rec.energySpend = {
+        upgrade: round1(spend ? spend.upgrade / n : 0),
+        build: round1(spend ? spend.build / n : 0),
+        repair: round1(spend ? spend.repair / n : 0),
+        spawn: round1(num(diag.spawnExpense) + num(diag.militarySpawnExpense)),
+        towers: round1(spend ? spend.towers / n : 0),
+    };
+
+    let hostileOwner = 0;
+    let hostileParts = 0;
+    let underAttack = room && room.memory && room.memory.dangerousAttack ? 1 : 0;
+    try {
+        const hostiles = room && room.hostileCreeps;
+        if (hostiles) {
+            for (let i = 0; i < hostiles.length; i++) {
+                const h = hostiles[i];
+                const owner = h && h.owner && h.owner.username;
+                if (owner && owner !== 'Invader' && owner !== 'Source Keeper') hostileOwner = 1;
+                const parts = hostileCombatParts(h);
+                hostileParts += parts;
+                if (parts) underAttack = 1;
+            }
+        }
+    } catch (e) { /* vision */
+    }
+    rec.hostileOwner = hostileOwner;
+    rec.hostileParts = hostileParts;
+
+    const ctrl = room && room.controller;
+    const ticksDown = ctrl && ctrl.my ? num(ctrl.ticksToDowngrade) : 0;
+    const nukeN = room && room.nukes ? room.nukes.length : 0;
+    const lastSpawn = lastSpawnMap()[name];
+    const since = global.ticksSinceLastGlobalReset ? global.ticksSinceLastGlobalReset() : 999;
+    const spawnIdle = lastSpawn ? (Game.time - lastSpawn >= SPAWN_IDLE_TICKS ? 1 : 0)
+        : (since >= SPAWN_IDLE_TICKS ? 1 : 0);
+    const controllerDowngrade = (ticksDown > 0 && ticksDown < DOWNGRADE_WARN) ? 1 : 0;
+    const nukeIncoming = nukeN > 0 ? 1 : 0;
+    const lowEnergy = rec.energyState <= 1 ? 1 : 0;
+    const noStorage = room && room.storage ? 0 : 1;
+    rec.alerts = {
+        underAttack,
+        lowEnergy,
+        spawnIdle,
+        noStorage,
+        controllerDowngrade,
+        nukeIncoming,
+    };
+    if (empireAlerts) {
+        if (underAttack) empireAlerts.underAttack++;
+        if (lowEnergy) empireAlerts.lowEnergy++;
+        if (spawnIdle) empireAlerts.spawnIdle++;
+        if (noStorage) empireAlerts.noStorage++;
+        if (controllerDowngrade) empireAlerts.controllerDowngrade++;
+        if (nukeIncoming) empireAlerts.nukeIncoming++;
+        empireAlerts.nukes += nukeN;
+        if (controllerDowngrade) empireAlerts.downgradeRooms++;
+    }
+
+    rec.labs = collectLabs(room);
+    if (room && room.factory) {
+        rec.factory = {
+            level: num(room.factory.level),
+            producing: room.factory.memory && room.factory.memory.producing ? 1 : 0,
+        };
+    }
+    if (room && room.powerSpawn) {
+        const ps = room.powerSpawn;
+        rec.powerSpawn = {
+            processing: ((ps.store[RESOURCE_POWER] || 0) > 0 && (ps.store[RESOURCE_ENERGY] || 0) >= 50) ? 1 : 0,
+        };
+    }
+    rec.terminal = {sendQueue: sendQueueLen(name)};
+}
+
+function snapshotPrev(stats) {
+    const rcl = Object.create(null);
+    const rooms = stats.rooms;
+    if (rooms) {
+        for (const name in rooms) {
+            const r = rooms[name];
+            rcl[name] = {p: r.controllerProgress, l: r.controllerLevel};
+        }
+    }
+    global._grafanaPrev = {
+        tick: Game.time,
+        gclP: stats.gcl.progress,
+        gclL: stats.gcl.level,
+        gplP: stats.gpl.progress,
+        gplL: stats.gpl.level,
+        rcl,
+    };
+}
+
+function collect() {
+    const rooms = Object.create(null);
+    const remotes = Object.create(null);
+    const owned = global.MY_ROOMS || [];
+    const seenRemote = Object.create(null);
+    let remoteCount = 0;
+    let incomeSum = 0;
+    let expenseSum = 0;
+    let spareSum = 0;
+    let stockSum = 0;
+    let rawSum = 0;
+
+    const win = getWin();
+    const roles = collectRoles();
+    const creeps = roles.n;
+    const empireMinerals = Object.create(null);
+    const prev = global._grafanaPrev;
+    const empireAlerts = {
+        underAttack: 0, lowEnergy: 0, spawnIdle: 0, noStorage: 0,
+        controllerDowngrade: 0, nukeIncoming: 0, nukes: 0, downgradeRooms: 0,
+    };
+
+    processTrades();
+
+    for (let i = 0; i < owned.length; i++) {
+        const name = owned[i];
+        const rec = collectOwned(Game.rooms[name], name);
+        decorateOwned(rec, name, Game.rooms[name], win, roles.rooms[name], empireMinerals, prev, empireAlerts);
+        rooms[name] = rec;
+        incomeSum += rec.income;
+        expenseSum += rec.expense;
+        spareSum += rec.spare;
+        stockSum += rec.stockEnergy;
+        rawSum += rec.rawEnergy;
+        if (remoteCount >= MAX_REMOTES) continue;
+        const list = global.ROOM_REMOTE_TARGETS && global.ROOM_REMOTE_TARGETS[name];
+        if (!list) continue;
+        for (let j = 0; j < list.length; j++) {
+            if (remoteCount >= MAX_REMOTES) break;
+            const rName = list[j] && list[j].room;
+            if (!rName || seenRemote[rName] || rooms[rName]) continue;
+            seenRemote[rName] = 1;
+            remoteCount++;
+            remotes[rName] = collectRemote(rName);
+        }
+    }
+
+    let readiness = {};
+    try {
+        readiness = getEmpireReadiness() || {};
+    } catch (e) {
+        readiness = {};
+    }
+    const combat = collectCombat(roles.assigned);
+    const cpu = Game.cpu;
+    const gcl = Game.gcl;
+    const gpl = Game.gpl;
+    const banker = Memory._banker || {};
+    const watch = Memory.cpuWatch || {};
+    const deals = bankerTotals();
+    const orders = marketOrders();
+    const pixelKey = typeof PIXEL !== 'undefined' ? PIXEL : 'pixel';
+    const militaryCreeps = (global.world && global.world.militaryCreeps && global.world.militaryCreeps.length) || 0;
+
+    const claimRoom = claimInProgress();
+    const gStore = Memory._grafana || {};
+    const myOrders = collectMyOrders();
+    const cachedPrices = collectCachedPrices();
+    const dealsToday = collectDealsToday(gStore);
+    const dt = prev && prev.tick ? Game.time - prev.tick : 0;
+    const gclRate = round1(rateOverWindow(num(gcl.progress), prev && prev.gclP, !!(prev && prev.gclL != null && prev.gclL !== num(gcl.level)), dt));
+    const gplRate = round1(rateOverWindow(num(gpl && gpl.progress), prev && prev.gplP, !!(prev && prev.gplL != null && prev.gplL !== num(gpl && gpl.level)), dt));
+
+    const cpuOut = {
+        used: round1(watch.lastCpu != null ? watch.lastCpu : cpu.getUsed()),
+        limit: num(cpu.limit),
+        tickLimit: num(cpu.tickLimit),
+        bucket: num(cpu.bucket),
+        byModule: collectByModule(win),
+        globalAge: num(global.ticksSinceLastGlobalReset && global.ticksSinceLastGlobalReset()),
+    };
+    const heapMb = heapUsedMb();
+    if (heapMb != null) cpuOut.heap = heapMb;
+
+    const market = {
+        credits: num(Game.market && Game.market.credits),
+        trend: round1(banker.creditTrend),
+        spending: num(banker.spendingAccount),
+        pixels: num(Game.resources && Game.resources[pixelKey]),
+        orders: orders.count,
+        orderAmount: orders.remaining,
+        buyCount: deals.buyCount,
+        buyAmount: deals.buyAmount,
+        buyCredits: deals.buyCredits,
+        sellCount: deals.sellCount,
+        sellAmount: deals.sellAmount,
+        sellCredits: deals.sellCredits,
+        energyBuyCredits: deals.energyBuyCredits,
+        energySellCredits: deals.energySellCredits,
+    };
+    const energyPrice = cachedEnergyPrice();
+    if (energyPrice != null) market.energyPrice = energyPrice;
+    if (countKeys(myOrders.buy) || countKeys(myOrders.sell)) {
+        market.book = {};
+        if (countKeys(myOrders.buy)) market.book.buy = myOrders.buy;
+        if (countKeys(myOrders.sell)) market.book.sell = myOrders.sell;
+    }
+    if (countKeys(dealsToday)) market.dealsToday = dealsToday;
+    if (countKeys(cachedPrices)) market.prices = cachedPrices;
+
+    const empire = {
+        rooms: owned.length,
+        creeps,
+        militaryCreeps,
+        income: round1(incomeSum),
+        expense: round1(expenseSum),
+        spare: round1(spareSum),
+        stockEnergy: Math.round(stockSum),
+        rawEnergy: Math.round(rawSum),
+        combatReady: num(readiness.combatReady),
+        auxReady: num(readiness.auxReady),
+        struggling: num(readiness.struggling),
+        invisible: num(readiness.invisible),
+        warBudget: round1(readiness.warBudget),
+        ops: combat.ops,
+        auxOps: combat.auxOps,
+        opLimit: num(state.OPERATION_LIMIT),
+        siegeLimit: num(state.SIEGE_LIMIT),
+        allowOps: state.ALLOW_NEW_OPS ? 1 : 0,
+        gclRate,
+        gplRate,
+        creepCpuAvg: creeps ? round1((watch.lastCpu != null ? watch.lastCpu : cpu.getUsed()) / creeps) : 0,
+        powerStock: typeof getResourceTotal === 'function' ? num(getResourceTotal(RESOURCE_POWER)) : 0,
+        alerts: {
+            underAttack: empireAlerts.underAttack,
+            lowEnergy: empireAlerts.lowEnergy,
+            spawnIdle: empireAlerts.spawnIdle,
+            noStorage: empireAlerts.noStorage,
+            controllerDowngrade: empireAlerts.controllerDowngrade,
+            nukeIncoming: empireAlerts.nukeIncoming,
+        },
+        expansion: {
+            claimTarget: claimRoom ? 1 : 0,
+            claimEta: claimEtaFor(claimRoom),
+            candidates: claimCandidateCount(),
+        },
+        terminal: {
+            transfersPerTick: round1(win.transfers / (win.n > 0 ? win.n : 1)),
+        },
+    };
+    const boostsReady = collectBoostsReady();
+    if (countKeys(boostsReady)) empire.boostsReady = boostsReady;
+    if (countKeys(roles.empire)) empire.roles = roles.empire;
+    if (countKeys(empireMinerals)) empire.minerals = empireMinerals;
+
+    return {
+        time: Game.time,
+        credits: num(Game.market && Game.market.credits),
+        pixels: num(Game.resources && Game.resources[pixelKey]),
+        cpu: cpuOut,
+        gcl: {
+            level: num(gcl.level),
+            progress: num(gcl.progress),
+            progressTotal: num(gcl.progressTotal),
+        },
+        gpl: {
+            level: num(gpl && gpl.level),
+            progress: num(gpl && gpl.progress),
+            progressTotal: num(gpl && gpl.progressTotal),
+        },
+        market,
+        empire,
+        rooms,
+        remotes,
+        combat: {
+            ops: combat.ops,
+            auxOps: combat.auxOps,
+            campaignPhase: combat.campaignPhase,
+            campaignRooms: combat.campaignRooms,
+            byType: combat.byType,
+            targets: combat.targets,
+        },
+        events: {
+            creepsKilled: num(win.events && win.events.creepsKilled),
+            creepsLost: num(win.events && win.events.creepsLost),
+            structuresLost: num(win.events && win.events.structuresLost),
+            nukesIncoming: empireAlerts.nukes,
+            safeModeActivated: num(win.events && win.events.safeModeActivated),
+            invaderCores: invaderCoreCount(),
+            controllerDowngradeWarn: empireAlerts.downgradeRooms,
+        },
+        trade: {
+            out: emitTradeSide(gStore.tradeOut),
+            in: emitTradeSide(gStore.tradeIn),
+            energyCost: gStore.energyCost || {},
+        },
+        allies: collectAllies(gStore),
+        requests: {
+            out: collectRequestsOut(gStore),
+            in: collectRequestsIn(gStore),
+        },
+        pixelGen: {lastHour: pixelLastHour()},
+    };
+}
+
+function dropRoomKey(stats, key) {
+    const rooms = stats.rooms;
+    if (!rooms) return;
+    for (const name in rooms) {
+        if (rooms[name]) delete rooms[name][key];
+    }
+}
+
+function shrink(stats, json) {
+    if (json.length <= MAX_SEGMENT) return json;
+    delete stats.remotes;
+    json = JSON.stringify(stats);
+    if (json.length <= MAX_SEGMENT) return json;
+    if (stats.combat) delete stats.combat.targets;
+    json = JSON.stringify(stats);
+    if (json.length <= MAX_SEGMENT) return json;
+    dropRoomKey(stats, 'minerals');
+    if (stats.empire) delete stats.empire.minerals;
+    json = JSON.stringify(stats);
+    if (json.length <= MAX_SEGMENT) return json;
+    dropRoomKey(stats, 'roles');
+    if (stats.empire) delete stats.empire.roles;
+    json = JSON.stringify(stats);
+    if (json.length <= MAX_SEGMENT) return json;
+    dropRoomKey(stats, 'defense');
+    dropRoomKey(stats, 'repairBacklog');
+    json = JSON.stringify(stats);
+    if (json.length <= MAX_SEGMENT) return json;
+    delete stats.trade;
+    delete stats.allies;
+    delete stats.requests;
+    json = JSON.stringify(stats);
+    if (json.length <= MAX_SEGMENT) return json;
+    if (stats.market) {
+        delete stats.market.book;
+        delete stats.market.prices;
+        delete stats.market.dealsToday;
+    }
+    json = JSON.stringify(stats);
+    return json;
+}
+
+function writeNow() {
+    const tickLimit = (Game.cpu && Game.cpu.tickLimit) || 500;
+    const used = Game.cpu.getUsed();
+    if (tickLimit - used < HEADROOM) {
+        last.skipped = 'cpu';
+        return false;
+    }
+    const bucket = Game.cpu.bucket;
+    if (bucket != null && bucket < 2000) {
+        last.skipped = 'bucket';
+        return false;
+    }
+    const seg = segmentId();
+    if (RawMemory.segments[seg] === undefined) {
+        last.skipped = 'segment';
+        return false;
+    }
+
+    const t0 = Game.cpu.getUsed();
+    let stats;
+    let json;
+    try {
+        stats = collect();
+        json = shrink(stats, JSON.stringify(stats));
+    } catch (e) {
+        last.skipped = 'collect';
+        log.e(`grafana collect: ${e.stack || e}`);
+        return false;
+    }
+    if (json.length > MAX_SEGMENT) {
+        last.skipped = 'size';
+        last.bytes = json.length;
+        return false;
+    }
+    RawMemory.segments[seg] = json;
+    last.tick = Game.time;
+    last.bytes = json.length;
+    last.cpu = Game.cpu.getUsed() - t0;
+    last.skipped = '';
+    snapshotPrev(stats);
+    resetWin();
+    return true;
+}
+
+function run() {
+    if (!shouldRun()) return false;
+    return writeNow();
+}
+
+function status() {
+    const skip = last.skipped ? ` skip ${last.skipped}` : '';
+    console.log(`grafana: ${enabled() ? 'on' : 'off'} seg ${segmentId()} every ${interval()} last ${last.tick || '—'} ${last.bytes}B cpu ${round1(last.cpu)}${skip}`);
+    return last;
+}
+
+function test() {
+    sample();
+    const ok = writeNow();
+    status();
+    return ok ? 'wrote grafana segment' : `grafana write skipped (${last.skipped || 'unknown'})`;
+}
+
+if (typeof global !== 'undefined') {
+    global.grafanaStatus = status;
+    global.grafanaTest = test;
+}
+
+profiler.registerFN(run, 'grafana.run');
+profiler.registerFN(writeNow, 'grafana.write');
+profiler.registerFN(sample, 'grafana.sample');
+
+module.exports = {
+    shouldRun,
+    run,
+    sample,
+    status,
+    test,
+    noteCreepDeath,
+    noteAllyDecline,
+};

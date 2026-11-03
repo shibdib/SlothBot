@@ -37,6 +37,13 @@ module.exports.cleanup = function () {
         pruneRoomMemoryFat();
         for (let name in Memory.creeps) {
             if (!Game.creeps[name]) {
+                const deadMem = Memory.creeps[name];
+                if (deadMem && typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS) {
+                    try {
+                        require('module.grafana').noteCreepDeath(deadMem);
+                    } catch (e) { /* ignore */
+                    }
+                }
                 delete Memory.creeps[name];
                 if (global.CREEP_HEAP) delete global.CREEP_HEAP[name];
             } else {

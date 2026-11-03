@@ -229,6 +229,15 @@ expensive operations in frequently called code.
   `strip` / `siege` / `occupy` / `claim` / `hold`. In-sector hostiles (`HOLD_SECTOR`) beat a far raid.
 - Segment 30 — Grafana / PandaScreeps stats JSON (`GRAFANA_STATS`, `module.grafana.js`). Numbers only;
   written every `GRAFANA_INTERVAL` ticks. Reserved: 0–3 intel, 69 path, 70 routes, 90 ally, 30 grafana.
+  Extra keys (write tick): `cpu.byModule.*`, `cpu.heap`, `cpu.globalAge`, `empire.roles.*` /
+  `rooms.<R>.roles.*`, `rooms.<R>.spawnUtil` / `spawnQueue`, `rclPct` / `rclEta`,
+  `rooms.<R>.minerals.*` / `empire.minerals.*`, `rooms.<R>.defense.*`, `repairBacklog`,
+  `rooms.<R>.energySpend.*`, `empire.gclRate` / `gplRate`, `market.energyPrice` (history cache only).
+  Further: `events.*`, `rooms.<R>.alerts` / `empire.alerts`, hostiles, combat target
+  progress/assigned/losses, expansion, labs/factory/power, terminal queues,
+  remotes reserved/haulerUtil, `trade.*`, `allies.*`, `requests.*`, `market.book` /
+  `dealsToday` / `prices` (cached history). Player and resource keys sanitized to `[A-Za-z0-9_]`.
+  Lifetime trade totals live in `Memory._grafana` (last transactionId + counters).
 - `Memory.noClaim` — room-name array; manual `abandonRoom` / abandon flag. Expansion will not auto-claim these. Remove
   flag or delete the entry to allow reclaim. Manual claim flags still work.
 - `creep.memory` — role, target, squad info, working state, traffic data
@@ -426,7 +435,15 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   the only `processPower` / power-keep site. Then launch rooms (`OPERATE_SPAWN`).
   Stop minting 1:1 with RCL 7 rooms; leftover ecos still regen. Labs after
   spawn T3 coverage.
+- **2026-11-03** — Segment 30 Grafana extras: per-module CPU, heap/globalAge,
+  roles, spawn util/queue, RCL pct/eta, minerals, rampart/wall hits, repair
+  backlog, energy spend, GCL/GPL rates, cached energy price. Existing keys
+  unchanged. Cheap window sample every tick; expensive walks on the write tick.
+- **2026-11-03** — Segment 30: events/alerts, hostiles, op progress, expansion,
+  labs/factory/power, logistics, remotes, lifetime trade/allies/requests from
+  market transactions + ally segment. `market.orders` stays the order count;
+  per-resource book is `market.book`. Pixel gens last hour at `pixelGen.lastHour`.
 
 ---
 
-**Last updated:** 2026-10-06
+**Last updated:** 2026-11-03

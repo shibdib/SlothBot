@@ -892,7 +892,13 @@ function planAllyTransfers(transfers, ledger, profiles) {
 
     for (const request of requests) {
         const {username, resourceType, roomName, amount, priority} = request;
-        if (holdEnergy && (resourceType === RESOURCE_ENERGY || resourceType === RESOURCE_BATTERY)) continue;
+        if (holdEnergy && (resourceType === RESOURCE_ENERGY || resourceType === RESOURCE_BATTERY)) {
+            try {
+                require('module.grafana').noteAllyDecline(username, resourceType);
+            } catch (e) { /* ignore */
+            }
+            continue;
+        }
         const candidates = [];
 
         for (const profile of profiles) {
@@ -958,6 +964,12 @@ function planAllyTransfers(transfers, ledger, profiles) {
 
         candidates.sort((a, b) => b.score - a.score);
         if (candidates[0]) addTransfer(transfers, candidates[0]);
+        else {
+            try {
+                require('module.grafana').noteAllyDecline(username, resourceType);
+            } catch (e) { /* ignore */
+            }
+        }
     }
 }
 

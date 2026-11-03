@@ -48,8 +48,7 @@ class Colony {
 
     runOtherControllers(room) {
         const mark = (key, start) => {
-            const spent = Game.cpu.getUsed() - start;
-            if (spent >= 5) room[key] = spent;
+            room[key] = Game.cpu.getUsed() - start;
         };
         const tickLimit = (Game.cpu && Game.cpu.tickLimit) || 500;
         const skipHeavy = () => {

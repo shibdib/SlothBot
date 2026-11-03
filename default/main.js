@@ -222,6 +222,8 @@ module.exports.loop = function () {
                 log.a('Pixel Generated');
                 Game.cpu.generatePixel();
                 Memory.lastPixel = Game.time;
+                if (!global._grafanaPixelTicks) global._grafanaPixelTicks = [];
+                global._grafanaPixelTicks.push(Game.time);
                 return;
             }
 
@@ -264,9 +266,11 @@ module.exports.loop = function () {
 
             // Grafana / PandaScreeps: numbers-only JSON into segment 30.
             // After world + energy snapshots; before endTick so the phase is billed.
+            // sample() is cheap (phase deltas / spawn busy / spend); collect stays on the write tick.
             if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS) {
                 try {
                     const grafana = require('module.grafana');
+                    grafana.sample();
                     if (grafana.shouldRun()) {
                         cpuWatch.mark('graf');
                         grafana.run();
