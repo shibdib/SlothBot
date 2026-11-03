@@ -17,7 +17,9 @@ const {
     endpointInRange,
     gatherThreats,
     isImmobileBlocker,
-    roomNeedsMazeOps
+    roomNeedsMazeOps,
+    getShibSquadMove,
+    ensureShibSquadMove
 } = require('pathUtils');
 
 const {
@@ -35,10 +37,10 @@ const {
     getSquadMatrix,
     posAfterMove,
     formationRange,
-    exitDirectionTo,
     tileBlocked,
     collectThroughPairs,
     inlandRoomPos,
+    THROUGH_INLAND,
     onExitTile
 } = require('pathFormation');
 const {
@@ -66,6 +68,8 @@ function resolveAllowedRooms(originRoom, targetRoom, options) {
 // Same window as shibMove: PathFinder cannot finish a 2×2 search 3+ rooms out.
 const HOP_WINDOW = 2;
 const HOP_AFTER = 2;
+// Incomplete maze search is 12k ops. Hold so a stalled 2×2 does not bill that every tick.
+const SEARCH_FAIL_HOLD = 8;
 
 function applySquadHop(origin, target, options) {
     if (origin.roomName === target.roomName) return null;
@@ -106,9 +110,9 @@ function applySquadHop(origin, target, options) {
     return through.pos;
 }
 
-// Goal is 3 tiles inland of a 2-wide through-portal, not the landing and not
-// 25,25. That keeps the serialized path crossing AND stepping off the exit
-// so we do not repath (and walk the edge) on the entry tile.
+// Goal is THROUGH_INLAND tiles into a 2-wide through-portal, not the landing
+// and not 25,25. That keeps the serialized path crossing AND stepping off the
+// exit so we do not repath (and walk the edge) on the entry tile.
 function squadHopThroughTarget(fromRoom, nextRoom, lookAheadRoom) {
     const fallback = {pos: new RoomPosition(25, 25, nextRoom), range: 20};
     const exitDir = Game.map.findExit(fromRoom, nextRoom);
@@ -124,7 +128,7 @@ function squadHopThroughTarget(fromRoom, nextRoom, lookAheadRoom) {
     const goals = [];
     const seen = new Set();
     for (let i = 0; i < pairs.length && goals.length < 8; i++) {
-        const pos = inlandRoomPos(nextRoom, exitDir, pairs[i], 3);
+        const pos = inlandRoomPos(nextRoom, exitDir, pairs[i], THROUGH_INLAND);
         const key = pos.x + ',' + pos.y;
         if (seen.has(key)) continue;
         seen.add(key);
@@ -152,7 +156,7 @@ function inSquadStep(memberPos, leaderPos) {
 }
 
 function dropSquadPath(creep) {
-    const cache = creep.memory._shibSquadMove;
+    const cache = getShibSquadMove(creep);
     if (!cache) return;
     cache.path = undefined;
     cache.endpoint = undefined;
@@ -182,7 +186,7 @@ function squadStepHitsKeeper(movers, move, leader) {
         }
     }
     if (!hits) return false;
-    const cache = leader.memory._shibSquadMove;
+    const cache = getShibSquadMove(leader);
     if (cache && cache.skHoldDir === move && cache.skHoldTick >= Game.time - 1) {
         cache.skHoldTick = Game.time;
         return true;
@@ -227,10 +231,10 @@ function squadMove(creep, path) {
         if (next.roomName !== movers[i].pos.roomName) anyoneLeaving = true;
     }
 
-    // A room hop is the same step as any other: every live member must be in
-    // the blob. Partial crosses are how the 2×2 turns into a snake.
-    if (anyoneLeaving && packed.length !== members.length) {
-        dropSquadPath(creep);
+    // Walk only when the whole live squad is in the blob. A 3-of-4 in-room
+    // step unpacks the 2×2; a partial room hop is a snake into dest.
+    if (packed.length !== members.length) {
+        if (anyoneLeaving) dropSquadPath(creep);
         return false;
     }
 
@@ -257,7 +261,7 @@ function squadMove(creep, path) {
 
     // Only advance the cached transit path. shibSquadStep / kite pass a one-off
     // string and must not clobber a multi-room route.
-    const cache = creep.memory._shibSquadMove;
+    const cache = getShibSquadMove(creep);
     if (cache && cache.path === path) cache.path = path.slice(1);
     return true;
 }
@@ -329,25 +333,11 @@ function clearSquadFootprint(leader, packed, direction) {
     return true;
 }
 
-function canSquadMove(leader, members, direction) {
-    const hostiles = !!leader.room.hostileCreeps.length;
-    const movers = [leader];
-    for (let i = 0; i < members.length; i++) {
-        if (inSquadStep(members[i].pos, leader.pos)) movers.push(members[i]);
-    }
-    for (let i = 0; i < movers.length; i++) {
-        const nextPos = posAfterMove(movers[i].pos, direction);
-        if (!nextPos || tileBlocked(nextPos, true)) return false;
-        if (hostiles && isOccupiedByEnemy(leader, nextPos)) return false;
-    }
-    return true;
-}
-
 function isOccupiedByEnemy(leader, pos) {
     if (!pos || !Game.rooms[pos.roomName]) return false;
-    const occupant = pos.lookFor(LOOK_CREEPS)[0];
+    const occupant = tileOccupant(Game.rooms[pos.roomName], pos, leader.id);
     leader.memory.blockingCreep = occupant && !occupant.my ? occupant.id : undefined;
-    return occupant && !occupant.my;
+    return !!(occupant && !occupant.my);
 }
 
 
@@ -355,12 +345,11 @@ Creep.prototype.shibSquadMovement = function (target, options = {}) {
     target = normalizePos(target);
     if (!target) return false;
 
-    if (!this.memory._shibSquadMove) this.memory._shibSquadMove = {};
+    const cache = ensureShibSquadMove(this);
     options.squad = true;
     _.defaults(options, {range: 1});
     attachStagingAvoid(this, target, options);
 
-    const cache = this.memory._shibSquadMove;
     const orientation = this.memory.squadOrientation || 0;
     const squadSize = (this.memory.squadMembers || []).length + 1;
     const targetKey = getPosKey(target);
@@ -376,6 +365,10 @@ Creep.prototype.shibSquadMovement = function (target, options = {}) {
         if (cache.target === targetKey || endpointInRange(cache.endpoint, target, options.range)) {
             return squadMove(this, cache.path);
         }
+    }
+
+    if (cache.searchFailedTick && Game.time - cache.searchFailedTick < SEARCH_FAIL_HOLD) {
+        return false;
     }
 
     const origin = this.pos;
@@ -415,6 +408,7 @@ Creep.prototype.shibSquadMovement = function (target, options = {}) {
         cache.path = undefined;
         cache.endpoint = undefined;
         cache.searchFailed = true;
+        cache.searchFailedTick = Game.time;
         return false;
     }
     // Incomplete walks into the nearest wall and never explores the tunnel.
@@ -422,6 +416,7 @@ Creep.prototype.shibSquadMovement = function (target, options = {}) {
         cache.path = undefined;
         cache.endpoint = undefined;
         cache.searchFailed = true;
+        cache.searchFailedTick = Game.time;
         return false;
     }
 
@@ -432,11 +427,12 @@ Creep.prototype.shibSquadMovement = function (target, options = {}) {
     cache.path = serializePath(origin, result.path);
     cache.sameRoomDetour = options.sameRoomDetour || undefined;
     cache.searchFailed = undefined;
+    cache.searchFailedTick = undefined;
     return squadMove(this, cache.path);
 };
 
 Creep.prototype.shibSquadKite = function (fleeRange = FLEE_RANGE, options = {}) {
-    if (!this.memory._shibSquadMove) this.memory._shibSquadMove = {};
+    ensureShibSquadMove(this);
     options.squad = true;
     options.flee = true;
 
@@ -476,8 +472,6 @@ module.exports = {
     resolveAllowedRooms,
 
     squadMove,
-
-    canSquadMove,
 
     isOccupiedByEnemy,
 

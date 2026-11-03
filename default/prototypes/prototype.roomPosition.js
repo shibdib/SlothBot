@@ -510,9 +510,10 @@ RoomPosition.prototype.checkForImpassible = function (ignoreWall, ignoreCreep) {
         else if (!ignoreCreep && room && this.checkForCreep()) impassible = true;
     }
 
-    // ignoreCreep is structure/terrain only. A 1500-tick TTL kept demolished
-    // walls impassible, so quads refused the 2×2 gap they just opened.
-    const expiry = ignoreCreep ? currentTick + 1 : currentTick + 10;
+    // ignoreCreep is structure/terrain only. Occupancy (ignoreCreep false)
+    // must be same-tick — a 10-tick TTL let dest hops walk onto a landing
+    // that filled after the cache write.
+    const expiry = currentTick + 1;
     IMPASSIBLE_CACHE[cacheKey] = {value: impassible, tick: expiry};
     return impassible;
 };

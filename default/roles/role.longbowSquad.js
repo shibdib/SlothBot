@@ -34,10 +34,11 @@ const {
 } = require("module.pathFinder");
 const {isBumperCandidate, yieldOccupant} = require("pathTraffic");
 const {hitsFromDump} = require("bodySiegeBoosts");
+const {getShibSquadMove, clearShibSquadMove} = require("pathUtils");
 
 const stagingCache = {}; // creepId → {x, y, tick, roomName}
 const musterCache = {}; // roomName → {x, y, tick}
-const formupAssignCache = {tick: 0, claimed: {}}; // leaderId → {creepId → "x,y"} this tick
+const formupAssignCache = {tick: 0, claimed: {}}; // leaderId → {creepId → "x,y,roomName"} this tick
 const formupSlideCache = {tick: 0, byLeader: {}}; // leaderId → slide plan this tick
 const destHopClaim = {tick: 0, claimed: {}}; // dest:x:y this tick so two bodies don't hop the same 1-wide tile
 const STAGING_CACHE_TTL = 20;
@@ -77,6 +78,10 @@ function claimDestLanding(dest, x, y) {
     if (destHopClaim.claimed[key]) return false;
     destHopClaim.claimed[key] = true;
     return true;
+}
+
+function formupKey(x, y, roomName) {
+    return x + ',' + y + ',' + roomName;
 }
 
 function sweepFormupCaches() {
@@ -634,17 +639,26 @@ class RoleLongbowSquad {
         if (moved) return moved;
         if (this.creep.fatigue) return false;
         if (inRange) return false;
-        if (this.creep.memory._shibSquadMove && this.creep.memory._shibSquadMove.path
-            && this.creep.memory._shibSquadMove.path.length) return false;
-        if (this.wouldForceSoloEnterDest(target)) return false;
+        const cache = getShibSquadMove(this.creep);
+        if (cache && cache.path && cache.path.length) return false;
         // Hard 1-wide: PathFinder cannot fit the footprint, or we are already
-        // standing in a puncture. A blocked step only drops the path so the
-        // next tick repaths as a 2×2 — it must not unpack the blob.
-        const cache = this.creep.memory._shibSquadMove;
-        if ((cache && cache.searchFailed) || this.isTerrainChoke(this.creep)) {
+        // standing in a puncture. Arm quadSnake and walk the dest pad — never
+        // forceSolo into dest (1-at-a-time entry).
+        const searchFailed = !!(cache && cache.searchFailed);
+        const choke = this.isTerrainChoke(this.creep);
+        if (searchFailed || choke) {
             this.creep.memory.quadSnake = true;
+            if (this.wouldForceSoloEnterDest(target)) {
+                if (this.snakeIntoDest(this.creep)) return true;
+                const pad = this.findStaging(this.creep);
+                if (pad) {
+                    return this.creep.shibMove(pad, Object.assign({forceSolo: true, range: 0}, options));
+                }
+                return false;
+            }
             return this.creep.shibMove(target, soloOpts);
         }
+        if (this.wouldForceSoloEnterDest(target)) return false;
         return false;
     }
 
@@ -731,11 +745,11 @@ class RoleLongbowSquad {
         // bound this tick. Same-tick claims stop three followers off the pad
         // from all charging offsets[0].
         const occupied = new Set();
-        occupied.add(`${lp.x},${lp.y},${lp.roomName}`);
+        occupied.add(formupKey(lp.x, lp.y, lp.roomName));
         for (const id of leader.memory.squadMembers || []) {
             if (id === creep.id) continue;
             const m = Game.getObjectById(id);
-            if (m) occupied.add(`${m.pos.x},${m.pos.y},${m.pos.roomName}`);
+            if (m) occupied.add(formupKey(m.pos.x, m.pos.y, m.pos.roomName));
         }
         for (let i = 0; i < slots.length; i++) {
             const s = slots[i];
@@ -744,7 +758,7 @@ class RoleLongbowSquad {
                 const mate = occupant.id === leader.id
                     || occupant.memory.groupLeader === leader.id
                     || (leader.memory.squadMembers || []).includes(occupant.id);
-                if (mate || !isBumperCandidate(occupant)) occupied.add(`${s.x},${s.y},${s.roomName}`);
+                if (mate || !isBumperCandidate(occupant)) occupied.add(formupKey(s.x, s.y, s.roomName));
             }
         }
         const claimed = formupClaims(leader.id);
@@ -763,7 +777,7 @@ class RoleLongbowSquad {
         for (let i = 0; i < slots.length; i++) {
             if (creep.pos.x === slots[i].x && creep.pos.y === slots[i].y
                 && creep.pos.roomName === slots[i].roomName) {
-                claimed[creep.id] = `${slots[i].x},${slots[i].y},${slots[i].roomName}`;
+                claimed[creep.id] = formupKey(slots[i].x, slots[i].y, slots[i].roomName);
                 return true;
             }
         }
@@ -772,7 +786,7 @@ class RoleLongbowSquad {
         let bestDist = Infinity;
         for (const s of slots) {
             if (s.roomName !== creep.pos.roomName) continue;
-            if (occupied.has(`${s.x},${s.y},${s.roomName}`)) continue;
+            if (occupied.has(formupKey(s.x, s.y, s.roomName))) continue;
             const d = creep.pos.getRangeTo(s) + this.meleeSlotBias(creep, leader, s);
             if (d < bestDist) {
                 bestDist = d;
@@ -798,7 +812,7 @@ class RoleLongbowSquad {
             return false;
         }
 
-        claimed[creep.id] = `${bestSlot.x},${bestSlot.y},${bestSlot.roomName}`;
+        claimed[creep.id] = formupKey(bestSlot.x, bestSlot.y, bestSlot.roomName);
 
         // Range 1–2: one greedy step. shibMove costs squad-mates at 100 and
         // routes around the blob; a direct intent also lets the swap rule
@@ -818,7 +832,7 @@ class RoleLongbowSquad {
                 }
                 const next = creep.pos.positionAtDirection(dir);
                 if (next && next.roomName === creep.pos.roomName
-                    && !occupied.has(`${next.x},${next.y},${next.roomName}`)
+                    && !occupied.has(formupKey(next.x, next.y, next.roomName))
                     && !next.checkForImpassible(false, true)) {
                     const occupant = next.checkForCreep();
                     if (!occupant || occupant.id === creep.id) {
@@ -893,8 +907,8 @@ class RoleLongbowSquad {
         leader.memory.formupSlide = slide;
         slider.move(slideDir);
         creep.move(takeDir);
-        claimed[creep.id] = `${slide.vacateX},${slide.vacateY}`;
-        claimed[slider.id] = `${slide.emptyX},${slide.emptyY}`;
+        claimed[creep.id] = formupKey(slide.vacateX, slide.vacateY, slider.pos.roomName);
+        claimed[slider.id] = formupKey(slide.emptyX, slide.emptyY, slider.pos.roomName);
         return true;
     }
 
@@ -928,7 +942,7 @@ class RoleLongbowSquad {
             const dir = creep.pos.getDirectionTo(empty);
             if (!dir || (dest && wouldEnterDest(creep.pos, dir, dest))) return false;
             creep.move(dir);
-            claimed[creep.id] = `${slide.emptyX},${slide.emptyY}`;
+            claimed[creep.id] = formupKey(slide.emptyX, slide.emptyY, roomName);
             return true;
         }
 
@@ -938,7 +952,7 @@ class RoleLongbowSquad {
         const dir = creep.pos.getDirectionTo(vacate);
         if (!dir || (dest && wouldEnterDest(creep.pos, dir, dest))) return false;
         creep.move(dir);
-        claimed[creep.id] = `${slide.vacateX},${slide.vacateY}`;
+        claimed[creep.id] = formupKey(slide.vacateX, slide.vacateY, roomName);
         return true;
     }
 
@@ -1796,7 +1810,7 @@ class RoleLongbowSquad {
         creep.memory.quadPathBlocked = undefined;
         creep.memory.quadSnake = undefined;
         creep.memory.quadSnakeDir = undefined;
-        creep.memory._shibSquadMove = undefined;
+        clearShibSquadMove(creep);
         const follower = Game.getObjectById(creep.memory.squadMembers[0]);
         if (follower) {
             if (follower.clearBoostLabs) follower.clearBoostLabs();
@@ -1804,7 +1818,7 @@ class RoleLongbowSquad {
             follower.memory.misc.waitFor = 2;
             follower.memory.misc.sealed = true;
             follower.memory.quadWiden = undefined;
-            follower.memory._shibSquadMove = undefined;
+            clearShibSquadMove(follower);
         }
         return true;
     }
@@ -1895,13 +1909,13 @@ class RoleLongbowSquad {
             for (const id of leader.memory.squadMembers || []) {
                 if (id === creep.id) continue;
                 const m = Game.getObjectById(id);
-                if (m && m.pos.roomName === roomName) occupied.add(`${m.pos.x},${m.pos.y}`);
+                if (m && m.pos.roomName === roomName) occupied.add(formupKey(m.pos.x, m.pos.y, roomName));
             }
         }
         for (let i = 0; i < candidates.length; i++) {
             const s = candidates[i];
             const occupant = s.checkForCreep();
-            if (occupant && occupant.id !== creep.id) occupied.add(`${s.x},${s.y}`);
+            if (occupant && occupant.id !== creep.id) occupied.add(formupKey(s.x, s.y, s.roomName));
         }
         const claimed = formupClaims((leader && leader.id) || creep.id);
         for (const id in claimed) {
@@ -1909,7 +1923,7 @@ class RoleLongbowSquad {
         }
 
         const claim = (pos) => {
-            claimed[creep.id] = `${pos.x},${pos.y}`;
+            claimed[creep.id] = formupKey(pos.x, pos.y, pos.roomName);
             return pos;
         };
 
@@ -1929,7 +1943,7 @@ class RoleLongbowSquad {
             let bestDist = Infinity;
             for (let i = from; i < to; i++) {
                 const s = candidates[i];
-                if (occupied.has(`${s.x},${s.y}`)) continue;
+                if (occupied.has(formupKey(s.x, s.y, s.roomName))) continue;
                 if (requireLanding && !landingOk(s)) continue;
                 const d = creep.pos.getRangeTo(s);
                 if (d < bestDist) {
@@ -3036,22 +3050,24 @@ class RoleLongbowSquad {
             for (const id in stagingCache) {
                 if (id === selfId) continue;
                 const c = stagingCache[id];
-                if (!c || c.roomName !== roomName || c.tick + STAGING_CACHE_TTL <= Game.time) continue;
+                if (!c || c.none || c.x == null || c.roomName !== roomName || c.tick + STAGING_CACHE_TTL <= Game.time) continue;
                 if (Math.abs(c.x - x) <= 1 && Math.abs(c.y - y) <= 1) return true;
             }
             return false;
         };
 
         const dest = creep.memory.destination;
-        // Duos line up on the dest-facing tile. Packed quads treat dest as
-        // another room — inland 2×2, then walk it.
-        if (this.snakesFormation(creep) && dest && dest !== roomName && exitDirectionTo(roomName, dest)) {
+        // Duos and a 1-wide quadSnake line up on the dest-facing tile. Packed
+        // quads treat dest as another room — inland 2×2, then walk it.
+        if ((this.snakesFormation(creep) || creep.memory.quadSnake) && dest && dest !== roomName
+            && exitDirectionTo(roomName, dest)) {
             const exitSpot = this.findExitStaging(creep, dest, claimedByOther, tileClear);
             if (exitSpot) {
                 stagingCache[selfId] = {x: exitSpot.x, y: exitSpot.y, tick: Game.time, roomName};
                 if (exitSpot.orientation !== undefined) creep.memory.squadOrientation = exitSpot.orientation;
                 return new RoomPosition(exitSpot.x, exitSpot.y, roomName);
             }
+            stagingCache[selfId] = {none: true, tick: Game.time, roomName};
             return null;
         }
 
@@ -3062,9 +3078,11 @@ class RoleLongbowSquad {
         if (this.inHomeColony(creep) && !this.room.hostileCreeps.length) return null;
 
         const cached = stagingCache[selfId];
-        if (cached && cached.tick + STAGING_CACHE_TTL > Game.time && cached.roomName === roomName
-            && footprintClear(cached.x, cached.y) && !claimedByOther(cached.x, cached.y)) {
-            return new RoomPosition(cached.x, cached.y, roomName);
+        if (cached && cached.tick + STAGING_CACHE_TTL > Game.time && cached.roomName === roomName) {
+            if (cached.none) return null;
+            if (footprintClear(cached.x, cached.y) && !claimedByOther(cached.x, cached.y)) {
+                return new RoomPosition(cached.x, cached.y, roomName);
+            }
         }
 
         // Spiral search outward (very cheap)
@@ -3084,6 +3102,7 @@ class RoleLongbowSquad {
                 }
             }
         }
+        stagingCache[selfId] = {none: true, tick: Game.time, roomName};
         return null;
     }
 
@@ -3185,7 +3204,7 @@ class RoleLongbowSquad {
         let best = null;
         let bestScore = Infinity;
 
-        if (this.snakesFormation(creep)) {
+        if (this.snakesFormation(creep) || creep.memory.quadSnake) {
             for (let i = 0; i < tiles.length; i++) {
                 const lx = tiles[i].x;
                 const ly = tiles[i].y;
@@ -3455,7 +3474,7 @@ class RoleLongbowSquad {
         if (creep.memory.leader && this.isQuad(creep)) {
             if (creep.shibSquadKite(2)) {
                 creep.memory.squadKiteTick = Game.time;
-                creep.memory._shibSquadMove = undefined;
+                clearShibSquadMove(creep);
                 return true;
             }
             // Pathfinder failed. One shared step (or a hold) — never fall through
@@ -3471,7 +3490,7 @@ class RoleLongbowSquad {
                 }
             }
             creep.memory.squadKiteTick = Game.time;
-            creep.memory._shibSquadMove = undefined;
+            clearShibSquadMove(creep);
             return true;
         }
 
@@ -3479,7 +3498,7 @@ class RoleLongbowSquad {
         if (!dir) return false;
         if (wouldEnterDest(creep.pos, dir, creep.memory.destination)) return false;
         if (creep.move(dir) !== OK) return false;
-        creep.memory._shibSquadMove = undefined;
+        clearShibSquadMove(creep);
         return true;
     }
 

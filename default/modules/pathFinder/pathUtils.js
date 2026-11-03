@@ -29,21 +29,48 @@ function clearShibMove(creep) {
     setShibMove(creep, undefined);
 }
 
+const SHIB_SQUAD_MOVE = Object.create(null);
+
+function getShibSquadMove(creep) {
+    return creep && creep.name ? SHIB_SQUAD_MOVE[creep.name] : undefined;
+}
+
+function setShibSquadMove(creep, state) {
+    if (!creep || !creep.name) return state;
+    if (!state) delete SHIB_SQUAD_MOVE[creep.name];
+    else SHIB_SQUAD_MOVE[creep.name] = state;
+    if (creep.memory && creep.memory._shibSquadMove !== undefined) delete creep.memory._shibSquadMove;
+    return state;
+}
+
+function ensureShibSquadMove(creep) {
+    let state = getShibSquadMove(creep);
+    if (!state) state = setShibSquadMove(creep, {});
+    else if (creep.memory && creep.memory._shibSquadMove !== undefined) delete creep.memory._shibSquadMove;
+    return state;
+}
+
+function clearShibSquadMove(creep) {
+    setShibSquadMove(creep, undefined);
+}
+
 let strippedLegacyShib = false;
 
 function stripLegacyShibMemory() {
     if (strippedLegacyShib) return;
     strippedLegacyShib = true;
     for (const name in Memory.creeps) {
-        if (Memory.creeps[name] && Memory.creeps[name]._shibMove !== undefined) {
-            delete Memory.creeps[name]._shibMove;
-        }
+        const mem = Memory.creeps[name];
+        if (!mem) continue;
+        if (mem._shibMove !== undefined) delete mem._shibMove;
+        if (mem._shibSquadMove !== undefined) delete mem._shibSquadMove;
     }
     if (Memory.powerCreeps) {
         for (const name in Memory.powerCreeps) {
-            if (Memory.powerCreeps[name] && Memory.powerCreeps[name]._shibMove !== undefined) {
-                delete Memory.powerCreeps[name]._shibMove;
-            }
+            const mem = Memory.powerCreeps[name];
+            if (!mem) continue;
+            if (mem._shibMove !== undefined) delete mem._shibMove;
+            if (mem._shibSquadMove !== undefined) delete mem._shibSquadMove;
         }
     }
 }
@@ -732,6 +759,10 @@ module.exports = {
     setShibMove,
     ensureShibMove,
     clearShibMove,
+    getShibSquadMove,
+    setShibSquadMove,
+    ensureShibSquadMove,
+    clearShibSquadMove,
     stripLegacyShibMemory,
     clearTrailerTowState,
     endTow,

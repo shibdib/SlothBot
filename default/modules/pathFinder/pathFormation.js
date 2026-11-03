@@ -14,9 +14,20 @@ const {MATRIX_CACHE} = require('pathState');
 const {hashStructures, applyLookObstaclesToMatrix, lookObstacleHash} = require('pathUtils');
 const {skAvoidCenters, SK_BLOCK_RANGE, SK_BLOCK_COST, SK_EXIT_COST} = require('pathMatrix');
 
+let neighborHashTick = -1;
+const neighborHashCache = Object.create(null);
+
 function neighborPortalHash(roomName) {
+    if (neighborHashTick !== Game.time) {
+        neighborHashTick = Game.time;
+        for (const key in neighborHashCache) delete neighborHashCache[key];
+    }
+    if (neighborHashCache[roomName] !== undefined) return neighborHashCache[roomName];
     const exits = Game.map.describeExits(roomName);
-    if (!exits) return '';
+    if (!exits) {
+        neighborHashCache[roomName] = '';
+        return '';
+    }
     const dirs = [TOP, RIGHT, BOTTOM, LEFT];
     const parts = [];
     for (let i = 0; i < dirs.length; i++) {
@@ -31,7 +42,9 @@ function neighborPortalHash(roomName) {
         const structHash = hashStructures(room.impassibleStructures || []);
         parts.push(lookHash ? `${n}:${structHash}|L:${lookHash}` : `${n}:${structHash}`);
     }
-    return parts.join(',');
+    const hash = parts.join(',');
+    neighborHashCache[roomName] = hash;
+    return hash;
 }
 
 function getSquadMatrix(roomName, orientation = 0, squadSize = 4, creep) {
@@ -49,6 +62,7 @@ function getSquadMatrix(roomName, orientation = 0, squadSize = 4, creep) {
     const cacheType = `squad_${footprint}_${structuresHash}_${neighborHash}`;
     const matrix = getCachedMatrix(roomName, cacheType, 200, () => buildSquadMatrix(roomName, orientation, squadSize));
     paintSquadKeepers(matrix, roomName, orientation, squadSize, creep);
+    paintSquadCreeps(matrix, roomName, orientation, squadSize);
     return matrix;
 }
 
@@ -107,11 +121,43 @@ function getCachedMatrix(roomName, type, tickTTL, computeFn) {
     }
     const matrix = computeFn();
     MATRIX_CACHE[key] = {matrix, tick: Game.time};
-    return matrix;
+    // Always clone so paintSquadKeepers / paintSquadCreeps cannot bake live
+    // disks into the 200-tick structure cache.
+    return matrix.clone();
+}
+
+/** Stationary / no-MOVE / hostiles change every tick — never cache these. */
+function paintSquadCreeps(matrix, roomName, orientation, squadSize) {
+    const room = Game.rooms[roomName];
+    if (!room) return;
+    const SOFT = 200, HOSTILE = 20;
+    const vectors = getFormationVectors(orientation, squadSize);
+    const raise = (x, y, cost) => {
+        if (x < 0 || x > 49 || y < 0 || y > 49) return;
+        if (matrix.get(x, y) < cost) matrix.set(x, y, cost);
+    };
+    const inflate = (cx, cy, cost) => {
+        for (let i = 0; i < vectors.length; i++) raise(cx + vectors[i].x, cy + vectors[i].y, cost);
+    };
+    const paint = (c) => {
+        if (!c || !c.pos) return;
+        if ((c.my && c.memory && c.memory.other && c.memory.other.stationary)
+            || (typeof c.hasActiveBodyparts === 'function' && !c.hasActiveBodyparts(MOVE))) {
+            raise(c.pos.x, c.pos.y, SOFT);
+            inflate(c.pos.x, c.pos.y, SOFT);
+        } else if (!c.my) {
+            raise(c.pos.x, c.pos.y, HOSTILE);
+            inflate(c.pos.x, c.pos.y, HOSTILE);
+        }
+    };
+    const creeps = room.creeps;
+    for (let i = 0; i < creeps.length; i++) paint(creeps[i]);
+    const pcs = room.powerCreeps;
+    if (pcs) for (let i = 0; i < pcs.length; i++) paint(pcs[i]);
 }
 
 function buildSquadMatrix(roomName, orientation, squadSize = 4) {
-    const PLAIN = 1, SWAMP = squadSize < 3 ? 1 : 35, EDGE = 10, HOSTILE = 20, SOFT = 200, INFLATE = 250,
+    const PLAIN = 1, SWAMP = squadSize < 3 ? 1 : 35, EDGE = 10, SOFT = 200, INFLATE = 250,
         IMPASSIBLE = 256;
     // PathFinder treats >= 255 as unwalkable. Inflating obstacles to 250 let a
     // quad path through a 1-tile wall hole; squadMove then rejected the step.
@@ -189,15 +235,6 @@ function buildSquadMatrix(roomName, orientation, squadSize = 4) {
             } else if (structure instanceof StructurePortal) {
                 matrix.set(structure.pos.x, structure.pos.y, IMPASSIBLE);
                 inflate(structure.pos.x, structure.pos.y, FOOTPRINT_BLOCK);
-            }
-        }
-        for (const c of room.creeps) {
-            if ((c.my && c.memory?.other?.stationary) || !c.hasActiveBodyparts(MOVE)) {
-                raise(c.pos.x, c.pos.y, SOFT);
-                inflate(c.pos.x, c.pos.y, SOFT);
-            } else if (!c.my) {
-                raise(c.pos.x, c.pos.y, HOSTILE);
-                inflate(c.pos.x, c.pos.y, HOSTILE);
             }
         }
         for (const site of room.constructionSites) {
@@ -406,33 +443,24 @@ function exitDirectionTo(fromRoom, toRoom) {
     return 0;
 }
 
-// One-axis OOB uses that exit. Both OOB (corner diagonal) prefers east/west,
-// then north/south — the driver classifies a corner by x when the step has an
-// x component. Clamping the other axis instead of wrapping it a second time
-// avoids sending the blob to the wrong neighbor.
+// Cardinal OOB uses that exit. Both OOB is a corner diagonal — members of a
+// 2×2 wrap into two different rooms — so refuse the step.
 function wrapRoomPos(roomName, x, y) {
     if (x >= 0 && x <= 49 && y >= 0 && y <= 49) return {x, y, roomName};
     const exits = Game.map.describeExits(roomName);
     if (!exits) return undefined;
     const xOob = x < 0 || x > 49;
     const yOob = y < 0 || y > 49;
+    if (xOob && yOob) return undefined;
     if (xOob) {
         const nextRoom = x < 0 ? exits[LEFT] : exits[RIGHT];
-        if (nextRoom) {
-            let ny = y;
-            if (ny < 0) ny = 0;
-            else if (ny > 49) ny = 49;
-            return {x: x < 0 ? 49 : 0, y: ny, roomName: nextRoom};
-        }
-        if (!yOob) return undefined;
+        if (!nextRoom) return undefined;
+        return {x: x < 0 ? 49 : 0, y: y, roomName: nextRoom};
     }
     if (yOob) {
         const nextRoom = y < 0 ? exits[TOP] : exits[BOTTOM];
         if (!nextRoom) return undefined;
-        let nx = x;
-        if (nx < 0) nx = 0;
-        else if (nx > 49) nx = 49;
-        return {x: nx, y: y < 0 ? 49 : 0, roomName: nextRoom};
+        return {x: x, y: y < 0 ? 49 : 0, roomName: nextRoom};
     }
     return undefined;
 }
@@ -623,6 +651,8 @@ module.exports = {
     isSquadThroughPair,
 
     collectThroughPairs,
+
+    THROUGH_INLAND,
 
     inlandRoomPos,
 

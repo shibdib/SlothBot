@@ -1035,9 +1035,6 @@ function creepBumping(creep, pathInfo, options, nextDirection, nextPosition, bum
         return true;
     }
 
-    // Committed squads stay in formation — never self-yield off the 2×2.
-    if (groupedMover && !isHomeRoomYieldingSquad(creep)) return false;
-
     // 4) We lose priority: step aside only when the winner is coming onto our tile.
     // Reversing because someone is idle/ahead in a 1-wide corridor is the bounce.
     if (!occupantWantsPos(bumpCreep, creep.pos)) return false;

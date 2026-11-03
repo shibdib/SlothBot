@@ -11,7 +11,7 @@
 
 const {routeSafetyCache} = require('pathState');
 
-const {normalizePos, getShibMove, clearShibMove} = require('pathUtils');
+const {normalizePos, getShibMove, clearShibMove, clearShibSquadMove} = require('pathUtils');
 
 Creep.prototype.clearShibMove = function () {
     clearShibMove(this);
@@ -37,7 +37,7 @@ PowerCreep.prototype.shibMove = function (destination, options = {}) {
 
 Creep.prototype.shibMove = function (destination, options = {}) {
     if (!options.forceSolo && (options.squad || this.memory.grouped)) return this.shibSquadMovement(destination, options);
-    this.memory._shibSquadMove = undefined;
+    clearShibSquadMove(this);
     if (this.memory.grouped) options.squad = true;
     destination = normalizePos(destination);
     if (!destination) return false;
