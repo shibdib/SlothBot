@@ -262,7 +262,7 @@ module.exports.loop = function () {
                 Game.notify(`${e} ${e.stack}`);
             }
 
-            // Grafana / ScreepsPlus: numbers-only JSON into segment 30.
+            // Grafana / PandaScreeps: numbers-only JSON into segment 30.
             // After world + energy snapshots; before endTick so the phase is billed.
             if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS) {
                 try {
