@@ -286,13 +286,18 @@ class StateManager {
             let funnelRequests = requests.funnel ? requests.funnel : [];
             funnelRequests = funnelRequests.filter((r) => r.roomName !== room.name);
             const goalType = room.level === 6 ? 1 : room.level === 7 ? 2 : 0;
-            funnelRequests.push({
-                goalType: goalType,
-                maxAmount: Math.min((room.controller.progressTotal - room.controller.progress) - warehouseAmount(room, RESOURCE_ENERGY), 200000),
-                timeout: Game.time + CREEP_LIFE_TIME,
-                roomName: room.name,
-                terminal: true
-            });
+            const remaining = (room.controller.progressTotal - room.controller.progress)
+                - warehouseAmount(room, RESOURCE_ENERGY);
+            const maxAmount = Math.min(Math.max(0, remaining), 200000);
+            if (maxAmount >= 1000) {
+                funnelRequests.push({
+                    goalType: goalType,
+                    maxAmount,
+                    timeout: Game.time + CREEP_LIFE_TIME,
+                    roomName: room.name,
+                    terminal: true
+                });
+            }
             requests.funnel = funnelRequests;
         } else {
             let funnelRequests = requests.funnel ? requests.funnel : [];

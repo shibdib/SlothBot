@@ -25,7 +25,7 @@ const {
     maxBarBuyPrice
 } = require('termMarket');
 const {hasRoomOrder, recordCreatedOrder, ordersFor} = require('termCache');
-const {empireHasSpareBoostType, warehouseAmount} = require('termKeep');
+const {empireHasSpareBoost, warehouseAmount} = require('termKeep');
 const FactoryControl = require('module.factoryController');
 
 const TerminalControl = require('termClass');
@@ -133,47 +133,97 @@ function collectMilitaryBoostAllyRequests(roomName) {
     };
 
     for (const part of need.parts) {
-        if (empireHasSpareBoostType(part)) continue;
         const tiers = BOOST_USE[part];
-        if (tiers && tiers[0]) push(tiers[0]);
+        const t3 = tiers && tiers[0];
+        if (!t3 || empireHasSpareBoost(t3)) continue;
+        push(t3);
     }
 
     return rows;
 }
 
-function isAllyBoostRequest(resourceType) {
-    if (!resourceType) return false;
-    if (typeof ALL_BOOSTS !== 'undefined' && ALL_BOOSTS.includes(resourceType)) return true;
-    return !!getBoostUseType(resourceType);
+function hubStockEnergy(room) {
+    const batteryEquiv = Math.floor((warehouseAmount(room, RESOURCE_BATTERY) / 50) * 600 * 0.9);
+    return warehouseAmount(room, RESOURCE_ENERGY) + batteryEquiv;
 }
 
-function publishAllyResourceRequests(terminal, mineralAdds) {
-    if (!ALLY_HELP_REQUESTS[MY_USERNAME]) return;
-    const bucket = ALLY_HELP_REQUESTS[MY_USERNAME].requests || (ALLY_HELP_REQUESTS[MY_USERNAME].requests = {});
-    let resourceRequests = bucket.resource ? bucket.resource : [];
-    resourceRequests = resourceRequests.filter((r) => r.roomName !== terminal.room.name);
-    for (let i = 0; i < mineralAdds.length; i++) resourceRequests.push(mineralAdds[i]);
-    const combatBoosts = collectMilitaryBoostAllyRequests(terminal.room.name);
-    for (let i = 0; i < combatBoosts.length; i++) resourceRequests.push(combatBoosts[i]);
-    bucket.resource = resourceRequests;
+function collectAllyEnergyRequest(room) {
+    if (!room || !room.terminal) return null;
+    let target = 0;
+    try {
+        target = require('module.colonyProfile').stockpileTarget(room) || 0;
+    } catch (e) {
+        target = 0;
+    }
+    if (!(target > 0)) return null;
+    const energy = hubStockEnergy(room);
+    if (energy >= target * 0.5) return null;
+    return {
+        resourceType: RESOURCE_ENERGY,
+        amount: Math.round((target * 1.2) - energy),
+        priority: 1 - (energy / target),
+        roomName: room.name,
+        terminal: true
+    };
+}
+
+function collectAllyMineralRequests(roomName, room) {
+    const rows = [];
+    if (!room || !room.terminal) return rows;
+    if (room.terminal.store.getFreeCapacity() < 1000) return rows;
+    const candidates = getEmpireBuyCandidates();
+    for (let i = 0; i < candidates.length; i++) {
+        const candidate = candidates[i];
+        const mineral = candidate && candidate.resource;
+        if (!mineral || !BASE_MINERALS.includes(mineral)) continue;
+        const amount = Math.min(candidate.deficit || 0, REACTION_AMOUNT);
+        if (amount < 100) continue;
+        rows.push({
+            resourceType: mineral,
+            amount,
+            priority: candidate.isLabNeed || candidate.extreme ? 0.5 : 0.2,
+            roomName,
+            terminal: true
+        });
+    }
+    return rows;
+}
+
+/**
+ * Rebuild our public ally resource rows from current hub energy, mineral
+ * deficits, and combat T3 gaps. Called at segment-90 store so market ticks
+ * and energyState cache cannot leave stale or wiped requests.
+ */
+function syncOwnAllyRequests() {
+    if (!ALLY_HELP_REQUESTS || !ALLY_HELP_REQUESTS[MY_USERNAME]) return;
+    const bucket = ALLY_HELP_REQUESTS[MY_USERNAME].requests
+        || (ALLY_HELP_REQUESTS[MY_USERNAME].requests = {});
+    const hub = Memory._banker && Memory._banker.marketHub;
+    if (!hub) {
+        bucket.resource = [];
+        return;
+    }
+    const rows = [];
+    const room = Game.rooms[hub];
+    if (room && room.terminal) {
+        const energyRow = collectAllyEnergyRequest(room);
+        if (energyRow) rows.push(energyRow);
+        const minerals = collectAllyMineralRequests(hub, room);
+        for (let i = 0; i < minerals.length; i++) rows.push(minerals[i]);
+        const combatBoosts = collectMilitaryBoostAllyRequests(hub);
+        for (let i = 0; i < combatBoosts.length; i++) rows.push(combatBoosts[i]);
+    }
+    bucket.resource = rows;
 }
 
 function syncAllyBoostRequests() {
-    if (!ALLY_HELP_REQUESTS || !ALLY_HELP_REQUESTS[MY_USERNAME]) return;
-    const hub = Memory._banker && Memory._banker.marketHub;
-    if (!hub) return;
-    const bucket = ALLY_HELP_REQUESTS[MY_USERNAME].requests;
-    if (!bucket || !Array.isArray(bucket.resource)) return;
-    bucket.resource = bucket.resource.filter((r) => r && r.roomName === hub && !isAllyBoostRequest(r.resourceType));
-    const combatBoosts = collectMilitaryBoostAllyRequests(hub);
-    for (let i = 0; i < combatBoosts.length; i++) bucket.resource.push(combatBoosts[i]);
+    syncOwnAllyRequests();
 }
 
 Object.assign(TerminalControl.prototype, {
 
     placeBuyOrders(terminal, globalOrders, myOrders) {
         const buyCandidates = shuffle(getEmpireBuyCandidates());
-        const allyMineralAdds = [];
 
         for (const candidate of buyCandidates) {
             const mineral = candidate.resource;
@@ -192,16 +242,6 @@ Object.assign(TerminalControl.prototype, {
             const publicShard = ['shard0', 'shard1', 'shard2', 'shard3', 'shardX'].includes(Game.shard.name);
             if (!isLabNeed && !extreme && publicShard) {
                 buyAmount = Math.min(buyAmount, target * 0.5);
-            }
-
-            if (BASE_MINERALS.includes(mineral)) {
-                allyMineralAdds.push({
-                    resourceType: mineral,
-                    amount: buyAmount,
-                    priority: isLabNeed || extreme ? 0.5 : 0.2,
-                    roomName: terminal.room.name,
-                    terminal: true
-                });
             }
 
             if (Game.market.credits < getCreditFloor()) continue;
@@ -272,8 +312,6 @@ Object.assign(TerminalControl.prototype, {
             }
         }
 
-        publishAllyResourceRequests(terminal, allyMineralAdds);
-
         // CRIT only. LOW rooms unpack batteries / take empire energy instead of locking credits.
         if (BUY_ENERGY && !terminal.room.energyState && Game.market.credits > BUY_ENERGY_CREDIT_BUFFER
             && warehouseAmount(terminal.room, RESOURCE_BATTERY) < FactoryControl.batteryBatchCost()) {
@@ -321,4 +359,4 @@ Object.assign(TerminalControl.prototype, {
 
 });
 
-module.exports = {syncAllyBoostRequests};
+module.exports = {syncOwnAllyRequests, syncAllyBoostRequests};

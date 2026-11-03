@@ -118,7 +118,7 @@ module.exports.storeAllyRequests = function () {
     ensureMyAllyRequests();
     pruneOwnRequestsToHub();
     try {
-        require('termBuy').syncAllyBoostRequests();
+        require('termBuy').syncOwnAllyRequests();
     } catch (e) {
         log.d(`Error syncing ally boost requests: ${e}`, 'SEGMENT MANAGER: ');
     }
