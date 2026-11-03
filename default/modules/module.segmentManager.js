@@ -2,10 +2,28 @@
  * Copyright for Bob "Shibdib" Sardinia - See license file for more information,(c) 2023.
  */
 
-// 0-3 intel | 69 path | 70 routes | 90 public ally requests
+// 0-3 intel | 69 path | 70 routes | 90 public ally requests | 30 grafana (optional)
 const INTEL_SEGMENTS = [0, 1, 2, 3];
-const activeSegments = [...INTEL_SEGMENTS, 69, 70, 90];
+const BASE_SEGMENTS = [...INTEL_SEGMENTS, 69, 70, 90];
 const publicSegments = [90];
+
+function grafanaSegmentId() {
+    if (typeof GRAFANA_STATS === 'undefined' || !GRAFANA_STATS) return -1;
+    const id = typeof GRAFANA_SEGMENT === 'number' ? GRAFANA_SEGMENT : 30;
+    if (!(id >= 0 && id <= 99)) return -1;
+    for (let i = 0; i < BASE_SEGMENTS.length; i++) {
+        if (BASE_SEGMENTS[i] === id) return -1;
+    }
+    return id;
+}
+
+function activeSegmentList() {
+    const g = grafanaSegmentId();
+    if (g < 0) return BASE_SEGMENTS;
+    const segs = BASE_SEGMENTS.slice();
+    segs.push(g);
+    return segs;
+}
 
 const DEFAULT_ALLY_REQUESTS = () => ({
     requests: {
@@ -85,7 +103,7 @@ function scheduleForeignAllyRead() {
 }
 
 module.exports.init = function () {
-    RawMemory.setActiveSegments(activeSegments);
+    RawMemory.setActiveSegments(activeSegmentList());
     RawMemory.setPublicSegments(publicSegments);
     RawMemory.setDefaultPublicSegment(publicSegments[0]);
 
@@ -148,7 +166,7 @@ module.exports.retrieveIntel = function () {
                 log.a('Intel segments retrieved, restoring old intel.', 'INTEL MANAGER: ');
             } else {
                 intelCheckCounter++;
-                RawMemory.setActiveSegments(activeSegments);
+                RawMemory.setActiveSegments(activeSegmentList());
                 log.a('Intel segments not accessible, enabling them for the next tick.', 'INTEL MANAGER: ');
                 return true;
             }
@@ -233,7 +251,7 @@ module.exports.retrievePathing = function () {
         if (Memory.pathingVersion === PATHFINDER_VERSION) {
             if (RawMemory.segments[69] === undefined || RawMemory.segments[70] === undefined) {
                 pathingCheckCounter++;
-                RawMemory.setActiveSegments(activeSegments);
+                RawMemory.setActiveSegments(activeSegmentList());
                 log.a('Pathing/Routing segments not accessible, enabling them for the next tick.', 'PATHING MANAGER: ');
                 return true;
             }

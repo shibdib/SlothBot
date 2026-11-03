@@ -19,6 +19,12 @@ global.CPU_HOURLY_NOTIFY = true; // Email Game.notify hourly CPU average/role/ho
 global.CPU_HOURLY_MINUTES = 60; // Real-time minutes between CPU audit emails
 global.ENERGY_HOURLY_NOTIFY = true; // Email Game.notify hourly energy income/spend audit
 global.ENERGY_HOURLY_MINUTES = 60; // Real-time minutes between energy audit emails
+// Grafana / ScreepsPlus hosted agent. Writes numeric stats to a memory segment
+// (not Memory.stats) so main Memory stringify stays cheap. Hosted agent:
+// method=segment, segment=30, path empty, shard=your shard.
+global.GRAFANA_STATS = true;
+global.GRAFANA_SEGMENT = 30;
+global.GRAFANA_INTERVAL = 20; // Ticks between segment writes (~1 min real-time)
 
 // Diplomacy
 global.AVOID_ALLIED_SECTORS = true; // Try not to claim rooms in allied sectors

@@ -261,6 +261,20 @@ module.exports.loop = function () {
                 log.e(`${e} ${e.stack}`);
                 Game.notify(`${e} ${e.stack}`);
             }
+
+            // Grafana / ScreepsPlus: numbers-only JSON into segment 30.
+            // After world + energy snapshots; before endTick so the phase is billed.
+            if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS) {
+                try {
+                    const grafana = require('module.grafana');
+                    if (grafana.shouldRun()) {
+                        cpuWatch.mark('graf');
+                        grafana.run();
+                    }
+                } catch (e) {
+                    log.e(`grafana: ${e.stack || e}`);
+                }
+            }
         });
         } finally {
             cpuWatch.endTick();
