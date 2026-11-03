@@ -18,6 +18,8 @@ const {getCachedMyOrders} = require('termCache');
 const {isCoreRoom} = require('module.colonyProfile');
 const {
     roomCanFillNuker,
+    roomCanAffordNukerEnergy,
+    nukerEnergySpare,
     roomCanProcessPower,
     noteNukerEnergyDeposit,
     towerFillFloor,
@@ -483,19 +485,21 @@ class RoleLabTech {
             }
         }
 
-        // 11. Nuker energy from the stockpile (energyState 3). Nuker energy is
-        // not counted in rawEnergy, so a room below surplus must not fill it.
-        // Hub manager fills a nuker it is standing next to and never walks.
+        // 11. Nuker energy from the stockpile (energyState 3). Afford from
+        // total wealth (raw + batteries); packed rooms never hold 310k raw.
+        // Leave the liquid operating target in the warehouse. Hub manager
+        // fills a nuker it is standing next to and never walks.
         if (nuker && !hubManagerAdjacentTo(this.room, nuker) && roomCanFillNuker(this.room)) {
             const nukerEnergyNeed = nuker.store.getFreeCapacity(RESOURCE_ENERGY);
-            if (nukerEnergyNeed > 0 && this.room.rawEnergy >= nukerEnergyNeed + 10000) {
+            const spare = nukerEnergySpare(this.room);
+            if (nukerEnergyNeed > 0 && spare > 0 && roomCanAffordNukerEnergy(this.room, nukerEnergyNeed)) {
                 const energySupplier = [storage, terminal].find(s => s && (s.store[RESOURCE_ENERGY] || 0) > 10000);
                 if (energySupplier) {
                     return {
                         withdrawTarget: energySupplier.id,
                         deliveryTarget: nuker.id,
                         resource: RESOURCE_ENERGY,
-                        amount: nukerEnergyNeed
+                        amount: Math.min(nukerEnergyNeed, spare)
                     };
                 }
             }

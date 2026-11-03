@@ -4,7 +4,7 @@
 const profiler = require("tools.profiler");
 const {empireOpsPaused} = require('hcReadiness');
 const {energyTarget: colonyEnergyTarget, rawEnergyTarget: colonyRawEnergyTarget} = require('module.colonyProfile');
-const {roomCanBurnSurplus, usableEnergyState: roomUsableEnergyState} = require('spawnFlow');
+const {roomCanBurnSurplus, usableEnergyState: roomUsableEnergyState, roomWantsNukerEnergy} = require('spawnFlow');
 const {compressedSet, warehouseAmount} = require('termKeep');
 let tickTracker = {};
 let cooldownTracker = {};
@@ -227,6 +227,10 @@ class FactoryControl {
         const packCost = FactoryControl.batteryPackCost();
         if (!FactoryControl.rawEnergyMeetsPackThreshold(room)) return false;
         if (room.rawEnergy < packCost) return false;
+
+        // Overflow belongs in the nuker until it is loaded. Packing first
+        // parks energy as batteries and the fill never sees 310k raw.
+        if (roomWantsNukerEnergy(room)) return false;
 
         if (FactoryControl.hasEnergyPackSurplus(room)) return true;
 

@@ -34,10 +34,16 @@ const {findYieldDirection, markMoveBlocked, isTileWalkable} = require('pathTraff
 const {stepInlandOffExit, isSquadCreep} = require('pathFormation');
 const {skInShot, skStepOut} = require('pathMatrix');
 const {
-    roomCanBurnSurplus, roomCanFillNuker, ENERGY_ACCRUAL_FLOOR, noteNukerEnergyDeposit, roomHasPositiveFlow,
+    roomCanBurnSurplus,
+    roomCanAffordNukerEnergy,
+    nukerEnergySpare,
+    ENERGY_ACCRUAL_FLOOR,
+    noteNukerEnergyDeposit,
+    roomHasPositiveFlow,
     RCL8_CONTROLLER_LINK_MIN, towerFillFloor, closestTowerUnder, lowestTowerUnder,
     shouldPreferControllerPad, resolveColonyWarehouse, colonyControllerPadDump,
     controllerPadNeedsHaulerFill,
+    barrierHitsTarget,
 } = require('spawnFlow');
 const {isOptionalSiegeBoost} = require('bodySiegeBoosts');
 const {hasLiveHubManager} = require('spawnHub');
@@ -146,6 +152,13 @@ function haulerNeedsStockpileEnergy(room) {
     return room._haulerStockpileNeed;
 }
 
+function haulerShouldFillNuker(room) {
+    const nuker = room && room.nuker;
+    if (!nuker || !nuker.store) return false;
+    const need = nuker.store.getFreeCapacity(RESOURCE_ENERGY) || 0;
+    return need > 0 && nukerEnergySpare(room) > 0 && roomCanAffordNukerEnergy(room, need);
+}
+
 function computeHaulerNeedsStockpileEnergy(room) {
     if (hungryFillIndex(room)) return true;
     if (lowestTowerUnder(room, towerFillFloor(room))) return true;
@@ -157,7 +170,7 @@ function computeHaulerNeedsStockpileEnergy(room) {
         return true;
     }
 
-    if (room.nuker && roomCanFillNuker(room) && room.nuker.store.getFreeCapacity(RESOURCE_ENERGY)) return true;
+    if (haulerShouldFillNuker(room)) return true;
 
     const hubLink = Game.getObjectById(room.memory.hubLink);
     const controllerLink = Game.getObjectById(room.memory.controllerLink);
@@ -257,15 +270,7 @@ function wallRepairCap(room, structure) {
     }
     let entry = repairCapCache[room.name];
     if (!entry) {
-        const rcl = room.controller && room.controller.level != null ? room.controller.level : room.level;
-        const energyState = room.energyState || 0;
-        let targetLimit = 100000;
-        if (rcl >= 8) {
-            targetLimit = energyState >= 3 ? 10000000 : (energyState >= 2 ? 2000000 : 200000);
-        } else if (rcl >= 6) {
-            targetLimit = 5000000;
-        }
-        if (rcl < 8 && energyState < 2) targetLimit = Math.min(targetLimit, 200000);
+        const targetLimit = barrierHitsTarget(room, false);
         entry = {
             targetLimit,
             quadTrap: new Set((room.memory.quadTrapWalls || []).map(p => `${p.x},${p.y}`)),
@@ -1503,9 +1508,9 @@ Creep.prototype.haulerDelivery = function () {
         return true;
     }
 
-    // Fill nuker from the stockpile. Nuker energy is not counted in rawEnergy.
-    if (this.room.nuker && roomCanFillNuker(this.room) &&
-        this.room.nuker.store.getFreeCapacity(RESOURCE_ENERGY)) {
+    // Fill nuker from the stockpile. Afford from raw + batteries; leave the
+    // liquid operating buffer in the warehouse.
+    if (haulerShouldFillNuker(this.room)) {
         this.memory.storageDestination = this.room.nuker.id;
         return true;
     }

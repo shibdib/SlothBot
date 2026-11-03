@@ -14,7 +14,7 @@
 
 const profiler = require('tools.profiler');
 const {
-    roomCanFillNuker, roomCanProcessPower, noteNukerEnergyDeposit,
+    roomCanFillNuker, roomCanAffordNukerEnergy, roomCanProcessPower, noteNukerEnergyDeposit,
     RCL8_CONTROLLER_LINK_MIN, towerFillFloor,
 } = require('spawnFlow');
 const RoleLabTech = require('role.labTech');
@@ -217,7 +217,7 @@ class RoleHubManager {
         const nuker = adj.hubNuker ? Game.getObjectById(adj.hubNuker) : null;
         if (nuker) {
             const need = nuker.store.getFreeCapacity(RESOURCE_ENERGY);
-            if (need > 0 && this.room.rawEnergy >= need + 10000) return nuker;
+            if (need > 0 && roomCanAffordNukerEnergy(this.room, need)) return nuker;
         }
         return null;
     }

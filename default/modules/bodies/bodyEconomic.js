@@ -18,7 +18,13 @@ const {
     roomNeedsRcl3StructureDump,
 } = require('bodyHelpers');
 const {getRegenSourceOperatorForRoom} = require('powerSpec');
-const {ENERGY_ACCRUAL_FLOOR, upgraderFeedWorkCap, usableEnergyState, spawnEnergyHungry} = require('spawnFlow');
+const {
+    ENERGY_ACCRUAL_FLOOR,
+    upgraderFeedWorkCap,
+    usableEnergyState,
+    barrierEnergyState,
+    spawnEnergyHungry
+} = require('spawnFlow');
 
 function bodyEnergyState(room) {
     return usableEnergyState(room);
@@ -70,6 +76,10 @@ function buildRoadDroneWaller(gen) {
             const scale = Math.max(0.65, gen.flowScale(0.7, 12));
             work *= scale;
             carry *= Math.max(0.5, gen.flowScale(0.5, 12));
+        } else if (gen.role === 'waller' && barrierEnergyState(gen.room) >= 2) {
+            // Walls are the surplus sink. EVENT_REPAIR is expense, so flowScale
+            // would shrink the waller that is creating the negative spare.
+            // barrierEnergyState sees battery wealth; usableEnergyState does not.
         } else if (!bodyEnergyState(gen.room)) {
             work *= leanColony ? 0.25 : 0.15;
             carry *= leanColony ? 0.1 : 0.05;
@@ -77,7 +87,7 @@ function buildRoadDroneWaller(gen) {
             work *= 0.4;
             carry *= 0.3;
         } else if (!leanColony && (bodyEnergyState(gen.room) < 3 ||
-            (bodyEnergyState(gen.room) === 3 && ['drone', 'waller'].includes(gen.role)))) {
+            (bodyEnergyState(gen.room) === 3 && gen.role === 'drone'))) {
             const criticalBootstrap = isDrone && roomHasCriticalBuildSites(gen.room);
             const scale = criticalBootstrap ? gen.flowScale(0.75, 10) : gen.flowScale(0.3, 15);
             work *= scale;

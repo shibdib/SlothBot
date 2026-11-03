@@ -5,7 +5,14 @@
  */
 
 const spawnState = require('spawnState');
-const {getFlowContext, spawnEnergyState, usableEnergyState, spawnEnergyHungry} = require('spawnFlow');
+const {
+    getFlowContext,
+    spawnEnergyState,
+    usableEnergyState,
+    barrierEnergyState,
+    barrierHitsTarget,
+    spawnEnergyHungry
+} = require('spawnFlow');
 const {getCreepCount} = require('spawnCounts');
 const {queueCreepIfNeeded, clearRoomRoleQueue} = require('spawnQueue');
 const {planShuttleForSource, planUpgraderNeed, planEarlyDroneNeed, DUMP_BACKLOG_SPAWN} = require('bodyEconomic');
@@ -197,17 +204,6 @@ function countRampartsByHits(room, dyingHits, unsafeHits, thinHits) {
     return {dying, unsafe, thin};
 }
 
-function wallerThickenHits(rcl, spendState) {
-    if (rcl >= 8) {
-        if (spendState >= 3) return 2000000;
-        if (spendState >= 2) return 500000;
-        return rampartSafeHits();
-    }
-    if (spendState >= 3) return 500000;
-    if (spendState >= 2) return 200000;
-    return rampartSafeHits();
-}
-
 function resolveWallerNeed(room, barrierSites, spareIncome) {
     let allowsSeal = false;
     try {
@@ -223,10 +219,10 @@ function resolveWallerNeed(room, barrierSites, spareIncome) {
         missingSeal = require('planGeomRamparts').perimeterHasMissingBuilt(room);
     } catch (e) { /* optional */
     }
-    const spendState = usableEnergyState(room);
+    const spendState = barrierEnergyState(room);
     const rcl = room.controller.level;
     const hits = countRampartsByHits(room, rampartHitsFloor(), rampartSafeHits(),
-        wallerThickenHits(rcl, spendState));
+        barrierHitsTarget(room, false));
     const dying = hits.dying;
     const unsafe = hits.unsafe;
     const thin = hits.thin;

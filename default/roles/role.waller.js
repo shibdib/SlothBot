@@ -3,7 +3,7 @@
  */
 
 const profiler = require("tools.profiler");
-const {spawnEnergyState} = require('spawnFlow');
+const {spawnEnergyState, barrierHitsTarget} = require('spawnFlow');
 
 let barrierListTick = -1;
 let barrierListCache = {};
@@ -41,21 +41,6 @@ function isQuadTripwire(room, pos) {
         if (p && `${p.x},${p.y}` === key) return false;
     }
     return true;
-}
-
-function barrierHitsTarget(room, maintenance) {
-    const rcl = roomRcl(room);
-    const energyState = spawnEnergyState(room) || 0;
-    if (rcl >= 8) {
-        if (maintenance) return RAMPART_HITS_MAX[rcl] || 300000000;
-        if (energyState >= 3) return 10000000;
-        if (energyState >= 2) return 2000000;
-        return 200000;
-    }
-    let targetLimit = 100000;
-    if (rcl >= 6) targetLimit = 5000000;
-    if (energyState < 2) targetLimit = Math.min(targetLimit, 200000);
-    return targetLimit;
 }
 
 function getBarrierRepairList(room, maintenance) {

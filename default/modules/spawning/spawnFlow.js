@@ -93,6 +93,70 @@ function usableEnergyState(room) {
     return state;
 }
 
+/**
+ * Defense spending uses the better of liquid vs total wealth. energyState
+ * counts batteries against the stockpile; usableEnergyState counts raw
+ * against the operating buffer. Factory packing parks raw near that buffer
+ * while batteries push wealth to surplus — walls need the surplus signal.
+ * A high-raw room that has not packed yet is the opposite: liquid surplus,
+ * wealth still below stockpile, and a 200k cap would leave paper ramparts.
+ */
+function barrierEnergyState(room) {
+    return Math.max(spawnEnergyState(room) || 0, usableEnergyState(room) || 0);
+}
+
+function batteryEnergyEquiv(amount) {
+    return Math.floor(((amount || 0) / 50) * 600 * 0.9);
+}
+
+function roomStockEnergy(room) {
+    if (!room) return 0;
+    if (room._stockEnergyTick === Game.time && room._stockEnergy != null) return room._stockEnergy;
+    let raw;
+    if (room._rawEnergyTick === Game.time && room._rawEnergy != null) raw = room._rawEnergy;
+    else raw = (typeof room.rawEnergy === 'number') ? room.rawEnergy : 0;
+    let batteries = 0;
+    try {
+        batteries = require('termKeep').warehouseAmount(room, RESOURCE_BATTERY) || 0;
+    } catch (e) {
+        const storeOf = (s) => (s && s.store && s.store[RESOURCE_BATTERY]) || 0;
+        batteries = storeOf(room.storage) + storeOf(room.terminal) + storeOf(room.factory);
+    }
+    room._stockEnergyTick = Game.time;
+    room._stockEnergy = raw + batteryEnergyEquiv(batteries);
+    return room._stockEnergy;
+}
+
+function rampartHitsMax(rcl) {
+    if (typeof RAMPART_HITS_MAX !== 'undefined' && RAMPART_HITS_MAX && RAMPART_HITS_MAX[rcl]) {
+        return RAMPART_HITS_MAX[rcl];
+    }
+    return rcl >= 8 ? 300000000 : 30000000;
+}
+
+/** Pump cap for wallers/drones. Maintenance goes to hitsMax separately. */
+function barrierHitsTarget(room, maintenance) {
+    const rcl = (room && room.controller && room.controller.level != null)
+        ? room.controller.level
+        : ((room && room.level) || 0);
+    const energyState = barrierEnergyState(room);
+    if (rcl >= 8) {
+        if (maintenance) return rampartHitsMax(rcl);
+        if (energyState >= 3) {
+            const stock = roomStockEnergy(room);
+            if (stock >= 2000000) return 50000000;
+            if (stock >= 1000000) return 20000000;
+            return 10000000;
+        }
+        if (energyState >= 2) return 2000000;
+        return 200000;
+    }
+    let targetLimit = 100000;
+    if (rcl >= 6) targetLimit = 5000000;
+    if (energyState < 2) targetLimit = Math.min(targetLimit, 200000);
+    return targetLimit;
+}
+
 function getFlowContext(room) {
     const energyInfo = room.energyInfo;
     const trend = (energyInfo && energyInfo.trend) || 0;
@@ -122,6 +186,9 @@ function roomCanBurnSurplus(room) {
     return !flowStressed && spareIncome >= ENERGY_ACCRUAL_FLOOR && trend >= 0;
 }
 
+/** Leave this much stock (raw + batteries) after a nuker fill. */
+const NUKER_ENERGY_FLOOR = 10000;
+
 /**
  * Nuker energy is a one-time fill from the stockpile (up to 300k) and is not
  * counted in rawEnergy. Only a room that is already processing power fills
@@ -129,6 +196,47 @@ function roomCanBurnSurplus(room) {
  */
 function roomCanFillNuker(room) {
     return roomCanProcessPower(room);
+}
+
+/**
+ * Packed rooms sit near the raw operating target (~150–320k) and park the
+ * rest as batteries. Scoring the 300k lump against rawEnergy alone means a
+ * surplus room never starts the fill. Use total wealth.
+ */
+function roomCanAffordNukerEnergy(room, need) {
+    if (!room || !(need > 0)) return false;
+    if (!roomCanFillNuker(room)) return false;
+    return roomStockEnergy(room) >= need + NUKER_ENERGY_FLOOR;
+}
+
+/** Liquid energy that must stay in the warehouse while hauling to a nuker. */
+function nukerEnergyKeep(room) {
+    try {
+        const target = require('module.colonyProfile').rawEnergyTarget(room);
+        if (target > 0) return target;
+    } catch (e) { /* profile unavailable */
+    }
+    return NUKER_ENERGY_FLOOR;
+}
+
+/**
+ * Energy above the operating buffer. Warehouse pulls use this so a packed
+ * room drips income into the nuker instead of draining spawn fuel and then
+ * unpacking for thousands of ticks.
+ */
+function nukerEnergySpare(room) {
+    if (!room) return 0;
+    let raw;
+    if (room._rawEnergyTick === Game.time && room._rawEnergy != null) raw = room._rawEnergy;
+    else raw = (typeof room.rawEnergy === 'number') ? room.rawEnergy : 0;
+    return Math.max(0, raw - nukerEnergyKeep(room));
+}
+
+function roomWantsNukerEnergy(room) {
+    const nuker = room && room.nuker;
+    if (!nuker || !nuker.store) return false;
+    const need = nuker.store.getFreeCapacity(RESOURCE_ENERGY) || 0;
+    return need > 0 && roomCanAffordNukerEnergy(room, need);
 }
 
 /** Minimum a sink requests once the empire has at least this much power. */
@@ -506,9 +614,14 @@ module.exports = {
     upgraderFeedWorkCap,
     spawnEnergyState,
     usableEnergyState,
+    barrierEnergyState,
+    barrierHitsTarget,
     getFlowContext,
     roomCanBurnSurplus,
     roomCanFillNuker,
+    roomCanAffordNukerEnergy,
+    nukerEnergySpare,
+    roomWantsNukerEnergy,
     roomCanProcessPower,
     roomIsPowerSink,
     powerSinkKeepAmount,
