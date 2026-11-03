@@ -11,18 +11,52 @@ const INPUT_STOP_RATIO = 0.25;
 const STALL_GRACE = CREEP_LIFE_TIME;
 const WORKING_STOCK = 6000;
 const REACTION_RANGE = 2;
+const GO_OVER_CAP_MULT = 2;
 
 let uniqueBoostList = null;
 
 function uniqueProduceBoosts() {
     if (uniqueBoostList && uniqueBoostList.length) return uniqueBoostList;
-    uniqueBoostList = [...new Set([
-        ...(typeof BASE_COMPOUNDS !== 'undefined' ? BASE_COMPOUNDS : []),
-        ...(typeof TIER_3_BOOSTS !== 'undefined' ? TIER_3_BOOSTS : []),
-        ...(typeof TIER_2_BOOSTS !== 'undefined' ? TIER_2_BOOSTS : []),
-        ...(typeof TIER_1_BOOSTS !== 'undefined' ? TIER_1_BOOSTS : []),
-    ])];
+    const used = new Set();
+    if (typeof BASE_COMPOUNDS !== 'undefined') {
+        for (let i = 0; i < BASE_COMPOUNDS.length; i++) used.add(BASE_COMPOUNDS[i]);
+    }
+    if (typeof BOOST_USE !== 'undefined' && BOOST_USE) {
+        for (const key in BOOST_USE) {
+            const tiers = BOOST_USE[key];
+            if (!tiers) continue;
+            for (let i = 0; i < tiers.length; i++) used.add(tiers[i]);
+        }
+    }
+    uniqueBoostList = [...used];
     return uniqueBoostList;
+}
+
+function labHasLiveBoostClaim(lab) {
+    const mem = lab && lab.memory;
+    if (!mem) return false;
+    const requestors = mem.requestors;
+    if (requestors) {
+        for (let i = 0; i < requestors.length; i++) {
+            if (requestors[i] && Game.getObjectById(requestors[i])) return true;
+        }
+    }
+    const reserved = mem.preReservedFor;
+    if (reserved) {
+        for (let i = 0; i < reserved.length; i++) {
+            const name = reserved[i];
+            if (name && (Game.creeps[name] || (Memory.creeps && Memory.creeps[name]))) return true;
+        }
+    }
+    return false;
+}
+
+function clearStaleBoostClaim(mem) {
+    mem.neededBoost = undefined;
+    mem.amount = undefined;
+    mem.paused = undefined;
+    delete mem.requestors;
+    delete mem.preReservedFor;
 }
 
 function activeLabs(room) {
@@ -77,10 +111,11 @@ class LabManager {
             this.retargetIfInvalid(room, labs);
             const stop = this.shouldStopProduction(room, labs);
             if (stop) {
-                this.stopProduction(room, stop.reason);
                 if (stop.chain) {
+                    this.haltRecipe(room, stop.reason);
                     this.manageBoostProduction(room, labs);
                 } else {
+                    this.stopProduction(room, stop.reason);
                     runNext[room.name] = Game.time + 15;
                     return;
                 }
@@ -220,18 +255,25 @@ class LabManager {
         this.setupProduction(this.hub, next, room);
     }
 
-    stopProduction(room, message) {
+    haltRecipe(room, message) {
         const boost = room.memory.producingBoost;
         log.a(`${roomLink(room.name)} halting ${boost || 'production'}. ${message || ''}`);
         room.memory.producingBoost = undefined;
-        this.primaryLabs[room.name] = undefined;
         productionTracker[this.room.name] = undefined;
         delete runNext[room.name];
         delete room.memory.labProductionWaiting;
         delete room.memory.labProductionPaused;
+        room._boostPickTick = undefined;
+        room._boostPick = undefined;
+    }
+
+    stopProduction(room, message) {
+        this.haltRecipe(room, message);
         if (this.hub) {
             for (const lab of this.hub) {
-                if (lab) lab.memory = undefined;
+                if (!lab) continue;
+                const mem = lab.memory;
+                if (mem) mem.itemNeeded = undefined;
             }
         }
     }
@@ -295,7 +337,6 @@ class LabManager {
         if (!this.isProductionOutputLab(lab, hubIds, structMem)) return false;
         if (lab.cooldown) return false;
         if (lab.mineralType && lab.mineralType !== producingBoost) return false;
-        if (lab.store[RESOURCE_ENERGY] < LAB_REACTION_ENERGY) return false;
         const product = lab.store[producingBoost] || 0;
         if (product > 0 && lab.store.getFreeCapacity(producingBoost) < LAB_REACTION_MINERAL) return false;
         return true;
@@ -325,6 +366,16 @@ class LabManager {
         const priority = this.tryPriority(room);
         if (priority) return pick(priority);
         const boostList = uniqueProduceBoosts();
+        if (goOverCap[room.name]) {
+            let belowBase = false;
+            for (let i = 0; i < boostList.length; i++) {
+                if (warehouseAmount(room, boostList[i]) < BOOST_AMOUNT(room, boostList[i])) {
+                    belowBase = true;
+                    break;
+                }
+            }
+            if (belowBase) delete goOverCap[room.name];
+        }
         const scored = [];
         for (let i = 0; i < boostList.length; i++) {
             const boost = boostList[i];
@@ -334,7 +385,7 @@ class LabManager {
             scored.push({boost, deficit: cutOff - stored});
         }
         if (!scored.length) {
-            if (!goOverCap[room.name]) goOverCap[room.name] = 2; else goOverCap[room.name]++;
+            goOverCap[room.name] = 1;
             return pick(null);
         }
         scored.sort((a, b) => b.deficit - a.deficit);
@@ -361,6 +412,7 @@ class LabManager {
         const current = (globalCheck && isGoal) ? warehouseEmpireAmount(boost)
             : (isGoal ? warehouseAmount(room, boost) : this.getAvailableInput(room, boost));
         if (current >= cutoff) return null;
+        if (isGoal && warehouseAmount(room, boost) >= cutoff) return null;
 
         if (this.checkForInputs(room, boost)) return boost;
 
@@ -373,7 +425,7 @@ class LabManager {
 
     getProductionCutoff(boost) {
         const base = BOOST_AMOUNT(this.room, boost);
-        return goOverCap[this.room.name] ? base * goOverCap[this.room.name] : base;
+        return goOverCap[this.room.name] ? base * GO_OVER_CAP_MULT : base;
     }
 
     checkForInputs(room, boost) {
@@ -386,13 +438,17 @@ class LabManager {
         if (!hub || hub.length < 2) return;
         const components = BOOST_COMPONENTS[boost];
         if (!components || components.length < 2) return;
+        for (let i = 0; i < hub.length; i++) {
+            if (labHasLiveBoostClaim(hub[i])) return;
+        }
         const already = room.memory.producingBoost === boost;
-        hub.forEach((lab, i) => {
+        for (let i = 0; i < hub.length; i++) {
+            const lab = hub[i];
             const mem = lab.memory;
-            if (!mem || mem.itemNeeded !== components[i]) {
-                lab.memory = {itemNeeded: components[i], room: room.name};
-            }
-        });
+            mem.itemNeeded = components[i];
+            mem.room = room.name;
+            clearStaleBoostClaim(mem);
+        }
         room.memory.producingBoost = boost;
         if (!already) {
             productionTracker[this.room.name] = Game.time;

@@ -177,6 +177,7 @@ function preReserveBoostLab(room, creepName, neededBoosts, body, role, misc) {
             : _.find(room.labs, s =>
                 !usedLabs.has(s.id) &&
                 s.isActive() &&
+                !(typeof hubLabIdSet === 'function' && hubLabIdSet(room).has(s.id)) &&
                 !s.memory.itemNeeded &&
                 (!s.memory.neededBoost || s.memory.neededBoost === reservation.boost)
             );

@@ -552,7 +552,7 @@ class RoleLabTech {
             if (balancingTask) return balancingTask;
         }
 
-        // 17. Lab energy refill for reaction labs (boost labs are filled in #3).
+        // 17. Boost-lab energy backup after #3.
         const energySupplier = this.pickBestSupplier(RESOURCE_ENERGY);
         if (energySupplier && energySupplier.store[RESOURCE_ENERGY] > 5000) {
             for (const lab of labs) {
@@ -644,11 +644,7 @@ class RoleLabTech {
         const hubIds = this.getHubLabIds();
         if (hubIds.has(lab.id)) return false;
         const mem = this.room.memory._structureMemory && this.room.memory._structureMemory[lab.id];
-        if (mem && mem.itemNeeded) return false;
-        const producingBoost = this.room.memory.producingBoost;
-        if (mem && mem.paused && mem.neededBoost !== producingBoost) return false;
-        if (mem && mem.neededBoost && mem.neededBoost !== producingBoost) return false;
-        if (lab.mineralType && producingBoost && lab.mineralType !== producingBoost) return false;
+        if (!mem || !mem.neededBoost) return false;
         return (lab.store[RESOURCE_ENERGY] || 0) < LAB_OUTPUT_ENERGY_REFILL
             && lab.store.getFreeCapacity(RESOURCE_ENERGY) > 0;
     }
@@ -879,23 +875,8 @@ class RoleLabTech {
 
     getHubLabIds() {
         if (this._hubLabIds) return this._hubLabIds;
-        let hub = null;
-        try {
-            const res = require('planDoc').getLabHub(this.room);
-            hub = res && res.hub;
-        } catch (e) {
-            hub = this.room.memory.labHub;
-        }
-        const ids = new Set();
-        if (!hub || hub.x === undefined) {
-            this._hubLabIds = ids;
-            return ids;
-        }
-        for (const lab of this.room.labs) {
-            if (lab.pos.x === hub.x && (lab.pos.y === hub.y || lab.pos.y === hub.y + 1)) ids.add(lab.id);
-        }
-        this._hubLabIds = ids;
-        return ids;
+        this._hubLabIds = (typeof hubLabIdSet === 'function') ? hubLabIdSet(this.room) : new Set();
+        return this._hubLabIds;
     }
 
     findLabProductionTask(labs, labStructMem, storage, terminal) {
@@ -912,8 +893,6 @@ class RoleLabTech {
         if (!canAccept) {
             const jammed = this.findLabOutputBlockedTask(labs, labStructMem, storeTarget, producingBoost, hubIds);
             if (jammed) return jammed;
-            const energyFirst = this.findOutputEnergyTask(labs);
-            if (energyFirst) return energyFirst;
         }
 
         const hubNeed = labs.filter(s => {
@@ -929,9 +908,6 @@ class RoleLabTech {
         const blocked = this.findLabOutputBlockedTask(labs, labStructMem, storeTarget, producingBoost, hubIds);
         if (blocked) return blocked;
 
-        const energyTask = this.findOutputEnergyTask(labs);
-        if (energyTask) return energyTask;
-
         return this.makeHubFillTask(labStructMem, hubNeed);
     }
 
@@ -944,7 +920,6 @@ class RoleLabTech {
             if (lab.mineralType && producingBoost && lab.mineralType !== producingBoost) continue;
             if (lab.mineralType === producingBoost
                 && lab.store.getFreeCapacity(producingBoost) < LAB_REACTION_MINERAL) continue;
-            if ((lab.store[RESOURCE_ENERGY] || 0) < LAB_REACTION_ENERGY) continue;
             return true;
         }
         return false;

@@ -2242,9 +2242,10 @@ function wavePooledAmount(creep, perBody, resource) {
     return perBody * waveRemainingForBoost(creep, resource);
 }
 
-// One lab per boost resource. Hub labs (itemNeeded) stay on production.
-// Shared with spawnBuild.preReserveBoostLab so spawn, wave staging, and live
-// claims all land on the same lab for a given mineral.
+// One lab per boost resource. The planned hub pair stays on production even
+// when itemNeeded is unset (idle gap / first cook). Shared with
+// spawnBuild.preReserveBoostLab so spawn, wave staging, and live claims all
+// land on the same lab for a given mineral.
 function roomHasActiveLab(room) {
     const labs = room && room.labs;
     if (!labs || !labs.length) return false;
@@ -2255,10 +2256,34 @@ function roomHasActiveLab(room) {
     return false;
 }
 
+global.hubLabIdSet = function (room) {
+    if (!room) return new Set();
+    if (room._hubLabIdSetTick === Game.time) return room._hubLabIdSet;
+    const ids = new Set();
+    room._hubLabIdSetTick = Game.time;
+    room._hubLabIdSet = ids;
+    let hub = null;
+    try {
+        const res = require('planDoc').getLabHub(room);
+        hub = res && res.hub;
+    } catch (e) {
+        hub = room.memory && room.memory.labHub;
+    }
+    if (!hub || hub.x === undefined) return ids;
+    const labs = room.labs || [];
+    for (let i = 0; i < labs.length; i++) {
+        const lab = labs[i];
+        if (!lab) continue;
+        if (lab.pos.x === hub.x && (lab.pos.y === hub.y || lab.pos.y === hub.y + 1)) ids.add(lab.id);
+    }
+    return ids;
+};
+
 global.pickBoostLab = function (room, boostNeeded, excludeIds) {
     if (!room || !boostNeeded) return null;
     const structMem = room.memory._structureMemory;
     const labs = room.labs || [];
+    const hubIds = hubLabIdSet(room);
     let matchBoost = null;
     let matchBoostQty = -1;
     let matchMineral = null;
@@ -2268,6 +2293,7 @@ global.pickBoostLab = function (room, boostNeeded, excludeIds) {
         const s = labs[i];
         if (!s || !s.isActive()) continue;
         if (excludeIds && excludeIds.has(s.id)) continue;
+        if (hubIds.has(s.id)) continue;
         const mem = structMem && structMem[s.id];
         if (mem && mem.itemNeeded) continue;
         if (mem && mem.neededBoost && mem.neededBoost !== boostNeeded) continue;
@@ -2305,9 +2331,10 @@ function bindBoostLab(lab, boostNeeded, amountNeeded, names) {
     return lab;
 }
 
-// Excludes labs with itemNeeded — those belong to production reactions.
-// Co-opting them would fight labController / labTech. `excludeIds` lets the
-// caller skip labs it has already claimed for other boosts in the same plan.
+// Excludes the planned hub pair and labs with itemNeeded — those belong to
+// production reactions. Co-opting them would fight labController / labTech.
+// `excludeIds` lets the caller skip labs it has already claimed for other
+// boosts in the same plan.
 function claimBoostLab(creep, boostNeeded, amountNeeded, excludeIds) {
     const lab = pickBoostLab(creep.room, boostNeeded, excludeIds);
     if (!lab) return null;
