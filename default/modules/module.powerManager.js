@@ -141,23 +141,7 @@ module.exports.SPECIALTY_LAB = SPECIALTY_LAB;
 module.exports.SPECIALTY_FACTORY = SPECIALTY_FACTORY;
 module.exports.SPECIALTY_GENERALIST = SPECIALTY_GENERALIST;
 
-module.exports.powerControl = function () {
-    const powerSpawns = [];
-    for (const r of MY_ROOMS) {
-        const room = Game.rooms[r];
-        if (!room) continue;
-        const spawn = getRoomPowerSpawn(room);
-        if (spawn && spawn.store[RESOURCE_POWER] > 0 && spawn.store[RESOURCE_ENERGY] >= 50
-            && roomCanProcessPower(room)) {
-            powerSpawns.push(spawn);
-        }
-    }
-    for (const powerSpawn of powerSpawns) {
-        if (powerSpawn.processPower() === OK && global.bumpEnergyExpense) {
-            global.bumpEnergyExpense('power', powerSpawn.room.name, POWER_SPAWN_ENERGY_RATIO);
-        }
-    }
-
+function runPowerCreeps() {
     if (!Game.gpl || !Game.gpl.level) return;
 
     const sparePowerLevels = getSparePowerLevels();
@@ -182,7 +166,7 @@ module.exports.powerControl = function () {
                     if (powerCreep.className === 'operator' && operatorRole.handleRenew(powerCreep)) continue;
                     continue;
                 }
-                if (powerCreep.memory.fleeNukeTime && powerCreep.fleeNukeRoom()) return;
+                if (powerCreep.memory.fleeNukeTime && powerCreep.fleeNukeRoom()) continue;
                 powerCreepRole.role(powerCreep);
             } catch (e) {
                 const roomName = powerCreep.room ? powerCreep.room.name : 'unspawned';
@@ -202,4 +186,26 @@ module.exports.powerControl = function () {
             }
         }
     }
+}
+
+function processOwnedPowerSpawns() {
+    const ratio = typeof POWER_SPAWN_ENERGY_RATIO === 'number' ? POWER_SPAWN_ENERGY_RATIO : 50;
+    for (const r of MY_ROOMS) {
+        const room = Game.rooms[r];
+        if (!room) continue;
+        const spawn = getRoomPowerSpawn(room);
+        if (!spawn || !(spawn.store[RESOURCE_POWER] > 0) || (spawn.store[RESOURCE_ENERGY] || 0) < 50) continue;
+        if (!roomCanProcessPower(room)) continue;
+        const powerBefore = spawn.store[RESOURCE_POWER] || 0;
+        if (spawn.processPower() !== OK) continue;
+        if (!global.bumpEnergyExpense) continue;
+        const used = powerBefore - (spawn.store[RESOURCE_POWER] || 0);
+        global.bumpEnergyExpense('power', spawn.room.name, (used > 0 ? used : 1) * ratio);
+    }
+}
+
+module.exports.powerControl = function () {
+    // OPERATE_POWER first so the buff is on the spawn before processPower.
+    runPowerCreeps();
+    processOwnedPowerSpawns();
 };

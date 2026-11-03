@@ -41,6 +41,7 @@ let processDestCache = {ranked: [], unranked: []};
 
 function isProcessCandidate(room) {
     if (!room || !room.controller || !room.controller.my) return false;
+    if (!room.terminal) return false;
     const spawn = room.powerSpawn;
     if (!spawn) return false;
     try {
@@ -97,10 +98,10 @@ function operatePowerLevel(powerCreep) {
 function collectPowerProcessDests() {
     if (processDestTick === Game.time) return processDestCache;
     processDestTick = Game.time;
-    let best = null;
-    let bestPower = -1;
-    let bestScore = Infinity;
-    let ranked = 0;
+    const ranked = [];
+    const rankedSeen = {};
+    let unranked = null;
+    let unrankedScore = Infinity;
     for (const name in Game.powerCreeps) {
         const c = Game.powerCreeps[name];
         if (!c || !c.my || !isEcoCover(c) || !c.memory) continue;
@@ -109,27 +110,31 @@ function collectPowerProcessDests() {
         const room = Game.rooms[dest];
         if (!isProcessCandidate(room)) continue;
         const level = operatePowerLevel(c);
-        if (level >= 1) ranked++;
         const score = roomProcessScore(room);
-        if (level > bestPower
-            || (level === bestPower && (score < bestScore || (score === bestScore && dest < best)))) {
-            best = dest;
-            bestPower = level;
-            bestScore = score;
+        if (level >= 1) {
+            if (!rankedSeen[dest]) {
+                rankedSeen[dest] = true;
+                ranked.push(dest);
+            }
+            continue;
         }
+        if (unranked && !(score < unrankedScore || (score === unrankedScore && dest < unranked))) continue;
+        unranked = dest;
+        unrankedScore = score;
     }
-    processDestCache = {best, bestPower, ranked};
+    processDestCache = {ranked, unranked: unranked ? [unranked] : []};
     return processDestCache;
 }
 
 function getPowerProcessRoomNames() {
     const dests = collectPowerProcessDests();
-    return dests.best ? [dests.best] : [];
+    if (dests.ranked && dests.ranked.length) return dests.ranked;
+    return dests.unranked || [];
 }
 
 function hasPowerOperator() {
     if (!getStationCoverage().process.length) return true;
-    return collectPowerProcessDests().ranked > 0;
+    return collectPowerProcessDests().ranked.length > 0;
 }
 
 function isStationCoverageRoom(roomName) {

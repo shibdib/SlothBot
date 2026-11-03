@@ -6,7 +6,7 @@
 
 const {hasRoomOrder, hasEmpireOrder, recordCreatedOrder, ordersFor} = require('termCache');
 const {recordMarketEnergyCost, canAffordSend} = require('termBudget');
-const {recordTransferEnergyCost, markTerminalsUsed} = require('termTransfers');
+const {recordTransferEnergyCost, markTerminalsUsed, collectAllyTransferRequests} = require('termTransfers');
 const {getRoomKeepAmount, boostSet, warehouseAmount} = require('termKeep');
 
 const TerminalControl = require('termClass');
@@ -269,35 +269,18 @@ Object.assign(TerminalControl.prototype, {
      * Returns [{roomName, username, amount, priority}] sorted by priority desc.
      */
     getAllyResourceRequests(resourceType) {
-        if (!global.LOAN_CHECK || !ALLY_HELP_REQUESTS) return [];
+        const all = collectAllyTransferRequests();
         const out = [];
-        for (const username in ALLY_HELP_REQUESTS) {
-            if (username === MY_USERNAME || !FRIENDLIES.includes(username)) continue;
-            const ally = ALLY_HELP_REQUESTS[username];
-
-            if (resourceType === RESOURCE_ENERGY) {
-                for (const entry of ally?.requests?.funnel || []) {
-                    if (!entry?.roomName) continue;
-                    out.push({
-                        roomName: entry.roomName,
-                        username,
-                        amount: entry.maxAmount || 25000,
-                        priority: 1,
-                    });
-                }
-            }
-
-            for (const req of ally?.requests?.resource || []) {
-                if (!req?.roomName || req.resourceType !== resourceType) continue;
-                out.push({
-                    roomName: req.roomName,
-                    username,
-                    amount: req.amount || 25000,
-                    priority: req.priority || 0.5,
-                });
-            }
+        for (let i = 0; i < all.length; i++) {
+            const req = all[i];
+            if (!req || req.resourceType !== resourceType) continue;
+            out.push({
+                roomName: req.roomName,
+                username: req.username,
+                amount: req.amount,
+                priority: req.priority,
+            });
         }
-        out.sort((a, b) => b.priority - a.priority);
         return out;
     },
 

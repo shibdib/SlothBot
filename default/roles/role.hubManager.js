@@ -223,7 +223,14 @@ class RoleHubManager {
     }
 
     warehouseTask() {
-        const task = RoleLabTech.planWarehouseTask(this.room, this.creep.store.getCapacity() || 0);
+        const cap = this.creep.store.getCapacity() || 0;
+        const ally = RoleLabTech.planAllyExportTask(this.room, cap);
+        if (ally) {
+            const aSrc = Game.getObjectById(ally.withdrawTarget);
+            const aDest = Game.getObjectById(ally.deliveryTarget);
+            if (adjacentTo(this.creep, aSrc) && adjacentTo(this.creep, aDest)) return ally;
+        }
+        const task = RoleLabTech.planWarehouseTask(this.room, cap);
         if (!task) return null;
         const src = Game.getObjectById(task.withdrawTarget);
         const dest = Game.getObjectById(task.deliveryTarget);

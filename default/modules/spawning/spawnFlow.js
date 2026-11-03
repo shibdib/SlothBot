@@ -300,16 +300,32 @@ let powerHoldNames = null;
 let powerProcessNames = null;
 let powerSinkKeep = 0;
 let powerHarvestOpen = true;
+let powerProcessSticky = new Set();
 
 /**
- * Empire power warehouses in the room a power operator is assigned to — the
- * active power spawn they buff. processPower runs only there (energyState 3)
- * so OPERATE_POWER hits every tick. Other rooms keep none and ship in. With
- * no assigned operator, surplus RCL8 spawns still burn so GPL is not stranded.
+ * Liquid energy at the operating target is enough to feed processPower.
+ * energyState 3 (1.5× stockpile, including batteries) stranded conversion in
+ * rooms that were already at target with hundreds of thousands of raw energy.
+ * Stay on while state is 1 so one processPower tick (and battery unpack)
+ * does not immediately shut the spawn off.
+ */
+function roomCanAffordPowerProcess(room) {
+    if (!room) return false;
+    const state = usableEnergyState(room);
+    if (state >= 2) return true;
+    return state >= 1 && powerProcessSticky.has(room.name);
+}
+
+/**
+ * Empire power warehouses in rooms whose stationed eco has OPERATE_POWER —
+ * those are the spawns they buff. processPower runs there once the room has
+ * liquid energy at the operating target (usableEnergyState >= 2). Other rooms
+ * keep none and ship in. With no assigned operator, surplus RCL8 cores still
+ * burn so GPL is not stranded.
  *
- * Spare income is the wrong signal. processPower spends 50 energy/tick and
- * that cost is booked into spareIncome, so a flow check shuts the spawn off
- * as soon as it starts. The stockpile is the fuel.
+ * Spare income is the wrong signal. processPower spends 50 energy/tick (more
+ * with OPERATE_POWER) and that cost is booked into spareIncome, so a flow
+ * check shuts the spawn off as soon as it starts. Liquid stockpile is the fuel.
  */
 function refreshPowerSinks() {
     if (powerSinkTick === Game.time && powerHoldNames) return;
@@ -348,19 +364,22 @@ function refreshPowerSinks() {
         const room = Game.rooms[assigned[i]];
         if (!room || !roomHasActivePowerSpawn(room)) continue;
         assignedHold.push(assigned[i]);
-        if (roomLooksEnergyRich(room)) assignedReady.push(assigned[i]);
+        if (roomCanAffordPowerProcess(room)) assignedReady.push(assigned[i]);
     }
-    // Operator on a power spawn: that room is the only sink. Do not burn
-    // unbuffed spawns even if this one is energy-poor this tick.
+    // OPERATE_POWER stations are the only sinks. Hold power on the stations
+    // that can burn this tick so it is not parked in an energy-poor buff room.
+    // Do not burn unbuffed spawns while a station exists.
     let chosen;
     if (assigned.length) {
-        chosen = assignedHold;
-        powerHoldNames = new Set(assignedHold);
+        chosen = assignedReady.length ? assignedReady : assignedHold;
+        powerHoldNames = new Set(chosen);
         powerProcessNames = new Set(assignedReady);
+        powerProcessSticky = new Set(assignedReady);
     } else {
         chosen = holders.length ? holders : fallback;
         powerHoldNames = new Set(chosen);
         powerProcessNames = new Set(holders.length ? ready : fallback);
+        powerProcessSticky = new Set();
     }
     let total = 0;
     if (chosen.length) {
@@ -383,7 +402,7 @@ function roomIsPowerSink(room) {
     return powerHoldNames.has(room.name);
 }
 
-/** Terminal keep for a core that warehouses power. Zero on launch and frontier rooms. */
+/** Terminal keep for an OPERATE_POWER station (or surplus-core fallback). Zero elsewhere. */
 function powerSinkKeepAmount(room) {
     if (!roomIsPowerSink(room)) return 0;
     return powerSinkKeep;

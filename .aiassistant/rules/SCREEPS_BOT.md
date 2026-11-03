@@ -141,8 +141,9 @@ fifth role.
   skipped while empire power is at the sink warehouse cap (`POWER_STOCK_TARGET`,
   300k) and resume below half that. Surplus above keep is sold when `SELL_POWER`.
 - Power operators (GPL): first eco sits on a **power spawn** and takes `OPERATE_POWER` before more are minted.
-  While that operator is assigned, `processPower` and power keep run **only in that room** so the buff hits every
-  tick. Unbuffed spawns do not process as a fallback. Then one operator per **launch** room (`OPERATE_SPAWN`).
+  Every room whose stationed eco has `OPERATE_POWER` holds empire power and runs `processPower` once it has liquid
+  energy at the operating target (`usableEnergyState >= 2`). Unbuffed spawns do not process as a fallback while an
+  `OPERATE_POWER` station exists. Then one operator per **launch** room (`OPERATE_SPAWN`).
   Extra existing ecos regen leftover rooms. Labs after spawn/power coverage. Factory only for an uncovered factory
   level.
 
@@ -435,6 +436,10 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   the only `processPower` / power-keep site. Then launch rooms (`OPERATE_SPAWN`).
   Stop minting 1:1 with RCL 7 rooms; leftover ecos still regen. Labs after
   spawn T3 coverage.
+- **2026-11-03** — Power conversion: all `OPERATE_POWER` stations process and
+  hold, not one exclusive dest. Gate is liquid energy at target (`usableEnergyState >= 2`), not 1.5× stockpile. Buff
+  applies before
+  `processPower`; expense tracks extra power burned by the buff.
 - **2026-11-03** — Segment 30 Grafana extras: per-module CPU, heap/globalAge,
   roles, spawn util/queue, RCL pct/eta, minerals, rampart/wall hits, repair
   backlog, energy spend, GCL/GPL rates, cached energy price. Existing keys

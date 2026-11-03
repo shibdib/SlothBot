@@ -7,6 +7,7 @@ const FactoryControl = require('module.factoryController');
 const {
     getRoomKeepAmount,
     getOperationalProtectAmount,
+    getPressureProtectAmount,
     getRoomOperationalNeed,
     getRoomUpgradeBoostNeed,
     boostSet,
@@ -17,6 +18,7 @@ const {
 const {getCachedMyOrders} = require('termCache');
 const {isCoreRoom} = require('module.colonyProfile');
 const {
+    ENERGY_ACCRUAL_FLOOR,
     roomCanFillNuker,
     roomCanAffordNukerEnergy,
     nukerEnergySpare,
@@ -27,6 +29,7 @@ const {
     TOWER_FILL_URGENT,
     roomTowerThreat
 } = require('spawnFlow');
+const {allyNeedAmount, allyNeedFingerprint} = require('termTransfers');
 const {hasLiveHubManager, hubManagerAdjacentTo} = require('spawnHub');
 
 const BALANCE_MIN_TRANSFER = 100;
@@ -37,6 +40,7 @@ const BATTERY_TRANSFER_MAX = 5000;
 const ENERGY_TRANSFER_MAX = 15000;
 const TERMINAL_EXPORT_CEILING = 5000;
 const IDLE_TERMINAL_SLICE = 1000;
+const ALLY_ENERGY_SEND_MIN = 5000;
 const STORAGE_HEADROOM = 100000;
 const TERMINAL_HEADROOM = 40000;
 const BALANCE_DIRECTION_COOLDOWN = 50;
@@ -69,7 +73,20 @@ function warehouseInventoryFp(room) {
     fp += warehouseStoreFp(room.terminal && room.terminal.store);
     fp += '|';
     if (factory && factory.memory && factory.memory.producing) fp += factory.memory.producing;
+    fp += '|';
+    fp += allyNeedFingerprint();
     return fp;
+}
+
+function roomCanDonateToAlly(room) {
+    if (!room || (room.memory && room.memory.dangerousAttack)) return false;
+    const rcl = (room.controller && room.controller.level) || room.level || 0;
+    if (rcl < 8) return false;
+    const state = room.energyState;
+    if (state >= 3) return true;
+    if (state < 2) return false;
+    const spare = (room.energyInfo && room.energyInfo.spareIncome) || 0;
+    return spare >= ENERGY_ACCRUAL_FLOOR;
 }
 
 function warehousePhase(roomName) {
@@ -548,6 +565,8 @@ class RoleLabTech {
 
         // 16. Routine storage/terminal balance (keep split, energy, export slices)
         if (!hasLiveHubManager(this.room)) {
+            const allyExport = this.findAllyExportToTerminal(storage, terminal);
+            if (allyExport) return allyExport;
             const balancingTask = RoleLabTech.planWarehouseTask(this.room, this.creep.store.getCapacity() || 0);
             if (balancingTask) return balancingTask;
         }
@@ -1098,9 +1117,65 @@ class RoleLabTech {
         const sell = this.getSellOrderTerminalTarget(resource);
         const localOp = getOperationalProtectAmount(this.room, resource);
         const slice = this.getTerminalExportSlice(resource);
-        const floor = Math.max(slice, localOp || 0, sell);
+        const floor = Math.max(slice, localOp || 0, sell, this.allyTerminalWant(resource));
         this._retainFloor[resource] = floor;
         return floor;
+    }
+
+    /**
+     * Extra terminal stock for an open ally request, only from warehouse spare
+     * above keep/labs. Planner still refuses the send if the empire is short.
+     */
+    allyTerminalWant(resource) {
+        if (!resource || resource === RESOURCE_ENERGY || resource === RESOURCE_OPS) return 0;
+        if (!this._allyWant) this._allyWant = Object.create(null);
+        const cached = this._allyWant[resource];
+        if (cached !== undefined) return cached;
+
+        const need = allyNeedAmount(resource);
+        if (need < BALANCE_MIN_TRANSFER || (this.room.memory && this.room.memory.dangerousAttack)) {
+            this._allyWant[resource] = 0;
+            return 0;
+        }
+
+        if (resource === RESOURCE_BATTERY) {
+            if (!roomCanDonateToAlly(this.room)) {
+                this._allyWant[resource] = 0;
+                return 0;
+            }
+            const factoryNeed = FactoryControl.factoryBatteryInboundNeed(this.room) || 0;
+            const protect = Math.max(
+                this.getKeepAmount(resource) || 0,
+                factoryNeed,
+                FactoryControl.BATTERY_FEED_STOCK || 0
+            );
+            const spare = warehouseAmount(this.room, resource) - protect;
+            const want = spare < BALANCE_MIN_TRANSFER ? 0 : Math.min(need, TERMINAL_EXPORT_CEILING, spare);
+            this._allyWant[resource] = want;
+            return want;
+        }
+
+        const protect = getPressureProtectAmount(this.room, resource);
+        if (!isFinite(protect)) {
+            this._allyWant[resource] = 0;
+            return 0;
+        }
+        const spare = warehouseAmount(this.room, resource) - protect;
+        if (spare < BALANCE_MIN_TRANSFER) {
+            this._allyWant[resource] = 0;
+            return 0;
+        }
+        const ledger = require('termState').ledger;
+        if (ledger) {
+            const {canEmpireSell} = require('termNetwork');
+            if (!canEmpireSell(resource, ledger)) {
+                this._allyWant[resource] = 0;
+                return 0;
+            }
+        }
+        const want = Math.min(need, TERMINAL_EXPORT_CEILING, spare);
+        this._allyWant[resource] = want;
+        return want;
     }
 
     getStructureCapacity(structure) {
@@ -1278,8 +1353,61 @@ class RoleLabTech {
         return this.makeBalanceTask(storage, terminal, best, Math.min(bestWant, 5000));
     }
 
+    findAllyExportToTerminal(storage, terminal) {
+        if (!storage || !terminal) return null;
+        if (this.isStructureNearFull(terminal) && !this.isStructureNearFull(storage)) return null;
+        const storageCongested = this.isStructureNearFull(storage);
+        const terminalFree = storageCongested
+            ? terminal.store.getFreeCapacity()
+            : this.usableFree(terminal);
+        if (terminalFree < BALANCE_MIN_TRANSFER) return null;
+
+        let best = null;
+        let bestWant = 0;
+        for (const resource in storage.store) {
+            if (resource === RESOURCE_ENERGY) continue;
+            const inStorage = storage.store[resource] || 0;
+            if (inStorage < BALANCE_MIN_TRANSFER) continue;
+            const wantFloor = this.allyTerminalWant(resource);
+            if (wantFloor < BALANCE_MIN_TRANSFER) continue;
+            const inTerminal = terminal.store[resource] || 0;
+            if (inTerminal >= wantFloor) continue;
+            const want = Math.min(wantFloor - inTerminal, inStorage, 5000, terminalFree);
+            if (want > bestWant) {
+                bestWant = want;
+                best = resource;
+            }
+        }
+        if (best && bestWant >= BALANCE_MIN_TRANSFER) {
+            return this.makeBalanceTask(storage, terminal, best, bestWant,
+                storageCongested ? {allowCongestedTerminal: true} : undefined);
+        }
+        return this.findAllyEnergyExport(storage, terminal);
+    }
+
+    findAllyEnergyExport(storage, terminal) {
+        if (allyNeedAmount(RESOURCE_ENERGY) < ALLY_ENERGY_SEND_MIN) return null;
+        if (!roomCanDonateToAlly(this.room)) return null;
+        if (this.isStructureNearFull(terminal) && !this.isStructureNearFull(storage)) return null;
+        const terminalEnergy = terminal.store[RESOURCE_ENERGY] || 0;
+        const energyTarget = terminalEnergyTarget();
+        if (terminalEnergy >= energyTarget - BALANCE_MIN_TRANSFER) return null;
+        const storageEnergy = storage.store[RESOURCE_ENERGY] || 0;
+        if (storageEnergy <= STORAGE_ENERGY_RESERVE + ALLY_ENERGY_SEND_MIN) return null;
+        const amount = Math.min(
+            energyTarget - terminalEnergy,
+            storageEnergy - STORAGE_ENERGY_RESERVE,
+            ENERGY_TRANSFER_MAX,
+            terminal.store.getFreeCapacity(RESOURCE_ENERGY)
+        );
+        if (amount < BALANCE_MIN_TRANSFER) return null;
+        return this.makeBalanceTask(storage, terminal, RESOURCE_ENERGY, amount,
+            this.isStructureNearFull(storage) ? {allowCongestedTerminal: true} : undefined);
+    }
+
     getTerminalBatteryTarget() {
-        return Math.max(this.getKeepAmount(RESOURCE_BATTERY), BATTERY_TERMINAL_SOFT_CAP);
+        return Math.max(this.getKeepAmount(RESOURCE_BATTERY), BATTERY_TERMINAL_SOFT_CAP,
+            this.allyTerminalWant(RESOURCE_BATTERY));
     }
 
     getStorageBatteryFloor() {
@@ -1497,8 +1625,9 @@ class RoleLabTech {
         const terminalFree = terminal.store.getFreeCapacity(RESOURCE_BATTERY);
 
         // Top up terminal export reserve from storage surplus (storage stays primary).
+        const restockTo = Math.max(terminalKeep, this.allyTerminalWant(RESOURCE_BATTERY));
         if (!this.isStructureNearFull(terminal) && !this.isStructureNearFull(storage)
-            && terminalBats < terminalKeep
+            && terminalBats < restockTo
             && storageBats > storageFloor + BALANCE_KEEP_HYSTERESIS) {
             return this.makeBalanceTask(storage, terminal, RESOURCE_BATTERY,
                 Math.min(terminalTarget - terminalBats, storageBats - storageFloor,
@@ -1873,6 +2002,11 @@ class RoleLabTech {
         const networkBoost = this.findNetworkBoostExport(storage, terminal);
         mark('net', t);
         if (networkBoost) return networkBoost;
+
+        t = Game.cpu.getUsed();
+        const allyExport = this.findAllyExportToTerminal(storage, terminal);
+        mark('al', t);
+        if (allyExport) return allyExport;
 
         t = Game.cpu.getUsed();
         const idleExport = this.findIdleExportToTerminal(storage, terminal);
@@ -2261,6 +2395,27 @@ class RoleLabTech {
 }
 
 profiler.registerClass(RoleLabTech, 'LabTech');
+
+RoleLabTech.planAllyExportTask = function (room, carry) {
+    if (!room || !room.storage || !room.terminal) return null;
+    if (room.storage.store.getFreeCapacity() <= STORAGE_HEADROOM) return null;
+    if (room.terminal.store.getFreeCapacity() <= TERMINAL_HEADROOM) return null;
+    const cap = carry || 0;
+    const planner = Object.create(RoleLabTech.prototype);
+    planner.room = room;
+    planner.creep = {
+        memory: {role: 'hubManager'},
+        store: {
+            getCapacity: () => cap,
+            getFreeCapacity: () => cap,
+            getUsedCapacity: () => 0,
+        },
+    };
+    const task = planner.findAllyExportToTerminal(room.storage, room.terminal);
+    if (!task) return null;
+    if (task.amount) task.amount = Math.min(task.amount, cap);
+    return task;
+};
 
 RoleLabTech.planWarehouseTask = function (room, carry) {
     if (!room || !room.storage || !room.terminal) return null;

@@ -12,7 +12,8 @@
  *   generalist — legacy mixed kit; stationed like eco, no new factory upgrades.
  *
  * GPL stations the first eco on a power spawn (OPERATE_POWER) before minting
- * more. processPower runs only in that room. Then one per launch room.
+ * more. processPower runs in every room whose stationed eco has OPERATE_POWER.
+ * Then one operator per launch room.
  */
 
 const {
@@ -477,8 +478,8 @@ function tryStorage(powerCreep) {
 function tryOperatePower(powerCreep) {
     if (!canUse(powerCreep, PWR_OPERATE_POWER)) return false;
     if (!isProcessCandidate(powerCreep.room)) return false;
-    const exclusive = getPowerProcessRoomNames();
-    if (exclusive.length && exclusive[0] !== powerCreep.room.name) return false;
+    const processRooms = getPowerProcessRoomNames();
+    if (!processRooms.length || processRooms.indexOf(powerCreep.room.name) === -1) return false;
     const spawn = _.find(powerCreep.room.impassibleStructures, s => isMine(s) && s.structureType === STRUCTURE_POWER_SPAWN
         && powerEffectTicks(s, PWR_OPERATE_POWER) < POWER_REFRESH);
     if (!spawn) return false;

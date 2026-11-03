@@ -226,6 +226,14 @@ function getTerminalExportable(room, resource, pressureRelief = false) {
  * floor (labs/boosts/hub keep). Local keep no longer blocks ally offload.
  * Empire shortage: minerals/boosts are not donated.
  */
+function getAllyProtectAmount(room, resource) {
+    const protect = getPressureProtectAmount(room, resource);
+    if (resource === RESOURCE_BATTERY) {
+        return Math.max(isFinite(protect) ? protect : 0, getRoomResourceDemand(room, resource) || 0);
+    }
+    return protect;
+}
+
 function getAllyExportable(room, resource, ledger) {
     const terminal = room.terminal;
     if (!terminal || resource === RESOURCE_ENERGY) return 0;
@@ -238,7 +246,7 @@ function getAllyExportable(room, resource, ledger) {
         if (!canEmpireSell(resource, ledger)) return 0;
     }
 
-    const protect = getPressureProtectAmount(room, resource);
+    const protect = getAllyProtectAmount(room, resource);
     if (!isFinite(protect)) return 0;
 
     const effective = getRoomEffective(room, resource);
@@ -849,39 +857,125 @@ function plannedAllyResources(transfers) {
     return set;
 }
 
+function plannedOutboundAmount(transfers, from, resource) {
+    if (!transfers || !from || !resource) return 0;
+    let n = 0;
+    for (let i = 0; i < transfers.length; i++) {
+        const t = transfers[i];
+        if (t.from === from && t.resource === resource) n += t.amount || 0;
+    }
+    return n;
+}
+
+function positiveAmount(value, fallback) {
+    return value > 0 ? value : fallback;
+}
+
+function isAllyDestSendable(roomName, username) {
+    if (!roomName || typeof roomName !== 'string') return false;
+    if (typeof MY_ROOMS !== 'undefined' && MY_ROOMS.includes(roomName)) return false;
+    const intel = (typeof INTEL !== 'undefined' && INTEL) ? INTEL[roomName] : null;
+    if (!intel) return true;
+    const owner = intel.owner || intel.user;
+    if (!owner) return true;
+    if (typeof HOSTILES !== 'undefined' && HOSTILES.includes(owner)) return false;
+    if (owner === username || owner === MY_USERNAME) return true;
+    return typeof FRIENDLIES !== 'undefined' && FRIENDLIES.includes(owner);
+}
+
+function requestList(bucket) {
+    return Array.isArray(bucket) ? bucket : [];
+}
+
+function requestExpired(entry) {
+    return !!(entry && entry.timeout && entry.timeout < Game.time);
+}
+
+function requestWantsTerminal(entry) {
+    return !entry || entry.terminal !== false;
+}
+
+let allyReqTick = -1;
+let allyReqCache = null;
+let allyNeedTick = -1;
+let allyNeedCache = null;
+
 function collectAllyTransferRequests() {
-    if (!global.LOAN_CHECK || !ALLY_HELP_REQUESTS) return [];
+    if (allyReqTick === Game.time && allyReqCache) return allyReqCache;
+    allyReqTick = Game.time;
+    if (!global.LOAN_CHECK || !ALLY_HELP_REQUESTS) {
+        allyReqCache = [];
+        return allyReqCache;
+    }
 
     const requests = [];
     for (const username in ALLY_HELP_REQUESTS) {
         if (username === MY_USERNAME || !FRIENDLIES.includes(username)) continue;
         const ally = ALLY_HELP_REQUESTS[username];
+        const buckets = ally && ally.requests;
+        if (!buckets) continue;
 
-        for (const entry of ally?.requests?.funnel || []) {
-            if (!entry?.roomName) continue;
+        const funnel = requestList(buckets.funnel);
+        for (let i = 0; i < funnel.length; i++) {
+            const entry = funnel[i];
+            if (!entry || !entry.roomName || requestExpired(entry) || !requestWantsTerminal(entry)) continue;
+            if (!isAllyDestSendable(entry.roomName, username)) continue;
             requests.push({
                 username,
                 resourceType: RESOURCE_ENERGY,
-                amount: entry.maxAmount || RESOURCE_SEND_MAX * 2,
+                amount: positiveAmount(entry.maxAmount, RESOURCE_SEND_MAX * 2),
                 priority: 1,
                 roomName: entry.roomName,
             });
         }
 
-        for (const req of ally?.requests?.resource || []) {
-            if (!req?.roomName || !req?.resourceType) continue;
+        const resource = requestList(buckets.resource);
+        for (let i = 0; i < resource.length; i++) {
+            const req = resource[i];
+            if (!req || !req.roomName || !req.resourceType || requestExpired(req) || !requestWantsTerminal(req)) continue;
+            if (req.resourceType === RESOURCE_OPS) continue;
+            if (!isAllyDestSendable(req.roomName, username)) continue;
             requests.push({
                 username,
                 resourceType: req.resourceType,
-                amount: req.amount || RESOURCE_SEND_MAX,
-                priority: req.priority || 0.5,
+                amount: positiveAmount(req.amount, RESOURCE_SEND_MAX),
+                priority: req.priority > 0 ? req.priority : 0.5,
                 roomName: req.roomName,
             });
         }
     }
 
     requests.sort((a, b) => b.priority - a.priority);
+    allyReqCache = requests;
     return requests;
+}
+
+function allyNeedBag() {
+    if (allyNeedTick === Game.time && allyNeedCache) return allyNeedCache;
+    const bag = Object.create(null);
+    const reqs = collectAllyTransferRequests();
+    for (let i = 0; i < reqs.length; i++) {
+        const r = reqs[i];
+        if (!r || !r.resourceType) continue;
+        if (r.amount > (bag[r.resourceType] || 0)) bag[r.resourceType] = r.amount;
+    }
+    allyNeedTick = Game.time;
+    allyNeedCache = bag;
+    return bag;
+}
+
+function allyNeedAmount(resource) {
+    return allyNeedBag()[resource] || 0;
+}
+
+function allyNeedFingerprint() {
+    const bag = allyNeedBag();
+    const keys = Object.keys(bag);
+    if (!keys.length) return '';
+    keys.sort();
+    let s = '';
+    for (let i = 0; i < keys.length; i++) s += keys[i] + bag[keys[i]];
+    return s;
 }
 
 function planAllyTransfers(transfers, ledger, profiles) {
@@ -889,6 +983,7 @@ function planAllyTransfers(transfers, ledger, profiles) {
     if (!requests.length) return;
 
     const holdEnergy = empireEnergyHungry(profiles);
+    const usedSources = Object.create(null);
 
     for (const request of requests) {
         const {username, resourceType, roomName, amount, priority} = request;
@@ -902,15 +997,17 @@ function planAllyTransfers(transfers, ledger, profiles) {
         const candidates = [];
 
         for (const profile of profiles) {
+            if (usedSources[profile.name]) continue;
             const room = Game.rooms[profile.name];
             if (!room?.terminal || !canUseTerminal(profile.name) || room.memory.dangerousAttack) continue;
 
             if (resourceType === RESOURCE_ENERGY) {
-                if (!canDonateEnergy(room)) continue;
+                if (!canDonateEnergy(room) && !canDonateStockpile(room)) continue;
+                const already = plannedOutboundAmount(transfers, profile.name, RESOURCE_ENERGY);
                 const sendAmount = terminalExportableEnergy(
                     room.terminal,
                     roomName,
-                    Math.min(amount, RESOURCE_SEND_MAX * 2));
+                    Math.min(amount, RESOURCE_SEND_MAX * 2)) - already;
                 if (sendAmount < ENERGY_SEND_MIN) continue;
                 const cost = txCost(profile.name, roomName, sendAmount);
                 if (cost > sendAmount * ALLY_FEE_MAX) continue;
@@ -927,8 +1024,9 @@ function planAllyTransfers(transfers, ledger, profiles) {
             }
 
             if (resourceType === RESOURCE_BATTERY) {
-                if (!canDonateEnergy(room)) continue;
-                const available = getAllyExportable(room, resourceType, ledger);
+                if (!canDonateEnergy(room) && !canDonateStockpile(room)) continue;
+                const available = getAllyExportable(room, resourceType, ledger)
+                    - plannedOutboundAmount(transfers, profile.name, resourceType);
                 const sendAmount = Math.min(available, RESOURCE_SEND_MAX, amount);
                 if (sendAmount < BATTERY_SEND_MIN) continue;
                 const cost = txCost(profile.name, roomName, sendAmount);
@@ -945,7 +1043,8 @@ function planAllyTransfers(transfers, ledger, profiles) {
                 continue;
             }
 
-            const available = getAllyExportable(room, resourceType, ledger);
+            const available = getAllyExportable(room, resourceType, ledger)
+                - plannedOutboundAmount(transfers, profile.name, resourceType);
             const sendAmount = Math.min(available, RESOURCE_SEND_MAX, amount);
             if (sendAmount < RESOURCE_SEND_MIN) continue;
 
@@ -963,8 +1062,10 @@ function planAllyTransfers(transfers, ledger, profiles) {
         }
 
         candidates.sort((a, b) => b.score - a.score);
-        if (candidates[0]) addTransfer(transfers, candidates[0]);
-        else {
+        if (candidates[0]) {
+            addTransfer(transfers, candidates[0]);
+            usedSources[candidates[0].from] = true;
+        } else {
             try {
                 require('module.grafana').noteAllyDecline(username, resourceType);
             } catch (e) { /* ignore */
@@ -1397,4 +1498,8 @@ module.exports = {
     markTerminalsUsed,
     recordTransferEnergyCost,
     isRoomCapacityPressured,
+    collectAllyTransferRequests,
+    allyNeedBag,
+    allyNeedAmount,
+    allyNeedFingerprint,
 };
