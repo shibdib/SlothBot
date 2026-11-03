@@ -104,22 +104,15 @@ module.exports.status = function () {
     if (timeSinceLastStatus >= STATUS_COOLDOWN) {
         lastStatus = currentTime;
 
-        log.a('===========================================================================', ' ');
-        log.a('------------------------------- GLOBAL INFO -------------------------------', ' ');
         const gclProgress = ((Game.gcl.progress / Game.gcl.progressTotal) * 100).toFixed(2);
-        log.a(`🏆 GCL: ${Game.gcl.level} <font color="#888888">(${gclProgress}%)</font> | 💻 CPU Bucket: <font color="#00B7EB">${Game.cpu.bucket}</font> | 👾 Creeps: <font color="#4CAF50">${_.size(Game.creeps)}</font>`, ' ');
+        log.a(`GCL ${Game.gcl.level} <font color="#888888">(${gclProgress}%)</font> | bucket <font color="#00B7EB">${Game.cpu.bucket}</font> | creeps <font color="#4CAF50">${_.size(Game.creeps)}</font>`, ' ');
         const center = Memory.empireCenter;
         if (center && center.room) {
-            const age = Game.time - (center.tick || Game.time);
-            log.a(`📍 Empire center: ${roomLink(center.room)} <font color="#888888">(world ${center.x}, ${center.y} · ${age} ticks)</font>`, ' ');
+            log.a(`Empire center ${roomLink(center.room)}`, ' ');
         }
 
-        log.a('------------------------------- COLONY INFO -------------------------------', ' ');
-
-        // Table Header
         let header = "Room".padEnd(14) + "RCL".padEnd(16) + "Energy".padEnd(10) + "Income".padEnd(10) + "CPU".padEnd(8) + "Creeps".padEnd(8) + "Mineral";
         log.a(header, ' ');
-        log.a("-".repeat(70), ' ');
 
         // Helper to pad string based on its visible length (ignoring HTML tags)
         const padVisible = (str, targetLength) => {
@@ -179,8 +172,6 @@ module.exports.status = function () {
         const activeOps = Object.keys(operations).filter(k => operations[k]);
 
         if (activeOps.length > 0) {
-            log.a('----------------------------- ACTIVE OPERATIONS ---------------------------', ' ');
-
             let scoutCount = 0;
             activeOps.forEach(key => {
                 const op = operations[key];
@@ -190,13 +181,13 @@ module.exports.status = function () {
                 }
 
                 const typeColor = op.type.toLowerCase().includes('denial') ? '#FF4500' : '#00B7EB';
-                let opStr = `🔹 <font color="${typeColor}">${_.capitalize(op.type)}</font> | Room: ${roomLink(key)} | Lvl: ${op.level || 0} | Priority: ${op.priority || 0}`;
-                if (op.assignedRoom) opStr += ` | From: ${roomLink(op.assignedRoom)}`;
+                let opStr = `<font color="${typeColor}">${op.type}</font> ${roomLink(key)}`;
+                if (op.assignedRoom) opStr += ` from ${roomLink(op.assignedRoom)}`;
 
                 if (op.enemyDead || op.friendlyDead) {
-                    opStr += ` | <font color="#FF4500">Hostile KIA: ${(op.trackedEnemy || []).length}/${op.enemyDead}</font> | <font color="#4CAF50">Ally KIA: ${(op.trackedFriendly || []).length}/${op.friendlyDead}</font>`;
+                    opStr += ` <font color="#FF4500">${op.enemyDead || 0}</font>/<font color="#4CAF50">${op.friendlyDead || 0}</font> dead`;
                 } else if (op.type === 'pending' && op.dDay) {
-                    opStr += ` | <font color="#FFD700">T-Minus: ${op.dDay - Game.time} ticks</font>`;
+                    opStr += ` T-${op.dDay - Game.time}`;
                 }
                 log.a(opStr, ' ');
             });
@@ -213,23 +204,20 @@ module.exports.status = function () {
         const enemies = global.ENEMIES || [];
         const warTargets = global.WAR_TARGETS || [];
         if (activeHarassers.length > 0 || (enemies.length > 0)) {
-            log.a('---------------------------- DIPLOMACY & COMBAT ---------------------------', ' ');
             if (warTargets.length > 0) {
-                log.a(`⚔️ War Targets: <font color="#FF4500">${warTargets.map(t => t.user).join(", ")}</font>`, ' ');
+                log.a(`War: <font color="#FF4500">${warTargets.map(t => t.user).join(", ")}</font>`, ' ');
             } else if (enemies.length > 0) {
-                log.a(`⚔️ Hostile Empires: <font color="#FF4500">${enemies.join(", ")}</font>`, ' ');
+                log.a(`Hostile: <font color="#FF4500">${enemies.join(", ")}</font>`, ' ');
             }
             const camp = Memory._campaign;
             if (camp && camp.user) {
-                log.a(`🎯 Campaign: ${camp.user} ${camp.sector || ''} ${camp.phase || ''} focus ${camp.focus || '-'}`, ' ');
+                log.a(`Campaign: ${camp.user} ${camp.sector || ''} ${camp.phase || ''} focus ${camp.focus || '-'}`, ' ');
             }
             if (activeHarassers.length > 0) {
                 const targetRooms = _.uniq(activeHarassers.map(c => c.memory.targetRoom || c.memory.destination).filter(Boolean)).join(", ");
-                log.a(`🎯 Harassment: ${activeHarassers.length} units raiding ${targetRooms || 'threat remotes'}`, ' ');
+                log.a(`Harass: ${activeHarassers.length} → ${targetRooms || 'threat remotes'}`, ' ');
             }
         }
-
-        log.a('===========================================================================', ' ');
 
         getUptime();
     }

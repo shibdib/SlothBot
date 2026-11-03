@@ -112,10 +112,9 @@ module.exports.loop = function () {
 
             if (cpuTracking.cooldown) {
                 if (cpuTracking.cooldown + 50 < Game.time || currentBucket > BUCKET_MAX * 0.5) {
+                    log.a(`CPU cooldown ended. Bucket: ${currentBucket}`);
                     delete Memory.cpuTracking.cooldown;
                 } else {
-                    const countdown = (cpuTracking.cooldown + 50) - Game.time;
-                    log.a(`On CPU Cooldown for ${countdown} more ticks or until the bucket reaches ${BUCKET_MAX * 0.5}. Current Bucket: ${currentBucket}`);
                     return;
                 }
             } else if (currentBucket < BUCKET_MAX * 0.01) {
@@ -219,7 +218,7 @@ module.exports.loop = function () {
                 currentBucket >= PIXEL_CPU_COST &&
                 !MY_ROOMS.some((r) => INTEL[r] && INTEL[r].threatLevel)
             ) {
-                log.a('Pixel Generated');
+                log.i('Pixel Generated');
                 Game.cpu.generatePixel();
                 Memory.lastPixel = Game.time;
                 if (!global._grafanaPixelTicks) global._grafanaPixelTicks = [];
@@ -237,9 +236,8 @@ module.exports.loop = function () {
                 populateLOANlist();
                 cleanUp.cleanup();
             } catch (e) {
-                log.e('Error with a main tool function');
-                log.e(`${e} ${e.stack}`);
-                Game.notify(`${e} ${e.stack}`);
+                log.e(`main tools: ${e && e.message || e}`);
+                if (e && e.stack) log.d(e.stack);
             }
 
             // World
@@ -247,9 +245,8 @@ module.exports.loop = function () {
                 cpuWatch.mark('world');
                 new world();
             } catch (e) {
-                log.e('World Error: ');
-                log.e(`${e} ${e.stack}`);
-                Game.notify(`${e} ${e.stack}`);
+                log.e(`World: ${e && e.message || e}`);
+                if (e && e.stack) log.d(e.stack);
             }
 
             // Save Caches
@@ -259,9 +256,8 @@ module.exports.loop = function () {
                 segments.storePathing();
                 segments.storeAllyRequests();
             } catch (e) {
-                log.e('Error saving caches');
-                log.e(`${e} ${e.stack}`);
-                Game.notify(`${e} ${e.stack}`);
+                log.e(`saving caches: ${e && e.message || e}`);
+                if (e && e.stack) log.d(e.stack);
             }
 
             // Grafana / PandaScreeps: numbers-only JSON into segment 30.
@@ -276,7 +272,8 @@ module.exports.loop = function () {
                         grafana.run();
                     }
                 } catch (e) {
-                    log.e(`grafana: ${e.stack || e}`);
+                    log.e(`grafana: ${e && e.message || e}`);
+                    if (e && e.stack) log.d(e.stack);
                 }
             }
         });
@@ -284,8 +281,8 @@ module.exports.loop = function () {
             cpuWatch.endTick();
         }
     } catch (e) {
-        log.e(`Error Caught - ${e.stack}`)
-        Game.notify(`Error Caught - ${e.stack}`)
+        log.e(`Error Caught - ${e && e.message || e}`);
+        if (e && e.stack) log.d(e.stack);
         try {
             cpuWatch.endTick();
         } catch (e2) { /* ignore */

@@ -1147,7 +1147,7 @@ function logMapError(where, e) {
     }
     if (typeof log !== 'undefined' && log.e) {
         log.e('MapVisual ' + where + ' (' + size + 'B): ' + msg);
-        if (e && e.stack) log.e(e.stack);
+        if (e && e.stack) log.d(e.stack);
     }
 }
 

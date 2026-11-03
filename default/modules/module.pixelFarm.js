@@ -18,7 +18,7 @@ module.exports.farm = function (room) {
     }
     // Generate pixels
     if (Game.cpu.bucket === BUCKET_MAX) {
-        log.a('Pixel Generated');
+        log.i('Pixel Generated');
         Game.cpu.generatePixel();
     }
 };

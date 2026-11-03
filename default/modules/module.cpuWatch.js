@@ -999,8 +999,8 @@ function sendCpuHour(h, rates) {
     if (hotLines.length) textParts.push('hot ' + hotLines.join('; '));
     if (roomLines.length) textParts.push('rooms ' + roomLines.join('; '));
     const text = textParts.join('\n');
-    if (typeof log !== 'undefined' && log.a) log.a(text, 'CPU: ');
-    else console.log(text);
+    if (typeof log !== 'undefined' && log.a) log.a(empireFull, 'CPU: ');
+    else console.log(empireFull);
     const watch = watchMem();
     watch.hourNotify = Game.time;
     watch.hourLast = text;

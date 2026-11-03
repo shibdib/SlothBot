@@ -1807,8 +1807,8 @@ function initializeRampartSpots(room, layout, count) {
             }
         }
     } catch (e) {
-        log.e('Floodfill perimeter error in room ' + room.name);
-        log.e(e.stack);
+        log.e('Floodfill perimeter error in room ' + room.name + ': ' + (e && e.message || e));
+        if (e && e.stack) log.d(e.stack);
         ROOM_RAMPART_SPOTS[room.name] = undefined;
         room._perimeterComputeOk = false;
         if (room.memory) delete room.memory.perimeterSeedFp;

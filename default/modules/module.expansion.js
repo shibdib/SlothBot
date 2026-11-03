@@ -52,11 +52,11 @@ class ExpansionControl {
             }
         } else if (_lastRejectLog + 500 < Game.time && this.worthyRooms.length) {
             _lastRejectLog = Game.time;
-            log.a(`No claim targets found out of ${this.worthyRooms.length} scored rooms.`, 'EXPANSION CONTROL:');
-            for (const room of this.worthyRooms.slice(0, 5)) {
+            const rejects = this.worthyRooms.slice(0, 5).map((room) => {
                 const scored = this.roomScores[room.name];
-                log.a(`  ${roomLink(room.name)} rejected: ${scored?.rejectReason || 'unknown'}`, 'EXPANSION CONTROL:');
-            }
+                return `${room.name} ${scored && scored.rejectReason || 'unknown'}`;
+            });
+            log.a(`No claim targets (${this.worthyRooms.length}): ${rejects.join('; ')}`, 'EXPANSION CONTROL:');
         }
     }
 

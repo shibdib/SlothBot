@@ -122,14 +122,12 @@ class Colony {
         errorCount[creep.name] = (errorCount[creep.name] || 0) + 1;
 
         if (errorCount[creep.name] >= 10) {
-            log.e(`${creep.name} encountered repeated errors and has been terminated.`);
-            log.e(e.stack);
-            log.e(JSON.stringify(creep.memory));
+            log.e(`${creep.name} terminated after repeated errors in ${roomLink(creep.room.name)}`);
+            if (e && e.stack) log.e(e.stack);
             creep.suicide();
         } else if (errorCount[creep.name] === 1 || errorCount[creep.name] % 5 === 0) {
-            log.a(`${creep.name} encountered an error in room ${roomLink(creep.room.name)} (${errorCount[creep.name]}x)`);
-            log.a(e.stack);
-            if (errorCount[creep.name] === 1) Game.notify(e.stack);
+            log.e(`${creep.name} error in ${roomLink(creep.room.name)} (${errorCount[creep.name]}x): ${e && e.message || e}`);
+            if (e && e.stack) log.d(e.stack);
         }
     }
 
@@ -174,9 +172,8 @@ class Colony {
             try {
                 fn(this.room);
             } catch (e) {
-                log.e(`${label} for room ${name} encountered an error`);
-                log.e(e.stack);
-                Game.notify(e.stack);
+                log.e(`${label} for room ${name}: ${e && e.message || e}`);
+                if (e && e.stack) log.d(e.stack);
             }
             const spent = Game.cpu.getUsed() - t0;
             if (cpuKey && spent >= 5) this.room[cpuKey] = spent;

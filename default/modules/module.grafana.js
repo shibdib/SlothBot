@@ -1452,7 +1452,8 @@ function writeNow() {
         json = shrink(stats, JSON.stringify(stats));
     } catch (e) {
         last.skipped = 'collect';
-        log.e(`grafana collect: ${e.stack || e}`);
+        log.e(`grafana collect: ${e && e.message || e}`);
+        if (e && e.stack) log.d(e.stack);
         return false;
     }
     if (json.length > MAX_SEGMENT) {

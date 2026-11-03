@@ -163,11 +163,11 @@ module.exports.retrieveIntel = function () {
                 // Remove any tombstones left by legacy purge code (INTEL[r] = undefined)
                 for (const k in global.INTEL) if (!global.INTEL[k]) delete global.INTEL[k];
                 global.rebuildIntelIndexes();
-                log.a('Intel segments retrieved, restoring old intel.', 'INTEL MANAGER: ');
+                log.d('Intel segments retrieved.', 'INTEL MANAGER: ');
             } else {
                 intelCheckCounter++;
                 RawMemory.setActiveSegments(activeSegmentList());
-                log.a('Intel segments not accessible, enabling them for the next tick.', 'INTEL MANAGER: ');
+                log.d('Intel segments not accessible, retrying next tick.', 'INTEL MANAGER: ');
                 return true;
             }
         } else {
@@ -236,7 +236,7 @@ module.exports.storeIntel = function () {
             lastIntelStore = Game.time;
         } catch (e) {
             log.e('Error stringifying intel cache, skipping store.', 'INTEL MANAGER: ');
-            log.e(e.stack);
+            if (e && e.stack) log.d(e.stack);
         }
     }
 };
@@ -252,7 +252,7 @@ module.exports.retrievePathing = function () {
             if (RawMemory.segments[69] === undefined || RawMemory.segments[70] === undefined) {
                 pathingCheckCounter++;
                 RawMemory.setActiveSegments(activeSegmentList());
-                log.a('Pathing/Routing segments not accessible, enabling them for the next tick.', 'PATHING MANAGER: ');
+                log.d('Pathing/Routing segments not accessible, retrying next tick.', 'PATHING MANAGER: ');
                 return true;
             }
 
@@ -264,25 +264,25 @@ module.exports.retrievePathing = function () {
                     CACHE.PATH_CACHE = JSON.parse(RawMemory.segments[69]);
                     const restored = CACHE.PATH_CACHE && Object.keys(CACHE.PATH_CACHE).length;
                     if (restored > 800) CACHE.PATH_CACHE = {};
-                    log.d('Pathing segment retrieved, restoring old path cache.', 'PATHING MANAGER: ');
+                    log.d('Pathing segment retrieved.', 'PATHING MANAGER: ');
                 } catch (e) {
                     CACHE.PATH_CACHE = {};
                 }
             } else {
                 CACHE.PATH_CACHE = {};
-                log.a('Pathing segment retrieved and is empty, refreshing path cache.', 'PATHING MANAGER: ');
+                log.d('Pathing segment empty, refreshing path cache.', 'PATHING MANAGER: ');
             }
 
             if (_.size(RawMemory.segments[70])) {
                 try {
                     CACHE.ROUTE_CACHE = JSON.parse(RawMemory.segments[70]);
-                    log.a('Routing segment retrieved, restoring old routing cache.', 'PATHING MANAGER: ');
+                    log.d('Routing segment retrieved.', 'PATHING MANAGER: ');
                 } catch (e) {
                     CACHE.ROUTE_CACHE = {};
                 }
             } else {
                 CACHE.ROUTE_CACHE = {};
-                log.a('Routing segment retrieved and is empty, refreshing routing cache.', 'PATHING MANAGER: ');
+                log.d('Routing segment empty, refreshing route cache.', 'PATHING MANAGER: ');
             }
         } else {
             pathingSegmentChecked = true;
@@ -309,7 +309,7 @@ let lastRouteStore;
 
 module.exports.storePathing = function () {
     if (!pathingSegmentChecked) {
-        log.a('Pathing segment not accessed, not storing.', 'PATHING MANAGER: ');
+        log.d('Pathing segment not accessed, not storing.', 'PATHING MANAGER: ');
         return;
     }
 
@@ -336,7 +336,7 @@ module.exports.storePathing = function () {
                 }
             } catch (e) {
                 log.e('Error stringifying pathing cache, skipping store.', 'PATHING MANAGER: ');
-                log.e(e.stack);
+                if (e && e.stack) log.d(e.stack);
             }
         }
     }
@@ -364,7 +364,7 @@ module.exports.storePathing = function () {
                 }
             } catch (e) {
                 log.e('Error stringifying routing cache, skipping store.', 'PATHING MANAGER: ');
-                log.e(e.stack);
+                if (e && e.stack) log.d(e.stack);
             }
         }
     }

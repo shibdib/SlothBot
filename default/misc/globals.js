@@ -1720,8 +1720,8 @@ let globals = function () {
             return Role;
         } catch (e) {
             ROLE_CACHE[roleName] = false;
-            log.e(`loadRole('${roleName}') failed: ${e}`);
-            if (e && e.stack) log.e(e.stack);
+            log.e(`loadRole('${roleName}') failed: ${e && e.message || e}`);
+            if (e && e.stack) log.d(e.stack);
             return null;
         } finally {
             delete loadRole._inFlight[roleName];

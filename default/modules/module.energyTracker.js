@@ -1263,8 +1263,8 @@ function sendHour(h, rates, stock1) {
     if (colFull.length) textParts.push(colFull.join('; '));
     if (remFull.length) textParts.push('leak ' + remFull.join('; '));
     const text = textParts.join('\n');
-    if (typeof log !== 'undefined' && log.a) log.a(text, 'ENERGY: ');
-    else console.log(text);
+    if (typeof log !== 'undefined' && log.a) log.a(empireFull, 'ENERGY: ');
+    else console.log(empireFull);
     const watch = watchMem();
     watch.lastNotify = Game.time;
     watch.last = text;
@@ -1319,7 +1319,8 @@ function runAll() {
             colonyExp[name] = (colonyExp[name] || 0) + flow.exp;
             noteEventFlow(name, flow, true, name);
         } catch (e) {
-            log.e(`energyTracker.tickRoom failed for ${name}: ${e.stack || e}`);
+            log.e(`energyTracker.tickRoom failed for ${name}: ${e && e.message || e}`);
+            if (e && e.stack) log.d(e.stack);
         }
         seen.add(name);
     }
@@ -1354,7 +1355,8 @@ function runAll() {
                     REMOTE_LAST[rName] = {inc: flow.inc, exp: flow.exp, tick: Game.time};
                     noteEventFlow(rName, flow, false, home);
                 } catch (e) {
-                    log.e(`energyTracker.tickRoom failed for remote ${rName}: ${e.stack || e}`);
+                    log.e(`energyTracker.tickRoom failed for remote ${rName}: ${e && e.message || e}`);
+                    if (e && e.stack) log.d(e.stack);
                 }
             }
         }

@@ -154,7 +154,8 @@ class World {
         try {
             energyTracker.finishTick();
         } catch (e) {
-            log.e(`energyTracker.finishTick failed: ${e.stack || e}`);
+            log.e(`energyTracker.finishTick failed: ${e && e.message || e}`);
+            if (e && e.stack) log.d(e.stack);
         }
     }
 
@@ -204,14 +205,14 @@ class World {
         try {
             new HudControl().run();
         } catch (e) {
-            log.e('HUD Error: ');
-            log.e(`${e} ${e.stack}`);
+            log.e(`HUD: ${e && e.message || e}`);
+            if (e && e.stack) log.d(e.stack);
         }
         try {
             new DefenseVisualizer().run();
         } catch (e) {
-            log.e('DefenseViz Error: ');
-            log.e(`${e} ${e.stack}`);
+            log.e(`DefenseViz: ${e && e.message || e}`);
+            if (e && e.stack) log.d(e.stack);
         }
     }
 
@@ -342,9 +343,8 @@ class World {
                     unmarkedCount++;
                 }
             } catch (e) {
-                log.e(`Colony Module experienced an error in room ${roomLink(roomName)}`);
-                log.e(e.stack);
-                Game.notify(e.stack);
+                log.e(`Colony Module error in ${roomLink(roomName)}: ${e && e.message || e}`);
+                if (e && e.stack) log.d(e.stack);
             }
         }
         this._unmarkedColonyCpu = unmarked;
@@ -354,17 +354,15 @@ class World {
     handleCreepError(creep, error) {
         if (!errorCount[creep.name]) {
             errorCount[creep.name] = 1;
-            log.e(`${creep.name} encountered an error in room ${roomLink(creep.room.name)}`);
-            log.e(error);
-            log.e(error.stack);
-            Game.notify(`${error}\n${error.stack}`);
+            log.e(`${creep.name} error in ${roomLink(creep.room.name)}: ${error && error.message || error}`);
+            if (error && error.stack) log.d(error.stack);
         } else {
             errorCount[creep.name]++;
         }
 
         if (errorCount[creep.name] >= 50) {
-            log.e(`${creep.name} encountered repeated errors and has been terminated.`);
-            log.e(error.stack);
+            log.e(`${creep.name} terminated after repeated errors in ${roomLink(creep.room.name)}`);
+            if (error && error.stack) log.e(error.stack);
             creep.suicide();
         }
     }

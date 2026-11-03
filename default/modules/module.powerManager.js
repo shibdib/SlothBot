@@ -170,9 +170,8 @@ function runPowerCreeps() {
                 powerCreepRole.role(powerCreep);
             } catch (e) {
                 const roomName = powerCreep.room ? powerCreep.room.name : 'unspawned';
-                log.e(powerCreep.className + ' in ' + roomName + ' experienced an error');
-                log.e(e.stack);
-                Game.notify(e.stack);
+                log.e(powerCreep.className + ' in ' + roomName + ': ' + (e && e.message || e));
+                if (e && e.stack) log.d(e.stack);
             }
         } else if (!powerCreep.deleteTime) {
             if (!powerCreep.level && (sparePowerLevels <= 1 || (lowestOperator.id && lowestOperator.id !== powerCreep.id && lowestOperator.level < 11 && sparePowerLevels <= 11))) {

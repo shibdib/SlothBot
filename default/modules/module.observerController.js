@@ -248,7 +248,7 @@ class ObserverControl {
 
     handleManualObservation(roomName, observer, state, target) {
         if (state.manualIssued[roomName] === target) {
-            log.a(`${roomName} finished observing ${target} — resuming random mode.`);
+            log.i(`${roomName} finished observing ${target} — resuming random mode.`);
             this.clearManualRequest(state, roomName);
             return;
         }
