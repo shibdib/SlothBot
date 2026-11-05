@@ -24,6 +24,7 @@ global.ENERGY_HOURLY_MINUTES = 60; // Real-time minutes between energy audit ema
 // source=segment 30 (SCREEPS_MEMORY_SEGMENT=30). Grafana: grafana.pandascreeps.com
 global.GRAFANA_STATS = true;
 global.GRAFANA_SEGMENT = 30;
+global.GRAFANA_TRANSFER_SEGMENT = 31; // Rolling terminal transfer log (JSON array, newest 200)
 global.GRAFANA_INTERVAL = 20; // Ticks between segment writes (~1 min real-time)
 
 // Diplomacy

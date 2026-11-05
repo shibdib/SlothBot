@@ -229,7 +229,8 @@ expensive operations in frequently called code.
   prosecutes this object. `reason`: `manual` / `holdSector` / `worthy` / `opportunistic`. `phase`:
   `strip` / `siege` / `occupy` / `claim` / `hold`. In-sector hostiles (`HOLD_SECTOR`) beat a far raid.
 - Segment 30 — Grafana / PandaScreeps stats JSON (`GRAFANA_STATS`, `module.grafana.js`). Numbers only;
-  written every `GRAFANA_INTERVAL` ticks. Reserved: 0–3 intel, 69 path, 70 routes, 90 ally, 30 grafana.
+  written every `GRAFANA_INTERVAL` ticks. Reserved: 0–3 intel, 69 path, 70 routes, 90 ally, 30 grafana,
+  31 terminal transfers.
   Extra keys (write tick): `cpu.byModule.*`, `cpu.heap`, `cpu.globalAge`, `empire.roles.*` /
   `rooms.<R>.roles.*`, `rooms.<R>.spawnUtil` / `spawnQueue`, `rclPct` / `rclEta`,
   `rooms.<R>.minerals.*` / `empire.minerals.*`, `rooms.<R>.defense.*`, `repairBacklog`,
@@ -239,6 +240,11 @@ expensive operations in frequently called code.
   remotes reserved/haulerUtil, `trade.*`, `allies.*`, `requests.*`, `market.book` /
   `dealsToday` / `prices` (cached history). Player and resource keys sanitized to `[A-Za-z0-9_]`.
   Lifetime trade totals live in `Memory._grafana` (last transactionId + counters).
+- Segment 31 — JSON array of terminal transfers since the last stats write (`GRAFANA_TRANSFER_SEGMENT`, default 31).
+  Newest 200 from
+  `Game.market.incomingTransactions` / `outgoingTransactions`. Each entry:
+  `{t, dir:"in"|"out", player, resource, amount, from, to, order:0|1, desc}`.
+  Same tick and transactionId cursors as the segment 30 trade totals.
 - `Memory.noClaim` — room-name array; manual `abandonRoom` / abandon flag. Expansion will not auto-claim these. Remove
   flag or delete the entry to allow reclaim. Manual claim flags still work.
 - `creep.memory` — role, target, squad info, working state, traffic data
@@ -448,7 +454,10 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   labs/factory/power, logistics, remotes, lifetime trade/allies/requests from
   market transactions + ally segment. `market.orders` stays the order count;
   per-resource book is `market.book`. Pixel gens last hour at `pixelGen.lastHour`.
+- **2026-11-05** — Segment 31 rolling terminal transfer log (newest 200). JSON
+  array written on the Grafana stats tick from market in/out transactions.
+  Last transactionId stays in `Memory._grafana`. Active segments: 9/10.
 
 ---
 
-**Last updated:** 2026-11-03
+**Last updated:** 2026-11-05

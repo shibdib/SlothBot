@@ -503,7 +503,8 @@ function foldExpenseBags() {
         const cat = HOUR_BAG_KINDS[kind];
         for (const roomName in bag) {
             const amt = bag[roomName];
-            if (!(amt > 0) || !isFinite(amt)) continue;
+            // Owned dest credits are negative so empire trm nets to the fee.
+            if (!amt || !isFinite(amt)) continue;
             h.cat[cat] = (h.cat[cat] || 0) + amt;
             const r = hourRoom(roomName);
             r.eventExp += amt;
@@ -866,7 +867,8 @@ function snapshotCoverage() {
         } else if (mem.role === 'remoteHauler') {
             rhLive++;
             const sid = mem.other && mem.other.source;
-            const dest = mem.destination || (mem.other && mem.other.remoteRoom);
+            // destination is the colony; the mining room is other.remoteRoom.
+            const dest = (mem.other && mem.other.remoteRoom) || mem.destination;
             const colony = mem.colony;
             const assigned = sid && assignedBySource[sid];
             if (sid) rhBySource[sid] = (rhBySource[sid] || 0) + 1;

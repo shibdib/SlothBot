@@ -4,6 +4,7 @@
  * Reads heap snapshots the bot already computes (energyInfo, energyDiag,
  * cpuWatch, banker, readiness, ops) and writes numbers-only JSON to a
  * memory segment. PandaScreeps: source=segment 30 (grafana.pandascreeps.com).
+ * Segment 31 is a rolling JSON array of terminal transfers (newest 200).
  * Segment storage keeps the blob out of main Memory stringify.
  *
  * Cheap every-tick sample() folds CPU phase deltas, spawn busy, and energy
@@ -29,6 +30,7 @@ const MAX_SEGMENT = 99000;
 const HEADROOM = 15;
 const MAX_REMOTES = 40;
 const MAX_TARGETS = 24;
+const TRANSFER_LOG_MAX = 200;
 const HEAP_MB = 1048576;
 const SPAWN_IDLE_TICKS = 300;
 const PIXEL_HOUR = 3600;
@@ -59,6 +61,13 @@ function enabled() {
 function segmentId() {
     const id = typeof GRAFANA_SEGMENT === 'number' ? GRAFANA_SEGMENT : 30;
     return id >= 0 && id <= 99 ? id : 30;
+}
+
+function transferSegmentId() {
+    const id = typeof GRAFANA_TRANSFER_SEGMENT === 'number' ? GRAFANA_TRANSFER_SEGMENT : 31;
+    if (!(id >= 0 && id <= 99) || id === segmentId()) return -1;
+    if (id <= 3 || id === 69 || id === 70 || id === 90) return -1;
+    return id;
 }
 
 function interval() {
@@ -350,6 +359,63 @@ function otherParty(tx, outgoing) {
     return name;
 }
 
+function txPlayer(tx, outgoing) {
+    const side = outgoing ? tx.recipient : tx.sender;
+    return (side && side.username) || 'npc';
+}
+
+function getTransferLog() {
+    if (global._grafanaTransferLog) return global._grafanaTransferLog;
+    const seg = transferSegmentId();
+    const raw = seg >= 0 ? RawMemory.segments[seg] : undefined;
+    if (raw) {
+        try {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) {
+                global._grafanaTransferLog = parsed.length > TRANSFER_LOG_MAX
+                    ? parsed.slice(parsed.length - TRANSFER_LOG_MAX)
+                    : parsed;
+                return global._grafanaTransferLog;
+            }
+        } catch (e) { /* empty */
+        }
+    }
+    global._grafanaTransferLog = [];
+    return global._grafanaTransferLog;
+}
+
+function appendTransfer(tx, outgoing) {
+    if (!tx) return;
+    getTransferLog().push({
+        t: tx.time || 0,
+        dir: outgoing ? 'out' : 'in',
+        player: txPlayer(tx, outgoing),
+        resource: tx.resourceType || 'unknown',
+        amount: num(tx.amount),
+        from: tx.from || '',
+        to: tx.to || '',
+        order: tx.order ? 1 : 0,
+        desc: tx.description || '',
+    });
+}
+
+function trimTransferLog() {
+    const log = global._grafanaTransferLog;
+    if (!log || log.length <= TRANSFER_LOG_MAX) return;
+    log.splice(0, log.length - TRANSFER_LOG_MAX);
+}
+
+function writeTransferLog() {
+    const seg = transferSegmentId();
+    if (seg < 0) return;
+    if (RawMemory.segments[seg] === undefined) return;
+    try {
+        RawMemory.segments[seg] = JSON.stringify(getTransferLog());
+    } catch (e) {
+        log.d(`grafana transfers: ${e && e.message || e}`);
+    }
+}
+
 function bumpRes(bag, player, resource, amount, credits) {
     let p = bag[player];
     if (!p) p = bag[player] = {count: 0};
@@ -418,7 +484,7 @@ function foldTx(tx, outgoing, g) {
 }
 
 function processTxList(list, idKey, timeKey, outgoing, g) {
-    if (!list || !list.length) return;
+    if (!list || !list.length) return 0;
     const lastId = g[idKey];
     const lastTime = g[timeKey] || 0;
     let sawLast = !lastId;
@@ -442,11 +508,15 @@ function processTxList(list, idKey, timeKey, outgoing, g) {
             fresh.push(tx);
         }
     }
-    for (let i = fresh.length - 1; i >= 0; i--) foldTx(fresh[i], outgoing, g);
+    for (let i = fresh.length - 1; i >= 0; i--) {
+        foldTx(fresh[i], outgoing, g);
+        appendTransfer(fresh[i], outgoing);
+    }
     if (list[0] && list[0].transactionId) {
         g[idKey] = list[0].transactionId;
         g[timeKey] = list[0].time || lastTime;
     }
+    return fresh.length;
 }
 
 function emitTradeSide(src) {
@@ -470,9 +540,17 @@ function emitTradeSide(src) {
 function processTrades() {
     const g = memG();
     const market = Game.market;
+    let added = 0;
     if (market) {
-        processTxList(market.incomingTransactions, 'txInId', 'txInTime', false, g);
-        processTxList(market.outgoingTransactions, 'txOutId', 'txOutTime', true, g);
+        added += processTxList(market.incomingTransactions, 'txInId', 'txInTime', false, g) || 0;
+        added += processTxList(market.outgoingTransactions, 'txOutId', 'txOutTime', true, g) || 0;
+    }
+    if (added) {
+        const log = global._grafanaTransferLog;
+        if (log && log.length > 1) {
+            log.sort((a, b) => (a && a.t || 0) - (b && b.t || 0));
+        }
+        trimTransferLog();
     }
     const day = utcDay();
     if (g.dealsDay !== day) {
@@ -1456,6 +1534,7 @@ function writeNow() {
         if (e && e.stack) log.d(e.stack);
         return false;
     }
+    writeTransferLog();
     if (json.length > MAX_SEGMENT) {
         last.skipped = 'size';
         last.bytes = json.length;
@@ -1478,7 +1557,9 @@ function run() {
 
 function status() {
     const skip = last.skipped ? ` skip ${last.skipped}` : '';
-    console.log(`grafana: ${enabled() ? 'on' : 'off'} seg ${segmentId()} every ${interval()} last ${last.tick || '—'} ${last.bytes}B cpu ${round1(last.cpu)}${skip}`);
+    const tSeg = transferSegmentId();
+    const segs = tSeg >= 0 ? `${segmentId()}/${tSeg}` : `${segmentId()}`;
+    console.log(`grafana: ${enabled() ? 'on' : 'off'} seg ${segs} every ${interval()} last ${last.tick || '—'} ${last.bytes}B cpu ${round1(last.cpu)}${skip}`);
     return last;
 }
 

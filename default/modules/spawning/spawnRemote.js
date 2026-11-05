@@ -249,6 +249,7 @@ function queuedSkRoom(entry) {
 /** Pick up an SK room that shares an exit, even if a diagonal SK is already assigned. */
 function ingestAdjacentSkRooms(room) {
     if (!skMiningAllowed(room)) return;
+    const throttled = remoteMining.cpuOverageThrottle(room);
     const neighbors = roomExitValues(room.name);
     for (const neighbor of neighbors) {
         if (!isSkRoom(neighbor)) continue;
@@ -259,6 +260,7 @@ function ingestAdjacentSkRooms(room) {
             continue;
         }
         if (skTowersOrCombatBlock(neighbor)) continue;
+        if (throttled && !colonyAlreadyIngestedRemote(room.name, neighbor)) continue;
         ensureSkIntel(neighbor);
         const have = remoteMining.getMiningRouteRecord(neighbor, room.name);
         if (!have) remoteMining.probeMiningRoute(room.name, neighbor, {allowLive: true});
@@ -282,7 +284,7 @@ function purgeUnguardedSkQueue(room) {
             continue;
         }
         if (entry.role === 'SKAttacker') {
-            if (skTowersOrCombatBlock(guard)) delete queue[key];
+            if (remoteMining.remotePersistentBlock(guard)) delete queue[key];
             continue;
         }
         if (entry.role === 'scout') {
@@ -874,6 +876,7 @@ function attachSectorCenter(room, skRoomName) {
     const rec = remoteMining.probeMiningRoute(room.name, center, {allowLive: false});
     if (!hasSkAttackerCoverage(skRoomName)) return;
     if (rec && rec.safe && !colonyAlreadyIngestedRemote(room.name, center)) {
+        if (remoteMining.cpuOverageThrottle(room)) return;
         ingestColonyRemoteSources(room, center);
     }
 }
@@ -1281,12 +1284,18 @@ function remoteCreepQueue(room) {
             if (!name || guarded.has(name) || !isSkRoom(name)) return;
             if (!remoteMining.isAllowedSkRoom(room.name, name)) return;
             guarded.add(name);
-            if (skTowersOrCombatBlock(name)) return;
+            // Cores/towers stay blocked for a TTL — do not spawn the 4100.
+            // Invader waves: still queue the attacker so it is ready when dest clears.
+            if (remoteMining.remotePersistentBlock(name)) return;
             handleSkCreeps(room, name);
+            if (skTowersOrCombatBlock(name)) return;
             if (!remoteMining.getMiningRouteRecord(name, room.name)) {
                 remoteMining.probeMiningRoute(room.name, name, {allowLive: false});
             }
-            if (!colonyAlreadyIngestedRemote(room.name, name)) ingestColonyRemoteSources(room, name);
+            if (!colonyAlreadyIngestedRemote(room.name, name)
+                && !remoteMining.cpuOverageThrottle(room)) {
+                ingestColonyRemoteSources(room, name);
+            }
         };
         const assignedSk = remoteMining.getColonySkGuardRooms(room.name);
         for (let i = 0; i < assignedSk.length; i++) queueGuard(assignedSk[i]);

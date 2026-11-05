@@ -108,7 +108,6 @@ function ownedRoomNeedsHelp(other, intel) {
     if (!other) return false;
     if (intel && intel.requestingSupport) return true;
     if (other.memory.dangerousAttack) return true;
-    if ((other.memory.defenseCooldown || 0) > Game.time) return true;
     return false;
 }
 

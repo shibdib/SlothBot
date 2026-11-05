@@ -1410,9 +1410,16 @@ function planTransfers(ledger) {
 
 function recordTransferEnergyCost(terminal, resource, amount, destRoom) {
     const txCost = Game.market.calcTransactionCost(amount, terminal.room.name, destRoom);
-    const energyCost = (resource === RESOURCE_ENERGY ? amount : 0) + txCost;
+    const payload = resource === RESOURCE_ENERGY ? amount : 0;
+    const energyCost = payload + txCost;
     const rn = terminal.room.name;
-    if (global.bumpEnergyExpense) global.bumpEnergyExpense('terminal', rn, energyCost);
+    if (global.bumpEnergyExpense) {
+        global.bumpEnergyExpense('terminal', rn, energyCost);
+        // Payload arrives in an owned dest. Credit it so empire net is the fee.
+        if (payload && destRoom && global.MY_ROOM_SET && global.MY_ROOM_SET.has(destRoom)) {
+            global.bumpEnergyExpense('terminal', destRoom, -payload);
+        }
+    }
     const {recordSendCost} = require('termBudget');
     recordSendCost(energyCost);
     return txCost;

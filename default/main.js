@@ -260,7 +260,7 @@ module.exports.loop = function () {
                 if (e && e.stack) log.d(e.stack);
             }
 
-            // Grafana / PandaScreeps: numbers-only JSON into segment 30.
+            // Grafana / PandaScreeps: numbers-only JSON into segment 30; transfer log on 31.
             // After world + energy snapshots; before endTick so the phase is billed.
             // sample() is cheap (phase deltas / spawn busy / spend); collect stays on the write tick.
             if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS) {

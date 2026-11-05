@@ -2,7 +2,7 @@
  * Copyright for Bob "Shibdib" Sardinia - See license file for more information,(c) 2023.
  */
 
-// 0-3 intel | 69 path | 70 routes | 90 public ally requests | 30 grafana (optional)
+// 0-3 intel | 69 path | 70 routes | 90 public ally requests | 30 grafana | 31 transfers
 const INTEL_SEGMENTS = [0, 1, 2, 3];
 const BASE_SEGMENTS = [...INTEL_SEGMENTS, 69, 70, 90];
 const publicSegments = [90];
@@ -17,11 +17,25 @@ function grafanaSegmentId() {
     return id;
 }
 
+function transferSegmentId() {
+    if (typeof GRAFANA_STATS === 'undefined' || !GRAFANA_STATS) return -1;
+    const id = typeof GRAFANA_TRANSFER_SEGMENT === 'number' ? GRAFANA_TRANSFER_SEGMENT : 31;
+    if (!(id >= 0 && id <= 99)) return -1;
+    const g = grafanaSegmentId();
+    if (id === g) return -1;
+    for (let i = 0; i < BASE_SEGMENTS.length; i++) {
+        if (BASE_SEGMENTS[i] === id) return -1;
+    }
+    return id;
+}
+
 function activeSegmentList() {
     const g = grafanaSegmentId();
-    if (g < 0) return BASE_SEGMENTS;
+    const t = transferSegmentId();
+    if (g < 0 && t < 0) return BASE_SEGMENTS;
     const segs = BASE_SEGMENTS.slice();
-    segs.push(g);
+    if (g >= 0) segs.push(g);
+    if (t >= 0) segs.push(t);
     return segs;
 }
 

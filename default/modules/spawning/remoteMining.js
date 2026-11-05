@@ -1671,7 +1671,13 @@ function remotePersistentBlock(remoteName) {
     const vis = Game.rooms[remoteName];
     if (vis) return visHasHostileTower(vis) || visHasInvaderCore(vis);
     const intel = typeof INTEL !== 'undefined' && INTEL[remoteName];
-    return !!(intel && intel.invaderCore && intel.invaderCore > Game.time);
+    if (!intel) return false;
+    if (intel.invaderCore && intel.invaderCore > Game.time) return true;
+    if (intel.sk && intel.towers) {
+        const seen = intelObservationTick(intel);
+        if (seen && seen + CREEP_LIFE_TIME > Game.time) return true;
+    }
+    return false;
 }
 
 /**
@@ -2652,6 +2658,7 @@ module.exports = {
     obstaclesBlockMining,
     isSkRoomName,
     skCombatBlocksMining,
+    remotePersistentBlock,
     remoteCombatBlocksMining,
     civilianShouldFlee,
     remoteIsHeld,

@@ -3,7 +3,7 @@
  */
 
 const profiler = require("tools.profiler");
-const {skCombatBlocksMining} = require("remoteMining");
+const {skCombatBlocksMining, remotePersistentBlock} = require("remoteMining");
 
 // Source Keeper: 19 ATTACK, 2 RANGED_ATTACK, 7 HEAL, 13 MOVE
 
@@ -15,20 +15,6 @@ function creepIsBoosted(creep) {
         if (body[i].boost) return true;
     }
     return false;
-}
-
-function destHasInvaderCore(dest) {
-    if (!dest) return false;
-    const vis = Game.rooms[dest];
-    if (vis) {
-        const structs = vis.impassibleStructures || [];
-        for (let i = 0; i < structs.length; i++) {
-            if (structs[i].structureType === STRUCTURE_INVADER_CORE) return true;
-        }
-        return false;
-    }
-    const intel = typeof INTEL !== 'undefined' && INTEL[dest];
-    return !!(intel && intel.invaderCore && intel.invaderCore > Game.time);
 }
 
 class RoleSKAttacker {
@@ -56,11 +42,10 @@ class RoleSKAttacker {
             this.creep.recycleCreep();
             return true;
         }
-        // Still at home and dest is already blocked: recycle before labs dump
-        // minerals into a 4100 body that cannot enter. A body already on the
-        // road waits the wave out — suicide was a 123-tick spawn hole every
-        // invader party, which is why skn stays at 3–6 all hour.
-        if (this.room.name !== dest && skCombatBlocksMining(dest) && !creepIsBoosted(this.creep)) {
+        // Cores/towers last a TTL. Recycle the unboosted body at home so labs
+        // do not fill a creep that cannot enter. Invader waves are short —
+        // keep the body, wait at colony, walk back when dest clears.
+        if (this.room.name !== dest && remotePersistentBlock(dest) && !creepIsBoosted(this.creep)) {
             const colony = this.creep.memory.colony;
             if (!colony || this.room.name === colony) {
                 this.creep.recycleCreep();
@@ -76,7 +61,7 @@ class RoleSKAttacker {
         }
     }
 
-    /** Walk to colony. Recycle there only for cores (dest stays blocked for TTL). */
+    /** Walk to colony. Recycle there only for cores/towers (dest stays blocked). */
     waitOutCombat(recycleAtHome) {
         this.creep.memory.arrived = undefined;
         this.creep.memory.keeper = undefined;
@@ -105,7 +90,7 @@ class RoleSKAttacker {
         // Invader waves are kitey ranged groups. Sit at colony until dest
         // clears, then walk the same boosted body back in.
         if (skCombatBlocksMining(dest)) {
-            this.waitOutCombat(destHasInvaderCore(dest));
+            this.waitOutCombat(remotePersistentBlock(dest));
             return;
         }
         this.creep.shibMove(new RoomPosition(25, 25, dest), {range: 23});
@@ -156,7 +141,7 @@ class RoleSKAttacker {
         if (!armed) return false;
         this.room.cacheRoomIntel(true);
         this.room.invaderCheck();
-        this.waitOutCombat(destHasInvaderCore(this.room.name));
+        this.waitOutCombat(remotePersistentBlock(this.room.name));
         return true;
     }
 
