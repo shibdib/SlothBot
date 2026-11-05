@@ -2584,8 +2584,14 @@ function applyBoost(creep, entryKey) {
         // the lab is ready — pathing back (or to a spawn) re-blocks labTech.
         if (!creep.hasActiveBodyparts(MOVE)) {
             if (creep.pos.isNearTo(lab)) return stepOffBoostLab(creep, lab);
-            if (creep.memory.towDestination) clearTrailerTowState(creep);
-            return true;
+            // Sit at range 2 once there so labTech can fill. Clearing dest
+            // while still at spawn left 0-MOVE boosters stranded on the apron.
+            if (creep.pos.getRangeTo(lab) <= 2) {
+                if (creep.memory.towDestination) clearTrailerTowState(creep);
+                return true;
+            }
+            creep.say(ICONS.boost);
+            return creep.shibMove(lab, {range: 2, forceSolo: true});
         }
         if (!creep.pos.isNearTo(lab)) {
             creep.say(ICONS.boost);

@@ -306,8 +306,8 @@ function roomHasStableWorkingSet(room) {
 // 5 WORK + 1 CARRY. 0-MOVE harvesters wait until some truck body can pull that.
 const MIN_HARVESTER_TOW_WEIGHT = 6;
 
-/** Live shuttle/hauler whose MOVE can pull a 5W harvester on plains. */
-function roomHasLiveTowTruck(room) {
+/** Live shuttle/hauler whose MOVE can pull `trailerWeight` on plains when empty. */
+function roomCanTowWeight(room, trailerWeight) {
     const creeps = room && room.myCreeps;
     if (!creeps || !creeps.length) return false;
     const {canHaulEmptyWeight, haulReservedForPad} = require('pathUtils');
@@ -320,9 +320,14 @@ function roomHasLiveTowTruck(room) {
         if (role !== 'shuttle' && role !== 'hauler') continue;
         if (c.memory.onContainer || c.memory.inPlace) continue;
         if (haulReservedForPad(c)) continue;
-        if (canHaulEmptyWeight(c, MIN_HARVESTER_TOW_WEIGHT)) return true;
+        if (canHaulEmptyWeight(c, trailerWeight)) return true;
     }
     return false;
+}
+
+/** Live shuttle/hauler whose MOVE can pull a 5W harvester on plains. */
+function roomHasLiveTowTruck(room) {
+    return roomCanTowWeight(room, MIN_HARVESTER_TOW_WEIGHT);
 }
 
 /** A 0-MOVE harvester is already waiting off the pad — do not stack another tow. */
@@ -334,6 +339,21 @@ function roomHasOffPadImmobileHarvester(room) {
         if (!c || c.spawning || !c.memory) continue;
         if (c.memory.role !== 'stationaryHarvester') continue;
         if (c.memory.onContainer) continue;
+        if (c.hasActiveBodyparts(MOVE)) continue;
+        return true;
+    }
+    return false;
+}
+
+/** A 0-MOVE upgrader is already waiting off its stand — do not stack another tow. */
+function roomHasOffPadImmobileUpgrader(room) {
+    const creeps = room && room.myCreeps;
+    if (!creeps || !creeps.length) return false;
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || c.spawning || !c.memory) continue;
+        if (c.memory.role !== 'upgrader') continue;
+        if (c.memory.inPosition) continue;
         if (c.hasActiveBodyparts(MOVE)) continue;
         return true;
     }
@@ -711,7 +731,9 @@ module.exports = {
     recoverySpawnEnergy,
     isColonyEarlyRush,
     roomHasLiveTowTruck,
+    roomCanTowWeight,
     roomHasOffPadImmobileHarvester,
+    roomHasOffPadImmobileUpgrader,
     sourceHasOnPadHarvester,
     roomHasStableWorkingSet,
     harvesterWorkCapUnlocked,

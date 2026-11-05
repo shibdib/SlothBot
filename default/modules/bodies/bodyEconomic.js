@@ -13,7 +13,9 @@ const {
     liveControllerLink,
     liveControllerContainer,
     roomHasLiveTowTruck,
+    roomCanTowWeight,
     roomHasOffPadImmobileHarvester,
+    roomHasOffPadImmobileUpgrader,
     sourceHasOnPadHarvester,
     roomNeedsRcl3StructureDump,
 } = require('bodyHelpers');
@@ -510,6 +512,18 @@ function buildUpgrader(gen) {
 
         work = Math.max(Math.min(work, 49), 1);
         move = 0;
+        // Same gate as harvesters: do not stack 0-MOVE waiters on spawn, and
+        // walk when no shuttle/hauler can pull this body even empty.
+        if (gen.room.controller.level < 8
+            && (roomHasOffPadImmobileUpgrader(gen.room) || !roomCanTowWeight(gen.room, work))) {
+            move = 1;
+            const energy = gen.energyAmount || 0;
+            const maxWork = Math.max(1, Math.min(49, Math.floor(
+                (energy - BODYPART_COST[CARRY] * carry - BODYPART_COST[MOVE]) / BODYPART_COST[WORK]
+            ) || 1));
+            if (work > maxWork) work = maxWork;
+            if (work + carry + move > 50) work = Math.max(1, 50 - carry - move);
+        }
     } else {
         work = Math.min(Math.floor(gen.energyAmount * 0.4 / BODYPART_COST[WORK]) || 1, 15);
         carry = Math.min(Math.floor(gen.energyAmount * 0.1 / BODYPART_COST[CARRY]) || 1, 10);

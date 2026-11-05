@@ -423,6 +423,14 @@ function releaseArrivedTrailer(trailer, busyTrucks) {
     freeBusySlot(truck, busyTrucks);
 }
 
+// Already working: leftover range-0 dest still ranked a truck ahead of
+// spawn waiters, so extras sat until the incumbent died.
+function trailerSettledOnWorkTile(trailer) {
+    const mem = trailer && trailer.memory;
+    if (!mem) return false;
+    return !!(mem.inPosition || mem.onContainer || mem.inPlace);
+}
+
 // Arrived first so their truck is free before later trailers pick.
 // Range-0 pad handoff, then boosters, then everyone else.
 function trailerAssignRank(trailer) {
@@ -491,7 +499,12 @@ function assignTowsForRoom(room) {
     for (let i = 0; i < creeps.length; i++) {
         const creep = creeps[i];
         if (creep.memory.trailer) busyTrucks.add(creep.id);
-        if (needsTow(creep) && creep.memory.towDestination) trailers.push(creep);
+        if (!needsTow(creep) || !creep.memory.towDestination) continue;
+        if (trailerSettledOnWorkTile(creep)) {
+            releaseArrivedTrailer(creep, busyTrucks);
+            continue;
+        }
+        trailers.push(creep);
     }
     if (!trailers.length) return;
 
