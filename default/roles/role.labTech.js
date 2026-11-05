@@ -18,7 +18,6 @@ const {
 const {getCachedMyOrders} = require('termCache');
 const {isCoreRoom} = require('module.colonyProfile');
 const {
-    ENERGY_ACCRUAL_FLOOR,
     roomCanFillNuker,
     roomCanAffordNukerEnergy,
     nukerEnergySpare,
@@ -29,7 +28,7 @@ const {
     TOWER_FILL_URGENT,
     roomTowerThreat
 } = require('spawnFlow');
-const {allyNeedAmount, allyNeedFingerprint} = require('termTransfers');
+const {allyNeedAmount, allyNeedFingerprint, shouldStageAllyEnergy} = require('termTransfers');
 const {hasLiveHubManager, hubManagerAdjacentTo} = require('spawnHub');
 
 const BALANCE_MIN_TRANSFER = 100;
@@ -76,17 +75,6 @@ function warehouseInventoryFp(room) {
     fp += '|';
     fp += allyNeedFingerprint();
     return fp;
-}
-
-function roomCanDonateToAlly(room) {
-    if (!room || (room.memory && room.memory.dangerousAttack)) return false;
-    const rcl = (room.controller && room.controller.level) || room.level || 0;
-    if (rcl < 8) return false;
-    const state = room.energyState;
-    if (state >= 3) return true;
-    if (state < 2) return false;
-    const spare = (room.energyInfo && room.energyInfo.spareIncome) || 0;
-    return spare >= ENERGY_ACCRUAL_FLOOR;
 }
 
 function warehousePhase(roomName) {
@@ -1139,7 +1127,7 @@ class RoleLabTech {
         }
 
         if (resource === RESOURCE_BATTERY) {
-            if (!roomCanDonateToAlly(this.room)) {
+            if (!shouldStageAllyEnergy(this.room, RESOURCE_BATTERY)) {
                 this._allyWant[resource] = 0;
                 return 0;
             }
@@ -1386,8 +1374,7 @@ class RoleLabTech {
     }
 
     findAllyEnergyExport(storage, terminal) {
-        if (allyNeedAmount(RESOURCE_ENERGY) < ALLY_ENERGY_SEND_MIN) return null;
-        if (!roomCanDonateToAlly(this.room)) return null;
+        if (!shouldStageAllyEnergy(this.room, RESOURCE_ENERGY)) return null;
         if (this.isStructureNearFull(terminal) && !this.isStructureNearFull(storage)) return null;
         const terminalEnergy = terminal.store[RESOURCE_ENERGY] || 0;
         const energyTarget = terminalEnergyTarget();
@@ -2398,8 +2385,6 @@ profiler.registerClass(RoleLabTech, 'LabTech');
 
 RoleLabTech.planAllyExportTask = function (room, carry) {
     if (!room || !room.storage || !room.terminal) return null;
-    if (room.storage.store.getFreeCapacity() <= STORAGE_HEADROOM) return null;
-    if (room.terminal.store.getFreeCapacity() <= TERMINAL_HEADROOM) return null;
     const cap = carry || 0;
     const planner = Object.create(RoleLabTech.prototype);
     planner.room = room;

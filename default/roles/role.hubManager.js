@@ -222,6 +222,9 @@ class RoleHubManager {
         return null;
     }
 
+    // Storage↔terminal is this creep's job. LabTech only runs the same
+    // planners when no hub manager is alive. Ally staging is uncached so a
+    // new request does not wait on the warehouse plan TTL.
     warehouseTask() {
         const cap = this.creep.store.getCapacity() || 0;
         const ally = RoleLabTech.planAllyExportTask(this.room, cap);

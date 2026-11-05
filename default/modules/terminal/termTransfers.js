@@ -40,6 +40,8 @@ const PARK_STORAGE_FREE_MIN = 0.2;
 const DEST_TERMINAL_BUSY = 0.7;
 // 0.25 only covers ~9 rooms; alliance dests are often 15–30 rooms (fee ~0.4–0.65).
 const ALLY_FEE_MAX = 0.75;
+// Ordinary surplus only gifts energy/battery when the ally marks it this urgent.
+const ALLY_ENERGY_PRIORITY_MIN = 0.9;
 // Empire fills and hub pulls. 0.5 covers ~20 rooms so a frontier can supply the core.
 const EMPIRE_FEE_MAX = 0.5;
 const FRONTIER_EVAC_STORAGE_FREE = 0.2;
@@ -585,7 +587,7 @@ function roomSpareIncome(room) {
     return (room && room.energyInfo && room.energyInfo.spareIncome) || 0;
 }
 
-/** Surplus, or at-target with positive spare. Same gate for own-room fills and ally energy. */
+/** Surplus, or at-target with positive spare. Own-room energy fills only. */
 function canDonateEnergy(room) {
     if (!room) return false;
     const rcl = (room.controller && room.controller.level) || room.level || 0;
@@ -601,6 +603,13 @@ function canDonateStockpile(room) {
     const rcl = (room.controller && room.controller.level) || room.level || 0;
     if (rcl < 8) return false;
     return cheapEnergyState(room) >= 3;
+}
+
+/** Extreme surplus always; ordinary surplus only for ally energy/battery at priority ≥ 0.9. */
+function canAllyDonateEnergy(room, priority) {
+    if (canDonateStockpile(room)) return true;
+    if (!canDonateEnergy(room)) return false;
+    return (priority || 0) >= ALLY_ENERGY_PRIORITY_MIN;
 }
 
 function empireEnergyHungry(profiles) {
@@ -978,6 +987,45 @@ function allyNeedFingerprint() {
     return s;
 }
 
+let empireHungryTick = -1;
+let empireHungryCache = false;
+
+function empireEnergyHungryNow() {
+    if (empireHungryTick === Game.time) return empireHungryCache;
+    empireHungryTick = Game.time;
+    empireHungryCache = false;
+    const rooms = typeof MY_ROOMS !== 'undefined' ? MY_ROOMS : [];
+    for (let i = 0; i < rooms.length; i++) {
+        const room = Game.rooms[rooms[i]];
+        if (!room || !room.terminal) continue;
+        if (cheapEnergyState(room) < 2) {
+            empireHungryCache = true;
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Stage storage → terminal for ally energy/battery only when a send would pass
+ * donate gates (extreme surplus, or surplus + priority ≥ 0.9) and no owned
+ * terminal room is below surplus.
+ */
+function shouldStageAllyEnergy(room, resource) {
+    if (!room || (resource !== RESOURCE_ENERGY && resource !== RESOURCE_BATTERY)) return false;
+    if (empireEnergyHungryNow()) return false;
+    const extreme = canDonateStockpile(room);
+    if (!extreme && !canDonateEnergy(room)) return false;
+    const minSend = resource === RESOURCE_BATTERY ? BATTERY_SEND_MIN : ENERGY_SEND_MIN;
+    const reqs = collectAllyTransferRequests();
+    for (let i = 0; i < reqs.length; i++) {
+        const r = reqs[i];
+        if (!r || r.resourceType !== resource || r.amount < minSend) continue;
+        if (extreme || (r.priority || 0) >= ALLY_ENERGY_PRIORITY_MIN) return true;
+    }
+    return false;
+}
+
 function planAllyTransfers(transfers, ledger, profiles) {
     const requests = collectAllyTransferRequests();
     if (!requests.length) return;
@@ -1002,7 +1050,7 @@ function planAllyTransfers(transfers, ledger, profiles) {
             if (!room?.terminal || !canUseTerminal(profile.name) || room.memory.dangerousAttack) continue;
 
             if (resourceType === RESOURCE_ENERGY) {
-                if (!canDonateEnergy(room) && !canDonateStockpile(room)) continue;
+                if (!canAllyDonateEnergy(room, priority)) continue;
                 const already = plannedOutboundAmount(transfers, profile.name, RESOURCE_ENERGY);
                 const sendAmount = terminalExportableEnergy(
                     room.terminal,
@@ -1024,7 +1072,7 @@ function planAllyTransfers(transfers, ledger, profiles) {
             }
 
             if (resourceType === RESOURCE_BATTERY) {
-                if (!canDonateEnergy(room) && !canDonateStockpile(room)) continue;
+                if (!canAllyDonateEnergy(room, priority)) continue;
                 const available = getAllyExportable(room, resourceType, ledger)
                     - plannedOutboundAmount(transfers, profile.name, resourceType);
                 const sendAmount = Math.min(available, RESOURCE_SEND_MAX, amount);
@@ -1509,4 +1557,5 @@ module.exports = {
     allyNeedBag,
     allyNeedAmount,
     allyNeedFingerprint,
+    shouldStageAllyEnergy,
 };
