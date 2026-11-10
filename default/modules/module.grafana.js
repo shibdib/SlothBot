@@ -1518,11 +1518,27 @@ function shrink(stats, json) {
     return json;
 }
 
+function monitorSegmentId() {
+    const id = typeof GRAFANA_MONITOR_SEGMENT === 'number' ? GRAFANA_MONITOR_SEGMENT : 32;
+    return id >= 0 && id <= 99 ? id : 32;
+}
+
 function publishMonitor(stats) {
+    const id = monitorSegmentId();
+    // Not fetched this tick. pinActive() has already requested it for the next tick.
+    if (RawMemory.segments[id] === undefined) return;
     try {
-        require('module.monitor').write(stats, getWin(), lastSpawnMap());
+        const ok = require('module.monitor').write(stats, getWin(), lastSpawnMap());
+        if (!ok || !RawMemory.segments[id]) {
+            RawMemory.segments[id] = JSON.stringify({t: Game.time, v: 'm32', err: 'nowrite'});
+        }
     } catch (e) {
-        log.e(`monitor: ${e && e.message || e}`);
+        const msg = String(e && e.message || e).slice(0, 160);
+        try {
+            RawMemory.segments[id] = JSON.stringify({t: Game.time, v: 'm32', err: msg});
+        } catch (e2) { /* segment rejected the string */
+        }
+        log.e(`monitor: ${msg}`);
     }
 }
 

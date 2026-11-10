@@ -279,6 +279,12 @@ module.exports.loop = function () {
             }
         });
         } finally {
+            // After grafana's write. This is the last setActiveSegments of the tick,
+            // so a retry earlier in the tick cannot leave 32 off the list.
+            try {
+                segments.pinActive();
+            } catch (e) { /* segment request is best-effort */
+            }
             cpuWatch.endTick();
         }
     } catch (e) {

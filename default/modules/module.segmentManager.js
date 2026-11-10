@@ -45,12 +45,20 @@ function activeSegmentList() {
     const g = grafanaSegmentId();
     const t = transferSegmentId();
     const m = monitorSegmentId();
-    if (g < 0 && t < 0 && m < 0) return BASE_SEGMENTS;
     const segs = BASE_SEGMENTS.slice();
-    if (g >= 0) segs.push(g);
-    if (t >= 0) segs.push(t);
-    if (m >= 0) segs.push(m);
+    const add = (id) => {
+        if (!(id >= 0 && id <= 99) || segs.indexOf(id) >= 0 || segs.length >= 10) return;
+        segs.push(id);
+    };
+    add(g);
+    add(t);
+    add(m >= 0 ? m : 32);
     return segs;
+}
+
+// Last request of the tick wins. Later callers must not drop 32.
+function pinActive() {
+    RawMemory.setActiveSegments(activeSegmentList());
 }
 
 const DEFAULT_ALLY_REQUESTS = () => ({
@@ -130,8 +138,10 @@ function scheduleForeignAllyRead() {
     }
 }
 
+module.exports.pinActive = pinActive;
+
 module.exports.init = function () {
-    RawMemory.setActiveSegments(activeSegmentList());
+    pinActive();
     RawMemory.setPublicSegments(publicSegments);
     RawMemory.setDefaultPublicSegment(publicSegments[0]);
 

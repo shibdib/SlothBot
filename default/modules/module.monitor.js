@@ -1,0 +1,829 @@
+/*
+ * Compact health summary for RawMemory segment 32.
+ *
+ * Written only on the grafana stats tick. Segment 30 is left untouched.
+ * Numbers and short codes only. Healthy owned rooms are {s:0}. Remotes
+ * with status 0 are omitted. Controller progress for `d` lives in Memory._mon
+ * as [level, progress] per room. The JSON stays under 10KB.
+ *
+ * Console: monitorStatus()
+ */
+
+const MAX_BYTES = 10000;
+const MSG_MAX = 120;
+const SPAWN_IDLE = 300;
+const SPAWN_WATCH = 150;
+
+const last = {tick: 0, bytes: 0};
+
+function segmentId() {
+    const id = typeof GRAFANA_MONITOR_SEGMENT === 'number' ? GRAFANA_MONITOR_SEGMENT : 32;
+    if (!(id >= 0 && id <= 99)) return -1;
+    const g = typeof GRAFANA_SEGMENT === 'number' ? GRAFANA_SEGMENT : 30;
+    const t = typeof GRAFANA_TRANSFER_SEGMENT === 'number' ? GRAFANA_TRANSFER_SEGMENT : 31;
+    if (id === g || id === t) return -1;
+    if (id <= 3 || id === 69 || id === 70 || id === 90) return -1;
+    return id;
+}
+
+function codeVersion() {
+    if (typeof CODE_VERSION === 'string' && CODE_VERSION) return String(CODE_VERSION).slice(0, 12);
+    return 'm32';
+}
+
+function round1(v) {
+    return Math.round(v * 10) / 10;
+}
+
+function pushWhy(hard, soft, code, sev) {
+    if (!(sev > 0)) return;
+    const list = sev >= 2 ? hard : soft;
+    for (let i = 0; i < hard.length; i++) if (hard[i] === code) return;
+    for (let i = 0; i < soft.length; i++) if (soft[i] === code) return;
+    list.push(code);
+}
+
+function statusOf(hard, soft) {
+    if (hard.length) return {s: 2, why: hard.concat(soft).slice(0, 3)};
+    if (soft.length) return {s: 1, why: soft.slice(0, 3)};
+    return {s: 0, why: []};
+}
+
+function roomWhy(row, fair) {
+    const hard = [];
+    const soft = [];
+    if (row.h > 0) pushWhy(hard, soft, 'hostile', 2);
+    if (row.ea < 8) pushWhy(hard, soft, 'noEnergy', 2);
+    else if (row.ea < 25 || (row.energyState === 0 && row.rcl >= 4)) pushWhy(hard, soft, 'noEnergy', 1);
+    const up = (row.roles && row.roles.upgrader) || 0;
+    if (row.rcl >= 4 && up === 0) pushWhy(hard, soft, 'noUpgrader', 2);
+    if (row.lastSp >= SPAWN_IDLE && (row.q > 0 || (row.rcl > 0 && row.rcl < 8))) pushWhy(hard, soft, 'spawnIdle', 2);
+    else if (row.lastSp >= SPAWN_WATCH && row.q > 0) pushWhy(hard, soft, 'spawnIdle', 1);
+    if (row.hadPrev && row.rcl > 0 && row.rcl < 8 && row.d <= 0) pushWhy(hard, soft, 'rclStall', 2);
+    if (row.rampKnown) {
+        if (row.rcl >= 6 && row.rampMin < 5) pushWhy(hard, soft, 'lowRamp', 2);
+        else if (row.rcl >= 4 && row.rampMin < 50) pushWhy(hard, soft, 'lowRamp', 1);
+    }
+    if (row.rcl >= 6 && row.en < 10000) pushWhy(hard, soft, 'storageLow', 2);
+    else if (row.rcl >= 7 && row.en < 80000) pushWhy(hard, soft, 'storageLow', 1);
+    if (row.cpu != null && fair > 0) {
+        if (row.cpu >= fair * 3 && row.cpu >= 20) pushWhy(hard, soft, 'cpuHeavy', 2);
+        else if (row.cpu >= fair * 2 && row.cpu >= 12) pushWhy(hard, soft, 'cpuHeavy', 1);
+    }
+    const st = statusOf(hard, soft);
+    if (row.miss && (row.miss.hauler || row.miss.stationaryHarvester)) st.s = 2;
+    else if (row.miss && st.s < 1) st.s = 1;
+    return st;
+}
+
+function remoteWhy(row) {
+    const hard = [];
+    const soft = [];
+    if (row.h > 0) pushWhy(hard, soft, 'hostile', 2);
+    if (!row.sk) {
+        if (row.res <= 0) pushWhy(hard, soft, 'unreserved', 2);
+        else if (row.res < 300) pushWhy(hard, soft, 'unreserved', 1);
+    }
+    if (row.haulerKnown && row.total > 0) {
+        if (row.covered === 0) pushWhy(hard, soft, 'noHauler', 2);
+        else if (row.covered < row.total) pushWhy(hard, soft, 'noHauler', 1);
+    }
+    if (row.samples > 0 && row.total > 0 && row.active <= 0) pushWhy(hard, soft, 'sourceIdle', 2);
+    else if (row.samples > 0 && row.idle > 0) pushWhy(hard, soft, 'sourceIdle', 1);
+    if (row.samples > 0 && row.net <= -10) pushWhy(hard, soft, 'negativeNet', 2);
+    else if (row.samples > 0 && row.net < 0) pushWhy(hard, soft, 'negativeNet', 1);
+    return statusOf(hard, soft);
+}
+
+function progressDelta(rcl, progress, prev) {
+    if (!prev || prev.p == null) return {d: 0, had: false};
+    if (prev.l == null) {
+        const d = progress - prev.p;
+        return d < 0 ? {d: progress, had: true} : {d: d, had: true};
+    }
+    if (prev.l !== rcl) return {d: progress, had: true};
+    return {d: progress - prev.p, had: true};
+}
+
+function roomOut(row, fair) {
+    const st = roomWhy(row, fair);
+    if (st.s === 0) return {s: 0};
+    const out = {s: st.s};
+    if (st.why.length) out.why = st.why;
+    out.rcl = row.rcl;
+    out.pct = row.pct;
+    out.d = row.d;
+    out.en = row.en;
+    out.ea = row.ea;
+    out.sp = row.sp;
+    out.q = row.q;
+    out.lastSp = row.lastSp;
+    out.cr = row.cr;
+    if (row.miss) out.miss = row.miss;
+    out.rampMin = row.rampMin;
+    out.rampAvg = row.rampAvg;
+    out.h = row.h;
+    out.hp = row.hp;
+    out.tow = row.tow;
+    if (row.cpu != null && row.cpu > 0) out.cpu = row.cpu;
+    return out;
+}
+
+function remoteOut(row) {
+    const st = remoteWhy(row);
+    if (st.s === 0) return null;
+    const out = {s: st.s};
+    if (st.why.length) out.why = st.why;
+    out.own = row.own;
+    out.net = row.net;
+    out.res = row.res;
+    out.h = row.h;
+    out.src = [row.active, row.total];
+    return out;
+}
+
+/**
+ * Pure summary builder. `ctx` is plain data so the shape can be checked
+ * without the Screeps runtime.
+ */
+function buildSummary(ctx) {
+    const rooms = ctx.rooms || [];
+    const fair = ctx.cpuLimit > 0 ? ctx.cpuLimit / Math.max(1, rooms.length) : 0;
+    const r = {};
+    for (let i = 0; i < rooms.length; i++) r[rooms[i].name] = roomOut(rooms[i], fair);
+    const m = {};
+    const remotes = ctx.remotes || [];
+    let remoteN = 0;
+    for (let i = 0; i < remotes.length; i++) {
+        const out = remoteOut(remotes[i]);
+        if (!out) continue;
+        m[remotes[i].name] = out;
+        remoteN++;
+    }
+    const summary = {
+        t: ctx.time,
+        v: ctx.version || codeVersion(),
+        b: ctx.bucket || 0,
+        c: ctx.cpuAvg || 0,
+        cl: ctx.cpuLimit || 0,
+        e: ctx.errors || 0,
+    };
+    const recent = ctx.eRecent;
+    if (recent && recent.length) summary.eRecent = recent.slice(0, 5);
+    const slow = ctx.slow;
+    if (slow && slow.length) summary.slow = slow.slice(0, 5);
+    summary.r = r;
+    if (remoteN) summary.m = m;
+    return summary;
+}
+
+function fit(summary) {
+    let json = JSON.stringify(summary);
+    if (json.length <= MAX_BYTES) return json;
+    delete summary.eRecent;
+    json = JSON.stringify(summary);
+    if (json.length <= MAX_BYTES) return json;
+    delete summary.slow;
+    json = JSON.stringify(summary);
+    if (json.length <= MAX_BYTES) return json;
+    const m = summary.m;
+    if (m) {
+        for (const name in m) {
+            if (m[name] && m[name].s === 1) delete m[name];
+        }
+        json = JSON.stringify(summary);
+        if (json.length <= MAX_BYTES) return json;
+        delete summary.m;
+        json = JSON.stringify(summary);
+        if (json.length <= MAX_BYTES) return json;
+    }
+    const r = summary.r;
+    if (r) {
+        for (const name in r) {
+            if (r[name] && r[name].s === 0) delete r[name];
+        }
+        json = JSON.stringify(summary);
+        if (json.length <= MAX_BYTES) return json;
+        for (const name in r) {
+            const row = r[name];
+            if (row && row.s === 1) r[name] = row.why ? {s: 1, why: row.why} : {s: 1};
+        }
+        json = JSON.stringify(summary);
+        if (json.length <= MAX_BYTES) return json;
+        for (const name in r) {
+            if (r[name] && r[name].s === 1) delete r[name];
+        }
+        json = JSON.stringify(summary);
+        if (json.length <= MAX_BYTES) return json;
+        for (const name in r) {
+            const row = r[name];
+            if (row && row.s === 2) r[name] = row.why ? {s: 2, why: row.why} : {s: 2};
+        }
+        json = JSON.stringify(summary);
+        if (json.length <= MAX_BYTES) return json;
+        for (const name in r) {
+            delete r[name];
+            json = JSON.stringify(summary);
+            if (json.length <= MAX_BYTES) return json;
+        }
+    }
+    if (json.length > MAX_BYTES) {
+        json = JSON.stringify({
+            t: summary.t,
+            v: summary.v,
+            b: summary.b,
+            c: summary.c,
+            cl: summary.cl,
+            e: summary.e,
+            err: 'trim'
+        });
+    }
+    return json;
+}
+
+function prevOf(name) {
+    const bag = typeof Memory !== 'undefined' && Memory._mon;
+    const v = bag && bag[name];
+    if (v == null) return null;
+    if (typeof v === 'number') return {l: null, p: v};
+    if (v.length >= 2) return {l: v[0], p: v[1]};
+    return null;
+}
+
+function rememberProgress(rows) {
+    if (typeof Memory === 'undefined') return;
+    const bag = Memory._mon || (Memory._mon = {});
+    const keep = Object.create(null);
+    for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        if (!row || !row.saw) continue;
+        keep[row.name] = 1;
+        bag[row.name] = [row.rcl, row.progress];
+    }
+    for (const name in bag) {
+        if (!keep[name]) delete bag[name];
+    }
+}
+
+function peekErrors() {
+    const bag = typeof global !== 'undefined' && global._monErr;
+    if (!bag) return {n: 0, rows: []};
+    return {n: bag.n || 0, rows: bag.rows || []};
+}
+
+function clearErrors() {
+    if (typeof global !== 'undefined') global._monErr = {n: 0, rows: []};
+}
+
+function emitErrors(rows) {
+    const out = [];
+    for (let i = 0; i < rows.length && out.length < 5; i++) {
+        const row = rows[i];
+        if (!row) continue;
+        const item = {t: row.t || 0, mod: row.mod || 'err', msg: String(row.msg || '').slice(0, MSG_MAX)};
+        if (row.room) item.room = row.room;
+        out.push(item);
+    }
+    return out;
+}
+
+function queueLen(roomName) {
+    if (typeof CREEP_QUEUES === 'undefined' || !CREEP_QUEUES) return 0;
+    const q = CREEP_QUEUES[roomName];
+    if (!q) return 0;
+    let n = 0;
+    for (const k in q) n++;
+    return n;
+}
+
+function missFor(roomName, roles) {
+    if (typeof CREEP_QUEUES === 'undefined' || !CREEP_QUEUES) return null;
+    const q = CREEP_QUEUES[roomName];
+    if (!q) return null;
+    const need = Object.create(null);
+    for (const k in q) {
+        const item = q[k];
+        if (!item || !item.role || item.military || item.operation) continue;
+        if (item.destination && item.destination !== roomName) continue;
+        need[item.role] = (need[item.role] || 0) + (item.numberNeeded || 1);
+    }
+    const miss = Object.create(null);
+    let any = false;
+    for (const role in need) {
+        const live = (roles && roles[role]) || 0;
+        const short = need[role] - live;
+        if (short > 0) {
+            miss[role] = short;
+            any = true;
+        }
+    }
+    return any ? miss : null;
+}
+
+function sumRoles(roles) {
+    if (!roles) return 0;
+    let n = 0;
+    for (const k in roles) n += roles[k] || 0;
+    return n;
+}
+
+function playerHostiles(room) {
+    let list;
+    try {
+        list = room.hostileCreeps;
+    } catch (e) {
+        return {h: 0, hp: 0};
+    }
+    if (!list || !list.length) return {h: 0, hp: 0};
+    let h = 0;
+    let hp = 0;
+    for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        const owner = c && c.owner && c.owner.username;
+        if (!owner || owner === 'Invader' || owner === 'Source Keeper') continue;
+        h++;
+        if (typeof c.getActiveBodyparts === 'function') {
+            hp += c.getActiveBodyparts(ATTACK)
+                + c.getActiveBodyparts(RANGED_ATTACK)
+                + c.getActiveBodyparts(HEAL)
+                + c.getActiveBodyparts(WORK);
+        }
+    }
+    return {h: h, hp: hp};
+}
+
+function lowTowers(room) {
+    let towers;
+    try {
+        towers = room.towers;
+    } catch (e) {
+        return 0;
+    }
+    if (!towers || !towers.length) return 0;
+    const half = (typeof TOWER_CAPACITY === 'number' ? TOWER_CAPACITY : 1000) / 2;
+    let n = 0;
+    for (let i = 0; i < towers.length; i++) {
+        const store = towers[i] && towers[i].store;
+        const energy = store ? (store[RESOURCE_ENERGY] || 0) : 0;
+        if (energy < half) n++;
+    }
+    return n;
+}
+
+function rampFromDefense(def) {
+    if (!def) return null;
+    return {
+        min: Math.round((def.rampartMin || 0) / 1000),
+        avg: Math.round((def.rampartAvg || 0) / 1000),
+    };
+}
+
+function rampFromRoom(room) {
+    let list;
+    try {
+        list = room.ramparts;
+    } catch (e) {
+        return null;
+    }
+    if (!list) return null;
+    if (!list.length) return {min: 0, avg: 0};
+    let min = 0;
+    let sum = 0;
+    for (let i = 0; i < list.length; i++) {
+        const hits = (list[i] && list[i].hits) || 0;
+        if (i === 0 || hits < min) min = hits;
+        sum += hits;
+    }
+    return {min: Math.round(min / 1000), avg: Math.round((sum / list.length) / 1000)};
+}
+
+function roomCpuAvg(name) {
+    const arr = typeof ROOM_CPU_ARRAY !== 'undefined' ? ROOM_CPU_ARRAY[name] : null;
+    if (!arr || !arr.length) return null;
+    let sum = 0;
+    for (let i = 0; i < arr.length; i++) sum += arr[i] || 0;
+    return round1(sum / arr.length);
+}
+
+function spawnPct(win, name) {
+    if (!win) return 0;
+    const slots = win.spawnSlots && win.spawnSlots[name];
+    if (!slots) return 0;
+    return Math.round(100 * ((win.spawnBusy && win.spawnBusy[name]) || 0) / slots);
+}
+
+function sinceSpawn(lastSpawn, name) {
+    const tick = lastSpawn && lastSpawn[name];
+    if (!tick) return -1;
+    return Game.time - tick;
+}
+
+function energyPct(avail, cap) {
+    if (!(cap > 0)) return 0;
+    const pct = Math.round(100 * (avail || 0) / cap);
+    return pct < 0 ? 0 : (pct > 100 ? 100 : pct);
+}
+
+function rclPct(level, progress, total) {
+    if (level >= 8 || !(total > 0)) return 0;
+    const pct = Math.round(100 * progress / total);
+    return pct < 0 ? 0 : (pct > 100 ? 100 : pct);
+}
+
+function ownedRow(name, rec, room, roles, win, lastSpawn, ramp) {
+    const ctrl = room && room.controller;
+    const level = rec ? (rec.controllerLevel || 0) : (ctrl && ctrl.level) || 0;
+    const progress = rec ? (rec.controllerProgress || 0) : (ctrl && ctrl.progress) || 0;
+    const total = rec ? (rec.controllerProgressTotal || 0) : (ctrl && ctrl.progressTotal) || 0;
+    const saw = !!(rec && (rec.controllerLevel || rec.controllerProgress)) || !!(ctrl && ctrl.my);
+    let en = 0;
+    let avail = 0;
+    let cap = 0;
+    let energyState = 0;
+    if (rec) {
+        en = (rec.storageEnergy || 0) + (rec.terminalEnergy || 0);
+        avail = rec.energyAvailable || 0;
+        cap = rec.energyCapacityAvailable || 0;
+        energyState = rec.energyState || 0;
+    } else if (room) {
+        const storage = room.storage && room.storage.store;
+        const terminal = room.terminal && room.terminal.store;
+        en = (storage ? (storage[RESOURCE_ENERGY] || 0) : 0) + (terminal ? (terminal[RESOURCE_ENERGY] || 0) : 0);
+        avail = room.energyAvailable || 0;
+        cap = room.energyCapacityAvailable || 0;
+        try {
+            energyState = room.energyState || 0;
+        } catch (e) {
+            energyState = 0;
+        }
+    }
+    const prev = prevOf(name);
+    const delta = progressDelta(level, progress, prev);
+    const cpu = roomCpuAvg(name);
+    const host = room ? playerHostiles(room) : {h: 0, hp: 0};
+    const roleBag = roles || (rec && rec.roles) || null;
+    return {
+        name: name,
+        rcl: level,
+        pct: rclPct(level, progress, total),
+        d: delta.d,
+        hadPrev: delta.had,
+        progress: progress,
+        saw: saw,
+        en: Math.round(en),
+        ea: energyPct(avail, cap),
+        energyState: energyState,
+        sp: spawnPct(win, name),
+        q: queueLen(name),
+        lastSp: sinceSpawn(lastSpawn, name),
+        cr: sumRoles(roleBag),
+        roles: roleBag,
+        miss: missFor(name, roleBag),
+        rampKnown: !!ramp,
+        rampMin: ramp ? ramp.min : 0,
+        rampAvg: ramp ? ramp.avg : 0,
+        h: host.h,
+        hp: host.hp,
+        tow: room ? lowTowers(room) : 0,
+        cpu: cpu,
+    };
+}
+
+function rolesByColony() {
+    const rooms = Object.create(null);
+    const creeps = Game.creeps;
+    if (!creeps) return rooms;
+    for (const name in creeps) {
+        const mem = creeps[name] && creeps[name].memory;
+        if (!mem || !mem.role || !mem.colony) continue;
+        let bag = rooms[mem.colony];
+        if (!bag) bag = rooms[mem.colony] = Object.create(null);
+        bag[mem.role] = (bag[mem.role] || 0) + 1;
+    }
+    return rooms;
+}
+
+function reservationTicks(roomName) {
+    const vis = Game.rooms[roomName];
+    const ctrl = vis && vis.controller;
+    if (ctrl && ctrl.reservation) {
+        if (typeof MY_USERNAME !== 'undefined' && ctrl.reservation.username === MY_USERNAME) {
+            return ctrl.reservation.ticksToEnd || 0;
+        }
+        return 0;
+    }
+    const intel = typeof INTEL !== 'undefined' && INTEL[roomName];
+    if (!intel || typeof MY_USERNAME === 'undefined' || intel.reservation !== MY_USERNAME) return 0;
+    if (!intel.reservationExpires) return 0;
+    return Math.max(0, intel.reservationExpires - Game.time);
+}
+
+function remoteHostiles(roomName) {
+    const vis = Game.rooms[roomName];
+    if (vis) {
+        try {
+            if (vis.hostileCreeps) return vis.hostileCreeps.length;
+        } catch (e) { /* intel fallback */
+        }
+    }
+    const intel = typeof INTEL !== 'undefined' && INTEL[roomName];
+    return (intel && intel.numberOfHostiles) || 0;
+}
+
+function countCovered(scan, own, ids) {
+    if (!scan) return -1;
+    const bucket = scan[own];
+    const by = bucket && bucket.haulersBySource;
+    let n = 0;
+    for (let i = 0; i < ids.length; i++) {
+        const list = by && by[ids[i]];
+        if (list && list.length) n++;
+    }
+    return n;
+}
+
+let energyMod = null;
+let countsMod = null;
+
+function energySnapshot(roomName) {
+    try {
+        if (!energyMod) energyMod = require('module.energyTracker');
+        return energyMod.snapshot(roomName);
+    } catch (e) {
+        return null;
+    }
+}
+
+function remoteCreepScan() {
+    try {
+        if (!countsMod) countsMod = require('spawnCounts');
+        return countsMod.getColonyRemoteCreepScan();
+    } catch (e) {
+        return null;
+    }
+}
+
+function gatherRemotes() {
+    const owned = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
+    const targets = typeof ROOM_REMOTE_TARGETS !== 'undefined' ? ROOM_REMOTE_TARGETS : null;
+    const out = [];
+    if (!targets || !owned.length) return out;
+    const grouped = Object.create(null);
+    for (let i = 0; i < owned.length; i++) {
+        const own = owned[i];
+        const list = targets[own];
+        if (!list) continue;
+        for (let j = 0; j < list.length; j++) {
+            const t = list[j];
+            if (!t || !t.room) continue;
+            let g = grouped[t.room];
+            if (!g) g = grouped[t.room] = {own: own, sources: []};
+            if (g.own !== own) continue;
+            if (t.source) g.sources.push(t.source);
+        }
+    }
+    let scan = null;
+    let scanLoaded = false;
+    for (const name in grouped) {
+        const g = grouped[name];
+        const intel = typeof INTEL !== 'undefined' && INTEL[name];
+        let total = g.sources.length;
+        if (!total && intel && intel.sources) total = intel.sources;
+        if (!scanLoaded && g.sources.length) {
+            scan = remoteCreepScan();
+            scanLoaded = true;
+        }
+        const covered = g.sources.length ? countCovered(scan, g.own, g.sources) : -1;
+        const snap = energySnapshot(name);
+        const samples = snap ? (snap.samples || 0) : 0;
+        const idle = samples ? (snap.idleSources || 0) : 0;
+        const active = Math.max(0, total - idle);
+        out.push({
+            name: name,
+            own: g.own,
+            net: snap ? Math.round((snap.income || 0) - (snap.expense || 0)) : 0,
+            res: reservationTicks(name),
+            h: remoteHostiles(name),
+            sk: !!(intel && intel.sk),
+            total: total,
+            active: active,
+            idle: idle,
+            samples: samples,
+            covered: covered < 0 ? 0 : covered,
+            haulerKnown: covered >= 0,
+        });
+    }
+    return out;
+}
+
+function slowList(win, roomRows) {
+    const rows = [];
+    const n = win && win.n > 0 ? win.n : 1;
+    const phases = win && win.phases;
+    if (phases) {
+        for (const k in phases) {
+            const avg = phases[k] / n;
+            if (avg >= 1) rows.push({k: String(k).slice(0, 16), cpu: round1(avg)});
+        }
+    }
+    for (let i = 0; i < roomRows.length; i++) {
+        const cpu = roomRows[i].cpu;
+        if (cpu != null && cpu >= 1) rows.push({k: roomRows[i].name, cpu: cpu});
+    }
+    rows.sort(function (a, b) {
+        return b.cpu - a.cpu;
+    });
+    return rows.slice(0, 5);
+}
+
+function cpuAvg(win) {
+    if (win && win.cpuN > 0) return round1(win.cpuSum / win.cpuN);
+    const watch = typeof Memory !== 'undefined' && Memory.cpuWatch;
+    if (watch && watch.lastCpu > 0) return round1(watch.lastCpu);
+    return 0;
+}
+
+function gather(stats, win, lastSpawn) {
+    const owned = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
+    const liveRoles = stats ? null : rolesByColony();
+    const rooms = [];
+    for (let i = 0; i < owned.length; i++) {
+        const name = owned[i];
+        const rec = stats && stats.rooms && stats.rooms[name];
+        const room = typeof Game !== 'undefined' && Game.rooms ? Game.rooms[name] : null;
+        const roles = rec && rec.roles ? rec.roles : (liveRoles && liveRoles[name]) || null;
+        let ramp = rec ? rampFromDefense(rec.defense) : null;
+        if (!ramp && room) ramp = rampFromRoom(room);
+        rooms.push(ownedRow(name, rec, room, roles, win, lastSpawn, ramp));
+    }
+    const err = peekErrors();
+    return {
+        time: typeof Game !== 'undefined' ? Game.time : 0,
+        version: codeVersion(),
+        bucket: (typeof Game !== 'undefined' && Game.cpu && Game.cpu.bucket) || 0,
+        cpuAvg: cpuAvg(win),
+        cpuLimit: (typeof Game !== 'undefined' && Game.cpu && Game.cpu.limit) || 0,
+        errors: err.n,
+        eRecent: emitErrors(err.rows),
+        slow: slowList(win, rooms),
+        rooms: rooms,
+        remotes: gatherRemotes(),
+    };
+}
+
+function stub(err) {
+    let msg = String(err || 'fail').slice(0, 160);
+    return JSON.stringify({t: typeof Game !== 'undefined' ? Game.time : 0, v: codeVersion(), err: msg});
+}
+
+function write(stats, win, lastSpawn) {
+    const id = segmentId();
+    if (id < 0 || typeof RawMemory === 'undefined' || RawMemory.segments[id] === undefined) return false;
+    let ctx = null;
+    let json;
+    try {
+        ctx = gather(stats, win, lastSpawn);
+        json = fit(buildSummary(ctx));
+    } catch (e) {
+        json = stub(e && e.message || e);
+    }
+    if (!json || json.length > MAX_BYTES) json = stub('size ' + (json ? json.length : 0));
+    RawMemory.segments[id] = json;
+    if (ctx) {
+        try {
+            rememberProgress(ctx.rooms);
+        } catch (e) { /* progress delta can wait one interval */
+        }
+    }
+    clearErrors();
+    last.tick = Game.time;
+    last.bytes = json.length;
+    return true;
+}
+
+function status() {
+    const id = segmentId();
+    console.log('monitor: seg ' + id + ' last ' + (last.tick || '—') + ' ' + last.bytes + 'B');
+    return last;
+}
+
+if (typeof global !== 'undefined' && typeof Game !== 'undefined') {
+    global.monitorStatus = status;
+    try {
+        require('tools.profiler').registerFN(write, 'monitor.write');
+    } catch (e) { /* profiler optional */
+    }
+}
+
+module.exports = {
+    write,
+    status,
+    buildSummary,
+    fit,
+    segmentId,
+    progressDelta,
+    roomWhy,
+    remoteWhy,
+};
+
+if (typeof Game === 'undefined' && typeof require !== 'undefined' && require.main === module) {
+    const summary = buildSummary({
+        time: 7123456,
+        version: 'm32',
+        bucket: 9840,
+        cpuAvg: 261.4,
+        cpuLimit: 292,
+        errors: 2,
+        eRecent: [{t: 7123400, mod: 'World', msg: 'Cannot read property id of undefined', room: 'E42S26'}],
+        slow: [{k: 'creeps', cpu: 48.2}, {k: 'E44S23', cpu: 31.5}],
+        rooms: [
+            {
+                name: 'E41S23',
+                rcl: 8,
+                pct: 0,
+                d: 0,
+                hadPrev: true,
+                en: 420000,
+                ea: 100,
+                energyState: 2,
+                sp: 40,
+                q: 0,
+                lastSp: 12,
+                cr: 18,
+                roles: {upgrader: 1, hauler: 1},
+                miss: null,
+                rampKnown: true,
+                rampMin: 800,
+                rampAvg: 2400,
+                h: 0,
+                hp: 0,
+                tow: 0,
+                cpu: 11.2
+            },
+            {
+                name: 'E42S26',
+                rcl: 7,
+                pct: 42,
+                d: 0,
+                hadPrev: true,
+                en: 8000,
+                ea: 6,
+                energyState: 0,
+                sp: 0,
+                q: 3,
+                lastSp: 420,
+                cr: 9,
+                roles: {hauler: 0, upgrader: 0},
+                miss: {hauler: 2},
+                rampKnown: true,
+                rampMin: 3,
+                rampAvg: 40,
+                h: 1,
+                hp: 12,
+                tow: 2,
+                cpu: 36
+            },
+        ],
+        remotes: [
+            {
+                name: 'E43S26',
+                own: 'E42S26',
+                net: 14,
+                res: 1800,
+                h: 0,
+                sk: false,
+                total: 2,
+                active: 2,
+                idle: 0,
+                samples: 50,
+                covered: 2,
+                haulerKnown: true
+            },
+            {
+                name: 'E43S25',
+                own: 'E42S26',
+                net: -12,
+                res: 0,
+                h: 2,
+                sk: false,
+                total: 2,
+                active: 0,
+                idle: 2,
+                samples: 50,
+                covered: 0,
+                haulerKnown: true
+            },
+        ],
+    });
+    const json = fit(summary);
+    if (json.length > MAX_BYTES) throw new Error('sample over 10KB');
+    const parsed = JSON.parse(json);
+    if (parsed.r.E41S23.s !== 0) throw new Error('healthy room should be s:0');
+    if (!parsed.r.E41S23 || parsed.r.E41S23.rcl) throw new Error('healthy room leaked detail');
+    if (parsed.r.E42S26.s !== 2) throw new Error('problem room should be s:2');
+    if (parsed.r.E42S26.why.length > 3) throw new Error('why cap');
+    if (parsed.m.E43S26) throw new Error('healthy remote should be omitted');
+    if (!parsed.m.E43S25 || parsed.m.E43S25.s !== 2) throw new Error('bad remote missing');
+    if (parsed.eRecent[0].msg.length > 120) throw new Error('msg cap');
+    console.log(json);
+}
