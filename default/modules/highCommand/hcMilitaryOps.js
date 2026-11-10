@@ -320,7 +320,9 @@ function tryOpenSectorCrush(roomName) {
 function canLaunchNewRoomDenial(intel) {
     if (!intel) return false;
     const sector = isSectorCrushRoom(intel, intel.name);
-    if (!sector && countActiveSieges() >= (state.SIEGE_LIMIT || 0)) return false;
+    // Match the planner: sector crush does not consume a war-siege slot.
+    // Counting it here left a campaign scout unable to promote.
+    if (!sector && countActiveSieges(true) >= (state.SIEGE_LIMIT || 0)) return false;
     if (sector) {
         if (!roomDenialLaunchOk(intel)) return false;
         return siegeAffordable(intel);

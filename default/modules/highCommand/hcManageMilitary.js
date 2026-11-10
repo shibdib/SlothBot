@@ -19,7 +19,7 @@ const {
 } = require('hcUtils');
 const {stampOperationCooldown} = require('hcTargets');
 const {notifySiegeEnd} = require('module.notifications');
-const {tryOffensiveNuke, beginNukeFollowUp, hasPendingNuke} = require('hcNukes');
+const {tryOffensiveNuke, offensiveNukePossible, beginNukeFollowUp, hasPendingNuke} = require('hcNukes');
 const {tryQueueClaimMission} = require('module.expansion');
 
 function manageMilitary() {
@@ -243,7 +243,10 @@ function manageMilitary() {
         }
 
         if (!occupyHold && !nukePending && target.waves && target.waves >= (target.waveLimit || (type === 'roomDenial' ? 12 : 8))) {
-            if (type === 'roomDenial' && tryOffensiveNuke(key)) continue;
+            if (type === 'roomDenial') {
+                const nuke = tryOffensiveNuke(key);
+                if (nuke === true || nuke === 'pending') continue;
+            }
             log.a(`Canceling operation in ${roomLink(key)} — max waves reached.`, 'HIGH COMMAND: ');
             stampOperationCooldown(key, target);
             delete Memory.targetRooms[key];
@@ -253,7 +256,8 @@ function manageMilitary() {
         if (!occupyHold && !nukePending && target.friendlyDead && target.tick + CREEP_LIFE_TIME < Game.time) {
             const ratio = target.friendlyDead / (target.enemyDead || 100);
             if (ratio > 2 && target.friendlyDead > 5000) {
-                if (type === 'roomDenial' && OFFENSIVE_NUKES && !target.camping) continue;
+                // Hold only when a launcher can still reach this war target.
+                if (type === 'roomDenial' && offensiveNukePossible(key)) continue;
                 log.a(`Canceling operation in ${roomLink(key)} — unsustainable casualties (${ratio.toFixed(2)}).`, 'HIGH COMMAND: ');
                 stampOperationCooldown(key, target);
                 delete Memory.targetRooms[key];
@@ -272,7 +276,9 @@ function trimOutsideSiegeRing(activeSiege, warTargetUsers) {
             if (hasPendingNuke(op)) continue;
             if (isSectorCrushOp(op, key)) continue;
             const owner = INTEL[key] && intelOwner(INTEL[key]);
-            if (isCampaignTarget(owner, key)) continue;
+            // Threats and the defensive bubble stay, same as keepOffensiveOp.
+            // Campaign membership is included in that check.
+            if (keepOffensiveOp(owner, key, warTargetUsers)) continue;
             log.a(`Canceling roomDenial in ${roomLink(key)} — not the campaign.`, 'HIGH COMMAND: ');
             stampOperationCooldown(key, op);
             delete Memory.targetRooms[key];

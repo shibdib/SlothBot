@@ -1250,6 +1250,9 @@ class RoleLongbowSquad {
         if (c.memory.initialFormUp || (c.memory.misc && c.memory.misc.sealed)) return false;
         const waitFor = (creep.memory.misc && creep.memory.misc.waitFor) || 0;
         if (((c.memory.misc && c.memory.misc.waitFor) || 0) !== waitFor) return false;
+        const loadout = (c.memory.misc && c.memory.misc.loadout) || '';
+        const mine = (creep.memory.misc && creep.memory.misc.loadout) || '';
+        if (loadout !== mine) return false;
         const role = c.memory.role || '';
         const old = c.memory.oldRole || '';
         return role === 'longbowSquad' || role === 'longbow'
@@ -1275,18 +1278,29 @@ class RoleLongbowSquad {
     }
 
     // Bind these bodies into one squad. Lowest name leads so every body
-    // picks the same winner this tick. Membership is capped by the caller.
+    // picks the same winner this tick. Melee puts the first ATTACK body on
+    // the front corner — a healer there cannot swing on the breach tile.
+    // Membership is capped by the caller.
     forceWaveGroup(mates) {
         if (!mates || mates.length < 2) return false;
         const sorted = mates.slice().sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-        const leader = sorted[0];
+        let leader = sorted[0];
+        if (leader.memory.misc && leader.memory.misc.loadout === 'melee') {
+            for (let i = 0; i < sorted.length; i++) {
+                if (sorted[i].hasActiveBodyparts(ATTACK)) {
+                    leader = sorted[i];
+                    break;
+                }
+            }
+        }
         if (!leader.memory.oldRole) leader.memory.oldRole = leader.memory.role;
         leader.memory.role = 'longbowSquad';
         leader.memory.leader = true;
         leader.memory.grouped = true;
         leader.memory.squadMembers = [];
-        for (let i = 1; i < sorted.length; i++) {
+        for (let i = 0; i < sorted.length; i++) {
             const c = sorted[i];
+            if (c.id === leader.id) continue;
             if (!c.memory.oldRole) c.memory.oldRole = c.memory.role;
             c.memory.role = 'longbowSquad';
             c.memory.grouped = true;
@@ -2450,9 +2464,9 @@ class RoleLongbowSquad {
     }
 
     // Packed dest combat stays in dest. Cannot-tank used to path to staging
-    // (range-7 tower kite) then hop back in, bouncing forever. Chip at RA 3
-    // instead. Can-tank closes to barrierApproachRange. Never chase a creep
-    // off the strip when we cannot tank and there is no wall in range.
+    // (range-7 tower kite) then hop back in, bouncing forever. Ranged chips
+    // at range 3. Melee has no ranged shot, so it closes to range 1 and swings.
+    // Never chase a creep off the strip when we cannot tank and there is no wall.
     advancePackedQuad(creep, hostile) {
         if (!this.canTankLiveTowers(creep)) {
             const barrier = this.pickBorderBreachTarget(creep, this.isQuad(creep) ? 2 : 1)
@@ -2497,9 +2511,11 @@ class RoleLongbowSquad {
         return 3;
     }
 
-    // Can-tank: walk to barrierApproachRange (1 on empty walls). Cannot-tank:
-    // stay at RA 3 so live towers dump at reduced range, but still chip.
+    // Ranged: can-tank walks to barrierApproachRange (1 on an empty wall, 3 on a
+    // manned rampart). Cannot-tank stays at 3 and still chips. Melee cannot
+    // chip at 3, including a manned rampart, so it always stands in ATTACK range.
     siegeCloseRange(creep, target) {
+        if (this.isMeleeLoadout(creep)) return 1;
         const close = this.barrierApproachRange(target);
         if (this.canTankLiveTowers(creep)) return close;
         return Math.max(3, close);

@@ -664,6 +664,13 @@ function isMeleeSquadCreep(c) {
     return role === 'longbowSquad' && c.memory.misc && c.memory.misc.loadout === 'melee';
 }
 
+function meleeStillForming(c) {
+    if (!c || !c.memory) return false;
+    if (c.memory.initialFormUp) return false;
+    if (c.memory.misc && c.memory.misc.sealed) return false;
+    return true;
+}
+
 function getSiegeDuoUnpaired(dest) {
     ensureTickCaches();
     if (_siegeDuoCache[dest]) return _siegeDuoCache[dest];
@@ -674,7 +681,10 @@ function getSiegeDuoUnpaired(dest) {
         const c = Game.creeps[name];
         if (!c.my || c.memory.destination !== dest) continue;
         if (!isMeleeSquadCreep(c)) continue;
+        // A committed wave already has its attackers. Counting it made every
+        // later spawn a healer, and longbow melee never sets memory.partner.
         if (c.memory.role === 'siegeDuo' && c.memory.partner && Game.getObjectById(c.memory.partner)) continue;
+        if (!meleeStillForming(c)) continue;
         if (creepBodyHas(c, ATTACK)) unpairedAttackers++;
         else if (creepBodyHas(c, HEAL)) unpairedHealers++;
     }

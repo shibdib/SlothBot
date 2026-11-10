@@ -7,15 +7,28 @@
 
 const {empireDistance, closestOwnedManhattan, listAutoSieges} = require('hcUtils');
 
-const SIEGE_COMBAT_PARTS = [TOUGH, HEAL, RANGED_ATTACK, MOVE];
+const RANGED_SIEGE_PARTS = [TOUGH, HEAL, RANGED_ATTACK, MOVE];
+const MELEE_SIEGE_PARTS = [TOUGH, HEAL, ATTACK, MOVE];
 
-// Approximate T3 mineral for one 4-body longbow wave (30 per part).
+// Approximate T3 mineral for one 4-body wave (30 per part). ATTACK replaces
+// RANGED_ATTACK once the empire sieges with the melee squad (MAX_LEVEL >= 7):
+// two attacker bodies carry about as many ATTACK parts as four ranged bodies
+// carry RANGED_ATTACK.
 const SIEGE_WAVE_COST = {
     [TOUGH]: 1000,
     [HEAL]: 2000,
     [RANGED_ATTACK]: 1000,
+    [ATTACK]: 1000,
     [MOVE]: 1500,
 };
+
+function siegeUsesMelee() {
+    return typeof MAX_LEVEL !== 'undefined' && MAX_LEVEL >= 7;
+}
+
+function siegeCombatParts() {
+    return siegeUsesMelee() ? MELEE_SIEGE_PARTS : RANGED_SIEGE_PARTS;
+}
 
 const INTERIOR_WAVES = 1;
 const NEAR_WAVES = 3;
@@ -89,8 +102,9 @@ function computeStocks() {
     let stockpile = true;
     let stockpileReason = null;
 
-    for (let i = 0; i < SIEGE_COMBAT_PARTS.length; i++) {
-        const part = SIEGE_COMBAT_PARTS[i];
+    const parts = siegeCombatParts();
+    for (let i = 0; i < parts.length; i++) {
+        const part = parts[i];
         const t3Res = t3For(part);
         const t2Res = t2For(part);
         const t3Amt = resourceTotal(t3Res);
@@ -198,8 +212,9 @@ function siegeAffordable(intel) {
     }
 
     const waves = band === 'interior' ? INTERIOR_WAVES : NEAR_WAVES;
-    for (let i = 0; i < SIEGE_COMBAT_PARTS.length; i++) {
-        const part = SIEGE_COMBAT_PARTS[i];
+    const parts = siegeCombatParts();
+    for (let i = 0; i < parts.length; i++) {
+        const part = parts[i];
         const need = waves * (SIEGE_WAVE_COST[part] || 0);
         if (stocks.free[part] < need) {
             return setGateReason(`${band} ${waveShortReason(part, stocks.free[part], need)}`);
@@ -212,9 +227,10 @@ if (typeof global !== 'undefined') {
     global.siegeBoosts = function (roomName) {
         const stocks = getCombatBoostStocks();
         const band = roomName ? siegeBoostBand(roomName) : null;
-        console.log(`Siege boosts: stockpile=${stocks.stockpile}  reserved sieges=${stocks.reservedSieges}  RCL7+=${stocks.combatRooms}`);
-        for (let i = 0; i < SIEGE_COMBAT_PARTS.length; i++) {
-            const part = SIEGE_COMBAT_PARTS[i];
+        const parts = siegeCombatParts();
+        console.log(`Siege boosts: stockpile=${stocks.stockpile}  reserved sieges=${stocks.reservedSieges}  RCL7+=${stocks.combatRooms}  parts=${siegeUsesMelee() ? 'melee' : 'ranged'}`);
+        for (let i = 0; i < parts.length; i++) {
+            const part = parts[i];
             const t3Res = t3For(part);
             console.log(`  ${part}  t3 ${Math.floor(stocks.t3[part])}  free ${Math.floor(stocks.free[part])}  farNeed ${Math.floor(stocks.needFar[part])}  (${t3Res})`);
         }
@@ -236,6 +252,7 @@ module.exports = {
     resetSiegeGateReason,
     noteSiegeGateReason,
     getCombatBoostStocks,
-    SIEGE_COMBAT_PARTS,
+    siegeCombatParts,
+    siegeUsesMelee,
     BOOST_NEAR_DIST,
 };

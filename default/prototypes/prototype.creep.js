@@ -2205,12 +2205,15 @@ function waveBoostMates(creep) {
     const dest = creep.memory.destination;
     const op = creep.memory.operation;
     const formColony = (creep.memory.misc && creep.memory.misc.formColony) || creep.memory.colony;
+    const loadout = (creep.memory.misc && creep.memory.misc.loadout) || '';
     const names = [];
     let boosted = 0;
     for (const name in Game.creeps) {
         const c = Game.creeps[name];
         if (!c.my || !c.memory) continue;
         if (c.memory.destination !== dest || c.memory.operation !== op) continue;
+        const theirLoadout = (c.memory.misc && c.memory.misc.loadout) || '';
+        if (theirLoadout !== loadout) continue;
         const theirColony = (c.memory.misc && c.memory.misc.formColony) || c.memory.colony;
         if (formColony && theirColony && formColony !== theirColony) continue;
         const role = c.memory.role || '';

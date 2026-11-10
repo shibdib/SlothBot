@@ -11,6 +11,7 @@ const {notify, notifySiegeEvent} = require('module.notifications');
 
 const NUKE_FOLLOWUP_LEAD = CREEP_LIFE_TIME;
 const NUKER_RANGE = 10;
+const NUKE_OBSERVE_TICKS = 50;
 
 function empireReadiness() {
     return state.EMPIRE_READINESS || getEmpireReadiness();
@@ -123,6 +124,44 @@ function isEscalationCandidate(op, intel) {
     if (op.camping) return false;
     if (!intel || liveTowerCount(intel.name, intel) < 1) return false;
     return (op.waves || 0) >= minOffensiveNukeWaves(op);
+}
+
+function spareOffensiveLaunchers() {
+    const launchers = getLoadedNukers();
+    const reserve = (Memory.MAD && Memory.MAD.length) ? (OFFENSIVE_NUKE_RESERVE ?? 1) : 0;
+    // Reserve is a count, not a specific nuker. Any loaded launcher may fire
+    // once one is held back for MAD.
+    if (launchers.length <= reserve) return [];
+    return launchers;
+}
+
+// A nuke can still be fired at this room later. Wave count and cooldown are
+// not required — callers use this to stop exempting a siege that can never
+// escalate. Stress and an empty nuker are permanent for this decision.
+function offensiveNukePossible(roomName) {
+    if (!OFFENSIVE_NUKES || !OFFENSIVE_OPERATIONS) return false;
+    const op = Memory.targetRooms && Memory.targetRooms[roomName];
+    const intel = typeof INTEL !== 'undefined' ? INTEL[roomName] : null;
+    if (!op || op.type !== 'roomDenial' || op.manual || op.nukeLaunched || op.camping) return false;
+    if (!intel || liveTowerCount(roomName, intel) < 1) return false;
+    const readiness = empireReadiness();
+    if (readiness && (readiness.empireCritical || readiness.empireStressed)) return false;
+    const launchers = spareOffensiveLaunchers();
+    if (!launchers.length) return false;
+    const warUsers = new Set(_.pluck(WAR_TARGETS || [], 'user'));
+    return isValidOffensiveTarget(intel, launchers, warUsers);
+}
+
+function nukeObserveOpen(op) {
+    if (!op || !op.nukeObserveSince) return true;
+    return Game.time - op.nukeObserveSince < NUKE_OBSERVE_TICKS;
+}
+
+function noteNukeObserve(op, roomName) {
+    Memory.observeRoom = roomName;
+    if (op.nukeObserveSince) return;
+    op.nukeObserveSince = Game.time;
+    log.w(`Siege escalation — observing ${roomLink(roomName)} for a nuke impact tile.`, 'HIGH COMMAND: ');
 }
 
 function parseStoredNukeTarget(stored, roomName) {
@@ -284,10 +323,13 @@ function tryOffensiveNuke(roomName, ctx) {
     const launcher = pickLauncher(ctx.availableLaunchers, roomName);
     if (!launcher) return false;
     if (!resolveNukeTarget(intel)) {
-        Memory.observeRoom = roomName;
-        log.w(`Siege escalation — observing ${roomLink(roomName)} for a nuke impact tile.`, 'HIGH COMMAND: ');
+        // 'pending' is only returned while the observe window is open. After
+        // that this returns false so a max-wave siege can be cancelled.
+        if (!nukeObserveOpen(op)) return false;
+        noteNukeObserve(op, roomName);
         return 'pending';
     }
+    if (op.nukeObserveSince) op.nukeObserveSince = undefined;
     log.a('Siege escalation — nuke requested for ' + roomLink(intel.name), 'HIGH COMMAND: ');
     if (!executeNukeLaunch(launcher, intel, {
         followUpType: 'roomDenial',
@@ -322,6 +364,7 @@ module.exports = {
     autoNuke,
     offensiveNuke,
     tryOffensiveNuke,
+    offensiveNukePossible,
     addToMad,
     sanitizeMadList,
     getLoadedNukers,

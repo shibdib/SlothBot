@@ -32,12 +32,14 @@ function isSiegeCounted(op) {
     return !!(op.nukeLaunched && op.dDay);
 }
 
-function countActiveSieges() {
+function countActiveSieges(skipSectorCrush) {
     const targets = Memory.targetRooms;
     if (!targets) return 0;
     let n = 0;
     for (const key in targets) {
-        if (isSiegeCounted(targets[key])) n++;
+        const op = targets[key];
+        if (skipSectorCrush && op && op.sectorCrush) continue;
+        if (isSiegeCounted(op)) n++;
     }
     return n;
 }
