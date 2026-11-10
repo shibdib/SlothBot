@@ -26,7 +26,7 @@ global.GRAFANA_STATS = true;
 global.GRAFANA_SEGMENT = 30;
 global.GRAFANA_TRANSFER_SEGMENT = 31; // Rolling terminal transfer log (JSON array, newest 200)
 global.GRAFANA_INTERVAL = 20; // Ticks between segment writes (~1 min real-time)
-global.GRAFANA_MONITOR_SEGMENT = 32; // Compact health summary (short keys, under 10KB)
+global.GRAFANA_MONITOR_SEGMENT = 32; // Compact health summary (short keys, under 9KB)
 
 // Diplomacy
 global.AVOID_ALLIED_SECTORS = true; // Try not to claim rooms in allied sectors

@@ -230,7 +230,7 @@ expensive operations in frequently called code.
   `strip` / `siege` / `occupy` / `claim` / `hold`. In-sector hostiles (`HOLD_SECTOR`) beat a far raid.
 - Segment 30 — Grafana / PandaScreeps stats JSON (`GRAFANA_STATS`, `module.grafana.js`). Numbers only;
   written every `GRAFANA_INTERVAL` ticks. Reserved: 0–3 intel, 69 path, 70 routes, 90 ally, 30 grafana,
-  31 terminal transfers.
+  31 terminal transfers, 32 compact monitor (`GRAFANA_MONITOR_SEGMENT`). Ten active segments is the cap.
   Extra keys (write tick): `cpu.byModule.*`, `cpu.heap`, `cpu.globalAge`, `empire.roles.*` /
   `rooms.<R>.roles.*`, `rooms.<R>.spawnUtil` / `spawnQueue`, `rclPct` / `rclEta`,
   `rooms.<R>.minerals.*` / `empire.minerals.*`, `rooms.<R>.defense.*`, `repairBacklog`,
@@ -245,6 +245,14 @@ expensive operations in frequently called code.
   `Game.market.incomingTransactions` / `outgoingTransactions`. Each entry:
   `{t, dir:"in"|"out", player, resource, amount, from, to, order:0|1, desc}`.
   Same tick and transactionId cursors as the segment 30 trade totals.
+- Segment 32 — compact health JSON (`module.monitor.js`, `v` always `"m32"`), written from
+  `module.grafana.publishMonitor` on the segment 30 tick. `segments.pinActive()` keeps it
+  in the active set. `noEnergy` is storage+terminal energy under 35% of `rawEnergyTarget`
+  while `energyState < 2` (not `energyState === 0` alone). Unhealthy rooms include `est`
+  and `need`. Remote `src` active counts on-site `remoteHarvester` creeps by
+  `memory.other.source`; `haul` counts haulers by `memory.other.remoteRoom`. `lastSp` is
+  omitted until a spawn has been seen busy. RCL8 does not raise `noUpgrader` while
+  `energyState <= 1` (that upgrader is not fast-tracked). Payload stays under 9KB.
 - `Memory.noClaim` — room-name array; manual `abandonRoom` / abandon flag. Expansion will not auto-claim these. Remove
   flag or delete the entry to allow reclaim. Manual claim flags still work.
 - `creep.memory` — role, target, squad info, working state, traffic data
@@ -457,7 +465,13 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
 - **2026-11-05** — Segment 31 rolling terminal transfer log (newest 200). JSON
   array written on the Grafana stats tick from market in/out transactions.
   Last transactionId stays in `Memory._grafana`. Active segments: 9/10.
+- **2026-11-10** — Segment 32 monitor calibration on the owner's writer.
+  `noEnergy` uses 35% of `rawEnergyTarget` and `energyState < 2`. `lastSp` is
+  omitted when unknown. Remote `src` counts on-site remote harvesters; `haul`
+  counts haulers. `v` is always `"m32"`. RCL8 `noUpgrader` only when the
+  upgrader is fast-tracked (`energyState > 1`). Creep intel once per remote
+  room per tick. Path obstacle hash once per room per tick. Active segments: 10/10.
 
 ---
 
-**Last updated:** 2026-11-05
+**Last updated:** 2026-11-10
