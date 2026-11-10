@@ -357,7 +357,7 @@ class RoleLongbowSquad {
                 }
             }
         } else {
-            // Home / duo / uncommitted: one move. denyRoom also paths, so skip
+            // Safe room, home, or duo: one solo move. denyRoom also paths, so skip
             // it here or the two shibMoves fight (last write wins, two PathFinders).
             this.clearQuadSnake(creep);
             if (creep.memory.destination) {
@@ -614,17 +614,18 @@ class RoleLongbowSquad {
         const inRange = !!(target && target.roomName === this.creep.pos.roomName
             && this.creep.pos.getRangeTo(target) <= range);
 
-        if (this.creep.memory.quadSnake) {
-            if (this.isCurrentPosViable(this.creep)
-                && !this.squadSplitAcrossRooms(this.creep)
-                && !this.squadOnAnyExit(this.creep)) {
-                const full = this.getSquad().concat(this.creep);
-                if (this.isFormationPacked(full, this.creep)) this.clearQuadSnake(this.creep);
-                else return false;
-            } else {
-                // Already in a 1-wide: walking dest is the choke exception.
-                return this.creep.shibMove(target, soloOpts);
-            }
+        // Followers trail at range 2 in a safe room. squadMove waits for a
+        // blob that is not forming, then a failed search unpacks them.
+        if (!this.needsSquadFormation(this.creep)) {
+            this.clearQuadSnake(this.creep);
+            if (inRange) return false;
+            return this.creep.shibMove(target, soloOpts);
+        }
+
+        if (this.creep.memory.quadSnake && !this.quadMustSnake(this.creep, target)) {
+            this.clearQuadSnake(this.creep);
+        } else if (this.creep.memory.quadSnake) {
+            return this.snakeQuadTransit(target, options);
         }
 
         // Bunker: a 2×2 through spawn/labs fights the economy. Walk out solo
@@ -641,25 +642,66 @@ class RoleLongbowSquad {
         if (inRange) return false;
         const cache = getShibSquadMove(this.creep);
         if (cache && cache.path && cache.path.length) return false;
-        // Hard 1-wide: PathFinder cannot fit the footprint, or we are already
-        // standing in a puncture. Arm quadSnake and walk the dest pad — never
-        // forceSolo into dest (1-at-a-time entry).
-        const searchFailed = !!(cache && cache.searchFailed);
-        const choke = this.isTerrainChoke(this.creep);
-        if (searchFailed || choke) {
-            this.creep.memory.quadSnake = true;
-            if (this.wouldForceSoloEnterDest(target)) {
-                if (this.snakeIntoDest(this.creep)) return true;
-                const pad = this.findStaging(this.creep);
-                if (pad) {
-                    return this.creep.shibMove(pad, Object.assign({forceSolo: true, range: 0}, options));
-                }
-                return false;
-            }
-            return this.creep.shibMove(target, soloOpts);
-        }
-        if (this.wouldForceSoloEnterDest(target)) return false;
+        // A failed 2×2 search is not a corridor. Hold the blob; the search
+        // hold retries. Snake only on a real 1-wide, or when the exit toward
+        // the target has no through-portal.
+        if (this.quadMustSnake(this.creep, target)) return this.snakeQuadTransit(target, options);
         return false;
+    }
+
+    // 1-at-a-time entry is the dest pad. Anywhere else, trail the target.
+    snakeQuadTransit(target, options) {
+        this.creep.memory.quadSnake = true;
+        if (this.wouldForceSoloEnterDest(target)) {
+            if (this.snakeIntoDest(this.creep)) return true;
+            const pad = this.findStaging(this.creep);
+            if (pad) {
+                return this.creep.shibMove(pad, Object.assign({forceSolo: true, range: 0}, options));
+            }
+            return false;
+        }
+        return this.creep.shibMove(target, Object.assign({forceSolo: true}, options));
+    }
+
+    // Puncture under the leader, a dest hole that cannot host the facing, or
+    // the next room's exit has no 2-wide portal. An open tile keeps the 2×2.
+    quadMustSnake(creep, target) {
+        if (!creep || !this.isQuad(creep)) return false;
+        if (this.isTerrainChoke(creep)) return true;
+        if ((this.squadOnDestExit(creep) || this.squadSplitAcrossDest(creep))
+            && !this.isCurrentPosViable(creep)) return true;
+        if (!target || !target.roomName || target.roomName === creep.room.name) return false;
+        return !this.quadExitOpen(creep.room.name, target.roomName);
+    }
+
+    quadExitOpen(fromRoom, toRoom) {
+        if (!fromRoom || !toRoom || fromRoom === toRoom) return true;
+        const exits = Game.map.describeExits(fromRoom);
+        if (!exits) return true;
+        let dir = exitDirectionTo(fromRoom, toRoom);
+        let nextRoom = dir ? exits[dir] : null;
+        if (!nextRoom) {
+            let route = null;
+            try {
+                route = require('pathRoute').findRoute(fromRoom, toRoom, {useCache: true});
+            } catch (e) {
+                route = null;
+            }
+            const next = route && (route[0] === fromRoom ? route[1] : route[0]);
+            if (next) {
+                const dirs = [TOP, RIGHT, BOTTOM, LEFT];
+                for (let i = 0; i < dirs.length; i++) {
+                    if (exits[dirs[i]] === next) {
+                        dir = dirs[i];
+                        nextRoom = next;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!dir || !nextRoom) return true;
+        const pairs = require('pathFormation').collectThroughPairs(fromRoom, nextRoom, dir);
+        return !!(pairs && pairs.length);
     }
 
     wouldForceSoloEnterDest(target) {
@@ -1106,10 +1148,9 @@ class RoleLongbowSquad {
         return false;
     }
 
-    // Committed quads pack once and stay 2×2. Home is the exception: a 2×2
-    // pad in the bunker fights the economy, so they walk out and form in the
-    // first room after. Duos still snake. Uncommitted waves pack only at
-    // dest-adjacent / staging / threats.
+    // Safe rooms travel loose. Pack for a fight, the staging room, or the
+    // dest-adjacent hop. Home stays loose unless dest shares an exit — a 2×2
+    // in the bunker fights the economy. Duos still snake.
     needsSquadFormation(creep) {
         if (!creep || !creep.room) return false;
         if (this.snakesFormation(creep)) return false;
@@ -1117,7 +1158,6 @@ class RoleLongbowSquad {
         if (this.inHomeColony(creep)) {
             return !!(dest && exitDirectionTo(creep.room.name, dest));
         }
-        if (this.isSquadCommitted(creep) && this.isQuad(creep)) return true;
         if (dest && (exitDirectionTo(creep.room.name, dest)
             || (creep.memory.misc && creep.memory.misc.stagingRoom === creep.room.name))) {
             return true;
@@ -2543,8 +2583,8 @@ class RoleLongbowSquad {
     }
 
     // Terrain 1-wide: nothing to shoot, 2×2 cannot pack. Leader forceSolo-s
-    // through; followers trail like a duo. Starts on the dest strip or a
-    // puncture; continues until a 2×2 fits so a long choke is not a freeze.
+    // through; followers trail like a duo. A long corridor stays a snake one
+    // puncture tile at a time. Open floor clears the flag.
     snakeTerrainChoke(creep, squad) {
         if (!this.isQuad(creep)) {
             this.clearQuadSnake(creep);
@@ -2567,10 +2607,14 @@ class RoleLongbowSquad {
             if (!this.squadSplitAcrossDest(creep)) this.clearQuadSnake(creep);
             return false;
         }
-        if (inward) creep.memory.quadSnakeDir = inward;
 
-        const choke = inward || this.isTerrainChoke(creep);
-        if (!creep.memory.quadSnake && !choke) return false;
+        // The doorway tile only. A leftover flag used to solo the rest of the room.
+        const onDestHole = this.squadOnDestExit(creep) || this.squadSplitAcrossDest(creep);
+        if (!this.isTerrainChoke(creep) && !onDestHole) {
+            this.clearQuadSnake(creep);
+            return false;
+        }
+        if (inward) creep.memory.quadSnakeDir = inward;
         if (!creep.memory.quadSnakeDir) {
             const along = this.terrainChokeDir(creep);
             if (along) creep.memory.quadSnakeDir = along;
