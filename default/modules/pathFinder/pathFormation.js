@@ -339,6 +339,20 @@ function alongInland(dir, along, depth) {
     return {x: along, y: depth};
 }
 
+// Fatigue is charged for the tile moved onto. A swamp exit tires the blob on
+// the tile that teleports, so the next tick cannot step off and they bounce.
+// Unseen swamp is closed: checkForRoad needs vision. Inland swamp is open.
+function exitTileWalkable(roomName, x, y) {
+    if (x < 0 || x > 49 || y < 0 || y > 49) return false;
+    const terrain = Game.map.getRoomTerrain(roomName).get(x, y);
+    if (terrain === TERRAIN_MASK_WALL) return false;
+    const room = Game.rooms[roomName];
+    const pos = new RoomPosition(x, y, roomName);
+    if (room && pos.checkForObstacleStructure()) return false;
+    if (terrain !== TERRAIN_MASK_SWAMP) return true;
+    return !!(room && pos.checkForRoad());
+}
+
 // 2 consecutive exit tiles whose landings and the next 2 inland tiles are open.
 // Plains-then-wall is not a portal — the 2×2 can step on the landing and then
 // has nowhere to go except along the exit.
@@ -348,9 +362,9 @@ function isSquadThroughPair(fromRoom, nextRoom, dir, along) {
         const a = along + w;
         if (a < 1 || a > 48) return false;
         const exit = alongExitPos(dir, a);
-        if (!tileTerrainOpen(fromRoom, exit.x, exit.y)) return false;
+        if (!exitTileWalkable(fromRoom, exit.x, exit.y)) return false;
         const land = alongLanding(dir, a);
-        if (!tileTerrainOpen(nextRoom, land.x, land.y)) return false;
+        if (!exitTileWalkable(nextRoom, land.x, land.y)) return false;
         for (let d = 1; d <= THROUGH_INLAND; d++) {
             const t = alongInland(dir, a, d);
             if (!tileTerrainOpen(nextRoom, t.x, t.y)) return false;
@@ -551,8 +565,9 @@ function stepInlandOffExit(creep) {
     return false;
 }
 
-// PathFinder emits diagonal exit steps ((49,25) → (0,24) next room). Encoding
-// only the edge cardinal walked the 2×2 one tile off the rest of the path.
+// One engine step, including a diagonal exit ((49,25) → (0,24)). A cross that
+// is not one posAfterMove returns 0. serializePath steps onto the exit tile
+// first; a cardinal fallback here spends that waypoint a tile early.
 function directionBetween(from, to) {
     if (!from || !to) return 0;
     if (from.roomName === to.roomName) return from.getDirectionTo(to) || 0;
@@ -560,12 +575,6 @@ function directionBetween(from, to) {
         const n = posAfterMove(from, d);
         if (n && n.x === to.x && n.y === to.y && n.roomName === to.roomName) return d;
     }
-    const exitDir = exitDirectionTo(from.roomName, to.roomName);
-    if (exitDir) return exitDir;
-    if (from.x === 49 && to.x === 0) return RIGHT;
-    if (from.x === 0 && to.x === 49) return LEFT;
-    if (from.y === 0 && to.y === 49) return TOP;
-    if (from.y === 49 && to.y === 0) return BOTTOM;
     return 0;
 }
 

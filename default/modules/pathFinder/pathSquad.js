@@ -41,7 +41,8 @@ const {
     collectThroughPairs,
     inlandRoomPos,
     THROUGH_INLAND,
-    onExitTile
+    onExitTile,
+    exitDirectionTo
 } = require('pathFormation');
 const {
     tileOccupant,
@@ -199,25 +200,140 @@ function squadStepHitsKeeper(movers, move, leader) {
     return true;
 }
 
+function squadBlob(leader) {
+    const members = (leader.memory.squadMembers || []).map(id => Game.getObjectById(id)).filter(Boolean);
+    const packed = [];
+    for (let i = 0; i < members.length; i++) {
+        if (inSquadStep(members[i].pos, leader.pos)) packed.push(members[i]);
+    }
+    const movers = [leader];
+    for (let i = 0; i < packed.length; i++) movers.push(packed[i]);
+    return {members, packed, movers};
+}
+
+// One cardinal into the room the body is already in. Corners take the x axis
+// so a 2×2 does not split across two neighbors.
+function edgeCardinal(pos) {
+    if (!pos) return 0;
+    if (pos.x === 0) return RIGHT;
+    if (pos.x === 49) return LEFT;
+    if (pos.y === 0) return BOTTOM;
+    if (pos.y === 49) return TOP;
+    return 0;
+}
+
+function formationStepFits(movers, dir) {
+    if (!(dir >= TOP && dir <= TOP_LEFT)) return false;
+    const seen = {};
+    for (let i = 0; i < movers.length; i++) {
+        const body = movers[i];
+        if (body.fatigue) return false;
+        const next = posAfterMove(body.pos, dir);
+        if (!next || tileBlocked(next, true)) return false;
+        // Sliding along the border leaves them on the teleport tile.
+        if (onExitTile(body.pos) && onExitTile(next)) return false;
+        const key = next.x + ',' + next.y + ',' + next.roomName;
+        if (seen[key]) return false;
+        seen[key] = 1;
+    }
+    return movers.length > 0;
+}
+
+function majorityRoom(movers) {
+    const counts = {};
+    let room = movers[0].pos.roomName;
+    let best = 0;
+    for (let i = 0; i < movers.length; i++) {
+        const name = movers[i].pos.roomName;
+        const n = (counts[name] || 0) + 1;
+        counts[name] = n;
+        if (n > best) {
+            best = n;
+            room = name;
+        }
+    }
+    return room;
+}
+
+function retreatCardinal(movers) {
+    const room = majorityRoom(movers);
+    for (let i = 0; i < movers.length; i++) {
+        const pos = movers[i].pos;
+        if (pos.roomName === room && onExitTile(pos)) {
+            const dir = edgeCardinal(pos);
+            if (dir) return dir;
+        }
+    }
+    for (let i = 0; i < movers.length; i++) {
+        const pos = movers[i].pos;
+        if (!onExitTile(pos) || pos.roomName === room) continue;
+        const dir = exitDirectionTo(pos.roomName, room);
+        if (dir) return dir;
+    }
+    return 0;
+}
+
+function exitRescueDirs(leader, movers) {
+    const dirs = [];
+    const seen = {};
+    const add = (dir) => {
+        if (dir !== TOP && dir !== RIGHT && dir !== BOTTOM && dir !== LEFT) return;
+        if (seen[dir]) return;
+        seen[dir] = 1;
+        dirs.push(dir);
+    };
+    if (onExitTile(leader.pos)) add(edgeCardinal(leader.pos));
+    for (let i = 0; i < movers.length; i++) {
+        if (movers[i].id === leader.id) continue;
+        if (onExitTile(movers[i].pos)) add(edgeCardinal(movers[i].pos));
+    }
+    add(retreatCardinal(movers));
+    return dirs;
+}
+
+// The cached step cannot be taken. One shared step off the exit for every
+// packed body, then drop the path so the next search starts inland.
+function rescueSquadExit(leader, packed, movers) {
+    if (!leader || !movers || !movers.length) return false;
+    let onExit = false;
+    for (let i = 0; i < movers.length; i++) {
+        if (onExitTile(movers[i].pos)) onExit = true;
+        if (movers[i].fatigue) return false;
+    }
+    if (!onExit) return false;
+
+    const dirs = exitRescueDirs(leader, movers);
+    for (let i = 0; i < dirs.length; i++) {
+        const dir = dirs[i];
+        if (!formationStepFits(movers, dir)) continue;
+        if (!clearSquadFootprint(leader, packed, dir)) continue;
+        for (let m = 0; m < movers.length; m++) movers[m].move(dir);
+        leader.memory.squadMoveTick = Game.time;
+        dropSquadPath(leader);
+        return true;
+    }
+    return false;
+}
+
+function rescueLeaderExit(leader) {
+    if (!leader || !leader.memory || !leader.memory.squadMembers) return false;
+    const {packed, movers} = squadBlob(leader);
+    return rescueSquadExit(leader, packed, movers);
+}
+
 function squadMove(creep, path) {
     if (!creep.memory.squadMembers || !path?.length) return false;
 
-    const members = creep.memory.squadMembers.map(id => Game.getObjectById(id)).filter(Boolean);
+    const {members, packed, movers} = squadBlob(creep);
     if (creep.fatigue) return false;
 
     let move = parseInt(path[0], 10);
     if (!(move >= TOP && move <= TOP_LEFT)) {
         dropSquadPath(creep);
-        return false;
+        return rescueSquadExit(creep, packed, movers);
     }
 
-    const packed = [];
-    for (let i = 0; i < members.length; i++) {
-        if (inSquadStep(members[i].pos, creep.pos)) packed.push(members[i]);
-    }
     if (packed.some(m => m.fatigue)) return false;
-    const movers = [creep];
-    for (let i = 0; i < packed.length; i++) movers.push(packed[i]);
 
     const dest = creep.memory.destination;
     const hostiles = !!creep.room.hostileCreeps.length;
@@ -226,7 +342,7 @@ function squadMove(creep, path) {
         const next = posAfterMove(movers[i].pos, move);
         if (!next || tileBlocked(next, true) || (hostiles && isOccupiedByEnemy(creep, next))) {
             dropSquadPath(creep);
-            return false;
+            return rescueSquadExit(creep, packed, movers);
         }
         if (next.roomName !== movers[i].pos.roomName) anyoneLeaving = true;
     }
@@ -235,7 +351,7 @@ function squadMove(creep, path) {
     // step unpacks the 2×2; a partial room hop is a snake into dest.
     if (packed.length !== members.length) {
         if (anyoneLeaving) dropSquadPath(creep);
-        return false;
+        return rescueSquadExit(creep, packed, movers);
     }
 
     if (squadStepHitsKeeper(movers, move, creep)) return false;
@@ -249,10 +365,10 @@ function squadMove(creep, path) {
         && creep.pos.roomName !== misc.stagingRoom);
     if (leaderEnteringDest && stagingBypass) {
         dropSquadPath(creep);
-        return false;
+        return rescueSquadExit(creep, packed, movers);
     }
 
-    if (!clearSquadFootprint(creep, packed, move)) return false;
+    if (!clearSquadFootprint(creep, packed, move)) return rescueSquadExit(creep, packed, movers);
 
     for (let i = 0; i < movers.length; i++) movers[i].move(move);
 
@@ -368,7 +484,7 @@ Creep.prototype.shibSquadMovement = function (target, options = {}) {
     }
 
     if (cache.searchFailedTick && Game.time - cache.searchFailedTick < SEARCH_FAIL_HOLD) {
-        return false;
+        return rescueLeaderExit(this);
     }
 
     const origin = this.pos;
@@ -409,7 +525,7 @@ Creep.prototype.shibSquadMovement = function (target, options = {}) {
         cache.endpoint = undefined;
         cache.searchFailed = true;
         cache.searchFailedTick = Game.time;
-        return false;
+        return rescueLeaderExit(this);
     }
     // Incomplete walks into the nearest wall and never explores the tunnel.
     if (result.incomplete && !squadEndpointUsable(result.path[result.path.length - 1], searchTarget, options.range)) {
@@ -417,7 +533,7 @@ Creep.prototype.shibSquadMovement = function (target, options = {}) {
         cache.endpoint = undefined;
         cache.searchFailed = true;
         cache.searchFailedTick = Game.time;
-        return false;
+        return rescueLeaderExit(this);
     }
 
     cache.target = targetKey;

@@ -31,7 +31,7 @@ const {
     creepTravelRoom,
 } = require('pathUtils');
 const {findYieldDirection, markMoveBlocked, isTileWalkable} = require('pathTraffic');
-const {stepInlandOffExit, isSquadCreep} = require('pathFormation');
+const {stepInlandOffExit, isSquadCreep, isQuadCreep} = require('pathFormation');
 const {skInShot, skStepOut} = require('pathMatrix');
 const {
     roomCanBurnSurplus,
@@ -1908,6 +1908,12 @@ Creep.prototype.borderCheck = function () {
     }
     this.attackInRange();
     this.healInRange(true);
+    // Packed 2×2 shares one move in squadMove. A per-body yank leaves the back
+    // row on the exit after the leader has already stepped off.
+    if (isQuadCreep(this)) {
+        this.memory.borderCountDown = undefined;
+        return false;
+    }
 
     const dest = creepTravelRoom(this);
     // Dest landing is a portal. Sitting here teleports back out.

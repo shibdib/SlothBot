@@ -12,7 +12,7 @@
 const profiler = require('tools.profiler');
 const {STATE_STUCK} = require('pathState');
 const {getPathKey, hashRoomStructures, reverseDirection, getShibMove} = require('pathUtils');
-const {directionBetween} = require('pathFormation');
+const {directionBetween, exitDirectionTo, posAfterMove, onExitTile} = require('pathFormation');
 
 const PATH_CACHE_TTL = 80;
 const PATH_CACHE_MAX = 800;
@@ -70,7 +70,31 @@ function serializePath(startPos, path) {
             });
         }
         const dir = directionBetween(startPos, position);
-        if (dir) serialized += dir;
+        if (dir) {
+            serialized += dir;
+            startPos = position;
+            continue;
+        }
+        // (48,y) → (0,y±1) is not one move. Step onto the exit, then across
+        // only when that landing is one posAfterMove. A 0 from the exit tile
+        // leaves start there so the next point is not measured from a tile
+        // the creep never lands on.
+        if (startPos.roomName !== position.roomName) {
+            const exitDir = exitDirectionTo(startPos.roomName, position.roomName);
+            const onto = exitDir && posAfterMove(startPos, exitDir);
+            if (onto && onto.roomName === startPos.roomName && onExitTile(onto)) {
+                serialized += exitDir;
+                const exitPos = new RoomPosition(onto.x, onto.y, onto.roomName);
+                const cross = directionBetween(exitPos, position);
+                if (cross) {
+                    serialized += cross;
+                    startPos = position;
+                } else {
+                    startPos = exitPos;
+                }
+                continue;
+            }
+        }
         startPos = position;
     }
     return serialized;
