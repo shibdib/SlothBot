@@ -317,6 +317,10 @@ class RoleLongbowSquad {
 
         if (this.squadRenewal(creep)) return true;
 
+        // Duo/quad transit never called borderPatrol, so a cleared remote was
+        // camped until the squad died. Cold dest: hold the exit and leave.
+        if (this.releaseBorderPatrol(creep, fullSquad)) return;
+
         // Hold the formation on the dest-facing exit until every live member is
         // in the blob, then slide in together. Without this the leader walks
         // in with whoever is adjacent.
@@ -3707,6 +3711,26 @@ class RoleLongbowSquad {
         const winnable = netOurDps > 0 && ttkThem < ttkUs;
 
         return {winnable, netOurDps, netIncoming, ttkThem, ttkUs};
+    }
+
+    // In dest with nothing to shoot: same release a solo uses. A live fight
+    // stays on squad movement, but a short squad that cannot win asks for more.
+    releaseBorderPatrol(creep, fullSquad) {
+        if (creep.memory.operation !== 'borderPatrol') return false;
+        const dest = creep.memory.destination;
+        if (!dest || dest === creep.memory.colony || creep.room.name !== dest) return false;
+        const hostiles = creep.room.hostileCreeps && creep.room.hostileCreeps.length;
+        const structures = creep.room.hostileStructures && creep.room.hostileStructures.length;
+        if (hostiles || structures) {
+            const members = creep.memory.squadMembers;
+            if (!members || members.length < 3) {
+                const forecast = this.engagementForecast(creep, fullSquad);
+                creep.memory.needsMoreSquadMembers = (forecast && !forecast.winnable) ? true : undefined;
+            }
+            return false;
+        }
+        creep.borderPatrol();
+        return true;
     }
 
     /* ====================== OPERATION DISPATCH ====================== */

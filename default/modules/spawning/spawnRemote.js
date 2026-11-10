@@ -7,7 +7,7 @@
 const spawnState = require('spawnState');
 const {getFlowContext, usableEnergyState} = require('spawnFlow');
 const {getCreepCount, creepExpiringSoon, haulerCarryCapacity, getColonyRemoteCreepScan} = require('spawnCounts');
-const {queueCreepIfNeeded, queueCreep} = require('spawnQueue');
+const {queueCreepIfNeeded, queueCreep, clearOpQueueRole} = require('spawnQueue');
 const {
     routeHasBuiltRoads,
     countQueuedHaulersForSource,
@@ -705,6 +705,16 @@ function handleBlockedRoom(room) {
     spawnState.blockedRemotes[room.name] = firstBlocked;
 }
 
+// Drop the patrol target and the queued bodies. A funnel or not-ready room
+// used to return before the clear, and misc kept spawning longbows.
+function forgetBorderPatrol(room, dest) {
+    if (!dest) return;
+    clearOpQueueRole('longbow', dest, 'borderPatrol');
+    clearOpQueueRole('longbowSquad', dest, 'borderPatrol');
+    if (room.memory.borderPatrol === dest) room.memory.borderPatrol = undefined;
+    if (room.memory.requestingBorderResponse === dest) room.memory.requestingBorderResponse = undefined;
+}
+
 function handleThreatLevel(room, remoteName) {
     if (!remoteName || !INTEL[remoteName]) return;
     if (remoteMining.isKeeperYieldRoom(remoteName) || INTEL[remoteName].sk) return;
@@ -1211,6 +1221,7 @@ function remoteCreepQueue(room) {
     // room — that would steal staffed remotes from RCL8 parents. Prune so
     // leftover paper claims drop and parents can take the exits.
     if (isFunnelRoom(room) && empireHasRcl8Terminal()) {
+        forgetBorderPatrol(room, room.memory.borderPatrol);
         remoteMining.pruneRoomRemoteTargets(room.name, room);
         return;
     }
@@ -1219,11 +1230,16 @@ function remoteCreepQueue(room) {
     if (typeof noteHot === 'function') noteHot('rq.as', room.name, Game.cpu.getUsed() - tAs);
     // Local 5W harvesters still beat remotes on priority. Energy state never
     // blocks queueing a next-door harvester.
-    if (!roomReadyForRemotes(room)) return;
+    if (!roomReadyForRemotes(room)) {
+        forgetBorderPatrol(room, room.memory.borderPatrol);
+        return;
+    }
+    const prevPatrol = room.memory.borderPatrol;
     room.memory.borderPatrol = undefined;
 
     const homeIntel = INTEL[room.name];
     if (room.memory.dangerousAttack || (homeIntel && homeIntel.threatLevel > 2)) {
+        forgetBorderPatrol(room, prevPatrol);
         spawnState.remoteRoomTargets[room.name] = undefined;
         spawnState.lastRemoteRefresh[room.name] = 0;
         return;
@@ -1266,6 +1282,7 @@ function remoteCreepQueue(room) {
     // picked from the assignment list (and live workers) instead.
     const threat = findAssignedRemoteThreat(room, scan && scan.liveRemoteRooms);
     if (threat) handleThreatLevel(room, threat);
+    if (prevPatrol && prevPatrol !== room.memory.borderPatrol) forgetBorderPatrol(room, prevPatrol);
     noteSpent('rq.th', room, t);
     noteSpent('rq.act', room, tAct);
 

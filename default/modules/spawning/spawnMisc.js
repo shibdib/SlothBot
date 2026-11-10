@@ -181,13 +181,18 @@ function longbowCombatPower(room) {
     return power;
 }
 
-function queueBorderPatrol(room, dest) {
+function queueBorderPatrol(room, dest, escalate) {
     const intel = (typeof INTEL !== 'undefined' && INTEL[dest]) || {};
     const threat = intel.threatLevel || 0;
     const hostile = intel.hostilePower || 0;
     const one = longbowCombatPower(room);
-    if (threat >= 3) {
-        const duoPower = one * 2;
+    const duoPower = one * 2;
+    // Threat 2 used to queue up to four solos. They never pair, and each one
+    // flees the fight the group was spawned to win. One body that cannot cover
+    // the room, or a creep that already asked, is a duo. A duo that is short
+    // is a quad.
+    const needSquad = !!(escalate || threat >= 3 || (one > 0 && hostile > one));
+    if (needSquad) {
         const waitFor = (threat >= 4 || (one > 0 && duoPower * 1.25 < hostile)) ? 4 : 2;
         clearOpQueueRole('longbow', dest, 'borderPatrol');
         queueCreepIfNeeded({
@@ -201,14 +206,12 @@ function queueBorderPatrol(room, dest) {
         return;
     }
     clearOpQueueRole('longbowSquad', dest, 'borderPatrol');
-    const needed = Math.max(1, Math.min(4, Math.ceil((Math.max(hostile, 1) * 1.5) / Math.max(one, 1))));
     queueCreepIfNeeded({
         room, role: 'longbow',
         priority: PRIORITIES.borderPatrol,
-        numberNeeded: needed,
+        numberNeeded: 1,
         destination: dest,
-        operation: 'borderPatrol',
-        other: {power: Math.max(0, hostile * 1.5 - (intel.friendlyPower || 0))}
+        operation: 'borderPatrol'
     });
 }
 
@@ -332,7 +335,7 @@ function miscCreepQueue(room) {
     // Beat remotes (haulers, harvesters, reservers, road builders). A foothold
     // in a remote is more expensive than delayed remote staffing.
     if (needyBorderPatrol) {
-        queueBorderPatrol(room, needyBorderPatrol.memory.destination);
+        queueBorderPatrol(room, needyBorderPatrol.memory.destination, true);
     } else if (room.memory.borderPatrol && INTEL[room.memory.borderPatrol]) {
         queueBorderPatrol(room, room.memory.borderPatrol);
         room.memory.requestingBorderResponse = undefined;

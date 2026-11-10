@@ -298,16 +298,6 @@ function freezeWaitForWaveBody(cacheKey, body, neededBoosts) {
     if (neededBoosts) raw.waveNeededBoosts = Object.assign({}, neededBoosts);
 }
 
-function remoteStaffPriority() {
-    return Math.min(
-        PRIORITIES.remoteHauler,
-        PRIORITIES.remoteHarvester,
-        PRIORITIES.reserver,
-        PRIORITIES.remoteBuilder,
-        PRIORITIES.roadBuilder
-    );
-}
-
 function computeSortPriority(item, room) {
     let sortPriority = item.priority;
     if (roomInSpawnRecovery(room) && !item.operation && item.role === 'shuttle'
@@ -344,8 +334,10 @@ function computeSortPriority(item, room) {
         }
     }
     if (item.operation === 'borderPatrol') {
-        // Stay ahead of remote staffing, including reservers and road builders.
-        sortPriority = Math.min(sortPriority, PRIORITIES.borderPatrol, remoteStaffPriority() - 0.5);
+        // Ahead of the adjacent miner (2.75) and drones (3) that were walking
+        // into the fight. Haulers stay at 2. The 3.5 cap lost that slot.
+        const cap = (PRIORITIES.adjacentRemoteHarvester || 2.75) - 0.25;
+        sortPriority = Math.min(sortPriority, cap);
     }
     if (waitForWave) {
         // Pull waves toward hauler without collapsing every dest to the same

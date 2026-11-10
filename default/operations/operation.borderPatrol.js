@@ -9,17 +9,12 @@ Creep.prototype.borderPatrol = function () {
 
     const dest = this.memory.destination;
     // Do not chase a flee through the portal. Fight in dest; from the bounce
-    // room only shoot if they followed, then walk back in.
+    // room only shoot if they followed. A lost fight stays out — military
+    // creeps do not honor runCooldown, so walking back in is a yo-yo.
     if (dest && this.room.name !== dest) {
         this.attackInRange();
         this.healInRange(true);
-        const destIntel = INTEL[dest];
-        const ap = abilityPower(this.body);
-        const combatPower = ap.attack + ap.effectiveHeal + (ap.defense / 100);
-        if (destIntel && destIntel.towers && destIntel.hostilePower > combatPower) {
-            if (!this.memory.squadMembers || this.memory.squadMembers.length < 3) this.memory.needsMoreSquadMembers = true;
-            return this.fleeHome(true);
-        }
+        if (keepPatrolOut(this, dest)) return this.fleeHome(true);
         this.memory.needsMoreSquadMembers = undefined;
         return this.shibMove(new RoomPosition(25, 25, dest), {range: 20});
     }
@@ -40,10 +35,11 @@ Creep.prototype.borderPatrol = function () {
 
     if (dest) {
         if (!this.canIWin(50)) {
-            if (!this.memory.squadMembers || this.memory.squadMembers.length < 3) this.memory.needsMoreSquadMembers = true;
+            markNeedsSquad(this);
             return this.fleeHome(true);
         }
         if (!this.room.hostileCreeps.length && !this.room.hostileStructures.length) {
+            if (!destStillHot(dest)) this.memory.needsMoreSquadMembers = undefined;
             holdPatrolEdge(this);
             if (destStillHot(dest)) {
                 this.memory.standingGuard = undefined;
@@ -72,6 +68,33 @@ Creep.prototype.borderPatrol = function () {
         else if (!scanForNearbyThreats(this) && this.findDefensivePosition()) this.idleFor(5);
     }
 };
+
+function markNeedsSquad(creep) {
+    if (!creep.memory.squadMembers || creep.memory.squadMembers.length < 3) {
+        creep.memory.needsMoreSquadMembers = true;
+    }
+}
+
+// Stay out while the room is still hot and this body already lost, or while
+// the flee cooldown from dest is running. Clearing the flag on the walk back
+// dropped the reinforcement request before the misc queue could see it.
+function keepPatrolOut(creep, dest) {
+    const intel = INTEL[dest];
+    const towers = !!(intel && intel.towers);
+    let over = !!creep.memory.needsMoreSquadMembers;
+    if (!over && towers) {
+        const ap = abilityPower(creep.body);
+        const power = ap.attack + ap.effectiveHeal + (ap.defense / 100);
+        over = intel.hostilePower > power;
+    }
+    const hot = destStillHot(dest) || towers;
+    if (over && hot) {
+        markNeedsSquad(creep);
+        return true;
+    }
+    return !!(hot && creep.memory.ranFrom === dest
+        && creep.memory.runCooldown && Game.time < creep.memory.runCooldown);
+}
 
 function destStillHot(dest) {
     const intel = INTEL[dest];
