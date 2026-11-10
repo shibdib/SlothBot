@@ -4,12 +4,19 @@
  * Written only on the grafana stats tick. Segment 30 is left untouched.
  * Numbers and short codes only. Healthy owned rooms are {s:0}. Remotes
  * with status 0 are omitted. Controller progress for `d` lives in Memory._mon
- * as [level, progress] per room. The JSON stays under 10KB.
+ * as [level, progress] per room. The JSON stays under 9KB.
+ *
+ * noEnergy is storage+terminal energy under 35% of rawEnergyTarget while
+ * energyState is still below 2. Spawn fill (ea) only changes that flag's
+ * severity. energyState === 0 by itself is not noEnergy. v is always "m32".
  *
  * Console: monitorStatus()
  */
 
-const MAX_BYTES = 10000;
+const MAX_BYTES = 9000;
+const LOW_ENERGY_FRACTION = 0.35;
+const WRITE_HEADROOM = 15;
+const WRITE_BUCKET_MIN = 2000;
 const MSG_MAX = 120;
 const SPAWN_IDLE = 300;
 const SPAWN_WATCH = 150;
@@ -27,7 +34,6 @@ function segmentId() {
 }
 
 function codeVersion() {
-    if (typeof CODE_VERSION === 'string' && CODE_VERSION) return String(CODE_VERSION).slice(0, 12);
     return 'm32';
 }
 
@@ -53,10 +59,17 @@ function roomWhy(row, fair) {
     const hard = [];
     const soft = [];
     if (row.h > 0) pushWhy(hard, soft, 'hostile', 2);
-    if (row.ea < 8) pushWhy(hard, soft, 'noEnergy', 2);
-    else if (row.ea < 25 || (row.energyState === 0 && row.rcl >= 4)) pushWhy(hard, soft, 'noEnergy', 1);
+    // Stocked RCL8 rooms sit at energyState 0/1 while holding the raw operating
+    // pile (core 180k / frontier 250k / launch 320k). Flag only a genuinely
+    // thin liquid pile. ea < 8 makes that a hard flag; it does not fire alone.
+    if (row.need > 0 && row.energyState < 2 && row.en < row.need * LOW_ENERGY_FRACTION) {
+        pushWhy(hard, soft, 'noEnergy', row.ea < 8 ? 2 : 1);
+    }
     const up = (row.roles && row.roles.upgrader) || 0;
-    if (row.rcl >= 4 && up === 0) pushWhy(hard, soft, 'noUpgrader', 2);
+    // RCL8 queues one upgrader but only fast-tracks it at energyState > 1
+    // (spawnEssential). Below that the gap is normal; the controller is maxed.
+    if (up === 0 && row.rcl >= 4 && row.rcl < 8) pushWhy(hard, soft, 'noUpgrader', 2);
+    else if (up === 0 && row.rcl >= 8 && row.energyState > 1) pushWhy(hard, soft, 'noUpgrader', 1);
     if (row.lastSp >= SPAWN_IDLE && (row.q > 0 || (row.rcl > 0 && row.rcl < 8))) pushWhy(hard, soft, 'spawnIdle', 2);
     else if (row.lastSp >= SPAWN_WATCH && row.q > 0) pushWhy(hard, soft, 'spawnIdle', 1);
     if (row.hadPrev && row.rcl > 0 && row.rcl < 8 && row.d <= 0) pushWhy(hard, soft, 'rclStall', 2);
@@ -84,12 +97,14 @@ function remoteWhy(row) {
         if (row.res <= 0) pushWhy(hard, soft, 'unreserved', 2);
         else if (row.res < 300) pushWhy(hard, soft, 'unreserved', 1);
     }
-    if (row.haulerKnown && row.total > 0) {
-        if (row.covered === 0) pushWhy(hard, soft, 'noHauler', 2);
-        else if (row.covered < row.total) pushWhy(hard, soft, 'noHauler', 1);
+    // Hostiles explain an empty haul. Keeper rooms are not "unreserved".
+    if (!row.h && row.haulerKnown && row.total > 0) {
+        if ((row.haul || 0) <= 0 && row.covered === 0) pushWhy(hard, soft, 'noHauler', 2);
+        else if (row.covered >= 0 && row.covered < row.total) pushWhy(hard, soft, 'noHauler', 1);
     }
-    if (row.samples > 0 && row.total > 0 && row.active <= 0) pushWhy(hard, soft, 'sourceIdle', 2);
-    else if (row.samples > 0 && row.idle > 0) pushWhy(hard, soft, 'sourceIdle', 1);
+    const minersKnown = row.minerKnown !== false;
+    if (minersKnown && row.total > 0 && row.active <= 0) pushWhy(hard, soft, 'sourceIdle', 2);
+    else if (minersKnown && row.total > 0 && row.active < row.total) pushWhy(hard, soft, 'sourceIdle', 1);
     if (row.samples > 0 && row.net <= -10) pushWhy(hard, soft, 'negativeNet', 2);
     else if (row.samples > 0 && row.net < 0) pushWhy(hard, soft, 'negativeNet', 1);
     return statusOf(hard, soft);
@@ -117,8 +132,10 @@ function roomOut(row, fair) {
     out.ea = row.ea;
     out.sp = row.sp;
     out.q = row.q;
-    out.lastSp = row.lastSp;
+    if (row.lastSp != null && row.lastSp >= 0) out.lastSp = row.lastSp;
     out.cr = row.cr;
+    out.est = row.energyState || 0;
+    out.need = row.need || 0;
     if (row.miss) out.miss = row.miss;
     out.rampMin = row.rampMin;
     out.rampAvg = row.rampAvg;
@@ -139,6 +156,7 @@ function remoteOut(row) {
     out.res = row.res;
     out.h = row.h;
     out.src = [row.active, row.total];
+    out.haul = row.haul || 0;
     return out;
 }
 
@@ -162,7 +180,7 @@ function buildSummary(ctx) {
     }
     const summary = {
         t: ctx.time,
-        v: ctx.version || codeVersion(),
+        v: 'm32',
         b: ctx.bucket || 0,
         c: ctx.cpuAvg || 0,
         cl: ctx.cpuLimit || 0,
@@ -413,9 +431,12 @@ function spawnPct(win, name) {
 }
 
 function sinceSpawn(lastSpawn, name) {
+    if (typeof Game === 'undefined') return null;
     const tick = lastSpawn && lastSpawn[name];
-    if (!tick) return -1;
-    return Game.time - tick;
+    if (!(tick > 0)) return null;
+    const age = Game.time - tick;
+    if (!(age >= 0)) return null;
+    return age;
 }
 
 function energyPct(avail, cap) {
@@ -486,7 +507,21 @@ function ownedRow(name, rec, room, roles, win, lastSpawn, ramp) {
         hp: host.hp,
         tow: room ? lowTowers(room) : 0,
         cpu: cpu,
+        need: rawNeed(room),
     };
+}
+
+let profileMod = null;
+
+function rawNeed(room) {
+    if (!room) return 0;
+    try {
+        if (!profileMod) profileMod = require('module.colonyProfile');
+        return profileMod.rawEnergyTarget(room) || 0;
+    } catch (e) {
+        const level = (room.controller && room.controller.level) || room.level || 0;
+        return level >= 8 ? 180000 : 0;
+    }
 }
 
 function rolesByColony() {
@@ -530,16 +565,68 @@ function remoteHostiles(roomName) {
     return (intel && intel.numberOfHostiles) || 0;
 }
 
-function countCovered(scan, own, ids) {
-    if (!scan) return -1;
-    const bucket = scan[own];
-    const by = bucket && bucket.haulersBySource;
-    let n = 0;
-    for (let i = 0; i < ids.length; i++) {
-        const list = by && by[ids[i]];
-        if (list && list.length) n++;
+function keeperRoom(name, intel) {
+    if (intel && intel.sk) return true;
+    if (typeof global !== 'undefined' && global.isSourceKeeperRoomName
+        && global.isSourceKeeperRoomName(name)) return true;
+    return false;
+}
+
+/** On-site remoteHarvesters by memory.other.source, haulers by other.remoteRoom. */
+function remoteStaff(scan, own, remoteName, ids) {
+    const out = {covered: 0, haul: 0, active: 0, known: false};
+    const idSet = Object.create(null);
+    for (let i = 0; i < ids.length; i++) if (ids[i]) idSet[ids[i]] = 1;
+    const mined = Object.create(null);
+    const hauled = Object.create(null);
+    const coveredSrc = Object.create(null);
+    const noteMiner = (c) => {
+        if (!c || c.spawning || !c.memory || c.memory.recycling) return;
+        const dest = c.memory.destination;
+        const here = c.room && c.room.name;
+        if (!dest || here !== dest || dest !== remoteName) return;
+        const sid = c.memory.other && c.memory.other.source;
+        if (!sid || !idSet[sid] || mined[sid]) return;
+        mined[sid] = 1;
+        out.active++;
+    };
+    const noteHauler = (c) => {
+        if (!c || !c.memory || c.memory.recycling) return;
+        const remote = c.memory.other && c.memory.other.remoteRoom;
+        if (remote !== remoteName) return;
+        const id = c.id || c.name;
+        if (id && hauled[id]) return;
+        if (id) hauled[id] = 1;
+        out.haul++;
+        const sid = c.memory.other && c.memory.other.source;
+        if (sid && idSet[sid]) coveredSrc[sid] = 1;
+    };
+    const bucket = scan && scan[own];
+    if (bucket) {
+        out.known = true;
+        const by = bucket.haulersBySource || {};
+        for (const sid in by) {
+            const list = by[sid];
+            if (!list) continue;
+            for (let i = 0; i < list.length; i++) noteHauler(list[i]);
+        }
+        const harvesters = bucket.harvesters || [];
+        for (let i = 0; i < harvesters.length; i++) noteMiner(harvesters[i]);
+    } else if (typeof Game !== 'undefined' && Game.creeps) {
+        out.known = true;
+        for (const cn in Game.creeps) {
+            const c = Game.creeps[cn];
+            if (!c || !c.memory || c.memory.colony !== own) continue;
+            if (c.memory.role === 'remoteHauler') noteHauler(c);
+            else if (c.memory.role === 'remoteHarvester') noteMiner(c);
+        }
     }
-    return n;
+    if (out.known) {
+        for (const sid in coveredSrc) out.covered++;
+    } else {
+        out.covered = -1;
+    }
+    return out;
 }
 
 let energyMod = null;
@@ -582,35 +669,29 @@ function gatherRemotes() {
             if (t.source) g.sources.push(t.source);
         }
     }
-    let scan = null;
-    let scanLoaded = false;
+    const scan = remoteCreepScan();
     for (const name in grouped) {
         const g = grouped[name];
         const intel = typeof INTEL !== 'undefined' && INTEL[name];
         let total = g.sources.length;
         if (!total && intel && intel.sources) total = intel.sources;
-        if (!scanLoaded && g.sources.length) {
-            scan = remoteCreepScan();
-            scanLoaded = true;
-        }
-        const covered = g.sources.length ? countCovered(scan, g.own, g.sources) : -1;
+        const staff = remoteStaff(scan, g.own, name, g.sources);
         const snap = energySnapshot(name);
         const samples = snap ? (snap.samples || 0) : 0;
-        const idle = samples ? (snap.idleSources || 0) : 0;
-        const active = Math.max(0, total - idle);
         out.push({
             name: name,
             own: g.own,
             net: snap ? Math.round((snap.income || 0) - (snap.expense || 0)) : 0,
             res: reservationTicks(name),
             h: remoteHostiles(name),
-            sk: !!(intel && intel.sk),
+            sk: keeperRoom(name, intel),
             total: total,
-            active: active,
-            idle: idle,
+            active: staff.known ? staff.active : 0,
+            minerKnown: staff.known,
             samples: samples,
-            covered: covered < 0 ? 0 : covered,
-            haulerKnown: covered >= 0,
+            covered: staff.known ? staff.covered : -1,
+            haul: staff.haul,
+            haulerKnown: staff.known,
         });
     }
     return out;
@@ -676,9 +757,20 @@ function stub(err) {
     return JSON.stringify({t: typeof Game !== 'undefined' ? Game.time : 0, v: codeVersion(), err: msg});
 }
 
+function writePressured() {
+    if (typeof Game === 'undefined' || !Game.cpu || typeof Game.cpu.getUsed !== 'function') return false;
+    const tickLimit = Game.cpu.tickLimit || 500;
+    if (tickLimit - Game.cpu.getUsed() < WRITE_HEADROOM) return true;
+    if (Game.cpu.bucket != null && Game.cpu.bucket < WRITE_BUCKET_MIN) return true;
+    return false;
+}
+
 function write(stats, win, lastSpawn) {
     const id = segmentId();
     if (id < 0 || typeof RawMemory === 'undefined' || RawMemory.segments[id] === undefined) return false;
+    // Leave the previous payload in place. Returning false makes grafana
+    // overwrite the segment with an error stub.
+    if (writePressured()) return !!(RawMemory.segments[id] && RawMemory.segments[id].length);
     let ctx = null;
     let json;
     try {
@@ -769,6 +861,7 @@ if (typeof Game === 'undefined' && typeof require !== 'undefined' && require.mai
                 en: 8000,
                 ea: 6,
                 energyState: 0,
+                need: 100000,
                 sp: 0,
                 q: 3,
                 lastSp: 420,
@@ -782,6 +875,52 @@ if (typeof Game === 'undefined' && typeof require !== 'undefined' && require.mai
                 hp: 12,
                 tow: 2,
                 cpu: 36
+            },
+            {
+                name: 'E34S17',
+                rcl: 8,
+                pct: 0,
+                d: 0,
+                hadPrev: true,
+                en: 259057,
+                ea: 100,
+                energyState: 0,
+                need: 250000,
+                sp: 5,
+                q: 0,
+                lastSp: 17,
+                cr: 13,
+                roles: {upgrader: 0},
+                rampKnown: true,
+                rampMin: 2000,
+                rampAvg: 2079,
+                h: 0,
+                hp: 0,
+                tow: 0,
+                cpu: 6.4
+            },
+            {
+                name: 'E36S13',
+                rcl: 8,
+                pct: 0,
+                d: 0,
+                hadPrev: true,
+                en: 40000,
+                ea: 100,
+                energyState: 0,
+                need: 180000,
+                sp: 0,
+                q: 1,
+                lastSp: null,
+                cr: 16,
+                roles: {upgrader: 1},
+                rampKnown: true,
+                rampMin: 1998,
+                rampAvg: 2009,
+                h: 0,
+                hp: 0,
+                tow: 0,
+                cpu: 7.3
             },
         ],
         remotes: [
@@ -825,5 +964,17 @@ if (typeof Game === 'undefined' && typeof require !== 'undefined' && require.mai
     if (parsed.m.E43S26) throw new Error('healthy remote should be omitted');
     if (!parsed.m.E43S25 || parsed.m.E43S25.s !== 2) throw new Error('bad remote missing');
     if (parsed.eRecent[0].msg.length > 120) throw new Error('msg cap');
+    if (parsed.v !== 'm32') throw new Error('version');
+    if (parsed.r.E34S17.s !== 0) throw new Error('stocked RCL8 energyState 0 flagged: ' + JSON.stringify(parsed.r.E34S17));
+    if (parsed.r.E36S13.lastSp != null) throw new Error('unset lastSp');
+    if (!parsed.r.E36S13.why || parsed.r.E36S13.why.indexOf('noEnergy') < 0) throw new Error('thin room should be noEnergy');
+    if (parsed.r.E36S13.est !== 0 || parsed.r.E36S13.need !== 180000) throw new Error('est/need');
+    if (parsed.r.E36S13.why.indexOf('noUpgrader') !== -1) throw new Error('RCL8 energyState 0 should not be noUpgrader');
+    if (parsed.m.E43S25.why.indexOf('noHauler') !== -1) throw new Error('noHauler under hostiles');
+    const keeper = remoteWhy({
+        h: 0, sk: true, res: 0, haulerKnown: true, total: 3, covered: 0, haul: 0,
+        active: 0, minerKnown: true, samples: 1, net: 0,
+    });
+    if (keeper.why.indexOf('unreserved') !== -1) throw new Error('keeper unreserved');
     console.log(json);
 }
