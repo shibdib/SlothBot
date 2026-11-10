@@ -296,8 +296,14 @@ class Colony {
         // Border
         if (minion.borderCheck()) return;
 
-        // Report intel if outside MY_ROOMS — skip if micro-update is still fresh
-        if (!MY_ROOMS.includes(minion.room.name)) {
+        // Report intel if outside owned rooms — one creep per room per tick.
+        // `!cached` used to send every creep in the room through the preamble
+        // while heavy intel waited on the one-slot gate.
+        const ownedHere = (typeof MY_ROOM_SET !== 'undefined' && MY_ROOM_SET)
+            ? MY_ROOM_SET.has(minion.room.name)
+            : MY_ROOMS.includes(minion.room.name);
+        if (!ownedHere && minion.room._intelCreepTick !== Game.time) {
+            minion.room._intelCreepTick = Game.time;
             const _ri = INTEL[minion.room.name];
             if (!_ri || _ri.microUpdate + 150 < Game.time || !_ri.cached) {
                 minion.room.invaderCheck();

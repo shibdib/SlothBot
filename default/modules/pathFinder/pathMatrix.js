@@ -61,6 +61,37 @@ function creepMoveFlags(creep) {
     return flags;
 }
 
+// Body size changes plainCost, so several stamps share one room per tick.
+// Sorting every wall/rampart again for each stamp was pure overhead.
+let obstacleHashTick = -1;
+const obstacleHashByRoom = Object.create(null);
+
+function roomObstacleHash(room) {
+    if (!room) return 'no-room';
+    if (obstacleHashTick !== Game.time) {
+        obstacleHashTick = Game.time;
+        for (const key in obstacleHashByRoom) delete obstacleHashByRoom[key];
+    }
+    const cached = obstacleHashByRoom[room.name];
+    if (cached !== undefined) return cached;
+    const obstacles = room.impassibleStructures || [];
+    const sites = room.constructionSites || [];
+    let list = obstacles;
+    if (sites.length) {
+        const extra = [];
+        for (let i = 0; i < sites.length; i++) {
+            const site = sites[i];
+            if (site && OBSTACLE_OBJECT_TYPES.includes(site.structureType)) extra.push(site);
+        }
+        if (extra.length) list = obstacles.concat(extra);
+    }
+    const impassibleHash = hashStructures(list);
+    const lookHash = lookObstacleHash(room);
+    const structuresHash = (lookHash ? `${impassibleHash}|L:${lookHash}` : impassibleHash) || 'no-obstacles';
+    obstacleHashByRoom[room.name] = structuresHash;
+    return structuresHash;
+}
+
 function getBaseMatrix(roomName, creep, options) {
     const room = Game.rooms[roomName];
     const flags = creepMoveFlags(creep);
@@ -106,13 +137,7 @@ function getBaseMatrix(roomName, creep, options) {
         return cloneTerrainMatrix(roomName, plainCost, swampCost, !!options.flee);
     }
 
-    const impassibleHash = room
-        ? hashStructures(room.impassibleStructures.concat(room.constructionSites.filter((s) => OBSTACLE_OBJECT_TYPES.includes(s.structureType))) || [])
-        : '';
-    const lookHash = room ? lookObstacleHash(room) : '';
-    const structuresHash = room
-        ? (lookHash ? `${impassibleHash}|L:${lookHash}` : impassibleHash) || 'no-obstacles'
-        : 'no-room';
+    const structuresHash = roomObstacleHash(room);
     const baseKey = `${roomName}_base_${cacheStamp}_${structuresHash}`;
 
     // MATRIX_CACHE fallback with smarter TTL
