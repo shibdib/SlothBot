@@ -7,7 +7,24 @@ Creep.prototype.borderPatrol = function () {
     let word = Game.time % sentence.length;
     this.say(sentence[word], true);
 
-    const dest = this.memory.destination;
+    let dest = this.memory.destination;
+    // Colony-as-dest is not a patrol. It used to run the in-room hold, and
+    // findDefensivePosition then packed every idle longbow onto the hub.
+    if (dest && dest === this.memory.colony) {
+        this.memory.destination = undefined;
+        this.memory.patrolEdge = undefined;
+        this.memory.standingGuard = undefined;
+        dest = undefined;
+    }
+    // Already home and the remote is cold: do not walk back through the hub
+    // for the standing-guard timer.
+    if (dest && this.room.name === this.memory.colony && this.room.name !== dest && !destStillHot(dest)) {
+        this.memory.destination = undefined;
+        this.memory.patrolEdge = undefined;
+        this.memory.standingGuard = undefined;
+        dest = undefined;
+    }
+
     // Do not chase a flee through the portal. Fight in dest; from the bounce
     // room only shoot if they followed. A lost fight stays out — military
     // creeps do not honor runCooldown, so walking back in is a yo-yo.
@@ -27,6 +44,11 @@ Creep.prototype.borderPatrol = function () {
 
     if (this.hits < this.hitsMax) {
         if (this.hasActiveBodyparts(HEAL)) {
+            const owned = this.room.controller && this.room.controller.my;
+            if (owned && !this.room.hostileCreeps.length) {
+                this.parkOffBunkerTraffic(true);
+                return this.heal(this);
+            }
             this.findDefensivePosition();
             return this.heal(this);
         }
@@ -52,22 +74,29 @@ Creep.prototype.borderPatrol = function () {
             }
             return;
         }
+        return;
     }
 
-    if (!this.memory.destination && !this.memory.awaitingOrders) {
-        this.memory.needsMoreSquadMembers = undefined;
-        this.memory.destination = this.memory.colony;
-        this.memory.awaitingOrders = true;
-    }
-
-    if (this.memory.awaitingOrders && !this.memory.destination && this.room.name !== this.memory.colony) {
-        this.memory.destination = this.memory.colony;
-        this.shibMove(new RoomPosition(25, 25, this.memory.destination), {range: 24});
-    } else {
-        if (this.ticksToLive <= 500 && HOSTILES.length) this.memory.operation = 'harass';
-        else if (!scanForNearbyThreats(this) && this.findDefensivePosition()) this.idleFor(5);
-    }
+    idleAtHome(this);
 };
+
+// No remote to hold. Stay retaskable, off the hub ring and off bunker roads.
+function idleAtHome(creep) {
+    creep.memory.needsMoreSquadMembers = undefined;
+    creep.memory.awaitingOrders = true;
+    if (creep.ticksToLive <= 500 && typeof HOSTILES !== 'undefined' && HOSTILES.length) {
+        creep.memory.operation = 'harass';
+        return;
+    }
+    if (scanForNearbyThreats(creep)) return;
+    const colony = creep.memory.colony;
+    if (colony && creep.room.name !== colony) {
+        creep.shibMove(new RoomPosition(25, 25, colony), {range: 22});
+        return;
+    }
+    if (creep.parkOffBunkerTraffic(true)) return;
+    creep.idleFor(5);
+}
 
 function markNeedsSquad(creep) {
     if (!creep.memory.squadMembers || creep.memory.squadMembers.length < 3) {

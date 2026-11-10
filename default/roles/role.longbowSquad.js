@@ -44,6 +44,14 @@ const destHopClaim = {tick: 0, claimed: {}}; // dest:x:y this tick so two bodies
 const STAGING_CACHE_TTL = 20;
 const MUSTER_CACHE_TTL = 50;
 
+function patrolDestHot(dest) {
+    const intel = typeof INTEL !== 'undefined' && dest && INTEL[dest];
+    if (!intel) return false;
+    if (intel.threatLevel) return true;
+    if (intel.invaderTTL && intel.invaderTTL > Game.time) return true;
+    return !!(intel.lastInvaderSighting && intel.lastInvaderSighting + 200 > Game.time);
+}
+
 function formupClaims(leaderId) {
     if (formupAssignCache.tick !== Game.time) {
         formupAssignCache.tick = Game.time;
@@ -3718,7 +3726,18 @@ class RoleLongbowSquad {
     releaseBorderPatrol(creep, fullSquad) {
         if (creep.memory.operation !== 'borderPatrol') return false;
         const dest = creep.memory.destination;
-        if (!dest || dest === creep.memory.colony || creep.room.name !== dest) return false;
+        const home = creep.memory.colony;
+        // Home is not a target. Transit to 25,25 parked the squad on the hub.
+        if (!dest || dest === home || (home && creep.room.name === home && !patrolDestHot(dest))) {
+            if (dest && dest !== home) {
+                creep.memory.destination = undefined;
+                creep.memory.patrolEdge = undefined;
+                creep.memory.standingGuard = undefined;
+            }
+            creep.borderPatrol();
+            return true;
+        }
+        if (creep.room.name !== dest) return false;
         const hostiles = creep.room.hostileCreeps && creep.room.hostileCreeps.length;
         const structures = creep.room.hostileStructures && creep.room.hostileStructures.length;
         if (hostiles || structures) {
