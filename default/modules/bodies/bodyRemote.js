@@ -126,8 +126,8 @@ const builders = {
         const work = (padBuilt && gen.room.level >= 7) ? 1 : 0;
         const minCarryParts = remoteHaulerMinCarry(gen.room.level, fullRouteHasRoads, padBuilt);
         const harvestAmount = gen.creepInfo.other.harvestAmount || 0;
-        // Each body tries to cover the full round-trip need (capped at max).
-        // Fair-share vs pipeline diluted SK haulers to 25 CARRY when 32 was free.
+        // harvestAmount is the carry still missing on this source (the whole
+        // round trip for the first body, the gap for the next). Capped at max.
         const desiredCarry = harvestAmount > 0
             ? Math.max(minCarryParts, Math.ceil(harvestAmount / CARRY_CAPACITY))
             : minCarryParts;

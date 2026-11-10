@@ -98,6 +98,9 @@ class RoleRemoteHauler {
         if (Game.time % 50 === 0 && shouldRecycleUndersizedHauler(this.creep)) {
             return this.creep.recycleCreep();
         }
+        if (Game.time % 50 === 0 && shouldRecycleSurplusHauler(this.creep)) {
+            return this.creep.recycleCreep();
+        }
         if (!this.memory.exitLinkCheck && this.store.getUsedCapacity() > 0 && this.room.name === this.memory.colony) this.exitLinkCheck();
         if (this.store[RESOURCE_ENERGY] && this.room.name === this.memory.colony) {
             this.creep.opportunisticFill();
@@ -374,6 +377,50 @@ function isHarvestDumpLink(room, link) {
 }
 
 const USEFUL_CARRY_PARTS = 16;
+
+function bodyCarryEnergy(creep) {
+    const body = creep && creep.body;
+    if (!body) return 0;
+    let parts = 0;
+    for (let i = 0; i < body.length; i++) {
+        if (body[i].type === CARRY) parts++;
+    }
+    return parts * CARRY_CAPACITY;
+}
+
+/**
+ * Two max bodies were spawned for a neighbor that needs one. Once the stored
+ * need drops, the empty extra recycles. Keep the largest lasting bodies that
+ * still cover haulingRequired so both twins don't recycle on the same tick.
+ */
+function shouldRecycleSurplusHauler(creep) {
+    if (!creep || creep.spawning) return false;
+    if (creep.store && creep.store.getUsedCapacity()) return false;
+    const other = creep.memory.other || {};
+    if (!other.source) return false;
+    const harvester = getRemoteHarvesterForSource(other.source);
+    const need = harvester && harvester.memory.other && harvester.memory.other.haulingRequired;
+    if (!(need > 0)) return false;
+    const peers = getHaulersBySource()[other.source] || [];
+    const ranked = [];
+    for (let i = 0; i < peers.length; i++) {
+        const peer = peers[i];
+        if (!peer || haulerExpiringSoon(peer, other.remoteRoom)) continue;
+        ranked.push(peer);
+    }
+    ranked.sort((a, b) => {
+        const d = bodyCarryEnergy(b) - bodyCarryEnergy(a);
+        if (d) return d;
+        if (a.name === b.name) return 0;
+        return a.name < b.name ? -1 : 1;
+    });
+    let kept = 0;
+    for (let i = 0; i < ranked.length; i++) {
+        if (ranked[i].id === creep.id) return kept >= need;
+        kept += bodyCarryEnergy(ranked[i]);
+    }
+    return false;
+}
 
 function shouldRecycleUndersizedHauler(creep) {
     if (!creep || creep.spawning) return false;

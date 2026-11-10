@@ -646,16 +646,16 @@ function padBuilderActive(room, siteId) {
 
 function updateHaulingRequired(creep, sourceInfo, onlyIfChanged) {
     const roadsBuilt = routeHasBuiltRoads(creep.memory.colony, creep.memory.destination);
-    const colony = Game.rooms[creep.memory.colony];
     const walk = haulWalkTicks(creep.memory.colony, creep.memory.destination, sourceInfo.score);
     const power = creep.getActiveBodyparts(WORK) * HARVEST_POWER;
     const destIntel = INTEL[creep.memory.destination];
     const reserved = destIntel && destIntel.reservation === MY_USERNAME;
-    const willReserve = colony && colony.level >= 4;
     const keeperYield = (destIntel && destIntel.sk)
         || (global.isSectorCenterRoomName && global.isSectorCenterRoomName(creep.memory.destination));
+    // Actual regen. Sizing for a future reservation doubled carry while the
+    // source was still on the neutral 1500 cap.
     const sourceCap = keeperYield ? SOURCE_ENERGY_KEEPER_CAPACITY
-        : (reserved || willReserve ? SOURCE_ENERGY_CAPACITY : SOURCE_ENERGY_NEUTRAL_CAPACITY);
+        : (reserved ? SOURCE_ENERGY_CAPACITY : SOURCE_ENERGY_NEUTRAL_CAPACITY);
     if (onlyIfChanged && creep.memory.other.haulingRequired
         && creep.memory.other.haulingLinkFed === undefined
         && creep.memory.other.haulingScore === sourceInfo.score

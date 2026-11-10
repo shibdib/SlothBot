@@ -97,19 +97,23 @@ function effectiveHaulScore(colonyName, remoteName, score) {
 }
 
 /**
- * One-way walk ticks for haul capacity. Assignment score uses hop estimates
- * (1-hop = 32) to skip PathFinder; actual road walks are ~50–80 plus in-room.
- * Floor at hops*50+20 so adjacent remotes size for a typical 70-tick walk.
+ * One-way walk ticks. Hop score (~32) is a rank weight, so it must not be the
+ * only clock. Floor at one room-width per hop. hops*50+20 (70) sat in front of
+ * the round-trip *2 and cleared one 32-CARRY body by ~150 energy, so spawn
+ * cloned a second full body that waited on an empty pad.
  */
 function haulWalkTicks(colonyName, destName, score) {
-    const scored = effectiveHaulScore(colonyName, destName, score);
     let hops = 1;
     if (colonyName && destName) {
         hops = Game.map.getRoomLinearDistance(colonyName, destName) || 1;
         const route = getMiningRouteRooms(colonyName, destName);
         if (route && route.length) hops = Math.max(hops, route.length);
     }
-    return Math.max(scored || 0, hops * 50 + 20);
+    const floor = hops * 50;
+    // A missing score used to become REMOTE_DISTANCE_MAX (110) and size a
+    // neighbor like a 2-hop haul.
+    if (!(score > 0) || !isFinite(score)) return floor;
+    return Math.max(effectiveHaulScore(colonyName, destName, score) || 0, floor);
 }
 
 function maxRemoteRoomsForColony(colonyRoom) {
@@ -283,12 +287,14 @@ function miningRouteHasRoads(colonyName, destName) {
     }
 }
 
-function sourceHarvestRate(colonyRoom, sourceEntry) {
+function sourceHarvestRate(colonyRoom, sourceEntry, planned) {
     const remoteName = sourceEntry && sourceEntry.room;
     if (isKeeperYieldRoom(remoteName)) return SOURCE_ENERGY_KEEPER_CAPACITY / ENERGY_REGEN_TIME;
     const level = (colonyRoom && colonyRoom.level) || 0;
     const reserved = INTEL[remoteName] && INTEL[remoteName].reservation === MY_USERNAME;
-    if (reserved || level >= 4) return SOURCE_ENERGY_CAPACITY / ENERGY_REGEN_TIME;
+    // Worth-mining may assume RCL4+ will reserve. Live haul must use the
+    // regen that is happening now, or an unreserved source fields a double fleet.
+    if (reserved || (planned && level >= 4)) return SOURCE_ENERGY_CAPACITY / ENERGY_REGEN_TIME;
     return SOURCE_ENERGY_NEUTRAL_CAPACITY / ENERGY_REGEN_TIME;
 }
 
@@ -316,7 +322,7 @@ function sourceHaulersNeeded(colonyRoom, sourceEntry) {
     const remoteName = sourceEntry && sourceEntry.room;
     if (!colonyName || !remoteName) return 1;
     const walk = haulWalkTicks(colonyName, remoteName, sourceEntry.score);
-    const rate = sourceHarvestRate(colonyRoom, sourceEntry);
+    const rate = sourceHarvestRate(colonyRoom, sourceEntry, true);
     const roads = miningRouteHasRoads(colonyName, remoteName);
     let buffer = roads ? 1.25 : 1.4;
     if (isKeeperYieldRoom(remoteName)) buffer += 0.15;
@@ -328,7 +334,7 @@ function sourceHaulersNeeded(colonyRoom, sourceEntry) {
 
 function sourceNetEnergyPerTick(colonyRoom, sourceEntry, haulers) {
     const remoteName = sourceEntry && sourceEntry.room;
-    const rate = sourceHarvestRate(colonyRoom, sourceEntry);
+    const rate = sourceHarvestRate(colonyRoom, sourceEntry, true);
     const sources = (INTEL[remoteName] && INTEL[remoteName].sources) || 1;
     const reserverShare = isKeeperYieldRoom(remoteName) ? 0 : (RESERVER_ROOM_E_PER_TICK / sources);
     return rate - HARVESTER_E_PER_TICK - haulers * HAULER_E_PER_TICK - reserverShare;

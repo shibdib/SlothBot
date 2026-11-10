@@ -10,7 +10,6 @@ const {getCreepCount, creepExpiringSoon, haulerCarryCapacity, getColonyRemoteCre
 const {queueCreepIfNeeded, queueCreep, clearOpQueueRole} = require('spawnQueue');
 const {
     routeHasBuiltRoads,
-    countQueuedHaulersForSource,
     remoteSourcePadBuilt,
     remoteHaulerMinCarry,
     haulerExpiringSoon,
@@ -189,24 +188,55 @@ function maxHaulersForSource(room, dest, keeperYield, sourceId) {
     return max;
 }
 
-/** True when this source still needs a body. Capacity is the need; maxHaulers is the cap. */
-function sourceNeedsHaulerSpawn(opts) {
-    const {
-        assignedHaulers, queuedHaulers, expiring, targetCapacity,
-        maxCarryPerHauler, minCarryPerHauler, maxHaulers, padBuilt,
-        slots, allowed,
-    } = opts;
+function lastingHaulCarry(assignedHaulers, queuedCarry, padBuilt, maxCarryPerHauler) {
     const oneCap = maxCarryPerHauler * CARRY_CAPACITY;
-    const expectedEach = (padBuilt ? maxCarryPerHauler : minCarryPerHauler) * CARRY_CAPACITY;
     // minCarry (12) used to count as a full slot. Two 12-CARRY bodies then
     // blocked fat replacements while the pad overflowed.
     const usefulMin = padBuilt ? oneCap * 0.6 : 0;
-    const useful = usefulMin
-        ? assignedHaulers.filter(c => haulerCarryCapacity(c) >= usefulMin)
-        : assignedHaulers;
-    let have = queuedHaulers * expectedEach;
-    for (let i = 0; i < useful.length; i++) have += haulerCarryCapacity(useful[i]);
-    const staffed = useful.length + queuedHaulers;
+    let have = queuedCarry || 0;
+    for (let i = 0; i < assignedHaulers.length; i++) {
+        const cap = haulerCarryCapacity(assignedHaulers[i]);
+        if (usefulMin && cap < usefulMin) continue;
+        have += cap;
+    }
+    return have;
+}
+
+/** Parts a queued remoteHauler will actually spawn with, not the max body. */
+function queuedHaulPlan(roomName, sourceId, padBuilt, maxCarry, minCarry) {
+    const queue = CREEP_QUEUES[roomName];
+    const plan = {n: 0, carry: 0};
+    if (!queue) return plan;
+    for (const key in queue) {
+        const entry = queue[key];
+        if (!entry || entry.role !== 'remoteHauler') continue;
+        if (!entry.other || entry.other.source !== sourceId) continue;
+        plan.n++;
+        let parts = minCarry;
+        if (padBuilt) {
+            const amount = entry.other.harvestAmount || 0;
+            const wanted = amount > 0 ? Math.ceil(amount / CARRY_CAPACITY) : maxCarry;
+            parts = Math.min(maxCarry, Math.max(minCarry, wanted));
+        }
+        plan.carry += parts * CARRY_CAPACITY;
+    }
+    return plan;
+}
+
+/** True when this source still needs a body. Capacity is the need; maxHaulers is the cap. */
+function sourceNeedsHaulerSpawn(opts) {
+    const {
+        assignedHaulers, queuedHaulers, queuedCarry, expiring, targetCapacity,
+        maxCarryPerHauler, maxHaulers, padBuilt,
+        slots, allowed,
+    } = opts;
+    const have = lastingHaulCarry(assignedHaulers, queuedCarry, padBuilt, maxCarryPerHauler);
+    const usefulMin = padBuilt ? maxCarryPerHauler * CARRY_CAPACITY * 0.6 : 0;
+    let useful = 0;
+    for (let i = 0; i < assignedHaulers.length; i++) {
+        if (!usefulMin || haulerCarryCapacity(assignedHaulers[i]) >= usefulMin) useful++;
+    }
+    const staffed = useful + queuedHaulers;
     if (staffed >= maxHaulers) return false;
     if (have >= targetCapacity) return false;
     if (slots > allowed) return staffed === 0;
@@ -1119,23 +1149,26 @@ function handleRemoteHaulers(room) {
             : 1;
         const padBuilt = remoteSourcePadBuilt(sourceId);
         const minCarryPerHauler = remoteHaulerMinCarry(room.level, onRoads, padBuilt);
-        let queuedHaulers = countQueuedHaulersForSource(room.name, sourceId);
+        let plan = queuedHaulPlan(room.name, sourceId, padBuilt, maxCarryPerHauler, minCarryPerHauler);
         const srcObj = Game.getObjectById(sourceId);
         const pickupPos = srcObj && srcObj.pos;
         const priority = PRIORITIES.remoteHauler;
         while (targetCapacity && sourceNeedsHaulerSpawn({
-            assignedHaulers, queuedHaulers, expiring, targetCapacity,
-            maxCarryPerHauler, minCarryPerHauler, maxHaulers, padBuilt,
+            assignedHaulers, queuedHaulers: plan.n, queuedCarry: plan.carry, expiring, targetCapacity,
+            maxCarryPerHauler, maxHaulers, padBuilt,
             slots, allowed,
         })) {
-            const haulSlot = assignedHaulers.length + queuedHaulers;
-            queueCreep(room, priority + haulSlot, {
+            const haulSlot = assignedHaulers.length + plan.n;
+            const have = lastingHaulCarry(assignedHaulers, plan.carry, padBuilt, maxCarryPerHauler);
+            // The first body sees the whole round trip. The next one only sees
+            // the gap, so a 150-energy remainder is not another 32 CARRY.
+            const added = queueCreep(room, priority + haulSlot, {
                 role: 'remoteHauler',
                 destination: room.name,
                 other: {
                     source: sourceId,
                     remoteRoom: dest,
-                    harvestAmount: targetCapacity,
+                    harvestAmount: Math.max(CARRY_CAPACITY, targetCapacity - have),
                     harvestRate: harvester.memory.other.harvestRate,
                     skRoom: guard || undefined,
                     pickupX: pickupPos && pickupPos.x,
@@ -1143,8 +1176,9 @@ function handleRemoteHaulers(room) {
                     haulSlot,
                 }
             });
+            if (!added) break;
             slots++;
-            queuedHaulers++;
+            plan = queuedHaulPlan(room.name, sourceId, padBuilt, maxCarryPerHauler, minCarryPerHauler);
         }
     }
 }
