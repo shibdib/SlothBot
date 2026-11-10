@@ -2,7 +2,8 @@
  * Copyright for Bob "Shibdib" Sardinia - See license file for more information,(c) 2023.
  */
 
-// 0-3 intel | 69 path | 70 routes | 90 public ally requests | 30 grafana | 31 transfers
+// 0-3 intel | 69 path | 70 routes | 90 public ally requests | 30 grafana | 31 transfers | 32 monitor
+// Screeps allows 10 active segments. This list is at that cap.
 const INTEL_SEGMENTS = [0, 1, 2, 3];
 const BASE_SEGMENTS = [...INTEL_SEGMENTS, 69, 70, 90];
 const publicSegments = [90];
@@ -29,13 +30,26 @@ function transferSegmentId() {
     return id;
 }
 
+function monitorSegmentId() {
+    if (typeof GRAFANA_STATS === 'undefined' || !GRAFANA_STATS) return -1;
+    const id = typeof GRAFANA_MONITOR_SEGMENT === 'number' ? GRAFANA_MONITOR_SEGMENT : 32;
+    if (!(id >= 0 && id <= 99)) return -1;
+    if (id === grafanaSegmentId() || id === transferSegmentId()) return -1;
+    for (let i = 0; i < BASE_SEGMENTS.length; i++) {
+        if (BASE_SEGMENTS[i] === id) return -1;
+    }
+    return id;
+}
+
 function activeSegmentList() {
     const g = grafanaSegmentId();
     const t = transferSegmentId();
-    if (g < 0 && t < 0) return BASE_SEGMENTS;
+    const m = monitorSegmentId();
+    if (g < 0 && t < 0 && m < 0) return BASE_SEGMENTS;
     const segs = BASE_SEGMENTS.slice();
     if (g >= 0) segs.push(g);
     if (t >= 0) segs.push(t);
+    if (m >= 0) segs.push(m);
     return segs;
 }
 

@@ -2,6 +2,48 @@
  * Copyright for Bob "Shibdib" Sardinia - See license file for more information,(c) 2023.
  */
 
+// Heap ring for the segment-32 monitor. Structured here so logger stays free of requires.
+function noteMonitorError(message) {
+    if (!message || typeof Game === 'undefined') return;
+    let bag = global._monErr;
+    if (!bag) bag = global._monErr = {n: 0, rows: []};
+    bag.n++;
+    const text = String(message);
+    let mod = 'err';
+    let msg = text;
+    let room = '';
+    const forRoom = text.match(/^(.*?) for room ([EW]\d+[NS]\d+):\s*([\s\S]*)$/);
+    if (forRoom) {
+        mod = forRoom[1].trim();
+        room = forRoom[2];
+        msg = forRoom[3].trim();
+    } else {
+        const colon = text.indexOf(':');
+        if (colon > 0 && colon < 40) {
+            mod = text.slice(0, colon).trim();
+            msg = text.slice(colon + 1).trim();
+        }
+        const roomM = text.match(/[EW]\d+[NS]\d+/);
+        if (roomM) room = roomM[0];
+    }
+    if (!mod) mod = 'err';
+    if (mod.length > 24) mod = mod.slice(0, 24);
+    if (msg.length > 120) msg = msg.slice(0, 120);
+    const key = mod + '\n' + msg;
+    const rows = bag.rows;
+    for (let i = 0; i < rows.length; i++) {
+        if (rows[i].k === key) {
+            rows[i].t = Game.time;
+            if (room) rows[i].room = room;
+            return;
+        }
+    }
+    const row = {t: Game.time, mod: mod, msg: msg, k: key};
+    if (room) row.room = room;
+    rows.push(row);
+    if (rows.length > 5) rows.shift();
+}
+
 class Log {
 
     constructor() {
@@ -43,6 +85,7 @@ class Log {
     }
 
     e(message, custom) {
+        noteMonitorError(message);
         this.cprint(message, this.LOGGING_LEVEL.ERROR, custom);
         if (!custom) {
             if (!global.ERROR_LOGS) global.ERROR_LOGS = [];

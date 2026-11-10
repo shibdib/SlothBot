@@ -5,6 +5,7 @@
  * cpuWatch, banker, readiness, ops) and writes numbers-only JSON to a
  * memory segment. PandaScreeps: source=segment 30 (grafana.pandascreeps.com).
  * Segment 31 is a rolling JSON array of terminal transfers (newest 200).
+ * Segment 32 is the compact monitor summary (module.monitor), same tick.
  * Segment storage keeps the blob out of main Memory stringify.
  *
  * Cheap every-tick sample() folds CPU phase deltas, spawn busy, and energy
@@ -123,6 +124,8 @@ function emptyWin() {
         phases: Object.create(null),
         spawnBusy: Object.create(null),
         spawnSlots: Object.create(null),
+        cpuSum: 0,
+        cpuN: 0,
         spend: Object.create(null),
         events: {creepsKilled: 0, creepsLost: 0, structuresLost: 0, safeModeActivated: 0},
         safeRooms: Object.create(null),
@@ -136,6 +139,10 @@ function getWin() {
     if (!w.events) w.events = {creepsKilled: 0, creepsLost: 0, structuresLost: 0, safeModeActivated: 0};
     if (!w.safeRooms) w.safeRooms = Object.create(null);
     if (w.transfers == null) w.transfers = 0;
+    if (w.cpuN == null) {
+        w.cpuSum = 0;
+        w.cpuN = 0;
+    }
     return w;
 }
 
@@ -229,6 +236,13 @@ function sample() {
             }
         }
     } catch (e) { /* boot */
+    }
+
+    const watch = Memory.cpuWatch;
+    const prevCpu = watch && watch.lastCpu;
+    if (prevCpu > 0 && isFinite(prevCpu)) {
+        win.cpuSum = (win.cpuSum || 0) + prevCpu;
+        win.cpuN = (win.cpuN || 0) + 1;
     }
 
     win.n++;
@@ -1504,6 +1518,14 @@ function shrink(stats, json) {
     return json;
 }
 
+function publishMonitor(stats) {
+    try {
+        require('module.monitor').write(stats, getWin(), lastSpawnMap());
+    } catch (e) {
+        log.e(`monitor: ${e && e.message || e}`);
+    }
+}
+
 function writeNow() {
     const tickLimit = (Game.cpu && Game.cpu.tickLimit) || 500;
     const used = Game.cpu.getUsed();
@@ -1514,11 +1536,13 @@ function writeNow() {
     const bucket = Game.cpu.bucket;
     if (bucket != null && bucket < 2000) {
         last.skipped = 'bucket';
+        publishMonitor(null);
         return false;
     }
     const seg = segmentId();
     if (RawMemory.segments[seg] === undefined) {
         last.skipped = 'segment';
+        publishMonitor(null);
         return false;
     }
 
@@ -1527,11 +1551,14 @@ function writeNow() {
     let json;
     try {
         stats = collect();
+        // Before shrink mutates stats. Segment 30 JSON is unchanged.
+        publishMonitor(stats);
         json = shrink(stats, JSON.stringify(stats));
     } catch (e) {
         last.skipped = 'collect';
         log.e(`grafana collect: ${e && e.message || e}`);
         if (e && e.stack) log.d(e.stack);
+        if (!stats) publishMonitor(null);
         return false;
     }
     writeTransferLog();
