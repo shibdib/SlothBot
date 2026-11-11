@@ -34,6 +34,34 @@ const NO_RAMPART_CODE = [];
 
 let routeSafetyCache = {};
 
+// Integer counters only. PathFinder CPU is already timed by the cpuWatch
+// wrap; this bag does not call getUsed. Reset on the first note each tick.
+const PATH_TICKS = {
+    tick: -1,
+    cacheHits: 0,
+    cacheMisses: 0,
+    routeHits: 0,
+    routeFinds: 0,
+    stuckRepaths: 0,
+    matrixClones: 0,
+    arrived: 0,
+};
+if (typeof global !== 'undefined') global._pathTicks = PATH_TICKS;
+
+function notePath(field) {
+    if (PATH_TICKS.tick !== Game.time) {
+        PATH_TICKS.tick = Game.time;
+        PATH_TICKS.cacheHits = 0;
+        PATH_TICKS.cacheMisses = 0;
+        PATH_TICKS.routeHits = 0;
+        PATH_TICKS.routeFinds = 0;
+        PATH_TICKS.stuckRepaths = 0;
+        PATH_TICKS.matrixClones = 0;
+        PATH_TICKS.arrived = 0;
+    }
+    PATH_TICKS[field]++;
+}
+
 module.exports = {
 
     DEFAULT_MAXOPS,
@@ -54,5 +82,9 @@ module.exports = {
     NO_RAMPART_CODE,
 
     routeSafetyCache,
+
+    notePath,
+
+    PATH_TICKS,
 
 };

@@ -10,7 +10,7 @@
 
 
 const profiler = require('tools.profiler');
-const {DEFAULT_MAXOPS, MAZE_MAXOPS, STATE_REPATH} = require('pathState');
+const {DEFAULT_MAXOPS, MAZE_MAXOPS, STATE_REPATH, notePath} = require('pathState');
 
 const {
     normalizePos, clearTrailerTowState,
@@ -250,6 +250,22 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
     if (options.useCache == null) options.useCache = true;
     if (options.ignoreCreeps == null) options.ignoreCreeps = true;
 
+    // Already there: skip body-weight, route hops, and a search. Exit tiles
+    // still step inland below — arriving on 0/49 and sitting is the bug.
+    if (!pathOnly && !options.flee && !options.portal
+        && !(creep.memory && creep.memory.repathing)
+        && origin.roomName === target.roomName
+        && !onExitTile(origin)
+        && inRangeSameRoom(origin, target, options.range)) {
+        if (getShibMove(creep)) {
+            clearShibMove(creep);
+            clearTrailerTowState(creep);
+        }
+        if (creep.memory && creep.memory._shibMove !== undefined) delete creep.memory._shibMove;
+        notePath('arrived');
+        return false;
+    }
+
     if (typeof creep.getActiveBodyparts === 'function') getMoveWeight(creep, options);
 
     if (creep.memory && creep.memory._shibMove !== undefined) delete creep.memory._shibMove;
@@ -346,19 +362,13 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
         allowedRooms = filterAvoidedRooms(allowedRooms, options, [origin.roomName, target.roomName]);
         const pathOnlyGoals = {pos: target, range: options.range || 1};
         const pathOnlySearch = (rooms, maxOps, maxRooms) => {
-            const t0 = Game.cpu.getUsed();
             const result = PathFinder.search(origin, pathOnlyGoals, {
                 maxOps,
                 maxRooms,
-                heuristicWeight: options.heuristicWeight || 1,
-                roomCallback: (roomName) => {
-                    if (rooms.length && !rooms.includes(roomName)) return false;
-                    return getMatrix(roomName, creep, options);
-                },
+                heuristicWeight: searchHeuristic(creep, origin, target, options),
+                roomCallback: roomAllowCallback(rooms, (roomName) => getMatrix(roomName, creep, options)),
             });
-            if (typeof notePathFinderSearch === 'function') {
-                notePathFinderSearch(result, Game.cpu.getUsed() - t0);
-            }
+            noteUnhookedSearch(result);
             return result;
         };
         let result = pathOnlySearch(
@@ -788,19 +798,13 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
         ? options.hopGoals
         : {pos: target, range: options.range};
     const runSearch = (rooms, maxOps, maxRooms) => {
-        const t0 = Game.cpu.getUsed();
         const result = PathFinder.search(origin, goals, {
             maxOps,
             maxRooms,
-            heuristicWeight: 1,
-            roomCallback: (roomName) => {
-                if (rooms.length && !rooms.includes(roomName)) return false;
-                return getMatrix(roomName, creep, options);
-            }
+            heuristicWeight: searchHeuristic(creep, origin, target, options),
+            roomCallback: roomAllowCallback(rooms, (roomName) => getMatrix(roomName, creep, options)),
         });
-        if (typeof notePathFinderSearch === 'function') {
-            notePathFinderSearch(result, Game.cpu.getUsed() - t0);
-        }
+        noteUnhookedSearch(result);
         return result;
     };
     // Same-room: stay in-room first. Neighbor corridors retry next tick
@@ -960,8 +964,38 @@ function repathAroundCreeps(creep, heading, pathInfo, origin, target, options) {
     pathInfo.pathPosTime = 0;
     delete pathInfo.path;
     delete pathInfo.pathPos;
+    notePath('stuckRepaths');
     const around = Object.assign({}, options, {ignoreCreeps: false, useCache: false});
     return shibPath(creep, heading, pathInfo, origin, target || heading, around);
+}
+
+// Engine default is 1.2. Forcing 1 expands more nodes for a shorter path.
+// Combat, flee, tunnels, squads, and source-keeper rooms stay optimal.
+function searchHeuristic(creep, origin, target, options) {
+    if (options && options.heuristicWeight) return options.heuristicWeight;
+    if (options && (options.flee || options.tunnel || options.squad)) return 1;
+    const mem = creep && creep.memory;
+    if (mem && (mem.military || mem.operation || mem.squadMembers)) return 1;
+    if (mem && typeof COMBAT_ROLES !== 'undefined' && COMBAT_ROLES.includes(mem.role)) return 1;
+    const intel = typeof INTEL !== 'undefined' ? INTEL : null;
+    if (origin && roomIsSkName(origin.roomName, intel && intel[origin.roomName])) return 1;
+    if (target && roomIsSkName(target.roomName, intel && intel[target.roomName])) return 1;
+    return 1.2;
+}
+
+function roomAllowCallback(rooms, matrixFor) {
+    const allow = Object.create(null);
+    for (let i = 0; i < rooms.length; i++) allow[rooms[i]] = 1;
+    const limited = rooms.length > 0;
+    return (roomName) => {
+        if (limited && !allow[roomName]) return false;
+        return matrixFor(roomName);
+    };
+}
+
+function noteUnhookedSearch(result) {
+    if (global._cpuWatchHooks) return;
+    if (typeof notePathFinderSearch === 'function') notePathFinderSearch(result, 0);
 }
 
 /**
@@ -1059,4 +1093,5 @@ module.exports = {
     handleBarrier,
     shibPath,
     creepBumping,
+    searchHeuristic,
 };

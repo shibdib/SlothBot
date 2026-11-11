@@ -85,6 +85,27 @@ function round1(v) {
     return Math.round(num(v) * 10) / 10;
 }
 
+function pathingOut(win) {
+    const p = win && win.pathing;
+    const n = p && p.n > 0 ? p.n : 0;
+    if (!n) return null;
+    const avg = (v) => round1((v || 0) / n);
+    return {
+        searchCpu: avg(p.searchCpu),
+        searches: avg(p.searches),
+        ops: Math.round((p.ops || 0) / n),
+        incomplete: avg(p.incomplete),
+        skipped: avg(p.skipped),
+        cacheHits: avg(p.cacheHits),
+        cacheMisses: avg(p.cacheMisses),
+        routeHits: avg(p.routeHits),
+        routeFinds: avg(p.routeFinds),
+        stuckRepaths: avg(p.stuckRepaths),
+        matrixClones: avg(p.matrixClones),
+        arrived: avg(p.arrived),
+    };
+}
+
 function round4(v) {
     return Math.round(num(v) * 10000) / 10000;
 }
@@ -130,6 +151,15 @@ function emptyWin() {
         events: {creepsKilled: 0, creepsLost: 0, structuresLost: 0, safeModeActivated: 0},
         safeRooms: Object.create(null),
         transfers: 0,
+        pathing: emptyPathing(),
+    };
+}
+
+function emptyPathing() {
+    return {
+        n: 0, searchCpu: 0, searches: 0, ops: 0, incomplete: 0, skipped: 0,
+        cacheHits: 0, cacheMisses: 0, routeHits: 0, routeFinds: 0,
+        stuckRepaths: 0, matrixClones: 0, arrived: 0,
     };
 }
 
@@ -143,6 +173,7 @@ function getWin() {
         w.cpuSum = 0;
         w.cpuN = 0;
     }
+    if (!w.pathing) w.pathing = emptyPathing();
     return w;
 }
 
@@ -235,6 +266,25 @@ function sample() {
                 if (used[k] && used[k].tick === Game.time) win.transfers++;
             }
         }
+    } catch (e) { /* boot */
+    }
+
+    try {
+        const snap = require('module.cpuWatch').pathingSnapshot();
+        const p = win.pathing;
+        p.n++;
+        p.searchCpu += snap.cpu || 0;
+        p.searches += snap.searches || 0;
+        p.ops += snap.ops || 0;
+        p.incomplete += snap.incomplete || 0;
+        p.skipped += snap.skipped || 0;
+        p.cacheHits += snap.cacheHits || 0;
+        p.cacheMisses += snap.cacheMisses || 0;
+        p.routeHits += snap.routeHits || 0;
+        p.routeFinds += snap.routeFinds || 0;
+        p.stuckRepaths += snap.stuckRepaths || 0;
+        p.matrixClones += snap.matrixClones || 0;
+        p.arrived += snap.arrived || 0;
     } catch (e) { /* boot */
     }
 
@@ -1354,6 +1404,8 @@ function collect() {
     };
     const heapMb = heapUsedMb();
     if (heapMb != null) cpuOut.heap = heapMb;
+    const pathing = pathingOut(win);
+    if (pathing) cpuOut.pathing = pathing;
 
     const market = {
         credits: num(Game.market && Game.market.credits),

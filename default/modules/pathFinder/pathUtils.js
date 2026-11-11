@@ -151,13 +151,18 @@ function clearTrailerTowState(trailer) {
 }
 
 function bodyMoveWeight(creep) {
-    const body = creep && creep.body;
+    if (!creep) return 0;
+    // Non-MOVE, non-CARRY parts never change. Dead parts still weigh, so
+    // hits do not invalidate this.
+    if (creep._bodyMoveWeight != null) return creep._bodyMoveWeight;
+    const body = creep.body;
     if (!body) return 0;
     let weight = 0;
     for (let i = 0; i < body.length; i++) {
         const type = body[i].type;
         if (type !== MOVE && type !== CARRY) weight++;
     }
+    creep._bodyMoveWeight = weight;
     return weight;
 }
 
@@ -820,6 +825,7 @@ module.exports = {
     endTow,
     releaseTruckRef,
     resetTrailerTowState,
+    bodyMoveWeight,
     getCreepMoveWeight,
     towRuntime,
     clearTowRuntime,

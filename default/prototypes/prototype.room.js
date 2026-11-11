@@ -1444,7 +1444,6 @@ function areExitsReachable(room) {
         }
         let pathsFound = false;
         for (let i = 0; i < samples.length; i++) {
-            const pf0 = Game.cpu.getUsed();
             const path = PathFinder.search(origin, {pos: samples[i], range: 0}, {
                 maxOps: 2000,
                 maxRooms: 1,
@@ -1452,8 +1451,8 @@ function areExitsReachable(room) {
                 swampCost: 1,
                 roomCallback
             });
-            if (typeof notePathFinderSearch === 'function') {
-                notePathFinderSearch(path, Game.cpu.getUsed() - pf0);
+            if (!global._cpuWatchHooks && typeof notePathFinderSearch === 'function') {
+                notePathFinderSearch(path, 0);
             }
             if (!path.incomplete) {
                 pathsFound = true;

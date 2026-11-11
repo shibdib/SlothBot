@@ -27,6 +27,7 @@ const {
     attachStagingAvoid,
     filterAvoidedRooms,
     preferredExitAlong,
+    exitDirToNeighbor,
     applySameRoomDetour
 } = require('pathRoute');
 
@@ -116,8 +117,8 @@ function applySquadHop(origin, target, options) {
 // exit so we do not repath (and walk the edge) on the entry tile.
 function squadHopThroughTarget(fromRoom, nextRoom, lookAheadRoom) {
     const fallback = {pos: new RoomPosition(25, 25, nextRoom), range: 20};
-    const exitDir = Game.map.findExit(fromRoom, nextRoom);
-    if (!(exitDir > 0)) return fallback;
+    const exitDir = exitDirToNeighbor(fromRoom, nextRoom);
+    if (!exitDir) return fallback;
     const pairs = collectThroughPairs(fromRoom, nextRoom, exitDir);
     if (!pairs.length) return fallback;
     const preferred = preferredExitAlong(exitDir, nextRoom, lookAheadRoom);

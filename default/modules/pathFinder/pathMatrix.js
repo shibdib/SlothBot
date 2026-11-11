@@ -10,7 +10,7 @@
 
 
 const profiler = require('tools.profiler');
-const {MATRIX_CACHE, ROOM_BASE_MATRIX_CACHE} = require('pathState');
+const {MATRIX_CACHE, ROOM_BASE_MATRIX_CACHE, notePath} = require('pathState');
 
 const {hashStructures, applyLookObstaclesToMatrix, lookObstacleHash, creepTravelRoom} = require('pathUtils');
 const {isHomeRoomYieldingSquad, getOccupancyPaint} = require('pathTraffic');
@@ -328,6 +328,7 @@ function getMatrix(roomName, creep, options) {
     const key = liveMatrixKey(roomName, creep, options);
     let matrix = LIVE_MATRIX[key];
     if (!matrix) {
+        notePath('matrixClones');
         const room = Game.rooms[roomName];
         matrix = getBaseMatrix(roomName, creep, options).clone();
         if (room) {
