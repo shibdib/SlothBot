@@ -228,6 +228,7 @@ function sourceNeedsHaulerSpawn(opts) {
     const {
         assignedHaulers, queuedHaulers, queuedCarry, expiring, targetCapacity,
         maxCarryPerHauler, maxHaulers, padBuilt,
+        rate, walk, onRoads, level,
         slots, allowed,
     } = opts;
     const have = lastingHaulCarry(assignedHaulers, queuedCarry, padBuilt, maxCarryPerHauler);
@@ -239,6 +240,12 @@ function sourceNeedsHaulerSpawn(opts) {
     const staffed = useful + queuedHaulers;
     if (staffed >= maxHaulers) return false;
     if (have >= targetCapacity) return false;
+    // The first body always spawns. The next one has to beat its own upkeep
+    // on regen that is not already covered. Pre-pad scoops skip this.
+    if (padBuilt && staffed > 0 && rate > 0 && walk > 0
+        && !remoteMining.nextHaulerPays(have, rate, walk, targetCapacity, maxCarryPerHauler, onRoads, level)) {
+        return false;
+    }
     if (slots > allowed) return staffed === 0;
     if (slots === allowed && staffed > 0 && expiring === 0) return false;
     return true;
@@ -1149,6 +1156,16 @@ function handleRemoteHaulers(room) {
             : 1;
         const padBuilt = remoteSourcePadBuilt(sourceId);
         const minCarryPerHauler = remoteHaulerMinCarry(room.level, onRoads, padBuilt);
+        const haulOther = harvester.memory.other || {};
+        const srcInfo = srcById.get(sourceId);
+        const walk = haulOther.haulingWalk || remoteMining.haulWalkTicks(
+            room.name, dest, (srcInfo && srcInfo.score) || haulOther.score || 0);
+        let rate = haulOther.harvestRate;
+        if (!(rate > 0) && walk > 0 && targetCapacity > 0) {
+            let buffer = onRoads ? 1.25 : 1.4;
+            if (keeperYield) buffer += 0.15;
+            rate = targetCapacity / (walk * 2 * buffer);
+        }
         let plan = queuedHaulPlan(room.name, sourceId, padBuilt, maxCarryPerHauler, minCarryPerHauler);
         const srcObj = Game.getObjectById(sourceId);
         const pickupPos = srcObj && srcObj.pos;
@@ -1156,6 +1173,7 @@ function handleRemoteHaulers(room) {
         while (targetCapacity && sourceNeedsHaulerSpawn({
             assignedHaulers, queuedHaulers: plan.n, queuedCarry: plan.carry, expiring, targetCapacity,
             maxCarryPerHauler, maxHaulers, padBuilt,
+            rate, walk, onRoads, level: room.level,
             slots, allowed,
         })) {
             const haulSlot = assignedHaulers.length + plan.n;

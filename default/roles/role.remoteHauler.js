@@ -391,7 +391,7 @@ function bodyCarryEnergy(creep) {
 /**
  * Two max bodies were spawned for a neighbor that needs one. Once the stored
  * need drops, the empty extra recycles. Keep the largest lasting bodies that
- * still cover haulingRequired so both twins don't recycle on the same tick.
+ * still cover regen in flight (the buffer is not a reason to keep a twin).
  */
 function shouldRecycleSurplusHauler(creep) {
     if (!creep || creep.spawning) return false;
@@ -399,7 +399,11 @@ function shouldRecycleSurplusHauler(creep) {
     const other = creep.memory.other || {};
     if (!other.source) return false;
     const harvester = getRemoteHarvesterForSource(other.source);
-    const need = harvester && harvester.memory.other && harvester.memory.other.haulingRequired;
+    const mem = harvester && harvester.memory.other;
+    let need = mem && mem.haulingRequired;
+    if (mem && mem.harvestRate > 0 && mem.haulingWalk > 0) {
+        need = mem.harvestRate * mem.haulingWalk * 2;
+    }
     if (!(need > 0)) return false;
     const peers = getHaulersBySource()[other.source] || [];
     const ranked = [];
