@@ -465,6 +465,11 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
 - **2026-11-05** — Segment 31 rolling terminal transfer log (newest 200). JSON
   array written on the Grafana stats tick from market in/out transactions.
   Last transactionId stays in `Memory._grafana`. Active segments: 9/10.
+- **2026-11-11** — Owned energy balancing no longer reverses a pair. Donor and
+  receiver cuts sit a band apart around the stockpile (wider than two 10k
+  sends), and a heap cooldown blocks the opposite energy or battery send for
+  1200 ticks. Urgent and pressure sends are not blocked. Ally, resource, and
+  market transfers are unchanged.
 - **2026-11-10** — Segment 32 monitor calibration on the owner's writer.
   `noEnergy` uses 35% of `rawEnergyTarget` and `energyState < 2`. `lastSp` is
   omitted when unknown. Remote `src` counts on-site remote harvesters; `haul`
@@ -474,4 +479,4 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
 
 ---
 
-**Last updated:** 2026-11-10
+**Last updated:** 2026-11-11

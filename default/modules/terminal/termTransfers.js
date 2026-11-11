@@ -45,6 +45,13 @@ const ALLY_ENERGY_PRIORITY_MIN = 0.9;
 // Empire fills and hub pulls. 0.5 covers ~20 rooms so a frontier can supply the core.
 const EMPIRE_FEE_MAX = 0.5;
 const FRONTIER_EVAC_STORAGE_FREE = 0.2;
+// Balancing sends are 5k–10k. The old donor/receiver cut was the same stockpile
+// line, so one shipment flipped both rooms and the pair paid the fee twice.
+// Band is wider than two max sends; 5% covers RCL8 stockpiles (400k+).
+const ENERGY_BALANCE_BAND = 15000;
+// Heap only. Blocks owned energy/battery from reversing on the same pair.
+// Urgent and pressure planners do not consult it.
+const ENERGY_FLOW_COOLDOWN = 1200;
 
 // Pressure outranks hub/ally consolidation so overfull rooms evacuate first.
 const PRIORITY_RANK = {urgent: 0, pressure: 1, battery: 2, energy: 3, resource: 4, ally: 5, hub: 6};
@@ -278,8 +285,46 @@ function canUseTerminal(roomName) {
 }
 
 const txFactorByPair = Object.create(null);
+// resource|from>to -> Game.time of the last owned send. Global reset clears it.
+const energyFlow = Object.create(null);
 let termHoldTick = -1;
 let termHoldIndex = null;
+
+function isOwnedRoomName(name) {
+    if (!name) return false;
+    if (typeof MY_ROOM_SET !== 'undefined' && MY_ROOM_SET && MY_ROOM_SET.has) return MY_ROOM_SET.has(name);
+    return typeof MY_ROOMS !== 'undefined' && MY_ROOMS.includes(name);
+}
+
+function noteOwnedFlow(from, to, resource) {
+    if (resource !== RESOURCE_ENERGY && resource !== RESOURCE_BATTERY) return;
+    if (!from || !to || from === to) return;
+    if (!isOwnedRoomName(from) || !isOwnedRoomName(to)) return;
+    energyFlow[resource + '|' + from + '>' + to] = Game.time;
+}
+
+function pruneEnergyFlow() {
+    const cutoff = Game.time - ENERGY_FLOW_COOLDOWN;
+    for (const key in energyFlow) {
+        if (energyFlow[key] <= cutoff) delete energyFlow[key];
+    }
+}
+
+/** True when `to` shipped this resource to `from` inside the cooldown. */
+function recentReverseSend(from, to, resource) {
+    const tick = energyFlow[resource + '|' + to + '>' + from];
+    return tick !== undefined && Game.time - tick < ENERGY_FLOW_COOLDOWN;
+}
+
+/**
+ * Skip a balancing candidate that would reverse a recent owned send.
+ * A critical dest (wealth <= half stockpile) still pulls; one 5k/10k send
+ * cannot drop a room through that gap, so the near-target bounce stays blocked.
+ */
+function balancePairBlocked(from, to, resource, destRoom) {
+    if (resource === RESOURCE_ENERGY && destRoom && cheapEnergyState(destRoom) < 1) return false;
+    return recentReverseSend(from, to, resource);
+}
 
 function roomsHoldingInTerminal(resource) {
     if (termHoldTick !== Game.time) {
@@ -547,6 +592,7 @@ function planBatteryTransfers(transfers, profiles) {
             if (amount < 50) continue;
             const cost = txCost(srcProfile.name, profile.name, amount);
             if (cost > amount * 0.25) continue;
+            if (balancePairBlocked(srcProfile.name, profile.name, RESOURCE_BATTERY, destRoom)) continue;
 
             const factoryBats = destRoom.factory?.store[RESOURCE_BATTERY] || 0;
             const terminalBats = destRoom.terminal.store[RESOURCE_BATTERY] || 0;
@@ -603,6 +649,33 @@ function canDonateStockpile(room) {
     const rcl = (room.controller && room.controller.level) || room.level || 0;
     if (rcl < 8) return false;
     return cheapEnergyState(room) >= 3;
+}
+
+function balanceBand(target) {
+    const pct = Math.floor(target * 0.05);
+    return pct > ENERGY_BALANCE_BAND ? pct : ENERGY_BALANCE_BAND;
+}
+
+/** Pull balancing energy only when wealth is clearly under the stockpile. */
+function wantsBalanceEnergy(room) {
+    if (!room) return false;
+    if (cheapEnergyState(room) < 1) return true;
+    const target = stockpileTarget(room) || 0;
+    if (!(target > 0)) return false;
+    return stockEnergy(room) < target - balanceBand(target);
+}
+
+/**
+ * Ordinary donors must sit above the stockpile by the same band receivers
+ * sit below. Stockpile donors (state 3) are already past 1.5× and unchanged.
+ * Ally donation still uses canDonateEnergy / canDonateStockpile directly.
+ */
+function canBalanceDonate(room) {
+    if (canDonateStockpile(room)) return true;
+    if (!canDonateEnergy(room)) return false;
+    const target = stockpileTarget(room) || 0;
+    if (!(target > 0)) return false;
+    return stockEnergy(room) >= target + balanceBand(target);
 }
 
 /** Extreme surplus always; ordinary surplus only for ally energy/battery at priority ≥ 0.9. */
@@ -670,7 +743,7 @@ function planFunnelEnergy(transfers, profiles) {
         const srcRoom = Game.rooms[srcName];
         if (!srcRoom || !srcRoom.terminal || !canUseTerminal(srcName)) continue;
         if (srcRoom.memory.dangerousAttack) continue;
-        if (!canDonateEnergy(srcRoom) && !canDonateStockpile(srcRoom)) continue;
+        if (!canBalanceDonate(srcRoom)) continue;
 
         const srcRole = getColonyRole(srcRoom);
         const roleScore = srcRole === 'core' ? 3 : srcRole === 'frontier' ? 2 : srcRole === 'launch' ? 0 : 1;
@@ -680,7 +753,8 @@ function planFunnelEnergy(transfers, profiles) {
         if (energyAmount >= ENERGY_SEND_MIN) {
             const cost = txCost(srcName, destName, energyAmount);
             energyFeeRatio = cost / energyAmount;
-            if (cost <= energyAmount * ALLY_FEE_MAX) {
+            if (cost <= energyAmount * ALLY_FEE_MAX
+                && !balancePairBlocked(srcName, destName, RESOURCE_ENERGY, destRoom)) {
                 candidates.push({
                     from: srcName,
                     to: destName,
@@ -704,7 +778,8 @@ function planFunnelEnergy(transfers, profiles) {
                     Math.min(surplus, destBatFree), destBatFree);
                 if (bAmount >= BATTERY_SEND_MIN) {
                     const cost = txCost(srcName, destName, bAmount);
-                    if (cost <= bAmount * ALLY_FEE_MAX) {
+                    if (cost <= bAmount * ALLY_FEE_MAX
+                        && !balancePairBlocked(srcName, destName, RESOURCE_BATTERY, destRoom)) {
                         const batBonus = energyFeeRatio > 0.25 ? 200 : 0;
                         candidates.push({
                             from: srcName,
@@ -757,6 +832,7 @@ function planSurplusEnergyToCores(transfers, profiles) {
         for (let d = 0; d < dests.length; d++) {
             if (dests[d].name === profiles[i].name) continue;
             if (dests[d].free < ENERGY_SEND_MIN) continue;
+            if (balancePairBlocked(profiles[i].name, dests[d].name, RESOURCE_ENERGY, Game.rooms[dests[d].name])) continue;
             dest = dests[d];
             break;
         }
@@ -790,7 +866,7 @@ function planEnergyTransfers(transfers, profiles) {
         const destRoom = Game.rooms[profile.name];
         if (!destRoom?.terminal || !canUseTerminal(profile.name)) continue;
         const funnelDest = isFunnelRoom(destRoom);
-        if (!funnelDest && !FactoryControl.needsBatteryUnpack(destRoom) && cheapEnergyState(destRoom) >= 2) continue;
+        if (!funnelDest && !FactoryControl.needsBatteryUnpack(destRoom) && !wantsBalanceEnergy(destRoom)) continue;
 
         const destFree = destRoom.terminal.store.getFreeCapacity(RESOURCE_ENERGY);
         const inboundFloor = energyInboundFloor(destRoom);
@@ -813,7 +889,7 @@ function planEnergyTransfers(transfers, profiles) {
             const srcRoom = Game.rooms[srcProfile.name];
             if (!srcRoom?.terminal || !canUseTerminal(srcProfile.name)) continue;
             if (srcRoom.memory.dangerousAttack) continue;
-            if (!canDonateEnergy(srcRoom) && !canDonateStockpile(srcRoom)) continue;
+            if (!canBalanceDonate(srcRoom)) continue;
 
             if (cheapEnergyState(destRoom) >= 1 && destRoom.factory
                 && FactoryControl.roomNeedsBatteryInbound(destRoom) && srcRoom.terminal.store[RESOURCE_BATTERY]) {
@@ -823,7 +899,8 @@ function planEnergyTransfers(transfers, profiles) {
                     destRoom.terminal.store.getFreeCapacity(RESOURCE_BATTERY));
                 if (bAmount >= 50) {
                     const cost = txCost(srcProfile.name, profile.name, bAmount);
-                    if (cost <= bAmount * feeCap) {
+                    if (cost <= bAmount * feeCap
+                        && !balancePairBlocked(srcProfile.name, profile.name, RESOURCE_BATTERY, destRoom)) {
                         candidates.push({
                             from: srcProfile.name,
                             to: profile.name,
@@ -840,6 +917,7 @@ function planEnergyTransfers(transfers, profiles) {
             if (amount < minSend) continue;
             const cost = txCost(srcProfile.name, profile.name, amount);
             if (cost > amount * feeCap) continue;
+            if (balancePairBlocked(srcProfile.name, profile.name, RESOURCE_ENERGY, destRoom)) continue;
             candidates.push({
                 from: srcProfile.name,
                 to: profile.name,
@@ -1407,6 +1485,7 @@ function planEnergyRescue(transfers, profiles) {
 }
 
 function planTransfers(ledger) {
+    pruneEnergyFlow();
     resetInboundIndex();
     const profiles = MY_ROOMS
         .map(name => Game.rooms[name])
@@ -1474,6 +1553,7 @@ function recordTransferEnergyCost(terminal, resource, amount, destRoom) {
 }
 
 function markTerminalsUsed(from, to, resource) {
+    noteOwnedFlow(from, to, resource);
     state.usedTerminals[from] = {tick: Game.time};
     // Dest lock matches terminal cooldown (10) so a lab can take a second input
     // next cycle. Batteries use a longer lock only when the dest is energy-OK
@@ -1493,6 +1573,10 @@ function executeTransfer(terminal, transfer) {
     if (terminal.room.memory.dangerousAttack && transfer.kind !== 'urgent') return false;
 
     const destRoom = Game.rooms[to];
+    // Ledger plans live ~50 ticks, so a reverse can already be queued when the
+    // forward send lands. Drop it and let this terminal try its next transfer.
+    if ((transfer.kind === 'energy' || transfer.kind === 'battery')
+        && balancePairBlocked(transfer.from, to, resource, destRoom)) return false;
     const destFree = destRoom?.terminal
         ? destRoom.terminal.store.getFreeCapacity(resource)
         : transfer.amount;
