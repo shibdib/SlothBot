@@ -10,11 +10,13 @@
 
 
 const profiler = require('tools.profiler');
-const {STATE_STUCK} = require('pathState');
+const {STATE_STUCK, notePath} = require('pathState');
 const {getPathKey, hashRoomStructures, reverseDirection, getShibMove} = require('pathUtils');
 const {directionBetween, exitDirectionTo, posAfterMove, onExitTile} = require('pathFormation');
 
-const PATH_CACHE_TTL = 80;
+// A remote haul out and back is often longer than 80 ticks. The structure
+// stamp still drops the entry when this room's obstacles change.
+const PATH_CACHE_TTL = 250;
 const PATH_CACHE_MAX = 800;
 
 let prunedTick = -1;
@@ -139,8 +141,10 @@ function getPath(creep, from, to, pathInfo) {
         cached.structuresHash === hashRoomStructures(creep.room) &&
         (getShibMove(creep)?.pathPosTime || 0) < STATE_STUCK) {
         cached.uses++;
+        notePath('cacheHits');
         return cached.path;
     }
+    notePath('cacheMisses');
     return null;
 }
 

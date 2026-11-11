@@ -162,6 +162,25 @@ function noteIntelCpu(room, spent, tag) {
     intelNotes.push({r: room, c: Math.round(spent), t: tag});
 }
 
+function pathingSnapshot() {
+    resetHookStats();
+    const extra = global._pathTicks && global._pathTicks.tick === Game.time ? global._pathTicks : null;
+    return {
+        searches: pfSearches,
+        cpu: pfCpu,
+        ops: pfOps,
+        incomplete: pfIncomplete,
+        skipped: pfSkipped,
+        cacheHits: extra ? extra.cacheHits : 0,
+        cacheMisses: extra ? extra.cacheMisses : 0,
+        routeHits: extra ? extra.routeHits : 0,
+        routeFinds: extra ? extra.routeFinds : 0,
+        stuckRepaths: extra ? extra.stuckRepaths : 0,
+        matrixClones: extra ? extra.matrixClones : 0,
+        arrived: extra ? extra.arrived : 0,
+    };
+}
+
 function notePathFinderSearch(result, cpuSpent) {
     // PathFinder.search wrap already counted this search.
     if (pfHooked) return;
@@ -1151,6 +1170,7 @@ module.exports = {
     cpuHeadroom,
     noteRoleCpu,
     notePathFinderSearch,
+    pathingSnapshot,
     noteObsCpu,
     noteIntelCpu,
     noteMarketCpu,

@@ -9,7 +9,7 @@
  */
 
 
-const {NO_RAMPART_CODE} = require('pathState');
+const {NO_RAMPART_CODE, notePath} = require('pathState');
 const {skRoutePoints, SK_BLOCK_RANGE} = require('pathMatrix');
 
 const CLAIM_TICKS_PER_ROOM = 35;
@@ -129,14 +129,55 @@ function inSkDanger(x, y, points) {
     return false;
 }
 
+// describeExits is stable for the life of the map. findExit is findRoute and
+// was being paid on every cross-room step.
+const ADJ_EXIT_DIR = Object.create(null);
+let adjExitCount = 0;
+const ROOM_NAME_RE = /^([WE])(\d+)([NS])(\d+)$/;
+
+function roomCoords(roomName) {
+    const m = ROOM_NAME_RE.exec(roomName);
+    if (!m) return null;
+    let x = parseInt(m[2], 10);
+    let y = parseInt(m[4], 10);
+    if (m[1] === 'W') x = -x - 1;
+    if (m[3] === 'S') y = -y - 1;
+    return {x, y};
+}
+
+// Larger axis toward `to`. Used when the rooms do not share an edge, so a
+// tow score does not have to run findRoute.
+function cardinalToward(fromRoom, toRoom) {
+    const a = roomCoords(fromRoom);
+    const b = roomCoords(toRoom);
+    if (!a || !b) return 0;
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    if (!dx && !dy) return 0;
+    if (Math.abs(dx) > Math.abs(dy)) return dx > 0 ? RIGHT : LEFT;
+    return dy > 0 ? TOP : BOTTOM;
+}
+
 function exitDirToNeighbor(from, to) {
-    const exits = Game.map.describeExits(from);
-    if (!exits) return 0;
-    for (let i = 0; i < SK_EXIT_DIRS.length; i++) {
-        const dir = SK_EXIT_DIRS[i];
-        if (exits[dir] === to) return dir;
+    if (!from || !to || from === to) return 0;
+    const key = from + '>' + to;
+    const hit = ADJ_EXIT_DIR[key];
+    if (hit !== undefined) return hit;
+    const exits = typeof roomExits === 'function' ? roomExits(from) : Game.map.describeExits(from);
+    let dir = 0;
+    if (exits) {
+        if (exits[TOP] === to) dir = TOP;
+        else if (exits[RIGHT] === to) dir = RIGHT;
+        else if (exits[BOTTOM] === to) dir = BOTTOM;
+        else if (exits[LEFT] === to) dir = LEFT;
     }
-    return 0;
+    if (adjExitCount > 5000) {
+        for (const k in ADJ_EXIT_DIR) delete ADJ_EXIT_DIR[k];
+        adjExitCount = 0;
+    }
+    ADJ_EXIT_DIR[key] = dir;
+    adjExitCount++;
+    return dir;
 }
 
 function greedyExitDir(from, to) {
@@ -388,22 +429,54 @@ function scanTerrainExits(roomName, exitDir) {
     return tiles;
 }
 
+function exitBlockedTiles(room) {
+    if (room._exitBlockTick === Game.time && room._exitBlock) return room._exitBlock;
+    const blocked = Object.create(null);
+    const structs = room.impassibleStructures || [];
+    for (let i = 0; i < structs.length; i++) {
+        const p = structs[i] && structs[i].pos;
+        if (!p) continue;
+        if (p.x === 0 || p.x === 49 || p.y === 0 || p.y === 49) blocked[p.x + ',' + p.y] = 1;
+    }
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        const site = sites[i];
+        if (!site || !site.pos || !OBSTACLE_OBJECT_TYPES.includes(site.structureType)) continue;
+        const p = site.pos;
+        blocked[p.x + ',' + p.y] = 1;
+    }
+    room._exitBlockTick = Game.time;
+    room._exitBlock = blocked;
+    return blocked;
+}
+
 function getWalkableExits(roomName, exitDir) {
     const tiles = scanTerrainExits(roomName, exitDir);
     const room = Game.rooms[roomName];
     if (!room || !tiles.length) return tiles;
+    if (room._walkExitTick !== Game.time || !room._walkExit) {
+        room._walkExitTick = Game.time;
+        room._walkExit = Object.create(null);
+    }
+    const cached = room._walkExit[exitDir];
+    if (cached) return cached;
+    const blocked = exitBlockedTiles(room);
     const open = [];
     for (let i = 0; i < tiles.length; i++) {
         const t = tiles[i];
-        if (!new RoomPosition(t.x, t.y, roomName).checkForObstacleStructure()) open.push(t);
+        if (!blocked[t.x + ',' + t.y]) open.push(t);
     }
-    return open.length ? open : tiles;
+    const result = open.length ? open : tiles;
+    room._walkExit[exitDir] = result;
+    return result;
 }
 
 function preferredExitAlong(exitDir, nextRoom, lookAheadRoom) {
     if (!lookAheadRoom || !nextRoom) return 25;
-    const nextDir = Game.map.findExit(nextRoom, lookAheadRoom);
-    if (!(nextDir > 0) || nextDir === exitDir) return 25;
+    // Route hops are adjacent. A missing edge falls back to the middle of
+    // this exit instead of running findRoute.
+    const nextDir = exitDirToNeighbor(nextRoom, lookAheadRoom);
+    if (!nextDir || nextDir === exitDir) return 25;
     if (exitDir === RIGHT || exitDir === LEFT) {
         if (nextDir === TOP) return 8;
         if (nextDir === BOTTOM) return 41;
@@ -555,9 +628,36 @@ function preferredExitCoord(exitDir, nextRoom, lookAheadRoom, alignPos) {
     return preferredExitAlong(exitDir, nextRoom, lookAheadRoom);
 }
 
+let hopTick = -1;
+let hopCache = Object.create(null);
+
 function exitHopTarget(fromRoom, nextRoom, fromPos, lookAheadRoom, options) {
-    const exitDir = Game.map.findExit(fromRoom, nextRoom);
-    if (!(exitDir > 0)) return null;
+    if (hopTick !== Game.time) {
+        hopTick = Game.time;
+        hopCache = Object.create(null);
+    }
+    const align = options && options.alignPos;
+    const squadSize = (options && options.squadSize) || 0;
+    const key = fromRoom + '|' + nextRoom + '|' + (lookAheadRoom || '') + '|'
+        + (align ? align.x + ',' + align.y : '') + '|' + squadSize;
+    let base = hopCache[key];
+    if (base === undefined) {
+        base = buildExitHop(fromRoom, nextRoom, lookAheadRoom, options);
+        hopCache[key] = base;
+    }
+    if (!base) return null;
+    return {
+        pos: base.pos,
+        exitDir: base.exitDir,
+        goals: base.goals,
+        landingGoals: base.landingGoals,
+        onExit: fromPos ? onExitToward(fromPos, base.exitDir) : false,
+    };
+}
+
+function buildExitHop(fromRoom, nextRoom, lookAheadRoom, options) {
+    const exitDir = exitDirToNeighbor(fromRoom, nextRoom);
+    if (!exitDir) return null;
     const tiles = getWalkableExits(fromRoom, exitDir);
     if (!tiles.length) return null;
     const preferred = preferredExitCoord(exitDir, nextRoom, lookAheadRoom,
@@ -575,7 +675,6 @@ function exitHopTarget(fromRoom, nextRoom, fromPos, lookAheadRoom, options) {
         pos: goals[0].pos,
         exitDir,
         goals,
-        onExit: fromPos ? onExitToward(fromPos, exitDir) : false,
     };
     if (squadSize >= 3) {
         result.landingGoals = chosen.map((t) => {
@@ -745,6 +844,7 @@ function findSectorCenterRoute(from, center, options = {}) {
 
 function nativeFindRoute(origin, destination) {
     if (origin === destination) return [origin];
+    notePath('routeFinds');
     const route = Game.map.findRoute(origin, destination);
     if (typeof route === 'number' || !route || !route.length) return [];
     const path = [];
@@ -754,11 +854,13 @@ function nativeFindRoute(origin, destination) {
 
 function findRoute(origin, destination, options = {}) {
     if (origin === destination) return [origin];
-    _.defaults(options, {useCache: true, shortest: false});
+    if (options.useCache == null) options.useCache = true;
+    if (options.shortest == null) options.shortest = false;
 
     const cacheKey = routeCacheKey(origin, destination, options);
     const cached = options.useCache && CACHE.ROUTE_CACHE[cacheKey];
     if (cached && cached.tick + ROUTE_TTL > Game.time) {
+        notePath('routeHits');
         const route = typeof cached.route === 'string' ? JSON.parse(cached.route) : cached.route;
         return cached.failed ? [] : route;
     }
@@ -779,6 +881,7 @@ function findRoute(origin, destination, options = {}) {
     const useIntelCosts = linear <= 20 || options.shortest;
     const originStatus = roomStatus(origin);
     const t0 = Game.cpu.getUsed();
+    notePath('routeFinds');
     const route = Game.map.findRoute(origin, destination, {
         routeCallback: (roomName, fromRoomName) => {
             if (roomName === origin || roomName === destination) return 1;
@@ -912,6 +1015,10 @@ module.exports = {
     exitHopTarget,
 
     exitDirToNeighbor,
+
+    cardinalToward,
+
+    roomCoords,
 
     greedyExitDir,
 

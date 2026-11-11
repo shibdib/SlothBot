@@ -235,6 +235,10 @@ expensive operations in frequently called code.
   `rooms.<R>.roles.*`, `rooms.<R>.spawnUtil` / `spawnQueue`, `rclPct` / `rclEta`,
   `rooms.<R>.minerals.*` / `empire.minerals.*`, `rooms.<R>.defense.*`, `repairBacklog`,
   `rooms.<R>.energySpend.*`, `empire.gclRate` / `gplRate`, `market.energyPrice` (history cache only).
+  `cpu.pathing.*` is the per-tick average over the stats window: PathFinder.search
+  CPU and call counts (the existing cpuWatch wrap, including roomCallback),
+  plus integer counters for cache hits/misses, native findRoute calls, stuck
+  repaths, live matrix clones, and in-range arrivals. No extra getUsed.
   Further: `events.*`, `rooms.<R>.alerts` / `empire.alerts`, hostiles, combat target
   progress/assigned/losses, expansion, labs/factory/power, terminal queues,
   remotes reserved/haulerUtil, `trade.*`, `allies.*`, `requests.*`, `market.book` /
@@ -465,6 +469,11 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
 - **2026-11-05** — Segment 31 rolling terminal transfer log (newest 200). JSON
   array written on the Grafana stats tick from market in/out transactions.
   Last transactionId stays in `Memory._grafana`. Active segments: 9/10.
+- **2026-11-11** — Pathing CPU: cross-room steps use cached `describeExits`
+  instead of `Game.map.findRoute` via `findExit`. Economy searches use the
+  engine heuristic 1.2; combat, flee, tunnels, squads, and source-keeper
+  rooms stay at 1. In-range creeps return before body weight and route hops.
+  Path cache TTL is 250 ticks. Segment 30 `cpu.pathing` reports search CPU.
 - **2026-11-11** — Path matrices keep the same costs. Structure stamps are a
   short hash instead of a sorted per-tile string, rebuilt once per room per
   tick. Obstacle sites still invalidate cached paths. Armed-hostile disks are

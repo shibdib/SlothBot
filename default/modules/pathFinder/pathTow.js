@@ -19,6 +19,7 @@ const {
     clearShibMove,
     inRangeSameRoom,
 } = require('pathUtils');
+const {exitDirToNeighbor, cardinalToward} = require('pathRoute');
 
 const STALL_LIMIT = 30;
 const TOW_PICKUP_RANGE = 20;
@@ -67,12 +68,9 @@ function edgeStepsToward(pos, destRoom) {
     const key = pos.roomName + '>' + destRoom;
     let dir = EXIT_DIR_CACHE[key];
     if (dir === undefined) {
-        dir = -1;
-        try {
-            const found = Game.map.findExit(pos.roomName, destRoom);
-            if (typeof found === 'number' && found > 0) dir = found;
-        } catch (e) { /* unmapped */
-        }
+        // Adjacent rooms match findExit. Farther rooms use the map axis so
+        // scoring a tow does not run findRoute.
+        dir = exitDirToNeighbor(pos.roomName, destRoom) || cardinalToward(pos.roomName, destRoom) || -1;
         if (Object.keys(EXIT_DIR_CACHE).length > 400) {
             for (const k in EXIT_DIR_CACHE) delete EXIT_DIR_CACHE[k];
         }
