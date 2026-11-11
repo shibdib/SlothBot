@@ -465,6 +465,11 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
 - **2026-11-05** — Segment 31 rolling terminal transfer log (newest 200). JSON
   array written on the Grafana stats tick from market in/out transactions.
   Last transactionId stays in `Memory._grafana`. Active segments: 9/10.
+- **2026-11-11** — Path matrices keep the same costs. Structure stamps are a
+  short hash instead of a sorted per-tile string, rebuilt once per room per
+  tick. Obstacle sites still invalidate cached paths. Armed-hostile disks are
+  calculated once per room per tick. Carry sizes that already share plain and
+  swamp costs share one live matrix outside source-keeper rooms.
 - **2026-11-11** — Owned energy balancing no longer reverses a pair. Donor and
   receiver cuts sit a band apart around the stockpile (wider than two 10k
   sends), and a heap cooldown blocks the opposite energy or battery send for
