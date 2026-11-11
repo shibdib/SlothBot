@@ -14,19 +14,12 @@ const {
     remoteHaulerMinCarry,
     haulerExpiringSoon,
     roomNeedsSpawnReboot,
-    roomInSpawnRecovery
+    roomInSpawnRecovery,
+    recoverySpawnEnergy
 } = require('bodyHelpers');
 const {remoteBuildersNeeded, colonyNeedsRoadWork} = require('planGeomRoads');
 const remoteMining = require('remoteMining');
 const {isFunnelRoom, empireHasRcl8Terminal} = require('module.colonyProfile');
-
-function maxRemoteHaulerCarryParts(roomLevel, onRoads) {
-    if (roomLevel < 6) return Math.max(2, roomLevel * 2);
-    const halfMove = onRoads;
-    const maxNonMove = Math.floor(50 / (1 + (halfMove ? 0.5 : 1.0)));
-    const work = roomLevel >= 7 ? 1 : 0;
-    return maxNonMove - work;
-}
 
 function maxRemoteHarvesters(room) {
     return remoteMining.remoteSourceStaffCap(room);
@@ -172,14 +165,14 @@ function maxHaulersForSource(room, dest, keeperYield, sourceId) {
     if (room.memory.remotePenalty) return 1;
     if (Game.cpu.bucket < BUCKET_MAX * 0.35) return 1;
     const hops = haulHops(room.name, dest);
-    // 3-hop reserved needs ~3 max bodies; RCL<6 bodies are small so allow 3.
+    // 3-hop off-road needs a third body. Low-RCL energy can too. This is a cap.
     let max = hops >= 3 || (room.level || 0) < 6 ? 3 : 2;
     if (keeperYield) {
         max = remoteMining.isSectorCenterRoomName(dest) ? 6 : 4;
     }
     max = remoteMining.applyCpuOverageCap(room, max);
-    // Keep two on keeper sources even at high overage — one 32-CARRY body
-    // cannot clear 13 e/t over a 70-tick walk.
+    // Floor, not a quota. A 2-hop or off-road keeper still needs a second body
+    // when one max body cannot hold regen. An adjacent road keeper fits in one.
     if (keeperYield && max < 2) max = 2;
     const src = sourceId && Game.getObjectById(sourceId);
     if (src && remoteMining.sourceHaulUrgent(src, 1000)) {
@@ -188,18 +181,32 @@ function maxHaulersForSource(room, dest, keeperYield, sourceId) {
     return max;
 }
 
-function lastingHaulCarry(assignedHaulers, queuedCarry, padBuilt, maxCarryPerHauler) {
-    const oneCap = maxCarryPerHauler * CARRY_CAPACITY;
-    // minCarry (12) used to count as a full slot. Two 12-CARRY bodies then
-    // blocked fat replacements while the pad overflowed.
-    const usefulMin = padBuilt ? oneCap * 0.6 : 0;
-    let have = queuedCarry || 0;
+/**
+ * Pre-pad drop scoops are 6 CARRY on roads / 4 off-road. Once the pad exists
+ * those do not occupy a hauler slot, or two scoops block the real body.
+ * A right-sized unreserved hauler (about 13 CARRY) is above that and counts.
+ * Bodies under 80% of the body we would spawn now are not "the fleet": a pair
+ * of 12-CARRY leftovers must not count as the one 25-CARRY this source needs.
+ */
+function tallySourceHaulers(assignedHaulers, queuedCarry, queuedN, scoopEnergy, properMin) {
+    let have = 0;
+    let slots = 0;
+    let properN = 0;
+    // A 32-CARRY queued next to a 12-CARRY top-up averages under the 80% line.
+    // The sum still holds one real body; do not queue another max body on top.
+    if (queuedN > 0) {
+        have += queuedCarry || 0;
+        slots += queuedN;
+        if (!(properMin > 0) || queuedCarry / queuedN >= properMin) properN += queuedN;
+        else if (queuedCarry >= properMin) properN += 1;
+    }
     for (let i = 0; i < assignedHaulers.length; i++) {
         const cap = haulerCarryCapacity(assignedHaulers[i]);
-        if (usefulMin && cap < usefulMin) continue;
         have += cap;
+        if (!(scoopEnergy > 0) || cap > scoopEnergy) slots++;
+        if (!(properMin > 0) || cap >= properMin) properN++;
     }
-    return have;
+    return {have, slots, properN};
 }
 
 /** Parts a queued remoteHauler will actually spawn with, not the max body. */
@@ -216,38 +223,57 @@ function queuedHaulPlan(roomName, sourceId, padBuilt, maxCarry, minCarry) {
         if (padBuilt) {
             const amount = entry.other.harvestAmount || 0;
             const wanted = amount > 0 ? Math.ceil(amount / CARRY_CAPACITY) : maxCarry;
-            parts = Math.min(maxCarry, Math.max(minCarry, wanted));
+            // A 2-CARRY top-up is intentional. Counting it as minCarry made
+            // the source look full and skipped the creep that was queued.
+            parts = wanted < minCarry
+                ? Math.max(1, Math.min(maxCarry, wanted))
+                : Math.min(maxCarry, Math.max(minCarry, wanted));
         }
         plan.carry += parts * CARRY_CAPACITY;
     }
     return plan;
 }
 
+function sourceHaulTally(opts) {
+    const {
+        assignedHaulers, queuedHaulers, queuedCarry, targetCapacity,
+        maxCarryPerHauler, padBuilt, rate, walk, onRoads, level,
+    } = opts;
+    const scoopParts = padBuilt ? remoteHaulerMinCarry(level || 0, !!onRoads, false) : 0;
+    const scoopEnergy = (padBuilt && maxCarryPerHauler > scoopParts) ? scoopParts * CARRY_CAPACITY : 0;
+    const correctParts = remoteMining.nextHaulerCarryParts(
+        0, targetCapacity, maxCarryPerHauler, !!onRoads, level || 0, rate, walk);
+    const properMin = correctParts > 0 ? Math.floor(correctParts * 0.8) * CARRY_CAPACITY : 0;
+    return tallySourceHaulers(assignedHaulers, queuedCarry, queuedHaulers, scoopEnergy, properMin);
+}
+
 /** True when this source still needs a body. Capacity is the need; maxHaulers is the cap. */
 function sourceNeedsHaulerSpawn(opts) {
     const {
-        assignedHaulers, queuedHaulers, queuedCarry, expiring, targetCapacity,
-        maxCarryPerHauler, maxHaulers, padBuilt,
-        rate, walk, onRoads, level,
-        slots, allowed,
+        expiring, targetCapacity, maxCarryPerHauler, maxHaulers, padBuilt,
+        rate, walk, onRoads, level, slots, allowed, urgent,
     } = opts;
-    const have = lastingHaulCarry(assignedHaulers, queuedCarry, padBuilt, maxCarryPerHauler);
-    const usefulMin = padBuilt ? maxCarryPerHauler * CARRY_CAPACITY * 0.6 : 0;
-    let useful = 0;
-    for (let i = 0; i < assignedHaulers.length; i++) {
-        if (!usefulMin || haulerCarryCapacity(assignedHaulers[i]) >= usefulMin) useful++;
-    }
-    const staffed = useful + queuedHaulers;
+    const tally = sourceHaulTally(opts);
+    const inFlight = (rate > 0 && walk > 0) ? rate * walk * 2 : targetCapacity;
+    // Every live body is below the size this source wants. Queue one real body
+    // even if the small ones already fill the slot cap; they recycle once it exists.
+    const replacing = !!(padBuilt && tally.properN === 0 && tally.slots > 0
+        && (tally.have < inFlight || tally.slots > 1));
+    let staffed = tally.slots;
+    if (replacing && staffed >= maxHaulers) staffed = maxHaulers - 1;
     if (staffed >= maxHaulers) return false;
-    if (have >= targetCapacity) return false;
-    // The first body always spawns. The next one has to beat its own upkeep
-    // on regen that is not already covered. Pre-pad scoops skip this.
-    if (padBuilt && staffed > 0 && rate > 0 && walk > 0
-        && !remoteMining.nextHaulerPays(have, rate, walk, targetCapacity, maxCarryPerHauler, onRoads, level)) {
-        return false;
+    const paid = (rate > 0 && walk > 0)
+        ? remoteMining.planHaulerCount(rate, walk, targetCapacity, maxCarryPerHauler, !!onRoads, level || 0)
+        : 1;
+    // Paper coverage stops the spawn. A full pad (urgent) gets one body past
+    // the fleet that pays for itself, then the cap stops the chain.
+    if (tally.have >= targetCapacity && !(urgent && tally.slots <= paid) && !replacing) return false;
+    if (padBuilt && tally.slots > 0 && !replacing && rate > 0 && walk > 0
+        && !remoteMining.nextHaulerPays(tally.have, rate, walk, targetCapacity, maxCarryPerHauler, onRoads, level)) {
+        if (!urgent || tally.slots > paid) return false;
     }
     if (slots > allowed) return staffed === 0;
-    if (slots === allowed && staffed > 0 && expiring === 0) return false;
+    if (slots === allowed && staffed > 0 && expiring === 0 && !replacing) return false;
     return true;
 }
 
@@ -1148,7 +1174,10 @@ function handleRemoteHaulers(room) {
                 room.name, dest, (srcInfo && srcInfo.score) || (harvester.memory.other.score) || 0, power);
         }
         const onRoads = routeHasBuiltRoads(room.name, dest);
-        const maxCarryPerHauler = maxRemoteHaulerCarryParts(room.level, onRoads);
+        const spawnEnergy = roomInSpawnRecovery(room)
+            ? recoverySpawnEnergy(room)
+            : room.energyCapacityAvailable;
+        const maxCarryPerHauler = remoteMining.maxHaulerCarryParts(room.level, onRoads, spawnEnergy);
         const destIntel = INTEL[dest];
         const keeperYield = remoteMining.isKeeperYieldRoom(dest) || !!(destIntel && destIntel.sk);
         const maxHaulers = keep.has(sourceId)
@@ -1169,24 +1198,36 @@ function handleRemoteHaulers(room) {
         let plan = queuedHaulPlan(room.name, sourceId, padBuilt, maxCarryPerHauler, minCarryPerHauler);
         const srcObj = Game.getObjectById(sourceId);
         const pickupPos = srcObj && srcObj.pos;
+        const urgent = !!(srcObj && remoteMining.sourceHaulUrgent(srcObj, 1000));
         const priority = PRIORITIES.remoteHauler;
-        while (targetCapacity && sourceNeedsHaulerSpawn({
-            assignedHaulers, queuedHaulers: plan.n, queuedCarry: plan.carry, expiring, targetCapacity,
+        const haulOpts = {
+            assignedHaulers, expiring, targetCapacity,
             maxCarryPerHauler, maxHaulers, padBuilt,
             rate, walk, onRoads, level: room.level,
-            slots, allowed,
-        })) {
+            slots, allowed, urgent,
+        };
+        while (targetCapacity && sourceNeedsHaulerSpawn(Object.assign(haulOpts, {
+            queuedHaulers: plan.n, queuedCarry: plan.carry, slots,
+        }))) {
             const haulSlot = assignedHaulers.length + plan.n;
-            const have = lastingHaulCarry(assignedHaulers, plan.carry, padBuilt, maxCarryPerHauler);
-            // The first body sees the whole round trip. The next one only sees
-            // the gap, so a 150-energy remainder is not another 32 CARRY.
+            const tally = sourceHaulTally(Object.assign(haulOpts, {
+                queuedHaulers: plan.n, queuedCarry: plan.carry, slots,
+            }));
+            // No full-size body yet: this creep carries the buffered round trip.
+            // Later creeps carry only regen that does not already fit.
+            const haveForSize = tally.properN > 0 ? tally.have : 0;
+            const parts = remoteMining.nextHaulerCarryParts(
+                haveForSize, targetCapacity, maxCarryPerHauler, onRoads, room.level, rate, walk);
+            // parts is 0 when paper regen already fits. The pad is full anyway,
+            // so this creep is a minCarry drain, not a 1-CARRY drip.
+            const spawnParts = parts > 0 ? parts : minCarryPerHauler;
             const added = queueCreep(room, priority + haulSlot, {
                 role: 'remoteHauler',
                 destination: room.name,
                 other: {
                     source: sourceId,
                     remoteRoom: dest,
-                    harvestAmount: Math.max(CARRY_CAPACITY, targetCapacity - have),
+                    harvestAmount: Math.max(CARRY_CAPACITY, spawnParts * CARRY_CAPACITY),
                     harvestRate: harvester.memory.other.harvestRate,
                     skRoom: guard || undefined,
                     pickupX: pickupPos && pickupPos.x,

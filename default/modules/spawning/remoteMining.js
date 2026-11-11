@@ -298,18 +298,31 @@ function sourceHarvestRate(colonyRoom, sourceEntry, planned) {
     return SOURCE_ENERGY_NEUTRAL_CAPACITY / ENERGY_REGEN_TIME;
 }
 
-function maxHaulerCarryParts(roomLevel, onRoads) {
-    if (roomLevel < 6) return Math.max(2, roomLevel * 2);
-    const maxNonMove = Math.floor(50 / (1 + (onRoads ? 0.5 : 1)));
+function haulerBodyCost(carry, onRoads, work) {
+    const moves = onRoads ? Math.ceil((carry + work) / 2) : (carry + work);
+    return carry * BODYPART_COST[CARRY]
+        + work * BODYPART_COST[WORK]
+        + moves * BODYPART_COST[MOVE];
+}
+
+/**
+ * Largest CARRY count this room can spawn and still move. The old RCL<6
+ * level*2 cap (10 parts at RCL5) ignored energyCapacityAvailable and fielded
+ * three creeps where one 24-CARRY body fits.
+ */
+function maxHaulerCarryParts(roomLevel, onRoads, energy) {
     const work = roomLevel >= 7 ? 1 : 0;
-    return Math.max(1, maxNonMove - work);
+    const moveRatio = onRoads ? 0.5 : 1;
+    const maxNonMove = Math.floor(50 / (1 + moveRatio));
+    let carry = Math.max(1, maxNonMove - work);
+    if (energy > 0) {
+        while (carry > 1 && haulerBodyCost(carry, !!onRoads, work) > energy) carry--;
+    }
+    return carry;
 }
 
 function haulerUpkeepPerTick(carryParts, onRoads, work) {
-    const moves = onRoads ? Math.ceil((carryParts + work) / 2) : (carryParts + work);
-    return (carryParts * BODYPART_COST[CARRY]
-        + work * BODYPART_COST[WORK]
-        + moves * BODYPART_COST[MOVE]) / CREEP_LIFE_TIME;
+    return haulerBodyCost(carryParts, onRoads, work) / CREEP_LIFE_TIME;
 }
 
 function padHaulerMinCarry(level, onRoads) {
@@ -320,31 +333,65 @@ function padHaulerMinCarry(level, onRoads) {
     }
 }
 
-/** Carry parts the next hauler would spawn with. Gap sizing, then the minCarry floor. */
-function nextHaulerCarryParts(have, targetCarry, carryParts, onRoads, level) {
-    const gap = Math.max(CARRY_CAPACITY, (targetCarry || 0) - (have || 0));
+/**
+ * Carry parts the next hauler spawns with.
+ * The first body is the buffered round trip, so slack lives in one creep.
+ * A later body is only the regen that does not already fit (rate * walk * 2),
+ * then the pad minCarry floor. Pricing that body off the buffered gap made a
+ * few hundred energy look like another max hauler, and the upkeep test rejected
+ * a top-up that would have paid.
+ */
+function nextHaulerCarryParts(have, targetCarry, carryParts, onRoads, level, rate, walk) {
+    const trip = walk > 0 ? walk * 2 : 0;
+    const inFlight = (rate > 0 && trip) ? rate * trip : 0;
+    const gap = have > 0 && inFlight > 0 ? (inFlight - have) : (targetCarry || inFlight);
+    if (!(gap > 0)) return 0;
     let parts = Math.ceil(gap / CARRY_CAPACITY);
     const minCarry = padHaulerMinCarry(level, onRoads);
-    if (parts < minCarry) parts = minCarry;
-    if (parts > carryParts) parts = carryParts;
+    // The first body stays at least pad-sized. A later body is the uncovered
+    // regen only: flooring it to 12 CARRY made a 100-energy hole cost more
+    // than it returned, so the hole never got a creep.
+    if (!(have > 0)) {
+        if (parts < minCarry) parts = minCarry;
+    } else if (parts < 2) {
+        parts = 2;
+    }
+    if (carryParts > 0 && parts > carryParts) parts = carryParts;
     return Math.max(1, parts);
 }
 
 /**
  * Another hauler has to return more energy per tick than its body costs.
- * targetCarry includes the haul buffer and only sizes the body. Regen is
- * rate * walk * 2. Carry already on the road that covers that regen does
- * not get a second creep.
+ * Regen is rate * walk * 2. Carry already on the road that covers that regen
+ * does not get a second creep. The buffer is not a second creep.
  */
 function nextHaulerPays(have, rate, walk, targetCarry, carryParts, onRoads, level) {
     if (!(carryParts > 0) || !(rate > 0) || !(walk > 0)) return false;
     const trip = walk * 2;
     const inFlight = rate * trip;
     if (have >= inFlight) return false;
-    const parts = nextHaulerCarryParts(have, targetCarry, carryParts, onRoads, level);
-    const work = (level || 0) >= 7 ? 1 : 0;
+    const parts = nextHaulerCarryParts(have, targetCarry, carryParts, onRoads, level, rate, walk);
+    if (!(parts > 0)) return false;
+    // Sub-minCarry top-ups do not carry a WORK part. Repair stays on the big body.
+    const minCarry = padHaulerMinCarry(level, onRoads);
+    const work = ((level || 0) >= 7 && parts >= minCarry) ? 1 : 0;
     const gained = Math.min(parts * CARRY_CAPACITY, inFlight - have) / trip;
     return gained > haulerUpkeepPerTick(parts, !!onRoads, work);
+}
+
+/** How many haulers pay for themselves, stopping once the buffered target fits. */
+function planHaulerCount(rate, walk, targetCarry, carryParts, onRoads, level) {
+    let n = 0;
+    let have = 0;
+    while (n < 6) {
+        if (n > 0 && !nextHaulerPays(have, rate, walk, targetCarry, carryParts, onRoads, level)) break;
+        const parts = nextHaulerCarryParts(have, targetCarry, carryParts, onRoads, level, rate, walk);
+        if (!(parts > 0)) break;
+        have += parts * CARRY_CAPACITY;
+        n++;
+        if (targetCarry > 0 && have >= targetCarry) break;
+    }
+    return Math.max(1, n);
 }
 
 function estimateHaulingRequired(colonyName, destName, score, harvestPower) {
@@ -370,17 +417,9 @@ function sourceHaulersNeeded(colonyRoom, sourceEntry) {
     if (isKeeperYieldRoom(remoteName)) buffer += 0.15;
     const required = rate * walk * 2 * buffer;
     const level = colonyRoom.level || 0;
-    const carryParts = maxHaulerCarryParts(level, roads);
+    const carryParts = maxHaulerCarryParts(level, roads, colonyRoom.energyCapacityAvailable);
     if (!carryParts) return 1;
-    let n = 0;
-    let have = 0;
-    while (n < 6) {
-        if (n > 0 && !nextHaulerPays(have, rate, walk, required, carryParts, roads, level)) break;
-        have += nextHaulerCarryParts(have, required, carryParts, roads, level) * CARRY_CAPACITY;
-        n++;
-        if (have >= required) break;
-    }
-    return Math.max(1, n);
+    return planHaulerCount(rate, walk, required, carryParts, roads, level);
 }
 
 function sourceNetEnergyPerTick(colonyRoom, sourceEntry, haulers) {
@@ -2694,7 +2733,10 @@ module.exports = {
     controllerReserveSlots,
     estimateHaulingRequired,
     haulWalkTicks,
+    maxHaulerCarryParts,
+    nextHaulerCarryParts,
     nextHaulerPays,
+    planHaulerCount,
     sourceHaulersNeeded,
     isRemoteSourceWorthMining,
     remoteSourceStaffCap,

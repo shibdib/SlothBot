@@ -10,6 +10,7 @@ const {
     remoteCombatBlocksMining,
     civilianShouldFlee,
     obstaclesBlockMining,
+    sourceHaulUrgent,
 } = require('remoteMining');
 const {getHaulersBySource, remoteSourcePadBuilt, haulerExpiringSoon} = require('bodyHelpers');
 const {travelRouteHops} = require('pathRoute');
@@ -398,6 +399,9 @@ function shouldRecycleSurplusHauler(creep) {
     if (creep.store && creep.store.getUsedCapacity()) return false;
     const other = creep.memory.other || {};
     if (!other.source) return false;
+    // A full pad means the clock is short. Keep the extra body until it drains.
+    const src = Game.getObjectById(other.source);
+    if (src && sourceHaulUrgent(src, 1000)) return false;
     const harvester = getRemoteHarvesterForSource(other.source);
     const mem = harvester && harvester.memory.other;
     let need = mem && mem.haulingRequired;
@@ -431,19 +435,36 @@ function shouldRecycleUndersizedHauler(creep) {
     if (creep.store && creep.store.getUsedCapacity()) return false;
     const other = creep.memory.other || {};
     if (!other.source) return false;
+    const src = Game.getObjectById(other.source);
+    if (src && sourceHaulUrgent(src, 1000)) return false;
     const colony = Game.rooms[creep.memory.colony];
     if (!colony || (colony.level || 0) < 7) return false;
     if (!remoteSourcePadBuilt(other.source)) return false;
     if (creep.getActiveBodyparts(CARRY) >= USEFUL_CARRY_PARTS) return false;
     const peers = getHaulersBySource()[other.source] || [];
     const dest = other.remoteRoom;
+    let fatCarry = 0;
+    let fat = false;
     for (let i = 0; i < peers.length; i++) {
         const p = peers[i];
         if (!p || p.id === creep.id) continue;
         if (haulerExpiringSoon(p, dest)) continue;
-        if (p.getActiveBodyparts(CARRY) >= USEFUL_CARRY_PARTS) return true;
+        if (p.getActiveBodyparts(CARRY) >= USEFUL_CARRY_PARTS) {
+            fat = true;
+            fatCarry += bodyCarryEnergy(p);
+        }
     }
-    return false;
+    if (!fat) return false;
+    // A 8-CARRY top-up is the regen that did not fit in the big body.
+    // Recycle it only once the fat peers cover that regen on their own.
+    const harvester = getRemoteHarvesterForSource(other.source);
+    const mem = harvester && harvester.memory.other;
+    let need = mem && mem.haulingRequired;
+    if (mem && mem.harvestRate > 0 && mem.haulingWalk > 0) {
+        need = mem.harvestRate * mem.haulingWalk * 2;
+    }
+    if (!(need > 0)) return true;
+    return fatCarry >= need;
 }
 
 function shouldDeliver(creep) {

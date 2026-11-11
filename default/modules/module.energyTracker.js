@@ -935,9 +935,15 @@ function snapshotCoverage() {
                     let n = neededFn(room, s);
                     if (!(n > 0) || !isFinite(n)) n = 1;
                     const keeper = rm.isKeeperYieldRoom && rm.isKeeperYieldRoom(s.room);
+                    let hops = 1;
+                    if (home && s.room && Game.map.getRoomLinearDistance) {
+                        hops = Game.map.getRoomLinearDistance(home, s.room) || 1;
+                        const route = rm.getMiningRouteRooms && rm.getMiningRouteRooms(home, s.room);
+                        if (route && route.length) hops = Math.max(hops, route.length);
+                    }
                     let cap = keeper
                         ? (rm.isSectorCenterRoomName(s.room) ? 6 : 4)
-                        : ((room.level || 0) < 6 ? 3 : 2);
+                        : (hops >= 3 || (room.level || 0) < 6 ? 3 : 2);
                     if (rm.applyCpuOverageCap) cap = rm.applyCpuOverageCap(room, cap);
                     if (keeper && cap < 2) cap = 2;
                     if (room.memory && room.memory.remotePenalty) cap = 1;

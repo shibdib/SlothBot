@@ -123,13 +123,15 @@ const builders = {
         const padBuilt = remoteSourcePadBuilt(sourceId);
         // Until the source pad exists, spawn a drop-scoop body. A 1-CARRY
         // harvester used to drip the 5k site; haulers were full-size and late.
-        const work = (padBuilt && gen.room.level >= 7) ? 1 : 0;
         const minCarryParts = remoteHaulerMinCarry(gen.room.level, fullRouteHasRoads, padBuilt);
         const harvestAmount = gen.creepInfo.other.harvestAmount || 0;
-        // harvestAmount is the carry still missing on this source (the whole
-        // round trip for the first body, the gap for the next). Capped at max.
-        const desiredCarry = harvestAmount > 0
-            ? Math.max(minCarryParts, Math.ceil(harvestAmount / CARRY_CAPACITY))
+        const explicitParts = harvestAmount > 0 ? Math.ceil(harvestAmount / CARRY_CAPACITY) : 0;
+        // A top-up is sized to uncovered regen. Flooring it to minCarry made
+        // the body cost more than the energy it would pick up.
+        const topUp = padBuilt && explicitParts > 0 && explicitParts < minCarryParts;
+        const work = (padBuilt && gen.room.level >= 7 && !topUp) ? 1 : 0;
+        const desiredCarry = explicitParts > 0
+            ? (topUp ? Math.max(2, explicitParts) : Math.max(minCarryParts, explicitParts))
             : minCarryParts;
 
         let carry, halfMove;
@@ -142,13 +144,13 @@ const builders = {
 
         carry = Math.min(carry, desiredCarry);
 
+        // Affordable carry comes from gen.energyAmount above. A level*2 cap
+        // (10 CARRY at RCL5) spawned extra creeps the room could have merged.
         const maxNonMove = maxBodyNonMoveParts(!!halfMove);
-        const maxCarry = gen.room.level >= 6
-            ? Math.max(1, maxNonMove - (work || 0))
-            : gen.room.level * 2;
+        const maxCarry = Math.max(1, maxNonMove - (work || 0));
         carry = Math.min(carry, maxCarry);
         if (!padBuilt) carry = Math.min(carry, minCarryParts);
-        carry = Math.max(minCarryParts, carry);
+        if (!topUp) carry = Math.max(minCarryParts, carry);
         return {work, carry, halfMove};
     },
 
