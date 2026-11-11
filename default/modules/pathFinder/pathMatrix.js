@@ -85,11 +85,35 @@ function roomObstacleHash(room) {
         }
         if (extra.length) list = obstacles.concat(extra);
     }
-    const impassibleHash = hashStructures(list);
-    const lookHash = lookObstacleHash(room);
-    const structuresHash = (lookHash ? `${impassibleHash}|L:${lookHash}` : impassibleHash) || 'no-obstacles';
+    // impassibleStructures already includes hostile ramparts. The look hash
+    // repeats that walk and only adds tiles room.structures missed, which is
+    // the native-look path. Official rooms pay the obstacle stamp once.
+    let structuresHash = hashStructures(list) || 'no-obstacles';
+    if (global.USE_NATIVE_LOOK_OBSTACLES) {
+        const lookHash = lookObstacleHash(room);
+        if (lookHash) structuresHash = `${structuresHash}|L:${lookHash}`;
+    }
     obstacleHashByRoom[room.name] = structuresHash;
     return structuresHash;
+}
+
+let matrixPruneAt = 0;
+
+function pruneMatrixCache() {
+    if (Game.time < matrixPruneAt) return;
+    const remain = ((Game.cpu && Game.cpu.tickLimit) || 500) - Game.cpu.getUsed();
+    if (remain < 50) {
+        matrixPruneAt = Game.time + 1;
+        return;
+    }
+    matrixPruneAt = Game.time + 250;
+    // 500 is the longest MATRIX_CACHE TTL (safe-room base). Younger entries
+    // are still live for squads (200) and threat rooms (150).
+    const now = Game.time;
+    for (const key in MATRIX_CACHE) {
+        const entry = MATRIX_CACHE[key];
+        if (!entry || now - (entry.tick || 0) >= 500) delete MATRIX_CACHE[key];
+    }
 }
 
 function getBaseMatrix(roomName, creep, options) {
@@ -124,13 +148,15 @@ function getBaseMatrix(roomName, creep, options) {
     // so the structure matrix stays shared.
     const cacheStamp = `${type}_${noWallWrecker}_${plainCost}_${swampCost}_${roadCost}_${!!options.tunnel}`;
 
-    // Same-tick reuse before hashing structures. Structures do not change mid-tick
-    // enough to justify concat+sort on every PathFinder roomCallback.
+    // Same-tick reuse before hashing structures. One stamp per room per tick;
+    // the hash itself is cached for the tick in roomObstacleHash.
     if (ROOM_BASE_MATRIX_CACHE[roomName] &&
         ROOM_BASE_MATRIX_CACHE[roomName].tick === Game.time &&
         ROOM_BASE_MATRIX_CACHE[roomName].stamp === cacheStamp) {
         return ROOM_BASE_MATRIX_CACHE[roomName].matrix;
     }
+
+    pruneMatrixCache();
 
     const remain = ((Game.cpu && Game.cpu.tickLimit) || 500) - Game.cpu.getUsed();
     if (remain < 40) {
@@ -282,6 +308,14 @@ function liveMatrixKey(roomName, creep, options) {
     let cap = 0;
     if (type === 1 && creep && creep.store && typeof creep.store.getCapacity === 'function') {
         cap = creep.store.getCapacity() || 0;
+        // plainCost/swampCost collapse every carry size in a bucket onto one
+        // base matrix. Reuse that bucket here so those creeps share the clone.
+        // Power creeps and keeper rooms keep the raw capacity: keeper disks are
+        // per creep, and non-creeps do not use the carry formula.
+        if (creep instanceof Creep) {
+            const intel = typeof INTEL !== 'undefined' ? INTEL[roomName] : undefined;
+            if (!roomIsSkName(roomName, intel)) cap = Math.ceil(2 + (cap / 50) * 0.1);
+        }
     }
     return `${roomName}_${type}_${ignore}_${flee}_${skSelf}_${keeper}_${who}_${cap}_${flags.hasAttack ? 1 : 0}_${flags.hasRanged ? 1 : 0}_${options.tunnel ? 1 : 0}`;
 }
@@ -299,7 +333,7 @@ function getMatrix(roomName, creep, options) {
         if (room) {
             matrix = addCreepsToMatrix(room, matrix, creep, options);
             const flags = creepMoveFlags(creep);
-            const armedEnemies = room.hostileCreeps.filter(c => !c.className && (c.hasActiveBodyparts(ATTACK) || c.hasActiveBodyparts(RANGED_ATTACK)));
+            const armedEnemies = armedHostileCreeps(room);
             if (creep instanceof Creep && armedEnemies.length) {
                 if ((!flags.hasAttack && !flags.hasRanged) || options.flee) {
                     matrix = addHostilesToMatrix(room, matrix);
@@ -365,34 +399,63 @@ function applyTowPairRelief(room, matrix, creep) {
     return personal;
 }
 
-function addHostilesToMatrix(room, matrix) {
-    if (!room || (room.controller?.owner?.username === MY_USERNAME && room.controller.safeMode)) return matrix;
+function armedHostileCreeps(room) {
+    if (!room || !room.hostileCreeps || !room.hostileCreeps.length) return [];
+    if (room._armedHostileTick === Game.time && room._armedHostileCreeps) return room._armedHostileCreeps;
+    const found = [];
+    const creeps = room.hostileCreeps;
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (c && !c.className && (c.hasActiveBodyparts(ATTACK) || c.hasActiveBodyparts(RANGED_ATTACK))) found.push(c);
+    }
+    room._armedHostileTick = Game.time;
+    room._armedHostileCreeps = found;
+    return found;
+}
 
-    const enemyCreeps = room.hostileCreeps.filter(c => !c.className && (c.hasActiveBodyparts(ATTACK) || c.hasActiveBodyparts(RANGED_ATTACK)));
-    if (!enemyCreeps.length) return matrix;
-
+// One 6-tile disk per armed hostile per room per tick. Each live matrix used
+// to rescan bodies and terrain. Values match the old painter: the creep tile
+// is forced to 250, other open tiles only rise. Negative values are the force.
+function hostileCostSpots(room) {
+    if (room._hostileSpotTick === Game.time && room._hostileSpots) return room._hostileSpots;
+    const spots = [];
+    room._hostileSpotTick = Game.time;
+    room._hostileSpots = spots;
+    if (room.controller && room.controller.owner && room.controller.owner.username === MY_USERNAME && room.controller.safeMode) {
+        return spots;
+    }
+    const enemies = armedHostileCreeps(room);
+    if (!enemies.length) return spots;
     const terrain = Game.map.getRoomTerrain(room.name);
-
-    for (const enemy of enemyCreeps) {
-        matrix.set(enemy.pos.x, enemy.pos.y, 250);
-        const top = Math.max(0, enemy.pos.y - 6);
-        const left = Math.max(0, enemy.pos.x - 6);
-        const bottom = Math.min(49, enemy.pos.y + 6);
-        const right = Math.min(49, enemy.pos.x + 6);
-
+    for (let i = 0; i < enemies.length; i++) {
+        const enemy = enemies[i];
+        const ex = enemy.pos.x;
+        const ey = enemy.pos.y;
+        spots.push(ex, ey, -250);
+        const top = ey > 6 ? ey - 6 : 0;
+        const left = ex > 6 ? ex - 6 : 0;
+        const bottom = ey < 43 ? ey + 6 : 49;
+        const right = ex < 43 ? ex + 6 : 49;
         for (let y = top; y <= bottom; y++) {
+            const dy = y > ey ? y - ey : ey - y;
             for (let x = left; x <= right; x++) {
-                if (terrain.get(x, y) !== TERRAIN_MASK_WALL) {
-                    const dx = Math.abs(x - enemy.pos.x);
-                    const dy = Math.abs(y - enemy.pos.y);
-                    const range = Math.max(dx, dy);
-                    if (range > 0) {
-                        const value = 200 / range;
-                        if (matrix.get(x, y) < value) matrix.set(x, y, value);
-                    }
-                }
+                if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
+                const dx = x > ex ? x - ex : ex - x;
+                const range = dx > dy ? dx : dy;
+                if (range > 0) spots.push(x, y, 200 / range);
             }
         }
+    }
+    return spots;
+}
+
+function addHostilesToMatrix(room, matrix) {
+    if (!room) return matrix;
+    const spots = hostileCostSpots(room);
+    for (let i = 0; i < spots.length; i += 3) {
+        const value = spots[i + 2];
+        if (value < 0) matrix.set(spots[i], spots[i + 1], -value);
+        else if (matrix.get(spots[i], spots[i + 1]) < value) matrix.set(spots[i], spots[i + 1], value);
     }
     return matrix;
 }

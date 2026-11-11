@@ -453,17 +453,52 @@ const reverseDirection = dir => (9 - parseInt(dir, 10)) % 8 + 1;
 
 const getPathKey = (from, to, weight) => `${from.x},${from.y},${from.roomName}_${to.x},${to.y},${to.roomName}_${weight}`;
 
-const hashStructures = structs => {
+// Stable codes so a room's hash does not depend on which type was seen first.
+const STRUCTURE_TYPE_CODE = Object.create(null);
+let nextStructureTypeCode = 1;
+(function seedStructureTypeCodes() {
+    const known = [
+        'spawn', 'extension', 'road', 'constructedWall', 'rampart', 'link', 'storage',
+        'tower', 'observer', 'powerSpawn', 'extractor', 'lab', 'terminal', 'container',
+        'nuker', 'factory', 'invaderCore', 'portal', 'controller', 'keeperLair', 'powerBank',
+    ];
+    for (let i = 0; i < known.length; i++) STRUCTURE_TYPE_CODE[known[i]] = nextStructureTypeCode++;
+})();
+
+function structureTypeCode(type) {
+    if (!type) return 0;
+    const known = STRUCTURE_TYPE_CODE[type];
+    if (known) return known;
+    const code = nextStructureTypeCode++;
+    STRUCTURE_TYPE_CODE[type] = code;
+    return code;
+}
+
+// Cache key only. Same multiset of (x, y, type) as the old sorted "x,y,type|..."
+// string, packed into two 32-bit stamps. The string form was rebuilt once per
+// room per tick and stored as a CostMatrix / path-cache key (kilobytes in a
+// walled room). Collision of both stamps would reuse a stale matrix; the pair
+// plus the count is the check.
+function hashStructures(structs) {
     if (!structs || !structs.length) return '';
-    return structs
-        .map(s => {
-            const x = s.pos ? s.pos.x : s.x;
-            const y = s.pos ? s.pos.y : s.y;
-            return `${x},${y},${s.structureType}`;
-        })
-        .sort()
-        .join('|');
-};
+    const n = structs.length;
+    const keys = new Array(n);
+    for (let i = 0; i < n; i++) {
+        const s = structs[i];
+        const x = s.pos ? s.pos.x : s.x;
+        const y = s.pos ? s.pos.y : s.y;
+        keys[i] = structureTypeCode(s.structureType) * 2500 + ((x | 0) * 50) + (y | 0);
+    }
+    keys.sort(function (a, b) { return a - b; });
+    let h1 = 5381;
+    let h2 = 52711;
+    for (let i = 0; i < n; i++) {
+        const k = keys[i];
+        h1 = ((h1 << 5) + h1) ^ k;
+        h2 = ((h2 << 5) + h2) ^ (k >>> 8);
+    }
+    return n + '.' + (h1 >>> 0).toString(36) + '.' + (h2 >>> 0).toString(36);
+}
 
 let lookObstacleCache = {};
 
@@ -487,16 +522,16 @@ function structureObstacleFingerprint(room) {
 }
 
 function collectObstacleTilesFromStructures(room) {
-    const parts = [];
+    const obstacles = [];
     const tiles = [];
-    const tileSeen = new Set();
+    const tileSeen = Object.create(null);
     const add = (s) => {
+        obstacles.push(s);
         const x = s.pos.x;
         const y = s.pos.y;
-        parts.push(`${x},${y},${s.structureType}`);
-        const tileKey = `${x},${y}`;
-        if (!tileSeen.has(tileKey)) {
-            tileSeen.add(tileKey);
+        const tileKey = x + ',' + y;
+        if (!tileSeen[tileKey]) {
+            tileSeen[tileKey] = 1;
             tiles.push({x, y});
         }
     };
@@ -508,17 +543,16 @@ function collectObstacleTilesFromStructures(room) {
         if (OBSTACLE_OBJECT_TYPES.includes(site.structureType)) add(site);
     }
 
-    parts.sort();
-    return {hash: parts.join('|'), tiles};
+    return {hash: hashStructures(obstacles), tiles};
 }
 
 function scanNativeLookObstacles(room) {
     const native = RoomPosition.prototype.__nativeLookFor;
     if (!native) return collectObstacleTilesFromStructures(room);
 
-    const parts = [];
+    const obstacles = [];
     const tiles = [];
-    const tileSeen = new Set();
+    const tileSeen = Object.create(null);
 
     for (let y = 0; y < 50; y++) {
         for (let x = 0; x < 50; x++) {
@@ -526,10 +560,10 @@ function scanNativeLookObstacles(room) {
                 const structs = native.call(new RoomPosition(x, y, room.name), LOOK_STRUCTURES);
                 for (const s of structs) {
                     if (!OBSTACLE_OBJECT_TYPES.includes(s.structureType)) continue;
-                    parts.push(`${x},${y},${s.structureType}`);
-                    const tileKey = `${x},${y}`;
-                    if (!tileSeen.has(tileKey)) {
-                        tileSeen.add(tileKey);
+                    obstacles.push({x: x, y: y, structureType: s.structureType});
+                    const tileKey = x + ',' + y;
+                    if (!tileSeen[tileKey]) {
+                        tileSeen[tileKey] = 1;
                         tiles.push({x, y});
                     }
                 }
@@ -538,8 +572,7 @@ function scanNativeLookObstacles(room) {
         }
     }
 
-    parts.sort();
-    return {hash: parts.join('|'), tiles};
+    return {hash: hashStructures(obstacles), tiles};
 }
 
 function getLookObstacleData(room) {
@@ -587,6 +620,17 @@ function clearLookObstacleCache(roomName) {
 let structureHashTick = -1;
 const structureHashCache = Object.create(null);
 
+function obstacleSites(room) {
+    const sites = room.constructionSites || [];
+    if (!sites.length) return [];
+    const extra = [];
+    for (let i = 0; i < sites.length; i++) {
+        const site = sites[i];
+        if (site && OBSTACLE_OBJECT_TYPES.includes(site.structureType)) extra.push(site);
+    }
+    return extra;
+}
+
 function hashRoomStructures(room) {
     if (!room) return lookObstacleHash(room);
     if (structureHashTick !== Game.time) {
@@ -594,9 +638,17 @@ function hashRoomStructures(room) {
         for (const key in structureHashCache) delete structureHashCache[key];
     }
     if (structureHashCache[room.name] !== undefined) return structureHashCache[room.name];
-    const gameHash = room.structures ? hashStructures(room.structures) : '';
-    const lookHash = lookObstacleHash(room);
-    const stamp = lookHash ? `${gameHash}|L:${lookHash}` : gameHash;
+    // Paths must drop when an obstacle site appears, not only when it finishes.
+    // room.structures does not include sites. Native look is a second source
+    // and stays in the stamp only while that pass is enabled.
+    const structs = room.structures || [];
+    const extra = obstacleSites(room);
+    const list = extra.length ? structs.concat(extra) : structs;
+    let stamp = hashStructures(list) || '0';
+    if (useNativeLookObstacles()) {
+        const lookHash = lookObstacleHash(room);
+        if (lookHash) stamp = `${stamp}|L:${lookHash}`;
+    }
     let h = 5381;
     for (let i = 0; i < stamp.length; i++) h = ((h << 5) + h) ^ stamp.charCodeAt(i);
     const short = (h >>> 0).toString(36);
