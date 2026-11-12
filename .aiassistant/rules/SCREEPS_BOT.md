@@ -215,11 +215,13 @@ Duo and quad units are preferred combat formations.
 - CPU-efficient pathing (leverage existing traffic management patterns where possible)
 - Support for both offensive and defensive squad usage
 
-**roomDenial (RCL 7+):** one `longbowSquad` with `misc.loadout = 'melee'` (ATTACK+HEAL bodies, waitFor 2 vs 1–3
-towers / waitFor 4 vs 4–6 so heal pools). Same 2×2 hop as ranged. RCL 6 stays ranged-only. Unboosted longbows pressure
-dest remotes. Leftover `siegeDuo` creeps still run until they die. Nuke hold is scouts; 1500 ticks before impact
-`beginNukeFollowUp` resets waves and the same melee squad forms. When the controller drops, queue a 2-source
-claim/rebuild instead of walking away.
+**roomDenial (RCL 7+):** one `longbowSquad`. Ramparts use `misc.loadout = 'dismantle'` (WORK+HEAL, XZH2O) unless
+attack's boost tier is two above dismantle, in which case the loadout is `melee`. A room full of creeps stays
+ranged. waitFor 2 vs 1–3 towers / waitFor 4 vs 4–6. Same 2×2 hop. RCL 6 stays ranged-only. Stocked XZHO2 is
+required and the body is 10 MOVE. Healers spawn first and the wave does not leave until each weapon has a
+healer adjacent. Unboosted longbows pressure dest remotes. Leftover `siegeDuo` creeps still run until they die.
+Nuke hold is scouts; 1500 ticks before impact `beginNukeFollowUp` resets waves and the same close squad forms.
+When the controller drops, queue a 2-source claim/rebuild instead of walking away.
 
 Note: The reference repo already contains `role.siegeDuo.js` and squad-style roles. Quad work was listed as ongoing.
 
@@ -932,6 +934,13 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   2000, labs make it before the normal list and surplus sales skip X and LO.
   Once XLHO2 covers a wave, LHO2 under 2000 is next. Segment 30 already
   reports the stock at `empire.minerals`. `test/siege-reserve-harness.js`.
+- **2026-11-12** — Dismantle quad, move-boost sizing, paired launch. A rampart
+  siege is 2 dismantlers (XZH2O) and 2 healers unless attack's tier is two
+  above dismantle, or the room is full of creeps (ranged stays). The
+  reservation pulls XZH2O and XZHO2 for that wave. Stocked XZHO2 forces 10
+  MOVE and the freed parts go to heal or work. Healers spawn before weapons,
+  and the wave does not leave until each weapon has a healer on an adjacent
+  tile. RCL 6 stays ranged. `test/siege-squad-harness.js`.
 
 ---
 

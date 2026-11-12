@@ -14,7 +14,7 @@ const {haulersDue} = require('powerPlan');
 const {queueCreepIfNeeded, pruneQueueCache, clearOpQueueRole} = require('spawnQueue');
 const {buildOperationsSignature, pruneEmptyOperations, getPriority, resolvePendingAssignments} = require('spawnOperations');
 const {getSiegeTowerDamage} = require('module.bodyGenerator');
-const {SIEGE_REQUIRED_BOOSTS, SIEGE_OPTIONAL_BOOSTS, siegeLabBoosts, siegeMeleeLabBoosts} = require('bodySiegeBoosts');
+const {SIEGE_REQUIRED_BOOSTS, SIEGE_OPTIONAL_BOOSTS, siegeLabBoosts, siegeMeleeLabBoosts, siegeDismantleLabBoosts} = require('bodySiegeBoosts');
 const {isNukeHold} = require('hcNukes');
 const {escalatedWaitFor, decayLevel} = require('hcCombatAdapt');
 const militaryBudget = require('militaryBudget');
@@ -84,16 +84,35 @@ function siegeWaveReady(key, operation, loadout, waitFor) {
     return false;
 }
 
-function queueSiegeMelee(key, priority, waitFor, labBoosts) {
+function queueSiegeClose(key, priority, waitFor, operation, loadout) {
+    const dismantle = loadout === 'dismantle';
     queueCreepIfNeeded({
         role: 'longbowSquad',
         priority,
         numberNeeded: waitFor,
         destination: key,
         closestRoom: true,
-        operation: 'roomDenial',
-        misc: {waitFor: waitFor, boosts: labBoosts, loadout: 'melee'}
+        operation: operation,
+        misc: {
+            waitFor: waitFor,
+            boosts: dismantle ? siegeDismantleLabBoosts() : siegeMeleeLabBoosts(),
+            loadout: dismantle ? 'dismantle' : 'melee',
+        }
     });
+}
+
+function closeLoadout(creepHeavy) {
+    try {
+        const shape = require('siegeSquad');
+        if (typeof MAX_LEVEL === 'undefined' || MAX_LEVEL < 7) return 'ranged';
+        return shape.weaponLoadout(
+            shape.empireTier(shape.ATTACK_CHAIN),
+            shape.empireTier(shape.DISMANTLE_CHAIN),
+            creepHeavy
+        );
+    } catch (e) {
+        return 'dismantle';
+    }
 }
 
 // Unboosted solos on the dest's remotes. Independent (no waitFor): a forming
@@ -484,7 +503,6 @@ function globalCreepQueue() {
                     let useSolo = siegeDamage <= 960 && destSeen && !defenders && rdWaves < 2;
                     if (esc >= 1) useSolo = false;
                     const labBoosts = siegeLabBoosts();
-                    const meleeOk = MAX_LEVEL >= 7 && !useSolo;
                     const gateOn = militaryBudget.blocked();
                     const rdForming = militaryBudget.opCounts(key, 'roomDenial').forming;
                     const holdFresh = militaryBudget.holdFreshWave(gateOn, rdForming);
@@ -518,14 +536,15 @@ function globalCreepQueue() {
                         }
                     } else {
                         clearOpQueueRole('longbow', key, 'roomDenial');
-                        if (meleeOk) {
-                            if (!operation.optionalBoosts.includes(ATTACK)) operation.optionalBoosts.push(ATTACK);
-                            const meleeBase = (rdTowers >= 4 || siegeDamage > 1800) ? 4 : 2;
-                            const meleeWaitFor = militaryBudget.cappedWait(meleeBase, escalatedWaitFor(meleeBase, esc), gateOn);
+                        const close = closeLoadout(defenders);
+                        if (close !== 'ranged') {
+                            if (close === 'melee' && !operation.optionalBoosts.includes(ATTACK)) operation.optionalBoosts.push(ATTACK);
+                            const closeBase = (rdTowers >= 4 || siegeDamage > 1800) ? 4 : 2;
+                            const closeWait = militaryBudget.cappedWait(closeBase, escalatedWaitFor(closeBase, esc), gateOn);
                             clearOpQueueRole('siegeDuo', key, 'roomDenial');
                             clearOpQueueRole('longbowSquad', key, 'roomDenial');
-                            if (siegeWaveReady(key, 'roomDenial', 'melee', meleeWaitFor)) {
-                                queueSiegeMelee(key, priority, meleeWaitFor, siegeMeleeLabBoosts());
+                            if (siegeWaveReady(key, 'roomDenial', close, closeWait)) {
+                                queueSiegeClose(key, priority, closeWait, 'roomDenial', close);
                             }
                         } else {
                             clearOpQueueRole('siegeDuo', key, 'roomDenial');
@@ -649,16 +668,22 @@ function globalCreepQueue() {
                     clearOpQueueRole('longbowSquad', key, 'stronghold');
                 } else {
                     if (shDecision.waitFor < 4) clearOpQueueRole('longbowSquad', key, 'stronghold');
-                    if (siegeWaveReady(key, 'stronghold', 'ranged', shDecision.waitFor)) {
-                        queueCreepIfNeeded({
-                            role: 'longbowSquad',
-                            priority,
-                            numberNeeded: shDecision.waitFor,
-                            destination: key,
-                            closestRoom: true,
-                            operation: 'stronghold',
-                            misc: {waitFor: shDecision.waitFor, boosts: shBoosts}
-                        });
+                    const shLoad = closeLoadout(!!(intel && intel.activeDefenders));
+                    const shQueue = shLoad === 'ranged' ? 'ranged' : shLoad;
+                    if (siegeWaveReady(key, 'stronghold', shQueue, shDecision.waitFor)) {
+                        if (shLoad === 'ranged') {
+                            queueCreepIfNeeded({
+                                role: 'longbowSquad',
+                                priority,
+                                numberNeeded: shDecision.waitFor,
+                                destination: key,
+                                closestRoom: true,
+                                operation: 'stronghold',
+                                misc: {waitFor: shDecision.waitFor, boosts: shBoosts}
+                            });
+                        } else {
+                            queueSiegeClose(key, priority, shDecision.waitFor, 'stronghold', shLoad);
+                        }
                     }
                 }
                 if (operation.loot) queueCreepIfNeeded({

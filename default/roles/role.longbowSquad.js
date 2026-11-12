@@ -2003,8 +2003,9 @@ class RoleLongbowSquad {
         if (!creep.memory.leader) return true;
 
         const siegeOp = creep.memory.operation === 'roomDenial' || creep.memory.operation === 'stronghold';
+        const paired = !this.needsAdjacentHealer(creep) || this.weaponsBesideHealer(creep);
         const requiredReady = (!siegeOp || this.waveHasRequiredSiegeBoosts(creep))
-            && this.waveHasPinnedMoveBoost(creep);
+            && this.waveHasPinnedMoveBoost(creep) && paired;
         const ttlFailed = (creep.ticksToLive || Infinity) < FORMING_ABANDON_TTL;
 
         if (!requiredReady) {
@@ -3656,7 +3657,36 @@ class RoleLongbowSquad {
     /* ====================== COMBAT HELPERS ====================== */
 
     isMeleeLoadout(creep) {
-        return !!(creep && creep.memory && creep.memory.misc && creep.memory.misc.loadout === 'melee');
+        const load = creep && creep.memory && creep.memory.misc && creep.memory.misc.loadout;
+        return load === 'melee' || load === 'dismantle';
+    }
+
+    needsAdjacentHealer(creep) {
+        if (!this.isMeleeLoadout(creep)) return false;
+        const op = creep.memory && creep.memory.operation;
+        return op === 'roomDenial' || op === 'stronghold';
+    }
+
+    weaponsBesideHealer(creep) {
+        const wave = this.squadForWave(creep);
+        const members = [];
+        for (let i = 0; i < wave.length; i++) {
+            const c = wave[i];
+            if (!c || !c.body) continue;
+            let weapon = false;
+            let healer = false;
+            const body = c.body;
+            for (let p = 0; p < body.length; p++) {
+                const type = body[p] && body[p].type;
+                if (type === HEAL) healer = true;
+                if (type === ATTACK || type === WORK) weapon = true;
+            }
+            const row = {x: c.pos && c.pos.x, y: c.pos && c.pos.y, spawning: !!c.spawning};
+            if (healer && !weapon) row.healer = true;
+            else if (weapon) row.weapon = true;
+            members.push(row);
+        }
+        return require('siegeSquad').weaponsBesideHealer(members);
     }
 
     meleeSlotBias(creep, leader, slot) {

@@ -24,6 +24,10 @@ function siegeMeleeLabBoosts() {
     return [TOUGH, HEAL, ATTACK, MOVE];
 }
 
+function siegeDismantleLabBoosts() {
+    return [TOUGH, HEAL, WORK, MOVE];
+}
+
 function moveFatigueFactor(boost) {
     if (!boost || !BOOSTS[MOVE] || !BOOSTS[MOVE][boost]) return 1;
     return BOOSTS[MOVE][boost].fatigue || 1;
@@ -42,6 +46,16 @@ function checkForNeededMove(gen, squadSize = 1) {
     const listed = gen.creepInfo && gen.creepInfo.misc && gen.creepInfo.misc.boosts;
     if (!listed || !listed.includes(MOVE) || !BOOST_USE[MOVE]) {
         return {boost: undefined, factor: 1};
+    }
+    // T3 move is 10 MOVE on a 50-part body. One body's worth in the room
+    // is enough to require that shape; the reservation pulls the rest.
+    const t3 = BOOST_USE[MOVE][0];
+    const t3Factor = moveFatigueFactor(t3);
+    if (t3Factor >= 4) {
+        const oneBody = Math.ceil(getMaxSiegeCombatBudget(t3Factor) / t3Factor);
+        if (warehouseAmount(gen.room, t3) >= 30 * oneBody) {
+            return {boost: t3, factor: t3Factor, moveParts: oneBody};
+        }
     }
     for (const boost of BOOST_USE[MOVE]) {
         const factor = moveFatigueFactor(boost);
@@ -360,4 +374,5 @@ module.exports = {
     isOptionalSiegeBoost,
     siegeLabBoosts,
     siegeMeleeLabBoosts,
+    siegeDismantleLabBoosts,
 };
