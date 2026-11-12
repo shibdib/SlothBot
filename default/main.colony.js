@@ -19,6 +19,7 @@ const {averageTickCpu} = require('hcReadiness');
 const scheduler = require('module.scheduler');
 const breachEvac = require('module.breachEvac');
 const safeModeStock = require('module.safeModeStock');
+const lowPower = require('module.lowPower');
 
 let errorCount = {};
 
@@ -30,6 +31,13 @@ class Colony {
         this.energyState = room.energyState;
         room._spawnEnergyState = this.energyState;
         room._spawnEnergyStateTick = Game.time;
+        // Before creeps, so a full room parks remotes on this tick instead of
+        // pathing one more haul home. Two store reads; the decision is sticky.
+        try {
+            lowPower.refresh(room);
+        } catch (e) {
+            log.e(`low power ${room.name}: ${e && e.message || e}`);
+        }
 
         const tCreeps = Game.cpu.getUsed();
         this.creepManager();
@@ -300,6 +308,10 @@ class Colony {
         // charge exists. Runs before the idle skip so the job cannot stall.
         if (minion.memory && minion.memory.breachLoad && breachEvac.driveLoad(minion)) return;
         if (minion.memory && minion.memory.safeModeJob && safeModeStock.drive(minion)) return;
+
+        // Full room: remote miners and haulers drop a haul that is still
+        // outside and sit. Breach, safe-mode, and nuke flee already returned.
+        if (lowPower.parkCreep(minion)) return;
 
         // Parked economy creeps already skip their role via the idle getter.
         // Once they have stepped off the road, skip that getter on most ticks.

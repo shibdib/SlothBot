@@ -22,6 +22,7 @@
 'use strict';
 
 const {runTowTruck} = require('pathTow');
+const lowPower = require('module.lowPower');
 const {
     clearShibMove,
     getShibMove,
@@ -1520,7 +1521,10 @@ Creep.prototype.haulerDelivery = function () {
         }
     }
 
-    if (this.room.terminal && this.room.terminal.store.getFreeCapacity() > this.store[RESOURCE_ENERGY] && this.room.terminal.store.getUsedCapacity(RESOURCE_ENERGY) < terminalEnergyTarget()) targets.push(this.room.terminal);
+    // A full room still fills towers, spawns, labs, and the nuker above.
+    // Extra energy stays on the creep instead of being packed into the store.
+    const holdEnergy = lowPower.isOn(this.room);
+    if (!holdEnergy && this.room.terminal && this.room.terminal.store.getFreeCapacity() > this.store[RESOURCE_ENERGY] && this.room.terminal.store.getUsedCapacity(RESOURCE_ENERGY) < terminalEnergyTarget()) targets.push(this.room.terminal);
 
     let target = closestByRange(this.pos, targets);
     if (target) {
@@ -1535,7 +1539,7 @@ Creep.prototype.haulerDelivery = function () {
         return true;
     }
 
-    if (this.room.storage && this.room.storage.store.getFreeCapacity(RESOURCE_ENERGY) > 0 && this.memory.lastWithdraw !== this.room.storage.id) {
+    if (!holdEnergy && this.room.storage && this.room.storage.store.getFreeCapacity(RESOURCE_ENERGY) > 0 && this.memory.lastWithdraw !== this.room.storage.id) {
         this.memory.storageDestination = this.room.storage.id;
         return true;
     }
@@ -1553,7 +1557,7 @@ Creep.prototype.haulerDelivery = function () {
     // Leftover after a cancelled fill. locateEnergy will not pull this back
     // out of storage unless a real sink exists.
     const fallback = this.room.storage || this.room.terminal;
-    if (fallback && fallback.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
+    if (!holdEnergy && fallback && fallback.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
         this.memory.storageDestination = fallback.id;
         return true;
     }

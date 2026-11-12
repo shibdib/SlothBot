@@ -263,6 +263,14 @@ assert(!pick(null, {military: true}), 'a military spawn does not take an idle ha
 assert(!pick(null, {operation: 'roomDenial'}), 'an operation spawn does not take an idle hauler');
 assert(!pick(null, {squad: true}), 'a waitFor wave is spawned, not filled from the idle list');
 assert(!pick({role: 'drone'}), 'a drone is not a hauler');
+assert(!pick({lowPower: true}), 'a hauler sitting in a full room stays there');
+assert(pick({
+    lowPower: true,
+    recycling: true,
+    idleUntil: 0,
+    idleSince: 0,
+    colony: 'E8N10',
+}), 'a recycling creep from a full room can still take another colony\'s job');
 assert(!pick(
     {role: 'hauler'},
     {role: 'remoteHauler', destination: 'E11N10', jobRoom: 'E11N10'}

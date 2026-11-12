@@ -401,6 +401,9 @@ function sustained(creep, now) {
 
 function yieldSourceLocked(creep, request) {
     if (!creep || !request) return false;
+    // A full room parked this creep. Low power is the job. Recycling already
+    // gave the body up, so that one can still take a spawn elsewhere.
+    if (creep.lowPower && !creep.recycling) return true;
     if (YIELD_SIZED[request.role] && creep.role !== request.role) return true;
     if (!YIELD_SIZED[creep.role]) return false;
     if (creep.recycling) return false;
@@ -466,6 +469,13 @@ function roomThreat(creep) {
     return false;
 }
 
+function colonyLowPower(creep) {
+    const name = creep.memory && creep.memory.colony;
+    if (!name || typeof Game === 'undefined' || !Game.rooms) return false;
+    const room = Game.rooms[name];
+    return !!(room && room.memory && room.memory.lowPower);
+}
+
 function toCandidate(creep, now) {
     const mem = creep.memory || {};
     const heap = heapOf(creep);
@@ -494,6 +504,7 @@ function toCandidate(creep, now) {
         trailer: !!mem.trailer,
         squad: !!((misc && (misc.waitFor > 1 || misc.sealed)) || mem.leader || mem.groupLeader
             || mem.squadMembers || mem.initialFormUp),
+        lowPower: colonyLowPower(creep),
         now,
     };
 }
