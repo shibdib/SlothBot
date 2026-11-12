@@ -143,6 +143,15 @@ function empireRemoteNeed(skipRoom) {
             }
             if (dest.memory.producingBoost) addNeed(dest.memory.producingBoost, REACTION_AMOUNT);
             if (dest.memory.neededCommodity) addNeed(dest.memory.neededCommodity, REACTION_AMOUNT);
+            // A reserved siege wave. Without this, T3 held in other rooms'
+            // storage never reached a terminal, so nothing could send it.
+            try {
+                const reserved = require('siegeReserve').keepFor(name);
+                if (reserved) {
+                    for (const res in reserved) addNeed(res, reserved[res]);
+                }
+            } catch (e) { /* reservation optional */
+            }
             for (let u = 0; u < upgradeTiers.length; u++) {
                 addNeed(upgradeTiers[u], getRoomUpgradeBoostNeed(dest, upgradeTiers[u]));
             }

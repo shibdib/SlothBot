@@ -98,6 +98,11 @@ function siegeWaveReady(key, operation, loadout, waitFor) {
         ready = true;
     }
     if (ready) return true;
+    // Members already on the pad boosted out of this wave's stock, so the
+    // room no longer covers a full wave. Keep the rest queued; the hold
+    // above still pulls what they need.
+    const forming = militaryBudget.opCounts(key, operation).forming || 0;
+    if (forming > 0) return true;
     clearOpQueueRole('longbowSquad', key, operation);
     clearOpQueueRole('longbow', key, operation);
     return false;
