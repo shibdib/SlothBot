@@ -52,6 +52,7 @@ function roomDenialLaunchOk(intel) {
     if (intel.safemode > Game.time) return false;
     if (!siegeLevel(intel.towers)) return false;
     if (!crushSkipsCooldown(intel) && (intel.lastSiege || 0) + ATTACK_COOLDOWN >= Game.time) return false;
+    if (intel.denialUntil > Game.time) return false;
     return true;
 }
 
@@ -316,6 +317,7 @@ function scoreTarget(roomName, type) {
 
     if (HOLD_SECTOR && myRoomInSectorCheck(roomName)) score -= 2000;
     score += Math.max(0, (Game.time - (r.cached || 0)) / 100);
+    if (r.denialUntil > Game.time) score += 50000;
     // Low stored energy, a damaged rampart face, and a controller that cannot
     // safe mode soon. Lower score is the more attractive target.
     score += siegeEconomyAdjust(r, type);

@@ -20,6 +20,7 @@ const {
 const {stampOperationCooldown} = require('hcTargets');
 const {notifySiegeEnd} = require('module.notifications');
 const {tryOffensiveNuke, offensiveNukePossible, beginNukeFollowUp, hasPendingNuke} = require('hcNukes');
+const offensiveGate = require('offensiveGate');
 const {tryQueueClaimMission} = require('module.expansion');
 
 function manageMilitary() {
@@ -50,6 +51,24 @@ function manageMilitary() {
         let type = target.type;
         let staleMulti = 1;
         const nukePending = hasPendingNuke(target);
+
+        if (!nukePending && offensiveGate.shouldAbortSiege(target, Game.time)) {
+            let intel = typeof INTEL !== 'undefined' ? INTEL[key] : null;
+            if (!intel && typeof INTEL !== 'undefined') intel = INTEL[key] = {name: key};
+            const outcome = offensiveGate.applyDenialBackoff(
+                intel,
+                Game.time,
+                target.routeLosses || 0,
+                target.waves || 0
+            );
+            if (!Memory._denial) Memory._denial = {};
+            Memory._denial[key] = {u: outcome.until, l: outcome.losses, w: outcome.waves, s: outcome.delay};
+            log.a(`Canceling ${type} in ${roomLink(key)} — ${outcome.losses} losses and no wave landed. Backoff ${outcome.delay}.`, 'HIGH COMMAND: ');
+            stampOperationCooldown(key, target, true);
+            if (type === 'roomDenial') notifySiegeEnd(key, 'NO_WAVE', target);
+            delete Memory.targetRooms[key];
+            continue;
+        }
 
         if (target.nukeLaunched && type === 'roomDenial' && target.dDay &&
             target.dDay - CREEP_LIFE_TIME <= Game.time) {

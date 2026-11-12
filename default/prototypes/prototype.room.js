@@ -967,6 +967,7 @@ Room.prototype.cacheRoomIntel = function (force = false) {
             const effects = invaderCore.effects || [];
             const collapse = effects.find(e => e.effect === EFFECT_COLLAPSE_TIMER);
             const invuln = effects.find(e => e.effect === EFFECT_INVULNERABILITY);
+            roomIntel.invaderCoreLevel = invaderCore.level || 0;
             if (collapse) {
                 roomIntel.invaderCore = Game.time + collapse.ticksRemaining;
                 roomIntel.invaderCoreInvuln = undefined;
@@ -980,6 +981,7 @@ Room.prototype.cacheRoomIntel = function (force = false) {
         } else {
             roomIntel.invaderCore = undefined;
             roomIntel.invaderCoreInvuln = undefined;
+            roomIntel.invaderCoreLevel = undefined;
         }
 
         // User / Controller

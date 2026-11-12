@@ -307,7 +307,7 @@ Object.assign(TerminalControl.prototype, {
                     const txCost = Game.market.calcTransactionCost(buyAmount, terminal.room.name, sellOrder.roomName);
                     if (!canAffordSend(txCost)) continue;
                     if (Game.market.deal(sellOrder.id, buyAmount, terminal.room.name) === OK) {
-                        recordMarketEnergyCost(terminal.room.name, txCost);
+                        recordMarketEnergyCost(terminal.room.name, txCost, {resource: mineral, amount: buyAmount, dir: 'buy'});
                         recordCreditSpend(dealCost);
                         const why = extreme ? '(SHORTAGE)' : isLabNeed ? '(LAB NEED)' : '';
                         log.w(`Bought ${buyAmount} ${mineral} for ${dealCost} credits in ${roomLink(terminal.room.name)} ${why}`, "Market: ");

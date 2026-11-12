@@ -20,6 +20,7 @@ const {roomHasStableWorkingSet, roomInSpawnRecovery} = require('bodyHelpers');
 const {scoreOriginMinLevel, empireDistance, empirePriority} = require('hcUtils');
 const {getColonyRole} = require('module.colonyProfile');
 const {warehouseAmount} = require('termKeep');
+const offensiveGate = require('offensiveGate');
 
 const CLAIM_ROLES = new Set(['claimer', 'claimAttacker', 'reserver', 'reactorClaimer']);
 const HELPER_ROLES = new Set(['cleaner', 'claimAttacker', 'remoteHauler']);
@@ -559,16 +560,20 @@ function resolveAssignment(target, opMemory, levelTarget, entry, intel) {
                 return handleAssignmentReadinessWait(target, opMemory, 'Room is not auxiliary ready.', levelTarget, entry);
             }
 
-            clearAssignmentWaitState(opMemory);
+            if (entry && offensiveGate.isOffensiveRequest(entry) && offensiveGate.roomBlocked(assigned)) {
+                unassignRoom(target, 'Offensive origin is short on energy or ramparts.', {excludeRoom: true});
+            } else {
+                clearAssignmentWaitState(opMemory);
 
-            if (canStealForBetterSource(opMemory, target)) {
-                const stolen = tryStealAssignment(target, opMemory, levelTarget, entry, 'Better source room.', {betterSource: true});
-                if (stolen) {
-                    betterSourceStealTick = Game.time;
-                    return stolen;
+                if (canStealForBetterSource(opMemory, target)) {
+                    const stolen = tryStealAssignment(target, opMemory, levelTarget, entry, 'Better source room.', {betterSource: true});
+                    if (stolen) {
+                        betterSourceStealTick = Game.time;
+                        return stolen;
+                    }
                 }
+                return opMemory.assignedRoom;
             }
-            return opMemory.assignedRoom;
         }
     }
 
@@ -831,13 +836,22 @@ function evaluateAssignmentCandidate(myRoom, targetRoom, level, creepInfo, loads
     const generated = tryGenerateAssignableBody(myRoom, creepInfo);
     if (!generated) return null;
 
+    if (offensiveGate.isOffensiveRequest(creepInfo) && offensiveGate.roomBlocked(myRoom)) return null;
+
     const boosts = optionalBoostPenalty(myRoom, generated.info, generated.body)
         + boostQualityPenalty(myRoom, generated.info, generated.body);
     const scored = computeAssignmentScore(myRoom, distance, load, flags.isAuxiliary);
+    let score = scored.score + boosts;
+    let stickyScore = scored.sticky + boosts;
+    // A room already hatching an offensive body yields the next wave to a neighbor.
+    if (offensiveGate.isOffensiveRequest(creepInfo) && offensiveGate.offensiveSpawnBusy(myRoom) > 0) {
+        score += offensiveGate.SPREAD_PENALTY;
+        stickyScore += offensiveGate.SPREAD_PENALTY;
+    }
     return {
         key,
-        score: scored.score + boosts,
-        stickyScore: scored.sticky + boosts,
+        score,
+        stickyScore,
         distance,
         load,
     };

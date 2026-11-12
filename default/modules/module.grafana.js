@@ -192,10 +192,14 @@ function addPhase(win, name, spent) {
     win.phases[name] = (win.phases[name] || 0) + spent;
 }
 
+const SPEND_KINDS = ['upgrade', 'build', 'repair', 'towers', 'link', 'factory', 'terminal', 'boost', 'nuke', 'power', 'attrition', 'renewal'];
+
 function spendBag(win, roomName) {
     let bag = win.spend[roomName];
-    if (!bag) {
-        bag = win.spend[roomName] = {upgrade: 0, build: 0, repair: 0, towers: 0};
+    if (!bag) bag = win.spend[roomName] = {};
+    for (let i = 0; i < SPEND_KINDS.length; i++) {
+        const k = SPEND_KINDS[i];
+        if (bag[k] == null) bag[k] = 0;
     }
     return bag;
 }
@@ -250,6 +254,14 @@ function sample() {
                 bag.build += num(flow.bld);
                 bag.repair += num(flow.rpr);
                 bag.towers += num(flow.twr);
+                bag.link += num(flow.lnk);
+                bag.factory += num(flow.factory);
+                bag.terminal += num(flow.terminal);
+                bag.boost += num(flow.boost);
+                bag.nuke += num(flow.nuke);
+                bag.power += num(flow.power);
+                bag.attrition += num(flow.attrition);
+                bag.renewal += num(flow.renewal);
             }
             const ctrl = room.controller;
             if (ctrl && ctrl.my && ctrl.safeMode && ctrl.safeMode >= SAFE_MODE_DURATION - 1) {
@@ -1126,9 +1138,44 @@ function collectOps(cache, byType, targets, targetCount, military, assigned) {
             progress: opProgress(roomName, op, intel),
             assigned: num(assigned && assigned[roomName]),
             losses: num(lossBag && lossBag[roomName]),
+            routeLosses: num(op.routeLosses),
+            backoff: 0,
         };
     }
     return count;
+}
+
+function sumEnergySpend(roomMap) {
+    const out = {spawn: 0};
+    for (let i = 0; i < SPEND_KINDS.length; i++) out[SPEND_KINDS[i]] = 0;
+    for (const name in roomMap) {
+        const s = roomMap[name] && roomMap[name].energySpend;
+        if (!s) continue;
+        for (const k in out) out[k] = round1(out[k] + num(s[k]));
+    }
+    return out;
+}
+
+function foldDenial(targets) {
+    const bag = Memory._denial;
+    const rooms = Object.create(null);
+    let n = 0;
+    if (!bag) return {n: 0, rooms: rooms};
+    for (const room in bag) {
+        const row = bag[room];
+        const left = (row && row.u || 0) - Game.time;
+        if (!(left > 0)) {
+            delete bag[room];
+            continue;
+        }
+        n++;
+        if (n <= 8) rooms[room] = left;
+        if (targets && targets[room]) {
+            targets[room].backoff = left;
+            if (row.l && !targets[room].routeLosses) targets[room].routeLosses = num(row.l);
+        }
+    }
+    return {n: n, rooms: rooms};
 }
 
 function collectCombat(assigned) {
@@ -1249,12 +1296,21 @@ function decorateOwned(rec, name, room, win, roleBag, empireMinerals, prev, empi
 
     const spend = win.spend[name];
     const diag = (room && room.energyDiag) || {};
+    const per = (k) => round1(spend && spend[k] ? spend[k] / n : 0);
     rec.energySpend = {
-        upgrade: round1(spend ? spend.upgrade / n : 0),
-        build: round1(spend ? spend.build / n : 0),
-        repair: round1(spend ? spend.repair / n : 0),
+        upgrade: per('upgrade'),
+        build: per('build'),
+        repair: per('repair'),
         spawn: round1(num(diag.spawnExpense) + num(diag.militarySpawnExpense)),
-        towers: round1(spend ? spend.towers / n : 0),
+        towers: per('towers'),
+        link: per('link'),
+        factory: per('factory'),
+        terminal: per('terminal'),
+        boost: per('boost'),
+        nuke: per('nuke'),
+        power: per('power'),
+        attrition: per('attrition'),
+        renewal: per('renewal'),
     };
 
     let hostileOwner = 0;
@@ -1354,6 +1410,14 @@ function collect() {
     let stockSum = 0;
     let rawSum = 0;
     let lowPowerRooms = 0;
+    let offensiveGatedRooms = 0;
+    let barrierTarget = null;
+    let gateMod = null;
+    try {
+        barrierTarget = require('spawnFlow').barrierHitsTarget;
+        gateMod = require('offensiveGate');
+    } catch (e) { /* boot */
+    }
 
     const win = getWin();
     const roles = collectRoles();
@@ -1378,6 +1442,12 @@ function collect() {
         stockSum += rec.stockEnergy;
         rawSum += rec.rawEnergy;
         if (rec.lowPower) lowPowerRooms++;
+        if (gateMod && barrierTarget && Game.rooms[name]) {
+            const target = barrierTarget(Game.rooms[name], false) || 0;
+            const stored = gateMod.storedEnergy(Game.rooms[name]);
+            const minHits = rec.defense ? rec.defense.rampartMin : 0;
+            if (!gateMod.roomEligible({energy: stored, rampartMin: minHits, rampartTarget: target})) offensiveGatedRooms++;
+        }
         if (remoteCount >= MAX_REMOTES) continue;
         const list = global.ROOM_REMOTE_TARGETS && global.ROOM_REMOTE_TARGETS[name];
         if (!list) continue;
@@ -1398,6 +1468,7 @@ function collect() {
         readiness = {};
     }
     const combat = collectCombat(roles.assigned);
+    const denial = foldDenial(combat.targets);
     const cpu = Game.cpu;
     const gcl = Game.gcl;
     const gpl = Game.gpl;
@@ -1493,6 +1564,9 @@ function collect() {
         gclRate,
         gplRate,
         gclSink: Memory._gclSink ? 1 : 0,
+        offensiveGatedRooms: offensiveGatedRooms,
+        denialBackoff: denial.n,
+        energySpend: sumEnergySpend(rooms),
         gclSinkEnergy: (Memory._gclSink && rooms[Memory._gclSink] && rooms[Memory._gclSink].gclSinkEnergy) || 0,
         creepCpuAvg: creeps ? round1((watch.lastCpu != null ? watch.lastCpu : cpu.getUsed()) / creeps) : 0,
         powerStock: typeof getResourceTotal === 'function' ? num(getResourceTotal(RESOURCE_POWER)) : 0,
@@ -1544,6 +1618,7 @@ function collect() {
             campaignRooms: combat.campaignRooms,
             byType: combat.byType,
             targets: combat.targets,
+            denialBackoff: denial.rooms,
         },
         events: {
             creepsKilled: num(win.events && win.events.creepsKilled),

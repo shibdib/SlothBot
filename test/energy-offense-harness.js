@@ -1,0 +1,201 @@
+/*
+ * Energy sinks the stats used to miss, offensive room gates, siege backoff,
+ * and invader-core squad size. Does not need the Screeps VM.
+ * Run: node test/energy-offense-harness.js
+ */
+
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+
+const ROOT = path.resolve(__dirname, '..');
+const sinks = require(path.join(ROOT, 'default/modules/energySinks.js'));
+const gate = require(path.join(ROOT, 'default/modules/offensiveGate.js'));
+
+let failed = 0;
+function assert(cond, msg) {
+    if (!cond) {
+        failed++;
+        console.error('FAIL ' + msg);
+    }
+}
+
+function testMarketAndWriteoff() {
+    assert(sinks.storedEnergyEquiv('energy', 1000) === 1000, 'energy cargo is itself');
+    assert(sinks.storedEnergyEquiv('battery', 50) === 540, '50 batteries are 540 stored energy');
+    assert(sinks.storedEnergyEquiv('H', 1000) === 0, 'a mineral sale is not stored energy');
+    assert(sinks.marketPayloadDelta('energy', 800, true) === 800, 'an energy sale is spent');
+    assert(sinks.marketPayloadDelta('energy', 800, false) === -800, 'an energy buy is income');
+    assert(sinks.marketPayloadDelta('battery', 50, true) === 540, 'a battery sale leaves the stock');
+
+    assert(sinks.unamortizedSpawn(1500, 0, 1500, 1500) === 0, 'a full life is already amortized');
+    assert(sinks.unamortizedSpawn(1500, 100, 850, 1500) === 750, 'a half life writes off half the body');
+    assert(sinks.unamortizedSpawn(2000, 10, 10, 1500) === 2000, 'a death at birth writes off the whole body');
+    assert(sinks.unamortizedSpawn(0, 0, 10, 1500) === 0, 'a free body writes off nothing');
+
+    const bumps = [];
+    global.bumpEnergyExpense = (kind, room, amount) => bumps.push({kind, room, amount});
+    const mem = {_ec: 3000, _eb: 0, colony: 'E49S24'};
+    assert(sinks.noteCreepWriteoff(mem, 500) === 2000, 'writeoff is the unlived third');
+    assert(bumps.length === 1 && bumps[0].kind === 'attrition' && bumps[0].room === 'E49S24' && bumps[0].amount === 2000, 'writeoff bumps attrition on the colony');
+
+    sinks.resetDealt();
+    const cursor = {};
+    const history = sinks.noteMarketLists(
+        [{transactionId: 'old', resourceType: 'energy', amount: 9000, from: 'E1N1', to: 'E2N2', order: {id: 'o'}}],
+        [],
+        cursor,
+        5
+    );
+    assert(history.terminal === 0 && cursor.out === 'old', 'the first market sight does not replay history');
+
+    sinks.noteDealt('E1N1', 'energy', 4000, 6);
+    bumps.length = 0;
+    const dealt = sinks.noteMarketLists(
+        [
+            {transactionId: 'new', resourceType: 'energy', amount: 4000, from: 'E1N1', to: 'E8N8', order: {id: 'd'}},
+            {transactionId: 'old', resourceType: 'energy', amount: 1, from: 'E1N1', to: 'E2N2', order: {id: 'o'}},
+        ],
+        [],
+        cursor,
+        6
+    );
+    assert(dealt.terminal === 0 && bumps.length === 0, 'an active deal is not counted again from the transaction list');
+
+    cursor.in = 'older-in';
+    const passive = sinks.noteMarketLists(
+        [
+            {transactionId: 'fill', resourceType: 'energy', amount: 2500, from: 'E1N1', to: 'E9N9', order: {id: 's'}},
+            {transactionId: 'new'},
+        ],
+        [
+            {transactionId: 'buy', resourceType: 'battery', amount: 50, to: 'E1N1', from: 'E3N3', order: {id: 'b'}},
+            {transactionId: 'older-in'},
+        ],
+        cursor,
+        7
+    );
+    assert(passive.terminal === 2500 - 540, 'a passive energy sale and a battery buy net in the terminal bag, got ' + passive.terminal);
+    assert(bumps.some(b => b.kind === 'terminal' && b.amount === 2500), 'the passive sale bumps the sender');
+    assert(bumps.some(b => b.kind === 'terminal' && b.amount === -540), 'the battery buy credits the receiver');
+
+    bumps.length = 0;
+    sinks.noteMarketLists(
+        [{transactionId: 'send', resourceType: 'energy', amount: 5000, from: 'E1N1', to: 'E2N2'}],
+        [],
+        cursor,
+        8
+    );
+    assert(bumps.length === 0, 'an owned terminal.send has no market order and is left to the send hook');
+}
+
+function testGate() {
+    assert(gate.ENERGY_FLOOR === 150000, 'offensive floor is 150k');
+    assert(gate.SPAWN_CAP === 1, 'one offensive spawn per room');
+    const rich = {energy: 150000, rampartMin: 200000, rampartTarget: 200000};
+    assert(gate.roomEligible(rich) === true, '150k and a rampart on target may spawn offense');
+    assert(gate.roomEligible({energy: 149999, rampartMin: 9e6, rampartTarget: 1e6}) === false, 'under 150k is gated');
+    assert(gate.roomEligible({energy: 400000, rampartMin: 199999, rampartTarget: 200000}) === false, 'a rampart under target is gated');
+    assert(gate.roomEligible({energy: 0, rampartMin: 0, rampartTarget: 1e6, defense: true}) === true, 'defense ignores the gate');
+    assert(gate.roomEligible({energy: 400000, rampartMin: 0, rampartTarget: 0}) === true, 'no rampart target does not block a rich room');
+
+    assert(gate.canStartSpawn({offensive: true, energy: 200000, rampartMin: 10, rampartTarget: 10, busy: 0}) === true, 'an idle eligible room can start');
+    assert(gate.canStartSpawn({offensive: true, energy: 200000, rampartMin: 10, rampartTarget: 10, busy: 1}) === false, 'a busy room does not start a second offensive spawn');
+    assert(gate.canStartSpawn({offensive: false, energy: 0, busy: 3}) === true, 'economy spawns are not capped');
+
+    const squad = {role: 'longbowSquad', operation: 'roomDenial'};
+    assert(gate.isOffensiveWork(squad, false) === true, 'a room-denial squad is offensive');
+    assert(gate.isOffensiveWork(squad, true) === false, 'the same squad defending an owned room is not');
+    assert(gate.isOffensiveWork({role: 'defender', operation: 'guard'}, false) === false, 'a defender is never offensive');
+    assert(gate.isOffensiveWork({role: 'scout', operation: 'roomDenial'}, false) === false, 'a scout is not an offensive body');
+    assert(gate.isOffensiveWork({role: 'longbow', operation: 'harass'}, false) === true, 'harass longbows are offensive');
+    assert(gate.isOffensiveWork({role: 'longbowSquad', operation: 'borderPatrol'}, false) === true, 'border-patrol squads are offensive');
+    assert(gate.isOffensiveWork({role: 'longbowSquad', operation: 'stronghold'}, false) === true, 'stronghold squads are offensive');
+    assert(gate.isOffensiveWork({role: 'SKAttacker', operation: 'remote'}, false) === false, 'source-keeper work is not this gate');
+}
+
+function testCoresAndAbort() {
+    const l2 = gate.coreSquadPlan(2, 1, 600, 8);
+    assert(l2.waitFor === 2 && l2.escalate === false && l2.waveLimit === 2, 'an L2 core stays a duo for two waves, got ' + JSON.stringify(l2));
+    const l2towers = gate.coreSquadPlan(2, 6, 4000, 4);
+    assert(l2towers.waitFor === 2, 'tower count does not promote an L2');
+    const l3 = gate.coreSquadPlan(3, 3, 1800, 4);
+    assert(l3.waitFor === 4 && l3.escalate === false && l3.waveLimit === 3, 'an L3 with three towers is a quad and does not promote further');
+    const l3duo = gate.coreSquadPlan(3, 1, 600, 4);
+    assert(l3duo.waitFor === 2 && l3duo.waveLimit === 3, 'a one-tower L3 stays a duo');
+    const l4 = gate.coreSquadPlan(4, 1, 600, 2);
+    assert(l4.base === 2 && l4.waitFor === 4 && l4.escalate === true && l4.waveLimit === 4, 'L4+ may promote a duo once and stops at four waves');
+    const l5 = gate.coreSquadPlan(5, 6, 3600, 0);
+    assert(l5.base === 4 && l5.waitFor === 4 && l5.waveLimit === 4, 'a towered L5 is a quad without a further step');
+    const unknown = gate.coreSquadPlan(null, 6, 3600, 8);
+    assert(unknown.base === 4 && unknown.escalate === false && unknown.waveLimit === 4, 'an unseen core uses towers and does not escalate');
+
+    const op = {type: 'stronghold', waves: 0, waveLimit: 8};
+    assert(gate.applyCoreWaveLimit(op, l2) === 2 && op.waveLimit === 2, 'a fresh L2 op takes the small wave cap');
+    op.waves = 3;
+    op.waveLimit = 8;
+    assert(gate.applyCoreWaveLimit(op, l2) === 3, 'a cap does not erase waves already sent');
+    const manual = {manual: true, waveLimit: 8, waves: 0};
+    assert(gate.applyCoreWaveLimit(manual, l2) === 8, 'a manual op keeps its wave limit');
+
+    const fresh = {type: 'roomDenial', routeLosses: 7, waves: 0};
+    assert(gate.shouldAbortSiege(fresh, 1000) === false, 'seven losses still get another try');
+    fresh.routeLosses = 8;
+    assert(gate.shouldAbortSiege(fresh, 1000) === true, 'eight losses and no wave abort');
+    fresh.waves = 1;
+    assert(gate.shouldAbortSiege(fresh, 1000) === false, 'a landed wave is not a no-wave abort');
+    fresh.waves = 0;
+    fresh.manual = true;
+    assert(gate.shouldAbortSiege(fresh, 1000) === false, 'a manual siege is not aborted');
+    delete fresh.manual;
+    fresh.nukeLaunched = true;
+    assert(gate.shouldAbortSiege(fresh, 1000) === false, 'a launched nuke holds the siege');
+    delete fresh.nukeLaunched;
+    fresh.dDay = 5000;
+    assert(gate.shouldAbortSiege(fresh, 1000) === false, 'a future impact holds the siege');
+    assert(gate.shouldAbortSiege({type: 'guard', routeLosses: 20, waves: 0}, 1000) === false, 'guard is not this abort');
+
+    assert(gate.nextDenialDelay(0) === 1500, 'the first backoff is one attack cooldown');
+    assert(gate.nextDenialDelay(1500) === 3000, 'the second backoff doubles');
+    assert(gate.nextDenialDelay(12000) === 24000, 'the delay keeps doubling');
+    assert(gate.nextDenialDelay(24000) === 24000, 'the delay caps at 24000');
+    const intel = {};
+    const outcome = gate.applyDenialBackoff(intel, 10000, 8, 0);
+    assert(outcome.delay === 1500 && outcome.until === 11500 && intel.denialUntil === 11500 && intel.denialStep === 1500, 'the outcome is stored on the target');
+    const again = gate.applyDenialBackoff(intel, 20000, 8, 0);
+    assert(again.delay === 3000 && again.until === 23000, 'a retry reads the previous delay');
+    gate.clearDenialBackoff(intel);
+    assert(intel.denialUntil == null && intel.denialStep == null, 'a landed wave clears the backoff');
+}
+
+function testWiring() {
+    const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    const spawn = read('default/modules/spawning/spawnGlobal.js');
+    assert(spawn.indexOf('coreSquadPlan') !== -1 && spawn.indexOf('strongholdDecision') !== -1, 'strongholds size from the core plan and still use the wave decision');
+    const build = read('default/modules/spawning/spawnBuild.js');
+    assert(build.indexOf('isOffensiveRequest') !== -1 && build.indexOf('SPAWN_CAP') !== -1, 'the spawn queue caps offensive work');
+    assert(build.indexOf('_ec') !== -1 && build.indexOf('_eb') !== -1, 'a new body records its cost and birth tick');
+    const graf = read('default/modules/module.grafana.js');
+    assert(graf.indexOf('offensiveGatedRooms') !== -1 && graf.indexOf('denialBackoff') !== -1, 'segment 30 reports the gate and the backoff');
+    assert(graf.indexOf('attrition') !== -1 && graf.indexOf('factory') !== -1 && graf.indexOf('terminal') !== -1, 'segment 30 breaks out the sink categories');
+    const tracker = read('default/modules/module.energyTracker.js');
+    assert(tracker.indexOf("'attrition'") !== -1, 'attrition is in the expense ring');
+    const room = read('default/prototypes/prototype.room.js');
+    assert(room.indexOf('invaderCoreLevel') !== -1, 'intel stores the invader core level');
+    const hc = read('default/modules/highCommand/hcManageMilitary.js');
+    assert(hc.indexOf('shouldAbortSiege') !== -1, 'high command aborts a siege that never lands');
+    const utils = read('default/modules/highCommand/hcUtils.js');
+    assert(utils.indexOf('denialUntil') !== -1, 'a backoff is not re-picked');
+}
+
+testMarketAndWriteoff();
+testGate();
+testCoresAndAbort();
+testWiring();
+
+if (failed) {
+    console.error(failed + ' failed');
+    process.exit(1);
+}
+console.log('energy-offense-harness ok');

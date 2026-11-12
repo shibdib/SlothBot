@@ -214,7 +214,7 @@ Object.assign(TerminalControl.prototype, {
             if (!canAffordSend(txCost)) continue;
             if (Game.market.deal(best.id, amount, from) !== OK) continue;
 
-            recordMarketEnergyCost(terminal.room.name, txCost);
+            recordMarketEnergyCost(terminal.room.name, txCost, {resource: resource, amount: amount, dir: 'sell'});
             const credits = best.price * amount;
             log.w(`Surplus sell: ${amount} ${resource} for ${credits} credits from ${roomLink(terminal.room.name)}`, "Market: ");
             if (Memory._banker) Memory._banker.spendingAccount += credits * 0.75;
@@ -442,7 +442,7 @@ Object.assign(TerminalControl.prototype, {
             const txCost = Game.market.calcTransactionCost(sellAmount, terminal.pos.roomName, buyer.roomName);
             if (!canAffordSend(txCost, {emergency: true})) return false;
             if (Game.market.deal(buyer.id, sellAmount, terminal.pos.roomName) !== OK) return false;
-            recordMarketEnergyCost(terminal.room.name, txCost);
+            recordMarketEnergyCost(terminal.room.name, txCost, {resource: resourceType, amount: sellAmount, dir: 'sell'});
             const credits = buyer.price * sellAmount;
             if (fireSale) {
                 log.w(`FIRE SALE: Dumped ${sellAmount} ${resourceType} to ${roomLink(buyer.roomName)} for ${credits} credits to clear space in ${roomLink(terminal.room.name)}.`, "Market: ");

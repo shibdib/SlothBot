@@ -26,7 +26,7 @@ const TRACKER = {};
 const COLONY = {};
 const FLOW_IDS = Object.create(null);
 const REMOTE_LAST = Object.create(null);
-const EXTRA_KINDS = ['terminal', 'renewal', 'nuke', 'factory', 'power', 'boost'];
+const EXTRA_KINDS = ['terminal', 'renewal', 'nuke', 'factory', 'power', 'boost', 'attrition'];
 const HOUR_BAG_KINDS = {
     terminal: 'trm',
     renewal: 'rnw',
@@ -34,13 +34,14 @@ const HOUR_BAG_KINDS = {
     factory: 'fac',
     power: 'pwr',
     boost: 'bst',
+    attrition: 'atr',
     spawn: 'eco',
     military: 'mil',
 };
 const EMAIL_LIMIT = 1000;
 const MAX_ENERGY_MAILS = 6;
 const MIN_HOUR_TICKS = 200;
-const CAT_ORDER = ['upg', 'bld', 'rpr', 'twr', 'lnk', 'pwr', 'trm', 'fac', 'rnw', 'bst', 'nuk'];
+const CAT_ORDER = ['upg', 'bld', 'rpr', 'twr', 'lnk', 'pwr', 'trm', 'fac', 'rnw', 'bst', 'nuk', 'atr'];
 const EMPTY_SOURCE_SET = new Set();
 const ROLE_ABBR = {
     remoteHauler: 'rh', remoteHarvester: 'rm', stationaryHarvester: 'sh',
@@ -100,15 +101,19 @@ function flowIds(room) {
     return rec;
 }
 
-function extraExpenseFor(roomName) {
-    const bags = global.ENERGY_EXPENSE;
-    if (!bags || !roomName) return 0;
-    let n = 0;
+function extraParts(roomName) {
+    const parts = {
+        terminal: 0, renewal: 0, nuke: 0, factory: 0, power: 0, boost: 0, attrition: 0,
+    };
+    const bags = typeof global !== 'undefined' && global.ENERGY_EXPENSE;
+    if (!bags || !roomName) return parts;
     for (let i = 0; i < EXTRA_KINDS.length; i++) {
-        const bag = bags[EXTRA_KINDS[i]];
-        if (bag) n += bag[roomName] || 0;
+        const kind = EXTRA_KINDS[i];
+        const bag = bags[kind];
+        const n = bag && bag[roomName];
+        if (n && isFinite(n)) parts[kind] = n;
     }
-    return isFinite(n) ? n : 0;
+    return parts;
 }
 
 function getOrInit(roomName) {
@@ -255,7 +260,10 @@ function tickRoom(room, assignedIds) {
         }
     }
 
-    const extra = extraExpenseFor(room.name);
+    const parts = extraParts(room.name);
+    let extra = 0;
+    for (let k = 0; k < EXTRA_KINDS.length; k++) extra += parts[EXTRA_KINDS[k]] || 0;
+    if (!isFinite(extra)) extra = 0;
     const eventExp = upg + bld + rpr + twr + lnk;
     let exp = eventExp + extra;
     let theoryUpg = (room.controller && room.controller.my) ? upgraderWorkIn(room.name) : 0;
@@ -294,7 +302,12 @@ function tickRoom(room, assignedIds) {
     s.lastIdle = audit.idle;
     s.lastWaste = audit.waste;
     s.lastCont = audit.cont;
-    s.last = {upg, bld, rpr, twr, lnk, extra};
+    s.last = {
+        upg, bld, rpr, twr, lnk, extra,
+        terminal: parts.terminal, renewal: parts.renewal, nuke: parts.nuke,
+        factory: parts.factory, power: parts.power, boost: parts.boost,
+        attrition: parts.attrition,
+    };
 
     return {
         inc, exp, eventExp, upg, bld, rpr, twr, lnk,
@@ -1303,6 +1316,11 @@ function maybeNotifyHourly(force) {
 function finishTick() {
     const h = getHour();
     if (!h.stock0) h.stock0 = empireStock();
+    // Market payloads land after terminal.send bumps. Same bag, next tick's ring.
+    try {
+        require('energySinks').noteMarketEnergy();
+    } catch (e) { /* harness / boot */
+    }
     foldExpenseBags();
     maybeNotifyHourly(false);
 }
