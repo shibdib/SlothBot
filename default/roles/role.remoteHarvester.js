@@ -10,6 +10,8 @@ const {
     skGuardRoom,
     skGuardBlocksWork,
     remoteCombatBlocksMining,
+    remoteEconomySuspended,
+    remoteClosedToCivilians,
     civilianShouldFlee,
     obstaclesBlockMining,
 } = require('remoteMining');
@@ -120,6 +122,7 @@ class RoleRemoteHarvester {
         const t0 = Game.cpu.getUsed();
         let tag;
         if (this.combatFlee()) tag = 'rm.fl';
+        else if (this.suspendedRemote()) tag = 'rm.hk';
         else if (this.stationaryHarvest()) tag = 'rm.sh';
         else if (this.housekeeping()) tag = 'rm.hk';
         else {
@@ -177,6 +180,14 @@ class RoleRemoteHarvester {
         return true;
     }
 
+    suspendedRemote() {
+        const dest = this.creep.memory.destination;
+        if (!dest || !remoteEconomySuspended(dest)) return false;
+        setHarvestLock(this.creep, false, false);
+        this.creep.recycleCreep();
+        return true;
+    }
+
     housekeeping() {
         // SK Safety - Throttled
         if (this.isSkRoom() && this.creep.skSafety()) {
@@ -202,7 +213,7 @@ class RoleRemoteHarvester {
         if (Game.time % 50 === 0 && this.creep.memory.destination && INTEL[this.creep.memory.destination]) {
             const intel = INTEL[this.creep.memory.destination];
             const colony = Game.rooms[this.creep.memory.colony];
-            const hostile = intel.level || (intel.reservation && intel.reservation !== MY_USERNAME && intel.reservation !== 'Invader');
+            const hostile = remoteClosedToCivilians(intel);
             const dropped = Memory.avoidRemotes && Memory.avoidRemotes.includes(this.creep.memory.destination);
             const destIsSk = intel.sk || (global.isSourceKeeperRoomName && global.isSourceKeeperRoomName(this.creep.memory.destination));
             const destIsCenter = global.isSectorCenterRoomName && global.isSectorCenterRoomName(this.creep.memory.destination);

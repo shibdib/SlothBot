@@ -469,6 +469,13 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
 - **2026-11-05** — Segment 31 rolling terminal transfer log (newest 200). JSON
   array written on the Grafana stats tick from market in/out transactions.
   Last transactionId stays in `Memory._grafana`. Active segments: 9/10.
+- **2026-11-11** — Remote economics: haulers spawn only while a miner covers the
+  source, and empty extras recycle when it does not. A neighbor stronghold
+  (live core plus towers) or an Invader-owned controller suspends staffing;
+  the stronghold keeps the paper claim. Reservers use at least 2 CLAIM when
+  the route is longer than one room or the controller has one stand tile, so
+  the travel gap cannot erase a full reservation. A visible unreserved
+  controller is 0 ticks, not a stale expires stamp.
 - **2026-11-11** — Pathing CPU: cross-room steps use cached `describeExits`
   instead of `Game.map.findRoute` via `findExit`. Economy searches use the
   engine heuristic 1.2; combat, flee, tunnels, squads, and source-keeper
