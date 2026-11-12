@@ -941,6 +941,15 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   MOVE and the freed parts go to heal or work. Healers spawn before weapons,
   and the wave does not leave until each weapon has a healer on an adjacent
   tile. RCL 6 stays ranged. `test/siege-squad-harness.js`.
+- **2026-11-12** — Attack tile and step-back. Once the target is visible, one
+  outer 2×2 is stored on `Memory.targetRooms[room].workTile` (`x`, `y`,
+  `dmg`, `ret`, `dx`, `dy`). Tower damage there replaces n×600 for the next
+  body. The quad walks to that tile and dismantles. When incoming beats heal
+  × the margin (0.8, minus 0.1 per wipe, floor 0.5) it steps back along
+  `ret` and comes in again after the tile cools. A death in the room drops
+  that tile (`Memory._siegeFizzle`). Segment 32 `sg` records `tile`,
+  `tileDmg`, and `ret`. `Memory._siegeOldTank = 1` keeps the old cannot-tank
+  freeze. `test/siege-tile-harness.js`.
 
 ---
 

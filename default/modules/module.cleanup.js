@@ -53,6 +53,10 @@ module.exports.cleanup = function () {
                             require('siegeLog').noteDeath(name, deadMem);
                         } catch (e) { /* ignore */
                         }
+                        try {
+                            require('siegeTile').noteFizzle(deadMem, deadMem.lastPos);
+                        } catch (e) { /* ignore */
+                        }
                     }
                     if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS) {
                         try {

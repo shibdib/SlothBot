@@ -2703,6 +2703,7 @@ class RoleLongbowSquad {
                     return;
                 }
                 if (!canTank) {
+                    if (this.stepSiegePlan(creep)) return;
                     creep._siegeIdle = 'cannotTank';
                     return;
                 }
@@ -2835,6 +2836,7 @@ class RoleLongbowSquad {
     // Never chase a creep off the strip when we cannot tank and there is no wall.
     advancePackedQuad(creep, hostile) {
         if (!this.canTankLiveTowers(creep)) {
+            if (this.stepSiegePlan(creep)) return true;
             const barrier = this.pickBorderBreachTarget(creep, this.isQuad(creep) ? 2 : 1)
                 || this.closestBarrierInRange(creep, 3);
             if (this.applyBreachTarget(creep, barrier)) {
@@ -3659,6 +3661,38 @@ class RoleLongbowSquad {
     isMeleeLoadout(creep) {
         const load = creep && creep.memory && creep.memory.misc && creep.memory.misc.loadout;
         return load === 'melee' || load === 'dismantle';
+    }
+
+    stepSiegePlan(creep) {
+        if (typeof Memory !== 'undefined' && Memory._siegeOldTank) return false;
+        const dest = creep.memory && creep.memory.destination;
+        if (!dest || creep.room.name !== dest) return false;
+        let tile = null;
+        try {
+            tile = require('siegeTile').remember(dest, creep._siegeHps || 0);
+        } catch (e) {
+            return false;
+        }
+        if (!tile) return false;
+        const hps = creep._siegeHps || tile.hps || 0;
+        const margin = tile.margin > 0 ? tile.margin : 0.8;
+        const incoming = this.liveTowerDumpAt(creep.pos, this.liveHostileTowers());
+        const hot = hps > 0 && incoming > hps * margin;
+        const dist = Math.max(Math.abs(creep.pos.x - tile.x), Math.abs(creep.pos.y - tile.y));
+        const order = require('siegeTile').stepOrder(hot, dist);
+        if (order === 'work') return false;
+        if (order === 'back') {
+            const nx = creep.pos.x + (tile.dx || 0);
+            const ny = creep.pos.y + (tile.dy || 0);
+            if (nx < 1 || ny < 1 || nx > 48 || ny > 48) {
+                creep._siegeIdle = 'stepBack';
+                return true;
+            }
+            this.leaderTransit(new RoomPosition(nx, ny, creep.room.name), {range: 0});
+            return true;
+        }
+        this.leaderTransit(new RoomPosition(tile.x, tile.y, dest), {range: 0});
+        return true;
     }
 
     needsAdjacentHealer(creep) {

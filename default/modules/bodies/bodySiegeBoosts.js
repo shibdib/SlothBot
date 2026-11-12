@@ -215,7 +215,12 @@ function checkForNeededHeal(gen, exposureBodies = 1, toughModifier = 1, rangedPa
     if (gen) gen._siegeFail = undefined;
     const destination = gen.creepInfo.destination;
     const intel = INTEL[destination];
-    const damageToTank = getSiegeTowerDamage(intel);
+    let planned = 0;
+    try {
+        planned = require('siegeTile').damageFor(destination) || 0;
+    } catch (e) { /* no plan yet: size to the close dump */
+    }
+    const damageToTank = planned > 0 ? planned : getSiegeTowerDamage(intel);
     if (!damageToTank) {
         return false;
     }
