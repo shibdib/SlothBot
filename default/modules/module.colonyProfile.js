@@ -570,8 +570,36 @@ function energyTarget(room) {
  */
 let funnelCache = {tick: -1, name: null};
 
+/** Liquid energy below this still wants empire energy, even if a source pad is backed up. */
+const FUNNEL_STOCK_FLOOR = 50000;
+/** Above this fraction of the CPU limit, the funnel room keeps one upgrader. */
+const FUNNEL_TIGHT_CPU = 0.9;
+const FUNNEL_UPGRADER_CAP = 4;
+
+function funnelLiquidEnergy(room) {
+    let energy = 0;
+    const storage = room && room.storage;
+    const terminal = room && room.terminal;
+    if (storage && storage.store) energy += storage.store[RESOURCE_ENERGY] || 0;
+    if (terminal && terminal.store) energy += terminal.store[RESOURCE_ENERGY] || 0;
+    return energy;
+}
+
+/**
+ * Extra upgraders once the sink has stock. Near the CPU cap, one body is enough:
+ * a second stationary upgrader is pure CPU and the link already feeds the first.
+ */
+function funnelUpgraderPackCap(state, hasLink, cpuRatio) {
+    if (cpuRatio > FUNNEL_TIGHT_CPU) return 1;
+    if (state >= 3) return hasLink ? FUNNEL_UPGRADER_CAP : 2;
+    return hasLink ? 3 : 2;
+}
+
 function roomHomeReadyForFunnel(room) {
     if (!room.storage && !room.terminal) return false;
+    // Short stock: stay the sink. A full pad or a missing miner is a haul problem.
+    // Dropping the sink used to pin an RCL7 room on the 5-WORK controller cap.
+    if (funnelLiquidEnergy(room) < FUNNEL_STOCK_FLOOR) return true;
     const sources = room.sources || [];
     if (!sources.length) return true;
     const creeps = room.myCreeps || [];
@@ -597,6 +625,7 @@ function roomCanReceiveFunnel(room) {
     if ((room.level || 0) >= 8) return false;
     if (room.memory && room.memory.dangerousAttack) return false;
     // E57s11 sat fn with h12/20 p4k while terminals dumped 300–500 e/t into full pads.
+    // That gate still applies once the room already holds FUNNEL_STOCK_FLOOR.
     return roomHomeReadyForFunnel(room);
 }
 
@@ -752,5 +781,10 @@ module.exports = {
     pickFunnelRoom,
     isFunnelRoom,
     empireHasRcl8Terminal,
+    roomHomeReadyForFunnel,
+    funnelLiquidEnergy,
+    funnelUpgraderPackCap,
+    FUNNEL_STOCK_FLOOR,
+    FUNNEL_TIGHT_CPU,
     setForceRole,
 };

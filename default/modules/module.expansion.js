@@ -4,7 +4,7 @@
 
 const profiler = require("tools.profiler");
 const {findRoute} = require('pathRoute');
-const {canSpareCpuForRoom} = require('hcReadiness');
+const {canSpareCpuForRoom, averageTickCpu} = require('hcReadiness');
 const season = require('module.season');
 const remoteMining = require('remoteMining');
 
@@ -17,6 +17,22 @@ const GREENFIELD_BORDER_BONUS = 3000;
 const OWN_REMOTE_CLAIM_PENALTY = 4000;
 /** How long after last active remote work we still treat a room as "ours" for claim scoring. */
 const OWN_REMOTE_PROTECT_WINDOW = 1500;
+/**
+ * Source-keeper neighbors are real energy later, and they cost a guard plus
+ * extra pathing. Weight them under a normal remote (hivemind uses 0.15 vs 0.25).
+ */
+const SK_REMOTE_SOURCE_WEIGHT = 0.6;
+/**
+ * While any owned room is below RCL 8, hold a new claim once rolling CPU is
+ * above this fraction of the limit. The spare feeds the room that is still climbing.
+ */
+const UNFINISHED_CLAIM_CPU_RATIO = 0.8;
+/** Drones that leave with the claimer. The rebuild op still wants 6 and counts these. */
+const CLAIM_PIONEER_COUNT = 2;
+
+function claimSupportLive(aux) {
+    return !!(aux && (aux.type === 'claim' || aux.type === 'rebuild'));
+}
 
 function routeDistance(from, to) {
     const route = findRoute(from, to, {shortest: true});
@@ -472,7 +488,7 @@ class ExpansionControl {
                 empty++;
                 continue;
             }
-            sources += nSources;
+            sources += nSources * (intel.sk ? SK_REMOTE_SOURCE_WEIGHT : 1);
         }
 
         return {
@@ -589,11 +605,11 @@ class ExpansionControl {
 
         score -= this.getSwampPenalty(room.name);
 
-        if (!MY_MINERALS[room.mineral]) {
-            score += this.getMineralBonus(room.mineral);
-        } else {
-            score *= 0.5;
-        }
+        // A duplicate mineral used to halve the whole score, so a far unique
+        // mineral beat a border room. Only the mineral term moves.
+        const mineralBonus = this.getMineralBonus(room.mineral);
+        if (!MY_MINERALS[room.mineral]) score += mineralBonus;
+        else score += Math.floor(mineralBonus / 2);
 
         if (typeof IS_SEASON !== 'undefined' && IS_SEASON) {
             score += season.roomNorthValue(room.name) * 150;
@@ -643,6 +659,37 @@ class ExpansionControl {
         return bonusTable[mineralType] || 200;
     }
 
+    /**
+     * A confirmed RCL 1–7 room blocks another claim when the empire is already
+     * spending most of the CPU limit. All-RCL8 empires keep the normal spare check.
+     * @returns {{room: string, level: number, avg: number, limit: number}|null}
+     */
+    unfinishedRoomHoldsClaim() {
+        if (typeof MY_ROOMS === 'undefined' || !MY_ROOMS || !MY_ROOMS.length) return null;
+        let lagging = null;
+        let level = 0;
+        for (let i = 0; i < MY_ROOMS.length; i++) {
+            const name = MY_ROOMS[i];
+            const room = Game.rooms[name];
+            let seen = 0;
+            if (room && room.controller && room.controller.my) {
+                seen = room.controller.level || room.level || 0;
+            } else if (typeof INTEL !== 'undefined' && INTEL[name] && INTEL[name].level) {
+                seen = INTEL[name].level;
+            }
+            if (seen > 0 && seen < 8) {
+                lagging = name;
+                level = seen;
+                break;
+            }
+        }
+        if (!lagging) return null;
+        const limit = (typeof Game !== 'undefined' && Game.cpu && Game.cpu.limit) || 20;
+        const avg = averageTickCpu();
+        if (!(avg > limit * UNFINISHED_CLAIM_CPU_RATIO)) return null;
+        return {room: lagging, level, avg, limit};
+    }
+
     claimOperation(claimTarget, options = {}) {
         const roomName = claimTarget.room;
 
@@ -682,7 +729,20 @@ class ExpansionControl {
         if (!Memory.auxiliaryTargets) Memory.auxiliaryTargets = {};
 
         const forceClaim = !!(FORCE_CLAIM && roomName === FORCE_CLAIM);
-        const cpu = (forceClaim || options.fromSiege) ? {ok: true} : canSpareCpuForRoom();
+        const manual = forceClaim || options.fromSiege;
+        let cpu = manual ? {ok: true} : canSpareCpuForRoom();
+        if (cpu.ok && !manual) {
+            const lag = this.unfinishedRoomHoldsClaim();
+            if (lag) {
+                cpu = {
+                    ok: false,
+                    reason: `finish ${lag.room} RCL${lag.level} (${lag.avg.toFixed(0)}/${lag.limit})`,
+                    avg: lag.avg,
+                    spare: lag.limit - lag.avg,
+                    need: lag.limit * UNFINISHED_CLAIM_CPU_RATIO,
+                };
+            }
+        }
 
         const hasStorage = MY_ROOMS.some(r => Game.rooms[r] && Game.rooms[r].storage);
         if (limit > MY_ROOMS.length && MAX_LEVEL >= 4 && hasStorage && !Memory.auxiliaryTargets[roomName] && cpu.ok) {
@@ -696,7 +756,10 @@ class ExpansionControl {
         } else if (!cpu.ok) {
             if (_lastRejectLog + 500 < Game.time) {
                 _lastRejectLog = Game.time;
-                log.a(`Holding claim of ${roomLink(roomName)} — no CPU spare for another room (${cpu.reason}).`, 'EXPANSION CONTROL:');
+                const why = cpu.reason && cpu.reason.indexOf('finish ') === 0
+                    ? cpu.reason
+                    : `no CPU spare for another room (${cpu.reason})`;
+                log.a(`Holding claim of ${roomLink(roomName)} — ${why}.`, 'EXPANSION CONTROL:');
             }
             if (!Memory.claimTarget || Memory.claimTarget.room !== roomName) {
                 Memory.claimTarget = {room: roomName, tick: Game.time};
@@ -771,6 +834,7 @@ class ExpansionControl {
         return {
             claimTarget: Memory.claimTarget,
             cpu: {ok: cpu.ok, reason: cpu.reason || null, avg: cpu.avg, spare: cpu.spare, need: cpu.need},
+            unfinished: this.unfinishedRoomHoldsClaim(),
             gcl: {owned: MY_ROOMS.length, level: Game.gcl.level, claimSlots: limit},
             funnel: {
                 claimCandidates: candidateNames.length,
@@ -866,4 +930,8 @@ function tryQueueClaimMission(roomName, options = {}) {
 }
 
 ExpansionControl.tryQueueClaimMission = tryQueueClaimMission;
+ExpansionControl.claimSupportLive = claimSupportLive;
+ExpansionControl.CLAIM_PIONEER_COUNT = CLAIM_PIONEER_COUNT;
+ExpansionControl.UNFINISHED_CLAIM_CPU_RATIO = UNFINISHED_CLAIM_CPU_RATIO;
+ExpansionControl.SK_REMOTE_SOURCE_WEIGHT = SK_REMOTE_SOURCE_WEIGHT;
 module.exports = ExpansionControl;

@@ -17,6 +17,7 @@ const {getSiegeTowerDamage} = require('module.bodyGenerator');
 const {SIEGE_REQUIRED_BOOSTS, SIEGE_OPTIONAL_BOOSTS, siegeLabBoosts, siegeMeleeLabBoosts} = require('bodySiegeBoosts');
 const {isNukeHold} = require('hcNukes');
 const {getColonyProfile} = require('module.colonyProfile');
+const ExpansionControl = require('module.expansion');
 
 function unownedNeighborRemotes(roomName) {
     const exits = Game.map.describeExits(roomName);
@@ -271,6 +272,16 @@ function globalCreepQueue() {
                 queueCreepIfNeeded({
                     role: 'claimer', priority, numberNeeded: 1, destination: key,
                     closestRoom: true, operation: 'claim'
+                });
+                // Walk with the claimer so the spawn starts when ownership lands.
+                // Rebuild still asks for 6 and counts these (no operation key).
+                queueCreepIfNeeded({
+                    role: 'drone',
+                    priority: priority + 0.5,
+                    numberNeeded: ExpansionControl.CLAIM_PIONEER_COUNT,
+                    destination: key,
+                    closestRoom: true,
+                    misc: {boosts: [WORK]},
                 });
                 break;
             case 'rebuild': {

@@ -3,6 +3,7 @@
  */
 
 const profiler = require("tools.profiler");
+const ExpansionControl = require('module.expansion');
 const {
     isCriticalBuildStructureType, roomHasCriticalBuildSites, roomMissingUpgradePad,
     isSourcePadConstructionSite, droneDefersSourcePadSites,
@@ -661,6 +662,11 @@ function rebuildAux(roomName) {
     return aux && aux.type === 'rebuild' ? aux : null;
 }
 
+function claimTravelAux(roomName) {
+    const aux = Memory.auxiliaryTargets && Memory.auxiliaryTargets[roomName];
+    return ExpansionControl.claimSupportLive(aux) ? aux : null;
+}
+
 function rebuildDronesBlocked(roomName) {
     if (!rebuildAux(roomName)) return false;
     return !rebuildIsSafe(roomName);
@@ -672,7 +678,7 @@ function rebuildDronesShouldFlee(roomName) {
 }
 
 function rebuildDestGone(roomName) {
-    if (rebuildAux(roomName)) return false;
+    if (claimTravelAux(roomName)) return false;
     return !!(typeof MY_ROOMS !== 'undefined' && MY_ROOMS && !MY_ROOMS.includes(roomName));
 }
 

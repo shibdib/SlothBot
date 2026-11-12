@@ -112,9 +112,12 @@ core exists (scored by energy, RCL, storage headroom, distance from hostiles). I
 falls back to the best available room and that room temporarily gets warehouse keep.
 
 **RCL funnel** is also a job, not a role: `Memory._funnelRoom`. One owned RCL &lt; 8 room at a time is the empire energy
-sink until it hits 8. Prefer a room that can receive (has a terminal); sticky until RCL 8 or attack. Cores donate
+sink until it hits 8. Prefer a room that can receive (has a terminal); sticky until RCL 8 or attack. A room with storage
+or a terminal and under 50k liquid energy stays the sink even when a source pad is backed up or a miner is off the pad.
+Above that pile, full pads still drop it. Near 90% of the CPU limit that room keeps one upgrader. While that sink exists, each RCL8 upgrader stays 1 WORK; with no funnel and liquid energy above the operating buffer, that same creep sizes WORK to spare income, capped at 15/tick. Cores donate
 energy (batteries when the fee is steep). That room scales upgraders off inbound stock and holds remotes while an RCL 8
-terminal exists. Unused GCL may convert a 2-source own remote (score penalty vs greenfield).
+terminal exists. While any owned room is below RCL 8 and rolling CPU is above 80% of the limit, expansion holds the
+next claim. Unused GCL may convert a 2-source own remote (score penalty vs greenfield).
 
 **How stock is supposed to move**
 
@@ -588,6 +591,12 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   squads and tunnels keep the old path. Shared cost matrices copy on the first
   write instead of cloning when nothing paints. Squad tower and breach matrix
   builds stay on `cpu.pathing.towerMatrix` and `cpu.pathing.breachMatrix`.
+- **2026-11-12** — Expansion: a duplicate mineral no longer halves the whole
+  room score (only the mineral term is halved). Source-keeper neighbor sources
+  count at 0.6. A new claim waits while any owned room is below RCL 8 and
+  rolling CPU is above 80% of the limit. Two pioneer drones travel with the
+  claimer. A funnel room under 50k liquid energy stays the sink when a pad is
+  backed up, and above 90% CPU that room keeps one upgrader.
 - **2026-11-12** — Power squads hire the fewest attackers that finish before
   decay (boosted DPS, open tiles, max 3) instead of one body per free tile.
   Banks past the 8-room highway sweep under 2000 power are not launched.
