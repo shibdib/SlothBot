@@ -13,6 +13,12 @@ const {
     hasRampartPressure,
     lowestAdjusted,
 } = require('spawnFlow');
+const {readThreat} = require('module.threatDecay');
+
+function roomThreat(room) {
+    if (!room || typeof INTEL === 'undefined' || !INTEL) return 0;
+    return readThreat(INTEL[room.name], Game.time);
+}
 
 let barrierListTick = -1;
 let barrierListCache = {};
@@ -116,7 +122,7 @@ function getRampartRepairState(room) {
     const bootstrap = belowFloor > 0;
     let urgent = bootstrap;
     if (!urgent) {
-        const threatLevel = (INTEL[room.name] && INTEL[room.name].threatLevel) || 0;
+        const threatLevel = roomThreat(room);
         if (threatLevel) urgent = room.barriers.some((s) => s.hits < 25000);
         if (!urgent) urgent = room.barriers.some((s) => s.structureType === STRUCTURE_WALL && s.hits < 5000);
     }
@@ -397,7 +403,7 @@ class RoleWaller {
         delete this.creep.memory.currentTarget;
         delete this.creep.memory.targetWallHits;
 
-        const threatLevel = (INTEL[this.room.name] && INTEL[this.room.name].threatLevel) || 0;
+        const threatLevel = roomThreat(this.room);
 
         if (!maintenance && !barriersNeedUrgentRepair(this.room) && this.room.constructionSites.length) {
             const barrierSites = this.room.constructionSites.filter(

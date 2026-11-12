@@ -19,9 +19,8 @@ const {averageTickCpu} = require('hcReadiness');
 const scheduler = require('module.scheduler');
 const breachEvac = require('module.breachEvac');
 const safeModeStock = require('module.safeModeStock');
+const creepFault = require('module.creepFault');
 const lowPower = require('module.lowPower');
-
-let errorCount = {};
 
 class Colony {
     constructor(room, creeps = []) {
@@ -142,10 +141,13 @@ class Colony {
             }
         }
 
+        if (Game.time % 50 === 0) creepFault.prune(Game.creeps);
         const roomCreeps = sortCreepsForMovement(this.creeps);
         for (const creep of roomCreeps) {
+            if (creepFault.parked(creep.name, Game.time)) continue;
             try {
                 this.minionController(creep);
+                creepFault.noteOk(creep.name);
             } catch (e) {
                 this.handleCreepError(creep, e);
             }
@@ -153,16 +155,7 @@ class Colony {
     }
 
     handleCreepError(creep, e) {
-        errorCount[creep.name] = (errorCount[creep.name] || 0) + 1;
-
-        if (errorCount[creep.name] >= 10) {
-            log.e(`${creep.name} terminated after repeated errors in ${roomLink(creep.room.name)}`);
-            if (e && e.stack) log.e(e.stack);
-            creep.suicide();
-        } else if (errorCount[creep.name] === 1 || errorCount[creep.name] % 5 === 0) {
-            log.e(`${creep.name} error in ${roomLink(creep.room.name)} (${errorCount[creep.name]}x): ${e && e.message || e}`);
-            if (e && e.stack) log.d(e.stack);
-        }
+        creepFault.handleCreepFault(creep, e);
     }
 
     linkController() {
@@ -304,6 +297,10 @@ class Colony {
     }
 
     minionController(minion) {
+        // Set only after repeated faults. Keeps the walk to a spawn ahead of
+        // whatever call was throwing.
+        if (minion.memory && minion.memory._faultRetire) return minion.recycleCreep();
+
         // Holds the creep until the terminal is loaded or the safe-mode
         // charge exists. Runs before the idle skip so the job cannot stall.
         if (minion.memory && minion.memory.breachLoad && breachEvac.driveLoad(minion)) return;
@@ -368,6 +365,17 @@ class Colony {
 
         // If being recycled do that
         if (minion.memory.recycling) return minion.recycleCreep();
+
+        // Idle reuse hands this creep a job in another room. Walk there before
+        // the role hauls whatever room it is standing in.
+        const reuseRoom = minion.memory._reuseTo;
+        if (reuseRoom) {
+            if (minion.room.name !== reuseRoom) {
+                minion.shibMove(new RoomPosition(25, 25, reuseRoom), {range: 23});
+                return;
+            }
+            delete minion.memory._reuseTo;
+        }
 
         const roleName = minion.memory.role === 'roadBuilder' ? 'remoteBuilder' : minion.memory.role;
         const Role = loadRole(roleName);

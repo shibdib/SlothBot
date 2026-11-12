@@ -655,6 +655,15 @@ function empireHasRcl8Terminal() {
     return rcl8TermCached;
 }
 
+function finishFunnelPick(name) {
+    funnelCache = {tick: Game.time, name: name || null};
+    try {
+        require('module.gclSink').noteFunnel(funnelCache.name);
+    } catch (e) { /* sink is optional */
+    }
+    return funnelCache.name;
+}
+
 function pickFunnelRoom() {
     if (funnelCache.tick === Game.time) return funnelCache.name;
     const names = ownedNames();
@@ -671,10 +680,7 @@ function pickFunnelRoom() {
                 }
             }
         }
-        if (keepSticky) {
-            funnelCache = {tick: Game.time, name: sticky};
-            return sticky;
-        }
+        if (keepSticky) return finishFunnelPick(sticky);
     }
 
     let best = null;
@@ -698,8 +704,7 @@ function pickFunnelRoom() {
         if (best) Memory._funnelRoom = best;
         else delete Memory._funnelRoom;
     }
-    funnelCache = {tick: Game.time, name: best};
-    return best;
+    return finishFunnelPick(best);
 }
 
 function isFunnelRoom(roomOrName) {

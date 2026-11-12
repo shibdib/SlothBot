@@ -31,6 +31,7 @@ const {
 const {isHubManagerSlotReady, recycleHubSlotIntruder} = require('spawnHub');
 const {relocateHubObserver} = require('planCore');
 const {warehouseAmount} = require('termKeep');
+const {readThreat, threatHolds} = require('module.threatDecay');
 
 const SECOND_WALLER_WORK = 30;
 const DEFENDER_MAX = 6;
@@ -86,16 +87,17 @@ function intelIsOtherPlayerHold(intel) {
 
 function intelOwnRoomThreat(intel) {
     if (!intel || intelIsOtherPlayerHold(intel)) return false;
-    return (intel.threatLevel || 0) >= 2;
+    // Holds through the tail, so a level-2 contact does not clear the queue
+    // on the first tick the line drops under 2.
+    return threatHolds(intel, Game.time, 2);
 }
 
 // Matches defense.js earlyWarning. Invaders in an adjacent remote are threat 2
 // and belong to border patrol, not a home-room defender.
 function intelIncomingNeighborThreat(intel) {
     if (!intel || intelIsOtherPlayerHold(intel)) return false;
-    const threat = intel.threatLevel || 0;
-    if (threat >= 3) return true;
-    return threat >= 2 && intel.owner === MY_USERNAME;
+    if (threatHolds(intel, Game.time, 3)) return true;
+    return intel.owner === MY_USERNAME && threatHolds(intel, Game.time, 2);
 }
 
 function adjacentIncomingThreat(room) {
@@ -130,9 +132,9 @@ function defenderCountFor(room) {
     }
     const armed = countArmedHostiles(room);
     if (armed) return Math.min(DEFENDER_MAX, Math.max(2, armed));
-    const intel = INTEL[room.name];
-    if (intel && (intel.threatLevel || 0) >= 4) return 4;
-    if (intel && (intel.threatLevel || 0) >= 3) return 3;
+    const shown = readThreat(INTEL[room.name], Game.time);
+    if (shown >= 4) return 4;
+    if (shown >= 3) return 3;
     return 2;
 }
 
@@ -449,7 +451,10 @@ function essentialCreepQueue(room) {
         const tWall = Game.cpu.getUsed();
         const {wallerCount, urgentWalls, pumping, nukeBand} = resolveWallerNeed(room, barrierSites, spareIncome);
         mark('wall', tWall);
-        let wallerPriority = urgentWalls ? PRIORITIES.drone + 1
+        // A decaying threat keeps the waller ahead of remote builders until the
+        // line reaches 0. Nuke bands still outrank that, and the count does not change.
+        const threatLevel = readThreat(INTEL[room.name], Game.time);
+        let wallerPriority = (urgentWalls || threatLevel > 0) ? PRIORITIES.drone + 1
             : (pumping ? PRIORITIES.upgrader : PRIORITIES.remoteBuilder);
         if (nukeBand === 'soon') wallerPriority = PRIORITIES.hauler;
         else if (nukeBand === 'mid') wallerPriority = PRIORITIES.defender;

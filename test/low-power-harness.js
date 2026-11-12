@@ -62,6 +62,9 @@ function testEnterExit() {
     assert.strictEqual(lowPower.wantsLowPower(true, full({level: 7})), false);
     assert.strictEqual(lowPower.wantsLowPower(false, full({funnel: true})), false, 'the funnel is the energy sink');
     assert.strictEqual(lowPower.wantsLowPower(true, full({funnel: true})), false);
+    assert.strictEqual(lowPower.wantsLowPower(false, full({gclSink: true})), false, 'the GCL sink does not enter low power');
+    assert.strictEqual(lowPower.wantsLowPower(true, full({gclSink: true})), false, 'a sink refresh clears low power');
+    assert.strictEqual(lowPower.wantsLowPower(true, full({level: 7, gclSink: true, funnel: true})), false, 'the live sink is below RCL8 and the funnel');
     assert.strictEqual(lowPower.wantsLowPower(false, full({energyState: 1})), false, 'below the operating target still needs energy');
     assert.strictEqual(lowPower.wantsLowPower(true, full({energyState: 1})), false, 'spending the reserve exits immediately');
     assert.strictEqual(lowPower.wantsLowPower(false, full({energyState: 2})), true, 'at the operating target is enough');

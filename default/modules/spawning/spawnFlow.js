@@ -378,19 +378,41 @@ function prunePressure(room, now) {
     }
 }
 
+function refreshPressureBaseline(heap, room, now) {
+    const ramparts = room.ramparts || [];
+    const hits = Object.create(null);
+    for (let i = 0; i < ramparts.length; i++) {
+        const rampart = ramparts[i];
+        if (rampart && rampart.id) hits[rampart.id] = rampart.hits || 0;
+    }
+    heap._rpHits = hits;
+    heap._rpAt = now;
+}
+
 /**
  * While hostiles are in the room, add hits lost on each rampart.
  * Decay-sized drops and nuke-sized drops are ignored. Crossing 50k
  * returns that rampart once, until markPressurePlaced.
  * Sampled every 10 ticks. The hit snapshot stays on the room heap.
+ * `lingering` is the decayed threat. While it is above 0 and the room is
+ * empty, the baseline is refreshed and not wiped.
  */
-function noteRampartPressure(room) {
+function noteRampartPressure(room, lingering) {
     const place = [];
     if (!room) return place;
     const heap = pressureStore(room);
     const hostiles = room.hostileCreeps;
     const now = typeof Game !== 'undefined' ? Game.time : 0;
     if (!hostiles || !hostiles.length) {
+        // Decayed threat means the fight is not over. Keep the baseline so the
+        // next sighting continues the same sample, and follow decay so a long
+        // tail is not stored as dig damage. Drop it when the line reaches 0.
+        if (lingering > 0) {
+            if (!(heap._rpAt && now - heap._rpAt < PRESSURE_INTERVAL)) {
+                refreshPressureBaseline(heap, room, now);
+            }
+            return place;
+        }
         if (heap._rpHits) {
             delete heap._rpHits;
             delete heap._rpAt;

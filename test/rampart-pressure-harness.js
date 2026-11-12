@@ -195,6 +195,21 @@ global.Game.time = 2060;
 flow.noteRampartPressure(pressureRoom);
 assert(!global.roomHeap('E3N3')._rpHits, 'the hit snapshot is dropped when the hostiles leave');
 
+pressureRoom.hostileCreeps = [{id: 'bad'}];
+global.Game.time = 2070;
+flow.noteRampartPressure(pressureRoom);
+assert(global.roomHeap('E3N3')._rpHits, 'hostiles store a fresh baseline');
+const heldHits = global.roomHeap('E3N3')._rpHits.wall;
+pressureRoom.hostileCreeps = [];
+pressureRoom.ramparts[0].hits = heldHits - 5000;
+global.Game.time = 2080;
+assert(flow.noteRampartPressure(pressureRoom, 3).length === 0, 'decay does not record a dig');
+assert(global.roomHeap('E3N3')._rpHits, 'a decaying threat keeps the hit snapshot');
+assert(global.roomHeap('E3N3')._rpHits.wall === pressureRoom.ramparts[0].hits, 'the baseline follows decay instead of storing it');
+global.Game.time = 2090;
+flow.noteRampartPressure(pressureRoom, 0);
+assert(!global.roomHeap('E3N3')._rpHits, 'the snapshot drops once the threat line is 0');
+
 const anchor = {x: 30, y: 20};
 const direct = flow.innerRampartTile(10, 20, anchor.x, anchor.y, function () { return false; });
 assert(direct && direct.x === 11 && direct.y === 20, 'the inner tile steps toward storage');

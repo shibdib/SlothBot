@@ -172,20 +172,30 @@ Prioritize upgrading once basic defense and economy are functional. Avoid over-b
 
 ### Spawning & Creep Management
 
-Dynamic spawning driven by colony needs. Role-specific body compositions.
+Dynamic spawning driven by colony needs. Role-specific body compositions. A creep
+that throws stays inside its own try/catch. After ten errors it parks for an
+exponential cooldown (16, 32, 64, 128 ticks) and is retried; a clean tick forgets
+the streak. Suicide or recycle happens only after four cooldowns still throw.
+
+Before a spawn spends energy on a new body, it can hand the job to an idle creep of a compatible role. The body must match (live part counts and boosts, including tier) and `ticksToLive` must cover the plains trip plus time to work. Donors are haulers, remote haulers, remote harvesters, shuttles, drones, builders, wallers, and mineral harvesters. A colony hauler does not fill a remote haul: that body is sized from `yieldPerCPU`. A miner or remote hauler that still has a source assignment stays there, including the burst sleep between refills. A creep whose colony is in low power stays there too, unless it is already recycling. A recycling one can take a new job only when its part counts match the body that yield would spawn. Defense, squads, operations, upgraders, lab techs, and stationary harvesters are never taken. A 5-tick pause between loads is not idle; the creep has to have been idle for 25 ticks, or be on its way to recycle. The idle list lives on the heap and is updated from `idleFor` / `recycleCreep`, so a spawn request does not scan `Game.creeps`. `creep.memory._reuseTo` is set only while that creep still has to walk to the job room, then deleted.
 
 ### Defense
 
 Combination of tower focus, rampart planning, and active defensive creeps (`role.defender.js` style). Proper threat
-response and safe mode usage. Towers keep a 25-tick edge-dancer history and skip a border creep that keeps
+response and safe mode usage. Live `threatLevel` still clears once hostiles are gone. Defenders, safe mode,
+towers, and the waller priority read the decayed level: the last confirmed peak falls in a straight line to 0
+over 200 ticks, and a new hostile snaps it back the same tick. Towers keep a 25-tick edge-dancer history and skip a border creep that keeps
 stepping out, unless the volley kills them before they leave or they are on a structure. When several
 hostiles are in the room, non-kill scores get ±10% noise and a target whose hits are falling stays
-sticky for a few ticks. A player whose healers top someone else first is remembered in `Memory._hf`,
+sticky for a few ticks, and stays sticky through that decay if the same hostile steps out and back.
+A player whose healers top someone else first is remembered in `Memory._hf`,
 and those full healers are focused. Towers above 650 energy sometimes split a short bait volley when
 the current target is not losing hits. A kill shot skips the noise, the sticky target, and the bait.
 Safe mode scores each tower's real falloff against the threats. While safe mode is up, rampart targets
 rise by what half the surplus energy can repair, and the operating reserve is left alone. While hostiles
-are in the room, ramparts record hits lost (`room.memory._rp`, sampled every 10 ticks). Wallers then
+are in the room, ramparts record hits lost (`room.memory._rp`, sampled every 10 ticks). The hit snapshot
+is kept while the decayed threat is still up, so a one-tick exit does not start a new baseline, and it
+is dropped when that line reaches 0. Wallers then
 prefer dug ramparts, weak tower coverage, and tiles by an exit, once the seal is above the safe floor.
 A rampart that has lost more than 50k hits gets one extra rampart on a buildable tile closer to storage.
 A nuke's blast is repaired to 10M on the impact tile and 5M within range 2, plus decay until impact
@@ -240,6 +250,10 @@ expensive operations in frequently called code.
 ## Memory Schema (High-Level)
 
 - `Memory.rooms[roomName]` — room state, sources, defense status, threats
+- `INTEL[room].threatLevel` — live classification while hostiles are in the room. Clears on the
+  existing invader check once they leave (unchanged for remotes, pathing, and the market).
+- `INTEL[room]._tp` / `_tt` — peak level and the tick it was last confirmed. `readThreat` is
+  that peak falling linearly to 0 over 200 ticks. Deleted when the line reaches 0.
 - `room.memory._ed` / `_edT` — confirmed edge-dancer creep ids (comma-separated) and the tick that list was
   saved. The 25-tick presence bitmask stays on the room heap. Expired on the next hostile tick.
 - `Memory._hf` — username → 0..1. Share of melee heals that player's healers put on someone else
@@ -253,11 +267,16 @@ expensive operations in frequently called code.
 - `room.memory.forceRole` — optional sticky override (`core`/`frontier`/`launch`/`outpost`)
 - `Memory._banker.marketHub` — single market-desk room name (a core when any core exists)
 - `Memory._funnelRoom` — single RCL&lt;8 energy-sink room (sticky until 8 or attack)
+- `Memory._gclSink` / `room.memory.gclSink` — the funnel room while empire storages
+  are rich (about 650k average, or under 50k free). Cleared under 300k. RCL8 is
+  not a sink (15 energy/tick). A new claim becomes the sink once it is the funnel.
+  `lowPower` is cleared on this room so a full sink still feeds the controller.
+  Intel `commodityUntil` is the tick a seen deposit decays.
 - `room.memory.lowPower` — `1` while an RCL 8 room's storage and terminal are both near
   capacity. Enter: storage free under 100k and terminal free under 50k, energy at the
   operating target. Exit when either store opens past the next band (200k / 100k free),
-  or energy drops below that target. The funnel room never sets it. Remote miners and
-  haulers idle; the room does not replace that fleet or its shuttles.
+  or energy drops below that target. The funnel room and the GCL sink never set it.
+  Remote miners and haulers idle; the room does not replace that fleet or its shuttles.
 - `Memory._campaign` — sticky war campaign `{user, sector, rooms[], phase, focus, started, reason}`. One
   user + highway 10×10 until that cell is clear. Diplomacy still ranks `WAR_TARGETS`; high command
   prosecutes this object. `reason`: `manual` / `holdSector` / `worthy` / `opportunistic`. `phase`:
@@ -269,7 +288,9 @@ expensive operations in frequently called code.
   `cpu.byModule.*`, `cpu.heap`, `cpu.globalAge`, `empire.roles.*` /
   `rooms.<R>.roles.*`, `rooms.<R>.spawnUtil` / `spawnQueue`, `rclPct` / `rclEta`,
   `rooms.<R>.minerals.*` / `empire.minerals.*`, `rooms.<R>.defense.*`, `repairBacklog`,
-  `rooms.<R>.energySpend.*`, `empire.gclRate` / `gplRate`, `market.energyPrice` (history cache only).
+  `rooms.<R>.energySpend.*`, `empire.gclRate` / `gplRate`, `market.energyPrice` (history cache only),
+  `empire.gclSink` / `empire.gclSinkEnergy`, `rooms.<R>.gclSink` / `gclSinkEnergy`
+  (controller progress per tick, which is energy per tick below RCL8).
   `cpu.pathing.*` is the per-tick average over the stats window: PathFinder.search
   CPU and call counts (the existing cpuWatch wrap, including roomCallback),
   plus integer counters for cache hits/misses, native findRoute calls, stuck
@@ -308,6 +329,10 @@ expensive operations in frequently called code.
   mines stay. `Memory._cpuDrop` and `room.memory.cpuOverage` are still the
   reactive backstop.
 - `creep.memory` — role, target, squad info, working state, traffic data
+- `creep.memory._faultRetire` — set when a creep is being recycled after repeated
+  faults. Cleared if that recycle cannot run and the creep is suicided instead.
+- `creep.memory._reuseTo` — room name set when an idle creep is given a spawn
+  job in another room. Deleted on arrival. Heap would lose it on a global reset.
 - `creep.memory.idleMil` — tick a military creep was parked for reuse. Boosts stay
   on the body. Cleared when a combat spawn claims it. Not used for economy roles.
 - `Memory._idleMil` — names of those parked military creeps (cap 8).
@@ -706,6 +731,25 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   `generateSafeMode` lands and the room has 2 charges. The old remote-hauler
   check set `safemodeCheck` and acted for a single tick, so the walk never
   finished. Both stay off the hot path until a room actually needs them.
+- **2026-11-12** — Erroring creeps park instead of suiciding. The tenth throw
+  in a streak starts an exponential cooldown (16, 32, 64, 128). The role is
+  skipped until it ends, then retried; one throw after a cooldown parks again.
+  Suicide or recycle (owned room) only after four cooldowns still throw. Logs
+  stay on the first error, every fifth, and each park or retire. A clean tick
+  forgets the streak. Military used to wait for 50 throws. Room threat shown
+  to defenders, safe mode, towers, and wallers falls from the last peak to 0
+  over 200 ticks after hostiles leave, and snaps back the tick a hostile is
+  seen. Live `threatLevel` still clears for remotes and the market. Anchors
+  are `INTEL[room]._tp` and `_tt`.
+- **2026-11-12** — Idle reuse: before a spawn builds a new creep, an idle or
+  recycling creep of a compatible role can take the job when part counts,
+  boosts, and TTL (plains travel included) match. Defense, squads, and
+  operations are not taken. The list is a heap registry, not a scan of
+  every creep. `creep.memory._reuseTo` walks a reassigned creep to the job
+  room. A yield-sized miner or remote hauler stays on its source while that
+  assignment is live, including the burst sleep. A creep whose colony is in
+  low power stays there unless it is already recycling. A recycling body can
+  take a new job only when its part counts match the body `yieldPerCPU` would spawn.
 - **2026-11-12** — Per-room low-power mode. An RCL 8 room with storage free under
   100k and terminal free under 50k, and energy still at the operating target,
   sets `room.memory.lowPower`. It clears when either store opens to 200k / 100k
@@ -751,6 +795,18 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   `scoreTarget` prefers low storage+terminal energy, damaged ramparts, and a
   long safe-mode cooldown. Players who reinforce ramparts under an observed
   nuke are down-ranked in `scoreOffensiveNuke`.
+- **2026-11-12** — Deposit teams, factory chain margin, GCL sink. Each deposit
+  under the sector cooldown line keeps its own commodity team. The line is the
+  sector average plus a slack that is +10 at a full bucket and -10 at an empty
+  one, and it drops as the deposit ages. A resource stops at about 30k per
+  owned room. Teams cap at 1–4 with the bucket. The planner uses linear
+  distance on the existing auxiliary pass and does not search routes.
+  Factories score the whole commodity chain at cached asks, including
+  OPERATE_FACTORY ops, and run the best tier that factory level can produce.
+  No new market call. When storages average about 650k (or are nearly full),
+  the funnel room is the GCL sink and surplus keeps moving through the
+  existing terminal funnel. The sink is never RCL8. Segment 30 reports
+  `empire.gclSink` and `empire.gclSinkEnergy`.
 - **2026-11-12** — Tower habits and defender heat. In a room a squad is
   actually attacking, the leader samples that room's event log (one room
   per tick, every 4th tick, skipped only when the tick is already out of
