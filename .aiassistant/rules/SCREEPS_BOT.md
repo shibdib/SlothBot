@@ -474,6 +474,16 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   engine heuristic 1.2; combat, flee, tunnels, squads, and source-keeper
   rooms stay at 1. In-range creeps return before body weight and route hops.
   Path cache TTL is 250 ticks. Segment 30 `cpu.pathing` reports search CPU.
+- **2026-11-11** — Main-loop scheduler: parked economy creeps skip the idle
+  getter on 4 of 5 ticks; non-threat intel refreshes share 4 slots a tick;
+  the room planner stretches from every 5 ticks to every 10 when the tick is
+  already past 90% of the CPU limit (every 20 when over the limit or the
+  bucket is under 5000). Factories skip their scan while on cooldown if that
+  same pressure is on. Observers, labs, links, military creeps, and towers
+  are not gated. A bucket cooldown or pixel tick still runs towers.
+  `global._sched` counts idle skips, intel delays, flex skips, and find-cache
+  hits for the current tick. Unfiltered `room.find` results (not construction
+  sites) are reused for the rest of the tick.
 - **2026-11-11** — Path matrices keep the same costs. Structure stamps are a
   short hash instead of a sorted per-tile string, rebuilt once per room per
   tick. Obstacle sites still invalidate cached paths. Armed-hostile disks are
