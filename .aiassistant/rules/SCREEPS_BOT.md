@@ -599,6 +599,16 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   The controller link follows that spend and does not steer harvest into a
   leftover fat body. Haulers skip spawn and extension tiles the hub manager
   is standing on.
+- **2026-11-12** — Labs skip stop/retarget scans while every output lab is on
+  cooldown. A room that does not keep a boost (not a launch pad for combat T3,
+  not a core for the rest) stops once the empire holds that cutoff; a short
+  local batch still runs when a priority goal needs the precursor. Keepers
+  still fill their own cutoff. Factories that have filled their tier-0
+  commodity cook one higher recipe only when that batch pays at the same
+  cached ask the desk uses for a room with space (history mean plus half a
+  standard deviation, or the median when the mean is missing), capped at 1k.
+  No unboost: the standard lab stamp is entirely in reaction range, and a T3
+  unboost locks that lab for longer than remaking the refund.
 
 ---
 
