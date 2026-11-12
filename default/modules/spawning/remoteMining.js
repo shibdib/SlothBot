@@ -392,7 +392,7 @@ function nextHaulerCarryParts(have, targetCarry, carryParts, onRoads, level, rat
  * Regen is rate * walk * 2. Carry already on the road that covers that regen
  * does not get a second creep. The buffer is not a second creep.
  */
-function nextHaulerPays(have, rate, walk, targetCarry, carryParts, onRoads, level) {
+function nextHaulerPays(have, rate, walk, targetCarry, carryParts, onRoads, level, cpuEnergy) {
     if (!(carryParts > 0) || !(rate > 0) || !(walk > 0)) return false;
     const trip = walk * 2;
     const inFlight = rate * trip;
@@ -403,15 +403,16 @@ function nextHaulerPays(have, rate, walk, targetCarry, carryParts, onRoads, leve
     const minCarry = padHaulerMinCarry(level, onRoads);
     const work = ((level || 0) >= 7 && parts >= minCarry) ? 1 : 0;
     const gained = Math.min(parts * CARRY_CAPACITY, inFlight - have) / trip;
-    return gained > haulerUpkeepPerTick(parts, !!onRoads, work);
+    const price = haulerUpkeepPerTick(parts, !!onRoads, work) + (cpuEnergy > 0 ? cpuEnergy : 0);
+    return gained > price;
 }
 
 /** How many haulers pay for themselves, stopping once the buffered target fits. */
-function planHaulerCount(rate, walk, targetCarry, carryParts, onRoads, level) {
+function planHaulerCount(rate, walk, targetCarry, carryParts, onRoads, level, cpuEnergy) {
     let n = 0;
     let have = 0;
     while (n < 6) {
-        if (n > 0 && !nextHaulerPays(have, rate, walk, targetCarry, carryParts, onRoads, level)) break;
+        if (n > 0 && !nextHaulerPays(have, rate, walk, targetCarry, carryParts, onRoads, level, cpuEnergy)) break;
         const parts = nextHaulerCarryParts(have, targetCarry, carryParts, onRoads, level, rate, walk);
         if (!(parts > 0)) break;
         have += parts * CARRY_CAPACITY;
@@ -2207,6 +2208,10 @@ function pruneRoomRemoteTargets(colonyName, colonyRoom) {
         require('remoteCpu').maybeDropOne(colonyName);
     } catch (e) { /* cpu ledger is optional */
     }
+    try {
+        require('remoteBudget').dropUnchosen(colonyName);
+    } catch (e) { /* budget module is optional */
+    }
 }
 
 function worstFarRoomScore(colonyName, targets) {
@@ -2266,6 +2271,12 @@ function canIngestRemoteSource(colonyRoom, sourceEntry) {
         if (targets[i] && targets[i].source === sourceEntry.source) return true;
     }
     if (colonyHomeHaulBacklogged(colonyRoom)) return false;
+    if (!(isExitNeighbor(colonyName, remoteName) && !isKeeperYieldRoom(remoteName))) {
+        try {
+            if (!require('remoteBudget').admit(remoteName)) return false;
+        } catch (e) { /* budget is optional until the module loads */
+        }
+    }
     if (isExitNeighbor(colonyName, remoteName) || isKeeperYieldRoom(remoteName)) return true;
     for (let i = 0; i < targets.length; i++) {
         if (targets[i] && targets[i].room === remoteName) return true;

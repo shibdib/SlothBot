@@ -11,6 +11,8 @@ const {
     usableEnergyState,
     barrierEnergyState,
     barrierHitsTarget,
+    nukeDefenseStatus,
+    wallerNukePlan,
     spawnEnergyHungry
 } = require('spawnFlow');
 const {getCreepCount} = require('spawnCounts');
@@ -211,8 +213,11 @@ function resolveWallerNeed(room, barrierSites, spareIncome) {
     } catch (e) {
         allowsSeal = !!(room.controller && room.controller.level >= 6 && room.towers && room.towers.length);
     }
+    const nuke = nukeDefenseStatus(room);
+    const nukePlan = wallerNukePlan(nuke.short, nuke.eta, barrierEnergyState(room));
     if (!allowsSeal) {
-        return {wallerCount: 0, urgentWalls: false, pumping: false};
+        if (!nukePlan) return {wallerCount: 0, urgentWalls: false, pumping: false, nukeBand: null};
+        return {wallerCount: nukePlan.count, urgentWalls: true, pumping: false, nukeBand: nukePlan.band};
     }
     let missingSeal = false;
     try {
@@ -239,13 +244,15 @@ function resolveWallerNeed(room, barrierSites, spareIncome) {
     }
     if (spendState >= 2 && thin >= SECOND_WALLER_WORK) wallerCount = Math.max(wallerCount, 2);
     if (spendState >= 3 && thin > 0) wallerCount = Math.max(wallerCount, 2);
-    if (rcl < 8 && spendState < 2 && spareIncome < 10) {
+    if (rcl < 8 && spendState < 2 && spareIncome < 10 && !nukePlan) {
         wallerCount = Math.min(wallerCount, 1);
     }
+    if (nukePlan) wallerCount = Math.max(wallerCount, nukePlan.count);
     return {
         wallerCount,
-        urgentWalls: bootstrap || sealUnsafe,
+        urgentWalls: bootstrap || sealUnsafe || !!nukePlan,
         pumping: thin > 0 && spendState >= 2,
+        nukeBand: nukePlan ? nukePlan.band : null,
     };
 }
 
@@ -407,6 +414,13 @@ function essentialCreepQueue(room) {
     // Collapsed rooms need a truck before harvesters can land. Storage rooms
     // queue a hauler; pre-storage rooms have to spawn the drone first.
     if (recovery && droneCount < 1 && !getCreepCount(room, 'hauler')) droneCount = 1;
+    // A full room keeps one builder. The second road drone is the cut.
+    if (droneCount > 1 && !hasCriticalBuilds && !earlyRush) {
+        try {
+            if (require('module.lowPower').isOn(room)) droneCount = 1;
+        } catch (e) { /* optional */
+        }
+    }
     // Income creeps first while the room can only spend spawn regen — except
     // early rush, where drones *are* the income/build/upgrade crew.
     const dronePriority = ((recovery && !getCreepCount(room, 'drone') && !room.storage && !room.memory.protoStorage)
@@ -433,10 +447,12 @@ function essentialCreepQueue(room) {
     // -- Wallers --
     if (!recovery) {
         const tWall = Game.cpu.getUsed();
-        const {wallerCount, urgentWalls, pumping} = resolveWallerNeed(room, barrierSites, spareIncome);
+        const {wallerCount, urgentWalls, pumping, nukeBand} = resolveWallerNeed(room, barrierSites, spareIncome);
         mark('wall', tWall);
-        const wallerPriority = urgentWalls ? PRIORITIES.drone + 1
+        let wallerPriority = urgentWalls ? PRIORITIES.drone + 1
             : (pumping ? PRIORITIES.upgrader : PRIORITIES.remoteBuilder);
+        if (nukeBand === 'soon') wallerPriority = PRIORITIES.hauler;
+        else if (nukeBand === 'mid') wallerPriority = PRIORITIES.defender;
         queueRoleOrClear({
             room, role: 'waller',
             priority: wallerPriority,
@@ -506,7 +522,13 @@ function essentialCreepQueue(room) {
     // SH set left E57s11 with 1 miner, 2 full pads, and no shuttle.
     const sources = (room.sources && room.sources.length) || 0;
     clearRoomRoleQueue(room.name, 'shuttle');
-    if (sources) {
+    // Shuttles exist to empty pads into storage. A full room does not replace them.
+    let holdShuttles = false;
+    try {
+        holdShuttles = require('module.lowPower').isOn(room);
+    } catch (e) { /* optional */
+    }
+    if (sources && !holdShuttles) {
         const hubLink = liveLink(room.memory.hubLink);
         const controllerLink = liveLink(room.memory.controllerLink);
         const shShort = harvesterCount < sources;

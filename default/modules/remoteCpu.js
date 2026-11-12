@@ -392,6 +392,10 @@ function decisionThisTick() {
     return decision;
 }
 
+function underPressure() {
+    return pressureNow(bag());
+}
+
 function maybeDropOne(colonyName) {
     if (!colonyName || typeof Game === 'undefined') return null;
     const decision = decisionThisTick();
@@ -422,6 +426,7 @@ module.exports = {
     cpuUnderPressure,
     pickRemoteToDrop,
     maybeDropOne,
+    underPressure,
     cpuDropActive,
     exitNeighborOfOwned,
     PRESSURE_RATIO,

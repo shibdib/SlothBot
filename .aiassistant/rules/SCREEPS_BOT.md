@@ -178,9 +178,18 @@ Dynamic spawning driven by colony needs. Role-specific body compositions.
 
 Combination of tower focus, rampart planning, and active defensive creeps (`role.defender.js` style). Proper threat
 response and safe mode usage. Towers keep a 25-tick edge-dancer history and skip a border creep that keeps
-stepping out, unless the volley kills them before they leave or they are on a structure. Safe mode scores each
-tower's real falloff against the threats. While safe mode is up, rampart targets rise by what half the surplus
-energy can repair, and the operating reserve is left alone.
+stepping out, unless the volley kills them before they leave or they are on a structure. When several
+hostiles are in the room, non-kill scores get ±10% noise and a target whose hits are falling stays
+sticky for a few ticks. A player whose healers top someone else first is remembered in `Memory._hf`,
+and those full healers are focused. Towers above 650 energy sometimes split a short bait volley when
+the current target is not losing hits. A kill shot skips the noise, the sticky target, and the bait.
+Safe mode scores each tower's real falloff against the threats. While safe mode is up, rampart targets
+rise by what half the surplus energy can repair, and the operating reserve is left alone. While hostiles
+are in the room, ramparts record hits lost (`room.memory._rp`, sampled every 10 ticks). Wallers then
+prefer dug ramparts, weak tower coverage, and tiles by an exit, once the seal is above the safe floor.
+A rampart that has lost more than 50k hits gets one extra rampart on a buildable tile closer to storage.
+A nuke's blast is repaired to 10M on the impact tile and 5M within range 2, plus decay until impact
+and a margin when nukes stack. Wallers are spawned toward those tiles before impact.
 
 ### Combat (Duo & Quad)
 
@@ -233,10 +242,22 @@ expensive operations in frequently called code.
 - `Memory.rooms[roomName]` — room state, sources, defense status, threats
 - `room.memory._ed` / `_edT` — confirmed edge-dancer creep ids (comma-separated) and the tick that list was
   saved. The 25-tick presence bitmask stays on the room heap. Expired on the next hostile tick.
+- `Memory._hf` — username → 0..1. Share of melee heals that player's healers put on someone else
+  while they were full, instead of on themselves. Invaders are not stored. At 0.75 or above, towers
+  add a flat bonus to that player's full healers when another hostile is in range 3.
+- `room.memory._rp` — rampart id → `[hitsLost, tick, placed]`. Hits lost while hostiles are in the
+  room. Drops of 300 or less (decay) and 1M or more (a nuke landing) are ignored. `placed` is 1
+  after one inner rampart has been queued. Entries older than 20000 ticks are dropped. The hit
+  snapshot itself stays on the room heap and is cleared when the hostiles leave.
 - `room.memory.colonyProfile` — `{role, hull, hostileHops, pressure, launchEligible, forced, tick}`
 - `room.memory.forceRole` — optional sticky override (`core`/`frontier`/`launch`/`outpost`)
 - `Memory._banker.marketHub` — single market-desk room name (a core when any core exists)
 - `Memory._funnelRoom` — single RCL&lt;8 energy-sink room (sticky until 8 or attack)
+- `room.memory.lowPower` — `1` while an RCL 8 room's storage and terminal are both near
+  capacity. Enter: storage free under 100k and terminal free under 50k, energy at the
+  operating target. Exit when either store opens past the next band (200k / 100k free),
+  or energy drops below that target. The funnel room never sets it. Remote miners and
+  haulers idle; the room does not replace that fleet or its shuttles.
 - `Memory._campaign` — sticky war campaign `{user, sector, rooms[], phase, focus, started, reason}`. One
   user + highway 10×10 until that cell is clear. Diplomacy still ranks `WAR_TARGETS`; high command
   prosecutes this object. `reason`: `manual` / `holdSector` / `worthy` / `opportunistic`. `phase`:
@@ -244,7 +265,8 @@ expensive operations in frequently called code.
 - Segment 30 — Grafana / PandaScreeps stats JSON (`GRAFANA_STATS`, `module.grafana.js`). Numbers only;
   written every `GRAFANA_INTERVAL` ticks. Reserved: 0–3 intel, 69 path, 70 routes, 90 ally, 30 grafana,
   31 terminal transfers, 32 compact monitor (`GRAFANA_MONITOR_SEGMENT`). Ten active segments is the cap.
-  Extra keys (write tick): `cpu.byModule.*`, `cpu.heap`, `cpu.globalAge`, `empire.roles.*` /
+  Extra keys (write tick): `cpu.lowPower` (rooms in low-power mode), `rooms.<R>.lowPower`,
+  `cpu.byModule.*`, `cpu.heap`, `cpu.globalAge`, `empire.roles.*` /
   `rooms.<R>.roles.*`, `rooms.<R>.spawnUtil` / `spawnQueue`, `rclPct` / `rclEta`,
   `rooms.<R>.minerals.*` / `empire.minerals.*`, `rooms.<R>.defense.*`, `repairBacklog`,
   `rooms.<R>.energySpend.*`, `empire.gclRate` / `gplRate`, `market.energyPrice` (history cache only).
@@ -254,6 +276,9 @@ expensive operations in frequently called code.
   repaths, live matrix clones, in-range arrivals, fixed-haul hits /
   invalidations (`hauledPathHits`, `hauledPathInvalidations`), and squad
   attack matrix builds (`towerMatrix`, `breachMatrix`). No extra getUsed.
+  `cpu.remoteBudget`, `cpu.remoteCpu`, and `cpu.yieldPerCPU` are the fixed
+  empire remote budget, the CPU of the remotes that fit, and the energy per
+  CPU of the best remote that did not fit.
   Further: `events.*`, `rooms.<R>.alerts` / `empire.alerts`, hostiles, combat target
   progress/assigned/losses, expansion, labs/factory/power, terminal queues,
   remotes reserved/haulerUtil, `remotes.<room>.cpu` / `.energy` /
@@ -276,6 +301,12 @@ expensive operations in frequently called code.
   `energyState <= 1` (that upgrader is not fast-tracked). Payload stays under 9KB.
 - `Memory.noClaim` — room-name array; manual `abandonRoom` / abandon flag. Expansion will not auto-claim these. Remove
   flag or delete the entry to allow reclaim. Manual claim flags still work.
+- `Memory._remoteBudget` — empire remote CPU pick, refreshed about every 1000
+  ticks: `{tick, budget, used, yieldPerCPU, rooms[], closed}`. `rooms` is the
+  set that fit. `yieldPerCPU` sizes harvesters and the extra price on a second
+  hauler. `closed` blocks new far remotes until the next pass. Exit-neighbor
+  mines stay. `Memory._cpuDrop` and `room.memory.cpuOverage` are still the
+  reactive backstop.
 - `creep.memory` — role, target, squad info, working state, traffic data
 - `creep.memory.idleMil` — tick a military creep was parked for reuse. Boosts stay
   on the body. Cleared when a combat spawn claims it. Not used for economy roles.
@@ -670,6 +701,41 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   `generateSafeMode` lands and the room has 2 charges. The old remote-hauler
   check set `safemodeCheck` and acted for a single tick, so the walk never
   finished. Both stay off the hot path until a room actually needs them.
+- **2026-11-12** — Per-room low-power mode. An RCL 8 room with storage free under
+  100k and terminal free under 50k, and energy still at the operating target,
+  sets `room.memory.lowPower`. It clears when either store opens to 200k / 100k
+  free, or energy falls below that target. The funnel room never enters. Remote
+  miners and haulers idle (a haul still outside the colony is dropped). The
+  room stops replacing that fleet, its shuttles, and a second road drone.
+  Towers, the one hauler, safe-mode and breach jobs, labs, power, and the
+  terminal funnel keep running. Segment 30 counts the rooms at `cpu.lowPower`
+  and `rooms.<R>.lowPower`. A full room still leaves the empire remote budget,
+  burst miner sizing, and `cpu.remoteBudget` / `cpu.remoteCpu` / `cpu.yieldPerCPU`
+  in place for rooms that are not full.
+- **2026-11-12** — CPU-sized harvesters and an empire remote budget. Home and
+  remote miners trade body energy against harvest-intent CPU (`harvestCpu.js`),
+  so a buffered source runs about 15 WORK, empties in a burst, and sleeps until
+  regen. The container or link is the cap on that burst. One remote miner takes
+  both sources when the walks cost less than a second body. About every 1000
+  ticks, assigned remotes are ranked by measured energy per CPU and fill
+  `Memory._remoteBudget` (35% of the CPU limit, with hysteresis). The best
+  remote that does not fit sets `yieldPerCPU`, which sizes the miners and adds
+  an energy price on a second hauler. Segment 30 reports `cpu.remoteBudget`,
+  `cpu.remoteCpu`, and `cpu.yieldPerCPU`. `Memory._cpuDrop` and `cpuOverage`
+  still cut when the bucket is already falling.
+- **2026-11-12** — Tower focus is no longer a pure sort when more than one hostile is in the
+  room. Non-kill scores move ±10%. A target whose hits are falling stays selected unless
+  another score is 25% higher or a volley kills this tick. `Memory._hf` learns, per player,
+  whether their healers top someone else first, and those full healers are focused. Towers
+  with more than 650 energy can fire a 4-tick bait volley when the current target is not
+  losing hits; a kill shot is never baited and is never noised. While hostiles are present,
+  ramparts record hits lost every 10 ticks (`room.memory._rp`). Wallers rank dug ramparts,
+  weak tower coverage, and exit tiles above a quiet barrier once the seal is past the safe
+  floor. Losing more than 50k hits queues one rampart on a buildable tile closer to storage.
+  Blast tiles repair to 10M on the impact and 5M within range 2, plus decay until landing
+  and a stacked-nuke margin (100k per extra nuke, or 1% of current hits when that is larger).
+  Within 30k ticks of impact, wallers are sent at the short tiles and spawned ahead of
+  ordinary economy work.
 - **2026-11-12** — Combat adapt. One escalation level per target (`esc`), shared by
   every source room and kept on intel after the op ends. A 1.1x / 1.5x / 2x
   combat-part gap makes the next roomDenial or stronghold wave larger (tower
