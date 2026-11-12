@@ -375,6 +375,11 @@ expensive operations in frequently called code.
   walking ghodium to the controller until `safeModeAvailable` is 2.
   `creep.memory.safemodeCheck` is set with the job so the one-tick remote
   hauler attempt does not start a second withdraw.
+- `Memory._twr` — compact tower habits `{p:{player:"closest,last,healers,hold,n"}, r:{room:same}}`.
+  Integers are 0–100 except `n` (samples, max 99). `hold` near 0 means they
+  stop shooting to heal a damaged defender. Heap keeps the live averages,
+  the last shot id, and the rampart-defender heatmap (not written here).
+  Capped at 6 players and 8 rooms. Flushed every 100 ticks.
 - Creep names — `{rolePrefix}{rcl}{100-999}` (unique 3-char role codes in `ROLE_NAME_PREFIX`; not operation). Collision
   retry in `generateCreepName`.
 - Squad/memory coordination for duos and quads
@@ -802,6 +807,17 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   the funnel room is the GCL sink and surplus keeps moving through the
   existing terminal funnel. The sink is never RCL8. Segment 30 reports
   `empire.gclSink` and `empire.gclSinkEnergy`.
+- **2026-11-12** — Tower habits and defender heat. In a room a squad is
+  actually attacking, the leader samples that room's event log (one room
+  per tick, every 4th tick, skipped only when the tick is already out of
+  CPU) and learns whether those towers shoot the closest creep, stick to
+  the last target, prefer healers, or hold fire while a damaged defender
+  could be healed. The same habit is kept per player (`Memory._twr`) so
+  the next room starts from that prior. Duos and quads pre-heal the
+  predicted creep; `canTankLiveTowers` discounts the other bodies.
+  Retreat still uses the full tower dump. A sparse heap heatmap of
+  defenders standing on ramparts decays and, once it crosses a band, adds
+  cost to the breach tiles they cover so the squad opens a quieter gap.
 
 ---
 

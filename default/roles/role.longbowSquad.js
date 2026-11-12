@@ -37,6 +37,7 @@ const {isBumperCandidate, yieldOccupant} = require("pathTraffic");
 const {squadCanTankTowerDumps, squadSurvivesIncoming, getSiegeTowerDamage} = require("bodySiegeBoosts");
 const idleMilitary = require("spawnIdleMilitary");
 const {getShibSquadMove, clearShibSquadMove} = require("pathUtils");
+const attackIntel = require("pathAttackIntel");
 
 const stagingCache = {}; // creepId → {x, y, tick, roomName}
 const musterCache = {}; // roomName → {x, y, tick}
@@ -194,6 +195,8 @@ class RoleLongbowSquad {
     }
 
     housekeeping() {
+        // Leader (or a solo) only. Followers read the same heap prediction.
+        this.observeTowerHabits();
         const waitFor = this.creep.memory.misc && this.creep.memory.misc.waitFor;
         if (!(waitFor > 1) && this.creep.fightFromRampart()) return true;
         this.creep.formSquad();
@@ -203,12 +206,87 @@ class RoleLongbowSquad {
             // holdForWave so bind/commit/abort can fire while bodies sit at labs.
             if (!(waitFor > 1) || this.isSquadCommitted(this.creep)) return true;
         }
-        if (this.shouldPreHeal(this.creep) && this.creep.hasActiveBodyparts(HEAL)) {
-            this.creep.heal(this.creep);
-        } else {
-            this.creep.healInRange(this.room.hostileCreeps.length || this.room.hostileStructures.length);
-        }
+        this.healSquad(this.creep);
         return false;
+    }
+
+    // One observer per squad. Event-log reads stay inside observeAttackRoom.
+    observeTowerHabits() {
+        const creep = this.creep;
+        if (creep.memory.groupLeader && !creep.memory.leader) return;
+        const dest = creep.memory && creep.memory.destination;
+        if (!dest) return;
+        const room = Game.rooms[dest];
+        if (!room) return;
+        const squad = this.squadForWave(creep);
+        let engaged = creep.pos.roomName === dest;
+        for (let i = 0; i < squad.length && !engaged; i++) {
+            const member = squad[i];
+            if (member && member.pos && member.pos.roomName === dest) engaged = true;
+        }
+        if (!engaged && this.onDestFacingExit(creep, dest)) engaged = true;
+        if (!engaged) return;
+        attackIntel.observeAttackRoom(room, this.habitFriendlies(dest));
+    }
+
+    habitFriendlies(dest) {
+        const room = dest && Game.rooms[dest];
+        // Combat builds this list anyway. Don't force the lodash scan just to aim.
+        if (room && room._friendlyCreeps && room._friendlyCreeps.length) return room._friendlyCreeps;
+        const squad = this.squadForWave(this.creep);
+        const out = [];
+        for (let i = 0; i < squad.length; i++) {
+            const member = squad[i];
+            if (member && member.pos && member.pos.roomName === dest) out.push(member);
+        }
+        return out;
+    }
+
+    // Confident tower habit only. Null keeps the exit self-heal and healInRange.
+    predictedTowerTarget(creep) {
+        const dest = creep.memory && creep.memory.destination;
+        if (!dest || !Game.rooms[dest]) return null;
+        if (creep.pos.roomName !== dest && !this.onDestFacingExit(creep, dest)) return null;
+        return attackIntel.predictTowerTarget(Game.rooms[dest], this.habitFriendlies(dest));
+    }
+
+    // Close heal does not consume the ranged-attack slot. A pure healer at
+    // range 2–3 may rangedHeal; a ranged body leaves that shot alone.
+    preHealFocus(creep, focus) {
+        if (!focus || !focus.pos || !creep.hasActiveBodyparts(HEAL)) return false;
+        if (focus.pos.roomName !== creep.pos.roomName) return false;
+        const range = creep.pos.getRangeTo(focus);
+        if (range > 3) return false;
+        if (range <= 1) {
+            creep.heal(focus);
+            creep._closePreHeal = true;
+            return true;
+        }
+        if (creep.hasActiveBodyparts(RANGED_ATTACK)) return false;
+        creep.rangedHeal(focus);
+        return true;
+    }
+
+    // Duos and quads share this. A confident habit pre-heals that creep even
+    // at full hits; the exit self-heal remains when the habit is unknown.
+    healSquad(creep) {
+        const focus = this.predictedTowerTarget(creep);
+        if (focus && this.preHealFocus(creep, focus)) return;
+        if (this.shouldPreHeal(creep) && creep.hasActiveBodyparts(HEAL)) {
+            creep.heal(creep);
+            creep._closePreHeal = true;
+            return;
+        }
+        creep.healInRange(this.room.hostileCreeps.length || this.room.hostileStructures.length);
+    }
+
+    // 1 until a habit is confident. Retreat does not use this.
+    towerShare(member) {
+        const dest = this.creep.memory && this.creep.memory.destination;
+        if (!dest || !member || !member.pos || member.pos.roomName !== dest) return 1;
+        const room = Game.rooms[dest];
+        if (!room) return 1;
+        return attackIntel.towerDamageShare(room, member, this.habitFriendlies(dest));
     }
 
     shouldAttemptBoost() {
@@ -2560,7 +2638,7 @@ class RoleLongbowSquad {
                     rangedHeal: ap.rangedHeal || 0,
                     toughHits: toughHits,
                     toughMod: ap.damageMultiplier || 1,
-                    dump: this.liveTowerDumpAt(c.pos, towers)
+                    dump: this.liveTowerDumpAt(c.pos, towers) * this.towerShare(c)
                 });
             }
             // Hottest tile used to be paired with the smallest tough pool, so a
@@ -3469,7 +3547,9 @@ class RoleLongbowSquad {
         // both overwrites the heal. Close heal() is a separate slot and doesn't
         // conflict, so we only need to bail when healInRange queued rangedHeal.
         // A picked breach target still gets the shot — that's why we're parked.
-        if (creep.hasActiveBodyparts(HEAL) && !creep.memory.quadWiden && this.healInRangeWouldRangedHeal(creep)) return;
+        // A close pre-heal already spent heal(), so rangedAttack is still free.
+        if (creep.hasActiveBodyparts(HEAL) && !creep.memory.quadWiden && !creep._closePreHeal
+            && this.healInRangeWouldRangedHeal(creep)) return;
 
         // Expected mass-attack damage per RANGED_ATTACK part vs focused (10 per part if target in range)
         let expectedMass = 0;
@@ -3751,6 +3831,7 @@ class RoleLongbowSquad {
     // Raw tower damage this body should plan for. In the room, that is the
     // tile it is standing on. Still outside, it is the coldest 2×2 anchor
     // (the path the squad will take), or the intel close-dump with no vision.
+    // Worst case on purpose: tower habits discount canTankLiveTowers, not a retreat.
     forecastTowerRaw(creep, member) {
         const dest = creep.memory && creep.memory.destination;
         if (!dest) return 0;

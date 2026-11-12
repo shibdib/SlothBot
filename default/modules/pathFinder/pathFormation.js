@@ -10,6 +10,7 @@
 
 
 const {MATRIX_CACHE, notePath} = require('pathState');
+const attackIntel = require('pathAttackIntel');
 
 const {hashStructures, applyLookObstaclesToMatrix, lookObstacleHash} = require('pathUtils');
 const {skAvoidCenters, SK_BLOCK_RANGE, SK_BLOCK_COST, SK_EXIT_COST} = require('pathMatrix');
@@ -1022,17 +1023,34 @@ function dilateBreachCosts(barrier, vectors, terrain) {
     return costs;
 }
 
+// Defender heat is banded, so a creep shifting on the same rampart does not
+// rebuild the hit grid or redilate. Only barrier tiles pick up the extra.
+function barrierWithGuard(barrier, room) {
+    const extra = attackIntel.guardCoverageCosts(room);
+    if (!extra) return barrier;
+    const out = new Uint16Array(barrier);
+    for (let i = 0; i < 2500; i++) {
+        const add = extra[i];
+        if (!add || !out[i] || out[i] >= BARRIER_HARD) continue;
+        const sum = out[i] + add;
+        out[i] = sum > 65000 ? 65000 : sum;
+    }
+    return out;
+}
+
 function breachCostsFor(room, creep, orientation, squadSize) {
     const dps = squadAttackDps(creep);
     if (!(dps > 0)) return null;
     const row = ensureBreachTicks(room, dps);
     if (!row || !row.barrier) return null;
-    const foot = attackFootprint(orientation, squadSize);
+    const guardKey = attackIntel.guardBandKey(room);
+    const foot = attackFootprint(orientation, squadSize) + (guardKey ? '|' + guardKey : '');
     if (row.breachByFoot[foot]) return row.breachByFoot[foot];
     let terrain = null;
     if (typeof room.getTerrain === 'function') terrain = room.getTerrain();
     else if (Game.map && typeof Game.map.getRoomTerrain === 'function') terrain = Game.map.getRoomTerrain(room.name);
-    const costs = dilateBreachCosts(row.barrier, getFormationVectors(orientation, squadSize), terrain);
+    const barrier = guardKey ? barrierWithGuard(row.barrier, room) : row.barrier;
+    const costs = dilateBreachCosts(barrier, getFormationVectors(orientation, squadSize), terrain);
     row.breachByFoot[foot] = costs;
     return costs;
 }
