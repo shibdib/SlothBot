@@ -15,7 +15,7 @@
 const profiler = require('tools.profiler');
 const {
     roomCanFillNuker, roomCanAffordNukerEnergy, roomCanProcessPower, noteNukerEnergyDeposit,
-    RCL8_CONTROLLER_LINK_MIN, towerFillFloor,
+    towerFillFloor, rcl8HubShouldStage,
 } = require('spawnFlow');
 const RoleLabTech = require('role.labTech');
 const {hubManagerNeedsBiggerBody} = require('bodyEconomic');
@@ -316,10 +316,11 @@ class RoleHubManager {
         if (!controllerLink || !controllerLink.store) return false;
         const cEnergy = controllerLink.store[RESOURCE_ENERGY] || 0;
         const rcl = (this.room.controller && this.room.controller.level) || this.room.level || 0;
-        // 1 WORK at RCL8 cannot drain the bank. Leaving the hub link empty here
-        // used to starve the controller on a full storage, because this creep
-        // runs before link transfers and used to withdraw the hub every tick.
-        if (rcl >= 8) return cEnergy < RCL8_CONTROLLER_LINK_MIN;
+        // Maintenance is the downgrade drip. Surplus GCL spend stages until the
+        // link is half full, then this creep goes back to spawn and warehouse.
+        // Leaving the hub link empty used to starve the controller on a full
+        // storage, because this creep runs before link transfers.
+        if (rcl >= 8) return rcl8HubShouldStage(this.room, cEnergy);
         if ((this.room.energyState || 0) >= 2) {
             // Stockpile dump. Spare is often negative while we burn the pile;
             // that is the point. Keep the hub charged so the link can forward.

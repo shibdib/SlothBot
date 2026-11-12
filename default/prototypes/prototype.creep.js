@@ -46,7 +46,7 @@ const {
     barrierHitsTarget,
 } = require('spawnFlow');
 const {isOptionalSiegeBoost} = require('bodySiegeBoosts');
-const {hasLiveHubManager} = require('spawnHub');
+const {hasLiveHubManager, haulerEnergyStructures} = require('spawnHub');
 
 const exitTileCache = {};
 
@@ -160,7 +160,9 @@ function haulerShouldFillNuker(room) {
 }
 
 function computeHaulerNeedsStockpileEnergy(room) {
-    if (hungryFillIndex(room)) return true;
+    // Hub-adjacent spawn/extensions belong to the hub manager. Pulling storage
+    // for those tiles makes the hauler withdraw and dump back into storage.
+    if (haulerEnergyStructures(room, hungrySpawnEnergy(room)).length) return true;
     if (lowestTowerUnder(room, towerFillFloor(room))) return true;
 
     const storageEnergy = room.storage ? (room.storage.store[RESOURCE_ENERGY] || 0) : 0;
@@ -1391,7 +1393,7 @@ Creep.prototype.haulerDelivery = function () {
         }
     }
 
-    let targets = hungrySpawnEnergy(this.room);
+    let targets = haulerEnergyStructures(this.room, hungrySpawnEnergy(this.room));
     const allLabs = this.room.labs || [];
 
     if (targets.length) {

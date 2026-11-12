@@ -583,6 +583,12 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   Banks past the 8-room highway sweep under 2000 power are not launched.
   Operators deposit ops at 90% carry and stop generating once the room holds
   2000 and the creep is half full. `test/powerPlan.test.js` covers the math.
+- **2026-11-12** — Economy spawn: one RCL8 upgrader stays 1 WORK while any room is
+  still the RCL funnel. With no funnel and liquid energy above the operating
+  buffer, that same creep sizes WORK to spare income, capped at 15/tick.
+  The controller link follows that spend and does not steer harvest into a
+  leftover fat body. Haulers skip spawn and extension tiles the hub manager
+  is standing on.
 
 ---
 
