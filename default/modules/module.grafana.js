@@ -1428,6 +1428,13 @@ function collect() {
     if (heapMb != null) cpuOut.heap = heapMb;
     const pathing = pathingOut(win);
     if (pathing) cpuOut.pathing = pathing;
+    try {
+        const budget = require('remoteBudget').stats();
+        cpuOut.remoteBudget = round1(budget.budget);
+        cpuOut.remoteCpu = round1(budget.used);
+        cpuOut.yieldPerCPU = round1(budget.yieldPerCPU);
+    } catch (e) { /* budget module optional */
+    }
 
     const market = {
         credits: num(Game.market && Game.market.credits),

@@ -16,7 +16,8 @@ const {
     haulerExpiringSoon,
     roomNeedsSpawnReboot,
     roomInSpawnRecovery,
-    recoverySpawnEnergy
+    recoverySpawnEnergy,
+    maxBodyNonMoveParts,
 } = require('bodyHelpers');
 const {remoteBuildersNeeded, colonyNeedsRoadWork} = require('planGeomRoads');
 const remoteMining = require('remoteMining');
@@ -141,12 +142,27 @@ function queuedHarvesterForSource(colonyName, sourceId) {
         if (!entry || entry.role !== 'remoteHarvester') continue;
         if (entry.assignment === sourceId) return true;
         if (entry.other && entry.other.source === sourceId) return true;
+        if (entry.other && entry.other.pair === sourceId) return true;
+    }
+    return false;
+}
+
+function liveDoubleCovers(colonyName, sourceId) {
+    if (!colonyName || !sourceId) return false;
+    scanColonyRemoteCreeps();
+    const scan = colonyRemoteCreepScan[colonyName];
+    const harvesters = scan && scan.harvesters;
+    if (!harvesters) return false;
+    for (let i = 0; i < harvesters.length; i++) {
+        const other = harvesters[i].memory && harvesters[i].memory.other;
+        if (other && other.pair === sourceId) return true;
     }
     return false;
 }
 
 function sourceNeedsHarvester(colonyName, sourceId, destRoom) {
     if (queuedHarvesterForSource(colonyName, sourceId)) return false;
+    if (liveDoubleCovers(colonyName, sourceId)) return false;
     const live = getCreepCount(undefined, 'remoteHarvester', destRoom, undefined, undefined, sourceId);
     if (live > 1) return false;
     if (live === 1) return creepExpiringSoon(undefined, 'remoteHarvester', destRoom, undefined, colonyName, sourceId);
@@ -248,6 +264,15 @@ function sourceHaulTally(opts) {
     return tallySourceHaulers(assignedHaulers, queuedCarry, queuedHaulers, scoopEnergy, properMin);
 }
 
+/** Energy/tick a second hauler must clear on top of its body, from yieldPerCPU. */
+function haulCpuPrice() {
+    try {
+        return require('harvestCpu').haulerCpuPrice(require('remoteBudget').yieldPerCpu());
+    } catch (e) {
+        return 0;
+    }
+}
+
 /** True when this source still needs a body. Capacity is the need; maxHaulers is the cap. */
 function sourceNeedsHaulerSpawn(opts) {
     const {
@@ -264,13 +289,13 @@ function sourceNeedsHaulerSpawn(opts) {
     if (replacing && staffed >= maxHaulers) staffed = maxHaulers - 1;
     if (staffed >= maxHaulers) return false;
     const paid = (rate > 0 && walk > 0)
-        ? remoteMining.planHaulerCount(rate, walk, targetCapacity, maxCarryPerHauler, !!onRoads, level || 0)
+        ? remoteMining.planHaulerCount(rate, walk, targetCapacity, maxCarryPerHauler, !!onRoads, level || 0, haulCpuPrice())
         : 1;
     // Paper coverage stops the spawn. A full pad (urgent) gets one body past
     // the fleet that pays for itself, then the cap stops the chain.
     if (tally.have >= targetCapacity && !(urgent && tally.slots <= paid) && !replacing) return false;
     if (padBuilt && tally.slots > 0 && !replacing && rate > 0 && walk > 0
-        && !remoteMining.nextHaulerPays(tally.have, rate, walk, targetCapacity, maxCarryPerHauler, onRoads, level)) {
+        && !remoteMining.nextHaulerPays(tally.have, rate, walk, targetCapacity, maxCarryPerHauler, onRoads, level, haulCpuPrice())) {
         if (!urgent || tally.slots > paid) return false;
     }
     if (slots > allowed) return staffed === 0;
@@ -1066,13 +1091,65 @@ function handleRemoteHarvesters(room) {
             ? PRIORITIES.adjacentRemoteHarvester
             : PRIORITIES.remoteHarvester;
         const skRoom = remoteMining.skGuardRoom(room.name, pick.room);
+        const partner = doubleHarvestPartner(room, pick);
         queueCreepIfNeeded({
             room, role: 'remoteHarvester', priority,
             numberNeeded: 1, destination: pick.room,
             assignment: pick.source,
-            other: {source: pick.source, score: pick.score, skRoom: skRoom || undefined}
+            other: {
+                source: pick.source,
+                score: pick.score,
+                skRoom: skRoom || undefined,
+                pair: partner ? partner.source : undefined,
+                double: partner ? 1 : undefined,
+            }
         });
     }
+}
+
+function doubleHarvestPartner(room, sourceEntry) {
+    if (!room || !sourceEntry || !sourceEntry.source || !sourceEntry.room) return null;
+    if (remoteMining.isKeeperYieldRoom(sourceEntry.room)) return null;
+    const targets = ROOM_REMOTE_TARGETS[room.name] || [];
+    let mate = null;
+    for (let i = 0; i < targets.length; i++) {
+        const s = targets[i];
+        if (!s || s.room !== sourceEntry.room || s.source === sourceEntry.source) continue;
+        if (mate) return null;
+        mate = s;
+    }
+    if (!mate || !mate.source) return null;
+    if (!remoteSourcePadBuilt(sourceEntry.source) || !remoteSourcePadBuilt(mate.source)) return null;
+    const a = Game.getObjectById(sourceEntry.source);
+    const b = Game.getObjectById(mate.source);
+    if (!a || !b || !a.pos || !b.pos || a.pos.roomName !== b.pos.roomName) return null;
+    const gap = Math.max(Math.abs(a.pos.x - b.pos.x), Math.abs(a.pos.y - b.pos.y));
+    if (!(gap > 0)) return null;
+    let yieldPerCpu = 0;
+    try { yieldPerCpu = require('remoteBudget').yieldPerCpu() || 0; } catch (e) { yieldPerCpu = 0; }
+    if (!(yieldPerCpu > 0)) return null;
+    const intel = INTEL[sourceEntry.room];
+    const keeper = remoteMining.isKeeperYieldRoom(sourceEntry.room);
+    const energy = keeper ? SOURCE_ENERGY_KEEPER_CAPACITY
+        : ((intel && intel.reservation === MY_USERNAME) || room.level >= 4)
+            ? SOURCE_ENERGY_CAPACITY : SOURCE_ENERGY_NEUTRAL_CAPACITY;
+    const roads = routeHasBuiltRoads(room.name, sourceEntry.room);
+    const moveRatio = roads ? 0.5 : 1;
+    const pad = (typeof CONTAINER_CAPACITY === 'number' && CONTAINER_CAPACITY) || 2000;
+    const harvestCpu = require('harvestCpu');
+    const cap = harvestCpu.bufferWorkCap(energy, pad, HARVEST_POWER, ENERGY_REGEN_TIME);
+    const nonMove = maxBodyNonMoveParts(roads);
+    if (!harvestCpu.doubleHarvestPays({
+        yieldPerCpu: yieldPerCpu,
+        sourceEnergy: energy,
+        gap: gap,
+        moveRatio: moveRatio,
+        maxWork: cap > 0 ? Math.min(nonMove - 1, cap) : nonMove - 1,
+        harvestPower: HARVEST_POWER,
+        regenTime: ENERGY_REGEN_TIME,
+        life: CREEP_LIFE_TIME,
+    })) return null;
+    return mate;
 }
 
 let colonyRemoteCreepScanTick = -1;
@@ -1130,17 +1207,24 @@ function handleRemoteHaulers(room) {
         const harvester = scan.harvesters[i];
         // A miner still walking out of the colony does not justify a fleet.
         if (!remoteMining.harvesterCoversSource(harvester)) continue;
-        const sourceId = harvester.memory.other && harvester.memory.other.source;
+        const other = harvester.memory.other || {};
         const dest = harvester.memory.destination;
-        if (!sourceId || !dest || !keep.has(sourceId) || seenKeep.has(sourceId)) continue;
-        seenKeep.add(sourceId);
-        const destIntel = INTEL[dest];
-        const keeperYield = remoteMining.isKeeperYieldRoom(dest) || !!(destIntel && destIntel.sk);
-        allowed += maxHaulersForSource(room, dest, keeperYield, sourceId);
-        rankBySource.set(sourceId, remoteHarvesterRank(room, {
-            room: dest,
-            score: (harvester.memory.other && harvester.memory.other.score) || 0,
-        }));
+        if (!other.source || !dest) continue;
+        const ids = [other.source];
+        if (other.pair && keep.has(other.pair)) ids.push(other.pair);
+        for (let k = 0; k < ids.length; k++) {
+            const sourceId = ids[k];
+            if (!keep.has(sourceId) || seenKeep.has(sourceId)) continue;
+            seenKeep.add(sourceId);
+            const destIntel = INTEL[dest];
+            const keeperYield = remoteMining.isKeeperYieldRoom(dest) || !!(destIntel && destIntel.sk);
+            allowed += maxHaulersForSource(room, dest, keeperYield, sourceId);
+            const listed = srcById.get(sourceId);
+            rankBySource.set(sourceId, remoteHarvesterRank(room, {
+                room: dest,
+                score: (listed && listed.score) || other.score || 0,
+            }));
+        }
     }
     const live = getCreepCount(undefined, 'remoteHauler', undefined, undefined, room.name);
     const queued = countQueuedHaulers(room.name);
@@ -1159,7 +1243,13 @@ function handleRemoteHaulers(room) {
         const guard = remoteMining.skGuardRoom(room.name, dest)
             || (harvester.memory.other && harvester.memory.other.skRoom);
         if (guard && !hasSkAttackerCoverage(guard)) continue;
-        const sourceId = harvester.memory.other.source;
+        const primary = harvester.memory.other && harvester.memory.other.source;
+        const ids = [];
+        if (primary) ids.push(primary);
+        const pair = harvester.memory.other && harvester.memory.other.pair;
+        if (pair && pair !== primary && keep.has(pair)) ids.push(pair);
+        for (let s = 0; s < ids.length; s++) {
+        const sourceId = ids[s];
         if (!sourceId || seen.has(sourceId)) continue;
         seen.add(sourceId);
         const allHaulers = scan.haulersBySource[sourceId] || [];
@@ -1169,7 +1259,7 @@ function handleRemoteHaulers(room) {
             if (haulerExpiringSoon(allHaulers[i], dest)) expiring++;
             else assignedHaulers.push(allHaulers[i]);
         }
-        let targetCapacity = harvester.memory.other.haulingRequired;
+        let targetCapacity = sourceId === primary ? harvester.memory.other.haulingRequired : 0;
         if (!targetCapacity) {
             const srcInfo = srcById.get(sourceId);
             const power = harvester.getActiveBodyparts
@@ -1191,7 +1281,7 @@ function handleRemoteHaulers(room) {
         const minCarryPerHauler = remoteHaulerMinCarry(room.level, onRoads, padBuilt);
         const haulOther = harvester.memory.other || {};
         const srcInfo = srcById.get(sourceId);
-        const walk = haulOther.haulingWalk || remoteMining.haulWalkTicks(
+        const walk = (sourceId === primary && haulOther.haulingWalk) || remoteMining.haulWalkTicks(
             room.name, dest, (srcInfo && srcInfo.score) || haulOther.score || 0);
         let rate = haulOther.harvestRate;
         if (!(rate > 0) && walk > 0 && targetCapacity > 0) {
@@ -1242,6 +1332,7 @@ function handleRemoteHaulers(room) {
             if (!added) break;
             slots++;
             plan = queuedHaulPlan(room.name, sourceId, padBuilt, maxCarryPerHauler, minCarryPerHauler);
+        }
         }
     }
 }

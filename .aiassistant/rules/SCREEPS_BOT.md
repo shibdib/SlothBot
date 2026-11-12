@@ -260,6 +260,9 @@ expensive operations in frequently called code.
   repaths, live matrix clones, in-range arrivals, fixed-haul hits /
   invalidations (`hauledPathHits`, `hauledPathInvalidations`), and squad
   attack matrix builds (`towerMatrix`, `breachMatrix`). No extra getUsed.
+  `cpu.remoteBudget`, `cpu.remoteCpu`, and `cpu.yieldPerCPU` are the fixed
+  empire remote budget, the CPU of the remotes that fit, and the energy per
+  CPU of the best remote that did not fit.
   Further: `events.*`, `rooms.<R>.alerts` / `empire.alerts`, hostiles, combat target
   progress/assigned/losses, expansion, labs/factory/power, terminal queues,
   remotes reserved/haulerUtil, `remotes.<room>.cpu` / `.energy` /
@@ -282,6 +285,12 @@ expensive operations in frequently called code.
   `energyState <= 1` (that upgrader is not fast-tracked). Payload stays under 9KB.
 - `Memory.noClaim` — room-name array; manual `abandonRoom` / abandon flag. Expansion will not auto-claim these. Remove
   flag or delete the entry to allow reclaim. Manual claim flags still work.
+- `Memory._remoteBudget` — empire remote CPU pick, refreshed about every 1000
+  ticks: `{tick, budget, used, yieldPerCPU, rooms[], closed}`. `rooms` is the
+  set that fit. `yieldPerCPU` sizes harvesters and the extra price on a second
+  hauler. `closed` blocks new far remotes until the next pass. Exit-neighbor
+  mines stay. `Memory._cpuDrop` and `room.memory.cpuOverage` are still the
+  reactive backstop.
 - `creep.memory` — role, target, squad info, working state, traffic data
 - `creep.memory.squadBreach` — id of the wall or rampart a squad path is
   waiting to break. Cleared when the step is open. Tower and breach cost
@@ -672,7 +681,20 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   room stops replacing that fleet, its shuttles, and a second road drone.
   Towers, the one hauler, safe-mode and breach jobs, labs, power, and the
   terminal funnel keep running. Segment 30 counts the rooms at `cpu.lowPower`
-  and `rooms.<R>.lowPower`.
+  and `rooms.<R>.lowPower`. A full room still leaves the empire remote budget,
+  burst miner sizing, and `cpu.remoteBudget` / `cpu.remoteCpu` / `cpu.yieldPerCPU`
+  in place for rooms that are not full.
+- **2026-11-12** — CPU-sized harvesters and an empire remote budget. Home and
+  remote miners trade body energy against harvest-intent CPU (`harvestCpu.js`),
+  so a buffered source runs about 15 WORK, empties in a burst, and sleeps until
+  regen. The container or link is the cap on that burst. One remote miner takes
+  both sources when the walks cost less than a second body. About every 1000
+  ticks, assigned remotes are ranked by measured energy per CPU and fill
+  `Memory._remoteBudget` (35% of the CPU limit, with hysteresis). The best
+  remote that does not fit sets `yieldPerCPU`, which sizes the miners and adds
+  an energy price on a second hauler. Segment 30 reports `cpu.remoteBudget`,
+  `cpu.remoteCpu`, and `cpu.yieldPerCPU`. `Memory._cpuDrop` and `cpuOverage`
+  still cut when the bucket is already falling.
 
 ---
 
