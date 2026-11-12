@@ -330,6 +330,20 @@ expensive operations in frequently called code.
   `memory.other.source`; `haul` counts haulers by `memory.other.remoteRoom`. `lastSp` is
   omitted until a spawn has been seen busy. RCL8 does not raise `noUpgrader` while
   `energyState <= 1` (that upgrader is not fast-tracked). Payload stays under 9KB.
+  `sg` is the siege flight recorder, one object per destination (at most 8). Omitted
+  when empty. Fields, all optional: `op`, `formed` / `formedT` (wave committed),
+  `launch` (tick the squad left the form room), `arrive` / `ttl` (first tick in the
+  destination, and TTL then), `boost` (weakest tier on the wave: `h1t3m0r3` is LO
+  heal, XGHO2 tough, plain move, XKHO2 ranged; letters `h t m a r w`, digit 0–3),
+  `hps` / `inc` (squad heal and tower damage at the leader's tile), `dmg` (damage
+  dealt, from the room event log), `idle` (`forming`, `renew`, `boostWait`,
+  `moveBlocked`, `cannotTank`), `dead` (up to 4 `room:x,y`), `deadN`, `fail` /
+  `failN` (last body-generation reason, e.g. `no heal boost in E37S16`). Death
+  lists and idle counts are dropped before room health if the JSON would pass 9KB.
+- `Memory._slog` — the same siege rows, so a global reset does not wipe the last
+  reason. Updated when the reason, a wave, a launch, an arrival, or a death
+  changes, and on the segment 32 write. Idle ticks and damage stay on the heap
+  between those writes. Not a combat decision.
 - `Memory.noClaim` — room-name array; manual `abandonRoom` / abandon flag. Expansion will not auto-claim these. Remove
   flag or delete the entry to allow reclaim. Manual claim flags still work.
 - `Memory._remoteBudget` — empire remote CPU pick, refreshed about every 1000
@@ -877,6 +891,15 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   target. Invader cores L0–L2 stay a duo for two waves; L3 does not promote;
   L4+ keeps the tower duo/quad and four waves. `empire.offensiveGatedRooms`
   and `empire.denialBackoff` are on segment 30.
+- **2026-11-12** — Siege flight recorder. Each room-denial or stronghold
+  destination keeps a compact log: waves formed, launch tick, TTL on arrival,
+  actual boost tiers, heal versus tower damage at the leader's tile, damage
+  dealt, idle ticks (`forming`, `renew`, `boostWait`, `moveBlocked`,
+  `cannotTank`), and death positions. A body that cannot be built records the
+  reason (`no heal boost in E37S16`, `no tough boost in E37S16`, `heal does
+  not fit`, `not enough energy for heal in E37S16`). Segment 32 key `sg`,
+  mirrored in `Memory._slog`. No spawn, movement, or targeting change.
+  `test/siege-log-harness.js`.
 
 ---
 

@@ -48,6 +48,12 @@ module.exports.cleanup = function () {
                         require('offensiveGate').noteRouteLoss(deadMem);
                     } catch (e) { /* ignore */
                     }
+                    if (deadMem.operation === 'roomDenial' || deadMem.operation === 'stronghold') {
+                        try {
+                            require('siegeLog').noteDeath(name, deadMem);
+                        } catch (e) { /* ignore */
+                        }
+                    }
                     if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS) {
                         try {
                             require('module.grafana').noteCreepDeath(deadMem);

@@ -86,6 +86,9 @@ class RoleSiegeDuo {
     }
 
     performRoleActions() {
+        try {
+            require('siegeLog').rememberCreep(this.creep);
+        } catch (e) { /* recorder must not change the walk */ }
         if (this.housekeeping()) return;
         if (!this.creep.memory.partner) return this.handleSolo();
         // Paired — clear any solo-timer carried over from the unpaired window.
@@ -363,6 +366,11 @@ class RoleSiegeDuo {
         if (!dest || creep.room.name !== dest) return;
         creep.memory.siegeWaveRecorded = true;
         require('hcTargets').recordSiegeWave(dest);
+        try {
+            const log = require('siegeLog');
+            const bodies = creep.body ? [creep.body] : [];
+            log.noteArrival(dest, op, creep.ticksToLive || 0, log.boostCode(bodies));
+        } catch (e) { /* recorder must not change the walk */ }
     }
 
     isPartnerNearby(partner, leader) {
