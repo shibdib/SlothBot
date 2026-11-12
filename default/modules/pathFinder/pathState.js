@@ -45,6 +45,8 @@ const PATH_TICKS = {
     stuckRepaths: 0,
     matrixClones: 0,
     arrived: 0,
+    hauledPathHits: 0,
+    hauledPathInvalidations: 0,
 };
 if (typeof global !== 'undefined') global._pathTicks = PATH_TICKS;
 
@@ -58,6 +60,8 @@ function notePath(field) {
         PATH_TICKS.stuckRepaths = 0;
         PATH_TICKS.matrixClones = 0;
         PATH_TICKS.arrived = 0;
+        PATH_TICKS.hauledPathHits = 0;
+        PATH_TICKS.hauledPathInvalidations = 0;
     }
     PATH_TICKS[field]++;
 }

@@ -178,6 +178,8 @@ function pathingSnapshot() {
         stuckRepaths: extra ? extra.stuckRepaths : 0,
         matrixClones: extra ? extra.matrixClones : 0,
         arrived: extra ? extra.arrived : 0,
+        hauledPathHits: extra ? extra.hauledPathHits : 0,
+        hauledPathInvalidations: extra ? extra.hauledPathInvalidations : 0,
     };
 }
 

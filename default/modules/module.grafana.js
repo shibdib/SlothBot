@@ -103,6 +103,8 @@ function pathingOut(win) {
         stuckRepaths: avg(p.stuckRepaths),
         matrixClones: avg(p.matrixClones),
         arrived: avg(p.arrived),
+        hauledPathHits: avg(p.hauledPathHits),
+        hauledPathInvalidations: avg(p.hauledPathInvalidations),
     };
 }
 
@@ -160,6 +162,7 @@ function emptyPathing() {
         n: 0, searchCpu: 0, searches: 0, ops: 0, incomplete: 0, skipped: 0,
         cacheHits: 0, cacheMisses: 0, routeHits: 0, routeFinds: 0,
         stuckRepaths: 0, matrixClones: 0, arrived: 0,
+        hauledPathHits: 0, hauledPathInvalidations: 0,
     };
 }
 
@@ -285,6 +288,8 @@ function sample() {
         p.stuckRepaths += snap.stuckRepaths || 0;
         p.matrixClones += snap.matrixClones || 0;
         p.arrived += snap.arrived || 0;
+        p.hauledPathHits += snap.hauledPathHits || 0;
+        p.hauledPathInvalidations += snap.hauledPathInvalidations || 0;
     } catch (e) { /* boot */
     }
 
@@ -1070,6 +1075,11 @@ function collectRemote(roomName) {
     const intel = (typeof INTEL !== 'undefined' && INTEL[roomName]) || {};
     const ticks = reservationTicks(roomName);
     const pot = snap.harvestPot;
+    let cpuStat = null;
+    try {
+        cpuStat = require('remoteCpu').statsFor(roomName);
+    } catch (e) { /* boot */
+    }
     return {
         income: round1(snap.income),
         expense: round1(snap.expense),
@@ -1079,6 +1089,9 @@ function collectRemote(roomName) {
         reserved: ticks > 0 ? 1 : 0,
         reservationTicks: ticks,
         haulerUtil: pot > 0 ? Math.max(0, Math.min(100, round1(100 * snap.income / pot))) : 0,
+        cpu: cpuStat ? cpuStat.cpu : 0,
+        energy: cpuStat ? cpuStat.energy : 0,
+        energyPerCpu: cpuStat ? cpuStat.energyPerCpu : 0,
     };
 }
 

@@ -238,10 +238,13 @@ expensive operations in frequently called code.
   `cpu.pathing.*` is the per-tick average over the stats window: PathFinder.search
   CPU and call counts (the existing cpuWatch wrap, including roomCallback),
   plus integer counters for cache hits/misses, native findRoute calls, stuck
-  repaths, live matrix clones, and in-range arrivals. No extra getUsed.
+  repaths, live matrix clones, in-range arrivals, and fixed-haul hits /
+  invalidations (`hauledPathHits`, `hauledPathInvalidations`). No extra getUsed.
   Further: `events.*`, `rooms.<R>.alerts` / `empire.alerts`, hostiles, combat target
   progress/assigned/losses, expansion, labs/factory/power, terminal queues,
-  remotes reserved/haulerUtil, `trade.*`, `allies.*`, `requests.*`, `market.book` /
+  remotes reserved/haulerUtil, `remotes.<room>.cpu` / `.energy` /
+  `.energyPerCpu` (creep CPU, net of amortized spawn, over a long window),
+  `trade.*`, `allies.*`, `requests.*`, `market.book` /
   `dealsToday` / `prices` (cached history). Player and resource keys sanitized to `[A-Za-z0-9_]`.
   Lifetime trade totals live in `Memory._grafana` (last transactionId + counters).
 - Segment 31 — JSON array of terminal transfers since the last stats write (`GRAFANA_TRANSFER_SEGMENT`, default 31).
@@ -260,6 +263,12 @@ expensive operations in frequently called code.
 - `Memory.noClaim` — room-name array; manual `abandonRoom` / abandon flag. Expansion will not auto-claim these. Remove
   flag or delete the entry to allow reclaim. Manual claim flags still work.
 - `creep.memory` — role, target, squad info, working state, traffic data
+- `Memory._cpuDrop` — `{roomName: untilTick}` far remotes dropped for poor
+  energy per CPU. Spawn skips them and haulers/miners recycle. Cleared after
+  CPU pressure has been gone for 500 ticks. Not the manual `avoidRemotes` list.
+- `Memory._haul` — compact storage-to-source haul paths (`dirs~origin~rooms~hash`),
+  mirrored on the heap. Invalid when the route's road/rampart/wall hash changes,
+  or a keeper, stronghold, or hostile shows up, or the hauler is stuck.
 - Creep names — `{rolePrefix}{rcl}{100-999}` (unique 3-char role codes in `ROLE_NAME_PREFIX`; not operation). Collision
   retry in `generateCreepName`.
 - Squad/memory coordination for duos and quads
@@ -524,7 +533,19 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   out-healed targets that are not touching a structure. Nuke flee is checked
   every tick once impact is inside 200 ticks. Heal stops once the deficit is
   covered.
+- **2026-11-12** — Remote CPU on segment 30 (`remotes.<room>.cpu`, `.energy`,
+  `.energyPerCpu`). `.cpu` is creep role time for that remote. `.energy` is
+  harvest rate minus spawn energy spread over the creep's life. Far remotes
+  under `REMOTE_CPU_DROP_RATIO` of the empire median drop only while average
+  CPU is above 90% of the limit or the bucket is under 5000, after an
+  800-tick hysteresis, and never when they share an exit with an owned room.
+  Remote haulers reuse a heap-cached storage-to-source path (`cpu.pathing`
+  `hauledPathHits` / `hauledPathInvalidations`) and fall back when roads,
+  ramparts, walls, keepers, strongholds, hostiles, or a stuck hauler invalidate
+  it. Stuck creeps repath with 50% chance after 2 ticks and always after 3;
+  squads and tunnels keep the old path. Shared cost matrices copy on the first
+  write instead of cloning when nothing paints.
 
 ---
 
-**Last updated:** 2026-11-11
+**Last updated:** 2026-11-12

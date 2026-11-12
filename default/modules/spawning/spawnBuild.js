@@ -409,6 +409,9 @@ function spawnQueuedCreep(room, availableSpawn, queuedBuild, body) {
             global.bumpEnergyExpense(mil ? 'military' : 'spawn', availableSpawn.room.name, cost);
             if (global.noteEnergySpawn) global.noteEnergySpawn(role, availableSpawn.room.name, cost, mil);
         }
+        if (cost > 0 && typeof noteRemoteSpawn === 'function') {
+            noteRemoteSpawn(spawnOpts.memory, cost);
+        }
         if (neededBoosts || (misc && misc.boosts)) {
             preReserveBoostLab(availableSpawn.room, name, neededBoosts, body, role, misc);
         }

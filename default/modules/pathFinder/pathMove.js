@@ -434,6 +434,19 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
         }
     }
 
+    // Traveler: after 2 ticks on the same tile, repath half the time, and
+    // always on the third. Squads and tunnels keep the slower around-creeps
+    // path so a blocked quad step is not thrown away.
+    if (pathState && pathState.path && pathState.path.length
+        && shouldTravelerRepath(pathState.pathPosTime || 0, Math.random(), creep, options)) {
+        notePath('stuckRepaths');
+        delete pathState.path;
+        delete pathState.pathPos;
+        pathState.pathPosTime = 0;
+        options.ignoreCreeps = false;
+        options.useCache = false;
+    }
+
     // PathFinder around creeps only after local bump/swap/step-around has failed.
     if (pathState.pathPosTime >= STATE_REPATH) {
         if (creepBumping(creep, pathState, options)) {
@@ -1087,6 +1100,18 @@ executePath = profiler.registerFN(executePath, 'shibMove.executePath');
 shibPath = profiler.registerFN(shibPath, 'shibMove.shibPath');
 creepBumping = profiler.registerFN(creepBumping, 'shibMove.creepBumping');
 
+// roll is Math.random() in the mover. Stuck 2 repaths when roll < 0.5.
+// Stuck 3+ always repaths. Squads and tunnel digs do not.
+function shouldTravelerRepath(stuck, roll, creep, options) {
+    if (options && (options.tunnel || options.squad)) return false;
+    const mem = creep && creep.memory;
+    if (mem && (mem.grouped || (mem.squadMembers && mem.squadMembers.length))) return false;
+    if (creep && isSquadCreep(creep)) return false;
+    if (!(stuck >= 2)) return false;
+    if (stuck >= 3) return true;
+    return roll < 0.5;
+}
+
 module.exports = {
     shibMove,
     executePath,
@@ -1094,4 +1119,5 @@ module.exports = {
     shibPath,
     creepBumping,
     searchHeuristic,
+    shouldTravelerRepath,
 };
