@@ -11,19 +11,21 @@
 
 const HEAL_WAVE = 2000;
 const HOLD_TICKS = 3000;
-const WAVE = {tough: 1000, heal: 2000, attack: 1000, ranged_attack: 1000, move: 1500};
+const WAVE = {tough: 1000, heal: 2000, attack: 1000, ranged_attack: 1000, work: 1000, move: 1500};
 const MELEE = ['tough', 'heal', 'attack', 'move'];
 const RANGED = ['tough', 'heal', 'ranged_attack', 'move'];
+const DISMANTLE = ['tough', 'heal', 'work', 'move'];
 const T3 = {
     tough: 'XGHO2',
     heal: 'XLHO2',
     attack: 'XUH2O',
     ranged_attack: 'XKHO2',
+    work: 'XZH2O',
     move: 'XZHO2',
 };
 
 function waveNeed(loadout, waitFor) {
-    const parts = loadout === 'melee' ? MELEE : RANGED;
+    const parts = loadout === 'melee' ? MELEE : (loadout === 'dismantle' ? DISMANTLE : RANGED);
     const scale = Math.max(1, waitFor || 1) / 4;
     const need = {};
     for (let i = 0; i < parts.length; i++) {

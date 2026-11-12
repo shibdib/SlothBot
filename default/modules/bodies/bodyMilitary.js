@@ -3,6 +3,7 @@
  */
 
 const {getSiegeDuoUnpaired} = require('bodyHelpers');
+const {wantHealerBody, combatFill} = require('siegeSquad');
 const {
     toughMulti,
     getMaxSiegeCombatBudget,
@@ -118,8 +119,14 @@ function squadLoadout(gen) {
 }
 
 function buildLongbowSquad(gen) {
-    if (squadLoadout(gen) === 'melee') return buildSiegeDuo(gen);
+    const load = squadLoadout(gen);
+    if (load === 'melee' || load === 'dismantle') return buildSiegeDuo(gen);
     return buildLongbowFamily(gen);
+}
+
+function fillBoosted(moveFactor, tough, count) {
+    if (!(moveFactor > 1) || !(count > 0)) return count;
+    return combatFill(getMaxSiegeCombatBudget(moveFactor), tough, count);
 }
 
 function buildLongbowFamily(gen) {
@@ -210,7 +217,7 @@ function buildSiegeDuo(gen) {
     // pairs so heal is pooled (exposure 0.5). Exposure 2 used to size the
     // healer for two stacked bodies and failed to build at RCL 6–7.
     const healExposure = 2 / Math.max(2, waitFor);
-    let tough, toughData, attack, heal;
+    let tough, toughData, attack, heal, work;
 
     const committed = liveWaveMoveBoost(gen, waitFor);
     const moveData = committed || checkForNeededMove(gen, waitFor);
@@ -218,7 +225,9 @@ function buildSiegeDuo(gen) {
     const moveShare = BODYPART_COST[MOVE] / moveFactor;
 
     const attackSlots = Math.max(1, Math.floor(waitFor / 2));
-    if (unpairedAttackers < attackSlots && unpairedAttackers <= unpairedHealers) {
+    const dismantle = squadLoadout(gen) === 'dismantle';
+    const weaponPart = dismantle ? BODYPART_COST[WORK] : BODYPART_COST[ATTACK];
+    if (!wantHealerBody(unpairedAttackers, unpairedHealers, waitFor) && unpairedAttackers < attackSlots) {
         if (wantsListedBoost(gen, TOUGH)) {
             const desiredTough = checkForNeededTough(gen, 1, false, moveFactor);
             if (desiredTough.boost && desiredTough.count) {
@@ -228,8 +237,11 @@ function buildSiegeDuo(gen) {
             }
         }
         const toughEnergy = (tough || 0) * (BODYPART_COST[TOUGH] + moveShare);
-        attack = Math.floor((gen.energyAmount - toughEnergy) / (BODYPART_COST[ATTACK] + moveShare)) || 1;
-        attack = Math.min(attack, getMaxSiegeCombatBudget(moveFactor) - (tough || 0));
+        let weapon = Math.floor((gen.energyAmount - toughEnergy) / (weaponPart + moveShare)) || 1;
+        weapon = Math.min(weapon, getMaxSiegeCombatBudget(moveFactor) - (tough || 0));
+        weapon = fillBoosted(moveFactor, tough, weapon);
+        if (dismantle) work = weapon;
+        else attack = weapon;
     } else {
         const siegeDamage = getSiegeTowerDamage(INTEL[dest]);
         if (wantsHealBoost(gen) && siegeDamage) {
@@ -257,13 +269,14 @@ function buildSiegeDuo(gen) {
             heal = Math.min(heal, 6);
             if (wantsHealBoost(gen)) pinAvailableHealBoost(gen, heal);
         }
+        if (heal) heal = fillBoosted(moveFactor, tough, heal);
     }
     if (moveData.boost && gen.creepInfo) {
         if (!gen.creepInfo.neededBoosts) gen.creepInfo.neededBoosts = {};
         gen.creepInfo.neededBoosts.moveBoost = moveData.boost;
         gen.creepInfo.neededBoosts.moveFactor = moveFactor;
     }
-    return {tough, toughData, attack, heal, moveFactor};
+    return {tough, toughData, attack, work, heal, moveFactor};
 }
 
 const builders = {

@@ -661,7 +661,8 @@ function isMeleeSquadCreep(c) {
     if (!c || !c.memory) return false;
     const role = c.memory.oldRole || c.memory.role;
     if (role === 'siegeDuo') return true;
-    return role === 'longbowSquad' && c.memory.misc && c.memory.misc.loadout === 'melee';
+    const load = c.memory.misc && c.memory.misc.loadout;
+    return role === 'longbowSquad' && (load === 'melee' || load === 'dismantle');
 }
 
 function meleeStillForming(c) {
@@ -685,7 +686,8 @@ function getSiegeDuoUnpaired(dest) {
         // later spawn a healer, and longbow melee never sets memory.partner.
         if (c.memory.role === 'siegeDuo' && c.memory.partner && Game.getObjectById(c.memory.partner)) continue;
         if (!meleeStillForming(c)) continue;
-        if (creepBodyHas(c, ATTACK)) unpairedAttackers++;
+        const weapon = creepBodyHas(c, ATTACK) || (creepBodyHas(c, WORK) && !creepBodyHas(c, HEAL));
+        if (weapon) unpairedAttackers++;
         else if (creepBodyHas(c, HEAL)) unpairedHealers++;
     }
 

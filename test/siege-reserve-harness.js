@@ -22,6 +22,8 @@ function testReservation() {
     assert(duo.XLHO2 === 1000 && duo.XGHO2 === 500 && duo.XUH2O === 500 && duo.XZHO2 === 750, 'a duo reserves half of a four-body wave, got ' + JSON.stringify(duo));
     const quad = plan.waveNeed('ranged', 4);
     assert(quad.XLHO2 === 2000 && quad.XKHO2 === 1000 && !quad.XUH2O, 'a ranged quad reserves a full wave of ranged boosts, got ' + JSON.stringify(quad));
+    const dismantle = plan.waveNeed('dismantle', 4);
+    assert(dismantle.XZH2O === 1000 && dismantle.XZHO2 === 1500 && dismantle.XLHO2 === 2000 && !dismantle.XUH2O, 'a dismantle quad reserves work and move, not attack, got ' + JSON.stringify(dismantle));
 
     const rooms = [
         {name: 'E37S16', launch: 0, dist: 1},
