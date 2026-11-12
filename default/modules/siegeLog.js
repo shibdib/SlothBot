@@ -90,6 +90,7 @@ function blank(op) {
         deadN: 0,
         fail: '',
         failN: 0,
+        abort: '',
         seen: 0,
     };
 }
@@ -108,6 +109,7 @@ function copyRow(row) {
     out.deadN = row.deadN || 0;
     out.fail = row.fail || '';
     out.failN = row.failN || 0;
+    out.abort = row.abort || '';
     out.seen = row.seen || 0;
     if (row.idle) {
         out.idle = {};
@@ -235,7 +237,8 @@ function noteBodyFail(dest, op, reason) {
     const changed = row.fail !== text;
     row.fail = text;
     row.failN = Math.min(9999, (row.failN || 0) + 1);
-    touch(changed);
+    // The stall abort reads this count. Keep the 20th failure across a reset.
+    touch(changed || row.failN === 20);
 }
 
 function noteFormed(dest, op, tick, boost) {
@@ -325,6 +328,22 @@ function rememberCreep(creep) {
     remember(creep.name, creep.pos.roomName, creep.pos.x, creep.pos.y);
 }
 
+function bodyFailCount(dest) {
+    ensureLoaded();
+    const row = dest && bag[dest];
+    return (row && row.failN) || 0;
+}
+
+function noteAbort(dest, op, reason) {
+    if (!dest || !reason) return;
+    const row = ensure(dest, op);
+    if (!row) return;
+    const text = String(reason).slice(0, 16);
+    if (row.abort === text) return;
+    row.abort = text;
+    touch(true);
+}
+
 function noteDeath(name, memRow) {
     if (!memRow) return;
     const op = memRow.operation;
@@ -380,6 +399,7 @@ function present(row) {
     put('deadN', row.deadN);
     put('fail', row.fail);
     put('failN', row.failN);
+    put('abort', row.abort);
     if (row.idle) {
         const idle = {};
         let m = 0;
@@ -434,6 +454,8 @@ module.exports = {
     boostCode,
     sumDamage,
     noteBodyFail,
+    bodyFailCount,
+    noteAbort,
     noteFormed,
     noteLaunch,
     noteArrival,

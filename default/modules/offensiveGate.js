@@ -8,7 +8,9 @@
  * spend the whole queue on squads.
  *
  * A siege that loses creeps and never lands a wave backs off. The delay
- * doubles each retry. An L2 invader core stays a duo.
+ * doubles each retry. A siege that never launches a wave within 3000 ticks,
+ * or whose body generation fails 20 times, uses the same backoff. An L2
+ * invader core stays a duo.
  */
 
 'use strict';
@@ -16,6 +18,8 @@
 const ENERGY_FLOOR = 150000;
 const SPAWN_CAP = 1;
 const LOSS_ABORT = 8;
+const STALL_TICKS = 3000;
+const BODY_FAIL_ABORT = 20;
 const BACKOFF_BASE = 1500;
 const BACKOFF_CAP = 24000;
 const SPREAD_PENALTY = 5;
@@ -177,13 +181,36 @@ function applyCoreWaveLimit(operation, plan) {
     return operation.waveLimit;
 }
 
+function siegeLaunched(op) {
+    if (!op) return false;
+    if ((op.waves || 0) > 0 || op.lastWave || op.launchTick) return true;
+    return false;
+}
+
+// '' while the siege should keep trying. 'losses' is the 8-death abort.
+// 'stall' is no launch within STALL_TICKS of op.tick. 'body' is repeated
+// body-generation failure. A launched wave is none of these.
+function siegeAbortReason(op, now) {
+    if (!op || op.manual) return '';
+    if (op.type !== 'roomDenial' && op.type !== 'stronghold') return '';
+    if (op.nukeLaunched) return '';
+    if (op.dDay && op.dDay > (now || 0)) return '';
+    if (siegeLaunched(op)) return '';
+    if ((op.routeLosses || 0) >= LOSS_ABORT) return 'losses';
+    if ((op.bodyFails || 0) >= BODY_FAIL_ABORT) return 'body';
+    const started = op.tick || 0;
+    if (started > 0 && (now || 0) - started >= STALL_TICKS) return 'stall';
+    return '';
+}
+
 function shouldAbortSiege(op, now) {
-    if (!op || op.manual) return false;
-    if (op.type !== 'roomDenial' && op.type !== 'stronghold') return false;
-    if (op.nukeLaunched) return false;
-    if (op.dDay && op.dDay > (now || 0)) return false;
-    if ((op.waves || 0) > 0) return false;
-    return (op.routeLosses || 0) >= LOSS_ABORT;
+    return !!siegeAbortReason(op, now);
+}
+
+// A room-denial that never launched can keep stripping remotes. Losses and
+// strongholds still delete. hasRemote is the caller's neighbor check.
+function downgradeStall(reason, type, hasRemote) {
+    return (reason === 'stall' || reason === 'body') && type === 'roomDenial' && !!hasRemote;
 }
 
 function nextDenialDelay(prev) {
@@ -206,12 +233,18 @@ function applyDenialBackoff(intel, now, losses, waves) {
     return {delay: delay, until: until, losses: losses || 0, waves: waves || 0};
 }
 
+function tagDenialWhy(intel, why) {
+    if (!intel || !why) return;
+    intel.denialWhy = why;
+}
+
 function clearDenialBackoff(intel) {
     if (!intel) return;
     delete intel.denialUntil;
     delete intel.denialStep;
     delete intel.denialLosses;
     delete intel.denialWaves;
+    delete intel.denialWhy;
 }
 
 function noteRouteLoss(mem) {
@@ -229,6 +262,8 @@ module.exports = {
     ENERGY_FLOOR: ENERGY_FLOOR,
     SPAWN_CAP: SPAWN_CAP,
     LOSS_ABORT: LOSS_ABORT,
+    STALL_TICKS: STALL_TICKS,
+    BODY_FAIL_ABORT: BODY_FAIL_ABORT,
     BACKOFF_BASE: BACKOFF_BASE,
     BACKOFF_CAP: BACKOFF_CAP,
     SPREAD_PENALTY: SPREAD_PENALTY,
@@ -244,7 +279,11 @@ module.exports = {
     offensiveSpawnBusy: offensiveSpawnBusy,
     coreSquadPlan: coreSquadPlan,
     applyCoreWaveLimit: applyCoreWaveLimit,
+    siegeLaunched: siegeLaunched,
+    siegeAbortReason: siegeAbortReason,
     shouldAbortSiege: shouldAbortSiege,
+    downgradeStall: downgradeStall,
+    tagDenialWhy: tagDenialWhy,
     nextDenialDelay: nextDenialDelay,
     applyDenialBackoff: applyDenialBackoff,
     clearDenialBackoff: clearDenialBackoff,

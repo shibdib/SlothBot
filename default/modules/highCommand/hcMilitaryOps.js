@@ -501,4 +501,5 @@ module.exports = {
     militaryOperations,
     canLaunchNewRoomDenial,
     tryOpenSectorCrush,
+    roomHasRemote,
 };

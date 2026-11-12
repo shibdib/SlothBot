@@ -338,7 +338,8 @@ expensive operations in frequently called code.
   `hps` / `inc` (squad heal and tower damage at the leader's tile), `dmg` (damage
   dealt, from the room event log), `idle` (`forming`, `renew`, `boostWait`,
   `moveBlocked`, `cannotTank`), `dead` (up to 4 `room:x,y`), `deadN`, `fail` /
-  `failN` (last body-generation reason, e.g. `no heal boost in E37S16`). Death
+  `failN` (last body-generation reason, e.g. `no heal boost in E37S16`),
+  `abort` (`losses`, `stall`, or `body` once the op is dropped or downgraded). Death
   lists and idle counts are dropped before room health if the JSON would pass 9KB.
 - `Memory._slog` — the same siege rows, so a global reset does not wipe the last
   reason. Updated when the reason, a wave, a launch, an arrival, or a death
@@ -375,10 +376,20 @@ expensive operations in frequently called code.
 - `Memory.targetRooms[room].routeLosses` — creeps that died on a room-denial or
   stronghold before a wave was recorded in the destination. Eight with zero
   waves aborts the op.
-- `INTEL[room].denialUntil` / `denialStep` — tick the no-wave abort may be
-  retried, and the delay used last time (1500, then double, cap 24000).
-  Cleared when a wave lands. `Memory._denial[room]` is `{u, l, w, s}` for the
-  same cooldown so segment 30 does not walk intel.
+- `Memory.targetRooms[room].launchTick` — tick a room-denial or stronghold
+  squad left its form room. Set once. With `waves` / `lastWave`, it means the
+  siege launched and the stall abort does not apply.
+- `Memory.targetRooms[room].bodyFails` — how many times siege body generation
+  failed for that destination. Copied from the flight recorder when high
+  command checks the op. Twenty with no launch aborts it.
+- `INTEL[room].denialUntil` / `denialStep` / `denialWhy` — tick the no-wave
+  abort may be retried, the delay used last time (1500, then double, cap
+  24000), and why (`losses`, `stall` = no launch in 3000 ticks, `body` = 20
+  body-generation failures). Cleared when a wave lands.
+  `Memory._denial[room]` is `{u, l, w, s}` for the same cooldown so segment 30
+  does not walk intel. A room-denial stall with an unowned neighbor becomes
+  `remoteDenial` instead of deleting the op. The waiting incomplete wave
+  recycles.
 - `INTEL[room].invaderCoreLevel` — invader core level while the core is up.
   L0–L2 squads stay a duo for two waves. L3 does not promote. L4+ keeps the
   tower duo/quad and stops at four waves.
@@ -900,6 +911,15 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   not fit`, `not enough energy for heal in E37S16`). Segment 32 key `sg`,
   mirrored in `Memory._slog`. No spawn, movement, or targeting change.
   `test/siege-log-harness.js`.
+- **2026-11-12** — Siege stall abort. A room-denial or stronghold that has not
+  launched a wave aborts on the same backoff as eight route losses when it is
+  3000 ticks old, or when body generation has failed 20 times. A launched
+  wave (`waves`, `lastWave`, or `launchTick`) is left alone. Manual, nuke, and
+  pre-impact ops are left alone. A room-denial with an unowned neighbor
+  becomes remote denial; otherwise the op is deleted. `INTEL.denialWhy` is
+  `stall`, `body`, or `losses`. The queued siege bodies are dropped. An
+  incomplete wave at home recycles instead of parking. Segment 32 `sg.abort`
+  records the reason. `test/energy-offense-harness.js`.
 
 ---
 

@@ -23,6 +23,26 @@ const {tryOffensiveNuke, offensiveNukePossible, beginNukeFollowUp, hasPendingNuk
 const offensiveGate = require('offensiveGate');
 const {tryQueueClaimMission} = require('module.expansion');
 
+function abortPhrase(why, outcome) {
+    const delay = outcome && outcome.delay;
+    if (why === 'body') return `body generation failed 20 times. Backoff ${delay}.`;
+    if (why === 'stall') return `no wave in 3000 ticks. Backoff ${delay}.`;
+    const losses = outcome && outcome.losses || 0;
+    return `${losses} losses and no wave landed. Backoff ${delay}.`;
+}
+
+function dropSiegeQueue(key) {
+    try {
+        const queue = require('spawnQueue');
+        queue.clearOpQueueRole('longbowSquad', key, 'roomDenial');
+        queue.clearOpQueueRole('longbow', key, 'roomDenial');
+        queue.clearOpQueueRole('siegeDuo', key, 'roomDenial');
+        queue.clearOpQueueRole('longbowSquad', key, 'stronghold');
+        queue.clearOpQueueRole('longbow', key, 'stronghold');
+    } catch (e) { /* queue optional at boot */
+    }
+}
+
 function manageMilitary() {
     if (!Memory.targetRooms || !_.size(Memory.targetRooms)) return;
 
@@ -52,22 +72,66 @@ function manageMilitary() {
         let staleMulti = 1;
         const nukePending = hasPendingNuke(target);
 
-        if (!nukePending && offensiveGate.shouldAbortSiege(target, Game.time)) {
-            let intel = typeof INTEL !== 'undefined' ? INTEL[key] : null;
-            if (!intel && typeof INTEL !== 'undefined') intel = INTEL[key] = {name: key};
-            const outcome = offensiveGate.applyDenialBackoff(
-                intel,
-                Game.time,
-                target.routeLosses || 0,
-                target.waves || 0
-            );
-            if (!Memory._denial) Memory._denial = {};
-            Memory._denial[key] = {u: outcome.until, l: outcome.losses, w: outcome.waves, s: outcome.delay};
-            log.a(`Canceling ${type} in ${roomLink(key)} — ${outcome.losses} losses and no wave landed. Backoff ${outcome.delay}.`, 'HIGH COMMAND: ');
-            stampOperationCooldown(key, target, true);
-            if (type === 'roomDenial') notifySiegeEnd(key, 'NO_WAVE', target);
-            delete Memory.targetRooms[key];
-            continue;
+        if (!nukePending && (type === 'roomDenial' || type === 'stronghold')) {
+            let fails = target.bodyFails || 0;
+            try {
+                const counted = require('siegeLog').bodyFailCount(key) || 0;
+                if (counted > fails) {
+                    target.bodyFails = counted;
+                    fails = counted;
+                }
+            } catch (e) { /* recorder optional */
+            }
+            const why = offensiveGate.siegeAbortReason(target, Game.time);
+            if (why) {
+                let intel = typeof INTEL !== 'undefined' ? INTEL[key] : null;
+                if (!intel && typeof INTEL !== 'undefined') intel = INTEL[key] = {name: key};
+                const outcome = offensiveGate.applyDenialBackoff(
+                    intel,
+                    Game.time,
+                    target.routeLosses || 0,
+                    target.waves || 0
+                );
+                offensiveGate.tagDenialWhy(intel, why);
+                if (!Memory._denial) Memory._denial = {};
+                Memory._denial[key] = {u: outcome.until, l: outcome.losses, w: outcome.waves, s: outcome.delay};
+                try {
+                    require('siegeLog').noteAbort(key, type, why);
+                } catch (e) { /* recorder optional */
+                }
+                dropSiegeQueue(key);
+                const owner = intel ? intelOwner(intel) : '';
+                let hasRemote = false;
+                try {
+                    hasRemote = require('hcMilitaryOps').roomHasRemote(key, owner);
+                } catch (e) { /* planner optional */
+                }
+                const phrase = abortPhrase(why, outcome);
+                const counted = !target.sectorCrush;
+                if (offensiveGate.downgradeStall(why, type, hasRemote)) {
+                    target.type = 'remoteDenial';
+                    target.boosts = undefined;
+                    target.optionalBoosts = undefined;
+                    target.tick = Game.time;
+                    target.launchTick = undefined;
+                    target.bodyFails = undefined;
+                    log.a(`Downgrading roomDenial in ${roomLink(key)} to remote denial — ${phrase}`, 'HIGH COMMAND: ');
+                    notifySiegeEnd(key, 'NO_WAVE', target);
+                    if (counted) {
+                        activeSiege--;
+                        activeNonSiege++;
+                    }
+                    continue;
+                }
+                log.a(`Canceling ${type} in ${roomLink(key)} — ${phrase}`, 'HIGH COMMAND: ');
+                stampOperationCooldown(key, target, true);
+                if (type === 'roomDenial') {
+                    notifySiegeEnd(key, 'NO_WAVE', target);
+                    if (counted) activeSiege--;
+                }
+                delete Memory.targetRooms[key];
+                continue;
+            }
         }
 
         if (target.nukeLaunched && type === 'roomDenial' && target.dDay &&
