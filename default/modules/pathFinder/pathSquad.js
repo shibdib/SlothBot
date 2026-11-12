@@ -327,6 +327,41 @@ function rescueLeaderExit(leader) {
 
 // The step cannot be taken. Drop it, step off an exit if that still fits,
 // and skip the next search when this was the cached transit path.
+function breachStructureAt(pos) {
+    if (!pos || typeof pos.lookFor !== 'function' || typeof LOOK_STRUCTURES === 'undefined') return null;
+    let list;
+    try {
+        list = pos.lookFor(LOOK_STRUCTURES);
+    } catch (e) {
+        return null;
+    }
+    if (!list || !list.length) return null;
+    let best = null;
+    for (let i = 0; i < list.length; i++) {
+        const structure = list[i];
+        if (!structure || !(structure.hits > 0)) continue;
+        const wall = (typeof STRUCTURE_WALL !== 'undefined') ? STRUCTURE_WALL : 'constructedWall';
+        const rampart = (typeof STRUCTURE_RAMPART !== 'undefined') ? STRUCTURE_RAMPART : 'rampart';
+        if (structure.structureType === wall) {
+            if (!best || structure.hits < best.hits) best = structure;
+            continue;
+        }
+        if (structure.structureType !== rampart || structure.my || structure.isPublic) continue;
+        const owner = structure.owner && structure.owner.username;
+        if (owner && typeof FRIENDLIES !== 'undefined' && FRIENDLIES.includes(owner)) continue;
+        if (!best || structure.hits < best.hits) best = structure;
+    }
+    return best;
+}
+
+// The next step is the breach the cost matrix chose. Stay on the path and
+// let the squad shoot it. Dropping the path here re-searches every tick.
+function holdSquadBreach(creep, breach) {
+    if (!breach) return false;
+    creep.memory.squadBreach = breach.id;
+    return true;
+}
+
 function rejectSquadStep(creep, path, packed, movers) {
     const cache = getShibSquadMove(creep);
     const transit = !!(cache && cache.path === path);
@@ -352,12 +387,27 @@ function squadMove(creep, path) {
     const dest = creep.memory.destination;
     const hostiles = !!creep.room.hostileCreeps.length;
     let anyoneLeaving = false;
+    let breach = null;
     for (let i = 0; i < movers.length; i++) {
         const next = posAfterMove(movers[i].pos, move);
-        if (!next || tileBlocked(next, true) || (hostiles && isOccupiedByEnemy(creep, next))) {
+        if (!next || (hostiles && isOccupiedByEnemy(creep, next))) {
+            if (creep.memory.squadBreach) creep.memory.squadBreach = undefined;
             return rejectSquadStep(creep, path, packed, movers);
         }
+        if (tileBlocked(next, true)) {
+            const barrier = dest && next.roomName === dest ? breachStructureAt(next) : null;
+            if (!barrier) {
+                if (creep.memory.squadBreach) creep.memory.squadBreach = undefined;
+                return rejectSquadStep(creep, path, packed, movers);
+            }
+            if (!breach || barrier.hits < breach.hits) breach = barrier;
+            continue;
+        }
         if (next.roomName !== movers[i].pos.roomName) anyoneLeaving = true;
+    }
+    if (breach) {
+        holdSquadBreach(creep, breach);
+        return false;
     }
 
     // Walk only when the whole live squad is in the blob. A 3-of-4 in-room
@@ -383,6 +433,7 @@ function squadMove(creep, path) {
 
     if (!clearSquadFootprint(creep, packed, move)) return rescueSquadExit(creep, packed, movers);
 
+    if (creep.memory.squadBreach) creep.memory.squadBreach = undefined;
     for (let i = 0; i < movers.length; i++) movers[i].move(move);
 
     // Followers run in undefined order; this tick's intent wins over getInPosition.
@@ -465,6 +516,17 @@ function clearSquadFootprint(leader, packed, direction) {
     return true;
 }
 
+// Tower-damage and breach costs only in the room this squad is attacking.
+// Transit rooms keep the plain formation matrix. Kite still avoids towers
+// and does not open walls to flee.
+function matrixForRoom(creep, roomName, orientation, squadSize, flee) {
+    const dest = creep.memory && creep.memory.destination;
+    if (dest && dest === roomName) {
+        return getSquadMatrix(roomName, orientation, squadSize, creep, {towers: true, breach: !flee});
+    }
+    return getSquadMatrix(roomName, orientation, squadSize, creep);
+}
+
 function isOccupiedByEnemy(leader, pos) {
     if (!pos || !Game.rooms[pos.roomName]) return false;
     const occupant = tileOccupant(Game.rooms[pos.roomName], pos, leader.id);
@@ -518,7 +580,7 @@ Creep.prototype.shibSquadMovement = function (target, options = {}) {
     const searchOpts = {
         maxRooms: options.maxRooms || Math.max(1, Math.ceil(allowedRooms.length * 1.5)),
         heuristicWeight: 1,
-        roomCallback: roomName => allowedRooms.includes(roomName) ? getSquadMatrix(roomName, orientation, squadSize, this) : false,
+        roomCallback: roomName => allowedRooms.includes(roomName) ? matrixForRoom(this, roomName, orientation, squadSize, false) : false,
     };
     const goals = options.hopGoals && options.hopGoals.length
         ? options.hopGoals
@@ -529,7 +591,7 @@ Creep.prototype.shibSquadMovement = function (target, options = {}) {
         maxRooms: rooms.length,
         heuristicWeight: 1,
         roomCallback: roomName => rooms.includes(roomName)
-            ? getSquadMatrix(roomName, orientation, squadSize, this) : false,
+            ? matrixForRoom(this, roomName, orientation, squadSize, false) : false,
     });
     options.maxOps = Math.max(options.maxOps || 0, maxOps);
     result = applySameRoomDetour(origin, searchTarget, result, options, detourSearch);
@@ -591,7 +653,7 @@ Creep.prototype.shibSquadKite = function (fleeRange = FLEE_RANGE, options = {}) 
         roomCallback: roomName => {
             if (!allowedRooms.includes(roomName)) return false;
             if (roomName !== currentRoom && INTEL[roomName]?.owner && !FRIENDLIES.includes(INTEL[roomName].owner)) return false;
-            return getSquadMatrix(roomName, orientation, squadSize, this);
+            return matrixForRoom(this, roomName, orientation, squadSize, true);
         },
     });
 

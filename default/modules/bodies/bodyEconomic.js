@@ -25,7 +25,8 @@ const {
     upgraderFeedWorkCap,
     usableEnergyState,
     barrierEnergyState,
-    spawnEnergyHungry
+    spawnEnergyHungry,
+    rcl8SurplusUpgradeWork,
 } = require('spawnFlow');
 
 function bodyEnergyState(room) {
@@ -436,9 +437,24 @@ function buildUpgrader(gen) {
     let work, carry, move, halfMove;
 
     if (gen.room.controller.level === 8) {
-        work = 1;
-        carry = 1;
+        // One creep either way. 1 WORK holds the controller while a funnel
+        // room still needs the energy; surplus with no funnel sizes WORK to
+        // spare income, capped at the 15/tick controller limit.
+        const surplusWork = rcl8SurplusUpgradeWork(gen.room);
+        const affordable = maxStationaryUpgraderWork(gen.room, gen.energyAmount);
+        work = Math.max(1, Math.min(surplusWork, affordable));
+        carry = work >= 5 ? 4 : 1;
         move = 0;
+        const weight = work + carry;
+        if (weight > 2 && (roomHasOffPadImmobileUpgrader(gen.room) || !roomCanTowWeight(gen.room, weight))) {
+            move = 1;
+            const energy = gen.energyAmount || 0;
+            const maxWork = Math.max(1, Math.min(49, Math.floor(
+                (energy - BODYPART_COST[CARRY] * carry - BODYPART_COST[MOVE]) / BODYPART_COST[WORK]
+            ) || 1));
+            if (work > maxWork) work = maxWork;
+            if (work + carry + move > 50) work = Math.max(1, 50 - carry - move);
+        }
     } else if (hasLink || hasContainer) {
         carry = upgraderCarryCount(gen.room, gen.energyAmount);
         const affordableWork = maxStationaryUpgraderWork(gen.room, gen.energyAmount);

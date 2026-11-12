@@ -77,6 +77,58 @@ function spawnDirectionsForRole(spawn, room, role) {
     return ALL_SPAWN_DIRS.filter(d => d !== hubDir);
 }
 
+/**
+ * Spawn and extension tiles the 0-MOVE hub manager already fills.
+ * A hauler walking those tiles spends a path on work the manager does in place.
+ * Pure: tests pass the hub tile and whether the manager is standing on it.
+ */
+function filterStructuresCoveredByHub(structures, hub, managerOnHub) {
+    if (!structures || !structures.length) return [];
+    if (!managerOnHub || !hub || hub.x == null || hub.y == null) return structures;
+    const out = [];
+    for (let i = 0; i < structures.length; i++) {
+        const s = structures[i];
+        if (!s || !s.pos || s.pos.x == null || s.pos.y == null) {
+            out.push(s);
+            continue;
+        }
+        if (Math.abs(s.pos.x - hub.x) <= 1 && Math.abs(s.pos.y - hub.y) <= 1) continue;
+        out.push(s);
+    }
+    return out;
+}
+
+let hubOnTick = -1;
+const hubOnCache = Object.create(null);
+
+function hubManagerOnHub(room) {
+    if (!room) return false;
+    if (hubOnTick !== Game.time) {
+        hubOnTick = Game.time;
+        for (const key in hubOnCache) delete hubOnCache[key];
+    }
+    if (hubOnCache[room.name] !== undefined) return hubOnCache[room.name];
+    const hub = room.hub;
+    let on = false;
+    if (hub && hub.x != null && hub.y != null) {
+        const creeps = room.myCreeps || [];
+        for (let i = 0; i < creeps.length; i++) {
+            const c = creeps[i];
+            if (!c || c.spawning || !c.memory || c.memory.role !== 'hubManager') continue;
+            if (c.pos && c.pos.x === hub.x && c.pos.y === hub.y) {
+                on = true;
+                break;
+            }
+        }
+    }
+    if (room.name) hubOnCache[room.name] = on;
+    return on;
+}
+
+function haulerEnergyStructures(room, structures) {
+    return filterStructuresCoveredByHub(structures, room && room.hub, hubManagerOnHub(room));
+}
+
 function hasLiveHubManager(room) {
     if (!room) return false;
     if (room._hubMgrTick === Game.time) return room._hubMgrLive;
@@ -140,4 +192,7 @@ module.exports = {
     recycleHubSlotIntruder,
     hasLiveHubManager,
     hubManagerAdjacentTo,
+    filterStructuresCoveredByHub,
+    hubManagerOnHub,
+    haulerEnergyStructures,
 };

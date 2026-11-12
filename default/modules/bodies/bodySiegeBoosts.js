@@ -66,6 +66,47 @@ function hitsFromDump(damage, toughHits, toughMod) {
     return Math.ceil(toughHits + (damage - rawCovered));
 }
 
+// Same waterfall as towerController.damageAfterArmor. Boosted parts soak
+// only their own hits (front of the body first). The rest of the shot is
+// full damage. heal / toughMod (abilityPower.effectiveHeal) is infinite
+// tough and is not this number.
+const SURVIVE_MARGIN = 0.1;
+
+function damageAfterArmor(body, raw) {
+    if (!body || !(raw > 0)) return raw > 0 ? raw : 0;
+    let pending = raw;
+    let soaked = 0;
+    for (let i = 0; i < body.length && pending > 0; i++) {
+        const part = body[i];
+        if (!part || !part.hits) continue;
+        let ratio = 1;
+        const table = part.boost && typeof BOOSTS !== 'undefined' && BOOSTS[part.type] && BOOSTS[part.type][part.boost];
+        if (table && table.damage) ratio = table.damage;
+        const pool = part.hits / ratio;
+        const used = pending < pool ? pending : pool;
+        soaked += used * (1 - ratio);
+        pending -= used;
+    }
+    return raw - Math.round(soaked);
+}
+
+// Heal must cover the hits that actually land, plus a small margin.
+function survivesIncoming(body, raw, heal, margin) {
+    const slack = margin == null ? SURVIVE_MARGIN : margin;
+    if (!(raw > 0)) return true;
+    return (heal || 0) * (1 - slack) >= damageAfterArmor(body, raw);
+}
+
+function squadSurvivesIncoming(entries, margin) {
+    if (!entries || !entries.length) return true;
+    for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        if (!entry) continue;
+        if (!survivesIncoming(entry.body, entry.raw, entry.heal, margin)) return false;
+    }
+    return true;
+}
+
 // Towers focus one body. That body is covered only by heals that can reach
 // it (range ≤1 close, 2–3 ranged). Each entry uses its own dump and tough —
 // the hottest tile is not paired with someone else's remaining armor.
@@ -235,6 +276,10 @@ module.exports = {
     getMaxSiegeCombatBudget,
     getMaxSiegeHealParts,
     hitsFromDump,
+    SURVIVE_MARGIN,
+    damageAfterArmor,
+    survivesIncoming,
+    squadSurvivesIncoming,
     squadCanTankTowerDumps,
     getSiegeTowerDamage,
     determineNeededHeals,

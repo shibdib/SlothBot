@@ -140,21 +140,57 @@ function barrierHitsTarget(room, maintenance) {
         ? room.controller.level
         : ((room && room.level) || 0);
     const energyState = barrierEnergyState(room);
+    if (rcl >= 8 && maintenance) return rampartHitsMax(rcl);
+    let target;
     if (rcl >= 8) {
-        if (maintenance) return rampartHitsMax(rcl);
         if (energyState >= 3) {
             const stock = roomStockEnergy(room);
-            if (stock >= 2000000) return 50000000;
-            if (stock >= 1000000) return 20000000;
-            return 10000000;
-        }
-        if (energyState >= 2) return 2000000;
-        return 200000;
+            if (stock >= 2000000) target = 50000000;
+            else if (stock >= 1000000) target = 20000000;
+            else target = 10000000;
+        } else if (energyState >= 2) target = 2000000;
+        else target = 200000;
+    } else {
+        target = 100000;
+        if (rcl >= 6) target = 5000000;
+        if (energyState < 2) target = Math.min(target, 200000);
     }
-    let targetLimit = 100000;
-    if (rcl >= 6) targetLimit = 5000000;
-    if (energyState < 2) targetLimit = Math.min(targetLimit, 200000);
-    return targetLimit;
+    return raiseBarrierForSafeMode(room, target, rcl, energyState);
+}
+
+/**
+ * Safe mode is free build time. Raise the rampart cap by the hits half the
+ * surplus liquid energy can buy, spread across the seal. The operating
+ * reserve stays put, and a hungry room (energy state under 2) does not raise.
+ */
+function raiseBarrierForSafeMode(room, base, rcl, energyState) {
+    const ctrl = room && room.controller;
+    if (!ctrl || !ctrl.my || !(ctrl.safeMode > 0) || energyState < 2) return base;
+    let raw;
+    if (room._rawEnergyTick === Game.time && room._rawEnergy != null) raw = room._rawEnergy;
+    else if (typeof room.rawEnergy === 'number') raw = room.rawEnergy;
+    else raw = roomStockEnergy(room);
+    let reserve = 0;
+    if (room._barrierReserveTick === Game.time && room._barrierReserve != null) {
+        reserve = room._barrierReserve;
+    } else {
+        try {
+            reserve = require('module.colonyProfile').rawEnergyTarget(room) || 0;
+        } catch (e) {
+            reserve = 0;
+        }
+        room._barrierReserveTick = Game.time;
+        room._barrierReserve = reserve;
+    }
+    const surplus = raw - reserve;
+    if (!(surplus >= 10000)) return base;
+    const count = (room.barriers && room.barriers.length) || (room.ramparts && room.ramparts.length) || 0;
+    if (!count) return base;
+    const extra = Math.floor((surplus * 0.5) * 100 / count);
+    if (extra <= 0) return base;
+    const raised = base + extra;
+    const max = rampartHitsMax(rcl);
+    return raised < max ? raised : max;
 }
 
 function getFlowContext(room) {
@@ -176,6 +212,108 @@ function getFlowContext(room) {
         flowHealthy: trend >= 0,
         flowStressed,
     };
+}
+
+/**
+ * WORK on the single RCL8 upgrader. Downgrade prevention is 1 WORK.
+ * Above the operating buffer, with no RCL<8 funnel room, one creep spends
+ * spare income up to the 15 energy/tick controller cap. Same creep either way.
+ */
+const RCL8_UPGRADE_CAP = 15;
+
+function rcl8UpgradeCap() {
+    if (typeof CONTROLLER_MAX_UPGRADE_PER_TICK === 'number' && CONTROLLER_MAX_UPGRADE_PER_TICK > 0) {
+        return CONTROLLER_MAX_UPGRADE_PER_TICK;
+    }
+    return RCL8_UPGRADE_CAP;
+}
+
+function rcl8UpgradeWorkFromSignals(signals) {
+    const s = signals || {};
+    if ((s.rcl || 0) < 8) return 1;
+    if (s.funnelActive || s.flowStressed || (s.trend || 0) < 0 || (s.energyState || 0) < 3) return 1;
+    const gross = Math.max(0, s.spareIncome || 0) + Math.max(0, s.currentUpgrade || 0);
+    const budget = Math.floor(gross - ENERGY_ACCRUAL_FLOOR);
+    if (!(budget > 1)) return 1;
+    return Math.max(1, Math.min(rcl8UpgradeCap(), budget));
+}
+
+/**
+ * Standing controller-link energy. Maintenance stays a sendable batch (or the
+ * drip minimum once a leftover fat body would otherwise drink the harvest).
+ * Surplus spend sizes the batch to the live WORK so the link can keep up.
+ */
+function rcl8LinkTargetFromSignals(signals) {
+    const s = signals || {};
+    const cap = s.linkCap > 0 ? s.linkCap : 800;
+    const work = Math.max(1, s.upgradeWork || 1);
+    if (!s.surplus) {
+        if (work > 2) return Math.min(cap, RCL8_CONTROLLER_LINK_MIN);
+        return Math.min(cap, RCL8_CONTROLLER_LINK_TARGET);
+    }
+    const feedTicks = s.feedTicks > 0 ? s.feedTicks : 40;
+    return Math.min(cap, Math.max(RCL8_CONTROLLER_LINK_TARGET, work * feedTicks));
+}
+
+/** Source links may top the controller only for the 1-WORK drip, or while spending surplus. */
+function rcl8SteerHarvestToController(signals) {
+    const s = signals || {};
+    if (!s.needsDrip) return false;
+    if (s.surplus) return true;
+    return (s.upgradeWork || 1) <= 2;
+}
+
+function empireFunnelActive() {
+    try {
+        return !!require('module.colonyProfile').pickFunnelRoom();
+    } catch (e) {
+        // Fail closed: a missing profile must not turn RCL8 rooms into GCL sinks.
+        return true;
+    }
+}
+
+function rcl8UpgradeSignals(room) {
+    const rcl = (room && room.controller && room.controller.level) || (room && room.level) || 0;
+    const flow = getFlowContext(room || {});
+    const diag = room && room.energyDiag;
+    return {
+        rcl,
+        funnelActive: empireFunnelActive(),
+        energyState: usableEnergyState(room),
+        trend: flow.trend,
+        flowStressed: flow.flowStressed,
+        spareIncome: flow.spareIncome,
+        currentUpgrade: (diag && diag.upgradeExpense) || 0,
+    };
+}
+
+function rcl8SurplusUpgradeWork(room) {
+    return rcl8UpgradeWorkFromSignals(rcl8UpgradeSignals(room));
+}
+
+function rcl8LinkCap() {
+    return typeof LINK_CAPACITY === 'number' && LINK_CAPACITY > 0 ? LINK_CAPACITY : 800;
+}
+
+function rcl8ControllerLinkTarget(room, upgradeWork) {
+    return rcl8LinkTargetFromSignals({
+        upgradeWork,
+        surplus: rcl8SurplusUpgradeWork(room) > 1,
+        linkCap: rcl8LinkCap(),
+    });
+}
+
+/** Hub manager stages a batch only while the controller link is under half its target. */
+function rcl8HubShouldStage(room, controllerEnergy) {
+    const spending = rcl8SurplusUpgradeWork(room) > 1;
+    if (!spending) return (controllerEnergy || 0) < RCL8_CONTROLLER_LINK_MIN;
+    const work = (room && room.energyDiag && room.energyDiag.upgradeExpense) || 1;
+    const target = rcl8LinkTargetFromSignals({
+        upgradeWork: work,
+        surplus: true,
+        linkCap: rcl8LinkCap(),
+    });
+    return (controllerEnergy || 0) < target * 0.5;
 }
 
 /** Discretionary sinks that spend income every tick (factory recipes, optional tower repair). */
@@ -628,6 +766,13 @@ module.exports = {
     isFlowStressed,
     RCL8_CONTROLLER_LINK_TARGET,
     RCL8_CONTROLLER_LINK_MIN,
+    RCL8_UPGRADE_CAP,
+    rcl8UpgradeWorkFromSignals,
+    rcl8LinkTargetFromSignals,
+    rcl8SteerHarvestToController,
+    rcl8SurplusUpgradeWork,
+    rcl8ControllerLinkTarget,
+    rcl8HubShouldStage,
     UPGRADER_FEED_WORK_POOR,
     UPGRADER_FEED_WORK_RECOVERING,
     upgraderFeedWorkCap,

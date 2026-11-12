@@ -33,6 +33,7 @@ const {
     hasPowerOperator,
     SPAWN_READY_LEVEL,
 } = require('powerSpec');
+const {shouldDepositOps, opsDepositAmount, shouldGenerateOps} = require('powerPlan');
 
 const SOURCE_REFRESH = 40;
 const LAB_REFRESH = 80;
@@ -630,9 +631,13 @@ function handleOpsInventory(powerCreep) {
             }
         }
     }
-    if (powerCreep.store[RESOURCE_OPS] && powerCreep.room.terminal && (_.size(powerCreep.powers) === 1 || powerCreep.store[RESOURCE_OPS] >= powerCreep.store.getCapacity() * 0.6) && powerCreep.room.terminal.store.getFreeCapacity()) {
-        let amount = powerCreep.store[RESOURCE_OPS] - powerCreep.store.getCapacity() * 0.5;
-        if (_.size(powerCreep.powers) === 1) amount = powerCreep.store[RESOURCE_OPS];
+    const carriedOps = powerCreep.store[RESOURCE_OPS] || 0;
+    const opsCapacity = powerCreep.store.getCapacity() || 0;
+    const powerCount = _.size(powerCreep.powers);
+    if (carriedOps && powerCreep.room.terminal && powerCreep.room.terminal.store.getFreeCapacity()
+        && shouldDepositOps(carriedOps, opsCapacity, powerCount)) {
+        const amount = opsDepositAmount(carriedOps, opsCapacity, powerCount);
+        if (!(amount > 0)) return false;
         switch (powerCreep.transfer(powerCreep.room.terminal, RESOURCE_OPS, amount)) {
             case OK:
                 return true;
@@ -708,8 +713,16 @@ module.exports.role = function (powerCreep) {
     if (powerCreep.borderCheck()) return;
     ensureSpecialty(powerCreep);
     upgradePowers(powerCreep);
-    if (powerCreep.powers[PWR_GENERATE_OPS] && !powerCreep.powers[PWR_GENERATE_OPS].cooldown) {
-        powerCreep.usePower(PWR_GENERATE_OPS);
+    const opsPower = powerCreep.powers[PWR_GENERATE_OPS];
+    if (opsPower && !opsPower.cooldown && powerCreep.room) {
+        const room = powerCreep.room;
+        const carried = powerCreep.store[RESOURCE_OPS] || 0;
+        const capacity = powerCreep.store.getCapacity() || 0;
+        const roomOps = ((room.storage && room.storage.store[RESOURCE_OPS]) || 0)
+            + ((room.terminal && room.terminal.store[RESOURCE_OPS]) || 0);
+        if (shouldGenerateOps(carried, capacity, roomOps, _.size(powerCreep.powers))) {
+            powerCreep.usePower(PWR_GENERATE_OPS);
+        }
     }
     if (handleOpsInventory(powerCreep)) return;
     if (!powerCreep.level) return powerCreep.idleFor(10);

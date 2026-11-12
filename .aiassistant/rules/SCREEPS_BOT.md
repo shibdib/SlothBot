@@ -137,16 +137,20 @@ fifth role.
 - Factory/commodity assignment is already per-room mineral (`commodityProduction`), not a geography role.
 - Power processing and SK mining are room features, not empire roles. RCL 8
   colonies mine a second adjacent SK room when CPU/bucket/energy allow (`SK_MINING_MAX_ROOMS` cap). Power bank ops scale
-  with RCL 8 origins (2–4)
-  and TTL math uses the matching ATTACK/HEAL boost tier in stock. New banks are
-  skipped while empire power is at the sink warehouse cap (`POWER_STOCK_TARGET`,
-  300k) and resume below half that. Surplus above keep is sold when `SELL_POWER`.
+  with RCL 8 origins (2–4). The squad is the fewest attackers (two healers each)
+  that finish before decay at the stocked ATTACK/HEAL tier, capped by open tiles
+  and 3. Banks past the highway sweep (8 rooms) under 2000 power are skipped.
+  New banks are skipped while empire power is at the sink warehouse cap
+  (`POWER_STOCK_TARGET`, 300k) and resume below half that. Surplus above keep is
+  sold when `SELL_POWER`.
 - Power operators (GPL): first eco sits on a **power spawn** and takes `OPERATE_POWER` before more are minted.
   Every room whose stationed eco has `OPERATE_POWER` holds empire power and runs `processPower` once it has liquid
   energy at the operating target (`usableEnergyState >= 2`). Unbuffed spawns do not process as a fallback while an
   `OPERATE_POWER` station exists. Then one operator per **launch** room (`OPERATE_SPAWN`).
   Extra existing ecos regen leftover rooms. Labs after spawn/power coverage. Factory only for an uncovered factory
-  level.
+  level. Operators deposit ops at 90% carry (keep half) and stop `GENERATE_OPS`
+  once the room holds 2000 and the creep is half full, so the terminal walk does
+  not drop spawn, power, and source buffs.
 
 A fifth role would overlap these four and make keep/spawn/routing branch on two flags for the same room. If a room is
 misbehaving, force its role or fix the keep/routing rules — do not invent a new type.
@@ -170,7 +174,10 @@ Dynamic spawning driven by colony needs. Role-specific body compositions.
 ### Defense
 
 Combination of tower focus, rampart planning, and active defensive creeps (`role.defender.js` style). Proper threat
-response and safe mode usage.
+response and safe mode usage. Towers keep a 25-tick edge-dancer history and skip a border creep that keeps
+stepping out, unless the volley kills them before they leave or they are on a structure. Safe mode scores each
+tower's real falloff against the threats. While safe mode is up, rampart targets rise by what half the surplus
+energy can repair, and the operating reserve is left alone.
 
 ### Combat (Duo & Quad)
 
@@ -221,6 +228,8 @@ expensive operations in frequently called code.
 ## Memory Schema (High-Level)
 
 - `Memory.rooms[roomName]` — room state, sources, defense status, threats
+- `room.memory._ed` / `_edT` — confirmed edge-dancer creep ids (comma-separated) and the tick that list was
+  saved. The 25-tick presence bitmask stays on the room heap. Expired on the next hostile tick.
 - `room.memory.colonyProfile` — `{role, hull, hostileHops, pressure, launchEligible, forced, tick}`
 - `room.memory.forceRole` — optional sticky override (`core`/`frontier`/`launch`/`outpost`)
 - `Memory._banker.marketHub` — single market-desk room name (a core when any core exists)
@@ -239,10 +248,14 @@ expensive operations in frequently called code.
   `cpu.pathing.*` is the per-tick average over the stats window: PathFinder.search
   CPU and call counts (the existing cpuWatch wrap, including roomCallback),
   plus integer counters for cache hits/misses, native findRoute calls, stuck
-  repaths, live matrix clones, and in-range arrivals. No extra getUsed.
+  repaths, live matrix clones, in-range arrivals, fixed-haul hits /
+  invalidations (`hauledPathHits`, `hauledPathInvalidations`), and squad
+  attack matrix builds (`towerMatrix`, `breachMatrix`). No extra getUsed.
   Further: `events.*`, `rooms.<R>.alerts` / `empire.alerts`, hostiles, combat target
   progress/assigned/losses, expansion, labs/factory/power, terminal queues,
-  remotes reserved/haulerUtil, `trade.*`, `allies.*`, `requests.*`, `market.book` /
+  remotes reserved/haulerUtil, `remotes.<room>.cpu` / `.energy` /
+  `.energyPerCpu` (creep CPU, net of amortized spawn, over a long window),
+  `trade.*`, `allies.*`, `requests.*`, `market.book` /
   `dealsToday` / `prices` (cached history). Player and resource keys sanitized to `[A-Za-z0-9_]`.
   Lifetime trade totals live in `Memory._grafana` (last transactionId + counters).
 - Segment 31 — JSON array of terminal transfers since the last stats write (`GRAFANA_TRANSFER_SEGMENT`, default 31).
@@ -261,6 +274,15 @@ expensive operations in frequently called code.
 - `Memory.noClaim` — room-name array; manual `abandonRoom` / abandon flag. Expansion will not auto-claim these. Remove
   flag or delete the entry to allow reclaim. Manual claim flags still work.
 - `creep.memory` — role, target, squad info, working state, traffic data
+- `creep.memory.squadBreach` — id of the wall or rampart a squad path is
+  waiting to break. Cleared when the step is open. Tower and breach cost
+  grids live on the heap, not in Memory.
+- `Memory._cpuDrop` — `{roomName: untilTick}` far remotes dropped for poor
+  energy per CPU. Spawn skips them and haulers/miners recycle. Cleared after
+  CPU pressure has been gone for 500 ticks. Not the manual `avoidRemotes` list.
+- `Memory._haul` — compact storage-to-source haul paths (`dirs~origin~rooms~hash`),
+  mirrored on the heap. Invalid when the route's road/rampart/wall hash changes,
+  or a keeper, stronghold, or hostile shows up, or the hauler is stuck.
 - Creep names — `{rolePrefix}{rcl}{100-999}` (unique 3-char role codes in `ROLE_NAME_PREFIX`; not operation). Collision
   retry in `generateCreepName`.
 - Squad/memory coordination for duos and quads
@@ -509,6 +531,19 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   tick. Obstacle sites still invalidate cached paths. Armed-hostile disks are
   calculated once per room per tick. Carry sizes that already share plain and
   swamp costs share one live matrix outside source-keeper rooms.
+- **2026-11-12** — Squad attack pathing caches a tower-damage matrix and a
+  breach matrix per target room. They are built only for a room a squad is
+  attacking (the path search, or a forming wave's forecast), not for transit.
+  Tower cost is combined falloff damage, dilated to the 2×2, and is rebuilt
+  when a tower moves, gains or loses OPERATE_TOWER, or crosses the 10-energy
+  shot cost. A shot does not rebuild it, and damage is not scaled down while
+  the tower can still fire. Breach cost is wall/rampart hits divided by squad
+  DPS, dilated the same way, and is rebuilt when that tick-count changes by a
+  band rather than every hit. The squad holds on that tile and shoots it
+  (`creep.memory.squadBreach`) instead of repathing. Forming waves and squads
+  already in the fight retreat when tower plus creep damage, after
+  boosted-TOUGH overflow, exceeds reachable heal by more than a 10% margin.
+  `effectiveHeal` (infinite tough) is not used for that decision.
 - **2026-11-11** — Owned energy balancing no longer reverses a pair. Donor and
   receiver cuts sit a band apart around the stockpile (wider than two 10k
   sends), and a heap cooldown blocks the opposite energy or battery send for
@@ -534,6 +569,36 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   cancelled when clearly mispriced, or when an in-between price has not sold
   at all. Fairly priced orders stay up. The fire-sale floor starts above 80%
   and steps down with fullness, to 50% only when the pile is nearly full.
+- **2026-11-12** — Defense: towers remember edge dancers (25-tick heap bitmask, compact
+  `room.memory._ed`) and skip a border creep that leaves and re-enters unless the shot kills
+  them before they exit or they are on a structure. Safe mode uses each tower's real falloff
+  to the threats instead of 600 per tower. Safe mode raises wall/rampart targets by the hits
+  half the surplus energy can buy, above the operating reserve. Tower kill math includes
+  friendly attack and ranged damage in range this tick.
+- **2026-11-12** — Remote CPU on segment 30 (`remotes.<room>.cpu`, `.energy`,
+  `.energyPerCpu`). `.cpu` is creep role time for that remote. `.energy` is
+  harvest rate minus spawn energy spread over the creep's life. Far remotes
+  under `REMOTE_CPU_DROP_RATIO` of the empire median drop only while average
+  CPU is above 90% of the limit or the bucket is under 5000, after an
+  800-tick hysteresis, and never when they share an exit with an owned room.
+  Remote haulers reuse a heap-cached storage-to-source path (`cpu.pathing`
+  `hauledPathHits` / `hauledPathInvalidations`) and fall back when roads,
+  ramparts, walls, keepers, strongholds, hostiles, or a stuck hauler invalidate
+  it. Stuck creeps repath with 50% chance after 2 ticks and always after 3;
+  squads and tunnels keep the old path. Shared cost matrices copy on the first
+  write instead of cloning when nothing paints. Squad tower and breach matrix
+  builds stay on `cpu.pathing.towerMatrix` and `cpu.pathing.breachMatrix`.
+- **2026-11-12** — Power squads hire the fewest attackers that finish before
+  decay (boosted DPS, open tiles, max 3) instead of one body per free tile.
+  Banks past the 8-room highway sweep under 2000 power are not launched.
+  Operators deposit ops at 90% carry and stop generating once the room holds
+  2000 and the creep is half full. `test/powerPlan.test.js` covers the math.
+- **2026-11-12** — Economy spawn: one RCL8 upgrader stays 1 WORK while any room is
+  still the RCL funnel. With no funnel and liquid energy above the operating
+  buffer, that same creep sizes WORK to spare income, capped at 15/tick.
+  The controller link follows that spend and does not steer harvest into a
+  leftover fat body. Haulers skip spawn and extension tiles the hub manager
+  is standing on.
 
 ---
 

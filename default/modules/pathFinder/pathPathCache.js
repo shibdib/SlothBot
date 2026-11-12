@@ -151,8 +151,289 @@ function getPath(creep, from, to, pathInfo) {
 getPath = profiler.registerFN(getPath, 'shibMove.getPath');
 cachePath = profiler.registerFN(cachePath, 'shibMove.cachePath');
 
+const HAUL_STUCK = 3;
+const HAUL_TRY_GAP = 50;
+const HAUL_HEADROOM = 35;
+const HAUL_MAX = 48;
+
+function haulHeap() {
+    if (!global._haulPaths) global._haulPaths = Object.create(null);
+    return global._haulPaths;
+}
+
+function haulMemory() {
+    if (typeof Memory === 'undefined') return null;
+    if (!Memory._haul) Memory._haul = {};
+    return Memory._haul;
+}
+
+function packHaul(entry) {
+    const origin = entry.origin;
+    return entry.path + '~' + origin.x + ',' + origin.y + ',' + origin.roomName
+        + '~' + entry.rooms.join('.') + '~' + entry.hash;
+}
+
+function unpackHaul(raw) {
+    if (!raw || typeof raw !== 'string') return null;
+    const parts = raw.split('~');
+    if (parts.length < 4) return null;
+    const originBits = parts[1].split(',');
+    if (originBits.length < 3) return null;
+    return {
+        path: parts[0],
+        origin: {x: +originBits[0], y: +originBits[1], roomName: originBits[2]},
+        rooms: parts[2] ? parts[2].split('.') : [],
+        hash: parts.slice(3).join('~'),
+    };
+}
+
+function loadHaul(key) {
+    const heap = haulHeap();
+    if (heap[key]) return heap[key];
+    const mem = haulMemory();
+    const raw = mem && mem[key];
+    if (!raw) return null;
+    const entry = unpackHaul(raw);
+    if (!entry) return null;
+    heap[key] = entry;
+    return entry;
+}
+
+function saveHaul(key, entry) {
+    haulHeap()[key] = entry;
+    const mem = haulMemory();
+    if (!mem) return;
+    mem[key] = packHaul(entry);
+    const keys = Object.keys(mem);
+    if (keys.length > HAUL_MAX) delete mem[keys[0]];
+}
+
+function dropHaul(key) {
+    const heap = haulHeap();
+    const mem = typeof Memory !== 'undefined' ? Memory._haul : null;
+    if (!heap[key] && !(mem && mem[key])) return false;
+    delete heap[key];
+    if (mem) delete mem[key];
+    notePath('hauledPathInvalidations');
+    return true;
+}
+
+function decodeHaulSteps(origin, dirs) {
+    if (!origin || !dirs) return [];
+    const steps = [{x: origin.x, y: origin.y, roomName: origin.roomName, dir: 0}];
+    let pos = {x: origin.x, y: origin.y, roomName: origin.roomName};
+    for (let i = 0; i < dirs.length; i++) {
+        const dir = dirs.charCodeAt(i) - 48;
+        if (dir < 1 || dir > 8) continue;
+        const next = posAfterMove(pos, dir);
+        if (!next) break;
+        steps.push({x: next.x, y: next.y, roomName: next.roomName, dir: dir});
+        pos = next;
+    }
+    return steps;
+}
+
+function haulInvalidReason(state) {
+    if (!state) return '';
+    if (state.threat) return state.threat;
+    if (state.stuck >= HAUL_STUCK) return 'stuck';
+    if (state.liveHash && state.hash && state.liveHash !== state.hash) return 'structures';
+    return '';
+}
+
+function liveRouteHash(rooms) {
+    if (!rooms || !rooms.length) return null;
+    let routeStructureHash;
+    try {
+        routeStructureHash = require('pathMatrix').routeStructureHash;
+    } catch (e) {
+        return null;
+    }
+    let stamp = '';
+    for (let i = 0; i < rooms.length; i++) {
+        const room = Game.rooms[rooms[i]];
+        if (!room) return null;
+        stamp += rooms[i] + '=' + routeStructureHash(room) + ';';
+    }
+    return stamp;
+}
+
+function threatOnRoute(rooms) {
+    if (!rooms) return '';
+    const core = typeof STRUCTURE_INVADER_CORE !== 'undefined' ? STRUCTURE_INVADER_CORE : 'invaderCore';
+    for (let i = 0; i < rooms.length; i++) {
+        const name = rooms[i];
+        const vis = Game.rooms[name];
+        const intel = typeof INTEL !== 'undefined' ? INTEL[name] : null;
+        if (vis) {
+            if (vis.hostileCreeps && vis.hostileCreeps.length) return 'hostile';
+            const creeps = vis.creeps || [];
+            for (let c = 0; c < creeps.length; c++) {
+                const cr = creeps[c];
+                if (cr && cr.owner && cr.owner.username === 'Source Keeper') return 'keeper';
+            }
+            const structs = vis.structures || [];
+            for (let s = 0; s < structs.length; s++) {
+                if (structs[s] && structs[s].structureType === core) return 'stronghold';
+            }
+        }
+        if (intel && intel.invaderCore && intel.invaderCore > Game.time) return 'stronghold';
+        if (intel && intel.threatLevel >= 2) return 'hostile';
+    }
+    return '';
+}
+
+function haulRouteRooms(colony, remote) {
+    try {
+        const rooms = require('remoteMining').getMiningRouteRooms(colony, remote);
+        return rooms && rooms.length ? rooms.slice() : [];
+    } catch (e) {
+        return [];
+    }
+}
+
+function haulEnds(creep, remote) {
+    const colony = Game.rooms[creep.memory.colony];
+    if (!colony) return null;
+    const home = colony.storage || colony.terminal || (colony.spawns && colony.spawns[0]);
+    if (!home || !home.pos) return null;
+    const other = creep.memory.other || {};
+    let goal = null;
+    if (other.pickupX != null && other.pickupY != null) {
+        goal = {x: other.pickupX | 0, y: other.pickupY | 0, roomName: remote};
+    } else if (other.source && typeof Game.getObjectById === 'function') {
+        const src = Game.getObjectById(other.source);
+        if (src && src.pos) goal = src.pos;
+    }
+    if (!goal || goal.roomName == null) return null;
+    return {from: home.pos, to: goal};
+}
+
+function buildHaul(key, creep, from, to, rooms) {
+    const heap = haulHeap();
+    const tried = heap._tried || (heap._tried = Object.create(null));
+    if (tried[key] && Game.time - tried[key] < HAUL_TRY_GAP) return null;
+    const remain = ((Game.cpu && Game.cpu.tickLimit) || 500) - Game.cpu.getUsed();
+    const limit = (Game.cpu && Game.cpu.limit) || remain;
+    if (remain < HAUL_HEADROOM || Game.cpu.getUsed() > limit * 0.85) return null;
+    tried[key] = Game.time;
+    if (!from || !to || from.roomName == null || to.roomName == null) return null;
+    const list = rooms && rooms.length ? rooms.slice() : [from.roomName, to.roomName];
+    if (list.indexOf(from.roomName) === -1) list.unshift(from.roomName);
+    if (list.indexOf(to.roomName) === -1) list.push(to.roomName);
+    if (threatOnRoute(list)) return null;
+    const allow = Object.create(null);
+    for (let i = 0; i < list.length; i++) allow[list[i]] = 1;
+    let getMatrix;
+    try {
+        getMatrix = require('pathMatrix').getMatrix;
+    } catch (e) {
+        return null;
+    }
+    const origin = new RoomPosition(from.x, from.y, from.roomName);
+    const result = PathFinder.search(origin, {pos: new RoomPosition(to.x, to.y, to.roomName), range: 1}, {
+        maxOps: 4000,
+        maxRooms: list.length + 1,
+        heuristicWeight: 1.2,
+        roomCallback: function (roomName) {
+            if (!allow[roomName]) return false;
+            return getMatrix(roomName, creep, {ignoreCreeps: true});
+        },
+    });
+    if (!result || result.incomplete || !result.path || !result.path.length) return null;
+    const serialized = serializePath(origin, result.path);
+    if (!serialized) return null;
+    const hash = liveRouteHash(list);
+    if (!hash) return null;
+    const entry = {
+        path: serialized,
+        origin: {x: from.x, y: from.y, roomName: from.roomName},
+        rooms: list,
+        hash: hash,
+    };
+    entry.steps = decodeHaulSteps(entry.origin, entry.path);
+    saveHaul(key, entry);
+    return entry;
+}
+
+function findHaulStep(steps, pos, toward) {
+    let found = -1;
+    for (let i = 0; i < steps.length; i++) {
+        const step = steps[i];
+        if (step.x !== pos.x || step.y !== pos.y || step.roomName !== pos.roomName) continue;
+        if (toward === 'out') found = i;
+        else if (found < 0) found = i;
+    }
+    return found;
+}
+
+/**
+ * Follow the saved storage-to-source path. Returns true when this tick's move
+ * was the saved path. Returns false to fall back to hop pathing.
+ * `toward` is 'out' (colony storage toward the source) or 'home'.
+ */
+function tryFixedHaul(creep, toward) {
+    if (!creep || !creep.memory || !creep.pos || creep.spawning) return false;
+    const mem = creep.memory;
+    const other = mem.other;
+    if (mem.role !== 'remoteHauler' || !other || !other.source || !mem.colony || !other.remoteRoom) return false;
+    if (creep.fatigue > 0) {
+        creep._haulStuck = 0;
+        return false;
+    }
+    const key = mem.colony + '|' + other.source;
+    let entry = loadHaul(key);
+    if (entry) {
+        const reason = haulInvalidReason({
+            threat: threatOnRoute(entry.rooms),
+            hash: entry.hash,
+            liveHash: liveRouteHash(entry.rooms),
+            stuck: 0,
+        });
+        if (reason) {
+            dropHaul(key);
+            entry = null;
+        }
+    }
+    if (!entry) {
+        const ends = haulEnds(creep, other.remoteRoom);
+        const route = haulRouteRooms(mem.colony, other.remoteRoom);
+        if (!ends) return false;
+        entry = buildHaul(key, creep, ends.from, ends.to, route);
+        if (!entry) return false;
+    }
+    if (!entry.steps) entry.steps = decodeHaulSteps(entry.origin, entry.path);
+    const idx = findHaulStep(entry.steps, creep.pos, toward);
+    if (idx < 0) return false;
+    if (toward === 'out' && idx >= entry.steps.length - 1) return false;
+    if (toward !== 'out' && idx <= 0) return false;
+    const posKey = creep.pos.x + '.' + creep.pos.y + '.' + creep.pos.roomName;
+    if (creep._haulFollow === key && creep._haulPos === posKey) creep._haulStuck = (creep._haulStuck || 0) + 1;
+    else creep._haulStuck = 0;
+    creep._haulFollow = key;
+    creep._haulPos = posKey;
+    if (creep._haulStuck >= HAUL_STUCK) {
+        dropHaul(key);
+        creep._haulStuck = 0;
+        return false;
+    }
+    const dir = toward === 'out' ? entry.steps[idx + 1].dir : reverseDirection(entry.steps[idx].dir);
+    if (!dir) return false;
+    const moved = creep.move(dir);
+    if (moved === OK || moved === ERR_TIRED || moved === ERR_BUSY) {
+        notePath('hauledPathHits');
+        return true;
+    }
+    return false;
+}
+
 module.exports = {
     serializePath,
     cachePath,
     getPath,
+    tryFixedHaul,
+    haulInvalidReason,
+    decodeHaulSteps,
+    packHaul,
+    unpackHaul,
 };

@@ -10,6 +10,7 @@ const {getEmpireReadiness} = require('hcReadiness');
 const {collectThreatRemotes} = require('harassUtils');
 const {getCreepCount, getBodyAbilityPower} = require('spawnCounts');
 const {rebuildIsSafe} = require('hcAuxiliaryOps');
+const {haulersDue} = require('powerPlan');
 const {queueCreepIfNeeded, pruneQueueCache, clearOpQueueRole} = require('spawnQueue');
 const {buildOperationsSignature, pruneEmptyOperations, getPriority, resolvePendingAssignments} = require('spawnOperations');
 const {getSiegeTowerDamage} = require('module.bodyGenerator');
@@ -618,7 +619,7 @@ function powerLiveDps(key, operation) {
             dps += abilityPower(c.body).meleeAttack || 0;
         }
     }
-    if (!dps) dps = (operation.space || 1) * 25 * ATTACK_POWER;
+    if (!dps) dps = (operation.attackers || operation.space || 1) * 25 * ATTACK_POWER;
     return dps;
 }
 
@@ -628,13 +629,13 @@ function powerHaulersDue(operation, key) {
     if (!hits) return true;
     const dist = findClosestOwnedRoom(key, true) || 8;
     const eta = dist * 50 + 200;
-    return hits / powerLiveDps(key, operation) <= eta;
+    return haulersDue(hits, powerLiveDps(key, operation), eta);
 }
 
 function queuePowerOperation(operation, key, priority) {
     const hits = powerHitsLeft(operation, key);
     if (!operation.complete && hits > 80000) {
-        const attackers = Math.max(1, operation.space || 1);
+        const attackers = Math.max(1, operation.attackers || operation.space || 1);
         queueCreepIfNeeded({
             role: 'powerHealer',
             priority,
