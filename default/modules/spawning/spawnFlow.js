@@ -193,6 +193,412 @@ function raiseBarrierForSafeMode(room, base, rcl, energyState) {
     return raised < max ? raised : max;
 }
 
+// Breach evacuation already treats a nuke as 10M on the impact tile and 5M
+// out to range 2. Repair uses the same numbers, plus a margin when more than
+// one nuke covers the tile, and decay so the rampart is still there at impact.
+const NUKE_STACK_MARGIN = 100000;
+const PRESSURE_INTERVAL = 10;
+const PRESSURE_IGNORE_UNDER = 300;
+const PRESSURE_IGNORE_OVER = 1000000;
+const PRESSURE_LAYER_HITS = 50000;
+const PRESSURE_FORGET = 20000;
+const NUKE_REDIRECT_ETA = 30000;
+
+function breachNukeMath() {
+    return require('module.breachEvac');
+}
+
+function rampartDecayUntil(eta) {
+    if (!(eta > 0)) return 0;
+    const amount = typeof RAMPART_DECAY_AMOUNT === 'number' ? RAMPART_DECAY_AMOUNT : 300;
+    const time = typeof RAMPART_DECAY_TIME === 'number' ? RAMPART_DECAY_TIME : 100;
+    if (!(time > 0)) return 0;
+    return Math.floor(eta / time) * amount;
+}
+
+function roomNukeList(room) {
+    if (!room || !room.memory || typeof room.memory.nuke !== 'number') return [];
+    if (room._nukeList) return room._nukeList;
+    if (room._nukes) return room._nukes;
+    if (room.nukes && room.nukes.length) return room.nukes;
+    return [];
+}
+
+/** Cache blast tiles for this tick. handleNukeAttack passes the list it already found. */
+function noteNukeRepair(room, nukes) {
+    if (!room) return null;
+    const list = nukes || roomNukeList(room);
+    room._nukeList = list;
+    if (list && list.length) room._nukes = list;
+    const map = Object.create(null);
+    let eta = null;
+    let tiles = 0;
+    for (let i = 0; i < list.length; i++) {
+        const nuke = list[i];
+        const pos = nuke && (nuke.pos || nuke);
+        if (!pos || pos.x == null || pos.y == null) continue;
+        const land = nuke.timeToLand;
+        if (typeof land === 'number' && (eta == null || land < eta)) eta = land;
+        for (let dx = -2; dx <= 2; dx++) {
+            for (let dy = -2; dy <= 2; dy++) {
+                const x = pos.x + dx;
+                const y = pos.y + dy;
+                if (x < 0 || y < 0 || x > 49 || y > 49) continue;
+                const range = Math.max(Math.abs(dx), Math.abs(dy));
+                const key = x + ',' + y;
+                let rec = map[key];
+                if (!rec) {
+                    rec = map[key] = [];
+                    tiles++;
+                }
+                rec.push(range);
+                // Decay has to last until the last nuke on this tile lands.
+                if (typeof land === 'number' && (rec.eta == null || land > rec.eta)) rec.eta = land;
+            }
+        }
+    }
+    room._nukeTileTick = Game.time;
+    room._nukeTileMap = map;
+    room._nukeTileCount = tiles;
+    room._nukeEta = eta == null ? 0 : eta;
+    return map;
+}
+
+function nukeTileMap(room) {
+    if (!room) return null;
+    if (room._nukeTileTick === Game.time && room._nukeTileMap) return room._nukeTileMap;
+    return noteNukeRepair(room, roomNukeList(room));
+}
+
+function clearNukeRepair(room) {
+    if (!room) return;
+    room._nukeList = [];
+    room._nukeTileTick = Game.time;
+    room._nukeTileMap = Object.create(null);
+    room._nukeTileCount = 0;
+    room._nukeEta = 0;
+}
+
+/**
+ * Hits a rampart on this tile needs in order to be standing after the blast.
+ * One nuke is 10M at range 0 and 5M at range 1–2. Stacked nukes add the
+ * larger of 100k per extra nuke and 1% of the rampart's current hits.
+ * Decay until impact is added on top so finishing early does not land short.
+ */
+function nukeHitsAt(room, pos, currentHits) {
+    if (!room || !pos) return 0;
+    const map = nukeTileMap(room);
+    if (!map || !room._nukeTileCount) return 0;
+    const ranges = map[pos.x + ',' + pos.y];
+    if (!ranges) return 0;
+    const math = breachNukeMath();
+    const raw = math.stackedIncoming(ranges);
+    if (!(raw > 0)) return 0;
+    let n = 0;
+    for (let i = 0; i < ranges.length; i++) {
+        if (math.nukeIncoming(ranges[i]) > 0) n++;
+    }
+    let need = raw;
+    if (n > 1) {
+        const hits = currentHits > 0 ? currentHits : 0;
+        const margin = Math.max(NUKE_STACK_MARGIN * (n - 1), Math.floor(hits * 0.01));
+        need += margin;
+    }
+    const eta = ranges.eta != null ? ranges.eta : room._nukeEta;
+    return need + rampartDecayUntil(eta);
+}
+
+function barrierHitsFor(room, maintenance, pos, currentHits) {
+    const base = barrierHitsTarget(room, maintenance);
+    const nuke = nukeHitsAt(room, pos, currentHits);
+    return nuke > base ? nuke : base;
+}
+
+function nukeGap(room, structure) {
+    if (!structure || !structure.pos) return 0;
+    const need = nukeHitsAt(room, structure.pos, structure.hits);
+    const gap = need - (structure.hits || 0);
+    return gap > 0 ? gap : 0;
+}
+
+function nukeDefenseStatus(room) {
+    const empty = {short: 0, eta: 0, worst: 0};
+    if (!room || !room.memory || typeof room.memory.nuke !== 'number') return empty;
+    const map = nukeTileMap(room);
+    if (!map || !room._nukeTileCount) return empty;
+    const ramparts = room.ramparts || [];
+    let short = 0;
+    let worst = 0;
+    for (let i = 0; i < ramparts.length; i++) {
+        const gap = nukeGap(room, ramparts[i]);
+        if (!gap) continue;
+        short++;
+        if (gap > worst) worst = gap;
+    }
+    return {short, eta: room._nukeEta || room.memory.nuke || 0, worst};
+}
+
+/** Extra wallers while a blast tile is short. Null when the nuke is too far to spend on. */
+function wallerNukePlan(short, eta, spendState) {
+    if (!short || !(eta > 0) || eta > NUKE_REDIRECT_ETA) return null;
+    let count = eta < 5000 ? 3 : 2;
+    if (!(spendState >= 1)) count = 1;
+    return {
+        count,
+        band: eta <= 10000 ? 'soon' : 'mid',
+    };
+}
+
+function widestNukeGap(room, list) {
+    if (!list || !list.length) return null;
+    let best = null;
+    let bestGap = 0;
+    for (let i = 0; i < list.length; i++) {
+        const gap = nukeGap(room, list[i]);
+        if (gap > bestGap) {
+            bestGap = gap;
+            best = list[i];
+        }
+    }
+    return best;
+}
+
+function pressureStore(room) {
+    if (room && typeof global.roomHeap === 'function') return global.roomHeap(room.name);
+    if (!room._pressureHeap) room._pressureHeap = {};
+    return room._pressureHeap;
+}
+
+function prunePressure(room, now) {
+    const mem = room.memory && room.memory._rp;
+    if (!mem) return;
+    for (const id in mem) {
+        const rec = mem[id];
+        if (!rec || now - rec[1] > PRESSURE_FORGET) delete mem[id];
+    }
+}
+
+/**
+ * While hostiles are in the room, add hits lost on each rampart.
+ * Decay-sized drops and nuke-sized drops are ignored. Crossing 50k
+ * returns that rampart once, until markPressurePlaced.
+ * Sampled every 10 ticks. The hit snapshot stays on the room heap.
+ */
+function noteRampartPressure(room) {
+    const place = [];
+    if (!room) return place;
+    const heap = pressureStore(room);
+    const hostiles = room.hostileCreeps;
+    const now = typeof Game !== 'undefined' ? Game.time : 0;
+    if (!hostiles || !hostiles.length) {
+        if (heap._rpHits) {
+            delete heap._rpHits;
+            delete heap._rpAt;
+            prunePressure(room, now);
+        }
+        return place;
+    }
+    if (heap._rpAt && now - heap._rpAt < PRESSURE_INTERVAL) return place;
+    const prev = heap._rpHits;
+    const ramparts = room.ramparts || [];
+    const hits = Object.create(null);
+    let mem = room.memory && room.memory._rp;
+    for (let i = 0; i < ramparts.length; i++) {
+        const rampart = ramparts[i];
+        if (!rampart || !rampart.id) continue;
+        const h = rampart.hits || 0;
+        hits[rampart.id] = h;
+        if (!prev || prev[rampart.id] == null) continue;
+        const delta = prev[rampart.id] - h;
+        if (delta <= PRESSURE_IGNORE_UNDER || delta >= PRESSURE_IGNORE_OVER) continue;
+        if (!room.memory) continue;
+        if (!mem) mem = room.memory._rp = {};
+        const rec = mem[rampart.id] || (mem[rampart.id] = [0, now, 0]);
+        rec[0] += delta;
+        rec[1] = now;
+        if (rec[0] > PRESSURE_LAYER_HITS && !rec[2]) place.push(rampart);
+    }
+    heap._rpHits = hits;
+    heap._rpAt = now;
+    if (mem) prunePressure(room, now);
+    return place;
+}
+
+function pressureDamage(room, id) {
+    const mem = room && room.memory && room.memory._rp;
+    const rec = mem && id && mem[id];
+    return rec ? rec[0] || 0 : 0;
+}
+
+function hasRampartPressure(room) {
+    const mem = room && room.memory && room.memory._rp;
+    if (!mem) return false;
+    for (const id in mem) return true;
+    return false;
+}
+
+function markPressurePlaced(room, id) {
+    const mem = room && room.memory && room.memory._rp;
+    const rec = mem && mem[id];
+    if (rec) rec[2] = 1;
+}
+
+function towerPowerAtRange(range) {
+    const power = typeof TOWER_POWER_ATTACK === 'number' ? TOWER_POWER_ATTACK : 600;
+    const optimal = typeof TOWER_OPTIMAL_RANGE === 'number' ? TOWER_OPTIMAL_RANGE : 5;
+    const falloffRange = typeof TOWER_FALLOFF_RANGE === 'number' ? TOWER_FALLOFF_RANGE : 20;
+    const falloff = typeof TOWER_FALLOFF === 'number' ? TOWER_FALLOFF : 0.75;
+    if (range <= optimal) return power;
+    if (range >= falloffRange) return Math.round(power * (1 - falloff));
+    const span = falloffRange - optimal || 1;
+    return Math.round(power * (1 - falloff * ((range - optimal) / span)));
+}
+
+function towerCoverage(room, pos) {
+    const towers = room && room.towers;
+    if (!towers || !towers.length || !pos) return 1;
+    let total = 0;
+    let live = 0;
+    const power = typeof TOWER_POWER_ATTACK === 'number' ? TOWER_POWER_ATTACK : 600;
+    for (let i = 0; i < towers.length; i++) {
+        const tower = towers[i];
+        if (!tower || !tower.pos || typeof tower.pos.getRangeTo !== 'function') continue;
+        if (tower.isActive && !tower.isActive()) continue;
+        live++;
+        total += towerPowerAtRange(tower.pos.getRangeTo(pos));
+    }
+    if (!live || !power) return 1;
+    return total / (live * power);
+}
+
+function edgeDistance(pos) {
+    if (!pos) return 99;
+    const x = pos.x < 49 - pos.x ? pos.x : 49 - pos.x;
+    const y = pos.y < 49 - pos.y ? pos.y : 49 - pos.y;
+    return x < y ? x : y;
+}
+
+function exitNearLookup(room) {
+    if (!room) return null;
+    if (room._exitNear) return room._exitNear;
+    const heap = (typeof global.roomHeap === 'function' && room.name) ? global.roomHeap(room.name) : null;
+    if (heap && heap._exitNear) return heap._exitNear;
+    let tiles = room.exitTiles;
+    if (!tiles && typeof room.find === 'function') {
+        const findExit = typeof FIND_EXIT !== 'undefined' ? FIND_EXIT : 10;
+        try {
+            tiles = room.find(findExit);
+        } catch (e) {
+            tiles = null;
+        }
+    }
+    if (!tiles) return null;
+    const set = Object.create(null);
+    for (let i = 0; i < tiles.length; i++) {
+        const tile = tiles[i];
+        if (!tile) continue;
+        for (let dx = -4; dx <= 4; dx++) {
+            for (let dy = -4; dy <= 4; dy++) {
+                if (Math.max(Math.abs(dx), Math.abs(dy)) > 4) continue;
+                const x = tile.x + dx;
+                const y = tile.y + dy;
+                if (x < 0 || y < 0 || x > 49 || y > 49) continue;
+                set[x + ',' + y] = 1;
+            }
+        }
+    }
+    if (heap) heap._exitNear = set;
+    else room._exitNear = set;
+    return set;
+}
+
+function tileNearExit(room, pos) {
+    if (!pos) return false;
+    const set = exitNearLookup(room);
+    if (set) return !!set[pos.x + ',' + pos.y];
+    return edgeDistance(pos) <= 4;
+}
+
+/**
+ * Lower is repaired first. Below the safe floor, real hits win so a paper
+ * rampart is not skipped for a bonus. Above it, dug tiles, weak tower
+ * coverage, and tiles by an exit sort ahead of a quiet barrier with the
+ * same hits.
+ */
+function pressureAdjustedHits(room, structure) {
+    const hits = (structure && structure.hits) || 0;
+    const floor = typeof SAFE_RAMPART_HITS === 'number' ? SAFE_RAMPART_HITS : 10000;
+    if (!structure || hits < floor) return hits;
+    let bonus = 0;
+    const dug = pressureDamage(room, structure.id);
+    if (dug > 0) bonus += dug < 200000 ? dug : 200000;
+    const rampartType = typeof STRUCTURE_RAMPART === 'string' ? STRUCTURE_RAMPART : 'rampart';
+    if (structure.pos && structure.structureType === rampartType) {
+        const cov = towerCoverage(room, structure.pos);
+        if (cov < 0.55) bonus += Math.round((0.55 - cov) * 160000);
+        if (tileNearExit(room, structure.pos)) bonus += 25000;
+    }
+    return hits - bonus;
+}
+
+function lowestAdjusted(room, list) {
+    if (!list || !list.length) return null;
+    let best = null;
+    let bestScore = Infinity;
+    for (let i = 0; i < list.length; i++) {
+        const score = pressureAdjustedHits(room, list[i]);
+        if (score < bestScore) {
+            bestScore = score;
+            best = list[i];
+        }
+    }
+    return best;
+}
+
+function roomAnchorXY(room) {
+    const spot = (room && room.storage && room.storage.pos)
+        || (room && room.spawns && room.spawns[0] && room.spawns[0].pos)
+        || (room && room.controller && room.controller.pos);
+    if (spot && spot.x != null) return {x: spot.x, y: spot.y};
+    return {x: 25, y: 25};
+}
+
+function chebyshevTo(x, y, ax, ay) {
+    return Math.max(Math.abs(x - ax), Math.abs(y - ay));
+}
+
+/** One buildable step closer to the anchor. The direct step is tried first. */
+function innerRampartTile(x, y, anchorX, anchorY, blocked) {
+    const here = chebyshevTo(x, y, anchorX, anchorY);
+    if (!here) return null;
+    const sx = anchorX === x ? 0 : (anchorX > x ? 1 : -1);
+    const sy = anchorY === y ? 0 : (anchorY > y ? 1 : -1);
+    const steps = [[sx, sy]];
+    if (sx && sy) {
+        steps.push([sx, 0]);
+        steps.push([0, sy]);
+    }
+    for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+            if (!dx && !dy) continue;
+            steps.push([dx, dy]);
+        }
+    }
+    const seen = Object.create(null);
+    for (let i = 0; i < steps.length; i++) {
+        const nx = x + steps[i][0];
+        const ny = y + steps[i][1];
+        const key = nx + ',' + ny;
+        if (seen[key]) continue;
+        seen[key] = 1;
+        if (nx < 1 || nx > 48 || ny < 1 || ny > 48) continue;
+        if (chebyshevTo(nx, ny, anchorX, anchorY) >= here) continue;
+        if (blocked && blocked(nx, ny)) continue;
+        return {x: nx, y: ny};
+    }
+    return null;
+}
+
 function getFlowContext(room) {
     const energyInfo = room.energyInfo;
     const trend = (energyInfo && energyInfo.trend) || 0;
@@ -780,6 +1186,24 @@ module.exports = {
     usableEnergyState,
     barrierEnergyState,
     barrierHitsTarget,
+    barrierHitsFor,
+    nukeHitsAt,
+    nukeGap,
+    nukeDefenseStatus,
+    noteNukeRepair,
+    clearNukeRepair,
+    wallerNukePlan,
+    widestNukeGap,
+    noteRampartPressure,
+    pressureDamage,
+    hasRampartPressure,
+    markPressurePlaced,
+    pressureAdjustedHits,
+    lowestAdjusted,
+    towerCoverage,
+    tileNearExit,
+    roomAnchorXY,
+    innerRampartTile,
     getFlowContext,
     roomCanBurnSurplus,
     roomCanFillNuker,
