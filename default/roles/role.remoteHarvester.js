@@ -214,7 +214,8 @@ class RoleRemoteHarvester {
             const intel = INTEL[this.creep.memory.destination];
             const colony = Game.rooms[this.creep.memory.colony];
             const hostile = remoteClosedToCivilians(intel);
-            const dropped = Memory.avoidRemotes && Memory.avoidRemotes.includes(this.creep.memory.destination);
+            const dropped = (Memory.avoidRemotes && Memory.avoidRemotes.includes(this.creep.memory.destination))
+                || (Memory._cpuDrop && Memory._cpuDrop[this.creep.memory.destination] > Game.time);
             const destIsSk = intel.sk || (global.isSourceKeeperRoomName && global.isSourceKeeperRoomName(this.creep.memory.destination));
             const destIsCenter = global.isSectorCenterRoomName && global.isSectorCenterRoomName(this.creep.memory.destination);
             const skUnsafe = (destIsSk || destIsCenter) && (!SK_MINING || !colony || colony.level < SK_MINING_LEVEL);

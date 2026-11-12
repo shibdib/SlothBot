@@ -339,9 +339,11 @@ class Colony {
 
         const tRole = Game.cpu.getUsed();
         new Role(minion);
+        const roleSpent = Game.cpu.getUsed() - tRole;
         if (typeof noteRoleCpu === 'function') {
-            noteRoleCpu(roleName, Game.cpu.getUsed() - tRole, minion.room && minion.room.name);
+            noteRoleCpu(roleName, roleSpent, minion.room && minion.room.name);
         }
+        if (typeof noteRemoteCreepCpu === 'function') noteRemoteCreepCpu(minion, roleSpent);
     }
 }
 

@@ -2203,6 +2203,10 @@ function pruneRoomRemoteTargets(colonyName, colonyRoom) {
     pruneOrphanSectorCenters(colonyName);
     pruneRemoteRoomCount(colonyName, colonyRoom);
     pruneToStaffCap(colonyName, colonyRoom);
+    try {
+        require('remoteCpu').maybeDropOne(colonyName);
+    } catch (e) { /* cpu ledger is optional */
+    }
 }
 
 function worstFarRoomScore(colonyName, targets) {

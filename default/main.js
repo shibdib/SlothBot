@@ -19,6 +19,7 @@ function tickLimitHeadroom() {
 
 function loadLoopModules() {
     if (world) return;
+    require('remoteCpu');
     require("operation.scout");
     require("operation.guard");
     require("operation.roomDenial");
@@ -273,6 +274,10 @@ module.exports.loop = function () {
             // module.monitor writes the compact health summary to segment 32 on this same tick.
             // After world + energy snapshots; before endTick so the phase is billed.
             // sample() is cheap (phase deltas / spawn busy / spend); collect stays on the write tick.
+            try {
+                require('remoteCpu').foldTick();
+            } catch (e) { /* ledger is optional until the module loads */
+            }
             if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS) {
                 try {
                     const grafana = require('module.grafana');

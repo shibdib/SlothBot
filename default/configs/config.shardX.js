@@ -51,6 +51,7 @@ global.REMOTE_SCORE_ROUTE_BASE = 12; // Estimate score base offset
 global.REMOTE_SCORE_SWAMP_PENALTY = 8; // Extra estimate score for swamp remotes
 global.REMOTE_SCORE_PATH_MULT = 2; // Reject visible path scores above estimate * this (blocks winding paths)
 global.REMOTE_NO_ROAD_SCORE_RATIO = 0.8; // Block high-score remotes without roads above MAX * ratio
+global.REMOTE_CPU_DROP_RATIO = 0.5; // Drop a far remote whose energy/CPU stays under this fraction of the empire median
 global.REMOTE_MAX_ROOMS_RCL6 = 2; // Max distinct remote rooms per RCL6 colony
 global.REMOTE_MAX_ROOMS_RCL7 = 4; // Max distinct remote rooms per RCL7 colony
 global.REMOTE_MAX_ROOMS_RCL8 = 5; // Max distinct remote rooms per RCL8 colony

@@ -25,7 +25,11 @@ function terrainMatrixKey(roomName, plainCost, swampCost, flee) {
 function cloneTerrainMatrix(roomName, plainCost, swampCost, flee) {
     const key = terrainMatrixKey(roomName, plainCost, swampCost, flee);
     const cached = TERRAIN_MATRIX[key];
-    if (cached) return cached.clone();
+    if (cached) {
+        const copy = cached.clone();
+        copy._terrainClone = 1;
+        return copy;
+    }
     const matrix = new PathFinder.CostMatrix();
     const terrain = Game.map.getRoomTerrain(roomName);
     for (let y = 0; y < 50; y++) {
@@ -42,8 +46,52 @@ function cloneTerrainMatrix(roomName, plainCost, swampCost, flee) {
             }
         }
     }
-    TERRAIN_MATRIX[key] = matrix;
-    return matrix.clone();
+    TERRAIN_MATRIX[key] = sealSharedMatrix(matrix);
+    const copy = matrix.clone();
+    copy._terrainClone = 1;
+    return copy;
+}
+
+// The cached base is shared. set() must not write its bits. PathFinder reads
+// `_bits` off a real CostMatrix, so the guard is a CostMatrix that clones on
+// the first set() instead of a plain object PathFinder would ignore.
+function sealSharedMatrix(matrix) {
+    if (!matrix || matrix._sealed || typeof matrix.set !== 'function') return matrix;
+    matrix._sealed = 1;
+    matrix.set = function sharedSet() {
+        throw new Error('shared CostMatrix');
+    };
+    return matrix;
+}
+
+function cowMatrix(base) {
+    if (!base || typeof base.clone !== 'function' || base._terrainClone) return base;
+    let copy = null;
+    const proto = (typeof PathFinder !== 'undefined' && PathFinder.CostMatrix)
+        ? PathFinder.CostMatrix.prototype : null;
+    const wrapper = proto ? Object.create(proto) : {};
+    wrapper.get = function (x, y) {
+        return (copy || base).get(x, y);
+    };
+    wrapper.set = function (x, y, cost) {
+        if (!copy) {
+            copy = base.clone();
+            notePath('matrixClones');
+        }
+        return copy.set(x, y, cost);
+    };
+    wrapper.clone = function () {
+        return (copy || base).clone();
+    };
+    wrapper.serialize = function () {
+        if (copy) return copy.serialize();
+        return base.serialize();
+    };
+    Object.defineProperty(wrapper, '_bits', {
+        get: function () { return (copy || base)._bits; },
+        enumerable: true,
+    });
+    return wrapper;
 }
 
 function creepMoveFlags(creep) {
@@ -153,7 +201,7 @@ function getBaseMatrix(roomName, creep, options) {
     if (ROOM_BASE_MATRIX_CACHE[roomName] &&
         ROOM_BASE_MATRIX_CACHE[roomName].tick === Game.time &&
         ROOM_BASE_MATRIX_CACHE[roomName].stamp === cacheStamp) {
-        return ROOM_BASE_MATRIX_CACHE[roomName].matrix;
+        return sealSharedMatrix(ROOM_BASE_MATRIX_CACHE[roomName].matrix);
     }
 
     pruneMatrixCache();
@@ -175,7 +223,7 @@ function getBaseMatrix(roomName, creep, options) {
             hash: structuresHash,
             stamp: cacheStamp
         };
-        return MATRIX_CACHE[baseKey].matrix;
+        return sealSharedMatrix(MATRIX_CACHE[baseKey].matrix);
     }
 
     // Build once — terrain clone + structure overlay.
@@ -288,6 +336,7 @@ function getBaseMatrix(roomName, creep, options) {
         applyLookObstaclesToMatrix(matrix, room);
     }
 
+    sealSharedMatrix(matrix);
     MATRIX_CACHE[baseKey] = {matrix, tick: Game.time};
     ROOM_BASE_MATRIX_CACHE[roomName] = {matrix, tick: Game.time, hash: structuresHash, stamp: cacheStamp};
 
@@ -328,9 +377,16 @@ function getMatrix(roomName, creep, options) {
     const key = liveMatrixKey(roomName, creep, options);
     let matrix = LIVE_MATRIX[key];
     if (!matrix) {
-        notePath('matrixClones');
         const room = Game.rooms[roomName];
-        matrix = getBaseMatrix(roomName, creep, options).clone();
+        const base = getBaseMatrix(roomName, creep, options);
+        // A terrain fallback is already a private clone. The structure base is
+        // shared: paint through a wrapper that copies on the first write.
+        if (base && base._terrainClone) {
+            notePath('matrixClones');
+            matrix = base;
+        } else {
+            matrix = cowMatrix(base);
+        }
         if (room) {
             matrix = addCreepsToMatrix(room, matrix, creep, options);
             const flags = creepMoveFlags(creep);
@@ -864,6 +920,40 @@ function skStepOut(creep) {
 }
 
 
+let routeHashTick = -1;
+const routeHashByRoom = Object.create(null);
+
+// Roads, ramparts, and walls along a saved haul. Same stamp as the matrix
+// obstacle hash, plus the road/rampart tiles that hash does not carry.
+function routeStructureHash(room) {
+    if (!room) return '0';
+    if (routeHashTick !== Game.time) {
+        routeHashTick = Game.time;
+        for (const key in routeHashByRoom) delete routeHashByRoom[key];
+    }
+    const cached = routeHashByRoom[room.name];
+    if (cached !== undefined) return cached;
+    const road = typeof STRUCTURE_ROAD !== 'undefined' ? STRUCTURE_ROAD : 'road';
+    const rampart = typeof STRUCTURE_RAMPART !== 'undefined' ? STRUCTURE_RAMPART : 'rampart';
+    const wall = typeof STRUCTURE_WALL !== 'undefined' ? STRUCTURE_WALL : 'constructedWall';
+    const list = [];
+    const structs = room.structures || [];
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (!s) continue;
+        const type = s.structureType;
+        if (type === road || type === rampart || type === wall) list.push(s);
+    }
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        const site = sites[i];
+        if (site && site.structureType === wall) list.push(site);
+    }
+    const stamp = (hashStructures(list) || '0') + '/' + roomObstacleHash(room);
+    routeHashByRoom[room.name] = stamp;
+    return stamp;
+}
+
 function getOutsideHubMatrix(roomName, matrix, options) {
     const room = Game.rooms[roomName];
     if (!room || !MY_ROOMS.includes(room.name)) return matrix;
@@ -884,6 +974,9 @@ getBaseMatrix = profiler.registerFN(getBaseMatrix, 'shibMove.getBaseMatrix');
 module.exports = {
     getBaseMatrix,
     getMatrix,
+    cowMatrix,
+    sealSharedMatrix,
+    routeStructureHash,
     addCreepsToMatrix,
     addHostilesToMatrix,
     addSksToMatrix,

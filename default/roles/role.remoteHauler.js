@@ -17,6 +17,7 @@ const {
 } = require('remoteMining');
 const {getHaulersBySource, remoteSourcePadBuilt, haulerExpiringSoon} = require('bodyHelpers');
 const {travelRouteHops} = require('pathRoute');
+const {tryFixedHaul} = require('pathPathCache');
 const {
     towerFillFloor, closestTowerUnder,
     colonyControllerPadDump, resolveColonyWarehouse, shouldPreferControllerPad,
@@ -93,7 +94,8 @@ class RoleRemoteHauler {
         if (Game.time % 30 === 0 && remoteRoom && INTEL[remoteRoom]) {
             const intel = INTEL[remoteRoom];
             const hostile = remoteClosedToCivilians(intel);
-            const dropped = Memory.avoidRemotes && Memory.avoidRemotes.includes(remoteRoom);
+            const dropped = (Memory.avoidRemotes && Memory.avoidRemotes.includes(remoteRoom))
+                || (Memory._cpuDrop && Memory._cpuDrop[remoteRoom] > Game.time);
             if (hostile || obstaclesBlockMining(intel, this.memory.colony, remoteRoom) || dropped) {
                 return this.creep.recycleCreep();
             }
@@ -135,6 +137,7 @@ class RoleRemoteHauler {
         const colony = this.memory.colony;
         if (colony && this.room.name !== colony) {
             const remoteRoom = (this.memory.other && this.memory.other.remoteRoom) || this.room.name;
+            if (tryFixedHaul(this.creep, 'home')) return;
             const route = getMiningRouteRooms(colony, remoteRoom);
             return travelRouteHops(this.creep, colony, route, {range: 23});
         }
@@ -187,6 +190,7 @@ class RoleRemoteHauler {
                 return true;
             }
             if (this.pickupColonyDroppedEnergy()) return true;
+            if (tryFixedHaul(this.creep, 'out')) return true;
             const colony = this.memory.colony;
             const route = colony ? getMiningRouteRooms(colony, remoteRoom) : [];
             const pickup = pickupPosFor(other, remoteRoom);
