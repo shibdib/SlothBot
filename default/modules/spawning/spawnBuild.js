@@ -17,6 +17,7 @@ const {
 
 
 const {spawnDirectionsForRole, hubSlotSpawnDirection} = require('spawnHub');
+const {tryReassignIdle, REASSIGNED} = require('idleReuse');
 let idleMilitary;
 const {warehouseAmount} = require('termKeep');
 
@@ -351,6 +352,15 @@ function spawnQueuedCreep(room, availableSpawn, queuedBuild, body) {
             }
             return OK;
         }
+    } else {
+        // An idle economy body that already matches is cheaper than a 3-tick-per-part egg.
+        try {
+            if (tryReassignIdle(availableSpawn.room || room, queuedBuild, body)) return REASSIGNED;
+        } catch (e) {
+            if (typeof log !== 'undefined' && log.e) {
+                log.e('idle reuse ' + ((room && room.name) || '') + ': ' + (e && e.message || e));
+            }
+        }
     }
 
     const name = generateCreepName(role, room.level);
@@ -498,11 +508,12 @@ function processBuildQueue(room) {
     const consume = (spawn, item, cost) => {
         determineEnergyOrder(room);
         const result = spawnQueuedCreep(room, spawn, item, item.body);
-        if (result !== OK) {
+        if (result !== OK && result !== REASSIGNED) {
             if (result === ERR_NOT_ENOUGH_ENERGY) energyLeft = Math.min(energyLeft, room.energyAvailable);
             return false;
         }
-        energyLeft = Math.max(0, energyLeft - cost);
+        // Reassignment spends no spawn energy. The queue slot is still filled.
+        if (result === OK) energyLeft = Math.max(0, energyLeft - cost);
         spawned[item.cacheKey] = (spawned[item.cacheKey] || 0) + 1;
         const left = (item.remaining || 1) - spawned[item.cacheKey];
         if (left <= 0) {

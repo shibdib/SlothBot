@@ -174,6 +174,8 @@ Prioritize upgrading once basic defense and economy are functional. Avoid over-b
 
 Dynamic spawning driven by colony needs. Role-specific body compositions.
 
+Before a spawn spends energy on a new body, it can hand the job to an idle creep of a compatible role. The body must match (live part counts and boosts, including tier) and `ticksToLive` must cover the plains trip plus time to work. Donors are haulers, remote haulers, remote harvesters, shuttles, drones, builders, wallers, and mineral harvesters. A colony hauler does not fill a remote haul: that body is sized from `yieldPerCPU`. A miner or remote hauler that still has a source assignment stays there, including the burst sleep between refills. A creep whose colony is in low power stays there too, unless it is already recycling. A recycling one can take a new job only when its part counts match the body that yield would spawn. Defense, squads, operations, upgraders, lab techs, and stationary harvesters are never taken. A 5-tick pause between loads is not idle; the creep has to have been idle for 25 ticks, or be on its way to recycle. The idle list lives on the heap and is updated from `idleFor` / `recycleCreep`, so a spawn request does not scan `Game.creeps`. `creep.memory._reuseTo` is set only while that creep still has to walk to the job room, then deleted.
+
 ### Defense
 
 Combination of tower focus, rampart planning, and active defensive creeps (`role.defender.js` style). Proper threat
@@ -308,6 +310,8 @@ expensive operations in frequently called code.
   mines stay. `Memory._cpuDrop` and `room.memory.cpuOverage` are still the
   reactive backstop.
 - `creep.memory` — role, target, squad info, working state, traffic data
+- `creep.memory._reuseTo` — room name set when an idle creep is given a spawn
+  job in another room. Deleted on arrival. Heap would lose it on a global reset.
 - `creep.memory.idleMil` — tick a military creep was parked for reuse. Boosts stay
   on the body. Cleared when a combat spawn claims it. Not used for economy roles.
 - `Memory._idleMil` — names of those parked military creeps (cap 8).
@@ -701,6 +705,15 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   `generateSafeMode` lands and the room has 2 charges. The old remote-hauler
   check set `safemodeCheck` and acted for a single tick, so the walk never
   finished. Both stay off the hot path until a room actually needs them.
+- **2026-11-12** — Idle reuse: before a spawn builds a new creep, an idle or
+  recycling creep of a compatible role can take the job when part counts,
+  boosts, and TTL (plains travel included) match. Defense, squads, and
+  operations are not taken. The list is a heap registry, not a scan of
+  every creep. `creep.memory._reuseTo` walks a reassigned creep to the job
+  room. A yield-sized miner or remote hauler stays on its source while that
+  assignment is live, including the burst sleep. A creep whose colony is in
+  low power stays there unless it is already recycling. A recycling body can
+  take a new job only when its part counts match the body `yieldPerCPU` would spawn.
 - **2026-11-12** — Per-room low-power mode. An RCL 8 room with storage free under
   100k and terminal free under 50k, and energy still at the operating target,
   sets `room.memory.lowPower`. It clears when either store opens to 200k / 100k

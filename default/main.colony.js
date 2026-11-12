@@ -369,6 +369,17 @@ class Colony {
         // If being recycled do that
         if (minion.memory.recycling) return minion.recycleCreep();
 
+        // Idle reuse hands this creep a job in another room. Walk there before
+        // the role hauls whatever room it is standing in.
+        const reuseRoom = minion.memory._reuseTo;
+        if (reuseRoom) {
+            if (minion.room.name !== reuseRoom) {
+                minion.shibMove(new RoomPosition(25, 25, reuseRoom), {range: 23});
+                return;
+            }
+            delete minion.memory._reuseTo;
+        }
+
         const roleName = minion.memory.role === 'roadBuilder' ? 'remoteBuilder' : minion.memory.role;
         const Role = loadRole(roleName);
         if (!Role) return;
