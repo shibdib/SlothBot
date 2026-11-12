@@ -18,6 +18,7 @@ const {
 
 const {spawnDirectionsForRole, hubSlotSpawnDirection} = require('spawnHub');
 const {tryReassignIdle, REASSIGNED} = require('idleReuse');
+let idleMilitary;
 const {warehouseAmount} = require('termKeep');
 
 const RENEW_ROLES = new Set(['hauler', 'shuttle', 'stationaryHarvester', 'upgrader', 'hubManager']);
@@ -340,12 +341,25 @@ function spawnQueuedCreep(room, availableSpawn, queuedBuild, body) {
         military, misc, neededBoosts, assignment
     } = queuedBuild;
 
-    // An idle body that already matches is cheaper than a 3-tick-per-part egg.
-    try {
-        if (tryReassignIdle(availableSpawn.room || room, queuedBuild, body)) return REASSIGNED;
-    } catch (e) {
-        if (typeof log !== 'undefined' && log.e) {
-            log.e('idle reuse ' + ((room && room.name) || '') + ': ' + (e && e.message || e));
+    const combatRole = typeof COMBAT_ROLES !== 'undefined' && COMBAT_ROLES.includes(role);
+    if (combatRole && (military || operation)) {
+        if (!idleMilitary) idleMilitary = require('spawnIdleMilitary');
+        const reused = idleMilitary.claim(availableSpawn.room, queuedBuild, body);
+        if (reused) {
+            spawnState.lastBuilt[availableSpawn.room.name] = Game.time;
+            if (typeof log !== 'undefined' && log.d) {
+                log.d(availableSpawn.room.name + ' reused ' + reused.name + ' as ' + role);
+            }
+            return OK;
+        }
+    } else {
+        // An idle economy body that already matches is cheaper than a 3-tick-per-part egg.
+        try {
+            if (tryReassignIdle(availableSpawn.room || room, queuedBuild, body)) return REASSIGNED;
+        } catch (e) {
+            if (typeof log !== 'undefined' && log.e) {
+                log.e('idle reuse ' + ((room && room.name) || '') + ': ' + (e && e.message || e));
+            }
         }
     }
 

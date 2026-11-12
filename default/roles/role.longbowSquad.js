@@ -35,6 +35,7 @@ const {
 } = require("module.pathFinder");
 const {isBumperCandidate, yieldOccupant} = require("pathTraffic");
 const {squadCanTankTowerDumps, squadSurvivesIncoming, getSiegeTowerDamage} = require("bodySiegeBoosts");
+const idleMilitary = require("spawnIdleMilitary");
 const {getShibSquadMove, clearShibSquadMove} = require("pathUtils");
 
 const stagingCache = {}; // creepId → {x, y, tick, roomName}
@@ -176,6 +177,10 @@ class RoleLongbowSquad {
     }
 
     performRoleActions() {
+        if (this.creep.memory.idleMil) {
+            idleMilitary.run(this.creep);
+            return;
+        }
         if (this.housekeeping()) return;
         if (this.creep.memory.grouped || this.creep.memory.leader) {
             if (this.creep.memory.leader) {
@@ -1650,8 +1655,10 @@ class RoleLongbowSquad {
         for (let i = 0; i < extras.length; i++) {
             const extra = extras[i];
             if (!extra) continue;
-            if (extra.ungroupFromSquad) extra.ungroupFromSquad();
-            if (extra.recycleCreep) extra.recycleCreep();
+            if (!idleMilitary.park(extra)) {
+                if (extra.ungroupFromSquad) extra.ungroupFromSquad();
+                if (extra.recycleCreep) extra.recycleCreep();
+            }
         }
         return keep;
     }
@@ -1674,15 +1681,35 @@ class RoleLongbowSquad {
         return !!(home && creep.room.name === home);
     }
 
-    recycleWave(creep) {
+    offerReuse(creep) {
+        if (!creep) return false;
+        if (idleMilitary.park(creep)) return true;
+        if (creep.recycleCreep) creep.recycleCreep();
+        return false;
+    }
+
+    // Park what we can. A body that does not fit the pool still recycles.
+    offerReuseWave(creep) {
         const wave = this.sameWaveLive(creep);
-        for (let i = 0; i < wave.length; i++) {
-            if (wave[i] && wave[i].recycleCreep) wave[i].recycleCreep();
+        const list = wave && wave.length ? wave : [creep];
+        const seen = {};
+        let parked = false;
+        for (let i = 0; i < list.length; i++) {
+            const c = list[i];
+            if (!c || seen[c.name]) continue;
+            seen[c.name] = true;
+            if (idleMilitary.park(c)) parked = true;
+            else if (c.recycleCreep) c.recycleCreep();
         }
+        return parked;
+    }
+
+    recycleWave(creep) {
+        this.offerReuseWave(creep);
     }
 
     // Spawn N, bind them at formColony, boost, leave together.
-    // Incomplete waves recycle; they never shrink waitFor and walk out short.
+    // Incomplete waves park (boosts kept) or recycle. They never shrink waitFor.
     holdForWave(creep) {
         const waitFor = (creep.memory.misc && creep.memory.misc.waitFor) || 0;
         if (!(waitFor > 1) || this.isSquadCommitted(creep)) return false;
@@ -1732,7 +1759,7 @@ class RoleLongbowSquad {
     finishFormingWave(creep) {
         const mates = this.sameWaveLiveInRoom(creep);
         if (mates.length < 2) {
-            creep.recycleCreep();
+            this.offerReuse(creep);
             return true;
         }
         // Followers stay put; only the leader commits the wave.
@@ -3040,9 +3067,13 @@ class RoleLongbowSquad {
         if (destGone && !['borderPatrol', 'guard', 'rebuild'].includes(creep.memory.operation)) {
             const home = (creep.memory.misc && creep.memory.misc.formColony) || creep.memory.colony;
             const atHome = !!(home && creep.room.name === home);
-            if (!this.isSquadCommitted(creep) && atHome) return false;
             const liveType = dest && (Memory.targetRooms[dest] || Memory.auxiliaryTargets[dest]);
             const liveOp = liveType && liveType.type;
+            // Finished wave back at the colony: keep a boosted body for the next
+            // combat spawn. Each member decides on its own tick. A live
+            // remoteDenial conversion still takes over.
+            if (!liveOp && atHome && idleMilitary.park(creep)) return false;
+            if (!this.isSquadCommitted(creep) && atHome) return false;
             creep.memory.operation = liveOp === 'remoteDenial' ? 'remoteDenial'
                 : (HARASSMENT_OPERATIONS ? 'harass' : 'borderPatrol');
             if (!creep.memory.misc) creep.memory.misc = {};
