@@ -950,6 +950,17 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   that tile (`Memory._siegeFizzle`). Segment 32 `sg` records `tile`,
   `tileDmg`, and `ret`. `Memory._siegeOldTank = 1` keeps the old cannot-tank
   freeze. `test/siege-tile-harness.js`.
+- **2026-11-12** — Winnable targets, fresh intel, distance, safe mode. A new
+  room-denial is kept only when reserved heal covers tower damage (the
+  planned tile, or towers × 600) and ramparts fall inside 1000 ticks.
+  Each wipe adds 10% to the heal that room needs. Campaign focus is
+  re-picked when a wave lands. Active sieges refresh heavy intel every
+  100 ticks. Economy score from intel older than 5000 ticks is dropped.
+  Siege spawn origins are capped at 6 rooms so arrival TTL stays at
+  least 1000, and a winning op lands one wave per 1500 ticks. Safe-mode
+  charges are stored on intel. A room that still has charges gets an
+  unboosted poke; the T3 wave waits until safe mode ends
+  (`op.t3At`, `op.holdSafe`). `test/siege-pick-harness.js`.
 
 ---
 

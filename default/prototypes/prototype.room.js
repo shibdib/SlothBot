@@ -855,6 +855,12 @@ function noteHostileNuke(room, roomIntel) {
     watch.seen = Game.time;
 }
 
+function siegeIntelTicks(roomName) {
+    const op = typeof Memory !== 'undefined' && Memory.targetRooms && Memory.targetRooms[roomName];
+    if (op && (op.type === 'roomDenial' || op.type === 'stronghold')) return 100;
+    return CREEP_LIFE_TIME * 5;
+}
+
 Room.prototype.cacheRoomIntel = function (force = false) {
     const t0 = Game.cpu.getUsed();
     let intelHot = '';
@@ -879,6 +885,12 @@ Room.prototype.cacheRoomIntel = function (force = false) {
     } else if (roomIntel.safeModeCooldown) {
         delete roomIntel.safeModeCooldown;
     }
+    if (this.controller && this.controller.safeModeAvailable != null) {
+        const charges = this.controller.safeModeAvailable || 0;
+        if (roomIntel.safeModeAvailable !== charges) roomIntel.safeModeAvailable = charges;
+    } else if (roomIntel.safeModeAvailable) {
+        delete roomIntel.safeModeAvailable;
+    }
 
     // Season: stamp Thorium on first vision so claim scoring is not guessing.
     // Light/heavy paths refresh it; this covers the early-return cadence too.
@@ -897,7 +909,7 @@ Room.prototype.cacheRoomIntel = function (force = false) {
     const owned = !!(this.controller && this.controller.my);
     if (!force) {
         const lightDue = !roomIntel.microUpdate || roomIntel.microUpdate + 150 < currentTime;
-        const heavyTTL = owned ? CREEP_LIFE_TIME : CREEP_LIFE_TIME * 5;
+        const heavyTTL = owned ? CREEP_LIFE_TIME : siegeIntelTicks(this.name);
         const heavyDue = !roomIntel.cached || roomIntel.cached + heavyTTL < currentTime;
         if (!lightDue && !heavyDue) {
             INTEL[this.name] = roomIntel;
@@ -1222,7 +1234,7 @@ Room.prototype.cacheRoomIntel = function (force = false) {
     // My rooms refresh on CREEP_LIFE_TIME so rampart/spawn data stays fresh for MY_STRENGTH
     // and siege-defense decisions. Other players' rooms stay on the 5x cadence — they're
     // observed opportunistically and the heavy work (areExitsReachable) is expensive.
-    const heavyTTL = this.controller?.my ? CREEP_LIFE_TIME : CREEP_LIFE_TIME * 5;
+    const heavyTTL = this.controller?.my ? CREEP_LIFE_TIME : siegeIntelTicks(this.name);
     if (!force && INTEL[this.name] && INTEL[this.name].cached + heavyTTL > currentTime) return;
 
     // On global reset the .cached values are old, so *every* owned room would do heavy work

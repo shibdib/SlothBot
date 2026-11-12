@@ -153,6 +153,10 @@ function pickFocus(c) {
         const name = rooms[i];
         const intel = typeof INTEL !== 'undefined' ? INTEL[name] : null;
         if (!intel) continue;
+        try {
+            if (intel.towers && !require('siegePick').roomWinnable(intel)) continue;
+        } catch (e) { /* picker optional */
+        }
         const fresh = (intel.level || 0) <= 3 ? 0 : 1;
         const score = scoreTarget(name, intel.towers ? 'roomDenial' : 'guard');
         if (fresh < bestFresh || (fresh === bestFresh && score < bestScore)) {
@@ -287,9 +291,14 @@ function refreshCampaign(idx) {
             return Memory._campaign || null;
         }
         const prevFocus = c.focus;
-        if (!c.focus || (c.rooms && c.rooms.indexOf(c.focus) === -1)) {
+        const focusOp = c.focus && Memory.targetRooms && Memory.targetRooms[c.focus];
+        const waves = (focusOp && focusOp.waves) || 0;
+        const focusGone = c.rooms && c.rooms.indexOf(c.focus) === -1;
+        if (!c.focus || focusGone || (c.focusWave != null && waves !== c.focusWave)) {
             c.focus = pickFocus(c);
         }
+        const nextOp = c.focus && Memory.targetRooms && Memory.targetRooms[c.focus];
+        c.focusWave = (nextOp && nextOp.waves) || 0;
         updatePhase(c);
         if (c.focus && c.focus !== prevFocus) {
             const focus = typeof roomLink === 'function' ? roomLink(c.focus) : c.focus;

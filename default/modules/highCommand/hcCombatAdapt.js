@@ -96,6 +96,7 @@ function combatParts(body) {
 
 function siegeEconomyAdjust(intel, type, now) {
     if (!intel) return 0;
+    if (intel.cached && (now || 0) - intel.cached > 5000) return 0;
     let adj = 0;
     const knowStor = intel.storageEnergy != null;
     const knowTerm = intel.terminalEnergy != null;

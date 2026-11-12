@@ -107,6 +107,8 @@ function recordSiegeWave(destination) {
     op.waveRecordTick = Game.time;
     op.waves = (op.waves || 0) + 1;
     op.lastWave = Game.time;
+    const fizz = typeof Memory !== 'undefined' && Memory._siegeFizzle && Memory._siegeFizzle[destination];
+    op.fizzleAtWave = (fizz && fizz.n) || 0;
     // A wave that reached the room clears a no-landing backoff from the last try.
     try {
         const gate = require('offensiveGate');

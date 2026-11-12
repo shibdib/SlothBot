@@ -779,7 +779,7 @@ function assignmentFlags(targetRoom, creepInfo) {
         isHelper: HELPER_ROLES.has(creepInfo.role),
         isScout: opType === 'scout' || creepInfo.role === 'scout',
         isClaimRole,
-        maxDistance: isClaimRole ? 12 : 22,
+        maxDistance: isClaimRole ? 12 : ((opType === 'roomDenial' || opType === 'stronghold') ? 6 : 22),
     };
 }
 
