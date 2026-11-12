@@ -277,6 +277,7 @@ module.exports.loop = function () {
             // sample() is cheap (phase deltas / spawn busy / spend); collect stays on the write tick.
             try {
                 require('remoteCpu').foldTick();
+                require('remoteBudget').refresh();
             } catch (e) { /* ledger is optional until the module loads */
             }
             if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS) {
