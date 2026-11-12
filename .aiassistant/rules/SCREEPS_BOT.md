@@ -106,7 +106,8 @@ These are **jobs**, not layout types. A launch room still mines and upgrades. A 
 | **Core**     | Interior: not hull, not launch, RCL ≥ 6.                                                                                                                      | Safe shelf: hold empire minerals/boosts, supply hungry rooms.       | Non-combat boosts at `BOOST_AMOUNT`. 10k of each compressed mineral (50k mineral-eq). Do not dump into other cores.                      | Spawn ops only if closer/better (penalty 3). |
 
 **Market hub** is not a fifth role. It is a **job** on one room: `Memory._banker.marketHub`. Buy/sell orders, ally
-segment publish, and credit logic live there so we do not bid against ourselves. The hub **must be a core** when any
+segment publish, and credit logic live there so we do not bid against ourselves. Crossed-book buys are capped by
+`Memory._banker.arbCycle` (`{tick, spent}`) and `ARB_CREDIT_RESERVE` / `ARB_CYCLE_CAP`. The hub **must be a core** when any
 core exists (scored by energy, RCL, storage headroom, distance from hostiles). If the empire is all frontier, the hub
 falls back to the best available room and that room temporarily gets warehouse keep.
 
@@ -136,16 +137,20 @@ fifth role.
 - Factory/commodity assignment is already per-room mineral (`commodityProduction`), not a geography role.
 - Power processing and SK mining are room features, not empire roles. RCL 8
   colonies mine a second adjacent SK room when CPU/bucket/energy allow (`SK_MINING_MAX_ROOMS` cap). Power bank ops scale
-  with RCL 8 origins (2–4)
-  and TTL math uses the matching ATTACK/HEAL boost tier in stock. New banks are
-  skipped while empire power is at the sink warehouse cap (`POWER_STOCK_TARGET`,
-  300k) and resume below half that. Surplus above keep is sold when `SELL_POWER`.
+  with RCL 8 origins (2–4). The squad is the fewest attackers (two healers each)
+  that finish before decay at the stocked ATTACK/HEAL tier, capped by open tiles
+  and 3. Banks past the highway sweep (8 rooms) under 2000 power are skipped.
+  New banks are skipped while empire power is at the sink warehouse cap
+  (`POWER_STOCK_TARGET`, 300k) and resume below half that. Surplus above keep is
+  sold when `SELL_POWER`.
 - Power operators (GPL): first eco sits on a **power spawn** and takes `OPERATE_POWER` before more are minted.
   Every room whose stationed eco has `OPERATE_POWER` holds empire power and runs `processPower` once it has liquid
   energy at the operating target (`usableEnergyState >= 2`). Unbuffed spawns do not process as a fallback while an
   `OPERATE_POWER` station exists. Then one operator per **launch** room (`OPERATE_SPAWN`).
   Extra existing ecos regen leftover rooms. Labs after spawn/power coverage. Factory only for an uncovered factory
-  level.
+  level. Operators deposit ops at 90% carry (keep half) and stop `GENERATE_OPS`
+  once the room holds 2000 and the creep is half full, so the terminal walk does
+  not drop spawn, power, and source buffs.
 
 A fifth role would overlap these four and make keep/spawn/routing branch on two flags for the same room. If a room is
 misbehaving, force its role or fix the keep/routing rules — do not invent a new type.
@@ -555,6 +560,15 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   out-healed targets that are not touching a structure. Nuke flee is checked
   every tick once impact is inside 200 ticks. Heal stops once the deficit is
   covered.
+- **2026-11-12** — Market desk: a crossed book (best ask cheaper than the best
+  bid after transfer energy) is bought and sold on the cached order index,
+  inside `ARB_CREDIT_RESERVE` and `ARB_CYCLE_CAP`. If the bid is gone before
+  the sell, the stock stays for a normal sale. Rooms with space list at the
+  history average plus half a standard deviation; a filling storage or
+  terminal falls back to the 98% median ask. Orders older than 100k ticks are
+  cancelled when clearly mispriced, or when an in-between price has not sold
+  at all. Fairly priced orders stay up. The fire-sale floor starts above 80%
+  and steps down with fullness, to 50% only when the pile is nearly full.
 - **2026-11-12** — Defense: towers remember edge dancers (25-tick heap bitmask, compact
   `room.memory._ed`) and skip a border creep that leaves and re-enters unless the shot kills
   them before they exit or they are on a structure. Safe mode uses each tower's real falloff
@@ -574,15 +588,27 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   squads and tunnels keep the old path. Shared cost matrices copy on the first
   write instead of cloning when nothing paints. Squad tower and breach matrix
   builds stay on `cpu.pathing.towerMatrix` and `cpu.pathing.breachMatrix`.
+- **2026-11-12** — Power squads hire the fewest attackers that finish before
+  decay (boosted DPS, open tiles, max 3) instead of one body per free tile.
+  Banks past the 8-room highway sweep under 2000 power are not launched.
+  Operators deposit ops at 90% carry and stop generating once the room holds
+  2000 and the creep is half full. `test/powerPlan.test.js` covers the math.
+- **2026-11-12** — Economy spawn: one RCL8 upgrader stays 1 WORK while any room is
+  still the RCL funnel. With no funnel and liquid energy above the operating
+  buffer, that same creep sizes WORK to spare income, capped at 15/tick.
+  The controller link follows that spend and does not steer harvest into a
+  leftover fat body. Haulers skip spawn and extension tiles the hub manager
+  is standing on.
 - **2026-11-12** — Labs skip stop/retarget scans while every output lab is on
   cooldown. A room that does not keep a boost (not a launch pad for combat T3,
   not a core for the rest) stops once the empire holds that cutoff; a short
   local batch still runs when a priority goal needs the precursor. Keepers
   still fill their own cutoff. Factories that have filled their tier-0
-  commodity cook one higher recipe only when cached sell prices pay more than
-  the inputs, capped at 1k. No unboost: the standard lab stamp is entirely in
-  reaction range, and a T3 unboost locks that lab for longer than remaking
-  the refund.
+  commodity cook one higher recipe only when that batch pays at the same
+  cached ask the desk uses for a room with space (history mean plus half a
+  standard deviation, or the median when the mean is missing), capped at 1k.
+  No unboost: the standard lab stamp is entirely in reaction range, and a T3
+  unboost locks that lab for longer than remaking the refund.
 
 ---
 

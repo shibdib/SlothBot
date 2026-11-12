@@ -67,6 +67,18 @@ function testChain() {
     ], 'UH', 0, 6000, uses) === false, 'a filled goal does not demand more precursor');
 }
 
+function testListedAsk() {
+    assert(plan.listedSellPrice(null) === 0, 'missing history is not a price');
+    assert(plan.listedSellPrice({entries: 0, mean: '1.00000', avg: '1.00000', median: '1.00000'}) === 0,
+        'the empty-history placeholder 1 is not a price');
+    assert(plan.listedSellPrice({entries: 14, mean: '10', stdDev: '2', median: '9', avg: '9'}) === 11,
+        'a room with space lists at the mean plus half a standard deviation');
+    assert(plan.listedSellPrice({entries: 14, mean: '0', median: '4', avg: '4'}) === 4,
+        'a missing mean falls back to the median');
+    const lifted = plan.listedSellPrice({entries: 14, mean: '1', stdDev: '0', median: '10', avg: '10'});
+    assert(Math.abs(lifted - 8) < 1e-9, 'the ask stays at least 80% of the median, got ' + lifted);
+}
+
 function testFactoryMargin() {
     const prices = {switch: 200, wire: 10, oxidant: 1, utrium_bar: 2, energy: 0.05};
     const recipe = {
@@ -115,6 +127,7 @@ function testFactoryMargin() {
 testEmpireGate();
 testCooldownSkip();
 testChain();
+testListedAsk();
 testFactoryMargin();
 
 if (failed) {

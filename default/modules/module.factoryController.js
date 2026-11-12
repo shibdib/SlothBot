@@ -6,8 +6,7 @@ const {empireOpsPaused} = require('hcReadiness');
 const {energyTarget: colonyEnergyTarget, rawEnergyTarget: colonyRawEnergyTarget} = require('module.colonyProfile');
 const {roomCanBurnSurplus, usableEnergyState: roomUsableEnergyState, roomWantsNukerEnergy} = require('spawnFlow');
 const {compressedSet, warehouseAmount} = require('termKeep');
-const {fairFromHistory} = require('termMarketMath');
-const {batchMargin, bestProfitableStep} = require('module.reactionPlan');
+const {batchMargin, bestProfitableStep, listedSellPrice} = require('module.reactionPlan');
 let tickTracker = {};
 let cooldownTracker = {};
 
@@ -62,15 +61,13 @@ function batchStocked(room, def) {
     return true;
 }
 
-// Cached sell reference only. 0 means unknown — never treat the history
-// fallback of 1 as a real price, or an empty cache looks profitable.
+// Same cached ask the desk uses when the room has space (mean + half a
+// standard deviation). 0 means unknown — the empty-history placeholder 1
+// is not a price, or an empty cache looks profitable.
 function cachedFair(resource) {
     if (!resource || typeof MARKET_HISTORY === 'undefined' || !MARKET_HISTORY) return 0;
     const row = MARKET_HISTORY[resource];
-    const data = row && row.data;
-    if (!data || !(data.entries > 0)) return 0;
-    const fair = fairFromHistory(data);
-    return fair > 0 ? fair : 0;
+    return listedSellPrice(row && row.data);
 }
 
 // One Game.market.getHistory per tick, and only with bucket to spare.

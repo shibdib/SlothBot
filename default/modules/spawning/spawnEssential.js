@@ -554,6 +554,7 @@ function essentialCreepQueue(room) {
     if (!wantDedicatedUpgrader) {
         upgraderAmount = 0;
     } else if (room.controller.level === 8) {
+        // One body. WORK scales in buildUpgrader; a second creep is pure CPU.
         upgraderAmount = 1;
     } else {
         const need = planUpgraderNeed(room, {spareIncome, trend: (energyInfo && energyInfo.trend) || 0});

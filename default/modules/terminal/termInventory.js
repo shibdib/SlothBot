@@ -153,6 +153,38 @@ Object.assign(TerminalControl.prototype, {
     },
 
     /**
+     * Used fraction of the warehouse pile. Storage when it exists, otherwise
+     * the terminal. A full terminal with free storage is a labTech move, not
+     * a market discount.
+     */
+    storeFullness(room) {
+        if (!room) return 0;
+        const storage = room.storage;
+        const pile = storage || room.terminal;
+        if (!pile || !pile.store) return 0;
+        const cap = storage
+            ? (typeof STORAGE_CAPACITY === 'number' ? STORAGE_CAPACITY : pile.store.getCapacity())
+            : (typeof TERMINAL_CAPACITY === 'number' ? TERMINAL_CAPACITY : pile.store.getCapacity());
+        const used = pile.store.getUsedCapacity() || 0;
+        if (!(cap > 0)) return 0;
+        return Math.min(1, used / cap);
+    },
+
+    /**
+     * Listing and fire-sale inputs for one room.
+     * pressureLine matches isCapacityPressured (used > 90% with storage,
+     * used > 85% when the terminal is the only pile).
+     */
+    sellMarketContext(room) {
+        const hasStorage = !!(room && room.storage);
+        return {
+            pressure: !!(room && this.isCapacityPressured(room)),
+            fullness: this.storeFullness(room),
+            pressureLine: hasStorage ? 0.9 : 0.85,
+        };
+    },
+
+    /**
      * True when another owned room can accept energy (free terminal space, not pressured).
      * Market energy dumps must never run while this is true.
      */

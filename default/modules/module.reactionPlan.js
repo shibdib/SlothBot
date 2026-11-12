@@ -15,6 +15,11 @@
  * Hivemind makes a commodity when the factory level matches and the components
  * are on hand (src/factory-manager.ts mayCreateCommodities). The price check
  * is the extra gate so a full tier-0 pile is not cooked into a loss.
+ *
+ * The ask is the one the market desk uses when the room has space: history
+ * mean plus half a standard deviation (termMarketMath.aboveMarketAsk). The
+ * median is only a fallback. An empty history row is not a price, including
+ * the cache's placeholder 1.
  */
 
 'use strict';
@@ -77,6 +82,23 @@ function keepMakingPrecursor(goals, needle, localAmount, workingStock, usesFn) {
         if (usesFn(goal.boost, needle)) return true;
     }
     return false;
+}
+
+/**
+ * Sell price read from a MARKET_HISTORY row. Rooms with space list at the
+ * history mean plus half a standard deviation. Median (the cache's `avg`)
+ * is the fallback when that mean is missing. 0 means unknown.
+ */
+function listedSellPrice(data) {
+    if (!data || !(Number(data.entries) > 0)) return 0;
+    const mean = parseFloat(data.mean);
+    const std = parseFloat(data.stdDev);
+    let premium = 0;
+    if (mean > 0) premium = mean + (std > 0 ? std / 2 : 0);
+    const median = parseFloat(data.median) || parseFloat(data.avg);
+    const floor = median > 0 ? median * 0.8 : 0;
+    if (premium > 0) return Math.max(premium, floor);
+    return median > 0 ? median : 0;
 }
 
 /**
@@ -143,6 +165,7 @@ module.exports = {
     soonestReactionCooldown,
     chainUses,
     keepMakingPrecursor,
+    listedSellPrice,
     batchMargin,
     bestProfitableStep,
 };
