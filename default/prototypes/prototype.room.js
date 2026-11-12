@@ -1085,6 +1085,9 @@ Room.prototype.cacheRoomIntel = function (force = false) {
             const commodityDeposit = _.max(deposits.filter(d => d.ticksToDecay >= 2000), d => d.ticksToDecay);
             roomIntel.commodity = commodityDeposit?.depositType;
             roomIntel.commodityCooldown = commodityDeposit?.lastCooldown;
+            roomIntel.commodityUntil = commodityDeposit && commodityDeposit.ticksToDecay != null
+                ? Game.time + commodityDeposit.ticksToDecay
+                : undefined;
             const portal = structuresOf(STRUCTURE_PORTAL)[0];
             roomIntel.portal = portal ? JSON.stringify({
                 destination: portal.destination,
@@ -1093,6 +1096,7 @@ Room.prototype.cacheRoomIntel = function (force = false) {
         } else {
             roomIntel.commodity = undefined;
             roomIntel.commodityCooldown = undefined;
+            roomIntel.commodityUntil = undefined;
             roomIntel.portal = undefined;
         }
 

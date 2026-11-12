@@ -17,6 +17,7 @@ const {
     POWER_STOCK_RESUME,
 } = require('spawnFlow');
 const {planPowerAttackers, farBankTooSmall, POWER_FRESH_RANGE, POWER_FAR_MIN_AMOUNT} = require('powerPlan');
+const {planTeams, stockLimit, cooldownLine, sectorKey} = require('module.depositEconomics');
 
 const POWER_MAX_RANGE = 12;
 const POWER_MIN_AMOUNT = 1000;
@@ -277,6 +278,82 @@ function planPowerTeam(r, linear) {
     return {attackers, haulers};
 }
 
+function nearestOwnedLinear(roomName) {
+    const owned = typeof MY_ROOMS !== 'undefined' ? MY_ROOMS : null;
+    if (!owned || !owned.length || typeof Game === 'undefined' || !Game.map) return Infinity;
+    let best = Infinity;
+    for (let i = 0; i < owned.length; i++) {
+        const dist = Game.map.getRoomLinearDistance(roomName, owned[i]);
+        if (dist < best) best = dist;
+    }
+    return best;
+}
+
+/**
+ * One team per deposit that is still under its sector cooldown line.
+ * Linear distance only — route searches stay on the creep that walks there.
+ * freezeAdds is set when the empire is not launching aux ops: teams that
+ * crossed the line still go home, and no new team starts.
+ */
+function planCommodityTeams(cache, idx, freezeAdds) {
+    const names = (idx && idx.commodity) || [];
+    const deposits = [];
+    const existing = [];
+    const banned = Memory.nonCombatRooms;
+    for (const key in cache) {
+        if (cache[key] && cache[key].type === 'commodity') existing.push(key);
+    }
+    const seenResource = Object.create(null);
+    for (const rName of names) {
+        const intel = INTEL[rName];
+        if (!intel || !intel.commodity) continue;
+        if (!seenResource[intel.commodity]) seenResource[intel.commodity] = 1;
+        const occupied = cache[rName] && cache[rName].type !== 'commodity';
+        const powerHere = intel.power && intel.power > Game.time && isUncontestedPowerBank(intel);
+        const blocked = !!(intel.hostile || occupied || powerHere || (banned && banned.includes(rName)));
+        let ticksToDecay = null;
+        if (intel.commodityUntil != null) ticksToDecay = intel.commodityUntil - Game.time;
+        deposits.push({
+            room: rName,
+            resource: intel.commodity,
+            cooldown: intel.commodityCooldown || 0,
+            ticksToDecay,
+            dist: nearestOwnedLinear(rName),
+            blocked,
+        });
+    }
+    const stocks = Object.create(null);
+    if (typeof getResourceTotal === 'function') {
+        for (const resource in seenResource) stocks[resource] = getResourceTotal(resource) || 0;
+    }
+    const bucket = (Game.cpu && Game.cpu.bucket) || 0;
+    const roomCount = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS.length) || 1;
+    const decision = planTeams(deposits, existing, {
+        bucket,
+        roomCount,
+        stocks,
+        freezeAdds: !!freezeAdds,
+    });
+    for (let i = 0; i < decision.drop.length; i++) {
+        const room = decision.drop[i];
+        if (!cache[room] || cache[room].type !== 'commodity') continue;
+        delete cache[room];
+        log.a(`Commodity team stopped in ${roomLink(room)}`, 'HIGH COMMAND: ');
+    }
+    if (freezeAdds) return;
+    const byRoom = Object.create(null);
+    for (let i = 0; i < deposits.length; i++) byRoom[deposits[i].room] = deposits[i];
+    for (let i = 0; i < decision.add.length; i++) {
+        const room = decision.add[i];
+        const row = byRoom[room];
+        cache[room] = {tick: Game.time, type: 'commodity', level: 1, priority: PRIORITIES.medium};
+        const avg = decision.sectorAvg[sectorKey(room)] || 0;
+        const line = cooldownLine(avg, bucket, row && row.ticksToDecay);
+        const cd = row ? row.cooldown : 0;
+        log.a(`Commodity team for ${roomLink(room)} (${row && row.resource} cd ${cd}, sector ${avg.toFixed(0)}, line ${line.toFixed(0)})`, 'HIGH COMMAND: ');
+    }
+}
+
 function auxiliaryOperations() {
     const cache = Memory.auxiliaryTargets || {};
     const auxLimit = state.AUXILIARY_LIMIT != null ? state.AUXILIARY_LIMIT : 3;
@@ -286,12 +363,11 @@ function auxiliaryOperations() {
         mineralCandidates: new Set(),
     };
 
-    let activePowerOps = 0, activeCommodityOps = 0;
+    let activePowerOps = 0;
     for (const key in cache) {
         const op = cache[key];
         if (!op) continue;
         if (op.type === 'power' && !op.complete) activePowerOps++;
-        if (op.type === 'commodity') activeCommodityOps++;
     }
 
     // Power is income, not a siege. Combat-ready / aux-ready / militaryCpuOk
@@ -356,28 +432,11 @@ function auxiliaryOperations() {
         }
     }
 
-    if (MAX_LEVEL >= 4 && auxLimit > 0 && state.ALLOW_NEW_OPS) {
-        // Commodity
-        if (activeCommodityOps < auxLimit) {
-            const cutoff = Game.market.credits < CREDIT_BUFFER * 2 ? 150 : 40;
-            let best = null, bestDist = Infinity;
-            for (const rName of (idx.commodity || [])) {
-                const r = INTEL[rName];
-                if (!auxEntryEligible(r, cache, rName)) continue;
-                if (r.power && r.power > Game.time && isUncontestedPowerBank(r)) continue;
-                if (!r.commodity || r.commodityCooldown >= cutoff || getResourceTotal(r.commodity) >= DUMP_AMOUNT) continue;
-                const dist = findClosestOwnedRoom(rName, true);
-                if (dist <= 8 && dist < bestDist) {
-                    bestDist = dist;
-                    best = r;
-                }
-            }
-            if (best) {
-                cache[best.name] = {tick: Game.time, type: 'commodity', level: 1, priority: PRIORITIES.medium};
-                log.a(`Commodity mining planned for ${roomLink(best.name)}`, 'HIGH COMMAND: ');
-            }
-        }
+    if (MAX_LEVEL >= 4) {
+        planCommodityTeams(cache, idx, !(auxLimit > 0 && state.ALLOW_NEW_OPS));
+    }
 
+    if (MAX_LEVEL >= 4 && auxLimit > 0 && state.ALLOW_NEW_OPS) {
         // Mineral
         let bestMineral = null, bestDist = Infinity;
         for (const rName of (idx.mineralCandidates || [])) {

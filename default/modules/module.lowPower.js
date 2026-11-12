@@ -11,8 +11,10 @@
  *
  * Defense, the safe-mode charge, breach and nuke loading, labs, power, and
  * the funnel are not this flag. Those creeps keep their jobs, and a room
- * below the energy target, under RCL 8, or marked as the funnel never
- * enters. Decision helpers stay free of Game.
+ * below the energy target, under RCL 8, marked as the funnel, or marked as
+ * the GCL sink never enters. The sink is a below-RCL8 funnel room, so both
+ * gates already refuse it; the sink flag is checked too so a refresh cannot
+ * put the flag back after the sink clears it. Decision helpers stay free of Game.
  */
 
 'use strict';
@@ -36,6 +38,7 @@ function blocked(view) {
     if (!view) return true;
     if (!((view.level || 0) >= 8)) return true;
     if (view.funnel) return true;
+    if (view.gclSink) return true;
     if (view.storageFree == null || view.terminalFree == null) return true;
     // Below the operating target the room still needs income for towers,
     // labs, and the power spawn. Full of minerals is not full of energy.
@@ -45,7 +48,7 @@ function blocked(view) {
 
 /**
  * @param {boolean} active room.memory.lowPower from the previous decision
- * @param {{level:number, funnel?:boolean, energyState:number, storageFree:?number, terminalFree:?number}} view
+ * @param {{level:number, funnel?:boolean, gclSink?:boolean, energyState:number, storageFree:?number, terminalFree:?number}} view
  */
 function wantsLowPower(active, view) {
     if (blocked(view)) return false;
@@ -102,6 +105,7 @@ function roomView(room) {
     return {
         level: (controller && controller.level) || room.level || 0,
         funnel: !!(typeof Memory !== 'undefined' && Memory._funnelRoom === room.name),
+        gclSink: !!((room.memory && room.memory.gclSink) || (typeof Memory !== 'undefined' && Memory._gclSink === room.name)),
         energyState: room.energyState || 0,
         storageFree: storage && storage.store ? storage.store.getFreeCapacity() : null,
         terminalFree: terminal && terminal.store ? terminal.store.getFreeCapacity() : null,

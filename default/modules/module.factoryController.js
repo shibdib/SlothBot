@@ -6,7 +6,7 @@ const {empireOpsPaused} = require('hcReadiness');
 const {energyTarget: colonyEnergyTarget, rawEnergyTarget: colonyRawEnergyTarget} = require('module.colonyProfile');
 const {roomCanBurnSurplus, usableEnergyState: roomUsableEnergyState, roomWantsNukerEnergy} = require('spawnFlow');
 const {compressedSet, warehouseAmount} = require('termKeep');
-const {batchMargin, bestProfitableStep, listedSellPrice} = require('module.reactionPlan');
+const {listedSellPrice, commodityChain, bestChainTier} = require('module.reactionPlan');
 let tickTracker = {};
 let cooldownTracker = {};
 
@@ -16,12 +16,10 @@ const FACTORY_BATTERY_MAX = 2500;
 const TERMINAL_BATTERY_SEND_MAX = 2000;
 const PACK_START_MULT = 1.10;
 const PACK_ALWAYS_MULT = 1.20;
-// One sellable pile of the next tier. Small on purpose: the price check can
+// One sellable pile of a higher tier. Small on purpose: the price check can
 // be wrong, and 1k is enough to list without filling storage.
 const FACTORY_STEP_CAP = 1000;
-const PRICE_WARM_BUCKET = 5000;
 
-let priceWarmTick = -1;
 let stepConsumers = null;
 
 let unpackMineralLookup = null;
@@ -63,27 +61,24 @@ function batchStocked(room, def) {
 
 // Same cached ask the desk uses when the room has space (mean + half a
 // standard deviation). 0 means unknown — the empty-history placeholder 1
-// is not a price, or an empty cache looks profitable.
+// is not a price, or an empty cache looks profitable. This does not call
+// the market. History is filled by the desk on its own cadence.
 function cachedFair(resource) {
     if (!resource || typeof MARKET_HISTORY === 'undefined' || !MARKET_HISTORY) return 0;
     const row = MARKET_HISTORY[resource];
     return listedSellPrice(row && row.data);
 }
 
-// One Game.market.getHistory per tick, and only with bucket to spare.
-// 'ok' priced, 'later' try next tick, 'unknown' no history to price from.
-function warmFair(resource) {
-    if (cachedFair(resource) > 0) return 'ok';
-    const row = typeof MARKET_HISTORY !== 'undefined' && MARKET_HISTORY && MARKET_HISTORY[resource];
-    if (row && row.data && row.tick != null && !(row.data.entries > 0) && Game.time - row.tick < 1000) {
-        return 'unknown';
+function operateFactoryPower() {
+    let raw = null;
+    if (typeof POWER_INFO !== 'undefined' && typeof PWR_OPERATE_FACTORY !== 'undefined') {
+        raw = POWER_INFO[PWR_OPERATE_FACTORY];
     }
-    if (priceWarmTick === Game.time) return 'later';
-    if (!Game.cpu || Game.cpu.bucket < PRICE_WARM_BUCKET) return 'unknown';
-    if (typeof latestMarketHistory !== 'function') return 'unknown';
-    priceWarmTick = Game.time;
-    latestMarketHistory(resource);
-    return cachedFair(resource) > 0 ? 'ok' : 'unknown';
+    return {
+        ops: raw && raw.ops > 0 ? raw.ops : 100,
+        duration: raw && raw.duration > 0 ? raw.duration : 1000,
+        opsResource: typeof RESOURCE_OPS !== 'undefined' ? RESOURCE_OPS : 'ops',
+    };
 }
 
 function unpackMineralSet() {
@@ -690,6 +685,9 @@ class FactoryControl {
         // Try assigned commodity
         if (room.energyState && room.memory.commodityProduction) {
             const assigned = room.memory.commodityProduction;
+            // A higher tier this factory level can run, when its full chain
+            // (market-priced inputs plus OPERATE_FACTORY ops) beats tier 0.
+            if (this.pickChainTier(room, factory, factoryLevel, assigned)) return;
             if (this.isValidProductionTarget(assigned, room, factoryLevel)) {
                 this.setProduction(factory, assigned, 'assigned commodity');
                 return;
@@ -703,46 +701,26 @@ class FactoryControl {
                 this.setProduction(factory, component, `component for ${assigned}`);
                 return;
             }
-            // Tier 0 is stocked. One higher recipe, only when cached sell
-            // prices say the batch is worth more than its inputs.
-            if (warehouseAmount(room, assigned) >= productionCap(assigned)) {
-                return this.pickProfitableStep(room, factory, factoryLevel, assigned);
-            }
         }
     }
 
-    pickProfitableStep(room, factory, factoryLevel, assigned) {
-        const names = stepConsumerIndex()[assigned];
-        if (!names || !names.length) return;
-        const candidates = [];
-        for (let i = 0; i < names.length; i++) {
-            const resource = names[i];
-            if (!isFactoryStepProduct(resource)) continue;
-            const def = COMMODITIES[resource];
-            if (!def || !def.components || !(def.amount > 0)) continue;
-            if (def.level && def.level !== factoryLevel) continue;
-            if ((warehouseAmount(room, resource) || 0) >= FACTORY_STEP_CAP) continue;
-            if (def.components[RESOURCE_ENERGY] && !roomCanBurnSurplus(room)) continue;
-            if (!batchStocked(room, def)) continue;
-
-            const needed = [resource];
-            for (const component in def.components) needed.push(component);
-            let priced = true;
-            for (let n = 0; n < needed.length; n++) {
-                if (warmFair(needed[n]) !== 'ok') priced = false;
-            }
-            if (!priced) continue;
-            candidates.push({
-                resource,
-                amount: def.amount,
-                components: def.components,
-                cap: FACTORY_STEP_CAP,
-            });
-        }
-        if (!candidates.length) return;
-        const best = bestProfitableStep(candidates, cachedFair, (resource) => warehouseAmount(room, resource) || 0);
-        if (!best) return;
-        this.setProduction(factory, best, 'profitable next tier', FACTORY_STEP_CAP);
+    pickChainTier(room, factory, factoryLevel, assigned) {
+        if (typeof COMMODITIES === 'undefined') return false;
+        const chain = commodityChain(assigned, stepConsumerIndex(), COMMODITIES);
+        const best = bestChainTier(chain, factoryLevel || 0, COMMODITIES, cachedFair, operateFactoryPower(), (resource, def) => {
+            if (!def) return false;
+            // Tier 0 is scored so a weaker higher tier does not replace it.
+            // The pile can be full; this branch only compares margins.
+            if (resource === assigned) return true;
+            if (!isFactoryStepProduct(resource)) return false;
+            if (def.level && def.level !== factoryLevel) return false;
+            if ((warehouseAmount(room, resource) || 0) >= FACTORY_STEP_CAP) return false;
+            if (def.components[RESOURCE_ENERGY] && !roomCanBurnSurplus(room)) return false;
+            return batchStocked(room, def);
+        });
+        if (!best || best.resource === assigned) return false;
+        this.setProduction(factory, best.resource, 'profitable chain tier', FACTORY_STEP_CAP);
+        return true;
     }
 
     commodityProduction(room, factory, factoryLevel) {

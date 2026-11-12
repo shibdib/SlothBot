@@ -10,6 +10,7 @@
 
 
 const {rebuildShouldAbandon} = require('hcAuxiliaryOps');
+const {stockLimit} = require('module.depositEconomics');
 
 function powerTeamInRoom(roomName) {
     for (const name in Game.creeps) {
@@ -146,10 +147,19 @@ function manageAuxiliary() {
                     delete Memory.auxiliaryTargets[key];
                     continue;
                 }
-                if (getResourceTotal(INTEL[key].commodity) >= DUMP_AMOUNT) {
-                    log.a(`Canceling commodity mining in ${roomLink(key)} â€” enough stock.`, 'HIGH COMMAND: ');
-                    delete Memory.auxiliaryTargets[key];
-                    continue;
+                {
+                    const intel = typeof INTEL !== 'undefined' ? INTEL[key] : null;
+                    if (!intel || !intel.commodity) {
+                        log.a(`Canceling commodity mining in ${roomLink(key)} — deposit gone.`, 'HIGH COMMAND: ');
+                        delete Memory.auxiliaryTargets[key];
+                        continue;
+                    }
+                    const rooms = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS.length) || 1;
+                    if ((getResourceTotal(intel.commodity) || 0) >= stockLimit(rooms)) {
+                        log.a(`Canceling commodity mining in ${roomLink(key)} — ${intel.commodity} past ${stockLimit(rooms)} (${rooms} rooms).`, 'HIGH COMMAND: ');
+                        delete Memory.auxiliaryTargets[key];
+                        continue;
+                    }
                 }
                 break;
 
