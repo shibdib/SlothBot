@@ -404,6 +404,147 @@ assert(tower.towerVolleyPower([volleyTower, dryTower], [closeThreat]) === 600, '
 assert(tower.towerVolleyPower([volleyTower], [farThreat, closeThreat]) === 600, 'each tower counts its best threat');
 global.TOWER_POWER_FROM_RANGE = falloff;
 
+global.Memory = {};
+const randomSaved = Math.random;
+Math.random = function () { return 0.5; };
+
+function focusHostile(id, x, y, hits, parts, user) {
+    const body = [];
+    for (let i = 0; i < parts.length; i++) body.push({type: parts[i], hits: 100});
+    return {
+        id,
+        hits,
+        hitsMax: hits < 1000 ? 1000 : hits,
+        owner: {username: user || 'Raider'},
+        pos: gridPos(x, y),
+        body
+    };
+}
+
+const focusRoom = makeRoom('E7N7', {
+    towers: [makeTower()],
+    barriers: [{id: 'seal', pos: gridPos(22, 20)}],
+    memory: {}
+});
+const focusTank = focusHostile('tank', 22, 20, 1000, ['attack'], 'Raider');
+focusTank.hitsMax = 2000;
+const healer = focusHostile('healer', 20, 20, 5000, ['heal'], 'Raider');
+const friend = focusHostile('friend', 17, 20, 1000, ['attack'], 'me');
+global.TOWER_TEST_POWER = 200;
+global.Game.time = 9000;
+let before = tower.findBestTarget(focusRoom, focusRoom.towers, [focusTank, healer], {}, [friend]);
+assert(before && before.target.id === 'tank', 'before learning, the creep on the rampart is focused');
+assert(before.mode === 'defend', 'that focus is not a kill');
+
+const healerRoom = makeRoom('E7N8', {memory: {}, hostileCreeps: [focusTank, healer]});
+function healOther(time) {
+    global.Game.time = time;
+    healer.hits = healer.hitsMax;
+    healerRoom.getEventLog = function () {
+        return [{event: 6, objectId: 'healer', data: {targetId: 'tank', amount: 12, healType: 1}}];
+    };
+    tower.noteHealerFocus(healerRoom, [focusTank, healer]);
+}
+healOther(9010);
+healOther(9011);
+healOther(9012);
+healOther(9013);
+assert(tower.healsOthersFirst('Raider'), 'four other-heals mark the player as healer-first');
+global.Game.time = 9020;
+const after = tower.findBestTarget(focusRoom, focusRoom.towers, [focusTank, healer], {}, [friend]);
+assert(after && after.target.id === 'healer', 'a learned healer-first player is focused');
+
+focusTank.hits = 40;
+focusTank.hitsMax = 1000;
+global.TOWER_TEST_POWER = 600;
+global.Game.time = 9030;
+Math.random = function () { return 0; };
+const killPick = tower.findBestTarget(focusRoom, focusRoom.towers, [focusTank, healer], {}, [friend]);
+assert(killPick && killPick.mode === 'kill' && killPick.target.id === 'tank', 'a kill shot is not given to the healer');
+for (let n = 0; n < 20; n++) {
+    Math.random = function () { return n / 20; };
+    global.Game.time = 9040 + n;
+    const again = tower.findBestTarget(focusRoom, focusRoom.towers, [focusTank, healer], {}, [friend]);
+    assert(again && again.mode === 'kill' && again.target.id === 'tank', 'noise never hides the kill at sample ' + n);
+}
+Math.random = function () { return 0.5; };
+
+focusTank.hits = 1000;
+focusTank.hitsMax = 2000;
+global.TOWER_TEST_POWER = 200;
+const stickyA = focusHostile('stickyA', 22, 20, 1500, ['attack'], 'Raider');
+stickyA.hitsMax = 2000;
+const stickyB = focusHostile('stickyB', 24, 20, 1400, ['attack'], 'Raider');
+stickyB.hitsMax = 2000;
+const stickyRoom = makeRoom('E7N9', {
+    towers: [makeTower()],
+    barriers: [{id: 'seal2', pos: gridPos(22, 20)}, {id: 'seal3', pos: gridPos(24, 20)}],
+    memory: {}
+});
+global.Game.time = 9100;
+const firstSticky = tower.findBestTarget(stickyRoom, stickyRoom.towers, [stickyA, stickyB], {}, [friend]);
+assert(firstSticky && firstSticky.target, 'two rampart creeps still produce a target');
+const stuckId = firstSticky.target.id;
+const stuck = stuckId === 'stickyA' ? stickyA : stickyB;
+stuck.hits -= 40;
+global.Game.time = 9101;
+const held = tower.findBestTarget(stickyRoom, stickyRoom.towers, [stickyA, stickyB], {}, [friend]);
+assert(held && held.target.id === stuckId, 'a target that is losing hits stays selected');
+global.INTEL = {E7N9: {_tp: 4, _tt: 9100}};
+stuck.hits -= 10;
+global.Game.time = 9120;
+const stillSticky = tower.findBestTarget(stickyRoom, stickyRoom.towers, [stickyA, stickyB], {}, [friend]);
+assert(stillSticky && stillSticky.target.id === stuckId, 'decayed threat keeps a falling target sticky after the short window');
+delete global.INTEL;
+
+const baitA = makeTower();
+const baitB = makeTower();
+const baitDry = makeTower();
+baitDry.store = {energy: 650};
+baitA.attack = function (target) { this.attacks++; this.last = target; };
+baitB.attack = function (target) { this.attacks++; this.last = target; };
+baitDry.attack = function (target) { this.attacks++; this.last = target; };
+const baitOne = focusHostile('bait1', 20, 20, 4000, ['attack'], 'Invader');
+const baitTwo = focusHostile('bait2', 28, 20, 4000, ['attack'], 'Invader');
+const baitRoom = makeRoom('E8N1', {
+    towers: [baitA, baitB, baitDry],
+    hostileCreeps: [baitOne, baitTwo],
+    memory: {}
+});
+global.TOWER_TEST_POWER = 100;
+global.Game.time = 9200;
+tower.towerController(baitRoom);
+assert(baitA.attacks === 1 && baitB.attacks === 1, 'the opening volley is a focus, not a bait');
+assert(baitA.last === baitB.last, 'both full towers open on the same creep');
+assert(baitDry.attacks === 1, 'a tower at 650 still fires a normal focus shot');
+baitA.attacks = baitB.attacks = baitDry.attacks = 0;
+baitA.last = baitB.last = baitDry.last = null;
+global.Game.time = 9300;
+tower.towerController(baitRoom);
+assert(baitA.attacks === 1 && baitB.attacks === 1, 'the bait burst fires the full towers');
+assert(baitA.last && baitB.last && baitA.last.id !== baitB.last.id, 'bait towers split across the two creeps');
+assert(baitDry.attacks === 0, 'a tower at 650 does not fire the bait volley');
+
+const killLow = focusHostile('low', 20, 20, 30, ['attack'], 'Invader');
+const killHigh = focusHostile('high', 30, 20, 4000, ['heal'], 'Invader');
+const killRoom = makeRoom('E8N2', {
+    towers: [makeTower(), makeTower()],
+    hostileCreeps: [killLow, killHigh],
+    memory: {}
+});
+killRoom.towers[0].attack = function (target) { this.attacks++; this.last = target; };
+killRoom.towers[1].attack = function (target) { this.attacks++; this.last = target; };
+killRoom.towers[0].store = {energy: 900};
+killRoom.towers[1].store = {energy: 900};
+global.TOWER_TEST_POWER = 600;
+global.Game.time = 9400;
+tower.towerController(killRoom);
+const killShots = [killRoom.towers[0].last, killRoom.towers[1].last].filter(Boolean);
+assert(killShots.length >= 1, 'the lethal creep is shot');
+assert(killShots.every((t) => t.id === 'low'), 'no tower spends the kill tick on the other creep');
+
+Math.random = randomSaved;
+
 const flow = require(path.join(ROOT, 'default/modules/spawning/spawnFlow.js'));
 
 function barrierRoom(overrides) {

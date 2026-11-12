@@ -6,7 +6,7 @@ const towers = require('module.towerController');
 const {addToMad} = require('hcNukes');
 const {getFlowContext} = require('spawnFlow');
 const {notify, formatElapsed, compactNumber} = require('module.notifications');
-const {threatHolds} = require('module.threatDecay');
+const {readThreat, threatHolds} = require('module.threatDecay');
 const ROOM_STATE_CACHE = {};
 
 // Re-send an "ongoing attack" reminder at most this often (~3 hours real time)
@@ -103,6 +103,10 @@ class DefenseManager {
             this.handleNukeAttack(Game.time % 100 === 0);
         }
 
+        const tPr = Game.cpu.getUsed();
+        this.applyPressure();
+        mark('pr', tPr);
+
         if (Game.time % 10 === 0) {
             const exits = (typeof global.roomExits === 'function' ? global.roomExits(this.room.name) : Game.map.describeExits(this.room.name)) || {};
             let warn;
@@ -192,9 +196,12 @@ class DefenseManager {
     handleNukeAttack(placeRamparts) {
         const currentTick = Game.time;
         const roomName = this.room.name;
-        const nukes = this.room.find(FIND_NUKES);
+        const flow = require('spawnFlow');
+        const nukes = this.room._nukes || this.room.find(FIND_NUKES);
+        this.room._nukes = nukes;
         if (!nukes.length) {
             this.room.memory.nuke = undefined;
+            flow.clearNukeRepair(this.room);
             return false;
         }
 
@@ -203,6 +210,7 @@ class DefenseManager {
             if (nukes[i].timeToLand < soonest) soonest = nukes[i].timeToLand;
         }
         this.room.memory.nuke = soonest;
+        flow.noteNukeRepair(this.room, nukes);
         if (soonest <= 20) towers.noteIncomingDamage(roomName);
 
         const launchRoom = nukes[0].launchRoomName;
@@ -259,6 +267,56 @@ class DefenseManager {
             }
         }
         return true;
+    }
+
+    applyPressure() {
+        const flow = require('spawnFlow');
+        const due = flow.noteRampartPressure(this.room, readThreat(INTEL[this.room.name], Game.time));
+        if (!due || !due.length) return;
+        let createSite;
+        try {
+            createSite = require('planUtils').tryCreateConstructionSite;
+        } catch (e) {
+            return;
+        }
+        const room = this.room;
+        let terrain;
+        try {
+            terrain = Game.map.getRoomTerrain(room.name);
+        } catch (e) {
+            return;
+        }
+        const anchor = flow.roomAnchorXY(room);
+        const taken = Object.create(null);
+        const ramparts = room.ramparts || [];
+        for (let i = 0; i < ramparts.length; i++) {
+            const rampart = ramparts[i];
+            if (rampart && rampart.pos) taken[rampart.pos.x + ',' + rampart.pos.y] = 1;
+        }
+        const sites = room.constructionSites || [];
+        for (let i = 0; i < sites.length; i++) {
+            const site = sites[i];
+            if (site && site.pos) taken[site.pos.x + ',' + site.pos.y] = 1;
+        }
+        const wallBit = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
+        for (let i = 0; i < due.length; i++) {
+            const rampart = due[i];
+            if (!rampart || !rampart.pos) continue;
+            const tile = flow.innerRampartTile(rampart.pos.x, rampart.pos.y, anchor.x, anchor.y, (x, y) => {
+                if (terrain.get(x, y) & wallBit) return true;
+                return !!taken[x + ',' + y];
+            });
+            if (!tile) {
+                flow.markPressurePlaced(room, rampart.id);
+                continue;
+            }
+            const pos = new RoomPosition(tile.x, tile.y, room.name);
+            const result = createSite(pos, STRUCTURE_RAMPART);
+            if (result === OK || result === ERR_INVALID_TARGET) {
+                flow.markPressurePlaced(room, rampart.id);
+                taken[tile.x + ',' + tile.y] = 1;
+            }
+        }
     }
 
     alertHostileAttack() {

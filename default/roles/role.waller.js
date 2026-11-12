@@ -3,7 +3,16 @@
  */
 
 const profiler = require("tools.profiler");
-const {spawnEnergyState, barrierHitsTarget} = require('spawnFlow');
+const {
+    spawnEnergyState,
+    barrierHitsTarget,
+    barrierHitsFor,
+    nukeHitsAt,
+    nukeDefenseStatus,
+    widestNukeGap,
+    hasRampartPressure,
+    lowestAdjusted,
+} = require('spawnFlow');
 const {readThreat} = require('module.threatDecay');
 
 function roomThreat(room) {
@@ -60,6 +69,7 @@ function getBarrierRepairList(room, maintenance) {
     const quadTrapWalls = new Set((room.memory.quadTrapWalls || []).map(p => `${p.x},${p.y}`));
     const combatFaces = new Set((room.memory.quadTrapCombatFaces || []).map(p => `${p.x},${p.y}`));
     const targetLimit = barrierHitsTarget(room, maintenance);
+    const nukeSoon = room.memory && typeof room.memory.nuke === 'number';
 
     barrierListCache[key] = room.barriers.filter((s) => {
         const trapKey = `${s.pos.x},${s.pos.y}`;
@@ -67,7 +77,8 @@ function getBarrierRepairList(room, maintenance) {
             && quadTrapWalls.has(trapKey)
             && !combatFaces.has(trapKey);
         const cap = tripwire ? 20000 : targetLimit;
-        return s.hits < cap;
+        if (s.hits < cap) return true;
+        return !!(nukeSoon && s.structureType === STRUCTURE_RAMPART && nukeHitsAt(room, s.pos, s.hits) > s.hits);
     });
     return barrierListCache[key];
 }
@@ -267,9 +278,15 @@ class RoleWaller {
         } else if (target.structureType === STRUCTURE_RAMPART && target.hits < SAFE_RAMPART_HITS) {
             this.creep.memory.targetWallHits = SAFE_RAMPART_HITS;
         } else if (!this.creep.memory.targetWallHits || target.hits >= this.creep.memory.targetWallHits) {
-            const cap = Math.min(this.barrierRepairCap(maintenance), RAMPART_HITS_MAX[rcl] || 300000000);
+            const cap = Math.min(this.barrierRepairCap(maintenance, target), RAMPART_HITS_MAX[rcl] || 300000000);
             const chunk = maintenance ? 100000 : 200000;
             this.creep.memory.targetWallHits = Math.min(target.hits + chunk, cap);
+        }
+        const nukeNeed = !bootstrap && target.structureType === STRUCTURE_RAMPART
+            ? nukeHitsAt(this.room, target.pos, target.hits) : 0;
+        if (nukeNeed > target.hits && nukeNeed > (this.creep.memory.targetWallHits || 0)) {
+            const maxHits = RAMPART_HITS_MAX[rcl] || 300000000;
+            this.creep.memory.targetWallHits = nukeNeed < maxHits ? nukeNeed : maxHits;
         }
 
         this.creep.say(ICONS.castle, true);
@@ -360,8 +377,9 @@ class RoleWaller {
         return false;
     }
 
-    barrierRepairCap(maintenance = false) {
-        return barrierHitsTarget(this.room, maintenance);
+    barrierRepairCap(maintenance = false, structure) {
+        if (!structure || !structure.pos) return barrierHitsTarget(this.room, maintenance);
+        return barrierHitsFor(this.room, maintenance, structure.pos, structure.hits);
     }
 
     barriersNeedingRepair(maintenance = false) {
@@ -419,19 +437,31 @@ class RoleWaller {
             const claimed = getWallerTargetIds(this.room.name);
             const myId = this.creep.memory.currentTarget;
             const open = (list) => list.filter((s) => !claimed || !claimed.has(s.id) || s.id === myId);
-            if (threatLevel) {
+            const nuke = nukeDefenseStatus(this.room);
+            const nukeSoon = !bootstrap && nuke.short > 0 && nuke.eta > 0 && nuke.eta <= 30000;
+            if (nukeSoon) {
+                const nukePool = barrierStructures.filter((s) =>
+                    s.structureType === STRUCTURE_RAMPART && nukeHitsAt(this.room, s.pos, s.hits) > s.hits);
+                const available = open(nukePool);
+                target = widestNukeGap(this.room, available);
+            }
+            if (!target && threatLevel) {
                 const critical = pool.filter((s) => s.hits < 5000);
                 const pickPool = critical.length ? critical : pool;
                 const available = open(pickPool);
                 const pickFrom = available.length ? available : pickPool;
-                target = _.min(pickFrom, 'hits');
-            } else {
+                target = lowestAdjusted(this.room, pickFrom);
+            } else if (!target) {
                 const available = open(pool);
                 const pickFrom = available.length ? available : pool;
-                const minHits = _.min(pickFrom, 'hits').hits;
-                const jitterThreshold = bootstrap ? 500 : (maintenance ? 100000 : 25000);
-                const candidates = pickFrom.filter((s) => s.hits <= minHits + jitterThreshold);
-                target = this.creep.pos.findClosestByRange(candidates);
+                if (hasRampartPressure(this.room)) {
+                    target = lowestAdjusted(this.room, pickFrom);
+                } else {
+                    const minHits = _.min(pickFrom, 'hits').hits;
+                    const jitterThreshold = bootstrap ? 500 : (maintenance ? 100000 : 25000);
+                    const candidates = pickFrom.filter((s) => s.hits <= minHits + jitterThreshold);
+                    target = this.creep.pos.findClosestByRange(candidates);
+                }
             }
 
             if (target) {
