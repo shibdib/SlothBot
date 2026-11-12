@@ -72,6 +72,9 @@ const HOP_WINDOW = 2;
 const HOP_AFTER = 2;
 // Incomplete maze search is 12k ops. Hold so a stalled 2×2 does not bill that every tick.
 const SEARCH_FAIL_HOLD = 8;
+// Cached step landed on a wall or a hostile body. The matrix already avoids
+// those; one retry next tick is enough if they moved. Not the 8-tick maze hold.
+const STEP_BLOCK_HOLD = 2;
 
 function applySquadHop(origin, target, options) {
     if (origin.roomName === target.roomName) return null;
@@ -322,6 +325,17 @@ function rescueLeaderExit(leader) {
     return rescueSquadExit(leader, packed, movers);
 }
 
+// The step cannot be taken. Drop it, step off an exit if that still fits,
+// and skip the next search when this was the cached transit path.
+function rejectSquadStep(creep, path, packed, movers) {
+    const cache = getShibSquadMove(creep);
+    const transit = !!(cache && cache.path === path);
+    dropSquadPath(creep);
+    if (rescueSquadExit(creep, packed, movers)) return true;
+    if (transit) cache.stepBlockedTick = Game.time;
+    return false;
+}
+
 function squadMove(creep, path) {
     if (!creep.memory.squadMembers || !path?.length) return false;
 
@@ -330,8 +344,7 @@ function squadMove(creep, path) {
 
     let move = parseInt(path[0], 10);
     if (!(move >= TOP && move <= TOP_LEFT)) {
-        dropSquadPath(creep);
-        return rescueSquadExit(creep, packed, movers);
+        return rejectSquadStep(creep, path, packed, movers);
     }
 
     if (packed.some(m => m.fatigue)) return false;
@@ -342,8 +355,7 @@ function squadMove(creep, path) {
     for (let i = 0; i < movers.length; i++) {
         const next = posAfterMove(movers[i].pos, move);
         if (!next || tileBlocked(next, true) || (hostiles && isOccupiedByEnemy(creep, next))) {
-            dropSquadPath(creep);
-            return rescueSquadExit(creep, packed, movers);
+            return rejectSquadStep(creep, path, packed, movers);
         }
         if (next.roomName !== movers[i].pos.roomName) anyoneLeaving = true;
     }
@@ -379,7 +391,10 @@ function squadMove(creep, path) {
     // Only advance the cached transit path. shibSquadStep / kite pass a one-off
     // string and must not clobber a multi-room route.
     const cache = getShibSquadMove(creep);
-    if (cache && cache.path === path) cache.path = path.slice(1);
+    if (cache && cache.path === path) {
+        cache.path = path.slice(1);
+        cache.stepBlockedTick = undefined;
+    }
     return true;
 }
 
@@ -484,6 +499,10 @@ Creep.prototype.shibSquadMovement = function (target, options = {}) {
         }
     }
 
+    if (cache.stepBlockedTick && Game.time - cache.stepBlockedTick < STEP_BLOCK_HOLD) {
+        return rescueLeaderExit(this);
+    }
+
     if (cache.searchFailedTick && Game.time - cache.searchFailedTick < SEARCH_FAIL_HOLD) {
         return rescueLeaderExit(this);
     }
@@ -545,6 +564,7 @@ Creep.prototype.shibSquadMovement = function (target, options = {}) {
     cache.sameRoomDetour = options.sameRoomDetour || undefined;
     cache.searchFailed = undefined;
     cache.searchFailedTick = undefined;
+    cache.stepBlockedTick = undefined;
     return squadMove(this, cache.path);
 };
 
