@@ -172,12 +172,17 @@ Prioritize upgrading once basic defense and economy are functional. Avoid over-b
 
 ### Spawning & Creep Management
 
-Dynamic spawning driven by colony needs. Role-specific body compositions.
+Dynamic spawning driven by colony needs. Role-specific body compositions. A creep
+that throws stays inside its own try/catch. After ten errors it parks for an
+exponential cooldown (16, 32, 64, 128 ticks) and is retried; a clean tick forgets
+the streak. Suicide or recycle happens only after four cooldowns still throw.
 
 ### Defense
 
 Combination of tower focus, rampart planning, and active defensive creeps (`role.defender.js` style). Proper threat
-response and safe mode usage. Towers keep a 25-tick edge-dancer history and skip a border creep that keeps
+response and safe mode usage. Live `threatLevel` still clears once hostiles are gone. Defenders, safe mode,
+towers, and the waller priority read the decayed level: the last confirmed peak falls in a straight line to 0
+over 200 ticks, and a new hostile snaps it back the same tick. Towers keep a 25-tick edge-dancer history and skip a border creep that keeps
 stepping out, unless the volley kills them before they leave or they are on a structure. Safe mode scores each
 tower's real falloff against the threats. While safe mode is up, rampart targets rise by what half the surplus
 energy can repair, and the operating reserve is left alone.
@@ -231,6 +236,10 @@ expensive operations in frequently called code.
 ## Memory Schema (High-Level)
 
 - `Memory.rooms[roomName]` — room state, sources, defense status, threats
+- `INTEL[room].threatLevel` — live classification while hostiles are in the room. Clears on the
+  existing invader check once they leave (unchanged for remotes, pathing, and the market).
+- `INTEL[room]._tp` / `_tt` — peak level and the tick it was last confirmed. `readThreat` is
+  that peak falling linearly to 0 over 200 ticks. Deleted when the line reaches 0.
 - `room.memory._ed` / `_edT` — confirmed edge-dancer creep ids (comma-separated) and the tick that list was
   saved. The 25-tick presence bitmask stays on the room heap. Expired on the next hostile tick.
 - `room.memory.colonyProfile` — `{role, hull, hostileHops, pressure, launchEligible, forced, tick}`
@@ -277,6 +286,8 @@ expensive operations in frequently called code.
 - `Memory.noClaim` — room-name array; manual `abandonRoom` / abandon flag. Expansion will not auto-claim these. Remove
   flag or delete the entry to allow reclaim. Manual claim flags still work.
 - `creep.memory` — role, target, squad info, working state, traffic data
+- `creep.memory._faultRetire` — set when a creep is being recycled after repeated
+  faults. Cleared if that recycle cannot run and the creep is suicided instead.
 - `creep.memory.squadBreach` — id of the wall or rampart a squad path is
   waiting to break. Cleared when the step is open. Tower and breach cost
   grids live on the heap, not in Memory.
@@ -658,6 +669,16 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   `generateSafeMode` lands and the room has 2 charges. The old remote-hauler
   check set `safemodeCheck` and acted for a single tick, so the walk never
   finished. Both stay off the hot path until a room actually needs them.
+- **2026-11-12** — Erroring creeps park instead of suiciding. The tenth throw
+  in a streak starts an exponential cooldown (16, 32, 64, 128). The role is
+  skipped until it ends, then retried; one throw after a cooldown parks again.
+  Suicide or recycle (owned room) only after four cooldowns still throw. Logs
+  stay on the first error, every fifth, and each park or retire. A clean tick
+  forgets the streak. Military used to wait for 50 throws. Room threat shown
+  to defenders, safe mode, towers, and wallers falls from the last peak to 0
+  over 200 ticks after hostiles leave, and snaps back the tick a hostile is
+  seen. Live `threatLevel` still clears for remotes and the market. Anchors
+  are `INTEL[room]._tp` and `_tt`.
 
 ---
 

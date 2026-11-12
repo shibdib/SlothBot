@@ -51,6 +51,9 @@ function localRequire(name) {
     if (name === 'spawnFlow') {
         return {ENERGY_ACCRUAL_FLOOR: 1, markTowersEngaged() {}};
     }
+    if (name === 'module.threatDecay') {
+        return require(path.join(ROOT, 'default/modules/module.threatDecay.js'));
+    }
     throw new Error('unexpected require ' + name);
 }
 
@@ -169,6 +172,26 @@ assert(rampartReads === 1, 'first peace tick scans ramparts');
 global.Game.time = 2005;
 tower.towerController(idleRoom);
 assert(rampartReads === 1, 'idle peace tick does not scan ramparts');
+
+global.Game.time = 2150;
+global.INTEL = {E7N7: {_tp: 4, _tt: 2100}};
+const hotTower = makeTower();
+hotTower.repair = function () { this.repairs = (this.repairs || 0) + 1; };
+const hotRoom = makeRoom('E7N7', {towers: [hotTower]});
+let hotReads = 0;
+Object.defineProperty(hotRoom, 'ramparts', {
+    get() {
+        hotReads++;
+        return [{id: 'r', hits: 10, hitsMax: 10000}];
+    }
+});
+tower.towerController(hotRoom);
+assert(hotReads === 0, 'a decaying threat does not start the peace rampart scan');
+assert(!hotTower.repairs, 'towers do not repair while the threat line is still up');
+global.Game.time = 2300;
+tower.towerController(hotRoom);
+assert(hotReads === 1, 'the peace scan returns once the 200-tick line reaches 0');
+delete global.INTEL;
 
 global.Game.time = 3000;
 global.TOWER_TEST_POWER = 50;

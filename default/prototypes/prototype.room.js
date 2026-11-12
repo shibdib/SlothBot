@@ -1727,6 +1727,12 @@ Room.prototype.determineBestAttackRoute = function (origin) {
 };
 
 let invaderAlert = {};
+let threatDecay;
+
+function writeThreatAnchor(roomData, live) {
+    if (!threatDecay) threatDecay = require('module.threatDecay');
+    threatDecay.writeThreatAnchor(roomData, live, Game.time);
+}
 
 let nearbyOwnedTick = -1;
 const nearbyOwnedResult = Object.create(null);
@@ -1782,6 +1788,8 @@ Room.prototype.invaderCheck = function () {
             hostilePower: undefined, requestingSupport: undefined, invaderTTL: undefined,
             roomHeat: undefined, threatLevel: undefined, hostileOwners: undefined
         });
+        delete roomData._tp;
+        delete roomData._tt;
         roomData.lastInvaderCheck = Game.time;
         INTEL[this.name] = roomData;
         touchIntelIndex(this.name, oldSkip, roomData, prevThreat, prevSupport);
@@ -1796,6 +1804,9 @@ Room.prototype.invaderCheck = function () {
 
     if (!hostileCreeps.length) {
         if (roomData.lastInvaderSighting) roomData.lastInvaderSighting = undefined;
+        // Hostiles are gone. Keep the peak anchor so defense can fall off
+        // over 200 ticks. Live threatLevel still clears on the wait below.
+        writeThreatAnchor(roomData, 0);
         if (!roomData.roomHeat && !roomData.threatLevel) {
             if (roomData.tickDetected) roomData.tickDetected = undefined;
             INTEL[this.name] = roomData;
@@ -1899,6 +1910,10 @@ Room.prototype.invaderCheck = function () {
     const prevThreat = roomData.threatLevel;
     const prevSupport = roomData.requestingSupport;
     roomData.threatLevel = updateThreatLevel();
+    // Snap the decay anchor to this sighting. A lower live level replaces
+    // the old peak the same tick; the line only runs once the room is empty.
+    if (roomData.threatLevel > 0) writeThreatAnchor(roomData, roomData.threatLevel);
+    else writeThreatAnchor(roomData, 0);
     if (roomData.threatLevel >= 3) roomData.roomHeat = (roomData.roomHeat || 0) + bodyHeat * 0.25;
     touchIntelIndex(this.name, roomData, roomData, prevThreat, prevSupport);
 

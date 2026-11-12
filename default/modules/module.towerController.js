@@ -5,6 +5,7 @@
 'use strict';
 
 const {ENERGY_ACCRUAL_FLOOR, markTowersEngaged} = require('spawnFlow');
+const {readThreat} = require('module.threatDecay');
 
 const towerCache = {};
 const drainState = {};
@@ -43,6 +44,20 @@ module.exports.towerController = function (room) {
     const prev = towerCache[cacheKey];
     const nukeMem = room.memory && room.memory.nuke;
     const nukeSoon = typeof nukeMem === 'number' && nukeMem <= 20;
+    // Hostiles are checked every tick. A room that just cleared stays out of
+    // the peace repair scan until the threat line reaches 0, so towers do not
+    // start repairing and then drop it when the same creep steps back in.
+    // Heals still run. A new hostile skips this block and uses the attack path.
+    if (!hasHostiles && !nukeSoon && decayedThreat(room, currentTime) > 0) {
+        const healTowers = activeTowers(room);
+        if (!healTowers.length || !towerCanFire(healTowers)) return;
+        const injured = collectInjured(room.friendlyCreeps);
+        if (injured.length) {
+            const healCandidates = selectHealCandidates(injured, false);
+            if (healCandidates.length) fireHealShots(healTowers, healCandidates);
+        }
+        return;
+    }
     // Hostiles are checked every tick. Structure decay and idle friendlies are not.
     if (!hasHostiles && !nukeSoon && prev && prev.peaceIdleUntil > currentTime) return;
 
@@ -211,6 +226,11 @@ function peaceRepairAllowed(room) {
         room.energyState >= 3
         || (room.energyState >= 1 && trend >= 0)
     );
+}
+
+function decayedThreat(room, now) {
+    if (!room || typeof INTEL === 'undefined' || !INTEL) return 0;
+    return readThreat(INTEL[room.name], now);
 }
 
 function collectInjured(creeps) {

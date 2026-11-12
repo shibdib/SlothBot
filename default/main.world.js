@@ -21,8 +21,8 @@ const planner = require('module.roomPlanner');
 const {refreshColonyProfiles} = require('module.colonyProfile');
 const season = require('module.season');
 const scheduler = require('module.scheduler');
+const creepFault = require('module.creepFault');
 let tickTracker = {};
-let errorCount = {};
 
 function rollEnergyExpense(kind, prevGlobal, leftoverMemoryKey) {
     const bag = (global.ENERGY_EXPENSE && global.ENERGY_EXPENSE[kind]) || {};
@@ -287,10 +287,13 @@ class World {
 
     militaryCreepManager() {
         const creeps = sortCreepsForMovement(this.militaryCreeps);
+        if (Game.time % 50 === 0) creepFault.prune(Game.creeps);
 
         for (const creep of creeps) {
+            if (creepFault.parked(creep.name, Game.time)) continue;
             try {
                 minionController(creep);
+                creepFault.noteOk(creep.name);
             } catch (e) {
                 this.handleCreepError(creep, e);
             }
@@ -363,19 +366,9 @@ class World {
     }
 
     handleCreepError(creep, error) {
-        if (!errorCount[creep.name]) {
-            errorCount[creep.name] = 1;
-            log.e(`${creep.name} error in ${roomLink(creep.room.name)}: ${error && error.message || error}`);
-            if (error && error.stack) log.d(error.stack);
-        } else {
-            errorCount[creep.name]++;
-        }
-
-        if (errorCount[creep.name] >= 50) {
-            log.e(`${creep.name} terminated after repeated errors in ${roomLink(creep.room.name)}`);
-            if (error && error.stack) log.e(error.stack);
-            creep.suicide();
-        }
+        // Same park as colony creeps. The old military path waited for 50
+        // throws and then suicided; each throw is a stack capture on a hot tick.
+        creepFault.handleCreepFault(creep, error);
     }
 }
 
@@ -402,6 +395,7 @@ function ownedRoomNeedsHubBootstrap() {
 }
 
 function minionController(minion) {
+    if (minion.memory && minion.memory._faultRetire) return minion.recycleCreep();
     // Disable notifications
     if (minion.ticksToLive < 1499 && !minion.memory.notifyDisabled) {
         minion.notifyWhenAttacked(false);

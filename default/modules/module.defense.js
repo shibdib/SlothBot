@@ -6,6 +6,7 @@ const towers = require('module.towerController');
 const {addToMad} = require('hcNukes');
 const {getFlowContext} = require('spawnFlow');
 const {notify, formatElapsed, compactNumber} = require('module.notifications');
+const {threatHolds} = require('module.threatDecay');
 const ROOM_STATE_CACHE = {};
 
 // Re-send an "ongoing attack" reminder at most this often (~3 hours real time)
@@ -85,7 +86,10 @@ class DefenseManager {
                 clearHostileAlert(this.room);
                 delete ALERT_STATE_TRACKING[this.room.name];
             }
-            if (this.room.memory.safeModeDeferred) delete this.room.memory.safeModeDeferred;
+            // A one-tick gap used to forget a deferred safe-mode bid. Hold it
+            // while the decayed level is still a player-scale contact.
+            const cooling = threatHolds(INTEL[this.room.name], Game.time, 3);
+            if (this.room.memory.safeModeDeferred && !cooling) delete this.room.memory.safeModeDeferred;
         }
 
         if (!global.RAMPARTS_SET || RAMPART_ACCESS) {
@@ -109,12 +113,10 @@ class DefenseManager {
                 // Only unowned/ours staging next door is an incoming attack.
                 if (intel.owner && intel.owner !== MY_USERNAME) continue;
                 if (intel.reservation && intel.reservation !== MY_USERNAME) continue;
-                const threat = intel.threatLevel || 0;
-                if (threat >= 3) {
-                    warn = true;
-                    break;
-                }
-                if (threat >= 2 && intel.owner === MY_USERNAME) {
+                // Same floors as spawnEssential intelIncomingNeighborThreat.
+                // threatHolds keeps the warning through the 200-tick tail.
+                if (threatHolds(intel, Game.time, 3)
+                    || (intel.owner === MY_USERNAME && threatHolds(intel, Game.time, 2))) {
                     warn = true;
                     break;
                 }
@@ -422,7 +424,7 @@ function isRoomUnderPlayerThreat(room) {
     if (room.memory.dangerousAttack) return true;
     if (getThreateningPlayerHostiles(room).length) return true;
     const intel = INTEL[room.name];
-    if (intel && intel.threatLevel >= 3) return true;
+    if (threatHolds(intel, Game.time, 3)) return true;
     if (room.memory.earlyWarning) return true;
     return false;
 }
