@@ -163,6 +163,16 @@ function isFunnelUpgradeRoom(room) {
     }
 }
 
+function empireCpuRatio() {
+    const limit = (typeof Game !== 'undefined' && Game.cpu && Game.cpu.limit) || 0;
+    if (!(limit > 0)) return 0;
+    try {
+        return require('hcReadiness').averageTickCpu() / limit;
+    } catch (e) {
+        return 0;
+    }
+}
+
 function funnelStoredEnergy(room) {
     if (room && room._rawEnergyTick === Game.time && room._rawEnergy != null) return room._rawEnergy;
     try {
@@ -172,7 +182,6 @@ function funnelStoredEnergy(room) {
     }
 }
 
-const FUNNEL_UPGRADER_CAP = 4;
 const DUMP_BACKLOG_ROLES = {shuttle: 1, hauler: 1, drone: 1};
 /** Spawn extra drain once this much energy is sitting in cargo/drops/pads. */
 const DUMP_BACKLOG_SPAWN = 1000;
@@ -271,8 +280,7 @@ function planUpgraderNeed(room, flow = {}) {
 
     let packCap = 2;
     if (funnel) {
-        if (state >= 3) packCap = hasLink ? FUNNEL_UPGRADER_CAP : 2;
-        else packCap = hasLink ? 3 : 2;
+        packCap = require('module.colonyProfile').funnelUpgraderPackCap(state, hasLink, empireCpuRatio());
     }
     count = Math.min(count, stands, packCap);
     return {count, maxWork, backlog};
