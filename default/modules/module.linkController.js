@@ -2,7 +2,8 @@ const profiler = require("tools.profiler");
 const {isControllerAreaLink} = require('planUtils');
 const {
     upgraderFeedWorkCap,
-    RCL8_CONTROLLER_LINK_TARGET, RCL8_CONTROLLER_LINK_MIN,
+    RCL8_CONTROLLER_LINK_MIN,
+    rcl8ControllerLinkTarget, rcl8SteerHarvestToController, rcl8SurplusUpgradeWork,
 } = require('spawnFlow');
 const {isFunnelRoom} = require('module.colonyProfile');
 
@@ -38,16 +39,16 @@ function linkCapacity() {
 
 /**
  * How much energy the controller link should hold.
- * RCL8 is a 1-WORK body. Scale-by-WORK lands under the link send minimum, so
- * the standing buffer is a fixed batch large enough to actually be delivered.
- * RCL7 below target: a leftover dump-sized upgrader must not keep the link
- * full while the RCL8 stockpile forms. Pre-RCL7 is uncapped (accrual floor).
+ * RCL8 maintenance is a fixed batch: a 1-WORK body cannot justify scale-by-WORK
+ * (it lands under the link send minimum). A surplus body scales the batch.
+ * A leftover fat body drops to the drip minimum so harvest is not steered
+ * into GCL. RCL7 below target stays capped. Pre-RCL7 is uncapped.
  */
 function scaledControllerTarget(room, upgradeWork) {
     const cap = linkCapacity();
     const full = Math.min(cap, Math.max(1, upgradeWork) * CONTROLLER_FEED_TICKS);
     const rcl = (room.controller && room.controller.level) || room.level || 0;
-    if (rcl >= 8) return Math.min(cap, RCL8_CONTROLLER_LINK_TARGET);
+    if (rcl >= 8) return Math.min(cap, rcl8ControllerLinkTarget(room, upgradeWork));
     const feedCap = upgraderFeedWorkCap(room);
     const feedWork = feedCap ? Math.min(upgradeWork, feedCap) : upgradeWork;
     return Math.min(full, Math.max(CONTROLLER_DRIP_MIN, feedWork * CONTROLLER_FEED_TICKS));
@@ -75,6 +76,7 @@ function buildLinkPolicy(room, hubLink, controllerLink) {
         && downgradeTicks < CONTROLLER_DOWNGRADE[8] * 0.25;
     const funnel = isFunnelRoom(room);
     const dumpToController = rcl < 8 && energyState >= 2;
+    const spendingGpl = rcl >= 8 && rcl8SurplusUpgradeWork(room) > 1;
 
     return {
         upgraderDuty,
@@ -88,10 +90,16 @@ function buildLinkPolicy(room, hubLink, controllerLink) {
         hubSaturated: hubFill >= HUB_OVERFLOW_RATIO,
         needsControllerDrip,
         dumpToController,
-        // RCL8 upgrader is 1 WORK. Keeping that link fed is downgrade prevention,
-        // not surplus burning, so spare income and duty do not gate it.
+        spendingGpl,
+        // RCL8 maintenance is downgrade prevention and is not gated on spare
+        // income. Surplus spend is a separate flag, off while a funnel room exists.
         maintainController: rcl >= 8,
-        allowHubToController: (rcl >= 8 && needsControllerDrip) ||
+        steerHarvestToController: rcl >= 8 && rcl8SteerHarvestToController({
+            needsDrip: needsControllerDrip,
+            surplus: spendingGpl,
+            upgradeWork,
+        }),
+        allowHubToController: (rcl >= 8 && (needsControllerDrip || spendingGpl)) ||
             downgradeRisk ||
             funnel ||
             dumpToController ||
@@ -146,10 +154,10 @@ class LinkControl {
         const hubHeld = hubLink ? hubLink.store.getUsedCapacity(RESOURCE_ENERGY) : 0;
         // Maintenance refills are often one batch under a full link. The stockpile
         // drip minimum would drop those on the floor and the upgrader would idle.
-        const hubMin = policy.maintainController && policy.needsControllerDrip
+        const hubMin = (policy.spendingGpl || (policy.maintainController && policy.needsControllerDrip))
             ? RCL8_CONTROLLER_LINK_MIN
             : HUB_DRIP_MIN;
-        const wantControllerFill = policy.needsControllerDrip || policy.dumpToController;
+        const wantControllerFill = policy.needsControllerDrip || policy.dumpToController || policy.spendingGpl;
         if (!hubBusy && controllerLink && hubLink && !hubLink.cooldown &&
             policy.allowHubToController &&
             wantControllerFill &&
@@ -229,7 +237,7 @@ class LinkControl {
         // Harvested energy goes straight to the controller while the standing
         // buffer is low. A hop through the hub arrives a tick later, and once
         // the buffer is full that hop is warehouse stock.
-        if (rcl >= 8 && policy.needsControllerDrip && canSendToController) return controllerLink;
+        if (rcl >= 8 && policy.steerHarvestToController && canSendToController) return controllerLink;
 
         if (!energyState && rcl >= 8) {
             if (canSendToHub) return hubLink;

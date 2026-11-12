@@ -574,6 +574,12 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   squads and tunnels keep the old path. Shared cost matrices copy on the first
   write instead of cloning when nothing paints. Squad tower and breach matrix
   builds stay on `cpu.pathing.towerMatrix` and `cpu.pathing.breachMatrix`.
+- **2026-11-12** — Economy spawn: one RCL8 upgrader stays 1 WORK while any room is
+  still the RCL funnel. With no funnel and liquid energy above the operating
+  buffer, that same creep sizes WORK to spare income, capped at 15/tick.
+  The controller link follows that spend and does not steer harvest into a
+  leftover fat body. Haulers skip spawn and extension tiles the hub manager
+  is standing on.
 
 ---
 
