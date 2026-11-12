@@ -469,6 +469,14 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
 - **2026-11-05** — Segment 31 rolling terminal transfer log (newest 200). JSON
   array written on the Grafana stats tick from market in/out transactions.
   Last transactionId stays in `Memory._grafana`. Active segments: 9/10.
+- **2026-11-11** — Market desk: sell reference can rise with volume-weighted
+  history (`vwap` on the heap cache only; `avg` / `median` and segment 30
+  are unchanged). Healthy sell orders sit near that reference instead of
+  penny-undercutting, and a reprice needs a 2% gap. Mineral buys and
+  crossed-book sales pick the order with the better credit price after
+  terminal energy. `getAllOrders` stays cached for 250 ticks and, on a hot
+  tick, up to 1000. Balancing mineral sends use the same 1200-tick reverse
+  block as energy; urgent, pressure, and hub sends do not.
 - **2026-11-11** — Pathing CPU: cross-room steps use cached `describeExits`
   instead of `Game.map.findRoute` via `findExit`. Economy searches use the
   engine heuristic 1.2; combat, flee, tunnels, squads, and source-keeper

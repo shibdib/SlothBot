@@ -328,64 +328,13 @@ let helpers = function () {
         } catch (e) {
             history = null;
         }
-        if (Array.isArray(history) && history.length > 0) {
-            const prices = history.map(entry => entry.avgPrice);
-            const chronological = prices.slice();
-            const totalVolume = history.reduce((sum, entry) => sum + (entry.volume || 0), 0);
-            const lastNAvg = (n) => {
-                const slice = chronological.slice(-n);
-                return slice.reduce((sum, price) => sum + price, 0) / slice.length;
-            };
-            const lastPrice = chronological.length ? chronological[chronological.length - 1] : 0;
-            const sorted = prices.slice().sort((a, b) => a - b);
-            const median = sorted[Math.floor(sorted.length / 2)];
-            const mean = prices.reduce((sum, price) => sum + price, 0) / prices.length;
-            const variance = prices.reduce((sum, price) => sum + Math.pow(price - mean, 2), 0) / prices.length;
-            const stdDev = Math.sqrt(variance);
-            const counts = Object.create(null);
-            let mode = prices[0];
-            let modeCount = 0;
-            for (let i = 0; i < prices.length; i++) {
-                const p = prices[i];
-                const n = (counts[p] || 0) + 1;
-                counts[p] = n;
-                if (n > modeCount) {
-                    modeCount = n;
-                    mode = p;
-                }
-            }
-            const range = Math.max(...prices) - Math.min(...prices);
-            MARKET_HISTORY[resource] = {
-                data: {
-                    avg: median.toFixed(5),
-                    mean: mean.toFixed(5),
-                    highest: Math.max(...prices).toFixed(5),
-                    lowest: Math.min(...prices).toFixed(5),
-                    trend: (lastPrice - chronological[0]).toFixed(5),
-                    trend5: lastNAvg(5).toFixed(5),
-                    trend10: lastNAvg(10).toFixed(5),
-                    trend20: lastNAvg(20).toFixed(5),
-                    last: lastPrice.toFixed(5),
-                    totalVolume: totalVolume,
-                    median: median.toFixed(5),
-                    stdDev: stdDev.toFixed(5),
-                    mode: Number(mode).toFixed(5),
-                    range: range.toFixed(5),
-                    entries: history.length
-                },
-                tick: Game.time
-            };
-            return MARKET_HISTORY[resource].data;
-        }
-        MARKET_HISTORY[resource] = {
-            data: {
-                avg: 1, mean: 1, highest: 1, lowest: 1, trend: 0,
-                trend5: 1, trend10: 1, trend20: 1, last: 1,
-                totalVolume: 0, median: 1, stdDev: 0, mode: 1, range: 0, entries: 0
-            },
-            tick: Game.time
-        };
-        return MARKET_HISTORY[resource].data;
+        // avg/median stay the unweighted median. vwap is extra and is not
+        // written to segment 30 (that writer still reads data.avg).
+        const stats = require('termMarketMath').summarizeHistory(
+            Array.isArray(history) ? history : []
+        );
+        MARKET_HISTORY[resource] = {data: stats, tick: Game.time};
+        return stats;
     }
 
     /**

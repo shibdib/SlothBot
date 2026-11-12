@@ -25,6 +25,7 @@ const {
     maxBarBuyPrice
 } = require('termMarket');
 const {hasRoomOrder, recordCreatedOrder, ordersFor} = require('termCache');
+const {buyUnitCost} = require('termMarketMath');
 const {empireHasSpareBoost, warehouseAmount} = require('termKeep');
 const FactoryControl = require('module.factoryController');
 
@@ -273,8 +274,8 @@ Object.assign(TerminalControl.prototype, {
             if (!activeBuyOrder) {
                 buyAmount = Math.min(buyAmount, REACTION_AMOUNT);
                 if (createBuyOrder(mineral, targetPrice, buyAmount)) break;
-            } else if (!activeBuyOrder.pending && Math.abs(activeBuyOrder.price - targetPrice) > 0.02 * avgPrice) {
-                Game.market.changeOrderPrice(activeBuyOrder.id, targetPrice);
+            } else {
+                adjustBuyPrice(activeBuyOrder, targetPrice, avgPrice);
             }
 
             // Instant fills: at or below median. Empire-wide extreme may pay 5% over.
@@ -282,14 +283,19 @@ Object.assign(TerminalControl.prototype, {
             const dealCap = extreme ? histAvg * 1.05 : histAvg;
 
             const mineralSells = ordersFor(mineral, ORDER_SELL, true);
+            const energyPrice = this.getEnergyValue(globalOrders);
+            const from = terminal.room.name;
             let sellOrder = null;
-            let sellPrice = Infinity;
+            let bestUnit = Infinity;
             for (let i = 0; i < mineralSells.length; i++) {
                 const order = mineralSells[i];
                 if (barCap && !(order.price < barCap)) continue;
                 if (order.price > dealCap) continue;
-                if (order.price < sellPrice) {
-                    sellPrice = order.price;
+                if ((order.remainingAmount || 0) < 100) continue;
+                const distance = order.roomName ? Game.map.getRoomLinearDistance(from, order.roomName) : 30;
+                const unit = buyUnitCost(order.price, distance, energyPrice);
+                if (unit < bestUnit) {
+                    bestUnit = unit;
                     sellOrder = order;
                 }
             }
@@ -330,8 +336,20 @@ Object.assign(TerminalControl.prototype, {
                     emergency: true,
                     floor: typeof BUY_ENERGY_CREDIT_BUFFER !== 'undefined' ? BUY_ENERGY_CREDIT_BUFFER : 500000,
                 })) return true;
-            } else if (!existingOrder.pending && Math.abs(existingOrder.price - targetPrice) > 0.02 * refPrice) {
-                Game.market.changeOrderPrice(existingOrder.id, targetPrice);
+            } else {
+                adjustBuyPrice(existingOrder, targetPrice, refPrice, {emergency: true});
+            }
+        }
+
+        function adjustBuyPrice(order, targetPrice, refPrice, creditOpts) {
+            if (!order || order.pending || !(refPrice > 0)) return;
+            if (Math.abs(order.price - targetPrice) <= 0.02 * refPrice) return;
+            const remaining = order.remainingAmount || 0;
+            const raise = Math.max(0, targetPrice - order.price) * remaining * 0.05;
+            const opts = creditOpts || {allowNegativeTrend: true};
+            if (raise > 0 && !canAffordCredits(raise, opts)) return;
+            if (Game.market.changeOrderPrice(order.id, targetPrice) === OK && raise > 0) {
+                recordCreditSpend(raise);
             }
         }
 
