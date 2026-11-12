@@ -105,6 +105,8 @@ function pathingOut(win) {
         arrived: avg(p.arrived),
         hauledPathHits: avg(p.hauledPathHits),
         hauledPathInvalidations: avg(p.hauledPathInvalidations),
+        towerMatrix: avg(p.towerMatrix),
+        breachMatrix: avg(p.breachMatrix),
     };
 }
 
@@ -163,6 +165,7 @@ function emptyPathing() {
         cacheHits: 0, cacheMisses: 0, routeHits: 0, routeFinds: 0,
         stuckRepaths: 0, matrixClones: 0, arrived: 0,
         hauledPathHits: 0, hauledPathInvalidations: 0,
+        towerMatrix: 0, breachMatrix: 0,
     };
 }
 
@@ -290,6 +293,8 @@ function sample() {
         p.arrived += snap.arrived || 0;
         p.hauledPathHits += snap.hauledPathHits || 0;
         p.hauledPathInvalidations += snap.hauledPathInvalidations || 0;
+        p.towerMatrix += snap.towerMatrix || 0;
+        p.breachMatrix += snap.breachMatrix || 0;
     } catch (e) { /* boot */
     }
 

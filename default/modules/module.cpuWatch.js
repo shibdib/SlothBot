@@ -180,6 +180,8 @@ function pathingSnapshot() {
         arrived: extra ? extra.arrived : 0,
         hauledPathHits: extra ? extra.hauledPathHits : 0,
         hauledPathInvalidations: extra ? extra.hauledPathInvalidations : 0,
+        towerMatrix: extra ? extra.towerMatrix : 0,
+        breachMatrix: extra ? extra.breachMatrix : 0,
     };
 }
 

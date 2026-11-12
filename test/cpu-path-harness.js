@@ -296,12 +296,17 @@ function testCounters() {
     pathState.notePath('hauledPathHits');
     pathState.notePath('hauledPathInvalidations');
     pathState.notePath('hauledPathHits');
+    pathState.notePath('towerMatrix');
+    pathState.notePath('breachMatrix');
     assert(pathState.PATH_TICKS.hauledPathHits === 2 && pathState.PATH_TICKS.hauledPathInvalidations === 1,
         'haul counters add on the same tick');
+    assert(pathState.PATH_TICKS.towerMatrix === 1 && pathState.PATH_TICKS.breachMatrix === 1,
+        'squad tower and breach builds share the path tick bag');
     global.Game.time = 7001;
     pathState.notePath('matrixClones');
-    assert(pathState.PATH_TICKS.hauledPathHits === 0 && pathState.PATH_TICKS.matrixClones === 1,
-        'haul counters reset with the rest of the path bag');
+    assert(pathState.PATH_TICKS.hauledPathHits === 0 && pathState.PATH_TICKS.towerMatrix === 0
+        && pathState.PATH_TICKS.breachMatrix === 0 && pathState.PATH_TICKS.matrixClones === 1,
+        'haul and squad matrix counters reset with the rest of the path bag');
 }
 
 testPressure();
