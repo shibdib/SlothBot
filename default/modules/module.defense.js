@@ -7,7 +7,6 @@ const {addToMad} = require('hcNukes');
 const {getFlowContext} = require('spawnFlow');
 const {notify, formatElapsed, compactNumber} = require('module.notifications');
 const ROOM_STATE_CACHE = {};
-const PLAYER_HOSTILE_PARTS = [ATTACK, RANGED_ATTACK, WORK, CLAIM];
 
 // Re-send an "ongoing attack" reminder at most this often (~3 hours real time)
 const ALERT_REMINDER_TICKS = CREEP_LIFE_TIME * 2;
@@ -45,6 +44,11 @@ class DefenseManager {
             }
         };
 
+        const nukeEtaEarly = this.room.memory.nuke;
+        if (typeof nukeEtaEarly === 'number' && nukeEtaEarly <= 20) {
+            towers.noteIncomingDamage(this.room.name);
+        }
+
         const tTw = t0;
         towers.towerController(this.room);
         mark('tw', tTw);
@@ -55,10 +59,15 @@ class DefenseManager {
 
         const intel = INTEL[this.room.name];
         const hostiles = this.room.hostileCreeps;
-        const armedHostiles = hostiles.length ? hostiles.filter(c =>
-            PLAYER_HOSTILE_PARTS.some(p => c.hasActiveBodyparts(p))
-        ) : [];
-        const playerArmed = armedHostiles.length ? armedHostiles.filter(c => c.owner && c.owner.username !== 'Invader') : [];
+        const armedHostiles = [];
+        const playerArmed = [];
+        for (let i = 0; i < hostiles.length; i++) {
+            const hostile = hostiles[i];
+            const profile = towers.combatProfile(hostile);
+            if (!(profile.attack || profile.ranged || profile.work || profile.claim)) continue;
+            armedHostiles.push(hostile);
+            if (hostile.owner && hostile.owner.username !== 'Invader') playerArmed.push(hostile);
+        }
         const underAttack = armedHostiles.length > 0;
 
         // towerController used to set this — labTech, shuttle, terminal, and spawn still read it
@@ -86,7 +95,10 @@ class DefenseManager {
             mark('rm', tRm);
         }
 
-        if (Game.time % 100 === 0) this.handleNukeAttack();
+        const nukeEta = this.room.memory.nuke;
+        if (Game.time % 100 === 0 || (typeof nukeEta === 'number' && nukeEta <= 200)) {
+            this.handleNukeAttack(Game.time % 100 === 0);
+        }
 
         if (Game.time % 10 === 0) {
             const exits = (typeof global.roomExits === 'function' ? global.roomExits(this.room.name) : Game.map.describeExits(this.room.name)) || {};
@@ -176,7 +188,7 @@ class DefenseManager {
         }
     }
 
-    handleNukeAttack() {
+    handleNukeAttack(placeRamparts) {
         const currentTick = Game.time;
         const roomName = this.room.name;
         const nukes = this.room.find(FIND_NUKES);
@@ -190,12 +202,24 @@ class DefenseManager {
             if (nukes[i].timeToLand < soonest) soonest = nukes[i].timeToLand;
         }
         this.room.memory.nuke = soonest;
+        if (soonest <= 20) towers.noteIncomingDamage(roomName);
 
         const launchRoom = nukes[0].launchRoomName;
         const launchIntel = INTEL[launchRoom];
-        if (launchIntel && launchIntel.owner) {
-            addToMad(launchIntel.owner);
+        if (launchIntel && launchIntel.owner) addToMad(launchIntel.owner);
+
+        // A 100-tick poll can step over the whole flee window (seen at 90,
+        // next look after impact). Once a nuke is inside 200 ticks the caller
+        // checks every tick; rampart sites stay on the slow pass.
+        if (soonest <= 75) {
+            const creeps = this.room.myCreeps || [];
+            for (let c = 0; c < creeps.length; c++) {
+                creeps[c].memory.fleeNukeTime = currentTick + soonest + 2;
+                creeps[c].memory.fleeNukeRoom = roomName;
+            }
+            return true;
         }
+        if (!placeRamparts) return true;
 
         const criticalStructures = [];
         const addCrit = (s) => {
@@ -222,15 +246,6 @@ class DefenseManager {
 
         for (let n = 0; n < nukes.length; n++) {
             const nuke = nukes[n];
-            if (nuke.timeToLand <= 75) {
-                const creeps = this.room.myCreeps || [];
-                for (let c = 0; c < creeps.length; c++) {
-                    creeps[c].memory.fleeNukeTime = currentTick + nuke.timeToLand + 2;
-                    creeps[c].memory.fleeNukeRoom = roomName;
-                }
-                return true;
-            }
-
             for (let s = 0; s < criticalStructures.length; s++) {
                 const structure = criticalStructures[s];
                 if (nuke.pos.getRangeTo(structure.pos) > 5) continue;
@@ -246,14 +261,16 @@ class DefenseManager {
     }
 
     alertHostileAttack() {
-        const playerHostile = this.room.hostileCreeps.filter(c =>
-            c.owner &&
-            c.owner.username !== 'Invader' &&
-            PLAYER_HOSTILE_PARTS.some(p => c.hasActiveBodyparts(p))
-        );
-        const threatening = playerHostile.filter(c =>
-            NOTIFY_COMBAT_PARTS.some(p => c.hasActiveBodyparts(p))
-        );
+        const hostiles = this.room.hostileCreeps;
+        const threatening = [];
+        for (let i = 0; i < hostiles.length; i++) {
+            const creep = hostiles[i];
+            if (!creep.owner || creep.owner.username === 'Invader') continue;
+            const profile = towers.combatProfile(creep);
+            // Attack, ranged, or dismantle. A lone CLAIM or a bare healer is not an email.
+            if (!(profile.attack || profile.ranged || profile.work)) continue;
+            threatening.push(creep);
+        }
         if (!threatening.length) return;
 
         const hostileOwners = _.uniq(threatening.map(c => c.owner.username)).sort();
@@ -390,11 +407,15 @@ function empireAtWar() {
 }
 
 function getThreateningPlayerHostiles(room) {
-    return room.hostileCreeps.filter(c =>
-        c.owner &&
-        c.owner.username !== 'Invader' &&
-        NOTIFY_COMBAT_PARTS.some(p => c.hasActiveBodyparts(p))
-    );
+    const hostiles = room.hostileCreeps || [];
+    const out = [];
+    for (let i = 0; i < hostiles.length; i++) {
+        const creep = hostiles[i];
+        if (!creep.owner || creep.owner.username === 'Invader') continue;
+        const profile = towers.combatProfile(creep);
+        if (profile.attack || profile.ranged || profile.heal || profile.work) out.push(creep);
+    }
+    return out;
 }
 
 function isRoomUnderPlayerThreat(room) {
@@ -497,10 +518,14 @@ function roomCanDefendWithoutSafeMode(room, threatening, threatAssessment, struc
         t.store[RESOURCE_ENERGY] >= TOWER_ENERGY_COST
     ).length;
     const effectiveDefense = friendlyPower + (activeTowers * SAFEMODE_TOWER_POWER_ESTIMATE);
-    const defenders = room.myCreeps.filter(c =>
-        c.memory.role === 'defender' &&
-        (c.hasActiveBodyparts(ATTACK) || c.hasActiveBodyparts(RANGED_ATTACK))
-    ).length;
+    const mine = room.myCreeps || [];
+    let defenders = 0;
+    for (let i = 0; i < mine.length; i++) {
+        const creep = mine[i];
+        if (!creep.memory || creep.memory.role !== 'defender') continue;
+        const profile = towers.combatProfile(creep);
+        if (profile.attack || profile.ranged) defenders++;
+    }
 
     if (structureCrisis.significant) return false;
     if (!threatening.length || hostilePower <= 0) return true;

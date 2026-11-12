@@ -10,7 +10,7 @@ const {
     remoteSourcePadBuilt,
     remoteHaulerMinCarry,
 } = require('bodyHelpers');
-const {reservationTicksLeft} = require('remoteMining');
+const {reserverClaimFloor} = require('remoteMining');
 const {usableEnergyState} = require('spawnFlow');
 
 const builders = {
@@ -60,12 +60,14 @@ const builders = {
         // 2 CLAIM nets +1/tick while present (maintains and slowly fills to 5000).
         // 3 CLAIM is enough to recover a low reservation in a couple of lives.
         // 12 CLAIM was leftover from spawning only after reservation had decayed to 1500.
-        const ticks = reservationTicksLeft(gen.creepInfo.destination);
-        const reservationHigh = ticks >= 4000;
-        const recovering = ticks < 1000;
-        const maxClaim = leanColony
-            ? (reservationHigh ? 1 : (recovering ? Math.min(3, maxBodyNonMoveParts(!!halfMove)) : 2))
+        // Floor is 1 only for an adjacent two-tile remote already above 4000.
+        // Farther routes and one-tile controllers need 2 so the gap cannot erase it.
+        const floor = reserverClaimFloor(gen.room.name, gen.creepInfo.destination);
+        const partCap = maxBodyNonMoveParts(!!halfMove);
+        let maxClaim = leanColony
+            ? Math.min(partCap, floor >= 3 ? 3 : floor)
             : (fullRouteHasRoads ? Math.min(6, 5 * (usableEnergyState(gen.room) || 1)) : Math.min(4, 2 * (usableEnergyState(gen.room) || 1)));
+        if (maxClaim < floor) maxClaim = Math.min(partCap, floor);
 
         let claim = Math.floor(gen.energyAmount / (BODYPART_COST[CLAIM] + moveCost)) || 1;
         claim = Math.min(claim, maxClaim);
@@ -80,9 +82,9 @@ const builders = {
                 claim = Math.max(1, Math.floor(claim * gen.flowScale(0.5, 10)));
             }
         } else if (usableEnergyState(gen.room) < 3 || gen.trend < 0) {
-            claim = Math.max(reservationHigh ? 1 : 2, Math.floor(claim * gen.flowScale(0.5, 10)));
+            claim = Math.max(Math.min(floor, 2), Math.floor(claim * gen.flowScale(0.5, 10)));
         }
-        claim = Math.max(claim, reservationHigh ? 1 : 2);
+        claim = Math.max(claim, Math.min(floor, maxClaim));
         return {claim, halfMove};
     },
 

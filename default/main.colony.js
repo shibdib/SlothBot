@@ -16,6 +16,7 @@ const {sortCreepsForMovement} = require('pathTraffic');
 const {assignTowsForRoom} = require('pathTow');
 const {shouldRecycleUnguardedSkCreep} = require('remoteMining');
 const {averageTickCpu} = require('hcReadiness');
+const scheduler = require('module.scheduler');
 
 let errorCount = {};
 
@@ -66,12 +67,17 @@ class Colony {
             mark('_colonyLinkCpu', t);
         }
 
-        if (!skipHeavy()) {
+        // Terminals keep their own send cadence. The call is dropped only while
+        // the bucket is under the flex floor (3000), so a rebuild tick is not
+        // spent on the market desk.
+        if (!skipHeavy() && scheduler.terminalAllowed()) {
             t = Game.cpu.getUsed();
             this.terminalController();
             mark('_colonyTermCpu', t);
         }
 
+        // Observers stay every tick: the room observed last tick is only visible
+        // now. Skipping the controller drops that vision.
         if (this.room.level >= 8 && !skipHeavy()) {
             const since = global.ticksSinceLastGlobalReset ? global.ticksSinceLastGlobalReset() : 99;
             const dangerTicks = global.POST_RESET_DANGER_TICKS || 150;
@@ -84,7 +90,8 @@ class Colony {
 
         if (this.room.factory && !skipHeavy()) {
             const since = global.ticksSinceLastGlobalReset ? global.ticksSinceLastGlobalReset() : 99;
-            if (since > 15 || ((this.room.name.charCodeAt(3) || 0) % 2 === since % 2)) {
+            if ((since > 15 || ((this.room.name.charCodeAt(3) || 0) % 2 === since % 2))
+                && scheduler.factoryDue(this.room)) {
                 t = Game.cpu.getUsed();
                 this.factoryController();
                 mark('_colonyFacCpu', t);
@@ -270,6 +277,11 @@ class Colony {
     }
 
     minionController(minion) {
+        // Parked economy creeps already skip their role via the idle getter.
+        // Once they have stepped off the road, skip that getter on most ticks.
+        // Combat, claim, and injured creeps are not eligible.
+        if (scheduler.economyIdleSkip(minion)) return;
+
         // Disable notifications if not already disabled
         if (minion.ticksToLive < 1499 && !minion.memory.notifyDisabled) {
             minion.notifyWhenAttacked(false);
@@ -304,8 +316,7 @@ class Colony {
             : MY_ROOMS.includes(minion.room.name);
         if (!ownedHere && minion.room._intelCreepTick !== Game.time) {
             minion.room._intelCreepTick = Game.time;
-            const _ri = INTEL[minion.room.name];
-            if (!_ri || _ri.microUpdate + 150 < Game.time || !_ri.cached) {
+            if (scheduler.remoteIntelDue(minion.room, INTEL[minion.room.name], Game.time)) {
                 minion.room.invaderCheck();
                 minion.room.cacheRoomIntel();
             }

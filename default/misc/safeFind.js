@@ -96,6 +96,31 @@ const UNSAFE_FIND_TYPES = new Set([
     FIND_RUINS,
 ]);
 
+// Construction sites appear mid-tick via createConstructionSite. Everything
+// else find() returns is stable until the end of the tick. Cached arrays are
+// the same object later callers see; do not splice them. Same contract as the
+// per-tick room getters (room.creeps and the rest).
+const TICK_FIND_SKIP = new Set([
+    FIND_CONSTRUCTION_SITES,
+    FIND_MY_CONSTRUCTION_SITES,
+    FIND_HOSTILE_CONSTRUCTION_SITES,
+]);
+
+function tickCachedFind(room, type, produce) {
+    if (TICK_FIND_SKIP.has(type)) return produce();
+    let box = room._tickFind;
+    if (!box || box.t !== Game.time) box = room._tickFind = {t: Game.time};
+    const hit = box[type];
+    if (hit) {
+        const sched = global._sched;
+        if (sched && sched.t === Game.time) sched.findHits = (sched.findHits || 0) + 1;
+        return hit;
+    }
+    const result = produce() || [];
+    box[type] = result;
+    return result;
+}
+
 function structuresAt(pos) {
     return global.roomStructuresFromGame(Game.rooms[pos.roomName]).filter(s => s.pos.x === pos.x && s.pos.y === pos.y);
 }
@@ -114,9 +139,17 @@ function installSafeFindPatches() {
     if (!Room.prototype.__nativeFind) {
         Room.prototype.__nativeFind = Room.prototype.find;
         Room.prototype.find = function (type, opts) {
-            if (UNSAFE_FIND_TYPES.has(type)) return roomFind(this, type, opts);
-            const result = nativeRoomFind(this, type, opts);
-            return result === null ? [] : result;
+            if (opts) {
+                if (UNSAFE_FIND_TYPES.has(type)) return roomFind(this, type, opts);
+                const filtered = nativeRoomFind(this, type, opts);
+                return filtered === null ? [] : filtered;
+            }
+            const room = this;
+            return tickCachedFind(room, type, function () {
+                if (UNSAFE_FIND_TYPES.has(type)) return roomFind(room, type);
+                const result = nativeRoomFind(room, type);
+                return result === null ? [] : result;
+            });
         };
     }
 

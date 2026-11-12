@@ -178,14 +178,41 @@ function reservationTicksLeft(roomName) {
     if (!roomName) return 0;
     const vis = Game.rooms[roomName];
     const controller = vis && vis.controller;
-    if (controller && controller.reservation) {
-        if (controller.reservation.username === MY_USERNAME) return controller.reservation.ticksToEnd || 0;
+    if (controller) {
+        // A visible unreserved controller used to fall through to
+        // intel.reservationExpires. That stale high number kept spawning a
+        // 1-CLAIM body, which cannot create a reservation (decay eats the +1).
+        const res = controller.reservation;
+        if (res && res.username === MY_USERNAME) return res.ticksToEnd || 0;
         return 0;
     }
     const intel = typeof INTEL !== 'undefined' && INTEL[roomName];
     if (!intel || intel.reservation !== MY_USERNAME) return 0;
     if (!intel.reservationExpires) return 0;
     return Math.max(0, intel.reservationExpires - Game.time);
+}
+
+/**
+ * Minimum CLAIM parts that can hold this remote.
+ * 1 CLAIM adds 1 tick and the controller decays 1, so it cannot start a
+ * reservation and it cannot refill any gap after the previous body dies.
+ * Overlap is spawn+80, and a 1-tile controller sets noExpireReplace so the
+ * next body does not spawn until this one is dead. Either case bleeds a full
+ * 5000 down to zero over a few hours while a reserver is still assigned.
+ * 1 CLAIM is only safe when the route is one room and two creeps can stand.
+ */
+function reserverClaimFloor(colonyName, remoteName) {
+    const ticks = reservationTicksLeft(remoteName);
+    if (!(ticks >= 1000)) return 3;
+    if (ticks < 4000) return 2;
+    let hops = 1;
+    if (colonyName && remoteName && colonyName !== remoteName) {
+        hops = Game.map.getRoomLinearDistance(colonyName, remoteName) || 1;
+        const route = getMiningRouteRooms(colonyName, remoteName);
+        if (route && route.length) hops = Math.max(hops, route.length);
+    }
+    if (hops > 1) return 2;
+    return controllerReserveSlots(remoteName) >= 2 ? 1 : 2;
 }
 
 const RESERVER_CAP_TTL = 200;
@@ -1777,12 +1804,98 @@ function remotePersistentBlock(remoteName) {
 }
 
 /**
+ * A formed stronghold (live core plus towers, core level 2+) in an exit
+ * neighbor. Level-1 cores have no towers and stay a local pause only.
+ * E34S16's level-3 core zeroed E34S17 without ever sitting in E34S17.
+ */
+function liveStronghold(roomName) {
+    if (!roomName) return false;
+    const intel = typeof INTEL !== 'undefined' && INTEL[roomName];
+    if (!intel || !(intel.invaderCore > Game.time)) return false;
+    if (intel.towers) return true;
+    const vis = Game.rooms[roomName];
+    return !!(vis && visHasHostileTower(vis));
+}
+
+let economySuspendTick = -1;
+const neighborStrongholdCache = Object.create(null);
+
+function neighborStrongholdSuspends(remoteName) {
+    if (!remoteName) return false;
+    if (economySuspendTick !== Game.time) {
+        economySuspendTick = Game.time;
+        for (const key in neighborStrongholdCache) delete neighborStrongholdCache[key];
+    }
+    if (neighborStrongholdCache[remoteName] !== undefined) return neighborStrongholdCache[remoteName];
+    let suspended = false;
+    const exits = Game.map.describeExits(remoteName);
+    if (exits) {
+        for (const dir in exits) {
+            if (liveStronghold(exits[dir])) {
+                suspended = true;
+                break;
+            }
+        }
+    }
+    neighborStrongholdCache[remoteName] = suspended;
+    return suspended;
+}
+
+/** Invader claimed the controller. A short Invader reservation is not this. */
+function invaderOwnsController(remoteName) {
+    if (!remoteName) return false;
+    const vis = Game.rooms[remoteName];
+    const controller = vis && vis.controller;
+    if (controller) {
+        const owner = controller.owner && controller.owner.username;
+        return owner === 'Invader';
+    }
+    const intel = typeof INTEL !== 'undefined' && INTEL[remoteName];
+    return !!(intel && intel.owner === 'Invader');
+}
+
+/**
+ * Stop staffing this remote. Neighbor strongholds keep the paper claim so it
+ * restaffs when the core timer ends. An Invader owner is also closed.
+ */
+function remoteEconomySuspended(remoteName) {
+    return invaderOwnsController(remoteName) || neighborStrongholdSuspends(remoteName);
+}
+
+/** Player or Invader owns it, or a non-Invader reservation holds it. Level 0 is not enough. */
+function remoteClosedToCivilians(intel) {
+    if (!intel) return false;
+    if (intel.owner && intel.owner !== MY_USERNAME) return true;
+    if (intel.level && intel.owner !== MY_USERNAME) return true;
+    if (intel.reservation && intel.reservation !== MY_USERNAME && intel.reservation !== 'Invader') return true;
+    return false;
+}
+
+/**
+ * Miner is in the source room, or one room off it and not sitting at home.
+ * Overmind only buys haul power for a site that already has a miner
+ * (bencbartlett/Overmind src/overlords/core/transporter.ts).
+ */
+function harvesterCoversSource(harvester) {
+    if (!harvester || harvester.spawning) return false;
+    const mem = harvester.memory;
+    if (!mem || mem.recycling) return false;
+    const dest = mem.destination;
+    if (!dest || !harvester.room) return false;
+    if (harvester.room.name === dest) return true;
+    if (harvester.room.name === mem.colony) return false;
+    return Game.map.getRoomLinearDistance(harvester.room.name, dest) <= 1;
+}
+
+/**
  * Adjacent paper with no harvester/hauler/SKAttacker (or queue). Keep through a
  * live invader TTL; drop towers, cores, foreign res, and idle unstaffed neighbors.
+ * A neighbor stronghold is not idle — keep the claim and restaff when it ends.
  */
 function adjacentPaperShouldDrop(colonyName, remoteName) {
     if (!remoteName || isSkRoomName(remoteName)) return false;
     if (hasLiveRemoteStaff(colonyName, remoteName)) return false;
+    if (neighborStrongholdSuspends(remoteName)) return false;
     if (remotePersistentBlock(remoteName)) return true;
     if (foreignReservationTicks(remoteName) > 0) return true;
     if (remoteCombatBlocksMining(remoteName)) return false;
@@ -2069,8 +2182,10 @@ function pruneRoomRemoteTargets(colonyName, colonyRoom) {
         } else if (!isRemoteSourceWorthMining(colonyRoom, s, {assigned: true})) keep = false;
         else if (!isSkRoomName(s.room) && !isSectorCenterRoomName(s.room)
             && !hasLiveRemoteStaff(colonyName, s.room)
-            && !remoteCombatBlocksMining(s.room)) {
+            && !remoteCombatBlocksMining(s.room)
+            && !neighborStrongholdSuspends(s.room)) {
             // Far paper with only a reserver/builder still counted as live work.
+            // A neighbor stronghold keeps the claim; spawn stays skipped.
             keep = false;
         }
         if (keep) {
@@ -2730,6 +2845,7 @@ module.exports = {
     sourcePickScore,
     colonyNeedsRemoteIncome,
     reservationTicksLeft,
+    reserverClaimFloor,
     controllerReserveSlots,
     estimateHaulingRequired,
     haulWalkTicks,
@@ -2760,6 +2876,11 @@ module.exports = {
     skCombatBlocksMining,
     remotePersistentBlock,
     remoteCombatBlocksMining,
+    remoteEconomySuspended,
+    neighborStrongholdSuspends,
+    invaderOwnsController,
+    remoteClosedToCivilians,
+    harvesterCoversSource,
     civilianShouldFlee,
     remoteIsHeld,
     remoteOriginStillHot,

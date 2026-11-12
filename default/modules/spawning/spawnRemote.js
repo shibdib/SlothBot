@@ -1127,6 +1127,8 @@ function handleRemoteHaulers(room) {
     const seenKeep = new Set();
     for (let i = 0; i < scan.harvesters.length; i++) {
         const harvester = scan.harvesters[i];
+        // A miner still walking out of the colony does not justify a fleet.
+        if (!remoteMining.harvesterCoversSource(harvester)) continue;
         const sourceId = harvester.memory.other && harvester.memory.other.source;
         const dest = harvester.memory.destination;
         if (!sourceId || !dest || !keep.has(sourceId) || seenKeep.has(sourceId)) continue;
@@ -1150,6 +1152,7 @@ function handleRemoteHaulers(room) {
     });
     const seen = new Set();
     for (const harvester of harvesters) {
+        if (!remoteMining.harvesterCoversSource(harvester)) continue;
         if (shouldSkipRemote(room, harvester.memory.destination)) continue;
         const dest = harvester.memory.destination;
         const guard = remoteMining.skGuardRoom(room.name, dest)
@@ -1270,6 +1273,9 @@ function shouldSkipRemoteUncached(room, remoteName) {
         }
     }
     if (!INTEL[remoteName]) return true;
+    // Neighbor stronghold or an Invader-owned controller. Spawn stays off;
+    // the paper claim is kept for a stronghold and dropped for an owner.
+    if (remoteMining.remoteEconomySuspended(remoteName)) return true;
     if (remoteMining.allyHoldsRemote(remoteName)) return true;
     if (remoteMining.foreignReservationTicks(remoteName) > 0) return true;
     if (isSkRoom(remoteName) && !skMiningAllowed(room)) return true;

@@ -10,18 +10,18 @@ module.exports.tickLength = function () {
         Memory.lastTick = undefined;
         Memory.tickLength = undefined;
     }
-    let d = new Date();
-    let seconds = _.round(d.getTime() / 1000, 2);
-    let lastTick = Memory.tickInfo.lastTick || seconds;
+    const seconds = Date.now() / 1000;
+    const lastTick = Memory.tickInfo.lastTick || seconds;
     Memory.tickInfo.lastTick = seconds;
-    let tickLength = seconds - lastTick;
-    if (tickLengthArray.length < 50) {
-        tickLengthArray.push(tickLength)
-    } else {
-        tickLengthArray.shift();
-        tickLengthArray.push(tickLength)
-    }
-    Memory.tickInfo.tickLength = _.round(average(tickLengthArray), 3);
+    const tickLength = seconds - lastTick;
+    if (tickLengthArray.length >= 50) tickLengthArray.shift();
+    tickLengthArray.push(tickLength);
+    let sum = 0;
+    for (let i = 0; i < tickLengthArray.length; i++) sum += tickLengthArray[i];
+    const avg = Math.round((sum / tickLengthArray.length) * 1000) / 1000;
+    Memory.tickInfo.tickLength = avg;
+    // globals.js copies this once per global reset. Keep the live copy current.
+    global.EST_SEC_PER_TICK = avg;
 }
 
 // Respawn leftover-Memory wipe. `memCleaned` lives on the heap, so this runs
