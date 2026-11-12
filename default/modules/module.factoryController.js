@@ -6,6 +6,8 @@ const {empireOpsPaused} = require('hcReadiness');
 const {energyTarget: colonyEnergyTarget, rawEnergyTarget: colonyRawEnergyTarget} = require('module.colonyProfile');
 const {roomCanBurnSurplus, usableEnergyState: roomUsableEnergyState, roomWantsNukerEnergy} = require('spawnFlow');
 const {compressedSet, warehouseAmount} = require('termKeep');
+const {fairFromHistory} = require('termMarketMath');
+const {batchMargin, bestProfitableStep} = require('module.reactionPlan');
 let tickTracker = {};
 let cooldownTracker = {};
 
@@ -15,8 +17,77 @@ const FACTORY_BATTERY_MAX = 2500;
 const TERMINAL_BATTERY_SEND_MAX = 2000;
 const PACK_START_MULT = 1.10;
 const PACK_ALWAYS_MULT = 1.20;
+// One sellable pile of the next tier. Small on purpose: the price check can
+// be wrong, and 1k is enough to list without filling storage.
+const FACTORY_STEP_CAP = 1000;
+const PRICE_WARM_BUCKET = 5000;
+
+let priceWarmTick = -1;
+let stepConsumers = null;
 
 let unpackMineralLookup = null;
+
+function stepConsumerIndex() {
+    if (stepConsumers) return stepConsumers;
+    stepConsumers = Object.create(null);
+    if (typeof COMMODITIES === 'undefined') return stepConsumers;
+    for (const name in COMMODITIES) {
+        const def = COMMODITIES[name];
+        if (!def || !def.components) continue;
+        for (const component in def.components) {
+            if (typeof RESOURCE_ENERGY !== 'undefined' && component === RESOURCE_ENERGY) continue;
+            const list = stepConsumers[component] || (stepConsumers[component] = []);
+            list.push(name);
+        }
+    }
+    return stepConsumers;
+}
+
+function isFactoryStepProduct(resource) {
+    if (!resource) return false;
+    if (typeof RESOURCE_ENERGY !== 'undefined' && resource === RESOURCE_ENERGY) return false;
+    if (typeof RESOURCE_BATTERY !== 'undefined' && resource === RESOURCE_BATTERY) return false;
+    if (typeof RESOURCE_GHODIUM !== 'undefined' && resource === RESOURCE_GHODIUM) return false;
+    if (typeof BASE_MINERALS !== 'undefined' && BASE_MINERALS.includes(resource)) return false;
+    if (isCompressedCommodity(resource)) return false;
+    return !!(typeof COMMODITIES !== 'undefined' && COMMODITIES[resource]);
+}
+
+function batchStocked(room, def) {
+    const components = def && def.components;
+    if (!components) return false;
+    for (const component in components) {
+        if ((warehouseAmount(room, component) || 0) < components[component]) return false;
+    }
+    return true;
+}
+
+// Cached sell reference only. 0 means unknown — never treat the history
+// fallback of 1 as a real price, or an empty cache looks profitable.
+function cachedFair(resource) {
+    if (!resource || typeof MARKET_HISTORY === 'undefined' || !MARKET_HISTORY) return 0;
+    const row = MARKET_HISTORY[resource];
+    const data = row && row.data;
+    if (!data || !(data.entries > 0)) return 0;
+    const fair = fairFromHistory(data);
+    return fair > 0 ? fair : 0;
+}
+
+// One Game.market.getHistory per tick, and only with bucket to spare.
+// 'ok' priced, 'later' try next tick, 'unknown' no history to price from.
+function warmFair(resource) {
+    if (cachedFair(resource) > 0) return 'ok';
+    const row = typeof MARKET_HISTORY !== 'undefined' && MARKET_HISTORY && MARKET_HISTORY[resource];
+    if (row && row.data && row.tick != null && !(row.data.entries > 0) && Game.time - row.tick < 1000) {
+        return 'unknown';
+    }
+    if (priceWarmTick === Game.time) return 'later';
+    if (!Game.cpu || Game.cpu.bucket < PRICE_WARM_BUCKET) return 'unknown';
+    if (typeof latestMarketHistory !== 'function') return 'unknown';
+    priceWarmTick = Game.time;
+    latestMarketHistory(resource);
+    return cachedFair(resource) > 0 ? 'ok' : 'unknown';
+}
 
 function unpackMineralSet() {
     if (!unpackMineralLookup) {
@@ -122,6 +193,16 @@ function roomsAssignedCommodities() {
 
 class FactoryControl {
     constructor() {
+    }
+
+    static stepMargin(resource) {
+        const def = typeof COMMODITIES !== 'undefined' && COMMODITIES[resource];
+        if (!def || !def.components) return null;
+        return batchMargin({
+            product: resource,
+            amount: def.amount,
+            components: def.components,
+        }, cachedFair);
     }
 
     static energyTarget(room) {
@@ -435,6 +516,7 @@ class FactoryControl {
             delete room.memory.neededCommodity;
         }
         delete factory.memory.producing;
+        delete factory.memory.stepCap;
     }
 
     _pruneTrackers() {
@@ -446,8 +528,10 @@ class FactoryControl {
         }
     }
 
-    setProduction(factory, resource, reason) {
+    setProduction(factory, resource, reason, stepCap) {
         factory.memory.producing = resource;
+        if (stepCap) factory.memory.stepCap = stepCap;
+        else delete factory.memory.stepCap;
         const commodity = COMMODITIES[resource];
         const inputs = commodity ? Object.keys(commodity.components).map(c => `${commodity.components[c]}×${c}`).join(', ') : '';
         log.i(`${roomLink(factory.room.name)} producing ${resource}${inputs ? ` (${inputs})` : ''} — ${reason}`, 'FACTORY CONTROL:');
@@ -505,6 +589,17 @@ class FactoryControl {
             return true;
         }
 
+        if (factory.memory.stepCap && warehouseAmount(room, producing) >= factory.memory.stepCap) {
+            log.i(`${roomLink(room.name)} stopping ${producing} — step cap reached.`, 'FACTORY CONTROL:');
+            return true;
+        }
+        if (factory.memory.stepCap) {
+            const margin = FactoryControl.stepMargin(producing);
+            if (margin != null && margin <= 0) {
+                log.i(`${roomLink(room.name)} stopping ${producing} — step no longer pays.`, 'FACTORY CONTROL:');
+                return true;
+            }
+        }
         if (warehouseAmount(room, producing) >= productionCap(producing)) {
             log.i(`${roomLink(room.name)} stopping ${producing} — cap reached.`, 'FACTORY CONTROL:');
             return true;
@@ -611,7 +706,46 @@ class FactoryControl {
                 this.setProduction(factory, component, `component for ${assigned}`);
                 return;
             }
+            // Tier 0 is stocked. One higher recipe, only when cached sell
+            // prices say the batch is worth more than its inputs.
+            if (warehouseAmount(room, assigned) >= productionCap(assigned)) {
+                return this.pickProfitableStep(room, factory, factoryLevel, assigned);
+            }
         }
+    }
+
+    pickProfitableStep(room, factory, factoryLevel, assigned) {
+        const names = stepConsumerIndex()[assigned];
+        if (!names || !names.length) return;
+        const candidates = [];
+        for (let i = 0; i < names.length; i++) {
+            const resource = names[i];
+            if (!isFactoryStepProduct(resource)) continue;
+            const def = COMMODITIES[resource];
+            if (!def || !def.components || !(def.amount > 0)) continue;
+            if (def.level && def.level !== factoryLevel) continue;
+            if ((warehouseAmount(room, resource) || 0) >= FACTORY_STEP_CAP) continue;
+            if (def.components[RESOURCE_ENERGY] && !roomCanBurnSurplus(room)) continue;
+            if (!batchStocked(room, def)) continue;
+
+            const needed = [resource];
+            for (const component in def.components) needed.push(component);
+            let priced = true;
+            for (let n = 0; n < needed.length; n++) {
+                if (warmFair(needed[n]) !== 'ok') priced = false;
+            }
+            if (!priced) continue;
+            candidates.push({
+                resource,
+                amount: def.amount,
+                components: def.components,
+                cap: FACTORY_STEP_CAP,
+            });
+        }
+        if (!candidates.length) return;
+        const best = bestProfitableStep(candidates, cachedFair, (resource) => warehouseAmount(room, resource) || 0);
+        if (!best) return;
+        this.setProduction(factory, best, 'profitable next tier', FACTORY_STEP_CAP);
     }
 
     commodityProduction(room, factory, factoryLevel) {

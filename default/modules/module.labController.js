@@ -2,11 +2,23 @@
  * Copyright for Bob "Shibdib" Sardinia - See license file for more information,(c) 2023.
  */
 const profiler = require("tools.profiler");
-const {warehouseAmount, warehouseEmpireAmount} = require('termKeep');
+const {warehouseAmount, warehouseEmpireAmount, getRoomKeepAmount} = require('termKeep');
+const {
+    empireStockFilled,
+    soonestReactionCooldown,
+    chainUses,
+    keepMakingPrecursor,
+} = require('module.reactionPlan');
 const runNext = {};
 const lastClean = {};
 const goOverCap = {};
 const productionTracker = {};
+// Empire totals are one storage/terminal walk. Reuse them for a short window
+// so a reaction tick does not rescan 25 rooms. A few extra batches past the
+// cutoff are cheaper than the walk.
+const EMPIRE_AMOUNT_TTL = 25;
+let empireAmountTick = -1;
+let empireAmountBag = null;
 const INPUT_STOP_RATIO = 0.25;
 const STALL_GRACE = CREEP_LIFE_TIME;
 const WORKING_STOCK = 6000;
@@ -108,6 +120,14 @@ class LabManager {
         this.resumeProduction(room);
 
         if (room.memory.producingBoost) {
+            // Output labs cannot finish while they are on cooldown. The stop
+            // and retarget scans wait for the tick a lab can actually react.
+            if (room._labWaitUntil > Game.time) return;
+            const wait = this.soonestOutputCooldown(room, labs);
+            if (wait > 0) {
+                room._labWaitUntil = Game.time + wait - 1;
+                return;
+            }
             this.retargetIfInvalid(room, labs);
             const stop = this.shouldStopProduction(room, labs);
             if (stop) {
@@ -183,8 +203,19 @@ class LabManager {
         const boost = room.memory.producingBoost;
         if (!boost) return null;
 
-        if (warehouseAmount(room, boost) >= this.getProductionCutoff(boost)) {
+        const cutoff = this.getProductionCutoff(boost);
+        if (warehouseAmount(room, boost) >= cutoff) {
             return {reason: 'Boost cap reached.', chain: true};
+        }
+        // A room that keeps this boost (launch combat T3, core everything
+        // else) fills its own cutoff. Other rooms stop once the empire has
+        // that much, unless a priority goal still needs a local working batch.
+        if (!goOverCap[room.name] && getRoomKeepAmount(room, boost) < cutoff
+            && empireStockFilled(this.empireAmount(boost), cutoff)) {
+            const local = warehouseAmount(room, boost);
+            if (local >= this.getWorkingStock(boost) || !this.precursorNeeded(room, boost)) {
+                return {reason: 'Empire stock filled.', chain: true};
+            }
         }
 
         if (!this.hub || this.hub.length < 2) {
@@ -260,6 +291,7 @@ class LabManager {
         log.a(`${roomLink(room.name)} halting ${boost || 'production'}. ${message || ''}`);
         room.memory.producingBoost = undefined;
         productionTracker[this.room.name] = undefined;
+        delete room._labWaitUntil;
         delete runNext[room.name];
         delete room.memory.labProductionWaiting;
         delete room.memory.labProductionPaused;
@@ -376,12 +408,15 @@ class LabManager {
             }
             if (belowBase) delete goOverCap[room.name];
         }
+        const goals = this.priorityGoalStocks(room);
         const scored = [];
         for (let i = 0; i < boostList.length; i++) {
             const boost = boostList[i];
             const cutOff = this.getProductionCutoff(boost);
             const stored = warehouseAmount(room, boost);
             if (stored >= cutOff) continue;
+            if (!goOverCap[room.name] && getRoomKeepAmount(room, boost) < cutOff
+                && this.empireHoldsEnough(boost, cutOff, goals)) continue;
             scored.push({boost, deficit: cutOff - stored});
         }
         if (!scored.length) {
@@ -396,7 +431,7 @@ class LabManager {
     }
 
     tryPriority(room) {
-        const priority = !HOSTILES.length ? LAB_PEACE_PRIORITY : LAB_WAR_PRIORITY;
+        const priority = this.priorityList() || [];
         for (const boost of priority) {
             const result = this.findProducible(room, boost, true, true);
             if (result) return result;
@@ -428,6 +463,80 @@ class LabManager {
         return goOverCap[this.room.name] ? base * GO_OVER_CAP_MULT : base;
     }
 
+    // Ticks until an in-range output lab can accept runReaction. Busy boost
+    // labs and labs holding the wrong mineral are not usable.
+    soonestOutputCooldown(room, labs) {
+        const hubIds = this.primaryLabs[room.name];
+        if (!hubIds) return 0;
+        const structMem = room.memory._structureMemory;
+        const producing = room.memory.producingBoost;
+        const rows = [];
+        for (let i = 0; i < labs.length; i++) {
+            const lab = labs[i];
+            if (!this.isProductionOutputLab(lab, hubIds, structMem)) continue;
+            if (lab.mineralType && lab.mineralType !== producing) continue;
+            const product = lab.store[producing] || 0;
+            if (product > 0 && lab.store.getFreeCapacity(producing) < LAB_REACTION_MINERAL) continue;
+            rows.push({usable: true, cooldown: lab.cooldown || 0});
+        }
+        return soonestReactionCooldown(rows);
+    }
+
+    empireAmount(boost) {
+        if (!boost) return 0;
+        if (empireAmountTick + EMPIRE_AMOUNT_TTL < Game.time || !empireAmountBag) {
+            empireAmountTick = Game.time;
+            empireAmountBag = Object.create(null);
+        }
+        if (empireAmountBag[boost] === undefined) {
+            empireAmountBag[boost] = warehouseEmpireAmount(boost) || 0;
+        }
+        return empireAmountBag[boost];
+    }
+
+    priorityList() {
+        const war = typeof HOSTILES !== 'undefined' && HOSTILES && HOSTILES.length;
+        return war ? LAB_WAR_PRIORITY : LAB_PEACE_PRIORITY;
+    }
+
+    priorityGoalStocks(room) {
+        if (room._labGoalsTick === Game.time && room._labGoals) return room._labGoals;
+        const list = this.priorityList() || [];
+        const goals = [];
+        for (let i = 0; i < list.length; i++) {
+            const boost = list[i];
+            goals.push({
+                boost,
+                empire: this.empireAmount(boost),
+                cutoff: this.getProductionCutoff(boost),
+            });
+        }
+        room._labGoalsTick = Game.time;
+        room._labGoals = goals;
+        return goals;
+    }
+
+    precursorNeeded(room, boost) {
+        return keepMakingPrecursor(
+            this.priorityGoalStocks(room),
+            boost,
+            this.getAvailableInput(room, boost),
+            this.getWorkingStock(boost),
+            (goal, needle) => chainUses(BOOST_COMPONENTS, goal, needle)
+        );
+    }
+
+    empireHoldsEnough(boost, cutoff, goals) {
+        if (!empireStockFilled(this.empireAmount(boost), cutoff)) return false;
+        return !keepMakingPrecursor(
+            goals,
+            boost,
+            this.getAvailableInput(this.room, boost),
+            this.getWorkingStock(boost),
+            (goal, needle) => chainUses(BOOST_COMPONENTS, goal, needle)
+        );
+    }
+
     checkForInputs(room, boost) {
         const components = BOOST_COMPONENTS[boost];
         if (!components || !components.length) return false;
@@ -450,6 +559,7 @@ class LabManager {
             clearStaleBoostClaim(mem);
         }
         room.memory.producingBoost = boost;
+        delete room._labWaitUntil;
         if (!already) {
             productionTracker[this.room.name] = Game.time;
             log.a(`${roomLink(room.name)} starting production of ${boost} (inputs: ${components.join(', ')})`);

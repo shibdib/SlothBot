@@ -574,6 +574,15 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   squads and tunnels keep the old path. Shared cost matrices copy on the first
   write instead of cloning when nothing paints. Squad tower and breach matrix
   builds stay on `cpu.pathing.towerMatrix` and `cpu.pathing.breachMatrix`.
+- **2026-11-12** — Labs skip stop/retarget scans while every output lab is on
+  cooldown. A room that does not keep a boost (not a launch pad for combat T3,
+  not a core for the rest) stops once the empire holds that cutoff; a short
+  local batch still runs when a priority goal needs the precursor. Keepers
+  still fill their own cutoff. Factories that have filled their tier-0
+  commodity cook one higher recipe only when cached sell prices pay more than
+  the inputs, capped at 1k. No unboost: the standard lab stamp is entirely in
+  reaction range, and a T3 unboost locks that lab for longer than remaking
+  the refund.
 
 ---
 
