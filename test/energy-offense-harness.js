@@ -156,6 +156,41 @@ function testCoresAndAbort() {
     assert(gate.shouldAbortSiege(fresh, 1000) === false, 'a future impact holds the siege');
     assert(gate.shouldAbortSiege({type: 'guard', routeLosses: 20, waves: 0}, 1000) === false, 'guard is not this abort');
 
+    const stalled = {type: 'roomDenial', tick: 1000, waves: 0, routeLosses: 2};
+    assert(gate.siegeAbortReason(stalled, 3999) === '', '2999 ticks is still inside the window');
+    assert(gate.siegeAbortReason(stalled, 4000) === 'stall', '3000 ticks with no launch is a stall');
+    assert(gate.shouldAbortSiege(stalled, 4000) === true, 'a stall aborts');
+    stalled.launchTick = 2500;
+    assert(gate.siegeAbortReason(stalled, 9000) === '', 'a squad that left home is not a stall');
+    delete stalled.launchTick;
+    stalled.lastWave = 3000;
+    assert(gate.siegeLaunched(stalled) === true, 'lastWave counts as a launch');
+    delete stalled.lastWave;
+    stalled.bodyFails = 19;
+    stalled.tick = 3900;
+    assert(gate.siegeAbortReason(stalled, 4000) === '', '19 body failures still get another try');
+    stalled.bodyFails = 20;
+    assert(gate.siegeAbortReason(stalled, 4000) === 'body', '20 body failures abort before the time window');
+    stalled.launchTick = 3950;
+    assert(gate.siegeAbortReason(stalled, 4000) === '', 'body failures after a launch do not abort the wave');
+    delete stalled.launchTick;
+    stalled.manual = true;
+    assert(gate.siegeAbortReason(stalled, 9000) === '', 'a manual stall is not aborted');
+
+    assert(gate.downgradeStall('stall', 'roomDenial', true) === true, 'a stalled denial with a remote is downgraded');
+    assert(gate.downgradeStall('body', 'roomDenial', true) === true, 'a body-fail denial with a remote is downgraded');
+    assert(gate.downgradeStall('stall', 'roomDenial', false) === false, 'no remote means the op is deleted');
+    assert(gate.downgradeStall('losses', 'roomDenial', true) === false, 'route losses still delete');
+    assert(gate.downgradeStall('stall', 'stronghold', true) === false, 'a stronghold stall does not become remote denial');
+    assert(gate.STALL_TICKS === 3000 && gate.BODY_FAIL_ABORT === 20, 'stall window and body-fail cap');
+
+    const whyIntel = {};
+    gate.applyDenialBackoff(whyIntel, 1000, 2, 0);
+    gate.tagDenialWhy(whyIntel, 'stall');
+    assert(whyIntel.denialWhy === 'stall' && whyIntel.denialUntil === 2500, 'the stall reason is stored on intel');
+    gate.clearDenialBackoff(whyIntel);
+    assert(whyIntel.denialWhy == null, 'a landed wave clears the stall reason');
+
     assert(gate.nextDenialDelay(0) === 1500, 'the first backoff is one attack cooldown');
     assert(gate.nextDenialDelay(1500) === 3000, 'the second backoff doubles');
     assert(gate.nextDenialDelay(12000) === 24000, 'the delay keeps doubling');
@@ -184,7 +219,10 @@ function testWiring() {
     const room = read('default/prototypes/prototype.room.js');
     assert(room.indexOf('invaderCoreLevel') !== -1, 'intel stores the invader core level');
     const hc = read('default/modules/highCommand/hcManageMilitary.js');
-    assert(hc.indexOf('shouldAbortSiege') !== -1, 'high command aborts a siege that never lands');
+    assert(hc.indexOf('siegeAbortReason') !== -1 && hc.indexOf('downgradeStall') !== -1, 'high command aborts a stalled siege and can downgrade it');
+    assert(hc.indexOf('dropSiegeQueue') !== -1, 'an abort drops the queued siege bodies');
+    const squad = read('default/roles/role.longbowSquad.js');
+    assert(squad.indexOf('launchTick') !== -1 && squad.indexOf('recycleLone') !== -1, 'leaving home stamps the launch, and a cancelled wave recycles');
     const utils = read('default/modules/highCommand/hcUtils.js');
     assert(utils.indexOf('denialUntil') !== -1, 'a backoff is not re-picked');
 }

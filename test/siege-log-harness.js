@@ -111,6 +111,7 @@ function testRecorder() {
 
     log.noteBodyFail('E37S12', 'roomDenial', 'no heal boost in E37S16');
     log.noteBodyFail('E37S12', 'roomDenial', 'no heal boost in E37S16');
+    assert(log.bodyFailCount('E37S12') === 2, 'body failures are readable for the stall abort');
     let snap = log.snapshot();
     assert(snap.E37S12.fail === 'no heal boost in E37S16', 'segment row keeps the body reason');
     assert(snap.E37S12.failN === 2, 'repeated body failures count, got ' + snap.E37S12.failN);
@@ -185,6 +186,12 @@ function testRecorder() {
         {event: 1, objectId: 'them', data: {damage: 99}},
         {event: 2, objectId: 'me', data: {damage: 5}},
     ], {me: 1}) === 12, 'only our attack events count');
+
+    log.noteAbort('E37S12', 'roomDenial', 'stall');
+    snap = log.snapshot();
+    assert(snap.E37S12.abort === 'stall', 'segment 32 records the abort reason');
+    log.noteAbort('E37S12', 'roomDenial', 'stall');
+    assert(log.snapshot().E37S12.abort === 'stall', 'a repeated abort does not change the reason');
 
     log.persist();
     log.reset();

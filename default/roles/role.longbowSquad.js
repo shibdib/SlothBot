@@ -233,6 +233,10 @@ class RoleLongbowSquad {
         const solo = !(waitFor > 1);
         if ((committed || solo) && colony && roomName && roomName !== colony && roomName !== dest) {
             siegeLog.noteLaunch(dest, op, Game.time);
+            const live = typeof Memory !== 'undefined' && Memory.targetRooms && Memory.targetRooms[dest];
+            if (live && !live.launchTick && (live.type === 'roomDenial' || live.type === 'stronghold')) {
+                live.launchTick = Game.time;
+            }
         }
         if (creep._siegeSampleTick === Game.time) {
             siegeLog.noteWork(dest, op, creep._siegeHps || 0, creep._siegeInc || 0);
@@ -1927,13 +1931,27 @@ class RoleLongbowSquad {
         this.offerReuseWave(creep);
     }
 
+    // The siege is gone. An incomplete wave must not park and renew.
+    recycleLone(creep) {
+        const wave = this.sameWaveLive(creep);
+        const list = (wave && wave.length) ? wave : [creep];
+        const seen = Object.create(null);
+        for (let i = 0; i < list.length; i++) {
+            const c = list[i];
+            if (!c || seen[c.name]) continue;
+            seen[c.name] = 1;
+            if (c.ungroupFromSquad) c.ungroupFromSquad();
+            if (c.recycleCreep) c.recycleCreep();
+        }
+    }
+
     // Spawn N, bind them at formColony, boost, leave together.
     // Incomplete waves park (boosts kept) or recycle. They never shrink waitFor.
     holdForWave(creep) {
         const waitFor = (creep.memory.misc && creep.memory.misc.waitFor) || 0;
         if (!(waitFor > 1) || this.isSquadCommitted(creep)) return false;
         if (this.cancelledDestAtHome(creep)) {
-            this.recycleWave(creep);
+            this.recycleLone(creep);
             return true;
         }
 
