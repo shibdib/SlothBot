@@ -161,10 +161,32 @@ function haulHeap() {
     return global._haulPaths;
 }
 
-function haulMemory() {
-    if (typeof Memory === 'undefined') return null;
-    if (!Memory._haul) Memory._haul = {};
-    return Memory._haul;
+// Paths already live on the heap. Memory._haul was a second copy that the
+// engine stringified every tick. Lift any leftover strings once, then drop
+// the key. A global reset rebuilds a path under the existing CPU gate.
+let haulMemoryRetired = false;
+
+function migrateHaulOffMemory(memory, heap) {
+    if (!memory || !memory._haul) return 0;
+    const bag = memory._haul;
+    let n = 0;
+    for (const key in bag) {
+        if (key.charAt(0) === '_') continue;
+        if (heap[key]) continue;
+        const entry = unpackHaul(bag[key]);
+        if (!entry) continue;
+        heap[key] = entry;
+        n++;
+    }
+    delete memory._haul;
+    return n;
+}
+
+function retireHaulMemory() {
+    if (haulMemoryRetired) return;
+    haulMemoryRetired = true;
+    if (typeof Memory === 'undefined') return;
+    migrateHaulOffMemory(Memory, haulHeap());
 }
 
 function packHaul(entry) {
@@ -188,32 +210,30 @@ function unpackHaul(raw) {
 }
 
 function loadHaul(key) {
-    const heap = haulHeap();
-    if (heap[key]) return heap[key];
-    const mem = haulMemory();
-    const raw = mem && mem[key];
-    if (!raw) return null;
-    const entry = unpackHaul(raw);
-    if (!entry) return null;
-    heap[key] = entry;
-    return entry;
+    retireHaulMemory();
+    return haulHeap()[key] || null;
 }
 
 function saveHaul(key, entry) {
-    haulHeap()[key] = entry;
-    const mem = haulMemory();
-    if (!mem) return;
-    mem[key] = packHaul(entry);
-    const keys = Object.keys(mem);
-    if (keys.length > HAUL_MAX) delete mem[keys[0]];
+    const heap = haulHeap();
+    if (heap[key]) delete heap[key];
+    heap[key] = entry;
+    retireHaulMemory();
+    let n = 0;
+    let oldest = null;
+    for (const k in heap) {
+        if (k.charAt(0) === '_') continue;
+        if (!oldest) oldest = k;
+        n++;
+    }
+    if (n > HAUL_MAX && oldest && oldest !== key) delete heap[oldest];
 }
 
 function dropHaul(key) {
+    retireHaulMemory();
     const heap = haulHeap();
-    const mem = typeof Memory !== 'undefined' ? Memory._haul : null;
-    if (!heap[key] && !(mem && mem[key])) return false;
+    if (!heap[key]) return false;
     delete heap[key];
-    if (mem) delete mem[key];
     notePath('hauledPathInvalidations');
     return true;
 }
@@ -431,9 +451,14 @@ module.exports = {
     serializePath,
     cachePath,
     getPath,
+    PATH_CACHE_TTL,
     tryFixedHaul,
     haulInvalidReason,
     decodeHaulSteps,
     packHaul,
     unpackHaul,
+    migrateHaulOffMemory,
+    loadHaul,
+    saveHaul,
+    dropHaul,
 };

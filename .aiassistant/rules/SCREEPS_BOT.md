@@ -283,9 +283,18 @@ expensive operations in frequently called code.
 - `Memory._cpuDrop` — `{roomName: untilTick}` far remotes dropped for poor
   energy per CPU. Spawn skips them and haulers/miners recycle. Cleared after
   CPU pressure has been gone for 500 ticks. Not the manual `avoidRemotes` list.
-- `Memory._haul` — compact storage-to-source haul paths (`dirs~origin~rooms~hash`),
-  mirrored on the heap. Invalid when the route's road/rampart/wall hash changes,
-  or a keeper, stronghold, or hostile shows up, or the hauler is stuck.
+- Haul paths — `global._haulPaths` only (packed `dirs~origin~rooms~hash` lifted
+  off `Memory._haul`). A leftover `Memory._haul` is copied once and deleted.
+  A global reset rebuilds a path when CPU headroom allows. Invalid when the
+  route's road/rampart/wall hash changes, or a keeper, stronghold, or hostile
+  shows up, or the hauler is stuck. Capped at 48.
+- Memory stringify — `tryInitSameMemory` keeps the parsed object on the heap.
+  Hot ticks (CPU above 85% of the limit) delete `RawMemory._parsed` so the
+  driver does not stringify that tick. A save still runs at least every 5
+  ticks, and on cold ticks, bucket under 2000, pixel generation, CPU cooldown,
+  and the segment 30 stats tick. A global reset in a skipped gap reloads the
+  last saved string. Null fields on `room.memory.plan` are dropped; the layer
+  objects stay. Segments 30–32 are not part of this.
 - Creep names — `{rolePrefix}{rcl}{100-999}` (unique 3-char role codes in `ROLE_NAME_PREFIX`; not operation). Collision
   retry in `generateCreepName`.
 - Squad/memory coordination for duos and quads
@@ -618,6 +627,15 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   standard deviation, or the median when the mean is missing), capped at 1k.
   No unboost: the standard lab stamp is entirely in reaction range, and a T3
   unboost locks that lab for longer than remaking the refund.
+- **2026-11-12** — Memory stringify: hot ticks (above 85% of the CPU limit)
+  skip the driver's end-of-tick `JSON.stringify` for at most 4 ticks by
+  clearing `RawMemory._parsed`. Cold ticks, bucket under 2000, pixel
+  generation, CPU cooldown, and the segment 30 stats tick still save. The
+  parsed object stays on the heap, so a skipped tick is only lost if the
+  global dies first. Fixed haul paths stay on `global._haulPaths`; a leftover
+  `Memory._haul` is lifted once and deleted. Room plans drop null fields.
+  The path-cache sweep uses the 250-tick TTL instead of 50. Dead move state
+  leaves the heap with the creep sweep. Segments 30–32 are unchanged.
 
 ---
 

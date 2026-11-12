@@ -242,6 +242,46 @@ function testHaul() {
     const steps = pathCache.decodeHaulSteps({x: 10, y: 10, roomName: 'W1N1'}, '33');
     assert(steps.length === 3 && steps[1].x === 11 && steps[1].y === 10 && steps[2].x === 12,
         'decoded haul steps follow the direction string');
+
+    assert(pathCache.PATH_CACHE_TTL === 250, 'path cache ttl stays 250');
+
+    const packedHaul = pathCache.packHaul({
+        path: '331',
+        origin: {x: 10, y: 12, roomName: 'W1N1'},
+        rooms: ['W1N1', 'W1N2'],
+        hash: '3.abc/no-obstacles',
+    });
+    global._haulPaths = Object.create(null);
+    global.Memory._haul = {'W1N1|src': packedHaul};
+    const loaded = pathCache.loadHaul('W1N1|src');
+    assert(loaded && loaded.path === '331' && loaded.origin.roomName === 'W1N1',
+        'a leftover Memory._haul string is lifted onto the heap');
+    assert(global.Memory._haul == null, 'Memory._haul is deleted after the lift');
+    pathCache.saveHaul('W1N1|next', {
+        path: '5',
+        origin: {x: 1, y: 1, roomName: 'W1N1'},
+        rooms: ['W1N1'],
+        hash: 'h',
+    });
+    assert(global.Memory._haul == null, 'a new haul path is not written back to Memory');
+    assert(pathCache.loadHaul('W1N1|next').path === '5', 'the new path stays on the heap');
+
+    global._haulPaths = Object.create(null);
+    global._haulPaths._tried = {keep: true};
+    for (let i = 0; i < 49; i++) {
+        pathCache.saveHaul('W1N1|s' + i, {
+            path: '5',
+            origin: {x: 1, y: 1, roomName: 'W1N1'},
+            rooms: ['W1N1'],
+            hash: 'h',
+        });
+    }
+    let kept = 0;
+    for (const key in global._haulPaths) if (key.charAt(0) !== '_') kept++;
+    assert(kept === 48, 'the haul heap stays at 48 paths, got ' + kept);
+    assert(!global._haulPaths['W1N1|s0'], 'the oldest haul path is dropped');
+    assert(global._haulPaths['W1N1|s48'], 'the newest haul path stays');
+    assert(global._haulPaths._tried && global._haulPaths._tried.keep, 'the try-gap map is not a path slot');
 }
 
 function testRepath() {
