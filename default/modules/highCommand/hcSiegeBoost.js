@@ -204,6 +204,12 @@ function siegeAffordable(intel) {
     if (band !== 'interior' && !isActiveWarEnemy(intel.owner)) {
         return setGateReason('no active enemies (peace)');
     }
+    try {
+        if (intel.towers && !require('siegePick').roomWinnable(intel)) {
+            return setGateReason('squad cannot beat the room');
+        }
+    } catch (e) { /* picker optional */
+    }
 
     const stocks = getCombatBoostStocks();
     if (band === 'far') {

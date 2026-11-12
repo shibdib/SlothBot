@@ -160,6 +160,10 @@ function markAsPending(operationRoom, room) {
     if (owner && !keepOffensiveOp(owner, operationRoom, warTargetUserSet())) return false;
 
     const dDay = Game.time + (room.controller.safeMode || 0);
+    if (previous.holdSafe && previous.type === 'roomDenial') {
+        previous.t3At = dDay;
+        return false;
+    }
     const already = previous.type === 'remoteDenial';
     if (already && previous.dDay && previous.dDay >= dDay) return true;
 

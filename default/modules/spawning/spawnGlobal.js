@@ -71,6 +71,21 @@ function clearRoomDenialCombatQueue(key) {
     clearOpQueueRole('longbowSquad', key, 'remoteDenial');
 }
 
+function siegeLaunchPlan(operation, key) {
+    try {
+        const pick = require('siegePick');
+        const intel = typeof INTEL !== 'undefined' ? INTEL[key] : null;
+        const plan = pick.safePlan(intel, Game.time);
+        if (plan !== 't3') return plan;
+        const fizz = typeof Memory !== 'undefined' && Memory._siegeFizzle && Memory._siegeFizzle[key];
+        const lost = fizz && fizz.n > ((operation && operation.fizzleAtWave) || 0);
+        if (!pick.waveDue(operation && operation.lastWave, Game.time, lost)) return 'wait';
+        return 't3';
+    } catch (e) {
+        return 't3';
+    }
+}
+
 function siegeWaveReady(key, operation, loadout, waitFor) {
     try {
         require('siegeTile').remember(key, 0);
@@ -521,9 +536,27 @@ function globalCreepQueue() {
                             closestRoom: true
                         });
                     }
-                    if (holdFresh) {
+                    const launch = siegeLaunchPlan(operation, key);
+                    if (launch !== 't3') {
+                        operation.holdSafe = 1;
+                        if (launch === 'wait' && rdIntel.safemode > Game.time) operation.t3At = rdIntel.safemode;
+                        clearRoomDenialCombatQueue(key);
+                        if (launch === 'poke') {
+                            queueCreepIfNeeded({
+                                role: 'longbow',
+                                priority,
+                                numberNeeded: 1,
+                                destination: key,
+                                closestRoom: true,
+                                operation: 'roomDenial'
+                            });
+                        }
+                    } else if (holdFresh) {
+                        operation.holdSafe = undefined;
+                        operation.t3At = undefined;
                         clearRoomDenialCombatQueue(key);
                     } else if (useSolo) {
+                        operation.holdSafe = undefined;
                         clearOpQueueRole('longbowSquad', key, 'roomDenial');
                         clearOpQueueRole('siegeDuo', key, 'roomDenial');
                         clearOpQueueRole('longbow', key, 'remoteDenial');
@@ -539,6 +572,7 @@ function globalCreepQueue() {
                             });
                         }
                     } else {
+                        operation.holdSafe = undefined;
                         clearOpQueueRole('longbow', key, 'roomDenial');
                         const close = closeLoadout(defenders);
                         if (close !== 'ranged') {
@@ -668,7 +702,8 @@ function globalCreepQueue() {
                     waves: operation.waves || 0,
                     waveLimit: operation.waveLimit || shPlan.waveLimit,
                 });
-                if (!shDecision.queue) {
+                const shLaunch = siegeLaunchPlan(operation, key);
+                if (!shDecision.queue || shLaunch === 'wait') {
                     clearOpQueueRole('longbowSquad', key, 'stronghold');
                 } else {
                     if (shDecision.waitFor < 4) clearOpQueueRole('longbowSquad', key, 'stronghold');
