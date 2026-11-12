@@ -260,6 +260,9 @@ expensive operations in frequently called code.
 - `Memory.noClaim` — room-name array; manual `abandonRoom` / abandon flag. Expansion will not auto-claim these. Remove
   flag or delete the entry to allow reclaim. Manual claim flags still work.
 - `creep.memory` — role, target, squad info, working state, traffic data
+- `creep.memory.squadBreach` — id of the wall or rampart a squad path is
+  waiting to break. Cleared when the step is open. Tower and breach cost
+  grids live on the heap, not in Memory.
 - Creep names — `{rolePrefix}{rcl}{100-999}` (unique 3-char role codes in `ROLE_NAME_PREFIX`; not operation). Collision
   retry in `generateCreepName`.
 - Squad/memory coordination for duos and quads
@@ -508,6 +511,19 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   tick. Obstacle sites still invalidate cached paths. Armed-hostile disks are
   calculated once per room per tick. Carry sizes that already share plain and
   swamp costs share one live matrix outside source-keeper rooms.
+- **2026-11-12** — Squad attack pathing caches a tower-damage matrix and a
+  breach matrix per target room. They are built only for a room a squad is
+  attacking (the path search, or a forming wave's forecast), not for transit.
+  Tower cost is combined falloff damage, dilated to the 2×2, and is rebuilt
+  when a tower moves, gains or loses OPERATE_TOWER, or crosses the 10-energy
+  shot cost. A shot does not rebuild it, and damage is not scaled down while
+  the tower can still fire. Breach cost is wall/rampart hits divided by squad
+  DPS, dilated the same way, and is rebuilt when that tick-count changes by a
+  band rather than every hit. The squad holds on that tile and shoots it
+  (`creep.memory.squadBreach`) instead of repathing. Forming waves and squads
+  already in the fight retreat when tower plus creep damage, after
+  boosted-TOUGH overflow, exceeds reachable heal by more than a 10% margin.
+  `effectiveHeal` (infinite tough) is not used for that decision.
 - **2026-11-11** — Owned energy balancing no longer reverses a pair. Donor and
   receiver cuts sit a band apart around the stockpile (wider than two 10k
   sends), and a heap cooldown blocks the opposite energy or battery send for
@@ -527,4 +543,4 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
 
 ---
 
-**Last updated:** 2026-11-11
+**Last updated:** 2026-11-12
