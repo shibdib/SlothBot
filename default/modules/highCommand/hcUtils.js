@@ -279,6 +279,13 @@ function scoreOriginDistance(roomName, type) {
     return empireDistance(roomName);
 }
 
+let combatAdapt;
+
+function siegeEconomyAdjust(intel, type) {
+    if (!combatAdapt) combatAdapt = require('hcCombatAdapt');
+    return combatAdapt.siegeEconomyAdjust(intel, type, Game.time);
+}
+
 function scoreTarget(roomName, type) {
     const r = INTEL[roomName];
     if (!r) return Infinity;
@@ -309,6 +316,9 @@ function scoreTarget(roomName, type) {
 
     if (HOLD_SECTOR && myRoomInSectorCheck(roomName)) score -= 2000;
     score += Math.max(0, (Game.time - (r.cached || 0)) / 100);
+    // Low stored energy, a damaged rampart face, and a controller that cannot
+    // safe mode soon. Lower score is the more attractive target.
+    score += siegeEconomyAdjust(r, type);
 
     return score;
 }
