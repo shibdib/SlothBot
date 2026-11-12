@@ -16,6 +16,13 @@
 const PRICE_CHANGE_MIN_RATIO = 0.02;
 const RESTING_ASK_RATIO = 0.98;
 const LOW_BOOK_RATIO = 0.90;
+// Storage/terminal used-capacity where a patient premium ask gives way to the
+// 98% resting ask. Critical pressure is still the caller's flag.
+const LISTING_FULLNESS = 0.75;
+const STALE_ORDER_TICKS = 100000;
+const ARB_RESERVE_DEFAULT = 5000000;
+const ARB_CYCLE_CAP_DEFAULT = 100000;
+const ARB_CYCLE_WINDOW_DEFAULT = 1000;
 const BUY = typeof ORDER_BUY !== 'undefined' ? ORDER_BUY : 'buy';
 const SELL = typeof ORDER_SELL !== 'undefined' ? ORDER_SELL : 'sell';
 
@@ -178,9 +185,62 @@ function fairFromHistory(data) {
 }
 
 /**
+ * Hivemind's patient sell: historical average plus half a standard deviation.
+ * `average` is the unweighted mean (`mean` on the history cache). `avg` on
+ * that cache is still the median and is not this input.
+ */
+function aboveMarketAsk(average, stdDev) {
+    const avg = average > 0 ? average : 0;
+    if (!(avg > 0)) return 0;
+    const dev = stdDev > 0 ? stdDev : 0;
+    return avg + dev / 2;
+}
+
+/**
+ * premium: room has space, list at aboveMarketAsk.
+ * resting: storage or terminal is filling, use the 98% median ask.
+ * pressure: critically full, follow the book down to the stepped floor.
+ */
+function listingStyle(fullness, pressured) {
+    if (pressured) return 'pressure';
+    if (fullness >= LISTING_FULLNESS) return 'resting';
+    return 'premium';
+}
+
+/**
+ * How far past the pressure line the room is, 0 at the line and 1 when full.
+ * `pressureLine` is the used-capacity where isCapacityPressured flips
+ * (0.9 with storage, 0.85 when the terminal is the only pile).
+ */
+function pressureDepth(fullness, pressureLine) {
+    const line = pressureLine > 0 && pressureLine < 1 ? pressureLine : 0.9;
+    const used = fullness > 0 ? fullness : 0;
+    if (used <= line) return 0;
+    return (used - line) / (1 - line);
+}
+
+/**
+ * Fire-sale deal floor as a fraction of fair price.
+ * Just into pressure the floor sits above 80%. It steps down as the pile
+ * grows, and the last step is 50% so a packed room can still clear.
+ */
+function fireSaleFloorRatio(depth) {
+    // Epsilon keeps a depth that lands on a step (0.99 storage is exactly
+    // 0.9 past the line) from falling into the previous band.
+    const d = (depth > 0 ? depth : 0) + 1e-9;
+    if (d >= 0.9) return 0.5;
+    if (d >= 0.75) return 0.8;
+    if (d >= 0.5) return 0.85;
+    if (d >= 0.25) return 0.9;
+    return 0.95;
+}
+
+/**
  * Resting sell price.
- * Healthy rooms join a book that is within 10% of the median reference and
- * otherwise sit near that reference. They do not walk down to a lowball ask.
+ * With `above` set (and not under pressure) the ask is that premium — average
+ * plus half a standard deviation — and does not walk down to a cheaper book.
+ * Otherwise healthy rooms join a book within 10% of the median reference and
+ * sit near 98% of that reference when the book is a lowball.
  * Pressure rooms follow the book down to the hard floor so a full terminal
  * can still list. A move under 2% is ignored when `current` is set.
  */
@@ -198,6 +258,8 @@ function restingSellPrice(opts) {
         target = competitor > 0
             ? Math.max(competitor * 0.995, minAcceptable)
             : Math.max(minAcceptable, trend || reference);
+    } else if (o.above > 0) {
+        target = Math.max(o.above, minAcceptable);
     } else if (competitor > 0) {
         const lowball = Math.max(minAcceptable, reference * LOW_BOOK_RATIO);
         const undercut = competitor * 0.995;
@@ -277,15 +339,187 @@ function armsReverseCooldown(resource, kind) {
     return kind === 'resource';
 }
 
+/**
+ * Bands for an order older than STALE_ORDER_TICKS.
+ * Fair orders are kept, including ones that have never filled, so a patient
+ * above-market ask is not cancelled and relisted at the same price.
+ * Clearly mispriced orders are cancelled even if they sold some.
+ * Anything in between is cancelled only when it has not sold at all.
+ */
+function sellStaleBounds(floorRatio) {
+    const floor = floorRatio > 0 ? floorRatio : 0.98;
+    return {
+        fairLow: Math.min(0.95, floor),
+        fairHigh: 1.5,
+        misLow: Math.min(0.85, floor * 0.75),
+        misHigh: 1.6,
+    };
+}
+
+function buyStaleBounds() {
+    return {fairLow: 0.8, fairHigh: 1.05, misLow: 0.55, misHigh: 1.25};
+}
+
+function staleOrderDecision(order, now, fair, bounds) {
+    if (!order || !(order.created > 0) || !(now > order.created)) return 'keep';
+    if (now - order.created < STALE_ORDER_TICKS) return 'keep';
+    const price = order.price;
+    if (!(price > 0) || !(fair > 0)) return 'keep';
+    const ratio = price / fair;
+    const sell = order.type === SELL || order.type === 'sell';
+    const defaults = sell ? sellStaleBounds(0.98) : buyStaleBounds();
+    const b = bounds || defaults;
+    const fairLow = b.fairLow > 0 ? b.fairLow : defaults.fairLow;
+    const fairHigh = b.fairHigh > 0 ? b.fairHigh : defaults.fairHigh;
+    const misLow = b.misLow > 0 ? b.misLow : defaults.misLow;
+    const misHigh = b.misHigh > 0 ? b.misHigh : defaults.misHigh;
+    let band = 'mid';
+    if (ratio < misLow || ratio > misHigh) band = 'mispriced';
+    else if (ratio >= fairLow && ratio <= fairHigh) band = 'fair';
+    if (band === 'fair') return 'keep';
+    if (band === 'mispriced') return 'cancel';
+    const total = order.totalAmount || 0;
+    const remaining = order.remainingAmount == null ? total : order.remainingAmount;
+    if (total > 0 && remaining >= total) return 'cancel';
+    return 'keep';
+}
+
+/**
+ * Credits still available for a crossed-book buy.
+ * `reserve` is never spent. `cycleCap` limits buys in the current window.
+ * A zero cap disables the buy.
+ */
+function arbHeadroom(credits, reserve, cycleCap, spent) {
+    const creditsLeft = Math.max(0, (credits > 0 ? credits : 0) - (reserve > 0 ? reserve : 0));
+    const cycleLeft = Math.max(0, (cycleCap > 0 ? cycleCap : 0) - (spent > 0 ? spent : 0));
+    return Math.min(creditsLeft, cycleLeft);
+}
+
+function arbLimits(globals) {
+    const g = globals || {};
+    const reserve = g.reserve == null ? ARB_RESERVE_DEFAULT : g.reserve;
+    const cycleCap = g.cycleCap == null ? ARB_CYCLE_CAP_DEFAULT : g.cycleCap;
+    const window = g.window == null ? ARB_CYCLE_WINDOW_DEFAULT : g.window;
+    return {
+        reserve: reserve > 0 ? reserve : 0,
+        cycleCap: cycleCap > 0 ? cycleCap : 0,
+        window: window > 0 ? window : ARB_CYCLE_WINDOW_DEFAULT,
+    };
+}
+
+function arbCycleState(previous, now, window) {
+    const span = window > 0 ? window : ARB_CYCLE_WINDOW_DEFAULT;
+    if (!previous || !(previous.tick > 0) || previous.tick + span <= now) {
+        return {tick: now, spent: 0};
+    }
+    return {tick: previous.tick, spent: previous.spent > 0 ? previous.spent : 0};
+}
+
+/**
+ * Best foreign ask and bid after transfer energy, from one cached book side.
+ * `distanceFn(roomName)` returns a linear distance, or < 0 to skip the order.
+ * The book is crossed when the bid nets more per unit than the ask costs.
+ */
+function crossedQuote(buys, sells, energyPrice, distanceFn, minAmount) {
+    const min = minAmount > 0 ? minAmount : 1;
+    const dist = typeof distanceFn === 'function' ? distanceFn : () => 0;
+    let ask = null;
+    let askUnit = Infinity;
+    let askDistance = 0;
+    const sellList = sells || [];
+    for (let i = 0; i < sellList.length; i++) {
+        const order = sellList[i];
+        if (!order || (order.remainingAmount || 0) < min || !(order.price > 0)) continue;
+        const distance = dist(order.roomName);
+        if (!(distance >= 0)) continue;
+        const unit = buyUnitCost(order.price, distance, energyPrice);
+        if (unit < askUnit) {
+            ask = order;
+            askUnit = unit;
+            askDistance = distance;
+        }
+    }
+    if (!ask) return null;
+    let bid = null;
+    let bidUnit = -Infinity;
+    let bidDistance = 0;
+    const buyList = buys || [];
+    for (let i = 0; i < buyList.length; i++) {
+        const order = buyList[i];
+        if (!order || (order.remainingAmount || 0) < min || !(order.price > 0)) continue;
+        const distance = dist(order.roomName);
+        if (!(distance >= 0)) continue;
+        const unit = sellUnitNet(order.price, distance, energyPrice);
+        if (unit > bidUnit) {
+            bid = order;
+            bidUnit = unit;
+            bidDistance = distance;
+        }
+    }
+    if (!bid || !(bidUnit > askUnit)) return null;
+    return {
+        ask: ask,
+        bid: bid,
+        askUnit: askUnit,
+        bidUnit: bidUnit,
+        askDistance: askDistance,
+        bidDistance: bidDistance,
+        unitProfit: bidUnit - askUnit,
+    };
+}
+
+/**
+ * How much of a crossed pair to flip. Energy for both legs and the credit
+ * budget cap the lot. Returns null when the lot is too small to be worth it.
+ */
+function arbLot(limits) {
+    const o = limits || {};
+    const minAmount = o.minAmount > 0 ? o.minAmount : 1;
+    const maxAmount = o.maxAmount > 0 ? o.maxAmount : minAmount;
+    const askPrice = o.askPrice > 0 ? o.askPrice : 0;
+    const unitProfit = o.unitProfit > 0 ? o.unitProfit : 0;
+    if (!(askPrice > 0) || !(unitProfit > 0)) return null;
+    let amount = Math.min(
+        o.askRemaining > 0 ? o.askRemaining : 0,
+        o.bidRemaining > 0 ? o.bidRemaining : 0,
+        o.freeCapacity > 0 ? o.freeCapacity : 0,
+        maxAmount
+    );
+    amount = Math.floor(amount);
+    if (o.budget >= 0) amount = Math.min(amount, Math.floor((o.budget > 0 ? o.budget : 0) / askPrice));
+    const buyFactor = o.buyFactor > 0 ? o.buyFactor : 0;
+    const sellFactor = o.sellFactor > 0 ? o.sellFactor : 0;
+    const energy = o.energy > 0 ? o.energy : 0;
+    const energyFor = (n) => Math.ceil(n * buyFactor) + Math.ceil(n * sellFactor);
+    while (amount >= minAmount && energyFor(amount) > energy) {
+        const next = Math.floor(amount * 0.75);
+        amount = next < amount ? next : amount - 1;
+    }
+    if (amount < minAmount) return null;
+    const profit = unitProfit * amount;
+    const minProfit = o.minProfit > 0 ? o.minProfit : 0;
+    if (profit < minProfit) return null;
+    return {amount: amount, profit: profit, energy: energyFor(amount), cost: askPrice * amount};
+}
+
 module.exports = {
     PRICE_CHANGE_MIN_RATIO,
     RESTING_ASK_RATIO,
     LOW_BOOK_RATIO,
+    LISTING_FULLNESS,
+    STALE_ORDER_TICKS,
+    ARB_RESERVE_DEFAULT,
+    ARB_CYCLE_CAP_DEFAULT,
+    ARB_CYCLE_WINDOW_DEFAULT,
     transferFactor,
     unitTransferCredits,
     priceGapMatters,
     summarizeHistory,
     fairFromHistory,
+    aboveMarketAsk,
+    listingStyle,
+    pressureDepth,
+    fireSaleFloorRatio,
     restingSellPrice,
     buyUnitCost,
     sellUnitNet,
@@ -293,4 +527,12 @@ module.exports = {
     deferOrderScan,
     indexOrders,
     armsReverseCooldown,
+    sellStaleBounds,
+    buyStaleBounds,
+    staleOrderDecision,
+    arbHeadroom,
+    arbLimits,
+    arbCycleState,
+    crossedQuote,
+    arbLot,
 };

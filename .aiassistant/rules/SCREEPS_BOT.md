@@ -106,7 +106,8 @@ These are **jobs**, not layout types. A launch room still mines and upgrades. A 
 | **Core**     | Interior: not hull, not launch, RCL ≥ 6.                                                                                                                      | Safe shelf: hold empire minerals/boosts, supply hungry rooms.       | Non-combat boosts at `BOOST_AMOUNT`. 10k of each compressed mineral (50k mineral-eq). Do not dump into other cores.                      | Spawn ops only if closer/better (penalty 3). |
 
 **Market hub** is not a fifth role. It is a **job** on one room: `Memory._banker.marketHub`. Buy/sell orders, ally
-segment publish, and credit logic live there so we do not bid against ourselves. The hub **must be a core** when any
+segment publish, and credit logic live there so we do not bid against ourselves. Crossed-book buys are capped by
+`Memory._banker.arbCycle` (`{tick, spent}`) and `ARB_CREDIT_RESERVE` / `ARB_CYCLE_CAP`. The hub **must be a core** when any
 core exists (scored by energy, RCL, storage headroom, distance from hostiles). If the empire is all frontier, the hub
 falls back to the best available room and that room temporarily gets warehouse keep.
 
@@ -559,6 +560,15 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   out-healed targets that are not touching a structure. Nuke flee is checked
   every tick once impact is inside 200 ticks. Heal stops once the deficit is
   covered.
+- **2026-11-12** — Market desk: a crossed book (best ask cheaper than the best
+  bid after transfer energy) is bought and sold on the cached order index,
+  inside `ARB_CREDIT_RESERVE` and `ARB_CYCLE_CAP`. If the bid is gone before
+  the sell, the stock stays for a normal sale. Rooms with space list at the
+  history average plus half a standard deviation; a filling storage or
+  terminal falls back to the 98% median ask. Orders older than 100k ticks are
+  cancelled when clearly mispriced, or when an in-between price has not sold
+  at all. Fairly priced orders stay up. The fire-sale floor starts above 80%
+  and steps down with fullness, to 50% only when the pile is nearly full.
 - **2026-11-12** — Defense: towers remember edge dancers (25-tick heap bitmask, compact
   `room.memory._ed`) and skip a border creep that leaves and re-enters unless the shot kills
   them before they exit or they are on a structure. Safe mode uses each tower's real falloff
