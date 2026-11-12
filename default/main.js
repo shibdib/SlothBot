@@ -239,8 +239,9 @@ module.exports.loop = function () {
             // Miscellaneous Tools
             try {
                 cpuWatch.mark('tools');
-                // CPU_TASK_LIMITS was written every tick and never read. Bucket
-                // gating lives in module.scheduler.
+                // roomLimit / worldTasks are still unused. Military (15% of the
+                // limit) is written and read by militaryBudget. Bucket gating
+                // for optional work stays in module.scheduler.
                 tools.tickLength();
                 tools.cleanMemory();
                 tools.status();

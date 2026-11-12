@@ -1437,6 +1437,13 @@ function collect() {
         cpuOut.yieldPerCPU = round1(budget.yieldPerCPU);
     } catch (e) { /* budget module optional */
     }
+    try {
+        const mil = require('militaryBudget').stats();
+        cpuOut.militaryBudget = round1(mil.budget);
+        cpuOut.militaryUsed = round1(mil.used);
+        cpuOut.militaryGated = mil.gated ? 1 : 0;
+    } catch (e) { /* military budget optional */
+    }
 
     const market = {
         credits: num(Game.market && Game.market.credits),

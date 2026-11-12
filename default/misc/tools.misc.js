@@ -69,11 +69,22 @@ module.exports.cleanMemory = function () {
     memCleaned = true;
 }
 
+// Flat share of the account limit. militaryBudget reads CPU_TASK_LIMITS.military.
+const MILITARY_CPU_SHARE = 0.15;
+
+function militaryCpuLimit(totalLimit) {
+    const total = totalLimit > 0 ? totalLimit : 20;
+    return Math.round(total * MILITARY_CPU_SHARE * 10) / 10;
+}
+
+module.exports.MILITARY_CPU_SHARE = MILITARY_CPU_SHARE;
+module.exports.militaryCpuLimit = militaryCpuLimit;
+
 // Set Task CPU Limits
 module.exports.CPULimits = function () {
     let totalLimit = Game.cpu.limit;
     CPU_TASK_LIMITS['roomLimit'] = adjustedCPULimit(totalLimit * 0.9, Game.cpu.bucket, 2500);
-    CPU_TASK_LIMITS['military'] = adjustedCPULimit(totalLimit * 0.02, Game.cpu.bucket, 2000);
+    CPU_TASK_LIMITS['military'] = militaryCpuLimit(totalLimit);
     CPU_TASK_LIMITS['worldTasks'] = adjustedCPULimit(totalLimit * 0.08, Game.cpu.bucket, 2500);
 }
 

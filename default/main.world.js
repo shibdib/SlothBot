@@ -22,6 +22,7 @@ const {refreshColonyProfiles} = require('module.colonyProfile');
 const season = require('module.season');
 const scheduler = require('module.scheduler');
 const creepFault = require('module.creepFault');
+const militaryBudget = require('militaryBudget');
 let tickTracker = {};
 
 function rollEnergyExpense(kind, prevGlobal, leftoverMemoryKey) {
@@ -40,11 +41,13 @@ class World {
         this.militaryCreeps = [];
         this.colonyCreeps = {};
         const rolesToLoad = {longbowSquad: true};
+        militaryBudget.beginTick();
         for (const name in Game.creeps) {
             const creep = Game.creeps[name];
             if (creep.ensureCreepRole) creep.ensureCreepRole();
             const roleName = creep.memory && (creep.memory.role === 'roadBuilder' ? 'remoteBuilder' : creep.memory.role);
             if (roleName) rolesToLoad[roleName] = true;
+            if (roleName === 'longbowSquad') militaryBudget.noteSquad(creep.memory);
             if (creep.memory.military || !creep.memory.colony) {
                 this.militaryCreeps.push(creep);
             } else {
@@ -103,6 +106,7 @@ class World {
         // Manage military creeps
         this.militaryCreepManager();
         cpuWatch.mark('military');
+        militaryBudget.notePhase();
 
         // Manage Power Creeps
         this.powerCreepManager();
