@@ -43,7 +43,7 @@ Object.assign(TerminalControl.prototype, {
             let sellAmount = this.computePressureDumpAmount(terminal, resource);
             if (sellAmount < FIRE_SALE_MIN) continue;
 
-            const price = this.calculatePrice(ORDER_SELL, resource);
+            const price = this.calculatePrice(ORDER_SELL, resource, null, {pressure: true});
             const orderCost = price * sellAmount * 0.05;
             if (orderCost > Game.market.credits) {
                 sellAmount = Math.floor(Game.market.credits / (price * 0.05));

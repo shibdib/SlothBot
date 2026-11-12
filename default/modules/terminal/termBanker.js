@@ -6,6 +6,7 @@
 
 const {getSpendingAccount} = require('termBudget');
 const {ordersFor} = require('termCache');
+const {energyOpportunityPrice} = require('termMarketMath');
 
 const TerminalControl = require('termClass');
 
@@ -41,18 +42,14 @@ Object.assign(TerminalControl.prototype, {
         if (this._energyValue) return this._energyValue;
         const history = latestMarketHistory(RESOURCE_ENERGY);
         const avg = parseFloat(history.median) || parseFloat(history.avg) || 0.05;
-        const energyBuys = ordersFor(RESOURCE_ENERGY, ORDER_BUY);
+        const energyBuys = ordersFor(RESOURCE_ENERGY, ORDER_BUY, true);
         let best = 0;
         for (let i = 0; i < energyBuys.length; i++) {
             const o = energyBuys[i];
             if ((o.remainingAmount || o.amount || 0) < 1000) continue;
             if (o.price > best) best = o.price;
         }
-        if (best) {
-            this._energyValue = best;
-        } else {
-            this._energyValue = avg;
-        }
+        this._energyValue = energyOpportunityPrice(best, avg);
         return this._energyValue;
     },
 

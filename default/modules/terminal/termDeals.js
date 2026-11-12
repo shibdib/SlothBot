@@ -19,6 +19,7 @@ const {
 } = require('termBudget');
 const {shouldProcureResource, isCompressedBar, barPriceBeatsRaw} = require('termMarket');
 const {ordersFor} = require('termCache');
+const {sellUnitNet} = require('termMarketMath');
 
 const TerminalControl = require('termClass');
 
@@ -50,40 +51,56 @@ Object.assign(TerminalControl.prototype, {
             const buyList = ordersFor(mineral, ORDER_BUY, true);
             const sellList = ordersFor(mineral, ORDER_SELL, true);
             if (!buyList.length || !sellList.length) continue;
-            let highestBuy = buyList[0];
-            let lowestSell = sellList[0];
-            for (let b = 1; b < buyList.length; b++) {
-                if (buyList[b].price > highestBuy.price) highestBuy = buyList[b];
+            let lowestSell = null;
+            for (let s = 0; s < sellList.length; s++) {
+                const order = sellList[s];
+                if ((order.remainingAmount || 0) < 100) continue;
+                if (!lowestSell || order.price < lowestSell.price) lowestSell = order;
             }
-            for (let s = 1; s < sellList.length; s++) {
-                if (sellList[s].price < lowestSell.price) lowestSell = sellList[s];
+            if (!lowestSell) continue;
+
+            let highestBuy = null;
+            let bestNetBuy = null;
+            let bestNet = -Infinity;
+            for (let b = 0; b < buyList.length; b++) {
+                const order = buyList[b];
+                if ((order.remainingAmount || 0) < 100) continue;
+                if (!highestBuy || order.price > highestBuy.price) highestBuy = order;
+                if (order.price <= lowestSell.price) continue;
+                const distance = order.roomName ? Game.map.getRoomLinearDistance(from, order.roomName) : 30;
+                const net = sellUnitNet(order.price, distance, energyPrice);
+                if (net > bestNet) {
+                    bestNet = net;
+                    bestNetBuy = order;
+                }
             }
 
+            if (!highestBuy || !bestNetBuy) continue;
             if (highestBuy.price <= lowestSell.price) continue;
-            if (highestBuy.price < this.sellPriceFloor(mineral)) continue;
+            if (bestNetBuy.price < this.sellPriceFloor(mineral)) continue;
 
-            let spread = highestBuy.price - lowestSell.price;
-            let maxAmount = Math.min(highestBuy.remainingAmount, terminal.store[mineral], 1000);
+            let spread = bestNetBuy.price - lowestSell.price;
+            let maxAmount = Math.min(bestNetBuy.remainingAmount, terminal.store[mineral], 1000);
             if (maxAmount < 10) continue;
 
             let amount = maxAmount;
             while (amount >= 10) {
-                if (terminal.store[RESOURCE_ENERGY] >= transactionCost(amount, highestBuy.roomName)) break;
+                if (terminal.store[RESOURCE_ENERGY] >= transactionCost(amount, bestNetBuy.roomName)) break;
                 amount = Math.floor(amount * 0.75);
             }
             if (amount < 10) continue;
 
-            let costToSell = transactionCost(amount, highestBuy.roomName) * energyPrice;
+            let costToSell = transactionCost(amount, bestNetBuy.roomName) * energyPrice;
             let netProfit = spread * amount - costToSell;
 
             const minArbitrageProfit = this.getCreditTrend() > 0 ? 100 : 150;
             if (netProfit <= minArbitrageProfit) continue;
 
-            const sellTxCost = transactionCost(amount, highestBuy.roomName);
+            const sellTxCost = transactionCost(amount, bestNetBuy.roomName);
             if (!canAffordSend(sellTxCost)) continue;
-            if (Game.market.deal(highestBuy.id, amount, terminal.room.name) === OK) {
+            if (Game.market.deal(bestNetBuy.id, amount, terminal.room.name) === OK) {
                 recordMarketEnergyCost(terminal.room.name, sellTxCost);
-                this.recordBankerDeal('sell', mineral, amount, highestBuy.price * amount);
+                this.recordBankerDeal('sell', mineral, amount, bestNetBuy.price * amount);
                 return true;
             }
         }
@@ -111,7 +128,7 @@ Object.assign(TerminalControl.prototype, {
             const sells = ordersFor(mineral, ORDER_SELL, true);
             const cheapSells = [];
             for (let s = 0; s < sells.length; s++) {
-                if (sells[s].price <= bargainPrice) cheapSells.push(sells[s]);
+                if (sells[s].price <= bargainPrice && (sells[s].remainingAmount || 0) >= 100) cheapSells.push(sells[s]);
             }
 
             if (cheapSells.length > 0) {

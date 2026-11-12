@@ -469,6 +469,14 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
 - **2026-11-05** — Segment 31 rolling terminal transfer log (newest 200). JSON
   array written on the Grafana stats tick from market in/out transactions.
   Last transactionId stays in `Memory._grafana`. Active segments: 9/10.
+- **2026-11-11** — Market desk: sell reference can rise with volume-weighted
+  history (`vwap` on the heap cache only; `avg` / `median` and segment 30
+  are unchanged). Healthy sell orders sit near that reference instead of
+  penny-undercutting, and a reprice needs a 2% gap. Mineral buys and
+  crossed-book sales pick the order with the better credit price after
+  terminal energy. `getAllOrders` stays cached for 250 ticks and, on a hot
+  tick, up to 1000. Balancing mineral sends use the same 1200-tick reverse
+  block as energy; urgent, pressure, and hub sends do not.
 - **2026-11-11** — Squad heal focuses the lowest hits ratio (self wins a tie, so
   close heal still leaves rangedAttack free). Tower tanking pairs each body's
   own tile and tough with the heals that can reach it. Hostile bodies in the

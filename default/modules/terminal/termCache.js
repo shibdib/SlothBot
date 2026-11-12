@@ -12,28 +12,39 @@
 const state = require('termState');
 const {buildEquivalenceMap} = require('termNetwork');
 const {warehouseBag} = require('termKeep');
+const {deferOrderScan, indexOrders} = require('termMarketMath');
 
 
 const GLOBAL_ORDERS_TTL = 250;
+// Hot ticks may keep a book up to this age instead of paying for getAllOrders.
+const GLOBAL_ORDERS_STALE_TTL = 1000;
 
 function indexGlobalOrders(orders) {
-    const byResource = Object.create(null);
-    const myRooms = new Set(typeof MY_ROOMS !== 'undefined' && MY_ROOMS ? MY_ROOMS : []);
-    const list = orders || [];
-    for (let i = 0; i < list.length; i++) {
-        const o = list[i];
-        if (!o || !o.resourceType) continue;
-        let bucket = byResource[o.resourceType];
-        if (!bucket) bucket = byResource[o.resourceType] = {buy: [], sell: []};
-        if (o.type === ORDER_BUY) bucket.buy.push(o);
-        else if (o.type === ORDER_SELL) bucket.sell.push(o);
-    }
-    return {byResource: byResource, myRooms: myRooms};
+    const myRooms = typeof MY_ROOMS !== 'undefined' && MY_ROOMS ? MY_ROOMS : [];
+    return indexOrders(orders, myRooms);
+}
+
+function orderScanHot() {
+    const tickLimit = (Game.cpu && Game.cpu.tickLimit) || 500;
+    const used = Game.cpu.getUsed();
+    const bucket = (Game.cpu && Game.cpu.bucket) || 10000;
+    return used > tickLimit * 0.55 || (tickLimit - used) < 100 || bucket < 2000;
 }
 
 function getCachedGlobalOrders() {
-    if (state.globalOrdersCache.orders && state.globalOrdersCache.tick + GLOBAL_ORDERS_TTL > Game.time) {
-        return state.globalOrdersCache.orders;
+    const cache = state.globalOrdersCache;
+    const age = Game.time - (cache.tick || 0);
+    const hasBook = !!(cache.orders && cache.orders.length && cache.tick > 0);
+    let hot = false;
+    if (hasBook && age >= GLOBAL_ORDERS_TTL && age < GLOBAL_ORDERS_STALE_TTL) hot = orderScanHot();
+    if (deferOrderScan({
+        hasBook: hasBook,
+        age: age,
+        ttl: GLOBAL_ORDERS_TTL,
+        staleTtl: GLOBAL_ORDERS_STALE_TTL,
+        hot: hot,
+    })) {
+        return cache.orders;
     }
     const t0 = Game.cpu.getUsed();
     state.globalOrdersCache.tick = Game.time;
@@ -59,9 +70,11 @@ function ordersFor(resource, type, foreignOnly) {
     const idx = getOrdersIndex();
     const bucket = idx.byResource[resource];
     if (!bucket) return [];
-    const list = type === ORDER_BUY ? bucket.buy : bucket.sell;
-    if (!foreignOnly) return list;
+    if (!foreignOnly) return type === ORDER_BUY ? bucket.buy : bucket.sell;
+    const foreign = type === ORDER_BUY ? bucket.foreignBuy : bucket.foreignSell;
+    if (foreign) return foreign;
     const my = idx.myRooms;
+    const list = type === ORDER_BUY ? bucket.buy : bucket.sell;
     const out = [];
     for (let i = 0; i < list.length; i++) {
         const o = list[i];

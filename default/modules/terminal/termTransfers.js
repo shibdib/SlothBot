@@ -27,6 +27,7 @@ const {
 } = require('module.colonyProfile');
 const {ENERGY_ACCRUAL_FLOOR} = require('spawnFlow');
 const profiler = require('tools.profiler');
+const {armsReverseCooldown} = require('termMarketMath');
 
 const RESOURCE_SEND_MAX = 5000;
 const PRESSURE_SEND_MAX = 25000;
@@ -49,7 +50,9 @@ const FRONTIER_EVAC_STORAGE_FREE = 0.2;
 // line, so one shipment flipped both rooms and the pair paid the fee twice.
 // Band is wider than two max sends; 5% covers RCL8 stockpiles (400k+).
 const ENERGY_BALANCE_BAND = 15000;
-// Heap only. Blocks owned energy/battery from reversing on the same pair.
+// Heap only. Blocks the reverse of an owned send for 1200 ticks.
+// Energy and battery always arm it. Other resources arm it only for
+// kind 'resource', so urgent, pressure, and hub dumps can still be refilled.
 // Urgent and pressure planners do not consult it.
 const ENERGY_FLOW_COOLDOWN = 1200;
 
@@ -296,10 +299,10 @@ function isOwnedRoomName(name) {
     return typeof MY_ROOMS !== 'undefined' && MY_ROOMS.includes(name);
 }
 
-function noteOwnedFlow(from, to, resource) {
-    if (resource !== RESOURCE_ENERGY && resource !== RESOURCE_BATTERY) return;
-    if (!from || !to || from === to) return;
+function noteOwnedFlow(from, to, resource, kind) {
+    if (!from || !to || from === to || !resource) return;
     if (!isOwnedRoomName(from) || !isOwnedRoomName(to)) return;
+    if (!armsReverseCooldown(resource, kind)) return;
     energyFlow[resource + '|' + from + '>' + to] = Game.time;
 }
 
@@ -467,6 +470,7 @@ function planResourceTransfers(transfers, resource, profiles, options = {}) {
             if (src.name === dest.name || src.amount < RESOURCE_SEND_MIN) continue;
             const amount = Math.min(remaining, src.amount, RESOURCE_SEND_MAX);
             if (amount < RESOURCE_SEND_MIN) continue;
+            if (recentReverseSend(src.name, dest.name, resource)) continue;
             const cost = txCost(src.name, dest.name, amount);
             if (cost > amount * EMPIRE_FEE_MAX) continue;
             const srcRole = getColonyRole(src.name);
@@ -1552,8 +1556,8 @@ function recordTransferEnergyCost(terminal, resource, amount, destRoom) {
     return txCost;
 }
 
-function markTerminalsUsed(from, to, resource) {
-    noteOwnedFlow(from, to, resource);
+function markTerminalsUsed(from, to, resource, kind) {
+    noteOwnedFlow(from, to, resource, kind);
     state.usedTerminals[from] = {tick: Game.time};
     // Dest lock matches terminal cooldown (10) so a lab can take a second input
     // next cycle. Batteries use a longer lock only when the dest is energy-OK
@@ -1575,7 +1579,7 @@ function executeTransfer(terminal, transfer) {
     const destRoom = Game.rooms[to];
     // Ledger plans live ~50 ticks, so a reverse can already be queued when the
     // forward send lands. Drop it and let this terminal try its next transfer.
-    if ((transfer.kind === 'energy' || transfer.kind === 'battery')
+    if ((transfer.kind === 'energy' || transfer.kind === 'battery' || transfer.kind === 'resource')
         && balancePairBlocked(transfer.from, to, resource, destRoom)) return false;
     const destFree = destRoom?.terminal
         ? destRoom.terminal.store.getFreeCapacity(resource)
@@ -1594,7 +1598,7 @@ function executeTransfer(terminal, transfer) {
     if (terminal.send(resource, amount, to) !== OK) return false;
 
     recordTransferEnergyCost(terminal, resource, amount, to);
-    markTerminalsUsed(terminal.room.name, to, resource);
+    markTerminalsUsed(terminal.room.name, to, resource, transfer.kind);
 
     const label = transfer.funnel ? 'RCL funnel'
         : transfer.kind === 'pressure' ? (transfer.ally ? `Pressure relief (ally ${transfer.ally})` : 'Pressure relief')

@@ -16,6 +16,12 @@ const FactoryControl = require('module.factoryController');
 const {getCreditFloor, getSpendingAccount, canAffordCredits, recordCreditSpend} = require('termBudget');
 const {warehouseAmount} = require('termKeep');
 const {ordersFor} = require('termCache');
+const {
+    fairFromHistory,
+    priceGapMatters,
+    restingSellPrice,
+    RESTING_ASK_RATIO,
+} = require('termMarketMath');
 
 const TerminalControl = require('termClass');
 
@@ -85,22 +91,36 @@ Object.assign(TerminalControl.prototype, {
                 continue; // Check less frequently (every 500 ticks) to save CPU/spam
             }
 
-            // Determine the optimal price based on competition
+            // Determine the optimal price based on competition.
+            // Full rooms may follow the book down to the hard floor. Healthy
+            // rooms keep the resting ask near history (see restingSellPrice).
             let currentPrice = order.price;
-            let newPrice = this.calculatePrice(order.type, order.resourceType, currentPrice);
+            const orderRoom = Game.rooms[order.roomName];
+            const pressure = order.type === ORDER_SELL && orderRoom && this.isCapacityPressured(orderRoom);
+            let newPrice = this.calculatePrice(
+                order.type,
+                order.resourceType,
+                currentPrice,
+                pressure ? {pressure: true} : null
+            );
 
             // Calculate the cost of changing the price (5% market fee only if price INCREASES)
             let cost = newPrice > currentPrice ? (newPrice - currentPrice) * order.remainingAmount * 0.05 : 0;
             let availableCash = getSpendingAccount();
+            const gap = priceGapMatters(currentPrice, newPrice);
 
-            // A listing stuck below the floor is scalper bait. Cancel if we cannot raise it.
-            if (order.type === ORDER_SELL && newPrice > currentPrice && cost > availableCash) {
-                this.cancelOrder(order, 'Cannot afford to raise dump listing');
+            // A listing stuck below the floor is scalper bait. Cancel only then.
+            // A raise we cannot afford, but that is still above the floor, stays
+            // up — cancelling and relisting would pay the 5% fee on the whole order.
+            if (order.type === ORDER_SELL && newPrice > currentPrice && gap && cost > availableCash) {
+                if (currentPrice < this.sellPriceFloor(order.resourceType)) {
+                    this.cancelOrder(order, 'Cannot afford to raise dump listing');
+                }
                 continue;
             }
 
-            // Only change the price if it's significantly different and we can afford the cost
-            if (Math.abs(currentPrice - newPrice) > 0.001 && cost <= availableCash) {
+            // 2% minimum. A 0.001 undercut every 500 ticks walks the price down.
+            if (gap && cost <= availableCash) {
                 if (Game.market.changeOrderPrice(order.id, newPrice) === OK) {
                     state.priceUpdateTracker[order.id].lastChange = Game.time;
                 }
@@ -352,7 +372,14 @@ Object.assign(TerminalControl.prototype, {
                 if (terminal && terminal.store[order.resourceType] - order.remainingAmount > 1500) {
                     let availableAmount = terminal.store[order.resourceType] - order.remainingAmount;
                     const floor = this.sellPriceFloor(order.resourceType);
-                    if (order.price >= floor) {
+                    const extendRoom = Game.rooms[order.roomName];
+                    const extendPressure = extendRoom && this.isCapacityPressured(extendRoom);
+                    const fair = this.fairSellPrice(order.resourceType);
+                    const extendHist = latestMarketHistory(order.resourceType);
+                    const reference = parseHistPrice(extendHist.median) || parseHistPrice(extendHist.avg) || fair;
+                    // Do not add size to a healthy-room listing more than 2% under
+                    // the median. A later raise bills the 5% fee on the new amount.
+                    if (order.price >= floor && (extendPressure || order.price >= reference * RESTING_ASK_RATIO)) {
                         let cost = order.price * availableAmount * 0.05;
                         if (cost <= Memory._banker.spendingAccount * 0.1) {
                             if (Game.market.extendOrder(order.id, availableAmount) === OK) {
@@ -399,14 +426,7 @@ Object.assign(TerminalControl.prototype, {
      * Typical market price from 14-day history. A single-day crash does not count.
      */
     fairSellPrice(resource) {
-        const history = latestMarketHistory(resource);
-        const median = parseHistPrice(history.median) || parseHistPrice(history.avg);
-        if (median > 0) return median;
-        const trend5 = parseHistPrice(history.trend5);
-        if (trend5 > 0) return trend5;
-        const last = parseHistPrice(history.last);
-        if (last > 0) return last;
-        return 1;
+        return fairFromHistory(latestMarketHistory(resource));
     },
 
     /**
@@ -417,7 +437,7 @@ Object.assign(TerminalControl.prototype, {
         return Math.max(this.fairSellPrice(resource) * ratio, 0.001);
     },
 
-    calculatePrice(orderType, resource, currentPrice = null) {
+    calculatePrice(orderType, resource, currentPrice = null, opts = null) {
         const marketHistory = latestMarketHistory(resource);
         // Indexed foreign book — do not scan Game.market.getAllOrders per order.
         const buyBook = ordersFor(resource, ORDER_BUY, true);
@@ -439,7 +459,7 @@ Object.assign(TerminalControl.prototype, {
 
         if (orderType === ORDER_SELL) {
             const fair = this.fairSellPrice(resource);
-            const minAcceptable = Math.max(fair * SELL_FLOOR_RATIO, 0.001);
+            const reference = parseHistPrice(marketHistory.median) || parseHistPrice(marketHistory.avg) || fair;
             const decoyCut = fair * SELL_DECOY_RATIO;
 
             const activeSells = keepSized(sellBook, SELL_COMPETITOR_MIN_SIZE)
@@ -451,8 +471,6 @@ Object.assign(TerminalControl.prototype, {
                 const p = activeBuys[i].price;
                 if (p > bestBuy) bestBuy = p;
             }
-            // A real bid at/above the floor is a price we should not undercut.
-            const floor = Math.max(minAcceptable, bestBuy >= minAcceptable ? bestBuy : 0);
 
             let competitor = 0;
             if (activeSells.length) {
@@ -463,19 +481,16 @@ Object.assign(TerminalControl.prototype, {
                 }
             }
 
-            if (competitor > 0) {
-                if (currentPrice !== null && currentPrice <= competitor) {
-                    if (competitor - currentPrice > 0.05 * currentPrice) {
-                        return Math.max(competitor - 0.001, floor);
-                    }
-                    return Math.max(currentPrice, floor);
-                }
-                if (competitor > floor) {
-                    return competitor - 0.001;
-                }
-                return floor;
-            }
-            return Math.max(floor, trend5 || fair);
+            return restingSellPrice({
+                fair: fair,
+                reference: reference,
+                floorRatio: SELL_FLOOR_RATIO,
+                pressure: !!(opts && opts.pressure),
+                competitor: competitor,
+                bestBuy: bestBuy,
+                trend: trend5,
+                current: currentPrice,
+            });
         } else { // ORDER_BUY
             let activeBuys = keepSized(buyBook).sort((a, b) => b.price - a.price);
 
