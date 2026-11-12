@@ -477,6 +477,10 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   terminal energy. `getAllOrders` stays cached for 250 ticks and, on a hot
   tick, up to 1000. Balancing mineral sends use the same 1200-tick reverse
   block as energy; urgent, pressure, and hub sends do not.
+- **2026-11-11** — Squad heal focuses the lowest hits ratio (self wins a tie, so
+  close heal still leaves rangedAttack free). Tower tanking pairs each body's
+  own tile and tough with the heals that can reach it. Hostile bodies in the
+  squad matrix cost 200, and a blocked 2×2 step waits 2 ticks before another search.
 - **2026-11-11** — Remote economics: haulers spawn only while a miner covers the
   source, and empty extras recycle when it does not. A neighbor stronghold
   (live core plus towers) or an Invader-owned controller suspends staffing;

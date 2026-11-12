@@ -917,13 +917,28 @@ Creep.prototype.attackInRange = function () {
 Creep.prototype.healInRange = function (blinky = false) {
     if (!this.hasActiveBodyparts(HEAL)) return false;
 
-    const injured = this.room.creeps.filter(c =>
-        c.owner && (FRIENDLIES.includes(c.owner.username) || c.my) && c.hits < c.hitsMax && this.pos.getRangeTo(c) <= 3
-    );
+    // Lowest hits ratio in range 3. A packed 2×2 is all range 1, so every
+    // healer can close-heal the same focus without giving up rangedAttack.
+    const creeps = this.room.creeps;
+    let best = null;
+    let bestRatio = Infinity;
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || c.hits >= c.hitsMax) continue;
+        if (!c.owner || (!c.my && !FRIENDLIES.includes(c.owner.username))) continue;
+        if (this.pos.getRangeTo(c) > 3) continue;
+        const ratio = c.hits / c.hitsMax;
+        if (ratio < bestRatio) {
+            bestRatio = ratio;
+            best = c;
+        }
+    }
 
-    let best = injured.length ? _.min(injured, c => c.hits / c.hitsMax) : null;
-
-    if (this.hits < this.hitsMax && (!best || (best.hits / best.hitsMax) < (this.hits / this.hitsMax))) {
+    const selfWounded = this.hits < this.hitsMax;
+    // Tie (or self is the most wounded): heal(self). That is a close action
+    // and does not overwrite rangedAttack. Healing a healthier ally while a
+    // more wounded one sits in range is how a focus-fired body dies.
+    if (selfWounded && (!best || (this.hits / this.hitsMax) <= bestRatio)) {
         this.heal(this);
     } else if (best) {
         if (this.pos.isNearTo(best)) this.heal(best);
