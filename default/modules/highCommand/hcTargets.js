@@ -107,6 +107,13 @@ function recordSiegeWave(destination) {
     op.waveRecordTick = Game.time;
     op.waves = (op.waves || 0) + 1;
     op.lastWave = Game.time;
+    // A wave that reached the room clears a no-landing backoff from the last try.
+    try {
+        const gate = require('offensiveGate');
+        if (typeof INTEL !== 'undefined' && INTEL[destination]) gate.clearDenialBackoff(INTEL[destination]);
+        if (typeof Memory !== 'undefined' && Memory._denial) delete Memory._denial[destination];
+    } catch (e) { /* boot */
+    }
     try {
         require('module.notifications').notifySiegeEvent(destination, 'WAVE');
     } catch (e) { /* notifications optional at boot */

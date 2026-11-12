@@ -39,10 +39,20 @@ module.exports.cleanup = function () {
         for (let name in Memory.creeps) {
             if (!Game.creeps[name]) {
                 const deadMem = Memory.creeps[name];
-                if (deadMem && typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS) {
+                if (deadMem) {
                     try {
-                        require('module.grafana').noteCreepDeath(deadMem);
+                        require('energySinks').noteCreepWriteoff(deadMem, Game.time);
                     } catch (e) { /* ignore */
+                    }
+                    try {
+                        require('offensiveGate').noteRouteLoss(deadMem);
+                    } catch (e) { /* ignore */
+                    }
+                    if (typeof GRAFANA_STATS !== 'undefined' && GRAFANA_STATS) {
+                        try {
+                            require('module.grafana').noteCreepDeath(deadMem);
+                        } catch (e) { /* ignore */
+                        }
                     }
                 }
                 delete Memory.creeps[name];

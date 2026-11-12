@@ -18,6 +18,7 @@ const {SIEGE_REQUIRED_BOOSTS, SIEGE_OPTIONAL_BOOSTS, siegeLabBoosts, siegeMeleeL
 const {isNukeHold} = require('hcNukes');
 const {escalatedWaitFor, decayLevel} = require('hcCombatAdapt');
 const militaryBudget = require('militaryBudget');
+const offensiveGate = require('offensiveGate');
 const {getColonyProfile} = require('module.colonyProfile');
 const ExpansionControl = require('module.expansion');
 
@@ -610,16 +611,20 @@ function globalCreepQueue() {
                 const shDamage = getSiegeTowerDamage(intel) || shTowers * 600;
                 // Auto-open is 1–3 towers at RCL 8 T3. A duo tanks 1800 dump
                 // (3×600); only 4+ or operated 3-tower dumps need a quad.
-                const shBase = (shTowers >= 4 || shDamage > 1800) ? 4 : 2;
+                // Core level caps that: an L2 stays a duo and does not promote.
+                const shEsc = liveEscalation(operation, key);
+                const shLevel = intel && typeof intel.invaderCoreLevel === 'number' ? intel.invaderCoreLevel : null;
+                const shPlan = offensiveGate.coreSquadPlan(shLevel, shTowers, shDamage, shEsc);
+                offensiveGate.applyCoreWaveLimit(operation, shPlan);
                 const shCounts = militaryBudget.opCounts(key, 'stronghold');
                 const shDecision = militaryBudget.strongholdDecision({
-                    base: shBase,
-                    escalated: escalatedWaitFor(shBase, liveEscalation(operation, key)),
+                    base: shPlan.base,
+                    escalated: shPlan.escalate ? escalatedWaitFor(shPlan.base, shEsc) : shPlan.base,
                     gated: militaryBudget.blocked(),
                     forming: shCounts.forming,
                     committed: shCounts.committed,
                     waves: operation.waves || 0,
-                    waveLimit: operation.waveLimit || 8,
+                    waveLimit: operation.waveLimit || shPlan.waveLimit,
                 });
                 if (!shDecision.queue) {
                     clearOpQueueRole('longbowSquad', key, 'stronghold');

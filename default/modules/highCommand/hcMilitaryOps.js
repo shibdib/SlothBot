@@ -392,6 +392,7 @@ function militaryOperations() {
             if (r.invaderCoreInvuln && r.invaderCoreInvuln > Game.time) continue;
             if (!strongholdSiegeLevel(r.towers) || !myRoomInSectorCheck(r.name)) continue;
             if ((r.lastOperation || 0) + ATTACK_COOLDOWN >= Game.time) continue;
+            if (r.denialUntil > Game.time) continue;
 
             const score = scoreTarget(r.name, 'stronghold');
             if (score < bestScore) {

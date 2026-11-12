@@ -109,9 +109,21 @@ function recordSendCost(energyCost) {
     budget.spent += energyCost;
 }
 
-function recordMarketEnergyCost(roomName, energyCost) {
-    if (!energyCost) return;
-    if (global.bumpEnergyExpense) global.bumpEnergyExpense('terminal', roomName, energyCost);
+function recordMarketEnergyCost(roomName, energyCost, deal) {
+    // Fee plus energy/battery cargo. The cargo used to leave storage with
+    // only the fee in the expense ring. noteDealt stops the end-of-tick
+    // transaction walk from counting that cargo again.
+    let n = energyCost || 0;
+    if (deal && deal.amount > 0) {
+        try {
+            const sinks = require('energySinks');
+            const outgoing = deal.dir !== 'buy';
+            n += sinks.marketPayloadDelta(deal.resource, deal.amount, outgoing);
+            sinks.noteDealt(roomName, deal.resource, deal.amount);
+        } catch (e) { /* boot */
+        }
+    }
+    if (n && global.bumpEnergyExpense) global.bumpEnergyExpense('terminal', roomName, n);
     recordSendCost(energyCost);
 }
 

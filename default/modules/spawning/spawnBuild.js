@@ -304,6 +304,7 @@ function pickQueueItem(queue, energyLeft, energyCapacity, opts) {
 
         const cost = global.UNIT_COST(item.body);
         if (cost > energyCapacity) continue;
+        if (opts.skip && opts.skip(item)) continue;
         if (cost > energyLeft) {
             if (only && !fallbackRoles) {
                 waitingOnEnergy = true;
@@ -397,6 +398,7 @@ function spawnQueuedCreep(room, availableSpawn, queuedBuild, body) {
         miscMem = Object.assign({}, misc, {formColony: availableSpawn.room.name});
     }
 
+    const bodyCost = global.UNIT_COST ? global.UNIT_COST(body) : 0;
     const spawnOpts = {
         memory: {
             role,
@@ -409,7 +411,9 @@ function spawnQueuedCreep(room, availableSpawn, queuedBuild, body) {
             misc: miscMem,
             neededBoosts,
             canTow: moveParts >= 2 && !attackParts && !healParts && !claimParts,
-            assignment
+            assignment,
+            _ec: bodyCost > 0 ? bodyCost : undefined,
+            _eb: bodyCost > 0 && typeof Game !== 'undefined' ? Game.time : undefined,
         }
     };
     if (energyStructures) spawnOpts.energyStructures = energyStructures;
@@ -430,7 +434,7 @@ function spawnQueuedCreep(room, availableSpawn, queuedBuild, body) {
     }
 
     if (spawnResult === OK) {
-        const cost = global.UNIT_COST ? global.UNIT_COST(body) : 0;
+        const cost = bodyCost;
         if (cost > 0 && global.bumpEnergyExpense) {
             const mil = !!(military || (typeof COMBAT_ROLES !== 'undefined' && COMBAT_ROLES.includes(role)));
             global.bumpEnergyExpense(mil ? 'military' : 'spawn', availableSpawn.room.name, cost);
@@ -493,9 +497,28 @@ function processBuildQueue(room) {
     const waveStarted = !!(wave && ((needed && wave.remaining < needed) || busyWave));
     const canReserve = formingWave && reservationAllowed(room, waveStarted);
     const demand = canReserve ? waveSpawnDemand(waitFor) : 0;
-    const reserveCount = canReserve
+    let reserveCount = canReserve
         ? idleReserveCount(room, availableSpawns.length, owned, demand, busyWave, waitFor, waveStarted)
         : 0;
+
+    let offGate = null;
+    try {
+        offGate = require('offensiveGate');
+    } catch (e) {
+        offGate = null;
+    }
+    let offBusy = offGate ? offGate.offensiveSpawnBusy(room) : 0;
+    const offBlocked = offGate ? offGate.roomBlocked(room) : false;
+    const skipOffensive = (item) => {
+        if (!offGate || !item) return false;
+        if (!offGate.isOffensiveRequest(item)) return false;
+        if (offBlocked || offBusy >= offGate.SPAWN_CAP) return true;
+        return false;
+    };
+    if (offGate && wave && offGate.isOffensiveRequest(wave)) {
+        if (offBlocked) reserveCount = 0;
+        else reserveCount = Math.min(reserveCount, Math.max(0, offGate.SPAWN_CAP - offBusy));
+    }
 
     const reservedSpawns = availableSpawns.slice(0, reserveCount);
     const freeSpawns = availableSpawns.slice(reserveCount);
@@ -514,6 +537,7 @@ function processBuildQueue(room) {
         }
         // Reassignment spends no spawn energy. The queue slot is still filled.
         if (result === OK) energyLeft = Math.max(0, energyLeft - cost);
+        if (result === OK && offGate && offGate.isOffensiveRequest(item)) offBusy++;
         spawned[item.cacheKey] = (spawned[item.cacheKey] || 0) + 1;
         const left = (item.remaining || 1) - spawned[item.cacheKey];
         if (left <= 0) {
@@ -525,7 +549,7 @@ function processBuildQueue(room) {
 
     const spawnWaveFallback = (spawn) => {
         const fallback = pickQueueItem(queue, energyLeft, energyCapacity, {
-            excludeKey: wave.cacheKey, spawned, fallbackRoles: true, spawn, room
+            excludeKey: wave.cacheKey, spawned, fallbackRoles: true, spawn, room, skip: skipOffensive,
         });
         if (!fallback.item) {
             renewNearbyCreepIfNeeded(room, spawn);
@@ -541,7 +565,8 @@ function processBuildQueue(room) {
             only: wave,
             spawned,
             spawn: reservedSpawns[i],
-            room
+            room,
+            skip: skipOffensive,
         });
         if (pick.item) {
             if (!consume(reservedSpawns[i], pick.item, pick.cost)) {
@@ -564,7 +589,8 @@ function processBuildQueue(room) {
             excludeKey,
             spawned,
             spawn: freeSpawns[i],
-            room
+            room,
+            skip: skipOffensive,
         });
         if (!pick.item) {
             renewNearbyCreepIfNeeded(room, freeSpawns[i]);

@@ -303,6 +303,13 @@ expensive operations in frequently called code.
   `cpu.militaryBudget`, `cpu.militaryUsed`, and `cpu.militaryGated` are the
   15% military CPU budget, the rolling average of the military phase, and
   whether offensive, stronghold, and patrol escalation is held.
+  `rooms.<R>.energySpend` also reports `link`, `factory`, `terminal`
+  (send fee plus market energy/battery cargo), `boost`, `nuke`, `power`,
+  `attrition` (spawn cost a body did not live to amortize), and `renewal`.
+  `empire.energySpend` is the sum. `empire.offensiveGatedRooms` is how many
+  owned rooms are below the offensive energy or rampart gate.
+  `empire.denialBackoff` and `combat.denialBackoff` are the no-wave siege
+  cooldown. Combat targets include `routeLosses` and `backoff`.
   Further: `events.*`, `rooms.<R>.alerts` / `empire.alerts`, hostiles, combat target
   progress/assigned/losses, expansion, labs/factory/power, terminal queues,
   remotes reserved/haulerUtil, `remotes.<room>.cpu` / `.energy` /
@@ -351,6 +358,19 @@ expensive operations in frequently called code.
   that target, the tick it last decayed, and the tick it last stepped up. Shared
   by every source room. `INTEL[room].esc` / `escAt` keep it after the op ends.
   One level decays every 1500 ticks.
+- `Memory.targetRooms[room].routeLosses` — creeps that died on a room-denial or
+  stronghold before a wave was recorded in the destination. Eight with zero
+  waves aborts the op.
+- `INTEL[room].denialUntil` / `denialStep` — tick the no-wave abort may be
+  retried, and the delay used last time (1500, then double, cap 24000).
+  Cleared when a wave lands. `Memory._denial[room]` is `{u, l, w, s}` for the
+  same cooldown so segment 30 does not walk intel.
+- `INTEL[room].invaderCoreLevel` — invader core level while the core is up.
+  L0–L2 squads stay a duo for two waves. L3 does not promote. L4+ keeps the
+  tower duo/quad and stops at four waves.
+- `creep.memory._ec` / `_eb` — body energy and the tick it was spawned. On
+  death the unlived share is an `attrition` energy expense. Omitted when the
+  cost is 0.
 - `INTEL[room].safeModeCooldown` — absolute tick when that controller can safe
   mode again. `storageEnergy` / `terminalEnergy` are 0 when the structure is
   empty; the key is omitted when the structure is absent.
@@ -843,6 +863,20 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   to a spawn, or suicide. Parked idle-military creeps stand still. The remote
   budget share drops from 0.35 to 0.2 while the bucket is under 7000. Segment
   30 reports `cpu.militaryBudget`, `cpu.militaryUsed`, and `cpu.militaryGated`.
+- **2026-11-12** — Energy books and offensive gates. Market energy and battery
+  cargo (not only the terminal fee) and the spawn cost a creep did not live
+  to amortize join the expense ring, so segment 30 income vs expense can
+  follow storage. Per-room `energySpend` adds link, factory, terminal, boost,
+  nuke, power, attrition, and renewal; `empire.energySpend` is the sum.
+  A room under 150k stored energy, or whose weakest rampart is under the
+  waller target, does not spawn room-denial, stronghold, harass, or
+  border-patrol bodies. Defense of an owned room under attack still spawns.
+  One room keeps a single spawn on that work, and the next wave prefers a
+  free neighbor. A siege with 8 losses and no wave landed stops; the retry
+  delay starts at 1500 ticks and doubles (cap 24000) and is stored on the
+  target. Invader cores L0–L2 stay a duo for two waves; L3 does not promote;
+  L4+ keeps the tower duo/quad and four waves. `empire.offensiveGatedRooms`
+  and `empire.denialBackoff` are on segment 30.
 
 ---
 
