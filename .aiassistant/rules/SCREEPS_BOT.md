@@ -136,16 +136,20 @@ fifth role.
 - Factory/commodity assignment is already per-room mineral (`commodityProduction`), not a geography role.
 - Power processing and SK mining are room features, not empire roles. RCL 8
   colonies mine a second adjacent SK room when CPU/bucket/energy allow (`SK_MINING_MAX_ROOMS` cap). Power bank ops scale
-  with RCL 8 origins (2–4)
-  and TTL math uses the matching ATTACK/HEAL boost tier in stock. New banks are
-  skipped while empire power is at the sink warehouse cap (`POWER_STOCK_TARGET`,
-  300k) and resume below half that. Surplus above keep is sold when `SELL_POWER`.
+  with RCL 8 origins (2–4). The squad is the fewest attackers (two healers each)
+  that finish before decay at the stocked ATTACK/HEAL tier, capped by open tiles
+  and 3. Banks past the highway sweep (8 rooms) under 2000 power are skipped.
+  New banks are skipped while empire power is at the sink warehouse cap
+  (`POWER_STOCK_TARGET`, 300k) and resume below half that. Surplus above keep is
+  sold when `SELL_POWER`.
 - Power operators (GPL): first eco sits on a **power spawn** and takes `OPERATE_POWER` before more are minted.
   Every room whose stationed eco has `OPERATE_POWER` holds empire power and runs `processPower` once it has liquid
   energy at the operating target (`usableEnergyState >= 2`). Unbuffed spawns do not process as a fallback while an
   `OPERATE_POWER` station exists. Then one operator per **launch** room (`OPERATE_SPAWN`).
   Extra existing ecos regen leftover rooms. Labs after spawn/power coverage. Factory only for an uncovered factory
-  level.
+  level. Operators deposit ops at 90% carry (keep half) and stop `GENERATE_OPS`
+  once the room holds 2000 and the creep is half full, so the terminal walk does
+  not drop spawn, power, and source buffs.
 
 A fifth role would overlap these four and make keep/spawn/routing branch on two flags for the same room. If a room is
 misbehaving, force its role or fix the keep/routing rules — do not invent a new type.
@@ -574,6 +578,11 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   squads and tunnels keep the old path. Shared cost matrices copy on the first
   write instead of cloning when nothing paints. Squad tower and breach matrix
   builds stay on `cpu.pathing.towerMatrix` and `cpu.pathing.breachMatrix`.
+- **2026-11-12** — Power squads hire the fewest attackers that finish before
+  decay (boosted DPS, open tiles, max 3) instead of one body per free tile.
+  Banks past the 8-room highway sweep under 2000 power are not launched.
+  Operators deposit ops at 90% carry and stop generating once the room holds
+  2000 and the creep is half full. `test/powerPlan.test.js` covers the math.
 
 ---
 
