@@ -500,6 +500,11 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   counts haulers. `v` is always `"m32"`. RCL8 `noUpgrader` only when the
   upgrader is fast-tracked (`energyState > 1`). Creep intel once per remote
   room per tick. Path obstacle hash once per room per tick. Active segments: 10/10.
+- **2026-11-11** — Room defense: peaceful towers skip structure scans for 10 ticks
+  when nothing is hurt. Tower shots use front-to-back armor and refuse
+  out-healed targets that are not touching a structure. Nuke flee is checked
+  every tick once impact is inside 200 ticks. Heal stops once the deficit is
+  covered.
 
 ---
 
