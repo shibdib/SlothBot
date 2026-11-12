@@ -22,6 +22,8 @@ global.TOUGH = 'tough';
 global.MOVE = 'move';
 global.HEAL_POWER = 12;
 global.RANGED_HEAL_POWER = 4;
+global.ATTACK_POWER = 30;
+global.RANGED_ATTACK_POWER = 10;
 global.TOWER_ENERGY_COST = 10;
 global.RESOURCE_ENERGY = 'energy';
 global.TOWER_POWER_ATTACK = 600;
@@ -145,7 +147,9 @@ function makeRoom(name, extra) {
         roads: [],
         energyInfo: {trend: 0, spareIncome: 0},
         energyState: 0,
-        controller: {my: true, safeMode: 0}
+        controller: {my: true, safeMode: 0},
+        memory: {},
+        barriers: []
     }, extra);
 }
 
@@ -231,6 +235,204 @@ tower.towerController(makeRoom('E4N4', {
     friendlyCreeps: [hurt]
 }));
 assert(healA.heals + healB.heals === 1, 'one tower covers a 50 hit deficit');
+
+function gridPos(x, y) {
+    return {
+        x, y,
+        getRangeTo(other) {
+            const p = other && other.pos ? other.pos : other;
+            return Math.max(Math.abs(x - p.x), Math.abs(y - p.y));
+        }
+    };
+}
+
+global.ROOM_HEAP = {};
+global.roomHeap = function (roomName) {
+    return global.ROOM_HEAP[roomName] || (global.ROOM_HEAP[roomName] = {});
+};
+
+function edgeCreep(id, x, hits, heals) {
+    const body = [{type: 'attack', hits: 100}];
+    for (let i = 0; i < heals; i++) body.push({type: 'heal', hits: 100});
+    return {
+        id,
+        hits,
+        hitsMax: hits,
+        owner: {username: 'Invader'},
+        pos: gridPos(x, 25),
+        body
+    };
+}
+
+const edgeTower = makeTower();
+const edgeCreep1 = edgeCreep('dancer', 1, 4000, 1);
+const edgeRoom = makeRoom('E5N5', {towers: [edgeTower], hostileCreeps: [edgeCreep1]});
+function edgeVisit(time) {
+    global.Game.time = time;
+    edgeTower.attacks = 0;
+    // Hits have to fall or four flat visits blacklist the creep.
+    edgeCreep1.hits -= 1;
+    tower.towerController(edgeRoom);
+    return edgeTower.attacks;
+}
+
+global.TOWER_TEST_POWER = 200;
+assert(edgeVisit(8001) === 1, 'first edge entry is still shot');
+assert(edgeVisit(8002) === 1, 'a creep that stays on the border is not a dancer');
+assert(edgeVisit(8003) === 1, 'second consecutive edge tick is still not a dancer');
+assert(!tower.isEdgeDancing(edgeRoom, 'dancer'), 'no gap means no edge dancer');
+
+assert(edgeVisit(8011) === 1, 'second entry after a gap is not yet a dancer');
+assert(edgeVisit(8013) === 0, 'third edge entry is not shot');
+assert(tower.isEdgeDancing(edgeRoom, 'dancer'), 'three edge entries mark a dancer');
+assert(edgeRoom.memory._ed === 'dancer', 'dancer history stores the id only');
+
+edgeCreep1.pos = gridPos(0, 25);
+edgeCreep1.hits = 50;
+global.TOWER_TEST_POWER = 600;
+assert(edgeVisit(8015) === 0, 'an exit-tile dancer is not shot when they can leave first');
+
+edgeRoom.barriers = [{id: 'ramp', pos: gridPos(0, 25)}];
+assert(edgeVisit(8017) === 1, 'a dancer on a rampart is still shot');
+
+edgeRoom.barriers = [];
+edgeCreep1.pos = gridPos(10, 25);
+edgeCreep1.hits = 4000;
+global.TOWER_TEST_POWER = 200;
+assert(edgeVisit(8019) === 1, 'a dancer who comes inside is shot');
+
+edgeCreep1.pos = gridPos(1, 25);
+edgeCreep1.hits = 100;
+global.TOWER_TEST_POWER = 600;
+assert(edgeVisit(8021) === 1, 'edge dancer is shot when the volley kills before they leave');
+
+edgeCreep1.hits = 4000;
+global.TOWER_TEST_POWER = 200;
+assert(edgeVisit(8060) === 1, 'expired history shoots the border creep again');
+assert(!tower.isEdgeDancing(edgeRoom, 'dancer'), 'entries older than the window are dropped');
+assert(!edgeRoom.memory._ed, 'expired dancer memory is removed');
+
+assert(edgeVisit(8090) === 1, 'relearn visit one');
+assert(edgeVisit(8092) === 1, 'relearn visit two');
+assert(edgeVisit(8094) === 0, 'relearn visit three skips the shot');
+delete global.ROOM_HEAP[edgeRoom.name];
+assert(edgeVisit(8096) === 0, 'compact memory keeps the dancer across a heap reset');
+
+const insideCreep = edgeCreep('walker', 10, 4000, 1);
+const insideTower = makeTower();
+const insideRoom = makeRoom('E5N6', {towers: [insideTower], hostileCreeps: [insideCreep]});
+global.TOWER_TEST_POWER = 200;
+for (const time of [8101, 8103, 8105]) {
+    global.Game.time = time;
+    insideTower.attacks = 0;
+    tower.towerController(insideRoom);
+    assert(insideTower.attacks === 1, 'inside re-entry is still shot at ' + time);
+}
+assert(!tower.isEdgeDancing(insideRoom, 'walker'), 're-entry off the edge is not an edge dancer');
+
+global.Game.time = 8200;
+global.TOWER_TEST_POWER = 50;
+const bareA = makeTower();
+const bareB = makeTower();
+const tank = {
+    id: 'tank',
+    hits: 70,
+    hitsMax: 70,
+    owner: {username: 'Someone'},
+    pos: gridPos(20, 20),
+    body: [{type: 'move', hits: 100}]
+};
+tower.towerController(makeRoom('E6N6', {towers: [bareA, bareB], hostileCreeps: [tank]}));
+assert(bareA.attacks + bareB.attacks === 2, 'both towers fire when the volley just barely kills');
+
+global.Game.time = 8201;
+const helpA = makeTower();
+const helpB = makeTower();
+const pal = {
+    id: 'pal',
+    hits: 100,
+    hitsMax: 100,
+    pos: gridPos(20, 21),
+    body: [{type: 'attack', hits: 100}]
+};
+tower.towerController(makeRoom('E6N7', {
+    towers: [helpA, helpB],
+    hostileCreeps: [tank],
+    friendlyCreeps: [pal]
+}));
+assert(helpA.attacks + helpB.attacks === 1, 'friendly melee is counted so the second tower holds its shot');
+
+const falloff = global.TOWER_POWER_FROM_RANGE;
+global.TOWER_POWER_FROM_RANGE = function (dist, power) {
+    if (dist <= 5) return power;
+    if (dist >= 20) return power * 0.25;
+    return Math.round(power * (1 - (dist - 5) * (0.75 / 15)));
+};
+const volleyTower = makeTower();
+volleyTower.pos = gridPos(10, 10);
+const dryTower = makeTower();
+dryTower.pos = gridPos(10, 10);
+dryTower.store = {energy: 0};
+const closeThreat = {pos: gridPos(10, 15)};
+const farThreat = {pos: gridPos(10, 40)};
+assert(tower.towerVolleyPower([volleyTower], [closeThreat]) === 600, 'optimal range counts as 600');
+assert(tower.towerVolleyPower([volleyTower], [farThreat]) === 150, 'falloff range counts as 150');
+assert(tower.towerVolleyPower([volleyTower, dryTower], [closeThreat]) === 600, 'a dry tower adds nothing');
+assert(tower.towerVolleyPower([volleyTower], [farThreat, closeThreat]) === 600, 'each tower counts its best threat');
+global.TOWER_POWER_FROM_RANGE = falloff;
+
+const flow = require(path.join(ROOT, 'default/modules/spawning/spawnFlow.js'));
+
+function barrierRoom(overrides) {
+    const time = overrides.time;
+    global.Game.time = time;
+    return {
+        name: overrides.name || 'E9N9',
+        controller: {my: true, level: overrides.rcl || 8, safeMode: overrides.safeMode || 0},
+        level: overrides.rcl || 8,
+        barriers: {length: overrides.barriers == null ? 10 : overrides.barriers},
+        _spawnEnergyState: overrides.energyState == null ? 2 : overrides.energyState,
+        _usableEnergyTick: time,
+        _usableEnergyState: overrides.energyState == null ? 2 : overrides.energyState,
+        _stockEnergyTick: time,
+        _stockEnergy: overrides.stock == null ? 2000000 : overrides.stock,
+        _rawEnergyTick: time,
+        _rawEnergy: overrides.raw == null ? 380000 : overrides.raw,
+        _barrierReserveTick: time,
+        _barrierReserve: overrides.reserve == null ? 180000 : overrides.reserve
+    };
+}
+
+const peaceCap = flow.barrierHitsTarget(barrierRoom({
+    time: 9100, safeMode: 0
+}), false);
+assert(peaceCap === 2000000, 'peace rampart cap stays on the energy-state table');
+
+const safeCap = flow.barrierHitsTarget(barrierRoom({
+    time: 9101, safeMode: 5000
+}), false);
+assert(safeCap === 3000000, 'safe mode adds the hits half the surplus can buy');
+
+const hungry = flow.barrierHitsTarget(barrierRoom({
+    time: 9102, safeMode: 5000, energyState: 1, stock: 100000
+}), false);
+assert(hungry === 200000, 'safe mode does not raise ramparts while the room is hungry');
+
+const noSurplus = flow.barrierHitsTarget(barrierRoom({
+    time: 9103, safeMode: 5000, raw: 180000
+}), false);
+assert(noSurplus === 2000000, 'safe mode does not spend the operating reserve');
+
+const rich = flow.barrierHitsTarget(barrierRoom({
+    time: 9104, safeMode: 20000, energyState: 3, stock: 2000000,
+    raw: 2180000, barriers: 40
+}), false);
+assert(rich === 52500000, 'a stocked safe-mode room thickens past the peace cap');
+
+const maintain = flow.barrierHitsTarget(barrierRoom({
+    time: 9105, safeMode: 20000
+}), true);
+assert(maintain === 300000000, 'maintenance still stops at hits max');
 
 if (failed) {
     console.error(failed + ' failed');

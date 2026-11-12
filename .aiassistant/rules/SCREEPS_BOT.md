@@ -169,7 +169,10 @@ Dynamic spawning driven by colony needs. Role-specific body compositions.
 ### Defense
 
 Combination of tower focus, rampart planning, and active defensive creeps (`role.defender.js` style). Proper threat
-response and safe mode usage.
+response and safe mode usage. Towers keep a 25-tick edge-dancer history and skip a border creep that keeps
+stepping out, unless the volley kills them before they leave or they are on a structure. Safe mode scores each
+tower's real falloff against the threats. While safe mode is up, rampart targets rise by what half the surplus
+energy can repair, and the operating reserve is left alone.
 
 ### Combat (Duo & Quad)
 
@@ -220,6 +223,8 @@ expensive operations in frequently called code.
 ## Memory Schema (High-Level)
 
 - `Memory.rooms[roomName]` — room state, sources, defense status, threats
+- `room.memory._ed` / `_edT` — confirmed edge-dancer creep ids (comma-separated) and the tick that list was
+  saved. The 25-tick presence bitmask stays on the room heap. Expired on the next hostile tick.
 - `room.memory.colonyProfile` — `{role, hull, hostileHops, pressure, launchEligible, forced, tick}`
 - `room.memory.forceRole` — optional sticky override (`core`/`frontier`/`launch`/`outpost`)
 - `Memory._banker.marketHub` — single market-desk room name (a core when any core exists)
@@ -524,7 +529,13 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   out-healed targets that are not touching a structure. Nuke flee is checked
   every tick once impact is inside 200 ticks. Heal stops once the deficit is
   covered.
+- **2026-11-12** — Defense: towers remember edge dancers (25-tick heap bitmask, compact
+  `room.memory._ed`) and skip a border creep that leaves and re-enters unless the shot kills
+  them before they exit or they are on a structure. Safe mode uses each tower's real falloff
+  to the threats instead of 600 per tower. Safe mode raises wall/rampart targets by the hits
+  half the surplus energy can buy, above the operating reserve. Tower kill math includes
+  friendly attack and ranged damage in range this tick.
 
 ---
 
-**Last updated:** 2026-11-11
+**Last updated:** 2026-11-12

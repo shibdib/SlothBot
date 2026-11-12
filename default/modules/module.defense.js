@@ -25,7 +25,6 @@ const SAFEMODE_TIER1_STRUCTURES = [
 ];
 const SAFEMODE_CRISIS_MIN_URGENCY = 50;
 const SAFEMODE_MIN_RESERVE = 1;
-const SAFEMODE_TOWER_POWER_ESTIMATE = 600;
 // track attackstate for each room
 const ALERT_STATE_TRACKING = {};
 
@@ -517,7 +516,10 @@ function roomCanDefendWithoutSafeMode(room, threatening, threatAssessment, struc
     const activeTowers = (room.towers || []).filter(t =>
         t.store[RESOURCE_ENERGY] >= TOWER_ENERGY_COST
     ).length;
-    const effectiveDefense = friendlyPower + (activeTowers * SAFEMODE_TOWER_POWER_ESTIMATE);
+    // Flat 600 assumed every tower was in optimal range. Edge threats only eat
+    // the falloff shot (~150), so that estimate held safe mode when it should fire.
+    const towerPower = threatening.length ? towers.towerVolleyPower(room.towers, threatening) : 0;
+    const effectiveDefense = friendlyPower + towerPower;
     const mine = room.myCreeps || [];
     let defenders = 0;
     for (let i = 0; i < mine.length; i++) {
