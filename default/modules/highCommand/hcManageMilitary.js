@@ -100,6 +100,10 @@ function manageMilitary() {
                 } catch (e) { /* recorder optional */
                 }
                 dropSiegeQueue(key);
+                try {
+                    require('siegeReserve').clearHold(key);
+                } catch (e) { /* reservation optional */
+                }
                 const owner = intel ? intelOwner(intel) : '';
                 let hasRemote = false;
                 try {

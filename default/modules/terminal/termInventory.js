@@ -82,6 +82,10 @@ Object.assign(TerminalControl.prototype, {
     computeSellableAmount(terminal, resource) {
         const inTerminal = terminal.store[resource] || 0;
         if (!inTerminal) return 0;
+        try {
+            if (require('siegeReserve').blockHealFeedSale(resource)) return 0;
+        } catch (e) { /* sale gate optional */
+        }
         if (!empireCanSell(resource)) return 0;
 
         if (COMPRESSED_COMMODITIES.includes(resource)) {

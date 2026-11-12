@@ -382,6 +382,11 @@ expensive operations in frequently called code.
 - `Memory.targetRooms[room].bodyFails` — how many times siege body generation
   failed for that destination. Copied from the flight recorder when high
   command checks the op. Twenty with no launch aborts it.
+- `Memory._boostHold` — the one staging room pulling a siege wave's T3
+  `{room, dest, tick, need}`. `need` is mineral amounts (a duo is half of the
+  4-body wave). The wave is queued only when that room holds them. A second
+  destination waits until the hold is 3000 ticks old. Cleared when the siege
+  aborts. `getRoomKeepAmount` raises that room's keep so the terminal pulls.
 - `INTEL[room].denialUntil` / `denialStep` / `denialWhy` — tick the no-wave
   abort may be retried, the delay used last time (1500, then double, cap
   24000), and why (`losses`, `stall` = no launch in 3000 ticks, `body` = 20
@@ -920,6 +925,13 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   `stall`, `body`, or `losses`. The queued siege bodies are dropped. An
   incomplete wave at home recycles instead of parking. Segment 32 `sg.abort`
   records the reason. `test/energy-offense-harness.js`.
+- **2026-11-12** — Wave boost reservation and heal production. One staging
+  room (a launch pad, unless some room already holds the minerals) reserves
+  the wave's T3 and the terminal keep pulls it there. The squad is not queued
+  until that room has it. A second siege waits. While empire XLHO2 is under
+  2000, labs make it before the normal list and surplus sales skip X and LO.
+  Once XLHO2 covers a wave, LHO2 under 2000 is next. Segment 30 already
+  reports the stock at `empire.minerals`. `test/siege-reserve-harness.js`.
 
 ---
 
