@@ -11,10 +11,11 @@
  * therefore the sink. Below ~300k average the sink turns off; the funnel
  * itself keeps climbing.
  *
- * room.memory.lowPower (open low-power mode) parks haulers in a full room.
- * The sink is full on purpose, so the flag is cleared there and the room
- * is marked room.memory.gclSink. A low-power refresh that runs later in
- * the tick should leave a room with gclSink alone.
+ * room.memory.lowPower parks remote creeps in a full RCL8 room. The sink is
+ * below RCL8 and is the funnel room, so wantsLowPower already refuses it
+ * and a refresh deletes the flag. The sink flag is checked there too, and
+ * this note clears the same-tick heap bit so isOn() cannot stay true after
+ * the memory flag is removed.
  */
 
 'use strict';
@@ -123,6 +124,13 @@ function noteFunnel(funnelName) {
     if (sink && rooms && rooms[sink]) mems[sink] = rooms[sink];
     else if (sink && room && room.memory) mems[sink] = room.memory;
     applySink(Memory, mems, sink);
+    // refresh() may already have cached _lowPower for this tick. The sink
+    // is not a low-power room; drop the cache so isOn() matches memory.
+    if (sink && Game.rooms[sink]) {
+        const live = Game.rooms[sink];
+        live._lowPower = 0;
+        live._lowPowerTick = Game.time;
+    }
     if (sink !== prev && typeof log !== 'undefined' && log.a) {
         const link = typeof roomLink === 'function' ? roomLink(sink) : sink;
         if (sink) log.a(`GCL sink ${link} (RCL ${rcl})`, 'EMPIRE:');

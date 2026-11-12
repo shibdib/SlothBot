@@ -170,6 +170,11 @@ class RoleRemoteHarvester {
             return false;
         }
         setHarvestLock(this.creep, true, true);
+        if (!this.source.energy) {
+            this.handleContainer();
+            this.onSourceEmpty();
+            return true;
+        }
         if (this.handleContainer()) return true;
         const result = this.creep.harvest(this.source);
         if (result === ERR_NOT_IN_RANGE) {
@@ -317,6 +322,11 @@ class RoleRemoteHarvester {
 
         this.handleDroppedResources();
 
+        if (this.source && !this.source.energy) {
+            this.onSourceEmpty();
+            return;
+        }
+
         const result = this.creep.harvest(this.source);
         if (result === OK) {
             if (!this.creep.memory.other.haulingRequired) {
@@ -328,6 +338,30 @@ class RoleRemoteHarvester {
         } else if (result === ERR_NOT_ENOUGH_RESOURCES) {
             this.onSourceEmpty();
         }
+    }
+
+    switchSource(sourceId) {
+        const src = Game.getObjectById(sourceId);
+        if (!src) return false;
+        const other = this.creep.memory.other;
+        const prev = other.source;
+        other.source = sourceId;
+        if (prev && prev !== sourceId) other.pair = prev;
+        this.creep.memory.onContainer = undefined;
+        this.creep.memory.containerID = undefined;
+        this.source = src;
+        this.container = undefined;
+        setHarvestLock(this.creep, false, false);
+        return true;
+    }
+
+    sleepUntilRegen() {
+        const dest = this.creep.memory.destination;
+        if (this.isSkRoom() || (dest && skGuardRoom(this.creep.memory.colony, dest))) return;
+        if (this.room.hostileCreeps && this.room.hostileCreeps.length) return;
+        if (!this.source) return;
+        const regen = this.source.ticksToRegeneration || 1;
+        this.creep.idleFor(Math.max(1, regen));
     }
 
     /**
@@ -361,6 +395,24 @@ class RoleRemoteHarvester {
     }
 
     onSourceEmpty() {
+        const pair = this.creep.memory.other && this.creep.memory.other.pair;
+        if (pair && !this.isSkRoom()) {
+            const alt = Game.getObjectById(pair);
+            if (alt && alt.energy > 0) {
+                this.switchSource(pair);
+                return;
+            }
+            if (alt && !alt.energy) {
+                const here = (this.source && this.source.ticksToRegeneration) || 1;
+                const there = alt.ticksToRegeneration || here;
+                // Walk only when the other source refills well before this one.
+                if (there + 5 < here) {
+                    this.switchSource(pair);
+                    this.sleepUntilRegen();
+                    return;
+                }
+            }
+        }
         const container = this.container;
         if (container && container.hits && container.hits < this.container.hitsMax) {
             if (this.creep.store[RESOURCE_ENERGY]) this.creep.repair(container);
@@ -388,7 +440,9 @@ class RoleRemoteHarvester {
             if (this.isSkRoom() || (dest && skGuardRoom(this.creep.memory.colony, dest))) return;
             const regen = this.source && this.source.ticksToRegeneration;
             this.creep.idleFor(Math.max(1, Math.min(5, regen || 1)));
+            return;
         }
+        if (container.hits && container.hits >= container.hitsMax) this.sleepUntilRegen();
     }
 
     handleContainer() {

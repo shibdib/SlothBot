@@ -136,16 +136,24 @@ module.exports.towerController = function (room) {
         // and drain energy, so do not chase kills — a defender cleans up.
         if (cache.hasHostiles && !ownSafeModeActive(room)) {
             noteEdgeDancers(room, cache.hostiles);
+            noteHealerFocus(room, cache.hostiles);
             const pick = findBestTarget(room, towers, cache.hostiles, roomDrain, room.friendlyCreeps);
             if (pick && pick.target) {
-                updateDrainTracking(roomDrain, pick.target, currentTime, pick.expectProgress);
-                const fired = pick.mode === 'kill'
-                    ? fireKillShots(towers, pick.target, pick.heal, pick.ally)
-                    : fireAllShots(towers, pick.target);
-                if (fired) {
+                const baited = pick.mode !== 'kill' && maybeBait(room, towers, pick);
+                if (baited) {
                     attacked = true;
                     room._towersEngaged = true;
                     markTowersEngaged(room.name);
+                } else {
+                    updateDrainTracking(roomDrain, pick.target, currentTime, pick.expectProgress);
+                    const fired = pick.mode === 'kill'
+                        ? fireKillShots(towers, pick.target, pick.heal, pick.ally)
+                        : fireAllShots(towers, pick.target);
+                    if (fired) {
+                        attacked = true;
+                        room._towersEngaged = true;
+                        markTowersEngaged(room.name);
+                    }
                 }
             }
         }
@@ -534,9 +542,156 @@ function onStructure(hostile, room) {
     return structuresNearPos(barrierMap, hostile.pos, CONTACT_RANGE).length > 0;
 }
 
+const SCORE_NOISE = 0.1;
+const BAIT_ENERGY = 650;
+const BAIT_TICKS = 4;
+const BAIT_COOLDOWN_MIN = 20;
+const BAIT_COOLDOWN_SPAN = 40;
+const HEAL_FOCUS_BONUS = 3500;
+const HEAL_FOCUS_MIN = 0.75;
+const HEAL_EVENT = typeof EVENT_HEAL === 'number' ? EVENT_HEAL : 6;
+const HEAL_MELEE = typeof EVENT_HEAL_TYPE_MELEE === 'number' ? EVENT_HEAL_TYPE_MELEE : 1;
+
+function focusBook(room) {
+    const heap = edgeHeap(room);
+    if (!heap._focus) heap._focus = {};
+    return heap._focus;
+}
+
+function healFocusTable() {
+    if (typeof Memory === 'undefined' || !Memory) return null;
+    if (!Memory._hf) Memory._hf = {};
+    return Memory._hf;
+}
+
+function healsOthersFirst(username) {
+    if (!username) return false;
+    const table = (typeof Memory !== 'undefined' && Memory && Memory._hf) || null;
+    if (!table) return false;
+    return table[username] >= HEAL_FOCUS_MIN;
+}
+
+function hostileNeighbors(hostile, hostiles) {
+    let n = 0;
+    for (let i = 0; i < hostiles.length; i++) {
+        const other = hostiles[i];
+        if (!other || other.id === hostile.id || !other.pos) continue;
+        if (other.pos.getRangeTo(hostile) <= 3) n++;
+    }
+    return n;
+}
+
+/**
+ * Melee heals from a player healer. A full healer that tops someone else,
+ * with another hostile in range, is marked as healing others first. A hurt
+ * healer that heals itself instead pulls the score the other way. Invaders
+ * are not stored. The table is one number per username.
+ */
+function noteHealerFocus(room, hostiles) {
+    if (!room || !hostiles || hostiles.length < 2) return;
+    const byId = Object.create(null);
+    let learn = false;
+    for (let i = 0; i < hostiles.length; i++) {
+        const hostile = hostiles[i];
+        if (!hostile || !hostile.id) continue;
+        byId[hostile.id] = hostile;
+        if (!combatProfile(hostile).heal) continue;
+        const name = hostile.owner && hostile.owner.username;
+        if (!name || name === 'Invader' || name === 'Source Keeper') continue;
+        learn = true;
+    }
+    if (!learn || typeof room.getEventLog !== 'function') return;
+    const book = focusBook(room);
+    const prevHits = book.seenHits || {};
+    const events = room.getEventLog() || [];
+    const saw = Object.create(null);
+    for (let i = 0; i < events.length; i++) {
+        const event = events[i];
+        if (!event || event.event !== HEAL_EVENT || !event.data) continue;
+        if (event.data.healType != null && event.data.healType !== HEAL_MELEE) continue;
+        const src = byId[event.objectId];
+        if (!src) continue;
+        const name = src.owner && src.owner.username;
+        if (!name || name === 'Invader' || name === 'Source Keeper') continue;
+        const dst = event.data.targetId;
+        const prev = prevHits[src.id];
+        const full = prev == null ? src.hits === src.hitsMax : prev >= src.hitsMax;
+        if (dst && dst !== src.id && full) saw[name] = 1;
+        else if (dst === src.id && prev != null && prev < src.hitsMax && saw[name] !== 1) saw[name] = 0;
+    }
+    const nextHits = Object.create(null);
+    for (let i = 0; i < hostiles.length; i++) {
+        if (hostiles[i] && hostiles[i].id) nextHits[hostiles[i].id] = hostiles[i].hits;
+    }
+    book.seenHits = nextHits;
+    const table = healFocusTable();
+    if (!table) return;
+    for (const name in saw) {
+        const prevScore = typeof table[name] === 'number' ? table[name] : 0.5;
+        table[name] = Math.round((prevScore * 0.8 + saw[name] * 0.2) * 100) / 100;
+    }
+    let count = 0;
+    let oldest = null;
+    for (const name in table) {
+        count++;
+        if (!oldest) oldest = name;
+    }
+    if (count > 24 && oldest) delete table[oldest];
+}
+
+/**
+ * A few ticks of split fire from towers above 650 energy, then a normal
+ * focus again. Opens only when the current target is not losing hits, and
+ * never when a kill shot is available (the caller checks the mode).
+ */
+function maybeBait(room, towers, pick) {
+    if (!pick || pick.mode === 'kill' || !towers || towers.length < 2) return 0;
+    const eligible = pick.eligible;
+    if (!eligible || eligible.length < 2) return 0;
+    let ready = 0;
+    for (let i = 0; i < towers.length; i++) {
+        if ((towers[i].store[RESOURCE_ENERGY] || 0) > BAIT_ENERGY) ready++;
+    }
+    if (!ready) return 0;
+    const book = focusBook(room);
+    const now = Game.time;
+    const previous = book.previous;
+    const target = pick.target;
+    if (book.baitUntil && now <= book.baitUntil) return fireBait(towers, eligible, book.baitSplit);
+    if (book.baitNext == null) {
+        book.baitNext = now + BAIT_COOLDOWN_MIN + Math.floor(Math.random() * BAIT_COOLDOWN_SPAN);
+        return 0;
+    }
+    if (now < book.baitNext) return 0;
+    if (previous && target && previous.id === target.id && target.hits < previous.hits) {
+        book.baitNext = now + 15;
+        return 0;
+    }
+    book.baitSplit = book.baitSplit ? 0 : 1;
+    book.baitUntil = now + BAIT_TICKS - 1;
+    book.baitNext = book.baitUntil + BAIT_COOLDOWN_MIN + Math.floor(Math.random() * BAIT_COOLDOWN_SPAN);
+    return fireBait(towers, eligible, book.baitSplit);
+}
+
+function fireBait(towers, eligible, split) {
+    let fired = 0;
+    const shared = Game.time % eligible.length;
+    for (let i = 0; i < towers.length; i++) {
+        const tower = towers[i];
+        if ((tower.store[RESOURCE_ENERGY] || 0) <= BAIT_ENERGY) continue;
+        const idx = split ? (i % eligible.length) : shared;
+        tower.attack(eligible[idx]);
+        fired++;
+    }
+    return fired;
+}
+
 function findBestTarget(room, towers, hostiles, roomDrain, friendlies) {
     const currentTime = Game.time;
     const storageLow = !room.energyState;
+    const book = focusBook(room);
+    const previous = book.focus || null;
+    const several = hostiles.length > 1;
 
     let bestKill = null;
     let bestKillScore = -Infinity;
@@ -545,6 +700,8 @@ function findBestTarget(room, towers, hostiles, roomDrain, friendlies) {
     let bestDefend = null;
     let bestDefendScore = -Infinity;
     let bestDefendNet = 0;
+    const eligible = [];
+    const defendById = Object.create(null);
 
     for (let n = 0; n < hostiles.length; n++) {
         const hostile = hostiles[n];
@@ -597,7 +754,16 @@ function findBestTarget(room, towers, hostiles, roomDrain, friendlies) {
         if (profile.heal) score += 1000;
         const hitsMax = hostile.hitsMax || hostile.hits || 1;
         score += (1 - hostile.hits / hitsMax) * 500;
+        const owner = hostile.owner && hostile.owner.username;
+        if (profile.heal && hostile.hits === hostile.hitsMax && healsOthersFirst(owner)
+            && hostileNeighbors(hostile, hostiles) >= 1) {
+            score += HEAL_FOCUS_BONUS;
+        }
+        // ±10% so two equal targets do not always resolve the same way.
+        // Kill scores stay exact: a lethal volley is never noised out.
+        if (!killThisTick && several) score *= (1 - SCORE_NOISE) + Math.random() * (SCORE_NOISE * 2);
 
+        eligible.push(hostile);
         if (mode === 'kill' && score > bestKillScore) {
             bestKillScore = score;
             bestKill = hostile;
@@ -606,16 +772,42 @@ function findBestTarget(room, towers, hostiles, roomDrain, friendlies) {
         }
 
         const defend = mode === 'defend';
-        if (defend && !(storageLow && net < rawDamage * 0.25 && !structureThreat) && score > bestDefendScore) {
-            bestDefendScore = score;
-            bestDefend = hostile;
-            bestDefendNet = net;
+        if (defend && !(storageLow && net < rawDamage * 0.25 && !structureThreat)) {
+            defendById[hostile.id] = {hostile, score, net};
+            if (score > bestDefendScore) {
+                bestDefendScore = score;
+                bestDefend = hostile;
+                bestDefendNet = net;
+            }
         }
     }
 
-    if (bestKill) return {target: bestKill, expectProgress: true, mode: 'kill', heal: bestKillHeal, ally: bestKillAlly};
-    if (bestDefend) return {target: bestDefend, expectProgress: bestDefendNet > 0, mode: 'defend', heal: 0, ally: 0};
-    return null;
+    // Keep a target whose hits are falling unless something else is clearly
+    // better. A kill shot skips this and is returned below.
+    if (!bestKill && previous && previous.until >= currentTime && defendById[previous.id]) {
+        const sticky = defendById[previous.id];
+        if (sticky.hostile.hits < previous.hits && (!bestDefend || bestDefendScore < sticky.score * 1.25)) {
+            bestDefend = sticky.hostile;
+            bestDefendScore = sticky.score;
+            bestDefendNet = sticky.net;
+        }
+    }
+
+    let chosen = null;
+    if (bestKill) {
+        chosen = {target: bestKill, expectProgress: true, mode: 'kill', heal: bestKillHeal, ally: bestKillAlly, eligible};
+    } else if (bestDefend) {
+        chosen = {target: bestDefend, expectProgress: bestDefendNet > 0, mode: 'defend', heal: 0, ally: 0, eligible};
+    }
+    book.previous = previous;
+    if (chosen) {
+        book.focus = {
+            id: chosen.target.id,
+            hits: chosen.target.hits,
+            until: currentTime + (chosen.mode === 'kill' ? 0 : 10),
+        };
+    }
+    return chosen;
 }
 
 /**
@@ -872,3 +1064,6 @@ module.exports.damageAfterArmor = damageAfterArmor;
 module.exports.shotMode = shotMode;
 module.exports.isEdgeDancing = isEdgeDancing;
 module.exports.towerVolleyPower = towerVolleyPower;
+module.exports.findBestTarget = findBestTarget;
+module.exports.noteHealerFocus = noteHealerFocus;
+module.exports.healsOthersFirst = healsOthersFirst;
