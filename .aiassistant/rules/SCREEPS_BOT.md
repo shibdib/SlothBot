@@ -255,11 +255,16 @@ expensive operations in frequently called code.
 - `room.memory.forceRole` — optional sticky override (`core`/`frontier`/`launch`/`outpost`)
 - `Memory._banker.marketHub` — single market-desk room name (a core when any core exists)
 - `Memory._funnelRoom` — single RCL&lt;8 energy-sink room (sticky until 8 or attack)
+- `Memory._gclSink` / `room.memory.gclSink` — the funnel room while empire storages
+  are rich (about 650k average, or under 50k free). Cleared under 300k. RCL8 is
+  not a sink (15 energy/tick). A new claim becomes the sink once it is the funnel.
+  `lowPower` is cleared on this room so a full sink still feeds the controller.
+  Intel `commodityUntil` is the tick a seen deposit decays.
 - `room.memory.lowPower` — `1` while an RCL 8 room's storage and terminal are both near
   capacity. Enter: storage free under 100k and terminal free under 50k, energy at the
   operating target. Exit when either store opens past the next band (200k / 100k free),
-  or energy drops below that target. The funnel room never sets it. Remote miners and
-  haulers idle; the room does not replace that fleet or its shuttles.
+  or energy drops below that target. The funnel room and the GCL sink never set it.
+  Remote miners and haulers idle; the room does not replace that fleet or its shuttles.
 - `Memory._campaign` — sticky war campaign `{user, sector, rooms[], phase, focus, started, reason}`. One
   user + highway 10×10 until that cell is clear. Diplomacy still ranks `WAR_TARGETS`; high command
   prosecutes this object. `reason`: `manual` / `holdSector` / `worthy` / `opportunistic`. `phase`:
@@ -271,7 +276,9 @@ expensive operations in frequently called code.
   `cpu.byModule.*`, `cpu.heap`, `cpu.globalAge`, `empire.roles.*` /
   `rooms.<R>.roles.*`, `rooms.<R>.spawnUtil` / `spawnQueue`, `rclPct` / `rclEta`,
   `rooms.<R>.minerals.*` / `empire.minerals.*`, `rooms.<R>.defense.*`, `repairBacklog`,
-  `rooms.<R>.energySpend.*`, `empire.gclRate` / `gplRate`, `market.energyPrice` (history cache only).
+  `rooms.<R>.energySpend.*`, `empire.gclRate` / `gplRate`, `market.energyPrice` (history cache only),
+  `empire.gclSink` / `empire.gclSinkEnergy`, `rooms.<R>.gclSink` / `gclSinkEnergy`
+  (controller progress per tick, which is energy per tick below RCL8).
   `cpu.pathing.*` is the per-tick average over the stats window: PathFinder.search
   CPU and call counts (the existing cpuWatch wrap, including roomCallback),
   plus integer counters for cache hits/misses, native findRoute calls, stuck
@@ -759,6 +766,18 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   `scoreTarget` prefers low storage+terminal energy, damaged ramparts, and a
   long safe-mode cooldown. Players who reinforce ramparts under an observed
   nuke are down-ranked in `scoreOffensiveNuke`.
+- **2026-11-12** — Deposit teams, factory chain margin, GCL sink. Each deposit
+  under the sector cooldown line keeps its own commodity team. The line is the
+  sector average plus a slack that is +10 at a full bucket and -10 at an empty
+  one, and it drops as the deposit ages. A resource stops at about 30k per
+  owned room. Teams cap at 1–4 with the bucket. The planner uses linear
+  distance on the existing auxiliary pass and does not search routes.
+  Factories score the whole commodity chain at cached asks, including
+  OPERATE_FACTORY ops, and run the best tier that factory level can produce.
+  No new market call. When storages average about 650k (or are nearly full),
+  the funnel room is the GCL sink and surplus keeps moving through the
+  existing terminal funnel. The sink is never RCL8. Segment 30 reports
+  `empire.gclSink` and `empire.gclSinkEnergy`.
 
 ---
 

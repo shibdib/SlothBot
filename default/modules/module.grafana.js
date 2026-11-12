@@ -974,6 +974,7 @@ function collectOwned(room, name) {
         auxReady: diag.auxReady ? 1 : 0,
         struggling: diag.struggling ? 1 : 0,
         funnel: Memory._funnelRoom === name ? 1 : 0,
+        gclSink: Memory._gclSink === name ? 1 : 0,
         hub: (Memory._banker && Memory._banker.marketHub === name) ? 1 : 0,
         threat: num(intel.threatLevel),
         hostiles: hostiles,
@@ -1222,6 +1223,7 @@ function decorateOwned(rec, name, room, win, roleBag, empireMinerals, prev, empi
     const rate = rateOverWindow(rec.controllerProgress, prevRcl && prevRcl.p, leveled, dt);
     const remain = total - rec.controllerProgress;
     rec.rclEta = (rec.rclPct > 0 && rate > 0 && remain > 0) ? Math.round(remain / rate) : 0;
+    if (rec.gclSink) rec.gclSinkEnergy = round1(rate);
 
     if (roleBag && countKeys(roleBag)) rec.roles = roleBag;
 
@@ -1483,6 +1485,8 @@ function collect() {
         allowOps: state.ALLOW_NEW_OPS ? 1 : 0,
         gclRate,
         gplRate,
+        gclSink: Memory._gclSink ? 1 : 0,
+        gclSinkEnergy: (Memory._gclSink && rooms[Memory._gclSink] && rooms[Memory._gclSink].gclSinkEnergy) || 0,
         creepCpuAvg: creeps ? round1((watch.lastCpu != null ? watch.lastCpu : cpu.getUsed()) / creeps) : 0,
         powerStock: typeof getResourceTotal === 'function' ? num(getResourceTotal(RESOURCE_POWER)) : 0,
         alerts: {
