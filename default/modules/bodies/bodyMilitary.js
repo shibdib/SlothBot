@@ -12,7 +12,54 @@ const {
     checkForNeededMove,
     pinAvailableHealBoost,
     pinToughBoost,
+    noHealBoostReason,
 } = require('bodySiegeBoosts');
+
+let siegeLogMod;
+function siegeRecorder() {
+    if (siegeLogMod !== undefined) return siegeLogMod;
+    try {
+        siegeLogMod = require('siegeLog');
+    } catch (e) {
+        siegeLogMod = null;
+    }
+    return siegeLogMod;
+}
+
+function spawnRoomName(gen) {
+    const room = gen && gen.room;
+    if (!room) return '?';
+    if (typeof room === 'string') return room;
+    return room.name || '?';
+}
+
+function siegeJob(gen) {
+    const info = gen && gen.creepInfo;
+    if (!info || !info.destination) return null;
+    const op = info.operation;
+    if (op === 'roomDenial' || op === 'stronghold') return {dest: info.destination, op: op};
+    if (op) return null;
+    let target;
+    try {
+        target = typeof Memory !== 'undefined' && Memory.targetRooms && Memory.targetRooms[info.destination];
+    } catch (e) {
+        target = null;
+    }
+    if (target && (target.type === 'roomDenial' || target.type === 'stronghold')) {
+        return {dest: info.destination, op: target.type};
+    }
+    return null;
+}
+
+// Body generation still returns false. The recorder only keeps the reason.
+function rejectSiege(gen, reason) {
+    try {
+        const job = siegeJob(gen);
+        const log = job && siegeRecorder();
+        if (log) log.noteBodyFail(job.dest, job.op, (gen && gen._siegeFail) || reason || 'body failed');
+    } catch (e) { /* a log miss must not change the spawn */ }
+    return false;
+}
 
 function listedBoosts(gen) {
     return gen.creepInfo && gen.creepInfo.misc && gen.creepInfo.misc.boosts;
@@ -102,7 +149,9 @@ function buildLongbowFamily(gen) {
             const desiredTough = checkForNeededTough(gen, 1, true, moveFactor);
             // Without the mineral the sizer assumed, combat's 1/toughMult
             // multiplier never happens — do not fall through to 0 TOUGH.
-            if (!desiredTough.boost || !desiredTough.count) return false;
+            if (!desiredTough.boost || !desiredTough.count) {
+                return rejectSiege(gen, noHealBoostReason(gen.room) || ('no tough boost in ' + spawnRoomName(gen)));
+            }
             for (let t = desiredTough.count; t >= 2; t -= 2) {
                 toughData = t === desiredTough.count ? desiredTough : {boost: desiredTough.boost, count: t};
                 const toughModifier = toughData.boost ? toughMulti[toughData.boost] : 1;
@@ -116,7 +165,9 @@ function buildLongbowFamily(gen) {
         } else {
             heal = checkForNeededHeal(gen, exposure, 1, true, 0, moveFactor);
         }
-        if (!heal) return false;
+        if (!heal) {
+            return rejectSiege(gen, gen._siegeFail || ('no heal boost in ' + spawnRoomName(gen)));
+        }
     } else {
         const moveShareUnboosted = BODYPART_COST[MOVE] / moveFactor;
         heal = Math.floor((gen.energyAmount * 0.3) / (BODYPART_COST[HEAL] + moveShareUnboosted));
@@ -198,7 +249,9 @@ function buildSiegeDuo(gen) {
             } else {
                 heal = checkForNeededHeal(gen, healExposure, 1, false, 0, moveFactor);
             }
-            if (!heal) return false;
+            if (!heal) {
+                return rejectSiege(gen, gen._siegeFail || ('no heal boost in ' + spawnRoomName(gen)));
+            }
         } else {
             heal = Math.floor((gen.energyAmount * 0.3) / (BODYPART_COST[HEAL] + moveShare));
             heal = Math.min(heal, 6);

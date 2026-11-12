@@ -154,7 +154,51 @@ function determineNeededHeals(damage) {
     return healTiers;
 }
 
+function spawnRoomName(gen) {
+    const room = gen && gen.room;
+    if (!room) return '?';
+    if (typeof room === 'string') return room;
+    return room.name || '?';
+}
+
+// Why checkForNeededHeal rejected every tier. Mineral miss wins: a room
+// with no LO/LHO2/XLHO2 cannot field the healer even when the part count
+// would also have failed.
+function healFailReason(roomName, checks) {
+    const room = roomName || '?';
+    let sawParts = false;
+    let sawEnergy = false;
+    let sawMineral = false;
+    let mineralKnown = false;
+    const list = checks || [];
+    for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        if (!c) continue;
+        if (c.partsOk) sawParts = true;
+        if (c.energyOk) sawEnergy = true;
+        if (c.mineral != null) {
+            mineralKnown = true;
+            if (c.mineral) sawMineral = true;
+        }
+    }
+    if (mineralKnown && !sawMineral) return 'no heal boost in ' + room;
+    if (!sawParts) return 'heal does not fit';
+    if (!sawEnergy) return 'not enough energy for heal in ' + room;
+    return 'no heal boost in ' + room;
+}
+
+// Empty string when the room holds at least one heal part of any tier.
+function noHealBoostReason(room) {
+    const name = room && room.name ? room.name : (typeof room === 'string' ? room : '');
+    const list = (typeof BOOST_USE !== 'undefined' && BOOST_USE && typeof HEAL !== 'undefined' && BOOST_USE[HEAL]) || [];
+    for (let i = 0; i < list.length; i++) {
+        if (warehouseAmount(room, list[i]) >= 30) return '';
+    }
+    return 'no heal boost in ' + (name || '?');
+}
+
 function checkForNeededHeal(gen, exposureBodies = 1, toughModifier = 1, rangedParts = false, toughCount = 0, moveFactor = 1) {
+    if (gen) gen._siegeFail = undefined;
     const destination = gen.creepInfo.destination;
     const intel = INTEL[destination];
     const damageToTank = getSiegeTowerDamage(intel);
@@ -178,12 +222,15 @@ function checkForNeededHeal(gen, exposureBodies = 1, toughModifier = 1, rangedPa
     const reservedEnergy = MIN_RANGED_PARTS * (BODYPART_COST[RANGED_ATTACK] + moveShare);
     const energyPerHealPair = BODYPART_COST[HEAL] + moveShare;
 
+    const checks = [];
     function tryTier(tier) {
         const rawHeals = tier.amount;
-        if (rawHeals > MAX_HEAL_PARTS || rawHeals < 1) return 0;
-        if (rawHeals * energyPerHealPair + reservedEnergy > gen.energyAmount) return 0;
-        if (warehouseAmount(gen.room, tier.boost) < 30 * rawHeals) return 0;
-        return rawHeals;
+        const partsOk = rawHeals >= 1 && rawHeals <= MAX_HEAL_PARTS;
+        const energyOk = partsOk && (rawHeals * energyPerHealPair + reservedEnergy <= gen.energyAmount);
+        let mineral = null;
+        if (energyOk) mineral = warehouseAmount(gen.room, tier.boost) >= 30 * rawHeals ? 1 : 0;
+        checks.push({partsOk: partsOk, energyOk: energyOk, mineral: mineral});
+        return (energyOk && mineral) ? rawHeals : 0;
     }
 
     const tierKeys = Object.keys(tiers);
@@ -208,8 +255,26 @@ function checkForNeededHeal(gen, exposureBodies = 1, toughModifier = 1, rangedPa
     }
 
     if (!chosen) {
+        let mineralKnown = false;
+        for (let i = 0; i < checks.length; i++) {
+            if (checks[i] && checks[i].mineral != null) mineralKnown = true;
+        }
+        // Parts or energy failed before the mineral gate. Still name an
+        // empty lab, which is why the wave never queues.
+        if (!mineralKnown && gen.room && typeof BOOST_USE !== 'undefined' && BOOST_USE[HEAL]) {
+            let found = false;
+            for (let i = 0; i < BOOST_USE[HEAL].length; i++) {
+                if (warehouseAmount(gen.room, BOOST_USE[HEAL][i]) >= 30) {
+                    found = true;
+                    break;
+                }
+            }
+            checks.push({partsOk: false, energyOk: false, mineral: found ? 1 : 0});
+        }
+        if (gen) gen._siegeFail = healFailReason(spawnRoomName(gen), checks);
         return false;
     }
+    if (gen) gen._siegeFail = undefined;
 
     gen.creepInfo.neededBoosts = {
         boostPart: HEAL,
@@ -284,6 +349,8 @@ module.exports = {
     getSiegeTowerDamage,
     determineNeededHeals,
     checkForNeededHeal,
+    healFailReason,
+    noHealBoostReason,
     checkForNeededTough,
     checkForNeededMove,
     pinAvailableHealBoost,

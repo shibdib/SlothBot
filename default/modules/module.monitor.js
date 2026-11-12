@@ -11,6 +11,11 @@
  * severity. energyState === 0 by itself is not noEnergy. v is always "m32".
  *
  * Console: monitorStatus()
+ *
+ * `sg` is the per-op siege flight recorder (Memory._slog). Omitted when
+ * no siege has been recorded. Death lists and idle counts are dropped
+ * before room health if the JSON would pass 9KB. The fail string is kept
+ * until the emergency stub.
  */
 
 const MAX_BYTES = 9000;
@@ -192,7 +197,22 @@ function buildSummary(ctx) {
     if (slow && slow.length) summary.slow = slow.slice(0, 5);
     summary.r = r;
     if (remoteN) summary.m = m;
+    const sg = ctx.siege;
+    if (sg) {
+        for (const name in sg) {
+            summary.sg = sg;
+            break;
+        }
+    }
     return summary;
+}
+
+function slimSiege(summary, key) {
+    const sg = summary.sg;
+    if (!sg) return;
+    for (const name in sg) {
+        if (sg[name]) delete sg[name][key];
+    }
 }
 
 function fit(summary) {
@@ -204,6 +224,14 @@ function fit(summary) {
     delete summary.slow;
     json = JSON.stringify(summary);
     if (json.length <= MAX_BYTES) return json;
+    if (summary.sg) {
+        slimSiege(summary, 'dead');
+        json = JSON.stringify(summary);
+        if (json.length <= MAX_BYTES) return json;
+        slimSiege(summary, 'idle');
+        json = JSON.stringify(summary);
+        if (json.length <= MAX_BYTES) return json;
+    }
     const m = summary.m;
     if (m) {
         for (const name in m) {
@@ -244,6 +272,10 @@ function fit(summary) {
             json = JSON.stringify(summary);
             if (json.length <= MAX_BYTES) return json;
         }
+    }
+    if (json.length > MAX_BYTES && summary.sg) {
+        delete summary.sg;
+        json = JSON.stringify(summary);
     }
     if (json.length > MAX_BYTES) {
         json = JSON.stringify({
@@ -749,7 +781,16 @@ function gather(stats, win, lastSpawn) {
         slow: slowList(win, rooms),
         rooms: rooms,
         remotes: gatherRemotes(),
+        siege: siegeSnapshot(),
     };
+}
+
+function siegeSnapshot() {
+    try {
+        return require('siegeLog').snapshot();
+    } catch (e) {
+        return null;
+    }
 }
 
 function stub(err) {
@@ -781,6 +822,9 @@ function write(stats, win, lastSpawn) {
     }
     if (!json || json.length > MAX_BYTES) json = stub('size ' + (json ? json.length : 0));
     RawMemory.segments[id] = json;
+    try {
+        require('siegeLog').persist();
+    } catch (e) { /* the segment copy already has this tick's rows */ }
     if (ctx) {
         try {
             rememberProgress(ctx.rooms);

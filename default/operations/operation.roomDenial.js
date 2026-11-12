@@ -254,6 +254,11 @@ function recordSoloSiegeDeparture(creep) {
     if (!dest || creep.room.name !== dest) return;
     creep.memory.siegeWaveRecorded = true;
     recordSiegeWave(dest);
+    try {
+        const log = require('siegeLog');
+        const bodies = creep.body ? [creep.body] : [];
+        log.noteArrival(dest, op, creep.ticksToLive || 0, log.boostCode(bodies));
+    } catch (e) { /* recorder must not change the walk */ }
 }
 
 Creep.prototype.denyRoom = function (options = {}) {

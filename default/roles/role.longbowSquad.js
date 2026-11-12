@@ -39,6 +39,7 @@ const idleMilitary = require("spawnIdleMilitary");
 const militaryBudget = require("militaryBudget");
 const {getShibSquadMove, clearShibSquadMove} = require("pathUtils");
 const attackIntel = require("pathAttackIntel");
+const siegeLog = require("siegeLog");
 
 const stagingCache = {}; // creepId → {x, y, tick, roomName}
 const musterCache = {}; // roomName → {x, y, tick}
@@ -179,12 +180,18 @@ class RoleLongbowSquad {
     }
 
     performRoleActions() {
+        this.rememberSiegePos();
+        // Last tick's freeze must not count again if this tick shoots or moves.
+        this.creep._siegeIdle = undefined;
         if (this.creep.memory.idleMil) {
             idleMilitary.run(this.creep);
             return;
         }
         if (this.retireOrphan()) return;
-        if (this.housekeeping()) return;
+        if (this.housekeeping()) {
+            this.noteSiege(false);
+            return;
+        }
         if (this.creep.memory.grouped || this.creep.memory.leader) {
             if (this.creep.memory.leader) {
                 this.handleLeader();
@@ -194,6 +201,98 @@ class RoleLongbowSquad {
         } else {
             this.handleSolo();
         }
+        this.noteSiege(true);
+    }
+
+    // Position only. Death reads it after the creep is gone. Not Memory.
+    rememberSiegePos() {
+        try {
+            siegeLog.rememberCreep(this.creep);
+        } catch (e) { /* recorder must not change the fight */ }
+    }
+
+    // Leader or solo, once per tick. Does not move or shoot.
+    noteSiege(inFight) {
+        try {
+            this.noteSiegeInner(inFight);
+        } catch (e) { /* recorder must not change the fight */ }
+    }
+
+    noteSiegeInner(inFight) {
+        const creep = this.creep;
+        const mem = creep && creep.memory;
+        if (!mem || (mem.groupLeader && !mem.leader)) return;
+        const op = mem.operation;
+        if (op !== 'roomDenial' && op !== 'stronghold') return;
+        const dest = mem.destination;
+        if (!dest) return;
+        const roomName = creep.room && creep.room.name;
+        const colony = (mem.misc && mem.misc.formColony) || mem.colony;
+        const waitFor = (mem.misc && mem.misc.waitFor) || 0;
+        const committed = !!(mem.initialFormUp || (mem.misc && mem.misc.sealed));
+        const solo = !(waitFor > 1);
+        if ((committed || solo) && colony && roomName && roomName !== colony && roomName !== dest) {
+            siegeLog.noteLaunch(dest, op, Game.time);
+        }
+        if (creep._siegeSampleTick === Game.time) {
+            siegeLog.noteWork(dest, op, creep._siegeHps || 0, creep._siegeInc || 0);
+        }
+        if (inFight && roomName === dest) this.noteSiegeDamage(dest, op);
+        let reason = '';
+        if (creep._siegeIdle === 'cannotTank') reason = 'cannotTank';
+        else if (mem.moveBlocked === Game.time) reason = 'moveBlocked';
+        else if (!committed && waitFor > 1) {
+            if (mem.needsRenewal) reason = 'renew';
+            else if (mem.misc && mem.misc.boostWaitTick) reason = 'boostWait';
+            else reason = 'forming';
+        } else if (mem.needsRenewal && roomName !== dest) {
+            reason = 'renew';
+        }
+        if (reason) siegeLog.noteIdle(dest, op, reason);
+    }
+
+    noteSiegeDamage(dest, op) {
+        const creep = this.creep;
+        const room = creep.room;
+        if (!room || typeof room.getEventLog !== 'function') return;
+        let events;
+        try {
+            events = room.getEventLog();
+        } catch (e) {
+            return;
+        }
+        if (!events || !events.length) return;
+        const ids = Object.create(null);
+        if (creep.id) ids[creep.id] = 1;
+        const members = creep.memory.squadMembers;
+        if (members) {
+            for (let i = 0; i < members.length; i++) {
+                if (members[i]) ids[members[i]] = 1;
+            }
+        }
+        const dmg = siegeLog.sumDamage(events, ids);
+        if (dmg > 0) siegeLog.noteDamage(dest, op, dmg);
+    }
+
+    noteSiegeFormed(creep, members) {
+        try {
+            this.noteSiegeFormedInner(creep, members);
+        } catch (e) { /* recorder must not change the fight */ }
+    }
+
+    noteSiegeFormedInner(creep, members) {
+        const mem = creep && creep.memory;
+        if (!mem) return;
+        const op = mem.operation;
+        if (op !== 'roomDenial' && op !== 'stronghold') return;
+        const dest = mem.destination;
+        if (!dest) return;
+        const bodies = [];
+        const list = members || [];
+        for (let i = 0; i < list.length; i++) {
+            if (list[i] && list[i].body) bodies.push(list[i].body);
+        }
+        siegeLog.noteFormed(dest, op, Game.time, siegeLog.boostCode(bodies));
     }
 
     housekeeping() {
@@ -1723,6 +1822,7 @@ class RoleLongbowSquad {
             c.memory.misc.boostWaitTick = undefined;
             c.memory.initialFormUp = true;
         }
+        this.noteSiegeFormed(creep, members);
     }
 
     markFormingLive(creep, live) {
@@ -1935,6 +2035,14 @@ class RoleLongbowSquad {
         }
         creep.memory.siegeWaveRecorded = true;
         require('hcTargets').recordSiegeWave(dest);
+        try {
+            const bodies = [];
+            for (let i = 0; i < wave.length; i++) {
+                if (wave[i] && wave[i].body) bodies.push(wave[i].body);
+            }
+            if (creep.body) bodies.push(creep.body);
+            siegeLog.noteArrival(dest, op, creep.ticksToLive || 0, siegeLog.boostCode(bodies));
+        } catch (e) { /* recorder must not change the fight */ }
     }
 
     // After boost/commit, wait in place until the whole live squad is in this
@@ -2575,7 +2683,10 @@ class RoleLongbowSquad {
                     if (creep.pos.getRangeTo(barrier) > range) this.leaderTransit(barrier, {range});
                     return;
                 }
-                if (!canTank) return;
+                if (!canTank) {
+                    creep._siegeIdle = 'cannotTank';
+                    return;
+                }
             }
 
             let hostile;
@@ -2664,6 +2775,8 @@ class RoleLongbowSquad {
         if (towers.length) {
             const squad = this.getSquad().concat(creep);
             const bodies = [];
+            let hps = 0;
+            let inc = 0;
             for (let i = 0; i < squad.length; i++) {
                 const c = squad[i];
                 if (!c || !c.pos) continue;
@@ -2673,15 +2786,21 @@ class RoleLongbowSquad {
                 for (let p = 0; p < body.length; p++) {
                     if (body[p] && body[p].hits > 0 && body[p].type === TOUGH) toughHits += body[p].hits;
                 }
+                const raw = this.liveTowerDumpAt(c.pos, towers);
+                if (c === creep) inc = raw;
+                hps += ap.heal || 0;
                 bodies.push({
                     pos: c.pos,
                     heal: ap.heal || 0,
                     rangedHeal: ap.rangedHeal || 0,
                     toughHits: toughHits,
                     toughMod: ap.damageMultiplier || 1,
-                    dump: this.liveTowerDumpAt(c.pos, towers) * this.towerShare(c)
+                    dump: raw * this.towerShare(c)
                 });
             }
+            creep._siegeHps = hps;
+            creep._siegeInc = Math.round(inc);
+            creep._siegeSampleTick = Game.time;
             // Hottest tile used to be paired with the smallest tough pool, so a
             // wounded creep on a cold tile vetoed a healthy creep near the tower.
             result = squadCanTankTowerDumps(bodies, (a, b) => formationRange(a.pos, b.pos));
@@ -2706,6 +2825,7 @@ class RoleLongbowSquad {
                 }
                 return;
             }
+            creep._siegeIdle = 'cannotTank';
             return;
         }
         const range = this.siegeCloseRange(creep, hostile);
