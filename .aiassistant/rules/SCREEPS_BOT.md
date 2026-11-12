@@ -174,6 +174,8 @@ Prioritize upgrading once basic defense and economy are functional. Avoid over-b
 
 Dynamic spawning driven by colony needs. Role-specific body compositions.
 
+Before a spawn spends energy on a new body, it can hand the job to an idle creep of a compatible role. The body must match (live part counts and boosts, including tier) and `ticksToLive` must cover the plains trip plus time to work. Donors are haulers (a same-body hauler may take a remote, fuel, or thorium haul), shuttles, drones, builders, wallers, and mineral harvesters. Defense, squads, operations, upgraders, and lab techs are never taken. A 5-tick pause between loads is not idle; the creep has to have been idle for 25 ticks, or be on its way to recycle. The idle list lives on the heap and is updated from `idleFor` / `recycleCreep`, so a spawn request does not scan `Game.creeps`. `creep.memory._reuseTo` is set only while that creep still has to walk to the job room, then deleted.
+
 ### Defense
 
 Combination of tower focus, rampart planning, and active defensive creeps (`role.defender.js` style). Proper threat
@@ -277,6 +279,8 @@ expensive operations in frequently called code.
 - `Memory.noClaim` — room-name array; manual `abandonRoom` / abandon flag. Expansion will not auto-claim these. Remove
   flag or delete the entry to allow reclaim. Manual claim flags still work.
 - `creep.memory` — role, target, squad info, working state, traffic data
+- `creep.memory._reuseTo` — room name set when an idle creep is given a spawn
+  job in another room. Deleted on arrival. Heap would lose it on a global reset.
 - `creep.memory.squadBreach` — id of the wall or rampart a squad path is
   waiting to break. Cleared when the step is open. Tower and breach cost
   grids live on the heap, not in Memory.
@@ -658,6 +662,12 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   `generateSafeMode` lands and the room has 2 charges. The old remote-hauler
   check set `safemodeCheck` and acted for a single tick, so the walk never
   finished. Both stay off the hot path until a room actually needs them.
+- **2026-11-12** — Idle reuse: before a spawn builds a new creep, an idle or
+  recycling creep of a compatible role can take the job when part counts,
+  boosts, and TTL (plains travel included) match. Defense, squads, and
+  operations are not taken. The list is a heap registry, not a scan of
+  every creep. `creep.memory._reuseTo` walks a reassigned creep to the job
+  room.
 
 ---
 

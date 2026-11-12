@@ -47,6 +47,7 @@ const {
 } = require('spawnFlow');
 const {isOptionalSiegeBoost} = require('bodySiegeBoosts');
 const {hasLiveHubManager, haulerEnergyStructures} = require('spawnHub');
+const {noteIdle, expireIdle, clearIdle, noteRecycling} = require('idleReuse');
 
 const exitTileCache = {};
 
@@ -732,6 +733,15 @@ Object.defineProperty(Creep.prototype, "idle", {
             (this.ticksToLive >= 1485 || this.hasActiveBodyparts(CLAIM)) ||
             (hostiles && hostiles.length) ||
             (INTEL[this.room.name] && INTEL[this.room.name].threatLevel)) {
+            // A timer that simply ran out can be refreshed by the role this
+            // tick. Hostiles, a fresh spawn, or a claim part drop the listing.
+            if (heap.idle <= now && this.ticksToLive < 1485
+                && !(hostiles && hostiles.length)
+                && !(INTEL[this.room.name] && INTEL[this.room.name].threatLevel)) {
+                expireIdle(this);
+            } else {
+                clearIdle(this);
+            }
             delete heap.idle;
             delete heap.idleSet;
             return 0;
@@ -750,6 +760,7 @@ Object.defineProperty(Creep.prototype, "idle", {
         // 0-MOVE off a work tile must keep running so they can request a tow.
         // idleFor used to park them on the spawn apron and block eggs.
         if (!this.className && !this.hasActiveBodyparts(MOVE) && !isIdleParked(this)) {
+            clearIdle(this);
             delete heap.idle;
             delete heap.idleSet;
             return 0;
@@ -788,6 +799,7 @@ Object.defineProperty(Creep.prototype, "idle", {
                 (!stayForHarvest && (this.pos.checkForRoad() || this.pos.checkForContainer() || nearSource))) {
                 // 0-MOVE and not on a work tile: keep the role running so they can be towed.
                 if (noMove) {
+                    clearIdle(this);
                     delete heap.idle;
                     delete heap.idleSet;
                     return 0;
@@ -809,8 +821,13 @@ Object.defineProperty(Creep.prototype, "idle", {
     },
     set: function (val) {
         const heap = creepIdleState(this);
-        if (!val) delete heap.idle;
-        else heap.idle = val;
+        if (!val) {
+            clearIdle(this);
+            delete heap.idle;
+            return;
+        }
+        noteIdle(this);
+        heap.idle = val;
     }
 });
 
@@ -836,6 +853,7 @@ Creep.prototype.idleFor = function (ticks = 0) {
         delete heap.idleSet;
     } else {
         const heap = creepIdleState(this);
+        clearIdle(this);
         delete heap.idle;
         delete heap.idleSet;
     }
@@ -2999,6 +3017,7 @@ Creep.prototype.recycleCreep = function () {
     this.clearBoostLabs();
     if (!this.hasActiveBodyparts(MOVE) && !MY_ROOMS.includes(this.room.name)) return this.suicide();
     this.memory.recycling = true;
+    noteRecycling(this);
     this.memory.onContainer = undefined;
     if (this.memory.other) this.memory.other.stationary = undefined;
     // Clear claim-TTL abort so pathing home is not blocked by applyClaimRouting.
