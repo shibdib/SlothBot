@@ -7,7 +7,8 @@
 const spawnState = require('spawnState');
 const {getFlowContext, usableEnergyState} = require('spawnFlow');
 const {getCreepCount, creepExpiringSoon, haulerCarryCapacity, getColonyRemoteCreepScan} = require('spawnCounts');
-const {queueCreepIfNeeded, queueCreep, clearOpQueueRole} = require('spawnQueue');
+const {queueCreepIfNeeded, queueCreep, clearOpQueueRole, clearRoomRoleQueue} = require('spawnQueue');
+const lowPower = require('module.lowPower');
 const {
     routeHasBuiltRoads,
     remoteSourcePadBuilt,
@@ -1312,6 +1313,10 @@ function remoteCreepQueue(room) {
     // E57s11 with remote pads full and rh0 while home rebuilt.
     if (roomInSpawnRecovery(room)) {
         if (!spawnState.throttleReady(spawnState.remoteTick, room.name, spawnState.REMOTE_INTERVAL)) return;
+        if (lowPower.isOn(room)) {
+            clearRoomRoleQueue(room.name, 'remoteHauler');
+            return;
+        }
         handleRemoteHaulers(room);
         return;
     }
@@ -1443,12 +1448,16 @@ function remoteCreepQueue(room) {
     noteSpent('rq.pr', room, t);
 
     t = Game.cpu.getUsed();
-    handleRemoteHarvesters(room);
+    // A full room does not replace the fleet that would walk energy into it.
+    // Reservers, builders, and source-keeper guards above this line still queue.
+    if (lowPower.isOn(room)) {
+        clearRoomRoleQueue(room.name, 'remoteHarvester');
+        clearRoomRoleQueue(room.name, 'remoteHauler');
+    } else {
+        handleRemoteHarvesters(room);
+        handleRemoteHaulers(room);
+    }
     noteSpent('rq.rh', room, t);
-
-    t = Game.cpu.getUsed();
-    handleRemoteHaulers(room);
-    noteSpent('rq.ha', room, t);
 
     t = Game.cpu.getUsed();
     handleRemoteBuilder(room);
