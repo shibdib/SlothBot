@@ -91,6 +91,9 @@ function blank(op) {
         fail: '',
         failN: 0,
         abort: '',
+        tile: '',
+        tileDmg: 0,
+        ret: '',
         seen: 0,
     };
 }
@@ -110,6 +113,9 @@ function copyRow(row) {
     out.fail = row.fail || '';
     out.failN = row.failN || 0;
     out.abort = row.abort || '';
+    out.tile = row.tile || '';
+    out.tileDmg = row.tileDmg || 0;
+    out.ret = row.ret || '';
     out.seen = row.seen || 0;
     if (row.idle) {
         out.idle = {};
@@ -334,6 +340,18 @@ function bodyFailCount(dest) {
     return (row && row.failN) || 0;
 }
 
+function noteTile(dest, op, tile) {
+    if (!dest || !tile) return;
+    const row = ensure(dest, op);
+    if (!row) return;
+    const key = tile.x + ',' + tile.y;
+    if (row.tile === key && row.tileDmg === (tile.dmg || 0) && row.ret === (tile.ret || '')) return;
+    row.tile = key;
+    row.tileDmg = tile.dmg || 0;
+    row.ret = tile.ret || '';
+    touch(true);
+}
+
 function noteAbort(dest, op, reason) {
     if (!dest || !reason) return;
     const row = ensure(dest, op);
@@ -400,6 +418,9 @@ function present(row) {
     put('fail', row.fail);
     put('failN', row.failN);
     put('abort', row.abort);
+    put('tile', row.tile);
+    put('tileDmg', row.tileDmg);
+    put('ret', row.ret);
     if (row.idle) {
         const idle = {};
         let m = 0;
@@ -456,6 +477,7 @@ module.exports = {
     noteBodyFail,
     bodyFailCount,
     noteAbort,
+    noteTile,
     noteFormed,
     noteLaunch,
     noteArrival,

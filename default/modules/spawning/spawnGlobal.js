@@ -72,6 +72,10 @@ function clearRoomDenialCombatQueue(key) {
 }
 
 function siegeWaveReady(key, operation, loadout, waitFor) {
+    try {
+        require('siegeTile').remember(key, 0);
+    } catch (e) { /* vision can wait */
+    }
     let ready = true;
     try {
         ready = require('siegeReserve').readyToQueue(key, loadout, waitFor);
