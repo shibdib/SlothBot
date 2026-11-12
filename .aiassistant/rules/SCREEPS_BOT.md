@@ -180,9 +180,18 @@ Before a spawn spends energy on a new body, it can hand the job to an idle creep
 
 Combination of tower focus, rampart planning, and active defensive creeps (`role.defender.js` style). Proper threat
 response and safe mode usage. Towers keep a 25-tick edge-dancer history and skip a border creep that keeps
-stepping out, unless the volley kills them before they leave or they are on a structure. Safe mode scores each
-tower's real falloff against the threats. While safe mode is up, rampart targets rise by what half the surplus
-energy can repair, and the operating reserve is left alone.
+stepping out, unless the volley kills them before they leave or they are on a structure. When several
+hostiles are in the room, non-kill scores get ±10% noise and a target whose hits are falling stays
+sticky for a few ticks. A player whose healers top someone else first is remembered in `Memory._hf`,
+and those full healers are focused. Towers above 650 energy sometimes split a short bait volley when
+the current target is not losing hits. A kill shot skips the noise, the sticky target, and the bait.
+Safe mode scores each tower's real falloff against the threats. While safe mode is up, rampart targets
+rise by what half the surplus energy can repair, and the operating reserve is left alone. While hostiles
+are in the room, ramparts record hits lost (`room.memory._rp`, sampled every 10 ticks). Wallers then
+prefer dug ramparts, weak tower coverage, and tiles by an exit, once the seal is above the safe floor.
+A rampart that has lost more than 50k hits gets one extra rampart on a buildable tile closer to storage.
+A nuke's blast is repaired to 10M on the impact tile and 5M within range 2, plus decay until impact
+and a margin when nukes stack. Wallers are spawned toward those tiles before impact.
 
 ### Combat (Duo & Quad)
 
@@ -235,6 +244,13 @@ expensive operations in frequently called code.
 - `Memory.rooms[roomName]` — room state, sources, defense status, threats
 - `room.memory._ed` / `_edT` — confirmed edge-dancer creep ids (comma-separated) and the tick that list was
   saved. The 25-tick presence bitmask stays on the room heap. Expired on the next hostile tick.
+- `Memory._hf` — username → 0..1. Share of melee heals that player's healers put on someone else
+  while they were full, instead of on themselves. Invaders are not stored. At 0.75 or above, towers
+  add a flat bonus to that player's full healers when another hostile is in range 3.
+- `room.memory._rp` — rampart id → `[hitsLost, tick, placed]`. Hits lost while hostiles are in the
+  room. Drops of 300 or less (decay) and 1M or more (a nuke landing) are ignored. `placed` is 1
+  after one inner rampart has been queued. Entries older than 20000 ticks are dropped. The hit
+  snapshot itself stays on the room heap and is cleared when the hostiles leave.
 - `room.memory.colonyProfile` — `{role, hull, hostileHops, pressure, launchEligible, forced, tick}`
 - `room.memory.forceRole` — optional sticky override (`core`/`frontier`/`launch`/`outpost`)
 - `Memory._banker.marketHub` — single market-desk room name (a core when any core exists)
@@ -708,6 +724,19 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   an energy price on a second hauler. Segment 30 reports `cpu.remoteBudget`,
   `cpu.remoteCpu`, and `cpu.yieldPerCPU`. `Memory._cpuDrop` and `cpuOverage`
   still cut when the bucket is already falling.
+- **2026-11-12** — Tower focus is no longer a pure sort when more than one hostile is in the
+  room. Non-kill scores move ±10%. A target whose hits are falling stays selected unless
+  another score is 25% higher or a volley kills this tick. `Memory._hf` learns, per player,
+  whether their healers top someone else first, and those full healers are focused. Towers
+  with more than 650 energy can fire a 4-tick bait volley when the current target is not
+  losing hits; a kill shot is never baited and is never noised. While hostiles are present,
+  ramparts record hits lost every 10 ticks (`room.memory._rp`). Wallers rank dug ramparts,
+  weak tower coverage, and exit tiles above a quiet barrier once the seal is past the safe
+  floor. Losing more than 50k hits queues one rampart on a buildable tile closer to storage.
+  Blast tiles repair to 10M on the impact and 5M within range 2, plus decay until landing
+  and a stacked-nuke margin (100k per extra nuke, or 1% of current hits when that is larger).
+  Within 30k ticks of impact, wallers are sent at the short tiles and spawned ahead of
+  ordinary economy work.
 
 ---
 
