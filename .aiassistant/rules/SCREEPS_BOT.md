@@ -295,6 +295,18 @@ expensive operations in frequently called code.
   and the segment 30 stats tick. A global reset in a skipped gap reloads the
   last saved string. Null fields on `room.memory.plan` are dropped; the layer
   objects stay. Segments 30–32 are not part of this.
+- `room.memory.breachEvac` — tick a breach evacuation started. Set when a
+  player is on a damaged spawn, storage, or terminal and the room has no
+  safe-mode charge, or when a nuke inside 1500 ticks will crack one of
+  those structures. Cleared when safe mode is up (player breach), the nuke
+  is tanked or gone, or the contact has been quiet for 150 ticks.
+- `room.memory._brCreep` / `creep.memory.breachLoad` — the carry creep
+  loading storage onto the terminal while `breachEvac` is set and no hub
+  manager is alive. The hub manager does that load itself when it is up.
+- `room.memory._smCreep` / `creep.memory.safeModeJob` — one carry creep is
+  walking ghodium to the controller until `safeModeAvailable` is 2.
+  `creep.memory.safemodeCheck` is set with the job so the one-tick remote
+  hauler attempt does not start a second withdraw.
 - Creep names — `{rolePrefix}{rcl}{100-999}` (unique 3-char role codes in `ROLE_NAME_PREFIX`; not operation). Collision
   retry in `generateCreepName`.
 - Squad/memory coordination for duos and quads
@@ -636,6 +648,16 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   `Memory._haul` is lifted once and deleted. Room plans drop null fields.
   The path-cache sweep uses the 250-tick TTL instead of 50. Dead move state
   leaves the heap with the creep sweep. Segments 30–32 are unchanged.
+- **2026-11-12** — Breach evacuation and safe-mode stocking. A room with no
+  safe-mode charge ships terminal cargo to the fullest safe core when a
+  player is on a damaged spawn, storage, or terminal. A nuke inside 1500
+  ticks does the same when the rampart on that structure cannot absorb it
+  (10M on the impact tile, 5M inside range 2); an active safe mode does not
+  cancel the nuke send. 10k energy stays. One carry creep loads the terminal
+  when the hub manager is down. Separately, one hauler holds a job until
+  `generateSafeMode` lands and the room has 2 charges. The old remote-hauler
+  check set `safemodeCheck` and acted for a single tick, so the walk never
+  finished. Both stay off the hot path until a room actually needs them.
 
 ---
 
