@@ -16,6 +16,7 @@ const {
     POWER_STOCK_TARGET,
     POWER_STOCK_RESUME,
 } = require('spawnFlow');
+const {planPowerAttackers, farBankTooSmall, POWER_FRESH_RANGE, POWER_FAR_MIN_AMOUNT} = require('powerPlan');
 
 const POWER_MAX_RANGE = 12;
 const POWER_MIN_AMOUNT = 1000;
@@ -36,6 +37,8 @@ const POWER_BOOST_MINERAL = typeof LAB_BOOST_MINERAL !== 'undefined' ? LAB_BOOST
 const POWER_BOOST_FACTORS = [4, 3, 2];
 // 50-part attacker (150t) + 2× 40-part healers on 2–3 RCL8 spawns, then
 // attackers idle at home until two healers exist (role.powerAttacker).
+// Squad size is the fewest of those bodies that finish before decay
+// (powerPlan), not one attacker per open tile.
 const POWER_TEAM_SPAWN = 250;
 let powerBoostCache = {tick: -1, mult: 1};
 // Same as replacementLeadTime: linear ignores the walk from spawn to exit.
@@ -183,26 +186,34 @@ function powerOriginSkipReason() {
     return `no RCL8 within ${POWER_MAX_RANGE} rooms`;
 }
 
-function powerAttackersFor(r) {
-    return Math.min(Math.max(1, r.powerSpace || 1), POWER_MAX_ATTACKERS);
-}
-
 function powerTravelTicks(linear) {
     return (linear + POWER_EXIT_HOP) * POWER_TRAVEL_PER_ROOM;
 }
 
-function powerTimeNeeded(r, linear) {
+function powerAttackersFor(r, linear) {
     const hits = r.powerHits != null ? r.powerHits : POWER_BANK_MAX_HITS;
-    const attackers = powerAttackersFor(r);
-    const dps = attackers * powerAttackDps();
-    const travel = powerTravelTicks(linear);
-    const mineTicks = Math.ceil(hits / dps);
-    // One unboosted life after travel is 750*(1500-travel) ≈ 0.8–1.1M, so a
-    // full 2M bank always needs a replacement wave. Expire-replace overlaps
-    // that wave, so calendar melee is hits/dps, not hits/dps + 1500.
-    const ttlOnSite = CREEP_LIFE_TIME - POWER_TEAM_SPAWN - travel;
-    if (ttlOnSite < 400) return Infinity;
-    return POWER_TEAM_SPAWN + travel + mineTicks;
+    return planPowerAttackers({
+        hits,
+        ticksLeft: (r.power || 0) - Game.time,
+        linear: linear || 0,
+        dpsEach: powerAttackDps(),
+        space: r.powerSpace,
+        creepLife: typeof CREEP_LIFE_TIME !== 'undefined' ? CREEP_LIFE_TIME : 1500,
+        spawnTicks: POWER_TEAM_SPAWN,
+        travelPerRoom: POWER_TRAVEL_PER_ROOM,
+        exitHop: POWER_EXIT_HOP,
+        minOnSite: 400,
+        maxAttackers: POWER_MAX_ATTACKERS,
+    });
+}
+
+function powerTimeNeeded(r, linear) {
+    const attackers = powerAttackersFor(r, linear);
+    if (!attackers) return Infinity;
+    const hits = r.powerHits != null ? r.powerHits : POWER_BANK_MAX_HITS;
+    // Expire-replace overlaps the next wave, so calendar melee is hits/dps,
+    // not one life. powerAttackersFor already picked the smallest n that fits.
+    return POWER_TEAM_SPAWN + powerTravelTicks(linear) + Math.ceil(hits / (attackers * powerAttackDps()));
 }
 
 function isUncontestedPowerBank(r) {
@@ -242,19 +253,26 @@ function powerBankSkipReason(rName, r, cache) {
     if (r.powerSpace != null && r.powerSpace < POWER_MIN_SPACE) return `space ${r.powerSpace}`;
     const origin = closestPowerOrigin(rName);
     if (!origin) return powerOriginSkipReason();
+    if (farBankTooSmall(r.powerAmount, origin.linear)) {
+        return `amount ${r.powerAmount} < ${POWER_FAR_MIN_AMOUNT} past ${POWER_FRESH_RANGE} rooms`;
+    }
     const left = r.power - Game.time;
+    const attackers = powerAttackersFor(r, origin.linear);
+    if (!attackers) {
+        return `no squad fits ttl ${left} (${origin.linear} rooms, ${r.powerSpace || 1} tiles, x${powerBoostMultiplier()})`;
+    }
     const need = powerTimeNeeded(r, origin.linear);
     if (left < need) {
-        return `ttl ${left} < ${need} (${origin.linear} rooms, ${powerAttackersFor(r)} atk x${powerBoostMultiplier()}, ${r.powerAmount || '?'} power)`;
+        return `ttl ${left} < ${need} (${origin.linear} rooms, ${attackers} atk x${powerBoostMultiplier()}, ${r.powerAmount || '?'} power)`;
     }
     return null;
 }
 
-function planPowerTeam(r) {
-    // One 25-ATTACK body is 750 DPS unboosted, 3000 at T3. After travel an
-    // unboosted life is well under 2M hits, so never drop to a lone attacker
-    // just because the bank has TTL left.
-    const attackers = powerAttackersFor(r);
+function planPowerTeam(r, linear) {
+    // Fewest 25-ATTACK bodies that finish before decay at the stocked boost.
+    // Two healers spawn per attacker. Open tiles still cap the squad at 3.
+    const attackers = powerAttackersFor(r, linear);
+    if (!attackers) return null;
     const haulers = Math.max(1, Math.ceil((r.powerAmount || POWER_MIN_AMOUNT) / POWER_HAULER_CARRY));
     return {attackers, haulers};
 }
@@ -312,15 +330,18 @@ function auxiliaryOperations() {
         candidates.sort((a, b) => a.score - b.score);
         const take = Math.min(slots, candidates.length);
         for (let i = 0; i < take; i++) {
-            const {r, rName} = candidates[i];
-            const team = planPowerTeam(r);
+            const {r, rName, linear} = candidates[i];
+            const team = planPowerTeam(r, linear);
+            if (!team) continue;
             const previous = cache[rName];
             cache[rName] = {
                 tick: Game.time,
                 type: 'power',
                 level: 1,
                 priority: PRIORITIES.urgent,
-                space: team.attackers,
+                // Open tiles. Healers step off a bank seat when this is > 1.
+                space: Math.max(1, r.powerSpace || 1),
+                attackers: team.attackers,
                 powerAmount: r.powerAmount,
                 haulers: team.haulers,
                 optionalBoosts: [ATTACK, HEAL],
