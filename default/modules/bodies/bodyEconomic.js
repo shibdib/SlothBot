@@ -20,6 +20,7 @@ const {
     roomNeedsRcl3StructureDump,
 } = require('bodyHelpers');
 const {getRegenSourceOperatorForRoom} = require('powerSpec');
+const harvestCpu = require('harvestCpu');
 const {
     ENERGY_ACCRUAL_FLOOR,
     upgraderFeedWorkCap,
@@ -559,23 +560,94 @@ function buildUpgrader(gen) {
     return {work, carry, move, halfMove};
 }
 
-function harvestWorkParts(room) {
-    const baseSaturation = Math.ceil(SOURCE_ENERGY_CAPACITY / (HARVEST_POWER * ENERGY_REGEN_TIME));
-    if (!room) return baseSaturation;
-    const leftover = ((room.controller && room.controller.level) || room.level || 0) >= 7 ? 1 : 0;
+function sourceEnergyForRoom(room) {
+    let energy = typeof SOURCE_ENERGY_CAPACITY === 'number' ? SOURCE_ENERGY_CAPACITY : 3000;
+    if (!room) return energy;
     const powerCreep = getRegenSourceOperatorForRoom(room.name);
     const regen = powerCreep && powerCreep.powers && powerCreep.powers[PWR_REGEN_SOURCE];
     const effectTable = (typeof POWER_INFO !== 'undefined' && POWER_INFO[PWR_REGEN_SOURCE] && POWER_INFO[PWR_REGEN_SOURCE].effect) || [];
     const effect = regen && regen.level && effectTable[regen.level - 1];
-    if (effect) {
-        const extra = effect * (ENERGY_REGEN_TIME / 15);
-        return Math.ceil((SOURCE_ENERGY_CAPACITY + extra) / (HARVEST_POWER * ENERGY_REGEN_TIME)) + leftover;
+    if (effect) energy += effect * (ENERGY_REGEN_TIME / 15);
+    return energy;
+}
+
+function saturationWorkParts(room) {
+    const energy = sourceEnergyForRoom(room);
+    const power = typeof HARVEST_POWER === 'number' ? HARVEST_POWER : 2;
+    const period = typeof ENERGY_REGEN_TIME === 'number' ? ENERGY_REGEN_TIME : 300;
+    const base = Math.ceil(energy / (power * period));
+    const level = room ? ((room.controller && room.controller.level) || room.level || 0) : 0;
+    return base + (level >= 7 ? 1 : 0);
+}
+
+function liveYieldPerCpu() {
+    try {
+        return require('remoteBudget').yieldPerCpu() || 0;
+    } catch (e) {
+        return 0;
     }
-    return baseSaturation + leftover;
+}
+
+function homeSourceBuffer(room, sourceId) {
+    if (!room || !sourceId || typeof Game === 'undefined' || !Game.getObjectById) return 0;
+    const source = Game.getObjectById(sourceId);
+    if (!source) return 0;
+    let buffer = 0;
+    let container = null;
+    const cid = source.memory && (source.memory.container || source.memory.containerID);
+    if (cid) container = Game.getObjectById(cid);
+    if (!container) {
+        try { container = require('planUtils').resolveSourceContainer(source, room); } catch (e) { container = null; }
+    }
+    if (container && container.hits && container.structureType === STRUCTURE_CONTAINER) {
+        const cap = container.store && container.store.getCapacity && container.store.getCapacity(RESOURCE_ENERGY);
+        buffer += cap > 0 ? cap : ((typeof CONTAINER_CAPACITY === 'number' && CONTAINER_CAPACITY) || 2000);
+    }
+    const linkId = source.memory && source.memory.link;
+    if (linkId && (!room.memory || linkId !== room.memory.hubLink)) {
+        const link = Game.getObjectById(linkId);
+        if (link && link.structureType === STRUCTURE_LINK) {
+            const cap = link.store && link.store.getCapacity && link.store.getCapacity(RESOURCE_ENERGY);
+            buffer += cap > 0 ? cap : ((typeof LINK_CAPACITY === 'number' && LINK_CAPACITY) || 800);
+        }
+    }
+    return buffer;
+}
+
+/**
+ * WORK parts for a home miner. With a link or container, size above the
+ * continuous floor so the source empties in a burst. Haul rate stays on
+ * saturationWorkParts — the buffer holds the peak, haulers move the average.
+ */
+function harvestWorkParts(room, opts) {
+    const floor = saturationWorkParts(room);
+    const o = opts || {};
+    if (!room) return floor;
+    const yieldPerCpu = o.yieldPerCpu > 0 ? o.yieldPerCpu : liveYieldPerCpu();
+    const energy = o.sourceEnergy > 0 ? o.sourceEnergy : sourceEnergyForRoom(room);
+    const buffer = o.bufferEnergy > 0 ? o.bufferEnergy : 0;
+    if (o.requireBuffer && !(buffer > 0)) return Math.min(floor, o.maxWork > 0 ? o.maxWork : floor);
+    const moveRatio = o.stationary ? 0 : (o.halfMove ? 0.5 : 1);
+    const costPerWork = BODYPART_COST[WORK] + BODYPART_COST[MOVE] * moveRatio;
+    const cap = buffer > 0 ? harvestCpu.bufferWorkCap(energy, buffer, HARVEST_POWER, ENERGY_REGEN_TIME) : 0;
+    let maxWork = o.maxWork > 0 ? o.maxWork : 0;
+    // A cap under the continuous floor would leave energy in the source.
+    if (cap >= floor) maxWork = maxWork > 0 ? Math.min(maxWork, cap) : cap;
+    return harvestCpu.burstWorkParts({
+        yieldPerCpu: yieldPerCpu,
+        sourceEnergy: energy,
+        costPerWork: costPerWork,
+        harvestPower: HARVEST_POWER,
+        regenTime: ENERGY_REGEN_TIME,
+        life: typeof CREEP_LIFE_TIME === 'number' ? CREEP_LIFE_TIME : 1500,
+        travelTicks: o.stationary ? 0 : 50,
+        floor: floor,
+        maxWork: maxWork,
+    });
 }
 
 function shuttleHarvestRate(room) {
-    return harvestWorkParts(room) * HARVEST_POWER;
+    return saturationWorkParts(room) * HARVEST_POWER;
 }
 
 function shuttleCarryTarget(harvestRate, distToHub) {
@@ -688,10 +760,41 @@ function buildStationaryHarvester(gen) {
     if (recovery || gen.room.level < 2) {
         return {work: maxWork, carry: 1, move};
     }
-    const baseSaturation = Math.ceil(SOURCE_ENERGY_CAPACITY / (HARVEST_POWER * ENERGY_REGEN_TIME));
-    let work = Math.min(harvestWorkParts(gen.room), maxWork);
-    work = Math.min(Math.max(baseSaturation, work), maxWork);
-    return {work, carry: 1, move};
+    const floor = saturationWorkParts(gen.room);
+    if (walk) {
+        return {work: Math.max(1, Math.min(floor, maxWork)), carry: 1, move};
+    }
+    const sourceEnergy = sourceEnergyForRoom(gen.room);
+    const buffer = homeSourceBuffer(gen.room, sourceId);
+    const yieldPerCpu = liveYieldPerCpu();
+    let carry = 1;
+    if (buffer > 0 && yieldPerCpu > 0) {
+        carry = harvestCpu.transferCarryParts({
+            yieldPerCpu: yieldPerCpu,
+            sourceEnergy: sourceEnergy,
+            moveRatio: 0,
+            life: typeof CREEP_LIFE_TIME === 'number' ? CREEP_LIFE_TIME : 1500,
+            maxCarry: 6,
+        });
+    }
+    let affordable = Math.floor((gen.energyAmount - BODYPART_COST[CARRY] * carry) / BODYPART_COST[WORK]);
+    if (!(affordable >= 1)) {
+        carry = 1;
+        affordable = maxWork;
+    }
+    const work = harvestWorkParts(gen.room, {
+        stationary: true,
+        yieldPerCpu: yieldPerCpu,
+        sourceEnergy: sourceEnergy,
+        bufferEnergy: buffer,
+        requireBuffer: true,
+        maxWork: affordable,
+    });
+    const sized = Math.max(1, Math.min(work, affordable));
+    // 0-MOVE only when a live truck can pull this body. A 15W burst is heavier
+    // than the 5W body the pad swap was built for; otherwise it walks.
+    const moveOut = roomCanTowWeight(gen.room, sized + carry) ? 0 : 1;
+    return {work: sized, carry, move: moveOut};
 }
 
 // 16 CARRY empties a full hub link in one withdraw. Extra parts do not

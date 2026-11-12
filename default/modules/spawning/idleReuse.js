@@ -47,9 +47,12 @@ const PART_BOOST_KEYS = {
 // still exact, so a small hauler cannot take a larger remote body.
 // Upgraders and lab techs are left out: a short empty-link or empty-lab
 // stretch would steal the creep that RCL and boosts still need.
+// Remote miners and remote haulers are sized from yieldPerCPU. A colony
+// hauler is not that body, so it cannot fill a remote haul.
 const ACCEPT = {
     hauler: ['hauler'],
-    remoteHauler: ['remoteHauler', 'hauler'],
+    remoteHauler: ['remoteHauler'],
+    remoteHarvester: ['remoteHarvester'],
     shuttle: ['shuttle'],
     drone: ['drone'],
     waller: ['waller'],
@@ -59,6 +62,15 @@ const ACCEPT = {
     fuelTruck: ['fuelTruck', 'hauler'],
     miscHauler: ['miscHauler', 'hauler'],
     thoriumHauler: ['thoriumHauler', 'hauler'],
+};
+
+// Bodies whose part counts come from yieldPerCPU. A live source assignment
+// is the burst: the miner sleeps until regen, and the hauler waits on the
+// pad. That idle is the job, not a spare creep.
+const YIELD_SIZED = {
+    remoteHarvester: 1,
+    remoteHauler: 1,
+    stationaryHarvester: 1,
 };
 
 // Defense, squads, and creeps pinned to a tile. Not donors, and rejected
@@ -387,6 +399,14 @@ function sustained(creep, now) {
     return now - creep.idleSince >= IDLE_SUSTAIN;
 }
 
+function yieldSourceLocked(creep, request) {
+    if (!creep || !request) return false;
+    if (YIELD_SIZED[request.role] && creep.role !== request.role) return true;
+    if (!YIELD_SIZED[creep.role]) return false;
+    if (creep.recycling) return false;
+    return !!(creep.assignment);
+}
+
 function alreadyFills(creep, request) {
     if (creep.recycling) return false;
     if (creep.role !== request.role) return false;
@@ -411,6 +431,7 @@ function pickIdleCreep(candidates, request) {
         const creep = candidates[i];
         if (!creep || dutyBlocks(creep)) continue;
         if (!roleCompatible(creep.role, request.role)) continue;
+        if (yieldSourceLocked(creep, request)) continue;
         if (!sustained(creep, now)) continue;
         if (alreadyFills(creep, request)) continue;
         if (!bodyMatches(creep.body, request.body, request.neededBoosts, request.miscBoosts)) continue;
@@ -616,6 +637,7 @@ module.exports = {
     roomDistance,
     roleCompatible,
     dutyBlocks,
+    yieldSourceLocked,
     pickIdleCreep,
     tryReassignIdle,
     noteIdle,

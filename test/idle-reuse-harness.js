@@ -7,6 +7,7 @@
 'use strict';
 
 const idle = require('../default/modules/spawning/idleReuse');
+const harvest = require('../default/modules/harvestCpu');
 
 let failed = 0;
 function assert(cond, msg) {
@@ -262,14 +263,116 @@ assert(!pick(null, {military: true}), 'a military spawn does not take an idle ha
 assert(!pick(null, {operation: 'roomDenial'}), 'an operation spawn does not take an idle hauler');
 assert(!pick(null, {squad: true}), 'a waitFor wave is spawned, not filled from the idle list');
 assert(!pick({role: 'drone'}), 'a drone is not a hauler');
-assert(pick(
+assert(!pick(
     {role: 'hauler'},
     {role: 'remoteHauler', destination: 'E11N10', jobRoom: 'E11N10'}
-), 'an idle hauler can take a remote haul when the body matches');
+), 'a colony hauler is not the yield-sized remote haul body');
 assert(!pick(
-    {role: 'hauler', body: parts([['carry', 2], ['move', 2]])},
-    {role: 'remoteHauler', destination: 'E11N10', jobRoom: 'E11N10', body: haulerBody(5, 5)}
-), 'compatible role still requires the same part counts');
+    {role: 'remoteHauler', body: parts([['carry', 2], ['move', 2]])},
+    {role: 'remoteHauler', destination: 'E11N10', jobRoom: 'E11N10', body: haulerBody(5, 5), assignment: ''}
+), 'a remote hauler still needs the same part counts');
+
+// yieldPerCPU sizes the miner and the haul carry. The continuous floor is
+// not that body, and a creep still assigned to a source is in its burst sleep.
+const burstWork = harvest.burstWorkParts({
+    yieldPerCpu: 15,
+    sourceEnergy: 3000,
+    costPerWork: 100,
+    floor: 6,
+    harvestPower: 2,
+    regenTime: 300,
+    life: 1500,
+});
+const haulCarry = harvest.transferCarryParts({
+    yieldPerCpu: 15,
+    sourceEnergy: 3000,
+    moveRatio: 1,
+    life: 1500,
+    maxCarry: 32,
+});
+assert(burstWork === 15, 'the harness sizes the same 15 WORK miner yield 15 spawns');
+assert(haulCarry > 1, 'yield 15 grows haul carry past one part, got ' + haulCarry);
+
+function repeatPart(type, n) {
+    const body = [];
+    for (let i = 0; i < n; i++) body.push(type);
+    return body;
+}
+const burstMiner = repeatPart('work', burstWork).concat(['carry'], repeatPart('move', burstWork));
+const floorMiner = repeatPart('work', 6).concat(['carry'], repeatPart('move', 6));
+const minerJob = {
+    role: 'remoteHarvester',
+    body: burstMiner,
+    destination: 'E12N10',
+    jobRoom: 'E12N10',
+    assignment: 'src-new',
+    colony: 'E10N10',
+};
+assert(!pick({
+    role: 'remoteHarvester',
+    body: parts([['work', 6], ['carry', 1], ['move', 6]]),
+    recycling: true,
+    idleUntil: 0,
+    idleSince: 0,
+    assignment: 'src-old',
+    ticksToLive: 1200,
+}, minerJob), 'a continuous-floor miner does not fill a yield-sized miner job');
+assert(parts([['work', 6], ['carry', 1], ['move', 6]]).length === floorMiner.length, 'floor body is 6 WORK');
+assert(pick({
+    role: 'remoteHarvester',
+    body: parts([['work', burstWork], ['carry', 1], ['move', burstWork]]),
+    recycling: true,
+    idleUntil: 0,
+    idleSince: 0,
+    assignment: 'src-dropped',
+    roomName: 'E11N10',
+    ticksToLive: 800,
+}, minerJob), 'a recycling miner with the yield body takes the new source');
+assert(!pick({
+    role: 'remoteHarvester',
+    body: parts([['work', burstWork], ['carry', 1], ['move', burstWork]]),
+    recycling: false,
+    assignment: 'src-live',
+    roomName: 'E11N10',
+    ticksToLive: 1200,
+}, minerJob), 'a miner sleeping on its source is not reused');
+
+const haulBody = repeatPart('carry', haulCarry).concat(repeatPart('move', haulCarry));
+const haulJob = {
+    role: 'remoteHauler',
+    body: haulBody,
+    destination: 'E12N10',
+    jobRoom: 'E12N10',
+    assignment: 'src-new',
+    colony: 'E10N10',
+};
+assert(!pick({
+    role: 'remoteHauler',
+    body: parts([['carry', 1], ['move', 1]]),
+    recycling: true,
+    idleUntil: 0,
+    idleSince: 0,
+    ticksToLive: 1200,
+    roomName: 'E11N10',
+}, haulJob), 'one CARRY does not fill the yield-sized haul');
+assert(pick({
+    role: 'remoteHauler',
+    body: parts([['carry', haulCarry], ['move', haulCarry]]),
+    recycling: true,
+    idleUntil: 0,
+    idleSince: 0,
+    assignment: 'src-dropped',
+    roomName: 'E11N10',
+    ticksToLive: 900,
+}, haulJob), 'a recycling hauler with the yield carry takes the new source');
+assert(!pick({
+    role: 'remoteHauler',
+    body: parts([['carry', haulCarry], ['move', haulCarry]]),
+    recycling: false,
+    assignment: 'src-live',
+    roomName: 'E11N10',
+    ticksToLive: 1200,
+}, haulJob), 'a remote hauler waiting on its pad stays with that source');
 
 // Closest body wins. Same distance prefers one that is already recycling.
 const near = candidate({name: 'near', roomName: 'E10N10', ticksToLive: 400});

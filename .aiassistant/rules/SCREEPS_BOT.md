@@ -174,7 +174,7 @@ Prioritize upgrading once basic defense and economy are functional. Avoid over-b
 
 Dynamic spawning driven by colony needs. Role-specific body compositions.
 
-Before a spawn spends energy on a new body, it can hand the job to an idle creep of a compatible role. The body must match (live part counts and boosts, including tier) and `ticksToLive` must cover the plains trip plus time to work. Donors are haulers (a same-body hauler may take a remote, fuel, or thorium haul), shuttles, drones, builders, wallers, and mineral harvesters. Defense, squads, operations, upgraders, and lab techs are never taken. A 5-tick pause between loads is not idle; the creep has to have been idle for 25 ticks, or be on its way to recycle. The idle list lives on the heap and is updated from `idleFor` / `recycleCreep`, so a spawn request does not scan `Game.creeps`. `creep.memory._reuseTo` is set only while that creep still has to walk to the job room, then deleted.
+Before a spawn spends energy on a new body, it can hand the job to an idle creep of a compatible role. The body must match (live part counts and boosts, including tier) and `ticksToLive` must cover the plains trip plus time to work. Donors are haulers, remote haulers, remote harvesters, shuttles, drones, builders, wallers, and mineral harvesters. A colony hauler does not fill a remote haul: that body is sized from `yieldPerCPU`. A miner or remote hauler that still has a source assignment stays there, including the burst sleep between refills. A recycling one can take a new job only when its part counts match the body that yield would spawn. Defense, squads, operations, upgraders, lab techs, and stationary harvesters are never taken. A 5-tick pause between loads is not idle; the creep has to have been idle for 25 ticks, or be on its way to recycle. The idle list lives on the heap and is updated from `idleFor` / `recycleCreep`, so a spawn request does not scan `Game.creeps`. `creep.memory._reuseTo` is set only while that creep still has to walk to the job room, then deleted.
 
 ### Defense
 
@@ -256,6 +256,9 @@ expensive operations in frequently called code.
   repaths, live matrix clones, in-range arrivals, fixed-haul hits /
   invalidations (`hauledPathHits`, `hauledPathInvalidations`), and squad
   attack matrix builds (`towerMatrix`, `breachMatrix`). No extra getUsed.
+  `cpu.remoteBudget`, `cpu.remoteCpu`, and `cpu.yieldPerCPU` are the fixed
+  empire remote budget, the CPU of the remotes that fit, and the energy per
+  CPU of the best remote that did not fit.
   Further: `events.*`, `rooms.<R>.alerts` / `empire.alerts`, hostiles, combat target
   progress/assigned/losses, expansion, labs/factory/power, terminal queues,
   remotes reserved/haulerUtil, `remotes.<room>.cpu` / `.energy` /
@@ -278,6 +281,12 @@ expensive operations in frequently called code.
   `energyState <= 1` (that upgrader is not fast-tracked). Payload stays under 9KB.
 - `Memory.noClaim` — room-name array; manual `abandonRoom` / abandon flag. Expansion will not auto-claim these. Remove
   flag or delete the entry to allow reclaim. Manual claim flags still work.
+- `Memory._remoteBudget` — empire remote CPU pick, refreshed about every 1000
+  ticks: `{tick, budget, used, yieldPerCPU, rooms[], closed}`. `rooms` is the
+  set that fit. `yieldPerCPU` sizes harvesters and the extra price on a second
+  hauler. `closed` blocks new far remotes until the next pass. Exit-neighbor
+  mines stay. `Memory._cpuDrop` and `room.memory.cpuOverage` are still the
+  reactive backstop.
 - `creep.memory` — role, target, squad info, working state, traffic data
 - `creep.memory._reuseTo` — room name set when an idle creep is given a spawn
   job in another room. Deleted on arrival. Heap would lose it on a global reset.
@@ -667,7 +676,20 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   boosts, and TTL (plains travel included) match. Defense, squads, and
   operations are not taken. The list is a heap registry, not a scan of
   every creep. `creep.memory._reuseTo` walks a reassigned creep to the job
-  room.
+  room. A yield-sized miner or remote hauler stays on its source while that
+  assignment is live, including the burst sleep. A recycling body can take a
+  new job only when its part counts match the body `yieldPerCPU` would spawn.
+- **2026-11-12** — CPU-sized harvesters and an empire remote budget. Home and
+  remote miners trade body energy against harvest-intent CPU (`harvestCpu.js`),
+  so a buffered source runs about 15 WORK, empties in a burst, and sleeps until
+  regen. The container or link is the cap on that burst. One remote miner takes
+  both sources when the walks cost less than a second body. About every 1000
+  ticks, assigned remotes are ranked by measured energy per CPU and fill
+  `Memory._remoteBudget` (35% of the CPU limit, with hysteresis). The best
+  remote that does not fit sets `yieldPerCPU`, which sizes the miners and adds
+  an energy price on a second hauler. Segment 30 reports `cpu.remoteBudget`,
+  `cpu.remoteCpu`, and `cpu.yieldPerCPU`. `Memory._cpuDrop` and `cpuOverage`
+  still cut when the bucket is already falling.
 
 ---
 
