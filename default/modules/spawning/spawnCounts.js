@@ -3,6 +3,7 @@
  */
 
 const generator = require('module.bodyGenerator');
+const {launchPull, decayLevel} = require('hcCombatAdapt');
 
 const CREEP_COUNT_CACHE = {counts: {}, tick: 0, harvesterBySource: {}};
 const SQUAD_STAT_CACHE = {tick: 0, stats: {}};
@@ -30,13 +31,40 @@ function getWaitForSquadStats(creep) {
     return stats;
 }
 
+let launchPullTick = -1;
+let launchPullByDest = null;
+
+function militaryLaunchPull(destination) {
+    if (!destination) return 0;
+    if (launchPullTick !== Game.time) {
+        launchPullTick = Game.time;
+        launchPullByDest = {};
+    }
+    const cached = launchPullByDest[destination];
+    if (cached != null) return cached;
+    let pull = 0;
+    const op = Memory.targetRooms && Memory.targetRooms[destination];
+    if (op && op.esc && (op.type === 'roomDenial' || op.type === 'stronghold')) {
+        const d = decayLevel(op.esc, op.escAt, Game.time);
+        if (op.esc !== d.level) op.esc = d.level || undefined;
+        if (d.level) {
+            if (op.escAt !== d.at) op.escAt = d.at;
+        } else if (op.escAt) {
+            op.escAt = undefined;
+        }
+        pull = launchPull(d.level);
+    }
+    launchPullByDest[destination] = pull;
+    return pull;
+}
+
 function waitForReplacementLeadTime(creep, waitFor) {
     const dest = creep.memory.destination;
     const origin = (creep.memory.misc && creep.memory.misc.formColony) || creep.memory.colony;
     const distance = (dest && origin) ? Game.map.getRoomLinearDistance(origin, dest) * 50 : 0;
     const bodyLen = (creep.body && creep.body.length) || 50;
     const spawnWaves = Math.max(1, Math.ceil(waitFor / 2));
-    return 3 * bodyLen * spawnWaves + distance + 80;
+    return 3 * bodyLen * spawnWaves + distance + 80 + militaryLaunchPull(dest);
 }
 
 // Uncommitted waitFor bodies all count so remaining = waitFor - live.
@@ -77,7 +105,8 @@ function updateCreepCountCache() {
         if (!creep || !creep.my) continue;
         // Recycling is walking home. Counting it as the live slot delayed
         // SKAttacker restaff until the old body reached a spawn.
-        if (creep.memory.recycling) continue;
+        // Idle military is parked for the next spawn. Counting it filled the slot.
+        if (creep.memory.recycling || creep.memory.idleMil) continue;
         processCreepForCache(counts, creep, keyCache, gen);
         indexRemoteCreep(remoteScan, creep);
         if (creep.memory.role === 'remoteHarvester') {
@@ -302,7 +331,11 @@ function replacementLeadTime(role, bodyLen, origin, destination) {
     // +1 hop: walk from spawn to the colony exit (linear distance ignores that).
     const travel = (replacementHops(origin, destination) + 1) * TICKS_PER_ROOM;
     const overlap = role === 'SKAttacker' ? SK_ATTACKER_OVERLAP : 0;
-    return spawnTime + travel + REPLACEMENT_BUFFER + overlap;
+    let pull = 0;
+    if (destination && (role === 'longbow' || role === 'longbowSquad' || role === 'siegeDuo' || role === 'attacker')) {
+        pull = militaryLaunchPull(destination);
+    }
+    return spawnTime + travel + REPLACEMENT_BUFFER + overlap + pull;
 }
 
 function creepExpiringSoon(room = undefined, role, destination = undefined, operation = undefined, colony = undefined, assignment = undefined, waitFor = undefined, loadout = undefined) {

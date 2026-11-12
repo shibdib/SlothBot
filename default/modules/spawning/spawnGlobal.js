@@ -16,8 +16,34 @@ const {buildOperationsSignature, pruneEmptyOperations, getPriority, resolvePendi
 const {getSiegeTowerDamage} = require('module.bodyGenerator');
 const {SIEGE_REQUIRED_BOOSTS, SIEGE_OPTIONAL_BOOSTS, siegeLabBoosts, siegeMeleeLabBoosts} = require('bodySiegeBoosts');
 const {isNukeHold} = require('hcNukes');
+const {escalatedWaitFor, decayLevel} = require('hcCombatAdapt');
 const {getColonyProfile} = require('module.colonyProfile');
 const ExpansionControl = require('module.expansion');
+
+function liveEscalation(operation, roomName) {
+    if (!operation) return 0;
+    const intel = (typeof INTEL !== 'undefined' && roomName) ? INTEL[roomName] : null;
+    const level = operation.esc || (intel && intel.esc) || 0;
+    if (!level) return 0;
+    const at = operation.escAt || (intel && intel.escAt) || Game.time;
+    const d = decayLevel(level, at, Game.time);
+    if (operation.esc !== d.level) operation.esc = d.level || undefined;
+    if (d.level) {
+        if (operation.escAt !== d.at) operation.escAt = d.at;
+    } else if (operation.escAt) {
+        operation.escAt = undefined;
+    }
+    if (intel) {
+        if (d.level) {
+            if (intel.esc !== d.level) intel.esc = d.level;
+            if (intel.escAt !== d.at) intel.escAt = d.at;
+        } else if (intel.esc) {
+            delete intel.esc;
+            delete intel.escAt;
+        }
+    }
+    return d.level;
+}
 
 function unownedNeighborRemotes(roomName) {
     const exits = Game.map.describeExits(roomName);
@@ -437,7 +463,11 @@ function globalCreepQueue() {
                         && Game.time - rdIntel.lastObservation < CREEP_LIFE_TIME;
                     const defenders = !!(rdIntel.activeDefenders
                         || (rdIntel.armedHostile && Game.time - rdIntel.armedHostile < CREEP_LIFE_TIME));
-                    const useSolo = siegeDamage <= 960 && destSeen && !defenders && rdWaves < 2;
+                    const esc = liveEscalation(operation, key);
+                    // A 1.1x combat gap drops the solo. The tower baseline still
+                    // picks duo vs quad; escalation only promotes a duo.
+                    let useSolo = siegeDamage <= 960 && destSeen && !defenders && rdWaves < 2;
+                    if (esc >= 1) useSolo = false;
                     const labBoosts = siegeLabBoosts();
                     const meleeOk = MAX_LEVEL >= 7 && !useSolo;
                     // RCL7 has no observers. A scout in dest is how we see
@@ -468,13 +498,13 @@ function globalCreepQueue() {
                         clearOpQueueRole('longbow', key, 'roomDenial');
                         if (meleeOk) {
                             if (!operation.optionalBoosts.includes(ATTACK)) operation.optionalBoosts.push(ATTACK);
-                            const meleeWaitFor = (rdTowers >= 4 || siegeDamage > 1800) ? 4 : 2;
+                            const meleeWaitFor = escalatedWaitFor((rdTowers >= 4 || siegeDamage > 1800) ? 4 : 2, esc);
                             clearOpQueueRole('siegeDuo', key, 'roomDenial');
                             clearOpQueueRole('longbowSquad', key, 'roomDenial');
                             queueSiegeMelee(key, priority, meleeWaitFor, siegeMeleeLabBoosts());
                         } else {
                             clearOpQueueRole('siegeDuo', key, 'roomDenial');
-                            const waitFor = (rdWaves >= 2 || siegeDamage > 960) ? 4 : 2;
+                            const waitFor = escalatedWaitFor((rdWaves >= 2 || siegeDamage > 960) ? 4 : 2, esc);
                             queueCreepIfNeeded({
                                 role: 'longbowSquad', priority, numberNeeded: waitFor, destination: key,
                                 misc: {waitFor: waitFor, boosts: labBoosts},
@@ -571,7 +601,7 @@ function globalCreepQueue() {
                 const shDamage = getSiegeTowerDamage(intel) || shTowers * 600;
                 // Auto-open is 1–3 towers at RCL 8 T3. A duo tanks 1800 dump
                 // (3×600); only 4+ or operated 3-tower dumps need a quad.
-                const shWaitFor = (shTowers >= 4 || shDamage > 1800) ? 4 : 2;
+                const shWaitFor = escalatedWaitFor((shTowers >= 4 || shDamage > 1800) ? 4 : 2, liveEscalation(operation, key));
                 if (shWaitFor < 4) clearOpQueueRole('longbowSquad', key, 'stronghold');
                 queueCreepIfNeeded({
                     role: 'longbowSquad',

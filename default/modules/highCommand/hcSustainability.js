@@ -13,6 +13,52 @@ const {recordSiegeCancellation} = require('hcReadiness');
 const {stampOperationCooldown} = require('hcTargets');
 const {notifySiegeEnd} = require('module.notifications');
 const {intelOwner, keepOffensiveOp, warTargetUserSet} = require('hcUtils');
+const adapt = require('hcCombatAdapt');
+
+function creepCombatParts(list, militaryOnly) {
+    if (!list || !list.length) return 0;
+    let n = 0;
+    for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        if (!c || c.spawning) continue;
+        if (militaryOnly) {
+            if (!c.my || !c.memory || c.memory.idleMil) continue;
+            if (!c.memory.military && !c.memory.operation) continue;
+        }
+        n += adapt.combatParts(c.body);
+    }
+    return n;
+}
+
+// Shared by every colony that spawns this target. Casualty ratio and the
+// operation cooldown below are unchanged — a bad trade still cancels.
+function noteWaveEscalation(room, operation) {
+    if (!operation || (operation.type !== 'roomDenial' && operation.type !== 'stronghold')) return;
+    const enemy = creepCombatParts(room && room.hostileCreeps);
+    const ours = creepCombatParts(room && room.myCreeps, true);
+    const intel = (typeof INTEL !== 'undefined' && room) ? INTEL[room.name] : null;
+    const next = adapt.applyGap({
+        level: operation.esc || (intel && intel.esc) || 0,
+        at: operation.escAt || (intel && intel.escAt) || Game.time,
+        seen: operation.escSeen || 0,
+    }, enemy, ours, Game.time);
+    if (next.level) {
+        if (operation.esc !== next.level) operation.esc = next.level;
+        if (operation.escAt !== next.at) operation.escAt = next.at;
+        if (intel) {
+            if (intel.esc !== next.level) intel.esc = next.level;
+            if (intel.escAt !== next.at) intel.escAt = next.at;
+        }
+    } else if (operation.esc) {
+        operation.esc = undefined;
+        operation.escAt = undefined;
+        if (intel && intel.esc) {
+            delete intel.esc;
+            delete intel.escAt;
+        }
+    }
+    if (next.seen && operation.escSeen !== next.seen) operation.escSeen = next.seen;
+}
 
 function operationSustainability(room, operationRoom = room.name) {
     let operation = Memory.targetRooms[operationRoom] || Memory.auxiliaryTargets[operationRoom]
@@ -33,6 +79,8 @@ function operationSustainability(room, operationRoom = room.name) {
     }
 
     if (operation.sustainabilityCheck === Game.time) return;
+
+    noteWaveEscalation(room, operation);
 
     let friendlyDead = operation.friendlyDead || 0;
     let trackedFriendly = operation.trackedFriendly || [];

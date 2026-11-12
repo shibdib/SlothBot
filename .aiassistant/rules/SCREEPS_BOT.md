@@ -315,6 +315,18 @@ expensive operations in frequently called code.
   mines stay. `Memory._cpuDrop` and `room.memory.cpuOverage` are still the
   reactive backstop.
 - `creep.memory` — role, target, squad info, working state, traffic data
+- `creep.memory.idleMil` — tick a military creep was parked for reuse. Boosts stay
+  on the body. Cleared when a combat spawn claims it. Not used for economy roles.
+- `Memory._idleMil` — names of those parked military creeps (cap 8).
+- `Memory.targetRooms[room].esc` / `escAt` / `escSeen` — wave escalation level for
+  that target, the tick it last decayed, and the tick it last stepped up. Shared
+  by every source room. `INTEL[room].esc` / `escAt` keep it after the op ends.
+  One level decays every 1500 ticks.
+- `INTEL[room].safeModeCooldown` — absolute tick when that controller can safe
+  mode again. `storageEnergy` / `terminalEnergy` are 0 when the structure is
+  empty; the key is omitted when the structure is absent.
+- `INTEL[room].nukeWatch` — one incoming nuke `{id, land, hits0, n0, hits, n, seen}`.
+  `Memory._nukeFix[player] = 1` once ramparts under that nuke were reinforced.
 - `creep.memory.squadBreach` — id of the wall or rampart a squad path is
   waiting to break. Cleared when the step is open. Tower and breach cost
   grids live on the heap, not in Memory.
@@ -731,6 +743,16 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   and a stacked-nuke margin (100k per extra nuke, or 1% of current hits when that is larger).
   Within 30k ticks of impact, wallers are sent at the short tiles and spawned ahead of
   ordinary economy work.
+- **2026-11-12** — Combat adapt. One escalation level per target (`esc`), shared by
+  every source room and kept on intel after the op ends. A 1.1x / 1.5x / 2x
+  combat-part gap makes the next roomDenial or stronghold wave larger (tower
+  baseline, then a duo promotes to a quad) and starts it 100 / 200 / 400 ticks
+  sooner. The level drops by 1 every 1500 ticks. Casualty-ratio cancel and the
+  operation cooldown are unchanged. Before a military spawn, a parked boosted
+  body from a finished or incomplete wave is reused when the parts and TTL fit.
+  `scoreTarget` prefers low storage+terminal energy, damaged ramparts, and a
+  long safe-mode cooldown. Players who reinforce ramparts under an observed
+  nuke are down-ranked in `scoreOffensiveNuke`.
 - **2026-11-12** — Deposit teams, factory chain margin, GCL sink. Each deposit
   under the sector cooldown line keeps its own commodity team. The line is the
   sector average plus a slack that is +10 at a full bucket and -10 at an empty
