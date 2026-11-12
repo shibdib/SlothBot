@@ -3,6 +3,7 @@
  */
 
 const profiler = require("tools.profiler");
+const lowPower = require('module.lowPower');
 const {
     towerFillFloor, closestTowerUnder, lowestTowerUnder, TOWER_FILL_URGENT, roomTowerThreat,
     colonyControllerPadDump, resolveColonyWarehouse, shouldPreferControllerPad, spawnEnergyHungry,
@@ -18,6 +19,10 @@ class RoleShuttle {
     performRoleActions() {
         const t0 = Game.cpu.getUsed();
         this.housekeeping();
+        if (lowPower.workerShouldIdle(this.idleView())) {
+            this.creep.idleFor(10);
+            return;
+        }
         let tag;
         if (this.creep.store[RESOURCE_ENERGY]) {
             this.hauling();
@@ -65,7 +70,7 @@ class RoleShuttle {
         // Near-full towers still beat a storage dump.
         if (!this.roomUnderTowerThreat() && this.deliverTower(towerFillFloor(this.room))) return;
 
-        if (warehouse) {
+        if (warehouse && !lowPower.isOn(this.room)) {
             for (const resourceType in this.creep.store) {
                 const result = this.creep.transfer(warehouse, resourceType);
                 if (result === OK) break;
@@ -109,6 +114,21 @@ class RoleShuttle {
 
     roomUnderTowerThreat() {
         return roomTowerThreat(this.room);
+    }
+
+    idleView() {
+        const creep = this.creep;
+        const room = this.room;
+        if (!lowPower.isOn(room)) return {lowPower: false};
+        const energy = (creep.store && creep.store[RESOURCE_ENERGY]) || 0;
+        const used = creep.store ? creep.store.getUsedCapacity() : 0;
+        return {
+            lowPower: lowPower.isOn(room),
+            towerLow: !!(room && closestTowerUnder(creep.pos, room, towerFillFloor(room))),
+            spawnHungry: !!(room && spawnEnergyHungry(room)),
+            carriedOther: used > energy,
+            job: !!(creep.memory && (creep.memory.safeModeJob || creep.memory.breachLoad)),
+        };
     }
 
     deliverTower(floor) {

@@ -982,6 +982,7 @@ function collectOwned(room, name) {
         spawnExpense: num(diag.spawnExpense),
         militarySpawnExpense: num(diag.militarySpawnExpense),
         safeMode: num(ctrl && ctrl.safeMode),
+        lowPower: room && room.memory && room.memory.lowPower ? 1 : 0,
     };
 }
 
@@ -1350,6 +1351,7 @@ function collect() {
     let spareSum = 0;
     let stockSum = 0;
     let rawSum = 0;
+    let lowPowerRooms = 0;
 
     const win = getWin();
     const roles = collectRoles();
@@ -1373,6 +1375,7 @@ function collect() {
         spareSum += rec.spare;
         stockSum += rec.stockEnergy;
         rawSum += rec.rawEnergy;
+        if (rec.lowPower) lowPowerRooms++;
         if (remoteCount >= MAX_REMOTES) continue;
         const list = global.ROOM_REMOTE_TARGETS && global.ROOM_REMOTE_TARGETS[name];
         if (!list) continue;
@@ -1417,6 +1420,7 @@ function collect() {
         limit: num(cpu.limit),
         tickLimit: num(cpu.tickLimit),
         bucket: num(cpu.bucket),
+        lowPower: lowPowerRooms,
         byModule: collectByModule(win),
         globalAge: num(global.ticksSinceLastGlobalReset && global.ticksSinceLastGlobalReset()),
     };
@@ -1424,6 +1428,13 @@ function collect() {
     if (heapMb != null) cpuOut.heap = heapMb;
     const pathing = pathingOut(win);
     if (pathing) cpuOut.pathing = pathing;
+    try {
+        const budget = require('remoteBudget').stats();
+        cpuOut.remoteBudget = round1(budget.budget);
+        cpuOut.remoteCpu = round1(budget.used);
+        cpuOut.yieldPerCPU = round1(budget.yieldPerCPU);
+    } catch (e) { /* budget module optional */
+    }
 
     const market = {
         credits: num(Game.market && Game.market.credits),
