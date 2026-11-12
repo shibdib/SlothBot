@@ -342,6 +342,7 @@ function finishMemory() {
                 typeof GRAFANA_INTERVAL === 'number' ? GRAFANA_INTERVAL : 20
             ),
             rawMemory: typeof RawMemory !== 'undefined' ? RawMemory : null,
+            memory: typeof Memory !== 'undefined' ? Memory : null,
         });
     } catch (e) { /* leave _parsed set so the engine still saves */
     }
@@ -361,14 +362,27 @@ global.resetMemory = function () {
 global.lastMemoryTick = undefined;
 
 function tryInitSameMemory() {
+    let reused = false;
     if (lastMemoryTick && global.LastMemory && Game.time === (lastMemoryTick + 1)) {
         delete global.Memory
         global.Memory = global.LastMemory
         RawMemory._parsed = global.LastMemory
+        reused = true;
     } else {
         Memory;
         global.LastMemory = RawMemory._parsed
     }
     lastMemoryTick = Game.time
+    // A fresh parse is packed. So is the heap object after a save tick, which
+    // packed in place for the driver. Restore plain values then. Other ticks
+    // already hold those properties.
+    const packedOnHeap = global._memPacked && global._memPacked === global.Memory;
+    if ((!reused || packedOnHeap) && global.Memory) {
+        try {
+            memoryPersist.adoptMemory(global.Memory);
+        } catch (e) { /* leave the parsed object; do not wipe it */
+        }
+        if (packedOnHeap) global._memPacked = null;
+    }
 }
 

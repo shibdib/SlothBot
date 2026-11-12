@@ -8,6 +8,9 @@
  * that gap reloads the last string that was actually saved.
  *
  * Segments are not part of this. pinActive and segments 30-32 are untouched.
+ * Ids and positions are packed by module.memPack on the save tick, in place,
+ * so this stringify walks the short strings. The next tick unpacks lazily.
+ * Segments are not touched.
  */
 
 'use strict';
@@ -19,6 +22,18 @@ const LOW_BUCKET = 2000;
 
 let lastSaveTick = -1;
 let epochTick = -1;
+let packMod;
+
+function memPack() {
+    if (packMod && packMod.compressMemory) return packMod;
+    try {
+        packMod = require('module.memPack');
+    } catch (e) {
+        packMod = null;
+    }
+    if (!packMod || !packMod.compressMemory) packMod = require('./module.memPack');
+    return packMod;
+}
 
 function statsWriteDue(time, sinceReset, enabled, interval) {
     if (!enabled) return false;
@@ -61,8 +76,25 @@ function sinceSave(time) {
  * Leave _parsed set when this tick should be saved. Otherwise delete it so
  * the engine does not stringify. Returns true when the tick will be saved.
  */
+function adoptMemory(memory) {
+    if (!memory || typeof memory !== 'object') return memory;
+    try {
+        return memPack().adoptMemory(memory);
+    } catch (e) {
+        return memory;
+    }
+}
+
 function finishTick(state) {
     const save = shouldSerialize(state);
+    // Pack in place before the driver stringifies. A skipped tick leaves the
+    // heap object unpacked. The next tick restores plain values.
+    if (save && state.memory) {
+        try {
+            memPack().compressMemory(state.memory);
+        } catch (e) { /* save unpacked rather than drop the tick */
+        }
+    }
     if (typeof global !== 'undefined') {
         const note = global._memPersist || (global._memPersist = {saved: 0, skipped: 0, last: 0});
         if (save) {
@@ -128,6 +160,7 @@ module.exports = {
     shouldSerialize,
     sinceSave,
     finishTick,
+    adoptMemory,
     slimPlan,
     dropNullFields,
     _resetForTest,

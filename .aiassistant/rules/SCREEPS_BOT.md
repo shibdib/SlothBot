@@ -295,6 +295,20 @@ expensive operations in frequently called code.
   and the segment 30 stats tick. A global reset in a skipped gap reloads the
   last saved string. Null fields on `room.memory.plan` are dropped; the layer
   objects stay. Segments 30–32 are not part of this.
+- Packed ids and positions — creep targets (`assignedSource`, `containerID`,
+  `containerSite`, `squadBreach`, `target`, `source`), `other.source` /
+  `harvester` / hub id lists, source and container ids (`hubLink`,
+  `controllerLink`, `extractorContainer`, `controllerContainer`, and
+  `_structureMemory` keys plus `container` / `link`), room-plan tile arrays,
+  and cached positions (`sitePos`, `bunkerHub`, `labHub`, `thoriumPos`,
+  anchors, `towerHubs`) are stored as short strings. The alphabet survives
+  `JSON.stringify` (no lone surrogates, no escaped controls) and room
+  coordinates go to 99. The save tick packs those fields in place. The next
+  tick, and a fresh parse, writes the plain values back onto the same
+  objects, so later reads are ordinary properties. A repeated packed id is
+  decoded once. Old unpacked values still load. Unknown keys are not removed.
+  `Memory._memPack = {v: 1}` marks that this migration has run. Segments
+  30–32 are not packed.
 - `room.memory.breachEvac` — tick a breach evacuation started. Set when a
   player is on a damaged spawn, storage, or terminal and the room has no
   safe-mode charge, or when a nuke inside 1500 ticks will crack one of
@@ -657,7 +671,15 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   when the hub manager is down. Separately, one hauler holds a job until
   `generateSafeMode` lands and the room has 2 charges. The old remote-hauler
   check set `safemodeCheck` and acted for a single tick, so the walk never
-  finished. Both stay off the hot path until a room actually needs them.
+  finished.   Both stay off the hot path until a room actually needs them.
+- **2026-11-12** — Memory pack: creep targets, source and container ids,
+  room-plan tiles, and cached positions are stored as short strings (Overmind
+  packrat, with a JSON-safe alphabet and 7-bit room coordinates). The save
+  tick packs them in place so the driver stringifies the short form. The
+  next tick writes the plain values back onto the heap object, so reads
+  after that are ordinary properties. Old unpacked values still load, and
+  unknown keys are not removed.
+  `Memory._memPack` marks the migration. Segments 30–32 are unchanged.
 
 ---
 
