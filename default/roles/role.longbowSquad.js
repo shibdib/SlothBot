@@ -33,7 +33,7 @@ const {
     onExitTile
 } = require("module.pathFinder");
 const {isBumperCandidate, yieldOccupant} = require("pathTraffic");
-const {hitsFromDump} = require("bodySiegeBoosts");
+const {squadCanTankTowerDumps} = require("bodySiegeBoosts");
 const {getShibSquadMove, clearShibSquadMove} = require("pathUtils");
 
 const stagingCache = {}; // creepId → {x, y, tick, roomName}
@@ -2476,43 +2476,51 @@ class RoleLongbowSquad {
 
     liveTowerDumpAt(pos, towers) {
         let dump = 0;
+        if (!pos) return 0;
         for (let i = 0; i < towers.length; i++) {
             const t = towers[i];
+            if (!t || !t.pos || t.pos.roomName !== pos.roomName) continue;
             const range = pos.getRangeTo(t);
             const base = (typeof TOWER_POWER_FROM_RANGE === 'function')
                 ? TOWER_POWER_FROM_RANGE(range, TOWER_POWER_ATTACK)
-                : TOWER_POWER_ATTACK;
+                : (range <= 5 ? 600 : range < 20 ? 600 - 450 * (range - 5) / 15 : 150);
             dump += base * this.towerOperateMultiplier(t);
         }
         return dump;
     }
 
     canTankLiveTowers(creep) {
+        if (creep._tankTowersTick === Game.time) return creep._tankTowers;
         const towers = this.liveHostileTowers();
-        if (!towers.length) return true;
-        const squad = this.getSquad().concat(creep);
-        let rawHeal = 0;
-        let minToughHits = Infinity;
-        let toughMod = 1;
-        let dump = 0;
-        for (let i = 0; i < squad.length; i++) {
-            const c = squad[i];
-            if (!c) continue;
-            const ap = abilityPower(c.body);
-            rawHeal += ap.heal;
-            if (ap.damageMultiplier < toughMod) toughMod = ap.damageMultiplier;
-            let toughHits = 0;
-            const body = c.body || [];
-            for (let p = 0; p < body.length; p++) {
-                if (body[p] && body[p].hits > 0 && body[p].type === TOUGH) toughHits += body[p].hits;
+        let result = true;
+        if (towers.length) {
+            const squad = this.getSquad().concat(creep);
+            const bodies = [];
+            for (let i = 0; i < squad.length; i++) {
+                const c = squad[i];
+                if (!c || !c.pos) continue;
+                const ap = abilityPower(c.body);
+                let toughHits = 0;
+                const body = c.body || [];
+                for (let p = 0; p < body.length; p++) {
+                    if (body[p] && body[p].hits > 0 && body[p].type === TOUGH) toughHits += body[p].hits;
+                }
+                bodies.push({
+                    pos: c.pos,
+                    heal: ap.heal || 0,
+                    rangedHeal: ap.rangedHeal || 0,
+                    toughHits: toughHits,
+                    toughMod: ap.damageMultiplier || 1,
+                    dump: this.liveTowerDumpAt(c.pos, towers)
+                });
             }
-            if (toughHits < minToughHits) minToughHits = toughHits;
-            const d = this.liveTowerDumpAt(c.pos, towers);
-            if (d > dump) dump = d;
+            // Hottest tile used to be paired with the smallest tough pool, so a
+            // wounded creep on a cold tile vetoed a healthy creep near the tower.
+            result = squadCanTankTowerDumps(bodies, (a, b) => formationRange(a.pos, b.pos));
         }
-        if (minToughHits === Infinity) minToughHits = 0;
-        // Focus-fire: one body's remaining tough, pooled squad heal, current range.
-        return rawHeal >= hitsFromDump(dump, minToughHits, toughMod);
+        creep._tankTowersTick = Game.time;
+        creep._tankTowers = result;
+        return result;
     }
 
     // Packed dest combat stays in dest. Cannot-tank used to path to staging
@@ -3441,13 +3449,13 @@ class RoleLongbowSquad {
         }
         if (!best) return false;
 
-        // healInRange's self-heal short-circuit: fires heal(self) (close, no conflict)
-        // when self is wounded and best is even more wounded than self.
+        // healInRange heals self when self is the most wounded, or tied.
+        // That is heal(), which does not share a slot with rangedAttack.
         const selfWounded = creep.hits < creep.hitsMax;
         const selfRatio = creep.hits / creep.hitsMax;
-        if (selfWounded && bestRatio < selfRatio) return false;
+        if (selfWounded && selfRatio <= bestRatio) return false;
 
-        // heal(best) close — also no conflict.
+        // heal(best) close — also no conflict. Range 2–3 is rangedHeal.
         if (creep.pos.isNearTo(best)) return false;
 
         // Otherwise rangedHeal(best) — conflicts with rangedAttack.
@@ -3701,13 +3709,10 @@ class RoleLongbowSquad {
 
         const hostileTowers = this.liveHostileTowers();
         let towerDmg = 0;
-        for (let i = 0; i < hostileTowers.length; i++) {
-            const t = hostileTowers[i];
-            const range = t.pos.getRangeTo(creep);
-            const base = (typeof TOWER_POWER_FROM_RANGE === 'function')
-                ? TOWER_POWER_FROM_RANGE(range, TOWER_POWER_ATTACK)
-                : (range <= 5 ? 600 : range < 20 ? 600 - 450 * (range - 5) / 15 : 150);
-            towerDmg += base * this.towerOperateMultiplier(t);
+        const spots = fullSquad && fullSquad.length ? fullSquad : [creep];
+        for (let s = 0; s < spots.length; s++) {
+            const d = this.liveTowerDumpAt(spots[s] && spots[s].pos, hostileTowers);
+            if (d > towerDmg) towerDmg = d;
         }
 
         const netOurDps = Math.max(ours.dps - theirs.hps, 0);

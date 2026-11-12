@@ -469,6 +469,10 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
 - **2026-11-05** — Segment 31 rolling terminal transfer log (newest 200). JSON
   array written on the Grafana stats tick from market in/out transactions.
   Last transactionId stays in `Memory._grafana`. Active segments: 9/10.
+- **2026-11-11** — Squad heal focuses the lowest hits ratio (self wins a tie, so
+  close heal still leaves rangedAttack free). Tower tanking pairs each body's
+  own tile and tough with the heals that can reach it. Hostile bodies in the
+  squad matrix cost 200, and a blocked 2×2 step waits 2 ticks before another search.
 - **2026-11-11** — Pathing CPU: cross-room steps use cached `describeExits`
   instead of `Game.map.findRoute` via `findExit`. Economy searches use the
   engine heuristic 1.2; combat, flee, tunnels, squads, and source-keeper

@@ -66,6 +66,24 @@ function hitsFromDump(damage, toughHits, toughMod) {
     return Math.ceil(toughHits + (damage - rawCovered));
 }
 
+// Towers focus one body. That body is covered only by heals that can reach
+// it (range ≤1 close, 2–3 ranged). Each entry uses its own dump and tough —
+// the hottest tile is not paired with someone else's remaining armor.
+function squadCanTankTowerDumps(bodies, rangeBetween) {
+    if (!bodies || !bodies.length) return true;
+    for (let i = 0; i < bodies.length; i++) {
+        const focus = bodies[i];
+        let heal = 0;
+        for (let j = 0; j < bodies.length; j++) {
+            const r = i === j ? 0 : rangeBetween(focus, bodies[j]);
+            if (r <= 1) heal += bodies[j].heal || 0;
+            else if (r <= 3) heal += bodies[j].rangedHeal || 0;
+        }
+        if (heal < hitsFromDump(focus.dump, focus.toughHits, focus.toughMod)) return false;
+    }
+    return true;
+}
+
 function getSiegeTowerDamage(intel) {
     if (!intel) return 0;
     const n = intel.towers || 0;
@@ -217,6 +235,7 @@ module.exports = {
     getMaxSiegeCombatBudget,
     getMaxSiegeHealParts,
     hitsFromDump,
+    squadCanTankTowerDumps,
     getSiegeTowerDamage,
     determineNeededHeals,
     checkForNeededHeal,

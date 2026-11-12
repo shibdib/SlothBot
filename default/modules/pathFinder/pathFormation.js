@@ -130,7 +130,10 @@ function getCachedMatrix(roomName, type, tickTTL, computeFn) {
 function paintSquadCreeps(matrix, roomName, orientation, squadSize) {
     const room = Game.rooms[roomName];
     if (!room) return;
-    const SOFT = 200, HOSTILE = 20;
+    // Same 200 as a stationary friendly. squadMove will not step onto a
+    // hostile body, so a cheap 20 routed the 2×2 through them and the
+    // search was thrown away every tick.
+    const SOFT = 200, HOSTILE = 200;
     const vectors = getFormationVectors(orientation, squadSize);
     const raise = (x, y, cost) => {
         if (x < 0 || x > 49 || y < 0 || y > 49) return;
