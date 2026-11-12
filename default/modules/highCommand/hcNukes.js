@@ -5,6 +5,7 @@
  */
 
 const state = require('hcState');
+const adapt = require('hcCombatAdapt');
 const {checkForNap, empireDistance, warPriorityMap} = require('hcUtils');
 const {getEmpireReadiness} = require('hcReadiness');
 const {notify, notifySiegeEvent} = require('module.notifications');
@@ -310,6 +311,8 @@ function scoreOffensiveNuke(roomName, op, intel, warPriorityByUser) {
     if (intel.rampartMedHP) score -= Math.min(intel.rampartMedHP / 10000000, 30) * 3;
     if (op.isAtRisk) score -= 500;
     if (isInSafemode(intel)) score -= 300;
+    // Players who reinforce under an incoming nuke waste the launch.
+    if (adapt.repairsNukes(intel && intel.owner)) score += adapt.NUKE_REPAIR_PENALTY;
     return score;
 }
 
@@ -363,6 +366,7 @@ function offensiveNuke() {
 module.exports = {
     autoNuke,
     offensiveNuke,
+    scoreOffensiveNuke,
     tryOffensiveNuke,
     offensiveNukePossible,
     addToMad,

@@ -17,6 +17,7 @@ const {
 
 
 const {spawnDirectionsForRole, hubSlotSpawnDirection} = require('spawnHub');
+let idleMilitary;
 const {warehouseAmount} = require('termKeep');
 
 const RENEW_ROLES = new Set(['hauler', 'shuttle', 'stationaryHarvester', 'upgrader', 'hubManager']);
@@ -338,6 +339,19 @@ function spawnQueuedCreep(room, availableSpawn, queuedBuild, body) {
         role, operation, assignedSource, destination, other,
         military, misc, neededBoosts, assignment
     } = queuedBuild;
+
+    const combatRole = typeof COMBAT_ROLES !== 'undefined' && COMBAT_ROLES.includes(role);
+    if (combatRole && (military || operation)) {
+        if (!idleMilitary) idleMilitary = require('spawnIdleMilitary');
+        const reused = idleMilitary.claim(availableSpawn.room, queuedBuild, body);
+        if (reused) {
+            spawnState.lastBuilt[availableSpawn.room.name] = Game.time;
+            if (typeof log !== 'undefined' && log.d) {
+                log.d(availableSpawn.room.name + ' reused ' + reused.name + ' as ' + role);
+            }
+            return OK;
+        }
+    }
 
     const name = generateCreepName(role, room.level);
 

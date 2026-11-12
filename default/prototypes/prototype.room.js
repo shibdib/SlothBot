@@ -784,6 +784,77 @@ function collectPowerBankIntel(room, roomIntel) {
     return true;
 }
 
+function rampartsAroundNuke(room, pos) {
+    const top = Math.max(0, pos.y - 2);
+    const bottom = Math.min(49, pos.y + 2);
+    const left = Math.max(0, pos.x - 2);
+    const right = Math.min(49, pos.x + 2);
+    let listed = null;
+    if (room.lookForAtArea && typeof LOOK_STRUCTURES !== 'undefined') {
+        try {
+            const looked = room.lookForAtArea(LOOK_STRUCTURES, top, left, bottom, right, true);
+            if (Array.isArray(looked)) listed = looked;
+        } catch (e) { /* fall through to rampart list */
+        }
+    }
+    let hits = 0;
+    let n = 0;
+    if (listed) {
+        for (let i = 0; i < listed.length; i++) {
+            const row = listed[i];
+            const s = row && (row.structure || row[LOOK_STRUCTURES] || row);
+            if (!s || s.structureType !== STRUCTURE_RAMPART) continue;
+            hits += s.hits || 0;
+            n++;
+        }
+        return {avg: n ? Math.round(hits / n) : 0, n: n};
+    }
+    const ramparts = room.ramparts || [];
+    for (let i = 0; i < ramparts.length; i++) {
+        const r = ramparts[i];
+        if (!r || !r.pos) continue;
+        if (Math.max(Math.abs(r.pos.x - pos.x), Math.abs(r.pos.y - pos.y)) > 2) continue;
+        hits += r.hits || 0;
+        n++;
+    }
+    return {avg: n ? Math.round(hits / n) : 0, n: n};
+}
+
+// One nuke per hostile room. First look is the baseline; a later look that
+// gained rampart hits or ramparts marks the owner as a repairer.
+function noteHostileNuke(room, roomIntel) {
+    const nukes = room.nukes;
+    if (!nukes || !nukes.length) {
+        if (roomIntel.nukeWatch) delete roomIntel.nukeWatch;
+        return;
+    }
+    let nuke = nukes[0];
+    for (let i = 1; i < nukes.length; i++) {
+        if (nukes[i] && nukes[i].timeToLand < nuke.timeToLand) nuke = nukes[i];
+    }
+    if (!nuke || !nuke.pos) return;
+    const face = rampartsAroundNuke(room, nuke.pos);
+    const land = Game.time + nuke.timeToLand;
+    const watch = roomIntel.nukeWatch;
+    if (!watch || watch.id !== nuke.id) {
+        roomIntel.nukeWatch = {id: nuke.id, land: land, hits0: face.avg, n0: face.n, seen: Game.time};
+        return;
+    }
+    if (watch.seen === Game.time) return;
+    watch.hits = face.avg;
+    watch.n = face.n;
+    watch.land = land;
+    const flight = typeof NUKE_LAND_TIME !== 'undefined' ? NUKE_LAND_TIME : 50000;
+    if (nuke.timeToLand < flight * 0.95) {
+        const adapt = require('hcCombatAdapt');
+        if (adapt.classifyNukeRepair(watch)) {
+            if (!Memory._nukeFix) Memory._nukeFix = {};
+            if (!Memory._nukeFix[roomIntel.owner]) Memory._nukeFix[roomIntel.owner] = 1;
+        }
+    }
+    watch.seen = Game.time;
+}
+
 Room.prototype.cacheRoomIntel = function (force = false) {
     const t0 = Game.cpu.getUsed();
     let intelHot = '';
@@ -802,6 +873,12 @@ Room.prototype.cacheRoomIntel = function (force = false) {
     const roomIntel = INTEL[this.name];
     roomIntel.lastObservation = currentTime;
     roomIntel.safemode = this.controller && this.controller.safeMode ? currentTime + this.controller.safeMode : undefined;
+    if (this.controller && this.controller.safeModeCooldown) {
+        const until = currentTime + this.controller.safeModeCooldown;
+        if (roomIntel.safeModeCooldown !== until) roomIntel.safeModeCooldown = until;
+    } else if (roomIntel.safeModeCooldown) {
+        delete roomIntel.safeModeCooldown;
+    }
 
     // Season: stamp Thorium on first vision so claim scoring is not guessing.
     // Light/heavy paths refresh it; this covers the early-return cadence too.
@@ -959,8 +1036,20 @@ Room.prototype.cacheRoomIntel = function (force = false) {
             // MY_STRENGTH and enemy strength scores stay current as storage/terminal levels move.
             if (roomIntel.owner) {
                 roomIntel.lastOwnedAt = currentTime;
-                roomIntel.storageEnergy = this.storage?.store[RESOURCE_ENERGY] || undefined;
-                roomIntel.terminalEnergy = this.terminal?.store[RESOURCE_ENERGY] || undefined;
+                // 0 is empty. Omitting the key means the structure is not there,
+                // which scoring must not treat as a drained room.
+                if (this.storage) {
+                    const storE = this.storage.store[RESOURCE_ENERGY] || 0;
+                    if (roomIntel.storageEnergy !== storE) roomIntel.storageEnergy = storE;
+                } else if (roomIntel.storageEnergy != null) {
+                    delete roomIntel.storageEnergy;
+                }
+                if (this.terminal) {
+                    const termE = this.terminal.store[RESOURCE_ENERGY] || 0;
+                    if (roomIntel.terminalEnergy !== termE) roomIntel.terminalEnergy = termE;
+                } else if (roomIntel.terminalEnergy != null) {
+                    delete roomIntel.terminalEnergy;
+                }
                 roomIntel.ticksToDowngrade = this.controller.ticksToDowngrade;
                 roomIntel.controllerProgress = this.controller.progressTotal
                     ? Math.round((this.controller.progress / this.controller.progressTotal) * 100) / 100
@@ -1011,6 +1100,7 @@ Room.prototype.cacheRoomIntel = function (force = false) {
         roomIntel.armedHostile = this.hostileCreeps.length && this.hostileCreeps.some(c => c && (c.hasActiveBodyparts(ATTACK) || c.hasActiveBodyparts(RANGED_ATTACK))) ? Game.time : undefined;
         if (roomIntel.owner && !isFriendlyOwner(roomIntel.owner)) {
             roomIntel.activeDefenders = !!roomIntel.armedHostile;
+            noteHostileNuke(this, roomIntel);
         }
 
         // SK towers

@@ -5,8 +5,33 @@
  */
 
 const {getPriority, scoreOriginDistance, siegeOpLevel, isSiegeCounted} = require('hcUtils');
+const {decayLevel} = require('hcCombatAdapt');
 const {notifySiegeLaunch} = require('module.notifications');
 const {SIEGE_REQUIRED_BOOSTS, SIEGE_OPTIONAL_BOOSTS} = require('bodySiegeBoosts');
+
+function inheritEscalation(entry, room) {
+    if (!entry || !room) return;
+    const intel = typeof INTEL !== 'undefined' ? INTEL[room] : null;
+    const level = entry.esc || (intel && intel.esc) || 0;
+    if (!level) return;
+    const at = entry.escAt || (intel && intel.escAt) || Game.time;
+    const d = decayLevel(level, at, Game.time);
+    if (!d.level) {
+        entry.esc = undefined;
+        entry.escAt = undefined;
+        if (intel && intel.esc) {
+            delete intel.esc;
+            delete intel.escAt;
+        }
+        return;
+    }
+    entry.esc = d.level;
+    entry.escAt = d.at;
+    if (intel) {
+        if (intel.esc !== d.level) intel.esc = d.level;
+        if (intel.escAt !== d.at) intel.escAt = d.at;
+    }
+}
 
 function setTarget(room, operation, level = 1, military = true, flags) {
     let cache = Memory.targetRooms || {};
@@ -34,6 +59,7 @@ function setTarget(room, operation, level = 1, military = true, flags) {
         INTEL[room] = {name: room};
         if (global.updateIntelIndex) global.updateIntelIndex(room, null, INTEL[room]);
     }
+    inheritEscalation(cache[room], room);
     if (operation === 'roomDenial') notifySiegeLaunch(room);
     const dist = scoreOriginDistance(room, operation);
     const distLabel = Number.isFinite(dist) ? dist.toFixed(1) : '?';
@@ -69,6 +95,7 @@ function promoteToRoomDenial(roomName) {
         existing.boosts = undefined;
         existing.optionalBoosts = undefined;
     }
+    inheritEscalation(existing, roomName);
     notifySiegeLaunch(roomName);
 }
 
