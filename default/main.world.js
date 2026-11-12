@@ -20,6 +20,7 @@ const {stripLegacyShibMemory} = require('pathUtils');
 const planner = require('module.roomPlanner');
 const {refreshColonyProfiles} = require('module.colonyProfile');
 const season = require('module.season');
+const scheduler = require('module.scheduler');
 let tickTracker = {};
 let errorCount = {};
 
@@ -181,17 +182,28 @@ class World {
             }
         }
 
-        // Track mined minerals
-        if (MY_MINERALS.roomCount !== MY_ROOMS.length || Game.time % 20 === 0) {
+        // One owned room per tick. A full pass every 20 ticks lined up with
+        // the other periodic work. Mineral type does not change; a new room
+        // still gets a full pass because the count no longer matches.
+        if (MY_MINERALS.roomCount !== MY_ROOMS.length) {
             MY_ROOMS.forEach(function (r) {
-                if (Game.rooms[r].level >= 6) {
-                    const mineral = Game.rooms[r].mineral;
-                    if (!MY_MINERALS[mineral.mineralType]) {
+                const room = Game.rooms[r];
+                if (room && room.level >= 6) {
+                    const mineral = room.mineral;
+                    if (mineral && !MY_MINERALS[mineral.mineralType]) {
                         MY_MINERALS[mineral.mineralType] = true;
                     }
                 }
-            })
+            });
             MY_MINERALS.roomCount = MY_ROOMS.length;
+        } else if (MY_ROOMS.length) {
+            const room = Game.rooms[MY_ROOMS[Game.time % MY_ROOMS.length]];
+            if (room && room.level >= 6) {
+                const mineral = room.mineral;
+                if (mineral && !MY_MINERALS[mineral.mineralType]) {
+                    MY_MINERALS[mineral.mineralType] = true;
+                }
+            }
         }
 
         // Diplomacy Manager — run every tick so FRIENDLIES / THREATS / ENEMIES are current immediately after reset.
@@ -230,19 +242,16 @@ class World {
         // an owned room still needs a hub (new claims must not wait 150 ticks).
         if (global.isPostResetDangerWindow && global.isPostResetDangerWindow() && !bootstrap) return;
 
-        // Colony already spent the bulk of the tick (~250 CPU on a 25-room empire).
-        // Always cadence unless a new claim needs a hub. The old 0.85*limit gate
-        // never fired at 24 rooms (colony sits ~240, just under 255).
+        // Colony already spent the bulk of the tick. A new claim still plans
+        // every tick. Otherwise the period is 5, 10, or 20 from the scheduler:
+        // 10 once this tick is past 90% of the account limit, 20 when it is
+        // already over the limit or the bucket is under 5000.
         if (!bootstrap) {
             const used = Game.cpu.getUsed();
             const limit = Game.cpu.limit || 20;
             const bucket = Game.cpu.bucket != null ? Game.cpu.bucket : 10000;
-            if (bucket < 2000) return;
-            if (used > limit) {
-                if (Game.time % 20 !== 0) return;
-            } else if (Game.time % 5 !== 0) {
-                return;
-            }
+            const period = scheduler.plannerPeriod(used, limit, bucket, false);
+            if (!period || Game.time % period !== 0) return;
         }
         planner.buildRoom();
     }
@@ -289,7 +298,10 @@ class World {
     }
 
     colonyManager() {
-        const rooms = shuffle([...MY_ROOMS]); // Cache rooms to avoid global lookups
+        // Rotate, don't shuffle. The remote/misc spawn gate (0.85*limit) skips
+        // rooms that run after the tick is already hot; a fixed rotation gives
+        // each room a turn at the front. shuffle() rebuilt a new order every tick.
+        const rooms = scheduler.rotatedNames(MY_ROOMS);
         spawning.resolvePendingAssignments();
         try {
             require('spawnCounts').primeCreepCounts();
@@ -313,8 +325,7 @@ class World {
                 const t0 = Game.cpu.getUsed();
                 const intel = INTEL[roomName];
                 const now = Game.time;
-                if (!intel || !intel.microUpdate || intel.microUpdate + 150 < now
-                    || !intel.cached || intel.cached + CREEP_LIFE_TIME < now) {
+                if (scheduler.ownedIntelDue(roomName, intel, now, CREEP_LIFE_TIME)) {
                     room.cacheRoomIntel();
                 }
                 new colony(room, this.colonyCreeps[roomName] || []);
@@ -408,10 +419,15 @@ function minionController(minion) {
     }
     // Border
     if (minion.borderCheck()) return;
-    // Report intel if outside MY_ROOMS — skip if micro-update is still fresh
-    if (!MY_ROOMS.includes(minion.room.name)) {
-        const _ri = INTEL[minion.room.name];
-        if (!_ri || _ri.microUpdate + 150 < Game.time || !_ri.cached) {
+    // Report intel if outside owned rooms — one creep per room per tick.
+    // Non-threat refreshes share the empire intel budget. Live hostiles and
+    // a missing cache still run immediately.
+    const ownedHere = (typeof MY_ROOM_SET !== 'undefined' && MY_ROOM_SET)
+        ? MY_ROOM_SET.has(minion.room.name)
+        : MY_ROOMS.includes(minion.room.name);
+    if (!ownedHere && minion.room._intelCreepTick !== Game.time) {
+        minion.room._intelCreepTick = Game.time;
+        if (scheduler.remoteIntelDue(minion.room, INTEL[minion.room.name], Game.time)) {
             minion.room.invaderCheck();
             minion.room.cacheRoomIntel();
         }

@@ -17,7 +17,8 @@ const ROOM_HEAP_STRIP_KEYS = [
 module.exports.cleanup = function () {
     let since = global.ticksSinceLastGlobalReset ? global.ticksSinceLastGlobalReset() : 99;
     // Defer heavy cleans until ~50 ticks after reset (cold caches + other systems spiking)
-    if (Game.time % 100 === 0 && since > 50) {
+    // Offset from planner (tick % 5 and % 20) and the owned-room rescan (% 50).
+    if (Game.time % 100 === 37 && since > 50) {
         pruneDeadEmpireKeys();
         pruneRoomMemoryFat();
         pruneHeapOrphans();
@@ -32,7 +33,7 @@ module.exports.cleanup = function () {
     }
     since = global.ticksSinceLastGlobalReset ? global.ticksSinceLastGlobalReset() : 99;
     // Defer Memory.creeps/flags sweeps for ~25 ticks after reset
-    if (Game.time % 5 === 0 && since > 25) {
+    if (Game.time % 5 === 3 && since > 25) {
         pruneDeadEmpireKeys();
         pruneRoomMemoryFat();
         for (let name in Memory.creeps) {
