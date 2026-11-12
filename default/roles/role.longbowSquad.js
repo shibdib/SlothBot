@@ -36,6 +36,7 @@ const {
 const {isBumperCandidate, yieldOccupant} = require("pathTraffic");
 const {squadCanTankTowerDumps, squadSurvivesIncoming, getSiegeTowerDamage} = require("bodySiegeBoosts");
 const idleMilitary = require("spawnIdleMilitary");
+const militaryBudget = require("militaryBudget");
 const {getShibSquadMove, clearShibSquadMove} = require("pathUtils");
 const attackIntel = require("pathAttackIntel");
 
@@ -182,6 +183,7 @@ class RoleLongbowSquad {
             idleMilitary.run(this.creep);
             return;
         }
+        if (this.retireOrphan()) return;
         if (this.housekeeping()) return;
         if (this.creep.memory.grouped || this.creep.memory.leader) {
             if (this.creep.memory.leader) {
@@ -1325,6 +1327,45 @@ class RoleLongbowSquad {
 
     isSquadCommitted(creep) {
         return !!(creep.memory.initialFormUp || (creep.memory.misc && creep.memory.misc.sealed));
+    }
+
+    // A committed siege whose target op is gone. Recycle next to a spawn,
+    // otherwise suicide so the body does not path across the map.
+    retireOrphan() {
+        const creep = this.creep;
+        if (!creep || !creep.memory) return false;
+        const mem = creep.memory;
+        const op = mem.operation;
+        if (op !== 'roomDenial' && op !== 'stronghold') return false;
+        if (!this.isSquadCommitted(creep)) return false;
+        const dest = mem.destination;
+        const targets = typeof Memory !== 'undefined' && Memory.targetRooms;
+        const destLive = !!(dest && targets && targets[dest]);
+        let action = militaryBudget.orphanAction({
+            committed: true,
+            operation: op,
+            destLive: destLive,
+            spawnInRoom: false,
+        });
+        if (action === 'keep') return false;
+        if (action === 'suicide') {
+            const spawns = creep.room && creep.room.spawns;
+            if (spawns) {
+                for (let i = 0; i < spawns.length; i++) {
+                    if (spawns[i] && spawns[i].my) {
+                        action = 'recycle';
+                        break;
+                    }
+                }
+            }
+        }
+        if (creep.ungroupFromSquad) creep.ungroupFromSquad();
+        if (action === 'recycle' && creep.recycleCreep) {
+            creep.recycleCreep();
+            return true;
+        }
+        if (creep.suicide) creep.suicide();
+        return true;
     }
 
     squadForWave(creep) {

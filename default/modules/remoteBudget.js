@@ -3,9 +3,10 @@
  *
  * About every 1000 ticks, assigned remotes are ranked by measured
  * energy per CPU (remoteCpu window). The best fill REMOTE_BUDGET_SHARE of
- * the account limit. A room already held stays ahead of a slightly better
- * new one so the set does not swap every pass. The best room that did not
- * fit becomes yieldPerCPU for harvester and hauler size.
+ * the account limit (a smaller share while the bucket is under 7000). A room
+ * already held stays ahead of a slightly better new one so the set does not
+ * swap every pass. The best room that did not fit becomes yieldPerCPU
+ * for harvester and hauler size.
  *
  * Exit-neighbor mines (not source keepers) are kept and still spend budget.
  * Memory._cpuDrop and room cpuOverage stay in place as the reactive backstop.
@@ -13,15 +14,21 @@
 
 const INTERVAL = 1000;
 const BUDGET_SHARE = 0.35;
+// Same bucket line as the military gate. A low bucket shrinks the share
+// on the next pick, and immediately if the last pick was at the full share.
+const LOW_BUCKET = 7000;
+const LOW_BUCKET_SHARE = 0.2;
 const HYSTERESIS = 0.15;
 const HOLD_SLACK = 1.15;
 const DEFAULT_CPU = 1.2;
 const MIN_SAMPLE = 1500;
 const SIZING_YIELD_SEED = 12;
 
-function empireBudget(limit) {
+function empireBudget(limit, bucket) {
     const lim = limit > 0 ? limit : 20;
-    return Math.round(lim * BUDGET_SHARE * 10) / 10;
+    let share = BUDGET_SHARE;
+    if (bucket != null && bucket < LOW_BUCKET) share = LOW_BUCKET_SHARE;
+    return Math.round(lim * share * 10) / 10;
 }
 
 /**
@@ -164,9 +171,13 @@ function collectRows(prev) {
 function refresh() {
     if (typeof Game === 'undefined') return null;
     const prev = read();
-    if (prev && prev.tick && Game.time - prev.tick < INTERVAL) return prev;
+    const bucket = (Game.cpu && Game.cpu.bucket != null) ? Game.cpu.bucket : null;
+    const low = bucket != null && bucket < LOW_BUCKET;
+    if (prev && prev.tick && Game.time - prev.tick < INTERVAL) {
+        if (!(low && !prev.low)) return prev;
+    }
     const limit = (Game.cpu && Game.cpu.limit) || 0;
-    const budget = empireBudget(limit);
+    const budget = empireBudget(limit, bucket);
     const decision = selectRows(collectRows(prev), budget, {
         hysteresis: HYSTERESIS,
         holdSlack: HOLD_SLACK,
@@ -181,6 +192,7 @@ function refresh() {
         yieldPerCPU: round1(yieldValue),
         rooms: decision.rooms,
         closed: decision.closed ? 1 : 0,
+        low: low ? 1 : 0,
     };
     if (typeof Memory !== 'undefined') Memory._remoteBudget = saved;
     return saved;
@@ -228,6 +240,8 @@ function stats() {
 module.exports = {
     INTERVAL: INTERVAL,
     BUDGET_SHARE: BUDGET_SHARE,
+    LOW_BUCKET: LOW_BUCKET,
+    LOW_BUCKET_SHARE: LOW_BUCKET_SHARE,
     HYSTERESIS: HYSTERESIS,
     HOLD_SLACK: HOLD_SLACK,
     DEFAULT_CPU: DEFAULT_CPU,

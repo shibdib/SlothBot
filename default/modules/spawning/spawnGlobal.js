@@ -17,6 +17,7 @@ const {getSiegeTowerDamage} = require('module.bodyGenerator');
 const {SIEGE_REQUIRED_BOOSTS, SIEGE_OPTIONAL_BOOSTS, siegeLabBoosts, siegeMeleeLabBoosts} = require('bodySiegeBoosts');
 const {isNukeHold} = require('hcNukes');
 const {escalatedWaitFor, decayLevel} = require('hcCombatAdapt');
+const militaryBudget = require('militaryBudget');
 const {getColonyProfile} = require('module.colonyProfile');
 const ExpansionControl = require('module.expansion');
 
@@ -470,6 +471,9 @@ function globalCreepQueue() {
                     if (esc >= 1) useSolo = false;
                     const labBoosts = siegeLabBoosts();
                     const meleeOk = MAX_LEVEL >= 7 && !useSolo;
+                    const gateOn = militaryBudget.blocked();
+                    const rdForming = militaryBudget.opCounts(key, 'roomDenial').forming;
+                    const holdFresh = militaryBudget.holdFreshWave(gateOn, rdForming);
                     // RCL7 has no observers. A scout in dest is how we see
                     // ramparts on the landing tiles before/during the 2×2 hop.
                     if (!Game.rooms[key]) {
@@ -481,7 +485,9 @@ function globalCreepQueue() {
                             closestRoom: true
                         });
                     }
-                    if (useSolo) {
+                    if (holdFresh) {
+                        clearRoomDenialCombatQueue(key);
+                    } else if (useSolo) {
                         clearOpQueueRole('longbowSquad', key, 'roomDenial');
                         clearOpQueueRole('siegeDuo', key, 'roomDenial');
                         clearOpQueueRole('longbow', key, 'remoteDenial');
@@ -498,13 +504,16 @@ function globalCreepQueue() {
                         clearOpQueueRole('longbow', key, 'roomDenial');
                         if (meleeOk) {
                             if (!operation.optionalBoosts.includes(ATTACK)) operation.optionalBoosts.push(ATTACK);
-                            const meleeWaitFor = escalatedWaitFor((rdTowers >= 4 || siegeDamage > 1800) ? 4 : 2, esc);
+                            const meleeBase = (rdTowers >= 4 || siegeDamage > 1800) ? 4 : 2;
+                            const meleeWaitFor = militaryBudget.cappedWait(meleeBase, escalatedWaitFor(meleeBase, esc), gateOn);
                             clearOpQueueRole('siegeDuo', key, 'roomDenial');
                             clearOpQueueRole('longbowSquad', key, 'roomDenial');
                             queueSiegeMelee(key, priority, meleeWaitFor, siegeMeleeLabBoosts());
                         } else {
                             clearOpQueueRole('siegeDuo', key, 'roomDenial');
-                            const waitFor = escalatedWaitFor((rdWaves >= 2 || siegeDamage > 960) ? 4 : 2, esc);
+                            const rangedBase = (rdWaves >= 2 || siegeDamage > 960) ? 4 : 2;
+                            const waitFor = militaryBudget.cappedWait(rangedBase, escalatedWaitFor(rangedBase, esc), gateOn);
+                            if (gateOn && waitFor < 4) clearOpQueueRole('longbowSquad', key, 'roomDenial');
                             queueCreepIfNeeded({
                                 role: 'longbowSquad', priority, numberNeeded: waitFor, destination: key,
                                 misc: {waitFor: waitFor, boosts: labBoosts},
@@ -601,17 +610,31 @@ function globalCreepQueue() {
                 const shDamage = getSiegeTowerDamage(intel) || shTowers * 600;
                 // Auto-open is 1–3 towers at RCL 8 T3. A duo tanks 1800 dump
                 // (3×600); only 4+ or operated 3-tower dumps need a quad.
-                const shWaitFor = escalatedWaitFor((shTowers >= 4 || shDamage > 1800) ? 4 : 2, liveEscalation(operation, key));
-                if (shWaitFor < 4) clearOpQueueRole('longbowSquad', key, 'stronghold');
-                queueCreepIfNeeded({
-                    role: 'longbowSquad',
-                    priority,
-                    numberNeeded: shWaitFor,
-                    destination: key,
-                    closestRoom: true,
-                    operation: 'stronghold',
-                    misc: {waitFor: shWaitFor, boosts: shBoosts}
+                const shBase = (shTowers >= 4 || shDamage > 1800) ? 4 : 2;
+                const shCounts = militaryBudget.opCounts(key, 'stronghold');
+                const shDecision = militaryBudget.strongholdDecision({
+                    base: shBase,
+                    escalated: escalatedWaitFor(shBase, liveEscalation(operation, key)),
+                    gated: militaryBudget.blocked(),
+                    forming: shCounts.forming,
+                    committed: shCounts.committed,
+                    waves: operation.waves || 0,
+                    waveLimit: operation.waveLimit || 8,
                 });
+                if (!shDecision.queue) {
+                    clearOpQueueRole('longbowSquad', key, 'stronghold');
+                } else {
+                    if (shDecision.waitFor < 4) clearOpQueueRole('longbowSquad', key, 'stronghold');
+                    queueCreepIfNeeded({
+                        role: 'longbowSquad',
+                        priority,
+                        numberNeeded: shDecision.waitFor,
+                        destination: key,
+                        closestRoom: true,
+                        operation: 'stronghold',
+                        misc: {waitFor: shDecision.waitFor, boosts: shBoosts}
+                    });
+                }
                 if (operation.loot) queueCreepIfNeeded({
                     role: 'remoteHauler',
                     priority,

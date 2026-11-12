@@ -9,6 +9,7 @@
 'use strict';
 
 const adapt = require('hcCombatAdapt');
+const militaryBudget = require('militaryBudget');
 
 function pool() {
     if (!Memory._idleMil) Memory._idleMil = [];
@@ -161,33 +162,25 @@ function run(creep) {
         return true;
     }
     remember(creep.name);
-    if (creep.hits < creep.hitsMax && creep.hasActiveBodyparts && creep.hasActiveBodyparts(HEAL)) {
-        creep.heal(creep);
-    }
+    // Stand still. Walking home or up to a spawn was a path every tick.
     const owned = creep.room && creep.room.controller && creep.room.controller.my;
     const hostiles = owned && creep.room.hostileCreeps;
+    let target = null;
+    let hostileRange = null;
     if (hostiles && hostiles.length && creep.pos && creep.pos.findClosestByRange) {
-        const target = creep.pos.findClosestByRange(hostiles);
-        if (target) {
-            if (creep.hasActiveBodyparts(RANGED_ATTACK)) creep.rangedAttack(target);
-            else if (creep.hasActiveBodyparts(ATTACK) && creep.pos.isNearTo(target)) creep.attack(target);
-            else if (creep.hasActiveBodyparts(HEAL)) creep.heal(creep);
-            if (creep.pos.getRangeTo(target) > 3 && creep.shibMove) creep.shibMove(target, {range: 3});
-            return true;
-        }
+        target = creep.pos.findClosestByRange(hostiles);
+        if (target) hostileRange = creep.pos.getRangeTo(target);
     }
-    const home = creep.memory.colony;
-    if (home && creep.room.name !== home && creep.shibMove) {
-        creep.shibMove(new RoomPosition(25, 25, home), {range: 20});
-        return true;
-    }
-    const spawns = creep.room.spawns || [];
-    for (let i = 0; i < spawns.length; i++) {
-        const spawn = spawns[i];
-        if (!spawn || !spawn.my) continue;
-        if (creep.pos.getRangeTo(spawn) > 2 && creep.shibMove) creep.shibMove(spawn, {range: 2});
-        return true;
-    }
+    const step = militaryBudget.parkedStep({
+        hurt: creep.hits < creep.hitsMax,
+        canHeal: !!(creep.hasActiveBodyparts && creep.hasActiveBodyparts(HEAL)),
+        canRanged: !!(creep.hasActiveBodyparts && creep.hasActiveBodyparts(RANGED_ATTACK)),
+        canAttack: !!(creep.hasActiveBodyparts && creep.hasActiveBodyparts(ATTACK)),
+        hostileRange: hostileRange,
+    });
+    if (step.heal) creep.heal(creep);
+    if (step.ranged && target) creep.rangedAttack(target);
+    else if (step.attack && target && creep.pos.isNearTo(target)) creep.attack(target);
     return true;
 }
 

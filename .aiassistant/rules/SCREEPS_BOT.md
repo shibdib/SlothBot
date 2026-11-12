@@ -300,6 +300,9 @@ expensive operations in frequently called code.
   `cpu.remoteBudget`, `cpu.remoteCpu`, and `cpu.yieldPerCPU` are the fixed
   empire remote budget, the CPU of the remotes that fit, and the energy per
   CPU of the best remote that did not fit.
+  `cpu.militaryBudget`, `cpu.militaryUsed`, and `cpu.militaryGated` are the
+  15% military CPU budget, the rolling average of the military phase, and
+  whether offensive, stronghold, and patrol escalation is held.
   Further: `events.*`, `rooms.<R>.alerts` / `empire.alerts`, hostiles, combat target
   progress/assigned/losses, expansion, labs/factory/power, terminal queues,
   remotes reserved/haulerUtil, `remotes.<room>.cpu` / `.energy` /
@@ -323,11 +326,19 @@ expensive operations in frequently called code.
 - `Memory.noClaim` — room-name array; manual `abandonRoom` / abandon flag. Expansion will not auto-claim these. Remove
   flag or delete the entry to allow reclaim. Manual claim flags still work.
 - `Memory._remoteBudget` — empire remote CPU pick, refreshed about every 1000
-  ticks: `{tick, budget, used, yieldPerCPU, rooms[], closed}`. `rooms` is the
+  ticks: `{tick, budget, used, yieldPerCPU, rooms[], closed, low}`. `rooms` is the
   set that fit. `yieldPerCPU` sizes harvesters and the extra price on a second
-  hauler. `closed` blocks new far remotes until the next pass. Exit-neighbor
+  hauler. `closed` blocks new far remotes until the next pass. `low` is 1 when
+  the bucket was under 7000, and the share drops from 0.35 to 0.2. Exit-neighbor
   mines stay. `Memory._cpuDrop` and `room.memory.cpuOverage` are still the
   reactive backstop.
+- Military CPU — `CPU_TASK_LIMITS.military` is 15% of `Game.cpu.limit` and is
+  read by `militaryBudget`. A 25-tick average of the military phase and a cap
+  of 16 `longbowSquad` creeps live on the heap (not Memory). Below bucket 7000,
+  above 95% of the CPU limit, or over that budget, new offensive / stronghold /
+  patrol waves stay duos (or are not queued). A stronghold does not queue
+  another wave while a committed group for that target is still alive. Owned
+  rooms under attack still spawn defenders.
 - `creep.memory` — role, target, squad info, working state, traffic data
 - `creep.memory._faultRetire` — set when a creep is being recycled after repeated
   faults. Cleared if that recycle cannot run and the creep is suicided instead.
@@ -822,6 +833,16 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   `getMatrix` and `cowMatrix` treat that flag as a private clone only when
   the matrix is not sealed, so creep, hostile, and keeper paints copy on
   write instead of throwing `shared CostMatrix` on the cached structure base.
+- **2026-11-12** — Military CPU gate. `CPU_TASK_LIMITS.military` is 15% of the
+  account limit (~44 at 292) and is read. A 25-tick average of the military
+  phase, or 16 `longbowSquad` creeps, or bucket under 7000, or tick CPU above
+  95% of the limit, stops duo-to-quad promotion and new offensive, stronghold,
+  and patrol waves. Owned rooms under attack still spawn. A stronghold does
+  not queue another wave while a committed group for that target is alive
+  (wave cap unchanged). Committed squads whose target op is gone recycle next
+  to a spawn, or suicide. Parked idle-military creeps stand still. The remote
+  budget share drops from 0.35 to 0.2 while the bucket is under 7000. Segment
+  30 reports `cpu.militaryBudget`, `cpu.militaryUsed`, and `cpu.militaryGated`.
 
 ---
 

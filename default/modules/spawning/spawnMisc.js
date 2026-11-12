@@ -8,6 +8,7 @@ const spawnState = require('spawnState');
 const {getFlowContext, spawnEnergyState} = require('spawnFlow');
 const {getCreepCount, getBodyAbilityPower} = require('spawnCounts');
 const {queueCreepIfNeeded, clearRoomRoleQueue, clearOpQueueRole} = require('spawnQueue');
+const militaryBudget = require('militaryBudget');
 const {roomHasStableWorkingSet, roomInSpawnRecovery} = require('bodyHelpers');
 
 function liveExtractorContainer(room, mineralPos) {
@@ -190,10 +191,26 @@ function queueBorderPatrol(room, dest, escalate) {
     // Threat 2 used to queue up to four solos. They never pair, and each one
     // flees the fight the group was spawned to win. One body that cannot cover
     // the room, or a creep that already asked, is a duo. A duo that is short
-    // is a quad.
+    // is a quad. The military gate keeps that at a duo, or a solo if no wave
+    // is already forming.
     const needSquad = !!(escalate || threat >= 3 || (one > 0 && hostile > one));
-    if (needSquad) {
-        const waitFor = (threat >= 4 || (one > 0 && duoPower * 1.25 < hostile)) ? 4 : 2;
+    const wantQuad = threat >= 4 || (one > 0 && duoPower * 1.25 < hostile);
+    const counts = militaryBudget.opCounts(dest, 'borderPatrol');
+    const decision = militaryBudget.borderDecision({
+        needSquad: needSquad,
+        wantQuad: wantQuad,
+        gated: militaryBudget.blocked(),
+        forming: counts.forming,
+        committed: counts.committed,
+    });
+    if (decision.queue === 'none') {
+        clearOpQueueRole('longbowSquad', dest, 'borderPatrol');
+        clearOpQueueRole('longbow', dest, 'borderPatrol');
+        return;
+    }
+    if (decision.queue === 'squad') {
+        const waitFor = decision.waitFor;
+        if (waitFor < 4 && militaryBudget.blocked()) clearOpQueueRole('longbowSquad', dest, 'borderPatrol');
         clearOpQueueRole('longbow', dest, 'borderPatrol');
         queueCreepIfNeeded({
             room, role: 'longbowSquad',
@@ -269,6 +286,7 @@ function miscCreepQueue(room) {
         const needsDefense = findOwnedDefenseTarget(room);
         if (needsDefense && isClosestDefenseOrigin(room, needsDefense)) {
             const destIntel = INTEL[needsDefense] || {};
+            // Owned room under attack. The military gate does not apply.
             const waitFor = ((destIntel.threatLevel || 0) >= 4) ? 4 : 2;
             const {trendOk} = getFlowContext(room);
             const hot = destIntel.requestingSupport || (Game.rooms[needsDefense] && Game.rooms[needsDefense].memory.dangerousAttack);
