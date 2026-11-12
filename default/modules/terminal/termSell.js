@@ -8,6 +8,7 @@ const {hasRoomOrder, hasEmpireOrder, recordCreatedOrder, ordersFor} = require('t
 const {recordMarketEnergyCost, canAffordSend} = require('termBudget');
 const {recordTransferEnergyCost, markTerminalsUsed, collectAllyTransferRequests} = require('termTransfers');
 const {getRoomKeepAmount, boostSet, warehouseAmount} = require('termKeep');
+const {fireSaleFloorRatio, pressureDepth} = require('termMarketMath');
 
 const TerminalControl = require('termClass');
 
@@ -34,6 +35,7 @@ Object.assign(TerminalControl.prototype, {
         });
 
         let listed = false;
+        const priceOpts = this.sellMarketContext(terminal.room);
         for (const resource of sorted) {
             if (resource === RESOURCE_OPS) continue;
             if ((resource === RESOURCE_ENERGY || resource === RESOURCE_BATTERY)
@@ -43,7 +45,7 @@ Object.assign(TerminalControl.prototype, {
             let sellAmount = this.computePressureDumpAmount(terminal, resource);
             if (sellAmount < FIRE_SALE_MIN) continue;
 
-            const price = this.calculatePrice(ORDER_SELL, resource, null, {pressure: true});
+            const price = this.calculatePrice(ORDER_SELL, resource, null, priceOpts);
             const orderCost = price * sellAmount * 0.05;
             if (orderCost > Game.market.credits) {
                 sellAmount = Math.floor(Game.market.credits / (price * 0.05));
@@ -71,6 +73,7 @@ Object.assign(TerminalControl.prototype, {
 
         let listed = false;
         const boosts = boostSet();
+        const priceOpts = this.sellMarketContext(terminal.room);
         for (let resource of Object.keys(terminal.store)) {
             if (resource === RESOURCE_ENERGY || resource === RESOURCE_BATTERY) {
                 if (!this.allowEnergySell(terminal)) continue;
@@ -85,7 +88,7 @@ Object.assign(TerminalControl.prototype, {
             let sellAmount = this.computeSellableAmount(terminal, resource);
             if (sellAmount < FIRE_SALE_MIN) continue;
 
-            let price = this.calculatePrice(ORDER_SELL, resource);
+            let price = this.calculatePrice(ORDER_SELL, resource, null, priceOpts);
             if (resource === RESOURCE_ENERGY) {
                 const energyFloor = this.getEnergyValue(globalOrders || this.getGlobalOrders()) * 0.95;
                 if (price < energyFloor) price = energyFloor;
@@ -409,8 +412,11 @@ Object.assign(TerminalControl.prototype, {
             return netProfit(best) > MIN_QUICKSELL_PROFIT ? best : null;
         };
 
+        const saleCtx = this.sellMarketContext(terminal.room);
+        const fireRatio = fireSaleFloorRatio(pressureDepth(saleCtx.fullness, saleCtx.pressureLine));
+
         const findAnyBuyer = (resourceType) => {
-            const floor = this.sellPriceFloor(resourceType, 0.5);
+            const floor = this.sellPriceFloor(resourceType, fireRatio);
             const candidates = ordersFor(resourceType, ORDER_BUY, true);
             const orders = [];
             for (let i = 0; i < candidates.length; i++) {
@@ -425,7 +431,7 @@ Object.assign(TerminalControl.prototype, {
         };
 
         const handleSale = (buyer, sellAmount, resourceType, fireSale = false) => {
-            const floor = this.sellPriceFloor(resourceType, fireSale ? 0.5 : 0.8);
+            const floor = this.sellPriceFloor(resourceType, fireSale ? fireRatio : 0.8);
             if (!(buyer.price >= floor)) return false;
             sellAmount = Math.min(sellAmount, buyer.remainingAmount);
             if (transactionCost(sellAmount, buyer.roomName) > terminal.store[RESOURCE_ENERGY]) {

@@ -21,6 +21,14 @@ const {
     priceGapMatters,
     restingSellPrice,
     RESTING_ASK_RATIO,
+    aboveMarketAsk,
+    listingStyle,
+    pressureDepth,
+    fireSaleFloorRatio,
+    staleOrderDecision,
+    sellStaleBounds,
+    buyStaleBounds,
+    STALE_ORDER_TICKS,
 } = require('termMarketMath');
 
 const TerminalControl = require('termClass');
@@ -92,16 +100,16 @@ Object.assign(TerminalControl.prototype, {
             }
 
             // Determine the optimal price based on competition.
-            // Full rooms may follow the book down to the hard floor. Healthy
-            // rooms keep the resting ask near history (see restingSellPrice).
+            // Rooms with space list above the history average. A filling room
+            // uses the 98% median ask. A full room follows the book down.
             let currentPrice = order.price;
             const orderRoom = Game.rooms[order.roomName];
-            const pressure = order.type === ORDER_SELL && orderRoom && this.isCapacityPressured(orderRoom);
+            const priceOpts = order.type === ORDER_SELL ? this.sellMarketContext(orderRoom) : null;
             let newPrice = this.calculatePrice(
                 order.type,
                 order.resourceType,
                 currentPrice,
-                pressure ? {pressure: true} : null
+                priceOpts
             );
 
             // Calculate the cost of changing the price (5% market fee only if price INCREASES)
@@ -314,6 +322,29 @@ Object.assign(TerminalControl.prototype, {
             }
             if (cancelled.has(order.id)) continue;
 
+            // Old orders stay up when the price is still fair. Cancel when the
+            // price is clearly off the current market, or when an in-between
+            // price has not sold anything for the whole window.
+            if (order.created && Game.time - order.created >= STALE_ORDER_TICKS) {
+                const staleHist = latestMarketHistory(order.resourceType);
+                const staleFair = parseHistPrice(staleHist.median) || parseHistPrice(staleHist.avg);
+                let bounds = null;
+                if (order.type === ORDER_SELL) {
+                    const ctx = this.sellMarketContext(Game.rooms[order.roomName]);
+                    const floor = ctx.pressure
+                        ? fireSaleFloorRatio(pressureDepth(ctx.fullness, ctx.pressureLine))
+                        : RESTING_ASK_RATIO;
+                    bounds = sellStaleBounds(floor);
+                } else if (order.type === ORDER_BUY) {
+                    bounds = buyStaleBounds();
+                }
+                if (staleOrderDecision(order, Game.time, staleFair, bounds) === 'cancel') {
+                    this.cancelOrder(order, 'Stale order is mispriced or unsold');
+                    cancelled.add(order.id);
+                    continue;
+                }
+            }
+
             // Cancel energy orders if surplus detected
             if (order.resourceType === RESOURCE_ENERGY) {
                 if (order.type === ORDER_BUY) {
@@ -461,6 +492,14 @@ Object.assign(TerminalControl.prototype, {
             const fair = this.fairSellPrice(resource);
             const reference = parseHistPrice(marketHistory.median) || parseHistPrice(marketHistory.avg) || fair;
             const decoyCut = fair * SELL_DECOY_RATIO;
+            const fullness = opts && opts.fullness > 0 ? opts.fullness : 0;
+            const pressureLine = opts && opts.pressureLine > 0 ? opts.pressureLine : 0.9;
+            const style = listingStyle(fullness, !!(opts && opts.pressure));
+            let floorRatio = SELL_FLOOR_RATIO;
+            if (style === 'pressure') floorRatio = fireSaleFloorRatio(pressureDepth(fullness, pressureLine));
+            const mean = parseHistPrice(marketHistory.mean) || reference;
+            const stdDev = parseFloat(marketHistory.stdDev);
+            const above = style === 'premium' ? aboveMarketAsk(mean, stdDev > 0 ? stdDev : 0) : 0;
 
             const activeSells = keepSized(sellBook, SELL_COMPETITOR_MIN_SIZE)
                 .filter(o => o.price >= decoyCut)
@@ -484,8 +523,9 @@ Object.assign(TerminalControl.prototype, {
             return restingSellPrice({
                 fair: fair,
                 reference: reference,
-                floorRatio: SELL_FLOOR_RATIO,
-                pressure: !!(opts && opts.pressure),
+                floorRatio: floorRatio,
+                pressure: style === 'pressure',
+                above: above,
                 competitor: competitor,
                 bestBuy: bestBuy,
                 trend: trend5,

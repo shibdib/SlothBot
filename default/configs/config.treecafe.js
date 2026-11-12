@@ -82,6 +82,9 @@ global.TERMINAL_ENERGY_TARGET = 35000; // Export-ready level (buffer + 10k send 
 global.SELL_BOOSTS = true; // If we should sell spare boosts or not
 global.SELL_POWER = true; // Sell power above the processing-room warehouse keep
 global.SELL_ENERGY = false;
+global.ARB_CREDIT_RESERVE = 5000000; // Credits kept back from crossed-book buys
+global.ARB_CYCLE_CAP = 100000; // Max credits deployed on those buys per window
+global.ARB_CYCLE_WINDOW = 1000; // Ticks before that cap resets
 
 // Room Build
 // Rampart levels
