@@ -12,6 +12,15 @@ const {
 } = require('bodyHelpers');
 const {reserverClaimFloor} = require('remoteMining');
 const {usableEnergyState} = require('spawnFlow');
+const harvestCpu = require('harvestCpu');
+
+function liveYieldPerCpu() {
+    try {
+        return require('remoteBudget').yieldPerCpu() || 0;
+    } catch (e) {
+        return 0;
+    }
+}
 
 const builders = {
     claimAttacker(gen) {
@@ -91,28 +100,70 @@ const builders = {
     remoteHarvester(gen) {
         const destName = gen.creepInfo.destination;
         const destIntel = INTEL[destName];
-        let baseSaturation;
+        const other = gen.creepInfo.other || {};
+        const double = !!other.double;
+        let sourceEnergy;
         const keeperYield = isSkRoom(destName)
             || (global.isSectorCenterRoomName && global.isSectorCenterRoomName(destName));
         if (keeperYield) {
-            baseSaturation = Math.ceil(SOURCE_ENERGY_KEEPER_CAPACITY / (HARVEST_POWER * ENERGY_REGEN_TIME));
+            sourceEnergy = SOURCE_ENERGY_KEEPER_CAPACITY;
         } else if ((destIntel && destIntel.reservation === MY_USERNAME) || gen.room.level >= 4) {
             // RCL4+ remotes get a reserver; size for 3000 so the first harvester is not
             // stuck at 1500-capacity until it dies after reservation lands.
-            baseSaturation = Math.ceil(SOURCE_ENERGY_CAPACITY / (HARVEST_POWER * ENERGY_REGEN_TIME));
+            sourceEnergy = SOURCE_ENERGY_CAPACITY;
         } else {
-            baseSaturation = Math.ceil(SOURCE_ENERGY_NEUTRAL_CAPACITY / (HARVEST_POWER * ENERGY_REGEN_TIME));
+            sourceEnergy = SOURCE_ENERGY_NEUTRAL_CAPACITY;
         }
-        const additionalWork = gen.room.level >= 7 ? 1 : 0;
-        let work = baseSaturation + additionalWork;
-        const carry = 1;
-
+        const baseSaturation = Math.ceil(sourceEnergy / (HARVEST_POWER * ENERGY_REGEN_TIME));
+        const floor = baseSaturation + (gen.room.level >= 7 ? 1 : 0);
         const fullRouteHasRoads = routeHasBuiltRoads(gen.room.name, gen.creepInfo.destination);
         const halfMove = fullRouteHasRoads || undefined;
-
         const moveRatio = halfMove ? 0.5 : 1;
-        const maxWork = Math.max(1, Math.floor((gen.energyAmount - BODYPART_COST[CARRY]) / (BODYPART_COST[WORK] + BODYPART_COST[MOVE] * moveRatio)));
-        work = Math.min(Math.max(baseSaturation, work), maxWork);
+        const yieldPerCpu = liveYieldPerCpu();
+        const pad = remoteSourcePadBuilt(gen.creepInfo.assignment || other.source);
+        const padEnergy = (typeof CONTAINER_CAPACITY === 'number' && CONTAINER_CAPACITY) || 2000;
+        // No finished pad: a burst drops on the ground. Stay at the continuous floor.
+        const buffer = pad ? padEnergy : 0;
+        let carry = 1;
+        if (buffer > 0 && yieldPerCpu > 0) {
+            carry = harvestCpu.transferCarryParts({
+                yieldPerCpu: yieldPerCpu,
+                sourceEnergy: sourceEnergy,
+                moveRatio: moveRatio,
+                life: CREEP_LIFE_TIME,
+                maxCarry: 6,
+            });
+        }
+        const partEnergy = BODYPART_COST[WORK] + BODYPART_COST[MOVE] * moveRatio;
+        let maxWork = Math.floor((gen.energyAmount - BODYPART_COST[CARRY] * carry) / partEnergy);
+        if (!(maxWork >= 1)) {
+            carry = 1;
+            maxWork = Math.max(1, Math.floor((gen.energyAmount - BODYPART_COST[CARRY]) / partEnergy));
+        }
+        const nonMoveCap = maxBodyNonMoveParts(!!halfMove);
+        if (maxWork + carry > nonMoveCap) maxWork = Math.max(1, nonMoveCap - carry);
+        // One body mines one source at a time, so the pad cap is per source.
+        // A double miner pays that body across both sources.
+        const burstEnergy = double ? sourceEnergy * 2 : sourceEnergy;
+        let work = baseSaturation;
+        if (buffer > 0) {
+            const cap = harvestCpu.bufferWorkCap(sourceEnergy, buffer, HARVEST_POWER, ENERGY_REGEN_TIME);
+            const limited = cap >= floor ? Math.min(maxWork, cap) : maxWork;
+            work = harvestCpu.burstWorkParts({
+                yieldPerCpu: yieldPerCpu,
+                sourceEnergy: burstEnergy,
+                costPerWork: partEnergy,
+                harvestPower: HARVEST_POWER,
+                regenTime: ENERGY_REGEN_TIME,
+                life: CREEP_LIFE_TIME,
+                travelTicks: 50,
+                floor: floor,
+                maxWork: limited,
+            });
+        } else {
+            work = Math.min(floor, maxWork);
+        }
+        work = Math.min(Math.max(1, work), maxWork);
         return {work, carry, halfMove};
     },
 
@@ -132,9 +183,22 @@ const builders = {
         // the body cost more than the energy it would pick up.
         const topUp = padBuilt && explicitParts > 0 && explicitParts < minCarryParts;
         const work = (padBuilt && gen.room.level >= 7 && !topUp) ? 1 : 0;
-        const desiredCarry = explicitParts > 0
+        let desiredCarry = explicitParts > 0
             ? (topUp ? Math.max(2, explicitParts) : Math.max(minCarryParts, explicitParts))
             : minCarryParts;
+        if (!topUp && padBuilt) {
+            const yieldPerCpu = liveYieldPerCpu();
+            const cpuCarry = harvestCpu.transferCarryParts({
+                yieldPerCpu: yieldPerCpu,
+                sourceEnergy: (gen.creepInfo.other && gen.creepInfo.other.harvestRate > 0)
+                    ? gen.creepInfo.other.harvestRate * ENERGY_REGEN_TIME
+                    : SOURCE_ENERGY_CAPACITY,
+                moveRatio: fullRouteHasRoads ? 0.5 : 1,
+                life: CREEP_LIFE_TIME,
+                maxCarry: 32,
+            });
+            if (cpuCarry > desiredCarry) desiredCarry = cpuCarry;
+        }
 
         let carry, halfMove;
         if (fullRouteHasRoads) {
