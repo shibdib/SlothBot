@@ -177,6 +177,8 @@ that throws stays inside its own try/catch. After ten errors it parks for an
 exponential cooldown (16, 32, 64, 128 ticks) and is retried; a clean tick forgets
 the streak. Suicide or recycle happens only after four cooldowns still throw.
 
+Before a spawn spends energy on a new body, it can hand the job to an idle creep of a compatible role. The body must match (live part counts and boosts, including tier) and `ticksToLive` must cover the plains trip plus time to work. Donors are haulers, remote haulers, remote harvesters, shuttles, drones, builders, wallers, and mineral harvesters. A colony hauler does not fill a remote haul: that body is sized from `yieldPerCPU`. A miner or remote hauler that still has a source assignment stays there, including the burst sleep between refills. A creep whose colony is in low power stays there too, unless it is already recycling. A recycling one can take a new job only when its part counts match the body that yield would spawn. Defense, squads, operations, upgraders, lab techs, and stationary harvesters are never taken. A 5-tick pause between loads is not idle; the creep has to have been idle for 25 ticks, or be on its way to recycle. The idle list lives on the heap and is updated from `idleFor` / `recycleCreep`, so a spawn request does not scan `Game.creeps`. `creep.memory._reuseTo` is set only while that creep still has to walk to the job room, then deleted.
+
 ### Defense
 
 Combination of tower focus, rampart planning, and active defensive creeps (`role.defender.js` style). Proper threat
@@ -322,6 +324,20 @@ expensive operations in frequently called code.
 - `creep.memory` — role, target, squad info, working state, traffic data
 - `creep.memory._faultRetire` — set when a creep is being recycled after repeated
   faults. Cleared if that recycle cannot run and the creep is suicided instead.
+- `creep.memory._reuseTo` — room name set when an idle creep is given a spawn
+  job in another room. Deleted on arrival. Heap would lose it on a global reset.
+- `creep.memory.idleMil` — tick a military creep was parked for reuse. Boosts stay
+  on the body. Cleared when a combat spawn claims it. Not used for economy roles.
+- `Memory._idleMil` — names of those parked military creeps (cap 8).
+- `Memory.targetRooms[room].esc` / `escAt` / `escSeen` — wave escalation level for
+  that target, the tick it last decayed, and the tick it last stepped up. Shared
+  by every source room. `INTEL[room].esc` / `escAt` keep it after the op ends.
+  One level decays every 1500 ticks.
+- `INTEL[room].safeModeCooldown` — absolute tick when that controller can safe
+  mode again. `storageEnergy` / `terminalEnergy` are 0 when the structure is
+  empty; the key is omitted when the structure is absent.
+- `INTEL[room].nukeWatch` — one incoming nuke `{id, land, hits0, n0, hits, n, seen}`.
+  `Memory._nukeFix[player] = 1` once ramparts under that nuke were reinforced.
 - `creep.memory.squadBreach` — id of the wall or rampart a squad path is
   waiting to break. Cleared when the step is open. Tower and breach cost
   grids live on the heap, not in Memory.
@@ -713,6 +729,15 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   over 200 ticks after hostiles leave, and snaps back the tick a hostile is
   seen. Live `threatLevel` still clears for remotes and the market. Anchors
   are `INTEL[room]._tp` and `_tt`.
+- **2026-11-12** — Idle reuse: before a spawn builds a new creep, an idle or
+  recycling creep of a compatible role can take the job when part counts,
+  boosts, and TTL (plains travel included) match. Defense, squads, and
+  operations are not taken. The list is a heap registry, not a scan of
+  every creep. `creep.memory._reuseTo` walks a reassigned creep to the job
+  room. A yield-sized miner or remote hauler stays on its source while that
+  assignment is live, including the burst sleep. A creep whose colony is in
+  low power stays there unless it is already recycling. A recycling body can
+  take a new job only when its part counts match the body `yieldPerCPU` would spawn.
 - **2026-11-12** — Per-room low-power mode. An RCL 8 room with storage free under
   100k and terminal free under 50k, and energy still at the operating target,
   sets `room.memory.lowPower`. It clears when either store opens to 200k / 100k
@@ -748,6 +773,16 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   and a stacked-nuke margin (100k per extra nuke, or 1% of current hits when that is larger).
   Within 30k ticks of impact, wallers are sent at the short tiles and spawned ahead of
   ordinary economy work.
+- **2026-11-12** — Combat adapt. One escalation level per target (`esc`), shared by
+  every source room and kept on intel after the op ends. A 1.1x / 1.5x / 2x
+  combat-part gap makes the next roomDenial or stronghold wave larger (tower
+  baseline, then a duo promotes to a quad) and starts it 100 / 200 / 400 ticks
+  sooner. The level drops by 1 every 1500 ticks. Casualty-ratio cancel and the
+  operation cooldown are unchanged. Before a military spawn, a parked boosted
+  body from a finished or incomplete wave is reused when the parts and TTL fit.
+  `scoreTarget` prefers low storage+terminal energy, damaged ramparts, and a
+  long safe-mode cooldown. Players who reinforce ramparts under an observed
+  nuke are down-ranked in `scoreOffensiveNuke`.
 
 ---
 
