@@ -431,6 +431,11 @@ class LabManager {
     }
 
     tryPriority(room) {
+        const heal = this.healWaveTarget();
+        if (heal) {
+            const made = this.findProducible(room, heal, true, true);
+            if (made) return made;
+        }
         const priority = this.priorityList() || [];
         for (const boost of priority) {
             const result = this.findProducible(room, boost, true, true);
@@ -492,6 +497,21 @@ class LabManager {
             empireAmountBag[boost] = warehouseEmpireAmount(boost) || 0;
         }
         return empireAmountBag[boost];
+    }
+
+    healWaveTarget() {
+        try {
+            const plan = require('siegeReserve');
+            const xl = typeof RESOURCE_CATALYZED_LEMERGIUM_ALKALIDE !== 'undefined'
+                ? RESOURCE_CATALYZED_LEMERGIUM_ALKALIDE : 'XLHO2';
+            const lh = typeof RESOURCE_LEMERGIUM_ALKALIDE !== 'undefined'
+                ? RESOURCE_LEMERGIUM_ALKALIDE : 'LHO2';
+            const which = plan.healLabTarget(this.empireAmount(xl), this.empireAmount(lh));
+            if (which === 'XLHO2') return xl;
+            if (which === 'LHO2') return lh;
+        } catch (e) { /* labs still follow the normal list */
+        }
+        return null;
     }
 
     priorityList() {

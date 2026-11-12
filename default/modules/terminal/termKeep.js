@@ -269,7 +269,14 @@ function getRoomKeepAmount(room, resource) {
         }
         if (room._keepAmt[resource] !== undefined) return room._keepAmt[resource];
     }
-    const amount = computeRoomKeepAmount(room, resource);
+    let amount = computeRoomKeepAmount(room, resource);
+    if (room && resource) {
+        try {
+            const extra = require('siegeReserve').keepAmount(room.name, resource);
+            if (extra > amount) amount = extra;
+        } catch (e) { /* reservation optional */
+        }
+    }
     if (room && resource) room._keepAmt[resource] = amount;
     return amount;
 }
@@ -289,6 +296,13 @@ function addRoomKeepDemand(room, demand, resourceSet) {
 
     add(RESOURCE_POWER);
     add(RESOURCE_BATTERY);
+    try {
+        const reserved = require('siegeReserve').keepFor(room.name);
+        if (reserved) {
+            for (const res in reserved) add(res);
+        }
+    } catch (e) { /* reservation optional */
+    }
     if (typeof IS_SEASON !== 'undefined' && IS_SEASON
         && typeof RESOURCE_THORIUM !== 'undefined') {
         add(RESOURCE_THORIUM);

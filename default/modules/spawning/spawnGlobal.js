@@ -71,6 +71,19 @@ function clearRoomDenialCombatQueue(key) {
     clearOpQueueRole('longbowSquad', key, 'remoteDenial');
 }
 
+function siegeWaveReady(key, operation, loadout, waitFor) {
+    let ready = true;
+    try {
+        ready = require('siegeReserve').readyToQueue(key, loadout, waitFor);
+    } catch (e) {
+        ready = true;
+    }
+    if (ready) return true;
+    clearOpQueueRole('longbowSquad', key, operation);
+    clearOpQueueRole('longbow', key, operation);
+    return false;
+}
+
 function queueSiegeMelee(key, priority, waitFor, labBoosts) {
     queueCreepIfNeeded({
         role: 'longbowSquad',
@@ -492,15 +505,17 @@ function globalCreepQueue() {
                         clearOpQueueRole('longbowSquad', key, 'roomDenial');
                         clearOpQueueRole('siegeDuo', key, 'roomDenial');
                         clearOpQueueRole('longbow', key, 'remoteDenial');
-                        queueCreepIfNeeded({
-                            role: 'longbow',
-                            priority,
-                            numberNeeded: 1,
-                            destination: key,
-                            closestRoom: true,
-                            operation: 'roomDenial',
-                            misc: {boosts: labBoosts}
-                        });
+                        if (siegeWaveReady(key, 'roomDenial', 'ranged', 1)) {
+                            queueCreepIfNeeded({
+                                role: 'longbow',
+                                priority,
+                                numberNeeded: 1,
+                                destination: key,
+                                closestRoom: true,
+                                operation: 'roomDenial',
+                                misc: {boosts: labBoosts}
+                            });
+                        }
                     } else {
                         clearOpQueueRole('longbow', key, 'roomDenial');
                         if (meleeOk) {
@@ -509,18 +524,22 @@ function globalCreepQueue() {
                             const meleeWaitFor = militaryBudget.cappedWait(meleeBase, escalatedWaitFor(meleeBase, esc), gateOn);
                             clearOpQueueRole('siegeDuo', key, 'roomDenial');
                             clearOpQueueRole('longbowSquad', key, 'roomDenial');
-                            queueSiegeMelee(key, priority, meleeWaitFor, siegeMeleeLabBoosts());
+                            if (siegeWaveReady(key, 'roomDenial', 'melee', meleeWaitFor)) {
+                                queueSiegeMelee(key, priority, meleeWaitFor, siegeMeleeLabBoosts());
+                            }
                         } else {
                             clearOpQueueRole('siegeDuo', key, 'roomDenial');
                             const rangedBase = (rdWaves >= 2 || siegeDamage > 960) ? 4 : 2;
                             const waitFor = militaryBudget.cappedWait(rangedBase, escalatedWaitFor(rangedBase, esc), gateOn);
                             if (gateOn && waitFor < 4) clearOpQueueRole('longbowSquad', key, 'roomDenial');
-                            queueCreepIfNeeded({
-                                role: 'longbowSquad', priority, numberNeeded: waitFor, destination: key,
-                                misc: {waitFor: waitFor, boosts: labBoosts},
-                                closestRoom: true,
-                                operation: 'roomDenial'
-                            });
+                            if (siegeWaveReady(key, 'roomDenial', 'ranged', waitFor)) {
+                                queueCreepIfNeeded({
+                                    role: 'longbowSquad', priority, numberNeeded: waitFor, destination: key,
+                                    misc: {waitFor: waitFor, boosts: labBoosts},
+                                    closestRoom: true,
+                                    operation: 'roomDenial'
+                                });
+                            }
                         }
                         queueSiegeRemotePressure(key, priority);
                     }
@@ -630,15 +649,17 @@ function globalCreepQueue() {
                     clearOpQueueRole('longbowSquad', key, 'stronghold');
                 } else {
                     if (shDecision.waitFor < 4) clearOpQueueRole('longbowSquad', key, 'stronghold');
-                    queueCreepIfNeeded({
-                        role: 'longbowSquad',
-                        priority,
-                        numberNeeded: shDecision.waitFor,
-                        destination: key,
-                        closestRoom: true,
-                        operation: 'stronghold',
-                        misc: {waitFor: shDecision.waitFor, boosts: shBoosts}
-                    });
+                    if (siegeWaveReady(key, 'stronghold', 'ranged', shDecision.waitFor)) {
+                        queueCreepIfNeeded({
+                            role: 'longbowSquad',
+                            priority,
+                            numberNeeded: shDecision.waitFor,
+                            destination: key,
+                            closestRoom: true,
+                            operation: 'stronghold',
+                            misc: {waitFor: shDecision.waitFor, boosts: shBoosts}
+                        });
+                    }
                 }
                 if (operation.loot) queueCreepIfNeeded({
                     role: 'remoteHauler',
