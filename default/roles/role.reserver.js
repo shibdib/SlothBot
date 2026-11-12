@@ -3,7 +3,12 @@
  */
 
 const profiler = require("tools.profiler");
-const {getMiningRouteRooms, controllerReserveSlots, civilianShouldFlee} = require('remoteMining');
+const {
+    getMiningRouteRooms,
+    controllerReserveSlots,
+    civilianShouldFlee,
+    remoteEconomySuspended,
+} = require('remoteMining');
 const {travelRouteHops} = require('pathRoute');
 
 const STAND_OFFSETS = [[-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 1], [1, -1], [1, 0], [1, 1]];
@@ -23,6 +28,8 @@ class RoleReserver {
             this.creep.fleeHome(true);
             return;
         }
+        const earlyDest = this.creep.memory.destination;
+        if (earlyDest && remoteEconomySuspended(earlyDest)) return this.creep.recycleCreep();
         if (this.stationaryReserve()) return;
 
         // SK check only when relevant — skSafety scans hostiles/structures every call.
@@ -64,6 +71,10 @@ class RoleReserver {
 
         // Already adjacent and reserving — no pathing.
         if (!controller.reservation || controller.reservation.username === MY_USERNAME) {
+            if (this.creep.pos.isNearTo(controller) && reservationNotLanding(this.creep, controller)) {
+                this.creep.memory.inPlace = undefined;
+                return this.creep.recycleCreep();
+            }
             this.reserveController(controller);
         } else if (!FRIENDLIES.includes(controller.reservation.username)) {
             this.attackController(controller);
@@ -88,6 +99,11 @@ class RoleReserver {
             return false;
         }
         if (controller.owner) {
+            this.creep.recycleCreep();
+            return true;
+        }
+        if (reservationNotLanding(this.creep, controller)) {
+            this.creep.memory.inPlace = undefined;
             this.creep.recycleCreep();
             return true;
         }
@@ -196,6 +212,7 @@ class RoleReserver {
                 if (this.creep.fatigue <= 0) this.creep.shibMove(controller, {range: 1});
                 break;
             case ERR_INVALID_TARGET:
+            case ERR_NO_BODYPART:
                 return this.creep.recycleCreep();
         }
     }
@@ -229,6 +246,35 @@ class RoleReserver {
         intel.reservation = MY_USERNAME;
         controllerReserveSlots(this.room.name);
     }
+}
+
+/**
+ * Adjacent for 80 ticks and our reservation is still 0. A 1-CLAIM body
+ * cannot create one (the +1 is decayed the same tick). Recycle so the next
+ * body is sized from a live 0, not from a stale expires stamp.
+ * Attacking a foreign reservation is not this.
+ */
+function reservationNotLanding(creep, controller) {
+    if (!controller || controller.owner || !creep.pos.isNearTo(controller)) {
+        delete creep.memory._resZeroSince;
+        return false;
+    }
+    const res = controller.reservation;
+    if (res && res.username !== MY_USERNAME) {
+        delete creep.memory._resZeroSince;
+        return false;
+    }
+    const mine = res && res.username === MY_USERNAME ? (res.ticksToEnd || 0) : 0;
+    if (mine > 0) {
+        delete creep.memory._resZeroSince;
+        return false;
+    }
+    const since = creep.memory._resZeroSince;
+    if (!since) {
+        creep.memory._resZeroSince = Game.time;
+        return false;
+    }
+    return since + 80 < Game.time;
 }
 
 function walkableControllerTiles(controller) {

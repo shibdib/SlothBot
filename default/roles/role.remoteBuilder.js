@@ -18,6 +18,7 @@ const {
     getMiningRouteRooms,
     skGuardBlocksWork,
     remoteCombatBlocksMining,
+    remoteEconomySuspended,
     civilianShouldFlee
 } = require('remoteMining');
 const {travelRouteHops} = require('pathRoute');
@@ -90,7 +91,7 @@ class RoleRemoteBuilder {
         if (dest && dest !== colony && this.workRoomBlocked(dest)) {
             this.skipWorkRoom(dest);
             this.releaseRoom({name: dest});
-            if (here.name !== colony && remoteCombatBlocksMining(here.name)) {
+            if (here.name !== colony && (remoteCombatBlocksMining(here.name) || remoteEconomySuspended(dest))) {
                 this.creep.fleeHome(true);
                 return;
             }
@@ -353,6 +354,7 @@ class RoleRemoteBuilder {
 
     workRoomBlocked(roomName) {
         if (!roomName) return false;
+        if (remoteEconomySuspended(roomName)) return true;
         const colony = this.creep.memory.colony;
         if (skGuardBlocksWork(colony, roomName)) return true;
         return remoteCombatBlocksMining(roomName);

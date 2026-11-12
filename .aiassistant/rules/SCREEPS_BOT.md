@@ -477,11 +477,28 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   terminal energy. `getAllOrders` stays cached for 250 ticks and, on a hot
   tick, up to 1000. Balancing mineral sends use the same 1200-tick reverse
   block as energy; urgent, pressure, and hub sends do not.
+- **2026-11-11** — Remote economics: haulers spawn only while a miner covers the
+  source, and empty extras recycle when it does not. A neighbor stronghold
+  (live core plus towers) or an Invader-owned controller suspends staffing;
+  the stronghold keeps the paper claim. Reservers use at least 2 CLAIM when
+  the route is longer than one room or the controller has one stand tile, so
+  the travel gap cannot erase a full reservation. A visible unreserved
+  controller is 0 ticks, not a stale expires stamp.
 - **2026-11-11** — Pathing CPU: cross-room steps use cached `describeExits`
   instead of `Game.map.findRoute` via `findExit`. Economy searches use the
   engine heuristic 1.2; combat, flee, tunnels, squads, and source-keeper
   rooms stay at 1. In-range creeps return before body weight and route hops.
   Path cache TTL is 250 ticks. Segment 30 `cpu.pathing` reports search CPU.
+- **2026-11-11** — Main-loop scheduler: parked economy creeps skip the idle
+  getter on 4 of 5 ticks; non-threat intel refreshes share 4 slots a tick;
+  the room planner stretches from every 5 ticks to every 10 when the tick is
+  already past 90% of the CPU limit (every 20 when over the limit or the
+  bucket is under 5000). Factories skip their scan while on cooldown if that
+  same pressure is on. Observers, labs, links, military creeps, and towers
+  are not gated. A bucket cooldown or pixel tick still runs towers.
+  `global._sched` counts idle skips, intel delays, flex skips, and find-cache
+  hits for the current tick. Unfiltered `room.find` results (not construction
+  sites) are reused for the rest of the tick.
 - **2026-11-11** — Path matrices keep the same costs. Structure stamps are a
   short hash instead of a sorted per-tile string, rebuilt once per room per
   tick. Obstacle sites still invalidate cached paths. Armed-hostile disks are
@@ -498,6 +515,11 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   counts haulers. `v` is always `"m32"`. RCL8 `noUpgrader` only when the
   upgrader is fast-tracked (`energyState > 1`). Creep intel once per remote
   room per tick. Path obstacle hash once per room per tick. Active segments: 10/10.
+- **2026-11-11** — Room defense: peaceful towers skip structure scans for 10 ticks
+  when nothing is hurt. Tower shots use front-to-back armor and refuse
+  out-healed targets that are not touching a structure. Nuke flee is checked
+  every tick once impact is inside 200 ticks. Heal stops once the deficit is
+  covered.
 
 ---
 

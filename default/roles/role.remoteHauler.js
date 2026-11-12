@@ -3,11 +3,14 @@
  */
 
 const profiler = require("tools.profiler");
-const {getRemoteHarvesterForSource} = require('spawnCounts');
+const {getRemoteHarvesterForSource, getColonyRemoteCreepScan} = require('spawnCounts');
 const {
     getMiningRouteRooms,
     skGuardBlocksWork,
     remoteCombatBlocksMining,
+    remoteEconomySuspended,
+    remoteClosedToCivilians,
+    harvesterCoversSource,
     civilianShouldFlee,
     obstaclesBlockMining,
     sourceHaulUrgent,
@@ -63,6 +66,17 @@ class RoleRemoteHauler {
             if (this.creep.skSafety({keepMoving: carrying})) return true;
         }
         const remoteRoom = this.memory.other && this.memory.other.remoteRoom;
+        if (remoteRoom && remoteEconomySuspended(remoteRoom)) {
+            // One load still goes home. An empty body does not sit on a dead remote.
+            if (this.store.getUsedCapacity()) {
+                if (this.room.name !== this.memory.colony) {
+                    this.creep.fleeHome(true);
+                    return true;
+                }
+            } else {
+                return this.creep.recycleCreep();
+            }
+        }
         if (remoteRoom && skGuardBlocksWork(this.memory.colony, remoteRoom)) {
             const atColony = this.room.name === this.memory.colony;
             const atPickup = this.room.name === remoteRoom;
@@ -78,7 +92,7 @@ class RoleRemoteHauler {
         // Recycle if the assigned remote is no longer viable (destination is the colony, not the remote).
         if (Game.time % 30 === 0 && remoteRoom && INTEL[remoteRoom]) {
             const intel = INTEL[remoteRoom];
-            const hostile = intel.level || (intel.reservation && intel.reservation !== MY_USERNAME && intel.reservation !== 'Invader');
+            const hostile = remoteClosedToCivilians(intel);
             const dropped = Memory.avoidRemotes && Memory.avoidRemotes.includes(remoteRoom);
             if (hostile || obstaclesBlockMining(intel, this.memory.colony, remoteRoom) || dropped) {
                 return this.creep.recycleCreep();
@@ -166,6 +180,7 @@ class RoleRemoteHauler {
         vacateHarvestPad(this.creep);
         if (remoteRoom && this.room.name !== remoteRoom) {
             if (remoteCombatBlocksMining(remoteRoom)
+                || remoteEconomySuspended(remoteRoom)
                 || skGuardBlocksWork(this.memory.colony, remoteRoom)) {
                 if (this.room.name === this.memory.colony) return waitOffOwnedExit(this.creep);
                 this.creep.fleeHome(true);
@@ -389,16 +404,57 @@ function bodyCarryEnergy(creep) {
     return parts * CARRY_CAPACITY;
 }
 
+function sourceHasCoveringHarvester(creep) {
+    const other = creep.memory.other || {};
+    const sourceId = other.source;
+    if (!sourceId) return false;
+    const scan = getColonyRemoteCreepScan();
+    const bucket = scan && scan[creep.memory.colony];
+    const list = bucket && bucket.harvesters;
+    if (list) {
+        for (let i = 0; i < list.length; i++) {
+            const h = list[i];
+            const sid = h.memory && h.memory.other && h.memory.other.source;
+            if (sid === sourceId && harvesterCoversSource(h)) return true;
+        }
+        return false;
+    }
+    return harvesterCoversSource(getRemoteHarvesterForSource(sourceId));
+}
+
+/** No miner on site: keep one empty body only while a pile is visible or unseen. */
+function emptyHaulerIsSurplus(creep, other) {
+    const src = other.source && Game.getObjectById(other.source);
+    const keepOne = !src || sourceHaulUrgent(src, 50);
+    if (!keepOne) return true;
+    const peers = getHaulersBySource()[other.source] || [];
+    let best = creep;
+    let bestCarry = bodyCarryEnergy(creep);
+    for (let i = 0; i < peers.length; i++) {
+        const peer = peers[i];
+        if (!peer || peer.spawning || peer.id === creep.id) continue;
+        if (peer.store && peer.store.getUsedCapacity()) continue;
+        const carry = bodyCarryEnergy(peer);
+        if (carry > bestCarry || (carry === bestCarry && peer.name < best.name)) {
+            best = peer;
+            bestCarry = carry;
+        }
+    }
+    return best.id !== creep.id;
+}
+
 /**
  * Two max bodies were spawned for a neighbor that needs one. Once the stored
  * need drops, the empty extra recycles. Keep the largest lasting bodies that
  * still cover regen in flight (the buffer is not a reason to keep a twin).
+ * With no miner covering the source, keep at most one empty body for a pile.
  */
 function shouldRecycleSurplusHauler(creep) {
     if (!creep || creep.spawning) return false;
     if (creep.store && creep.store.getUsedCapacity()) return false;
     const other = creep.memory.other || {};
     if (!other.source) return false;
+    if (!sourceHasCoveringHarvester(creep)) return emptyHaulerIsSurplus(creep, other);
     // A full pad means the clock is short. Keep the extra body until it drains.
     const src = Game.getObjectById(other.source);
     if (src && sourceHaulUrgent(src, 1000)) return false;

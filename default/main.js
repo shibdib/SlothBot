@@ -10,6 +10,7 @@ let tools, world, cleanUp;
 const segments = require('module.segmentManager');
 const profiler = require('tools.profiler');
 const cpuWatch = require('module.cpuWatch');
+const scheduler = require('module.scheduler');
 
 function tickLimitHeadroom() {
     const limit = (Game.cpu && Game.cpu.tickLimit) || 500;
@@ -115,6 +116,8 @@ module.exports.loop = function () {
                     log.a(`CPU cooldown ended. Bucket: ${currentBucket}`);
                     delete Memory.cpuTracking.cooldown;
                 } else {
+                    // Bucket rebuild skips the rest of the tick. Towers still fire.
+                    bootTickTowers();
                     return;
                 }
             } else if (currentBucket < BUCKET_MAX * 0.01) {
@@ -131,6 +134,7 @@ module.exports.loop = function () {
                     roomPenalty: roomPenalty
                 };
                 log.a('CPU Bucket Too Low - Cooldown Initiated');
+                bootTickTowers();
                 return;
             } else if (currentBucket === BUCKET_MAX && Memory.cpuTracking.bucketIssueCount > 0) Memory.cpuTracking.bucketIssueCount--;
 
@@ -211,13 +215,15 @@ module.exports.loop = function () {
                 return require('module.pixelFarm').farm(pixelRoom);
             }
 
-            // Pixel Generation (Every 100 Ticks)
+            // Pixel Generation (Every 100 Ticks). The rest of the tick is skipped
+            // so the bucket can refill, but towers still run.
             if (
                 GENERATE_PIXELS &&
                 (!Memory.lastPixel || Memory.lastPixel + 100 < Game.time) &&
                 currentBucket >= PIXEL_CPU_COST &&
                 !MY_ROOMS.some((r) => INTEL[r] && INTEL[r].threatLevel)
             ) {
+                bootTickTowers();
                 log.i('Pixel Generated');
                 Game.cpu.generatePixel();
                 Memory.lastPixel = Game.time;
@@ -226,10 +232,13 @@ module.exports.loop = function () {
                 return;
             }
 
+            scheduler.beginTick();
+
             // Miscellaneous Tools
             try {
                 cpuWatch.mark('tools');
-                tools.CPULimits();
+                // CPU_TASK_LIMITS was written every tick and never read. Bucket
+                // gating lives in module.scheduler.
                 tools.tickLength();
                 tools.cleanMemory();
                 tools.status();
