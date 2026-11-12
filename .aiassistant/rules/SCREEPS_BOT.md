@@ -818,6 +818,10 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   Retreat still uses the full tower dump. A sparse heap heatmap of
   defenders standing on ramparts decays and, once it crosses a band, adds
   cost to the breach tiles they cover so the squad opens a quieter gap.
+- **2026-11-12** — Shared cost matrices. Sealing a base drops `_terrainClone`.
+  `getMatrix` and `cowMatrix` treat that flag as a private clone only when
+  the matrix is not sealed, so creep, hostile, and keeper paints copy on
+  write instead of throwing `shared CostMatrix` on the cached structure base.
 
 ---
 

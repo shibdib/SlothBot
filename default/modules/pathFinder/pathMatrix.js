@@ -57,6 +57,9 @@ function cloneTerrainMatrix(roomName, plainCost, swampCost, flee) {
 // the first set() instead of a plain object PathFinder would ignore.
 function sealSharedMatrix(matrix) {
     if (!matrix || matrix._sealed || typeof matrix.set !== 'function') return matrix;
+    // Structure bases are built from a terrain clone. _terrainClone means
+    // "already private" to getMatrix, so a shared matrix must not keep it.
+    delete matrix._terrainClone;
     matrix._sealed = 1;
     matrix.set = function sharedSet() {
         throw new Error('shared CostMatrix');
@@ -65,7 +68,7 @@ function sealSharedMatrix(matrix) {
 }
 
 function cowMatrix(base) {
-    if (!base || typeof base.clone !== 'function' || base._terrainClone) return base;
+    if (!base || typeof base.clone !== 'function' || (base._terrainClone && !base._sealed)) return base;
     let copy = null;
     const proto = (typeof PathFinder !== 'undefined' && PathFinder.CostMatrix)
         ? PathFinder.CostMatrix.prototype : null;
@@ -379,9 +382,10 @@ function getMatrix(roomName, creep, options) {
     if (!matrix) {
         const room = Game.rooms[roomName];
         const base = getBaseMatrix(roomName, creep, options);
-        // A terrain fallback is already a private clone. The structure base is
-        // shared: paint through a wrapper that copies on the first write.
-        if (base && base._terrainClone) {
+        // A terrain fallback is already a private clone. A sealed base is
+        // shared even if it still carries _terrainClone: paint through a
+        // wrapper that copies on the first write.
+        if (base && base._terrainClone && !base._sealed) {
             notePath('matrixClones');
             matrix = base;
         } else {
