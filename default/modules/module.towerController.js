@@ -5,6 +5,7 @@
 'use strict';
 
 const {ENERGY_ACCRUAL_FLOOR, markTowersEngaged} = require('spawnFlow');
+const {readThreat} = require('module.threatDecay');
 
 const towerCache = {};
 const drainState = {};
@@ -43,6 +44,20 @@ module.exports.towerController = function (room) {
     const prev = towerCache[cacheKey];
     const nukeMem = room.memory && room.memory.nuke;
     const nukeSoon = typeof nukeMem === 'number' && nukeMem <= 20;
+    // Hostiles are checked every tick. A room that just cleared stays out of
+    // the peace repair scan until the threat line reaches 0, so towers do not
+    // start repairing and then drop it when the same creep steps back in.
+    // Heals still run. A new hostile skips this block and uses the attack path.
+    if (!hasHostiles && !nukeSoon && decayedThreat(room, currentTime) > 0) {
+        const healTowers = activeTowers(room);
+        if (!healTowers.length || !towerCanFire(healTowers)) return;
+        const injured = collectInjured(room.friendlyCreeps);
+        if (injured.length) {
+            const healCandidates = selectHealCandidates(injured, false);
+            if (healCandidates.length) fireHealShots(healTowers, healCandidates);
+        }
+        return;
+    }
     // Hostiles are checked every tick. Structure decay and idle friendlies are not.
     if (!hasHostiles && !nukeSoon && prev && prev.peaceIdleUntil > currentTime) return;
 
@@ -219,6 +234,11 @@ function peaceRepairAllowed(room) {
         room.energyState >= 3
         || (room.energyState >= 1 && trend >= 0)
     );
+}
+
+function decayedThreat(room, now) {
+    if (!room || typeof INTEL === 'undefined' || !INTEL) return 0;
+    return readThreat(INTEL[room.name], now);
 }
 
 function collectInjured(creeps) {
@@ -783,8 +803,11 @@ function findBestTarget(room, towers, hostiles, roomDrain, friendlies) {
     }
 
     // Keep a target whose hits are falling unless something else is clearly
-    // better. A kill shot skips this and is returned below.
-    if (!bestKill && previous && previous.until >= currentTime && defendById[previous.id]) {
+    // better. A kill shot skips this and is returned below. The short window
+    // also stays open while the room threat is still decaying, so a hostile
+    // that steps out and back does not get a fresh coin flip.
+    const focusHeld = previous && (previous.until >= currentTime || decayedThreat(room, currentTime) > 0);
+    if (!bestKill && focusHeld && defendById[previous.id]) {
         const sticky = defendById[previous.id];
         if (sticky.hostile.hits < previous.hits && (!bestDefend || bestDefendScore < sticky.score * 1.25)) {
             bestDefend = sticky.hostile;
