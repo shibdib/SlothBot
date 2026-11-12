@@ -407,6 +407,13 @@ function essentialCreepQueue(room) {
     // Collapsed rooms need a truck before harvesters can land. Storage rooms
     // queue a hauler; pre-storage rooms have to spawn the drone first.
     if (recovery && droneCount < 1 && !getCreepCount(room, 'hauler')) droneCount = 1;
+    // A full room keeps one builder. The second road drone is the cut.
+    if (droneCount > 1 && !hasCriticalBuilds && !earlyRush) {
+        try {
+            if (require('module.lowPower').isOn(room)) droneCount = 1;
+        } catch (e) { /* optional */
+        }
+    }
     // Income creeps first while the room can only spend spawn regen — except
     // early rush, where drones *are* the income/build/upgrade crew.
     const dronePriority = ((recovery && !getCreepCount(room, 'drone') && !room.storage && !room.memory.protoStorage)
@@ -506,7 +513,13 @@ function essentialCreepQueue(room) {
     // SH set left E57s11 with 1 miner, 2 full pads, and no shuttle.
     const sources = (room.sources && room.sources.length) || 0;
     clearRoomRoleQueue(room.name, 'shuttle');
-    if (sources) {
+    // Shuttles exist to empty pads into storage. A full room does not replace them.
+    let holdShuttles = false;
+    try {
+        holdShuttles = require('module.lowPower').isOn(room);
+    } catch (e) { /* optional */
+    }
+    if (sources && !holdShuttles) {
         const hubLink = liveLink(room.memory.hubLink);
         const controllerLink = liveLink(room.memory.controllerLink);
         const shShort = harvesterCount < sources;
