@@ -9,7 +9,7 @@
  */
 
 
-const {MATRIX_CACHE} = require('pathState');
+const {MATRIX_CACHE, notePath} = require('pathState');
 
 const {hashStructures, applyLookObstaclesToMatrix, lookObstacleHash} = require('pathUtils');
 const {skAvoidCenters, SK_BLOCK_RANGE, SK_BLOCK_COST, SK_EXIT_COST} = require('pathMatrix');
@@ -47,7 +47,7 @@ function neighborPortalHash(roomName) {
     return hash;
 }
 
-function getSquadMatrix(roomName, orientation = 0, squadSize = 4, creep) {
+function getSquadMatrix(roomName, orientation = 0, squadSize = 4, creep, attack) {
     const room = Game.rooms[roomName];
     const impassibleHash = room ? hashStructures(room.impassibleStructures || []) : '';
     const lookHash = room ? lookObstacleHash(room) : '';
@@ -61,6 +61,11 @@ function getSquadMatrix(roomName, orientation = 0, squadSize = 4, creep) {
     const neighborHash = squadSize >= 3 ? neighborPortalHash(roomName) : '';
     const cacheType = `squad_${footprint}_${structuresHash}_${neighborHash}`;
     const matrix = getCachedMatrix(roomName, cacheType, 200, () => buildSquadMatrix(roomName, orientation, squadSize));
+    // Tower and breach grids are not part of the 200-tick structure cache.
+    // Paint them first so keepers and creeps can only raise the cost after.
+    if (attack && (attack.towers || attack.breach)) {
+        applyAttackOverlays(matrix, roomName, orientation, squadSize, creep, attack);
+    }
     paintSquadKeepers(matrix, roomName, orientation, squadSize, creep);
     paintSquadCreeps(matrix, roomName, orientation, squadSize);
     return matrix;
@@ -632,6 +637,452 @@ function wouldEnterDest(pos, direction, destRoom) {
     return !!(next && next.roomName === destRoom);
 }
 
+// Attack-room overlays. A full open-tile tower grid used to cost 130+ CPU
+// because it allocated a RoomPosition per sample. This one is integer math,
+// cached per room, and built only when a squad is pathing that room.
+// Tower energy below the shot cost drops the tower out. A 10-energy shot
+// does not: live towers still hit for full falloff damage, so the grid is
+// not scaled down while they can fire. Breach ticks are banded so chipping
+// a wall does not rebuild the matrix every hit.
+const TOWER_COST_DIVISOR = 50;
+const TOWER_COST_CAP = 50;
+const BREACH_COST_CAP = 200;
+const ATTACK_CACHE_TTL = 500;
+const BARRIER_HARD = 65535;
+
+const attackCache = Object.create(null);
+const attackStats = {towerBuilds: 0, breachBuilds: 0};
+
+function attackFootprint(orientation, squadSize) {
+    return (squadSize >= 4 ? 'q' : squadSize === 3 ? 'l' : 'd') + (orientation || 0);
+}
+
+function chebyshev(x1, y1, x2, y2) {
+    const dx = x1 > x2 ? x1 - x2 : x2 - x1;
+    const dy = y1 > y2 ? y1 - y2 : y2 - y1;
+    return dx > dy ? dx : dy;
+}
+
+function towerShotPower(range) {
+    const power = (typeof TOWER_POWER_ATTACK === 'number') ? TOWER_POWER_ATTACK : 600;
+    if (typeof TOWER_POWER_FROM_RANGE === 'function') return TOWER_POWER_FROM_RANGE(range, power);
+    const optimal = (typeof TOWER_OPTIMAL_RANGE === 'number') ? TOWER_OPTIMAL_RANGE : 5;
+    const falloffRange = (typeof TOWER_FALLOFF_RANGE === 'number') ? TOWER_FALLOFF_RANGE : 20;
+    const falloff = (typeof TOWER_FALLOFF === 'number') ? TOWER_FALLOFF : 0.75;
+    if (range <= optimal) return power;
+    if (range >= falloffRange) return Math.round(power * (1 - falloff));
+    const per = falloff / (falloffRange - optimal);
+    return Math.round(power * (1 - (range - optimal) * per));
+}
+
+function structureEnergy(structure) {
+    const store = structure && structure.store;
+    if (!store) return 0;
+    if (typeof RESOURCE_ENERGY !== 'undefined' && store[RESOURCE_ENERGY] != null) return store[RESOURCE_ENERGY];
+    return store.energy || 0;
+}
+
+// 0 = cannot shoot. Any higher band can, and those bands share one grid.
+function towerEnergyBand(energy) {
+    const cost = (typeof TOWER_ENERGY_COST === 'number') ? TOWER_ENERGY_COST : 10;
+    return energy >= cost ? 1 : 0;
+}
+
+function towerOperateLevel(tower) {
+    const effects = tower && tower.effects;
+    if (!effects || !effects.length) return 0;
+    if (typeof PWR_OPERATE_TOWER === 'undefined') return 0;
+    for (let i = 0; i < effects.length; i++) {
+        if (effects[i] && effects[i].effect === PWR_OPERATE_TOWER && effects[i].level) return effects[i].level;
+    }
+    return 0;
+}
+
+function towerOperateFactor(level) {
+    if (!level || typeof POWER_INFO === 'undefined' || !POWER_INFO[PWR_OPERATE_TOWER]) return 1;
+    const table = POWER_INFO[PWR_OPERATE_TOWER].effect;
+    if (!table || !table[level - 1]) return 1;
+    return 1 + (table[level - 1] / 100);
+}
+
+function ownerName(obj) {
+    if (!obj) return '';
+    if (typeof obj.safeOwnerName === 'function') return obj.safeOwnerName() || '';
+    return (obj.owner && obj.owner.username) || '';
+}
+
+function ownerFriendly(name) {
+    if (!name) return false;
+    if (typeof FRIENDLIES !== 'undefined' && FRIENDLIES.includes(name)) return true;
+    return false;
+}
+
+function roomIsFriendly(room) {
+    if (!room) return true;
+    if (room.controller && room.controller.my) return true;
+    return ownerFriendly(ownerName(room.controller));
+}
+
+function cpuTooHotToBuild() {
+    if (!Game.cpu || typeof Game.cpu.getUsed !== 'function') return false;
+    const limit = Game.cpu.tickLimit || Game.cpu.limit;
+    if (!(limit > 0)) return false;
+    return Game.cpu.getUsed() > limit - 15;
+}
+
+function touchAttackCache() {
+    const now = Game.time;
+    for (const name in attackCache) {
+        const row = attackCache[name];
+        if (!row || row.touch + ATTACK_CACHE_TTL < now) delete attackCache[name];
+    }
+}
+
+function attackRow(roomName) {
+    let row = attackCache[roomName];
+    if (!row) {
+        row = attackCache[roomName] = {touch: Game.time};
+        if (Game.time % 50 === 0) touchAttackCache();
+    }
+    row.touch = Game.time;
+    return row;
+}
+
+function armedHostileTowers(room) {
+    const list = (room && room.towers) || [];
+    const out = [];
+    for (let i = 0; i < list.length; i++) {
+        const tower = list[i];
+        if (!tower || !tower.pos) continue;
+        const owner = ownerName(tower);
+        if (!owner || tower.my || ownerFriendly(owner)) continue;
+        out.push(tower);
+    }
+    return out;
+}
+
+function towerGridKey(towers) {
+    const parts = [];
+    for (let i = 0; i < towers.length; i++) {
+        const tower = towers[i];
+        parts.push(tower.pos.x + ',' + tower.pos.y + ',' + towerEnergyBand(structureEnergy(tower)) + ',' + towerOperateLevel(tower));
+    }
+    parts.sort();
+    return parts.join('|');
+}
+
+function combinedTowerDamage(x, y, towers) {
+    let damage = 0;
+    for (let i = 0; i < towers.length; i++) {
+        const tower = towers[i];
+        const band = towerEnergyBand(structureEnergy(tower));
+        if (!band) continue;
+        const range = chebyshev(x, y, tower.pos.x, tower.pos.y);
+        damage += towerShotPower(range) * towerOperateFactor(towerOperateLevel(tower));
+    }
+    return Math.round(damage);
+}
+
+function ensureTowerDamage(room, towers) {
+    const row = attackRow(room.name);
+    const key = towerGridKey(towers);
+    if (row.towerKey === key && row.damage) return row;
+    if (cpuTooHotToBuild() && row.damage) return row;
+    if (cpuTooHotToBuild()) return null;
+    const damage = new Uint16Array(2500);
+    let any = false;
+    for (let i = 0; i < towers.length; i++) {
+        if (towerEnergyBand(structureEnergy(towers[i]))) any = true;
+    }
+    if (any) {
+        for (let y = 0; y < 50; y++) {
+            for (let x = 0; x < 50; x++) damage[x + y * 50] = combinedTowerDamage(x, y, towers);
+        }
+    }
+    row.towerKey = key;
+    row.damage = damage;
+    row.towerByFoot = Object.create(null);
+    attackStats.towerBuilds++;
+    if (typeof notePath === 'function') notePath('towerMatrix');
+    return row;
+}
+
+// Leader-tile cost is the hottest footprint tile above the coldest anchor.
+function dilateTowerCosts(damage, vectors) {
+    const worst = new Uint16Array(2500);
+    let min = 65535;
+    let anchors = 0;
+    for (let y = 0; y < 50; y++) {
+        for (let x = 0; x < 50; x++) {
+            let hot = 0;
+            let blocked = false;
+            for (let v = 0; v < vectors.length; v++) {
+                const nx = x + vectors[v].x;
+                const ny = y + vectors[v].y;
+                if (nx < 0 || nx > 49 || ny < 0 || ny > 49) {
+                    blocked = true;
+                    break;
+                }
+                const sample = damage[nx + ny * 50];
+                if (sample > hot) hot = sample;
+            }
+            if (blocked) continue;
+            const idx = x + y * 50;
+            worst[idx] = hot;
+            if (hot < min) min = hot;
+            anchors++;
+        }
+    }
+    if (!anchors) min = 0;
+    const costs = new Uint8Array(2500);
+    for (let i = 0; i < 2500; i++) {
+        if (!worst[i] && min > 0) continue;
+        const excess = worst[i] - min;
+        if (excess <= 0) continue;
+        let cost = Math.ceil(excess / TOWER_COST_DIVISOR);
+        if (cost > TOWER_COST_CAP) cost = TOWER_COST_CAP;
+        costs[i] = cost;
+    }
+    return {costs, min};
+}
+
+function towerCostsFor(room, towers, orientation, squadSize) {
+    if (!towers.length) return null;
+    const row = ensureTowerDamage(room, towers);
+    if (!row || !row.damage) return null;
+    const foot = attackFootprint(orientation, squadSize);
+    if (row.towerByFoot[foot]) return row.towerByFoot[foot];
+    const dilated = dilateTowerCosts(row.damage, getFormationVectors(orientation, squadSize));
+    row.towerByFoot[foot] = dilated;
+    return dilated;
+}
+
+function minAttackTowerDamage(roomName, orientation, squadSize) {
+    const room = Game.rooms[roomName];
+    if (!room || roomIsFriendly(room)) return 0;
+    const towers = armedHostileTowers(room);
+    const dilated = towerCostsFor(room, towers, orientation || 0, squadSize || 1);
+    // null means the grid was skipped (CPU). Callers must not treat that as
+    // a cold room. 0 means every armed tower is empty, or there are none.
+    if (!dilated) return -1;
+    return dilated.min;
+}
+
+function creepPartDps(part) {
+    if (!part || !part.hits) return 0;
+    const type = part.type;
+    const boost = part.boost;
+    if (type === ATTACK || type === 'attack') {
+        const mult = (boost && typeof BOOSTS !== 'undefined' && BOOSTS[ATTACK] && BOOSTS[ATTACK][boost] && BOOSTS[ATTACK][boost].attack) || 1;
+        return ((typeof ATTACK_POWER === 'number') ? ATTACK_POWER : 30) * mult;
+    }
+    if (type === RANGED_ATTACK || type === 'ranged_attack') {
+        const mult = (boost && typeof BOOSTS !== 'undefined' && BOOSTS[RANGED_ATTACK] && BOOSTS[RANGED_ATTACK][boost] && BOOSTS[RANGED_ATTACK][boost].rangedAttack) || 1;
+        return ((typeof RANGED_ATTACK_POWER === 'number') ? RANGED_ATTACK_POWER : 10) * mult;
+    }
+    if (type === WORK || type === 'work') {
+        const table = boost && typeof BOOSTS !== 'undefined' && BOOSTS[WORK] && BOOSTS[WORK][boost];
+        const mult = (table && (table.dismantle || table.attack)) || 1;
+        return ((typeof DISMANTLE_POWER === 'number') ? DISMANTLE_POWER : 50) * mult;
+    }
+    return 0;
+}
+
+function creepAttackDps(creep) {
+    const body = creep && creep.body;
+    if (!body) return 0;
+    let dps = 0;
+    for (let i = 0; i < body.length; i++) dps += creepPartDps(body[i]);
+    return dps;
+}
+
+function squadAttackDps(creep) {
+    if (!creep) return 0;
+    if (creep._squadDpsTick === Game.time) return creep._squadDps;
+    let dps = creepAttackDps(creep);
+    const ids = creep.memory && creep.memory.squadMembers;
+    if (ids && typeof Game.getObjectById === 'function') {
+        for (let i = 0; i < ids.length; i++) dps += creepAttackDps(Game.getObjectById(ids[i]));
+    }
+    creep._squadDpsTick = Game.time;
+    creep._squadDps = dps;
+    return dps;
+}
+
+function ticksBand(ticks) {
+    if (ticks >= 100) return 100 + Math.floor(ticks / 25);
+    return Math.floor(ticks / 4);
+}
+
+function dpsBand(dps) {
+    return Math.floor((dps || 0) / 100);
+}
+
+function structureIsRampart(structure) {
+    const rampart = (typeof STRUCTURE_RAMPART !== 'undefined') ? STRUCTURE_RAMPART : 'rampart';
+    return structure.structureType === rampart || (typeof StructureRampart !== 'undefined' && structure instanceof StructureRampart);
+}
+
+function structureIsWall(structure) {
+    const wall = (typeof STRUCTURE_WALL !== 'undefined') ? STRUCTURE_WALL : 'constructedWall';
+    return structure.structureType === wall;
+}
+
+function hostileBarrier(structure) {
+    if (!structure || !structure.pos || !(structure.hits > 0)) return false;
+    if (structureIsWall(structure)) return true;
+    if (!structureIsRampart(structure)) return false;
+    if (structure.my || structure.isPublic) return false;
+    if (ownerFriendly(ownerName(structure))) return false;
+    return true;
+}
+
+function hardObstacle(structure) {
+    if (!structure || structureIsWall(structure) || structureIsRampart(structure)) return false;
+    const type = structure.structureType;
+    if (typeof OBSTACLE_OBJECT_TYPES !== 'undefined' && OBSTACLE_OBJECT_TYPES.includes(type)) return true;
+    return false;
+}
+
+function breachGridKey(structures, dps) {
+    const parts = [dpsBand(dps)];
+    for (let i = 0; i < structures.length; i++) {
+        const structure = structures[i];
+        if (!structure || !structure.pos) continue;
+        if (hostileBarrier(structure)) {
+            const ticks = dps > 0 ? Math.ceil(structure.hits / dps) : 9999;
+            parts.push(structure.pos.x + ',' + structure.pos.y + ',b,' + ticksBand(ticks));
+        } else if (hardObstacle(structure)) {
+            parts.push(structure.pos.x + ',' + structure.pos.y + ',h');
+        }
+    }
+    parts.sort();
+    return parts.join('|');
+}
+
+function terrainWallAt(terrain, x, y) {
+    if (!terrain || x < 0 || x > 49 || y < 0 || y > 49) return false;
+    const mask = (typeof TERRAIN_MASK_WALL === 'number') ? TERRAIN_MASK_WALL : 1;
+    return terrain.get(x, y) === mask;
+}
+
+function ensureBreachTicks(room, dps) {
+    const structures = room.structures || [];
+    const row = attackRow(room.name);
+    const key = breachGridKey(structures, dps);
+    if (row.breachKey === key && row.barrier) return row;
+    if (cpuTooHotToBuild() && row.barrier) return row;
+    if (cpuTooHotToBuild()) return null;
+    const barrier = new Uint16Array(2500);
+    for (let i = 0; i < structures.length; i++) {
+        const structure = structures[i];
+        if (!structure || !structure.pos) continue;
+        const idx = structure.pos.x + structure.pos.y * 50;
+        if (hardObstacle(structure)) {
+            barrier[idx] = BARRIER_HARD;
+            continue;
+        }
+        if (!hostileBarrier(structure)) continue;
+        const ticks = dps > 0 ? Math.ceil(structure.hits / dps) : BREACH_COST_CAP;
+        const sum = barrier[idx] + ticks;
+        barrier[idx] = sum > 65000 ? 65000 : sum;
+    }
+    row.breachKey = key;
+    row.barrier = barrier;
+    row.breachByFoot = Object.create(null);
+    attackStats.breachBuilds++;
+    if (typeof notePath === 'function') notePath('breachMatrix');
+    return row;
+}
+
+function dilateBreachCosts(barrier, vectors, terrain) {
+    const costs = new Uint16Array(2500);
+    for (let y = 0; y < 50; y++) {
+        for (let x = 0; x < 50; x++) {
+            let sum = 0;
+            let blocked = false;
+            for (let v = 0; v < vectors.length; v++) {
+                const nx = x + vectors[v].x;
+                const ny = y + vectors[v].y;
+                if (nx < 0 || nx > 49 || ny < 0 || ny > 49 || terrainWallAt(terrain, nx, ny)) {
+                    blocked = true;
+                    break;
+                }
+                const ticks = barrier[nx + ny * 50];
+                if (ticks === BARRIER_HARD) {
+                    blocked = true;
+                    break;
+                }
+                sum += ticks;
+            }
+            if (blocked || !(sum > 0)) continue;
+            costs[x + y * 50] = sum > BREACH_COST_CAP ? BREACH_COST_CAP : sum;
+        }
+    }
+    return costs;
+}
+
+function breachCostsFor(room, creep, orientation, squadSize) {
+    const dps = squadAttackDps(creep);
+    if (!(dps > 0)) return null;
+    const row = ensureBreachTicks(room, dps);
+    if (!row || !row.barrier) return null;
+    const foot = attackFootprint(orientation, squadSize);
+    if (row.breachByFoot[foot]) return row.breachByFoot[foot];
+    let terrain = null;
+    if (typeof room.getTerrain === 'function') terrain = room.getTerrain();
+    else if (Game.map && typeof Game.map.getRoomTerrain === 'function') terrain = Game.map.getRoomTerrain(room.name);
+    const costs = dilateBreachCosts(row.barrier, getFormationVectors(orientation, squadSize), terrain);
+    row.breachByFoot[foot] = costs;
+    return costs;
+}
+
+function paintAddedCosts(matrix, costs) {
+    if (!costs) return;
+    for (let i = 0; i < 2500; i++) {
+        const add = costs[i];
+        if (!add) continue;
+        const x = i % 50;
+        const y = (i / 50) | 0;
+        const current = matrix.get(x, y);
+        if (current >= 255) continue;
+        let next = current + add;
+        if (next > 254) next = 254;
+        if (next !== current) matrix.set(x, y, next);
+    }
+}
+
+function paintBreachCosts(matrix, costs) {
+    if (!costs) return;
+    for (let i = 0; i < 2500; i++) {
+        const cost = costs[i];
+        if (!cost) continue;
+        const x = i % 50;
+        const y = (i / 50) | 0;
+        if (cost < matrix.get(x, y)) matrix.set(x, y, cost);
+    }
+}
+
+function applyAttackOverlays(matrix, roomName, orientation, squadSize, creep, attack) {
+    const room = Game.rooms[roomName];
+    if (!room || roomIsFriendly(room)) return;
+    if (attack.breach) paintBreachCosts(matrix, breachCostsFor(room, creep, orientation, squadSize));
+    if (attack.towers) {
+        const dilated = towerCostsFor(room, armedHostileTowers(room), orientation, squadSize);
+        if (dilated) paintAddedCosts(matrix, dilated.costs);
+    }
+}
+
+function clearAttackOverlayCache() {
+    for (const name in attackCache) delete attackCache[name];
+    attackStats.towerBuilds = 0;
+    attackStats.breachBuilds = 0;
+}
+
+function attackOverlayStats() {
+    return {towerBuilds: attackStats.towerBuilds, breachBuilds: attackStats.breachBuilds};
+}
+
 module.exports = {
 
     QUAD_FOLLOWER_OFFSETS,
@@ -683,5 +1134,19 @@ module.exports = {
     isSquadCreep,
 
     wouldEnterDest,
+
+    towerEnergyBand,
+
+    combinedTowerDamage,
+
+    minAttackTowerDamage,
+
+    applyAttackOverlays,
+
+    clearAttackOverlayCache,
+
+    attackOverlayStats,
+
+    squadAttackDps,
 
 };

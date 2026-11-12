@@ -1,0 +1,326 @@
+/*
+ * Tower-damage matrix, breach costs, and tough-overflow survival.
+ * Does not need the Screeps VM.
+ * Run: node test/squad-attack-harness.js
+ */
+
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const ROOT = path.resolve(__dirname, '..');
+
+let failed = 0;
+function assert(cond, msg) {
+    if (!cond) {
+        failed++;
+        console.error('FAIL ' + msg);
+    }
+}
+
+function loadSiege() {
+    global.TOUGH = 'tough';
+    global.HEAL = 'heal';
+    global.RANGED_ATTACK = 'ranged_attack';
+    global.MOVE = 'move';
+    global.ATTACK = 'attack';
+    global.WORK = 'work';
+    global.BOOSTS = {
+        tough: {XGHO2: {damage: 0.3}},
+        heal: {XLHO2: {heal: 4}},
+        attack: {XUH2O: {attack: 4}}
+    };
+    const file = path.join(ROOT, 'default/modules/bodies/bodySiegeBoosts.js');
+    let src = fs.readFileSync(file, 'utf8');
+    src = src.replace("require('termKeep')", '({warehouseAmount() { return 0; }})');
+    const mod = {exports: {}};
+    vm.runInThisContext(
+        '(function (exports, require, module) {\n' + src + '\n})',
+        {filename: file}
+    )(mod.exports, function () {
+        throw new Error('unexpected require');
+    }, mod);
+    return mod.exports;
+}
+
+const siege = loadSiege();
+
+const oneTough = [{type: 'tough', hits: 100, boost: 'XGHO2'}, {type: 'move', hits: 100}];
+assert(siege.damageAfterArmor(oneTough, 600) === 367, 'one XGHO2 tough soaks only its own hits');
+assert(siege.damageAfterArmor(oneTough, 2000) === 1767, 'armor does not scale the whole hit by 0.3');
+assert(siege.damageAfterArmor([{type: 'move', hits: 100}], 600) === 600, 'unboosted body takes full damage');
+
+const tough = [];
+for (let i = 0; i < 6; i++) tough.push({type: 'tough', hits: 100, boost: 'XGHO2'});
+assert(siege.damageAfterArmor(tough, 3600) === 2200, '600 T3 tough vs 3600 leaves 2200');
+// heal/0.3 would call 2400 heal enough for 3600 raw (effectiveHeal 8000).
+const infiniteToughWouldSurvive = 2400 / 0.3 >= 3600;
+assert(infiniteToughWouldSurvive === true, 'the old multiplier thinks this heal covers the dump');
+assert(siege.survivesIncoming(tough, 3600, 2400) === false, '10% margin rejects a heal that only ties after overflow');
+assert(siege.survivesIncoming(tough, 3600, 2500) === true, 'heal that clears overflow plus the margin stays');
+assert(siege.squadSurvivesIncoming([
+    {body: tough, raw: 3600, heal: 2400},
+    {body: tough, raw: 150, heal: 2400}
+]) === false, 'one unsurvivable body retreats the squad');
+
+const TOP = 1;
+const TOP_RIGHT = 2;
+const RIGHT = 3;
+const BOTTOM_RIGHT = 4;
+const BOTTOM = 5;
+const BOTTOM_LEFT = 6;
+const LEFT = 7;
+const TOP_LEFT = 8;
+global.TOP = TOP;
+global.TOP_RIGHT = TOP_RIGHT;
+global.RIGHT = RIGHT;
+global.BOTTOM_RIGHT = BOTTOM_RIGHT;
+global.BOTTOM = BOTTOM;
+global.BOTTOM_LEFT = BOTTOM_LEFT;
+global.LEFT = LEFT;
+global.TOP_LEFT = TOP_LEFT;
+global.TERRAIN_MASK_WALL = 1;
+global.TERRAIN_MASK_SWAMP = 2;
+global.STRUCTURE_WALL = 'constructedWall';
+global.STRUCTURE_RAMPART = 'rampart';
+global.STRUCTURE_ROAD = 'road';
+global.OBSTACLE_OBJECT_TYPES = ['constructedWall', 'spawn', 'extension', 'link', 'storage', 'tower', 'observer', 'powerSpawn', 'lab', 'terminal', 'nuker', 'factory'];
+global.FRIENDLIES = ['me'];
+global.RESOURCE_ENERGY = 'energy';
+global.TOWER_ENERGY_COST = 10;
+global.TOWER_POWER_ATTACK = 600;
+global.TOWER_OPTIMAL_RANGE = 5;
+global.TOWER_FALLOFF_RANGE = 20;
+global.TOWER_FALLOFF = 0.75;
+global.ATTACK_POWER = 30;
+global.RANGED_ATTACK_POWER = 10;
+global.DISMANTLE_POWER = 1000;
+global.LOOK_STRUCTURES = 'structure';
+
+function CostMatrix() {
+    this._v = new Uint16Array(2500);
+}
+CostMatrix.prototype.set = function (x, y, cost) {
+    if (cost < 0) cost = 0;
+    if (cost > 255) cost = 255;
+    this._v[x + y * 50] = cost;
+};
+CostMatrix.prototype.get = function (x, y) {
+    return this._v[x + y * 50];
+};
+CostMatrix.prototype.clone = function () {
+    const copy = new CostMatrix();
+    copy._v = new Uint16Array(this._v);
+    return copy;
+};
+
+function RoomPosition(x, y, roomName) {
+    this.x = x;
+    this.y = y;
+    this.roomName = roomName;
+}
+global.RoomPosition = RoomPosition;
+global.PathFinder = {CostMatrix: CostMatrix};
+global.StructureRoad = function StructureRoad() {};
+global.StructureRampart = function StructureRampart() {};
+
+const terrainWalls = Object.create(null);
+function terrainFor() {
+    return {
+        get(x, y) {
+            return terrainWalls[x + ',' + y] ? 1 : 0;
+        }
+    };
+}
+
+global.INTEL = {};
+global.Game = {
+    time: 50,
+    cpu: {
+        tickLimit: 292,
+        getUsed() { return 0; }
+    },
+    getObjectById() { return null; },
+    map: {
+        describeExits(roomName) {
+            const m = /^([WE])(\d+)([NS])(\d+)$/.exec(roomName);
+            if (!m) return null;
+            let x = parseInt(m[2], 10);
+            let y = parseInt(m[4], 10);
+            if (m[1] === 'W') x = -x - 1;
+            if (m[3] === 'S') y = -y - 1;
+            const name = (nx, ny) => (nx < 0 ? 'W' + (-nx - 1) : 'E' + nx) + (ny < 0 ? 'S' + (-ny - 1) : 'N' + ny);
+            return {1: name(x, y + 1), 3: name(x + 1, y), 5: name(x, y - 1), 7: name(x - 1, y)};
+        },
+        getRoomTerrain() { return terrainFor(); }
+    },
+    rooms: {}
+};
+
+const DIRS = [
+    path.join(ROOT, 'default/modules/pathFinder'),
+    path.join(ROOT, 'default/misc'),
+    path.join(ROOT, 'default/modules')
+];
+const cache = Object.create(null);
+
+function localRequire(name) {
+    if (name === 'tools.profiler') {
+        return {registerFN(fn) { return fn; }, wrap(fn) { return fn; }};
+    }
+    if (cache[name]) return cache[name].exports;
+    let file = null;
+    for (let i = 0; i < DIRS.length; i++) {
+        const candidate = path.join(DIRS[i], name + '.js');
+        if (fs.existsSync(candidate)) {
+            file = candidate;
+            break;
+        }
+    }
+    if (!file) throw new Error('missing module ' + name);
+    const mod = {exports: {}};
+    cache[name] = mod;
+    const src = fs.readFileSync(file, 'utf8');
+    vm.runInThisContext(
+        '(function (exports, require, module, __filename, __dirname) {\n' + src + '\n})',
+        {filename: file}
+    )(mod.exports, localRequire, mod, file, path.dirname(file));
+    return mod.exports;
+}
+
+const formation = localRequire('pathFormation');
+
+assert(formation.towerEnergyBand(0) === 0, 'an empty tower cannot shoot');
+assert(formation.towerEnergyBand(9) === 0, 'below the shot cost cannot shoot');
+assert(formation.towerEnergyBand(10) === 1, 'the shot cost is enough to fire');
+assert(formation.towerEnergyBand(1000) === formation.towerEnergyBand(990), 'a 10-energy shot stays in the same band');
+
+function towerAt(x, y, energy) {
+    return {
+        id: 't-' + x + '-' + y,
+        my: false,
+        pos: {x: x, y: y, roomName: 'W9N9'},
+        owner: {username: 'enemy'},
+        store: {energy: energy}
+    };
+}
+
+const near = formation.combinedTowerDamage(10, 10, [towerAt(10, 10, 1000)]);
+const far = formation.combinedTowerDamage(40, 40, [towerAt(10, 10, 1000)]);
+assert(near === 600, 'range 0 is full tower power');
+assert(far < near && far >= 150, 'falloff is below full power and at least the floor, got ' + far);
+assert(formation.combinedTowerDamage(10, 10, [towerAt(10, 10, 0)]) === 0, 'an empty tower adds no damage');
+
+function blankMatrix() {
+    const matrix = new CostMatrix();
+    for (let y = 0; y < 50; y++) {
+        for (let x = 0; x < 50; x++) matrix.set(x, y, terrainWalls[x + ',' + y] ? 255 : 1);
+    }
+    return matrix;
+}
+
+function attackRoom(name, towers, structures) {
+    const room = {
+        name: name,
+        towers: towers,
+        structures: structures || [],
+        constructionSites: [],
+        creeps: [],
+        impassibleStructures: [],
+        controller: {my: false, owner: {username: 'enemy'}}
+    };
+    global.Game.rooms[name] = room;
+    return room;
+}
+
+const dpsCreep = {
+    body: [{type: 'work', hits: 100}],
+    memory: {}
+};
+assert(formation.squadAttackDps(dpsCreep) === 1000, 'one dismantle part at the test power is 1000 dps');
+
+function paint(room, creep, orientation, squadSize, attack) {
+    const matrix = blankMatrix();
+    // Match buildSquadMatrix: a hostile wall is blocked, and a 2×2 anchor
+    // that would stand on it is blocked too, until the breach overlay prices it.
+    const vectors = formation.getFormationVectors(orientation, squadSize);
+    const structs = room.structures || [];
+    for (let i = 0; i < structs.length; i++) {
+        const structure = structs[i];
+        if (!structure || structure.structureType !== 'constructedWall') continue;
+        matrix.set(structure.pos.x, structure.pos.y, 255);
+        for (let v = 0; v < vectors.length; v++) {
+            const x = structure.pos.x - vectors[v].x;
+            const y = structure.pos.y - vectors[v].y;
+            if (x < 0 || x > 49 || y < 0 || y > 49) continue;
+            if (matrix.get(x, y) < 255) matrix.set(x, y, 255);
+        }
+    }
+    formation.applyAttackOverlays(matrix, room.name, orientation, squadSize, creep, attack);
+    return matrix;
+}
+
+formation.clearAttackOverlayCache();
+const towerRoom = attackRoom('W9N9', [towerAt(10, 10, 1000)], []);
+const solo = paint(towerRoom, dpsCreep, 0, 1, {towers: true});
+assert(solo.get(10, 10) > solo.get(40, 40), 'a solo prefers the cold tile');
+assert(formation.attackOverlayStats().towerBuilds === 1, 'the tower grid is built once');
+paint(towerRoom, dpsCreep, 0, 1, {towers: true});
+assert(formation.attackOverlayStats().towerBuilds === 1, 'the same towers reuse the grid');
+towerRoom.towers[0].store.energy = 990;
+paint(towerRoom, dpsCreep, 0, 1, {towers: true});
+assert(formation.attackOverlayStats().towerBuilds === 1, 'spending 10 energy does not rebuild');
+towerRoom.towers[0].store.energy = 0;
+const drained = paint(towerRoom, dpsCreep, 0, 1, {towers: true});
+assert(formation.attackOverlayStats().towerBuilds === 2, 'dropping below the shot cost rebuilds');
+assert(drained.get(10, 10) === 1 && drained.get(40, 40) === 1, 'an empty tower adds no path cost');
+
+towerRoom.towers[0].store.energy = 1000;
+formation.clearAttackOverlayCache();
+const quad = paint(towerRoom, dpsCreep, 0, 4, {towers: true});
+// Orientation 0 leader is the SE corner. (11,11) covers the tower at (10,10).
+assert(quad.get(11, 11) > quad.get(45, 45), 'the 2x2 anchor that covers the tower costs more');
+
+formation.clearAttackOverlayCache();
+terrainWalls['5,5'] = true;
+const weak = {structureType: 'constructedWall', hits: 5000, pos: {x: 20, y: 20}};
+const strong = {structureType: 'constructedWall', hits: 50000, pos: {x: 20, y: 21}};
+const breachRoom = attackRoom('W8N8', [], [weak, strong]);
+const breach = paint(breachRoom, dpsCreep, 0, 1, {breach: true});
+assert(breach.get(20, 20) === 5, '5000 hits at 1000 dps is 5, got ' + breach.get(20, 20));
+assert(breach.get(20, 21) === 50, '50000 hits at 1000 dps is 50, got ' + breach.get(20, 21));
+assert(breach.get(20, 20) < breach.get(20, 21), 'the cheaper wall is the breach');
+assert(breach.get(5, 5) === 255, 'a terrain wall stays blocked');
+assert(formation.attackOverlayStats().breachBuilds === 1, 'breach grid built once');
+weak.hits = 7000;
+paint(breachRoom, dpsCreep, 0, 1, {breach: true});
+assert(formation.attackOverlayStats().breachBuilds === 1, 'a few hundred hits stay in the same band');
+weak.hits = 20000;
+const opened = paint(breachRoom, dpsCreep, 0, 1, {breach: true});
+assert(formation.attackOverlayStats().breachBuilds === 2, 'a real change in ticks-to-break rebuilds');
+assert(opened.get(20, 20) === 20, '20000 hits at 1000 dps is 20, got ' + opened.get(20, 20));
+
+weak.hits = 5000;
+formation.clearAttackOverlayCache();
+const wide = paint(breachRoom, dpsCreep, 0, 4, {breach: true});
+assert(wide.get(21, 21) === 55, 'a 2x2 that covers both walls pays both, got ' + wide.get(21, 21));
+assert(wide.get(30, 30) === 1, 'an open anchor is not a breach');
+
+formation.clearAttackOverlayCache();
+const routed = attackRoom('W7N7', [towerAt(25, 25, 1000)], []);
+routed.towers[0].pos.roomName = 'W7N7';
+const creep = {body: dpsCreep.body, memory: {destination: 'W7N7'}, pos: {x: 5, y: 5, roomName: 'W7N7'}};
+const plain = formation.getSquadMatrix('W7N7', 0, 1, creep);
+assert(formation.attackOverlayStats().towerBuilds === 0, 'transit pathing does not build a tower grid');
+const aimed = formation.getSquadMatrix('W7N7', 0, 1, creep, {towers: true, breach: true});
+assert(formation.attackOverlayStats().towerBuilds === 1, 'an attack search builds the tower grid');
+assert(aimed.get(25, 25) > plain.get(25, 25), 'the attack matrix costs more on the tower');
+assert(aimed.get(2, 2) <= aimed.get(25, 25), 'a corner is not hotter than the tower tile');
+
+if (failed) {
+    console.error(failed + ' failed');
+    process.exit(1);
+}
+console.log('squad attack harness ok');

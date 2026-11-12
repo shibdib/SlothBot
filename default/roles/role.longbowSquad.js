@@ -30,10 +30,11 @@ const {
     wouldEnterDest,
     tileBlocked,
     inlandOffExit,
-    onExitTile
+    onExitTile,
+    minAttackTowerDamage
 } = require("module.pathFinder");
 const {isBumperCandidate, yieldOccupant} = require("pathTraffic");
-const {squadCanTankTowerDumps} = require("bodySiegeBoosts");
+const {squadCanTankTowerDumps, squadSurvivesIncoming, getSiegeTowerDamage} = require("bodySiegeBoosts");
 const {getShibSquadMove, clearShibSquadMove} = require("pathUtils");
 
 const stagingCache = {}; // creepId → {x, y, tick, roomName}
@@ -263,7 +264,10 @@ class RoleLongbowSquad {
             return;
         }
 
-        if (creep.memory.operation === 'stronghold' && creep.pickStrongholdTarget) {
+        const pinnedBreach = this.pinnedSquadBreach(creep);
+        if (pinnedBreach) {
+            this.applyBreachTarget(creep, pinnedBreach);
+        } else if (creep.memory.operation === 'stronghold' && creep.pickStrongholdTarget) {
             const bunker = creep.pickStrongholdTarget();
             if (bunker) creep.memory.target = bunker.id;
             else if (creep.memory.target) creep.memory.target = undefined;
@@ -277,7 +281,7 @@ class RoleLongbowSquad {
         // before firing, or mass-attack punches a gap the 2×2 still cannot fit.
         // Once a formation-sized hole exists and we can tank, stop pinning the
         // fire target to leftover wall so dest combat can walk through.
-        if (creep.memory.destination === creep.room.name) {
+        if (creep.memory.destination === creep.room.name && !pinnedBreach) {
             if (this.entryInward(creep.pos)) {
                 const needBreach = !this.canTankLiveTowers(creep) || !this.hasOpenFormationGap(creep);
                 if (needBreach) {
@@ -306,6 +310,13 @@ class RoleLongbowSquad {
 
         // Uncommitted waitFor (including the walk back to formColony) must
         // reach holdForWave. Kite/retreat on that walk peeled them off bind.
+        // A dump the armor cannot heal still pulls them out, including off
+        // the entry lock — that hop is how a squad dies on the first tile.
+        if (!forming && this.incomingExceedsSurvival(creep, fullSquad)) {
+            creep.memory.retreating = true;
+            this.retreatSquad(creep);
+            return;
+        }
         if (!forming && !lockingEntry && this.shouldRetreat(creep, fullSquad)) {
             this.retreatSquad(creep);
             return;
@@ -1744,6 +1755,17 @@ class RoleLongbowSquad {
         }
 
         if (this.waveBoosted(creep) || this.waveBoostStalled(creep) || ttlFailed) {
+            // Not formed yet. Do not leave the colony into a dump the wave
+            // cannot heal. Stay put (or walk home) until the room cools.
+            if (this.incomingExceedsSurvival(creep, this.squadForWave(creep))) {
+                if (ttlFailed || this.waveBoostStalled(creep)) {
+                    this.recycleWave(creep);
+                    return true;
+                }
+                const colony = (creep.memory.misc && creep.memory.misc.formColony) || creep.memory.colony;
+                if (colony && creep.room.name !== colony) this.retreatSquad(creep);
+                return true;
+            }
             this.commitSquad(creep);
             return false;
         }
@@ -2694,6 +2716,17 @@ class RoleLongbowSquad {
         return null;
     }
 
+    pinnedSquadBreach(creep) {
+        const id = creep.memory && creep.memory.squadBreach;
+        if (!id || typeof Game.getObjectById !== 'function') return null;
+        const barrier = Game.getObjectById(id);
+        if (!barrier || !barrier.hits || !barrier.pos || barrier.pos.roomName !== creep.room.name) {
+            creep.memory.squadBreach = undefined;
+            return null;
+        }
+        return barrier;
+    }
+
     applyBreachTarget(creep, barrier) {
         if (!barrier) return false;
         creep.memory.target = barrier.id;
@@ -3500,12 +3533,12 @@ class RoleLongbowSquad {
             return true;
         }
 
-        // Pre-commit DPS forecast (only before first form-up; once committed, trust the
-        // health logic). No hysteresis here — repeated "not winnable" verdicts are
-        // already stable, and we want re-entry to be allowed as soon as the matchup shifts.
-        if (!creep.memory.initialFormUp && this.room.hostileCreeps.length) {
-            const forecast = this.engagementForecast(creep, fullSquad);
-            if (!forecast.winnable) return true;
+        // Engaging squads, not only the first form-up. effectiveHeal is not
+        // used: a body retreats when tower plus creep damage, after real
+        // TOUGH overflow, exceeds the heal that can reach it.
+        if (this.incomingExceedsSurvival(creep, fullSquad)) {
+            creep.memory.retreating = true;
+            return true;
         }
         return false;
     }
@@ -3684,46 +3717,130 @@ class RoleLongbowSquad {
         return true;
     }
 
+    // Raw tower damage this body should plan for. In the room, that is the
+    // tile it is standing on. Still outside, it is the coldest 2×2 anchor
+    // (the path the squad will take), or the intel close-dump with no vision.
+    forecastTowerRaw(creep, member) {
+        const dest = creep.memory && creep.memory.destination;
+        if (!dest) return 0;
+        const visible = Game.rooms[dest];
+        if (member && member.pos && member.pos.roomName === dest && visible) {
+            return this.liveTowerDumpAt(member.pos, this.hostileTowersIn(visible));
+        }
+        if (visible) {
+            const size = (creep.memory.squadMembers || []).length + 1;
+            const coldest = minAttackTowerDamage(dest, creep.memory.squadOrientation || 0, size);
+            if (coldest >= 0) return coldest;
+        }
+        const intel = (typeof INTEL !== 'undefined') ? INTEL[dest] : null;
+        return getSiegeTowerDamage(intel);
+    }
+
+    hostileTowersIn(room) {
+        const towers = (room && room.towers) || [];
+        const out = [];
+        for (let i = 0; i < towers.length; i++) {
+            const t = towers[i];
+            if (!t || !t.pos) continue;
+            const o = t.safeOwnerName ? t.safeOwnerName() : (t.owner && t.owner.username);
+            if (!o || FRIENDLIES.includes(o)) continue;
+            if (t.store && t.store[RESOURCE_ENERGY] >= TOWER_ENERGY_COST) out.push(t);
+        }
+        return out;
+    }
+
+    forecastCreepDamage(creep) {
+        const dest = creep.memory && creep.memory.destination;
+        const room = dest && Game.rooms[dest];
+        const list = (room && room.hostileCreeps) || [];
+        let dps = 0;
+        for (let i = 0; i < list.length; i++) {
+            const body = list[i] && list[i].body;
+            if (!body || typeof abilityPower !== 'function') continue;
+            dps += abilityPower(body).attack || 0;
+        }
+        return dps;
+    }
+
+    // True when tower damage plus hostile creep damage, after boosted TOUGH
+    // overflow, is more than the heal that can reach the focused body.
+    // A 10% margin (squadSurvivesIncoming) retreats before the heal merely ties.
+    incomingExceedsSurvival(creep, members) {
+        const squad = members && members.length ? members : [creep];
+        if (creep._surviveTick === Game.time && creep._surviveN === squad.length) return creep._survive;
+        const creepDps = this.forecastCreepDamage(creep);
+        const raws = [];
+        const bodies = [];
+        let focus = 0;
+        let focusRaw = -1;
+        for (let i = 0; i < squad.length; i++) {
+            const member = squad[i];
+            if (!member) continue;
+            const tower = this.forecastTowerRaw(creep, member);
+            raws.push(tower);
+            bodies.push(member);
+            if (tower > focusRaw) {
+                focusRaw = tower;
+                focus = bodies.length - 1;
+            }
+        }
+        if (bodies.length && creepDps > 0) raws[focus] += creepDps;
+        const dest = creep.memory && creep.memory.destination;
+        const inDest = !!(dest && creep.room.name === dest);
+        const entries = [];
+        for (let i = 0; i < bodies.length; i++) {
+            let heal = 0;
+            for (let j = 0; j < bodies.length; j++) {
+                const other = bodies[j];
+                if (!other || !other.body || typeof abilityPower !== 'function') continue;
+                const ap = abilityPower(other.body);
+                if (!inDest || !bodies[i].pos || !other.pos || bodies[i].pos.roomName !== other.pos.roomName) {
+                    heal += ap.heal || 0;
+                    continue;
+                }
+                const range = i === j ? 0 : formationRange(bodies[i].pos, other.pos);
+                if (range <= 1) heal += ap.heal || 0;
+                else if (range <= 3) heal += ap.rangedHeal || 0;
+            }
+            entries.push({body: bodies[i].body, raw: raws[i], heal});
+        }
+        const exceeds = !squadSurvivesIncoming(entries);
+        creep._surviveTick = Game.time;
+        creep._surviveN = squad.length;
+        creep._survive = exceeds;
+        return exceeds;
+    }
+
     engagementForecast(creep, fullSquad) {
-        // Body tallies are position-independent — safe to cache across ticks while
-        // the leader approaches. Tower damage is position-dependent, so it's
-        // computed fresh every call.
-        let ours, theirs;
-        const cache = creep.memory._engageCache;
-        if (cache && cache.tick + 30 > Game.time && cache.room === creep.room.name) {
-            ours = cache.ours;
-            theirs = cache.theirs;
-        } else {
-            const tally = (creeps) => creeps.reduce((acc, c) => {
-                const ap = abilityPower(c.body);
-                acc.dps += ap.attack;
-                acc.hps += ap.effectiveHeal;
-                acc.ehp += ap.defense;
-                return acc;
-            }, {dps: 0, hps: 0, ehp: 0});
-
-            ours = tally(fullSquad);
-            theirs = tally(this.room.hostileCreeps);
-            creep.memory._engageCache = {tick: Game.time, room: creep.room.name, ours, theirs};
+        const squad = fullSquad && fullSquad.length ? fullSquad : [creep];
+        let ourDps = 0;
+        for (let i = 0; i < squad.length; i++) {
+            const body = squad[i] && squad[i].body;
+            if (!body || typeof abilityPower !== 'function') continue;
+            ourDps += abilityPower(body).attack || 0;
         }
-
-        const hostileTowers = this.liveHostileTowers();
-        let towerDmg = 0;
-        const spots = fullSquad && fullSquad.length ? fullSquad : [creep];
-        for (let s = 0; s < spots.length; s++) {
-            const d = this.liveTowerDumpAt(spots[s] && spots[s].pos, hostileTowers);
-            if (d > towerDmg) towerDmg = d;
+        const theirDps = this.forecastCreepDamage(creep);
+        const dest = creep.memory && creep.memory.destination;
+        const room = dest && Game.rooms[dest];
+        const hostiles = (room && room.hostileCreeps) || [];
+        let theirHeal = 0;
+        for (let i = 0; i < hostiles.length; i++) {
+            const body = hostiles[i] && hostiles[i].body;
+            if (!body || typeof abilityPower !== 'function') continue;
+            theirHeal += abilityPower(body).heal || 0;
         }
-
-        const netOurDps = Math.max(ours.dps - theirs.hps, 0);
-        const netIncoming = Math.max(theirs.dps + towerDmg - ours.hps, 0);
-
-        // Winnable if we can break their healing AND we kill them before they kill us
-        const ttkThem = netOurDps > 0 ? theirs.ehp / netOurDps : Infinity;
-        const ttkUs = netIncoming > 0 ? ours.ehp / netIncoming : Infinity;
-        const winnable = netOurDps > 0 && ttkThem < ttkUs;
-
-        return {winnable, netOurDps, netIncoming, ttkThem, ttkUs};
+        const survive = !this.incomingExceedsSurvival(creep, squad);
+        const netOurDps = Math.max(ourDps - theirHeal, 0);
+        const netIncoming = survive ? 0 : theirDps;
+        const winnable = survive && netOurDps > 0;
+        return {
+            winnable,
+            survive,
+            netOurDps,
+            netIncoming,
+            ttkThem: netOurDps > 0 ? 1 : Infinity,
+            ttkUs: survive ? Infinity : 0
+        };
     }
 
     // In dest with nothing to shoot: same release a solo uses. A live fight
