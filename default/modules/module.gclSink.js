@@ -1,0 +1,143 @@
+/*
+ * Copyright for Bob "Shibdib" Sardinia - See license file for more information,(c) 2023.
+ *
+ * GCL sink. The decision is pure. The live note rides the funnel pick.
+ *
+ * When storages average about 650k, or sit near full (under 50k free),
+ * the funnel room is also the GCL sink: surplus energy already moves there
+ * through the terminal funnel, and that room's upgraders spend it.
+ * RCL8 controllers take 15 energy a tick, so the sink is only a room
+ * below 8. Once every room is 8, the next claim becomes the funnel and
+ * therefore the sink. Below ~300k average the sink turns off; the funnel
+ * itself keeps climbing.
+ *
+ * room.memory.lowPower (open low-power mode) parks haulers in a full room.
+ * The sink is full on purpose, so the flag is cleared there and the room
+ * is marked room.memory.gclSink. A low-power refresh that runs later in
+ * the tick should leave a room with gclSink alone.
+ */
+
+'use strict';
+
+const STORAGE_RICH = 650000;
+const STORAGE_HOLD = 300000;
+const NEAR_FULL_FREE = 50000;
+const SAMPLE_TICKS = 10;
+
+function averageStorage(rows) {
+    let energy = 0;
+    let free = 0;
+    let n = 0;
+    const list = rows || [];
+    for (let i = 0; i < list.length; i++) {
+        const row = list[i];
+        if (!row || row.energy == null || row.free == null) continue;
+        energy += row.energy;
+        free += row.free;
+        n++;
+    }
+    if (!n) return null;
+    return {rooms: n, avgEnergy: energy / n, avgFree: free / n};
+}
+
+/**
+ * On at ~650k average storage or when the average room has almost no
+ * free storage. Once on, stay on until the average falls under 300k
+ * and the rooms are no longer near full.
+ */
+function empireEnergyRich(summary, wasOn) {
+    if (!summary || !(summary.rooms > 0)) return false;
+    if (summary.avgEnergy >= STORAGE_RICH || summary.avgFree <= NEAR_FULL_FREE) return true;
+    if (wasOn && summary.avgEnergy >= STORAGE_HOLD) return true;
+    return false;
+}
+
+/** The funnel room, while it is still below RCL8 and the empire is rich. */
+function chooseSink(funnelName, funnelRcl, rich) {
+    if (!rich || !funnelName) return null;
+    if (!(funnelRcl < 8)) return null;
+    return funnelName;
+}
+
+/**
+ * memory is the empire object (`Memory`). rooms is `{name: room.memory}`.
+ * Clears the previous room's flag and the sink's lowPower bit.
+ */
+function applySink(memory, rooms, sinkName) {
+    const bag = memory || {};
+    const mems = rooms || {};
+    const prev = bag._gclSink || null;
+    if (sinkName) bag._gclSink = sinkName;
+    else delete bag._gclSink;
+    if (prev && prev !== sinkName && mems[prev] && mems[prev].gclSink) {
+        delete mems[prev].gclSink;
+    }
+    if (sinkName && mems[sinkName]) {
+        mems[sinkName].gclSink = 1;
+        if (mems[sinkName].lowPower) delete mems[sinkName].lowPower;
+    }
+    return sinkName || null;
+}
+
+let sample = {tick: -1, rich: false, noted: -1};
+
+function storageRows() {
+    const names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
+    const rows = [];
+    for (let i = 0; i < names.length; i++) {
+        const room = Game.rooms[names[i]];
+        const storage = room && room.storage;
+        if (!storage || !storage.store || !storage.store.getFreeCapacity) continue;
+        rows.push({
+            energy: storage.store[RESOURCE_ENERGY] || 0,
+            free: storage.store.getFreeCapacity(RESOURCE_ENERGY) || 0,
+        });
+    }
+    return rows;
+}
+
+/**
+ * Called once from the funnel pick. Samples storage every 10 ticks and
+ * writes Memory._gclSink plus the room flag every time the funnel is chosen.
+ */
+function noteFunnel(funnelName) {
+    if (typeof Game === 'undefined' || !Game.time) return null;
+    if (sample.noted === Game.time) return (Memory && Memory._gclSink) || null;
+    sample.noted = Game.time;
+    const prev = (Memory && Memory._gclSink) || null;
+    if (sample.tick < 0 || Game.time - sample.tick >= SAMPLE_TICKS) {
+        const summary = averageStorage(storageRows());
+        if (summary) {
+            sample.tick = Game.time;
+            sample.rich = empireEnergyRich(summary, !!prev);
+        } else if (sample.tick < 0) {
+            sample.rich = false;
+        }
+    }
+    const room = funnelName && Game.rooms[funnelName];
+    const rcl = room && room.controller ? room.controller.level : 8;
+    const sink = chooseSink(funnelName, rcl || 0, sample.rich);
+    const mems = Object.create(null);
+    const rooms = Memory && Memory.rooms;
+    if (prev && rooms && rooms[prev]) mems[prev] = rooms[prev];
+    if (sink && rooms && rooms[sink]) mems[sink] = rooms[sink];
+    else if (sink && room && room.memory) mems[sink] = room.memory;
+    applySink(Memory, mems, sink);
+    if (sink !== prev && typeof log !== 'undefined' && log.a) {
+        const link = typeof roomLink === 'function' ? roomLink(sink) : sink;
+        if (sink) log.a(`GCL sink ${link} (RCL ${rcl})`, 'EMPIRE:');
+        else if (prev) log.a('GCL sink off — storages below the surplus line.', 'EMPIRE:');
+    }
+    return sink;
+}
+
+module.exports = {
+    STORAGE_RICH,
+    STORAGE_HOLD,
+    NEAR_FULL_FREE,
+    averageStorage,
+    empireEnergyRich,
+    chooseSink,
+    applySink,
+    noteFunnel,
+};

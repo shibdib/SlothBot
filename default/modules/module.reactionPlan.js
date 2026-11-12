@@ -160,6 +160,165 @@ function bestProfitableStep(candidates, priceOf, stockOf) {
     return best;
 }
 
+/**
+ * Ops burned for one factory batch while OPERATE_FACTORY is up.
+ * The power lasts `duration` ticks and the recipe waits `cooldown`, so a
+ * 1000-tick effect covers ceil(duration / cooldown) batches.
+ */
+function opsPerBatch(cooldown, powerInfo) {
+    const ops = powerInfo && powerInfo.ops;
+    const duration = powerInfo && powerInfo.duration;
+    if (!(ops > 0) || !(duration > 0) || !(cooldown > 0)) return 0;
+    const batches = Math.ceil(duration / cooldown);
+    if (!(batches > 0)) return 0;
+    return ops / batches;
+}
+
+function operateFactoryInfo(powerInfo) {
+    const info = powerInfo || {};
+    return {
+        ops: info.ops > 0 ? info.ops : 100,
+        duration: info.duration > 0 ? info.duration : 1000,
+        opsResource: info.opsResource || 'ops',
+    };
+}
+
+/**
+ * Walk the single upgrade chain that starts at `root` (the tier-0 commodity).
+ * `consumers[input]` lists recipes that take that input. The next tier is the
+ * lowest factory level among those, so a bar that also happens to use the
+ * commodity does not pull the chain sideways.
+ */
+function commodityChain(root, consumers, recipes) {
+    const chain = [];
+    if (!root) return chain;
+    const seen = Object.create(null);
+    let current = root;
+    while (current && !seen[current] && chain.length < 8) {
+        seen[current] = 1;
+        chain.push(current);
+        const list = consumers && consumers[current];
+        if (!list || !list.length) break;
+        let next = null;
+        let nextLevel = Infinity;
+        for (let i = 0; i < list.length; i++) {
+            const name = list[i];
+            if (seen[name]) continue;
+            const def = recipes && recipes[name];
+            if (!def || !def.components || !def.level) continue;
+            if (def.level < nextLevel) {
+                next = name;
+                nextLevel = def.level;
+            }
+        }
+        current = next;
+    }
+    return chain;
+}
+
+/**
+ * Credits to buy one unit of `resource` if we crafted it from market-priced
+ * leaves. Energy, minerals, ops, and anything without a recipe use `priceOf`.
+ * A leveled recipe adds OPERATE_FACTORY ops. 0 means the price is unknown.
+ * `memo` is per walk so a chain does not price the same bar twice.
+ */
+function unitCost(resource, recipes, priceOf, powerInfo, memo) {
+    if (!resource || !priceOf) return 0;
+    const info = operateFactoryInfo(powerInfo);
+    if (memo && memo[resource] != null) return memo[resource];
+    const recipe = recipes && recipes[resource];
+    const market = priceOf(resource);
+    // Energy unpacks from batteries and batteries pack energy. Pricing energy
+    // at the cached energy ask breaks that cycle. Ops are bought, not cooked.
+    const leaf = !recipe || !recipe.components || resource === info.opsResource || resource === 'energy';
+    if (leaf) {
+        const cost = market > 0 ? market : 0;
+        if (memo) memo[resource] = cost;
+        return cost;
+    }
+    if (memo) memo[resource] = 0;
+    let prod = 0;
+    let ok = true;
+    for (const key in recipe.components) {
+        const qty = recipe.components[key];
+        if (!(qty > 0)) continue;
+        const unit = unitCost(key, recipes, priceOf, info, memo);
+        if (!(unit > 0)) {
+            ok = false;
+            break;
+        }
+        prod += unit * qty;
+    }
+    if (ok && recipe.level) {
+        const opsUnit = unitCost(info.opsResource, recipes, priceOf, info, memo);
+        const per = opsPerBatch(recipe.cooldown, info);
+        if (!(opsUnit > 0) || !(per > 0)) ok = false;
+        else prod += opsUnit * per;
+    }
+    let cost = 0;
+    if (ok && recipe.amount > 0) cost = prod / recipe.amount;
+    else if (market > 0) cost = market;
+    if (memo) memo[resource] = cost;
+    return cost;
+}
+
+/**
+ * Output ask times batch amount, divided by the recursive input cost.
+ * Above 1, the batch is worth more than the inputs it burns. 0 is unknown
+ * or a loss. Leveled recipes that have no ops price return 0.
+ */
+function chainMargin(resource, recipes, priceOf, powerInfo) {
+    const def = recipes && recipes[resource];
+    if (!def || !(def.amount > 0) || !def.components || !priceOf) return 0;
+    const info = operateFactoryInfo(powerInfo);
+    const memo = Object.create(null);
+    let cost = 0;
+    for (const key in def.components) {
+        const qty = def.components[key];
+        if (!(qty > 0)) continue;
+        const unit = unitCost(key, recipes, priceOf, info, memo);
+        if (!(unit > 0)) return 0;
+        cost += unit * qty;
+    }
+    if (def.level) {
+        const opsUnit = unitCost(info.opsResource, recipes, priceOf, info, memo);
+        const per = opsPerBatch(def.cooldown, info);
+        if (!(opsUnit > 0) || !(per > 0)) return 0;
+        cost += opsUnit * per;
+    }
+    const out = priceOf(resource);
+    if (!(out > 0) || !(cost > 0)) return 0;
+    return (out * def.amount) / cost;
+}
+
+/**
+ * Best commodity in `chain` this factory level can produce.
+ * Level 0 (and unleveled recipes) are always allowed. A leveled recipe
+ * runs only at that factory level. The winner must clear a margin of 1
+ * and pass `canRun` (inputs on hand, energy, cap). Returns
+ * `{resource, margin}` or null when nothing beats selling the inputs.
+ */
+function bestChainTier(chain, factoryLevel, recipes, priceOf, powerInfo, canRun) {
+    if (!chain || !chain.length || !priceOf) return null;
+    const level = factoryLevel || 0;
+    let best = null;
+    let bestMargin = 1;
+    for (let i = 0; i < chain.length; i++) {
+        const resource = chain[i];
+        const def = recipes && recipes[resource];
+        if (!def || !(def.amount > 0) || !def.components) continue;
+        const recipeLevel = def.level || 0;
+        if (recipeLevel && recipeLevel !== level) continue;
+        if (canRun && !canRun(resource, def)) continue;
+        const margin = chainMargin(resource, recipes, priceOf, powerInfo);
+        if (!(margin > bestMargin)) continue;
+        best = resource;
+        bestMargin = margin;
+    }
+    if (!best) return null;
+    return {resource: best, margin: bestMargin};
+}
+
 module.exports = {
     empireStockFilled,
     soonestReactionCooldown,
@@ -168,4 +327,10 @@ module.exports = {
     listedSellPrice,
     batchMargin,
     bestProfitableStep,
+    opsPerBatch,
+    operateFactoryInfo,
+    commodityChain,
+    unitCost,
+    chainMargin,
+    bestChainTier,
 };
