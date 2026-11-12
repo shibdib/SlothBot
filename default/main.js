@@ -11,6 +11,7 @@ const segments = require('module.segmentManager');
 const profiler = require('tools.profiler');
 const cpuWatch = require('module.cpuWatch');
 const scheduler = require('module.scheduler');
+const memoryPersist = require('module.memoryPersist');
 
 function tickLimitHeadroom() {
     const limit = (Game.cpu && Game.cpu.tickLimit) || 500;
@@ -300,6 +301,7 @@ module.exports.loop = function () {
             } catch (e) { /* segment request is best-effort */
             }
             cpuWatch.endTick();
+            finishMemory();
         }
     } catch (e) {
         log.e(`Error Caught - ${e && e.message || e}`);
@@ -308,8 +310,42 @@ module.exports.loop = function () {
             cpuWatch.endTick();
         } catch (e2) { /* ignore */
         }
+        try {
+            finishMemory();
+        } catch (e3) { /* ignore */
+        }
     }
 };
+
+// Hot ticks skip the engine's end-of-tick Memory stringify. The decision
+// runs after cpuWatch so the save includes this tick's bookkeeping.
+function finishMemory() {
+    if (global._memPersistTick === Game.time) return;
+    global._memPersistTick = Game.time;
+    try {
+        let sinceReset = null;
+        if (global.ticksSinceLastGlobalReset) sinceReset = global.ticksSinceLastGlobalReset();
+        const cpu = Game.cpu || {};
+        memoryPersist.finishTick({
+            time: Game.time,
+            used: cpu.getUsed ? cpu.getUsed() : 0,
+            limit: cpu.limit || 292,
+            tickLimit: cpu.tickLimit || 500,
+            bucket: cpu.bucket,
+            sinceSave: memoryPersist.sinceSave(Game.time),
+            cooldown: !!(Memory.cpuTracking && Memory.cpuTracking.cooldown),
+            pixel: Memory.lastPixel === Game.time,
+            statsWrite: memoryPersist.statsWriteDue(
+                Game.time,
+                sinceReset,
+                typeof GRAFANA_STATS !== 'undefined' && !!GRAFANA_STATS,
+                typeof GRAFANA_INTERVAL === 'number' ? GRAFANA_INTERVAL : 20
+            ),
+            rawMemory: typeof RawMemory !== 'undefined' ? RawMemory : null,
+        });
+    } catch (e) { /* leave _parsed set so the engine still saves */
+    }
+}
 
 global.resetMemory = function () {
     log.a('Memory Wipe Initiated');

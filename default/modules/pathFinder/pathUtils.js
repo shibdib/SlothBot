@@ -54,6 +54,18 @@ function clearShibSquadMove(creep) {
     setShibSquadMove(creep, undefined);
 }
 
+function sweepMoveHeap() {
+    const creeps = typeof Game !== 'undefined' && Game.creeps ? Game.creeps : null;
+    if (!creeps) return;
+    const powers = Game.powerCreeps;
+    for (const name in SHIB_MOVE_STATE) {
+        if (!creeps[name] && !(powers && powers[name])) delete SHIB_MOVE_STATE[name];
+    }
+    for (const name in SHIB_SQUAD_MOVE) {
+        if (!creeps[name] && !(powers && powers[name])) delete SHIB_SQUAD_MOVE[name];
+    }
+}
+
 let strippedLegacyShib = false;
 
 function stripLegacyShibMemory() {
@@ -816,6 +828,7 @@ module.exports = {
     setShibMove,
     ensureShibMove,
     clearShibMove,
+    sweepMoveHeap,
     getShibSquadMove,
     setShibSquadMove,
     ensureShibSquadMove,

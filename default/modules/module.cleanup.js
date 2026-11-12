@@ -56,6 +56,10 @@ module.exports.cleanup = function () {
                 }
             }
         }
+        try {
+            require('pathUtils').sweepMoveHeap();
+        } catch (e) { /* move-heap sweep is best-effort */
+        }
 
         for (let name in Memory.flags) {
             if (!Game.flags[name]) {
@@ -159,6 +163,12 @@ function pruneRoomMemoryFat() {
             if (mem[ROOM_HEAP_STRIP_KEYS[i]] !== undefined) delete mem[ROOM_HEAP_STRIP_KEYS[i]];
         }
         prunePackedDualWrite(mem);
+        if (mem.plan) {
+            try {
+                require('module.memoryPersist').slimPlan(mem.plan);
+            } catch (e) { /* plan slim is best-effort */
+            }
+        }
         // Lab stamp is room-state specific. Keep bunkerHub/plan for a later
         // reclaim, but drop the lab hub so placeLabs does not target a dead stamp.
         if (!owned[name]) {
@@ -300,8 +310,12 @@ const cleanPathingCaches = () => {
             }
         }
     }
+    const pathTtl = require('pathPathCache').PATH_CACHE_TTL || 250;
     for (let key in pathCache) {
-        if (now - pathCache[key].tick > 50) {
+        const entry = pathCache[key];
+        // Same window as getPath. The old 50-tick sweep dropped entries the
+        // cache still treats as live and forced a search on the next use.
+        if (!entry || now - (entry.tick || 0) >= pathTtl) {
             delete pathCache[key];
         }
     }
