@@ -135,11 +135,12 @@ module.exports.towerController = function (room) {
         // Safemode blocks hostile actions, not tower shots. Healers still soak
         // and drain energy, so do not chase kills — a defender cleans up.
         if (cache.hasHostiles && !ownSafeModeActive(room)) {
+            noteEdgeDancers(room, cache.hostiles);
             const pick = findBestTarget(room, towers, cache.hostiles, roomDrain, room.friendlyCreeps);
             if (pick && pick.target) {
                 updateDrainTracking(roomDrain, pick.target, currentTime, pick.expectProgress);
                 const fired = pick.mode === 'kill'
-                    ? fireKillShots(towers, pick.target, pick.heal)
+                    ? fireKillShots(towers, pick.target, pick.heal, pick.ally)
                     : fireAllShots(towers, pick.target);
                 if (fired) {
                     attacked = true;
@@ -286,15 +287,22 @@ function selectHealCandidates(injured, hasHostiles) {
     return list.slice().sort((a, b) => (a.hits / a.hitsMax) - (b.hits / b.hitsMax));
 }
 
-function armedFriendlyNear(hostile, friendlies) {
-    if (!friendlies || !friendlies.length) return false;
+/** Melee in range 1 and ranged in range 3. One pass: cover flag plus damage. */
+function friendlyFight(hostile, friendlies) {
+    let cover = false;
+    let damage = 0;
+    if (!friendlies || !friendlies.length || !hostile || !hostile.pos) return {cover, damage};
     for (let i = 0; i < friendlies.length; i++) {
         const friendly = friendlies[i];
-        if (!friendly || friendly.pos.getRangeTo(hostile) > 3) continue;
+        if (!friendly || !friendly.pos) continue;
+        const range = friendly.pos.getRangeTo(hostile);
+        if (range > 3) continue;
         const profile = combatProfile(friendly);
-        if (profile.attack || profile.ranged) return true;
+        if (profile.attack || profile.ranged) cover = true;
+        if (range <= 1 && profile.attackPower) damage += profile.attackPower;
+        if (profile.rangedPower) damage += profile.rangedPower;
     }
-    return false;
+    return {cover, damage};
 }
 
 function isInvader(hostile) {
@@ -370,6 +378,162 @@ function structuresNearPos(map, pos, range) {
     return out;
 }
 
+// Overmind sporeCrawler: a creep that leaves and re-enters on the border is
+// a drain. 25 ticks matches that occupancy window. Three entries (two exits)
+// marks them. The exit tile is range 0; one tile in is still the dance.
+// Deeper than that is inside the room.
+const EDGE_WINDOW = 25;
+const EDGE_REENTRIES = 3;
+const EDGE_BAND = 1;
+const EDGE_MASK = (1 << EDGE_WINDOW) - 1;
+const EDGE_SAVE_EVERY = 20;
+
+function rangeToEdge(pos) {
+    if (!pos) return 99;
+    const x = pos.x < 49 - pos.x ? pos.x : 49 - pos.x;
+    const y = pos.y < 49 - pos.y ? pos.y : 49 - pos.y;
+    return x < y ? x : y;
+}
+
+function edgeHeap(room) {
+    if (room && typeof global.roomHeap === 'function') return global.roomHeap(room.name);
+    if (!room._edgeHeap) room._edgeHeap = {};
+    return room._edgeHeap;
+}
+
+function popcount(bits) {
+    let n = 0;
+    let v = bits >>> 0;
+    while (v) {
+        n++;
+        v &= v - 1;
+    }
+    return n;
+}
+
+function reentryCount(bits) {
+    let count = 0;
+    let prev = 0;
+    for (let i = EDGE_WINDOW - 1; i >= 0; i--) {
+        const on = (bits >>> i) & 1;
+        if (on && !prev) count++;
+        prev = on;
+    }
+    return count;
+}
+
+function liveEdgeDancer(rec, now) {
+    if (!rec || !rec.bits || now - rec.last > EDGE_WINDOW) return false;
+    if (reentryCount(rec.bits) < EDGE_REENTRIES) return false;
+    const presence = popcount(rec.bits);
+    return presence > 0 && popcount(rec.edgeBits) * 2 >= presence;
+}
+
+function refreshDancing(rec, now) {
+    const live = liveEdgeDancer(rec, now);
+    if (live) rec.dancer = now;
+    rec.dancing = !!(live || (rec.dancer && now - rec.dancer <= EDGE_WINDOW));
+}
+
+function edgeBook(room, now) {
+    const heap = edgeHeap(room);
+    if (heap._edge) return heap._edge;
+    const book = heap._edge = {ids: Object.create(null), saved: '', wrote: 0};
+    const mem = room.memory;
+    if (mem && mem._ed && mem._edT != null && now - mem._edT <= EDGE_WINDOW) {
+        const parts = String(mem._ed).split(',');
+        for (let i = 0; i < parts.length; i++) {
+            const id = parts[i];
+            if (!id) continue;
+            book.ids[id] = {bits: 0, edgeBits: 0, last: mem._edT, dancer: mem._edT, dancing: true, seen: 0};
+        }
+        book.saved = String(mem._ed);
+        book.wrote = mem._edT;
+    } else if (mem && mem._ed) {
+        delete mem._ed;
+        delete mem._edT;
+    }
+    return book;
+}
+
+function persistEdge(room, book, now) {
+    const mem = room.memory;
+    if (!mem) return;
+    const ids = [];
+    const map = book.ids;
+    for (const id in map) {
+        if (map[id].dancing) ids.push(id);
+    }
+    if (ids.length > 1) ids.sort();
+    const packed = ids.join(',');
+    if (!packed && !book.saved && !mem._ed) return;
+    if (packed === book.saved && (!packed || now - book.wrote < EDGE_SAVE_EVERY)) return;
+    book.saved = packed;
+    book.wrote = now;
+    if (packed) {
+        mem._ed = packed;
+        mem._edT = now;
+    } else {
+        delete mem._ed;
+        delete mem._edT;
+    }
+}
+
+/**
+ * Bitmask per hostile: bit 0 is this tick, bit n is n ticks ago. A gap is a
+ * re-entry. Confirmed dancers are a short id list in room.memory._ed so a
+ * global reset does not relearn them. The bitmask stays on the room heap.
+ */
+function noteEdgeDancers(room, hostiles) {
+    if (!room || !hostiles || !hostiles.length) return;
+    const now = Game.time;
+    const book = edgeBook(room, now);
+    const map = book.ids;
+    for (let i = 0; i < hostiles.length; i++) {
+        const hostile = hostiles[i];
+        if (!hostile || !hostile.id || !hostile.pos) continue;
+        const onEdge = rangeToEdge(hostile.pos) <= EDGE_BAND;
+        let rec = map[hostile.id];
+        if (!rec) {
+            rec = map[hostile.id] = {bits: 0, edgeBits: 0, last: 0, dancer: 0, dancing: false, seen: 0};
+        }
+        if (rec.last !== now) {
+            const shift = rec.last ? now - rec.last : EDGE_WINDOW;
+            if (shift > 0) {
+                const keep = shift >= EDGE_WINDOW ? 0 : ((rec.bits << shift) & EDGE_MASK);
+                const keepEdge = shift >= EDGE_WINDOW ? 0 : ((rec.edgeBits << shift) & EDGE_MASK);
+                rec.bits = keep | 1;
+                rec.edgeBits = keepEdge | (onEdge ? 1 : 0);
+                rec.last = now;
+                refreshDancing(rec, now);
+            }
+        }
+        rec.seen = now;
+    }
+    const dead = [];
+    for (const id in map) {
+        const rec = map[id];
+        if (rec.seen !== now && now - rec.last > EDGE_WINDOW) dead.push(id);
+    }
+    for (let i = 0; i < dead.length; i++) delete map[dead[i]];
+    persistEdge(room, book, now);
+}
+
+function isEdgeDancing(room, id) {
+    if (!room || !id) return false;
+    const book = edgeHeap(room)._edge;
+    const rec = book && book.ids && book.ids[id];
+    return !!(rec && rec.dancing);
+}
+
+/** On a rampart or next to one, or on our buildings. Not a road at the exit. */
+function onStructure(hostile, room) {
+    if (!hostile || !hostile.pos) return false;
+    if (nearAnchors(hostile, room, CONTACT_RANGE)) return true;
+    const barrierMap = structurePosMap(room.barriers || [], room, '_barrierPosMap');
+    return structuresNearPos(barrierMap, hostile.pos, CONTACT_RANGE).length > 0;
+}
+
 function findBestTarget(room, towers, hostiles, roomDrain, friendlies) {
     const currentTime = Game.time;
     const storageLow = !room.energyState;
@@ -377,6 +541,7 @@ function findBestTarget(room, towers, hostiles, roomDrain, friendlies) {
     let bestKill = null;
     let bestKillScore = -Infinity;
     let bestKillHeal = 0;
+    let bestKillAlly = 0;
     let bestDefend = null;
     let bestDefendScore = -Infinity;
     let bestDefendNet = 0;
@@ -387,7 +552,9 @@ function findBestTarget(room, towers, hostiles, roomDrain, friendlies) {
         const ds = roomDrain[hostile.id];
         const blacklisted = !!(ds && ds.blacklistedUntil > currentTime);
 
-        const rawDamage = computeTowerDamageTo(hostile, towers);
+        const fight = friendlyFight(hostile, friendlies);
+        const towerRaw = computeTowerDamageTo(hostile, towers);
+        const rawDamage = towerRaw + fight.damage;
         const applied = appliedTowerDamage(hostile, rawDamage);
         const totalHeal = profile.healMelee + computeNearbyAllyHeal(hostile, hostiles);
         const net = applied - totalHeal;
@@ -396,8 +563,18 @@ function findBestTarget(room, towers, hostiles, roomDrain, friendlies) {
         const killThisTick = !blacklisted && applied >= hostile.hits + totalHeal;
         const structureThreat = isStructureThreat(hostile, room, profile);
         const contact = isInContact(hostile, room, profile);
-        const cover = armedFriendlyNear(hostile, friendlies);
+        const cover = fight.cover;
         const invader = isInvader(hostile);
+        const edgeDist = rangeToEdge(hostile.pos);
+        // Border creeps that keep stepping out soak a shot and heal off-screen.
+        // A shot on the exit tile misses if they leave. Deeper than the edge
+        // strip, or standing on our buildings, uses the normal rules.
+        let killBeforeLeave = false;
+        if (edgeDist <= EDGE_BAND && isEdgeDancing(room, hostile.id) && !onStructure(hostile, room)) {
+            const netPerTick = applied - totalHeal;
+            killBeforeLeave = netPerTick > 0 && netPerTick * edgeDist >= (hostile.hits || 0);
+            if (!killBeforeLeave) continue;
+        }
         const mode = shotMode({
             kill: killThisTick,
             blacklisted,
@@ -406,7 +583,7 @@ function findBestTarget(room, towers, hostiles, roomDrain, friendlies) {
             cover,
             invader,
             net
-        });
+        }) || (killBeforeLeave ? (killThisTick ? 'kill' : 'defend') : null);
         if (!mode) continue;
 
         let score = net;
@@ -425,6 +602,7 @@ function findBestTarget(room, towers, hostiles, roomDrain, friendlies) {
             bestKillScore = score;
             bestKill = hostile;
             bestKillHeal = totalHeal;
+            bestKillAlly = fight.damage;
         }
 
         const defend = mode === 'defend';
@@ -435,8 +613,8 @@ function findBestTarget(room, towers, hostiles, roomDrain, friendlies) {
         }
     }
 
-    if (bestKill) return {target: bestKill, expectProgress: true, mode: 'kill', heal: bestKillHeal};
-    if (bestDefend) return {target: bestDefend, expectProgress: bestDefendNet > 0, mode: 'defend', heal: 0};
+    if (bestKill) return {target: bestKill, expectProgress: true, mode: 'kill', heal: bestKillHeal, ally: bestKillAlly};
+    if (bestDefend) return {target: bestDefend, expectProgress: bestDefendNet > 0, mode: 'defend', heal: 0, ally: 0};
     return null;
 }
 
@@ -463,9 +641,11 @@ function fireAllShots(towers, target) {
     return fired;
 }
 
-/** Hardest towers first. Stop once damage would still kill after this tick's heals. */
-function fireKillShots(towers, target, heal) {
+/** Hardest towers first. Stop once tower plus friendly damage still kills after heals. */
+function fireKillShots(towers, target, heal, allyRaw) {
     const need = (target.hits || 0) + (heal || 0);
+    const ally = allyRaw > 0 ? allyRaw : 0;
+    if (ally && appliedTowerDamage(target, ally) >= need) return 0;
     const shots = [];
     for (let i = 0; i < towers.length; i++) {
         const tower = towers[i];
@@ -474,7 +654,7 @@ function fireKillShots(towers, target, heal) {
         shots.push({tower, dmg});
     }
     shots.sort((a, b) => b.dmg - a.dmg);
-    let raw = 0;
+    let raw = ally;
     let fired = 0;
     for (let i = 0; i < shots.length; i++) {
         if (fired && appliedTowerDamage(target, raw) >= need) break;
@@ -521,6 +701,28 @@ function computeTowerDamageTo(target, towers) {
     return total;
 }
 
+/** Best shot each live tower can land on the current threats. One volley, not per creep. */
+function towerVolleyPower(towers, targets) {
+    if (!towers || !towers.length || !targets || !targets.length) return 0;
+    let total = 0;
+    for (let i = 0; i < towers.length; i++) {
+        const tower = towers[i];
+        if (!tower || !tower.pos || (tower.store[RESOURCE_ENERGY] || 0) < TOWER_ENERGY_COST) continue;
+        if (tower.isActive && !tower.isActive()) continue;
+        const boost = getTowerBoost(tower);
+        let best = 0;
+        for (let n = 0; n < targets.length; n++) {
+            const target = targets[n];
+            if (!target) continue;
+            const range = tower.pos.getRangeTo(target.pos || target);
+            const dmg = TOWER_POWER_FROM_RANGE(range, TOWER_POWER_ATTACK) * boost;
+            if (dmg > best) best = dmg;
+        }
+        total += best;
+    }
+    return total;
+}
+
 function getTowerBoost(tower) {
     if (!tower.effects || !tower.effects.length) return 1;
     const op = tower.effects.find(e => e.effect === PWR_OPERATE_TOWER);
@@ -528,13 +730,16 @@ function getTowerBoost(tower) {
     return 1 + (POWER_INFO[PWR_OPERATE_TOWER].effect[op.level - 1] / 100);
 }
 
-function healPartMultiplier(partType, boost) {
-    if (!boost || !BOOSTS[partType] || !BOOSTS[partType][boost]) return 1;
-    return BOOSTS[partType][boost].heal;
+function partMultiplier(partType, boost, stat) {
+    if (!boost || typeof BOOSTS === 'undefined' || !BOOSTS[partType]) return 1;
+    const row = BOOSTS[partType][boost];
+    const value = row && row[stat];
+    return value || 1;
 }
 
 const EMPTY_PROFILE = {
     attack: 0, ranged: 0, work: 0, claim: 0, heal: 0,
+    attackPower: 0, rangedPower: 0,
     offensive: false, boosted: false, healMelee: 0, healRanged: 0
 };
 
@@ -543,6 +748,7 @@ function combatProfile(creep) {
     if (creep._combatProfileTick === Game.time && creep._combatProfile) return creep._combatProfile;
     const profile = {
         attack: 0, ranged: 0, work: 0, claim: 0, heal: 0,
+        attackPower: 0, rangedPower: 0,
         offensive: false, boosted: false, healMelee: 0, healRanged: 0
     };
     const body = creep.body;
@@ -555,9 +761,11 @@ function combatProfile(creep) {
             if (type === ATTACK) {
                 profile.attack++;
                 profile.offensive = true;
+                profile.attackPower += ATTACK_POWER * partMultiplier(ATTACK, part.boost, 'attack');
             } else if (type === RANGED_ATTACK) {
                 profile.ranged++;
                 profile.offensive = true;
+                profile.rangedPower += RANGED_ATTACK_POWER * partMultiplier(RANGED_ATTACK, part.boost, 'rangedAttack');
             } else if (type === WORK) {
                 profile.work++;
                 profile.offensive = true;
@@ -566,7 +774,7 @@ function combatProfile(creep) {
                 profile.offensive = true;
             } else if (type === HEAL) {
                 profile.heal++;
-                const mult = healPartMultiplier(HEAL, part.boost);
+                const mult = partMultiplier(HEAL, part.boost, 'heal');
                 profile.healMelee += HEAL_POWER * mult;
                 profile.healRanged += RANGED_HEAL_POWER * mult;
             }
@@ -662,3 +870,5 @@ module.exports.combatProfile = combatProfile;
 module.exports.noteIncomingDamage = noteIncomingDamage;
 module.exports.damageAfterArmor = damageAfterArmor;
 module.exports.shotMode = shotMode;
+module.exports.isEdgeDancing = isEdgeDancing;
+module.exports.towerVolleyPower = towerVolleyPower;

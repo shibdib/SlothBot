@@ -140,21 +140,57 @@ function barrierHitsTarget(room, maintenance) {
         ? room.controller.level
         : ((room && room.level) || 0);
     const energyState = barrierEnergyState(room);
+    if (rcl >= 8 && maintenance) return rampartHitsMax(rcl);
+    let target;
     if (rcl >= 8) {
-        if (maintenance) return rampartHitsMax(rcl);
         if (energyState >= 3) {
             const stock = roomStockEnergy(room);
-            if (stock >= 2000000) return 50000000;
-            if (stock >= 1000000) return 20000000;
-            return 10000000;
-        }
-        if (energyState >= 2) return 2000000;
-        return 200000;
+            if (stock >= 2000000) target = 50000000;
+            else if (stock >= 1000000) target = 20000000;
+            else target = 10000000;
+        } else if (energyState >= 2) target = 2000000;
+        else target = 200000;
+    } else {
+        target = 100000;
+        if (rcl >= 6) target = 5000000;
+        if (energyState < 2) target = Math.min(target, 200000);
     }
-    let targetLimit = 100000;
-    if (rcl >= 6) targetLimit = 5000000;
-    if (energyState < 2) targetLimit = Math.min(targetLimit, 200000);
-    return targetLimit;
+    return raiseBarrierForSafeMode(room, target, rcl, energyState);
+}
+
+/**
+ * Safe mode is free build time. Raise the rampart cap by the hits half the
+ * surplus liquid energy can buy, spread across the seal. The operating
+ * reserve stays put, and a hungry room (energy state under 2) does not raise.
+ */
+function raiseBarrierForSafeMode(room, base, rcl, energyState) {
+    const ctrl = room && room.controller;
+    if (!ctrl || !ctrl.my || !(ctrl.safeMode > 0) || energyState < 2) return base;
+    let raw;
+    if (room._rawEnergyTick === Game.time && room._rawEnergy != null) raw = room._rawEnergy;
+    else if (typeof room.rawEnergy === 'number') raw = room.rawEnergy;
+    else raw = roomStockEnergy(room);
+    let reserve = 0;
+    if (room._barrierReserveTick === Game.time && room._barrierReserve != null) {
+        reserve = room._barrierReserve;
+    } else {
+        try {
+            reserve = require('module.colonyProfile').rawEnergyTarget(room) || 0;
+        } catch (e) {
+            reserve = 0;
+        }
+        room._barrierReserveTick = Game.time;
+        room._barrierReserve = reserve;
+    }
+    const surplus = raw - reserve;
+    if (!(surplus >= 10000)) return base;
+    const count = (room.barriers && room.barriers.length) || (room.ramparts && room.ramparts.length) || 0;
+    if (!count) return base;
+    const extra = Math.floor((surplus * 0.5) * 100 / count);
+    if (extra <= 0) return base;
+    const raised = base + extra;
+    const max = rampartHitsMax(rcl);
+    return raised < max ? raised : max;
 }
 
 function getFlowContext(room) {
