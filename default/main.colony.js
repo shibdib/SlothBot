@@ -17,6 +17,8 @@ const {assignTowsForRoom} = require('pathTow');
 const {shouldRecycleUnguardedSkCreep} = require('remoteMining');
 const {averageTickCpu} = require('hcReadiness');
 const scheduler = require('module.scheduler');
+const breachEvac = require('module.breachEvac');
+const safeModeStock = require('module.safeModeStock');
 
 let errorCount = {};
 
@@ -56,6 +58,23 @@ class Colony {
             const used = Game.cpu.getUsed();
             return used > tickLimit * 0.7 || tickLimit - used < 80;
         };
+
+        // Breach sends take the terminal before the market desk. The common
+        // tick does not enter: no attack, no open evacuation, no near nuke.
+        try {
+            const mem = room.memory || {};
+            const nukeEta = mem.nuke;
+            if (mem.dangerousAttack || mem.breachEvac || (typeof nukeEta === 'number' && nukeEta <= breachEvac.NUKE_ETA)) {
+                breachEvac.run(room, this.creeps);
+            }
+        } catch (e) {
+            log.e(`breach evac ${room.name}: ${e && e.message || e}`);
+        }
+        try {
+            safeModeStock.consider(room, this.creeps);
+        } catch (e) {
+            log.e(`safe mode stock ${room.name}: ${e && e.message || e}`);
+        }
 
         let t = Game.cpu.getUsed();
         this.labController();
@@ -277,6 +296,11 @@ class Colony {
     }
 
     minionController(minion) {
+        // Holds the creep until the terminal is loaded or the safe-mode
+        // charge exists. Runs before the idle skip so the job cannot stall.
+        if (minion.memory && minion.memory.breachLoad && breachEvac.driveLoad(minion)) return;
+        if (minion.memory && minion.memory.safeModeJob && safeModeStock.drive(minion)) return;
+
         // Parked economy creeps already skip their role via the idle getter.
         // Once they have stepped off the road, skip that getter on most ticks.
         // Combat, claim, and injured creeps are not eligible.
