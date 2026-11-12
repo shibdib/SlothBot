@@ -5,7 +5,7 @@
  */
 
 const spawnState = require('spawnState');
-const {usableEnergyState} = require('spawnFlow');
+const {usableEnergyState, rcl8SurplusUpgradeWork} = require('spawnFlow');
 const {getCreepCount} = require('spawnCounts');
 const {ownedSpawnCount, isColonyEarlyRush, roomInSpawnRecovery} = require('bodyHelpers');
 const remoteMining = require('remoteMining');
@@ -93,6 +93,9 @@ function renewNearbyCreepIfNeeded(room, availableSpawn) {
         const c = creeps[i];
         const role = c.memory && c.memory.role;
         if (!RENEW_ROLES.has(role)) continue;
+        // A surplus RCL8 body is one creep. Once the room is no longer spending
+        // on GCL, let it expire instead of renewing a 15-WORK drain.
+        if (role === 'upgrader' && c.getActiveBodyparts(WORK) > 2 && rcl8SurplusUpgradeWork(room) <= 1) continue;
         if (creepHasBoost(c) || !c.pos.isNearTo(availableSpawn) || c.ticksToLive >= CREEP_LIFE_TIME) continue;
         if (role === 'hubManager' && hubManagerNeedsBiggerBody(c)) continue;
         if (strict && role !== 'stationaryHarvester' && role !== 'hubManager' && !shuttleNeedsRenew(c)) continue;

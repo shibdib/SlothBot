@@ -123,6 +123,138 @@ assert(math.armsReverseCooldown('U', 'hub') === false, 'a hub dump does not arm 
 assert(math.armsReverseCooldown('U', 'pressure') === false, 'pressure does not arm a mineral block');
 assert(math.armsReverseCooldown('U', 'urgent') === false, 'urgent does not arm a mineral block');
 
+assert(Math.abs(math.aboveMarketAsk(1, 0.2) - 1.1) < 1e-9, 'above-market ask is average + stdDev/2');
+assert(math.aboveMarketAsk(1, 0) === 1, 'zero deviation lists at the average');
+assert(math.aboveMarketAsk(0, 1) === 0, 'no average is not a price');
+assert(math.listingStyle(0.5, false) === 'premium', 'a room with space lists above market');
+assert(math.listingStyle(0.8, false) === 'resting', 'a filling room uses the resting ask');
+assert(math.listingStyle(0.8, true) === 'pressure', 'critical pressure follows the book');
+assert(math.listingStyle(0.96, true) === 'pressure', 'a full room stays on the pressure path');
+
+const premiumAsk = math.restingSellPrice(Object.assign({
+    competitor: 0.9, bestBuy: 0, trend: 1, above: 1.1,
+}, base));
+assert(Math.abs(premiumAsk - 1.1) < 1e-9, 'a room with space lists at average + stdDev/2');
+const filling = math.restingSellPrice(Object.assign({competitor: 0.9, bestBuy: 0, trend: 1}, base));
+assert(Math.abs(filling - 0.98) < 1e-9, 'a filling room keeps the 98% median ask');
+const premiumBid = math.restingSellPrice(Object.assign({
+    competitor: 1, bestBuy: 1.4, trend: 1, above: 1.1,
+}, base));
+assert(premiumBid === 1.4, 'a premium listing still meets a higher bid');
+const premiumHeld = math.restingSellPrice(Object.assign({
+    competitor: 0.9, bestBuy: 0, trend: 1, above: 1.1, current: 1.09,
+}, base));
+assert(premiumHeld === 1.09, 'a sub-2% gap does not reprice a premium listing');
+const premiumPressure = math.restingSellPrice(Object.assign({
+    competitor: 0.85, bestBuy: 0, trend: 1, pressure: true, above: 1.1,
+}, base));
+assert(premiumPressure < 0.86 && premiumPressure >= 0.8, 'pressure still follows the book when a premium is set');
+
+assert(Math.abs(math.pressureDepth(0.9, 0.9)) < 1e-9, 'the pressure line has no depth');
+assert(Math.abs(math.pressureDepth(0.95, 0.9) - 0.5) < 1e-9, 'halfway to full is depth 0.5');
+assert(Math.abs(math.pressureDepth(1, 0.9) - 1) < 1e-9, 'a full store is depth 1');
+assert(math.fireSaleFloorRatio(0) === 0.95, 'just pressured, the fire-sale floor is above 80%');
+assert(math.fireSaleFloorRatio(0.3) === 0.9, 'the floor steps down as the pile grows');
+assert(math.fireSaleFloorRatio(0.5) === 0.85, 'mid pressure stays above 80%');
+assert(math.fireSaleFloorRatio(0.75) === 0.8, 'late pressure returns to the old 80% floor');
+assert(math.fireSaleFloorRatio(0.9) === 0.5, 'critical fullness can still clear at 50%');
+assert(math.fireSaleFloorRatio(math.pressureDepth(0.99, 0.9)) === 0.5, '99% storage is the critical step');
+
+const young = {type: 'sell', price: 0.5, created: 1, totalAmount: 100, remainingAmount: 100};
+assert(math.staleOrderDecision(young, 100000, 1) === 'keep', 'an order under 100k ticks is kept');
+const oldFair = {type: 'sell', price: 1.1, created: 1, totalAmount: 100, remainingAmount: 100};
+assert(math.staleOrderDecision(oldFair, 100001, 1) === 'keep', 'a fairly priced order is left up');
+const oldSoldFair = {type: 'sell', price: 1.1, created: 1, totalAmount: 100, remainingAmount: 40};
+assert(math.staleOrderDecision(oldSoldFair, 200000, 1) === 'keep', 'a fair order that has sold stays up');
+const oldMis = {type: 'sell', price: 0.5, created: 1, totalAmount: 100, remainingAmount: 40};
+assert(math.staleOrderDecision(oldMis, 100001, 1) === 'cancel', 'an old mispriced order is cancelled');
+const oldMidUnsold = {type: 'sell', price: 0.9, created: 1, totalAmount: 100, remainingAmount: 100};
+assert(math.staleOrderDecision(oldMidUnsold, 100001, 1) === 'cancel', 'an old unsold in-between order is cancelled');
+const oldMidSold = {type: 'sell', price: 0.9, created: 1, totalAmount: 100, remainingAmount: 50};
+assert(math.staleOrderDecision(oldMidSold, 100001, 1) === 'keep', 'an in-between order that has sold is kept');
+const oldBuy = {type: 'buy', price: 2, created: 1, totalAmount: 100, remainingAmount: 80};
+assert(math.staleOrderDecision(oldBuy, 100001, 1) === 'cancel', 'an old buy far over the market is cancelled');
+const fairBuy = {type: 'buy', price: 0.9, created: 1, totalAmount: 100, remainingAmount: 100};
+assert(math.staleOrderDecision(fairBuy, 100001, 1) === 'keep', 'a fairly priced buy is left up');
+const pressuredBounds = math.sellStaleBounds(0.5);
+const dump = {type: 'sell', price: 0.5, created: 1, totalAmount: 100, remainingAmount: 100};
+assert(math.staleOrderDecision(dump, 100001, 1, pressuredBounds) === 'keep', 'a critical-room floor price is not mispriced');
+
+const limits = math.arbLimits({});
+assert(limits.reserve === 5000000 && limits.cycleCap === 100000 && limits.window === 1000, 'arb float has defaults');
+assert(math.arbLimits({reserve: 1, cycleCap: 0, window: 50}).cycleCap === 0, 'a zero cap disables arb spend');
+assert(math.arbHeadroom(10000, 8000, 1000, 400) === 600, 'headroom is the tighter of reserve and cap');
+assert(math.arbHeadroom(10000, 8000, 1000, 1000) === 0, 'a spent cap blocks another buy');
+assert(math.arbHeadroom(7000, 8000, 1000, 0) === 0, 'the reserve is not spent');
+const cycle = math.arbCycleState({tick: 1000, spent: 40}, 1999, 1000);
+assert(cycle.tick === 1000 && cycle.spent === 40, 'the spend window stays open');
+const reset = math.arbCycleState({tick: 1000, spent: 40}, 2000, 1000);
+assert(reset.tick === 2000 && reset.spent === 0, 'the spend window resets');
+
+const nearAsk = {type: 'sell', roomName: 'E2N1', price: 1.05, remainingAmount: 500};
+const farAsk = {type: 'sell', roomName: 'W20S20', price: 1, remainingAmount: 500};
+const highBid = {type: 'buy', roomName: 'E3N1', price: 1.4, remainingAmount: 800};
+const dist = (room) => room === 'W20S20' ? 30 : 2;
+const quote = math.crossedQuote([highBid], [farAsk, nearAsk], 0.2, dist, 100);
+assert(quote && quote.ask.roomName === 'E2N1', 'the nearer ask wins once energy is priced');
+assert(quote.unitProfit > 0, 'the pair is crossed after energy');
+const flat = math.crossedQuote(
+    [{type: 'buy', roomName: 'E3N1', price: 1, remainingAmount: 500}],
+    [{type: 'sell', roomName: 'E2N1', price: 1.2, remainingAmount: 500}],
+    0.1,
+    () => 2,
+    100
+);
+assert(flat === null, 'a book that is not crossed is skipped');
+const skipped = math.crossedQuote([highBid], [nearAsk], 0.2, () => -1, 100);
+assert(skipped === null, 'a skipped room is not a quote');
+
+const lot = math.arbLot({
+    askRemaining: 5000,
+    bidRemaining: 5000,
+    freeCapacity: 10000,
+    energy: 5000,
+    buyFactor: 0.1,
+    sellFactor: 0.1,
+    askPrice: 1,
+    unitProfit: 0.5,
+    budget: 250,
+    minAmount: 100,
+    maxAmount: 2000,
+    minProfit: 100,
+});
+assert(lot && lot.amount === 250 && lot.cost === 250, 'the credit cap sizes the lot');
+const thinEnergy = math.arbLot({
+    askRemaining: 5000,
+    bidRemaining: 5000,
+    freeCapacity: 10000,
+    energy: 30,
+    buyFactor: 0.2,
+    sellFactor: 0.2,
+    askPrice: 1,
+    unitProfit: 0.5,
+    budget: 5000,
+    minAmount: 100,
+    maxAmount: 2000,
+    minProfit: 100,
+});
+assert(thinEnergy === null, 'both transfer legs must fit in terminal energy');
+const dust = math.arbLot({
+    askRemaining: 500,
+    bidRemaining: 500,
+    freeCapacity: 500,
+    energy: 5000,
+    buyFactor: 0,
+    sellFactor: 0,
+    askPrice: 1,
+    unitProfit: 0.01,
+    budget: 500,
+    minAmount: 100,
+    maxAmount: 2000,
+    minProfit: 100,
+});
+assert(dust === null, 'a crossed book under the profit floor is skipped');
+
 const big = [];
 for (let i = 0; i < 8000; i++) {
     big.push({

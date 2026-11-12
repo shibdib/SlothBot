@@ -106,14 +106,15 @@ These are **jobs**, not layout types. A launch room still mines and upgrades. A 
 | **Core**     | Interior: not hull, not launch, RCL ≥ 6.                                                                                                                      | Safe shelf: hold empire minerals/boosts, supply hungry rooms.       | Non-combat boosts at `BOOST_AMOUNT`. 10k of each compressed mineral (50k mineral-eq). Do not dump into other cores.                      | Spawn ops only if closer/better (penalty 3). |
 
 **Market hub** is not a fifth role. It is a **job** on one room: `Memory._banker.marketHub`. Buy/sell orders, ally
-segment publish, and credit logic live there so we do not bid against ourselves. The hub **must be a core** when any
+segment publish, and credit logic live there so we do not bid against ourselves. Crossed-book buys are capped by
+`Memory._banker.arbCycle` (`{tick, spent}`) and `ARB_CREDIT_RESERVE` / `ARB_CYCLE_CAP`. The hub **must be a core** when any
 core exists (scored by energy, RCL, storage headroom, distance from hostiles). If the empire is all frontier, the hub
 falls back to the best available room and that room temporarily gets warehouse keep.
 
 **RCL funnel** is also a job, not a role: `Memory._funnelRoom`. One owned RCL &lt; 8 room at a time is the empire energy
 sink until it hits 8. Prefer a room that can receive (has a terminal); sticky until RCL 8 or attack. A room with storage
 or a terminal and under 50k liquid energy stays the sink even when a source pad is backed up or a miner is off the pad.
-Above that pile, full pads still drop it. Near 90% of the CPU limit that room keeps one upgrader. Cores donate
+Above that pile, full pads still drop it. Near 90% of the CPU limit that room keeps one upgrader. While that sink exists, each RCL8 upgrader stays 1 WORK; with no funnel and liquid energy above the operating buffer, that same creep sizes WORK to spare income, capped at 15/tick. Cores donate
 energy (batteries when the fee is steep). That room scales upgraders off inbound stock and holds remotes while an RCL 8
 terminal exists. While any owned room is below RCL 8 and rolling CPU is above 80% of the limit, expansion holds the
 next claim. Unused GCL may convert a 2-source own remote (score penalty vs greenfield).
@@ -139,16 +140,20 @@ fifth role.
 - Factory/commodity assignment is already per-room mineral (`commodityProduction`), not a geography role.
 - Power processing and SK mining are room features, not empire roles. RCL 8
   colonies mine a second adjacent SK room when CPU/bucket/energy allow (`SK_MINING_MAX_ROOMS` cap). Power bank ops scale
-  with RCL 8 origins (2–4)
-  and TTL math uses the matching ATTACK/HEAL boost tier in stock. New banks are
-  skipped while empire power is at the sink warehouse cap (`POWER_STOCK_TARGET`,
-  300k) and resume below half that. Surplus above keep is sold when `SELL_POWER`.
+  with RCL 8 origins (2–4). The squad is the fewest attackers (two healers each)
+  that finish before decay at the stocked ATTACK/HEAL tier, capped by open tiles
+  and 3. Banks past the highway sweep (8 rooms) under 2000 power are skipped.
+  New banks are skipped while empire power is at the sink warehouse cap
+  (`POWER_STOCK_TARGET`, 300k) and resume below half that. Surplus above keep is
+  sold when `SELL_POWER`.
 - Power operators (GPL): first eco sits on a **power spawn** and takes `OPERATE_POWER` before more are minted.
   Every room whose stationed eco has `OPERATE_POWER` holds empire power and runs `processPower` once it has liquid
   energy at the operating target (`usableEnergyState >= 2`). Unbuffed spawns do not process as a fallback while an
   `OPERATE_POWER` station exists. Then one operator per **launch** room (`OPERATE_SPAWN`).
   Extra existing ecos regen leftover rooms. Labs after spawn/power coverage. Factory only for an uncovered factory
-  level.
+  level. Operators deposit ops at 90% carry (keep half) and stop `GENERATE_OPS`
+  once the room holds 2000 and the creep is half full, so the terminal walk does
+  not drop spawn, power, and source buffs.
 
 A fifth role would overlap these four and make keep/spawn/routing branch on two flags for the same room. If a room is
 misbehaving, force its role or fix the keep/routing rules — do not invent a new type.
@@ -558,6 +563,15 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   out-healed targets that are not touching a structure. Nuke flee is checked
   every tick once impact is inside 200 ticks. Heal stops once the deficit is
   covered.
+- **2026-11-12** — Market desk: a crossed book (best ask cheaper than the best
+  bid after transfer energy) is bought and sold on the cached order index,
+  inside `ARB_CREDIT_RESERVE` and `ARB_CYCLE_CAP`. If the bid is gone before
+  the sell, the stock stays for a normal sale. Rooms with space list at the
+  history average plus half a standard deviation; a filling storage or
+  terminal falls back to the 98% median ask. Orders older than 100k ticks are
+  cancelled when clearly mispriced, or when an in-between price has not sold
+  at all. Fairly priced orders stay up. The fire-sale floor starts above 80%
+  and steps down with fullness, to 50% only when the pile is nearly full.
 - **2026-11-12** — Defense: towers remember edge dancers (25-tick heap bitmask, compact
   `room.memory._ed`) and skip a border creep that leaves and re-enters unless the shot kills
   them before they exit or they are on a structure. Safe mode uses each tower's real falloff
@@ -583,6 +597,17 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   rolling CPU is above 80% of the limit. Two pioneer drones travel with the
   claimer. A funnel room under 50k liquid energy stays the sink when a pad is
   backed up, and above 90% CPU that room keeps one upgrader.
+- **2026-11-12** — Power squads hire the fewest attackers that finish before
+  decay (boosted DPS, open tiles, max 3) instead of one body per free tile.
+  Banks past the 8-room highway sweep under 2000 power are not launched.
+  Operators deposit ops at 90% carry and stop generating once the room holds
+  2000 and the creep is half full. `test/powerPlan.test.js` covers the math.
+- **2026-11-12** — Economy spawn: one RCL8 upgrader stays 1 WORK while any room is
+  still the RCL funnel. With no funnel and liquid energy above the operating
+  buffer, that same creep sizes WORK to spare income, capped at 15/tick.
+  The controller link follows that spend and does not steer harvest into a
+  leftover fat body. Haulers skip spawn and extension tiles the hub manager
+  is standing on.
 
 ---
 
