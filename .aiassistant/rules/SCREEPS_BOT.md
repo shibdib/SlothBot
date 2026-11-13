@@ -429,6 +429,15 @@ expensive operations in frequently called code.
   4-body wave). The wave is queued only when that room holds them. A second
   destination waits until the hold is 3000 ticks old. Cleared when the siege
   aborts. `getRoomKeepAmount` raises that room's keep so the terminal pulls.
+  A fresh hold is the fast lane that may send combat T3 below a launch room's
+  working stock. It is not the only lane: surplus above two waves is exportable
+  anyway. The staging room (hold room, or a room-denial / stronghold
+  `assignedRoom`) also keeps that two-wave stock when it is not a launch pad.
+- `room.memory.labProductionWaiting` — `{boost, since, until}` while a chosen
+  cook is waiting on reagents. `itemNeeded` is written before those reagents
+  are in the room. The target is not flipped until `until` (one terminal
+  send, 20 ticks unless `TERMINAL_COOLDOWN` is set). Cleared when the inputs
+  arrive or a different cook starts.
 - `INTEL[room].denialUntil` / `denialStep` / `denialWhy` — tick the no-wave
   abort may be retried, the delay used last time (1500, then double, cap
   24000), and why (`losses`, `stall` = no launch in 3000 ticks, `body` = 20
@@ -1088,6 +1097,14 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   and batteries cannot cover the gap. `SELL_ENERGY` stays off. Non-emergency
   mineral deals and sends are skipped when the fee would leave the terminal
   under `TERMINAL_ENERGY_BUFFER`. `test/energy-phase3-harness.js`.
+- **2026-11-13** — Labs phase 1. Launch rooms export combat T3 above two
+  waves (plus a live boost reservation) instead of locking it behind the
+  50k–100k keep. A fresh siege hold can still send below that stock. Lab
+  priority follows the staging room: a dry spawn room keeps XLHO2, or LHO2
+  when that reagent has to be cooked first, ahead of XGH2O even when the
+  empire already holds a wave. A siege hold or hostiles leads with combat
+  boosts. A chosen cook writes reagent demand before the inputs are local
+  and keeps that target for one terminal send. `test/labs-phase1-harness.js`.
 - **2026-11-13** — Energy phase 4. Named recovery lives in
   `Memory._energyRecovery`. A room enters at usable energy 0 or with
   storage under the 25k lab reserve, and leaves only once usable energy
