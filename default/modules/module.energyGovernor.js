@@ -23,6 +23,12 @@
  * Packing waits for 1.5× raw (always at 2×) and does not run while the
  * governor is off. Unpacking starts near 0.8× raw, or during recovery.
  * Spendable battery wealth uses the 10-energy unpack yield.
+ *
+ * Memory._energyRecovery is the per-room 0-energy latch. A room enters when
+ * usable energy is 0 or storage is under the lab-tech reserve, and it stays
+ * on until usable energy is back at the operating grade and flow spare is
+ * positive. One rescue fill does not clear it. Factory unpack, terminal
+ * rescue, remote staffing, and military floors all read this map.
  */
 
 'use strict';
@@ -248,6 +254,116 @@ function stepUnpack(wasUnpacking, raw, target, recovery) {
     if (recovery && energy < target) return true;
     if (wasUnpacking) return energy < target;
     return energy < target * UNPACK_MULT;
+}
+
+/**
+ * Lab-tech storage floor. Same 25k role.labTech keeps in storage so a room
+ * can still run labs. A terminal that is full does not count: usable energy
+ * already includes it, and an empty storage with raw at the target is a haul.
+ */
+const STORAGE_ENERGY_RESERVE = 25000;
+
+/**
+ * Named 0-energy recovery. Enter on usable 0, or on storage under the lab
+ * reserve while the liquid grade is still short. Stay on until usable energy
+ * is back at the operating grade and flow spare is positive. A 5k rescue
+ * cannot clear both, so the latch does not flap on the first fill.
+ * Pre-storage rooms are not armed; they already have the 300-energy spawn cap.
+ */
+function stepRecovery(wasOn, view) {
+    const v = view || {};
+    if (!v.armed) return false;
+    const usable = v.usable || 0;
+    const storageLow = !!(v.hasStorage && (v.storageEnergy || 0) < STORAGE_ENERGY_RESERVE && usable < 2);
+    const starved = usable === 0 || storageLow;
+    if (!wasOn) return starved;
+    return !(usable >= 2 && (v.flowSpare || 0) > 0);
+}
+
+function recoveryMap(create) {
+    if (typeof Memory === 'undefined' || !Memory) return null;
+    if (!Memory._energyRecovery) {
+        if (!create) return null;
+        Memory._energyRecovery = {};
+    }
+    return Memory._energyRecovery;
+}
+
+function writeRecovery(name, on) {
+    const map = recoveryMap(!!on);
+    if (!map || !name) return;
+    if (on) {
+        map[name] = 1;
+        return;
+    }
+    if (map[name]) delete map[name];
+    let any = false;
+    for (const key in map) {
+        if (map[key]) {
+            any = true;
+            break;
+        }
+    }
+    if (!any) delete Memory._energyRecovery;
+}
+
+function recoverySignals(room) {
+    let usable = 0;
+    try {
+        usable = require('spawnFlow').usableEnergyState(room) || 0;
+    } catch (e) {
+        usable = (room && room._usableEnergyState) || 0;
+    }
+    const energyKey = typeof RESOURCE_ENERGY !== 'undefined' ? RESOURCE_ENERGY : 'energy';
+    const store = room && room.storage && room.storage.store;
+    const hasStorage = !!(room && room.storage && store);
+    const stored = hasStorage ? (store[energyKey] || 0) : 0;
+    const info = (room && room.energyInfo) || {};
+    const flowSpare = typeof info.flowSpare === 'number' ? info.flowSpare : (info.spareIncome || 0);
+    return {
+        usable: usable,
+        storageEnergy: stored,
+        hasStorage: hasStorage,
+        flowSpare: flowSpare,
+        armed: !!(room && (room.storage || room.terminal)),
+    };
+}
+
+function logRecovery(name, on) {
+    if (typeof log === 'undefined' || !log || !log.a) return;
+    log.a(name + ' energy recovery ' + (on ? 'on' : 'off'), 'EMPIRE:');
+}
+
+/** Step the latch once per tick and return whether this room is in it. */
+function roomInEnergyRecovery(room) {
+    if (!room || !room.name) return false;
+    // Cache only once flow spare exists. An earlier caller would otherwise
+    // freeze the latch for the tick on a zero spare and miss the exit.
+    if (typeof Game !== 'undefined' && room._recoveryTick === Game.time && room.energyInfo) {
+        return !!room._recoveryOn;
+    }
+    const map = recoveryMap(false);
+    const wasOn = !!(map && map[room.name]);
+    const on = stepRecovery(wasOn, recoverySignals(room));
+    if (on !== wasOn) {
+        writeRecovery(room.name, on);
+        logRecovery(room.name, on);
+    }
+    if (typeof Game !== 'undefined' && room.energyInfo) {
+        room._recoveryTick = Game.time;
+        room._recoveryOn = on ? 1 : 0;
+    }
+    return on;
+}
+
+function recoveryCount() {
+    const map = recoveryMap(false);
+    if (!map) return 0;
+    let n = 0;
+    for (const key in map) {
+        if (map[key]) n++;
+    }
+    return n;
 }
 
 /** Spendable energy in a battery pile. Unpack yield, not the 0.9×12 pack haircut. */
@@ -510,6 +626,10 @@ module.exports = {
     stepPack: stepPack,
     packAllowed: packAllowed,
     stepUnpack: stepUnpack,
+    STORAGE_ENERGY_RESERVE: STORAGE_ENERGY_RESERVE,
+    stepRecovery: stepRecovery,
+    roomInEnergyRecovery: roomInEnergyRecovery,
+    recoveryCount: recoveryCount,
     batterySpendEnergy: batterySpendEnergy,
     empireTrend: empireTrend,
     discretionarySpendAllowed: discretionarySpendAllowed,

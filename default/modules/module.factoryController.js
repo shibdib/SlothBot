@@ -236,9 +236,12 @@ class FactoryControl {
 
     static roomInEnergyRecovery(room) {
         if (!room) return false;
+        // Named latch (Memory._energyRecovery). Stays on through a rescue
+        // fill until usable energy and flow spare both recover. The spawn
+        // cap is a separate early-room mode and still unpacks.
         try {
-            if (roomUsableEnergyState(room) <= 0) return true;
-        } catch (e) { /* spawn flow optional */
+            if (require('module.energyGovernor').roomInEnergyRecovery(room)) return true;
+        } catch (e) { /* governor optional */
         }
         try {
             if (require('bodyHelpers').roomInSpawnRecovery(room)) return true;
@@ -322,8 +325,16 @@ class FactoryControl {
         // Packing locks liquid energy into bars. Enter at 1.5× the raw
         // target, hold until 1.35×, always pack at 2×. Battery-padded
         // energyState does not start a pack. The empire governor holds
-        // packing while it is off, and the latch is cleared so the next
-        // open has to cross 1.5× again. Unpacking still runs.
+        // packing while it is off, and a room in named recovery never
+        // packs. The latch is cleared so the next open has to cross 1.5×
+        // again. Unpacking still runs.
+        try {
+            if (require('module.energyGovernor').roomInEnergyRecovery(room)) {
+                if (room) room._packOn = 0;
+                return false;
+            }
+        } catch (e) { /* local pack rules still apply */
+        }
         const raw = (room && room.rawEnergy) || 0;
         const target = FactoryControl.rawEnergyTarget(room);
         let govOn = false;

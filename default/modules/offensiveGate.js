@@ -143,11 +143,26 @@ function empireOffenseOpen() {
     }
 }
 
-function roomBlocked(room) {
+function roomBlocked(room, item) {
     // New offensive bodies wait while the empire energy governor is off.
     // Owned-room defense never reaches this: isOffensiveRequest is false.
+    // Named recovery and the staged raw-energy floor block the rest.
+    // Harassment sits on the higher floor; siege and denial on the mid one.
     if (!empireOffenseOpen()) return true;
-    return !roomEligible(roomView(room));
+    if (!roomEligible(roomView(room))) return true;
+    try {
+        if (require('hcReadiness').militarySpawnHeld(room, item)) return true;
+    } catch (e) { /* readiness optional in a harness */
+    }
+    return false;
+}
+
+function militaryRenewAllowed(room) {
+    try {
+        return require('hcReadiness').militaryRenewAllowed(room);
+    } catch (e) {
+        return true;
+    }
 }
 
 function offensiveSpawnBusy(room) {
@@ -287,6 +302,7 @@ module.exports = {
     weakestRampart: weakestRampart,
     roomView: roomView,
     roomBlocked: roomBlocked,
+    militaryRenewAllowed: militaryRenewAllowed,
     offensiveSpawnBusy: offensiveSpawnBusy,
     coreSquadPlan: coreSquadPlan,
     applyCoreWaveLimit: applyCoreWaveLimit,

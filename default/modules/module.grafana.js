@@ -996,6 +996,7 @@ function collectOwned(room, name) {
         militarySpawnExpense: num(diag.militarySpawnExpense),
         safeMode: num(ctrl && ctrl.safeMode),
         lowPower: room && room.memory && room.memory.lowPower ? 1 : 0,
+        energyRecovery: (Memory._energyRecovery && Memory._energyRecovery[name]) ? 1 : 0,
     };
 }
 
@@ -1544,10 +1545,13 @@ function collect() {
 
     let energyGovOn = 0;
     let energyGovLiquid = 0;
+    let energyRecoveryRooms = 0;
     try {
-        const govView = require('module.energyGovernor').view();
+        const govMod = require('module.energyGovernor');
+        const govView = govMod.view();
         energyGovOn = govView.on ? 1 : 0;
         energyGovLiquid = Math.round(govView.pool || 0);
+        energyRecoveryRooms = govMod.recoveryCount();
     } catch (e) { /* governor optional on the stats tick */
     }
 
@@ -1575,6 +1579,8 @@ function collect() {
         gclSink: Memory._gclSink ? 1 : 0,
         energyGov: energyGovOn,
         freeLiquid: energyGovLiquid,
+        energyRecovery: energyRecoveryRooms,
+        liquidFreeFall: readiness.liquidFreeFall ? 1 : 0,
         offensiveGatedRooms: offensiveGatedRooms,
         denialBackoff: denial.n,
         energySpend: sumEnergySpend(rooms),

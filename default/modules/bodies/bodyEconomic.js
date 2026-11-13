@@ -557,6 +557,16 @@ function buildUpgrader(gen) {
 
     if (work < 1) work = 1;
     if (carry < 1) carry = 1;
+    // Named recovery keeps the downgrade drip and nothing larger. The
+    // RCL8 path already returns 1 WORK from the same latch.
+    try {
+        if (require('module.energyGovernor').roomInEnergyRecovery(gen.room)) {
+            work = 1;
+            carry = 1;
+            if (move > 1) move = 1;
+        }
+    } catch (e) { /* governor optional */
+    }
     return {work, carry, move, halfMove};
 }
 

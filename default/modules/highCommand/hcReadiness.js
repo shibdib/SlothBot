@@ -15,6 +15,17 @@ const SIEGE_CANCEL_WINDOW = 5000;
 const SIEGE_CANCEL_PENALTY_EACH = 0.2;
 const SIEGE_CANCEL_PENALTY_MAX = 0.75;
 const WAR_BUDGET_OFFENSE_MIN = 0;
+// Fractions of the room's raw operating target. Renewals sit on the low
+// floor, high-priority offense on the mid floor, harassment higher up.
+// Launch and frontier scale the floor down. Combat burn versus flow spare
+// scales it up, so a room already spending its spare does not open another wave.
+const FLOOR_RENEW = 0.35;
+const FLOOR_HIGH = 0.70;
+const FLOOR_LOW = 1.00;
+const ROLE_FLOOR_SCALE = {launch: 0.75, frontier: 0.85, core: 1, outpost: 1.15};
+// Clearer than the governor's -1 nudge. An average spare decline of 10
+// energy per tick, with the free-liquid pool already under the on-band.
+const FREEFALL_TREND = -10;
 
 const OP_TIER = {
     HARASS: 'harass',
@@ -138,19 +149,161 @@ function getOpTier(opMemory, entry = {}) {
     return OP_TIER.DENIAL;
 }
 
+function roomRoleName(room) {
+    const diag = room && room.energyDiag;
+    if (diag && diag.colonyRole) return diag.colonyRole;
+    const profile = room && room.memory && room.memory.colonyProfile;
+    if (profile && profile.role) return profile.role;
+    return 'core';
+}
+
+function roomRawTarget(room) {
+    let energy = 0;
+    if (room && (room.storage || room.terminal)) {
+        if (typeof Game !== 'undefined' && room._rawEnergyTick === Game.time && room._rawEnergy != null) {
+            energy = room._rawEnergy;
+        } else {
+            try {
+                energy = require('termKeep').warehouseAmount(room, RESOURCE_ENERGY) || 0;
+            } catch (e) {
+                energy = 0;
+            }
+        }
+    } else if (room && room.energyDiag) {
+        energy = room.energyDiag.rawEnergy || 0;
+    }
+    let target = room && room.energyDiag && room.energyDiag.rawTarget;
+    if (!(target > 0)) {
+        try {
+            target = require('module.colonyProfile').rawEnergyTarget(room) || 0;
+        } catch (e) {
+            target = 0;
+        }
+    }
+    return {raw: energy || 0, target: target || 0};
+}
+
+/**
+ * How far combat burn is eating the room's spare. 1 leaves the floor alone.
+ * No spare while bodies are already burning raises it. The numbers are
+ * energy per tick, so the floor stays a rate even though it is applied to
+ * the raw-energy ratio.
+ */
+function combatPressure(spend, spare) {
+    const burn = spend > 0 ? spend : 0;
+    if (!(burn > 0)) return 1;
+    const head = typeof spare === 'number' ? spare : 0;
+    if (!(head > 0)) return 1.5;
+    const ratio = burn / head;
+    if (ratio >= 1) return 1.35;
+    if (ratio >= 0.5) return 1.15;
+    return 1;
+}
+
+function militaryFloorRatio(kind, role, pressure) {
+    const base = kind === 'renew' ? FLOOR_RENEW : (kind === 'low' ? FLOOR_LOW : FLOOR_HIGH);
+    const scale = ROLE_FLOOR_SCALE[role] || ROLE_FLOOR_SCALE.core;
+    const p = pressure > 0 ? pressure : 1;
+    return base * scale * p;
+}
+
+function militaryFloorView(room) {
+    if (!room) {
+        return {raw: 0, target: 0, govOn: false, role: 'core', militarySpend: 0, flowSpare: 0};
+    }
+    if (typeof Game !== 'undefined' && room._milFloorTick === Game.time && room._milFloorView) {
+        return room._milFloorView;
+    }
+    const measured = roomRawTarget(room);
+    const info = room.energyInfo || {};
+    const view = {
+        raw: measured.raw,
+        target: measured.target,
+        govOn: typeof Memory !== 'undefined' && !!(Memory && Memory._energyGov === 1),
+        role: roomRoleName(room),
+        militarySpend: info.militarySpawnExpense
+            || (room.energyDiag && room.energyDiag.militarySpawnExpense) || 0,
+        flowSpare: roomMilitaryFlowSpare(room),
+    };
+    if (typeof Game !== 'undefined') {
+        room._milFloorTick = Game.time;
+        room._milFloorView = view;
+    }
+    return view;
+}
+
+/** Raw energy clears the floor. The governor is not consulted. */
+function militaryEnergyClears(kind, view) {
+    const v = view || {};
+    if (v.defense) return true;
+    const target = v.target > 0 ? v.target : 0;
+    if (!(target > 0)) return kind === 'renew';
+    const ratio = (v.raw || 0) / target;
+    const need = militaryFloorRatio(kind, v.role, combatPressure(v.militarySpend, v.flowSpare));
+    return ratio + 1e-9 >= need;
+}
+
+/**
+ * Offense needs the governor and the raw floor. Renewals use the lower
+ * floor and do not wait for Memory._energyGov.
+ */
+function militaryFloorAllows(kind, view) {
+    const v = view || {};
+    if (v.defense) return true;
+    if (kind !== 'renew' && !v.govOn) return false;
+    return militaryEnergyClears(kind, v);
+}
+
+function offenseKind(item) {
+    const op = item && (item.operation || item.type);
+    if (op === 'harass' || op === 'borderPatrol' || op === 'remoteDenial' || op === 'scout') return 'low';
+    return 'high';
+}
+
+function namedRecovery(room) {
+    try {
+        return require('module.energyGovernor').roomInEnergyRecovery(room);
+    } catch (e) {
+        return false;
+    }
+}
+
+/** True when this origin should not spawn the offensive body. */
+function militarySpawnHeld(room, item) {
+    if (!room) return false;
+    if (namedRecovery(room)) return true;
+    return !militaryFloorAllows(offenseKind(item), militaryFloorView(room));
+}
+
+function militaryRenewAllowed(room) {
+    if (!room) return false;
+    return militaryFloorAllows('renew', militaryFloorView(room));
+}
+
+function tierEnergyOk(room, kind) {
+    if (!room) return false;
+    if (namedRecovery(room)) return false;
+    return militaryEnergyClears(kind, militaryFloorView(room));
+}
+
 function isRoomReadyForTier(room, tier) {
     if (!room) return false;
     if (tier === OP_TIER.HARASS) {
         if (room.level < harassRoomLevel()) return false;
         if (isRoomStruggling(room)) return false;
+        if (!tierEnergyOk(room, 'low')) return false;
         return isLiveAuxReady(room) || usableEnergyState(room) >= 1;
     }
-    if (tier === OP_TIER.DENIAL) return isLiveCombatReady(room);
+    if (tier === OP_TIER.DENIAL) {
+        if (!isLiveCombatReady(room)) return false;
+        return tierEnergyOk(room, 'high');
+    }
     if (tier === OP_TIER.SIEGE) {
         // RCL floor is computeOpLevelTarget (1 tower → 6, 2+ → 7). Using
         // isLiveCombatReady here reimposed matureRoomLevel (usually 7).
         if (roomMilitaryFlowSpare(room) < 0) return false;
         if (isRoomStruggling(room)) return false;
+        if (!tierEnergyOk(room, 'high')) return false;
         if (usableEnergyState(room) >= 1) return true;
         return roomHasCombatStockpile(room);
     }
@@ -182,6 +335,45 @@ function getSiegeLimitMultiplier() {
     }
     const penalty = Math.min(SIEGE_CANCEL_PENALTY_MAX, recent * SIEGE_CANCEL_PENALTY_EACH);
     return Math.max(0.25, 1 - penalty);
+}
+
+/**
+ * Headroom for new offense. flowSpare still carries the windowed attrition
+ * average. Put that average back and charge only this tick's write-off, so
+ * a death is one tick of rate and not a total that sits for the whole ring.
+ */
+function warHeadroom(spare, ring, rate) {
+    const head = (+spare || 0) + (+ring || 0) - (+rate || 0);
+    return isFinite(head) ? head : (+spare || 0);
+}
+
+function roomWarBudget(room) {
+    const spare = roomMilitaryFlowSpare(room);
+    const info = (room && room.energyInfo) || {};
+    return warHeadroom(spare, info.attritionRing, info.attritionRate);
+}
+
+/**
+ * Empire liquid is in free-fall when the governor's spare trend is clearly
+ * negative and the free-liquid pool is already under the on-band. A mild
+ * -1 nudge only lifts the governor's off-band; it does not trip this.
+ */
+function empireLiquidFreeFall(gov) {
+    const v = gov || {};
+    const trend = typeof v.trend === 'number' ? v.trend : 0;
+    if (!(trend <= FREEFALL_TREND)) return false;
+    return (v.pool || 0) < (v.onBand || 0);
+}
+
+/** 75% of mature rooms at usable 0, or a clear liquid free-fall. */
+function criticalFlags(struggling, total, freeFall) {
+    const ratio = total ? struggling / total : 0;
+    const ratioCritical = total > 0 && ratio >= STRESS_CRITICAL_RATIO;
+    return {
+        strugglingRatio: ratio,
+        ratioCritical: ratioCritical,
+        empireCritical: ratioCritical || !!freeFall,
+    };
 }
 
 function invalidateReadinessCache() {
@@ -222,7 +414,7 @@ function computeEmpireReadiness() {
             combatReady++;
             const weight = combatReadyWeight(room);
             weightedCombatReady += weight;
-            warBudget += roomMilitaryFlowSpare(room);
+            warBudget += roomWarBudget(room);
             if (room.level >= 7) {
                 rcl7CombatReady++;
                 weightedRcl7CombatReady += weight;
@@ -234,9 +426,17 @@ function computeEmpireReadiness() {
 
     const minCombatReady = 1;
     const canLaunchOps = combatReady >= minCombatReady;
-    const strugglingRatio = total ? struggling / total : 0;
+    let govView = null;
+    try {
+        govView = require('module.energyGovernor').view();
+    } catch (e) {
+        govView = null;
+    }
+    const liquidFreeFall = empireLiquidFreeFall(govView);
+    const flags = criticalFlags(struggling, total, liquidFreeFall);
+    const strugglingRatio = flags.strugglingRatio;
     const empireStressed = total > 0 && strugglingRatio >= STRESS_STRESSED_RATIO;
-    const empireCritical = total > 0 && strugglingRatio >= STRESS_CRITICAL_RATIO;
+    const empireCritical = flags.empireCritical;
     const siegeLimitMultiplier = getSiegeLimitMultiplier();
 
     return {
@@ -253,6 +453,7 @@ function computeEmpireReadiness() {
         strugglingRatio,
         empireStressed,
         empireCritical,
+        liquidFreeFall: liquidFreeFall ? 1 : 0,
         warBudget,
         siegeLimitMultiplier,
     };
@@ -453,8 +654,14 @@ function getOpsStressNote(readiness) {
     if (!readiness) readiness = getEmpireReadiness();
     if (!readiness.canLaunchOps) return null;
     const parts = [];
-    if (readiness.empireCritical) parts.push(`critical ${readiness.struggling}/${readiness.total}`);
-    else if (readiness.empireStressed) parts.push(`stressed ${readiness.struggling}/${readiness.total}`);
+    if (readiness.empireCritical) {
+        const bits = [];
+        if (readiness.strugglingRatio >= STRESS_CRITICAL_RATIO) {
+            bits.push(`critical ${readiness.struggling}/${readiness.total}`);
+        }
+        if (readiness.liquidFreeFall) bits.push('liquid freefall');
+        parts.push(bits.length ? bits.join(', ') : 'critical');
+    } else if (readiness.empireStressed) parts.push(`stressed ${readiness.struggling}/${readiness.total}`);
     if (readiness.militaryCpuOk === false) parts.push(`cpu ${readiness.militaryCpuReason || 'tight'}`);
     if (readiness.warBudget < WAR_BUDGET_OFFENSE_MIN) parts.push(`budget ${Math.round(readiness.warBudget)}`);
     else if (readiness.siegeLimitMultiplier < 1) {
@@ -481,6 +688,21 @@ module.exports = {
     getOpTier,
     roomFlowStressed,
     roomMilitaryFlowSpare,
+    roomWarBudget,
+    warHeadroom,
+    empireLiquidFreeFall,
+    criticalFlags,
+    FREEFALL_TREND,
+    FLOOR_RENEW,
+    FLOOR_HIGH,
+    FLOOR_LOW,
+    militaryFloorRatio,
+    militaryFloorAllows,
+    militaryEnergyClears,
+    militaryFloorView,
+    militarySpawnHeld,
+    militaryRenewAllowed,
+    combatPressure,
     roomStockpileRatio,
     getCombatReadyFailReason,
     recordSiegeCancellation,

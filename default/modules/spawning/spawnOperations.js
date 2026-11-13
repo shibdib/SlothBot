@@ -560,7 +560,7 @@ function resolveAssignment(target, opMemory, levelTarget, entry, intel) {
                 return handleAssignmentReadinessWait(target, opMemory, 'Room is not auxiliary ready.', levelTarget, entry);
             }
 
-            if (entry && offensiveGate.isOffensiveRequest(entry) && offensiveGate.roomBlocked(assigned)) {
+            if (entry && offensiveGate.isOffensiveRequest(entry) && offensiveGate.roomBlocked(assigned, entry)) {
                 unassignRoom(target, 'Offensive origin is short on energy or ramparts.', {excludeRoom: true});
             } else {
                 clearAssignmentWaitState(opMemory);
@@ -836,7 +836,7 @@ function evaluateAssignmentCandidate(myRoom, targetRoom, level, creepInfo, loads
     const generated = tryGenerateAssignableBody(myRoom, creepInfo);
     if (!generated) return null;
 
-    if (offensiveGate.isOffensiveRequest(creepInfo) && offensiveGate.roomBlocked(myRoom)) return null;
+    if (offensiveGate.isOffensiveRequest(creepInfo) && offensiveGate.roomBlocked(myRoom, creepInfo)) return null;
 
     const boosts = optionalBoostPenalty(myRoom, generated.info, generated.body)
         + boostQualityPenalty(myRoom, generated.info, generated.body);

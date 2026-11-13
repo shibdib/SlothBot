@@ -508,11 +508,14 @@ function processBuildQueue(room) {
         offGate = null;
     }
     let offBusy = offGate ? offGate.offensiveSpawnBusy(room) : 0;
-    const offBlocked = offGate ? offGate.roomBlocked(room) : false;
+    const offBlocked = offGate ? offGate.roomBlocked(room, wave) : false;
     const skipOffensive = (item) => {
         if (!offGate || !item) return false;
         if (!offGate.isOffensiveRequest(item)) return false;
-        if (offBlocked || offBusy >= offGate.SPAWN_CAP) return true;
+        if (offBusy >= offGate.SPAWN_CAP) return true;
+        // Each body uses its own floor. A harass request does not borrow
+        // the siege wave's mid-buffer pass.
+        if (offGate.roomBlocked(room, item)) return true;
         return false;
     };
     if (offGate && wave && offGate.isOffensiveRequest(wave)) {

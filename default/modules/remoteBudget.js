@@ -222,10 +222,20 @@ function collectRows(prev) {
     for (let i = 0; i < homes.length; i++) {
         const list = targets[homes[i]];
         if (!list) continue;
+        let homeRecovery = false;
+        try {
+            const home = typeof Game !== 'undefined' && Game.rooms && Game.rooms[homes[i]];
+            homeRecovery = !!(home && require('module.energyGovernor').roomInEnergyRecovery(home));
+        } catch (e) {
+            homeRecovery = false;
+        }
         for (let j = 0; j < list.length; j++) {
             const name = list[j] && list[j].room;
             if (!name || seen[name]) continue;
             seen[name] = 1;
+            // A recovering colony does not take a new remote into the set.
+            // One it already holds stays, so the next pass does not forget it.
+            if (homeRecovery && !held[name]) continue;
             const stat = cpuMod ? cpuMod.windowStats(name) : null;
             const measured = !!(stat && stat.ticks >= MIN_SAMPLE && stat.energyTicks >= MIN_SAMPLE);
             const neighbor = mining && mining.isExitNeighbor(homes[i], name);
@@ -345,11 +355,18 @@ function dropUnchosen(colonyName) {
 
 function stats() {
     const saved = read();
-    if (!saved) return {budget: 0, used: 0, yieldPerCPU: 0};
+    let recovery = 0;
+    try {
+        recovery = require('module.energyGovernor').recoveryCount();
+    } catch (e) {
+        recovery = 0;
+    }
+    if (!saved) return {budget: 0, used: 0, yieldPerCPU: 0, recovery: recovery};
     return {
         budget: saved.budget || 0,
         used: saved.used || 0,
         yieldPerCPU: saved.yieldPerCPU || 0,
+        recovery: recovery,
     };
 }
 
