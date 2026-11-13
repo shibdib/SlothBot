@@ -950,6 +950,19 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   that tile (`Memory._siegeFizzle`). Segment 32 `sg` records `tile`,
   `tileDmg`, and `ret`. `Memory._siegeOldTank = 1` keeps the old cannot-tank
   freeze. `test/siege-tile-harness.js`.
+- **2026-11-13** — Quad fight loop. Before a packed step into a contested or
+  destination room, tower dump plus in-range creep damage (friendly rampart
+  soak, tough overflow, a fatigued melee cannot close from range 2) is
+  compared to reachable heal times the work-tile margin. A hotter step is
+  refused; a cooler step still retreats. `Memory._siegeOldTank` skips the
+  gate and the work-tile objective. With a planned tile, the quad paths to
+  that flush 2×2 instead of the closest enemy, and on the tile it keeps
+  dismantling instead of idling. Interior towers and spawns are anchors when
+  the 2×2 walks. Retreat steps along `retreatDir` onto the exit, then to the
+  setup pad. In the destination room one heal plan pre-heals the confident
+  tower target, otherwise the body with the highest predicted incoming plus
+  tough-unfolded lost hits. Close heal first. `healInRange` stays the
+  fallback outside that room.
 - **2026-11-12** — Winnable targets, fresh intel, distance, safe mode. A new
   room-denial is kept only when reserved heal covers tower damage (the
   planned tile, or towers × 600) and ramparts fall inside 1000 ticks.
@@ -964,4 +977,4 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
 
 ---
 
-**Last updated:** 2026-11-12
+**Last updated:** 2026-11-13

@@ -44,6 +44,39 @@ function testPlan() {
     assert(tile.marginFor(0) === 0.8 && tile.marginFor(1) === 0.7 && tile.marginFor(9) === 0.5, 'the cap tightens after losses and floors at 0.5');
 }
 
+function testInteriorAndRetreat() {
+    const outer = [{x: 1, y: 20}, {x: 25, y: 25}];
+    assert(tile.anchorsFromRamparts(outer).length === 1, 'an interior rampart is not an anchor by itself');
+    const open = function () { return true; };
+    const anchors = tile.anchorsFromRamparts([], {
+        structures: [{x: 25, y: 25, kind: 'tower'}],
+        walkable: open,
+    });
+    assert(anchors.length > 0, 'an interior tower gets a flush 2×2, got ' + anchors.length);
+    for (let i = 0; i < anchors.length; i++) {
+        const spot = anchors[i];
+        const covers = spot.x <= 25 && 25 <= spot.x + 1 && spot.y <= 25 && 25 <= spot.y + 1;
+        assert(!covers, 'the 2×2 does not stand on the tower');
+        let touches = false;
+        for (let t = 0; t < 4; t++) {
+            const x = spot.x + (t & 1);
+            const y = spot.y + (t >> 1);
+            const dx = x > 25 ? x - 25 : 25 - x;
+            const dy = y > 25 ? y - 25 : 25 - y;
+            if ((dx > dy ? dx : dy) <= 1) touches = true;
+        }
+        assert(touches, 'the 2×2 is flush to the tower');
+    }
+    const blocked = tile.anchorsFromRamparts([], {
+        structures: [{x: 30, y: 30, kind: 'spawn'}],
+        walkable: function () { return false; },
+    });
+    assert(blocked.length === 0, 'a 2×2 that cannot walk is dropped');
+    const exit = tile.retreatStep(1, 20, {dx: -1, dy: 0});
+    assert(exit && exit.x === 0 && exit.y === 20, 'retreat steps onto the exit tile, got ' + JSON.stringify(exit));
+    assert(tile.retreatStep(0, 20, {dx: -1, dy: 0}) === null, 'past the exit the caller heads for the setup pad');
+}
+
 function testStep() {
     assert(tile.stepOrder(true, 0) === 'back', 'too much incoming steps back');
     assert(tile.stepOrder(false, 4) === 'in', 'a cool squad walks to the tile');
@@ -55,7 +88,13 @@ function testWiring() {
     const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
     const role = read('default/roles/role.longbowSquad.js');
     assert(role.indexOf('stepSiegePlan') !== -1 && role.indexOf('_siegeOldTank') !== -1, 'the freeze returns call the step-back loop');
+    assert(role.indexOf('followWorkTile') !== -1 && role.indexOf('stepBackAlongRetreat') !== -1,
+        'the packed quad paths to the work tile and retreats toward the setup pad');
+    assert(role.indexOf('allocateGroupHeal') !== -1, 'destination heals use the group allocator');
+    const squad = read('default/modules/pathFinder/pathSquad.js');
+    assert(squad.indexOf('nextStepBlocked') !== -1, 'squadMove forecasts the next step');
     const boosts = read('default/modules/bodies/bodySiegeBoosts.js');
+    assert(boosts.indexOf('stepExceedsHeal') !== -1, 'the step gate uses tough-adjusted damage');
     assert(boosts.indexOf('damageFor') !== -1, 'heal sizing reads the planned tile');
     const log = read('default/modules/siegeLog.js');
     assert(log.indexOf('noteTile') !== -1, 'segment 32 records the tile');
@@ -65,6 +104,7 @@ function testWiring() {
 
 testDamageAndRetreat();
 testPlan();
+testInteriorAndRetreat();
 testStep();
 testWiring();
 

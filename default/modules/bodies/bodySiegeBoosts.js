@@ -121,6 +121,101 @@ function squadSurvivesIncoming(entries, margin) {
     return true;
 }
 
+function chebyshev(ax, ay, bx, by) {
+    const dx = ax > bx ? ax - bx : bx - ax;
+    const dy = ay > by ? ay - by : by - ay;
+    return dx > dy ? dx : dy;
+}
+
+// Creep damage that lands on one tile. Melee at range 1 always counts.
+// A melee at range 2 counts only when `allowStep` is set and that hostile
+// is not fatigued: it can close before the next shot. Ranged is range 3.
+function creepDamageAt(x, y, roomName, hostiles, allowStep) {
+    let dmg = 0;
+    const list = hostiles || [];
+    for (let i = 0; i < list.length; i++) {
+        const hostile = list[i];
+        if (!hostile || hostile.roomName !== roomName) continue;
+        const range = chebyshev(x, y, hostile.x, hostile.y);
+        if (hostile.melee > 0 && range <= 1) dmg += hostile.melee;
+        else if (allowStep && hostile.melee > 0 && range === 2 && !(hostile.fatigue > 0)) dmg += hostile.melee;
+        if (hostile.ranged > 0 && range <= 3) dmg += hostile.ranged;
+    }
+    return dmg;
+}
+
+// A friendly rampart soaks until it breaks. Overflow hits the body.
+// An enemy rampart does not protect us, so `protects` stays false.
+function afterRampart(raw, rampartHits, protects) {
+    const dmg = raw > 0 ? raw : 0;
+    if (!protects || !(rampartHits > 0) || !(dmg > 0)) return dmg;
+    if (rampartHits >= dmg) return 0;
+    return dmg - rampartHits;
+}
+
+// Hits already missing, unfolded through tough. 30 hits gone on 0.3 tough
+// is the 100 raw that put them there. Heal still restores the hits 1:1;
+// this number is only the priority weight.
+function unfoldedLostHits(body) {
+    if (!body) return 0;
+    const tough = typeof TOUGH !== 'undefined' ? TOUGH : 'tough';
+    let lost = 0;
+    for (let i = 0; i < body.length; i++) {
+        const part = body[i];
+        if (!part) continue;
+        const hits = part.hits == null ? 100 : part.hits;
+        const missing = 100 - hits;
+        if (!(missing > 0)) continue;
+        let ratio = 1;
+        if (part.type === tough) {
+            const table = part.boost && typeof BOOSTS !== 'undefined' && BOOSTS[part.type]
+                && BOOSTS[part.type][part.boost];
+            if (table && table.damage > 0 && table.damage < 1) ratio = table.damage;
+        }
+        lost += missing / ratio;
+    }
+    return lost;
+}
+
+function reachableHeal(members, index, rangeBetween) {
+    let heal = 0;
+    const focus = members[index];
+    for (let j = 0; j < members.length; j++) {
+        if (!members[j]) continue;
+        const range = index === j ? 0 : rangeBetween(focus, members[j]);
+        if (!(range <= 3)) continue;
+        if (range <= 1) heal += members[j].heal || 0;
+        else heal += members[j].rangedHeal || 0;
+    }
+    return heal;
+}
+
+function worstLanded(members) {
+    let worst = 0;
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        if (!list[i]) continue;
+        const landed = damageAfterArmor(list[i].body, list[i].raw || 0);
+        if (landed > worst) worst = landed;
+    }
+    return worst;
+}
+
+// True when any body's armor-adjusted damage on the tile it would occupy
+// is more than the heal that can reach it, times margin (default 0.8,
+// the work-tile cap). `rangeBetween` sees the positions after the step.
+function stepExceedsHeal(members, rangeBetween, margin) {
+    const cap = margin > 0 ? margin : 0.8;
+    const list = members || [];
+    const rangeOf = rangeBetween || function () { return 1; };
+    for (let i = 0; i < list.length; i++) {
+        if (!list[i]) continue;
+        const landed = damageAfterArmor(list[i].body, list[i].raw || 0);
+        if (landed > reachableHeal(list, i, rangeOf) * cap) return true;
+    }
+    return false;
+}
+
 // Towers focus one body. That body is covered only by heals that can reach
 // it (range ≤1 close, 2–3 ranged). Each entry uses its own dump and tough —
 // the hottest tile is not paired with someone else's remaining armor.
@@ -364,6 +459,11 @@ module.exports = {
     damageAfterArmor,
     survivesIncoming,
     squadSurvivesIncoming,
+    creepDamageAt,
+    afterRampart,
+    unfoldedLostHits,
+    worstLanded,
+    stepExceedsHeal,
     squadCanTankTowerDumps,
     getSiegeTowerDamage,
     determineNeededHeals,

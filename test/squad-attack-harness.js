@@ -65,6 +65,32 @@ assert(siege.squadSurvivesIncoming([
     {body: tough, raw: 150, heal: 2400}
 ]) === false, 'one unsurvivable body retreats the squad');
 
+assert(siege.creepDamageAt(10, 10, 'W1N1', [
+    {x: 12, y: 10, roomName: 'W1N1', fatigue: 0, melee: 30, ranged: 0}
+], true) === 30, 'a fresh melee at range 2 can step in');
+assert(siege.creepDamageAt(10, 10, 'W1N1', [
+    {x: 12, y: 10, roomName: 'W1N1', fatigue: 4, melee: 30, ranged: 0}
+], true) === 0, 'a fatigued melee at range 2 cannot close');
+assert(siege.creepDamageAt(10, 10, 'W1N1', [
+    {x: 11, y: 10, roomName: 'W1N1', fatigue: 4, melee: 120, ranged: 40}
+], false) === 160, 'a tired melee already in range still hits, plus ranged');
+assert(siege.afterRampart(600, 1000, true) === 0, 'a friendly rampart soaks the whole shot');
+assert(siege.afterRampart(800, 200, true) === 600, 'rampart overflow hits the body');
+assert(siege.afterRampart(600, 5000, false) === 600, 'an enemy rampart does not protect the quad');
+assert(Math.round(siege.unfoldedLostHits([{type: 'tough', hits: 70, boost: 'XGHO2'}])) === 100,
+    '30 missing tough hits unfold to 100 raw');
+
+const adjacent = function () { return 1; };
+const naked = [{type: 'move', hits: 100}];
+assert(siege.stepExceedsHeal([{body: naked, raw: 1000, heal: 400, rangedHeal: 0}], adjacent, 0.8) === true,
+    '1000 on the next tile is over heal times 0.8');
+assert(siege.stepExceedsHeal([{body: naked, raw: 300, heal: 400, rangedHeal: 0}], adjacent, 0.8) === false,
+    '300 on the next tile stays inside the margin');
+assert(siege.stepExceedsHeal([{body: tough, raw: 600, heal: 400, rangedHeal: 0}], adjacent, 0.8) === false,
+    'tough reduction keeps a 600 shot inside the margin');
+assert(siege.worstLanded([{body: naked, raw: 100}, {body: naked, raw: 900}]) === 900,
+    'the gate watches the hottest body');
+
 const TOP = 1;
 const TOP_RIGHT = 2;
 const RIGHT = 3;

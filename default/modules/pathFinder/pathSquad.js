@@ -310,6 +310,7 @@ function rescueSquadExit(leader, packed, movers) {
     for (let i = 0; i < dirs.length; i++) {
         const dir = dirs[i];
         if (!formationStepFits(movers, dir)) continue;
+        if (nextStepBlocked(leader, movers, dir)) continue;
         if (!clearSquadFootprint(leader, packed, dir)) continue;
         for (let m = 0; m < movers.length; m++) movers[m].move(dir);
         leader.memory.squadMoveTick = Game.time;
@@ -371,10 +372,208 @@ function rejectSquadStep(creep, path, packed, movers) {
     return false;
 }
 
+function fightApi() {
+    if (fightApi.mod !== undefined) return fightApi.mod;
+    try {
+        fightApi.mod = {
+            siege: require('siegeTile'),
+            boosts: require('bodySiegeBoosts'),
+        };
+    } catch (e) {
+        fightApi.mod = null;
+    }
+    return fightApi.mod;
+}
+
+function oldSiegeTank() {
+    return typeof Memory !== 'undefined' && Memory && Memory._siegeOldTank;
+}
+
+function towerEnergy(tower) {
+    if (!tower || !tower.store) return 0;
+    const key = typeof RESOURCE_ENERGY !== 'undefined' ? RESOURCE_ENERGY : 'energy';
+    return tower.store[key] || 0;
+}
+
+function operateMult(tower) {
+    const effects = tower && tower.effects;
+    if (!effects || !effects.length) return 1;
+    const flag = typeof PWR_OPERATE_TOWER !== 'undefined' ? PWR_OPERATE_TOWER : 0;
+    for (let i = 0; i < effects.length; i++) {
+        const effect = effects[i];
+        if (!effect || effect.effect !== flag || !effect.level) continue;
+        const info = typeof POWER_INFO !== 'undefined' && POWER_INFO[flag];
+        if (!info || !info.effect) return 1;
+        return 1 + (info.effect[effect.level - 1] / 100);
+    }
+    return 1;
+}
+
+function attackTowers(room) {
+    if (!room) return [];
+    if (room._stepTowerTick === Game.time && room._stepTowers) return room._stepTowers;
+    const out = [];
+    const towers = room.towers || [];
+    const cost = typeof TOWER_ENERGY_COST !== 'undefined' ? TOWER_ENERGY_COST : 10;
+    for (let i = 0; i < towers.length; i++) {
+        const tower = towers[i];
+        if (!tower || !tower.pos || tower.my) continue;
+        const owner = tower.owner && tower.owner.username;
+        if (owner && typeof FRIENDLIES !== 'undefined' && FRIENDLIES.includes(owner)) continue;
+        if (towerEnergy(tower) < cost) continue;
+        out.push({x: tower.pos.x, y: tower.pos.y, mult: operateMult(tower)});
+    }
+    room._stepTowerTick = Game.time;
+    room._stepTowers = out;
+    return out;
+}
+
+function attackHostiles(room) {
+    if (!room) return [];
+    if (room._stepHostileTick === Game.time && room._stepHostiles) return room._stepHostiles;
+    const out = [];
+    const list = room.hostileCreeps || [];
+    for (let i = 0; i < list.length; i++) {
+        const hostile = list[i];
+        if (!hostile || !hostile.pos || !hostile.body || typeof abilityPower !== 'function') continue;
+        const power = abilityPower(hostile.body);
+        const melee = power.meleeAttack || 0;
+        const ranged = power.rangedAttack || 0;
+        if (!(melee > 0) && !(ranged > 0)) continue;
+        out.push({
+            x: hostile.pos.x,
+            y: hostile.pos.y,
+            roomName: hostile.pos.roomName,
+            fatigue: hostile.fatigue || 0,
+            melee: melee,
+            ranged: ranged,
+        });
+    }
+    room._stepHostileTick = Game.time;
+    room._stepHostiles = out;
+    return out;
+}
+
+function roomContested(roomName, dest) {
+    if (!roomName) return false;
+    if (dest && roomName === dest) return true;
+    const room = typeof Game !== 'undefined' && Game.rooms && Game.rooms[roomName];
+    if (!room) return false;
+    if (room.hostileCreeps && room.hostileCreeps.length) return true;
+    return attackTowers(room).length > 0;
+}
+
+function rampartHits(pos) {
+    if (!pos || typeof pos.checkForRampart !== 'function') return 0;
+    let rampart = null;
+    try {
+        rampart = pos.checkForRampart();
+    } catch (e) {
+        return 0;
+    }
+    if (!rampart || !(rampart.hits > 0)) return 0;
+    if (rampart.my) return rampart.hits;
+    const owner = rampart.owner && rampart.owner.username;
+    if (owner && typeof MY_USERNAME !== 'undefined' && owner === MY_USERNAME) return rampart.hits;
+    if (owner && typeof FRIENDLIES !== 'undefined' && FRIENDLIES.includes(owner)) return rampart.hits;
+    return 0;
+}
+
+function bodyFight(creep) {
+    if (!creep || !creep.body || typeof abilityPower !== 'function') {
+        return {heal: 0, rangedHeal: 0};
+    }
+    if (creep._apTick === Game.time && creep._ap) return creep._ap;
+    const power = abilityPower(creep.body);
+    creep._ap = power;
+    creep._apTick = Game.time;
+    return power;
+}
+
+function healMargin(creep) {
+    const dest = creep.memory && creep.memory.destination;
+    const op = dest && typeof Memory !== 'undefined' && Memory.targetRooms && Memory.targetRooms[dest];
+    const margin = op && op.workTile && op.workTile.margin;
+    return margin > 0 ? margin : 0.8;
+}
+
+// Tiles the formation would occupy. A fatigued body does not get a moved
+// tile: the squad step is refused earlier, and a hostile's fatigue is
+// handled in creepDamageAt. Rampart hits are friendly soak only.
+function stepBodies(movers, move, useNext) {
+    const api = fightApi();
+    if (!api) return null;
+    const byRoom = Object.create(null);
+    const members = [];
+    for (let i = 0; i < movers.length; i++) {
+        const body = movers[i];
+        if (!body || !body.pos) continue;
+        let pos = body.pos;
+        if (useNext && !(body.fatigue > 0)) {
+            const next = posAfterMove(body.pos, move);
+            if (next) pos = next;
+        }
+        let towers = byRoom[pos.roomName];
+        if (!towers) {
+            const room = Game.rooms[pos.roomName];
+            towers = attackTowers(room);
+            byRoom[pos.roomName] = towers;
+            byRoom['h:' + pos.roomName] = attackHostiles(room);
+        }
+        const hostiles = byRoom['h:' + pos.roomName] || [];
+        const tower = api.siege.tileDamage ? api.siege.tileDamage(pos.x, pos.y, towers) : 0;
+        const creepDmg = api.boosts.creepDamageAt(pos.x, pos.y, pos.roomName, hostiles, true);
+        const soak = rampartHits(pos);
+        const power = bodyFight(body);
+        members.push({
+            pos: pos,
+            body: body.body,
+            heal: power.heal || 0,
+            rangedHeal: power.rangedHeal || 0,
+            raw: api.boosts.afterRampart(tower + creepDmg, soak, soak > 0),
+        });
+    }
+    return members;
+}
+
+function stepRange(a, b) {
+    if (!a || !b || !a.pos || !b.pos) return Infinity;
+    return formationRange(a.pos, b.pos);
+}
+
+// Block a step into a contested or destination room when the hottest body
+// would take more than reachable heal times the work-tile margin. A step
+// that lowers that damage (the retreat) is still taken. Memory._siegeOldTank
+// skips the gate.
+function nextStepBlocked(creep, movers, move) {
+    if (!creep || !movers || !movers.length || oldSiegeTank()) return false;
+    const dest = creep.memory && creep.memory.destination;
+    let contested = false;
+    for (let i = 0; i < movers.length && !contested; i++) {
+        const body = movers[i];
+        if (!body || !body.pos) continue;
+        const next = body.fatigue > 0 ? body.pos : posAfterMove(body.pos, move);
+        if (!next) continue;
+        if (roomContested(next.roomName, dest) || roomContested(body.pos.roomName, dest)) contested = true;
+    }
+    if (!contested) return false;
+    const api = fightApi();
+    if (!api || !api.boosts.stepExceedsHeal) return false;
+    const nextBodies = stepBodies(movers, move, true);
+    if (!nextBodies || !nextBodies.length) return false;
+    const margin = healMargin(creep);
+    if (!api.boosts.stepExceedsHeal(nextBodies, stepRange, margin)) return false;
+    const stayBodies = stepBodies(movers, move, false);
+    if (stayBodies && api.boosts.worstLanded(nextBodies) < api.boosts.worstLanded(stayBodies)) return false;
+    return true;
+}
+
 function squadMove(creep, path) {
     if (!creep.memory.squadMembers || !path?.length) return false;
 
     const {members, packed, movers} = squadBlob(creep);
+    // A fatigued body stays on its current tile. The forecast below is only
+    // for a step the formation can actually take.
     if (creep.fatigue) return false;
 
     let move = parseInt(path[0], 10);
@@ -418,6 +617,16 @@ function squadMove(creep, path) {
     }
 
     if (squadStepHitsKeeper(movers, move, creep)) return false;
+
+    if (nextStepBlocked(creep, movers, move)) {
+        creep._squadStepHot = Game.time;
+        const cache = getShibSquadMove(creep);
+        if (cache && cache.path === path) {
+            dropSquadPath(creep);
+            cache.stepBlockedTick = Game.time;
+        }
+        return false;
+    }
 
     const newLeaderPos = posAfterMove(creep.pos, move);
     const leaderEnteringDest = !!(dest && newLeaderPos && newLeaderPos.roomName === dest
