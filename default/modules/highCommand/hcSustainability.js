@@ -34,9 +34,16 @@ function creepCombatParts(list, militaryOnly) {
 // operation cooldown below are unchanged — a bad trade still cancels.
 function noteWaveEscalation(room, operation) {
     if (!operation || (operation.type !== 'roomDenial' && operation.type !== 'stronghold')) return;
-    const enemy = creepCombatParts(room && room.hostileCreeps);
+    let enemy = creepCombatParts(room && room.hostileCreeps);
     const ours = creepCombatParts(room && room.myCreeps, true);
     const intel = (typeof INTEL !== 'undefined' && room) ? INTEL[room.name] : null;
+    try {
+        const dm = require('defenderModel');
+        const model = room && dm.forRoom(room.name);
+        const towers = (intel && intel.towers) || (room && room.towers && room.towers.length) || 0;
+        enemy = dm.escalationParts(model, enemy, ours, towers * 600);
+    } catch (e) { /* part counts stay the gap */
+    }
     const next = adapt.applyGap({
         level: operation.esc || (intel && intel.esc) || 0,
         at: operation.escAt || (intel && intel.escAt) || Game.time,

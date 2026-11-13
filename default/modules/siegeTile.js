@@ -58,6 +58,16 @@ function footprintDamage(x, y, towers) {
     return worst;
 }
 
+// A defender model may replace the raw dump. A missing or NaN answer falls
+// back to every tower hitting the hottest corner.
+function anchorDamage(x, y, towers, incoming) {
+    if (typeof incoming === 'function') {
+        const dmg = incoming(x, y);
+        if (dmg != null && dmg === dmg) return dmg;
+    }
+    return footprintDamage(x, y, towers);
+}
+
 function retreatOf(x, y) {
     const north = y;
     const south = 49 - y;
@@ -180,7 +190,7 @@ function planWorkTile(input) {
         if (!anchor) continue;
         const key = anchor.x + ',' + anchor.y;
         if (avoid[key]) continue;
-        const dmg = footprintDamage(anchor.x, anchor.y, towers);
+        const dmg = anchorDamage(anchor.x, anchor.y, towers, input && input.incoming);
         const retreat = retreatOf(anchor.x, anchor.y);
         const row = {
             x: anchor.x, y: anchor.y, dmg: dmg, ret: retreat.ret,
@@ -433,10 +443,13 @@ function combatStructures(room) {
 
 // Best flush 2×2 per structure. A structure with no open side is omitted.
 // `avoid` drops a fizzled side so another side of the same structure can win.
-function rankFlushTargets(structures, walkable, towers, from, avoid) {
+function rankFlushTargets(structures, walkable, towers, from, avoid, extra) {
     const out = [];
     const list = structures || [];
     const skip = avoid || {};
+    const incoming = extra && extra.incoming;
+    const repairAt = extra && extra.repairAt;
+    const dps = extra && extra.dps > 0 ? extra.dps : 0;
     for (let i = 0; i < list.length; i++) {
         const structure = list[i];
         if (!structure || structure.x == null || !structure.id) continue;
@@ -445,7 +458,7 @@ function rankFlushTargets(structures, walkable, towers, from, avoid) {
         for (let a = 0; a < anchors.length; a++) {
             const anchor = anchors[a];
             if (skip[anchor.x + ',' + anchor.y]) continue;
-            const dmg = footprintDamage(anchor.x, anchor.y, towers);
+            const dmg = anchorDamage(anchor.x, anchor.y, towers, incoming);
             const retreat = retreatOf(anchor.x, anchor.y);
             if (!best || dmg < best.dmg || (dmg === best.dmg && retreat.dist < best.dist)) {
                 best = {
@@ -464,7 +477,6 @@ function rankFlushTargets(structures, walkable, towers, from, avoid) {
             kind: structure.kind,
             hits: structure.hits || 0,
             rampartHits: structure.rampartHits || 0,
-            band: structureBand(structure),
             dist: dist,
             tx: best.x,
             ty: best.y,
@@ -472,7 +484,11 @@ function rankFlushTargets(structures, walkable, towers, from, avoid) {
             ret: best.ret,
             dx: best.dx,
             dy: best.dy,
+            band: structureBand(structure),
         });
+        if (repairAt && dps > 0 && repairAt(structure.x, structure.y) >= dps) {
+            out[out.length - 1].band += 5;
+        }
     }
     out.sort(function (a, b) {
         if (a.band !== b.band) return a.band - b.band;
@@ -536,10 +552,38 @@ function tileStillFlush(x, y, tx, ty, walkable, avoid) {
 function incomingOn(tile, towers, ctx) {
     if (!tile || tile.tx == null) return null;
     if (ctx && typeof ctx.incoming === 'number') return ctx.incoming;
+    const towersDmg = (ctx && typeof ctx.tileIncoming === 'function')
+        ? anchorDamage(tile.tx, tile.ty, towers, ctx.tileIncoming)
+        : footprintDamage(tile.tx, tile.ty, towers);
     if (ctx && typeof ctx.creepDamage === 'function') {
-        return footprintDamage(tile.tx, tile.ty, towers) + (ctx.creepDamage(tile.tx, tile.ty) || 0);
+        return towersDmg + (ctx.creepDamage(tile.tx, tile.ty) || 0);
     }
     return null;
+}
+
+function modelStamp(dest) {
+    try {
+        const dm = require('defenderModel');
+        const model = dm.forRoom(dest);
+        if (!dm.ready(model)) return '';
+        return '|m' + (dm.focusMode(model) || '') + Math.round((model.ss || 100) / 20);
+    } catch (e) {
+        return '';
+    }
+}
+
+function modelHooks(dest, towers) {
+    try {
+        const dm = require('defenderModel');
+        const model = dm.forRoom(dest);
+        if (!dm.ready(model)) return {};
+        return {
+            incoming: function (x, y) { return dm.footprintIncoming(model, x, y, towers); },
+            repairAt: function (x, y) { return dm.repairAt(model, x, y); },
+        };
+    } catch (e) {
+        return {};
+    }
 }
 
 function publish(dest, tile, hps) {
@@ -565,7 +609,12 @@ function engageStick(dest, hps, ctx) {
     const avoid = avoidOf(dest);
     const structures = combatStructures(room);
     const from = ctx && ctx.fromX != null ? {x: ctx.fromX, y: ctx.fromY} : null;
-    const ranked = rankFlushTargets(structures, walkable, towers, from, avoid);
+    const hooks = modelHooks(dest, towers);
+    const ranked = rankFlushTargets(structures, walkable, towers, from, avoid, {
+        incoming: hooks.incoming,
+        repairAt: hooks.repairAt,
+        dps: ctx && ctx.dps,
+    });
     const prev = op.stick;
     let prevTileOk = false;
     if (prev && prev.id) {
@@ -587,7 +636,11 @@ function engageStick(dest, hps, ctx) {
                 if (ranked[i].id === prev.id) tile = {tx: ranked[i].tx, ty: ranked[i].ty};
             }
         }
-        incoming = incomingOn(tile, towers, ctx);
+        incoming = incomingOn(tile, towers, ctx ? {
+            incoming: ctx.incoming,
+            creepDamage: ctx.creepDamage,
+            tileIncoming: hooks.incoming,
+        } : null);
     }
     const choice = chooseStick(prev, ranked, {
         prevTileOk: prevTileOk,
@@ -601,7 +654,7 @@ function engageStick(dest, hps, ctx) {
         return null;
     }
     const retreat = retreatOf(choice.tx, choice.ty);
-    const dmg = footprintDamage(choice.tx, choice.ty, towers);
+    const dmg = anchorDamage(choice.tx, choice.ty, towers, hooks.incoming);
     const cap = hps > 0 ? hps * margin : 0;
     op.stick = {
         id: choice.id, x: choice.x, y: choice.y,
@@ -616,7 +669,7 @@ function engageStick(dest, hps, ctx) {
         dy: retreat.dy,
         over: cap > 0 && dmg > cap ? 1 : 0,
         margin: margin,
-        fp: fingerprint(towers, structures) + '|k' + choice.id,
+        fp: fingerprint(towers, structures) + '|k' + choice.id + modelStamp(dest),
         band: hps > 0 ? Math.round(hps / 200) : 0,
     };
     publish(dest, tile, hps);
@@ -642,12 +695,13 @@ function remember(dest, hps, ctx) {
     const room = Game.rooms[dest];
     const towers = towerList(room);
     const structures = interiorStructures(room);
-    const fp = fingerprint(towers, structures);
+    const fp = fingerprint(towers, structures) + modelStamp(dest);
     const fails = (fizzleOf(dest) && fizzleOf(dest).n) || 0;
     const margin = marginFor(fails);
     const band = hps > 0 ? Math.round(hps / 200) : 0;
     const cached = op.workTile;
     if (cached && cached.fp === fp && cached.margin === margin && (cached.band || 0) === band) return cached;
+    const hooks = modelHooks(dest, towers);
     const tile = planWorkTile({
         towers: towers,
         anchors: anchorsFromRamparts(rampartList(room), {
@@ -657,6 +711,7 @@ function remember(dest, hps, ctx) {
         hps: hps,
         margin: margin,
         avoid: avoidOf(dest),
+        incoming: hooks.incoming,
     });
     if (!tile) return cached || null;
     tile.fp = fp;

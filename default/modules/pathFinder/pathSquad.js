@@ -385,6 +385,40 @@ function fightApi() {
     return fightApi.mod;
 }
 
+function defenderApi() {
+    if (defenderApi.mod !== undefined) return defenderApi.mod;
+    try {
+        defenderApi.mod = require('defenderModel');
+    } catch (e) {
+        defenderApi.mod = null;
+    }
+    return defenderApi.mod;
+}
+
+function siegeModelFor(creep) {
+    if (!creep || !creep.memory) return null;
+    const op = creep.memory.operation;
+    if (op !== 'roomDenial' && op !== 'stronghold') return null;
+    const dest = creep.memory.destination;
+    if (!dest) return null;
+    const dm = defenderApi();
+    if (!dm || !dm.ready || !dm.forRoom) return null;
+    const model = dm.forRoom(dest);
+    if (!dm.ready(model)) return null;
+    return {dm: dm, model: model, dest: dest};
+}
+
+function healPartCount(creep) {
+    const body = creep && creep.body;
+    if (!body) return 0;
+    const heal = typeof HEAL !== 'undefined' ? HEAL : 'heal';
+    let n = 0;
+    for (let i = 0; i < body.length; i++) {
+        if (body[i] && body[i].hits > 0 && body[i].type === heal) n++;
+    }
+    return n;
+}
+
 function oldSiegeTank() {
     return typeof Memory !== 'undefined' && Memory && Memory._siegeOldTank;
 }
@@ -503,9 +537,10 @@ function healMargin(creep) {
 // Tiles the formation would occupy. A fatigued body does not get a moved
 // tile: the squad step is refused earlier, and a hostile's fatigue is
 // handled in creepDamageAt. Rampart hits are friendly soak only.
-function stepBodies(movers, move, useNext) {
+function stepBodies(movers, move, useNext, creep) {
     const api = fightApi();
     if (!api) return null;
+    const siege = siegeModelFor(creep);
     const byRoom = Object.create(null);
     const members = [];
     for (let i = 0; i < movers.length; i++) {
@@ -536,7 +571,48 @@ function stepBodies(movers, move, useNext) {
             heal: power.heal || 0,
             rangedHeal: power.rangedHeal || 0,
             raw: api.boosts.afterRampart(tower + creepDmg, soak, soak > 0),
+            soak: soak,
+            id: body.id,
+            hits: body.hits,
+            hitsMax: body.hitsMax,
+            healParts: (siege && pos.roomName === siege.dest) ? healPartCount(body) : 0,
         });
+    }
+    if (siege && members.length) {
+        let inDest = 0;
+        const rows = [];
+        for (let i = 0; i < members.length; i++) {
+            const pos = members[i].pos;
+            if (!pos || pos.roomName !== siege.dest) continue;
+            inDest++;
+            rows.push({
+                id: members[i].id,
+                x: pos.x,
+                y: pos.y,
+                hits: members[i].hits,
+                hitsMax: members[i].hitsMax,
+                heal: members[i].healParts,
+            });
+        }
+        if (inDest === members.length && rows.length) {
+            try {
+                const towers = byRoom[siege.dest] || [];
+                const assigned = siege.dm.assignDamage(siege.model, rows, towers);
+                const threats = siege.dm.scaleThreats(siege.model, byRoom['h:' + siege.dest] || []);
+                const blocked = byRoom['b:' + siege.dest];
+                if (assigned) {
+                    let row = 0;
+                    for (let i = 0; i < members.length; i++) {
+                        const pos = members[i].pos;
+                        const creepDmg = api.boosts.creepDamageAt(pos.x, pos.y, pos.roomName, threats, true, blocked);
+                        const soak = members[i].soak;
+                        members[i].raw = api.boosts.afterRampart((assigned[row] || 0) + creepDmg, soak, soak > 0);
+                        row++;
+                    }
+                }
+            } catch (e) { /* the raw dump already on each body stays */
+            }
+        }
     }
     return members;
 }
@@ -564,11 +640,11 @@ function nextStepBlocked(creep, movers, move) {
     if (!contested) return false;
     const api = fightApi();
     if (!api || !api.boosts.stepExceedsHeal) return false;
-    const nextBodies = stepBodies(movers, move, true);
+    const nextBodies = stepBodies(movers, move, true, creep);
     if (!nextBodies || !nextBodies.length) return false;
     const margin = healMargin(creep);
     if (!api.boosts.stepExceedsHeal(nextBodies, stepRange, margin)) return false;
-    const stayBodies = stepBodies(movers, move, false);
+    const stayBodies = stepBodies(movers, move, false, creep);
     if (stayBodies && api.boosts.worstLanded(nextBodies) < api.boosts.worstLanded(stayBodies)) return false;
     return true;
 }
