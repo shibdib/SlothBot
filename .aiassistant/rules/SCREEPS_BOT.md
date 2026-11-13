@@ -515,8 +515,11 @@ expensive operations in frequently called code.
 - `INTEL[room].invaderCoreLevel` — invader core level while the core is up.
   L0–L2 squads stay a duo for two waves. L3 does not promote. L4+ keeps the
   tower duo/quad and stops at four waves.
-- `creep.memory._ec` / `_eb` — body energy and the tick it was spawned. On
-  death the unlived share is an `attrition` energy expense. Omitted when the
+- `creep.memory._ec` / `_eb` / `_el` — body energy, the tick it was spawned,
+  and the life that cost amortizes over. `_el` is `CREEP_CLAIM_LIFE_TIME`
+  (600) on a CLAIM body; other bodies omit it and the write-off uses
+  `CREEP_LIFE_TIME` (1500). On death the unlived share is an `attrition`
+  energy expense. `memory.recycling` writes off nothing. Omitted when the
   cost is 0. `_eb` also picks the newer colony hauler when two are alive.
 - `creep.memory.tender` — `1` on that newer hauler while it is the burst
   body refilling a drained spawn bank. Cleared when it is the only hauler.
@@ -1272,6 +1275,11 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   again when the demand is gone. Nuker ghodium is a 1000-unit cook, after
   combat T3 and before a ghodium melt or an optional T3, when a nuker is short
   and energy and reagents are safe. `test/labs-phase4-harness.js`.
+- **2026-11-13** — Claim life write-off. A CLAIM body records
+  `creep.memory._el` (600, `CREEP_CLAIM_LIFE_TIME`) next to `_ec` / `_eb`.
+  The attrition write-off uses that life, so a reserver that dies at 600 is
+  fully amortized instead of booking 60% of its cost. A creep with
+  `memory.recycling` writes off nothing. `test/energy-offense-harness.js`.
 
 ---
 
