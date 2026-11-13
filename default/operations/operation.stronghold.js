@@ -84,9 +84,9 @@ Creep.prototype.strongholdAttack = function (options = {}) {
         if (target) this.memory.target = target.id;
 
         if (!core) {
-            const container = this.room.containers.find((s) => _.sum(s.store) > (s.store[RESOURCE_ENERGY] || 0));
-            if (container) {
-                if (container.pos.checkForRampart()) this.memory.target = container.pos.checkForRampart().id;
+            const choice = pickStrongholdLoot(this.room);
+            if (choice) {
+                if (choice.rampart) this.memory.target = choice.rampart.id;
                 else {
                     const op = Memory.targetRooms[this.room.name] || Memory.auxiliaryTargets[this.room.name];
                     if (op) op.loot = true;
@@ -135,4 +135,26 @@ function recoverStrongholdDestination(creep) {
         }
     }
     return undefined;
+}
+
+function pickStrongholdLoot(room) {
+    if (!room) return null;
+    const lootValue = require('lootValue');
+    let best = null;
+    let bestScore = 0;
+    const consider = (obj) => {
+        if (!obj || !obj.store || !obj.pos) return;
+        const worth = lootValue.pileWorth(obj.store);
+        if (!worth || !(worth.score > bestScore)) return;
+        bestScore = worth.score;
+        const rampart = obj.pos.checkForRampart && obj.pos.checkForRampart();
+        best = rampart ? {rampart} : {open: true};
+    };
+    const containers = room.containers || [];
+    for (let i = 0; i < containers.length; i++) consider(containers[i]);
+    const ruins = room.ruins || [];
+    for (let i = 0; i < ruins.length; i++) consider(ruins[i]);
+    const tombs = room.tombstones || [];
+    for (let i = 0; i < tombs.length; i++) consider(tombs[i]);
+    return best;
 }

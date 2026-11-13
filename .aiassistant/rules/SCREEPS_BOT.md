@@ -1321,6 +1321,21 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   drives an attacker out cools for that owner only. `avoidRemotes` and
   `avoidRooms` stay manual lists. Owned rooms are never targets.
   `test/harass-zones-harness.js`.
+- **2026-11-13** — Value-ranked looting. `lootValue` caches a sell price from
+  `MARKET_HISTORY` / `listedSellPrice` for 50 ticks and never calls
+  `getHistory`. Missing prices use a tier, so one carry of a T3 boost, ops,
+  power, a rare commodity, or a bar beats a base mineral or raw energy.
+  Dropped piles score their decay (`ceil(amount / 1000)` per tick); a pile
+  that vanishes before the walk is discounted, and the boost cannot jump a
+  tier. Remote haulers withdraw the highest-value resource from an abandoned
+  store or stronghold container. Field tombstones, ruins, and drops are only
+  taken within 3 of the pad, not in a source-keeper or center room, and a
+  live energy pad is not left for a crumb. Non-energy cargo delivers to the
+  terminal or storage, never the exit link. `INTEL.loot` is a worthwhile
+  store or a high-value ruin/tombstone. A robbery flag queues two haulers;
+  a nearby safe loot room queues one. Cleaners open the richer store first.
+  Strongholds rank containers, ruins, and tombstones the same way.
+  `test/value-looting-harness.js`.
 
 ---
 

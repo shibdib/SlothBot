@@ -1358,10 +1358,17 @@ Room.prototype.cacheRoomIntel = function (force = false) {
         if (impact) roomIntel.nukeTarget = {x: impact.x, y: impact.y};
         else delete roomIntel.nukeTarget;
 
-        // Loot — storage/terminal only. this.structures walked every wall.
-        const lootOf = (s) => s && s.store && _.sum(s.store) > 0 && !s.pos.checkForRampart();
-        roomIntel.loot = !this.hostileCreeps.length && (lootOf(this.storage) || lootOf(this.terminal))
-            ? true : undefined;
+        // Loot — unguarded storage/terminal worth a haul, plus high-value ruins and tombstones.
+        // this.structures walked every wall, so stores stay the two buildings.
+        const lootValue = require('lootValue');
+        const lootOf = (s) => s && s.store && _.sum(s.store) > 0 && !s.pos.checkForRampart()
+            && lootValue.storeWorthMarking(s.store);
+        const unguarded = !this.hostileCreeps.length;
+        let loot = unguarded && (lootOf(this.storage) || lootOf(this.terminal));
+        if (!loot && unguarded && !this.controller.my && !roomIntel.sk) {
+            loot = lootValue.roomHasHighValueLoose(this.ruins, this.tombstones);
+        }
+        roomIntel.loot = loot ? true : undefined;
 
         // Heavier strength signals — counts and rampart sort. Light-update path handles
         // the fast-changing storage/terminal/controller fields.

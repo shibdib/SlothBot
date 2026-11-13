@@ -24,6 +24,7 @@ const {
 } = require('spawnFlow');
 const {findYieldDirection, markMoveBlocked} = require('pathTraffic');
 const {stepInlandOffExit} = require('pathFormation');
+const lootValue = require('lootValue');
 
 class RoleRemoteHauler {
     constructor(creep) {
@@ -142,10 +143,11 @@ class RoleRemoteHauler {
             return travelRouteHops(this.creep, colony, route, {range: 23});
         }
 
-        // Early check for non-energy resources in container
-        if (storeSum > this.store[RESOURCE_ENERGY] && this.memory.storageDestination) {
+        // Minerals and boosts never dump into a link, tower, pad, or container.
+        if (!lootValue.allowExitLink(this.store) && this.memory.storageDestination) {
             const dest = Game.getObjectById(this.memory.storageDestination);
-            if (dest instanceof StructureContainer) {
+            const type = dest && dest.structureType;
+            if (!dest || (type !== STRUCTURE_TERMINAL && type !== STRUCTURE_STORAGE)) {
                 this.memory.storageDestination = undefined;
             }
         }
@@ -200,11 +202,17 @@ class RoleRemoteHauler {
             });
         }
 
-        if (this.memory.energyDestination && this.creep.withdrawResource()) {
-            return true;
+        if (this.memory.energyDestination) {
+            const resource = this.memory.lootResource || RESOURCE_ENERGY;
+            const ok = this.creep.withdrawResource(undefined, resource);
+            if (!this.memory.energyDestination) delete this.memory.lootResource;
+            if (ok) return true;
         }
 
         if (this.lootAbandonedStores()) return true;
+
+        const energyWaiting = energyWaitingAtAssignment(this.creep);
+        if (this.fieldLoot(energyWaiting)) return true;
 
         const container = Game.getObjectById(this.memory.containerID);
         if (container && container.store) {
@@ -218,18 +226,18 @@ class RoleRemoteHauler {
             if (pad && pad.store) this.memory.containerID = pad.id;
             const fresh = Game.getObjectById(this.memory.containerID);
             if (fresh && fresh.store && fresh.store[RESOURCE_ENERGY]) {
-                this.memory.energyDestination = fresh.id;
+                aimWithdraw(this.creep, fresh.id);
                 return this.creep.withdrawResource();
             }
             if (harvester.memory.energyId) {
                 const resource = Game.getObjectById(harvester.memory.energyId);
                 if (resource) {
-                    this.memory.energyDestination = resource.id;
+                    aimWithdraw(this.creep, resource.id);
                     return this.creep.withdrawResource();
                 }
             }
             if (harvester.store[RESOURCE_ENERGY] > 0) {
-                this.memory.energyDestination = harvester.id;
+                aimWithdraw(this.creep, harvester.id);
                 return this.creep.withdrawResource();
             }
         }
@@ -237,16 +245,12 @@ class RoleRemoteHauler {
         const padPile = pileAtAssignment(this.creep, other, harvester);
         if (padPile) {
             stampPickup(other, padPile.pos);
-            this.memory.energyDestination = padPile.id;
+            aimWithdraw(this.creep, padPile.id);
             return this.creep.withdrawResource();
         }
 
         if (other.source) {
             return moveToPickupPad(this.creep, other, harvester);
-        }
-
-        if (this.randomLoot()) {
-            return this.creep.withdrawResource();
         }
 
         return false;
@@ -259,14 +263,26 @@ class RoleRemoteHauler {
             const route = colony ? getMiningRouteRooms(colony, dest) : [];
             return travelRouteHops(this.creep, dest, route, {range: 23});
         }
-        this.findResource();
-        return this.memory.energyDestination && this.creep.withdrawResource();
+        if (this.findResource()) {
+            this.memory.lootIdle = undefined;
+            return true;
+        }
+        if (this.store.getUsedCapacity()) return false;
+        // Ramparted stronghold cargo: wait for the breach instead of recycling.
+        if (sealedLootHere(this) && opStillLive(this.memory)) return this.creep.idleFor(8);
+        this.memory.lootIdle = (this.memory.lootIdle || 0) + 1;
+        if (this.memory.lootIdle < 8) return this.creep.idleFor(3);
+        return this.creep.recycleCreep();
     }
 
     // Empty in colony: only grab a large pile already underfoot / adjacent.
     pickupColonyDroppedEnergy() {
         if (this.room.name !== this.memory.colony) return false;
-        if (this.memory.energyDestination && this.creep.withdrawResource()) return true;
+        if (this.memory.energyDestination) {
+            const ok = this.creep.withdrawResource(undefined, this.memory.lootResource || RESOURCE_ENERGY);
+            if (!this.memory.energyDestination) delete this.memory.lootResource;
+            if (ok) return true;
+        }
 
         const piles = this.room.droppedEnergy;
         if (!piles || !piles.length) return false;
@@ -277,7 +293,7 @@ class RoleRemoteHauler {
             const r = piles[i];
             if (r.amount < minAmount) continue;
             if (pos.getRangeTo(r) > 1) continue;
-            this.memory.energyDestination = r.id;
+            aimWithdraw(this.creep, r.id);
             return this.creep.withdrawResource();
         }
         return false;
@@ -285,49 +301,104 @@ class RoleRemoteHauler {
 
     lootAbandonedStores() {
         if (this.room.controller && this.room.controller.my) return false;
-        const stores = [this.room.storage, this.room.terminal];
-        for (let i = 0; i < stores.length; i++) {
-            const s = stores[i];
-            if (!s || s.my || !s.store || !s.store.getUsedCapacity()) continue;
-            if (!storeHasWalkableApproach(s)) continue;
-            let resource;
-            if (s.store[RESOURCE_ENERGY]) resource = RESOURCE_ENERGY;
-            else {
-                for (const r in s.store) {
-                    if (s.store[r] > 0) {
-                        resource = r;
-                        break;
-                    }
-                }
+        const carry = (this.creep.store.getFreeCapacity && this.creep.store.getFreeCapacity()) || 50;
+        let bestStruct = null;
+        let bestResource = null;
+        let bestScore = 0;
+        const consider = (structure) => {
+            if (!structure || structure.my || !structure.store) return;
+            if (structure.id && structure.id === this.memory.containerID) return;
+            if (!structure.store.getUsedCapacity()) return;
+            if (!storeHasWalkableApproach(structure)) return;
+            const resource = lootValue.bestResource(structure.store, carry);
+            if (!resource) return;
+            const score = lootValue.lootScore({
+                resource,
+                amount: structure.store[resource],
+                carry,
+                range: 0,
+            });
+            if (score > bestScore) {
+                bestScore = score;
+                bestStruct = structure;
+                bestResource = resource;
             }
-            if (!resource) continue;
-            this.memory.energyDestination = s.id;
-            return this.creep.withdrawResource(s, resource);
+        };
+        consider(this.room.storage);
+        consider(this.room.terminal);
+        // Stronghold and robbery cargo sits in containers, not storage.
+        if (this.memory.operation) {
+            const containers = this.room.containers || [];
+            for (let i = 0; i < containers.length; i++) consider(containers[i]);
         }
-        return false;
+        if (!bestStruct) return false;
+        aimWithdraw(this.creep, bestStruct.id, bestResource);
+        return this.creep.withdrawResource(bestStruct, bestResource);
     }
 
-    randomLoot() {
-        if (this.room.name === this.memory.colony) return false;
+    fieldLoot(energyWaiting) {
+        const op = this.memory.operation;
         const here = this.room.name;
-        if ((INTEL[here] && INTEL[here].sk)
-            || (global.isSourceKeeperRoomName && isSourceKeeperRoomName(here))
-            || (global.isSectorCenterRoomName && isSectorCenterRoomName(here))) return false;
+        const intel = typeof INTEL !== 'undefined' && INTEL ? INTEL[here] : null;
+        if (lootValue.skipOpportunistic(here, op, intel && intel.sk)) return false;
+        if (!op && here === this.memory.colony) return false;
 
-        const anchor = assignmentAnchor(this.memory.other, this.room);
-        if (!anchor) return false;
-
-        const loot = nearestInRange(this.room.droppedResources, anchor, 3);
-        if (loot) {
-            this.memory.energyDestination = loot.id;
-            return true;
+        let anchor;
+        let mode;
+        if (op) {
+            anchor = this.creep.pos;
+            mode = 'operation';
+        } else {
+            anchor = assignmentAnchor(this.memory.other, this.room);
+            if (!anchor) return false;
+            // Don't scan the room on the walk in. Range 3 of the pad is the whole job.
+            if (chebyshev(this.creep.pos, anchor) > 5) return false;
+            mode = 'assigned';
         }
-        const energy = nearestInRange(this.room.droppedEnergy, anchor, 3, 100);
+        const carry = (this.creep.store.getFreeCapacity && this.creep.store.getFreeCapacity()) || 50;
+        const opts = {
+            maxRange: mode === 'operation' ? 49 : lootValue.ASSIGNED_RANGE,
+            carry,
+            mode,
+            energyWaiting: !!energyWaiting,
+        };
+        let best = null;
+        const room = this.room;
+        const drops = room.droppedResources;
+        if (drops) {
+            for (let i = 0; i < drops.length; i++) {
+                const pile = drops[i];
+                if (!pile || nearThreat(room, pile.pos)) continue;
+                best = lootValue.betterLoot(best, {
+                    id: pile.id,
+                    resource: pile.resourceType,
+                    amount: pile.amount,
+                    range: chebyshev(anchor, pile.pos),
+                    ticksLeft: lootValue.dropDecayTicks(pile.amount),
+                }, opts);
+            }
+        }
+        const energy = !energyWaiting && room.droppedEnergy;
         if (energy) {
-            this.memory.energyDestination = energy.id;
-            return true;
+            for (let i = 0; i < energy.length; i++) {
+                const pile = energy[i];
+                if (!pile) continue;
+                best = lootValue.betterLoot(best, {
+                    id: pile.id,
+                    resource: pile.resourceType || RESOURCE_ENERGY,
+                    amount: pile.amount,
+                    range: chebyshev(anchor, pile.pos),
+                    ticksLeft: lootValue.dropDecayTicks(pile.amount),
+                }, opts);
+            }
         }
-        return false;
+        best = considerStoredLoot(best, room.tombstones, anchor, opts);
+        best = considerStoredLoot(best, room.ruins, anchor, opts);
+        if (!best) return false;
+        const target = Game.getObjectById(best.id);
+        if (!target) return false;
+        aimWithdraw(this.creep, best.id, best.resource);
+        return this.creep.withdrawResource(target, best.resource);
     }
 
     exitLinkCheck() {
@@ -583,7 +654,7 @@ function ttlTooLowToWait(creep) {
 
 function pickupFromAssignedContainer(creep, container) {
     if (container.store && container.store[RESOURCE_ENERGY]) {
-        creep.memory.energyDestination = container.id;
+        aimWithdraw(creep, container.id);
         return creep.withdrawResource();
     }
     if (creep.pos.getRangeTo(container) > 1) {
@@ -591,7 +662,7 @@ function pickupFromAssignedContainer(creep, container) {
     }
     const pile = nearestEnergyPile(container.pos, creep.room, 2);
     if (pile) {
-        creep.memory.energyDestination = pile.id;
+        aimWithdraw(creep, pile.id);
         return creep.withdrawResource();
     }
     return false;
@@ -700,23 +771,70 @@ function assignmentAnchor(other, room) {
     return undefined;
 }
 
-function nearestInRange(list, anchor, range, minAmount) {
-    if (!list || !list.length || !anchor) return null;
-    const ax = anchor.x;
-    const ay = anchor.y;
-    let best = null;
-    let bestR = range + 1;
+function aimWithdraw(creep, targetId, resource) {
+    creep.memory.energyDestination = targetId;
+    if (resource && resource !== RESOURCE_ENERGY) creep.memory.lootResource = resource;
+    else delete creep.memory.lootResource;
+}
+
+function chebyshev(a, b) {
+    if (!a || !b || a.x == null || b.x == null) return 99;
+    return Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
+}
+
+function nearThreat(room, pos) {
+    if (!room || !pos) return false;
+    const hostiles = room.hostileCreeps;
+    if (!hostiles || !hostiles.length) return false;
+    for (let i = 0; i < hostiles.length; i++) {
+        const hostile = hostiles[i];
+        if (!hostile || !hostile.pos) continue;
+        if (chebyshev(pos, hostile.pos) <= 3) return true;
+    }
+    return false;
+}
+
+function considerStoredLoot(best, list, anchor, opts) {
+    if (!list || !list.length) return best;
+    const carry = opts && opts.carry;
     for (let i = 0; i < list.length; i++) {
-        const r = list[i];
-        if (minAmount && !(r.amount > minAmount)) continue;
-        const p = r.pos || r;
-        const d = Math.max(Math.abs(p.x - ax), Math.abs(p.y - ay));
-        if (d < bestR) {
-            best = r;
-            bestR = d;
-        }
+        const obj = list[i];
+        if (!obj || !obj.store || !obj.pos) continue;
+        const resource = lootValue.bestResource(obj.store, carry);
+        if (!resource) continue;
+        best = lootValue.betterLoot(best, {
+            id: obj.id,
+            resource,
+            amount: obj.store[resource],
+            range: chebyshev(anchor, obj.pos),
+            ticksLeft: obj.ticksToDecay,
+        }, opts);
     }
     return best;
+}
+
+function opStillLive(memory) {
+    const dest = memory && memory.destination;
+    if (!dest || typeof Memory === 'undefined' || !Memory) return false;
+    const target = Memory.targetRooms && Memory.targetRooms[dest];
+    const aux = Memory.auxiliaryTargets && Memory.auxiliaryTargets[dest];
+    return !!(target || aux);
+}
+
+function sealedLootHere(role) {
+    const room = role && role.room;
+    if (!room) return false;
+    const consider = (structure) => {
+        if (!structure || !structure.store || !structure.store.getUsedCapacity()) return false;
+        return !storeHasWalkableApproach(structure);
+    };
+    if (consider(room.storage) || consider(room.terminal)) return true;
+    if (!role.memory || !role.memory.operation) return false;
+    const containers = room.containers || [];
+    for (let i = 0; i < containers.length; i++) {
+        if (consider(containers[i])) return true;
+    }
+    return false;
 }
 
 function harvestPadPos(creep) {
@@ -805,14 +923,23 @@ function dumpTo(creep, dest) {
         delete creep.memory.storageDestination;
         return false;
     }
-    if (dest.store.getFreeCapacity(RESOURCE_ENERGY) <= 0) {
+    const mineralCargo = !lootValue.allowExitLink(creep.store);
+    if (!mineralCargo && dest.store.getFreeCapacity(RESOURCE_ENERGY) <= 0) {
         delete creep.memory.storageDestination;
         return false;
     }
+    if (mineralCargo && dest.store.getFreeCapacity() <= 0) {
+        delete creep.memory.storageDestination;
+        return false;
+    }
+    let blocked = false;
     for (const resourceType in creep.store) {
+        const amount = creep.store[resourceType];
+        if (typeof amount === 'number' && !(amount > 0)) continue;
         const result = creep.transfer(dest, resourceType);
         if (result === OK) {
             delete creep.memory.storageDestination;
+            delete creep.memory.lootResource;
             creep.clearShibMove();
             return true;
         }
@@ -820,11 +947,13 @@ function dumpTo(creep, dest) {
             creep.shibMove(dest, {range: 1, maxRooms: 1, maxOps: 800});
             return true;
         }
+        // Energy can be full while the terminal still takes the boost.
         if (result === ERR_FULL) {
-            delete creep.memory.storageDestination;
-            return false;
+            blocked = true;
+            continue;
         }
     }
+    if (blocked) delete creep.memory.storageDestination;
     return false;
 }
 
@@ -842,7 +971,6 @@ function waitOffOwnedExit(creep) {
 
 function dropOff(creep) {
     const memory = creep.memory;
-    const storeSum = creep.store.getUsedCapacity();
     if (memory.resourceDelivery) {
         if (memory.resourceDelivery !== creep.room.name) {
             creep.shibMove(new RoomPosition(25, 25, memory.resourceDelivery), {range: 18});
@@ -854,7 +982,9 @@ function dropOff(creep) {
         return;
     }
 
-    if (creep.memory.exitLink) {
+    const mineralCargo = !lootValue.allowExitLink(creep.store);
+
+    if (!mineralCargo && creep.memory.exitLink) {
         const link = Game.getObjectById(creep.memory.exitLink);
         if (!link || isHarvestDumpLink(creep.room, link)) {
             memory.exitLink = undefined;
@@ -870,7 +1000,7 @@ function dropOff(creep) {
 
     if (colony.memory.protoStorage) colony.protoStorage = Game.getObjectById(colony.memory.protoStorage);
 
-    if (storeSum > creep.store[RESOURCE_ENERGY]) {
+    if (mineralCargo) {
         if (colony.terminal) memory.storageDestination = colony.terminal.id;
         else if (colony.storage) memory.storageDestination = colony.storage.id;
         else memory.resourceDelivery = findClosestOwnedRoom(creep.room.name, false, 4);

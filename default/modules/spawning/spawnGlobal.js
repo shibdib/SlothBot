@@ -27,6 +27,7 @@ const militaryBudget = require('militaryBudget');
 const offensiveGate = require('offensiveGate');
 const {getColonyProfile} = require('module.colonyProfile');
 const ExpansionControl = require('module.expansion');
+const lootValue = require('lootValue');
 
 function liveEscalation(operation, roomName) {
     if (!operation) return 0;
@@ -315,6 +316,97 @@ function queueHarassmentCreeps() {
     }
 }
 
+function nearestOwnedLinear(roomName) {
+    if (!roomName || typeof MY_ROOMS === 'undefined' || !MY_ROOMS || !MY_ROOMS.length) return 99;
+    if (typeof Game === 'undefined' || !Game.map || !Game.map.getRoomLinearDistance) return 99;
+    let best = 99;
+    for (let i = 0; i < MY_ROOMS.length; i++) {
+        const dist = Game.map.getRoomLinearDistance(MY_ROOMS[i], roomName);
+        if (dist < best) best = dist;
+    }
+    return best;
+}
+
+function intelArmed(intel) {
+    if (!intel || !intel.armedHostile || typeof Game === 'undefined') return false;
+    const life = typeof CREEP_LIFE_TIME !== 'undefined' ? CREEP_LIFE_TIME : 1500;
+    return intel.armedHostile + life > Game.time;
+}
+
+function dispatchOpts(roomName, manual, linear) {
+    const intel = typeof INTEL !== 'undefined' && INTEL ? INTEL[roomName] : null;
+    const mine = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS && MY_ROOMS.indexOf(roomName) !== -1)
+        || (intel && typeof MY_USERNAME !== 'undefined' && intel.owner === MY_USERNAME);
+    const sk = (intel && intel.sk)
+        || (typeof isSourceKeeperRoomName === 'function' && isSourceKeeperRoomName(roomName))
+        || (typeof isSectorCenterRoomName === 'function' && isSectorCenterRoomName(roomName));
+    return {
+        manual: !!manual,
+        mine: !!mine,
+        sk: !!sk,
+        towers: !!(intel && intel.towers),
+        armed: intelArmed(intel),
+        friendly: !!(intel && intel.owner && typeof FRIENDLIES !== 'undefined'
+            && FRIENDLIES.indexOf(intel.owner) !== -1
+            && (typeof MY_USERNAME === 'undefined' || intel.owner !== MY_USERNAME)),
+        myReservation: !!(intel && typeof MY_USERNAME !== 'undefined' && intel.reservation === MY_USERNAME),
+        linear: linear,
+    };
+}
+
+function robberyWanted(roomName, manual) {
+    const intel = typeof INTEL !== 'undefined' && INTEL ? INTEL[roomName] : null;
+    const linear = manual ? 0 : nearestOwnedLinear(roomName);
+    return lootValue.shouldDispatchLoot(intel, dispatchOpts(roomName, manual, linear));
+}
+
+function queueIntelLootHaulers() {
+    if (typeof INTEL === 'undefined' || !INTEL) return;
+    const found = [];
+    for (const roomName in INTEL) {
+        const intel = INTEL[roomName];
+        if (!intel || !intel.loot) continue;
+        const aux = typeof Memory !== 'undefined' && Memory.auxiliaryTargets && Memory.auxiliaryTargets[roomName];
+        if (aux && aux.type === 'robbery') continue;
+        const linear = nearestOwnedLinear(roomName);
+        if (!lootValue.shouldDispatchLoot(intel, dispatchOpts(roomName, false, linear))) continue;
+        found.push({roomName, linear});
+    }
+    if (!found.length) return;
+    found.sort((a, b) => a.linear - b.linear);
+    const cap = found.length < 3 ? found.length : 3;
+    for (let i = 0; i < cap; i++) {
+        queueCreepIfNeeded({
+            role: 'remoteHauler',
+            priority: typeof PRIORITIES !== 'undefined' ? PRIORITIES.secondary : 5,
+            numberNeeded: 1,
+            destination: found[i].roomName,
+            closestRoom: true,
+            operation: 'robbery',
+        });
+    }
+}
+
+function clearStaleRobberyQueues() {
+    if (typeof CREEP_QUEUES === 'undefined' || !CREEP_QUEUES) return;
+    const seen = Object.create(null);
+    for (const bucketName in CREEP_QUEUES) {
+        const cache = CREEP_QUEUES[bucketName];
+        if (!cache) continue;
+        for (const key in cache) {
+            const entry = cache[key];
+            if (!entry || entry.role !== 'remoteHauler' || entry.operation !== 'robbery') continue;
+            if (!entry.destination || seen[entry.destination]) continue;
+            seen[entry.destination] = 1;
+            const aux = typeof Memory !== 'undefined' && Memory.auxiliaryTargets && Memory.auxiliaryTargets[entry.destination];
+            const manual = !!(aux && aux.type === 'robbery');
+            if (!robberyWanted(entry.destination, manual)) {
+                clearOpQueueRole('remoteHauler', entry.destination, 'robbery');
+            }
+        }
+    }
+}
+
 function globalCreepQueue() {
     // Young rooms have no terminal, so the funnel cannot feed them. This
     // stays on during the post-reset window: a fresh claim is the room
@@ -339,7 +431,12 @@ function globalCreepQueue() {
 
     const operations = {...Memory.targetRooms, ...Memory.auxiliaryTargets};
 
-    if (_.isEmpty(operations)) return;
+    if (_.isEmpty(operations)) {
+        queueIntelLootHaulers();
+        clearStaleRobberyQueues();
+        resolvePendingAssignments(true);
+        return;
+    }
 
     const checkSustainability = require('module.highCommand').operationSustainability;
 
@@ -781,8 +878,25 @@ function globalCreepQueue() {
                 });
                 break;
             }
+            case 'robbery':
+                if (robberyWanted(key, true)) {
+                    queueCreepIfNeeded({
+                        role: 'remoteHauler',
+                        priority,
+                        numberNeeded: 2,
+                        destination: key,
+                        closestRoom: true,
+                        operation: 'robbery',
+                    });
+                } else {
+                    clearOpQueueRole('remoteHauler', key, 'robbery');
+                }
+                break;
         }
     }
+
+    queueIntelLootHaulers();
+    clearStaleRobberyQueues();
 
     resolvePendingAssignments(true);
 }
