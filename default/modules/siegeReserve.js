@@ -10,7 +10,10 @@
  * not only the empire sum. A staging room that already holds T3 but not
  * LHO2 makes the precursor. LHO2 is also the target when the caller says
  * the XLHO2 reaction still needs that reagent cooked locally.
- * Feedstock (X, LO) is not surplus-sold while empire T3 is under a wave.
+ * Feedstock (X, LO) is not surplus-sold while empire heal T3 is under a wave.
+ * Tough, move, ranged, and the other combat chains keep G, O, H, L, K, Z, X
+ * and their intermediates while a launch or staging room is in a wave or
+ * still short of that wave, even after the empire total passes 2000.
  */
 
 'use strict';
@@ -380,8 +383,164 @@ function empireHealT3() {
 
 function blockHealFeedSale(resource) {
     const xl = empireHealT3();
-    if (xl == null) return false;
-    return holdHealFeed(resource, xl);
+    if (xl != null && holdHealFeed(resource, xl)) return true;
+    return !!feedstockSaleSet()[resource];
+}
+
+function waveAmount(resource) {
+    if (!resource) return 0;
+    const heal = namedResource('RESOURCE_CATALYZED_LEMERGIUM_ALKALIDE', 'XLHO2');
+    if (resource === heal) return HEAL_WAVE;
+    for (const part in T3) {
+        if (resource === T3[part]) return WAVE[part] || 0;
+    }
+    return 0;
+}
+
+function combatRoots() {
+    const lead = combatLeadList();
+    return lead.length ? lead : [
+        T3.tough, T3.heal, T3.ranged_attack, T3.attack, T3.move, T3.work,
+    ];
+}
+
+let feedTick = -2;
+let feedSet = null;
+
+// One walk per tick. Sale checks are a set lookup, not a chain walk each.
+function feedstockSaleSet() {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (feedSet && feedTick === now) return feedSet;
+    feedTick = now;
+    feedSet = Object.create(null);
+    const components = typeof BOOST_COMPONENTS !== 'undefined' ? BOOST_COMPONENTS : null;
+    if (!components || typeof Game === 'undefined' || !Game.rooms) return feedSet;
+    let plan = null;
+    try {
+        plan = require('module.reactionPlan');
+    } catch (e) {
+        return feedSet;
+    }
+    const rooms = feedRooms();
+    const roots = combatRoots();
+    for (let i = 0; i < rooms.length; i++) {
+        const row = rooms[i];
+        if (row.underWave) {
+            for (let r = 0; r < roots.length; r++) {
+                plan.markChainReagents(feedSet, components, roots[r]);
+            }
+        }
+        const short = row.short;
+        if (!short) continue;
+        for (const boost in short) {
+            if (short[boost]) plan.markChainReagents(feedSet, components, boost);
+        }
+    }
+    return feedSet;
+}
+
+function roomIsLaunch(room) {
+    if (!room) return false;
+    if (room.memory && room.memory.forceRole === 'launch') return true;
+    try {
+        return require('module.colonyProfile').isLaunchRoom(room);
+    } catch (e) {
+        return false;
+    }
+}
+
+function feedRooms() {
+    const staging = stagingRooms();
+    const names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
+    const rows = [];
+    let bagOf = null;
+    for (let i = 0; i < names.length; i++) {
+        const name = names[i];
+        const room = Game.rooms[name];
+        if (!room) continue;
+        const underWave = !!staging[name];
+        const launch = roomIsLaunch(room);
+        if (!underWave && !launch) continue;
+        if (!bagOf) {
+            try {
+                bagOf = require('termKeep').warehouseAmount;
+            } catch (e) {
+                bagOf = function () { return 0; };
+            }
+        }
+        const short = Object.create(null);
+        let anyShort = false;
+        const roots = combatRoots();
+        for (let r = 0; r < roots.length; r++) {
+            const boost = roots[r];
+            const need = waveAmount(boost);
+            if (!(need > 0)) continue;
+            if ((bagOf(room, boost) || 0) < need) {
+                short[boost] = 1;
+                anyShort = 1;
+            }
+        }
+        if (!underWave && !anyShort) continue;
+        rows.push({
+            role: launch ? 'launch' : 'staging',
+            underWave: underWave,
+            short: anyShort ? short : null,
+        });
+    }
+    return rows;
+}
+
+let nukeTick = -2;
+let nukeState = null;
+
+// Loose G (storage, terminal, labs) and how much nuker space is still empty.
+function nukerGhodiumState() {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (nukeState && nukeTick === now) return nukeState;
+    nukeTick = now;
+    const g = namedResource('RESOURCE_GHODIUM', 'G');
+    let onHand = 0;
+    let unfilled = 0;
+    try {
+        onHand = require('termKeep').warehouseEmpireAmount(g) || 0;
+    } catch (e) {
+        onHand = 0;
+    }
+    const names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
+    for (let i = 0; i < names.length; i++) {
+        const room = typeof Game !== 'undefined' && Game.rooms && Game.rooms[names[i]];
+        const nuker = room && room.nuker;
+        if (!nuker || !nuker.store || typeof nuker.store.getFreeCapacity !== 'function') continue;
+        const free = nuker.store.getFreeCapacity(g) || 0;
+        if (free > 0) unfilled += free;
+    }
+    nukeState = {onHand: onHand, unfilled: unfilled};
+    return nukeState;
+}
+
+function nukerPlan() {
+    try {
+        return require('module.reactionPlan');
+    } catch (e) {
+        return null;
+    }
+}
+
+function nukerGhodiumShort() {
+    const plan = nukerPlan();
+    if (!plan) return false;
+    const state = nukerGhodiumState();
+    return plan.nukerGhodiumShort({
+        unfilled: state.unfilled,
+        onHand: state.onHand,
+        batch: plan.NUKER_G_BATCH,
+    });
+}
+
+function nukerGhodiumMeltBlocked() {
+    const plan = nukerPlan();
+    if (!plan) return false;
+    return plan.nukerGhodiumMeltBlocked(nukerGhodiumState());
 }
 
 module.exports = {
@@ -407,4 +566,8 @@ module.exports = {
     healLabTarget: healLabTarget,
     holdHealFeed: holdHealFeed,
     blockHealFeedSale: blockHealFeedSale,
+    waveAmount: waveAmount,
+    nukerGhodiumState: nukerGhodiumState,
+    nukerGhodiumShort: nukerGhodiumShort,
+    nukerGhodiumMeltBlocked: nukerGhodiumMeltBlocked,
 };

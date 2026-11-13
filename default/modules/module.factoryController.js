@@ -6,7 +6,7 @@ const {empireOpsPaused} = require('hcReadiness');
 const {energyTarget: colonyEnergyTarget, rawEnergyTarget: colonyRawEnergyTarget} = require('module.colonyProfile');
 const {roomCanBurnSurplus, usableEnergyState: roomUsableEnergyState, roomWantsNukerEnergy} = require('spawnFlow');
 const {compressedSet, warehouseAmount} = require('termKeep');
-const {listedSellPrice, commodityChain, bestChainTier} = require('module.reactionPlan');
+const {listedSellPrice, commodityChain, bestChainTier, factoryConsumesReserved, markChainReagents} = require('module.reactionPlan');
 let tickTracker = {};
 let cooldownTracker = {};
 
@@ -121,6 +121,99 @@ function compressionInputStock(room, resource) {
     let n = warehouseMineral(room, resource);
     if (room.factory) n += room.factory.store[resource] || 0;
     return n;
+}
+
+let reserveTick = -2;
+let reserveSet = null;
+let reserveKey = '';
+
+// Minerals and intermediates a live cook, an assigned plan, or a fresh
+// boost hold still consumes. Bars and commodity recipes skip these until
+// the demand is gone, then the same room picks the recipe up again.
+function reservedInputSet() {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (reserveSet && reserveTick === now) return reserveSet;
+    reserveTick = now;
+    const set = Object.create(null);
+    const components = typeof BOOST_COMPONENTS !== 'undefined' ? BOOST_COMPONENTS : null;
+    const names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
+    if (components) {
+        for (let i = 0; i < names.length; i++) {
+            const room = typeof Game !== 'undefined' && Game.rooms && Game.rooms[names[i]];
+            if (!room || !room.memory) continue;
+            if (room.memory.producingBoost) markChainReagents(set, components, room.memory.producingBoost);
+            const labs = room.labs || [];
+            for (let l = 0; l < labs.length; l++) {
+                const mem = labs[l] && labs[l].memory;
+                if (!mem) continue;
+                if (mem.itemNeeded) set[mem.itemNeeded] = 1;
+                if (mem.neededBoost) set[mem.neededBoost] = 1;
+            }
+        }
+        try {
+            const gov = require('module.reactionGovernor');
+            for (let i = 0; i < names.length; i++) {
+                const boost = gov.assignedBoost(names[i]);
+                if (boost) markChainReagents(set, components, boost);
+            }
+        } catch (e) { /* no ledger */
+        }
+        try {
+            const siege = require('siegeReserve');
+            const hold = typeof Memory !== 'undefined' && Memory._boostHold;
+            const fresh = hold && hold.need && hold.room
+                && (now - (hold.tick || 0) < (siege.HOLD_TICKS || 3000));
+            if (fresh) {
+                let haveOf = null;
+                try {
+                    haveOf = require('termKeep').warehouseAmount;
+                } catch (e2) {
+                    haveOf = null;
+                }
+                const stage = typeof Game !== 'undefined' && Game.rooms && Game.rooms[hold.room];
+                for (const res in hold.need) {
+                    const need = hold.need[res] || 0;
+                    const have = stage && haveOf ? (haveOf(stage, res) || 0) : 0;
+                    if (need > 0 && have < need) markChainReagents(set, components, res);
+                }
+            }
+        } catch (e) { /* hold optional */
+        }
+    }
+    reserveSet = set;
+    const keys = Object.keys(set);
+    keys.sort();
+    reserveKey = keys.join(',');
+    return set;
+}
+
+function reservedInputKey() {
+    reservedInputSet();
+    return reserveKey;
+}
+
+function meltsGhodium(resource) {
+    if (!resource || typeof COMMODITIES === 'undefined') return false;
+    const melt = typeof RESOURCE_GHODIUM_MELT !== 'undefined' ? RESOURCE_GHODIUM_MELT : null;
+    if (melt && resource === melt) return true;
+    const def = COMMODITIES[resource];
+    if (!def || !def.components || !isCompressedCommodity(resource)) return false;
+    const g = typeof RESOURCE_GHODIUM !== 'undefined' ? RESOURCE_GHODIUM : 'G';
+    return !!def.components[g];
+}
+
+function productionHitsReserved(resource) {
+    if (!resource) return false;
+    if (typeof RESOURCE_ENERGY !== 'undefined' && resource === RESOURCE_ENERGY) return false;
+    if (typeof RESOURCE_BATTERY !== 'undefined' && resource === RESOURCE_BATTERY) return false;
+    const def = typeof COMMODITIES !== 'undefined' && COMMODITIES[resource];
+    if (def && def.components && factoryConsumesReserved(def.components, reservedInputSet())) return true;
+    if (!meltsGhodium(resource)) return false;
+    try {
+        return require('siegeReserve').nukerGhodiumMeltBlocked();
+    } catch (e) {
+        return false;
+    }
 }
 
 // Hungry dest for energy export. Never call dest.store / dest.energyState:
@@ -515,7 +608,7 @@ class FactoryControl {
             const st = room.storage ? room.storage.store.getUsedCapacity() : 0;
             const tm = room.terminal ? room.terminal.store.getUsedCapacity() : 0;
             const fc = factory.store.getUsedCapacity();
-            const invFp = `${st}|${tm}|${fc}|${FactoryControl.usableEnergyState(room)}|${Math.floor((room.rawEnergy || 0) / 2000)}`;
+            const invFp = `${st}|${tm}|${fc}|${FactoryControl.usableEnergyState(room)}|${Math.floor((room.rawEnergy || 0) / 2000)}|${reservedInputKey()}`;
             if (room._factoryNoRecipeFp !== invFp) {
                 const tDc = Game.cpu.getUsed();
                 this.decideProduction(room, factory, factoryLevel);
@@ -659,6 +752,11 @@ class FactoryControl {
                 log.i(`${roomLink(room.name)} stopping ${producing} — no energy surplus.`, 'FACTORY CONTROL:');
                 return true;
             }
+        }
+
+        if (productionHitsReserved(producing)) {
+            log.i(`${roomLink(room.name)} stopping ${producing} — a reaction or hold still needs an input.`, 'FACTORY CONTROL:');
+            return true;
         }
 
         const compressing = isCompressedCommodity(producing);
@@ -837,6 +935,11 @@ class FactoryControl {
         if (commodity.components[RESOURCE_ENERGY] && resource !== RESOURCE_ENERGY && resource !== RESOURCE_BATTERY) {
             if (!roomCanBurnSurplus(room)) return false;
         }
+
+        // A live cook, an assigned plan, or a boost hold keeps the mineral.
+        // Ghodium melt also waits while a nuker is under its G floor.
+        // The room picks the recipe up again once that demand is gone.
+        if (productionHitsReserved(resource)) return false;
 
         return Object.keys(commodity.components).every(component => {
             const required = commodity.components[component];

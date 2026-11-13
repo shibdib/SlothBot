@@ -473,13 +473,26 @@ Object.assign(TerminalControl.prototype, {
                 if (!this.allowEnergySell(terminal)) continue;
             }
 
+            // Feedstock for a live wave, and minerals a lab pipeline still
+            // needs, stay off the market. Owned dumps above already ran.
+            try {
+                if (require('siegeReserve').blockHealFeedSale(resourceType)) continue;
+            } catch (e) { /* sale gate optional */
+            }
+            let marketAmount = dumpAmount;
+            if (typeof this.empireLabPipelineReserve === 'function') {
+                const pipeline = this.empireLabPipelineReserve(resourceType) || 0;
+                if (pipeline > 0) marketAmount = Math.max(0, marketAmount - pipeline);
+            }
+            if (marketAmount < FIRE_SALE_MIN) continue;
+
             // 3) Profitable market sale.
-            const profitable = findBestBuyer(resourceType, dumpAmount);
-            if (profitable && handleSale(profitable, dumpAmount, resourceType, false)) return true;
+            const profitable = findBestBuyer(resourceType, marketAmount);
+            if (profitable && handleSale(profitable, marketAmount, resourceType, false)) return true;
 
             // 4) Fire sale — last resort.
             const anyBuyer = findAnyBuyer(resourceType);
-            if (anyBuyer && handleSale(anyBuyer, dumpAmount, resourceType, true)) return true;
+            if (anyBuyer && handleSale(anyBuyer, marketAmount, resourceType, true)) return true;
         }
         return false;
     }

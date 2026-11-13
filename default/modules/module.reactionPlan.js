@@ -851,6 +851,108 @@ function pickUnboostLab(labs, opts) {
  * Mineral dropped beside a lab (unboost refund). Energy is not a refund.
  * storeId is storage or the terminal — warehouse stock.
  */
+/**
+ * Reagents under `root`, not the product. A combat T3 is not feedstock.
+ * `set[resource] = 1` for every intermediate and base mineral in the chain.
+ */
+function markChainReagents(set, components, root) {
+    if (!set || !root || !components) return;
+    const seen = Object.create(null);
+    const stack = [root];
+    seen[root] = 1;
+    while (stack.length) {
+        const cur = stack.pop();
+        const parts = components[cur];
+        if (!parts) continue;
+        for (let i = 0; i < parts.length; i++) {
+            const part = parts[i];
+            if (!part || seen[part]) continue;
+            seen[part] = 1;
+            set[part] = 1;
+            stack.push(part);
+        }
+    }
+}
+
+/**
+ * True when `resource` is feedstock for a launch or staging room that is
+ * in a wave or short of a combat boost. Empire T3 above one wave does not
+ * clear this. The T3 product itself is not held.
+ * rooms: {role:'launch'|'staging', underWave, short:{boost:1}}
+ * roots: combat T3 names protected in full while `underWave` is set.
+ */
+function feedstockHeld(resource, rooms, components, roots) {
+    if (!resource || !components) return false;
+    const set = Object.create(null);
+    const list = rooms || [];
+    const waveRoots = roots || [];
+    for (let i = 0; i < list.length; i++) {
+        const room = list[i];
+        if (!room) continue;
+        if (room.role !== 'launch' && room.role !== 'staging') continue;
+        if (room.underWave) {
+            for (let r = 0; r < waveRoots.length; r++) {
+                markChainReagents(set, components, waveRoots[r]);
+            }
+        }
+        const short = room.short;
+        if (!short) continue;
+        for (const boost in short) {
+            if (short[boost]) markChainReagents(set, components, boost);
+        }
+    }
+    return !!set[resource];
+}
+
+/**
+ * A factory recipe eats a mineral or intermediate a live reaction, an
+ * assigned plan, or a boost hold still needs. Energy is not a feedstock.
+ */
+function factoryConsumesReserved(components, reserved) {
+    if (!components || !reserved) return false;
+    const energy = typeof RESOURCE_ENERGY !== 'undefined' ? RESOURCE_ENERGY : 'energy';
+    for (const key in components) {
+        if (key === energy || key === 'energy') continue;
+        if (!(components[key] > 0)) continue;
+        if (reserved[key]) return true;
+    }
+    return false;
+}
+
+// One lab batch for an empty nuker. The nuker holds 5000; labs refill
+// as the loose pile is hauled in, instead of cooking a combat stockpile.
+const NUKER_G_BATCH = 1000;
+
+/** Loose ghodium is under the small floor and a nuker still has space. */
+function nukerGhodiumShort(input) {
+    if (!input || !(input.unfilled > 0)) return false;
+    const batch = input.batch > 0 ? input.batch : NUKER_G_BATCH;
+    const floor = input.unfilled < batch ? input.unfilled : batch;
+    return (input.onHand || 0) < floor;
+}
+
+/**
+ * Cook G before a credit melt or an optional T3. Combat still open, a
+ * tight energy pile, or missing reagents return null so those labs stay
+ * on the combat chain.
+ */
+function nukerGhodiumTarget(input) {
+    if (!nukerGhodiumShort(input)) return null;
+    if (!input || input.combatOpen) return null;
+    if (!input.energyOk || !input.mineralOk) return null;
+    return input.ghodium || 'G';
+}
+
+/**
+ * A credit melt has to leave enough loose G to fill empty nukers.
+ * Surplus above that gap can still melt. The cook itself stays on the
+ * small batch floor.
+ */
+function nukerGhodiumMeltBlocked(input) {
+    if (!input || !(input.unfilled > 0)) return false;
+    return (input.onHand || 0) < input.unfilled;
+}
+
 function refundDropTask(drops, storeId) {
     if (!storeId || !drops) return null;
     for (let i = 0; i < drops.length; i++) {
@@ -908,4 +1010,11 @@ module.exports = {
     shouldUnboost,
     pickUnboostLab,
     refundDropTask,
+    markChainReagents,
+    feedstockHeld,
+    factoryConsumesReserved,
+    NUKER_G_BATCH,
+    nukerGhodiumShort,
+    nukerGhodiumTarget,
+    nukerGhodiumMeltBlocked,
 };
