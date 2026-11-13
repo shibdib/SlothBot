@@ -3,6 +3,7 @@
  */
 
 const profiler = require("tools.profiler");
+const lootValue = require('lootValue');
 
 class RoleCleaner {
     constructor(creep) {
@@ -109,6 +110,9 @@ function lootStoreStructures(room) {
     const out = [];
     if (room.storage) out.push(room.storage);
     if (room.terminal) out.push(room.terminal);
+    if (out.length > 1) {
+        out.sort((a, b) => lootValue.storeLootScore(b && b.store) - lootValue.storeLootScore(a && a.store));
+    }
     return out;
 }
 
