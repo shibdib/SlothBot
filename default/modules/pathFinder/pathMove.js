@@ -495,7 +495,9 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
     } else {
         const prevOff = pathState.pathOptions && pathState.pathOptions.offRoad;
         const prevIgnore = pathState.pathOptions && pathState.pathOptions.ignoreRoads;
-        if (prevOff !== (options.offRoad || undefined) || prevIgnore !== (options.ignoreRoads || undefined)) {
+        const prevAvoid = pathState.pathOptions && pathState.pathOptions.avoidHostiles;
+        if (prevOff !== (options.offRoad || undefined) || prevIgnore !== (options.ignoreRoads || undefined)
+            || prevAvoid !== (options.avoidHostiles || undefined)) {
             delete pathState.path;
             delete pathState.pathPos;
             pathState.pathPosTime = 0;
@@ -526,6 +528,17 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
         const rerouted = repathAroundCreeps(creep, heading, pathState, origin, target, options);
         if (rerouted) return rerouted;
         if (!pathState.path || !pathState.path.length) return rerouted;
+    }
+
+    // A threatened walk keeps its path, but not a step that has moved into
+    // armed range. One search every 8 ticks, not one per tick.
+    if (options.avoidHostiles && pathState && pathState.path && pathState.path.length
+        && (!pathState.avoidTick || Game.time - pathState.avoidTick >= 8)
+        && avoidHostileStep(creep, pathState)) {
+        pathState.avoidTick = Game.time;
+        delete pathState.path;
+        delete pathState.pathPos;
+        pathState.pathPosTime = 0;
     }
 
     // Execute existing path
@@ -598,6 +611,31 @@ function applySkAdvice(creep, pathInfo, advice) {
 
 const DIR_DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
 const DIR_DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+
+function avoidHostileStep(creep, pathState) {
+    if (!creep || !creep.pos || !creep.room || !pathState || !pathState.path) return false;
+    const dir = parseInt(pathState.path[0], 10);
+    const next = stepXY(creep.pos, dir);
+    if (!next) return false;
+    const list = creep.room.hostileCreeps;
+    if (!list || !list.length) return false;
+    for (let i = 0; i < list.length; i++) {
+        const hostile = list[i];
+        if (!hostile || !hostile.pos) continue;
+        let armed = false;
+        try {
+            armed = !!(hostile.hasActiveBodyparts
+                && (hostile.hasActiveBodyparts(ATTACK) || hostile.hasActiveBodyparts(RANGED_ATTACK)));
+        } catch (e) {
+            armed = true;
+        }
+        if (!armed) continue;
+        const dx = next.x > hostile.pos.x ? next.x - hostile.pos.x : hostile.pos.x - next.x;
+        const dy = next.y > hostile.pos.y ? next.y - hostile.pos.y : hostile.pos.y - next.y;
+        if ((dx > dy ? dx : dy) <= 3) return true;
+    }
+    return false;
+}
 
 function stepXY(pos, dir) {
     if (!pos || !dir) return null;
@@ -772,6 +810,7 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
         range: options.range,
         offRoad: options.offRoad || undefined,
         ignoreRoads: options.ignoreRoads || undefined,
+        avoidHostiles: options.avoidHostiles || undefined,
     };
     if (applyClaimRouting(creep, options, target)) {
         return false;

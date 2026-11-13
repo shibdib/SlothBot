@@ -369,7 +369,8 @@ function liveMatrixKey(roomName, creep, options) {
             if (!roomIsSkName(roomName, intel)) cap = Math.ceil(2 + (cap / 50) * 0.1);
         }
     }
-    return `${roomName}_${type}_${ignore}_${flee}_${skSelf}_${keeper}_${who}_${cap}_${flags.hasAttack ? 1 : 0}_${flags.hasRanged ? 1 : 0}_${options.tunnel ? 1 : 0}`;
+    const avoidH = options.avoidHostiles ? 1 : 0;
+    return `${roomName}_${type}_${ignore}_${flee}_${skSelf}_${keeper}_${who}_${cap}_${flags.hasAttack ? 1 : 0}_${flags.hasRanged ? 1 : 0}_${options.tunnel ? 1 : 0}_${avoidH}`;
 }
 
 function getMatrix(roomName, creep, options) {
@@ -396,8 +397,11 @@ function getMatrix(roomName, creep, options) {
             matrix = paintFastfillSeats(room, matrix, creep);
             const flags = creepMoveFlags(creep);
             const armedEnemies = armedHostileCreeps(room);
-            if (creep instanceof Creep && armedEnemies.length) {
-                if ((!flags.hasAttack && !flags.hasRanged) || options.flee) {
+            if (armedEnemies.length) {
+                const unarmedCreep = creep instanceof Creep && !flags.hasAttack && !flags.hasRanged;
+                // Power creeps are not Creeps, so a threatened renew or
+                // rampart walk opts in. Armed creeps still path through.
+                if (unarmedCreep || options.flee || options.avoidHostiles) {
                     matrix = addHostilesToMatrix(room, matrix);
                 }
             }

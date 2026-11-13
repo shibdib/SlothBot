@@ -4,6 +4,9 @@
 
 const {getShibMove, clearShibMove} = require('pathUtils');
 const {findYieldDirection, markMoveBlocked, isTileWalkable} = require('pathTraffic');
+const {pickOperatorRampart} = require('powerPlan');
+
+const SHELTER_TILE_TTL = 8;
 
 /**
  * Set the unit to idle-mode until recall tick
@@ -37,6 +40,13 @@ Object.defineProperty(PowerCreep.prototype, "idle", {
             delete heap.idleSet;
             return 0;
         }
+        // parkIdle runs before the role. Dropping idle lets operate-tower
+        // and operate-spawn run the same tick a fight starts.
+        if (creepThreatWake(this)) {
+            delete heap.idle;
+            delete heap.idleSet;
+            return 0;
+        }
         if (this.pos.isExit && this.pos.isExit()) {
             delete heap.idleSet;
             return 0;
@@ -54,19 +64,30 @@ Object.defineProperty(PowerCreep.prototype, "idle", {
             return heap.idle;
         }
 
-        if (!heap.idleSet) {
-            if (this.parkOffBunkerTraffic && this.parkOffBunkerTraffic(true)) {
-                return heap.idle;
+        const repark = creepShouldRepark(this);
+        if (!heap.idleSet || repark) {
+            let shelter = 'none';
+            try {
+                shelter = this.parkOnOwnedRampart() || 'none';
+            } catch (e) {
+                shelter = 'none';
             }
-            if (this.pos.checkForRoad && this.pos.checkForRoad()) {
+            if (shelter === 'move') return heap.idle;
+            if (shelter === 'stay') {
+                if (!repark) heap.idleSet = true;
+            } else if (this.parkOffBunkerTraffic && this.parkOffBunkerTraffic(true)) {
+                return heap.idle;
+            } else if (this.pos.checkForRoad && this.pos.checkForRoad()) {
                 const dir = findYieldDirection(this, null, {improve: true});
                 if (dir) {
                     this.move(dir);
                     markMoveBlocked(this);
                     return heap.idle;
                 }
+                heap.idleSet = true;
+            } else {
+                heap.idleSet = true;
             }
-            heap.idleSet = true;
         }
 
         this.say(_.sample([ICONS.wait23, ICONS.wait21, ICONS.wait19, ICONS.wait17, ICONS.wait13, ICONS.wait11, ICONS.wait7, ICONS.wait10, ICONS.wait3, ICONS.wait1]), true);
@@ -140,6 +161,200 @@ PowerCreep.prototype.idleFor = function (ticks = 0) {
 if (typeof Creep !== 'undefined' && Creep.prototype.parkOffBunkerTraffic) {
     PowerCreep.prototype.parkOffBunkerTraffic = Creep.prototype.parkOffBunkerTraffic;
 }
+
+function creepThreatWake(creep) {
+    try {
+        const room = creep.room;
+        if (!room || typeof INTEL === 'undefined' || !INTEL) return false;
+        const intel = INTEL[room.name];
+        return !!(intel && (intel.threatLevel || 0) >= 2);
+    } catch (e) {
+        return false;
+    }
+}
+
+function creepShouldRepark(creep) {
+    try {
+        const room = creep.room;
+        if (!room) return false;
+        if (creep.hitsMax && creep.hits < creep.hitsMax * 0.5) return true;
+        if (typeof INTEL === 'undefined' || !INTEL) return false;
+        const intel = INTEL[room.name];
+        return !!(intel && (intel.threatLevel || 0) >= 2);
+    } catch (e) {
+        return false;
+    }
+}
+
+function posKey(x, y) {
+    return x + ',' + y;
+}
+
+function markList(list, into) {
+    if (!list) return;
+    for (let i = 0; i < list.length; i++) {
+        const obj = list[i];
+        if (obj && obj.pos) into[posKey(obj.pos.x, obj.pos.y)] = 1;
+    }
+}
+
+function shelterHub(room) {
+    if (room.hub && room.hub.x != null) return room.hub;
+    if (room.storage && room.storage.pos) return room.storage.pos;
+    if (room.terminal && room.terminal.pos) return room.terminal.pos;
+    const spawns = room.spawns;
+    if (spawns && spawns.length && spawns[0] && spawns[0].pos) return spawns[0].pos;
+    return null;
+}
+
+function nearSpawnApron(room, x, y) {
+    const spawns = room.spawns || [];
+    for (let i = 0; i < spawns.length; i++) {
+        const spawn = spawns[i];
+        if (!spawn || !spawn.pos) continue;
+        const dx = spawn.pos.x > x ? spawn.pos.x - x : x - spawn.pos.x;
+        const dy = spawn.pos.y > y ? spawn.pos.y - y : y - spawn.pos.y;
+        if ((dx > dy ? dx : dy) <= 2) return true;
+    }
+    return false;
+}
+
+function shelterTiles(room) {
+    if (room._opTiles && room._opTilesTick > Game.time) return room._opTiles;
+    const blocked = Object.create(null);
+    const roads = Object.create(null);
+    const walls = Object.create(null);
+    markList(room.spawns, blocked);
+    markList(room.extensions, blocked);
+    markList(room.links, blocked);
+    markList(room.towers, blocked);
+    markList(room.labs, blocked);
+    markList(room.observer ? [room.observer] : null, blocked);
+    markList(room.nuker ? [room.nuker] : null, blocked);
+    markList(room.factory ? [room.factory] : null, blocked);
+    markList(room.powerSpawn ? [room.powerSpawn] : null, blocked);
+    if (room.storage) blocked[posKey(room.storage.pos.x, room.storage.pos.y)] = 1;
+    if (room.terminal) blocked[posKey(room.terminal.pos.x, room.terminal.pos.y)] = 1;
+    markList(room.constructedWalls, walls);
+    markList(room.roads, roads);
+    const hub = shelterHub(room);
+    const ramparts = room.ramparts || [];
+    const tiles = [];
+    for (let i = 0; i < ramparts.length; i++) {
+        const rampart = ramparts[i];
+        if (!rampart || !rampart.pos || !(rampart.hits > 0)) continue;
+        try {
+            if (!rampart.my) continue;
+        } catch (e) {
+            continue;
+        }
+        const x = rampart.pos.x;
+        const y = rampart.pos.y;
+        const key = posKey(x, y);
+        let wallLine = false;
+        for (let dy = -1; dy <= 1 && !wallLine; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                if (walls[posKey(x + dx, y + dy)]) {
+                    wallLine = true;
+                    break;
+                }
+            }
+        }
+        const hubBlock = !!(hub && Math.max(Math.abs(hub.x - x), Math.abs(hub.y - y)) <= 1);
+        tiles.push({
+            id: rampart.id,
+            x: x,
+            y: y,
+            hits: rampart.hits,
+            blocked: !!blocked[key],
+            edge: x <= 2 || y <= 2 || x >= 47 || y >= 47,
+            wallLine: wallLine,
+            road: !!roads[key],
+            apron: nearSpawnApron(room, x, y),
+            hubBlock: hubBlock,
+        });
+    }
+    room._opTiles = tiles;
+    room._opTilesTick = Game.time + SHELTER_TILE_TTL;
+    return tiles;
+}
+
+function occupiedKeys(room, selfId) {
+    const keys = Object.create(null);
+    const add = (list) => {
+        if (!list) return;
+        for (let i = 0; i < list.length; i++) {
+            const creep = list[i];
+            if (!creep || !creep.pos || creep.id === selfId) continue;
+            keys[posKey(creep.pos.x, creep.pos.y)] = 1;
+        }
+    };
+    try {
+        add(room.creeps);
+        add(room.powerCreeps);
+    } catch (e) { /* stand anyway */ }
+    return keys;
+}
+
+function hostileSpots(room) {
+    const list = room.hostileCreeps || [];
+    const out = [];
+    for (let i = 0; i < list.length; i++) {
+        const hostile = list[i];
+        if (hostile && hostile.pos) out.push({x: hostile.pos.x, y: hostile.pos.y});
+    }
+    return out;
+}
+
+function shelterGoal(room, selfId) {
+    const tiles = shelterTiles(room);
+    if (!tiles.length) return null;
+    const occ = occupiedKeys(room, selfId);
+    const list = [];
+    for (let i = 0; i < tiles.length; i++) {
+        const tile = tiles[i];
+        if (occ[posKey(tile.x, tile.y)]) {
+            list.push({
+                id: tile.id, x: tile.x, y: tile.y, hits: tile.hits, blocked: true,
+            });
+        } else {
+            list.push(tile);
+        }
+    }
+    return pickOperatorRampart(list, hostileSpots(room));
+}
+
+/**
+ * Idle, threatened, and damaged operators stand on an owned rampart.
+ * Interior tiles beat the wall line. Roads, the spawn apron, and the hub
+ * lose when another rampart is free. Returns 'move', 'stay', or 'none'.
+ */
+PowerCreep.prototype.parkOnOwnedRampart = function () {
+    try {
+        const room = this.room;
+        if (!room || !room.controller || !room.controller.my || !this.pos) return 'none';
+        let goal = shelterGoal(room, this.id);
+        if (goal && typeof Game.getObjectById === 'function' && !Game.getObjectById(goal.id)) {
+            room._opTilesTick = 0;
+            goal = shelterGoal(room, this.id);
+        }
+        if (!goal) return 'none';
+        if (this.pos.x === goal.x && this.pos.y === goal.y) return 'stay';
+        if (this.fatigue > 0) return 'move';
+        const opts = {range: 0};
+        try {
+            const intel = typeof INTEL !== 'undefined' && INTEL && INTEL[room.name];
+            if ((intel && (intel.threatLevel || 0) >= 2) || (room.hostileCreeps && room.hostileCreeps.length)) {
+                opts.avoidHostiles = true;
+            }
+        } catch (e) { /* walk without the hostile cost */ }
+        this.shibMove(new RoomPosition(goal.x, goal.y, room.name), opts);
+        return 'move';
+    } catch (e) {
+        return 'none';
+    }
+};
 
 /**
  * Spawned operators land on the power spawn. Step off so the tile can spawn

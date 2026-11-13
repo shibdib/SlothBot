@@ -72,6 +72,15 @@ function testRangedStaysAtRangeThree() {
     assert.strictEqual(station.stepOut, false);
 }
 
+function testWaveIsLowRisk() {
+    const walls = [{id: 'w', x: 40, y: 40}];
+    const far = hd.waveIsLowRisk([{id: 'civ', x: 5, y: 5, attack: 1}], walls, [{x: 40, y: 42}]);
+    assert.strictEqual(far, true, 'one distant attack part is a cleanup');
+    const gun = hd.waveIsLowRisk([{id: 'g', x: 20, y: 20, ranged: 4}], walls, []);
+    assert.strictEqual(gun, false, 'ranged invaders are not a cleanup');
+    assert.strictEqual(hd.waveIsLowRisk([], walls, []), false);
+}
+
 function testNoRampartAndLowRisk() {
     const defender = {id: 'melee', x: 20, y: 20, attack: 5, ranged: 0};
     const armed = hd.selectRampartStation(defender, [], [{id: 'a', x: 30, y: 20, attack: 6}], {});
@@ -281,6 +290,7 @@ function main() {
     testThreatBeatsNearestMelee();
     testRangedCoversTheCluster();
     testRangedStaysAtRangeThree();
+    testWaveIsLowRisk();
     testNoRampartAndLowRisk();
     testNeighborRambo();
     testExitCamp();
