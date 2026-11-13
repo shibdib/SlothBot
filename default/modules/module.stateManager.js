@@ -165,6 +165,11 @@ class StateManager {
         const spareIncome = income - expense;
         const flowSpare = spareIncome + militarySpawnExpense;
         const flowStressed = isFlowStressed(room, spareIncome, trend, roomSnap);
+        // This tick's write-off, after the bag roll. The ring average is the
+        // same lumps still sitting in the expense window. warBudget swaps
+        // the average for the tick so a death is not a 50-tick total.
+        const attritionBag = global.prevTickAttritionEnergyExpense;
+        const attritionRate = (attritionBag && attritionBag[room.name]) || 0;
 
         // Upgrader duty cycle = avg actual upgrade energy / avg theoretical WORK, both over
         // the same 50-tick window so a recent body resize doesn't skew the ratio. < 1 means
@@ -176,9 +181,16 @@ class StateManager {
 
         room.energyInfo = {
             income, expense, spareIncome, flowSpare, trend, upgraderDuty, flowStressed, militarySpawnExpense,
+            attritionRing: snap.attrition || 0,
+            attritionRate: attritionRate,
             upgrade: Math.round(roomSnap.upgrade),
             harvestPot: Math.round(snap.harvestPot || 0),
         };
+        // Latch 0-energy recovery after flow spare is known, every tick.
+        try {
+            require('module.energyGovernor').roomInEnergyRecovery(room);
+        } catch (e) { /* governor optional */
+        }
 
         const offset = energyTracker.roomSlot(room.name, 5);
         const diagDue = !room.energyDiag || (Game.time % 5 === offset);

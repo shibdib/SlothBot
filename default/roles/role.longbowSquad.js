@@ -2005,6 +2005,15 @@ class RoleLongbowSquad {
 
     tryHomeRenew(creep) {
         if (creep.memory.hasBoosted || creep.memory.boostAttempt || creep.memory.boosts) return false;
+        // Renewals use the lower military floor. A room that cannot spawn
+        // the next wave can still top off a body that is already paid for.
+        try {
+            if (!require('offensiveGate').militaryRenewAllowed(creep.room)) {
+                if (creep.memory.needsRenewal) creep.memory.needsRenewal = undefined;
+                return false;
+            }
+        } catch (e) { /* gate optional */
+        }
         // Assembled: boost. Idle spawns after the last pop must not pull the
         // wave onto the apron for a top-off that decays below target again.
         if (this.waveAssembled(creep)) {

@@ -1404,6 +1404,18 @@ function handleInvaderCore(room, remoteName) {
 
 function remoteCreepQueue(room) {
     if (typeof REMOTE_MINING !== 'undefined' && !REMOTE_MINING) return;
+    // Named 0-energy recovery does not replace the remote fleet. The
+    // 300-energy spawn cap below still hauls live miners while home rebuilds.
+    try {
+        if (require('module.energyGovernor').roomInEnergyRecovery(room)) {
+            clearRoomRoleQueue(room.name, 'remoteHarvester');
+            clearRoomRoleQueue(room.name, 'remoteHauler');
+            clearRoomRoleQueue(room.name, 'reserver');
+            clearRoomRoleQueue(room.name, 'remoteBuilder');
+            return;
+        }
+    } catch (e) { /* governor optional */
+    }
     // Recovery still hauls live miners. Skipping the whole queue left
     // E57s11 with remote pads full and rh0 while home rebuilt.
     if (roomInSpawnRecovery(room)) {
