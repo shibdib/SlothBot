@@ -746,26 +746,29 @@ function handleContestedRoom(room) {
         log.a(`${roomLink(room.name)} is no longer contesting ${roomLink(remoteName)} due to casualties.`, "LOCAL COMMAND:");
         intel.lastContest = Game.time;
         intel.contestingCount = 0;
+        spawnState.noteContestRecycle(room.name, remoteName);
         return spawnState.contestedRemotes[room.name] = undefined;
     }
-    if (intel.armedHostile && intel.armedHostile + CREEP_LIFE_TIME > Game.time) {
-        const flow = getFlowContext(room);
-        const canQuad = usableEnergyState(room) >= 2 && flow.flowHealthy && flow.spareIncome >= 8;
-        const waitFor = canQuad ? 4 : 2;
-        if (queueCreepIfNeeded({
-            room, role: 'longbowSquad', priority: PRIORITIES.remoteHarvester + 1,
-            numberNeeded: waitFor, destination: remoteName, misc: {waitFor: waitFor}
-        })) {
-            if (!intel.contestingCount) intel.contestingCount = 1;
-            else intel.contestingCount++;
-        }
-    } else {
-        if (queueCreepIfNeeded({
-            room, role: 'longbow', priority: PRIORITIES.remoteHarvester + 1,
-            numberNeeded: 1, destination: remoteName
-        })) {
-            if (!intel.contestingCount) intel.contestingCount = 1;
-            else intel.contestingCount++;
+    // A recycle or abort already spent this remote. Do not queue another body
+    // until the cooldown. Reservation still runs when the armed window is over.
+    if (!spawnState.contestRequeueBlocked(room.name, remoteName)) {
+        if (intel.armedHostile && intel.armedHostile + CREEP_LIFE_TIME > Game.time) {
+            const flow = getFlowContext(room);
+            const canQuad = usableEnergyState(room) >= 2 && flow.flowHealthy && flow.spareIncome >= 8;
+            const waitFor = canQuad ? 4 : 2;
+            // No targetRooms entry. The operation is what keeps the squad from
+            // recycling at home. contestingCount moves when the body spawns.
+            queueCreepIfNeeded({
+                room, role: 'longbowSquad', priority: PRIORITIES.remoteHarvester + 1,
+                numberNeeded: waitFor, destination: remoteName,
+                operation: 'contestRemote',
+                misc: {waitFor: waitFor}
+            });
+        } else {
+            queueCreepIfNeeded({
+                room, role: 'longbow', priority: PRIORITIES.remoteHarvester + 1,
+                numberNeeded: 1, destination: remoteName
+            });
         }
     }
     if (!intel.armedHostile || intel.armedHostile + CREEP_LIFE_TIME < Game.time) {

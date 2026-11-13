@@ -555,6 +555,10 @@ expensive operations in frequently called code.
 - `room.memory._brCreep` / `creep.memory.breachLoad` — the carry creep
   loading storage onto the terminal while `breachEvac` is set and no hub
   manager is alive. The hub manager does that load itself when it is up.
+- `room.memory._crc` — remote name → tick. Set when a contested-remote
+  `longbowSquad` (`operation: 'contestRemote'`) recycles or the contest
+  aborts on casualties. That colony does not queue another body for the
+  remote until the tick. 1500 ticks. Expired entries are deleted.
 - `room.memory._smCreep` / `creep.memory.safeModeJob` — one carry creep is
   walking ghodium to the controller until `safeModeAvailable` is 2.
   `creep.memory.safemodeCheck` is set with the job so the one-tick remote
@@ -1255,6 +1259,14 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   cached intel portal when it is not decaying soon and the landing is
   safe; the route cache itself stays the highway walk.
   `test/pathing-vacate-push-harness.js`.
+- **2026-11-13** — Contested remotes. A `longbowSquad` queued for a contested
+  remote is `operation: 'contestRemote'`. While that colony still lists the
+  remote on `spawnState.contestedRemotes`, or `INTEL[dest].armedHostile` is
+  inside a creep lifetime, the squad stays instead of recycling at home and
+  being queued again. `contestingCount` increments when the body spawns.
+  A recycle or casualty abort waits 1500 ticks (`room.memory._crc`) before
+  the same colony queues that remote again. Siege ops are unchanged.
+  `test/contest-remote-harness.js`.
 
 ---
 

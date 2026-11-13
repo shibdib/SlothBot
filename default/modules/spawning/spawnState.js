@@ -9,6 +9,72 @@ const GLOBAL_QUEUE_FULL_SCAN_INTERVAL = 50;
 const ESSENTIAL_INTERVAL = 10;
 const MISC_INTERVAL = 12;
 const REMOTE_INTERVAL = 5;
+// One creep lifetime. A recycled or aborted contest does not re-queue inside it.
+const CONTEST_REQUEUE_TICKS = 1500;
+const contestedRemotes = {};
+
+function creepLifeTime() {
+    return (typeof CREEP_LIFE_TIME === 'number' && CREEP_LIFE_TIME > 0) ? CREEP_LIFE_TIME : 1500;
+}
+
+// A contested remote is not a targetRooms op. It is live while this colony
+// still has it, or armed hostiles were seen within a creep lifetime.
+function contestDestLive(colony, dest) {
+    if (!dest) return false;
+    if (colony && contestedRemotes[colony] === dest) return true;
+    const intel = typeof INTEL !== 'undefined' && INTEL && INTEL[dest];
+    return !!(intel && intel.armedHostile && intel.armedHostile + creepLifeTime() > Game.time);
+}
+
+function sweepContestBook(colony) {
+    const mem = Memory.rooms[colony];
+    const book = mem && mem._crc;
+    if (!book || typeof book !== 'object') return null;
+    for (const key in book) {
+        if (!(book[key] > Game.time)) delete book[key];
+    }
+    if (!Object.keys(book).length) {
+        delete mem._crc;
+        return null;
+    }
+    return book;
+}
+
+function contestRequeueBlocked(colony, dest) {
+    if (!colony || !dest) return false;
+    if (typeof Memory === 'undefined' || !Memory || !Memory.rooms || !Memory.rooms[colony]) return false;
+    const book = sweepContestBook(colony);
+    return !!(book && book[dest] > Game.time);
+}
+
+function noteContestRecycle(colony, dest) {
+    if (!colony || !dest) return;
+    if (typeof Memory === 'undefined' || !Memory || !Memory.rooms || !Memory.rooms[colony]) return;
+    const mem = Memory.rooms[colony];
+    if (!mem._crc || typeof mem._crc !== 'object') mem._crc = {};
+    const until = Game.time + CONTEST_REQUEUE_TICKS;
+    if (!(mem._crc[dest] >= until)) mem._crc[dest] = until;
+    for (const key in mem._crc) {
+        if (key !== dest && !(mem._crc[key] > Game.time)) delete mem._crc[key];
+    }
+}
+
+// Casualties are bodies that spawned, not queue writes that recycled at home.
+function noteContestSpawn(dest) {
+    if (!dest || typeof INTEL === 'undefined' || !INTEL || !INTEL[dest]) return false;
+    const intel = INTEL[dest];
+    if (!intel.contestingCount) intel.contestingCount = 1;
+    else intel.contestingCount++;
+    return true;
+}
+
+function noteContestBody(colony, role, operation, destination) {
+    if (!destination) return false;
+    const squad = operation === 'contestRemote';
+    const solo = role === 'longbow' && !operation && contestedRemotes[colony] === destination;
+    if (!squad && !solo) return false;
+    return noteContestSpawn(destination);
+}
 
 function roomThrottleOffset(roomName) {
     if (!roomName) return 0;
@@ -50,10 +116,16 @@ module.exports = {
     remoteTick: {},
     lastRemoteRefresh: {},
     lastRemotePrune: {},
-    contestedRemotes: {},
+    contestedRemotes,
     blockedRemotes: {},
     lastGlobalOpSignature: '',
     waveHud: {},
+    CONTEST_REQUEUE_TICKS,
+    contestDestLive,
+    contestRequeueBlocked,
+    noteContestRecycle,
+    noteContestSpawn,
+    noteContestBody,
     throttleDue,
     throttleReady,
 };

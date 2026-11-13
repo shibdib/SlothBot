@@ -473,6 +473,7 @@ function spawnQueuedCreep(room, availableSpawn, queuedBuild, body) {
         if (neededBoosts || (misc && misc.boosts)) {
             preReserveBoostLab(availableSpawn.room, name, neededBoosts, body, role, misc, operation);
         }
+        spawnState.noteContestBody(availableSpawn.room.name, role, operation, destination);
         spawnState.lastBuilt[availableSpawn.room.name] = Game.time;
         if (!queuedBuild.operation) log.d(`${availableSpawn.room.name} Spawning a ${role}`);
         return OK;
