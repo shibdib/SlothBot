@@ -119,6 +119,16 @@ energy (batteries when the fee is steep). That room scales upgraders off inbound
 terminal exists. While any owned room is below RCL 8 and rolling CPU is above 80% of the limit, expansion holds the
 next claim. Unused GCL may convert a 2-source own remote (score penalty vs greenfield).
 
+**Pre-terminal support** is a job, not a role: `Memory._preTerm`. An owned room at RCL 1–6 with no working
+terminal is sponsored by one nearby healthy RCL 7–8 parent (linear distance at most 8, a cached path at
+most 10 crossings, not in `Memory._energyRecovery`, not under siege, not low on energy). That parent
+spawns cross-room haulers into the young room's storage, containers, or workers, and boosted workers when
+it holds surplus carry, build, and move compounds. Haulers and workers pause while `Memory._energyGov` is
+off, rolling CPU is above 90% of the limit, or the bucket is under 5000. A pre-terminal room that is short
+of its tower cap or a rampart gets longbows from that parent while hostiles or a decaying threat are up.
+Haulers, workers, and those guards stop once the terminal is up, and `planFunnelEnergy` feeds the room
+from there.
+
 **How stock is supposed to move**
 
 1. Frontier/outpost keep only what they are using. Extra bars and idle boosts load into the terminal and ship.
@@ -464,6 +474,15 @@ expensive operations in frequently called code.
   4-body wave). The wave is queued only when that room holds them. A second
   destination waits until the hold is 3000 ticks old. Cleared when the siege
   aborts. `getRoomKeepAmount` raises that room's keep so the terminal pulls.
+  A fresh hold is the fast lane that may send combat T3 below a launch room's
+  working stock. It is not the only lane: surplus above two waves is exportable
+  anyway. The staging room (hold room, or a room-denial / stronghold
+  `assignedRoom`) also keeps that two-wave stock when it is not a launch pad.
+- `room.memory.labProductionWaiting` — `{boost, since, until}` while a chosen
+  cook is waiting on reagents. `itemNeeded` is written before those reagents
+  are in the room. The target is not flipped until `until` (one terminal
+  send, 20 ticks unless `TERMINAL_COOLDOWN` is set). Cleared when the inputs
+  arrive or a different cook starts.
 - `INTEL[room].denialUntil` / `denialStep` / `denialWhy` — tick the no-wave
   abort may be retried, the delay used last time (1500, then double, cap
   24000), and why (`losses`, `stall` = no launch in 3000 ticks, `body` = 20
@@ -1140,6 +1159,14 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   `fastFiller` creeps (1 MOVE) stand on `plan.anchors.seats`. Haulers skip
   extensions those seats already cover. If the footprint hits a wall, the
   room falls back to bunker, then dynamic.
+- **2026-11-13** — Labs phase 1. Launch rooms export combat T3 above two
+  waves (plus a live boost reservation) instead of locking it behind the
+  50k–100k keep. A fresh siege hold can still send below that stock. Lab
+  priority follows the staging room: a dry spawn room keeps XLHO2, or LHO2
+  when that reagent has to be cooked first, ahead of XGH2O even when the
+  empire already holds a wave. A siege hold or hostiles leads with combat
+  boosts. A chosen cook writes reagent demand before the inputs are local
+  and keeps that target for one terminal send. `test/labs-phase1-harness.js`.
 - **2026-11-13** — Energy phase 4. Named recovery lives in
   `Memory._energyRecovery`. A room enters at usable energy 0 or with
   storage under the 25k lab reserve, and leaves only once usable energy
@@ -1179,6 +1206,13 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   room in energy recovery, without boosts, or that already sent the creep.
   Exit campers get a picket that holds if the edge is a swarm. A CLAIM creep
   within 5 of an open controller activates safe mode. `test/home-defense-harness.js`.
+- **2026-11-13** — Pre-terminal support. A healthy RCL 7–8 parent sponsors an
+  owned RCL 1–6 room that has no terminal: cross-room haulers, optional
+  boosted workers, and a longbow while towers are short and hostiles or a
+  decaying threat are present. Haulers and workers pause in energy recovery,
+  while `Memory._energyGov` is off, or when CPU or the bucket is tight. The
+  crew stops once the terminal is up and `planFunnelEnergy` can feed the
+  room. `Memory._preTerm`. `test/pre-terminal-support-harness.js`.
 
 ---
 

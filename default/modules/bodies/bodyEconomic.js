@@ -708,6 +708,15 @@ function planShuttleForSource(room, source, flow = {}) {
     };
 }
 
+function buildPreHauler(gen) {
+    // Off-road 1:1. The road half-move is the parent's bunker, not the
+    // highway between it and a room that has no terminal yet.
+    const unit = BODYPART_COST[CARRY] + BODYPART_COST[MOVE];
+    let carry = Math.floor((gen.energyAmount || 0) / unit) || 1;
+    if (carry > 25) carry = 25;
+    return {carry: carry};
+}
+
 function buildHauler(gen) {
     const roadsBuilt = colonyRoadsBuilt(gen.room.name);
     let carry = Math.floor(gen.energyAmount / (BODYPART_COST[CARRY] + (roadsBuilt ? BODYPART_COST[MOVE] * 0.5 : BODYPART_COST[MOVE]))) || 1;
@@ -846,6 +855,7 @@ const builders = {
         return {carry, halfMove};
     },
     hauler: buildHauler,
+    preHauler: buildPreHauler,
     hubManager(gen) {
         const energy = (gen.room && gen.room.energyCapacityAvailable) || gen.energyAmount || 0;
         return {carry: hubManagerCarry(energy), move: 0};
