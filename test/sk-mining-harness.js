@@ -303,7 +303,8 @@ const pack = [{owner: 'Invader', attack: 40, ranged: 10, heal: 20}];
 assert(remote.guardCombatDecision(pack, 3000, 3000) === 'leave', 'an invader pack the guard cannot beat is left');
 const player = [{owner: 'Someone', attack: 1, ranged: 0, heal: 0}];
 assert(remote.guardCombatDecision(player, 3000, 3000) === 'leave', 'a player squad is left');
-assert(remote.skGuardReplaceLead(50, 80) === 230, 'replacement lead is body spawn time plus travel');
+assert(remote.skGuardReplaceLead(50, 80, 100) === 270, 'lead is spawn time plus a sane walk plus a small margin');
+assert(remote.skGuardReplaceLead(50, 950, 100) === 290, 'an age of 950 is not travel; the hop estimate caps the lead');
 global.INTEL.E25N24.skTravel = 90;
 assert(remote.skMeasuredTravel('E25N24') === 90, 'measured travel is stored on the room');
 
@@ -341,6 +342,68 @@ assert(remote.skCoreCivilianAction() === 'flee', 'an invader core sends civilian
 global.Game.time = 30200;
 global.INTEL.E24N24 = {name: 'E24N24', sk: true};
 assert(remote.skRoomPickable(home, 'E24N24') === true, 'an unscored adjacent SK can still take the first guard');
+
+// E34S16 is the live miss: a camped guard with ~550 TTL must not look expired,
+// a spawning or queued body is the one replacement, and one normal pre-spawn still happens.
+const hop = 100;
+const guardRoom = 'E34S16';
+global.Game.time = 30300;
+global.INTEL[guardRoom] = {name: guardRoom, sk: true, sources: 3, skTravel: 950};
+const camped = {
+    memory: {role: 'SKAttacker', destination: guardRoom, arrived: true, skTravel: 950},
+    ticksToLive: 550,
+};
+assert(remote.noteSkArrival(camped) === 950, 'an already-arrived guard does not rewrite travel from its age');
+assert(camped.memory.skTravel === 950, 'the creep keeps the sample it already stored');
+assert(remote.skMeasuredTravel(guardRoom) === 0, 'a 950-tick sample is dropped');
+assert(global.INTEL[guardRoom].skTravel === undefined, 'the bad room sample is cleared');
+assert(remote.skShouldPrespawn('SKAttacker', guardRoom, 550, 50, hop) === false,
+    'a camped guard with 550 TTL does not pre-spawn');
+
+const arrival = {memory: {role: 'SKAttacker', destination: guardRoom}, ticksToLive: 1420};
+assert(remote.noteSkArrival(arrival) === 80, 'first arrival records the walk, not a later age');
+assert(arrival.memory.arrived === true && arrival.memory.skTravel === 80, 'arrival is marked and stored');
+assert(global.INTEL[guardRoom].skTravel === 80, 'the room keeps the first-arrival sample');
+const aged = {memory: {role: 'SKAttacker', destination: guardRoom}, ticksToLive: 550};
+assert(remote.noteSkArrival(aged) === 0, 'a camped guard with no arrival flag still refuses an age of 950');
+assert(!aged.memory.skTravel, 'the refused sample is not stored');
+
+global.Game.creeps = {
+    ska8390: {
+        my: true,
+        spawning: false,
+        ticksToLive: 200,
+        memory: {role: 'SKAttacker', destination: guardRoom},
+    },
+};
+global.CREEP_QUEUES = {};
+assert(remote.skShouldPrespawn('SKAttacker', guardRoom, 200, 50, hop) === true,
+    'one replacement starts when TTL is inside spawn plus the walk');
+global.Game.creeps.ska8251 = {
+    my: true,
+    spawning: true,
+    memory: {role: 'SKAttacker', destination: guardRoom},
+};
+assert(remote.skReplacementInFlight('SKAttacker', guardRoom) === true, 'a spawning body is already in flight');
+assert(remote.skShouldPrespawn('SKAttacker', guardRoom, 200, 50, hop) === false,
+    'a spawning replacement blocks a second body');
+delete global.Game.creeps.ska8251;
+global.CREEP_QUEUES.E34S17 = {
+    ska: {role: 'SKAttacker', destination: guardRoom},
+};
+assert(remote.skReplacementInFlight('SKAttacker', guardRoom) === true, 'a queued body is already in flight');
+assert(remote.skShouldPrespawn('SKAttacker', guardRoom, 200, 50, hop) === false,
+    'a queued replacement blocks a second body');
+global.CREEP_QUEUES = {};
+global.Game.creeps = {
+    skaFollower: {
+        my: true,
+        spawning: true,
+        memory: {role: 'invaderKillerSk', destination: guardRoom},
+    },
+};
+assert(remote.skShouldPrespawn('invaderKillerSk', guardRoom, 200, 50, hop) === false,
+    'a spawning invader follower blocks its own second body');
 
 if (failed) {
     console.error(failed + ' failed');

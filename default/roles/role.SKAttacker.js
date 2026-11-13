@@ -117,12 +117,10 @@ class RoleSKAttacker {
     }
 
     noteTravel() {
-        if (this.creep.memory.skTravel) return;
-        const spent = CREEP_LIFE_TIME - (this.creep.ticksToLive || 0);
-        if (!(spent > 0)) return;
-        this.creep.memory.skTravel = spent;
-        const intel = INTEL[this.creep.memory.destination];
-        if (intel) intel.skTravel = spent;
+        // Only the tick we first step into the room. A guard that is already
+        // arrived keeps its age off INTEL.skTravel.
+        if (this.creep.memory.skTravel || this.creep.memory.arrived) return;
+        remoteMining.noteSkArrival(this.creep);
     }
 
     partsIn(room) {

@@ -327,17 +327,19 @@ function replacementLeadTime(role, bodyLen, origin, destination) {
     // Same-room 0-MOVE: spawn + tow to the pad while the incumbent still
     // harvests. 50 ticks missed the truck when it was across the bunker.
     if (role === 'stationaryHarvester') return spawnTime + 120;
-    // The keeper guard is pre-spawned for its measured walk plus body spawn
-    // time, so the replacement arrives as the live one dies.
-    if (role === 'SKAttacker') {
-        let travel = (replacementHops(origin, destination) + 1) * TICKS_PER_ROOM;
+    // Keeper guard and its ranged follower. Lead is spawn time plus the
+    // walk, plus a small margin. A sample longer than that walk is ignored.
+    if (role === 'SKAttacker' || role === 'invaderKillerSk') {
+        const hopTravel = (replacementHops(origin, destination) + 1) * TICKS_PER_ROOM;
         try {
             const mining = require('remoteMining');
-            const measured = mining.skMeasuredTravel(destination);
-            if (measured > 0) travel = measured;
-            return mining.skGuardReplaceLead(bodyLen || mining.SK_GUARD_BODY_PARTS, travel);
+            return mining.skGuardReplaceLead(
+                bodyLen || mining.SK_GUARD_BODY_PARTS,
+                mining.skMeasuredTravel(destination),
+                hopTravel
+            );
         } catch (e) {
-            return spawnTime + travel;
+            return spawnTime + hopTravel + 40;
         }
     }
     // +1 hop: walk from spawn to the colony exit (linear distance ignores that).
@@ -356,6 +358,14 @@ function creepExpiringSoon(room = undefined, role, destination = undefined, oper
 
     const data = CREEP_COUNT_CACHE.counts[key];
     if (!data || data.count <= 0 || data.minTTL === Infinity) return false;
+
+    // A spawning body has no TTL, so minTTL stays on the camped guard.
+    // A queued body is not in the count yet. Either one is the replacement.
+    if ((role === 'SKAttacker' || role === 'invaderKillerSk') && destination) {
+        try {
+            if (require('remoteMining').skReplacementInFlight(role, destination)) return false;
+        } catch (e) { /* keep the TTL check */ }
+    }
 
     let ttl = data.minTTL;
     let bodyLen = data.bodyLen;
