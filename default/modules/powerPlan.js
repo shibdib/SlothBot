@@ -72,16 +72,132 @@ function shouldGenerateOps(carried, capacity, roomOps, powerCount) {
     return true;
 }
 
+// OPERATE_POWER spends 200 ops. A player fight keeps that on the creep so
+// OPERATE_TOWER (10) and OPERATE_SPAWN (100) still have a reserve.
+const OPS_THREAT_RESERVE = 200;
+const SHELTER_HIT_RATIO = 0.5;
+
+function threatDefense(level) {
+    return (level || 0) >= 3;
+}
+
+/**
+ * OPERATE_TOWER. Threat 3+ is a player. Threat 2 is invaders, and a
+ * low-risk cleanup does not spend the ops. Below that, towers are enough.
+ */
+function operateTowerFires(threatLevel, lowRisk) {
+    const level = threatLevel || 0;
+    if (level >= 3) return true;
+    if (level === 2) return !lowRisk;
+    return false;
+}
+
+/**
+ * Stop wandering. Invaders and worse, or a power creep under half hits.
+ * Idle parking is separate and always prefers a rampart.
+ */
+function operatorHoldsRampart(threatLevel, hits, hitsMax) {
+    if ((threatLevel || 0) >= 2) return true;
+    if (hitsMax > 0 && hits < hitsMax * SHELTER_HIT_RATIO) return true;
+    return false;
+}
+
+function opsWithdrawAmount(carried, capacity, reserve) {
+    const have = carried > 0 ? carried : 0;
+    const cap = capacity > 0 ? capacity : 0;
+    const want = reserve > 0 ? reserve : OPS_THREAT_RESERVE;
+    const goal = cap > 0 ? Math.min(want, cap) : want;
+    if (have >= goal) return 0;
+    return goal - have;
+}
+
+function tileEdgeDist(tile) {
+    return Math.min(tile.x, tile.y, 49 - tile.x, 49 - tile.y);
+}
+
+function hostileNear(tile, foes) {
+    for (let i = 0; i < foes.length; i++) {
+        const foe = foes[i];
+        if (!foe) continue;
+        const dx = tile.x > foe.x ? tile.x - foe.x : foe.x - tile.x;
+        const dy = tile.y > foe.y ? tile.y - foe.y : foe.y - tile.y;
+        if ((dx > dy ? dx : dy) <= 3) return true;
+    }
+    return false;
+}
+
+function rampartScore(tile, danger) {
+    let score = tileEdgeDist(tile) * 4;
+    const hits = tile.hits || 0;
+    score += hits >= 4000000 ? 40 : Math.floor(hits / 100000);
+    if (tile.edge) score -= 500;
+    if (tile.wallLine) score -= 400;
+    if (tile.road) score -= 220;
+    if (tile.apron) score -= 260;
+    if (tile.hubBlock) score -= 180;
+    if (danger) score -= 800;
+    return score;
+}
+
+function betterRampart(score, tile, bestScore, best) {
+    if (!best) return true;
+    if (score !== bestScore) return score > bestScore;
+    const hits = tile.hits || 0;
+    const other = best.hits || 0;
+    if (hits !== other) return hits > other;
+    const id = tile.id == null ? '' : String(tile.id);
+    const bestId = best.id == null ? '' : String(best.id);
+    return id < bestId;
+}
+
+/**
+ * Stand tile for an operator. Interior owned ramparts beat the wall line,
+ * the map edge, roads, the spawn apron, and the hub. A hostile within
+ * range 3 loses when any quieter rampart exists.
+ * tiles: {id, x, y, hits, blocked, edge, wallLine, road, apron, hubBlock}
+ */
+function pickOperatorRampart(tiles, hostiles) {
+    const list = tiles || [];
+    const foes = hostiles || [];
+    let best = null;
+    let bestScore = -Infinity;
+    let safe = null;
+    let safeScore = -Infinity;
+    for (let i = 0; i < list.length; i++) {
+        const tile = list[i];
+        if (!tile || tile.blocked || !(tile.hits > 0)) continue;
+        if (tile.x == null || tile.y == null) continue;
+        const danger = hostileNear(tile, foes);
+        const score = rampartScore(tile, danger);
+        if (betterRampart(score, tile, bestScore, best)) {
+            best = tile;
+            bestScore = score;
+        }
+        if (!danger && betterRampart(score, tile, safeScore, safe)) {
+            safe = tile;
+            safeScore = score;
+        }
+    }
+    return safe || best;
+}
+
 module.exports = {
     POWER_FRESH_RANGE,
     POWER_FAR_MIN_AMOUNT,
     OPS_DEPOSIT_RATIO,
     OPS_KEEP_RATIO,
     OPS_ROOM_RESERVE,
+    OPS_THREAT_RESERVE,
+    SHELTER_HIT_RATIO,
     planPowerAttackers,
     farBankTooSmall,
     haulersDue,
     shouldDepositOps,
     opsDepositAmount,
     shouldGenerateOps,
+    threatDefense,
+    operateTowerFires,
+    operatorHoldsRampart,
+    opsWithdrawAmount,
+    pickOperatorRampart,
 };

@@ -161,9 +161,16 @@ fifth role.
   energy at the operating target (`usableEnergyState >= 2`). Unbuffed spawns do not process as a fallback while an
   `OPERATE_POWER` station exists. Then one operator per **launch** room (`OPERATE_SPAWN`).
   Extra existing ecos regen leftover rooms. Labs after spawn/power coverage. Factory only for an uncovered factory
-  level. Operators deposit ops at 90% carry (keep half) and stop `GENERATE_OPS`
+  level.   Operators deposit ops at 90% carry (keep half) and stop `GENERATE_OPS`
   once the room holds 2000 and the creep is half full, so the terminal walk does
-  not drop spawn, power, and source buffs.
+  not drop spawn, power, and source buffs. `OPERATE_TOWER` follows live
+  `threatLevel`: 3 or higher always, 2 only when the invaders are not a
+  low-risk cleanup (`waveIsLowRisk`). At 3 or higher the operator stops
+  depositing ops, withdraws up to a 200 carry reserve, and does not spend
+  200 on `OPERATE_POWER`. `OPERATE_SPAWN` still runs. Idle, threatened
+  (level 2+), or under half hits, the operator stands on an owned rampart,
+  preferring an interior tile off the wall line, roads, the spawn apron,
+  and hostile range 3. A threatened renew paths around armed hostiles.
 
 A fifth role would overlap these four and make keep/spawn/routing branch on two flags for the same room. If a room is
 misbehaving, force its role or fix the keep/routing rules — do not invent a new type.
@@ -1421,6 +1428,14 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   + 1 heal, 4 CLAIM). Spawn still goes through the offensive gate, the energy
   governor, the readiness floor, and one offensive spawn per room. Totals
   live on `Memory._rpress` and `op.rp`. `test/remote-pressure-harness.js`.
+- **2026-11-13** — Operator defense. `OPERATE_TOWER` no longer waits on
+  `responseNeeded`. It fires at threat 3+ and at threat 2 unless
+  `waveIsLowRisk` says the invaders are a cleanup. A player fight keeps
+  ops on the creep (withdraw toward 200, no deposit, no `OPERATE_POWER`)
+  and still buffs spawns. Idle, threatened, or badly damaged operators
+  park on an interior owned rampart, off the wall line and bunker traffic
+  when another tile is free, and out of hostile range 3 when one is.
+  Renew under threat avoids the armed disk. `test/powerPlan.test.js`.
 
 ---
 

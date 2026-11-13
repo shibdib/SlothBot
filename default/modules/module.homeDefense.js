@@ -167,6 +167,11 @@ function lowRiskCleanup(scored) {
     return true;
 }
 
+/** Same cleanup rule the defender uses, scored against the rampart line. */
+function waveIsLowRisk(hostiles, ramparts, cores) {
+    return lowRiskCleanup(scoreAll(hostiles, ramparts, cores));
+}
+
 function rampartById(ramparts, id) {
     if (!id) return null;
     for (let i = 0; i < ramparts.length; i++) {
@@ -648,6 +653,7 @@ module.exports = {
     BOOST_STOCK,
     combatThreat,
     scoreHostile,
+    waveIsLowRisk,
     selectRampartStation,
     neighborRamboPlan,
     exitCampPlan,
