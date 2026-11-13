@@ -633,7 +633,36 @@ function closestByRange(fromPos, list) {
     return best;
 }
 
+let homeDefenseMod;
+function defenderHomeDefense() {
+    if (homeDefenseMod !== undefined) return homeDefenseMod;
+    try {
+        homeDefenseMod = require('module.homeDefense');
+    } catch (e) {
+        homeDefenseMod = null;
+    }
+    return homeDefenseMod;
+}
+
 function selectStickyFightingRampart(creep, target) {
+    // Home defenders station on the highest threat, not the nearest open rampart.
+    if (creep.memory && creep.memory.role === 'defender' && isOwnedCombatRoom(creep.room)) {
+        const home = defenderHomeDefense();
+        if (home && home.stationForCreep) {
+            try {
+                const station = home.stationForCreep(creep);
+                if (station) {
+                    if (station.stepOut || !station.rampart) {
+                        if (creep.memory.assignedRampart) delete creep.memory.assignedRampart;
+                        return null;
+                    }
+                    creep.memory.assignedRampart = station.rampart.id;
+                    return station.rampart;
+                }
+            } catch (e) { /* keep the nearest-rampart fallback */ }
+        }
+    }
+
     const range = creep.hasActiveBodyparts(RANGED_ATTACK) ? 3 : 1;
     const meleeOnly = creep.hasActiveBodyparts(ATTACK) && !creep.hasActiveBodyparts(RANGED_ATTACK);
     const assigned = creep.memory.assignedRampart ? Game.getObjectById(creep.memory.assignedRampart) : null;

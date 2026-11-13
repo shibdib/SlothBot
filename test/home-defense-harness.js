@@ -1,0 +1,291 @@
+/*
+ * Home defense decisions. No Screeps VM.
+ * Run: node test/home-defense-harness.js
+ */
+'use strict';
+
+const assert = require('assert');
+const path = require('path');
+
+const hd = require(path.join(__dirname, '../default/modules/module.homeDefense.js'));
+
+function testThreatBeatsNearestMelee() {
+    const defender = {id: 'melee', x: 10, y: 20, attack: 10, ranged: 0};
+    const ramparts = [
+        {id: 'near', x: 11, y: 20},
+        {id: 'breach', x: 40, y: 20},
+    ];
+    const hostiles = [
+        {id: 'weak', x: 12, y: 20, attack: 1},
+        {id: 'strong', x: 41, y: 20, attack: 15, attackBoost: 4, heal: 8, healBoost: 4, boosted: true},
+    ];
+    const scored = hostiles.map(h => hd.scoreHostile(h, ramparts, [{x: 25, y: 25}]));
+    const strong = scored.find(h => h.id === 'strong');
+    const weak = scored.find(h => h.id === 'weak');
+    assert.ok(strong.threat > weak.threat, 'a boosted breach outscores a 1-attack creep on the near rampart');
+
+    const station = hd.selectRampartStation(defender, ramparts, hostiles, {cores: [{x: 25, y: 25}]});
+    assert.strictEqual(station.rampartId, 'breach');
+    assert.strictEqual(station.stepOut, false);
+    assert.strictEqual(station.reason, 'melee');
+
+    // The breach is two tiles out, so no rampart is in range 1 of it. The
+    // weak creep is standing on the rampart next to the defender. Melee still
+    // walks to the breach.
+    const off = hd.selectRampartStation(defender, ramparts, [
+        {id: 'weak', x: 12, y: 20, attack: 1},
+        {id: 'strong', x: 42, y: 20, attack: 15, attackBoost: 4, heal: 8, healBoost: 4, boosted: true},
+    ], {cores: [{x: 25, y: 25}]});
+    assert.strictEqual(off.rampartId, 'breach');
+}
+
+function testRangedCoversTheCluster() {
+    const defender = {id: 'bow', x: 10, y: 20, attack: 0, ranged: 8, rampartId: 'near'};
+    const ramparts = [
+        {id: 'near', x: 11, y: 20},
+        {id: 'cover', x: 30, y: 20},
+    ];
+    const hostiles = [
+        {id: 'weak', x: 12, y: 20, attack: 1},
+        {id: 'big', x: 31, y: 20, attack: 12, attackBoost: 4, boosted: true},
+        {id: 'gun', x: 32, y: 22, ranged: 8},
+        {id: 'doc', x: 29, y: 21, heal: 6, healBoost: 4, boosted: true},
+    ];
+    const station = hd.selectRampartStation(defender, ramparts, hostiles, {cores: [{x: 25, y: 25}]});
+    assert.strictEqual(station.rampartId, 'cover', 'ranged stands where range 3 covers the cluster, not on the nearest rampart');
+    assert.strictEqual(station.stepOut, false);
+    assert.strictEqual(station.reason, 'ranged');
+}
+
+function testRangedStaysAtRangeThree() {
+    const defender = {id: 'bow', x: 27, y: 20, attack: 0, ranged: 6, rampartId: 'cover'};
+    const ramparts = [
+        {id: 'cover', x: 27, y: 20},
+        {id: 'stepin', x: 29, y: 20},
+        {id: 'nearCreep', x: 5, y: 20},
+    ];
+    const hostiles = [
+        {id: 'melee', x: 30, y: 20, attack: 12, attackBoost: 3, boosted: true},
+    ];
+    const station = hd.selectRampartStation(defender, ramparts, hostiles, {});
+    assert.strictEqual(station.rampartId, 'cover', 'a rampart already at range 3 beats stepping into melee range');
+    assert.strictEqual(station.stepOut, false);
+}
+
+function testNoRampartAndLowRisk() {
+    const defender = {id: 'melee', x: 20, y: 20, attack: 5, ranged: 0};
+    const armed = hd.selectRampartStation(defender, [], [{id: 'a', x: 30, y: 20, attack: 6}], {});
+    assert.strictEqual(armed.stepOut, true);
+    assert.strictEqual(armed.reason, 'no-rampart');
+
+    const walls = [{id: 'wall', x: 20, y: 18}];
+    const cleanup = hd.selectRampartStation(defender, walls, [{id: 'civ', x: 40, y: 40, attack: 0, heal: 1}], {});
+    assert.strictEqual(cleanup.stepOut, true);
+    assert.strictEqual(cleanup.reason, 'low-risk');
+
+    const breach = hd.selectRampartStation(defender, walls, [{id: 'a', x: 21, y: 18, attack: 4}], {});
+    assert.strictEqual(breach.stepOut, false);
+    assert.strictEqual(breach.rampartId, 'wall');
+}
+
+function neighbor(extra) {
+    return Object.assign({
+        name: 'W2N1',
+        rcl: 8,
+        distance: 1,
+        energyRecovery: false,
+        boostsReady: true,
+        underAttack: false,
+        hasSpawn: true,
+    }, extra);
+}
+
+function crisis(extra) {
+    return Object.assign({
+        heavy: true,
+        boostedBreach: true,
+        incomingDps: 900,
+        incomingHeal: 600,
+        localDps: 100,
+        localHeal: 50,
+        towerPower: 200,
+        spawnsPressured: false,
+        alreadyHandled: false,
+        neighbors: [neighbor()],
+    }, extra);
+}
+
+function testNeighborRambo() {
+    const sent = hd.neighborRamboPlan(crisis());
+    assert.strictEqual(sent.dispatch, true);
+    assert.strictEqual(sent.from, 'W2N1');
+    assert.strictEqual(sent.reason, 'outgunned');
+
+    const nearer = hd.neighborRamboPlan(crisis({
+        neighbors: [
+            neighbor({name: 'W9N9', distance: 4, rcl: 7}),
+            neighbor({name: 'W1N2', distance: 1, rcl: 6, boostsReady: true}),
+            neighbor({name: 'W3N1', distance: 2, rcl: 8}),
+        ],
+    }));
+    assert.strictEqual(nearer.dispatch, true);
+    assert.strictEqual(nearer.from, 'W3N1', 'RCL 6 is skipped and the nearer RCL 8 wins');
+
+    const healthy = hd.neighborRamboPlan(crisis({
+        heavy: false,
+        boostedBreach: false,
+        incomingDps: 50,
+        incomingHeal: 20,
+        localDps: 400,
+        localHeal: 200,
+        towerPower: 600,
+        spawnsPressured: false,
+    }));
+    assert.strictEqual(healthy.dispatch, false);
+    assert.strictEqual(healthy.reason, 'healthy');
+
+    const handled = hd.neighborRamboPlan(crisis({alreadyHandled: true}));
+    assert.strictEqual(handled.dispatch, false);
+    assert.strictEqual(handled.reason, 'handled');
+
+    const recovery = hd.neighborRamboPlan(crisis({
+        neighbors: [neighbor({energyRecovery: true})],
+    }));
+    assert.strictEqual(recovery.dispatch, false);
+    assert.strictEqual(recovery.reason, 'recovery');
+
+    const skipRecovery = hd.neighborRamboPlan(crisis({
+        neighbors: [
+            neighbor({name: 'W2N1', distance: 1, energyRecovery: true}),
+            neighbor({name: 'W4N1', distance: 3, rcl: 8}),
+        ],
+    }));
+    assert.strictEqual(skipRecovery.dispatch, true);
+    assert.strictEqual(skipRecovery.from, 'W4N1');
+
+    const dry = hd.neighborRamboPlan(crisis({
+        neighbors: [neighbor({boostsReady: false})],
+    }));
+    assert.strictEqual(dry.dispatch, false);
+    assert.strictEqual(dry.reason, 'no_boost');
+
+    const pressured = hd.neighborRamboPlan(crisis({
+        incomingDps: 10,
+        incomingHeal: 10,
+        localDps: 500,
+        localHeal: 200,
+        towerPower: 800,
+        spawnsPressured: true,
+    }));
+    assert.strictEqual(pressured.dispatch, true, 'a pressured spawn still asks for help during a heavy fight');
+}
+
+function testExitCamp() {
+    const one = hd.exitCampPlan('W1N1', [{
+        id: 'c1', room: 'W1N2', x: 20, y: 49, outside: true, exitX: 20, exitY: 0,
+        attack: 4, ranged: 2,
+    }]);
+    assert.strictEqual(one.deploy, true);
+    assert.strictEqual(one.reason, 'camper');
+    assert.strictEqual(one.hold.room, 'W1N1');
+    assert.ok(one.hold.y >= 2 && one.hold.y <= 5, 'the hold is inside the exit, not on it');
+
+    const inside = hd.exitCampPlan('W1N1', [{
+        id: 'in', room: 'W1N1', x: 25, y: 25, attack: 10,
+    }]);
+    assert.strictEqual(inside.deploy, false);
+    assert.strictEqual(inside.reason, 'none');
+
+    const swarm = [];
+    for (let i = 0; i < 4; i++) {
+        swarm.push({id: 's' + i, room: 'W1N1', x: 10 + i, y: 0, attack: 5});
+    }
+    const packed = hd.exitCampPlan('W1N1', swarm);
+    assert.strictEqual(packed.deploy, false);
+    assert.strictEqual(packed.reason, 'swarm');
+
+    const mixed = swarm.concat([{
+        id: 'south', room: 'W1N0', x: 22, y: 0, outside: true, exitX: 22, exitY: 49,
+        attack: 2, ranged: 1,
+    }]);
+    const quietEdge = hd.exitCampPlan('W1N1', mixed);
+    assert.strictEqual(quietEdge.deploy, true);
+    assert.strictEqual(quietEdge.exit.y, 49, 'a swarm on one exit does not hide a single camper on another');
+
+    const sweep = hd.picketOrder(
+        {id: 'p', ranged: 10, attack: 0, heal: 2, power: 400},
+        [{id: 'c', room: 'W1N2', x: 20, y: 49, outside: true, attack: 3, ranged: 1, power: 80}],
+        {home: 'W1N1', hx: 20, hy: 3}
+    );
+    assert.strictEqual(sweep.action, 'sweep');
+    assert.strictEqual(sweep.range, 3);
+
+    const hold = hd.picketOrder(
+        {id: 'p', ranged: 6, power: 200},
+        swarm,
+        {home: 'W1N1', hx: 12, hy: 3}
+    );
+    assert.strictEqual(hold.action, 'hold');
+    assert.strictEqual(hold.x, 12);
+    assert.strictEqual(hold.y, 3);
+}
+
+function testClaimSafeMode() {
+    const open = {
+        safeMode: 0,
+        safeModeAvailable: 2,
+        safeModeCooldown: 0,
+        claimParts: 1,
+        claimRange: 3,
+        exposed: true,
+        breached: true,
+        walled: false,
+    };
+    assert.strictEqual(hd.claimSafeModeDecision(open).activate, true);
+    assert.strictEqual(hd.claimSafeModeDecision(open).reason, 'claim');
+
+    const walled = Object.assign({}, open, {exposed: false, breached: false, walled: true});
+    assert.strictEqual(hd.claimSafeModeDecision(walled).activate, false);
+    assert.strictEqual(hd.claimSafeModeDecision(walled).reason, 'walled');
+
+    const fighter = Object.assign({}, open, {claimParts: 0, claim: false});
+    assert.strictEqual(hd.claimSafeModeDecision(fighter).activate, false);
+    assert.strictEqual(hd.claimSafeModeDecision(fighter).reason, 'no_claim');
+
+    const cooling = Object.assign({}, open, {safeModeCooldown: 400});
+    assert.strictEqual(hd.claimSafeModeDecision(cooling).activate, false);
+    assert.strictEqual(hd.claimSafeModeDecision(cooling).reason, 'cooldown');
+
+    const empty = Object.assign({}, open, {safeModeAvailable: 0});
+    assert.strictEqual(hd.claimSafeModeDecision(empty).activate, false);
+    assert.strictEqual(hd.claimSafeModeDecision(empty).reason, 'no_charges');
+
+    const far = Object.assign({}, open, {claimRange: 8});
+    assert.strictEqual(hd.claimSafeModeDecision(far).activate, false);
+    assert.strictEqual(hd.claimSafeModeDecision(far).reason, 'far');
+
+    const sealed = hd.controllerGuardState(80000, 0, 4);
+    assert.strictEqual(sealed.walled, true);
+    assert.strictEqual(hd.claimSafeModeDecision(Object.assign({}, open, sealed)).activate, false);
+
+    const broken = hd.controllerGuardState(0, 2, 4);
+    assert.strictEqual(broken.exposed, true);
+    assert.strictEqual(hd.claimSafeModeDecision(Object.assign({}, open, broken, {walled: false})).activate, true);
+
+    const reached = hd.controllerGuardState(80000, 0, 1);
+    assert.strictEqual(reached.breached, true);
+    assert.strictEqual(reached.walled, false);
+}
+
+function main() {
+    testThreatBeatsNearestMelee();
+    testRangedCoversTheCluster();
+    testRangedStaysAtRangeThree();
+    testNoRampartAndLowRisk();
+    testNeighborRambo();
+    testExitCamp();
+    testClaimSafeMode();
+    console.log('home-defense-harness: ok');
+}
+
+main();

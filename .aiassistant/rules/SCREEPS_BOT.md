@@ -201,6 +201,18 @@ A rampart that has lost more than 50k hits gets one extra rampart on a buildable
 A nuke's blast is repaired to 10M on the impact tile and 5M within range 2, plus decay until impact
 and a margin when nukes stack. Wallers are spawned toward those tiles before impact.
 
+Defenders stand by threat, not by the nearest open rampart. Attack, ranged, heal, and dismantle
+are scored with boosts, then by how close that hostile is to the rampart line and to spawns, storage,
+and towers. Melee takes a range-1 rampart on the highest-scoring breach. Ranged takes the rampart
+that covers the most threat inside range 3 and stays there instead of stepping off. They leave the
+ramparts only when the room has none, or the contact is a low-risk cleanup. A heavy or boosted breach
+that outguns local towers, defenders, and spawns asks the nearest healthy RCL 7–8 neighbor for one
+boosted rambo. That neighbor is skipped while it is in energy recovery, already sending the creep,
+under attack, or out of attack and heal boosts. Hostiles on an exit, or just outside it where towers
+cannot shoot, get one fast picket; a swarm on that edge is left alone. A CLAIM creep within 5 tiles
+of an open or breached controller activates safe mode while a charge is ready and the cooldown is
+clear. A safe-walled controller does not.
+
 ### Combat (Duo & Quad)
 
 Duo and quad units are preferred combat formations.
@@ -265,6 +277,10 @@ expensive operations in frequently called code.
   room. Drops of 300 or less (decay) and 1M or more (a nuke landing) are ignored. `placed` is 1
   after one inner rampart has been queued. Entries older than 20000 ticks are dropped. The hit
   snapshot itself stays on the room heap and is cleared when the hostiles leave.
+- `room.memory._rambo` — `{from, tick}` of the last neighbor rambo request.
+- `room.memory._picketOrder` — exit sweep `{room, x, y, home, hx, hy, until}` copied onto the picket.
+- `creep.memory.picket` — that sweep while the creep is on it. `operation: 'rambo'` is the neighbor
+  assist. `operation: 'picket'` is the fast exit body. `assignedRampart` is the threat-scored station.
 - `room.memory.colonyProfile` — `{role, hull, hostileHops, pressure, launchEligible, forced, tick}`
 - `room.memory.forceRole` — optional sticky override (`core`/`frontier`/`launch`/`outpost`)
 - `Memory._banker.marketHub` — single market-desk room name (a core when any core exists)
@@ -1156,6 +1172,13 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   closest after each transfer. Hub-covered tiles stay with the hub
   manager. Towers, then that pocket, then labs and pads. Room stamps are
   unchanged. `test/hauler-fill-harness.js`.
+- **2026-11-13** — Home defense. Defenders take a rampart by hostile threat
+  (melee on the breach, ranged on the best range-3 cover) instead of the
+  nearest open rampart. An outgunned boosted breach pulls one boosted rambo
+  from the nearest healthy RCL 7–8 neighbor, and does not pull one from a
+  room in energy recovery, without boosts, or that already sent the creep.
+  Exit campers get a picket that holds if the edge is a swarm. A CLAIM creep
+  within 5 of an open controller activates safe mode. `test/home-defense-harness.js`.
 
 ---
 

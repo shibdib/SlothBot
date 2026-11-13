@@ -7,6 +7,7 @@ const {addToMad} = require('hcNukes');
 const {getFlowContext} = require('spawnFlow');
 const {notify, formatElapsed, compactNumber} = require('module.notifications');
 const {readThreat, threatHolds} = require('module.threatDecay');
+const homeDefense = require('module.homeDefense');
 const ROOM_STATE_CACHE = {};
 
 // Re-send an "ongoing attack" reminder at most this often (~3 hours real time)
@@ -91,6 +92,8 @@ class DefenseManager {
             const cooling = threatHolds(INTEL[this.room.name], Game.time, 3);
             if (this.room.memory.safeModeDeferred && !cooling) delete this.room.memory.safeModeDeferred;
         }
+
+        considerHomeDefense(this.room, hostiles);
 
         if (!global.RAMPARTS_SET || RAMPART_ACCESS) {
             const tRm = Game.cpu.getUsed();
@@ -458,6 +461,449 @@ function setRampartsPublic(room, ramparts, wantPublic) {
 
 profiler.registerClass(DefenseManager, 'DefenseManager');
 module.exports = DefenseManager;
+
+const RAMBO_STAMP = 50;
+const PICKET_ORDER_TTL = 12;
+const HEAL_BOOSTS = ['LO', 'LHO2', 'XLHO2'];
+const ATTACK_BOOSTS = ['UH', 'UH2O', 'XUH2O'];
+const RANGED_BOOSTS = ['KO', 'KHO2', 'XKHO2'];
+
+function borderNeedsALook(room, hostiles) {
+    if (hostiles.length) return true;
+    if (room.memory._rambo || room.memory._picketOrder) return true;
+    if (!Game.map || !Game.map.describeExits) return false;
+    const exits = Game.map.describeExits(room.name) || {};
+    for (const dir in exits) {
+        const neighbor = Game.rooms[exits[dir]];
+        if (neighbor && neighbor.hostileCreeps && neighbor.hostileCreeps.length) return true;
+    }
+    return false;
+}
+
+function considerHomeDefense(room, hostiles) {
+    if (!room || !room.controller || !room.controller.my) return;
+    const list = hostiles || [];
+    considerClaimSafeMode(room, list);
+    if (Game.time % 5 !== 0) return;
+    if (!borderNeedsALook(room, list)) return;
+    considerNeighborRambo(room, list);
+    considerExitCamp(room, list);
+}
+
+function considerClaimSafeMode(room, hostiles) {
+    const controller = room.controller;
+    if (!controller || controller.safeMode || !(controller.safeModeAvailable > 0)) return;
+    if (controller.safeModeCooldown > 0) return;
+    let best = null;
+    let bestRange = Infinity;
+    let parts = 0;
+    for (let i = 0; i < hostiles.length; i++) {
+        const hostile = hostiles[i];
+        if (!hostile || !hostile.pos) continue;
+        const profile = towers.combatProfile(hostile);
+        if (!profile.claim) continue;
+        const range = controller.pos.getRangeTo(hostile);
+        if (range < bestRange) {
+            bestRange = range;
+            best = hostile;
+            parts = profile.claim;
+        }
+    }
+    if (!best) return;
+    const open = openClaimTiles(room, controller.pos);
+    const guard = homeDefense.controllerGuardState(
+        rampartHitsAt(controller.pos),
+        open,
+        bestRange
+    );
+    const decision = homeDefense.claimSafeModeDecision({
+        safeMode: controller.safeMode,
+        safeModeAvailable: controller.safeModeAvailable,
+        safeModeCooldown: controller.safeModeCooldown,
+        claimParts: parts,
+        claimRange: bestRange,
+        exposed: guard.exposed,
+        breached: guard.breached,
+        walled: guard.walled,
+    });
+    if (!decision.activate) return;
+    activateSafeMode(room, {reasons: ['claim_creep'], urgency: 200, vitality: 0});
+}
+
+function rampartHitsAt(pos) {
+    if (!pos || !pos.checkForRampart) return 0;
+    const rampart = pos.checkForRampart();
+    return rampart && rampart.hits || 0;
+}
+
+function openClaimTiles(room, pos) {
+    if (!pos || !Game.map || !Game.map.getRoomTerrain) return 1;
+    const terrain = Game.map.getRoomTerrain(room.name);
+    const wallBit = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
+    const steps = [[-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 1], [1, -1], [1, 0], [1, 1]];
+    let open = 0;
+    for (let i = 0; i < steps.length; i++) {
+        const x = pos.x + steps[i][0];
+        const y = pos.y + steps[i][1];
+        if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+        if (terrain.get(x, y) & wallBit) continue;
+        const tile = new RoomPosition(x, y, room.name);
+        if (tile.checkForBuiltWall && tile.checkForBuiltWall()) continue;
+        const cover = tile.checkForRampart && tile.checkForRampart();
+        if (cover && cover.hits >= homeDefense.RAMPART_SAFE_HITS) continue;
+        open++;
+    }
+    return open;
+}
+
+function fightNumbers(creeps) {
+    let dps = 0;
+    let heal = 0;
+    for (let i = 0; i < creeps.length; i++) {
+        const creep = creeps[i];
+        if (!creep) continue;
+        const threat = homeDefense.combatThreat({parts: creep.body, boosted: false});
+        dps += threat.dps + threat.dismantle;
+        heal += threat.healPower;
+    }
+    return {dps, heal};
+}
+
+function boostedOnBreach(room, hostiles) {
+    const ramparts = room.ramparts || [];
+    const cores = [];
+    if (room.storage) cores.push(room.storage);
+    if (room.terminal) cores.push(room.terminal);
+    const spawns = room.spawns || [];
+    for (let i = 0; i < spawns.length; i++) cores.push(spawns[i]);
+    for (let i = 0; i < hostiles.length; i++) {
+        const hostile = hostiles[i];
+        if (!hostile || !hostile.pos) continue;
+        const threat = homeDefense.combatThreat({parts: hostile.body});
+        if (!threat.boosted || !(threat.attack || threat.ranged || threat.work)) continue;
+        if (structureNear(hostile.pos, ramparts, 2) || structureNear(hostile.pos, cores, 5)) return true;
+    }
+    return false;
+}
+
+function structureNear(pos, list, range) {
+    for (let i = 0; i < list.length; i++) {
+        const obj = list[i];
+        if (obj && obj.pos && pos.getRangeTo(obj) <= range) return true;
+    }
+    return false;
+}
+
+function spawnsArePressured(room) {
+    const spawns = room.spawns || [];
+    if (!spawns.length) return true;
+    let busy = 0;
+    for (let i = 0; i < spawns.length; i++) {
+        const spawn = spawns[i];
+        if (!spawn) continue;
+        if (spawn.spawning) busy++;
+        if (spawn.hitsMax && spawn.hits < spawn.hitsMax * 0.5) return true;
+    }
+    if (busy >= spawns.length) return true;
+    const cap = room.energyCapacityAvailable || 0;
+    const have = room.energyAvailable || 0;
+    return cap >= 300 && have < 200;
+}
+
+function roomInRecovery(room) {
+    try {
+        return !!require('module.energyGovernor').roomInEnergyRecovery(room);
+    } catch (e) {
+        return !!(typeof Memory !== 'undefined' && Memory._energyRecovery && Memory._energyRecovery[room.name]);
+    }
+}
+
+function stockOf(room, names) {
+    let total = 0;
+    const stores = [];
+    if (room.storage && room.storage.store) stores.push(room.storage.store);
+    if (room.terminal && room.terminal.store) stores.push(room.terminal.store);
+    const labs = room.labs || [];
+    for (let i = 0; i < labs.length; i++) {
+        if (labs[i] && labs[i].store) stores.push(labs[i].store);
+    }
+    for (let s = 0; s < stores.length; s++) {
+        for (let n = 0; n < names.length; n++) total += stores[s][names[n]] || 0;
+    }
+    return total;
+}
+
+function combatBoostsReady(room) {
+    const heal = stockOf(room, HEAL_BOOSTS);
+    if (heal < homeDefense.BOOST_STOCK) return false;
+    const weapon = stockOf(room, ATTACK_BOOSTS) + stockOf(room, RANGED_BOOSTS);
+    return weapon >= homeDefense.BOOST_STOCK;
+}
+
+function neighborViews(room) {
+    const names = typeof MY_ROOMS !== 'undefined' ? MY_ROOMS : [];
+    const out = [];
+    for (let i = 0; i < names.length; i++) {
+        if (names[i] === room.name) continue;
+        const other = Game.rooms[names[i]];
+        if (!other) continue;
+        const rcl = (other.controller && other.controller.level) || other.level || 0;
+        if (rcl < 7 || rcl > 8) continue;
+        const distance = Game.map.getRoomLinearDistance(room.name, other.name);
+        if (distance > homeDefense.NEIGHBOR_RAMBO_RANGE) continue;
+        const intel = typeof INTEL !== 'undefined' ? INTEL[other.name] : null;
+        out.push({
+            name: other.name,
+            rcl,
+            distance,
+            energyRecovery: roomInRecovery(other),
+            boostsReady: combatBoostsReady(other),
+            underAttack: !!(other.memory && other.memory.dangerousAttack) || !!(intel && intel.threatLevel >= 2),
+            hasSpawn: !!(other.spawns && other.spawns.length),
+        });
+    }
+    return out;
+}
+
+function ramboAlreadySent(room) {
+    if (typeof Game === 'undefined' || !Game.creeps) return false;
+    for (const name in Game.creeps) {
+        const creep = Game.creeps[name];
+        if (!creep || !creep.memory || creep.memory.operation !== 'rambo') continue;
+        if (creep.memory.destination === room.name) return true;
+    }
+    return false;
+}
+
+function spawnQueue() {
+    return require('spawnQueue');
+}
+
+function considerNeighborRambo(room, hostiles) {
+    if (!hostiles.length) {
+        const intel = typeof INTEL !== 'undefined' ? INTEL[room.name] : null;
+        if (threatHolds(intel, Game.time, 3)) return;
+        try { spawnQueue().clearOpQueueRole('defender', room.name, 'rambo'); } catch (e) { /* queue not up */ }
+        if (room.memory._rambo) delete room.memory._rambo;
+        return;
+    }
+    const incoming = fightNumbers(hostiles);
+    const defenders = [];
+    const mine = room.myCreeps || [];
+    for (let i = 0; i < mine.length; i++) {
+        const creep = mine[i];
+        if (creep && creep.memory && creep.memory.role === 'defender') defenders.push(creep);
+    }
+    const local = fightNumbers(defenders);
+    let towerPower = 0;
+    try {
+        towerPower = towers.towerVolleyPower(room.towers, hostiles) || 0;
+    } catch (e) {
+        towerPower = 0;
+    }
+    const intel = typeof INTEL !== 'undefined' ? INTEL[room.name] : null;
+    const heavy = !!(intel && intel.threatLevel >= 3) || hostiles.length >= 4 || incoming.dps >= 400;
+    const breach = boostedOnBreach(room, hostiles);
+    const plan = homeDefense.neighborRamboPlan({
+        heavy,
+        boostedBreach: breach,
+        incomingDps: incoming.dps,
+        incomingHeal: incoming.heal,
+        localDps: local.dps,
+        localHeal: local.heal,
+        towerPower,
+        spawnsPressured: spawnsArePressured(room),
+        alreadyHandled: ramboAlreadySent(room),
+        neighbors: (heavy || breach) ? neighborViews(room) : [],
+    });
+    if (!plan.dispatch) {
+        if (plan.reason !== 'handled') {
+            try { spawnQueue().clearOpQueueRole('defender', room.name, 'rambo'); } catch (e) { /* ignore */ }
+            if (room.memory._rambo) delete room.memory._rambo;
+        }
+        return;
+    }
+    const origin = Game.rooms[plan.from];
+    if (!origin) return;
+    const priority = (typeof PRIORITIES !== 'undefined' && PRIORITIES.hauler) || 2;
+    try {
+        spawnQueue().queueCreepIfNeeded({
+            room: origin,
+            role: 'defender',
+            priority,
+            numberNeeded: 1,
+            destination: room.name,
+            operation: 'rambo',
+            misc: {boosts: [ATTACK, RANGED_ATTACK, HEAL], rambo: true},
+        });
+    } catch (e) {
+        return;
+    }
+    const stamp = room.memory._rambo;
+    if (!stamp || stamp.from !== plan.from || stamp.tick + RAMBO_STAMP < Game.time) {
+        const label = typeof roomLink === 'function' ? roomLink(room.name) : room.name;
+        const from = typeof roomLink === 'function' ? roomLink(plan.from) : plan.from;
+        if (typeof log !== 'undefined' && log.a) log.a(from + ' sending a rambo to ' + label, 'DEFENSE');
+    }
+    room.memory._rambo = {from: plan.from, tick: Game.time};
+}
+
+function homeIsBusy(room, hostiles) {
+    const intel = typeof INTEL !== 'undefined' ? INTEL[room.name] : null;
+    if (intel && intel.threatLevel >= 4) return true;
+    for (let i = 0; i < hostiles.length; i++) {
+        const hostile = hostiles[i];
+        if (!hostile || !hostile.pos) continue;
+        const x = hostile.pos.x;
+        const y = hostile.pos.y;
+        if (x === 0 || x === 49 || y === 0 || y === 49) continue;
+        const profile = towers.combatProfile(hostile);
+        if (profile.attack || profile.ranged || profile.work) return true;
+    }
+    return false;
+}
+
+function camperContact(hostile, outside, exitX, exitY) {
+    const threat = homeDefense.combatThreat({id: hostile.id, parts: hostile.body});
+    return {
+        id: hostile.id,
+        room: hostile.pos.roomName,
+        x: hostile.pos.x,
+        y: hostile.pos.y,
+        outside,
+        exitX,
+        exitY,
+        attack: threat.attack,
+        ranged: threat.ranged,
+        heal: threat.heal,
+        work: threat.work,
+        boosted: threat.boosted,
+        power: threat.dps + threat.dismantle + threat.healPower,
+    };
+}
+
+function exitFacing(dir, pos) {
+    const d = String(dir);
+    if (d === '1') return pos.y >= 47;
+    if (d === '5') return pos.y <= 2;
+    if (d === '7') return pos.x >= 47;
+    if (d === '3') return pos.x <= 2;
+    return false;
+}
+
+function homeExitTile(dir, pos) {
+    const d = String(dir);
+    const x = pos.x < 2 ? 2 : pos.x > 47 ? 47 : pos.x;
+    const y = pos.y < 2 ? 2 : pos.y > 47 ? 47 : pos.y;
+    if (d === '1') return {x, y: 0};
+    if (d === '5') return {x, y: 49};
+    if (d === '7') return {x: 0, y};
+    if (d === '3') return {x: 49, y};
+    return {x: pos.x, y: pos.y};
+}
+
+function gatherCampers(room, hostiles) {
+    const contacts = [];
+    for (let i = 0; i < hostiles.length; i++) {
+        const hostile = hostiles[i];
+        if (!hostile || !hostile.pos) continue;
+        const x = hostile.pos.x;
+        const y = hostile.pos.y;
+        if (x !== 0 && x !== 49 && y !== 0 && y !== 49) continue;
+        contacts.push(camperContact(hostile, false, x, y));
+    }
+    const exits = Game.map && Game.map.describeExits ? Game.map.describeExits(room.name) : null;
+    if (!exits) return contacts;
+    for (const dir in exits) {
+        const neighbor = Game.rooms[exits[dir]];
+        if (!neighbor || !neighbor.hostileCreeps) continue;
+        const list = neighbor.hostileCreeps;
+        for (let i = 0; i < list.length; i++) {
+            const hostile = list[i];
+            if (!hostile || !hostile.pos || !exitFacing(dir, hostile.pos)) continue;
+            const tile = homeExitTile(dir, hostile.pos);
+            contacts.push(camperContact(hostile, true, tile.x, tile.y));
+        }
+    }
+    return contacts;
+}
+
+function clearPicket(room) {
+    if (room.memory && room.memory._picketOrder) delete room.memory._picketOrder;
+    const mine = room.myCreeps || [];
+    for (let i = 0; i < mine.length; i++) {
+        const creep = mine[i];
+        if (creep && creep.memory && creep.memory.picket && creep.memory.operation !== 'rambo') {
+            delete creep.memory.picket;
+        }
+    }
+    try { spawnQueue().clearOpQueueRole('defender', room.name, 'picket'); } catch (e) { /* ignore */ }
+}
+
+function pickPicketCreep(room) {
+    const mine = room.myCreeps || [];
+    let best = null;
+    let bestScore = -1;
+    for (let i = 0; i < mine.length; i++) {
+        const creep = mine[i];
+        if (!creep || creep.spawning || !creep.memory || creep.memory.role !== 'defender') continue;
+        if (creep.memory.operation === 'rambo') continue;
+        const body = creep.body || [];
+        let move = 0;
+        let ranged = 0;
+        for (let p = 0; p < body.length; p++) {
+            const part = body[p];
+            if (!part || !part.hits) continue;
+            if (part.type === MOVE) move++;
+            else if (part.type === RANGED_ATTACK) ranged++;
+        }
+        const score = move * 2 + ranged;
+        if (score > bestScore) {
+            bestScore = score;
+            best = creep;
+        }
+    }
+    return best;
+}
+
+function considerExitCamp(room, hostiles) {
+    const contacts = gatherCampers(room, hostiles);
+    const plan = homeDefense.exitCampPlan(room.name, contacts, {homeBusy: homeIsBusy(room, hostiles)});
+    if (!plan.deploy) {
+        clearPicket(room);
+        return;
+    }
+    const order = {
+        room: plan.target.room,
+        x: plan.target.x,
+        y: plan.target.y,
+        id: plan.target.id,
+        home: room.name,
+        hx: plan.hold.x,
+        hy: plan.hold.y,
+        until: Game.time + PICKET_ORDER_TTL,
+    };
+    room.memory._picketOrder = order;
+    const creep = pickPicketCreep(room);
+    if (creep) {
+        creep.memory.picket = order;
+        try { spawnQueue().clearOpQueueRole('defender', room.name, 'picket'); } catch (e) { /* ignore */ }
+        return;
+    }
+    if (hostiles.length) return;
+    const priority = (typeof PRIORITIES !== 'undefined' && PRIORITIES.defender) || 3;
+    try {
+        spawnQueue().queueCreepIfNeeded({
+            room,
+            role: 'defender',
+            priority,
+            numberNeeded: 1,
+            destination: room.name,
+            operation: 'picket',
+            misc: {picket: true},
+        });
+    } catch (e) { /* spawn queue unavailable */ }
+}
 
 function empireAtWar() {
     return !!((global.WAR_TARGETS && WAR_TARGETS.length)

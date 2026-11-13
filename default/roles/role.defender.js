@@ -3,6 +3,7 @@
  */
 
 const profiler = require("tools.profiler");
+const homeDefense = require('module.homeDefense');
 
 class RoleDefender {
     constructor(creep) {
@@ -24,8 +25,184 @@ class RoleDefender {
     }
 
     defenseActions() {
-        if (!INTEL[this.room.name].threatLevel && this.creep.ticksToLive <= 100) return this.creep.recycleCreep();
+        if (this.picketDuty()) return;
+        if (this.travelToAssist()) return;
+        if (this.ramboFinished()) return;
+        if (this.creep.memory.operation === 'picket' && !this.creep.memory.picket) {
+            const intel = typeof INTEL !== 'undefined' ? INTEL[this.room.name] : null;
+            if (!intel || !intel.threatLevel) {
+                this.creep.recycleCreep();
+                return;
+            }
+        }
+        if (!this.creep.memory.operation && !INTEL[this.room.name].threatLevel && this.creep.ticksToLive <= 100) {
+            return this.creep.recycleCreep();
+        }
+        // Stationing is inside fightFromRampart / findDefensivePosition. A
+        // defender's rampart is scored by threat, not by which one is closest.
         if (!this.creep.handleMilitaryCreep() && this.creep.findDefensivePosition(this.creep)) this.creep.idleFor(5);
+    }
+
+    travelToAssist() {
+        const dest = this.creep.memory.destination;
+        if (!dest || dest === this.room.name || this.creep.memory.operation !== 'rambo') return false;
+        this.creep.shibMove(new RoomPosition(25, 25, dest), {range: 22});
+        return true;
+    }
+
+    ramboFinished() {
+        if (this.creep.memory.operation !== 'rambo') return false;
+        if (this.room.name !== this.creep.memory.destination) return false;
+        const intel = typeof INTEL !== 'undefined' ? INTEL[this.room.name] : null;
+        const hostiles = this.room.hostileCreeps || [];
+        if (hostiles.length || (intel && intel.threatLevel)) return false;
+        this.creep.recycleCreep();
+        return true;
+    }
+
+    picketDuty() {
+        const order = this.picketOrder();
+        if (!order) return false;
+        if (order.home && this.homeBreached(order.home)) {
+            delete this.creep.memory.picket;
+            if (this.room.name !== order.home) {
+                this.creep.shibMove(new RoomPosition(order.hx || 25, order.hy || 25, order.home), {range: 2});
+                return true;
+            }
+            return false;
+        }
+        if (this.creep.hits < this.creep.hitsMax * 0.65 && order.home) {
+            this.selfHeal();
+            this.creep.shibMove(new RoomPosition(order.hx, order.hy, order.home), {range: 0});
+            return true;
+        }
+        const decision = homeDefense.picketOrder(this.selfSummary(), this.visibleCampers(order), order);
+        if (!decision || decision.action === 'clear') {
+            delete this.creep.memory.picket;
+            return false;
+        }
+        this.selfHeal();
+        if (decision.action === 'hold') {
+            const hold = new RoomPosition(decision.x, decision.y, decision.room || order.home);
+            if (!this.creep.pos.isEqualTo(hold)) this.creep.shibMove(hold, {range: 0});
+            this.shootNear(order);
+            return true;
+        }
+        const roomName = decision.room || order.room;
+        const spot = new RoomPosition(decision.x, decision.y, roomName);
+        if (this.creep.room.name !== roomName || this.creep.pos.getRangeTo(spot) > decision.range) {
+            this.creep.shibMove(spot, {range: decision.range || 3});
+        }
+        this.shootId(decision.id);
+        return true;
+    }
+
+    picketOrder() {
+        let order = this.creep.memory.picket;
+        if (order && order.until && order.until < Game.time) order = null;
+        if (!order && this.creep.memory.operation === 'picket') {
+            const homeName = this.creep.memory.colony || (order && order.home);
+            const home = homeName && Game.rooms[homeName];
+            if (!home && this.creep.memory.colony) {
+                order = null;
+            } else if (home && home.memory && home.memory._picketOrder) {
+                order = home.memory._picketOrder;
+            }
+        }
+        if (!order || (order.until && order.until < Game.time)) {
+            if (this.creep.memory.picket) delete this.creep.memory.picket;
+            return null;
+        }
+        this.creep.memory.picket = order;
+        return order;
+    }
+
+    homeBreached(roomName) {
+        const room = Game.rooms[roomName];
+        if (!room || !room.hostileCreeps) return false;
+        for (let i = 0; i < room.hostileCreeps.length; i++) {
+            const hostile = room.hostileCreeps[i];
+            if (!hostile || !hostile.pos) continue;
+            const x = hostile.pos.x;
+            const y = hostile.pos.y;
+            if (x === 0 || x === 49 || y === 0 || y === 49) continue;
+            if (!hostile.hasActiveBodyparts) continue;
+            if (hostile.hasActiveBodyparts(ATTACK) || hostile.hasActiveBodyparts(RANGED_ATTACK) || hostile.hasActiveBodyparts(WORK)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    visibleCampers(order) {
+        const out = [];
+        const names = [];
+        if (order.home) names.push(order.home);
+        if (order.room && order.room !== order.home) names.push(order.room);
+        for (let n = 0; n < names.length; n++) {
+            const room = Game.rooms[names[n]];
+            if (!room || !room.hostileCreeps) continue;
+            for (let i = 0; i < room.hostileCreeps.length; i++) {
+                const hostile = room.hostileCreeps[i];
+                if (!hostile || !hostile.pos) continue;
+                const x = hostile.pos.x;
+                const y = hostile.pos.y;
+                const exit = x === 0 || x === 49 || y === 0 || y === 49;
+                const outside = room.name !== order.home;
+                const onTheirEdge = x <= 2 || x >= 47 || y <= 2 || y >= 47;
+                if (outside && !onTheirEdge) continue;
+                if (!exit && !outside) continue;
+                const threat = homeDefense.combatThreat({id: hostile.id, x, y, room: room.name, parts: hostile.body});
+                out.push({
+                    id: hostile.id,
+                    room: room.name,
+                    x, y,
+                    outside,
+                    exitX: order.x,
+                    exitY: order.y,
+                    attack: threat.attack,
+                    ranged: threat.ranged,
+                    heal: threat.heal,
+                    work: threat.work,
+                    boosted: threat.boosted,
+                    power: threat.dps + threat.dismantle + threat.healPower,
+                });
+            }
+        }
+        return out;
+    }
+
+    selfSummary() {
+        const threat = homeDefense.combatThreat({parts: this.creep.body});
+        return {
+            id: this.creep.id,
+            x: this.creep.pos.x,
+            y: this.creep.pos.y,
+            room: this.room.name,
+            attack: threat.attack,
+            ranged: threat.ranged,
+            heal: threat.heal,
+            power: threat.dps + threat.healPower,
+        };
+    }
+
+    selfHeal() {
+        if (this.creep.hits < this.creep.hitsMax && this.creep.hasActiveBodyparts(HEAL)) this.creep.heal(this.creep);
+    }
+
+    shootNear(order) {
+        if (!this.creep.hasActiveBodyparts(RANGED_ATTACK) && !this.creep.hasActiveBodyparts(ATTACK)) return;
+        const id = order && order.id;
+        this.shootId(id);
+    }
+
+    shootId(id) {
+        if (!id || !Game.getObjectById) return;
+        const target = Game.getObjectById(id);
+        if (!target || !target.pos) return;
+        const range = this.creep.pos.roomName === target.pos.roomName ? this.creep.pos.getRangeTo(target) : Infinity;
+        if (range <= 3 && this.creep.hasActiveBodyparts(RANGED_ATTACK)) this.creep.rangedAttack(target);
+        if (range <= 1 && this.creep.hasActiveBodyparts(ATTACK)) this.creep.attack(target);
     }
 
     recycleUnderSafeMode() {
