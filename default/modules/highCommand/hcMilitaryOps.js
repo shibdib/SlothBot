@@ -405,23 +405,57 @@ function militaryOperations() {
     if (state.OPERATION_LIMIT > 0 && activeStrongholds < 1) {
         let best = null;
         let bestScore = Infinity;
+        let bestPlan = null;
+        let assault = null;
+        try {
+            assault = require('strongholdAssault');
+        } catch (e) {
+            assault = null;
+        }
         for (const rName of (idx.strongholdActive || [])) {
             const r = INTEL[rName];
             if (!r || !r.name || Memory.targetRooms[r.name]) continue;
             if (!r.invaderCore || r.invaderCore <= Game.time) continue;
             if (r.invaderCoreInvuln && r.invaderCoreInvuln > Game.time) continue;
-            if (!strongholdSiegeLevel(r.towers) || !myRoomInSectorCheck(r.name)) continue;
+            if (!myRoomInSectorCheck(r.name)) continue;
             if ((r.lastOperation || 0) + ATTACK_COOLDOWN >= Game.time) continue;
             if (r.denialUntil > Game.time) continue;
+
+            // L4 / L5 use the tactic planner only while their flag is on.
+            // Otherwise the 1–3 tower opener below is unchanged.
+            if (assault && assault.ownsAuto(r)) {
+                let plan = null;
+                try {
+                    plan = assault.consider(r.name);
+                } catch (e) {
+                    plan = null;
+                }
+                if (!plan || !plan.open) continue;
+                const score = scoreTarget(r.name, 'stronghold');
+                if (score < bestScore) {
+                    bestScore = score;
+                    best = r;
+                    bestPlan = plan;
+                }
+                continue;
+            }
+            if (!strongholdSiegeLevel(r.towers)) continue;
 
             const score = scoreTarget(r.name, 'stronghold');
             if (score < bestScore) {
                 bestScore = score;
                 best = r;
+                bestPlan = null;
             }
         }
         if (best) {
-            setTarget(best.name, 'stronghold', 1);
+            setTarget(best.name, 'stronghold', bestPlan ? (best.invaderCoreLevel || 1) : 1);
+            if (bestPlan && assault) {
+                try {
+                    assault.commit(Memory.targetRooms[best.name], bestPlan, best.name);
+                } catch (e) { /* the op still exists; spawn falls back */
+                }
+            }
             clearPlanSkip();
         }
     }

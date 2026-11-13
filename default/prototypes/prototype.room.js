@@ -998,10 +998,19 @@ Room.prototype.cacheRoomIntel = function (force = false) {
                 roomIntel.invaderCore = Game.time + CREEP_LIFE_TIME;
                 roomIntel.invaderCoreInvuln = undefined;
             }
+            try {
+                require('strongholdAssault').stamp(this, roomIntel);
+            } catch (e) { /* stronghold intel is optional */
+            }
         } else {
             roomIntel.invaderCore = undefined;
             roomIntel.invaderCoreInvuln = undefined;
             roomIntel.invaderCoreLevel = undefined;
+            if (roomIntel.sh) delete roomIntel.sh;
+            try {
+                require('strongholdAssault').forget(this.name);
+            } catch (e) { /* heap map is optional */
+            }
         }
 
         // User / Controller

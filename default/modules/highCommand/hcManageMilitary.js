@@ -258,11 +258,19 @@ function manageMilitary() {
                 staleMulti = 5;
                 if (!INTEL[key] || !INTEL[key].invaderCore || INTEL[key].invaderCore < Game.time) {
                     log.a(`Canceling stronghold in ${roomLink(key)} — core gone.`, 'HIGH COMMAND: ');
+                    try {
+                        require('strongholdAssault').noteOutcome(key, 'cleared');
+                    } catch (e) { /* log only */
+                    }
                     delete Memory.targetRooms[key];
                     continue;
                 }
                 if (INTEL[key].invaderCoreInvuln && INTEL[key].invaderCoreInvuln > Game.time) {
                     log.a(`Canceling stronghold in ${roomLink(key)} — core invulnerable.`, 'HIGH COMMAND: ');
+                    try {
+                        require('strongholdAssault').noteOutcome(key, 'invuln');
+                    } catch (e) { /* log only */
+                    }
                     delete Memory.targetRooms[key];
                     continue;
                 }

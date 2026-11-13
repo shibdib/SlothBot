@@ -82,7 +82,9 @@ function holdFresh(hold, now) {
 function decide(input) {
     const now = (input && input.now) || 0;
     const dest = input && input.dest;
-    const need = waveNeed(input && input.loadout, input && input.waitFor);
+    // A paired assault (two quads, or a quad and a duo) passes the summed
+    // mineral need. One loadout cannot describe both wings.
+    const need = (input && input.need) || waveNeed(input && input.loadout, input && input.waitFor);
     const hold = input && input.hold;
     const fresh = holdFresh(hold, now);
     if (!dest) return {hold: fresh ? hold : null, queue: false, reason: 'no dest'};
@@ -193,7 +195,7 @@ function listRooms(dest) {
     return out;
 }
 
-function readyToQueue(dest, loadout, waitFor) {
+function readyToQueue(dest, loadout, waitFor, need) {
     const now = (typeof Game !== 'undefined' && Game.time) || 0;
     const hold = readHold();
     const fresh = holdFresh(hold, now) && hold.dest === dest;
@@ -201,6 +203,7 @@ function readyToQueue(dest, loadout, waitFor) {
         dest: dest,
         loadout: loadout,
         waitFor: waitFor,
+        need: need || null,
         now: now,
         hold: hold,
         rooms: fresh ? [] : listRooms(dest),

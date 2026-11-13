@@ -20,6 +20,7 @@ function miscCacheSegment(misc) {
     if (misc.boosts && misc.boosts.length) parts.push('b:' + misc.boosts.slice().sort().join(''));
     if (misc.waitFor) parts.push('w:' + misc.waitFor);
     if (misc.loadout) parts.push('l:' + misc.loadout);
+    if (misc.wing) parts.push('g:' + misc.wing);
     return parts.length ? parts.join('|') : '';
 }
 
@@ -45,7 +46,7 @@ function eachMyCreep(fn) {
     }
 }
 
-function bumpFormingWaitFor(role, destination, operation, waitFor, loadout) {
+function bumpFormingWaitFor(role, destination, operation, waitFor, loadout, wing) {
     if (!(waitFor > 1)) return false;
     let bumped = false;
     eachMyCreep((c) => {
@@ -55,6 +56,7 @@ function bumpFormingWaitFor(role, destination, operation, waitFor, loadout) {
         if ((destination || '') !== (c.memory.destination || '')) return;
         if ((operation || '') !== (c.memory.operation || '')) return;
         if ((loadout || '') !== ((c.memory.misc && c.memory.misc.loadout) || '')) return;
+        if ((wing || '') !== ((c.memory.misc && c.memory.misc.wing) || '')) return;
         const cur = c.memory.misc && c.memory.misc.waitFor;
         if (!(cur > 1) || cur >= waitFor) return;
         if (!c.memory.misc) c.memory.misc = {};
@@ -91,7 +93,7 @@ function clearOpQueueRole(role, destination, operation) {
     }
 }
 
-function clearSmallerWaitForWaves(role, destination, operation, waitFor, loadout) {
+function clearSmallerWaitForWaves(role, destination, operation, waitFor, loadout, wing) {
     if (!(waitFor > 1)) return;
     const drop = (cache) => {
         if (!cache) return;
@@ -101,6 +103,7 @@ function clearSmallerWaitForWaves(role, destination, operation, waitFor, loadout
             if ((e.destination || '') !== (destination || '')) continue;
             if ((e.operation || '') !== (operation || '')) continue;
             if ((loadout || '') !== ((e.misc && e.misc.loadout) || '')) continue;
+            if ((wing || '') !== ((e.misc && e.misc.wing) || '')) continue;
             const w = e.misc && e.misc.waitFor;
             if (w && w < waitFor) delete cache[key];
         }
@@ -126,15 +129,17 @@ function queueCreepIfNeeded(spawnInfo) {
     const assignment = spawnInfo.assignment || spawnInfo.other.assignment;
     const waveWait = spawnInfo.misc && spawnInfo.misc.waitFor > 1 ? spawnInfo.misc.waitFor : undefined;
     const loadout = spawnInfo.misc && spawnInfo.misc.loadout;
+    const wing = spawnInfo.misc && spawnInfo.misc.wing;
     if (waveWait) {
-        bumpFormingWaitFor(spawnInfo.role, spawnInfo.destination, spawnInfo.operation, waveWait, loadout);
-        clearSmallerWaitForWaves(spawnInfo.role, spawnInfo.destination, spawnInfo.operation, waveWait, loadout);
+        bumpFormingWaitFor(spawnInfo.role, spawnInfo.destination, spawnInfo.operation, waveWait, loadout, wing);
+        clearSmallerWaitForWaves(spawnInfo.role, spawnInfo.destination, spawnInfo.operation, waveWait, loadout, wing);
     }
-    const count = getCreepCount(spawnInfo.room, spawnInfo.role, spawnInfo.destination, spawnInfo.operation, spawnInfo.colony, assignment, waveWait, loadout);
+    const count = getCreepCount(spawnInfo.room, spawnInfo.role, spawnInfo.destination, spawnInfo.operation, spawnInfo.colony, assignment, waveWait, loadout, wing);
     // Escalating waitFor 2 → 4 uses a different count key. A sealed duo still
     // in the field must cover the slot until replacement lead time, or we
-    // spawn a full quad on top of them.
-    if (waveWait && count === 0 && spawnInfo.destination && spawnInfo.operation && !assignment) {
+    // spawn a full quad on top of them. A winged pair is a second squad, not
+    // that escalation.
+    if (waveWait && !wing && count === 0 && spawnInfo.destination && spawnInfo.operation && !assignment) {
         const anyWave = getCreepCount(spawnInfo.room, spawnInfo.role, spawnInfo.destination, spawnInfo.operation, spawnInfo.colony, assignment, undefined, loadout);
         if (anyWave > 0 && !creepExpiringSoon(spawnInfo.room, spawnInfo.role, spawnInfo.destination, spawnInfo.operation, spawnInfo.colony, assignment, undefined, loadout)) {
             return false;
@@ -400,7 +405,7 @@ function prepareQueueItems(merged, room) {
         if (waitForWave) {
             const waitFor = creep.misc.waitFor;
             const needed = creep.numberNeeded || waitFor;
-            const live = getCreepCount(undefined, creep.role, creep.destination, creep.operation, undefined, undefined, waitFor, creep.misc && creep.misc.loadout);
+            const live = getCreepCount(undefined, creep.role, creep.destination, creep.operation, undefined, undefined, waitFor, creep.misc && creep.misc.loadout, creep.misc && creep.misc.wing);
             creep.remaining = Math.max(0, needed - live);
             creep.wave = true;
             if (creep.remaining <= 0) {

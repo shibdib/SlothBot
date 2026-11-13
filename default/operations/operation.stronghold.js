@@ -10,8 +10,37 @@ function rampartOr(structure) {
  * Core/tower bunker first. Armed defenders only if they sit on the path
  * (closer than the bunker, or adjacent to it) and are already in range 3.
  */
+function aimedTower(room) {
+    const op = Memory.targetRooms && Memory.targetRooms[room.name];
+    if (!op || op.tactic !== 'snipe' || !op.aim) return null;
+    const towers = room.towers || [];
+    for (let i = 0; i < towers.length; i++) {
+        const tower = towers[i];
+        if (!tower || !tower.pos) continue;
+        if (tower.pos.x === op.aim.x && tower.pos.y === op.aim.y) return rampartOr(tower);
+    }
+    return null;
+}
+
+function snakeLead(creep, order) {
+    const dest = creep.memory.destination;
+    const creeps = creep.room.myCreeps || [];
+    let lead = null;
+    for (let i = 0; i < creeps.length; i++) {
+        const other = creeps[i];
+        if (!other || other.id === creep.id || !other.memory || !other.memory.misc) continue;
+        if (other.memory.destination !== dest || other.memory.operation !== 'stronghold') continue;
+        if (other.memory.misc.snakeOrder !== order) continue;
+        if (!other.memory.groupLeader || other.memory.groupLeader === other.id) return other;
+        lead = other;
+    }
+    return lead;
+}
+
 function pickStrongholdTarget(room, fromPos) {
     if (!room) return undefined;
+    const aimed = aimedTower(room);
+    if (aimed) return aimed;
     const core = room.invaderCore || room.structures.find(s => s.structureType === STRUCTURE_INVADER_CORE);
     let bunker;
     if (core) bunker = rampartOr(core);
@@ -79,6 +108,15 @@ Creep.prototype.strongholdAttack = function (options = {}) {
             return;
         }
 
+        const order = this.memory.misc && this.memory.misc.snakeOrder;
+        if (order > 0 && (!this.memory.groupLeader || this.memory.groupLeader === this.id)) {
+            const lead = snakeLead(this, order - 1);
+            if (lead && this.pos.getRangeTo(lead) > 1) {
+                this.shibMove(lead, {range: 1});
+                return;
+            }
+        }
+
         const core = this.room.invaderCore || this.room.structures.find(s => s.structureType === STRUCTURE_INVADER_CORE);
         const target = pickStrongholdTarget(this.room, this.pos);
         if (target) this.memory.target = target.id;
@@ -106,6 +144,7 @@ Creep.prototype.strongholdAttack = function (options = {}) {
     if (options.squadMove) return;
 
     if (this.ensureDenialStaging) this.ensureDenialStaging();
+    if (this.strongholdHoldLand()) return;
     const dest = this.memory.misc && this.memory.misc.stagingRoom && !this.memory.misc.staged
         ? this.memory.misc.stagingRoom
         : destination;
@@ -117,6 +156,17 @@ Creep.prototype.strongholdAttack = function (options = {}) {
  * @param {Creep} creep
  * @returns {string|undefined}
  */
+Creep.prototype.strongholdHoldLand = function () {
+    const misc = this.memory && this.memory.misc;
+    if (!misc || !(misc.landAt > Game.time)) return false;
+    const dest = this.memory.destination;
+    if (!dest || this.room.name === dest) return false;
+    const staging = misc.stagingRoom;
+    if (staging) return this.room.name === staging;
+    if (typeof exitDirectionTo === 'function' && exitDirectionTo(this.room.name, dest)) return true;
+    return false;
+};
+
 function recoverStrongholdDestination(creep) {
     if (creep.memory.partner) {
         const partner = Game.getObjectById(creep.memory.partner);

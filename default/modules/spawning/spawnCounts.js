@@ -178,11 +178,11 @@ function primeCreepCounts() {
     updateCreepCountCache();
 }
 
-function countKeySig(role, room, colony, destination, operation, assignment, waveSize, loadout) {
-    return role + '|' + room + '|' + colony + '|' + destination + '|' + operation + '|' + assignment + '|' + waveSize + '|' + (loadout || '');
+function countKeySig(role, room, colony, destination, operation, assignment, waveSize, loadout, wing) {
+    return role + '|' + room + '|' + colony + '|' + destination + '|' + operation + '|' + assignment + '|' + waveSize + '|' + (loadout || '') + '|' + (wing || '');
 }
 
-function buildCountKeys(role, room, colony, destination, operation, assignment, waveSize, loadout) {
+function buildCountKeys(role, room, colony, destination, operation, assignment, waveSize, loadout, wing) {
     const keys = [
         `${role}_noDest_noOp_noColony`,
     ];
@@ -210,6 +210,13 @@ function buildCountKeys(role, room, colony, destination, operation, assignment, 
             keys.push(`${role}_${destination}_${operation}_w:${waveSize}_l:${loadout}`);
         }
     }
+    if (wing && destination && operation) {
+        let winged = `${role}_${destination}_${operation}`;
+        if (waveSize > 1) winged += `_w:${waveSize}`;
+        if (loadout) winged += `_l:${loadout}`;
+        winged += `_g:${wing}`;
+        keys.push(winged);
+    }
     return keys;
 }
 
@@ -229,12 +236,13 @@ function processCreepForCache(counts, creep, keyCache, gen) {
         || '';
     const waveSize = creepWaveSize(creep);
     const loadout = creep.memory.misc && creep.memory.misc.loadout;
-    const sig = countKeySig(role, room, colony, destination, operation, assignment, waveSize, loadout);
+    const wing = creep.memory.misc && creep.memory.misc.wing;
+    const sig = countKeySig(role, room, colony, destination, operation, assignment, waveSize, loadout, wing);
     let cached = keyCache[creep.name];
     if (!cached || cached.sig !== sig) {
         cached = keyCache[creep.name] = {
             sig,
-            keys: buildCountKeys(role, room, colony, destination, operation, assignment, waveSize, loadout)
+            keys: buildCountKeys(role, room, colony, destination, operation, assignment, waveSize, loadout, wing)
         };
     }
     cached.gen = gen;
@@ -271,7 +279,7 @@ function creepWaveSize(creep) {
     return misc.waitFor || 0;
 }
 
-function countLookupKey(role, room, destination, operation, colony, assignment, waitFor, loadout) {
+function countLookupKey(role, room, destination, operation, colony, assignment, waitFor, loadout, wing) {
     const colonyKey = colony && (typeof colony === 'string' ? colony : colony.name);
     let key;
     if (assignment) key = `${role}_${assignment}`;
@@ -285,12 +293,13 @@ function countLookupKey(role, room, destination, operation, colony, assignment, 
     else return '';
     if (waitFor > 1 && !assignment && (destination || operation)) key += `_w:${waitFor}`;
     if (loadout && destination && operation) key += `_l:${loadout}`;
+    if (wing && destination && operation) key += `_g:${wing}`;
     return key;
 }
 
-function getCreepCount(room = undefined, role, destination = undefined, operation = undefined, colony = undefined, assignment = undefined, waitFor = undefined, loadout = undefined) {
+function getCreepCount(room = undefined, role, destination = undefined, operation = undefined, colony = undefined, assignment = undefined, waitFor = undefined, loadout = undefined, wing = undefined) {
     updateCreepCountCache();
-    const key = countLookupKey(role, room, destination, operation, colony, assignment, waitFor, loadout);
+    const key = countLookupKey(role, room, destination, operation, colony, assignment, waitFor, loadout, wing);
     if (!key) return 0;
     const data = CREEP_COUNT_CACHE.counts[key];
     return data ? data.count : 0;

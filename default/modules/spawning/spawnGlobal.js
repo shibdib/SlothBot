@@ -93,14 +93,14 @@ function siegeLaunchPlan(operation, key) {
     }
 }
 
-function siegeWaveReady(key, operation, loadout, waitFor) {
+function siegeWaveReady(key, operation, loadout, waitFor, need) {
     try {
         require('siegeTile').remember(key, 0);
     } catch (e) { /* vision can wait */
     }
     let ready = true;
     try {
-        ready = require('siegeReserve').readyToQueue(key, loadout, waitFor);
+        ready = require('siegeReserve').readyToQueue(key, loadout, waitFor, need);
     } catch (e) {
         ready = true;
     }
@@ -113,6 +113,70 @@ function siegeWaveReady(key, operation, loadout, waitFor) {
     clearOpQueueRole('longbowSquad', key, operation);
     clearOpQueueRole('longbow', key, operation);
     return false;
+}
+
+function queueStrongholdWing(key, priority, squad, landAt) {
+    const load = squad.loadout || 'ranged';
+    const dismantle = load === 'dismantle';
+    const melee = load === 'melee';
+    const misc = {
+        waitFor: squad.waitFor,
+        wing: squad.wing,
+        boosts: dismantle ? siegeDismantleLabBoosts() : (melee ? siegeMeleeLabBoosts() : siegeLabBoosts()),
+    };
+    if (dismantle || melee || load === 'ranged') misc.loadout = load;
+    if (landAt) misc.landAt = landAt;
+    if (squad.snake != null) misc.snakeOrder = squad.snake;
+    queueCreepIfNeeded({
+        role: 'longbowSquad',
+        priority: priority,
+        numberNeeded: squad.waitFor,
+        destination: key,
+        closestRoom: true,
+        operation: 'stronghold',
+        misc: misc,
+    });
+}
+
+function queueStrongholdTactic(key, operation, priority) {
+    const assault = require('strongholdAssault');
+    const plan = assault.spawnPlan(key, operation);
+    if (!plan) return false;
+    const counts = militaryBudget.opCounts(key, 'stronghold');
+    const squads = plan.squads || [];
+    let total = 0;
+    for (let i = 0; i < squads.length; i++) total += squads[i].waitFor || 0;
+    const have = (counts.forming || 0) + (counts.committed || 0);
+    const filling = plan.tactic === 'mega' && have < total && operation.landAt > Game.time;
+    if (filling && operation.landAt - Game.time < (operation.travel || 200)) {
+        const bumps = operation.landBumps || 0;
+        if (bumps < 4) {
+            operation.landAt = Game.time + (operation.travel || 200) + 200;
+            operation.landBumps = bumps + 1;
+            assault.pushLand(key, operation.landAt);
+        }
+    }
+    const decision = militaryBudget.strongholdDecision({
+        base: 4,
+        escalated: 4,
+        gated: filling ? false : militaryBudget.blocked(),
+        forming: counts.forming,
+        committed: filling ? 0 : counts.committed,
+        waves: operation.waves || 0,
+        waveLimit: operation.waveLimit || 4,
+    });
+    const launch = siegeLaunchPlan(operation, key);
+    if (!decision.queue || launch === 'wait' || plan.hold) {
+        clearOpQueueRole('longbowSquad', key, 'stronghold');
+        clearOpQueueRole('longbow', key, 'stronghold');
+        return true;
+    }
+    const reserve = plan.reserve || {loadout: 'dismantle', waitFor: 4};
+    if (!siegeWaveReady(key, 'stronghold', reserve.loadout, reserve.waitFor, reserve.need)) return true;
+    for (let i = 0; i < squads.length; i++) {
+        queueStrongholdWing(key, priority, squads[i], operation.landAt || 0);
+    }
+    return true;
 }
 
 function queueSiegeClose(key, priority, waitFor, operation, loadout) {
@@ -823,6 +887,23 @@ function globalCreepQueue() {
                 }
                 break;
             case 'stronghold': {
+                let shDirected = false;
+                try {
+                    shDirected = queueStrongholdTactic(key, operation, priority);
+                } catch (e) {
+                    shDirected = false;
+                }
+                if (shDirected) {
+                    if (operation.loot) queueCreepIfNeeded({
+                        role: 'remoteHauler',
+                        priority,
+                        numberNeeded: 2,
+                        destination: key,
+                        closestRoom: true,
+                        operation: 'roomDenial'
+                    });
+                    break;
+                }
                 const shBoosts = siegeLabBoosts();
                 operation.boosts = SIEGE_REQUIRED_BOOSTS.slice();
                 operation.optionalBoosts = SIEGE_OPTIONAL_BOOSTS.slice();

@@ -524,7 +524,17 @@ expensive operations in frequently called code.
   recycles.
 - `INTEL[room].invaderCoreLevel` — invader core level while the core is up.
   L0–L2 squads stay a duo for two waves. L3 does not promote. L4+ keeps the
-  tower duo/quad and stops at four waves.
+  tower duo/quad and stops at four waves, unless the L4/L5 flags below are on.
+- `INTEL[room].sh` — stronghold sight: level, layout signature, tower
+  coordinates, rampart hits, defender boosts, collapse ticks, snipe/choke/face
+  tiles. The tower-damage grid stays on the heap (standard falloff). A later
+  damage model can replace that number through `predict`. Cleared when the
+  core is gone. `INTEL[room].shOut` keeps the last tactic and outcome.
+- `Memory.settings.strongholdL4` / `strongholdL5` — set `true` (or `1`) to
+  auto-open that core level with the tactic picker. Unset means off, so the
+  1–3 tower opener is unchanged. A manual stronghold flag or target still
+  runs the picker. `Memory.targetRooms[room].tactic` and `.tacticLog` are the
+  choice (`snipe`, `quad`, `snake`, `mega`), the score, and the outcome.
 - `creep.memory._ec` / `_eb` / `_el` — body energy, the tick it was spawned,
   and the life that cost amortizes over. `_el` is `CREEP_CLAIM_LIFE_TIME`
   (600) on a CLAIM body; other bodies omit it and the write-off uses
@@ -1352,6 +1362,15 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   energy below the 15k buffer. A full storage still tops the terminal toward
   its working send energy. A second siege stays `busy` on the one hold and
   is fed by the same staging demand. `test/boost-hold-harness.js`.
+- **2026-11-13** — L4/L5 stronghold tactics. On sight, a core records its
+  level, layout signature, towers, rampart hits, defender boosts, and
+  collapse time, plus a heap tower-damage map (standard falloff). A tactic
+  picker scores snipe, packed quad, corridor snake, and an L5 pair of squads
+  on heal versus T3, energy and mineral cost, and ticks to kill. Auto-open
+  stays off until `Memory.settings.strongholdL4` or `strongholdL5` is set.
+  Manual stronghold flags still select a tactic. Full T3 is reserved before
+  the wave spawns. A damage `predict` hook can later replace the falloff
+  number. `test/stronghold-assault-harness.js`.
 
 ---
 

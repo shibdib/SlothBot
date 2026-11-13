@@ -4952,6 +4952,7 @@ class RoleLongbowSquad {
     // duos/unpacked still walk the dest-facing pad so they do not hop 1-at-a-time.
     transitToOpTarget(creep) {
         if (creep.ensureDenialStaging) creep.ensureDenialStaging();
+        if (creep.memory.operation === 'stronghold' && creep.strongholdHoldLand && creep.strongholdHoldLand()) return true;
         this.rememberSetup(creep);
         const dest = creep.memory.destination;
         if (!dest) return false;
