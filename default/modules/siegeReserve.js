@@ -6,6 +6,10 @@
  * staging rooms, and a launch pad that is short during a live siege, still
  * pull one wave through the export floor. The staging room is the op's
  * assignedRoom when it has one: that is where the wave spawns and boosts.
+ * A missing heal or tough boost arms the hold when another room has that
+ * mineral. since is when that wait started and does not extend. The op
+ * aborts if the mineral has not arrived by HOLD_TICKS, or if the empire
+ * does not have it. An in-range room that already holds a wave is the spawn.
  * Holders stage reserved T3 into their terminal and may send it below their
  * own launch keep until the staging room covers.
  *
@@ -127,15 +131,33 @@ function readHold() {
     return Memory._boostHold;
 }
 
+function dropHoldCaches() {
+    stagingTick = -2;
+    stagingSet = null;
+    shortTick = -2;
+    shortByRes = null;
+}
+
 function publish(next) {
     if (typeof Memory === 'undefined') return;
     const cur = Memory._boostHold;
     if (!next) {
-        if (cur) delete Memory._boostHold;
+        if (cur) {
+            delete Memory._boostHold;
+            dropHoldCaches();
+        }
         return;
     }
-    if (cur && cur.room === next.room && cur.dest === next.dest && cur.tick === next.tick && needSame(cur.need, next.need)) return;
-    Memory._boostHold = {room: next.room, dest: next.dest, tick: next.tick, need: next.need};
+    // since is the first tick we asked for this pad. The stall path extends
+    // tick while the room is short; since does not move, so the body wait
+    // can still time out.
+    let since = next.since;
+    if (!(since > 0) && cur && cur.since && cur.dest === next.dest && cur.room === next.room) since = cur.since;
+    if (!(since > 0)) since = (typeof Game !== 'undefined' && Game.time) || next.tick || 0;
+    if (cur && cur.room === next.room && cur.dest === next.dest && cur.tick === next.tick
+        && cur.since === since && needSame(cur.need, next.need)) return;
+    Memory._boostHold = {room: next.room, dest: next.dest, tick: next.tick, since: since, need: next.need};
+    dropHoldCaches();
 }
 
 function stocksOf(name) {
@@ -238,7 +260,10 @@ function reservedElsewhere(roomName, resource, now) {
 
 function clearHold(dest) {
     if (typeof Memory === 'undefined' || !Memory._boostHold) return;
-    if (!dest || Memory._boostHold.dest === dest) delete Memory._boostHold;
+    if (!dest || Memory._boostHold.dest === dest) {
+        delete Memory._boostHold;
+        dropHoldCaches();
+    }
 }
 
 function opNeedsBoosts(op) {
@@ -682,6 +707,222 @@ function nukerGhodiumMeltBlocked() {
     return plan.nukerGhodiumMeltBlocked(nukerGhodiumState());
 }
 
+// One part of T3 is 30. A terminal send smaller than this is not a wave.
+const SHIP_MIN = 100;
+// Same cap spawn assignment uses for a room-denial or stronghold origin.
+const SPAWN_RANGE = 6;
+
+let waitTick = -2;
+let waitList = null;
+let preferTick = -2;
+let preferKey = '';
+let preferPick = null;
+
+function opFor(dest) {
+    if (!dest || typeof Memory === 'undefined') return null;
+    return (Memory.targetRooms && Memory.targetRooms[dest])
+        || (Memory.auxiliaryTargets && Memory.auxiliaryTargets[dest])
+        || null;
+}
+
+function boostKind(reason) {
+    if (!reason) return '';
+    if (reason.indexOf('no heal boost') === 0) return 'heal';
+    if (reason.indexOf('no tough boost') === 0) return 'tough';
+    return '';
+}
+
+function tiersFor(kind) {
+    const part = kind === 'tough'
+        ? (typeof TOUGH !== 'undefined' ? TOUGH : 'tough')
+        : (typeof HEAL !== 'undefined' ? HEAL : 'heal');
+    const list = typeof BOOST_USE !== 'undefined' && BOOST_USE && BOOST_USE[part];
+    if (list && list.length) return list;
+    return [T3[kind] || kind];
+}
+
+function roomAmount(name, resource) {
+    if (!name || !resource) return 0;
+    return stocksOf(name)[resource] || 0;
+}
+
+// Hub first. The empire walk only runs when the hub is short of a send.
+function empireAmount(resource) {
+    if (!resource) return 0;
+    if (typeof getResourceTotal === 'function') {
+        try {
+            return getResourceTotal(resource) || 0;
+        } catch (e) { /* walk below */ }
+    }
+    const names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
+    let n = 0;
+    for (let i = 0; i < names.length; i++) n += roomAmount(names[i], resource);
+    return n;
+}
+
+function amountElsewhere(resource, room) {
+    const hub = typeof Memory !== 'undefined' && Memory._banker && Memory._banker.marketHub;
+    if (hub && hub !== room) {
+        const hubAmt = roomAmount(hub, resource);
+        if (hubAmt >= SHIP_MIN) return hubAmt;
+    }
+    const total = empireAmount(resource);
+    const local = roomAmount(room, resource);
+    return total > local ? total - local : 0;
+}
+
+function pickShipTier(kind, room) {
+    const tiers = tiersFor(kind);
+    for (let i = 0; i < tiers.length; i++) {
+        const amt = amountElsewhere(tiers[i], room);
+        if (amt >= SHIP_MIN) return {resource: tiers[i], amount: amt};
+    }
+    return null;
+}
+
+function waveShipAmount(kind, waitFor, available) {
+    const scale = Math.max(1, waitFor || 4) / 4;
+    let want = Math.ceil((WAVE[kind] || 0) * scale);
+    if (!(want > 0)) want = SHIP_MIN;
+    if (available > 0 && available < want) return available;
+    return want;
+}
+
+function padHasSquad(roomName, dest) {
+    const creeps = typeof Game !== 'undefined' && Game.creeps;
+    if (!creeps || !roomName || !dest) return false;
+    for (const name in creeps) {
+        const creep = creeps[name];
+        const mem = creep && creep.memory;
+        if (!mem || mem.destination !== dest) continue;
+        if (mem.colony === roomName) return true;
+        if (creep.pos && creep.pos.roomName === roomName) return true;
+    }
+    return false;
+}
+
+// Closest in-range room that already holds a wave. One scan when the hold
+// is first armed, not on every later miss.
+function preferStockedOrigin(dest, current, resource, min) {
+    if (!dest || !resource || typeof Game === 'undefined' || !Game.map
+        || typeof Game.map.getRoomLinearDistance !== 'function') return null;
+    const now = Game.time || 0;
+    const key = dest + '|' + resource + '|' + min;
+    if (preferTick === now && preferKey === key) return preferPick;
+    preferTick = now;
+    preferKey = key;
+    preferPick = null;
+    const names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
+    let best = null;
+    let bestDist = SPAWN_RANGE + 1;
+    for (let i = 0; i < names.length; i++) {
+        const name = names[i];
+        if (!name || name === current || name === dest) continue;
+        let dist = SPAWN_RANGE + 1;
+        try {
+            dist = Game.map.getRoomLinearDistance(name, dest);
+        } catch (e) {
+            continue;
+        }
+        if (!(dist < bestDist)) continue;
+        if (!stagingOk(Game.rooms && Game.rooms[name])) continue;
+        if (roomAmount(name, resource) < min) continue;
+        best = name;
+        bestDist = dist;
+    }
+    preferPick = best;
+    return best;
+}
+
+function markSpawnWait(info) {
+    if (!info) return;
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (waitTick !== now || !waitList) {
+        waitTick = now;
+        waitList = [];
+    }
+    waitList.push(info);
+}
+
+function spawnWaited(info) {
+    if (!info || !waitList) return false;
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (waitTick !== now) return false;
+    for (let i = 0; i < waitList.length; i++) if (waitList[i] === info) return true;
+    return false;
+}
+
+// 'wait' arms or keeps the hold and must not count as a body failure.
+// 'move' switches the spawn to a room that already has the mineral.
+// 'timeout' and 'lack' are real aborts.
+function noteMissingBoost(dest, room, reason, waitFor) {
+    const kind = boostKind(reason);
+    if (!kind || !dest) return 'lack';
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    const hold = readHold();
+    const op = opFor(dest);
+    const assigned = op && op.assignedRoom;
+    if (hold && hold.dest === dest && hold.since && now - hold.since >= HOLD_TICKS) {
+        if (hold.need && !roomCovers(stocksOf(hold.room), hold.need)) {
+            if (!assigned || assigned === room || hold.room === room) return 'timeout';
+        }
+    }
+    const ship = room && room !== '?' ? pickShipTier(kind, room) : null;
+    if (!ship) return 'lack';
+    // A scoring probe of some other room is not this pad's failure.
+    if (assigned && assigned !== room) return 'wait';
+    if (!assigned || !op) return 'wait';
+
+    const amount = waveShipAmount(kind, waitFor, ship.amount);
+    if (!hold || hold.dest !== dest) {
+        const better = preferStockedOrigin(dest, room, ship.resource, amount);
+        if (better && better !== room && !padHasSquad(room, dest)) {
+            op.assignedRoom = better;
+            op.assignedAt = now;
+            return 'move';
+        }
+    }
+    if (hold && holdFresh(hold, now) && hold.dest !== dest) return 'wait';
+    const since = (hold && hold.dest === dest && hold.room === room && hold.since) || now;
+    const tick = (hold && hold.dest === dest && hold.room === room && hold.tick) || now;
+    const need = {};
+    need[ship.resource] = amount;
+    publish({room: room, dest: dest, tick: tick, since: since, need: need});
+    return 'wait';
+}
+
+// '' lets the normal stall and body checks run. 'wait' means the empire
+// has the mineral and the hold has not expired. 'timeout' aborts.
+function boostWaitState(dest, now) {
+    const hold = readHold();
+    const tick = now != null ? now : ((typeof Game !== 'undefined' && Game.time) || 0);
+    if (!hold || !dest || hold.dest !== dest || !(hold.since > 0)) return '';
+    const covered = !!(hold.need && roomCovers(stocksOf(hold.room), hold.need));
+    if (tick - hold.since >= HOLD_TICKS) return covered ? '' : 'timeout';
+    if (covered) return 'wait';
+    const need = hold.need || {};
+    for (const res in need) {
+        if (!((need[res] || 0) > 0)) continue;
+        if (amountElsewhere(res, hold.room) >= SHIP_MIN) return 'wait';
+    }
+    return '';
+}
+
+// The spawn pad holds at least one part of heal or tough boost. A stale
+// missing-boost count should not abort once that is true.
+function spawnBoostStocked(dest) {
+    const name = spawnRoomFor(dest);
+    if (!name) return false;
+    const kinds = ['heal', 'tough'];
+    for (let k = 0; k < kinds.length; k++) {
+        const tiers = tiersFor(kinds[k]);
+        for (let i = 0; i < tiers.length; i++) {
+            if (roomAmount(name, tiers[i]) >= 30) return true;
+        }
+    }
+    return false;
+}
+
 module.exports = {
     HEAL_WAVE: HEAL_WAVE,
     HOLD_TICKS: HOLD_TICKS,
@@ -695,6 +936,11 @@ module.exports = {
     reservedElsewhere: reservedElsewhere,
     spawnRoomFor: spawnRoomFor,
     clearHold: clearHold,
+    noteMissingBoost: noteMissingBoost,
+    boostWaitState: boostWaitState,
+    spawnBoostStocked: spawnBoostStocked,
+    markSpawnWait: markSpawnWait,
+    spawnWaited: spawnWaited,
     stagingRooms: stagingRooms,
     roomIsStaging: roomIsStaging,
     remoteCombatShort: remoteCombatShort,

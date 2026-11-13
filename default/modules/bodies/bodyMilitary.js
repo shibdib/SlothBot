@@ -52,12 +52,32 @@ function siegeJob(gen) {
     return null;
 }
 
+// A missing heal or tough mineral the empire already holds is a shipment,
+// not a failed body. Timeout and a real shortage still count.
+function holdMissingBoost(gen, fail) {
+    if (!fail || (fail.indexOf('no heal boost') !== 0 && fail.indexOf('no tough boost') !== 0)) return false;
+    const job = siegeJob(gen);
+    if (!job) return false;
+    try {
+        const siege = require('siegeReserve');
+        const misc = gen.creepInfo && gen.creepInfo.misc;
+        const verdict = siege.noteMissingBoost(job.dest, spawnRoomName(gen), fail, misc && misc.waitFor);
+        if (verdict === 'wait' || verdict === 'move') {
+            siege.markSpawnWait(gen.creepInfo);
+            return true;
+        }
+    } catch (e) { /* count the fail if the hold cannot be armed */ }
+    return false;
+}
+
 // Body generation still returns false. The recorder only keeps the reason.
 function rejectSiege(gen, reason) {
+    const fail = (gen && gen._siegeFail) || reason || 'body failed';
+    if (holdMissingBoost(gen, fail)) return false;
     try {
         const job = siegeJob(gen);
         const log = job && siegeRecorder();
-        if (log) log.noteBodyFail(job.dest, job.op, (gen && gen._siegeFail) || reason || 'body failed');
+        if (log) log.noteBodyFail(job.dest, job.op, fail);
     } catch (e) { /* a log miss must not change the spawn */ }
     return false;
 }

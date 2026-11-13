@@ -503,11 +503,19 @@ expensive operations in frequently called code.
   failed for that destination. Copied from the flight recorder when high
   command checks the op. Twenty with no launch aborts it.
 - `Memory._boostHold` — the one staging room pulling a siege wave's T3
-  `{room, dest, tick, need}`. `need` is mineral amounts (a duo is half of the
+  `{room, dest, tick, since, need}`. `need` is mineral amounts (a duo is half of the
   4-body wave). The wave is queued only when that room holds them. A second
   destination waits while the hold is fresh. The tick is extended while the
-  pad is still short, so the hold does not expire on the stall check. Other
-  staging rooms, and a launch pad short of combat T3 during a live siege,
+  pad is still short, so the hold does not expire on the stall check. `since`
+  is the tick a missing heal or tough boost started this wait and does not
+  move. That miss does not increment `bodyFails` while another room holds
+  the mineral. The spawn stays assigned so the terminal can deliver. An
+  owned room that already holds a wave and is within 6 linear rooms becomes
+  the spawn instead. The op aborts (`body`) when `since` is 3000 ticks old
+  and the pad is still short. A miss while the empire has none still counts
+  toward the 20-failure body abort. A pad that has received the boost does
+  not abort on the stale miss count. Other staging rooms, and a launch pad
+  short of combat T3 during a live siege,
   still pull one wave from the hub even when the hub is under the global
   combat setpoint. Cleared when the siege aborts for a reason other than
   waiting on stock the empire can already ship. `getRoomKeepAmount` raises
@@ -1446,6 +1454,17 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   flipping to another dry target, and holds while `_boostHold` or a live
   boost claim is up. A reserved lab with the wrong mineral is released
   when another lab already holds the boost. `test/labs-phase3-harness.js`.
+- **2026-11-13** — Missing siege boost waits on the empire. A room-denial or
+  stronghold body that fails with `no heal boost` or `no tough boost` arms
+  `Memory._boostHold` for the assigned spawn when another room has that
+  mineral (the market hub is checked first). The miss does not increment
+  `failN`, and the spawn room stays assigned so the terminal can deliver.
+  An owned room within 6 linear rooms that already holds a wave becomes the
+  spawn instead. The wait aborts (`body`) when `since` is 3000 ticks old.
+  A miss while the empire has none still counts toward the 20-failure body
+  abort, and no hold is armed. A pad that has received the boost does not
+  abort on the stale miss count.
+  `test/boost-hold-harness.js`.
 
 ---
 
