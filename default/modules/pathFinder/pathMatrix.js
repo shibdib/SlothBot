@@ -393,6 +393,7 @@ function getMatrix(roomName, creep, options) {
         }
         if (room) {
             matrix = addCreepsToMatrix(room, matrix, creep, options);
+            matrix = paintFastfillSeats(room, matrix, creep);
             const flags = creepMoveFlags(creep);
             const armedEnemies = armedHostileCreeps(room);
             if (creep instanceof Creep && armedEnemies.length) {
@@ -406,6 +407,34 @@ function getMatrix(roomName, creep, options) {
     }
     const room = Game.rooms[roomName];
     if (room) matrix = applyTowPairRelief(room, matrix, creep);
+    return matrix;
+}
+
+function fastfillSeatCost(seat, creep) {
+    if (!seat || seat.x == null || seat.y == null) return null;
+    const mem = creep && creep.memory;
+    if (mem && mem.role === 'fastFiller') {
+        const own = (mem.seat && mem.seat.x != null) ? mem.seat
+            : (mem.other && mem.other.seatX != null ? {x: mem.other.seatX, y: mem.other.seatY} : null);
+        if (own && own.x === seat.x && own.y === seat.y) {
+            const pos = creep.pos;
+            if (!pos || pos.x !== seat.x || pos.y !== seat.y) return null;
+        }
+    }
+    return 255;
+}
+
+function paintFastfillSeats(room, matrix, creep) {
+    const plan = room && room.memory && room.memory.plan;
+    const seats = plan && plan.mode === 'fastfill' && plan.anchors && plan.anchors.seats;
+    if (!seats || !seats.length || !matrix || typeof matrix.set !== 'function') return matrix;
+    for (let i = 0; i < seats.length; i++) {
+        const seat = seats[i];
+        const cost = fastfillSeatCost(seat, creep);
+        if (cost == null) continue;
+        if (seat.x < 0 || seat.x > 49 || seat.y < 0 || seat.y > 49) continue;
+        if (matrix.get(seat.x, seat.y) < cost) matrix.set(seat.x, seat.y, cost);
+    }
     return matrix;
 }
 

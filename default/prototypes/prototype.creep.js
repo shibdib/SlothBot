@@ -2984,6 +2984,7 @@ const ROLE_NAME_PREFIX = {
     waller: 'wal',
     defender: 'def',
     hubManager: 'hub',
+    fastFiller: 'ffl',
     labTech: 'lab',
     mineralHarvester: 'min',
     cleaner: 'cle',

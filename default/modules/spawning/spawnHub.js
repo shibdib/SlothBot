@@ -82,9 +82,37 @@ function spawnDirectionsForRole(spawn, room, role) {
  * A hauler walking those tiles spends a path on work the manager does in place.
  * Pure: tests pass the hub tile and whether the manager is standing on it.
  */
-function filterStructuresCoveredByHub(structures, hub, managerOnHub) {
+function seatCoversStructure(structure, seats) {
+    if (!seats || !seats.length || !structure || !structure.pos) return false;
+    const type = structure.structureType;
+    // Only the tiles a stationary filler actually fills. Containers, links,
+    // and storage stay on the hauler list so energy is dropped at the buffer.
+    if (type !== STRUCTURE_EXTENSION && type !== STRUCTURE_SPAWN) return false;
+    const x = structure.pos.x;
+    const y = structure.pos.y;
+    for (let i = 0; i < seats.length; i++) {
+        const seat = seats[i];
+        if (!seat || seat.x == null || seat.y == null) continue;
+        if (Math.abs(x - seat.x) <= 1 && Math.abs(y - seat.y) <= 1) return true;
+    }
+    return false;
+}
+
+function fastfillSeatsForHaul(room) {
+    if (!room || !room.memory || !room.memory.plan || room.memory.plan.mode !== 'fastfill') return null;
+    try {
+        return require('planTemplates').fastfillSeatsFromRoom(room);
+    } catch (e) {
+        const stored = room.memory.plan.anchors && room.memory.plan.anchors.seats;
+        return stored && stored.length ? stored : null;
+    }
+}
+
+function filterStructuresCoveredByHub(structures, hub, managerOnHub, seats) {
     if (!structures || !structures.length) return [];
-    if (!managerOnHub || !hub || hub.x == null || hub.y == null) return structures;
+    const hubOn = !!(managerOnHub && hub && hub.x != null && hub.y != null);
+    const seatList = seats && seats.length ? seats : null;
+    if (!hubOn && !seatList) return structures;
     const out = [];
     for (let i = 0; i < structures.length; i++) {
         const s = structures[i];
@@ -92,7 +120,8 @@ function filterStructuresCoveredByHub(structures, hub, managerOnHub) {
             out.push(s);
             continue;
         }
-        if (Math.abs(s.pos.x - hub.x) <= 1 && Math.abs(s.pos.y - hub.y) <= 1) continue;
+        if (hubOn && Math.abs(s.pos.x - hub.x) <= 1 && Math.abs(s.pos.y - hub.y) <= 1) continue;
+        if (seatCoversStructure(s, seatList)) continue;
         out.push(s);
     }
     return out;
@@ -126,7 +155,12 @@ function hubManagerOnHub(room) {
 }
 
 function haulerEnergyStructures(room, structures) {
-    return filterStructuresCoveredByHub(structures, room && room.hub, hubManagerOnHub(room));
+    return filterStructuresCoveredByHub(
+        structures,
+        room && room.hub,
+        hubManagerOnHub(room),
+        fastfillSeatsForHaul(room)
+    );
 }
 
 // A second hauler is a burst, not a staffing level. Idle rooms stay at one
@@ -267,8 +301,8 @@ function stepExtensionFill(origin, structures, queue) {
     return {target: next.length ? byId[next[0]] : null, queue: next};
 }
 
-function planHaulerFillStep(origin, structures, hub, managerOnHub, queue) {
-    const open = filterStructuresCoveredByHub(structures || [], hub, !!managerOnHub);
+function planHaulerFillStep(origin, structures, hub, managerOnHub, queue, seats) {
+    const open = filterStructuresCoveredByHub(structures || [], hub, !!managerOnHub, seats);
     const stepped = stepExtensionFill(origin, open, queue);
     return {
         targetId: stepped.target ? stepped.target.id : null,

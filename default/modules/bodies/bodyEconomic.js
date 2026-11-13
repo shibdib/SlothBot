@@ -850,6 +850,10 @@ const builders = {
         const energy = (gen.room && gen.room.energyCapacityAvailable) || gen.energyAmount || 0;
         return {carry: hubManagerCarry(energy), move: 0};
     },
+    fastFiller(gen) {
+        const energy = (gen && (gen.energyAmount || (gen.room && gen.room.energyCapacityAvailable))) || 0;
+        return require('role.fastFiller').fastFillerBody(energy);
+    },
     shuttle: buildShuttle,
     stationaryHarvester: buildStationaryHarvester,
     mineralHarvester(gen) {

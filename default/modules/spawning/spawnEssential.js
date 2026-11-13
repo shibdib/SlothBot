@@ -34,6 +34,38 @@ const {warehouseAmount} = require('termKeep');
 const {readThreat, threatHolds} = require('module.threatDecay');
 
 const SECOND_WALLER_WORK = 30;
+
+function queueFastFillers(room, spawnReboot, recovery) {
+    if (!room) return;
+    let quota = 0;
+    let seats = null;
+    try {
+        const plan = room.memory && room.memory.plan;
+        if (plan && plan.mode === 'fastfill' && !spawnReboot && !recovery) {
+            const templates = require('planTemplates');
+            const level = (room.controller && room.controller.level) || 0;
+            quota = templates.fastfillFillerQuota(level);
+            seats = templates.fastfillSeatsFromRoom(room);
+        }
+    } catch (e) {
+        quota = 0;
+    }
+    clearRoomRoleQueue(room.name, 'fastFiller');
+    if (!quota || !seats || !seats.length) return;
+    const n = Math.min(quota, seats.length);
+    for (let i = 0; i < n; i++) {
+        const seat = seats[i];
+        if (!seat || seat.x == null || seat.y == null) continue;
+        queueCreepIfNeeded({
+            room,
+            role: 'fastFiller',
+            priority: PRIORITIES.fastFiller,
+            numberNeeded: 1,
+            assignment: seat.x + ',' + seat.y,
+            other: {seatX: seat.x, seatY: seat.y},
+        });
+    }
+}
 const DEFENDER_MAX = 6;
 const PLAYER_HOSTILE_PARTS = [ATTACK, RANGED_ATTACK, WORK, CLAIM];
 // Same lead as defense.js safeModeManager. Enough ticks to form a real wave.
@@ -525,6 +557,7 @@ function essentialCreepQueue(room) {
             rebootCondition: spawnReboot || recovery
         });
     }
+    queueFastFillers(room, spawnReboot, recovery);
     mark('ha', tHa);
 
     const tSh = Game.cpu.getUsed();

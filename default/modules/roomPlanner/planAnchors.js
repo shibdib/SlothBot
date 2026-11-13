@@ -17,7 +17,10 @@ const {
     labTemplate,
     labRoadTemplate,
     hubLinkOffset,
-    reservedHubTileKeys
+    reservedHubTileKeys,
+    fastfillStampFits,
+    FASTFILL_SEAT_OFFSETS,
+    FASTFILL_BUFFER_OFFSETS,
 } = require('planTemplates');
 
 const {
@@ -54,6 +57,8 @@ const {
     getPlanMode,
     isValidHub,
     syncToLegacy,
+    roomEligibleForFastfill,
+    selectFreshPlanMode,
 } = require('planDoc');
 const siteBudget = require('planSiteBudget');
 const {isPlannerShadow} = require('planFlag');
@@ -173,11 +178,27 @@ function resetSealAndTowersForHubMove(room) {
 function commitCoreHub(room, hub, options) {
     if (!isValidXY(hub)) return false;
     const prev = resolveHub(room);
-    const dynamic = !!(options && options.dynamicLayout);
+    let fastfill = !!(options && options.fastfill);
+    // A bunker/dynamic room, or any room that already has economy buildings,
+    // cannot be flipped into fastfill from this writer.
+    if (fastfill && getPlanMode(room) !== 'fastfill' && !roomEligibleForFastfill(room)) {
+        fastfill = false;
+    }
+    const dynamic = !!(options && options.dynamicLayout) && !fastfill;
     const plan = ensurePlan(room, {resync: false}) || getPlan(room);
+    if (fastfill && !plan) fastfill = false;
     if (plan) {
         plan.anchors.hub = {x: hub.x, y: hub.y};
-        plan.mode = dynamic ? 'dynamic' : 'bunker';
+        plan.mode = fastfill ? 'fastfill' : (dynamic ? 'dynamic' : 'bunker');
+        if (fastfill) {
+            plan.anchors.seats = FASTFILL_SEAT_OFFSETS.map(o => ({x: hub.x + o.x, y: hub.y + o.y}));
+            plan.anchors.buffers = FASTFILL_BUFFER_OFFSETS.map(o => ({
+                x: hub.x + o.x, y: hub.y + o.y, structureType: o.structureType,
+            }));
+        } else {
+            delete plan.anchors.seats;
+            delete plan.anchors.buffers;
+        }
         plan.meta.authority = 'plan';
         // Packs only — anchors stay plan-only (C5).
         syncToLegacy(room, plan);
@@ -250,6 +271,7 @@ function resolveLabHub(room) {
 // ---------------------------------------------------------------------------
 
 function validateHubExtensionCapacity(room) {
+    if (getPlanMode(room) === 'fastfill') return true;
     if (room.memory.dynamicLayout) return true;
     if (!room.controller || room.controller.level < 2) return true;
     // Cooldown first so thrash cannot re-run full assess every tick even if assess throws.
@@ -569,6 +591,7 @@ function inferHubFromLiveCollar(room) {
 }
 
 function maybeSnapHubToLiveCollar(room) {
+    if (getPlanMode(room) === 'fastfill') return false;
     const current = resolveHub(room);
     if (hubMatchesLiveCollar(room, current)) {
         return maybePromoteUnfitStampToDynamic(room);
@@ -619,7 +642,7 @@ function isValidHubPosition(pos, room, sources, anchors) {
  */
 function maybePromoteUnfitStampToDynamic(room) {
     if (!room || !room.memory) return false;
-    if (getPlanMode(room) === 'dynamic') return false;
+    if (getPlanMode(room) === 'dynamic' || getPlanMode(room) === 'fastfill') return false;
     const hub = resolveHub(room);
     if (!hub || isValidHubPosition(hub, room)) return false;
     if (!coreBlockOpen(hub, hubSearchAnchors(room))) return false;
@@ -798,6 +821,46 @@ function clearHubSearchFail(room) {
     if (room && room.memory && room.memory.hubSearchFailTick) delete room.memory.hubSearchFailTick;
 }
 
+function fastfillAnchorScore(room, x, y, sources) {
+    let score = 0;
+    const list = sources || [];
+    for (let i = 0; i < list.length; i++) {
+        if (!list[i]) continue;
+        score += xyCheby(x, y, list[i]);
+    }
+    if (room.controller && room.controller.pos) score += xyCheby(x, y, room.controller.pos);
+    score += Math.abs(x - 25) + Math.abs(y - 25);
+    return score;
+}
+
+/**
+ * First hub for a fresh claim. Returns null when the room is not eligible
+ * or no open patch holds the fastfill footprint. Caller falls back to bunker,
+ * then dynamic. selectFreshPlanMode is the same policy the harness checks.
+ */
+function findFastfillAnchor(room) {
+    if (!roomEligibleForFastfill(room)) return null;
+    const sources = room.sources && room.sources.length ? room.sources : room.find(FIND_SOURCES);
+    const anchors = hubSearchAnchors(room, sources);
+    const terrain = anchors.terrain;
+    if (!terrain) return null;
+    let best = null;
+    let bestScore = Infinity;
+    const tileOk = (x, y) => coreTileTerrainOk(anchors, x, y);
+    for (let y = HUB_SEARCH_MIN; y <= HUB_SEARCH_MAX; y++) {
+        for (let x = HUB_SEARCH_MIN; x <= HUB_SEARCH_MAX; x++) {
+            if (!fastfillStampFits(terrain, x, y, tileOk)) continue;
+            if (!coreCandidateDistanceOk(room, x, y, sources)) continue;
+            const score = fastfillAnchorScore(room, x, y, sources);
+            if (score < bestScore) {
+                bestScore = score;
+                best = {x, y};
+            }
+        }
+    }
+    return best;
+}
+
 function finishHubSearch(room, t0, ok, stampFail) {
     const spent = Game.cpu.getUsed() - t0;
     if (typeof noteHot === 'function') noteHot('hub', room && room.name, spent);
@@ -855,6 +918,18 @@ function findHub(room, isHubCheck) {
                 validateHubExtensionCapacity(room);
                 return finishHubSearch(room, t0, true, false);
             }
+        }
+    }
+
+    if (!isHubCheck && roomEligibleForFastfill(room)) {
+        const spot = findFastfillAnchor(room);
+        const decision = selectFreshPlanMode(room, {fastfillFits: !!spot, bunkerFits: false});
+        if (decision.mode === 'fastfill' && spot) {
+            commitCoreHub(room, spot, {fastfill: true});
+            if (typeof log !== 'undefined' && log.a) {
+                log.a(room.name + ' fastfill hub at (' + spot.x + ', ' + spot.y + ')');
+            }
+            return finishHubSearch(room, t0, true, false);
         }
     }
 
@@ -930,7 +1005,9 @@ function ensureCoreHub(room, options) {
         // Existing hub: do not findHub. That scan is 50–150 CPU and was the
         // planner hub:72 spike on rooms that already had a bunker.
         let after = resolveHub(room);
-        if (after && !isOpenHubTile(room, after.x, after.y)) {
+        if (getPlanMode(room) === 'fastfill') {
+            // A fastfill claim stays fastfill. Do not reseat it onto dynamic.
+        } else if (after && !isOpenHubTile(room, after.x, after.y)) {
             if (typeof log !== 'undefined' && log.a) {
                 log.a(room.name + ' hub (' + after.x + ',' + after.y
                     + ') is unusable (terrain wall); snapping to collar or re-searching.');
