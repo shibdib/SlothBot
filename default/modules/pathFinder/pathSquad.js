@@ -429,6 +429,8 @@ function attackTowers(room) {
 }
 
 function attackHostiles(room) {
+    const api = fightApi();
+    if (api && api.boosts && api.boosts.hostileThreats) return api.boosts.hostileThreats(room);
     if (!room) return [];
     if (room._stepHostileTick === Game.time && room._stepHostiles) return room._stepHostiles;
     const out = [];
@@ -447,6 +449,7 @@ function attackHostiles(room) {
             fatigue: hostile.fatigue || 0,
             melee: melee,
             ranged: ranged,
+            onRampart: true,
         });
     }
     room._stepHostileTick = Game.time;
@@ -519,10 +522,12 @@ function stepBodies(movers, move, useNext) {
             towers = attackTowers(room);
             byRoom[pos.roomName] = towers;
             byRoom['h:' + pos.roomName] = attackHostiles(room);
+            byRoom['b:' + pos.roomName] = api.boosts.closeBlocked ? api.boosts.closeBlocked(room) : null;
         }
         const hostiles = byRoom['h:' + pos.roomName] || [];
+        const blocked = byRoom['b:' + pos.roomName];
         const tower = api.siege.tileDamage ? api.siege.tileDamage(pos.x, pos.y, towers) : 0;
-        const creepDmg = api.boosts.creepDamageAt(pos.x, pos.y, pos.roomName, hostiles, true);
+        const creepDmg = api.boosts.creepDamageAt(pos.x, pos.y, pos.roomName, hostiles, true, blocked);
         const soak = rampartHits(pos);
         const power = bodyFight(body);
         members.push({

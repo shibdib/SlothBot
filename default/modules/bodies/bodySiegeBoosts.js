@@ -127,21 +127,152 @@ function chebyshev(ax, ay, bx, by) {
     return dx > dy ? dx : dy;
 }
 
+// Extra melee when a defender is already off their rampart. Half a swing:
+// they stepped out of the bunker and can commit the hit.
+const PUSH_BONUS = 0.5;
+
+// A range-2 melee can close when some neighbor of theirs is adjacent to the
+// tile and not a wall or a friendly rampart. No `blocked` means the step is open.
+function stepOpen(hx, hy, tx, ty, blocked) {
+    if (typeof blocked !== 'function') return true;
+    for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+            if (!dx && !dy) continue;
+            const nx = hx + dx;
+            const ny = hy + dy;
+            if (nx < 0 || ny < 0 || nx > 49 || ny > 49) continue;
+            if (chebyshev(nx, ny, tx, ty) > 1) continue;
+            if (!blocked(nx, ny)) return true;
+        }
+    }
+    return false;
+}
+
 // Creep damage that lands on one tile. Melee at range 1 always counts.
-// A melee at range 2 counts only when `allowStep` is set and that hostile
-// is not fatigued: it can close before the next shot. Ranged is range 3.
-function creepDamageAt(x, y, roomName, hostiles, allowStep) {
+// A melee at range 2 counts only when `allowStep` is set, the hostile is
+// not fatigued, and a wall or friendly rampart does not block the step.
+// Ranged is range 3 and is not stopped by walls. A defender already off
+// their rampart (`onRampart === false`) adds PUSH_BONUS on the melee.
+function creepDamageAt(x, y, roomName, hostiles, allowStep, blocked) {
     let dmg = 0;
     const list = hostiles || [];
     for (let i = 0; i < list.length; i++) {
         const hostile = list[i];
         if (!hostile || hostile.roomName !== roomName) continue;
         const range = chebyshev(x, y, hostile.x, hostile.y);
-        if (hostile.melee > 0 && range <= 1) dmg += hostile.melee;
-        else if (allowStep && hostile.melee > 0 && range === 2 && !(hostile.fatigue > 0)) dmg += hostile.melee;
+        let meleeHits = false;
+        if (hostile.melee > 0 && range <= 1) meleeHits = true;
+        else if (allowStep && hostile.melee > 0 && range === 2 && !(hostile.fatigue > 0)
+            && stepOpen(hostile.x, hostile.y, x, y, blocked)) meleeHits = true;
+        if (meleeHits) {
+            dmg += hostile.melee;
+            if (hostile.onRampart === false) dmg += Math.round(hostile.melee * PUSH_BONUS);
+        }
         if (hostile.ranged > 0 && range <= 3) dmg += hostile.ranged;
     }
     return dmg;
+}
+
+function friendlyRampart(structure) {
+    if (!structure) return false;
+    const rampart = typeof STRUCTURE_RAMPART !== 'undefined' ? STRUCTURE_RAMPART : 'rampart';
+    if (structure.structureType !== rampart && structure.structureType !== 'rampart') return false;
+    if (structure.isPublic) return false;
+    if (structure.my) return true;
+    const owner = structure.owner && structure.owner.username;
+    if (owner && typeof MY_USERNAME !== 'undefined' && owner === MY_USERNAME) return true;
+    if (owner && typeof FRIENDLIES !== 'undefined' && FRIENDLIES.includes(owner)) return true;
+    return false;
+}
+
+function constructedWall(structure) {
+    if (!structure) return false;
+    const wall = typeof STRUCTURE_WALL !== 'undefined' ? STRUCTURE_WALL : 'constructedWall';
+    return structure.structureType === wall || structure.structureType === 'constructedWall';
+}
+
+// Tiles a hostile cannot step onto: terrain walls, constructed walls, and
+// friendly ramparts. Enemy ramparts are their bunker, not a block.
+function closeBlocked(room) {
+    if (!room) return null;
+    if (typeof Game !== 'undefined' && room._closeBlockTick === Game.time && room._closeBlockFn) {
+        return room._closeBlockFn;
+    }
+    const blocked = Object.create(null);
+    const mark = (structure) => {
+        if (!structure || !structure.pos) return;
+        if (constructedWall(structure) || friendlyRampart(structure)) {
+            blocked[structure.pos.x + ',' + structure.pos.y] = 1;
+        }
+    };
+    const list = room.structures || [];
+    for (let i = 0; i < list.length; i++) mark(list[i]);
+    const ramparts = room.ramparts || [];
+    for (let i = 0; i < ramparts.length; i++) mark(ramparts[i]);
+    let terrain = null;
+    if (typeof room.getTerrain === 'function') terrain = room.getTerrain();
+    else if (typeof Game !== 'undefined' && Game.map && room.name && typeof Game.map.getRoomTerrain === 'function') {
+        terrain = Game.map.getRoomTerrain(room.name);
+    }
+    const wall = typeof TERRAIN_MASK_WALL !== 'undefined' ? TERRAIN_MASK_WALL : 1;
+    const fn = function (x, y) {
+        if (x < 0 || y < 0 || x > 49 || y > 49) return true;
+        if (terrain && typeof terrain.get === 'function' && terrain.get(x, y) === wall) return true;
+        return !!blocked[x + ',' + y];
+    };
+    if (typeof Game !== 'undefined') {
+        room._closeBlockTick = Game.time;
+        room._closeBlockFn = fn;
+    }
+    return fn;
+}
+
+function bunkerRampart(pos) {
+    if (!pos || typeof pos.checkForRampart !== 'function') return false;
+    let rampart = null;
+    try {
+        rampart = pos.checkForRampart();
+    } catch (e) {
+        return false;
+    }
+    if (!rampart || rampart.my || rampart.isPublic) return false;
+    const owner = rampart.owner && rampart.owner.username;
+    if (owner && typeof FRIENDLIES !== 'undefined' && FRIENDLIES.includes(owner)) return false;
+    if (owner && typeof MY_USERNAME !== 'undefined' && owner === MY_USERNAME) return false;
+    return true;
+}
+
+// One hostile list per room per tick for the step gate, the heal plan, and
+// the retreat. `onRampart` is false when the defender has left the bunker.
+function hostileThreats(room) {
+    if (!room) return [];
+    if (typeof Game !== 'undefined' && room._threatTick === Game.time && room._threats) return room._threats;
+    const out = [];
+    const list = room.hostileCreeps || [];
+    for (let i = 0; i < list.length; i++) {
+        const hostile = list[i];
+        if (!hostile || !hostile.pos || !hostile.body || typeof abilityPower !== 'function') continue;
+        const power = abilityPower(hostile.body);
+        const melee = power.meleeAttack || 0;
+        const ranged = power.rangedAttack || 0;
+        const heal = power.heal || 0;
+        if (!(melee > 0) && !(ranged > 0) && !(heal > 0)) continue;
+        out.push({
+            x: hostile.pos.x,
+            y: hostile.pos.y,
+            roomName: hostile.pos.roomName,
+            fatigue: hostile.fatigue || 0,
+            melee: melee,
+            ranged: ranged,
+            heal: heal,
+            onRampart: bunkerRampart(hostile.pos),
+        });
+    }
+    if (typeof Game !== 'undefined') {
+        room._threatTick = Game.time;
+        room._threats = out;
+    }
+    return out;
 }
 
 // A friendly rampart soaks until it breaks. Overflow hits the body.
@@ -459,7 +590,10 @@ module.exports = {
     damageAfterArmor,
     survivesIncoming,
     squadSurvivesIncoming,
+    PUSH_BONUS,
     creepDamageAt,
+    closeBlocked,
+    hostileThreats,
     afterRampart,
     unfoldedLostHits,
     worstLanded,

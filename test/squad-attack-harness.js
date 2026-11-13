@@ -74,6 +74,25 @@ assert(siege.creepDamageAt(10, 10, 'W1N1', [
 assert(siege.creepDamageAt(10, 10, 'W1N1', [
     {x: 11, y: 10, roomName: 'W1N1', fatigue: 4, melee: 120, ranged: 40}
 ], false) === 160, 'a tired melee already in range still hits, plus ranged');
+assert(siege.creepDamageAt(10, 10, 'W1N1', [
+    {x: 12, y: 10, roomName: 'W1N1', fatigue: 0, melee: 30, ranged: 0, onRampart: false}
+], true) === 45, 'a defender who stepped out of the bunker adds half a melee');
+assert(siege.creepDamageAt(10, 10, 'W1N1', [
+    {x: 12, y: 10, roomName: 'W1N1', fatigue: 0, melee: 30, ranged: 0, onRampart: true}
+], true) === 30, 'a melee still on its rampart does not get the push bonus');
+assert(siege.creepDamageAt(10, 10, 'W1N1', [
+    {x: 12, y: 10, roomName: 'W1N1', fatigue: 4, melee: 80, ranged: 0, onRampart: false}
+], true) === 0, 'a fatigued melee at range 2 cannot close even after leaving the bunker');
+const faceBlocked = function (x, y) { return x === 11 && y >= 9 && y <= 11; };
+assert(siege.creepDamageAt(10, 10, 'W1N1', [
+    {x: 12, y: 10, roomName: 'W1N1', fatigue: 0, melee: 80, ranged: 10, onRampart: false}
+], true, faceBlocked) === 10, 'a wall or friendly rampart blocks the step; ranged in range still lands');
+assert(siege.creepDamageAt(10, 10, 'W1N1', [
+    {x: 11, y: 10, roomName: 'W1N1', fatigue: 8, melee: 80, ranged: 0, onRampart: false}
+], true, faceBlocked) === 120, 'a melee already in range still hits, with the push bonus');
+assert(siege.creepDamageAt(10, 10, 'W1N1', [
+    {x: 40, y: 40, roomName: 'W1N1', fatigue: 0, melee: 480, ranged: 200, onRampart: false}
+], true) === 0, 'a boosted attacker across the room does not count');
 assert(siege.afterRampart(600, 1000, true) === 0, 'a friendly rampart soaks the whole shot');
 assert(siege.afterRampart(800, 200, true) === 600, 'rampart overflow hits the body');
 assert(siege.afterRampart(600, 5000, false) === 600, 'an enemy rampart does not protect the quad');
@@ -475,6 +494,48 @@ assert(roleSrc.indexOf('rotatePackedQuad') !== -1 && roleSrc.indexOf('recoverUnp
 assert(roleSrc.indexOf('planRevertSteps') !== -1 && roleSrc.indexOf('planPadSteps') !== -1,
     'unpack recovery tries the last step, then an inland pad');
 assert(squadSrc.indexOf('withdraw: !!flee') !== -1, 'a flee search in dest is a withdraw matrix');
+assert(squadSrc.indexOf('closeBlocked') !== -1, 'the next step refuses a close through a wall or friendly rampart');
+assert(roleSrc.indexOf('holdSiegeStick') !== -1 && roleSrc.indexOf('forecastCreepDamage') !== -1,
+    'the squad sticks its target and forecasts local creep damage');
+
+function rampartAt(x, y) {
+    return {structureType: 'rampart', my: true, isPublic: false, pos: {x: x, y: y, roomName: 'W1N1'}};
+}
+function wallAt(x, y) {
+    return {structureType: 'constructedWall', pos: {x: x, y: y, roomName: 'W1N1'}};
+}
+const blockRoom = {
+    name: 'W1N1',
+    structures: [rampartAt(11, 10), wallAt(11, 9), wallAt(11, 11)],
+    getTerrain() { return {get() { return 0; }}; },
+    hostileCreeps: [{
+        pos: {
+            x: 12, y: 10, roomName: 'W1N1',
+            checkForRampart() { return null; }
+        },
+        body: [{}],
+        fatigue: 0
+    }]
+};
+global.abilityPower = function () {
+    return {meleeAttack: 30, rangedAttack: 0, heal: 12, attack: 30};
+};
+const blockedFace = siege.closeBlocked(blockRoom);
+assert(blockedFace(11, 10) && blockedFace(11, 9) && blockedFace(11, 11),
+    'a friendly rampart and constructed walls block the step');
+assert(!blockedFace(11, 8), 'an open tile stays open');
+assert(siege.creepDamageAt(10, 10, 'W1N1', [
+    {x: 12, y: 10, roomName: 'W1N1', fatigue: 0, melee: 30, ranged: 0, onRampart: false}
+], true, blockedFace) === 0, 'that face stops a range-2 melee');
+const openThreat = siege.hostileThreats(blockRoom);
+assert(openThreat.length === 1 && openThreat[0].onRampart === false, 'no rampart means the defender left the bunker');
+assert(siege.creepDamageAt(10, 10, 'W1N1', openThreat, true) === 45, 'the threat list feeds the push bonus');
+blockRoom._threatTick = -1;
+blockRoom.hostileCreeps[0].pos.checkForRampart = function () {
+    return {my: false, isPublic: false, owner: {username: 'enemy'}};
+};
+const bunkered = siege.hostileThreats(blockRoom);
+assert(bunkered[0] && bunkered[0].onRampart === true, 'a defender on an enemy rampart is still in the bunker');
 
 if (failed) {
     console.error(failed + ' failed');

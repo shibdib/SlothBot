@@ -5,11 +5,22 @@
  * the retreat toward the setup pad when incoming beats heal. A wipe drops
  * that tile and tightens the cap. Memory._siegeOldTank keeps the old
  * cannot-tank freeze.
+ *
+ * In the destination the quad also sticks to one structure that has a flush
+ * 2×2 (soft terminal, exposed tower, spawn, then anything else). That
+ * structure's tile becomes the work tile until it dies, a fizzle clears it,
+ * or the tile stays hotter than heal for RETARGET_COOLDOWN ticks.
  */
 
 'use strict';
 
 const HPS_MARGIN = 0.8;
+// A rampart at or under this is soft (terminal) or exposed (tower).
+const SOFT_HITS = 200000;
+// Ticks a sticky tile may stay over heal before the quad picks another structure.
+const RETARGET_COOLDOWN = 10;
+
+let stickMemo = {tick: -1, dest: '', tile: null};
 
 function towerHit(range, power) {
     const base = power > 0 ? power : 600;
@@ -337,6 +348,188 @@ function interiorStructures(room) {
     return out;
 }
 
+function structureKind(type) {
+    if (type === 'terminal' || type === 'tower' || type === 'spawn' || type === 'extension'
+        || type === 'storage' || type === 'link' || type === 'lab' || type === 'nuker'
+        || type === 'factory' || type === 'observer' || type === 'powerSpawn'
+        || type === 'invaderCore') return type;
+    return '';
+}
+
+// 0 soft terminal, 1 exposed tower, 2 spawn, 3 everything else that a 2×2 can touch.
+function structureBand(row) {
+    const kind = row && (row.kind || structureKind(row.structureType));
+    const cover = row && row.rampartHits > 0 ? row.rampartHits : 0;
+    const soft = cover <= SOFT_HITS;
+    if (kind === 'terminal' && soft) return 0;
+    if (kind === 'tower' && soft) return 1;
+    if (kind === 'spawn' || kind === 'invaderCore') return 2;
+    return 3;
+}
+
+function chebyshev(ax, ay, bx, by) {
+    const dx = ax > bx ? ax - bx : bx - ax;
+    const dy = ay > by ? ay - by : by - ay;
+    return dx > dy ? dx : dy;
+}
+
+function rampartCover(room) {
+    const cover = Object.create(null);
+    const add = (rampart) => {
+        if (!rampart || !rampart.pos || rampart.my || rampart.isPublic) return;
+        const owner = rampart.owner && rampart.owner.username;
+        if (owner && typeof FRIENDLIES !== 'undefined' && FRIENDLIES.includes(owner)) return;
+        cover[rampart.pos.x + ',' + rampart.pos.y] = rampart.hits || 0;
+    };
+    const ramparts = (room && room.ramparts) || [];
+    for (let i = 0; i < ramparts.length; i++) add(ramparts[i]);
+    if (!ramparts.length) {
+        const list = (room && room.structures) || [];
+        const rampart = typeof STRUCTURE_RAMPART !== 'undefined' ? STRUCTURE_RAMPART : 'rampart';
+        for (let i = 0; i < list.length; i++) {
+            const structure = list[i];
+            if (structure && (structure.structureType === rampart || structure.structureType === 'rampart')) add(structure);
+        }
+    }
+    return cover;
+}
+
+function combatStructures(room) {
+    const cover = rampartCover(room);
+    let list = room && room.hostileStructures;
+    if (!list || !list.length) list = (room && room.structures) || [];
+    const out = [];
+    for (let i = 0; i < list.length; i++) {
+        const structure = list[i];
+        if (!structure || !structure.pos || structure.my || !structure.id) continue;
+        const owner = structure.owner && structure.owner.username;
+        if (owner && typeof FRIENDLIES !== 'undefined' && FRIENDLIES.includes(owner)) continue;
+        const kind = structure.kind || structureKind(structure.structureType);
+        if (!kind || kind === 'rampart') continue;
+        const key = structure.pos.x + ',' + structure.pos.y;
+        out.push({
+            id: structure.id,
+            x: structure.pos.x,
+            y: structure.pos.y,
+            kind: kind,
+            hits: structure.hits || 0,
+            rampartHits: cover[key] || structure.rampartHits || 0,
+        });
+    }
+    return out;
+}
+
+// Best flush 2×2 per structure. A structure with no open side is omitted.
+// `avoid` drops a fizzled side so another side of the same structure can win.
+function rankFlushTargets(structures, walkable, towers, from, avoid) {
+    const out = [];
+    const list = structures || [];
+    const skip = avoid || {};
+    for (let i = 0; i < list.length; i++) {
+        const structure = list[i];
+        if (!structure || structure.x == null || !structure.id) continue;
+        const anchors = flushAnchors(structure.x, structure.y, walkable);
+        let best = null;
+        for (let a = 0; a < anchors.length; a++) {
+            const anchor = anchors[a];
+            if (skip[anchor.x + ',' + anchor.y]) continue;
+            const dmg = footprintDamage(anchor.x, anchor.y, towers);
+            const retreat = retreatOf(anchor.x, anchor.y);
+            if (!best || dmg < best.dmg || (dmg === best.dmg && retreat.dist < best.dist)) {
+                best = {
+                    x: anchor.x, y: anchor.y, dmg: dmg, ret: retreat.ret,
+                    dx: retreat.dx, dy: retreat.dy, dist: retreat.dist,
+                };
+            }
+        }
+        if (!best) continue;
+        let dist = 0;
+        if (from && from.x != null) dist = chebyshev(from.x, from.y, structure.x, structure.y);
+        out.push({
+            id: structure.id,
+            x: structure.x,
+            y: structure.y,
+            kind: structure.kind,
+            hits: structure.hits || 0,
+            rampartHits: structure.rampartHits || 0,
+            band: structureBand(structure),
+            dist: dist,
+            tx: best.x,
+            ty: best.y,
+            dmg: best.dmg,
+            ret: best.ret,
+            dx: best.dx,
+            dy: best.dy,
+        });
+    }
+    out.sort(function (a, b) {
+        if (a.band !== b.band) return a.band - b.band;
+        if (a.rampartHits !== b.rampartHits) return a.rampartHits - b.rampartHits;
+        if (a.dist !== b.dist) return a.dist - b.dist;
+        return a.hits - b.hits;
+    });
+    return out;
+}
+
+// 'drop' when the same tile has been over heal for the cooldown. A missing
+// incoming leaves the timer alone so a spawn-time refresh cannot retarget.
+function hotOf(prev, state) {
+    if (!state || typeof state.incoming !== 'number') return (prev && prev.hot) || 0;
+    const margin = state.margin > 0 ? state.margin : HPS_MARGIN;
+    const heal = state.heal || 0;
+    const cap = heal > 0 ? heal * margin : 0;
+    const hotNow = cap > 0 && state.incoming > cap;
+    if (!hotNow) return 0;
+    const since = prev && prev.hot ? prev.hot : (state.now || 0);
+    if (prev && prev.hot && (state.now || 0) - prev.hot >= RETARGET_COOLDOWN) return 'drop';
+    return since;
+}
+
+// Keep `prev` while it still has a flush side. A hot tile is held until the
+// cooldown elapses, then the next ranked structure is taken.
+function chooseStick(prev, ranked, state) {
+    const list = ranked || [];
+    let held = null;
+    for (let i = 0; i < list.length; i++) {
+        if (prev && list[i] && list[i].id === prev.id) held = list[i];
+    }
+    if (held) {
+        const tileOk = !state || state.prevTileOk !== false;
+        const tx = tileOk && prev.tx != null ? prev.tx : held.tx;
+        const ty = tileOk && prev.ty != null ? prev.ty : held.ty;
+        const same = prev.tx === tx && prev.ty === ty;
+        const hot = hotOf(same ? prev : {hot: 0}, state);
+        if (hot !== 'drop') {
+            return {id: held.id, x: held.x, y: held.y, tx: tx, ty: ty, hot: hot || 0};
+        }
+    }
+    for (let i = 0; i < list.length; i++) {
+        const row = list[i];
+        if (!row || (held && row.id === held.id)) continue;
+        return {id: row.id, x: row.x, y: row.y, tx: row.tx, ty: row.ty, hot: 0};
+    }
+    return null;
+}
+
+function tileStillFlush(x, y, tx, ty, walkable, avoid) {
+    if (tx == null || ty == null) return false;
+    if (avoid && avoid[tx + ',' + ty]) return false;
+    const anchors = flushAnchors(x, y, walkable);
+    for (let i = 0; i < anchors.length; i++) {
+        if (anchors[i].x === tx && anchors[i].y === ty) return true;
+    }
+    return false;
+}
+
+function incomingOn(tile, towers, ctx) {
+    if (!tile || tile.tx == null) return null;
+    if (ctx && typeof ctx.incoming === 'number') return ctx.incoming;
+    if (ctx && typeof ctx.creepDamage === 'function') {
+        return footprintDamage(tile.tx, tile.ty, towers) + (ctx.creepDamage(tile.tx, tile.ty) || 0);
+    }
+    return null;
+}
+
 function publish(dest, tile, hps) {
     if (!dest || !tile || typeof Memory === 'undefined' || !Memory.targetRooms) return;
     const op = Memory.targetRooms[dest];
@@ -352,9 +545,88 @@ function publish(dest, tile, hps) {
     }
 }
 
-function remember(dest, hps) {
+function engageStick(dest, hps, ctx) {
+    const op = Memory.targetRooms[dest];
+    const room = Game.rooms[dest];
+    const towers = towerList(room);
+    const walkable = obstacleWalkable(room);
+    const avoid = avoidOf(dest);
+    const structures = combatStructures(room);
+    const from = ctx && ctx.fromX != null ? {x: ctx.fromX, y: ctx.fromY} : null;
+    const ranked = rankFlushTargets(structures, walkable, towers, from, avoid);
+    const prev = op.stick;
+    let prevTileOk = false;
+    if (prev && prev.id) {
+        for (let i = 0; i < ranked.length; i++) {
+            if (ranked[i].id !== prev.id) continue;
+            prevTileOk = tileStillFlush(ranked[i].x, ranked[i].y, prev.tx, prev.ty, walkable, avoid);
+            break;
+        }
+    }
+    const fails = (fizzleOf(dest) && fizzleOf(dest).n) || 0;
+    const margin = marginFor(fails);
+    const probe = prevTileOk ? prev : (prev ? {tx: null, ty: null, hot: 0} : null);
+    let incoming = null;
+    if (prev && prev.id) {
+        const row = probe && probe.tx != null ? probe : null;
+        let tile = row;
+        if (!tile) {
+            for (let i = 0; i < ranked.length; i++) {
+                if (ranked[i].id === prev.id) tile = {tx: ranked[i].tx, ty: ranked[i].ty};
+            }
+        }
+        incoming = incomingOn(tile, towers, ctx);
+    }
+    const choice = chooseStick(prev, ranked, {
+        prevTileOk: prevTileOk,
+        incoming: incoming,
+        heal: hps || 0,
+        margin: margin,
+        now: Game.time,
+    });
+    if (!choice) {
+        if (op.stick) op.stick = undefined;
+        return null;
+    }
+    const retreat = retreatOf(choice.tx, choice.ty);
+    const dmg = footprintDamage(choice.tx, choice.ty, towers);
+    const cap = hps > 0 ? hps * margin : 0;
+    op.stick = {
+        id: choice.id, x: choice.x, y: choice.y,
+        tx: choice.tx, ty: choice.ty, hot: choice.hot || 0,
+    };
+    const tile = {
+        x: choice.tx,
+        y: choice.ty,
+        dmg: dmg,
+        ret: retreat.ret,
+        dx: retreat.dx,
+        dy: retreat.dy,
+        over: cap > 0 && dmg > cap ? 1 : 0,
+        margin: margin,
+        fp: fingerprint(towers, structures) + '|k' + choice.id,
+        band: hps > 0 ? Math.round(hps / 200) : 0,
+    };
+    publish(dest, tile, hps);
+    const stored = op.workTile;
+    if (stored) stored.band = tile.band;
+    return stored;
+}
+
+function remember(dest, hps, ctx) {
     if (!dest || typeof Game === 'undefined' || !Game.rooms || !Game.rooms[dest]) return null;
     if (typeof Memory === 'undefined' || !Memory.targetRooms || !Memory.targetRooms[dest]) return null;
+    const op = Memory.targetRooms[dest];
+    const engage = ctx && ctx.engage;
+    if (engage || (op.stick && op.stick.id)) {
+        if (stickMemo.tick === Game.time && stickMemo.dest === dest && stickMemo.tile) return stickMemo.tile;
+        const stuck = engageStick(dest, hps, ctx || {});
+        if (stuck) {
+            stickMemo = {tick: Game.time, dest: dest, tile: stuck};
+            return stuck;
+        }
+        stickMemo = {tick: -1, dest: '', tile: null};
+    }
     const room = Game.rooms[dest];
     const towers = towerList(room);
     const structures = interiorStructures(room);
@@ -362,7 +634,7 @@ function remember(dest, hps) {
     const fails = (fizzleOf(dest) && fizzleOf(dest).n) || 0;
     const margin = marginFor(fails);
     const band = hps > 0 ? Math.round(hps / 200) : 0;
-    const cached = Memory.targetRooms[dest].workTile;
+    const cached = op.workTile;
     if (cached && cached.fp === fp && cached.margin === margin && (cached.band || 0) === band) return cached;
     const tile = planWorkTile({
         towers: towers,
@@ -395,16 +667,20 @@ function noteFizzle(mem, pos) {
     const row = bag[dest] || (bag[dest] = {n: 0, tiles: ''});
     row.n = Math.min(9, (row.n || 0) + 1);
     const op = Memory.targetRooms && Memory.targetRooms[dest];
+    if (op && op.stick) op.stick = undefined;
     if (op && op.workTile) {
         const key = op.workTile.x + ',' + op.workTile.y;
         if (!row.tiles) row.tiles = key;
         else if (row.tiles.indexOf(key) < 0 && row.tiles.length < 40) row.tiles += '|' + key;
         op.workTile = undefined;
     }
+    stickMemo = {tick: -1, dest: '', tile: null};
 }
 
 module.exports = {
     HPS_MARGIN: HPS_MARGIN,
+    SOFT_HITS: SOFT_HITS,
+    RETARGET_COOLDOWN: RETARGET_COOLDOWN,
     towerHit: towerHit,
     tileDamage: tileDamage,
     footprintDamage: footprintDamage,
@@ -414,6 +690,9 @@ module.exports = {
     flushAnchors: flushAnchors,
     retreatStep: retreatStep,
     planWorkTile: planWorkTile,
+    structureBand: structureBand,
+    rankFlushTargets: rankFlushTargets,
+    chooseStick: chooseStick,
     stepOrder: stepOrder,
     damageFor: damageFor,
     remember: remember,
