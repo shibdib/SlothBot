@@ -731,8 +731,10 @@ function applyBoostClaim(existing, incoming, now) {
 }
 
 /**
- * Same-boost lab, then a mineral match, an empty lab, any free lab, and
- * only then a timed-out civilian lab. Hub and reagent labs are skipped.
+ * Same-boost claim, then a satellite that already holds it, then an empty
+ * satellite. A dirty satellite (some other mineral) is last: emptying it
+ * is a full swap. Combat may borrow a hub or reagent lab that already
+ * holds this boost instead of that swap; the claim pauses the cook.
  * A dedicated unboost lab (unboost flag) is skipped.
  * labs: {id, hub, exclude, unboost, itemNeeded, neededBoost, mineral, qty,
  * combat, boostUntil, requested, amount, liveWave, liveRequestor}
@@ -743,13 +745,21 @@ function selectBoostLab(labs, incoming, now) {
     let matchQty = -1;
     let mineral = null;
     let empty = null;
+    let held = null;
+    let heldQty = -1;
     let any = null;
     let bump = null;
+    const combat = !!incoming.combat;
     for (let i = 0; i < labs.length; i++) {
         const lab = labs[i];
-        if (!lab || lab.hub || lab.exclude || lab.unboost || lab.itemNeeded) continue;
+        if (!lab || lab.exclude || lab.unboost) continue;
+        const locked = !!(lab.hub || lab.itemNeeded);
+        // Civilian claims leave the cook alone. Combat only borrows a hub
+        // or reagent lab that already contains this boost (or is claimed for it).
+        if (locked && !combat) continue;
+        if (locked && lab.neededBoost !== incoming.boost && lab.mineral !== incoming.boost) continue;
         if (lab.neededBoost && lab.neededBoost !== incoming.boost) {
-            if (incoming.combat && !bump && canBumpCivilian(lab, now)) bump = lab;
+            if (!locked && combat && !bump && canBumpCivilian(lab, now)) bump = lab;
             continue;
         }
         if (lab.neededBoost === incoming.boost) {
@@ -760,11 +770,25 @@ function selectBoostLab(labs, incoming, now) {
             }
             continue;
         }
-        if (!mineral && lab.mineral === incoming.boost) mineral = lab;
-        else if (!empty && !lab.mineral) empty = lab;
-        else if (!any) any = lab;
+        if (locked) {
+            const qty = lab.qty || 0;
+            if (!held || qty > heldQty) {
+                held = lab;
+                heldQty = qty;
+            }
+            continue;
+        }
+        if (lab.mineral === incoming.boost) {
+            if (!mineral) mineral = lab;
+        } else if (!lab.mineral) {
+            if (!empty) empty = lab;
+        } else if (!any) {
+            any = lab;
+        }
     }
-    const picked = match || mineral || empty || any || bump;
+    // Empty before a hub that already holds the boost, and that hub before
+    // a satellite that would have to be emptied first.
+    const picked = match || mineral || empty || held || any || bump;
     return picked ? picked.id : null;
 }
 

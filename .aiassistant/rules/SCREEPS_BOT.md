@@ -1436,6 +1436,16 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   park on an interior owned rampart, off the wall line and bunker traffic
   when another tile is free, and out of hostile range 3 when one is.
   Renew under threat avoids the armed disk. `test/powerPlan.test.js`.
+- **2026-11-13** — Boost lab claim. Combat `selectBoostLab` takes an empty
+  satellite before a dirty one, and borrows a hub or reagent lab that
+  already holds the boost instead of reserving a full mineral swap. That
+  claim pauses the cook (`paused`, `itemNeeded` cleared). Lab tech hauls
+  that mineral to the reserved lab; a live `neededBoost` outranks dumping
+  it from the hub into storage, and the reserved lab is emptied first when
+  it holds something else. `retargetIfInvalid` holds a dry cook instead of
+  flipping to another dry target, and holds while `_boostHold` or a live
+  boost claim is up. A reserved lab with the wrong mineral is released
+  when another lab already holds the boost. `test/labs-phase3-harness.js`.
 
 ---
 

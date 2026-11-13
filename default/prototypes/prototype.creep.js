@@ -2455,6 +2455,13 @@ function writeBoostClaim(mem, next, cap) {
     else delete mem.preReservedFor;
     if (next.requestors && next.requestors.length) mem.requestors = next.requestors;
     else delete mem.requestors;
+    // Borrowing a reagent lab pauses that cook. paused stays set until
+    // releaseBoostLab / cleanLabs; itemNeeded would make lab tech treat
+    // the boost mineral as the wrong reagent and haul it to storage.
+    if (mem.itemNeeded) {
+        mem.itemNeeded = undefined;
+        delete mem.spinCap;
+    }
 }
 
 function bindBoostLab(lab, boostNeeded, amountNeeded, names, combat) {
@@ -2472,10 +2479,9 @@ function bindBoostLab(lab, boostNeeded, amountNeeded, names, combat) {
     return lab;
 }
 
-// Excludes the planned hub pair and labs with itemNeeded — those belong to
-// production reactions. Co-opting them would fight labController / labTech.
-// `excludeIds` lets the caller skip labs it has already claimed for other
-// boosts in the same plan.
+// Satellites first. A combat claim may borrow a hub or reagent lab that
+// already holds the boost; writeBoostClaim pauses that cook. `excludeIds`
+// skips labs already claimed for other boosts in the same plan.
 function claimBoostLab(creep, boostNeeded, amountNeeded, excludeIds) {
     const combat = boostPlan().isCombatClaim(creep.memory && creep.memory.role, creep.memory && creep.memory.operation);
     const wave = isWaitForWave(creep);
@@ -2554,6 +2560,40 @@ function dropBoostReservations(creep) {
 function boostEnergyNeeded(amountNeeded) {
     const parts = Math.max(1, Math.ceil((amountNeeded || 0) / LAB_BOOST_MINERAL));
     return parts * LAB_BOOST_ENERGY;
+}
+
+function otherLabHoldsBoost(room, boost, exceptId, excludeIds) {
+    const labs = room && room.labs;
+    if (!labs || !boost) return false;
+    for (let i = 0; i < labs.length; i++) {
+        const lab = labs[i];
+        if (!lab || lab.id === exceptId) continue;
+        if (excludeIds && excludeIds.has(lab.id)) continue;
+        if (lab.mineralType === boost) return true;
+    }
+    return false;
+}
+
+// The reserved lab has a different mineral, and another lab already holds
+// the boost. Drop this claim and take the holder (or an empty satellite).
+// One room's labs, and only while the mineral does not match.
+function reclaimWrongMineralLab(creep, entryKey, lab, boostNeeded, amountNeeded) {
+    if (!lab || !lab.mineralType || lab.mineralType === boostNeeded) return lab;
+    const labsMem = creep.memory.boosts && creep.memory.boosts.labs;
+    const reserved = new Set(labsMem ? Object.values(labsMem) : []);
+    reserved.delete(lab.id);
+    if (!otherLabHoldsBoost(creep.room, boostNeeded, lab.id, reserved)) return lab;
+    reserved.add(lab.id);
+    const combat = boostPlan().isCombatClaim(creep.memory && creep.memory.role, creep.memory && creep.memory.operation);
+    const preview = pickBoostLab(creep.room, boostNeeded, reserved, {combat: combat});
+    if (!preview || preview.id === lab.id) return lab;
+    if (preview.mineralType && preview.mineralType !== boostNeeded) return lab;
+    releaseBoostLab(creep, lab, amountNeeded);
+    if (labsMem) delete labsMem[entryKey];
+    const next = claimBoostLab(creep, boostNeeded, amountNeeded, reserved);
+    if (!next) return null;
+    (creep.memory.boosts.labs = creep.memory.boosts.labs || {})[entryKey] = next.id;
+    return next;
 }
 
 function labReadyForBoost(lab, boostNeeded, amountNeeded) {
@@ -2697,6 +2737,9 @@ function applyBoost(creep, entryKey) {
         }
         (creep.memory.boosts.labs = creep.memory.boosts.labs || {})[entryKey] = lab.id;
     }
+
+    lab = reclaimWrongMineralLab(creep, entryKey, lab, boostNeeded, amountNeeded);
+    if (!lab) return true;
 
     const unboostedPart = creep.body.find(p => p.type === boostType && !p.boost);
     const alreadyBoosted = creep.memory.hasBoosted && creep.memory.hasBoosted.includes(boostNeeded);

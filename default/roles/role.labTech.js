@@ -502,6 +502,7 @@ class RoleLabTech {
             for (const lab of labs) {
                 if (!lab.mineralType) continue;
                 const mem = labStructMem && labStructMem[lab.id];
+                if (this.holdBoostMineral(lab, mem)) continue;
                 const itemNeeded = mem && mem.itemNeeded;
                 const neededBoost = mem && mem.neededBoost;
                 const outputClogged = producingBoost
@@ -642,6 +643,39 @@ class RoleLabTech {
         return !lab.mineralType || lab.mineralType === resource;
     }
 
+    // Minerals a live boost reservation still needs. One lab walk per room
+    // per tick; findTask and the empty batch both read it.
+    boostClaimWants(resource) {
+        const room = this.room;
+        if (!room || !resource) return false;
+        if (room._boostWantTick !== Game.time || !room._boostWant) {
+            const want = Object.create(null);
+            const mems = room.memory && room.memory._structureMemory;
+            const labs = room.labs || [];
+            for (let i = 0; i < labs.length; i++) {
+                const lab = labs[i];
+                if (!lab) continue;
+                const mem = (mems && mems[lab.id]) || lab.memory;
+                if (!mem || !mem.neededBoost) continue;
+                const live = (mem.requestors && mem.requestors.length)
+                    || (mem.preReservedFor && mem.preReservedFor.length);
+                if (live) want[mem.neededBoost] = 1;
+            }
+            room._boostWantTick = Game.time;
+            room._boostWant = want;
+        }
+        return !!room._boostWant[resource];
+    }
+
+    // The reserved lab still has to shed a different mineral. Every other
+    // pile of the boost stays put so the fill hauls it across, including
+    // a hub lab whose reagent no longer matches.
+    holdBoostMineral(lab, mem) {
+        if (!lab || !lab.mineralType || !this.boostClaimWants(lab.mineralType)) return false;
+        if (mem && mem.neededBoost && mem.neededBoost !== lab.mineralType) return false;
+        return true;
+    }
+
     hubLabNeedsFill(lab, resource, target = LAB_HUB_INPUT_TARGET) {
         if (!lab || !resource || !this.labCanAcceptResource(lab, resource)) return false;
         const used = lab.store.getUsedCapacity(resource) || 0;
@@ -720,7 +754,9 @@ class RoleLabTech {
             if (s.id === excludeId) continue;
             const mem = labStructMem && labStructMem[s.id];
             if (mem && mem.neededBoost) continue;
-            if (mem && mem.itemNeeded === resource) continue;
+            // A reagent lab that is holding the reserved boost is the
+            // source. Leaving it for the cook dumped the mineral to storage.
+            if (mem && mem.itemNeeded === resource && !this.boostClaimWants(resource)) continue;
             extras.push(s);
         }
         const containers = this.room.containers;
@@ -908,6 +944,7 @@ class RoleLabTech {
         for (const lab of labs) {
             if (!hubIds.has(lab.id) || !lab.mineralType) continue;
             const mem = labStructMem && labStructMem[lab.id];
+            if (this.holdBoostMineral(lab, mem)) continue;
             const itemNeeded = mem && mem.itemNeeded;
             if (itemNeeded && lab.mineralType !== itemNeeded) {
                 return this.emptyLabTask(lab, storeTarget);
@@ -922,6 +959,7 @@ class RoleLabTech {
         for (const lab of labs) {
             if (hubIds.has(lab.id) || !lab.mineralType) continue;
             const mem = labStructMem && labStructMem[lab.id];
+            if (this.holdBoostMineral(lab, mem)) continue;
             if (mem && mem.neededBoost) continue;
             if (mem && mem.itemNeeded) {
                 if (lab.mineralType !== mem.itemNeeded) return this.emptyLabTask(lab, storeTarget);
@@ -2325,6 +2363,7 @@ class RoleLabTech {
         const neededBoost = mem && mem.neededBoost;
         const producingBoost = this.room.memory.producingBoost;
         const hubIds = this.getHubLabIds();
+        if (this.holdBoostMineral(lab, mem)) return null;
         const outputClogged = producingBoost
             && this.isLabOutputClogged(lab, producingBoost, hubIds, mem);
         const wrongType = (itemNeeded && lab.mineralType !== itemNeeded) ||
