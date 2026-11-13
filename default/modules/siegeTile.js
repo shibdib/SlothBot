@@ -228,6 +228,18 @@ function damageFor(dest) {
     return dmg > 0 ? dmg : 0;
 }
 
+// Heal this dump, not n×600, once a work tile is planned. The step-back
+// margin starts at 0.8 and tightens after each recorded fizzle, so the
+// heal target grows (floor 2× at margin 0.5).
+function healTarget(dest) {
+    const dmg = damageFor(dest);
+    if (!(dmg > 0)) return 0;
+    const fails = (fizzleOf(dest) && fizzleOf(dest).n) || 0;
+    const margin = marginFor(fails);
+    if (!(margin > 0)) return dmg;
+    return Math.ceil(dmg / margin);
+}
+
 function avoidOf(dest) {
     const row = fizzleOf(dest);
     const out = Object.create(null);
@@ -695,6 +707,7 @@ module.exports = {
     chooseStick: chooseStick,
     stepOrder: stepOrder,
     damageFor: damageFor,
+    healTarget: healTarget,
     remember: remember,
     noteFizzle: noteFizzle,
 };

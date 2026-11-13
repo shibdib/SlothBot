@@ -550,6 +550,14 @@ class RoleLongbowSquad {
             this.clearQuadSnake(creep);
         }
 
+        if (this.quadSafeHold(creep)) {
+            creep.memory.target = undefined;
+            creep.memory.quadWiden = undefined;
+            if (creep.memory.squadBreach) creep.memory.squadBreach = undefined;
+            this.goSetupPad(creep);
+            return;
+        }
+
         // Committed waitFor remnant with no living members: dest 25,25 is a solo hop.
         // Uncommitted empty leaders must fall through to holdForWave (bind/abort).
         const waitFor = (creep.memory.misc && creep.memory.misc.waitFor) || 0;
@@ -720,6 +728,13 @@ class RoleLongbowSquad {
                 }
             }
             this.creep.memory.squadListed = leader.id;
+        }
+
+        if (this.quadSafeHold(this.creep)) {
+            this.creep.memory.target = undefined;
+            this.creep.memory.quadWiden = undefined;
+            if (leader.memory.squadMoveTick === Game.time || leader.memory.squadKiteTick === Game.time) return;
+            return;
         }
 
         // Squad-wide focus fire: adopt the leader's primary target
@@ -2364,6 +2379,14 @@ class RoleLongbowSquad {
         }
 
         if (this.waveBoosted(creep) || this.waveBoostStalled(creep) || ttlFailed) {
+            if (this.firstWaveTierBlocked(creep)) {
+                if (ttlFailed || this.waveBoostStalled(creep)) {
+                    this.recycleWave(creep);
+                    return true;
+                }
+                creep._siegeIdle = 'tierGate';
+                return true;
+            }
             // Not formed yet. Do not leave the colony into a dump the wave
             // cannot heal. Stay put (or walk home) until the room cools.
             if (this.incomingExceedsSurvival(creep, this.squadForWave(creep))) {
@@ -3481,7 +3504,7 @@ class RoleLongbowSquad {
                 const y = wy + along.dy * k;
                 if (x < 1 || x > 48 || y < 1 || y > 48) continue;
                 const barrier = this.hostileBarrierAt(new RoomPosition(x, y, room.name));
-                if (!barrier) continue;
+                if (!barrier || !this.mayChip(creep, barrier)) continue;
                 if (creep.pos.getRangeTo(barrier) > 3) continue;
                 foundOnThisLine = true;
                 let score = barrier.hits + Math.abs(k) * 1e5;
@@ -3563,7 +3586,7 @@ class RoleLongbowSquad {
                 const ty = y + dy;
                 if (tx < 1 || tx > 48 || ty < 1 || ty > 48) continue;
                 const barrier = this.hostileBarrierAt(new RoomPosition(tx, ty, room.name));
-                if (!barrier) continue;
+                if (!barrier || !this.mayChip(creep, barrier)) continue;
                 const cheb = Math.max(Math.abs(dx), Math.abs(dy));
                 const score = cheb * 1e12 + barrier.hits;
                 if (score < bestScore) {
@@ -3664,8 +3687,9 @@ class RoleLongbowSquad {
                     }
                     const pos = new RoomPosition(t.x, t.y, room.name);
                     const barrier = this.hostileBarrierAt(pos);
-                    if (barrier) barriers.push(barrier);
-                    else if (!pos.checkForImpassible(false, true)) {
+                    if (barrier) {
+                        if (this.mayChip(creep, barrier)) barriers.push(barrier);
+                    } else if (!pos.checkForImpassible(false, true)) {
                         walkable++;
                         // A 1-wide punch has barriers on both opposite sides.
                         // Standing against a wall is not a puncture, and a
@@ -4097,6 +4121,186 @@ class RoleLongbowSquad {
 
     /* ====================== COMBAT HELPERS ====================== */
 
+    // Staging pad we formed on, so a safe-mode pullback has a tile to hold.
+    rememberSetup(creep) {
+        const misc = creep.memory && creep.memory.misc;
+        if (!misc) return;
+        const staging = misc.stagingRoom;
+        if (!staging || !creep.room || creep.room.name !== staging) return;
+        if (misc.setupPos && misc.setupPos.roomName === staging) return;
+        let pad = null;
+        try {
+            pad = this.findStaging(creep);
+        } catch (e) {
+            pad = null;
+        }
+        if (pad) misc.setupPos = {x: pad.x, y: pad.y, roomName: pad.roomName};
+        else misc.setupPos = {x: creep.pos.x, y: creep.pos.y, roomName: staging};
+    }
+
+    goSetupPad(creep) {
+        this.rememberSetup(creep);
+        const setup = creep.memory.misc && creep.memory.misc.setupPos;
+        if (setup && setup.roomName) {
+            if (creep.room.name === setup.roomName && creep.pos.x === setup.x && creep.pos.y === setup.y) {
+                creep._siegeIdle = 'safeHold';
+                return true;
+            }
+            this.leaderTransit(new RoomPosition(setup.x, setup.y, setup.roomName), {range: 0});
+            return true;
+        }
+        this.retreatSquad(creep);
+        return true;
+    }
+
+    // Committed quad. Safe mode in the destination (live controller or cached
+    // intel) pulls the squad to the setup pad until siegePick allows T3 in.
+    quadSafeHold(creep) {
+        const mem = creep && creep.memory;
+        if (!mem) return false;
+        const op = mem.operation;
+        if (op !== 'roomDenial' && op !== 'stronghold') return false;
+        let leader = creep;
+        if (mem.groupLeader && !mem.leader && typeof Game !== 'undefined' && Game.getObjectById) {
+            const found = Game.getObjectById(mem.groupLeader);
+            if (found) leader = found;
+        }
+        const count = ((leader.memory && leader.memory.squadMembers) || []).length + 1;
+        if (count < 4) return false;
+        const sealed = leader.memory && (leader.memory.initialFormUp || (leader.memory.misc && leader.memory.misc.sealed));
+        if (!sealed) return false;
+        const dest = mem.destination || (leader.memory && leader.memory.destination);
+        if (!dest) return false;
+        const intel = typeof INTEL !== 'undefined' ? INTEL[dest] : null;
+        const inRoom = !!(creep.room && creep.room.name === dest);
+        const live = (inRoom && creep.room.controller && creep.room.controller.safeMode) || 0;
+        const misc = (leader.memory && leader.memory.misc) || {};
+        const now = Game.time;
+        const cached = !!(intel && intel.safemode > now);
+        const remembered = misc.safeUntil > now;
+        let atDoor = false;
+        if (!inRoom && (live || cached || remembered)) {
+            if (misc.stagingRoom && creep.room && creep.room.name === misc.stagingRoom) atDoor = true;
+            else if (this.onDestFacingExit(creep, dest)) atDoor = true;
+        }
+        let order = null;
+        try {
+            order = require('siegePick').safeHoldOrder({
+                quad: true,
+                inRoom: inRoom,
+                atDoor: atDoor,
+                live: live,
+                intel: intel,
+                now: now,
+                holding: !!misc.safeHold,
+                safeUntil: misc.safeUntil || 0,
+                setupPos: misc.setupPos || null,
+            });
+        } catch (e) {
+            return false;
+        }
+        if (!leader.memory.misc) leader.memory.misc = {};
+        if (!order.hold) {
+            if (leader.memory.misc.safeHold) leader.memory.misc.safeHold = undefined;
+            return false;
+        }
+        leader.memory.misc.safeHold = 1;
+        if (order.until > (leader.memory.misc.safeUntil || 0)) leader.memory.misc.safeUntil = order.until;
+        return true;
+    }
+
+    waveFullT3(creep) {
+        if (creep._t3Tick === Game.time) return creep._t3;
+        let ok = false;
+        try {
+            const shape = require('siegeSquad');
+            const wave = this.squadForWave(creep);
+            const bodies = [];
+            for (let i = 0; i < wave.length; i++) {
+                if (wave[i] && wave[i].body) bodies.push(wave[i].body);
+            }
+            ok = shape.fullT3Breach(shape.bodyTiers(bodies));
+        } catch (e) {
+            ok = false;
+        }
+        creep._t3 = ok;
+        creep._t3Tick = Game.time;
+        return ok;
+    }
+
+    // Spawn ramparts stay closed unless this wave is a matched T3 breach.
+    mayChip(creep, structure) {
+        if (!structure) return true;
+        const type = structure.structureType;
+        const rampart = typeof STRUCTURE_RAMPART !== 'undefined' ? STRUCTURE_RAMPART : 'rampart';
+        const spawn = typeof STRUCTURE_SPAWN !== 'undefined' ? STRUCTURE_SPAWN : 'spawn';
+        if (type !== rampart && type !== spawn && type !== 'rampart' && type !== 'spawn') return true;
+        const id = structure.id || ((structure.pos && structure.pos.x) + ',' + (structure.pos && structure.pos.y));
+        if (!creep._chip || creep._chip.tick !== Game.time) creep._chip = {tick: Game.time, map: Object.create(null)};
+        if (creep._chip.map[id] != null) return creep._chip.map[id];
+        let list = null;
+        if (structure.pos && typeof structure.pos.lookFor === 'function') {
+            try {
+                list = structure.pos.lookFor(typeof LOOK_STRUCTURES !== 'undefined' ? LOOK_STRUCTURES : 'structure');
+            } catch (e) {
+                list = null;
+            }
+        }
+        if (!list) list = [structure];
+        let ok = true;
+        try {
+            const shape = require('siegeSquad');
+            const poke = !!(creep.memory && creep.memory.misc && creep.memory.misc.poke);
+            const tiers = (!poke && this.waveFullT3(creep)) ? {move: 3, heal: 3, weapon: 3} : null;
+            ok = shape.mayBreachTile(list, tiers, !tiers);
+        } catch (e) {
+            ok = true;
+        }
+        creep._chip.map[id] = ok;
+        return ok;
+    }
+
+    firstWaveTierBlocked(creep) {
+        const dest = creep.memory && creep.memory.destination;
+        const op = creep.memory && creep.memory.operation;
+        if ((op !== 'roomDenial' && op !== 'stronghold') || !dest) return false;
+        const opMem = typeof Memory !== 'undefined' && Memory.targetRooms && Memory.targetRooms[dest];
+        if (opMem && (opMem.waves || 0) > 0) return false;
+        const intel = typeof INTEL !== 'undefined' ? INTEL[dest] : null;
+        const wave = this.squadForWave(creep);
+        const bodies = [];
+        for (let i = 0; i < wave.length; i++) {
+            if (wave[i] && wave[i].body) bodies.push(wave[i].body);
+        }
+        let shape = null;
+        try {
+            shape = require('siegeSquad');
+        } catch (e) {
+            return false;
+        }
+        const td = intel && intel.towerData;
+        let dump = 0;
+        try {
+            dump = require('siegeTile').healTarget(dest) || 0;
+        } catch (e) {
+            dump = 0;
+        }
+        if (!(dump > 0)) {
+            try {
+                dump = require('bodySiegeBoosts').closeTowerDump(intel);
+            } catch (e2) {
+                dump = ((intel && intel.towers) || 0) * 600;
+            }
+        }
+        return !shape.firstLaunchOk({
+            waves: opMem && opMem.waves,
+            towers: intel && intel.towers,
+            boosted: !!((td && (td.operated || (td.operateMult > 1))) || (intel && intel.boostedDefense)),
+            dump: dump,
+            tiers: shape.bodyTiers(bodies),
+        });
+    }
+
     isMeleeLoadout(creep) {
         const load = creep && creep.memory && creep.memory.misc && creep.memory.misc.loadout;
         return load === 'melee' || load === 'dismantle';
@@ -4175,6 +4379,7 @@ class RoleLongbowSquad {
 
         const swing = (target) => {
             if (!target || !target.pos || !creep.pos.isNearTo(target)) return false;
+            if (!this.mayChip(creep, target)) return false;
             if (canAttack) {
                 creep.attack(target);
                 return true;
@@ -4215,6 +4420,28 @@ class RoleLongbowSquad {
         }
         // Breach walls are chosen via look, not hostileStructures. Still shoot.
         if (!inRange.length && !focusHere) return;
+
+        // Mass cannot spare one tile. A spawn rampart stays up on a poke
+        // or any wave that is not a matched T3 breach.
+        let spawnNear = false;
+        for (let i = 0; i < inRange.length; i++) {
+            if (!this.mayChip(creep, inRange[i].h)) spawnNear = true;
+        }
+        if (focusHere && !this.mayChip(creep, focus)) spawnNear = true;
+        if (spawnNear) {
+            let shot = null;
+            if (focusHere && this.mayChip(creep, focus)) shot = focus;
+            else {
+                for (let i = 0; i < inRange.length; i++) {
+                    if (this.mayChip(creep, inRange[i].h)) {
+                        shot = inRange[i].h;
+                        break;
+                    }
+                }
+            }
+            if (shot) creep.rangedAttack(shot);
+            return;
+        }
 
         // rangedHeal and rangedAttack share the ranged-action intent slot — firing
         // both overwrites the heal. Close heal() is a separate slot and doesn't
@@ -4700,6 +4927,7 @@ class RoleLongbowSquad {
     // duos/unpacked still walk the dest-facing pad so they do not hop 1-at-a-time.
     transitToOpTarget(creep) {
         if (creep.ensureDenialStaging) creep.ensureDenialStaging();
+        this.rememberSetup(creep);
         const dest = creep.memory.destination;
         if (!dest) return false;
         const staging = creep.memory.misc && creep.memory.misc.stagingRoom;

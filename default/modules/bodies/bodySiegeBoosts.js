@@ -365,12 +365,12 @@ function squadCanTankTowerDumps(bodies, rangeBetween) {
     return true;
 }
 
-function getSiegeTowerDamage(intel) {
+function closeTowerDump(intel) {
     if (!intel) return 0;
     const n = intel.towers || 0;
     const td = intel.towerData;
-    // Focus-fire dump at range ≤5 (n × 600). Attack routing should still pick
-    // the far face; this is the volley we have to survive if we cannot.
+    // Focus-fire dump at range ≤5 (n × 600). Used when no work tile is planned,
+    // and for how many bodies to send. A far tile must not shrink that count.
     let damage = n * TOWER_POWER_ATTACK;
     if (!damage && td) {
         damage = td.average || td.maxDamage || 0;
@@ -378,6 +378,25 @@ function getSiegeTowerDamage(intel) {
     const op = (td && td.operateMult) || (td && td.operated ? 1.5 : 1);
     if (op > 1) damage = Math.ceil(damage * op);
     return damage;
+}
+
+function plannedHealDamage(dest) {
+    if (!dest) return 0;
+    try {
+        const tile = require('siegeTile');
+        // damageFor is the raw work-tile dump. healTarget adds the fizzle margin.
+        if (tile.healTarget) return tile.healTarget(dest) || 0;
+        return tile.damageFor(dest) || 0;
+    } catch (e) {
+        return 0;
+    }
+}
+
+function getSiegeTowerDamage(intel, destName) {
+    const dest = destName || (intel && intel.name);
+    const planned = plannedHealDamage(dest);
+    if (planned > 0) return planned;
+    return closeTowerDump(intel);
 }
 
 function determineNeededHeals(damage) {
@@ -441,12 +460,9 @@ function checkForNeededHeal(gen, exposureBodies = 1, toughModifier = 1, rangedPa
     if (gen) gen._siegeFail = undefined;
     const destination = gen.creepInfo.destination;
     const intel = INTEL[destination];
-    let planned = 0;
-    try {
-        planned = require('siegeTile').damageFor(destination) || 0;
-    } catch (e) { /* no plan yet: size to the close dump */
-    }
-    const damageToTank = planned > 0 ? planned : getSiegeTowerDamage(intel);
+    // Planned work tile (siegeTile.damageFor / healTarget) when one exists,
+    // with a margin that tightens after fizzles. Close n×600 is the fallback.
+    const damageToTank = getSiegeTowerDamage(intel, destination);
     if (!damageToTank) {
         return false;
     }
@@ -532,7 +548,7 @@ function checkForNeededHeal(gen, exposureBodies = 1, toughModifier = 1, rangedPa
 
 function checkForNeededTough(gen, squadSize = 1, rangedCreep = false, moveFactor = 1) {
     const destination = gen.creepInfo.destination;
-    const siegeDamage = getSiegeTowerDamage(INTEL[destination]);
+    const siegeDamage = getSiegeTowerDamage(INTEL[destination], destination);
     if (!siegeDamage) return {boost: undefined, count: 0};
     if (siegeDamage < 300) return {boost: undefined, count: 0};
 
@@ -599,6 +615,7 @@ module.exports = {
     worstLanded,
     stepExceedsHeal,
     squadCanTankTowerDumps,
+    closeTowerDump,
     getSiegeTowerDamage,
     determineNeededHeals,
     checkForNeededHeal,

@@ -493,6 +493,7 @@ Creep.prototype.findClosestEnemy = function (structuresOnly = false, ignoreBorde
 
 Creep.prototype.attackHostile = function (hostile) {
     if (!hostile || !isValidHostileTarget(hostile)) return false;
+    if (!spawnBreachAllowed(this, hostile)) return false;
 
     const range = this.pos.getRangeTo(hostile);
     const lastRange = this.memory.lastRange || range;
@@ -511,7 +512,8 @@ Creep.prototype.attackHostile = function (hostile) {
 
     if (this.hasActiveBodyparts(RANGED_ATTACK) && range <= 3) {
         const nearby = this.pos.findInRange(this.room.hostileCreeps, 2);
-        if (nearby.length >= 2) {
+        const poke = this.memory && this.memory.misc && this.memory.misc.poke;
+        if (nearby.length >= 2 && !poke) {
             this.say('BIG PEW!', true);
             this.rangedMassAttack();
         } else {
@@ -778,8 +780,56 @@ function stepAwayFromTarget(creep, target) {
     return creep.move(bestDir) === OK;
 }
 
+function siegeShape() {
+    if (siegeShape.mod !== undefined) return siegeShape.mod;
+    try {
+        siegeShape.mod = require('siegeSquad');
+    } catch (e) {
+        siegeShape.mod = null;
+    }
+    return siegeShape.mod;
+}
+
+// A poke, or any body that is not part of a matched T3 breach, does not
+// shoot a rampart that covers a spawn.
+function spawnBreachAllowed(creep, target) {
+    if (!creep || !target || !target.structureType) return true;
+    const rampart = typeof STRUCTURE_RAMPART !== 'undefined' ? STRUCTURE_RAMPART : 'rampart';
+    const spawn = typeof STRUCTURE_SPAWN !== 'undefined' ? STRUCTURE_SPAWN : 'spawn';
+    if (target.structureType !== rampart && target.structureType !== spawn) return true;
+    const shape = siegeShape();
+    if (!shape || !shape.spawnOnTile) return true;
+    let list = null;
+    if (target.pos && typeof target.pos.lookFor === 'function') {
+        try {
+            list = target.pos.lookFor(typeof LOOK_STRUCTURES !== 'undefined' ? LOOK_STRUCTURES : 'structure');
+        } catch (e) {
+            list = null;
+        }
+    }
+    if (!list) list = [target];
+    if (!shape.spawnOnTile(list)) return true;
+    const misc = creep.memory && creep.memory.misc;
+    if (misc && misc.poke) return false;
+    if (creep._t3Tick === Game.time) return !!creep._t3;
+    const bodies = [];
+    if (creep.body) bodies.push(creep.body);
+    const ids = (creep.memory && creep.memory.squadMembers) || [];
+    if (typeof Game !== 'undefined' && Game.getObjectById) {
+        for (let i = 0; i < ids.length; i++) {
+            const member = Game.getObjectById(ids[i]);
+            if (member && member.body) bodies.push(member.body);
+        }
+    }
+    const ok = shape.fullT3Breach(shape.bodyTiers(bodies));
+    creep._t3 = ok;
+    creep._t3Tick = Game.time;
+    return ok;
+}
+
 Creep.prototype.fightRanged = function (target) {
     if (!target || !isValidHostileTarget(target) || !this.hasActiveBodyparts(RANGED_ATTACK)) return false;
+    if (!spawnBreachAllowed(this, target)) return false;
 
     const range = this.pos.getRangeTo(target);
     const reckless = ownSafeModeActive(this.room);
@@ -798,7 +848,8 @@ Creep.prototype.fightRanged = function (target) {
     if (this.pos.isExit()) {
         if (range <= 3) {
             const nearby = this.pos.findInRange(this.room.hostileCreeps, 2);
-            if (nearby.length >= 2) this.rangedMassAttack();
+            const poke = this.memory && this.memory.misc && this.memory.misc.poke;
+            if (nearby.length >= 2 && !poke) this.rangedMassAttack();
             else this.rangedAttack(target);
         } else {
             this.attackInRange();
@@ -830,7 +881,8 @@ Creep.prototype.fightRanged = function (target) {
 
     if (range <= targetRange) {
         const nearby = this.pos.findInRange(this.room.hostileCreeps, 2);
-        if (nearby.length >= 2) this.rangedMassAttack();
+        const poke = this.memory && this.memory.misc && this.memory.misc.poke;
+        if (nearby.length >= 2 && !poke) this.rangedMassAttack();
         else this.rangedAttack(target);
         if (!reckless && range < targetRange) stepAwayFromTarget(this, target);
     } else {
@@ -889,8 +941,11 @@ Creep.prototype.attackInRange = function () {
 
     const target = Game.getObjectById(this.memory.target);
     if (target && target.pos && target.pos.roomName === this.pos.roomName && this.pos.inRangeTo(target, 3)) {
-        this.rangedAttack(target);
-        return true;
+        if (!spawnBreachAllowed(this, target)) this.memory.target = undefined;
+        else {
+            this.rangedAttack(target);
+            return true;
+        }
     }
     if (!this.room.hostileCreeps.length && !this.room.hostileStructures.length) return false;
 
@@ -906,7 +961,7 @@ Creep.prototype.attackInRange = function () {
         hostile = this.pos.findFirstInRange(candidates, 3);
     }
 
-    if (hostile && isValidHostileTarget(hostile)) {
+    if (hostile && isValidHostileTarget(hostile) && spawnBreachAllowed(this, hostile)) {
         this.memory.opportunityAttack = hostile.id;
         this.rangedAttack(hostile);
         return true;
