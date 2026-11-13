@@ -68,7 +68,10 @@ function getSquadMatrix(roomName, orientation = 0, squadSize = 4, creep, attack)
         applyAttackOverlays(matrix, roomName, orientation, squadSize, creep, attack);
     }
     paintSquadKeepers(matrix, roomName, orientation, squadSize, creep);
-    paintSquadCreeps(matrix, roomName, orientation, squadSize);
+    // A withdraw path treats hostile bodies as nearly blocked so the squad
+    // skirts them. 254 stays walkable; 255 would seal the tile.
+    const hostileCost = attack && attack.withdraw ? 254 : 0;
+    paintSquadCreeps(matrix, roomName, orientation, squadSize, hostileCost);
     return matrix;
 }
 
@@ -133,13 +136,14 @@ function getCachedMatrix(roomName, type, tickTTL, computeFn) {
 }
 
 /** Stationary / no-MOVE / hostiles change every tick — never cache these. */
-function paintSquadCreeps(matrix, roomName, orientation, squadSize) {
+function paintSquadCreeps(matrix, roomName, orientation, squadSize, hostileCost) {
     const room = Game.rooms[roomName];
     if (!room) return;
     // Same 200 as a stationary friendly. squadMove will not step onto a
     // hostile body, so a cheap 20 routed the 2×2 through them and the
-    // search was thrown away every tick.
-    const SOFT = 200, HOSTILE = 200;
+    // search was thrown away every tick. Withdraw raises that weight.
+    const SOFT = 200;
+    const HOSTILE = hostileCost > 0 ? hostileCost : 200;
     const vectors = getFormationVectors(orientation, squadSize);
     const raise = (x, y, cost) => {
         if (x < 0 || x > 49 || y < 0 || y > 49) return;
@@ -647,6 +651,11 @@ function wouldEnterDest(pos, direction, destRoom) {
 // a wall does not rebuild the matrix every hit.
 const TOWER_COST_DIVISOR = 50;
 const TOWER_COST_CAP = 50;
+// Heal a stocked T3 quad can spend (two boosted healers). Costs scale by
+// TOWER_HEAL_REF / this squad's banded HPS, so that quad still walks the
+// short path and a remnant pays enough to go around the dump.
+const TOWER_HEAL_REF = 2400;
+const HPS_BAND_SIZE = 400;
 const BREACH_COST_CAP = 200;
 const ATTACK_CACHE_TTL = 500;
 const BARRIER_HARD = 65535;
@@ -808,8 +817,70 @@ function ensureTowerDamage(room, towers) {
     return row;
 }
 
-// Leader-tile cost is the hottest footprint tile above the coldest anchor.
-function dilateTowerCosts(damage, vectors) {
+// 0 keeps the unscaled grid (no heal on the body, or a caller that only
+// wants the coldest raw tile). 1..8 is this squad's heal, one step per 400.
+function hpsBand(hps) {
+    if (!(hps > 0)) return 0;
+    let band = Math.floor(hps / HPS_BAND_SIZE) + 1;
+    if (band > 8) band = 8;
+    return band;
+}
+
+function bandHeal(band) {
+    if (!(band > 0)) return 0;
+    return band * HPS_BAND_SIZE;
+}
+
+function towerAvoidCost(excess, band) {
+    if (!(excess > 0)) return 0;
+    let cost;
+    const heal = bandHeal(band);
+    if (!(heal > 0)) cost = Math.ceil(excess / TOWER_COST_DIVISOR);
+    else cost = Math.ceil(excess * TOWER_HEAL_REF / (TOWER_COST_DIVISOR * heal));
+    if (cost > TOWER_COST_CAP) cost = TOWER_COST_CAP;
+    return cost;
+}
+
+function partHealPower(part) {
+    if (!part) return 0;
+    const type = typeof part === 'string' ? part : part.type;
+    const healName = (typeof HEAL !== 'undefined') ? HEAL : 'heal';
+    if (type !== healName && type !== 'heal') return 0;
+    if (typeof part !== 'string' && !(part.hits > 0)) return 0;
+    const power = (typeof HEAL_POWER === 'number') ? HEAL_POWER : 12;
+    const boost = typeof part === 'string' ? null : part.boost;
+    let mult = 1;
+    if (boost && typeof BOOSTS !== 'undefined') {
+        const table = (BOOSTS[healName] && BOOSTS[healName][boost]) || (BOOSTS.heal && BOOSTS.heal[boost]);
+        if (table && table.heal) mult = table.heal;
+    }
+    return power * mult;
+}
+
+function creepHealPower(creep) {
+    const body = creep && creep.body;
+    if (!body) return 0;
+    let hps = 0;
+    for (let i = 0; i < body.length; i++) hps += partHealPower(body[i]);
+    return hps;
+}
+
+function squadHealPower(creep) {
+    if (!creep) return 0;
+    if (creep._squadHpsTick === Game.time && creep._squadHps != null) return creep._squadHps;
+    let hps = creepHealPower(creep);
+    const ids = creep.memory && creep.memory.squadMembers;
+    if (ids && typeof Game.getObjectById === 'function') {
+        for (let i = 0; i < ids.length; i++) hps += creepHealPower(Game.getObjectById(ids[i]));
+    }
+    creep._squadHpsTick = Game.time;
+    creep._squadHps = hps;
+    return hps;
+}
+
+// Leader-tile cost is the hottest footprint tile above the coldest anchor,
+// scaled by this squad's HPS band. Band 0 is the old unscaled tax.
+function dilateTowerCosts(damage, vectors, band) {
     const worst = new Uint16Array(2500);
     let min = 65535;
     let anchors = 0;
@@ -840,20 +911,19 @@ function dilateTowerCosts(damage, vectors) {
         if (!worst[i] && min > 0) continue;
         const excess = worst[i] - min;
         if (excess <= 0) continue;
-        let cost = Math.ceil(excess / TOWER_COST_DIVISOR);
-        if (cost > TOWER_COST_CAP) cost = TOWER_COST_CAP;
-        costs[i] = cost;
+        costs[i] = towerAvoidCost(excess, band);
     }
     return {costs, min};
 }
 
-function towerCostsFor(room, towers, orientation, squadSize) {
+function towerCostsFor(room, towers, orientation, squadSize, hps) {
     if (!towers.length) return null;
     const row = ensureTowerDamage(room, towers);
     if (!row || !row.damage) return null;
-    const foot = attackFootprint(orientation, squadSize);
+    const band = hpsBand(hps || 0);
+    const foot = attackFootprint(orientation, squadSize) + '|h' + band;
     if (row.towerByFoot[foot]) return row.towerByFoot[foot];
-    const dilated = dilateTowerCosts(row.damage, getFormationVectors(orientation, squadSize));
+    const dilated = dilateTowerCosts(row.damage, getFormationVectors(orientation, squadSize), band);
     row.towerByFoot[foot] = dilated;
     return dilated;
 }
@@ -1086,9 +1156,303 @@ function applyAttackOverlays(matrix, roomName, orientation, squadSize, creep, at
     if (!room || roomIsFriendly(room)) return;
     if (attack.breach) paintBreachCosts(matrix, breachCostsFor(room, creep, orientation, squadSize));
     if (attack.towers) {
-        const dilated = towerCostsFor(room, armedHostileTowers(room), orientation, squadSize);
+        const dilated = towerCostsFor(room, armedHostileTowers(room), orientation, squadSize, squadHealPower(creep));
         if (dilated) paintAddedCosts(matrix, dilated.costs);
     }
+}
+
+function spotRoom(spot) {
+    return spot && (spot.roomName || spot.room);
+}
+
+function dirFromDelta(dx, dy) {
+    for (let d = 1; d <= 8; d++) {
+        if (MOVE_DX[d] === dx && MOVE_DY[d] === dy) return d;
+    }
+    return 0;
+}
+
+// One engine step from `from` onto `to`, or 0 when they are not neighbors.
+function oneStepDir(from, to) {
+    if (!from || !to) return 0;
+    const fromRoom = spotRoom(from);
+    const toRoom = spotRoom(to);
+    if (!fromRoom || !toRoom) return 0;
+    if (fromRoom === toRoom) {
+        const dx = to.x - from.x;
+        const dy = to.y - from.y;
+        if (!dx && !dy) return 0;
+        if (Math.abs(dx) > 1 || Math.abs(dy) > 1) return 0;
+        return dirFromDelta(dx, dy);
+    }
+    for (let d = 1; d <= 8; d++) {
+        const next = posAfterMove({x: from.x, y: from.y, roomName: fromRoom}, d);
+        if (next && next.x === to.x && next.y === to.y && next.roomName === toRoom) return d;
+    }
+    return 0;
+}
+
+// Four distinct tiles, one room, one step off every exit. A 2×2 on the
+// border rotates somebody into the next room, so it is not a square here.
+function quadSquare(spots) {
+    if (!spots || spots.length !== 4) return null;
+    const room = spotRoom(spots[0]);
+    if (!room) return null;
+    let minX = 49;
+    let minY = 49;
+    let maxX = 0;
+    let maxY = 0;
+    const seen = Object.create(null);
+    for (let i = 0; i < 4; i++) {
+        const spot = spots[i];
+        if (!spot || spotRoom(spot) !== room) return null;
+        if (spot.x <= 0 || spot.x >= 49 || spot.y <= 0 || spot.y >= 49) return null;
+        const key = spot.x + ',' + spot.y;
+        if (seen[key]) return null;
+        seen[key] = 1;
+        if (spot.x < minX) minX = spot.x;
+        if (spot.y < minY) minY = spot.y;
+        if (spot.x > maxX) maxX = spot.x;
+        if (spot.y > maxY) maxY = spot.y;
+    }
+    if (maxX !== minX + 1 || maxY !== minY + 1) return null;
+    return {x: minX, y: minY, roomName: room};
+}
+
+function squareIndex(box, spot) {
+    return (spot.x === box.x + 1 ? 1 : 0) + (spot.y === box.y + 1 ? 2 : 0);
+}
+
+function squareTile(box, index) {
+    return {
+        x: box.x + (index === 1 || index === 3 ? 1 : 0),
+        y: box.y + (index === 2 || index === 3 ? 1 : 0)
+    };
+}
+
+// Sum of weapon ranges to the aim. Lower means the dismantle/attack bodies
+// sit on the near side of the square. -1 when the square has no weapon.
+function weaponRangeSum(at, perm, box, aim) {
+    let sum = 0;
+    let weapons = 0;
+    for (let i = 0; i < 4; i++) {
+        if (!at[i] || !at[i].weapon) continue;
+        weapons++;
+        const tile = squareTile(box, perm[i]);
+        const dx = tile.x > aim.x ? tile.x - aim.x : aim.x - tile.x;
+        const dy = tile.y > aim.y ? tile.y - aim.y : aim.y - tile.y;
+        sum += dx > dy ? dx : dy;
+    }
+    return weapons ? sum : -1;
+}
+
+// Index 0 NW, 1 NE, 2 SW, 3 SE. Each entry is where that corner moves.
+const ROTATE_CW = [1, 3, 0, 2];
+const ROTATE_CCW = [2, 0, 3, 1];
+const ROTATE_FLIP = [3, 2, 1, 0];
+
+function leaderOrientation(box, tile) {
+    const east = tile.x === box.x + 1;
+    const south = tile.y === box.y + 1;
+    if (!east && !south) return 0;
+    if (east && south) return 1;
+    if (east) return 2;
+    return 3;
+}
+
+// In-place turn. Stay when the weapons are already on the near side, when
+// anyone is fatigued, or when the 2×2 is not a clean inland square.
+function planPackedRotation(spots, aim) {
+    if (!aim || aim.x == null || aim.y == null || !spots) return null;
+    for (let i = 0; i < spots.length; i++) {
+        if (spots[i] && spots[i].fatigue) return null;
+    }
+    const box = quadSquare(spots);
+    if (!box) return null;
+    const at = [null, null, null, null];
+    for (let i = 0; i < spots.length; i++) {
+        const idx = squareIndex(box, spots[i]);
+        if (at[idx]) return null;
+        at[idx] = spots[i];
+    }
+    const base = weaponRangeSum(at, [0, 1, 2, 3], box, aim);
+    if (!(base >= 0)) return null;
+    const options = [
+        {kind: 'cw', perm: ROTATE_CW},
+        {kind: 'ccw', perm: ROTATE_CCW},
+        {kind: 'flip', perm: ROTATE_FLIP}
+    ];
+    let best = null;
+    let bestScore = base;
+    for (let i = 0; i < options.length; i++) {
+        const score = weaponRangeSum(at, options[i].perm, box, aim);
+        if (score < bestScore) {
+            bestScore = score;
+            best = options[i];
+        }
+    }
+    if (!best) return null;
+    const moves = [];
+    let orientation = 0;
+    for (let i = 0; i < 4; i++) {
+        const tile = squareTile(box, best.perm[i]);
+        moves.push({
+            id: at[i].id,
+            dir: dirFromDelta(tile.x - at[i].x, tile.y - at[i].y)
+        });
+        if (at[i].leader) orientation = leaderOrientation(box, tile);
+    }
+    return {kind: best.kind, moves: moves, orientation: orientation};
+}
+
+// Heading with the most ranged-mass weight inside range 3 of the square.
+// The aim sits a few tiles outside the center so the near edge is obvious.
+function massAttackAim(cx, cy, members, hostiles) {
+    const bodies = members || [];
+    const list = hostiles || [];
+    let dx = 0;
+    let dy = 0;
+    let total = 0;
+    for (let i = 0; i < list.length; i++) {
+        const hostile = list[i];
+        if (!hostile) continue;
+        let weight = 0;
+        for (let m = 0; m < bodies.length; m++) {
+            const body = bodies[m];
+            if (!body) continue;
+            const rx = body.x > hostile.x ? body.x - hostile.x : hostile.x - body.x;
+            const ry = body.y > hostile.y ? body.y - hostile.y : hostile.y - body.y;
+            const range = rx > ry ? rx : ry;
+            const add = range <= 1 ? 10 : range === 2 ? 4 : range === 3 ? 1 : 0;
+            if (add > weight) weight = add;
+        }
+        if (!weight) continue;
+        dx += (hostile.x - cx) * weight;
+        dy += (hostile.y - cy) * weight;
+        total += weight;
+    }
+    if (!total || (!dx && !dy)) return null;
+    const sx = dx > 0 ? 1 : dx < 0 ? -1 : 0;
+    const sy = dy > 0 ? 1 : dy < 0 ? -1 : 0;
+    return {x: Math.round(cx) + sx * 4, y: Math.round(cy) + sy * 4};
+}
+
+// One step back onto the previous square. The anchor tile has to be in
+// `dest`. A step that leaves dest, or that is not a single neighbor, is
+// dropped — on an exit that is what keeps the split from growing. Null when
+// nobody has a safe one-tile revert.
+function planRevertSteps(members, anchor, dest) {
+    if (!dest || !members || !members.length || !anchor || !anchor.length) return null;
+    const byId = Object.create(null);
+    for (let i = 0; i < anchor.length; i++) {
+        if (anchor[i] && anchor[i].id) byId[anchor[i].id] = anchor[i];
+    }
+    const moves = [];
+    let any = false;
+    for (let i = 0; i < members.length; i++) {
+        const member = members[i];
+        if (!member) continue;
+        const spot = byId[member.id];
+        if (!spot || spotRoom(spot) !== dest
+            || (member.x === spot.x && member.y === spot.y && spotRoom(member) === dest)) {
+            moves.push({id: member.id, dir: 0});
+            continue;
+        }
+        const dir = oneStepDir(member, spot);
+        const next = dir ? posAfterMove({x: member.x, y: member.y, roomName: spotRoom(member)}, dir) : null;
+        // Landing outside dest is a hop off the edge. Refuse it.
+        if (!dir || !next || next.roomName !== dest) {
+            moves.push({id: member.id, dir: 0});
+            continue;
+        }
+        moves.push({id: member.id, dir: dir});
+        any = true;
+    }
+    return any ? moves : null;
+}
+
+// One step that lands in `dest` and gets closer to `to`. Claimed tiles and
+// the exit (when it would leave dest) are not used.
+function closerDirInDest(from, to, dest, claimed) {
+    if (!from || !to || !dest) return 0;
+    const fromRoom = spotRoom(from);
+    let best = 0;
+    let bestDist = fromRoom === dest ? chebyshev(from.x, from.y, to.x, to.y) : 99;
+    for (let d = 1; d <= 8; d++) {
+        const next = posAfterMove({x: from.x, y: from.y, roomName: fromRoom}, d);
+        if (!next || next.roomName !== dest) continue;
+        const key = next.x + ',' + next.y + ',' + next.roomName;
+        if (claimed && claimed[key]) continue;
+        const dist = chebyshev(next.x, next.y, to.x, to.y);
+        if (dist < bestDist) {
+            bestDist = dist;
+            best = d;
+        }
+    }
+    return best;
+}
+
+// Greedy steps onto an inland 2×2. `pad` is the NW corner, in `dest`.
+function planPadSteps(members, pad, dest) {
+    if (!dest || !pad || !members || !members.length) return null;
+    const slots = [
+        {x: pad.x, y: pad.y, roomName: dest},
+        {x: pad.x + 1, y: pad.y, roomName: dest},
+        {x: pad.x, y: pad.y + 1, roomName: dest},
+        {x: pad.x + 1, y: pad.y + 1, roomName: dest}
+    ];
+    const pairs = [];
+    for (let m = 0; m < members.length; m++) {
+        const member = members[m];
+        if (!member) continue;
+        for (let s = 0; s < slots.length; s++) {
+            const slot = slots[s];
+            const same = spotRoom(member) === dest;
+            const dist = same ? chebyshev(member.x, member.y, slot.x, slot.y) : 50 + s;
+            pairs.push({m: m, s: s, dist: dist});
+        }
+    }
+    pairs.sort(function (a, b) { return a.dist - b.dist; });
+    const usedM = Object.create(null);
+    const usedS = Object.create(null);
+    const assign = [];
+    for (let i = 0; i < pairs.length; i++) {
+        const pair = pairs[i];
+        if (usedM[pair.m] || usedS[pair.s]) continue;
+        usedM[pair.m] = 1;
+        usedS[pair.s] = 1;
+        assign.push(pair);
+    }
+    assign.sort(function (a, b) { return a.dist - b.dist; });
+    const claimed = Object.create(null);
+    for (let i = 0; i < members.length; i++) {
+        const member = members[i];
+        if (member && spotRoom(member) === dest) claimed[member.x + ',' + member.y + ',' + dest] = 1;
+    }
+    const moves = [];
+    let any = false;
+    for (let i = 0; i < assign.length; i++) {
+        const pair = assign[i];
+        const member = members[pair.m];
+        const slot = slots[pair.s];
+        if (spotRoom(member) === dest && member.x === slot.x && member.y === slot.y) {
+            moves.push({id: member.id, dir: 0});
+            continue;
+        }
+        delete claimed[member.x + ',' + member.y + ',' + spotRoom(member)];
+        const dir = closerDirInDest(member, slot, dest, claimed);
+        const next = dir ? posAfterMove({x: member.x, y: member.y, roomName: spotRoom(member)}, dir) : null;
+        // Same rule as the revert: never take a step whose landing is outside dest.
+        if (!dir || !next || next.roomName !== dest) {
+            if (spotRoom(member) === dest) claimed[member.x + ',' + member.y + ',' + dest] = 1;
+            moves.push({id: member.id, dir: 0});
+            continue;
+        }
+        claimed[next.x + ',' + next.y + ',' + next.roomName] = 1;
+        moves.push({id: member.id, dir: dir});
+        any = true;
+    }
+    return any ? moves : null;
 }
 
 function clearAttackOverlayCache() {
@@ -1158,6 +1522,20 @@ module.exports = {
     combinedTowerDamage,
 
     minAttackTowerDamage,
+
+    hpsBand,
+
+    squadHealPower,
+
+    quadSquare,
+
+    planPackedRotation,
+
+    massAttackAim,
+
+    planRevertSteps,
+
+    planPadSteps,
 
     applyAttackOverlays,
 

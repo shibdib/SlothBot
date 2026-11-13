@@ -731,7 +731,13 @@ function clearSquadFootprint(leader, packed, direction) {
 function matrixForRoom(creep, roomName, orientation, squadSize, flee) {
     const dest = creep.memory && creep.memory.destination;
     if (dest && dest === roomName) {
-        return getSquadMatrix(roomName, orientation, squadSize, creep, {towers: true, breach: !flee});
+        // Withdraw (flee) keeps the tower tax and raises hostile weights.
+        // Breaching a wall is the wrong way out.
+        return getSquadMatrix(roomName, orientation, squadSize, creep, {
+            towers: true,
+            breach: !flee,
+            withdraw: !!flee
+        });
     }
     return getSquadMatrix(roomName, orientation, squadSize, creep);
 }
