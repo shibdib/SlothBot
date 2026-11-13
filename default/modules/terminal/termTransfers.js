@@ -196,10 +196,9 @@ function getExportFloor(room, resource, pressureRelief = false) {
         const protect = getPressureProtectAmount(room, resource);
         return isFinite(protect) ? protect : Infinity;
     }
-    // Launch combat T3 exports above a two-wave working stock, not the
-    // 50k–100k keep. A fresh hold can still send below that (fast lane).
-    // Other boosts keep the stockpile floor. Rooms whose keep is only
-    // operational still donate surplus to labs elsewhere.
+    // Launch combat T3 exports above the 3k–10k working stock. A fresh hold
+    // can still send below that (fast lane). Other boosts keep their floor.
+    // Rooms whose keep is only operational still donate surplus to labs elsewhere.
     const boosts = boostSet();
     if (boosts && boosts.has(resource)) {
         if (isCombatT3Boost(resource) && isLaunchRoom(room)) {

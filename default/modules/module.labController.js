@@ -284,6 +284,21 @@ class LabManager {
         const hubIds = this.primaryLabs[room.name];
         if (!this.hub || this.hub.length < 2 || !hubIds || !labs.some(lab => !hubIds.includes(lab.id))) return;
 
+        // The governor moved this room onto a different chain. A precursor of
+        // the new assignment is already the right step, so leave that cook.
+        // The reagent-send hold still wins for one terminal cooldown.
+        const assigned = this.assignedTarget(room);
+        if (assigned && current && assigned !== current
+            && !chainUses(BOOST_COMPONENTS, assigned, current)) {
+            const waiting = room.memory.labProductionWaiting;
+            const holding = waiting && waiting.boost === current && waiting.until > Game.time;
+            if (!holding && warehouseAmount(room, assigned) < this.getProductionCutoff(assigned)) {
+                this.noteAssignment(room, assigned);
+                this.setupProduction(this.hub, assigned, room);
+                return;
+            }
+        }
+
         const next = this.findBoostToProduce(room);
         if (!next || next === current) return;
 
@@ -489,6 +504,20 @@ class LabManager {
     }
 
     tryPriority(room) {
+        const held = room.memory.labProductionWaiting;
+        if (held && held.boost && held.until > Game.time
+            && warehouseAmount(room, held.boost) < this.getProductionCutoff(held.boost)) {
+            return held.boost;
+        }
+        // One compound for this room, chosen from the shared deficit list.
+        // Fall through only when this room was not given a chain.
+        const assigned = this.assignedTarget(room);
+        if (assigned && warehouseAmount(room, assigned) < this.getProductionCutoff(assigned)) {
+            this.noteAssignment(room, assigned);
+            const made = this.findProducible(room, assigned, true, true);
+            if (made) return made;
+            return assigned;
+        }
         const heal = this.healWaveTarget();
         if (heal && warehouseAmount(room, heal) < this.getProductionCutoff(heal)) {
             const made = this.findProducible(room, heal, true, true);
@@ -503,11 +532,6 @@ class LabManager {
             combat = require('siegeReserve').combatPriorityActive();
         } catch (e) {
             combat = typeof HOSTILES !== 'undefined' && HOSTILES && HOSTILES.length > 0;
-        }
-        const held = room.memory.labProductionWaiting;
-        if (held && held.boost && held.until > Game.time
-            && warehouseAmount(room, held.boost) < this.getProductionCutoff(held.boost)) {
-            return held.boost;
         }
         for (let i = 0; i < priority.length; i++) {
             const boost = priority[i];
@@ -542,8 +566,38 @@ class LabManager {
         return null;
     }
 
+    assignedTarget(room) {
+        try {
+            return require('module.reactionGovernor').assignedBoost(room && room.name);
+        } catch (e) {
+            return null;
+        }
+    }
+
+    noteAssignment(room, boost) {
+        if (!room || !boost) return;
+        const prev = room.memory._labAssign || room.memory.producingBoost;
+        if (room.memory._labAssign === boost) return;
+        room.memory._labAssign = boost;
+        if (prev && prev !== boost) {
+            log.a(`${roomLink(room.name)} lab assignment ${prev} → ${boost}`);
+        }
+    }
+
     getProductionCutoff(boost) {
-        const base = BOOST_AMOUNT(this.room, boost);
+        let base = 0;
+        try {
+            const gov = require('module.reactionGovernor');
+            if (gov.isCombatResource(boost)) {
+                const set = gov.setpoint(boost);
+                if (set > 0) base = set;
+            } else if (gov.intermediateInDemand(boost)) {
+                const listed = BOOST_AMOUNT(this.room, boost);
+                base = Math.min(listed > 0 ? listed : WORKING_STOCK, WORKING_STOCK);
+            }
+        } catch (e) { /* stockpile cutoff below */
+        }
+        if (!(base > 0)) base = BOOST_AMOUNT(this.room, boost);
         return goOverCap[this.room.name] ? base * GO_OVER_CAP_MULT : base;
     }
 
@@ -629,6 +683,12 @@ class LabManager {
     priorityGoalStocks(room) {
         if (room._labGoalsTick === Game.time && room._labGoals) return room._labGoals;
         const list = this.priorityList() || [];
+        let staging = null;
+        try {
+            staging = require('module.reactionGovernor').stagingDeficits();
+        } catch (e) {
+            staging = null;
+        }
         const goals = [];
         for (let i = 0; i < list.length; i++) {
             const boost = list[i];
@@ -636,6 +696,7 @@ class LabManager {
                 boost,
                 empire: this.empireAmount(boost),
                 cutoff: this.getProductionCutoff(boost),
+                stagingShort: !!(staging && staging[boost]),
             });
         }
         room._labGoalsTick = Game.time;
@@ -649,7 +710,8 @@ class LabManager {
             boost,
             this.getAvailableInput(room, boost),
             this.getWorkingStock(boost),
-            (goal, needle) => chainUses(BOOST_COMPONENTS, goal, needle)
+            (goal, needle) => chainUses(BOOST_COMPONENTS, goal, needle),
+            this.empireAmount(boost)
         );
     }
 
@@ -660,7 +722,8 @@ class LabManager {
             boost,
             this.getAvailableInput(this.room, boost),
             this.getWorkingStock(boost),
-            (goal, needle) => chainUses(BOOST_COMPONENTS, goal, needle)
+            (goal, needle) => chainUses(BOOST_COMPONENTS, goal, needle),
+            this.empireAmount(boost)
         );
     }
 

@@ -102,7 +102,7 @@ These are **jobs**, not layout types. A launch room still mines and upgrades. A 
 |--------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------|
 | **Outpost**  | RCL &lt; 6                                                                                                                                                    | Growing room. Not a warehouse, not a combat pad.                    | Working stock only.                                                                                                                      | Last choice to spawn ops (penalty 4).        |
 | **Frontier** | Convex-hull / leaf, or ≤3 hops from a hostile, or remote/intel pressure ≥ 15. Not chosen as a launch pad.                                                     | Border: see the enemy, feed remotes, do **not** hoard empire stock. | Operational boosts only. 1k bars. At ≥80% storage, evacuate surplus to the nearest core. Energy target ×1.15.                            | Prefer over core for spawning (penalty 1).   |
-| **Launch**   | Thinned subset of RCL6+ rooms with terminal + labs. One pad per nearby hostile contact and per hot incapable outpost; neighbors of a pad are not also launch. | Combat door: waves spawn where the T3 is.                           | Combat T3 at `BOOST_AMOUNT`. Other boosts operational. 1k bars (not a bar warehouse). Energy target ×1.25. Surplus still dumps to cores. | First choice to spawn ops (penalty 0).       |
+| **Launch**   | Thinned subset of RCL6+ rooms with terminal + labs. One pad per nearby hostile contact and per hot incapable outpost; neighbors of a pad are not also launch. | Combat door: waves spawn where the T3 is.                           | Combat T3 working stock 3k–10k. Other boosts operational. 1k bars (not a bar warehouse). Energy target ×1.25. Surplus still dumps to cores. | First choice to spawn ops (penalty 0).       |
 | **Core**     | Interior: not hull, not launch, RCL ≥ 6.                                                                                                                      | Safe shelf: hold empire minerals/boosts, supply hungry rooms.       | Non-combat boosts at `BOOST_AMOUNT`. 10k of each compressed mineral (50k mineral-eq). Do not dump into other cores.                      | Spawn ops only if closer/better (penalty 3). |
 
 **Market hub** is not a fifth role. It is a **job** on one room: `Memory._banker.marketHub`. Buy/sell orders, ally
@@ -449,9 +449,11 @@ expensive operations in frequently called code.
   destination waits until the hold is 3000 ticks old. Cleared when the siege
   aborts. `getRoomKeepAmount` raises that room's keep so the terminal pulls.
   A fresh hold is the fast lane that may send combat T3 below a launch room's
-  working stock. It is not the only lane: surplus above two waves is exportable
-  anyway. The staging room (hold room, or a room-denial / stronghold
-  `assignedRoom`) also keeps that two-wave stock when it is not a launch pad.
+  working stock. It is not the only lane: surplus above the 3k–10k working
+  stock is exportable anyway. The staging room (hold room, or a room-denial /
+  stronghold `assignedRoom`) also keeps that two-wave stock when it is not a launch pad.
+- `room.memory._labAssign` — compound the empire reaction governor last gave
+  this lab room. One room, one compound. Logged when it changes.
 - `room.memory.labProductionWaiting` — `{boost, since, until}` while a chosen
   cook is waiting on reagents. `itemNeeded` is written before those reagents
   are in the room. The target is not flipped until `until` (one terminal
@@ -1141,6 +1143,16 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   empire already holds a wave. A siege hold or hostiles leads with combat
   boosts. A chosen cook writes reagent demand before the inputs are local
   and keeps that target for one terminal send. `test/labs-phase1-harness.js`.
+- **2026-11-13** — Labs phase 2. One tick-cached empire ledger assigns each
+  lab room a single compound from the shortest chains. Combat and staging
+  deficits come first. Rooms that already hold both reagents, or the chain's
+  base mineral, are preferred, and an assignment flip is logged. Launch rooms
+  keep a 3k–10k combat working stock. The empire cooks toward one global
+  setpoint and the hub holds that buffer. Surplus above the working stock
+  exports. Sales stay behind the lab pipeline reserve and the heal-feed gate.
+  While a T3 goal is short globally or at a staging room, its intermediates
+  keep cooking and shipping even if another room already holds some.
+  `test/labs-phase2-harness.js`.
 - **2026-11-13** — Energy phase 4. Named recovery lives in
   `Memory._energyRecovery`. A room enters at usable energy 0 or with
   storage under the 25k lab reserve, and leaves only once usable energy

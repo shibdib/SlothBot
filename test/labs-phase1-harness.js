@@ -272,7 +272,8 @@ function testExportFloor() {
     const stagingKeep = keep.getRoomKeepAmount(staging, 'XLHO2');
     assert(stagingKeep === 4000, 'a dry spawn room demands a working stock, got ' + stagingKeep);
     const launchKeep = keep.getRoomKeepAmount(launch, 'XLHO2');
-    assert(launchKeep >= 100000, 'launch keep is still the stockpile target, got ' + launchKeep);
+    assert(launchKeep >= 3000 && launchKeep <= 10000,
+        'launch keep is the local working stock, got ' + launchKeep);
 
     const planned = [];
     transfers.planResourceTransfers(planned, 'XLHO2', [
