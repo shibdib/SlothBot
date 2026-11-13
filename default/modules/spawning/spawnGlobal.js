@@ -7,7 +7,13 @@
 const spawnState = require('spawnState');
 const state = require('hcState');
 const {getEmpireReadiness} = require('hcReadiness');
-const {collectThreatRemotes} = require('harassUtils');
+const {
+    partitionHarassZones,
+    planHarassAssignments,
+    harassmentBudget,
+    harassAssignment,
+    tallyLiveHarassers,
+} = require('harassUtils');
 const {getCreepCount, getBodyAbilityPower} = require('spawnCounts');
 const {rebuildIsSafe} = require('hcAuxiliaryOps');
 const {haulersDue} = require('powerPlan');
@@ -250,6 +256,18 @@ function queueRebuildDrones(key, rebuildPriority) {
     });
 }
 
+function pruneHarassQueue(keep) {
+    if (typeof CREEP_QUEUES === 'undefined' || !CREEP_QUEUES || !CREEP_QUEUES.global) return;
+    const cache = CREEP_QUEUES.global;
+    const keepSet = Object.create(null);
+    for (let i = 0; i < keep.length; i++) keepSet[keep[i]] = true;
+    for (const key in cache) {
+        const entry = cache[key];
+        if (!entry || entry.operation !== 'harass') continue;
+        if (!keepSet[entry.assignment]) delete cache[key];
+    }
+}
+
 function queueHarassmentCreeps() {
     // Harassment is independent of OFFENSIVE_OPERATIONS so live shards can raid
     // remotes without opening room sieges.
@@ -268,25 +286,33 @@ function queueHarassmentCreeps() {
     const campaignOn = !!(Memory._campaign && Memory._campaign.user);
     if (!threatCount && !warCount && !campaignOn) return;
 
-    const remotePool = collectThreatRemotes();
-    if (!remotePool.length) return;
+    const zones = partitionHarassZones();
+    let poolSize = 0;
+    for (const owner in zones) poolSize += zones[owner].length;
+    if (!poolSize) return;
 
     const ratio = typeof HARASSMENT_BUDGET_RATIO === 'number' ? HARASSMENT_BUDGET_RATIO : 0.15;
     const hardCap = typeof HARASSMENT_MAX === 'number' ? HARASSMENT_MAX : 3;
-    const budget = Math.min(
-        Math.max(1, Math.ceil(readiness.combatReady * ratio)),
-        Math.max(threatCount, warCount, campaignOn ? 1 : 0),
-        remotePool.length,
-        hardCap
+    const budget = harassmentBudget(
+        readiness.combatReady, threatCount, warCount, campaignOn, poolSize, ratio, hardCap
     );
-
-    queueCreepIfNeeded({
-        role: 'longbow',
-        global: true,
-        priority: PRIORITIES.secondary,
-        numberNeeded: budget,
-        operation: 'harass',
-    });
+    const live = tallyLiveHarassers();
+    const plan = planHarassAssignments(zones, budget, live.counts, live.total);
+    const keep = [];
+    for (let i = 0; i < plan.length; i++) keep.push(harassAssignment(plan[i].owner));
+    pruneHarassQueue(keep);
+    for (let i = 0; i < plan.length; i++) {
+        const slot = plan[i];
+        queueCreepIfNeeded({
+            role: 'longbow',
+            global: true,
+            priority: PRIORITIES.secondary,
+            numberNeeded: slot.count,
+            operation: 'harass',
+            assignment: harassAssignment(slot.owner),
+            other: {harassOwner: slot.owner},
+        });
+    }
 }
 
 function globalCreepQueue() {

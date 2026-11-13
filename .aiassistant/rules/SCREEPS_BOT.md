@@ -1312,6 +1312,15 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   collapse only hauls miners already on a pad. Rescue, unpack, the 1-WORK
   upgrader, and the military hold still follow the latch.
   `test/energy-recovery-harness.js`.
+- **2026-11-13** — Per-attacker harassment zones. Threat remotes are split
+  by the neighboring campaign, war, or threat owner (`INTEL_INDEX.byOwner`
+  and the harass-remote index). A remote on two borders goes to the
+  campaign or war owner, otherwise the owner with fewer remotes. Each
+  longbow is queued with `harassOwner` so harassers spread across owners
+  inside `HARASSMENT_MAX` and `HARASSMENT_BUDGET_RATIO`. A room that
+  drives an attacker out cools for that owner only. `avoidRemotes` and
+  `avoidRooms` stay manual lists. Owned rooms are never targets.
+  `test/harass-zones-harness.js`.
 
 ---
 
