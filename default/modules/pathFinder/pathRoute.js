@@ -974,6 +974,157 @@ function deleteDistanceKeys(from, to) {
     delete table[routeCacheKey(from, to, {shortest: true, offRoad: true})];
 }
 
+// Linear rooms past this may take a cached portal. Shorter trips stay on
+// the highway graph so routeCache keys do not change.
+const PORTAL_LONG_HAUL = 8;
+// Snapshot TTL below this is too close to decay to commit a long walk.
+const PORTAL_MIN_TTL = 500;
+
+let portalIndexTick = -1;
+let portalIndexList = [];
+
+function parsePortalIntel(raw) {
+    let data = raw;
+    if (typeof raw === 'string') {
+        try {
+            data = JSON.parse(raw);
+        } catch (e) {
+            return null;
+        }
+    }
+    if (!data || typeof data !== 'object') return null;
+    const dest = data.destination || data.dest;
+    let room = null;
+    let shard = null;
+    if (typeof dest === 'string') room = dest;
+    else if (dest && typeof dest === 'object') {
+        shard = dest.shard || null;
+        room = dest.roomName || dest.room || null;
+    }
+    if (!room) return null;
+    const ticks = data.ticks != null ? data.ticks : data.ticksToDecay;
+    return {room, shard, ticks: ticks == null ? null : ticks};
+}
+
+// One pass over intel that already has a portal. Not a room scan, and not
+// repeated inside the same tick.
+function portalIndex() {
+    if (portalIndexTick === Game.time) return portalIndexList;
+    portalIndexTick = Game.time;
+    const list = [];
+    const table = typeof INTEL !== 'undefined' ? INTEL : null;
+    if (table) {
+        for (const roomName in table) {
+            const intel = table[roomName];
+            if (!intel || intel.portal == null) continue;
+            const parsed = parsePortalIntel(intel.portal);
+            if (!parsed || !parsed.room) continue;
+            let ticks = parsed.ticks;
+            if (typeof ticks === 'number' && intel.cached) {
+                ticks -= Math.max(0, Game.time - intel.cached);
+            }
+            list.push({
+                room: roomName,
+                dest: parsed.room,
+                shard: parsed.shard || null,
+                ticks,
+            });
+        }
+    }
+    portalIndexList = list;
+    return list;
+}
+
+function portalRoomSafe(roomName) {
+    if (!roomName) return false;
+    if (typeof roomStatus === 'function' && roomStatus(roomName) === 'closed') return false;
+    const intel = typeof INTEL !== 'undefined' ? INTEL[roomName] : null;
+    if (!intel) return true;
+    if (hostileTowersInRoom(intel)) return false;
+    if (intel.obstacles) return false;
+    return true;
+}
+
+/**
+ * A same-shard (or opted-in cross-shard) portal that cuts a long walk.
+ * Returns null when the trip is short, the portal is decaying, or the
+ * landing is hostile. Does not read rooms or write the route cache.
+ */
+function considerPortalShortcut(from, to, options) {
+    if (!from || !to || from === to) return null;
+    if (options && (options.noPortal || options.flee)) return null;
+    const linear = Game.map.getRoomLinearDistance(from, to);
+    const min = (options && options.portalMinDistance) || PORTAL_LONG_HAUL;
+    if (!(linear > min)) return null;
+
+    const list = portalIndex();
+    let best = null;
+    for (let i = 0; i < list.length; i++) {
+        const portal = list[i];
+        if (!portal || portal.room === to || portal.dest === from) continue;
+        if (portal.shard && !(options && options.crossShard)) continue;
+        if (typeof portal.ticks === 'number' && !(portal.ticks > PORTAL_MIN_TTL)) continue;
+        if (isAvoided(portal.room, options) || isAvoided(portal.dest, options)) continue;
+        if (!portalRoomSafe(portal.room)) continue;
+        if (!portal.shard && !portalRoomSafe(portal.dest)) continue;
+
+        const toPortal = Game.map.getRoomLinearDistance(from, portal.room);
+        const after = portal.shard ? 0 : Game.map.getRoomLinearDistance(portal.dest, to);
+        const hops = toPortal + 1 + after;
+        if (!(hops < linear)) continue;
+        const ticks = portal.ticks == null ? Infinity : portal.ticks;
+        const bestTicks = best && best.ticks == null ? Infinity : (best && best.ticks);
+        if (best && (hops > best.hops || (hops === best.hops && !(ticks > bestTicks)))) continue;
+        best = {
+            room: portal.room,
+            destRoom: portal.dest,
+            shard: portal.shard,
+            ticks: portal.ticks,
+            hops,
+            linear,
+        };
+    }
+    return best;
+}
+
+/**
+ * Plain findRoute plus an optional portal overlay. The cached route is
+ * still the walk; `via` is the shorter room list when a portal wins.
+ */
+function longHaulRoute(from, to, options = {}) {
+    const plain = findRoute(from, to, options);
+    const plainHops = plain && plain.length ? plain.length : 0;
+    const plan = considerPortalShortcut(from, to, options);
+    if (!plan) return {route: plain, portal: null, hops: plainHops, via: plain};
+
+    const walk = from === plan.room ? [] : findRoute(from, plan.room, options);
+    if (from !== plan.room && (!walk || !walk.length)) {
+        return {route: plain, portal: null, hops: plainHops, via: plain};
+    }
+    const tail = plan.shard || plan.destRoom === to
+        ? []
+        : findRoute(plan.destRoom, to, options);
+    if (!plan.shard && plan.destRoom !== to && (!tail || !tail.length)) {
+        return {route: plain, portal: null, hops: plainHops, via: plain};
+    }
+
+    const via = [from];
+    const pushRoom = (roomName) => {
+        if (roomName && via[via.length - 1] !== roomName) via.push(roomName);
+    };
+    if (walk) for (let i = 0; i < walk.length; i++) pushRoom(walk[i]);
+    if (!plan.shard) pushRoom(plan.destRoom);
+    if (tail) for (let i = 0; i < tail.length; i++) pushRoom(tail[i]);
+    pushRoom(to);
+
+    // findRoute omits the origin room. Count that room on both sides.
+    const plainRooms = plainHops ? plainHops + (plain[0] === from ? 0 : 1) : Infinity;
+    if (plainRooms !== Infinity && via.length >= plainRooms) {
+        return {route: plain, portal: null, hops: plainHops, via: plain};
+    }
+    return {route: plain, portal: plan, hops: via.length, via};
+}
+
 function deleteRoute(from, to) {
     delete CACHE.ROUTE_CACHE[routeCacheKey(from, to, {})];
     delete CACHE.ROUTE_CACHE[routeCacheKey(from, to, {shortest: true})];
@@ -1041,5 +1192,15 @@ module.exports = {
     ROUTE_TTL,
 
     ROUTE_DISTANCE_TTL,
+
+    considerPortalShortcut,
+
+    longHaulRoute,
+
+    portalIndex,
+
+    PORTAL_LONG_HAUL,
+
+    PORTAL_MIN_TTL,
 
 };

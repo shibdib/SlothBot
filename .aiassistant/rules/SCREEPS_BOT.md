@@ -1190,6 +1190,14 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   while `Memory._energyGov` is off, or when CPU or the bucket is tight. The
   crew stops once the terminal is up and `planFunnelEnergy` can feed the
   room. `Memory._preTerm`. `test/pre-terminal-support-harness.js`.
+- **2026-11-13** — Pathing polish. A spawn egg whose exit is blocked recursively
+  vacates the chain (`vacatePos`, depth 4, visited set). Stationary
+  `fastFiller` seats, the `hubManager` hub anchor, and packed squads are
+  not shoved. An upgrader, builder, repairer, or miner that yields steps
+  to a tile still in working range. Long hauls past 8 rooms may walk a
+  cached intel portal when it is not decaying soon and the landing is
+  safe; the route cache itself stays the highway walk.
+  `test/pathing-vacate-push-harness.js`.
 
 ---
 
