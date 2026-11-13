@@ -1729,7 +1729,7 @@ let globals = function () {
     };
 
     // Combat roles
-    global.COMBAT_ROLES = ['attacker', 'claimAttacker', 'defender', 'longbow', 'longbowSquad', 'siegeDuo', 'SKAttacker', 'powerAttacker', 'powerHealer', 'cleaner']
+    global.COMBAT_ROLES = ['attacker', 'claimAttacker', 'defender', 'longbow', 'longbowSquad', 'siegeDuo', 'SKAttacker', 'invaderKillerSk', 'powerAttacker', 'powerHealer', 'cleaner']
 
     // Reaction
     // Prio - RA, Heals, Repairs, praising, tough

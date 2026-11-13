@@ -35,6 +35,7 @@ const REMOTE_ROLES = {
     remoteBuilder: 1,
     roadBuilder: 1,
     SKAttacker: 1,
+    invaderKillerSk: 1,
     commodityMiner: 1,
 };
 
@@ -90,7 +91,7 @@ function noteRemoteCreepCpu(creep, spent) {
 function costKind(memory) {
     const role = memory && memory.role;
     if (role === 'remoteHauler') return 'haul';
-    if (role === 'SKAttacker') return 'defense';
+    if (role === 'SKAttacker' || role === 'invaderKillerSk') return 'defense';
     return 'spawn';
 }
 

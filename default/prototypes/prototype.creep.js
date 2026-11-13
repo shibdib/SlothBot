@@ -34,6 +34,7 @@ const {
 const {findYieldDirection, markMoveBlocked, isTileWalkable} = require('pathTraffic');
 const {stepInlandOffExit, isSquadCreep, isQuadCreep} = require('pathFormation');
 const {skInShot, skStepOut} = require('pathMatrix');
+const remoteMining = require('remoteMining');
 const {
     roomCanBurnSurplus,
     usableEnergyState,
@@ -937,6 +938,18 @@ Creep.prototype.skSafety = function (opts) {
         return true;
     }
 
+    // A lair inside range 4 that spawns in under 13 ticks flees for 14 ticks,
+    // including after the creep has stepped into the next room. Adapted from
+    // tigga civilianSpookedSK.
+    if (this.memory.role !== 'SKAttacker' && this.memory.role !== 'invaderKillerSk') {
+        const spook = remoteMining.civilianSkSpook(this);
+        if (spook) {
+            if (spook.drop) this.drop(RESOURCE_ENERGY);
+            if (!this.fleeHome(true)) this.idleFor(3);
+            return true;
+        }
+    }
+
     const intel = INTEL[this.room.name];
     const isSkRoom = !!(intel?.sk || this.room.keeperLairs.length ||
         (global.isSourceKeeperRoomName && global.isSourceKeeperRoomName(this.room.name)));
@@ -957,9 +970,12 @@ Creep.prototype.skSafety = function (opts) {
         return true;
     }
 
-    // Civilian SK miners suicide on a core. Claimers/haulers transiting the
-    // ring must not — SK rooms and sector centers often have invader cores.
-    if (this.room.invaderCore && !opts.noSuicide) return this.suicide() === OK;
+    // Civilians used to suicide on a core. Walk home instead. Transit roles
+    // pass noSuicide so a core on the ring does not turn them around.
+    if (this.room.invaderCore && !opts.noSuicide && remoteMining.skCoreCivilianAction() === 'flee') {
+        this.fleeHome(true);
+        return true;
+    }
     return false;
 };
 
@@ -991,7 +1007,7 @@ Creep.prototype.skImminentLair = function (pos, range) {
     const lairs = room.keeperLairs;
     for (let i = 0; i < lairs.length; i++) {
         const s = lairs[i];
-        if (s.ticksToSpawn && s.ticksToSpawn <= 5 && s.pos.inRangeTo(pos, range)) return s;
+        if (s.ticksToSpawn && s.ticksToSpawn < 13 && s.pos.inRangeTo(pos, range)) return s;
     }
     return undefined;
 };

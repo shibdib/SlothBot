@@ -297,7 +297,6 @@ function getCreepCount(room = undefined, role, destination = undefined, operatio
 }
 
 const REPLACEMENT_BUFFER = 80;
-const SK_ATTACKER_OVERLAP = 100;
 const RESERVER_OVERLAP = 80;
 const TICKS_PER_ROOM = 50;
 
@@ -328,14 +327,26 @@ function replacementLeadTime(role, bodyLen, origin, destination) {
     // Same-room 0-MOVE: spawn + tow to the pad while the incumbent still
     // harvests. 50 ticks missed the truck when it was across the bunker.
     if (role === 'stationaryHarvester') return spawnTime + 120;
+    // The keeper guard is pre-spawned for its measured walk plus body spawn
+    // time, so the replacement arrives as the live one dies.
+    if (role === 'SKAttacker') {
+        let travel = (replacementHops(origin, destination) + 1) * TICKS_PER_ROOM;
+        try {
+            const mining = require('remoteMining');
+            const measured = mining.skMeasuredTravel(destination);
+            if (measured > 0) travel = measured;
+            return mining.skGuardReplaceLead(bodyLen || mining.SK_GUARD_BODY_PARTS, travel);
+        } catch (e) {
+            return spawnTime + travel;
+        }
+    }
     // +1 hop: walk from spawn to the colony exit (linear distance ignores that).
     const travel = (replacementHops(origin, destination) + 1) * TICKS_PER_ROOM;
-    const overlap = role === 'SKAttacker' ? SK_ATTACKER_OVERLAP : 0;
     let pull = 0;
     if (destination && (role === 'longbow' || role === 'longbowSquad' || role === 'siegeDuo' || role === 'attacker')) {
         pull = militaryLaunchPull(destination);
     }
-    return spawnTime + travel + REPLACEMENT_BUFFER + overlap + pull;
+    return spawnTime + travel + REPLACEMENT_BUFFER + pull;
 }
 
 function creepExpiringSoon(room = undefined, role, destination = undefined, operation = undefined, colony = undefined, assignment = undefined, waitFor = undefined, loadout = undefined) {

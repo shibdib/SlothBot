@@ -393,11 +393,34 @@ const builders = {
     siegeDuo: buildSiegeDuo,
 
     SKAttacker(gen) {
-        // Keeper fight needs this 50-part melee mix; smaller bodies die.
-        const movePair = (part) => BODYPART_COST[part] + BODYPART_COST[MOVE];
-        const cost = 20 * movePair(ATTACK) + 5 * movePair(HEAL);
+        // Tigga keeperGuard2: 17 ATTACK, 2 RANGED_ATTACK, 6 HEAL, 25 MOVE.
+        // The generator adds one MOVE per other part.
+        const move = BODYPART_COST[MOVE];
+        const cost = 17 * (BODYPART_COST[ATTACK] + move)
+            + 2 * (BODYPART_COST[RANGED_ATTACK] + move)
+            + 6 * (BODYPART_COST[HEAL] + move);
         if (gen.energyAmount < cost) return false;
-        return {attack: 20, heal: 5};
+        return {attack: 17, rangedAttack: 2, heal: 6};
+    },
+
+    // Geir invaderKillerSK follows the keeper guard during an invader wave.
+    // Ranged with a little heal, scaled to the energy on hand, capped at 22R/3H.
+    invaderKillerSk(gen) {
+        const rangedPair = BODYPART_COST[RANGED_ATTACK] + BODYPART_COST[MOVE];
+        const healPair = BODYPART_COST[HEAL] + BODYPART_COST[MOVE];
+        if (gen.energyAmount < rangedPair * 5 + healPair) return false;
+        let heal = 1;
+        let ranged = Math.min(22, Math.floor((gen.energyAmount - healPair) / rangedPair));
+        while (heal < 3 && ranged > (heal + 1) * 7) {
+            const next = heal + 1;
+            if (ranged * rangedPair + next * healPair > gen.energyAmount) {
+                ranged = Math.floor((gen.energyAmount - next * healPair) / rangedPair);
+            }
+            if (ranged < 5) break;
+            heal = next;
+        }
+        if (ranged < 5) return false;
+        return {rangedAttack: ranged, heal};
     },
 
     // 25 ATTACK reflects 375/tick unboosted, 1500 at T3 (POWER_BANK_HIT_BACK 0.5).

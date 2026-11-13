@@ -6,6 +6,7 @@ const profiler = require("tools.profiler");
 const {routeHasBuiltRoads} = require('bodyHelpers');
 const {
     haulWalkTicks,
+    keeperTombstoneShare,
     getMiningRouteRooms,
     skGuardRoom,
     skGuardBlocksWork,
@@ -722,22 +723,25 @@ function updateHaulingRequired(creep, sourceInfo, onlyIfChanged) {
     // source was still on the neutral 1500 cap.
     const sourceCap = keeperYield ? SOURCE_ENERGY_KEEPER_CAPACITY
         : (reserved ? SOURCE_ENERGY_CAPACITY : SOURCE_ENERGY_NEUTRAL_CAPACITY);
+    const tombShare = power > 0 ? keeperTombstoneShare(creep.memory.destination) : 0;
     if (onlyIfChanged && creep.memory.other.haulingRequired
         && creep.memory.other.haulingLinkFed === undefined
         && creep.memory.other.haulingScore === sourceInfo.score
         && creep.memory.other.haulingWalk === walk
         && creep.memory.other.haulingRoads === roadsBuilt
         && creep.memory.other.haulingSourceCap === sourceCap
-        && creep.memory.other.haulingPower === power) {
+        && creep.memory.other.haulingPower === power
+        && creep.memory.other.haulingTomb === tombShare) {
         return;
     }
     const maxRate = sourceCap / ENERGY_REGEN_TIME;
-    const actualRate = Math.min(power, maxRate);
+    const actualRate = Math.min(power, maxRate) + tombShare;
     creep.memory.other.haulingScore = sourceInfo.score;
     creep.memory.other.haulingWalk = walk;
     creep.memory.other.haulingRoads = roadsBuilt;
     creep.memory.other.haulingSourceCap = sourceCap;
     creep.memory.other.haulingPower = power;
+    creep.memory.other.haulingTomb = tombShare;
     creep.memory.other.harvestRate = actualRate;
     delete creep.memory.other.haulingLinkFed;
     delete creep.memory.other.haulingEffectiveScore;
