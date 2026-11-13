@@ -49,7 +49,7 @@ const ROLE_ABBR = {
     labTech: 'lt', remoteBuilder: 'rb', longbowSquad: 'lq', longbow: 'lb',
     SKAttacker: 'sk', commodityMiner: 'cm', reserver: 'rs', shuttle: 'st',
     roadBuilder: 'rd', explorer: 'ex', scout: 'sc', defender: 'df',
-    attacker: 'atk', claimer: 'cl', powerHauler: 'ph',
+    attacker: 'atk', claimer: 'cl', powerHauler: 'ph', preHauler: 'pt',
 };
 
 function roomSlot(name, buckets) {

@@ -39,6 +39,15 @@ class RoleLongbow {
             case 'rebuild':
                 this.creep.guardRoom();
                 break;
+            case 'preTerm':
+                // The parent stops the guard once towers cover the child
+                // or the terminal is up. Until then this is a normal guard.
+                if (!require('module.preTerminal').preTermActive(this.creep.memory, 'guard')) {
+                    this.creep.recycleCreep();
+                    break;
+                }
+                this.creep.guardRoom();
+                break;
             case 'roomDenial':
                 this.creep.denyRoom();
                 break;

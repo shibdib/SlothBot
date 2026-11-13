@@ -14,12 +14,15 @@ const {
     boostSet,
     compressedSet,
     warehouseAmount,
+    isCombatT3Boost,
+    combatExportFloor,
 } = require('termKeep');
 const {getDerivedCommodityAmount} = require('termCache');
 const FactoryControl = require('module.factoryController');
 const {
     getColonyRole,
     isCoreRoom,
+    isLaunchRoom,
     pickFunnelRoom,
     isFunnelRoom
 } = require('module.colonyProfile');
@@ -193,13 +196,18 @@ function getExportFloor(room, resource, pressureRelief = false) {
         const protect = getPressureProtectAmount(room, resource);
         return isFinite(protect) ? protect : Infinity;
     }
-    // Never strip a real stockpile (launch combat T3 / hub warehouse). Rooms
-    // whose keep is only operational still donate surplus to labs elsewhere.
+    // Launch combat T3 exports above a two-wave working stock, not the
+    // 50k–100k keep. A fresh hold can still send below that (fast lane).
+    // Other boosts keep the stockpile floor. Rooms whose keep is only
+    // operational still donate surplus to labs elsewhere.
     const boosts = boostSet();
     if (boosts && boosts.has(resource)) {
+        if (isCombatT3Boost(resource) && isLaunchRoom(room)) {
+            return combatExportFloor(room, resource);
+        }
         const protect = getOperationalProtectAmount(room, resource) || 0;
-        // A reserved siege wave outranks this room's own launch stockpile
-        // until the staging room covers it. Lab work here stays protected.
+        // A reserved siege wave outranks this room's own stockpile until
+        // the staging room covers it. Lab work here stays protected.
         try {
             if (require('siegeReserve').reservedElsewhere(room.name, resource)) return protect;
         } catch (e) { /* reservation optional */
@@ -797,7 +805,8 @@ function empireHasFunnelSink() {
     return !!(room && room.terminal);
 }
 
-/** One climbing room pulls empire spare until RCL 8. Paused while the governor is off. */
+/** One climbing room pulls empire spare until RCL 8. Paused while the governor is off.
+ *  A room with no terminal yet is fed by module.preTerminal, not by this. */
 function planFunnelEnergy(transfers, profiles) {
     try {
         if (!energyGov().discretionarySpendAllowed()) return;
@@ -1711,7 +1720,11 @@ profiler.registerObject({planTransfers, executePlannedTransfers, executeTransfer
 
 module.exports = {
     planTransfers,
+    planResourceTransfers,
     executePlannedTransfers,
+    getExportFloor,
+    getTerminalExportable,
+    getRoomLabNeeds,
     getRoomResourceDemand,
     getRoomEffective,
     canUseTerminal,

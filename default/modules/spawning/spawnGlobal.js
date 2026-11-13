@@ -290,6 +290,15 @@ function queueHarassmentCreeps() {
 }
 
 function globalCreepQueue() {
+    // Young rooms have no terminal, so the funnel cannot feed them. This
+    // stays on during the post-reset window: a fresh claim is the room
+    // that needs the parent.
+    try {
+        require('module.preTerminal').queueSponsorship();
+    } catch (e) {
+        if (typeof log !== 'undefined' && log.e) log.e('preTerminal: ' + (e && e.message || e));
+    }
+
     if (global.isPostResetDangerWindow && global.isPostResetDangerWindow()) return;
 
     pruneQueueCache();
