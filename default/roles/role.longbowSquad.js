@@ -45,7 +45,9 @@ const {
     getSiegeTowerDamage,
     creepDamageAt,
     afterRampart,
-    unfoldedLostHits
+    unfoldedLostHits,
+    hostileThreats,
+    closeBlocked
 } = require("bodySiegeBoosts");
 const idleMilitary = require("spawnIdleMilitary");
 const militaryBudget = require("militaryBudget");
@@ -407,8 +409,9 @@ class RoleLongbowSquad {
 
     // One ranking per squad per tick, cached on the leader. Confident tower
     // habit puts that body first. Otherwise the score is predicted incoming
-    // (tower dump plus in-range creep damage, after a friendly rampart)
-    // plus tough-unfolded hits already missing.
+    // (tower dump plus local creep damage, after a friendly rampart)
+    // plus tough-unfolded hits already missing. The creep term is the same
+    // model as the retreat: in range, or a fresh melee that can step in.
     groupHealPlan(creep) {
         const leader = creep.memory.leader ? creep : Game.getObjectById(creep.memory.groupLeader);
         const anchor = leader || creep;
@@ -416,21 +419,8 @@ class RoleLongbowSquad {
         const dest = anchor.memory && anchor.memory.destination;
         const squad = this.squadForWave(anchor);
         const towers = this.liveHostileTowers();
-        const hostiles = [];
-        const threats = (creep.room && creep.room.hostileCreeps) || [];
-        for (let i = 0; i < threats.length; i++) {
-            const hostile = threats[i];
-            if (!hostile || !hostile.pos || !hostile.body || typeof abilityPower !== 'function') continue;
-            const power = abilityPower(hostile.body);
-            hostiles.push({
-                x: hostile.pos.x,
-                y: hostile.pos.y,
-                roomName: hostile.pos.roomName,
-                fatigue: hostile.fatigue || 0,
-                melee: power.meleeAttack || 0,
-                ranged: power.rangedAttack || 0,
-            });
-        }
+        const hostiles = hostileThreats(creep.room);
+        const blocked = closeBlocked(creep.room);
         const rows = [];
         for (let i = 0; i < squad.length; i++) {
             const member = squad[i];
@@ -442,7 +432,7 @@ class RoleLongbowSquad {
                 soak = rampart.hits;
             }
             const tower = this.liveTowerDumpAt(member.pos, towers);
-            const creepDmg = creepDamageAt(member.pos.x, member.pos.y, member.pos.roomName, hostiles, false);
+            const creepDmg = creepDamageAt(member.pos.x, member.pos.y, member.pos.roomName, hostiles, true, blocked);
             const incoming = afterRampart(tower + creepDmg, soak, soak > 0);
             const lost = unfoldedLostHits(member.body);
             const ratio = member.hitsMax ? member.hits / member.hitsMax : 1;
@@ -572,6 +562,8 @@ class RoleLongbowSquad {
         const pinnedBreach = this.pinnedSquadBreach(creep);
         if (pinnedBreach) {
             this.applyBreachTarget(creep, pinnedBreach);
+        } else if (this.holdSiegeStick(creep)) {
+            // The flush structure stays the shot. A closer creep does not take it.
         } else if (creep.memory.operation === 'stronghold' && creep.pickStrongholdTarget) {
             const bunker = creep.pickStrongholdTarget();
             if (bunker) creep.memory.target = bunker.id;
@@ -3215,6 +3207,33 @@ class RoleLongbowSquad {
         return this.leaderTransit(hostile, {range});
     }
 
+    // Destination siege: stick to one structure that has a flush 2×2 and
+    // publish that tile as the work-tile objective. Returns true when the
+    // shot target is that structure. Memory._siegeOldTank keeps the chase.
+    holdSiegeStick(creep) {
+        if (typeof Memory !== 'undefined' && Memory._siegeOldTank) return false;
+        const opName = creep.memory && creep.memory.operation;
+        if (opName !== 'roomDenial' && opName !== 'stronghold') return false;
+        const dest = creep.memory.destination;
+        if (!dest || !creep.room || creep.room.name !== dest || !creep.pos) return false;
+        try {
+            require('siegeTile').remember(dest, creep._siegeHps || 0, {
+                engage: true,
+                fromX: creep.pos.x,
+                fromY: creep.pos.y,
+                creepDamage: (x, y) => this.forecastCreepDamage(creep, {x: x, y: y, roomName: dest}),
+            });
+        } catch (e) {
+            return false;
+        }
+        const stick = Memory.targetRooms && Memory.targetRooms[dest] && Memory.targetRooms[dest].stick;
+        if (!stick || !stick.id) return false;
+        const target = Game.getObjectById(stick.id);
+        if (!target) return false;
+        creep.memory.target = stick.id;
+        return true;
+    }
+
     // Siege with a planned 2×2 walks to that tile instead of the closest
     // enemy. On the tile, stay and dismantle. A hot tile steps back.
     followWorkTile(creep) {
@@ -4515,17 +4534,16 @@ class RoleLongbowSquad {
         return out;
     }
 
-    forecastCreepDamage(creep) {
-        const dest = creep.memory && creep.memory.destination;
-        const room = dest && Game.rooms[dest];
-        const list = (room && room.hostileCreeps) || [];
-        let dps = 0;
-        for (let i = 0; i < list.length; i++) {
-            const body = list[i] && list[i].body;
-            if (!body || typeof abilityPower !== 'function') continue;
-            dps += abilityPower(body).attack || 0;
-        }
-        return dps;
+    // Damage hostile creeps can actually land on one tile. In range, or a
+    // melee that can step in next tick. A boosted attacker across the room,
+    // or one whose step is a wall or a friendly rampart, adds nothing.
+    forecastCreepDamage(creep, pos) {
+        const at = pos || (creep && creep.pos);
+        if (!at || at.x == null || typeof Game === 'undefined' || !Game.rooms) return 0;
+        const roomName = at.roomName || (creep.pos && creep.pos.roomName);
+        if (!roomName) return 0;
+        const room = Game.rooms[roomName];
+        return creepDamageAt(at.x, at.y, roomName, hostileThreats(room), true, closeBlocked(room));
     }
 
     // True when tower damage plus hostile creep damage, after boosted TOUGH
@@ -4534,23 +4552,16 @@ class RoleLongbowSquad {
     incomingExceedsSurvival(creep, members) {
         const squad = members && members.length ? members : [creep];
         if (creep._surviveTick === Game.time && creep._surviveN === squad.length) return creep._survive;
-        const creepDps = this.forecastCreepDamage(creep);
         const raws = [];
         const bodies = [];
-        let focus = 0;
-        let focusRaw = -1;
         for (let i = 0; i < squad.length; i++) {
             const member = squad[i];
             if (!member) continue;
             const tower = this.forecastTowerRaw(creep, member);
-            raws.push(tower);
+            const at = member.pos || creep.pos;
+            raws.push(tower + this.forecastCreepDamage(creep, at));
             bodies.push(member);
-            if (tower > focusRaw) {
-                focusRaw = tower;
-                focus = bodies.length - 1;
-            }
         }
-        if (bodies.length && creepDps > 0) raws[focus] += creepDps;
         const dest = creep.memory && creep.memory.destination;
         const inDest = !!(dest && creep.room.name === dest);
         const entries = [];
@@ -4585,15 +4596,33 @@ class RoleLongbowSquad {
             if (!body || typeof abilityPower !== 'function') continue;
             ourDps += abilityPower(body).attack || 0;
         }
-        const theirDps = this.forecastCreepDamage(creep);
-        const dest = creep.memory && creep.memory.destination;
-        const room = dest && Game.rooms[dest];
-        const hostiles = (room && room.hostileCreeps) || [];
+        let theirDps = 0;
+        for (let i = 0; i < squad.length; i++) {
+            const at = (squad[i] && squad[i].pos) || creep.pos;
+            const dmg = this.forecastCreepDamage(creep, at);
+            if (dmg > theirDps) theirDps = dmg;
+        }
         let theirHeal = 0;
-        for (let i = 0; i < hostiles.length; i++) {
-            const body = hostiles[i] && hostiles[i].body;
-            if (!body || typeof abilityPower !== 'function') continue;
-            theirHeal += abilityPower(body).heal || 0;
+        const seenRoom = Object.create(null);
+        for (let i = 0; i < squad.length; i++) {
+            const pos = squad[i] && squad[i].pos;
+            if (!pos || seenRoom[pos.roomName]) continue;
+            seenRoom[pos.roomName] = 1;
+            const threats = hostileThreats(Game.rooms[pos.roomName]);
+            for (let t = 0; t < threats.length; t++) {
+                const threat = threats[t];
+                if (!(threat.heal > 0)) continue;
+                for (let s = 0; s < squad.length; s++) {
+                    const at = squad[s] && squad[s].pos;
+                    if (!at || at.roomName !== threat.roomName) continue;
+                    const dx = at.x > threat.x ? at.x - threat.x : threat.x - at.x;
+                    const dy = at.y > threat.y ? at.y - threat.y : threat.y - at.y;
+                    if ((dx > dy ? dx : dy) <= 3) {
+                        theirHeal += threat.heal;
+                        break;
+                    }
+                }
+            }
         }
         const survive = !this.incomingExceedsSurvival(creep, squad);
         const netOurDps = Math.max(ourDps - theirHeal, 0);

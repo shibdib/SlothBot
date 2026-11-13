@@ -384,6 +384,11 @@ expensive operations in frequently called code.
 - `creep.memory.idleMil` — tick a military creep was parked for reuse. Boosts stay
   on the body. Cleared when a combat spawn claims it. Not used for economy roles.
 - `Memory._idleMil` — names of those parked military creeps (cap 8).
+- `Memory.targetRooms[room].stick` — `{id, x, y, tx, ty, hot}` the structure a
+  quad is dismantling and the flush 2×2 beside it (`tx`,`ty` is the work-tile
+  anchor). Kept until that structure dies, a fizzle clears it, or `hot` (the
+  tick incoming on the tile first beat heal) is 10 ticks old. `workTile` is
+  that flush tile while the stick is set.
 - `Memory.targetRooms[room].esc` / `escAt` / `escSeen` — wave escalation level for
   that target, the tick it last decayed, and the tick it last stepped up. Shared
   by every source room. `INTEL[room].esc` / `escAt` keep it after the op ends.
@@ -992,6 +997,19 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   T3 reference): a stocked quad still walks the short path, a remnant pays
   up to 50 and goes around the dump. Withdraw paths raise hostile body cost
   from 200 to 254. `test/squad-attack-harness.js`.
+- **2026-11-13** — Quad pick-and-stick. In the destination a room-denial or
+  stronghold quad scores structures that have a flush 2×2: a soft terminal
+  (rampart ≤ 200k), an exposed tower, a spawn, then other structures. The
+  winner's id stays on `Memory.targetRooms[room].stick` until it dies, a
+  fizzle clears it, or incoming on that tile beats heal for 10 ticks. The
+  flush tile is the work-tile objective, so the quad does not leave a
+  half-dead rampart to chase a closer creep or extension.
+  `forecastCreepDamage` counts only hostiles in range, or a melee that can
+  step in next tick (fatigue, and not through a wall or friendly rampart).
+  A defender already off their rampart adds half a melee. That same number
+  feeds the next-step gate and the group heal plan. A boosted attacker
+  across the room does not cause a retreat. `test/siege-tile-harness.js`,
+  `test/squad-attack-harness.js`.
 - **2026-11-12** — Winnable targets, fresh intel, distance, safe mode. A new
   room-denial is kept only when reserved heal covers tower damage (the
   planned tile, or towers × 600) and ramparts fall inside 1000 ticks.
