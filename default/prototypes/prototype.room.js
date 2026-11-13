@@ -274,6 +274,9 @@ function warehouseResource(room, resource) {
     }
 }
 
+// Wealth grade for the HUD and barrier targets. Counts batteries against the
+// stockpile. Sends, burns, packing, and upgrade sizing use the liquid spend
+// grade instead, so this value must not authorize one.
 const ENERGY_STATE_CACHE = {};
 const ENERGY_STATE_CACHE_TTL = 25;
 Object.defineProperty(Room.prototype, 'energyState', {

@@ -23,9 +23,10 @@ const UPGRADER_FEED_WORK_RECOVERING = 12;
 
 /**
  * WORK the controller link will actually feed. Undefined = no cap (RCL8,
- * RCL<7, funnel, or energyState 2+). Matches scaledControllerTarget in
+ * RCL<7, funnel, or liquid grade 2+). Matches scaledControllerTarget in
  * linkController. RCL7 keeps the 5/12W throttle so the RCL8 stockpile
  * can actually form; pre-RCL7 sizes from upgradeAccrualFloor instead.
+ * The empire governor does not change this cap.
  */
 function upgraderFeedWorkCap(room) {
     const rcl = (room && room.controller && room.controller.level) || (room && room.level) || 0;
@@ -58,10 +59,41 @@ function spawnEnergyState(room) {
     return room ? room.energyState : 0;
 }
 
+/** Raw warehouse energy and the liquid operating target. */
+function roomRawAndTarget(room) {
+    let target = 0;
+    try {
+        target = require('module.colonyProfile').rawEnergyTarget(room) || 0;
+    } catch (e) {
+        target = 0;
+    }
+    let raw = 0;
+    if (room && room._rawEnergyTick === Game.time && room._rawEnergy != null) {
+        raw = room._rawEnergy;
+    } else if (room) {
+        try {
+            raw = require('termKeep').warehouseAmount(room, RESOURCE_ENERGY) || 0;
+        } catch (e) {
+            raw = 0;
+        }
+    }
+    return {raw: raw, target: target};
+}
+
+function sharpLiquidGrade(raw, target) {
+    if (!(target > 0)) return 2;
+    if (raw > target * 1.5) return 3;
+    if (raw >= target) return 2;
+    if (raw > target * 0.5) return 1;
+    return 0;
+}
+
 /**
  * Energy the room can spend. Storage rooms score raw energy against the
  * liquid operating target — energyState counts batteries, so bodies stay full
- * while the spawn cannot pay for them. Pre-storage rooms still use spawn fill.
+ * while the spawn cannot pay for them. Grades stick across a dead-band so
+ * one terminal send cannot drop the room a step. Pre-storage rooms still
+ * use spawn fill.
  */
 function usableEnergyState(room) {
     if (!room) return 0;
@@ -70,27 +102,58 @@ function usableEnergyState(room) {
     if (!room.storage && !room.terminal) {
         state = spawnEnergyState(room) || 0;
     } else {
-        let target = 0;
+        const measured = roomRawAndTarget(room);
         try {
-            target = require('module.colonyProfile').rawEnergyTarget(room);
+            state = require('module.energyGovernor').stepSpendGrade(
+                room._spendGradePrev, measured.raw, measured.target
+            );
         } catch (e) {
-            target = 0;
+            state = sharpLiquidGrade(measured.raw, measured.target);
         }
-        let energy;
-        if (room._rawEnergyTick === Game.time && room._rawEnergy != null) {
-            energy = room._rawEnergy;
-        } else {
-            energy = require('termKeep').warehouseAmount(room, RESOURCE_ENERGY);
-        }
-        if (!(target > 0)) state = 2;
-        else if (energy > target * 1.5) state = 3;
-        else if (energy >= target) state = 2;
-        else if (energy > target * 0.5) state = 1;
-        else state = 0;
+        room._spendGradePrev = state;
     }
     room._usableEnergyTick = Game.time;
     room._usableEnergyState = state;
     return state;
+}
+
+/**
+ * One liquid view for donate, request, funnel, and burn gates.
+ * energyState is not consulted. The donate and request latches live on the
+ * room heap and survive the ticks of a terminal cooldown.
+ */
+function liquidSpend(room) {
+    const empty = {grade: 0, raw: 0, target: 0, donate: false, want: false};
+    if (!room) return empty;
+    if (typeof Game !== 'undefined' && room._liquidSpendTick === Game.time && room._liquidSpend) {
+        return room._liquidSpend;
+    }
+    const grade = usableEnergyState(room);
+    const measured = (room.storage || room.terminal) ? roomRawAndTarget(room) : {raw: 0, target: 0};
+    let donate = false;
+    let want = false;
+    try {
+        const gov = require('module.energyGovernor');
+        donate = gov.stepDonate(room._donateOn === 1, measured.raw, measured.target);
+        want = grade <= 0 || gov.stepWant(room._wantOn === 1, measured.raw, measured.target);
+    } catch (e) {
+        donate = grade >= 3;
+        want = grade <= 0;
+    }
+    room._donateOn = donate ? 1 : 0;
+    room._wantOn = want ? 1 : 0;
+    const view = {
+        grade: grade,
+        raw: measured.raw,
+        target: measured.target,
+        donate: donate,
+        want: want,
+    };
+    if (typeof Game !== 'undefined') {
+        room._liquidSpendTick = Game.time;
+        room._liquidSpend = view;
+    }
+    return view;
 }
 
 /**
@@ -644,8 +707,10 @@ function getFlowContext(room) {
 
 /**
  * WORK on the single RCL8 upgrader. Downgrade prevention is 1 WORK.
- * Above the operating buffer, with no RCL<8 funnel room, one creep spends
- * spare income up to the 15 energy/tick controller cap. Same creep either way.
+ * The body grows only when the empire governor is on, this room's raw
+ * energy is at its operating target, and spare income is positive. A
+ * funnel room, a falling trend, or a stressed flow stays at 1. Same creep
+ * either way, capped at 15 energy/tick.
  */
 const RCL8_UPGRADE_CAP = 15;
 
@@ -659,7 +724,10 @@ function rcl8UpgradeCap() {
 function rcl8UpgradeWorkFromSignals(signals) {
     const s = signals || {};
     if ((s.rcl || 0) < 8) return 1;
-    if (s.funnelActive || s.flowStressed || (s.trend || 0) < 0 || (s.energyState || 0) < 3) return 1;
+    if (!s.govOn || s.funnelActive || s.flowStressed || (s.trend || 0) < 0) return 1;
+    const atTarget = s.atRawTarget != null ? !!s.atRawTarget : (s.energyState || 0) >= 2;
+    if (!atTarget) return 1;
+    if (!((s.spareIncome || 0) > 0)) return 1;
     const gross = Math.max(0, s.spareIncome || 0) + Math.max(0, s.currentUpgrade || 0);
     const budget = Math.floor(gross - ENERGY_ACCRUAL_FLOOR);
     if (!(budget > 1)) return 1;
@@ -704,10 +772,19 @@ function rcl8UpgradeSignals(room) {
     const rcl = (room && room.controller && room.controller.level) || (room && room.level) || 0;
     const flow = getFlowContext(room || {});
     const diag = room && room.energyDiag;
+    const measured = roomRawAndTarget(room);
+    let govOn = false;
+    try {
+        govOn = require('module.energyGovernor').discretionarySpendAllowed();
+    } catch (e) {
+        govOn = false;
+    }
     return {
         rcl,
         funnelActive: empireFunnelActive(),
         energyState: usableEnergyState(room),
+        govOn: govOn,
+        atRawTarget: measured.target > 0 && measured.raw >= measured.target,
         trend: flow.trend,
         flowStressed: flow.flowStressed,
         spareIncome: flow.spareIncome,
@@ -747,13 +824,13 @@ function rcl8HubShouldStage(room, controllerEnergy) {
 /** Discretionary sinks that spend income every tick (factory recipes, optional tower repair). */
 function roomCanBurnSurplus(room) {
     // Commodity burns are an empire drain. Defense, spawns, and the 1-WORK
-    // RCL8 drip do not call this.
+    // RCL8 drip do not call this. Liquid grade 3 is raw above 1.5× the
+    // operating target; battery wealth does not open the burn.
     try {
         if (!require('module.energyGovernor').discretionarySpendAllowed()) return false;
     } catch (e) { /* local flow still decides */
     }
-    const energyState = spawnEnergyState(room) || 0;
-    if (energyState < 3) return false;
+    if (usableEnergyState(room) < 3) return false;
     const {spareIncome, flowStressed, trend} = getFlowContext(room);
     return !flowStressed && spareIncome >= ENERGY_ACCRUAL_FLOOR && trend >= 0;
 }
@@ -1212,6 +1289,8 @@ module.exports = {
     upgraderFeedWorkCap,
     spawnEnergyState,
     usableEnergyState,
+    liquidSpend,
+    roomRawAndTarget,
     barrierEnergyState,
     barrierHitsTarget,
     barrierHitsFor,

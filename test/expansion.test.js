@@ -222,11 +222,12 @@ test('a short RCL7 stock stays the funnel sink when pads are full', () => {
     assert.equal(profile.pickFunnelRoom(), 'E44S23');
 });
 
-test('funnel upgrader pack stays at one body near the CPU cap', () => {
-    assert.equal(profile.funnelUpgraderPackCap(3, true, profile.FUNNEL_TIGHT_CPU + 0.01), 1);
-    assert.equal(profile.funnelUpgraderPackCap(3, true, 0.5), 4);
-    assert.equal(profile.funnelUpgraderPackCap(1, false, 0.5), 2);
-    assert.equal(profile.funnelUpgraderPackCap(1, true, 0.5), 3);
+test('funnel upgrader pack stays at one body near the CPU cap or while the governor is off', () => {
+    assert.equal(profile.funnelUpgraderPackCap(3, true, profile.FUNNEL_TIGHT_CPU + 0.01, true), 1);
+    assert.equal(profile.funnelUpgraderPackCap(3, true, 0.5, true), 4);
+    assert.equal(profile.funnelUpgraderPackCap(3, true, 0.5, false), 1);
+    assert.equal(profile.funnelUpgraderPackCap(1, false, 0.5, true), 2);
+    assert.equal(profile.funnelUpgraderPackCap(1, true, 0.5, true), 3);
 });
 
 test('claim travel and pioneer count are wired', () => {

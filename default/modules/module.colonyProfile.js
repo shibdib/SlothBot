@@ -585,12 +585,24 @@ function funnelLiquidEnergy(room) {
     return energy;
 }
 
+function funnelGovOpen(govOn) {
+    if (govOn === true) return true;
+    if (govOn === false) return false;
+    try {
+        return require('module.energyGovernor').discretionarySpendAllowed();
+    } catch (e) {
+        return false;
+    }
+}
+
 /**
- * Extra upgraders once the sink has stock. Near the CPU cap, one body is enough:
- * a second stationary upgrader is pure CPU and the link already feeds the first.
+ * Extra upgraders once the sink has stock. Near the CPU cap, or while the
+ * empire governor is off, one body is enough: a second stationary upgrader
+ * is pure CPU and the link already feeds the first. RCL7's 5/12 WORK cap
+ * is separate and stays in place.
  */
-function funnelUpgraderPackCap(state, hasLink, cpuRatio) {
-    if (cpuRatio > FUNNEL_TIGHT_CPU) return 1;
+function funnelUpgraderPackCap(state, hasLink, cpuRatio, govOn) {
+    if (!funnelGovOpen(govOn) || cpuRatio > FUNNEL_TIGHT_CPU) return 1;
     if (state >= 3) return hasLink ? FUNNEL_UPGRADER_CAP : 2;
     return hasLink ? 3 : 2;
 }

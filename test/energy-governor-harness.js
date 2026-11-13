@@ -119,6 +119,47 @@ const sameRaw = gov.cargoScore(10000, txCost(10000, 7), 7);
 const sameBat = gov.cargoScore(5000, txCost(500, 7), 7);
 assert(sameBat > sameRaw, 'at the same distance batteries score higher once the fee is steep');
 
+const target = 180000;
+assert(gov.BALANCE_BAND_FLOOR === 25000, 'the balance exit floor is wider than the old 15k cut');
+assert(gov.balanceBand(target) === 25000, 'a core target uses the 25k floor, got ' + gov.balanceBand(target));
+assert(gov.donateEnterGap(target) - gov.balanceExit(target) === gov.SPEND_SWING, 'donate enter sits one send-and-fee above the exit');
+assert(gov.wantEnterGap(target) - gov.balanceExit(target) === gov.ENERGY_SEND_MAX, 'a fresh request sits one max delivery below the exit');
+assert(gov.spendDeadband(target) >= 15000, 'the grade dead-band is wider than one 10k send');
+
+assert(gov.stepSpendGrade(null, target, target) === 2, 'raw at the target with no history is grade 2');
+assert(gov.stepSpendGrade(null, target * 1.5, target) === 2, 'exactly 1.5× is not surplus yet');
+assert(gov.stepSpendGrade(null, target * 1.5 + 1, target) === 3, 'just over 1.5× is surplus');
+assert(gov.stepSpendGrade(3, target * 1.5 - 10000, target) === 3, 'a 10k drop does not leave grade 3');
+assert(gov.stepSpendGrade(3, target * 1.5 - 20000, target) === 2, 'a drop past the dead-band leaves grade 3');
+assert(gov.stepSpendGrade(2, target - 10000, target) === 2, 'a 10k drop does not leave grade 2');
+assert(gov.stepSpendGrade(2, target - 20000, target) === 1, 'a drop past the dead-band leaves grade 2');
+assert(gov.stepSpendGrade(0, target * 0.5 + 1, target) === 1, 'crossing half the target climbs out of critical');
+assert(gov.stepSpendGrade(null, 0, 0) === 2, 'a room with no target is not treated as critical');
+
+const donor0 = target + gov.donateEnterGap(target);
+const recv0 = target - gov.wantEnterGap(target);
+assert(gov.stepDonate(false, donor0 - 1, target) === false, 'one energy under the donate enter does not send');
+assert(gov.stepDonate(false, donor0, target) === true, 'the donate enter opens a donor');
+assert(gov.stepWant(false, recv0, target) === true, 'on the request line asks once');
+assert(gov.stepWant(false, recv0 + 1, target) === false, 'one energy above the request line does not ask');
+assert(gov.stepWant(false, target - 10000, target) === false, 'a room 10k under target does not request');
+
+const donor1 = donor0 - 10000 - 2500;
+const recv1 = recv0 + 10000;
+assert(gov.stepDonate(true, donor1, target) === true, 'a donor stays eligible after one max send and its fee');
+assert(gov.stepWant(false, donor1, target) === false, 'that donor does not become a receiver');
+assert(gov.stepDonate(false, recv1, target) === false, 'that receiver does not become a donor');
+assert(gov.stepWant(true, recv1, target) === false, 'one max delivery fills a fresh request');
+assert(gov.stepWant(true, recv0 + 5000, target) === true, 'a 5k delivery stays latched until the exit');
+assert(gov.stepDonate(true, target + gov.balanceExit(target) - 1, target) === false, 'falling through the exit drops the donor');
+
+const packTarget = 200000;
+assert(gov.stepPack(false, packTarget * 1.10 - 1, packTarget) === false, 'packing waits for 1.10× raw');
+assert(gov.stepPack(false, packTarget * 1.10, packTarget) === true, '1.10× raw starts packing');
+assert(gov.stepPack(true, packTarget * 1.10 - 10000, packTarget) === true, 'a 10k drop does not stop a pack above the target');
+assert(gov.stepPack(true, packTarget, packTarget) === false, 'packing stops once raw is back at the target');
+assert(gov.stepPack(false, packTarget * 1.20, packTarget) === true, '1.20× raw always packs');
+
 if (failed) {
     console.error(failed + ' failed');
     process.exit(1);

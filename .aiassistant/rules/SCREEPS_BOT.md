@@ -114,7 +114,7 @@ falls back to the best available room and that room temporarily gets warehouse k
 **RCL funnel** is also a job, not a role: `Memory._funnelRoom`. One owned RCL &lt; 8 room at a time is the empire energy
 sink until it hits 8. Prefer a room that can receive (has a terminal); sticky until RCL 8 or attack. A room with storage
 or a terminal and under 50k liquid energy stays the sink even when a source pad is backed up or a miner is off the pad.
-Above that pile, full pads still drop it. Near 90% of the CPU limit that room keeps one upgrader. While that sink exists, each RCL8 upgrader stays 1 WORK; with no funnel and liquid energy above the operating buffer, that same creep sizes WORK to spare income, capped at 15/tick. Cores donate
+Above that pile, full pads still drop it. Near 90% of the CPU limit, or while the energy governor is off, that room keeps one upgrader. While that sink exists, each RCL8 upgrader stays 1 WORK. With no funnel, the governor on, the room at its raw target, and spare income positive, that same creep sizes WORK to spare income, capped at 15/tick. RCL7 still caps the controller link at 5 WORK while short and 12 while recovering. Cores donate
 energy (batteries when the fee is steep). That room scales upgraders off inbound stock and holds remotes while an RCL 8
 terminal exists. While any owned room is below RCL 8 and rolling CPU is above 80% of the limit, expansion holds the
 next claim. Unused GCL may convert a 2-source own remote (score penalty vs greenfield).
@@ -269,11 +269,14 @@ expensive operations in frequently called code.
 - `room.memory.forceRole` — optional sticky override (`core`/`frontier`/`launch`/`outpost`)
 - `Memory._banker.marketHub` — single market-desk room name (a core when any core exists)
 - `Memory._funnelRoom` — single RCL&lt;8 energy-sink room (sticky until 8 or attack)
-- `Memory._gclSink` / `room.memory.gclSink` — the funnel room while empire storages
-  are rich (about 650k average, or under 50k free). Cleared under 300k. RCL8 is
-  not a sink (15 energy/tick). A new claim becomes the sink once it is the funnel.
-  `lowPower` is cleared on this room so a full sink still feeds the controller.
-  The sink also stays off while `Memory._energyGov` is off.
+- `Memory._gclSink` / `room.memory.gclSink` — the funnel room while empire
+  liquid energy is rich and the trend is not negative. Liquid is storage plus
+  terminal raw, plus batteries at unpack yield (10). On around a 650k average,
+  or under 50k storage free. The 300k hold does not keep the sink while the
+  empire trend is negative. RCL8 is not a sink (15 energy/tick). A new claim
+  becomes the sink once it is the funnel. `lowPower` is cleared on this room
+  so a full sink still feeds the controller. The sink also stays off while
+  `Memory._energyGov` is off.
   Intel `commodityUntil` is the tick a seen deposit decays.
 - `Memory._energyGov` — `1` while discretionary empire drains are open. Deleted
   while shut. Free liquid is owned raw energy above each room's `rawEnergyTarget`,
@@ -1012,6 +1015,19 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   25% fee. Above 17%, a factory destination is sent batteries from a donor
   that has them, and a closer donor outranks a long hop. Rescue and critical
   pressure cap at 35%. Ally minerals stay at 75%. `test/energy-governor-harness.js`.
+- **2026-11-13** — Spend grade and staged upgrade. Donate, funnel, battery
+  packing, and discretionary burns read liquid energy against
+  `rawEnergyTarget`. `energyState` stays a battery-padded wealth grade for
+  the HUD and barriers and does not authorize a send or a burn. Grade and
+  balance cuts use an enter line and a lower exit line, wider than one
+  5–10k send (balance exit floor 25k, donate enter another 15k, request
+  enter another 10k), so a donor stays eligible through a cooldown and a
+  short room such as E39S16 asks once and fills. RCL8 stays at 1 WORK
+  unless the governor is on, the room is at its raw target, and spare
+  income is positive. RCL7 stays at 5/12 WORK. The funnel pack drops to
+  one upgrader while the governor is off or CPU is tight. The GCL sink
+  also needs that liquid average and a non-negative empire trend.
+  `test/energy-governor-harness.js`, `test/gcl-sink-harness.js`.
 
 ---
 

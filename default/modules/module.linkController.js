@@ -2,6 +2,7 @@ const profiler = require("tools.profiler");
 const {isControllerAreaLink} = require('planUtils');
 const {
     upgraderFeedWorkCap,
+    usableEnergyState,
     RCL8_CONTROLLER_LINK_MIN,
     rcl8ControllerLinkTarget, rcl8SteerHarvestToController, rcl8SurplusUpgradeWork,
 } = require('spawnFlow');
@@ -67,7 +68,8 @@ function buildLinkPolicy(room, hubLink, controllerLink) {
     const hubFill = hubLink ? hubEnergy / linkCapacity() : 0;
     const controllerEnergy = controllerLink ? controllerLink.store.getUsedCapacity(RESOURCE_ENERGY) : 0;
     const upgraderStarved = upgraderDuty < UPGRADER_STARVE_THRESHOLD;
-    const energyState = room.energyState || 0;
+    // Liquid grade. Battery wealth must not steer a link send into the controller.
+    const energyState = usableEnergyState(room) || 0;
     const isStockpiling = rcl >= 8 && energyState >= 3;
     const needsControllerDrip = !!controllerLink && controllerEnergy < controllerMin;
     const downgradeTicks = room.controller && room.controller.ticksToDowngrade;
@@ -258,7 +260,7 @@ class LinkControl {
             return canSendToHub ? hubLink : null;
         }
 
-        if (room.energyState < 2) {
+        if (energyState < 2) {
             if (canSendToHub) return hubLink;
             return canSendToController ? controllerLink : null;
         }
