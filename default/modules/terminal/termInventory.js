@@ -9,7 +9,7 @@
  */
 
 
-const {getRoomKeepAmount, getPressureProtectAmount, warehouseAmount} = require('termKeep');
+const {getRoomKeepAmount, getPressureProtectAmount, warehouseAmount, isCombatT3Boost, combatExportFloor} = require('termKeep');
 const {
     canEmpireSell: empireCanSell,
     getEffectiveSupply,
@@ -40,6 +40,18 @@ Object.assign(TerminalControl.prototype, {
             return need;
         }
         if (ALL_BOOSTS.includes(resource)) {
+            // Combat T3 sells above the empire setpoint (plus live
+            // reservations), not above 50k–100k times every launch room.
+            // Precursors of an open T3 stay unsold until that gap is covered.
+            try {
+                const gov = require('module.reactionGovernor');
+                if (gov.isCombatResource(resource)) return gov.combatSellKeep(resource);
+                if (gov.intermediateInDemand(resource)) {
+                    const reserve = gov.intermediateReserve(resource) || 0;
+                    if (reserve > 0) return reserve;
+                }
+            } catch (e) { /* sum the room keeps */
+            }
             let total = 0;
             for (const name of MY_ROOMS) {
                 const room = Game.rooms[name];
@@ -96,7 +108,28 @@ Object.assign(TerminalControl.prototype, {
         const pipeline = this.empireLabPipelineReserve(resource);
         const total = getEffectiveSupply(resource);
         const surplus = Math.max(0, total - empireKeep - pipeline);
-        return Math.min(inTerminal, surplus);
+        let sell = Math.min(inTerminal, surplus);
+        // Do not list a launch room's working pile, a live reservation, or
+        // the last batch of an intermediate an open T3 still needs.
+        const isBoost = typeof ALL_BOOSTS !== 'undefined' && ALL_BOOSTS.includes(resource);
+        if (sell > 0 && (isCombatT3Boost(resource) || isBoost)) {
+            try {
+                const gov = require('module.reactionGovernor');
+                const combat = gov.isCombatResource(resource);
+                if (combat || gov.intermediateInDemand(resource)) {
+                    const room = terminal.room;
+                    let floor = getRoomKeepAmount(room, resource) || 0;
+                    if (combat) {
+                        const extra = combatExportFloor(room, resource) || 0;
+                        if (extra > floor) floor = extra;
+                    }
+                    const have = warehouseAmount(room, resource) || 0;
+                    sell = Math.min(sell, Math.max(0, have - floor));
+                }
+            } catch (e) { /* empire surplus stands */
+            }
+        }
+        return sell;
     },
 
     /**

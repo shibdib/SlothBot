@@ -141,9 +141,9 @@ function isCombatT3Boost(resource) {
     return !!(resource && combatT3BoostSet().has(resource));
 }
 
-// Two full waves. A quiet launch room keeps this much combat T3 and can
-// send the rest. The 50k–100k BOOST_AMOUNT keep is a stockpile target, not
-// an export lock. Cached: wave sizes do not change at runtime.
+// Two full waves. The export floor and the launch-room keep sit on this,
+// clamped to a 3k–10k working pile. The old 50k–100k BOOST_AMOUNT figure is
+// no longer a per-launch-room lock. Cached: wave sizes do not change at runtime.
 const COMBAT_EXPORT_WAVES = 2;
 let combatWaveStock = null;
 
@@ -171,6 +171,57 @@ function combatWorkingStock(resource) {
     return combatWaveStock[resource] || 0;
 }
 
+// 3k–10k. Two heal waves (4000) stay put; smaller combat waves rise to 3000.
+function combatLocalKeep(resource) {
+    const stock = combatWorkingStock(resource);
+    if (!(stock > 0)) return 0;
+    try {
+        return require('module.reactionPlan').localCombatKeep(stock);
+    } catch (e) {
+        return stock;
+    }
+}
+
+let bufferTick = -1;
+let bufferName = undefined;
+
+// The market hub holds the empire combat buffer. With no hub, one core does.
+function combatBufferRoom() {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (bufferTick === now) return bufferName;
+    bufferTick = now;
+    const hub = typeof Memory !== 'undefined' && Memory._banker && Memory._banker.marketHub;
+    if (hub) {
+        bufferName = hub;
+        return hub;
+    }
+    const names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
+    let pick = null;
+    for (let i = 0; i < names.length; i++) {
+        const name = names[i];
+        if (!isCoreRoom(name)) continue;
+        if (!pick || name < pick) pick = name;
+    }
+    bufferName = pick;
+    return pick;
+}
+
+function combatGlobalKeep(resource) {
+    try {
+        return require('module.reactionGovernor').setpoint(resource) || 0;
+    } catch (e) {
+        return 0;
+    }
+}
+
+function precursorInDemand(resource) {
+    try {
+        return require('module.reactionGovernor').intermediateInDemand(resource);
+    } catch (e) {
+        return false;
+    }
+}
+
 /**
  * Export floor for combat T3 on a launch room. Working stock, or the live
  * lab / boost reservation when that is higher, so a room mid-boost is not
@@ -183,7 +234,7 @@ function combatExportFloor(room, resource) {
         if (room && require('siegeReserve').reservedElsewhere(room.name, resource)) return protect;
     } catch (e) { /* reservation optional */
     }
-    return Math.max(combatWorkingStock(resource), protect);
+    return Math.max(combatLocalKeep(resource), protect);
 }
 
 function isUpgradeBoost(resource) {
@@ -448,12 +499,21 @@ function computeRoomKeepAmount(room, resource) {
     }
     const boosts = boostSet();
     if (boosts && boosts.has(resource)) {
-        // Combat T3 lives on launch rooms so waves spawn where the minerals are.
-        // Core rooms (and the market hub if there is no core) warehouse the rest.
-        if (isCombatT3Boost(resource) && isLaunchRoom(room)) return BOOST_AMOUNT(room, resource);
-        if (!isCombatT3Boost(resource) && (isCoreRoom(room) || isHubRoom(room))) {
-            return BOOST_AMOUNT(room, resource);
+        // Combat T3: a launch room keeps a 3k–10k working pile. One hub (or
+        // one core) warehouses the empire setpoint. Other rooms keep only
+        // what a lab or a boost reservation is using.
+        if (isCombatT3Boost(resource)) {
+            const local = combatLocalKeep(resource);
+            if (local > 0 && room.name === combatBufferRoom()) {
+                return Math.max(local, combatGlobalKeep(resource));
+            }
+            if ((isLaunchRoom(room) || isCoreRoom(room)) && local > 0) return local;
+            return getRoomOperationalNeed(room, resource);
         }
+        // An open T3 chain ships its intermediates. A core's BOOST_AMOUNT
+        // shelf would pin the pile in the wrong room.
+        if (precursorInDemand(resource)) return getRoomOperationalNeed(room, resource);
+        if (isCoreRoom(room) || isHubRoom(room)) return BOOST_AMOUNT(room, resource);
         return getRoomOperationalNeed(room, resource);
     }
     if (resource === RESOURCE_BATTERY) return 1000;
@@ -548,6 +608,7 @@ module.exports = {
     isHubRoom,
     isCombatT3Boost,
     combatWorkingStock,
+    combatLocalKeep,
     combatExportFloor,
     roomUsesResource,
 };

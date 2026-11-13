@@ -68,20 +68,292 @@ function chainUses(components, goal, needle, seen) {
 }
 
 /**
- * Empire already has this compound, but a shorter priority goal still needs
- * a local working batch of it as a reagent.
- * goals: {boost, empire, cutoff}
+ * A goal is still open when the empire is under its cutoff, or a staging
+ * room is short of it even though some other room already holds the compound.
+ * goals: {boost, empire, cutoff, stagingShort}
  */
-function keepMakingPrecursor(goals, needle, localAmount, workingStock, usesFn) {
+function goalOpen(goal) {
+    if (!goal) return false;
+    if (goal.stagingShort) return true;
+    return goal.cutoff > 0 && (goal.empire || 0) < goal.cutoff;
+}
+
+/**
+ * Empire or the staging room still needs a parent of `needle`, and this room
+ * is under a working batch of it.
+ * goals: {boost, empire, cutoff, stagingShort}
+ * `empireNeedle` is the empire pile of the intermediate. A far room holding
+ * some of that pile does not retire the batch; only the local amount does.
+ */
+function keepMakingPrecursor(goals, needle, localAmount, workingStock, usesFn, empireNeedle) {
     if (!(workingStock > 0) || !(localAmount < workingStock)) return false;
     if (!goals || !usesFn) return false;
+    // Touch the empire pile so callers can pass the ledger through. It is not
+    // a stop: "someone, somewhere, has some" is not a full chain.
+    if (empireNeedle < 0) return false;
     for (let i = 0; i < goals.length; i++) {
         const goal = goals[i];
         if (!goal || goal.boost === needle) continue;
-        if (!(goal.cutoff > 0) || goal.empire >= goal.cutoff) continue;
+        if (!goalOpen(goal)) continue;
         if (usesFn(goal.boost, needle)) return true;
     }
     return false;
+}
+
+// Launch rooms hold a few waves, not the old 50k–100k stockpile.
+const LOCAL_COMBAT_MIN = 3000;
+const LOCAL_COMBAT_MAX = 10000;
+
+/**
+ * Two-wave stock clamped into the local working band. 0 stays 0 so a
+ * non-combat resource does not grow a combat pile.
+ */
+function localCombatKeep(twoWaveStock) {
+    const stock = twoWaveStock || 0;
+    if (!(stock > 0)) return 0;
+    if (stock < LOCAL_COMBAT_MIN) return LOCAL_COMBAT_MIN;
+    if (stock > LOCAL_COMBAT_MAX) return LOCAL_COMBAT_MAX;
+    return stock;
+}
+
+/**
+ * Empire combat target. One wave times a few concurrent sieges, and a modest
+ * multiple of the local pile times lab-room count. The multiple is capped so
+ * 25 lab rooms do not each aim at a full stockpile.
+ * `oneWave` is the mineral cost of one wave. `labRooms` is how many rooms can cook.
+ */
+function globalCombatSetpoint(oneWave, labRooms) {
+    if (!(oneWave > 0)) return 0;
+    const rooms = labRooms > 0 ? labRooms : 1;
+    const sieges = Math.max(2, Math.min(4, Math.ceil(rooms / 6)));
+    const bySiege = oneWave * sieges;
+    const local = localCombatKeep(oneWave * 2);
+    const multiple = Math.max(2, Math.min(6, Math.ceil(rooms / 4)));
+    return Math.max(bySiege, local * multiple);
+}
+
+const SHARED_BASES = {H: 1, O: 1, X: 1};
+
+function compoundTier(components, boost, seen) {
+    const parts = components && components[boost];
+    if (!parts || !parts.length) return 0;
+    if (!seen) seen = Object.create(null);
+    if (seen[boost]) return 0;
+    seen[boost] = 1;
+    let best = 0;
+    for (let i = 0; i < parts.length; i++) {
+        const tier = compoundTier(components, parts[i], seen);
+        if (tier > best) best = tier;
+    }
+    return best + 1;
+}
+
+/**
+ * The one base mineral that identifies this chain (L for heal, K for ranged).
+ * Shared bases (H, O, X) and chains that use several minerals return null.
+ */
+function chainMineral(components, boost) {
+    const found = Object.create(null);
+    const seen = Object.create(null);
+    const stack = [boost];
+    while (stack.length) {
+        const cur = stack.pop();
+        if (!cur || seen[cur]) continue;
+        seen[cur] = 1;
+        const parts = components && components[cur];
+        if (!parts || !parts.length) {
+            if (!SHARED_BASES[cur]) found[cur] = 1;
+            continue;
+        }
+        for (let i = 0; i < parts.length; i++) stack.push(parts[i]);
+    }
+    const keys = Object.keys(found);
+    return keys.length === 1 ? keys[0] : null;
+}
+
+/**
+ * Cookable steps under `root` (not the root, not bare minerals).
+ * Each row is {boost, reagents, tier, mineral}.
+ */
+function chainCompounds(components, root) {
+    const out = [];
+    if (!root || !components) return out;
+    const seen = Object.create(null);
+    const queue = [root];
+    seen[root] = 1;
+    while (queue.length) {
+        const cur = queue.shift();
+        const parts = components[cur];
+        if (!parts) continue;
+        for (let i = 0; i < parts.length; i++) {
+            const part = parts[i];
+            if (!part || seen[part]) continue;
+            seen[part] = 1;
+            const reagents = components[part];
+            if (!reagents || !reagents.length) continue;
+            out.push({
+                boost: part,
+                reagents: reagents.slice(),
+                tier: compoundTier(components, part),
+                mineral: chainMineral(components, part),
+            });
+            queue.push(part);
+        }
+    }
+    return out;
+}
+
+function canRunJob(room, job) {
+    const req = job && job.reagents;
+    if (!room || !req || req.length < 2) return false;
+    const need = job.need > 0 ? job.need : 1;
+    const stock = room.stock || {};
+    for (let i = 0; i < req.length; i++) {
+        if ((stock[req[i]] || 0) < need) return false;
+    }
+    return true;
+}
+
+function mineralFeeds(room, job) {
+    if (!room || !room.mineral || !job || !job.reagents) return false;
+    for (let i = 0; i < job.reagents.length; i++) {
+        if (job.reagents[i] === room.mineral) return true;
+    }
+    return false;
+}
+
+/**
+ * Give each lab room at most one compound.
+ * Reagent holders and base-mineral rooms go first. Terminal T3s take one
+ * room (two once every open step has a cook) so the rest of the empire
+ * cooks precursors or a different short compound.
+ * rooms: {name, stock, mineral, current}
+ * jobs: {boost, deficit, staging, tier, reagents, mineral, rank, need}
+ * Returns {roomName: boost}.
+ */
+function assignLabTargets(rooms, jobs) {
+    const assignment = Object.create(null);
+    const roomList = [];
+    const seenRoom = Object.create(null);
+    for (let i = 0; i < (rooms ? rooms.length : 0); i++) {
+        const room = rooms[i];
+        if (!room || !room.name || seenRoom[room.name]) continue;
+        seenRoom[room.name] = 1;
+        roomList.push(room);
+    }
+    const jobList = [];
+    const seenJob = Object.create(null);
+    for (let i = 0; i < (jobs ? jobs.length : 0); i++) {
+        const job = jobs[i];
+        if (!job || !job.boost || seenJob[job.boost]) continue;
+        if (!(job.deficit > 0) && !job.staging) continue;
+        seenJob[job.boost] = 1;
+        jobList.push(job);
+    }
+    if (!roomList.length || !jobList.length) return assignment;
+    roomList.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    jobList.sort((a, b) => (a.rank || 0) - (b.rank || 0) || (a.boost < b.boost ? -1 : 1));
+
+    const used = Object.create(null);
+    const count = Object.create(null);
+
+    function take(room, job) {
+        used[room.name] = 1;
+        count[job.boost] = (count[job.boost] || 0) + 1;
+        assignment[room.name] = job.boost;
+    }
+
+    function pickRoom(want, ok) {
+        let best = null;
+        for (let i = 0; i < roomList.length; i++) {
+            const room = roomList[i];
+            if (used[room.name] || (ok && !ok(room))) continue;
+            if (!best) {
+                best = room;
+                continue;
+            }
+            // Keep the room already cooking this step when both qualify.
+            const bestSticky = best.current === want;
+            const roomSticky = room.current === want;
+            if (roomSticky && !bestSticky) best = room;
+        }
+        return best;
+    }
+
+    // Ranks under 5000 are the open combat / staging chains. A peaceful
+    // upgrade the room can already cook must not steal the only lab from those.
+    function urgent(job) {
+        return (job.rank || 0) < 5000;
+    }
+
+    function claimCapable(onlyUrgent) {
+        for (let j = 0; j < jobList.length; j++) {
+            const job = jobList[j];
+            if (count[job.boost]) continue;
+            if (onlyUrgent && !urgent(job)) continue;
+            if (!onlyUrgent && urgent(job)) continue;
+            const room = pickRoom(job.boost, (room) => canRunJob(room, job));
+            if (room) take(room, job);
+        }
+    }
+
+    // Pass 1: a room that already holds both reagents takes that urgent step.
+    claimCapable(true);
+
+    // Pass 2: the base-mineral room cooks the urgent step that uses its deposit.
+    for (let j = 0; j < jobList.length; j++) {
+        const job = jobList[j];
+        if (!urgent(job) || count[job.boost]) continue;
+        const room = pickRoom(job.boost, (room) => mineralFeeds(room, job));
+        if (room) take(room, job);
+    }
+
+    // Pass 3: every open T3 gets a lead room, mineral match first.
+    for (let j = 0; j < jobList.length; j++) {
+        const job = jobList[j];
+        if ((job.tier || 0) < 3 || count[job.boost]) continue;
+        let room = pickRoom(job.boost, (room) => room.mineral && job.mineral && room.mineral === job.mineral);
+        if (!room) room = pickRoom(job.boost, null);
+        if (room) take(room, job);
+    }
+
+    // Pass 1b: remaining rooms that can cook a non-urgent compound do that.
+    claimCapable(false);
+
+    function lowestPrecursor() {
+        let low = Infinity;
+        for (let j = 0; j < jobList.length; j++) {
+            const job = jobList[j];
+            if ((job.tier || 0) >= 3) continue;
+            const have = count[job.boost] || 0;
+            if (have < low) low = have;
+        }
+        return low;
+    }
+
+    // Pass 4: leftover rooms spread across precursors. A T3 does not take a
+    // second room while any precursor is uncooked, and never more than two.
+    // Precursors take turns so one hydroxide step does not absorb every room.
+    let guard = roomList.length + 1;
+    while (guard--) {
+        let placed = false;
+        const low = lowestPrecursor();
+        const bare = low === 0;
+        for (let j = 0; j < jobList.length; j++) {
+            const job = jobList[j];
+            const have = count[job.boost] || 0;
+            const t3 = (job.tier || 0) >= 3;
+            if (t3 && (have >= 2 || (have >= 1 && bare))) continue;
+            if (!t3 && have > low) continue;
+            const room = pickRoom(job.boost, null);
+            if (!room) return assignment;
+            take(room, job);
+            placed = true;
+            break;
+        }
+        if (!placed) break;
+    }
+    return assignment;
 }
 
 /**
@@ -323,7 +595,14 @@ module.exports = {
     empireStockFilled,
     soonestReactionCooldown,
     chainUses,
+    goalOpen,
     keepMakingPrecursor,
+    localCombatKeep,
+    globalCombatSetpoint,
+    compoundTier,
+    chainMineral,
+    chainCompounds,
+    assignLabTargets,
     listedSellPrice,
     batchMargin,
     bestProfitableStep,
