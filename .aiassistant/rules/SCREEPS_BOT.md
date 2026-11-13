@@ -489,6 +489,14 @@ expensive operations in frequently called code.
   working stock. It is not the only lane: surplus above the 3k–10k working
   stock is exportable anyway. The staging room (hold room, or a room-denial /
   stronghold `assignedRoom`) also keeps that two-wave stock when it is not a launch pad.
+  While any staging or launch room is in a wave or short of that wave's combat
+  boosts, market sales keep the chain feedstock (`G`, `O`, `H`, `L`, `K`, `Z`,
+  `X`, and the intermediates) even after the empire total passes one wave.
+  Factories do not compress those minerals into bars or commodities while a
+  live reaction, the assigned lab plan, or that hold still needs them, and
+  the commodity room picks the recipe up again once the demand is gone.
+  Nuker ghodium is a 1000-unit cook after combat T3 and before a ghodium melt
+  or an optional T3, when a nuker is short and energy and the G reagents are safe.
 - `room.memory._labAssign` — compound the empire reaction governor last gave
   this lab room. One room, one compound. Logged when it changes.
 - `room.memory.labProductionWaiting` — `{boost, since, until}` while a chosen
@@ -1255,6 +1263,15 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   cached intel portal when it is not decaying soon and the landing is
   safe; the route cache itself stays the highway walk.
   `test/pathing-vacate-push-harness.js`.
+- **2026-11-13** — Labs phase 4. Combat-chain feedstock (`G`, `O`, `H`, `L`,
+  `K`, `Z`, `X`, and the intermediates) stays unsold while a launch or staging
+  room is in a wave or short of that wave, even after the empire total passes
+  2000. Market deals and pressure sales use that gate and the lab pipeline
+  reserve. Factories skip a bar or commodity recipe that would eat a mineral
+  a live reaction, an assigned plan, or a fresh hold still needs, and run it
+  again when the demand is gone. Nuker ghodium is a 1000-unit cook, after
+  combat T3 and before a ghodium melt or an optional T3, when a nuker is short
+  and energy and reagents are safe. `test/labs-phase4-harness.js`.
 
 ---
 
