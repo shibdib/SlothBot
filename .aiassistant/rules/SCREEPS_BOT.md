@@ -148,8 +148,11 @@ fifth role.
 - Warehouse **is** core.
 - Combat pad **is** launch.
 - Factory/commodity assignment is already per-room mineral (`commodityProduction`), not a geography role.
-- Power processing and SK mining are room features, not empire roles. RCL 8
-  colonies mine a second adjacent SK room when CPU/bucket/energy allow (`SK_MINING_MAX_ROOMS` cap). Power bank ops scale
+- Power processing and SK mining are room features, not empire roles. SK rooms
+  are scored with normal remotes out to about 2 route hops (4000-energy sources,
+  keeper tombstone credit, guard and haul cost, no reserver). RCL 7 keeps one
+  and RCL 8 a second when CPU, bucket, and energy allow (`SK_MINING_MAX_ROOMS`
+  is a ceiling). Power bank ops scale
   with RCL 8 origins (2–4). The squad is the fewest attackers (two healers each)
   that finish before decay at the stocked ATTACK/HEAL tier, capped by open tiles
   and 3. Banks past the highway sweep (8 rooms) under 2000 power are skipped.

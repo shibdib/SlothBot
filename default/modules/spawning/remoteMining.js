@@ -18,6 +18,24 @@ const DEFAULT_SWAMP_PENALTY = 8;
 const DEFAULT_REFRESH_STAGGER = 150;
 const SCORE_BORDERLINE_MARGIN = 15;
 
+// Keeper-branch economics. Adapted from tigga roomAI.getRemoteHarvestingValue
+// (keeper branch) and geir calcSource. Tombstone credit is the ~2400 energy a
+// keeper drops every 300 ticks. The 1.1 stickiness is so two close rooms do
+// not swap every refresh.
+const SK_TOMBSTONE_E_PER_TICK = 8;
+const SK_STICKY_MULT = 1.1;
+const SK_MAX_ROUTE_HOPS = 2;
+const SK_HAULER_PREMIUM = 1.2;
+const SK_GUARD_ATTACK = 17;
+const SK_GUARD_RANGED = 2;
+const SK_GUARD_HEAL = 6;
+const SK_GUARD_MOVE = 25;
+const SK_GUARD_BODY_PARTS = SK_GUARD_ATTACK + SK_GUARD_RANGED + SK_GUARD_HEAL + SK_GUARD_MOVE;
+const SK_SPOOK_RANGE = 4;
+const SK_SPOOK_SPAWN = 13;
+const SK_SPOOK_FLEE = 14;
+const SK_RETREAT_FRACTION = 1 / 3;
+
 // Global live findRoute budget (Game.map.findRoute is very expensive).
 let probeBudgetTick = -1;
 let probesRemaining = 0;
@@ -314,15 +332,28 @@ function miningRouteHasRoads(colonyName, destName) {
     }
 }
 
+/** Room-level keeper drops, split across the sources that haul them. */
+function keeperTombstoneShare(remoteName) {
+    if (!isSkRoomName(remoteName)) return 0;
+    const intel = typeof INTEL !== 'undefined' && INTEL[remoteName];
+    const sources = intel && intel.sources > 0 ? intel.sources : 1;
+    return SK_TOMBSTONE_E_PER_TICK / sources;
+}
+
 function sourceHarvestRate(colonyRoom, sourceEntry, planned) {
     const remoteName = sourceEntry && sourceEntry.room;
-    if (isKeeperYieldRoom(remoteName)) return SOURCE_ENERGY_KEEPER_CAPACITY / ENERGY_REGEN_TIME;
-    const level = (colonyRoom && colonyRoom.level) || 0;
-    const reserved = INTEL[remoteName] && INTEL[remoteName].reservation === MY_USERNAME;
-    // Worth-mining may assume RCL4+ will reserve. Live haul must use the
-    // regen that is happening now, or an unreserved source fields a double fleet.
-    if (reserved || (planned && level >= 4)) return SOURCE_ENERGY_CAPACITY / ENERGY_REGEN_TIME;
-    return SOURCE_ENERGY_NEUTRAL_CAPACITY / ENERGY_REGEN_TIME;
+    let rate;
+    if (isKeeperYieldRoom(remoteName)) rate = SOURCE_ENERGY_KEEPER_CAPACITY / ENERGY_REGEN_TIME;
+    else {
+        const level = (colonyRoom && colonyRoom.level) || 0;
+        const reserved = INTEL[remoteName] && INTEL[remoteName].reservation === MY_USERNAME;
+        // Worth-mining may assume RCL4+ will reserve. Live haul must use the
+        // regen that is happening now, or an unreserved source fields a double fleet.
+        rate = (reserved || (planned && level >= 4))
+            ? SOURCE_ENERGY_CAPACITY / ENERGY_REGEN_TIME
+            : SOURCE_ENERGY_NEUTRAL_CAPACITY / ENERGY_REGEN_TIME;
+    }
+    return rate + keeperTombstoneShare(remoteName);
 }
 
 function haulerBodyCost(carry, onRoads, work) {
@@ -426,8 +457,12 @@ function estimateHaulingRequired(colonyName, destName, score, harvestPower) {
     if (!colonyName || !destName) return 0;
     const walk = haulWalkTicks(colonyName, destName, score);
     const colonyRoom = Game.rooms[colonyName];
+    const share = keeperTombstoneShare(destName);
     const rateCap = sourceHarvestRate(colonyRoom, {room: destName, score: score});
-    const actualRate = harvestPower > 0 ? Math.min(harvestPower, rateCap) : rateCap;
+    // Tombstone energy is not mined by WORK. A live harvester still has to
+    // haul it on top of whatever the source itself is regenerating.
+    const sourceOnly = Math.max(0, rateCap - share);
+    const actualRate = harvestPower > 0 ? Math.min(harvestPower, sourceOnly) + share : rateCap;
     const roads = miningRouteHasRoads(colonyName, destName);
     let buffer = roads ? 1.25 : 1.4;
     if (isKeeperYieldRoom(destName)) buffer += 0.15;
@@ -460,6 +495,9 @@ function sourceNetEnergyPerTick(colonyRoom, sourceEntry, haulers) {
 
 function isRemoteSourceWorthMining(colonyRoom, sourceEntry, options = {}) {
     if (!sourceEntry || !colonyRoom) return false;
+    // SK rooms compete on keeper net value, including an exit neighbor.
+    // A weak adjacent room must be able to lose to a stronger 2-hop room.
+    if (isSkRoomName(sourceEntry.room)) return skRoomPickable(colonyRoom, sourceEntry.room);
     // Next-door remotes are always worth a harvester. Energy state, haul math,
     // and score caps must not unassign an exit neighbor.
     if (isExitNeighbor(colonyRoom.name, sourceEntry.room)) return true;
@@ -916,31 +954,13 @@ function getColonySkRooms(colonyName) {
     return rooms;
 }
 
-/** Assigned SK rooms, plus exit-neighbor SK still tagged as ours if prune dropped the paper claim. */
+/** Assigned SK rooms the net-value prune kept, within the hop ceiling. */
 function getColonySkGuardRooms(colonyName) {
-    const assigned = getColonySkRooms(colonyName).filter(r => isExitNeighbor(colonyName, r));
+    const assigned = getColonySkRooms(colonyName);
     const cap = maxSkRoomsPerColony(colonyName);
-    if (assigned.length >= cap) return assigned;
-    const seen = new Set(assigned);
-    const out = assigned.slice();
-    const exits = (typeof roomExits === 'function' ? roomExits(colonyName) : Game.map.describeExits(colonyName)) || {};
-    for (const dir in exits) {
-        if (out.length >= cap) break;
-        const name = exits[dir];
-        if (!name || seen.has(name) || !isSkRoomName(name)) continue;
-        const intel = INTEL[name];
-        const data = intel && intel.remoteSourceData;
-        if (!data || !data.length) continue;
-        let ours = false;
-        for (let i = 0; i < data.length; i++) {
-            if (data[i] && data[i].colony === colonyName) {
-                ours = true;
-                break;
-            }
-        }
-        if (!ours || allyHoldsRemote(name)) continue;
-        seen.add(name);
-        out.push(name);
+    const out = [];
+    for (let i = 0; i < assigned.length && out.length < cap; i++) {
+        if (skWithinHopRange(colonyName, assigned[i])) out.push(assigned[i]);
     }
     return out;
 }
@@ -1323,28 +1343,154 @@ function dropRemoteFromColony(colonyName, remoteName) {
     unindexColonyRemote(colonyName, remoteName, removed);
 }
 
-function assignedSkHasNonAdjacent(colonyName, assigned) {
-    for (let i = 0; i < assigned.length; i++) {
-        if (!isExitNeighbor(colonyName, assigned[i])) return true;
+function skSourceCount(remoteName) {
+    const intel = typeof INTEL !== 'undefined' && INTEL[remoteName];
+    return intel && intel.sources > 0 ? intel.sources : 0;
+}
+
+/** Route hops when a mining route is cached, otherwise linear distance. */
+function skRouteHops(colonyName, remoteName) {
+    if (!colonyName || !remoteName) return null;
+    if (isExitNeighbor(colonyName, remoteName)) return 1;
+    const route = getMiningRouteRooms(colonyName, remoteName);
+    if (route && route.length) return route.length;
+    if (Game.map && Game.map.getRoomLinearDistance) {
+        const linear = Game.map.getRoomLinearDistance(colonyName, remoteName);
+        if (linear > 0) return linear;
     }
-    return false;
+    return null;
+}
+
+function skWithinHopRange(colonyName, remoteName) {
+    const hops = skRouteHops(colonyName, remoteName);
+    return hops !== null && hops <= SK_MAX_ROUTE_HOPS;
+}
+
+/** A formed invader core. Level 0 is still deploying and stays mineable. */
+function skCoreAboveZero(remoteName) {
+    const vis = Game.rooms[remoteName];
+    if (vis && vis.invaderCore && (vis.invaderCore.level || 0) > 0) return true;
+    const intel = typeof INTEL !== 'undefined' && INTEL[remoteName];
+    if (!intel || !(intel.invaderCore > Game.time)) return false;
+    if (intel.invaderCoreLevel === 0) return false;
+    return intel.invaderCoreLevel > 0 || intel.invaderCoreLevel == null;
+}
+
+function skContainerUpkeep() {
+    const decay = typeof CONTAINER_DECAY === 'number' ? CONTAINER_DECAY : 5000;
+    const time = typeof CONTAINER_DECAY_TIME_OWNED === 'number' ? CONTAINER_DECAY_TIME_OWNED : 500;
+    const repair = typeof REPAIR_POWER === 'number' ? REPAIR_POWER : 100;
+    if (!(time > 0) || !(repair > 0)) return 0.1;
+    return decay / time / repair;
+}
+
+function skBestScore(colonyName, remoteName) {
+    const targets = (typeof ROOM_REMOTE_TARGETS !== 'undefined' && ROOM_REMOTE_TARGETS[colonyName]) || [];
+    let best = null;
+    for (let i = 0; i < targets.length; i++) {
+        const s = targets[i];
+        if (!s || s.room !== remoteName || !(s.score > 0)) continue;
+        if (best === null || s.score < best) best = s.score;
+    }
+    if (best !== null) return best;
+    return getRouteEstimateScore(remoteName, colonyName);
+}
+
+let skEconTick = -1;
+const skEconCache = Object.create(null);
+
+/**
+ * Net energy/tick for one keeper room: 4000-energy sources, tombstone credit,
+ * guard body amortized across spawn time and the walk, extra hauler cost,
+ * road and container upkeep, and no reserver.
+ */
+function skRoomNetValue(colonyRoom, remoteName) {
+    if (!colonyRoom || !remoteName) return -1;
+    if (skEconTick !== Game.time) {
+        skEconTick = Game.time;
+        for (const key in skEconCache) delete skEconCache[key];
+    }
+    const sources = skSourceCount(remoteName);
+    const hops = skRouteHops(colonyRoom.name, remoteName) || SK_MAX_ROUTE_HOPS;
+    const level = colonyRoom.level || 0;
+    const energy = colonyRoom.energyCapacityAvailable || 0;
+    const score = skBestScore(colonyRoom.name, remoteName) || 0;
+    const key = colonyRoom.name + '|' + remoteName + '|' + sources + '|' + hops + '|' + level + '|' + energy + '|' + score;
+    const cached = skEconCache[key];
+    if (cached !== undefined) return cached;
+    if (!(sources > 0)) {
+        skEconCache[key] = -1;
+        return -1;
+    }
+    const walk = haulWalkTicks(colonyRoom.name, remoteName, skBestScore(colonyRoom.name, remoteName));
+    let roads = false;
+    try {
+        roads = !!miningRouteHasRoads(colonyRoom.name, remoteName);
+    } catch (e) {
+        roads = false;
+    }
+    const each = SOURCE_ENERGY_KEEPER_CAPACITY / ENERGY_REGEN_TIME;
+    const share = SK_TOMBSTONE_E_PER_TICK / sources;
+    const rate = each + share;
+    const buffer = (roads ? 1.25 : 1.4) + 0.15;
+    const required = rate * walk * 2 * buffer;
+    const carry = maxHaulerCarryParts(level, roads, energy);
+    const perSourceHaulers = planHaulerCount(rate, walk, required, carry, roads, level, 0);
+    const life = CREEP_LIFE_TIME || 1500;
+    const spawnTicks = SK_GUARD_BODY_PARTS * 3;
+    const lifeMod = life / Math.max(300, life - walk - spawnTicks);
+    const guard = (SK_ATTACKER_COST / life) * lifeMod;
+    const road = 0.002 * Math.max(1, hops) * 50 * (sources >= 2 ? 0.75 : 1);
+    const container = skContainerUpkeep() * sources;
+    const gross = sources * each + SK_TOMBSTONE_E_PER_TICK;
+    const haulers = perSourceHaulers * sources * HAULER_E_PER_TICK * SK_HAULER_PREMIUM;
+    const net = gross - sources * HARVESTER_E_PER_TICK - haulers - guard - road - container;
+    skEconCache[key] = net;
+    return net;
+}
+
+/** Assigned rooms keep a 1.1x bonus so the pick does not bounce. */
+function skPickScore(colonyRoom, remoteName, assigned) {
+    if (!skRoomPickable(colonyRoom, remoteName)) return -1;
+    const net = skRoomNetValue(colonyRoom, remoteName);
+    if (!(net > 0)) return -1;
+    return assigned ? net * SK_STICKY_MULT : net;
+}
+
+function skRoomPickable(colonyRoom, remoteName) {
+    if (!colonyRoom || !remoteName || !isSkRoomName(remoteName)) return false;
+    if (typeof SK_MINING !== 'undefined' && !SK_MINING) return false;
+    const levelNeed = typeof SK_MINING_LEVEL === 'number' ? SK_MINING_LEVEL : 7;
+    if ((colonyRoom.level || 0) < levelNeed) return false;
+    if ((colonyRoom.energyCapacityAvailable || 0) < SK_ATTACKER_COST) return false;
+    if (allyHoldsRemote(remoteName)) return false;
+    if (skCoreAboveZero(remoteName)) return false;
+    if (remoteEconomySuspended(remoteName)) return false;
+    if (!skWithinHopRange(colonyRoom.name, remoteName)) return false;
+    // Source ids arrive with the guard. Do not reject the room before that.
+    if (!(skSourceCount(remoteName) > 0)) return true;
+    return skRoomNetValue(colonyRoom, remoteName) > 0;
 }
 
 /**
- * Source-keeper remotes must share a cardinal exit with the colony. Diagonals and
- * 2+ hop SK rooms are never mined. Sector-center energy is a separate add-on of
- * an adjacent SK, not an SK room itself.
- * Under the cap, any exit-adjacent SK is allowed. A leftover non-adjacent
- * assignment still lets an adjacent candidate through so prune can swap.
+ * SK rooms join the same candidate list as other remotes, out to about 2
+ * route hops. The cap is a ceiling: a better net value can displace the
+ * worst assigned room. Sector centers stay an add-on of a kept SK room.
  */
 function isAllowedSkRoom(colonyName, remoteName) {
     if (!remoteName || !isSkRoomName(remoteName)) return true;
-    if (allyHoldsRemote(remoteName)) return false;
-    if (!isExitNeighbor(colonyName, remoteName)) return false;
+    const colonyRoom = Game.rooms[colonyName];
+    if (!skRoomPickable(colonyRoom, remoteName)) return false;
     const assigned = getColonySkRooms(colonyName);
     if (assigned.indexOf(remoteName) !== -1) return true;
     if (assigned.length < maxSkRoomsPerColony(colonyName)) return true;
-    return assignedSkHasNonAdjacent(colonyName, assigned);
+    const mine = skPickScore(colonyRoom, remoteName, false);
+    let worst = Infinity;
+    for (let i = 0; i < assigned.length; i++) {
+        const score = skPickScore(colonyRoom, assigned[i], true);
+        if (score < worst) worst = score;
+    }
+    return mine > worst;
 }
 
 function isSectorCenterRoomName(roomName) {
@@ -1431,39 +1577,21 @@ function pruneExcessSkRooms(colonyName) {
 
     const skRooms = Object.keys(byRoom).filter(isSkRoomName);
     const maxSk = maxSkRoomsPerColony(colonyName);
-    let hasNonAdjacent = false;
-    for (let i = 0; i < skRooms.length; i++) {
-        if (!isExitNeighbor(colonyName, skRooms[i])) {
-            hasNonAdjacent = true;
-            break;
-        }
-    }
-    if (skRooms.length <= maxSk && !hasNonAdjacent) return;
+    const colonyRoom = Game.rooms[colonyName];
 
-    ensureClaimIndex();
     skRooms.sort((a, b) => {
-        // Exit-adjacent SK beats a diagonal even if the diagonal already has an attacker.
-        const adjA = isExitNeighbor(colonyName, a) ? 0 : 1;
-        const adjB = isExitNeighbor(colonyName, b) ? 0 : 1;
-        if (adjA !== adjB) return adjA - adjB;
+        const scoreA = skPickScore(colonyRoom, a, true);
+        const scoreB = skPickScore(colonyRoom, b, true);
+        if (scoreA !== scoreB) return scoreB - scoreA;
         const liveAtkA = hasLiveSkAttacker(a) ? 0 : 1;
         const liveAtkB = hasLiveSkAttacker(b) ? 0 : 1;
         if (liveAtkA !== liveAtkB) return liveAtkA - liveAtkB;
-        const liveA = !!(liveWorkIndex[colonyName] && liveWorkIndex[colonyName][a]) ? 0 : 1;
-        const liveB = !!(liveWorkIndex[colonyName] && liveWorkIndex[colonyName][b]) ? 0 : 1;
-        if (liveA !== liveB) return liveA - liveB;
-        const bestA = Math.min(...byRoom[a].map(s => s.score));
-        const bestB = Math.min(...byRoom[b].map(s => s.score));
-        if (bestA !== bestB) return bestA - bestB;
-        const centerA = getAdjacentSectorCenter(a) ? 0 : 1;
-        const centerB = getAdjacentSectorCenter(b) ? 0 : 1;
-        if (centerA !== centerB) return centerA - centerB;
         return a < b ? -1 : a > b ? 1 : 0;
     });
 
     const keep = new Set();
     for (let i = 0; i < skRooms.length && keep.size < maxSk; i++) {
-        if (isExitNeighbor(colonyName, skRooms[i])) keep.add(skRooms[i]);
+        if (skPickScore(colonyRoom, skRooms[i], true) > 0) keep.add(skRooms[i]);
     }
     const next = [];
     const removedByRoom = {};
@@ -2097,13 +2225,10 @@ function shouldSkipRemotePrune(colonyRoom, remoteName) {
         return false;
     }
     const isSk = !!(INTEL[remoteName].sk || (global.isSourceKeeperRoomName && global.isSourceKeeperRoomName(remoteName)));
-    if (isSk && !(SK_MINING && colonyRoom.level >= SK_MINING_LEVEL)) return true;
-    if (isSk && (colonyRoom.energyCapacityAvailable || 0) < SK_ATTACKER_COST) return true;
+    if (isSk && !skRoomPickable(colonyRoom, remoteName)) return true;
     if (isSk) {
-        if (!isExitNeighbor(colonyRoom.name, remoteName)) return true;
-        if (allyHoldsRemote(remoteName)) return true;
-        // Invaders/cores pause spawn. Dropping the SK claim orphans the
-        // sector-center add-on and forces a full restaff after the wave.
+        // A short invader wave pauses spawn. Keep a pickable claim so the
+        // sector-center add-on is not orphaned for the length of the wave.
         return false;
     }
     if (allyHoldsRemote(remoteName)) return true;
@@ -2314,21 +2439,9 @@ function getCandidateRemotesForProbe(colonyRoom) {
     const add = (rName, priority, alreadyEligible) => {
         if (seen.has(rName)) return false;
         if (!alreadyEligible && !remoteIntelEligible(colonyRoom, rName)) return false;
-        // Discovery only: SK rooms must share an exit. Never pick up a second SK
-        // unless this one is adjacent and an already-listed SK is not — prune then
-        // keeps the adjacent room. Assigned SK (priority 0) still come through so
-        // prune can drop extras / non-neighbors.
-        if (priority > 0 && isSkRoomName(rName)) {
-            if (!isExitNeighbor(colony, rName)) return false;
-            let listedSk = false;
-            let listedNonAdjacentSk = false;
-            for (let i = 0; i < ordered.length; i++) {
-                if (!isSkRoomName(ordered[i].room)) continue;
-                listedSk = true;
-                if (!isExitNeighbor(colony, ordered[i].room)) listedNonAdjacentSk = true;
-            }
-            if (listedSk && !listedNonAdjacentSk) return false;
-        }
+        // SK rooms use the same list, out to about 2 hops. Net value and the
+        // cap decide which ones stay; adjacency is not a separate filter.
+        if (priority > 0 && isSkRoomName(rName) && !skWithinHopRange(colony, rName)) return false;
         seen.add(rName);
         ordered.push({room: rName, priority});
         return true;
@@ -2457,7 +2570,8 @@ function miningRouteKnown(colonyName, remoteName) {
  * list. At most one live findRoute — later colonies use a cached route only.
  */
 function bootstrapDistantParent(room) {
-    if (isSkRoomName(room.name)) return;
+    const sk = isSkRoomName(room.name);
+    if (sk && typeof SK_MINING !== 'undefined' && !SK_MINING) return;
     if (!MY_ROOMS) return;
     const linearMax = cfg('REMOTE_LINEAR_MAX', DEFAULT_LINEAR_MAX);
     let funnelMod = null;
@@ -2466,9 +2580,10 @@ function bootstrapDistantParent(room) {
         const colony = MY_ROOMS[i];
         if (!colony || colony === room.name) continue;
         const linear = Game.map.getRoomLinearDistance(room.name, colony);
-        if (linear > linearMax) continue;
+        if (linear > (sk ? SK_MAX_ROUTE_HOPS : linearMax)) continue;
         const colonyRoom = Game.rooms[colony];
         if (!colonyRoom || !colonyRoom.controller || colonyRoom.controller.level < 4) continue;
+        if (sk && (colonyRoom.level || colonyRoom.controller.level || 0) < (typeof SK_MINING_LEVEL === 'number' ? SK_MINING_LEVEL : 7)) continue;
         if (colonyRemoteHardBlocked(colony)) continue;
         if (typeof roomStatus === 'function' && roomStatus(room.name) !== roomStatus(colony)) continue;
         try {
@@ -2490,7 +2605,10 @@ function bootstrapDistantParent(room) {
         const rec = getMiningRouteRecord(room.name, colony)
             || probeMiningRoute(colony, room.name, {allowLive});
         if (allowLive) liveLeft = 0;
-        if (rec && rec.safe) viable.push(colony);
+        if (rec && rec.safe) {
+            if (sk && rec.route && rec.route.length > SK_MAX_ROUTE_HOPS) continue;
+            viable.push(colony);
+        }
     }
     if (!viable.length) return;
     const pick = pickDistantFrom(room.name, viable);
@@ -2704,9 +2822,21 @@ function obstaclesBlockMining(intel, colonyName, remoteName) {
 }
 
 const SK_UNGUARDED_RECYCLE_TICKS = 100;
-const SK_ATTACKER_COST = 4100;
+
+function skPartCost(name, fallback) {
+    const table = typeof BODYPART_COST === 'object' && BODYPART_COST ? BODYPART_COST : {};
+    const key = typeof name === 'string' ? name : fallback;
+    return table[key] > 0 ? table[key] : fallback;
+}
+
+// 17 ATTACK, 2 RANGED_ATTACK, 6 HEAL, 25 MOVE. Tigga keeperGuard2 costs 4410.
+const SK_ATTACKER_COST = SK_GUARD_ATTACK * skPartCost(typeof ATTACK !== 'undefined' ? ATTACK : 'attack', 80)
+    + SK_GUARD_RANGED * skPartCost(typeof RANGED_ATTACK !== 'undefined' ? RANGED_ATTACK : 'ranged_attack', 150)
+    + SK_GUARD_HEAL * skPartCost(typeof HEAL !== 'undefined' ? HEAL : 'heal', 250)
+    + SK_GUARD_MOVE * skPartCost(typeof MOVE !== 'undefined' ? MOVE : 'move', 50);
 const SK_GUARD_DEPENDENT_ROLES = new Set([
     'remoteHarvester', 'remoteHauler', 'remoteBuilder', 'roadBuilder', 'commodityMiner',
+    'invaderKillerSk',
 ]);
 const skUnguardedSince = Object.create(null);
 
@@ -2725,7 +2855,7 @@ function refreshLiveSkAttackers() {
     for (const key in liveSkByDest) delete liveSkByDest[key];
     for (const key in onSiteSkByDest) delete onSiteSkByDest[key];
     // Only spawned creeps. A queued SKAttacker used to count as coverage, so
-    // cheap harvesters/haulers spawned while the 4100-energy body never did.
+    // cheap harvesters/haulers spawned while the guard body never did.
     for (const name in Game.creeps) {
         const creep = Game.creeps[name];
         if (!creep.my || creep.memory.role !== 'SKAttacker') continue;
@@ -2803,7 +2933,7 @@ function shouldRecycleExcessSkCreep(creep) {
     if (!guard || !isSkRoomName(guard)) return false;
     const colony = creep.memory.colony;
     if (!colony) return false;
-    if (!isExitNeighbor(colony, guard)) return true;
+    if (!skWithinHopRange(colony, guard)) return true;
     const assigned = getColonySkRooms(colony);
     if (!assigned.length) return false;
     return assigned.indexOf(guard) === -1;
@@ -3064,6 +3194,148 @@ function noteRemoteRoom(remoteName) {
     return remoteNoted(remoteName);
 }
 
+function skCombatPowers() {
+    return {
+        attack: typeof ATTACK_POWER === 'number' ? ATTACK_POWER : 30,
+        ranged: typeof RANGED_ATTACK_POWER === 'number' ? RANGED_ATTACK_POWER : 10,
+        heal: typeof HEAL_POWER === 'number' ? HEAL_POWER : 12,
+    };
+}
+
+function skGuardShouldRetreat(hits, hitsMax) {
+    return hitsMax > 0 && hits * 3 < hitsMax;
+}
+
+/** Heal instead of only swinging when a keeper is in melee and the guard is hurt. */
+function skGuardHealsInMelee(hits, hitsMax, range) {
+    return range <= 1 && hitsMax > 0 && hits < hitsMax;
+}
+
+/**
+ * Leave for a player or an invader pack this body cannot out-trade.
+ * Hold a smaller invader wave. Retreat from keepers only under 1/3 HP.
+ * Parts are unboosted counts. Adapted from tigga runKeeperGuard2.
+ */
+function guardCombatDecision(hostiles, hits, hitsMax) {
+    const list = hostiles || [];
+    const power = skCombatPowers();
+    let player = false;
+    let attack = 0;
+    let ranged = 0;
+    let heal = 0;
+    let keepers = 0;
+    let invaders = 0;
+    for (let i = 0; i < list.length; i++) {
+        const h = list[i];
+        if (!h) continue;
+        if (h.owner === 'Source Keeper') {
+            keepers++;
+            continue;
+        }
+        if (h.owner && h.owner !== 'Invader') player = true;
+        else invaders++;
+        attack += h.attack || 0;
+        ranged += h.ranged || 0;
+        heal += h.heal || 0;
+    }
+    if (player) return 'leave';
+    if (invaders) {
+        const ourDmg = SK_GUARD_ATTACK * power.attack + SK_GUARD_RANGED * power.ranged;
+        const ourHeal = SK_GUARD_HEAL * power.heal;
+        const theirDmg = attack * power.attack + ranged * power.ranged;
+        const theirHeal = heal * power.heal;
+        if (theirHeal >= ourDmg || theirDmg > ourHeal + ourDmg) return 'leave';
+        if (skGuardShouldRetreat(hits, hitsMax)) return 'retreat';
+        return 'hold';
+    }
+    if (keepers && skGuardShouldRetreat(hits, hitsMax)) return 'retreat';
+    if (keepers) return 'fight';
+    return 'camp';
+}
+
+/** Spawn the replacement spawn-time plus the walk, so it arrives as this one dies. */
+function skGuardReplaceLead(bodyLen, travelTicks) {
+    const parts = bodyLen > 0 ? bodyLen : SK_GUARD_BODY_PARTS;
+    const travel = travelTicks > 0 ? travelTicks : 0;
+    return parts * 3 + travel;
+}
+
+function skMeasuredTravel(remoteName) {
+    const intel = typeof INTEL !== 'undefined' && INTEL[remoteName];
+    return intel && intel.skTravel > 0 ? intel.skTravel : 0;
+}
+
+function creepStoreFull(creep) {
+    const store = creep && creep.store;
+    if (!store || !store[RESOURCE_ENERGY]) return false;
+    if (store.getFreeCapacity) return store.getFreeCapacity(RESOURCE_ENERGY) === 0;
+    return false;
+}
+
+function creepInSkRoom(creep) {
+    const room = creep && creep.room;
+    if (!room) return false;
+    if (isSkRoomName(room.name)) return true;
+    return !!(room.keeperLairs && room.keeperLairs.length);
+}
+
+/**
+ * Parked civilians: a lair within 4 tiles that spawns in under 13 ticks
+ * starts a 14-tick flee. Adapted from tigga civilianSpookedSK.
+ * @returns {{drop: boolean}|null}
+ */
+function civilianSkSpook(creep) {
+    if (!creep || !creep.memory) return null;
+    const role = creep.memory.role;
+    if (role === 'SKAttacker' || role === 'invaderKillerSk') return null;
+    if (creep.memory.skSpook) {
+        if (creep.memory.skSpook > Game.time) return {drop: creepStoreFull(creep)};
+        delete creep.memory.skSpook;
+    }
+    if (!creepInSkRoom(creep) || !creep.pos) return null;
+    const lairs = creep.room.keeperLairs;
+    if (!lairs) return null;
+    for (let i = 0; i < lairs.length; i++) {
+        const lair = lairs[i];
+        const ticks = lair && lair.ticksToSpawn;
+        if (!(ticks > 0) || ticks >= SK_SPOOK_SPAWN) continue;
+        if (!lair.pos || !lair.pos.inRangeTo || !lair.pos.inRangeTo(creep.pos, SK_SPOOK_RANGE)) continue;
+        creep.memory.skSpook = Game.time + SK_SPOOK_FLEE;
+        return {drop: creepStoreFull(creep)};
+    }
+    return null;
+}
+
+/** Civilians used to suicide on an invader core. They walk home instead. */
+function skCoreCivilianAction() {
+    return 'flee';
+}
+
+/** Armed Invader creeps, not a player squad and not a source keeper. */
+function skInvaderWaveActive(remoteName) {
+    if (!remoteName) return false;
+    const vis = Game.rooms[remoteName];
+    if (vis && vis.hostileCreeps) {
+        let invaders = false;
+        const hostiles = vis.hostileCreeps;
+        for (let i = 0; i < hostiles.length; i++) {
+            const c = hostiles[i];
+            if (!c) continue;
+            const owner = c.owner && c.owner.username;
+            if (!owner || owner === 'Source Keeper') continue;
+            if (owner !== 'Invader') return false;
+            if (c.hasActiveBodyparts && (c.hasActiveBodyparts(ATTACK) || c.hasActiveBodyparts(RANGED_ATTACK))) {
+                invaders = true;
+            }
+        }
+        return invaders;
+    }
+    const intel = typeof INTEL !== 'undefined' && INTEL[remoteName];
+    if (!intel || !(intel.invaderTTL > Game.time)) return false;
+    if (intel.user && intel.user !== 'Invader') return false;
+    return true;
+}
+
 module.exports = {
     estimateMiningScore,
     routeAcceptable,
@@ -3160,4 +3432,29 @@ module.exports = {
     remoteHaulerCap,
     remoteBuilderRooms,
     remoteReserverKept,
+    keeperTombstoneShare,
+    skRoomNetValue,
+    skPickScore,
+    skRoomPickable,
+    skRouteHops,
+    skWithinHopRange,
+    maxSkRoomsPerColony,
+    guardCombatDecision,
+    skGuardShouldRetreat,
+    skGuardHealsInMelee,
+    skGuardReplaceLead,
+    skMeasuredTravel,
+    civilianSkSpook,
+    skCoreCivilianAction,
+    skInvaderWaveActive,
+    SK_GUARD_BODY_PARTS,
+    SK_GUARD_ATTACK,
+    SK_GUARD_RANGED,
+    SK_GUARD_HEAL,
+    SK_SPOOK_FLEE,
+    SK_SPOOK_SPAWN,
+    SK_SPOOK_RANGE,
+    SK_STICKY_MULT,
+    SK_TOMBSTONE_E_PER_TICK,
+    SK_MAX_ROUTE_HOPS,
 };

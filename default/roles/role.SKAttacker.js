@@ -1,11 +1,11 @@
 /*
  * Copyright for Bob "Shibdib" Sardinia - See license file for more information,(c) 2023.
+ *
+ * Keeper guard behavior adapted from tigga runKeeperGuard2.
  */
 
 const profiler = require("tools.profiler");
-const {skCombatBlocksMining, remotePersistentBlock} = require("remoteMining");
-
-// Source Keeper: 19 ATTACK, 2 RANGED_ATTACK, 7 HEAL, 13 MOVE
+const remoteMining = require("remoteMining");
 
 function creepIsBoosted(creep) {
     if (creep.memory && creep.memory.hasBoosted && creep.memory.hasBoosted.length) return true;
@@ -17,6 +17,11 @@ function creepIsBoosted(creep) {
     return false;
 }
 
+function partCount(creep, type) {
+    if (!creep || !creep.getActiveBodyparts) return 0;
+    return creep.getActiveBodyparts(type) || 0;
+}
+
 class RoleSKAttacker {
     constructor(creep) {
         this.creep = creep;
@@ -26,6 +31,11 @@ class RoleSKAttacker {
 
     performRoleActions() {
         if (this.housekeeping()) return;
+        if (this.creep.hits * 3 < this.creep.hitsMax && this.room.name !== this.creep.memory.destination) {
+            this.healSelf();
+            this.walkHome();
+            return;
+        }
         if (this.room.name !== this.creep.memory.destination) {
             this.creep.memory.keeper = undefined;
             this.creep.memory.lair = undefined;
@@ -45,7 +55,7 @@ class RoleSKAttacker {
         // Cores/towers last a TTL. Recycle the unboosted body at home so labs
         // do not fill a creep that cannot enter. Invader waves are short —
         // keep the body, wait at colony, walk back when dest clears.
-        if (this.room.name !== dest && remotePersistentBlock(dest) && !creepIsBoosted(this.creep)) {
+        if (this.room.name !== dest && remoteMining.remotePersistentBlock(dest) && !creepIsBoosted(this.creep)) {
             const colony = this.creep.memory.colony;
             if (!colony || this.room.name === colony) {
                 this.creep.recycleCreep();
@@ -66,17 +76,19 @@ class RoleSKAttacker {
         this.creep.memory.arrived = undefined;
         this.creep.memory.keeper = undefined;
         this.creep.memory.lair = undefined;
+        this.walkHome();
+        if (recycleAtHome && this.creep.memory.colony && this.room.name === this.creep.memory.colony) {
+            this.creep.recycleCreep();
+        }
+    }
+
+    walkHome() {
         const colony = this.creep.memory.colony;
+        this.healSelf();
         if (colony && this.room.name !== colony) {
-            this.healSelf();
             this.creep.shibMove(new RoomPosition(25, 25, colony), {range: 15});
             return;
         }
-        if (recycleAtHome) {
-            this.creep.recycleCreep();
-            return;
-        }
-        this.healSelf();
         this.creep.idleFor(5);
     }
 
@@ -87,19 +99,82 @@ class RoleSKAttacker {
         }
         this.healSelf();
         const dest = this.creep.memory.destination;
-        // Invader waves are kitey ranged groups. Sit at colony until dest
-        // clears, then walk the same boosted body back in.
-        if (skCombatBlocksMining(dest)) {
-            this.waitOutCombat(remotePersistentBlock(dest));
+        // Cores and towers are a TTL. A player or an invader pack we can already
+        // see is the same: do not walk onto it. A small invader wave is not.
+        if (remoteMining.remotePersistentBlock(dest) || this.wouldLeave(dest)) {
+            this.waitOutCombat(remoteMining.remotePersistentBlock(dest));
             return;
         }
         this.creep.shibMove(new RoomPosition(25, 25, dest), {range: 23});
     }
 
+    wouldLeave(roomName) {
+        const vis = Game.rooms[roomName];
+        if (!vis) return false;
+        const decision = remoteMining.guardCombatDecision(
+            this.partsIn(vis), this.creep.hits, this.creep.hitsMax);
+        return decision === 'leave';
+    }
+
+    noteTravel() {
+        if (this.creep.memory.skTravel) return;
+        const spent = CREEP_LIFE_TIME - (this.creep.ticksToLive || 0);
+        if (!(spent > 0)) return;
+        this.creep.memory.skTravel = spent;
+        const intel = INTEL[this.creep.memory.destination];
+        if (intel) intel.skTravel = spent;
+    }
+
+    partsIn(room) {
+        const out = [];
+        const creeps = (room && room.creeps) || [];
+        for (let i = 0; i < creeps.length; i++) {
+            const c = creeps[i];
+            if (!c || !c.owner || c.owner.username !== 'Source Keeper') continue;
+            out.push({
+                owner: 'Source Keeper',
+                attack: partCount(c, ATTACK),
+                ranged: partCount(c, RANGED_ATTACK),
+                heal: partCount(c, HEAL),
+            });
+        }
+        const hostiles = (room && room.hostileCreeps) || [];
+        for (let i = 0; i < hostiles.length; i++) {
+            const c = hostiles[i];
+            if (!c) continue;
+            out.push({
+                owner: c.owner && c.owner.username,
+                attack: partCount(c, ATTACK),
+                ranged: partCount(c, RANGED_ATTACK),
+                heal: partCount(c, HEAL),
+            });
+        }
+        return out;
+    }
+
+    threatParts() {
+        return this.partsIn(this.room);
+    }
+
     SKAttackerTasks() {
-        if (this.abandonInvaders()) return;
+        this.noteTravel();
         this.creep.memory.arrived = true;
-        this.healSelf();
+        const decision = remoteMining.guardCombatDecision(
+            this.threatParts(), this.creep.hits, this.creep.hitsMax);
+        if (decision === 'leave') {
+            this.room.cacheRoomIntel(true);
+            this.room.invaderCheck();
+            this.waitOutCombat(remoteMining.remotePersistentBlock(this.room.name));
+            return;
+        }
+        if (decision === 'retreat') {
+            this.walkHome();
+            return;
+        }
+        if (decision === 'hold') {
+            this.tankInvaders();
+            return;
+        }
         const sourceKeeper = this.findKeeper();
         if (sourceKeeper) {
             this.creep.memory.lair = undefined;
@@ -119,40 +194,56 @@ class RoleSKAttacker {
     healSelf() {
         if (this.creep.hits < this.creep.hitsMax && this.creep.hasActiveBodyparts(HEAL)) {
             this.creep.heal(this.creep);
-            return;
+            return true;
         }
         this.creep.healInRange();
+        return false;
     }
 
     isKeeper(creep) {
         return creep.owner && creep.owner.username === 'Source Keeper';
     }
 
-    abandonInvaders() {
-        const hostiles = this.room.hostileCreeps;
-        let armed = false;
-        for (let i = 0; i < hostiles.length; i++) {
-            const c = hostiles[i];
-            if (c.hasActiveBodyparts(ATTACK) || c.hasActiveBodyparts(RANGED_ATTACK)) {
-                armed = true;
-                break;
-            }
-        }
-        if (!armed) return false;
-        this.room.cacheRoomIntel(true);
-        this.room.invaderCheck();
-        this.waitOutCombat(remotePersistentBlock(this.room.name));
-        return true;
+    fightKeeper(keeper) {
+        const range = this.creep.pos.getRangeTo(keeper);
+        const meleeHeal = remoteMining.skGuardHealsInMelee(this.creep.hits, this.creep.hitsMax, range);
+        if (meleeHeal) this.creep.heal(this.creep);
+        else this.healSelf();
+        if (range <= 3 && this.creep.hasActiveBodyparts(RANGED_ATTACK)) this.creep.rangedAttack(keeper);
+        if (range <= 1) this.creep.attack(keeper);
+        else this.creep.shibMove(keeper, {range: 1, ignoreKeeper: keeper.id});
     }
 
-    fightKeeper(keeper) {
-        if (this.creep.attack(keeper) === ERR_NOT_IN_RANGE) {
-            this.creep.shibMove(keeper, {range: 1, ignoreKeeper: keeper.id});
+    tankInvaders() {
+        const hostiles = this.room.hostileCreeps || [];
+        let target = null;
+        let best = Infinity;
+        for (let i = 0; i < hostiles.length; i++) {
+            const c = hostiles[i];
+            if (!c || !c.pos) continue;
+            const owner = c.owner && c.owner.username;
+            if (owner === 'Source Keeper') continue;
+            const range = this.creep.pos.getRangeTo(c);
+            if (range < best) {
+                best = range;
+                target = c;
+            }
         }
+        const meleeHeal = target && remoteMining.skGuardHealsInMelee(this.creep.hits, this.creep.hitsMax, best);
+        if (meleeHeal) this.creep.heal(this.creep);
+        else this.healSelf();
+        if (!target) {
+            this.campLair();
+            return;
+        }
+        if (best <= 3 && this.creep.hasActiveBodyparts(RANGED_ATTACK)) this.creep.rangedAttack(target);
+        if (best <= 1) this.creep.attack(target);
+        else this.creep.shibMove(target, {range: 1});
     }
 
     campLair() {
         this.creep.memory.keeper = undefined;
+        if (this.creep.hits < this.creep.hitsMax) this.healSelf();
         let lair = Game.getObjectById(this.creep.memory.lair);
         // Live keepers leave ticksToSpawn undefined. Don't camp that lair.
         if (!lair || !lair.ticksToSpawn) {

@@ -1,0 +1,349 @@
+/*
+ * Source-keeper picker, guard decisions, and civilian lair flee.
+ * Run: node test/sk-mining-harness.js
+ */
+
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const ROOT = path.resolve(__dirname, '..');
+const DIRS = [
+    path.join(ROOT, 'default/modules/pathFinder'),
+    path.join(ROOT, 'default/modules/spawning'),
+    path.join(ROOT, 'default/misc'),
+    path.join(ROOT, 'default/modules'),
+    path.join(ROOT, 'default/prototypes'),
+];
+
+global.TOP = 1;
+global.TOP_RIGHT = 2;
+global.RIGHT = 3;
+global.BOTTOM_RIGHT = 4;
+global.BOTTOM = 5;
+global.BOTTOM_LEFT = 6;
+global.LEFT = 7;
+global.TOP_LEFT = 8;
+global.TERRAIN_MASK_WALL = 1;
+global.CARRY = 'carry';
+global.MOVE = 'move';
+global.WORK = 'work';
+global.CLAIM = 'claim';
+global.ATTACK = 'attack';
+global.RANGED_ATTACK = 'ranged_attack';
+global.HEAL = 'heal';
+global.CARRY_CAPACITY = 50;
+global.CREEP_LIFE_TIME = 1500;
+global.CREEP_CLAIM_LIFE_TIME = 600;
+global.ENERGY_REGEN_TIME = 300;
+global.SOURCE_ENERGY_CAPACITY = 3000;
+global.SOURCE_ENERGY_NEUTRAL_CAPACITY = 1500;
+global.SOURCE_ENERGY_KEEPER_CAPACITY = 4000;
+global.BODYPART_COST = {
+    move: 50, work: 100, carry: 50, claim: 600,
+    attack: 80, ranged_attack: 150, heal: 250,
+};
+global.MY_USERNAME = 'Sloth';
+global.FRIENDLIES = ['Sloth', 'Pal'];
+global.INTEL = {};
+global.BUCKET_MAX = 10000;
+global.ROOM_REMOTE_TARGETS = {};
+global.Memory = {};
+global.CACHE = {ROUTE_CACHE: {}, PATH_CACHE: {}};
+global.RESOURCE_ENERGY = 'energy';
+global.SK_MINING = true;
+global.SK_MINING_LEVEL = 7;
+global.SK_MINING_MAX_ROOMS = 2;
+
+function roomCoords(roomName) {
+    const m = /^([WE])(\d+)([NS])(\d+)$/.exec(roomName);
+    if (!m) return null;
+    let x = parseInt(m[2], 10);
+    let y = parseInt(m[4], 10);
+    if (m[1] === 'W') x = -x - 1;
+    if (m[3] === 'S') y = -y - 1;
+    return {x, y};
+}
+
+function roomNameFrom(x, y) {
+    return (x < 0 ? 'W' + (-x - 1) : 'E' + x) + (y < 0 ? 'S' + (-y - 1) : 'N' + y);
+}
+
+global.isSourceKeeperRoomName = function (roomName) {
+    const parsed = roomCoords(roomName);
+    if (!parsed) return false;
+    const xm = ((parsed.x % 10) + 10) % 10;
+    const ym = ((parsed.y % 10) + 10) % 10;
+    if (xm < 4 || xm > 6 || ym < 4 || ym > 6) return false;
+    return !(xm === 5 && ym === 5);
+};
+
+global.Room = function Room() {};
+global.Room.Terrain = function Terrain() {};
+global.PathFinder = {CostMatrix: function CostMatrix() {}};
+global.RawMemory = {};
+[
+    'ConstructionSite', 'Creep', 'Deposit', 'Flag', 'Mineral', 'Nuke', 'OwnedStructure',
+    'PowerCreep', 'Resource', 'RoomObject', 'RoomPosition', 'RoomVisual', 'Ruin', 'Source', 'Store',
+    'Structure', 'StructureContainer', 'StructureController', 'StructureExtension',
+    'StructureExtractor', 'StructureFactory', 'StructureInvaderCore', 'StructureKeeperLair',
+    'StructureLab', 'StructureLink', 'StructureNuker', 'StructureObserver', 'StructurePowerBank',
+    'StructurePowerSpawn', 'StructurePortal', 'StructureRampart', 'StructureRoad',
+    'StructureSpawn', 'StructureStorage', 'StructureTerminal', 'StructureTower',
+    'StructureWall', 'Tombstone',
+].forEach((name) => {
+    if (global[name] == null) global[name] = function () {};
+});
+
+global.Game = {
+    time: 30000,
+    shard: {name: 'shard'},
+    market: {},
+    cpu: {bucket: 10000, getUsed() { return 0; }, tickLimit: 500},
+    map: {
+        describeExits(roomName) {
+            const c = roomCoords(roomName);
+            if (!c) return null;
+            return {
+                1: roomNameFrom(c.x, c.y + 1),
+                3: roomNameFrom(c.x + 1, c.y),
+                5: roomNameFrom(c.x, c.y - 1),
+                7: roomNameFrom(c.x - 1, c.y),
+            };
+        },
+        getRoomLinearDistance(a, b) {
+            const ca = roomCoords(a);
+            const cb = roomCoords(b);
+            if (!ca || !cb) return 1;
+            return Math.max(Math.abs(ca.x - cb.x), Math.abs(ca.y - cb.y));
+        },
+        getRoomTerrain() {
+            return {get() { return 0; }};
+        },
+        findRoute() {
+            return [];
+        },
+        findExit() {
+            return 1;
+        },
+    },
+    rooms: {},
+    creeps: {},
+    getObjectById() {
+        return null;
+    },
+};
+global.roomExits = global.Game.map.describeExits;
+
+const cache = Object.create(null);
+
+function resolve(name) {
+    for (let i = 0; i < DIRS.length; i++) {
+        const file = path.join(DIRS[i], name + '.js');
+        if (fs.existsSync(file)) return file;
+    }
+    throw new Error('missing module ' + name);
+}
+
+function localRequire(name) {
+    if (cache[name]) return cache[name].exports;
+    const file = resolve(name);
+    const module = {exports: {}};
+    cache[name] = module;
+    const src = fs.readFileSync(file, 'utf8');
+    const wrapper = vm.runInThisContext(
+        '(function (exports, require, module, __filename, __dirname) {\n' + src + '\n})',
+        {filename: file}
+    );
+    wrapper(module.exports, localRequire, module, file, path.dirname(file));
+    return module.exports;
+}
+
+let failed = 0;
+function assert(cond, msg) {
+    if (!cond) {
+        failed++;
+        console.error('FAIL ' + msg);
+    }
+}
+
+const remote = localRequire('remoteMining');
+
+function colony(name, level) {
+    const room = {
+        name,
+        level,
+        energyCapacityAvailable: level >= 8 ? 12900 : (level >= 7 ? 5600 : 1800),
+        energyState: 2,
+        memory: {},
+        controller: {level, my: true},
+    };
+    global.Game.rooms[name] = room;
+    return room;
+}
+
+function skIntel(name, sources) {
+    global.INTEL[name] = {name, sk: true, sources: sources, shardName: 'shard'};
+}
+
+function roomsOf(colonyName) {
+    const targets = global.ROOM_REMOTE_TARGETS[colonyName] || [];
+    const seen = {};
+    const out = [];
+    for (let i = 0; i < targets.length; i++) {
+        const room = targets[i] && targets[i].room;
+        if (!room || seen[room]) continue;
+        seen[room] = true;
+        out.push(room);
+    }
+    return out;
+}
+
+assert(remote.SK_ATTACKER_COST === 4410, 'keeper guard body costs 4410, got ' + remote.SK_ATTACKER_COST);
+assert(remote.SK_GUARD_ATTACK === 17 && remote.SK_GUARD_RANGED === 2 && remote.SK_GUARD_HEAL === 6,
+    'guard part counts match keeperGuard2');
+
+// E23N24 is not a keeper room. E24N24 shares its east exit. E25N24 is two hops.
+const home = colony('E23N24', 7);
+skIntel('E24N24', 1);
+skIntel('E25N24', 3);
+remote.storeMiningRoute('E25N24', 'E23N24', ['E24N24', 'E25N24'], true);
+assert(remote.skRouteHops('E23N24', 'E24N24') === 1, 'exit SK is 1 hop');
+assert(remote.skRouteHops('E23N24', 'E25N24') === 2, 'cached route is 2 hops');
+assert(remote.skWithinHopRange('E23N24', 'E25N24') === true, '2 hops is in range');
+skIntel('E26N24', 3);
+remote.storeMiningRoute('E26N24', 'E23N24', ['E24N24', 'E25N24', 'E26N24'], true);
+assert(remote.skWithinHopRange('E23N24', 'E26N24') === false, '3 hops is out of range');
+
+const share = remote.keeperTombstoneShare('E25N24');
+assert(Math.abs(share - 8 / 3) < 1e-9, 'tombstone credit is 8 e/t split across sources, got ' + share);
+const haul = remote.estimateHaulingRequired('E23N24', 'E25N24', 50, 10);
+const sourceOnly = 10;
+const expectedHaulRate = sourceOnly + 8 / 3;
+// Off-road keeper buffer is 1.55. Walk floors at 2 hops * 50.
+const walk = 100;
+const expectedCarry = expectedHaulRate * walk * 2 * 1.55;
+assert(Math.abs(haul - expectedCarry) < 1, 'haulers include tombstone energy, got ' + haul + ' want ' + expectedCarry);
+
+global.Game.time = 30010;
+const weak = remote.skRoomNetValue(home, 'E24N24');
+const strong = remote.skRoomNetValue(home, 'E25N24');
+assert(strong > weak && weak > 0, '3-source 2-hop outscores a 1-source neighbor (' + strong + ' > ' + weak + ')');
+const sticky = remote.skPickScore(home, 'E25N24', true);
+const fresh = remote.skPickScore(home, 'E25N24', false);
+assert(Math.abs(sticky / fresh - remote.SK_STICKY_MULT) < 1e-9, 'assigned SK rooms get the 1.1 stickiness bonus');
+
+global.ROOM_REMOTE_TARGETS.E23N24 = [
+    {room: 'E24N24', source: 'weak', score: 32},
+    {room: 'E25N24', source: 'strong', score: 52},
+];
+assert(remote.maxSkRoomsPerColony('E23N24') === 1, 'RCL7 cap stays 1');
+remote.pruneExcessSkRooms('E23N24');
+const kept = roomsOf('E23N24');
+assert(kept.length === 1 && kept[0] === 'E25N24', 'cap keeps the stronger 2-hop room, got ' + kept.join(','));
+
+global.Game.time = 30015;
+global.ROOM_REMOTE_TARGETS.E23N24 = [{room: 'E24N24', source: 'weak', score: 32}];
+assert(remote.isAllowedSkRoom('E23N24', 'E25N24') === true, 'a stronger 2-hop room can displace the weak neighbor');
+assert(remote.isAllowedSkRoom('E23N24', 'E26N24') === false, 'a 3-hop room stays out of the candidate list');
+
+// Core above level 0 is not a candidate. Level 0 still is.
+global.Game.time = 30020;
+skIntel('E24N24', 3);
+global.INTEL.E24N24.invaderCore = global.Game.time + 10000;
+global.INTEL.E24N24.invaderCoreLevel = 2;
+assert(remote.skRoomPickable(home, 'E24N24') === false, 'level 2 core is skipped');
+global.INTEL.E24N24.invaderCoreLevel = 0;
+assert(remote.skRoomPickable(home, 'E24N24') === true, 'level 0 core is still mineable');
+
+// Ally and a neighbor stronghold.
+global.Game.time = 30030;
+global.INTEL.E24N24.owner = 'Pal';
+global.INTEL.E24N24.invaderCore = undefined;
+global.INTEL.E24N24.invaderCoreLevel = undefined;
+assert(remote.skRoomPickable(home, 'E24N24') === false, 'an ally room is skipped');
+delete global.INTEL.E24N24.owner;
+global.Game.time = 30031;
+global.INTEL.E24N25 = {invaderCore: global.Game.time + 50000, towers: 2, sk: true};
+assert(remote.neighborStrongholdSuspends('E24N24') === true, 'E24N25 stronghold is a neighbor of E24N24');
+assert(remote.skRoomPickable(home, 'E24N24') === false, 'a neighbor stronghold suspends the SK room');
+delete global.INTEL.E24N25;
+
+// RCL and bucket gates stay.
+const low = colony('E23N14', 6);
+skIntel('E24N14', 3);
+assert(remote.skRoomPickable(low, 'E24N14') === false, 'RCL6 does not mine SK');
+const rich = colony('E23N34', 8);
+skIntel('E24N34', 3);
+assert(remote.maxSkRoomsPerColony('E23N34') === 2, 'RCL8 with bucket and energy allows 2');
+global.Game.cpu.bucket = 1000;
+global.Game.time = 30040;
+assert(remote.maxSkRoomsPerColony('E23N34') === 1, 'a low bucket keeps the cap at 1');
+global.Game.cpu.bucket = 10000;
+rich.memory.cpuOverage = 40;
+global.Game.time = 30041;
+assert(remote.maxSkRoomsPerColony('E23N34') === 1, 'CPU overage keeps the cap at 1');
+rich.memory.cpuOverage = 0;
+rich.energyState = 0;
+global.Game.time = 30042;
+assert(remote.maxSkRoomsPerColony('E23N34') === 1, 'energy state below 2 keeps the cap at 1');
+
+// Guard: retreat only under 1/3, hold a small invader pack, leave a player or a pack it cannot beat.
+const keeper = [{owner: 'Source Keeper', attack: 19, ranged: 2, heal: 7}];
+assert(remote.guardCombatDecision(keeper, 3000, 3000) === 'fight', 'a healthy guard fights the keeper');
+assert(remote.guardCombatDecision(keeper, 1000, 3000) === 'fight', 'exactly 1/3 HP still fights');
+assert(remote.guardCombatDecision(keeper, 999, 3000) === 'retreat', 'under 1/3 HP retreats from the keeper');
+assert(remote.skGuardHealsInMelee(2000, 3000, 1) === true, 'hurt and in melee, the guard heals');
+assert(remote.skGuardHealsInMelee(3000, 3000, 1) === false, 'full HP in melee does not spend the heal');
+const small = [{owner: 'Invader', attack: 6, ranged: 2, heal: 2}];
+assert(remote.guardCombatDecision(small, 3000, 3000) === 'hold', 'a small invader wave is held');
+const pack = [{owner: 'Invader', attack: 40, ranged: 10, heal: 20}];
+assert(remote.guardCombatDecision(pack, 3000, 3000) === 'leave', 'an invader pack the guard cannot beat is left');
+const player = [{owner: 'Someone', attack: 1, ranged: 0, heal: 0}];
+assert(remote.guardCombatDecision(player, 3000, 3000) === 'leave', 'a player squad is left');
+assert(remote.skGuardReplaceLead(50, 80) === 230, 'replacement lead is body spawn time plus travel');
+global.INTEL.E25N24.skTravel = 90;
+assert(remote.skMeasuredTravel('E25N24') === 90, 'measured travel is stored on the room');
+
+// Civilian flee: range 4, under 13 ticks, then 14 ticks even after the lair is quiet.
+function lairCreep(ticks, range, full) {
+    const lair = {
+        ticksToSpawn: ticks,
+        pos: {inRangeTo(pos, max) { return range <= max; }},
+    };
+    return {
+        memory: {role: 'remoteHarvester'},
+        pos: {x: 10, y: 10},
+        room: {name: 'E25N24', keeperLairs: [lair]},
+        store: {
+            energy: full ? 50 : 10,
+            getFreeCapacity() { return full ? 0 : 40; },
+        },
+    };
+}
+global.Game.time = 30100;
+const spooked = lairCreep(12, 4, true);
+const started = remote.civilianSkSpook(spooked);
+assert(started && started.drop === true, 'a full creep drops when the lair is inside 13 ticks');
+assert(spooked.memory.skSpook === global.Game.time + remote.SK_SPOOK_FLEE, 'flee lasts 14 ticks');
+const quiet = lairCreep(13, 4, false);
+assert(remote.civilianSkSpook(quiet) === null, '13 ticks to spawn is not yet a flee');
+const far = lairCreep(5, 5, false);
+assert(remote.civilianSkSpook(far) === null, 'a lair outside range 4 does not spook');
+spooked.room.keeperLairs[0].ticksToSpawn = 200;
+const still = remote.civilianSkSpook(spooked);
+assert(still && still.drop === true, 'the flee continues after the lair timer moves out');
+assert(remote.skCoreCivilianAction() === 'flee', 'an invader core sends civilians home');
+
+// The guard is what fills source ids. An adjacent SK with no source count yet stays eligible.
+global.Game.time = 30200;
+global.INTEL.E24N24 = {name: 'E24N24', sk: true};
+assert(remote.skRoomPickable(home, 'E24N24') === true, 'an unscored adjacent SK can still take the first guard');
+
+if (failed) {
+    console.error(failed + ' failed');
+    process.exit(1);
+}
+console.log('sk mining harness ok');

@@ -344,9 +344,9 @@ function pickQueueItem(queue, energyLeft, energyCapacity, opts) {
                 waitingOnEnergy = true;
                 break;
             }
-            // SKAttacker is 4100. Hold at every energy state so cheap remotes
+            // SKAttacker is the 4410 keeper guard. Hold at every energy state so cheap remotes
             // cannot drain the pad. Notify eN includes batteries; usableState
-            // 0/1 rooms with assigned SK never reached 4100 and sat ska0/skn12.
+            // 0/1 rooms with assigned SK never reached the guard cost and sat ska0/skn12.
             // Local SH/hauler/shuttle/defender and next-door miners still spawn.
             if (ENERGY_HOLD_ROLES.has(item.role) && opts.room) {
                 holdForEnergy = true;

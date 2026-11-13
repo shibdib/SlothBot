@@ -952,7 +952,7 @@ function handleRemoteBuilder(room) {
 function handleSkCreeps(room, remoteName) {
     const live = getCreepCount(undefined, 'SKAttacker', remoteName);
     // Missing attacker is the bottleneck for SK/center income: beat drones so
-    // spawn energy can accumulate on the 4100 body instead of cheap remotes.
+    // spawn energy can accumulate on the guard body instead of cheap remotes.
     // Replacement still beats drones so the lead window actually starts.
     const priority = live ? PRIORITIES.hauler : PRIORITIES.hauler - 0.5;
     queueCreepIfNeeded({
@@ -963,6 +963,18 @@ function handleSkCreeps(room, remoteName) {
         destination: remoteName,
         colony: room.name,
     });
+    // Geir spawns a ranged follower with the keeper guard while invaders are up.
+    // Armed hostiles clear hasSkAttackerCoverage, so this cannot wait for that.
+    if (remoteMining.skInvaderWaveActive(remoteName)) {
+        queueCreepIfNeeded({
+            room,
+            role: 'invaderKillerSk',
+            priority: PRIORITIES.hauler,
+            numberNeeded: 1,
+            destination: remoteName,
+            colony: room.name,
+        });
+    }
     if (!hasSkAttackerCoverage(remoteName)) return;
     queueCreepIfNeeded({
         room, role: 'commodityMiner', priority: PRIORITIES.roadBuilder,
@@ -1587,7 +1599,7 @@ function remoteCreepQueue(room) {
             }
             if (!remoteMining.isAllowedSkRoom(room.name, name)) return;
             guarded.add(name);
-            // Cores/towers stay blocked for a TTL — do not spawn the 4100.
+            // Cores/towers stay blocked for a TTL — do not spawn the guard.
             // Invader waves: still queue the attacker so it is ready when dest clears.
             if (remoteMining.remotePersistentBlock(name)) return;
             handleSkCreeps(room, name);

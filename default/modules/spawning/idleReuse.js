@@ -77,7 +77,7 @@ const YIELD_SIZED = {
 // again at claim time if one was listed before its memory changed.
 const DENY = {
     attacker: 1, claimAttacker: 1, defender: 1, longbow: 1, longbowSquad: 1,
-    siegeDuo: 1, SKAttacker: 1, powerAttacker: 1, powerHealer: 1, cleaner: 1,
+    siegeDuo: 1, SKAttacker: 1, invaderKillerSk: 1, powerAttacker: 1, powerHealer: 1, cleaner: 1,
     stationaryHarvester: 1, hubManager: 1, fastFiller: 1, preHauler: 1, reserver: 1, claimer: 1,
     reactorClaimer: 1, powerManager: 1, powerHauler: 1, scout: 1,
     test: 1, testSquad: 1,
