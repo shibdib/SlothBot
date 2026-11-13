@@ -280,6 +280,40 @@ function buildSiegeDuo(gen) {
     return {tough, toughData, attack, work, heal, moveFactor};
 }
 
+function movePair(part) {
+    return BODYPART_COST[part] + BODYPART_COST[MOVE];
+}
+
+// 1:1 MOVE so the assist crosses swamp rooms. Heal, ranged, and attack
+// together: a neighbor rambo has to shoot and trade, not stand as one or the other.
+function ramboDefenderBody(gen) {
+    const energy = gen.energyAmount || 0;
+    let heal = 4;
+    let ranged = 6;
+    let attack = 6;
+    const cost = () => heal * movePair(HEAL) + ranged * movePair(RANGED_ATTACK) + attack * movePair(ATTACK);
+    while (cost() > energy && attack > 2) attack--;
+    while (cost() > energy && ranged > 2) ranged--;
+    while (cost() > energy && heal > 1) heal--;
+    if (cost() > energy) return false;
+    while (heal + ranged + attack < 24 && cost() + movePair(ATTACK) <= energy) attack++;
+    while (heal + ranged + attack < 24 && cost() + movePair(RANGED_ATTACK) <= energy) ranged++;
+    return {heal, attack, rangedAttack: ranged};
+}
+
+// Full MOVE and ranged parts. The picket has to reach an exit and leave again.
+function picketDefenderBody(gen) {
+    const energy = gen.energyAmount || 0;
+    let heal = 2;
+    let ranged = 6;
+    const cost = () => heal * movePair(HEAL) + ranged * movePair(RANGED_ATTACK);
+    while (cost() > energy && ranged > 1) ranged--;
+    while (cost() > energy && heal > 1) heal--;
+    if (cost() > energy || !ranged) return {rangedAttack: 1};
+    while (heal + ranged < 20 && cost() + movePair(RANGED_ATTACK) <= energy) ranged++;
+    return {heal, rangedAttack: ranged};
+}
+
 const builders = {
     attacker(gen) {
         let attack = Math.floor(gen.energyAmount / (BODYPART_COST[ATTACK] + BODYPART_COST[MOVE])) || 1;
@@ -288,6 +322,9 @@ const builders = {
     },
 
     defender(gen) {
+        const misc = gen.creepInfo && gen.creepInfo.misc;
+        if (misc && misc.rambo) return ramboDefenderBody(gen);
+        if (misc && misc.picket) return picketDefenderBody(gen);
         const energy = gen.energyAmount || 0;
         const halfMove = gen.room.level >= 4 || undefined;
         const moveRatio = halfMove ? 0.5 : 1;

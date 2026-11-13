@@ -2998,6 +2998,7 @@ const ROLE_NAME_PREFIX = {
     longbowSquad: 'lsq',
     powerAttacker: 'pAt',
     powerHauler: 'pHa',
+    preHauler: 'ptH',
     powerHealer: 'pHe',
     powerManager: 'pMg',
     reactorClaimer: 'rCl',

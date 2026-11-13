@@ -37,6 +37,7 @@ const {
     sameRoomDetourRooms,
     sameRoomSearchNeedsDetour,
     SAME_ROOM_DETOUR_OPS,
+    considerPortalShortcut,
 } = require('pathRoute');
 
 const {isSquadCreep, wouldEnterDest, posAfterMove, stepInlandOffExit, onExitTile} = require('pathFormation');
@@ -192,6 +193,60 @@ function applyLongDistanceHop(creep, origin, target, options) {
     return hop.pos;
 }
 
+// Optional long-haul overlay. findRoute / routeCache stay the highway walk.
+// A portal is armed only when it cuts the linear room distance and the
+// caller did not already pin a route. Squads never take it.
+function applyPortalShortcut(creep, origin, target, options) {
+    if (!creep || !origin || !target) return null;
+    if (options.flee || options.noPortal || options.squad || options.portal) return null;
+    if (options.route || options.fullRoute || options.claimRoute || options.hopExitDir) return null;
+    const mem = creep.memory;
+    if (mem && (mem.grouped || (mem.squadMembers && mem.squadMembers.length))) return null;
+    if (origin.roomName === target.roomName) return null;
+
+    const plan = considerPortalShortcut(origin.roomName, target.roomName, options);
+    if (!plan) return null;
+
+    const state = ensureShibMove(creep);
+    state.portalShortcut = {
+        room: plan.room,
+        dest: plan.destRoom,
+        final: target.roomName,
+        tick: Game.time,
+    };
+
+    if (!plan.shard && origin.roomName === plan.destRoom) {
+        delete state.portalShortcut;
+        return null;
+    }
+
+    if (origin.roomName === plan.room) {
+        // One visible room, already entered. No portal object means the
+        // intel snapshot is stale — keep the highway walk.
+        const portals = creep.room && creep.room.portals;
+        if (!portals || !portals.length) {
+            delete state.portalShortcut;
+            return null;
+        }
+        options.portal = plan.room;
+        options.portalDestination = plan.destRoom;
+        options.originalDestination = target.roomName;
+        if (mem) mem._portalHop = plan.room;
+        options.route = [origin.roomName];
+        options.maxRooms = 1;
+        delete options.fullRoute;
+        setShibMove(creep, {portalShortcut: state.portalShortcut});
+        return {inRoom: true};
+    }
+
+    const walk = findRoute(origin.roomName, plan.room, options);
+    if (!walk || !walk.length) return null;
+    options.fullRoute = walk.indexOf(origin.roomName) === -1
+        ? [origin.roomName].concat(walk)
+        : walk.slice();
+    return {target: new RoomPosition(25, 25, plan.room)};
+}
+
 const {getPath, cachePath, serializePath} = require('pathPathCache');
 
 const {getMatrix, skAdviseStep, skStepOut, roomIsSkName} = require('pathMatrix');
@@ -210,6 +265,9 @@ const {
     tryStepAround,
     occupantIsLeaving,
     occupantWantsPos,
+    vacatePos,
+    isVacateProtected,
+    workAnchor,
 } = require('pathTraffic');
 
 function shibMove(creep, heading, options = {}, pathOnly = false) {
@@ -280,11 +338,19 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
 
     // Long-distance: walk the findRoute room list one hop at a time so
     // PathFinder is never asked to search more rooms than it is allowed.
+    // A cached portal shortcut can replace that walk when it is shorter.
     if (!pathOnly && !options.flee && !options.portal) {
-        const hopped = applyLongDistanceHop(creep, origin, target, options);
-        if (hopped) {
-            heading = hopped;
-            target = hopped;
+        const via = applyPortalShortcut(creep, origin, target, options);
+        if (via && via.target) {
+            heading = via.target;
+            target = via.target;
+        }
+        if (!options.portal) {
+            const hopped = applyLongDistanceHop(creep, origin, target, options);
+            if (hopped) {
+                heading = hopped;
+                target = hopped;
+            }
         }
     }
 
@@ -420,9 +486,11 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
         } else {
             const keptRoute = pathState && pathState.route;
             const keptFull = pathState && pathState.fullRoute;
+            const keptPortal = pathState && pathState.portalShortcut;
             pathState = setShibMove(creep, {});
             if (keptRoute) pathState.route = keptRoute;
             if (keptFull) pathState.fullRoute = keptFull;
+            if (keptPortal) pathState.portalShortcut = keptPortal;
         }
     } else {
         const prevOff = pathState.pathOptions && pathState.pathOptions.offRoad;
@@ -468,18 +536,34 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
     if (options.tunnel) options.maxOps = 15000;
     if (options.showMatrix) return getMatrix(creep.room.name, creep, options);
 
-    // Portal handling
+    // Portal handling. _portalHop is the room we are walking into; memory.portal
+    // stays the explorer's portal id.
     if (options.portal) {
+        const hopRoom = creep.memory && (creep.memory._portalHop || creep.memory.portal);
         if (creep.room.name === options.portalDestination) {
             heading = new RoomPosition(25, 25, options.originalDestination);
+            target = heading;
             options.portal = undefined;
             options.range = 23;
-        } else if (creep.room.name !== creep.memory.portal) {
+            const state = getShibMove(creep);
+            if (state) delete state.portalShortcut;
+            if (creep.memory) delete creep.memory._portalHop;
+        } else if (creep.room.name !== hopRoom) {
             heading = new RoomPosition(25, 25, options.portal);
+            target = heading;
             options.range = 23;
         } else {
-            heading = creep.room.portals[0];
-            options.range = 0;
+            const portals = creep.room && creep.room.portals;
+            if (portals && portals.length) {
+                heading = portals[0];
+                target = portals[0].pos || heading;
+                options.range = 0;
+            } else {
+                options.portal = undefined;
+                const state = getShibMove(creep);
+                if (state) delete state.portalShortcut;
+                if (creep.memory) delete creep.memory._portalHop;
+            }
         }
     }
 
@@ -1058,23 +1142,25 @@ function creepBumping(creep, pathInfo, options, nextDirection, nextPosition, bum
         return true;
     }
 
-    // 2) Cannot clear: stationary work, squad, immobile, or tow-waiting (pull-swap failed).
-    if (isParkedWorkTile(bumpCreep) ||
-        bumpCreep.memory?.other?.stationary ||
-        (bumpCreep.memory?.grouped && !isHomeRoomYieldingSquad(bumpCreep)) ||
-        isImmobileBlocker(bumpCreep) ||
-        isPullSwapBlocker(bumpCreep) ||
-        !isBumperCandidate(bumpCreep)) {
-        return false;
-    }
+    // Seats and packed quads are never a bump target.
+    if (isVacateProtected(bumpCreep)) return false;
+
+    if (isImmobileBlocker(bumpCreep) || isPullSwapBlocker(bumpCreep)) return false;
 
     const groupedMover = !!creep.memory?.grouped;
+    const worker = !!workAnchor(bumpCreep);
     // Packed/packing squads always shove civilians. longbowSquad is not in
     // PRIORITIES so they default to 10 and would lose to haulers.
-    // Idle waiters always yield; ignoreIds lets them step onto our tile.
-    if (idleBlocker || groupedMover || creepWinsTraffic(creep, bumpCreep)) {
-        const shoved = yieldOccupant(bumpCreep, nextPosition, {ignoreIds: new Set([creep.id])})
-            || tryIdleSwap(creep, bumpCreep, nextDirection);
+    // Idle waiters and lower-priority workers yield. A worker keeps a tile
+    // inside its work range instead of stepping off the job.
+    const canPush = idleBlocker || groupedMover || creepWinsTraffic(creep, bumpCreep);
+    if (canPush && (isBumperCandidate(bumpCreep) || worker || idleBlocker)) {
+        const shoved = vacatePos(nextPosition, {
+            reason: 'want',
+            requester: creep,
+            ignoreIds: new Set([creep.id]),
+            room: creep.room,
+        }) || tryIdleSwap(creep, bumpCreep, nextDirection);
         if (!shoved) return false;
         const bumpMove = getShibMove(bumpCreep);
         if (bumpMove) bumpMove.pathPosTime = 0;

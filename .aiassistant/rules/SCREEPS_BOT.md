@@ -119,6 +119,16 @@ energy (batteries when the fee is steep). That room scales upgraders off inbound
 terminal exists. While any owned room is below RCL 8 and rolling CPU is above 80% of the limit, expansion holds the
 next claim. Unused GCL may convert a 2-source own remote (score penalty vs greenfield).
 
+**Pre-terminal support** is a job, not a role: `Memory._preTerm`. An owned room at RCL 1–6 with no working
+terminal is sponsored by one nearby healthy RCL 7–8 parent (linear distance at most 8, a cached path at
+most 10 crossings, not in `Memory._energyRecovery`, not under siege, not low on energy). That parent
+spawns cross-room haulers into the young room's storage, containers, or workers, and boosted workers when
+it holds surplus carry, build, and move compounds. Haulers and workers pause while `Memory._energyGov` is
+off, rolling CPU is above 90% of the limit, or the bucket is under 5000. A pre-terminal room that is short
+of its tower cap or a rampart gets longbows from that parent while hostiles or a decaying threat are up.
+Haulers, workers, and those guards stop once the terminal is up, and `planFunnelEnergy` feeds the room
+from there.
+
 **How stock is supposed to move**
 
 1. Frontier/outpost keep only what they are using. Extra bars and idle boosts load into the terminal and ship.
@@ -201,6 +211,18 @@ A rampart that has lost more than 50k hits gets one extra rampart on a buildable
 A nuke's blast is repaired to 10M on the impact tile and 5M within range 2, plus decay until impact
 and a margin when nukes stack. Wallers are spawned toward those tiles before impact.
 
+Defenders stand by threat, not by the nearest open rampart. Attack, ranged, heal, and dismantle
+are scored with boosts, then by how close that hostile is to the rampart line and to spawns, storage,
+and towers. Melee takes a range-1 rampart on the highest-scoring breach. Ranged takes the rampart
+that covers the most threat inside range 3 and stays there instead of stepping off. They leave the
+ramparts only when the room has none, or the contact is a low-risk cleanup. A heavy or boosted breach
+that outguns local towers, defenders, and spawns asks the nearest healthy RCL 7–8 neighbor for one
+boosted rambo. That neighbor is skipped while it is in energy recovery, already sending the creep,
+under attack, or out of attack and heal boosts. Hostiles on an exit, or just outside it where towers
+cannot shoot, get one fast picket; a swarm on that edge is left alone. A CLAIM creep within 5 tiles
+of an open or breached controller activates safe mode while a charge is ready and the cooldown is
+clear. A safe-walled controller does not.
+
 ### Combat (Duo & Quad)
 
 Duo and quad units are preferred combat formations.
@@ -265,6 +287,10 @@ expensive operations in frequently called code.
   room. Drops of 300 or less (decay) and 1M or more (a nuke landing) are ignored. `placed` is 1
   after one inner rampart has been queued. Entries older than 20000 ticks are dropped. The hit
   snapshot itself stays on the room heap and is cleared when the hostiles leave.
+- `room.memory._rambo` — `{from, tick}` of the last neighbor rambo request.
+- `room.memory._picketOrder` — exit sweep `{room, x, y, home, hx, hy, until}` copied onto the picket.
+- `creep.memory.picket` — that sweep while the creep is on it. `operation: 'rambo'` is the neighbor
+  assist. `operation: 'picket'` is the fast exit body. `assignedRampart` is the threat-scored station.
 - `room.memory.colonyProfile` — `{role, hull, hostileHops, pressure, launchEligible, forced, tick}`
 - `room.memory.forceRole` — optional sticky override (`core`/`frontier`/`launch`/`outpost`)
 - `Memory._banker.marketHub` — single market-desk room name (a core when any core exists)
@@ -1185,6 +1211,28 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   closest after each transfer. Hub-covered tiles stay with the hub
   manager. Towers, then that pocket, then labs and pads. Room stamps are
   unchanged. `test/hauler-fill-harness.js`.
+- **2026-11-13** — Home defense. Defenders take a rampart by hostile threat
+  (melee on the breach, ranged on the best range-3 cover) instead of the
+  nearest open rampart. An outgunned boosted breach pulls one boosted rambo
+  from the nearest healthy RCL 7–8 neighbor, and does not pull one from a
+  room in energy recovery, without boosts, or that already sent the creep.
+  Exit campers get a picket that holds if the edge is a swarm. A CLAIM creep
+  within 5 of an open controller activates safe mode. `test/home-defense-harness.js`.
+- **2026-11-13** — Pre-terminal support. A healthy RCL 7–8 parent sponsors an
+  owned RCL 1–6 room that has no terminal: cross-room haulers, optional
+  boosted workers, and a longbow while towers are short and hostiles or a
+  decaying threat are present. Haulers and workers pause in energy recovery,
+  while `Memory._energyGov` is off, or when CPU or the bucket is tight. The
+  crew stops once the terminal is up and `planFunnelEnergy` can feed the
+  room. `Memory._preTerm`. `test/pre-terminal-support-harness.js`.
+- **2026-11-13** — Pathing polish. A spawn egg whose exit is blocked recursively
+  vacates the chain (`vacatePos`, depth 4, visited set). Stationary
+  `fastFiller` seats, the `hubManager` hub anchor, and packed squads are
+  not shoved. An upgrader, builder, repairer, or miner that yields steps
+  to a tile still in working range. Long hauls past 8 rooms may walk a
+  cached intel portal when it is not decaying soon and the landing is
+  safe; the route cache itself stays the highway walk.
+  `test/pathing-vacate-push-harness.js`.
 
 ---
 

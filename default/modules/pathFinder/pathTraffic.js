@@ -436,6 +436,334 @@ function tryIdleSwap(mover, blocker, nextDirection) {
     return true;
 }
 
+// Spawn eggs and choke chains. Depth stops a loop; visited stops a cycle
+// when two creeps only have each other's tiles.
+const VACATE_MAX_DEPTH = 4;
+
+const WORK_RANGE = {
+    upgrader: 3,
+    drone: 3,
+    waller: 3,
+    remoteBuilder: 3,
+    stationaryHarvester: 1,
+    remoteHarvester: 1,
+    mineralHarvester: 1,
+    commodityMiner: 1,
+};
+
+function chebyshev(a, b) {
+    if (!a || !b || a.x == null || b.x == null) return Infinity;
+    if (a.roomName && b.roomName && a.roomName !== b.roomName) return Infinity;
+    return Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
+}
+
+function fastFillerSeat(creep) {
+    const mem = creep && creep.memory;
+    if (!mem) return null;
+    if (mem.seat && mem.seat.x != null) return mem.seat;
+    const other = mem.other;
+    if (other && other.seatX != null && other.seatY != null) return {x: other.seatX, y: other.seatY};
+    return null;
+}
+
+/** Stationary fastFiller on its reserved seat. Walking to the seat is not protected. */
+function isFastFillerSeated(creep) {
+    const mem = creep && creep.memory;
+    if (!mem || mem.role !== 'fastFiller' || !creep.pos) return false;
+    const seat = fastFillerSeat(creep);
+    if (seat && creep.pos.x === seat.x && creep.pos.y === seat.y) return true;
+    const plan = creep.room && creep.room.memory && creep.room.memory.plan;
+    const seats = plan && plan.mode === 'fastfill' && plan.anchors && plan.anchors.seats;
+    if (!seats || !seats.length) return false;
+    if (!(mem.inPlace || (mem.other && mem.other.stationary))) return false;
+    for (let i = 0; i < seats.length; i++) {
+        const s = seats[i];
+        if (s && creep.pos.x === s.x && creep.pos.y === s.y) return true;
+    }
+    return false;
+}
+
+/** 0-MOVE hub manager standing on the hub anchor. */
+function isHubManagerSeated(creep) {
+    const mem = creep && creep.memory;
+    if (!mem || mem.role !== 'hubManager' || !creep.pos) return false;
+    const hub = creep.room && creep.room.hub;
+    if (hub && hub.x != null && hub.y != null) {
+        return creep.pos.x === hub.x && creep.pos.y === hub.y;
+    }
+    return !!(mem.inPlace || (mem.other && mem.other.stationary));
+}
+
+/** Packed squad member. A forming wave parked at home still yields. */
+function isPackedSquad(creep) {
+    const mem = creep && creep.memory;
+    if (!mem || !mem.grouped) return false;
+    return !isHomeRoomYieldingSquad(creep);
+}
+
+function isVacateProtected(creep) {
+    return isFastFillerSeated(creep) || isHubManagerSeated(creep) || isPackedSquad(creep);
+}
+
+function isMilitaryCreep(creep) {
+    const mem = creep && creep.memory;
+    if (!mem) return false;
+    if (mem.military || mem.operation) return true;
+    return typeof COMBAT_ROLES !== 'undefined' && COMBAT_ROLES.includes(mem.role);
+}
+
+/**
+ * Working tile this creep should keep. Upgraders and builders use range 3;
+ * miners use range 1 of the source. Null when the creep has no anchor.
+ */
+function workAnchor(creep) {
+    const mem = creep && creep.memory;
+    if (!mem) return null;
+    const role = mem.role;
+    if (role === 'upgrader' || mem.task === 'upgrade') {
+        const controller = creep.room && creep.room.controller;
+        if (controller && controller.pos) return {pos: controller.pos, range: 3};
+        return null;
+    }
+    if (role === 'stationaryHarvester' || role === 'remoteHarvester'
+        || role === 'mineralHarvester' || role === 'commodityMiner') {
+        const id = mem.assignment || mem.source || (mem.other && mem.other.source);
+        const src = id && typeof Game !== 'undefined' && Game.getObjectById && Game.getObjectById(id);
+        if (src && src.pos) return {pos: src.pos, range: 1};
+        return null;
+    }
+    const ranged = WORK_RANGE[role] === 3
+        || mem.task === 'build' || mem.task === 'repair' || mem.task === 'waller';
+    if (!ranged) return null;
+    const id = mem.constructionSite || mem.target || mem.repairTarget;
+    const obj = id && typeof Game !== 'undefined' && Game.getObjectById && Game.getObjectById(id);
+    if (obj && obj.pos) return {pos: obj.pos, range: 3};
+    return null;
+}
+
+function canVacate(creep, reason, requester) {
+    if (!creep || !creep.my || creep.spawning) return false;
+    if (isVacateProtected(creep)) return false;
+    if (!creep.className && creep.fatigue > 0) return false;
+    if (typeof creep.hasActiveBodyparts === 'function' && !creep.hasActiveBodyparts(MOVE)) return false;
+    if (reason === 'spawn') return true;
+    if (reason === 'choke') return !isMilitaryCreep(creep);
+    if (isIdleWaiting(creep)) return true;
+    if (requester && creepWinsTraffic(requester, creep)) return true;
+    if (!requester && workAnchor(creep)) return true;
+    return false;
+}
+
+function tileTerrainOk(pos) {
+    if (!pos) return false;
+    if (pos.isExit && pos.isExit()) return false;
+    if (pos.checkForWall && pos.checkForWall()) return false;
+    if (pos.checkForObstacleStructure && pos.checkForObstacleStructure()) return false;
+    if (pos.checkIfOutOfBounds && pos.checkIfOutOfBounds()) return false;
+    return true;
+}
+
+function vacateClaimKey(pos) {
+    return pos.x + ',' + pos.y + ',' + pos.roomName;
+}
+
+function scoreVacateTile(pos, creep, contestedPos, anchor, requester) {
+    let score = scoreYieldTile(pos, contestedPos, creep);
+    if (anchor) {
+        const dist = chebyshev(pos, anchor.pos);
+        if (dist <= anchor.range) score += 50 + (anchor.range - dist) * 5;
+        else score -= 80;
+    }
+    if (requester && requester.pos && pos.x === requester.pos.x && pos.y === requester.pos.y
+        && pos.roomName === requester.pos.roomName) {
+        score -= 40;
+    }
+    return score;
+}
+
+function pickBestVacate(creep, tiles, contestedPos, anchor, requester) {
+    let best = null;
+    let bestScore = -Infinity;
+    for (let i = 0; i < tiles.length; i++) {
+        const score = scoreVacateTile(tiles[i].pos, creep, contestedPos, anchor, requester);
+        if (score > bestScore) {
+            bestScore = score;
+            best = tiles[i];
+        }
+    }
+    return best;
+}
+
+function findVacateDirection(creep, contestedPos, options) {
+    const ignoreIds = options.ignoreIds;
+    const claimed = options.claimed;
+    const forbidden = options.forbidden;
+    const anchor = workAnchor(creep);
+    const requester = options.requester;
+    const room = creep.room;
+    const free = [];
+    const blocked = [];
+
+    for (let dir = 1; dir <= 8; dir++) {
+        const pos = creep.pos.getAdjacentPosition(dir);
+        if (!pos || !tileTerrainOk(pos)) continue;
+        const key = vacateClaimKey(pos);
+        if (claimed && claimed.has(key)) continue;
+        if (forbidden && forbidden.has(key)) continue;
+        const occupant = room && findOccupyingCreep(room, pos, creep.id);
+        if (occupant && occupant.id !== creep.id
+            && !(ignoreIds && ignoreIds.has(occupant.id))
+            && !occupantIsLeaving(occupant, pos, creep)) {
+            blocked.push({dir, pos, occupant});
+            continue;
+        }
+        free.push({dir, pos});
+    }
+
+    const inRange = (tiles) => {
+        if (!anchor) return tiles;
+        const kept = [];
+        for (let i = 0; i < tiles.length; i++) {
+            if (chebyshev(tiles[i].pos, anchor.pos) <= anchor.range) kept.push(tiles[i]);
+        }
+        return kept;
+    };
+
+    const preferFree = anchor ? inRange(free) : free;
+    if (preferFree.length) {
+        const best = pickBestVacate(creep, preferFree, contestedPos, anchor, requester);
+        if (best && claimed) claimed.add(vacateClaimKey(best.pos));
+        return best && best.dir;
+    }
+
+    let preferBlocked = anchor ? inRange(blocked) : blocked;
+    if (!preferBlocked.length) {
+        if (anchor && (options.reason === 'want')) return null;
+        preferBlocked = blocked;
+    }
+    preferBlocked.sort((a, b) =>
+        scoreVacateTile(b.pos, creep, contestedPos, anchor, requester)
+        - scoreVacateTile(a.pos, creep, contestedPos, anchor, requester));
+
+    for (let i = 0; i < preferBlocked.length; i++) {
+        const tile = preferBlocked[i];
+        const cleared = vacatePos(tile.pos, {
+            depth: (options.depth || 0) + 1,
+            maxDepth: options.maxDepth,
+            visited: options.visited,
+            claimed,
+            ignoreIds,
+            forbidden,
+            reason: 'choke',
+            requester: creep,
+            room,
+        });
+        if (!cleared) continue;
+        if (claimed) claimed.add(vacateClaimKey(tile.pos));
+        return tile.dir;
+    }
+    return null;
+}
+
+/**
+ * Push the occupant of `pos` onto another tile, recursively clearing that
+ * tile first. Refuses fastFiller seats, the hub manager anchor, and packed
+ * squads. `options.reason` is `spawn`, `choke`, or `want`.
+ * @returns {boolean} true when the tile is clear or its occupant stepped off
+ */
+function vacatePos(pos, options = {}) {
+    if (!pos) return false;
+    const depth = options.depth || 0;
+    const maxDepth = options.maxDepth != null ? options.maxDepth : VACATE_MAX_DEPTH;
+    if (depth > maxDepth) return false;
+    const room = options.room || (typeof Game !== 'undefined' && Game.rooms && Game.rooms[pos.roomName]);
+    if (!room) return false;
+    const occupant = findOccupyingCreep(room, pos, options.ignoreId);
+    if (!occupant) return true;
+    if (options.ignoreIds && options.ignoreIds.has(occupant.id)) return true;
+    if (occupantIsLeaving(occupant, pos, options.requester)) return true;
+
+    const visited = options.visited || (options.visited = new Set());
+    if (visited.has(occupant.id)) return false;
+    const reason = options.reason || 'want';
+    if (!canVacate(occupant, reason, options.requester)) return false;
+
+    const traffic = roomTraffic(room);
+    const claimed = options.claimed || (traffic && traffic.claimed);
+    visited.add(occupant.id);
+    const dir = findVacateDirection(occupant, pos, {
+        depth,
+        maxDepth,
+        visited,
+        claimed,
+        ignoreIds: options.ignoreIds,
+        forbidden: options.forbidden,
+        reason,
+        requester: options.requester,
+        room,
+    });
+    if (!dir) return false;
+    const moved = occupant.move(dir);
+    if (moved !== OK && moved !== ERR_TIRED) return false;
+    markMoveBlocked(occupant);
+    if (typeof occupant.say === 'function' && typeof ICONS !== 'undefined' && ICONS && ICONS.traffic) {
+        occupant.say(ICONS.traffic, true);
+    }
+    if (options.ignoreIds) options.ignoreIds.add(occupant.id);
+    return true;
+}
+
+const SPAWN_EXIT_DIRS = [TOP, TOP_RIGHT, RIGHT, BOTTOM_RIGHT, BOTTOM, BOTTOM_LEFT, LEFT, TOP_LEFT];
+
+function spawnExitTiles(spawn) {
+    const spawning = spawn && spawn.spawning;
+    const dirs = spawning && spawning.directions && spawning.directions.length
+        ? spawning.directions
+        : SPAWN_EXIT_DIRS;
+    const tiles = [];
+    for (let i = 0; i < dirs.length; i++) {
+        const pos = spawn.pos && spawn.pos.getAdjacentPosition(dirs[i]);
+        if (!pos || !tileTerrainOk(pos)) continue;
+        tiles.push(pos);
+    }
+    return tiles;
+}
+
+/**
+ * Last tick of an egg: if every spawn direction is occupied, push that
+ * chain off the exit. Earlier ticks are left alone so a passing creep
+ * is not shoved for the whole spawn time.
+ */
+function vacateSpawnExits(room) {
+    if (!room) return false;
+    const spawns = room.spawns;
+    if (!spawns || !spawns.length) return false;
+    let moved = false;
+    for (let i = 0; i < spawns.length; i++) {
+        const spawn = spawns[i];
+        if (!spawn || !spawn.pos || !spawn.spawning) continue;
+        if (spawn.my === false) continue;
+        const remain = spawn.spawning.remainingTime;
+        if (!(remain <= 1)) continue;
+        const tiles = spawnExitTiles(spawn);
+        let open = false;
+        for (let t = 0; t < tiles.length; t++) {
+            if (!findOccupyingCreep(room, tiles[t])) {
+                open = true;
+                break;
+            }
+        }
+        if (open) continue;
+        for (let t = 0; t < tiles.length; t++) {
+            if (vacatePos(tiles[t], {reason: 'spawn', room})) {
+                moved = true;
+                break;
+            }
+        }
+    }
+    return moved;
+}
+
 /** One adjacent step around `blockedPos` toward `heading`. Clears the cached path. */
 function tryStepAround(creep, blockedPos, heading) {
     if (!creep || !creep.pos) return false;
@@ -496,4 +824,10 @@ module.exports = {
     isOccupancyWallCreep,
     occupantIsLeaving,
     occupantWantsPos,
+    vacatePos,
+    vacateSpawnExits,
+    isVacateProtected,
+    workAnchor,
+    canVacate,
+    VACATE_MAX_DEPTH,
 };
