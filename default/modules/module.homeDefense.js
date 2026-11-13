@@ -1,0 +1,658 @@
+/*
+ * Copyright for Bob "Shibdib" Sardinia - See license file for more information,(c) 2023.
+ *
+ * Home-defense decisions: where a defender stands, when a neighbor sends a
+ * rambo, when an exit camper is worth a picket, and when a CLAIM creep
+ * should open safe mode. The math does not touch Game. Live wrappers below
+ * read the room only when a creep or the defense manager asks.
+ */
+
+'use strict';
+
+const CLAIM_DANGER_RANGE = 5;
+const RAMPART_SAFE_HITS = 50000;
+const RAMPART_BREACH_HITS = 10000;
+const NEIGHBOR_RAMBO_RANGE = 5;
+const SWARM_COUNT = 3;
+const BOOST_STOCK = 450;
+const STAY_RATIO = 0.9;
+
+const ATTACK_MULT = {UH: 2, UH2O: 3, XUH2O: 4};
+const RANGED_MULT = {KO: 2, KHO2: 3, XKHO2: 4};
+const HEAL_MULT = {LO: 2, LHO2: 3, XLHO2: 4};
+const DISMANTLE_MULT = {ZH: 2, ZH2O: 3, XZH2O: 4};
+
+const ATTACK_PART = 'attack';
+const RANGED_PART = 'ranged_attack';
+const HEAL_PART = 'heal';
+const WORK_PART = 'work';
+const CLAIM_PART = 'claim';
+
+function chebyshev(a, b) {
+    if (!a || !b || a.x == null || b.x == null) return Infinity;
+    return Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
+}
+
+function multOf(table, boost, given) {
+    if (given > 1) return given;
+    if (!boost) return 1;
+    return table[boost] || 1;
+}
+
+function combatThreat(hostile) {
+    const h = hostile || {};
+    let attack = 0;
+    let ranged = 0;
+    let heal = 0;
+    let work = 0;
+    let claim = 0;
+    let dps = 0;
+    let dismantle = 0;
+    let healPower = 0;
+    let boosted = !!h.boosted;
+
+    if (h.parts && h.parts.length) {
+        for (let i = 0; i < h.parts.length; i++) {
+            const part = h.parts[i];
+            if (!part || part.hits === 0) continue;
+            const type = part.type;
+            const boost = part.boost;
+            if (boost) boosted = true;
+            if (type === ATTACK_PART || type === 'ATTACK') {
+                attack++;
+                dps += 30 * multOf(ATTACK_MULT, boost, 0);
+            } else if (type === RANGED_PART || type === 'RANGED_ATTACK') {
+                ranged++;
+                dps += 10 * multOf(RANGED_MULT, boost, 0);
+            } else if (type === HEAL_PART || type === 'HEAL') {
+                heal++;
+                healPower += 12 * multOf(HEAL_MULT, boost, 0);
+            } else if (type === WORK_PART || type === 'WORK') {
+                work++;
+                dismantle += 50 * multOf(DISMANTLE_MULT, boost, 0);
+            } else if (type === CLAIM_PART || type === 'CLAIM') {
+                claim++;
+            }
+        }
+    } else {
+        attack = h.attack || 0;
+        ranged = h.ranged || 0;
+        heal = h.heal || 0;
+        work = h.work || 0;
+        claim = h.claim || 0;
+        const ab = h.attackBoost > 1 ? h.attackBoost : 1;
+        const rb = h.rangedBoost > 1 ? h.rangedBoost : 1;
+        const hb = h.healBoost > 1 ? h.healBoost : 1;
+        const wb = h.workBoost > 1 ? h.workBoost : 1;
+        if (ab > 1 || rb > 1 || hb > 1 || wb > 1) boosted = true;
+        dps = attack * 30 * ab + ranged * 10 * rb;
+        dismantle = work * 50 * wb;
+        healPower = heal * 12 * hb;
+    }
+
+    return {
+        id: h.id,
+        x: h.x,
+        y: h.y,
+        room: h.room,
+        attack, ranged, heal, work, claim,
+        dps, dismantle, healPower, boosted,
+    };
+}
+
+function proximityBonus(hostile, ramparts, cores) {
+    let bestRamp = Infinity;
+    let bestCore = Infinity;
+    const list = ramparts || [];
+    for (let i = 0; i < list.length; i++) {
+        const d = chebyshev(hostile, list[i]);
+        if (d < bestRamp) bestRamp = d;
+    }
+    const spots = cores || [];
+    for (let i = 0; i < spots.length; i++) {
+        const d = chebyshev(hostile, spots[i]);
+        if (d < bestCore) bestCore = d;
+    }
+    let bonus = 0;
+    if (bestCore <= 3) bonus += 900;
+    else if (bestCore <= 6) bonus += 500;
+    else if (bestCore <= 10) bonus += 200;
+    if (bestRamp <= 1) bonus += 700;
+    else if (bestRamp <= 3) bonus += 350;
+    else if (bestRamp < Infinity) bonus += Math.max(0, 120 - bestRamp * 8);
+    return bonus;
+}
+
+function scoreHostile(hostile, ramparts, cores) {
+    const base = hostile && hostile._scored ? hostile : combatThreat(hostile);
+    const proximity = proximityBonus(base, ramparts, cores);
+    let threat = base.dps + base.dismantle + base.healPower * 0.5 + proximity;
+    if (base.boosted && (base.attack || base.ranged || base.work)) threat += 200;
+    return {
+        id: base.id,
+        x: base.x,
+        y: base.y,
+        room: base.room,
+        attack: base.attack,
+        ranged: base.ranged,
+        heal: base.heal,
+        work: base.work,
+        claim: base.claim,
+        dps: base.dps,
+        dismantle: base.dismantle,
+        healPower: base.healPower,
+        boosted: base.boosted,
+        proximity,
+        threat,
+        _scored: true,
+    };
+}
+
+function scoreAll(hostiles, ramparts, cores) {
+    const out = [];
+    const list = hostiles || [];
+    for (let i = 0; i < list.length; i++) out.push(scoreHostile(list[i], ramparts, cores));
+    out.sort((a, b) => b.threat - a.threat || (a.id < b.id ? -1 : 1));
+    return out;
+}
+
+function lowRiskCleanup(scored) {
+    if (!scored.length) return false;
+    for (let i = 0; i < scored.length; i++) {
+        const h = scored[i];
+        if (h.boosted && (h.attack || h.ranged || h.work)) return false;
+        if (h.ranged > 0 || h.work > 0 || h.attack > 1) return false;
+        if (h.attack === 1 && h.proximity >= 200) return false;
+    }
+    return true;
+}
+
+function rampartById(ramparts, id) {
+    if (!id) return null;
+    for (let i = 0; i < ramparts.length; i++) {
+        if (ramparts[i].id === id) return ramparts[i];
+    }
+    return null;
+}
+
+function freeRamparts(ramparts, defender) {
+    const out = [];
+    for (let i = 0; i < ramparts.length; i++) {
+        const rampart = ramparts[i];
+        if (rampart.assignedTo && rampart.assignedTo !== defender.id) continue;
+        out.push(rampart);
+    }
+    return out;
+}
+
+function meleeStation(defender, ramparts, scored) {
+    const free = freeRamparts(ramparts, defender);
+    if (!free.length) return null;
+    let focus = scored[0];
+    for (let i = 0; i < scored.length; i++) {
+        const hostile = scored[i];
+        if (hostile.attack || hostile.ranged || hostile.work || hostile.heal) {
+            focus = hostile;
+            break;
+        }
+    }
+    const current = rampartById(free, defender.rampartId);
+    if (current && chebyshev(current, focus) <= 1) return current;
+    const inRange = [];
+    for (let i = 0; i < free.length; i++) {
+        if (chebyshev(free[i], focus) <= 1) inRange.push(free[i]);
+    }
+    const sortNear = (list) => {
+        list.sort((a, b) => {
+            const da = (a.x - focus.x) * (a.x - focus.x) + (a.y - focus.y) * (a.y - focus.y);
+            const db = (b.x - focus.x) * (b.x - focus.x) + (b.y - focus.y) * (b.y - focus.y);
+            if (da !== db) return da - db;
+            const oa = a.open === false ? 1 : 0;
+            const ob = b.open === false ? 1 : 0;
+            if (oa !== ob) return oa - ob;
+            return a.id < b.id ? -1 : 1;
+        });
+    };
+    if (inRange.length) {
+        sortNear(inRange);
+        return inRange[0];
+    }
+    // No tile is in melee range of the breach. Stand on the rampart closest
+    // to that hostile, not on a weaker creep that happens to be touching one.
+    free.sort((a, b) => chebyshev(a, focus) - chebyshev(b, focus) || (a.id < b.id ? -1 : 1));
+    return free[0];
+}
+
+function coverOf(rampart, scored) {
+    let score = 0;
+    let n = 0;
+    for (let i = 0; i < scored.length; i++) {
+        const hostile = scored[i];
+        const dist = chebyshev(rampart, hostile);
+        if (dist < 1 || dist > 3) continue;
+        n++;
+        const meleeOnly = hostile.attack > 0 && !hostile.ranged;
+        let weight = 1;
+        if (meleeOnly) {
+            if (dist === 3) weight = 1.2;
+            else if (dist === 2) weight = 1.05;
+            else weight = 0.75;
+        } else if (dist <= 2) {
+            weight = 1.1;
+        }
+        score += hostile.threat * weight;
+    }
+    score += n * 40;
+    return {score, n};
+}
+
+function rangedStation(defender, ramparts, scored) {
+    const free = freeRamparts(ramparts, defender);
+    if (!free.length) return null;
+    const focus = scored[0];
+    let best = null;
+    let bestScore = -1;
+    let bestN = -1;
+    const rows = [];
+    for (let i = 0; i < free.length; i++) {
+        const cover = coverOf(free[i], scored);
+        const row = {rampart: free[i], score: cover.score, n: cover.n};
+        rows.push(row);
+        if (cover.score > bestScore || (cover.score === bestScore && cover.n > bestN)) {
+            best = row;
+            bestScore = cover.score;
+            bestN = cover.n;
+        }
+    }
+    const current = rampartById(free, defender.rampartId);
+    if (current) {
+        let cur = null;
+        for (let i = 0; i < rows.length; i++) {
+            if (rows[i].rampart.id === current.id) cur = rows[i];
+        }
+        if (cur && cur.n > 0 && best && cur.score >= best.score * STAY_RATIO) return current;
+    }
+    if (best && best.n > 0) {
+        const tied = [];
+        for (let i = 0; i < rows.length; i++) {
+            if (rows[i].n > 0 && rows[i].score >= best.score - 0.01) tied.push(rows[i].rampart);
+        }
+        tied.sort((a, b) => chebyshev(a, focus) - chebyshev(b, focus) || (a.id < b.id ? -1 : 1));
+        return tied[0];
+    }
+    free.sort((a, b) => chebyshev(a, focus) - chebyshev(b, focus) || (a.id < b.id ? -1 : 1));
+    return free[0];
+}
+
+/**
+ * Melee stands on a range-1 rampart of the highest-threat breach.
+ * Ranged stands where range 3 covers the most threat, and stays put when
+ * the rampart they are on is already close to that.
+ * stepOut is only for a room with no ramparts, or a cleanup that cannot hurt
+ * a defender who leaves the wall.
+ */
+function selectRampartStation(defender, ramparts, hostiles, options) {
+    const who = defender || {};
+    const walls = ramparts || [];
+    const opts = options || {};
+    const cores = opts.cores || [];
+    const scored = scoreAll(hostiles, walls, cores);
+    if (!scored.length) return {rampartId: null, stepOut: false, reason: 'quiet'};
+    if (!walls.length) return {rampartId: null, stepOut: true, reason: 'no-rampart'};
+    if (lowRiskCleanup(scored)) return {rampartId: null, stepOut: true, reason: 'low-risk'};
+
+    const melee = (who.attack > 0) && !(who.ranged > 0);
+    const pick = melee ? meleeStation(who, walls, scored) : rangedStation(who, walls, scored);
+    if (!pick) return {rampartId: null, stepOut: false, reason: 'no-stand'};
+    return {
+        rampartId: pick.id,
+        stepOut: false,
+        reason: melee ? 'melee' : 'ranged',
+    };
+}
+
+function neighborUsable(neighbor) {
+    if (!neighbor) return false;
+    const rcl = neighbor.rcl || 0;
+    if (rcl < 7 || rcl > 8) return false;
+    if (neighbor.underAttack) return false;
+    if (neighbor.energyRecovery) return false;
+    if (!neighbor.boostsReady) return false;
+    if (neighbor.hasSpawn === false) return false;
+    if (!(neighbor.distance <= NEIGHBOR_RAMBO_RANGE)) return false;
+    return true;
+}
+
+/**
+ * One boosted defender from the nearest healthy RCL 7–8 room.
+ * A room that can still win, a rambo already on the way, recovery, or a
+ * missing attack/heal boost does not send one.
+ */
+function neighborRamboPlan(situation) {
+    const view = situation || {};
+    const incoming = (view.incomingDps || 0) + (view.incomingHeal || 0);
+    const local = (view.localDps || 0) + (view.localHeal || 0) + (view.towerPower || 0);
+    const outgunned = incoming > local || !!view.spawnsPressured;
+    const crisis = !!view.heavy || !!view.boostedBreach;
+    if (!crisis || !outgunned) return {dispatch: false, reason: 'healthy'};
+    if (view.alreadyHandled) return {dispatch: false, reason: 'handled'};
+
+    const neighbors = view.neighbors || [];
+    const usable = [];
+    for (let i = 0; i < neighbors.length; i++) {
+        if (neighborUsable(neighbors[i])) usable.push(neighbors[i]);
+    }
+    usable.sort((a, b) => a.distance - b.distance || b.rcl - a.rcl || (a.name < b.name ? -1 : 1));
+    if (usable.length) return {dispatch: true, from: usable[0].name, reason: 'outgunned'};
+
+    const band = [];
+    for (let i = 0; i < neighbors.length; i++) {
+        const n = neighbors[i];
+        const rcl = n.rcl || 0;
+        if (rcl < 7 || rcl > 8 || n.underAttack || n.hasSpawn === false) continue;
+        if (!(n.distance <= NEIGHBOR_RAMBO_RANGE)) continue;
+        band.push(n);
+    }
+    for (let i = 0; i < band.length; i++) {
+        if (band[i].energyRecovery) return {dispatch: false, reason: 'recovery'};
+    }
+    for (let i = 0; i < band.length; i++) {
+        if (!band[i].boostsReady) return {dispatch: false, reason: 'no_boost'};
+    }
+    return {dispatch: false, reason: 'no_neighbor'};
+}
+
+function exitTile(contact) {
+    if (contact.exitX != null && contact.exitY != null) return {x: contact.exitX, y: contact.exitY};
+    return {x: contact.x, y: contact.y};
+}
+
+function exitSide(tile) {
+    if (tile.y <= 1) return 'n';
+    if (tile.y >= 48) return 's';
+    if (tile.x <= 1) return 'w';
+    if (tile.x >= 48) return 'e';
+    return 'in';
+}
+
+function isExitCamper(contact) {
+    if (!contact) return false;
+    if (!(contact.attack || contact.ranged || contact.heal || contact.work)) return false;
+    if (contact.outside) return true;
+    return contact.x === 0 || contact.x === 49 || contact.y === 0 || contact.y === 49;
+}
+
+function camperPower(contact) {
+    if (contact.power > 0) return contact.power;
+    return (contact.attack || 0) * 30 + (contact.ranged || 0) * 10
+        + (contact.heal || 0) * 12 + (contact.work || 0) * 50;
+}
+
+function groupIsSwarm(group) {
+    if (group.list.length >= SWARM_COUNT) return true;
+    if (group.boosted >= 2) return true;
+    if (group.power >= 800) return true;
+    return false;
+}
+
+function holdTile(tile, home) {
+    let x = tile.x;
+    let y = tile.y;
+    if (y <= 1) y = 3;
+    else if (y >= 48) y = 46;
+    if (x <= 1) x = 3;
+    else if (x >= 48) x = 46;
+    if (x < 2) x = 2;
+    if (x > 47) x = 47;
+    if (y < 2) y = 2;
+    if (y > 47) y = 47;
+    return {x, y, room: home};
+}
+
+/**
+ * Campers are hostiles on an exit tile, or just outside it (outside: true).
+ * A swarm on that edge is not a picket job. A quieter edge still is.
+ */
+function exitCampPlan(home, contacts, options) {
+    const list = contacts || [];
+    const opts = options || {};
+    const groups = Object.create(null);
+    const campers = [];
+    for (let i = 0; i < list.length; i++) {
+        const contact = list[i];
+        if (!isExitCamper(contact)) continue;
+        campers.push(contact);
+        const tile = exitTile(contact);
+        const side = exitSide(tile);
+        if (side === 'in') continue;
+        let group = groups[side];
+        if (!group) {
+            group = groups[side] = {side, list: [], power: 0, boosted: 0, tile};
+        }
+        group.list.push(contact);
+        group.power += camperPower(contact);
+        if (contact.boosted) group.boosted++;
+    }
+    const open = [];
+    let sawSwarm = false;
+    for (const side in groups) {
+        const group = groups[side];
+        if (groupIsSwarm(group)) {
+            sawSwarm = true;
+            continue;
+        }
+        open.push(group);
+    }
+    if (!open.length) {
+        return {deploy: false, reason: sawSwarm ? 'swarm' : 'none', campers};
+    }
+    open.sort((a, b) => a.power - b.power || (a.side < b.side ? -1 : 1));
+    const pick = open[0];
+    const target = pick.list[0];
+    const tile = exitTile(target);
+    const plan = {
+        deploy: true,
+        reason: 'camper',
+        exit: {x: tile.x, y: tile.y, room: home},
+        hold: holdTile(tile, home),
+        target: {id: target.id, room: target.room || home, x: target.x, y: target.y},
+        campers: pick.list,
+    };
+    if (opts.homeBusy) {
+        plan.deploy = false;
+        plan.reason = 'home_busy';
+    }
+    return plan;
+}
+
+function defenderPower(defender) {
+    if (!defender) return 0;
+    if (defender.power > 0) return defender.power;
+    return (defender.attack || 0) * 30 + (defender.ranged || 0) * 10 + (defender.heal || 0) * 12;
+}
+
+/**
+ * Sweep a single edge. Hold inside the room when the campers outgun the
+ * picket or a melee body would have to walk into ranged fire.
+ */
+function picketOrder(defender, campers, order) {
+    const list = [];
+    const raw = campers || [];
+    for (let i = 0; i < raw.length; i++) {
+        if (isExitCamper(raw[i]) || raw[i].attack || raw[i].ranged || raw[i].work) list.push(raw[i]);
+    }
+    if (!list.length) return {action: 'clear', reason: 'clear'};
+    let power = 0;
+    let boosted = 0;
+    let theyShoot = false;
+    for (let i = 0; i < list.length; i++) {
+        power += camperPower(list[i]);
+        if (list[i].boosted) boosted++;
+        if (list[i].ranged || list[i].attack) theyShoot = true;
+    }
+    const mine = defenderPower(defender);
+    const hold = order && order.hx != null
+        ? {x: order.hx, y: order.hy, room: order.home || (defender && defender.room)}
+        : holdTile(exitTile(list[0]), order && order.home);
+    const swarm = list.length >= SWARM_COUNT || boosted >= 2 || power >= 800 || power > mine * 1.25;
+    const meleeIntoRanged = defender && !(defender.ranged > 0) && list.some(c => c.ranged) && power >= mine;
+    if (swarm || meleeIntoRanged || !theyShoot && power > mine * 1.25) {
+        return {action: 'hold', reason: 'swarm', x: hold.x, y: hold.y, room: hold.room};
+    }
+    let target = list[0];
+    for (let i = 1; i < list.length; i++) {
+        if (camperPower(list[i]) > camperPower(target)) target = list[i];
+    }
+    return {
+        action: 'sweep',
+        reason: 'clear',
+        id: target.id,
+        room: target.room || (order && order.room),
+        x: target.x,
+        y: target.y,
+        range: defender && defender.ranged > 0 ? 3 : 1,
+    };
+}
+
+/**
+ * A CLAIM creep inside danger range of an open or breached controller spends
+ * a charge. A safe-walled controller, a creep with no CLAIM, an empty
+ * wallet, or a cooldown does not.
+ */
+function claimSafeModeDecision(view) {
+    const v = view || {};
+    if (v.safeMode) return {activate: false, reason: 'active'};
+    if (!(v.safeModeAvailable > 0)) return {activate: false, reason: 'no_charges'};
+    if (v.safeModeCooldown > 0) return {activate: false, reason: 'cooldown'};
+    if (!((v.claimParts || 0) > 0 || v.claim)) return {activate: false, reason: 'no_claim'};
+    if (!(v.claimRange <= CLAIM_DANGER_RANGE)) return {activate: false, reason: 'far'};
+    if (v.walled && !v.breached) return {activate: false, reason: 'walled'};
+    if (!v.exposed && !v.breached) return {activate: false, reason: 'sealed'};
+    return {activate: true, reason: 'claim'};
+}
+
+function controllerGuardState(hits, openAdjacent, claimRange) {
+    const safe = hits >= RAMPART_SAFE_HITS;
+    const broken = !(hits >= RAMPART_BREACH_HITS);
+    if (broken) return {exposed: true, breached: true, walled: false};
+    if (claimRange <= 1) return {exposed: true, breached: true, walled: false};
+    if (safe && !openAdjacent) return {exposed: false, breached: false, walled: true};
+    return {exposed: true, breached: true, walled: false};
+}
+
+function partCounts(creep) {
+    let attack = 0;
+    let ranged = 0;
+    const body = creep && creep.body;
+    if (!body) return {attack, ranged};
+    const attackName = typeof ATTACK !== 'undefined' ? ATTACK : ATTACK_PART;
+    const rangedName = typeof RANGED_ATTACK !== 'undefined' ? RANGED_ATTACK : RANGED_PART;
+    for (let i = 0; i < body.length; i++) {
+        const part = body[i];
+        if (!part || part.hits === 0) continue;
+        if (part.type === attackName) attack++;
+        else if (part.type === rangedName) ranged++;
+    }
+    return {attack, ranged};
+}
+
+function standableRampart(rampart, creep) {
+    if (!rampart || !(rampart.hits > 0) || !rampart.pos) return false;
+    if (rampart.pos.checkForObstacleStructure && rampart.pos.checkForObstacleStructure()) return false;
+    const occ = rampart.pos.checkForCreep && rampart.pos.checkForCreep();
+    if (occ && occ.id !== creep.id) return false;
+    return true;
+}
+
+function coreSpots(room) {
+    const out = [];
+    const add = (obj) => {
+        if (obj && obj.pos) out.push({x: obj.pos.x, y: obj.pos.y});
+    };
+    add(room.controller);
+    add(room.storage);
+    add(room.terminal);
+    const spawns = room.spawns || [];
+    for (let i = 0; i < spawns.length; i++) add(spawns[i]);
+    const towers = room.towers || [];
+    for (let i = 0; i < towers.length; i++) add(towers[i]);
+    return out;
+}
+
+/**
+ * Live station for a defender. Returns null when there is nothing to station
+ * against, so idle creeps keep the old nearest-rampart fallback.
+ */
+function stationForCreep(creep) {
+    if (!creep || !creep.room || !creep.pos) return null;
+    const room = creep.room;
+    const hostiles = room.hostileCreeps || [];
+    if (!hostiles.length) return null;
+    const raw = [];
+    for (let i = 0; i < hostiles.length; i++) {
+        const hostile = hostiles[i];
+        if (!hostile || !hostile.pos) continue;
+        raw.push({
+            id: hostile.id,
+            x: hostile.pos.x,
+            y: hostile.pos.y,
+            parts: hostile.body,
+        });
+    }
+    if (!raw.length) return null;
+
+    const src = room.ramparts && room.ramparts.length ? room.ramparts : [];
+    const ramparts = [];
+    const taken = Object.create(null);
+    const mine = room.myCreeps || [];
+    for (let i = 0; i < mine.length; i++) {
+        const other = mine[i];
+        if (!other || other.id === creep.id || !other.memory || !other.memory.assignedRampart) continue;
+        taken[other.memory.assignedRampart] = other.id;
+    }
+    for (let i = 0; i < src.length; i++) {
+        const rampart = src[i];
+        if (!standableRampart(rampart, creep)) continue;
+        ramparts.push({
+            id: rampart.id,
+            x: rampart.pos.x,
+            y: rampart.pos.y,
+            hits: rampart.hits,
+            assignedTo: taken[rampart.id],
+            _obj: rampart,
+        });
+    }
+    const counts = partCounts(creep);
+    const decision = selectRampartStation({
+        id: creep.id,
+        x: creep.pos.x,
+        y: creep.pos.y,
+        attack: counts.attack,
+        ranged: counts.ranged,
+        rampartId: creep.memory && creep.memory.assignedRampart,
+    }, ramparts, raw, {cores: coreSpots(room)});
+    if (!decision || decision.reason === 'quiet') return null;
+    if (decision.stepOut || !decision.rampartId) return {rampart: null, stepOut: !!decision.stepOut};
+    for (let i = 0; i < ramparts.length; i++) {
+        if (ramparts[i].id === decision.rampartId) return {rampart: ramparts[i]._obj, stepOut: false};
+    }
+    return null;
+}
+
+module.exports = {
+    CLAIM_DANGER_RANGE,
+    RAMPART_SAFE_HITS,
+    RAMPART_BREACH_HITS,
+    NEIGHBOR_RAMBO_RANGE,
+    SWARM_COUNT,
+    BOOST_STOCK,
+    combatThreat,
+    scoreHostile,
+    selectRampartStation,
+    neighborRamboPlan,
+    exitCampPlan,
+    picketOrder,
+    claimSafeModeDecision,
+    controllerGuardState,
+    stationForCreep,
+};
