@@ -145,7 +145,8 @@ function buildLongbowFamily(gen) {
     const moveData = committed || checkForNeededMove(gen, waitFor);
     const moveFactor = moveData.factor || 1;
 
-    const siegeDamage = getSiegeTowerDamage(INTEL[gen.creepInfo && gen.creepInfo.destination]);
+    const destName = gen.creepInfo && gen.creepInfo.destination;
+    const siegeDamage = getSiegeTowerDamage(INTEL[destName], destName);
     if (wantsHealBoost(gen) && siegeDamage) {
         // Towers focus one body; squad heal is pooled. Size each body as its
         // share of waitFor. Tough is per-focus (not stacked) — checkForNeededHeal
@@ -243,7 +244,7 @@ function buildSiegeDuo(gen) {
         if (dismantle) work = weapon;
         else attack = weapon;
     } else {
-        const siegeDamage = getSiegeTowerDamage(INTEL[dest]);
+        const siegeDamage = getSiegeTowerDamage(INTEL[dest], dest);
         if (wantsHealBoost(gen) && siegeDamage) {
             heal = false;
             if (wantsListedBoost(gen, TOUGH)) {

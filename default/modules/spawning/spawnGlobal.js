@@ -13,7 +13,7 @@ const {rebuildIsSafe} = require('hcAuxiliaryOps');
 const {haulersDue} = require('powerPlan');
 const {queueCreepIfNeeded, pruneQueueCache, clearOpQueueRole} = require('spawnQueue');
 const {buildOperationsSignature, pruneEmptyOperations, getPriority, resolvePendingAssignments} = require('spawnOperations');
-const {getSiegeTowerDamage} = require('module.bodyGenerator');
+const {closeTowerDump} = require('module.bodyGenerator');
 const {SIEGE_REQUIRED_BOOSTS, SIEGE_OPTIONAL_BOOSTS, siegeLabBoosts, siegeMeleeLabBoosts, siegeDismantleLabBoosts} = require('bodySiegeBoosts');
 const {isNukeHold} = require('hcNukes');
 const {escalatedWaitFor, decayLevel} = require('hcCombatAdapt');
@@ -519,7 +519,7 @@ function globalCreepQueue() {
                 if (rdTowers) {
                     operation.boosts = SIEGE_REQUIRED_BOOSTS.slice();
                     operation.optionalBoosts = SIEGE_OPTIONAL_BOOSTS.slice();
-                    const siegeDamage = getSiegeTowerDamage(rdIntel) || rdTowers * 600;
+                    const siegeDamage = closeTowerDump(rdIntel) || rdTowers * 600;
                     // Solos need a recent dest look with no armed hostiles. Missing
                     // that used to keep sending boosted singles into unseen defenders.
                     const destSeen = rdIntel.lastObservation
@@ -558,7 +558,8 @@ function globalCreepQueue() {
                                 numberNeeded: 1,
                                 destination: key,
                                 closestRoom: true,
-                                operation: 'roomDenial'
+                                operation: 'roomDenial',
+                                misc: {poke: 1}
                             });
                         }
                     } else if (holdFresh) {
@@ -694,7 +695,7 @@ function globalCreepQueue() {
                 operation.boosts = SIEGE_REQUIRED_BOOSTS.slice();
                 operation.optionalBoosts = SIEGE_OPTIONAL_BOOSTS.slice();
                 const shTowers = (intel && intel.towers) || 0;
-                const shDamage = getSiegeTowerDamage(intel) || shTowers * 600;
+                const shDamage = closeTowerDump(intel) || shTowers * 600;
                 // Auto-open is 1–3 towers at RCL 8 T3. A duo tanks 1800 dump
                 // (3×600); only 4+ or operated 3-tower dumps need a quad.
                 // Core level caps that: an L2 stays a duo and does not promote.

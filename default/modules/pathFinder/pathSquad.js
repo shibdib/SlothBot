@@ -573,6 +573,56 @@ function nextStepBlocked(creep, movers, move) {
     return true;
 }
 
+let shapeMod;
+function squadShape() {
+    if (shapeMod !== undefined) return shapeMod;
+    try {
+        shapeMod = require('siegeSquad');
+    } catch (e) {
+        shapeMod = null;
+    }
+    return shapeMod;
+}
+
+function waveTiersOf(creep) {
+    if (!creep) return null;
+    if (creep._tierTick === Game.time) return creep._tiers;
+    const shape = squadShape();
+    const bodies = [];
+    if (creep.body) bodies.push(creep.body);
+    const ids = (creep.memory && creep.memory.squadMembers) || [];
+    if (typeof Game !== 'undefined' && Game.getObjectById) {
+        for (let i = 0; i < ids.length; i++) {
+            const member = Game.getObjectById(ids[i]);
+            if (member && member.body) bodies.push(member.body);
+        }
+    }
+    const tiers = shape ? shape.bodyTiers(bodies) : null;
+    creep._tiers = tiers;
+    creep._tierTick = Game.time;
+    return tiers;
+}
+
+function structuresAt(pos) {
+    if (!pos || typeof pos.lookFor !== 'function') return null;
+    const look = typeof LOOK_STRUCTURES !== 'undefined' ? LOOK_STRUCTURES : 'structure';
+    try {
+        return pos.lookFor(look);
+    } catch (e) {
+        return null;
+    }
+}
+
+// Walls stay breachable. A rampart over a hostile spawn does not, unless
+// this wave is a matched T3 breach.
+function breachAllowed(creep, barrier) {
+    const shape = squadShape();
+    if (!shape || !shape.mayBreachTile || !barrier) return true;
+    const list = structuresAt(barrier.pos) || [barrier];
+    const poke = !!(creep.memory && creep.memory.misc && creep.memory.misc.poke);
+    return shape.mayBreachTile(list, waveTiersOf(creep), poke);
+}
+
 function squadMove(creep, path) {
     if (!creep.memory.squadMembers || !path?.length) return false;
 
@@ -610,6 +660,12 @@ function squadMove(creep, path) {
         if (next.roomName !== movers[i].pos.roomName) anyoneLeaving = true;
     }
     if (breach) {
+        // A poke, or any wave that is not a matched T3 breach, does not
+        // open a spawn rampart. That shot spends a safe-mode charge early.
+        if (!breachAllowed(creep, breach)) {
+            if (creep.memory.squadBreach) creep.memory.squadBreach = undefined;
+            return rejectSquadStep(creep, path, packed, movers);
+        }
         holdSquadBreach(creep, breach);
         return false;
     }

@@ -1053,6 +1053,16 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   one upgrader while the governor is off or CPU is tight. The GCL sink
   also needs that liquid average and a non-negative empire trend.
   `test/energy-governor-harness.js`, `test/gcl-sink-harness.js`.
+- **2026-11-13** — Quad size and time. Heal and tough size to the planned work
+  tile (`siegeTile.healTarget`): the tile dump divided by the step-back
+  margin, which tightens after each fizzle. No tile yet still uses the close
+  n×600 dump. Wave count stays on that close dump. Stocked XZHO2 stays 10
+  MOVE. The first wave into a tough room (3+ towers, operated defense, or a
+  dump of 1800+) does not launch unless move, heal, and the weapon are all
+  T3. A packed quad already in a room whose safe mode starts withdraws to
+  the setup pad and holds until `siegePick` says the T3 wave may enter.
+  A poke, or any wave that is not that T3 breach, does not open a spawn
+  rampart. `Memory._siegeOldTank` is unchanged. `test/quad-phase4-harness.js`.
 - **2026-11-13** — Energy phase 3. Remotes with a negative net over the
   1500-tick sample (harvest in, minus spawn, haul, and defense) are parked
   until a later sample clears 2 energy per tick. Exit-neighbor mines stay.
