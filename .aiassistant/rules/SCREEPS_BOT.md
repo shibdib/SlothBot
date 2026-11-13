@@ -288,6 +288,16 @@ expensive operations in frequently called code.
   funnel sends, the GCL sink, battery packing, commodity surplus burns, and new
   offensive launches pause. Defense, safe mode, evacuation, balance fills to a
   short room, and essential spawns keep running. A flip logs one line.
+- `Memory._energyRecovery` — room name → `1` while that room is in named
+  0-energy recovery. Deleted when no room is in it. Enter when
+  `usableEnergyState` is 0, or storage energy is under the 25k lab-tech
+  reserve while the liquid grade is still short. A room with no storage
+  and no terminal is not armed. Exit only when usable energy is back at
+  the operating grade and flow spare is positive, so the first 5k rescue
+  does not clear it. While on: unpack batteries, request a terminal
+  rescue, do not pack, do not spawn remotes, do not spawn non-essential
+  military, and the upgrader is the 1-WORK downgrade drip. Segment 30
+  counts the rooms at `empire.energyRecovery` and `rooms.<R>.energyRecovery`.
 - `room.memory.lowPower` — `1` while an RCL 8 room's storage and terminal are both near
   capacity. Enter: storage free under 100k and terminal free under 50k, energy at the
   operating target. Exit when either store opens past the next band (200k / 100k free),
@@ -308,7 +318,9 @@ expensive operations in frequently called code.
   `empire.gclSink` / `empire.gclSinkEnergy`, `rooms.<R>.gclSink` / `gclSinkEnergy`
   (controller progress per tick, which is energy per tick below RCL8).
   `empire.energyGov` is 1 while discretionary drains are open. `empire.freeLiquid`
-  is the pool after the reserve (can be negative).
+  is the pool after the reserve (can be negative). `empire.energyRecovery`
+  is how many owned rooms are in named 0-energy recovery.
+  `empire.liquidFreeFall` is 1 when that slide trips `empireCritical`.
   `cpu.pathing.*` is the per-tick average over the stats window: PathFinder.search
   CPU and call counts (the existing cpuWatch wrap, including roomCallback),
   plus integer counters for cache hits/misses, native findRoute calls, stuck
@@ -375,7 +387,7 @@ expensive operations in frequently called code.
   `emp` is the empire snapshot: `raw` (storage+terminal energy), `bat`, `gov`
   (`1` while `Memory._energyGov` is on, or `.on` when that flag is an object),
   `trend` when the tracker has one, `rec` (rooms in `Memory._energyRecovery`,
-  else `roomInEnergyRecovery`), `t3` (non-zero critical boosts, rounded),
+  via `energyGovernor.recoveryCount` when that module is loaded), `t3` (non-zero critical boosts, rounded),
   `ops`, and `bh` (boost hold). Dropped only for the emergency stub.
 - `Memory._slog` — the same siege rows, so a global reset does not wipe the last
   reason. Updated when the reason, a wave, a launch, an arrival, or a death
@@ -1094,6 +1106,20 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   and batteries cannot cover the gap. `SELL_ENERGY` stays off. Non-emergency
   mineral deals and sends are skipped when the fee would leave the terminal
   under `TERMINAL_ENERGY_BUFFER`. `test/energy-phase3-harness.js`.
+- **2026-11-13** — Energy phase 4. Named recovery lives in
+  `Memory._energyRecovery`. A room enters at usable energy 0 or with
+  storage under the 25k lab reserve, and leaves only once usable energy
+  is back at the operating grade and flow spare is positive. While it is
+  on, batteries unpack, a terminal rescue is requested, remotes and
+  non-essential military do not spawn, batteries are not packed, and the
+  upgrader is the 1-WORK downgrade drip. Military floors are fractions of
+  the raw target: renewals lowest, high-priority offense in the middle,
+  harassment higher. Launch and frontier scale the floor down. Combat
+  burn versus flow spare scales it up. `empireCritical` also trips when
+  empire liquid is in free-fall (trend at or under −10 and the pool under
+  the on-band). `warBudget` charges this tick's attrition write-off and
+  puts the window average back, so a death is not a 50-tick total.
+  `test/energy-recovery-harness.js`.
 - **2026-11-13** — Telemetry. Segment 32 `emp` carries empire raw energy,
   batteries, the governor, recovery rooms, critical T3, active ops, and the
   boost hold, and is kept until the emergency trim. Segment 30 drops zero

@@ -35,6 +35,10 @@ function upgraderFeedWorkCap(room) {
         if (require('module.colonyProfile').isFunnelRoom(room)) return;
     } catch (e) { /* colonyProfile optional at boot */
     }
+    try {
+        if (require('module.energyGovernor').roomInEnergyRecovery(room)) return 1;
+    } catch (e) { /* governor optional */
+    }
     const state = usableEnergyState(room);
     if (state <= 0) return UPGRADER_FEED_WORK_POOR;
     if (state === 1) return UPGRADER_FEED_WORK_RECOVERING;
@@ -731,6 +735,7 @@ function rcl8UpgradeCap() {
 function rcl8UpgradeWorkFromSignals(signals) {
     const s = signals || {};
     if ((s.rcl || 0) < 8) return 1;
+    if (s.recovery) return 1;
     if (!s.govOn || s.funnelActive || s.flowStressed || (s.trend || 0) < 0) return 1;
     const atTarget = s.atRawTarget != null ? !!s.atRawTarget : (s.energyState || 0) >= 2;
     if (!atTarget) return 1;
@@ -781,8 +786,11 @@ function rcl8UpgradeSignals(room) {
     const diag = room && room.energyDiag;
     const measured = roomRawAndTarget(room);
     let govOn = false;
+    let recovery = false;
     try {
-        govOn = require('module.energyGovernor').discretionarySpendAllowed();
+        const gov = require('module.energyGovernor');
+        govOn = gov.discretionarySpendAllowed();
+        recovery = gov.roomInEnergyRecovery(room);
     } catch (e) {
         govOn = false;
     }
@@ -791,6 +799,7 @@ function rcl8UpgradeSignals(room) {
         funnelActive: empireFunnelActive(),
         energyState: usableEnergyState(room),
         govOn: govOn,
+        recovery: recovery,
         atRawTarget: measured.target > 0 && measured.raw >= measured.target,
         trend: flow.trend,
         flowStressed: flow.flowStressed,

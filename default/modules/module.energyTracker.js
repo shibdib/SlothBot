@@ -128,6 +128,8 @@ function getOrInit(roomName) {
             sumExpense: 0,
             sumUpgrade: 0,
             sumUpgradeWork: 0,
+            attrition: new Array(WINDOW).fill(0),
+            sumAttrition: 0,
             idx: 0,
             samples: 0,
             lastPot: 0,
@@ -296,6 +298,18 @@ function tickRoom(room, assignedIds) {
     s.sumExpense += exp;
     s.sumUpgrade += upg;
     s.sumUpgradeWork += theoryUpg;
+    // Attrition is the write-off that entered this tick's expense sample.
+    // A parallel ring lets warBudget charge that tick and then drop it,
+    // instead of leaving the lump in the 50-tick average.
+    if (!s.attrition || s.attrition.length !== WINDOW) {
+        s.attrition = new Array(WINDOW).fill(0);
+        s.sumAttrition = 0;
+    }
+    const atr = isFinite(parts.attrition) ? parts.attrition : 0;
+    if (!isFinite(s.sumAttrition)) s.sumAttrition = 0;
+    s.sumAttrition -= s.attrition[s.idx] || 0;
+    s.attrition[s.idx] = atr;
+    s.sumAttrition += atr;
     s.idx = (s.idx + 1) % WINDOW;
     if (s.samples < WINDOW) s.samples++;
     s.lastPot = audit.pot;
@@ -321,6 +335,7 @@ function snapshot(roomName) {
     if (!s || s.samples === 0) {
         return {
             income: 0, expense: 0, upgrade: 0, upgradeWork: 0, spareIncome: 0, samples: 0,
+            attrition: 0,
             harvestPot: 0, idleSources: 0, regenWaste: 0, containerEnergy: 0, last: null,
         };
     }
@@ -329,11 +344,13 @@ function snapshot(roomName) {
     const expense = safe(s.sumExpense) / s.samples;
     const upgrade = safe(s.sumUpgrade) / s.samples;
     const upgradeWork = safe(s.sumUpgradeWork) / s.samples;
+    const attrition = safe(s.sumAttrition) / s.samples;
     return {
         income,
         expense,
         upgrade,
         upgradeWork,
+        attrition,
         spareIncome: income - expense,
         samples: s.samples,
         harvestPot: safe(s.lastPot),
@@ -350,6 +367,7 @@ function colonySnapshot(homeName) {
     let expense = home.expense;
     let harvestPot = home.harvestPot || 0;
     let idleSources = home.idleSources || 0;
+    let attrition = home.attrition || 0;
 
     const remotes = global.ROOM_REMOTE_TARGETS && global.ROOM_REMOTE_TARGETS[homeName];
     if (remotes && remotes.length) {
@@ -363,12 +381,13 @@ function colonySnapshot(homeName) {
             expense += rs.expense;
             harvestPot += rs.harvestPot || 0;
             idleSources += rs.idleSources || 0;
+            attrition += rs.attrition || 0;
         }
     }
 
     return {
         income, expense, spareIncome: income - expense, harvestPot, idleSources,
-        samples: home.samples,
+        attrition, samples: home.samples,
     };
 }
 

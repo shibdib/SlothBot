@@ -1514,6 +1514,56 @@ function planEnergyRescue(transfers, profiles) {
     }
 }
 
+/**
+ * A room in named recovery asks for raw energy even when its terminal is
+ * not capacity-pressured. Donors are rooms that are not themselves recovering.
+ * One 5k fill does not clear the latch; the room keeps asking until usable
+ * energy and flow spare both recover.
+ */
+function planRecoveryRescue(transfers, profiles) {
+    let gov;
+    try {
+        gov = energyGov();
+    } catch (e) {
+        return;
+    }
+    if (!gov || !gov.roomInEnergyRecovery) return;
+    for (const profile of profiles) {
+        const destRoom = Game.rooms[profile.name];
+        if (!destRoom?.terminal || !canUseTerminal(profile.name)) continue;
+        if (!gov.roomInEnergyRecovery(destRoom)) continue;
+
+        const destFree = destRoom.terminal.store.getFreeCapacity(RESOURCE_ENERGY);
+        if (destFree < RESOURCE_SEND_MIN) continue;
+        const need = Math.min(10000, destFree, PRESSURE_SEND_MAX);
+        if (need < RESOURCE_SEND_MIN) continue;
+
+        const candidates = [];
+        for (const srcProfile of profiles) {
+            if (srcProfile.name === profile.name) continue;
+            const srcRoom = Game.rooms[srcProfile.name];
+            if (!srcRoom?.terminal || !canUseTerminal(srcProfile.name)) continue;
+            if (gov.roomInEnergyRecovery(srcRoom)) continue;
+            if (srcRoom.memory.dangerousAttack || liquidGrade(srcRoom) < 2) continue;
+
+            const amount = terminalExportableEnergy(srcRoom.terminal, profile.name, need);
+            if (amount < RESOURCE_SEND_MIN) continue;
+            const cost = txCost(srcProfile.name, profile.name, amount);
+            if (cost > amount * gov.feeCapFor('rescue')) continue;
+            candidates.push({
+                from: srcProfile.name,
+                to: profile.name,
+                resource: RESOURCE_ENERGY,
+                amount,
+                kind: 'urgent',
+                score: scoreTransfer(need, cost, 6),
+            });
+        }
+        candidates.sort((a, b) => b.score - a.score);
+        if (candidates[0]) addTransfer(transfers, candidates[0]);
+    }
+}
+
 function planTransfers(ledger) {
     pruneEnergyFlow();
     resetInboundIndex();
@@ -1541,6 +1591,7 @@ function planTransfers(ledger) {
     // Evacuate overfull rooms before normal battery/energy/resource balancing.
     planPressureTransfers(transfers, profiles);
     planEnergyRescue(transfers, profiles);
+    planRecoveryRescue(transfers, profiles);
     planFunnelEnergy(transfers, profiles);
     planBatteryTransfers(transfers, profiles);
     planEnergyTransfers(transfers, profiles);

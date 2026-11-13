@@ -166,6 +166,11 @@ function roomWantsMarketEnergy(terminal) {
         grade = spend.grade;
     } catch (e) { /* no liquid view */
     }
+    let recovering = grade <= 0;
+    try {
+        recovering = recovering || require('module.energyGovernor').roomInEnergyRecovery(room);
+    } catch (e) { /* grade already covers usable 0 */
+    }
     return wantsEnergyBuy({
         buy: typeof BUY_ENERGY === 'undefined' ? true : !!BUY_ENERGY,
         credits: (Game.market && Game.market.credits) || 0,
@@ -175,7 +180,7 @@ function roomWantsMarketEnergy(terminal) {
         batteries: warehouseAmount(room, RESOURCE_BATTERY) || 0,
         unpackYield: unpack,
         govOff: govOff,
-        recovery: grade <= 0,
+        recovery: recovering,
         lowLiquid: typeof grade === 'number' && grade <= 1,
         liquidGrade: grade,
     });

@@ -921,6 +921,14 @@ function recoveryFn() {
 }
 
 function recoveryRooms() {
+    // Phase 4 deletes the map when no room is latched, so a missing key is 0
+    // once the governor is loaded. Older builds still count the map or the
+    // spawn-recovery helper.
+    try {
+        const gov = require('module.energyGovernor');
+        if (gov && typeof gov.recoveryCount === 'function') return gov.recoveryCount() || 0;
+    } catch (e) { /* governor optional */
+    }
     if (typeof Memory !== 'undefined' && Memory && Memory._energyRecovery != null) {
         return countBag(Memory._energyRecovery);
     }

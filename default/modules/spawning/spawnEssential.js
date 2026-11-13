@@ -617,6 +617,12 @@ function essentialCreepQueue(room) {
         } catch (e) { /* season optional */
         }
     }
+    try {
+        if (require('module.energyGovernor').roomInEnergyRecovery(room) && upgraderAmount > 1) {
+            upgraderAmount = 1;
+        }
+    } catch (e) { /* governor optional */
+    }
     if (upgraderAmount > 0 && !recovery) {
         let funnel = false;
         try {
