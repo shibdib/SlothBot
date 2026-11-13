@@ -59,7 +59,7 @@ function emptyLayer() {
 }
 
 /**
- * @param {{mode?: 'bunker'|'dynamic'}} [options]
+ * @param {{mode?: 'bunker'|'dynamic'|'fastfill'}} [options]
  */
 function createEmptyPlan(options) {
     const layers = {};
@@ -119,7 +119,7 @@ function assignIfChanged(obj, key, value) {
 function isPlanDocValid(plan) {
     if (!plan || typeof plan !== 'object') return false;
     if (plan.schema !== PLAN_DOC_SCHEMA_VERSION) return false;
-    if (plan.mode !== 'bunker' && plan.mode !== 'dynamic') return false;
+    if (plan.mode !== 'bunker' && plan.mode !== 'dynamic' && plan.mode !== 'fastfill') return false;
     if (!plan.anchors || !plan.layers || !plan.meta) return false;
     return true;
 }
@@ -209,13 +209,87 @@ function getLabHub(room) {
 /**
  * Layout mode from plan, else legacy dynamicLayout flag.
  * @param {Room} room
- * @returns {'bunker'|'dynamic'}
+ * @returns {'bunker'|'dynamic'|'fastfill'}
  */
 function getPlanMode(room) {
     const plan = getPlan(room);
-    if (plan && (plan.mode === 'bunker' || plan.mode === 'dynamic')) return plan.mode;
+    if (plan && (plan.mode === 'bunker' || plan.mode === 'dynamic' || plan.mode === 'fastfill')) {
+        return plan.mode;
+    }
     if (room && room.memory && room.memory.dynamicLayout) return 'dynamic';
     return 'bunker';
+}
+
+function planHasPackedTiles(plan) {
+    if (!plan || !plan.layers) return false;
+    const layers = plan.layers;
+    for (const name in layers) {
+        const packed = layers[name] && layers[name].packed;
+        if (packed && packed.length) return true;
+    }
+    return false;
+}
+
+/**
+ * A real layout choice, not the empty bunker doc ensurePlan writes before
+ * the first hub search. Fastfill may still be selected on that bootstrap doc.
+ */
+function planIsCommittedLayout(plan) {
+    if (!plan || typeof plan !== 'object') return false;
+    if (plan.mode === 'fastfill' || plan.mode === 'dynamic') return true;
+    if (isValidHub(plan.anchors && plan.anchors.hub)) return true;
+    if (planHasPackedTiles(plan)) return true;
+    return false;
+}
+
+function roomHasFastfillBlocker(room) {
+    if (!room) return false;
+    if (room.storage || room.terminal) return true;
+    if (room.spawns && room.spawns.length) return true;
+    const structs = room.structures;
+    if (structs && structs.length) {
+        for (let i = 0; i < structs.length; i++) {
+            const type = structs[i] && structs[i].structureType;
+            if (type === 'spawn' || type === 'storage' || type === 'terminal') return true;
+            if (typeof STRUCTURE_SPAWN !== 'undefined'
+                && (type === STRUCTURE_SPAWN || type === STRUCTURE_STORAGE || type === STRUCTURE_TERMINAL)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/**
+ * Fastfill is only for a room that has never been planned or built.
+ * An empty bootstrap plan (mode bunker, no hub, no packed layers) still qualifies.
+ * Existing bunker/dynamic plans, bunkerHub, dynamicLayout, storage, terminal,
+ * and built spawns never qualify.
+ */
+function roomEligibleForFastfill(room) {
+    if (!room || !room.memory) return false;
+    const mem = room.memory;
+    if (isValidHub(mem.bunkerHub)) return false;
+    if (mem.dynamicLayout) return false;
+    if (roomHasFastfillBlocker(room)) return false;
+    if (planIsCommittedLayout(mem.plan)) return false;
+    return true;
+}
+
+/**
+ * Mode to commit on a brand-new room. Frozen rooms keep their current mode
+ * and are never moved to fastfill. When the stamp cannot fit, bunker is
+ * next, then dynamic.
+ * @param {{fastfillFits?: boolean, bunkerFits?: boolean}} [fits]
+ */
+function selectFreshPlanMode(room, fits) {
+    const flags = fits || {};
+    if (!roomEligibleForFastfill(room)) {
+        return {mode: getPlanMode(room), fresh: false, reason: 'frozen'};
+    }
+    if (flags.fastfillFits) return {mode: 'fastfill', fresh: true, reason: 'fastfill'};
+    if (flags.bunkerFits) return {mode: 'bunker', fresh: true, reason: 'fallback-bunker'};
+    return {mode: 'dynamic', fresh: true, reason: 'fallback-dynamic'};
 }
 
 /**
@@ -295,7 +369,8 @@ function syncToLegacy(room, plan, options) {
             mem.dynamicLayout = true;
             dirty = true;
         }
-    } else if (plan.mode === 'bunker' && mem.dynamicLayout) {
+    } else if (mem.dynamicLayout) {
+        // Bunker and fastfill are not the dynamic extension flood.
         delete mem.dynamicLayout;
         dirty = true;
     }
@@ -343,9 +418,9 @@ function reconcilePlanLegacy(room, plan) {
     }
 
     // Mode: prefer plan; if plan has no hub yet, adopt legacy dynamic flag.
-    if (!isValidHub(plan.anchors.hub) && mem.dynamicLayout) {
+    if (!isValidHub(plan.anchors.hub) && mem.dynamicLayout && plan.mode !== 'fastfill') {
         plan.mode = 'dynamic';
-    } else if (plan.mode !== 'bunker' && plan.mode !== 'dynamic') {
+    } else if (plan.mode !== 'bunker' && plan.mode !== 'dynamic' && plan.mode !== 'fastfill') {
         plan.mode = mem.dynamicLayout ? 'dynamic' : 'bunker';
     }
 
@@ -716,6 +791,10 @@ function remigratePlan(room) {
         lab: cloneHub(prior.anchors.lab),
         labPartial: !!prior.anchors.labPartial,
         mode: prior.mode,
+        seats: prior.anchors.seats ? cloneTowers(prior.anchors.seats) : null,
+        buffers: prior.anchors.buffers ? prior.anchors.buffers.map(b => ({
+            x: b.x, y: b.y, structureType: b.structureType || null,
+        })) : null,
     } : null;
 
     clearPlan(room);
@@ -732,8 +811,15 @@ function remigratePlan(room) {
             plan.anchors.lab = saved.lab;
             plan.anchors.labPartial = saved.labPartial;
         }
-        if (saved.mode === 'dynamic' || saved.mode === 'bunker') {
+        // Restore the mode the room already had. Never invent fastfill here:
+        // a bunker or dynamic doc stays that mode, and legacy migrate cannot
+        // produce fastfill on its own.
+        if (saved.mode === 'dynamic' || saved.mode === 'bunker' || saved.mode === 'fastfill') {
             plan.mode = saved.mode;
+        }
+        if (saved.mode === 'fastfill') {
+            if (saved.seats && saved.seats.length) plan.anchors.seats = saved.seats;
+            if (saved.buffers && saved.buffers.length) plan.anchors.buffers = saved.buffers;
         }
         plan.meta.authority = 'plan';
     }
@@ -766,6 +852,9 @@ module.exports = {
     getTowerHubs,
     getLabHub,
     getPlanMode,
+    planIsCommittedLayout,
+    roomEligibleForFastfill,
+    selectFreshPlanMode,
     getLayerPacked,
     cloneHub,
     cloneTowers,

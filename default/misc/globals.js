@@ -20,7 +20,7 @@ let globals = function () {
         // idle while extensions filled.
         upgrader: 6, drone: 3, mineralHarvester: 7,
         // Haulers — slightly behind harvesters since they're gated by harvester presence
-        hauler: 2, hubManager: 2, miscHauler: 7,
+        hauler: 2, hubManager: 2, fastFiller: 2, miscHauler: 7,
         // Remotes — next-door miners sit behind local haul, ahead of drones.
         // Far harvesters beat haulers (a hauler without a harvester does nothing).
         adjacentRemoteHarvester: 2.75,

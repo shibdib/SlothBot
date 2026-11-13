@@ -50,7 +50,7 @@ const {
 } = geom;
 
 const {quadTraps} = require('planState');
-const {bunkerTemplate, coreTemplate, protectedStructureTypes} = require('planTemplates');
+const {protectedStructureTypes, stampForRoom} = require('planTemplates');
 const {
     canPlaceConstructionSite, tryCreateConstructionSite, canPlaceConstructedWall,
     isValidRampartPosition, bridgePerimeterGaps, isPerimeterBarrierTile,
@@ -354,7 +354,7 @@ function recalculateRampartsForRoom(room, layout, options = {}) {
         return {spots: cached.length, deferred: true, reason: 'cpu'};
     }
     const destroyOffPlan = options.destroyOffPlan !== false;
-    const tmpl = layout || (room.memory.dynamicLayout ? coreTemplate : bunkerTemplate);
+    const tmpl = layout || stampForRoom(room);
     const oldSpots = ROOM_RAMPART_SPOTS && ROOM_RAMPART_SPOTS[room.name]
         ? JSON.parse(ROOM_RAMPART_SPOTS[room.name])
         : [];
@@ -504,7 +504,7 @@ function migrateRampartVersion() {
         if (room.memory) room.memory.perimeterPlanRev = PERIMETER_PLAN_REV;
         if (shouldComputeBunkerRampartSpots(room)) {
             try {
-                initializeRampartSpots(room, room.memory.dynamicLayout ? coreTemplate : bunkerTemplate, false);
+                initializeRampartSpots(room, stampForRoom(room), false);
             } catch (e) {
                 if (typeof log !== 'undefined' && log.e) {
                     log.e(`${room.name} perimeter migrate init failed: ${e && e.stack ? e.stack : e}`, 'PLANNER');
@@ -1088,7 +1088,7 @@ function ensurePerimeterSites(room, options = {}) {
             return 0;
         }
         ROOM_RAMPART_SPOTS[room.name] = undefined;
-        initializeRampartSpots(room, room.memory.dynamicLayout ? coreTemplate : bunkerTemplate, false);
+        initializeRampartSpots(room, stampForRoom(room), false);
         spots = getPerimeterSpots(room.name);
         if (!spots.length) {
             const sealed = hasPerimeterSpots(room.name);
@@ -1415,7 +1415,7 @@ function ensureAllIncompletePerimetersDirect() {
             if (initedThisCall) continue;
             if (plannerShouldStop() || !canAffordMinCut()) continue;
             try {
-                const tmpl = room.memory.dynamicLayout ? coreTemplate : bunkerTemplate;
+                const tmpl = stampForRoom(room);
                 initializeRampartSpots(room, tmpl, false);
                 initedThisCall = true;
             } catch (e) {
@@ -1733,7 +1733,7 @@ function placeRamparts(room, options) {
     // Protective covers + quad traps — same placeSite adapter as perimeter.
     // Rate-limit when seal is complete: buildProtectiveRamparts scans all
     // structures and used findClosestByRange per tile (expensive on mature rooms).
-    const layout = room.memory.dynamicLayout ? coreTemplate : bunkerTemplate;
+    const layout = stampForRoom(room);
     let protective = false;
     let protectiveSkipped = false;
     const lastProtective = room.memory._protectiveRampartTick || 0;

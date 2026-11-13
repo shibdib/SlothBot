@@ -12,7 +12,7 @@
  *   ensureRoads / ensureRamparts / ensureAnchors
  */
 
-const {bunkerTemplate, coreTemplate} = require('planTemplates');
+const {stampForRoom} = require('planTemplates');
 const {getExtensionDeficit} = require('planGeomExtensions');
 
 function getStructureCounts(room) {
@@ -40,7 +40,7 @@ const LAYOUT_SKIP_TYPES = [STRUCTURE_CONTAINER, STRUCTURE_RAMPART, STRUCTURE_WAL
 function hasPendingLayoutStructures(room) {
     if (!room || !room.controller) return false;
     const existingCounts = getStructureCounts(room);
-    const tmpl = room.memory.dynamicLayout ? coreTemplate : bunkerTemplate;
+    const tmpl = stampForRoom(room);
     const skipTypes = room.memory.dynamicLayout
         ? LAYOUT_SKIP_TYPES.concat([STRUCTURE_EXTENSION])
         : LAYOUT_SKIP_TYPES;
@@ -54,7 +54,8 @@ function hasPendingLayoutStructures(room) {
         if (allowed > (existingCounts[s.structureType] || 0)) return true;
     }
     // Dynamic rooms also need factory / power spawn / nuker / observer (not in core stamps).
-    if (room.memory.dynamicLayout && level >= 7) {
+    const planMode = room.memory && room.memory.plan && room.memory.plan.mode;
+    if ((room.memory.dynamicLayout || planMode === 'fastfill') && level >= 7) {
         const specials = [STRUCTURE_FACTORY, STRUCTURE_POWER_SPAWN, STRUCTURE_NUKER, STRUCTURE_OBSERVER];
         for (let i = 0; i < specials.length; i++) {
             const type = specials[i];

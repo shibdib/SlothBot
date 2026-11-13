@@ -1,0 +1,318 @@
+/*
+ * Fastfill layout: new claims only, sitter battery, filler, hauler exclusion.
+ * No Screeps VM. Run: node test/fastfill-layout-harness.js
+ */
+'use strict';
+
+const assert = require('assert');
+const path = require('path');
+
+global.STRUCTURE_SPAWN = 'spawn';
+global.STRUCTURE_STORAGE = 'storage';
+global.STRUCTURE_TERMINAL = 'terminal';
+global.STRUCTURE_TOWER = 'tower';
+global.STRUCTURE_EXTENSION = 'extension';
+global.STRUCTURE_ROAD = 'road';
+global.STRUCTURE_LINK = 'link';
+global.STRUCTURE_CONTAINER = 'container';
+global.STRUCTURE_OBSERVER = 'observer';
+global.STRUCTURE_FACTORY = 'factory';
+global.STRUCTURE_POWER_SPAWN = 'powerSpawn';
+global.STRUCTURE_NUKER = 'nuker';
+global.STRUCTURE_LAB = 'lab';
+global.STRUCTURE_RAMPART = 'rampart';
+global.STRUCTURE_WALL = 'constructedWall';
+global.TERRAIN_MASK_WALL = 1;
+global.TERRAIN_MASK_SWAMP = 2;
+global.TOP = 1;
+global.TOP_RIGHT = 2;
+global.RIGHT = 3;
+global.BOTTOM_RIGHT = 4;
+global.BOTTOM = 5;
+global.BOTTOM_LEFT = 6;
+global.LEFT = 7;
+global.TOP_LEFT = 8;
+global.OBSTACLE_OBJECT_TYPES = ['spawn', 'extension', 'link', 'storage', 'tower', 'terminal'];
+
+const templates = require(path.join(__dirname, '../default/modules/roomPlanner/planTemplates.js'));
+const planDoc = require(path.join(__dirname, '../default/modules/roomPlanner/planDoc.js'));
+const filler = require(path.join(__dirname, '../default/roles/role.fastFiller.js'));
+const hub = require(path.join(__dirname, '../default/modules/spawning/spawnHub.js'));
+
+function cheby(a, b) {
+    return Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
+}
+
+function openTerrain() {
+    return {get() { return 0; }};
+}
+
+function emptyRoom(memory) {
+    return {name: 'E21N15', memory: memory || {}};
+}
+
+function testStamp() {
+    const seats = templates.FASTFILL_SEAT_OFFSETS;
+    const roads = templates.FASTFILL_ROAD_OFFSETS;
+    const cluster = templates.FASTFILL_CLUSTER_OFFSETS;
+    const buffers = templates.FASTFILL_BUFFER_OFFSETS;
+    const roadKeys = new Set(roads.map(p => p.x + ',' + p.y));
+
+    assert.strictEqual(seats.length, 4, 'four sitter seats');
+    assert.ok(cluster.length >= 15 && cluster.length <= 51, 'cluster size ' + cluster.length);
+    for (let i = 0; i < seats.length; i++) {
+        assert.ok(!roadKeys.has(seats[i].x + ',' + seats[i].y), 'seat is not a road');
+        const nearBuffer = buffers.some(b => cheby(seats[i], b) <= 1);
+        assert.ok(nearBuffer, 'seat ' + i + ' touches a container or link');
+    }
+    for (let i = 0; i < cluster.length; i++) {
+        const nearSeat = seats.some(s => cheby(cluster[i], s) <= 1);
+        assert.ok(nearSeat, 'cluster tile ' + cluster[i].x + ',' + cluster[i].y + ' is in range 1');
+        assert.ok(!roadKeys.has(cluster[i].x + ',' + cluster[i].y), 'cluster tile is not a road');
+    }
+    const all = templates.fastfillExtensionTiles(20, 20);
+    assert.ok(all.length <= 60, 'extension cap');
+    assert.ok(all.length > cluster.length, 'outer ring adds extensions up to the cap');
+    assert.strictEqual(templates.fastfillFillerQuota(1), 0);
+    assert.strictEqual(templates.fastfillFillerQuota(2), 1);
+    assert.ok(templates.fastfillFillerQuota(3) >= 2);
+    assert.strictEqual(templates.fastfillFillerQuota(8), 4);
+
+    const roadEntry = templates.fastfillTemplate.find(e => e.structureType === 'road');
+    for (let i = 0; i < roadEntry.pos.length; i++) {
+        const p = roadEntry.pos[i];
+        assert.ok(!seats.some(s => s.x === p.x && s.y === p.y), 'template road misses seats');
+    }
+}
+
+function testFitAndFallback() {
+    assert.strictEqual(templates.fastfillStampFits(openTerrain(), 20, 20), true);
+    assert.strictEqual(templates.fastfillStampFits(openTerrain(), 1, 1), false, 'footprint must sit inside the map');
+    const seat = templates.FASTFILL_SEAT_OFFSETS[0];
+    const walled = {
+        get(x, y) {
+            return (x === 20 + seat.x && y === 20 + seat.y) ? 1 : 0;
+        },
+    };
+    assert.strictEqual(templates.fastfillStampFits(walled, 20, 20), false, 'a walled seat rejects the stamp');
+
+    const fresh = emptyRoom();
+    const picked = planDoc.selectFreshPlanMode(fresh, {fastfillFits: true, bunkerFits: true});
+    assert.strictEqual(picked.mode, 'fastfill');
+    assert.strictEqual(picked.fresh, true);
+
+    const bunker = planDoc.selectFreshPlanMode(fresh, {fastfillFits: false, bunkerFits: true});
+    assert.strictEqual(bunker.mode, 'bunker');
+    assert.strictEqual(bunker.reason, 'fallback-bunker');
+
+    const dynamic = planDoc.selectFreshPlanMode(fresh, {fastfillFits: false, bunkerFits: false});
+    assert.strictEqual(dynamic.mode, 'dynamic');
+    assert.strictEqual(dynamic.reason, 'fallback-dynamic');
+}
+
+function testFrozenRooms() {
+    const bootstrap = planDoc.createEmptyPlan();
+    const bootRoom = emptyRoom({plan: bootstrap});
+    assert.strictEqual(planDoc.roomEligibleForFastfill(bootRoom), true,
+        'an empty bootstrap plan is not a committed layout');
+    assert.strictEqual(planDoc.selectFreshPlanMode(bootRoom, {fastfillFits: true}).mode, 'fastfill');
+
+    const bunkerPlan = planDoc.createEmptyPlan({mode: 'bunker'});
+    bunkerPlan.anchors.hub = {x: 10, y: 12};
+    const bunkerRoom = emptyRoom({plan: bunkerPlan, bunkerHub: {x: 10, y: 12}});
+    const bunkerChoice = planDoc.selectFreshPlanMode(bunkerRoom, {fastfillFits: true, bunkerFits: false});
+    assert.strictEqual(bunkerChoice.mode, 'bunker');
+    assert.strictEqual(bunkerChoice.reason, 'frozen');
+    assert.strictEqual(bunkerChoice.fresh, false);
+
+    const dynamicPlan = planDoc.createEmptyPlan({mode: 'dynamic'});
+    const dynamicRoom = emptyRoom({plan: dynamicPlan, dynamicLayout: true});
+    const dynamicChoice = planDoc.selectFreshPlanMode(dynamicRoom, {fastfillFits: true});
+    assert.strictEqual(dynamicChoice.mode, 'dynamic');
+    assert.strictEqual(dynamicChoice.fresh, false);
+
+    const packed = planDoc.createEmptyPlan();
+    packed.layers.extensions.packed = [250];
+    assert.strictEqual(planDoc.roomEligibleForFastfill(emptyRoom({plan: packed})), false,
+        'packed layers mean the room was already planned');
+
+    assert.strictEqual(planDoc.roomEligibleForFastfill(emptyRoom({bunkerHub: {x: 8, y: 8}})), false);
+    assert.strictEqual(planDoc.roomEligibleForFastfill(emptyRoom({dynamicLayout: true})), false);
+    assert.strictEqual(planDoc.selectFreshPlanMode({memory: {}, storage: {id: 's'}}, {fastfillFits: true}).mode, 'bunker');
+    assert.strictEqual(planDoc.selectFreshPlanMode({memory: {}, terminal: {id: 't'}}, {fastfillFits: true}).fresh, false);
+    assert.strictEqual(planDoc.selectFreshPlanMode({memory: {}, spawns: [{id: 'sp'}]}, {fastfillFits: true}).fresh, false);
+    assert.strictEqual(planDoc.roomEligibleForFastfill({
+        memory: {},
+        structures: [{structureType: 'storage', pos: {x: 1, y: 1}}],
+    }), false);
+
+    const legacy = emptyRoom({dynamicLayout: true, bunkerHub: {x: 15, y: 15}});
+    const migrated = planDoc.migrateFromLegacy(legacy);
+    assert.strictEqual(migrated.mode, 'dynamic');
+    assert.notStrictEqual(migrated.mode, 'fastfill');
+
+    const storageOnly = emptyRoom({});
+    storageOnly.storage = {id: 'store'};
+    const fromStorage = planDoc.migrateFromLegacy(storageOnly);
+    assert.strictEqual(fromStorage.mode, 'bunker', 'legacy migrate never invents fastfill');
+}
+
+function testRemigrate() {
+    const bunker = emptyRoom({bunkerHub: {x: 11, y: 11}});
+    const bunkerPlan = planDoc.createEmptyPlan({mode: 'bunker'});
+    bunkerPlan.anchors.hub = {x: 11, y: 11};
+    bunker.memory.plan = bunkerPlan;
+    const bunkerOut = planDoc.remigratePlan(bunker);
+    assert.strictEqual(bunkerOut.mode, 'bunker');
+    assert.ok(!bunkerOut.anchors.seats, 'remigrate does not add fastfill seats to a bunker');
+
+    const dynamic = emptyRoom({dynamicLayout: true, bunkerHub: {x: 14, y: 16}});
+    const dynamicPlan = planDoc.createEmptyPlan({mode: 'dynamic'});
+    dynamicPlan.anchors.hub = {x: 14, y: 16};
+    dynamic.memory.plan = dynamicPlan;
+    assert.strictEqual(planDoc.remigratePlan(dynamic).mode, 'dynamic');
+
+    const fast = emptyRoom({});
+    const fastPlan = planDoc.createEmptyPlan({mode: 'fastfill'});
+    fastPlan.anchors.hub = {x: 20, y: 20};
+    fastPlan.anchors.seats = [{x: 24, y: 22}, {x: 24, y: 24}, {x: 24, y: 26}, {x: 24, y: 28}];
+    fast.memory.plan = fastPlan;
+    const fastOut = planDoc.remigratePlan(fast);
+    assert.strictEqual(fastOut.mode, 'fastfill', 'an existing fastfill plan stays fastfill');
+    assert.strictEqual(fastOut.anchors.seats.length, 4);
+    assert.strictEqual(fastOut.anchors.hub.x, 20);
+}
+
+function testRampartSeeds() {
+    const hubX = 20;
+    const hubY = 20;
+    const seeds = templates.fastfillProtectSeeds(hubX, hubY);
+    const keys = new Set(seeds.map(s => s.x + ',' + s.y));
+    assert.ok(keys.has(hubX + ',' + hubY), 'hub is a seed');
+    const seats = templates.FASTFILL_SEAT_OFFSETS;
+    for (let i = 0; i < seats.length; i++) {
+        assert.ok(keys.has((hubX + seats[i].x) + ',' + (hubY + seats[i].y)), 'seat is inside the seal');
+    }
+    const roads = templates.FASTFILL_ROAD_OFFSETS;
+    for (let i = 0; i < roads.length; i++) {
+        assert.ok(keys.has((hubX + roads[i].x) + ',' + (hubY + roads[i].y)), 'road lane is inside the seal');
+    }
+    const cluster = templates.FASTFILL_CLUSTER_OFFSETS;
+    for (let i = 0; i < cluster.length; i++) {
+        assert.ok(keys.has((hubX + cluster[i].x) + ',' + (hubY + cluster[i].y)));
+    }
+    const flood = templates.fastfillFloodCut(() => 0, seeds);
+    assert.ok(flood.cut.length > 0, 'flood finds a rampart ring');
+    assert.ok(!flood.exterior.has(hubX + ',' + hubY), 'the edge flood cannot reach the hub');
+    for (let i = 0; i < seeds.length; i++) {
+        assert.ok(!flood.exterior.has(seeds[i].x + ',' + seeds[i].y), 'seeds are not exterior');
+    }
+}
+
+function testFiller() {
+    const off = filler.planFastFillerAction({
+        x: 10, y: 10, seatX: 24, seatY: 22, energy: 0, free: 200, adjacent: [],
+    });
+    assert.strictEqual(off.act, 'move');
+    assert.strictEqual(off.x, 24);
+
+    const deliver = filler.planFastFillerAction({
+        x: 24, y: 22, seatX: 24, seatY: 22, energy: 100, free: 0,
+        adjacent: [
+            {id: 'ext', type: 'extension', energy: 0, freeEnergy: 50},
+            {id: 'sp', type: 'spawn', energy: 0, freeEnergy: 200},
+        ],
+    });
+    assert.strictEqual(deliver.act, 'transfer');
+    assert.strictEqual(deliver.id, 'sp', 'a spawn is filled before an extension');
+
+    const extOnly = filler.planFastFillerAction({
+        x: 24, y: 22, seatX: 24, seatY: 22, energy: 50, free: 0,
+        adjacent: [{id: 'ext', type: 'extension', energy: 0, freeEnergy: 50}],
+    });
+    assert.strictEqual(extOnly.id, 'ext');
+
+    const pull = filler.planFastFillerAction({
+        x: 24, y: 22, seatX: 24, seatY: 22, energy: 0, free: 150,
+        adjacent: [
+            {id: 'store', type: 'storage', energy: 5000, freeEnergy: 0},
+            {id: 'link', type: 'link', energy: 800, freeEnergy: 0},
+            {id: 'box', type: 'container', energy: 200, freeEnergy: 0},
+        ],
+    });
+    assert.strictEqual(pull.act, 'withdraw');
+    assert.strictEqual(pull.id, 'box', 'container before link before storage');
+
+    const linkNext = filler.planFastFillerAction({
+        x: 24, y: 22, seatX: 24, seatY: 22, energy: 0, free: 150,
+        adjacent: [
+            {id: 'box', type: 'container', energy: 0, freeEnergy: 2000},
+            {id: 'link', type: 'link', energy: 400, freeEnergy: 0},
+        ],
+    });
+    assert.strictEqual(linkNext.id, 'link');
+
+    const idle = filler.planFastFillerAction({
+        x: 24, y: 22, seatX: 24, seatY: 22, energy: 0, free: 0, adjacent: [],
+    });
+    assert.strictEqual(idle.act, 'idle');
+
+    assert.deepStrictEqual(filler.fastFillerBody(300), {carry: 5, move: 1});
+    assert.deepStrictEqual(filler.fastFillerBody(50), {carry: 1, move: 1});
+    assert.strictEqual(filler.fastFillerBody(5000).carry, 8);
+    assert.strictEqual(filler.fastFillerBody(5000).move, 1);
+
+    const stranger = {memory: {role: 'hauler'}, pos: {x: 1, y: 1}};
+    assert.strictEqual(templates.fastfillSeatPathCost({x: 24, y: 22}, stranger), 255);
+    const approaching = {
+        memory: {role: 'fastFiller', seat: {x: 24, y: 22}},
+        pos: {x: 23, y: 22},
+    };
+    assert.strictEqual(templates.fastfillSeatPathCost({x: 24, y: 22}, approaching), null);
+    assert.strictEqual(templates.fastfillSeatPathCost({x: 24, y: 24}, approaching), 255);
+    const seated = {
+        memory: {role: 'fastFiller', other: {seatX: 24, seatY: 22}},
+        pos: {x: 24, y: 22},
+    };
+    assert.strictEqual(templates.fastfillSeatPathCost({x: 24, y: 22}, seated), 255);
+}
+
+function testHaulerExclusion() {
+    const seats = [{x: 24, y: 22}, {x: 24, y: 24}, {x: 24, y: 26}, {x: 24, y: 28}];
+    const structures = [
+        {id: 'near', structureType: 'extension', pos: {x: 25, y: 22}},
+        {id: 'spawn', structureType: 'spawn', pos: {x: 23, y: 22}},
+        {id: 'box', structureType: 'container', pos: {x: 25, y: 23}},
+        {id: 'link', structureType: 'link', pos: {x: 25, y: 25}},
+        {id: 'far', structureType: 'extension', pos: {x: 40, y: 40}},
+        {id: 'hubExt', structureType: 'extension', pos: {x: 10, y: 10}},
+    ];
+    const hubTile = {x: 10, y: 10};
+    const covered = hub.filterStructuresCoveredByHub(structures, hubTile, false, seats);
+    const ids = covered.map(s => s.id);
+    assert.ok(ids.indexOf('near') === -1, 'sitter-covered extension is not hauled');
+    assert.ok(ids.indexOf('spawn') === -1, 'sitter-covered spawn is not hauled');
+    assert.ok(ids.indexOf('box') !== -1, 'the battery container stays a drop');
+    assert.ok(ids.indexOf('link') !== -1, 'the battery link stays a drop');
+    assert.ok(ids.indexOf('far') !== -1);
+    assert.ok(ids.indexOf('hubExt') !== -1, 'hub filter stays off when the manager is absent');
+
+    const both = hub.filterStructuresCoveredByHub(structures, hubTile, true, seats);
+    assert.ok(both.map(s => s.id).indexOf('hubExt') === -1, 'hub manager coverage still applies');
+
+    const untouched = hub.filterStructuresCoveredByHub(structures, hubTile, false);
+    assert.strictEqual(untouched.length, structures.length, 'no seats leaves the old list alone');
+
+    const step = hub.planHaulerFillStep({x: 20, y: 20}, structures, hubTile, false, [], seats);
+    assert.notStrictEqual(step.targetId, 'near');
+    assert.notStrictEqual(step.targetId, 'spawn');
+}
+
+testStamp();
+testFitAndFallback();
+testFrozenRooms();
+testRemigrate();
+testRampartSeeds();
+testFiller();
+testHaulerExclusion();
+console.log('fastfill-layout-harness ok');

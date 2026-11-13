@@ -16,7 +16,16 @@
 
 const {extensionPositionCache, dynamicLayoutCache} = require('planState');
 
-const {bunkerTemplate, coreTemplate, reservedHubTileKeys, labTemplate, labRoadTemplate} = require('planTemplates');
+const {
+    bunkerTemplate,
+    coreTemplate,
+    reservedHubTileKeys,
+    labTemplate,
+    labRoadTemplate,
+    roomLayoutMode,
+    fastfillBlockedKeys,
+    fastfillInteriorKeys,
+} = require('planTemplates');
 
 const {
     roomConstructionSiteBudget,
@@ -91,8 +100,13 @@ const DYNAMIC_SPECIAL_STRUCTURES = [
 const DYNAMIC_SPECIAL_SITE_TYPES = DYNAMIC_SPECIAL_STRUCTURES.map(d => d.structureType);
 
 /** True when wipe/recovery should prefer extensions over dynamic specials. */
+function wantsPlannedSpecials(room) {
+    const mode = roomLayoutMode(room);
+    return mode === 'dynamic' || mode === 'fastfill';
+}
+
 function shouldDeferDynamicSpecials(room) {
-    return !!(room && room.memory && room.memory.dynamicLayout &&
+    return !!(wantsPlannedSpecials(room) &&
         getExtensionDeficit(room) > DYNAMIC_SPECIAL_EXTENSION_DEFICIT_GATE);
 }
 
@@ -203,6 +217,23 @@ function labCollarKeys(room) {
 function buildLayoutExcluded(room, hubOverride) {
     const hub = hubOverride || resolveHubXY(room);
     if (!hub || hub.x === undefined) return new Set();
+    if (roomLayoutMode(room) === 'fastfill') {
+        const excluded = fastfillBlockedKeys(hub.x, hub.y);
+        if (!hubOverride) {
+            try {
+                const towers = require('planDoc').getTowerHubs(room) || [];
+                for (let i = 0; i < towers.length; i++) {
+                    if (towers[i] && towers[i].x != null) excluded.add(`${towers[i].x},${towers[i].y}`);
+                }
+            } catch (e) { /* optional */
+            }
+            const labKeys = labStampKeys(room);
+            for (const k of labKeys) excluded.add(k);
+            const collar = labCollarKeys(room);
+            for (const k of collar) excluded.add(k);
+        }
+        return excluded;
+    }
     const tmpl = room.memory.dynamicLayout ? coreTemplate : bunkerTemplate;
     const excluded = room.memory.dynamicLayout ? reservedHubTileKeys(hub) : new Set([`${hub.x},${hub.y}`]);
     for (const entry of tmpl) {
@@ -427,8 +458,13 @@ function structureExistsElsewhere(room, structureType, x, y) {
     return false;
 }
 
-function specialsExcludedSet(hub) {
+function specialsExcludedSet(hub, room) {
     const excluded = reservedHubTileKeys(hub);
+    if (room && roomLayoutMode(room) === 'fastfill') {
+        const footprint = fastfillInteriorKeys(hub.x, hub.y);
+        footprint.forEach(key => excluded.add(key));
+        return excluded;
+    }
     for (const entry of coreTemplate) {
         if (entry.structureType === STRUCTURE_EXTENSION) continue;
         for (const {x, y} of entry.pos) excluded.add(`${hub.x + x},${hub.y + y}`);
@@ -480,7 +516,7 @@ function findExistingSpecialPos(room, structureType) {
 function computeDynamicSpecialSlotTiles(room) {
     const hub = resolveHubXY(room);
     if (!hub || hub.x === undefined) return [];
-    const excluded = specialsExcludedSet(hub);
+    const excluded = specialsExcludedSet(hub, room);
     const candidates = [];
     const seen = new Set(excluded);
     seen.add(`${hub.x},${hub.y}`);
@@ -535,12 +571,12 @@ function dropHubSpecialTiles(room, tiles) {
 function filterUsableSpecialTiles(room, tiles) {
     const hub = resolveHubXY(room);
     if (!hub || !tiles || !tiles.length) return [];
-    const excluded = specialsExcludedSet(hub);
+    const excluded = specialsExcludedSet(hub, room);
     return tiles.filter(t => isUsableSpecialTile(room, t.x, t.y, hub, excluded));
 }
 
 function getDynamicSpecialSlotTiles(room) {
-    if (!room.memory.dynamicLayout) return [];
+    if (!wantsPlannedSpecials(room)) return [];
     const plan = room.memory.plan;
     const specials = plan && plan.layers && plan.layers.specials;
     if (specials && specials.packed && specials.packed.length
@@ -563,11 +599,11 @@ function getDynamicSpecialSlotTiles(room) {
  * unused ring slot so a blocked power-spawn assignment cannot stall forever.
  */
 function getDynamicSpecialAssignments(room) {
-    if (!room.memory.dynamicLayout) return [];
+    if (!wantsPlannedSpecials(room)) return [];
     const hub = resolveHubXY(room);
     if (!hub) return [];
     const tiles = getDynamicSpecialSlotTiles(room);
-    const excluded = specialsExcludedSet(hub);
+    const excluded = specialsExcludedSet(hub, room);
     const reserved = reservedHubTileKeys(hub);
     const used = new Set();
     const assignments = [];

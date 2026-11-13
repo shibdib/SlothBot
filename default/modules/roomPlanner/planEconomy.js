@@ -28,7 +28,13 @@
  *     replans a bypass next tick.
  */
 
-const {labTemplate, hubLinkOffset, coreTemplate, reservedHubTileKeys} = require('planTemplates');
+const {
+    labTemplate,
+    hubLinkOffset,
+    coreTemplate,
+    reservedHubTileKeys,
+    fastfillBatteryPos,
+} = require('planTemplates');
 const {
     findBestContainerPos,
     preferredSourceContainerPos,
@@ -1278,6 +1284,12 @@ function classifyRoomLinks(room) {
     }
     if (hubKeep) keep[hubKeep.id] = 'hub';
 
+    const batteryPos = fastfillBatteryPos(room);
+    if (batteryPos) {
+        const battery = linkOnTile(new RoomPosition(batteryPos.x, batteryPos.y, room.name), room);
+        if (battery && !keep[battery.id]) keep[battery.id] = 'battery';
+    }
+
     for (let s = 0; s < sources.length; s++) {
         const source = sources[s];
         const adjacent = [];
@@ -1440,7 +1452,7 @@ function sourceHasKeptDump(classified, source, room) {
     const links = room.links || [];
     for (let i = 0; i < links.length; i++) {
         const l = links[i];
-        if (!classified.keep[l.id] || classified.keep[l.id] === 'hub') continue;
+        if (!classified.keep[l.id] || classified.keep[l.id] === 'hub' || classified.keep[l.id] === 'battery') continue;
         if (isSourceDumpAt(l, source, room)) return true;
     }
     return false;
@@ -1451,7 +1463,7 @@ function hasKeptControllerLink(classified, room) {
     const links = room.links || [];
     for (let i = 0; i < links.length; i++) {
         const l = links[i];
-        if (!classified.keep[l.id] || classified.keep[l.id] === 'hub') continue;
+        if (!classified.keep[l.id] || classified.keep[l.id] === 'hub' || classified.keep[l.id] === 'battery') continue;
         if (isControllerLinkPos(l.pos, room)) return true;
     }
     return false;
@@ -1469,6 +1481,8 @@ function remoteExitCovered(room, anchor, classified) {
 
 function isWantedLinkSite(pos, room, classified) {
     if (!pos) return false;
+    const batteryPos = fastfillBatteryPos(room);
+    if (batteryPos && pos.x === batteryPos.x && pos.y === batteryPos.y) return true;
     const preferred = hubLinkPreferredPos(room);
     if (classified.hubMissing && preferred && pos.x === preferred.x && pos.y === preferred.y) {
         return true;
