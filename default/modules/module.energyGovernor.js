@@ -24,11 +24,15 @@
  * governor is off. Unpacking starts near 0.8× raw, or during recovery.
  * Spendable battery wealth uses the 10-energy unpack yield.
  *
- * Memory._energyRecovery is the per-room 0-energy latch. A room enters when
- * usable energy is 0 or storage is under the lab-tech reserve, and it stays
- * on until usable energy is back at the operating grade and flow spare is
- * positive. One rescue fill does not clear it. Factory unpack, terminal
- * rescue, remote staffing, and military floors all read this map.
+ * Memory._energyRecovery is the per-room 0-energy latch. It is not the
+ * spend grade. Grade 0 is raw at or under half of rawEnergyTarget, which
+ * at RCL 8 is still 90k–160k. The latch enters when storage and terminal
+ * together are actually depleted, or the spawn bank is down to regen and
+ * that pile is under the lab reserve. It leaves once the pile is back on
+ * its feet (50k), without waiting for the raw target. A pile at or above
+ * 60k is never in it. One rescue fill does not clear it. Factory unpack,
+ * terminal rescue, and military floors all read this map. Remote staffing
+ * does too, and does not drop a fleet the room can still pay for.
  */
 
 'use strict';
@@ -258,26 +262,52 @@ function stepUnpack(wasUnpacking, raw, target, recovery) {
 
 /**
  * Lab-tech storage floor. Same 25k role.labTech keeps in storage so a room
- * can still run labs. A terminal that is full does not count: usable energy
- * already includes it, and an empty storage with raw at the target is a haul.
+ * can still run labs. Recovery looks at storage and terminal together:
+ * an empty storage with a healthy terminal is a haul, not 0-energy.
  */
 const STORAGE_ENERGY_RESERVE = 25000;
 
 /**
- * Named 0-energy recovery. Enter on usable 0, or on storage under the lab
- * reserve while the liquid grade is still short. Stay on until usable energy
- * is back at the operating grade and flow spare is positive. A 5k rescue
- * cannot clear both, so the latch does not flap on the first fill.
+ * Combined storage + terminal energy. These are absolute piles, not
+ * fractions of rawEnergyTarget. Grade 0 at RCL 8 is still 90k–160k, and
+ * grade 2 is the full 180k–320k target. Neither line is this latch.
+ * Enter at or under 10k (or a spawn-regen crisis under the lab reserve).
+ * Leave at 50k. 60k and above is never 0-energy, including a latch that
+ * was stuck on from the old grade check.
+ */
+const RECOVERY_ENTER_ENERGY = 10000;
+const RECOVERY_EXIT_ENERGY = 50000;
+const RECOVERY_HEALTHY_ENERGY = 60000;
+/** One spawn regenerates this much. Extensions above it are a real bank. */
+const SPAWN_REGEN_ENERGY = 300;
+const EXTENSION_BANK_ENERGY = 550;
+
+function recoveryLiquid(view) {
+    const v = view || {};
+    if (typeof v.liquid === 'number') return v.liquid;
+    return (v.storageEnergy || 0) + (v.terminalEnergy || 0);
+}
+
+/**
+ * Named 0-energy recovery. Enter when the combined pile is actually
+ * depleted, or the spawn bank is down to regen while that pile is under
+ * the lab reserve. Stay on through a 5k rescue. Leave once the pile is
+ * back on its feet. Do not wait for usable grade 2 or positive flow spare:
+ * those held rooms that still had 80k–150k, and rooms whose spare went
+ * negative because the latch had deleted their remote income.
  * Pre-storage rooms are not armed; they already have the 300-energy spawn cap.
  */
 function stepRecovery(wasOn, view) {
     const v = view || {};
     if (!v.armed) return false;
-    const usable = v.usable || 0;
-    const storageLow = !!(v.hasStorage && (v.storageEnergy || 0) < STORAGE_ENERGY_RESERVE && usable < 2);
-    const starved = usable === 0 || storageLow;
-    if (!wasOn) return starved;
-    return !(usable >= 2 && (v.flowSpare || 0) > 0);
+    const liquid = recoveryLiquid(v);
+    if (liquid >= RECOVERY_HEALTHY_ENERGY) return false;
+    if (!wasOn) {
+        if (liquid <= RECOVERY_ENTER_ENERGY) return true;
+        if (v.spawnCrisis && liquid < STORAGE_ENERGY_RESERVE) return true;
+        return false;
+    }
+    return liquid < RECOVERY_EXIT_ENERGY;
 }
 
 function recoveryMap(create) {
@@ -308,24 +338,26 @@ function writeRecovery(name, on) {
 }
 
 function recoverySignals(room) {
-    let usable = 0;
-    try {
-        usable = require('spawnFlow').usableEnergyState(room) || 0;
-    } catch (e) {
-        usable = (room && room._usableEnergyState) || 0;
-    }
     const energyKey = typeof RESOURCE_ENERGY !== 'undefined' ? RESOURCE_ENERGY : 'energy';
-    const store = room && room.storage && room.storage.store;
-    const hasStorage = !!(room && room.storage && store);
-    const stored = hasStorage ? (store[energyKey] || 0) : 0;
-    const info = (room && room.energyInfo) || {};
-    const flowSpare = typeof info.flowSpare === 'number' ? info.flowSpare : (info.spareIncome || 0);
+    const storage = room && room.storage;
+    const terminal = room && room.terminal;
+    const storageStore = storage && storage.store;
+    const terminalStore = terminal && terminal.store;
+    const storageEnergy = storageStore ? (storageStore[energyKey] || 0) : 0;
+    const terminalEnergy = terminalStore ? (terminalStore[energyKey] || 0) : 0;
+    const cap = (room && room.energyCapacityAvailable) || 0;
+    const avail = (room && room.energyAvailable) || 0;
+    // Spend grade is intentionally not a signal. Grade 0 is half of the
+    // raw target, and that half is a working RCL 8 stockpile.
+    // A full spawn (300) with empty extensions is a hauler lag, not a
+    // collapse. Crisis is the spawn itself sitting under its regen cap.
     return {
-        usable: usable,
-        storageEnergy: stored,
-        hasStorage: hasStorage,
-        flowSpare: flowSpare,
-        armed: !!(room && (room.storage || room.terminal)),
+        liquid: storageEnergy + terminalEnergy,
+        storageEnergy: storageEnergy,
+        terminalEnergy: terminalEnergy,
+        hasStorage: !!storageStore,
+        spawnCrisis: cap >= EXTENSION_BANK_ENERGY && avail < SPAWN_REGEN_ENERGY,
+        armed: !!(storage || terminal),
     };
 }
 
@@ -627,6 +659,9 @@ module.exports = {
     packAllowed: packAllowed,
     stepUnpack: stepUnpack,
     STORAGE_ENERGY_RESERVE: STORAGE_ENERGY_RESERVE,
+    RECOVERY_ENTER_ENERGY: RECOVERY_ENTER_ENERGY,
+    RECOVERY_EXIT_ENERGY: RECOVERY_EXIT_ENERGY,
+    RECOVERY_HEALTHY_ENERGY: RECOVERY_HEALTHY_ENERGY,
     stepRecovery: stepRecovery,
     roomInEnergyRecovery: roomInEnergyRecovery,
     recoveryCount: recoveryCount,
