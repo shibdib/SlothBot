@@ -632,9 +632,17 @@ function roomHomeReadyForFunnel(room) {
     return true;
 }
 
+function controllerRcl(room) {
+    const controller = room && room.controller;
+    return (controller && controller.level) || 0;
+}
+
 function roomCanReceiveFunnel(room) {
     if (!room || !room.controller || !room.controller.my) return false;
-    if ((room.level || 0) >= 8) return false;
+    // Controller RCL, not spawn energy. A room that just hit 8 still has
+    // room.level 7 until the new extensions are up, and that used to keep
+    // the sink (and its battery unpack) after the controller was done.
+    if (controllerRcl(room) >= 8) return false;
     if (room.memory && room.memory.dangerousAttack) return false;
     // E57s11 sat fn with h12/20 p4k while terminals dumped 300–500 e/t into full pads.
     // That gate still applies once the room already holds FUNNEL_STOCK_FLOOR.
@@ -676,6 +684,14 @@ function finishFunnelPick(name) {
     return funnelCache.name;
 }
 
+/** A finished RCL8 sink stops unpacking the batteries it just burned. */
+function markFinishedFunnel(name) {
+    const room = name && typeof Game !== 'undefined' && Game.rooms && Game.rooms[name];
+    if (!room || !room.memory) return;
+    if (controllerRcl(room) < 8) return;
+    room.memory._funnelUnpackOff = 1;
+}
+
 function pickFunnelRoom() {
     if (funnelCache.tick === Game.time) return funnelCache.name;
     const names = ownedNames();
@@ -709,9 +725,11 @@ function pickFunnelRoom() {
     }
 
     if (best !== Memory._funnelRoom) {
+        const previous = Memory._funnelRoom;
+        if (previous && previous !== best) markFinishedFunnel(previous);
         if (best && typeof log !== 'undefined' && log.a) {
             const room = Game.rooms[best];
-            log.a(`RCL funnel target ${roomLink(best)} (RCL ${(room && room.level) || '?'})`, 'EMPIRE:');
+            log.a(`RCL funnel target ${roomLink(best)} (RCL ${(room && room.controller && room.controller.level) || '?'})`, 'EMPIRE:');
         }
         if (best) Memory._funnelRoom = best;
         else delete Memory._funnelRoom;

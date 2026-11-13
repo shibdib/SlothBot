@@ -202,6 +202,109 @@ assert(remote.harvesterCoversSource(null) === false, 'no miner does not cover');
 const n = remote.planHaulerCount(10, 50, 10 * 50 * 2 * 1.25, 32, true, 8);
 assert(n >= 1 && n <= 6, 'planned haulers stay inside the pay-for-itself cap, got ' + n);
 
+// Dead remotes drop haulers and builders. Reservers and defenders stay
+// only where they would put the room back to work. N ticks is one window.
+assert(remote.REMOTE_DEAD_TICKS === 500, 'idle remotes wait 500 ticks before the spawn cut');
+
+function scale(extra) {
+    return remote.remoteFleetScale(Object.assign({
+        haulers: 4,
+        builders: 2,
+        deadTicks: remote.REMOTE_DEAD_TICKS,
+    }, extra));
+}
+
+const healthy = scale({incomeKnown: true, income: 12, incomeIdle: 0});
+assert(healthy.dead === false && healthy.haulers === 4 && healthy.builders === 2, 'a producing remote keeps its haulers and builders');
+assert(healthy.reserver === true, 'a producing remote keeps its reserver');
+
+const freshZero = scale({incomeKnown: true, income: 0, incomeIdle: 499});
+assert(freshZero.dead === false && freshZero.haulers === 4, 'zero income under 500 ticks does not cut the fleet');
+
+const reservedIdle = scale({incomeKnown: true, income: 0, incomeIdle: 500});
+assert(reservedIdle.dead === true && reservedIdle.haulers === 0 && reservedIdle.builders === 0,
+    'a reserved remote with 0 income for 500 ticks spawns no haulers or builders');
+assert(reservedIdle.reserver === true && reservedIdle.defender === false,
+    'that remote keeps a reserver and does not ask for a defender');
+
+const lost = scale({reservationLost: true, reservationIdle: 500, incomeKnown: true, income: 0, incomeIdle: 500});
+assert(lost.haulers === 0 && lost.builders === 0 && lost.reserver === true,
+    'a lost reservation drops haulers and builders and keeps the reserver');
+
+const hostile = scale({hostile: true, hostileIdle: 500, incomeKnown: true, income: 0, incomeIdle: 500});
+assert(hostile.haulers === 0 && hostile.builders === 0 && hostile.defender === true && hostile.reserver === false,
+    'a hostile remote keeps a defender and does not keep a reserver');
+
+const denied = scale({denied: true, deniedIdle: 500, hostile: true, hostileIdle: 500});
+assert(denied.haulers === 0 && denied.builders === 0 && denied.reserver === false && denied.defender === false,
+    'a denied remote does not spawn haulers, builders, reservers, or defenders');
+
+const unknown = scale({incomeKnown: false, income: 0, incomeIdle: 2000});
+assert(unknown.dead === false && unknown.haulers === 4, 'no income samples is not a dead remote');
+
+const claim = scale({
+    incomeKnown: true, income: 0, incomeIdle: 500,
+    claimPressure: true, minReserve: 1,
+});
+assert(claim.haulers === 1 && claim.builders === 1 && claim.reserver === true,
+    'an active claim keeps one hauler and one builder');
+
+global._remoteIdle = null;
+const t0 = 20000;
+let noted = remote.noteRemoteIdle('E42S22', {incomeKnown: true, income: 0, reserved: true}, t0);
+let aged = scale({
+    incomeKnown: noted.incomeKnown,
+    income: noted.income,
+    incomeIdle: noted.incomeIdle,
+    reservationLost: noted.reservationLost,
+    reservationIdle: noted.reservationIdle,
+});
+assert(aged.dead === false, 'the first zero-income sample does not cut spawn');
+noted = remote.noteRemoteIdle('E42S22', {incomeKnown: true, income: 0, reserved: true}, t0 + 500);
+aged = scale({
+    incomeKnown: noted.incomeKnown,
+    income: noted.income,
+    incomeIdle: noted.incomeIdle,
+    reservationLost: noted.reservationLost,
+    reservationIdle: noted.reservationIdle,
+});
+assert(aged.haulers === 0 && aged.reserver === true, 'E42S22-style reserved 0 income cuts haulers after 500 ticks');
+
+remote.noteRemoteIdle('E34S16', {incomeKnown: true, income: 8, reserved: true}, t0);
+noted = remote.noteRemoteIdle('E34S16', {incomeKnown: true, income: 0, reserved: false}, t0 + 500);
+assert(noted.reservationLost === true && noted.reservationIdle === 0, 'losing a reservation starts the timer');
+noted = remote.noteRemoteIdle('E34S16', {incomeKnown: true, income: 0, reserved: false}, t0 + 1000);
+aged = scale({
+    reservationLost: noted.reservationLost,
+    reservationIdle: noted.reservationIdle,
+    incomeKnown: true,
+    income: 0,
+    incomeIdle: noted.incomeIdle,
+});
+assert(aged.haulers === 0 && aged.reserver === true, 'a lost reservation cuts haulers and keeps the reserver');
+
+noted = remote.noteRemoteIdle('E32S16', {incomeKnown: true, income: 0, reserved: true, hostile: true}, t0);
+noted = remote.noteRemoteIdle('E32S16', {incomeKnown: true, income: 0, reserved: true, hostile: true}, t0 + 500);
+aged = scale({
+    hostile: noted.hostile,
+    hostileIdle: noted.hostileIdle,
+    incomeKnown: true,
+    income: 0,
+    incomeIdle: noted.incomeIdle,
+});
+assert(aged.defender === true && aged.haulers === 0 && aged.reserver === false, 'a hostile remote keeps the defender only');
+
+noted = remote.noteRemoteIdle('E42S22', {incomeKnown: true, income: 6, reserved: true}, t0 + 1000);
+aged = scale({
+    incomeKnown: noted.incomeKnown,
+    income: noted.income,
+    incomeIdle: noted.incomeIdle,
+});
+assert(aged.dead === false && aged.haulers === 4, 'income coming back restores hauler and builder spawn');
+
+const neverReserved = remote.noteRemoteIdle('E49S29', {incomeKnown: true, income: 4, reserved: false}, t0 + 2000);
+assert(neverReserved.reservationLost === false, 'a remote that never held a reservation is not a lost one');
+
 if (failed) {
     console.error(failed + ' failed');
     process.exit(1);

@@ -2844,6 +2844,226 @@ function shouldRecycleUnguardedSkCreep(creep) {
     return Game.time - skUnguardedSince[name] >= SK_UNGUARDED_RECYCLE_TICKS;
 }
 
+/** Ticks of zero income, a lost reservation, or hostile/denied before haul and build spawn stops. */
+const REMOTE_DEAD_TICKS = 500;
+
+/**
+ * Hauler and builder spawn for one remote.
+ * A dead remote goes to 0. An active claim keeps minReserve (default 1) of
+ * each so the claim is not staffed from nothing. Reservers stay when a
+ * reservation would bring income back, and not while hostiles or a deny
+ * would kill them. Defenders stay only while the room is hostile.
+ * `incomeKnown` is required: a remote with no samples is not "0 income".
+ */
+function remoteFleetScale(state) {
+    const s = state || {};
+    const ticks = s.deadTicks > 0 ? s.deadTicks : REMOTE_DEAD_TICKS;
+    const incomeDead = !!s.incomeKnown && !((s.income || 0) > 0) && (s.incomeIdle || 0) >= ticks;
+    const lost = !!s.reservationLost && (s.reservationIdle || 0) >= ticks;
+    const hostile = !!s.hostile && (s.hostileIdle || 0) >= ticks;
+    const denied = !!s.denied && (s.deniedIdle || 0) >= ticks;
+    const dead = incomeDead || lost || hostile || denied;
+    const haulers = s.haulers > 0 ? s.haulers : 0;
+    const builders = s.builders > 0 ? s.builders : 0;
+    if (!dead) {
+        return {haulers: haulers, builders: builders, reserver: true, defender: !!s.hostile, dead: false};
+    }
+    const reserver = !denied && !hostile;
+    const defender = hostile && !denied;
+    if (s.claimPressure) {
+        const keep = s.minReserve > 0 ? s.minReserve : 1;
+        return {
+            haulers: Math.min(haulers, keep),
+            builders: Math.min(builders, keep),
+            reserver: reserver,
+            defender: defender,
+            dead: true,
+        };
+    }
+    return {haulers: 0, builders: 0, reserver: reserver, defender: defender, dead: true};
+}
+
+function remoteIdleBag() {
+    if (!global._remoteIdle) global._remoteIdle = {rooms: Object.create(null)};
+    return global._remoteIdle;
+}
+
+function stampIdle(row, on, key, now) {
+    if (on) {
+        if (!(row[key] > 0)) row[key] = now;
+    } else {
+        row[key] = 0;
+    }
+}
+
+function pruneRemoteIdle(now) {
+    if (now % 100 !== 0) return;
+    const homes = typeof ROOM_REMOTE_TARGETS !== 'undefined' ? ROOM_REMOTE_TARGETS : null;
+    if (!homes) return;
+    const live = Object.create(null);
+    let any = false;
+    for (const home in homes) {
+        const list = homes[home];
+        if (!list || !list.length) continue;
+        any = true;
+        for (let i = 0; i < list.length; i++) {
+            const name = list[i] && list[i].room;
+            if (name) live[name] = 1;
+        }
+    }
+    if (!any) return;
+    const rooms = remoteIdleBag().rooms;
+    for (const name in rooms) {
+        if (!live[name]) delete rooms[name];
+    }
+}
+
+/**
+ * Heap timer for one remote. Unknown income does not count as zero.
+ * A reservation is "lost" only after this room has held ours.
+ */
+function noteRemoteIdle(name, signals, now) {
+    if (!name) return null;
+    const t = now > 0 ? now : ((typeof Game !== 'undefined' && Game.time) || 0);
+    pruneRemoteIdle(t);
+    const bag = remoteIdleBag();
+    let row = bag.rooms[name];
+    if (!row) {
+        row = bag.rooms[name] = {held: 0, zeroSince: 0, lostSince: 0, hostileSince: 0, deniedSince: 0};
+    }
+    const sig = signals || {};
+    if (sig.incomeKnown) stampIdle(row, !((sig.income || 0) > 0), 'zeroSince', t);
+    else row.zeroSince = 0;
+    if (sig.reserved) {
+        row.held = 1;
+        row.lostSince = 0;
+    } else if (row.held) {
+        stampIdle(row, true, 'lostSince', t);
+    } else {
+        row.lostSince = 0;
+    }
+    stampIdle(row, !!sig.hostile, 'hostileSince', t);
+    stampIdle(row, !!sig.denied, 'deniedSince', t);
+    const age = (since) => (since > 0 ? t - since : 0);
+    return {
+        incomeKnown: !!sig.incomeKnown,
+        income: sig.income || 0,
+        incomeIdle: age(row.zeroSince),
+        reservationLost: !!(row.held && !sig.reserved),
+        reservationIdle: age(row.lostSince),
+        hostile: !!sig.hostile,
+        hostileIdle: age(row.hostileSince),
+        denied: !!sig.denied,
+        deniedIdle: age(row.deniedSince),
+    };
+}
+
+function remoteClaimPressure(remoteName) {
+    if (!remoteName || typeof Memory === 'undefined' || !Memory) return false;
+    const aux = Memory.auxiliaryTargets && Memory.auxiliaryTargets[remoteName];
+    if (aux && (aux.type === 'claim' || aux.type === 'rebuild')) return true;
+    return false;
+}
+
+function remoteIsHostile(remoteName) {
+    // Same answers the spawn skip already cached this tick. No second creep walk.
+    if (remoteCombatBlocksMining(remoteName)) return true;
+    const intel = typeof INTEL !== 'undefined' && INTEL[remoteName];
+    if (!intel || !(intel.threatLevel > 1)) return false;
+    return intelObservationTick(intel) + 300 > Game.time;
+}
+
+function remoteIsDenied(remoteName) {
+    // Intel only. Neighbor-stronghold scans already happen on the skip path.
+    const intel = typeof INTEL !== 'undefined' && INTEL[remoteName];
+    if (remoteClosedToCivilians(intel)) return true;
+    if (!intel) return false;
+    if (intel.owner === 'Invader') return true;
+    return !!(intel.invaderCore && intel.invaderCore > Game.time);
+}
+
+function remoteSignals(remoteName) {
+    let income = 0;
+    let incomeKnown = false;
+    try {
+        const snap = require('module.energyTracker').snapshot(remoteName);
+        if (snap && snap.samples > 0) {
+            incomeKnown = true;
+            income = snap.income || 0;
+        }
+    } catch (e) { /* no samples is not zero income */
+    }
+    const intel = typeof INTEL !== 'undefined' && INTEL[remoteName];
+    const reserved = reservationTicksLeft(remoteName) > 0
+        || !!(intel && intel.reservation === MY_USERNAME);
+    return {
+        income: income,
+        incomeKnown: incomeKnown,
+        reserved: reserved,
+        hostile: remoteIsHostile(remoteName),
+        denied: remoteIsDenied(remoteName),
+    };
+}
+
+let fleetTick = -1;
+const fleetNoted = Object.create(null);
+
+function remoteNoted(remoteName) {
+    if (typeof Game === 'undefined') return noteRemoteIdle(remoteName, {}, 0);
+    if (fleetTick !== Game.time) {
+        fleetTick = Game.time;
+        for (const key in fleetNoted) delete fleetNoted[key];
+    }
+    if (fleetNoted[remoteName]) return fleetNoted[remoteName];
+    const noted = noteRemoteIdle(remoteName, remoteSignals(remoteName), Game.time);
+    fleetNoted[remoteName] = noted;
+    return noted;
+}
+
+function remoteScale(remoteName, wanted) {
+    const noted = remoteNoted(remoteName);
+    const ask = wanted || {};
+    return remoteFleetScale(Object.assign({
+        haulers: ask.haulers || 0,
+        builders: ask.builders || 0,
+        claimPressure: remoteClaimPressure(remoteName),
+        minReserve: ask.minReserve,
+    }, noted));
+}
+
+/** Haulers to spawn for this remote. 0 once it has been dead for REMOTE_DEAD_TICKS. */
+function remoteHaulerCap(remoteName, wanted) {
+    return remoteScale(remoteName, {haulers: wanted, builders: 0}).haulers;
+}
+
+function remoteBuilderRooms(colony) {
+    const list = (typeof ROOM_REMOTE_TARGETS !== 'undefined' && ROOM_REMOTE_TARGETS[colony]) || [];
+    const seen = Object.create(null);
+    let any = 0;
+    let alive = 0;
+    for (let i = 0; i < list.length; i++) {
+        const name = list[i] && list[i].room;
+        if (!name || seen[name]) continue;
+        seen[name] = 1;
+        any++;
+        const scale = remoteScale(name, {haulers: 0, builders: 1});
+        if (!scale.dead || scale.builders > 0) alive++;
+    }
+    return {any: any, alive: alive};
+}
+
+/** False when a reserver would not restore income (hostile or denied long enough). */
+function remoteReserverKept(remoteName) {
+    const scale = remoteScale(remoteName, {haulers: 0, builders: 0});
+    return !scale.dead || !!scale.reserver;
+}
+
+/** Called from the remote spawn pass so the idle timer advances without a second scan. */
+function noteRemoteRoom(remoteName) {
+    if (!remoteName) return null;
+    return remoteNoted(remoteName);
+}
+
 module.exports = {
     estimateMiningScore,
     routeAcceptable,
@@ -2933,4 +3153,11 @@ module.exports = {
     shouldRecycleUnguardedSkCreep,
     SK_GUARD_DEPENDENT_ROLES,
     SK_UNGUARDED_RECYCLE_TICKS,
+    REMOTE_DEAD_TICKS,
+    remoteFleetScale,
+    noteRemoteIdle,
+    noteRemoteRoom,
+    remoteHaulerCap,
+    remoteBuilderRooms,
+    remoteReserverKept,
 };

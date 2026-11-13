@@ -165,6 +165,42 @@ function isFunnelUpgradeRoom(room) {
     }
 }
 
+/**
+ * Funnel upgrade spend. One compare for every other room. The sink, and a
+ * finished RCL8 sink, hold the controller at 1 WORK while free liquid is
+ * negative. The governor view is already cached for the tick.
+ */
+function funnelSpendHeld(room) {
+    if (!room) return false;
+    if (room._funnelHoldTick === Game.time) return room._funnelHold === 1;
+    const mem = room.memory;
+    const memory = typeof Memory !== 'undefined' ? Memory : null;
+    const named = !!(memory && memory._funnelRoom === room.name);
+    const flagged = !!(mem && mem._funnelUnpackOff);
+    if (!named && !flagged) {
+        room._funnelHoldTick = Game.time;
+        room._funnelHold = 0;
+        return false;
+    }
+    if (named) isFunnelUpgradeRoom(room);
+    const stillNamed = !!(memory && memory._funnelRoom === room.name);
+    const stillFlag = !!(room.memory && room.memory._funnelUnpackOff);
+    let held = false;
+    if (stillNamed || stillFlag) {
+        try {
+            const gov = require('module.energyGovernor');
+            const pool = gov.view().pool;
+            held = gov.funnelSpendShouldHold(stillNamed, stillFlag && !stillNamed, pool);
+            if (stillFlag && !stillNamed && !held && room.memory) delete room.memory._funnelUnpackOff;
+        } catch (e) {
+            held = true;
+        }
+    }
+    room._funnelHoldTick = Game.time;
+    room._funnelHold = held ? 1 : 0;
+    return held;
+}
+
 function empireCpuRatio() {
     const limit = (typeof Game !== 'undefined' && Game.cpu && Game.cpu.limit) || 0;
     if (!(limit > 0)) return 0;
@@ -236,6 +272,9 @@ function planUpgraderNeed(room, flow = {}) {
     }
 
     const funnel = isFunnelUpgradeRoom(room);
+    if (funnel && funnelSpendHeld(room)) {
+        return {count: 1, maxWork: 1, backlog};
+    }
     const state = bodyEnergyState(room);
     const preStorage = preStorageRoom(room);
     const padEnergy = (container && container.store && container.store[RESOURCE_ENERGY]) || 0;
@@ -553,6 +592,14 @@ function buildUpgrader(gen) {
         work = Math.min(Math.floor(gen.energyAmount * 0.4 / BODYPART_COST[WORK]) || 1, 15);
         carry = Math.min(Math.floor(gen.energyAmount * 0.1 / BODYPART_COST[CARRY]) || 1, 10);
         if (colonyRoadsBuilt(gen.room.name)) halfMove = true;
+    }
+
+    // A closed funnel drain does not rebuild the pack that was burning
+    // batteries. 1 WORK holds the controller. The 5 WORK floor is above this.
+    if (funnelSpendHeld(gen.room)) {
+        work = 1;
+        carry = 1;
+        if (move > 1) move = 1;
     }
 
     if (work < 1) work = 1;
@@ -905,6 +952,7 @@ module.exports = {
     planShuttleForSource,
     maxStationaryUpgraderWork,
     planUpgraderNeed,
+    funnelSpendHeld,
     upgradeDumpBacklog,
     DUMP_BACKLOG_SPAWN,
     planEarlyDroneNeed,

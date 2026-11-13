@@ -854,6 +854,9 @@ function findAssignedRemoteThreat(room, extraRooms) {
 
 function handleReservation(room, remoteName) {
     if (room.level < 4 || isSkRoom(remoteName) || remoteMining.isSectorCenterRoomName(remoteName)) return;
+    // A long hostile or denied remote does not get another CLAIM body.
+    // Zero income and a lost reservation still do: that is what brings income back.
+    if (!remoteMining.remoteReserverKept(remoteName)) return;
     if (remoteMining.foreignReservationTicks(remoteName) > 0) return;
     const assigned = (ROOM_REMOTE_TARGETS[room.name] || []).some(s => s.room === remoteName);
     if (!assigned
@@ -921,9 +924,14 @@ function handleRemoteBuilder(room) {
     const colony = room.name;
     const remoteTargets = ROOM_REMOTE_TARGETS[colony];
     if (!remoteTargets || !remoteTargets.length) return;
+    // Dead remotes do not keep a road crew. The count is the rooms that
+    // are still producing, or an active claim's single builder.
+    const builderRooms = remoteMining.remoteBuilderRooms(colony);
+    if (builderRooms.any && !builderRooms.alive) return;
     if (!getCreepCount(undefined, 'remoteHarvester', undefined, undefined, colony)) return;
     if (!colonyNeedsRoadWork(colony)) return;
     let needed = remoteBuildersNeeded(colony);
+    if (builderRooms.alive) needed = Math.min(needed, builderRooms.alive);
     // Throttle keeps one builder. Stopping the crew left haulers on full MOVE,
     // which costs more CPU than the builder that was cancelled.
     if ((room.memory.cpuOverage || 0) > 0 || Game.cpu.bucket < BUCKET_MAX * 0.5
@@ -1243,6 +1251,9 @@ function handleRemoteHaulers(room) {
         if (!remoteMining.harvesterCoversSource(harvester)) continue;
         if (shouldSkipRemote(room, harvester.memory.destination)) continue;
         const dest = harvester.memory.destination;
+        // Dead remotes skip the per-source haul math. The cap below still
+        // trims a claim that is allowed a single hauler.
+        if (!(remoteMining.remoteHaulerCap(dest, 1) > 0)) continue;
         const guard = remoteMining.skGuardRoom(room.name, dest)
             || (harvester.memory.other && harvester.memory.other.skRoom);
         if (guard && !hasSkAttackerCoverage(guard)) continue;
@@ -1280,6 +1291,10 @@ function handleRemoteHaulers(room) {
         const maxHaulers = keep.has(sourceId)
             ? maxHaulersForSource(room, dest, keeperYield, sourceId)
             : 1;
+        // Zero income, a lost reservation, or a long hostile/denied spell
+        // stops the replacement. Existing bodies finish their lives.
+        const haulLimit = remoteMining.remoteHaulerCap(dest, maxHaulers);
+        if (!(haulLimit > 0) || assignedHaulers.length >= haulLimit) continue;
         const padBuilt = remoteSourcePadBuilt(sourceId);
         const minCarryPerHauler = remoteHaulerMinCarry(room.level, onRoads, padBuilt);
         const haulOther = harvester.memory.other || {};
@@ -1299,7 +1314,7 @@ function handleRemoteHaulers(room) {
         const priority = PRIORITIES.remoteHauler;
         const haulOpts = {
             assignedHaulers, expiring, targetCapacity,
-            maxCarryPerHauler, maxHaulers, padBuilt,
+            maxCarryPerHauler, maxHaulers: haulLimit, padBuilt,
             rate, walk, onRoads, level: room.level,
             slots, allowed, urgent,
         };
@@ -1343,6 +1358,7 @@ function handleRemoteHaulers(room) {
 function processRemoteSpecificTasks(room, remoteName) {
     if (!remoteName || !INTEL[remoteName]) return;
     remoteMining.trackRemoteRoom(remoteName, room);
+    remoteMining.noteRemoteRoom(remoteName);
     if (!isSkRoom(remoteName)) handleReservation(room, remoteName);
     if (INTEL[remoteName].invaderCore) handleInvaderCore(room, remoteName);
 }
