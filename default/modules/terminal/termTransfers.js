@@ -805,7 +805,8 @@ function empireHasFunnelSink() {
     return !!(room && room.terminal);
 }
 
-/** One climbing room pulls empire spare until RCL 8. Paused while the governor is off. */
+/** One climbing room pulls empire spare until RCL 8. Paused while the governor is off.
+ *  A room with no terminal yet is fed by module.preTerminal, not by this. */
 function planFunnelEnergy(transfers, profiles) {
     try {
         if (!energyGov().discretionarySpendAllowed()) return;

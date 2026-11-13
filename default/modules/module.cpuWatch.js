@@ -50,6 +50,7 @@ const ROLE_ABBR = {
     labTech: 'lt', remoteBuilder: 'rb', longbowSquad: 'lq', longbow: 'lb',
     SKAttacker: 'sk', commodityMiner: 'cm', reserver: 'rs', shuttle: 'st',
     roadBuilder: 'rd', explorer: 'ex', scout: 'sc', mineralHarvester: 'mh',
+    preHauler: 'pt',
 };
 
 const PHASE_ABBR = {

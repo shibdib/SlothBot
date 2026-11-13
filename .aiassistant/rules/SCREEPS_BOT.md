@@ -119,6 +119,16 @@ energy (batteries when the fee is steep). That room scales upgraders off inbound
 terminal exists. While any owned room is below RCL 8 and rolling CPU is above 80% of the limit, expansion holds the
 next claim. Unused GCL may convert a 2-source own remote (score penalty vs greenfield).
 
+**Pre-terminal support** is a job, not a role: `Memory._preTerm`. An owned room at RCL 1–6 with no working
+terminal is sponsored by one nearby healthy RCL 7–8 parent (linear distance at most 8, a cached path at
+most 10 crossings, not in `Memory._energyRecovery`, not under siege, not low on energy). That parent
+spawns cross-room haulers into the young room's storage, containers, or workers, and boosted workers when
+it holds surplus carry, build, and move compounds. Haulers and workers pause while `Memory._energyGov` is
+off, rolling CPU is above 90% of the limit, or the bucket is under 5000. A pre-terminal room that is short
+of its tower cap or a rampart gets longbows from that parent while hostiles or a decaying threat are up.
+Haulers, workers, and those guards stop once the terminal is up, and `planFunnelEnergy` feeds the room
+from there.
+
 **How stock is supposed to move**
 
 1. Frontier/outpost keep only what they are using. Extra bars and idle boosts load into the terminal and ship.
@@ -1173,6 +1183,13 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   closest after each transfer. Hub-covered tiles stay with the hub
   manager. Towers, then that pocket, then labs and pads. Room stamps are
   unchanged. `test/hauler-fill-harness.js`.
+- **2026-11-13** — Pre-terminal support. A healthy RCL 7–8 parent sponsors an
+  owned RCL 1–6 room that has no terminal: cross-room haulers, optional
+  boosted workers, and a longbow while towers are short and hostiles or a
+  decaying threat are present. Haulers and workers pause in energy recovery,
+  while `Memory._energyGov` is off, or when CPU or the bucket is tight. The
+  crew stops once the terminal is up and `planFunnelEnergy` can feed the
+  room. `Memory._preTerm`. `test/pre-terminal-support-harness.js`.
 
 ---
 
