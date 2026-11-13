@@ -441,6 +441,10 @@ function spawnQueuedCreep(room, availableSpawn, queuedBuild, body) {
             assignment,
             _ec: bodyCost > 0 ? bodyCost : undefined,
             _eb: bodyCost > 0 && typeof Game !== 'undefined' ? Game.time : undefined,
+            // CLAIM lives 600 ticks. The write-off reads this instead of 1500.
+            _el: bodyCost > 0 && claimParts > 0
+                ? (typeof CREEP_CLAIM_LIFE_TIME === 'number' ? CREEP_CLAIM_LIFE_TIME : 600)
+                : undefined,
         }
     };
     if (energyStructures) spawnOpts.energyStructures = energyStructures;

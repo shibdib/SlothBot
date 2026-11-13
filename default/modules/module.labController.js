@@ -39,6 +39,25 @@ function reagentShipWait() {
 
 let uniqueBoostList = null;
 
+function namedBoost(key, fallback) {
+    if (typeof global !== 'undefined' && global[key]) return global[key];
+    return fallback;
+}
+
+// Same combat order siegeReserve cooks ahead of upgrade. Kept here so the
+// nuker floor can see a short chain without changing the governor's list.
+function combatLeadNames(siege) {
+    if (siege && siege.combatLeadList) return siege.combatLeadList();
+    return [
+        namedBoost('RESOURCE_CATALYZED_LEMERGIUM_ALKALIDE', 'XLHO2'),
+        namedBoost('RESOURCE_CATALYZED_GHODIUM_ALKALIDE', 'XGHO2'),
+        namedBoost('RESOURCE_CATALYZED_KEANIUM_ALKALIDE', 'XKHO2'),
+        namedBoost('RESOURCE_CATALYZED_UTRIUM_ACID', 'XUH2O'),
+        namedBoost('RESOURCE_CATALYZED_ZYNTHIUM_ALKALIDE', 'XZHO2'),
+        namedBoost('RESOURCE_CATALYZED_ZYNTHIUM_ACID', 'XZH2O'),
+    ];
+}
+
 function uniqueProduceBoosts() {
     if (uniqueBoostList && uniqueBoostList.length) return uniqueBoostList;
     const used = new Set();
@@ -516,6 +535,94 @@ class LabManager {
         return pick(null);
     }
 
+    // A combat T3, or the staging room's wave of it, is still under the
+    // amount labs are already cooking toward. Nuker ghodium waits.
+    combatLeadShort() {
+        let siege = null;
+        try {
+            siege = require('siegeReserve');
+        } catch (e) {
+            return false;
+        }
+        const lead = combatLeadNames(siege);
+        const stagingName = siege.activeStagingRoom ? siege.activeStagingRoom() : null;
+        const stage = stagingName && typeof Game !== 'undefined' && Game.rooms && Game.rooms[stagingName];
+        for (let i = 0; i < lead.length; i++) {
+            const boost = lead[i];
+            if (!boost) continue;
+            const wave = siege.waveAmount ? (siege.waveAmount(boost) || 0) : 0;
+            if (stage && wave > 0 && (warehouseAmount(stage, boost) || 0) < wave) return true;
+            const need = Math.max(wave, this.getProductionCutoff(boost) || 0);
+            if (need > 0 && this.empireAmount(boost) < need) return true;
+        }
+        return false;
+    }
+
+    nukerEnergyOk(room) {
+        if (!room) return false;
+        try {
+            if (require('module.energyGovernor').roomInEnergyRecovery(room)) return false;
+        } catch (e) { /* recovery is a separate latch */
+        }
+        const key = typeof RESOURCE_ENERGY !== 'undefined' ? RESOURCE_ENERGY : 'energy';
+        let energy = 0;
+        if (room.storage && room.storage.store) energy += room.storage.store[key] || 0;
+        if (room.terminal && room.terminal.store) energy += room.terminal.store[key] || 0;
+        return energy >= 25000;
+    }
+
+    nukerMineralOk() {
+        const amt = (resource) => {
+            try {
+                return require('termKeep').warehouseEmpireAmount(resource) || 0;
+            } catch (e) {
+                return 0;
+            }
+        };
+        const zk = typeof RESOURCE_ZYNTHIUM_KEANITE !== 'undefined' ? RESOURCE_ZYNTHIUM_KEANITE : 'ZK';
+        const ul = typeof RESOURCE_UTRIUM_LEMERGITE !== 'undefined' ? RESOURCE_UTRIUM_LEMERGITE : 'UL';
+        if (amt(zk) >= 500 && amt(ul) >= 500) return true;
+        const bases = [
+            typeof RESOURCE_ZYNTHIUM !== 'undefined' ? RESOURCE_ZYNTHIUM : 'Z',
+            typeof RESOURCE_KEANIUM !== 'undefined' ? RESOURCE_KEANIUM : 'K',
+            typeof RESOURCE_UTRIUM !== 'undefined' ? RESOURCE_UTRIUM : 'U',
+            typeof RESOURCE_LEMERGIUM !== 'undefined' ? RESOURCE_LEMERGIUM : 'L',
+        ];
+        for (let i = 0; i < bases.length; i++) {
+            if (amt(bases[i]) < 1000) return false;
+        }
+        return true;
+    }
+
+    // Small G floor for empty nukers. Checked after combat and before an
+    // optional T3 (upgrade and the rest of the peace list).
+    nukerGhodiumPick(room) {
+        let planMod = null;
+        let siege = null;
+        try {
+            planMod = require('module.reactionPlan');
+            siege = require('siegeReserve');
+        } catch (e) {
+            return null;
+        }
+        const g = typeof RESOURCE_GHODIUM !== 'undefined' ? RESOURCE_GHODIUM : 'G';
+        const state = siege.nukerGhodiumState();
+        const which = planMod.nukerGhodiumTarget({
+            unfilled: state.unfilled,
+            onHand: state.onHand,
+            batch: planMod.NUKER_G_BATCH,
+            energyOk: this.nukerEnergyOk(room),
+            mineralOk: this.nukerMineralOk(),
+            combatOpen: false,
+            ghodium: g,
+        });
+        if (!which) return null;
+        if (this.checkForInputs(room, which)) return which;
+        const made = this.findProducible(room, which, false, false);
+        if (made) return made;
+        return which;
+    }
+
     tryPriority(room) {
         const held = room.memory.labProductionWaiting;
         if (held && held.boost && held.until > Game.time
@@ -525,11 +632,19 @@ class LabManager {
         // One compound for this room, chosen from the shared deficit list.
         // Fall through only when this room was not given a chain.
         const assigned = this.assignedTarget(room);
-        if (assigned && warehouseAmount(room, assigned) < this.getProductionCutoff(assigned)) {
+        const runAssigned = () => {
+            if (!assigned || warehouseAmount(room, assigned) >= this.getProductionCutoff(assigned)) return null;
             this.noteAssignment(room, assigned);
             const made = this.findProducible(room, assigned, true, true);
             if (made) return made;
             return assigned;
+        };
+        // Combat chains keep the labs. Nuker G is the next floor, ahead of
+        // an optional T3 the governor would otherwise start.
+        const combatOpen = this.combatLeadShort();
+        if (combatOpen) {
+            const hit = runAssigned();
+            if (hit) return hit;
         }
         const heal = this.healWaveTarget();
         if (heal && warehouseAmount(room, heal) < this.getProductionCutoff(heal)) {
@@ -538,6 +653,12 @@ class LabManager {
             // Staging (or the empire) is still short. Do not fall through
             // to upgrade just because LHO2 and X are not in this room yet.
             return heal;
+        }
+        if (!combatOpen) {
+            const nuke = this.nukerGhodiumPick(room);
+            if (nuke) return nuke;
+            const hit = runAssigned();
+            if (hit) return hit;
         }
         const priority = this.priorityList() || [];
         let combat = false;
