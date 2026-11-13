@@ -34,7 +34,14 @@ const {
     minAttackTowerDamage
 } = require("module.pathFinder");
 const {isBumperCandidate, yieldOccupant} = require("pathTraffic");
-const {squadCanTankTowerDumps, squadSurvivesIncoming, getSiegeTowerDamage} = require("bodySiegeBoosts");
+const {
+    squadCanTankTowerDumps,
+    squadSurvivesIncoming,
+    getSiegeTowerDamage,
+    creepDamageAt,
+    afterRampart,
+    unfoldedLostHits
+} = require("bodySiegeBoosts");
 const idleMilitary = require("spawnIdleMilitary");
 const militaryBudget = require("militaryBudget");
 const {getShibSquadMove, clearShibSquadMove} = require("pathUtils");
@@ -372,9 +379,13 @@ class RoleLongbowSquad {
         return true;
     }
 
-    // Duos and quads share this. A confident habit pre-heals that creep even
-    // at full hits; the exit self-heal remains when the habit is unknown.
+    // Duos and quads share this. In the destination room one plan covers the
+    // four bodies. Outside it, a confident habit still pre-heals and
+    // healInRange remains the fallback.
     healSquad(creep) {
+        const dest = creep.memory && creep.memory.destination;
+        const oldTank = typeof Memory !== 'undefined' && Memory._siegeOldTank;
+        if (dest && creep.pos.roomName === dest && !oldTank && this.allocateGroupHeal(creep)) return;
         const focus = this.predictedTowerTarget(creep);
         if (focus && this.preHealFocus(creep, focus)) return;
         if (this.shouldPreHeal(creep) && creep.hasActiveBodyparts(HEAL)) {
@@ -383,6 +394,102 @@ class RoleLongbowSquad {
             return;
         }
         creep.healInRange(this.room.hostileCreeps.length || this.room.hostileStructures.length);
+    }
+
+    // One ranking per squad per tick, cached on the leader. Confident tower
+    // habit puts that body first. Otherwise the score is predicted incoming
+    // (tower dump plus in-range creep damage, after a friendly rampart)
+    // plus tough-unfolded hits already missing.
+    groupHealPlan(creep) {
+        const leader = creep.memory.leader ? creep : Game.getObjectById(creep.memory.groupLeader);
+        const anchor = leader || creep;
+        if (anchor._healPlanTick === Game.time) return anchor._healPlan;
+        const dest = anchor.memory && anchor.memory.destination;
+        const squad = this.squadForWave(anchor);
+        const towers = this.liveHostileTowers();
+        const hostiles = [];
+        const threats = (creep.room && creep.room.hostileCreeps) || [];
+        for (let i = 0; i < threats.length; i++) {
+            const hostile = threats[i];
+            if (!hostile || !hostile.pos || !hostile.body || typeof abilityPower !== 'function') continue;
+            const power = abilityPower(hostile.body);
+            hostiles.push({
+                x: hostile.pos.x,
+                y: hostile.pos.y,
+                roomName: hostile.pos.roomName,
+                fatigue: hostile.fatigue || 0,
+                melee: power.meleeAttack || 0,
+                ranged: power.rangedAttack || 0,
+            });
+        }
+        const rows = [];
+        for (let i = 0; i < squad.length; i++) {
+            const member = squad[i];
+            if (!member || !member.pos || member.pos.roomName !== dest) continue;
+            const rampart = member.pos.checkForRampart && member.pos.checkForRampart();
+            let soak = 0;
+            if (rampart && rampart.hits > 0 && (rampart.my
+                || (rampart.owner && FRIENDLIES.includes(rampart.owner.username)))) {
+                soak = rampart.hits;
+            }
+            const tower = this.liveTowerDumpAt(member.pos, towers);
+            const creepDmg = creepDamageAt(member.pos.x, member.pos.y, member.pos.roomName, hostiles, false);
+            const incoming = afterRampart(tower + creepDmg, soak, soak > 0);
+            const lost = unfoldedLostHits(member.body);
+            const ratio = member.hitsMax ? member.hits / member.hitsMax : 1;
+            rows.push({creep: member, score: incoming + lost, ratio: ratio});
+        }
+        rows.sort(function (a, b) {
+            if (b.score !== a.score) return b.score - a.score;
+            return a.ratio - b.ratio;
+        });
+        const eyes = creep.pos && creep.pos.roomName === dest ? creep : anchor;
+        const focus = this.predictedTowerTarget(eyes);
+        const plan = {rows: rows, focus: focus || null};
+        anchor._healPlan = plan;
+        anchor._healPlanTick = Game.time;
+        return plan;
+    }
+
+    // Close heal first so a ranged body keeps rangedAttack. A pure healer
+    // may still rangedHeal the same focus. Returns true when the heal slot
+    // is settled for this tick.
+    allocateGroupHeal(creep) {
+        if (!creep.hasActiveBodyparts(HEAL)) return false;
+        const plan = this.groupHealPlan(creep);
+        if (!plan) return false;
+        if (plan.focus && this.preHealFocus(creep, plan.focus)) return true;
+        let best = null;
+        let bestScore = -1;
+        const rows = plan.rows || [];
+        for (let i = 0; i < rows.length; i++) {
+            const row = rows[i];
+            if (!row || !row.creep || !row.creep.pos) continue;
+            if (creep.pos.getRangeTo(row.creep) > 1) continue;
+            if (row.score > bestScore) {
+                bestScore = row.score;
+                best = row.creep;
+            }
+        }
+        if (best && bestScore > 0 && this.preHealFocus(creep, best)) return true;
+        if (creep.hasActiveBodyparts(RANGED_ATTACK)) {
+            if (plan.focus || bestScore > 0) return true;
+            return false;
+        }
+        let far = null;
+        let farScore = -1;
+        for (let i = 0; i < rows.length; i++) {
+            const row = rows[i];
+            if (!row || !row.creep || !row.creep.pos) continue;
+            const range = creep.pos.getRangeTo(row.creep);
+            if (range <= 1 || range > 3) continue;
+            if (row.score > farScore) {
+                farScore = row.score;
+                far = row.creep;
+            }
+        }
+        if (far && farScore > 0 && this.preHealFocus(creep, far)) return true;
+        return false;
     }
 
     // 1 until a habit is confident. Retreat does not use this.
@@ -2703,11 +2810,19 @@ class RoleLongbowSquad {
                     return;
                 }
                 if (!canTank) {
+                    if (typeof Memory !== 'undefined' && Memory._siegeOldTank) {
+                        creep._siegeIdle = 'cannotTank';
+                        return;
+                    }
                     if (this.stepSiegePlan(creep)) return;
+                    // On the work tile the step is "dismantle", not a freeze.
+                    if (this.onWorkTile(creep)) return;
                     creep._siegeIdle = 'cannotTank';
                     return;
                 }
             }
+
+            if (this.followWorkTile(creep)) return;
 
             let hostile;
             if (creep.memory.operation === 'stronghold' && creep.pickStrongholdTarget) {
@@ -2718,7 +2833,7 @@ class RoleLongbowSquad {
             if (hostile) {
                 creep.memory.target = hostile.id;
                 const moved = this.advancePackedQuad(creep, hostile);
-                if (moved === false) {
+                if (moved === false && creep._squadStepHot !== Game.time) {
                     creep.memory.quadPathBlocked = true;
                     this.applyPathBlockedBreach(creep);
                 } else if (moved) {
@@ -2729,7 +2844,7 @@ class RoleLongbowSquad {
             if (creep.memory.operation === 'stronghold') return;
             if (creep.room.controller && creep.pos.getRangeTo(creep.room.controller) > 5) {
                 const moved = this.leaderTransit(creep.room.controller, {range: 4});
-                if (moved === false) {
+                if (moved === false && creep._squadStepHot !== Game.time) {
                     creep.memory.quadPathBlocked = true;
                     this.applyPathBlockedBreach(creep);
                 } else if (moved) {
@@ -2837,6 +2952,7 @@ class RoleLongbowSquad {
     advancePackedQuad(creep, hostile) {
         if (!this.canTankLiveTowers(creep)) {
             if (this.stepSiegePlan(creep)) return true;
+            if (!(typeof Memory !== 'undefined' && Memory._siegeOldTank) && this.onWorkTile(creep)) return true;
             const barrier = this.pickBorderBreachTarget(creep, this.isQuad(creep) ? 2 : 1)
                 || this.closestBarrierInRange(creep, 3);
             if (this.applyBreachTarget(creep, barrier)) {
@@ -2849,8 +2965,67 @@ class RoleLongbowSquad {
             creep._siegeIdle = 'cannotTank';
             return;
         }
+        if (this.followWorkTile(creep)) return true;
         const range = this.siegeCloseRange(creep, hostile);
         return this.leaderTransit(hostile, {range});
+    }
+
+    // Siege with a planned 2×2 walks to that tile instead of the closest
+    // enemy. On the tile, stay and dismantle. A hot tile steps back.
+    followWorkTile(creep) {
+        if (typeof Memory !== 'undefined' && Memory._siegeOldTank) return false;
+        const op = creep.memory && creep.memory.operation;
+        if (op !== 'roomDenial' && op !== 'stronghold') return false;
+        const dest = creep.memory.destination;
+        if (!dest || creep.room.name !== dest) return false;
+        let tile = null;
+        try {
+            tile = require('siegeTile').remember(dest, creep._siegeHps || 0);
+        } catch (e) {
+            return false;
+        }
+        if (!tile) return false;
+        const dist = Math.max(Math.abs(creep.pos.x - tile.x), Math.abs(creep.pos.y - tile.y));
+        if (dist > 0) {
+            // The next-step gate refuses a lethal tile on the way in.
+            this.leaderTransit(new RoomPosition(tile.x, tile.y, dest), {range: 0});
+            return true;
+        }
+        this.stepSiegePlan(creep);
+        return true;
+    }
+
+    onWorkTile(creep) {
+        const dest = creep.memory && creep.memory.destination;
+        const op = dest && typeof Memory !== 'undefined' && Memory.targetRooms && Memory.targetRooms[dest];
+        const tile = op && op.workTile;
+        if (!tile || !creep.pos || creep.room.name !== dest) return false;
+        return Math.max(Math.abs(creep.pos.x - tile.x), Math.abs(creep.pos.y - tile.y)) === 0;
+    }
+
+    // One step along retreatDir, including the exit tile. Off the map, path
+    // to the setup pad (staging, else the colony) instead of idling on the border.
+    stepBackAlongRetreat(creep, tile) {
+        let step = null;
+        try {
+            step = require('siegeTile').retreatStep(creep.pos.x, creep.pos.y, tile);
+        } catch (e) {
+            step = null;
+        }
+        if (step) {
+            this.leaderTransit(new RoomPosition(step.x, step.y, creep.room.name), {range: 0});
+            return true;
+        }
+        const staging = creep.memory.misc && creep.memory.misc.stagingRoom;
+        const colony = creep.memory.colony;
+        const pad = (staging && staging !== creep.room.name) ? staging
+            : (colony && colony !== creep.room.name ? colony : null);
+        if (!pad) {
+            creep._siegeIdle = 'stepBack';
+            return true;
+        }
+        this.leaderTransit(new RoomPosition(25, 25, pad), {range: 22});
+        return true;
     }
 
     rampartOccupiedByMelee(rampart) {
@@ -3681,16 +3856,7 @@ class RoleLongbowSquad {
         const dist = Math.max(Math.abs(creep.pos.x - tile.x), Math.abs(creep.pos.y - tile.y));
         const order = require('siegeTile').stepOrder(hot, dist);
         if (order === 'work') return false;
-        if (order === 'back') {
-            const nx = creep.pos.x + (tile.dx || 0);
-            const ny = creep.pos.y + (tile.dy || 0);
-            if (nx < 1 || ny < 1 || nx > 48 || ny > 48) {
-                creep._siegeIdle = 'stepBack';
-                return true;
-            }
-            this.leaderTransit(new RoomPosition(nx, ny, creep.room.name), {range: 0});
-            return true;
-        }
+        if (order === 'back') return this.stepBackAlongRetreat(creep, tile);
         this.leaderTransit(new RoomPosition(tile.x, tile.y, dest), {range: 0});
         return true;
     }

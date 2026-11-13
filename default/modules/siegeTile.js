@@ -1,8 +1,10 @@
 /*
- * One work tile per siege. Outer 2×2 anchors are scored by tower damage
- * once, then cached on the op. The quad moves there, dismantles, and steps
- * back along the retreat when incoming beats heal. A wipe drops that tile
- * and tightens the cap. Memory._siegeOldTank keeps the old cannot-tank freeze.
+ * One work tile per siege. Outer ramparts, plus a flush 2×2 beside an
+ * interior tower or spawn when that footprint walks, are scored once and
+ * cached on the op. The quad moves there, dismantles, and steps back along
+ * the retreat toward the setup pad when incoming beats heal. A wipe drops
+ * that tile and tightens the cap. Memory._siegeOldTank keeps the old
+ * cannot-tank freeze.
  */
 
 'use strict';
@@ -66,7 +68,51 @@ function marginFor(fails) {
     return margin < 0.5 ? 0.5 : margin;
 }
 
-function anchorsFromRamparts(ramparts) {
+function pushAnchor(out, seen, x, y) {
+    if (x < 1 || y < 1 || x > 47 || y > 47) return;
+    const key = x + ',' + y;
+    if (seen[key]) return;
+    seen[key] = 1;
+    out.push({x: x, y: y});
+}
+
+function isTowerOrSpawn(row) {
+    if (!row) return false;
+    const kind = row.kind || row.structureType;
+    if (kind === 'tower' || kind === 'spawn') return true;
+    if (typeof STRUCTURE_TOWER !== 'undefined' && kind === STRUCTURE_TOWER) return true;
+    if (typeof STRUCTURE_SPAWN !== 'undefined' && kind === STRUCTURE_SPAWN) return true;
+    return false;
+}
+
+// 2×2 top-lefts that touch the structure and do not cover its tile.
+// `walkable(x, y)` drops a footprint that cannot stand.
+function flushAnchors(sx, sy, walkable) {
+    const out = [];
+    for (let ax = sx - 2; ax <= sx + 1; ax++) {
+        for (let ay = sy - 2; ay <= sy + 1; ay++) {
+            if (ax < 1 || ay < 1 || ax > 47 || ay > 47) continue;
+            if (sx >= ax && sx <= ax + 1 && sy >= ay && sy <= ay + 1) continue;
+            let flush = false;
+            let open = true;
+            for (let t = 0; t < 4; t++) {
+                const x = ax + (t & 1);
+                const y = ay + (t >> 1);
+                const dx = x > sx ? x - sx : sx - x;
+                const dy = y > sy ? y - sy : sy - y;
+                if ((dx > dy ? dx : dy) <= 1) flush = true;
+                if (walkable && !walkable(x, y)) {
+                    open = false;
+                    break;
+                }
+            }
+            if (flush && open) out.push({x: ax, y: ay});
+        }
+    }
+    return out;
+}
+
+function anchorsFromRamparts(ramparts, options) {
     const out = [];
     const seen = Object.create(null);
     const list = ramparts || [];
@@ -81,16 +127,32 @@ function anchorsFromRamparts(ramparts) {
         else if (rampart.x >= 47) x = rampart.x - 2;
         if (rampart.y <= 2) y = rampart.y + 1;
         else if (rampart.y >= 47) y = rampart.y - 2;
-        if (x < 1) x = 1;
-        if (y < 1) y = 1;
-        if (x > 47) x = 47;
-        if (y > 47) y = 47;
-        const key = x + ',' + y;
-        if (seen[key]) continue;
-        seen[key] = 1;
-        out.push({x: x, y: y});
+        pushAnchor(out, seen, x, y);
+    }
+    const structures = (options && options.structures) || [];
+    const walkable = options && options.walkable;
+    for (let i = 0; i < structures.length; i++) {
+        const structure = structures[i];
+        if (!isTowerOrSpawn(structure)) continue;
+        // Past the outer rampart ring: a tower or spawn still gets a flush
+        // 2×2 where the quad can stand. Border ones are deduped by `seen`.
+        const spots = flushAnchors(structure.x, structure.y, walkable);
+        for (let s = 0; s < spots.length; s++) pushAnchor(out, seen, spots[s].x, spots[s].y);
     }
     return out;
+}
+
+// One tile along the retreat, including the exit (0 or 49). Null means the
+// next tile would leave the room: the caller walks to the setup pad instead
+// of freezing on the border.
+function retreatStep(x, y, tile) {
+    const dx = tile && tile.dx ? tile.dx : 0;
+    const dy = tile && tile.dy ? tile.dy : 0;
+    if (!dx && !dy) return null;
+    const nx = x + dx;
+    const ny = y + dy;
+    if (nx < 0 || ny < 0 || nx > 49 || ny > 49) return null;
+    return {x: nx, y: ny};
 }
 
 function planWorkTile(input) {
@@ -198,12 +260,81 @@ function rampartList(room) {
     return out;
 }
 
-function fingerprint(towers) {
+function fingerprint(towers, structures) {
     let fp = '';
     for (let i = 0; i < towers.length; i++) {
         fp += towers[i].x + ',' + towers[i].y + ',' + Math.round((towers[i].mult || 1) * 10) + '|';
     }
+    const extra = structures || [];
+    for (let i = 0; i < extra.length; i++) {
+        fp += (extra[i].kind || '') + extra[i].x + ',' + extra[i].y + '|';
+    }
     return fp;
+}
+
+function markBlocked(block, x, y) {
+    block[x + ',' + y] = 1;
+}
+
+function obstacleWalkable(room) {
+    if (!room) return null;
+    let terrain = null;
+    if (typeof room.getTerrain === 'function') terrain = room.getTerrain();
+    else if (typeof Game !== 'undefined' && Game.map && room.name) terrain = Game.map.getRoomTerrain(room.name);
+    if (!terrain || typeof terrain.get !== 'function') return null;
+    const block = Object.create(null);
+    const wall = typeof TERRAIN_MASK_WALL !== 'undefined' ? TERRAIN_MASK_WALL : 1;
+    const list = room.structures || [];
+    if (list.length) {
+        for (let i = 0; i < list.length; i++) {
+            const structure = list[i];
+            if (!structure || !structure.pos) continue;
+            const type = structure.structureType;
+            const road = type === 'road' || (typeof STRUCTURE_ROAD !== 'undefined' && type === STRUCTURE_ROAD);
+            const container = type === 'container' || (typeof STRUCTURE_CONTAINER !== 'undefined' && type === STRUCTURE_CONTAINER);
+            if (road || container) continue;
+            const rampart = type === 'rampart' || (typeof STRUCTURE_RAMPART !== 'undefined' && type === STRUCTURE_RAMPART);
+            if (rampart && (structure.my || structure.isPublic)) continue;
+            markBlocked(block, structure.pos.x, structure.pos.y);
+        }
+    } else {
+        const towers = room.towers || [];
+        for (let i = 0; i < towers.length; i++) {
+            if (towers[i] && towers[i].pos) markBlocked(block, towers[i].pos.x, towers[i].pos.y);
+        }
+        const spawns = room.spawns || [];
+        for (let i = 0; i < spawns.length; i++) {
+            if (spawns[i] && spawns[i].pos) markBlocked(block, spawns[i].pos.x, spawns[i].pos.y);
+        }
+        const ramparts = room.ramparts || [];
+        for (let i = 0; i < ramparts.length; i++) {
+            const rampart = ramparts[i];
+            if (!rampart || !rampart.pos || rampart.my || rampart.isPublic) continue;
+            markBlocked(block, rampart.pos.x, rampart.pos.y);
+        }
+    }
+    return function (x, y) {
+        if (x < 1 || x > 48 || y < 1 || y > 48) return false;
+        if (terrain.get(x, y) === wall) return false;
+        return !block[x + ',' + y];
+    };
+}
+
+function interiorStructures(room) {
+    const out = [];
+    const towers = (room && room.towers) || [];
+    for (let i = 0; i < towers.length; i++) {
+        const tower = towers[i];
+        if (!tower || !tower.pos || tower.my) continue;
+        out.push({x: tower.pos.x, y: tower.pos.y, kind: 'tower'});
+    }
+    const spawns = (room && room.spawns) || [];
+    for (let i = 0; i < spawns.length; i++) {
+        const spawn = spawns[i];
+        if (!spawn || !spawn.pos || spawn.my) continue;
+        out.push({x: spawn.pos.x, y: spawn.pos.y, kind: 'spawn'});
+    }
+    return out;
 }
 
 function publish(dest, tile, hps) {
@@ -226,7 +357,8 @@ function remember(dest, hps) {
     if (typeof Memory === 'undefined' || !Memory.targetRooms || !Memory.targetRooms[dest]) return null;
     const room = Game.rooms[dest];
     const towers = towerList(room);
-    const fp = fingerprint(towers);
+    const structures = interiorStructures(room);
+    const fp = fingerprint(towers, structures);
     const fails = (fizzleOf(dest) && fizzleOf(dest).n) || 0;
     const margin = marginFor(fails);
     const band = hps > 0 ? Math.round(hps / 200) : 0;
@@ -234,7 +366,10 @@ function remember(dest, hps) {
     if (cached && cached.fp === fp && cached.margin === margin && (cached.band || 0) === band) return cached;
     const tile = planWorkTile({
         towers: towers,
-        anchors: anchorsFromRamparts(rampartList(room)),
+        anchors: anchorsFromRamparts(rampartList(room), {
+            structures: structures,
+            walkable: obstacleWalkable(room),
+        }),
         hps: hps,
         margin: margin,
         avoid: avoidOf(dest),
@@ -271,10 +406,13 @@ function noteFizzle(mem, pos) {
 module.exports = {
     HPS_MARGIN: HPS_MARGIN,
     towerHit: towerHit,
+    tileDamage: tileDamage,
     footprintDamage: footprintDamage,
     retreatOf: retreatOf,
     marginFor: marginFor,
     anchorsFromRamparts: anchorsFromRamparts,
+    flushAnchors: flushAnchors,
+    retreatStep: retreatStep,
     planWorkTile: planWorkTile,
     stepOrder: stepOrder,
     damageFor: damageFor,
