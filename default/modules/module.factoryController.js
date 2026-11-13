@@ -14,8 +14,9 @@ const FACTORY_MIN_FREE_SPACE = 50000;
 const BATTERY_FEED_STOCK = 300;
 const FACTORY_BATTERY_MAX = 2500;
 const TERMINAL_BATTERY_SEND_MAX = 2000;
-const PACK_START_MULT = 1.10;
-const PACK_ALWAYS_MULT = 1.20;
+const PACK_START_MULT = 1.5;
+const PACK_ALWAYS_MULT = 2.0;
+const UNPACK_MULT = 0.8;
 // One sellable pile of a higher tier. Small on purpose: the price check can
 // be wrong, and 1k is enough to list without filling storage.
 const FACTORY_STEP_CAP = 1000;
@@ -233,22 +234,43 @@ class FactoryControl {
         return 0;
     }
 
+    static roomInEnergyRecovery(room) {
+        if (!room) return false;
+        try {
+            if (roomUsableEnergyState(room) <= 0) return true;
+        } catch (e) { /* spawn flow optional */
+        }
+        try {
+            if (require('bodyHelpers').roomInSpawnRecovery(room)) return true;
+        } catch (e) { /* body helpers optional */
+        }
+        return false;
+    }
+
+    static wantsBatteryUnpack(room) {
+        const raw = (room && room.rawEnergy) || warehouseAmount(room, RESOURCE_ENERGY) || 0;
+        const target = FactoryControl.rawEnergyTarget(room);
+        const recovery = FactoryControl.roomInEnergyRecovery(room);
+        let unpack = false;
+        try {
+            unpack = require('module.energyGovernor').stepUnpack(
+                !!(room && room._unpackOn === 1), raw, target, recovery
+            );
+        } catch (e) {
+            unpack = !!(target > 0 && (raw < target * UNPACK_MULT || (recovery && raw < target)));
+        }
+        if (room) room._unpackOn = unpack ? 1 : 0;
+        return unpack;
+    }
+
     static needsBatteryUnpack(room) {
         const batteryCost = FactoryControl.batteryBatchCost();
         if (warehouseAmount(room, RESOURCE_BATTERY) < batteryCost) return false;
-        const energyState = FactoryControl.unpackEnergyState(room);
-        if (energyState >= 2) return false;
-        if (energyState === 0) return true;
-        return FactoryControl.roomSpareIncome(room) < 0;
+        return FactoryControl.wantsBatteryUnpack(room);
     }
 
     static batteryUnpackRecovered(room) {
-        const energyState = FactoryControl.unpackEnergyState(room);
-        if (energyState >= 2) return true;
-        if (energyState === 0) return false;
-        const ei = room.energyInfo;
-        const spare = (ei && ei.spareIncome) || 0;
-        return spare > 0 && !(ei && ei.flowStressed);
+        return !FactoryControl.wantsBatteryUnpack(room);
     }
 
     static shouldContinueBatteryUnpack(room) {
@@ -297,25 +319,31 @@ class FactoryControl {
     }
 
     static shouldPackBatteries(room) {
-        // Packing locks liquid energy into bars. The latch is raw energy
-        // against the raw target (enter 1.10×, exit at the target, always
-        // at 1.20×). Battery-padded energyState does not start a pack.
-        // The empire governor holds packing while free liquid is under the
-        // off-band. Unpacking still runs.
+        // Packing locks liquid energy into bars. Enter at 1.5× the raw
+        // target, hold until 1.35×, always pack at 2×. Battery-padded
+        // energyState does not start a pack. The empire governor holds
+        // packing while it is off, and the latch is cleared so the next
+        // open has to cross 1.5× again. Unpacking still runs.
         const raw = (room && room.rawEnergy) || 0;
         const target = FactoryControl.rawEnergyTarget(room);
+        let govOn = false;
+        try {
+            govOn = require('module.energyGovernor').discretionarySpendAllowed();
+        } catch (e) {
+            govOn = false;
+        }
+        if (!govOn) {
+            if (room) room._packOn = 0;
+            return false;
+        }
         let pack = false;
         try {
             const gov = require('module.energyGovernor');
-            pack = gov.stepPack(room && room._packOn === 1, raw, target);
+            pack = gov.packAllowed(true, room && room._packOn === 1, raw, target);
         } catch (e) {
             pack = FactoryControl.rawEnergyMeetsPackThreshold(room);
         }
         if (room) room._packOn = pack ? 1 : 0;
-        try {
-            if (!require('module.energyGovernor').discretionarySpendAllowed()) return false;
-        } catch (e) { /* local pack rules still apply */
-        }
         const packCost = FactoryControl.batteryPackCost();
         if (!pack) return false;
         if (raw < packCost) return false;

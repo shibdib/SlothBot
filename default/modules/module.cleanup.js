@@ -44,6 +44,13 @@ module.exports.cleanup = function () {
                         require('energySinks').noteCreepWriteoff(deadMem, Game.time);
                     } catch (e) { /* ignore */
                     }
+                    if (deadMem.role === 'commodityMiner') {
+                        const room = deadMem.destination || (deadMem.other && deadMem.other.remoteRoom);
+                        try {
+                            require('module.depositEconomics').noteCommodityLoss(room, Game.time);
+                        } catch (e) { /* ignore */
+                        }
+                    }
                     try {
                         require('offensiveGate').noteRouteLoss(deadMem);
                     } catch (e) { /* ignore */

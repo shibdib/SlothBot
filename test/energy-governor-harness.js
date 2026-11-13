@@ -154,11 +154,23 @@ assert(gov.stepWant(true, recv0 + 5000, target) === true, 'a 5k delivery stays l
 assert(gov.stepDonate(true, target + gov.balanceExit(target) - 1, target) === false, 'falling through the exit drops the donor');
 
 const packTarget = 200000;
-assert(gov.stepPack(false, packTarget * 1.10 - 1, packTarget) === false, 'packing waits for 1.10× raw');
-assert(gov.stepPack(false, packTarget * 1.10, packTarget) === true, '1.10× raw starts packing');
-assert(gov.stepPack(true, packTarget * 1.10 - 10000, packTarget) === true, 'a 10k drop does not stop a pack above the target');
-assert(gov.stepPack(true, packTarget, packTarget) === false, 'packing stops once raw is back at the target');
-assert(gov.stepPack(false, packTarget * 1.20, packTarget) === true, '1.20× raw always packs');
+assert(gov.PACK_ENTER_MULT === 1.5, 'packing waits for 1.5× raw');
+assert(gov.PACK_ALWAYS_MULT === 2, '2× raw always packs');
+assert(gov.UNPACK_MULT === 0.8, 'unpacking starts near 0.8× raw');
+assert(gov.stepPack(false, packTarget * 1.5 - 1, packTarget) === false, 'packing waits for 1.5× raw');
+assert(gov.stepPack(false, packTarget * 1.5, packTarget) === true, '1.5× raw starts packing');
+assert(gov.stepPack(false, packTarget * 1.2, packTarget) === false, '1.2× raw is still inside the cushion');
+assert(gov.stepPack(true, packTarget * 1.4, packTarget) === true, 'a pack already running holds through 1.4×');
+assert(gov.stepPack(true, packTarget * 1.35 - 1, packTarget) === false, 'packing stops once raw falls under 1.35×');
+assert(gov.stepPack(false, packTarget * 2, packTarget) === true, '2× raw always packs');
+assert(gov.packAllowed(false, false, packTarget * 2, packTarget) === false, 'the governor off blocks a pack even at 2×');
+assert(gov.packAllowed(true, false, packTarget * 1.5, packTarget) === true, 'the governor on allows a pack at 1.5×');
+assert(gov.stepUnpack(false, packTarget * 0.8, packTarget, false) === false, 'exactly 0.8× does not start an unpack');
+assert(gov.stepUnpack(false, packTarget * 0.8 - 1, packTarget, false) === true, 'under 0.8× starts an unpack');
+assert(gov.stepUnpack(true, packTarget * 0.9, packTarget, false) === true, 'an unpack already running continues until the target');
+assert(gov.stepUnpack(true, packTarget, packTarget, false) === false, 'unpacking stops once raw is back at the target');
+assert(gov.stepUnpack(false, packTarget * 0.9, packTarget, true) === true, 'recovery unpacks above the 0.8 line');
+assert(gov.batterySpendEnergy(50) === 500, '50 batteries are 500 spendable energy, not 540');
 
 if (failed) {
     console.error(failed + ' failed');

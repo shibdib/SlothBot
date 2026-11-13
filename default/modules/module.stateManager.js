@@ -222,7 +222,12 @@ class StateManager {
             room.memory.auxilaryReady = undefined;
         }
 
-        const batteryEquiv = Math.floor((warehouseAmount(room, RESOURCE_BATTERY) / 50) * 600 * 0.9);
+        let batteryYield = 10;
+        try {
+            batteryYield = require('module.energyGovernor').batteryUnpackYield();
+        } catch (e) { /* 10 */
+        }
+        const batteryEquiv = Math.floor((warehouseAmount(room, RESOURCE_BATTERY) || 0) * batteryYield);
         const rawEnergy = (room._rawEnergyTick === Game.time && room._rawEnergy != null)
             ? room._rawEnergy
             : warehouseAmount(room, RESOURCE_ENERGY);

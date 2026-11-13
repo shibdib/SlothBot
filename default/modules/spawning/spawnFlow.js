@@ -169,7 +169,14 @@ function barrierEnergyState(room) {
 }
 
 function batteryEnergyEquiv(amount) {
-    return Math.floor(((amount || 0) / 50) * 600 * 0.9);
+    // Unpack yield (10 each). The 0.9×12 pack haircut made a battery look
+    // like 10.8 energy and let packing inflate spendable wealth.
+    let yieldPer = 10;
+    try {
+        yieldPer = require('module.energyGovernor').batteryUnpackYield();
+    } catch (e) { /* 10 */
+    }
+    return Math.floor((amount || 0) * yieldPer);
 }
 
 function roomStockEnergy(room) {
@@ -931,7 +938,7 @@ function roomLooksEnergyRich(room) {
     }
     const energy = roomStoreAmount(room, RESOURCE_ENERGY);
     const bats = roomStoreAmount(room, RESOURCE_BATTERY);
-    const equiv = energy + Math.floor((bats / 50) * 600 * 0.9);
+    const equiv = energy + batteryEnergyEquiv(bats);
     let target = 0;
     try {
         const profile = require('module.colonyProfile');

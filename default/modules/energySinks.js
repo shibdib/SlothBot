@@ -25,8 +25,9 @@ function batteryName() {
     return typeof RESOURCE_BATTERY !== 'undefined' ? RESOURCE_BATTERY : 'battery';
 }
 
-// Same stock haircut as stateManager stockEnergy: 50 batteries stand for
-// 90% of the 600 energy they unpack into.
+// Expense books keep the pack-cost haircut (50 batteries stand for 540).
+// Spendable wealth uses the 10-energy unpack yield instead, so packing
+// cannot make a room look richer than the energy it can get back.
 function storedEnergyEquiv(resource, amount) {
     const n = +amount || 0;
     if (!(n > 0) || !resource) return 0;

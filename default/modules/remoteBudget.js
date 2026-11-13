@@ -10,6 +10,12 @@
  *
  * Exit-neighbor mines (not source keepers) are kept and still spend budget.
  * Memory._cpuDrop and room cpuOverage stay in place as the reactive backstop.
+ *
+ * A second veto uses the same 1500-tick sample. Net energy is harvest in
+ * minus spawn, haul, and defense out. A full sample under 0 drops the remote.
+ * It comes back only when a later full sample is at or above NET_RESTORE.
+ * Exit-neighbor mines stay. Source-keeper rooms are not protected.
+ * Memory._netPark[room] = {probe, reset} while the veto holds.
  */
 
 const INTERVAL = 1000;
@@ -23,6 +29,74 @@ const HOLD_SLACK = 1.15;
 const DEFAULT_CPU = 1.2;
 const MIN_SAMPLE = 1500;
 const SIZING_YIELD_SEED = 12;
+// A parked remote is staffed again only after a full sample clears this
+// many energy per tick. Zero would flap on a single quiet bucket.
+const NET_RESTORE = 2;
+
+function netEnergy(parts) {
+    const p = parts || {};
+    return (+p.energyIn || 0) - (+p.spawn || 0) - (+p.haul || 0) - (+p.defense || 0);
+}
+
+/**
+ * wasOut stays out until net reaches the restore line. A fresh remote
+ * drops only on a full sample that is strictly negative. An exit-neighbor
+ * mine that is not a source keeper is never vetoed.
+ */
+function netVeto(wasOut, net, opts) {
+    const o = opts || {};
+    if (o.sticky && !o.keeper) return false;
+    if (!o.measured) return !!wasOut;
+    const line = wasOut ? (o.restore != null ? o.restore : NET_RESTORE) : 0;
+    return (+net || 0) < line;
+}
+
+function netStaff(wasOut, net, opts) {
+    const o = opts || {};
+    if (o.sticky && !o.keeper) return true;
+    if (o.probing) return true;
+    if (!o.measured) return !wasOut;
+    return !netVeto(wasOut, net, o);
+}
+
+/**
+ * One remote, one budget pass. held is null or {probe, reset}. A probe
+ * that has come due resets the sample so the old negative window cannot
+ * veto the remote again before it has run.
+ */
+function applyNetDecision(held, row, now) {
+    const o = row || {};
+    if (o.sticky && !o.keeper) return {veto: false, hold: null, resetWindow: false};
+    const probe = held && held.probe;
+    let reset = held && held.reset ? 1 : 0;
+    const probing = !!(held && probe <= now);
+    let resetWindow = false;
+    if (probing && !reset) {
+        resetWindow = true;
+        reset = 1;
+    }
+    const measured = !!(o.measured && !resetWindow);
+    const net = +o.net || 0;
+    const staff = netStaff(!!held, net, {
+        measured: measured,
+        sticky: false,
+        keeper: !!o.keeper,
+        probing: probing && !measured,
+        restore: o.restore,
+    });
+    if (!staff) {
+        const renew = !held || (probing && measured);
+        if (renew) return {veto: true, hold: {probe: now + MIN_SAMPLE, reset: 0}, resetWindow: false};
+        return {veto: true, hold: {probe: probe, reset: reset}, resetWindow: false};
+    }
+    if (held && measured && !netVeto(true, net, {measured: true, restore: o.restore})) {
+        return {veto: false, hold: null, resetWindow: false};
+    }
+    if (held && !measured) {
+        return {veto: false, hold: {probe: probe, reset: reset}, resetWindow: resetWindow};
+    }
+    return {veto: false, hold: null, resetWindow: false};
+}
 
 function empireBudget(limit, bucket) {
     const lim = limit > 0 ? limit : 20;
@@ -60,6 +134,7 @@ function selectRows(rows, budget, opts) {
             held: !!row.held,
             rank: epc * (row.held && epc > 0 ? boost : 1),
         };
+        if (row.veto && !row.sticky) continue;
         if (row.sticky) sticky.push(item);
         else if (measured || row.held) rest.push(item);
     }
@@ -154,14 +229,26 @@ function collectRows(prev) {
             const stat = cpuMod ? cpuMod.windowStats(name) : null;
             const measured = !!(stat && stat.ticks >= MIN_SAMPLE && stat.energyTicks >= MIN_SAMPLE);
             const neighbor = mining && mining.isExitNeighbor(homes[i], name);
-            const keeper = mining && mining.isKeeperYieldRoom(name);
+            const keeper = !!(mining && mining.isKeeperYieldRoom(name));
+            const sticky = !!(neighbor && !keeper);
+            const now = (typeof Game !== 'undefined' && Game.time) || 0;
+            const decision = applyNetDecision(holdOf(name), {
+                net: stat ? stat.net : 0,
+                measured: measured,
+                sticky: sticky,
+                keeper: keeper,
+            }, now);
+            if (decision.resetWindow && cpuMod && cpuMod.resetWindow) cpuMod.resetWindow(name);
+            writeHold(name, decision.hold);
             rows.push({
                 room: name,
                 cpu: measured && stat.cpu > 0 ? stat.cpu : 0,
                 energyPerCpu: measured ? stat.energyPerCpu : 0,
                 measured: measured,
                 held: !!held[name],
-                sticky: !!(neighbor && !keeper),
+                sticky: sticky,
+                veto: decision.veto,
+                keeper: keeper,
             });
         }
     }
@@ -198,7 +285,35 @@ function refresh() {
     return saved;
 }
 
+function holdOf(roomName) {
+    if (!roomName || typeof Memory === 'undefined' || !Memory._netPark) return null;
+    const hold = Memory._netPark[roomName];
+    if (!hold) return null;
+    if (typeof hold === 'number') return {probe: hold, reset: 0};
+    return hold;
+}
+
+function writeHold(roomName, hold) {
+    if (!roomName || typeof Memory === 'undefined') return;
+    if (!hold) {
+        if (Memory._netPark) delete Memory._netPark[roomName];
+        if (Memory._netPark && !Object.keys(Memory._netPark).length) delete Memory._netPark;
+        return;
+    }
+    if (!Memory._netPark) Memory._netPark = {};
+    Memory._netPark[roomName] = {probe: hold.probe, reset: hold.reset ? 1 : 0};
+}
+
+/** True while the remote is dropped and its probe window has not opened. */
+function netHeld(roomName) {
+    const hold = holdOf(roomName);
+    if (!hold) return false;
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    return hold.probe > now;
+}
+
 function admit(roomName) {
+    if (netHeld(roomName)) return false;
     const saved = read();
     if (!saved || !saved.closed || !saved.rooms || !roomName) return true;
     for (let i = 0; i < saved.rooms.length; i++) {
@@ -221,6 +336,7 @@ function dropUnchosen(colonyName) {
         const name = targets[i] && targets[i].room;
         if (!name || seen[name] || keep[name]) continue;
         seen[name] = 1;
+        if (typeof Memory !== 'undefined' && Memory._netPark && Memory._netPark[name]) continue;
         if (mining.isExitNeighbor(colonyName, name) && !mining.isKeeperYieldRoom(name)) continue;
         drop.push(name);
     }
@@ -247,6 +363,12 @@ module.exports = {
     DEFAULT_CPU: DEFAULT_CPU,
     MIN_SAMPLE: MIN_SAMPLE,
     SIZING_YIELD_SEED: SIZING_YIELD_SEED,
+    NET_RESTORE: NET_RESTORE,
+    netEnergy: netEnergy,
+    netVeto: netVeto,
+    netStaff: netStaff,
+    applyNetDecision: applyNetDecision,
+    netHeld: netHeld,
     empireBudget: empireBudget,
     refresh: refresh,
     yieldPerCpu: yieldPerCpu,

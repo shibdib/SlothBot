@@ -19,6 +19,68 @@ const STOCK_PER_ROOM = 30000;
 const BUCKET_FULL = 10000;
 const DECAY_TIME = 50000;
 const MAX_RANGE = 8;
+const LOSS_WINDOW = 1500;
+// Two deaths above the previous window pauses the team. It stays paused
+// until that count falls back to zero and, when a net is known, the net
+// is at or above the restore line. Source keepers and commodity rooms are
+// not exempt: this function has no sticky exit-neighbor escape.
+const COMMODITY_LOSS_LINE = 2;
+const COMMODITY_RESTORE = 2;
+
+function lossBag() {
+    if (typeof global === 'undefined') return Object.create(null);
+    if (!global._commodityLoss) global._commodityLoss = Object.create(null);
+    return global._commodityLoss;
+}
+
+function rollLoss(rec, now) {
+    if (!rec || !(now - rec.mark >= LOSS_WINDOW)) return;
+    rec.prev = rec.n;
+    rec.n = 0;
+    rec.mark = now;
+}
+
+function noteCommodityLoss(room, now) {
+    if (!room) return;
+    const t = now || (typeof Game !== 'undefined' && Game.time) || 0;
+    const bag = lossBag();
+    let rec = bag[room];
+    if (!rec) rec = bag[room] = {n: 0, prev: 0, mark: t};
+    rollLoss(rec, t);
+    rec.n++;
+}
+
+function commodityLossView(room, now) {
+    const t = now || (typeof Game !== 'undefined' && Game.time) || 0;
+    const rec = lossBag()[room];
+    if (!rec) return {losses: 0, prevLosses: 0};
+    rollLoss(rec, t);
+    return {losses: rec.n, prevLosses: rec.prev};
+}
+
+/**
+ * Pause a commodity team on a rising loss count or a negative net return.
+ * A paused team stays paused until losses are back at zero and a measured
+ * net, when there is one, is at or above the restore line.
+ */
+function commodityPause(wasPaused, row) {
+    const o = row || {};
+    const losses = o.losses || 0;
+    const prev = o.prevLosses == null ? losses : o.prevLosses;
+    const line = o.lossLine != null ? o.lossLine : COMMODITY_LOSS_LINE;
+    const rising = losses >= line && losses > prev;
+    const restore = o.restore != null ? o.restore : COMMODITY_RESTORE;
+    const net = +o.net || 0;
+    if (wasPaused) {
+        if (rising) return true;
+        if (o.measured && net < restore) return true;
+        if (losses > 0) return true;
+        return false;
+    }
+    if (rising) return true;
+    if (o.measured && net < 0) return true;
+    return false;
+}
 
 function sectorKey(roomName) {
     const match = /^([WE])(\d+)([NS])(\d+)$/.exec(roomName || '');
@@ -169,6 +231,12 @@ module.exports = {
     STOCK_PER_ROOM,
     DECAY_TIME,
     MAX_RANGE,
+    LOSS_WINDOW,
+    COMMODITY_LOSS_LINE,
+    COMMODITY_RESTORE,
+    noteCommodityLoss,
+    commodityLossView,
+    commodityPause,
     sectorKey,
     bucketSlack,
     cooldownLine,

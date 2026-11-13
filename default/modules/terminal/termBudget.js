@@ -4,8 +4,10 @@
  * Empire-wide terminal send energy budget and market credit budget.
  */
 
-const state = require('termState');
-const profiler = require('tools.profiler');
+function termState() {
+    if (!termState.mod) termState.mod = require('termState');
+    return termState.mod;
+}
 
 const BUDGET_BASE = 60000;
 const BUDGET_PER_TERMINAL = 15000;
@@ -94,17 +96,53 @@ function buildSendBudget() {
     return {tick: Game.time, total, spent: 0};
 }
 
+/**
+ * Buy energy when the empire governor is off or this room is in recovery /
+ * low liquid, credits are still above the buy buffer, and local batteries
+ * at unpack yield cannot cover the raw gap. energyState is not the tripwire:
+ * batteries can hold it at 1 while raw energy is short.
+ */
+function wantsEnergyBuy(view) {
+    const v = view || {};
+    if (!v.buy) return false;
+    const buffer = v.buffer > 0 ? v.buffer : 0;
+    if (!((v.credits || 0) > buffer)) return false;
+    const gap = Math.max(0, (v.target || 0) - (v.raw || 0));
+    const y = v.unpackYield > 0 ? v.unpackYield : 10;
+    const cover = (v.batteries || 0) * y;
+    if (gap > 0 && cover >= gap) return false;
+    const low = !!v.lowLiquid || !!v.recovery || (typeof v.liquidGrade === 'number' && v.liquidGrade <= 1);
+    if (!(v.govOff || low)) return false;
+    return gap > 0 || low;
+}
+
+/**
+ * Non-emergency mineral deals and sends have to leave the terminal's energy
+ * at or above TERMINAL_ENERGY_BUFFER after the fee. A terminal sitting on
+ * the buffer cannot pay a fee without dropping under it.
+ */
+function mineralFeeAllowed(terminalEnergy, fee, opts) {
+    const o = opts || {};
+    if (o.emergency) return true;
+    const buffer = o.buffer > 0 ? o.buffer
+        : (typeof TERMINAL_ENERGY_BUFFER === 'number' ? TERMINAL_ENERGY_BUFFER : 15000);
+    const energy = +terminalEnergy || 0;
+    const cost = fee > 0 ? fee : 0;
+    if (energy <= buffer) return false;
+    return energy - cost >= buffer;
+}
+
 function canAffordSend(energyCost, options = {}) {
     if (!energyCost) return true;
     // Capacity evacuation must not stall because the empire already spent the soft budget.
     if (options.emergency) return true;
-    const budget = state.ledger?.sendBudget;
+    const budget = termState().ledger?.sendBudget;
     if (!budget) return true;
     return budget.spent + energyCost <= budget.total;
 }
 
 function recordSendCost(energyCost) {
-    const budget = state.ledger?.sendBudget;
+    const budget = termState().ledger?.sendBudget;
     if (!budget || !energyCost) return;
     budget.spent += energyCost;
 }
@@ -127,20 +165,27 @@ function recordMarketEnergyCost(roomName, energyCost, deal) {
     recordSendCost(energyCost);
 }
 
-profiler.registerObject({
-    buildSendBudget,
-    canAffordSend,
-    recordSendCost,
-    recordMarketEnergyCost,
-    getCreditFloor,
-    getSpendingAccount,
-    canAffordCredits,
-    recordCreditSpend,
-}, 'TermBudget');
+try {
+    require('tools.profiler').registerObject({
+        buildSendBudget,
+        canAffordSend,
+        wantsEnergyBuy,
+        mineralFeeAllowed,
+        recordSendCost,
+        recordMarketEnergyCost,
+        getCreditFloor,
+        getSpendingAccount,
+        canAffordCredits,
+        recordCreditSpend,
+    }, 'TermBudget');
+} catch (e) { /* node harness has no Screeps module map */
+}
 
 module.exports = {
     buildSendBudget,
     canAffordSend,
+    wantsEnergyBuy,
+    mineralFeeAllowed,
     recordSendCost,
     recordMarketEnergyCost,
     getCreditFloor,

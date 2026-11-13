@@ -64,7 +64,7 @@ function wantsLowPower(active, view) {
  */
 function parkDecision(view) {
     const no = {park: false, drop: false};
-    if (!view || !view.lowPower) return no;
+    if (!view || (!view.lowPower && !view.netPark)) return no;
     if (!PARK_ROLE[view.role]) return no;
     if (view.job || view.fleeNuke || view.operation || view.military || view.recycling) return no;
     if (view.sk || view.threat || view.onExit) return no;
@@ -127,12 +127,19 @@ function parkCreep(creep) {
     if (!creep || !creep.memory || typeof Game === 'undefined') return false;
     const mem = creep.memory;
     const colony = mem.colony ? Game.rooms[mem.colony] : null;
-    if (!isOn(colony)) return false;
+    const remote = (mem.other && mem.other.remoteRoom) || mem.destination;
+    let netPark = false;
+    try {
+        netPark = !!(remote && require('remoteBudget').netHeld(remote));
+    } catch (e) { /* budget module optional */
+    }
+    if (!isOn(colony) && !netPark) return false;
     const here = creep.room;
     const pos = creep.pos;
     const intel = here && typeof INTEL !== 'undefined' ? INTEL[here.name] : null;
     const decision = parkDecision({
-        lowPower: true,
+        lowPower: isOn(colony),
+        netPark: netPark,
         role: mem.role,
         job: !!(mem.safeModeJob || mem.breachLoad),
         fleeNuke: !!(mem.fleeNukeTime && Game.time < mem.fleeNukeTime),

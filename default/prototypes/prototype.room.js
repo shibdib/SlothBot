@@ -311,7 +311,12 @@ Object.defineProperty(Room.prototype, 'energyState', {
             else if (avail >= SPAWN_ENERGY_CAPACITY) this._energyState = 1;
             else this._energyState = 0;
         } else {
-            const batteryEquiv = Math.floor((warehouseResource(this, RESOURCE_BATTERY) / 50) * 600 * 0.9);
+            let yieldPer = 10;
+            try {
+                yieldPer = require('module.energyGovernor').batteryUnpackYield();
+            } catch (e) { /* unpack yield is 10 energy */
+            }
+            const batteryEquiv = Math.floor((warehouseResource(this, RESOURCE_BATTERY) || 0) * yieldPer);
             let energy = warehouseResource(this, RESOURCE_ENERGY) + batteryEquiv;
         let target;
         try {

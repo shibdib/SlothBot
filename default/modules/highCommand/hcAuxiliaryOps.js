@@ -17,7 +17,7 @@ const {
     POWER_STOCK_RESUME,
 } = require('spawnFlow');
 const {planPowerAttackers, farBankTooSmall, POWER_FRESH_RANGE, POWER_FAR_MIN_AMOUNT} = require('powerPlan');
-const {planTeams, stockLimit, cooldownLine, sectorKey} = require('module.depositEconomics');
+const {planTeams, stockLimit, cooldownLine, sectorKey, commodityPause, commodityLossView} = require('module.depositEconomics');
 
 const POWER_MAX_RANGE = 12;
 const POWER_MIN_AMOUNT = 1000;
@@ -313,13 +313,45 @@ function planCommodityTeams(cache, idx, freezeAdds) {
         const blocked = !!(intel.hostile || occupied || powerHere || (banned && banned.includes(rName)));
         let ticksToDecay = null;
         if (intel.commodityUntil != null) ticksToDecay = intel.commodityUntil - Game.time;
+        let pause = false;
+        try {
+            const was = !!((typeof Memory !== 'undefined' && Memory._commodityPause && Memory._commodityPause[rName])
+                || (cache[rName] && cache[rName].netPause));
+            const losses = commodityLossView(rName);
+            let net = 0;
+            let measured = false;
+            try {
+                const stat = require('remoteCpu').windowStats(rName);
+                if (stat && stat.energyTicks >= 1500 && stat.energyIn > 0) {
+                    measured = true;
+                    net = stat.net;
+                }
+            } catch (e) { /* cpu ledger optional */
+            }
+            pause = commodityPause(was, {
+                net: net,
+                measured: measured,
+                losses: losses.losses,
+                prevLosses: losses.prevLosses,
+            });
+            if (typeof Memory !== 'undefined') {
+                if (pause) {
+                    if (!Memory._commodityPause) Memory._commodityPause = {};
+                    Memory._commodityPause[rName] = 1;
+                } else if (Memory._commodityPause) {
+                    delete Memory._commodityPause[rName];
+                    if (!Object.keys(Memory._commodityPause).length) delete Memory._commodityPause;
+                }
+            }
+        } catch (e) { /* economics optional */
+        }
         deposits.push({
             room: rName,
             resource: intel.commodity,
             cooldown: intel.commodityCooldown || 0,
             ticksToDecay,
             dist: nearestOwnedLinear(rName),
-            blocked,
+            blocked: blocked || pause,
         });
     }
     const stocks = Object.create(null);
