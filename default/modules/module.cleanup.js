@@ -55,6 +55,10 @@ module.exports.cleanup = function () {
                         require('offensiveGate').noteRouteLoss(deadMem);
                     } catch (e) { /* ignore */
                     }
+                    try {
+                        require('playerIntel').noteDeath(deadMem, Game.time);
+                    } catch (e) { /* ignore */
+                    }
                     if (deadMem.operation === 'roomDenial' || deadMem.operation === 'stronghold') {
                         try {
                             require('siegeLog').noteDeath(name, deadMem);

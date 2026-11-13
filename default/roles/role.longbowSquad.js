@@ -4317,10 +4317,15 @@ class RoleLongbowSquad {
                 dump = ((intel && intel.towers) || 0) * 600;
             }
         }
+        let foeBoost = false;
+        try {
+            foeBoost = require('playerIntel').knownBooster(intel && intel.owner);
+        } catch (e) { /* unboosted foe */
+        }
         return !shape.firstLaunchOk({
             waves: opMem && opMem.waves,
             towers: intel && intel.towers,
-            boosted: !!((td && (td.operated || (td.operateMult > 1))) || (intel && intel.boostedDefense)),
+            boosted: !!((td && (td.operated || (td.operateMult > 1))) || (intel && intel.boostedDefense) || foeBoost),
             dump: dump,
             tiers: shape.bodyTiers(bodies),
         });

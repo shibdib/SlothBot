@@ -413,6 +413,10 @@ function militaryOperations() {
             if (!strongholdSiegeLevel(r.towers) || !myRoomInSectorCheck(r.name)) continue;
             if ((r.lastOperation || 0) + ATTACK_COOLDOWN >= Game.time) continue;
             if (r.denialUntil > Game.time) continue;
+            try {
+                if (require('playerIntel').blocked(r.name, r.owner, r, Game.time)) continue;
+            } catch (e) { /* intel optional */
+            }
 
             const score = scoreTarget(r.name, 'stronghold');
             if (score < bestScore) {

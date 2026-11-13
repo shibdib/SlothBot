@@ -1154,6 +1154,13 @@ Room.prototype.cacheRoomIntel = function (force = false) {
             }
         }
 
+        if (roomIntel.owner && !isFriendlyOwner(roomIntel.owner)) {
+            try {
+                require('playerIntel').observe(this, roomIntel, currentTime);
+            } catch (e) { /* player intel optional */
+            }
+        }
+
         if (this.sources.length && !roomIntel.owner && !global._intelSkipHeavy) {
             const usedBoot = Game.cpu.getUsed();
             const limitBoot = Game.cpu.limit || 20;

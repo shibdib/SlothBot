@@ -421,6 +421,10 @@ expensive operations in frequently called code.
   `trend` when the tracker has one, `rec` (rooms in `Memory._energyRecovery`,
   via `energyGovernor.recoveryCount` when that module is loaded), `t3` (non-zero critical boosts, rounded),
   `ops`, and `bh` (boost hold). Dropped only for the emergency stub.
+  `pi` is at most three enemies from `Memory._pi`: `u` (12 chars), `h` hate,
+  `n` rooms, `e` energy in thousands, `b` recent boost sightings, `x` rooms
+  we keep failing to crack. Omitted when empty. Dropped before `emp` if the
+  JSON has to shrink. The block stays under 200 bytes.
 - `Memory._slog` — the same siege rows, so a global reset does not wipe the last
   reason. Updated when the reason, a wave, a launch, an arrival, or a death
   changes, and on the segment 32 write. Idle ticks and damage stay on the heap
@@ -543,6 +547,22 @@ expensive operations in frequently called code.
 - `INTEL[room].safeModeCooldown` — absolute tick when that controller can safe
   mode again. `storageEnergy` / `terminalEnergy` are 0 when the structure is
   empty; the key is omitted when the structure is absent.
+- `Memory._pi` — per-player intel, at most 8 users. Refreshed on the intel
+  light scan and on war-target rebuild, not every tick. `h` hate 0..100
+  (attacks, kills, remote harassment; −1 per 3000 quiet ticks), `k` kills,
+  `r` remote hits, `n` owned rooms, `g` GCL floor (rooms seen), `rcl`
+  highest-first controller digits, `e` stored energy in thousands, `eco`
+  sources×level, `b` boosted creeps recently seen, `lab` / `stk` / `term`
+  from rooms actually looked at. `sm[room]` is safe mode (`c` charges, `d`
+  cooldown-until, `u` last use) for at most 6 rooms. `x[room]` is struggle
+  history for at most 4 rooms: `f` failures, `l` losses, `a` aborts, `y`
+  reason (`b` body, `s` stall, `l` losses, `w` waves, `c` casualties), plus
+  the charges, cooldown, and rampart millions at that failure. Two failures
+  keep the room out of the war list until T3 heal and tough are stocked, a
+  safe-mode charge is spent, or median ramparts drop by 30%. Quiet records
+  drop after 100k ticks.
+- `Memory._px` — the same struggle row for a room with no player (invader
+  strongholds). At most 8, dropped after 50k ticks.
 - `INTEL[room].nukeWatch` — one incoming nuke `{id, land, hits0, n0, hits, n, seen}`.
   `Memory._nukeFix[player] = 1` once ramparts under that nuke were reinforced.
 - `creep.memory.squadBreach` — id of the wall or rampart a squad path is
@@ -1352,6 +1372,15 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   energy below the 15k buffer. A full storage still tops the terminal toward
   its working send energy. A second siege stays `busy` on the one hold and
   is fed by the same staging demand. `test/boost-hold-harness.js`.
+- **2026-11-13** — Per-player intel. `Memory._pi` keeps hate, a GCL/RCL/energy
+  snapshot, boost sightings, safe-mode charges, and per-room struggle for at
+  most eight players. War ranking adds hate. Campaign focus and new sieges
+  skip a room that has failed twice until boosts, safe mode, or ramparts
+  change. A known booster is not poked with a solo; the wave steps up to a
+  quad and the first launch waits for T3. Offensive nukes prefer a controller
+  that cannot cover the impact, and a twice-failed room can be nuked before
+  the wave cutoff when safe mode cannot cover it. The follow-up wave is the
+  existing one. Segment 32 `pi` lists three players. `test/player-intel-harness.js`.
 
 ---
 

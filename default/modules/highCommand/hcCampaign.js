@@ -157,6 +157,10 @@ function pickFocus(c) {
             if (intel.towers && !require('siegePick').roomWinnable(intel)) continue;
         } catch (e) { /* picker optional */
         }
+        try {
+            if (require('playerIntel').blocked(name, intel.owner || c.user, intel, Game.time)) continue;
+        } catch (e) { /* intel optional */
+        }
         const fresh = (intel.level || 0) <= 3 ? 0 : 1;
         const score = scoreTarget(name, intel.towers ? 'roomDenial' : 'guard');
         if (fresh < bestFresh || (fresh === bestFresh && score < bestScore)) {
@@ -294,7 +298,15 @@ function refreshCampaign(idx) {
         const focusOp = c.focus && Memory.targetRooms && Memory.targetRooms[c.focus];
         const waves = (focusOp && focusOp.waves) || 0;
         const focusGone = c.rooms && c.rooms.indexOf(c.focus) === -1;
-        if (!c.focus || focusGone || (c.focusWave != null && waves !== c.focusWave)) {
+        let focusBlocked = false;
+        if (c.focus) {
+            try {
+                const focusIntel = typeof INTEL !== 'undefined' ? INTEL[c.focus] : null;
+                focusBlocked = require('playerIntel').blocked(c.focus, c.user, focusIntel, Game.time);
+            } catch (e) { /* intel optional */
+            }
+        }
+        if (!c.focus || focusGone || focusBlocked || (c.focusWave != null && waves !== c.focusWave)) {
             c.focus = pickFocus(c);
         }
         const nextOp = c.focus && Memory.targetRooms && Memory.targetRooms[c.focus];

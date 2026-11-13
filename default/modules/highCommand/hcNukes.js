@@ -124,7 +124,15 @@ function isEscalationCandidate(op, intel) {
     if (!op || op.type !== 'roomDenial' || op.manual || op.nukeLaunched) return false;
     if (op.camping) return false;
     if (!intel || liveTowerCount(intel.name, intel) < 1) return false;
-    return (op.waves || 0) >= minOffensiveNukeWaves(op);
+    if ((op.waves || 0) >= minOffensiveNukeWaves(op)) return true;
+    // A room we keep failing to crack, and that cannot safe-mode the impact,
+    // is eligible before the wave cutoff. Range, reserve, cooldown, and the
+    // follow-up wave are unchanged.
+    try {
+        return require('playerIntel').wantsNuke(intel.name, intel.owner, intel, Game.time);
+    } catch (e) {
+        return false;
+    }
 }
 
 function spareOffensiveLaunchers() {
@@ -313,6 +321,12 @@ function scoreOffensiveNuke(roomName, op, intel, warPriorityByUser) {
     if (isInSafemode(intel)) score -= 300;
     // Players who reinforce under an incoming nuke waste the launch.
     if (adapt.repairsNukes(intel && intel.owner)) score += adapt.NUKE_REPAIR_PENALTY;
+    // Prefer a controller that cannot cover the impact, and a room the siege
+    // keeps losing. A charge they can still spend waits.
+    try {
+        score += require('playerIntel').nukeDelta(roomName, intel.owner, intel, Game.time);
+    } catch (e) { /* intel optional */
+    }
     return score;
 }
 

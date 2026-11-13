@@ -663,6 +663,12 @@ function globalCreepQueue() {
                     // picks duo vs quad; escalation only promotes a duo.
                     let useSolo = siegeDamage <= 960 && destSeen && !defenders && rdWaves < 2;
                     if (esc >= 1) useSolo = false;
+                    if (useSolo && rdIntel.owner) {
+                        try {
+                            if (require('playerIntel').knownBooster(rdIntel.owner)) useSolo = false;
+                        } catch (e) { /* solo stays */
+                        }
+                    }
                     const labBoosts = siegeLabBoosts();
                     const gateOn = militaryBudget.blocked();
                     const rdForming = militaryBudget.opCounts(key, 'roomDenial').forming;
@@ -721,7 +727,11 @@ function globalCreepQueue() {
                         if (close !== 'ranged') {
                             if (close === 'melee' && !operation.optionalBoosts.includes(ATTACK)) operation.optionalBoosts.push(ATTACK);
                             const closeBase = (rdTowers >= 4 || siegeDamage > 1800) ? 4 : 2;
-                            const closeWait = militaryBudget.cappedWait(closeBase, escalatedWaitFor(closeBase, esc), gateOn);
+                            let closeWait = militaryBudget.cappedWait(closeBase, escalatedWaitFor(closeBase, esc), gateOn);
+                            try {
+                                closeWait = require('playerIntel').sizedWait(rdIntel.owner, closeWait, gateOn);
+                            } catch (e) { /* keep the budget size */
+                            }
                             clearOpQueueRole('siegeDuo', key, 'roomDenial');
                             clearOpQueueRole('longbowSquad', key, 'roomDenial');
                             if (siegeWaveReady(key, 'roomDenial', close, closeWait)) {
@@ -730,7 +740,11 @@ function globalCreepQueue() {
                         } else {
                             clearOpQueueRole('siegeDuo', key, 'roomDenial');
                             const rangedBase = (rdWaves >= 2 || siegeDamage > 960) ? 4 : 2;
-                            const waitFor = militaryBudget.cappedWait(rangedBase, escalatedWaitFor(rangedBase, esc), gateOn);
+                            let waitFor = militaryBudget.cappedWait(rangedBase, escalatedWaitFor(rangedBase, esc), gateOn);
+                            try {
+                                waitFor = require('playerIntel').sizedWait(rdIntel.owner, waitFor, gateOn);
+                            } catch (e) { /* keep the budget size */
+                            }
                             if (gateOn && waitFor < 4) clearOpQueueRole('longbowSquad', key, 'roomDenial');
                             if (siegeWaveReady(key, 'roomDenial', 'ranged', waitFor)) {
                                 queueCreepIfNeeded({
@@ -845,26 +859,31 @@ function globalCreepQueue() {
                     waves: operation.waves || 0,
                     waveLimit: operation.waveLimit || shPlan.waveLimit,
                 });
+                let shWait = shDecision.waitFor;
+                try {
+                    shWait = require('playerIntel').sizedWait(intel && intel.owner, shWait, militaryBudget.blocked());
+                } catch (e) { /* keep the budget size */
+                }
                 const shLaunch = siegeLaunchPlan(operation, key);
                 if (!shDecision.queue || shLaunch === 'wait') {
                     clearOpQueueRole('longbowSquad', key, 'stronghold');
                 } else {
-                    if (shDecision.waitFor < 4) clearOpQueueRole('longbowSquad', key, 'stronghold');
+                    if (shWait < 4) clearOpQueueRole('longbowSquad', key, 'stronghold');
                     const shLoad = closeLoadout(!!(intel && intel.activeDefenders));
                     const shQueue = shLoad === 'ranged' ? 'ranged' : shLoad;
-                    if (siegeWaveReady(key, 'stronghold', shQueue, shDecision.waitFor)) {
+                    if (siegeWaveReady(key, 'stronghold', shQueue, shWait)) {
                         if (shLoad === 'ranged') {
                             queueCreepIfNeeded({
                                 role: 'longbowSquad',
                                 priority,
-                                numberNeeded: shDecision.waitFor,
+                                numberNeeded: shWait,
                                 destination: key,
                                 closestRoom: true,
                                 operation: 'stronghold',
-                                misc: {waitFor: shDecision.waitFor, boosts: shBoosts}
+                                misc: {waitFor: shWait, boosts: shBoosts}
                             });
                         } else {
-                            queueSiegeClose(key, priority, shDecision.waitFor, 'stronghold', shLoad);
+                            queueSiegeClose(key, priority, shWait, 'stronghold', shLoad);
                         }
                     }
                 }

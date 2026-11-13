@@ -53,6 +53,10 @@ function roomDenialLaunchOk(intel) {
     if (!siegeLevel(intel.towers)) return false;
     if (!crushSkipsCooldown(intel) && (intel.lastSiege || 0) + ATTACK_COOLDOWN >= Game.time) return false;
     if (intel.denialUntil > Game.time) return false;
+    try {
+        if (require('playerIntel').blocked(intel.name, intel.owner, intel, Game.time)) return false;
+    } catch (e) { /* intel optional */
+    }
     return true;
 }
 
@@ -318,6 +322,12 @@ function scoreTarget(roomName, type) {
     if (HOLD_SECTOR && myRoomInSectorCheck(roomName)) score -= 2000;
     score += Math.max(0, (Game.time - (r.cached || 0)) / 100);
     if (r.denialUntil > Game.time) score += 50000;
+    // A room we have already failed to crack stays unattractive until their
+    // safe mode is spent, the ramparts drop, or we can field the missing boosts.
+    try {
+        score += require('playerIntel').avoidScore(roomName, r.owner, r, Game.time);
+    } catch (e) { /* intel optional */
+    }
     // Low stored energy, a damaged rampart face, and a controller that cannot
     // safe mode soon. Lower score is the more attractive target.
     score += siegeEconomyAdjust(r, type);
