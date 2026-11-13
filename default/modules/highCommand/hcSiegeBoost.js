@@ -187,6 +187,24 @@ function waveShortReason(part, have, need) {
     return `${res} ${Math.floor(have)} < ${Math.floor(need)}`;
 }
 
+// The room the wave spawns in. Empire sums do not cover a dry spawn room.
+function stagingRoomName(dest) {
+    try {
+        return require('siegeReserve').stagingRoomFor(dest) || null;
+    } catch (e) {
+        return null;
+    }
+}
+
+function roomBoostAmount(room, resource) {
+    if (!room || !resource) return 0;
+    try {
+        return require('termKeep').warehouseAmount(room, resource) || 0;
+    } catch (e) {
+        return 0;
+    }
+}
+
 /**
  * New auto roomDenial only. Manual flags and in-flight sieges are not gated.
  * Interior: backyard / same sector — 1 wave of each combat boost is enough.
@@ -211,8 +229,39 @@ function siegeAffordable(intel) {
     } catch (e) { /* picker optional */
     }
 
+    const stagingName = stagingRoomName(intel.name);
+    const stagingRoom = stagingName && Game.rooms && Game.rooms[stagingName];
+    // Known spawn room: the minerals have to be there. An empire pile in
+    // some other room does not make this wave affordable.
+    if (stagingRoom && band !== 'far') {
+        const waves = band === 'interior' ? INTERIOR_WAVES : NEAR_WAVES;
+        const parts = siegeCombatParts();
+        for (let i = 0; i < parts.length; i++) {
+            const part = parts[i];
+            const need = waves * (SIEGE_WAVE_COST[part] || 0);
+            const have = roomBoostAmount(stagingRoom, t3For(part));
+            if (have < need) {
+                return setGateReason(`${band} ${waveShortReason(part, have, need)} in ${stagingName}`);
+            }
+        }
+        return true;
+    }
+
     const stocks = getCombatBoostStocks();
     if (band === 'far') {
+        if (stagingRoom) {
+            const parts = siegeCombatParts();
+            for (let i = 0; i < parts.length; i++) {
+                const part = parts[i];
+                const need = stocks.needFar[part];
+                const have = roomBoostAmount(stagingRoom, t3For(part));
+                if (!(need > 0) || have < need) {
+                    const res = t3For(part) || part;
+                    return setGateReason(`no ${res} stockpile in ${stagingName} (${Math.floor(have)}/${Math.floor(need || 0)})`);
+                }
+            }
+            return true;
+        }
         if (!stocks.stockpile) return setGateReason(stocks.stockpileReason || 'no combat stockpile');
         return true;
     }

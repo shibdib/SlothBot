@@ -141,6 +141,51 @@ function isCombatT3Boost(resource) {
     return !!(resource && combatT3BoostSet().has(resource));
 }
 
+// Two full waves. A quiet launch room keeps this much combat T3 and can
+// send the rest. The 50k–100k BOOST_AMOUNT keep is a stockpile target, not
+// an export lock. Cached: wave sizes do not change at runtime.
+const COMBAT_EXPORT_WAVES = 2;
+let combatWaveStock = null;
+
+function combatWorkingStock(resource) {
+    if (!isCombatT3Boost(resource)) return 0;
+    if (!combatWaveStock) {
+        let plan = null;
+        try {
+            plan = require('siegeReserve');
+        } catch (e) {
+            plan = null;
+        }
+        if (!plan || !plan.waveNeed) return 0;
+        const stock = Object.create(null);
+        const bags = [plan.waveNeed('ranged', 4), plan.waveNeed('melee', 4), plan.waveNeed('dismantle', 4)];
+        for (let i = 0; i < bags.length; i++) {
+            const bag = bags[i] || {};
+            for (const res in bag) {
+                const amt = (bag[res] || 0) * COMBAT_EXPORT_WAVES;
+                if (amt > (stock[res] || 0)) stock[res] = amt;
+            }
+        }
+        combatWaveStock = stock;
+    }
+    return combatWaveStock[resource] || 0;
+}
+
+/**
+ * Export floor for combat T3 on a launch room. Working stock, or the live
+ * lab / boost reservation when that is higher, so a room mid-boost is not
+ * stripped. A fresh siege hold elsewhere is the fast lane: send down to the
+ * operational floor only.
+ */
+function combatExportFloor(room, resource) {
+    const protect = getOperationalProtectAmount(room, resource) || 0;
+    try {
+        if (room && require('siegeReserve').reservedElsewhere(room.name, resource)) return protect;
+    } catch (e) { /* reservation optional */
+    }
+    return Math.max(combatWorkingStock(resource), protect);
+}
+
 function isUpgradeBoost(resource) {
     return !!(typeof BOOST_USE !== 'undefined' && BOOST_USE && BOOST_USE.upgrade
         && BOOST_USE.upgrade.includes(resource));
@@ -272,8 +317,13 @@ function getRoomKeepAmount(room, resource) {
     let amount = computeRoomKeepAmount(room, resource);
     if (room && resource) {
         try {
-            const extra = require('siegeReserve').keepAmount(room.name, resource);
+            const plan = require('siegeReserve');
+            const extra = plan.keepAmount(room.name, resource);
             if (extra > amount) amount = extra;
+            // The spawn room pulls a working stock even when it is not a
+            // launch pad and no fresh hold has raised keep yet.
+            const staging = plan.stagingStockNeed(room.name, resource);
+            if (staging > amount) amount = staging;
         } catch (e) { /* reservation optional */
         }
     }
@@ -297,9 +347,14 @@ function addRoomKeepDemand(room, demand, resourceSet) {
     add(RESOURCE_POWER);
     add(RESOURCE_BATTERY);
     try {
-        const reserved = require('siegeReserve').keepFor(room.name);
+        const plan = require('siegeReserve');
+        const reserved = plan.keepFor(room.name);
         if (reserved) {
             for (const res in reserved) add(res);
+        }
+        if (plan.roomIsStaging(room.name)) {
+            const t3 = combatT3BoostSet();
+            for (const b of t3) add(b);
         }
     } catch (e) { /* reservation optional */
     }
@@ -492,5 +547,7 @@ module.exports = {
     isStorageCapacityCritical,
     isHubRoom,
     isCombatT3Boost,
+    combatWorkingStock,
+    combatExportFloor,
     roomUsesResource,
 };

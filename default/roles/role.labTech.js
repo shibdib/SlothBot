@@ -14,9 +14,12 @@ const {
     compressedSet,
     warehouseAmount,
     warehouseBag,
+    isCombatT3Boost,
+    combatExportFloor,
+    combatWorkingStock,
 } = require('termKeep');
 const {getCachedMyOrders} = require('termCache');
-const {isCoreRoom} = require('module.colonyProfile');
+const {isCoreRoom, isLaunchRoom} = require('module.colonyProfile');
 const {
     roomCanFillNuker,
     roomCanAffordNukerEnergy,
@@ -149,6 +152,16 @@ function empireRemoteNeed(skipRoom) {
                 const reserved = require('siegeReserve').keepFor(name);
                 if (reserved) {
                     for (const res in reserved) addNeed(res, reserved[res]);
+                }
+                // Spawn / staging room working stock. Surplus in another
+                // room's storage can move without a fresh siege hold.
+                if (require('siegeReserve').roomIsStaging(name)) {
+                    const t3 = (typeof BOOST_USE !== 'undefined' && BOOST_USE) || {};
+                    const kinds = ['heal', 'tough', 'ranged_attack', 'attack', 'move', 'dismantle'];
+                    for (let k = 0; k < kinds.length; k++) {
+                        const tiers = t3[kinds[k]];
+                        if (tiers && tiers[0]) addNeed(tiers[0], combatWorkingStock(tiers[0]));
+                    }
                 }
             } catch (e) { /* reservation optional */
             }
@@ -1327,7 +1340,13 @@ class RoleLabTech {
             if (need < BALANCE_MIN_TRANSFER) continue;
             const inStorage = storage.store[resource] || 0;
             if (inStorage < BALANCE_MIN_TRANSFER) continue;
-            const protect = getOperationalProtectAmount(this.room, resource);
+            // Launch combat T3 stays at the working-stock floor (or the live
+            // boost reservation). A fresh hold drops that floor so the fast
+            // lane can stage the rest. Other boosts still use operational need.
+            let protect = getOperationalProtectAmount(this.room, resource) || 0;
+            if (isCombatT3Boost(resource) && isLaunchRoom(this.room)) {
+                protect = combatExportFloor(this.room, resource);
+            }
             const spare = warehouseAmount(this.room, resource) - protect;
             if (spare < BALANCE_MIN_TRANSFER) continue;
             const inTerminal = terminal.store[resource] || 0;

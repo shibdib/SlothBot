@@ -24,6 +24,11 @@ const STALL_GRACE = CREEP_LIFE_TIME;
 const WORKING_STOCK = 6000;
 const REACTION_RANGE = 2;
 const GO_OVER_CAP_MULT = 2;
+// One terminal send. The cook stays put until reagents can arrive.
+function reagentShipWait() {
+    if (typeof TERMINAL_COOLDOWN === 'number' && TERMINAL_COOLDOWN > 0) return TERMINAL_COOLDOWN;
+    return 20;
+}
 
 let uniqueBoostList = null;
 
@@ -385,7 +390,44 @@ class LabManager {
         if (this.hubCanReactNow(room)) return true;
         const components = BOOST_COMPONENTS[boost];
         if (!components || !components.length) return false;
-        return components.every(input => this.getAvailableInput(room, input) >= this.getInputStopThreshold(room, input));
+        const ready = components.every(input => this.getAvailableInput(room, input) >= this.getInputStopThreshold(room, input));
+        const waiting = room.memory.labProductionWaiting;
+        if (ready) {
+            if (waiting && waiting.boost === boost) delete room.memory.labProductionWaiting;
+            return true;
+        }
+        // Chosen cook, reagents not here yet. Hold it for one terminal send
+        // instead of flipping to whatever other recipe has inputs.
+        if (room.memory.producingBoost === boost && waiting && waiting.boost === boost && waiting.until > Game.time) {
+            return true;
+        }
+        return false;
+    }
+
+    isUpgradeBoost(boost) {
+        return !!(typeof BOOST_USE !== 'undefined' && BOOST_USE && BOOST_USE.upgrade
+            && BOOST_USE.upgrade.indexOf(boost) !== -1);
+    }
+
+    // Staging room under one wave, or no staging room and the empire is
+    // still under the production cutoff. A full local stockpile does not
+    // take the job.
+    boostShort(room, boost) {
+        if (!boost || warehouseAmount(room, boost) >= this.getProductionCutoff(boost)) return false;
+        let name = null;
+        let wave = 0;
+        try {
+            const plan = require('siegeReserve');
+            name = plan.activeStagingRoom();
+            const stock = require('termKeep').combatWorkingStock(boost) || 0;
+            wave = stock > 0 ? Math.ceil(stock / 2) : (plan.HEAL_WAVE || 0);
+        } catch (e) {
+            name = null;
+        }
+        if (name && typeof Game !== 'undefined' && Game.rooms && Game.rooms[name]) {
+            return (warehouseAmount(Game.rooms[name], boost) || 0) < (wave || 0);
+        }
+        return this.empireAmount(boost) < this.getProductionCutoff(boost);
     }
 
     findBoostToProduce(room) {
@@ -395,6 +437,13 @@ class LabManager {
             room._boostPick = boost;
             return boost;
         };
+        const waiting = room.memory.labProductionWaiting;
+        if (waiting && waiting.boost && waiting.until > Game.time
+            && warehouseAmount(room, waiting.boost) < this.getProductionCutoff(waiting.boost)) {
+            // Reagents are still in flight. A recipe that becomes ready
+            // this tick does not steal the labs before that send lands.
+            return pick(waiting.boost);
+        }
         const priority = this.tryPriority(room);
         if (priority) return pick(priority);
         const boostList = uniqueProduceBoosts();
@@ -424,22 +473,52 @@ class LabManager {
             return pick(null);
         }
         scored.sort((a, b) => b.deficit - a.deficit);
+        const held = room.memory.labProductionWaiting;
+        if (held && held.boost && held.until > Game.time) {
+            for (let i = 0; i < scored.length; i++) {
+                if (scored[i].boost === held.boost) return pick(held.boost);
+            }
+        }
         for (let i = 0; i < scored.length; i++) {
             if (this.checkForInputs(room, scored[i].boost)) return pick(scored[i].boost);
         }
+        // No local reagents. Commit to the largest gap so terminals can
+        // ship the inputs. The wait above keeps this from flipping.
+        if (scored.length) return pick(scored[0].boost);
         return pick(null);
     }
 
     tryPriority(room) {
         const heal = this.healWaveTarget();
-        if (heal) {
+        if (heal && warehouseAmount(room, heal) < this.getProductionCutoff(heal)) {
             const made = this.findProducible(room, heal, true, true);
             if (made) return made;
+            // Staging (or the empire) is still short. Do not fall through
+            // to upgrade just because LHO2 and X are not in this room yet.
+            return heal;
         }
         const priority = this.priorityList() || [];
-        for (const boost of priority) {
+        let combat = false;
+        try {
+            combat = require('siegeReserve').combatPriorityActive();
+        } catch (e) {
+            combat = typeof HOSTILES !== 'undefined' && HOSTILES && HOSTILES.length > 0;
+        }
+        const held = room.memory.labProductionWaiting;
+        if (held && held.boost && held.until > Game.time
+            && warehouseAmount(room, held.boost) < this.getProductionCutoff(held.boost)) {
+            return held.boost;
+        }
+        for (let i = 0; i < priority.length; i++) {
+            const boost = priority[i];
+            if (combat && this.isUpgradeBoost(boost)) {
+                const made = this.findProducible(room, boost, true, true);
+                if (made) return made;
+                continue;
+            }
             const result = this.findProducible(room, boost, true, true);
             if (result) return result;
+            if (combat && this.boostShort(room, boost)) return boost;
         }
         return null;
     }
@@ -499,6 +578,20 @@ class LabManager {
         return empireAmountBag[boost];
     }
 
+    stagingHealStock(xl, lh) {
+        let name = null;
+        try {
+            name = require('siegeReserve').activeStagingRoom();
+        } catch (e) {
+            return null;
+        }
+        if (!name || typeof Game === 'undefined' || !Game.rooms || !Game.rooms[name]) return null;
+        return {
+            xlho2: warehouseAmount(Game.rooms[name], xl) || 0,
+            lho2: warehouseAmount(Game.rooms[name], lh) || 0,
+        };
+    }
+
     healWaveTarget() {
         try {
             const plan = require('siegeReserve');
@@ -506,7 +599,15 @@ class LabManager {
                 ? RESOURCE_CATALYZED_LEMERGIUM_ALKALIDE : 'XLHO2';
             const lh = typeof RESOURCE_LEMERGIUM_ALKALIDE !== 'undefined'
                 ? RESOURCE_LEMERGIUM_ALKALIDE : 'LHO2';
-            const which = plan.healLabTarget(this.empireAmount(xl), this.empireAmount(lh));
+            const stock = this.stagingHealStock(xl, lh);
+            // Cook LHO2 here when the staging room is short of it and this
+            // room already holds LO and OH. Otherwise keep XLHO2 so the
+            // terminal can ship LHO2 and X.
+            if (stock && stock.xlho2 < plan.HEAL_WAVE && stock.lho2 < plan.HEAL_WAVE
+                && this.checkForInputs(this.room, lh)) {
+                stock.needsPrecursor = true;
+            }
+            const which = plan.healLabTarget(this.empireAmount(xl), this.empireAmount(lh), stock);
             if (which === 'XLHO2') return xl;
             if (which === 'LHO2') return lh;
         } catch (e) { /* labs still follow the normal list */
@@ -516,7 +617,13 @@ class LabManager {
 
     priorityList() {
         const war = typeof HOSTILES !== 'undefined' && HOSTILES && HOSTILES.length;
-        return war ? LAB_WAR_PRIORITY : LAB_PEACE_PRIORITY;
+        const base = war ? LAB_WAR_PRIORITY : LAB_PEACE_PRIORITY;
+        try {
+            const plan = require('siegeReserve');
+            if (plan.combatPriorityActive()) return plan.orderLabPriority(base, true);
+        } catch (e) { /* keep the configured list */
+        }
+        return base;
     }
 
     priorityGoalStocks(room) {
@@ -582,6 +689,17 @@ class LabManager {
         delete room._labWaitUntil;
         if (!already) {
             productionTracker[this.room.name] = Game.time;
+            // Demand is written even when the reagents are still elsewhere.
+            // Hold this target for one terminal send so the next tick does
+            // not pick a different recipe that happens to be on hand.
+            if (this.checkForInputs(room, boost)) delete room.memory.labProductionWaiting;
+            else {
+                room.memory.labProductionWaiting = {
+                    boost: boost,
+                    since: Game.time,
+                    until: Game.time + reagentShipWait(),
+                };
+            }
             log.a(`${roomLink(room.name)} starting production of ${boost} (inputs: ${components.join(', ')})`);
         }
     }

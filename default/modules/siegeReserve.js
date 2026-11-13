@@ -5,9 +5,12 @@
  * the wave spawns and boosts. Holders stage reserved T3 into their terminal
  * and may send it below their own launch keep until the staging room covers.
  *
- * Heal T3 (XLHO2) under one wave (2000) is made before other lab goals,
- * and its feedstock (X, LO) is not surplus-sold while that is true.
- * LHO2 is made first when T3 is stocked but the precursor is under a wave.
+ * Heal T3 (XLHO2) under one wave (2000) is made before other lab goals.
+ * The wave is the staging / assigned room's stock when that room is known,
+ * not only the empire sum. A staging room that already holds T3 but not
+ * LHO2 makes the precursor. LHO2 is also the target when the caller says
+ * the XLHO2 reaction still needs that reagent cooked locally.
+ * Feedstock (X, LO) is not surplus-sold while empire T3 is under a wave.
  */
 
 'use strict';
@@ -222,7 +225,133 @@ function clearHold(dest) {
     if (!dest || Memory._boostHold.dest === dest) delete Memory._boostHold;
 }
 
-function healLabTarget(xlho2, lho2) {
+function opNeedsBoosts(op) {
+    if (!op || !op.assignedRoom) return false;
+    return op.type === 'roomDenial' || op.type === 'stronghold';
+}
+
+let stagingTick = -2;
+let stagingSet = null;
+
+// Hold room, plus any live room-denial / stronghold spawn room.
+// One walk per tick. Lab priority and terminal keep both read this.
+function stagingRooms() {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (stagingSet && stagingTick === now) return stagingSet;
+    const set = Object.create(null);
+    const hold = readHold();
+    if (holdFresh(hold, now) && hold.room) set[hold.room] = 1;
+    if (typeof Memory !== 'undefined') {
+        const bags = [Memory.targetRooms, Memory.auxiliaryTargets];
+        for (let b = 0; b < bags.length; b++) {
+            const bag = bags[b];
+            if (!bag) continue;
+            for (const dest in bag) {
+                const op = bag[dest];
+                if (!opNeedsBoosts(op)) continue;
+                set[op.assignedRoom] = 1;
+            }
+        }
+    }
+    stagingTick = now;
+    stagingSet = set;
+    return set;
+}
+
+function roomIsStaging(roomName) {
+    return !!(roomName && stagingRooms()[roomName]);
+}
+
+function activeStagingRoom() {
+    const set = stagingRooms();
+    const hold = readHold();
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (holdFresh(hold, now) && hold.room && set[hold.room]) return hold.room;
+    for (const name in set) return name;
+    return null;
+}
+
+// Spawn room for this destination: its assignedRoom, else a hold aimed here.
+function stagingRoomFor(dest) {
+    const pinned = spawnRoomFor(dest);
+    if (pinned) return pinned;
+    const hold = readHold();
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (dest && holdFresh(hold, now) && hold.dest === dest) return hold.room;
+    return null;
+}
+
+function stagingStockNeed(roomName, resource) {
+    if (!roomIsStaging(roomName) || !resource) return 0;
+    try {
+        return require('termKeep').combatWorkingStock(resource) || 0;
+    } catch (e) {
+        return 0;
+    }
+}
+
+function namedResource(key, fallback) {
+    if (typeof global !== 'undefined' && global[key]) return global[key];
+    return fallback;
+}
+
+// Heal, tough, ranged, attack, move, dismantle. Ahead of upgrade.
+function combatLeadList() {
+    return [
+        namedResource('RESOURCE_CATALYZED_LEMERGIUM_ALKALIDE', 'XLHO2'),
+        namedResource('RESOURCE_CATALYZED_GHODIUM_ALKALIDE', 'XGHO2'),
+        namedResource('RESOURCE_CATALYZED_KEANIUM_ALKALIDE', 'XKHO2'),
+        namedResource('RESOURCE_CATALYZED_UTRIUM_ACID', 'XUH2O'),
+        namedResource('RESOURCE_CATALYZED_ZYNTHIUM_ALKALIDE', 'XZHO2'),
+        namedResource('RESOURCE_CATALYZED_ZYNTHIUM_ACID', 'XZH2O'),
+    ];
+}
+
+function combatPriorityActive(now) {
+    if (typeof HOSTILES !== 'undefined' && HOSTILES && HOSTILES.length) return true;
+    const tick = now != null ? now : ((typeof Game !== 'undefined' && Game.time) || 0);
+    return holdFresh(readHold(), tick);
+}
+
+function orderLabPriority(list, combatFirst) {
+    const base = list || [];
+    if (!combatFirst) return base.slice();
+    const seen = Object.create(null);
+    const out = [];
+    const lead = combatLeadList();
+    for (let i = 0; i < lead.length; i++) {
+        const name = lead[i];
+        if (!name || seen[name]) continue;
+        seen[name] = 1;
+        out.push(name);
+    }
+    for (let i = 0; i < base.length; i++) {
+        const name = base[i];
+        if (!name || seen[name]) continue;
+        seen[name] = 1;
+        out.push(name);
+    }
+    return out;
+}
+
+/**
+ * Which heal compound to force, or null.
+ * xlho2 / lho2 are empire totals. roomStock, when passed, is the staging
+ * room: {xlho2, lho2, needsPrecursor}. A dry staging room still forces the
+ * chain after the empire already holds a wave.
+ */
+function healLabTarget(xlho2, lho2, roomStock) {
+    const room = roomStock && typeof roomStock === 'object' ? roomStock : null;
+    if (room) {
+        const roomXl = room.xlho2 || 0;
+        const roomLh = room.lho2 || 0;
+        if (roomXl < HEAL_WAVE) {
+            // T3 is the product, unless this cook still has to make LHO2.
+            if (room.needsPrecursor && roomLh < HEAL_WAVE) return 'LHO2';
+            return 'XLHO2';
+        }
+        if (roomLh < HEAL_WAVE) return 'LHO2';
+    }
     if ((xlho2 || 0) < HEAL_WAVE) return 'XLHO2';
     if ((lho2 || 0) < HEAL_WAVE) return 'LHO2';
     return null;
@@ -268,6 +397,13 @@ module.exports = {
     reservedElsewhere: reservedElsewhere,
     spawnRoomFor: spawnRoomFor,
     clearHold: clearHold,
+    stagingRooms: stagingRooms,
+    roomIsStaging: roomIsStaging,
+    activeStagingRoom: activeStagingRoom,
+    stagingRoomFor: stagingRoomFor,
+    stagingStockNeed: stagingStockNeed,
+    combatPriorityActive: combatPriorityActive,
+    orderLabPriority: orderLabPriority,
     healLabTarget: healLabTarget,
     holdHealFeed: holdHealFeed,
     blockHealFeedSale: blockHealFeedSale,
