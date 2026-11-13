@@ -33,12 +33,32 @@ function testMarketAndWriteoff() {
     assert(sinks.unamortizedSpawn(1500, 100, 850, 1500) === 750, 'a half life writes off half the body');
     assert(sinks.unamortizedSpawn(2000, 10, 10, 1500) === 2000, 'a death at birth writes off the whole body');
     assert(sinks.unamortizedSpawn(0, 0, 10, 1500) === 0, 'a free body writes off nothing');
+    assert(sinks.unamortizedSpawn(1300, 0, 600, 600) === 0, 'a full claim life is already amortized');
+    assert(sinks.unamortizedSpawn(1300, 0, 0, 600) === 1300, 'a claim death at birth writes off the whole body');
+    assert(sinks.unamortizedSpawn(1300, 0, 300, 600) === 650, 'half a claim life writes off half');
+    assert(sinks.unamortizedSpawn(1300, 0, 600, 1500) === 780, 'the same death on a 1500 life would still write off 60%');
 
     const bumps = [];
     global.bumpEnergyExpense = (kind, room, amount) => bumps.push({kind, room, amount});
     const mem = {_ec: 3000, _eb: 0, colony: 'E49S24'};
     assert(sinks.noteCreepWriteoff(mem, 500) === 2000, 'writeoff is the unlived third');
     assert(bumps.length === 1 && bumps[0].kind === 'attrition' && bumps[0].room === 'E49S24' && bumps[0].amount === 2000, 'writeoff bumps attrition on the colony');
+
+    global.CREEP_LIFE_TIME = 1500;
+    bumps.length = 0;
+    const claimFull = sinks.noteCreepWriteoff({_ec: 600, _eb: 0, _el: 600, colony: 'E49S24'}, 600);
+    assert(claimFull === 0 && bumps.length === 0, 'a claim body that lived 600 writes off nothing, got ' + claimFull);
+    const claimHalf = sinks.noteCreepWriteoff({_ec: 1200, _eb: 100, _el: 600, colony: 'E8N8'}, 400);
+    assert(claimHalf === 600, '300 ticks of a 600 claim life writes off half, not the 1500 share, got ' + claimHalf);
+    assert(bumps.length === 1 && bumps[0].kind === 'attrition' && bumps[0].room === 'E8N8' && bumps[0].amount === 600, 'the claim write-off bumps that colony');
+    assert(sinks.unamortizedSpawn(1200, 100, 400, 1500) === 960, 'that same death amortized over 1500 would write off 960');
+    const claimBirth = sinks.noteCreepWriteoff({_ec: 600, _eb: 0, _el: 600, colony: 'E49S24'}, 0);
+    assert(claimBirth === 600, 'a claim death at birth still writes off the whole body, got ' + claimBirth);
+    bumps.length = 0;
+    const recycledClaim = sinks.noteCreepWriteoff({_ec: 600, _eb: 0, _el: 600, recycling: true, colony: 'E49S24'}, 0);
+    const recycledPlain = sinks.noteCreepWriteoff({_ec: 1500, _eb: 0, recycling: true, colony: 'E10N10'}, 100);
+    assert(recycledClaim === 0 && recycledPlain === 0 && bumps.length === 0, 'a recycling creep writes off nothing');
+    delete global.CREEP_LIFE_TIME;
 
     sinks.resetDealt();
     const cursor = {};
@@ -211,6 +231,9 @@ function testWiring() {
     const build = read('default/modules/spawning/spawnBuild.js');
     assert(build.indexOf('isOffensiveRequest') !== -1 && build.indexOf('SPAWN_CAP') !== -1, 'the spawn queue caps offensive work');
     assert(build.indexOf('_ec') !== -1 && build.indexOf('_eb') !== -1, 'a new body records its cost and birth tick');
+    assert(build.indexOf('_el') !== -1 && build.indexOf('CREEP_CLAIM_LIFE_TIME') !== -1, 'a claim body records its 600-tick life');
+    const sinksSrc = read('default/modules/energySinks.js');
+    assert(sinksSrc.indexOf('mem._el') !== -1 && sinksSrc.indexOf('mem.recycling') !== -1, 'the write-off uses the recorded life and skips a recycle');
     const graf = read('default/modules/module.grafana.js');
     assert(graf.indexOf('offensiveGatedRooms') !== -1 && graf.indexOf('denialBackoff') !== -1, 'segment 30 reports the gate and the backoff');
     assert(graf.indexOf('attrition') !== -1 && graf.indexOf('factory') !== -1 && graf.indexOf('terminal') !== -1, 'segment 30 breaks out the sink categories');

@@ -67,7 +67,8 @@ function resetDealt() {
     dealt.length = 0;
 }
 
-// Body energy the 1500-tick amortization will never see. A full life is 0.
+// Body energy the recorded life will never amortize. A full life is 0.
+// Claim bodies pass 600 (CREEP_CLAIM_LIFE_TIME); every other body is 1500.
 function unamortizedSpawn(cost, born, now, life) {
     const c = +cost || 0;
     if (!(c > 0)) return 0;
@@ -82,7 +83,10 @@ function unamortizedSpawn(cost, born, now, life) {
 
 function noteCreepWriteoff(mem, now) {
     if (!mem) return 0;
-    const amount = unamortizedSpawn(mem._ec, mem._eb, now, typeof CREEP_LIFE_TIME === 'number' ? CREEP_LIFE_TIME : LIFE);
+    // A planned recycle is not attrition.
+    if (mem.recycling) return 0;
+    const life = mem._el || (typeof CREEP_LIFE_TIME === 'number' ? CREEP_LIFE_TIME : LIFE);
+    const amount = unamortizedSpawn(mem._ec, mem._eb, now, life);
     const room = mem.colony;
     if (amount > 0 && room && typeof global !== 'undefined' && global.bumpEnergyExpense) {
         global.bumpEnergyExpense('attrition', room, amount);
