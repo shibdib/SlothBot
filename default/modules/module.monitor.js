@@ -21,6 +21,10 @@
  * raw storage+terminal energy, batteries, governor, recovery rooms,
  * non-zero critical T3, active ops, and the boost hold. It stays until
  * the emergency stub.
+ *
+ * `pi` is up to three enemy players from Memory._pi: hate, rooms, stored
+ * energy in thousands, recent boost sightings, and rooms we keep failing
+ * to crack. Dropped before `emp` if the segment has to shrink.
  */
 
 const MAX_BYTES = 9000;
@@ -310,6 +314,7 @@ function buildSummary(ctx) {
         }
     }
     summary.emp = buildEmpire(ctx.emp);
+    if (ctx.pi && ctx.pi.length) summary.pi = ctx.pi;
     return summary;
 }
 
@@ -383,7 +388,12 @@ function fit(summary) {
         delete summary.sg;
         json = JSON.stringify(summary);
     }
-    // Rooms, remotes, and the siege log go first. emp is the last real payload.
+    // Rooms and the siege log go first. Player intel is a short list; emp
+    // is the last real payload.
+    if (json.length > MAX_BYTES && summary.pi) {
+        delete summary.pi;
+        json = JSON.stringify(summary);
+    }
     if (json.length > MAX_BYTES && summary.emp) {
         delete summary.emp;
         json = JSON.stringify(summary);
@@ -894,7 +904,16 @@ function gather(stats, win, lastSpawn) {
         remotes: gatherRemotes(),
         siege: siegeSnapshot(),
         emp: gatherEmpire(rooms),
+        pi: playerIntelRows(),
     };
+}
+
+function playerIntelRows() {
+    try {
+        return require('playerIntel').monitorRows();
+    } catch (e) {
+        return null;
+    }
 }
 
 function resourceTotal(key) {
@@ -1164,6 +1183,7 @@ if (typeof Game === 'undefined' && typeof require !== 'undefined' && require.mai
             ops: 3,
             bh: 1,
         },
+        pi: [{u: 'Rival', h: 40, n: 3, e: 120, b: 2, x: 1}],
         remotes: [
             {
                 name: 'E43S26',
@@ -1217,6 +1237,10 @@ if (typeof Game === 'undefined' && typeof require !== 'undefined' && require.mai
         active: 0, minerKnown: true, samples: 1, net: 0,
     });
     if (keeper.why.indexOf('unreserved') !== -1) throw new Error('keeper unreserved');
+    if (!parsed.pi || parsed.pi.length !== 1 || parsed.pi[0].u !== 'Rival' || parsed.pi[0].h !== 40) {
+        throw new Error('pi missing ' + JSON.stringify(parsed.pi));
+    }
+    if (JSON.stringify(parsed.pi).length > 200) throw new Error('pi wider than a short list');
     if (!parsed.emp) throw new Error('emp missing');
     if (parsed.emp.raw !== 2500000 || parsed.emp.bat !== 12000) throw new Error('emp raw/bat');
     if (parsed.emp.gov !== 1 || parsed.emp.trend !== -1.4) throw new Error('emp gov');

@@ -299,6 +299,23 @@ class DiplomacyControl {
                 userEntry.lastAction = currentTime;
                 userEntry.lastChange = currentTime;
                 cache[user] = userEntry;
+                try {
+                    const intelMod = require('playerIntel');
+                    intelMod.noteHit(user, intel.user !== MY_USERNAME, currentTime);
+                    if (c.body && intelMod.noteBoost) {
+                        let boosted = false;
+                        const body = c.body;
+                        const parts = body.length < 50 ? body.length : 50;
+                        for (let p = 0; p < parts; p++) {
+                            if (body[p] && body[p].boost) {
+                                boosted = true;
+                                break;
+                            }
+                        }
+                        if (boosted) intelMod.noteBoost(user, currentTime);
+                    }
+                } catch (e) { /* intel optional */
+                }
             }
         }
 
@@ -447,6 +464,12 @@ class DiplomacyControl {
         const worthy = [];
         const opportunistic = [];
         const candidates = collectWarCandidateNames(ownerToRooms, manualSet);
+        let playerIntel = null;
+        try {
+            playerIntel = require('playerIntel');
+            playerIntel.prune(currentTime);
+        } catch (e) { /* intel optional */
+        }
 
         for (let i = 0; i < candidates.length; i++) {
             const name = candidates[i];
@@ -470,6 +493,10 @@ class DiplomacyControl {
                 raw += WAR_PRIORITY.lastActionBase
                     * Math.max(0, 1 - (currentTime - user.lastAggression) / WAR_PRIORITY.lastActionDecayTicks);
             }
+            let ownedRooms = 0;
+            let ownedEnergy = 0;
+            let ownedEco = 0;
+            const ownedLevels = [];
             for (const intel of userRooms) {
                 const dist = findClosestOwnedRoom(intel.name, true, 1, false, true) || 99;
                 if (intel.lastCombat) {
@@ -483,6 +510,24 @@ class DiplomacyControl {
                 if (intel.threatLevel >= 3) raw += WAR_PRIORITY.intelThreatHigh;
                 if (dist <= 3) raw += WAR_PRIORITY.intelClose;
                 if (intel.towers) raw += WAR_PRIORITY.intelTowers;
+                if (intel.owner === name) {
+                    ownedRooms++;
+                    ownedLevels.push(intel.level || 0);
+                    ownedEnergy += (intel.storageEnergy || 0) + (intel.terminalEnergy || 0);
+                    ownedEco += (intel.sources || 1) * Math.max(1, intel.level || 1);
+                }
+            }
+            if (playerIntel) {
+                if (ownedRooms) {
+                    playerIntel.seal(name, {
+                        n: ownedRooms,
+                        levels: ownedLevels,
+                        energy: ownedEnergy,
+                        eco: ownedEco,
+                    }, currentTime);
+                }
+                raw += playerIntel.hateOf(name, currentTime);
+                raw += playerIntel.economyNudge(name, currentTime);
             }
 
             const strength = userStrength(name);
@@ -625,6 +670,18 @@ global.diplomacyReport = function () {
         }
     } else {
         console.log(`\nNo active war targets.`);
+    }
+
+    try {
+        const rows = require('playerIntel').monitorRows(currentTime) || [];
+        if (rows.length) {
+            console.log('\nPlayer intel:');
+            for (let i = 0; i < rows.length; i++) {
+                const row = rows[i];
+                console.log(`  ${String(row.u).padEnd(12)} hate ${String(row.h).padStart(3)}  rooms ${row.n || 0}  energy ${row.e || 0}k  boosts ${row.b || 0}  stuck ${row.x || 0}`);
+            }
+        }
+    } catch (e) { /* intel optional */
     }
 
     const camp = Memory._campaign;

@@ -93,6 +93,17 @@ function manageMilitary() {
                     target.waves || 0
                 );
                 offensiveGate.tagDenialWhy(intel, why);
+                try {
+                    require('playerIntel').noteStruggle(
+                        key,
+                        intel && intel.owner,
+                        why,
+                        target.routeLosses || 0,
+                        Game.time,
+                        intel
+                    );
+                } catch (e) { /* intel optional */
+                }
                 if (!Memory._denial) Memory._denial = {};
                 Memory._denial[key] = {u: outcome.until, l: outcome.losses, w: outcome.waves, s: outcome.delay};
                 try {
@@ -335,6 +346,12 @@ function manageMilitary() {
                 if (nuke === true || nuke === 'pending') continue;
             }
             log.a(`Canceling operation in ${roomLink(key)} — max waves reached.`, 'HIGH COMMAND: ');
+            if (type === 'roomDenial' || type === 'stronghold') {
+                try {
+                    require('playerIntel').noteStruggle(key, owner, 'w', target.routeLosses || target.waves || 0, Game.time, INTEL[key]);
+                } catch (e) { /* intel optional */
+                }
+            }
             stampOperationCooldown(key, target);
             delete Memory.targetRooms[key];
             continue;
@@ -346,6 +363,12 @@ function manageMilitary() {
                 // Hold only when a launcher can still reach this war target.
                 if (type === 'roomDenial' && offensiveNukePossible(key)) continue;
                 log.a(`Canceling operation in ${roomLink(key)} — unsustainable casualties (${ratio.toFixed(2)}).`, 'HIGH COMMAND: ');
+                if (type === 'roomDenial' || type === 'stronghold') {
+                    try {
+                        require('playerIntel').noteStruggle(key, owner, 'c', target.routeLosses || target.waves || 0, Game.time, INTEL[key]);
+                    } catch (e) { /* intel optional */
+                    }
+                }
                 stampOperationCooldown(key, target);
                 delete Memory.targetRooms[key];
                 continue;
