@@ -110,8 +110,19 @@ function testBoostBump() {
         'combat borrows a reagent lab that already holds the boost');
     assert(plan.selectBoostLab([dirty, {id: 'empty2'}], {boost: 'XLHO2', combat: true}, now) === 'empty2',
         'an empty satellite is used before a dirty one');
-    assert(plan.selectBoostLab([hubHeld, {id: 'empty3'}], {boost: 'XLHO2', combat: true}, now) === 'empty3',
-        'an empty satellite is used before borrowing the hub');
+    assert(plan.selectBoostLab([hubHeld, {id: 'empty3'}], {boost: 'XLHO2', combat: true, amount: 600}, now) === 'hubHeld',
+        'combat uses the hub when it already holds the dose');
+    assert(plan.selectBoostLab([{id: 'shortHub', hub: true, mineral: 'XLHO2', qty: 100}, {id: 'empty3'}],
+        {boost: 'XLHO2', combat: true, amount: 600}, now) === 'empty3',
+        'an empty satellite is used when the hub holds less than the dose');
+    assert(plan.boostFillStalled({have: 0, need: 300, since: 100, stock: 10000}, 199) === false,
+        'a claim younger than the fill wait is not stalled');
+    assert(plan.boostFillStalled({have: 0, need: 300, since: 100, stock: 10000}, 200) === true,
+        'a short claim with stock is stalled after the fill wait');
+    assert(plan.boostFillStalled({have: 300, need: 300, since: 100, stock: 10000}, 250) === false,
+        'a filled claim is not stalled');
+    assert(plan.boostFillStalled({have: 0, need: 300, since: 100, stock: 0}, 250) === false,
+        'a short claim with no stock is not escalated');
     assert(plan.selectBoostLab([hubHeld], {boost: 'XLHO2', combat: true}, now) === 'hubHeld',
         'the hub is used when it is the only lab holding the boost');
     assert(plan.selectBoostLab([hubHeld, dirty], {boost: 'XLHO2'}, now) === 'dirty',
@@ -670,6 +681,96 @@ function testBoostDeliveryBeatsHubDump() {
         'without a live claim the hub mineral still goes to storage, got ' + JSON.stringify(dumped));
 }
 
+function boostReady(lab, boost, amount) {
+    const part = (typeof LAB_BOOST_MINERAL === 'number' && LAB_BOOST_MINERAL) || 30;
+    const energy = (typeof LAB_BOOST_ENERGY === 'number' && LAB_BOOST_ENERGY) || 20;
+    const parts = Math.max(1, Math.ceil(amount / part));
+    return !!(lab && lab.mineralType === boost && (lab.store[boost] || 0) >= amount
+        && (lab.store.energy || 0) >= parts * energy);
+}
+
+function applyHaul(room, task) {
+    const objects = [room.storage, room.terminal].concat(room.labs || [], room.towers || []);
+    let src = null;
+    let dst = null;
+    for (let i = 0; i < objects.length; i++) {
+        const obj = objects[i];
+        if (!obj) continue;
+        if (obj.id === task.withdrawTarget) src = obj;
+        if (obj.id === task.deliveryTarget) dst = obj;
+    }
+    if (!src || !dst || !(task.amount > 0)) return false;
+    src.store[task.resource] = (src.store[task.resource] || 0) - task.amount;
+    dst.store[task.resource] = (dst.store[task.resource] || 0) + task.amount;
+    if (dst.structureType === 'lab' && task.resource !== 'energy' && !dst.mineralType) dst.mineralType = task.resource;
+    return true;
+}
+
+function testDojoBoostFill() {
+    global.LAB_BOOST_MINERAL = 30;
+    global.LAB_BOOST_ENERGY = 20;
+    global.BOOST_COMPONENTS.LHO2 = ['LO', 'OH'];
+    global.BOOST_COMPONENTS.XKHO2 = ['KHO2', 'X'];
+    Game.time += 1;
+    const amount = 300;
+    const now = Game.time;
+    const rows = [
+        {id: 'h0', hub: true, mineral: 'XLHO2', qty: 2000},
+        {id: 'h1', hub: true, mineral: 'XGHO2', qty: 2000},
+        {id: 's0'}, {id: 's1'}, {id: 's2'}, {id: 's3'},
+    ];
+    assert(plan.selectBoostLab(rows, {boost: 'XLHO2', combat: true, amount: amount}, now) === 'h0',
+        'XLHO2 already in a hub is not left for an empty satellite');
+    assert(plan.selectBoostLab(rows, {boost: 'XGHO2', combat: true, amount: amount}, now) === 'h1',
+        'XGHO2 already in a hub is not left for an empty satellite');
+    rows[0].neededBoost = 'XLHO2';
+    rows[1].neededBoost = 'XGHO2';
+    assert(plan.selectBoostLab(rows, {boost: 'XKHO2', combat: true, amount: amount}, now) === 's0',
+        'a boost that is only in storage still takes an empty satellite');
+
+    const room = makeRoom('E37S12');
+    room.memory.producingBoost = 'LHO2';
+    room.storage.store = store({XKHO2: 10000, XLHO2: 10000, XGHO2: 10000, XZHO2: 10000, LO: 2000, energy: 50000});
+    const hub0 = makeLab(room, 'h0', 17, 32, {
+        neededBoost: 'XLHO2', amount: amount, requestors: ['bow'], paused: true, combat: 1, requested: Game.time,
+    });
+    hub0.mineralType = 'XLHO2';
+    hub0.store = store({XLHO2: 2000});
+    const reagent = makeLab(room, 'h1', 17, 33, {itemNeeded: 'LO'});
+    const sat = makeLab(room, 's0', 18, 34, {
+        neededBoost: 'XKHO2', amount: amount, requestors: ['bow'], paused: true, combat: 1, requested: Game.time,
+    });
+    room.towers = [{
+        id: 'tower1', my: true, structureType: 'tower', store: store({energy: 100}),
+    }];
+    const prevGet = Game.getObjectById;
+    Game.getObjectById = function (id) { return id === 'bow' ? {id: 'bow'} : null; };
+    const tech = Object.create(RoleLabTech.prototype);
+    tech.room = room;
+
+    const first = tech.findTask();
+    assert(first && first.resource === 'XKHO2' && first.withdrawTarget === room.storage.id && first.deliveryTarget === 's0'
+        && first.amount >= amount,
+        'a live empty claim is filled from storage ahead of the tower and the hub, got ' + JSON.stringify(first));
+
+    let steps = 0;
+    let task = first;
+    while (task && steps < 6 && !(boostReady(sat, 'XKHO2', amount) && boostReady(hub0, 'XLHO2', amount))) {
+        assert(applyHaul(room, task), 'the haul has a source and a lab');
+        assert(task.deliveryTarget !== 'tower1', 'the tower does not take the boost haul');
+        steps++;
+        delete room._boostWantTick;
+        task = tech.findTask();
+    }
+    assert(boostReady(sat, 'XKHO2', amount),
+        'the empty satellite receives XKHO2 and the energy to boost, got ' + JSON.stringify(sat.store));
+    assert(boostReady(hub0, 'XLHO2', amount),
+        'the hub that already held XLHO2 receives boost energy, got ' + JSON.stringify(hub0.store));
+    assert((room.storage.store.XKHO2 || 0) <= 10000 - amount, 'storage XKHO2 moved into the lab');
+    assert(reagent.memory.itemNeeded === 'LO', 'the other hub keeps its reagent while the boost is filled');
+    Game.getObjectById = prevGet;
+}
+
 testHubProduction();
 testCleanWave();
 testRotateLabs();
@@ -679,6 +780,7 @@ testRefundHaul();
 testUnboostMark();
 testNoTargetThrash();
 testBoostDeliveryBeatsHubDump();
+testDojoBoostFill();
 
 if (failed) {
     console.error(failed + ' failed');

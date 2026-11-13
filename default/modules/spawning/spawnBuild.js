@@ -179,8 +179,9 @@ function preReserveBoostLab(room, creepName, neededBoosts, body, role, misc, ope
     const combat = plan.isCombatClaim(role, operation);
     const usedLabs = new Set();
     for (const reservation of reservations) {
+        const need = wave > 1 ? reservation.amount * wave : reservation.amount;
         const lab = (typeof pickBoostLab === 'function')
-            ? pickBoostLab(room, reservation.boost, usedLabs, {combat: combat, wave: wave > 1})
+            ? pickBoostLab(room, reservation.boost, usedLabs, {combat: combat, wave: wave > 1, amount: need})
             : _.find(room.labs, s =>
                 !usedLabs.has(s.id) &&
                 s.isActive() &&
@@ -212,7 +213,7 @@ function preReserveBoostLab(room, creepName, neededBoosts, body, role, misc, ope
             liveWave: liveWave,
         }, {
             boost: reservation.boost,
-            amount: wave > 1 ? reservation.amount * wave : reservation.amount,
+            amount: need,
             combat: combat,
             wave: wave > 1,
             names: [creepName],

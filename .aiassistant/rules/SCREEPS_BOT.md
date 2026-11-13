@@ -1465,6 +1465,13 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   abort, and no hold is armed. A pad that has received the boost does not
   abort on the stale miss count.
   `test/boost-hold-harness.js`.
+- **2026-11-13** — Boost fill. A live `neededBoost` claim is hauled from
+  storage or the terminal before battery packing, tower top-ups, and hub
+  reagents (`paused` does not skip it). Combat lab selection takes a hub
+  or reagent lab that already holds the dose before an empty satellite.
+  A claim that is still short after 100 ticks, while stock exists, is
+  logged and moved onto a lab that already holds the boost.
+  `test/labs-phase3-harness.js`.
 
 ---
 
