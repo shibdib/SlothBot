@@ -16,6 +16,11 @@
  * no siege has been recorded. Death lists and idle counts are dropped
  * before room health if the JSON would pass 9KB. The fail string is kept
  * until the emergency stub.
+ *
+ * `emp` is the empire snapshot for a check that cannot read Graphite:
+ * raw storage+terminal energy, batteries, governor, recovery rooms,
+ * non-zero critical T3, active ops, and the boost hold. It stays until
+ * the emergency stub.
  */
 
 const MAX_BYTES = 9000;
@@ -165,6 +170,106 @@ function remoteOut(row) {
     return out;
 }
 
+const T3_KEYS = ['XGHO2', 'XLHO2', 'XZH2O', 'XZHO2', 'XUHO2', 'XLH2O', 'XUH2O', 'XKHO2'];
+
+/** Thousands stay readable; smaller piles stay exact. Zero is omitted. */
+function roundStock(n) {
+    n = Math.round(+n || 0);
+    if (n <= 0) return 0;
+    if (n >= 10000) return Math.round(n / 1000) * 1000;
+    if (n >= 1000) return Math.round(n / 100) * 100;
+    return n;
+}
+
+function countBag(bag) {
+    if (typeof bag === 'number') return bag > 0 ? Math.round(bag) : 0;
+    if (Array.isArray(bag)) {
+        let n = 0;
+        for (let i = 0; i < bag.length; i++) if (bag[i]) n++;
+        return n;
+    }
+    if (bag && typeof bag === 'object') {
+        let n = 0;
+        for (const k in bag) if (bag[k]) n++;
+        return n;
+    }
+    return 0;
+}
+
+/**
+ * Empire block from Memory plus already-summed totals. `Memory._energyGov`
+ * is `1` while drains are open; an object with `.on` / `.trend` is accepted.
+ * Recovery prefers `Memory._energyRecovery` and otherwise `totals.rec`.
+ */
+function empireFromMemory(memory, totals) {
+    memory = memory || {};
+    totals = totals || {};
+    const stored = memory._energyGov;
+    let gov = 0;
+    let trend = null;
+    if (stored && typeof stored === 'object') {
+        gov = stored.on ? 1 : 0;
+        if (stored.trend != null && isFinite(+stored.trend)) trend = +stored.trend;
+    } else if (stored) {
+        gov = 1;
+    }
+    if (trend == null && totals.trend != null && isFinite(+totals.trend)) trend = +totals.trend;
+    let rec = 0;
+    if (memory._energyRecovery != null) rec = countBag(memory._energyRecovery);
+    else if (totals.rec != null) rec = Math.max(0, Math.round(+totals.rec || 0));
+    let ops = 0;
+    if (totals.ops != null) ops = Math.max(0, Math.round(+totals.ops || 0));
+    else if (memory.targetRooms) {
+        for (const k in memory.targetRooms) if (memory.targetRooms[k]) ops++;
+    }
+    const t3 = Object.create(null);
+    const src = totals.t3 || {};
+    for (let i = 0; i < T3_KEYS.length; i++) {
+        const k = T3_KEYS[i];
+        if (src[k]) t3[k] = src[k];
+    }
+    return {
+        raw: totals.raw || 0,
+        bat: totals.bat || 0,
+        gov: gov,
+        trend: trend,
+        rec: rec,
+        t3: t3,
+        ops: ops,
+        bh: memory._boostHold ? 1 : 0,
+    };
+}
+
+function buildEmpire(src) {
+    src = src || {};
+    const gov = src.gov;
+    let trend = null;
+    if (gov && typeof gov === 'object' && gov.trend != null && isFinite(+gov.trend)) trend = +gov.trend;
+    if (src.trend != null && isFinite(+src.trend)) trend = +src.trend;
+    const emp = {
+        raw: Math.round(+src.raw || 0),
+        bat: Math.round(+src.bat || 0),
+        gov: (gov && typeof gov === 'object') ? (gov.on ? 1 : 0) : (gov ? 1 : 0),
+    };
+    if (trend != null) emp.trend = round1(trend);
+    emp.rec = Math.max(0, Math.round(+src.rec || 0));
+    emp.ops = Math.max(0, Math.round(+src.ops || 0));
+    emp.bh = src.bh ? 1 : 0;
+    const t3src = src.t3 || {};
+    const t3 = {};
+    let any = false;
+    for (let i = 0; i < T3_KEYS.length; i++) {
+        const k = T3_KEYS[i];
+        const n = roundStock(t3src[k]);
+        if (n > 0) {
+            t3[k] = n;
+            any = true;
+        }
+    }
+    if (any) emp.t3 = t3;
+    return emp;
+}
+
 /**
  * Pure summary builder. `ctx` is plain data so the shape can be checked
  * without the Screeps runtime.
@@ -204,6 +309,7 @@ function buildSummary(ctx) {
             break;
         }
     }
+    summary.emp = buildEmpire(ctx.emp);
     return summary;
 }
 
@@ -275,6 +381,11 @@ function fit(summary) {
     }
     if (json.length > MAX_BYTES && summary.sg) {
         delete summary.sg;
+        json = JSON.stringify(summary);
+    }
+    // Rooms, remotes, and the siege log go first. emp is the last real payload.
+    if (json.length > MAX_BYTES && summary.emp) {
+        delete summary.emp;
         json = JSON.stringify(summary);
     }
     if (json.length > MAX_BYTES) {
@@ -782,7 +893,74 @@ function gather(stats, win, lastSpawn) {
         rooms: rooms,
         remotes: gatherRemotes(),
         siege: siegeSnapshot(),
+        emp: gatherEmpire(rooms),
     };
+}
+
+function resourceTotal(key) {
+    if (typeof getResourceTotal !== 'function') return 0;
+    return getResourceTotal(key) || 0;
+}
+
+function recoveryFn() {
+    try {
+        const factory = require('module.factoryController');
+        if (factory && typeof factory.roomInEnergyRecovery === 'function') {
+            return function (room) {
+                return factory.roomInEnergyRecovery(room);
+            };
+        }
+    } catch (e) { /* factory module optional */
+    }
+    try {
+        const helpers = require('bodyHelpers');
+        if (helpers && typeof helpers.roomInSpawnRecovery === 'function') return helpers.roomInSpawnRecovery;
+    } catch (e) { /* spawn recovery optional */
+    }
+    return null;
+}
+
+function recoveryRooms() {
+    if (typeof Memory !== 'undefined' && Memory && Memory._energyRecovery != null) {
+        return countBag(Memory._energyRecovery);
+    }
+    const fn = recoveryFn();
+    if (!fn || typeof Game === 'undefined' || !Game.rooms) return 0;
+    const owned = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
+    let n = 0;
+    for (let i = 0; i < owned.length; i++) {
+        const room = Game.rooms[owned[i]];
+        try {
+            if (room && fn(room)) n++;
+        } catch (e) { /* one room does not blank the count */
+        }
+    }
+    return n;
+}
+
+function gatherEmpire(roomRows) {
+    let raw = 0;
+    for (let i = 0; i < roomRows.length; i++) raw += roomRows[i].en || 0;
+    const batKey = typeof RESOURCE_BATTERY !== 'undefined' ? RESOURCE_BATTERY : 'battery';
+    const t3 = Object.create(null);
+    for (let i = 0; i < T3_KEYS.length; i++) {
+        const amt = resourceTotal(T3_KEYS[i]);
+        if (amt) t3[T3_KEYS[i]] = amt;
+    }
+    let trend = null;
+    try {
+        const view = require('module.energyGovernor').view();
+        if (view && view.trend != null && isFinite(+view.trend)) trend = +view.trend;
+    } catch (e) { /* the memory flag still reports on/off */
+    }
+    const memory = typeof Memory !== 'undefined' ? Memory : null;
+    return empireFromMemory(memory, {
+        raw: raw,
+        bat: resourceTotal(batKey),
+        trend: trend,
+        rec: recoveryRooms(),
+        t3: t3,
+    });
 }
 
 function siegeSnapshot() {
@@ -860,6 +1038,7 @@ module.exports = {
     progressDelta,
     roomWhy,
     remoteWhy,
+    empireFromMemory,
 };
 
 if (typeof Game === 'undefined' && typeof require !== 'undefined' && require.main === module) {
@@ -967,6 +1146,16 @@ if (typeof Game === 'undefined' && typeof require !== 'undefined' && require.mai
                 cpu: 7.3
             },
         ],
+        emp: {
+            raw: 2500000,
+            bat: 12000,
+            gov: 1,
+            trend: -1.4,
+            rec: 2,
+            t3: {XGHO2: 15234, XLHO2: 0, XKHO2: 800, XZH2O: 50},
+            ops: 3,
+            bh: 1,
+        },
         remotes: [
             {
                 name: 'E43S26',
@@ -1020,5 +1209,69 @@ if (typeof Game === 'undefined' && typeof require !== 'undefined' && require.mai
         active: 0, minerKnown: true, samples: 1, net: 0,
     });
     if (keeper.why.indexOf('unreserved') !== -1) throw new Error('keeper unreserved');
+    if (!parsed.emp) throw new Error('emp missing');
+    if (parsed.emp.raw !== 2500000 || parsed.emp.bat !== 12000) throw new Error('emp raw/bat');
+    if (parsed.emp.gov !== 1 || parsed.emp.trend !== -1.4) throw new Error('emp gov');
+    if (parsed.emp.rec !== 2 || parsed.emp.ops !== 3 || parsed.emp.bh !== 1) throw new Error('emp rec/ops/bh');
+    if (!parsed.emp.t3 || parsed.emp.t3.XGHO2 !== 15000 || parsed.emp.t3.XKHO2 !== 800 || parsed.emp.t3.XZH2O !== 50) {
+        throw new Error('emp t3 ' + JSON.stringify(parsed.emp.t3));
+    }
+    if (parsed.emp.t3.XLHO2) throw new Error('zero t3 kept');
+    if (JSON.stringify(parsed.emp).length > 220) throw new Error('emp wider than a compact block');
+    const fromMem = empireFromMemory({
+        _energyGov: {on: 1, trend: -2},
+        _energyRecovery: {E1N1: 1, E2N2: 0},
+        targetRooms: {E9S9: {type: 'roomDenial'}, E8S8: null, E7S7: {type: 'power'}},
+        _boostHold: {room: 'E1N1'},
+    }, {raw: 10, bat: 4, t3: {XLHO2: 2500, XGHO2: 0}});
+    const shaped = buildEmpire(fromMem);
+    if (shaped.gov !== 1 || shaped.trend !== -2 || shaped.rec !== 1 || shaped.ops !== 2 || shaped.bh !== 1) {
+        throw new Error('empireFromMemory ' + JSON.stringify(shaped));
+    }
+    if (shaped.t3.XLHO2 !== 2500 || shaped.t3.XGHO2) throw new Error('empire t3');
+    const numericGov = buildEmpire(empireFromMemory({_energyGov: 1}, {trend: 0, rec: 4, raw: 3}));
+    if (numericGov.gov !== 1 || numericGov.trend !== 0 || numericGov.rec !== 4) throw new Error('numeric gov');
+    const rooms = [];
+    let wide;
+    let n = 0;
+    do {
+        rooms.push({
+            name: 'E' + n + 'S99',
+            rcl: 7,
+            pct: 42,
+            d: 0,
+            hadPrev: true,
+            en: 8000,
+            ea: 6,
+            energyState: 0,
+            need: 100000,
+            sp: 0,
+            q: 3,
+            lastSp: 420,
+            cr: 9,
+            roles: {hauler: 0, upgrader: 0},
+            miss: {hauler: 2},
+            rampKnown: true,
+            rampMin: 3,
+            rampAvg: 40,
+            h: 1,
+            hp: 12,
+            tow: 2,
+            cpu: 36,
+        });
+        n++;
+        wide = buildSummary({
+            time: 1, bucket: 1, cpuAvg: 1, cpuLimit: 20, errors: 0,
+            rooms: rooms,
+            emp: {raw: 42, bat: 7, gov: 1, ops: 1, bh: 1, t3: {XKHO2: 10}},
+        });
+    } while (JSON.stringify(wide).length <= MAX_BYTES && n < 80);
+    const kept = JSON.parse(fit(wide));
+    if (!kept.emp || kept.emp.raw !== 42 || kept.emp.t3.XKHO2 !== 10) throw new Error('emp dropped before emergency');
+    if (kept.err) throw new Error('room trim should not be the emergency stub');
+    wide.blob = new Array(20000).join('z');
+    const emergency = JSON.parse(fit(wide));
+    if (emergency.emp) throw new Error('emp survived emergency trim');
+    if (emergency.err !== 'trim') throw new Error('emergency stub');
     console.log(json);
 }
