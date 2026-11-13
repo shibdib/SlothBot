@@ -172,6 +172,13 @@ Object.assign(TerminalControl.prototype, {
             if (hot()) break;
             const mineral = held[i];
             if (!(terminal.store[mineral] > 0) || !canEmpireSell(mineral)) continue;
+            // Same gate as a listed sale: feedstock while a wave is short,
+            // and the lab pipeline reserve, come off before a deal.
+            let sellCap = terminal.store[mineral];
+            if (typeof this.computeSellableAmount === 'function') {
+                sellCap = this.computeSellableAmount(terminal, mineral);
+            }
+            if (!(sellCap >= 10)) continue;
 
             const buyList = ordersFor(mineral, ORDER_BUY, true);
             const sellList = ordersFor(mineral, ORDER_SELL, true);
@@ -205,7 +212,7 @@ Object.assign(TerminalControl.prototype, {
             if (bestNetBuy.price < this.sellPriceFloor(mineral)) continue;
 
             let spread = bestNetBuy.price - lowestSell.price;
-            let maxAmount = Math.min(bestNetBuy.remainingAmount, terminal.store[mineral], 1000);
+            let maxAmount = Math.min(bestNetBuy.remainingAmount, sellCap, terminal.store[mineral], 1000);
             if (maxAmount < 10) continue;
 
             let amount = maxAmount;
