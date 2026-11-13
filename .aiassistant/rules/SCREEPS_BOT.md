@@ -584,6 +584,15 @@ expensive operations in frequently called code.
   walking ghodium to the controller until `safeModeAvailable` is 2.
   `creep.memory.safemodeCheck` is set with the job so the one-tick remote
   hauler attempt does not start a second withdraw.
+- `INTEL[room]._dm` — defender model for a room a siege squad is fighting.
+  One comma string: samples, focus scores (low hp, closest, healer, last,
+  spread, alternate), rampart repair per tick and the rampart x/y, defender
+  attack/heal share and range, melee and ranged dps, tower shot-vs-repair
+  share, energy drain, and the tick. Written when it first becomes usable
+  and about every 100 ticks. Ignored and deleted after 8000 ticks. The same
+  string is kept on `Memory.targetRooms[room]._dm` while that op exists.
+  No row, or fewer than 6 agreeing samples, leaves the raw tower dump in
+  place. Heap holds the live averages between writes.
 - `Memory._twr` — compact tower habits `{p:{player:"closest,last,healers,hold,n"}, r:{room:same}}`.
   Integers are 0–100 except `n` (samples, max 99). `hold` near 0 means they
   stop shooting to heal a damaged defender. Heap keeps the live averages,
@@ -1341,6 +1350,19 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   a nearby safe loot room queues one. Cleaners open the richer store first.
   Strongholds rank containers, ruins, and tombstones the same way.
   `test/value-looting-harness.js`.
+- **2026-11-13** — Defender model. While a room-denial or stronghold squad
+  is in the target or on its exit, one sample every 4 ticks (one room,
+  skipped when the tick is already out of CPU) learns how that room fights:
+  which of our creeps the towers focus, whether they spread or alternate,
+  rampart repair per tick and which rampart, whether defenders heal or
+  attack and at what range, and whether tower energy goes to shots or
+  repair. The row is `INTEL[room]._dm`. Until 6 samples agree, tile choice,
+  retreat, and wave size keep the raw tower dump. After that, each body is
+  charged the towers that would actually shoot it plus the defenders'
+  expected damage; that number sizes the next wave and, when repair meets
+  our dismantle or ranged output, the wall is not breakable. A packed quad
+  side-slips one tile or rotates the toughest body toward that fire.
+  `test/defender-model-harness.js`.
 - **2026-11-13** — Boost-hold routing. A siege that is still waiting on combat
   T3 the empire already holds does not abort as `stall` or `body`, and the
   hold tick extends while the pad is short so it does not expire on that

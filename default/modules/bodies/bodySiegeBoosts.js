@@ -392,11 +392,27 @@ function plannedHealDamage(dest) {
     }
 }
 
+// A planned tile already used the model. Only the learned defender damage
+// is added. With no tile, the raw close dump is scaled by how they shoot.
+function defenderAdjust(dest, raw, tiled) {
+    if (!(raw > 0)) return raw || 0;
+    try {
+        const dm = require('defenderModel');
+        if (!dm || !dm.ready || !dm.forRoom) return raw;
+        const model = dm.forRoom(dest);
+        if (!dm.ready(model)) return raw;
+        if (tiled && dm.addDefenders) return dm.addDefenders(model, raw);
+        if (dm.waveDump) return dm.waveDump(model, raw);
+    } catch (e) { /* keep the raw dump */
+    }
+    return raw;
+}
+
 function getSiegeTowerDamage(intel, destName) {
     const dest = destName || (intel && intel.name);
     const planned = plannedHealDamage(dest);
-    if (planned > 0) return planned;
-    return closeTowerDump(intel);
+    if (planned > 0) return defenderAdjust(dest, planned, true);
+    return defenderAdjust(dest, closeTowerDump(intel), false);
 }
 
 function determineNeededHeals(damage) {

@@ -343,12 +343,17 @@ function closestByTower(towers, friendlies) {
 }
 
 function scoreEvents(room, row, friendlies) {
-    if (typeof room.getEventLog !== 'function') return;
+    if (typeof room.getEventLog !== 'function' && room._evtTick !== Game.time) return;
     let events;
-    try {
-        events = room.getEventLog() || [];
-    } catch (e) {
-        return;
+    if (room._evtTick === Game.time) events = room._evtLog || [];
+    else {
+        try {
+            events = room.getEventLog() || [];
+        } catch (e) {
+            return;
+        }
+        room._evtTick = Game.time;
+        room._evtLog = events;
     }
     stats.eventLogs++;
     const towers = armedTowers(room);

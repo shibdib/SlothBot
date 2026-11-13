@@ -29,6 +29,17 @@ const {getColonyProfile} = require('module.colonyProfile');
 const ExpansionControl = require('module.expansion');
 const lootValue = require('lootValue');
 
+function modeledDump(roomName, raw) {
+    if (!(raw > 0)) return raw || 0;
+    try {
+        const dm = require('defenderModel');
+        const model = dm.forRoom(roomName);
+        if (dm.ready(model)) return dm.waveDump(model, raw);
+    } catch (e) { /* raw tower dump */
+    }
+    return raw;
+}
+
 function liveEscalation(operation, roomName) {
     if (!operation) return 0;
     const intel = (typeof INTEL !== 'undefined' && roomName) ? INTEL[roomName] : null;
@@ -651,7 +662,7 @@ function globalCreepQueue() {
                 if (rdTowers) {
                     operation.boosts = SIEGE_REQUIRED_BOOSTS.slice();
                     operation.optionalBoosts = SIEGE_OPTIONAL_BOOSTS.slice();
-                    const siegeDamage = closeTowerDump(rdIntel) || rdTowers * 600;
+                    const siegeDamage = modeledDump(key, closeTowerDump(rdIntel) || rdTowers * 600);
                     // Solos need a recent dest look with no armed hostiles. Missing
                     // that used to keep sending boosted singles into unseen defenders.
                     const destSeen = rdIntel.lastObservation
@@ -827,7 +838,7 @@ function globalCreepQueue() {
                 operation.boosts = SIEGE_REQUIRED_BOOSTS.slice();
                 operation.optionalBoosts = SIEGE_OPTIONAL_BOOSTS.slice();
                 const shTowers = (intel && intel.towers) || 0;
-                const shDamage = closeTowerDump(intel) || shTowers * 600;
+                const shDamage = modeledDump(key, closeTowerDump(intel) || shTowers * 600);
                 // Auto-open is 1–3 towers at RCL 8 T3. A duo tanks 1800 dump
                 // (3×600); only 4+ or operated 3-tower dumps need a quad.
                 // Core level caps that: an L2 stays a duo and does not promote.

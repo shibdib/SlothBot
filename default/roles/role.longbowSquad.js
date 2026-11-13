@@ -350,7 +350,12 @@ class RoleLongbowSquad {
         }
         if (!engaged && this.onDestFacingExit(creep, dest)) engaged = true;
         if (!engaged) return;
-        attackIntel.observeAttackRoom(room, this.habitFriendlies(dest));
+        const friends = this.habitFriendlies(dest);
+        attackIntel.observeAttackRoom(room, friends);
+        try {
+            require('defenderModel').observe(room, friends);
+        } catch (e) { /* a bad sample must not break the fight */
+        }
     }
 
     habitFriendlies(dest) {
@@ -420,7 +425,6 @@ class RoleLongbowSquad {
         const dest = anchor.memory && anchor.memory.destination;
         const squad = this.squadForWave(anchor);
         const towers = this.liveHostileTowers();
-        const hostiles = hostileThreats(creep.room);
         const blocked = closeBlocked(creep.room);
         const rows = [];
         for (let i = 0; i < squad.length; i++) {
@@ -432,8 +436,9 @@ class RoleLongbowSquad {
                 || (rampart.owner && FRIENDLIES.includes(rampart.owner.username)))) {
                 soak = rampart.hits;
             }
-            const tower = this.liveTowerDumpAt(member.pos, towers);
-            const creepDmg = creepDamageAt(member.pos.x, member.pos.y, member.pos.roomName, hostiles, true, blocked);
+            const modeled = this.modeledTowers(anchor, squad);
+            const tower = (modeled && modeled[i] != null) ? modeled[i] : this.liveTowerDumpAt(member.pos, towers);
+            const creepDmg = creepDamageAt(member.pos.x, member.pos.y, member.pos.roomName, this.adjustedThreats(creep.room), true, blocked);
             const incoming = afterRampart(tower + creepDmg, soak, soak > 0);
             const lost = unfoldedLostHits(member.body);
             const ratio = member.hitsMax ? member.hits / member.hitsMax : 1;
@@ -1440,6 +1445,132 @@ class RoleLongbowSquad {
         }
     }
 
+    squadOutput(creep) {
+        if (creep._dpsTick === Game.time) return creep._dps || 0;
+        let dps = 0;
+        const list = this.squadForWave(creep);
+        for (let i = 0; i < list.length; i++) {
+            const body = list[i] && list[i].body;
+            if (!body) continue;
+            for (let p = 0; p < body.length; p++) {
+                const part = body[p];
+                if (!part || !(part.hits > 0)) continue;
+                const table = part.boost && typeof BOOSTS !== 'undefined' && BOOSTS[part.type] && BOOSTS[part.type][part.boost];
+                if (part.type === WORK) dps += 50 * (table && table.dismantle ? table.dismantle : 1);
+                else if (part.type === RANGED_ATTACK) dps += 10 * (table && table.rangedAttack ? table.rangedAttack : 1);
+                else if (part.type === ATTACK) dps += 30 * (table && table.attack ? table.attack : 1);
+            }
+        }
+        creep._dps = dps;
+        creep._dpsTick = Game.time;
+        return dps;
+    }
+
+    deltaDir(dx, dy) {
+        if (dx === 0 && dy === -1) return TOP;
+        if (dx === 1 && dy === -1) return TOP_RIGHT;
+        if (dx === 1 && dy === 0) return RIGHT;
+        if (dx === 1 && dy === 1) return BOTTOM_RIGHT;
+        if (dx === 0 && dy === 1) return BOTTOM;
+        if (dx === -1 && dy === 1) return BOTTOM_LEFT;
+        if (dx === -1 && dy === 0) return LEFT;
+        if (dx === -1 && dy === -1) return TOP_LEFT;
+        return 0;
+    }
+
+    // true: the square stepped. 'hold': the tough body is already toward the
+    // fire, so the weapon turn must not undo it. false: no model, keep the
+    // old facing.
+    defenderShift(creep, spots, members) {
+        try {
+            return this.defenderShiftInner(creep, spots, members);
+        } catch (e) {
+            return false;
+        }
+    }
+
+    defenderShiftInner(creep, spots, members) {
+        const dest = creep.memory && creep.memory.destination;
+        const op = creep.memory && creep.memory.operation;
+        if (!dest || creep.room.name !== dest) return false;
+        if (op !== 'roomDenial' && op !== 'stronghold') return false;
+        for (let i = 0; i < spots.length; i++) if (spots[i] && spots[i].fatigue) return false;
+        const dm = require('defenderModel');
+        const model = dm.forRoom(dest);
+        if (!dm.ready(model)) return false;
+        const byId = Object.create(null);
+        for (let i = 0; i < members.length; i++) if (members[i]) byId[members[i].id] = members[i];
+        const bodies = [];
+        for (let i = 0; i < spots.length; i++) {
+            const spot = spots[i];
+            const body = byId[spot.id];
+            if (!body) return false;
+            let heal = 0;
+            let tough = 0;
+            const parts = body.body || [];
+            for (let p = 0; p < parts.length; p++) {
+                if (!parts[p] || !(parts[p].hits > 0)) continue;
+                if (parts[p].type === HEAL) heal++;
+                else if (parts[p].type === TOUGH) tough += parts[p].hits;
+            }
+            bodies.push({
+                id: spot.id, x: spot.x, y: spot.y,
+                hits: body.hits, hitsMax: body.hitsMax, heal: heal, tough: tough,
+            });
+        }
+        const towers = [];
+        const live = this.hostileTowersIn(creep.room);
+        for (let i = 0; i < live.length; i++) {
+            towers.push({x: live[i].pos.x, y: live[i].pos.y, mult: this.towerOperateMultiplier(live[i])});
+        }
+        const threats = this.adjustedThreats(creep.room);
+        const taken = Object.create(null);
+        const hostiles = creep.room.hostileCreeps || [];
+        for (let i = 0; i < hostiles.length; i++) {
+            const pos = hostiles[i] && hostiles[i].pos;
+            if (pos) taken[pos.x + ',' + pos.y] = 1;
+        }
+        const open = (x, y) => {
+            if (taken[x + ',' + y]) return false;
+            return !tileBlocked(new RoomPosition(x, y, dest), true);
+        };
+        const onTile = this.onWorkTile(creep);
+        const slipOk = (!onTile || !this.canTankLiveTowers(creep))
+            && creep.memory.squadSlipTick !== Game.time - 1;
+        if (slipOk && (towers.length || (threats && threats.length))) {
+            const slip = dm.planSideSlip(model, bodies, towers, threats, open);
+            if (slip) {
+                const dir = this.deltaDir(slip.dx, slip.dy);
+                if (dir) {
+                    const moves = [];
+                    for (let i = 0; i < bodies.length; i++) moves.push({id: bodies[i].id, dir: dir});
+                    if (this.issueSquadDirs(creep, members, moves)) {
+                        creep.memory.squadSlipTick = Game.time;
+                        this.showQuadDebug(creep, 'slip', {x: creep.pos.x + slip.dx, y: creep.pos.y + slip.dy});
+                        return true;
+                    }
+                }
+            }
+        }
+        const face = dm.planFireFace(model, bodies, towers, threats);
+        if (!face) return false;
+        if (face.kind === 'hold') return 'hold';
+        const moves = [];
+        for (let i = 0; i < face.moves.length; i++) {
+            const step = face.moves[i];
+            const dir = this.deltaDir(step.dx, step.dy);
+            const body = byId[step.id];
+            if (!body || !body.pos) return 'hold';
+            const next = dir ? posAfterMove(body.pos, dir) : body.pos;
+            if (!next || next.roomName !== dest || tileBlocked(next, true)) return 'hold';
+            moves.push({id: step.id, dir: dir});
+        }
+        if (!this.issueSquadDirs(creep, members, moves)) return 'hold';
+        this.showQuadDebug(creep, face.kind, null);
+        creep.memory.squadRotateTick = Game.time;
+        return true;
+    }
+
     // Weapons (attack / dismantle) rotate onto the side nearest the work
     // tile, or the strongest ranged-mass heading when no tile is planned.
     // Fatigue or a 2×2 on a room edge skips the turn — those steps split
@@ -1468,6 +1599,9 @@ class RoleLongbowSquad {
             sx += body.pos.x;
             sy += body.pos.y;
         }
+        const shifted = this.defenderShift(creep, spots, members);
+        if (shifted === true) return true;
+        if (shifted === 'hold') return false;
         const aim = this.packedAim(creep, spots, sx / spots.length, sy / spots.length);
         const plan = planPackedRotation(spots, aim);
         if (!plan) {
@@ -3206,13 +3340,15 @@ class RoleLongbowSquad {
                 const raw = this.liveTowerDumpAt(c.pos, towers);
                 if (c === creep) inc = raw;
                 hps += ap.heal || 0;
+                const modeled = this.modeledTowers(creep, squad);
+                const dump = (modeled && modeled[i] != null) ? modeled[i] : raw * this.towerShare(c);
                 bodies.push({
                     pos: c.pos,
                     heal: ap.heal || 0,
                     rangedHeal: ap.rangedHeal || 0,
                     toughHits: toughHits,
                     toughMod: ap.damageMultiplier || 1,
-                    dump: raw * this.towerShare(c)
+                    dump: dump
                 });
             }
             creep._siegeHps = hps;
@@ -3267,6 +3403,7 @@ class RoleLongbowSquad {
                 fromX: creep.pos.x,
                 fromY: creep.pos.y,
                 creepDamage: (x, y) => this.forecastCreepDamage(creep, {x: x, y: y, roomName: dest}),
+                dps: this.squadOutput(creep),
             });
         } catch (e) {
             return false;
@@ -4344,7 +4481,19 @@ class RoleLongbowSquad {
         if (!tile) return false;
         const hps = creep._siegeHps || tile.hps || 0;
         const margin = tile.margin > 0 ? tile.margin : 0.8;
-        const incoming = this.liveTowerDumpAt(creep.pos, this.liveHostileTowers());
+        const squad = this.squadForWave(creep);
+        const modeled = this.modeledTowers(creep, squad);
+        let incoming = null;
+        if (modeled) {
+            let worst = 0;
+            for (let i = 0; i < squad.length; i++) {
+                if (modeled[i] == null || !squad[i] || !squad[i].pos) continue;
+                const sum = modeled[i] + this.forecastCreepDamage(creep, squad[i].pos);
+                if (sum > worst) worst = sum;
+            }
+            incoming = worst;
+        }
+        if (incoming == null) incoming = this.liveTowerDumpAt(creep.pos, this.liveHostileTowers());
         const hot = hps > 0 && incoming > hps * margin;
         const dist = Math.max(Math.abs(creep.pos.x - tile.x), Math.abs(creep.pos.y - tile.y));
         const order = require('siegeTile').stepOrder(hot, dist);
@@ -4795,7 +4944,86 @@ class RoleLongbowSquad {
         const roomName = at.roomName || (creep.pos && creep.pos.roomName);
         if (!roomName) return 0;
         const room = Game.rooms[roomName];
-        return creepDamageAt(at.x, at.y, roomName, hostileThreats(room), true, closeBlocked(room));
+        const dest = creep.memory && creep.memory.destination;
+        const threats = roomName === dest ? this.adjustedThreats(room) : hostileThreats(room);
+        return creepDamageAt(at.x, at.y, roomName, threats, true, closeBlocked(room));
+    }
+
+    // Null keeps the raw tower dump. The array lines up with `bodies`.
+    modeledTowers(creep, bodies) {
+        const list = bodies || [];
+        let key = '';
+        for (let i = 0; i < list.length; i++) key += (list[i] && list[i].id) || ',';
+        if (creep._dmTowerTick === Game.time && creep._dmTowerKey === key) return creep._dmTowers;
+        let assigned = null;
+        const dest = creep.memory && creep.memory.destination;
+        try {
+            if (dest) {
+                const dm = require('defenderModel');
+                const model = dm.forRoom(dest);
+                if (dm.ready(model)) {
+                    const room = Game.rooms[dest];
+                    const live = room ? this.hostileTowersIn(room) : [];
+                    const towers = [];
+                    for (let t = 0; t < live.length; t++) {
+                        towers.push({
+                            x: live[t].pos.x,
+                            y: live[t].pos.y,
+                            mult: this.towerOperateMultiplier(live[t]),
+                        });
+                    }
+                    const rows = [];
+                    const index = [];
+                    for (let i = 0; i < list.length; i++) {
+                        const member = list[i];
+                        if (!member || !member.pos || member.pos.roomName !== dest) continue;
+                        let heal = 0;
+                        const body = member.body || [];
+                        for (let p = 0; p < body.length; p++) {
+                            if (body[p] && body[p].hits > 0 && body[p].type === HEAL) heal++;
+                        }
+                        index.push(i);
+                        rows.push({
+                            id: member.id,
+                            x: member.pos.x,
+                            y: member.pos.y,
+                            hits: member.hits,
+                            hitsMax: member.hitsMax,
+                            heal: heal,
+                        });
+                    }
+                    const part = rows.length ? dm.assignDamage(model, rows, towers) : null;
+                    if (part) {
+                        assigned = [];
+                        for (let i = 0; i < list.length; i++) assigned[i] = null;
+                        for (let i = 0; i < index.length; i++) assigned[index[i]] = part[i];
+                    }
+                }
+            }
+        } catch (e) {
+            assigned = null;
+        }
+        creep._dmTowerTick = Game.time;
+        creep._dmTowerKey = key;
+        creep._dmTowers = assigned;
+        return assigned;
+    }
+
+    adjustedThreats(room) {
+        const list = hostileThreats(room);
+        const dest = this.creep.memory && this.creep.memory.destination;
+        if (!room || !dest || room.name !== dest) return list;
+        if (room._dmThreatTick === Game.time) return room._dmThreats || list;
+        let out = list;
+        try {
+            const dm = require('defenderModel');
+            const model = dm.forRoom(dest);
+            if (dm.ready(model) && dm.scaleThreats) out = dm.scaleThreats(model, list) || list;
+        } catch (e) { /* live body damage */
+        }
+        room._dmThreatTick = Game.time;
+        room._dmThreats = out;
+        return out;
     }
 
     // True when tower damage plus hostile creep damage, after boosted TOUGH
@@ -4804,12 +5032,14 @@ class RoleLongbowSquad {
     incomingExceedsSurvival(creep, members) {
         const squad = members && members.length ? members : [creep];
         if (creep._surviveTick === Game.time && creep._surviveN === squad.length) return creep._survive;
+        const present = [];
+        for (let i = 0; i < squad.length; i++) if (squad[i]) present.push(squad[i]);
+        const modeled = this.modeledTowers(creep, present);
         const raws = [];
         const bodies = [];
-        for (let i = 0; i < squad.length; i++) {
-            const member = squad[i];
-            if (!member) continue;
-            const tower = this.forecastTowerRaw(creep, member);
+        for (let i = 0; i < present.length; i++) {
+            const member = present[i];
+            const tower = (modeled && modeled[i] != null) ? modeled[i] : this.forecastTowerRaw(creep, member);
             const at = member.pos || creep.pos;
             raws.push(tower + this.forecastCreepDamage(creep, at));
             bodies.push(member);

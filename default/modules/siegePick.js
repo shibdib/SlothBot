@@ -40,7 +40,8 @@ function winnable(opts) {
     const hp = o.rampartHP || 0;
     const dps = o.dps > 0 ? o.dps : DISMANTLE_DPS;
     const ttl = o.ttl > 0 ? o.ttl : ARRIVAL_TTL;
-    if (hp > 0 && hp / dps > ttl) return false;
+    const net = dps - (o.repair || 0);
+    if (hp > 0 && (!(net > 0) || hp / net > ttl)) return false;
     return true;
 }
 
@@ -118,6 +119,17 @@ function roomDamage(intel) {
     return threatDamage(intel.towers, tile);
 }
 
+function roomRepair(intel) {
+    if (!intel || !intel.name) return 0;
+    try {
+        const dm = require('defenderModel');
+        const model = dm.forRoom(intel.name);
+        if (dm.ready(model)) return model.rp || 0;
+    } catch (e) { /* no model yet: the rampart falls at full dismantle speed */
+    }
+    return 0;
+}
+
 function roomWinnable(intel) {
     if (!intel || !intel.towers) return true;
     return winnable({
@@ -125,6 +137,7 @@ function roomWinnable(intel) {
         damage: roomDamage(intel),
         rampartHP: intel.rampartMedHP || intel.rampartMaxHP || 0,
         fails: fails(intel.name),
+        repair: roomRepair(intel),
     });
 }
 
