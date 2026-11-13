@@ -348,10 +348,23 @@ expensive operations in frequently called code.
   `trade.*`, `allies.*`, `requests.*`, `market.book` /
   `dealsToday` / `prices` (cached history). Player and resource keys sanitized to `[A-Za-z0-9_]`.
   Lifetime trade totals live in `Memory._grafana` (last transactionId + counters).
+  Zero mineral and role counts are omitted, and `market.book` keeps the 12
+  largest orders per side, so 25 rooms plus remotes, combat targets, and trade
+  stay under the 99KB segment. `rooms.<R>.labs` adds `reaction` (string),
+  `boosts` (compound counts), and `deficit`. `empire.boostsMissing` /
+  `boostsShort` count the eight critical T3 boosts at zero and under 1000.
+  `rooms.<R>.factory` adds `product` (string), `cooldown`, and `state`
+  (0 idle, 1 cooldown, 2 ready). `rooms.<R>.nuker` is
+  `{ready, ghodium, energy, cooldown}` and `rooms.<R>.powerSpawn` is
+  `{power, energy, processing}`. `events.creepsLostByRole` /
+  `creepsLostByRoom` and `rooms.<R>.creepsLost` cover the stats window and
+  reset with it.
 - Segment 31 — JSON array of terminal transfers since the last stats write (`GRAFANA_TRANSFER_SEGMENT`, default 31).
   Newest 200 from
-  `Game.market.incomingTransactions` / `outgoingTransactions`. Each entry:
-  `{t, dir:"in"|"out", player, resource, amount, from, to, order:0|1, desc}`.
+  `Game.market.incomingTransactions` / `outgoingTransactions`, also capped at 100KB.
+  Each entry:
+  `{t, dir:"in"|"out", player, resource, amount, from, to, order:0|1, desc, fee}`.
+  `fee` is the terminal energy from `Game.market.calcTransactionCost` (or `tx.fee` when the row already has it).
   Same tick and transactionId cursors as the segment 30 trade totals.
 - Segment 32 — compact health JSON (`module.monitor.js`, `v` always `"m32"`), written from
   `module.grafana.publishMonitor` on the segment 30 tick. `segments.pinActive()` keeps it
@@ -372,6 +385,11 @@ expensive operations in frequently called code.
   `failN` (last body-generation reason, e.g. `no heal boost in E37S16`),
   `abort` (`losses`, `stall`, or `body` once the op is dropped or downgraded). Death
   lists and idle counts are dropped before room health if the JSON would pass 9KB.
+  `emp` is the empire snapshot: `raw` (storage+terminal energy), `bat`, `gov`
+  (`1` while `Memory._energyGov` is on, or `.on` when that flag is an object),
+  `trend` when the tracker has one, `rec` (rooms in `Memory._energyRecovery`,
+  via `energyGovernor.recoveryCount` when that module is loaded), `t3` (non-zero critical boosts, rounded),
+  `ops`, and `bh` (boost hold). Dropped only for the emergency stub.
 - `Memory._slog` — the same siege rows, so a global reset does not wipe the last
   reason. Updated when the reason, a wave, a launch, an arrival, or a death
   changes, and on the segment 32 write. Idle ticks and damage stay on the heap
@@ -1112,6 +1130,14 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   the on-band). `warBudget` charges this tick's attrition write-off and
   puts the window average back, so a death is not a 50-tick total.
   `test/energy-recovery-harness.js`.
+- **2026-11-13** — Telemetry. Segment 32 `emp` carries empire raw energy,
+  batteries, the governor, recovery rooms, critical T3, active ops, and the
+  boost hold, and is kept until the emergency trim. Segment 30 drops zero
+  minerals, roles, and empty spend rows and caps the order book before
+  shrink. Rooms report the lab reaction, boost deficit, factory product,
+  nuker, and power spawn. Creep deaths in the stats window split by role
+  and room. Segment 31 rows include the terminal energy fee.
+  `test/telemetry-harness.js`.
 - **2026-11-13** — Hauler extension fill. A mature room with storage keeps
   one hauler. A second, short-lived tender spawns only while the spawn
   bank is at or under 60% and at least 1000 energy short, and the room is

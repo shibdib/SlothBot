@@ -4,7 +4,8 @@
  * Reads heap snapshots the bot already computes (energyInfo, energyDiag,
  * cpuWatch, banker, readiness, ops) and writes numbers-only JSON to a
  * memory segment. PandaScreeps: source=segment 30 (grafana.pandascreeps.com).
- * Segment 31 is a rolling JSON array of terminal transfers (newest 200).
+ * Segment 31 is a rolling JSON array of terminal transfers (newest 200,
+ * under 100KB). Each row includes the terminal energy fee.
  * Segment 32 is the compact monitor summary (module.monitor), same tick.
  * Segment storage keeps the blob out of main Memory stringify.
  *
@@ -32,6 +33,10 @@ const HEADROOM = 15;
 const MAX_REMOTES = 40;
 const MAX_TARGETS = 24;
 const TRANSFER_LOG_MAX = 200;
+const TRANSFER_LOG_BYTES = 100000;
+const BOOK_CAP = 12;
+const BOOST_SHORT = 1000;
+const CRITICAL_T3 = ['XGHO2', 'XLHO2', 'XZH2O', 'XZHO2', 'XUHO2', 'XLH2O', 'XUH2O', 'XKHO2'];
 const HEAP_MB = 1048576;
 const SPAWN_IDLE_TICKS = 300;
 const PIXEL_HOUR = 3600;
@@ -152,7 +157,11 @@ function emptyWin() {
         cpuSum: 0,
         cpuN: 0,
         spend: Object.create(null),
-        events: {creepsKilled: 0, creepsLost: 0, structuresLost: 0, safeModeActivated: 0},
+        events: {
+            creepsKilled: 0, creepsLost: 0, structuresLost: 0, safeModeActivated: 0,
+            creepsLostByRole: Object.create(null),
+            creepsLostByRoom: Object.create(null),
+        },
         safeRooms: Object.create(null),
         transfers: 0,
         pathing: emptyPathing(),
@@ -172,7 +181,9 @@ function emptyPathing() {
 function getWin() {
     if (!global._grafanaWin) global._grafanaWin = emptyWin();
     const w = global._grafanaWin;
-    if (!w.events) w.events = {creepsKilled: 0, creepsLost: 0, structuresLost: 0, safeModeActivated: 0};
+    if (!w.events) w.events = emptyWin().events;
+    if (!w.events.creepsLostByRole) w.events.creepsLostByRole = Object.create(null);
+    if (!w.events.creepsLostByRoom) w.events.creepsLostByRoom = Object.create(null);
     if (!w.safeRooms) w.safeRooms = Object.create(null);
     if (w.transfers == null) w.transfers = 0;
     if (w.cpuN == null) {
@@ -343,9 +354,22 @@ function foldEvents(room, win) {
     }
 }
 
+function deathRoom(mem) {
+    if (!mem) return '';
+    if (mem.colony) return mem.colony;
+    const pos = mem.lastPos;
+    if (pos && pos.roomName) return pos.roomName;
+    return '';
+}
+
 function noteCreepDeath(mem) {
     if (!enabled() || !mem) return;
-    getWin().events.creepsLost++;
+    const ev = getWin().events;
+    ev.creepsLost++;
+    const role = mem.role || 'unknown';
+    ev.creepsLostByRole[role] = (ev.creepsLostByRole[role] || 0) + 1;
+    const room = deathRoom(mem);
+    if (room) ev.creepsLostByRoom[room] = (ev.creepsLostByRoom[room] || 0) + 1;
     const dest = mem.destination;
     if (!dest) return;
     const g = memG();
@@ -470,6 +494,20 @@ function getTransferLog() {
     return global._grafanaTransferLog;
 }
 
+function transferFee(tx) {
+    if (!tx) return 0;
+    if (tx.fee != null && isFinite(+tx.fee)) return Math.round(num(tx.fee));
+    const amount = num(tx.amount);
+    if (!(amount > 0) || !tx.from || !tx.to) return 0;
+    try {
+        if (Game.market && typeof Game.market.calcTransactionCost === 'function') {
+            return Math.round(num(Game.market.calcTransactionCost(amount, tx.from, tx.to)));
+        }
+    } catch (e) { /* distance */
+    }
+    return 0;
+}
+
 function appendTransfer(tx, outgoing) {
     if (!tx) return;
     getTransferLog().push({
@@ -482,13 +520,29 @@ function appendTransfer(tx, outgoing) {
         to: tx.to || '',
         order: tx.order ? 1 : 0,
         desc: tx.description || '',
+        fee: transferFee(tx),
     });
 }
 
 function trimTransferLog() {
-    const log = global._grafanaTransferLog;
-    if (!log || log.length <= TRANSFER_LOG_MAX) return;
-    log.splice(0, log.length - TRANSFER_LOG_MAX);
+    const rows = global._grafanaTransferLog;
+    if (!rows || rows.length <= TRANSFER_LOG_MAX) return;
+    rows.splice(0, rows.length - TRANSFER_LOG_MAX);
+}
+
+function boundedTransferJson(rows) {
+    if (!rows) return '[]';
+    if (rows.length > TRANSFER_LOG_MAX) rows.splice(0, rows.length - TRANSFER_LOG_MAX);
+    let json = JSON.stringify(rows);
+    while (rows.length > 1 && json.length > TRANSFER_LOG_BYTES) {
+        rows.splice(0, Math.max(1, Math.ceil(rows.length / 8)));
+        json = JSON.stringify(rows);
+    }
+    if (json.length > TRANSFER_LOG_BYTES) {
+        rows.length = 0;
+        return '[]';
+    }
+    return json;
 }
 
 function writeTransferLog() {
@@ -496,7 +550,7 @@ function writeTransferLog() {
     if (seg < 0) return;
     if (RawMemory.segments[seg] === undefined) return;
     try {
-        RawMemory.segments[seg] = JSON.stringify(getTransferLog());
+        RawMemory.segments[seg] = boundedTransferJson(getTransferLog());
     } catch (e) {
         log.d(`grafana transfers: ${e && e.message || e}`);
     }
@@ -754,14 +808,126 @@ function pixelLastHour() {
     return n;
 }
 
+function roomStock(room, resource) {
+    if (!room || !resource) return 0;
+    const storage = room.storage && room.storage.store;
+    const terminal = room.terminal && room.terminal.store;
+    return num(storage && storage[resource]) + num(terminal && terminal[resource]);
+}
+
+function boostTarget(room, boost) {
+    if (!boost || typeof BOOST_AMOUNT !== 'function') return 0;
+    const level = room && (room.level || (room.controller && room.controller.level)) || 0;
+    try {
+        return num(BOOST_AMOUNT(room && room.level ? room : {level: level}, boost));
+    } catch (e) {
+        return 0;
+    }
+}
+
 function collectLabs(room) {
     const labs = room && room.labs;
-    if (!labs || !labs.length) return {active: 0, idle: 0};
+    if (!labs || !labs.length) return null;
     let active = 0;
+    const boosts = Object.create(null);
     for (let i = 0; i < labs.length; i++) {
-        if (labs[i] && labs[i].cooldown > 0) active++;
+        const lab = labs[i];
+        if (!lab) continue;
+        if ((lab.cooldown || 0) > 0) active++;
+        const boost = lab.memory && lab.memory.neededBoost;
+        if (!boost) continue;
+        const k = keyName(boost);
+        boosts[k] = (boosts[k] || 0) + 1;
     }
-    return {active, idle: Math.max(0, labs.length - active)};
+    const out = {active: active, idle: Math.max(0, labs.length - active)};
+    const reaction = room.memory && room.memory.producingBoost;
+    if (reaction) {
+        out.reaction = String(reaction);
+        const target = boostTarget(room, reaction);
+        const deficit = target - roomStock(room, reaction);
+        if (deficit > 0) out.deficit = Math.round(deficit);
+    }
+    if (countKeys(boosts)) out.boosts = boosts;
+    return out;
+}
+
+function collectFactory(room) {
+    const fac = room && room.factory;
+    if (!fac) return null;
+    const product = fac.memory && fac.memory.producing;
+    const cooldown = num(fac.cooldown);
+    return {
+        level: num(fac.level),
+        producing: product ? 1 : 0,
+        cooldown: cooldown,
+        state: !product ? 0 : (cooldown > 0 ? 1 : 2),
+        product: product ? String(product) : '',
+    };
+}
+
+function collectNuker(room) {
+    const nuker = room && room.nuker;
+    if (!nuker || !nuker.store) return null;
+    const gKey = typeof RESOURCE_GHODIUM !== 'undefined' ? RESOURCE_GHODIUM : 'G';
+    const eKey = typeof RESOURCE_ENERGY !== 'undefined' ? RESOURCE_ENERGY : 'energy';
+    const ghodium = num(nuker.store[gKey]);
+    const energy = num(nuker.store[eKey]);
+    const cooldown = num(nuker.cooldown);
+    const gCap = typeof NUKER_GHODIUM_CAPACITY === 'number' ? NUKER_GHODIUM_CAPACITY : 5000;
+    const eCap = typeof NUKER_ENERGY_CAPACITY === 'number' ? NUKER_ENERGY_CAPACITY : 300000;
+    let ready = 0;
+    if (cooldown <= 0) {
+        if (typeof nuker.store.getFreeCapacity === 'function') {
+            ready = (!nuker.store.getFreeCapacity(gKey) && !nuker.store.getFreeCapacity(eKey)) ? 1 : 0;
+        } else {
+            ready = (ghodium >= gCap && energy >= eCap) ? 1 : 0;
+        }
+    }
+    return {ready: ready, ghodium: ghodium, energy: energy, cooldown: cooldown};
+}
+
+function collectPowerSpawn(room) {
+    const ps = room && room.powerSpawn;
+    if (!ps || !ps.store) return null;
+    const pKey = typeof RESOURCE_POWER !== 'undefined' ? RESOURCE_POWER : 'power';
+    const eKey = typeof RESOURCE_ENERGY !== 'undefined' ? RESOURCE_ENERGY : 'energy';
+    const power = num(ps.store[pKey]);
+    const energy = num(ps.store[eKey]);
+    const need = typeof POWER_SPAWN_ENERGY_RATIO === 'number' ? POWER_SPAWN_ENERGY_RATIO : 50;
+    return {
+        power: power,
+        energy: energy,
+        processing: (power > 0 && energy >= need) ? 1 : 0,
+    };
+}
+
+function collectBoostGaps() {
+    let missing = 0;
+    let short = 0;
+    for (let i = 0; i < CRITICAL_T3.length; i++) {
+        let amt = 0;
+        if (typeof getResourceTotal === 'function') amt = num(getResourceTotal(CRITICAL_T3[i]));
+        if (amt <= 0) missing++;
+        if (amt < BOOST_SHORT) short++;
+    }
+    return {missing: missing, short: short};
+}
+
+function topCounts(bag, cap) {
+    const rows = [];
+    if (bag) {
+        for (const k in bag) {
+            const n = bag[k] || 0;
+            if (n > 0) rows.push([keyName(k), n]);
+        }
+    }
+    rows.sort(function (a, b) {
+        return b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
+    });
+    const out = Object.create(null);
+    const limit = cap > 0 ? cap : rows.length;
+    for (let i = 0; i < rows.length && i < limit; i++) out[rows[i][0]] = rows[i][1];
+    return out;
 }
 
 function collectBoostsReady() {
@@ -1364,20 +1530,21 @@ function decorateOwned(rec, name, room, win, roleBag, empireMinerals, prev, empi
         if (controllerDowngrade) empireAlerts.downgradeRooms++;
     }
 
-    rec.labs = collectLabs(room);
-    if (room && room.factory) {
-        rec.factory = {
-            level: num(room.factory.level),
-            producing: room.factory.memory && room.factory.memory.producing ? 1 : 0,
-        };
+    const labs = collectLabs(room);
+    if (labs) rec.labs = labs;
+    const factory = collectFactory(room);
+    if (factory) {
+        if (!factory.product) delete factory.product;
+        rec.factory = factory;
     }
-    if (room && room.powerSpawn) {
-        const ps = room.powerSpawn;
-        rec.powerSpawn = {
-            processing: ((ps.store[RESOURCE_POWER] || 0) > 0 && (ps.store[RESOURCE_ENERGY] || 0) >= 50) ? 1 : 0,
-        };
-    }
-    rec.terminal = {sendQueue: sendQueueLen(name)};
+    const nuker = collectNuker(room);
+    if (nuker) rec.nuker = nuker;
+    const powerSpawn = collectPowerSpawn(room);
+    if (powerSpawn) rec.powerSpawn = powerSpawn;
+    const queued = sendQueueLen(name);
+    if (queued > 0) rec.terminal = {sendQueue: queued};
+    const lostHere = win.events && win.events.creepsLostByRoom && win.events.creepsLostByRoom[name];
+    if (lostHere > 0) rec.creepsLost = lostHere;
 }
 
 function snapshotPrev(stats) {
@@ -1606,10 +1773,13 @@ function collect() {
     };
     const boostsReady = collectBoostsReady();
     if (countKeys(boostsReady)) empire.boostsReady = boostsReady;
+    const gaps = collectBoostGaps();
+    empire.boostsMissing = gaps.missing;
+    empire.boostsShort = gaps.short;
     if (countKeys(roles.empire)) empire.roles = roles.empire;
     if (countKeys(empireMinerals)) empire.minerals = empireMinerals;
 
-    return {
+    const stats = {
         time: Game.time,
         credits: num(Game.market && Game.market.credits),
         pixels: num(Game.resources && Game.resources[pixelKey]),
@@ -1637,15 +1807,7 @@ function collect() {
             targets: combat.targets,
             denialBackoff: denial.rooms,
         },
-        events: {
-            creepsKilled: num(win.events && win.events.creepsKilled),
-            creepsLost: num(win.events && win.events.creepsLost),
-            structuresLost: num(win.events && win.events.structuresLost),
-            nukesIncoming: empireAlerts.nukes,
-            safeModeActivated: num(win.events && win.events.safeModeActivated),
-            invaderCores: invaderCoreCount(),
-            controllerDowngradeWarn: empireAlerts.downgradeRooms,
-        },
+        events: eventBlock(win, empireAlerts),
         trade: {
             out: emitTradeSide(gStore.tradeOut),
             in: emitTradeSide(gStore.tradeIn),
@@ -1658,6 +1820,127 @@ function collect() {
         },
         pixelGen: {lastHour: pixelLastHour()},
     };
+    return diet(stats);
+}
+
+function eventBlock(win, empireAlerts) {
+    const ev = (win && win.events) || {};
+    const out = {
+        creepsKilled: num(ev.creepsKilled),
+        creepsLost: num(ev.creepsLost),
+        structuresLost: num(ev.structuresLost),
+        nukesIncoming: empireAlerts ? empireAlerts.nukes : 0,
+        safeModeActivated: num(ev.safeModeActivated),
+        invaderCores: invaderCoreCount(),
+        controllerDowngradeWarn: empireAlerts ? empireAlerts.downgradeRooms : 0,
+    };
+    const byRole = topCounts(ev.creepsLostByRole, 8);
+    const byRoom = topCounts(ev.creepsLostByRoom, 16);
+    if (countKeys(byRole)) out.creepsLostByRole = byRole;
+    if (countKeys(byRoom)) out.creepsLostByRoom = byRoom;
+    return out;
+}
+
+function omitZeroMap(obj) {
+    if (!obj) return;
+    for (const k in obj) {
+        if (!(obj[k] > 0)) delete obj[k];
+    }
+}
+
+function dietSpend(spend) {
+    if (!spend) return false;
+    for (const k in spend) {
+        if (!(spend[k] > 0)) delete spend[k];
+    }
+    return countKeys(spend) > 0;
+}
+
+function capBookSide(side) {
+    if (!side) return;
+    const keys = [];
+    for (const k in side) {
+        const rec = side[k];
+        if (!rec || !(rec.remaining > 0)) {
+            delete side[k];
+            continue;
+        }
+        keys.push(k);
+    }
+    if (keys.length <= BOOK_CAP) return;
+    keys.sort(function (a, b) {
+        return (side[b].remaining || 0) - (side[a].remaining || 0);
+    });
+    for (let i = BOOK_CAP; i < keys.length; i++) delete side[keys[i]];
+}
+
+function dietTrade(side) {
+    if (!side) return;
+    for (const player in side) {
+        const rec = side[player];
+        if (!rec || typeof rec !== 'object') {
+            delete side[player];
+            continue;
+        }
+        for (const k in rec) {
+            if (k === 'count') continue;
+            const row = rec[k];
+            if (!row || typeof row !== 'object' || (!(row.amount > 0) && !(row.credits > 0))) delete rec[k];
+        }
+    }
+}
+
+function diet(stats) {
+    if (!stats) return stats;
+    const rooms = stats.rooms;
+    if (rooms) {
+        for (const name in rooms) {
+            const rec = rooms[name];
+            if (!rec) continue;
+            if (rec.minerals) {
+                omitZeroMap(rec.minerals);
+                if (!countKeys(rec.minerals)) delete rec.minerals;
+            }
+            if (rec.roles) {
+                omitZeroMap(rec.roles);
+                if (!countKeys(rec.roles)) delete rec.roles;
+            }
+            if (rec.energySpend && !dietSpend(rec.energySpend)) delete rec.energySpend;
+            if (rec.labs && rec.labs.boosts) {
+                omitZeroMap(rec.labs.boosts);
+                if (!countKeys(rec.labs.boosts)) delete rec.labs.boosts;
+            }
+            if (!(rec.repairBacklog > 0)) delete rec.repairBacklog;
+        }
+    }
+    if (stats.empire) {
+        if (stats.empire.minerals) {
+            omitZeroMap(stats.empire.minerals);
+            if (!countKeys(stats.empire.minerals)) delete stats.empire.minerals;
+        }
+        if (stats.empire.roles) {
+            omitZeroMap(stats.empire.roles);
+            if (!countKeys(stats.empire.roles)) delete stats.empire.roles;
+        }
+        if (stats.empire.energySpend && !dietSpend(stats.empire.energySpend)) delete stats.empire.energySpend;
+        if (stats.empire.boostsReady) {
+            omitZeroMap(stats.empire.boostsReady);
+            if (!countKeys(stats.empire.boostsReady)) delete stats.empire.boostsReady;
+        }
+    }
+    const market = stats.market;
+    if (market && market.book) {
+        capBookSide(market.book.buy);
+        capBookSide(market.book.sell);
+        if (market.book.buy && !countKeys(market.book.buy)) delete market.book.buy;
+        if (market.book.sell && !countKeys(market.book.sell)) delete market.book.sell;
+        if (!countKeys(market.book)) delete market.book;
+    }
+    if (stats.trade) {
+        dietTrade(stats.trade.out);
+        dietTrade(stats.trade.in);
+    }
+    return stats;
 }
 
 function dropRoomKey(stats, key) {
@@ -1814,4 +2097,22 @@ module.exports = {
     test,
     noteCreepDeath,
     noteAllyDecline,
+    resetWin,
+    winEvents: function () {
+        return getWin().events;
+    },
+    appendTransfer,
+    writeTransferLog,
+    transferLog: getTransferLog,
+    collect,
+    diet,
+    shrink,
+    collectLabs,
+    collectFactory,
+    collectNuker,
+    collectPowerSpawn,
+    MAX_SEGMENT,
+    BOOK_CAP,
+    TRANSFER_LOG_MAX,
+    TRANSFER_LOG_BYTES,
 };
