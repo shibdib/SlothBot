@@ -117,3 +117,11 @@ Deleted: `findBoostLabEmptyTask`, `findBoostLabFillTask`, `findBoostLabEnergyTas
 ## What was left alone
 
 `Memory._boostHold`, body pins, and the spawn gate are a different state machine. They decide whether a body exists. The claim module decides whether that body is still standing at a lab. Merging them would put empire logistics and a 10-lab walk in one place and would not have fixed the null capacity check.
+
+## Dojo follow-up (real engine, head 4d405a34)
+
+The null-capacity workaround was already in `mineralSlot`. The corridor run still failed for two other reasons.
+
+Lab tech kept one task for the whole window: withdraw leftover XLHO2 from the heal hub into storage. The hub still held 1820, so the task stayed valid and `startNextBatch` never ran. `forceFill` sat on the XZHO2 satellite with nothing to assign it. A live mineral fill now replaces that task on the same tick, a hub that still holds the mineral for a live claim is not drained, and a haul that does not change tile or carry for 20 ticks is dropped.
+
+The optional give-up logged once, then `addAvailableOptionalBoosts` put XKHO2 and XZHO2 back from `misc.boosts` and `neededBoosts.moveBoost`. The new XKHO2 claim was dropped the same tick (`waited` 0). XZHO2 was re-claimed every tick, so the longbow never left the boost procedure. `nextPlanAction` finishes the plan once optionals are released. MOVE is not requested again unless that part is marked required. `boostAttempt` is set and the squad can commit.

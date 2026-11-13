@@ -2107,7 +2107,7 @@ function buildBoostPlan(creep, requestedBodyParts) {
             preReservedParts.add(TOUGH);
         }
     }
-    if (nb && nb.moveBoost) {
+    if (nb && nb.moveBoost && !(creep.memory && creep.memory.optionalBoostReleased)) {
         const amount = creep.getActiveBodyparts(MOVE) * BOOST_AMOUNT_PER_PART;
         if (amount && warehouseStock(creep.room, nb.moveBoost) >= amount) {
             plan[nb.moveBoost] = {boost: nb.moveBoost, amount, type: MOVE};
@@ -2121,6 +2121,7 @@ function buildBoostPlan(creep, requestedBodyParts) {
 
     for (const bodyPart of bodyParts) {
         if (preReservedParts.has(bodyPart)) continue;
+        if (creep.memory && creep.memory.optionalBoostReleased && isOptionalSiegeBoost(bodyPart)) continue;
         const unboosted = creep.body.filter(p => p.type === bodyPart && !p.boost);
         if (!unboosted.length) continue;
 
@@ -2160,6 +2161,9 @@ function optionalSiegePartsWanted(creep) {
 // wave does not finish after HEAL/TOUGH and walk off the labs.
 function addAvailableOptionalBoosts(creep, plan) {
     if (!isSiegeBoostOp(creep) || !plan) return plan;
+    // Give-up is final. misc.boosts and neededBoosts.moveBoost must not
+    // open a new optional claim on the next tick.
+    if (creep.memory && creep.memory.optionalBoostReleased) return plan;
     const wanted = optionalSiegePartsWanted(creep);
     const nb = creep.memory.neededBoosts;
     for (let i = 0; i < wanted.length; i++) {
@@ -3134,7 +3138,27 @@ Creep.prototype.tryToBoost = function (bodyPart = []) {
 
     dropOptionalBoosts(this);
 
+    const requestedNow = (this.memory.boosts && this.memory.boosts.requestedBoosts) || {};
+    const planRows = [];
+    const planKeys = Object.keys(requestedNow);
+    for (let i = 0; i < planKeys.length; i++) {
+        const entry = requestedNow[planKeys[i]];
+        planRows.push({key: planKeys[i], optional: !entry || isOptionalSiegeBoost(entry.type)});
+    }
+    const planStep = require('module.boostClaim').nextPlanAction({
+        released: !!this.memory.optionalBoostReleased,
+        requested: planRows,
+    });
+    if (planStep.action === 'finish') {
+        finishBoosting(this);
+        return false;
+    }
+
     if (!_.size(this.memory.boosts.requestedBoosts)) {
+        if (planStep.action !== 'reopen') {
+            finishBoosting(this);
+            return false;
+        }
         const leftover = addAvailableOptionalBoosts(this, {});
         if (_.size(leftover)) {
             const labs = this.memory.boosts.labs || {};

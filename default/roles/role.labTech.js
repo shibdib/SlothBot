@@ -38,6 +38,9 @@ const {hasLiveHubManager, hubManagerAdjacentTo} = require('spawnHub');
 const boostClaim = require('module.boostClaim');
 
 const BALANCE_MIN_TRANSFER = 100;
+// A haul that does not change tile or carry is not walking. Drop it so the
+// next pass can take the boost fill. Long enough for one fatigue tick.
+const TASK_STALL_TICKS = 20;
 const STORAGE_ENERGY_RESERVE = 25000;
 const BALANCE_KEEP_HYSTERESIS = 500;
 const BATTERY_TERMINAL_SOFT_CAP = 2000;
@@ -219,14 +222,23 @@ class RoleLabTech {
     }
 
     performRoleActions() {
+        // A live boost fill, and forceFill in particular, replaces a drain
+        // that is still "valid" because the hub has leftover mineral.
+        if (this.preemptLiveBoostHaul()) return;
+        if (this.abandonStalledHaul()) {
+            this.startNextBatch();
+            return;
+        }
         if (!this.creep.memory.tasks || !this.creep.memory.tasks.length) {
             this.startNextBatch();
             return;
         }
 
         // Drop tasks whose source vanished (pre-pickup) or destination vanished.
+        // A hub that still feeds an unfinished boost claim is not a drain.
         // Picked-up tasks survive a missing source — the goods are already on us.
         this.creep.memory.tasks = this.creep.memory.tasks.filter(t => {
+            if (!t.pickedUp && this.isLiveBoostSourceDrain(t)) return false;
             if (!Game.getObjectById(t.deliveryTarget)) return false;
             if (t.pickedUp) return true;
             const wt = Game.getObjectById(t.withdrawTarget);
@@ -254,6 +266,91 @@ class RoleLabTech {
 
         this.creep.memory.tasks = undefined;
         this.startNextBatch();
+    }
+
+    // Mineral fill or a wrong-mineral empty for a claim. Energy top-ups do
+    // not kick a haul that is already walking.
+    preemptLiveBoostHaul() {
+        const labs = this.room && this.room.labs;
+        if (!labs || !labs.length || !this.creep || !this.creep.memory) return false;
+        const storage = this.room.storage;
+        const terminal = this.room.terminal;
+        const storeTarget = this.pickStoreTarget(storage, terminal);
+        const haul = this.findLiveBoostTask(labs, this.room.memory && this.room.memory._structureMemory, storage, terminal, storeTarget);
+        if (!haul || haul.resource === RESOURCE_ENERGY) return false;
+        const tasks = this.creep.memory.tasks;
+        const cur = tasks && tasks[0];
+        if (cur && cur.withdrawTarget === haul.withdrawTarget && cur.deliveryTarget === haul.deliveryTarget
+            && cur.resource === haul.resource) return false;
+        if (cur && !this.haulPreempts(cur, haul)) return false;
+        this.assignHaul(haul);
+        return true;
+    }
+
+    haulPreempts(task, haul) {
+        if (this.haulIsForced(haul)) return true;
+        return this.isLabHaul(task);
+    }
+
+    haulIsForced(haul) {
+        if (!haul) return false;
+        const lab = Game.getObjectById(haul.deliveryTarget) || Game.getObjectById(haul.withdrawTarget);
+        const mem = lab && ((lab.room && lab.room.memory && lab.room.memory._structureMemory
+            && lab.room.memory._structureMemory[lab.id]) || lab.memory);
+        return !!(mem && mem.forceFill && mem.neededBoost === haul.resource);
+    }
+
+    isLabHaul(task) {
+        if (!task) return false;
+        const src = Game.getObjectById(task.withdrawTarget);
+        const dest = Game.getObjectById(task.deliveryTarget);
+        const lab = typeof STRUCTURE_LAB !== 'undefined' ? STRUCTURE_LAB : 'lab';
+        return (src && src.structureType === lab) || (dest && dest.structureType === lab);
+    }
+
+    // Withdrawing a mineral a live claim still needs, out of the lab that
+    // holds it, into storage. Leftover XLHO2 on the heal hub is this task.
+    isLiveBoostSourceDrain(task) {
+        if (!task || task.pickedUp) return false;
+        const src = Game.getObjectById(task.withdrawTarget);
+        const dest = Game.getObjectById(task.deliveryTarget);
+        if (!src || src.structureType !== STRUCTURE_LAB) return false;
+        const storeType = dest && dest.structureType;
+        if (storeType !== STRUCTURE_STORAGE && storeType !== STRUCTURE_TERMINAL) return false;
+        if (!task.resource || task.resource === RESOURCE_ENERGY) return false;
+        const mem = (src.room && src.room.memory && src.room.memory._structureMemory
+            && src.room.memory._structureMemory[src.id]) || src.memory;
+        if (mem && mem.neededBoost === task.resource) return true;
+        if (mem && mem.neededBoost && mem.neededBoost !== task.resource) return false;
+        return this.boostClaimWants(task.resource);
+    }
+
+    assignHaul(haul) {
+        delete this.creep.memory._haulSig;
+        delete this.creep.memory._haulSigTick;
+        this.creep.memory.tasks = this.batchTasks(haul);
+        const pending = this.creep.memory.tasks && this.creep.memory.tasks.find(t => !t.pickedUp);
+        if (pending && this.creep.store.getFreeCapacity() > 0) this.executePickup(pending);
+    }
+
+    // Same tile and same carry means the pickup never started. Drop it.
+    abandonStalledHaul() {
+        const tasks = this.creep.memory && this.creep.memory.tasks;
+        const pos = this.creep && this.creep.pos;
+        if (!tasks || !tasks.length || !pos) return false;
+        const carry = this.creep.store && this.creep.store.getUsedCapacity ? (this.creep.store.getUsedCapacity() || 0) : 0;
+        const sig = pos.x + ',' + pos.y + ':' + carry + ':' + (tasks[0].pickedUp ? 1 : 0) + ':' + tasks[0].withdrawTarget;
+        const mem = this.creep.memory;
+        if (mem._haulSig !== sig) {
+            mem._haulSig = sig;
+            mem._haulSigTick = Game.time;
+            return false;
+        }
+        if (!(mem._haulSigTick > 0) || Game.time - mem._haulSigTick < TASK_STALL_TICKS) return false;
+        mem.tasks = undefined;
+        delete mem._haulSig;
+        delete mem._haulSigTick;
+        return true;
     }
 
     startNextBatch() {
@@ -2609,4 +2706,5 @@ RoleLabTech.planWarehouseTask = function (room, carry) {
     return task;
 };
 
+RoleLabTech.TASK_STALL_TICKS = TASK_STALL_TICKS;
 module.exports = RoleLabTech;

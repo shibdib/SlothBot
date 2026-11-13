@@ -389,6 +389,19 @@ function planHaul(labs, roomName) {
 
 // Required boosts are already on the creep. Optional entries that are
 // still not in a ready lab are dropped once the wait (capped by TTL) ends.
+// After a give-up, optional entries are not requested again. MOVE is
+// optional unless the squad marked that part required.
+function nextPlanAction(view) {
+    const requested = (view && view.requested) || [];
+    let required = 0;
+    for (let i = 0; i < requested.length; i++) {
+        if (requested[i] && !requested[i].optional) required++;
+    }
+    if (view && view.released) return {action: required ? 'keep' : 'finish'};
+    if (!requested.length) return {action: 'reopen'};
+    return {action: 'keep'};
+}
+
 function optionalRelease(view) {
     const out = {drop: [], optionalUntil: view && view.optionalUntil, log: false};
     if (!view || !view.requiredDone) return out;
@@ -443,6 +456,7 @@ module.exports = {
     forgetCreeps,
     planHaul,
     optionalRelease,
+    nextPlanAction,
     watchdog,
     rank,
 };

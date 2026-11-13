@@ -389,12 +389,145 @@ function testWatchdogForcesFill() {
     assert(keep.action === 'force', 'a required boost is forced, not dropped, got ' + keep.action);
 }
 
+function engineEnergyOnly(energy) {
+    const have = energy || 0;
+    return {
+        energy: have,
+        getCapacity(resource) {
+            if (!resource) return null;
+            if (resource === 'energy') return 2000;
+            return null;
+        },
+        getFreeCapacity(resource) {
+            if (!resource) return null;
+            if (resource === 'energy') return Math.max(0, 2000 - have);
+            return null;
+        },
+        getUsedCapacity(resource) {
+            if (!resource) return null;
+            if (resource === 'energy') return have;
+            return null;
+        },
+    };
+}
+
+function testForceFillReplacesHubDrain() {
+    Game.time = 506;
+    const room = makeRoom('W0N4');
+    room.memory.producingBoost = 'XLHO2';
+    room.storage.store = pile({XZHO2: 4000, XKHO2: 4000, XLHO2: 4000, energy: 50000}, 'warehouse');
+    const hub = makeLab(room, 'h0', 17, 32, {
+        neededBoost: 'XLHO2', amount: 180, requestors: ['bow'], paused: true, combat: 1, requested: 400,
+    }, pile({XLHO2: 1820, energy: 1880}, 'holding'), 'XLHO2');
+    makeLab(room, 'h1', 17, 33, {
+        neededBoost: 'XGHO2', amount: 180, requestors: ['bow'], paused: true, combat: 1, requested: 400,
+    }, pile({XGHO2: 1820, energy: 1880}, 'holding'), 'XGHO2');
+    const sat = makeLab(room, 's0', 17, 34, {
+        neededBoost: 'XZHO2', amount: 300, requestors: ['bow'], paused: true, combat: 1,
+        requested: 406, forceFill: 506,
+    }, engineEnergyOnly(2000), null);
+    sat.storeCapacity = null;
+    sat.storeCapacityResource = {energy: 2000};
+    makeLab(room, 's1', 18, 32, {
+        neededBoost: 'XKHO2', amount: 600, requestors: ['bow'], paused: true, combat: 1, requested: 406,
+    }, engineEnergyOnly(2000), null);
+    global._byId.bow = {id: 'bow', room: room, memory: {boosts: {}}};
+    global._byId[room.storage.id] = room.storage;
+    global._byId[room.terminal.id] = room.terminal;
+    assert(sat.store.getCapacity('XZHO2') === null && sat.store.getFreeCapacity('XZHO2') === null
+        && sat.store.getUsedCapacity('XZHO2') === null,
+        'energy-only labs report null mineral capacity');
+    assert(sat.storeCapacityResource.energy === 2000 && sat.storeCapacity === null,
+        'energy-only labs only publish an energy capacity');
+
+    const creep = {
+        name: 'lab8686',
+        room: room,
+        memory: {
+            role: 'labTech',
+            tasks: [{
+                withdrawTarget: hub.id,
+                deliveryTarget: room.storage.id,
+                resource: 'XLHO2',
+                amount: 1250,
+            }],
+        },
+        store: {
+            energy: 0,
+            getCapacity() { return 1250; },
+            getFreeCapacity() { return 1250; },
+            getUsedCapacity() { return 0; },
+        },
+        pos: {
+            x: 26, y: 25, roomName: 'W0N1',
+            isNearTo() { return false; },
+            getRangeTo() { return 9; },
+        },
+        say() {},
+        moved: null,
+        shibMove(target) { this.moved = target && (target.id || target); },
+    };
+    const planner = Object.create(RoleLabTech.prototype);
+    planner.creep = creep;
+    planner.room = room;
+    planner.performRoleActions();
+    const task = creep.memory.tasks && creep.memory.tasks[0];
+    assert(task && task.resource === 'XZHO2' && task.withdrawTarget === room.storage.id && task.deliveryTarget === 's0',
+        'forceFill replaces the hub drain with the storage fill, got ' + JSON.stringify(task));
+    assert(task.withdrawTarget !== hub.id, 'the heal hub is not drained while its claim is live');
+    const plain = tech(room).findTask();
+    assert(!plain || plain.withdrawTarget !== hub.id || plain.resource !== 'XLHO2' || plain.deliveryTarget !== room.storage.id,
+        'a new plan does not drain the live heal hub, got ' + JSON.stringify(plain));
+}
+
+function testStalledHaulAbandoned() {
+    Game.time = 400;
+    const room = makeRoom('W0N5');
+    const creep = {
+        memory: {
+            tasks: [{withdrawTarget: 'hub', deliveryTarget: 'store', resource: 'XLHO2', amount: 1250}],
+            _haulSig: '26,25:0:0:hub',
+            _haulSigTick: Game.time - RoleLabTech.TASK_STALL_TICKS,
+        },
+        store: {getUsedCapacity() { return 0; }},
+        pos: {x: 26, y: 25},
+    };
+    const planner = Object.create(RoleLabTech.prototype);
+    planner.creep = creep;
+    planner.room = room;
+    assert(planner.abandonStalledHaul() === true, 'a haul with no progress is abandoned');
+    assert(!creep.memory.tasks, 'the stuck drain is cleared, got ' + JSON.stringify(creep.memory.tasks));
+}
+
+function testOptionalGiveUpStaysClosed() {
+    const open = claims.nextPlanAction({released: false, requested: []});
+    assert(open.action === 'reopen', 'before give-up an empty plan can still take optional boosts');
+    const closed = claims.nextPlanAction({
+        released: true,
+        requested: [
+            {key: 'XZHO2', optional: true},
+            {key: 'XKHO2', optional: true},
+        ],
+    });
+    assert(closed.action === 'finish', 'once optionals are released the plan finishes, it does not reopen, got ' + closed.action);
+    const again = claims.nextPlanAction({released: true, requested: []});
+    assert(again.action === 'finish', 'MOVE and ranged are not requested again after the give-up');
+    const required = claims.nextPlanAction({
+        released: true,
+        requested: [{key: 'XLHO2', optional: false}],
+    });
+    assert(required.action === 'keep', 'a required boost still in the plan is not dropped by the give-up');
+}
+
 testHubsStockedSatellitesEmpty();
 testEverythingInStorage();
 testMissingRequiredDoesNotGiveUp();
 testCreepDies();
 testTwoSquads();
 testWatchdogForcesFill();
+testForceFillReplacesHubDrain();
+testStalledHaulAbandoned();
+testOptionalGiveUpStaysClosed();
 
 if (failed) {
     console.error(failed + ' failed');

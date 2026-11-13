@@ -1479,8 +1479,11 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   or moves onto a lab that already holds the dose. Optional move and
   ranged boosts are dropped about 150 ticks after heal and tough are on,
   sooner when TTL is short. A required boost is never dropped that way.
-  A dead or departed creep releases the lab. `BOOST_AUDIT.md`,
-  `test/boost-pipeline-harness.js`.
+  A dead or departed creep releases the lab. A live boost fill replaces
+  a hub drain, including `forceFill`, and a haul that does not move for
+  20 ticks is dropped. After the optional give-up the plan is final:
+  MOVE and ranged are not requested again, and the creep leaves the
+  boost procedure. `BOOST_AUDIT.md`, `test/boost-pipeline-harness.js`.
 
 ---
 
