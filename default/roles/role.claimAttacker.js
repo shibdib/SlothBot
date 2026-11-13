@@ -13,6 +13,12 @@ class RoleClaimAttacker {
 
     performRoleActions() {
         if (this.houseKeeping()) return;
+        if (this.creep.memory.press === 'k') {
+            try {
+                if (require('remotePressure').claimThreatened(this.creep)) return;
+            } catch (e) { /* a miss here still lets the claimer walk */
+            }
+        }
         const controller = this.creep.room.controller;
         if (controller.my) {
             this.creep.recycleCreep();
@@ -33,25 +39,40 @@ class RoleClaimAttacker {
             return true;
         }
         const dest = creep.memory.destination;
+        const press = creep.memory.press === 'k' || (creep.memory.misc && creep.memory.misc.press === 'k');
+        if (press && creep.memory.press !== 'k') creep.memory.press = 'k';
         if (!dest || creep.memory._claimAbort === dest) {
             creep.recycleCreep();
             return true;
         }
-        const op = Memory.targetRooms[dest];
+        const parent = creep.memory.other && creep.memory.other.opRoom;
+        const rooms = Memory.targetRooms || {};
+        const op = (parent && rooms[parent]) || rooms[dest];
         if (!op) {
             creep.recycleCreep();
             return true;
         }
+        if (press && op.type !== 'remoteDenial' && op.type !== 'roomDenial') {
+            creep.recycleCreep();
+            return true;
+        }
         if (creep.room.name !== dest) {
-            if (!op.claimAttacker) {
+            if (!press && !op.claimAttacker) {
                 creep.recycleCreep();
                 return true;
             }
-            creep.shibMove(new RoomPosition(25, 25, dest), {range: 23});
+            const opts = {range: 23};
+            if (press && parent && creep.room.name !== parent) opts.avoid = [parent];
+            creep.shibMove(new RoomPosition(25, 25, dest), opts);
             return true;
         }
         const controller = creep.room.controller;
         if (!controller || controller.safeMode || controller.upgradeBlocked > creep.ticksToLive) {
+            creep.recycleCreep();
+            return true;
+        }
+        // A strip claimer does not downgrade an owned controller.
+        if (press && controller.owner) {
             creep.recycleCreep();
             return true;
         }
@@ -60,8 +81,15 @@ class RoleClaimAttacker {
 
     attackController(controller) {
         const creep = this.creep;
+        const before = controller.reservation && controller.reservation.username;
         switch (creep.attackController(controller)) {
             case OK:
+                if (before && creep.memory.press === 'k') {
+                    const after = controller.reservation && controller.reservation.username;
+                    if (!after) {
+                        try { require('remotePressure').noteStrip(creep); } catch (e) { /* stat only */ }
+                    }
+                }
                 break;
             case ERR_NOT_IN_RANGE:
             case ERR_TIRED:

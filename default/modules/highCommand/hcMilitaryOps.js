@@ -9,7 +9,9 @@
  *
  * holdSector campaigns reuse planSectorCrush (camping occupy / roomDenial
  * in a sector we already occupy). War campaigns open one focus room
- * (siege > occupy > remoteDenial). Strongholds stay on their own track.
+ * (siege > occupy > remoteDenial). The strip window is a remoteDenial op;
+ * that op's spawn picks a per-remote pressure mode (decon, raid, camp, or
+ * claim) from intel. Strongholds stay on their own track.
  */
 
 const state = require('hcState');

@@ -85,6 +85,7 @@ function stableCreepInfoKey(creepInfo) {
         other.power || '',
         misc.waitFor || '',
         (misc.boosts || []).slice().sort().join('+'),
+        misc.press || '',
         creepInfo.military ? 'mil' : '',
     ].join('|');
 }

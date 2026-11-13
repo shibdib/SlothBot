@@ -516,6 +516,11 @@ function killerOf(mem) {
     if (!mem) return '';
     const harass = mem.harassOwner || (mem.other && mem.other.harassOwner);
     if (harass && !skipUser(harass)) return harass;
+    if (mem.operation === 'remoteDenial' && mem.other && mem.other.opRoom
+        && typeof INTEL !== 'undefined' && INTEL[mem.other.opRoom]) {
+        const owner = INTEL[mem.other.opRoom].owner;
+        if (!skipUser(owner)) return owner;
+    }
     const dest = mem.destination;
     if (!dest || typeof INTEL === 'undefined' || !INTEL[dest]) return '';
     const owner = INTEL[dest].owner;
@@ -527,7 +532,8 @@ function noteDeath(mem, now) {
     const user = killerOf(mem);
     if (!user) return '';
     const op = mem.operation;
-    const remote = op === 'harass' || op === 'contestRemote' || mem.role === 'remoteHarvester' || mem.role === 'remoteHauler';
+    const remote = op === 'harass' || op === 'contestRemote' || op === 'remoteDenial'
+        || mem.role === 'remoteHarvester' || mem.role === 'remoteHauler';
     if (remote) noteHarass(user, now);
     else noteKill(user, now);
     if (mem.destination && (op === 'roomDenial' || op === 'stronghold')) noteLoss(mem.destination, user, now);

@@ -339,6 +339,12 @@ expensive operations in frequently called code.
   user + highway 10×10 until that cell is clear. Diplomacy still ranks `WAR_TARGETS`; high command
   prosecutes this object. `reason`: `manual` / `holdSector` / `worthy` / `opportunistic`. `phase`:
   `strip` / `siege` / `occupy` / `claim` / `hold`. In-sector hostiles (`HOLD_SECTOR`) beat a far raid.
+  Strip (and any `remoteDenial`) picks one pressure mode per enemy remote.
+- `Memory._rpress` — remote pressure, keyed by the enemy remote. `{m, own, t, cd, sd, ek, rs}`.
+  `m` is `k` claim, `d` decon, `r` raid, `c` camp. `own` is the enemy room that remote serves.
+  `cd` is the tick a stronger defender keeps us out. `sd` / `ek` / `rs` are structures destroyed,
+  enemy creeps killed, and reservations stripped. Capped at 16. The parent op mirrors the totals
+  on `targetRooms[own].rp`. `console.campaign()` prints a line from this object.
 - Segment 30 — Grafana / PandaScreeps stats JSON (`GRAFANA_STATS`, `module.grafana.js`). Numbers only;
   written every `GRAFANA_INTERVAL` ticks. Reserved: 0–3 intel, 69 path, 70 routes, 90 ally, 30 grafana,
   31 terminal transfers, 32 compact monitor (`GRAFANA_MONITOR_SEGMENT`). Ten active segments is the cap.
@@ -1403,6 +1409,18 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   that cannot cover the impact, and a twice-failed room can be nuked before
   the wave cutoff when safe mode cannot cover it. The follow-up wave is the
   existing one. Segment 32 `pi` lists three players. `test/player-intel-harness.js`.
+- **2026-11-13** — Remote pressure. A campaign strip and `remoteDenial` pick
+  one mode per enemy remote: dismantle containers and source roads (and
+  links or extensions in an unowned room), `attackController` on an enemy
+  reservation, raid haulers that are carrying energy, or camp the exit back
+  to the owner. The campaign focus room is never a target. The exit edge is
+  cached on the heap. A player defender whose `combatPower` beats the cheap
+  body, or a ready defender model whose learned damage does, sets a 500-tick
+  cooldown on that remote. A press death is a remote hit, not a siege loss,
+  so it does not exclude the focus room. Bodies stay small (6 WORK, 2 ranged
+  + 1 heal, 4 CLAIM). Spawn still goes through the offensive gate, the energy
+  governor, the readiness floor, and one offensive spawn per room. Totals
+  live on `Memory._rpress` and `op.rp`. `test/remote-pressure-harness.js`.
 
 ---
 

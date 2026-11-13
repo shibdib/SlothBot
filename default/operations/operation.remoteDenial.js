@@ -20,6 +20,16 @@ function moveToDenialRemote(creep, roomName) {
 }
 
 Creep.prototype.remoteDenial = function () {
+    const press = this.memory.press || (this.memory.misc && this.memory.misc.press);
+    if (press) {
+        try {
+            return require('remotePressure').run(this);
+        } catch (e) {
+            if (typeof log !== 'undefined' && log.e) log.e('remotePressure ' + (e && e.message || e));
+            return;
+        }
+    }
+
     let sentence = ['No', 'Remotes', 'Allowed'];
     this.say(sentence[Game.time % sentence.length], true);
 
