@@ -94,6 +94,8 @@ function assignClaim(creep, room, queued) {
     mem.misc = misc;
     mem.neededBoosts = queued.neededBoosts;
     mem.assignment = queued.assignment;
+    if (queued.other && queued.other.harassOwner) mem.harassOwner = queued.other.harassOwner;
+    else delete mem.harassOwner;
     mem.idleMil = undefined;
     mem.recycling = undefined;
     mem.target = undefined;

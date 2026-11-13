@@ -5,7 +5,13 @@
  */
 
 const highCommand = require('module.highCommand');
-const {collectThreatRemotes} = require('harassUtils');
+const {
+    collectThreatRemotes,
+    selectHarassRemote,
+    noteHarassDrivenOut,
+    harassOwnerOf,
+    remoteEligible,
+} = require('harassUtils');
 
 const RESPONSE_ENGAGE_TICKS = 50;
 const LOW_TTL = 150;
@@ -47,37 +53,39 @@ function shouldRotateRemote(creep, room) {
 }
 
 function pickNextRemote(creep) {
-    if (!creep.memory.other) creep.memory.other = {};
-    let visited = creep.memory.other.visited || [];
-    let candidates = collectThreatRemotes(visited);
+    return selectHarassRemote(creep.memory, Game.time, creep.name);
+}
 
-    if (!candidates.length && visited.length) {
-        visited = [];
-        creep.memory.other.visited = visited;
-        candidates = collectThreatRemotes(visited);
-    }
-    if (!candidates.length) return null;
-
-    const current = creep.memory.targetRoom;
-    if (current) visited.push(current);
-
-    const pick = _.sample(candidates);
-    creep.memory.other.visited = visited;
-    creep.memory.targetRoom = pick;
-    creep.memory.destination = undefined;
-    delete creep.memory.other.responseTick;
-    return pick;
+function roomOwnedBySomeoneElse(room) {
+    const ctrl = room && room.controller;
+    if (!ctrl || !ctrl.owner || ctrl.my) return false;
+    if (typeof MY_USERNAME === 'string' && ctrl.owner.username === MY_USERNAME) return false;
+    return true;
 }
 
 Creep.prototype.harass = function () {
     if (!this.memory.other) this.memory.other = {};
     if (!this.memory.targetRoom && this.memory.destination) this.memory.destination = undefined;
+    if (!this.memory.harassOwner && this.memory.other.harassOwner) {
+        this.memory.harassOwner = this.memory.other.harassOwner;
+    }
 
     if (this.canIWin(25) && this.handleMilitaryCreep()) return;
     this.attackInRange();
 
     if (this.ticksToLive <= LOW_TTL && !collectThreatRemotes().length) {
         return this.fleeHome(true);
+    }
+
+    // A remote that got claimed is not a target. A fight already in the room
+    // still uses the rotate timer; cooldown only blocks the next pick.
+    if (roomOwnedBySomeoneElse(this.room) && this.memory.targetRoom === this.room.name) {
+        this.memory.targetRoom = undefined;
+    }
+    const owner = harassOwnerOf(this.memory);
+    if (this.memory.targetRoom && this.room.name !== this.memory.targetRoom
+        && !remoteEligible(owner, this.memory.targetRoom)) {
+        this.memory.targetRoom = undefined;
     }
 
     const targetRoom = this.memory.targetRoom;
@@ -90,8 +98,12 @@ Creep.prototype.harass = function () {
     highCommand.generateThreat(this);
 
     if (shouldRotateRemote(this, this.room)) {
+        if (hasArmedHostile(this.room)) noteHarassDrivenOut(harassOwnerOf(this.memory), this.room.name);
         const next = pickNextRemote(this);
-        if (!next) return this.fleeHome(true);
+        if (!next) {
+            this.memory.targetRoom = undefined;
+            return this.fleeHome(true);
+        }
         this.say('ROTATE', true);
         log.a(`Harasser ${this.name} rotating ${roomLink(this.room.name)} → ${roomLink(next)}`, 'HARASS: ');
         return this.shibMove(new RoomPosition(25, 25, next), {range: 22});

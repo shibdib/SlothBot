@@ -439,6 +439,7 @@ function spawnQueuedCreep(room, availableSpawn, queuedBuild, body) {
             neededBoosts,
             canTow: moveParts >= 2 && !attackParts && !healParts && !claimParts,
             assignment,
+            harassOwner: other && other.harassOwner ? other.harassOwner : undefined,
             _ec: bodyCost > 0 ? bodyCost : undefined,
             _eb: bodyCost > 0 && typeof Game !== 'undefined' ? Game.time : undefined,
             // CLAIM lives 600 ticks. The write-off reads this instead of 1500.
