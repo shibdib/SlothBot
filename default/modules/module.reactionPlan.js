@@ -591,6 +591,283 @@ function bestChainTier(chain, factoryLevel, recipes, priceOf, powerInfo, canRun)
     return {resource: best, margin: bestMargin};
 }
 
+// Slow reactions (XLHO2 is 60, OH is 20). Below this the anchor hub is enough.
+const SLOW_REACTION_TICKS = 20;
+const CIVIL_BOOST_TICKS = 150;
+const COMBAT_BOOST_TICKS = 300;
+const WAVE_BOOST_TICKS = 500;
+const REACTION_PAIR_RANGE = 2;
+// One lab-tech trip. A rotated pair does not restock a full 2500.
+const SPIN_REAGENT_CAP = 200;
+
+const COMBAT_CLAIM_ROLES = {
+    attacker: 1,
+    claimAttacker: 1,
+    defender: 1,
+    longbow: 1,
+    longbowSquad: 1,
+    siegeDuo: 1,
+    SKAttacker: 1,
+    powerAttacker: 1,
+    powerHealer: 1,
+    cleaner: 1,
+};
+
+const COMBAT_CLAIM_OPS = {
+    roomDenial: 1,
+    stronghold: 1,
+    power: 1,
+    guard: 1,
+    harass: 1,
+    remoteDenial: 1,
+    borderPatrol: 1,
+};
+
+function isSlowReaction(reactionTime) {
+    return reactionTime >= SLOW_REACTION_TICKS;
+}
+
+function isCombatClaim(role, operation) {
+    if (operation && COMBAT_CLAIM_OPS[operation]) return true;
+    return !!(role && COMBAT_CLAIM_ROLES[role]);
+}
+
+function boostUntilFor(now, combat, wave) {
+    const ticks = wave ? WAVE_BOOST_TICKS : (combat ? COMBAT_BOOST_TICKS : CIVIL_BOOST_TICKS);
+    return (now || 0) + ticks;
+}
+
+/**
+ * A reservation with no live creep. `boostUntil` wins. Older claims that
+ * never stored one use the previous 150 / 250 tick grace.
+ * mem: {neededBoost, boostUntil, requested, amount, liveWave, liveRequestor}
+ */
+function claimExpired(mem, now) {
+    if (!mem || !mem.neededBoost) return false;
+    if (mem.liveWave || mem.liveRequestor) return false;
+    if (mem.boostUntil != null) return now >= mem.boostUntil;
+    const grace = (mem.amount || 0) > 0 ? 250 : CIVIL_BOOST_TICKS;
+    return !mem.requested || mem.requested + grace <= now;
+}
+
+function canBumpCivilian(mem, now) {
+    if (!mem || !mem.neededBoost || mem.combat) return false;
+    if (mem.liveWave || mem.liveRequestor) return false;
+    return claimExpired(mem, now);
+}
+
+/**
+ * Hub reagents are written only from the hub labs. An output lab's boost
+ * claim is not an input, so it cannot block the cook.
+ * hubs: {liveClaim}
+ */
+function planHubSetup(hubs, components) {
+    if (!components || components.length < 2) return null;
+    if (!hubs || hubs.length < 2) return null;
+    for (let i = 0; i < 2; i++) {
+        if (hubs[i] && hubs[i].liveClaim) return null;
+    }
+    return [components[0], components[1]];
+}
+
+/**
+ * Take, join, or bump. Null leaves the lab alone — a live wave keeps
+ * neededBoost and preReservedFor. A bump drops the civilian names only.
+ * existing may be null. incoming: {boost, amount, combat, wave, names,
+ * creepId, alreadyReserved}
+ */
+function applyBoostClaim(existing, incoming, now) {
+    if (!incoming || !incoming.boost) return null;
+    const prev = existing || {};
+    let action = 'deny';
+    if (!prev.neededBoost) action = 'take';
+    else if (prev.neededBoost === incoming.boost) action = 'join';
+    else if (incoming.combat && canBumpCivilian(prev, now)) action = 'bump';
+    if (action === 'deny') return null;
+
+    if (action === 'bump') {
+        const names = [];
+        const src = incoming.names || [];
+        for (let i = 0; i < src.length; i++) {
+            if (src[i] && names.indexOf(src[i]) < 0) names.push(src[i]);
+        }
+        return {
+            neededBoost: incoming.boost,
+            amount: incoming.amount || 0,
+            combat: incoming.combat ? 1 : 0,
+            boostUntil: boostUntilFor(now, !!incoming.combat, !!incoming.wave),
+            paused: true,
+            preReservedFor: names.length ? names : undefined,
+            requestors: incoming.creepId ? [incoming.creepId] : undefined,
+            requested: now,
+        };
+    }
+
+    const names = [];
+    const prevNames = prev.preReservedFor || [];
+    for (let i = 0; i < prevNames.length; i++) {
+        if (prevNames[i] && names.indexOf(prevNames[i]) < 0) names.push(prevNames[i]);
+    }
+    const add = incoming.names || [];
+    for (let i = 0; i < add.length; i++) {
+        if (add[i] && names.indexOf(add[i]) < 0) names.push(add[i]);
+    }
+    let amount = prev.amount || 0;
+    if (incoming.wave) amount = Math.max(amount, incoming.amount || 0);
+    else if (!incoming.alreadyReserved) amount += incoming.amount || 0;
+    const requestors = prev.requestors ? prev.requestors.slice() : [];
+    if (incoming.creepId && requestors.indexOf(incoming.creepId) < 0) requestors.push(incoming.creepId);
+    const combat = (incoming.combat || prev.combat) ? 1 : 0;
+    return {
+        neededBoost: incoming.boost,
+        amount: amount,
+        combat: combat,
+        boostUntil: boostUntilFor(now, combat, !!(incoming.wave || prev.liveWave)),
+        paused: true,
+        preReservedFor: names.length ? names : undefined,
+        requestors: requestors.length ? requestors : undefined,
+        requested: now,
+    };
+}
+
+/**
+ * Same-boost lab, then a mineral match, an empty lab, any free lab, and
+ * only then a timed-out civilian lab. Hub and reagent labs are skipped.
+ * A dedicated unboost lab (unboost flag) is skipped.
+ * labs: {id, hub, exclude, unboost, itemNeeded, neededBoost, mineral, qty,
+ * combat, boostUntil, requested, amount, liveWave, liveRequestor}
+ */
+function selectBoostLab(labs, incoming, now) {
+    if (!incoming || !incoming.boost || !labs) return null;
+    let match = null;
+    let matchQty = -1;
+    let mineral = null;
+    let empty = null;
+    let any = null;
+    let bump = null;
+    for (let i = 0; i < labs.length; i++) {
+        const lab = labs[i];
+        if (!lab || lab.hub || lab.exclude || lab.unboost || lab.itemNeeded) continue;
+        if (lab.neededBoost && lab.neededBoost !== incoming.boost) {
+            if (incoming.combat && !bump && canBumpCivilian(lab, now)) bump = lab;
+            continue;
+        }
+        if (lab.neededBoost === incoming.boost) {
+            const qty = lab.qty || 0;
+            if (!match || qty > matchQty) {
+                match = lab;
+                matchQty = qty;
+            }
+            continue;
+        }
+        if (!mineral && lab.mineral === incoming.boost) mineral = lab;
+        else if (!empty && !lab.mineral) empty = lab;
+        else if (!any) any = lab;
+    }
+    const picked = match || mineral || empty || any || bump;
+    return picked ? picked.id : null;
+}
+
+/**
+ * 0 keeps the anchor pair. 1 is the second pair. A live boost, a fast
+ * reaction, or a layout with one pair stays on the anchor. A spun pair
+ * that never reacts falls back after one reaction time.
+ */
+function chooseReagentPair(state) {
+    const s = state || {};
+    if (!s.hasAlt || s.boostLive || !isSlowReaction(s.reactionTime)) return 0;
+    if (s.active === 1) {
+        if (!s.producedSince && s.since != null && s.reactionTime > 0 && s.now >= s.since + s.reactionTime) return 0;
+        if (s.batchCooling && s.producedSince) return 0;
+        return 1;
+    }
+    if (s.batchCooling) return 1;
+    return 0;
+}
+
+/**
+ * Two other labs that are each in range of both anchor labs. That pair can
+ * be the reagents while the anchor labs are the outputs, and the reverse.
+ */
+function secondReagentPair(ids, anchorIds, rangeBetween, maxRange) {
+    if (!ids || !anchorIds || anchorIds.length < 2 || typeof rangeBetween !== 'function') return null;
+    const limit = maxRange > 0 ? maxRange : REACTION_PAIR_RANGE;
+    const a = anchorIds[0];
+    const b = anchorIds[1];
+    const pool = [];
+    for (let i = 0; i < ids.length; i++) {
+        const id = ids[i];
+        if (!id || id === a || id === b) continue;
+        if (rangeBetween(id, a) <= limit && rangeBetween(id, b) <= limit) pool.push(id);
+    }
+    if (pool.length < 2) return null;
+    pool.sort();
+    return [pool[0], pool[1]];
+}
+
+function unboostTravelOk(ttl, range, cooldown) {
+    const need = Math.max(0, range || 0) + Math.max(0, cooldown || 0) + 1;
+    return ttl > need;
+}
+
+/**
+ * Returning combat creep, at home, not under attack. A live boost fill
+ * that is still short blocks a shared output lab. Ten labs keep one lab
+ * for unboost, so that fill is not delayed. TTL has to cover the walk
+ * and any cooldown already on the lab.
+ */
+function shouldUnboost(state) {
+    const s = state || {};
+    if (!s.combat || !s.boosted || !s.atHome) return false;
+    if (s.underAttack) return false;
+    if (!s.labId) return false;
+    if (s.boostFillDelayed && !s.dedicated) return false;
+    return unboostTravelOk(s.ttl, s.range, s.labCooldown);
+}
+
+/**
+ * labs: {id, hub, unboost, boostBusy, reagent, cooldown, range}
+ * Ten labs prefer the marked unboost lab. Fewer labs use a free output.
+ */
+function pickUnboostLab(labs, opts) {
+    const o = opts || {};
+    const dedicated = o.labCount >= 10;
+    let marked = null;
+    let free = null;
+    const list = labs || [];
+    for (let i = 0; i < list.length; i++) {
+        const lab = list[i];
+        if (!lab || lab.hub || lab.boostBusy || lab.reagent) continue;
+        if (!unboostTravelOk(o.ttl, lab.range, lab.cooldown)) continue;
+        if (lab.unboost) marked = lab;
+        else if (!free) free = lab;
+    }
+    if (dedicated && marked) return marked.id;
+    if (free) return free.id;
+    return marked ? marked.id : null;
+}
+
+/**
+ * Mineral dropped beside a lab (unboost refund). Energy is not a refund.
+ * storeId is storage or the terminal — warehouse stock.
+ */
+function refundDropTask(drops, storeId) {
+    if (!storeId || !drops) return null;
+    for (let i = 0; i < drops.length; i++) {
+        const drop = drops[i];
+        if (!drop || !drop.nearLab) continue;
+        if (!drop.resource || drop.resource === 'energy') continue;
+        if (!(drop.amount > 0)) continue;
+        return {
+            withdrawTarget: drop.id,
+            deliveryTarget: storeId,
+            resource: drop.resource,
+            amount: drop.amount,
+        };
+    }
+    return null;
+}
+
 module.exports = {
     empireStockFilled,
     soonestReactionCooldown,
@@ -612,4 +889,23 @@ module.exports = {
     unitCost,
     chainMargin,
     bestChainTier,
+    SLOW_REACTION_TICKS,
+    CIVIL_BOOST_TICKS,
+    COMBAT_BOOST_TICKS,
+    WAVE_BOOST_TICKS,
+    SPIN_REAGENT_CAP,
+    isSlowReaction,
+    isCombatClaim,
+    boostUntilFor,
+    claimExpired,
+    canBumpCivilian,
+    planHubSetup,
+    applyBoostClaim,
+    selectBoostLab,
+    chooseReagentPair,
+    secondReagentPair,
+    unboostTravelOk,
+    shouldUnboost,
+    pickUnboostLab,
+    refundDropTask,
 };

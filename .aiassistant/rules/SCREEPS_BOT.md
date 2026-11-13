@@ -448,6 +448,17 @@ expensive operations in frequently called code.
   faults. Cleared if that recycle cannot run and the creep is suicided instead.
 - `creep.memory._reuseTo` — room name set when an idle creep is given a spawn
   job in another room. Deleted on arrival. Heap would lose it on a global reset.
+- `creep.memory._noUnboost` — retiring combat creep skipped unboost (under attack,
+  TTL, or no free lab). Recycle does not retry the walk every tick.
+- Lab structure memory (`_structureMemory[id]`): `boostUntil` is the tick a
+  boost reservation expires. A live `preReservedFor` or requestor refreshes it.
+  `combat` is 1 for a combat claim. A combat claim may replace a civilian
+  reservation only after `boostUntil`, and it does not clear a live wave's
+  `neededBoost` / `preReservedFor`. `unboost` is 1 on the output lab kept for
+  `unboostCreep` when the room has 10 labs. `spinCap` is the reagent fill cap
+  while a slow reaction is rotating input pairs. The pair choice itself is
+  heap (`room._labSpin`); a global reset reads `itemNeeded` and falls back to
+  the anchor hub.
 - `creep.memory.idleMil` — tick a military creep was parked for reuse. Boosts stay
   on the body. Cleared when a combat spawn claims it. Not used for economy roles.
 - `Memory._idleMil` — names of those parked military creeps (cap 8).
@@ -1179,6 +1190,17 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   While a T3 goal is short globally or at a staging room, its intermediates
   keep cooking and shipping even if another room already holds some.
   `test/labs-phase2-harness.js`.
+- **2026-11-13** — Labs phase 3. Hub `setupProduction` ignores boost claims on
+  output labs. Output reservations expire on `boostUntil`; a combat claim can
+  take a timed-out civilian lab and does not clear a live wave's `neededBoost`
+  / `preReservedFor`. A returning combat creep unboosts at home on a free
+  output lab, or the dedicated lab when 10 labs are up, unless the room is
+  under attack, a boost fill is still short, or TTL cannot cover the walk.
+  The refund drops beside the lab and lab tech hauls it to storage or the
+  terminal ahead of reaction fills. Slow reactions (time at least 20) may
+  swap the reagent pair after a batch when a second in-range pair exists and
+  no boost is reserved. A hot bucket or a live boost keeps the anchor hub.
+  `test/labs-phase3-harness.js`.
 - **2026-11-13** — Energy phase 4. Named recovery lives in
   `Memory._energyRecovery`. A room enters at usable energy 0 or with
   storage under the 25k lab reserve, and leaves only once usable energy

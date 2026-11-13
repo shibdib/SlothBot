@@ -118,7 +118,7 @@ function renewNearbyCreepIfNeeded(room, availableSpawn) {
     }
 }
 
-function preReserveBoostLab(room, creepName, neededBoosts, body, role, misc) {
+function preReserveBoostLab(room, creepName, neededBoosts, body, role, misc, operation) {
     const reservations = [];
     const reservedParts = new Set();
 
@@ -175,10 +175,12 @@ function preReserveBoostLab(room, creepName, neededBoosts, body, role, misc) {
     if (!reservations.length) return;
 
     const wave = (misc && misc.waitFor > 1) ? misc.waitFor : 1;
+    const plan = require('module.reactionPlan');
+    const combat = plan.isCombatClaim(role, operation);
     const usedLabs = new Set();
     for (const reservation of reservations) {
         const lab = (typeof pickBoostLab === 'function')
-            ? pickBoostLab(room, reservation.boost, usedLabs)
+            ? pickBoostLab(room, reservation.boost, usedLabs, {combat: combat, wave: wave > 1})
             : _.find(room.labs, s =>
                 !usedLabs.has(s.id) &&
                 s.isActive() &&
@@ -187,23 +189,48 @@ function preReserveBoostLab(room, creepName, neededBoosts, body, role, misc) {
                 (!s.memory.neededBoost || s.memory.neededBoost === reservation.boost)
             );
         if (!lab) continue;
-        usedLabs.add(lab.id);
-
-        lab.memory.paused = true;
-        lab.memory.neededBoost = reservation.boost;
-        const cap = (lab.store.getCapacity && lab.store.getCapacity(reservation.boost)) || 3000;
-        if (wave > 1) {
-            // Full waitFor pool from the first spawn so labTech can load each
-            // boost into its own lab before the last body pops. max() so later
-            // eggs in the same wave don't stack another copy on top.
-            lab.memory.amount = Math.min(cap, Math.max(lab.memory.amount || 0, reservation.amount * wave));
-        } else {
-            lab.memory.amount = Math.min(cap, (lab.memory.amount || 0) + reservation.amount);
+        const mem = lab.memory;
+        const already = !!(mem.preReservedFor && mem.preReservedFor.indexOf(creepName) >= 0);
+        let liveWave = false;
+        if (mem.preReservedFor) {
+            for (let i = 0; i < mem.preReservedFor.length; i++) {
+                const name = mem.preReservedFor[i];
+                if (name && (Game.creeps[name] || (Memory.creeps && Memory.creeps[name]))) {
+                    liveWave = true;
+                    break;
+                }
+            }
         }
-        const names = lab.memory.preReservedFor || [];
-        if (!names.includes(creepName)) names.push(creepName);
-        lab.memory.preReservedFor = names;
-        lab.memory.requested = Game.time;
+        const next = plan.applyBoostClaim({
+            neededBoost: mem.neededBoost,
+            amount: mem.amount,
+            combat: mem.combat,
+            boostUntil: mem.boostUntil,
+            requested: mem.requested,
+            preReservedFor: mem.preReservedFor,
+            requestors: mem.requestors,
+            liveWave: liveWave,
+        }, {
+            boost: reservation.boost,
+            amount: wave > 1 ? reservation.amount * wave : reservation.amount,
+            combat: combat,
+            wave: wave > 1,
+            names: [creepName],
+            alreadyReserved: already,
+        }, Game.time);
+        if (!next) continue;
+        usedLabs.add(lab.id);
+        const cap = (lab.store.getCapacity && lab.store.getCapacity(reservation.boost)) || 3000;
+        mem.paused = true;
+        mem.neededBoost = next.neededBoost;
+        mem.amount = Math.min(cap, next.amount || 0);
+        mem.requested = next.requested;
+        mem.boostUntil = next.boostUntil;
+        if (next.combat) mem.combat = 1;
+        else delete mem.combat;
+        if (next.preReservedFor && next.preReservedFor.length) mem.preReservedFor = next.preReservedFor;
+        else delete mem.preReservedFor;
+        if (next.requestors && next.requestors.length) mem.requestors = next.requestors;
     }
 }
 
@@ -444,7 +471,7 @@ function spawnQueuedCreep(room, availableSpawn, queuedBuild, body) {
             noteRemoteSpawn(spawnOpts.memory, cost);
         }
         if (neededBoosts || (misc && misc.boosts)) {
-            preReserveBoostLab(availableSpawn.room, name, neededBoosts, body, role, misc);
+            preReserveBoostLab(availableSpawn.room, name, neededBoosts, body, role, misc, operation);
         }
         spawnState.lastBuilt[availableSpawn.room.name] = Game.time;
         if (!queuedBuild.operation) log.d(`${availableSpawn.room.name} Spawning a ${role}`);

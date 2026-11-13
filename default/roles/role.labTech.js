@@ -380,6 +380,11 @@ class RoleLabTech {
         const energyBoost = this.findBoostLabEnergyTask(labs, labStructMem, storage, terminal);
         if (energyBoost) return energyBoost;
 
+        // Unboost refunds sit on the tile beside the lab and decay. Boost
+        // fills stay ahead of this so a live wave is not delayed.
+        const refund = this.findLabRefundDrop(storeTarget);
+        if (refund) return refund;
+
         // Power spawn burns 50 energy and 1 power per tick from the stockpile.
         // The hub manager only reaches a spawn it is standing on; otherwise this
         // haul is the feed. Placed above production labs so a busy lab room
@@ -613,7 +618,43 @@ class RoleLabTech {
     hubLabNeedsFill(lab, resource, target = LAB_HUB_INPUT_TARGET) {
         if (!lab || !resource || !this.labCanAcceptResource(lab, resource)) return false;
         const used = lab.store.getUsedCapacity(resource) || 0;
-        return used < target;
+        const structMem = this.room && this.room.memory && this.room.memory._structureMemory;
+        const mem = (structMem && structMem[lab.id]) || lab.memory;
+        let goal = target;
+        if (mem && mem.spinCap > 0 && mem.spinCap < goal) goal = mem.spinCap;
+        return used < goal;
+    }
+
+    // Minerals dropped next to a lab (unboost). Storage, or the terminal
+    // when storage is the one that is full.
+    findLabRefundDrop(storeTarget) {
+        if (!storeTarget || !storeTarget.id) return null;
+        const drops = this.room.droppedResources;
+        if (!drops || !drops.length) return null;
+        const labs = this.room.labs;
+        if (!labs || !labs.length) return null;
+        const energy = typeof RESOURCE_ENERGY !== 'undefined' ? RESOURCE_ENERGY : 'energy';
+        const rows = [];
+        for (let i = 0; i < drops.length; i++) {
+            const drop = drops[i];
+            if (!drop || !(drop.amount > 0)) continue;
+            let near = false;
+            if (drop.pos && drop.pos.getRangeTo) {
+                for (let j = 0; j < labs.length; j++) {
+                    if (labs[j] && drop.pos.getRangeTo(labs[j]) <= 1) {
+                        near = true;
+                        break;
+                    }
+                }
+            }
+            rows.push({
+                id: drop.id,
+                resource: drop.resourceType === energy ? 'energy' : drop.resourceType,
+                amount: drop.amount,
+                nearLab: near,
+            });
+        }
+        return require('module.reactionPlan').refundDropTask(rows, storeTarget.id);
     }
 
     // Pick the structure that actually holds a useful amount, not the first
@@ -844,6 +885,12 @@ class RoleLabTech {
             if (itemNeeded && lab.mineralType !== itemNeeded) {
                 return this.emptyLabTask(lab, storeTarget);
             }
+            // Reagent pair moved. The old hub still holds inputs and cannot
+            // run as an output until those minerals are back in storage.
+            if (!itemNeeded && !(mem && mem.neededBoost) && producingBoost
+                && lab.mineralType !== producingBoost) {
+                return this.emptyLabTask(lab, storeTarget);
+            }
         }
         for (const lab of labs) {
             if (hubIds.has(lab.id) || !lab.mineralType) continue;
@@ -926,8 +973,9 @@ class RoleLabTech {
 
         const hubNeed = labs.filter(s => {
             const mem = labStructMem && labStructMem[s.id];
-            return hubIds.has(s.id) && mem && mem.itemNeeded && components.includes(mem.itemNeeded)
-                && this.hubLabNeedsFill(s, mem.itemNeeded);
+            if (!mem || !mem.itemNeeded || mem.neededBoost || mem.unboost) return false;
+            if (!components.includes(mem.itemNeeded)) return false;
+            return this.hubLabNeedsFill(s, mem.itemNeeded);
         });
         const hubUrgent = hubNeed.filter(s =>
             this.hubLabNeedsFill(s, labStructMem[s.id].itemNeeded, LAB_HUB_INPUT_LOW));
@@ -943,8 +991,11 @@ class RoleLabTech {
     hasAcceptingOutputLab(labs, labStructMem, producingBoost, hubIds) {
         for (let i = 0; i < labs.length; i++) {
             const lab = labs[i];
-            if (hubIds.has(lab.id)) continue;
             const mem = labStructMem && labStructMem[lab.id];
+            if (mem && mem.unboost) continue;
+            // The anchor stays a reagent only while it still wants an input.
+            // After a pair swap it is an output and has to count.
+            if (hubIds.has(lab.id) && mem && mem.itemNeeded) continue;
             if (mem && (mem.itemNeeded || mem.neededBoost || mem.paused)) continue;
             if (lab.mineralType && producingBoost && lab.mineralType !== producingBoost) continue;
             if (lab.mineralType === producingBoost
@@ -987,11 +1038,18 @@ class RoleLabTech {
         const resourceNeeded = labStructMem[target.id].itemNeeded;
         const supplier = this.pickBestSupplier(resourceNeeded, this.getIdleLabSources(resourceNeeded, target.id));
         if (!supplier) return null;
+        const mem = labStructMem[target.id];
+        const cap = target.store.getCapacity(resourceNeeded);
+        let goal = cap;
+        if (mem && mem.spinCap > 0) goal = mem.spinCap;
+        const have = target.store.getUsedCapacity(resourceNeeded) || 0;
+        const amount = Math.max(0, goal - have);
+        if (!(amount > 0)) return null;
         return {
             withdrawTarget: supplier.id,
             deliveryTarget: target.id,
             resource: resourceNeeded,
-            amount: target.store.getCapacity(resourceNeeded) - target.store.getUsedCapacity(resourceNeeded)
+            amount: amount
         };
     }
 
@@ -2254,11 +2312,14 @@ class RoleLabTech {
         if (mem && mem.itemNeeded) {
             const res = mem.itemNeeded;
             if (this.hubLabNeedsFill(lab, res) && source.store[res] > 0) {
+                const cap = lab.store.getCapacity(res);
+                const goal = (mem.spinCap > 0) ? mem.spinCap : cap;
+                const have = lab.store.getUsedCapacity(res) || 0;
                 return {
                     withdrawTarget: source.id,
                     deliveryTarget: lab.id,
                     resource: res,
-                    amount: Math.min(lab.store.getCapacity(res) - lab.store.getUsedCapacity(res), source.store[res])
+                    amount: Math.min(Math.max(0, goal - have), source.store[res])
                 };
             }
             return null;

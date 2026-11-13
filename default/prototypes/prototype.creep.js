@@ -2368,55 +2368,107 @@ global.hubLabIdSet = function (room) {
     return ids;
 };
 
-global.pickBoostLab = function (room, boostNeeded, excludeIds) {
+global.pickBoostLab = function (room, boostNeeded, excludeIds, opts) {
     if (!room || !boostNeeded) return null;
     const structMem = room.memory._structureMemory;
     const labs = room.labs || [];
     const hubIds = hubLabIdSet(room);
-    let matchBoost = null;
-    let matchBoostQty = -1;
-    let matchMineral = null;
-    let empty = null;
-    let any = null;
+    const protectUnboost = labs.length >= 10;
+    const rows = [];
+    const byId = Object.create(null);
     for (let i = 0; i < labs.length; i++) {
         const s = labs[i];
-        if (!s || !s.isActive()) continue;
-        if (excludeIds && excludeIds.has(s.id)) continue;
-        if (hubIds.has(s.id)) continue;
-        const mem = structMem && structMem[s.id];
-        if (mem && mem.itemNeeded) continue;
-        if (mem && mem.neededBoost && mem.neededBoost !== boostNeeded) continue;
-        if (mem && mem.neededBoost === boostNeeded) {
-            const qty = s.store[boostNeeded] || 0;
-            if (!matchBoost || qty > matchBoostQty) {
-                matchBoost = s;
-                matchBoostQty = qty;
-            }
-            continue;
-        }
-        if (!matchMineral && s.mineralType === boostNeeded) matchMineral = s;
-        else if (!empty && !s.mineralType) empty = s;
-        else if (!any) any = s;
+        if (!s || (s.isActive && !s.isActive())) continue;
+        byId[s.id] = s;
+        const mem = (structMem && structMem[s.id]) || s.memory || {};
+        const snap = mem.neededBoost ? claimSnap(mem) : null;
+        rows.push({
+            id: s.id,
+            hub: hubIds.has(s.id),
+            exclude: !!(excludeIds && excludeIds.has(s.id)),
+            unboost: !!(protectUnboost && mem.unboost),
+            itemNeeded: mem.itemNeeded,
+            neededBoost: mem.neededBoost,
+            mineral: s.mineralType,
+            qty: (s.store && s.store[boostNeeded]) || 0,
+            combat: mem.combat,
+            boostUntil: mem.boostUntil,
+            requested: mem.requested,
+            amount: mem.amount,
+            liveWave: snap ? snap.liveWave : false,
+            liveRequestor: snap ? snap.liveRequestor : false,
+        });
     }
-    return matchBoost || matchMineral || empty || any || null;
+    const id = boostPlan().selectBoostLab(rows, {
+        boost: boostNeeded,
+        combat: !!(opts && opts.combat),
+    }, Game.time);
+    return id ? byId[id] : null;
 };
 
-function bindBoostLab(lab, boostNeeded, amountNeeded, names) {
+function boostPlan() {
+    return require('module.reactionPlan');
+}
+
+function claimSnap(mem) {
+    const snap = {
+        neededBoost: mem && mem.neededBoost,
+        amount: mem && mem.amount,
+        combat: mem && mem.combat,
+        boostUntil: mem && mem.boostUntil,
+        requested: mem && mem.requested,
+        preReservedFor: mem && mem.preReservedFor,
+        requestors: mem && mem.requestors,
+        liveWave: false,
+        liveRequestor: false,
+    };
+    if (!mem) return snap;
+    if (mem.requestors) {
+        for (let i = 0; i < mem.requestors.length; i++) {
+            if (mem.requestors[i] && Game.getObjectById(mem.requestors[i])) {
+                snap.liveRequestor = true;
+                break;
+            }
+        }
+    }
+    if (mem.preReservedFor) {
+        for (let i = 0; i < mem.preReservedFor.length; i++) {
+            const name = mem.preReservedFor[i];
+            if (name && (Game.creeps[name] || (Memory.creeps && Memory.creeps[name]))) {
+                snap.liveWave = true;
+                break;
+            }
+        }
+    }
+    return snap;
+}
+
+function writeBoostClaim(mem, next, cap) {
+    mem.paused = true;
+    mem.neededBoost = next.neededBoost;
+    mem.amount = Math.min(cap, next.amount || 0);
+    mem.requested = next.requested;
+    mem.boostUntil = next.boostUntil;
+    if (next.combat) mem.combat = 1;
+    else delete mem.combat;
+    if (next.preReservedFor && next.preReservedFor.length) mem.preReservedFor = next.preReservedFor;
+    else delete mem.preReservedFor;
+    if (next.requestors && next.requestors.length) mem.requestors = next.requestors;
+    else delete mem.requestors;
+}
+
+function bindBoostLab(lab, boostNeeded, amountNeeded, names, combat) {
     if (!lab) return null;
     const mem = lab.memory;
-    mem.paused = true;
-    mem.neededBoost = boostNeeded;
-    const cap = labMineralCap(lab, boostNeeded);
-    mem.amount = Math.min(cap, Math.max(mem.amount || 0, amountNeeded || 0));
-    mem.requested = Game.time;
-    if (names && names.length) {
-        const merged = mem.preReservedFor ? mem.preReservedFor.slice() : [];
-        for (let i = 0; i < names.length; i++) {
-            const n = names[i];
-            if (n && !merged.includes(n)) merged.push(n);
-        }
-        if (merged.length) mem.preReservedFor = merged;
-    }
+    const next = boostPlan().applyBoostClaim(claimSnap(mem), {
+        boost: boostNeeded,
+        amount: amountNeeded,
+        combat: combat !== false,
+        wave: true,
+        names: names,
+    }, Game.time);
+    if (!next) return null;
+    writeBoostClaim(mem, next, labMineralCap(lab, boostNeeded));
     return lab;
 }
 
@@ -2425,28 +2477,27 @@ function bindBoostLab(lab, boostNeeded, amountNeeded, names) {
 // `excludeIds` lets the caller skip labs it has already claimed for other
 // boosts in the same plan.
 function claimBoostLab(creep, boostNeeded, amountNeeded, excludeIds) {
-    const lab = pickBoostLab(creep.room, boostNeeded, excludeIds);
+    const combat = boostPlan().isCombatClaim(creep.memory && creep.memory.role, creep.memory && creep.memory.operation);
+    const wave = isWaitForWave(creep);
+    const lab = pickBoostLab(creep.room, boostNeeded, excludeIds, {combat: combat, wave: wave});
     if (!lab) return null;
 
     const mem = lab.memory;
-    if (isWaitForWave(creep)) {
-        // Pooled waitFor total — never add a per-creep share on top, and never
-        // drop this creep from preReservedFor on claim. Squadmates (including
-        // ones still in the spawn) have to find this same lab.
-        bindBoostLab(lab, boostNeeded, wavePooledAmount(creep, amountNeeded, boostNeeded), [creep.name]);
-    } else {
-        const preIdx = mem.preReservedFor ? mem.preReservedFor.indexOf(creep.name) : -1;
-        mem.paused = true;
-        mem.neededBoost = boostNeeded;
-        if (preIdx < 0) {
-            mem.amount = (mem.amount || 0) + amountNeeded;
-        }
-        mem.requested = Game.time;
-    }
-
-    mem.requestors = mem.requestors || [];
-    if (!mem.requestors.includes(creep.id)) mem.requestors.push(creep.id);
-    mem.requested = Game.time;
+    const already = !!(mem.preReservedFor && mem.preReservedFor.indexOf(creep.name) >= 0);
+    // Pooled waitFor total — never add a per-creep share on top, and never
+    // drop squadmates from preReservedFor. A timed-out civilian lab can be
+    // taken; a live wave fill cannot.
+    const next = boostPlan().applyBoostClaim(claimSnap(mem), {
+        boost: boostNeeded,
+        amount: wave ? wavePooledAmount(creep, amountNeeded, boostNeeded) : amountNeeded,
+        combat: combat,
+        wave: wave,
+        names: [creep.name],
+        creepId: creep.id,
+        alreadyReserved: already,
+    }, Game.time);
+    if (!next) return null;
+    writeBoostClaim(mem, next, labMineralCap(lab, boostNeeded));
     return lab;
 }
 
@@ -2480,6 +2531,8 @@ function releaseBoostLab(creep, lab, amountNeeded) {
         mem.amount = undefined;
         mem.paused = undefined;
         mem.requested = undefined;
+        delete mem.combat;
+        delete mem.boostUntil;
     }
 }
 
@@ -2786,9 +2839,9 @@ function buildWaveBoostPlan(creep) {
 }
 
 function ensureWaveBoostLab(creep, boostNeeded, amountNeeded, names, excludeIds) {
-    const lab = pickBoostLab(creep.room, boostNeeded, excludeIds);
+    const lab = pickBoostLab(creep.room, boostNeeded, excludeIds, {combat: true, wave: true});
     if (!lab) return null;
-    return bindBoostLab(lab, boostNeeded, amountNeeded, names);
+    return bindBoostLab(lab, boostNeeded, amountNeeded, names, true);
 }
 
 // True when another same-wave body is spawning, walking to formColony, or
@@ -3066,6 +3119,118 @@ Creep.prototype.ensureCreepRole = function () {
     return role;
 };
 
+function creepIsBoosted(creep) {
+    const body = creep && creep.body;
+    if (!body) return false;
+    for (let i = 0; i < body.length; i++) {
+        if (body[i] && body[i].boost) return true;
+    }
+    return false;
+}
+
+function boostFillDelayed(room) {
+    const labs = room && room.labs;
+    if (!labs) return false;
+    for (let i = 0; i < labs.length; i++) {
+        const lab = labs[i];
+        const mem = lab && lab.memory;
+        if (!mem || !mem.neededBoost) continue;
+        const snap = claimSnap(mem);
+        if (!snap.liveWave && !snap.liveRequestor) continue;
+        const have = (lab.store && lab.store[mem.neededBoost]) || 0;
+        if (have < (mem.amount || 0)) return true;
+    }
+    return false;
+}
+
+// Walk a retiring combat creep to a free output lab and unboost before the
+// spawn recycle. Minerals drop on that tile; lab tech hauls them home.
+function tryUnboost(creep) {
+    if (!creep || !creep.memory || creep.memory._noUnboost) return false;
+    if (!creepIsBoosted(creep)) return false;
+    const mem = creep.memory;
+    if (!boostPlan().isCombatClaim(mem.role, mem.operation)) return false;
+    const home = (mem.misc && mem.misc.formColony) || mem.colony;
+    if (!home || !creep.room || creep.room.name !== home) return false;
+    const room = creep.room;
+    const underAttack = !!(room.memory && room.memory.dangerousAttack);
+    const labs = room.labs || [];
+    const hub = (typeof hubLabIdSet === 'function') ? hubLabIdSet(room) : new Set();
+    const rows = [];
+    for (let i = 0; i < labs.length; i++) {
+        const lab = labs[i];
+        if (!lab) continue;
+        const labMem = lab.memory || {};
+        const snap = labMem.neededBoost ? claimSnap(labMem) : null;
+        const busy = !!(labMem.neededBoost && (
+            (snap && (snap.liveWave || snap.liveRequestor)) || (labMem.boostUntil > Game.time)
+        ));
+        rows.push({
+            id: lab.id,
+            hub: hub.has(lab.id),
+            unboost: !!labMem.unboost,
+            boostBusy: busy,
+            reagent: !!labMem.itemNeeded,
+            cooldown: lab.cooldown || 0,
+            range: creep.pos && creep.pos.getRangeTo ? creep.pos.getRangeTo(lab) : 99,
+        });
+    }
+    const plan = boostPlan();
+    const labId = plan.pickUnboostLab(rows, {labCount: labs.length, ttl: creep.ticksToLive});
+    let row = null;
+    for (let i = 0; i < rows.length; i++) {
+        if (rows[i].id === labId) row = rows[i];
+    }
+    const ok = plan.shouldUnboost({
+        combat: true,
+        boosted: true,
+        atHome: true,
+        underAttack: underAttack,
+        boostFillDelayed: boostFillDelayed(room),
+        dedicated: labs.length >= 10,
+        labId: labId,
+        range: row ? row.range : 0,
+        labCooldown: row ? row.cooldown : 0,
+        ttl: creep.ticksToLive,
+    });
+    if (!ok) {
+        if (underAttack || creep.ticksToLive < 15) creep.memory._noUnboost = 1;
+        return false;
+    }
+    let lab = null;
+    for (let i = 0; i < labs.length; i++) {
+        if (labs[i] && labs[i].id === labId) lab = labs[i];
+    }
+    if (!lab || typeof lab.unboostCreep !== 'function') return false;
+    const near = creep.pos && creep.pos.isNearTo && creep.pos.isNearTo(lab);
+    if (!near && !creep.hasActiveBodyparts(MOVE)) {
+        creep.memory._noUnboost = 1;
+        return false;
+    }
+    if (!near) {
+        creep.say('refund');
+        creep.shibMove(lab, {range: 1, forceSolo: true});
+        return true;
+    }
+    const res = lab.unboostCreep(creep);
+    if (res === OK) return false;
+    const tired = typeof ERR_TIRED !== 'undefined' ? ERR_TIRED : -11;
+    const far = typeof ERR_NOT_IN_RANGE !== 'undefined' ? ERR_NOT_IN_RANGE : -9;
+    if (res === far) {
+        creep.shibMove(lab, {range: 1, forceSolo: true});
+        return true;
+    }
+    if (res === tired) {
+        if (creep.ticksToLive <= (lab.cooldown || 0) + 2) {
+            creep.memory._noUnboost = 1;
+            return false;
+        }
+        return true;
+    }
+    creep.memory._noUnboost = 1;
+    return false;
+}
+
 Creep.prototype.recycleCreep = function () {
     const role = (this.memory && this.memory.role) || inferRoleFromName(this.name);
     if (role === 'drone') {
@@ -3084,6 +3249,7 @@ Creep.prototype.recycleCreep = function () {
     if (this.memory.other) this.memory.other.stationary = undefined;
     // Clear claim-TTL abort so pathing home is not blocked by applyClaimRouting.
     delete this.memory._claimAbort;
+    if (tryUnboost(this)) return true;
     const allSpawns = this.room.spawns || [];
     const spawns = [];
     for (let i = 0; i < allSpawns.length; i++) {

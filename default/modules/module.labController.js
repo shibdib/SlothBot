@@ -8,6 +8,13 @@ const {
     soonestReactionCooldown,
     chainUses,
     keepMakingPrecursor,
+    planHubSetup,
+    claimExpired,
+    boostUntilFor,
+    isSlowReaction,
+    chooseReagentPair,
+    secondReagentPair,
+    SPIN_REAGENT_CAP,
 } = require('module.reactionPlan');
 const runNext = {};
 const lastClean = {};
@@ -117,14 +124,20 @@ class LabManager {
         }
 
         this.hub = this.getLabHub(room);
+        this.anchor = this.hub;
 
         if (room.memory.dangerousAttack) {
             this.pauseProduction(room, 'Room under attack.');
             return;
         }
         this.resumeProduction(room);
+        this.markUnboostLab(room, labs);
 
         if (room.memory.producingBoost) {
+            // A slow cook may hand the reagents to the other pair before the
+            // cooldown sleep, so the labs that just reacted are not stuck as
+            // outputs. A live boost claim keeps the anchor hub.
+            this.syncReagentPair(room, labs);
             // Output labs cannot finish while they are on cooldown. The stop
             // and retarget scans wait for the tick a lab can actually react.
             if (room._labWaitUntil > Game.time) return;
@@ -380,8 +393,8 @@ class LabManager {
 
     isProductionOutputLab(lab, hubIds, structMem) {
         if (!lab || hubIds.includes(lab.id) || !this.inReactionRange(lab)) return false;
-        const mem = structMem && structMem[lab.id];
-        if (mem && (mem.itemNeeded || mem.neededBoost || mem.paused)) return false;
+        const mem = (structMem && structMem[lab.id]) || lab.memory;
+        if (mem && (mem.itemNeeded || mem.neededBoost || mem.paused || mem.unboost)) return false;
         return true;
     }
 
@@ -736,15 +749,14 @@ class LabManager {
     setupProduction(hub, boost, room) {
         if (!hub || hub.length < 2) return;
         const components = BOOST_COMPONENTS[boost];
-        if (!components || components.length < 2) return;
-        for (let i = 0; i < hub.length; i++) {
-            if (labHasLiveBoostClaim(hub[i])) return;
-        }
+        // Output-lab boost claims are not consulted. They must not block the hub.
+        const reagents = planHubSetup(hub.map(lab => ({liveClaim: labHasLiveBoostClaim(lab)})), components);
+        if (!reagents) return;
         const already = room.memory.producingBoost === boost;
         for (let i = 0; i < hub.length; i++) {
             const lab = hub[i];
             const mem = lab.memory;
-            mem.itemNeeded = components[i];
+            mem.itemNeeded = reagents[i];
             mem.room = room.name;
             clearStaleBoostClaim(mem);
         }
@@ -794,23 +806,247 @@ class LabManager {
                 if (live.length) mem.preReservedFor = live;
                 else delete mem.preReservedFor;
             }
-            if (mem.requestors) return;
+            if (mem.requestors) {
+                mem.requested = Game.time;
+                const until = boostUntilFor(Game.time, mem.combat, false);
+                if (!(mem.boostUntil > until)) mem.boostUntil = until;
+                return;
+            }
             if (mem.preReservedFor) {
                 mem.requested = Game.time;
+                const wave = mem.preReservedFor.length > 1 || mem.combat;
+                const until = boostUntilFor(Game.time, mem.combat, wave);
+                if (!(mem.boostUntil > until)) mem.boostUntil = until;
                 return;
             }
-            // Pooled waitFor fill still sitting for a body that hasn't spawned.
-            // A 50-part egg is 150 ticks; don't yank the lab mid-spawn.
-            if ((mem.amount || 0) > 0) {
-                if (!mem.requested || mem.requested + 250 < Game.time) {
-                    lab.memory = undefined;
-                }
-                return;
-            }
-            if (!mem.requested || mem.requested + 150 < Game.time) {
+            // No live owner. boostUntil is the reservation. Older claims that
+            // never stored one still use the 150 / 250 tick grace.
+            if (claimExpired({
+                neededBoost: mem.neededBoost,
+                boostUntil: mem.boostUntil,
+                requested: mem.requested,
+                amount: mem.amount,
+            }, Game.time)) {
+                mem.neededBoost = undefined;
+                mem.amount = undefined;
+                mem.paused = undefined;
+                mem.requested = undefined;
+                delete mem.combat;
+                delete mem.boostUntil;
                 lab.memory = undefined;
             }
         });
+    }
+
+    reactionTimeOf(boost) {
+        if (typeof REACTION_TIME !== 'undefined' && REACTION_TIME && REACTION_TIME[boost]) {
+            return REACTION_TIME[boost];
+        }
+        return 0;
+    }
+
+    // A claim that still has an owner, or has not reached boostUntil.
+    boostRequestLive(room, labs) {
+        const structMem = room.memory._structureMemory;
+        const now = Game.time;
+        for (let i = 0; i < labs.length; i++) {
+            const lab = labs[i];
+            if (!lab) continue;
+            const mem = (lab.memory && lab.memory.neededBoost) ? lab.memory
+                : (structMem && structMem[lab.id]);
+            if (!mem || !mem.neededBoost) continue;
+            if (labHasLiveBoostClaim(lab)) return true;
+            if (!claimExpired({
+                neededBoost: mem.neededBoost,
+                boostUntil: mem.boostUntil,
+                requested: mem.requested,
+                amount: mem.amount,
+            }, now)) return true;
+        }
+        return false;
+    }
+
+    outputBatchCooling(room, labs, hubIds) {
+        const structMem = room.memory._structureMemory;
+        let n = 0;
+        for (let i = 0; i < labs.length; i++) {
+            const lab = labs[i];
+            if (!this.isProductionOutputLab(lab, hubIds, structMem)) continue;
+            if (!lab.cooldown) return false;
+            n++;
+        }
+        return n > 0;
+    }
+
+    pairHoldsRecipe(pair, components) {
+        if (!pair || pair.length < 2 || !components) return false;
+        const a = pair[0].memory && pair[0].memory.itemNeeded;
+        const b = pair[1].memory && pair[1].memory.itemNeeded;
+        return a === components[0] && b === components[1];
+    }
+
+    findAltPair(room, anchor, labs) {
+        const key = anchor[0].id + '~' + anchor[1].id + '~' + labs.length;
+        if (room._labAltKey === key) return room._labAltPair;
+        const ids = [];
+        const byId = Object.create(null);
+        for (let i = 0; i < labs.length; i++) {
+            const lab = labs[i];
+            if (!lab) continue;
+            ids.push(lab.id);
+            byId[lab.id] = lab;
+        }
+        const pairIds = secondReagentPair(ids, [anchor[0].id, anchor[1].id], (a, b) => {
+            const la = byId[a];
+            const lb = byId[b];
+            if (!la || !lb || !la.pos || !lb.pos || !la.pos.getRangeTo) return 99;
+            return la.pos.getRangeTo(lb);
+        }, REACTION_RANGE);
+        const pair = pairIds ? [byId[pairIds[0]], byId[pairIds[1]]] : null;
+        room._labAltKey = key;
+        room._labAltPair = pair;
+        return pair;
+    }
+
+    rotationCpuOk() {
+        const cpu = Game.cpu;
+        if (!cpu) return true;
+        if (cpu.bucket != null && cpu.bucket < 3000) return false;
+        const limit = cpu.limit || 0;
+        if (limit && cpu.getUsed && cpu.getUsed() > limit * 0.85) return false;
+        return true;
+    }
+
+    // Move itemNeeded onto `pair` and off every other lab. Does not touch
+    // neededBoost, so an output claim survives a reagent swap.
+    assignReagentPair(pair, components, room, spin) {
+        if (!pair || pair.length < 2 || !components || components.length < 2) return false;
+        for (let i = 0; i < 2; i++) {
+            if (labHasLiveBoostClaim(pair[i])) return false;
+        }
+        const active = Object.create(null);
+        active[pair[0].id] = 1;
+        active[pair[1].id] = 1;
+        const labs = room.labs || [];
+        for (let i = 0; i < labs.length; i++) {
+            const lab = labs[i];
+            if (!lab || active[lab.id]) continue;
+            const mem = lab.memory;
+            if (!mem || !mem.itemNeeded) continue;
+            if (labHasLiveBoostClaim(lab)) continue;
+            mem.itemNeeded = undefined;
+            delete mem.spinCap;
+        }
+        for (let i = 0; i < 2; i++) {
+            const mem = pair[i].memory;
+            mem.itemNeeded = components[i];
+            mem.room = room.name;
+            if (spin) mem.spinCap = SPIN_REAGENT_CAP;
+            else delete mem.spinCap;
+            clearStaleBoostClaim(mem);
+        }
+        return true;
+    }
+
+    syncReagentPair(room, labs) {
+        const anchor = (this.anchor && this.anchor.length >= 2) ? this.anchor : this.getLabHub(room);
+        this.anchor = anchor;
+        if (!anchor || anchor.length < 2) return anchor;
+        const boost = room.memory.producingBoost;
+        const components = boost && typeof BOOST_COMPONENTS !== 'undefined' && BOOST_COMPONENTS[boost];
+        if (!components || components.length < 2) {
+            this.hub = anchor;
+            this.primaryLabs[room.name] = anchor.map(l => l.id);
+            return anchor;
+        }
+        const alt = this.findAltPair(room, anchor, labs);
+        if (!room._labSpin) room._labSpin = {active: 0, since: 0, mark: 0, boost: ''};
+        const spin = room._labSpin;
+        if (spin.boost !== boost) {
+            spin.boost = boost;
+            spin.active = (this.pairHoldsRecipe(alt, components) && !this.pairHoldsRecipe(anchor, components)) ? 1 : 0;
+            spin.since = Game.time;
+            spin.mark = productionTracker[room.name] || 0;
+        }
+        const time = this.reactionTimeOf(boost);
+        const boostLive = this.boostRequestLive(room, labs);
+        const hot = !this.rotationCpuOk();
+        const activePair = (spin.active === 1 && alt) ? alt : anchor;
+        this.hub = activePair;
+        const hubIds = activePair.map(l => l.id);
+        this.primaryLabs[room.name] = hubIds;
+        let batchCooling = false;
+        if (!(hot && spin.active !== 1)) batchCooling = this.outputBatchCooling(room, labs, hubIds);
+        const producedSince = (productionTracker[room.name] || 0) > (spin.mark || 0);
+        let next = chooseReagentPair({
+            reactionTime: time,
+            boostLive: boostLive,
+            hasAlt: !!(alt && !(hot && spin.active !== 1)),
+            batchCooling: batchCooling,
+            active: spin.active === 1 ? 1 : 0,
+            since: spin.since,
+            now: Game.time,
+            producedSince: producedSince,
+        });
+        if (next === 1 && !alt) next = 0;
+        let pair = next === 1 ? alt : anchor;
+        const spinning = next === 1;
+        const keepCap = !spinning && !!(alt && isSlowReaction(time) && !boostLive && !hot);
+        if (spin.active !== next || !this.pairHoldsRecipe(pair, components)) {
+            const wrote = this.assignReagentPair(pair, components, room, spinning || keepCap);
+            if (wrote) {
+                if (spin.active !== next) {
+                    spin.since = Game.time;
+                    spin.mark = productionTracker[room.name] || 0;
+                }
+                spin.active = next;
+            } else if (this.pairHoldsRecipe(anchor, components) || this.assignReagentPair(anchor, components, room, false)) {
+                pair = anchor;
+                spin.active = 0;
+            } else {
+                pair = activePair;
+            }
+        } else {
+            for (let i = 0; i < pair.length; i++) {
+                const mem = pair[i].memory;
+                if (!mem) continue;
+                if (spinning || keepCap) {
+                    if (mem.spinCap !== SPIN_REAGENT_CAP) mem.spinCap = SPIN_REAGENT_CAP;
+                } else if (mem.spinCap) delete mem.spinCap;
+            }
+        }
+        this.hub = pair;
+        this.primaryLabs[room.name] = pair.map(l => l.id);
+        return pair;
+    }
+
+    // One output lab stays off the reaction and boost lists once 10 labs are up.
+    markUnboostLab(room, labs) {
+        const anchorIds = room._labHubIds || [];
+        if (!labs || labs.length < 10) {
+            if (room._unboostId) {
+                const structMem = room.memory._structureMemory;
+                const mem = structMem && structMem[room._unboostId];
+                if (mem && mem.unboost) delete mem.unboost;
+                room._unboostId = undefined;
+            }
+            return;
+        }
+        let chosen = null;
+        for (let i = 0; i < labs.length; i++) {
+            const lab = labs[i];
+            if (!lab || anchorIds.indexOf(lab.id) >= 0) continue;
+            if (!chosen || lab.id > chosen.id) chosen = lab;
+        }
+        if (!chosen) return;
+        if (room._unboostId === chosen.id && chosen.memory && chosen.memory.unboost) return;
+        for (let i = 0; i < labs.length; i++) {
+            const mem = labs[i] && labs[i].memory;
+            if (!mem) continue;
+            if (labs[i].id === chosen.id) mem.unboost = 1;
+            else if (mem.unboost) delete mem.unboost;
+        }
+        room._unboostId = chosen.id;
     }
 
     getLabHub(room) {
