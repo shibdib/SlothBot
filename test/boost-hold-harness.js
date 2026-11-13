@@ -475,11 +475,131 @@ function testStallWaits(world) {
     assert(stalled === 'stall', 'a pad the empire cannot supply still stalls, got ' + stalled);
 }
 
+function testMissingBoostWaits() {
+    Game.rooms = {};
+    Game._byId = {};
+    Game.creeps = {};
+    const hub = makeRoom('E41S23', 'core', {
+        terminal: {XLHO2: 5968, energy: 20000},
+        storage: {XLHO2: 445, energy: 80000},
+    });
+    const pad = makeRoom('E37S16', 'frontier', {
+        terminal: {energy: 20000},
+        storage: {},
+    });
+    makeRoom('E38S12', 'frontier', {
+        terminal: {energy: 20000},
+        storage: {},
+    });
+    global.MY_ROOMS = ['E41S23', 'E37S16', 'E38S12'];
+    Memory._banker = {marketHub: 'E41S23'};
+    Game.time = 8000;
+    const op = {
+        type: 'roomDenial', assignedRoom: 'E37S16', tick: Game.time,
+        waves: 0, routeLosses: 0, bodyFails: 23,
+    };
+    Memory.targetRooms = {E37S12: op};
+    delete Memory._boostHold;
+
+    const verdict = plan.noteMissingBoost('E37S12', 'E37S16', 'no heal boost in E37S16', 4);
+    assert(verdict === 'wait', 'boost elsewhere waits, got ' + verdict);
+    assert(Memory._boostHold && Memory._boostHold.room === 'E37S16'
+        && Memory._boostHold.dest === 'E37S12'
+        && Memory._boostHold.need.XLHO2 === 2000
+        && Memory._boostHold.since === Game.time,
+        'the hold asks E37S16 for a heal wave, got ' + JSON.stringify(Memory._boostHold));
+    assert(op.assignedRoom === 'E37S16', 'the dry pad stays the spawn when nothing in range is stocked');
+    const held = Memory._boostHold;
+    Game.time = 8010;
+    assert(plan.noteMissingBoost('E37S12', 'E37S16', 'no heal boost in E37S16', 4) === 'wait',
+        'a later miss keeps waiting');
+    assert(Memory._boostHold === held && held.since === 8000,
+        'the same hold is not rewritten and since does not move');
+    assert(plan.noteMissingBoost('E37S12', 'E39S19', 'no heal boost in E39S19', 4) === 'wait'
+        && Memory._boostHold.room === 'E37S16',
+        'a probe of another room does not move the hold');
+    assert(gate.siegeAbortReason(op, Game.time, 'E37S12') === '',
+        'failN from the missing boost does not abort while the hold is young');
+
+    const info = {destination: 'E37S12', operation: 'roomDenial'};
+    plan.markSpawnWait(info);
+    assert(plan.spawnWaited(info) === true, 'the spawn attempt is marked so the pad is not unassigned');
+    assert(plan.spawnWaited({destination: 'E37S12'}) === false, 'a different queue entry is not the waiter');
+
+    hub.terminal.store = store({LHO2: 2500, energy: 20000});
+    hub.storage.store = store({energy: 80000});
+    delete hub._whBagTick;
+    delete pad._whBagTick;
+    delete Memory._boostHold;
+    Game.time += 1;
+    const lower = plan.noteMissingBoost('E37S12', 'E37S16', 'no heal boost in E37S16', 4);
+    assert(lower === 'wait' && Memory._boostHold && Memory._boostHold.need.LHO2 === 2000,
+        'a lower heal tier elsewhere is what the hold requests, got ' + JSON.stringify(Memory._boostHold));
+    delete Memory._boostHold;
+
+    const neighbor = Game.rooms.E38S12;
+    neighbor.terminal.store = store({XLHO2: 3000, energy: 20000});
+    delete neighbor._whBagTick;
+    hub.terminal.store = store({XLHO2: 5968, energy: 20000});
+    hub.storage.store = store({XLHO2: 445, energy: 80000});
+    delete hub._whBagTick;
+    Game.time += 1;
+    const moved = plan.noteMissingBoost('E37S12', 'E37S16', 'no heal boost in E37S16', 4);
+    assert(moved === 'move' && op.assignedRoom === 'E38S12',
+        'an in-range room that already holds the wave becomes the spawn, got ' + moved + ' ' + op.assignedRoom);
+    assert(!Memory._boostHold, 'a stocked in-range spawn does not arm a hold');
+    hub.terminal.store = store({energy: 20000});
+    hub.storage.store = store({energy: 80000});
+    delete hub._whBagTick;
+    Game.time += 1;
+    op.bodyFails = 23;
+    assert(gate.siegeAbortReason(op, Game.time, 'E37S12') === '',
+        'the stale miss count does not abort once the spawn holds the boost');
+
+    op.assignedRoom = 'E37S16';
+    neighbor.terminal.store = store({energy: 20000});
+    delete neighbor._whBagTick;
+    hub.terminal.store = store({energy: 20000});
+    hub.storage.store = store({energy: 80000});
+    delete hub._whBagTick;
+    delete pad._whBagTick;
+    delete Memory._boostHold;
+    Game.time += 1;
+    const lack = plan.noteMissingBoost('E37S12', 'E37S16', 'no heal boost in E37S16', 4);
+    assert(lack === 'lack', 'no empire heal boost is a real miss, got ' + lack);
+    assert(!Memory._boostHold, 'a real miss does not arm a hold');
+    op.bodyFails = 20;
+    op.tick = Game.time;
+    assert(gate.siegeAbortReason(op, Game.time, 'E37S12') === 'body',
+        'empire-wide absence still aborts on the body count');
+
+    hub.terminal.store = store({XLHO2: 5968, energy: 20000});
+    hub.storage.store = store({XLHO2: 445, energy: 80000});
+    delete hub._whBagTick;
+    Memory._boostHold = {
+        room: 'E37S16', dest: 'E37S12', tick: Game.time,
+        since: Game.time - plan.HOLD_TICKS, need: {XLHO2: 2000},
+    };
+    op.bodyFails = 0;
+    op.tick = Game.time;
+    const timed = plan.noteMissingBoost('E37S12', 'E37S16', 'no heal boost in E37S16', 4);
+    assert(timed === 'timeout', 'an aged hold is a timeout, got ' + timed);
+    assert(plan.boostWaitState('E37S12', Game.time) === 'timeout', 'the abort gate sees the timeout');
+    assert(gate.siegeAbortReason(op, Game.time, 'E37S12') === 'body',
+        'the hold times out even when the empire still has the boost and failN is 0');
+
+    pad.storage.store = store({XLHO2: 2000});
+    delete pad._whBagTick;
+    assert(plan.boostWaitState('E37S12', Game.time) === '',
+        'a pad that received the wave is not a timeout');
+}
+
 testHoldExtendsWhilePulling();
 const world = testHubExportsBelowShelf();
 testStorageStaging(world);
 testEnergyRestock(world);
 testStallWaits(world);
+testMissingBoostWaits();
 
 if (failed) {
     console.error(failed + ' failed');

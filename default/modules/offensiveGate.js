@@ -214,7 +214,8 @@ function siegeLaunched(op) {
 }
 
 // The pad is still short, and another room can ship the mineral. Waiting
-// on that delivery is not a stall and not a body failure.
+// on that delivery is not a stall and not a body failure. The hold's since
+// tick bounds the wait; tick itself keeps extending while the pad is short.
 function supplyEnRoute(op, dest, now) {
     if (!dest || !op) return false;
     try {
@@ -236,8 +237,27 @@ function siegeAbortReason(op, now, dest) {
     if (op.dDay && op.dDay > (now || 0)) return '';
     if (siegeLaunched(op)) return '';
     if ((op.routeLosses || 0) >= LOSS_ABORT) return 'losses';
-    const waiting = supplyEnRoute(op, dest, now);
-    if ((op.bodyFails || 0) >= BODY_FAIL_ABORT && !waiting) return 'body';
+    let boostWait = '';
+    if (dest) {
+        try {
+            boostWait = require('siegeReserve').boostWaitState(dest, now) || '';
+        } catch (e) {
+            boostWait = '';
+        }
+    }
+    // The mineral did not arrive before since + HOLD_TICKS.
+    if (boostWait === 'timeout') return 'body';
+    const waiting = boostWait === 'wait' || supplyEnRoute(op, dest, now);
+    // A stale "no heal boost" count must not cancel the op once the pad
+    // actually holds the mineral. Stall still applies.
+    let stocked = false;
+    if (!waiting && dest && (op.bodyFails || 0) >= BODY_FAIL_ABORT) {
+        try {
+            stocked = require('siegeReserve').spawnBoostStocked(dest);
+        } catch (e) { /* stock check optional */
+        }
+    }
+    if ((op.bodyFails || 0) >= BODY_FAIL_ABORT && !waiting && !stocked) return 'body';
     const started = op.tick || 0;
     if (started > 0 && (now || 0) - started >= STALL_TICKS && !waiting) return 'stall';
     return '';

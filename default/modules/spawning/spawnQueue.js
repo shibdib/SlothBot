@@ -349,6 +349,14 @@ function computeSortPriority(item, room) {
     return Math.max(1, Math.round(sortPriority * 10) / 10);
 }
 
+function boostSpawnWaiting(creep) {
+    try {
+        return require('siegeReserve').spawnWaited(creep);
+    } catch (e) {
+        return false;
+    }
+}
+
 function prepareQueueItems(merged, room) {
     const items = [];
     const recovery = roomInSpawnRecovery(room);
@@ -374,6 +382,13 @@ function prepareQueueItems(merged, room) {
             const generatedInfo = new generator(room.level, creep.role, room, creep).generateBody();
             bodyCpu += Game.cpu.getUsed() - tBody;
             if (!generatedInfo || !generatedInfo.body || !generatedInfo.body.length) {
+                // The mineral is on its way to this pad. Unassigning here
+                // drops the only room the terminal can ship to.
+                if ((creep.operation === 'roomDenial' || creep.operation === 'stronghold')
+                    && boostSpawnWaiting(creep)) {
+                    if (waitForWave) markWaitForSpawnBlocked(cacheKey, true);
+                    continue;
+                }
                 if (waitForWave) markWaitForSpawnBlocked(cacheKey, true);
                 releaseAssignmentIfStuck(room, target, 'Unable to generate needed body.', creep);
                 continue;
