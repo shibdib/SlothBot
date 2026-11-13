@@ -237,6 +237,26 @@ function combatExportFloor(room, resource) {
     return Math.max(combatLocalKeep(resource), protect);
 }
 
+function roomOnDefense(room) {
+    if (!room) return false;
+    if (room.memory && room.memory.dangerousAttack) return true;
+    if (room.hostileCreeps && room.hostileCreeps.length) return true;
+    return false;
+}
+
+// What this room keeps while it is the one shooting. A live lab or boost
+// claim always stays. An attacked room also keeps its local combat stock.
+// A quiet hub does not: scarce T3 has to be able to leave the global shelf.
+function combatDefenseReserve(room, resource) {
+    const protect = getOperationalProtectAmount(room, resource) || 0;
+    if (!isCombatT3Boost(resource) || !roomOnDefense(room)) return protect;
+    return Math.max(protect, combatLocalKeep(resource));
+}
+
+function isCombatBufferRoom(room) {
+    return !!(room && room.name && room.name === combatBufferRoom());
+}
+
 function isUpgradeBoost(resource) {
     return !!(typeof BOOST_USE !== 'undefined' && BOOST_USE && BOOST_USE.upgrade
         && BOOST_USE.upgrade.includes(resource));
@@ -610,5 +630,7 @@ module.exports = {
     combatWorkingStock,
     combatLocalKeep,
     combatExportFloor,
+    combatDefenseReserve,
+    isCombatBufferRoom,
     roomUsesResource,
 };

@@ -488,8 +488,13 @@ expensive operations in frequently called code.
 - `Memory._boostHold` — the one staging room pulling a siege wave's T3
   `{room, dest, tick, need}`. `need` is mineral amounts (a duo is half of the
   4-body wave). The wave is queued only when that room holds them. A second
-  destination waits until the hold is 3000 ticks old. Cleared when the siege
-  aborts. `getRoomKeepAmount` raises that room's keep so the terminal pulls.
+  destination waits while the hold is fresh. The tick is extended while the
+  pad is still short, so the hold does not expire on the stall check. Other
+  staging rooms, and a launch pad short of combat T3 during a live siege,
+  still pull one wave from the hub even when the hub is under the global
+  combat setpoint. Cleared when the siege aborts for a reason other than
+  waiting on stock the empire can already ship. `getRoomKeepAmount` raises
+  that room's keep so the terminal pulls.
   A fresh hold is the fast lane that may send combat T3 below a launch room's
   working stock. It is not the only lane: surplus above the 3k–10k working
   stock is exportable anyway. The staging room (hold room, or a room-denial /
@@ -1336,6 +1341,17 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   a nearby safe loot room queues one. Cleaners open the richer store first.
   Strongholds rank containers, ruins, and tombstones the same way.
   `test/value-looting-harness.js`.
+- **2026-11-13** — Boost-hold routing. A siege that is still waiting on combat
+  T3 the empire already holds does not abort as `stall` or `body`, and the
+  hold tick extends while the pad is short so it does not expire on that
+  check. The market hub may send one wave of that T3 below its global combat
+  shelf to a staging room or a short launch pad; an attacked hub keeps its
+  defense reserve. The hub manager stages that mineral from storage into the
+  terminal ahead of ordinary balancing, and lab tech does it when the hub
+  manager is not already carrying it. The send pays its fee from terminal
+  energy below the 15k buffer. A full storage still tops the terminal toward
+  its working send energy. A second siege stays `busy` on the one hold and
+  is fed by the same staging demand. `test/boost-hold-harness.js`.
 
 ---
 

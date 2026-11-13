@@ -213,19 +213,33 @@ function siegeLaunched(op) {
     return false;
 }
 
+// The pad is still short, and another room can ship the mineral. Waiting
+// on that delivery is not a stall and not a body failure.
+function supplyEnRoute(op, dest, now) {
+    if (!dest || !op) return false;
+    try {
+        return require('siegeReserve').boostsEnRoute(dest, now);
+    } catch (e) {
+        return false;
+    }
+}
+
 // '' while the siege should keep trying. 'losses' is the 8-death abort.
 // 'stall' is no launch within STALL_TICKS of op.tick. 'body' is repeated
-// body-generation failure. A launched wave is none of these.
-function siegeAbortReason(op, now) {
+// body-generation failure. A launched wave is none of these. A pull that
+// is waiting on stock the empire already holds is none of these either:
+// that abort used to clear the boost hold on the same tick the hold expired.
+function siegeAbortReason(op, now, dest) {
     if (!op || op.manual) return '';
     if (op.type !== 'roomDenial' && op.type !== 'stronghold') return '';
     if (op.nukeLaunched) return '';
     if (op.dDay && op.dDay > (now || 0)) return '';
     if (siegeLaunched(op)) return '';
     if ((op.routeLosses || 0) >= LOSS_ABORT) return 'losses';
-    if ((op.bodyFails || 0) >= BODY_FAIL_ABORT) return 'body';
+    const waiting = supplyEnRoute(op, dest, now);
+    if ((op.bodyFails || 0) >= BODY_FAIL_ABORT && !waiting) return 'body';
     const started = op.tick || 0;
-    if (started > 0 && (now || 0) - started >= STALL_TICKS) return 'stall';
+    if (started > 0 && (now || 0) - started >= STALL_TICKS && !waiting) return 'stall';
     return '';
 }
 

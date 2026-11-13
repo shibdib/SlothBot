@@ -16,6 +16,8 @@ const {
     warehouseAmount,
     isCombatT3Boost,
     combatExportFloor,
+    combatDefenseReserve,
+    isCombatBufferRoom,
 } = require('termKeep');
 const {getDerivedCommodityAmount} = require('termCache');
 const FactoryControl = require('module.factoryController');
@@ -207,8 +209,16 @@ function getExportFloor(room, resource, pressureRelief = false) {
         const protect = getOperationalProtectAmount(room, resource) || 0;
         // A reserved siege wave outranks this room's own stockpile until
         // the staging room covers it. Lab work here stays protected.
+        // The market hub's global setpoint is a shelf, not a lock: a staging
+        // pad or a short launch room may take a wave while the empire is
+        // still under that shelf. An attacked hub keeps its defense reserve.
         try {
-            if (require('siegeReserve').reservedElsewhere(room.name, resource)) return protect;
+            const siege = require('siegeReserve');
+            if (siege.reservedElsewhere(room.name, resource)) return protect;
+            if (isCombatT3Boost(resource) && isCombatBufferRoom(room)
+                && siege.remoteCombatShort(room.name, resource)) {
+                return combatDefenseReserve(room, resource);
+            }
         } catch (e) { /* reservation optional */
         }
         return Math.max(getRoomKeepAmount(room, resource) || 0, protect);
@@ -411,15 +421,29 @@ function inboundOf(roomName, resource) {
     return (bag && bag[resource]) || 0;
 }
 
+function siegeStagingSend(destName, resource) {
+    if (!destName || !isCombatT3Boost(resource)) return false;
+    try {
+        return require('siegeReserve').combatDestShort(destName, resource);
+    } catch (e) {
+        return false;
+    }
+}
+
 function addTransfer(transfers, transfer) {
     if (transfer.amount < minSendAmount(transfer.resource)) return;
     if (transfer.resource !== RESOURCE_ENERGY && transfer.resource !== RESOURCE_BATTERY && transfer.resource !== RESOURCE_OPS) {
         const kind = transfer.kind;
-        const emergency = kind === 'urgent' || kind === 'pressure' || kind === 'rescue';
-        if (!emergency) {
-            const room = Game.rooms[transfer.from];
-            const energy = (room && room.terminal && room.terminal.store[RESOURCE_ENERGY]) || 0;
-            const fee = txCost(transfer.from, transfer.to, transfer.amount);
+        const siege = kind === 'siege';
+        const emergency = kind === 'urgent' || kind === 'pressure' || kind === 'rescue' || siege;
+        const room = Game.rooms[transfer.from];
+        const energy = (room && room.terminal && room.terminal.store[RESOURCE_ENERGY]) || 0;
+        const fee = txCost(transfer.from, transfer.to, transfer.amount);
+        // A siege pad waiting on T3 pays the fee from whatever energy is
+        // actually in the terminal. The 15k buffer is for ordinary deals.
+        if (siege) {
+            if (fee > energy) return;
+        } else if (!emergency) {
             let allowed = true;
             try {
                 allowed = require('termBudget').mineralFeeAllowed(energy, fee, {emergency: false});
@@ -490,12 +514,13 @@ function planResourceTransfers(transfers, resource, profiles, options = {}) {
             if (cost > amount * EMPIRE_FEE_MAX) continue;
             const srcRole = getColonyRole(src.name);
             const srcBonus = (srcRole === 'frontier' || srcRole === 'outpost') ? 1 : 0;
+            const sendKind = (kind === 'resource' && siegeStagingSend(dest.name, resource)) ? 'siege' : kind;
             candidates.push({
                 from: src.name,
                 to: dest.name,
                 resource,
                 amount,
-                kind,
+                kind: sendKind,
                 score: scoreTransfer(dest.need, cost, bonus + srcBonus),
             });
         }
@@ -1659,7 +1684,7 @@ function executeTransfer(terminal, transfer) {
     const {to, resource} = transfer;
     if (terminal.pos.roomName !== transfer.from) return false;
     if (!canUseTerminal(to)) return false;
-    if (terminal.room.memory.dangerousAttack && transfer.kind !== 'urgent') return false;
+    if (terminal.room.memory.dangerousAttack && transfer.kind !== 'urgent' && transfer.kind !== 'siege') return false;
 
     const destRoom = Game.rooms[to];
     // Ledger plans live ~50 ticks, so a reverse can already be queued when the
@@ -1677,7 +1702,7 @@ function executeTransfer(terminal, transfer) {
     const fee = Game.market.calcTransactionCost(amount, terminal.room.name, to);
     const energyCost = (resource === RESOURCE_ENERGY ? amount : 0) + fee;
     const {canAffordSend} = require('termBudget');
-    const emergency = transfer.kind === 'pressure' || transfer.kind === 'urgent';
+    const emergency = transfer.kind === 'pressure' || transfer.kind === 'urgent' || transfer.kind === 'siege';
     if (!canAffordSend(energyCost, {emergency})) return false;
 
     if (terminal.send(resource, amount, to) !== OK) return false;
@@ -1688,10 +1713,11 @@ function executeTransfer(terminal, transfer) {
     const label = transfer.funnel ? 'RCL funnel'
         : transfer.kind === 'pressure' ? (transfer.ally ? `Pressure relief (ally ${transfer.ally})` : 'Pressure relief')
         : transfer.kind === 'hub' ? 'Hub feed'
+            : transfer.kind === 'siege' ? 'Siege boost'
             : transfer.kind === 'ally' ? `Ally ${transfer.ally}` : 'Balancing';
     const msg = `${label}: ${amount} ${resource} to ${roomLink(to)} from ${roomLink(terminal.room.name)}`;
     if (transfer.kind === 'ally' || transfer.ally) log.a(msg, 'Market: ');
-    else if (transfer.kind === 'pressure' || transfer.kind === 'urgent') log.w(msg, 'Market: ');
+    else if (transfer.kind === 'pressure' || transfer.kind === 'urgent' || transfer.kind === 'siege') log.w(msg, 'Market: ');
     else log.i(msg, 'Market: ');
     return true;
 }

@@ -17,6 +17,8 @@ const {
     isCombatT3Boost,
     combatExportFloor,
     combatWorkingStock,
+    combatDefenseReserve,
+    isCombatBufferRoom,
 } = require('termKeep');
 const {getCachedMyOrders} = require('termCache');
 const {isCoreRoom, isLaunchRoom} = require('module.colonyProfile');
@@ -186,6 +188,25 @@ function empireRemoteNeed(skipRoom) {
         for (const res in bag) totals[res] = (totals[res] || 0) + bag[res];
     }
     return totals;
+}
+
+// True when the hub manager is already moving a combat T3 out of storage.
+// Lab tech then leaves that haul alone.
+function hubManagerStagingBoost(room) {
+    const creeps = room && room.myCreeps;
+    if (!creeps) return false;
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || c.spawning || !c.memory || c.memory.role !== 'hubManager') continue;
+        const task = c.memory.warehouse;
+        if (task && isCombatT3Boost(task.resource)) return true;
+        const store = c.store;
+        if (!store) continue;
+        for (const res in store) {
+            if (typeof store[res] === 'number' && store[res] > 0 && isCombatT3Boost(res)) return true;
+        }
+    }
+    return false;
 }
 
 
@@ -584,6 +605,12 @@ class RoleLabTech {
             if (allyExport) return allyExport;
             const balancingTask = RoleLabTech.planWarehouseTask(this.room, this.creep.store.getCapacity() || 0);
             if (balancingTask) return balancingTask;
+        } else if (storage && terminal && !hubManagerStagingBoost(this.room)) {
+            // A live hub manager owns ordinary balancing. If it is not already
+            // carrying the siege mineral, stage that export anyway — otherwise
+            // the pile sits in storage for the whole hold.
+            const siegeStage = this.findNetworkBoostExport(storage, terminal);
+            if (siegeStage) return siegeStage;
         }
 
         // 17. Boost-lab energy backup after #3.
@@ -1400,10 +1427,22 @@ class RoleLabTech {
             if (inStorage < BALANCE_MIN_TRANSFER) continue;
             // Launch combat T3 stays at the working-stock floor (or the live
             // boost reservation). A fresh hold drops that floor so the fast
-            // lane can stage the rest. Other boosts still use operational need.
+            // lane can stage the rest. The combat-buffer hub does the same
+            // for a staging or launch shortfall, down to its defense reserve,
+            // even while its keep is the global setpoint. Other boosts still
+            // use operational need.
             let protect = getOperationalProtectAmount(this.room, resource) || 0;
             if (isCombatT3Boost(resource) && isLaunchRoom(this.room)) {
                 protect = combatExportFloor(this.room, resource);
+            } else if (isCombatT3Boost(resource) && isCombatBufferRoom(this.room)) {
+                try {
+                    const siege = require('siegeReserve');
+                    if (siege.reservedElsewhere(this.room.name, resource)
+                        || siege.remoteCombatShort(this.room.name, resource)) {
+                        protect = combatDefenseReserve(this.room, resource) || 0;
+                    }
+                } catch (e) { /* reservation optional */
+                }
             }
             const spare = warehouseAmount(this.room, resource) - protect;
             if (spare < BALANCE_MIN_TRANSFER) continue;
@@ -1643,9 +1682,11 @@ class RoleLabTech {
         }
 
         // Congestion relief: top up terminal export reserve from storage surplus
-        // only when storage itself is full (cannot hold more bulk).
+        // only when storage itself is full (cannot hold more bulk). The target
+        // is the working send pile, not the 15k fee floor.
         if (this.isStructureNearFull(storage) && !this.isStructureNearFull(terminal)
-            && storageEnergy > STORAGE_ENERGY_RESERVE + ENERGY_TRANSFER_MAX && terminalEnergy < energyLow) {
+            && storageEnergy > STORAGE_ENERGY_RESERVE + BALANCE_MIN_TRANSFER
+            && terminalEnergy < energyTarget - BALANCE_MIN_TRANSFER) {
             if (terminalFree > BALANCE_MIN_TRANSFER) {
                 return this.makeBalanceTask(storage, terminal, RESOURCE_ENERGY,
                     Math.min(storageEnergy - STORAGE_ENERGY_RESERVE, terminalFree,
@@ -1795,10 +1836,22 @@ class RoleLabTech {
         const terminalEnergy = terminal.store[RESOURCE_ENERGY] || 0;
         const storageEnergy = storage.store[RESOURCE_ENERGY] || 0;
         const terminalFree = terminal.store.getFreeCapacity(RESOURCE_ENERGY);
-        if (terminalEnergy >= TERMINAL_ENERGY_BUFFER) return null;
+        // Tight storage used to stop at the 15k buffer. A terminal sitting
+        // on that line still cannot pay a mineral fee. Fill toward the
+        // working send target and leave the storage reserve in place.
+        const target = typeof terminalEnergyTarget === 'function'
+            ? terminalEnergyTarget()
+            : (TERMINAL_ENERGY_BUFFER + 20000);
+        if (terminalEnergy >= target - BALANCE_MIN_TRANSFER) return null;
         if (storageEnergy < BALANCE_MIN_TRANSFER || terminalFree < BALANCE_MIN_TRANSFER) return null;
+        // Under the buffer, any storage energy can pay a fee. Above it, leave
+        // the storage reserve and keep filling toward the working send target.
+        const spare = terminalEnergy >= TERMINAL_ENERGY_BUFFER
+            ? storageEnergy - STORAGE_ENERGY_RESERVE
+            : storageEnergy;
+        if (spare < BALANCE_MIN_TRANSFER) return null;
         return this.makeBalanceTask(storage, terminal, RESOURCE_ENERGY,
-            Math.min(TERMINAL_ENERGY_BUFFER - terminalEnergy, storageEnergy, terminalFree, ENERGY_TRANSFER_MAX),
+            Math.min(target - terminalEnergy, spare, terminalFree, ENERGY_TRANSFER_MAX),
             {allowCongestedTerminal: true});
     }
 
@@ -2038,10 +2091,28 @@ class RoleLabTech {
             }
         };
 
+        // A packed terminal has to drain before more mineral will fit.
+        // Otherwise a siege export is staged before overflow and energy, or
+        // the hub manager spends the hold filling unrelated piles.
+        let overflowTask = null;
+        if (this.isStructureNearFull(terminal)) {
+            let t = Game.cpu.getUsed();
+            overflowTask = this.findOverflowRelief(storage, terminal);
+            mark('ov', t);
+            if (overflowTask) return overflowTask;
+        }
+
         let t = Game.cpu.getUsed();
-        const overflowTask = this.findOverflowRelief(storage, terminal);
-        mark('ov', t);
-        if (overflowTask) return overflowTask;
+        const networkBoost = this.findNetworkBoostExport(storage, terminal);
+        mark('net', t);
+        if (networkBoost) return networkBoost;
+
+        if (!overflowTask) {
+            t = Game.cpu.getUsed();
+            overflowTask = this.findOverflowRelief(storage, terminal);
+            mark('ov', t);
+            if (overflowTask) return overflowTask;
+        }
 
         t = Game.cpu.getUsed();
         const factoryTask = this.findFactoryStorageBalance(storage, terminal);
@@ -2070,11 +2141,6 @@ class RoleLabTech {
         const sellTask = this.findSellOrderBalance(storage, terminal);
         mark('sl', t);
         if (sellTask) return sellTask;
-
-        t = Game.cpu.getUsed();
-        const networkBoost = this.findNetworkBoostExport(storage, terminal);
-        mark('net', t);
-        if (networkBoost) return networkBoost;
 
         t = Game.cpu.getUsed();
         const allyExport = this.findAllyExportToTerminal(storage, terminal);

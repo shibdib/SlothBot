@@ -82,7 +82,7 @@ function manageMilitary() {
                 }
             } catch (e) { /* recorder optional */
             }
-            const why = offensiveGate.siegeAbortReason(target, Game.time);
+            const why = offensiveGate.siegeAbortReason(target, Game.time, key);
             if (why) {
                 let intel = typeof INTEL !== 'undefined' ? INTEL[key] : null;
                 if (!intel && typeof INTEL !== 'undefined') intel = INTEL[key] = {name: key};

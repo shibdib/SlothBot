@@ -1,9 +1,13 @@
 /*
  * One staging room holds a siege wave's T3 before that wave is queued.
- * Terminal keep demand pulls the minerals. A second destination waits.
- * The staging room is the op's assignedRoom when it has one: that is where
- * the wave spawns and boosts. Holders stage reserved T3 into their terminal
- * and may send it below their own launch keep until the staging room covers.
+ * Terminal keep demand pulls the minerals. A second destination waits while
+ * this hold is fresh. Its tick is extended while the pad is still short, so
+ * the reservation does not die on the same tick as the stall check. Other
+ * staging rooms, and a launch pad that is short during a live siege, still
+ * pull one wave through the export floor. The staging room is the op's
+ * assignedRoom when it has one: that is where the wave spawns and boosts.
+ * Holders stage reserved T3 into their terminal and may send it below their
+ * own launch keep until the staging room covers.
  *
  * Heal T3 (XLHO2) under one wave (2000) is made before other lab goals.
  * The wave is the staging / assigned room's stock when that room is known,
@@ -94,10 +98,19 @@ function decide(input) {
     }
     if (!room) return {hold: null, queue: false, reason: 'no room'};
 
-    const same = fresh && hold.dest === dest && hold.room === room;
-    const next = {room: room, dest: dest, tick: same ? hold.tick : now, need: need};
     const stocks = input.stocksOf ? input.stocksOf(room) : null;
-    if (roomCovers(stocks, need)) return {hold: next, queue: true, reason: 'ready'};
+    const covered = roomCovers(stocks, need);
+    const same = fresh && hold.dest === dest && hold.room === room;
+    // A stocked pad keeps its original tick. A pad that is still short
+    // extends the hold before HOLD_TICKS, so stall (also 3000) cannot clear
+    // it in the same tick. A different destination still takes an expired hold.
+    let tick = now;
+    if (same) {
+        const age = now - (hold.tick || 0);
+        if (covered || age < HOLD_TICKS - 50) tick = hold.tick;
+    }
+    const next = {room: room, dest: dest, tick: tick, need: need};
+    if (covered) return {hold: next, queue: true, reason: 'ready'};
     return {hold: next, queue: false, reason: 'pull'};
 }
 
@@ -263,6 +276,132 @@ function stagingRooms() {
 
 function roomIsStaging(roomName) {
     return !!(roomName && stagingRooms()[roomName]);
+}
+
+function activeCombatOp() {
+    if (typeof Memory === 'undefined') return false;
+    const bags = [Memory.targetRooms, Memory.auxiliaryTargets];
+    for (let b = 0; b < bags.length; b++) {
+        const bag = bags[b];
+        if (!bag) continue;
+        for (const dest in bag) {
+            const op = bag[dest];
+            if (op && (op.type === 'roomDenial' || op.type === 'stronghold')) return true;
+        }
+    }
+    return false;
+}
+
+let shortTick = -2;
+let shortByRes = null;
+
+// Rooms that still need combat T3 for a live siege: the staging pad, or a
+// launch room under its working stock while any siege or stronghold is up.
+// One walk per tick. The hub export floor and the stall check both read it.
+function combatShortRooms() {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (shortByRes && shortTick === now) return shortByRes;
+    shortTick = now;
+    const byRes = Object.create(null);
+    const siege = activeCombatOp();
+    const staging = stagingRooms();
+    const names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
+    let stockOf = null;
+    for (let i = 0; i < names.length; i++) {
+        const name = names[i];
+        const room = typeof Game !== 'undefined' && Game.rooms && Game.rooms[name];
+        if (!room) continue;
+        const stagingHere = !!staging[name];
+        if (!stagingHere && !(siege && roomIsLaunch(room))) continue;
+        if (!stockOf) {
+            try {
+                stockOf = require('termKeep').combatWorkingStock;
+            } catch (e) {
+                stockOf = function () { return 0; };
+            }
+        }
+        const have = stocksOf(name);
+        const roots = combatRoots();
+        for (let r = 0; r < roots.length; r++) {
+            const res = roots[r];
+            const need = stockOf(res) || waveAmount(res);
+            if (!(need > 0)) continue;
+            const gap = need - (have[res] || 0);
+            if (!(gap > 0)) continue;
+            let set = byRes[res];
+            if (!set) set = byRes[res] = Object.create(null);
+            set[name] = gap;
+        }
+    }
+    shortByRes = byRes;
+    return byRes;
+}
+
+// True when some other room still needs this combat T3 for a live op.
+// The buffer room uses it to open the global shelf. The short room itself
+// is not a donor.
+function remoteCombatShort(donor, resource) {
+    if (!donor || !resource) return false;
+    const set = combatShortRooms()[resource];
+    if (!set) return false;
+    for (const name in set) {
+        if (name !== donor) return true;
+    }
+    return false;
+}
+
+function combatDestShort(roomName, resource) {
+    if (!roomName || !resource) return false;
+    const set = combatShortRooms()[resource];
+    return !!(set && set[roomName] > 0);
+}
+
+// The pad is short and another room holds spare above its own defense
+// reserve. Stall and the "no boost" body abort wait instead of clearing
+// the hold: the minerals are in the empire, they have not arrived.
+function boostsEnRoute(dest, now) {
+    if (!dest || typeof Game === 'undefined' || !Game.rooms) return false;
+    const tick = now != null ? now : (Game.time || 0);
+    let roomName = spawnRoomFor(dest);
+    if (!roomName) {
+        const hold = readHold();
+        if (hold && hold.dest === dest && hold.room && tick - (hold.tick || 0) <= HOLD_TICKS) {
+            roomName = hold.room;
+        }
+    }
+    if (!roomName) return false;
+    const shorts = combatShortRooms();
+    const missing = Object.create(null);
+    let any = false;
+    for (const res in shorts) {
+        const gap = shorts[res][roomName];
+        if (!(gap > 0)) continue;
+        missing[res] = gap;
+        any = true;
+    }
+    if (!any) return false;
+    const names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
+    let reserveOf = null;
+    for (const res in missing) {
+        const want = missing[res];
+        for (let i = 0; i < names.length; i++) {
+            const name = names[i];
+            if (name === roomName) continue;
+            const room = Game.rooms[name];
+            if (!room) continue;
+            const have = stocksOf(name)[res] || 0;
+            if (!reserveOf) {
+                try {
+                    reserveOf = require('termKeep').combatDefenseReserve;
+                } catch (e) {
+                    reserveOf = function () { return 0; };
+                }
+            }
+            const reserve = reserveOf(room, res) || 0;
+            if (have - reserve >= Math.min(want, 100)) return true;
+        }
+    }
+    return false;
 }
 
 function activeStagingRoom() {
@@ -558,6 +697,9 @@ module.exports = {
     clearHold: clearHold,
     stagingRooms: stagingRooms,
     roomIsStaging: roomIsStaging,
+    remoteCombatShort: remoteCombatShort,
+    combatDestShort: combatDestShort,
+    boostsEnRoute: boostsEnRoute,
     activeStagingRoom: activeStagingRoom,
     stagingRoomFor: stagingRoomFor,
     stagingStockNeed: stagingStockNeed,
