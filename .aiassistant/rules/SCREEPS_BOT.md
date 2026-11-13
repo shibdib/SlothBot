@@ -296,7 +296,8 @@ expensive operations in frequently called code.
   the operating grade and flow spare is positive, so the first 5k rescue
   does not clear it. While on: unpack batteries, request a terminal
   rescue, do not pack, do not spawn remotes, do not spawn non-essential
-  military, and the upgrader is the 1-WORK downgrade drip. Segment 30
+  military, the upgrader is the 1-WORK downgrade drip, and the room does
+  not hire the burst extension hauler. Segment 30
   counts the rooms at `empire.energyRecovery` and `rooms.<R>.energyRecovery`.
 - `room.memory.lowPower` — `1` while an RCL 8 room's storage and terminal are both near
   capacity. Enter: storage free under 100k and terminal free under 50k, energy at the
@@ -442,7 +443,16 @@ expensive operations in frequently called code.
   tower duo/quad and stops at four waves.
 - `creep.memory._ec` / `_eb` — body energy and the tick it was spawned. On
   death the unlived share is an `attrition` energy expense. Omitted when the
-  cost is 0.
+  cost is 0. `_eb` also picks the newer colony hauler when two are alive.
+- `creep.memory.tender` — `1` on that newer hauler while it is the burst
+  body refilling a drained spawn bank. Cleared when it is the only hauler.
+  Once the bank is no longer lagging, that body recycles. A renew does not
+  swap which one leaves, because the age is `_eb`.
+- Creep heap `fillQ` / `fillG` — ordered structure ids for the extension
+  pocket a hauler is filling, and the left/right group stamp. The head is
+  dropped when it is full, gone, or covered by the hub manager. A global
+  reset rebuilds the pocket. Those keys land on creep memory only when the
+  creep heap is missing.
 - `INTEL[room].safeModeCooldown` — absolute tick when that controller can safe
   mode again. `storageEnergy` / `terminalEnergy` are 0 when the structure is
   empty; the key is omitted when the structure is absent.
@@ -1102,6 +1112,16 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   the on-band). `warBudget` charges this tick's attrition write-off and
   puts the window average back, so a death is not a 50-tick total.
   `test/energy-recovery-harness.js`.
+- **2026-11-13** — Hauler extension fill. A mature room with storage keeps
+  one hauler. A second, short-lived tender spawns only while the spawn
+  bank is at or under 60% and at least 1000 energy short, and the room is
+  not in `Memory._energyRecovery`, spawn recovery, or low power. The newer
+  body (`creep.memory._eb`) recycles once that hole closes. Hungry spawns
+  and extensions are a nearest-next pocket on the creep heap (`fillQ`),
+  so a hauler drains a local cluster instead of re-picking a global
+  closest after each transfer. Hub-covered tiles stay with the hub
+  manager. Towers, then that pocket, then labs and pads. Room stamps are
+  unchanged. `test/hauler-fill-harness.js`.
 
 ---
 

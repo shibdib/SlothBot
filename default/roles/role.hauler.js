@@ -5,6 +5,7 @@
 const profiler = require("tools.profiler");
 const lowPower = require('module.lowPower');
 const {towerFillFloor, closestTowerUnder, spawnEnergyHungry} = require('spawnFlow');
+const {roomHaulerBurstCount, burstTenderRole} = require('spawnHub');
 
 class RoleHauler {
     constructor(creep) {
@@ -15,6 +16,9 @@ class RoleHauler {
     performRoleActions() {
         const t0 = Game.cpu.getUsed();
         this.housekeeping()
+        // The newer body is the tender. Once the bank catches up it
+        // recycles instead of idling beside the veteran for a full life.
+        if (this.retireBurstTender()) return;
         // Towers and an empty spawn still get this creep. A full room does
         // not spend it scanning pads to pack more energy into storage.
         if (lowPower.workerShouldIdle(this.idleView())) {
@@ -70,6 +74,34 @@ class RoleHauler {
         } else {
             this.creep.idleFor(5);
         }
+    }
+
+    retireBurstTender() {
+        const creep = this.creep;
+        const room = creep.room;
+        if (!creep.memory || creep.spawning || !room) return false;
+        if (creep.memory.colony && room.name !== creep.memory.colony) return false;
+        const haulers = [];
+        const creeps = room.myCreeps || [];
+        for (let i = 0; i < creeps.length; i++) {
+            const c = creeps[i];
+            if (c && c.memory && c.memory.role === 'hauler') haulers.push(c);
+        }
+        let burst = false;
+        try {
+            burst = roomHaulerBurstCount(room) > 1;
+        } catch (e) {
+            burst = false;
+        }
+        const duty = burstTenderRole(creep, haulers, burst);
+        if (duty === 'keep') {
+            if (creep.memory.tender) delete creep.memory.tender;
+            return false;
+        }
+        creep.memory.tender = 1;
+        if (duty !== 'retire') return false;
+        if (typeof creep.recycleCreep === 'function') creep.recycleCreep();
+        return true;
     }
 }
 
