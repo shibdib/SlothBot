@@ -12,7 +12,7 @@ const spawning = require('module.creepSpawning');
 const spawnState = require('spawnState');
 const DiplomacyControl = require('module.diplomacy');
 const profiler = require('tools.profiler');
-const {sortCreepsForMovement} = require('pathTraffic');
+const {sortCreepsForMovement, vacateSpawnExits} = require('pathTraffic');
 const {assignTowsForRoom} = require('pathTow');
 const {shouldRecycleUnguardedSkCreep} = require('remoteMining');
 const {averageTickCpu} = require('hcReadiness');
@@ -151,6 +151,12 @@ class Colony {
             } catch (e) {
                 this.handleCreepError(creep, e);
             }
+        }
+        // After roles, so the egg's exit push is the last move on that tile.
+        try {
+            vacateSpawnExits(this.room);
+        } catch (e) {
+            log.e(`vacateSpawnExits ${this.room.name}: ${e && e.message || e}`);
         }
     }
 

@@ -1156,6 +1156,14 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   closest after each transfer. Hub-covered tiles stay with the hub
   manager. Towers, then that pocket, then labs and pads. Room stamps are
   unchanged. `test/hauler-fill-harness.js`.
+- **2026-11-13** — Pathing polish. A spawn egg whose exit is blocked recursively
+  vacates the chain (`vacatePos`, depth 4, visited set). Stationary
+  `fastFiller` seats, the `hubManager` hub anchor, and packed squads are
+  not shoved. An upgrader, builder, repairer, or miner that yields steps
+  to a tile still in working range. Long hauls past 8 rooms may walk a
+  cached intel portal when it is not decaying soon and the landing is
+  safe; the route cache itself stays the highway walk.
+  `test/pathing-vacate-push-harness.js`.
 
 ---
 
