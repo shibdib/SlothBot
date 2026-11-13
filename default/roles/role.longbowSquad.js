@@ -50,6 +50,7 @@ const {
     closeBlocked
 } = require("bodySiegeBoosts");
 const idleMilitary = require("spawnIdleMilitary");
+const spawnState = require("spawnState");
 const militaryBudget = require("militaryBudget");
 const {getShibSquadMove, clearShibSquadMove} = require("pathUtils");
 const attackIntel = require("pathAttackIntel");
@@ -2267,15 +2268,25 @@ class RoleLongbowSquad {
         const dest = creep.memory.destination;
         if (!dest || ['borderPatrol', 'guard', 'harass', 'rebuild'].includes(creep.memory.operation)) return false;
         const siegeOp = creep.memory.operation === 'roomDenial' || creep.memory.operation === 'stronghold';
-        if (siegeOp ? this.destSiegeLive(dest) : this.destOpLive(dest)) return false;
         const home = (creep.memory.misc && creep.memory.misc.formColony) || creep.memory.colony;
+        if (siegeOp ? this.destSiegeLive(dest) : (this.destOpLive(dest) || spawnState.contestDestLive(home, dest))) return false;
         return !!(home && creep.room.name === home);
+    }
+
+    // Contest waves only. Siege recycle stays on its own path.
+    noteContestRecycle(creep) {
+        if (!creep || !creep.memory || creep.memory.operation !== 'contestRemote') return;
+        const colony = (creep.memory.misc && creep.memory.misc.formColony) || creep.memory.colony;
+        spawnState.noteContestRecycle(colony, creep.memory.destination);
     }
 
     offerReuse(creep) {
         if (!creep) return false;
         if (idleMilitary.park(creep)) return true;
-        if (creep.recycleCreep) creep.recycleCreep();
+        if (creep.recycleCreep) {
+            this.noteContestRecycle(creep);
+            creep.recycleCreep();
+        }
         return false;
     }
 
@@ -2296,11 +2307,13 @@ class RoleLongbowSquad {
     }
 
     recycleWave(creep) {
+        this.noteContestRecycle(creep);
         this.offerReuseWave(creep);
     }
 
     // The siege is gone. An incomplete wave must not park and renew.
     recycleLone(creep) {
+        this.noteContestRecycle(creep);
         const wave = this.sameWaveLive(creep);
         const list = (wave && wave.length) ? wave : [creep];
         const seen = Object.create(null);
@@ -3792,12 +3805,15 @@ class RoleLongbowSquad {
         if (creep.memory.initialFormUp || !creep.memory.misc?.waitFor) return true;
 
         // Op cancelled or safemode-converted to remoteDenial: forming waves
-        // recycle at home. destOpLive is still true after safemode.
+        // recycle at home. destOpLive is still true after safemode. A contested
+        // remote stays live off spawnState, not targetRooms.
         const dest = creep.memory.destination;
         const siegeOp = creep.memory.operation === 'roomDenial' || creep.memory.operation === 'stronghold';
-        const destGone = dest && (siegeOp ? !this.destSiegeLive(dest) : !this.destOpLive(dest));
+        const home = (creep.memory.misc && creep.memory.misc.formColony) || creep.memory.colony;
+        const destGone = dest && (siegeOp
+            ? !this.destSiegeLive(dest)
+            : (!this.destOpLive(dest) && !spawnState.contestDestLive(home, dest)));
         if (destGone && !['borderPatrol', 'guard', 'rebuild'].includes(creep.memory.operation)) {
-            const home = (creep.memory.misc && creep.memory.misc.formColony) || creep.memory.colony;
             const atHome = !!(home && creep.room.name === home);
             const liveType = dest && (Memory.targetRooms[dest] || Memory.auxiliaryTargets[dest]);
             const liveOp = liveType && liveType.type;
