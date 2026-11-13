@@ -61,13 +61,33 @@ function waveDue(lastWave, now, lostSince) {
     return (now || 0) - lastWave >= WAVE_GAP;
 }
 
-function safePlan(intel, now) {
+function safePlan(intel, now, liveRemaining) {
+    if ((liveRemaining || 0) > 0) return 'wait';
     if (!intel) return 't3';
     const t = now || 0;
     if (intel.safemode > t) return 'wait';
     if ((intel.safeModeAvailable || 0) > 0) return 'poke';
     if (intel.t3At > t) return 'wait';
     return 't3';
+}
+
+// Packed quad already in the room when safe mode starts: leave for the
+// setup pad and stay there until the T3 wave may enter. A doorstep quad
+// does not step in. `holding` keeps that wait after the quad has left.
+function safeHoldOrder(state) {
+    const s = state || {};
+    const now = s.now || 0;
+    const live = s.live > 0 ? s.live : 0;
+    const until = s.safeUntil > now ? s.safeUntil : 0;
+    const intelUntil = s.intel && s.intel.safemode > now ? s.intel.safemode : 0;
+    const active = live > 0 || until > 0 || intelUntil > 0;
+    const plan = safePlan(s.intel, now, active ? (live || 1) : 0);
+    const engaged = !!(s.quad && active && (s.inRoom || s.atDoor));
+    if (engaged || (s.holding && plan !== 't3')) {
+        const end = Math.max(until, intelUntil, live > 0 ? now + live : 0);
+        return {hold: true, plan: plan, until: end, pad: s.setupPos || null};
+    }
+    return {hold: false, plan: plan, until: 0, pad: null};
 }
 
 function econStale(cached, now) {
@@ -120,6 +140,7 @@ module.exports = {
     originOk: originOk,
     waveDue: waveDue,
     safePlan: safePlan,
+    safeHoldOrder: safeHoldOrder,
     econStale: econStale,
     liveHps: liveHps,
     roomWinnable: roomWinnable,

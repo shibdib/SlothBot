@@ -322,5 +322,6 @@ class ModuleBodyGenerator {
 profiler.registerClass(ModuleBodyGenerator, 'BodyGenerator');
 module.exports = ModuleBodyGenerator;
 
+module.exports.closeTowerDump = siegeBoosts.closeTowerDump;
 module.exports.getSiegeTowerDamage = siegeBoosts.getSiegeTowerDamage;
 module.exports.getMaxSiegeHealParts = siegeBoosts.getMaxSiegeHealParts;
