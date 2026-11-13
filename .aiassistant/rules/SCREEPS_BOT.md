@@ -315,15 +315,20 @@ expensive operations in frequently called code.
   offensive launches pause. Defense, safe mode, evacuation, balance fills to a
   short room, and essential spawns keep running. A flip logs one line.
 - `Memory._energyRecovery` — room name → `1` while that room is in named
-  0-energy recovery. Deleted when no room is in it. Enter when
-  `usableEnergyState` is 0, or storage energy is under the 25k lab-tech
-  reserve while the liquid grade is still short. A room with no storage
-  and no terminal is not armed. Exit only when usable energy is back at
-  the operating grade and flow spare is positive, so the first 5k rescue
-  does not clear it. While on: unpack batteries, request a terminal
-  rescue, do not pack, do not spawn remotes, do not spawn non-essential
-  military, the upgrader is the 1-WORK downgrade drip, and the room does
-  not hire the burst extension hauler. Segment 30
+  0-energy recovery. Deleted when no room is in it. Armed only when the
+  room has a storage or a terminal. Enter when storage and terminal energy
+  together are at or under 10k, or the spawn itself is under its 300 regen
+  and that combined pile is under the 25k lab reserve. A spend grade of 0
+  is not an enter: at RCL 8 that grade is still 90k–160k. A combined pile
+  at or above 60k never enters, and it clears a latch that was already on.
+  Exit once the pile reaches 50k. Do not wait for usable energy at
+  `rawEnergyTarget` or for positive flow spare. A 5k rescue does not clear
+  it. While on: unpack batteries, request a terminal rescue, do not pack,
+  do not spawn non-essential military, the upgrader is the 1-WORK downgrade
+  drip, and the room does not hire the burst extension hauler. Remote
+  miners and haulers keep spawning when the room can still pay for them
+  (spawn bank above regen, or combined energy at or above 10k). A
+  spawn-level collapse only hauls miners already on a pad. Segment 30
   counts the rooms at `empire.energyRecovery` and `rooms.<R>.energyRecovery`.
 - `room.memory.lowPower` — `1` while an RCL 8 room's storage and terminal are both near
   capacity. Enter: storage free under 100k and terminal free under 50k, energy at the
@@ -1217,12 +1222,14 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   no boost is reserved. A hot bucket or a live boost keeps the anchor hub.
   `test/labs-phase3-harness.js`.
 - **2026-11-13** — Energy phase 4. Named recovery lives in
-  `Memory._energyRecovery`. A room enters at usable energy 0 or with
-  storage under the 25k lab reserve, and leaves only once usable energy
-  is back at the operating grade and flow spare is positive. While it is
-  on, batteries unpack, a terminal rescue is requested, remotes and
-  non-essential military do not spawn, batteries are not packed, and the
-  upgrader is the 1-WORK downgrade drip. Military floors are fractions of
+  `Memory._energyRecovery`. A room enters when storage and terminal
+  together are at or under 10k, or the spawn is under its 300 regen and
+  that pile is under the 25k lab reserve. It leaves once the pile reaches
+  50k. Grade 0 (half of `rawEnergyTarget`) is not an enter, and a pile at
+  or above 60k is never in the latch. While it is on, batteries unpack, a
+  terminal rescue is requested, non-essential military does not spawn,
+  batteries are not packed, and the upgrader is the 1-WORK downgrade drip.
+  Remotes keep spawning when the room can still pay. Military floors are fractions of
   the raw target: renewals lowest, high-priority offense in the middle,
   harassment higher. Launch and frontier scale the floor down. Combat
   burn versus flow spare scales it up. `empireCritical` also trips when
@@ -1290,8 +1297,21 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   inside a creep lifetime, the squad stays instead of recycling at home and
   being queued again. `contestingCount` increments when the body spawns.
   A recycle or casualty abort waits 1500 ticks (`room.memory._crc`) before
-  the same colony queues that remote again. Siege ops are unchanged.
+  the same colony queues that   remote again. Siege ops are unchanged.
   `test/contest-remote-harness.js`.
+- **2026-11-13** — Energy-recovery calibration. The latch was entering on
+  spend grade 0, which at RCL 8 is raw energy at or under half of
+  `rawEnergyTarget` (90k–160k), and it stayed on until raw was back at the
+  full 180k–320k target with positive spare. Mature rooms at 60k–150k,
+  including `E31S16`, `E35S17`, `E36S13`, `E39S16`, and `E48S22`, entered
+  `Memory._energyRecovery`. The remote queue then cleared harvesters,
+  haulers, reservers, and builders, and empire creep count and income
+  collapsed. The latch now uses storage plus terminal energy (10k enter,
+  50k exit, 60k never) plus a real spawn-regen crisis under the 25k lab
+  reserve. A room that can still pay keeps its remote fleet. A spawn
+  collapse only hauls miners already on a pad. Rescue, unpack, the 1-WORK
+  upgrader, and the military hold still follow the latch.
+  `test/energy-recovery-harness.js`.
 
 ---
 

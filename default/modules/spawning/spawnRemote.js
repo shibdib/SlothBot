@@ -1405,23 +1405,74 @@ function handleInvaderCore(room, remoteName) {
     });
 }
 
+/** Same 10k line as energyGovernor.RECOVERY_ENTER_ENERGY. A room that still holds this can pay a remote. */
+const REMOTE_PROFIT_ENERGY = 10000;
+const SPAWN_REGEN_ENERGY = 300;
+const EXTENSION_BANK_ENERGY = 550;
+
+/**
+ * True when the colony can still turn a remote into energy. A full spawn
+ * bank can pay the body. A storage-plus-terminal pile at the profit line
+ * can refill that bank. Spawn collapse cannot.
+ */
+function remoteCanProfit(view) {
+    const v = view || {};
+    if (v.spawnRecovery || v.reboot) return false;
+    const cap = v.energyCapacityAvailable || 0;
+    const avail = v.energyAvailable || 0;
+    if (cap >= EXTENSION_BANK_ENERGY && avail > SPAWN_REGEN_ENERGY) return true;
+    const liquid = typeof v.liquid === 'number'
+        ? v.liquid
+        : (v.storageEnergy || 0) + (v.terminalEnergy || 0);
+    return liquid >= REMOTE_PROFIT_ENERGY;
+}
+
+/**
+ * 'staff' keeps miners, haulers, reservers, and builders.
+ * 'haul' only replaces haulers for miners already on a pad.
+ * Energy recovery is not a wipe. A room that can still pay keeps the fleet
+ * that has to earn the climb back out. Spawn collapse hauls live miners
+ * and does not staff a new fleet the 300-energy cap cannot support.
+ */
+function remoteRecoveryPlan(view) {
+    const v = view || {};
+    if (v.spawnRecovery || v.reboot) return 'haul';
+    const profit = typeof v.canProfit === 'boolean' ? v.canProfit : remoteCanProfit(v);
+    if (v.energyRecovery && !profit) return 'haul';
+    return 'staff';
+}
+
+function roomRemoteRecoveryView(room, energyRecovery) {
+    const key = typeof RESOURCE_ENERGY !== 'undefined' ? RESOURCE_ENERGY : 'energy';
+    let storageEnergy = 0;
+    let terminalEnergy = 0;
+    if (room && room.storage && room.storage.store) storageEnergy = room.storage.store[key] || 0;
+    if (room && room.terminal && room.terminal.store) terminalEnergy = room.terminal.store[key] || 0;
+    // roomInSpawnRecovery already includes the spawn-reboot working set.
+    return {
+        spawnRecovery: !!(room && roomInSpawnRecovery(room)),
+        energyRecovery: !!energyRecovery,
+        energyCapacityAvailable: (room && room.energyCapacityAvailable) || 0,
+        energyAvailable: (room && room.energyAvailable) || 0,
+        storageEnergy: storageEnergy,
+        terminalEnergy: terminalEnergy,
+        liquid: storageEnergy + terminalEnergy,
+    };
+}
+
 function remoteCreepQueue(room) {
     if (typeof REMOTE_MINING !== 'undefined' && !REMOTE_MINING) return;
-    // Named 0-energy recovery does not replace the remote fleet. The
-    // 300-energy spawn cap below still hauls live miners while home rebuilds.
+    // Named energy recovery must not clear the remote fleet before the
+    // spawn-collapse path. That wipe removed the income the room needed
+    // to leave recovery. A room that can still pay keeps staffing. A real
+    // collapse only hauls miners already on a pad (E57s11 pads sat full
+    // when this whole queue was skipped).
+    let energyRecovery = false;
     try {
-        if (require('module.energyGovernor').roomInEnergyRecovery(room)) {
-            clearRoomRoleQueue(room.name, 'remoteHarvester');
-            clearRoomRoleQueue(room.name, 'remoteHauler');
-            clearRoomRoleQueue(room.name, 'reserver');
-            clearRoomRoleQueue(room.name, 'remoteBuilder');
-            return;
-        }
+        energyRecovery = !!require('module.energyGovernor').roomInEnergyRecovery(room);
     } catch (e) { /* governor optional */
     }
-    // Recovery still hauls live miners. Skipping the whole queue left
-    // E57s11 with remote pads full and rh0 while home rebuilt.
-    if (roomInSpawnRecovery(room)) {
+    if (remoteRecoveryPlan(roomRemoteRecoveryView(room, energyRecovery)) === 'haul') {
         if (!spawnState.throttleReady(spawnState.remoteTick, room.name, spawnState.REMOTE_INTERVAL)) return;
         if (lowPower.isOn(room)) {
             clearRoomRoleQueue(room.name, 'remoteHauler');
