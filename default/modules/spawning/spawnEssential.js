@@ -28,7 +28,7 @@ const {
     roomMissingUpgradePad,
     roomHasStableWorkingSet,
 } = require('bodyHelpers');
-const {isHubManagerSlotReady, recycleHubSlotIntruder} = require('spawnHub');
+const {isHubManagerSlotReady, recycleHubSlotIntruder, roomHaulerBurstCount} = require('spawnHub');
 const {relocateHubObserver} = require('planCore');
 const {warehouseAmount} = require('termKeep');
 const {readThreat, threatHolds} = require('module.threatDecay');
@@ -511,8 +511,14 @@ function essentialCreepQueue(room) {
                 numberNeeded: 1,
             });
         }
-        const haulerAmount = 1;
-        const priority = !getCreepCount(room, 'hauler') ? 1 : PRIORITIES.hauler;
+        // Steady state is one hauler. A second tender is queued only while
+        // the spawn bank is actually lagging, and the pending extra is
+        // dropped as soon as that hole closes so it does not hatch late.
+        clearRoomRoleQueue(room.name, 'hauler');
+        const haulerAmount = roomHaulerBurstCount(room);
+        const haveHauler = getCreepCount(room, 'hauler');
+        let priority = !haveHauler ? 1 : PRIORITIES.hauler;
+        if (haulerAmount > 1 && haveHauler) priority = PRIORITIES.hauler - 0.5;
         queueCreepIfNeeded({
             room, role: 'hauler', priority,
             numberNeeded: haulerAmount,
