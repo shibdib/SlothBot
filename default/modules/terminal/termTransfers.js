@@ -406,6 +406,21 @@ function inboundOf(roomName, resource) {
 
 function addTransfer(transfers, transfer) {
     if (transfer.amount < minSendAmount(transfer.resource)) return;
+    if (transfer.resource !== RESOURCE_ENERGY && transfer.resource !== RESOURCE_BATTERY && transfer.resource !== RESOURCE_OPS) {
+        const kind = transfer.kind;
+        const emergency = kind === 'urgent' || kind === 'pressure' || kind === 'rescue';
+        if (!emergency) {
+            const room = Game.rooms[transfer.from];
+            const energy = (room && room.terminal && room.terminal.store[RESOURCE_ENERGY]) || 0;
+            const fee = txCost(transfer.from, transfer.to, transfer.amount);
+            let allowed = true;
+            try {
+                allowed = require('termBudget').mineralFeeAllowed(energy, fee, {emergency: false});
+            } catch (e) { /* budget module optional */
+            }
+            if (!allowed) return;
+        }
+    }
     transfers.push(transfer);
     if (!inboundIndex) inboundIndex = Object.create(null);
     let bag = inboundIndex[transfer.to];

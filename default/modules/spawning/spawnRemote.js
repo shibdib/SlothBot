@@ -1365,6 +1365,10 @@ function shouldSkipRemoteUncached(room, remoteName) {
         }
     }
     if (Memory._cpuDrop && Memory._cpuDrop[remoteName] > Game.time) return true;
+    try {
+        if (require('remoteBudget').netHeld(remoteName)) return true;
+    } catch (e) { /* budget module optional */
+    }
     if (!INTEL[remoteName]) return true;
     // Neighbor stronghold or an Invader-owned controller. Spawn stays off;
     // the paper claim is kept for a stronghold and dropped for an owner.
@@ -1495,6 +1499,10 @@ function remoteCreepQueue(room) {
         const guarded = new Set();
         const queueGuard = (name) => {
             if (!name || guarded.has(name) || !isSkRoom(name)) return;
+            try {
+                if (require('remoteBudget').netHeld(name)) return;
+            } catch (e) { /* budget optional */
+            }
             if (!remoteMining.isAllowedSkRoom(room.name, name)) return;
             guarded.add(name);
             // Cores/towers stay blocked for a TTL — do not spawn the 4100.

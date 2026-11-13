@@ -552,7 +552,12 @@ function empireStock() {
             if (room.terminal) raw += room.terminal.store[RESOURCE_ENERGY] || 0;
         }
     }
-    const batteryEquiv = Math.floor((battery / 50) * 600 * 0.9);
+    let batteryYield = 10;
+    try {
+        batteryYield = require('module.energyGovernor').batteryUnpackYield();
+    } catch (e) { /* 10 */
+    }
+    const batteryEquiv = Math.floor(battery * batteryYield);
     return {raw, battery, total: raw + batteryEquiv};
 }
 

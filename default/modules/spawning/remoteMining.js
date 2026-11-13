@@ -1061,6 +1061,10 @@ function countColonyRemoteSources(colonyName, exceptRoom) {
     for (let i = 0; i < targets.length; i++) {
         if (exceptRoom && targets[i].room === exceptRoom) continue;
         if (remoteReservationPausesClaim(colonyName, targets[i].room)) continue;
+        try {
+            if (require('remoteBudget').netHeld(targets[i].room)) continue;
+        } catch (e) { /* budget optional */
+        }
         n++;
     }
     return n;
@@ -2251,6 +2255,10 @@ function countAssignedRemoteRooms(colonyName, exceptRoom) {
         const room = targets[i] && targets[i].room;
         if (!room || seen[room] || room === exceptRoom) continue;
         if (isSectorCenterRoomName(room)) continue;
+        try {
+            if (require('remoteBudget').netHeld(room)) continue;
+        } catch (e) { /* budget optional */
+        }
         seen[room] = true;
         n++;
     }

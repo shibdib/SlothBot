@@ -20,6 +20,9 @@
  * Room spend uses stepSpendGrade / stepDonate / stepWant / stepPack. Those
  * read liquid energy against the raw operating target, with an enter line
  * and a lower exit line. Battery-padded energyState does not feed them.
+ * Packing waits for 1.5× raw (always at 2×) and does not run while the
+ * governor is off. Unpacking starts near 0.8× raw, or during recovery.
+ * Spendable battery wealth uses the 10-energy unpack yield.
  */
 
 'use strict';
@@ -45,8 +48,12 @@ const SPEND_SWING = 15000;
 // raw target before a latched donate or request lets go.
 const BALANCE_BAND_FLOOR = 25000;
 const BALANCE_BAND_FRAC = 0.08;
-const PACK_ENTER_MULT = 1.10;
-const PACK_ALWAYS_MULT = 1.20;
+// Pack only once raw liquid is well above the operating target. The old
+// 1.10× / 1.20× band packed the cushion the room needs to ride a bad tick.
+const PACK_ENTER_MULT = 1.5;
+const PACK_EXIT_MULT = 1.35;
+const PACK_ALWAYS_MULT = 2.0;
+const UNPACK_MULT = 0.8;
 
 function batteryUnpackYield() {
     const energy = typeof RESOURCE_ENERGY !== 'undefined' ? RESOURCE_ENERGY : 'energy';
@@ -212,15 +219,41 @@ function stepWant(wasWanting, raw, target) {
 }
 
 /**
- * Battery packing from liquid energy. Enter at 1.10× the raw target, keep
- * going until raw is back at the target, and always pack at 1.20×.
+ * Battery packing from liquid energy. Enter at 1.5× the raw target, keep
+ * going until raw falls under 1.35×, and always pack at 2×. The caller
+ * still refuses to pack while the empire governor is off.
  */
 function stepPack(wasPacking, raw, target) {
     if (!(target > 0)) return false;
     const energy = raw || 0;
     if (energy >= target * PACK_ALWAYS_MULT) return true;
-    if (wasPacking) return energy > target;
+    if (wasPacking) return energy >= target * PACK_EXIT_MULT;
     return energy >= target * PACK_ENTER_MULT;
+}
+
+/** Governor off never packs, even when raw is past the enter line. */
+function packAllowed(govOn, wasPacking, raw, target) {
+    if (!govOn) return false;
+    return stepPack(wasPacking, raw, target);
+}
+
+/**
+ * Unpack when raw is under 0.8× the target, and while recovering until raw
+ * is back at the target. A room already unpacking keeps going until then,
+ * so one batch does not stop the job on the 0.8 line.
+ */
+function stepUnpack(wasUnpacking, raw, target, recovery) {
+    if (!(target > 0)) return !!recovery;
+    const energy = raw || 0;
+    if (recovery && energy < target) return true;
+    if (wasUnpacking) return energy < target;
+    return energy < target * UNPACK_MULT;
+}
+
+/** Spendable energy in a battery pile. Unpack yield, not the 0.9×12 pack haircut. */
+function batterySpendEnergy(count, yieldPer) {
+    const y = yieldPer > 0 ? yieldPer : batteryUnpackYield();
+    return Math.floor((count || 0) * y);
 }
 
 function feeCapFor(kind) {
@@ -462,7 +495,9 @@ module.exports = {
     BALANCE_BAND_FLOOR: BALANCE_BAND_FLOOR,
     BALANCE_BAND_FRAC: BALANCE_BAND_FRAC,
     PACK_ENTER_MULT: PACK_ENTER_MULT,
+    PACK_EXIT_MULT: PACK_EXIT_MULT,
     PACK_ALWAYS_MULT: PACK_ALWAYS_MULT,
+    UNPACK_MULT: UNPACK_MULT,
     spendDeadband: spendDeadband,
     gradeCuts: gradeCuts,
     stepSpendGrade: stepSpendGrade,
@@ -473,6 +508,9 @@ module.exports = {
     stepDonate: stepDonate,
     stepWant: stepWant,
     stepPack: stepPack,
+    packAllowed: packAllowed,
+    stepUnpack: stepUnpack,
+    batterySpendEnergy: batterySpendEnergy,
     empireTrend: empireTrend,
     discretionarySpendAllowed: discretionarySpendAllowed,
     view: view,

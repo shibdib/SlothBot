@@ -14,6 +14,7 @@ const {canEmpireSell} = require('termNetwork');
 const {
     recordMarketEnergyCost,
     canAffordSend,
+    mineralFeeAllowed,
     getCreditFloor,
     canAffordCredits,
     recordCreditSpend
@@ -118,6 +119,7 @@ Object.assign(TerminalControl.prototype, {
                 minProfit: ARB_MIN_PROFIT,
             });
             if (!lot || !canAffordSend(lot.energy)) continue;
+            if (!mineralFeeAllowed(energy, lot.energy)) continue;
 
             if (Game.market.deal(quote.ask.id, lot.amount, from) !== OK) continue;
             recordMarketEnergyCost(terminal.room.name, Math.ceil(lot.amount * buyFactor));
@@ -221,6 +223,7 @@ Object.assign(TerminalControl.prototype, {
 
             const sellTxCost = transactionCost(amount, bestNetBuy.roomName);
             if (!canAffordSend(sellTxCost)) continue;
+            if (!mineralFeeAllowed(terminal.store[RESOURCE_ENERGY] || 0, sellTxCost)) continue;
             if (Game.market.deal(bestNetBuy.id, amount, terminal.room.name) === OK) {
                 recordMarketEnergyCost(terminal.room.name, sellTxCost);
                 this.recordBankerDeal('sell', mineral, amount, bestNetBuy.price * amount);
@@ -268,7 +271,8 @@ Object.assign(TerminalControl.prototype, {
                 let transCost = transactionCost(buyAmount, bestDeal.roomName);
 
                 if (cost < Memory._banker.spendingAccount && transCost < terminal.store[RESOURCE_ENERGY]
-                    && canAffordSend(transCost) && canAffordCredits(cost, {allowNegativeTrend: true})) {
+                    && canAffordSend(transCost) && mineralFeeAllowed(terminal.store[RESOURCE_ENERGY] || 0, transCost)
+                    && canAffordCredits(cost, {allowNegativeTrend: true})) {
                     if (Game.market.deal(bestDeal.id, buyAmount, terminal.room.name) === OK) {
                         recordMarketEnergyCost(terminal.room.name, transCost);
                         recordCreditSpend(cost);

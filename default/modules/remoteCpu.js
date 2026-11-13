@@ -1,10 +1,11 @@
 /*
  * Per-remote CPU versus the energy it delivers.
  *
- * Creep CPU is the role time already measured around `new Role`. Spawn energy
- * is the body cost spread across CREEP_LIFE_TIME. Net energy is the tracker's
- * harvest rate minus that amortized spawn cost. Numbers stay on the heap and
- * are copied onto segment 30 as remotes.<room>.cpu / .energy / .energyPerCpu.
+ * Creep CPU is the role time already measured around `new Role`. Body energy
+ * is the cost spread across CREEP_LIFE_TIME, split into spawn (miner, reserver,
+ * builder), haul, and defense. Net energy is the tracker's harvest rate minus
+ * those three. The CPU rank still uses that same net. Numbers stay on the heap
+ * and are copied onto segment 30 as remotes.<room>.cpu / .energy / .energyPerCpu.
  *
  * A far remote is dropped only while the account is under CPU pressure, only
  * after its energy per CPU has stayed under REMOTE_CPU_DROP_RATIO of the
@@ -86,12 +87,23 @@ function noteRemoteCreepCpu(creep, spent) {
     b.tickCpu[room] = (b.tickCpu[room] || 0) + spent;
 }
 
+function costKind(memory) {
+    const role = memory && memory.role;
+    if (role === 'remoteHauler') return 'haul';
+    if (role === 'SKAttacker') return 'defense';
+    return 'spawn';
+}
+
+function emptyCost() {
+    return {spawn: 0, haul: 0, defense: 0};
+}
+
 function noteRemoteSpawn(memory, cost) {
     const room = remoteRoomOf(memory);
     if (!room || isOwnedRoom(room) || !(cost > 0)) return;
     const life = (typeof CREEP_LIFE_TIME === 'number' && CREEP_LIFE_TIME > 0) ? CREEP_LIFE_TIME : 1500;
     const now = (typeof Game !== 'undefined' && Game.time) || 0;
-    bag().spawns.push({r: room, per: cost / life, until: now + life});
+    bag().spawns.push({r: room, per: cost / life, until: now + life, k: costKind(memory)});
 }
 
 function roomRec(b, room) {
@@ -99,7 +111,7 @@ function roomRec(b, room) {
     if (!rec) {
         rec = b.rooms[room] = {
             buckets: [],
-            cur: {cpu: 0, spawn: 0, n: 0},
+            cur: {cpu: 0, spawn: 0, haul: 0, defense: 0, n: 0},
             badSince: 0,
             badSeen: 0,
         };
@@ -121,14 +133,21 @@ function closeBucket(room, rec) {
     const n = rec.cur.n || 1;
     const cpu = rec.cur.cpu / n;
     const spawn = rec.cur.spawn / n;
+    const haul = (rec.cur.haul || 0) / n;
+    const defense = (rec.cur.defense || 0) / n;
     const income = harvestRate(room);
+    const cost = spawn + haul + defense;
     rec.buckets.push({
         cpu: cpu,
-        energy: income == null ? null : income - spawn,
+        energy: income == null ? null : income - cost,
+        energyIn: income == null ? null : income,
+        spawn: spawn,
+        haul: haul,
+        defense: defense,
         n: n,
     });
     if (rec.buckets.length > WINDOW_BUCKETS) rec.buckets.shift();
-    rec.cur = {cpu: 0, spawn: 0, n: 0};
+    rec.cur = {cpu: 0, spawn: 0, haul: 0, defense: 0, n: 0};
 }
 
 function foldTick() {
@@ -152,7 +171,10 @@ function foldTick() {
         const s = spawns[i];
         if (!s || s.until <= now) continue;
         spawns[w++] = s;
-        spawnNow[s.r] = (spawnNow[s.r] || 0) + s.per;
+        let row = spawnNow[s.r];
+        if (!row) row = spawnNow[s.r] = emptyCost();
+        const kind = s.k === 'haul' || s.k === 'defense' ? s.k : 'spawn';
+        row[kind] += s.per;
     }
     spawns.length = w;
 
@@ -161,8 +183,11 @@ function foldTick() {
     for (const room in spawnNow) seen[room] = 1;
     for (const room in seen) {
         const rec = roomRec(b, room);
+        const cost = spawnNow[room];
         rec.cur.cpu += b.tickCpu[room] || 0;
-        rec.cur.spawn += spawnNow[room] || 0;
+        rec.cur.spawn += cost ? cost.spawn : 0;
+        rec.cur.haul = (rec.cur.haul || 0) + (cost ? cost.haul : 0);
+        rec.cur.defense = (rec.cur.defense || 0) + (cost ? cost.defense : 0);
         rec.cur.n++;
         if (rec.cur.n >= WINDOW_TICKS) closeBucket(room, rec);
     }
@@ -210,6 +235,10 @@ function windowStats(room) {
     let cpu = 0;
     let n = 0;
     let energy = 0;
+    let energyIn = 0;
+    let spawn = 0;
+    let haul = 0;
+    let defense = 0;
     let eN = 0;
     const buckets = rec.buckets;
     for (let i = 0; i < buckets.length; i++) {
@@ -218,6 +247,13 @@ function windowStats(room) {
         n += item.n;
         if (item.energy != null) {
             energy += item.energy * item.n;
+            const inn = item.energyIn != null
+                ? item.energyIn
+                : item.energy + (item.spawn || 0) + (item.haul || 0) + (item.defense || 0);
+            energyIn += inn * item.n;
+            spawn += (item.spawn || 0) * item.n;
+            haul += (item.haul || 0) * item.n;
+            defense += (item.defense || 0) * item.n;
             eN += item.n;
         }
     }
@@ -232,12 +268,24 @@ function windowStats(room) {
         room: room,
         cpu: cpuAvg,
         energy: energyAvg,
+        energyIn: eN ? energyIn / eN : 0,
+        spawn: eN ? spawn / eN : 0,
+        haul: eN ? haul / eN : 0,
+        defense: eN ? defense / eN : 0,
+        net: energyAvg,
         energyPerCpu: cpuAvg > 0.01 ? energyAvg / cpuAvg : 0,
         ticks: n,
         energyTicks: eN,
         badSince: rec.badSince || 0,
         badSeen: rec.badSeen || 0,
     };
+}
+
+function resetWindow(room) {
+    const rec = bag().rooms[room];
+    if (!rec) return;
+    rec.buckets = [];
+    rec.cur = {cpu: 0, spawn: 0, haul: 0, defense: 0, n: 0};
 }
 
 function statsFor(room) {
@@ -422,6 +470,8 @@ module.exports = {
     foldTick,
     statsFor,
     windowStats,
+    resetWindow,
+    costKind,
     remoteRoomOf,
     cpuUnderPressure,
     pickRemoteToDrop,

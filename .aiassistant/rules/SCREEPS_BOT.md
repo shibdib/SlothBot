@@ -372,6 +372,13 @@ expensive operations in frequently called code.
   the bucket was under 7000, and the share drops from 0.35 to 0.2. Exit-neighbor
   mines stay. `Memory._cpuDrop` and `room.memory.cpuOverage` are still the
   reactive backstop.
+- `Memory._netPark` — remote rooms parked for a negative net over the 1500-tick
+  sample (`{probe, reset}`). Net is harvest in minus spawn, haul, and defense.
+  A room comes back only when a later full sample is at or above 2 energy per
+  tick. Exit-neighbor mines are not parked. Source-keeper rooms are.
+- `Memory._commodityPause` — commodity rooms paused for a rising loss count or
+  a negative net return. They stay paused until losses are quiet and, when a
+  net is known, that net is at or above the same restore line.
 - Military CPU — `CPU_TASK_LIMITS.military` is 15% of `Game.cpu.limit` and is
   read by `militaryBudget`. A 25-tick average of the military phase and a cap
   of 16 `longbowSquad` creeps live on the heap (not Memory). Below bucket 7000,
@@ -1011,7 +1018,7 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   step in next tick (fatigue, and not through a wall or friendly rampart).
   A defender already off their rampart adds half a melee. That same number
   feeds the next-step gate and the group heal plan. A boosted attacker
-  across the room does not cause a retreat. `test/siege-tile-harness.js`,
+  across the room does not cause a retreat.   `test/siege-tile-harness.js`,
   `test/squad-attack-harness.js`.
 - **2026-11-12** — Winnable targets, fresh intel, distance, safe mode. A new
   room-denial is kept only when reserved heal covers tower damage (the
@@ -1046,6 +1053,19 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   one upgrader while the governor is off or CPU is tight. The GCL sink
   also needs that liquid average and a non-negative empire trend.
   `test/energy-governor-harness.js`, `test/gcl-sink-harness.js`.
+- **2026-11-13** — Energy phase 3. Remotes with a negative net over the
+  1500-tick sample (harvest in, minus spawn, haul, and defense) are parked
+  until a later sample clears 2 energy per tick. Exit-neighbor mines stay.
+  Source-keeper rooms and commodity teams do not: a rising loss count or a
+  negative net pauses the commodity op until the same hysteresis. Battery
+  packing waits for 1.5× raw energy (always at 2×) and does not run while
+  `Memory._energyGov` is off. Unpacking starts under 0.8× raw, or in recovery,
+  and continues until the raw target. Spendable battery wealth is the
+  10-energy unpack yield. Energy is bought when the governor is off or the
+  room is low or recovering, credits are above `BUY_ENERGY_CREDIT_BUFFER`,
+  and batteries cannot cover the gap. `SELL_ENERGY` stays off. Non-emergency
+  mineral deals and sends are skipped when the fee would leave the terminal
+  under `TERMINAL_ENERGY_BUFFER`. `test/energy-phase3-harness.js`.
 
 ---
 

@@ -5,7 +5,7 @@
  */
 
 const {hasRoomOrder, hasEmpireOrder, recordCreatedOrder, ordersFor} = require('termCache');
-const {recordMarketEnergyCost, canAffordSend} = require('termBudget');
+const {recordMarketEnergyCost, canAffordSend, mineralFeeAllowed} = require('termBudget');
 const {recordTransferEnergyCost, markTerminalsUsed, collectAllyTransferRequests} = require('termTransfers');
 const {getRoomKeepAmount, boostSet, warehouseAmount} = require('termKeep');
 const {fireSaleFloorRatio, pressureDepth} = require('termMarketMath');
@@ -212,6 +212,7 @@ Object.assign(TerminalControl.prototype, {
 
             const txCost = transactionCost(amount, best.roomName);
             if (!canAffordSend(txCost)) continue;
+            if (resource !== RESOURCE_ENERGY && !mineralFeeAllowed(energy, txCost)) continue;
             if (Game.market.deal(best.id, amount, from) !== OK) continue;
 
             recordMarketEnergyCost(terminal.room.name, txCost, {resource: resource, amount: amount, dir: 'sell'});
@@ -441,6 +442,8 @@ Object.assign(TerminalControl.prototype, {
             if (sellAmount * buyer.price < 5) return false;
             const txCost = Game.market.calcTransactionCost(sellAmount, terminal.pos.roomName, buyer.roomName);
             if (!canAffordSend(txCost, {emergency: true})) return false;
+            if (!fireSale && resourceType !== RESOURCE_ENERGY
+                && !mineralFeeAllowed(terminal.store[RESOURCE_ENERGY] || 0, txCost)) return false;
             if (Game.market.deal(buyer.id, sellAmount, terminal.pos.roomName) !== OK) return false;
             recordMarketEnergyCost(terminal.room.name, txCost, {resource: resourceType, amount: sellAmount, dir: 'sell'});
             const credits = buyer.price * sellAmount;

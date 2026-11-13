@@ -13,6 +13,8 @@ const {getEffectiveSupply} = require('termNetwork');
 const {
     recordMarketEnergyCost,
     canAffordSend,
+    wantsEnergyBuy,
+    mineralFeeAllowed,
     getCreditFloor,
     canAffordCredits,
     recordCreditSpend
@@ -143,8 +145,49 @@ function collectMilitaryBoostAllyRequests(roomName) {
     return rows;
 }
 
+function roomWantsMarketEnergy(terminal) {
+    const room = terminal && terminal.room;
+    if (!room || typeof Game === 'undefined') return false;
+    let govOff = true;
+    let unpack = 10;
+    try {
+        const gov = require('module.energyGovernor');
+        govOff = !gov.discretionarySpendAllowed();
+        unpack = gov.batteryUnpackYield();
+    } catch (e) { /* fail toward buying when the governor cannot be read */
+    }
+    let raw = 0;
+    let target = 0;
+    let grade = 2;
+    try {
+        const spend = require('spawnFlow').liquidSpend(room);
+        raw = spend.raw || 0;
+        target = spend.target || 0;
+        grade = spend.grade;
+    } catch (e) { /* no liquid view */
+    }
+    return wantsEnergyBuy({
+        buy: typeof BUY_ENERGY === 'undefined' ? true : !!BUY_ENERGY,
+        credits: (Game.market && Game.market.credits) || 0,
+        buffer: typeof BUY_ENERGY_CREDIT_BUFFER !== 'undefined' ? BUY_ENERGY_CREDIT_BUFFER : 500000,
+        raw: raw,
+        target: target,
+        batteries: warehouseAmount(room, RESOURCE_BATTERY) || 0,
+        unpackYield: unpack,
+        govOff: govOff,
+        recovery: grade <= 0,
+        lowLiquid: typeof grade === 'number' && grade <= 1,
+        liquidGrade: grade,
+    });
+}
+
 function hubStockEnergy(room) {
-    const batteryEquiv = Math.floor((warehouseAmount(room, RESOURCE_BATTERY) / 50) * 600 * 0.9);
+    let yieldPer = 10;
+    try {
+        yieldPer = require('module.energyGovernor').batteryUnpackYield();
+    } catch (e) { /* 10 */
+    }
+    const batteryEquiv = Math.floor((warehouseAmount(room, RESOURCE_BATTERY) || 0) * yieldPer);
     return warehouseAmount(room, RESOURCE_ENERGY) + batteryEquiv;
 }
 
@@ -306,6 +349,7 @@ Object.assign(TerminalControl.prototype, {
                 if (buyAmount >= 100 && canAffordCredits(dealCost, {emergency: extreme})) {
                     const txCost = Game.market.calcTransactionCost(buyAmount, terminal.room.name, sellOrder.roomName);
                     if (!canAffordSend(txCost)) continue;
+                    if (!mineralFeeAllowed(terminal.store[RESOURCE_ENERGY] || 0, txCost, {emergency: !!extreme})) continue;
                     if (Game.market.deal(sellOrder.id, buyAmount, terminal.room.name) === OK) {
                         recordMarketEnergyCost(terminal.room.name, txCost, {resource: mineral, amount: buyAmount, dir: 'buy'});
                         recordCreditSpend(dealCost);
@@ -318,9 +362,10 @@ Object.assign(TerminalControl.prototype, {
             }
         }
 
-        // CRIT only. LOW rooms unpack batteries / take empire energy instead of locking credits.
-        if (BUY_ENERGY && !terminal.room.energyState && Game.market.credits > BUY_ENERGY_CREDIT_BUFFER
-            && warehouseAmount(terminal.room, RESOURCE_BATTERY) < FactoryControl.batteryBatchCost()) {
+        // Governor off, or this room is low / recovering. Do not wait for
+        // energyState 0: batteries can hold that grade at 1 while raw is short.
+        // Batteries that cover the raw gap at unpack yield skip the buy.
+        if (roomWantsMarketEnergy(terminal)) {
             const energyHist = latestMarketHistory(RESOURCE_ENERGY);
             const histAvg = parseFloat(energyHist.median) || parseFloat(energyHist.avg) || 1;
             const currentEnergyBuyOrders = ordersFor(RESOURCE_ENERGY, ORDER_BUY, true).filter(o => o.remainingAmount >= 500);
