@@ -7,7 +7,7 @@
  * These helpers remain for console / wipe recovery.
  */
 
-const {ensurePlan, getPlan, pushFailure, FailureCodes, packTiles} = require('planDoc');
+const {ensurePlan, getPlan, pushFailure, FailureCodes, packTiles, getPlanMode} = require('planDoc');
 const siteBudget = require('planSiteBudget');
 const {isPlannerShadow} = require('planFlag');
 const {hasSpawnOrSpawnSite} = require('planActors');
@@ -38,7 +38,7 @@ const {
     isHubRelativeExtensionParity,
 } = geom;
 
-const {bunkerTemplate} = require('planTemplates');
+const {bunkerTemplate, fastfillExtensionTiles} = require('planTemplates');
 const {invalidateRampartSpots} = require('planGeomRamparts');
 const {recalculateRampartsForRoom} = require('planRamparts');
 const {
@@ -673,9 +673,35 @@ function getBunkerExtensionTiles(room) {
  *   access: *|null
  * }}
  */
+function fastfillTileOpen(room, x, y) {
+    if (x < 1 || x > 48 || y < 1 || y > 48) return false;
+    const terrain = Game.map.getRoomTerrain(room.name);
+    if (terrain.get(x, y) === TERRAIN_MASK_WALL) return false;
+    return true;
+}
+
 function computeExtensionPlan(room) {
     const deficit = getExtensionDeficit(room);
-    const mode = room.memory.dynamicLayout ? 'dynamic' : 'bunker';
+    const mode = getPlanMode(room);
+
+    if (mode === 'fastfill') {
+        const hub = room.hub || (() => {
+            try {
+                return require('planDoc').getHub(room);
+            } catch (e) {
+                return null;
+            }
+        })();
+        const extensions = hub ? fastfillExtensionTiles(hub.x, hub.y, (x, y) => fastfillTileOpen(room, x, y)) : [];
+        return {
+            mode,
+            extensions,
+            corridors: [],
+            fallback: [],
+            deficit,
+            access: null,
+        };
+    }
 
     if (mode === 'dynamic') {
         const extensions = getExtensionPositions(room) || [];
@@ -1118,7 +1144,10 @@ function placeExtensions(room, options) {
     let placed = 0;
     let method;
 
-    if (plan.mode === 'dynamic') {
+    if (plan.mode === 'fastfill') {
+        placed = placeFromCandidates(room, plan.extensions, limit);
+        method = placed ? 'fastfill' : undefined;
+    } else if (plan.mode === 'dynamic') {
         placed = placeFromCandidates(room, plan.extensions, limit);
         method = placed ? 'dynamic' : undefined;
         // Only flood when the connectivity plan is empty. Occupied plan tiles
@@ -1142,7 +1171,7 @@ function placeExtensions(room, options) {
         }
     }
 
-    if (!placed && deficit > 0 && placed < limit) {
+    if (!placed && deficit > 0 && placed < limit && plan.mode !== 'fastfill') {
         if (!(plan.mode === 'dynamic' && plan.extensions.length)) {
             const spawnFallback = findSpawnAdjacentExtensionCandidates(room);
             const more = placeFromCandidates(room, spawnFallback, limit);

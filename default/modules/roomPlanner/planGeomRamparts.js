@@ -28,7 +28,14 @@ const {
     plannerShouldStop
 } = require('planState');
 
-const {bunkerTemplate, coreTemplate, labTemplate} = require('planTemplates');
+const {
+    bunkerTemplate,
+    coreTemplate,
+    labTemplate,
+    roomLayoutMode,
+    fastfillProtectSeeds,
+    stampForRoom,
+} = require('planTemplates');
 const mincut = require('util.minCut');
 
 const {
@@ -479,19 +486,35 @@ function collectProtectSeeds(room, layout) {
     if (!hub) return seeds;
     addSeed(seeds, seen, hub.x, hub.y);
 
-    const tmpl = layout || (room.memory.dynamicLayout ? coreTemplate : bunkerTemplate);
-    if (tmpl) {
-        for (let i = 0; i < tmpl.length; i++) {
-            const structure = tmpl[i];
-            if (!structure || structure.structureType === STRUCTURE_ROAD) continue;
-            const pos = structure.pos || [];
-            for (let j = 0; j < pos.length; j++) {
-                addSeed(seeds, seen, hub.x + pos[j].x, hub.y + pos[j].y);
+    if (roomLayoutMode(room) === 'fastfill') {
+        const footprint = fastfillProtectSeeds(hub.x, hub.y);
+        for (let i = 0; i < footprint.length; i++) {
+            addSeed(seeds, seen, footprint[i].x, footprint[i].y);
+        }
+        try {
+            const packed = require('planDoc').getLayerPacked(room, 'extensions');
+            if (packed && packed.length) {
+                for (let i = 0; i < packed.length; i++) {
+                    const n = packed[i];
+                    addSeed(seeds, seen, n % 50, Math.floor(n / 50));
+                }
+            }
+        } catch (e) { /* plan doc optional */
+        }
+    } else {
+        const tmpl = layout || (room.memory.dynamicLayout ? coreTemplate : bunkerTemplate);
+        if (tmpl) {
+            for (let i = 0; i < tmpl.length; i++) {
+                const structure = tmpl[i];
+                if (!structure || structure.structureType === STRUCTURE_ROAD) continue;
+                const pos = structure.pos || [];
+                for (let j = 0; j < pos.length; j++) {
+                    addSeed(seeds, seen, hub.x + pos[j].x, hub.y + pos[j].y);
+                }
             }
         }
+        addDynamicExtensionSeeds(room, seeds, seen);
     }
-
-    addDynamicExtensionSeeds(room, seeds, seen);
 
     const labHub = resolveLabHubXY(room);
     if (labHub && labTemplate) {
@@ -539,7 +562,8 @@ function hashProtectSeeds(seeds) {
 
 function protectSeedFingerprint(room, layout) {
     if (!room) return '';
-    const kind = room.memory && room.memory.dynamicLayout ? 'd' : 'b';
+    const layoutMode = roomLayoutMode(room);
+    const kind = layoutMode === 'fastfill' ? 'f' : (layoutMode === 'dynamic' ? 'd' : 'b');
     if (room._protectFpTick === Game.time && room._protectFpKind === kind && room._protectFp) {
         return room._protectFp;
     }
@@ -1777,7 +1801,7 @@ function initializeRampartSpots(room, layout, count) {
         log.w(`${room.name} rampart init skipped: no hub`);
         return count ? 0 : undefined;
     }
-    const tmpl = layout || (room.memory.dynamicLayout ? coreTemplate : bunkerTemplate);
+    const tmpl = layout || stampForRoom(room);
     try {
         const result = computeFloodfillPerimeter(room, tmpl);
         if (result && result.aborted) {

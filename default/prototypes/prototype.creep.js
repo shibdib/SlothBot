@@ -48,7 +48,7 @@ const {
     barrierHitsTarget,
 } = require('spawnFlow');
 const {isOptionalSiegeBoost} = require('bodySiegeBoosts');
-const {hasLiveHubManager, haulerEnergyStructures} = require('spawnHub');
+const {hasLiveHubManager, haulerEnergyStructures, stepExtensionFill} = require('spawnHub');
 const {noteIdle, expireIdle, clearIdle, noteRecycling} = require('idleReuse');
 
 const exitTileCache = {};
@@ -1356,6 +1356,55 @@ Creep.prototype.locateEnergy = function (room = this.room) {
     return false;
 };
 
+function haulerFillStore(creep) {
+    if (typeof global.creepHeap === 'function') return global.creepHeap(creep.name);
+    return creep.memory;
+}
+
+function extensionFillOrigin(creep) {
+    const pos = creep.pos;
+    if (pos && pos.x != null && pos.y != null) return pos;
+    const hub = creep.room && creep.room.hub;
+    if (hub && hub.x != null && hub.y != null) return hub;
+    return null;
+}
+
+function noteStaleFill(creep, structure) {
+    if (!creep || !structure) return;
+    const type = structure.structureType;
+    if (type !== STRUCTURE_SPAWN && type !== STRUCTURE_EXTENSION) return;
+    creep._fillSkip = structure.id;
+}
+
+function clearExtensionFill(creep) {
+    const store = haulerFillStore(creep);
+    if (store && store.fillQ && store.fillQ.length) store.fillQ = [];
+}
+
+function extensionFillTarget(creep, targets) {
+    const store = haulerFillStore(creep);
+    const group = creep.memory && creep.memory.haulerGroup != null ? creep.memory.haulerGroup : -1;
+    let queue = store.fillG === group && store.fillQ ? store.fillQ : [];
+    let open = targets;
+    if (creep._fillSkip) {
+        const skip = creep._fillSkip;
+        const trimmed = [];
+        for (let i = 0; i < queue.length; i++) {
+            if (queue[i] !== skip) trimmed.push(queue[i]);
+        }
+        queue = trimmed;
+        open = [];
+        for (let i = 0; i < targets.length; i++) {
+            const s = targets[i];
+            if (s && s.id !== skip) open.push(s);
+        }
+    }
+    const stepped = stepExtensionFill(extensionFillOrigin(creep), open, queue);
+    store.fillQ = stepped.queue;
+    store.fillG = group;
+    return stepped.target;
+}
+
 Creep.prototype.haulerDelivery = function () {
     // A tower under the fill line beats a destination we already started
     // walking toward. Otherwise a storage dump keeps the load while towers drain.
@@ -1397,9 +1446,11 @@ Creep.prototype.haulerDelivery = function () {
                     return true;
                 } else if (result === ERR_FULL) {
                     delete this.memory.storageDestination;
+                    noteStaleFill(this, storageItem);
                 }
             }
         } else {
+            noteStaleFill(this, storageItem);
             delete this.memory.storageDestination;
             clearShibMove(this);
         }
@@ -1473,11 +1524,15 @@ Creep.prototype.haulerDelivery = function () {
         } else {
             delete this.memory.haulerGroup;
         }
-        const spawnTarget = closestByRange(this.pos, targets);
+        // Nearest-next pocket, cached on the creep. A low tower already
+        // claimed the load above. Labs and the controller pad stay below.
+        const spawnTarget = extensionFillTarget(this, targets);
         if (spawnTarget) {
             this.memory.storageDestination = spawnTarget.id;
             return true;
         }
+    } else {
+        clearExtensionFill(this);
     }
 
     const hubLink = Game.getObjectById(this.room.memory.hubLink);
@@ -2929,6 +2984,7 @@ const ROLE_NAME_PREFIX = {
     waller: 'wal',
     defender: 'def',
     hubManager: 'hub',
+    fastFiller: 'ffl',
     labTech: 'lab',
     mineralHarvester: 'min',
     cleaner: 'cle',

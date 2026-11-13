@@ -11,7 +11,7 @@
  * Implementation lives here (no longer a re-export shim of planRoads).
  */
 
-const {bunkerTemplate, labRoadTemplate} = require('planTemplates');
+const {bunkerTemplate, labRoadTemplate, stampForRoom, roomLayoutMode} = require('planTemplates');
 const {ensurePlan, getPlan, packTiles, unpackTiles, getLabHub, getHub} = require('planDoc');
 const {
     setRoadsBuiltFlag,
@@ -407,10 +407,12 @@ function getRoadOrigin(room) {
 function getLayoutRoadTiles(room) {
     const tiles = new Set();
     if (ownedRoadNetIsSpineOnly(room)) return tiles;
-    if (!room.hub || room.memory.dynamicLayout) return tiles;
+    const mode = roomLayoutMode(room);
+    if (!room.hub || mode === 'dynamic') return tiles;
     const terrain = Game.map.getRoomTerrain(room.name);
+    const tmpl = mode === 'fastfill' ? stampForRoom(room) : bunkerTemplate;
 
-    for (const entry of bunkerTemplate) {
+    for (const entry of tmpl) {
         if (entry.structureType !== STRUCTURE_ROAD) continue;
         for (const offset of entry.pos) {
             const x = room.hub.x + offset.x;

@@ -28,12 +28,44 @@ const {
     roomMissingUpgradePad,
     roomHasStableWorkingSet,
 } = require('bodyHelpers');
-const {isHubManagerSlotReady, recycleHubSlotIntruder} = require('spawnHub');
+const {isHubManagerSlotReady, recycleHubSlotIntruder, roomHaulerBurstCount} = require('spawnHub');
 const {relocateHubObserver} = require('planCore');
 const {warehouseAmount} = require('termKeep');
 const {readThreat, threatHolds} = require('module.threatDecay');
 
 const SECOND_WALLER_WORK = 30;
+
+function queueFastFillers(room, spawnReboot, recovery) {
+    if (!room) return;
+    let quota = 0;
+    let seats = null;
+    try {
+        const plan = room.memory && room.memory.plan;
+        if (plan && plan.mode === 'fastfill' && !spawnReboot && !recovery) {
+            const templates = require('planTemplates');
+            const level = (room.controller && room.controller.level) || 0;
+            quota = templates.fastfillFillerQuota(level);
+            seats = templates.fastfillSeatsFromRoom(room);
+        }
+    } catch (e) {
+        quota = 0;
+    }
+    clearRoomRoleQueue(room.name, 'fastFiller');
+    if (!quota || !seats || !seats.length) return;
+    const n = Math.min(quota, seats.length);
+    for (let i = 0; i < n; i++) {
+        const seat = seats[i];
+        if (!seat || seat.x == null || seat.y == null) continue;
+        queueCreepIfNeeded({
+            room,
+            role: 'fastFiller',
+            priority: PRIORITIES.fastFiller,
+            numberNeeded: 1,
+            assignment: seat.x + ',' + seat.y,
+            other: {seatX: seat.x, seatY: seat.y},
+        });
+    }
+}
 const DEFENDER_MAX = 6;
 const PLAYER_HOSTILE_PARTS = [ATTACK, RANGED_ATTACK, WORK, CLAIM];
 // Same lead as defense.js safeModeManager. Enough ticks to form a real wave.
@@ -511,14 +543,21 @@ function essentialCreepQueue(room) {
                 numberNeeded: 1,
             });
         }
-        const haulerAmount = 1;
-        const priority = !getCreepCount(room, 'hauler') ? 1 : PRIORITIES.hauler;
+        // Steady state is one hauler. A second tender is queued only while
+        // the spawn bank is actually lagging, and the pending extra is
+        // dropped as soon as that hole closes so it does not hatch late.
+        clearRoomRoleQueue(room.name, 'hauler');
+        const haulerAmount = roomHaulerBurstCount(room);
+        const haveHauler = getCreepCount(room, 'hauler');
+        let priority = !haveHauler ? 1 : PRIORITIES.hauler;
+        if (haulerAmount > 1 && haveHauler) priority = PRIORITIES.hauler - 0.5;
         queueCreepIfNeeded({
             room, role: 'hauler', priority,
             numberNeeded: haulerAmount,
             rebootCondition: spawnReboot || recovery
         });
     }
+    queueFastFillers(room, spawnReboot, recovery);
     mark('ha', tHa);
 
     const tSh = Game.cpu.getUsed();

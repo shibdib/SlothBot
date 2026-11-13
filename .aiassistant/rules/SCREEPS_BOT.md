@@ -296,7 +296,8 @@ expensive operations in frequently called code.
   the operating grade and flow spare is positive, so the first 5k rescue
   does not clear it. While on: unpack batteries, request a terminal
   rescue, do not pack, do not spawn remotes, do not spawn non-essential
-  military, and the upgrader is the 1-WORK downgrade drip. Segment 30
+  military, the upgrader is the 1-WORK downgrade drip, and the room does
+  not hire the burst extension hauler. Segment 30
   counts the rooms at `empire.energyRecovery` and `rooms.<R>.energyRecovery`.
 - `room.memory.lowPower` — `1` while an RCL 8 room's storage and terminal are both near
   capacity. Enter: storage free under 100k and terminal free under 50k, energy at the
@@ -347,10 +348,23 @@ expensive operations in frequently called code.
   `trade.*`, `allies.*`, `requests.*`, `market.book` /
   `dealsToday` / `prices` (cached history). Player and resource keys sanitized to `[A-Za-z0-9_]`.
   Lifetime trade totals live in `Memory._grafana` (last transactionId + counters).
+  Zero mineral and role counts are omitted, and `market.book` keeps the 12
+  largest orders per side, so 25 rooms plus remotes, combat targets, and trade
+  stay under the 99KB segment. `rooms.<R>.labs` adds `reaction` (string),
+  `boosts` (compound counts), and `deficit`. `empire.boostsMissing` /
+  `boostsShort` count the eight critical T3 boosts at zero and under 1000.
+  `rooms.<R>.factory` adds `product` (string), `cooldown`, and `state`
+  (0 idle, 1 cooldown, 2 ready). `rooms.<R>.nuker` is
+  `{ready, ghodium, energy, cooldown}` and `rooms.<R>.powerSpawn` is
+  `{power, energy, processing}`. `events.creepsLostByRole` /
+  `creepsLostByRoom` and `rooms.<R>.creepsLost` cover the stats window and
+  reset with it.
 - Segment 31 — JSON array of terminal transfers since the last stats write (`GRAFANA_TRANSFER_SEGMENT`, default 31).
   Newest 200 from
-  `Game.market.incomingTransactions` / `outgoingTransactions`. Each entry:
-  `{t, dir:"in"|"out", player, resource, amount, from, to, order:0|1, desc}`.
+  `Game.market.incomingTransactions` / `outgoingTransactions`, also capped at 100KB.
+  Each entry:
+  `{t, dir:"in"|"out", player, resource, amount, from, to, order:0|1, desc, fee}`.
+  `fee` is the terminal energy from `Game.market.calcTransactionCost` (or `tx.fee` when the row already has it).
   Same tick and transactionId cursors as the segment 30 trade totals.
 - Segment 32 — compact health JSON (`module.monitor.js`, `v` always `"m32"`), written from
   `module.grafana.publishMonitor` on the segment 30 tick. `segments.pinActive()` keeps it
@@ -371,6 +385,11 @@ expensive operations in frequently called code.
   `failN` (last body-generation reason, e.g. `no heal boost in E37S16`),
   `abort` (`losses`, `stall`, or `body` once the op is dropped or downgraded). Death
   lists and idle counts are dropped before room health if the JSON would pass 9KB.
+  `emp` is the empire snapshot: `raw` (storage+terminal energy), `bat`, `gov`
+  (`1` while `Memory._energyGov` is on, or `.on` when that flag is an object),
+  `trend` when the tracker has one, `rec` (rooms in `Memory._energyRecovery`,
+  via `energyGovernor.recoveryCount` when that module is loaded), `t3` (non-zero critical boosts, rounded),
+  `ops`, and `bh` (boost hold). Dropped only for the emergency stub.
 - `Memory._slog` — the same siege rows, so a global reset does not wipe the last
   reason. Updated when the reason, a wave, a launch, an arrival, or a death
   changes, and on the segment 32 write. Idle ticks and damage stay on the heap
@@ -451,7 +470,16 @@ expensive operations in frequently called code.
   tower duo/quad and stops at four waves.
 - `creep.memory._ec` / `_eb` — body energy and the tick it was spawned. On
   death the unlived share is an `attrition` energy expense. Omitted when the
-  cost is 0.
+  cost is 0. `_eb` also picks the newer colony hauler when two are alive.
+- `creep.memory.tender` — `1` on that newer hauler while it is the burst
+  body refilling a drained spawn bank. Cleared when it is the only hauler.
+  Once the bank is no longer lagging, that body recycles. A renew does not
+  swap which one leaves, because the age is `_eb`.
+- Creep heap `fillQ` / `fillG` — ordered structure ids for the extension
+  pocket a hauler is filling, and the left/right group stamp. The head is
+  dropped when it is full, gone, or covered by the hub manager. A global
+  reset rebuilds the pocket. Those keys land on creep memory only when the
+  creep heap is missing.
 - `INTEL[room].safeModeCooldown` — absolute tick when that controller can safe
   mode again. `storageEnergy` / `terminalEnergy` are 0 when the structure is
   empty; the key is omitted when the structure is absent.
@@ -1097,6 +1125,14 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   and batteries cannot cover the gap. `SELL_ENERGY` stays off. Non-emergency
   mineral deals and sends are skipped when the fee would leave the terminal
   under `TERMINAL_ENERGY_BUFFER`. `test/energy-phase3-harness.js`.
+- **2026-11-13** — Fastfill layout for new claims only. A fresh room with no plan hub,
+  no `bunkerHub` / `dynamicLayout`, and no storage, terminal, or spawns may
+  stamp `plan.mode = 'fastfill'`: four non-road sitter seats, a container/link
+  battery in range 1, and up to 60 extensions. `remigratePlan` keeps an
+  existing bunker or dynamic mode and does not invent fastfill. Stationary
+  `fastFiller` creeps (1 MOVE) stand on `plan.anchors.seats`. Haulers skip
+  extensions those seats already cover. If the footprint hits a wall, the
+  room falls back to bunker, then dynamic.
 - **2026-11-13** — Labs phase 1. Launch rooms export combat T3 above two
   waves (plus a live boost reservation) instead of locking it behind the
   50k–100k keep. A fresh siege hold can still send below that stock. Lab
@@ -1119,6 +1155,24 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   the on-band). `warBudget` charges this tick's attrition write-off and
   puts the window average back, so a death is not a 50-tick total.
   `test/energy-recovery-harness.js`.
+- **2026-11-13** — Telemetry. Segment 32 `emp` carries empire raw energy,
+  batteries, the governor, recovery rooms, critical T3, active ops, and the
+  boost hold, and is kept until the emergency trim. Segment 30 drops zero
+  minerals, roles, and empty spend rows and caps the order book before
+  shrink. Rooms report the lab reaction, boost deficit, factory product,
+  nuker, and power spawn. Creep deaths in the stats window split by role
+  and room. Segment 31 rows include the terminal energy fee.
+  `test/telemetry-harness.js`.
+- **2026-11-13** — Hauler extension fill. A mature room with storage keeps
+  one hauler. A second, short-lived tender spawns only while the spawn
+  bank is at or under 60% and at least 1000 energy short, and the room is
+  not in `Memory._energyRecovery`, spawn recovery, or low power. The newer
+  body (`creep.memory._eb`) recycles once that hole closes. Hungry spawns
+  and extensions are a nearest-next pocket on the creep heap (`fillQ`),
+  so a hauler drains a local cluster instead of re-picking a global
+  closest after each transfer. Hub-covered tiles stay with the hub
+  manager. Towers, then that pocket, then labs and pads. Room stamps are
+  unchanged. `test/hauler-fill-harness.js`.
 
 ---
 

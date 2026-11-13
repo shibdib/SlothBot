@@ -82,9 +82,37 @@ function spawnDirectionsForRole(spawn, room, role) {
  * A hauler walking those tiles spends a path on work the manager does in place.
  * Pure: tests pass the hub tile and whether the manager is standing on it.
  */
-function filterStructuresCoveredByHub(structures, hub, managerOnHub) {
+function seatCoversStructure(structure, seats) {
+    if (!seats || !seats.length || !structure || !structure.pos) return false;
+    const type = structure.structureType;
+    // Only the tiles a stationary filler actually fills. Containers, links,
+    // and storage stay on the hauler list so energy is dropped at the buffer.
+    if (type !== STRUCTURE_EXTENSION && type !== STRUCTURE_SPAWN) return false;
+    const x = structure.pos.x;
+    const y = structure.pos.y;
+    for (let i = 0; i < seats.length; i++) {
+        const seat = seats[i];
+        if (!seat || seat.x == null || seat.y == null) continue;
+        if (Math.abs(x - seat.x) <= 1 && Math.abs(y - seat.y) <= 1) return true;
+    }
+    return false;
+}
+
+function fastfillSeatsForHaul(room) {
+    if (!room || !room.memory || !room.memory.plan || room.memory.plan.mode !== 'fastfill') return null;
+    try {
+        return require('planTemplates').fastfillSeatsFromRoom(room);
+    } catch (e) {
+        const stored = room.memory.plan.anchors && room.memory.plan.anchors.seats;
+        return stored && stored.length ? stored : null;
+    }
+}
+
+function filterStructuresCoveredByHub(structures, hub, managerOnHub, seats) {
     if (!structures || !structures.length) return [];
-    if (!managerOnHub || !hub || hub.x == null || hub.y == null) return structures;
+    const hubOn = !!(managerOnHub && hub && hub.x != null && hub.y != null);
+    const seatList = seats && seats.length ? seats : null;
+    if (!hubOn && !seatList) return structures;
     const out = [];
     for (let i = 0; i < structures.length; i++) {
         const s = structures[i];
@@ -92,7 +120,8 @@ function filterStructuresCoveredByHub(structures, hub, managerOnHub) {
             out.push(s);
             continue;
         }
-        if (Math.abs(s.pos.x - hub.x) <= 1 && Math.abs(s.pos.y - hub.y) <= 1) continue;
+        if (hubOn && Math.abs(s.pos.x - hub.x) <= 1 && Math.abs(s.pos.y - hub.y) <= 1) continue;
+        if (seatCoversStructure(s, seatList)) continue;
         out.push(s);
     }
     return out;
@@ -126,7 +155,198 @@ function hubManagerOnHub(room) {
 }
 
 function haulerEnergyStructures(room, structures) {
-    return filterStructuresCoveredByHub(structures, room && room.hub, hubManagerOnHub(room));
+    return filterStructuresCoveredByHub(
+        structures,
+        room && room.hub,
+        hubManagerOnHub(room),
+        fastfillSeatsForHaul(room)
+    );
+}
+
+// A second hauler is a burst, not a staffing level. Idle rooms stay at one
+// body. The hole has to be most of a mature spawn bank (about 60% empty and
+// at least one fat load) before the extra CPU is worth it.
+const HAULER_BURST_MIN_LEVEL = 6;
+const HAULER_BURST_MIN_CAPACITY = 2000;
+const HAULER_BURST_DEFICIT = 1000;
+const HAULER_BURST_RATIO = 0.6;
+// Nearest-next pocket. Extensions in a bunker row are 1–2 tiles apart.
+// A longer step is a different cluster, filled on a later pass.
+const FILL_CLUSTER_GAP = 2;
+const FILL_QUEUE_LIMIT = 8;
+
+function chebyshev(a, b) {
+    return Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
+}
+
+/**
+ * 1 in steady state, 2 while a mature room's spawn bank is actually lagging.
+ * `energyRecovery` is Memory._energyRecovery (named 0-energy latch).
+ * `recovery` is the collapsed spawn-reboot working set. Neither hires a
+ * second body, and a full room (low power) keeps the single hauler.
+ */
+function haulerBurstCount(signals) {
+    const s = signals || {};
+    if (!s.hasStorage) return 1;
+    if ((s.level || 0) < HAULER_BURST_MIN_LEVEL) return 1;
+    if (s.recovery || s.energyRecovery || s.starved || s.lowPower) return 1;
+    const cap = s.energyCapacityAvailable || 0;
+    const avail = s.energyAvailable || 0;
+    if (cap < HAULER_BURST_MIN_CAPACITY) return 1;
+    if (avail >= cap) return 1;
+    if ((cap - avail) < HAULER_BURST_DEFICIT) return 1;
+    // avail/cap > 0.6. Integers, so the line does not flicker on a float.
+    if (avail * 5 > cap * 3) return 1;
+    return 2;
+}
+
+function roomHaulerBurstCount(room) {
+    if (!room) return 1;
+    // Same rule as the recovery latch: do not freeze the answer before flow
+    // spare exists, or a tick that starts at zero spare misses the exit.
+    if (typeof Game !== 'undefined' && room.energyInfo
+        && room._haulerBurstTick === Game.time && room._haulerBurst != null) {
+        return room._haulerBurst;
+    }
+    let energyRecovery = false;
+    try {
+        energyRecovery = !!require('module.energyGovernor').roomInEnergyRecovery(room);
+    } catch (e) { /* governor optional */
+    }
+    let recovery = false;
+    try {
+        recovery = !!require('bodyHelpers').roomInSpawnRecovery(room);
+    } catch (e) { /* optional */
+    }
+    let lowPower = false;
+    try {
+        lowPower = !!require('module.lowPower').isOn(room);
+    } catch (e) { /* optional */
+    }
+    const level = (room.controller && room.controller.level) || room.level || 0;
+    const count = haulerBurstCount({
+        hasStorage: !!room.storage,
+        level: level,
+        energyAvailable: room.energyAvailable || 0,
+        energyCapacityAvailable: room.energyCapacityAvailable || 0,
+        recovery: recovery,
+        energyRecovery: energyRecovery,
+        lowPower: lowPower,
+    });
+    if (typeof Game !== 'undefined' && room.energyInfo) {
+        room._haulerBurstTick = Game.time;
+        room._haulerBurst = count;
+    }
+    return count;
+}
+
+/**
+ * Nearest-next tour of one extension pocket.
+ * The first step may be far (walk to the pocket). Later steps stop when the
+ * next hungry structure is outside FILL_CLUSTER_GAP, so the hauler does not
+ * cross the room between transfers. Hub-covered tiles are not this function's
+ * job; filter those first.
+ */
+function orderExtensionFill(origin, structures, limit) {
+    if (!origin || origin.x == null || origin.y == null) return [];
+    const cap = limit > 0 ? limit : FILL_QUEUE_LIMIT;
+    const left = [];
+    const list = structures || [];
+    for (let i = 0; i < list.length; i++) {
+        const s = list[i];
+        if (!s || !s.id || !s.pos || s.pos.x == null || s.pos.y == null) continue;
+        left.push(s);
+    }
+    const order = [];
+    let pos = origin;
+    while (left.length && order.length < cap) {
+        let best = 0;
+        let bestR = chebyshev(pos, left[0].pos);
+        for (let i = 1; i < left.length; i++) {
+            const r = chebyshev(pos, left[i].pos);
+            if (r < bestR) {
+                bestR = r;
+                best = i;
+            }
+        }
+        if (order.length && bestR > FILL_CLUSTER_GAP) break;
+        const next = left.splice(best, 1)[0];
+        order.push(next.id);
+        pos = next.pos;
+    }
+    return order;
+}
+
+/**
+ * Keep a cached id list while its head is still hungry. Drop ids that are
+ * full, gone, or no longer in the caller's set, then rebuild from `origin`
+ * when nothing valid remains.
+ */
+function stepExtensionFill(origin, structures, queue) {
+    const list = structures || [];
+    const byId = Object.create(null);
+    const open = [];
+    for (let i = 0; i < list.length; i++) {
+        const s = list[i];
+        if (!s || !s.id || byId[s.id]) continue;
+        byId[s.id] = s;
+        open.push(s);
+    }
+    const kept = [];
+    const prev = queue || [];
+    for (let i = 0; i < prev.length; i++) {
+        if (byId[prev[i]]) kept.push(prev[i]);
+    }
+    const next = kept.length ? kept : orderExtensionFill(origin, open);
+    return {target: next.length ? byId[next[0]] : null, queue: next};
+}
+
+function planHaulerFillStep(origin, structures, hub, managerOnHub, queue, seats) {
+    const open = filterStructuresCoveredByHub(structures || [], hub, !!managerOnHub, seats);
+    const stepped = stepExtensionFill(origin, open, queue);
+    return {
+        targetId: stepped.target ? stepped.target.id : null,
+        queue: stepped.queue,
+    };
+}
+
+function haulerSpawnTick(creep) {
+    const born = creep && creep.memory && creep.memory._eb;
+    return typeof born === 'number' ? born : 0;
+}
+
+/**
+ * The newer of two live haulers is the tender. 'burst' keeps it working,
+ * 'retire' sends it home once the bank has caught up, 'keep' is everyone else.
+ * Spawn tick (`_eb`) is the age, so a renew does not swap who leaves.
+ */
+function burstTenderRole(self, haulers, burstWanted) {
+    if (!self) return 'keep';
+    const live = [];
+    const list = haulers || [];
+    let seen = false;
+    for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        if (!c || c.spawning) continue;
+        if (c.memory && c.memory.recycling) continue;
+        if (c.memory && c.memory.role && c.memory.role !== 'hauler') continue;
+        live.push(c);
+        if (c === self || (self.name && c.name === self.name)) seen = true;
+    }
+    if (!seen && !self.spawning && !(self.memory && self.memory.recycling)) live.push(self);
+    if (live.length < 2) return 'keep';
+    let tender = live[0];
+    let tenderBorn = haulerSpawnTick(tender);
+    for (let i = 1; i < live.length; i++) {
+        const c = live[i];
+        const born = haulerSpawnTick(c);
+        if (born > tenderBorn || (born === tenderBorn && (c.name || '') > (tender.name || ''))) {
+            tender = c;
+            tenderBorn = born;
+        }
+    }
+    if (tender !== self && tender.name !== self.name) return 'keep';
+    return burstWanted ? 'burst' : 'retire';
 }
 
 function hasLiveHubManager(room) {
@@ -195,4 +415,16 @@ module.exports = {
     filterStructuresCoveredByHub,
     hubManagerOnHub,
     haulerEnergyStructures,
+    HAULER_BURST_MIN_LEVEL,
+    HAULER_BURST_MIN_CAPACITY,
+    HAULER_BURST_DEFICIT,
+    HAULER_BURST_RATIO,
+    FILL_CLUSTER_GAP,
+    FILL_QUEUE_LIMIT,
+    haulerBurstCount,
+    roomHaulerBurstCount,
+    orderExtensionFill,
+    stepExtensionFill,
+    planHaulerFillStep,
+    burstTenderRole,
 };

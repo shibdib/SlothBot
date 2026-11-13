@@ -7,7 +7,14 @@
  * Act: siteBudget under layers `core` and `specials`.
  */
 
-const {bunkerTemplate, coreTemplate, hubLinkOffset, reservedHubTileKeys} = require('planTemplates');
+const {
+    hubLinkOffset,
+    reservedHubTileKeys,
+    stampForRoom,
+    roomLayoutMode,
+    FASTFILL_BUFFER_OFFSETS,
+    fastfillBatteryLinkAllowed,
+} = require('planTemplates');
 const {
     isAttackRecoveryMode,
     shouldSkipStructure,
@@ -23,7 +30,7 @@ const {
     isHubRelativeExtensionParity,
 } = require('planGeomExtensions');
 
-const {ensurePlan, getPlan, pushFailure, FailureCodes, packTiles} = require('planDoc');
+const {ensurePlan, getPlan, pushFailure, FailureCodes, packTiles, getPlanMode} = require('planDoc');
 const siteBudget = require('planSiteBudget');
 const {isPlannerShadow} = require('planFlag');
 const {hasSpawnOrSpawnSite} = require('planActors');
@@ -57,7 +64,7 @@ function getStructureCounts(room) {
 }
 
 function getTemplate(room) {
-    return room.memory.dynamicLayout ? coreTemplate : bunkerTemplate;
+    return stampForRoom(room);
 }
 
 /**
@@ -171,7 +178,8 @@ function computeCoreStampPlan(room) {
  * @param {Room} room
  */
 function computeSpecialsPlan(room) {
-    if (!room.memory.dynamicLayout || !room.controller) {
+    const mode = roomLayoutMode(room);
+    if ((mode !== 'dynamic' && mode !== 'fastfill') || !room.controller) {
         return {assignments: [], deferred: false, reason: 'not-dynamic'};
     }
     const assignments = getDynamicSpecialAssignments(room) || [];
@@ -524,6 +532,74 @@ function freeTileForSpecial(room, pos, structureType) {
     return {ok: true, destroyed};
 }
 
+function tileAlreadyHas(pos, structureType) {
+    const structs = (pos.lookFor && pos.lookFor(LOOK_STRUCTURES)) || [];
+    for (let i = 0; i < structs.length; i++) {
+        if (structs[i].structureType === structureType) return true;
+    }
+    const sites = (pos.lookFor && pos.lookFor(LOOK_CONSTRUCTION_SITES)) || [];
+    for (let i = 0; i < sites.length; i++) {
+        if (sites[i].structureType === structureType) return true;
+    }
+    return false;
+}
+
+/**
+ * Containers as soon as the core is up. The battery link only when the room
+ * still has a link slot after hub, sources, and the controller.
+ */
+function placeFastfillBuffers(room, hub, placed, max, details, shadow) {
+    const level = room.controller.level || 0;
+    const linkTable = typeof CONTROLLER_STRUCTURES !== 'undefined'
+        ? CONTROLLER_STRUCTURES[STRUCTURE_LINK] : null;
+    const linkCap = linkTable ? (linkTable[level] || 0) : 0;
+    const counts = getStructureCounts(room);
+    let links = counts[STRUCTURE_LINK] || 0;
+    for (let i = 0; i < FASTFILL_BUFFER_OFFSETS.length; i++) {
+        if (placed >= max) break;
+        const off = FASTFILL_BUFFER_OFFSETS[i];
+        const type = off.structureType;
+        if (type === STRUCTURE_LINK) {
+            if (!fastfillBatteryLinkAllowed(room)) continue;
+            if (links >= linkCap) continue;
+        }
+        const x = hub.x + off.x;
+        const y = hub.y + off.y;
+        if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+        const pos = new RoomPosition(x, y, room.name);
+        if (tileAlreadyHas(pos, type)) continue;
+        if (!tileIsFreeFor(pos, type)) {
+            details.push({type, x, y, status: 'occupied'});
+            continue;
+        }
+        const req = siteBudget.request(room, 'core', 1);
+        if (req.allowed < 1) {
+            details.push({type, x, y, status: 'no-budget', code: req.code});
+            break;
+        }
+        if (shadow) {
+            placed++;
+            if (type === STRUCTURE_LINK) links++;
+            details.push({type, x, y, status: 'shadow'});
+            continue;
+        }
+        const res = siteBudget.tryPlace(room, 'core', pos, type);
+        if (res.ok) {
+            placed++;
+            if (type === STRUCTURE_LINK) links++;
+            details.push({type, x, y, status: 'placed'});
+        } else {
+            details.push({type, x, y, status: 'fail', result: res.result, code: res.code});
+            if (res.code === FailureCodes.SITE_BUDGET_GLOBAL
+                || res.code === FailureCodes.SITE_BUDGET_ROOM
+                || res.result === ERR_FULL) {
+                break;
+            }
+        }
+    }
+    return placed;
+}
+
 /**
  * Place missing core stamp structures.
  * @param {Room} room
@@ -681,6 +757,10 @@ function placeCoreStamps(room, options) {
                 }
             }
         }
+
+    if (placed < max && getPlanMode(room) === 'fastfill' && hub) {
+        placed = placeFastfillBuffers(room, hub, placed, max, details, shadow);
+    }
 
     // protoStorage cleanup when real storage is allowed (live only)
     if (!shadow && room.memory.protoStorage && room.controller.level >= 4) {
