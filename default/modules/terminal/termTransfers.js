@@ -20,12 +20,10 @@ const FactoryControl = require('module.factoryController');
 const {
     getColonyRole,
     isCoreRoom,
-    stockpileTarget,
-    rawEnergyTarget,
     pickFunnelRoom,
     isFunnelRoom
 } = require('module.colonyProfile');
-const {ENERGY_ACCRUAL_FLOOR} = require('spawnFlow');
+const {ENERGY_ACCRUAL_FLOOR, liquidSpend} = require('spawnFlow');
 const profiler = require('tools.profiler');
 const {armsReverseCooldown} = require('termMarketMath');
 
@@ -47,10 +45,10 @@ const ALLY_ENERGY_PRIORITY_MIN = 0.9;
 // Empire fills and hub pulls. 0.5 covers ~20 rooms so a frontier can supply the core.
 const EMPIRE_FEE_MAX = 0.5;
 const FRONTIER_EVAC_STORAGE_FREE = 0.2;
-// Balancing sends are 5k–10k. The old donor/receiver cut was the same stockpile
-// line, so one shipment flipped both rooms and the pair paid the fee twice.
-// Band is wider than two max sends; 5% covers RCL8 stockpiles (400k+).
-const ENERGY_BALANCE_BAND = 15000;
+// Balancing sends are 5k–10k. Donate and request use liquid energy against
+// rawEnergyTarget, with an enter line and a lower exit line (energyGovernor).
+// A room that just sent stays a donor; a room that just asked keeps asking
+// until the exit. Battery-padded energyState does not open either side.
 // Heap only. Blocks the reverse of an owned send for 1200 ticks.
 // Energy and battery always arm it. Other resources arm it only for
 // kind 'resource', so urgent, pressure, and hub dumps can still be refilled.
@@ -178,24 +176,10 @@ function getRoomEffective(room, resource) {
     return amount;
 }
 
-function cheapEnergyState(room) {
+/** Liquid spend grade. Does not read battery-padded energyState. */
+function liquidGrade(room) {
     if (!room) return 2;
-    if (room._energyStateTick === Game.time && room._energyStateCached != null) {
-        return room._energyStateCached;
-    }
-    if (room._spawnEnergyState !== undefined && room._spawnEnergyStateTick === Game.time) {
-        return room._spawnEnergyState;
-    }
-    if (room._usableEnergyTick === Game.time && room._usableEnergyState != null) {
-        return room._usableEnergyState;
-    }
-    const energy = warehouseAmount(room, RESOURCE_ENERGY);
-    const target = rawEnergyTarget(room) || 0;
-    if (!(target > 0)) return 2;
-    if (energy > target * 1.5) return 3;
-    if (energy >= target) return 2;
-    if (energy > target * 0.5) return 1;
-    return 0;
+    return liquidSpend(room).grade;
 }
 
 function cheapRawEnergy(room) {
@@ -329,11 +313,12 @@ function recentReverseSend(from, to, resource) {
 
 /**
  * Skip a balancing candidate that would reverse a recent owned send.
- * A critical dest (wealth <= half stockpile) still pulls; one 5k/10k send
- * cannot drop a room through that gap, so the near-target bounce stays blocked.
+ * A critical dest (liquid grade 0, raw at half the operating target) still
+ * pulls. A room that is only a send or two under target does not, so the
+ * pair cannot trade the same energy back inside the cooldown.
  */
 function balancePairBlocked(from, to, resource, destRoom) {
-    if (resource === RESOURCE_ENERGY && destRoom && cheapEnergyState(destRoom) < 1) return false;
+    if (resource === RESOURCE_ENERGY && destRoom && liquidGrade(destRoom) <= 0) return false;
     return recentReverseSend(from, to, resource);
 }
 
@@ -579,8 +564,8 @@ function planBatteryTransfers(transfers, profiles) {
         const destRoom = Game.rooms[profile.name];
         if (!destRoom?.terminal || !destRoom.factory || !canUseTerminal(profile.name)) continue;
         if (destRoom.memory.dangerousAttack || !FactoryControl.roomNeedsBatteryInbound(destRoom)) continue;
-        // CRIT dests need energy now; unpack whatever batteries they already have.
-        if (cheapEnergyState(destRoom) < 1) continue;
+        // CRIT dests need raw energy now; unpack whatever batteries they already have.
+        if (liquidGrade(destRoom) <= 0) continue;
 
         const need = FactoryControl.factoryBatteryInboundNeed(destRoom);
         const destFree = destRoom.terminal.store.getFreeCapacity(RESOURCE_BATTERY);
@@ -646,49 +631,43 @@ function roomSpareIncome(room) {
     return (room && room.energyInfo && room.energyInfo.spareIncome) || 0;
 }
 
-/** Surplus, or at-target with positive spare. Own-room energy fills only. */
+/**
+ * Ordinary donate: RCL8, liquid grade at the raw target, spare income, and
+ * the donate latch (raw far enough above the target, or still inside the
+ * exit band after an earlier send). Batteries do not count.
+ */
 function canDonateEnergy(room) {
     if (!room) return false;
     const rcl = (room.controller && room.controller.level) || room.level || 0;
     // Climbing rooms keep spare energy for a second upgrader, not empire fills.
     if (rcl < 8) return false;
-    if (cheapEnergyState(room) < 2) return false;
+    const spend = liquidSpend(room);
+    if (spend.grade < 2 || !spend.donate) return false;
     return roomSpareIncome(room) >= ENERGY_ACCRUAL_FLOOR;
 }
 
-/** A stockpile above 1.5× target can feed a short room even when income is flat. */
+/** Liquid surplus above 1.5× the raw target can feed a short room on flat income. */
 function canDonateStockpile(room) {
     if (!room || room.memory.dangerousAttack) return false;
     const rcl = (room.controller && room.controller.level) || room.level || 0;
     if (rcl < 8) return false;
-    return cheapEnergyState(room) >= 3;
+    return liquidSpend(room).grade >= 3;
 }
 
-function balanceBand(target) {
-    const pct = Math.floor(target * 0.05);
-    return pct > ENERGY_BALANCE_BAND ? pct : ENERGY_BALANCE_BAND;
-}
-
-/** Pull balancing energy only when wealth is clearly under the stockpile. */
+/** Pull balancing energy only when raw energy is under the operating target. */
 function wantsBalanceEnergy(room) {
     if (!room) return false;
-    if (cheapEnergyState(room) < 1) return true;
-    const target = stockpileTarget(room) || 0;
-    if (!(target > 0)) return false;
-    return stockEnergy(room) < target - balanceBand(target);
+    return liquidSpend(room).want;
 }
 
 /**
- * Ordinary donors must sit above the stockpile by the same band receivers
- * sit below. Stockpile donors (state 3) are already past 1.5× and unchanged.
- * Ally donation still uses canDonateEnergy / canDonateStockpile directly.
+ * Stockpile donors (liquid grade 3) are already past 1.5×. Ordinary donors
+ * also need spare income and the donate latch. Ally donation still uses
+ * canDonateEnergy / canDonateStockpile directly.
  */
 function canBalanceDonate(room) {
     if (canDonateStockpile(room)) return true;
-    if (!canDonateEnergy(room)) return false;
-    const target = stockpileTarget(room) || 0;
-    if (!(target > 0)) return false;
-    return stockEnergy(room) >= target + balanceBand(target);
+    return canDonateEnergy(room);
 }
 
 /** Extreme surplus always; ordinary surplus only for ally energy/battery at priority ≥ 0.9. */
@@ -702,13 +681,13 @@ function empireEnergyHungry(profiles) {
     for (let i = 0; i < profiles.length; i++) {
         const room = Game.rooms[profiles[i].name];
         if (!room || !room.terminal) continue;
-        if (cheapEnergyState(room) < 2) return true;
+        if (liquidGrade(room) < 2) return true;
     }
     return false;
 }
 
 function energyInboundFloor(destRoom) {
-    return cheapEnergyState(destRoom) < 1 ? RESOURCE_SEND_MIN : ENERGY_INBOUND_MIN;
+    return liquidGrade(destRoom) <= 0 ? RESOURCE_SEND_MIN : ENERGY_INBOUND_MIN;
 }
 
 function energyGov() {
@@ -803,12 +782,6 @@ function empireHasFunnelSink() {
     return !!(room && room.terminal);
 }
 
-function stockEnergy(room) {
-    const batteries = warehouseAmount(room, RESOURCE_BATTERY);
-    const batteryEquiv = Math.floor((batteries / 50) * 600 * 0.9);
-    return cheapRawEnergy(room) + batteryEquiv;
-}
-
 /** One climbing room pulls empire spare until RCL 8. Paused while the governor is off. */
 function planFunnelEnergy(transfers, profiles) {
     try {
@@ -860,7 +833,7 @@ function planFunnelEnergy(transfers, profiles) {
 
 function planSurplusEnergyToCores(transfers, profiles) {
     // Climbing rooms take empire spare first. Cores warehouse the rest.
-    // Launch/frontier keep 1.5× stockpile; excess still ships to cores after that.
+    // Excess is raw energy above the donate exit, not battery-padded wealth.
     if (empireHasFunnelSink() || empireEnergyHungry(profiles)) return;
     const dests = [];
     for (let i = 0; i < profiles.length; i++) {
@@ -869,7 +842,7 @@ function planSurplusEnergyToCores(transfers, profiles) {
         if (room.memory.dangerousAttack || isRoomCapacityPressured(room)) continue;
         const free = room.terminal.store.getFreeCapacity(RESOURCE_ENERGY);
         if (free < ENERGY_SEND_MIN) continue;
-        dests.push({name: profiles[i].name, free, stock: stockEnergy(room), spawn: !!room.powerSpawn});
+        dests.push({name: profiles[i].name, free, stock: cheapRawEnergy(room), spawn: !!room.powerSpawn});
     }
     if (!dests.length) return;
 
@@ -879,11 +852,12 @@ function planSurplusEnergyToCores(transfers, profiles) {
         if (isCoreRoom(srcRoom) || srcRoom.memory.dangerousAttack) continue;
         const rcl = (srcRoom.controller && srcRoom.controller.level) || srcRoom.level || 0;
         if (rcl < 8) continue;
-
-        const ceiling = Math.floor(stockpileTarget(srcRoom) * 1.5);
-        const stock = stockEnergy(srcRoom);
-        if (stock <= ceiling + ENERGY_SEND_MIN) continue;
-        const roomExcess = stock - ceiling;
+        if (!canBalanceDonate(srcRoom)) continue;
+        const spend = liquidSpend(srcRoom);
+        const floor = spend.target + energyGov().balanceExit(spend.target);
+        const raw = spend.raw;
+        if (raw <= floor + ENERGY_SEND_MIN) continue;
+        const roomExcess = raw - floor;
 
         const srcName = profiles[i].name;
         dests.sort((a, b) => {
@@ -949,7 +923,7 @@ function planEnergyTransfers(transfers, profiles) {
                 : destFree;
             desired = Math.min(RESOURCE_SEND_MAX * 2, destFree, Math.max(minSend, storageFree));
         }
-        const forceBattery = cheapEnergyState(destRoom) >= 1
+        const forceBattery = liquidGrade(destRoom) >= 1
             && !!destRoom.factory
             && FactoryControl.roomNeedsBatteryInbound(destRoom);
 
@@ -1115,7 +1089,7 @@ function empireEnergyHungryNow() {
     for (let i = 0; i < rooms.length; i++) {
         const room = Game.rooms[rooms[i]];
         if (!room || !room.terminal) continue;
-        if (cheapEnergyState(room) < 2) {
+        if (liquidGrade(room) < 2) {
             empireHungryCache = true;
             return true;
         }
@@ -1323,7 +1297,7 @@ function planHubConsolidation(transfers, ledger, profiles) {
  * random working terminals.
  *
  * Minerals first; if the terminal is energy-heavy, also plan energy dumps to rooms
- * that can still accept energy (prefer low energyState). Never leave energy for
+ * that can still accept energy (prefer a low liquid grade). Never leave energy for
  * market fire-sales while an owned room has free terminal capacity.
  */
 function planPressureTransfers(transfers, profiles) {
@@ -1433,9 +1407,9 @@ function planPressureTransfers(transfers, profiles) {
 
         if (planned) continue;
 
-        // Energy network dump only when the room is energy-rich (storage bulk full of
-        // energy or high energyState). Never strip send-buffer energy from needy rooms.
-        if (cheapEnergyState(srcRoom) < 2) continue;
+        // Energy network dump only when liquid energy is at the operating target.
+        // Never strip send-buffer energy from needy rooms.
+        if (liquidGrade(srcRoom) < 2) continue;
         const storageE = srcRoom.storage ? (srcRoom.storage.store[RESOURCE_ENERGY] || 0) : 0;
         const storageReserve = 25000;
         if (srcRoom.storage && storageE < storageReserve) continue;
@@ -1451,7 +1425,7 @@ function planPressureTransfers(transfers, profiles) {
             if (!destRoom?.terminal || !canUseTerminal(profile.name)) continue;
             if (isRoomCapacityPressured(destRoom)) continue;
             // Only ship energy to rooms that actually need it — not free-space parking.
-            if (cheapEnergyState(destRoom) >= 2) continue;
+            if (liquidGrade(destRoom) >= 2) continue;
 
             const destFree = destRoom.terminal.store.getFreeCapacity(RESOURCE_ENERGY);
             const inboundFloor = energyInboundFloor(destRoom);
@@ -1460,13 +1434,13 @@ function planPressureTransfers(transfers, profiles) {
             const sendAmount = Math.min(energySurplus, destFree, PRESSURE_SEND_MAX);
             if (sendAmount < inboundFloor) continue;
             const cost = txCost(srcName, profile.name, sendAmount);
-            const feeCap = cheapEnergyState(destRoom) < 1
+            const feeCap = liquidGrade(destRoom) <= 0
                 ? energyGov().feeCapFor('pressure')
                 : energyGov().feeCapFor('balance');
             if (cost > sendAmount * feeCap) continue;
             if (cost + sendAmount > inEnergy - 1000) continue;
 
-            const hunger = cheapEnergyState(destRoom) < 1 ? 4 : 3;
+            const hunger = liquidGrade(destRoom) <= 0 ? 4 : 3;
             energyCandidates.push({
                 from: srcName,
                 to: profile.name,
@@ -1505,7 +1479,7 @@ function planEnergyRescue(transfers, profiles) {
             if (srcProfile.name === profile.name) continue;
             const srcRoom = Game.rooms[srcProfile.name];
             if (!srcRoom?.terminal || !canUseTerminal(srcProfile.name)) continue;
-            if (srcRoom.memory.dangerousAttack || cheapEnergyState(srcRoom) < 2) continue;
+            if (srcRoom.memory.dangerousAttack || liquidGrade(srcRoom) < 2) continue;
 
             const amount = terminalExportableEnergy(srcRoom.terminal, profile.name, need);
             if (amount < RESOURCE_SEND_MIN) continue;
@@ -1602,7 +1576,7 @@ function markTerminalsUsed(from, to, resource, kind) {
     let destLock = 10;
     if (resource === RESOURCE_BATTERY) {
         const dest = Game.rooms[to];
-        destLock = dest && cheapEnergyState(dest) < 2 ? 10 : 500;
+        destLock = dest && liquidGrade(dest) < 2 ? 10 : 500;
     }
     state.usedTerminals[to] = {tick: Game.time + destLock};
 }

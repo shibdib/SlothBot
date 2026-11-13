@@ -16,6 +16,10 @@
  * (calcTransactionCost / amount). Above ~17%, a destination that can unpack
  * batteries gets batteries instead. Rescue and critical pressure stay a bit
  * looser, and still well under the old 75% ally exception.
+ *
+ * Room spend uses stepSpendGrade / stepDonate / stepWant / stepPack. Those
+ * read liquid energy against the raw operating target, with an enter line
+ * and a lower exit line. Battery-padded energyState does not feed them.
  */
 
 'use strict';
@@ -32,6 +36,17 @@ const BATTERY_PREFER_FEE = 0.17;
 const BATTERY_FEE_CAP = 0.5;
 const EMERGENCY_FEE_MAX = 0.35;
 const ALLY_MINERAL_FEE_MAX = 0.75;
+
+// One ordinary energy send is 5k–10k, and the fee is paid on top. The swing
+// is wider than that drop so a donor that just qualified stays a donor.
+const ENERGY_SEND_MAX = 10000;
+const SPEND_SWING = 15000;
+// Exit band. Wider than the old 15k cut: a room has to be this far from its
+// raw target before a latched donate or request lets go.
+const BALANCE_BAND_FLOOR = 25000;
+const BALANCE_BAND_FRAC = 0.08;
+const PACK_ENTER_MULT = 1.10;
+const PACK_ALWAYS_MULT = 1.20;
 
 function batteryUnpackYield() {
     const energy = typeof RESOURCE_ENERGY !== 'undefined' ? RESOURCE_ENERGY : 'energy';
@@ -99,6 +114,113 @@ function bandsFor(targetSum, trend) {
 function stepGovernor(wasOn, pool, offBand, onBand) {
     const on = wasOn ? pool >= offBand : pool >= onBand;
     return {on: on, allowed: on && pool >= offBand};
+}
+
+/** Absolute dead-band around a raw target. At least one send-plus-fee. */
+function spendDeadband(target) {
+    const scale = target > 0 ? target : 180000;
+    const pct = Math.floor(scale * 0.05);
+    return pct > SPEND_SWING ? pct : SPEND_SWING;
+}
+
+function gradeCuts(target) {
+    const t = target > 0 ? target : 0;
+    const dead = spendDeadband(t);
+    return {
+        enter3: t * 1.5,
+        exit3: t * 1.5 - dead,
+        enter2: t,
+        exit2: t - dead,
+        enter1: t * 0.5,
+        exit1: t * 0.5 - dead,
+        dead: dead,
+    };
+}
+
+/**
+ * Liquid spend grade against the raw operating target. 3 is surplus,
+ * 2 is at target, 1 is short, 0 is critical. prev is the last grade;
+ * a missing prev uses the enter lines only. One 10k send cannot drop a
+ * grade: the exit sits a dead-band below the enter.
+ */
+function stepSpendGrade(prev, raw, target) {
+    if (!(target > 0)) return 2;
+    const c = gradeCuts(target);
+    const e = raw || 0;
+    const known = prev === 0 || prev === 1 || prev === 2 || prev === 3;
+    let g = known ? prev : null;
+    if (g == null) {
+        if (e > c.enter3) return 3;
+        if (e >= c.enter2) return 2;
+        if (e > c.enter1) return 1;
+        return 0;
+    }
+    if (g < 1 && e > c.enter1) g = 1;
+    if (g < 2 && e >= c.enter2) g = 2;
+    if (g < 3 && e > c.enter3) g = 3;
+    if (g === 3 && e < c.exit3) g = 2;
+    if (g === 2 && e < c.exit2) g = 1;
+    if (g === 1 && e <= c.exit1) g = 0;
+    return g;
+}
+
+/** How far past the raw target a latched donate or request still holds. */
+function balanceBand(target) {
+    const scale = target > 0 ? target : 0;
+    const pct = Math.floor(scale * BALANCE_BAND_FRAC);
+    return pct > BALANCE_BAND_FLOOR ? pct : BALANCE_BAND_FLOOR;
+}
+
+function balanceExit(target) {
+    return balanceBand(target);
+}
+
+/** Fresh donate line: the exit plus one send-and-fee. */
+function donateEnterGap(target) {
+    return balanceExit(target) + SPEND_SWING;
+}
+
+/** Fresh request line: the exit plus one max delivery, so one fill can finish. */
+function wantEnterGap(target) {
+    return balanceExit(target) + ENERGY_SEND_MAX;
+}
+
+/**
+ * Donor latch. Stays on down to the exit band, so one 5–10k send does not
+ * knock a room out of eligibility for the reverse-send cooldown.
+ */
+function stepDonate(wasDonating, raw, target) {
+    if (!(target > 0)) return false;
+    const energy = raw || 0;
+    const gap = wasDonating ? balanceExit(target) : donateEnterGap(target);
+    return energy >= target + gap;
+}
+
+/**
+ * Receiver latch. A room that has not asked yet must sit a full send below
+ * the exit. Once it has asked, it keeps asking until that exit, so a tight
+ * room fills instead of cancelling and asking again.
+ */
+function stepWant(wasWanting, raw, target) {
+    if (!(target > 0)) return false;
+    const energy = raw || 0;
+    const gap = wasWanting ? balanceExit(target) : wantEnterGap(target);
+    // Fresh line is inclusive so one max delivery from that line lands on
+    // the exit and the latch drops. A partial fill stays under the exit.
+    if (wasWanting) return energy < target - gap;
+    return energy <= target - gap;
+}
+
+/**
+ * Battery packing from liquid energy. Enter at 1.10× the raw target, keep
+ * going until raw is back at the target, and always pack at 1.20×.
+ */
+function stepPack(wasPacking, raw, target) {
+    if (!(target > 0)) return false;
+    const energy = raw || 0;
+    if (energy >= target * PACK_ALWAYS_MULT) return true;
+    if (wasPacking) return energy > target;
+    return energy >= target * PACK_ENTER_MULT;
 }
 
 function feeCapFor(kind) {
@@ -335,6 +457,23 @@ module.exports = {
     feeCapFor: feeCapFor,
     chooseEnergyCargo: chooseEnergyCargo,
     cargoScore: cargoScore,
+    ENERGY_SEND_MAX: ENERGY_SEND_MAX,
+    SPEND_SWING: SPEND_SWING,
+    BALANCE_BAND_FLOOR: BALANCE_BAND_FLOOR,
+    BALANCE_BAND_FRAC: BALANCE_BAND_FRAC,
+    PACK_ENTER_MULT: PACK_ENTER_MULT,
+    PACK_ALWAYS_MULT: PACK_ALWAYS_MULT,
+    spendDeadband: spendDeadband,
+    gradeCuts: gradeCuts,
+    stepSpendGrade: stepSpendGrade,
+    balanceBand: balanceBand,
+    balanceExit: balanceExit,
+    donateEnterGap: donateEnterGap,
+    wantEnterGap: wantEnterGap,
+    stepDonate: stepDonate,
+    stepWant: stepWant,
+    stepPack: stepPack,
+    empireTrend: empireTrend,
     discretionarySpendAllowed: discretionarySpendAllowed,
     view: view,
 };

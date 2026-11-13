@@ -297,15 +297,28 @@ class FactoryControl {
     }
 
     static shouldPackBatteries(room) {
-        // Packing locks liquid energy into bars. The empire governor holds
-        // that while free liquid is under the off-band. Unpacking still runs.
+        // Packing locks liquid energy into bars. The latch is raw energy
+        // against the raw target (enter 1.10×, exit at the target, always
+        // at 1.20×). Battery-padded energyState does not start a pack.
+        // The empire governor holds packing while free liquid is under the
+        // off-band. Unpacking still runs.
+        const raw = (room && room.rawEnergy) || 0;
+        const target = FactoryControl.rawEnergyTarget(room);
+        let pack = false;
+        try {
+            const gov = require('module.energyGovernor');
+            pack = gov.stepPack(room && room._packOn === 1, raw, target);
+        } catch (e) {
+            pack = FactoryControl.rawEnergyMeetsPackThreshold(room);
+        }
+        if (room) room._packOn = pack ? 1 : 0;
         try {
             if (!require('module.energyGovernor').discretionarySpendAllowed()) return false;
         } catch (e) { /* local pack rules still apply */
         }
         const packCost = FactoryControl.batteryPackCost();
-        if (!FactoryControl.rawEnergyMeetsPackThreshold(room)) return false;
-        if (room.rawEnergy < packCost) return false;
+        if (!pack) return false;
+        if (raw < packCost) return false;
 
         // Overflow belongs in the nuker until it is loaded. Packing first
         // parks energy as batteries and the fill never sees 310k raw.

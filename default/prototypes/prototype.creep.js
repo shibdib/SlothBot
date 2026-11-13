@@ -36,6 +36,7 @@ const {stepInlandOffExit, isSquadCreep, isQuadCreep} = require('pathFormation');
 const {skInShot, skStepOut} = require('pathMatrix');
 const {
     roomCanBurnSurplus,
+    usableEnergyState,
     roomCanAffordNukerEnergy,
     nukerEnergySpare,
     ENERGY_ACCRUAL_FLOOR,
@@ -183,7 +184,7 @@ function computeHaulerNeedsStockpileEnergy(room) {
     const controllerEnergy = controllerLink ? (controllerLink.store[RESOURCE_ENERGY] || 0) : 0;
     const hubOpen = hubLink && controllerLink && hubLink.store.getFreeCapacity(RESOURCE_ENERGY) > 0;
     if (hubOpen && (
-        (rcl < 8 && (room.energyState || 0) >= 2 && roomHasPositiveFlow(room))
+        (rcl < 8 && usableEnergyState(room) >= 2 && roomHasPositiveFlow(room))
         || (rcl >= 8 && !hubManagerLive && controllerEnergy < RCL8_CONTROLLER_LINK_MIN
             && (room.rawEnergy || 0) > 10000)
     )) {
@@ -1488,7 +1489,7 @@ Creep.prototype.haulerDelivery = function () {
     // Hub manager stages RCL8 maintenance. With no manager, a hauler has to put
     // storage energy on the hub link or the controller link never refills.
     if (hubOpen && (
-        (rcl < 8 && (this.room.energyState || 0) >= 2 && roomHasPositiveFlow(this.room))
+        (rcl < 8 && usableEnergyState(this.room) >= 2 && roomHasPositiveFlow(this.room))
         || (rcl >= 8 && !hubManagerLive && controllerEnergy < RCL8_CONTROLLER_LINK_MIN
             && (this.room.rawEnergy || 0) > 10000)
     )) {

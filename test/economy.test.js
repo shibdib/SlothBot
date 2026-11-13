@@ -17,6 +17,7 @@ const {
     rcl8UpgradeWorkFromSignals,
     rcl8LinkTargetFromSignals,
     rcl8SteerHarvestToController,
+    upgraderFeedWorkCap,
 } = spawnFlow;
 const {filterStructuresCoveredByHub} = spawnHub;
 
@@ -27,6 +28,8 @@ function signals(extra) {
         flowStressed: false,
         trend: 2,
         energyState: 3,
+        govOn: true,
+        atRawTarget: true,
         spareIncome: 0,
         currentUpgrade: 0,
     }, extra);
@@ -41,15 +44,19 @@ test('RCL8 upgrader stays at 1 WORK while a funnel room exists', () => {
     assert.equal(work, 1);
 });
 
-test('RCL8 upgrader stays at 1 WORK below the operating buffer', () => {
-    assert.equal(rcl8UpgradeWorkFromSignals(signals({energyState: 2, spareIncome: 40})), 1);
+test('RCL8 upgrader stays at 1 WORK unless the governor is on at the raw target', () => {
+    assert.equal(rcl8UpgradeWorkFromSignals(signals({
+        energyState: 1, atRawTarget: false, spareIncome: 40,
+    })), 1);
+    assert.equal(rcl8UpgradeWorkFromSignals(signals({govOn: false, spareIncome: 40})), 1);
+    assert.equal(rcl8UpgradeWorkFromSignals(signals({spareIncome: 0})), 1);
     assert.equal(rcl8UpgradeWorkFromSignals(signals({energyState: 3, trend: -1, spareIncome: 40})), 1);
     assert.equal(rcl8UpgradeWorkFromSignals(signals({energyState: 3, flowStressed: true, spareIncome: 40})), 1);
     assert.equal(rcl8UpgradeWorkFromSignals(signals({rcl: 7, spareIncome: 40, currentUpgrade: 10})), 1);
 });
 
 test('RCL8 upgrader sizes one body to spare income and caps at 15', () => {
-    assert.equal(rcl8UpgradeWorkFromSignals(signals({spareIncome: 12})), 2);
+    assert.equal(rcl8UpgradeWorkFromSignals(signals({energyState: 2, spareIncome: 12})), 2);
     assert.equal(rcl8UpgradeWorkFromSignals(signals({spareIncome: 20, currentUpgrade: 1})), 11);
     assert.equal(rcl8UpgradeWorkFromSignals(signals({spareIncome: 40, currentUpgrade: 1})), 15);
     assert.equal(rcl8UpgradeWorkFromSignals(signals({spareIncome: 0, currentUpgrade: 1})), 1);
@@ -64,6 +71,29 @@ test('controller link target follows the RCL8 spend mode', () => {
     assert.equal(rcl8LinkTargetFromSignals({
         upgradeWork: 30, surplus: true, linkCap: 800, feedTicks: 40,
     }), 800);
+});
+
+test('RCL7 upgrader feed cap stays 5 and 12', () => {
+    const prevGame = global.Game;
+    const prevMemory = global.Memory;
+    const prevRooms = global.MY_ROOMS;
+    global.Memory = {};
+    global.MY_ROOMS = [];
+    global.Game = {time: 50, rooms: {}, cpu: {limit: 100, bucket: 10000, getUsed() { return 0; }}};
+    const room = (state) => ({
+        name: 'E39S16',
+        level: 7,
+        controller: {level: 7, my: true},
+        energyState: state,
+    });
+    assert.equal(upgraderFeedWorkCap(room(0)), spawnFlow.UPGRADER_FEED_WORK_POOR);
+    assert.equal(spawnFlow.UPGRADER_FEED_WORK_POOR, 5);
+    assert.equal(upgraderFeedWorkCap(room(1)), spawnFlow.UPGRADER_FEED_WORK_RECOVERING);
+    assert.equal(spawnFlow.UPGRADER_FEED_WORK_RECOVERING, 12);
+    assert.equal(upgraderFeedWorkCap(room(2)), undefined);
+    global.Game = prevGame;
+    global.Memory = prevMemory;
+    global.MY_ROOMS = prevRooms;
 });
 
 test('source links do not feed a leftover fat upgrader', () => {
