@@ -1,0 +1,119 @@
+# Boost pipeline audit
+
+Choice: **B**. One module owns the claim record, whether a lab is locked for a boost, the fill priority, the 100-tick watchdog, the optional give-up, and claim expiry. Body generation, the offensive gate, and `Memory._boostHold` stay where they are. Those stages already did their job on the dojo run: the hold armed, the solo longbow spawned, and storage kept 8000 XZHO2 and 8000 XKHO2.
+
+Tigga's and Geir's trees were not in this workspace or on the connected GitHub accounts, so nothing was copied from them. The haul order that remains (empty a wrong mineral, then fill from the largest pile, then energy) is the order this bot already used.
+
+## Why not another local patch
+
+#80 changed which lab `selectBoostLab` picks. #81 changed when `_boostHold` lets a body spawn. #82 moved `findLiveBoostTask` ahead of batteries and towers. The dojo still parked the creep. Each fix added a predicate next to the old one:
+
+- `claimIsLive` (any id or name on the array) vs `labHasLiveBoostClaim` (the id or name still resolves) vs `claimExpired` (boostUntil, and only when the clean pass runs).
+- Three haul functions (`findLiveBoostTask`, `findBoostLabFillTask`, `findBoostLabEnergyTask`) plus `candidateLabFill`, each with its own `getFreeCapacity(...) <= 0` check.
+- `escalateStalledBoost` logged and returned the same lab when the mineral was in storage rather than in another lab.
+- `creepHasPinnedMoveBoost` treated optional MOVE as required to leave, after `expectedBoostParts` had treated it as optional to start.
+
+A fourth copy of the capacity check would have been the same pattern. The break is that no single place both fills the lab and is allowed to end the wait.
+
+## Dojo root cause
+
+Hubs (17,32) and (17,33) already held XLHO2 and XGHO2, so heal and tough claimed those labs and applied. XZHO2 and XKHO2 existed only in storage, so `selectBoostLab` correctly took the empty satellites (17,34) and (18,32).
+
+An energy-only lab publishes mineral capacity as null (`storeCapacity` cleared, or the mineral key absent). `Store.getFreeCapacity(mineral)` is then null. Three checks treated that as full:
+
+- `null <= 0` is true, so the haul loop skipped the satellite.
+- `Math.min(amount, null)` is NaN, so a batched amount collapsed to 0.
+- `destFree <= 0` dropped the delivery before `transfer`.
+
+The official energy-only shape (storeCapacity 5000) reports 3000 free and the old haul would have run. The dojo satellites did not. Storage stayed at 8000 because nothing withdrew. At t607 the watchdog logged `boost XZHO2 still short after 100 ticks`, set `boostEscalated`, and left the claim on the same empty lab. Heal and tough were already on the body. MOVE and ranged are optional in `bodySiegeBoosts`, but once they were on `requestedBoosts` the creep would not finish. It sat on the cluster through t700.
+
+`mineralSlot` now treats a null capacity on an open mineral channel as `LAB_MINERAL_CAPACITY` (3000). A lab that already holds a different mineral is still 0, and that mineral is emptied first. If `transfer` then returns `ERR_INVALID_TARGET`, the lab is latched with `boostReject` so lab tech does not retry the same assumed slot every tick. The give-up still releases an optional claim.
+
+## Stages
+
+### 1. Request — what to spawn
+
+| Piece | Owner | Stored | Writes | Reads |
+| --- | --- | --- | --- | --- |
+| Body pins | `bodyMilitary` / `bodySiegeBoosts` | `creepInfo.neededBoosts` (`boost`, `boostPart`, `toughBoost`, `moveBoost`, `moveFactor`), `misc.boosts` | `pinToughBoost`, `pinAvailableHealBoost`, `checkForNeededMove` | `spawnOperations.generatedBodyMissingBoosts` (heal/tough only), `optionalBoostPenalty` (RA/MOVE scored, not gated) |
+| Empire wait | `siegeReserve` | `Memory._boostHold` `{room, dest, tick, since, need}` | `publish`, `clearHold`, `noteMissingBoost` | `offensiveGate.siegeAbortReason` (`boostWaitState`), `labController.productionHeldForBoost`, terminal keep |
+| Queue | `spawnQueue` / `spawnBuild` | spawn cache `waveNeededBoosts`, creep memory copied in `idleReuse` | `freezeWaitForWaveBody`, `preReserveBoostLab` | body generator, `tryToBoost` |
+
+This layer is coherent. Required means heal and tough. Optional means ranged, move, and attack. The hold waits on warehouse stock, not on a lab being full. It is not folded into the claim module.
+
+### 2. Lab selection and the claim record
+
+| Piece | Owner now | Stored | Writes | Reads |
+| --- | --- | --- | --- | --- |
+| Which lab | `module.reactionPlan.selectBoostLab` | nothing (pure) | — | `prototype.creep.pickBoostLab`, `spawnBuild.preReserveBoostLab` |
+| Take / join / bump | `module.reactionPlan.applyBoostClaim` | nothing (pure) | — | creep `claimBoostLab`, spawn pre-reserve |
+| The record | **`module.boostClaim.writeClaim` / `release` / `clearClaim`** | lab memory: `neededBoost`, `amount`, `paused`, `requestors`, `preReservedFor`, `combat`, `boostUntil`, `requested`, `forceFill`, `boostEscalated`, `boostReject` | creep, spawn, clean, death sweep | lab tech haul, `isLocked`, creep `getEntryLab` |
+
+Before this change, `writeBoostClaim` and `preReserveBoostLab` each assigned those fields, and `clearStaleBoostClaim` deleted a different subset. Spawn could leave `itemNeeded` set while the creep cleared it, or the reverse.
+
+`paused` means the cook is stopped. `itemNeeded` is cleared when the claim is written so lab tech does not haul the boost mineral out as the wrong reagent.
+
+### 3. Lab role (reaction vs boost)
+
+| Piece | Owner | Stored | Conflict |
+| --- | --- | --- | --- |
+| Hub pair | `hubLabIdSet` / `LabManager.getLabHub` | geometry, `room.memory.labHub` | same geometry, two call sites |
+| Reagent pair | `LabManager.syncReagentPair` | `itemNeeded`, `spinCap`, `room._labSpin` | used to call `clearStaleBoostClaim` on a lab it thought was free |
+| Unboost lab | `markUnboostLab` | `mem.unboost` | `selectBoostLab` skips `unboost` |
+| Boost lock | **`module.boostClaim.isLocked`** | the claim record | was `labHasLiveBoostClaim`, which stayed true for a creep that had already left |
+
+`isLocked` is true only while a requestor is still in this room without `boostAttempt`, or a pre-reserved name is an egg (`Memory.creeps` but not `Game.creeps`). Reaction setup still lives in `labController`. It asks `isLocked` before it takes a lab back, and `clearClaim` when it does take one.
+
+### 4. Fill
+
+| Piece | Owner | What it does |
+| --- | --- | --- |
+| **`planHaul`** | `module.boostClaim` | One walk: empty a wrong mineral, else the shortest claim that can accept the mineral, else boost energy. `forceFill` sorts first. |
+| `RoleLabTech.findLiveBoostTask` | lab tech | Turns that step into a withdraw/delivery using `pickBestSupplier` (storage, terminal, or another lab that is not itself claimed). |
+| `candidateLabFill` / `allocateFillAmounts` / `executeDelivery` | lab tech | Use `mineralFree` so a null capacity does not zero the load or drop the delivery. |
+
+Deleted: `findBoostLabEmptyTask`, `findBoostLabFillTask`, `findBoostLabEnergyTask`, `claimIsLive`, `boostFillNeed`, `boostRequestPriority`. They were a second scheduler with the null-capacity bug.
+
+### 5. Applying the boost
+
+| Field | Where | Meaning |
+| --- | --- | --- |
+| `memory.boosts.requestedBoosts` | creep, built by `buildBoostPlan` | What this body is still waiting on. Keyed by resource. |
+| `memory.boosts.labs` | creep | Lab id per resource. |
+| `memory.hasBoosted` | creep, on `boostCreep` OK | Resources already applied. |
+| `memory.boostedFromLab` | creep | Which lab actually boosted that resource, so a shared lab is not released early. |
+| `memory.boostAttempt` | `finishBoosting` | The creep may leave. Lab lock treats this as departed. |
+| `memory.optionalBoostReleased` | give-up | MOVE is no longer required to finish. Heal and tough still are. |
+| `memory.boosts.optionalUntil` | give-up | Deadline: 150 ticks after required boosts are on, capped by `TTL - 50`. |
+
+`getEntryLab` still requires `requestors` to include this creep, so a cleaned lab is not reused by a stale id.
+
+### 6. Watchdog
+
+`escalateStalledBoost` calls `watchdog` after `BOOST_FILL_WAIT` (100).
+
+- Another lab already holds the mineral: re-claim that lab (the #82 behavior that did nothing when the mineral was only in storage).
+- Otherwise: set `forceFill` and haul. Log once: `hauling it into the lab`.
+- Optional, required boosts already on, and `optionalUntil` has passed: drop the claim. A required resource never takes this branch.
+
+### 7. Release and expiry
+
+| Event | What happens |
+| --- | --- |
+| Body finishes one boost | `release`. Other owners stay. A wave with amount left keeps `paused` so the next body can join. |
+| Optional give-up | `release(..., abandon)`. The lab is cleared even if mineral remains. Lab tech hauls that mineral out on the normal wrong-mineral path. |
+| Creep dies | `cleanup` calls `forgetCreeps` with the name. Only claims that listed that name are touched. Unresolved requestor ids on those claims are dropped. The claim clears when nobody is left. |
+| Creep has `boostAttempt` or has left the room with no `memory.boosts` | `sweep` clears the claim. An egg, or a creep still carrying `memory.boosts`, is kept. |
+| No owners and `boostUntil` has passed | `cleanLabs` → `sweep({dropMissing, refresh})`. Same  pass as before, one implementation. |
+
+## States that stranded a creep
+
+1. **Open slot reported as full.** Satellite claim live, storage full, lab tech busy with anything else. The dojo case.
+2. **Watchdog latch with no action.** `boostEscalated` suppressed the log for another 100 ticks and did not create a haul.
+3. **Optional boost became required to leave.** `addAvailableOptionalBoosts` put MOVE and ranged on the plan. `creepHasPinnedMoveBoost` then refused `finishBoosting` until MOVE landed.
+4. **Departed creep still locking the lab.** `requestors` held a live id after the creep left, and `cleanLabs` refreshed `boostUntil` forever. The next squad could not take the lab (`applyBoostClaim` denies a different mineral on a live claim).
+5. **Leftover `paused` after a partial release.** Amount left and no owners used to keep the cook stopped until `boostUntil`. Abandon now clears it.
+
+## What was left alone
+
+`Memory._boostHold`, body pins, and the spawn gate are a different state machine. They decide whether a body exists. The claim module decides whether that body is still standing at a lab. Merging them would put empire logistics and a 10-lab walk in one place and would not have fixed the null capacity check.

@@ -1472,6 +1472,15 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   A claim that is still short after 100 ticks, while stock exists, is
   logged and moved onto a lab that already holds the boost.
   `test/labs-phase3-harness.js`.
+- **2026-11-13** — One owner for boost claims. `module.boostClaim` writes
+  the lab record, decides the haul, and ends the claim. An energy-only
+  satellite (mineral capacity null) is still filled from storage. A wrong
+  mineral is emptied first. After 100 ticks the watchdog forces that haul
+  or moves onto a lab that already holds the dose. Optional move and
+  ranged boosts are dropped about 150 ticks after heal and tough are on,
+  sooner when TTL is short. A required boost is never dropped that way.
+  A dead or departed creep releases the lab. `BOOST_AUDIT.md`,
+  `test/boost-pipeline-harness.js`.
 
 ---
 

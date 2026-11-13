@@ -10,7 +10,6 @@ const {
     keepMakingPrecursor,
     planHubSetup,
     claimExpired,
-    boostUntilFor,
     isSlowReaction,
     chooseReagentPair,
     secondReagentPair,
@@ -76,30 +75,11 @@ function uniqueProduceBoosts() {
 }
 
 function labHasLiveBoostClaim(lab) {
-    const mem = lab && lab.memory;
-    if (!mem) return false;
-    const requestors = mem.requestors;
-    if (requestors) {
-        for (let i = 0; i < requestors.length; i++) {
-            if (requestors[i] && Game.getObjectById(requestors[i])) return true;
-        }
-    }
-    const reserved = mem.preReservedFor;
-    if (reserved) {
-        for (let i = 0; i < reserved.length; i++) {
-            const name = reserved[i];
-            if (name && (Game.creeps[name] || (Memory.creeps && Memory.creeps[name]))) return true;
-        }
-    }
-    return false;
+    return require('module.boostClaim').isLocked(lab && lab.memory, lab && lab.room && lab.room.name);
 }
 
 function clearStaleBoostClaim(mem) {
-    mem.neededBoost = undefined;
-    mem.amount = undefined;
-    mem.paused = undefined;
-    delete mem.requestors;
-    delete mem.preReservedFor;
+    require('module.boostClaim').clearClaim(mem);
 }
 
 function activeLabs(room) {
@@ -944,61 +924,15 @@ class LabManager {
     }
 
     cleanLabs(labs) {
+        const claims = require('module.boostClaim');
         labs.forEach(lab => {
             const structMem = lab.room.memory._structureMemory;
             const mem = structMem && structMem[lab.id];
             if (!mem || !mem.neededBoost) return;
-            // Drop dead claimants every pass. A busy lab used to return while any
-            // one creep was alive, so requestors and preReservedFor grew forever.
-            // Spawn writes Memory.creeps a tick before Game.creeps exists, so a
-            // name still in Memory.creeps is an egg, not a corpse.
-            if (mem.requestors) {
-                const live = [];
-                for (let i = 0; i < mem.requestors.length; i++) {
-                    const id = mem.requestors[i];
-                    if (id && Game.getObjectById(id)) live.push(id);
-                }
-                if (live.length) mem.requestors = live;
-                else delete mem.requestors;
-            }
-            if (mem.preReservedFor) {
-                const live = [];
-                for (let i = 0; i < mem.preReservedFor.length; i++) {
-                    const name = mem.preReservedFor[i];
-                    if (name && (Game.creeps[name] || (Memory.creeps && Memory.creeps[name]))) live.push(name);
-                }
-                if (live.length) mem.preReservedFor = live;
-                else delete mem.preReservedFor;
-            }
-            if (mem.requestors) {
-                mem.requested = Game.time;
-                const until = boostUntilFor(Game.time, mem.combat, false);
-                if (!(mem.boostUntil > until)) mem.boostUntil = until;
-                return;
-            }
-            if (mem.preReservedFor) {
-                mem.requested = Game.time;
-                const wave = mem.preReservedFor.length > 1 || mem.combat;
-                const until = boostUntilFor(Game.time, mem.combat, wave);
-                if (!(mem.boostUntil > until)) mem.boostUntil = until;
-                return;
-            }
-            // No live owner. boostUntil is the reservation. Older claims that
-            // never stored one still use the 150 / 250 tick grace.
-            if (claimExpired({
-                neededBoost: mem.neededBoost,
-                boostUntil: mem.boostUntil,
-                requested: mem.requested,
-                amount: mem.amount,
-            }, Game.time)) {
-                mem.neededBoost = undefined;
-                mem.amount = undefined;
-                mem.paused = undefined;
-                mem.requested = undefined;
-                delete mem.combat;
-                delete mem.boostUntil;
-                lab.memory = undefined;
-            }
+            // Dead ids, departed creeps, and a boostUntil that has passed.
+            // An egg (Memory.creeps, no Game.creeps yet) keeps the lab.
+            const state = claims.sweep(mem, lab.room && lab.room.name, {dropMissing: true, refresh: true, now: Game.time});
+            if (state === 'clear') lab.memory = undefined;
         });
     }
 

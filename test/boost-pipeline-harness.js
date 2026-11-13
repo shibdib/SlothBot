@@ -1,0 +1,403 @@
+/*
+ * Boost claim owner: empty satellite fill, optional give-up, death, two squads.
+ * No Screeps VM. Run: node test/boost-pipeline-harness.js
+ */
+
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const Module = require('module');
+
+const ROOT = path.resolve(__dirname, '..');
+const DIRS = [
+    'default',
+    'default/modules',
+    'default/modules/terminal',
+    'default/modules/highCommand',
+    'default/modules/spawning',
+    'default/modules/bodies',
+    'default/modules/roomPlanner',
+    'default/misc',
+    'default/roles',
+    'default/prototypes',
+];
+
+const resolveFilename = Module._resolveFilename;
+Module._resolveFilename = function (request, parent, isMain, options) {
+    if (!request.startsWith('.') && !path.isAbsolute(request)) {
+        for (let i = 0; i < DIRS.length; i++) {
+            const file = path.join(ROOT, DIRS[i], request + '.js');
+            if (fs.existsSync(file)) return file;
+        }
+    }
+    return resolveFilename.call(this, request, parent, isMain, options);
+};
+
+const plan = require(path.join(ROOT, 'default/modules/module.reactionPlan'));
+const claims = require(path.join(ROOT, 'default/modules/module.boostClaim'));
+
+let failed = 0;
+function assert(cond, msg) {
+    if (!cond) {
+        failed++;
+        console.error('FAIL ' + msg);
+    }
+}
+
+global.CREEP_LIFE_TIME = 1500;
+const SCREEPS_DIRS = ['TOP', 'TOP_RIGHT', 'RIGHT', 'BOTTOM_RIGHT', 'BOTTOM', 'BOTTOM_LEFT', 'LEFT', 'TOP_LEFT'];
+for (let d = 0; d < SCREEPS_DIRS.length; d++) global[SCREEPS_DIRS[d]] = d + 1;
+global.RESOURCE_ENERGY = 'energy';
+global.RESOURCE_POWER = 'power';
+global.RESOURCE_OPS = 'ops';
+global.RESOURCE_BATTERY = 'battery';
+global.RESOURCE_GHODIUM = 'G';
+global.RESOURCE_CATALYST = 'X';
+global.RESOURCE_HYDROXIDE = 'OH';
+global.RESOURCE_OXYGEN = 'O';
+global.RESOURCE_HYDROGEN = 'H';
+global.RESOURCE_LEMERGIUM = 'L';
+global.RESOURCE_KEANIUM = 'K';
+global.RESOURCE_ZYNTHIUM = 'Z';
+global.RESOURCE_UTRIUM = 'U';
+global.LAB_BOOST_MINERAL = 30;
+global.LAB_BOOST_ENERGY = 20;
+global.LAB_MINERAL_CAPACITY = 3000;
+global.LAB_REACTION_MINERAL = 5;
+global.REACTION_AMOUNT = 10000;
+global.BOOST_COMPONENTS = {XLHO2: ['LHO2', 'X'], XGHO2: ['GHO2', 'X'], XKHO2: ['KHO2', 'X'], XZHO2: ['ZHO2', 'X']};
+global.BOOST_USE = {heal: ['XLHO2'], tough: ['XGHO2'], ranged_attack: ['XKHO2'], move: ['XZHO2']};
+global.ALL_BOOSTS = ['XLHO2', 'XGHO2', 'XKHO2', 'XZHO2'];
+global.ALL_COMMODITIES = [];
+global.COMPRESSED_COMMODITIES = [];
+global.COMMODITIES = {energy: {amount: 1, components: {}}};
+global.BASE_MINERALS = ['H', 'O', 'U', 'L', 'K', 'Z', 'X'];
+global.BASE_COMPOUNDS = ['G'];
+global.LAB_PEACE_PRIORITY = [];
+global.LAB_WAR_PRIORITY = [];
+global.REACTION_TIME = {};
+global.STORAGE_CAPACITY = 1000000;
+global.TERMINAL_CAPACITY = 300000;
+global.STRUCTURE_STORAGE = 'storage';
+global.STRUCTURE_TERMINAL = 'terminal';
+global.STRUCTURE_LAB = 'lab';
+global.FIND_STRUCTURES = 1;
+global.BOOST_AMOUNT = function () { return 1000; };
+global.log = {a() {}, e() {}, w() {}, d() {}};
+global.roomLink = function (name) { return name; };
+
+function ScreepsStub() {}
+const SCREEPS_STUBS = [
+    'RawMemory', 'ConstructionSite', 'Creep', 'Deposit', 'Flag', 'Mineral', 'Nuke',
+    'OwnedStructure', 'PowerCreep', 'Resource', 'RoomObject', 'RoomPosition', 'RoomVisual',
+    'Ruin', 'Source', 'Store', 'Structure', 'StructureContainer', 'StructureController',
+    'StructureExtension', 'StructureExtractor', 'StructureFactory', 'StructureInvaderCore',
+    'StructureKeeperLair', 'StructureLab', 'StructureLink', 'StructureNuker', 'StructureObserver',
+    'StructurePowerBank', 'StructurePowerSpawn', 'StructurePortal', 'StructureRampart',
+    'StructureRoad', 'StructureSpawn', 'StructureStorage', 'StructureTerminal', 'StructureTower',
+    'StructureWall', 'Tombstone',
+];
+for (let i = 0; i < SCREEPS_STUBS.length; i++) {
+    if (global[SCREEPS_STUBS[i]] == null) global[SCREEPS_STUBS[i]] = ScreepsStub;
+}
+global.PathFinder = {CostMatrix: ScreepsStub, search() { return {path: [], ops: 0}; }};
+global.Room = {Terrain: ScreepsStub};
+global.Game = {
+    time: 1000,
+    rooms: {},
+    creeps: {},
+    cpu: {limit: 100, bucket: 10000, tickLimit: 500, getUsed() { return 0; }},
+    map: {describeExits() { return null; }, getRoomLinearDistance() { return 1; }},
+    market: {credits: 0, calcTransactionCost() { return 0; }},
+    getObjectById(id) { return global._byId && global._byId[id] || null; },
+};
+global.Memory = {creeps: {}, targetRooms: {}, _banker: {}};
+global.MY_ROOMS = [];
+global.INTEL = {};
+global._byId = {};
+
+const RoleLabTech = require(path.join(ROOT, 'default/roles/role.labTech.js'));
+
+function pile(contents, mineralCapMode) {
+    const data = Object.assign({}, contents);
+    let mineral = null;
+    for (const key in contents) {
+        if (key !== 'energy' && contents[key] > 0) mineral = key;
+    }
+    data.getFreeCapacity = function (resource) {
+        if (!resource) return mineralCapMode === 'warehouse' ? 100000 : null;
+        if (resource === 'energy') return Math.max(0, 2000 - (contents.energy || 0));
+        if (mineralCapMode === 'warehouse') return 100000;
+        if (mineral && resource === mineral) return Math.max(0, 3000 - (contents[mineral] || 0));
+        if (mineral && resource !== mineral) return null;
+        // Energy-only lab: mineral key is absent and storeCapacity is not published.
+        return null;
+    };
+    data.getUsedCapacity = function (resource) {
+        if (resource) return contents[resource] || 0;
+        let n = 0;
+        for (const key in contents) n += contents[key] || 0;
+        return n;
+    };
+    data.getCapacity = function (resource) {
+        if (resource === 'energy') return 2000;
+        if (mineralCapMode === 'warehouse') return 1000000;
+        if (mineral && resource === mineral) return 3000;
+        return null;
+    };
+    return data;
+}
+
+function pos(x, y) {
+    return {
+        x: x, y: y,
+        getRangeTo(other) {
+            const ox = other.pos ? other.pos.x : other.x;
+            const oy = other.pos ? other.pos.y : other.y;
+            return Math.max(Math.abs(x - ox), Math.abs(y - oy));
+        },
+    };
+}
+
+function makeRoom(name) {
+    const room = {
+        name: name,
+        level: 8,
+        controller: {my: true, level: 8},
+        memory: {labHub: {x: 17, y: 32}, _structureMemory: {}},
+        labs: [],
+        storage: {id: name + '-s', structureType: 'storage', store: pile({energy: 50000}, 'warehouse')},
+        terminal: {id: name + '-t', structureType: 'terminal', store: pile({energy: 10000}, 'warehouse')},
+    };
+    room.storage.room = room;
+    room.terminal.room = room;
+    Game.rooms[name] = room;
+    return room;
+}
+
+function makeLab(room, id, x, y, mem, store, mineralType) {
+    const memory = mem || {};
+    room.memory._structureMemory[id] = memory;
+    const lab = {
+        id: id,
+        room: room,
+        structureType: 'lab',
+        memory: memory,
+        pos: pos(x, y),
+        store: store,
+        mineralType: mineralType || null,
+        isActive() { return true; },
+    };
+    room.labs.push(lab);
+    global._byId[id] = lab;
+    return lab;
+}
+
+function tech(room) {
+    global.hubLabIdSet = function () {
+        const ids = new Set();
+        const labs = room.labs || [];
+        for (let i = 0; i < labs.length; i++) {
+            const lab = labs[i];
+            if (lab.pos.x === 17 && (lab.pos.y === 32 || lab.pos.y === 33)) ids.add(lab.id);
+        }
+        return ids;
+    };
+    const planner = Object.create(RoleLabTech.prototype);
+    planner.room = room;
+    return planner;
+}
+
+function testHubsStockedSatellitesEmpty() {
+    Game.time = 700;
+    const room = makeRoom('W0N1');
+    room.memory.producingBoost = 'XLHO2';
+    room.storage.store = pile({XZHO2: 8000, XKHO2: 8000, energy: 50000}, 'warehouse');
+    makeLab(room, 'h0', 17, 32, {
+        neededBoost: 'XLHO2', amount: 300, requestors: ['bow'], paused: true, combat: 1, requested: 500,
+    }, pile({XLHO2: 2000, energy: 1800}), 'XLHO2');
+    makeLab(room, 'h1', 17, 33, {
+        neededBoost: 'XGHO2', amount: 300, requestors: ['bow'], paused: true, combat: 1, requested: 500,
+    }, pile({XGHO2: 2000, energy: 1800}), 'XGHO2');
+    const move = makeLab(room, 's0', 17, 34, {
+        neededBoost: 'XZHO2', amount: 300, requestors: ['bow'], paused: true, combat: 1, requested: 500,
+    }, pile({energy: 1600}), null);
+    makeLab(room, 's1', 18, 32, {
+        neededBoost: 'XKHO2', amount: 600, requestors: ['bow'], paused: true, combat: 1, requested: 500,
+    }, pile({energy: 1600}), null);
+    global._byId.bow = {id: 'bow', room: room, memory: {boosts: {}}};
+    const task = tech(room).findTask();
+    assert(task && task.resource === 'XKHO2' && task.withdrawTarget === room.storage.id && task.deliveryTarget === 's1'
+        && task.amount === 600,
+        'an energy-only satellite is filled from storage, got ' + JSON.stringify(task));
+    assert(move.memory.neededBoost === 'XZHO2', 'the other satellite claim stays');
+    assert(room.labs[0].mineralType === 'XLHO2', 'the hub that already holds heal is not emptied');
+
+    move.mineralType = 'XGH2O';
+    move.store = pile({XGH2O: 400, energy: 1600});
+    const empty = tech(room).findTask();
+    const warehouse = empty && (empty.deliveryTarget === room.storage.id || empty.deliveryTarget === room.terminal.id);
+    assert(empty && empty.withdrawTarget === 's0' && empty.resource === 'XGH2O' && warehouse,
+        'a claimed satellite is emptied of the wrong mineral before the fill, got ' + JSON.stringify(empty));
+}
+
+function testEverythingInStorage() {
+    Game.time = 800;
+    const room = makeRoom('W0N2');
+    room.storage.store = pile({XLHO2: 8000, XGHO2: 8000, XZHO2: 8000, XKHO2: 8000, energy: 40000}, 'warehouse');
+    const rows = [
+        {id: 'h0', hub: true},
+        {id: 'h1', hub: true},
+        {id: 's0'},
+        {id: 's1'},
+    ];
+    assert(plan.selectBoostLab(rows, {boost: 'XZHO2', combat: true, amount: 300}, Game.time) === 's0',
+        'a boost that is only in storage takes an empty satellite, not a hub');
+    makeLab(room, 'h0', 17, 32, {itemNeeded: 'LHO2'}, pile({energy: 1000}), null);
+    makeLab(room, 'h1', 17, 33, {itemNeeded: 'X'}, pile({energy: 1000}), null);
+    makeLab(room, 's0', 17, 34, {
+        neededBoost: 'XZHO2', amount: 300, requestors: ['bow'], paused: true, requested: Game.time,
+    }, pile({energy: 1000}), null);
+    global._byId.bow = {id: 'bow', room: room, memory: {}};
+    const task = tech(room).findTask();
+    assert(task && task.resource === 'XZHO2' && task.withdrawTarget === room.storage.id && task.deliveryTarget === 's0',
+        'storage is the supplier when no lab already holds the boost, got ' + JSON.stringify(task));
+}
+
+function testMissingRequiredDoesNotGiveUp() {
+    const held = claims.optionalRelease({
+        now: 800,
+        ttl: 1200,
+        requiredDone: false,
+        entries: [{key: 'XZHO2', optional: true, covered: false, ready: false}],
+    });
+    assert(held.drop.length === 0, 'a missing heal or tough boost is not dropped');
+    const later = claims.optionalRelease({
+        now: 1000,
+        ttl: 200,
+        requiredDone: true,
+        optionalUntil: 900,
+        entries: [
+            {key: 'XLHO2', optional: false, covered: true, ready: true},
+            {key: 'XZHO2', optional: true, covered: false, ready: false},
+            {key: 'XKHO2', optional: true, covered: false, ready: true},
+        ],
+    });
+    assert(later.drop.length === 1 && later.drop[0] === 'XZHO2',
+        'only the unfilled optional boost is released, got ' + JSON.stringify(later.drop));
+    assert(later.log === true, 'the give-up is logged once');
+    const early = claims.optionalRelease({
+        now: 800,
+        ttl: 1400,
+        requiredDone: true,
+        entries: [{key: 'XZHO2', optional: true}],
+    });
+    assert(early.drop.length === 0 && early.optionalUntil === 950,
+        'the wait is 150 ticks after required boosts finish, got ' + early.optionalUntil);
+    const shortLife = claims.optionalRelease({
+        now: 800,
+        ttl: 40,
+        requiredDone: true,
+        entries: [{key: 'XZHO2', optional: true}],
+    });
+    assert(shortLife.optionalUntil === 800 && shortLife.drop.length === 1,
+        'a creep with no time left does not keep waiting on an optional boost');
+}
+
+function testCreepDies() {
+    Game.time = 900;
+    const room = makeRoom('W0N3');
+    global.MY_ROOMS = ['W0N3'];
+    const mem = {
+        neededBoost: 'XZHO2',
+        amount: 300,
+        paused: true,
+        preReservedFor: ['bow', 'mate'],
+        requestors: ['dead-id', 'mate-id'],
+        requested: 100,
+        boostUntil: 5000,
+        combat: 1,
+    };
+    makeLab(room, 's0', 17, 34, mem, pile({energy: 1000}), null);
+    global._byId['mate-id'] = {id: 'mate-id', room: room, memory: {boosts: {}}};
+    Memory.creeps.mate = {role: 'longbow'};
+    claims.forgetCreeps(['bow']);
+    assert(mem.neededBoost === 'XZHO2', 'a squadmate still on the lab keeps the claim');
+    assert(!mem.preReservedFor || mem.preReservedFor.indexOf('bow') < 0, 'the dead name is removed');
+    delete global._byId['mate-id'];
+    delete Memory.creeps.mate;
+    delete Game.creeps.mate;
+    claims.forgetCreeps(['mate']);
+    assert(!mem.neededBoost && !mem.paused, 'the claim is cleared when every owner is dead, got ' + JSON.stringify(mem));
+
+    const left = {
+        neededBoost: 'XKHO2', amount: 300, paused: true, combat: 1,
+        requestors: ['gone'], preReservedFor: ['gone'], requested: 100, boostUntil: 5000,
+    };
+    const departed = makeLab(room, 's1', 18, 32, left, pile({energy: 1000}), null);
+    global._byId.gone = {id: 'gone', name: 'gone', room: {name: 'W9N9'}, memory: {boostAttempt: 1}};
+    const state = claims.sweep(left, 'W0N3', {dropMissing: false, now: Game.time});
+    assert(state === 'clear' && !left.neededBoost, 'a creep that already left drops the claim');
+    assert(departed.memory === left || !departed.memory.neededBoost, 'the lab record is the cleared claim');
+}
+
+function testTwoSquads() {
+    const now = 1000;
+    const rows = [
+        {id: 's0'},
+        {id: 's1'},
+        {id: 's2'},
+        {id: 'h0', hub: true, mineral: 'XLHO2', qty: 2000},
+    ];
+    const firstId = plan.selectBoostLab(rows, {boost: 'XLHO2', combat: true, amount: 300}, now);
+    assert(firstId === 'h0', 'the first squad takes the hub that already holds heal');
+    const first = {};
+    const taken = plan.applyBoostClaim(null, {
+        boost: 'XLHO2', amount: 300, combat: true, names: ['a1'], creepId: 'a1',
+    }, now);
+    claims.writeClaim(first, taken, 3000);
+    rows[3].neededBoost = 'XLHO2';
+    const denied = plan.applyBoostClaim(first, {
+        boost: 'XKHO2', amount: 600, combat: true, names: ['b1'], creepId: 'b1',
+    }, now);
+    assert(denied === null && first.neededBoost === 'XLHO2', 'the second squad cannot take the first squad lab');
+    const secondId = plan.selectBoostLab(rows, {boost: 'XKHO2', combat: true, amount: 600}, now);
+    assert(secondId === 's0', 'the second squad gets a different lab, got ' + secondId);
+    const second = {};
+    claims.writeClaim(second, plan.applyBoostClaim(null, {
+        boost: 'XKHO2', amount: 600, combat: true, names: ['b1'], creepId: 'b1',
+    }, now), 3000);
+    assert(second.neededBoost === 'XKHO2' && first.neededBoost === 'XLHO2',
+        'each squad keeps its own claim');
+}
+
+function testWatchdogForcesFill() {
+    const force = claims.watchdog({
+        now: 700, since: 500, have: 0, need: 300, stock: 8000, optional: true, requiredDone: false, holder: false,
+    });
+    assert(force.action === 'force', 'a short claim with stock in storage forces a haul, got ' + force.action);
+    const drop = claims.watchdog({
+        now: 900, since: 500, have: 0, need: 300, stock: 8000,
+        optional: true, requiredDone: true, optionalUntil: 800, holder: false,
+    });
+    assert(drop.action === 'drop', 'an optional claim past the give-up is dropped instead of only logged');
+    const keep = claims.watchdog({
+        now: 900, since: 500, have: 0, need: 300, stock: 8000,
+        optional: false, requiredDone: false, holder: false,
+    });
+    assert(keep.action === 'force', 'a required boost is forced, not dropped, got ' + keep.action);
+}
+
+testHubsStockedSatellitesEmpty();
+testEverythingInStorage();
+testMissingRequiredDoesNotGiveUp();
+testCreepDies();
+testTwoSquads();
+testWatchdogForcesFill();
+
+if (failed) {
+    console.error(failed + ' failed');
+    process.exit(1);
+}
+console.log('boost pipeline harness ok');
