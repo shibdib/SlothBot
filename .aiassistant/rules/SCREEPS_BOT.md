@@ -410,7 +410,12 @@ expensive operations in frequently called code.
   `Memory._nukeFix[player] = 1` once ramparts under that nuke were reinforced.
 - `creep.memory.squadBreach` — id of the wall or rampart a squad path is
   waiting to break. Cleared when the step is open. Tower and breach cost
-  grids live on the heap, not in Memory.
+  grids live on the heap, not in Memory. The attack overlay cache key includes
+  an HPS band (`|h0`..`|h8`, 400 heal each) so a T3 quad and a weak remnant
+  do not share a tower-cost grid.
+- `Memory._quadFace` — set to `1` to say and draw a packed quad's facing
+  (`cw` / `ccw` / `flip` / `face` / `back` / `pad`). Not a combat decision.
+  The last inland square used to reform after an unpack is on the heap.
 - `Memory._cpuDrop` — `{roomName: untilTick}` far remotes dropped for poor
   energy per CPU. Spawn skips them and haulers/miners recycle. Cleared after
   CPU pressure has been gone for 500 ticks. Not the manual `avoidRemotes` list.
@@ -963,6 +968,17 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   tower target, otherwise the body with the highest predicted incoming plus
   tough-unfolded lost hits. Close heal first. `healInRange` stays the
   fallback outside that room.
+- **2026-11-13** — Quad stay-a-square. A packed 2×2 rotates in place
+  (clockwise, counter-clockwise, or flip) so attack and dismantle parts face
+  the planned work tile, or the strongest ranged-mass heading when no tile
+  is stored. Fatigue, or a square on a room edge, skips the turn.
+  `Memory._quadFace = 1` draws that aim. An unpacked quad in the destination
+  steps back onto last tick's square, then toward an inland pad. A step that
+  would leave the destination is dropped, including off an exit. Tower
+  avoidance in the destination scales by this squad's heal band (2400 is the
+  T3 reference): a stocked quad still walks the short path, a remnant pays
+  up to 50 and goes around the dump. Withdraw paths raise hostile body cost
+  from 200 to 254. `test/squad-attack-harness.js`.
 - **2026-11-12** — Winnable targets, fresh intel, distance, safe mode. A new
   room-denial is kept only when reserved heal covers tower damage (the
   planned tile, or towers × 600) and ramparts fall inside 1000 ticks.

@@ -345,6 +345,137 @@ assert(formation.attackOverlayStats().towerBuilds === 1, 'an attack search build
 assert(aimed.get(25, 25) > plain.get(25, 25), 'the attack matrix costs more on the tower');
 assert(aimed.get(2, 2) <= aimed.get(25, 25), 'a corner is not hotter than the tower tile');
 
+// --- Phase 2: in-place facing, unpack steps, HPS-scaled towers ---
+global.HEAL = 'heal';
+global.HEAL_POWER = 12;
+
+function dirOf(moves, id) {
+    for (let i = 0; i < moves.length; i++) if (moves[i].id === id) return moves[i].dir;
+    return -1;
+}
+
+const roomName = 'W9N9';
+const weaponsWest = [
+    {id: 'nw', x: 10, y: 10, roomName: roomName, weapon: 1, leader: 1},
+    {id: 'ne', x: 11, y: 10, roomName: roomName, weapon: 0},
+    {id: 'sw', x: 10, y: 11, roomName: roomName, weapon: 1},
+    {id: 'se', x: 11, y: 11, roomName: roomName, weapon: 0}
+];
+const faceEast = formation.planPackedRotation(weaponsWest, {x: 20, y: 10});
+assert(faceEast && faceEast.kind === 'flip', 'weapons on the west flip to face east, got ' + (faceEast && faceEast.kind));
+assert(faceEast.orientation === 1, 'the leader lands on the SE corner, got ' + (faceEast && faceEast.orientation));
+assert(dirOf(faceEast.moves, 'nw') === BOTTOM_RIGHT, 'NW weapon steps southeast');
+assert(dirOf(faceEast.moves, 'sw') === TOP_RIGHT, 'SW weapon steps northeast');
+
+const weaponsEast = [
+    {id: 'nw', x: 10, y: 10, roomName: roomName, weapon: 0, leader: 1},
+    {id: 'ne', x: 11, y: 10, roomName: roomName, weapon: 1},
+    {id: 'sw', x: 10, y: 11, roomName: roomName, weapon: 0},
+    {id: 'se', x: 11, y: 11, roomName: roomName, weapon: 1}
+];
+assert(formation.planPackedRotation(weaponsEast, {x: 20, y: 10}) === null, 'weapons already on the near side stay put');
+
+const tired = weaponsWest.map(function (s) { return s; });
+tired[0] = {id: 'nw', x: 10, y: 10, roomName: roomName, weapon: 1, leader: 1, fatigue: 1};
+assert(formation.planPackedRotation(tired, {x: 20, y: 10}) === null, 'a fatigued member does not rotate');
+
+const onEdge = weaponsWest.map(function (s) { return s; });
+onEdge[0] = {id: 'nw', x: 0, y: 10, roomName: roomName, weapon: 1, leader: 1};
+onEdge[1] = {id: 'ne', x: 1, y: 10, roomName: roomName, weapon: 0};
+onEdge[2] = {id: 'sw', x: 0, y: 11, roomName: roomName, weapon: 1};
+onEdge[3] = {id: 'se', x: 1, y: 11, roomName: roomName, weapon: 0};
+assert(formation.quadSquare(onEdge) === null, 'a 2x2 on the room edge is not an in-place square');
+assert(formation.planPackedRotation(onEdge, {x: 20, y: 10}) === null, 'a square split onto the edge does not rotate');
+
+const split = weaponsWest.map(function (s, i) {
+    return i === 3 ? {id: 'se', x: 11, y: 11, roomName: 'W8N9', weapon: 0} : s;
+});
+assert(formation.quadSquare(split) === null, 'a 2x2 in two rooms is not a square');
+
+const members = [
+    {id: 'a', x: 11, y: 10, roomName: roomName},
+    {id: 'b', x: 11, y: 11, roomName: roomName},
+    {id: 'c', x: 10, y: 11, roomName: roomName},
+    {id: 'd', x: 49, y: 20, roomName: roomName}
+];
+const anchor = [
+    {id: 'a', x: 10, y: 10, roomName: roomName},
+    {id: 'b', x: 10, y: 11, roomName: roomName},
+    {id: 'c', x: 9, y: 11, roomName: roomName},
+    {id: 'd', x: 0, y: 20, roomName: Game.map.describeExits(roomName)[RIGHT]}
+];
+const reverted = formation.planRevertSteps(members, anchor, roomName);
+assert(reverted, 'a one-tile drift still has a revert');
+assert(dirOf(reverted, 'a') === LEFT && dirOf(reverted, 'b') === LEFT && dirOf(reverted, 'c') === LEFT,
+    'inland bodies step back onto the anchor');
+assert(dirOf(reverted, 'd') === 0, 'the exit step that would leave dest is refused');
+
+const eastRoom = Game.map.describeExits(roomName)[RIGHT];
+const outside = [{id: 'out', x: 0, y: 20, roomName: eastRoom}];
+const backIn = formation.planRevertSteps(outside, [{id: 'out', x: 49, y: 20, roomName: roomName}], roomName);
+assert(backIn && dirOf(backIn, 'out') === LEFT, 'a body just outside steps back into dest');
+const nextIn = formation.posAfterMove({x: 0, y: 20, roomName: eastRoom}, dirOf(backIn, 'out'));
+assert(nextIn && nextIn.roomName === roomName && nextIn.x === 49, 'that step lands on the dest exit, got ' + JSON.stringify(nextIn));
+
+const padMembers = [
+    {id: 'edge', x: 49, y: 25, roomName: roomName},
+    {id: 'in', x: 20, y: 20, roomName: roomName}
+];
+const padSteps = formation.planPadSteps(padMembers, {x: 20, y: 20}, roomName);
+assert(padSteps, 'an inland pad produces steps');
+const edgeDir = dirOf(padSteps, 'edge');
+const edgeNext = formation.posAfterMove({x: 49, y: 25, roomName: roomName}, edgeDir);
+assert(edgeDir && edgeNext && edgeNext.roomName === roomName && edgeNext.x < 49,
+    'the edge body steps inland, not into the next room, got dir ' + edgeDir + ' ' + JSON.stringify(edgeNext));
+
+const aim = formation.massAttackAim(10.5, 10.5, weaponsWest, [{x: 14, y: 10}, {x: 6, y: 10}]);
+assert(aim && aim.x > 10, 'range-1 mass to the east beats a far body to the west, got ' + JSON.stringify(aim));
+assert(formation.massAttackAim(10, 10, weaponsWest, [{x: 40, y: 40}]) === null, 'a hostile outside mass range is not a heading');
+
+const oneHeal = {body: [{type: 'heal', hits: 100, boost: 'XLHO2'}], memory: {}};
+assert(formation.squadHealPower(oneHeal) === 48, 'one T3 heal is 48, got ' + formation.squadHealPower(oneHeal));
+const deadHeal = {body: [{type: 'heal', hits: 0, boost: 'XLHO2'}], memory: {}};
+assert(formation.squadHealPower(deadHeal) === 0, 'a dead heal part adds no HPS');
+assert(formation.hpsBand(0) === 0 && formation.hpsBand(12) === 1 && formation.hpsBand(2400) === 7
+    && formation.hpsBand(2500) === 7, 'HPS bands are 400 wide and share a T3 step');
+
+function healBody(parts, boost) {
+    const body = [];
+    for (let i = 0; i < parts; i++) body.push({type: 'heal', hits: 100, boost: boost});
+    return {body: body, memory: {}};
+}
+
+formation.clearAttackOverlayCache();
+towerRoom.towers[0].store.energy = 1000;
+towerRoom.towers[0].pos.roomName = 'W9N9';
+const unscaled = paint(towerRoom, {body: [{type: 'work', hits: 100}], memory: {}}, 0, 1, {towers: true});
+const stocked = paint(towerRoom, healBody(50, 'XLHO2'), 0, 1, {towers: true});
+const sameBand = paint(towerRoom, healBody(52, 'XLHO2'), 0, 1, {towers: true});
+assert(formation.attackOverlayStats().towerBuilds === 1, 'HPS bands reuse the damage grid');
+assert(stocked.get(10, 10) < unscaled.get(10, 10), 'a T3 quad taxes the tower less than an unscaled path, '
+    + stocked.get(10, 10) + ' vs ' + unscaled.get(10, 10));
+assert(stocked.get(10, 10) === sameBand.get(10, 10), 'two squads in one HPS band share a cost');
+assert(stocked.get(10, 10) > 1, 'the hot tile is still not free for a T3 quad');
+const remnant = paint(towerRoom, healBody(1, null), 0, 1, {towers: true});
+assert(formation.attackOverlayStats().towerBuilds === 1, 'a weaker band still does not rebuild the damage grid');
+assert(remnant.get(10, 10) > unscaled.get(10, 10), 'a weak remnant taxes the dump more, '
+    + remnant.get(10, 10) + ' vs ' + unscaled.get(10, 10));
+assert(remnant.get(40, 40) < remnant.get(10, 10), 'the remnant still prefers the cold side of the room');
+
+routed.creeps = [{my: false, pos: {x: 30, y: 30, roomName: 'W7N7'}}];
+const approach = formation.getSquadMatrix('W7N7', 0, 1, creep, {towers: true});
+const withdraw = formation.getSquadMatrix('W7N7', 0, 1, creep, {towers: true, withdraw: true});
+assert(approach.get(30, 30) === 200, 'an approach hostile costs 200, got ' + approach.get(30, 30));
+assert(withdraw.get(30, 30) === 254, 'a withdraw path raises that hostile to 254, got ' + withdraw.get(30, 30));
+
+const roleSrc = fs.readFileSync(path.join(ROOT, 'default/roles/role.longbowSquad.js'), 'utf8');
+const squadSrc = fs.readFileSync(path.join(ROOT, 'default/modules/pathFinder/pathSquad.js'), 'utf8');
+assert(roleSrc.indexOf('rotatePackedQuad') !== -1 && roleSrc.indexOf('recoverUnpackedQuad') !== -1,
+    'the squad role turns in place and recovers an unpack');
+assert(roleSrc.indexOf('planRevertSteps') !== -1 && roleSrc.indexOf('planPadSteps') !== -1,
+    'unpack recovery tries the last step, then an inland pad');
+assert(squadSrc.indexOf('withdraw: !!flee') !== -1, 'a flee search in dest is a withdraw matrix');
+
 if (failed) {
     console.error(failed + ' failed');
     process.exit(1);
