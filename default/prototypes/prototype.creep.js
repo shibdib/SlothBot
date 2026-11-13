@@ -2402,6 +2402,7 @@ global.pickBoostLab = function (room, boostNeeded, excludeIds, opts) {
     const id = boostPlan().selectBoostLab(rows, {
         boost: boostNeeded,
         combat: !!(opts && opts.combat),
+        amount: opts && opts.amount,
     }, Game.time);
     return id ? byId[id] : null;
 };
@@ -2485,7 +2486,8 @@ function bindBoostLab(lab, boostNeeded, amountNeeded, names, combat) {
 function claimBoostLab(creep, boostNeeded, amountNeeded, excludeIds) {
     const combat = boostPlan().isCombatClaim(creep.memory && creep.memory.role, creep.memory && creep.memory.operation);
     const wave = isWaitForWave(creep);
-    const lab = pickBoostLab(creep.room, boostNeeded, excludeIds, {combat: combat, wave: wave});
+    const need = wave ? wavePooledAmount(creep, amountNeeded, boostNeeded) : amountNeeded;
+    const lab = pickBoostLab(creep.room, boostNeeded, excludeIds, {combat: combat, wave: wave, amount: need});
     if (!lab) return null;
 
     const mem = lab.memory;
@@ -2495,7 +2497,7 @@ function claimBoostLab(creep, boostNeeded, amountNeeded, excludeIds) {
     // taken; a live wave fill cannot.
     const next = boostPlan().applyBoostClaim(claimSnap(mem), {
         boost: boostNeeded,
-        amount: wave ? wavePooledAmount(creep, amountNeeded, boostNeeded) : amountNeeded,
+        amount: need,
         combat: combat,
         wave: wave,
         names: [creep.name],
@@ -2585,9 +2587,72 @@ function reclaimWrongMineralLab(creep, entryKey, lab, boostNeeded, amountNeeded)
     if (!otherLabHoldsBoost(creep.room, boostNeeded, lab.id, reserved)) return lab;
     reserved.add(lab.id);
     const combat = boostPlan().isCombatClaim(creep.memory && creep.memory.role, creep.memory && creep.memory.operation);
-    const preview = pickBoostLab(creep.room, boostNeeded, reserved, {combat: combat});
+    const preview = pickBoostLab(creep.room, boostNeeded, reserved, {combat: combat, amount: amountNeeded});
     if (!preview || preview.id === lab.id) return lab;
     if (preview.mineralType && preview.mineralType !== boostNeeded) return lab;
+    releaseBoostLab(creep, lab, amountNeeded);
+    if (labsMem) delete labsMem[entryKey];
+    const next = claimBoostLab(creep, boostNeeded, amountNeeded, reserved);
+    if (!next) return null;
+    (creep.memory.boosts.labs = creep.memory.boosts.labs || {})[entryKey] = next.id;
+    return next;
+}
+
+function boostOnHand(room, resource) {
+    const local = warehouseStock(room, resource);
+    if (local > 0) return local;
+    try {
+        return require('termKeep').warehouseEmpireAmount(resource) || 0;
+    } catch (e) {
+        return 0;
+    }
+}
+
+// Empty claim that lab tech has not filled. Log, then take a lab that
+// already holds the dose when one does. Checked only after BOOST_FILL_WAIT.
+function escalateStalledBoost(creep, entryKey, lab, boostNeeded, amountNeeded) {
+    if (!lab || !(amountNeeded > 0)) return lab;
+    const have = (lab.store && lab.store[boostNeeded]) || 0;
+    if (have >= amountNeeded) return lab;
+    const struct = lab.room && lab.room.memory && lab.room.memory._structureMemory;
+    const mem = (struct && struct[lab.id]) || lab.memory;
+    if (!mem || !(mem.requested > 0)) return lab;
+    const wait = boostPlan().BOOST_FILL_WAIT;
+    const now = Game.time;
+    if (now - mem.requested < wait) return lab;
+    if (mem.boostEscalated && now < mem.boostEscalated + wait) return lab;
+    const stock = boostOnHand(creep.room, boostNeeded);
+    const stalled = boostPlan().boostFillStalled({
+        have: have,
+        need: amountNeeded,
+        since: mem.requested,
+        stock: stock,
+        escalated: mem.boostEscalated,
+    }, now);
+    // Latch even when stock is gone so the empire walk is not every tick.
+    mem.boostEscalated = now;
+    if (!stalled) return lab;
+    const labsMem = creep.memory.boosts && creep.memory.boosts.labs;
+    const reserved = new Set(labsMem ? Object.values(labsMem) : []);
+    reserved.add(lab.id);
+    const waited = Game.time - (mem.requested || Game.time);
+    if (!otherLabHoldsBoost(creep.room, boostNeeded, lab.id, reserved)) {
+        if (typeof log !== 'undefined' && log.a) {
+            log.a(`${creep.room.name} ${creep.name} boost ${boostNeeded} still short after ${waited} ticks`);
+        }
+        return lab;
+    }
+    const combat = boostPlan().isCombatClaim(creep.memory && creep.memory.role, creep.memory && creep.memory.operation);
+    const preview = pickBoostLab(creep.room, boostNeeded, reserved, {combat: combat, amount: amountNeeded});
+    if (!preview || preview.id === lab.id || (preview.mineralType && preview.mineralType !== boostNeeded)) {
+        if (typeof log !== 'undefined' && log.a) {
+            log.a(`${creep.room.name} ${creep.name} boost ${boostNeeded} still short after ${waited} ticks`);
+        }
+        return lab;
+    }
+    if (typeof log !== 'undefined' && log.a) {
+        log.a(`${creep.room.name} ${creep.name} boost ${boostNeeded} stalled; reclaiming the lab that holds it`);
+    }
     releaseBoostLab(creep, lab, amountNeeded);
     if (labsMem) delete labsMem[entryKey];
     const next = claimBoostLab(creep, boostNeeded, amountNeeded, reserved);
@@ -2740,6 +2805,8 @@ function applyBoost(creep, entryKey) {
 
     lab = reclaimWrongMineralLab(creep, entryKey, lab, boostNeeded, amountNeeded);
     if (!lab) return true;
+    lab = escalateStalledBoost(creep, entryKey, lab, boostNeeded, amountNeeded);
+    if (!lab) return true;
 
     const unboostedPart = creep.body.find(p => p.type === boostType && !p.boost);
     const alreadyBoosted = creep.memory.hasBoosted && creep.memory.hasBoosted.includes(boostNeeded);
@@ -2882,7 +2949,7 @@ function buildWaveBoostPlan(creep) {
 }
 
 function ensureWaveBoostLab(creep, boostNeeded, amountNeeded, names, excludeIds) {
-    const lab = pickBoostLab(creep.room, boostNeeded, excludeIds, {combat: true, wave: true});
+    const lab = pickBoostLab(creep.room, boostNeeded, excludeIds, {combat: true, wave: true, amount: amountNeeded});
     if (!lab) return null;
     return bindBoostLab(lab, boostNeeded, amountNeeded, names, true);
 }

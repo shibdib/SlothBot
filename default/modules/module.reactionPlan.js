@@ -730,14 +730,26 @@ function applyBoostClaim(existing, incoming, now) {
     };
 }
 
+// A claimed lab with no mineral after this long, while the room or the
+// empire still has the boost, is not going to fill itself.
+const BOOST_FILL_WAIT = 100;
+
+function qtyCovers(lab, incoming) {
+    const qty = lab && lab.qty || 0;
+    if (!(qty > 0)) return false;
+    const need = incoming && incoming.amount;
+    if (!(need > 0)) return true;
+    return qty >= need;
+}
+
 /**
- * Same-boost claim, then a satellite that already holds it, then an empty
- * satellite. A dirty satellite (some other mineral) is last: emptying it
- * is a full swap. Combat may borrow a hub or reagent lab that already
- * holds this boost instead of that swap; the claim pauses the cook.
+ * Same-boost claim, then a satellite that already holds enough, then (for
+ * combat) a hub or reagent lab that already holds at least incoming.amount.
+ * An empty satellite is next. A dirty satellite is last.
  * A dedicated unboost lab (unboost flag) is skipped.
  * labs: {id, hub, exclude, unboost, itemNeeded, neededBoost, mineral, qty,
  * combat, boostUntil, requested, amount, liveWave, liveRequestor}
+ * incoming.amount is the mineral the creep still needs (30 per part).
  */
 function selectBoostLab(labs, incoming, now) {
     if (!incoming || !incoming.boost || !labs) return null;
@@ -747,6 +759,7 @@ function selectBoostLab(labs, incoming, now) {
     let empty = null;
     let held = null;
     let heldQty = -1;
+    let partial = null;
     let any = null;
     let bump = null;
     const combat = !!incoming.combat;
@@ -772,24 +785,39 @@ function selectBoostLab(labs, incoming, now) {
         }
         if (locked) {
             const qty = lab.qty || 0;
-            if (!held || qty > heldQty) {
+            if (qtyCovers(lab, incoming) && (!held || qty > heldQty)) {
                 held = lab;
                 heldQty = qty;
             }
             continue;
         }
         if (lab.mineral === incoming.boost) {
-            if (!mineral) mineral = lab;
+            if (qtyCovers(lab, incoming)) {
+                if (!mineral) mineral = lab;
+            } else if (!partial) partial = lab;
         } else if (!lab.mineral) {
             if (!empty) empty = lab;
         } else if (!any) {
             any = lab;
         }
     }
-    // Empty before a hub that already holds the boost, and that hub before
-    // a satellite that would have to be emptied first.
-    const picked = match || mineral || empty || held || any || bump;
+    // A hub that already holds the dose beats an empty satellite. Empty
+    // still beats a dirty swap, and a short pile beats neither.
+    const picked = match || mineral || held || empty || partial || any || bump;
     return picked ? picked.id : null;
+}
+
+/**
+ * The claim has been up long enough and the mineral is still short, while
+ * stock exists. row: {have, need, since, stock, escalated}.
+ */
+function boostFillStalled(row, now) {
+    if (!row || !(row.need > 0)) return false;
+    if ((row.have || 0) >= row.need) return false;
+    if (!(row.since > 0) || !(now > row.since)) return false;
+    if (now - row.since < BOOST_FILL_WAIT) return false;
+    if (row.escalated && now < row.escalated + BOOST_FILL_WAIT) return false;
+    return (row.stock || 0) > 0;
 }
 
 /**
@@ -1028,6 +1056,8 @@ module.exports = {
     planHubSetup,
     applyBoostClaim,
     selectBoostLab,
+    BOOST_FILL_WAIT,
+    boostFillStalled,
     chooseReagentPair,
     secondReagentPair,
     unboostTravelOk,
