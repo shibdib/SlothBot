@@ -20,6 +20,7 @@ const {
     needMoreLabOperators,
     getRegenSourceOperatorForRoom,
     stationedOperatorsSpawnReady,
+    defenseRankSummary,
 } = require('powerSpec');
 const operatorRole = require('powerRole.operator');
 const {sortCreepsForMovement} = require('pathTraffic');
@@ -202,6 +203,45 @@ function processOwnedPowerSpawns() {
         global.bumpEnergyExpense('power', spawn.room.name, (used > 0 ? used : 1) * ratio);
     }
 }
+
+function defenseRows() {
+    const rows = [];
+    if (typeof Game === 'undefined' || !Game.powerCreeps) return rows;
+    for (const name in Game.powerCreeps) {
+        const creep = Game.powerCreeps[name];
+        if (!creep || !creep.my) continue;
+        const powers = creep.powers || {};
+        const levelOf = (id) => (powers[id] && powers[id].level) || 0;
+        rows.push({
+            name: name,
+            spec: operatorSpecialty(creep),
+            level: creep.level || 0,
+            tower: levelOf(typeof PWR_OPERATE_TOWER !== 'undefined' ? PWR_OPERATE_TOWER : 0),
+            shield: levelOf(typeof PWR_SHIELD !== 'undefined' ? PWR_SHIELD : 0),
+            fortify: levelOf(typeof PWR_FORTIFY !== 'undefined' ? PWR_FORTIFY : 0),
+        });
+    }
+    return rows;
+}
+
+function defenseRankCounts() {
+    return defenseRankSummary(defenseRows());
+}
+
+function powerReport() {
+    try {
+        const summary = defenseRankCounts();
+        log.a(summary.line, 'POWER: ');
+        return summary;
+    } catch (e) {
+        log.e('powerReport ' + (e && e.message || e), 'POWER: ');
+        return null;
+    }
+}
+
+if (typeof global !== 'undefined') global.powerReport = powerReport;
+module.exports.powerReport = powerReport;
+module.exports.defenseRankCounts = defenseRankCounts;
 
 module.exports.powerControl = function () {
     // OPERATE_POWER first so the buff is on the spawn before processPower.

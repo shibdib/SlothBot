@@ -212,6 +212,217 @@ function needMoreLabOperators() {
     return labOperatorCount() < Math.ceil(producing / 2);
 }
 
+// Rank-1 tower, shield, and fortify. They unlock at operator level 0.
+// Three GPL per operator, spent before later eco ranks (spawn 4+, ops 4+,
+// operate-power, extension 2+, regen). The spawn-3 mint gate still blocks
+// those later ranks; it does not block these three. No combat operator.
+function defensiveSteps() {
+    return [
+        {power: PWR_OPERATE_TOWER, max: 1},
+        {power: PWR_SHIELD, max: 1},
+        {power: PWR_FORTIFY, max: 1},
+    ];
+}
+
+function isDefensiveStep(step) {
+    if (!step || !(step.max <= 1)) return false;
+    return step.power === PWR_OPERATE_TOWER
+        || step.power === PWR_SHIELD
+        || step.power === PWR_FORTIFY;
+}
+
+function ecoPlan() {
+    return [
+        {power: PWR_GENERATE_OPS, max: 3},
+        {power: PWR_OPERATE_SPAWN, max: SPAWN_READY_LEVEL},
+        {power: PWR_OPERATE_EXTENSION, max: 1},
+    ].concat(defensiveSteps(), [
+        {power: PWR_GENERATE_OPS, max: 5},
+        {power: PWR_OPERATE_SPAWN, max: 5},
+        {power: PWR_OPERATE_POWER, max: 5},
+        {power: PWR_OPERATE_EXTENSION, max: 5},
+        {power: PWR_REGEN_SOURCE, max: 5},
+    ]);
+}
+
+function labPlan() {
+    return [
+        {power: PWR_GENERATE_OPS, max: 2},
+        {power: PWR_OPERATE_LAB, max: 2},
+    ].concat(defensiveSteps(), [
+        {power: PWR_GENERATE_OPS, max: 5},
+        {power: PWR_OPERATE_LAB, max: 5},
+        {power: PWR_OPERATE_EXTENSION, max: 4},
+        {power: PWR_OPERATE_TERMINAL, max: 5},
+        {power: PWR_OPERATE_SPAWN, max: 4},
+    ]);
+}
+
+function factoryPlan(target) {
+    const level = target > 0 ? target : 1;
+    return [
+        {power: PWR_GENERATE_OPS, max: 2},
+        {power: PWR_OPERATE_FACTORY, max: Math.min(1, level)},
+    ].concat(defensiveSteps(), [
+        {power: PWR_GENERATE_OPS, max: 5},
+        {power: PWR_OPERATE_FACTORY, max: level},
+        {power: PWR_OPERATE_TERMINAL, max: 5},
+        {power: PWR_OPERATE_EXTENSION, max: 4},
+        {power: PWR_OPERATE_STORAGE, max: 5},
+    ]);
+}
+
+function generalistPlan() {
+    return [
+        {power: PWR_GENERATE_OPS, max: 2},
+        {power: PWR_OPERATE_EXTENSION, max: 2},
+    ].concat(defensiveSteps(), [
+        {power: PWR_GENERATE_OPS, max: 5},
+        {power: PWR_OPERATE_EXTENSION, max: 4},
+        {power: PWR_REGEN_SOURCE, max: 5},
+        {power: PWR_REGEN_MINERAL, max: 3},
+        {power: PWR_OPERATE_LAB, max: 5},
+    ]);
+}
+
+function planFor(powerCreep) {
+    const spec = operatorSpecialty(powerCreep);
+    if (spec === SPECIALTY_LAB) return labPlan();
+    if (spec === SPECIALTY_FACTORY) {
+        const target = powerCreep.memory && powerCreep.memory.factoryLevel;
+        return factoryPlan(target || 1);
+    }
+    if (spec === SPECIALTY_GENERALIST) return generalistPlan();
+    return ecoPlan();
+}
+
+function stepReady(powers, creepLevel, step) {
+    if (!step) return false;
+    const table = typeof POWER_INFO !== 'undefined' ? POWER_INFO : null;
+    const info = table && table[step.power];
+    if (!info || !info.level) return false;
+    const known = powers && powers[step.power];
+    const current = (known && known.level) || 0;
+    if (current >= step.max) return false;
+    const required = info.level[current];
+    return creepLevel >= required;
+}
+
+// Frozen operators may only take a defensive rank. Everyone else takes the
+// first ready step, which is defense once the early eco caps are filled.
+function selectUpgradeStep(plan, powers, creepLevel, frozen) {
+    const steps = plan || [];
+    for (let i = 0; i < steps.length; i++) {
+        const step = steps[i];
+        if (frozen && !isDefensiveStep(step)) continue;
+        if (stepReady(powers, creepLevel, step)) return step;
+    }
+    return null;
+}
+
+function ecoUpgradeFrozen(spec, spawnLevel, moreEcos, powerOnline) {
+    if (spec !== SPECIALTY_ECO && spec !== SPECIALTY_GENERALIST) return false;
+    if (!moreEcos || !powerOnline) return false;
+    return spawnLevel >= SPAWN_READY_LEVEL;
+}
+
+function labUpgradeFrozen(spec, level, moreLabs) {
+    return spec === SPECIALTY_LAB && level >= 11 && !!moreLabs;
+}
+
+function upgradeFrozen(powerCreep) {
+    if (!powerCreep) return false;
+    const spec = operatorSpecialty(powerCreep);
+    const spawn = powerCreep.powers && powerCreep.powers[PWR_OPERATE_SPAWN];
+    const spawnLevel = (spawn && spawn.level) || 0;
+    if (ecoUpgradeFrozen(spec, spawnLevel, needMoreEcoOperators(), hasPowerOperator())) return true;
+    if (spec === SPECIALTY_LAB && labUpgradeFrozen(spec, powerCreep.level || 0, needMoreLabOperators())) return true;
+    return false;
+}
+
+function defensivePending(powerCreep) {
+    if (!powerCreep || (powerCreep.level || 0) >= 25) return false;
+    return !!selectUpgradeStep(planFor(powerCreep), powerCreep.powers, powerCreep.level || 0, true);
+}
+
+// Lowest operator who may spend a level. A frozen creep that still needs
+// tower, shield, or fortify stays in the list. A frozen creep that already
+// has them is skipped, so the next operator can take those ranks.
+function pickUpgradeFocus(rows) {
+    let best = null;
+    const list = rows || [];
+    for (let i = 0; i < list.length; i++) {
+        const row = list[i];
+        if (!row || row.level >= 25) continue;
+        if (row.frozen && !row.defense) continue;
+        if (!best || row.level < best.level || (row.level === best.level && String(row.name) < String(best.name))) {
+            best = row;
+        }
+    }
+    return best;
+}
+
+let upgradeRowTick = -1;
+let upgradeRowCache = null;
+
+function upgradeRows() {
+    if (typeof Game === 'undefined' || !Game || !Game.powerCreeps) return [];
+    if (upgradeRowTick === Game.time) return upgradeRowCache || [];
+    upgradeRowTick = Game.time;
+    const rows = [];
+    for (const name in Game.powerCreeps) {
+        const c = Game.powerCreeps[name];
+        if (!c || !c.my) continue;
+        const frozen = upgradeFrozen(c);
+        rows.push({
+            id: c.id,
+            name: name,
+            level: c.level || 0,
+            frozen: frozen,
+            defense: !!(frozen && defensivePending(c)),
+        });
+    }
+    upgradeRowCache = rows;
+    return rows;
+}
+
+function canUpgrade(powerCreep) {
+    if (!powerCreep || getSparePowerLevels() === 0 || (powerCreep.level || 0) >= 25) return false;
+    const focus = pickUpgradeFocus(upgradeRows());
+    return !!(focus && focus.name === powerCreep.name);
+}
+
+// Live INTEL[room].threatLevel. Clears the tick hostiles leave, so eco
+// resumes that tick. Not the 200-tick decay line, and not responseNeeded.
+function liveThreatLevel(intel) {
+    return (intel && intel.threatLevel) || 0;
+}
+
+function defenseRankSummary(rows) {
+    const list = rows || [];
+    let tower = 0;
+    let shield = 0;
+    let fortify = 0;
+    const parts = [];
+    for (let i = 0; i < list.length; i++) {
+        const row = list[i];
+        if (!row) continue;
+        if (row.tower > 0) tower++;
+        if (row.shield > 0) shield++;
+        if (row.fortify > 0) fortify++;
+        const have = [];
+        if (row.tower > 0) have.push('tower' + row.tower);
+        if (row.shield > 0) have.push('shield' + row.shield);
+        if (row.fortify > 0) have.push('fort' + row.fortify);
+        parts.push((row.name || '?') + ' ' + (row.spec || 'eco') + ' L' + (row.level || 0)
+            + ' def=' + (have.length ? have.join(',') : 'none'));
+    }
+    const n = parts.length;
+    const counts = tower + '/' + n + ' tower, ' + shield + '/' + n + ' shield, ' + fortify + '/' + n + ' fort';
+    const line = (parts.join(' | ') || 'no operators') + ' [' + counts + ']';
+    return {tower: tower, shield: shield, fortify: fortify, n: n, line: line};
+}
+
 function getRegenSourceOperatorForRoom(roomName) {
     if (!roomName) return null;
     let best = null;
@@ -243,6 +454,20 @@ module.exports = {
     needMoreEcoOperators,
     needMoreLabOperators,
     getRegenSourceOperatorForRoom,
+    ecoPlan,
+    labPlan,
+    factoryPlan,
+    generalistPlan,
+    planFor,
+    isDefensiveStep,
+    selectUpgradeStep,
+    ecoUpgradeFrozen,
+    labUpgradeFrozen,
+    upgradeFrozen,
+    pickUpgradeFocus,
+    canUpgrade,
+    liveThreatLevel,
+    defenseRankSummary,
     getStationCoverage,
     isStationCoverageRoom,
     isProcessCandidate,

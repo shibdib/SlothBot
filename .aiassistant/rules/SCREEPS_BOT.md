@@ -163,7 +163,12 @@ fifth role.
   Extra existing ecos regen leftover rooms. Labs after spawn/power coverage. Factory only for an uncovered factory
   level. Operators deposit ops at 90% carry (keep half) and stop `GENERATE_OPS`
   once the room holds 2000 and the creep is half full, so the terminal walk does
-  not drop spawn, power, and source buffs.
+  not drop spawn, power, and source buffs. Rank-1 operate-tower, shield, and
+  fortify are learned on those same operators before later eco ranks, and still
+  learned while the spawn-3 gate is holding other upgrades. No combat operator
+  is minted for them. Live `INTEL[room].threatLevel` (not the 200-tick decay)
+  is the trigger: tower, then fortify at level 3, then shield, then
+  operate-spawn, then eco on the same tick the live level clears.
 
 A fifth role would overlap these four and make keep/spawn/routing branch on two flags for the same room. If a room is
 misbehaving, force its role or fix the keep/routing rules — do not invent a new type.
@@ -459,6 +464,10 @@ expensive operations in frequently called code.
   another wave while a committed group for that target is still alive. Owned
   rooms under attack still spawn defenders.
 - `creep.memory` — role, target, squad info, working state, traffic data
+- Power creep `memory._sh` — absolute tick. While it is in the future the
+  operator is emptying ops so the 100-capacity store can hold the 100 energy
+  shield costs. Ops are not withdrawn during that window. Deleted when the
+  shield is cast or the creep is no longer off a rampart and hurt or threatened.
 - `creep.memory._faultRetire` — set when a creep is being recycled after repeated
   faults. Cleared if that recycle cannot run and the creep is suicided instead.
 - `creep.memory._reuseTo` — room name set when an idle creep is given a spawn
@@ -1421,6 +1430,16 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   + 1 heal, 4 CLAIM). Spawn still goes through the offensive gate, the energy
   governor, the readiness floor, and one offensive spawn per room. Totals
   live on `Memory._rpress` and `op.rp`. `test/remote-pressure-harness.js`.
+- **2026-11-13** — Operator defense ranks. Eco, lab, and factory plans take
+  operate-tower, shield, and fortify at rank 1 before later eco ranks. The
+  spawn-3 gate still stops other upgrades and does not stop those three, and
+  a frozen operator who already has them is skipped so the next one can learn
+  them. No respec, no disrupt powers, no extra operator. Under a live threat,
+  tower, then fortify (level 3, breach face or a barrier under 10k hits),
+  then shield (100 energy, not on a rampart), then operate-spawn, then eco.
+  Shield also fires when the operator is hurt and off a rampart. `powerReport`
+  and segment 30 `empire.operatorDefense` count who has the ranks.
+  `test/power-defense-harness.js`.
 
 ---
 

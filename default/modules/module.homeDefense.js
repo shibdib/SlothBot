@@ -148,6 +148,57 @@ function scoreHostile(hostile, ramparts, cores) {
     };
 }
 
+/**
+ * Barrier to make invulnerable. The highest-scoring hostile's tile wins,
+ * then a below-breach barrier on that face (range 1), then any other
+ * barrier under the breach line, closest to that hostile.
+ * `fortified` barriers are skipped. Does not touch Game.
+ */
+function pickFortifyBarrier(hostiles, barriers, breachHits) {
+    const list = hostiles || [];
+    if (!list.length) return null;
+    const open = [];
+    const src = barriers || [];
+    for (let i = 0; i < src.length; i++) {
+        const barrier = src[i];
+        if (!barrier || !(barrier.hits > 0) || barrier.fortified) continue;
+        open.push(barrier);
+    }
+    let top = null;
+    for (let i = 0; i < list.length; i++) {
+        const scored = scoreHostile(list[i], open, null);
+        if (!top || scored.threat > top.threat || (scored.threat === top.threat && String(scored.id) < String(top.id))) {
+            top = scored;
+        }
+    }
+    if (!top || top.x == null) return null;
+    const breach = breachHits > 0 ? breachHits : RAMPART_BREACH_HITS;
+    let under = null;
+    let face = null;
+    let faceDist = Infinity;
+    let faceHits = Infinity;
+    for (let i = 0; i < open.length; i++) {
+        const barrier = open[i];
+        const dist = chebyshev(top, barrier);
+        if (dist === 0) under = barrier;
+        if (!(barrier.hits < breach)) continue;
+        const closer = dist < faceDist
+            || (dist === faceDist && (barrier.hits < faceHits
+                || (barrier.hits === faceHits && String(barrier.id) < String(face && face.id))));
+        if (closer) {
+            face = barrier;
+            faceDist = dist;
+            faceHits = barrier.hits;
+        }
+    }
+    if (face && faceDist <= 1) {
+        return {id: face.id, x: face.x, y: face.y, reason: faceDist === 0 ? 'under' : 'face'};
+    }
+    if (under) return {id: under.id, x: under.x, y: under.y, reason: 'under'};
+    if (face) return {id: face.id, x: face.x, y: face.y, reason: 'breach'};
+    return null;
+}
+
 function scoreAll(hostiles, ramparts, cores) {
     const out = [];
     const list = hostiles || [];
@@ -648,6 +699,7 @@ module.exports = {
     BOOST_STOCK,
     combatThreat,
     scoreHostile,
+    pickFortifyBarrier,
     selectRampartStation,
     neighborRamboPlan,
     exitCampPlan,

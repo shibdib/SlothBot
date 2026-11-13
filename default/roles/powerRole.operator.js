@@ -14,6 +14,9 @@
  * GPL stations the first eco on a power spawn (OPERATE_POWER) before minting
  * more. processPower runs in every room whose stationed eco has OPERATE_POWER.
  * Then one operator per launch room.
+ *
+ * Rank-1 operate-tower, shield, and fortify are on that same plan, ahead of
+ * the later eco ranks. The spawn-3 gate does not freeze those three.
  */
 
 const {
@@ -22,60 +25,25 @@ const {
     SPECIALTY_FACTORY,
     SPECIALTY_GENERALIST,
     isEcoCover,
-    getSparePowerLevels,
-    getLowestMyOperator,
     needMoreEcoOperators,
-    needMoreLabOperators,
+    planFor,
+    selectUpgradeStep,
+    upgradeFrozen,
+    canUpgrade,
+    liveThreatLevel,
     getStationCoverage,
     isStationCoverageRoom,
     isProcessCandidate,
     getPowerProcessRoomNames,
-    hasPowerOperator,
-    SPAWN_READY_LEVEL,
 } = require('powerSpec');
 const {shouldDepositOps, opsDepositAmount, shouldGenerateOps} = require('powerPlan');
+const homeDefense = require('module.homeDefense');
 
 const SOURCE_REFRESH = 40;
 const LAB_REFRESH = 80;
 const FACTORY_REFRESH = 80;
 const SPAWN_REFRESH = 200;
 const POWER_REFRESH = 200;
-
-const ECO_PLAN = [
-    {power: PWR_GENERATE_OPS, max: 5},
-    {power: PWR_OPERATE_SPAWN, max: 5},
-    {power: PWR_OPERATE_POWER, max: 5},
-    {power: PWR_OPERATE_EXTENSION, max: 5},
-    {power: PWR_OPERATE_TOWER, max: 1},
-    {power: PWR_REGEN_SOURCE, max: 5},
-];
-
-const LAB_PLAN = [
-    {power: PWR_GENERATE_OPS, max: 5},
-    {power: PWR_OPERATE_LAB, max: 5},
-    {power: PWR_OPERATE_TOWER, max: 1},
-    {power: PWR_OPERATE_EXTENSION, max: 4},
-    {power: PWR_OPERATE_TERMINAL, max: 5},
-    {power: PWR_OPERATE_SPAWN, max: 4},
-];
-
-const FACTORY_PLAN = [
-    {power: PWR_GENERATE_OPS, max: 5},
-    {power: PWR_OPERATE_FACTORY, max: 5},
-    {power: PWR_OPERATE_TOWER, max: 1},
-    {power: PWR_OPERATE_TERMINAL, max: 5},
-    {power: PWR_OPERATE_EXTENSION, max: 4},
-    {power: PWR_OPERATE_STORAGE, max: 5},
-];
-
-const GENERALIST_PLAN = [
-    {power: PWR_GENERATE_OPS, max: 5},
-    {power: PWR_OPERATE_EXTENSION, max: 4},
-    {power: PWR_REGEN_SOURCE, max: 5},
-    {power: PWR_OPERATE_TOWER, max: 1},
-    {power: PWR_REGEN_MINERAL, max: 3},
-    {power: PWR_OPERATE_LAB, max: 5},
-];
 
 function ensureSpecialty(powerCreep) {
     const pending = Memory._powerCreeps && Memory._powerCreeps.pending && Memory._powerCreeps.pending[powerCreep.name];
@@ -388,9 +356,15 @@ function tryEnableRoom(powerCreep) {
     }
 }
 
+function roomThreat(powerCreep) {
+    if (!powerCreep || !powerCreep.room || typeof INTEL === 'undefined' || !INTEL) return 0;
+    return liveThreatLevel(INTEL[powerCreep.room.name]);
+}
+
 function tryTower(powerCreep) {
     if (!canUse(powerCreep, PWR_OPERATE_TOWER)) return false;
-    if (!INTEL[powerCreep.room.name] || !INTEL[powerCreep.room.name].responseNeeded) return false;
+    // Same live threatLevel a tower-trigger fix reads. responseNeeded is never written.
+    if (!(roomThreat(powerCreep) > 0)) return false;
     const tower = _.find(powerCreep.room.impassibleStructures, s => isMine(s) && s.structureType === STRUCTURE_TOWER && powerEffectTicks(s, PWR_OPERATE_TOWER) < 20);
     if (!tower) return false;
     powerCreep.say('TOWER', true);
@@ -509,9 +483,199 @@ function tryDepositOps(powerCreep) {
     }
 }
 
+function shieldCost() {
+    const info = typeof POWER_INFO !== 'undefined' && POWER_INFO[PWR_SHIELD];
+    const cost = info && info.energy;
+    return cost > 0 ? cost : 100;
+}
+
+function energyBank(room, cost) {
+    if (!room) return null;
+    const storage = room.storage;
+    const terminal = room.terminal;
+    if (storage && (storage.store[RESOURCE_ENERGY] || 0) >= cost) return storage;
+    if (terminal && (terminal.store[RESOURCE_ENERGY] || 0) >= cost) return terminal;
+    return null;
+}
+
+function opsDump(room) {
+    if (!room) return null;
+    const terminal = room.terminal;
+    const storage = room.storage;
+    const free = (store) => store && store.store && store.store.getFreeCapacity && store.store.getFreeCapacity(RESOURCE_OPS);
+    if (free(terminal) > 0) return terminal;
+    if (free(storage) > 0) return storage;
+    return null;
+}
+
+function clearShieldPrep(powerCreep) {
+    if (powerCreep.memory && powerCreep.memory._sh) delete powerCreep.memory._sh;
+}
+
+function onRampart(powerCreep) {
+    const pos = powerCreep.pos;
+    if (!pos || !pos.checkForRampart) return false;
+    return !!pos.checkForRampart();
+}
+
+// Shield spends 100 energy and cannot be cast on a rampart tile. The store
+// is 100, so ops have to leave first. memory._sh holds that window so the
+// ops withdraw does not refill the store before the cast.
+function tryShield(powerCreep, threat) {
+    try {
+        const power = powerCreep.powers && powerCreep.powers[PWR_SHIELD];
+        if (!power || power.cooldown) {
+            clearShieldPrep(powerCreep);
+            return false;
+        }
+        const hurt = powerCreep.hitsMax > 0 && powerCreep.hits < powerCreep.hitsMax;
+        if (onRampart(powerCreep) || !(threat > 0 || hurt)) {
+            clearShieldPrep(powerCreep);
+            return false;
+        }
+        const cost = shieldCost();
+        const energy = (powerCreep.store && powerCreep.store[RESOURCE_ENERGY]) || 0;
+        if (energy >= cost) {
+            clearShieldPrep(powerCreep);
+            if (powerCreep.usePower(PWR_SHIELD) === OK) {
+                powerCreep.say('SHIELD', true);
+                return true;
+            }
+            return false;
+        }
+        const bank = energyBank(powerCreep.room, cost);
+        if (!bank) {
+            clearShieldPrep(powerCreep);
+            return false;
+        }
+        const ops = (powerCreep.store && powerCreep.store[RESOURCE_OPS]) || 0;
+        if (ops > 0) {
+            const dump = opsDump(powerCreep.room);
+            if (!dump) {
+                clearShieldPrep(powerCreep);
+                return false;
+            }
+            const moved = powerCreep.transfer(dump, RESOURCE_OPS, ops);
+            if (moved !== OK && moved !== ERR_NOT_IN_RANGE) {
+                clearShieldPrep(powerCreep);
+                return false;
+            }
+            if (powerCreep.memory) powerCreep.memory._sh = Game.time + 6;
+            if (moved === ERR_NOT_IN_RANGE) powerCreep.shibMove(dump);
+            return true;
+        }
+        const pulled = powerCreep.withdraw(bank, RESOURCE_ENERGY, cost - energy);
+        if (pulled !== OK && pulled !== ERR_NOT_IN_RANGE) {
+            clearShieldPrep(powerCreep);
+            return false;
+        }
+        if (powerCreep.memory) powerCreep.memory._sh = Game.time + 6;
+        if (pulled === ERR_NOT_IN_RANGE) powerCreep.shibMove(bank);
+        return true;
+    } catch (e) {
+        return false;
+    }
+}
+
+function barrierRows(room) {
+    const out = [];
+    let list = room.barriers;
+    if (!list || !list.length) {
+        list = [];
+        if (room.ramparts) list = list.concat(room.ramparts);
+        if (room.constructedWalls) list = list.concat(room.constructedWalls);
+    }
+    const rampart = typeof STRUCTURE_RAMPART !== 'undefined' ? STRUCTURE_RAMPART : 'rampart';
+    const wall = typeof STRUCTURE_WALL !== 'undefined' ? STRUCTURE_WALL : 'constructedWall';
+    for (let i = 0; i < list.length; i++) {
+        const structure = list[i];
+        if (!structure || !structure.pos || !(structure.hits > 0)) continue;
+        const type = structure.structureType;
+        if (type !== rampart && type !== wall) continue;
+        if (type === rampart && structure.my === false) continue;
+        out.push({
+            id: structure.id,
+            x: structure.pos.x,
+            y: structure.pos.y,
+            hits: structure.hits,
+            fortified: powerEffectTicks(structure, PWR_FORTIFY) > 0,
+            _obj: structure,
+        });
+    }
+    return out;
+}
+
+function hostileRows(room) {
+    const list = (room && room.hostileCreeps) || [];
+    const out = [];
+    for (let i = 0; i < list.length; i++) {
+        const hostile = list[i];
+        if (!hostile || !hostile.pos) continue;
+        out.push({id: hostile.id, x: hostile.pos.x, y: hostile.pos.y, parts: hostile.body});
+    }
+    return out;
+}
+
+function fortifyStructure(room) {
+    if (!room) return null;
+    if (room._opFortT === Game.time) return room._opFort || null;
+    room._opFortT = Game.time;
+    room._opFort = null;
+    const hostiles = hostileRows(room);
+    if (!hostiles.length) return null;
+    const bars = barrierRows(room);
+    const pick = homeDefense.pickFortifyBarrier(hostiles, bars, homeDefense.RAMPART_BREACH_HITS);
+    if (!pick) return null;
+    for (let i = 0; i < bars.length; i++) {
+        if (bars[i].id === pick.id) {
+            room._opFort = bars[i]._obj;
+            return room._opFort;
+        }
+    }
+    return null;
+}
+
+function tryFortify(powerCreep, threat) {
+    try {
+        if (!(threat >= 3)) return false;
+        if (!canUse(powerCreep, PWR_FORTIFY)) return false;
+        const fortifyCost = (POWER_INFO[PWR_FORTIFY] && POWER_INFO[PWR_FORTIFY].ops) || 0;
+        const tower = powerCreep.powers && powerCreep.powers[PWR_OPERATE_TOWER];
+        const towerCost = tower && POWER_INFO[PWR_OPERATE_TOWER] && POWER_INFO[PWR_OPERATE_TOWER].ops || 0;
+        if (powerCreep.ops < fortifyCost + towerCost) return false;
+        const target = fortifyStructure(powerCreep.room);
+        if (!target) return false;
+        powerCreep.say('FORT', true);
+        return abilitySwitch(powerCreep, PWR_FORTIFY, target);
+    } catch (e) {
+        return false;
+    }
+}
+
+// Threat order is tower, fortify, shield, then operate-spawn. A quiet tick
+// only shields a hurt operator who is off a rampart. Eco runs when this
+// returns false, including the tick threatLevel goes back to 0.
+function runDefense(powerCreep) {
+    try {
+        const threat = roomThreat(powerCreep);
+        if (threat > 0) {
+            if (tryTower(powerCreep)) return true;
+            if (tryFortify(powerCreep, threat)) return true;
+            if (tryShield(powerCreep, threat)) return true;
+            if (trySpawn(powerCreep)) return true;
+            return false;
+        }
+        return tryShield(powerCreep, 0);
+    } catch (e) {
+        return false;
+    }
+}
+
 function doEcoWork(powerCreep, generalist) {
-    if (tryTower(powerCreep)) return true;
-    if (trySpawn(powerCreep)) return true;
+    if (runDefense(powerCreep)) return true;
+    const threat = roomThreat(powerCreep) > 0;
+    if (!threat && tryTower(powerCreep)) return true;
+    if (!threat && trySpawn(powerCreep)) return true;
     if (tryOperatePower(powerCreep)) return true;
     if (trySource(powerCreep, pickRoomSource(powerCreep.room))) return true;
     if (tryExtensions(powerCreep)) return true;
@@ -522,20 +686,24 @@ function doEcoWork(powerCreep, generalist) {
 }
 
 function doLabWork(powerCreep, assigned) {
-    if (tryTower(powerCreep)) return true;
+    if (runDefense(powerCreep)) return true;
+    const threat = roomThreat(powerCreep) > 0;
+    if (!threat && tryTower(powerCreep)) return true;
     if (tryLab(powerCreep)) return true;
     if (assigned && assigned !== powerCreep.room.name) {
         powerCreep.shibMove(new RoomPosition(25, 25, assigned), {range: 24});
         return true;
     }
     if (tryTerminal(powerCreep)) return true;
-    if (trySpawn(powerCreep)) return true;
+    if (!threat && trySpawn(powerCreep)) return true;
     if (tryExtensions(powerCreep)) return true;
     return tryDepositOps(powerCreep);
 }
 
 function doFactoryWork(powerCreep, assigned) {
-    if (tryTower(powerCreep)) return true;
+    if (runDefense(powerCreep)) return true;
+    const threat = roomThreat(powerCreep) > 0;
+    if (!threat && tryTower(powerCreep)) return true;
     const factory = pickMatchingFactory(powerCreep);
     if (factory) {
         if (factory.room.name !== powerCreep.room.name) {
@@ -554,46 +722,12 @@ function doFactoryWork(powerCreep, assigned) {
     return tryDepositOps(powerCreep);
 }
 
-function needsPowerLevel(powerCreep, power, maxLevel) {
-    const info = POWER_INFO[power];
-    if (!info) return false;
-    const current = (powerCreep.powers[power] && powerCreep.powers[power].level) || 0;
-    if (current >= maxLevel) return false;
-    const required = info.level[current];
-    return powerCreep.level >= required;
-}
-
-function upgradePlan(powerCreep) {
-    const spec = powerCreep.memory.specialty;
-    if (spec === SPECIALTY_LAB) return LAB_PLAN;
-    if (spec === SPECIALTY_FACTORY) {
-        const target = powerCreep.memory.factoryLevel || 1;
-        return FACTORY_PLAN.map(step => step.power === PWR_OPERATE_FACTORY ? {power: step.power, max: target} : step);
-    }
-    if (spec === SPECIALTY_GENERALIST) return GENERALIST_PLAN;
-    return ECO_PLAN;
-}
-
-function canUpgrade(powerCreep) {
-    if (getSparePowerLevels() === 0 || powerCreep.level >= 25) return false;
-    const lowest = getLowestMyOperator();
-    if (lowest.id && lowest.id !== powerCreep.id) return false;
-    const spec = powerCreep.memory.specialty;
-    if ((spec === SPECIALTY_ECO || spec === SPECIALTY_GENERALIST) && needMoreEcoOperators() && hasPowerOperator()) {
-        const spawn = powerCreep.powers && powerCreep.powers[PWR_OPERATE_SPAWN];
-        if (spawn && spawn.level >= SPAWN_READY_LEVEL) return false;
-    }
-    if (spec === SPECIALTY_LAB && powerCreep.level >= 11 && needMoreLabOperators()) return false;
-    return true;
-}
-
 function upgradePowers(powerCreep) {
-    if (!canUpgrade(powerCreep)) return;
-    const plan = upgradePlan(powerCreep);
-    for (let i = 0; i < plan.length; i++) {
-        if (needsPowerLevel(powerCreep, plan[i].power, plan[i].max)) {
-            return upgradeSwitch(powerCreep, plan[i].power);
-        }
+    try {
+        if (!canUpgrade(powerCreep)) return;
+        const step = selectUpgradeStep(planFor(powerCreep), powerCreep.powers, powerCreep.level || 0, upgradeFrozen(powerCreep));
+        if (step) upgradeSwitch(powerCreep, step.power);
+    } catch (e) { /* a bad plan must not stall the operator */
     }
 }
 
@@ -610,6 +744,7 @@ function upgradeSwitch(powerCreep, power) {
 }
 
 function handleOpsInventory(powerCreep) {
+    if (powerCreep.memory && powerCreep.memory._sh > Game.time) return false;
     let opsStock = 0;
     try {
         opsStock = require('termKeep').warehouseAmount(powerCreep.room, RESOURCE_OPS) || 0;

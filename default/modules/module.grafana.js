@@ -1771,6 +1771,13 @@ function collect() {
             transfersPerTick: round1(win.transfers / (win.n > 0 ? win.n : 1)),
         },
     };
+    try {
+        const ranks = require('module.powerManager').defenseRankCounts();
+        if (ranks && ranks.n) {
+            empire.operatorDefense = {tower: ranks.tower, shield: ranks.shield, fortify: ranks.fortify};
+        }
+    } catch (e) { /* operators optional on the stats tick */
+    }
     const boostsReady = collectBoostsReady();
     if (countKeys(boostsReady)) empire.boostsReady = boostsReady;
     const gaps = collectBoostGaps();
