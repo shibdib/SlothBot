@@ -231,6 +231,12 @@ function preReserveBoostLab(room, creepName, neededBoosts, body, role, misc, ope
         if (next.preReservedFor && next.preReservedFor.length) mem.preReservedFor = next.preReservedFor;
         else delete mem.preReservedFor;
         if (next.requestors && next.requestors.length) mem.requestors = next.requestors;
+        // Same pause as writeBoostClaim: a hub or reagent lab that already
+        // holds the boost stops cooking that mineral into storage.
+        if (mem.itemNeeded) {
+            mem.itemNeeded = undefined;
+            delete mem.spinCap;
+        }
     }
 }
 

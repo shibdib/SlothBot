@@ -309,6 +309,34 @@ class LabManager {
         return this.inputsStillViable(room, boost);
     }
 
+    // Refresh the reagent wait so a dry cook is not swapped for another dry
+    // cook on the next pass. inputsStillViable treats the wait as still viable.
+    holdCook(room, boost) {
+        if (!room || !boost) return;
+        const wait = reagentShipWait();
+        const waiting = room.memory.labProductionWaiting;
+        if (waiting && waiting.boost === boost && waiting.until > Game.time) return;
+        room.memory.labProductionWaiting = {
+            boost: boost,
+            since: (waiting && waiting.boost === boost && waiting.since) || Game.time,
+            until: Game.time + wait,
+        };
+    }
+
+    // A creep is on a lab, or a wave hold is staged in this room. Flipping
+    // the hub pair then makes lab tech haul the boost into storage.
+    productionHeldForBoost(room, labs) {
+        const list = labs || [];
+        for (let i = 0; i < list.length; i++) {
+            if (labHasLiveBoostClaim(list[i])) return true;
+        }
+        const hold = typeof Memory !== 'undefined' && Memory._boostHold;
+        if (!hold || hold.room !== room.name || !hold.need) return false;
+        // siegeReserve.HOLD_TICKS. Kept local so a reaction tick does not
+        // pull the siege module.
+        return (Game.time || 0) - (hold.tick || 0) < 3000;
+    }
+
     retargetIfInvalid(room, labs) {
         const current = room.memory.producingBoost;
         if (!current || this.isValidProductionTarget(room, current)) return;
@@ -316,15 +344,27 @@ class LabManager {
         const hubIds = this.primaryLabs[room.name];
         if (!this.hub || this.hub.length < 2 || !hubIds || !labs.some(lab => !hubIds.includes(lab.id))) return;
 
+        const stockFull = warehouseAmount(room, current) >= this.getProductionCutoff(current);
+        // A live claim or a wave hold keeps this recipe. The alternative is
+        // not started until the boost lab is free.
+        if (this.productionHeldForBoost(room, labs)) {
+            this.holdCook(room, current);
+            return;
+        }
+
         // The governor moved this room onto a different chain. A precursor of
         // the new assignment is already the right step, so leave that cook.
         // The reagent-send hold still wins for one terminal cooldown.
+        // A dry assignment does not replace a dry cook — that ping-pongs
+        // the hub pair every terminal cooldown.
         const assigned = this.assignedTarget(room);
         if (assigned && current && assigned !== current
             && !chainUses(BOOST_COMPONENTS, assigned, current)) {
             const waiting = room.memory.labProductionWaiting;
             const holding = waiting && waiting.boost === current && waiting.until > Game.time;
-            if (!holding && warehouseAmount(room, assigned) < this.getProductionCutoff(assigned)) {
+            const assignedReady = this.checkForInputs(room, assigned);
+            if (!holding && warehouseAmount(room, assigned) < this.getProductionCutoff(assigned)
+                && (assignedReady || stockFull)) {
                 this.noteAssignment(room, assigned);
                 this.setupProduction(this.hub, assigned, room);
                 return;
@@ -332,7 +372,10 @@ class LabManager {
         }
 
         const next = this.findBoostToProduce(room);
-        if (!next || next === current) return;
+        if (!next || next === current || (!stockFull && !this.checkForInputs(room, next))) {
+            if (!stockFull) this.holdCook(room, current);
+            return;
+        }
 
         log.a(`${roomLink(room.name)} retargeting ${current} → ${next} (current target no longer viable).`);
         this.setupProduction(this.hub, next, room);

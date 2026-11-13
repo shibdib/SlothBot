@@ -101,6 +101,21 @@ function testBoostBump() {
         'a staged wave lab already holding the boost is joined');
     assert(plan.selectBoostLab([hub, empty], {boost: 'XLHO2', combat: true}, now) === 'empty',
         'the hub pair is not a boost lab');
+    const hubHeld = {id: 'hubHeld', hub: true, mineral: 'XLHO2', qty: 2000};
+    const dirty = {id: 'dirty', mineral: 'XGH2O'};
+    const prod = {id: 'prod', itemNeeded: 'GH2O', mineral: 'XLHO2', qty: 900};
+    assert(plan.selectBoostLab([dirty, hubHeld], {boost: 'XLHO2', combat: true}, now) === 'hubHeld',
+        'combat borrows the hub that already holds the boost');
+    assert(plan.selectBoostLab([dirty, prod], {boost: 'XLHO2', combat: true}, now) === 'prod',
+        'combat borrows a reagent lab that already holds the boost');
+    assert(plan.selectBoostLab([dirty, {id: 'empty2'}], {boost: 'XLHO2', combat: true}, now) === 'empty2',
+        'an empty satellite is used before a dirty one');
+    assert(plan.selectBoostLab([hubHeld, {id: 'empty3'}], {boost: 'XLHO2', combat: true}, now) === 'empty3',
+        'an empty satellite is used before borrowing the hub');
+    assert(plan.selectBoostLab([hubHeld], {boost: 'XLHO2', combat: true}, now) === 'hubHeld',
+        'the hub is used when it is the only lab holding the boost');
+    assert(plan.selectBoostLab([hubHeld, dirty], {boost: 'XLHO2'}, now) === 'dirty',
+        'a civilian claim does not borrow the hub');
 
     const denied = plan.applyBoostClaim(wave, {
         boost: 'XGHO2', amount: 500, combat: true, wave: true, names: ['lsq9'],
@@ -532,6 +547,129 @@ function testUnboostMark() {
     assert(room.labs.length === 10, 'the room has the RCL 8 lab count');
 }
 
+function testNoTargetThrash() {
+    global.BOOST_COMPONENTS.XGH2O = ['GH2O', 'X'];
+    global.BOOST_COMPONENTS.LHO2 = ['LO', 'OH'];
+    Game.time += 1;
+    delete Memory._boostHold;
+    const room = makeRoom('E37S16');
+    room.memory.producingBoost = 'XGH2O';
+    room.memory.labProductionWaiting = {boost: 'XGH2O', since: Game.time - 40, until: Game.time - 1};
+    const hub0 = makeLab(room, 'th0', 10, 10, {itemNeeded: 'GH2O'});
+    const hub1 = makeLab(room, 'th1', 10, 11, {itemNeeded: 'X'});
+    makeLab(room, 'thOut', 12, 12, {});
+    const mgr = new LabManager(room);
+    mgr.hub = [hub0, hub1];
+    mgr.primaryLabs[room.name] = ['th0', 'th1'];
+    mgr.assignedTarget = function () {
+        return room.memory.producingBoost === 'XGH2O' ? 'LHO2' : 'XGH2O';
+    };
+    mgr.findBoostToProduce = function () {
+        return room.memory.producingBoost === 'XGH2O' ? 'LHO2' : 'XGH2O';
+    };
+
+    mgr.retargetIfInvalid(room, room.labs);
+    assert(room.memory.producingBoost === 'XGH2O', 'a dry LHO2 does not replace a dry XGH2O');
+    assert(hub0.memory.itemNeeded === 'GH2O' && hub1.memory.itemNeeded === 'X',
+        'hub reagents stay on the first cook');
+    const heldUntil = room.memory.labProductionWaiting && room.memory.labProductionWaiting.until;
+    assert(heldUntil > Game.time, 'the dry cook is held instead of cleared');
+
+    Game.time += 25;
+    mgr.retargetIfInvalid(room, room.labs);
+    assert(room.memory.producingBoost === 'XGH2O', 'the hold does not flip on the next cooldown');
+    assert(hub0.memory.itemNeeded === 'GH2O' && hub1.memory.itemNeeded === 'X',
+        'reagents are not rewritten after the hold');
+
+    Game.time += 25;
+    room.storage.store = store({LO: 2000, OH: 2000});
+    delete room._whBagTick;
+    delete room._whBag;
+    delete room.memory.labProductionWaiting;
+    mgr.assignedTarget = function () { return null; };
+    mgr.findBoostToProduce = function () { return 'LHO2'; };
+    mgr.retargetIfInvalid(room, room.labs);
+    assert(room.memory.producingBoost === 'LHO2',
+        'a cook with reagents still replaces a dry one, got ' + room.memory.producingBoost);
+    assert(hub0.memory.itemNeeded === 'LO' && hub1.memory.itemNeeded === 'OH',
+        'the ready cook writes its own reagents, got ' + hub0.memory.itemNeeded + ',' + hub1.memory.itemNeeded);
+
+    Game.time += 1;
+    room.memory.producingBoost = 'XGH2O';
+    hub0.memory.itemNeeded = 'GH2O';
+    hub1.memory.itemNeeded = 'X';
+    room.memory.labProductionWaiting = {boost: 'XGH2O', since: Game.time - 40, until: Game.time - 1};
+    const prevGet = Game.getObjectById;
+    Game.getObjectById = function (id) { return id === 'bow1' ? {id: 'bow1'} : null; };
+    room.labs[2].memory.neededBoost = 'XLHO2';
+    room.labs[2].memory.requestors = ['bow1'];
+    mgr.retargetIfInvalid(room, room.labs);
+    assert(room.memory.producingBoost === 'XGH2O', 'a live boost claim holds the cook');
+    assert(hub0.memory.itemNeeded === 'GH2O', 'a live claim does not retarget the hub');
+
+    room.labs[2].memory.neededBoost = undefined;
+    room.labs[2].memory.requestors = undefined;
+    Memory._boostHold = {room: 'E37S16', dest: 'E38S13', tick: Game.time, need: {XLHO2: 2000}};
+    room.memory.labProductionWaiting = {boost: 'XGH2O', since: Game.time - 40, until: Game.time - 1};
+    mgr.retargetIfInvalid(room, room.labs);
+    assert(room.memory.producingBoost === 'XGH2O', 'a boost hold does not flip the cook');
+    assert(hub0.memory.itemNeeded === 'GH2O', 'a boost hold leaves the hub reagents');
+    delete Memory._boostHold;
+    Game.getObjectById = prevGet;
+}
+
+function testBoostDeliveryBeatsHubDump() {
+    Game.time += 1;
+    global.hubLabIdSet = function (room) {
+        const ids = new Set();
+        const hub = room && room.memory && room.memory.labHub;
+        if (!hub) return ids;
+        const labs = room.labs || [];
+        for (let i = 0; i < labs.length; i++) {
+            const lab = labs[i];
+            if (!lab || !lab.pos) continue;
+            if (lab.pos.x === hub.x && (lab.pos.y === hub.y || lab.pos.y === hub.y + 1)) ids.add(lab.id);
+        }
+        return ids;
+    };
+    const room = makeRoom('E37S12');
+    room.memory.producingBoost = 'XGH2O';
+    const hub0 = makeLab(room, 'bh0', 10, 10, {itemNeeded: 'GH2O'});
+    hub0.mineralType = 'XLHO2';
+    hub0.store = store({XLHO2: 2000});
+    makeLab(room, 'bh1', 10, 11, {itemNeeded: 'X'});
+    const sat = makeLab(room, 'bsat', 12, 12, {
+        neededBoost: 'XLHO2', amount: 1500, requestors: ['bow1'], paused: true,
+    });
+    sat.mineralType = 'XGH2O';
+    sat.store = store({XGH2O: 400});
+    const tech = Object.create(RoleLabTech.prototype);
+    tech.room = room;
+    const wrongFirst = tech.findTask();
+    assert(wrongFirst && wrongFirst.withdrawTarget === 'bsat' && wrongFirst.resource === 'XGH2O'
+        && wrongFirst.deliveryTarget === room.storage.id,
+        'the reserved lab is emptied of the wrong mineral first, got ' + JSON.stringify(wrongFirst));
+    assert(tech.candidateLabEmpty(hub0, room.storage) === null,
+        'the hub XLHO2 is not batched into that storage haul');
+
+    sat.mineralType = null;
+    sat.store = store({});
+    delete room._boostWantTick;
+    const fill = tech.findTask();
+    assert(fill && fill.withdrawTarget === 'bh0' && fill.deliveryTarget === 'bsat' && fill.resource === 'XLHO2',
+        'the hub boost is delivered to the reserved lab, got ' + JSON.stringify(fill));
+
+    sat.memory.requestors = undefined;
+    delete room._boostWantTick;
+    tech._hubLabIds = undefined;
+    const dumped = tech.findLabWrongMineralTask(
+        room.labs, room.memory._structureMemory, room.storage, 'XGH2O', tech.getHubLabIds()
+    );
+    assert(dumped && dumped.withdrawTarget === 'bh0' && dumped.deliveryTarget === room.storage.id
+        && dumped.resource === 'XLHO2',
+        'without a live claim the hub mineral still goes to storage, got ' + JSON.stringify(dumped));
+}
+
 testHubProduction();
 testCleanWave();
 testRotateLabs();
@@ -539,6 +677,8 @@ testRotateSkipsBoost();
 testFastStays();
 testRefundHaul();
 testUnboostMark();
+testNoTargetThrash();
+testBoostDeliveryBeatsHubDump();
 
 if (failed) {
     console.error(failed + ' failed');
