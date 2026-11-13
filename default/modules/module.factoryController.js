@@ -297,6 +297,12 @@ class FactoryControl {
     }
 
     static shouldPackBatteries(room) {
+        // Packing locks liquid energy into bars. The empire governor holds
+        // that while free liquid is under the off-band. Unpacking still runs.
+        try {
+            if (!require('module.energyGovernor').discretionarySpendAllowed()) return false;
+        } catch (e) { /* local pack rules still apply */
+        }
         const packCost = FactoryControl.batteryPackCost();
         if (!FactoryControl.rawEnergyMeetsPackThreshold(room)) return false;
         if (room.rawEnergy < packCost) return false;

@@ -110,14 +110,24 @@ function noteFunnel(funnelName) {
         const summary = averageStorage(storageRows());
         if (summary) {
             sample.tick = Game.time;
-            sample.rich = empireEnergyRich(summary, !!prev);
+            // sample.rich is the storage hysteresis. The governor clears
+            // Memory._gclSink while it is shut; that must not look like the
+            // storages fell through 300k.
+            sample.rich = empireEnergyRich(summary, sample.rich || !!prev);
         } else if (sample.tick < 0) {
             sample.rich = false;
         }
     }
     const room = funnelName && Game.rooms[funnelName];
     const rcl = room && room.controller ? room.controller.level : 8;
-    const sink = chooseSink(funnelName, rcl || 0, sample.rich);
+    // Storage can still look rich while the energy governor is holding
+    // discretionary drains. Don't mark a sink until it opens again.
+    let govOn = true;
+    try {
+        govOn = require('module.energyGovernor').discretionarySpendAllowed();
+    } catch (e) { /* storage rule stands */
+    }
+    const sink = chooseSink(funnelName, rcl || 0, sample.rich && govOn);
     const mems = Object.create(null);
     const rooms = Memory && Memory.rooms;
     if (prev && rooms && rooms[prev]) mems[prev] = rooms[prev];
@@ -134,6 +144,7 @@ function noteFunnel(funnelName) {
     if (sink !== prev && typeof log !== 'undefined' && log.a) {
         const link = typeof roomLink === 'function' ? roomLink(sink) : sink;
         if (sink) log.a(`GCL sink ${link} (RCL ${rcl})`, 'EMPIRE:');
+        else if (prev && !govOn) log.a('GCL sink off — energy governor.', 'EMPIRE:');
         else if (prev) log.a('GCL sink off — storages below the surplus line.', 'EMPIRE:');
     }
     return sink;

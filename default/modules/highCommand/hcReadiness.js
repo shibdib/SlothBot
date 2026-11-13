@@ -379,6 +379,20 @@ function canSpareCpuForMilitary() {
     return {ok: true, avg, spare};
 }
 
+function applyEnergyHold(state, readiness) {
+    let ok = true;
+    try {
+        ok = require('module.energyGovernor').discretionarySpendAllowed();
+    } catch (e) {
+        ok = true;
+    }
+    readiness.energyGov = ok ? 1 : 0;
+    // Existing sieges keep their limits so a hold does not trim them.
+    // New room-denial, stronghold, and nuke planning reads this flag.
+    if (!ok) state.OFFENSIVE_ALLOWED = false;
+    return readiness;
+}
+
 function applyOperationLimits(state) {
     const readiness = getEmpireReadiness();
     const expandCpu = canSpareCpuForRoom();
@@ -398,7 +412,7 @@ function applyOperationLimits(state) {
         state.SIEGE_LIMIT = 0;
         state.AUXILIARY_LIMIT = 0;
         state.OFFENSIVE_ALLOWED = false;
-        return readiness;
+        return applyEnergyHold(state, readiness);
     }
 
     const budgetScale = warBudgetScale(readiness.warBudget);
@@ -409,7 +423,7 @@ function applyOperationLimits(state) {
         state.OPERATION_LIMIT = Math.max(1, Math.floor(readiness.weightedCombatReady * 0.25 * budgetScale));
         state.SIEGE_LIMIT = 0;
         state.AUXILIARY_LIMIT = auxiliaryLimit(readiness, true);
-        return readiness;
+        return applyEnergyHold(state, readiness);
     }
 
     if (readiness.empireStressed) {
@@ -417,19 +431,20 @@ function applyOperationLimits(state) {
         state.SIEGE_LIMIT = Math.max(0, Math.floor(readiness.weightedRcl7CombatReady * 0.12
             * readiness.siegeLimitMultiplier * budgetScale));
         state.AUXILIARY_LIMIT = auxiliaryLimit(readiness, true);
-        return readiness;
+        return applyEnergyHold(state, readiness);
     }
 
     state.OPERATION_LIMIT = Math.max(1, Math.ceil(readiness.weightedCombatReady * 0.7 * budgetScale));
     state.SIEGE_LIMIT = Math.max(0, Math.ceil(readiness.weightedRcl7CombatReady * 0.25
         * readiness.siegeLimitMultiplier * budgetScale));
     state.AUXILIARY_LIMIT = auxiliaryLimit(readiness, false);
-    return readiness;
+    return applyEnergyHold(state, readiness);
 }
 
 function getOpsPauseReason(readiness) {
     if (!readiness) readiness = getEmpireReadiness();
     if (!readiness.canLaunchOps) return `CR ${readiness.combatReady}/${readiness.minCombatReady}`;
+    if (readiness.energyGov === 0) return 'energy governor';
     if (readiness.militaryCpuOk === false) return `cpu ${readiness.militaryCpuReason || 'tight'}`;
     return null;
 }

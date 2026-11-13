@@ -273,7 +273,18 @@ expensive operations in frequently called code.
   are rich (about 650k average, or under 50k free). Cleared under 300k. RCL8 is
   not a sink (15 energy/tick). A new claim becomes the sink once it is the funnel.
   `lowPower` is cleared on this room so a full sink still feeds the controller.
+  The sink also stays off while `Memory._energyGov` is off.
   Intel `commodityUntil` is the tick a seen deposit decays.
+- `Memory._energyGov` — `1` while discretionary empire drains are open. Deleted
+  while shut. Free liquid is owned raw energy above each room's `rawEnergyTarget`,
+  plus batteries at factory unpack yield (10 energy each, filling a local deficit
+  before they count). An empire reserve of 5% of the summed raw targets (at least
+  50k) comes off that sum. The flag turns on only after the pool reaches the
+  on-band (another 5%, at least 50k) and turns off under the off-band (0, or half
+  that gap when the energy-tracker trend is below −1 energy/tick). While off:
+  funnel sends, the GCL sink, battery packing, commodity surplus burns, and new
+  offensive launches pause. Defense, safe mode, evacuation, balance fills to a
+  short room, and essential spawns keep running. A flip logs one line.
 - `room.memory.lowPower` — `1` while an RCL 8 room's storage and terminal are both near
   capacity. Enter: storage free under 100k and terminal free under 50k, energy at the
   operating target. Exit when either store opens past the next band (200k / 100k free),
@@ -293,6 +304,8 @@ expensive operations in frequently called code.
   `rooms.<R>.energySpend.*`, `empire.gclRate` / `gplRate`, `market.energyPrice` (history cache only),
   `empire.gclSink` / `empire.gclSinkEnergy`, `rooms.<R>.gclSink` / `gclSinkEnergy`
   (controller progress per tick, which is energy per tick below RCL8).
+  `empire.energyGov` is 1 while discretionary drains are open. `empire.freeLiquid`
+  is the pool after the reserve (can be negative).
   `cpu.pathing.*` is the per-tick average over the stats window: PathFinder.search
   CPU and call counts (the existing cpuWatch wrap, including roomCallback),
   plus integer counters for cache hits/misses, native findRoute calls, stuck
@@ -974,6 +987,15 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   charges are stored on intel. A room that still has charges gets an
   unboosted poke; the T3 wave waits until safe mode ends
   (`op.t3At`, `op.holdSafe`). `test/siege-pick-harness.js`.
+- **2026-11-13** — Empire energy governor and terminal fee cap. Free liquid is
+  raw energy above each room's operating target, plus batteries at 10 energy
+  each, minus 5% of the summed targets. Hysteresis lives in `Memory._energyGov`
+  (on-band another 5%, off-band 0, lifted when the tracker trend is falling).
+  While off, funnel sends, the GCL sink, battery packing, commodity surplus
+  burns, and new offensive launches pause. Ordinary energy transfers cap at
+  25% fee. Above 17%, a factory destination is sent batteries from a donor
+  that has them, and a closer donor outranks a long hop. Rescue and critical
+  pressure cap at 35%. Ally minerals stay at 75%. `test/energy-governor-harness.js`.
 
 ---
 

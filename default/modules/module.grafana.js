@@ -1542,6 +1542,15 @@ function collect() {
     if (countKeys(dealsToday)) market.dealsToday = dealsToday;
     if (countKeys(cachedPrices)) market.prices = cachedPrices;
 
+    let energyGovOn = 0;
+    let energyGovLiquid = 0;
+    try {
+        const govView = require('module.energyGovernor').view();
+        energyGovOn = govView.on ? 1 : 0;
+        energyGovLiquid = Math.round(govView.pool || 0);
+    } catch (e) { /* governor optional on the stats tick */
+    }
+
     const empire = {
         rooms: owned.length,
         creeps,
@@ -1564,6 +1573,8 @@ function collect() {
         gclRate,
         gplRate,
         gclSink: Memory._gclSink ? 1 : 0,
+        energyGov: energyGovOn,
+        freeLiquid: energyGovLiquid,
         offensiveGatedRooms: offensiveGatedRooms,
         denialBackoff: denial.n,
         energySpend: sumEnergySpend(rooms),

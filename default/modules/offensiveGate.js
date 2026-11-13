@@ -135,7 +135,18 @@ function roomView(room) {
     return view;
 }
 
+function empireOffenseOpen() {
+    try {
+        return require('module.energyGovernor').discretionarySpendAllowed();
+    } catch (e) {
+        return true;
+    }
+}
+
 function roomBlocked(room) {
+    // New offensive bodies wait while the empire energy governor is off.
+    // Owned-room defense never reaches this: isOffensiveRequest is false.
+    if (!empireOffenseOpen()) return true;
     return !roomEligible(roomView(room));
 }
 

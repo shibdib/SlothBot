@@ -299,6 +299,7 @@ function planSectorCrush(idx, campaign) {
 
 function tryOpenSectorCrush(roomName) {
     if (!roomName) return false;
+    if (energyGovHeld()) return false;
     if (typeof HOLD_SECTOR === 'undefined' || !HOLD_SECTOR) return false;
     if (!OFFENSIVE_OPERATIONS) return false;
     if (state && state.ALLOW_NEW_OPS === false) return false;
@@ -317,8 +318,20 @@ function tryOpenSectorCrush(roomName) {
     return openSectorCrush(intel);
 }
 
+function energyGovHeld() {
+    const readiness = state && state.EMPIRE_READINESS;
+    if (readiness && readiness.energyGov === 0) return true;
+    if (readiness && readiness.energyGov === 1) return false;
+    try {
+        return !require('module.energyGovernor').discretionarySpendAllowed();
+    } catch (e) {
+        return true;
+    }
+}
+
 function canLaunchNewRoomDenial(intel) {
     if (!intel) return false;
+    if (energyGovHeld()) return false;
     const sector = isSectorCrushRoom(intel, intel.name);
     // Match the planner: sector crush does not consume a war-siege slot.
     // Counting it here left a campaign scout unable to promote.
@@ -378,6 +391,13 @@ function militaryOperations() {
         if (readiness && readiness.canLaunchOps) {
             logPlanSkip(getOpsPauseReason(readiness) || 'cpu hold');
         }
+        return;
+    }
+    // Strongholds and sector crush run before the OFFENSIVE_ALLOWED return.
+    // The energy hold has to stop them here without zeroing siege limits,
+    // or manageMilitary would trim a fight that is already underway.
+    if (energyGovHeld()) {
+        logPlanSkip('energy governor');
         return;
     }
     if (!state.OFFENSIVE_ALLOWED && state.OPERATION_LIMIT <= 0) return;
