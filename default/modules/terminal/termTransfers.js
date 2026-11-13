@@ -39,7 +39,8 @@ const PRESSURE_DEST_FREE_MIN = 5000;
 const PARK_TERMINAL_USED_MAX = 0.5;
 const PARK_STORAGE_FREE_MIN = 0.2;
 const DEST_TERMINAL_BUSY = 0.7;
-// 0.25 only covers ~9 rooms; alliance dests are often 15–30 rooms (fee ~0.4–0.65).
+// Ally minerals still travel farther than energy. Energy and batteries use
+// module.energyGovernor fee caps (25% ordinary, 35% rescue, 50% battery cargo).
 const ALLY_FEE_MAX = 0.75;
 // Ordinary surplus only gifts energy/battery when the ally marks it this urgent.
 const ALLY_ENERGY_PRIORITY_MIN = 0.9;
@@ -602,15 +603,16 @@ function planBatteryTransfers(transfers, profiles) {
             const amount = FactoryControl.terminalBatterySendAmount(Math.min(surplus, targetNeed), destFree);
             if (amount < 50) continue;
             const cost = txCost(srcProfile.name, profile.name, amount);
-            if (cost > amount * 0.25) continue;
+            if (cost > amount * energyGov().feeCapFor('battery')) continue;
             if (balancePairBlocked(srcProfile.name, profile.name, RESOURCE_BATTERY, destRoom)) continue;
 
             const factoryBats = destRoom.factory?.store[RESOURCE_BATTERY] || 0;
             const terminalBats = destRoom.terminal.store[RESOURCE_BATTERY] || 0;
-            const score = (cheapRawEnergy(destRoom) / FactoryControl.rawEnergyTarget(destRoom))
+            const dist = Game.map.getRoomLinearDistance(srcProfile.name, profile.name) || 0;
+            const score = ((cheapRawEnergy(destRoom) / FactoryControl.rawEnergyTarget(destRoom))
                 + (need / FactoryControl.FACTORY_BATTERY_MAX)
                 - (factoryBats / FactoryControl.FACTORY_BATTERY_MAX)
-                - (keep ? terminalBats / keep : 0);
+                - (keep ? terminalBats / keep : 0)) / (1 + dist);
 
             candidates.push({
                 from: srcProfile.name,
@@ -709,9 +711,90 @@ function energyInboundFloor(destRoom) {
     return cheapEnergyState(destRoom) < 1 ? RESOURCE_SEND_MIN : ENERGY_INBOUND_MIN;
 }
 
-function energyFeeCap(destRoom) {
-    if (isFunnelRoom(destRoom) || cheapEnergyState(destRoom) < 1) return ALLY_FEE_MAX;
-    return 0.25;
+function energyGov() {
+    return require('module.energyGovernor');
+}
+
+/**
+ * One energy donor. Raw energy stops at 25%. Above ~17% (or when the dest is
+ * already unpacking), a factory dest takes batteries the donor can spare.
+ * Score prefers a short hop over a long one.
+ */
+function considerEnergyDonor(candidates, srcRoom, destRoom, desiredEnergy, minEnergy, opts) {
+    const options = opts || {};
+    const gov = energyGov();
+    const srcName = srcRoom.name;
+    const destName = destRoom.name;
+    const dist = Game.map.getRoomLinearDistance(srcName, destName) || 0;
+    const canUnpack = !!destRoom.factory;
+    let energyAmount = 0;
+    let energyCost = 0;
+    let energyFee = null;
+    if (desiredEnergy > 0 && !balancePairBlocked(srcName, destName, RESOURCE_ENERGY, destRoom)) {
+        energyAmount = terminalExportableEnergy(srcRoom.terminal, destName, desiredEnergy);
+        if (energyAmount >= minEnergy) {
+            energyCost = txCost(srcName, destName, energyAmount);
+            energyFee = energyCost / energyAmount;
+        } else {
+            energyAmount = 0;
+        }
+    }
+    let batteryAmount = 0;
+    let batteryCost = 0;
+    let batteryFee = null;
+    if (canUnpack && !balancePairBlocked(srcName, destName, RESOURCE_BATTERY, destRoom)) {
+        const destBatFree = destRoom.terminal.store.getFreeCapacity(RESOURCE_BATTERY) || 0;
+        if (destBatFree >= BATTERY_SEND_MIN) {
+            const keep = getRoomResourceDemand(srcRoom, RESOURCE_BATTERY);
+            const surplus = Math.min(
+                srcRoom.terminal.store[RESOURCE_BATTERY] || 0,
+                Math.max(0, warehouseAmount(srcRoom, RESOURCE_BATTERY) - keep)
+            );
+            if (surplus >= BATTERY_SEND_MIN) {
+                batteryAmount = FactoryControl.terminalBatterySendAmount(
+                    Math.min(surplus, destBatFree), destBatFree);
+                if (batteryAmount >= BATTERY_SEND_MIN) {
+                    batteryCost = txCost(srcName, destName, batteryAmount);
+                    batteryFee = batteryCost / batteryAmount;
+                } else {
+                    batteryAmount = 0;
+                }
+            }
+        }
+    }
+    const choice = gov.chooseEnergyCargo({
+        energyFee: energyFee,
+        energyAmount: energyAmount,
+        minEnergy: minEnergy,
+        batteryFee: batteryFee,
+        batteryAmount: batteryAmount,
+        minBattery: BATTERY_SEND_MIN,
+        canUnpack: canUnpack,
+        forceBattery: !!options.forceBattery,
+    });
+    const role = options.roleTie || 0;
+    if (choice === 'battery') {
+        const delivered = batteryAmount * gov.batteryUnpackYield();
+        candidates.push({
+            from: srcName,
+            to: destName,
+            resource: RESOURCE_BATTERY,
+            amount: batteryAmount,
+            kind: options.kind || 'energy',
+            funnel: !!options.funnel,
+            score: gov.cargoScore(delivered, batteryCost, dist) * (1 + role * 0.02),
+        });
+    } else if (choice === 'energy') {
+        candidates.push({
+            from: srcName,
+            to: destName,
+            resource: RESOURCE_ENERGY,
+            amount: energyAmount,
+            kind: options.kind || 'energy',
+            funnel: !!options.funnel,
+            score: gov.cargoScore(energyAmount, energyCost, dist) * (1 + role * 0.02),
+        });
+    }
 }
 
 function empireHasFunnelSink() {
@@ -726,8 +809,13 @@ function stockEnergy(room) {
     return cheapRawEnergy(room) + batteryEquiv;
 }
 
-/** One climbing room pulls empire spare until RCL 8. */
+/** One climbing room pulls empire spare until RCL 8. Paused while the governor is off. */
 function planFunnelEnergy(transfers, profiles) {
+    try {
+        if (!energyGov().discretionarySpendAllowed()) return;
+    } catch (e) {
+        return;
+    }
     const destName = pickFunnelRoom();
     if (!destName) return;
     const destRoom = Game.rooms[destName];
@@ -735,17 +823,18 @@ function planFunnelEnergy(transfers, profiles) {
     if (destRoom.memory.dangerousAttack || isRoomCapacityPressured(destRoom)) return;
 
     const destTermFree = destRoom.terminal.store.getFreeCapacity(RESOURCE_ENERGY);
-    if (destTermFree < ENERGY_INBOUND_MIN) return;
     const storage = destRoom.storage;
-    if (storage && storage.store.getFreeCapacity() < ENERGY_SEND_MIN) return;
+    const storageFree = storage ? storage.store.getFreeCapacity() : destTermFree;
+    const energyRoom = destTermFree >= ENERGY_INBOUND_MIN && (!storage || storageFree >= ENERGY_SEND_MIN);
+    const batteryRoom = !!(destRoom.factory
+        && destRoom.terminal.store.getFreeCapacity(RESOURCE_BATTERY) >= BATTERY_SEND_MIN);
+    if (!energyRoom && !batteryRoom) return;
 
-    const desiredEnergy = Math.min(
+    const desiredEnergy = energyRoom ? Math.min(
         RESOURCE_SEND_MAX * 2,
         destTermFree,
-        storage ? storage.store.getFreeCapacity() : destTermFree
-    );
-    const destHasFactory = !!destRoom.factory;
-    const destBatFree = destHasFactory ? destRoom.terminal.store.getFreeCapacity(RESOURCE_BATTERY) : 0;
+        storageFree
+    ) : 0;
 
     const candidates = [];
     for (let i = 0; i < profiles.length; i++) {
@@ -758,53 +847,11 @@ function planFunnelEnergy(transfers, profiles) {
 
         const srcRole = getColonyRole(srcRoom);
         const roleScore = srcRole === 'core' ? 3 : srcRole === 'frontier' ? 2 : srcRole === 'launch' ? 0 : 1;
-
-        const energyAmount = terminalExportableEnergy(srcRoom.terminal, destName, desiredEnergy);
-        let energyFeeRatio = 1;
-        if (energyAmount >= ENERGY_SEND_MIN) {
-            const cost = txCost(srcName, destName, energyAmount);
-            energyFeeRatio = cost / energyAmount;
-            if (cost <= energyAmount * ALLY_FEE_MAX
-                && !balancePairBlocked(srcName, destName, RESOURCE_ENERGY, destRoom)) {
-                candidates.push({
-                    from: srcName,
-                    to: destName,
-                    resource: RESOURCE_ENERGY,
-                    amount: energyAmount,
-                    kind: 'energy',
-                    funnel: true,
-                    score: 10000 + roleScore * 100 + (energyAmount - cost) / (1 + cost),
-                });
-            }
-        }
-
-        if (destHasFactory && destBatFree >= BATTERY_SEND_MIN) {
-            const keep = getRoomResourceDemand(srcRoom, RESOURCE_BATTERY);
-            const surplus = Math.min(
-                srcRoom.terminal.store[RESOURCE_BATTERY] || 0,
-                Math.max(0, warehouseAmount(srcRoom, RESOURCE_BATTERY) - keep)
-            );
-            if (surplus >= BATTERY_SEND_MIN) {
-                const bAmount = FactoryControl.terminalBatterySendAmount(
-                    Math.min(surplus, destBatFree), destBatFree);
-                if (bAmount >= BATTERY_SEND_MIN) {
-                    const cost = txCost(srcName, destName, bAmount);
-                    if (cost <= bAmount * ALLY_FEE_MAX
-                        && !balancePairBlocked(srcName, destName, RESOURCE_BATTERY, destRoom)) {
-                        const batBonus = energyFeeRatio > 0.25 ? 200 : 0;
-                        candidates.push({
-                            from: srcName,
-                            to: destName,
-                            resource: RESOURCE_BATTERY,
-                            amount: bAmount,
-                            kind: 'energy',
-                            funnel: true,
-                            score: 10000 + batBonus + roleScore * 100 + bAmount / (1 + cost),
-                        });
-                    }
-                }
-            }
-        }
+        considerEnergyDonor(candidates, srcRoom, destRoom, desiredEnergy, ENERGY_SEND_MIN, {
+            kind: 'energy',
+            funnel: true,
+            roleTie: roleScore,
+        });
     }
 
     candidates.sort((a, b) => b.score - a.score);
@@ -838,33 +885,36 @@ function planSurplusEnergyToCores(transfers, profiles) {
         if (stock <= ceiling + ENERGY_SEND_MIN) continue;
         const roomExcess = stock - ceiling;
 
-        dests.sort((a, b) => (b.spawn - a.spawn) || (a.stock - b.stock));
+        const srcName = profiles[i].name;
+        dests.sort((a, b) => {
+            if (b.spawn !== a.spawn) return b.spawn - a.spawn;
+            const da = Game.map.getRoomLinearDistance(srcName, a.name) || 0;
+            const db = Game.map.getRoomLinearDistance(srcName, b.name) || 0;
+            if (da !== db) return da - db;
+            return a.stock - b.stock;
+        });
         let dest = null;
         for (let d = 0; d < dests.length; d++) {
-            if (dests[d].name === profiles[i].name) continue;
+            if (dests[d].name === srcName) continue;
             if (dests[d].free < ENERGY_SEND_MIN) continue;
-            if (balancePairBlocked(profiles[i].name, dests[d].name, RESOURCE_ENERGY, Game.rooms[dests[d].name])) continue;
             dest = dests[d];
             break;
         }
         if (!dest) continue;
 
         const desired = Math.min(roomExcess, dest.free, RESOURCE_SEND_MAX * 2);
-        const amount = terminalExportableEnergy(srcRoom.terminal, dest.name, desired);
-        if (amount < ENERGY_SEND_MIN) continue;
-        const cost = txCost(profiles[i].name, dest.name, amount);
-        if (cost > amount * EMPIRE_FEE_MAX) continue;
-
-        addTransfer(transfers, {
-            from: profiles[i].name,
-            to: dest.name,
-            resource: RESOURCE_ENERGY,
-            amount,
+        const picked = [];
+        considerEnergyDonor(picked, srcRoom, Game.rooms[dest.name], desired, ENERGY_SEND_MIN, {
             kind: 'energy',
-            score: roomExcess / (1 + cost),
         });
-        dest.free -= amount;
-        dest.stock += amount;
+        if (!picked[0]) continue;
+        addTransfer(transfers, picked[0]);
+        if (picked[0].resource === RESOURCE_ENERGY) {
+            dest.free -= picked[0].amount;
+            dest.stock += picked[0].amount;
+        } else {
+            dest.stock += picked[0].amount * energyGov().batteryUnpackYield();
+        }
     }
 }
 
@@ -876,7 +926,14 @@ function planEnergyTransfers(transfers, profiles) {
     for (const profile of profiles) {
         const destRoom = Game.rooms[profile.name];
         if (!destRoom?.terminal || !canUseTerminal(profile.name)) continue;
-        const funnelDest = isFunnelRoom(destRoom);
+        let funnelDest = isFunnelRoom(destRoom);
+        if (funnelDest) {
+            try {
+                if (!energyGov().discretionarySpendAllowed()) funnelDest = false;
+            } catch (e) {
+                funnelDest = false;
+            }
+        }
         if (!funnelDest && !FactoryControl.needsBatteryUnpack(destRoom) && !wantsBalanceEnergy(destRoom)) continue;
 
         const destFree = destRoom.terminal.store.getFreeCapacity(RESOURCE_ENERGY);
@@ -892,7 +949,9 @@ function planEnergyTransfers(transfers, profiles) {
                 : destFree;
             desired = Math.min(RESOURCE_SEND_MAX * 2, destFree, Math.max(minSend, storageFree));
         }
-        const feeCap = energyFeeCap(destRoom);
+        const forceBattery = cheapEnergyState(destRoom) >= 1
+            && !!destRoom.factory
+            && FactoryControl.roomNeedsBatteryInbound(destRoom);
 
         const candidates = [];
         for (const srcProfile of profiles) {
@@ -901,41 +960,10 @@ function planEnergyTransfers(transfers, profiles) {
             if (!srcRoom?.terminal || !canUseTerminal(srcProfile.name)) continue;
             if (srcRoom.memory.dangerousAttack) continue;
             if (!canBalanceDonate(srcRoom)) continue;
-
-            if (cheapEnergyState(destRoom) >= 1 && destRoom.factory
-                && FactoryControl.roomNeedsBatteryInbound(destRoom) && srcRoom.terminal.store[RESOURCE_BATTERY]) {
-                const bNeed = FactoryControl.factoryBatteryInboundNeed(destRoom);
-                const bAmount = FactoryControl.terminalBatterySendAmount(
-                    Math.min(srcRoom.terminal.store[RESOURCE_BATTERY] || 0, bNeed),
-                    destRoom.terminal.store.getFreeCapacity(RESOURCE_BATTERY));
-                if (bAmount >= 50) {
-                    const cost = txCost(srcProfile.name, profile.name, bAmount);
-                    if (cost <= bAmount * feeCap
-                        && !balancePairBlocked(srcProfile.name, profile.name, RESOURCE_BATTERY, destRoom)) {
-                        candidates.push({
-                            from: srcProfile.name,
-                            to: profile.name,
-                            resource: RESOURCE_BATTERY,
-                            amount: bAmount,
-                            kind: 'energy',
-                            score: 1 + bAmount / (1 + cost),
-                        });
-                    }
-                }
-            }
-
-            const amount = terminalExportableEnergy(srcRoom.terminal, profile.name, desired);
-            if (amount < minSend) continue;
-            const cost = txCost(srcProfile.name, profile.name, amount);
-            if (cost > amount * feeCap) continue;
-            if (balancePairBlocked(srcProfile.name, profile.name, RESOURCE_ENERGY, destRoom)) continue;
-            candidates.push({
-                from: srcProfile.name,
-                to: profile.name,
-                resource: RESOURCE_ENERGY,
-                amount,
+            considerEnergyDonor(candidates, srcRoom, destRoom, desired, minSend, {
                 kind: 'energy',
-                score: (amount - cost) / (1 + cost) + (cheapEnergyState(destRoom) < 1 ? 2 : 0) + energyRoleBonus(srcRoom, destRoom),
+                roleTie: energyRoleBonus(srcRoom, destRoom),
+                forceBattery: forceBattery,
             });
         }
 
@@ -1147,7 +1175,7 @@ function planAllyTransfers(transfers, ledger, profiles) {
                     Math.min(amount, RESOURCE_SEND_MAX * 2)) - already;
                 if (sendAmount < ENERGY_SEND_MIN) continue;
                 const cost = txCost(profile.name, roomName, sendAmount);
-                if (cost > sendAmount * ALLY_FEE_MAX) continue;
+                if (cost > sendAmount * energyGov().feeCapFor('ally-energy')) continue;
                 candidates.push({
                     from: profile.name,
                     to: roomName,
@@ -1167,7 +1195,7 @@ function planAllyTransfers(transfers, ledger, profiles) {
                 const sendAmount = Math.min(available, RESOURCE_SEND_MAX, amount);
                 if (sendAmount < BATTERY_SEND_MIN) continue;
                 const cost = txCost(profile.name, roomName, sendAmount);
-                if (cost > sendAmount * ALLY_FEE_MAX) continue;
+                if (cost > sendAmount * energyGov().feeCapFor('battery')) continue;
                 candidates.push({
                     from: profile.name,
                     to: roomName,
@@ -1186,7 +1214,7 @@ function planAllyTransfers(transfers, ledger, profiles) {
             if (sendAmount < RESOURCE_SEND_MIN) continue;
 
             const cost = txCost(profile.name, roomName, sendAmount);
-            if (cost > sendAmount * ALLY_FEE_MAX) continue;
+            if (cost > sendAmount * energyGov().feeCapFor('ally-mineral')) continue;
             candidates.push({
                 from: profile.name,
                 to: roomName,
@@ -1432,7 +1460,9 @@ function planPressureTransfers(transfers, profiles) {
             const sendAmount = Math.min(energySurplus, destFree, PRESSURE_SEND_MAX);
             if (sendAmount < inboundFloor) continue;
             const cost = txCost(srcName, profile.name, sendAmount);
-            const feeCap = cheapEnergyState(destRoom) < 1 ? ALLY_FEE_MAX : 0.4;
+            const feeCap = cheapEnergyState(destRoom) < 1
+                ? energyGov().feeCapFor('pressure')
+                : energyGov().feeCapFor('balance');
             if (cost > sendAmount * feeCap) continue;
             if (cost + sendAmount > inEnergy - 1000) continue;
 
@@ -1480,7 +1510,7 @@ function planEnergyRescue(transfers, profiles) {
             const amount = terminalExportableEnergy(srcRoom.terminal, profile.name, need);
             if (amount < RESOURCE_SEND_MIN) continue;
             const cost = txCost(srcProfile.name, profile.name, amount);
-            if (cost > amount * 0.5) continue;
+            if (cost > amount * energyGov().feeCapFor('rescue')) continue;
             candidates.push({
                 from: srcProfile.name,
                 to: profile.name,

@@ -254,6 +254,11 @@ function queueHarassmentCreeps() {
     // Harassment is independent of OFFENSIVE_OPERATIONS so live shards can raid
     // remotes without opening room sieges.
     if (!HARASSMENT_OPERATIONS || !state.ALLOW_NEW_OPS) return;
+    try {
+        if (!require('module.energyGovernor').discretionarySpendAllowed()) return;
+    } catch (e) {
+        return;
+    }
 
     const readiness = state.EMPIRE_READINESS || getEmpireReadiness();
     if (!readiness.canLaunchOps || readiness.empireCritical) return;

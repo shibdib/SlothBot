@@ -746,6 +746,12 @@ function rcl8HubShouldStage(room, controllerEnergy) {
 
 /** Discretionary sinks that spend income every tick (factory recipes, optional tower repair). */
 function roomCanBurnSurplus(room) {
+    // Commodity burns are an empire drain. Defense, spawns, and the 1-WORK
+    // RCL8 drip do not call this.
+    try {
+        if (!require('module.energyGovernor').discretionarySpendAllowed()) return false;
+    } catch (e) { /* local flow still decides */
+    }
     const energyState = spawnEnergyState(room) || 0;
     if (energyState < 3) return false;
     const {spareIncome, flowStressed, trend} = getFlowContext(room);
