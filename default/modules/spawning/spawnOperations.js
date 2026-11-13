@@ -288,6 +288,8 @@ function pruneEmptyOperations() {
 
 function entryTarget(entry) {
     if (!entry) return undefined;
+    // Press creeps walk to the remote. The op they belong to is the owned room.
+    if (entry.other && entry.other.opRoom) return entry.other.opRoom;
     return (entry.other && entry.other.assignment) || entry.destination;
 }
 

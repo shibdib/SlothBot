@@ -157,23 +157,89 @@ function closeLoadout(creepHeavy) {
     }
 }
 
-// Unboosted solos on the dest's remotes. Independent (no waitFor): a forming
-// duo on this dest would look like an uncommitted siege wave to assignment.
-function queueSiegeRemotePressure(key, priority) {
-    const remotes = unownedNeighborRemotes(key);
-    if (!remotes.length) {
-        clearOpQueueRole('longbow', key, 'remoteDenial');
+function dropPressQueue(cache, key, keep) {
+    if (!cache) return;
+    for (const id in cache) {
+        const entry = cache[id];
+        if (!entry || entry.operation !== 'remoteDenial' || !entry.misc || !entry.misc.press) continue;
+        const parent = entry.other && entry.other.opRoom;
+        if (parent !== key) continue;
+        if (keep && keep[entry.assignment]) continue;
+        delete cache[id];
+    }
+}
+
+function clearStalePress(key, jobs) {
+    if (typeof CREEP_QUEUES === 'undefined' || !CREEP_QUEUES) return;
+    const keep = Object.create(null);
+    for (let i = 0; i < jobs.length; i++) keep[jobs[i].assignment] = true;
+    dropPressQueue(CREEP_QUEUES.global, key, keep);
+    for (const roomName in CREEP_QUEUES) {
+        if (roomName === 'global') continue;
+        dropPressQueue(CREEP_QUEUES[roomName], key, keep);
+    }
+}
+
+// Per-remote decon, raid, camp, or claim. Falls back to one roaming longbow
+// when intel has nothing to send. Spawn gates still apply at the spawn.
+function queueRemotePressureBody(key, priority, wideFallback) {
+    let plan = null;
+    try {
+        plan = require('remotePressure').plan(key);
+    } catch (e) {
+        if (typeof log !== 'undefined' && log.e) log.e('remotePressure plan ' + (e && e.message || e));
+        plan = null;
+    }
+    const jobs = plan && plan.jobs || [];
+    if (!jobs.length) {
+        clearStalePress(key, []);
+        const remotes = unownedNeighborRemotes(key);
+        if (!remotes.length) {
+            clearOpQueueRole('longbow', key, 'remoteDenial');
+            return;
+        }
+        queueCreepIfNeeded({
+            role: 'longbow',
+            priority: priority,
+            numberNeeded: wideFallback && remotes.length >= 2 ? 2 : 1,
+            destination: key,
+            misc: {remotes: remotes},
+            closestRoom: true,
+            operation: 'remoteDenial'
+        });
         return;
     }
-    queueCreepIfNeeded({
-        role: 'longbow',
-        priority: priority + 4,
-        numberNeeded: remotes.length >= 2 ? 2 : 1,
-        destination: key,
-        misc: {remotes: remotes},
-        closestRoom: true,
-        operation: 'remoteDenial'
-    });
+    // The roaming longbow uses this destination. Press bodies use the remote.
+    clearOpQueueRole('longbow', key, 'remoteDenial');
+    clearStalePress(key, jobs);
+    for (let i = 0; i < jobs.length; i++) {
+        const job = jobs[i];
+        queueCreepIfNeeded({
+            role: job.role,
+            priority: priority,
+            numberNeeded: job.count || 1,
+            destination: job.remote,
+            closestRoom: true,
+            operation: 'remoteDenial',
+            assignment: job.assignment,
+            misc: {press: job.mode},
+            other: {opRoom: key},
+        });
+    }
+}
+
+function queueRemotePressure(key, priority, wideFallback) {
+    try {
+        queueRemotePressureBody(key, priority, wideFallback);
+    } catch (e) {
+        if (typeof log !== 'undefined' && log.e) log.e('remotePressure queue ' + (e && e.message || e));
+    }
+}
+
+// Unboosted press on the dest's remotes while a siege is up. Independent
+// (no waitFor): a forming duo on this dest is not this wave.
+function queueSiegeRemotePressure(key, priority) {
+    queueRemotePressure(key, priority + 4, true);
 }
 
 function rebuildNeedsGuard(roomName) {
@@ -618,11 +684,7 @@ function globalCreepQueue() {
                 }
                 break;
             case 'remoteDenial':
-                const remotes = unownedNeighborRemotes(key);
-                queueCreepIfNeeded({
-                    role: 'longbow', priority, numberNeeded: 1, destination: key,
-                    misc: {remotes: remotes}, closestRoom: true, operation: 'remoteDenial'
-                });
+                queueRemotePressure(key, priority);
                 break;
             case 'roomDenial':
                 if (isNukeHold(operation)) {

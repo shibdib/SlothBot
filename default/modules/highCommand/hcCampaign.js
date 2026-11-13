@@ -335,6 +335,11 @@ global.campaign = function () {
     const age = c.started != null ? Game.time - c.started : '?';
     console.log(`Campaign vs ${c.user}  sector ${c.sector}  phase ${c.phase}  focus ${c.focus || '-'}  reason ${c.reason}  age ${age}`);
     if (c.rooms && c.rooms.length) console.log(`  rooms: ${c.rooms.join(', ')}`);
+    try {
+        const press = require('remotePressure').summaryFor(c.rooms);
+        if (press) console.log('  pressure: ' + press);
+    } catch (e) { /* pressure kit optional */
+    }
     return c;
 };
 

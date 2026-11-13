@@ -31,6 +31,9 @@ class RoleAttacker {
             case 'borderPatrol':
                 creep.borderPatrol();
                 break;
+            case 'remoteDenial':
+                creep.remoteDenial();
+                break;
         }
     }
 

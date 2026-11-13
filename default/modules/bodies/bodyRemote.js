@@ -30,6 +30,12 @@ const builders = {
         }
         // One attackController per life (600 TTL vs 1000 upgradeBlocked).
         // Max CLAIM pairs; auto-move adds 1 MOVE each for plains 1/tick.
+        // A remote strip stays at 4 CLAIM so the body stays a few thousand energy.
+        if (gen.creepInfo && gen.creepInfo.misc && gen.creepInfo.misc.press === 'k') {
+            const claim = require('remotePressure').pressClaim(gen.energyAmount);
+            if (claim < 1) return false;
+            return {claim: claim};
+        }
         const pairCost = BODYPART_COST[CLAIM] + BODYPART_COST[MOVE];
         let claim = Math.floor(gen.energyAmount / pairCost);
         if (claim < 1) return false;

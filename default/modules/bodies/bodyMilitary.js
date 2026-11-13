@@ -132,6 +132,11 @@ function fillBoosted(moveFactor, tough, count) {
 function buildLongbowFamily(gen) {
     let tough, toughData, heal, rangedAttack;
 
+    const press = gen.creepInfo && gen.creepInfo.misc && gen.creepInfo.misc.press;
+    if (press === 'r' || press === 'c') {
+        return require('remotePressure').pressRanged(gen.energyAmount);
+    }
+
     if (gen.creepInfo && gen.creepInfo.operation === 'harass') {
         return {rangedAttack: 1};
     }
@@ -316,6 +321,9 @@ function picketDefenderBody(gen) {
 
 const builders = {
     attacker(gen) {
+        if (gen.creepInfo && gen.creepInfo.misc && gen.creepInfo.misc.press === 'd') {
+            return {work: require('remotePressure').pressWork(gen.energyAmount)};
+        }
         let attack = Math.floor(gen.energyAmount / (BODYPART_COST[ATTACK] + BODYPART_COST[MOVE])) || 1;
         attack = Math.min(attack, 25);
         return {attack};
