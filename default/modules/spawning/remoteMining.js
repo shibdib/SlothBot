@@ -34,6 +34,10 @@ const SK_GUARD_BODY_PARTS = SK_GUARD_ATTACK + SK_GUARD_RANGED + SK_GUARD_HEAL + 
 const SK_SPOOK_RANGE = 4;
 const SK_SPOOK_SPAWN = 13;
 const SK_SPOOK_FLEE = 14;
+// A walk into an SK room is a few room-widths. A camped guard's age (~950)
+// is not travel; using it as the lead made every TTL look expired.
+const SK_TRAVEL_MAX = 300;
+const SK_REPLACE_MARGIN = 40;
 const SK_RETREAT_FRACTION = 1 / 3;
 
 // Global live findRoute budget (Game.map.findRoute is very expensive).
@@ -3253,16 +3257,98 @@ function guardCombatDecision(hostiles, hits, hitsMax) {
     return 'camp';
 }
 
-/** Spawn the replacement spawn-time plus the walk, so it arrives as this one dies. */
-function skGuardReplaceLead(bodyLen, travelTicks) {
+function skTravelCeiling(hopTravel) {
+    if (hopTravel > 0) return hopTravel + SK_REPLACE_MARGIN;
+    return SK_TRAVEL_MAX;
+}
+
+/** 0 when the sample is missing or longer than a real walk. */
+function clampSkTravel(ticks, hopTravel) {
+    if (!(ticks > 0) || ticks > SK_TRAVEL_MAX) return 0;
+    if (hopTravel > 0 && ticks > skTravelCeiling(hopTravel)) return 0;
+    return Math.floor(ticks);
+}
+
+/**
+ * Body spawn time plus the walk, plus a small margin.
+ * Measured travel is used only when it fits the hop ceiling. A value past
+ * that (time already lived on the lair) is ignored and the hop estimate wins.
+ * The result never exceeds spawn + that ceiling.
+ */
+function skGuardReplaceLead(bodyLen, travelTicks, hopTravel) {
     const parts = bodyLen > 0 ? bodyLen : SK_GUARD_BODY_PARTS;
-    const travel = travelTicks > 0 ? travelTicks : 0;
-    return parts * 3 + travel;
+    const spawn = parts * 3;
+    const hops = hopTravel > 0 ? hopTravel : 0;
+    const measured = clampSkTravel(travelTicks, hops);
+    const travel = measured > 0 ? measured : hops;
+    const cap = spawn + skTravelCeiling(hops > 0 ? hops : 0) ;
+    // When hops are unknown the ceiling is SK_TRAVEL_MAX, which is the cap.
+    const lead = spawn + travel + SK_REPLACE_MARGIN;
+    return lead < cap ? lead : cap;
 }
 
 function skMeasuredTravel(remoteName) {
     const intel = typeof INTEL !== 'undefined' && INTEL[remoteName];
-    return intel && intel.skTravel > 0 ? intel.skTravel : 0;
+    if (!intel) return 0;
+    const travel = clampSkTravel(intel.skTravel);
+    if (intel.skTravel > 0 && !(travel > 0)) delete intel.skTravel;
+    return travel;
+}
+
+/**
+ * Ticks from spawn to the first tick in the destination. A creep that is
+ * already arrived (or whose age is past a real walk) does not write a sample.
+ */
+function noteSkArrival(creep) {
+    if (!creep || !creep.memory) return 0;
+    if (creep.memory.skTravel > 0 || creep.memory.arrived) return creep.memory.skTravel || 0;
+    const life = typeof CREEP_LIFE_TIME === 'number' ? CREEP_LIFE_TIME : 1500;
+    const spent = life - (creep.ticksToLive || 0);
+    creep.memory.arrived = true;
+    const travel = clampSkTravel(spent);
+    if (!(travel > 0)) return 0;
+    creep.memory.skTravel = travel;
+    const dest = creep.memory.destination;
+    const intel = dest && typeof INTEL !== 'undefined' && INTEL[dest];
+    if (intel && !(clampSkTravel(intel.skTravel) > 0)) intel.skTravel = travel;
+    return travel;
+}
+
+const SK_PRESPAWN_ROLES = {SKAttacker: 1, invaderKillerSk: 1};
+
+/** A spawning body or a queue entry is already the one replacement. */
+function skReplacementInFlight(role, destination) {
+    if (!role || !destination || !SK_PRESPAWN_ROLES[role]) return false;
+    const creeps = typeof Game !== 'undefined' && Game.creeps;
+    if (creeps) {
+        for (const name in creeps) {
+            const creep = creeps[name];
+            if (!creep || !creep.my || !creep.memory || creep.memory.recycling) continue;
+            if (creep.memory.role !== role) continue;
+            const dest = creep.memory.destination || (creep.room && creep.room.name);
+            if (dest !== destination || !creep.spawning) continue;
+            return true;
+        }
+    }
+    const queues = typeof CREEP_QUEUES !== 'undefined' ? CREEP_QUEUES : null;
+    if (!queues) return false;
+    for (const roomName in queues) {
+        const queue = queues[roomName];
+        if (!queue) continue;
+        for (const key in queue) {
+            const entry = queue[key];
+            if (entry && entry.role === role && entry.destination === destination) return true;
+        }
+    }
+    return false;
+}
+
+/** True when this TTL should start the single pre-spawn, and nothing is in flight. */
+function skShouldPrespawn(role, destination, ttl, bodyLen, hopTravel) {
+    if (skReplacementInFlight(role, destination)) return false;
+    if (!(ttl > 0) || ttl === Infinity) return false;
+    const lead = skGuardReplaceLead(bodyLen, skMeasuredTravel(destination), hopTravel);
+    return ttl <= lead;
 }
 
 function creepStoreFull(creep) {
@@ -3444,6 +3530,11 @@ module.exports = {
     skGuardHealsInMelee,
     skGuardReplaceLead,
     skMeasuredTravel,
+    noteSkArrival,
+    skReplacementInFlight,
+    skShouldPrespawn,
+    SK_TRAVEL_MAX,
+    SK_REPLACE_MARGIN,
     civilianSkSpook,
     skCoreCivilianAction,
     skInvaderWaveActive,

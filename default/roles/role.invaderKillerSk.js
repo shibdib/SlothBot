@@ -6,6 +6,7 @@
  */
 
 const profiler = require("tools.profiler");
+const remoteMining = require("remoteMining");
 
 class RoleInvaderKillerSk {
     constructor(creep) {
@@ -21,9 +22,13 @@ class RoleInvaderKillerSk {
             return;
         }
         if (this.room.name !== dest) {
+            this.creep.memory.arrived = undefined;
             this.healSelf();
             this.creep.shibMove(new RoomPosition(25, 25, dest), {range: 20});
             return;
+        }
+        if (!this.creep.memory.arrived && !this.creep.memory.skTravel) {
+            remoteMining.noteSkArrival(this.creep);
         }
         if (this.playerSquad()) {
             this.healSelf();
