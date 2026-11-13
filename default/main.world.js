@@ -83,6 +83,10 @@ class World {
         rollEnergyExpense('factory', 'prevTickFactoryEnergyExpense', 'factoryEnergyExpense');
         rollEnergyExpense('power', 'prevTickPowerEnergyExpense');
         rollEnergyExpense('boost', 'prevTickBoostEnergyExpense');
+        // Creep write-offs are one bump per death. Without the roll the bag
+        // summed every death since the last global reset and read as a
+        // per-tick expense (warBudget -300k, siegeLimit 0).
+        rollEnergyExpense('attrition', 'prevTickAttritionEnergyExpense');
 
         // Season 11 Thorium/reactor pipeline (no-op off shardSeason).
         season.run();

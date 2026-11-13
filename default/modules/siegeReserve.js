@@ -1,6 +1,9 @@
 /*
  * One staging room holds a siege wave's T3 before that wave is queued.
  * Terminal keep demand pulls the minerals. A second destination waits.
+ * The staging room is the op's assignedRoom when it has one: that is where
+ * the wave spawns and boosts. Holders stage reserved T3 into their terminal
+ * and may send it below their own launch keep until the staging room covers.
  *
  * Heal T3 (XLHO2) under one wave (2000) is made before other lab goals,
  * and its feedstock (X, LO) is not surplus-sold while that is true.
@@ -76,6 +79,9 @@ function decide(input) {
     if (fresh && hold.dest !== dest) return {hold: hold, queue: false, reason: 'busy'};
 
     let room = fresh && hold.dest === dest ? hold.room : null;
+    // The wave spawns in the op's assigned room. A hold anywhere else never
+    // reaches the labs that boost it.
+    if (input.spawnRoom) room = input.spawnRoom;
     if (!room) {
         const picked = pickRoom(input.rooms, need, input.stocksOf);
         room = picked && picked.name;
@@ -124,6 +130,22 @@ function stocksOf(name) {
     }
 }
 
+function stagingOk(room) {
+    if (!room || !room.terminal) return false;
+    if (room.controller && !room.controller.my) return false;
+    const level = room.level || (room.controller && room.controller.level) || 0;
+    return level >= 6;
+}
+
+function spawnRoomFor(dest) {
+    if (!dest || typeof Memory === 'undefined' || typeof Game === 'undefined' || !Game.rooms) return null;
+    const op = (Memory.targetRooms && Memory.targetRooms[dest])
+        || (Memory.auxiliaryTargets && Memory.auxiliaryTargets[dest]);
+    const name = op && op.assignedRoom;
+    if (!name) return null;
+    return stagingOk(Game.rooms[name]) ? name : null;
+}
+
 function listRooms(dest) {
     const names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
     let launchOf = null;
@@ -163,6 +185,7 @@ function readyToQueue(dest, loadout, waitFor) {
         now: now,
         hold: hold,
         rooms: fresh ? [] : listRooms(dest),
+        spawnRoom: spawnRoomFor(dest),
         stocksOf: stocksOf,
     });
     publish(decision.hold);
@@ -179,6 +202,19 @@ function keepAmount(roomName, resource) {
     const need = keepFor(roomName);
     if (!need || !resource) return 0;
     return need[resource] || 0;
+}
+
+// The staging room still lacks part of a fresh hold. Other rooms may stage
+// and send this resource below their own keep until it covers.
+function reservedElsewhere(roomName, resource, now) {
+    const hold = readHold();
+    if (!roomName || !resource || !hold || !hold.need || hold.room === roomName) return false;
+    const tick = now != null ? now : ((typeof Game !== 'undefined' && Game.time) || 0);
+    if (!holdFresh(hold, tick)) return false;
+    const need = hold.need[resource] || 0;
+    if (!(need > 0)) return false;
+    const have = stocksOf(hold.room)[resource] || 0;
+    return have < need;
 }
 
 function clearHold(dest) {
@@ -229,6 +265,8 @@ module.exports = {
     readyToQueue: readyToQueue,
     keepFor: keepFor,
     keepAmount: keepAmount,
+    reservedElsewhere: reservedElsewhere,
+    spawnRoomFor: spawnRoomFor,
     clearHold: clearHold,
     healLabTarget: healLabTarget,
     holdHealFeed: holdHealFeed,

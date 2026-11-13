@@ -212,7 +212,14 @@ function getExportFloor(room, resource, pressureRelief = false) {
     // whose keep is only operational still donate surplus to labs elsewhere.
     const boosts = boostSet();
     if (boosts && boosts.has(resource)) {
-        return Math.max(getRoomKeepAmount(room, resource) || 0, getOperationalProtectAmount(room, resource) || 0);
+        const protect = getOperationalProtectAmount(room, resource) || 0;
+        // A reserved siege wave outranks this room's own launch stockpile
+        // until the staging room covers it. Lab work here stays protected.
+        try {
+            if (require('siegeReserve').reservedElsewhere(room.name, resource)) return protect;
+        } catch (e) { /* reservation optional */
+        }
+        return Math.max(getRoomKeepAmount(room, resource) || 0, protect);
     }
     return getRoomResourceDemand(room, resource) || 0;
 }

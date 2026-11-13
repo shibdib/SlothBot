@@ -59,6 +59,48 @@ function testReservation() {
     assert(expired.hold.dest === 'E38S13', 'an expired hold can move to the next siege, got ' + expired.hold.dest);
 }
 
+function testSpawnRoomPin() {
+    const rooms = [
+        {name: 'E41S23', launch: 1, dist: 3},
+        {name: 'E37S16', launch: 0, dist: 1},
+    ];
+    const need = plan.waveNeed('ranged', 4);
+    const heldElsewhere = (name) => name === 'E41S23' ? Object.assign({}, need) : {};
+    const pinned = plan.decide({
+        dest: 'E38S13', loadout: 'ranged', waitFor: 4, now: 5000, hold: null, rooms: rooms,
+        spawnRoom: 'E37S16', stocksOf: heldElsewhere,
+    });
+    assert(pinned.hold.room === 'E37S16' && pinned.queue === false && pinned.reason === 'pull',
+        'the hold is the room the wave spawns in, not the room that already has the boosts, got ' + JSON.stringify(pinned));
+
+    const stale = {room: 'E41S23', dest: 'E38S13', tick: 4000, need: need};
+    const moved = plan.decide({
+        dest: 'E38S13', loadout: 'ranged', waitFor: 4, now: 5000, hold: stale, rooms: [],
+        spawnRoom: 'E37S16', stocksOf: heldElsewhere,
+    });
+    assert(moved.hold.room === 'E37S16' && moved.hold.tick === 5000 && moved.queue === false,
+        'a fresh hold in the wrong room moves to the spawn room, got ' + JSON.stringify(moved));
+
+    const unpinned = plan.decide({
+        dest: 'E38S13', loadout: 'ranged', waitFor: 4, now: 5000, hold: null, rooms: rooms, stocksOf: heldElsewhere,
+    });
+    assert(unpinned.hold.room === 'E41S23', 'with no assigned room the old pick still applies');
+}
+
+function testReservedElsewhere() {
+    const saved = {Memory: global.Memory, Game: global.Game};
+    const need = plan.waveNeed('ranged', 4);
+    global.Memory = {_boostHold: {room: 'E37S16', dest: 'E38S13', tick: 100, need: need}};
+    global.Game = {time: 200, rooms: {}};
+    assert(plan.reservedElsewhere('E41S23', 'XLHO2') === true, 'a holder may send reserved heal while the staging room is short');
+    assert(plan.reservedElsewhere('E37S16', 'XLHO2') === false, 'the staging room itself is not a donor');
+    assert(plan.reservedElsewhere('E41S23', 'XUH2O') === false, 'an unreserved boost keeps its normal floor');
+    global.Game.time = 100 + plan.HOLD_TICKS;
+    assert(plan.reservedElsewhere('E41S23', 'XLHO2') === false, 'an expired hold frees nobody');
+    global.Memory = saved.Memory;
+    global.Game = saved.Game;
+}
+
 function testHealProduction() {
     assert(plan.HEAL_WAVE === 2000, 'one heal wave is 2000 mineral');
     assert(plan.healLabTarget(872, 16944) === 'XLHO2', 'T3 under a wave is the lab target');
@@ -86,9 +128,19 @@ function testWiring() {
     assert(lab.indexOf('healWaveTarget') !== -1, 'labs check the heal wave before the normal list');
     const sell = read('default/modules/terminal/termInventory.js');
     assert(sell.indexOf('blockHealFeedSale') !== -1, 'surplus sale asks before listing X and LO');
+    assert(spawn.indexOf('opCounts(key, operation).forming') !== -1, 'a forming wave is not cleared when its boosts are partly used');
+    const tech = read('default/roles/role.labTech.js');
+    assert(tech.indexOf("require('siegeReserve').keepFor(name)") !== -1, 'holders stage reserved boosts into their terminal');
+    const transfers = read('default/modules/terminal/termTransfers.js');
+    assert(transfers.indexOf('reservedElsewhere') !== -1, 'a launch keep does not block a reserved wave');
+    assert(plan.decide.toString().indexOf('spawnRoom') !== -1, 'the hold follows the assigned spawn room');
+    const world = read('default/main.world.js');
+    assert(world.indexOf("rollEnergyExpense('attrition'") !== -1, 'attrition is a per-tick bag, not a running total');
 }
 
 testReservation();
+testSpawnRoomPin();
+testReservedElsewhere();
 testHealProduction();
 testWiring();
 
