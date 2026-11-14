@@ -1575,6 +1575,14 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   closer to the target, is dropped. `Memory._spawnWhy` records why a
   queued siege body did not spawn.   Boost stock reads `room.store` when
   storage and the terminal do not show the mineral.
+- **2026-11-14** — Home departure is logged on `Memory._siegeQueueWhy`
+  as `depart spread`, `depart missing`, or `depart go`. Once the live
+  quad is in the home room, that clock departs it even if they are not
+  yet in range 3. Bodies already closer to the exit are not walked back
+  to the labs. A hop that does not get closer to the target is ignored,
+  and the west strip is not a place to wait. Inside the target, bodies
+  hold a few tiles inland while someone is still outside, and a door
+  hit does not retreat the squad unless its HP is actually low.
 - **2026-11-14** — A quad shares one `Game.map.findRoute` exit, stored
   on the leader, so followers cannot pick a different door. After a
   crossing the bodies step off that column and at least 3 inland before

@@ -242,10 +242,46 @@ function testNoBounce() {
 testSoloRangedQueues();
 testQuadCross();
 testSiegeSort();
+function testDepart() {
+    assert(shape.departBlock({here: 4, together: 4, age: 0, missing: false}) === '',
+        'four bodies in range depart immediately');
+    assert(shape.departBlock({here: 4, together: 2, age: 10, missing: false}).indexOf('spread') === 0,
+        'a spread squad names the spread');
+    assert(shape.departBlock({here: 4, together: 2, age: 50, missing: false}) === '',
+        'all present departs when the clock ends');
+    assert(shape.departBlock({here: 4, together: 4, age: 50, missing: true}) === '',
+        'the clock also ends a missing-member wait');
+    const exit = {x: 25, y: 0};
+    const camp = {x: 20, y: 33};
+    assert(shape.aheadOfExit({x: 20, y: 14}, exit, camp) === true, 'a body already north is not pulled back');
+    assert(shape.aheadOfExit({x: 20, y: 40}, exit, camp) === false, 'a body south of the camp still gathers toward the exit');
+}
+
+function testWestEdge() {
+    const TOP = 1;
+    assert(shape.sideStall(2, 38, TOP) === true, 'x=2 beside the west wall is a stall when the exit is north');
+    assert(shape.sideStall(1, 37, TOP) === true, 'x=1 is the same stall');
+    assert(shape.sideStall(25, 1, TOP) === false, 'the north door is not a side stall');
+    const route = [{exit: 7, room: 'W1N1'}, {exit: 1, room: 'W0N2'}];
+    const steps = shape.indexQuadRoute('W0N1', route);
+    assert(steps.W0N1.dir === 7, 'a west findRoute step is visible');
+    assert(steps.W0N1.x === 0, 'that step is the west edge tile');
+}
+
+function testTargetHold() {
+    assert(shape.targetHold(1, true, false) === 'inland', 'inside the target, a shallow body steps inland');
+    assert(shape.targetHold(3, true, false) === 'hold', 'with someone still outside, the inside bodies hold off the exit');
+    assert(shape.targetHold(4, false, false) === 'fight', 'once everyone is inside they fight from there');
+    assert(shape.targetHold(1, true, true) === 'retreat', 'low HP is the retreat');
+}
+
 testSharedRoute();
 testInlandOffDoor();
 testReformTimeout();
 testNoBounce();
+testDepart();
+testWestEdge();
+testTargetHold();
 
 if (failed) {
     console.error(failed + ' failed');

@@ -669,12 +669,24 @@ class RoleLongbowSquad {
         // reach holdForWave. Kite/retreat on that walk peeled them off bind.
         // A dump the armor cannot heal still pulls them out, including off
         // the entry lock — that hop is how a squad dies on the first tile.
-        if (!forming && this.incomingExceedsSurvival(creep, fullSquad)) {
+        const atTargetDoor = !!(creep.memory.destination && creep.room.name === creep.memory.destination
+            && this.edgeDepth(creep.pos) < 3);
+        let hpLow = false;
+        if (atTargetDoor) {
+            let hits = 0;
+            let max = 0;
+            for (let i = 0; i < fullSquad.length; i++) {
+                hits += fullSquad[i].hits || 0;
+                max += fullSquad[i].hitsMax || 0;
+            }
+            hpLow = !!(max && hits / max < 0.45);
+        }
+        if (!forming && this.incomingExceedsSurvival(creep, fullSquad) && (!atTargetDoor || hpLow)) {
             creep.memory.retreating = true;
             this.retreatSquad(creep);
             return;
         }
-        if (!forming && !lockingEntry && this.shouldRetreat(creep, fullSquad)) {
+        if (!forming && !lockingEntry && this.shouldRetreat(creep, fullSquad) && (!atTargetDoor || hpLow)) {
             this.retreatSquad(creep);
             return;
         }
@@ -785,6 +797,7 @@ class RoleLongbowSquad {
         if (this.holdInsideTarget(this.creep)) return;
         if (this.steerOffSideEdge(this.creep)) return;
         if (this.catchUpRoute(this.creep, leader)) return;
+        if (this.holdForward(this.creep, leader)) return;
 
         // Ensure we're in leader's squad list — only validates once per (leader, follower)
         // pair, so the per-tick includes/push goes away after the first success. Re-runs
@@ -3099,14 +3112,25 @@ class RoleLongbowSquad {
         } catch (e) { /* recorder must not change the fight */ }
     }
 
-    // After boost/commit, wait in place until the whole live squad is in this
-    // room within range 3. Clock starts only when every member is in the colony.
-    // Timeout still needs 3 together so a lab-stuck body cannot hop dest alone.
+    // Once the live quad is in the home room, leave within DEPART_GATHER_TICKS.
+    // The blocking reason is Memory._siegeQueueWhy 'depart ...'.
+    noteDepart(creep, why) {
+        if (!creep.memory.misc) creep.memory.misc = {};
+        creep.memory.misc.departWhy = why || 'go';
+        const dest = creep.memory.destination;
+        if (!dest || typeof Memory === 'undefined') return;
+        if (!Memory._siegeQueueWhy) Memory._siegeQueueWhy = {};
+        Memory._siegeQueueWhy[dest] = 'depart ' + creep.memory.misc.departWhy;
+    }
+
     gatherBeforeDepart(creep) {
         if (!this.isQuad(creep) || !this.inHomeColony(creep)) return false;
         if (!this.isSquadCommitted(creep)) return false;
         if (!creep.memory.misc) creep.memory.misc = {};
-        if (creep.memory.misc.gatherDone) return false;
+        if (creep.memory.misc.gatherDone) {
+            this.noteDepart(creep, 'go');
+            return false;
+        }
 
         const members = this.squadForWave(creep);
         let here = 0;
@@ -3114,42 +3138,26 @@ class RoleLongbowSquad {
         let missing = false;
         for (let i = 0; i < members.length; i++) {
             const m = members[i];
-            if (!m || m.spawning || m.room.name !== creep.room.name) {
+            if (!m || m.spawning || !m.room || m.room.name !== creep.room.name) {
                 missing = true;
                 continue;
             }
             here++;
             if (creep.pos.getRangeTo(m) <= 3) together++;
         }
-
-        if (!missing && here >= 2 && together === here) {
-            creep.memory.misc.gatherDone = true;
-            creep.memory.gatherTick = undefined;
-            return false;
-        }
-
-        if (missing) {
-            if (creep.memory.gatherTick) creep.memory.gatherTick = undefined;
-            return true;
-        }
-
         if (!creep.memory.gatherTick) creep.memory.gatherTick = Game.time;
-        // Everyone is in the room. Waiting for range 3 used to freeze a
-        // loose cluster on the labs, because nothing walked them together.
-        if (Game.time - creep.memory.gatherTick >= DEPART_GATHER_TICKS && here >= 2) {
+        const age = Game.time - creep.memory.gatherTick;
+        const why = require('siegeSquad').departBlock({
+            gatherDone: false, missing: missing, here: here, together: together, age: age, bound: DEPART_GATHER_TICKS,
+        });
+        this.noteDepart(creep, why || 'go');
+        if (!why) {
             creep.memory.misc.gatherDone = true;
             creep.memory.gatherTick = undefined;
             return false;
         }
-        let farM = null;
-        let farD = 0;
-        for (let i = 0; i < members.length; i++) {
-            const m = members[i];
-            if (!m || !m.pos || m.pos.roomName !== creep.room.name || m.id === creep.id) continue;
-            const d = creep.pos.getRangeTo(m);
-            if (d > farD) { farD = d; farM = m; }
-        }
-        if (farM && farD > 3) creep.shibMove(farM, {range: 1, forceSolo: true});
+        const tile = this.routeExitTile(creep);
+        if (tile) creep.shibMove(tile, {range: 0, forceSolo: true});
         return true;
     }
 
@@ -3724,7 +3732,12 @@ class RoleLongbowSquad {
             bag = {dest: dest, steps: require('siegeSquad').indexQuadRoute(origin, route)};
             book.misc.quadHops = bag;
         }
-        return bag.steps[creep.pos.roomName] || null;
+        const hop = bag.steps[creep.pos.roomName];
+        if (!hop || !Game.map) return hop || null;
+        if (Game.map.getRoomLinearDistance(hop.next, dest) >= Game.map.getRoomLinearDistance(creep.pos.roomName, dest)) {
+            return null;
+        }
+        return hop;
     }
 
     hopInto(roomName, creep) {
@@ -3764,15 +3777,44 @@ class RoleLongbowSquad {
 
     holdInsideTarget(creep) {
         const dest = creep.memory && creep.memory.destination;
+        if (!dest || !creep.room || creep.room.name !== dest || !creep.pos) return false;
         const leader = this.quadLeader(creep);
         const leaving = this.squadLeaving(creep, leader);
-        if (!require('siegeSquad').mayLeaveTarget(!!(dest && creep.room && creep.room.name === dest), leaving)) {
-            if (!this.onRoomExitTile(creep.pos)) return false;
-            const inland = this.inlandDir(creep.pos);
-            if (inland && !creep.fatigue) creep.move(inland);
-            return true;
+        let low = false;
+        const members = this.squadForWave(creep);
+        let hits = 0;
+        let max = 0;
+        let outsider = false;
+        for (let i = 0; i < members.length; i++) {
+            const m = members[i];
+            if (!m) continue;
+            hits += m.hits || 0;
+            max += m.hitsMax || 0;
+            if (m.pos && m.pos.roomName !== dest) outsider = true;
         }
-        return false;
+        if (max && hits / max < 0.45) low = true;
+        const action = require('siegeSquad').targetHold(this.edgeDepth(creep.pos), outsider, low || leaving);
+        if (action === 'retreat' || action === 'fight') return false;
+        if (action === 'hold') return true;
+        const inland = this.inlandDir(creep.pos);
+        if (inland && !creep.fatigue) creep.move(inland);
+        return true;
+    }
+
+    // Already closer to the shared exit than the leader. Do not walk back to the gather.
+    holdForward(creep, leader) {
+        if (!this.isSquadCommitted(creep) || !this.inHomeColony(creep) || !leader || !leader.pos) return false;
+        if (leader.pos.roomName !== creep.pos.roomName) return false;
+        const tile = this.routeExitTile(creep);
+        if (!tile) return false;
+        const ahead = require('siegeSquad').aheadOfExit(
+            {x: creep.pos.x, y: creep.pos.y},
+            {x: tile.x, y: tile.y},
+            {x: leader.pos.x, y: leader.pos.y}
+        );
+        if (!ahead) return false;
+        creep.shibMove(tile, {range: 0, forceSolo: true});
+        return true;
     }
 
     // More than one room behind the leader: walk the shared exit alone.
@@ -3792,10 +3834,16 @@ class RoleLongbowSquad {
         if (!creep || !creep.pos || !this.inHomeColony(creep)) return false;
         const dest = creep.memory && creep.memory.destination;
         if (!dest || creep.pos.roomName === dest) return false;
-        if (this.edgeDepth(creep.pos) > 1) return false;
-        if (this.oneOffForward(creep.pos, dest)) return false;
         const next = this.forwardNeighbor(creep.pos.roomName, dest);
         const dir = next && exitDirectionTo(creep.pos.roomName, next);
+        if (dir && require('siegeSquad').sideStall(creep.pos.x, creep.pos.y, dir)) {
+            if (creep.clearShibMove) creep.clearShibMove();
+            const back = creep.pos.x <= 3 ? RIGHT : LEFT;
+            if (!creep.fatigue) creep.move(dir === LEFT || dir === RIGHT ? this.inlandDir(creep.pos) : back);
+            return true;
+        }
+        if (this.edgeDepth(creep.pos) > 1) return false;
+        if (this.oneOffForward(creep.pos, dest)) return false;
         if (dir && this.posFacesDest(creep.pos, next)) return false;
         const inland = this.inlandDir(creep.pos);
         if (!inland) return false;

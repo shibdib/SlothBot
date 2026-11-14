@@ -594,6 +594,43 @@ function mayLeaveTarget(inTarget, retreating) {
     return !!retreating;
 }
 
+// '' means leave. Anything else is the condition still holding the squad.
+function departBlock(state) {
+    const s = state || {};
+    const bound = s.bound > 0 ? s.bound : 50;
+    if (s.gatherDone) return '';
+    if (!(s.here >= 2)) return 'short';
+    if ((s.age || 0) >= bound) return '';
+    if (s.missing) return 'missing';
+    if (s.together === s.here) return '';
+    return 'spread ' + (s.together || 0) + '/' + s.here;
+}
+
+// A body closer to the exit than the gather anchor is ahead. Do not walk it back.
+function aheadOfExit(member, exit, anchor) {
+    if (!member || !exit || !anchor) return false;
+    const dm = Math.max(Math.abs(member.x - exit.x), Math.abs(member.y - exit.y));
+    const da = Math.max(Math.abs(anchor.x - exit.x), Math.abs(anchor.y - exit.y));
+    return dm < da;
+}
+
+// West strip while the shared exit is north. x=1-3, y=36-40 is this, not the door.
+function sideStall(x, y, forwardDir) {
+    if (forwardDir === 1 || forwardDir === 5) return x <= 3 || x >= 46;
+    if (forwardDir === 3) return x <= 1 || y <= 1 || y >= 48;
+    if (forwardDir === 7) return x >= 48 || y <= 1 || y >= 48;
+    return false;
+}
+
+// Outsiders still crossing: hold 3 inland. On the exit itself, step in.
+// Low HP is the only retreat. Otherwise fight from inside.
+function targetHold(depth, outsider, hpLow) {
+    if (hpLow) return 'retreat';
+    if (depth < 3) return 'inland';
+    if (outsider) return 'hold';
+    return 'fight';
+}
+
 // Near-side bodies walk toward the exit. A body on the exit tile crosses.
 // A body already in the next room steps inland, then holds.
 function quadCrossMoves(members, dir) {
@@ -758,6 +795,10 @@ module.exports = {
     inlandOffDoor: inlandOffDoor,
     quadTravelMode: quadTravelMode,
     mayLeaveTarget: mayLeaveTarget,
+    departBlock: departBlock,
+    aheadOfExit: aheadOfExit,
+    sideStall: sideStall,
+    targetHold: targetHold,
     exitPlan: exitPlan,
     stepExit: stepExit,
     claimBudget: claimBudget,
