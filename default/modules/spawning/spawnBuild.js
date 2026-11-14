@@ -472,7 +472,15 @@ function spawnQueuedCreep(room, availableSpawn, queuedBuild, body) {
 
     let miscMem = misc;
     if (misc && misc.waitFor > 1) {
-        miscMem = Object.assign({}, misc, {formColony: availableSpawn.room.name});
+        const mixed = misc.loadout === 'dismantle' || misc.loadout === 'melee';
+        let workParts = 0;
+        if (mixed) {
+            for (let i = 0; i < body.length; i++) if (body[i] === WORK) workParts++;
+        }
+        const squadSlot = !mixed ? undefined
+            : ((workParts || attackParts) && !healParts) ? 'weapon'
+            : (healParts ? 'heal' : 'weapon');
+        miscMem = Object.assign({}, misc, {formColony: availableSpawn.room.name, squadSlot: squadSlot});
     }
 
     const bodyCost = global.UNIT_COST ? global.UNIT_COST(body) : 0;
@@ -539,6 +547,28 @@ function spawnQueuedCreep(room, availableSpawn, queuedBuild, body) {
         log.d(`Spawn error in ${availableSpawn.room.name} code ${spawnResult}. Name - ${name}`);
     }
     return spawnResult;
+}
+
+function slotKind(body) {
+    let heal = 0;
+    let weapon = 0;
+    const list = body || [];
+    for (let i = 0; i < list.length; i++) {
+        const part = list[i];
+        if (part === HEAL) heal++;
+        else if (part === WORK || part === ATTACK) weapon++;
+    }
+    if (weapon && !heal) return 'weapon';
+    if (heal) return 'heal';
+    return 'weapon';
+}
+
+function regenerateMixedBody(room, item) {
+    if (!room || typeof generator !== 'function') return null;
+    const generated = new generator(room.level, item.role, room, item).generateBody();
+    if (!generated || !generated.body || !generated.body.length) return null;
+    if (generated.info && generated.info.neededBoosts) item.neededBoosts = generated.info.neededBoosts;
+    return generated.body;
 }
 
 function processBuildQueue(room) {
@@ -616,13 +646,25 @@ function processBuildQueue(room) {
 
     const consume = (spawn, item, cost) => {
         determineEnergyOrder(room);
-        const result = spawnQueuedCreep(room, spawn, item, item.body);
+        let body = item.body;
+        const mixed = item.misc && (item.misc.loadout === 'dismantle' || item.misc.loadout === 'melee')
+            && item.misc.waitFor > 1;
+        // The queue preview is one body. A second spawn this tick must ask
+        // again, or it copies the first healer.
+        if (mixed && (spawned[item.cacheKey] || 0) > 0) {
+            const fresh = regenerateMixedBody(room, item);
+            if (fresh && fresh.length) body = fresh;
+        }
+        const result = spawnQueuedCreep(room, spawn, item, body);
         if (result !== OK && result !== REASSIGNED) {
             if (result === ERR_NOT_ENOUGH_ENERGY) energyLeft = Math.min(energyLeft, room.energyAvailable);
             return false;
         }
         // Reassignment spends no spawn energy. The queue slot is still filled.
         if (result === OK) energyLeft = Math.max(0, energyLeft - cost);
+        if (result === OK && mixed) {
+            require('siegeSquad').noteSpawnedSlot(item.destination, slotKind(body));
+        }
         if (result === OK && offGate && offGate.isOffensiveRequest(item)) offBusy++;
         spawned[item.cacheKey] = (spawned[item.cacheKey] || 0) + 1;
         const left = (item.remaining || 1) - spawned[item.cacheKey];

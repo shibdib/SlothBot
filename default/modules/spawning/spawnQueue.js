@@ -407,7 +407,12 @@ function prepareQueueItems(merged, room) {
 
         if (waitForWave) {
             markWaitForSpawnBlocked(cacheKey, false);
-            freezeWaitForWaveBody(cacheKey, body, creep.neededBoosts);
+            // A dismantle or melee wave is one healer and one weapon per pair.
+            // Freezing the first body made waitFor 2 spawn two healers.
+            const load = creep.misc && creep.misc.loadout;
+            if (load !== 'dismantle' && load !== 'melee') {
+                freezeWaitForWaveBody(cacheKey, body, creep.neededBoosts);
+            }
         }
         creep.body = body;
         creep.sortPriority = computeSortPriority(creep, room);

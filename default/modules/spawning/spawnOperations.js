@@ -447,10 +447,10 @@ function creepOpDest(c) {
 
 function isUncommittedWaitForCreep(c, target) {
     if (!c || !c.my || !c.memory) return false;
-    if (c.memory.recycling) return false;
     if (creepOpDest(c) !== target) return false;
-    if (c.memory.initialFormUp || (c.memory.misc && c.memory.misc.sealed)) return false;
-    return !!(c.memory.misc && c.memory.misc.waitFor > 1);
+    // recycling used to return false. A stall set that flag on the leader
+    // and the next failed body then unassigned the op with no Keeping log.
+    return require('module.boostClaim').countsAsForming(c.memory);
 }
 
 function hasInflightOpCreeps(target, operation) {

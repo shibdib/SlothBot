@@ -1497,6 +1497,14 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   The hold's missing mineral is cooked ahead of a heal precursor the
   room is no longer short of. A forming wave is not deleted by a soft
   cancel; a stall, body, or loss timeout logs `Aborting forming wave`.
+- **2026-11-14** — Mixed siege waves are not one frozen body. Each spawn
+  picks healer or weapon from `floor(waitFor / 2)` weapon slots, and a
+  second spawn in the same tick counts the body just spawned once.
+  A lab reserved by name is that creep's claim even before its id is
+  on `requestors`. An open requested boost walks to the lab before
+  muster, including when `boostAttempt` is set. A recycling unsealed
+  waitFor creep still blocks unassign. A forming recycle logs
+  `Recycling forming wave`.
 
 ---
 

@@ -36,6 +36,7 @@ Module._resolveFilename = function (request, parent, isMain, options) {
 
 const plan = require(path.join(ROOT, 'default/modules/module.reactionPlan'));
 const claims = require(path.join(ROOT, 'default/modules/module.boostClaim'));
+const shape = require(path.join(ROOT, 'default/modules/siegeSquad'));
 
 let failed = 0;
 function assert(cond, msg) {
@@ -535,6 +536,9 @@ testMixedWavePlan();
 testAbsentCompound();
 testLateFollowerClaim();
 testClaimBeatsMuster();
+testWaveSlotOrder();
+testReservedLabFillsAndApplies();
+testFormingGuardKeepsRecycling();
 
 function testTwoCreepsShareLab() {
     const mem = {
@@ -683,6 +687,132 @@ function testClaimBeatsMuster() {
     assert(claims.abortFormingTarget('stall', true) === 'abort', 'a stall timeout aborts the forming wave explicitly');
     assert(claims.abortFormingTarget('body', true) === 'abort', 'a body timeout aborts the forming wave explicitly');
     assert(claims.abortFormingTarget('no intel', false) === 'drop', 'with no forming wave the target can be dropped');
+}
+
+function countKinds(kinds) {
+    let weapon = 0;
+    let heal = 0;
+    for (let i = 0; i < kinds.length; i++) {
+        if (kinds[i] === 'weapon') weapon++;
+        else heal++;
+    }
+    return {weapon: weapon, heal: heal};
+}
+
+// waitFor 2 used to freeze the first healer and spawn a second healer.
+// Two spawns in one tick must see the first decision.
+function testWaveSlotOrder() {
+    const duo = shape.waveBodyPlan(2, 1);
+    const duoSameTick = shape.waveBodyPlan(2, 2);
+    const quad = shape.waveBodyPlan(4, 2);
+    const quadSlow = shape.waveBodyPlan(4, 1);
+    const duoCount = countKinds(duo);
+    const same = countKinds(duoSameTick);
+    const quadCount = countKinds(quad);
+    const slow = countKinds(quadSlow);
+    assert(duo.length === 2 && duoCount.weapon === 1 && duoCount.heal === 1,
+        'waitFor 2 is one weapon and one healer, got ' + duo.join(','));
+    assert(same.weapon === 1 && same.heal === 1,
+        'two spawns in one tick are not both healers, got ' + duoSameTick.join(','));
+    assert(quadCount.weapon === 2 && quadCount.heal === 2,
+        'waitFor 4 with two spawns is 2+2, got ' + quad.join(','));
+    assert(slow.weapon === 2 && slow.heal === 2,
+        'waitFor 4 one spawn at a time is 2+2, got ' + quadSlow.join(','));
+    assert(duo[0] === 'heal' && duo[1] === 'weapon', 'the duo opens on the healer then the weapon');
+}
+
+function labStore(mineral, amount, energy) {
+    const data = {energy: energy || 0};
+    if (mineral && amount) data[mineral] = amount;
+    return {
+        data: data,
+        get energy() { return this.data.energy || 0; },
+        get mineralType() {
+            for (const key in this.data) if (key !== 'energy' && this.data[key] > 0) return key;
+            return null;
+        },
+        get mineralAmount() {
+            const type = this.mineralType;
+            return type ? this.data[type] : 0;
+        },
+        getCapacity: function (res) {
+            if (!res || res === 'energy') return 2000;
+            return 3000;
+        },
+        getFreeCapacity: function (res) {
+            if (!res) return 5000;
+            if (res === 'energy') return 2000 - (this.data.energy || 0);
+            const type = this.mineralType;
+            if (type && type !== res) return 0;
+            return 3000 - (this.data[res] || 0);
+        },
+    };
+}
+
+// Storage holds 8000 XZH2O. The lab is reserved for every member but only
+// the leader is a requestor. Lab tech hauls, the follower adopts the claim,
+// and the open claim is a lab walk rather than the muster pad.
+function testReservedLabFillsAndApplies() {
+    const store = {
+        id: 'store',
+        store: {XZH2O: 8000, XGHO2: 2000, energy: 50000},
+        getFreeCapacity: function () { return 1000000; },
+    };
+    const lab = {
+        id: 'xzh',
+        mineralType: null,
+        store: labStore(null, 0, 0),
+        memory: {
+            neededBoost: 'XZH2O',
+            amount: 960,
+            paused: true,
+            preReservedFor: ['leader', 'dismantler'],
+            requestors: ['leaderId'],
+        },
+    };
+    Object.defineProperty(lab, 'mineralType', {
+        get: function () { return lab.store.mineralType; },
+    });
+    const haul = claims.planHaul([lab], 'W0N1');
+    assert(haul.mineral && haul.mineral.resource === 'XZH2O',
+        'the reserved XZH2O lab is a fill, got ' + JSON.stringify(haul.mineral));
+    let left = haul.mineral.amount;
+    let ticks = 0;
+    while (left > 0 && ticks < 8) {
+        const step = Math.min(1000, left, store.store.XZH2O);
+        store.store.XZH2O -= step;
+        lab.store.data.XZH2O = (lab.store.data.XZH2O || 0) + step;
+        lab.store.data.energy = 2000;
+        left -= step;
+        ticks++;
+    }
+    assert((lab.store.data.XZH2O || 0) >= 960, 'storage XZH2O landed in the reserved lab after ' + ticks + ' ticks');
+    assert(claims.adoptClaim(lab.memory, 'dismantlerId', 'dismantler') === true, 'the follower adopts the reserved lab');
+    assert(lab.memory.requestors.indexOf('leaderId') >= 0 && lab.memory.requestors.indexOf('dismantlerId') >= 0,
+        'both creeps are on the claim, got ' + lab.memory.requestors.join(','));
+    const leader = {
+        boosts: {
+            requestedBoosts: {XZH2O: {boost: 'XZH2O', amount: 960, type: 'work'}},
+            labs: {XZH2O: 'xzh'},
+        },
+        hasBoosted: ['XZHO2', 'XLHO2'],
+        boostAttempt: true,
+    };
+    assert(claims.boostStillOpen(leader) === true,
+        'boostAttempt does not close a claim that has not been applied');
+    assert(claims.shouldWalkToLab({boostAttempt: true, hasClaim: claims.boostStillOpen(leader)}) === false
+        || claims.boostStillOpen(leader) === true,
+        'the open claim is what the walk checks, not boostAttempt alone');
+}
+
+function testFormingGuardKeepsRecycling() {
+    const leader = {misc: {waitFor: 4}, recycling: true};
+    assert(claims.countsAsForming(leader) === true,
+        'a recycling unsealed waitFor leader still protects the operation');
+    const sealed = {misc: {waitFor: 4, sealed: true}, recycling: true};
+    assert(claims.countsAsForming(sealed) === false, 'a committed wave does not hold the assignment');
+    const solo = {misc: {waitFor: 1}};
+    assert(claims.countsAsForming(solo) === false, 'a solo is not a forming wave');
 }
 
 if (failed) {

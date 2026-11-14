@@ -1,8 +1,8 @@
 /*
  * Squad shape for a siege wave. Ramparts get dismantle unless attack's
  * boost tier is two above dismantle. Creep-heavy rooms stay ranged.
- * T3 move is 10 MOVE on a 50-part body. Healers spawn before weapons,
- * and a weapon does not count as released until a healer is adjacent.
+ * T3 move is 10 MOVE on a 50-part body. Each pair is one weapon and one
+ * healer. A weapon does not count as released until a healer is adjacent.
  */
 
 'use strict';
@@ -52,9 +52,73 @@ function combatFill(budget, tough, minimum) {
 }
 
 function wantHealerBody(attackers, healers, waitFor) {
-    const attackSlots = Math.max(1, Math.floor((waitFor || 2) / 2));
-    const healSlots = Math.max(1, (waitFor || 2) - attackSlots);
-    return (healers || 0) < healSlots && (healers || 0) <= (attackers || 0);
+    return squadSlot(waitFor, attackers, healers) === 'heal';
+}
+
+// attackSlots = floor(waitFor / 2), the rest heal. A tie spawns the healer
+// (the duo opens on the healer). The caller adds same-tick spawns to the
+// counts; without that, both slots of one tick copy the healer.
+function squadSlot(waitFor, weapon, heal) {
+    const size = waitFor > 1 ? waitFor : 2;
+    const attackSlots = Math.max(1, Math.floor(size / 2));
+    const healSlots = Math.max(1, size - attackSlots);
+    const w = weapon || 0;
+    const h = heal || 0;
+    if (h < healSlots && h <= w) return 'heal';
+    if (w < attackSlots) return 'weapon';
+    if (h < healSlots) return 'heal';
+    return 'weapon';
+}
+
+// One tick may fill several spawns. Each decision sees the earlier ones
+// from this tick, or both spawns copy the first body.
+function waveBodyPlan(waitFor, perTick) {
+    const size = waitFor > 1 ? waitFor : 2;
+    const batch = perTick > 0 ? perTick : 1;
+    let weapon = 0;
+    let heal = 0;
+    const kinds = [];
+    while (kinds.length < size) {
+        let addW = 0;
+        let addH = 0;
+        const room = Math.min(batch, size - kinds.length);
+        for (let i = 0; i < room; i++) {
+            const kind = squadSlot(size, weapon + addW, heal + addH);
+            kinds.push(kind);
+            if (kind === 'weapon') addW++;
+            else addH++;
+        }
+        weapon += addW;
+        heal += addH;
+    }
+    return kinds;
+}
+
+// Bodies spawned earlier this tick are not in the unpaired cache yet.
+// Counting them there as well made the next slot a healer twice.
+let pendingTick = -1;
+const pendingSlots = {};
+
+function pendingAdds(dest) {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (pendingTick !== now) {
+        pendingTick = now;
+        for (const key in pendingSlots) delete pendingSlots[key];
+    }
+    if (!dest) return {weapon: 0, heal: 0};
+    return pendingSlots[dest] || {weapon: 0, heal: 0};
+}
+
+function noteSpawnedSlot(dest, kind) {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (pendingTick !== now) {
+        pendingTick = now;
+        for (const key in pendingSlots) delete pendingSlots[key];
+    }
+    if (!dest) return;
+    if (!pendingSlots[dest]) pendingSlots[dest] = {weapon: 0, heal: 0};
+    if (kind === 'weapon') pendingSlots[dest].weapon++;
+    else pendingSlots[dest].heal++;
 }
 
 function chebyshev(a, b) {
@@ -182,6 +246,10 @@ module.exports = {
     movePartsFor: movePartsFor,
     combatFill: combatFill,
     wantHealerBody: wantHealerBody,
+    squadSlot: squadSlot,
+    waveBodyPlan: waveBodyPlan,
+    pendingAdds: pendingAdds,
+    noteSpawnedSlot: noteSpawnedSlot,
     weaponsBesideHealer: weaponsBesideHealer,
     bodyTiers: bodyTiers,
     fullT3Breach: fullT3Breach,

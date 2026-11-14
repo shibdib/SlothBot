@@ -598,6 +598,43 @@ function shouldWalkToLab(view) {
     return !!view.hasClaim;
 }
 
+// Requested boosts that are not on the body yet. boostAttempt does not
+// close this: that flag used to skip the lab walk while the claim was live.
+function boostStillOpen(mem) {
+    if (!mem || !mem.boosts || !mem.boosts.requestedBoosts) return false;
+    const has = mem.hasBoosted || [];
+    const req = mem.boosts.requestedBoosts;
+    for (const key in req) {
+        const row = req[key];
+        const boost = (row && (row.boost || key)) || key;
+        if (has.indexOf(boost) < 0) return true;
+    }
+    return false;
+}
+
+// Recycling used to hide a forming wave from the unassign guard. An
+// unsealed waitFor body is still the wave, even if a stall marked it.
+function countsAsForming(mem) {
+    if (!mem || !mem.misc || !(mem.misc.waitFor > 1)) return false;
+    if (mem.initialFormUp || mem.misc.sealed) return false;
+    return true;
+}
+
+// The lab was reserved for the name. The creep's id has to be on it too,
+// or getEntryLab drops the claim and only the leader keeps the map entry.
+function adoptClaim(mem, id, name) {
+    if (!mem) return false;
+    if (name) {
+        if (!mem.preReservedFor) mem.preReservedFor = [];
+        if (mem.preReservedFor.indexOf(name) < 0) mem.preReservedFor.push(name);
+    }
+    if (id) {
+        if (!mem.requestors) mem.requestors = [];
+        if (mem.requestors.indexOf(id) < 0) mem.requestors.push(id);
+    }
+    return true;
+}
+
 // A forming wave is not deleted on a soft cancel. A real timeout still
 // aborts, and the caller logs that abort.
 function abortFormingTarget(why, forming) {
@@ -632,4 +669,7 @@ module.exports = {
     claimOwners,
     shouldWalkToLab,
     abortFormingTarget,
+    boostStillOpen,
+    countsAsForming,
+    adoptClaim,
 };

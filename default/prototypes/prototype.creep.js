@@ -2761,20 +2761,64 @@ function stepOffBoostLab(creep, lab) {
     return true;
 }
 
+function labMem(lab) {
+    if (!lab) return null;
+    const bag = lab.room && lab.room.memory && lab.room.memory._structureMemory;
+    return (bag && bag[lab.id]) || lab.memory || null;
+}
+
+function creepOwnsClaim(mem, creep) {
+    if (!mem || !creep) return false;
+    if (mem.requestors && mem.requestors.indexOf(creep.id) >= 0) return true;
+    if (mem.preReservedFor && mem.preReservedFor.indexOf(creep.name) >= 0) return true;
+    return false;
+}
+
+// The wave reserved this lab for the creep's name. Put the id on the
+// claim and on this creep's map. Only the leader used to keep the entry.
+function reservedLabFor(creep, boostNeeded) {
+    const labs = (creep.room && creep.room.labs) || [];
+    for (let i = 0; i < labs.length; i++) {
+        const lab = labs[i];
+        const mem = labMem(lab);
+        if (!mem || mem.neededBoost !== boostNeeded) continue;
+        if (!creepOwnsClaim(mem, creep)) continue;
+        require('module.boostClaim').adoptClaim(mem, creep.id, creep.name);
+        return lab;
+    }
+    return null;
+}
+
+function attachReservedLabs(creep) {
+    const boosts = creep.memory && creep.memory.boosts;
+    const requested = boosts && boosts.requestedBoosts;
+    if (!requested) return;
+    const labs = boosts.labs || (boosts.labs = {});
+    const keys = Object.keys(requested);
+    for (let i = 0; i < keys.length; i++) {
+        const key = keys[i];
+        const row = requested[key];
+        const boost = row && (row.boost || key);
+        if (!boost) continue;
+        const current = labs[key] && Game.getObjectById(labs[key]);
+        if (current && creepOwnsClaim(labMem(current), creep) && labMem(current).neededBoost === boost) continue;
+        const lab = reservedLabFor(creep, boost);
+        if (lab) labs[key] = lab.id;
+    }
+}
+
 function getEntryLab(creep, entryKey, boostNeeded) {
     const labs = creep.memory.boosts.labs;
     if (!labs) return null;
     const lab = Game.getObjectById(labs[entryKey]);
-    // The lab is "ours" only when it's still configured for our boost AND it
-    // still lists us as a requestor. If labController.cleanLabs wiped it and
-    // someone else re-claimed for a different boost, we silently drop the
-    // stale id rather than tampering with another creep's reservation.
-    const mem = lab && lab.room.memory._structureMemory && lab.room.memory._structureMemory[lab.id];
-    if (!lab || !mem || mem.neededBoost !== boostNeeded ||
-        !(mem.requestors && mem.requestors.includes(creep.id))) {
+    // Name on preReservedFor is enough. Requiring the id dropped every
+    // creep except the one that wrote requestors, and deleted their map entry.
+    const mem = labMem(lab);
+    if (!lab || !mem || mem.neededBoost !== boostNeeded || !creepOwnsClaim(mem, creep)) {
         delete labs[entryKey];
         return null;
     }
+    require('module.boostClaim').adoptClaim(mem, creep.id, creep.name);
     return lab;
 }
 
@@ -2881,12 +2925,17 @@ function applyBoost(creep, entryKey) {
         creep.memory.boosts.requestedBoosts[entryKey];
 
     if (warehouseStock(creep.room, boostNeeded) < amountNeeded) {
-        if (isWaitForWave(creep)) return false;
-        const orphan = getEntryLab(creep, entryKey, boostNeeded);
-        if (orphan) releaseBoostLab(creep, orphan, amountNeeded);
-        if (creep.memory.boosts.labs) delete creep.memory.boosts.labs[entryKey];
-        delete creep.memory.boosts.requestedBoosts[entryKey];
-        return true;
+        const held = getEntryLab(creep, entryKey, boostNeeded) || reservedLabFor(creep, boostNeeded);
+        // The dose is reserved and still in storage, or on its way into the
+        // lab. Returning here left the creep on the muster path.
+        if (!(isWaitForWave(creep) && held)) {
+            if (isWaitForWave(creep)) return false;
+            const orphan = getEntryLab(creep, entryKey, boostNeeded);
+            if (orphan) releaseBoostLab(creep, orphan, amountNeeded);
+            if (creep.memory.boosts.labs) delete creep.memory.boosts.labs[entryKey];
+            delete creep.memory.boosts.requestedBoosts[entryKey];
+            return true;
+        }
     }
 
     let lab = getEntryLab(creep, entryKey, boostNeeded);
@@ -3272,6 +3321,7 @@ Creep.prototype.tryToBoost = function (bodyPart = []) {
     if (!(waitFor > 1) && !this.memory.hasBoosted && this.hasActiveBodyparts(MOVE) &&
         this.handleRenewing(BOOST_RENEW_INITIAL)) return true;
 
+    attachReservedLabs(this);
     return applyBoost(this, pickActiveEntry(this));
 };
 

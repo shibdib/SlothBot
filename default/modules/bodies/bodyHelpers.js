@@ -687,6 +687,18 @@ function getSiegeDuoUnpaired(dest) {
         // later spawn a healer, and longbow melee never sets memory.partner.
         if (c.memory.role === 'siegeDuo' && c.memory.partner && Game.getObjectById(c.memory.partner)) continue;
         if (!meleeStillForming(c)) continue;
+        // Spawned this tick. pendingAdds already counts that body. Counting
+        // it here as well turned the next slot into a second healer.
+        if (c.memory._eb === Game.time) continue;
+        const slot = c.memory.misc && c.memory.misc.squadSlot;
+        if (slot === 'weapon') {
+            unpairedAttackers++;
+            continue;
+        }
+        if (slot === 'heal') {
+            unpairedHealers++;
+            continue;
+        }
         const weapon = creepBodyHas(c, ATTACK) || (creepBodyHas(c, WORK) && !creepBodyHas(c, HEAL));
         if (weapon) unpairedAttackers++;
         else if (creepBodyHas(c, HEAL)) unpairedHealers++;

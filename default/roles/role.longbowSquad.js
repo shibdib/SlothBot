@@ -207,6 +207,15 @@ class RoleLongbowSquad {
             return;
         }
         if (this.retireOrphan()) return;
+        // An open claim is the whole tick. Muster, form-up, and a stall
+        // used to run after tryToBoost and leave the creep on the pad.
+        if (!this.creep.spawning && this.creepBoostOpen(this.creep)) {
+            if (this.creep.reserveWaveBoosts) this.creep.reserveWaveBoosts();
+            this.creep.tryToBoost();
+            this.walkOpenClaim(this.creep);
+            this.healSquad(this.creep);
+            return;
+        }
         if (this.housekeeping()) {
             this.noteSiege(false);
             return;
@@ -510,20 +519,35 @@ class RoleLongbowSquad {
     }
 
     // A claim is a walk to that lab. Muster and form-up do not override it.
+    // boostAttempt and committed used to return false while labs.XZH2O was
+    // still set, so the creep finished the tick on the muster path.
+    creepBoostOpen(creep) {
+        return require('module.boostClaim').boostStillOpen(creep && creep.memory);
+    }
+
     pendingBoostWalk(creep) {
-        if (!creep || !creep.memory || creep.memory.boostAttempt) return false;
-        if (this.isSquadCommitted(creep)) return false;
-        const labs = creep.memory.boosts && creep.memory.boosts.labs;
-        let hasClaim = !!creep.memory.boostClaim;
-        if (!hasClaim && labs) {
-            for (const key in labs) {
-                if (labs[key]) { hasClaim = true; break; }
-            }
+        return this.creepBoostOpen(creep);
+    }
+
+    walkOpenClaim(creep) {
+        const boosts = creep.memory && creep.memory.boosts;
+        const requested = boosts && boosts.requestedBoosts;
+        const labs = boosts && boosts.labs;
+        if (!requested || !labs || !creep.pos) return false;
+        const has = creep.memory.hasBoosted || [];
+        let lab = null;
+        for (const key in requested) {
+            const row = requested[key];
+            const boost = row && (row.boost || key);
+            if (!boost || has.indexOf(boost) >= 0) continue;
+            const id = labs[key];
+            const found = id && Game.getObjectById(id);
+            if (found) { lab = found; break; }
         }
-        return require('module.boostClaim').shouldWalkToLab({
-            boostAttempt: false,
-            hasClaim: hasClaim,
-        });
+        if (!lab) return false;
+        if (creep.pos.getRangeTo(lab) <= 1) return true;
+        creep.shibMove(lab, {range: 1, forceSolo: true});
+        return true;
     }
 
     shouldAttemptBoost() {
@@ -2564,6 +2588,14 @@ class RoleLongbowSquad {
         this.offerReuseWave(creep);
     }
 
+    recycleForming(creep) {
+        const dest = creep.memory && creep.memory.destination;
+        if (typeof log !== 'undefined' && log.a) {
+            log.a(`Recycling forming wave in ${roomLink(dest)} — boost stall.`, 'OPERATIONS:');
+        }
+        this.recycleWave(creep);
+    }
+
     // The siege is gone. An incomplete wave must not park and renew.
     recycleLone(creep) {
         this.noteContestRecycle(creep);
@@ -2595,7 +2627,8 @@ class RoleLongbowSquad {
 
         if (colony && creep.room.name !== colony) {
             if (abort) {
-                this.recycleWave(creep);
+                if (this.creepBoostOpen(creep)) return true;
+                this.recycleForming(creep);
                 return true;
             }
             if (creep.memory.leader) {
@@ -2609,7 +2642,8 @@ class RoleLongbowSquad {
         this.bindWaveHere(creep);
 
         if (abort) {
-            this.recycleWave(creep);
+            if (this.creepBoostOpen(creep)) return true;
+            this.recycleForming(creep);
             return true;
         }
 
@@ -2643,8 +2677,12 @@ class RoleLongbowSquad {
         const ttlFailed = (creep.ticksToLive || Infinity) < FORMING_ABANDON_TTL;
 
         if (!requiredReady) {
+            // A reserved lab is not a stall recycle. The leader was marked
+            // recycling while XZH2O was still claimed, and that dropped the
+            // unassign guard.
+            if (!ttlFailed && this.creepBoostOpen(creep)) return true;
             if (ttlFailed || !this.holdBoostStall(creep)) {
-                this.recycleWave(creep);
+                this.recycleForming(creep);
             }
             return true;
         }
