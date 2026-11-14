@@ -330,6 +330,9 @@ class RoleLongbowSquad {
             // holdForWave so bind/commit/abort can fire while bodies sit at labs.
             if (!(waitFor > 1) || this.isSquadCommitted(this.creep)) return true;
         }
+        // A finished body must not keep the only adjacent tile. The move is
+        // this tick's intent; holdForWave still decides commit vs wait.
+        if (this.creep.memory.boostAttempt) this.vacateBoostPad(this.creep);
         this.healSquad(this.creep);
         return false;
     }
@@ -2367,6 +2370,103 @@ class RoleLongbowSquad {
         return Game.time - creep.memory.misc.boostWaitTick >= BOOST_WAIT_TICKS;
     }
 
+    // Keep waiting while the dose is already in the room. One extension,
+    // then the same 300-tick bound. Unavailable mineral still recycles.
+    holdBoostStall(creep) {
+        if (!this.waveBoostStalled(creep)) {
+            if (!creep.memory.boosts && !creep.memory.boostAttempt && !creep.memory.hasBoosted) {
+                this.goToMusterPad(creep);
+            }
+            return true;
+        }
+        const misc = creep.memory.misc || (creep.memory.misc = {});
+        const action = require('module.boostClaim').stallAction({
+            stalled: true,
+            mineralInRoom: this.missingBoostInRoom(creep),
+            extended: !!misc.boostWaitExtended,
+            age: Game.time - (misc.boostWaitExtended || 0),
+            bound: BOOST_WAIT_TICKS,
+        });
+        if (action === 'extend') {
+            misc.boostWaitExtended = Game.time;
+            misc.boostWaitTick = Game.time;
+            return true;
+        }
+        return action === 'wait';
+    }
+
+    missingRequiredResources(member) {
+        const out = [];
+        const nb = member && member.memory && member.memory.neededBoosts;
+        if (!nb) return out;
+        const has = member.memory.hasBoosted || [];
+        if (nb.boost && has.indexOf(nb.boost) < 0) out.push(nb.boost);
+        if (nb.toughBoost && has.indexOf(nb.toughBoost) < 0) out.push(nb.toughBoost);
+        if (nb.moveBoost && member.hasPinnedMoveBoost && !member.hasPinnedMoveBoost()) out.push(nb.moveBoost);
+        return out;
+    }
+
+    roomHoldsBoost(room, resource) {
+        if (!room || !resource) return false;
+        const piles = [room.storage, room.terminal, room.factory];
+        for (let i = 0; i < piles.length; i++) {
+            const pile = piles[i];
+            if (pile && pile.store && pile.store[resource] > 0) return true;
+        }
+        const labs = room.labs || [];
+        for (let i = 0; i < labs.length; i++) {
+            const lab = labs[i];
+            if (lab && lab.store && lab.store[resource] > 0) return true;
+        }
+        return false;
+    }
+
+    // True when every missing required boost is already in this room.
+    missingBoostInRoom(creep) {
+        const wave = this.squadForWave(creep);
+        let missing = false;
+        for (let i = 0; i < wave.length; i++) {
+            const member = wave[i];
+            if (!member) continue;
+            const resources = this.missingRequiredResources(member);
+            for (let r = 0; r < resources.length; r++) {
+                missing = true;
+                if (!this.roomHoldsBoost(creep.room, resources[r])) return false;
+            }
+        }
+        return missing;
+    }
+
+    mateNeedsLab(creep, lab) {
+        if (!lab) return false;
+        const wave = this.squadForWave(creep);
+        for (let i = 0; i < wave.length; i++) {
+            const mate = wave[i];
+            if (!mate || mate.id === creep.id || !mate.memory || !mate.memory.boosts) continue;
+            const labs = mate.memory.boosts.labs;
+            const req = mate.memory.boosts.requestedBoosts;
+            if (!labs || !req) continue;
+            for (const key in labs) {
+                if (labs[key] === lab.id && req[key]) return true;
+            }
+        }
+        return false;
+    }
+
+    vacateBoostPad(creep) {
+        if (!creep || !creep.memory || !creep.memory.boostAttempt || !creep.pos || !creep.room) return false;
+        const labs = creep.room.labs || [];
+        const claims = require('module.boostClaim');
+        for (let i = 0; i < labs.length; i++) {
+            const lab = labs[i];
+            if (!lab || creep.pos.getRangeTo(lab) > 1) continue;
+            if (!claims.shouldVacatePad({done: true, adjacent: true, mateNeeds: this.mateNeedsLab(creep, lab)})) continue;
+            if (creep.leaveBoostPad) creep.leaveBoostPad(lab);
+            return true;
+        }
+        return false;
+    }
+
     // Room-mates are the wave. Bind up to waitFor; recycle extras. Never shrink
     // waitFor — a 3-body close-out is a recycle, not a success.
     bindWaveHere(creep) {
@@ -2524,13 +2624,9 @@ class RoleLongbowSquad {
         const ttlFailed = (creep.ticksToLive || Infinity) < FORMING_ABANDON_TTL;
 
         if (!requiredReady) {
-            if (!this.waveBoostStalled(creep) && !ttlFailed) {
-                if (!creep.memory.boosts && !creep.memory.boostAttempt && !creep.memory.hasBoosted) {
-                    this.goToMusterPad(creep);
-                }
-                return true;
+            if (ttlFailed || !this.holdBoostStall(creep)) {
+                this.recycleWave(creep);
             }
-            this.recycleWave(creep);
             return true;
         }
 

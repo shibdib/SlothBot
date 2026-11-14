@@ -1483,7 +1483,11 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   a hub drain, including `forceFill`, and a haul that does not move for
   20 ticks is dropped. After the optional give-up the plan is final:
   MOVE and ranged are not requested again, and the creep leaves the
-  boost procedure. `BOOST_AUDIT.md`, `test/boost-pipeline-harness.js`.
+  boost procedure. A waitFor wave boosts one lab in turn: the body that
+  just boosted drops its claim and steps off the pad, and the next body
+  waits at range 2 only while that pad is still in use. A required boost
+  that is already in the room extends the 300-tick stall once instead of
+  recycling the wave. `BOOST_AUDIT.md`, `test/boost-pipeline-harness.js`.
 
 ---
 

@@ -389,6 +389,34 @@ function planHaul(labs, roomName) {
 
 // Required boosts are already on the creep. Optional entries that are
 // still not in a ready lab are dropped once the wait (capped by TTL) ends.
+// Same lab, one creep at a time. A mate already on the tile who still
+// needs the dose goes first. Everyone else waits at range 2.
+function boostQueueWait(view) {
+    if (!view || view.range <= 1) return false;
+    const mates = view.mates || [];
+    for (let i = 0; i < mates.length; i++) {
+        const mate = mates[i];
+        if (mate && mate.needsLab && !mate.done && mate.adjacent) return true;
+    }
+    return false;
+}
+
+// Finished booster standing on a pad a squadmate still has to use.
+function shouldVacatePad(view) {
+    return !!(view && view.done && view.adjacent && view.mateNeeds);
+}
+
+// Required boost still in the room: extend the stall once. Recycle only
+// when the mineral is gone, or the one extension has also run out.
+function stallAction(view) {
+    if (!view || !view.stalled) return 'wait';
+    if (!view.mineralInRoom) return 'recycle';
+    if (!view.extended) return 'extend';
+    const bound = view.bound > 0 ? view.bound : 300;
+    if ((view.age || 0) < bound) return 'wait';
+    return 'recycle';
+}
+
 // After a give-up, optional entries are not requested again. MOVE is
 // optional unless the squad marked that part required.
 function nextPlanAction(view) {
@@ -457,6 +485,9 @@ module.exports = {
     planHaul,
     optionalRelease,
     nextPlanAction,
+    boostQueueWait,
+    shouldVacatePad,
+    stallAction,
     watchdog,
     rank,
 };

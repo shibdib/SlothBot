@@ -528,6 +528,64 @@ testWatchdogForcesFill();
 testForceFillReplacesHubDrain();
 testStalledHaulAbandoned();
 testOptionalGiveUpStaysClosed();
+testTwoCreepsShareLab();
+testBlockedLabTile();
+testStallExtendsOnce();
+
+function testTwoCreepsShareLab() {
+    const mem = {
+        neededBoost: 'XZHO2',
+        amount: 600,
+        paused: true,
+        requestors: ['leader', 'follower'],
+        preReservedFor: ['lsq8792', 'lsq8813'],
+    };
+    const cleared = claims.release(mem, 'leader', 'lsq8792', 300, false);
+    assert(cleared === false && mem.neededBoost === 'XZHO2', 'the lab stays open for the second creep');
+    assert(mem.amount === 300, 'one body of XZHO2 is consumed, got ' + mem.amount);
+    assert(mem.requestors.length === 1 && mem.requestors[0] === 'follower',
+        'the leader is off the claim and the follower keeps it, got ' + JSON.stringify(mem.requestors));
+    assert(claims.boostQueueWait({
+        range: 2,
+        mates: [{needsLab: true, done: false, adjacent: true}],
+    }) === true, 'the follower waits while the leader is still on the lab');
+    assert(claims.boostQueueWait({
+        range: 2,
+        mates: [{needsLab: false, done: true, adjacent: true}],
+    }) === false, 'once the leader is done the follower takes the lab');
+    assert(claims.boostQueueWait({range: 1, mates: [{needsLab: true, done: false, adjacent: true}]}) === false,
+        'the creep already on the tile boosts');
+}
+
+function testBlockedLabTile() {
+    assert(claims.shouldVacatePad({done: true, adjacent: true, mateNeeds: true}) === true,
+        'a finished squadmate steps off the lab tile');
+    assert(claims.shouldVacatePad({done: false, adjacent: true, mateNeeds: true}) === false,
+        'the creep that still needs the dose keeps the tile');
+    assert(claims.shouldVacatePad({done: true, adjacent: false, mateNeeds: true}) === false,
+        'a finished creep that is not on the pad does not move for it');
+    assert(claims.boostQueueWait({
+        range: 2,
+        mates: [{needsLab: true, done: false, adjacent: true}],
+    }) === true, 'a blocked lab tile queues the next creep at range 2');
+}
+
+function testStallExtendsOnce() {
+    assert(claims.stallAction({
+        stalled: true, mineralInRoom: true, extended: false, age: 300, bound: 300,
+    }) === 'extend', 'XZHO2 already in the lab extends the wait instead of recycling');
+    assert(claims.stallAction({
+        stalled: true, mineralInRoom: true, extended: true, age: 100, bound: 300,
+    }) === 'wait', 'the one extension is still inside its bound');
+    assert(claims.stallAction({
+        stalled: true, mineralInRoom: true, extended: true, age: 300, bound: 300,
+    }) === 'recycle', 'a second full wait recycles');
+    assert(claims.stallAction({
+        stalled: true, mineralInRoom: false, extended: false, age: 300, bound: 300,
+    }) === 'recycle', 'a required boost that is not in the room recycles immediately');
+    assert(claims.stallAction({stalled: false, mineralInRoom: true}) === 'wait',
+        'before the stall the wave keeps forming');
+}
 
 if (failed) {
     console.error(failed + ' failed');

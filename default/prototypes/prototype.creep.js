@@ -2818,6 +2818,44 @@ function pickActiveEntry(creep) {
     return pick;
 }
 
+function boostQueueMates(creep, lab) {
+    const out = [];
+    if (!creep || !lab || !creep.room) return out;
+    const dest = creep.memory.destination || '';
+    const op = creep.memory.operation || '';
+    const waitFor = (creep.memory.misc && creep.memory.misc.waitFor) || 0;
+    const list = creep.room.myCreeps || [];
+    for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        if (!c || c.id === creep.id || !c.memory || !c.pos) continue;
+        if ((c.memory.destination || '') !== dest) continue;
+        if ((c.memory.operation || '') !== op) continue;
+        if (((c.memory.misc && c.memory.misc.waitFor) || 0) !== waitFor) continue;
+        const labs = c.memory.boosts && c.memory.boosts.labs;
+        const req = c.memory.boosts && c.memory.boosts.requestedBoosts;
+        let needs = false;
+        if (labs && req) {
+            for (const key in labs) {
+                if (labs[key] === lab.id && req[key]) needs = true;
+            }
+        }
+        out.push({
+            needsLab: needs,
+            done: !!c.memory.boostAttempt || !needs,
+            adjacent: c.pos.getRangeTo(lab) <= 1,
+        });
+    }
+    return out;
+}
+
+function waitForMateOnLab(creep, lab) {
+    if (!isWaitForWave(creep) || !lab || !creep.pos) return false;
+    return require('module.boostClaim').boostQueueWait({
+        range: creep.pos.getRangeTo(lab),
+        mates: boostQueueMates(creep, lab),
+    });
+}
+
 function applyBoost(creep, entryKey) {
     const {boost: boostNeeded, amount: amountNeeded, type: boostType} =
         creep.memory.boosts.requestedBoosts[entryKey];
@@ -2905,12 +2943,21 @@ function applyBoost(creep, entryKey) {
             }
             (creep.memory.hasBoosted = creep.memory.hasBoosted || []).push(boostNeeded);
             (creep.memory.boostedFromLab = creep.memory.boostedFromLab || {})[lab.id] = boostNeeded;
+            // Drop our share now so the next body in the wave can take the
+            // same lab. Other requestors stay on the claim.
+            releaseBoostLab(creep, lab, amountNeeded);
+            delete creep.memory.boosts.requestedBoosts[entryKey];
+            if (creep.memory.boosts.labs) delete creep.memory.boosts.labs[entryKey];
             creep.say(ICONS.testFinished);
             return true;
         }
         case ERR_NOT_IN_RANGE:
         case ERR_NOT_ENOUGH_RESOURCES:
             creep.say(ICONS.boost);
+            if (waitForMateOnLab(creep, lab)) {
+                if (creep.pos.getRangeTo(lab) <= 2) return true;
+                return creep.shibMove(lab, {range: 2, forceSolo: true});
+            }
             creep.shibMove(lab, {forceSolo: true});
             return true;
         default:
@@ -3195,6 +3242,12 @@ Creep.prototype.tryToBoost = function (bodyPart = []) {
 
 Creep.prototype.releaseBoostLabs = function () {
     releaseAllBoostLabs(this);
+};
+
+// Done boosting, still standing on a pad the next body needs.
+Creep.prototype.leaveBoostPad = function (lab) {
+    if (!lab || !this.pos || this.pos.getRangeTo(lab) > 1) return false;
+    return stepOffBoostLab(this, lab);
 };
 
 Creep.prototype.clearBoostLabs = function () {
