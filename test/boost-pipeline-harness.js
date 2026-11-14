@@ -541,6 +541,7 @@ testReservedLabFillsAndApplies();
 testFormingGuardKeepsRecycling();
 testPrefilledWaveAssignment();
 testBoostedWaveCommits();
+testFormUpCommits();
 
 function testTwoCreepsShareLab() {
     const mem = {
@@ -939,6 +940,96 @@ function testBoostedWaveCommits() {
     assert(claims.boostComplete(solo, {heal: 10, move: 10}) === false, 'a solo that has not boosted is not complete');
     solo.hasBoosted = ['XLHO2', 'XZHO2'];
     assert(claims.boostComplete(solo, {heal: 10, move: 10}) === true, 'a solo is complete once its pins are in hasBoosted');
+}
+
+function march(members, anchor, blockGoalTicks) {
+    const slots = shape.assignFormSlots(anchor, members);
+    const pos = {};
+    for (let i = 0; i < members.length; i++) {
+        pos[members[i].name] = {x: members[i].x, y: members[i].y};
+    }
+    const goal = {};
+    for (let i = 0; i < slots.length; i++) goal[slots[i].name] = slots[i];
+    let ticks = 0;
+    let shoved = false;
+    while (ticks < 30 && !shape.inFormation(slots, pos)) {
+        const step = shape.formStep(pos, slots, (x, y) => {
+            if (!blockGoalTicks || ticks >= blockGoalTicks) return false;
+            for (const name in goal) {
+                if (goal[name].x === x && goal[name].y === y) return true;
+            }
+            return false;
+        });
+        if (step.shoved) shoved = true;
+        const next = step.positions;
+        for (const name in next) pos[name] = next[name];
+        ticks++;
+    }
+    return {ticks: ticks, formed: shape.inFormation(slots, pos), slots: slots, shoved: shoved, pos: pos};
+}
+
+function adjacentSlots(slots, members) {
+    const kind = {};
+    for (let i = 0; i < members.length; i++) kind[members[i].name] = members[i].weapon ? 'weapon' : 'heal';
+    const at = {};
+    for (let i = 0; i < slots.length; i++) at[slots[i].name] = slots[i];
+    for (let i = 0; i < members.length; i++) {
+        if (!members[i].weapon) continue;
+        let near = false;
+        for (let h = 0; h < members.length; h++) {
+            if (members[h].weapon) continue;
+            const a = at[members[i].name];
+            const b = at[members[h].name];
+            if (a && b && Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y)) <= 1) near = true;
+        }
+        if (!near) return false;
+    }
+    return true;
+}
+
+// Lab tiles are not a formation. Step every tick, including a blocked slot
+// that has to be shoved, and commit once everyone is on their tile.
+function testFormUpCommits() {
+    const anchor = {x: 22, y: 30};
+    const duo = [
+        {name: 'heal', healer: true, x: 18, y: 36},
+        {name: 'work', weapon: true, x: 19, y: 33},
+    ];
+    const duoRun = march(duo, anchor, 0);
+    assert(duoRun.formed, '1+1 reached their slots from the lab tiles, ticks ' + duoRun.ticks);
+    assert(duoRun.ticks <= 30, '1+1 formed within 30 ticks, took ' + duoRun.ticks);
+    assert(adjacentSlots(duoRun.slots, duo), 'the weapon slot is beside the healer');
+    const healSlot = duoRun.slots[0].name === 'heal' ? duoRun.slots[0] : duoRun.slots[1];
+    const workSlot = duoRun.slots[0].name === 'work' ? duoRun.slots[0] : duoRun.slots[1];
+    const blocked = shape.formStep({
+        heal: {x: workSlot.x, y: workSlot.y},
+        work: {x: healSlot.x, y: healSlot.y},
+    }, duoRun.slots, () => false);
+    assert(blocked.shoved, 'a squadmate standing on the slot is swapped off it');
+    assert(blocked.positions.heal.x === healSlot.x && blocked.positions.work.x === workSlot.x,
+        'the swap puts each body on its own slot');
+    assert(claims.formCommit({complete: true, live: 2, waitFor: 2, paired: duoRun.formed}) === 'commit',
+        'the duo commits on the tick the formation closes');
+
+    const quad = [
+        {name: 'h1', healer: true, x: 18, y: 36},
+        {name: 'h2', healer: true, x: 19, y: 36},
+        {name: 'w1', weapon: true, x: 20, y: 34},
+        {name: 'w2', weapon: true, x: 19, y: 33},
+    ];
+    const quadRun = march(quad, anchor, 0);
+    assert(quadRun.formed, '2+2 reached the square from the lab tiles, ticks ' + quadRun.ticks);
+    assert(quadRun.ticks <= 30, '2+2 formed within 30 ticks, took ' + quadRun.ticks);
+    assert(adjacentSlots(quadRun.slots, quad), 'each weapon slot is beside a healer');
+    assert(claims.formCommit({complete: true, live: 4, waitFor: 4, paired: quadRun.formed}) === 'commit',
+        'the quad commits once the 2x2 is filled');
+    const xs = {};
+    const ys = {};
+    for (let i = 0; i < quadRun.slots.length; i++) {
+        xs[quadRun.slots[i].x] = 1;
+        ys[quadRun.slots[i].y] = 1;
+    }
+    assert(Object.keys(xs).length === 2 && Object.keys(ys).length === 2, 'the quad slots are a 2x2');
 }
 
 if (failed) {

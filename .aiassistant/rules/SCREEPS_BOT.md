@@ -1518,6 +1518,12 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   memory rather than a leftover neededBoosts record. The 300-tick stall
   does not recycle a finished wave. A stall recycle names the member
   and the missing compound, and leaves the other bodies' waitFor alone.
+- **2026-11-14** — A boost-complete wave walks onto formation slots
+  before commit. Duos stand weapon-beside-healer. Quads use the transit
+  2×2. A creep on the wrong slot is swapped. The boost stall does not
+  recycle a wave that is only walking into formation. Leaving the wave
+  clears waitFor on every body that goes, so survivors are not split
+  between waitFor 0 and waitFor 4.
 
 ---
 

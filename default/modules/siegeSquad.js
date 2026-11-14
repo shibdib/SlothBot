@@ -213,6 +213,113 @@ function mayBreachTile(structures, tiers, poke) {
     return fullT3Breach(tiers);
 }
 
+// Duo: healer on the anchor, weapon on the east tile. Quad: the transit
+// 2×2 (orientation 0), weapons on the anchor row, healers beside them.
+function assignFormSlots(anchor, members) {
+    const list = (members || []).slice().sort((a, b) => {
+        const an = a && a.name || '';
+        const bn = b && b.name || '';
+        return an < bn ? -1 : an > bn ? 1 : 0;
+    });
+    const weapons = [];
+    const healers = [];
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m || !m.name) continue;
+        if (m.weapon && !m.healer) weapons.push(m);
+        else healers.push(m);
+    }
+    const quad = list.length >= 4;
+    const plan = quad
+        ? [{dx: 0, dy: 0, kind: 'weapon'}, {dx: 1, dy: 0, kind: 'weapon'}, {dx: 0, dy: 1, kind: 'heal'}, {dx: 1, dy: 1, kind: 'heal'}]
+        : [{dx: 0, dy: 0, kind: 'heal'}, {dx: 1, dy: 0, kind: 'weapon'}];
+    const ax = anchor && anchor.x || 0;
+    const ay = anchor && anchor.y || 0;
+    let wi = 0;
+    let hi = 0;
+    const slots = [];
+    for (let i = 0; i < plan.length; i++) {
+        const off = plan[i];
+        const pool = off.kind === 'weapon' ? weapons : healers;
+        const idx = off.kind === 'weapon' ? wi++ : hi++;
+        const who = pool[idx];
+        if (!who) continue;
+        slots.push({name: who.name, x: ax + off.dx, y: ay + off.dy});
+    }
+    return slots;
+}
+
+function inFormation(slots, positions) {
+    const list = slots || [];
+    if (!list.length) return false;
+    const pos = positions || {};
+    for (let i = 0; i < list.length; i++) {
+        const slot = list[i];
+        const at = pos[slot.name];
+        if (!at || at.x !== slot.x || at.y !== slot.y) return false;
+    }
+    return true;
+}
+
+// One chebyshev step toward the slot. A squadmate standing on it swaps.
+// A foreign block is reported so the caller can shove them off.
+function formStep(positions, slots, blocked) {
+    const slotOf = Object.create(null);
+    const list = slots || [];
+    for (let i = 0; i < list.length; i++) slotOf[list[i].name] = list[i];
+    const names = Object.keys(slotOf);
+    const occ = Object.create(null);
+    for (let i = 0; i < names.length; i++) {
+        const p = positions[names[i]];
+        if (p) occ[p.x + ',' + p.y] = names[i];
+    }
+    const next = Object.create(null);
+    let shoved = null;
+    for (let i = 0; i < names.length; i++) {
+        const name = names[i];
+        if (next[name]) continue;
+        const p = positions[name];
+        const goal = slotOf[name];
+        if (!p || !goal) continue;
+        if (p.x === goal.x && p.y === goal.y) {
+            next[name] = {x: p.x, y: p.y};
+            continue;
+        }
+        const key = goal.x + ',' + goal.y;
+        const blocker = occ[key];
+        if (blocker && blocker !== name && !next[blocker]) {
+            const bGoal = slotOf[blocker];
+            const onOwn = bGoal && positions[blocker] && positions[blocker].x === bGoal.x && positions[blocker].y === bGoal.y;
+            if (!onOwn) {
+                next[name] = {x: goal.x, y: goal.y};
+                next[blocker] = {x: p.x, y: p.y};
+                shoved = blocker;
+                continue;
+            }
+        }
+        const dx = Math.sign(goal.x - p.x);
+        const dy = Math.sign(goal.y - p.y);
+        const tries = [{dx: dx, dy: dy}, {dx: dx, dy: 0}, {dx: 0, dy: dy}, {dx: dy, dy: dx}];
+        let moved = null;
+        for (let t = 0; t < tries.length; t++) {
+            const step = tries[t];
+            if (!step.dx && !step.dy) continue;
+            const nx = p.x + step.dx;
+            const ny = p.y + step.dy;
+            if (blocked && blocked(nx, ny)) continue;
+            const k = nx + ',' + ny;
+            if (occ[k] && occ[k] !== name) continue;
+            moved = {x: nx, y: ny};
+            delete occ[p.x + ',' + p.y];
+            occ[k] = name;
+            break;
+        }
+        if (!moved && blocked && blocked(goal.x, goal.y)) shoved = shoved || name;
+        next[name] = moved || {x: p.x, y: p.y};
+    }
+    return {positions: next, shoved: shoved};
+}
+
 function weaponsBesideHealer(members) {
     const list = members || [];
     const weapons = [];
@@ -251,6 +358,9 @@ module.exports = {
     pendingAdds: pendingAdds,
     noteSpawnedSlot: noteSpawnedSlot,
     weaponsBesideHealer: weaponsBesideHealer,
+    assignFormSlots: assignFormSlots,
+    inFormation: inFormation,
+    formStep: formStep,
     bodyTiers: bodyTiers,
     fullT3Breach: fullT3Breach,
     toughRoom: toughRoom,

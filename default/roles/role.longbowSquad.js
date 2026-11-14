@@ -2375,6 +2375,98 @@ class RoleLongbowSquad {
         return false;
     }
 
+    formLeader(creep) {
+        if (!creep || !creep.memory) return creep;
+        if (creep.memory.leader) return creep;
+        const id = creep.memory.groupLeader;
+        const leader = id && Game.getObjectById(id);
+        return leader || creep;
+    }
+
+    // Anchor is the boost muster tile, chosen once. Slots are the transit
+    // shape: healer+weapon adjacent, or the 2×2 with weapons on the front row.
+    ensureFormSlots(creep) {
+        const leader = this.formLeader(creep);
+        if (!leader.memory.misc) leader.memory.misc = {};
+        if (leader.memory.misc.formSlots && leader.memory.misc.formSlots.length) {
+            return leader.memory.misc.formSlots;
+        }
+        const pad = this.findBoostWaitPos(leader);
+        if (!pad) return null;
+        const wave = this.squadForWave(leader);
+        const members = [];
+        for (let i = 0; i < wave.length; i++) {
+            const c = wave[i];
+            if (!c) continue;
+            let weapon = false;
+            let healer = false;
+            const body = c.body || [];
+            for (let p = 0; p < body.length; p++) {
+                const type = body[p] && (body[p].type || body[p]);
+                if (type === HEAL) healer = true;
+                if (type === ATTACK || type === WORK) weapon = true;
+            }
+            members.push({name: c.name, weapon: weapon && !healer, healer: healer && !weapon});
+        }
+        const slots = require('siegeSquad').assignFormSlots({x: pad.x, y: pad.y}, members);
+        leader.memory.misc.formAnchor = {x: pad.x, y: pad.y, roomName: pad.roomName};
+        leader.memory.misc.formSlots = slots;
+        return slots;
+    }
+
+    formationReady(creep) {
+        const slots = this.ensureFormSlots(creep);
+        if (!slots || !slots.length) return false;
+        const wave = this.squadForWave(creep);
+        if (wave.length < slots.length) return false;
+        const leader = this.formLeader(creep);
+        const roomName = (leader.memory.misc && leader.memory.misc.formAnchor
+            && leader.memory.misc.formAnchor.roomName) || (creep.pos && creep.pos.roomName);
+        for (let i = 0; i < slots.length; i++) {
+            const slot = slots[i];
+            let member = null;
+            for (let m = 0; m < wave.length; m++) {
+                if (wave[m] && wave[m].name === slot.name) member = wave[m];
+            }
+            if (!member || !member.pos || member.pos.roomName !== roomName) return false;
+            if (member.pos.x !== slot.x || member.pos.y !== slot.y) return false;
+        }
+        return true;
+    }
+
+    // Boost-complete bodies walk onto their slot every tick. A creep already
+    // on that tile who does not belong there is shoved aside.
+    walkFormSlot(creep) {
+        const slots = this.ensureFormSlots(creep);
+        if (!slots || !creep.pos) return false;
+        let slot = null;
+        for (let i = 0; i < slots.length; i++) {
+            if (slots[i].name === creep.name) slot = slots[i];
+        }
+        if (!slot) return false;
+        const roomName = creep.pos.roomName;
+        if (creep.pos.x === slot.x && creep.pos.y === slot.y && creep.pos.roomName === roomName) {
+            if (creep.memory.misc) creep.memory.misc.formStuck = 0;
+            return true;
+        }
+        const dist = Math.max(Math.abs(creep.pos.x - slot.x), Math.abs(creep.pos.y - slot.y));
+        const prev = creep.memory.misc && creep.memory.misc.formDist;
+        if (!creep.memory.misc) creep.memory.misc = {};
+        if (prev != null && dist >= prev) creep.memory.misc.formStuck = (creep.memory.misc.formStuck || 0) + 1;
+        else creep.memory.misc.formStuck = 0;
+        creep.memory.misc.formDist = dist;
+        const goal = new RoomPosition(slot.x, slot.y, roomName);
+        if ((creep.memory.misc.formStuck || 0) >= 3 && creep.room.lookForAt) {
+            const occ = creep.room.lookForAt(LOOK_CREEPS, slot.x, slot.y) || [];
+            for (let i = 0; i < occ.length; i++) {
+                if (!occ[i] || occ[i].id === creep.id) continue;
+                if (typeof yieldOccupant === 'function') yieldOccupant(occ[i], goal);
+            }
+        }
+        creep.shibMove(goal, {range: 0, forceSolo: true});
+        return true;
+    }
+
     goToMusterPad(creep) {
         const pad = this.findBoostWaitPos(creep);
         if (!pad) return false;
@@ -2628,20 +2720,29 @@ class RoleLongbowSquad {
         if (typeof log !== 'undefined' && log.a) {
             log.a(`Recycling forming wave in ${roomLink(dest)} — ${detail}.`, 'OPERATIONS:');
         }
-        if (!list.length) {
-            this.recycleWave(creep);
-            return;
-        }
-        const stuck = Object.create(null);
-        for (let i = 0; i < list.length; i++) if (list[i].name) stuck[list[i].name] = 1;
         const wave = this.sameWaveLive(creep);
         const members = wave && wave.length ? wave : [creep];
+        const stuck = Object.create(null);
+        for (let i = 0; i < list.length; i++) if (list[i].name) stuck[list[i].name] = 1;
+        const everyone = !list.length;
         for (let i = 0; i < members.length; i++) {
             const c = members[i];
-            if (!c || !stuck[c.name]) continue;
-            if (idleMilitary.park(c)) continue;
-            if (c.recycleCreep) c.recycleCreep();
+            if (!c || (!everyone && !stuck[c.name])) continue;
+            this.dropWaveWait(c);
         }
+    }
+
+    // Park clears waitFor. A body that cannot park used to keep it, so the
+    // next spawn saw healers at 0 and weapons at 4.
+    dropWaveWait(creep) {
+        if (!creep) return;
+        if (idleMilitary.park(creep)) return;
+        const mem = creep.memory;
+        if (mem && mem.misc) {
+            const loadout = mem.misc.loadout;
+            mem.misc = loadout ? {loadout: loadout} : {};
+        }
+        if (creep.recycleCreep) creep.recycleCreep();
     }
 
     // The siege is gone. An incomplete wave must not park and renew.
@@ -2715,10 +2816,13 @@ class RoleLongbowSquad {
             this.offerReuse(creep);
             return true;
         }
-        // Followers stay put; only the leader commits the wave.
-        if (!creep.memory.leader) return true;
+        // Followers do not commit. Once boosted they still walk to their slot.
+        if (!creep.memory.leader) {
+            if (this.memberHasRequiredSiegeBoosts(creep)) this.walkFormSlot(creep);
+            return true;
+        }
 
-        const paired = !this.needsAdjacentHealer(creep) || this.weaponsBesideHealer(creep);
+        const paired = !this.needsAdjacentHealer(creep) || this.formationReady(creep);
         const report = this.waveBoostReport(creep);
         const waitFor = (creep.memory.misc && creep.memory.misc.waitFor) || mates.length;
         const ttlFailed = (creep.ticksToLive || Infinity) < FORMING_ABANDON_TTL;
@@ -2752,6 +2856,10 @@ class RoleLongbowSquad {
             }
             this.commitSquad(creep);
             return false;
+        }
+        if (report.complete) {
+            this.walkFormSlot(creep);
+            return true;
         }
         if (!ttlFailed && this.creepBoostOpen(creep)) return true;
         if (ttlFailed || !this.holdBoostStall(creep)) {
