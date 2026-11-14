@@ -1097,6 +1097,60 @@ function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, cos
     };
 }
 
+function enteredOn(m, dir) {
+    if (!m || !dir) return false;
+    if (dir === 1) return m.y === 49;
+    if (dir === 5) return m.y === 0;
+    if (dir === 3) return m.x === 0;
+    if (dir === 7) return m.x === 49;
+    return false;
+}
+
+function roomSteps(from, to) {
+    const a = roomCoord(from);
+    const b = roomCoord(to);
+    if (!a || !b) return 99;
+    return chebyshev(a.x, a.y, b.x, b.y);
+}
+
+// Anyone not with the leader walks into the leader's room. The ones already
+// there wait one tile inland of that arrival edge until the rooms match.
+// A body that is already closer to the goal than the leader is ahead, and
+// is not pulled back.
+function bringIn(intents, members, leader, goalRoom) {
+    if (!leader) return intents;
+    const behind = [];
+    const enter = [];
+    const list = members || [];
+    const leaderDist = goalRoom ? roomSteps(leader.room, goalRoom) : 0;
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m || m.room === leader.room) continue;
+        const ahead = goalRoom && roomSteps(m.room, goalRoom) < leaderDist;
+        const dest = ahead ? goalRoom : leader.room;
+        const hop = exitToward(m.room, dest);
+        if (!hop) continue;
+        intents[m.name] = {dir: hop.dir, source: 'pack', action: 'cross'};
+        if (!ahead) {
+            behind.push(m);
+            enter.push(hop.dir);
+        }
+    }
+    if (!behind.length) return intents;
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m || m.room !== leader.room) continue;
+        let step = 0;
+        for (let e = 0; e < enter.length; e++) {
+            if (enteredOn(m, enter[e])) step = enter[e];
+        }
+        intents[m.name] = step
+            ? {dir: step, source: 'pack', action: 'inland'}
+            : {dir: 0, source: 'hold', action: 'wait'};
+    }
+    return intents;
+}
+
 function toward(x, y, gx, gy, costAt, allowEdge) {
     const dx = Math.sign(gx - x);
     const dy = Math.sign(gy - y);
@@ -1586,6 +1640,7 @@ function plan(input) {
     keepOffSquad(intents, members);
 
     forbidExitHold(intents, members, leaveDir);
+    bringIn(intents, members, leader, goalRoom);
     let squaredOff = !anyEdge;
     for (let i = 0; i < sameRoom.length; i++) {
         if (edgeDepth(sameRoom[i].x, sameRoom[i].y) < (phase.phase === 'regroup' ? 2 : 3)) squaredOff = false;

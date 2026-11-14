@@ -139,6 +139,62 @@ function testExitCross() {
         'the pair still behind keeps the same step, got ' + JSON.stringify(planned.intents));
 }
 
+// A0-A2 are with the leader in W0N2. A3 is a room behind, at 25,4.
+// A3 walks north every tick. The others wait until A3 is in their room.
+function testStragglerJoins() {
+    const members = [
+        {name: 'A0', x: 25, y: 25, room: 'W0N2', leader: true},
+        {name: 'A1', x: 26, y: 25, room: 'W0N2'},
+        {name: 'A2', x: 25, y: 26, room: 'W0N2'},
+        {name: 'A3', x: 25, y: 4, room: 'W0N1'},
+    ];
+    let sq = {phase: 'travel', since: 1, shape: 'file', why: 'route'};
+    const DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+    const DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+    let joined = -1;
+    for (let t = 1; t <= 12; t++) {
+        const planned = engine.plan({
+            members: members,
+            time: t,
+            sq: sq,
+            committed: true,
+            dest: 'W0N3',
+            goalRoom: 'W0N3',
+            costAt: engine.openCost(null),
+            facing: 0,
+        });
+        sq = planned.sq;
+        const a3 = members.filter(function (m) { return m.name === 'A3'; })[0];
+        const behind = a3.room !== 'W0N2';
+        if (behind) {
+            const step = planned.intents.A3 && planned.intents.A3.dir;
+            assert(step === 1, 'tick ' + t + ' the straggler walks north, got ' + JSON.stringify(planned.intents.A3));
+            for (let i = 0; i < members.length; i++) {
+                if (members[i].room !== 'W0N2') continue;
+                const dir = planned.intents[members[i].name] && planned.intents[members[i].name].dir;
+                assert(!dir || dir !== 1, 'tick ' + t + ' ' + members[i].name + ' marches off while A3 is behind, dir ' + dir);
+            }
+        }
+        for (let i = 0; i < members.length; i++) {
+            const dir = planned.intents[members[i].name] && planned.intents[members[i].name].dir;
+            if (!dir) continue;
+            let x = members[i].x + DX[dir];
+            let y = members[i].y + DY[dir];
+            if (members[i].room === 'W0N1' && y <= 0) {
+                members[i].room = 'W0N2';
+                members[i].y = 49;
+                members[i].x = x;
+                continue;
+            }
+            members[i].x = x;
+            members[i].y = y;
+        }
+        if (a3.room === 'W0N2' && joined < 0) joined = t;
+        if (joined > 0) break;
+    }
+    assert(joined > 0 && joined <= 6, 'A3 reaches the leader room, tick ' + joined + ' ' + JSON.stringify(members));
+}
+
 function testDoorDoesNotPark() {
     const members = [
         {name: 'L', x: 24, y: 46, room: 'W0N2', leader: true},
@@ -1073,6 +1129,7 @@ testFootprint();
 testPlainsGap();
 testChokeDowngrade();
 testExitCross();
+testStragglerJoins();
 testDoorDoesNotPark();
 testPhaseLatch();
 testRetreatLatch();
