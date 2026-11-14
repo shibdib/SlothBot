@@ -84,45 +84,92 @@ function waitForSquadCountsTowardCap(creep) {
     return true;
 }
 
-function updateCreepCountCache() {
-    const currentTick = Game.time;
-    if (CREEP_COUNT_CACHE.tick === currentTick) return;
-    const t0 = Game.cpu.getUsed();
-
-    const counts = {};
-    CREEP_COUNT_CACHE.counts = counts;
-    const harvesterBySource = {};
-    CREEP_COUNT_CACHE.harvesterBySource = harvesterBySource;
-
+// World construction already walks Game.creeps. begin/note/finish fill this
+// cache on that walk. updateCreepCountCache is the same rules, used when the
+// constructor did not finish (and by the comparison test).
+function beginCreepCensus() {
+    if (CREEP_COUNT_CACHE.tick === Game.time) return false;
+    CREEP_COUNT_CACHE.counts = {};
+    CREEP_COUNT_CACHE.harvesterBySource = {};
     const keyCache = CREEP_COUNT_CACHE.keysByName || (CREEP_COUNT_CACHE.keysByName = {});
     const gen = (CREEP_COUNT_CACHE.keyGen || 0) + 1;
     CREEP_COUNT_CACHE.keyGen = gen;
-    const remoteScan = {};
-    CREEP_COUNT_CACHE.remoteScan = remoteScan;
+    CREEP_COUNT_CACHE.remoteScan = {};
+    CREEP_COUNT_CACHE._keyCache = keyCache;
+    CREEP_COUNT_CACHE._gen = gen;
+    CREEP_COUNT_CACHE._building = true;
+    CREEP_COUNT_CACHE._buildTick = Game.time;
+    CREEP_COUNT_CACHE._cpu = 0;
+    return true;
+}
 
-    for (const name in Game.creeps) {
-        const creep = Game.creeps[name];
-        if (!creep || !creep.my) continue;
-        // Recycling is walking home. Counting it as the live slot delayed
-        // SKAttacker restaff until the old body reached a spawn.
-        // Idle military is parked for the next spawn. Counting it filled the slot.
-        if (creep.memory.recycling || creep.memory.idleMil) continue;
-        processCreepForCache(counts, creep, keyCache, gen);
-        indexRemoteCreep(remoteScan, creep);
-        if (creep.memory.role === 'remoteHarvester') {
-            const sourceId = creep.memory.other && creep.memory.other.source;
-            if (sourceId) harvesterBySource[sourceId] = creep;
-        }
+function noteCreepCensus(creep) {
+    if (!CREEP_COUNT_CACHE._building || CREEP_COUNT_CACHE._buildTick !== Game.time) return;
+    if (!creep || !creep.my) return;
+    // Recycling is walking home. Counting it as the live slot delayed
+    // SKAttacker restaff until the old body reached a spawn.
+    // Idle military is parked for the next spawn. Counting it filled the slot.
+    if (creep.memory.recycling || creep.memory.idleMil) return;
+    const t0 = Game.cpu.getUsed();
+    processCreepForCache(
+        CREEP_COUNT_CACHE.counts,
+        creep,
+        CREEP_COUNT_CACHE._keyCache,
+        CREEP_COUNT_CACHE._gen
+    );
+    indexRemoteCreep(CREEP_COUNT_CACHE.remoteScan, creep);
+    if (creep.memory.role === 'remoteHarvester') {
+        const sourceId = creep.memory.other && creep.memory.other.source;
+        if (sourceId) CREEP_COUNT_CACHE.harvesterBySource[sourceId] = creep;
     }
+    CREEP_COUNT_CACHE._cpu += Game.cpu.getUsed() - t0;
+}
 
+function finishCreepCensus() {
+    if (!CREEP_COUNT_CACHE._building || CREEP_COUNT_CACHE._buildTick !== Game.time) return false;
+    const gen = CREEP_COUNT_CACHE._gen;
+    const keyCache = CREEP_COUNT_CACHE._keyCache;
     if (gen % 100 === 0) {
         for (const name in keyCache) {
             if (keyCache[name].gen !== gen) delete keyCache[name];
         }
     }
+    CREEP_COUNT_CACHE._building = false;
+    CREEP_COUNT_CACHE.tick = Game.time;
+    if (typeof noteHot === 'function') noteHot('cnt', 'emp', CREEP_COUNT_CACHE._cpu || 0);
+    return true;
+}
 
-    CREEP_COUNT_CACHE.tick = currentTick;
-    if (typeof noteHot === 'function') noteHot('cnt', 'emp', Game.cpu.getUsed() - t0);
+function updateCreepCountCache() {
+    if (CREEP_COUNT_CACHE.tick === Game.time) return;
+    beginCreepCensus();
+    for (const name in Game.creeps) noteCreepCensus(Game.creeps[name]);
+    finishCreepCensus();
+}
+
+function censusSnapshot() {
+    const harvesters = {};
+    const bySource = CREEP_COUNT_CACHE.harvesterBySource || {};
+    for (const id in bySource) {
+        harvesters[id] = bySource[id] && bySource[id].name;
+    }
+    const scan = {};
+    const remote = CREEP_COUNT_CACHE.remoteScan || {};
+    for (const colony in remote) {
+        const bucket = remote[colony];
+        const haulers = {};
+        const byHaul = bucket.haulersBySource || {};
+        for (const sid in byHaul) {
+            haulers[sid] = byHaul[sid].map(creep => creep.name);
+        }
+        scan[colony] = {
+            harvesters: (bucket.harvesters || []).map(creep => creep.name),
+            haulersBySource: haulers,
+            occupiedSources: [...bucket.occupiedSources].sort(),
+            liveRemoteRooms: [...bucket.liveRemoteRooms].sort(),
+        };
+    }
+    return {counts: CREEP_COUNT_CACHE.counts, harvesters, scan};
 }
 
 function getRemoteHarvesterForSource(sourceId) {
@@ -409,6 +456,10 @@ module.exports = {
     getRemoteHarvesterForSource,
     getColonyRemoteCreepScan,
     primeCreepCounts,
+    beginCreepCensus,
+    noteCreepCensus,
+    finishCreepCensus,
+    censusSnapshot,
     creepExpiringSoon,
     getBodyAbilityPower,
     haulerCarryCapacity,

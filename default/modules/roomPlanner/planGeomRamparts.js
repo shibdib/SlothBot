@@ -1027,6 +1027,10 @@ function computeFloodfillPerimeter(room, layout) {
     const protect = valid.length ? valid : [{x: hub.x, y: hub.y}];
 
     let spots = computeMinCutSpots(room.name, protect);
+    if (!spots && plannerShouldStop()) {
+        empty.aborted = true;
+        return empty;
+    }
     let interior = new Set();
     let bounds = null;
     let radius = 0;
@@ -1034,6 +1038,10 @@ function computeFloodfillPerimeter(room, layout) {
 
     if (spots && spots.length) {
         for (let round = 0; round < 4; round++) {
+            if (plannerShouldStop()) {
+                empty.aborted = true;
+                return empty;
+            }
             const cutSet = new Set();
             for (let i = 0; i < spots.length; i++) cutSet.add(xyKey(spots[i].x, spots[i].y));
             interior = floodInteriorFromHub(terrain, hub, cutSet);
@@ -1793,11 +1801,18 @@ function initializeRampartSpots(room, layout, count) {
     if (plannerShouldStop() || !canAffordMinCut()) {
         return count ? 0 : undefined;
     }
+    // Keep the previous seal until a compute finishes. An abort used to clear
+    // the heap first, and a hot tick then looked like a room with no ramparts.
+    const previousSpots = ROOM_RAMPART_SPOTS[room.name];
+    const previousWalk = walkwayCache[room.name];
     ROOM_RAMPART_SPOTS[room.name] = undefined;
     storeWalkwaySpots(room.name, '', []);
     room._perimeterComputeOk = false;
     room._perimeterInteriorSize = 0;
     if (!room.hub) {
+        ROOM_RAMPART_SPOTS[room.name] = previousSpots;
+        if (previousWalk) walkwayCache[room.name] = previousWalk;
+        else delete walkwayCache[room.name];
         log.w(`${room.name} rampart init skipped: no hub`);
         return count ? 0 : undefined;
     }
@@ -1805,6 +1820,9 @@ function initializeRampartSpots(room, layout, count) {
     try {
         const result = computeFloodfillPerimeter(room, tmpl);
         if (result && result.aborted) {
+            ROOM_RAMPART_SPOTS[room.name] = previousSpots;
+            if (previousWalk) walkwayCache[room.name] = previousWalk;
+            else delete walkwayCache[room.name];
             room._perimeterComputeOk = false;
             return count ? 0 : undefined;
         }

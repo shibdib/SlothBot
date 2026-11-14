@@ -12,6 +12,27 @@
  * some readability added by Chobobobo @typescript was included here
  */
 
+// Sampled from Dinic. plannerShouldStop is the same line the road pass
+// uses, so a cut that started under the heavy-phase headroom stops once the
+// soft budget or the account limit is gone instead of finishing +90 CPU.
+let minCutProbe = 0;
+
+function minCutOverBudget(force) {
+    minCutProbe++;
+    if (!force && (minCutProbe & 63) !== 0) return false;
+    if (typeof Game === 'undefined' || !Game.cpu || !Game.cpu.getUsed) return false;
+    const used = Game.cpu.getUsed();
+    const tickLimit = Game.cpu.tickLimit || 500;
+    if (used > tickLimit - 50) return true;
+    try {
+        if (require('planState').plannerShouldStop()) return true;
+    } catch (e) {
+        const limit = Game.cpu.limit || 20;
+        if (used > limit) return true;
+    }
+    return false;
+}
+
 const UNWALKABLE = -1;
 const NORMAL = 0;
 const PROTECTED = 1;
@@ -117,6 +138,10 @@ function Graph(menge_v) {
         let flow_till_here = 0;
         let flow_to_t = 0;
         while (c[u] < this.edges[u].length) { // Visit all edges of the vertex  one after the other
+            if (minCutOverBudget()) {
+                this._abort = true;
+                return 0;
+            }
             edge = this.edges[u][c[u]];
             if (this.level[edge.v] === this.level[u] + 1 && edge.f < edge.c) { // Edge leads to Vertex with a level one higher, and has flow left
                 flow_till_here = Math.min(f, edge.c - edge.f);
@@ -172,11 +197,16 @@ function Graph(menge_v) {
         let returnvalue = 0;
         let count = [];
         let flow = 0;
+        this._abort = false;
         while (this.Bfs(s, t) === true) {
+            // One Dinic layer is the chunk we can stop between. A finished
+            // layer is discarded when we abort — the caller retries the cut.
+            if (minCutOverBudget(true)) return -2;
             count = Array(this.v + 1).fill(0);
             flow = 0;
             do {
                 flow = this.Dfsflow(s, Number.MAX_VALUE, t, count);
+                if (this._abort) return -2;
                 if (flow > 0)
                     returnvalue += flow;
             } while (flow)
@@ -431,6 +461,10 @@ var util_mincut = {
         let source = 2 * 50 * 50;
         let sink = 2 * 50 * 50 + 1;
         let count = graph.Calcmincut(source, sink);
+        // -2 is a CPU abort. An empty list would look like a real seal of
+        // zero tiles and the next planner tick would not retry the cut.
+        // -1 (source == sink) stays an empty cut, same as before.
+        if (count === -2) return undefined;
         let positions = [];
         if (count > 0) {
             let cut_edges = graph.Bfsthecut(source);

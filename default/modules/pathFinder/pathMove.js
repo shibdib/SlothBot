@@ -862,6 +862,13 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
         return executePath(creep, pathInfo, options, origin, heading, target);
     }
 
+    if (deferEconomyRepath(creep, options)) {
+        pathInfo.target = {x: target.x, y: target.y, roomName: target.roomName};
+        pathInfo.targetRoom = target.roomName;
+        setShibMove(creep, pathInfo);
+        return false;
+    }
+
     let roomDistance = origin.roomName !== target.roomName
         ? Game.map.getRoomLinearDistance(origin.roomName, target.roomName)
         : 0;
@@ -1130,8 +1137,24 @@ function roomAllowCallback(rooms, matrixFor) {
 }
 
 function noteUnhookedSearch(result) {
-    if (global._cpuWatchHooks) return;
+    const hooked = typeof PathFinder !== 'undefined' && PathFinder.search && PathFinder.search._cpuWatchHook;
+    if (hooked) return;
     if (typeof notePathFinderSearch === 'function') notePathFinderSearch(result, 0);
+}
+
+// Hauler / remoteHauler / upgrader repath storms. Cached steps still run;
+// a miss on a tick already past 85% of the account limit waits one tick.
+// Destination stays, same as an incomplete search.
+const ECONOMY_REPATH_ROLES = {hauler: 1, remoteHauler: 1, upgrader: 1};
+
+function deferEconomyRepath(creep, options) {
+    if (!creep || !creep.memory) return false;
+    if (options && (options.flee || options.squad || options.tunnel)) return false;
+    if (creep.memory.military || creep.memory.operation) return false;
+    if (!ECONOMY_REPATH_ROLES[creep.memory.role]) return false;
+    if (typeof Game === 'undefined' || !Game.cpu || typeof Game.cpu.getUsed !== 'function') return false;
+    const limit = Game.cpu.limit || 20;
+    return Game.cpu.getUsed() > limit * 0.85;
 }
 
 /**
