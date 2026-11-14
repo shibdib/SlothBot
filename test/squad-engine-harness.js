@@ -692,6 +692,18 @@ function testDiagonalWideDoor() {
         const home = members.filter(function (m) { return m.room === 'W0N1'; });
         if (home.length === 4 && engine.isSquare(home)) sawSquare = true;
         applyNorth(members, planned.intents, 'W0N1', 'W0N2');
+        const stillHome = members.every(function (m) { return m.room === 'W0N1'; });
+        if (stillHome) {
+            for (let i = 0; i < members.length; i++) {
+                let near = false;
+                for (let j = 0; j < members.length; j++) {
+                    if (i === j) continue;
+                    const d = Math.max(Math.abs(members[i].x - members[j].x), Math.abs(members[i].y - members[j].y));
+                    if (d <= 1) near = true;
+                }
+                assert(near, 'tick ' + t + ' ' + members[i].name + ' stays within range 1 of the pack, ' + JSON.stringify(members));
+            }
+        }
         const allIn = members.every(function (m) { return m.room === 'W0N2'; });
         if (allIn && arrivedTick < 0) arrivedTick = t;
         if (arrivedTick > 0 && engine.isSquare(members) && resquare === 99) resquare = t - arrivedTick;

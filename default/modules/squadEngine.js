@@ -550,13 +550,19 @@ function landingFree(x, y, dir, self, occupied, allowEdge) {
     return !who || who === self;
 }
 
-// One step toward a slot. An occupied landing is skipped.
-function stepTowardSlot(m, slot, occupied, costAt, allowEdge) {
+// One step toward a slot. An occupied landing is skipped. Equal Chebyshev
+// steps prefer the shorter Euclidean landing, then the one with more
+// squad-mates already within range 1, so a diagonal closes both axes
+// instead of walking up the outside of the square.
+function stepTowardSlot(m, slot, occupied, costAt, allowEdge, friends) {
     if (!slot || (m.x === slot.x && m.y === slot.y)) return 0;
     const ontoEdge = !!(allowEdge && onEdge(slot.x, slot.y));
     const now = chebyshev(m.x, m.y, slot.x, slot.y);
+    const pals = friends || [];
     let best = 0;
     let bestD = now;
+    let bestLen = 0xffffffff;
+    let bestNear = -1;
     for (let dir = 1; dir <= 8; dir++) {
         const nx = m.x + DX[dir];
         const ny = m.y + DY[dir];
@@ -565,8 +571,20 @@ function stepTowardSlot(m, slot, occupied, costAt, allowEdge) {
         if (onEdge(nx, ny) && !ontoEdge) continue;
         if (!landingFree(m.x, m.y, dir, m.name, occupied, ontoEdge)) continue;
         const next = chebyshev(nx, ny, slot.x, slot.y);
-        if (next < bestD) {
+        if (next >= now || next > bestD) continue;
+        const dx = nx - slot.x;
+        const dy = ny - slot.y;
+        const len = dx * dx + dy * dy;
+        let near = 0;
+        for (let i = 0; i < pals.length; i++) {
+            const p = pals[i];
+            if (!p || p.name === m.name || p.room !== m.room) continue;
+            if (chebyshev(nx, ny, p.x, p.y) <= 1) near++;
+        }
+        if (next < bestD || len < bestLen || (len === bestLen && near > bestNear)) {
             bestD = next;
+            bestLen = len;
+            bestNear = near;
             best = dir;
         }
     }
@@ -621,7 +639,7 @@ function stepsToSlots(members, assign, costAt, allowEdge) {
     const pref = Object.create(null);
     for (let i = 0; i < list.length; i++) {
         const m = list[i];
-        pref[m.name] = stepTowardSlot(m, assign[m.name], Object.create(null), costAt, allowEdge);
+        pref[m.name] = stepTowardSlot(m, assign[m.name], Object.create(null), costAt, allowEdge, list);
     }
     for (let i = 0; i < list.length; i++) {
         const m = list[i];
@@ -646,7 +664,7 @@ function stepsToSlots(members, assign, costAt, allowEdge) {
                 const otherDir = pref[other.name] || 0;
                 if (otherDir && other.x + DX[otherDir] === m.x && other.y + DY[otherDir] === m.y) swap = true;
             }
-            if (!swap) dir = stepTowardSlot(m, slot, occMap, costAt, allowEdge);
+            if (!swap) dir = stepTowardSlot(m, slot, occMap, costAt, allowEdge, list);
         }
         intents[m.name] = {
             dir: dir,
