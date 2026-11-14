@@ -11,8 +11,10 @@
  * Exit-neighbor mines (not source keepers) are kept and still spend budget.
  * Memory._cpuDrop and room cpuOverage stay in place as the reactive backstop.
  *
- * A second veto uses the same 1500-tick sample. Net energy is harvest in
- * minus spawn, haul, and defense out. A full sample under 0 drops the remote.
+ * A second veto uses the same 1500-tick sample. Net energy is energy
+ * delivered home minus spawn, haul, and defense. With no delivery sample
+ * it is harvest minus ground decay minus those costs. A full sample under
+ * 0 drops the remote.
  * It comes back only when a later full sample is at or above NET_RESTORE.
  * Exit-neighbor mines stay. Source-keeper rooms are not protected.
  * Memory._netPark[room] = {probe, reset} while the veto holds.
@@ -35,7 +37,9 @@ const NET_RESTORE = 2;
 
 function netEnergy(parts) {
     const p = parts || {};
-    return (+p.energyIn || 0) - (+p.spawn || 0) - (+p.haul || 0) - (+p.defense || 0);
+    const cost = (+p.spawn || 0) + (+p.haul || 0) + (+p.defense || 0);
+    if (p.delivered != null) return (+p.delivered || 0) - cost;
+    return (+p.energyIn || 0) - (+p.decay || 0) - cost;
 }
 
 /**

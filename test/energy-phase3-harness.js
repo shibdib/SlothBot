@@ -39,6 +39,17 @@ assert(budget.netVeto(false, -5, {measured: true, sticky: true, keeper: true}) =
 assert(budget.netVeto(false, -5, {measured: false}) === false,
     'a remote without a full sample is not dropped');
 
+const decayedNet = budget.netEnergy({energyIn: 10, decay: 8, spawn: 4, haul: 1, defense: 0});
+assert(decayedNet === -3, 'decay comes out of harvest before the veto, got ' + decayedNet);
+assert(budget.netVeto(false, decayedNet, {measured: true}) === true,
+    'a remote whose piles eat the profit is parked');
+const deliveredNet = budget.netEnergy({delivered: 1, energyIn: 20, spawn: 4, haul: 2, defense: 0});
+assert(deliveredNet === -5, 'delivered energy, not harvest, is the income, got ' + deliveredNet);
+assert(budget.netVeto(false, deliveredNet, {measured: true}) === true,
+    'a remote that delivers less than its spawn cost is parked');
+assert(budget.netVeto(false, budget.netEnergy({delivered: 12, spawn: 3, haul: 2, defense: 1}), {measured: true}) === false,
+    'a remote that delivers more than it costs stays');
+
 const dropped = budget.applyNetDecision(null, {net: -3, measured: true, keeper: true}, 10000);
 assert(dropped.veto === true, 'a negative keeper sample vetoes the remote');
 assert(dropped.hold && dropped.hold.probe === 10000 + budget.MIN_SAMPLE,

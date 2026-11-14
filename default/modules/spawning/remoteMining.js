@@ -118,22 +118,194 @@ function effectiveHaulScore(colonyName, remoteName, score) {
     return Math.min(effective, max);
 }
 
+// Carry throughput margin. 12% sits in the 10-15% band the haul has to beat
+// production by. Overhead is the ticks a trip spends that are not walking:
+// step onto the pad, withdraw, step onto storage, transfer.
+const HAUL_MARGIN = 1.12;
+const HAUL_OVERHEAD = 6;
+const HAUL_TICK_TTL = 5000;
+
 /**
- * One-way walk ticks. Hop score (~32) is a rank weight, so it must not be the
- * only clock. Floor at one room-width per hop. hops*50+20 (70) sat in front of
- * the round-trip *2 and cleared one 32-CARRY body by ~150 energy, so spawn
- * cloned a second full body that waited on an empty pad.
+ * Ticks one step costs the body we actually spawn.
+ * Off-road is 1 MOVE per non-MOVE: plain 1, road 1, swamp 5
+ * (fatigue 10, one MOVE clears 2).
+ * On-road is 1 MOVE per 2 non-MOVE: road 1, plain 2, swamp 10.
+ * A road tile is never half a tick. Dividing a road-cost path by 2
+ * under-counted every paved step.
  */
-function haulWalkTicks(colonyName, destName, score) {
+function tileMoveTicks(kind, onRoads) {
+    if (kind === 'swamp') return onRoads ? 10 : 5;
+    if (kind === 'road') return 1;
+    return onRoads ? 2 : 1;
+}
+
+function haulTicksFromTiles(tiles, onRoads) {
+    const t = tiles || {};
+    return tileMoveTicks('road', !!onRoads) * (+t.road || 0)
+        + tileMoveTicks('plain', !!onRoads) * (+t.plain || 0)
+        + tileMoveTicks('swamp', !!onRoads) * (+t.swamp || 0);
+}
+
+function haulRoundTrip(oneWay) {
+    const one = oneWay > 0 && isFinite(oneWay) ? oneWay : 0;
+    return one * 2 + HAUL_OVERHEAD;
+}
+
+/** Carry energy so throughput covers `rate` after the round trip and margin. */
+function carryEnergyForRate(rate, oneWay, opts) {
+    const o = opts || {};
+    if (!(rate > 0) || !(oneWay > 0)) return 0;
+    let margin = o.margin > 0 ? o.margin : HAUL_MARGIN;
+    if (o.keeper) margin += 0.15;
+    const overhead = o.overhead != null ? o.overhead : HAUL_OVERHEAD;
+    return rate * (oneWay * 2 + overhead) * margin;
+}
+
+let haulSearchTick = -1;
+/** @type {Object.<string, {tick: number, ticks: number}>} */
+const haulTickCache = Object.create(null);
+
+function haulTickKey(colonyName, sourceId, onRoads) {
+    return (colonyName || '') + '|' + (sourceId || '') + '|' + (onRoads ? 1 : 0);
+}
+
+function rememberHaulTicks(colonyName, sourceId, onRoads, ticks) {
+    if (!colonyName || !sourceId || !(ticks > 0) || !isFinite(ticks)) return;
+    haulTickCache[haulTickKey(colonyName, sourceId, !!onRoads)] = {
+        tick: (typeof Game !== 'undefined' && Game.time) || 0,
+        ticks: ticks,
+    };
+}
+
+function cachedHaulTicks(colonyName, sourceId, onRoads) {
+    if (!colonyName || !sourceId) return 0;
+    const row = haulTickCache[haulTickKey(colonyName, sourceId, !!onRoads)];
+    if (!row || !(row.ticks > 0)) return 0;
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (row.tick + HAUL_TICK_TTL <= now) return 0;
+    return row.ticks;
+}
+
+/**
+ * Largest pile, then the one that vanishes first. Dropped energy decays at
+ * ceil(amount/1000), so a smaller pile of the same size dies sooner.
+ */
+function bestEnergyPile(piles) {
+    if (!piles || !piles.length) return null;
+    let best = null;
+    let bestAmount = -1;
+    let bestTtl = Infinity;
+    for (let i = 0; i < piles.length; i++) {
+        const pile = piles[i];
+        if (!pile || !(pile.amount > 0)) continue;
+        const type = pile.resourceType;
+        const energyName = typeof RESOURCE_ENERGY !== 'undefined' ? RESOURCE_ENERGY : 'energy';
+        if (type && type !== energyName && type !== 'energy') continue;
+        const decay = Math.ceil(pile.amount / 1000);
+        const ttl = decay > 0 ? pile.amount / decay : pile.amount;
+        if (pile.amount > bestAmount || (pile.amount === bestAmount && ttl < bestTtl)) {
+            best = pile;
+            bestAmount = pile.amount;
+            bestTtl = ttl;
+        }
+    }
+    return best;
+}
+
+function haulOriginPos(colonyName) {
+    const room = typeof Game !== 'undefined' && Game.rooms && Game.rooms[colonyName];
+    if (!room) return null;
+    if (room.storage && room.storage.pos) return room.storage.pos;
+    if (room.terminal && room.terminal.pos) return room.terminal.pos;
+    let hub = null;
+    try {
+        hub = require('planDoc').getHub(room);
+    } catch (e) {
+        hub = room.memory && room.memory.bunkerHub;
+    }
+    if (hub && hub.x != null && hub.y != null) return new RoomPosition(hub.x, hub.y, colonyName);
+    return new RoomPosition(25, 25, colonyName);
+}
+
+/**
+ * One PathFinder search per tick, storage to source. Costs are ticks
+ * (plain 1, swamp 5), not the fatigue weights that used to be divided by 2.
+ * A paved body takes the tile count of that path, one tick per road tile.
+ */
+function noteHaulPath(colonyName, sourceId, goalPos, onRoads) {
+    const paved = !!onRoads;
+    const cached = cachedHaulTicks(colonyName, sourceId, paved);
+    if (cached > 0) return cached;
+    if (!colonyName || !sourceId || !goalPos) return 0;
+    if (typeof Game === 'undefined' || haulSearchTick === Game.time) return 0;
+    if (typeof PathFinder === 'undefined' || typeof PathFinder.search !== 'function') return 0;
+    const origin = haulOriginPos(colonyName);
+    if (!origin || typeof origin.x !== 'number') return 0;
+    const cpu = Game.cpu || {};
+    const used = cpu.getUsed ? cpu.getUsed() : 0;
+    const tickLimit = cpu.tickLimit || 500;
+    if (tickLimit - used < 50) return 0;
+    haulSearchTick = Game.time;
+    let result;
+    try {
+        result = PathFinder.search(origin, {pos: goalPos, range: 1}, {
+            plainCost: 1,
+            swampCost: 5,
+            maxOps: 2000,
+            maxRooms: 8,
+        });
+    } catch (e) {
+        return 0;
+    }
+    if (!result || result.incomplete || !(result.cost > 0)) return 0;
+    // Off-road cost is already ticks (plain 1, swamp 5). A paved haul is one
+    // tick per tile of the path that avoids swamp; using the weighted cost
+    // would bill those roaded swamp tiles at 5.
+    const tiles = result.path && result.path.length;
+    const ticks = paved && tiles > 0 ? tiles : result.cost;
+    rememberHaulTicks(colonyName, sourceId, paved, ticks);
+    return ticks;
+}
+
+function swampRoomsOnHaul(colonyName, destName) {
+    let n = 0;
+    const seen = Object.create(null);
+    const consider = (name) => {
+        if (!name || seen[name]) return;
+        seen[name] = 1;
+        const intel = typeof INTEL !== 'undefined' && INTEL[name];
+        if (intel && intel.swampRoom) n++;
+    };
+    consider(destName);
+    const rooms = getMiningRouteRooms(colonyName, destName);
+    for (let i = 0; i < rooms.length; i++) consider(rooms[i]);
+    return n;
+}
+
+/**
+ * One-way walk ticks. The hop rank (~32) is not a path. The floor is one
+ * room-width per hop, which ignores the storage-to-exit leg, the source's
+ * seat in the remote, and swamp (5 ticks a tile off-road). A remembered
+ * path cost wins. Until that search lands, a swamp room adds the extra
+ * ticks a 1:1 body spends on swamp instead of plain.
+ */
+function haulWalkTicks(colonyName, destName, score, opts) {
+    const o = opts || {};
+    const remembered = o.ticks > 0 ? o.ticks : cachedHaulTicks(colonyName, o.sourceId, o.onRoads);
+    if (remembered > 0) return remembered;
     let hops = 1;
     if (colonyName && destName) {
         hops = Game.map.getRoomLinearDistance(colonyName, destName) || 1;
         const route = getMiningRouteRooms(colonyName, destName);
         if (route && route.length) hops = Math.max(hops, route.length);
     }
-    const floor = hops * 50;
+    let floor = hops * 50;
+    if (!o.onRoads) {
+        const swamps = swampRoomsOnHaul(colonyName, destName);
+        if (swamps > 0) floor += Math.min(swamps, hops + 1) * 100;
+    }
     // A missing score used to become REMOTE_DISTANCE_MAX (110) and size a
-    // neighbor like a 2-hop haul.
+    // neighbor like a 2-hop haul. The rank itself stays a floor, not the clock.
     if (!(score > 0) || !isFinite(score)) return floor;
     return Math.max(effectiveHaulScore(colonyName, destName, score) || 0, floor);
 }
@@ -397,16 +569,18 @@ function padHaulerMinCarry(level, onRoads) {
 
 /**
  * Carry parts the next hauler spawns with.
- * The first body is the buffered round trip, so slack lives in one creep.
- * A later body is only the regen that does not already fit (rate * walk * 2),
- * then the pad minCarry floor. Pricing that body off the buffered gap made a
- * few hundred energy look like another max hauler, and the upkeep test rejected
- * a top-up that would have paid.
+ * The first body is the full target (round trip, overhead, margin), capped
+ * at what this room can spawn. A later body is only the carry still missing
+ * from that target. Flooring a small hole up to minCarry made it cost more
+ * than it returned, so a top-up stays at the hole (at least 2 CARRY).
  */
 function nextHaulerCarryParts(have, targetCarry, carryParts, onRoads, level, rate, walk) {
     const trip = walk > 0 ? walk * 2 : 0;
     const inFlight = (rate > 0 && trip) ? rate * trip : 0;
-    const gap = have > 0 && inFlight > 0 ? (inFlight - have) : (targetCarry || inFlight);
+    // Later bodies used to size off unbuffered regen. That dropped the margin
+    // and, once one max body cleared the short hop clock, refused the rest.
+    const need = targetCarry > 0 ? targetCarry : inFlight;
+    const gap = need - (have > 0 ? have : 0);
     if (!(gap > 0)) return 0;
     let parts = Math.ceil(gap / CARRY_CAPACITY);
     const minCarry = padHaulerMinCarry(level, onRoads);
@@ -423,31 +597,25 @@ function nextHaulerCarryParts(have, targetCarry, carryParts, onRoads, level, rat
 }
 
 /**
- * Another hauler has to return more energy per tick than its body costs.
- * Regen is rate * walk * 2. Carry already on the road that covers that regen
- * does not get a second creep. The buffer is not a second creep.
+ * Another hauler is owed while carry on the road is still under the target
+ * (round trip plus overhead and margin). Decay of the uncovered energy costs
+ * more than the body. The part cap and the room's hauler ceiling stop a convoy.
  */
-function nextHaulerPays(have, rate, walk, targetCarry, carryParts, onRoads, level, cpuEnergy) {
+function nextHaulerPays(have, rate, walk, targetCarry, carryParts, onRoads, level) {
     if (!(carryParts > 0) || !(rate > 0) || !(walk > 0)) return false;
-    const trip = walk * 2;
-    const inFlight = rate * trip;
-    if (have >= inFlight) return false;
-    const parts = nextHaulerCarryParts(have, targetCarry, carryParts, onRoads, level, rate, walk);
-    if (!(parts > 0)) return false;
-    // Sub-minCarry top-ups do not carry a WORK part. Repair stays on the big body.
-    const minCarry = padHaulerMinCarry(level, onRoads);
-    const work = ((level || 0) >= 7 && parts >= minCarry) ? 1 : 0;
-    const gained = Math.min(parts * CARRY_CAPACITY, inFlight - have) / trip;
-    const price = haulerUpkeepPerTick(parts, !!onRoads, work) + (cpuEnergy > 0 ? cpuEnergy : 0);
-    return gained > price;
+    const need = targetCarry > 0 ? targetCarry : rate * haulRoundTrip(walk);
+    if (!(need > have)) return false;
+    // Body cost used to reject the top-up. The uncovered energy decays, so
+    // any body that still fits under the target is worth spawning.
+    return nextHaulerCarryParts(have, need, carryParts, onRoads, level, rate, walk) > 0;
 }
 
-/** How many haulers pay for themselves, stopping once the buffered target fits. */
-function planHaulerCount(rate, walk, targetCarry, carryParts, onRoads, level, cpuEnergy) {
+/** How many haulers it takes to hold the target. Stops once that carry exists. */
+function planHaulerCount(rate, walk, targetCarry, carryParts, onRoads, level) {
     let n = 0;
     let have = 0;
     while (n < 6) {
-        if (n > 0 && !nextHaulerPays(have, rate, walk, targetCarry, carryParts, onRoads, level, cpuEnergy)) break;
+        if (n > 0 && !nextHaulerPays(have, rate, walk, targetCarry, carryParts, onRoads, level)) break;
         const parts = nextHaulerCarryParts(have, targetCarry, carryParts, onRoads, level, rate, walk);
         if (!(parts > 0)) break;
         have += parts * CARRY_CAPACITY;
@@ -457,9 +625,14 @@ function planHaulerCount(rate, walk, targetCarry, carryParts, onRoads, level, cp
     return Math.max(1, n);
 }
 
-function estimateHaulingRequired(colonyName, destName, score, harvestPower) {
+function estimateHaulingRequired(colonyName, destName, score, harvestPower, opts) {
     if (!colonyName || !destName) return 0;
-    const walk = haulWalkTicks(colonyName, destName, score);
+    const o = opts || {};
+    const roads = o.onRoads != null ? !!o.onRoads : miningRouteHasRoads(colonyName, destName);
+    const measured = cachedHaulTicks(colonyName, o.sourceId, roads);
+    const walk = measured > 0
+        ? measured
+        : haulWalkTicks(colonyName, destName, score, {sourceId: o.sourceId, onRoads: roads});
     const colonyRoom = Game.rooms[colonyName];
     const share = keeperTombstoneShare(destName);
     const rateCap = sourceHarvestRate(colonyRoom, {room: destName, score: score});
@@ -467,9 +640,12 @@ function estimateHaulingRequired(colonyName, destName, score, harvestPower) {
     // haul it on top of whatever the source itself is regenerating.
     const sourceOnly = Math.max(0, rateCap - share);
     const actualRate = harvestPower > 0 ? Math.min(harvestPower, sourceOnly) + share : rateCap;
-    const roads = miningRouteHasRoads(colonyName, destName);
+    const keeper = isKeeperYieldRoom(destName);
+    if (measured > 0) {
+        return carryEnergyForRate(actualRate, walk, {keeper: keeper, onRoads: roads});
+    }
     let buffer = roads ? 1.25 : 1.4;
-    if (isKeeperYieldRoom(destName)) buffer += 0.15;
+    if (keeper) buffer += 0.15;
     return actualRate * walk * 2 * buffer;
 }
 
@@ -477,16 +653,54 @@ function sourceHaulersNeeded(colonyRoom, sourceEntry) {
     const colonyName = colonyRoom && colonyRoom.name;
     const remoteName = sourceEntry && sourceEntry.room;
     if (!colonyName || !remoteName) return 1;
-    const walk = haulWalkTicks(colonyName, remoteName, sourceEntry.score);
-    const rate = sourceHarvestRate(colonyRoom, sourceEntry, true);
     const roads = miningRouteHasRoads(colonyName, remoteName);
-    let buffer = roads ? 1.25 : 1.4;
-    if (isKeeperYieldRoom(remoteName)) buffer += 0.15;
-    const required = rate * walk * 2 * buffer;
+    const sourceId = sourceEntry && sourceEntry.source;
+    const measured = cachedHaulTicks(colonyName, sourceId, roads);
+    const walk = measured > 0
+        ? measured
+        : haulWalkTicks(colonyName, remoteName, sourceEntry.score, {sourceId: sourceId, onRoads: roads});
+    const rate = sourceHarvestRate(colonyRoom, sourceEntry, true);
+    const keeper = isKeeperYieldRoom(remoteName);
+    let required;
+    if (measured > 0) {
+        required = carryEnergyForRate(rate, walk, {keeper: keeper, onRoads: roads});
+    } else {
+        let buffer = roads ? 1.25 : 1.4;
+        if (keeper) buffer += 0.15;
+        required = rate * walk * 2 * buffer;
+    }
     const level = colonyRoom.level || 0;
     const carryParts = maxHaulerCarryParts(level, roads, colonyRoom.energyCapacityAvailable);
     if (!carryParts) return 1;
     return planHaulerCount(rate, walk, required, carryParts, roads, level);
+}
+
+/** Carry on the road versus carry the sources in this remote asked for. */
+function haulBalanceFor(roomName) {
+    const out = {need: 0, have: 0};
+    if (!roomName || typeof Game === 'undefined' || !Game.creeps) return out;
+    const carryPart = typeof CARRY !== 'undefined' ? CARRY : 'carry';
+    const packet = typeof CARRY_CAPACITY === 'number' ? CARRY_CAPACITY : 50;
+    for (const name in Game.creeps) {
+        const creep = Game.creeps[name];
+        const mem = creep && creep.memory;
+        if (!mem) continue;
+        if (mem.role === 'remoteHarvester' && mem.destination === roomName && mem.other) {
+            if (mem.other.haulingRequired > 0) out.need += mem.other.haulingRequired;
+        } else if (mem.role === 'remoteHauler' && mem.other && mem.other.remoteRoom === roomName) {
+            const body = creep.body;
+            let parts = 0;
+            if (body && body.length) {
+                for (let i = 0; i < body.length; i++) {
+                    if (body[i] && body[i].type === carryPart) parts++;
+                }
+            } else if (creep.getActiveBodyparts) {
+                parts = creep.getActiveBodyparts(carryPart) || 0;
+            }
+            out.have += parts * packet;
+        }
+    }
+    return out;
 }
 
 function sourceNetEnergyPerTick(colonyRoom, sourceEntry, haulers) {
@@ -1439,7 +1653,7 @@ function skRoomNetValue(colonyRoom, remoteName) {
     const buffer = (roads ? 1.25 : 1.4) + 0.15;
     const required = rate * walk * 2 * buffer;
     const carry = maxHaulerCarryParts(level, roads, energy);
-    const perSourceHaulers = planHaulerCount(rate, walk, required, carry, roads, level, 0);
+    const perSourceHaulers = planHaulerCount(rate, walk, required, carry, roads, level);
     const life = CREEP_LIFE_TIME || 1500;
     const spawnTicks = SK_GUARD_BODY_PARTS * 3;
     const lifeMod = life / Math.max(300, life - walk - spawnTicks);
@@ -3562,6 +3776,16 @@ module.exports = {
     controllerReserveSlots,
     estimateHaulingRequired,
     haulWalkTicks,
+    haulTicksFromTiles,
+    haulRoundTrip,
+    carryEnergyForRate,
+    rememberHaulTicks,
+    cachedHaulTicks,
+    noteHaulPath,
+    haulBalanceFor,
+    bestEnergyPile,
+    HAUL_MARGIN,
+    HAUL_OVERHEAD,
     maxHaulerCarryParts,
     nextHaulerCarryParts,
     nextHaulerPays,

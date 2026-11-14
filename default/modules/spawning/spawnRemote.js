@@ -169,21 +169,13 @@ function sourceNeedsHarvester(colonyName, sourceId, destRoom) {
     return true;
 }
 
-function haulHops(colonyName, dest) {
-    let hops = (colonyName && dest) ? (Game.map.getRoomLinearDistance(colonyName, dest) || 1) : 1;
-    if (colonyName && dest) {
-        const route = remoteMining.getMiningRouteRooms(colonyName, dest);
-        if (route && route.length) hops = Math.max(hops, route.length);
-    }
-    return hops;
-}
-
 function maxHaulersForSource(room, dest, keeperYield, sourceId) {
     if (room.memory.remotePenalty) return 1;
     if (Game.cpu.bucket < BUCKET_MAX * 0.35) return 1;
-    const hops = haulHops(room.name, dest);
-    // 3-hop off-road needs a third body. Low-RCL energy can too. This is a cap.
-    let max = hops >= 3 || (room.level || 0) < 6 ? 3 : 2;
+    // Ceiling only. hops < 3 used to stop at 2, so a 1-hop swamp whose path
+    // is longer than one max body never got the second creep. planHaulerCount
+    // is the count; four bodies is the CPU cap.
+    let max = 4;
     if (keeperYield) {
         max = remoteMining.isSectorCenterRoomName(dest) ? 6 : 4;
     }
@@ -264,15 +256,6 @@ function sourceHaulTally(opts) {
     return tallySourceHaulers(assignedHaulers, queuedCarry, queuedHaulers, scoopEnergy, properMin);
 }
 
-/** Energy/tick a second hauler must clear on top of its body, from yieldPerCPU. */
-function haulCpuPrice() {
-    try {
-        return require('harvestCpu').haulerCpuPrice(require('remoteBudget').yieldPerCpu());
-    } catch (e) {
-        return 0;
-    }
-}
-
 /** True when this source still needs a body. Capacity is the need; maxHaulers is the cap. */
 function sourceNeedsHaulerSpawn(opts) {
     const {
@@ -280,7 +263,11 @@ function sourceNeedsHaulerSpawn(opts) {
         rate, walk, onRoads, level, slots, allowed, urgent,
     } = opts;
     const tally = sourceHaulTally(opts);
-    const inFlight = (rate > 0 && walk > 0) ? rate * walk * 2 : targetCapacity;
+    // Coverage is the carry target (path, overhead, margin), not the bare
+    // regen that let one short-clock body look full.
+    const inFlight = targetCapacity > 0
+        ? targetCapacity
+        : ((rate > 0 && walk > 0) ? rate * walk * 2 : 0);
     // Every live body is below the size this source wants. Queue one real body
     // even if the small ones already fill the slot cap; they recycle once it exists.
     const replacing = !!(padBuilt && tally.properN === 0 && tally.slots > 0
@@ -289,13 +276,13 @@ function sourceNeedsHaulerSpawn(opts) {
     if (replacing && staffed >= maxHaulers) staffed = maxHaulers - 1;
     if (staffed >= maxHaulers) return false;
     const paid = (rate > 0 && walk > 0)
-        ? remoteMining.planHaulerCount(rate, walk, targetCapacity, maxCarryPerHauler, !!onRoads, level || 0, haulCpuPrice())
+        ? remoteMining.planHaulerCount(rate, walk, targetCapacity, maxCarryPerHauler, !!onRoads, level || 0)
         : 1;
     // Paper coverage stops the spawn. A full pad (urgent) gets one body past
     // the fleet that pays for itself, then the cap stops the chain.
     if (tally.have >= targetCapacity && !(urgent && tally.slots <= paid) && !replacing) return false;
     if (padBuilt && tally.slots > 0 && !replacing && rate > 0 && walk > 0
-        && !remoteMining.nextHaulerPays(tally.have, rate, walk, targetCapacity, maxCarryPerHauler, onRoads, level, haulCpuPrice())) {
+        && !remoteMining.nextHaulerPays(tally.have, rate, walk, targetCapacity, maxCarryPerHauler, onRoads, level)) {
         if (!urgent || tally.slots > paid) return false;
     }
     if (slots > allowed) return staffed === 0;
@@ -1325,9 +1312,16 @@ function handleRemoteHaulers(room) {
             const power = harvester.getActiveBodyparts
                 ? harvester.getActiveBodyparts(WORK) * HARVEST_POWER : 0;
             targetCapacity = remoteMining.estimateHaulingRequired(
-                room.name, dest, (srcInfo && srcInfo.score) || (harvester.memory.other.score) || 0, power);
+                room.name, dest, (srcInfo && srcInfo.score) || (harvester.memory.other.score) || 0, power, {
+                    sourceId: sourceId,
+                    onRoads: routeHasBuiltRoads(room.name, dest),
+                });
         }
         const onRoads = routeHasBuiltRoads(room.name, dest);
+        const srcObjEarly = Game.getObjectById(sourceId);
+        if (srcObjEarly && srcObjEarly.pos) {
+            remoteMining.noteHaulPath(room.name, sourceId, srcObjEarly.pos, onRoads);
+        }
         const spawnEnergy = roomInSpawnRecovery(room)
             ? recoverySpawnEnergy(room)
             : room.energyCapacityAvailable;
@@ -1345,10 +1339,18 @@ function handleRemoteHaulers(room) {
         const minCarryPerHauler = remoteHaulerMinCarry(room.level, onRoads, padBuilt);
         const haulOther = harvester.memory.other || {};
         const srcInfo = srcById.get(sourceId);
-        const walk = (sourceId === primary && haulOther.haulingWalk) || remoteMining.haulWalkTicks(
-            room.name, dest, (srcInfo && srcInfo.score) || haulOther.score || 0);
+        const measuredWalk = remoteMining.cachedHaulTicks(room.name, sourceId, onRoads);
+        const walk = measuredWalk > 0 ? measuredWalk : ((sourceId === primary && haulOther.haulingWalk) || remoteMining.haulWalkTicks(
+            room.name, dest, (srcInfo && srcInfo.score) || haulOther.score || 0, {sourceId: sourceId, onRoads: onRoads}));
         let rate = haulOther.harvestRate;
-        if (!(rate > 0) && walk > 0 && targetCapacity > 0) {
+        if (measuredWalk > 0 && rate > 0) {
+            // Memory still holds the hop-floor carry until the harvester
+            // rewrites it. Size off the path that was just measured.
+            targetCapacity = remoteMining.carryEnergyForRate(rate, measuredWalk, {
+                onRoads: onRoads,
+                keeper: keeperYield,
+            });
+        } else if (!(rate > 0) && walk > 0 && targetCapacity > 0 && !(measuredWalk > 0)) {
             let buffer = onRoads ? 1.25 : 1.4;
             if (keeperYield) buffer += 0.15;
             rate = targetCapacity / (walk * 2 * buffer);
