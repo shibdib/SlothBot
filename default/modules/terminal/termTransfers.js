@@ -1547,11 +1547,40 @@ function planEnergyRescue(transfers, profiles) {
     }
 }
 
+// A room already holding this much liquid waits while a poorer room is asking.
+const RESCUE_LIQUID_CAP = 20000;
+
+function rescueLiquid(room) {
+    const key = typeof RESOURCE_ENERGY !== 'undefined' ? RESOURCE_ENERGY : 'energy';
+    const storage = room && room.storage && room.storage.store;
+    const terminal = room && room.terminal && room.terminal.store;
+    return ((storage && storage[key]) || 0) + ((terminal && terminal[key]) || 0);
+}
+
+/** Spawn bank under a quarter of capacity. Those rooms are stalled, not just latched. */
+function rescueSpawnStall(room) {
+    const cap = (room && room.energyCapacityAvailable) || 0;
+    const avail = (room && room.energyAvailable) || 0;
+    if (cap < 550) return 0;
+    return avail * 4 < cap ? 1 : 0;
+}
+
+/** Lower sorts first. A stall is worth a small liquid bump, not a 20k jump. */
+function recoveryRescueSortKey(liquid, stall) {
+    const energy = liquid > 0 ? liquid : 0;
+    return energy - (stall ? 2500 : 0);
+}
+
+function recoveryRescueSkipped(liquid, poorerOpen) {
+    return !!(poorerOpen && liquid >= RESCUE_LIQUID_CAP);
+}
+
 /**
  * A room in named recovery asks for raw energy even when its terminal is
  * not capacity-pressured. Donors are rooms that are not themselves recovering.
- * One 5k fill does not clear the latch; the room keeps asking until usable
- * energy and flow spare both recover.
+ * One 5k fill does not clear the latch; the room keeps asking until the pile
+ * reaches the exit. Poorer and stalled rooms are served first. A room already
+ * at 20k does not take a send while a poorer room is still asking.
  */
 function planRecoveryRescue(transfers, profiles) {
     let gov;
@@ -1561,19 +1590,40 @@ function planRecoveryRescue(transfers, profiles) {
         return;
     }
     if (!gov || !gov.roomInEnergyRecovery) return;
-    for (const profile of profiles) {
+    const asks = [];
+    let poorerOpen = false;
+    for (let i = 0; i < profiles.length; i++) {
+        const profile = profiles[i];
         const destRoom = Game.rooms[profile.name];
         if (!destRoom?.terminal || !canUseTerminal(profile.name)) continue;
         if (!gov.roomInEnergyRecovery(destRoom)) continue;
-
+        const liquid = rescueLiquid(destRoom);
+        const stall = rescueSpawnStall(destRoom);
+        if (liquid < RESCUE_LIQUID_CAP) poorerOpen = true;
+        asks.push({profile: profile, destRoom: destRoom, liquid: liquid, stall: stall});
+    }
+    if (!asks.length) return;
+    asks.sort((a, b) => recoveryRescueSortKey(a.liquid, a.stall) - recoveryRescueSortKey(b.liquid, b.stall));
+    // A terminal sends once. The poorest ask takes the donor; a later ask does not.
+    const usedDonors = Object.create(null);
+    for (let i = 0; i < asks.length; i++) {
+        const ask = asks[i];
+        if (recoveryRescueSkipped(ask.liquid, poorerOpen)) continue;
+        const profile = ask.profile;
+        const destRoom = ask.destRoom;
         const destFree = destRoom.terminal.store.getFreeCapacity(RESOURCE_ENERGY);
         if (destFree < RESOURCE_SEND_MIN) continue;
         const need = Math.min(10000, destFree, PRESSURE_SEND_MAX);
         if (need < RESOURCE_SEND_MIN) continue;
 
+        // need/(1+cost) tops out near the send size. The liquid gap has to
+        // beat that, or a cheap hop to a 10k room outranks an empty one.
+        const poverty = Math.max(0, RESCUE_LIQUID_CAP - Math.min(ask.liquid, RESCUE_LIQUID_CAP));
+        const bonus = poverty * 20 + (ask.stall ? 5000 : 0);
         const candidates = [];
-        for (const srcProfile of profiles) {
-            if (srcProfile.name === profile.name) continue;
+        for (let s = 0; s < profiles.length; s++) {
+            const srcProfile = profiles[s];
+            if (srcProfile.name === profile.name || usedDonors[srcProfile.name]) continue;
             const srcRoom = Game.rooms[srcProfile.name];
             if (!srcRoom?.terminal || !canUseTerminal(srcProfile.name)) continue;
             if (gov.roomInEnergyRecovery(srcRoom)) continue;
@@ -1589,11 +1639,14 @@ function planRecoveryRescue(transfers, profiles) {
                 resource: RESOURCE_ENERGY,
                 amount,
                 kind: 'urgent',
-                score: scoreTransfer(need, cost, 6),
+                score: scoreTransfer(need, cost, bonus),
             });
         }
         candidates.sort((a, b) => b.score - a.score);
-        if (candidates[0]) addTransfer(transfers, candidates[0]);
+        if (candidates[0]) {
+            addTransfer(transfers, candidates[0]);
+            usedDonors[candidates[0].from] = 1;
+        }
     }
 }
 
@@ -1761,4 +1814,7 @@ module.exports = {
     allyNeedAmount,
     allyNeedFingerprint,
     shouldStageAllyEnergy,
+    recoveryRescueSortKey,
+    recoveryRescueSkipped,
+    RESCUE_LIQUID_CAP,
 };
