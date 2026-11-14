@@ -343,6 +343,10 @@ function stepPhase(sq, facts, time) {
         // Unformed, including beside a door: assemble before engage, travel, or the exit.
         next = 'reform';
         why = 'pack';
+    } else if (f.pullback && f.inDest && !f.onEdge && !f.split) {
+        // Damage pullback keeps the combat room. A retreat order does not set this.
+        next = 'retreat';
+        why = 'pullback';
     } else if (latched) {
         // In the staging room the squad regroups, including while it is
         // still one tile off the door. Travel does not resume from here.
@@ -747,9 +751,11 @@ function assembleSquad(members, goal, costAt, saved) {
     };
 }
 
-// Next step of a 2×2 path. A lone blocked tile is walked around; the dir is
-// 0 only when no footprint step exists.
+// Next 2×2 step. The straight goal-ward step wins whenever that footprint
+// fits. A sidestep is only for a step the footprint cannot take.
 function squareTravelDir(ax, ay, goal, costAt) {
+    const direct = squareStepToward(ax, ay, goal, costAt);
+    if (direct) return direct;
     const found = searchPath(
         {x: ax, y: ay}, goal, costAt, SQUARE_MASK, goal.range || 0, 2000
     );
@@ -757,7 +763,7 @@ function squareTravelDir(ax, ay, goal, costAt) {
         const dir = dirFromDelta(found.path[1].x - ax, found.path[1].y - ay);
         if (squareCanAdvance({x: ax, y: ay}, dir, costAt)) return dir;
     }
-    return squareStepToward(ax, ay, goal, costAt);
+    return 0;
 }
 
 // The row or column directly in front of the footprint is under 2 tiles wide.
@@ -1136,25 +1142,6 @@ function safeAnchor(members, costAt, towers, threats) {
         }
     }
     return best;
-}
-
-function squadInDanger(members, towers, threats, room) {
-    const list = members || [];
-    const towerList = towers || [];
-    const threatList = threats || [];
-    for (let i = 0; i < list.length; i++) {
-        const m = list[i];
-        if (!m || (room && m.room !== room)) continue;
-        if (m.x <= 0 || m.y <= 0 || m.x >= 49 || m.y >= 49) continue;
-        for (let t = 0; t < towerList.length; t++) {
-            if (chebyshev(m.x, m.y, towerList[t].x, towerList[t].y) < 20) return true;
-        }
-        for (let t = 0; t < threatList.length; t++) {
-            const reach = threatList[t].range > 0 ? threatList[t].range : 3;
-            if (chebyshev(m.x, m.y, threatList[t].x, threatList[t].y) <= reach) return true;
-        }
-    }
-    return false;
 }
 
 // One formed 2×2 step: side-slip out of tower focus, else rotate the
@@ -2236,6 +2223,7 @@ function plan(input) {
             facts.nearExit = false;
         }
     }
+    facts.pullback = !!(o.pullback && goalRoom === here);
     facts.nearGoalEdge = !!(hop && nearGoalEdge(hereNow, hop));
     facts.reformGaveUp = !!sq.reformGaveUp;
     facts.square = isSquare(hereNow);
@@ -2389,9 +2377,10 @@ function plan(input) {
             const d = chebyshev(sameRoom[i].x, sameRoom[i].y, goal.x, goal.y);
             if (d < nearest) nearest = d;
         }
-        const inRange = (goal.range || 0) > 0
-            ? nearest <= goal.range
-            : chebyshev(minX, minY, goal.x, goal.y) === 0;
+        const parking = !!(o.pullback && goalRoom === here);
+        const inRange = parking
+            ? chebyshev(minX, minY, goal.x, goal.y) === 0
+            : nearest <= (goal.range || 0);
         // One shared direction. File only when the way ahead is under 2 wide.
         const together = !inRange ? squareTravelDir(minX, minY, goal, costAt) : 0;
         if (together) {
@@ -2471,9 +2460,7 @@ function plan(input) {
             goal.range || 0, 2000
         );
         if (!fitted.incomplete) {
-            const inRange = (goal.range || 0) > 0
-                ? nearest <= goal.range
-                : chebyshev(minX, minY, goal.x, goal.y) === 0;
+            const inRange = nearest <= (goal.range || 0);
             const stay = goalRoom === here;
             const fits = squareCanAdvance({x: minX, y: minY}, fitted.dir, costAt);
             const together = !inRange && fits && (!stay || squareCanStep(sameRoom, fitted.dir, costAt, true)) ? fitted.dir : 0;
@@ -2927,24 +2914,16 @@ function run(role) {
             }
         } catch (e2) { /* no threat list */ }
     }
-    const pullback = ((retreating || latch) && inDest && (towers.length || threats.length))
-        ? {towers: towers, threats: threats, critical: critical}
-        : null;
+    // Pullback is a damage hold with the combat room still the goal.
+    // A retreat order (retreating / siegeLeave) keeps the staging exit.
+    const explicitPull = !!(misc.pullback) && inDest && !misc.siegeLeave && !retreating;
+    const pullback = explicitPull ? {towers: towers, threats: threats, critical: critical} : null;
     const plain = members.map(function (m) {
         return {
             name: m.name, id: m.id, x: m.x, y: m.y, room: m.room, leader: m.leader,
             fatigue: m.fatigue, weapon: m.weapon, movePower: m.movePower, weight: m.weight,
         };
     });
-    const parked = !!(mem.sq && mem.sq.pullHold);
-    const danger = squadInDanger(members, towers, threats, creep.pos.roomName)
-        && members.every(function (m) {
-            return m.room === creep.pos.roomName && m.x > 0 && m.y > 0 && m.x < 49 && m.y < 49;
-        });
-    const stagingRoom = goalRoom;
-    // Damage inside the combat room parks on a safe 2×2. A retreat that is
-    // already clear of towers still takes the staging exit.
-    if (pullback && inDest && (danger || parked)) goalRoom = creep.pos.roomName;
     const decided = plan({
         members: plain,
         time: now,
@@ -2954,7 +2933,7 @@ function run(role) {
         latch: latch,
         dest: dest,
         goalRoom: goalRoom,
-        safeRoom: (retreating || latch || remnant) && goalRoom !== (creep.pos && creep.pos.roomName) ? stagingRoom : '',
+        safeRoom: (retreating || latch || remnant) ? goalRoom : '',
         goal: goal,
         costAt: costAt,
         costAtFar: costAtFar,
@@ -2975,10 +2954,7 @@ function run(role) {
             squad: creep.id,
         });
     }
-    if (decided.sq) {
-        if (pullback && inDest && (danger || parked)) decided.sq.pullHold = 1;
-        else if (!retreating) decided.sq.pullHold = undefined;
-    }
+    if (decided.sq) decided.sq.pullHold = explicitPull ? 1 : undefined;
     mem.sq = decided.sq;
     if (decided.phase === 'regroup' && decided.sq && decided.sq.squared && mem.retreating) {
         mem.retreating = undefined;

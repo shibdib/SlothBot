@@ -93,8 +93,8 @@ function testChokeDowngrade() {
         facing: 0,
     });
     const stepDirs = [first.intents.L, first.intents.a, first.intents.b, first.intents.c].map(function (i) { return i && i.dir; });
-    assert(first.shape === 'pack' && stepDirs.every(function (d) { return d && d === stepDirs[0]; }),
-        'a square steps together toward a gap while the next footprint fits, got ' + first.shape + ' ' + stepDirs.join(','));
+    assert(first.shape === 'pack' && stepDirs[0] === 1 && stepDirs.every(function (d) { return d === 1; }),
+        'a square steps north toward a gap while that footprint fits, got ' + stepDirs.join(','));
     const against = [
         {name: 'L', x: 25, y: 16, room: 'W0N3', leader: true},
         {name: 'a', x: 26, y: 16, room: 'W0N3'},
@@ -2006,10 +2006,10 @@ function testRunLayouts() {
 
     boot(function (x, y) { return (y === 0 || y === 49) && (x < 24 || x > 25) ? 1 : 0; });
     const pull = [
-        make({name: 'B0', x: 24, y: 22, room: 'W0N2', leader: true, dest: 'W0N2', retreating: true, colony: 'W0N1', misc: {stagingRoom: 'W0N1'}}),
-        make({name: 'B1', x: 25, y: 22, room: 'W0N2', dest: 'W0N2', retreating: true}),
-        make({name: 'B2', x: 24, y: 23, room: 'W0N2', dest: 'W0N2', retreating: true}),
-        make({name: 'B3', x: 25, y: 23, room: 'W0N2', dest: 'W0N2', retreating: true}),
+        make({name: 'B0', x: 24, y: 22, room: 'W0N2', leader: true, dest: 'W0N2', colony: 'W0N1', misc: {stagingRoom: 'W0N1', pullback: 1}}),
+        make({name: 'B1', x: 25, y: 22, room: 'W0N2', dest: 'W0N2'}),
+        make({name: 'B2', x: 24, y: 23, room: 'W0N2', dest: 'W0N2'}),
+        make({name: 'B3', x: 25, y: 23, room: 'W0N2', dest: 'W0N2'}),
     ];
     const pullRole = {
         creep: pull[0], squadForWave: function () { return pull; }, isSquadCommitted: function () { return true; },
@@ -2030,6 +2030,27 @@ function testRunLayouts() {
     }).join(' '));
     assert(pullSquare && pullClear && pull.every(function (c) { return !c._dir; }),
         'an in-room pullback holds on a safe 2x2, ' + pull.map(function (c) { return c.pos.x + ',' + c.pos.y; }).join(' '));
+
+    boot(function () { return 0; });
+    const hurtRetreat = [
+        make({name: 'T0', x: 24, y: 22, room: 'W0N2', leader: true, dest: 'W0N2', retreating: true, colony: 'W0N1', misc: {stagingRoom: 'W0N1'}}),
+        make({name: 'T1', x: 25, y: 22, room: 'W0N2', dest: 'W0N2', retreating: true}),
+        make({name: 'T2', x: 24, y: 23, room: 'W0N2', dest: 'W0N2', retreating: true}),
+        make({name: 'T3', x: 25, y: 23, room: 'W0N2', dest: 'W0N2', retreating: true}),
+    ];
+    const hurtRole = {
+        creep: hurtRetreat[0], squadForWave: function () { return hurtRetreat; }, isSquadCommitted: function () { return true; },
+        hostileTowersIn: function () { return [{pos: {x: 24, y: 10}}]; },
+        adjustedThreats: function () { return []; },
+    };
+    let hurtLeft = false;
+    for (let t = 0; t < 30 && !hurtLeft; t++) {
+        runTick(hurtRole, hurtRetreat);
+        hurtLeft = hurtRetreat.every(function (c) { return c.pos.roomName === 'W0N1'; });
+    }
+    assert(hurtLeft, 'a retreat order leaves for staging even inside tower range, ' + hurtRetreat.map(function (c) {
+        return c.pos.roomName + ':' + c.pos.y;
+    }).join(' '));
 
     boot(function (x, y) { return y === 15 && x !== 25 ? 1 : 0; });
     const choke = [

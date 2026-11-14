@@ -1131,6 +1131,21 @@ class RoleLongbowSquad {
         if (!creep.hasActiveBodyparts(HEAL)) return false;
         const plan = this.groupHealPlan(creep);
         if (!plan) return false;
+        // A parked or wounded squad heals the lowest body in range. A healthy
+        // tower focus must not spend the heal while squadmates sit at low hits.
+        let wounded = null;
+        let woundedRatio = 1;
+        const hurt = plan.rows || [];
+        for (let i = 0; i < hurt.length; i++) {
+            const row = hurt[i];
+            if (!row || !row.creep || !row.creep.pos || row.creep.hits >= row.creep.hitsMax) continue;
+            if (creep.pos.getRangeTo(row.creep) > 1) continue;
+            if (row.ratio < woundedRatio) {
+                woundedRatio = row.ratio;
+                wounded = row.creep;
+            }
+        }
+        if (wounded && this.preHealFocus(creep, wounded)) return true;
         if (plan.focus && this.preHealFocus(creep, plan.focus)) return true;
         let best = null;
         let bestScore = -1;
@@ -5695,6 +5710,20 @@ class RoleLongbowSquad {
         creep.memory.squadHealthHistory = history;
         const windowMean = history.reduce((a, b) => a + b, 0) / history.length;
         const trend = squadHealth - windowMean;
+        const inDestNow = !!(creep.memory.destination && creep.room && creep.room.name === creep.memory.destination);
+        if (!creep.memory.misc) creep.memory.misc = {};
+        const leaveOrder = !!creep.memory.misc.siegeLeave || !!creep.memory.retreating;
+
+        // Damage mid-fight, goal still the combat room: park and heal.
+        // A retreat order (already retreating, or siegeLeave) goes home instead.
+        if (creep.memory.misc.pullback && !leaveOrder) {
+            const recovered = squadHealth >= RETREAT_RECOVERY_THRESHOLD && !criticalMember;
+            if (recovered || !inDestNow) {
+                creep.memory.misc.pullback = undefined;
+                return false;
+            }
+            return true;
+        }
 
         // Hysteresis: once a health-triggered retreat starts, stay retreating until
         // we both recover above RETREAT_RECOVERY_THRESHOLD AND no member is still
@@ -5713,6 +5742,10 @@ class RoleLongbowSquad {
         }
 
         if (criticalMember || squadHealth < 0.45 || (squadHealth < 0.7 && trend < -0.05)) {
+            if (inDestNow && !creep.memory.misc.siegeLeave) {
+                creep.memory.misc.pullback = 1;
+                return true;
+            }
             creep.memory.retreating = true;
             return true;
         }
@@ -5721,6 +5754,10 @@ class RoleLongbowSquad {
         // used: a body retreats when tower plus creep damage, after real
         // TOUGH overflow, exceeds the heal that can reach it.
         if (this.incomingExceedsSurvival(creep, fullSquad)) {
+            if (inDestNow && !creep.memory.misc.siegeLeave) {
+                creep.memory.misc.pullback = 1;
+                return true;
+            }
             creep.memory.retreating = true;
             return true;
         }
