@@ -1047,6 +1047,13 @@ class RoleLongbowSquad {
         // and pack in the first room after home. Dest-adjacent home still hops packed.
         const destAdj = !!(dest && exitDirectionTo(this.creep.room.name, dest));
         if (this.inHomeColony(this.creep) && !destAdj) {
+            if (this.isQuad(this.creep) && dest) {
+                const ahead = this.forwardRoom(this.creep.room.name, dest);
+                const exitDir = ahead && this.creep.room.findExitTo && this.creep.room.findExitTo(ahead);
+                const spot = exitDir > 0 && this.creep.pos.findClosestByRange
+                    ? this.creep.pos.findClosestByRange(exitDir) : null;
+                if (spot) return this.creep.shibMove(spot, {range: 0, forceSolo: true});
+            }
             if (inRange) return false;
             return this.creep.shibMove(target, soloOpts);
         }
@@ -3432,6 +3439,38 @@ class RoleLongbowSquad {
         return 0;
     }
 
+    stampSiege(dest, reason) {
+        if (!dest || typeof Memory === 'undefined') return;
+        if (!Memory._siegeQueueWhy) Memory._siegeQueueWhy = {};
+        Memory._siegeQueueWhy[dest] = reason;
+    }
+
+    forwardRoom(roomName, dest) {
+        if (!roomName || !dest || roomName === dest || !Game.map || !Game.map.describeExits) return null;
+        const exits = Game.map.describeExits(roomName) || {};
+        let best = null;
+        let bestD = Game.map.getRoomLinearDistance(roomName, dest);
+        for (const key in exits) {
+            const name = exits[key];
+            const d = Game.map.getRoomLinearDistance(name, dest);
+            if (d < bestD) {
+                bestD = d;
+                best = name;
+            }
+        }
+        return best;
+    }
+
+    onApproach(pos, dir, depth) {
+        if (!pos || !dir) return false;
+        const n = depth > 0 ? depth : 2;
+        if (dir === TOP) return pos.y <= n;
+        if (dir === BOTTOM) return pos.y >= 49 - n;
+        if (dir === LEFT) return pos.x <= n;
+        if (dir === RIGHT) return pos.x >= 49 - n;
+        return false;
+    }
+
     // A 2-wide swamp exit cannot hold a 2×2. File one or two bodies through,
     // hold the lead two tiles inland, and re-form only once everyone is across.
     fileQuad(creep) {
@@ -3473,51 +3512,72 @@ class RoleLongbowSquad {
                 }
             }
         }
-        if (!split) {
+        const aheadNow = this.forwardRoom(creep.pos.roomName, dest);
+        const doorDir = aheadNow && exitDirectionTo(creep.pos.roomName, aheadNow);
+        let nearDoor = false;
+        if (doorDir) {
+            for (let i = 0; i < members.length; i++) {
+                const m = members[i];
+                if (m && m.pos && m.pos.roomName === creep.pos.roomName && this.onApproach(m.pos, doorDir, 2)) {
+                    nearDoor = true;
+                    break;
+                }
+            }
+        }
+        const home = this.inHomeColony(creep);
+        if (home && !split) {
+            if (!misc.homeSince) misc.homeSince = Game.time;
+        } else if (misc.homeSince && creep.pos.roomName !== ((creep.memory.misc && creep.memory.misc.formColony) || creep.memory.colony)) {
+            misc.homeSince = undefined;
+        }
+        const homeAge = misc.homeSince ? Game.time - misc.homeSince : 0;
+        if (home && !split && homeAge >= 180) {
+            this.stampSiege(dest, 'home-camp ' + homeAge + ' recycle');
+            if (typeof log !== 'undefined' && log.a) {
+                log.a(`Aborting launch from ${roomLink(creep.room.name)} — quad still home after ${homeAge} ticks.`, 'OPERATIONS:');
+            }
+            this.recycleWave(creep);
+            return true;
+        }
+        if (!split && !nearDoor && !onExit && !(home && homeAge >= 20)) {
             if (!misc.fileRoomTick || misc.fileRoom !== far) {
                 misc.fileRoom = far;
                 misc.fileRoomTick = Game.time;
             }
-            const offDoor = !onExit;
             const together = Game.time - misc.fileRoomTick;
             let shape = false;
-            if (offDoor) {
-                const spots = [];
-                for (let i = 0; i < members.length; i++) {
-                    const m = members[i];
-                    if (m && m.pos) spots.push({x: m.pos.x, y: m.pos.y});
-                }
-                shape = require('siegeSquad').shapeReady(spots);
+            const spots = [];
+            for (let i = 0; i < members.length; i++) {
+                const m = members[i];
+                if (m && m.pos) spots.push({x: m.pos.x, y: m.pos.y});
             }
-            // The cluster at y=46-48 is already a touching group, but one
-            // tile of depth-1 used to keep the file open for the rest of
-            // the stall. 25 ticks, then travel anyway.
-            if (offDoor && (shape || allInland || together >= 25)) {
+            shape = require('siegeSquad').shapeReady(spots);
+            if (shape || allInland || together >= 25) {
                 misc.fileSince = undefined;
                 misc.fileRoomTick = undefined;
                 return false;
             }
-            if (offDoor) {
-                let mate = null;
-                let best = 99;
-                for (let i = 0; i < members.length; i++) {
-                    const m = members[i];
-                    if (!m || m.id === creep.id || !m.pos) continue;
-                    const d = creep.pos.getRangeTo(m);
-                    if (d > 1 && d < best) {
-                        best = d;
-                        mate = m;
-                    }
+            let mate = null;
+            let best = 99;
+            for (let i = 0; i < members.length; i++) {
+                const m = members[i];
+                if (!m || m.id === creep.id || !m.pos) continue;
+                const d = creep.pos.getRangeTo(m);
+                if (d > 1 && d < best) {
+                    best = d;
+                    mate = m;
                 }
-                if (mate) creep.shibMove(mate, {range: 1, forceSolo: true});
-                return true;
             }
+            if (mate) creep.shibMove(mate, {range: 1, forceSolo: true});
+            return true;
+        }
+        if (home && (nearDoor || onExit || homeAge >= 20)) {
+            this.stampSiege(dest, 'home-camp ' + homeAge + ' filing ' + (aheadNow || ''));
         }
         if (!misc.fileSince) misc.fileSince = Game.time;
         const age = Game.time - misc.fileSince;
-        // Let a packed step try the door. If it is still on the exit after
-        // 12 ticks, stop re-forming and file through.
-        if (!split && age < 12) return false;
+        // Let a packed step try the door. y=1 is already the door: file now.
+        if (!split && !nearDoor && age < 12 && !(home && homeAge >= 20)) return false;
         const here = creep.pos.roomName;
         let ahead = far;
         if (!split || here !== far) {

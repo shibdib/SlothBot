@@ -1573,8 +1573,14 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   A same-room path failure no longer suicides a squad creep or deletes
   the operation. A step onto a side edge, or into a room that is not
   closer to the target, is dropped. `Memory._spawnWhy` records why a
-  queued siege body did not spawn. Boost stock reads `room.store` when
+  queued siege body did not spawn.   Boost stock reads `room.store` when
   storage and the terminal do not show the mineral.
+- **2026-11-14** — A committed quad at home walks to the exit toward
+  its target, not a free path that camps the west edge. The file starts
+  when anyone is within two tiles of that door, including y=1. 180 ticks
+  still at home recycles the wave and stamps `Memory._siegeQueueWhy`.
+  The same file runs at the target-room door so the whole quad enters
+  before it fights.
 
 ---
 
