@@ -250,15 +250,6 @@ RoomPosition.prototype.lookForNearby = function (lookFor, asArray = true, range 
  * @param {number} range - Range to look
  * @returns {object} Returns an object/array of the results
  */
-RoomPosition.prototype.lookNearby = function (asArray, range = 1) {
-    return Game.rooms[this.roomName].lookAtArea(
-        Math.max(0, this.y - range),
-        Math.max(0, this.x - range),
-        Math.min(49, this.y + range),
-        Math.min(49, this.x + range),
-        asArray
-    );
-};
 
 /**
  * Get position at direction
@@ -298,13 +289,7 @@ RoomPosition.prototype.checkForWall = function () {
     return terrainAt(this) === TERRAIN_MASK_WALL;
 };
 
-RoomPosition.prototype.checkForSwamp = function () {
-    return terrainAt(this) === TERRAIN_MASK_SWAMP;
-};
 
-RoomPosition.prototype.checkForPlain = function () {
-    return terrainAt(this) === 0;
-};
 
 /**
  * Check for creep
@@ -444,9 +429,6 @@ RoomPosition.prototype.checkForConstructionSites = function () {
  * Check for mineral
  * @returns {*}
  */
-RoomPosition.prototype.checkForMineral = function () {
-    return this.lookFor(LOOK_MINERALS)[0];
-};
 
 /**
  * Check for road
@@ -468,10 +450,6 @@ RoomPosition.prototype.checkForContainer = function () {
  * Check for energy
  * @returns {number|any|PaymentCurrencyAmount}
  */
-RoomPosition.prototype.checkForEnergy = function () {
-    let energy = this.lookFor(LOOK_ENERGY)[0];
-    if (energy) return energy.amount;
-};
 
 /**
  * Check for all structures with optional rampart exclusion

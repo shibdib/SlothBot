@@ -992,13 +992,6 @@ class FactoryControl {
         });
     }
 
-    hasStorageSpace(room) {
-        const storageFull = room.storage && room.storage.store.getFreeCapacity() < STORAGE_CAPACITY * 0.1;
-        const terminalFull = room.terminal && room.terminal.store.getFreeCapacity() < 10000;
-        if (!room.storage) return !terminalFull;
-        if (!room.terminal) return !storageFull;
-        return !(storageFull && terminalFull);
-    }
 }
 
 profiler.registerClass(FactoryControl, 'FactoryControl');

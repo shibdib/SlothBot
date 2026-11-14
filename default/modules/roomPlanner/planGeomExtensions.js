@@ -448,15 +448,6 @@ function countOwnedOrSites(room, structureType) {
     return n;
 }
 
-function structureExistsElsewhere(room, structureType, x, y) {
-    for (const s of room.structures) {
-        if (s.structureType === structureType && (s.pos.x !== x || s.pos.y !== y)) return true;
-    }
-    for (const s of room.constructionSites) {
-        if (s.structureType === structureType && (s.pos.x !== x || s.pos.y !== y)) return true;
-    }
-    return false;
-}
 
 function specialsExcludedSet(hub, room) {
     const excluded = reservedHubTileKeys(hub);

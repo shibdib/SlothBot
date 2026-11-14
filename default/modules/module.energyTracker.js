@@ -625,21 +625,6 @@ function cloakRooms(text) {
     return text.replace(/[EW]\d+[NS]\d+/g, cloakRoom);
 }
 
-function appendFit(msg, items, sep, firstPrefix, limit) {
-    let n = 0;
-    for (let i = 0; i < items.length; i++) {
-        const add = (n === 0 ? firstPrefix : sep) + items[i];
-        if (limit && msg.length + add.length > limit) break;
-        msg += add;
-        n++;
-    }
-    const left = items.length - n;
-    if (left > 0) {
-        const tag = ' +' + left;
-        if (!limit || msg.length + tag.length <= limit) msg += tag;
-    }
-    return msg;
-}
 
 function elapsedSeconds(h) {
     const tickLen = (Memory.tickInfo && Memory.tickInfo.tickLength) || 3.5;

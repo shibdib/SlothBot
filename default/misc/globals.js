@@ -1744,7 +1744,6 @@ let globals = function () {
     global.ALL_BOOSTS = _.union(TIER_3_BOOSTS, TIER_2_BOOSTS, TIER_1_BOOSTS, BASE_COMPOUNDS);
 
     // Commodities
-    global.MAKE_THESE_COMMODITIES = [];
     global.BASE_COMMODITIES = [RESOURCE_SILICON, RESOURCE_METAL, RESOURCE_BIOMASS, RESOURCE_MIST];
     global.COMPRESSED_COMMODITIES = [RESOURCE_UTRIUM_BAR, RESOURCE_LEMERGIUM_BAR, RESOURCE_ZYNTHIUM_BAR, RESOURCE_KEANIUM_BAR, RESOURCE_GHODIUM_MELT, RESOURCE_OXIDANT, RESOURCE_REDUCTANT, RESOURCE_PURIFIER, RESOURCE_BATTERY];
     global.REGIONAL_0_COMMODITIES = [RESOURCE_WIRE, RESOURCE_CELL, RESOURCE_ALLOY, RESOURCE_CONDENSATE];
@@ -1754,7 +1753,6 @@ let globals = function () {
     global.REGIONAL_4_COMMODITIES = [RESOURCE_CIRCUIT, RESOURCE_ORGANOID, RESOURCE_HYDRAULICS, RESOURCE_EMANATION];
     global.REGIONAL_5_COMMODITIES = [RESOURCE_DEVICE, RESOURCE_ORGANISM, RESOURCE_MACHINE, RESOURCE_ESSENCE];
     global.HIGHER_COMMODITIES = [RESOURCE_COMPOSITE, RESOURCE_CRYSTAL, RESOURCE_LIQUID];
-    global.MANUFACTURED_COMMODITIES = _.union(BASE_COMMODITIES, HIGHER_COMMODITIES, REGIONAL_0_COMMODITIES, REGIONAL_1_COMMODITIES, REGIONAL_2_COMMODITIES, REGIONAL_3_COMMODITIES, REGIONAL_4_COMMODITIES, REGIONAL_5_COMMODITIES);
     global.ALL_COMMODITIES = _.union(BASE_COMMODITIES, HIGHER_COMMODITIES, REGIONAL_0_COMMODITIES, REGIONAL_1_COMMODITIES, REGIONAL_2_COMMODITIES, REGIONAL_3_COMMODITIES, REGIONAL_4_COMMODITIES, REGIONAL_5_COMMODITIES, COMPRESSED_COMMODITIES);
 
     // Commodity resource types
@@ -1971,30 +1969,13 @@ let globals = function () {
         return cost;
     };
 
-    global.CUMULATIVE_CONTROLLER_DOWNGRADE = _.map(CONTROLLER_DOWNGRADE, (v1, k1, c1) => (_.reduce(c1, (a, v2, k2, c2) => (a + ((k2 <= k1) ? v2 : 0)), 0)));
 
     global.ROOM_ENERGY_CAPACITY = {0: 0, 1: 300, 2: 550, 3: 800, 4: 1300, 5: 1800, 6: 2300, 7: 5600, 8: 12900};
 
-    global.RCL_1_EXTENSIONS = 0;
-    global.RCL_2_EXTENSIONS = 5;
-    global.RCL_3_EXTENSIONS = 10;
-    global.RCL_4_EXTENSIONS = 20;
-    global.RCL_5_EXTENSIONS = 30;
-    global.RCL_6_EXTENSIONS = 40;
-    global.RCL_7_EXTENSIONS = 50;
-    global.RCL_8_EXTENSIONS = 60;
-
-    if (Memory.tickInfo) global.EST_SEC_PER_TICK = Memory.tickInfo.tickLength; else global.EST_SEC_PER_TICK = 2.5; // time between ticks is currently averaging ~4.84 seconds (as of 2017/05/07)
-    global.EST_TICKS_PER_MIN = Math.ceil(60 / EST_SEC_PER_TICK); // 60s
-    global.EST_TICKS_PER_DAY = Math.ceil(86400 / EST_SEC_PER_TICK); // 24h * 60m * 60s = 86400s
 
     global.toStr = (obj) => JSON.stringify(obj, null, 2); // shortcut to stringify an object (idea credit: warinternal, from the Screeps Slack)
 
     // Upkeep costs
-    global.RAMPART_UPKEEP = RAMPART_DECAY_AMOUNT / REPAIR_POWER / RAMPART_DECAY_TIME;
-    global.ROAD_UPKEEP = ROAD_DECAY_AMOUNT / REPAIR_POWER / ROAD_DECAY_TIME;
-    global.CONTAINER_UPKEEP = CONTAINER_DECAY / REPAIR_POWER / CONTAINER_DECAY_TIME_OWNED;
-    global.REMOTE_CONTAINER_UPKEEP = CONTAINER_DECAY / REPAIR_POWER / CONTAINER_DECAY_TIME;
 
     // Boost Components
     global.BOOST_COMPONENTS = {
@@ -2079,18 +2060,6 @@ let globals = function () {
      - This function is easiest to use when declared as a global
      - See prototype.creep for usage examples
      */
-    global.defineCachedGetter = function (proto, propertyName, fn) {
-        Object.defineProperty(proto, propertyName, {
-            get: function () {
-                if (this === proto || this === undefined) return;
-                let result = fn.call(this, this);
-                Object.defineProperty(this, propertyName, {
-                    value: result, configurable: true, enumerable: false
-                });
-                return result;
-            }, configurable: true, enumerable: false
-        });
-    };
 
     //Get average of array
     try {
@@ -2314,13 +2283,7 @@ let globals = function () {
         return Math.floor(Math.random() * (max - min + 1) + min);
     };
 
-    global.isEven = function (n) {
-        return n % 2 === 0;
-    };
 
-    global.isOdd = function (n) {
-        return Math.abs(n % 2) === 1;
-    };
 
     global.BUCKET_MAX = 10000;
 
@@ -2332,7 +2295,6 @@ let globals = function () {
 
     global.CPU_TASK_LIMITS = {};
 
-    global.SHARD3 = Game.shard.name === 'shard3';
 
     global.log = new Log();
 

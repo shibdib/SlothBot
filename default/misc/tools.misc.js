@@ -21,7 +21,6 @@ module.exports.tickLength = function () {
     const avg = Math.round((sum / tickLengthArray.length) * 1000) / 1000;
     Memory.tickInfo.tickLength = avg;
     // globals.js copies this once per global reset. Keep the live copy current.
-    global.EST_SEC_PER_TICK = avg;
 }
 
 // Respawn leftover-Memory wipe. `memCleaned` lives on the heap, so this runs
