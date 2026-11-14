@@ -1002,6 +1002,10 @@ function parsePortalIntel(raw) {
         room = dest.roomName || dest.room || null;
     }
     if (!room) return null;
+    if (data.until != null) {
+        const now = (typeof Game !== 'undefined' && Game.time) || 0;
+        return {room, shard, ticks: data.until - now, absolute: true};
+    }
     const ticks = data.ticks != null ? data.ticks : data.ticksToDecay;
     return {room, shard, ticks: ticks == null ? null : ticks};
 }
@@ -1020,8 +1024,12 @@ function portalIndex() {
             const parsed = parsePortalIntel(intel.portal);
             if (!parsed || !parsed.room) continue;
             let ticks = parsed.ticks;
-            if (typeof ticks === 'number' && intel.cached) {
-                ticks -= Math.max(0, Game.time - intel.cached);
+            // `until` is an absolute tick. Older rows stored ticksToDecay and
+            // aged it against `cached`, which heavy intel refreshes without
+            // rewriting the portal. Light intel (microUpdate) is the snapshot.
+            if (!parsed.absolute && typeof ticks === 'number') {
+                const seen = intel.microUpdate || intel.cached;
+                if (seen) ticks -= Math.max(0, Game.time - seen);
             }
             list.push({
                 room: roomName,

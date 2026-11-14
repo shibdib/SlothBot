@@ -228,6 +228,22 @@ module.exports.retrieveIntel = function () {
 };
 
 let lastIntelStore;
+let deadIntelTrimmed = false;
+const DEAD_INTEL_KEYS = ['shardName', 'extensions', 'roadCount', 'pathingPenalty', 'alertEmail', 'claimClear', 'attackDirectionOrigin'];
+
+function trimDeadIntel() {
+    if (deadIntelTrimmed || !global.INTEL) return;
+    deadIntelTrimmed = true;
+    const intel = global.INTEL;
+    for (const name in intel) {
+        const row = intel[name];
+        if (!row) continue;
+        for (let i = 0; i < DEAD_INTEL_KEYS.length; i++) {
+            if (row[DEAD_INTEL_KEYS[i]] != null) delete row[DEAD_INTEL_KEYS[i]];
+        }
+    }
+}
+
 module.exports.storeIntel = function () {
     if (!intelSegmentChecked) {
         log.d('Intel segments not accessed, not storing.', 'INTEL MANAGER: ');
@@ -254,6 +270,7 @@ module.exports.storeIntel = function () {
         }
 
         try {
+            trimDeadIntel();
             const segmentsData = {0: {}, 1: {}, 2: {}, 3: {}};
             let i = 0;
             for (const roomName in INTEL) {

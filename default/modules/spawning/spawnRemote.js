@@ -108,7 +108,7 @@ function noteSpent(tag, room, start) {
 function ensureSkIntel(roomName) {
     if (!global.isSourceKeeperRoomName || !global.isSourceKeeperRoomName(roomName)) return;
     const old = INTEL[roomName];
-    if (!INTEL[roomName]) INTEL[roomName] = {name: roomName, shardName: Game.shard.name};
+    if (!INTEL[roomName]) INTEL[roomName] = {name: roomName};
     if (INTEL[roomName].sk) return;
     INTEL[roomName].sk = true;
     if (global.updateIntelIndex) global.updateIntelIndex(roomName, old, INTEL[roomName]);

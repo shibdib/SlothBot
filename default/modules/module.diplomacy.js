@@ -261,7 +261,6 @@ class DiplomacyControl {
         } else {
             const intel = INTEL[room.name];
             intel.lastCombat = currentTime;
-            intel.pathingPenalty = currentTime;
             intel.armedHostile = currentTime;
 
             const friendSet = typeof FRIENDLIES_SET !== 'undefined' ? FRIENDLIES_SET : null;
