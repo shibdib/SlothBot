@@ -1534,44 +1534,7 @@ function roomRemoteRecoveryView(room, energyRecovery) {
     };
 }
 
-// Defer whole rooms once this tick has already spent 15 CPU inside
-// remoteCreepQueue. The check is before throttleReady, so a deferred room
-// retries next tick. Do not stop mid-room: skipping staff after the stamp,
-// or breaking the hauler ranking loop, applied a partial cap and stopped
-// replacements.
-const REMOTE_TICK_BUDGET = 15;
-let remoteWorkTick = -1;
-let remoteWorkCpu = 0;
-
-function remoteWorkSaturated() {
-    if (remoteWorkTick !== Game.time) {
-        remoteWorkTick = Game.time;
-        remoteWorkCpu = 0;
-    }
-    return remoteWorkCpu >= REMOTE_TICK_BUDGET;
-}
-
-function chargeRemoteWork(start) {
-    if (remoteWorkTick !== Game.time) {
-        remoteWorkTick = Game.time;
-        remoteWorkCpu = 0;
-    }
-    const spent = Game.cpu.getUsed() - start;
-    if (spent > 0) remoteWorkCpu += spent;
-}
-
 function remoteCreepQueue(room) {
-    if (typeof REMOTE_MINING !== 'undefined' && !REMOTE_MINING) return;
-    if (remoteWorkSaturated()) return;
-    const tQueue = Game.cpu.getUsed();
-    try {
-        remoteCreepQueueBody(room);
-    } finally {
-        chargeRemoteWork(tQueue);
-    }
-}
-
-function remoteCreepQueueBody(room) {
     if (typeof REMOTE_MINING !== 'undefined' && !REMOTE_MINING) return;
     // Named energy recovery must not clear the remote fleet before the
     // spawn-collapse path. That wipe removed the income the room needed

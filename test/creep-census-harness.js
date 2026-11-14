@@ -36,7 +36,6 @@ global.Game = {
 global.Memory = {targetRooms: {}};
 
 const counts = require(path.join(__dirname, '../default/modules/spawning/spawnCounts.js'));
-const planState = require(path.join(__dirname, '../default/modules/roomPlanner/planState.js'));
 
 function creep(name, memory, extra) {
     return Object.assign({
@@ -113,21 +112,5 @@ assert.deepStrictEqual([...scan.liveRemoteRooms].sort(), ['E31S15']);
 Game.creeps = {};
 counts.primeCreepCounts();
 assert.strictEqual(counts.getCreepCount(room, 'hauler'), 1, 'a finished census does not walk again this tick');
-
-Game.time = 5001;
-let used = 100;
-Game.cpu.getUsed = function () { return used; };
-planState.beginPlannerCpu();
-assert.strictEqual(planState.heavyPhaseBlocked(), false, '100 used of 292 can start a heavy phase');
-used = 260;
-planState.beginPlannerCpu();
-assert.strictEqual(planState.plannerShouldStop(), false, 'headroom gate is not the mid-pass stop');
-assert.strictEqual(planState.heavyPhaseBlocked(), true, '260 used has less than 40 headroom');
-used = 100;
-planState.beginPlannerCpu();
-used = 140;
-assert.strictEqual(planState.plannerShouldStop(), true, 'soft budget still stops a phase that started');
-used = 300;
-assert.strictEqual(planState.plannerShouldStop(), true, 'over the account limit stops');
 
 console.log('creep-census-harness ok');

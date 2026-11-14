@@ -13,7 +13,7 @@
  * in planExtensions / templates / planRoads / planRamparts helpers.
  */
 
-const {tickTracker, beginPlannerCpu, plannerShouldStop, heavyPhaseBlocked} = require('planState');
+const {tickTracker, beginPlannerCpu, plannerShouldStop} = require('planState');
 const {isColonyEarlyRush} = require('bodyHelpers');
 const {listVisibleOwnedRooms} = require('planUtils');
 
@@ -332,12 +332,6 @@ const CRITICAL_PHASES = {
     [PHASE.SPAWN]: true,
     [PHASE.TOWERS]: true,
 };
-// These three are the passes that showed +50 to +95 on an already-full tick.
-const HEAVY_PHASES = {
-    [PHASE.GLOBAL_ROADS]: true,
-    [PHASE.ANCHORS]: true,
-    [PHASE.RAMPARTS]: true,
-};
 const WATCH_PHASES = {
     [PHASE.HUB]: true,
     [PHASE.ANCHORS]: true,
@@ -357,8 +351,7 @@ function markPlannerPhase(label) {
 }
 
 function safeRun(label, fn, report, always) {
-    const blocked = HEAVY_PHASES[label] ? heavyPhaseBlocked() : plannerShouldStop();
-    if (blocked && !always && !CRITICAL_PHASES[label]) {
+    if (plannerShouldStop() && !always && !CRITICAL_PHASES[label]) {
         if (report && report.phases) {
             report.phases.push({phase: label, ok: true, skipped: 'cpu'});
         }
@@ -574,9 +567,7 @@ function runRoomPhases(room, lastRun, ctx, report) {
             require('planRamparts').consumePerimeterDirty(room);
         } catch (e) { /* optional */
         }
-        if (plannerShouldStop()) return;
         anchors.ensureTowerHubs(room);
-        if (plannerShouldStop()) return;
         anchors.ensureLabHub(room);
         // inspectAnchors walks sites + tower hubs — console/debug only.
         if (typeof Memory !== 'undefined' && Memory.plannerDebug) {
