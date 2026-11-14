@@ -255,23 +255,23 @@ function searchPath(start, goal, costAt, mask, range, maxOps) {
         }
     }
     if (found < 0) {
-        // The exit tile itself often cannot hold the mask. A path that
-        // reaches range 1 of an unstandable goal is still complete.
-        if (!goalOpen) {
-            let best = -1;
-            let bestD = 99;
-            for (let i = 0; i < 2500; i++) {
-                if (parent[i] < 0 || dist[i] === 0xffffffff) continue;
-                const x = i % 50;
-                const y = (i / 50) | 0;
-                const d = chebyshev(x, y, goal.x, goal.y);
-                if (d < bestD) {
-                    bestD = d;
-                    best = i;
-                }
+        // No full path. Take the closest tile the mask can actually stand
+        // on, which is range 1 of an exit the footprint cannot occupy, or
+        // the last open step before a choke. The caller files only when
+        // even that first step does not fit.
+        let best = -1;
+        let bestD = chebyshev(start.x, start.y, goal.x, goal.y);
+        for (let i = 0; i < 2500; i++) {
+            if (parent[i] < 0 || dist[i] === 0xffffffff) continue;
+            const x = i % 50;
+            const y = (i / 50) | 0;
+            const d = chebyshev(x, y, goal.x, goal.y);
+            if (d < bestD) {
+                bestD = d;
+                best = i;
             }
-            if (best >= 0 && bestD <= 1) found = best;
         }
+        if (best >= 0) found = best;
     }
     if (found < 0) return out;
     const path = [];
@@ -565,7 +565,9 @@ function stepTowardSlot(m, slot, occupied, costAt, allowEdge, friends) {
         if (onEdge(nx, ny) && !ontoEdge) continue;
         if (!landingFree(m.x, m.y, dir, m.name, occupied, ontoEdge)) continue;
         const next = chebyshev(nx, ny, slot.x, slot.y);
-        if (next >= now || next > bestD) continue;
+        const nowLen = (m.x - slot.x) * (m.x - slot.x) + (m.y - slot.y) * (m.y - slot.y);
+        if (next > now || next > bestD) continue;
+        if (next === now && (nx - slot.x) * (nx - slot.x) + (ny - slot.y) * (ny - slot.y) >= nowLen) continue;
         const dx = nx - slot.x;
         const dy = ny - slot.y;
         const len = dx * dx + dy * dy;
@@ -812,6 +814,161 @@ function anyFatigue(members) {
         if (list[i] && (list[i].fatigue || 0) > 0) return true;
     }
     return false;
+}
+
+// A swamp step the body cannot clear next tick. Edge entry adds none.
+// Unknown bodies are not predicted; that is what deadlocks an all-swamp door.
+function bodyKeepsSwamp(m) {
+    if (!m || m.weight == null || m.movePower == null) return false;
+    return m.weight * 10 > m.movePower * 2;
+}
+
+function terrainSwamp(costAt, x, y) {
+    if (!costAt || x < 0 || y < 0 || x > 49 || y > 49) return false;
+    const cost = costAt(x, y);
+    return cost >= SWAMP && cost < BLOCKED;
+}
+
+function stepTires(m, dir, costAt) {
+    if (!m || !dir || !bodyKeepsSwamp(m)) return false;
+    const nx = m.x + DX[dir];
+    const ny = m.y + DY[dir];
+    if (edgeExitStep(m.x, m.y, dir)) return false;
+    if (nx < 0 || ny < 0 || nx > 49 || ny > 49) return false;
+    return terrainSwamp(costAt, m.x, m.y) || terrainSwamp(costAt, nx, ny);
+}
+
+function stepWouldTire(members, intents, leader, costAt, costAtFrom) {
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m) continue;
+        const intent = intents && intents[m.name];
+        const dir = intent && intent.dir;
+        const costFn = (costAtFrom && leader && m.room !== leader.room) ? costAtFrom : costAt;
+        if (stepTires(m, dir, costFn)) return true;
+    }
+    return false;
+}
+
+// Nearest 2×2 inside the room that is out of tower focus (range 20) and
+// out of defender reach. Null when every tile is still hot.
+function safeAnchor(members, costAt, towers, threats) {
+    const list = members || [];
+    const towerList = towers || [];
+    const threatList = threats || [];
+    if (!towerList.length && !threatList.length) return null;
+    let sx = 0;
+    let sy = 0;
+    let n = 0;
+    for (let i = 0; i < list.length; i++) {
+        if (!list[i]) continue;
+        sx += list[i].x;
+        sy += list[i].y;
+        n++;
+    }
+    const cx = n ? sx / n : 25;
+    const cy = n ? sy / n : 25;
+    const tiles = [[0, 0], [1, 0], [0, 1], [1, 1]];
+    let best = null;
+    let bestD = 999;
+    for (let y = 2; y <= 46; y++) {
+        for (let x = 2; x <= 46; x++) {
+            if (!slotsOpen(x, y, costAt)) continue;
+            let safe = true;
+            for (let t = 0; t < tiles.length && safe; t++) {
+                const tx = x + tiles[t][0];
+                const ty = y + tiles[t][1];
+                for (let i = 0; i < towerList.length; i++) {
+                    if (chebyshev(tx, ty, towerList[i].x, towerList[i].y) < 20) safe = false;
+                }
+                for (let i = 0; i < threatList.length && safe; i++) {
+                    const reach = threatList[i].range > 0 ? threatList[i].range : 3;
+                    if (chebyshev(tx, ty, threatList[i].x, threatList[i].y) <= reach) safe = false;
+                }
+            }
+            if (!safe) continue;
+            const d = chebyshev(x, y, cx, cy);
+            if (d < bestD) {
+                bestD = d;
+                best = {x: x, y: y};
+            }
+        }
+    }
+    return best;
+}
+
+// One formed 2×2 step: side-slip out of tower focus, else rotate the
+// exposed body off the fire. A tired member holds the whole square.
+function defenseIntents(members, model, towers, threats, walkable) {
+    if (!model || !members || members.length !== 4 || !isSquare(members) || anyFatigue(members)) return null;
+    let dm = null;
+    try { dm = require('defenderModel'); } catch (e) { dm = null; }
+    if (!dm) {
+        try { dm = require('./defenderModel.js'); } catch (e2) { dm = null; }
+    }
+    if (!dm || !dm.ready(model)) return null;
+    const open = walkable || function () { return true; };
+    const slip = dm.planSideSlip(model, members, towers || [], threats || [], open);
+    if (slip && (slip.dx || slip.dy)) {
+        const dir = dirFromDelta(slip.dx, slip.dy);
+        if (!dir) return null;
+        const intents = Object.create(null);
+        for (let i = 0; i < members.length; i++) {
+            intents[members[i].name] = {dir: dir, source: 'slip', action: 'slip'};
+        }
+        return {kind: 'slip', dir: dir, intents: intents};
+    }
+    const face = dm.planFireFace(model, members, towers || [], threats || []);
+    if (face && face.moves && face.moves.length) {
+        const byId = Object.create(null);
+        for (let i = 0; i < members.length; i++) byId[members[i].id || members[i].name] = members[i];
+        const intents = Object.create(null);
+        for (let i = 0; i < face.moves.length; i++) {
+            const step = face.moves[i];
+            const body = byId[step.id];
+            if (!body) return null;
+            intents[body.name] = {dir: dirFromDelta(step.dx, step.dy) || 0, source: 'rotate', action: 'rotate'};
+        }
+        return {kind: face.kind, intents: intents};
+    }
+    if (face && face.kind === 'hold') return {kind: 'hold', intents: null};
+    let formation = null;
+    try { formation = require('pathFormation'); } catch (e) { formation = null; }
+    if (!formation) {
+        try { formation = require('./pathFinder/pathFormation.js'); } catch (e2) { formation = null; }
+    }
+    const aim = (towers && towers.length) ? towers[0] : ((threats && threats.length) ? threats[0] : null);
+    if (!formation || !formation.planPackedRotation || !aim) return null;
+    const spots = [];
+    for (let i = 0; i < members.length; i++) {
+        const m = members[i];
+        spots.push({
+            id: m.id || m.name,
+            x: m.x, y: m.y,
+            fatigue: m.fatigue || 0,
+            weapon: m.weapon ? 1 : 0,
+            leader: !!m.leader,
+        });
+    }
+    const turned = formation.planPackedRotation(spots, aim);
+    if (!turned || !turned.moves) return null;
+    const byId = Object.create(null);
+    for (let i = 0; i < members.length; i++) byId[members[i].id || members[i].name] = members[i];
+    const intents = Object.create(null);
+    for (let i = 0; i < turned.moves.length; i++) {
+        const step = turned.moves[i];
+        const body = byId[step.id];
+        if (!body) return null;
+        intents[body.name] = {dir: step.dir || 0, source: 'rotate', action: 'rotate'};
+    }
+    return {kind: turned.kind, intents: intents, orientation: turned.orientation};
+}
+
+const SQUARE_MASK = [[0, 0], [1, 0], [0, 1], [1, 1]];
+
+function squareCanAdvance(anchor, dir, costAt) {
+    return !!(dir && anchor && stepCost(anchor.x, anchor.y, dir, SQUARE_MASK, costAt));
 }
 
 function openRun(costAt, fixed, horizontal) {
@@ -1519,9 +1676,9 @@ function plan(input) {
         if (members[i] && members[i].leader) leader = members[i];
     }
     if (!leader && members.length) leader = members[0];
-    const goalRoom = o.goalRoom;
+    let goalRoom = o.goalRoom;
     const here = leader ? leader.room : '';
-    const hop = here && goalRoom && here !== goalRoom ? exitToward(here, goalRoom) : null;
+    let hop = here && goalRoom && here !== goalRoom ? exitToward(here, goalRoom) : null;
     const goal = o.goal || (hop ? {x: hop.x, y: hop.y, range: 0} : {x: leader ? leader.x : 25, y: leader ? leader.y : 25, range: 0});
     const costAt = o.costAt || openCost(null);
     if (goal && goal.x != null && !tileOpen(costAt, goal.x, goal.y) && !(goal.range > 0)) goal.range = 1;
@@ -1613,6 +1770,17 @@ function plan(input) {
     const hereNow = [];
     for (let i = 0; i < members.length; i++) {
         if (members[i] && members[i].room === here) hereNow.push(members[i]);
+    }
+    if (o.pullback && !o.pullback.critical && !split) {
+        const anchor = safeAnchor(members, costAt, o.pullback.towers, o.pullback.threats);
+        if (anchor) {
+            goalRoom = here;
+            hop = null;
+            goal.x = anchor.x;
+            goal.y = anchor.y;
+            goal.range = 0;
+            facts.nearExit = false;
+        }
     }
     facts.nearGoalEdge = !!(hop && nearGoalEdge(hereNow, hop));
     facts.reformGaveUp = !!sq.reformGaveUp;
@@ -1752,15 +1920,16 @@ function plan(input) {
             if (d < nearest) nearest = d;
         }
         const inRange = nearest <= (goal.range || 0);
-        // A finished 2×2 path supplies the step. An unfinished one files.
-        const together = !inRange && !fitted.incomplete ? fitted.dir : 0;
+        // Stay a 2×2 while the next step fits, even if a choke is further on.
+        // File on the tick that step no longer fits.
+        const together = !inRange && squareCanAdvance({x: minX, y: minY}, fitted.dir, costAt) ? fitted.dir : 0;
         if (together) {
             for (let i = 0; i < sameRoom.length; i++) {
                 intents[sameRoom[i].name] = {dir: together, source: 'pack', action: 'square'};
             }
             source = 'pack';
             shape = 'pack';
-        } else if (!fitted.incomplete && !fitted.dir) {
+        } else if (inRange || (!fitted.incomplete && !fitted.dir)) {
             for (let i = 0; i < sameRoom.length; i++) {
                 intents[sameRoom[i].name] = {dir: 0, source: 'hold', action: 'hold'};
             }
@@ -1773,6 +1942,14 @@ function plan(input) {
             incomplete = filed.incomplete;
             source = 'file';
         }
+    } else if (!duo && !square && !gap && !nearLeave && !split && sameRoom.length === 4) {
+        const packed = squareInland(sameRoom, costAt, 2, sq.reform);
+        reformSave = {ax: packed.anchor.x, ay: packed.anchor.y, assign: packed.assign};
+        intents = packed.intents;
+        source = 'reform';
+        shape = 'pack';
+        choke = false;
+        if (phase.phase === 'travel' || phase.phase === 'retreat') phase.why = 'pack';
     } else {
         if (!duo && shape === 'pack' && !square) {
             shape = 'file';
@@ -1818,10 +1995,11 @@ function plan(input) {
             [[0, 0], [1, 0], [0, 1], [1, 1]],
             goal.range || 0, 2000
         );
-        if (!fitted.incomplete) {
+        if (!fitted.incomplete || squareCanAdvance({x: minX, y: minY}, fitted.dir, costAt)) {
             const inRange = nearest <= (goal.range || 0);
             const stay = goalRoom === here;
-            const together = !inRange && (!stay || squareCanStep(sameRoom, fitted.dir, costAt, true)) ? fitted.dir : 0;
+            const fits = squareCanAdvance({x: minX, y: minY}, fitted.dir, costAt);
+            const together = !inRange && fits && (!stay || squareCanStep(sameRoom, fitted.dir, costAt, true)) ? fitted.dir : 0;
             for (let i = 0; i < sameRoom.length; i++) {
                 intents[sameRoom[i].name] = {
                     dir: together || 0,
@@ -1859,10 +2037,23 @@ function plan(input) {
         reformSave = null;
         nudgeBehind(intents, members, costAt, gap, goal);
         holdOffEdge(intents, members);
+    } else if (sq.gapped && !square && sameRoom.length === 4 && !split) {
+        const packed = squareInland(sameRoom, costAt, 2, null);
+        reformSave = {ax: packed.anchor.x, ay: packed.anchor.y, assign: packed.assign};
+        intents = packed.intents;
+        source = 'reform';
+        shape = 'pack';
+        choke = false;
+        phase.phase = 'travel';
+        phase.why = 'reform';
+        phase.changed = true;
+        cross = null;
     }
-    // During the roll a single tired body holds every member, including
-    // one bringIn would have sent across alone. A blocked door still stalls.
-    const rollHold = !!(cross && anyFatigue(members) && !cross.blocked);
+    // A swamp landing's fatigue can show up a tick late. The tick after that
+    // step, nobody moves — the front does not step inland alone. The roll
+    // itself still starts. A blocked door still stalls.
+    const lateSwamp = !!(cross && sq.rollSwamp && !cross.blocked);
+    const rollHold = lateSwamp || !!(cross && anyFatigue(members) && !cross.blocked);
     const fatigueWait = rollHold || !!(cross && cross.wait && !cross.blocked) || squareFatigued(sameRoom);
     if (rollHold) {
         for (let i = 0; i < members.length; i++) {
@@ -1908,6 +2099,8 @@ function plan(input) {
         reform: reformSave || undefined,
         cross: cross && !cross.done ? {dir: cross.dir, along: cross.along, from: cross.from, to: cross.to} : undefined,
         crossAlong: cross && cross.along != null ? cross.along : (exitAlong != null ? exitAlong : undefined),
+        rollSwamp: (!rollHold && cross && stepWouldTire(members, intents, leader, costAt, o.costAtFrom)) ? 1 : undefined,
+        gapped: gap ? 1 : (!square && sq.gapped ? 1 : undefined),
         stall: stall || undefined,
         posKey: posKey,
         packDist: packDist != null ? packDist : undefined,
@@ -2168,14 +2361,43 @@ function run(role) {
     for (let i = 0; i < members.length; i++) if (members[i].id) ids[members[i].id] = 1;
     const costAt = costFor(creep.pos.roomName, ids);
     let costAtFar = null;
+    let costAtFrom = null;
+    if (mem.sq && mem.sq.cross && mem.sq.cross.from && creep.pos && mem.sq.cross.from !== creep.pos.roomName) {
+        costAtFrom = costFor(mem.sq.cross.from, ids);
+    }
     if (creep.pos && goalRoom && creep.pos.roomName !== goalRoom) {
         const out = exitToward(creep.pos.roomName, goalRoom);
         const farName = out ? neighborRoom(creep.pos.roomName, out.dir) : '';
         if (farName) costAtFar = costFor(farName, ids);
     }
+    const towers = [];
+    const threats = [];
+    let critical = false;
+    if (inDest) {
+        for (let i = 0; i < members.length; i++) {
+            const body = members[i].creep;
+            if (body && body.hitsMax && body.hits / body.hitsMax < 0.25) critical = true;
+        }
+        try {
+            const live = role.hostileTowersIn ? role.hostileTowersIn(creep.room) : [];
+            for (let i = 0; i < (live || []).length; i++) {
+                if (live[i] && live[i].pos) towers.push({x: live[i].pos.x, y: live[i].pos.y, mult: 1});
+            }
+        } catch (e) { /* no tower list */ }
+        try {
+            const list = role.adjustedThreats ? role.adjustedThreats(creep.room) : [];
+            for (let i = 0; i < (list || []).length; i++) {
+                if (!list[i]) continue;
+                threats.push({x: list[i].x, y: list[i].y, range: list[i].range || list[i].rg || 3, melee: list[i].melee || 0, ranged: list[i].ranged || 0, fatigue: 0});
+            }
+        } catch (e2) { /* no threat list */ }
+    }
+    const pullback = ((retreating || latch) && inDest && (towers.length || threats.length))
+        ? {towers: towers, threats: threats, critical: critical}
+        : null;
     const plain = members.map(function (m) {
         return {
-            name: m.name, x: m.x, y: m.y, room: m.room, leader: m.leader,
+            name: m.name, id: m.id, x: m.x, y: m.y, room: m.room, leader: m.leader,
             fatigue: m.fatigue, weapon: m.weapon, movePower: m.movePower, weight: m.weight,
         };
     });
@@ -2192,8 +2414,10 @@ function run(role) {
         goal: goal,
         costAt: costAt,
         costAtFar: costAtFar,
+        costAtFrom: costAtFrom,
         facing: mem.squadOrientation || 0,
         choke: mem.sq && mem.sq.shape === 'file',
+        pullback: pullback,
     });
 
     if (decided.changed) {
@@ -2214,6 +2438,60 @@ function run(role) {
         mem.misc.retreatOut = now - 40;
     }
     creep.memory.squadMoveTick = now;
+
+    if (decided.phase === 'engage' && inDest && !anyFatigue(plain)) {
+        let holding = true;
+        const heldNames = Object.keys(decided.intents);
+        for (let i = 0; i < heldNames.length; i++) {
+            if (decided.intents[heldNames[i]] && decided.intents[heldNames[i]].dir) holding = false;
+        }
+        if (holding && heldNames.length) {
+            let model = null;
+            try {
+                const dm = require('defenderModel');
+                model = dm.forRoom(dest);
+            } catch (e) { model = null; }
+            const rich = [];
+            for (let i = 0; i < members.length; i++) {
+                const body = members[i].creep;
+                let heal = 0;
+                let tough = 0;
+                const parts = body && body.body || [];
+                for (let p = 0; p < parts.length; p++) {
+                    if (!parts[p] || (parts[p].hits != null && !(parts[p].hits > 0))) continue;
+                    if (parts[p].type === 'heal' || parts[p].type === 'HEAL') heal++;
+                    else if (parts[p].type === 'tough' || parts[p].type === 'TOUGH') tough += parts[p].hits || 100;
+                }
+                rich.push({
+                    name: members[i].name,
+                    id: members[i].id,
+                    x: members[i].x,
+                    y: members[i].y,
+                    fatigue: members[i].fatigue,
+                    weapon: members[i].weapon,
+                    leader: members[i].leader,
+                    hits: body ? body.hits : 1,
+                    hitsMax: body ? body.hitsMax : 1,
+                    heal: heal,
+                    tough: tough,
+                });
+            }
+            const defense = defenseIntents(rich, model, towers, threats, function (x, y) {
+                return x > 0 && y > 0 && x < 49 && y < 49 && costAt(x, y) < BLOCKED;
+            });
+            if (defense && defense.intents) {
+                const moved = Object.keys(defense.intents);
+                let any = false;
+                for (let i = 0; i < moved.length; i++) {
+                    if (defense.intents[moved[i]] && defense.intents[moved[i]].dir) any = true;
+                }
+                if (any) {
+                    for (let i = 0; i < moved.length; i++) decided.intents[moved[i]] = defense.intents[moved[i]];
+                    if (defense.orientation != null) mem.squadOrientation = defense.orientation;
+                }
+            }
+        }
+    }
 
     let kite = 0;
     if (decided.phase === 'engage' && role.engageKiteDir) {
@@ -2276,5 +2554,6 @@ module.exports = {
     stepPhase: stepPhase,
     plan: plan,
     openCost: openCost,
+    defenseIntents: defenseIntents,
     run: run,
 };

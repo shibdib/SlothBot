@@ -76,14 +76,14 @@ function testChokeDowngrade() {
         if (x !== 25) blocks.push({x: x, y: 16, kind: 'wall'});
     }
     const cost = wallGrid(blocks);
-    const members = [
+    const open = [
         {name: 'L', x: 25, y: 18, room: 'W0N3', leader: true},
         {name: 'a', x: 26, y: 18, room: 'W0N3'},
         {name: 'b', x: 25, y: 19, room: 'W0N3'},
         {name: 'c', x: 26, y: 19, room: 'W0N3'},
     ];
-    const planned = engine.plan({
-        members: members,
+    const first = engine.plan({
+        members: open,
         time: 10,
         sq: {phase: 'travel', since: 1, shape: 'pack', why: 'route', squareTicks: 4, fittingTicks: 4},
         committed: true,
@@ -92,21 +92,26 @@ function testChokeDowngrade() {
         costAt: cost,
         facing: 0,
     });
-    assert(planned.shape === 'file' && planned.choke, 'a 1-wide wall drops the mask, shape=' + planned.shape);
-    assert(planned.why === 'choke', 'the reason is choke, got ' + planned.why);
-    assert(planned.intents.L && planned.intents.L.source === 'file', 'the leader snakes, got ' + JSON.stringify(planned.intents.L));
-    const again = engine.plan({
-        members: members,
-        time: 12,
-        sq: planned.sq,
+    assert(first.shape === 'pack' && first.intents.L && first.intents.L.dir,
+        'open ground in front of a choke stays a 2x2, got ' + first.shape + ' ' + JSON.stringify(first.intents.L));
+    const against = [
+        {name: 'L', x: 25, y: 16, room: 'W0N3', leader: true},
+        {name: 'a', x: 26, y: 16, room: 'W0N3'},
+        {name: 'b', x: 25, y: 17, room: 'W0N3'},
+        {name: 'c', x: 26, y: 17, room: 'W0N3'},
+    ];
+    const filed = engine.plan({
+        members: against,
+        time: 11,
+        sq: {phase: 'travel', since: 1, shape: 'pack', why: 'route', squareTicks: 4, fittingTicks: 4},
         committed: true,
         dest: 'W0N4',
         goalRoom: 'W0N4',
         costAt: cost,
         facing: 0,
-        choke: true,
     });
-    assert(again.shape === 'file', 'one open-looking tick does not restore the square');
+    assert(filed.shape === 'file' && filed.choke, 'the tick the 1-wide row blocks the footprint, it files, shape=' + filed.shape);
+    assert(filed.intents.L && filed.intents.L.dir, 'the leader keeps a file step through the gap, got ' + JSON.stringify(filed.intents.L));
 }
 
 function testExitCross() {
@@ -1393,6 +1398,174 @@ function testGapKeepsFile() {
     assert(through, 'both trailers get through the 1-wide gap, ' + snapshot(members));
 }
 
+// Fatigue from a swamp landing can be invisible for one tick. That tick
+// still holds the whole roll, including the plains side already in dest.
+function testLateSwampHold() {
+    const heavy = {movePower: 40, weight: 40};
+    const members = [
+        {name: 'F0', x: 24, y: 1, room: 'W0N1', leader: true, movePower: heavy.movePower, weight: heavy.weight},
+        {name: 'F1', x: 25, y: 1, room: 'W0N1', movePower: heavy.movePower, weight: heavy.weight},
+        {name: 'B0', x: 24, y: 2, room: 'W0N1', movePower: heavy.movePower, weight: heavy.weight},
+        {name: 'B1', x: 25, y: 2, room: 'W0N1', movePower: heavy.movePower, weight: heavy.weight},
+    ];
+    const names = ['F0', 'F1', 'B0', 'B1'];
+    const cost = function (x, y) {
+        if (x < 0 || y < 0 || x > 49 || y > 49) return 255;
+        if (y === 0 && (x < 24 || x > 25)) return 255;
+        if (x === 25 && (y === 1 || y === 2)) return 5;
+        return 1;
+    };
+    let sq = {phase: 'travel', since: 1, shape: 'pack', why: 'route'};
+    const start = engine.plan({
+        members: members, time: 1, sq: sq, committed: true,
+        dest: 'W0N2', goalRoom: 'W0N2', costAt: cost, facing: 0,
+    });
+    const startDirs = dirsOf(start, names);
+    assert(startDirs[0] === 1 && startDirs[1] === 1 && startDirs[2] === 1 && startDirs[3] === 1,
+        'the roll still starts onto swamp, got ' + startDirs.join(','));
+    sq = start.sq;
+    applyNorth(members, start.intents, 'W0N1', 'W0N2');
+    const late = engine.plan({
+        members: members, time: 2, sq: sq, committed: true,
+        dest: 'W0N2', goalRoom: 'W0N2', costAt: cost, facing: 0,
+    });
+    const lateDirs = dirsOf(late, names);
+    assert(lateDirs[0] === 0 && lateDirs[1] === 0 && lateDirs[2] === 0 && lateDirs[3] === 0,
+        'the tick before swamp fatigue is visible, nobody steps inland, got ' + lateDirs.join(','));
+    const fronts = members.filter(function (m) { return m.room === 'W0N2'; });
+    assert(fronts.length === 2 && fronts[0].y === 49 && fronts[1].y === 49, 'dest members stay on the landing row');
+    sq = late.sq;
+    for (let i = 0; i < members.length; i++) {
+        if (members[i].room === 'W0N1' && members[i].x === 25) members[i].fatigue = 200;
+    }
+    const tired = engine.plan({
+        members: members, time: 3, sq: sq, committed: true,
+        dest: 'W0N2', goalRoom: 'W0N2', costAt: cost, facing: 0,
+    });
+    const tiredDirs = dirsOf(tired, names);
+    assert(tiredDirs[0] === 0 && tiredDirs[1] === 0 && tiredDirs[2] === 0 && tiredDirs[3] === 0,
+        'visible swamp fatigue keeps the hold, got ' + tiredDirs.join(','));
+    for (let i = 0; i < members.length; i++) members[i].fatigue = 0;
+    const resume = engine.plan({
+        members: members, time: 4, sq: tired.sq, committed: true,
+        dest: 'W0N2', goalRoom: 'W0N2', costAt: cost, facing: 0,
+    });
+    const resumeDirs = dirsOf(resume, names);
+    assert(resumeDirs[0] === 1 && resumeDirs[1] === 1 && resumeDirs[2] === 1 && resumeDirs[3] === 1,
+        'they step together once everyone can move, got ' + resumeDirs.join(','));
+}
+
+// An unformed squad in open ground packs before it travels.
+function testOpenPack() {
+    const members = [
+        {name: 'A0', x: 20, y: 20, room: 'W0N1', leader: true},
+        {name: 'A1', x: 23, y: 22, room: 'W0N1'},
+        {name: 'A2', x: 21, y: 24, room: 'W0N1'},
+        {name: 'A3', x: 24, y: 21, room: 'W0N1'},
+    ];
+    const DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+    const DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+    let sq = {phase: 'travel', since: 1, shape: 'pack', why: 'route'};
+    let packed = false;
+    for (let t = 1; t <= 8; t++) {
+        const planned = engine.plan({
+            members: members, time: t, sq: sq, committed: true,
+            dest: 'W0N2', goalRoom: 'W0N2', costAt: engine.openCost(null), facing: 0,
+        });
+        sq = planned.sq;
+        assert(planned.shape !== 'file' && planned.why !== 'choke',
+            'tick ' + t + ' open ground does not file, got ' + planned.shape + ' ' + planned.why);
+        for (let i = 0; i < members.length; i++) {
+            const dir = planned.intents[members[i].name] && planned.intents[members[i].name].dir;
+            if (!dir) continue;
+            members[i].x += DX[dir];
+            members[i].y += DY[dir];
+        }
+        if (engine.isSquare(members)) {
+            packed = true;
+            break;
+        }
+    }
+    assert(packed, 'an unformed squad packs within 8 open ticks, ' + JSON.stringify(members));
+}
+
+// After the last body clears a narrow gap, the lead stops and the squad reforms.
+function testReformAfterGap() {
+    const members = [
+        {name: 'A0', x: 25, y: 10, room: 'W0N1', leader: true},
+        {name: 'A1', x: 26, y: 10, room: 'W0N1'},
+        {name: 'A2', x: 24, y: 14, room: 'W0N1'},
+        {name: 'A3', x: 27, y: 15, room: 'W0N1'},
+    ];
+    const planned = engine.plan({
+        members: members, time: 4,
+        sq: {phase: 'travel', since: 1, shape: 'file', why: 'choke', gapped: 1},
+        committed: true, dest: 'W0N2', goalRoom: 'W0N2', costAt: engine.openCost(null), facing: 0,
+    });
+    assert(planned.shape === 'pack' && planned.why === 'reform',
+        'clear of the gap, the squad reforms, got ' + planned.shape + ' ' + planned.why);
+    const lead = planned.intents.A0;
+    assert(lead && lead.dir !== 1 && lead.dir !== 2 && lead.dir !== 8,
+        'the lead does not keep marching, got ' + JSON.stringify(lead));
+}
+
+function testDefenseMoves() {
+    const model = {n: 10, lo: 0, cl: 90, he: 0, la: 0, sp: 10, al: 0, ss: 100, ak: 80, hl: 10, rg: 1, md: 120, rd: 0, rp: 0, rx: -1, ry: -1};
+    const members = [
+        {name: 'nw', id: 'nw', x: 20, y: 20, hits: 400, hitsMax: 1000, heal: 0, tough: 0, leader: true},
+        {name: 'ne', id: 'ne', x: 21, y: 20, hits: 1000, hitsMax: 1000, heal: 0, tough: 0},
+        {name: 'sw', id: 'sw', x: 20, y: 21, hits: 1000, hitsMax: 1000, heal: 0, tough: 0},
+        {name: 'se', id: 'se', x: 21, y: 21, hits: 1000, hitsMax: 1000, heal: 0, tough: 400},
+    ];
+    const towers = [{x: 10, y: 20, mult: 1}];
+    const face = engine.defenseIntents(members, model, towers, [], function () { return true; });
+    assert(face && face.intents && face.kind !== 'slip', 'a damaged front rotates off the fire, got ' + JSON.stringify(face));
+    assert(face.intents.se && face.intents.se.dir, 'the tough body is part of the turn, got ' + JSON.stringify(face.intents.se));
+    members[0].fatigue = 4;
+    const held = engine.defenseIntents(members, model, towers, [], function () { return true; });
+    assert(held == null, 'fatigue holds the whole square, no slip and no rotate');
+    members[0].fatigue = 0;
+    const melee = [{x: 18, y: 18, melee: 200, ranged: 0, fatigue: 0}];
+    const slip = engine.defenseIntents(members, model, [], melee, function () { return true; });
+    assert(slip && slip.kind === 'slip' && slip.dir === 3,
+        'the square side-slips off the melee as one step, got ' + JSON.stringify(slip && {kind: slip.kind, dir: slip.dir}));
+}
+
+// Local towers pull the square sideways inside the room. A critical squad
+// still takes the exit. A healthy one does not.
+function testInRoomPullback() {
+    const members = [
+        {name: 'A0', x: 20, y: 25, room: 'W0N2', leader: true},
+        {name: 'A1', x: 21, y: 25, room: 'W0N2'},
+        {name: 'A2', x: 20, y: 26, room: 'W0N2'},
+        {name: 'A3', x: 21, y: 26, room: 'W0N2'},
+    ];
+    const stayed = engine.plan({
+        members: members, time: 3,
+        sq: {phase: 'retreat', since: 1, shape: 'pack', why: 'latched'},
+        committed: true, retreating: true, latch: true,
+        dest: 'W0N2', goalRoom: 'W0N1', safeRoom: 'W0N1',
+        costAt: engine.openCost(null), facing: 0,
+        pullback: {towers: [{x: 40, y: 25}], threats: []},
+    });
+    const dir = stayed.intents.A0 && stayed.intents.A0.dir;
+    assert(stayed.goal && stayed.goal.x < 20 && stayed.goal.y < 40,
+        'the retreat goal stays inside the room, ' + JSON.stringify(stayed.goal));
+    assert(dir === 7 || dir === 8, 'the square steps away from the tower, not out the exit, dir ' + dir);
+    assert(stayed.phase !== 'exit-cross', 'local fire does not start an exit cross, got ' + stayed.phase);
+    const leaving = engine.plan({
+        members: members, time: 4,
+        sq: {phase: 'retreat', since: 1, shape: 'pack', why: 'latched'},
+        committed: true, retreating: true, latch: true,
+        dest: 'W0N2', goalRoom: 'W0N1', safeRoom: 'W0N1',
+        costAt: engine.openCost(null), facing: 0,
+        pullback: {towers: [{x: 40, y: 25}], threats: [], critical: true},
+    });
+    const out = leaving.intents.A0 && leaving.intents.A0.dir;
+    assert(leaving.goal && leaving.goal.y >= 45, 'a critical squad aims at the exit, ' + JSON.stringify(leaving.goal));
+    assert(out === 4 || out === 5 || out === 6, 'a critical squad steps toward the staging exit, dir ' + out);
+}
+
 function testExitRoute() {
     const hop = engine.exitToward('W0N1', 'W0N2');
     assert(hop && hop.dir === 1 && hop.y === 0, 'W0N1 to W0N2 is the north exit, got ' + JSON.stringify(hop));
@@ -1426,6 +1599,11 @@ testSwampSquareWaits();
 testRollFatigueHold();
 testPlainsDoor();
 testGapKeepsFile();
+testLateSwampHold();
+testOpenPack();
+testReformAfterGap();
+testDefenseMoves();
+testInRoomPullback();
 testFarBlockReroute();
 testNarrowExitFiles();
 testDiagonalWideDoor();
