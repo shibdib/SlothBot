@@ -239,17 +239,17 @@ function testPhaseLatch() {
     const base = {
         committed: true, edgeDepth: 20, onEdge: false, split: false, nearExit: false, squareTicks: 0,
     };
-    sq = engine.stepPhase(sq, Object.assign({}, base, {squareTicks: 0}), 2);
-    assert(sq.phase === 'travel', 'a broken square does not leave travel');
+    sq = engine.stepPhase(sq, Object.assign({}, base, {square: false, squareTicks: 0}), 2);
+    assert(sq.phase === 'reform' && sq.why === 'pack', 'an unformed squad assembles before travel, got ' + sq.phase + ' ' + sq.why);
     const reform = engine.stepPhase(
         {phase: 'reform', since: 1, shape: 'pack', why: 'square'},
-        Object.assign({}, base, {squareTicks: 1, inDest: false, edgeDepth: 10}),
+        Object.assign({}, base, {square: true, squareTicks: 1, inDest: false, edgeDepth: 10}),
         2
     );
     assert(reform.phase === 'reform', 'one tick of square does not finish reform');
     const held = engine.stepPhase(
         {phase: 'reform', since: 1, shape: 'pack', why: 'square'},
-        Object.assign({}, base, {squareTicks: 2, edgeDepth: 10}),
+        Object.assign({}, base, {square: true, squareTicks: 2, edgeDepth: 10}),
         3
     );
     assert(held.phase === 'travel' && held.why === 'square-held', 'two ticks of square resume travel, got ' + held.phase + ' ' + held.why);
@@ -1862,21 +1862,27 @@ function testRunLayouts() {
         if (y === 49 && (x < 23 || x > 25)) return 1;
         return 0;
     });
+    Game._objs = {tower: {id: 'tower', pos: {x: 24, y: 20, roomName: 'W0N2'}}};
     const retreatLoose = [
-        make({name: 'R0', x: 22, y: 44, room: 'W0N2', leader: true, dest: 'W0N2', retreating: true, colony: 'W0N1', misc: {stagingRoom: 'W0N1'}}),
-        make({name: 'R1', x: 23, y: 44, room: 'W0N2', dest: 'W0N2', retreating: true}),
-        make({name: 'R2', x: 22, y: 45, room: 'W0N2', dest: 'W0N2', retreating: true}),
-        make({name: 'R3', x: 24, y: 46, room: 'W0N2', dest: 'W0N2', retreating: true}),
+        make({name: 'R0', x: 22, y: 44, room: 'W0N2', leader: true, dest: 'W0N2', colony: 'W0N1', misc: {stagingRoom: 'W0N1'}}),
+        make({name: 'R1', x: 23, y: 44, room: 'W0N2', dest: 'W0N2'}),
+        make({name: 'R2', x: 22, y: 45, room: 'W0N2', dest: 'W0N2'}),
+        make({name: 'R3', x: 24, y: 46, room: 'W0N2', dest: 'W0N2'}),
     ];
+    retreatLoose[0].memory.target = 'tower';
     const retreatLooseRole = {creep: retreatLoose[0], squadForWave: function () { return retreatLoose; }, isSquadCommitted: function () { return true; }};
     let retreatSquare = false;
+    let engagedLoose = false;
     for (let t = 0; t < 8 && !retreatSquare; t++) {
         runTick(retreatLooseRole, retreatLoose);
+        const phase = retreatLoose[0].memory.sq && retreatLoose[0].memory.sq.phase;
         retreatSquare = engine.isSquare(retreatLoose.map(function (c) {
             return {name: c.name, x: c.pos.x, y: c.pos.y, room: c.pos.roomName};
         }));
+        if (!retreatSquare && phase === 'engage') engagedLoose = true;
     }
-    assert(retreatSquare, 'an unformed retreat packs before the exit, ' + retreatLoose.map(function (c) {
+    assert(!engagedLoose, 'engage waits until the squad is a 2x2');
+    assert(retreatSquare, 'an unformed squad assembles before engage, ' + retreatLoose.map(function (c) {
         return c.pos.roomName + ':' + c.pos.x + ',' + c.pos.y;
     }).join(' '));
 
@@ -1888,31 +1894,48 @@ function testRunLayouts() {
         make({name: 'C3', x: 25, y: 21, room: 'W0N1', dest: 'W0N2'}),
     ];
     const chokeRole = {creep: choke[0], squadForWave: function () { return choke; }, isSquadCommitted: function () { return true; }};
-    let held = 0;
     let through = false;
     let reformed = false;
     let brokeEarly = false;
-    for (let t = 0; t < 24; t++) {
+    let lastGap = -1;
+    let reformedAt = -1;
+    let maxSpread = 0;
+    for (let t = 0; t < 28; t++) {
         const before = choke.map(function (c) { return {x: c.pos.x, y: c.pos.y, room: c.pos.roomName, name: c.name}; });
         const wasSquare = engine.isSquare(before);
-        let dirs = 0;
-        for (let i = 0; i < choke.length; i++) choke[i]._dir = 0;
+        const ys = before.map(function (c) { return c.y; }).sort(function (a, b) { return a - b; });
+        let spread = 0;
+        for (let i = 1; i < ys.length; i++) if (ys[i] - ys[i - 1] > spread) spread = ys[i] - ys[i - 1];
+        const split = before.some(function (c) { return c.y < 15; }) && before.some(function (c) { return c.y >= 15; });
+        if (split && spread > maxSpread) maxSpread = spread;
+        if (before.some(function (c) { return c.y === 15; })) lastGap = t;
+        for (let i = 0; i < choke.length; i++) {
+            if (choke[i].fatigue > 0) choke[i].fatigue--;
+            choke[i]._dir = 0;
+        }
         runTick(chokeRole, choke);
-        for (let i = 0; i < choke.length; i++) if (choke[i]._dir) dirs++;
-        if (!dirs) held++;
+        for (let i = 0; i < choke.length; i++) {
+            if (choke[i].pos.y === 15 && choke[i].pos.x === 25 && before[i].y !== 15) choke[i].fatigue = 3;
+        }
         const minY = Math.min.apply(null, before.map(function (c) { return c.y; }));
         if (wasSquare && minY > 16 && !engine.isSquare(choke.map(function (c) {
             return {name: c.name, x: c.pos.x, y: c.pos.y, room: c.pos.roomName};
         }))) brokeEarly = true;
         if (choke.every(function (c) { return c.pos.y < 15; })) through = true;
-        if (through && engine.isSquare(choke.map(function (c) {
+        const nowSquare = engine.isSquare(choke.map(function (c) {
             return {name: c.name, x: c.pos.x, y: c.pos.y, room: c.pos.roomName};
-        }))) reformed = true;
+        }));
+        if (through && nowSquare) {
+            reformed = true;
+            if (reformedAt < 0) reformedAt = t;
+        }
     }
     assert(!brokeEarly, 'the square stays a 2x2 until the gap is the next step');
+    assert(maxSpread <= 2, 'the file stays within one tile of the body ahead, spread ' + maxSpread);
     assert(through, 'the squad files through the 1-wide gap, ' + choke.map(function (c) { return c.pos.x + ',' + c.pos.y; }).join(' '));
     assert(reformed, 'after the choke the squad assembles into a 2x2');
-    assert(held < 8, 'the square does not sit beside the gap, held ticks ' + held);
+    assert(reformedAt >= 0 && lastGap >= 0 && reformedAt - lastGap <= 2,
+        'the squad is a 2x2 within 2 ticks of clearing the choke, gap ' + lastGap + ' square ' + reformedAt);
 
     boot(function (x, y) {
         if (y === 0 && (x < 24 || x > 25)) return 1;

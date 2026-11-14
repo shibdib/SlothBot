@@ -339,6 +339,10 @@ function stepPhase(sq, facts, time) {
     if (!f.committed && !latched) {
         next = 'assemble';
         why = 'form';
+    } else if (!f.duo && !f.square && !f.choke && !f.onEdge && !f.split && !f.nearExit && !f.nearGoalEdge && (f.edgeDepth || 0) >= 2) {
+        // Open ground: finish the 2×2 before engage, retreat, or travel.
+        next = 'reform';
+        why = 'pack';
     } else if (latched) {
         // In the staging room the squad regroups, including while it is
         // still one tile off the door. Travel does not resume from here.
@@ -686,6 +690,21 @@ function assignMinTotal(members, slots) {
     }
     walk(0, 0, '');
     return best || Object.create(null);
+}
+
+function packSaved(sq, gap, goal, costAt) {
+    if (!gap && sq && sq.fileGap) {
+        const anchor = pastGapAnchor({
+            horizontal: !!sq.fileGap.horizontal,
+            line: sq.fileGap.line,
+            open: sq.fileGap.open,
+        }, goal, costAt);
+        if (anchor) {
+            const same = sq.reform && sq.reform.ax === anchor.x && sq.reform.ay === anchor.y;
+            return {ax: anchor.x, ay: anchor.y, assign: same ? sq.reform.assign : undefined};
+        }
+    }
+    return sq && sq.reform;
 }
 
 function assembleSquad(members, goal, costAt, saved) {
@@ -1679,6 +1698,149 @@ function toward(x, y, gx, gy, costAt, allowEdge) {
     return 0;
 }
 
+// Min corner of the 2×2 sitting on the first row past a narrow gap.
+function pastGapAnchor(gap, goal, costAt) {
+    if (!gap || gap.open == null || gap.line == null) return null;
+    const horizontal = !!gap.horizontal;
+    const low = horizontal ? (!goal || goal.y < gap.line) : (!goal || goal.x < gap.line);
+    const open = gap.open;
+    const along = horizontal ? (low ? gap.line - 2 : gap.line + 1) : (low ? gap.line - 2 : gap.line + 1);
+    function ok(x, y) {
+        return x >= 1 && y >= 1 && x <= 47 && y <= 47 && !slotOnEdge(x, y) && slotsOpen(x, y, costAt);
+    }
+    const shifts = [0, -1, 1, -2, 2, -3, 3];
+    for (let i = 0; i < shifts.length; i++) {
+        const x = horizontal ? open + shifts[i] : along;
+        const y = horizontal ? along : open + shifts[i];
+        if (ok(x, y)) return {x: x, y: y};
+    }
+    return null;
+}
+
+// A filed column stays one tile apart. The front waits while the next body
+// is not adjacent, and nobody walks past the 2×2 just beyond a gap.
+function tightenFile(intents, members, goal, costAt) {
+    if (!goal || goal.x == null || !intents) return;
+    const gap = findGap(members, costAt, goal);
+    const rooms = Object.create(null);
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m) continue;
+        if (!rooms[m.room]) rooms[m.room] = [];
+        rooms[m.room].push(m);
+    }
+    const names = Object.keys(rooms);
+    for (let r = 0; r < names.length; r++) {
+        const group = rooms[names[r]];
+        if (group.length < 2) continue;
+        group.sort(function (a, b) {
+            const d = chebyshev(a.x, a.y, goal.x, goal.y) - chebyshev(b.x, b.y, goal.x, goal.y);
+            if (d) return d;
+            if (a.name < b.name) return -1;
+            if (a.name > b.name) return 1;
+            return 0;
+        });
+        const anchor = gap ? pastGapAnchor(gap, goal, costAt) : null;
+        const low = gap ? (gap.horizontal ? goal.y < gap.line : goal.x < gap.line) : false;
+        function beyond(m, dir) {
+            if (!anchor || !dir) return false;
+            const coord = gap.horizontal ? m.y + DY[dir] : m.x + DX[dir];
+            const limit = gap.horizontal ? anchor.y : anchor.x;
+            return low ? coord < limit : coord > limit + 1;
+        }
+        function hold(m) {
+            intents[m.name] = {dir: 0, source: 'file', action: 'file'};
+        }
+        let gapAt = -1;
+        for (let i = 0; i < group.length - 1; i++) {
+            if (chebyshev(group[i].x, group[i].y, group[i + 1].x, group[i + 1].y) > 1) {
+                gapAt = i;
+                break;
+            }
+        }
+        if (gapAt >= 0) {
+            for (let i = 0; i <= gapAt; i++) hold(group[i]);
+            for (let i = gapAt + 1; i < group.length; i++) {
+                const body = group[i];
+                const ahead = group[i - 1];
+                const dir = toward(body.x, body.y, ahead.x, ahead.y, costAt, false);
+                intents[body.name] = {dir: dir || 0, source: dir ? 'file' : 'hold', action: 'file'};
+            }
+        } else {
+            for (let i = 0; i < group.length; i++) {
+                const intent = intents[group[i].name];
+                const dir = intent && intent.dir || 0;
+                if (beyond(group[i], dir)) hold(group[i]);
+            }
+            for (let i = 1; i < group.length; i++) {
+                const body = group[i];
+                const ahead = group[i - 1];
+                const ad = intents[ahead.name] && intents[ahead.name].dir || 0;
+                let dir = 0;
+                if (ad && !beyond(body, ad)) {
+                    dir = dirFromDelta(ahead.x - body.x, ahead.y - body.y);
+                    if (!dir || body.x + DX[dir] !== ahead.x || body.y + DY[dir] !== ahead.y) {
+                        dir = toward(body.x, body.y, ahead.x, ahead.y, costAt, false);
+                    }
+                    if (dir && costAt && costAt(body.x + DX[dir], body.y + DY[dir]) >= BLOCKED) dir = 0;
+                    if (beyond(body, dir)) dir = 0;
+                }
+                intents[body.name] = {dir: dir || 0, source: dir ? 'file' : 'hold', action: 'file'};
+            }
+        }
+        if (!anchor) continue;
+        const tiles = slotList(anchor);
+        function landing(m) {
+            const intent = intents[m.name];
+            const dir = intent && intent.dir || 0;
+            return {x: dir ? m.x + DX[dir] : m.x, y: dir ? m.y + DY[dir] : m.y};
+        }
+        function freeTile(x, y) {
+            if (costAt && costAt(x, y) >= BLOCKED) return false;
+            for (let j = 0; j < group.length; j++) {
+                const land = landing(group[j]);
+                if (land.x === x && land.y === y) return false;
+            }
+            return true;
+        }
+        // A body on the near edge of the exit square slides inward so the
+        // gap tile beside it can step straight in.
+        const near = low ? anchor.y + 1 : anchor.y;
+        const waiting = group.some(function (m) {
+            return (gap.horizontal ? m.y : m.x) === gap.line;
+        });
+        if (waiting) {
+            for (let i = 0; i < group.length; i++) {
+                const m = group[i];
+                const coord = gap.horizontal ? m.y : m.x;
+                if (coord !== near) continue;
+                const intent = intents[m.name];
+                if (intent && intent.dir) continue;
+                const dest = gap.horizontal ? {x: m.x, y: low ? anchor.y : anchor.y + 1} : {x: low ? anchor.x : anchor.x + 1, y: m.y};
+                if (chebyshev(m.x, m.y, dest.x, dest.y) !== 1 || !freeTile(dest.x, dest.y)) continue;
+                const dir = dirFromDelta(dest.x - m.x, dest.y - m.y);
+                if (dir) intents[m.name] = {dir: dir, source: 'file', action: 'file'};
+            }
+        }
+        for (let i = 0; i < group.length; i++) {
+            const m = group[i];
+            const onLine = gap.horizontal ? m.y === gap.line : m.x === gap.line;
+            if (!onLine) continue;
+            const now = intents[m.name];
+            if (now && now.dir) continue;
+            for (let s = 0; s < tiles.length; s++) {
+                const tile = tiles[s];
+                if (chebyshev(m.x, m.y, tile.x, tile.y) !== 1 || !freeTile(tile.x, tile.y)) continue;
+                const dir = dirFromDelta(tile.x - m.x, tile.y - m.y);
+                if (!dir) continue;
+                intents[m.name] = {dir: dir, source: 'file', action: 'file'};
+                break;
+            }
+        }
+    }
+}
+
 function fileIntents(members, leader, goal, costAt) {
     const intents = Object.create(null);
     const list = (members || []).slice();
@@ -1745,6 +1907,7 @@ function fileIntents(members, leader, goal, costAt) {
     // The lead step often lands on the squadmate beside them. That body
     // steps the same way so the lead is not cancelled into a hold.
     yieldToLead(intents, list, costAt);
+    tightenFile(intents, list, goal, costAt);
     return {intents: intents, incomplete: found.incomplete, dir: found.dir, path: found.path};
 }
 
@@ -2140,7 +2303,7 @@ function plan(input) {
             source = 'file';
         }
     } else if (!stayFile && !duo && !square && !gap && !nearLeave && !split && sameRoom.length === 4) {
-        const packed = assembleSquad(sameRoom, goal, costAt, sq.reform);
+        const packed = assembleSquad(sameRoom, goal, costAt, packSaved(sq, gap, goal, costAt));
         reformSave = {ax: packed.anchor.x, ay: packed.anchor.y, assign: packed.assign};
         intents = packed.intents;
         let moving = false;
@@ -2250,7 +2413,7 @@ function plan(input) {
         nudgeBehind(intents, members, costAt, gap, goal);
         holdOffEdge(intents, members);
     } else if ((sq.gapped || (sq.needFile && routeOpen)) && !square && sameRoom.length === 4 && !split && !gap) {
-        const packed = assembleSquad(sameRoom, goal, costAt, sq.reform);
+        const packed = assembleSquad(sameRoom, goal, costAt, packSaved(sq, gap, goal, costAt));
         reformSave = {ax: packed.anchor.x, ay: packed.anchor.y, assign: packed.assign};
         intents = packed.intents;
         source = 'reform';
@@ -2319,12 +2482,21 @@ function plan(input) {
     }
     // Unformed and not in a choke or a doorway: every body paths to one fixed 2×2.
     if (!split && !gap && !stayFile && !choke && !nearLeave && sameRoom.length === 4 && !isSquare(sameRoom) && (!cross || cross.done)) {
-        const packed = assembleSquad(sameRoom, goal, costAt, reformSave || sq.reform);
+        const gapSaved = !gap && sq.fileGap ? packSaved(sq, gap, goal, costAt) : null;
+        const packed = assembleSquad(sameRoom, goal, costAt, gapSaved || reformSave || sq.reform);
         reformSave = {ax: packed.anchor.x, ay: packed.anchor.y, assign: packed.assign};
         intents = packed.intents;
         source = 'reform';
         shape = 'pack';
         choke = false;
+    }
+    if (!cross || cross.done) {
+        for (let i = 0; i < members.length; i++) {
+            const m = members[i];
+            if (!m || !(m.fatigue > 0) || !intents[m.name]) continue;
+            intents[m.name] = {dir: 0, source: 'hold', action: 'wait'};
+        }
+        keepOffSquad(intents, members);
     }
 
     const fitting = !choke && shape === 'pack';
@@ -2354,6 +2526,9 @@ function plan(input) {
         crossAlong: cross && cross.along != null ? cross.along : (exitAlong != null ? exitAlong : undefined),
         rollSwamp: (!rollHold && cross && stepWouldTire(members, intents, leader, costAt, o.costAtFrom)) ? 1 : undefined,
         gapped: gap ? 1 : (!square && sq.gapped ? 1 : undefined),
+        fileGap: gap
+            ? {horizontal: gap.horizontal ? 1 : 0, line: gap.line, open: gap.open}
+            : (square ? undefined : sq.fileGap),
         needFile: (routeBlocked || (sq.needFile && !routeOpen)) ? 1 : undefined,
         stall: stall || undefined,
         posKey: posKey,

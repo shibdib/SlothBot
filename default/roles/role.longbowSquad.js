@@ -5523,10 +5523,11 @@ class RoleLongbowSquad {
     }
 
     fireSquadCombat(creep) {
-        const sqPhase = creep.memory && creep.memory.sq && creep.memory.sq.phase;
+        const leader = this.quadLeader(creep) || creep;
+        const sqPhase = leader.memory && leader.memory.sq && leader.memory.sq.phase;
         if (creep.memory && creep.memory.destination && creep.room && creep.room.name === creep.memory.destination
             && creep.memory.target && this.edgeDepth(creep.pos) >= 3
-            && (!sqPhase || sqPhase === 'engage')) {
+            && sqPhase === 'engage') {
             this.noteSquad(creep, 'engage', creep.memory.target);
         }
         this.fireRangedAction(creep);
