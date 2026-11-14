@@ -330,19 +330,25 @@ class RoleLongbowSquad {
             const orig = creep._quadMoveOrig[name];
             creep[name] = function (target) {
                 const direct = name === 'move' || name === 'moveTo' || name === 'moveByPath';
-                if (this._movedThisTick === Game.time) {
-                    if (direct) return typeof OK !== 'undefined' ? OK : 0;
-                    return false;
+                const nested = !!(direct && this._moveDepth);
+                const engine = !nested && (direct || name === 'shibMove' || name === 'shibSquadMovement');
+                if (!direct) this._moveDepth = (this._moveDepth || 0) + 1;
+                if (engine && this._movedThisTick === Game.time) {
+                    if (!direct) this._moveDepth--;
+                    role.recordQuadMove(this, name, target, typeof OK !== 'undefined' ? OK : 0, nested);
+                    return direct ? (typeof OK !== 'undefined' ? OK : 0) : false;
                 }
-                if (direct) this._movedThisTick = Game.time;
+                if (engine) this._movedThisTick = Game.time;
                 let rc;
                 try {
                     rc = orig.apply(this, arguments);
                 } catch (err) {
-                    role.recordQuadMove(this, name, target, 'throw');
+                    if (!direct) this._moveDepth--;
+                    role.recordQuadMove(this, name, target, 'throw', nested);
                     throw err;
                 }
-                role.recordQuadMove(this, name, target, rc);
+                if (!direct) this._moveDepth--;
+                role.recordQuadMove(this, name, target, rc, nested);
                 return rc;
             };
         }
@@ -359,7 +365,7 @@ class RoleLongbowSquad {
         creep._quadTraceOn = undefined;
     }
 
-    recordQuadMove(creep, via, target, rc) {
+    recordQuadMove(creep, via, target, rc, nested) {
         if (!creep || typeof Memory === 'undefined' || typeof Game === 'undefined') return;
         const debug = Memory.dojoDebug === true;
         const sample = debug && this.noteMoveSample(creep);
@@ -399,10 +405,13 @@ class RoleLongbowSquad {
         rec.tile = entry.tile || '';
         rec.path = entry.path;
         rec.via = via;
-        rec.intents = (rec.intents || 0) + 1;
-        rec.sites.push((entry.path || via) + ':' + via);
-        if (rec.intents > 1) {
-            this.raiseDojo(creep, 'multi-move', {kind: 'multi', count: rec.intents}, rec.sites.join(' | '));
+        const label = (entry.path || via) + ':' + via + (nested ? ' (inside)' : '');
+        rec.sites.push(label);
+        if (require('siegeSquad').engineIntent(via, nested)) {
+            rec.intents = (rec.intents || 0) + 1;
+            if (rec.intents > 1) {
+                this.raiseDojo(creep, 'multi-move', {kind: 'multi', count: rec.intents}, rec.sites.join(' | '));
+            }
         }
         if (sample && entry.dir && entry.tile && entry.tile.indexOf('wall') !== -1) {
             this.raiseDojo(creep, 'dir-wall', {kind: 'dir-wall', blocks: [{kind: 'wall'}]}, entry.tile);

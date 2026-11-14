@@ -715,6 +715,24 @@ function survivorRecycle(live, inHome, inDest) {
     return live > 0 && live < 4 && !inHome && !inDest;
 }
 
+// A shibMove and the creep.move inside it are one engine intent.
+// A second bare move or a second shibMove in the same tick is another.
+function engineIntent(via, nested) {
+    const direct = via === 'move' || via === 'moveTo' || via === 'moveByPath';
+    if (direct) return !nested;
+    return via === 'shibMove' || via === 'shibSquadMovement';
+}
+
+function engineIntentCount(calls) {
+    let n = 0;
+    const list = calls || [];
+    for (let i = 0; i < list.length; i++) {
+        const call = list[i];
+        if (call && engineIntent(call.via, call.nested)) n++;
+    }
+    return n;
+}
+
 // Dojo fault codes. Empty string means the sample is fine.
 function dojoFault(view) {
     const v = view || {};
@@ -953,6 +971,8 @@ module.exports = {
     retreatLatch: retreatLatch,
     survivorRecycle: survivorRecycle,
     dojoFault: dojoFault,
+    engineIntent: engineIntent,
+    engineIntentCount: engineIntentCount,
     clusterLoose: clusterLoose,
     exitPlan: exitPlan,
     stepExit: stepExit,

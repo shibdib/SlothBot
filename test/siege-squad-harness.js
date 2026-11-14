@@ -324,7 +324,16 @@ function testMoveGuards() {
     assert(shape.dojoFault({kind: 'gap', rooms: 2, ticks: 51}) === 'squad-lag', 'two rooms for 51 ticks is an assertion');
     assert(shape.dojoFault({kind: 'still', committed: true, ticks: 25}) === 'squad-still', '25 ticks without a step is an assertion');
     assert(shape.dojoFault({kind: 'flip', transitions: 5}) === 'phase-flip', 'five retreat/enter flips is an assertion');
-    assert(shape.dojoFault({kind: 'multi', count: 2}) === 'multi-move', 'two move intents in one tick is an assertion');
+    const wrapped = [{via: 'move', nested: true}, {via: 'shibMove', nested: false}];
+    assert(shape.engineIntentCount(wrapped) === 1, 'a shibMove and its inner move are one engine intent');
+    const squadWrapped = [{via: 'move', nested: true}, {via: 'shibSquadMovement', nested: false}];
+    assert(shape.engineIntentCount(squadWrapped) === 1, 'a squad step and its inner move are one engine intent');
+    const twice = [{via: 'move', nested: false}, {via: 'move', nested: false}];
+    assert(shape.engineIntentCount(twice) === 2, 'two bare moves are two engine intents');
+    assert(shape.dojoFault({kind: 'multi', count: shape.engineIntentCount(wrapped)}) === '',
+        'the wrapped inner move is not a multi-move');
+    assert(shape.dojoFault({kind: 'multi', count: shape.engineIntentCount(twice)}) === 'multi-move',
+        'two engine-level moves in one tick are an assertion');
     assert(shape.dojoFault({kind: 'path', incomplete: true, squadDest: true}) === 'path-incomplete',
         'an incomplete path to the squad destination is an assertion');
     assert(shape.dojoFault({kind: 'recycle', boosted: true, opLive: true, recycled: true}) === 'boost-recycle',
