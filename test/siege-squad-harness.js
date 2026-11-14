@@ -294,8 +294,45 @@ testSharedRoute();
 testInlandOffDoor();
 testReformTimeout();
 testNoBounce();
+function testMoveGuards() {
+    assert(shape.rawDirOpen([{kind: 'wall'}]) === false, 'a wall tile is not a raw step');
+    assert(shape.rawDirOpen([{kind: 'structure'}]) === false, 'a structure tile is not a raw step');
+    assert(shape.rawDirOpen([{kind: 'creep', moving: false}]) === false, 'a stationary creep blocks the step');
+    assert(shape.rawDirOpen([{kind: 'plain'}]) === true, 'plain ground is a step');
+    assert(shape.rawDirOpen([{kind: 'creep', moving: true}]) === true, 'a creep that is leaving the tile does not block');
+    assert(shape.splitWaitDone(39, 40) === false, 'the squad still waits for a straggler at 39 ticks');
+    assert(shape.splitWaitDone(40, 40) === true, 'after 40 ticks the bodies already across continue');
+    assert(shape.chokeNeedsFile(1) === true, 'a one-tile exit files the quad');
+    assert(shape.chokeNeedsFile(2) === false, 'a two-tile exit stays packed');
+    assert(shape.posChanged({x: 1, y: 31, room: 'W0N1'}, {x: 1, y: 31, room: 'W0N2'}) === true,
+        'a room change counts as movement');
+    assert(shape.posChanged({x: 1, y: 31, room: 'W0N1'}, {x: 1, y: 31, room: 'W0N1'}) === false,
+        'the same tile is not movement');
+    assert(shape.retreatLatch(true, true, 0, true) === true, 'a retreat stays on while the squad is still in the target');
+    assert(shape.retreatLatch(true, false, 10, true) === true, 'leaving the target does not re-enter on the next tick');
+    assert(shape.retreatLatch(true, false, 30, true) === false, 'a recovered squad may re-enter after the latch');
+    assert(shape.dojoFault({kind: 'dir-wall', blocks: [{kind: 'wall'}]}) === 'dir-wall', 'a wall step is an assertion');
+    assert(shape.dojoFault({kind: 'move-stuck', rc: 0, fatigue: 0, swap: false, issued: true, moved: false}) === 'move-stuck',
+        'an OK move that does not change position is an assertion');
+    assert(shape.dojoFault({kind: 'move-stuck', rc: 0, fatigue: 0, swap: false, issued: true, moved: true}) === '',
+        'a move that changed position is not stuck');
+    assert(shape.dojoFault({kind: 'gap', rooms: 3, ticks: 1}) === 'squad-far', 'three rooms from the leader is an assertion');
+    assert(shape.dojoFault({kind: 'gap', rooms: 2, ticks: 51}) === 'squad-lag', 'two rooms for 51 ticks is an assertion');
+    assert(shape.dojoFault({kind: 'still', committed: true, ticks: 25}) === 'squad-still', '25 ticks without a step is an assertion');
+    assert(shape.dojoFault({kind: 'flip', transitions: 5}) === 'phase-flip', 'five retreat/enter flips is an assertion');
+    assert(shape.dojoFault({kind: 'multi', count: 2}) === 'multi-move', 'two move intents in one tick is an assertion');
+    assert(shape.dojoFault({kind: 'path', incomplete: true, squadDest: true}) === 'path-incomplete',
+        'an incomplete path to the squad destination is an assertion');
+    assert(shape.dojoFault({kind: 'recycle', boosted: true, opLive: true, recycled: true}) === 'boost-recycle',
+        'recycling a boosted creep on a live op is an assertion');
+    assert(shape.dojoFault({kind: 'transit', ticks: 100}) === 'transit-stall', '100 ticks without closing on the target is an assertion');
+    assert(shape.survivorRecycle(2, false, false) === true, 'two survivors outside home and the target go home');
+    assert(shape.survivorRecycle(2, false, true) === false, 'a pair still in the target is not pulled home by this rule');
+}
+
 testWestEdge();
 testHomeExitLast();
+testMoveGuards();
 
 if (failed) {
     console.error(failed + ' failed');

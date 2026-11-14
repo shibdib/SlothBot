@@ -1579,6 +1579,15 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   rings on `Memory._dbg` (`squad`, `move`, `spawn`, `boost`,
   `combat`, `errors`) through `dbg(channel, obj)`. The flag is off
   unless set, and a call then writes nothing.
+- **2026-11-14** — A siege direction step does not enter a wall.
+  A narrow exit files the quad. Bodies already across stop waiting
+  on a straggler after 40 ticks. Retreat stays latched until the
+  squad has been outside the target for 30 ticks. A remnant below
+  quad size outside the target walks home. With `Memory.dojoDebug`,
+  `Memory._dbg.assert` records stuck moves, wall steps, squad gaps,
+  idle squads, retreat flip-flops, double intents, incomplete paths,
+  boosted recycles, and transit stalls. `moved` compares the previous
+  tick's room and tile.
 - **2026-11-14** — Home departure follows the path to the shared
   exit. A raw step north is not issued onto a structure, a wall, or a
   stationary creep. In the home file, every body targets that exit.

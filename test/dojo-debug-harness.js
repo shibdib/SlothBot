@@ -45,8 +45,39 @@ function testOn() {
         'the oldest entries are the ones dropped');
 }
 
+function testAssertOff() {
+    global.Memory = {};
+    global.Game = {time: 3};
+    let lines = 0;
+    const prev = console.log;
+    console.log = function () { lines++; };
+    dbgMod.assertDojo('lsq1', 'squad', 'dir-wall', 'wall');
+    console.log = prev;
+    assert(lines === 0, 'an assertion does not log when the flag is off');
+    assert(global.Memory._dbg === undefined, 'an assertion writes nothing when the flag is off');
+}
+
+function testAssertOn() {
+    global.Memory = {dojoDebug: true};
+    global.Game = {time: 9};
+    let lines = 0;
+    const prev = console.log;
+    console.log = function () { lines++; };
+    dbgMod.assertDojo('lsq9', 'sq', 'move-stuck', 'plain');
+    dbgMod.assertDojo('lsq9', 'sq', 'move-stuck', 'plain again');
+    dbgMod.assertDojo('lsq9', 'sq', 'dir-wall', 'wall');
+    console.log = prev;
+    const bag = global.Memory._dbg && global.Memory._dbg.assert;
+    assert(bag && bag.length === 3, 'each assertion is recorded, got ' + (bag && bag.length));
+    assert(bag[0].code === 'move-stuck' && bag[0].creep === 'lsq9' && bag[0].tick === 9 && bag[0].detail === 'plain',
+        'the record has tick, creep, and detail, got ' + JSON.stringify(bag && bag[0]));
+    assert(lines === 2, 'each code logs once per creep, got ' + lines);
+}
+
 testOff();
 testOn();
+testAssertOff();
+testAssertOn();
 
 if (failed) {
     console.error(failed + ' failed');

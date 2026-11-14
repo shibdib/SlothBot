@@ -670,6 +670,77 @@ function sealHomeMoves(prior, state) {
     return moves;
 }
 
+// A raw direction is allowed only onto an open tile. A wall, a blocking
+// structure, or a creep that still has fatigue is not open.
+function rawDirOpen(blocks) {
+    const list = blocks || [];
+    for (let i = 0; i < list.length; i++) {
+        const b = list[i];
+        if (!b) continue;
+        if (b.kind === 'creep' && b.moving) continue;
+        if (b.kind === 'road' || b.kind === 'container') continue;
+        if (b.kind === 'rampart' && b.open) continue;
+        if (b.kind === 'plain' || b.kind === 'swamp') continue;
+        return false;
+    }
+    return true;
+}
+
+// Bodies already across stop waiting on a straggler after this many ticks.
+function splitWaitDone(age, bound) {
+    const n = bound > 0 ? bound : 40;
+    return age >= n;
+}
+
+// A 2×2 cannot use a one-tile exit. Width under 2 travels in file.
+function chokeNeedsFile(width) {
+    return width > 0 && width < 2;
+}
+
+function posChanged(prev, now) {
+    if (!prev || !now) return false;
+    return prev.x !== now.x || prev.y !== now.y || prev.room !== now.room;
+}
+
+// Stay in retreat while still in the target, and for a short latch after leaving.
+function retreatLatch(retreating, inDest, outAge, recovered) {
+    if (!retreating) return false;
+    if (inDest) return true;
+    if (outAge < 30) return true;
+    return !recovered;
+}
+
+// A committed remnant outside home and outside the target goes home.
+function survivorRecycle(live, inHome, inDest) {
+    return live > 0 && live < 4 && !inHome && !inDest;
+}
+
+// Dojo fault codes. Empty string means the sample is fine.
+function dojoFault(view) {
+    const v = view || {};
+    if (v.kind === 'move-stuck') {
+        if (v.rc === 0 && !v.fatigue && !v.swap && v.issued && !v.moved) return 'move-stuck';
+    } else if (v.kind === 'dir-wall') {
+        if (!rawDirOpen(v.blocks)) return 'dir-wall';
+    } else if (v.kind === 'gap') {
+        if (v.rooms > 2) return 'squad-far';
+        if (v.rooms > 1 && v.ticks > 50) return 'squad-lag';
+    } else if (v.kind === 'still') {
+        if (v.committed && v.ticks >= 25) return 'squad-still';
+    } else if (v.kind === 'flip') {
+        if (v.transitions > 4) return 'phase-flip';
+    } else if (v.kind === 'multi') {
+        if (v.count > 1) return 'multi-move';
+    } else if (v.kind === 'path') {
+        if (v.incomplete && v.squadDest) return 'path-incomplete';
+    } else if (v.kind === 'recycle') {
+        if (v.boosted && v.opLive && v.recycled) return 'boost-recycle';
+    } else if (v.kind === 'transit') {
+        if (v.ticks >= 100) return 'transit-stall';
+    }
+    return '';
+}
+
 function pushQuadTrace(bag, entry, cap) {
     const out = bag || [];
     out.push(entry);
@@ -847,6 +918,13 @@ module.exports = {
     fileHomeTargets: fileHomeTargets,
     sealHomeMoves: sealHomeMoves,
     pushQuadTrace: pushQuadTrace,
+    rawDirOpen: rawDirOpen,
+    splitWaitDone: splitWaitDone,
+    chokeNeedsFile: chokeNeedsFile,
+    posChanged: posChanged,
+    retreatLatch: retreatLatch,
+    survivorRecycle: survivorRecycle,
+    dojoFault: dojoFault,
     exitPlan: exitPlan,
     stepExit: stepExit,
     claimBudget: claimBudget,

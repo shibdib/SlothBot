@@ -369,6 +369,20 @@ function rejectSquadStep(creep, path, packed, movers) {
     dropSquadPath(creep);
     if (rescueSquadExit(creep, packed, movers)) return true;
     if (transit) cache.stepBlockedTick = Game.time;
+    if (typeof Memory !== 'undefined' && Memory.dojoDebug === true && creep) {
+        try {
+            require('dojoDebug').dbg('move', {
+                name: creep.name,
+                path: 'squadMove',
+                via: 'hold',
+                rc: 0,
+                detail: 'all-or-nothing',
+                x: creep.pos && creep.pos.x,
+                y: creep.pos && creep.pos.y,
+                room: creep.pos && creep.pos.roomName,
+            });
+        } catch (e) { /* debug must not change the step */ }
+    }
     return false;
 }
 

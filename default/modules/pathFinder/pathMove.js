@@ -637,6 +637,26 @@ function avoidHostileStep(creep, pathState) {
     return false;
 }
 
+function refuseSquadWall(creep, dir) {
+    if (!dir || !creep || !creep.pos || !isSquadCreep(creep)) return false;
+    const next = stepXY(creep.pos, dir);
+    if (!next || next.roomName !== creep.pos.roomName) return false;
+    let terrain = null;
+    try {
+        terrain = Game.map && Game.map.getRoomTerrain && Game.map.getRoomTerrain(creep.pos.roomName);
+    } catch (e) { terrain = null; }
+    if (!terrain) return false;
+    const wall = typeof TERRAIN_MASK_WALL !== 'undefined' ? TERRAIN_MASK_WALL : 1;
+    if (!(terrain.get(next.x, next.y) & wall)) return false;
+    clearShibMove(creep);
+    if (typeof Memory !== 'undefined' && Memory.dojoDebug === true) {
+        try {
+            require('dojoDebug').assertDojo(creep.name, creep.id, 'dir-wall', 'dir ' + dir);
+        } catch (e) { /* debug must not change the step */ }
+    }
+    return true;
+}
+
 function stepXY(pos, dir) {
     if (!pos || !dir) return null;
     const x = pos.x + DIR_DX[dir];
@@ -756,6 +776,7 @@ function executePath(creep, pathInfo, options, origin, heading, target) {
                 return false;
             }
         }
+        if (refuseSquadWall(creep, nextDirection)) return false;
         const exitMove = creep.move(nextDirection);
         if (exitMove === OK || exitMove === ERR_TIRED || exitMove === ERR_BUSY) return true;
         return false;
@@ -778,6 +799,7 @@ function executePath(creep, pathInfo, options, origin, heading, target) {
         // follow/swap/no-op is how a hub ring keeps moving.
     }
 
+    if (refuseSquadWall(creep, nextDirection)) return false;
     const moveResult = creep.move(nextDirection);
     if (moveResult === OK || moveResult === ERR_TIRED) {
         return true;
@@ -840,6 +862,7 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
             }
         }
         clearShibMove(creep);
+        if (refuseSquadWall(creep, dir)) return false;
         return creep.move(dir);
     }
 

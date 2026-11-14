@@ -42,7 +42,28 @@ function dbg(channel, obj) {
     if (extra > 0) bag.splice(0, extra);
 }
 
+const loggedAssert = Object.create(null);
+
+// One console line per code per creep. The ring still keeps every sample.
+function assertDojo(creep, squad, code, detail) {
+    if (!on() || !code) return;
+    dbg('assert', {
+        tick: typeof Game !== 'undefined' && Game ? Game.time : undefined,
+        creep: creep || '',
+        squad: squad || '',
+        code: code,
+        detail: detail || '',
+    });
+    const key = code + '|' + (creep || '');
+    if (loggedAssert[key]) return;
+    loggedAssert[key] = 1;
+    if (typeof console !== 'undefined' && console.log) {
+        console.log('dojo ' + code + ' ' + (creep || '') + (detail ? ' ' + detail : ''));
+    }
+}
+
 module.exports = {
     dbg: dbg,
+    assertDojo: assertDojo,
     CAP: CAP,
 };
