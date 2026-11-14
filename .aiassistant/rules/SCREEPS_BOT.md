@@ -1505,6 +1505,14 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   muster, including when `boostAttempt` is set. A recycling unsealed
   waitFor creep still blocks unassign. A forming recycle logs
   `Recycling forming wave`.
+- **2026-11-14** — A wave's labs are assigned together. A compound that is
+  already in a lab stays there. A missing one takes an empty satellite,
+  then an empty hub, and not a satellite holding another boost from the
+  same wave. A live claim refuses a refill of the wrong mineral. If a
+  claim still needs a haul and no labTech exists, the tech spawns at
+  hauler priority, ahead of the wave. Squad members boost as soon as
+  they are alive. One move per tick, to the ready lab or else the next
+  claim. Waiting on an unready lab logs every 25 ticks.
 
 ---
 

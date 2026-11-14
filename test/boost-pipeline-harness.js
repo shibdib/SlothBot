@@ -539,6 +539,7 @@ testClaimBeatsMuster();
 testWaveSlotOrder();
 testReservedLabFillsAndApplies();
 testFormingGuardKeepsRecycling();
+testPrefilledWaveAssignment();
 
 function testTwoCreepsShareLab() {
     const mem = {
@@ -813,6 +814,83 @@ function testFormingGuardKeepsRecycling() {
     assert(claims.countsAsForming(sealed) === false, 'a committed wave does not hold the assignment');
     const solo = {misc: {waitFor: 1}};
     assert(claims.countsAsForming(solo) === false, 'a solo is not a forming wave');
+}
+
+// Satellites already hold the four T3s. Hubs are locked empty with
+// itemNeeded. XZH2O is only in storage. The wave must not park XZH2O on
+// the XLHO2 satellite.
+function testPrefilledWaveAssignment() {
+    const labs = [
+        {id: 'h0', hub: true, itemNeeded: 'LO', mineral: null, qty: 0},
+        {id: 'h1', hub: true, itemNeeded: 'OH', mineral: null, qty: 0},
+        {id: 's0', mineral: 'XLHO2', qty: 2000},
+        {id: 's1', mineral: 'XGHO2', qty: 2000},
+        {id: 's2', mineral: 'XKHO2', qty: 2000},
+        {id: 's3', mineral: 'XZHO2', qty: 2000},
+    ];
+    const needs = [
+        {boost: 'XZH2O', amount: 1920, combat: true},
+        {boost: 'XLHO2', amount: 1920, combat: true},
+        {boost: 'XGHO2', amount: 960, combat: true},
+        {boost: 'XZHO2', amount: 1200, combat: true},
+    ];
+    const assigned = plan.assignWaveLabs(labs, needs);
+    assert(assigned.XLHO2 === 's0', 'XLHO2 stays on the lab that already holds it, got ' + assigned.XLHO2);
+    assert(assigned.XGHO2 === 's1', 'XGHO2 stays put, got ' + assigned.XGHO2);
+    assert(assigned.XZHO2 === 's3', 'XZHO2 stays put, got ' + assigned.XZHO2);
+    assert(assigned.XZH2O === 'h0' || assigned.XZH2O === 'h1',
+        'XZH2O takes an empty hub instead of a dirty satellite, got ' + assigned.XZH2O);
+    assert(claims.claimRejectsResource({neededBoost: 'XZH2O'}, 'XLHO2') === true,
+        'a live XZH2O claim refuses an XLHO2 refill');
+    assert(claims.claimRejectsResource({neededBoost: 'XZH2O'}, 'XZH2O') === false,
+        'the claimed mineral is still accepted');
+
+    const members = [
+        {name: 'hA', need: ['XLHO2', 'XGHO2', 'XZHO2']},
+        {name: 'hB', need: ['XLHO2', 'XGHO2', 'XZHO2']},
+        {name: 'wA', need: ['XGHO2', 'XZH2O', 'XZHO2']},
+        {name: 'wB', need: ['XGHO2', 'XZH2O', 'XZHO2']},
+    ];
+    const pos = {hA: 8, hB: 8, wA: 8, wB: 8};
+    const got = {hA: [], hB: [], wA: [], wB: []};
+    const labPos = {h0: 0, h1: 1, s0: 2, s1: 3, s2: 4, s3: 5};
+    const ready = {XLHO2: true, XGHO2: true, XZHO2: true, XZH2O: false};
+    let tech = false;
+    let xzh = 0;
+    const N = 40;
+    for (let t = 0; t < N; t++) {
+        if (!tech) tech = true;
+        if (tech && xzh < 1920) xzh += 480;
+        if (xzh >= 960) ready.XZH2O = true;
+        for (let m = 0; m < members.length; m++) {
+            const member = members[m];
+            const requested = [];
+            for (let b = 0; b < member.need.length; b++) {
+                const boost = member.need[b];
+                requested.push({boost: boost, ready: !!ready[boost], labId: assigned[boost]});
+            }
+            const dest = claims.boostMoveTarget({requested: requested, has: got[member.name]});
+            if (!dest) continue;
+            const at = labPos[dest];
+            if (pos[member.name] < at) pos[member.name]++;
+            else if (pos[member.name] > at) pos[member.name]--;
+            if (pos[member.name] !== at) continue;
+            for (let b = 0; b < member.need.length; b++) {
+                const boost = member.need[b];
+                if (assigned[boost] === dest && ready[boost] && got[member.name].indexOf(boost) < 0) {
+                    got[member.name].push(boost);
+                    break;
+                }
+            }
+        }
+    }
+    for (let m = 0; m < members.length; m++) {
+        const member = members[m];
+        for (let b = 0; b < member.need.length; b++) {
+            assert(got[member.name].indexOf(member.need[b]) >= 0,
+                member.name + ' missing ' + member.need[b] + ' after ' + N + ' ticks, has ' + got[member.name].join(','));
+        }
+    }
 }
 
 if (failed) {

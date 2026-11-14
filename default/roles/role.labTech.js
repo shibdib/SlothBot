@@ -740,6 +740,11 @@ class RoleLabTech {
     labCanAcceptResource(lab, resource) {
         if (!lab || !resource) return false;
         if (resource === RESOURCE_ENERGY) return true;
+        const mems = this.room && this.room.memory && this.room.memory._structureMemory;
+        const mem = (mems && mems[lab.id]) || lab.memory;
+        // A live claim is being emptied of the previous mineral. Nothing
+        // may pour that mineral back in while the claim stands.
+        if (boostClaim.claimRejectsResource(mem, resource)) return false;
         return !lab.mineralType || lab.mineralType === resource;
     }
 

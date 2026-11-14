@@ -2442,10 +2442,16 @@ global.pickBoostLab = function (room, boostNeeded, excludeIds, opts) {
             liveRequestor: snap ? snap.liveRequestor : false,
         });
     }
+    const blocked = Object.create(null);
+    const block = opts && opts.blockMinerals;
+    if (block) {
+        for (let b = 0; b < block.length; b++) if (block[b] && block[b] !== boostNeeded) blocked[block[b]] = 1;
+    }
     const id = boostPlan().selectBoostLab(rows, {
         boost: boostNeeded,
         combat: !!(opts && opts.combat),
         amount: opts && opts.amount,
+        blockMinerals: blocked,
     }, Game.time);
     return id ? byId[id] : null;
 };
@@ -3000,9 +3006,17 @@ function applyBoost(creep, entryKey) {
             creep.say(ICONS.boost);
             return creep.shibMove(lab, {forceSolo: true});
         }
+        creep.memory.boostNotReady = (creep.memory.boostNotReady || 0) + 1;
+        if (creep.memory.boostNotReady === 1 || creep.memory.boostNotReady % 25 === 0) {
+            const have = (lab.store && lab.store[boostNeeded]) || 0;
+            if (typeof log !== 'undefined' && log.a) {
+                log.a(`${creep.name} waiting at lab for ${boostNeeded} (${have}/${amountNeeded}), tick ${creep.memory.boostNotReady}`, 'BOOST:');
+            }
+        }
         return true;
     }
 
+    creep.memory.boostNotReady = undefined;
     const energyBefore = lab.store[RESOURCE_ENERGY] || 0;
     switch (lab.boostCreep(creep)) {
         case OK: {
@@ -3192,11 +3206,40 @@ Creep.prototype.reserveWaveBoosts = function () {
     const plan = buildWaveBoostPlan(this);
     if (!_.size(plan)) return;
 
-    const exclude = new Set();
-    for (const resource of Object.keys(plan)) {
-        const total = plan[resource].amount * waveRemainingForBoost(this, resource);
-        const lab = ensureWaveBoostLab(this, resource, total, names, exclude);
-        if (lab) exclude.add(lab.id);
+    const keys = Object.keys(plan);
+    const needs = [];
+    for (let i = 0; i < keys.length; i++) {
+        const resource = keys[i];
+        needs.push({
+            boost: resource,
+            amount: plan[resource].amount * waveRemainingForBoost(this, resource),
+            combat: true,
+        });
+    }
+    const rows = [];
+    const byId = Object.create(null);
+    const structMem = this.room.memory._structureMemory;
+    const hubIds = hubLabIdSet(this.room);
+    const roomLabs = this.room.labs;
+    for (let i = 0; i < roomLabs.length; i++) {
+        const s = roomLabs[i];
+        if (!s || (s.isActive && !s.isActive())) continue;
+        byId[s.id] = s;
+        const mem = (structMem && structMem[s.id]) || s.memory || {};
+        rows.push({
+            id: s.id,
+            hub: hubIds.has(s.id),
+            itemNeeded: mem.itemNeeded,
+            neededBoost: mem.neededBoost,
+            mineral: s.mineralType,
+            qty: (s.store && s.mineralType && s.store[s.mineralType]) || 0,
+        });
+    }
+    const assigned = boostPlan().assignWaveLabs(rows, needs);
+    for (let i = 0; i < needs.length; i++) {
+        const need = needs[i];
+        const lab = byId[assigned[need.boost]];
+        if (lab) bindBoostLab(lab, need.boost, need.amount, names, true);
     }
 };
 

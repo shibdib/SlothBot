@@ -600,6 +600,30 @@ function shouldWalkToLab(view) {
 
 // Requested boosts that are not on the body yet. boostAttempt does not
 // close this: that flag used to skip the lab walk while the claim was live.
+// Energy is always fine. Any other mineral is refused while the lab is
+// claimed for a different boost, so an in-flight empty cannot be refilled.
+function claimRejectsResource(mem, resource) {
+    if (!mem || !mem.neededBoost || !resource) return false;
+    const energy = energyName();
+    if (resource === energy) return false;
+    return resource !== mem.neededBoost;
+}
+
+// Ready lab first. Otherwise the claim that is next, not a second
+// destination in the same tick.
+function boostMoveTarget(view) {
+    const req = (view && view.requested) || [];
+    const has = (view && view.has) || [];
+    let next = null;
+    for (let i = 0; i < req.length; i++) {
+        const row = req[i];
+        if (!row || has.indexOf(row.boost) >= 0) continue;
+        if (row.ready) return row.labId || null;
+        if (!next) next = row.labId || null;
+    }
+    return next;
+}
+
 function boostStillOpen(mem) {
     if (!mem || !mem.boosts || !mem.boosts.requestedBoosts) return false;
     const has = mem.hasBoosted || [];
@@ -670,6 +694,8 @@ module.exports = {
     shouldWalkToLab,
     abortFormingTarget,
     boostStillOpen,
+    claimRejectsResource,
+    boostMoveTarget,
     countsAsForming,
     adoptClaim,
 };

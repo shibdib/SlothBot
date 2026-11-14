@@ -209,12 +209,16 @@ class RoleLongbowSquad {
         if (this.retireOrphan()) return;
         // An open claim is the whole tick. Muster, form-up, and a stall
         // used to run after tryToBoost and leave the creep on the pad.
-        if (!this.creep.spawning && this.creepBoostOpen(this.creep)) {
+        // One move per tick, and it is tryToBoost's. walkOpenClaim used to
+        // run second and send the creep at the first unready lab.
+        const formHome = (this.creep.memory.misc && this.creep.memory.misc.formColony) || this.creep.memory.colony;
+        if (!this.creep.spawning && (!formHome || this.creep.room.name === formHome) && this.shouldAttemptBoost()) {
             if (this.creep.reserveWaveBoosts) this.creep.reserveWaveBoosts();
-            this.creep.tryToBoost();
-            this.walkOpenClaim(this.creep);
-            this.healSquad(this.creep);
-            return;
+            const boosting = this.creep.tryToBoost();
+            if (boosting || this.creepBoostOpen(this.creep)) {
+                this.healSquad(this.creep);
+                return;
+            }
         }
         if (this.housekeeping()) {
             this.noteSiege(false);
@@ -554,19 +558,12 @@ class RoleLongbowSquad {
         const creep = this.creep;
         const waitFor = creep.memory.misc && creep.memory.misc.waitFor;
         if (!(waitFor > 1)) return true;
-        if (creep.memory.boostAttempt) return true;
-        if (this.pendingBoostWalk(creep)) return true;
-        if (this.isSquadCommitted(creep)) return false;
-        if (creep.memory.hasBoosted || creep.memory.boosts) return true;
-        // Renew only while eggs remain. Do not boost until the last body is
-        // live — draining pooled labs early fails the remaining egg on stock.
-        if (!this.waveAssembled(creep)) {
-            if ((creep.ticksToLive || 0) > FORMING_RENEW_TARGET) return false;
-            if (this.renewWave(creep)) return false;
-            if (creep.memory.needsRenewal) creep.memory.needsRenewal = undefined;
-            return false;
-        }
-        if (creep.memory.needsRenewal) creep.memory.needsRenewal = undefined;
+        if (this.isSquadCommitted(creep) && !this.creepBoostOpen(creep)) return false;
+        if (creep.memory.boostAttempt && !this.creepBoostOpen(creep)) return false;
+        // Each body boosts as soon as it is alive. Commit still waits until
+        // the wave is together. Waiting for waveAssembled left the labs
+        // reserved and the creeps at the muster pad.
+        if (creep.memory.needsRenewal && this.waveAssembled(creep)) creep.memory.needsRenewal = undefined;
         return true;
     }
 
