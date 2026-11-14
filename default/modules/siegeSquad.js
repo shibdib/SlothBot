@@ -276,7 +276,31 @@ function shapeReady(members) {
             if (m.x > maxX) maxX = m.x;
             if (m.y > maxY) maxY = m.y;
         }
-        return maxX === minX + 1 && maxY === minY + 1;
+        if (maxX === minX + 1 && maxY === minY + 1) return true;
+        // One tile off a square is still a quad: every pair within 2, and
+        // the four tiles touch. A split pair across the labs is not.
+        let span = 0;
+        for (let i = 0; i < 4; i++) {
+            for (let j = i + 1; j < 4; j++) {
+                const d = chebyshev(list[i], list[j]);
+                if (d > span) span = d;
+            }
+        }
+        if (span > 2) return false;
+        const touch = {0: 1};
+        const stack = [0];
+        let n = 1;
+        while (stack.length) {
+            const i = stack.pop();
+            for (let j = 0; j < 4; j++) {
+                if (touch[j]) continue;
+                if (chebyshev(list[i], list[j]) > 1) continue;
+                touch[j] = 1;
+                n++;
+                stack.push(j);
+            }
+        }
+        return n === 4;
     }
     return weaponsBesideHealer(list);
 }

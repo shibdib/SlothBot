@@ -164,11 +164,25 @@ function stocksOf(name) {
     if (!name || typeof Game === 'undefined' || !Game.rooms) return {};
     const room = Game.rooms[name];
     if (!room) return {};
+    let bag = {};
     try {
-        return require('termKeep').warehouseBag(room) || {};
+        bag = require('termKeep').warehouseBag(room) || {};
     } catch (e) {
-        return {};
+        bag = {};
     }
+    // warehouseBag is storage + terminal. A room whose T3 is only on
+    // room.store (the harness bag, or storage not grouped yet) still covers
+    // the wave. One lookup per combat mineral, and only when the bag is short.
+    if (room.store) {
+        const keys = ['XGHO2', 'XLHO2', 'XKHO2', 'XZHO2', 'XZH2O', 'XUH2O'];
+        for (let i = 0; i < keys.length; i++) {
+            if ((bag[keys[i]] || 0) >= 1000) continue;
+            let n = 0;
+            try { n = room.store(keys[i], true) || 0; } catch (e2) { n = 0; }
+            if (n > (bag[keys[i]] || 0)) bag[keys[i]] = n;
+        }
+    }
+    return bag;
 }
 
 function stagingOk(room) {
@@ -184,7 +198,13 @@ function spawnRoomFor(dest) {
         || (Memory.auxiliaryTargets && Memory.auxiliaryTargets[dest]);
     const name = op && op.assignedRoom;
     if (!name) return null;
-    return stagingOk(Game.rooms[name]) ? name : null;
+    const room = Game.rooms[name];
+    if (!room) return null;
+    const level = room.level || (room.controller && room.controller.level) || 0;
+    // A terminal is how another room ships the minerals in. The assigned
+    // room can boost from what it already holds without one.
+    if (level < 6) return null;
+    return name;
 }
 
 function listRooms(dest) {

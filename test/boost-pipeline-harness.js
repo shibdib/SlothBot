@@ -1029,6 +1029,15 @@ function testFormUpCommits() {
     assert(qTicks <= 30, '2+2 closed within 30 ticks, took ' + qTicks);
     assert(claims.formCommit({complete: true, live: 4, waitFor: 4, paired: qReady}) === 'commit',
         'the quad commits on any valid 2x2, not one cached anchor');
+    const almost = [
+        {x: 20, y: 34}, {x: 19, y: 32}, {x: 19, y: 34}, {x: 19, y: 33},
+    ];
+    assert(shape.shapeReady(almost) === true,
+        'four touching tiles within chebyshev 2 are a quad, one step off a square');
+    const split = [
+        {x: 18, y: 36}, {x: 19, y: 36}, {x: 20, y: 34}, {x: 19, y: 33},
+    ];
+    assert(shape.shapeReady(split) === false, 'two pairs a few tiles apart are not a quad');
 }
 
 // Leader crosses first. A friendly sitting on the exit is shoved inland.

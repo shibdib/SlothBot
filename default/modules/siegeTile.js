@@ -378,13 +378,15 @@ function structureKind(type) {
     return '';
 }
 
-// 0 soft terminal, 1 exposed tower, 2 spawn, 3 everything else that a 2×2 can touch.
+// Soft terminal, then any tower (even under a fat rampart), then spawn.
+// A covered tower used to share a band with extensions, so the squad
+// chewed the nearest wall and never reached the tower or the spawn.
 function structureBand(row) {
     const kind = row && (row.kind || structureKind(row.structureType));
     const cover = row && row.rampartHits > 0 ? row.rampartHits : 0;
     const soft = cover <= SOFT_HITS;
     if (kind === 'terminal' && soft) return 0;
-    if (kind === 'tower' && soft) return 1;
+    if (kind === 'tower') return 1;
     if (kind === 'spawn' || kind === 'invaderCore') return 2;
     return 3;
 }

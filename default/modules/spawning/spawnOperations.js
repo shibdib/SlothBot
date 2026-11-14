@@ -492,6 +492,9 @@ function handleAssignmentReadinessWait(target, opMemory, reason, levelTarget, en
     // bodies tanks flowSpare, looks "not combat ready", and used to unassign
     // after 100 ticks with 3/4 idle.
     if (hasUncommittedWaitForWave(target)) return opMemory.assignedRoom;
+    // A wave already inside the target is not "the spawn room looks busy".
+    // Unassigning here pulled the pad out from under a duo on the ramparts.
+    if (hasInflightOpCreeps(target, opMemory.type)) return opMemory.assignedRoom;
 
     const now = Game.time;
     if (opMemory.assignmentEnergyLastTick !== now) {

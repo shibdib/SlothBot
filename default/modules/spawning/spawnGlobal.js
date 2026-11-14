@@ -799,7 +799,7 @@ function globalCreepQueue() {
                         const close = closeLoadout(defenders);
                         if (close !== 'ranged') {
                             if (close === 'melee' && !operation.optionalBoosts.includes(ATTACK)) operation.optionalBoosts.push(ATTACK);
-                            const closeBase = (rdTowers >= 4 || siegeDamage > 1800) ? 4 : 2;
+                            const closeBase = (rdTowers >= 3 || siegeDamage >= 1800) ? 4 : 2;
                             let closeWait = militaryBudget.cappedWait(closeBase, escalatedWaitFor(closeBase, esc), gateOn);
                             try {
                                 closeWait = require('playerIntel').sizedWait(rdIntel.owner, closeWait, gateOn);
@@ -833,7 +833,7 @@ function globalCreepQueue() {
                                 // boost (dismantle or melee).
                                 const alt = closeLoadout(false);
                                 if (alt !== 'ranged') {
-                                    const altBase = (rdTowers >= 4 || siegeDamage > 1800) ? 4 : 2;
+                                    const altBase = (rdTowers >= 3 || siegeDamage >= 1800) ? 4 : 2;
                                     let altWait = militaryBudget.cappedWait(altBase, escalatedWaitFor(altBase, esc), gateOn);
                                     try {
                                         altWait = require('playerIntel').sizedWait(rdIntel.owner, altWait, gateOn);

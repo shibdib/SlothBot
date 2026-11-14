@@ -1548,6 +1548,16 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   room whose ranged chain is not in the room queues the dismantle or
   melee chain instead of sending only a scout. A fresh boost hold is
   not unassigned when a body fails to generate.
+- **2026-11-14** — A formed quad commits on any touching cluster within
+  chebyshev 2, not only a perfect square. The 150-tick form abort is
+  gone. One 300-tick clock walks them into shape, then recycles. A
+  forming body on the exit steps inland. Towers and spawns outrank
+  other structures, and a blocked step chips the lowest-hits rampart
+  toward that goal. Three towers queue a quad. A retreated duo heals
+  in the room outside the door and crosses back in once HP recovers.
+  The spawn room is not unassigned while a wave is already inside.
+  The wave's stock check includes `room.store` when storage and the
+  terminal do not show the mineral.
 
 ---
 
