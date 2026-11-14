@@ -898,6 +898,43 @@ function packSlots(dir, along) {
     return slots;
 }
 
+// Min corner of the off-door square. The 2×2 travel path ends here, lined
+// up with the exit pair, not on the exit tile itself.
+function packAnchor(dir, along) {
+    const slots = packSlots(dir, along);
+    let x = 49;
+    let y = 49;
+    for (let i = 0; i < slots.length; i++) {
+        if (slots[i].x < x) x = slots[i].x;
+        if (slots[i].y < y) y = slots[i].y;
+    }
+    return {x: x, y: y};
+}
+
+function squareMin(members) {
+    let x = 49;
+    let y = 49;
+    for (let i = 0; i < members.length; i++) {
+        if (members[i].x < x) x = members[i].x;
+        if (members[i].y < y) y = members[i].y;
+    }
+    return {x: x, y: y};
+}
+
+// One shared step that moves a formed square toward the off-door anchor.
+function groupSlide(members, anchor, costAt) {
+    const min = squareMin(members);
+    const dx = Math.sign(anchor.x - min.x);
+    const dy = Math.sign(anchor.y - min.y);
+    const order = Math.abs(anchor.x - min.x) >= Math.abs(anchor.y - min.y)
+        ? [dirFromDelta(dx, 0), dirFromDelta(dx, dy), dirFromDelta(0, dy)]
+        : [dirFromDelta(0, dy), dirFromDelta(dx, dy), dirFromDelta(dx, 0)];
+    for (let i = 0; i < order.length; i++) {
+        if (squareCanStep(members, order[i], costAt, false)) return order[i];
+    }
+    return 0;
+}
+
 function assignPack(members, dir, along, saved) {
     const slots = packSlots(dir, along);
     if (saved && saved.along === along && saved.dir === dir && assignmentCovers(saved.assign, members)) {
@@ -985,7 +1022,7 @@ function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, cos
     const packed = here.length === members.length
         && isSquare(here)
         && countAt(here, fromRoom, packSlots(dir, along)) === 4;
-    if (here.length === members.length && !packed) {
+    if (here.length === members.length && !packed && !isSquare(here)) {
         const assign = assignPack(here, dir, along, saved);
         const intents = stepsToSlots(here, assign, costAt, false);
         const names = Object.keys(intents);
@@ -1000,6 +1037,23 @@ function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, cos
             to: toRoom,
             dir: dir,
             assign: assign,
+        };
+    }
+    if (here.length === members.length && !packed) {
+        const anchor = packAnchor(dir, along);
+        const min = squareMin(here);
+        const fitted = searchPath(
+            min, {x: anchor.x, y: anchor.y}, costAt,
+            [[0, 0], [1, 0], [0, 1], [1, 1]], 0, 2000
+        );
+        const step = !fitted.incomplete && fitted.dir ? fitted.dir : groupSlide(here, anchor, costAt);
+        return {
+            intents: uniformDir(here, step || 0, step ? 'square' : 'hold'),
+            sub: 'align',
+            along: along,
+            from: fromRoom,
+            to: toRoom,
+            dir: dir,
         };
     }
     if (here.length === members.length) {
@@ -1187,6 +1241,33 @@ function openCost(blocked) {
 }
 
 // Pure plan. members are plain {name,x,y,room,leader,fatigue,weapon}.
+function positionKey(members) {
+    const parts = [];
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m) continue;
+        parts.push((m.name || i) + '@' + m.room + ':' + m.x + ',' + m.y);
+    }
+    parts.sort();
+    return parts.join('|');
+}
+
+function slotDistance(members, assign) {
+    if (!assign) return null;
+    let sum = 0;
+    let n = 0;
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        const slot = m && assign[m.name];
+        if (!slot) continue;
+        sum += chebyshev(m.x, m.y, slot.x, slot.y);
+        n++;
+    }
+    return n ? sum : null;
+}
+
 function plan(input) {
     const o = input || {};
     const members = o.members || [];
@@ -1203,6 +1284,28 @@ function plan(input) {
     const goal = o.goal || (hop ? {x: hop.x, y: hop.y, range: 0} : {x: leader ? leader.x : 25, y: leader ? leader.y : 25, range: 0});
     const costAt = o.costAt || openCost(null);
     if (goal && goal.x != null && !tileOpen(costAt, goal.x, goal.y) && !(goal.range > 0)) goal.range = 1;
+    const giveUp = (sq.stall || 0) >= FAR_BLOCK_TICKS;
+    let exitAlong = null;
+    if (!o.goal && hop && members.length === 4 && !o.retreating && !o.latch) {
+        let prefer = 0;
+        let n = 0;
+        const horizontal = hop.dir === 1 || hop.dir === 5;
+        for (let i = 0; i < members.length; i++) {
+            if (!members[i] || members[i].room !== here) continue;
+            prefer += horizontal ? members[i].x : members[i].y;
+            n++;
+        }
+        prefer = n ? prefer / n : 25;
+        const skipped = giveUp && sq.cross ? sq.cross.along : null;
+        const portal = findPortal(costAt, hop.dir, prefer, o.costAtFar, giveUp ? null : sq.crossAlong, skipped);
+        if (portal.along != null) {
+            const anchor = packAnchor(hop.dir, portal.along);
+            goal.x = anchor.x;
+            goal.y = anchor.y;
+            goal.range = 0;
+            exitAlong = portal.along;
+        }
+    }
     const facing = o.facing || 0;
     const duo = members.length !== 4;
     const square = isSquare(members);
@@ -1296,40 +1399,19 @@ function plan(input) {
     let cross = null;
     let narrow = false;
     if (!o.retreating && !o.latch && !duo && members.length === 4) {
-        if (sq.cross && sq.cross.from && sq.cross.to && sq.cross.along != null) {
+        const latched = !giveUp && sq.cross && sq.cross.from && sq.cross.to && sq.cross.along != null;
+        if (latched) {
             cross = scriptedCross(members, sq.cross.dir, sq.cross.along, sq.cross.from, sq.cross.to, costAt, sq.reform, o.costAtFar);
         } else if (hop && nearLeave) {
-            let prefer = 0;
-            const horizontal = hop.dir === 1 || hop.dir === 5;
-            for (let i = 0; i < sameRoom.length; i++) prefer += horizontal ? sameRoom[i].x : sameRoom[i].y;
-            prefer = sameRoom.length ? prefer / sameRoom.length : 25;
-            const portal = findPortal(costAt, hop.dir, prefer, o.costAtFar, sq.crossAlong);
-            if (portal.along != null) {
-                cross = scriptedCross(members, hop.dir, portal.along, here, neighborRoom(here, hop.dir), costAt, sq.reform, o.costAtFar);
+            const along = exitAlong != null ? exitAlong : null;
+            if (along != null) {
+                cross = scriptedCross(members, hop.dir, along, here, neighborRoom(here, hop.dir), costAt, giveUp ? null : sq.reform, o.costAtFar);
             } else {
                 narrow = true;
             }
         }
     }
     if (cross && cross.done) cross = null;
-    let farWait = cross && cross.blocked ? (sq.farWait || 0) + 1 : 0;
-    if (cross && cross.blocked && farWait > FAR_BLOCK_TICKS) {
-        let prefer = 25;
-        if (sameRoom.length) {
-            let sum = 0;
-            const horizontal = cross.dir === 1 || cross.dir === 5;
-            for (let i = 0; i < sameRoom.length; i++) sum += horizontal ? sameRoom[i].x : sameRoom[i].y;
-            prefer = sum / sameRoom.length;
-        }
-        const portal = findPortal(costAt, cross.dir, prefer, o.costAtFar, null, cross.along);
-        farWait = 0;
-        if (portal.along != null) {
-            cross = scriptedCross(members, cross.dir, portal.along, cross.from, cross.to, costAt, null, o.costAtFar);
-        } else {
-            cross = null;
-            narrow = true;
-        }
-    }
 
     const leaveDir = (function () {
         if (cross && cross.dir) return cross.dir;
@@ -1541,6 +1623,11 @@ function plan(input) {
     }
 
     const fitting = !choke && shape === 'pack';
+    const posKey = positionKey(members);
+    const packDist = slotDistance(members, (cross && cross.assign) || (reformSave && reformSave.assign));
+    const samePos = sq.posKey != null && posKey === sq.posKey;
+    const packStuck = packDist != null && sq.packDist != null && packDist >= sq.packDist;
+    const stall = giveUp ? 0 : ((samePos || packStuck) ? (sq.stall || 0) + 1 : 0);
     const nextSq = {
         phase: phase.phase,
         why: choke ? 'choke' : phase.why,
@@ -1557,8 +1644,10 @@ function plan(input) {
         reformSince: phase.phase === 'reform' && !gaveUp ? (sq.reformSince != null ? sq.reformSince : time) : undefined,
         reform: reformSave || undefined,
         cross: cross && !cross.done ? {dir: cross.dir, along: cross.along, from: cross.from, to: cross.to} : undefined,
-        crossAlong: cross && cross.along != null ? cross.along : undefined,
-        farWait: farWait || undefined,
+        crossAlong: cross && cross.along != null ? cross.along : (exitAlong != null ? exitAlong : undefined),
+        stall: stall || undefined,
+        posKey: posKey,
+        packDist: packDist != null ? packDist : undefined,
     };
     if (choke) nextSq.why = 'choke';
     return {

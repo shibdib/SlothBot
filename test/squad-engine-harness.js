@@ -691,6 +691,59 @@ function swampCost(x, y) {
 
 // A full-MOVE body adds no fatigue, so a swamp tile behind the exit still rolls.
 // A heavy body would still be tired next tick, so the square waits.
+// A formed square one column off a 2-wide door slides as one step.
+// It does not break into per-body slot packing.
+function testOffsetSquareSlides() {
+    const members = [
+        {name: 'A0', x: 23, y: 3, room: 'W0N1', leader: true},
+        {name: 'A1', x: 24, y: 3, room: 'W0N1'},
+        {name: 'A2', x: 23, y: 4, room: 'W0N1'},
+        {name: 'A3', x: 24, y: 4, room: 'W0N1'},
+    ];
+    let sq = {phase: 'travel', since: 1, shape: 'pack', why: 'route'};
+    const cost = doorWalls(24, 25);
+    const DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+    const DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+    let aligned = false;
+    for (let t = 1; t <= 8; t++) {
+        const planned = engine.plan({
+            members: members,
+            time: t,
+            sq: sq,
+            committed: true,
+            dest: 'W0N2',
+            goalRoom: 'W0N2',
+            costAt: cost,
+            facing: 0,
+        });
+        sq = planned.sq;
+        const dir = planned.intents.A0 && planned.intents.A0.dir;
+        for (let i = 0; i < members.length; i++) {
+            const intent = planned.intents[members[i].name];
+            assert(intent && intent.dir === dir, 'tick ' + t + ' the offset square shares one step, got ' + JSON.stringify(planned.intents));
+            assert(!intent || intent.action !== 'square' || intent.source === 'pack', 'tick ' + t + ' is a group step');
+        }
+        if (dir) {
+            for (let i = 0; i < members.length; i++) {
+                members[i].x += DX[dir];
+                members[i].y += DY[dir];
+            }
+        }
+        let minX = 49;
+        let maxX = 0;
+        let onExit = false;
+        for (let i = 0; i < members.length; i++) {
+            if (members[i].x < minX) minX = members[i].x;
+            if (members[i].x > maxX) maxX = members[i].x;
+            if (members[i].y === 0) onExit = true;
+        }
+        if (minX === 24 && maxX === 25 && !onExit) aligned = true;
+        if (aligned) break;
+    }
+    assert(aligned, 'the square slides onto the door columns before the exit, ' + JSON.stringify(members));
+    assert(engine.isSquare(members), 'it is still one square');
+}
+
 function testSwampRoll() {
     const light = engine.plan({
         members: offDoorSquad({movePower: 10, weight: 0}),
@@ -952,6 +1005,7 @@ testLeaveEdgeNotInland();
 testWideCrossSequence();
 testDoorCross();
 testBlockedTile();
+testOffsetSquareSlides();
 testSwampRoll();
 testFarBlockReroute();
 testNarrowExitFiles();
