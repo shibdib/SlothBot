@@ -202,9 +202,50 @@ function queueModule() {
     return queueExports;
 }
 
+function testSharedRoute() {
+    const route = [
+        {exit: 1, room: 'W0N2'},
+        {exit: 1, room: 'W0N3'},
+        {exit: 1, room: 'W0N4'},
+    ];
+    const steps = shape.indexQuadRoute('W0N1', route);
+    assert(steps.W0N1 && steps.W0N1.dir === 1 && steps.W0N1.x === 25 && steps.W0N1.y === 0
+        && steps.W0N1.next === 'W0N2', 'the first hop is the north exit, got ' + JSON.stringify(steps.W0N1));
+    assert(steps.W0N2 && steps.W0N2.next === 'W0N3' && steps.W0N3 && steps.W0N3.next === 'W0N4',
+        'later rooms use the same route');
+    assert(steps.W0N1.dir !== 7 && !steps.W1N1, 'the shared route does not leave west');
+    const again = shape.indexQuadRoute('W0N1', route);
+    assert(again.W0N1.x === steps.W0N1.x && again.W0N1.y === steps.W0N1.y && again.W0N1.dir === steps.W0N1.dir,
+        'a second member gets the same exit tile');
+}
+
+function testInlandOffDoor() {
+    const TOP = 1;
+    assert(shape.inlandOffDoor(25, 49, TOP, 25) === TOP, 'the landing tile steps inland');
+    assert(shape.inlandOffDoor(25, 48, TOP, 25) === 3, 'the door column steps aside');
+    assert(shape.inlandOffDoor(27, 48, TOP, 25) === TOP, 'off the column, still shallow, keeps going inland');
+    assert(shape.inlandOffDoor(27, 46, TOP, 25) === 0, '3 inland and off the column is clear to re-form');
+}
+
+function testReformTimeout() {
+    assert(shape.quadTravelMode(14, false) === 'pack', 'a young unpack stays packed');
+    assert(shape.quadTravelMode(15, false) === 'file', '15 ticks without a square travels in file');
+    assert(shape.quadTravelMode(40, true) === 'pack', 'a formed square stays packed');
+}
+
+function testNoBounce() {
+    assert(shape.mayLeaveTarget(true, false) === false, 'a body inside the target does not step back out');
+    assert(shape.mayLeaveTarget(true, true) === true, 'a retreat may leave the target');
+    assert(shape.mayLeaveTarget(false, false) === true, 'a body still outside may enter');
+}
+
 testSoloRangedQueues();
 testQuadCross();
 testSiegeSort();
+testSharedRoute();
+testInlandOffDoor();
+testReformTimeout();
+testNoBounce();
 
 if (failed) {
     console.error(failed + ' failed');

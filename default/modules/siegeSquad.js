@@ -534,6 +534,66 @@ function formStep(positions, slots, blocked) {
     return {positions: next, shoved: shoved};
 }
 
+// Game.map.findRoute steps, indexed by the room they leave. Every member
+// reads the same table, so the leader and the followers share one exit.
+function quadExitTile(dir) {
+    if (dir === 1) return {x: 25, y: 0};
+    if (dir === 5) return {x: 25, y: 49};
+    if (dir === 3) return {x: 49, y: 25};
+    if (dir === 7) return {x: 0, y: 25};
+    return null;
+}
+
+function indexQuadRoute(origin, route) {
+    const steps = {};
+    if (!origin || !route || !route.length || typeof route === 'number') return steps;
+    let from = origin;
+    for (let i = 0; i < route.length; i++) {
+        const step = route[i];
+        if (!step || step.exit == null || !step.room) break;
+        const tile = quadExitTile(step.exit);
+        if (!tile) break;
+        steps[from] = {dir: step.exit, next: step.room, x: tile.x, y: tile.y};
+        from = step.room;
+    }
+    return steps;
+}
+
+// After the hop: leave the exit tile, then get off its column and at least
+// 3 inland. 0 means the tile is clear to re-form.
+function inlandOffDoor(x, y, entryDir, column) {
+    let depth = 0;
+    let inland = entryDir;
+    let along = x;
+    if (entryDir === 1) { depth = 49 - y; along = x; }
+    else if (entryDir === 5) { depth = y; along = x; }
+    else if (entryDir === 3) { depth = x; along = y; }
+    else if (entryDir === 7) { depth = 49 - x; along = y; }
+    else return 0;
+    const off = column == null ? 2 : Math.abs(along - column);
+    if (depth <= 0) return inland;
+    if (off < 2) {
+        const vertical = entryDir === 1 || entryDir === 5;
+        if (vertical) return along < 40 ? 3 : 7;
+        return along < 40 ? 5 : 1;
+    }
+    if (depth < 3) return inland;
+    return 0;
+}
+
+// A 2×2 that is still open after N ticks travels in file instead.
+function quadTravelMode(age, inShape) {
+    if (inShape) return 'pack';
+    if (age >= 15) return 'file';
+    return 'pack';
+}
+
+// Inside the target, only a retreat steps back through the exit.
+function mayLeaveTarget(inTarget, retreating) {
+    if (!inTarget) return true;
+    return !!retreating;
+}
+
 // Near-side bodies walk toward the exit. A body on the exit tile crosses.
 // A body already in the next room steps inland, then holds.
 function quadCrossMoves(members, dir) {
@@ -543,7 +603,7 @@ function quadCrossMoves(members, dir) {
         const m = list[i];
         if (!m || !m.name) continue;
         if (m.room === 'far') {
-            moves[m.name] = edgeDepth(m.x, m.y) < 2 ? 'inland' : 'hold';
+            moves[m.name] = edgeDepth(m.x, m.y) < 3 ? 'inland' : 'hold';
             continue;
         }
         const onEdge = (dir === 1 && m.y === 0) || (dir === 5 && m.y === 49)
@@ -693,6 +753,11 @@ module.exports = {
     formStep: formStep,
     edgeDepth: edgeDepth,
     quadCrossMoves: quadCrossMoves,
+    indexQuadRoute: indexQuadRoute,
+    quadExitTile: quadExitTile,
+    inlandOffDoor: inlandOffDoor,
+    quadTravelMode: quadTravelMode,
+    mayLeaveTarget: mayLeaveTarget,
     exitPlan: exitPlan,
     stepExit: stepExit,
     claimBudget: claimBudget,

@@ -1575,9 +1575,14 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   closer to the target, is dropped. `Memory._spawnWhy` records why a
   queued siege body did not spawn.   Boost stock reads `room.store` when
   storage and the terminal do not show the mineral.
-- **2026-11-14** — A committed quad at home paths to the neighbor
-  that is closer to the target. A route that walks around tower rooms
-  was the west exit. A body on that side edge steps back inside.
+- **2026-11-14** — A quad shares one `Game.map.findRoute` exit, stored
+  on the leader, so followers cannot pick a different door. After a
+  crossing the bodies step off that column and at least 3 inland before
+  they re-form. If the square is still open after 15 ticks they travel
+  in file. A body inside the target does not step back out unless it is
+  retreating, and a body more than one room behind walks that route
+  alone. A gather that has everyone in the room departs after its
+  timeout instead of waiting on range 3.
   A siege with a boost hold sorts ahead of shuttles, wallers, and
   remotes, and other spawns do not spend the energy it needs.
 
