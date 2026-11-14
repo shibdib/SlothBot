@@ -611,6 +611,113 @@ function assignmentCovers(assign, members) {
     return true;
 }
 
+function slotOnEdge(x, y) {
+    return onEdge(x, y) || onEdge(x + 1, y) || onEdge(x, y + 1) || onEdge(x + 1, y + 1);
+}
+
+// Nearest walkable 2×2 to the centroid. Ties go to the one closer to the goal.
+// A saved anchor stays put until the squad occupies it.
+function assemblyAnchor(members, goal, costAt, saved) {
+    if (saved && saved.ax != null && !slotOnEdge(saved.ax, saved.ay) && slotsOpen(saved.ax, saved.ay, costAt)) {
+        return {x: saved.ax, y: saved.ay};
+    }
+    const list = members || [];
+    let sx = 0;
+    let sy = 0;
+    for (let i = 0; i < list.length; i++) {
+        sx += list[i].x;
+        sy += list[i].y;
+    }
+    const cx = list.length ? Math.round(sx / list.length) : 25;
+    const cy = list.length ? Math.round(sy / list.length) : 25;
+    const gx = goal && goal.x != null ? goal.x : cx;
+    const gy = goal && goal.y != null ? goal.y : cy;
+    let best = null;
+    let bestCent = 999;
+    let bestGoal = 999;
+    for (let y = 1; y <= 47; y++) {
+        for (let x = 1; x <= 47; x++) {
+            if (slotOnEdge(x, y) || !slotsOpen(x, y, costAt)) continue;
+            const cent = chebyshev(x, y, cx, cy);
+            const dist = chebyshev(x, y, gx, gy);
+            if (cent < bestCent || (cent === bestCent && dist < bestGoal)) {
+                bestCent = cent;
+                bestGoal = dist;
+                best = {x: x, y: y};
+            }
+        }
+    }
+    return best || {x: cx, y: cy};
+}
+
+// Minimum total Chebyshev. Equal totals keep the lexicographically smaller slot list.
+function assignMinTotal(members, slots) {
+    const list = (members || []).slice().sort(function (a, b) {
+        if (a.name < b.name) return -1;
+        if (a.name > b.name) return 1;
+        return 0;
+    });
+    let best = null;
+    let bestCost = 1e9;
+    let bestKey = null;
+    const used = [];
+    function walk(i, cost, key) {
+        if (i === list.length) {
+            if (cost < bestCost || (cost === bestCost && (bestKey == null || key < bestKey))) {
+                bestCost = cost;
+                bestKey = key;
+                best = Object.create(null);
+                for (let k = 0; k < list.length; k++) best[list[k].name] = slots[used[k]];
+            }
+            return;
+        }
+        for (let s = 0; s < slots.length; s++) {
+            let taken = false;
+            for (let k = 0; k < i; k++) if (used[k] === s) taken = true;
+            if (taken) continue;
+            const slot = slots[s];
+            used[i] = s;
+            walk(
+                i + 1,
+                cost + chebyshev(list[i].x, list[i].y, slot.x, slot.y),
+                key + slot.x + ',' + slot.y + ';'
+            );
+        }
+    }
+    walk(0, 0, '');
+    return best || Object.create(null);
+}
+
+function assembleSquad(members, goal, costAt, saved) {
+    const anchor = assemblyAnchor(members, goal, costAt, saved);
+    const slots = slotList(anchor);
+    const assign = (saved && saved.ax === anchor.x && saved.ay === anchor.y && assignmentCovers(saved.assign, members))
+        ? saved.assign
+        : assignMinTotal(members, slots);
+    return {
+        intents: stepsToSlots(members, assign, costAt, false),
+        anchor: anchor,
+        assign: assign,
+    };
+}
+
+// One 2×2 step that gets closer to the goal. 0 when the next footprint does not fit.
+function squareStepToward(ax, ay, goal, costAt) {
+    if (!goal) return 0;
+    const now = chebyshev(ax, ay, goal.x, goal.y);
+    let best = 0;
+    let bestD = now;
+    for (let dir = 1; dir <= 8; dir++) {
+        if (!squareCanAdvance({x: ax, y: ay}, dir, costAt)) continue;
+        const dist = chebyshev(ax + DX[dir], ay + DY[dir], goal.x, goal.y);
+        if (dist < bestD) {
+            bestD = dist;
+            best = dir;
+        }
+    }
+    return best;
+}
+
 function assignSlots(members, slots, saved, anchor) {
     if (sameAnchor(saved, anchor) && assignmentCovers(saved.assign, members)) return saved.assign;
     const left = (members || []).slice();
@@ -1361,48 +1468,6 @@ function keepOffSquad(intents, members) {
     }
 }
 
-// One closing step onto open ground when a pack assignment produced none.
-function forcePackStep(intents, members, costAt) {
-    const list = members || [];
-    if (list.length < 2 || isSquare(list)) return;
-    let sx = 0;
-    let sy = 0;
-    const occ = Object.create(null);
-    for (let i = 0; i < list.length; i++) {
-        sx += list[i].x;
-        sy += list[i].y;
-        occ[list[i].x + ',' + list[i].y] = list[i].name;
-    }
-    const cx = sx / list.length;
-    const cy = sy / list.length;
-    const order = list.slice().sort(function (a, b) {
-        const da = (a.x - cx) * (a.x - cx) + (a.y - cy) * (a.y - cy);
-        const db = (b.x - cx) * (b.x - cx) + (b.y - cy) * (b.y - cy);
-        return db - da;
-    });
-    for (let i = 0; i < order.length; i++) {
-        const m = order[i];
-        const now = (m.x - cx) * (m.x - cx) + (m.y - cy) * (m.y - cy);
-        let best = 0;
-        let bestD = now;
-        for (let dir = 1; dir <= 8; dir++) {
-            const nx = m.x + DX[dir];
-            const ny = m.y + DY[dir];
-            if (nx < 1 || ny < 1 || nx > 48 || ny > 48) continue;
-            if (costAt && costAt(nx, ny) >= BLOCKED) continue;
-            if (occ[nx + ',' + ny]) continue;
-            const dist = (nx - cx) * (nx - cx) + (ny - cy) * (ny - cy);
-            if (dist < bestD) {
-                bestD = dist;
-                best = dir;
-            }
-        }
-        if (!best) continue;
-        intents[m.name] = {dir: best, source: 'reform', action: 'square'};
-        return;
-    }
-}
-
 function uniformDir(members, dir, action) {
     const intents = Object.create(null);
     for (let i = 0; i < members.length; i++) {
@@ -1643,6 +1708,10 @@ function fileIntents(members, leader, goal, costAt) {
     for (let i = 0; i < rest.length; i++) order.push(rest[i]);
     const occupied = Object.create(null);
     for (let i = 0; i < order.length; i++) occupied[order[i].x + ',' + order[i].y] = order[i].name;
+    if (found.dir) {
+        delete occupied[leader.x + ',' + leader.y];
+        occupied[(leader.x + DX[found.dir]) + ',' + (leader.y + DY[found.dir])] = leader.name;
+    }
     for (let i = 1; i < order.length; i++) {
         const body = order[i];
         const ahead = order[i - 1];
@@ -1655,8 +1724,10 @@ function fileIntents(members, leader, goal, costAt) {
             continue;
         }
         const dist = chebyshev(body.x, body.y, ahead.x, ahead.y);
+        const aheadDir = intents[ahead.name] && intents[ahead.name].dir;
         let dir = 0;
         if (dist > 1) dir = toward(body.x, body.y, ahead.x, ahead.y, costAt, false);
+        else if (dist === 1 && aheadDir) dir = toward(body.x, body.y, ahead.x, ahead.y, costAt, false);
         if (dir && !landingFree(body.x, body.y, dir, body.name, occupied)) dir = 0;
         intents[body.name] = {dir: dir, source: dir ? 'file' : 'hold'};
         if (dir) {
@@ -2040,27 +2111,21 @@ function plan(input) {
             if (sameRoom[i].x < minX) minX = sameRoom[i].x;
             if (sameRoom[i].y < minY) minY = sameRoom[i].y;
         }
-        const fitted = searchPath(
-            {x: minX, y: minY}, goal, costAt,
-            [[0, 0], [1, 0], [0, 1], [1, 1]],
-            goal.range || 0, 2000
-        );
         let nearest = 99;
         for (let i = 0; i < sameRoom.length; i++) {
             const d = chebyshev(sameRoom[i].x, sameRoom[i].y, goal.x, goal.y);
             if (d < nearest) nearest = d;
         }
         const inRange = nearest <= (goal.range || 0);
-        // Only a path that reaches the goal moves the square. A closer tile
-        // on this side of a gap is not that path: file through the gap.
-        const together = !inRange && !fitted.incomplete && squareCanAdvance({x: minX, y: minY}, fitted.dir, costAt) ? fitted.dir : 0;
+        // Stay a square while the next step fits. File only when it does not.
+        const together = !inRange ? squareStepToward(minX, minY, goal, costAt) : 0;
         if (together) {
             for (let i = 0; i < sameRoom.length; i++) {
                 intents[sameRoom[i].name] = {dir: together, source: 'pack', action: 'square'};
             }
             source = 'pack';
             shape = 'pack';
-        } else if (inRange && !fitted.incomplete) {
+        } else if (inRange) {
             for (let i = 0; i < sameRoom.length; i++) {
                 intents[sameRoom[i].name] = {dir: 0, source: 'hold', action: 'hold'};
             }
@@ -2068,14 +2133,14 @@ function plan(input) {
         } else {
             choke = true;
             shape = 'file';
-            routeBlocked = !!fitted.incomplete;
+            routeBlocked = true;
             const filed = fileIntents(sameRoom, leader, goal, costAt);
             intents = filed.intents;
             incomplete = filed.incomplete;
             source = 'file';
         }
     } else if (!stayFile && !duo && !square && !gap && !nearLeave && !split && sameRoom.length === 4) {
-        const packed = squareInland(sameRoom, costAt, 2, sq.reform);
+        const packed = assembleSquad(sameRoom, goal, costAt, sq.reform);
         reformSave = {ax: packed.anchor.x, ay: packed.anchor.y, assign: packed.assign};
         intents = packed.intents;
         let moving = false;
@@ -2184,8 +2249,8 @@ function plan(input) {
         reformSave = null;
         nudgeBehind(intents, members, costAt, gap, goal);
         holdOffEdge(intents, members);
-    } else if (sq.gapped && !square && sameRoom.length === 4 && !split) {
-        const packed = squareInland(sameRoom, costAt, 2, null);
+    } else if ((sq.gapped || (sq.needFile && routeOpen)) && !square && sameRoom.length === 4 && !split && !gap) {
+        const packed = assembleSquad(sameRoom, goal, costAt, sq.reform);
         reformSave = {ax: packed.anchor.x, ay: packed.anchor.y, assign: packed.assign};
         intents = packed.intents;
         source = 'reform';
@@ -2252,15 +2317,14 @@ function plan(input) {
     if (square && squaredOff && (phase.phase === 'reform' || phase.phase === 'regroup')) {
         phase.why = phase.phase === 'regroup' ? 'staging' : phase.why;
     }
-    // An unformed squad packs toward a 2×2. A finished path to some other
-    // tile must not leave every body on hold.
-    if (!split && sameRoom.length === 4 && !isSquare(sameRoom) && (!cross || cross.done)) {
-        let anyStep = false;
-        for (let i = 0; i < sameRoom.length; i++) {
-            const intent = intents[sameRoom[i].name];
-            if (intent && intent.dir) anyStep = true;
-        }
-        if (!anyStep) forcePackStep(intents, sameRoom, costAt);
+    // Unformed and not in a choke or a doorway: every body paths to one fixed 2×2.
+    if (!split && !gap && !stayFile && !choke && !nearLeave && sameRoom.length === 4 && !isSquare(sameRoom) && (!cross || cross.done)) {
+        const packed = assembleSquad(sameRoom, goal, costAt, reformSave || sq.reform);
+        reformSave = {ax: packed.anchor.x, ay: packed.anchor.y, assign: packed.assign};
+        intents = packed.intents;
+        source = 'reform';
+        shape = 'pack';
+        choke = false;
     }
 
     const fitting = !choke && shape === 'pack';

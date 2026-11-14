@@ -92,8 +92,8 @@ function testChokeDowngrade() {
         costAt: cost,
         facing: 0,
     });
-    assert(first.shape === 'file' && first.intents.L && first.intents.L.dir,
-        'a goal beyond a 1-wide gap files and the lead steps, got ' + first.shape + ' ' + JSON.stringify(first.intents.L));
+    assert(first.shape === 'pack' && first.intents.L && first.intents.L.dir === 1,
+        'a square steps toward a gap while the next footprint fits, got ' + first.shape + ' ' + JSON.stringify(first.intents.L));
     const against = [
         {name: 'L', x: 25, y: 16, room: 'W0N3', leader: true},
         {name: 'a', x: 26, y: 16, room: 'W0N3'},
@@ -1810,18 +1810,74 @@ function testRunLayouts() {
     const packRole = {creep: loosePack[0], squadForWave: function () { return loosePack; }, isSquadCommitted: function () { return true; }};
     let packed = false;
     let packHeld = 0;
-    for (let t = 0; t < 12 && !packed; t++) {
+    let reversed = false;
+    const snaps = [];
+    for (let t = 0; t < 8 && !packed; t++) {
         let dirs = 0;
         runTick(packRole, loosePack);
         for (let i = 0; i < loosePack.length; i++) if (loosePack[i]._dir) dirs++;
+        const snap = loosePack.map(function (c) { return c.pos.x + ',' + c.pos.y; });
+        if (snaps.length >= 1) {
+            const prev = snaps[snaps.length - 1];
+            const back = snaps.length >= 2 ? snaps[snaps.length - 2] : null;
+            let flipped = 0;
+            let held = 0;
+            for (let i = 0; i < snap.length; i++) {
+                if (back && snap[i] === back[i] && snap[i] !== prev[i]) flipped++;
+                if (snap[i] === prev[i]) held++;
+            }
+            if (flipped && held >= 3) reversed = true;
+        }
+        snaps.push(snap);
         if (!dirs) packHeld++;
         packed = engine.isSquare(loosePack.map(function (c) {
             return {name: c.name, x: c.pos.x, y: c.pos.y, room: c.pos.roomName};
         }));
     }
+    assert(!reversed, 'assembly does not reverse a straggler');
     assert(packHeld === 0, 'an unformed squad does not sit on hold, held ' + packHeld);
     assert(packed, 'an unformed squad packs into a 2x2, ' + loosePack.map(function (c) {
         return c.pos.x + ',' + c.pos.y;
+    }).join(' '));
+
+    const loosePack10 = [
+        make({name: 'B0', x: 25, y: 5, room: 'W0N1', leader: true, dest: 'W0N2'}),
+        make({name: 'B1', x: 26, y: 5, room: 'W0N1', dest: 'W0N2'}),
+        make({name: 'B2', x: 25, y: 6, room: 'W0N1', dest: 'W0N2'}),
+        make({name: 'B3', x: 27, y: 7, room: 'W0N1', dest: 'W0N2'}),
+    ];
+    const packRole10 = {creep: loosePack10[0], squadForWave: function () { return loosePack10; }, isSquadCommitted: function () { return true; }};
+    let packed10 = false;
+    for (let t = 0; t < 8 && !packed10; t++) {
+        runTick(packRole10, loosePack10);
+        packed10 = engine.isSquare(loosePack10.map(function (c) {
+            return {name: c.name, x: c.pos.x, y: c.pos.y, room: c.pos.roomName};
+        }));
+    }
+    assert(packed10, 'reform seed 10 packs into a 2x2, ' + loosePack10.map(function (c) {
+        return c.pos.x + ',' + c.pos.y;
+    }).join(' '));
+
+    boot(function (x, y) {
+        if (y === 49 && (x < 23 || x > 25)) return 1;
+        return 0;
+    });
+    const retreatLoose = [
+        make({name: 'R0', x: 22, y: 44, room: 'W0N2', leader: true, dest: 'W0N2', retreating: true, colony: 'W0N1', misc: {stagingRoom: 'W0N1'}}),
+        make({name: 'R1', x: 23, y: 44, room: 'W0N2', dest: 'W0N2', retreating: true}),
+        make({name: 'R2', x: 22, y: 45, room: 'W0N2', dest: 'W0N2', retreating: true}),
+        make({name: 'R3', x: 24, y: 46, room: 'W0N2', dest: 'W0N2', retreating: true}),
+    ];
+    const retreatLooseRole = {creep: retreatLoose[0], squadForWave: function () { return retreatLoose; }, isSquadCommitted: function () { return true; }};
+    let retreatSquare = false;
+    for (let t = 0; t < 8 && !retreatSquare; t++) {
+        runTick(retreatLooseRole, retreatLoose);
+        retreatSquare = engine.isSquare(retreatLoose.map(function (c) {
+            return {name: c.name, x: c.pos.x, y: c.pos.y, room: c.pos.roomName};
+        }));
+    }
+    assert(retreatSquare, 'an unformed retreat packs before the exit, ' + retreatLoose.map(function (c) {
+        return c.pos.roomName + ':' + c.pos.x + ',' + c.pos.y;
     }).join(' '));
 
     boot(function (x, y) { return y === 15 && x !== 25 ? 1 : 0; });
@@ -1834,15 +1890,28 @@ function testRunLayouts() {
     const chokeRole = {creep: choke[0], squadForWave: function () { return choke; }, isSquadCommitted: function () { return true; }};
     let held = 0;
     let through = false;
-    for (let t = 0; t < 20; t++) {
+    let reformed = false;
+    let brokeEarly = false;
+    for (let t = 0; t < 24; t++) {
+        const before = choke.map(function (c) { return {x: c.pos.x, y: c.pos.y, room: c.pos.roomName, name: c.name}; });
+        const wasSquare = engine.isSquare(before);
         let dirs = 0;
         for (let i = 0; i < choke.length; i++) choke[i]._dir = 0;
         runTick(chokeRole, choke);
         for (let i = 0; i < choke.length; i++) if (choke[i]._dir) dirs++;
         if (!dirs) held++;
-        if (choke.some(function (c) { return c.pos.y < 15; })) through = true;
+        const minY = Math.min.apply(null, before.map(function (c) { return c.y; }));
+        if (wasSquare && minY > 16 && !engine.isSquare(choke.map(function (c) {
+            return {name: c.name, x: c.pos.x, y: c.pos.y, room: c.pos.roomName};
+        }))) brokeEarly = true;
+        if (choke.every(function (c) { return c.pos.y < 15; })) through = true;
+        if (through && engine.isSquare(choke.map(function (c) {
+            return {name: c.name, x: c.pos.x, y: c.pos.y, room: c.pos.roomName};
+        }))) reformed = true;
     }
-    assert(through, 'the lead files through the 1-wide gap, ' + choke.map(function (c) { return c.pos.x + ',' + c.pos.y; }).join(' '));
+    assert(!brokeEarly, 'the square stays a 2x2 until the gap is the next step');
+    assert(through, 'the squad files through the 1-wide gap, ' + choke.map(function (c) { return c.pos.x + ',' + c.pos.y; }).join(' '));
+    assert(reformed, 'after the choke the squad assembles into a 2x2');
     assert(held < 8, 'the square does not sit beside the gap, held ticks ' + held);
 
     boot(function (x, y) {
