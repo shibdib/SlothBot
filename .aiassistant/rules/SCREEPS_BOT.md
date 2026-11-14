@@ -1513,6 +1513,11 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   hauler priority, ahead of the wave. Squad members boost as soon as
   they are alive. One move per tick, to the ready lab or else the next
   claim. Waiting on an unready lab logs every 25 ticks.
+- **2026-11-14** — A squad commits when every member's hasBoosted covers
+  its plan. Satisfied pins are cleared, and a mate is judged from
+  memory rather than a leftover neededBoosts record. The 300-tick stall
+  does not recycle a finished wave. A stall recycle names the member
+  and the missing compound, and leaves the other bodies' waitFor alone.
 
 ---
 

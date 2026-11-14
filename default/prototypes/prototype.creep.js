@@ -2298,14 +2298,20 @@ function requiredSiegeDone(creep) {
     return true;
 }
 
+function creepPartCounts(c) {
+    const counts = {};
+    const body = c && c.body;
+    if (!body) return null;
+    for (let i = 0; i < body.length; i++) {
+        const part = body[i] && (body[i].type || body[i]);
+        if (part) counts[part] = (counts[part] || 0) + 1;
+    }
+    return counts;
+}
+
 function creepHasRequiredSiegeBoosts(c) {
     if (!c || !c.memory) return false;
-    const nb = c.memory.neededBoosts;
-    if (!nb) return true;
-    if (nb.boost && !isOptionalSiegeBoost(nb.boostPart) && !boostPartCovered(c, nb.boostPart, nb.boost)) return false;
-    if (nb.toughBoost && !boostPartCovered(c, TOUGH, nb.toughBoost)) return false;
-    if (!creepHasPinnedMoveBoost(c)) return false;
-    return true;
+    return require('module.boostClaim').boostComplete(c.memory, creepPartCounts(c));
 }
 
 function waitForMayFinishBoosting(creep) {

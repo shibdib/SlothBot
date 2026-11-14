@@ -624,6 +624,95 @@ function boostMoveTarget(view) {
     return next;
 }
 
+function pinCovered(mem, resource) {
+    if (!resource) return true;
+    const has = mem && mem.hasBoosted;
+    return !!(has && has.indexOf(resource) >= 0);
+}
+
+function partCount(counts, part) {
+    if (!counts || !part) return -1;
+    return counts[part] || 0;
+}
+
+// Pins for parts this body does not carry are not its plan. A resource
+// already in hasBoosted is done. optionalBoostReleased closes pinned MOVE.
+function boostGaps(mem, counts) {
+    const missing = [];
+    if (!mem) return missing;
+    const nb = mem.neededBoosts;
+    const demoted = (mem.misc && mem.misc.demotedBoosts) || [];
+    const skip = (part) => {
+        if (!part) return false;
+        if (demoted.indexOf(part) >= 0) return true;
+        const n = partCount(counts, part);
+        return n === 0;
+    };
+    if (nb) {
+        if (nb.boost && nb.boostPart !== 'ranged_attack' && nb.boostPart !== 'move' && nb.boostPart !== 'attack'
+            && !skip(nb.boostPart) && !pinCovered(mem, nb.boost)) {
+            missing.push(nb.boost);
+        }
+        if (nb.toughBoost && !skip('tough') && !pinCovered(mem, nb.toughBoost)) missing.push(nb.toughBoost);
+        if (nb.moveBoost && !mem.optionalBoostReleased && !skip('move') && !pinCovered(mem, nb.moveBoost)) {
+            missing.push(nb.moveBoost);
+        }
+    }
+    const req = mem.boosts && mem.boosts.requestedBoosts;
+    if (req) {
+        for (const key in req) {
+            const row = req[key];
+            const compound = (row && row.boost) || key;
+            const part = row && row.type;
+            if (part === 'ranged_attack' || part === 'move' || part === 'attack') continue;
+            if (skip(part)) continue;
+            if (!pinCovered(mem, compound) && missing.indexOf(compound) < 0) missing.push(compound);
+        }
+    }
+    return missing;
+}
+
+// One answer for this creep and for a mate read on another tick.
+// Satisfied pins are dropped so a leftover neededBoosts record cannot
+// keep a finished body looking incomplete.
+function reconcileBoosts(mem, counts) {
+    if (!mem || !mem.neededBoosts) return;
+    const nb = mem.neededBoosts;
+    const has = mem.hasBoosted || [];
+    const gone = (part) => partCount(counts, part) === 0;
+    if (nb.boost && (has.indexOf(nb.boost) >= 0 || gone(nb.boostPart))) {
+        delete nb.boost;
+        delete nb.boostPart;
+        delete nb.boostTier;
+        delete nb.amount;
+    }
+    if (nb.toughBoost && (has.indexOf(nb.toughBoost) >= 0 || gone('tough'))) {
+        delete nb.toughBoost;
+        delete nb.toughCount;
+    }
+    if (nb.moveBoost && (has.indexOf(nb.moveBoost) >= 0 || mem.optionalBoostReleased || gone('move'))) {
+        delete nb.moveBoost;
+        delete nb.moveFactor;
+    }
+    if (!nb.boost && !nb.toughBoost && !nb.moveBoost) mem.neededBoosts = undefined;
+}
+
+function boostComplete(mem, counts) {
+    if (!mem) return false;
+    reconcileBoosts(mem, counts);
+    return boostGaps(mem, counts).length === 0;
+}
+
+// complete + the wave is fully spawned + paired → commit now.
+// The 300-tick stall is only for a member that is actually missing a compound.
+function formCommit(view) {
+    const v = view || {};
+    if (v.complete && v.live >= (v.waitFor || 0) && v.paired && !v.tierBlocked && !v.survivalFail) return 'commit';
+    if (v.ttlFailed) return 'recycle';
+    if (!v.complete && v.stalled && v.stallAction === 'recycle') return 'recycle';
+    return 'wait';
+}
+
 function boostStillOpen(mem) {
     if (!mem || !mem.boosts || !mem.boosts.requestedBoosts) return false;
     const has = mem.hasBoosted || [];
@@ -694,6 +783,10 @@ module.exports = {
     shouldWalkToLab,
     abortFormingTarget,
     boostStillOpen,
+    boostGaps,
+    boostComplete,
+    reconcileBoosts,
+    formCommit,
     claimRejectsResource,
     boostMoveTarget,
     countsAsForming,

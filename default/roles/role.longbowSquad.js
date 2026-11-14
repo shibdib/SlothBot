@@ -2048,16 +2048,44 @@ class RoleLongbowSquad {
         return true;
     }
 
+    partCounts(c) {
+        const counts = {};
+        const body = c && c.body;
+        if (!body) return null;
+        for (let i = 0; i < body.length; i++) {
+            const part = body[i] && (body[i].type || body[i]);
+            if (part) counts[part] = (counts[part] || 0) + 1;
+        }
+        return counts;
+    }
+
+    // Memory only. A mate read on this tick may not carry the prototype
+    // methods, and a leftover neededBoosts pin is not "still missing".
     memberHasRequiredSiegeBoosts(c) {
-        if (c && c.hasRequiredSiegeBoosts) return c.hasRequiredSiegeBoosts();
         if (!c || !c.memory) return false;
-        return !c.memory.neededBoosts;
+        return require('module.boostClaim').boostComplete(c.memory, this.partCounts(c));
     }
 
     memberHasPinnedMoveBoost(c) {
-        if (c && c.hasPinnedMoveBoost) return c.hasPinnedMoveBoost();
-        const nb = c && c.memory && c.memory.neededBoosts;
-        return !nb || !nb.moveBoost;
+        if (!c || !c.memory) return false;
+        if (c.memory.optionalBoostReleased) return true;
+        const nb = c.memory.neededBoosts;
+        if (!nb || !nb.moveBoost) return true;
+        const gaps = require('module.boostClaim').boostGaps(c.memory, this.partCounts(c));
+        return gaps.indexOf(nb.moveBoost) < 0;
+    }
+
+    waveBoostReport(creep) {
+        const wave = this.squadForWave(creep);
+        const gaps = [];
+        for (let i = 0; i < wave.length; i++) {
+            const member = wave[i];
+            if (!member || !member.memory) continue;
+            const missing = require('module.boostClaim').boostGaps(member.memory, this.partCounts(member));
+            if (missing.length) gaps.push({name: member.name, compounds: missing});
+            else require('module.boostClaim').boostComplete(member.memory, this.partCounts(member));
+        }
+        return {complete: gaps.length === 0 && wave.length > 0, gaps: gaps};
     }
 
     waveHasPinnedMoveBoost(creep, squad) {
@@ -2585,12 +2613,35 @@ class RoleLongbowSquad {
         this.offerReuseWave(creep);
     }
 
-    recycleForming(creep) {
+    recycleForming(creep, gaps) {
         const dest = creep.memory && creep.memory.destination;
-        if (typeof log !== 'undefined' && log.a) {
-            log.a(`Recycling forming wave in ${roomLink(dest)} — boost stall.`, 'OPERATIONS:');
+        const list = gaps || [];
+        let detail = gaps ? 'not paired' : 'form aborted';
+        if (list.length) {
+            const bits = [];
+            for (let i = 0; i < list.length; i++) {
+                const row = list[i];
+                bits.push((row.name || '?') + ' missing ' + (row.compounds || []).join('+'));
+            }
+            detail = bits.join(', ');
         }
-        this.recycleWave(creep);
+        if (typeof log !== 'undefined' && log.a) {
+            log.a(`Recycling forming wave in ${roomLink(dest)} — ${detail}.`, 'OPERATIONS:');
+        }
+        if (!list.length) {
+            this.recycleWave(creep);
+            return;
+        }
+        const stuck = Object.create(null);
+        for (let i = 0; i < list.length; i++) if (list[i].name) stuck[list[i].name] = 1;
+        const wave = this.sameWaveLive(creep);
+        const members = wave && wave.length ? wave : [creep];
+        for (let i = 0; i < members.length; i++) {
+            const c = members[i];
+            if (!c || !stuck[c.name]) continue;
+            if (idleMilitary.park(c)) continue;
+            if (c.recycleCreep) c.recycleCreep();
+        }
     }
 
     // The siege is gone. An incomplete wave must not park and renew.
@@ -2667,24 +2718,19 @@ class RoleLongbowSquad {
         // Followers stay put; only the leader commits the wave.
         if (!creep.memory.leader) return true;
 
-        const siegeOp = creep.memory.operation === 'roomDenial' || creep.memory.operation === 'stronghold';
         const paired = !this.needsAdjacentHealer(creep) || this.weaponsBesideHealer(creep);
-        const requiredReady = (!siegeOp || this.waveHasRequiredSiegeBoosts(creep))
-            && this.waveHasPinnedMoveBoost(creep) && paired;
+        const report = this.waveBoostReport(creep);
+        const waitFor = (creep.memory.misc && creep.memory.misc.waitFor) || mates.length;
         const ttlFailed = (creep.ticksToLive || Infinity) < FORMING_ABANDON_TTL;
+        const decision = require('module.boostClaim').formCommit({
+            complete: report.complete,
+            live: mates.length,
+            waitFor: waitFor,
+            paired: paired,
+            ttlFailed: false,
+        });
 
-        if (!requiredReady) {
-            // A reserved lab is not a stall recycle. The leader was marked
-            // recycling while XZH2O was still claimed, and that dropped the
-            // unassign guard.
-            if (!ttlFailed && this.creepBoostOpen(creep)) return true;
-            if (ttlFailed || !this.holdBoostStall(creep)) {
-                this.recycleForming(creep);
-            }
-            return true;
-        }
-
-        if (this.waveBoosted(creep) || this.waveBoostStalled(creep) || ttlFailed) {
+        if (decision === 'commit') {
             if (this.firstWaveTierBlocked(creep)) {
                 if (ttlFailed || this.waveBoostStalled(creep)) {
                     this.recycleWave(creep);
@@ -2706,6 +2752,11 @@ class RoleLongbowSquad {
             }
             this.commitSquad(creep);
             return false;
+        }
+        if (!ttlFailed && this.creepBoostOpen(creep)) return true;
+        if (ttlFailed || !this.holdBoostStall(creep)) {
+            this.recycleForming(creep, report.gaps);
+            return true;
         }
         if (!creep.memory.boosts && !creep.memory.boostAttempt && !creep.memory.hasBoosted
             && !this.pendingBoostWalk(creep)) {

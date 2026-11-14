@@ -540,6 +540,7 @@ testWaveSlotOrder();
 testReservedLabFillsAndApplies();
 testFormingGuardKeepsRecycling();
 testPrefilledWaveAssignment();
+testBoostedWaveCommits();
 
 function testTwoCreepsShareLab() {
     const mem = {
@@ -891,6 +892,53 @@ function testPrefilledWaveAssignment() {
                 member.name + ' missing ' + member.need[b] + ' after ' + N + ' ticks, has ' + got[member.name].join(','));
         }
     }
+}
+
+function boosted(name, has, pins, counts) {
+    return {
+        name: name,
+        memory: {
+            neededBoosts: Object.assign({}, pins),
+            hasBoosted: has.slice(),
+            optionalBoostReleased: 0,
+        },
+        counts: counts,
+    };
+}
+
+// A finished body is complete from memory alone, including a mate that has
+// no prototype methods. The wave commits on the tick the last boost lands.
+function testBoostedWaveCommits() {
+    const pins = {boost: 'XLHO2', boostPart: 'heal', toughBoost: 'XGHO2', moveBoost: 'XZHO2'};
+    const healer = boosted('h', ['XLHO2', 'XGHO2', 'XZHO2'], pins, {heal: 32, tough: 8, move: 10});
+    const weaponPins = {boost: 'XLHO2', boostPart: 'heal', toughBoost: 'XGHO2', moveBoost: 'XZHO2'};
+    const weapon = boosted('w', ['XGHO2', 'XZHO2', 'XZH2O'], weaponPins, {work: 32, tough: 8, move: 10});
+    assert(claims.boostComplete(healer.memory, healer.counts) === true, 'a boosted healer is complete');
+    assert(!healer.memory.neededBoosts, 'satisfied pins are cleared on the healer');
+    assert(claims.boostComplete(weapon.memory, weapon.counts) === true,
+        'a dismantler is complete even with a leftover heal pin');
+    assert(!weapon.memory.neededBoosts, 'the heal pin is dropped because this body has no heal parts');
+    const mate = {
+        neededBoosts: {boost: 'XLHO2', boostPart: 'heal', toughBoost: 'XGHO2', moveBoost: 'XZHO2'},
+        hasBoosted: ['XLHO2', 'XGHO2', 'XZHO2'],
+    };
+    assert(claims.boostGaps(mate, {heal: 10, tough: 6, move: 10}).length === 0,
+        'a mate read from another creep\'s memory is complete without prototype methods');
+    assert(claims.formCommit({complete: true, live: 2, waitFor: 2, paired: true, stalled: true}) === 'commit',
+        'a fully boosted 1+1 commits even if the stall clock already fired');
+    assert(claims.formCommit({complete: true, live: 4, waitFor: 4, paired: true, stalled: false}) === 'commit',
+        'a fully boosted 2+2 commits on the tick the last boost lands');
+    const stuck = {neededBoosts: {toughBoost: 'XGHO2', moveBoost: 'XZHO2'}, hasBoosted: ['XZHO2']};
+    const gaps = claims.boostGaps(stuck, {tough: 8, move: 10});
+    assert(gaps.indexOf('XGHO2') >= 0 && gaps.indexOf('XZHO2') < 0,
+        'the stall names the missing compound only, got ' + gaps.join(','));
+    assert(claims.formCommit({
+        complete: false, live: 2, waitFor: 2, paired: true, stalled: true, stallAction: 'recycle',
+    }) === 'recycle', 'a wave that is actually short still recycles');
+    const solo = {neededBoosts: {boost: 'XLHO2', boostPart: 'heal', moveBoost: 'XZHO2'}, hasBoosted: []};
+    assert(claims.boostComplete(solo, {heal: 10, move: 10}) === false, 'a solo that has not boosted is not complete');
+    solo.hasBoosted = ['XLHO2', 'XZHO2'];
+    assert(claims.boostComplete(solo, {heal: 10, move: 10}) === true, 'a solo is complete once its pins are in hasBoosted');
 }
 
 if (failed) {
