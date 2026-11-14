@@ -842,13 +842,6 @@ function pickSpawnFillTarget(creep) {
     return closest;
 }
 
-function shouldInterruptForSpawnFill(creep, room) {
-    if (hasLiveHauler(room)) return false;
-    if (!creep.store.getUsedCapacity(RESOURCE_ENERGY)) return false;
-    if (!spawnEnergyNeedsFill(room, droneRoomFlags(room).hasBuilderWork)) return false;
-    const task = creep.memory.task;
-    return task === 'build' || task === 'repair' || task === 'upgrade' || task === 'waller';
-}
 
 const RCL1_PRAISE_DRONES = 3;
 

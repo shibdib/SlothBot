@@ -52,17 +52,12 @@ const {isOptionalSiegeBoost} = require('bodySiegeBoosts');
 const {hasLiveHubManager, haulerEnergyStructures, stepExtensionFill} = require('spawnHub');
 const {noteIdle, expireIdle, clearIdle, noteRecycling} = require('idleReuse');
 
-const exitTileCache = {};
 
 function factoryUnpackingEnergy(room) {
     const factory = room.factory;
     return factory && (factory.memory.producing === RESOURCE_ENERGY || !factory.memory.producing) && factory.store[RESOURCE_ENERGY] > 0;
 }
 
-function getRoomExits(room) {
-    if (!exitTileCache[room.name]) exitTileCache[room.name] = room.find(FIND_EXIT);
-    return exitTileCache[room.name];
-}
 
 const REMOTE_REPAIRABLE = new Set([STRUCTURE_ROAD, STRUCTURE_CONTAINER, STRUCTURE_WALL, STRUCTURE_RAMPART]);
 const NO_REMOTE_HAULER_PICKUP = new Set(['hauler', 'shuttle', 'remoteHauler', 'upgrader']);
@@ -895,12 +890,6 @@ Creep.prototype.hasActiveBodyparts = function (type) {
     return found;
 };
 
-Creep.prototype.wrongRoom = function () {
-    if (this.pos.roomName !== this.memory.colony) {
-        this.shibMove(new RoomPosition(25, 25, this.memory.colony), {range: 23});
-        return true;
-    }
-};
 
 Creep.prototype.findSource = function (ignoreOthers = false) {
     if (!this.memory.other) this.memory.other = {};
@@ -1012,17 +1001,6 @@ Creep.prototype.skImminentLair = function (pos, range) {
     return undefined;
 };
 
-Creep.prototype.opportunisticRepair = function () {
-    if (!this.hasActiveBodyparts(WORK) || !this.store[RESOURCE_ENERGY]) return false;
-    try {
-        const structure = this.pos.checkForAllStructure(true);
-        if (structure && structure.hits < structure.hitsMax) {
-            this.say("Repairman!", true);
-            this.repair(structure);
-        }
-    } catch (e) {
-    }
-};
 
 let hungryFillTick = -1;
 const hungryFillCache = {};

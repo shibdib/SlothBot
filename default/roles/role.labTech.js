@@ -1197,31 +1197,6 @@ class RoleLabTech {
         return false;
     }
 
-    findOutputEnergyTask(labs) {
-        const energySupplier = this.pickBestSupplier(RESOURCE_ENERGY);
-        if (!energySupplier) return null;
-        let outputLab = null;
-        let lowestEnergy = Infinity;
-        for (let i = 0; i < labs.length; i++) {
-            const s = labs[i];
-            if (!this.outputLabNeedsEnergy(s)) continue;
-            const have = s.store[RESOURCE_ENERGY] || 0;
-            if (have < lowestEnergy) {
-                lowestEnergy = have;
-                outputLab = s;
-            }
-        }
-        if (!outputLab) return null;
-        return {
-            withdrawTarget: energySupplier.id,
-            deliveryTarget: outputLab.id,
-            resource: RESOURCE_ENERGY,
-            amount: Math.min(
-                outputLab.store.getFreeCapacity(RESOURCE_ENERGY),
-                energySupplier.store[RESOURCE_ENERGY]
-            )
-        };
-    }
 
     makeHubFillTask(labStructMem, hubNeed) {
         if (!hubNeed || !hubNeed.length) return null;

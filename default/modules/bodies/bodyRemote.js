@@ -226,13 +226,6 @@ const builders = {
         return {work, carry, halfMove};
     },
 
-    SKMineral(gen) {
-        let work = Math.floor((gen.energyAmount * 0.35) / BODYPART_COST[WORK]) || 1;
-        work = Math.min(work, 15);
-        let carry = Math.floor((gen.energyAmount * 0.15) / BODYPART_COST[CARRY]) || 1;
-        carry = Math.min(carry, 10);
-        return {work, carry};
-    },
 
     commodityMiner(gen) {
         let work = Math.floor((gen.energyAmount * 0.35) / BODYPART_COST[WORK]) || 1;

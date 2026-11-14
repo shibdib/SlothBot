@@ -516,17 +516,6 @@ function contextBits() {
     return `r${rooms} c${creepCount()} b${Game.cpu.bucket}`;
 }
 
-function profilerDump(maxLen) {
-    try {
-        if (!Memory.profiler || !Memory.profiler.enabledTick) return '';
-        const text = profiler.output(maxLen);
-        if (!text || text === 'Profiler not active.') return '';
-        if (text.indexOf('Avg: 0.00') !== -1 && text.indexOf('Total: 0.00') !== -1) return '';
-        return text;
-    } catch (e) {
-        return '';
-    }
-}
 
 function armProfiler(ticks) {
     if (typeof Game === 'undefined' || !Game.profiler || !Game.profiler.email) return false;

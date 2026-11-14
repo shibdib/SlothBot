@@ -2946,13 +2946,6 @@ class RoleLongbowSquad {
         return false;
     }
 
-    squadOnAnyExit(creep) {
-        const members = this.squadForWave(creep);
-        for (let i = 0; i < members.length; i++) {
-            if (members[i] && this.onRoomExitTile(members[i].pos)) return true;
-        }
-        return false;
-    }
 
     // Packed dest hop / inward slide. shibSquadStep refuses the step when the
     // next footprint does not fit, which is how we occupy "as much as fits":

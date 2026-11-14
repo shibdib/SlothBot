@@ -1806,21 +1806,6 @@ function countRemoteBuilderClaims(colony, excludeCreepName) {
     return claims;
 }
 
-function roomNeedsBuildWorkByName(roomName, colony) {
-    const vis = Game.rooms[roomName];
-    if (vis && roomHasUnbuiltSourcePad(vis)) return true;
-    if (!roomNeedsRoadWorkByName(roomName, colony)) return false;
-    const room = vis;
-    if (!room) {
-        const intel = INTEL[roomName];
-        return !!(intel && !intel.roadsBuilt);
-    }
-    const context = isColonyRoadRoom(roomName, colony);
-    if (!context) return false;
-    if (countRoadConstructionSites(room) > 0) return true;
-    const plan = getRemoteRoadPlan(room, colony, context);
-    return !!(plan.missing && plan.missing.length);
-}
 
 // Build vs repair from intel/sites/pads. getColonyRoadWorkRooms already
 // PathFinder'd unfinished rooms; re-calling getRemoteRoadPlan here used to
