@@ -1579,6 +1579,12 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   rings on `Memory._dbg` (`squad`, `move`, `spawn`, `boost`,
   `combat`, `errors`) through `dbg(channel, obj)`. The flag is off
   unless set, and a call then writes nothing.
+- **2026-11-14** — Home departure follows the path to the shared
+  exit. A raw step north is not issued onto a structure, a wall, or a
+  stationary creep. In the home file, every body targets that exit.
+  `Memory._dbg.move` records whether the position changed and what
+  was on a direction tile, and a stationary siege creep is logged
+  every 10th tick.
 - **2026-11-14** — Home movement is the 245c path again. After that
   path runs, a committed quad with every body still in the home room
   steps toward the shared exit, and that step is the last move of the

@@ -251,21 +251,40 @@ function testWestEdge() {
 
 function testHomeExitLast() {
     const exit = {x: 25, y: 0};
-    const pos = {x: 19, y: 32};
+    const pos = {x: 20, y: 32};
+    const blocks = [{x: 20, y: 31, kind: 'structure'}];
+    const into = shape.homeExitStep(pos, exit, [{x: 20, y: 31}], blocks);
+    assert(into === null, 'homeExit does not step into the structure north of the leader');
+    const around = [{x: 21, y: 31}];
+    const step = shape.homeExitStep(pos, exit, around, blocks);
+    assert(step && step.dir === 2 && step.x === 21 && step.y === 31,
+        'the complete path steps around the structure, got ' + JSON.stringify(step));
+    const before = Math.max(Math.abs(pos.x - exit.x), Math.abs(pos.y - exit.y));
+    const after = Math.max(Math.abs(step.x - exit.x), Math.abs(step.y - exit.y));
+    assert(after < before, 'that step is closer to the shared exit');
     const prior = [
-        {path: 'gatherBeforeDepart', via: 'shibMove', x: 19, y: 34, rc: 0, fat: 0},
-        {path: 'getInPosition', via: 'shibMove', x: 20, y: 35, rc: 0, fat: 0},
+        {path: 'shibMove', via: 'shibMove', x: 25, y: 0, rc: 0, fat: 0},
     ];
     const moves = shape.sealHomeMoves(prior, {
-        committed: true, allHome: true, pos: pos, exit: exit, fatigue: 0,
+        committed: true, allHome: true, pos: pos, exit: exit, path: around, blocks: blocks,
     });
     const last = moves[moves.length - 1];
-    assert(last.path === 'homeExit', 'committed and all home: the exit step is last, got ' + last.path);
-    assert(last.dir === 1 && last.x === 25 && last.y === 0, 'that step aims north at the shared exit, got ' + last.dir);
-    assert(moves[0].path === 'gatherBeforeDepart' && moves[1].path === 'getInPosition',
-        'gather and formation still issue their moves first');
-    const held = shape.sealHomeMoves(prior, {committed: true, allHome: false, pos: pos, exit: exit});
-    assert(held[held.length - 1].path === 'getInPosition', 'not all home leaves the formation move last');
+    assert(last.path === 'homeExit' && last.dir === 2 && last.x === 21 && last.y === 31,
+        'the last move is the open path tile, got ' + JSON.stringify(last));
+    const stuck = shape.sealHomeMoves(prior, {
+        committed: true, allHome: true, pos: pos, exit: exit, path: [{x: 20, y: 31}], blocks: blocks,
+    });
+    assert(stuck.length === 1 && stuck[0].path === 'shibMove', 'a blocked direction is not issued');
+    const targets = shape.fileHomeTargets([
+        {name: 'L', x: 20, y: 32},
+        {name: 'a', x: 19, y: 34},
+        {name: 'b', x: 21, y: 35},
+        {name: 'c', x: 18, y: 33},
+    ], exit, true);
+    assert(targets.L.x === 25 && targets.L.y === 0 && targets.a.x === 25 && targets.c.y === 0,
+        'file at home sends every body to the shared exit, got ' + JSON.stringify(targets));
+    const camp = shape.fileHomeTargets([{name: 'a', x: 19, y: 34}], exit, false);
+    assert(!camp.a, 'before file, this helper does not retarget the gather');
     const bag = [];
     for (let i = 0; i < 405; i++) shape.pushQuadTrace(bag, {t: i}, 400);
     assert(bag.length === 400 && bag[0].t === 5 && bag[399].t === 404, 'the move trace stays a 400 ring');

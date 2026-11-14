@@ -604,19 +604,66 @@ function stepTowardExit(from, exit) {
     return dx > 0 ? 3 : 7;
 }
 
-// Gather and formation may move first. When the quad is committed and every
-// body is home, the shared-exit step is appended so it is the last move.
+function dirFromDelta(dx, dy) {
+    if (!dx && dy < 0) return 1;
+    if (dx > 0 && dy < 0) return 2;
+    if (dx > 0 && !dy) return 3;
+    if (dx > 0 && dy > 0) return 4;
+    if (!dx && dy > 0) return 5;
+    if (dx < 0 && dy > 0) return 6;
+    if (dx < 0 && !dy) return 7;
+    if (dx < 0 && dy < 0) return 8;
+    return 0;
+}
+
+// Next tile of a real path. A structure, wall, or stationary creep is not a step.
+// No path means no direction: straight toward the exit walks into labs.
+function homeExitStep(pos, exit, path, blocks) {
+    if (!pos || !path || !path.length) return null;
+    const next = path[0];
+    if (!next) return null;
+    const dx = next.x - pos.x;
+    const dy = next.y - pos.y;
+    if (!dx && !dy) return null;
+    if (Math.abs(dx) > 1 || Math.abs(dy) > 1) return null;
+    const list = blocks || [];
+    for (let i = 0; i < list.length; i++) {
+        const b = list[i];
+        if (!b || b.x !== next.x || b.y !== next.y) continue;
+        if (b.kind === 'creep' && b.moving) continue;
+        return null;
+    }
+    const dir = dirFromDelta(dx, dy);
+    if (!dir) return null;
+    return {dir: dir, x: next.x, y: next.y, exitX: exit && exit.x, exitY: exit && exit.y};
+}
+
+// File at home: every body is going to the shared exit, not the gather tile.
+function fileHomeTargets(members, exit, filing) {
+    const out = {};
+    const list = members || [];
+    if (!filing || !exit) return out;
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m || !m.name) continue;
+        out[m.name] = {x: exit.x, y: exit.y};
+    }
+    return out;
+}
+
+// Gather and formation may move first. The last step is the path's next open
+// tile, never a fixed direction into whatever sits north of the body.
 function sealHomeMoves(prior, state) {
     const moves = (prior || []).slice();
     const s = state || {};
     if (!s.committed || !s.allHome) return moves;
-    const dir = stepTowardExit(s.pos, s.exit);
-    if (!dir) return moves;
+    const step = homeExitStep(s.pos, s.exit, s.path, s.blocks);
+    if (!step) return moves;
     moves.push({
         path: 'homeExit',
-        dir: dir,
-        x: s.exit.x,
-        y: s.exit.y,
+        dir: step.dir,
+        x: step.x,
+        y: step.y,
         rc: s.fatigue ? -11 : 0,
         fat: s.fatigue || 0,
     });
@@ -796,6 +843,8 @@ module.exports = {
     quadTravelMode: quadTravelMode,
     mayLeaveTarget: mayLeaveTarget,
     stepTowardExit: stepTowardExit,
+    homeExitStep: homeExitStep,
+    fileHomeTargets: fileHomeTargets,
     sealHomeMoves: sealHomeMoves,
     pushQuadTrace: pushQuadTrace,
     exitPlan: exitPlan,
