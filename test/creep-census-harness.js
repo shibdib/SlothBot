@@ -1,7 +1,6 @@
 /*
- * The spawn census used to walk Game.creeps on its own. It now fills from
- * the same per-creep rules during another walk. Both entry points must match,
- * and a finished census must not rebuild when the creep list changes.
+ * Spawn census skip rules, and the planner headroom gate. The census is one
+ * Game.creeps walk inside updateCreepCountCache (not the World constructor).
  * Run: node test/creep-census-harness.js
  */
 'use strict';
@@ -94,39 +93,26 @@ function fixture() {
     };
 }
 
-function fillByWalk(creeps) {
-    counts.invalidateCreepCountCache();
-    assert.strictEqual(counts.beginCreepCensus(), true);
-    for (const name in creeps) counts.noteCreepCensus(creeps[name]);
-    assert.strictEqual(counts.finishCreepCensus(), true);
-}
+const room = {name: 'E31S16'};
+Game.creeps = fixture();
+counts.invalidateCreepCountCache();
+counts.primeCreepCounts();
 
-function fillByScan(creeps) {
-    counts.invalidateCreepCountCache();
-    Game.creeps = creeps;
-    counts.primeCreepCounts();
-}
+assert.strictEqual(counts.getCreepCount(room, 'hauler'), 1, 'recycling and enemy haulers are not live');
+assert.strictEqual(counts.getCreepCount(undefined, 'remoteHarvester', 'E31S15'), 2);
+assert.strictEqual(counts.getRemoteHarvesterForSource('s1').name, 'rm2', 'later harvester on a source wins');
+assert.strictEqual(counts.getCreepCount(undefined, 'longbow', 'E33S16', 'roomDenial'), 0, 'short squad does not fill the cap');
+assert.strictEqual(counts.getCreepCount(room, 'longbow'), 0, 'idle military is not a live longbow');
 
-const creeps = fixture();
-fillByScan(creeps);
-const scanned = counts.censusSnapshot();
-fillByWalk(creeps);
-const walked = counts.censusSnapshot();
-assert.deepStrictEqual(walked, scanned, 'walk census and full scan diverged');
-
-assert.strictEqual(walked.harvesters.s1, 'rm2', 'later harvester on a source wins');
-assert.deepStrictEqual(walked.scan.E31S16.harvesters, ['rm1', 'rm2']);
-assert.deepStrictEqual(walked.scan.E31S16.haulersBySource.s1, ['rh1']);
-assert.deepStrictEqual(walked.scan.E31S16.occupiedSources, ['s1']);
-assert.deepStrictEqual(walked.scan.E31S16.liveRemoteRooms, ['E31S15']);
-assert.strictEqual(walked.counts.remoteHarvester_E31S15_noOp.count, 2);
-assert.strictEqual(walked.counts.hauler_E31S16_noDest_noOp.count, 1, 'recycling hauler is not a live hauler');
-assert.strictEqual(walked.counts.longbow_E33S16_roomDenial, undefined, 'short squad does not fill the cap');
-assert.ok(!Object.keys(walked.counts).some(key => key.indexOf('foe') !== -1));
+const scan = counts.getColonyRemoteCreepScan().E31S16;
+assert.deepStrictEqual(scan.harvesters.map(creep => creep.name), ['rm1', 'rm2']);
+assert.deepStrictEqual(scan.haulersBySource.s1.map(creep => creep.name), ['rh1']);
+assert.deepStrictEqual([...scan.occupiedSources].sort(), ['s1']);
+assert.deepStrictEqual([...scan.liveRemoteRooms].sort(), ['E31S15']);
 
 Game.creeps = {};
 counts.primeCreepCounts();
-assert.deepStrictEqual(counts.censusSnapshot(), walked, 'a finished census must not walk again');
+assert.strictEqual(counts.getCreepCount(room, 'hauler'), 1, 'a finished census does not walk again this tick');
 
 Game.time = 5001;
 let used = 100;

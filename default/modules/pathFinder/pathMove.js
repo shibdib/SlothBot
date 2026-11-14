@@ -427,16 +427,12 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
         }
         allowedRooms = filterAvoidedRooms(allowedRooms, options, [origin.roomName, target.roomName]);
         const pathOnlyGoals = {pos: target, range: options.range || 1};
-        const pathOnlySearch = (rooms, maxOps, maxRooms) => {
-            const result = PathFinder.search(origin, pathOnlyGoals, {
-                maxOps,
-                maxRooms,
-                heuristicWeight: searchHeuristic(creep, origin, target, options),
-                roomCallback: roomAllowCallback(rooms, (roomName) => getMatrix(roomName, creep, options)),
-            });
-            noteUnhookedSearch(result);
-            return result;
-        };
+        const pathOnlySearch = (rooms, maxOps, maxRooms) => searchPath(origin, pathOnlyGoals, {
+            maxOps,
+            maxRooms,
+            heuristicWeight: searchHeuristic(creep, origin, target, options),
+            roomCallback: roomAllowCallback(rooms, (roomName) => getMatrix(roomName, creep, options)),
+        });
         let result = pathOnlySearch(
             allowedRooms,
             options.maxOps || DEFAULT_MAXOPS,
@@ -940,16 +936,12 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
     const goals = options.hopGoals && options.hopGoals.length
         ? options.hopGoals
         : {pos: target, range: options.range};
-    const runSearch = (rooms, maxOps, maxRooms) => {
-        const result = PathFinder.search(origin, goals, {
-            maxOps,
-            maxRooms,
-            heuristicWeight: searchHeuristic(creep, origin, target, options),
-            roomCallback: roomAllowCallback(rooms, (roomName) => getMatrix(roomName, creep, options)),
-        });
-        noteUnhookedSearch(result);
-        return result;
-    };
+    const runSearch = (rooms, maxOps, maxRooms) => searchPath(origin, goals, {
+        maxOps,
+        maxRooms,
+        heuristicWeight: searchHeuristic(creep, origin, target, options),
+        roomCallback: roomAllowCallback(rooms, (roomName) => getMatrix(roomName, creep, options)),
+    });
     // Same-room: stay in-room first. Neighbor corridors retry next tick
     // (applySameRoomDetour used to chain a second search this tick).
     // Multi-room: never cap below the allowed list (Math.min with maxRooms=7
@@ -1137,9 +1129,18 @@ function roomAllowCallback(rooms, matrixFor) {
 }
 
 function noteUnhookedSearch(result) {
-    const hooked = typeof PathFinder !== 'undefined' && PathFinder.search && PathFinder.search._cpuWatchHook;
-    if (hooked) return;
+    if (typeof PathFinder !== 'undefined' && global._cpuWatchPfFn && PathFinder.search === global._cpuWatchPfFn) return;
     if (typeof notePathFinderSearch === 'function') notePathFinderSearch(result, 0);
+}
+
+function searchPath(origin, goal, opts) {
+    if (typeof global.installPathFinderHook === 'function'
+        && !(global._cpuWatchPfFn && PathFinder.search === global._cpuWatchPfFn)) {
+        global.installPathFinderHook();
+    }
+    const result = PathFinder.search(origin, goal, opts);
+    noteUnhookedSearch(result);
+    return result;
 }
 
 // Hauler / remoteHauler / upgrader repath storms. Cached steps still run;
