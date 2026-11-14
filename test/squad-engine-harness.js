@@ -445,6 +445,9 @@ function adjacent(group) {
     return true;
 }
 
+// A step that lands on x/y 0 or 49 enters the next room on that same tick.
+// North off W0N1 (landing y <= 0) appears in W0N2 at y=49. South off W0N2
+// (landing y >= 49) appears in W0N1 at y=0.
 function applyNorth(members, intents, from, to) {
     const DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
     const DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
@@ -452,20 +455,21 @@ function applyNorth(members, intents, from, to) {
         const intent = intents[members[i].name];
         const dir = intent && intent.dir;
         if (!dir) continue;
-        let x = members[i].x + DX[dir];
-        let y = members[i].y + DY[dir];
-        if (y < 0) {
+        const x = members[i].x + DX[dir];
+        const y = members[i].y + DY[dir];
+        if (members[i].room === from && y <= 0) {
             members[i].room = to;
             members[i].x = x;
             members[i].y = 49;
             continue;
         }
-        if (y > 49) {
+        if (members[i].room === to && y >= 49) {
             members[i].room = from;
             members[i].x = x;
             members[i].y = 0;
             continue;
         }
+        if (x < 0 || y < 0 || x > 49 || y > 49) continue;
         members[i].x = x;
         members[i].y = y;
     }
@@ -496,12 +500,26 @@ function testLeaveEdgeNotInland() {
     }
 }
 
+function doorWalls(lo, hi) {
+    const blocks = [];
+    for (let x = 0; x < 50; x++) {
+        if (x < lo || x > hi) blocks.push({x: x, y: 0, kind: 'wall'});
+    }
+    return wallGrid(blocks);
+}
+
+function snapshot(members) {
+    return members.map(function (m) { return m.name + '@' + m.room + ':' + m.x + ',' + m.y; }).join(' ');
+}
+
+// Off-door square, then one rolling step per tick. Stepping onto y=0 enters
+// the next room the same tick. Nobody holds, and the square finishes inland.
 function testWideCrossSequence() {
     const members = [
-        {name: 'F0', x: 24, y: 0, room: 'W0N1', leader: true},
-        {name: 'F1', x: 25, y: 0, room: 'W0N1'},
-        {name: 'B0', x: 24, y: 1, room: 'W0N1'},
-        {name: 'B1', x: 25, y: 1, room: 'W0N1'},
+        {name: 'F0', x: 24, y: 1, room: 'W0N1', leader: true},
+        {name: 'F1', x: 25, y: 1, room: 'W0N1'},
+        {name: 'B0', x: 24, y: 2, room: 'W0N1'},
+        {name: 'B1', x: 25, y: 2, room: 'W0N1'},
     ];
     let sq = {phase: 'travel', since: 1, shape: 'pack', why: 'route'};
     const seen = [];
@@ -513,35 +531,98 @@ function testWideCrossSequence() {
             committed: true,
             dest: 'W0N2',
             goalRoom: 'W0N2',
-            costAt: engine.openCost(null),
+            costAt: doorWalls(24, 25),
             facing: 0,
         });
         sq = planned.sq;
-        const dirs = [];
+        assert(planned.phase === 'exit-cross', 'tick ' + t + ' stays in the cross, got ' + planned.phase + ' ' + planned.why);
         for (let i = 0; i < members.length; i++) {
             const intent = planned.intents[members[i].name];
-            assert(intent && intent.dir === 1, 'tick ' + t + ' ' + members[i].name + ' steps north, got ' + JSON.stringify(intent));
-            dirs.push(intent.dir);
+            assert(intent && intent.dir === 1, 'tick ' + t + ' ' + members[i].name + ' keeps stepping north, got ' + JSON.stringify(intent));
+            assert(intent.action !== 'hold', 'tick ' + t + ' ' + members[i].name + ' is not held');
         }
-        assert(adjacent(members), 'adjacent before tick ' + t + ' ' + JSON.stringify(members));
         applyNorth(members, planned.intents, 'W0N1', 'W0N2');
-        seen.push(members.map(function (m) { return m.name + '@' + m.room + ':' + m.x + ',' + m.y; }).join(' '));
-        if (t === 1) {
-            assert(!adjacent(members) === false || members[0].room !== members[2].room,
-                'the transition tick splits the rooms');
-            const rooms = {};
-            for (let i = 0; i < members.length; i++) rooms[members[i].room] = 1;
-            assert(Object.keys(rooms).length === 2, 'tick N leaves the front across and the back on the exit, ' + seen[0]);
-        } else {
-            assert(adjacent(members), 'heals reach after tick ' + t + ' ' + seen[t - 1]);
-        }
+        seen.push(snapshot(members));
     }
     const at = {};
     for (let i = 0; i < members.length; i++) at[members[i].name] = members[i];
-    assert(at.F0.room === 'W0N2' && at.F0.y === 47 && at.F1.y === 47, 'front is two inland, ' + seen[2]);
-    assert(at.B0.room === 'W0N2' && at.B0.y === 48 && at.B1.y === 48, 'back landed directly behind, ' + seen[2]);
+    assert(seen[0] === 'F0@W0N2:24,49 F1@W0N2:25,49 B0@W0N1:24,1 B1@W0N1:25,1',
+        'tick 1 transfers the front and steps the back forward, ' + seen[0]);
+    assert(seen[1] === 'F0@W0N2:24,48 F1@W0N2:25,48 B0@W0N2:24,49 B1@W0N2:25,49',
+        'tick 2 the back appears behind the front, ' + seen[1]);
+    assert(at.F0.room === 'W0N2' && at.F0.y === 47 && at.F1.y === 47, 'front is inland, ' + seen[2]);
+    assert(at.B0.room === 'W0N2' && at.B0.y === 48 && at.B1.y === 48, 'back is directly behind and off the entry edge, ' + seen[2]);
     assert(at.F0.x === 24 && at.F1.x === 25 && at.B0.x === 24 && at.B1.x === 25, 'the columns did not shuffle');
-    assert(engine.isSquare(members), 'the 2x2 is restored on tick N+2');
+    assert(engine.isSquare(members), 'the 2x2 is inland after the third step');
+    for (let i = 0; i < members.length; i++) {
+        assert(members[i].y !== 0 && members[i].y !== 49, members[i].name + ' is not left on an exit');
+    }
+}
+
+// Already a 2x2 on a 2-wide door. It walks onto the off-door square, then
+// rolls across without a hold.
+function testDoorCross() {
+    const members = [
+        {name: 'A0', x: 24, y: 3, room: 'W0N1', leader: true},
+        {name: 'A1', x: 25, y: 3, room: 'W0N1'},
+        {name: 'A2', x: 24, y: 4, room: 'W0N1'},
+        {name: 'A3', x: 25, y: 4, room: 'W0N1'},
+    ];
+    let sq = {phase: 'travel', since: 1, shape: 'pack', why: 'route'};
+    const cost = doorWalls(24, 25);
+    let trace = [];
+    let offDoor = -1;
+    let transferred = -1;
+    let inland = -1;
+    for (let t = 1; t <= 8; t++) {
+        const before = members.map(function (m) { return m.room + ':' + m.y; }).join(',');
+        const planned = engine.plan({
+            members: members,
+            time: t,
+            sq: sq,
+            committed: true,
+            dest: 'W0N2',
+            goalRoom: 'W0N2',
+            costAt: cost,
+            facing: 0,
+        });
+        sq = planned.sq;
+        const rooms = {};
+        for (let i = 0; i < members.length; i++) rooms[members[i].room] = 1;
+        const split = Object.keys(rooms).length > 1;
+        for (let i = 0; i < members.length; i++) {
+            const intent = planned.intents[members[i].name];
+            assert(intent && intent.dir, 'tick ' + t + ' ' + members[i].name + ' keeps moving, got ' + JSON.stringify(intent) + ' from ' + before);
+            if (split) assert(intent.dir !== 0, 'tick ' + t + ' a split body holds');
+            assert(!intent || intent.action !== 'approach', 'tick ' + t + ' is not an approach slide');
+        }
+        applyNorth(members, planned.intents, 'W0N1', 'W0N2');
+        trace.push('t' + t + ' ' + planned.phase + ' ' + planned.why + ' ' + snapshot(members));
+        const home = members.filter(function (m) { return m.room === 'W0N1'; });
+        for (let i = 0; i < home.length; i++) {
+            assert(home[i].y !== 0, 'nobody is left standing on the exit, ' + snapshot(members));
+        }
+        if (home.length === 4 && engine.isSquare(home)) {
+            let minY = 49;
+            let maxY = 0;
+            for (let i = 0; i < home.length; i++) {
+                if (home[i].y < minY) minY = home[i].y;
+                if (home[i].y > maxY) maxY = home[i].y;
+            }
+            if (minY === 1 && maxY === 2 && offDoor < 0) offDoor = t;
+        }
+        const front = members.filter(function (m) { return m.room === 'W0N2' && m.y === 49; });
+        const back = members.filter(function (m) { return m.room === 'W0N1' && m.y === 1; });
+        if (front.length === 2 && back.length === 2 && transferred < 0) transferred = t;
+        const allIn = members.every(function (m) { return m.room === 'W0N2'; });
+        const clear = members.every(function (m) { return m.y !== 0 && m.y !== 49 && m.x !== 0 && m.x !== 49; });
+        if (allIn && clear && engine.isSquare(members) && inland < 0) inland = t;
+        if (inland > 0) break;
+    }
+    assert(offDoor > 0, 'the square forms one tile off the door, ' + trace.join(' | '));
+    assert(transferred === offDoor + 1, 'the next step transfers the front and steps the back forward, ' + trace.join(' | '));
+    assert(inland === transferred + 2, 'two more rolling steps leave an inland 2x2, ' + trace.join(' | '));
+    assert(engine.isSquare(members), 'the squad finishes as a 2x2, ' + snapshot(members));
 }
 
 function testNarrowExitFiles() {
@@ -719,6 +800,7 @@ testArrivalReform();
 testRetreatRegroup();
 testLeaveEdgeNotInland();
 testWideCrossSequence();
+testDoorCross();
 testNarrowExitFiles();
 testDiagonalWideDoor();
 testPermutedSquare();

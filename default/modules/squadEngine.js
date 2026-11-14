@@ -667,12 +667,24 @@ function squareInland(members, costAt, minDepth, saved) {
         const intents = Object.create(null);
         let ax = 49;
         let ay = 49;
+        let push = 0;
         for (let i = 0; i < list.length; i++) {
             const m = list[i];
             assign[m.name] = {x: m.x, y: m.y};
-            intents[m.name] = {dir: 0, source: 'hold', action: 'formed'};
             if (m.x < ax) ax = m.x;
             if (m.y < ay) ay = m.y;
+            if (onEdge(m.x, m.y)) push = inlandDir(m.x, m.y) || push;
+        }
+        // A square that touches the exit steps inland together. Reform does
+        // not park anyone on an exit tile.
+        if (push && squareCanStep(list, push, costAt, false)) {
+            for (let i = 0; i < list.length; i++) {
+                intents[list[i].name] = {dir: push, source: 'reform', action: 'inland'};
+            }
+            return {intents: intents, anchor: {x: ax, y: ay}, assign: assign};
+        }
+        for (let i = 0; i < list.length; i++) {
+            intents[list[i].name] = {dir: 0, source: 'hold', action: 'formed'};
         }
         return {intents: intents, anchor: {x: ax, y: ay}, assign: assign};
     }
@@ -784,8 +796,9 @@ function exitDistance(m, dir) {
     return m.x;
 }
 
-// The square waits one tile off the door, lined up with two open exit tiles.
-// Nobody stands on the exit until that square is full.
+// Form-up is always one tile off the door, lined up with two open exit tiles.
+// The front rank sits on the tile behind the exit. The back rank sits one
+// step further inland. Nobody stands on the exit while the square is forming.
 function packSlots(dir, along) {
     const edge = pairCoords(dir, along, 'edge');
     const behind = pairCoords(dir, along, 'behind');
@@ -906,58 +919,39 @@ function uniformDir(members, dir, action) {
     return intents;
 }
 
-// Tick N: front crosses, back steps onto the exit behind them.
-// Tick N+1: front steps one inland, back appears on the edge behind them.
-// Tick N+2: all four step inland together. Same direction every tick, no shuffle.
-function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved) {
-    const edge = pairCoords(dir, along, 'edge');
-    const behind = pairCoords(dir, along, 'behind');
-    const far = pairCoords(dir, along, 'far');
-    const inland = pairCoords(dir, along, 'in1');
-    const onEdge = countAt(members, fromRoom, edge);
-    const onBehind = countAt(members, fromRoom, behind);
-    const onFar = countAt(members, toRoom, far);
-    const onIn = countAt(members, toRoom, inland);
-    if (onEdge === 2 && onBehind === 2) {
-        return {intents: uniformDir(members, dir, 'cross'), sub: 'cross', along: along, from: fromRoom, to: toRoom, dir: dir};
-    }
-    if (onFar === 2 && onEdge === 2) {
-        return {intents: uniformDir(members, dir, 'cross'), sub: 'cross-back', along: along, from: fromRoom, to: toRoom, dir: dir};
-    }
-    if (onIn === 2 && onFar === 2) {
-        return {intents: uniformDir(members, dir, 'inland'), sub: 'step-in', along: along, from: fromRoom, to: toRoom, dir: dir};
-    }
-    const arrived = [];
+function touchesEdge(members) {
     for (let i = 0; i < members.length; i++) {
-        if (members[i] && members[i].room === toRoom) arrived.push(members[i]);
+        if (members[i] && onEdge(members[i].x, members[i].y)) return true;
     }
-    if (arrived.length === members.length && isSquare(arrived)) {
-        return {done: true, along: along, dir: dir, from: fromRoom, to: toRoom};
-    }
+    return false;
+}
+
+// The cross is one rolling step. Form-up finishes on the off-door square.
+// After that every body steps `dir` every tick: the front pair steps onto
+// the exit and the room transfer takes them, the back pair steps forward
+// onto the tile the front left. The same step continues until all four are
+// inland in the next room as a 2×2. Nobody holds across the border.
+function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved) {
+    const arrived = [];
     const here = [];
     for (let i = 0; i < members.length; i++) {
-        if (members[i] && members[i].room === fromRoom) here.push(members[i]);
+        const m = members[i];
+        if (!m) continue;
+        if (m.room === toRoom) arrived.push(m);
+        else if (m.room === fromRoom) here.push(m);
     }
-    if (here.length === members.length) {
+    if (arrived.length === members.length && isSquare(arrived) && !touchesEdge(arrived)) {
+        return {done: true, along: along, dir: dir, from: fromRoom, to: toRoom};
+    }
+    const packed = here.length === members.length
+        && isSquare(here)
+        && countAt(here, fromRoom, packSlots(dir, along)) === 4;
+    if (here.length === members.length && !packed) {
         const assign = assignPack(here, dir, along, saved);
         const intents = stepsToSlots(here, assign, costAt, false);
         const names = Object.keys(intents);
         for (let i = 0; i < names.length; i++) {
             if (intents[names[i]] && intents[names[i]].dir) intents[names[i]].source = 'pack';
-        }
-        const ready = countAt(here, fromRoom, packSlots(dir, along)) === 4;
-        if (ready) {
-            // One group step onto the cross formation: front lands on the exit,
-            // back lands directly behind. The next tick is the scripted cross.
-            return {
-                intents: uniformDir(here, dir, 'approach'),
-                sub: 'approach',
-                along: along,
-                from: fromRoom,
-                to: toRoom,
-                dir: dir,
-                assign: assign,
-            };
         }
         return {
             intents: intents,
@@ -969,21 +963,14 @@ function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved) {
             assign: assign,
         };
     }
-    // A partial cross is not a column march. Bodies already across only take
-    // a group step once all four are in the new room.
-    const intents = Object.create(null);
-    if (arrived.length >= 2 && isSquare(arrived)) {
-        const stepped = uniformDir(arrived, dir, 'inland');
-        for (const name in stepped) intents[name] = stepped[name];
-    } else {
-        for (let i = 0; i < arrived.length; i++) {
-            intents[arrived[i].name] = {dir: 0, source: 'hold', action: 'hold'};
-        }
-    }
-    for (let i = 0; i < here.length; i++) {
-        intents[here[i].name] = {dir: 0, source: 'hold', action: 'hold'};
-    }
-    return {intents: intents, sub: 'align', along: along, from: fromRoom, to: toRoom, dir: dir};
+    return {
+        intents: uniformDir(members, dir, 'cross'),
+        sub: 'cross',
+        along: along,
+        from: fromRoom,
+        to: toRoom,
+        dir: dir,
+    };
 }
 
 function toward(x, y, gx, gy, costAt, allowEdge) {
@@ -1291,9 +1278,10 @@ function plan(input) {
             phase.from = phase.phase;
             phase.changed = true;
         }
-        const scripting = cross.sub === 'cross' || cross.sub === 'cross-back' || cross.sub === 'step-in';
-        phase.phase = scripting ? 'exit-cross' : 'reform';
-        phase.why = scripting ? cross.sub : 'align';
+        // Packing and the rolling cross are the same phase. Reform would
+        // start a timeout and then hold the bodies that had already crossed.
+        phase.phase = 'exit-cross';
+        phase.why = cross.sub || 'crossing';
         source = 'pack';
         shape = 'pack';
         if (cross.assign) {
