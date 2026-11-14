@@ -317,9 +317,40 @@ class LabManager {
         return (Game.time || 0) - (hold.tick || 0) < 3000;
     }
 
+    // Compounds the wave plan could not ship. A hold by itself still
+    // keeps the current cook (tough stays on the hub while heal is pulled).
+    // produce is the list that must actually start, ahead of LHO2.
+    holdCookTarget(room) {
+        const hold = typeof Memory !== 'undefined' && Memory._boostHold;
+        if (!hold || !room || hold.room !== room.name) return null;
+        const produce = hold.produce || [];
+        if (!produce.length) return null;
+        const ordered = produce.slice();
+        ordered.sort((a, b) => (warehouseAmount(room, a) || 0) - (warehouseAmount(room, b) || 0));
+        for (let i = 0; i < ordered.length; i++) {
+            const res = ordered[i];
+            if ((warehouseAmount(room, res) || 0) > 0 && this.empireAmount(res) >= (hold.need && hold.need[res] || 0)) continue;
+            const made = this.findProducible(room, res, false, false);
+            if (made) return made;
+            return res;
+        }
+        return null;
+    }
+
     retargetIfInvalid(room, labs) {
         const current = room.memory.producingBoost;
-        if (!current || this.isValidProductionTarget(room, current)) return;
+        // LHO2 used to stay on the hub for the whole hold, including while
+        // the hold's unmet mineral was XZH2O and no lab ever held it.
+        const gap = this.holdCookTarget(room);
+        if (gap && current && gap !== current && !chainUses(BOOST_COMPONENTS, gap, current)) {
+            const before = current;
+            this.setupProduction(this.hub, gap, room);
+            if (room.memory.producingBoost === gap && before !== gap) {
+                log.a(`${roomLink(room.name)} cooking ${gap} for the boost hold instead of ${before}.`);
+                return;
+            }
+        }
+        if (!room.memory.producingBoost || this.isValidProductionTarget(room, room.memory.producingBoost)) return;
 
         const hubIds = this.primaryLabs[room.name];
         if (!this.hub || this.hub.length < 2 || !hubIds || !labs.some(lab => !hubIds.includes(lab.id))) return;
@@ -652,6 +683,8 @@ class LabManager {
             && warehouseAmount(room, held.boost) < this.getProductionCutoff(held.boost)) {
             return held.boost;
         }
+        const gap = this.holdCookTarget(room);
+        if (gap) return gap;
         // One compound for this room, chosen from the shared deficit list.
         // Fall through only when this room was not given a chain.
         const assigned = this.assignedTarget(room);

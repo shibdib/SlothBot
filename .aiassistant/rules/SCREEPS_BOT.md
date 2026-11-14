@@ -1488,7 +1488,16 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   waits at range 2 only while that pad is still in use. A required boost
   that is already in the room extends the 300-tick stall once instead of
   recycling the wave. `BOOST_AUDIT.md`, `test/boost-pipeline-harness.js`.
+- **2026-11-14** — A wave's boost plan is every member's parts. Heal and
+  tough that cannot be shipped are not queued. Work, ranged, attack, and
+  move that nobody has are optional on that creep and cooked. A mineral
+  in another room is claimed and shipped. `longbowSquad` WORK is the
+  dismantle boost. Each spawn claims for that creep, including one that
+  pops late, and an unboosted claim walks to the lab before muster.
+  The hold's missing mineral is cooked ahead of a heal precursor the
+  room is no longer short of. A forming wave is not deleted by a soft
+  cancel; a stall, body, or loss timeout logs `Aborting forming wave`.
 
 ---
 
-**Last updated:** 2026-11-13
+**Last updated:** 2026-11-14

@@ -531,6 +531,10 @@ testOptionalGiveUpStaysClosed();
 testTwoCreepsShareLab();
 testBlockedLabTile();
 testStallExtendsOnce();
+testMixedWavePlan();
+testAbsentCompound();
+testLateFollowerClaim();
+testClaimBeatsMuster();
 
 function testTwoCreepsShareLab() {
     const mem = {
@@ -585,6 +589,100 @@ function testStallExtendsOnce() {
     }) === 'recycle', 'a required boost that is not in the room recycles immediately');
     assert(claims.stallAction({stalled: false, mineralInRoom: true}) === 'wait',
         'before the stall the wave keeps forming');
+}
+
+function row(member, resource) {
+    const list = member && member.boosts || [];
+    for (let i = 0; i < list.length; i++) if (list[i].resource === resource) return list[i];
+    return null;
+}
+
+// 2 heal longbows + 2 dismantle. XKHO2 is only on the heal bodies and is
+// in another room, so it stays required and ships. XZH2O is on the
+// dismantle bodies and is nowhere, so it is optional and cooked.
+function testMixedWavePlan() {
+    const stock = (res) => {
+        if (res === 'XLHO2') return {room: 5000, empire: 0};
+        if (res === 'XGHO2') return {room: 5000, empire: 0};
+        if (res === 'XZHO2') return {room: 5000, empire: 0};
+        if (res === 'XKHO2') return {room: 0, empire: 8000};
+        return {room: 0, empire: 0};
+    };
+    const plan = claims.planWaveSupply([
+        {name: 'heal1', parts: {tough: 6, heal: 12, ranged_attack: 22, move: 10}},
+        {name: 'heal2', parts: {tough: 6, heal: 12, ranged_attack: 22, move: 10}},
+        {name: 'work1', parts: {tough: 8, work: 32, move: 10}},
+        {name: 'work2', parts: {tough: 8, work: 32, move: 10}},
+    ], stock);
+    assert(plan.queue === true, 'heal and tough are in the room, so the wave still queues');
+    assert(plan.members.length === 4, 'every member has a plan, got ' + plan.members.length);
+    const heal = plan.members[0];
+    const work = plan.members[2];
+    const ranged = row(heal, 'XKHO2');
+    const dismantle = row(work, 'XZH2O');
+    assert(ranged && ranged.required && ranged.supply === 'ship',
+        'XKHO2 on the heal body ships and stays required, got ' + JSON.stringify(ranged));
+    assert(!row(work, 'XKHO2'), 'a dismantle body does not claim ranged');
+    assert(dismantle && !dismantle.required && dismantle.supply === 'optional',
+        'XZH2O nobody has is optional on that creep, got ' + JSON.stringify(dismantle));
+    assert(plan.produce.indexOf('XZH2O') >= 0, 'the missing work boost is put into production');
+    assert(plan.ship.indexOf('XKHO2') >= 0, 'the ranged boost is marked to ship');
+    assert(row(work, 'XLHO2') === null && row(plan.members[0], 'XLHO2') && row(plan.members[0], 'XLHO2').supply === 'room',
+        'heal boost stays a room claim on the bodies that carry heal');
+}
+
+function testAbsentCompound() {
+    const none = () => ({room: 0, empire: 0});
+    const blocked = claims.planWaveSupply([{name: 'solo', parts: {tough: 4, heal: 8, move: 6}}], none);
+    assert(blocked.queue === false, 'a wave is not queued when heal and tough cannot be supplied');
+    assert(blocked.produce.indexOf('XLHO2') >= 0 && blocked.produce.indexOf('XGHO2') >= 0,
+        'the missing core boosts are still sent to production, got ' + blocked.produce.join(','));
+    const relaxed = claims.relaxHold({XLHO2: 2000, XGHO2: 1000, XZH2O: 1000}, (res) => {
+        if (res === 'XZH2O') return {room: 0, empire: 0};
+        return {room: 5000, empire: 0};
+    });
+    assert(relaxed.queue === true, 'dropping the unsupplied work boost lets the wave queue');
+    assert(!relaxed.need.XZH2O, 'XZH2O is off the required hold');
+    assert(relaxed.need.XLHO2 === 2000, 'heal stays on the hold');
+    assert(relaxed.produce.indexOf('XZH2O') >= 0, 'XZH2O is produced instead of waited on');
+    const shipping = claims.relaxHold({XLHO2: 2000, XZH2O: 1000}, (res) => {
+        if (res === 'XZH2O') return {room: 0, empire: 4000};
+        return {room: 2000, empire: 0};
+    });
+    assert(shipping.queue === false, 'a mineral another room holds stays on the hold until it arrives');
+    assert(shipping.need.XZH2O === 1000, 'XZH2O is not demoted when it can be shipped');
+    assert(!shipping.produce.length, 'a shippable mineral is not a cook');
+}
+
+function testLateFollowerClaim() {
+    const stock = (res) => ({room: res === 'XZH2O' ? 0 : 5000, empire: res === 'XZH2O' ? 0 : 0});
+    const early = claims.planWaveSupply([
+        {name: 'heal1', parts: {tough: 6, heal: 12, move: 10}},
+    ], stock);
+    assert(!row(early.members[0], 'XZH2O'), 'the first body does not invent a work claim');
+    const late = claims.planWaveSupply([
+        {name: 'heal1', parts: {tough: 6, heal: 12, move: 10}},
+        {name: 'workLate', parts: {tough: 8, work: 32, move: 10}},
+    ], stock);
+    assert(late.members.length === 2 && late.members[1].name === 'workLate', 'the late body is in the plan');
+    assert(row(late.members[1], 'XGHO2') && row(late.members[1], 'XZHO2'),
+        'the late dismantle body gets its own tough and move claims');
+    const owners = claims.claimOwners(['heal1'], 'workLate');
+    assert(owners.indexOf('heal1') >= 0 && owners.indexOf('workLate') >= 0,
+        'the late name is added to the claim without dropping the first, got ' + owners.join(','));
+}
+
+function testClaimBeatsMuster() {
+    assert(claims.shouldWalkToLab({boostAttempt: false, hasClaim: true}) === true,
+        'an unboosted creep with a claim walks to the lab');
+    assert(claims.shouldWalkToLab({boostAttempt: true, hasClaim: true}) === false,
+        'a creep that already boosted is not pulled back to the lab');
+    assert(claims.shouldWalkToLab({boostAttempt: false, hasClaim: false}) === false,
+        'no claim means the stall may park them');
+    assert(claims.abortFormingTarget('', true) === 'keep', 'a soft cancel does not delete a forming wave');
+    assert(claims.abortFormingTarget('stall', true) === 'abort', 'a stall timeout aborts the forming wave explicitly');
+    assert(claims.abortFormingTarget('body', true) === 'abort', 'a body timeout aborts the forming wave explicitly');
+    assert(claims.abortFormingTarget('no intel', false) === 'drop', 'with no forming wave the target can be dropped');
 }
 
 if (failed) {

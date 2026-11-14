@@ -469,6 +469,143 @@ function watchdog(view) {
     return {action: 'force', log: !view.logged};
 }
 
+// T3 each body part asks for. Heal and tough size the creep, so a wave
+// is not queued when those two are neither here nor in another room.
+// Work, ranged, attack, and move are dropped from the required set and
+// cooked for the next wave when nothing can deliver them in time.
+const PART_T3 = {
+    tough: 'XGHO2',
+    heal: 'XLHO2',
+    attack: 'XUH2O',
+    ranged_attack: 'XKHO2',
+    work: 'XZH2O',
+    move: 'XZHO2',
+};
+const CORE_PART = {tough: 1, heal: 1};
+const CORE_RES = {XGHO2: 1, XLHO2: 1};
+const DOSE = 30;
+
+function remember(list, value, seen) {
+    if (!value || seen[value]) return;
+    seen[value] = 1;
+    list.push(value);
+}
+
+// members: [{name, parts: {tough: n, heal: n, work: n, ...}}]
+// stockOf(resource) -> {room, empire}. empire is every other room.
+// queue is false when a heal or tough dose cannot be shipped or is not
+// already in the room. Anything else missing becomes optional and is
+// listed on produce so a lab starts it. ship stays required.
+function planWaveSupply(members, stockOf) {
+    const out = [];
+    const produce = [];
+    const ship = [];
+    const demoted = [];
+    const seenProduce = {};
+    const seenShip = {};
+    let queue = true;
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const member = list[i] || {};
+        const parts = member.parts || {};
+        const boosts = [];
+        const keys = Object.keys(parts);
+        for (let p = 0; p < keys.length; p++) {
+            const part = keys[p];
+            const count = parts[part] || 0;
+            if (!(count > 0)) continue;
+            const resource = PART_T3[part];
+            if (!resource) continue;
+            const amount = count * DOSE;
+            const stock = stockOf ? (stockOf(resource) || {}) : {};
+            const room = stock.room || 0;
+            const empire = stock.empire || 0;
+            let supply = 'room';
+            let required = true;
+            if (room >= amount) supply = 'room';
+            else if (room + empire >= amount) {
+                supply = 'ship';
+                remember(ship, resource, seenShip);
+            } else if (CORE_PART[part]) {
+                supply = 'produce';
+                queue = false;
+                remember(produce, resource, seenProduce);
+            } else {
+                supply = 'optional';
+                required = false;
+                demoted.push({name: member.name || '', part: part, resource: resource});
+                remember(produce, resource, seenProduce);
+            }
+            boosts.push({
+                part: part,
+                resource: resource,
+                amount: amount,
+                required: required,
+                supply: supply,
+            });
+        }
+        out.push({name: member.name || '', boosts: boosts});
+    }
+    return {queue: queue, members: out, produce: produce, ship: ship, demoted: demoted};
+}
+
+// need is the hold bag. A non-core mineral nobody has is removed and
+// returned on produce. One the empire has stays, and queue stays false
+// until this room holds it. Core minerals are never removed.
+function relaxHold(need, stockOf) {
+    const next = {};
+    const produce = [];
+    const src = need || {};
+    let dropped = false;
+    for (const res in src) {
+        if (!(src[res] > 0)) continue;
+        const stock = stockOf ? (stockOf(res) || {}) : {};
+        const room = stock.room || 0;
+        const empire = stock.empire || 0;
+        if (!CORE_RES[res] && room + empire < src[res]) {
+            produce.push(res);
+            dropped = true;
+            continue;
+        }
+        next[res] = src[res];
+    }
+    if (!dropped) return {need: next, produce: produce, queue: false};
+    let covered = true;
+    for (const res in next) {
+        const stock = stockOf ? (stockOf(res) || {}) : {};
+        if ((stock.room || 0) < next[res]) covered = false;
+    }
+    return {need: next, produce: produce, queue: covered};
+}
+
+// A name that spawned after the first claim still owns that claim.
+function claimOwners(existing, name) {
+    const out = [];
+    const seen = {};
+    const src = existing || [];
+    for (let i = 0; i < src.length; i++) {
+        if (!src[i] || seen[src[i]]) continue;
+        seen[src[i]] = 1;
+        out.push(src[i]);
+    }
+    if (name && !seen[name]) out.push(name);
+    return out;
+}
+
+// Boosting beats muster. A finished attempt does not walk back to the lab.
+function shouldWalkToLab(view) {
+    if (!view || view.boostAttempt) return false;
+    return !!view.hasClaim;
+}
+
+// A forming wave is not deleted on a soft cancel. A real timeout still
+// aborts, and the caller logs that abort.
+function abortFormingTarget(why, forming) {
+    if (!forming) return 'drop';
+    if (why === 'stall' || why === 'body' || why === 'losses') return 'abort';
+    return 'keep';
+}
+
 module.exports = {
     OPTIONAL_WAIT,
     LEAVE_TTL,
@@ -490,4 +627,9 @@ module.exports = {
     stallAction,
     watchdog,
     rank,
+    planWaveSupply,
+    relaxHold,
+    claimOwners,
+    shouldWalkToLab,
+    abortFormingTarget,
 };

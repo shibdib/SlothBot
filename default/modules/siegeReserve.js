@@ -229,6 +229,26 @@ function readyToQueue(dest, loadout, waitFor) {
         spawnRoom: spawnRoomFor(dest),
         stocksOf: stocksOf,
     });
+    // A mineral nobody can ship is not a reason to sit on the queue. Drop
+    // it from this wave and cook it. Heal and tough still block the queue.
+    if (!decision.queue && decision.reason === 'pull' && decision.hold && decision.hold.need) {
+        const roomName = decision.hold.room;
+        const empire = {};
+        const rooms = listRooms(dest);
+        for (let i = 0; i < rooms.length; i++) {
+            if (!rooms[i] || rooms[i].name === roomName) continue;
+            const stocks = stocksOf(rooms[i].name);
+            for (const res in stocks) empire[res] = (empire[res] || 0) + (stocks[res] || 0);
+        }
+        const local = stocksOf(roomName);
+        const relaxed = require('module.boostClaim').relaxHold(decision.hold.need, (res) => ({
+            room: (local && local[res]) || 0,
+            empire: empire[res] || 0,
+        }));
+        decision.hold.need = relaxed.need;
+        if (relaxed.produce.length) decision.hold.produce = relaxed.produce;
+        if (relaxed.queue) decision.queue = true;
+    }
     publish(decision.hold);
     return !!decision.queue;
 }

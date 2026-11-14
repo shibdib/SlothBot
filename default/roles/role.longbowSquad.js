@@ -509,11 +509,29 @@ class RoleLongbowSquad {
         return attackIntel.towerDamageShare(room, member, this.habitFriendlies(dest));
     }
 
+    // A claim is a walk to that lab. Muster and form-up do not override it.
+    pendingBoostWalk(creep) {
+        if (!creep || !creep.memory || creep.memory.boostAttempt) return false;
+        if (this.isSquadCommitted(creep)) return false;
+        const labs = creep.memory.boosts && creep.memory.boosts.labs;
+        let hasClaim = !!creep.memory.boostClaim;
+        if (!hasClaim && labs) {
+            for (const key in labs) {
+                if (labs[key]) { hasClaim = true; break; }
+            }
+        }
+        return require('module.boostClaim').shouldWalkToLab({
+            boostAttempt: false,
+            hasClaim: hasClaim,
+        });
+    }
+
     shouldAttemptBoost() {
         const creep = this.creep;
         const waitFor = creep.memory.misc && creep.memory.misc.waitFor;
         if (!(waitFor > 1)) return true;
         if (creep.memory.boostAttempt) return true;
+        if (this.pendingBoostWalk(creep)) return true;
         if (this.isSquadCommitted(creep)) return false;
         if (creep.memory.hasBoosted || creep.memory.boosts) return true;
         // Renew only while eggs remain. Do not boost until the last body is
@@ -2374,7 +2392,8 @@ class RoleLongbowSquad {
     // then the same 300-tick bound. Unavailable mineral still recycles.
     holdBoostStall(creep) {
         if (!this.waveBoostStalled(creep)) {
-            if (!creep.memory.boosts && !creep.memory.boostAttempt && !creep.memory.hasBoosted) {
+            if (!creep.memory.boosts && !creep.memory.boostAttempt && !creep.memory.hasBoosted
+                && !this.pendingBoostWalk(creep)) {
                 this.goToMusterPad(creep);
             }
             return true;
@@ -2598,8 +2617,8 @@ class RoleLongbowSquad {
             if (creep.memory.misc && creep.memory.misc.boostWaitTick) {
                 creep.memory.misc.boostWaitTick = undefined;
             }
-            if (this.renewWave(creep)) return true;
-            if (!creep.memory.boosts && !creep.memory.hasBoosted) {
+            if (!this.pendingBoostWalk(creep) && this.renewWave(creep)) return true;
+            if (!creep.memory.boosts && !creep.memory.hasBoosted && !this.pendingBoostWalk(creep)) {
                 this.goToMusterPad(creep);
             }
             return true;
@@ -2653,7 +2672,8 @@ class RoleLongbowSquad {
             this.commitSquad(creep);
             return false;
         }
-        if (!creep.memory.boosts && !creep.memory.boostAttempt && !creep.memory.hasBoosted) {
+        if (!creep.memory.boosts && !creep.memory.boostAttempt && !creep.memory.hasBoosted
+            && !this.pendingBoostWalk(creep)) {
             this.goToMusterPad(creep);
         }
         return true;

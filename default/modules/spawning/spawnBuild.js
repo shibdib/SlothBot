@@ -172,12 +172,53 @@ function preReserveBoostLab(room, creepName, neededBoosts, body, role, misc, ope
         }
     }
 
+    // Every part on this body, not only the pins that were already in the
+    // room. A dose another room holds is still claimed (ship). A dose
+    // nobody has is recorded as optional so this creep does not wait on it,
+    // and the hold's produce list starts the cook.
+    const counts = {};
+    for (let i = 0; i < body.length; i++) counts[body[i]] = (counts[body[i]] || 0) + 1;
+    const supply = require('module.boostClaim').planWaveSupply([{name: creepName, parts: counts}], (res) => ({
+        room: roomBoostStock(room, res),
+        empire: empireBoostStock(room, res),
+    }));
+    const member = supply.members[0];
+    const demoted = [];
+    const ship = [];
+    if (member) {
+        for (let i = 0; i < member.boosts.length; i++) {
+            const row = member.boosts[i];
+            if (!row.required) {
+                demoted.push(row.part);
+                continue;
+            }
+            if (row.supply === 'produce' || reservedParts.has(row.part)) continue;
+            if (row.supply === 'ship') ship.push(row.resource);
+            reservations.push({boost: row.resource, amount: row.amount});
+            reservedParts.add(row.part);
+        }
+    }
+    const creepMem = Memory.creeps && Memory.creeps[creepName];
+    if (creepMem) {
+        if (!creepMem.misc) creepMem.misc = {};
+        if (demoted.length) creepMem.misc.demotedBoosts = demoted;
+        if (ship.length) creepMem.misc.shipBoosts = ship;
+    }
+    if (supply.produce && supply.produce.length && Memory._boostHold) {
+        const have = Memory._boostHold.produce || [];
+        for (let i = 0; i < supply.produce.length; i++) {
+            if (have.indexOf(supply.produce[i]) < 0) have.push(supply.produce[i]);
+        }
+        Memory._boostHold.produce = have;
+    }
+
     if (!reservations.length) return;
 
     const wave = (misc && misc.waitFor > 1) ? misc.waitFor : 1;
     const plan = require('module.reactionPlan');
     const combat = plan.isCombatClaim(role, operation);
     const usedLabs = new Set();
+    let claimed = false;
     for (const reservation of reservations) {
         const need = wave > 1 ? reservation.amount * wave : reservation.amount;
         const lab = (typeof pickBoostLab === 'function')
@@ -223,7 +264,24 @@ function preReserveBoostLab(room, creepName, neededBoosts, body, role, misc, ope
         usedLabs.add(lab.id);
         const cap = (lab.store.getCapacity && lab.store.getCapacity(reservation.boost)) || 3000;
         require('module.boostClaim').writeClaim(mem, next, cap);
+        claimed = true;
     }
+    if (claimed && creepMem) creepMem.boostClaim = 1;
+}
+
+function roomBoostStock(room, resource) {
+    // warehouseAmount already includes lab stores once structures are grouped.
+    return warehouseAmount(room, resource) || 0;
+}
+
+function empireBoostStock(room, resource) {
+    let total = 0;
+    try {
+        total = require('termKeep').warehouseEmpireAmount(resource) || 0;
+    } catch (e) {
+        return 0;
+    }
+    return Math.max(0, total - (warehouseAmount(room, resource) || 0));
 }
 
 function isMySpawn(s) {

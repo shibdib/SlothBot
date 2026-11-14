@@ -2070,6 +2070,8 @@ global.WORK_BOOST_BY_ROLE = {
     upgrader: 'upgrade',
     cleaner: 'dismantle',
     siegeDuo: 'dismantle',
+    // Dismantle longbows carry WORK. Without this, XZH2O is never a claim.
+    longbowSquad: 'dismantle',
     commodityMiner: 'harvest',
     mineralHarvester: 'harvest'
 };
@@ -2087,6 +2089,22 @@ global.findAvailableBoostTier = function (room, boostType, amountNeeded) {
     }
     return null;
 };
+
+function isDemotedPart(creep, part) {
+    const list = creep && creep.memory && creep.memory.misc && creep.memory.misc.demotedBoosts;
+    return !!(part && list && list.indexOf(part) >= 0);
+}
+
+// The mineral is not in this room yet, but another room is shipping it.
+// The claim still has to exist so lab tech fills the lab when it lands.
+function tierOrShip(creep, bodyPart) {
+    const type = resolveBoostType(creep.memory.role, bodyPart) || bodyPart;
+    const tiers = BOOST_USE[type];
+    if (!tiers || !tiers.length) return null;
+    const ship = creep.memory.misc && creep.memory.misc.shipBoosts;
+    if (ship && ship.indexOf(tiers[0]) >= 0) return tiers[0];
+    return null;
+}
 
 function buildBoostPlan(creep, requestedBodyParts) {
     const plan = {};
@@ -2121,6 +2139,7 @@ function buildBoostPlan(creep, requestedBodyParts) {
 
     for (const bodyPart of bodyParts) {
         if (preReservedParts.has(bodyPart)) continue;
+        if (isDemotedPart(creep, bodyPart)) continue;
         if (creep.memory && creep.memory.optionalBoostReleased && isOptionalSiegeBoost(bodyPart)) continue;
         const unboosted = creep.body.filter(p => p.type === bodyPart && !p.boost);
         if (!unboosted.length) continue;
@@ -2129,7 +2148,7 @@ function buildBoostPlan(creep, requestedBodyParts) {
         if (!boostType) continue;
 
         const amount = unboosted.length * BOOST_AMOUNT_PER_PART;
-        const resource = findAvailableBoostTier(creep.room, boostType, amount);
+        const resource = findAvailableBoostTier(creep.room, boostType, amount) || tierOrShip(creep, bodyPart);
         if (resource) plan[resource] = {boost: resource, amount, type: boostType};
     }
     return addAvailableOptionalBoosts(creep, plan);
@@ -2202,7 +2221,8 @@ function expectedBoostParts(creep) {
         for (let i = 0; i < extra.length; i++) {
             const part = extra[i];
             // RA/MOVE on the wishlist are opportunistic; neededBoosts pins the required set.
-            if (isOptionalSiegeBoost(part)) continue;
+            // A part the spawn plan demoted is not required either.
+            if (isOptionalSiegeBoost(part) || isDemotedPart(creep, part)) continue;
             add(part);
         }
     }
@@ -2271,7 +2291,7 @@ function requiredSiegeDone(creep) {
     const extra = creep.memory.misc && creep.memory.misc.boosts;
     if (extra) {
         for (let i = 0; i < extra.length; i++) {
-            if (isOptionalSiegeBoost(extra[i])) continue;
+            if (isOptionalSiegeBoost(extra[i]) || isDemotedPart(creep, extra[i])) continue;
             if (!boostPartCovered(creep, extra[i])) return false;
         }
     }
@@ -3014,15 +3034,16 @@ function resourceForBoostPart(creep, bodyPart, preferred) {
 
 // Full-body plan (including already-boosted parts) so a boosted mate still
 // stages the same labs for the rest of the waitFor wave.
-function buildWaveBoostPlan(creep) {
-    const plan = {};
+function addCreepWaveBoosts(plan, creep) {
+    if (!creep) return;
     const reservedParts = new Set();
     const nb = creep.memory.neededBoosts;
     const add = (resource, part) => {
-        if (!resource || !part) return;
+        if (!resource || !part || isDemotedPart(creep, part)) return;
         const amount = bodyPartCount(creep, part) * BOOST_AMOUNT_PER_PART;
         if (!amount) return;
-        plan[resource] = {boost: resource, amount, type: part};
+        const prev = plan[resource];
+        if (!prev || prev.amount < amount) plan[resource] = {boost: resource, amount, type: part};
         reservedParts.add(part);
     };
     if (nb && nb.boost && nb.boostPart) add(nb.boost, nb.boostPart);
@@ -3033,8 +3054,21 @@ function buildWaveBoostPlan(creep) {
         for (let i = 0; i < extra.length; i++) {
             const part = extra[i];
             if (reservedParts.has(part)) continue;
-            add(resourceForBoostPart(creep, part), part);
+            add(resourceForBoostPart(creep, part) || tierOrShip(creep, part), part);
         }
+    }
+}
+
+// Every live mate, not only the caller. A healer's body has no WORK, so
+// planning from the first creep never claimed XZH2O for the dismantle pair.
+function buildWaveBoostPlan(creep) {
+    const plan = {};
+    addCreepWaveBoosts(plan, creep);
+    const mates = waveBoostMates(creep);
+    const names = mates.names || [];
+    for (let i = 0; i < names.length; i++) {
+        const mate = Game.creeps[names[i]];
+        if (mate && mate !== creep) addCreepWaveBoosts(plan, mate);
     }
     return plan;
 }
@@ -3156,14 +3190,15 @@ Creep.prototype.tryToBoost = function (bodyPart = []) {
         }
         if (isWaitForWave(this) && !planCoversExpectedBoosts(this, plan)) {
             // Remaining minerals are not in room.store. Leave with what landed
-            // if required siege HEAL/TOUGH (and pinned MOVE) are on the body;
-            // otherwise keep waiting so holdForWave can stall-recycle.
+            // if required siege HEAL/TOUGH (and pinned MOVE) are on the body.
+            // Otherwise keep the labs this plan did claim. Dropping the whole
+            // plan here left a dismantle body with a pre-reserved lab and no
+            // walk, because one part (WORK) was not in the room yet.
             if (this.memory.hasBoosted && this.memory.hasBoosted.length
                 && waitForMayFinishBoosting(this)) {
                 finishBoosting(this);
                 return false;
             }
-            return false;
         }
         // Claim a lab for every plan entry upfront so labtech sees the full
         // workload in one tick and can fill all reserved labs in parallel.
