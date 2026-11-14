@@ -324,7 +324,7 @@ function searchOnMatrix(from, to, matrix, options) {
             pos: (to instanceof RoomPosition ? to : to.pos),
             range: options && options.range != null ? options.range : 1
         };
-    const result = PathFinder.search(begin, goals, {
+    const result = require('pathMove').searchPath(begin, goals, {
         heuristicWeight: 1,
         maxRooms: 1,
         maxOps: (options && options.maxOps) || 8000,
@@ -332,9 +332,7 @@ function searchOnMatrix(from, to, matrix, options) {
         // exit and mark the search incomplete under maxRooms:1.
         roomCallback: (rn) => (rn === roomName ? matrix : false),
     });
-    if (typeof global !== 'undefined' && !global._cpuWatchHooks && typeof notePathFinderSearch === 'function') {
-        notePathFinderSearch(result, 0);
-    }
+    if (result && result.budgetSkip) return null;
     if (result.incomplete || !result.path.length) return null;
     return result.path;
 }
@@ -344,15 +342,13 @@ function searchRemoteRoadPath(from, to, matrix) {
     const begin = from instanceof RoomPosition ? from : from.pos;
     const target = to instanceof RoomPosition ? to : to.pos;
     const roomName = begin.roomName;
-    const result = PathFinder.search(begin, {pos: target, range: 1}, {
+    const result = require('pathMove').searchPath(begin, {pos: target, range: 1}, {
         heuristicWeight: 1,
         maxRooms: 1,
         maxOps: 8000,
         roomCallback: (rn) => (rn === roomName ? matrix : false),
     });
-    if (typeof global !== 'undefined' && !global._cpuWatchHooks && typeof notePathFinderSearch === 'function') {
-        notePathFinderSearch(result, 0);
-    }
+    if (result && result.budgetSkip) return {path: null, incomplete: false, budgetSkip: true};
     if (!result.path.length) return {path: null, incomplete: true};
     return {path: result.path, incomplete: !!result.incomplete};
 }

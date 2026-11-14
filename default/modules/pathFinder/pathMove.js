@@ -10,7 +10,7 @@
 
 
 const profiler = require('tools.profiler');
-const {DEFAULT_MAXOPS, MAZE_MAXOPS, STATE_REPATH, notePath} = require('pathState');
+const {DEFAULT_MAXOPS, MAZE_MAXOPS, STATE_REPATH, notePath, pathSearchBudget, budgetSkipResult} = require('pathState');
 
 const {
     normalizePos, clearTrailerTowState,
@@ -427,16 +427,12 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
         }
         allowedRooms = filterAvoidedRooms(allowedRooms, options, [origin.roomName, target.roomName]);
         const pathOnlyGoals = {pos: target, range: options.range || 1};
-        const pathOnlySearch = (rooms, maxOps, maxRooms) => {
-            const result = PathFinder.search(origin, pathOnlyGoals, {
-                maxOps,
-                maxRooms,
-                heuristicWeight: searchHeuristic(creep, origin, target, options),
-                roomCallback: roomAllowCallback(rooms, (roomName) => getMatrix(roomName, creep, options)),
-            });
-            noteUnhookedSearch(result);
-            return result;
-        };
+        const pathOnlySearch = (rooms, maxOps, maxRooms) => searchPath(origin, pathOnlyGoals, {
+            maxOps,
+            maxRooms,
+            heuristicWeight: searchHeuristic(creep, origin, target, options),
+            roomCallback: roomAllowCallback(rooms, (roomName) => getMatrix(roomName, creep, options)),
+        });
         let result = pathOnlySearch(
             allowedRooms,
             options.maxOps || DEFAULT_MAXOPS,
@@ -444,6 +440,7 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
                 ? 1
                 : (allowedRooms.length ? allowedRooms.length + 2 : (options.maxRooms || 16)),
         );
+        if (result && result.budgetSkip) return result;
         return applySameRoomDetour(origin, target, result, options, (rooms, maxOps) =>
             pathOnlySearch(rooms, maxOps, rooms.length));
     }
@@ -933,16 +930,12 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
     const goals = options.hopGoals && options.hopGoals.length
         ? options.hopGoals
         : {pos: target, range: options.range};
-    const runSearch = (rooms, maxOps, maxRooms) => {
-        const result = PathFinder.search(origin, goals, {
-            maxOps,
-            maxRooms,
-            heuristicWeight: searchHeuristic(creep, origin, target, options),
-            roomCallback: roomAllowCallback(rooms, (roomName) => getMatrix(roomName, creep, options)),
-        });
-        noteUnhookedSearch(result);
-        return result;
-    };
+    const runSearch = (rooms, maxOps, maxRooms) => searchPath(origin, goals, {
+        maxOps,
+        maxRooms,
+        heuristicWeight: searchHeuristic(creep, origin, target, options),
+        roomCallback: roomAllowCallback(rooms, (roomName) => getMatrix(roomName, creep, options)),
+    });
     // Same-room: stay in-room first. Neighbor corridors retry next tick
     // (applySameRoomDetour used to chain a second search this tick).
     // Multi-room: never cap below the allowed list (Math.min with maxRooms=7
@@ -954,6 +947,14 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
             ? 1
             : (allowedRooms.length ? allowedRooms.length + 2 : (options.maxRooms || 1)),
     );
+    // A budget skip is not a failed path. Counting it as incomplete is what
+    // walked badPathing past 10 and cleared or suicided haulers.
+    if (result && result.budgetSkip) {
+        pathInfo.target = {x: target.x, y: target.y, roomName: target.roomName};
+        pathInfo.targetRoom = target.roomName;
+        setShibMove(creep, pathInfo);
+        return false;
+    }
     if (!detourPending
         && allowSameRoomDetour(options, origin, target)
         && sameRoomSearchNeedsDetour(origin, target, result)) {
@@ -1130,8 +1131,58 @@ function roomAllowCallback(rooms, matrixFor) {
 }
 
 function noteUnhookedSearch(result) {
+    if (result && result.budgetSkip) return;
     if (global._cpuWatchHooks) return;
     if (typeof notePathFinderSearch === 'function') notePathFinderSearch(result, 0);
+}
+
+// A budget skip is incomplete:false and budgetSkip:true. It is not a stuck
+// path, a pfInc, or a badPathing tick. Only a real PathFinder result can
+// raise the incomplete count that stops later searches.
+let pfClampTick = -1;
+let pfClampCpu = 0;
+let pfClampIncomplete = 0;
+
+function searchPath(origin, goal, opts) {
+    if (typeof Game !== 'undefined' && pfClampTick !== Game.time) {
+        pfClampTick = Game.time;
+        pfClampCpu = 0;
+        pfClampIncomplete = 0;
+    }
+    const cpu = (typeof Game !== 'undefined' && Game.cpu) || {};
+    const used = cpu.getUsed ? cpu.getUsed() : 0;
+    const budget = pathSearchBudget({
+        used: used,
+        tickLimit: cpu.tickLimit,
+        limit: cpu.limit,
+        wantOps: opts && opts.maxOps,
+    }, {cpu: pfClampCpu, incomplete: pfClampIncomplete});
+    if (budget.skip) return budgetSkipResult();
+    const userCb = opts && opts.roomCallback;
+    let callbackAbort = false;
+    const searchOpts = Object.assign({}, opts || {}, {
+        maxOps: budget.maxOps,
+        roomCallback: function (roomName) {
+            const now = Game.cpu.getUsed();
+            const tickLeft = (Game.cpu.tickLimit || 500) - now;
+            const accountLeft = (Game.cpu.limit || 20) - now;
+            if (tickLeft < 35 || accountLeft < 15) {
+                callbackAbort = true;
+                return false;
+            }
+            if (typeof userCb === 'function') return userCb(roomName);
+            return undefined;
+        },
+    });
+    const result = PathFinder.search(origin, goal, searchOpts);
+    const spent = (cpu.getUsed ? cpu.getUsed() : used) - used;
+    if (spent > 0) pfClampCpu += spent;
+    // Stopping the callback is the same kind of skip. The engine reports it
+    // as incomplete, which would still walk badPathing.
+    if (callbackAbort) return budgetSkipResult();
+    if (result && result.incomplete) pfClampIncomplete++;
+    if (typeof notePathFinderSearch === 'function') notePathFinderSearch(result, spent);
+    return result;
 }
 
 /**
@@ -1238,6 +1289,7 @@ function shouldTravelerRepath(stuck, roll, creep, options) {
 }
 
 module.exports = {
+    searchPath,
     shibMove,
     executePath,
     handleBarrier,

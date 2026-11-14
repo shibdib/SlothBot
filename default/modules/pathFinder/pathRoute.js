@@ -353,6 +353,7 @@ function betterPathResult(current, candidate) {
  * searchFn(rooms, maxOps) must run PathFinder with that allow-list.
  */
 function applySameRoomDetour(origin, target, result, options, searchFn) {
+    if (result && result.budgetSkip) return result;
     if (!allowSameRoomDetour(options, origin, target)) return result;
     if (!sameRoomSearchNeedsDetour(origin, target, result)) return result;
     const rooms = sameRoomDetourRooms(origin.roomName, options);
