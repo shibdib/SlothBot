@@ -1093,7 +1093,7 @@ function claimRemoteForColony(colonyName, remoteName) {
     // they still have creeps out, then keep the claimant.
     pruneRemoteRoomParents(remoteName);
     if (!colonyRemoteBlocked(colonyName)) {
-        if (!INTEL[remoteName]) INTEL[remoteName] = {name: remoteName, shardName: Game.shard.name};
+        if (!INTEL[remoteName]) INTEL[remoteName] = {name: remoteName};
         const claimed = INTEL[remoteName];
         if (!claimed.remoteRoom) claimed.remoteRoom = [];
         if (claimed.remoteRoom.indexOf(colonyName) === -1) claimed.remoteRoom.push(colonyName);
@@ -1536,7 +1536,7 @@ function pickColonyForRemote(remoteName, candidates) {
 }
 
 function ensureAdjacentMiningRoute(colonyName, remoteName) {
-    if (!INTEL[remoteName]) INTEL[remoteName] = {name: remoteName, shardName: Game.shard.name};
+    if (!INTEL[remoteName]) INTEL[remoteName] = {name: remoteName};
     const existing = getMiningRouteRecord(remoteName, colonyName);
     if (existing && existing.route && existing.route.length) return existing;
     storeMiningRoute(remoteName, colonyName, [remoteName], true);
@@ -1867,7 +1867,7 @@ function getMiningRouteRooms(colonyName, destName) {
 }
 
 function storeMiningRoute(remoteName, colonyName, route, safe) {
-    if (!INTEL[remoteName]) INTEL[remoteName] = {name: remoteName, shardName: Game.shard.name};
+    if (!INTEL[remoteName]) INTEL[remoteName] = {name: remoteName};
     const intel = INTEL[remoteName];
     if (!intel.miningRoutes) intel.miningRoutes = {};
     intel.miningRoutes[colonyName] = {
@@ -2018,7 +2018,7 @@ function pruneRemoteRoomParents(remoteName) {
 
 function trackRemoteRoom(remoteName, colonyRoom) {
     const colony = colonyRoom.name || colonyRoom;
-    if (!INTEL[remoteName]) INTEL[remoteName] = {name: remoteName, shardName: Game.shard.name};
+    if (!INTEL[remoteName]) INTEL[remoteName] = {name: remoteName};
     const intel = INTEL[remoteName];
     if (!intel.remoteRoom) intel.remoteRoom = [];
     const owned = [];

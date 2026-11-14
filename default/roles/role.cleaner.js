@@ -142,13 +142,7 @@ function blockedLocations(creep) {
 
     if (room.controller) {
         const toController = findBestCleaningPath(creep, room.controller.pos, 1);
-        if (toController.structures.length) {
-            if (INTEL[room.name]) INTEL[room.name].claimClear = undefined;
-            return toController.structures;
-        }
-        if (INTEL[room.name]) {
-            INTEL[room.name].claimClear = toController.complete || undefined;
-        }
+        if (toController.structures.length) return toController.structures;
     }
 
     const exits = Game.map.describeExits(room.name) || {};

@@ -584,6 +584,24 @@ expensive operations in frequently called code.
 - `INTEL[room].safeModeCooldown` — absolute tick when that controller can safe
   mode again. `storageEnergy` / `terminalEnergy` are 0 when the structure is
   empty; the key is omitted when the structure is absent.
+- `INTEL[room].easeC` / `easeV` — cost to crack versus stored-energy value for
+  an enemy room. Written on the light scan and again when heavy intel refreshes
+  ramparts. Target selection does not read them yet. `towerEnergy` is the sum
+  of tower energy from the same tower walk. `breach` / `breachAt` are wall plus
+  rampart hits two tiles in from the chosen exit, and only when that search
+  finished inside its CPU budget. `rampartMinHP` is the weakest rampart from
+  the heavy pass. `boostedDefense` is 1–3 for the owner's combat creeps.
+  `defSeen` counts distinct defense sightings, capped at 15. `raidAt` is the
+  tick an armed creep who does not own the room was there. Owner room-count
+  and GCL floor stay on `Memory._pi` (`n`, `g`). Terminal minerals stay on
+  `Memory._pi[user].sm[room].stk`.
+- Intel freshness is one stamp per pass, not a tick on every key.
+  `lastObservation` is every visit (safe mode, power). `microUpdate` is the
+  light scan (towers, tower energy, RCL, spawns, stores, ease, defenders).
+  `cached` is heavy (minerals, ramparts, tower positions). `attackAt` is the
+  exit and its tower damage. `breachAt`, `armedHostile`, and `raidAt` are the
+  ticks for those fields. A portal's `until` is the absolute decay tick. Older
+  portal rows still store relative `ticks` and age from `microUpdate`.
 - `Memory._pi` — per-player intel, at most 8 users. Refreshed on the intel
   light scan and on war-target rebuild, not every tick. `h` hate 0..100
   (attacks, kills, remote harassment; −1 per 3000 quiet ticks), `k` kills,
@@ -809,6 +827,7 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
 
 ## Changelog
 
+- **2026-11-14** — Intel audit (`docs/intel-audit.md`). Enemy light scans now record tower energy, RCL, spawn count, defender boost tier, defense sightings, and a cost-versus-value pair (`easeC` / `easeV`). Exit barrier hits are sampled only when the existing face search finishes inside its CPU budget. Dead keys (`shardName`, `extensions`, `roadCount`, `pathingPenalty`, `alertEmail`, `claimClear`) are no longer written. Portal decay is an absolute tick. Target selection is unchanged.
 - **2026-07-10** — Version 4 (Completed): Incorporated actual SlothBot folder structure (`default/`, `roles/`,
   `operations/`, `prototypes/`, `main.colony.js`, `main.world.js`, etc.), existing combat roles (including siegeDuo),
   and aligned all sections with user goals.

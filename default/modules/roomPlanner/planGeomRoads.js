@@ -1658,12 +1658,10 @@ function refreshRemotePlanMissing(room, plan) {
     if (!tilesDone) {
         if (intel && intel.roadsBuilt) {
             setRoadsBuiltFlag(room, undefined);
-            delete intel.roadCount;
             clearColonyRoadWorkCache();
         }
     } else if (plan.complete && countRoadConstructionSites(room) === 0 && intel && !intel.roadsBuilt) {
         setRoadsBuiltFlag(room, true);
-        intel.roadCount = room.roads ? room.roads.length : intel.roadCount;
     }
     return plan;
 }

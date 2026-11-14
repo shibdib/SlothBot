@@ -61,10 +61,8 @@ function syncRemoteRoadBuiltFlag(room, colony, context = {}) {
     if (!intel) return;
     if (isRemoteRoadPlanComplete(room, colony, context)) {
         setRoadsBuiltFlag(room, true);
-        intel.roadCount = room.roads.length;
     } else if (intel.roadsBuilt) {
         setRoadsBuiltFlag(room, undefined);
-        delete intel.roadCount;
     }
 }
 

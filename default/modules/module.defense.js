@@ -1351,8 +1351,6 @@ function sendHostileNotification(room, hostileOwners, threatening) {
 
     if (!reason) return;
 
-    if (INTEL[room.name]) INTEL[room.name].alertEmail = true;
-
     const firstAlert = (state && state.firstAlert) || Game.time;
     defenseNotify(room.name, buildHostileNotificationMessage(room, reason, assessment, firstAlert));
 }

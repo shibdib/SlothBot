@@ -71,14 +71,149 @@ function safeStructureIsActive(structure) {
 function armedTowers(room) {
     const list = room.towers || [];
     const out = [];
+    let energy = 0;
     for (let i = 0; i < list.length; i++) {
         const s = list[i];
         try {
-            if (s.store[RESOURCE_ENERGY] >= TOWER_ENERGY_COST && safeStructureIsActive(s)) out.push(s);
-        } catch (e) { /* inaccessible */
+            const held = s.store[RESOURCE_ENERGY] || 0;
+            energy += held;
+            if (held >= TOWER_ENERGY_COST && safeStructureIsActive(s)) out.push(s);
+        } catch (err) { /* inaccessible */
         }
     }
+    room._towerEnergySum = energy;
     return out;
+}
+
+function boostTier(boost) {
+    if (!boost) return 0;
+    if (boost.charAt(0) === 'X' && boost.length >= 5) return 3;
+    if (boost.length >= 4) return 2;
+    return 1;
+}
+
+function creepBoostTier(creep) {
+    const body = creep && creep.body;
+    if (!body) return 0;
+    let best = 0;
+    const n = body.length < 50 ? body.length : 50;
+    for (let i = 0; i < n; i++) {
+        const tier = boostTier(body[i] && body[i].boost);
+        if (tier > best) best = tier;
+        if (best === 3) return 3;
+    }
+    return best;
+}
+
+// One pass over hostiles already in the room. Armed means attack or ranged,
+// matching the old some() check. Boost tier is the owner's defenders only.
+function notePlayerBoost(user, now) {
+    try {
+        require('playerIntel').noteBoost(user, now);
+    } catch (err) { /* player intel optional */
+    }
+}
+
+function noteEnemyDefense(room, roomIntel, now, prevArmed) {
+    const creeps = room.hostileCreeps || [];
+    const owner = roomIntel.owner;
+    let armed = false;
+    let tier = 0;
+    let raid = false;
+    let bodies = 0;
+    let extra = 0;
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c) continue;
+        let atk = false;
+        let combat = false;
+        try {
+            atk = !!(c.hasActiveBodyparts(ATTACK) || c.hasActiveBodyparts(RANGED_ATTACK));
+            combat = atk || !!c.hasActiveBodyparts(HEAL);
+        } catch (err) {
+            continue;
+        }
+        if (!combat) {
+            if (armed && ++extra >= 4) break;
+            continue;
+        }
+        if (atk) armed = true;
+        const user = c.owner && c.owner.username;
+        if (atk && user && user !== owner) raid = true;
+        if (bodies < 6) {
+            const t = creepBoostTier(c);
+            if (t && user) notePlayerBoost(user, now);
+            if (t > tier && (!user || user === owner)) tier = t;
+        }
+        bodies++;
+        if ((raid && tier === 3) || bodies >= 6) break;
+    }
+    room._piBoostTick = now;
+    if (tier) roomIntel.boostedDefense = tier;
+    else if (roomIntel.boostedDefense) delete roomIntel.boostedDefense;
+    if (raid) roomIntel.raidAt = now;
+    if (armed && !(prevArmed && now - prevArmed < 1000)) {
+        roomIntel.defSeen = Math.min(15, (roomIntel.defSeen || 0) + 1);
+    }
+    return armed;
+}
+
+// Cost to crack versus loot on the table. Not a target score.
+// easeC / easeV are current as of the light scan (microUpdate).
+// Face damage is current as of attackAt. Breach hits are current as of
+// breachAt, otherwise the weakest rampart is current as of cached.
+function attackEase(intel, now) {
+    if (!intel || !intel.owner) return null;
+    const t = now || 0;
+    const towers = intel.towers || 0;
+    let cost = towers * 4;
+    if (towers && intel.towerEnergy != null) {
+        const per = intel.towerEnergy / towers;
+        if (per < 150) cost -= 6;
+        else if (per < 400) cost -= 3;
+    }
+    if (intel.attackAt && t - intel.attackAt < 2000 && intel.attackTowerDmg > 0) {
+        cost += Math.min(24, Math.round(intel.attackTowerDmg / 200));
+    }
+    const breachAge = intel.breachAt ? t - intel.breachAt : Infinity;
+    const heavyAge = intel.cached ? t - intel.cached : Infinity;
+    let hp = 0;
+    if (intel.breach != null && breachAge <= heavyAge) hp = intel.breach;
+    else if (intel.rampartMinHP != null) hp = intel.rampartMinHP;
+    else if (intel.breach != null) hp = intel.breach;
+    if (hp > 0) cost += Math.min(30, Math.round(hp / 1000000));
+    const rcl = intel.level || 0;
+    if (rcl >= 7) cost += 4;
+    else if (rcl > 0 && rcl <= 3) cost -= 4;
+    if (intel.safemode > t) cost += 20;
+    else if ((intel.safeModeAvailable || 0) > 0 && !(intel.safeModeCooldown > t)) cost += 8;
+    if (intel.boostedDefense) cost += 6 + Math.min(6, intel.boostedDefense | 0);
+    else if (intel.activeDefenders) cost += 4;
+    if ((intel.defSeen || 0) >= 4) cost += 3;
+    if (cost < 0) cost = 0;
+    const loot = (intel.storageEnergy || 0) + (intel.terminalEnergy || 0);
+    const value = Math.min(40, Math.round(loot / 25000)) + (intel.spawns || 0) * 3;
+    return {c: cost, v: value};
+}
+
+function writeAttackEase(roomIntel, now) {
+    const ease = attackEase(roomIntel, now);
+    if (!ease) return;
+    if (roomIntel.easeC !== ease.c) roomIntel.easeC = ease.c;
+    if (roomIntel.easeV !== ease.v) roomIntel.easeV = ease.v;
+}
+
+function clearAttackEase(roomIntel) {
+    delete roomIntel.easeC;
+    delete roomIntel.easeV;
+    delete roomIntel.towerEnergy;
+    delete roomIntel.boostedDefense;
+    delete roomIntel.breach;
+    delete roomIntel.breachAt;
+    delete roomIntel.defSeen;
+    delete roomIntel.raidAt;
+    delete roomIntel.rampartMinHP;
+    delete roomIntel.activeDefenders;
 }
 
 let hubCache = {};
@@ -883,7 +1018,7 @@ Room.prototype.cacheRoomIntel = function (force = false) {
     };
     try {
     const currentTime = Game.time;
-    if (!INTEL[this.name]) INTEL[this.name] = {name: this.name, shardName: Game.shard.name};
+    if (!INTEL[this.name]) INTEL[this.name] = {name: this.name};
     const roomIntel = INTEL[this.name];
     roomIntel.lastObservation = currentTime;
     roomIntel.safemode = this.controller && this.controller.safeMode ? currentTime + this.controller.safeMode : undefined;
@@ -1027,7 +1162,7 @@ Room.prototype.cacheRoomIntel = function (force = false) {
                         /* leave attackAt stale so a cooler observe refreshes */
                     } else {
                         const tAtk = usedNow;
-                        const attack = pickAttackRoute(this, undefined, remainNow < 80 ? 6 : 12, towerList);
+                        const attack = pickAttackRoute(this, undefined, remainNow < 80 ? 6 : 12, towerList, true);
                         watchPart('atk', tAtk);
                         roomIntel.attackAt = currentTime;
                         roomIntel.attackTowers = towerCount;
@@ -1035,6 +1170,10 @@ Room.prototype.cacheRoomIntel = function (force = false) {
                             roomIntel.attackDirection = attack.staging;
                             delete roomIntel.attackDirectionOrigin;
                             roomIntel.attackTowerDmg = attack.towerDmg;
+                            if (attack.breachSampled) {
+                                roomIntel.breach = attack.barrierHits || 0;
+                                roomIntel.breachAt = currentTime;
+                            }
                         } else {
                             delete roomIntel.attackDirection;
                             delete roomIntel.attackDirectionOrigin;
@@ -1046,6 +1185,7 @@ Room.prototype.cacheRoomIntel = function (force = false) {
                 delete roomIntel.attackDirection;
                 delete roomIntel.attackDirectionOrigin;
                 delete roomIntel.attackTowerDmg;
+                clearAttackEase(roomIntel);
             }
             roomIntel.reservation = this.controller.reservation?.username;
             if (this.controller.reservation) {
@@ -1058,6 +1198,11 @@ Room.prototype.cacheRoomIntel = function (force = false) {
             // MY_STRENGTH and enemy strength scores stay current as storage/terminal levels move.
             if (roomIntel.owner) {
                 roomIntel.lastOwnedAt = currentTime;
+                // Observers skip heavy intel, which was the only place RCL landed.
+                if (roomIntel.owner !== MY_USERNAME) {
+                    const lvl = this.controller.level || 0;
+                    if (roomIntel.level !== lvl) roomIntel.level = lvl;
+                }
                 // 0 is empty. Omitting the key means the structure is not there,
                 // which scoring must not treat as a drained room.
                 if (this.storage) {
@@ -1111,10 +1256,15 @@ Room.prototype.cacheRoomIntel = function (force = false) {
                 ? Game.time + commodityDeposit.ticksToDecay
                 : undefined;
             const portal = structuresOf(STRUCTURE_PORTAL)[0];
-            roomIntel.portal = portal ? JSON.stringify({
-                destination: portal.destination,
-                ticks: portal.ticksToDecay
-            }) : undefined;
+            if (!portal) roomIntel.portal = undefined;
+            else if (portal.ticksToDecay != null) {
+                roomIntel.portal = JSON.stringify({
+                    destination: portal.destination,
+                    until: Game.time + portal.ticksToDecay
+                });
+            } else {
+                roomIntel.portal = JSON.stringify({destination: portal.destination});
+            }
         } else {
             roomIntel.commodity = undefined;
             roomIntel.commodityCooldown = undefined;
@@ -1122,11 +1272,17 @@ Room.prototype.cacheRoomIntel = function (force = false) {
             roomIntel.portal = undefined;
         }
 
-        // Armed hostiles
-        roomIntel.armedHostile = this.hostileCreeps.length && this.hostileCreeps.some(c => c && (c.hasActiveBodyparts(ATTACK) || c.hasActiveBodyparts(RANGED_ATTACK))) ? Game.time : undefined;
+        // Armed hostiles. Enemy rooms record boost tier and a third-party raid
+        // in the same walk. Other rooms keep the short-circuit check.
+        const prevArmed = roomIntel.armedHostile;
         if (roomIntel.owner && !isFriendlyOwner(roomIntel.owner)) {
-            roomIntel.activeDefenders = !!roomIntel.armedHostile;
+            const armed = noteEnemyDefense(this, roomIntel, currentTime, prevArmed);
+            roomIntel.armedHostile = armed ? currentTime : undefined;
+            if (armed) roomIntel.activeDefenders = true;
+            else if (roomIntel.activeDefenders) delete roomIntel.activeDefenders;
             noteHostileNuke(this, roomIntel);
+        } else {
+            roomIntel.armedHostile = this.hostileCreeps.length && this.hostileCreeps.some(c => c && (c.hasActiveBodyparts(ATTACK) || c.hasActiveBodyparts(RANGED_ATTACK))) ? Game.time : undefined;
         }
 
         // SK towers
@@ -1152,6 +1308,14 @@ Room.prototype.cacheRoomIntel = function (force = false) {
                 roomIntel.towers = undefined;
                 roomIntel.towerData = undefined;
             }
+            // armedTowers already walked every tower's store. Spawns are in
+            // that same structure bucket, so the count is not a second find.
+            if (this.towers.length) roomIntel.towerEnergy = this._towerEnergySum || 0;
+            else if (roomIntel.towerEnergy != null) delete roomIntel.towerEnergy;
+            const spawnN = this.spawns.length;
+            if (spawnN) roomIntel.spawns = spawnN;
+            else if (roomIntel.spawns) delete roomIntel.spawns;
+            writeAttackEase(roomIntel, currentTime);
         }
 
         if (roomIntel.owner && !isFriendlyOwner(roomIntel.owner)) {
@@ -1381,16 +1545,28 @@ Room.prototype.cacheRoomIntel = function (force = false) {
         // the fast-changing storage/terminal/controller fields.
         if (roomIntel.owner) {
             roomIntel.spawns = this.spawns.length || undefined;
-            roomIntel.extensions = this.extensions.length || undefined;
+            if (roomIntel.extensions != null) delete roomIntel.extensions;
 
-            const rampartHits = this.ramparts.map(r => r.hits).sort((a, b) => a - b);
+            const ramparts = this.ramparts;
+            const rampartHits = [];
+            let rampartMin = -1;
+            for (let i = 0; i < ramparts.length; i++) {
+                const hits = ramparts[i].hits || 0;
+                rampartHits.push(hits);
+                if (rampartMin < 0 || hits < rampartMin) rampartMin = hits;
+            }
             if (rampartHits.length) {
+                rampartHits.sort((a, b) => a - b);
                 roomIntel.rampartMedHP = rampartHits[Math.floor(rampartHits.length / 2)];
                 roomIntel.rampartMaxHP = rampartHits[rampartHits.length - 1];
+                if (roomIntel.owner && !isFriendlyOwner(roomIntel.owner)) roomIntel.rampartMinHP = rampartMin;
+                else if (roomIntel.rampartMinHP != null) delete roomIntel.rampartMinHP;
             } else {
                 roomIntel.rampartMedHP = undefined;
                 roomIntel.rampartMaxHP = undefined;
+                if (roomIntel.rampartMinHP != null) delete roomIntel.rampartMinHP;
             }
+            if (roomIntel.owner && !isFriendlyOwner(roomIntel.owner)) writeAttackEase(roomIntel, currentTime);
         } else {
             delete roomIntel.spawns;
             delete roomIntel.extensions;
@@ -1418,6 +1594,7 @@ Room.prototype.cacheRoomIntel = function (force = false) {
         delete roomIntel.controllerProgress;
         delete roomIntel.rampartMedHP;
         delete roomIntel.rampartMaxHP;
+        clearAttackEase(roomIntel);
     }
 
     // Room type flags (sk + skDangerPoints are set at the top of cacheRoomIntel)
@@ -1769,7 +1946,7 @@ function scoreExitEdge(room, dir, coords, memo, t0, budget) {
     return best;
 }
 
-function pickAttackRoute(room, origin, budget, towerList) {
+function pickAttackRoute(room, origin, budget, towerList, sampleBreach) {
     const t0 = Game.cpu.getUsed();
     const cpuBudget = budget != null ? budget : 12;
     const exits = Game.map.describeExits(room.name);
@@ -1800,6 +1977,7 @@ function pickAttackRoute(room, origin, budget, towerList) {
         if (!geom) continue;
         candidates.push({
             staging,
+            dir: dir,
             hops: attackRouteHops(originRoom, staging),
             stagingCost: stagingCost(staging),
             towerDmg: geom.towerDmg,
@@ -1844,7 +2022,38 @@ function pickAttackRoute(room, origin, budget, towerList) {
         }
         return candidates[0];
     }
+    // One edge, two tiles inland. The full exit walk was ~200 CPU, so this
+    // runs only when the caller asked and the face search finished inside budget.
+    if (sampleBreach && cpuBudget && room._breachTick !== Game.time
+        && (Game.cpu.getUsed() - t0) + 1.5 < cpuBudget) {
+        room._breachTick = Game.time;
+        best.barrierHits = edgeBreach(room, best.dir);
+        best.breachSampled = true;
+    }
     return best;
+}
+
+function edgeBreach(room, dir) {
+    if (!room || !dir) return 0;
+    const terrain = Game.map.getRoomTerrain(room.name);
+    const alongX = dir === TOP || dir === BOTTOM;
+    const fixed = (dir === TOP || dir === LEFT) ? 0 : 49;
+    let count = 0;
+    for (let i = 1; i < 49; i++) {
+        const x = alongX ? i : fixed;
+        const y = alongX ? fixed : i;
+        if (terrain.get(x, y) !== TERRAIN_MASK_WALL) count++;
+    }
+    if (!count) return 0;
+    const mid = (count + 1) >> 1;
+    let seen = 0;
+    for (let i = 1; i < 49; i++) {
+        const x = alongX ? i : fixed;
+        const y = alongX ? fixed : i;
+        if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
+        if (++seen === mid) return inlandBarrierHitsLook(room, x, y, dir);
+    }
+    return 0;
 }
 
 function determineBestAttackRoute(room, origin) {
@@ -1914,7 +2123,7 @@ Room.prototype.invaderCheck = function () {
         const prevThreat = roomData.threatLevel;
         const prevSupport = roomData.requestingSupport;
         Object.assign(roomData, {
-            numberOfHostiles: undefined, alertEmail: undefined, friendlyPower: undefined,
+            numberOfHostiles: undefined, friendlyPower: undefined,
             hostilePower: undefined, requestingSupport: undefined, invaderTTL: undefined,
             roomHeat: undefined, threatLevel: undefined, hostileOwners: undefined
         });
@@ -1953,7 +2162,7 @@ Room.prototype.invaderCheck = function () {
             roomData.threatLevel = undefined;
             roomData.roomHeat = Math.max((roomData.roomHeat || 0) - reduction, 0) || undefined;
             Object.assign(roomData, {
-                numberOfHostiles: undefined, alertEmail: undefined, friendlyPower: undefined,
+                numberOfHostiles: undefined, friendlyPower: undefined,
                 hostilePower: undefined, requestingSupport: undefined, invaderTTL: undefined, hostileOwners: undefined
             });
         }
