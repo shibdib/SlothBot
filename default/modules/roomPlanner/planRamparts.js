@@ -1618,6 +1618,19 @@ function placeRamparts(room, options) {
     // Off-plan multi-ring cleanup. Only when the *built* plan is a closed seal —
     // sites do not block hostiles, and staggered destroy opened the old ring
     // after destroyOffPlan:false replans (extensions / towers / core recovery).
+    if (plannerShouldStop()) {
+        return {
+            ok: true,
+            placed: perimeter.placed || 0,
+            perimeter,
+            protective: false,
+            protectiveSkipped: true,
+            layoutPending,
+            shadow: false,
+            reason: 'cpu',
+        };
+    }
+
     let cleanup = null;
     const sealComplete = perimeter.complete || (perimeter.missing === 0 && perimeter.planned > 0);
     const builtSeal = hasPerimeterSpots(room.name) && !perimeterHasMissingBuilt(room);

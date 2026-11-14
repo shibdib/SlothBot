@@ -187,8 +187,11 @@ function pathingSnapshot() {
 }
 
 function notePathFinderSearch(result, cpuSpent) {
-    // PathFinder.search wrap already counted this search.
-    if (pfHooked) return;
+    // The live PathFinder.search wrap already counted this search.
+    // pfHooked alone is not enough: the boot tick sets it, then the next
+    // tick's profiler.enable can replace PathFinder.search and the flag
+    // still says the wrap is counting.
+    if (pfHooked && typeof PathFinder !== 'undefined' && PathFinder.search && PathFinder.search._cpuWatchHook) return;
     resetHookStats();
     pfSearches++;
     if (typeof cpuSpent === 'number' && cpuSpent > 0) pfCpu += cpuSpent;
@@ -217,67 +220,90 @@ function stampLastPf(origin, maxOps, used) {
     };
 }
 
-function installHooks() {
-    if (global._cpuWatchHooks) return;
-    global._cpuWatchHooks = true;
-    if (typeof PathFinder !== 'undefined' && PathFinder.search) {
-        const origPf = PathFinder.search.bind(PathFinder);
+function installPathFinderHook() {
+    if (typeof PathFinder === 'undefined' || typeof PathFinder.search !== 'function') return;
+    // Re-arm every tick. The boot tick wraps PathFinder, then returns before
+    // profiler.enable. The next tick the runtime (or that enable) puts a fresh
+    // search back, and a one-shot global._cpuWatchHooks flag never rewraps it.
+    // The hour bag then stays at 0 searches, so this clamp never runs.
+    if (PathFinder.search._cpuWatchHook) {
         pfHooked = true;
-        PathFinder.search = function (origin, goal, opts) {
-            resetHookStats();
-            const used = Game.cpu.getUsed();
-            const tickLimit = (Game.cpu && Game.cpu.tickLimit) || 500;
-            const remain = tickLimit - used;
-            const wantOps = (opts && opts.maxOps) || 2000;
-            stampLastPf(origin, wantOps, used);
-
-            if (remain < PF_RESERVE || pfCpu >= PF_CPU_CAP || pfIncomplete >= PF_INCOMPLETE_CAP) {
-                pfSkipped++;
-                return {path: [], ops: 0, cost: 0, incomplete: true};
-            }
-
-            let maxOps = wantOps;
-            if (remain < 80 && maxOps > 2000) maxOps = 2000;
-            if (remain < 50 && maxOps > 800) maxOps = 800;
-            if (pfIncomplete >= PF_INCOMPLETE_CLAMP && maxOps > 1000) maxOps = 1000;
-            const opsCap = Math.max(400, Math.floor(remain * 400));
-            if (maxOps > opsCap) maxOps = opsCap;
-            const userCb = opts && opts.roomCallback;
-            const searchOpts = Object.assign({}, opts || {}, {
-                maxOps: maxOps,
-                roomCallback: function (cbRoom) {
-                    const left = ((Game.cpu && Game.cpu.tickLimit) || 500) - Game.cpu.getUsed();
-                    const h = global._cpuWatchHeap;
-                    if (h && h.lastPf) h.lastPf.cb = cbRoom;
-                    if (left < 35) {
-                        pfCbAbort++;
-                        return false;
-                    }
-                    if (typeof userCb === 'function') return userCb(cbRoom);
-                    return undefined;
-                },
-            });
-
-            const t0 = used;
-            const result = origPf(origin, goal, searchOpts);
-            const spent = Game.cpu.getUsed() - t0;
-            pfCpu += spent;
-            pfSearches++;
-            if (result) {
-                pfOps += result.ops || 0;
-                if (result.incomplete) pfIncomplete++;
-            }
-            const roomName = pfRoomName(origin);
-            if (roomName && pfByRoom) {
-                const row = pfByRoom[roomName] || (pfByRoom[roomName] = {n: 0, c: 0, i: 0});
-                row.n++;
-                row.c += spent;
-                if (result && result.incomplete) row.i++;
-            }
-            if (spent >= 8) noteHot('pf', roomName, spent);
-            return result;
-        };
+        global._cpuWatchHooks = true;
+        return;
     }
+    const origPf = PathFinder.search.bind(PathFinder);
+    function hookedSearch(origin, goal, opts) {
+        resetHookStats();
+        const used = Game.cpu.getUsed();
+        const tickLimit = (Game.cpu && Game.cpu.tickLimit) || 500;
+        const accountLimit = (Game.cpu && Game.cpu.limit) || 20;
+        const remain = tickLimit - used;
+        const wantOps = (opts && opts.maxOps) || 2000;
+        stampLastPf(origin, wantOps, used);
+
+        if (remain < PF_RESERVE || pfCpu >= PF_CPU_CAP || pfIncomplete >= PF_INCOMPLETE_CAP) {
+            pfSkipped++;
+            return {path: [], ops: 0, cost: 0, incomplete: true};
+        }
+
+        let maxOps = wantOps;
+        if (remain < 80 && maxOps > 2000) maxOps = 2000;
+        if (remain < 50 && maxOps > 800) maxOps = 800;
+        // Account limit, not tickLimit. A hauler search at used=250 still has
+        // ~250 of tickLimit left, so the remain caps above never fired and one
+        // repath could spend 50–80 CPU.
+        if (used > accountLimit * 0.85 && maxOps > 2000) maxOps = 2000;
+        if (used > accountLimit - PF_RESERVE && maxOps > 800) maxOps = 800;
+        if (pfIncomplete >= PF_INCOMPLETE_CLAMP && maxOps > 1000) maxOps = 1000;
+        const opsCap = Math.max(400, Math.floor(remain * 400));
+        if (maxOps > opsCap) maxOps = opsCap;
+        const userCb = opts && opts.roomCallback;
+        const searchOpts = Object.assign({}, opts || {}, {
+            maxOps: maxOps,
+            roomCallback: function (cbRoom) {
+                const now = Game.cpu.getUsed();
+                const left = ((Game.cpu && Game.cpu.tickLimit) || 500) - now;
+                const accountLeft = ((Game.cpu && Game.cpu.limit) || 20) - now;
+                const h = global._cpuWatchHeap;
+                if (h && h.lastPf) h.lastPf.cb = cbRoom;
+                if (left < 35 || accountLeft < 15) {
+                    pfCbAbort++;
+                    return false;
+                }
+                if (typeof userCb === 'function') return userCb(cbRoom);
+                return undefined;
+            },
+        });
+
+        const t0 = used;
+        const result = origPf(origin, goal, searchOpts);
+        const spent = Game.cpu.getUsed() - t0;
+        pfCpu += spent;
+        pfSearches++;
+        if (result) {
+            pfOps += result.ops || 0;
+            if (result.incomplete) pfIncomplete++;
+        }
+        const roomName = pfRoomName(origin);
+        if (roomName && pfByRoom) {
+            const row = pfByRoom[roomName] || (pfByRoom[roomName] = {n: 0, c: 0, i: 0});
+            row.n++;
+            row.c += spent;
+            if (result && result.incomplete) row.i++;
+        }
+        if (spent >= 8) noteHot('pf', roomName, spent);
+        return result;
+    }
+    hookedSearch._cpuWatchHook = true;
+    PathFinder.search = hookedSearch;
+    pfHooked = true;
+    global._cpuWatchHooks = true;
+}
+
+function installHooks() {
+    installPathFinderHook();
+    if (global._cpuWatchMarketHooks) return;
+    global._cpuWatchMarketHooks = true;
     if (typeof Game !== 'undefined' && Game.market && Game.market.getAllOrders) {
         const origOrders = Game.market.getAllOrders.bind(Game.market);
         Game.market.getAllOrders = function (filter) {
