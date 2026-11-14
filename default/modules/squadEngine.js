@@ -2212,8 +2212,11 @@ function plan(input) {
     }
     // A safe tile inside the target room is only for engage / in-room
     // pullback. A retreat whose goal is the staging room still takes the exit.
-    if (o.pullback && !split && goalRoom === here) {
-        const anchor = safeAnchor(members, costAt, o.pullback.towers, o.pullback.threats);
+    // intent retreat never parks, even if a pullback object was also passed.
+    const pulling = o.intent !== 'retreat' && (o.intent === 'pullback' || o.pullback);
+    if (pulling && !split && goalRoom === here) {
+        const pull = o.pullback || {};
+        const anchor = safeAnchor(members, costAt, pull.towers, pull.threats);
         if (anchor) {
             goalRoom = here;
             hop = null;
@@ -2223,7 +2226,7 @@ function plan(input) {
             facts.nearExit = false;
         }
     }
-    facts.pullback = !!(o.pullback && goalRoom === here);
+    facts.pullback = !!(pulling && goalRoom === here);
     facts.nearGoalEdge = !!(hop && nearGoalEdge(hereNow, hop));
     facts.reformGaveUp = !!sq.reformGaveUp;
     facts.square = isSquare(hereNow);
@@ -2271,7 +2274,8 @@ function plan(input) {
     // again. Packing after one step walks the square off to the side of the gap.
     const stayFile = !!(sq.needFile && !routeOpen);
     let routeBlocked = false;
-    if (!gap && !duo && members.length === 4) {
+    // A pullback heals inside the room. It never starts an exit cross.
+    if (!gap && !duo && members.length === 4 && !facts.pullback) {
         const latched = !giveUp && sq.cross && sq.cross.from && sq.cross.to && sq.cross.along != null;
         if (latched) {
             cross = scriptedCross(members, sq.cross.dir, sq.cross.along, sq.cross.from, sq.cross.to, costAt, sq.reform, o.costAtFar);
@@ -2520,8 +2524,11 @@ function plan(input) {
     const lateSwamp = !!(cross && sq.rollSwamp && !cross.blocked);
     const swampArrival = !!(cross && !cross.blocked && justReachedSwamp(members, sq.posKey, leader, costAt, o.costAtFrom));
     const rollHold = lateSwamp || swampArrival || !!(cross && anyFatigue(members) && !cross.blocked);
-    const fatigueWait = rollHold || !!(cross && cross.wait && !cross.blocked) || squareFatigued(sameRoom);
-    if (rollHold) {
+    // Open ground: one body on a swamp is tired a tick before fatigue shows.
+    // The other three wait, or the square steps apart.
+    const squareSwamp = !cross && isSquare(sameRoom) && justReachedSwamp(sameRoom, sq.posKey, leader, costAt, o.costAtFrom);
+    const fatigueWait = rollHold || squareSwamp || !!(cross && cross.wait && !cross.blocked) || squareFatigued(sameRoom);
+    if (rollHold || squareSwamp) {
         for (let i = 0; i < members.length; i++) {
             if (!members[i]) continue;
             intents[members[i].name] = {dir: 0, source: 'hold', action: 'wait'};
@@ -2845,7 +2852,9 @@ function run(role) {
     const mem = creep.memory;
     const misc = mem.misc || {};
     const committed = role.isSquadCommitted ? !!role.isSquadCommitted(creep) : !!misc.sealed;
-    const retreating = !!mem.retreating;
+    // misc.intent is the only order. Older saves still use retreating / pullback.
+    const intent = misc.intent === 'retreat' || misc.intent === 'pullback' ? misc.intent : '';
+    const retreating = intent ? intent === 'retreat' : !!mem.retreating;
     const dest = mem.destination;
     const inDest = !!(dest && creep.pos && creep.pos.roomName === dest);
     let latch = false;
@@ -2916,8 +2925,9 @@ function run(role) {
     }
     // Pullback is a damage hold with the combat room still the goal.
     // A retreat order (retreating / siegeLeave) keeps the staging exit.
-    const explicitPull = !!(misc.pullback) && inDest && !misc.siegeLeave && !retreating;
-    const pullback = explicitPull ? {towers: towers, threats: threats, critical: critical} : null;
+    const explicitPull = intent === 'pullback' && inDest;
+    const legacyPull = !intent && !!(misc.pullback) && inDest && !misc.siegeLeave && !mem.retreating;
+    const pullback = (explicitPull || legacyPull) ? {towers: towers, threats: threats, critical: critical} : null;
     const plain = members.map(function (m) {
         return {
             name: m.name, id: m.id, x: m.x, y: m.y, room: m.room, leader: m.leader,
@@ -2940,6 +2950,7 @@ function run(role) {
         costAtFrom: costAtFrom,
         facing: mem.squadOrientation || 0,
         choke: mem.sq && mem.sq.shape === 'file',
+        intent: intent,
         pullback: pullback,
     });
 
@@ -2954,7 +2965,7 @@ function run(role) {
             squad: creep.id,
         });
     }
-    if (decided.sq) decided.sq.pullHold = explicitPull ? 1 : undefined;
+    if (decided.sq) decided.sq.pullHold = (explicitPull || legacyPull) ? 1 : undefined;
     mem.sq = decided.sq;
     if (decided.phase === 'regroup' && decided.sq && decided.sq.squared && mem.retreating) {
         mem.retreating = undefined;
@@ -3057,6 +3068,34 @@ function run(role) {
     return true;
 }
 
+// One order for the whole squad. Callers pass the facts; this is the only
+// place that picks retreat versus pullback. A later incoming check cannot
+// replace a pullback, and a pullback flag cannot park a retreat.
+function chooseIntent(state) {
+    const s = state || {};
+    if (s.siegeLeave) return 'retreat';
+    if (s.intent === 'retreat' || (s.retreating && s.intent !== 'pullback')) {
+        return s.latch === false ? '' : 'retreat';
+    }
+    if (s.intent === 'pullback') {
+        if (s.recovered) return '';
+        // Still under fire on the safe side of the towers: stepping back
+        // did not help, so the order becomes a home retreat.
+        if (s.pinned) return 'retreat';
+        return 'pullback';
+    }
+    if (!s.hurt) return '';
+    if (s.inDest && s.kite) return 'pullback';
+    return 'retreat';
+}
+
+// Pullback must not be an exit cross. Retreat must not be a pullback park.
+function intentDisagrees(intent, phase, why, pullFlag) {
+    if (intent === 'pullback' && (phase === 'exit-cross' || why === 'retreat-exit')) return true;
+    if (intent === 'retreat' && (why === 'pullback' || pullFlag)) return true;
+    return false;
+}
+
 module.exports = {
     MASKS: MASKS,
     FILE_MASK: FILE_MASK,
@@ -3074,6 +3113,8 @@ module.exports = {
     isSquare: isSquare,
     stepPhase: stepPhase,
     plan: plan,
+    chooseIntent: chooseIntent,
+    intentDisagrees: intentDisagrees,
     openCost: openCost,
     defenseIntents: defenseIntents,
     run: run,

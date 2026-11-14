@@ -776,6 +776,8 @@ function dojoFault(view) {
         if (v.boosted && v.opLive && v.recycled) return 'boost-recycle';
     } else if (v.kind === 'transit') {
         if (v.ticks >= 100) return 'transit-stall';
+    } else if (v.kind === 'intent') {
+        if (v.disagree) return 'intent-phase';
     }
     return '';
 }

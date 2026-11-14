@@ -1326,12 +1326,10 @@ class RoleLongbowSquad {
         const forming = !this.isSquadCommitted(creep)
             && (creep.memory.misc && creep.memory.misc.waitFor > 1);
 
-        // Retreat is a flag. squadEngine paths it, one exit, for the whole latch.
-        if (!forming && this.incomingExceedsSurvival(creep, fullSquad)) {
-            creep.memory.retreating = true;
-            this.noteSquad(creep, 'retreat', 'incoming');
-        } else if (!forming && this.shouldRetreat(creep, fullSquad)) {
-            this.noteSquad(creep, 'retreat', 'shouldRetreat');
+        // One intent. Incoming damage does not write a second retreat flag.
+        if (!forming && this.shouldRetreat(creep, fullSquad)) {
+            const why = creep.memory.misc && creep.memory.misc.intent === 'pullback' ? 'pullback' : 'shouldRetreat';
+            this.noteSquad(creep, 'retreat', why);
         }
 
         if (forming) {
@@ -1353,6 +1351,7 @@ class RoleLongbowSquad {
             }
         }
         require('squadEngine').run(this);
+        this.assertSquadIntent(creep);
     }
 
     handleFollower() {
@@ -3796,8 +3795,8 @@ class RoleLongbowSquad {
             if (!hold) {
                 if (creep.memory.misc) creep.memory.misc.siegeLeave = undefined;
                 if (leader.memory && leader.memory.misc) leader.memory.misc.siegeLeave = undefined;
-                if (leader.memory) leader.memory.retreating = undefined;
-                creep.memory.retreating = undefined;
+                this.writeSquadIntent(leader, '');
+                this.writeSquadIntent(creep, '');
             }
         } else if (leaving) {
             return this.leaveDest(creep, leader, dest);
@@ -4903,7 +4902,7 @@ class RoleLongbowSquad {
     retreatSquad(creep) {
         this.noteSquad(creep, 'retreat', 'leave');
         this.noteDojoCombat(creep, true);
-        creep.memory.retreating = true;
+        this.writeSquadIntent(creep, 'retreat');
         if (!creep.memory.misc) creep.memory.misc = {};
         creep.memory.misc.siegeLeave = 1;
         if (creep.ensureDenialStaging) creep.ensureDenialStaging();
@@ -5299,10 +5298,10 @@ class RoleLongbowSquad {
             }
             if (!creep.memory.misc) creep.memory.misc = {};
             creep.memory.misc.stagingRoom = setup.roomName;
-            creep.memory.retreating = true;
+            this.writeSquadIntent(creep, 'retreat');
             return true;
         }
-        creep.memory.retreating = true;
+        this.writeSquadIntent(creep, 'retreat');
         return true;
     }
 
@@ -5689,6 +5688,51 @@ class RoleLongbowSquad {
         return true;
     }
 
+    // The only writer of misc.intent, misc.pullback, and memory.retreating.
+    writeSquadIntent(creep, intent) {
+        if (!creep || !creep.memory) return;
+        if (!creep.memory.misc) creep.memory.misc = {};
+        const next = intent === 'retreat' || intent === 'pullback' ? intent : undefined;
+        creep.memory.misc.intent = next;
+        creep.memory.misc.pullback = undefined;
+        creep.memory.retreating = next === 'retreat' ? true : undefined;
+    }
+
+    // True when a body is still inside tower focus, so a step can leave it.
+    squadInTowerFire(creep, squad) {
+        if (!creep || !creep.pos || !creep.room) return false;
+        const towers = this.hostileTowersIn(creep.room);
+        if (!towers.length) return false;
+        const list = squad && squad.length ? squad : [creep];
+        for (let i = 0; i < list.length; i++) {
+            const member = list[i];
+            if (!member || !member.pos || member.pos.roomName !== creep.pos.roomName) continue;
+            for (let t = 0; t < towers.length; t++) {
+                const tower = towers[t];
+                if (!tower || !tower.pos) continue;
+                const dx = member.pos.x > tower.pos.x ? member.pos.x - tower.pos.x : tower.pos.x - member.pos.x;
+                const dy = member.pos.y > tower.pos.y ? member.pos.y - tower.pos.y : tower.pos.y - member.pos.y;
+                if ((dx > dy ? dx : dy) < 20) return true;
+            }
+        }
+        return false;
+    }
+
+    assertSquadIntent(creep) {
+        if (!creep || !creep.memory || typeof Memory === 'undefined' || Memory.dojoDebug !== true) return;
+        const misc = creep.memory.misc || {};
+        const sq = creep.memory.sq || {};
+        const disagree = require('squadEngine').intentDisagrees(misc.intent, sq.phase, sq.why, misc.pullback);
+        if (!disagree) return;
+        this.raiseDojo(creep, 'intent-phase', {
+            kind: 'intent',
+            disagree: true,
+            intent: misc.intent,
+            phase: sq.phase,
+            why: sq.why,
+        }, (misc.intent || '') + ' ' + (sq.phase || '') + ' ' + (sq.why || ''));
+    }
+
     shouldRetreat(creep, fullSquad) {
         // Continuous health + per-creep critical floor. The average alone hides
         // a dying member behind healthier squadmates; tracking both catches both
@@ -5712,56 +5756,33 @@ class RoleLongbowSquad {
         const trend = squadHealth - windowMean;
         const inDestNow = !!(creep.memory.destination && creep.room && creep.room.name === creep.memory.destination);
         if (!creep.memory.misc) creep.memory.misc = {};
-        const leaveOrder = !!creep.memory.misc.siegeLeave || !!creep.memory.retreating;
-
-        // Damage mid-fight, goal still the combat room: park and heal.
-        // A retreat order (already retreating, or siegeLeave) goes home instead.
-        if (creep.memory.misc.pullback && !leaveOrder) {
-            const recovered = squadHealth >= RETREAT_RECOVERY_THRESHOLD && !criticalMember;
-            if (recovered || !inDestNow) {
-                creep.memory.misc.pullback = undefined;
-                return false;
-            }
-            return true;
+        const misc = creep.memory.misc;
+        const recovered = squadHealth >= RETREAT_RECOVERY_THRESHOLD && !criticalMember;
+        const incoming = this.incomingExceedsSurvival(creep, fullSquad);
+        const inFire = inDestNow && this.squadInTowerFire(creep, fullSquad);
+        let latch = true;
+        if (misc.intent === 'retreat' || creep.memory.retreating || misc.siegeLeave) {
+            if (inDestNow) misc.retreatOut = undefined;
+            else if (!misc.retreatOut) misc.retreatOut = Game.time;
+            const outAge = misc.retreatOut ? Game.time - misc.retreatOut : 0;
+            latch = require('siegeSquad').retreatLatch(true, inDestNow, outAge, recovered);
         }
-
-        // Hysteresis: once a health-triggered retreat starts, stay retreating until
-        // we both recover above RETREAT_RECOVERY_THRESHOLD AND no member is still
-        // critical. A 0.8 average with one creep at 10% should keep us fleeing.
-        if (creep.memory.retreating) {
-            const inDest = !!(creep.memory.destination && creep.room && creep.room.name === creep.memory.destination);
-            if (!creep.memory.misc) creep.memory.misc = {};
-            if (inDest) creep.memory.misc.retreatOut = undefined;
-            else if (!creep.memory.misc.retreatOut) creep.memory.misc.retreatOut = Game.time;
-            const outAge = creep.memory.misc.retreatOut ? Game.time - creep.memory.misc.retreatOut : 0;
-            const recovered = squadHealth >= RETREAT_RECOVERY_THRESHOLD && !criticalMember;
-            if (require('siegeSquad').retreatLatch(true, inDest, outAge, recovered)) return true;
-            creep.memory.retreating = undefined;
-            creep.memory.misc.retreatOut = undefined;
-            return false;
-        }
-
-        if (criticalMember || squadHealth < 0.45 || (squadHealth < 0.7 && trend < -0.05)) {
-            if (inDestNow && !creep.memory.misc.siegeLeave) {
-                creep.memory.misc.pullback = 1;
-                return true;
-            }
-            creep.memory.retreating = true;
-            return true;
-        }
-
-        // Engaging squads, not only the first form-up. effectiveHeal is not
-        // used: a body retreats when tower plus creep damage, after real
-        // TOUGH overflow, exceeds the heal that can reach it.
-        if (this.incomingExceedsSurvival(creep, fullSquad)) {
-            if (inDestNow && !creep.memory.misc.siegeLeave) {
-                creep.memory.misc.pullback = 1;
-                return true;
-            }
-            creep.memory.retreating = true;
-            return true;
-        }
-        return false;
+        const next = require('squadEngine').chooseIntent({
+            intent: misc.intent,
+            siegeLeave: !!misc.siegeLeave,
+            retreating: !!creep.memory.retreating,
+            inDest: inDestNow,
+            hurt: !!(criticalMember || squadHealth < 0.45 || (squadHealth < 0.7 && trend < -0.05) || incoming),
+            recovered: recovered,
+            // Inside tower focus there is a step that leaves it. On the safe
+            // side, or already outside, damage is a home retreat.
+            kite: !!(inDestNow && incoming && inFire),
+            pinned: !!(incoming && !inFire),
+            latch: latch,
+        });
+        if (!next && misc.intent === 'retreat') misc.retreatOut = undefined;
+        this.writeSquadIntent(creep, next);
+        return !!next;
     }
 
     // Direction only. squadEngine issues the one engage step.

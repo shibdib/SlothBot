@@ -1601,6 +1601,21 @@ function testInRoomPullback() {
     const exitDir = boxed.intents.A0 && boxed.intents.A0.dir;
     assert(boxed.goal && boxed.goal.y >= 45, 'with no safe tile the squad aims at the exit, ' + JSON.stringify(boxed.goal));
     assert(exitDir === 4 || exitDir === 5 || exitDir === 6, 'with no safe tile the squad steps out, dir ' + exitDir);
+
+    assert(engine.chooseIntent({hurt: true, inDest: true, kite: true}) === 'pullback', 'tower focus with a step out is pullback');
+    assert(engine.chooseIntent({hurt: true, inDest: true, kite: false}) === 'retreat', 'damage outside tower focus is a home retreat');
+    assert(engine.chooseIntent({
+        intent: 'pullback', retreating: true, hurt: true, kite: false, pinned: false, recovered: false,
+    }) === 'pullback', 'incoming cannot turn a pullback into a retreat');
+    assert(engine.chooseIntent({intent: 'pullback', recovered: true}) === '', 'a healed pullback re-engages');
+    assert(engine.chooseIntent({intent: 'pullback', pinned: true, recovered: false}) === 'retreat', 'fire on the safe tile becomes a retreat');
+    assert(engine.chooseIntent({intent: 'retreat', kite: true, latch: true}) === 'retreat', 'a retreat does not become a pullback');
+    assert(engine.chooseIntent({siegeLeave: true, kite: true, intent: 'pullback'}) === 'retreat', 'an explicit leave is a retreat');
+    assert(engine.chooseIntent({hurt: false}) === '', 'a healthy squad has no intent');
+    assert(engine.intentDisagrees('pullback', 'exit-cross', 'align', 0), 'pullback plus an exit cross disagrees');
+    assert(engine.intentDisagrees('retreat', 'retreat', 'pullback', 0), 'retreat plus why pullback disagrees');
+    assert(engine.intentDisagrees('retreat', 'retreat', 'latched', 1), 'retreat plus misc.pullback disagrees');
+    assert(!engine.intentDisagrees('pullback', 'retreat', 'pullback', 0), 'pullback phase retreat agrees');
 }
 
 function testExitRoute() {
@@ -2006,7 +2021,7 @@ function testRunLayouts() {
 
     boot(function (x, y) { return (y === 0 || y === 49) && (x < 24 || x > 25) ? 1 : 0; });
     const pull = [
-        make({name: 'B0', x: 24, y: 22, room: 'W0N2', leader: true, dest: 'W0N2', colony: 'W0N1', misc: {stagingRoom: 'W0N1', pullback: 1}}),
+        make({name: 'B0', x: 24, y: 22, room: 'W0N2', leader: true, dest: 'W0N2', colony: 'W0N1', misc: {stagingRoom: 'W0N1', intent: 'pullback'}}),
         make({name: 'B1', x: 25, y: 22, room: 'W0N2', dest: 'W0N2'}),
         make({name: 'B2', x: 24, y: 23, room: 'W0N2', dest: 'W0N2'}),
         make({name: 'B3', x: 25, y: 23, room: 'W0N2', dest: 'W0N2'}),
@@ -2051,6 +2066,66 @@ function testRunLayouts() {
     assert(hurtLeft, 'a retreat order leaves for staging even inside tower range, ' + hurtRetreat.map(function (c) {
         return c.pos.roomName + ':' + c.pos.y;
     }).join(' '));
+
+    boot(function (x, y) { return (y === 0 || y === 49) && (x < 24 || x > 25) ? 1 : 0; });
+    const stuckPull = [
+        make({name: 'K0', x: 24, y: 22, room: 'W0N2', leader: true, dest: 'W0N2', retreating: true, colony: 'W0N1', misc: {stagingRoom: 'W0N1', intent: 'pullback', pullback: 1}}),
+        make({name: 'K1', x: 25, y: 22, room: 'W0N2', dest: 'W0N2', retreating: true}),
+        make({name: 'K2', x: 24, y: 23, room: 'W0N2', dest: 'W0N2', retreating: true}),
+        make({name: 'K3', x: 25, y: 23, room: 'W0N2', dest: 'W0N2', retreating: true}),
+    ];
+    const stuckRole = {
+        creep: stuckPull[0], squadForWave: function () { return stuckPull; }, isSquadCommitted: function () { return true; },
+        hostileTowersIn: function () { return [{pos: {x: 24, y: 10}}]; },
+        adjustedThreats: function () { return []; },
+    };
+    let stuckLeft = false;
+    for (let t = 0; t < 16; t++) {
+        runTick(stuckRole, stuckPull);
+        if (stuckPull.some(function (c) { return c.pos.roomName !== 'W0N2' || c.pos.y <= 0 || c.pos.y >= 49; })) stuckLeft = true;
+    }
+    assert(!stuckLeft && stuckPull[0].memory.sq.phase !== 'exit-cross',
+        'pullback intent ignores a retreat flag and does not exit, phase ' + stuckPull[0].memory.sq.phase);
+
+    boot(function () { return 0; });
+    const flagged = [
+        make({name: 'G0', x: 24, y: 46, room: 'W0N2', leader: true, dest: 'W0N2', colony: 'W0N1', misc: {stagingRoom: 'W0N1', intent: 'retreat', pullback: 1}}),
+        make({name: 'G1', x: 25, y: 46, room: 'W0N2', dest: 'W0N2'}),
+        make({name: 'G2', x: 24, y: 47, room: 'W0N2', dest: 'W0N2'}),
+        make({name: 'G3', x: 25, y: 47, room: 'W0N2', dest: 'W0N2'}),
+    ];
+    const flaggedRole = {creep: flagged[0], squadForWave: function () { return flagged; }, isSquadCommitted: function () { return true; }};
+    let flaggedHome = false;
+    for (let t = 0; t < 12 && !flaggedHome; t++) {
+        runTick(flaggedRole, flagged);
+        flaggedHome = flagged.every(function (c) { return c.pos.roomName === 'W0N1'; });
+    }
+    assert(flaggedHome && flagged[0].memory.sq.why !== 'pullback',
+        'retreat intent leaves and does not park, why ' + (flagged[0].memory.sq && flagged[0].memory.sq.why));
+
+    boot(function () { return 0; });
+    const tired = [
+        make({name: 'Q0', x: 25, y: 26, room: 'W0N1', leader: true, dest: 'W0N2'}),
+        make({name: 'Q1', x: 26, y: 26, room: 'W0N1', dest: 'W0N2'}),
+        make({name: 'Q2', x: 25, y: 27, room: 'W0N1', dest: 'W0N2'}),
+        make({name: 'Q3', x: 26, y: 27, room: 'W0N1', dest: 'W0N2'}),
+    ];
+    tired[1].fatigue = 8;
+    const tiredRole = {creep: tired[0], squadForWave: function () { return tired; }, isSquadCommitted: function () { return true; }};
+    runTick(tiredRole, tired);
+    assert(tired.every(function (c) { return !c._dir; }), 'a tired body holds the other three, dirs ' + tired.map(function (c) { return c._dir; }).join(','));
+
+    boot(function (x, y) { return x >= 25 && x <= 26 && y >= 24 && y <= 25 ? 2 : 0; });
+    const bog = [
+        make({name: 'S0', x: 25, y: 24, room: 'W0N1', leader: true, dest: 'W0N2'}),
+        make({name: 'S1', x: 26, y: 24, room: 'W0N1', dest: 'W0N2'}),
+        make({name: 'S2', x: 25, y: 25, room: 'W0N1', dest: 'W0N2'}),
+        make({name: 'S3', x: 26, y: 25, room: 'W0N1', dest: 'W0N2'}),
+    ];
+    bog[0].memory.sq.posKey = 'S0@W0N1:25,26|S1@W0N1:26,26|S2@W0N1:25,27|S3@W0N1:26,27';
+    const bogRole = {creep: bog[0], squadForWave: function () { return bog; }, isSquadCommitted: function () { return true; }};
+    runTick(bogRole, bog);
+    assert(bog.every(function (c) { return !c._dir; }), 'a square that just reached swamp waits together, dirs ' + bog.map(function (c) { return c._dir; }).join(','));
 
     boot(function (x, y) { return y === 15 && x !== 25 ? 1 : 0; });
     const choke = [
