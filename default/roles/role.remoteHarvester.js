@@ -6,6 +6,9 @@ const profiler = require("tools.profiler");
 const {routeHasBuiltRoads} = require('bodyHelpers');
 const {
     haulWalkTicks,
+    noteHaulPath,
+    cachedHaulTicks,
+    carryEnergyForRate,
     keeperTombstoneShare,
     getMiningRouteRooms,
     skGuardRoom,
@@ -713,7 +716,13 @@ function padBuilderActive(room, siteId) {
 
 function updateHaulingRequired(creep, sourceInfo, onlyIfChanged) {
     const roadsBuilt = routeHasBuiltRoads(creep.memory.colony, creep.memory.destination);
-    const walk = haulWalkTicks(creep.memory.colony, creep.memory.destination, sourceInfo.score);
+    const sourceId = (creep.memory.other && creep.memory.other.source) || sourceInfo.source;
+    const src = sourceId && Game.getObjectById(sourceId);
+    if (src && src.pos) noteHaulPath(creep.memory.colony, sourceId, src.pos, roadsBuilt);
+    const walk = haulWalkTicks(creep.memory.colony, creep.memory.destination, sourceInfo.score, {
+        sourceId: sourceId,
+        onRoads: roadsBuilt,
+    });
     const power = creep.getActiveBodyparts(WORK) * HARVEST_POWER;
     const destIntel = INTEL[creep.memory.destination];
     const reserved = destIntel && destIntel.reservation === MY_USERNAME;
@@ -745,11 +754,20 @@ function updateHaulingRequired(creep, sourceInfo, onlyIfChanged) {
     creep.memory.other.harvestRate = actualRate;
     delete creep.memory.other.haulingLinkFed;
     delete creep.memory.other.haulingEffectiveScore;
-    // Total carry to clear one round-trip backlog. walk is one-way ticks (score
-    // floored at hops*50); round trip ≈ 2×walk ticks of production at actualRate.
-    let roundTripBuffer = roadsBuilt ? 1.25 : 1.4;
-    if (keeperYield) roundTripBuffer += 0.15;
-    creep.memory.other.haulingRequired = actualRate * walk * 2 * roundTripBuffer;
+    // A measured path is storage-to-source ticks (swamp included). Carry has
+    // to cover that round trip plus pickup/dropoff, with 12% margin.
+    // Until the search lands, keep the hop-floor buffer.
+    const measured = cachedHaulTicks(creep.memory.colony, sourceId, roadsBuilt) > 0;
+    if (measured) {
+        creep.memory.other.haulingRequired = carryEnergyForRate(actualRate, walk, {
+            keeper: keeperYield,
+            onRoads: roadsBuilt,
+        });
+    } else {
+        let roundTripBuffer = roadsBuilt ? 1.25 : 1.4;
+        if (keeperYield) roundTripBuffer += 0.15;
+        creep.memory.other.haulingRequired = actualRate * walk * 2 * roundTripBuffer;
+    }
 }
 
 profiler.registerClass(RoleRemoteHarvester, 'RemoteHarvester');

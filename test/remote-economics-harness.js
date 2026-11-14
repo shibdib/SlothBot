@@ -305,6 +305,87 @@ assert(aged.dead === false && aged.haulers === 4, 'income coming back restores h
 const neverReserved = remote.noteRemoteIdle('E49S29', {incomeKnown: true, income: 4, reserved: false}, t0 + 2000);
 assert(neverReserved.reservationLost === false, 'a remote that never held a reservation is not a lost one');
 
+// Path ticks, not a hop rank. Off-road swamp is 5; a road is 1 even for half-move.
+assert(remote.haulTicksFromTiles({plain: 40}, false) === 40, 'off-road plains are 1 tick a tile');
+assert(remote.haulTicksFromTiles({plain: 40}, true) === 80, 'half-move on plains is 2 ticks a tile');
+assert(remote.haulTicksFromTiles({road: 40}, true) === 40, 'a road tile is 1 tick, not half a tick');
+assert(remote.haulTicksFromTiles({swamp: 10}, false) === 50, 'off-road swamp is 5 ticks a tile');
+assert(remote.haulTicksFromTiles({swamp: 4}, true) === 40, 'half-move swamp is 10 ticks a tile');
+
+function fleetCovers(rate, tiles, onRoads, parts) {
+    const one = remote.haulTicksFromTiles(tiles, onRoads);
+    const need = remote.carryEnergyForRate(rate, one);
+    const each = parts * global.CARRY_CAPACITY;
+    const count = Math.max(1, Math.ceil(need / each));
+    const trip = remote.haulRoundTrip(one);
+    const throughput = count * each / trip;
+    return {one: one, need: need, count: count, throughput: throughput,
+        ok: throughput + 1e-9 >= rate * remote.HAUL_MARGIN};
+}
+
+const nearHaul = fleetCovers(10, {plain: 40}, false, 25);
+assert(nearHaul.ok && nearHaul.count === 1,
+    'a near reserved source fits in one 25-CARRY body, throughput ' + nearHaul.throughput);
+const farHaul = fleetCovers(10, {plain: 160}, false, 25);
+assert(farHaul.ok && farHaul.count >= 2,
+    'a far source spawns enough 25-CARRY bodies, count ' + farHaul.count);
+const swampHaul = fleetCovers(10, {plain: 20, swamp: 16}, false, 25);
+assert(swampHaul.one === 100 && swampHaul.ok,
+    '16 swamp tiles are 80 ticks and the fleet still covers 10/tick, got ' + swampHaul.throughput);
+const unreserved = fleetCovers(5, {plain: 40}, false, 16);
+assert(unreserved.ok, 'an unreserved 5/tick source is covered');
+
+const farNeed = remote.carryEnergyForRate(10, 160);
+const farCount = remote.planHaulerCount(10, 160, farNeed, 25, false, 8);
+const farEach = 25 * global.CARRY_CAPACITY;
+const farTrip = remote.haulRoundTrip(160);
+assert(farCount * farEach / farTrip + 1e-9 >= 10 * remote.HAUL_MARGIN,
+    'planHaulerCount meets far-source production, count ' + farCount);
+
+global.INTEL.E40S20 = {
+    swampRoom: false,
+    miningRoutes: {
+        E40S21: {route: ['E40S20'], routeLen: 1, estimateScore: 32, tick: global.Game.time, safe: true},
+    },
+};
+const hopOnly = remote.haulWalkTicks('E40S21', 'E40S20', 32);
+assert(hopOnly === 50, 'with no measured path a 1-hop floor stays 50, got ' + hopOnly);
+global.INTEL.E40S20.swampRoom = true;
+const swampFloor = remote.haulWalkTicks('E40S21', 'E40S20', 32, {onRoads: false});
+assert(swampFloor === 150, 'an unpaved swamp room is not priced as open plains, got ' + swampFloor);
+const pavedFloor = remote.haulWalkTicks('E40S21', 'E40S20', 32, {onRoads: true});
+assert(pavedFloor === 50, 'a paved swamp room keeps the 1-tick road floor, got ' + pavedFloor);
+remote.rememberHaulTicks('E40S21', 'srcFar', false, 140);
+const measuredWalk = remote.haulWalkTicks('E40S21', 'E40S20', 32, {sourceId: 'srcFar', onRoads: false});
+assert(measuredWalk === 140, 'a measured storage-to-source path replaces the hop floor, got ' + measuredWalk);
+
+const biggest = remote.bestEnergyPile([
+    {id: 'small', amount: 120, resourceType: 'energy'},
+    {id: 'big', amount: 900, resourceType: 'energy'},
+    {id: 'mid', amount: 400, resourceType: 'energy'},
+]);
+assert(biggest && biggest.id === 'big', 'standing energy is taken largest first');
+const tied = remote.bestEnergyPile([
+    {id: 'first', amount: 800, resourceType: 'energy'},
+    {id: 'second', amount: 800, resourceType: 'energy'},
+]);
+assert(tied && tied.id === 'first', 'equal piles keep the first, which dies on the same clock');
+
+const localBodies = fs.readFileSync(path.join(ROOT, 'default/modules/bodies/bodyEconomic.js'), 'utf8');
+const haulerAt = localBodies.indexOf('function buildHauler');
+const haulerFn = localBodies.slice(haulerAt, haulerAt + 700);
+assert(haulerAt > 0 && haulerFn.indexOf('colonyRoadsBuilt') !== -1,
+    'local haulers still size off the colony road flag');
+assert(haulerFn.indexOf('haulTicksFromTiles') === -1 && haulerFn.indexOf('noteHaulPath') === -1,
+    'local hauler bodies do not use the remote path clock');
+['role.hauler.js', 'role.upgrader.js', 'role.stationaryHarvester.js', 'role.labTech.js', 'role.mineralHarvester.js'].forEach((name) => {
+    const file = path.join(ROOT, 'default/roles', name);
+    assert(fs.existsSync(file), name + ' is still in the tree');
+    const src = fs.readFileSync(file, 'utf8');
+    assert(src.indexOf('noteHaulPath') === -1 && src.indexOf('haulTicksFromTiles') === -1,
+        name + ' is not on the remote haul clock');
+});
+
 if (failed) {
     console.error(failed + ' failed');
     process.exit(1);

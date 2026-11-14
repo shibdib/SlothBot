@@ -272,6 +272,23 @@ const ms = Number(process.hrtime.bigint() - t0) / 1e6;
 console.log('index ' + big.length + ' orders x ' + runs + ': ' + ms.toFixed(1) + ' ms (' + (ms / runs).toFixed(3) + ' ms each)');
 assert(ms / runs < 5, 'indexing a full book stays under 5 ms in this runtime');
 
+assert(math.energyBuyPrice(100.3) === 100.3, 'an energy bid sits on the market, not under it');
+assert(math.energyBuyPrice(100.3, {bestBuy: 85.2}) === 100.3,
+    'a stale 85.2 bid does not pull the new price under the market');
+const raised = math.energyBuyPrice(100.3, {bestBuy: 105});
+assert(raised > 100.3 && raised <= 100.3 * math.ENERGY_BUY_CAP_RATIO,
+    'a bid inside the cap is matched, got ' + raised);
+assert(math.energyBuyPrice(100.3, {bestBuy: 120}) === 0,
+    'a book above the cap is skipped instead of another unfilled order');
+assert(math.energyBuyPrice(0) === 0, 'no market price means no order');
+assert(math.energyBuyDecision(null, 100.3) === 'create', 'the first energy buy is created once');
+assert(math.energyBuyDecision({price: 85.2, id: 'old'}, 100.3) === 'reprice',
+    'an existing under-market order is repriced, not replaced');
+assert(math.energyBuyDecision({price: 100.3, id: 'live'}, 100.3) === 'keep',
+    'an order already at the market is left alone');
+assert(math.energyBuyDecision({price: 85.2, id: 'old'}, 0) === 'skip',
+    'a skip does not open a second order');
+
 if (failed) {
     console.error(failed + ' failed');
     process.exit(1);

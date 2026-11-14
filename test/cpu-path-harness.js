@@ -349,6 +349,47 @@ function testCounters() {
         'haul and squad matrix counters reset with the rest of the path bag');
 }
 
+function testAccounting() {
+    assert(remoteCpu.spawnLifeTicks({role: 'reserver'}) === 600, 'a reserver life is 600, not 1500');
+    assert(remoteCpu.spawnLifeTicks({role: 'claimer', _el: 600}) === 600, 'a marked claim body stays on 600');
+    assert(remoteCpu.amortizedPerTick({role: 'reserver', _el: 600}, 1200) === 2,
+        '1200 energy over a 600-tick claim life is 2 per tick');
+    assert(remoteCpu.amortizedPerTick({role: 'remoteHauler', other: {remoteRoom: 'W1N2'}}, 1500) === 1,
+        'a hauler still amortizes over 1500');
+
+    global.Game.time = 8000;
+    remoteCpu.noteRemoteSpawn({
+        role: 'reserver', colony: 'W8N8', destination: 'W8N9', _el: 600,
+    }, 1200);
+    assert(Math.abs(remoteCpu.activeSpawnPerTick('W8N9') - 2) < 1e-9,
+        'the spawn row writes the claim life, got ' + remoteCpu.activeSpawnPerTick('W8N9'));
+
+    const decayed = remoteCpu.remoteNet({harvest: 10, decay: 8, spawn: 4, haul: 1, defense: 0});
+    assert(decayed === -3, 'harvest minus decay minus cost is the loss, got ' + decayed);
+    const missed = remoteCpu.remoteNet({delivered: 1, harvest: 10, decay: 8, spawn: 4, haul: 2, defense: 0});
+    assert(missed === -5, 'delivered energy replaces harvest once a sample exists, got ' + missed);
+    assert(remoteCpu.remoteNet({delivered: 12, spawn: 3, haul: 2, defense: 1}) === 6,
+        'net is delivered minus spawn, haul, and defense');
+
+    global._remoteCpu = null;
+    global.Game.time = 10000;
+    global.Game.rooms.W7N9 = {
+        name: 'W7N9',
+        droppedEnergy: [{resourceType: 'energy', amount: 5000}],
+    };
+    remoteCpu.noteRemoteSpawn({
+        role: 'reserver', colony: 'W7N8', destination: 'W7N9', _el: 600,
+    }, 600);
+    for (let i = 0; i < 100; i++) {
+        global.Game.time = 10000 + i;
+        remoteCpu.foldTick();
+    }
+    const stat = remoteCpu.windowStats('W7N9');
+    assert(stat && stat.decay === 5, '5000 dropped energy decays at 5 per tick, got ' + (stat && stat.decay));
+    assert(stat && stat.net < 0, 'a remote that does not deliver its spawn cost closes negative, got ' + (stat && stat.net));
+}
+
+testAccounting();
 testPressure();
 testDrop();
 testRemoteRoom();

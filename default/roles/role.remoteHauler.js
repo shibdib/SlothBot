@@ -14,6 +14,7 @@ const {
     civilianShouldFlee,
     obstaclesBlockMining,
     sourceHaulUrgent,
+    bestEnergyPile,
 } = require('remoteMining');
 const {getHaulersBySource, remoteSourcePadBuilt, haulerExpiringSoon} = require('bodyHelpers');
 const {travelRouteHops} = require('pathRoute');
@@ -211,6 +212,11 @@ class RoleRemoteHauler {
 
         if (this.lootAbandonedStores()) return true;
 
+        // Standing piles decay whether or not the container still holds a load.
+        // Drain the largest (then the soonest to vanish) before the pad, unless
+        // this creep is already on a container that has energy.
+        if (remoteRoom && this.room.name === remoteRoom && drainStandingPile(this.creep)) return true;
+
         const energyWaiting = energyWaitingAtAssignment(this.creep);
         if (this.fieldLoot(energyWaiting)) return true;
 
@@ -378,7 +384,9 @@ class RoleRemoteHauler {
                 }, opts);
             }
         }
-        const energy = !energyWaiting && room.droppedEnergy;
+        // energyWaiting used to skip every pile while the container held
+        // anything, so overflow sat until it decayed. Rank those piles too.
+        const energy = room.droppedEnergy;
         if (energy) {
             for (let i = 0; i < energy.length; i++) {
                 const pile = energy[i];
@@ -389,7 +397,7 @@ class RoleRemoteHauler {
                     amount: pile.amount,
                     range: chebyshev(anchor, pile.pos),
                     ticksLeft: lootValue.dropDecayTicks(pile.amount),
-                }, opts);
+                }, Object.assign({}, opts, {energyWaiting: false}));
             }
         }
         best = considerStoredLoot(best, room.tombstones, anchor, opts);
@@ -521,8 +529,8 @@ function emptyHaulerIsSurplus(creep, other) {
 /**
  * Two max bodies were spawned for a neighbor that needs one. Once the stored
  * need drops, the empty extra recycles. Keep the largest lasting bodies that
- * still cover regen in flight (the buffer is not a reason to keep a twin).
- * With no miner covering the source, keep at most one empty body for a pile.
+ * still cover haulingRequired, margin included. With no miner covering the
+ * source, keep at most one empty body for a pile.
  */
 function shouldRecycleSurplusHauler(creep) {
     if (!creep || creep.spawning) return false;
@@ -535,10 +543,7 @@ function shouldRecycleSurplusHauler(creep) {
     if (src && sourceHaulUrgent(src, 1000)) return false;
     const harvester = getRemoteHarvesterForSource(other.source);
     const mem = harvester && harvester.memory.other;
-    let need = mem && mem.haulingRequired;
-    if (mem && mem.harvestRate > 0 && mem.haulingWalk > 0) {
-        need = mem.harvestRate * mem.haulingWalk * 2;
-    }
+    const need = mem && mem.haulingRequired;
     if (!(need > 0)) return false;
     const peers = getHaulersBySource()[other.source] || [];
     const ranked = [];
@@ -590,10 +595,7 @@ function shouldRecycleUndersizedHauler(creep) {
     // Recycle it only once the fat peers cover that regen on their own.
     const harvester = getRemoteHarvesterForSource(other.source);
     const mem = harvester && harvester.memory.other;
-    let need = mem && mem.haulingRequired;
-    if (mem && mem.harvestRate > 0 && mem.haulingWalk > 0) {
-        need = mem.harvestRate * mem.haulingWalk * 2;
-    }
+    const need = mem && mem.haulingRequired;
     if (!(need > 0)) return true;
     return fatCarry >= need;
 }
@@ -652,9 +654,30 @@ function ttlTooLowToWait(creep) {
     return ttl < hops * 50 + 20;
 }
 
+function drainStandingPile(creep) {
+    const pile = bestEnergyPile(creep.room && creep.room.droppedEnergy);
+    if (!pile || pile.amount < 50) return false;
+    const container = Game.getObjectById(creep.memory.containerID);
+    const onPad = container && container.pos && container.store
+        && creep.pos.getRangeTo(container) <= 1
+        && container.store[RESOURCE_ENERGY] > 0;
+    if (onPad) return false;
+    const other = creep.memory.other || (creep.memory.other = {});
+    stampPickup(other, pile.pos);
+    aimWithdraw(creep, pile.id);
+    return creep.withdrawResource();
+}
+
 function pickupFromAssignedContainer(creep, container) {
     if (container.store && container.store[RESOURCE_ENERGY]) {
         aimWithdraw(creep, container.id);
+        return creep.withdrawResource();
+    }
+    const standing = bestEnergyPile(creep.room && creep.room.droppedEnergy);
+    if (standing && standing.amount >= 50) {
+        const other = creep.memory.other || (creep.memory.other = {});
+        stampPickup(other, standing.pos);
+        aimWithdraw(creep, standing.id);
         return creep.withdrawResource();
     }
     if (creep.pos.getRangeTo(container) > 1) {
@@ -938,6 +961,14 @@ function dumpTo(creep, dest) {
         if (typeof amount === 'number' && !(amount > 0)) continue;
         const result = creep.transfer(dest, resourceType);
         if (result === OK) {
+            if ((resourceType === RESOURCE_ENERGY || resourceType === 'energy') && amount > 0) {
+                const remote = creep.memory.other && creep.memory.other.remoteRoom;
+                const left = creep.store[resourceType] || 0;
+                const moved = amount > left ? amount - left : amount;
+                if (remote && moved > 0 && typeof noteRemoteDelivery === 'function') {
+                    noteRemoteDelivery(remote, moved);
+                }
+            }
             delete creep.memory.storageDestination;
             delete creep.memory.lootResource;
             creep.clearShibMove();

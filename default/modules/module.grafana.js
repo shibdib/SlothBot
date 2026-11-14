@@ -1266,6 +1266,11 @@ function collectRemote(roomName) {
         cpuStat = require('remoteCpu').statsFor(roomName);
     } catch (e) { /* boot */
     }
+    let haul = null;
+    try {
+        haul = require('remoteMining').haulBalanceFor(roomName);
+    } catch (e) { /* boot */
+    }
     return {
         income: round1(snap.income),
         expense: round1(snap.expense),
@@ -1278,6 +1283,11 @@ function collectRemote(roomName) {
         cpu: cpuStat ? cpuStat.cpu : 0,
         energy: cpuStat ? cpuStat.energy : 0,
         energyPerCpu: cpuStat ? cpuStat.energyPerCpu : 0,
+        delivered: cpuStat ? cpuStat.delivered : 0,
+        decay: cpuStat ? cpuStat.decay : 0,
+        net: cpuStat ? cpuStat.net : 0,
+        haulHave: haul ? round1(haul.have) : 0,
+        haulNeed: haul ? round1(haul.need) : 0,
     };
 }
 
