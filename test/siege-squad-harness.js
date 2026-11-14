@@ -146,11 +146,31 @@ function testSoloRangedQueues() {
     assert(again === false && global.Memory._spawnWhy.W0N4.indexOf('queue skip') === 0,
         'a live solo is not queued twice, got ' + again + ' ' + global.Memory._spawnWhy.W0N4);
     const role = fs.readFileSync(path.join(root, 'default/roles/role.longbowSquad.js'), 'utf8');
-    const trainAt = role.indexOf('trainQuad(creep) {');
-    const trainHead = role.slice(trainAt, trainAt + 500);
-    assert(trainHead.indexOf('!(wait > 1)') !== -1, 'the train returns before a wait=1 creep');
-    assert(role.indexOf('home-camp') === -1 && role.indexOf('_siegeQueueWhy') === -1,
-        'the squad role does not write the siege queue');
+    assert(role.indexOf('routeExitTile') !== -1, 'committed travel uses the route exit');
+    assert(role.indexOf('home-camp') === -1, 'the home-camp file is gone');
+}
+
+function testQuadCross() {
+    const TOP = 1;
+    const moves = shape.quadCrossMoves([
+        {name: 'lead', x: 21, y: 46, room: 'far'},
+        {name: 'a', x: 24, y: 5, room: 'near'},
+        {name: 'b', x: 23, y: 6, room: 'near'},
+        {name: 'c', x: 25, y: 7, room: 'near'},
+    ], TOP);
+    assert(moves.lead === 'hold', 'a leader already inland in the next room holds, got ' + moves.lead);
+    assert(moves.a === 'toExit' && moves.b === 'toExit' && moves.c === 'toExit',
+        'followers still in the previous room move toward the exit, got ' + JSON.stringify(moves));
+    const door = shape.quadCrossMoves([
+        {name: 'lead', x: 24, y: 49, room: 'far'},
+        {name: 'a', x: 24, y: 1, room: 'near'},
+        {name: 'b', x: 24, y: 0, room: 'near'},
+        {name: 'c', x: 25, y: 4, room: 'near'},
+    ], TOP);
+    assert(door.lead === 'inland', 'a leader on the far exit steps inland');
+    assert(door.a === 'toExit', 'y=1 steps toward the exit');
+    assert(door.b === 'cross', 'a body on the exit tile crosses');
+    assert(door.c === 'toExit', 'a follower off the door walks toward it');
 }
 
 testLoadout();
@@ -158,6 +178,7 @@ testMoveSizing();
 testPairing();
 testWiring();
 testSoloRangedQueues();
+testQuadCross();
 
 if (failed) {
     console.error(failed + ' failed');

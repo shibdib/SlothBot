@@ -534,6 +534,25 @@ function formStep(positions, slots, blocked) {
     return {positions: next, shoved: shoved};
 }
 
+// Near-side bodies walk toward the exit. A body on the exit tile crosses.
+// A body already in the next room steps inland, then holds.
+function quadCrossMoves(members, dir) {
+    const moves = {};
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m || !m.name) continue;
+        if (m.room === 'far') {
+            moves[m.name] = edgeDepth(m.x, m.y) < 2 ? 'inland' : 'hold';
+            continue;
+        }
+        const onEdge = (dir === 1 && m.y === 0) || (dir === 5 && m.y === 49)
+            || (dir === 3 && m.x === 49) || (dir === 7 && m.x === 0);
+        moves[m.name] = onEdge ? 'cross' : 'toExit';
+    }
+    return moves;
+}
+
 function edgeDepth(x, y) {
     if (x == null || y == null) return 99;
     const dx = x < 49 - x ? x : 49 - x;
@@ -673,6 +692,7 @@ module.exports = {
     approachStep: approachStep,
     formStep: formStep,
     edgeDepth: edgeDepth,
+    quadCrossMoves: quadCrossMoves,
     exitPlan: exitPlan,
     stepExit: stepExit,
     claimBudget: claimBudget,

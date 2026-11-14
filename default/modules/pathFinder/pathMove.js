@@ -40,7 +40,7 @@ const {
     considerPortalShortcut,
 } = require('pathRoute');
 
-const {isSquadCreep, wouldEnterDest, posAfterMove, stepInlandOffExit, onExitTile, armQuadTrain} = require('pathFormation');
+const {isSquadCreep, wouldEnterDest, posAfterMove, stepInlandOffExit, onExitTile} = require('pathFormation');
 
 /**
  * Claim/reserver TTL gate for *mission* travel only.
@@ -738,10 +738,6 @@ function executePath(creep, pathInfo, options, origin, heading, target) {
             return false;
         }
         if (dest && isSquadCreep(creep) && wouldEnterDest(creep.pos, nextDirection, dest)) {
-            clearShibMove(creep);
-            return false;
-        }
-        if (armQuadTrain(creep, nextDirection)) {
             clearShibMove(creep);
             return false;
         }

@@ -642,37 +642,6 @@ function wouldEnterDest(pos, direction, destRoom) {
     return !!(next && next.roomName === destRoom);
 }
 
-// The next step leaves this room toward the target. A committed quad files
-// through that one tile instead of stepping the 2×2. Returns true when the
-// packed or solo step must not also move.
-function armQuadTrain(creep, dir) {
-    const mem = creep && creep.memory;
-    if (!mem || !mem.leader || mem.role !== 'longbowSquad') return false;
-    if ((mem.squadMembers || []).length < 3) return false;
-    if (!mem.initialFormUp && !(mem.misc && mem.misc.sealed)) return false;
-    if (!((mem.misc && mem.misc.waitFor) > 1)) return false;
-    if (!creep.pos) return false;
-    const next = posAfterMove(creep.pos, dir);
-    if (!next || next.roomName === creep.pos.roomName) return false;
-    const dest = mem.destination;
-    if (dest && Game.map && Game.map.getRoomLinearDistance) {
-        const now = Game.map.getRoomLinearDistance(creep.pos.roomName, dest);
-        const then = Game.map.getRoomLinearDistance(next.roomName, dest);
-        if (then >= now) return false;
-    }
-    if (mem.train) return true;
-    mem.train = {
-        from: creep.pos.roomName,
-        to: next.roomName,
-        dir: dir,
-        ex: creep.pos.x,
-        ey: creep.pos.y,
-        since: Game.time,
-        lastCross: 0,
-    };
-    return true;
-}
-
 // Attack-room overlays. A full open-tile tower grid used to cost 130+ CPU
 // because it allocated a RoomPosition per sample. This one is integer math,
 // cached per room, and built only when a squad is pathing that room.
@@ -1547,8 +1516,6 @@ module.exports = {
     isSquadCreep,
 
     wouldEnterDest,
-
-    armQuadTrain,
 
     towerEnergyBand,
 

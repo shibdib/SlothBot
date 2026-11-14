@@ -43,8 +43,7 @@ const {
     inlandRoomPos,
     THROUGH_INLAND,
     onExitTile,
-    exitDirectionTo,
-    armQuadTrain
+    exitDirectionTo
 } = require('pathFormation');
 const {
     tileOccupant,
@@ -775,10 +774,6 @@ function squadMove(creep, path) {
             const now = Game.map.getRoomLinearDistance(creep.pos.roomName, dest);
             const then = Game.map.getRoomLinearDistance(newLeaderPos.roomName, dest);
             if (then >= now) {
-                dropSquadPath(creep);
-                return false;
-            }
-            if (armQuadTrain(creep, move)) {
                 dropSquadPath(creep);
                 return false;
             }

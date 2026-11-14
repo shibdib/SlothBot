@@ -679,9 +679,6 @@ class RoleLongbowSquad {
             return;
         }
 
-        // The train owns a quad exit. Kite must not step them back off the door.
-        if (this.trainQuad(creep)) return;
-
         // Ranged kites off ATTACK threats. Melee loadout stays in swing range.
         if (!forming && !this.isMeleeLoadout(creep) && this.kiteFromMelee(creep)) return;
 
@@ -694,6 +691,7 @@ class RoleLongbowSquad {
         }
         if (this.holdForWave(creep)) return;
         if (this.crossAsPair(creep)) return;
+        if (this.fileQuad(creep)) return;
 
         // Committed quad: don't walk out of the bunker until everyone is nearby.
         if (this.gatherBeforeDepart(creep)) return;
@@ -772,7 +770,6 @@ class RoleLongbowSquad {
     }
 
     handleFollower() {
-        this.creep.memory.lastPos = {x: this.creep.pos.x, y: this.creep.pos.y, roomName: this.creep.pos.roomName};
         const leader = Game.getObjectById(this.creep.memory.groupLeader);
         if (!leader) {
             if (this.creep.ungroupFromSquad) this.creep.ungroupFromSquad();
@@ -818,8 +815,6 @@ class RoleLongbowSquad {
         const waitFor = this.creep.memory.misc && this.creep.memory.misc.waitFor;
         const forming = waitFor > 1 && !this.isSquadCommitted(this.creep);
 
-        if (this.trainQuad(this.creep)) return;
-
         // Uncommitted waitFor (home or walking in) must reach holdForWave.
         // A leader step, rotation, or unpack recovery already queued this
         // body's move. Kiting after that walks them back out of dest.
@@ -834,6 +829,7 @@ class RoleLongbowSquad {
             return;
         }
         if (this.crossAsPair(this.creep)) return;
+        if (this.fileQuad(this.creep)) return;
 
         // Leader already issued the coordinated step (including a dest hop).
         if (leader.memory.squadMoveTick === Game.time || leader.memory.squadKiteTick === Game.time
@@ -1051,6 +1047,10 @@ class RoleLongbowSquad {
         // and pack in the first room after home. Dest-adjacent home still hops packed.
         const destAdj = !!(dest && exitDirectionTo(this.creep.room.name, dest));
         if (this.inHomeColony(this.creep) && !destAdj) {
+            if (this.isSquadCommitted(this.creep) && this.isQuad(this.creep) && dest) {
+                const tile = this.routeExitTile(this.creep);
+                if (tile) return this.creep.shibMove(tile, {range: 0, forceSolo: true});
+            }
             if (inRange) return false;
             return this.creep.shibMove(target, soloOpts);
         }
@@ -3436,227 +3436,249 @@ class RoleLongbowSquad {
         return 0;
     }
 
-    // Solo and wait=1 never enter. A quad exit is one train: the leader
-    // walks the exit tile, each follower steps onto the creep ahead, and
-    // the far side re-forms on an anchor off the door column.
-    quadBook(creep) {
+    // A 2-wide swamp exit cannot hold a 2×2. File one or two bodies through,
+    // hold the lead two tiles inland, and re-form only once everyone is across.
+    fileQuad(creep) {
+        if (!this.isSquadCommitted(creep)) return false;
+        const leaderNow = creep.memory.leader ? creep : Game.getObjectById(creep.memory.groupLeader);
+        const squadN = ((leaderNow && leaderNow.memory && leaderNow.memory.squadMembers) || creep.memory.squadMembers || []).length + 1;
+        if (squadN < 4) return false;
+        const dest = creep.memory && creep.memory.destination;
+        if (!dest || !creep.pos || typeof Game === 'undefined' || !Game.map) return false;
+        const members = this.squadForWave(creep);
+        if (members.length < 4) return false;
         const leader = creep.memory.leader ? creep : Game.getObjectById(creep.memory.groupLeader);
         const book = (leader && leader.memory) ? leader : creep;
-        const n = ((book.memory && book.memory.squadMembers) || []).length + 1;
-        const wait = (book.memory && book.memory.misc && book.memory.misc.waitFor) || 0;
-        return {book, n, wait};
-    }
-
-    trainQuad(creep) {
-        if (!creep || !creep.memory || !creep.pos) return false;
-        // Solo and wait=1. No queue stamp, no sealed flag, no train memory.
-        const wait = (creep.memory.misc && creep.memory.misc.waitFor) || 0;
-        if (!(wait > 1)) return false;
-        if (!this.isSquadCommitted(creep)) return false;
-        const roster = this.quadBook(creep);
-        if (roster.n < 4 || !(roster.wait > 1)) return false;
-        const leader = roster.book;
-        let train = leader.memory.train;
-        if (!train) train = this.trainFromSplit(leader);
-        if (!train) return false;
-        return this.stepTrain(creep, leader, train);
-    }
-
-    trainFromSplit(leader) {
-        const dest = leader.memory && leader.memory.destination;
-        if (!dest || !Game.map) return null;
-        const members = this.squadForWave(leader);
-        if (members.length < 4) return null;
-        let near = null;
-        let nearD = 99;
-        let far = null;
-        let farD = -1;
+        if (!book.memory.misc) book.memory.misc = {};
+        const misc = book.memory.misc;
+        let far = creep.pos.roomName;
+        let farDist = Game.map.getRoomLinearDistance(far, dest);
+        const rooms = Object.create(null);
+        let onExit = false;
         for (let i = 0; i < members.length; i++) {
             const m = members[i];
             if (!m || !m.pos) continue;
+            rooms[m.pos.roomName] = 1;
             const d = Game.map.getRoomLinearDistance(m.pos.roomName, dest);
-            if (d < nearD) { nearD = d; near = m.pos.roomName; }
-            if (d > farD) { farD = d; far = m.pos.roomName; }
-        }
-        if (!near || !far || near === far || farD !== nearD + 1) return null;
-        const dir = exitDirectionTo(far, near);
-        if (!dir) return null;
-        let ex = 25;
-        let ey = 25;
-        let best = 99;
-        for (let i = 0; i < members.length; i++) {
-            const m = members[i];
-            if (!m || !m.pos || m.pos.roomName !== far) continue;
-            const depth = this.edgeDepth(m.pos);
-            if (depth < best) {
-                best = depth;
-                ex = dir === LEFT || dir === RIGHT ? (dir === LEFT ? 0 : 49) : m.pos.x;
-                ey = dir === TOP || dir === BOTTOM ? (dir === TOP ? 0 : 49) : m.pos.y;
+            if (d < farDist) {
+                farDist = d;
+                far = m.pos.roomName;
             }
+            if (this.onRoomExitTile(m.pos) || this.oneOffForward(m.pos, dest)) onExit = true;
         }
-        leader.memory.train = {
-            from: far, to: near, dir: dir, ex: ex, ey: ey, since: Game.time, lastCross: 0,
-        };
-        return leader.memory.train;
-    }
-
-    stepTrain(creep, leader, train) {
-        const members = this.squadForWave(leader);
-        if (!train.order) {
-            const rest = [];
+        const split = Object.keys(rooms).length > 1;
+        let allInland = !split;
+        if (allInland) {
             for (let i = 0; i < members.length; i++) {
                 const m = members[i];
-                if (m && m.id !== leader.id) rest.push(m);
+                if (!m || !m.pos || m.pos.roomName !== far || this.edgeDepth(m.pos) < 2) {
+                    allInland = false;
+                    break;
+                }
             }
-            rest.sort((a, b) => {
-                const da = Math.max(Math.abs(a.pos.x - train.ex), Math.abs(a.pos.y - train.ey));
-                const db = Math.max(Math.abs(b.pos.x - train.ex), Math.abs(b.pos.y - train.ey));
-                return da - db;
-            });
-            const order = [leader.id];
-            for (let i = 0; i < rest.length; i++) order.push(rest[i].id);
-            train.order = order;
         }
-        let across = 0;
-        const spots = [];
-        for (let i = 0; i < members.length; i++) {
-            const m = members[i];
-            if (!m || !m.pos || m.pos.roomName !== train.to) continue;
-            across++;
-            spots.push({x: m.pos.x, y: m.pos.y});
-        }
-        if (across >= members.length && members.length >= 4) {
-            if (!train.lastCross) train.lastCross = Game.time;
-            const formed = require('siegeSquad').shapeReady(spots);
-            if (formed || Game.time - train.lastCross >= 20) {
-                leader.memory.train = undefined;
+        if (!split) {
+            if (!misc.fileRoomTick || misc.fileRoom !== far) {
+                misc.fileRoom = far;
+                misc.fileRoomTick = Game.time;
+            }
+            const offDoor = !onExit;
+            const together = Game.time - misc.fileRoomTick;
+            let shape = false;
+            if (offDoor) {
+                const spots = [];
+                for (let i = 0; i < members.length; i++) {
+                    const m = members[i];
+                    if (m && m.pos) spots.push({x: m.pos.x, y: m.pos.y});
+                }
+                shape = require('siegeSquad').shapeReady(spots);
+            }
+            // The cluster at y=46-48 is already a touching group, but one
+            // tile of depth-1 used to keep the file open for the rest of
+            // the stall. 25 ticks, then travel anyway.
+            if (offDoor && (shape || allInland || together >= 25)) {
+                misc.fileSince = undefined;
+                misc.fileRoomTick = undefined;
                 return false;
             }
+            if (offDoor) {
+                let mate = null;
+                let best = 99;
+                for (let i = 0; i < members.length; i++) {
+                    const m = members[i];
+                    if (!m || m.id === creep.id || !m.pos) continue;
+                    const d = creep.pos.getRangeTo(m);
+                    if (d > 1 && d < best) {
+                        best = d;
+                        mate = m;
+                    }
+                }
+                if (mate) creep.shibMove(mate, {range: 1, forceSolo: true});
+                return true;
+            }
         }
-        this.ensureTrainAnchor(train, leader);
-        const idx = train.order.indexOf(creep.id);
-        const ahead = idx > 0 ? Game.getObjectById(train.order[idx - 1]) : null;
-        if (creep.pos.roomName === train.from) {
-            if (creep.pos.x === train.ex && creep.pos.y === train.ey) {
-                if (!creep.fatigue) creep.move(train.dir);
+        if (!misc.fileSince) misc.fileSince = Game.time;
+        const age = Game.time - misc.fileSince;
+        // Let a packed step try the door. If it is still on the exit after
+        // 12 ticks, stop re-forming and file through.
+        if (!split && age < 12) return false;
+        const here = creep.pos.roomName;
+        let ahead = far;
+        if (!split || here !== far) {
+            const exits = Game.map.describeExits(here) || {};
+            let next = null;
+            let nextDist = Game.map.getRoomLinearDistance(here, dest);
+            for (const dir in exits) {
+                const name = exits[dir];
+                const d = Game.map.getRoomLinearDistance(name, dest);
+                if (d < nextDist) {
+                    nextDist = d;
+                    next = name;
+                }
+            }
+            if (!split) ahead = next;
+            else if (here !== far) ahead = far;
+        }
+        // Just landed on the far side. Step inland. A body still on the near
+        // approach (y=1 at a north door) must not be pushed back into the room.
+        if (!split && this.edgeDepth(creep.pos) < 2 && !(ahead && this.posFacesDest(creep.pos, ahead))) {
+            const toward = ahead && exitDirectionTo(creep.pos.roomName, ahead);
+            const approach = (toward === TOP && creep.pos.y <= 2)
+                || (toward === BOTTOM && creep.pos.y >= 47)
+                || (toward === LEFT && creep.pos.x <= 2)
+                || (toward === RIGHT && creep.pos.x >= 47);
+            if (!approach) {
+                const inland = this.inlandDir(creep.pos);
+                if (inland && !creep.fatigue) creep.move(inland);
                 return true;
             }
-            const exitPos = new RoomPosition(train.ex, train.ey, train.from);
-            if (!ahead || !ahead.pos || ahead.pos.roomName !== train.from) {
-                creep.shibMove(exitPos, {range: 0, forceSolo: true});
+        }
+        if (age >= 80 && typeof log !== 'undefined' && log.a && misc.fileLog !== Game.time) {
+            misc.fileLog = Game.time;
+            log.a(`Filing quad through ${roomLink(ahead || far)} — exit held ${age} ticks.`, 'OPERATIONS:');
+        }
+
+        if (split) {
+            const near = creep.pos.roomName !== far;
+            const hopDir = near ? exitDirectionTo(creep.pos.roomName, far) : 0;
+            const intent = require('siegeSquad').quadCrossMoves([{
+                name: 'me', x: creep.pos.x, y: creep.pos.y, room: near ? 'near' : 'far',
+            }], hopDir).me;
+            if (near && intent === 'toExit') {
+                if (hopDir && this.posFacesDest(creep.pos, far)) {
+                    if (!creep.fatigue) creep.move(hopDir);
+                    return true;
+                }
+                const open = hopDir && this.freeExitTile(creep, hopDir);
+                if (open) {
+                    if (creep.pos.getRangeTo(open) <= 1) {
+                        const step = creep.pos.getDirectionTo(open);
+                        if (step && !creep.fatigue) creep.move(step);
+                    } else creep.shibMove(open, {range: 0, forceSolo: true});
+                    return true;
+                }
+                if (hopDir && !creep.fatigue) creep.move(hopDir);
                 return true;
             }
-            if (creep.pos.isNearTo(ahead.pos)) {
-                const step = creep.pos.getDirectionTo(ahead.pos);
-                if (step && !creep.fatigue) creep.move(step);
-                return true;
+        }
+        if (split && creep.pos.roomName === far) {
+            if (this.edgeDepth(creep.pos) < 2) {
+                const inland = this.inlandDir(creep.pos);
+                if (inland && !creep.fatigue) creep.move(inland);
             }
-            creep.shibMove(ahead, {range: 1, forceSolo: true});
             return true;
         }
-        if (creep.pos.roomName === train.to) {
-            const side = this.trainSideStep(creep, train);
-            if (side) {
-                if (!creep.fatigue) creep.move(side);
-                return true;
-            }
-            const slot = this.trainSlot(train, idx < 0 ? 0 : idx);
-            if (slot && (creep.pos.x !== slot.x || creep.pos.y !== slot.y)) {
-                creep.shibMove(new RoomPosition(slot.x, slot.y, train.to), {range: 0, forceSolo: true});
-            }
+        const into = ahead || far;
+        const hop = exitDirectionTo(creep.pos.roomName, into);
+        if (hop && this.posFacesDest(creep.pos, into)) {
+            if (!creep.fatigue) creep.move(hop);
             return true;
         }
-        creep.shibMove(new RoomPosition(train.ex, train.ey, train.from), {range: 0, forceSolo: true});
+        if (hop && !this.posFacesDest(creep.pos, into)) {
+            const open = this.freeExitTile(creep, hop);
+            if (open) {
+                if (creep.pos.getRangeTo(open) <= 1) {
+                    const step = creep.pos.getDirectionTo(open);
+                    if (step && !creep.fatigue) creep.move(step);
+                } else creep.shibMove(open, {range: 0, forceSolo: true});
+                return true;
+            }
+        }
+        if (hop && age >= 40 && this.edgeDepth(creep.pos) <= 2) {
+            if (!creep.fatigue) creep.move(hop);
+            return true;
+        }
+        let spot = null;
+        if (creep.room && creep.room.findExitTo && creep.pos.findClosestByRange) {
+            const exit = creep.room.findExitTo(into);
+            if (exit > 0) spot = creep.pos.findClosestByRange(exit);
+        }
+        if (spot) creep.shibMove(spot, {range: 0, forceSolo: true});
+        else if (into) creep.shibMove(new RoomPosition(25, 25, into), {range: 20, forceSolo: true});
         return true;
     }
 
-    trainSlot(train, index) {
-        const ax = train.ax;
-        const ay = train.ay;
-        if (ax == null || ay == null) return null;
-        const slots = [
-            {x: ax, y: ay},
-            {x: ax + 1, y: ay},
-            {x: ax, y: ay + 1},
-            {x: ax + 1, y: ay + 1},
-        ];
-        return slots[index] || slots[0];
+    routeExitTile(creep) {
+        const dest = creep.memory && creep.memory.destination;
+        if (!dest || !creep.room || creep.room.name === dest) return null;
+        let next = null;
+        try {
+            const route = require('pathRoute').findRoute(creep.room.name, dest, {useCache: true});
+            if (route && route.length) next = route[0] === creep.room.name ? route[1] : route[0];
+        } catch (e) { next = null; }
+        if (!next) return null;
+        const hop = require('pathRoute').exitHopTarget(creep.room.name, next, creep.pos, dest);
+        return hop && hop.pos;
     }
 
-    trainSideStep(creep, train) {
-        if (train.ax == null || this.edgeDepth(creep.pos) >= 3) return 0;
-        const vertical = train.dir === TOP || train.dir === BOTTOM;
-        const onCol = vertical ? creep.pos.x === train.ex : creep.pos.y === train.ey;
-        if (!onCol) return 0;
-        let dir = 0;
-        if (vertical) dir = train.ax > creep.pos.x ? RIGHT : train.ax < creep.pos.x ? LEFT : 0;
-        else dir = train.ay > creep.pos.y ? BOTTOM : train.ay < creep.pos.y ? TOP : 0;
-        if (!dir) return 0;
-        const next = posAfterMove(creep.pos, dir);
-        if (!next || next.roomName !== creep.pos.roomName || tileBlocked(next, true)) return 0;
-        return dir;
+    oneOffForward(pos, dest) {
+        if (!pos || !dest || this.edgeDepth(pos) > 1) return false;
+        let next = null;
+        try {
+            const route = require('pathRoute').findRoute(pos.roomName, dest, {useCache: true});
+            if (route && route.length) next = route[0] === pos.roomName ? route[1] : route[0];
+        } catch (e) { next = null; }
+        const dir = next && exitDirectionTo(pos.roomName, next);
+        if (dir === TOP) return pos.y <= 1;
+        if (dir === BOTTOM) return pos.y >= 48;
+        if (dir === LEFT) return pos.x <= 1;
+        if (dir === RIGHT) return pos.x >= 48;
+        return false;
     }
 
-    ensureTrainAnchor(train, leader) {
-        if (train.ax != null) return;
-        const land = this.destLandingCoords(train.dir, train.ex, train.ey);
-        const ix = train.dir === RIGHT ? 1 : train.dir === LEFT ? -1 : 0;
-        const iy = train.dir === BOTTOM ? 1 : train.dir === TOP ? -1 : 0;
-        const sx = ix === 0 ? 1 : 0;
-        const sy = iy === 0 ? 1 : 0;
-        const dest = leader.memory && leader.memory.destination;
-        const offsets = [2, -2, 3, -3, 4, -4];
+    // An exit tile with no creep on it, nearest to this body. The last
+    // healer was sitting on y=1 because the tile straight ahead was taken.
+    freeExitTile(creep, dir) {
+        const room = creep.room;
+        if (!room || !creep.pos) return null;
         let best = null;
-        let bestScore = 1e9;
-        for (let i = 0; i < offsets.length; i++) {
-            const s = offsets[i];
-            const x = land.x + ix * 3 + sx * s;
-            const y = land.y + iy * 3 + sy * s;
-            if (!this.anchorFits(train.to, x, y)) continue;
-            let score = Math.abs(s);
-            if (train.to === dest) score = this.anchorTowerScore(train.to, x, y) * 100 + Math.abs(s);
-            if (score < bestScore) {
-                bestScore = score;
-                best = {x: x, y: y};
+        let bestD = 99;
+        for (let i = 1; i <= 48; i++) {
+            let x = i;
+            let y = i;
+            if (dir === TOP) y = 0;
+            else if (dir === BOTTOM) y = 49;
+            else if (dir === LEFT) x = 0;
+            else if (dir === RIGHT) x = 49;
+            else return null;
+            if (dir === TOP || dir === BOTTOM) x = i;
+            else y = i;
+            const pos = new RoomPosition(x, y, room.name);
+            if (room.getTerrain && room.getTerrain().get(x, y) === TERRAIN_MASK_WALL) continue;
+            const occ = room.lookForAt ? (room.lookForAt(LOOK_CREEPS, x, y) || []) : [];
+            let blocked = false;
+            for (let c = 0; c < occ.length; c++) {
+                if (occ[c] && occ[c].id !== creep.id) blocked = true;
+            }
+            if (blocked) continue;
+            const d = Math.max(Math.abs(x - creep.pos.x), Math.abs(y - creep.pos.y));
+            if (d < bestD) {
+                bestD = d;
+                best = pos;
             }
         }
-        if (!best) {
-            best = {
-                x: Math.max(3, Math.min(46, land.x + ix * 3 + sx * 2)),
-                y: Math.max(3, Math.min(46, land.y + iy * 3 + sy * 2)),
-            };
-        }
-        train.ax = best.x;
-        train.ay = best.y;
+        return best;
     }
-
-    anchorFits(roomName, x, y) {
-        if (x < 3 || y < 3 || x > 46 || y > 46) return false;
-        const tiles = [[0, 0], [1, 0], [0, 1], [1, 1]];
-        for (let i = 0; i < tiles.length; i++) {
-            const tx = x + tiles[i][0];
-            const ty = y + tiles[i][1];
-            if (tx < 1 || ty < 1 || tx > 48 || ty > 48) return false;
-            if (tileBlocked(new RoomPosition(tx, ty, roomName), true)) return false;
-        }
-        return true;
-    }
-
-    anchorTowerScore(roomName, x, y) {
-        const room = Game.rooms && Game.rooms[roomName];
-        const towers = room && room.towers;
-        if (!towers || !towers.length) return 0;
-        const pos = new RoomPosition(x, y, roomName);
-        let dmg = 0;
-        for (let i = 0; i < towers.length; i++) {
-            const t = towers[i];
-            if (!t || t.my || !t.pos) continue;
-            const range = pos.getRangeTo(t);
-            dmg += range <= 5 ? 600 : range >= 20 ? 150 : 600 - (range - 5) * 30;
-        }
-        return dmg;
-    }
-
 
     // Leader crosses, follower crosses on the following tick, then both walk
     // two tiles inland before any re-form. A friendly on the tile is shoved.
@@ -3677,9 +3699,6 @@ class RoleLongbowSquad {
         } else if (leaving) {
             return this.leaveDest(creep, leader, dest);
         }
-        // A quad files every exit, including the target door. This hop is the duo.
-        const roster = this.quadBook(creep);
-        if (roster.n >= 4 && roster.wait > 1) return false;
         // Off the exit tile the fight takes over. Holding depth < 2 here
         // parked a formed duo on 25,48 and never issued an attack move.
         const onEdge = (meIn && this.onRoomExitTile(creep.pos))
@@ -6110,8 +6129,7 @@ class RoleLongbowSquad {
                 return this.leaderTransit(new RoomPosition(25, 25, target), {range: 22});
             }
         }
-        const quadTravel = this.isQuad(creep) && this.isSquadCommitted(creep);
-        if (!quadTravel && staging && staging !== dest && creep.room.name === staging) {
+        if (staging && staging !== dest && creep.room.name === staging) {
             if (this.onDestFacingExit(creep, dest)) {
                 if (this.stepFormationIntoDest(creep)) return true;
                 return true;
@@ -6124,7 +6142,7 @@ class RoleLongbowSquad {
         // staging room is the exit-stuck walk around dest.
         const transitTarget = (!destAdjacent && staging && !creep.memory.misc.staged) ? staging : dest;
         const destDir = exitDirectionTo(creep.room.name, transitTarget);
-        if (!quadTravel && transitTarget === dest && destDir && creep.room.name !== dest) {
+        if (transitTarget === dest && destDir && creep.room.name !== dest) {
             if (this.onDestFacingExit(creep, dest)) {
                 if (this.stepFormationIntoDest(creep)) return true;
                 return true;
