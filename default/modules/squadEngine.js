@@ -369,10 +369,11 @@ function stepPhase(sq, facts, time) {
             next = 'travel';
             why = 'route';
         }
-    } else if (prev === 'engage' && f.inDest && !f.onEdge && (f.edgeDepth || 0) >= 3) {
+    } else if (f.inDest && f.square && !f.onEdge) {
+        // Any 2×2 is formed, whichever body sits on which corner.
         next = 'engage';
         why = 'in-dest';
-    } else if (f.inDest && (f.onEdge || (f.edgeDepth || 0) < 3)) {
+    } else if (f.inDest && (f.onEdge || !f.square)) {
         next = 'reform';
         why = 'inland';
     } else if (f.anyInsideDest && f.anyOutsideDest) {
@@ -661,6 +662,20 @@ function stepsToSlots(members, assign, costAt, allowEdge) {
 // The anchor and the name-to-slot map are kept until the anchor has to move.
 function squareInland(members, costAt, minDepth, saved) {
     const list = members || [];
+    if (isSquare(list)) {
+        const assign = Object.create(null);
+        const intents = Object.create(null);
+        let ax = 49;
+        let ay = 49;
+        for (let i = 0; i < list.length; i++) {
+            const m = list[i];
+            assign[m.name] = {x: m.x, y: m.y};
+            intents[m.name] = {dir: 0, source: 'hold', action: 'formed'};
+            if (m.x < ax) ax = m.x;
+            if (m.y < ay) ay = m.y;
+        }
+        return {intents: intents, anchor: {x: ax, y: ay}, assign: assign};
+    }
     let anchor = null;
     if (saved && saved.ax != null && slotsOpen(saved.ax, saved.ay, costAt)) {
         anchor = {x: saved.ax, y: saved.ay};
@@ -827,6 +842,36 @@ function groupSquareDir(members, goal, costAt) {
         if (ok) return dir;
     }
     return 0;
+}
+
+function keepOffSquad(intents, members) {
+    const at = Object.create(null);
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (m) at[m.x + ',' + m.y] = m;
+    }
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        const intent = m && intents[m.name];
+        const dir = intent && intent.dir;
+        if (!dir) continue;
+        const nx = m.x + DX[dir];
+        const ny = m.y + DY[dir];
+        const occ = at[nx + ',' + ny];
+        if (!occ || occ.name === m.name) continue;
+        const other = intents[occ.name];
+        const od = other && other.dir || 0;
+        const ox = od ? occ.x + DX[od] : occ.x;
+        const oy = od ? occ.y + DY[od] : occ.y;
+        const leaves = ox !== nx || oy !== ny;
+        const swap = ox === m.x && oy === m.y;
+        if (!leaves && !swap) {
+            intent.dir = 0;
+            intent.source = 'hold';
+            intent.action = 'hold';
+        }
+    }
 }
 
 function uniformDir(members, dir, action) {
@@ -1134,6 +1179,7 @@ function plan(input) {
     }
     facts.nearGoalEdge = !!(hop && nearGoalEdge(hereNow, hop));
     facts.reformGaveUp = !!sq.reformGaveUp;
+    facts.square = isSquare(hereNow);
     const phase = stepPhase(sq, facts, time);
     let shape = phase.shape;
     let intents = Object.create(null);
@@ -1272,7 +1318,13 @@ function plan(input) {
             [[0, 0], [1, 0], [0, 1], [1, 1]],
             goal.range || 0, 2000
         );
-        const together = !fitted.incomplete ? groupSquareDir(sameRoom, goal, costAt) : 0;
+        let nearest = 99;
+        for (let i = 0; i < sameRoom.length; i++) {
+            const d = chebyshev(sameRoom[i].x, sameRoom[i].y, goal.x, goal.y);
+            if (d < nearest) nearest = d;
+        }
+        const inRange = nearest <= (goal.range || 0);
+        const together = !inRange && !fitted.incomplete ? groupSquareDir(sameRoom, goal, costAt) : 0;
         if (together) {
             for (let i = 0; i < sameRoom.length; i++) {
                 intents[sameRoom[i].name] = {dir: together, source: 'pack', action: 'square'};
@@ -1318,6 +1370,48 @@ function plan(input) {
         phase.changed = true;
         shape = 'file';
     }
+
+    // A formed square never keeps a reform step, and engage/travel moves it
+    // as one footprint toward the goal.
+    if (square && sameRoom.length === 4 && !nearLeave
+        && (phase.phase === 'engage' || phase.phase === 'travel')) {
+        let minX = 49;
+        let minY = 49;
+        let nearest = 99;
+        for (let i = 0; i < sameRoom.length; i++) {
+            if (sameRoom[i].x < minX) minX = sameRoom[i].x;
+            if (sameRoom[i].y < minY) minY = sameRoom[i].y;
+            const d = chebyshev(sameRoom[i].x, sameRoom[i].y, goal.x, goal.y);
+            if (d < nearest) nearest = d;
+        }
+        const fitted = searchPath(
+            {x: minX, y: minY}, goal, costAt,
+            [[0, 0], [1, 0], [0, 1], [1, 1]],
+            goal.range || 0, 2000
+        );
+        if (!fitted.incomplete) {
+            const inRange = nearest <= (goal.range || 0);
+            const together = !inRange ? groupSquareDir(sameRoom, goal, costAt) : 0;
+            for (let i = 0; i < sameRoom.length; i++) {
+                intents[sameRoom[i].name] = {
+                    dir: together || 0,
+                    source: together ? 'pack' : 'hold',
+                    action: together ? 'square' : 'hold',
+                };
+            }
+            source = together ? 'pack' : 'hold';
+            shape = 'pack';
+        }
+    }
+    if (phase.phase === 'engage') {
+        const names = Object.keys(intents);
+        for (let i = 0; i < names.length; i++) {
+            if (intents[names[i]] && intents[names[i]].source === 'reform') {
+                intents[names[i]] = {dir: 0, source: 'hold', action: 'hold'};
+            }
+        }
+    }
+    keepOffSquad(intents, members);
 
     forbidExitHold(intents, members, leaveDir);
     let squaredOff = !anyEdge;

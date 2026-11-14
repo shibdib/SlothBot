@@ -570,6 +570,82 @@ function testNarrowExitFiles() {
     assert(planned.sub !== 'cross' && planned.why !== 'cross', 'a one-tile exit is not the scripted cross');
 }
 
+function testPermutedSquare() {
+    const members = [
+        {name: 'A0', x: 25, y: 47, room: 'W0N2', leader: true},
+        {name: 'A1', x: 24, y: 46, room: 'W0N2'},
+        {name: 'A2', x: 25, y: 46, room: 'W0N2'},
+        {name: 'A3', x: 24, y: 47, room: 'W0N2'},
+    ];
+    const planned = engine.plan({
+        members: members,
+        time: 9,
+        sq: {phase: 'reform', since: 8, shape: 'pack', why: 'inland'},
+        committed: true,
+        dest: 'W0N2',
+        goalRoom: 'W0N2',
+        goal: {x: 25, y: 20, range: 1},
+        costAt: engine.openCost(null),
+        facing: 0,
+    });
+    assert(engine.isSquare(members), 'the permuted corners are still a 2x2');
+    assert(planned.phase === 'engage', 'a formed square engages, got ' + planned.phase + ' ' + planned.why);
+    const dirs = [];
+    for (let i = 0; i < members.length; i++) {
+        const intent = planned.intents[members[i].name];
+        assert(intent && intent.source !== 'reform', members[i].name + ' is not given a reform step, ' + JSON.stringify(intent));
+        assert(intent && intent.dir === 1, members[i].name + ' advances north with the square, got ' + JSON.stringify(intent));
+        dirs.push(intent.dir);
+        const nx = members[i].x + [0, 0, 1, 1, 1, 0, -1, -1, -1][intent.dir];
+        const ny = members[i].y + [0, -1, -1, 0, 1, 1, 1, 0, -1][intent.dir];
+        for (let j = 0; j < members.length; j++) {
+            if (members[j].name === members[i].name || members[j].x !== nx || members[j].y !== ny) continue;
+            const other = planned.intents[members[j].name];
+            const stays = !other || !other.dir;
+            assert(!stays, members[i].name + ' steps onto ' + members[j].name + ' who is holding');
+        }
+    }
+    assert(dirs[0] === dirs[1] && dirs[1] === dirs[2] && dirs[2] === dirs[3], 'one direction for the whole square');
+}
+
+function testEngageAfterCross() {
+    const members = [
+        {name: 'A0', x: 24, y: 46, room: 'W0N2', leader: true},
+        {name: 'A1', x: 25, y: 46, room: 'W0N2'},
+        {name: 'A2', x: 24, y: 47, room: 'W0N2'},
+        {name: 'A3', x: 25, y: 47, room: 'W0N2'},
+    ];
+    let sq = {phase: 'exit-cross', since: 6, shape: 'pack', why: 'step-in'};
+    const DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+    const DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+    for (let t = 8; t < 11; t++) {
+        const planned = engine.plan({
+            members: members,
+            time: t,
+            sq: sq,
+            committed: true,
+            dest: 'W0N2',
+            goalRoom: 'W0N2',
+            goal: {x: 25, y: 20, range: 1},
+            costAt: engine.openCost(null),
+            facing: 0,
+        });
+        sq = planned.sq;
+        assert(planned.phase === 'engage', 'tick ' + t + ' engages, got ' + planned.phase + ' ' + planned.why);
+        for (let i = 0; i < members.length; i++) {
+            const intent = planned.intents[members[i].name];
+            assert(intent && intent.source !== 'reform', 'tick ' + t + ' ' + members[i].name + ' reform during engage ' + JSON.stringify(intent));
+            assert(intent && intent.dir === 1, 'tick ' + t + ' ' + members[i].name + ' advances, got ' + JSON.stringify(intent));
+        }
+        for (let i = 0; i < members.length; i++) {
+            members[i].x += DX[1];
+            members[i].y += DY[1];
+        }
+        assert(engine.isSquare(members), 'the square stays a square at t' + t + ' ' + JSON.stringify(members));
+    }
+    assert(members[0].y === 43, 'three engage steps close on the target, y ' + members[0].y);
+}
+
 function testExitRoute() {
     const hop = engine.exitToward('W0N1', 'W0N2');
     assert(hop && hop.dir === 1 && hop.y === 0, 'W0N1 to W0N2 is the north exit, got ' + JSON.stringify(hop));
@@ -593,6 +669,8 @@ testRetreatRegroup();
 testLeaveEdgeNotInland();
 testWideCrossSequence();
 testNarrowExitFiles();
+testPermutedSquare();
+testEngageAfterCross();
 testExitRoute();
 
 if (failed) {
