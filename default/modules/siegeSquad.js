@@ -719,7 +719,10 @@ function survivorRecycle(live, inHome, inDest) {
 function dojoFault(view) {
     const v = view || {};
     if (v.kind === 'move-stuck') {
-        if (v.rc === 0 && !v.fatigue && !v.swap && v.issued && !v.moved) return 'move-stuck';
+        if (v.rc !== 0 || v.fatigue || v.swap || !v.issued || v.moved) return '';
+        if (v.blocked && !v.creepBlock) return 'move-stuck';
+        if ((v.streak || 0) >= 3) return 'move-stuck';
+        return '';
     } else if (v.kind === 'dir-wall') {
         if (!rawDirOpen(v.blocks)) return 'dir-wall';
     } else if (v.kind === 'gap') {
@@ -739,6 +742,31 @@ function dojoFault(view) {
         if (v.ticks >= 100) return 'transit-stall';
     }
     return '';
+}
+
+// Off the exit tile, a tight cluster is close enough to travel. A T that
+// never becomes a square should not hold the door.
+function clusterLoose(spots) {
+    const list = spots || [];
+    if (list.length < 4) return false;
+    let minX = 49;
+    let minY = 49;
+    let maxX = 0;
+    let maxY = 0;
+    const seen = Object.create(null);
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m || m.x == null || m.y == null) return false;
+        if (m.x <= 0 || m.x >= 49 || m.y <= 0 || m.y >= 49) return false;
+        const key = m.x + ',' + m.y;
+        if (seen[key]) return false;
+        seen[key] = 1;
+        if (m.x < minX) minX = m.x;
+        if (m.y < minY) minY = m.y;
+        if (m.x > maxX) maxX = m.x;
+        if (m.y > maxY) maxY = m.y;
+    }
+    return (maxX - minX) <= 2 && (maxY - minY) <= 2;
 }
 
 function pushQuadTrace(bag, entry, cap) {
@@ -925,6 +953,7 @@ module.exports = {
     retreatLatch: retreatLatch,
     survivorRecycle: survivorRecycle,
     dojoFault: dojoFault,
+    clusterLoose: clusterLoose,
     exitPlan: exitPlan,
     stepExit: stepExit,
     claimBudget: claimBudget,

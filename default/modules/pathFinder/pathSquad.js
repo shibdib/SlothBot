@@ -807,7 +807,16 @@ function squadMove(creep, path) {
     if (!clearSquadFootprint(creep, packed, move)) return rescueSquadExit(creep, packed, movers);
 
     if (creep.memory.squadBreach) creep.memory.squadBreach = undefined;
-    for (let i = 0; i < movers.length; i++) movers[i].move(move);
+    let pending = false;
+    for (let i = 0; i < movers.length; i++) {
+        if (movers[i]._movedThisTick !== Game.time) pending = true;
+    }
+    if (!pending) return false;
+    for (let i = 0; i < movers.length; i++) {
+        if (movers[i]._movedThisTick === Game.time) continue;
+        movers[i].move(move);
+        movers[i]._movedThisTick = Game.time;
+    }
 
     // Followers run in undefined order; this tick's intent wins over getInPosition.
     creep.memory.squadMoveTick = Game.time;

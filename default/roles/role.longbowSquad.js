@@ -82,8 +82,20 @@ function trackDbg(creep) {
         const shape = require('siegeSquad');
         rec.moved = shape.posChanged(rec.pos, now);
         rec.stuck = null;
-        if (rec.hadMove && rec.lastRc === 0 && !(rec.lastFat > 0) && !rec.swap && rec.pos && !rec.moved) {
-            rec.stuck = {tile: rec.tile || '', path: rec.path || '', via: rec.via || ''};
+        if (rec.hadMove && rec.lastRc === 0 && !(rec.lastFat > 0) && rec.pos && !shape.posChanged(rec.pos, now)) {
+            if (rec.tileBlocked && !rec.swap) {
+                rec.stuckStreak = (rec.stuckStreak || 0) + 1;
+                rec.stuck = {tile: rec.tile || '', path: rec.path || '', via: rec.via || '', blocked: true, streak: rec.stuckStreak};
+            } else if (!rec.swap) {
+                rec.stuckStreak = (rec.stuckStreak || 0) + 1;
+                if (rec.stuckStreak >= 3) {
+                    rec.stuck = {tile: rec.tile || '', path: rec.path || '', via: rec.via || '', streak: rec.stuckStreak};
+                }
+            } else {
+                rec.stuckStreak = 0;
+            }
+        } else if (shape.posChanged(rec.pos, now)) {
+            rec.stuckStreak = 0;
         }
         rec.pos = now;
         rec.tick = Game.time;
@@ -317,6 +329,12 @@ class RoleLongbowSquad {
             }
             const orig = creep._quadMoveOrig[name];
             creep[name] = function (target) {
+                const direct = name === 'move' || name === 'moveTo' || name === 'moveByPath';
+                if (this._movedThisTick === Game.time) {
+                    if (direct) return typeof OK !== 'undefined' ? OK : 0;
+                    return false;
+                }
+                if (direct) this._movedThisTick = Game.time;
                 let rc;
                 try {
                     rc = orig.apply(this, arguments);
@@ -377,6 +395,7 @@ class RoleLongbowSquad {
         rec.lastRc = rc === 0 ? 0 : rc;
         rec.lastFat = creep.fatigue || 0;
         rec.swap = this.tileHasCreep(entry.tile);
+        rec.tileBlocked = this.tileBlocked(entry.tile);
         rec.tile = entry.tile || '';
         rec.path = entry.path;
         rec.via = via;
@@ -442,6 +461,7 @@ class RoleLongbowSquad {
         if (rec.stuck) {
             this.raiseDojo(creep, 'move-stuck', {
                 kind: 'move-stuck', rc: 0, fatigue: 0, swap: false, issued: true, moved: false,
+                streak: rec.stuck.streak || 0, blocked: !!rec.stuck.blocked, creepBlock: false,
             }, (rec.stuck.path || '') + ' ' + (rec.stuck.via || '') + ' ' + (rec.stuck.tile || ''));
             rec.stuck = null;
         }
@@ -451,6 +471,19 @@ class RoleLongbowSquad {
         if (rec.moved || stateChanged || Game.time % 10 === 0) {
             creep._dbgLoggedState = state;
             return true;
+        }
+        return false;
+    }
+
+    tileBlocked(tile) {
+        if (!tile) return false;
+        const block = {
+            wall: 1, spawn: 1, extension: 1, lab: 1, tower: 1, storage: 1, terminal: 1,
+            link: 1, constructedWall: 1, observer: 1, nuker: 1, factory: 1, powerSpawn: 1,
+        };
+        const parts = String(tile).split(',');
+        for (let i = 0; i < parts.length; i++) {
+            if (block[parts[i]]) return true;
         }
         return false;
     }
@@ -684,18 +717,29 @@ class RoleLongbowSquad {
         return blocks;
     }
 
+    tookSquadMove(creep) {
+        return !!(creep && creep._movedThisTick === Game.time);
+    }
+
+    // First squad path to move this creep owns the tick. Later paths return.
+    ownSquadMove(creep) {
+        if (!creep || typeof Game === 'undefined') return true;
+        if (creep._movedThisTick === Game.time) return false;
+        creep._movedThisTick = Game.time;
+        return true;
+    }
+
     // Refuse a direction into a wall, a blocking structure, or a tired creep.
     moveOpen(creep, dir) {
         if (!dir || !creep || creep.fatigue || typeof creep.move !== 'function') return false;
+        if (this.tookSquadMove(creep)) return false;
         const next = posAfterMove(creep.pos, dir);
         if (next && next.roomName === creep.pos.roomName) {
             const blocks = this.stepBlocks(creep, next);
-            if (!require('siegeSquad').rawDirOpen(blocks)) {
-                this.raiseDojo(creep, 'dir-wall', {kind: 'dir-wall', blocks: blocks}, 'dir ' + dir);
-                return false;
-            }
+            if (!require('siegeSquad').rawDirOpen(blocks)) return false;
         }
         creep.move(dir);
+        creep._movedThisTick = Game.time;
         return true;
     }
 
@@ -707,6 +751,7 @@ class RoleLongbowSquad {
         if (rec.stuck) {
             this.raiseDojo(creep, 'move-stuck', {
                 kind: 'move-stuck', rc: 0, fatigue: 0, swap: false, issued: true, moved: false,
+                streak: rec.stuck.streak || 0, blocked: !!rec.stuck.blocked, creepBlock: false,
             }, (rec.stuck.path || '') + ' ' + (rec.stuck.tile || ''));
             rec.stuck = null;
         }
@@ -798,42 +843,17 @@ class RoleLongbowSquad {
     }
 
     homeExit(creep) {
+        if (this.tookSquadMove(creep)) return;
         if (!this.homeExitDue(creep)) return;
+        // The door file owns the exit tiles. A second step here overwrote it.
+        if (this.edgeDepth(creep.pos) <= 1) return;
         const tile = this.routeExitTile(creep);
-        if (!tile) return;
-        const members = creep.memory.leader ? this.squadForWave(creep) : [creep];
-        let infoOf = null;
-        try { infoOf = require('pathUtils').getShibMove; } catch (e) { infoOf = null; }
-        for (let i = 0; i < members.length; i++) {
-            const m = members[i];
-            if (!m || m.spawning || !m.pos || m.pos.roomName !== creep.pos.roomName) continue;
-            const info = infoOf ? infoOf(m) : null;
-            const aimed = info && info.target;
-            const onExit = !!(aimed && aimed.x === tile.x && aimed.y === tile.y
-                && aimed.roomName === m.pos.roomName);
-            if (!onExit && typeof m.shibMove === 'function') {
-                m._quadPath = 'homeExit';
-                m.shibMove(tile, {range: 0, forceSolo: true, ignoreCreeps: false});
-                m._quadPath = undefined;
-            }
-            const fresh = infoOf ? infoOf(m) : null;
-            const raw = fresh && fresh.path && fresh.path.length ? fresh.path[0] : 0;
-            const dir = parseInt(raw, 10);
-            if (!dir || typeof m.move !== 'function') continue;
-            const next = posAfterMove(m.pos, dir);
-            if (!next || next.roomName !== m.pos.roomName) continue;
-            const step = require('siegeSquad').homeExitStep(
-                {x: m.pos.x, y: m.pos.y},
-                {x: tile.x, y: tile.y},
-                [{x: next.x, y: next.y}],
-                this.stepBlocks(m, next)
-            );
-            if (!step) continue;
-            if (this.quadTraceOpen(m)) this.armQuadTrace(m);
-            m._quadPath = 'homeExit';
-            m.move(step.dir);
-            m._quadPath = undefined;
-        }
+        if (!tile || typeof creep.shibMove !== 'function') return;
+        if (creep.pos.x === tile.x && creep.pos.y === tile.y && creep.pos.roomName === tile.roomName) return;
+        creep._quadPath = 'homeExit';
+        creep.shibMove(tile, {range: 0, forceSolo: true, ignoreCreeps: false});
+        creep._quadPath = undefined;
+        creep._movedThisTick = Game.time;
     }
 
     // Position only. Death reads it after the creep is gone. Not Memory.
@@ -1454,6 +1474,8 @@ class RoleLongbowSquad {
         }
         if (this.crossAsPair(this.creep)) return;
         if (this.fileQuad(this.creep)) return;
+        if (this.homeExitDue(this.creep) && this.edgeDepth(this.creep.pos) > 1) return;
+        if (this.tookSquadMove(this.creep)) return;
 
         // Leader already issued the coordinated step (including a dest hop).
         if (leader.memory.squadMoveTick === Game.time || leader.memory.squadKiteTick === Game.time
@@ -1635,6 +1657,9 @@ class RoleLongbowSquad {
     // moves. Solo shibMove sidesteps that — the follower's snake logic handles
     // trailing independently.
     leaderTransit(target, options = {}) {
+        // Home departure inland is homeExit's one step. The door file owns the edge.
+        if (this.homeExitDue(this.creep) && this.edgeDepth(this.creep.pos) > 1) return true;
+        if (this.tookSquadMove(this.creep)) return true;
         // Never forceSolo into dest. That path is 1-at-a-time entry
         // (leader hops, each follower independently chases).
         const dest = this.creep.memory.destination;
@@ -4189,7 +4214,17 @@ class RoleLongbowSquad {
             // The cluster at y=46-48 is already a touching group, but one
             // tile of depth-1 used to keep the file open for the rest of
             // the stall. 25 ticks, then travel anyway.
-            if (offDoor && (shape || allInland || together >= 25)) {
+            const loose = require('siegeSquad').clusterLoose(offDoor ? (function () {
+                const spots = [];
+                for (let i = 0; i < members.length; i++) {
+                    const m = members[i];
+                    if (m && m.pos) spots.push({x: m.pos.x, y: m.pos.y});
+                }
+                return spots;
+            })() : []);
+            // A T just inside the door used to chase a mate until the window
+            // closed. A tight cluster, or a few ticks off the tile, travels.
+            if (offDoor && (shape || allInland || loose || together >= 5)) {
                 misc.fileSince = undefined;
                 misc.fileRoomTick = undefined;
                 return false;
@@ -4601,32 +4636,12 @@ class RoleLongbowSquad {
             if (!leader.memory.misc) leader.memory.misc = {};
             leader.memory.misc.siegeLeave = 1;
         }
+        if (this.tookSquadMove(creep)) return true;
         const staging = (creep.memory.misc && creep.memory.misc.stagingRoom) || creep.memory.colony;
-        if (creep.pos.roomName !== dest) {
-            // Heal in the room outside the door. Running home from here is
-            // what used to skip the re-entry once HP came back.
-            const away = this.inlandDir(creep.pos);
-            if (this.edgeDepth(creep.pos) <= 2 && away && !creep.fatigue) this.moveOpen(creep, away);
-            if (staging && creep.pos.roomName !== staging) {
-                creep.shibMove(new RoomPosition(25, 25, staging), {range: 22, forceSolo: true});
-            }
-            return true;
-        }
-        if (this.onRoomExitTile(creep.pos)) {
-            const leaderOnEdge = leader && leader.pos.roomName === dest && this.onRoomExitTile(leader.pos);
-            if (!creep.memory.leader && leaderOnEdge) return true;
-            const out = staging && exitDirectionTo(dest, staging);
-            if (out && !creep.fatigue && !this.moveOpen(creep, out) && staging) {
-                creep.shibMove(new RoomPosition(25, 25, staging), {range: 22, forceSolo: true});
-            }
-            return true;
-        }
-        if (staging && staging !== dest) {
-            const dir = exitDirectionTo(dest, staging);
-            if (!(dir && !creep.fatigue && this.moveOpen(creep, dir))) {
-                creep.shibMove(new RoomPosition(25, 25, staging), {range: 22, forceSolo: true});
-            }
-        }
+        if (!staging) return true;
+        // One path to the staging room. A raw step south from the door was a wall.
+        creep.shibMove(new RoomPosition(25, 25, staging), {range: 22, forceSolo: true});
+        creep._movedThisTick = Game.time;
         return true;
     }
 

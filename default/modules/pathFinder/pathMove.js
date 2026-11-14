@@ -649,11 +649,6 @@ function refuseSquadWall(creep, dir) {
     const wall = typeof TERRAIN_MASK_WALL !== 'undefined' ? TERRAIN_MASK_WALL : 1;
     if (!(terrain.get(next.x, next.y) & wall)) return false;
     clearShibMove(creep);
-    if (typeof Memory !== 'undefined' && Memory.dojoDebug === true) {
-        try {
-            require('dojoDebug').assertDojo(creep.name, creep.id, 'dir-wall', 'dir ' + dir);
-        } catch (e) { /* debug must not change the step */ }
-    }
     return true;
 }
 

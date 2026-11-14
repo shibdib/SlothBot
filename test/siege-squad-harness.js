@@ -312,10 +312,14 @@ function testMoveGuards() {
     assert(shape.retreatLatch(true, false, 10, true) === true, 'leaving the target does not re-enter on the next tick');
     assert(shape.retreatLatch(true, false, 30, true) === false, 'a recovered squad may re-enter after the latch');
     assert(shape.dojoFault({kind: 'dir-wall', blocks: [{kind: 'wall'}]}) === 'dir-wall', 'a wall step is an assertion');
-    assert(shape.dojoFault({kind: 'move-stuck', rc: 0, fatigue: 0, swap: false, issued: true, moved: false}) === 'move-stuck',
-        'an OK move that does not change position is an assertion');
-    assert(shape.dojoFault({kind: 'move-stuck', rc: 0, fatigue: 0, swap: false, issued: true, moved: true}) === '',
-        'a move that changed position is not stuck');
+    assert(shape.dojoFault({kind: 'move-stuck', rc: 0, fatigue: 0, swap: true, issued: true, moved: false, streak: 1}) === '',
+        'one tick blocked by a squadmate who is leaving is traffic, not a stall');
+    assert(shape.dojoFault({kind: 'move-stuck', rc: 0, fatigue: 0, swap: false, issued: true, moved: false, streak: 3}) === 'move-stuck',
+        'three OK moves that do not change position are a stall');
+    assert(shape.dojoFault({kind: 'move-stuck', rc: 0, fatigue: 0, swap: false, issued: true, moved: false, blocked: true, creepBlock: false, streak: 1}) === 'move-stuck',
+        'a step into blocked terrain is a stall on the first tick');
+    assert(shape.clusterLoose([{x: 27, y: 48}, {x: 27, y: 47}, {x: 28, y: 47}, {x: 27, y: 46}]) === true,
+        'a T just inside the door is a tight cluster and should travel');
     assert(shape.dojoFault({kind: 'gap', rooms: 3, ticks: 1}) === 'squad-far', 'three rooms from the leader is an assertion');
     assert(shape.dojoFault({kind: 'gap', rooms: 2, ticks: 51}) === 'squad-lag', 'two rooms for 51 ticks is an assertion');
     assert(shape.dojoFault({kind: 'still', committed: true, ticks: 25}) === 'squad-still', '25 ticks without a step is an assertion');
