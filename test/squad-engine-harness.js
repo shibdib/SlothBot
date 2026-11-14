@@ -570,6 +570,57 @@ function testNarrowExitFiles() {
     assert(planned.sub !== 'cross' && planned.why !== 'cross', 'a one-tile exit is not the scripted cross');
 }
 
+function testDiagonalWideDoor() {
+    const blocks = [];
+    for (let x = 0; x < 50; x++) {
+        if (x < 23 || x > 26) blocks.push({x: x, y: 0, kind: 'wall'});
+    }
+    const members = [
+        {name: 'A0', x: 23, y: 2, room: 'W0N1', leader: true},
+        {name: 'A1', x: 24, y: 3, room: 'W0N1'},
+        {name: 'A2', x: 25, y: 4, room: 'W0N1'},
+        {name: 'A3', x: 26, y: 5, room: 'W0N1'},
+    ];
+    let sq = {phase: 'travel', since: 1, shape: 'pack', why: 'route'};
+    let splitTicks = 0;
+    let sawSquare = false;
+    let arrivedTick = -1;
+    let resquare = 99;
+    const cost = wallGrid(blocks);
+    for (let t = 1; t <= 40; t++) {
+        const planned = engine.plan({
+            members: members,
+            time: t,
+            sq: sq,
+            committed: true,
+            dest: 'W0N2',
+            goalRoom: 'W0N2',
+            costAt: cost,
+            facing: 0,
+        });
+        sq = planned.sq;
+        const names = ['A0', 'A1', 'A2', 'A3'];
+        for (let i = 0; i < names.length; i++) {
+            const intent = planned.intents[names[i]];
+            assert(!intent || intent.source !== 'exit', 'tick ' + t + ' ' + names[i] + ' column exit ' + JSON.stringify(intent));
+        }
+        const rooms = {};
+        for (let i = 0; i < members.length; i++) rooms[members[i].room] = 1;
+        const keys = Object.keys(rooms);
+        if (keys.length > 1) splitTicks++;
+        const home = members.filter(function (m) { return m.room === 'W0N1'; });
+        if (home.length === 4 && engine.isSquare(home)) sawSquare = true;
+        applyNorth(members, planned.intents, 'W0N1', 'W0N2');
+        const allIn = members.every(function (m) { return m.room === 'W0N2'; });
+        if (allIn && arrivedTick < 0) arrivedTick = t;
+        if (arrivedTick > 0 && engine.isSquare(members) && resquare === 99) resquare = t - arrivedTick;
+        if (resquare <= 1 && sawSquare) break;
+    }
+    assert(sawSquare, 'the squad packs into a 2x2 before anyone crosses, ' + JSON.stringify(members));
+    assert(splitTicks <= 1, 'only one split tick, got ' + splitTicks);
+    assert(resquare <= 1, 'the square is back within one tick of landing, resquare ' + resquare + ' ' + JSON.stringify(members));
+}
+
 function testPermutedSquare() {
     const members = [
         {name: 'A0', x: 25, y: 47, room: 'W0N2', leader: true},
@@ -669,6 +720,7 @@ testRetreatRegroup();
 testLeaveEdgeNotInland();
 testWideCrossSequence();
 testNarrowExitFiles();
+testDiagonalWideDoor();
 testPermutedSquare();
 testEngageAfterCross();
 testExitRoute();

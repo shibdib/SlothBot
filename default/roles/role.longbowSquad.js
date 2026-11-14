@@ -909,8 +909,11 @@ class RoleLongbowSquad {
         if (roomName === dest) this.noteDojoCombat(creep, false);
         if (roomName && colony && roomName !== colony && roomName !== dest) this.noteSquad(creep, 'transit', roomName);
         if (roomName === dest) {
+            const sqPhase = mem.sq && mem.sq.phase;
             const logged = creep._dbgPhase || '';
-            if (logged.indexOf('engage') !== 0) this.noteSquad(creep, 'enter', dest);
+            if ((!sqPhase || sqPhase === 'engage') && logged.indexOf('engage') !== 0) {
+                this.noteSquad(creep, 'enter', dest);
+            }
         }
         if ((committed || solo) && colony && roomName && roomName !== colony && roomName !== dest) {
             siegeLog.noteLaunch(dest, op, Game.time);
@@ -5516,8 +5519,10 @@ class RoleLongbowSquad {
     }
 
     fireSquadCombat(creep) {
+        const sqPhase = creep.memory && creep.memory.sq && creep.memory.sq.phase;
         if (creep.memory && creep.memory.destination && creep.room && creep.room.name === creep.memory.destination
-            && creep.memory.target && this.edgeDepth(creep.pos) >= 3) {
+            && creep.memory.target && this.edgeDepth(creep.pos) >= 3
+            && (!sqPhase || sqPhase === 'engage')) {
             this.noteSquad(creep, 'engage', creep.memory.target);
         }
         this.fireRangedAction(creep);
