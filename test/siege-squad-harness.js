@@ -279,7 +279,27 @@ testSharedRoute();
 testInlandOffDoor();
 testReformTimeout();
 testNoBounce();
+function testDepartMoves() {
+    const exit = {x: 25, y: 0};
+    const from = {x: 16, y: 30};
+    const dir = shape.stepTowardExit(from, exit);
+    assert(dir === 1, 'depart go steps north toward the exit, got ' + dir);
+    const next = {x: from.x, y: from.y - 1};
+    const before = Math.max(Math.abs(from.x - exit.x), Math.abs(from.y - exit.y));
+    const after = Math.max(Math.abs(next.x - exit.x), Math.abs(next.y - exit.y));
+    assert(after < before, 'that step is closer to the exit');
+    const again = shape.stepTowardExit(next, exit);
+    assert(again === 1, 'the next tick still steps toward the exit');
+    const west = shape.stepTowardExit({x: 4, y: 37}, exit);
+    assert(west !== 7, 'x=4 is repathed toward the exit, not further west, got ' + west);
+    const stepped = {x: 4, y: 36};
+    const far = Math.max(Math.abs(4 - exit.x), Math.abs(37 - exit.y));
+    const near = Math.max(Math.abs(stepped.x - exit.x), Math.abs(stepped.y - exit.y));
+    assert(west === 1 && near < far, 'x=4,y=37 moves north toward 25,0');
+}
+
 testDepart();
+testDepartMoves();
 testWestEdge();
 testTargetHold();
 

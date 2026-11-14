@@ -708,7 +708,9 @@ class RoleLongbowSquad {
         if (this.fileQuad(creep)) return;
 
         // Committed quad: don't walk out of the bunker until everyone is nearby.
-        if (this.gatherBeforeDepart(creep)) return;
+        const gathering = this.gatherBeforeDepart(creep);
+        if (this.stepHomeToExit(creep)) return;
+        if (gathering) return;
 
         // Refill trip: head home when undermanned or running low on TTL (safe rooms only)
         if (this.handleRefillTrip(creep, squad)) return;
@@ -795,6 +797,7 @@ class RoleLongbowSquad {
             this.creep.memory.destination = leader.memory.destination;
         }
         if (this.holdInsideTarget(this.creep)) return;
+        if (this.stepHomeToExit(this.creep)) return;
         if (this.steerOffSideEdge(this.creep)) return;
         if (this.catchUpRoute(this.creep, leader)) return;
         if (this.holdForward(this.creep, leader)) return;
@@ -1030,26 +1033,12 @@ class RoleLongbowSquad {
         // to the target. A committed quad at home uses that tile, including
         // when it is still counted as a snake.
         if (this.isSquadCommitted(this.creep) && this.isQuad(this.creep) && dest
-            && this.creep.room.name !== dest
+            && this.inHomeColony(this.creep)
             && target && target.roomName && target.roomName !== this.creep.room.name) {
-            if (!this.creep.memory.misc) this.creep.memory.misc = {};
-            const misc = this.creep.memory.misc;
-            const shaped = this.formationReady(this.creep);
-            if (shaped) {
-                misc.reformTick = undefined;
-                misc.fileLine = undefined;
-            } else if (!misc.reformTick) {
-                misc.reformTick = Game.time;
-            }
-            const age = misc.reformTick ? Game.time - misc.reformTick : 0;
-            const file = !!misc.fileLine || require('siegeSquad').quadTravelMode(age, shaped) === 'file';
-            if (file) misc.fileLine = true;
-            if (this.inHomeColony(this.creep) || file) {
-                const tile = this.routeExitTile(this.creep);
-                if (tile) {
-                    target = tile;
-                    options = Object.assign({}, options, {range: 0});
-                }
+            const tile = this.routeExitTile(this.creep);
+            if (tile) {
+                target = tile;
+                options = Object.assign({}, options, {range: 0});
             }
         }
         // Duos snake; forceSolo into dest is 1-at-a-time. Packed quads walk
@@ -3156,8 +3145,30 @@ class RoleLongbowSquad {
             creep.memory.gatherTick = undefined;
             return false;
         }
+        return true;
+    }
+
+    // After depart go, a pathfinder move can no-op on the labs. Step toward
+    // the shared exit every tick until the door. Not the x=1-3 strip.
+    stepHomeToExit(creep) {
+        if (!this.isSquadCommitted(creep) || !this.inHomeColony(creep) || !creep.pos) return false;
+        const dest = creep.memory && creep.memory.destination;
+        if (!dest || creep.pos.roomName === dest) return false;
+        if (this.oneOffForward(creep.pos, dest)) return false;
+        const next = this.forwardNeighbor(creep.pos.roomName, dest);
+        if (next && this.posFacesDest(creep.pos, next)) return false;
         const tile = this.routeExitTile(creep);
-        if (tile) creep.shibMove(tile, {range: 0, forceSolo: true});
+        if (!tile) return false;
+        if (!creep.memory.misc) creep.memory.misc = {};
+        const key = creep.pos.x + ',' + creep.pos.y;
+        const stuck = creep.memory.misc.exitAt === key;
+        creep.memory.misc.exitAt = key;
+        const dirs = require('siegeSquad').exitDirs(
+            {x: creep.pos.x, y: creep.pos.y}, {x: tile.x, y: tile.y}
+        );
+        const dir = stuck && dirs.alt ? dirs.alt : dirs.primary;
+        if (!dir) return false;
+        if (!creep.fatigue) creep.move(dir);
         return true;
     }
 
@@ -3647,7 +3658,17 @@ class RoleLongbowSquad {
                     break;
                 }
             }
-            if (waiting) return true;
+            if (waiting) {
+                if (!misc.doorWait) misc.doorWait = Game.time;
+                if (Game.time - misc.doorWait < 20) return true;
+                const tile = this.routeExitTile(creep);
+                const onward = tile && require('siegeSquad').stepTowardExit(
+                    {x: creep.pos.x, y: creep.pos.y}, {x: tile.x, y: tile.y}
+                );
+                if (onward && !creep.fatigue) creep.move(onward);
+                return true;
+            }
+            misc.doorWait = undefined;
             if (!misc.reformTick) misc.reformTick = Game.time;
             const spots = [];
             for (let i = 0; i < members.length; i++) {
@@ -3820,7 +3841,21 @@ class RoleLongbowSquad {
     // More than one room behind the leader: walk the shared exit alone.
     catchUpRoute(creep, leader) {
         if (!this.isSquadCommitted(creep) || !leader || !leader.pos || !creep.pos || !Game.map) return false;
-        if (Game.map.getRoomLinearDistance(creep.pos.roomName, leader.pos.roomName) <= 1) return false;
+        const gap = Game.map.getRoomLinearDistance(creep.pos.roomName, leader.pos.roomName);
+        const dest = creep.memory && creep.memory.destination;
+        const atDoor = dest && (this.oneOffForward(creep.pos, dest) || (leader.pos.roomName && this.posFacesDest(creep.pos, leader.pos.roomName)));
+        if (gap < 1 || (gap === 1 && atDoor)) return false;
+        if (gap > 1 || !atDoor) {
+            const tile = this.routeExitTile(creep);
+            const dir = tile && require('siegeSquad').stepTowardExit(
+                {x: creep.pos.x, y: creep.pos.y}, {x: tile.x, y: tile.y}
+            );
+            if (dir && !creep.fatigue) {
+                creep.move(dir);
+                return true;
+            }
+        }
+        if (gap <= 1) return false;
         const tile = this.routeExitTile(creep);
         if (!tile) return false;
         creep.shibMove(tile, {range: 0, forceSolo: true});

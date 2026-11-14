@@ -1575,6 +1575,10 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   closer to the target, is dropped. `Memory._spawnWhy` records why a
   queued siege body did not spawn.   Boost stock reads `room.store` when
   storage and the terminal do not show the mineral.
+- **2026-11-14** — After `depart go`, each body steps toward the
+  shared exit every tick, including a body at x=4. A door wait gives
+  up after 20 ticks so the bodies already across keep moving. A route
+  hop that is not closer to the target is still ignored.
 - **2026-11-14** — Home departure is logged on `Memory._siegeQueueWhy`
   as `depart spread`, `depart missing`, or `depart go`. Once the live
   quad is in the home room, that clock departs it even if they are not

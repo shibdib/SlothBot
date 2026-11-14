@@ -606,6 +606,28 @@ function departBlock(state) {
     return 'spread ' + (s.together || 0) + '/' + s.here;
 }
 
+// One step that reduces distance to the shared exit. 0 means already there.
+function stepTowardExit(from, exit) {
+    if (!from || !exit) return 0;
+    const dx = exit.x - from.x;
+    const dy = exit.y - from.y;
+    if (!dx && !dy) return 0;
+    if (Math.abs(dy) >= Math.abs(dx)) return dy < 0 ? 1 : 5;
+    return dx > 0 ? 3 : 7;
+}
+
+// If the straight step is blocked, the other axis still aims at the exit.
+function exitDirs(from, exit) {
+    const primary = stepTowardExit(from, exit);
+    if (!from || !exit || !primary) return {primary: 0, alt: 0};
+    const dx = exit.x - from.x;
+    const dy = exit.y - from.y;
+    let alt = 0;
+    if (Math.abs(dy) >= Math.abs(dx)) alt = dx > 0 ? 3 : dx < 0 ? 7 : 0;
+    else alt = dy < 0 ? 1 : dy > 0 ? 5 : 0;
+    return {primary: primary, alt: alt};
+}
+
 // A body closer to the exit than the gather anchor is ahead. Do not walk it back.
 function aheadOfExit(member, exit, anchor) {
     if (!member || !exit || !anchor) return false;
@@ -797,6 +819,8 @@ module.exports = {
     mayLeaveTarget: mayLeaveTarget,
     departBlock: departBlock,
     aheadOfExit: aheadOfExit,
+    stepTowardExit: stepTowardExit,
+    exitDirs: exitDirs,
     sideStall: sideStall,
     targetHold: targetHold,
     exitPlan: exitPlan,
