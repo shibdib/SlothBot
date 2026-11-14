@@ -26,7 +26,6 @@ const {
     isExtraClaimRoom,
 } = require('planUtils');
 const {getMiningRouteRooms, skGuardBlocksWork, remoteCombatBlocksMining} = require('remoteMining');
-const {plannerShouldStop} = require('planState');
 
 const COSTS = {
     // Swamp matches plain: a paved swamp tile is the same move cost as a paved
@@ -325,7 +324,7 @@ function searchOnMatrix(from, to, matrix, options) {
             pos: (to instanceof RoomPosition ? to : to.pos),
             range: options && options.range != null ? options.range : 1
         };
-    const result = PathFinder.search(begin, goals, {
+    const result = require('pathMove').searchPath(begin, goals, {
         heuristicWeight: 1,
         maxRooms: 1,
         maxOps: (options && options.maxOps) || 8000,
@@ -333,9 +332,6 @@ function searchOnMatrix(from, to, matrix, options) {
         // exit and mark the search incomplete under maxRooms:1.
         roomCallback: (rn) => (rn === roomName ? matrix : false),
     });
-    if (typeof global !== 'undefined' && !global._cpuWatchHooks && typeof notePathFinderSearch === 'function') {
-        notePathFinderSearch(result, 0);
-    }
     if (result.incomplete || !result.path.length) return null;
     return result.path;
 }
@@ -345,15 +341,12 @@ function searchRemoteRoadPath(from, to, matrix) {
     const begin = from instanceof RoomPosition ? from : from.pos;
     const target = to instanceof RoomPosition ? to : to.pos;
     const roomName = begin.roomName;
-    const result = PathFinder.search(begin, {pos: target, range: 1}, {
+    const result = require('pathMove').searchPath(begin, {pos: target, range: 1}, {
         heuristicWeight: 1,
         maxRooms: 1,
         maxOps: 8000,
         roomCallback: (rn) => (rn === roomName ? matrix : false),
     });
-    if (typeof global !== 'undefined' && !global._cpuWatchHooks && typeof notePathFinderSearch === 'function') {
-        notePathFinderSearch(result, 0);
-    }
     if (!result.path.length) return {path: null, incomplete: true};
     return {path: result.path, incomplete: !!result.incomplete};
 }
@@ -814,20 +807,19 @@ function commitOwnedRoadPath(room, path, network, connector, layout, matrix, avo
     }
 }
 
-function addDynamicExtensionSpurs(room, network, connector, layout, matrix, avoid, origin, startAt) {
-    if (ownedRoadNetIsSpineOnly(room)) return -1;
-    if (!room.memory || !room.memory.dynamicLayout) return -1;
+function addDynamicExtensionSpurs(room, network, connector, layout, matrix, avoid, origin) {
+    if (ownedRoadNetIsSpineOnly(room)) return;
+    if (!room.memory || !room.memory.dynamicLayout) return;
     const goals = collectDynamicExtensionRoadGoals(room);
-    if (!goals.length) return -1;
+    if (!goals.length) return;
     const anchorPos = origin || (room.spawns[0] && room.spawns[0].pos);
-    if (!anchorPos) return -1;
+    if (!anchorPos) return;
     goals.sort((a, b) =>
         Math.max(Math.abs(a.x - anchorPos.x), Math.abs(a.y - anchorPos.y))
         - Math.max(Math.abs(b.x - anchorPos.x), Math.abs(b.y - anchorPos.y))
         || a.y - b.y || a.x - b.x);
 
-    for (let i = startAt || 0; i < goals.length; i++) {
-        if (plannerShouldStop()) return i;
+    for (let i = 0; i < goals.length; i++) {
         const g = goals[i];
         if (extensionHasNetworkRoad(g.x, g.y, network)) continue;
         const stands = extensionSpurStandTiles(room, g.x, g.y, avoid);
@@ -839,25 +831,16 @@ function addDynamicExtensionSpurs(room, network, connector, layout, matrix, avoi
         if (!path) continue;
         commitOwnedRoadPath(room, path, network, connector, layout, matrix, avoid);
     }
-    return -1;
 }
 
-// Partial connector for a fingerprint. Kept off the persisted plan until the
-// target list finishes, so a hot tick cannot publish half a road net.
-const ROAD_RESUME = Object.create(null);
-
 function buildConnectorTiles(room, layout) {
-    const fp = ownedRoadFingerprint(room);
-    let saved = ROAD_RESUME[room.name];
-    if (saved && saved.fp !== fp) saved = null;
-
     const network = new Set(layout);
     const origin = getRoadOrigin(room);
     if (origin) network.add(getPosKey(origin));
 
     const connector = new Set();
-    let pathFailures = saved ? (saved.pathFailures || 0) : 0;
-    let pathsAttempted = saved ? (saved.pathsAttempted || 0) : 0;
+    let pathFailures = 0;
+    let pathsAttempted = 0;
     const avoid = collectAvoidRoadKeys(room);
     const matrix = ensureRoomMatrix(room.name, 'owned').clone();
     const terrain = Game.map.getRoomTerrain(room.name);
@@ -878,86 +861,53 @@ function buildConnectorTiles(room, layout) {
 
     if (room.memory && room.memory.dynamicLayout) applyCorridorBias(matrix, room);
 
-    if (saved && saved.connector) {
-        for (let i = 0; i < saved.connector.length; i++) {
-            const key = saved.connector[i];
-            network.add(key);
-            connector.add(key);
-            markTileOnMatrix(matrix, key, 'owned');
-            markPlannedTile(room.name, 'owned', key);
-        }
-    }
-
     const anchorPos = origin || (room.spawns[0] && room.spawns[0].pos);
-    if (!anchorPos) return {connector, pathFailures: 1, pathsAttempted: 1, aborted: false};
+    if (!anchorPos) return {connector, pathFailures: 1, pathsAttempted: 1};
 
-    const hold = (phase, index) => {
-        ROAD_RESUME[room.name] = {
-            fp: fp,
-            phase: phase,
-            index: index,
-            connector: [...connector],
-            pathFailures: pathFailures,
-            pathsAttempted: pathsAttempted,
-        };
-        return {connector, pathFailures, pathsAttempted, aborted: true};
-    };
-
-    const targets = sortTargets(room, anchorPos, getRoadTargets(room));
-    const resumeSpurs = saved && saved.phase === 'spurs';
-    if (!resumeSpurs) {
-        const startIndex = saved ? (saved.index || 0) : 0;
-        for (let i = startIndex; i < targets.length; i++) {
-            if (plannerShouldStop()) return hold('targets', i);
-            const target = targets[i];
-            const goalRange = roadGoalRange(target);
-            const anchor = nearestNetworkPos(target, network, room.name, avoid) || origin || anchorPos;
-            if (!anchor) {
-                pathsAttempted++;
-                pathFailures++;
-                continue;
-            }
-            if (anchor.getRangeTo(target) <= goalRange) continue;
-
+    for (const target of sortTargets(room, anchorPos, getRoadTargets(room))) {
+        const goalRange = roadGoalRange(target);
+        const anchor = nearestNetworkPos(target, network, room.name, avoid) || origin || anchorPos;
+        if (!anchor) {
             pathsAttempted++;
-            let path = searchOnMatrix(anchor, target, matrix, {range: goalRange});
-            // Harvest ring fully blocked (source-pad extensions): still reach the
-            // container so haulers have a paved stand next to it.
-            if (!path && goalRange === 1) {
-                const fallback = containerAdjacentTo(room, target);
-                if (fallback && anchor.getRangeTo(fallback) > 1) {
-                    path = searchOnMatrix(anchor, fallback, matrix, {range: 1});
-                }
-            }
-            // Thorium has no container; PathFinder on the extractor tile (255) can
-            // fail range-1. Retry explicit adjacent stands, then the hub origin.
-            if (!path) {
-                const harvestPos = (room.thorium && target.inRangeTo(room.thorium, 1) && room.thorium.pos)
-                    || (room.mineral && target.inRangeTo(room.mineral, 1) && room.mineral.pos);
-                if (harvestPos) {
-                    const stands = collectHarvestStandGoals(room, harvestPos, avoid);
-                    if (stands.length) path = searchOnMatrix(anchor, target, matrix, {goals: stands});
-                }
-            }
-            if (!path && origin && anchor !== origin) {
-                path = searchOnMatrix(origin, target, matrix, {range: goalRange});
-            }
-            if (!path) {
-                pathFailures++;
-                continue;
-            }
-
-            commitOwnedRoadPath(room, path, network, connector, layout, matrix, avoid);
+            pathFailures++;
+            continue;
         }
+        if (anchor.getRangeTo(target) <= goalRange) continue;
+
+        pathsAttempted++;
+        let path = searchOnMatrix(anchor, target, matrix, {range: goalRange});
+        // Harvest ring fully blocked (source-pad extensions): still reach the
+        // container so haulers have a paved stand next to it.
+        if (!path && goalRange === 1) {
+            const fallback = containerAdjacentTo(room, target);
+            if (fallback && anchor.getRangeTo(fallback) > 1) {
+                path = searchOnMatrix(anchor, fallback, matrix, {range: 1});
+            }
+        }
+        // Thorium has no container; PathFinder on the extractor tile (255) can
+        // fail range-1. Retry explicit adjacent stands, then the hub origin.
+        if (!path) {
+            const harvestPos = (room.thorium && target.inRangeTo(room.thorium, 1) && room.thorium.pos)
+                || (room.mineral && target.inRangeTo(room.mineral, 1) && room.mineral.pos);
+            if (harvestPos) {
+                const stands = collectHarvestStandGoals(room, harvestPos, avoid);
+                if (stands.length) path = searchOnMatrix(anchor, target, matrix, {goals: stands});
+            }
+        }
+        if (!path && origin && anchor !== origin) {
+            path = searchOnMatrix(origin, target, matrix, {range: goalRange});
+        }
+        if (!path) {
+            pathFailures++;
+            continue;
+        }
+
+        commitOwnedRoadPath(room, path, network, connector, layout, matrix, avoid);
     }
 
-    const spurAt = addDynamicExtensionSpurs(
-        room, network, connector, layout, matrix, avoid, origin,
-        resumeSpurs && saved ? saved.index : 0
-    );
-    if (typeof spurAt === 'number' && spurAt >= 0) return hold('spurs', spurAt);
-    delete ROAD_RESUME[room.name];
-    return {connector, pathFailures, pathsAttempted, aborted: false};
+    addDynamicExtensionSpurs(room, network, connector, layout, matrix, avoid, origin);
+
+    return {connector, pathFailures, pathsAttempted};
 }
 
 function clearRoomPlanCache(roomName) {
@@ -1141,7 +1091,7 @@ function shouldSeedPackedPlan(room) {
 }
 
 function persistOwnedRoadPlan(room, plan, extraMeta) {
-    if (!room || !plan || plan.aborted) return null;
+    if (!room || !plan) return null;
     try {
         const doc = ensurePlan(room, {resync: false}) || getPlan(room);
         if (!doc || !doc.layers || !doc.layers.roads) return null;
@@ -1248,24 +1198,6 @@ function computeOwnedRoadPlan(room, fingerprint) {
     // PathFinder ties do not rebuild a parallel corridor every fingerprint bump.
     if (shouldSeedPackedPlan(room)) seedPackedRoadTiles(room, networkSeed);
     const built = buildConnectorTiles(room, networkSeed);
-    if (built.aborted) {
-        const partial = {
-            layout,
-            connector: built.connector,
-            desired: new Set([...networkSeed, ...built.connector]),
-            missing: [],
-            complete: false,
-            targetCount: getRoadTargets(room).length,
-            pathFailures: built.pathFailures,
-            pathsAttempted: built.pathsAttempted,
-            origin: !!getRoadOrigin(room),
-            fingerprint,
-            computedTick: Game.time,
-            hydrated: false,
-            aborted: true,
-        };
-        return partial;
-    }
     if (!ownedRoadNetIsSpineOnly(room)) {
         const labRing = getLabRingRoadTiles(room);
         for (const key of labRing) built.connector.add(key);
@@ -1295,15 +1227,10 @@ function computeOwnedRoadPlan(room, fingerprint) {
 function getRoadPlan(room, options) {
     const force = !!(options && options.force);
     const fingerprint = ownedRoadFingerprint(room);
-    if (force) delete ROAD_RESUME[room.name];
     const heap = PLAN_CACHE[room.name];
     const needsCleanupReplan = persistedCleanupRev(room) !== OWNED_ROAD_CLEANUP_REV;
 
-    if (!force && heap && heap.aborted && heap.tick === Game.time && heap.fingerprint === fingerprint) {
-        return heap.plan;
-    }
-
-    const heapUsable = heap && !heap.aborted && heap.fingerprint === fingerprint
+    const heapUsable = heap && heap.fingerprint === fingerprint
         && !shouldRetryFailedPaths(heap.plan)
         && (heap.plan.desired.size > 0 || !(heap.plan.targetCount > 0 && heap.plan.origin));
     if (!force && !needsCleanupReplan && heapUsable) {
@@ -1320,10 +1247,6 @@ function getRoadPlan(room, options) {
 
     invalidateOwnedPlanGeometry(room.name);
     const plan = computeOwnedRoadPlan(room, fingerprint);
-    if (plan && plan.aborted) {
-        PLAN_CACHE[room.name] = {fingerprint, plan, aborted: true, tick: Game.time};
-        return plan;
-    }
     PLAN_CACHE[room.name] = {fingerprint, plan};
     persistOwnedRoadPlan(room, plan);
     return plan;

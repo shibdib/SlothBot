@@ -17,10 +17,6 @@ const walkwayCache = {};
 // a tower reseat could spend 100+ CPU on a 100-limit shard.
 const PLANNER_SOFT_BUDGET = 35;
 const PLANNER_HARD_RESERVE = 50;
-// GLOBAL_ROADS / ANCHORS / RAMPARTS run a whole PathFinder or min-cut pass
-// once they start. 40 CPU of account-limit headroom is the line for starting
-// one. The soft budget still stops a pass that did start.
-const HEAVY_START_HEADROOM = 40;
 
 let plannerStartCpu = 0;
 let plannerMinCuts = 0;
@@ -58,13 +54,6 @@ function plannerShouldStop() {
     return false;
 }
 
-function heavyPhaseBlocked() {
-    if (plannerShouldStop()) return true;
-    if (typeof Game === 'undefined' || !Game.cpu || !Game.cpu.getUsed) return false;
-    const limit = Game.cpu.limit || 20;
-    return Game.cpu.getUsed() > limit - HEAVY_START_HEADROOM;
-}
-
 function canAffordMinCut() {
     if (plannerShouldStop()) return false;
     if (typeof Game === 'undefined' || !Game.cpu || !Game.cpu.getUsed) return true;
@@ -90,7 +79,6 @@ module.exports = {
     beginPlannerCpu,
     plannerCpuSpent,
     plannerShouldStop,
-    heavyPhaseBlocked,
     canAffordMinCut,
     noteMinCut,
 };

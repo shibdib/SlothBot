@@ -30,9 +30,6 @@ const OP_CODE = {
 const PHASE_CODE = {strip: 1, siege: 2, occupy: 3, claim: 4, hold: 5};
 const MAX_SEGMENT = 99000;
 const HEADROOM = 15;
-// A write is 24–36 CPU. Starting one inside this of the account limit is
-// what put end+30 on ticks that were already over 292.
-const WRITE_ACCOUNT_HEADROOM = 20;
 const MAX_REMOTES = 40;
 const MAX_TARGETS = 24;
 const TRANSFER_LOG_MAX = 200;
@@ -60,9 +57,6 @@ const COLONY_CPU = [
 const KEY_UNSAFE = /[^A-Za-z0-9_]/g;
 
 const last = {tick: 0, cpu: 0, bytes: 0, skipped: ''};
-// Set on a due interval the tick was too hot to write. Cleared only after
-// a successful segment write, so the heap window is not reset in between.
-let writePending = false;
 
 let mineralWatch = null;
 
@@ -141,21 +135,10 @@ function lastSpawnMap() {
     return global._grafanaLastSpawn;
 }
 
-function accountWriteHot() {
-    if (!Game.cpu || typeof Game.cpu.getUsed !== 'function') return false;
-    const limit = Game.cpu.limit || 20;
-    return Game.cpu.getUsed() > limit - WRITE_ACCOUNT_HEADROOM;
-}
-
 function shouldRun() {
     if (!enabled()) return false;
+    if (Game.time % interval() !== 0) return false;
     if (global.ticksSinceLastGlobalReset && global.ticksSinceLastGlobalReset() < 10) return false;
-    if (Game.time % interval() === 0) writePending = true;
-    if (!writePending) return false;
-    if (accountWriteHot()) {
-        last.skipped = 'hot';
-        return false;
-    }
     return true;
 }
 
@@ -2041,20 +2024,17 @@ function writeNow() {
     const used = Game.cpu.getUsed();
     if (tickLimit - used < HEADROOM) {
         last.skipped = 'cpu';
-        writePending = true;
         return false;
     }
     const bucket = Game.cpu.bucket;
     if (bucket != null && bucket < 2000) {
         last.skipped = 'bucket';
-        writePending = true;
         publishMonitor(null);
         return false;
     }
     const seg = segmentId();
     if (RawMemory.segments[seg] === undefined) {
         last.skipped = 'segment';
-        writePending = true;
         publishMonitor(null);
         return false;
     }
@@ -2069,7 +2049,6 @@ function writeNow() {
         json = shrink(stats, JSON.stringify(stats));
     } catch (e) {
         last.skipped = 'collect';
-        writePending = false;
         log.e(`grafana collect: ${e && e.message || e}`);
         if (e && e.stack) log.d(e.stack);
         if (!stats) publishMonitor(null);
@@ -2079,7 +2058,6 @@ function writeNow() {
     if (json.length > MAX_SEGMENT) {
         last.skipped = 'size';
         last.bytes = json.length;
-        writePending = false;
         return false;
     }
     RawMemory.segments[seg] = json;
@@ -2087,7 +2065,6 @@ function writeNow() {
     last.bytes = json.length;
     last.cpu = Game.cpu.getUsed() - t0;
     last.skipped = '';
-    writePending = false;
     snapshotPrev(stats);
     resetWin();
     return true;

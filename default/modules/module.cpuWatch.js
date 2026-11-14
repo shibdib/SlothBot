@@ -10,7 +10,8 @@
  *   - snapshots hookBits / last search on Memory at endTick so a reset still
  *     has the previous completed tick's pattern
  *   - arms Game.profiler.email() for a short window so a repeat yields function data
- *   - PathFinder.search wrap also clamps maxOps / skips when the tick is already hot
+ *   - PathFinder.search cannot be wrapped on the host (non-configurable).
+ *     pathMove.searchPath clamps maxOps and reports the search here.
  *
  * Hourly Game.notify digest (heap accumulator, Memory.cpuWatch hourLast only)
  * splits into [C] empire, [Cr] roles, [Ch] hot tags, [Cc] colonies so average
@@ -39,10 +40,6 @@ const HOT_HOUR_AVG_LIMIT = 12;
 const HOT_HOUR_SPIKE_MIN = 12;
 const HOT_HOUR_SPIKE_EXTRA = 8;
 const HOT_ACCUM_MIN = 0.15;
-const PF_RESERVE = 40;
-const PF_CPU_CAP = 50;
-const PF_INCOMPLETE_CAP = 35;
-const PF_INCOMPLETE_CLAMP = 20;
 
 const ROLE_ABBR = {
     remoteHauler: 'rh', remoteHarvester: 'rm', stationaryHarvester: 'sh',
@@ -73,7 +70,6 @@ function cpuHeadroom() {
 }
 
 let hookTick = -1;
-let pfHooked = false;
 let pfSearches = 0;
 let pfOps = 0;
 let pfIncomplete = 0;
@@ -186,17 +182,8 @@ function pathingSnapshot() {
     };
 }
 
-let pfHookFn = null;
-let pfHookWarned = false;
-
-function pathFinderHookLive() {
-    return !!(pfHookFn && typeof PathFinder !== 'undefined' && PathFinder.search === pfHookFn);
-}
-
 function notePathFinderSearch(result, cpuSpent) {
-    // Counted only when pathing called something other than our function.
-    // A copied _cpuWatchHook flag on a profiler wrapper is not our function.
-    if (pathFinderHookLive()) return;
+    // No PathFinder wrap. Call sites pass the CPU they measured.
     resetHookStats();
     pfSearches++;
     if (typeof cpuSpent === 'number' && cpuSpent > 0) pfCpu += cpuSpent;
@@ -206,146 +193,10 @@ function notePathFinderSearch(result, cpuSpent) {
     }
 }
 
-function pfRoomName(origin) {
-    if (!origin) return '?';
-    if (origin.roomName) return origin.roomName;
-    if (origin.pos && origin.pos.roomName) return origin.pos.roomName;
-    return '?';
-}
-
-function stampLastPf(origin, maxOps, used) {
-    const h = global._cpuWatchHeap;
-    if (!h || h.tick !== Game.time) return;
-    h.lastPf = {
-        r: pfRoomName(origin),
-        ops: maxOps || 0,
-        u: Math.round(used),
-        t: Game.time,
-        tag: global._pfTag || '',
-    };
-}
-
-function assignPathFinderSearch(fn) {
-    const desc = Object.getOwnPropertyDescriptor(PathFinder, 'search');
-    const writable = !desc || (!!desc.writable && !desc.get && !desc.set);
-    if (writable) {
-        try {
-            PathFinder.search = fn;
-        } catch (e) { /* host rejected the write */ }
-        if (PathFinder.search === fn) return true;
-    }
-    try {
-        Object.defineProperty(PathFinder, 'search', {
-            configurable: true,
-            enumerable: !desc || desc.enumerable !== false,
-            writable: true,
-            value: fn,
-        });
-    } catch (e) { /* non-configurable */ }
-    return PathFinder.search === fn;
-}
-
-function installPathFinderHook() {
-    if (typeof PathFinder === 'undefined' || typeof PathFinder.search !== 'function') return false;
-    // Identity, not a flag. profiler.enable copies own properties onto its
-    // wrapper, so a copied _cpuWatchHook can sit on a function that never
-    // calls us. Re-arm whenever the live search is not this function.
-    if (pathFinderHookLive()) {
-        pfHooked = true;
-        global._cpuWatchHooks = true;
-        global._cpuWatchPfFn = pfHookFn;
-        return true;
-    }
-    const origPf = PathFinder.search.bind(PathFinder);
-    function hookedSearch(origin, goal, opts) {
-        resetHookStats();
-        const used = Game.cpu.getUsed();
-        const tickLimit = (Game.cpu && Game.cpu.tickLimit) || 500;
-        const accountLimit = (Game.cpu && Game.cpu.limit) || 20;
-        const remain = tickLimit - used;
-        const wantOps = (opts && opts.maxOps) || 2000;
-        stampLastPf(origin, wantOps, used);
-
-        if (remain < PF_RESERVE || pfCpu >= PF_CPU_CAP || pfIncomplete >= PF_INCOMPLETE_CAP) {
-            pfSkipped++;
-            return {path: [], ops: 0, cost: 0, incomplete: true};
-        }
-
-        let maxOps = wantOps;
-        if (remain < 80 && maxOps > 2000) maxOps = 2000;
-        if (remain < 50 && maxOps > 800) maxOps = 800;
-        // Account limit, not tickLimit. A hauler search at used=250 still has
-        // ~250 of tickLimit left, so the remain caps above never fired and one
-        // repath could spend 50–80 CPU.
-        if (used > accountLimit * 0.85 && maxOps > 2000) maxOps = 2000;
-        if (used > accountLimit - PF_RESERVE && maxOps > 800) maxOps = 800;
-        if (pfIncomplete >= PF_INCOMPLETE_CLAMP && maxOps > 1000) maxOps = 1000;
-        const opsCap = Math.max(400, Math.floor(remain * 400));
-        if (maxOps > opsCap) maxOps = opsCap;
-        const userCb = opts && opts.roomCallback;
-        const searchOpts = Object.assign({}, opts || {}, {
-            maxOps: maxOps,
-            roomCallback: function (cbRoom) {
-                const now = Game.cpu.getUsed();
-                const left = ((Game.cpu && Game.cpu.tickLimit) || 500) - now;
-                const accountLeft = ((Game.cpu && Game.cpu.limit) || 20) - now;
-                const h = global._cpuWatchHeap;
-                if (h && h.lastPf) h.lastPf.cb = cbRoom;
-                if (left < 35 || accountLeft < 15) {
-                    pfCbAbort++;
-                    return false;
-                }
-                if (typeof userCb === 'function') return userCb(cbRoom);
-                return undefined;
-            },
-        });
-
-        const t0 = used;
-        const result = origPf(origin, goal, searchOpts);
-        const spent = Game.cpu.getUsed() - t0;
-        pfCpu += spent;
-        pfSearches++;
-        if (result) {
-            pfOps += result.ops || 0;
-            if (result.incomplete) pfIncomplete++;
-        }
-        const roomName = pfRoomName(origin);
-        if (roomName && pfByRoom) {
-            const row = pfByRoom[roomName] || (pfByRoom[roomName] = {n: 0, c: 0, i: 0});
-            row.n++;
-            row.c += spent;
-            if (result && result.incomplete) row.i++;
-        }
-        if (spent >= 8) noteHot('pf', roomName, spent);
-        return result;
-    }
-    if (!assignPathFinderSearch(hookedSearch)) {
-        pfHooked = false;
-        global._cpuWatchHooks = false;
-        global._cpuWatchPfFn = null;
-        return false;
-    }
-    pfHookFn = hookedSearch;
-    pfHooked = true;
-    global._cpuWatchHooks = true;
-    global._cpuWatchPfFn = pfHookFn;
-    return true;
-}
-
-// pfN from the manual note and pfCpu 0 means pathing never entered the wrap.
-function notePathFinderHookMiss() {
-    if (pfHookWarned) return false;
-    if (!(pfSearches > 0) || pfCpu > 0) return false;
-    pfHookWarned = true;
-    const msg = 'cpuWatch: PathFinder hook saw ' + pfSearches + ' searches and 0 CPU';
-    if (typeof log !== 'undefined' && log.e) log.e(msg);
-    else console.log(msg);
-    return true;
-}
-
 function installHooks() {
-    // PathFinder is armed after profiler.enable and again at the start of
-    // profiler.wrap. Doing it here, before enable, lets that wrap replace us.
+    // PathFinder.search is non-configurable on the host. Assignment and
+    // defineProperty both fail, and a copied flag made the wrap look installed
+    // while pathing called the native function. The clamp is in searchPath.
     if (global._cpuWatchMarketHooks) return;
     global._cpuWatchMarketHooks = true;
     if (typeof Game !== 'undefined' && Game.market && Game.market.getAllOrders) {
@@ -1168,7 +1019,6 @@ function endTick() {
     foldHour(used, limit, tickLimit, h.phases, kind);
     if (kind) reportSpike(kind, used, limit, tickLimit, h.phases);
     maybeNotifyHourly(false);
-    notePathFinderHookMiss();
 }
 
 function status() {
@@ -1222,7 +1072,6 @@ if (typeof global !== 'undefined') {
     global.noteIntelCpu = noteIntelCpu;
     global.noteMarketCpu = noteMarketCpu;
     global.noteHot = noteHot;
-    global.installPathFinderHook = installPathFinderHook;
 }
 
 module.exports = {
@@ -1241,6 +1090,4 @@ module.exports = {
     noteIntelCpu,
     noteMarketCpu,
     noteHot,
-    installPathFinderHook,
-    notePathFinderHookMiss,
 };

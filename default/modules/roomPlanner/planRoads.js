@@ -10,7 +10,6 @@
 const {getPlan, pushFailure, FailureCodes} = require('planDoc');
 const siteBudget = require('planSiteBudget');
 const {isPlannerShadow} = require('planFlag');
-const {plannerShouldStop} = require('planState');
 const {computeLayoutPending} = require('planLayout');
 
 const geom = require('planGeomRoads');
@@ -216,7 +215,6 @@ function removeOffPlanOwnedRoads(room, options) {
     if (!isOwnedRoomRoadEligible(room)) return {removed: 0, sites: 0, stray: 0, reason: 'gated'};
 
     const plan = opts.plan || getRoadPlan(room);
-    if (plan && plan.aborted) return {removed: 0, sites: 0, stray: 0, reason: 'cpu'};
     if (!plan || !plan.desired || !plan.desired.size) {
         return {removed: 0, sites: 0, stray: 0, reason: 'no_desired'};
     }
@@ -416,15 +414,6 @@ function placeOwnedRoads(room, options) {
     }
 
     const plan = getRoadPlan(room, {force: forceRebuild || stale});
-    if (plan && plan.aborted) {
-        return {
-            ok: false,
-            placed: 0,
-            cleaned,
-            reason: 'cpu',
-            layoutPending,
-        };
-    }
     const pruned = removeOffPlanOwnedRoads(room, {
         plan,
         isolatedOnly: !plan.complete || layoutPending,
@@ -531,7 +520,6 @@ function ensureOwnedRoadsProgress() {
     let served = 0;
 
     for (let offset = 0; offset < rooms.length && served < maxRooms; offset++) {
-        if (plannerShouldStop()) break;
         const room = rooms[(start + offset) % rooms.length];
         if (!needsOwnedRoadWork(room)) continue;
         placed += placeOwnedRoadsProgress(room, false);

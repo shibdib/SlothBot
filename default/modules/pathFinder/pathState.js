@@ -52,6 +52,37 @@ const PATH_TICKS = {
 };
 if (typeof global !== 'undefined') global._pathTicks = PATH_TICKS;
 
+// PathFinder.search on the host is a non-configurable data property, so a
+// wrap never sticks. Callers run this budget and then the real search.
+// Skip only once the tick is already over the account limit, near tickLimit,
+// or this tick has already spent 50 CPU / 35 incomplete searches on pathing.
+const PF_RESERVE = 40;
+const PF_CPU_CAP = 50;
+const PF_INCOMPLETE_CAP = 35;
+const PF_INCOMPLETE_CLAMP = 20;
+
+function pathSearchBudget(cpu, stats) {
+    const used = cpu && cpu.used || 0;
+    const tickLimit = (cpu && cpu.tickLimit) || 500;
+    const limit = (cpu && cpu.limit) || 20;
+    const remain = tickLimit - used;
+    const wantOps = (cpu && cpu.wantOps) || 2000;
+    const pfCpu = stats && stats.cpu || 0;
+    const pfIncomplete = stats && stats.incomplete || 0;
+    if (remain < PF_RESERVE || used > limit || pfCpu >= PF_CPU_CAP || pfIncomplete >= PF_INCOMPLETE_CAP) {
+        return {skip: true, maxOps: 0};
+    }
+    let maxOps = wantOps;
+    if (remain < 80 && maxOps > 2000) maxOps = 2000;
+    if (remain < 50 && maxOps > 800) maxOps = 800;
+    if (used > limit * 0.85 && maxOps > 2000) maxOps = 2000;
+    if (used > limit - PF_RESERVE && maxOps > 800) maxOps = 800;
+    if (pfIncomplete >= PF_INCOMPLETE_CLAMP && maxOps > 1000) maxOps = 1000;
+    const opsCap = Math.max(400, Math.floor(remain * 400));
+    if (maxOps > opsCap) maxOps = opsCap;
+    return {skip: false, maxOps: maxOps};
+}
+
 function notePath(field) {
     if (PATH_TICKS.tick !== Game.time) {
         PATH_TICKS.tick = Game.time;
@@ -92,6 +123,8 @@ module.exports = {
     routeSafetyCache,
 
     notePath,
+
+    pathSearchBudget,
 
     PATH_TICKS,
 

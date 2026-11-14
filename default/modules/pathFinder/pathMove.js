@@ -10,7 +10,7 @@
 
 
 const profiler = require('tools.profiler');
-const {DEFAULT_MAXOPS, MAZE_MAXOPS, STATE_REPATH, notePath} = require('pathState');
+const {DEFAULT_MAXOPS, MAZE_MAXOPS, STATE_REPATH, notePath, pathSearchBudget} = require('pathState');
 
 const {
     normalizePos, clearTrailerTowState,
@@ -858,13 +858,6 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
         return executePath(creep, pathInfo, options, origin, heading, target);
     }
 
-    if (deferEconomyRepath(creep, options)) {
-        pathInfo.target = {x: target.x, y: target.y, roomName: target.roomName};
-        pathInfo.targetRoom = target.roomName;
-        setShibMove(creep, pathInfo);
-        return false;
-    }
-
     let roomDistance = origin.roomName !== target.roomName
         ? Game.map.getRoomLinearDistance(origin.roomName, target.roomName)
         : 0;
@@ -1128,34 +1121,51 @@ function roomAllowCallback(rooms, matrixFor) {
     };
 }
 
-function noteUnhookedSearch(result) {
-    if (typeof PathFinder !== 'undefined' && global._cpuWatchPfFn && PathFinder.search === global._cpuWatchPfFn) return;
-    if (typeof notePathFinderSearch === 'function') notePathFinderSearch(result, 0);
-}
+// Host PathFinder.search cannot be wrapped. This is the clamp the hook was
+// supposed to apply: shrink maxOps on a hot tick, and do not start another
+// search once the account limit, tickLimit reserve, or the per-tick path
+// budget is already gone. An empty incomplete path is retried next tick.
+let pfClampTick = -1;
+let pfClampCpu = 0;
+let pfClampIncomplete = 0;
 
 function searchPath(origin, goal, opts) {
-    if (typeof global.installPathFinderHook === 'function'
-        && !(global._cpuWatchPfFn && PathFinder.search === global._cpuWatchPfFn)) {
-        global.installPathFinderHook();
+    if (pfClampTick !== Game.time) {
+        pfClampTick = Game.time;
+        pfClampCpu = 0;
+        pfClampIncomplete = 0;
     }
-    const result = PathFinder.search(origin, goal, opts);
-    noteUnhookedSearch(result);
+    const cpu = (typeof Game !== 'undefined' && Game.cpu) || {};
+    const used = cpu.getUsed ? cpu.getUsed() : 0;
+    const budget = pathSearchBudget({
+        used: used,
+        tickLimit: cpu.tickLimit,
+        limit: cpu.limit,
+        wantOps: opts && opts.maxOps,
+    }, {cpu: pfClampCpu, incomplete: pfClampIncomplete});
+    if (budget.skip) {
+        const skipped = {path: [], ops: 0, cost: 0, incomplete: true};
+        if (typeof notePathFinderSearch === 'function') notePathFinderSearch(skipped, 0);
+        return skipped;
+    }
+    const userCb = opts && opts.roomCallback;
+    const searchOpts = Object.assign({}, opts || {}, {
+        maxOps: budget.maxOps,
+        roomCallback: function (roomName) {
+            const now = Game.cpu.getUsed();
+            const tickLeft = (Game.cpu.tickLimit || 500) - now;
+            const accountLeft = (Game.cpu.limit || 20) - now;
+            if (tickLeft < 35 || accountLeft < 15) return false;
+            if (typeof userCb === 'function') return userCb(roomName);
+            return undefined;
+        },
+    });
+    const result = PathFinder.search(origin, goal, searchOpts);
+    const spent = Game.cpu.getUsed() - used;
+    if (spent > 0) pfClampCpu += spent;
+    if (result && result.incomplete) pfClampIncomplete++;
+    if (typeof notePathFinderSearch === 'function') notePathFinderSearch(result, spent);
     return result;
-}
-
-// Hauler / remoteHauler / upgrader repath storms. Cached steps still run;
-// a miss on a tick already past 85% of the account limit waits one tick.
-// Destination stays, same as an incomplete search.
-const ECONOMY_REPATH_ROLES = {hauler: 1, remoteHauler: 1, upgrader: 1};
-
-function deferEconomyRepath(creep, options) {
-    if (!creep || !creep.memory) return false;
-    if (options && (options.flee || options.squad || options.tunnel)) return false;
-    if (creep.memory.military || creep.memory.operation) return false;
-    if (!ECONOMY_REPATH_ROLES[creep.memory.role]) return false;
-    if (typeof Game === 'undefined' || !Game.cpu || typeof Game.cpu.getUsed !== 'function') return false;
-    const limit = Game.cpu.limit || 20;
-    return Game.cpu.getUsed() > limit * 0.85;
 }
 
 /**
@@ -1262,6 +1272,7 @@ function shouldTravelerRepath(stuck, roll, creep, options) {
 }
 
 module.exports = {
+    searchPath,
     shibMove,
     executePath,
     handleBarrier,
