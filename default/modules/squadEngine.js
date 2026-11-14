@@ -770,16 +770,6 @@ function pairFits(costAt, dir, along, costAtFar) {
     return tileOpen(costAtFar, left.x, left.y) && tileOpen(costAtFar, right.x, right.y);
 }
 
-// Fatigue left for the next tick. A step onto the exit (rate 0) zeroes it.
-// weight is non-MOVE parts plus loaded CARRY. movePower is active MOVE,
-// already multiplied for ZO / ZHO2 / XZHO2. Regen is 2 per point of power.
-function fatigueAfter(weight, movePower, rate) {
-    if (!rate) return 0;
-    const added = (weight || 0) * rate;
-    const regen = 2 * (movePower || 0);
-    return added > regen ? added - regen : 0;
-}
-
 // 'go', 'tired', or 'blocked'. Tired waits off the exit. Blocked is the
 // inland row (creeps or structures) that would bounce the front pair.
 function rollGate(members, dir, along, costAt, costAtFar) {
@@ -792,22 +782,28 @@ function rollGate(members, dir, along, costAt, costAtFar) {
         const m = list[i];
         if (!m) continue;
         if ((m.fatigue || 0) > 0) return 'tired';
-        if (m.movePower == null && m.weight == null) continue;
+        const col = (dir === 1 || dir === 5) ? m.x : m.y;
         const front = exitDistance(m, dir) <= 1;
-        const behind = rankTile(dir, (dir === 1 || dir === 5) ? m.x : m.y);
-        const inland1 = farInland(dir, (dir === 1 || dir === 5) ? m.x : m.y, 1);
-        const inland2 = farInland(dir, (dir === 1 || dir === 5) ? m.x : m.y, 2);
+        const behind = rankTile(dir, col);
+        const inland1 = farInland(dir, col, 1);
+        const inland2 = farInland(dir, col, 2);
         const rates = front
             ? [0, inland1 ? terrainRate(costAtFar, inland1.x, inland1.y) : 2, inland2 ? terrainRate(costAtFar, inland2.x, inland2.y) : 2]
             : [behind ? terrainRate(costAt, behind.bx, behind.by) : 2, 0, inland1 ? terrainRate(costAtFar, inland1.x, inland1.y) : 2];
-        let fatigue = 0;
         for (let s = 0; s < rates.length; s++) {
-            if (fatigue > 0 || rates[s] < 0) return rates[s] < 0 ? 'blocked' : 'tired';
-            fatigue = fatigueAfter(m.weight, m.movePower, rates[s]);
+            if (rates[s] < 0) return 'blocked';
         }
-        if (fatigue > 0) return 'tired';
     }
     return 'go';
+}
+
+// A formed square moves on a tick only when every body can move.
+function squareFatigued(members) {
+    if (!members || members.length !== 4 || !isSquare(members)) return false;
+    for (let i = 0; i < members.length; i++) {
+        if (members[i] && (members[i].fatigue || 0) > 0) return true;
+    }
+    return false;
 }
 
 function portalWidth(costAt, dir) {
@@ -1648,6 +1644,12 @@ function plan(input) {
 
     forbidExitHold(intents, members, leaveDir);
     bringIn(intents, members, leader, goalRoom);
+    const fatigueWait = !!(cross && cross.wait && !cross.blocked) || squareFatigued(sameRoom);
+    if (squareFatigued(sameRoom)) {
+        for (let i = 0; i < sameRoom.length; i++) {
+            intents[sameRoom[i].name] = {dir: 0, source: 'hold', action: 'wait'};
+        }
+    }
     const inlandDepth = phase.phase === 'regroup' ? 2 : 3;
     let squaredOff = true;
     for (let i = 0; i < sameRoom.length; i++) {
@@ -1662,7 +1664,9 @@ function plan(input) {
     const packDist = slotDistance(members, (cross && cross.assign) || (reformSave && reformSave.assign));
     const samePos = sq.posKey != null && posKey === sq.posKey;
     const packStuck = packDist != null && sq.packDist != null && packDist >= sq.packDist;
-    const stall = giveUp ? 0 : ((samePos || packStuck) ? (sq.stall || 0) + 1 : 0);
+    const stall = giveUp ? 0
+        : (fatigueWait ? (sq.stall || 0)
+            : ((samePos || packStuck) ? (sq.stall || 0) + 1 : 0));
     const nextSq = {
         phase: phase.phase,
         why: choke ? 'choke' : phase.why,

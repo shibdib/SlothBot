@@ -940,7 +940,7 @@ function testSwampRoll() {
     });
     assert(light.why === 'cross' && light.intents.B0.dir === 1, 'a full-MOVE squad rolls across swamp, got ' + JSON.stringify(light.intents.B0) + ' ' + light.why);
     const heavy = engine.plan({
-        members: offDoorSquad({movePower: 40, weight: 40}),
+        members: offDoorSquad({movePower: 40, weight: 40, fatigue: 8}),
         time: 1,
         sq: {phase: 'travel', since: 1, shape: 'pack', why: 'route'},
         committed: true,
@@ -949,7 +949,7 @@ function testSwampRoll() {
         costAt: swampCost,
         facing: 0,
     });
-    assert(heavy.intents.F0.dir === 0 && heavy.intents.B0.dir === 0, 'a heavy body waits off the exit instead of rolling partway, got ' + JSON.stringify(heavy.intents.B0));
+    assert(heavy.intents.F0.dir === 0 && heavy.intents.B0.dir === 0, 'a tired square waits together, got ' + JSON.stringify(heavy.intents.B0));
     const tired = engine.plan({
         members: offDoorSquad({fatigue: 4}),
         time: 1,
@@ -965,6 +965,94 @@ function testSwampRoll() {
 
 // The inland row across this door stays blocked. After 10 ticks the squad
 // leaves that pair instead of waiting.
+function swampAt(tiles) {
+    const set = Object.create(null);
+    for (let i = 0; i < tiles.length; i++) set[tiles[i][0] + ',' + tiles[i][1]] = 1;
+    return function (x, y) {
+        if (x < 0 || y < 0 || x > 49 || y > 49) return 255;
+        if (y === 0 && (x < 24 || x > 25)) return 255;
+        return set[x + ',' + y] ? 5 : 1;
+    };
+}
+
+function dirsOf(planned, names) {
+    const out = [];
+    for (let i = 0; i < names.length; i++) {
+        const intent = planned.intents[names[i]];
+        out.push(intent ? intent.dir : 0);
+    }
+    return out;
+}
+
+// Half the square on swamp, and a square sitting entirely on swamp.
+// A tired body holds the whole square. That wait does not become a file.
+function testSwampSquareWaits() {
+    const names = ['A0', 'A1', 'A2', 'A3'];
+    const half = [
+        {name: 'A0', x: 24, y: 2, room: 'W0N1', leader: true, movePower: 40, weight: 40},
+        {name: 'A1', x: 25, y: 2, room: 'W0N1', movePower: 40, weight: 40},
+        {name: 'A2', x: 24, y: 3, room: 'W0N1', movePower: 40, weight: 40},
+        {name: 'A3', x: 25, y: 3, room: 'W0N1', movePower: 40, weight: 40},
+    ];
+    const halfCost = swampAt([[25, 1], [26, 1], [25, 2], [26, 2]]);
+    let sq = {phase: 'travel', since: 1, shape: 'pack', why: 'route', squareTicks: 4, fittingTicks: 4};
+    const stepped = engine.plan({
+        members: half, time: 1, sq: sq, committed: true,
+        dest: 'W0N2', goalRoom: 'W0N2', costAt: halfCost, facing: 0,
+    });
+    const stepDirs = dirsOf(stepped, names);
+    assert(stepDirs[0] && stepDirs[0] === stepDirs[1] && stepDirs[1] === stepDirs[2] && stepDirs[2] === stepDirs[3],
+        'a fresh square steps together onto half swamp, got ' + stepDirs.join(','));
+    sq = stepped.sq;
+    half[1].fatigue = 12;
+    half[3].fatigue = 12;
+    let filed = false;
+    for (let t = 2; t <= 14; t++) {
+        const planned = engine.plan({
+            members: half, time: t, sq: sq, committed: true,
+            dest: 'W0N2', goalRoom: 'W0N2', costAt: halfCost, facing: 0,
+        });
+        sq = planned.sq;
+        const dirs = dirsOf(planned, names);
+        assert(dirs[0] === 0 && dirs[1] === 0 && dirs[2] === 0 && dirs[3] === 0,
+            'tick ' + t + ' the fresh column waits with the tired one, got ' + dirs.join(','));
+        if (planned.shape === 'file' || planned.why === 'choke') filed = true;
+    }
+    assert(!filed, 'a fatigue wait does not file a 2-wide door');
+    half[1].fatigue = 0;
+    half[3].fatigue = 0;
+    const again = engine.plan({
+        members: half, time: 15, sq: sq, committed: true,
+        dest: 'W0N2', goalRoom: 'W0N2', costAt: halfCost, facing: 0,
+    });
+    const againDirs = dirsOf(again, names);
+    assert(againDirs[0] && againDirs[0] === againDirs[1] && againDirs[1] === againDirs[2] && againDirs[2] === againDirs[3],
+        'the square steps together once fatigue is 0, got ' + againDirs.join(','));
+
+    const full = [
+        {name: 'A0', x: 22, y: 46, room: 'W0N2', leader: true, movePower: 40, weight: 40, fatigue: 6},
+        {name: 'A1', x: 23, y: 46, room: 'W0N2', movePower: 40, weight: 40},
+        {name: 'A2', x: 22, y: 47, room: 'W0N2', movePower: 40, weight: 40, fatigue: 6},
+        {name: 'A3', x: 23, y: 47, room: 'W0N2', movePower: 40, weight: 40},
+    ];
+    const fullCost = swampAt([[22, 46], [23, 46], [22, 47], [23, 47], [24, 46], [24, 47]]);
+    const held = engine.plan({
+        members: full, time: 2, sq: {phase: 'travel', since: 1, shape: 'pack', why: 'route', squareTicks: 4, fittingTicks: 4},
+        committed: true, dest: 'W0N3', goalRoom: 'W0N3', costAt: fullCost, facing: 0,
+    });
+    const heldDirs = dirsOf(held, names);
+    assert(heldDirs[0] === 0 && heldDirs[1] === 0 && heldDirs[2] === 0 && heldDirs[3] === 0,
+        'a square on swamp waits for its tired members, got ' + heldDirs.join(','));
+    for (let i = 0; i < full.length; i++) full[i].fatigue = 0;
+    const walked = engine.plan({
+        members: full, time: 3, sq: held.sq, committed: true,
+        dest: 'W0N3', goalRoom: 'W0N3', costAt: fullCost, facing: 0,
+    });
+    const walkDirs = dirsOf(walked, names);
+    assert(walkDirs[0] && walkDirs[0] === walkDirs[1] && walkDirs[1] === walkDirs[2] && walkDirs[2] === walkDirs[3],
+        'the swamp square steps together when everyone is fresh, got ' + walkDirs.join(','));
+}
+
 function testFarBlockReroute() {
     const far = function (x, y) {
         if (y === 48 && (x === 24 || x === 25)) return 255;
@@ -1193,6 +1281,7 @@ testDoorCross();
 testBlockedTile();
 testOffsetSquareSlides();
 testSwampRoll();
+testSwampSquareWaits();
 testFarBlockReroute();
 testNarrowExitFiles();
 testDiagonalWideDoor();
