@@ -339,8 +339,8 @@ function stepPhase(sq, facts, time) {
     if (!f.committed && !latched) {
         next = 'assemble';
         why = 'form';
-    } else if (!f.duo && !f.square && !f.choke && !f.onEdge && !f.split && !f.nearExit && !f.nearGoalEdge && (f.edgeDepth || 0) >= 2) {
-        // Open ground: finish the 2×2 before engage, retreat, or travel.
+    } else if (f.square === false && !f.duo && !f.choke && !f.onEdge && !f.split && !f.inSafe) {
+        // Unformed, including beside a door: assemble before engage, travel, or the exit.
         next = 'reform';
         why = 'pack';
     } else if (latched) {
@@ -707,6 +707,33 @@ function packSaved(sq, gap, goal, costAt) {
     return sq && sq.reform;
 }
 
+// A body that is not standing on its slot always gets a closer step.
+// Occupied tiles of bodies that are holding are left alone.
+function ensureSlotSteps(intents, members, assign, costAt) {
+    if (!assign) return;
+    const list = members || [];
+    const still = Object.create(null);
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m) continue;
+        const intent = intents[m.name];
+        if ((m.fatigue || 0) > 0 || !intent || !intent.dir) still[m.x + ',' + m.y] = m.name;
+    }
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m || (m.fatigue || 0) > 0) continue;
+        const slot = assign[m.name];
+        if (!slot || (m.x === slot.x && m.y === slot.y)) continue;
+        const intent = intents[m.name];
+        if (intent && intent.dir) continue;
+        const dir = closerOpen(m, slot, costAt, still);
+        if (!dir) continue;
+        intents[m.name] = {dir: dir, source: 'reform', action: 'square', slot: slot};
+        delete still[m.x + ',' + m.y];
+        still[(m.x + DX[dir]) + ',' + (m.y + DY[dir])] = m.name;
+    }
+}
+
 function assembleSquad(members, goal, costAt, saved) {
     const anchor = assemblyAnchor(members, goal, costAt, saved);
     const slots = slotList(anchor);
@@ -790,6 +817,15 @@ function stepsToSlots(members, assign, costAt, allowEdge) {
                 if (otherDir && other.x + DX[otherDir] === m.x && other.y + DY[otherDir] === m.y) swap = true;
             }
             if (!swap) dir = stepTowardSlot(m, slot, occMap, costAt, allowEdge, list);
+        }
+        if (!dir && slot && (m.x !== slot.x || m.y !== slot.y)) {
+            const still = Object.create(null);
+            for (let j = 0; j < list.length; j++) {
+                const other = list[j];
+                if (!other || other.name === m.name) continue;
+                if (!(pref[other.name])) still[other.x + ',' + other.y] = other.name;
+            }
+            dir = closerOpen(m, slot, costAt, still);
         }
         intents[m.name] = {
             dir: dir,
@@ -1907,7 +1943,6 @@ function fileIntents(members, leader, goal, costAt) {
     // The lead step often lands on the squadmate beside them. That body
     // steps the same way so the lead is not cancelled into a hold.
     yieldToLead(intents, list, costAt);
-    tightenFile(intents, list, goal, costAt);
     return {intents: intents, incomplete: found.incomplete, dir: found.dir, path: found.path};
 }
 
@@ -2177,7 +2212,7 @@ function plan(input) {
         const latched = !giveUp && sq.cross && sq.cross.from && sq.cross.to && sq.cross.along != null;
         if (latched) {
             cross = scriptedCross(members, sq.cross.dir, sq.cross.along, sq.cross.from, sq.cross.to, costAt, sq.reform, o.costAtFar);
-        } else if (hop && nearLeave) {
+        } else if (hop && nearLeave && square) {
             const along = exitAlong != null ? exitAlong : null;
             if (along != null) {
                 cross = scriptedCross(members, hop.dir, along, here, neighborRoom(here, hop.dir), costAt, giveUp ? null : sq.reform, o.costAtFar);
@@ -2298,39 +2333,26 @@ function plan(input) {
             shape = 'file';
             routeBlocked = true;
             const filed = fileIntents(sameRoom, leader, goal, costAt);
+            tightenFile(filed.intents, sameRoom, goal, costAt);
             intents = filed.intents;
             incomplete = filed.incomplete;
             source = 'file';
         }
-    } else if (!stayFile && !duo && !square && !gap && !nearLeave && !split && sameRoom.length === 4) {
+    } else if (!stayFile && !duo && !square && !gap && !split && sameRoom.length === 4) {
         const packed = assembleSquad(sameRoom, goal, costAt, packSaved(sq, gap, goal, costAt));
         reformSave = {ax: packed.anchor.x, ay: packed.anchor.y, assign: packed.assign};
         intents = packed.intents;
-        let moving = false;
-        const packedNames = Object.keys(intents);
-        for (let i = 0; i < packedNames.length; i++) {
-            if (intents[packedNames[i]] && intents[packedNames[i]].dir) moving = true;
-        }
-        if (moving || isSquare(sameRoom)) {
-            source = 'reform';
-            shape = 'pack';
-            choke = false;
-            if (phase.phase === 'travel' || phase.phase === 'retreat') phase.why = 'pack';
-        } else {
-            const filed = fileIntents(members, leader, goal, costAt);
-            intents = filed.intents;
-            incomplete = filed.incomplete;
-            source = 'file';
-            shape = 'file';
-            choke = true;
-            phase.why = 'choke';
-        }
+        source = 'reform';
+        shape = 'pack';
+        choke = false;
+        if (phase.phase === 'travel' || phase.phase === 'retreat') phase.why = 'pack';
     } else {
         if (!duo && shape === 'pack' && !square) {
             shape = 'file';
             choke = !!o.wantPack;
         }
         const filed = fileIntents(members, leader, goal, costAt);
+        if (stayFile) tightenFile(filed.intents, members, goal, costAt);
         intents = filed.intents;
         incomplete = filed.incomplete;
         source = 'file';
@@ -2386,7 +2408,7 @@ function plan(input) {
             shape = 'pack';
         }
     }
-    if (phase.phase === 'engage') {
+    if (phase.phase === 'engage' && square) {
         const names = Object.keys(intents);
         for (let i = 0; i < names.length; i++) {
             if (intents[names[i]] && intents[names[i]].source === 'reform') {
@@ -2400,6 +2422,7 @@ function plan(input) {
     bringIn(intents, members, leader, goalRoom);
     if (gap) {
         const filed = fileIntents(members, leader, goal, costAt);
+        tightenFile(filed.intents, members, goal, costAt);
         intents = filed.intents;
         incomplete = filed.incomplete;
         source = 'file';
@@ -2481,7 +2504,7 @@ function plan(input) {
         phase.why = phase.phase === 'regroup' ? 'staging' : phase.why;
     }
     // Unformed and not in a choke or a doorway: every body paths to one fixed 2×2.
-    if (!split && !gap && !stayFile && !choke && !nearLeave && sameRoom.length === 4 && !isSquare(sameRoom) && (!cross || cross.done)) {
+    if (!split && !gap && !stayFile && !choke && sameRoom.length === 4 && !isSquare(sameRoom) && (!cross || cross.done)) {
         const gapSaved = !gap && sq.fileGap ? packSaved(sq, gap, goal, costAt) : null;
         const packed = assembleSquad(sameRoom, goal, costAt, gapSaved || reformSave || sq.reform);
         reformSave = {ax: packed.anchor.x, ay: packed.anchor.y, assign: packed.assign};
@@ -2497,6 +2520,9 @@ function plan(input) {
             intents[m.name] = {dir: 0, source: 'hold', action: 'wait'};
         }
         keepOffSquad(intents, members);
+    }
+    if (!split && !gap && !stayFile && !choke && sameRoom.length === 4 && !isSquare(sameRoom) && (!cross || cross.done)) {
+        ensureSlotSteps(intents, sameRoom, reformSave && reformSave.assign, costAt);
     }
 
     const fitting = !choke && shape === 'pack';

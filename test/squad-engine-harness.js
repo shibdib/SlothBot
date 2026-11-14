@@ -705,12 +705,8 @@ function testLeaveEdgeNotInland() {
         costAt: engine.openCost(null),
         facing: 0,
     });
-    assert(planned.why !== 'inland', 'a diagonal at the exit being left is not an arrival reform, got ' + planned.phase + ' ' + planned.why);
-    const names = ['A0', 'A1', 'A2', 'A3'];
-    for (let i = 0; i < names.length; i++) {
-        const dir = planned.intents[names[i]] && planned.intents[names[i]].dir;
-        assert(dir !== 4 && dir !== 5 && dir !== 6, names[i] + ' does not step back into the room, dir ' + dir);
-    }
+    assert(planned.phase === 'reform', 'an unformed squad beside the exit assembles before it crosses, got ' + planned.phase + ' ' + planned.why);
+    assert(planned.phase !== 'exit-cross', 'align does not start while the squad is unformed');
 }
 
 function doorWalls(lo, hi) {
@@ -1886,6 +1882,71 @@ function testRunLayouts() {
         return c.pos.roomName + ':' + c.pos.x + ',' + c.pos.y;
     }).join(' '));
 
+    function bodiesOf(creeps) {
+        return creeps.map(function (c) {
+            return {name: c.name, x: c.pos.x, y: c.pos.y, room: c.pos.roomName};
+        });
+    }
+    function runUntilSquare(label, terrain, specs, check) {
+        boot(terrain);
+        const creeps = specs.map(function (s) { return make(s); });
+        const role = {creep: creeps[0], squadForWave: function () { return creeps; }, isSquadCommitted: function () { return true; }};
+        let square = false;
+        let froze = false;
+        for (let t = 0; t < 8 && !square; t++) {
+            runTick(role, creeps);
+            square = engine.isSquare(bodiesOf(creeps));
+            const tired = creeps.some(function (c) { return c.fatigue > 0; });
+            const held = creeps.every(function (c) { return !c._dir; });
+            if (!square && held && !tired) froze = true;
+            if (check) check(creeps, square);
+        }
+        assert(!froze, label + ' does not hold every body while unformed');
+        assert(square, label + ' assembles into a 2x2, ' + creeps.map(function (c) {
+            return c.pos.x + ',' + c.pos.y;
+        }).join(' '));
+    }
+    function quad(room, dest, spots) {
+        return spots.map(function (s, i) {
+            return {name: 'Q' + i, x: s[0], y: s[1], room: room, leader: i === 0, dest: dest};
+        });
+    }
+    function exitWall(lo, hi, swamp) {
+        return function (x, y) {
+            if (y === 0 && (x < lo || x > hi)) return 1;
+            if (swamp && swamp(x, y)) return 2;
+            return 0;
+        };
+    }
+    runUntilSquare('reform s9', exitWall(21, 24, function (x, y) { return x >= 23 && x <= 25 && (y === 1 || y === 2); }),
+        quad('W0N1', 'W0N2', [[20, 5], [21, 5], [22, 6], [21, 7]]));
+    runUntilSquare('reform s10', exitWall(24, 27),
+        quad('W0N1', 'W0N2', [[25, 5], [26, 5], [25, 6], [27, 7]]));
+    runUntilSquare('reform s11', exitWall(20, 21, function (x, y) { return x >= 21 && x <= 23 && (y === 1 || y === 2); }),
+        quad('W0N1', 'W0N2', [[20, 5], [21, 5], [20, 6], [22, 7]]));
+    runUntilSquare('reform s20', exitWall(22, 24, function (x, y) { return (x === 23 || x === 24) && (y === 1 || y === 2); }),
+        quad('W0N1', 'W0N2', [[21, 5], [22, 5], [21, 6], [21, 7]]));
+    runUntilSquare('door-cross s12', function (x, y) { return y === 0 || y === 49 ? 2 : 0; },
+        quad('W0N1', 'W0N2', [[21, 5], [22, 5], [21, 6], [23, 7]]));
+    runUntilSquare('door-cross s13', function (x, y) { return y === 0 || y === 49 ? 2 : 0; },
+        quad('W0N1', 'W0N2', [[20, 6], [21, 6], [20, 7], [20, 8]]));
+    runUntilSquare('choke-file s10', function (x, y) {
+        if (y === 13 && x !== 24 && x !== 25) return 1;
+        if (y === 0 && (x < 25 || x > 27)) return 1;
+        return 0;
+    }, quad('W0N1', 'W0N2', [[24, 18], [25, 18], [24, 19], [26, 20]]));
+    runUntilSquare('reform s15', exitWall(25, 27, function (x, y) { return (x === 25 || x === 26) && (y === 1 || y === 2); }),
+        quad('W0N1', 'W0N2', [[24, 3], [25, 3], [24, 4], [26, 5]]),
+        function (creeps, square) {
+            const phase = creeps[0].memory.sq && creeps[0].memory.sq.phase;
+            if (!square) {
+                assert(phase !== 'exit-cross', 'reform s15 does not align before it is a 2x2, phase ' + phase);
+                creeps.forEach(function (c) {
+                    assert(c.pos.y > 1, 'reform s15 stays off the door until it is a 2x2, y ' + c.pos.y);
+                });
+            }
+        });
+
     boot(function (x, y) { return y === 15 && x !== 25 ? 1 : 0; });
     const choke = [
         make({name: 'C0', x: 24, y: 20, room: 'W0N1', leader: true, dest: 'W0N2'}),
@@ -1914,6 +1975,12 @@ function testRunLayouts() {
             choke[i]._dir = 0;
         }
         runTick(chokeRole, choke);
+        const chokeSquare = engine.isSquare(choke.map(function (c) {
+            return {name: c.name, x: c.pos.x, y: c.pos.y, room: c.pos.roomName};
+        }));
+        const chokeTired = choke.some(function (c) { return c.fatigue > 0; });
+        const chokeHeld = choke.every(function (c) { return !c._dir; });
+        assert(chokeSquare || !chokeHeld || chokeTired, 'the choke squad does not hold every body while unformed');
         for (let i = 0; i < choke.length; i++) {
             if (choke[i].pos.y === 15 && choke[i].pos.x === 25 && before[i].y !== 15) choke[i].fatigue = 3;
         }
