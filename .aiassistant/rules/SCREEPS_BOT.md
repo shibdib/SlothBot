@@ -1524,6 +1524,12 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   recycle a wave that is only walking into formation. Leaving the wave
   clears waitFor on every body that goes, so survivors are not split
   between waitFor 0 and waitFor 4.
+- **2026-11-14** — Home form-up uses the travel shape. A duo is ready
+  when every weapon is adjacent to a healer. A quad is ready on any
+  inland 2×2. Slots are only a place to walk. The slot map is not
+  cached from a partial wave. No progress for 15 ticks re-picks the
+  anchor off planned structures and roads. After 150 ticks a
+  shape-ready wave commits; otherwise form-up aborts with positions.
 
 ---
 

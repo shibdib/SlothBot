@@ -2383,21 +2383,16 @@ class RoleLongbowSquad {
         return leader || creep;
     }
 
-    // Anchor is the boost muster tile, chosen once. Slots are the transit
-    // shape: healer+weapon adjacent, or the 2×2 with weapons on the front row.
-    ensureFormSlots(creep) {
-        const leader = this.formLeader(creep);
-        if (!leader.memory.misc) leader.memory.misc = {};
-        if (leader.memory.misc.formSlots && leader.memory.misc.formSlots.length) {
-            return leader.memory.misc.formSlots;
-        }
-        const pad = this.findBoostWaitPos(leader);
-        if (!pad) return null;
-        const wave = this.squadForWave(leader);
+    // Travel already decides this. A duo is the snake: every weapon adjacent
+    // to a healer. A quad is any inland 2×2, the same square quadSquare
+    // accepts at a room exit. The cached anchor is only a place to walk
+    // toward, and it is dropped when the member list changes.
+    waveShapeMembers(creep) {
+        const wave = this.squadForWave(creep);
         const members = [];
         for (let i = 0; i < wave.length; i++) {
             const c = wave[i];
-            if (!c) continue;
+            if (!c || !c.pos || c.spawning) continue;
             let weapon = false;
             let healer = false;
             const body = c.body || [];
@@ -2406,63 +2401,117 @@ class RoleLongbowSquad {
                 if (type === HEAL) healer = true;
                 if (type === ATTACK || type === WORK) weapon = true;
             }
-            members.push({name: c.name, weapon: weapon && !healer, healer: healer && !weapon});
+            members.push({
+                name: c.name,
+                id: c.id,
+                x: c.pos.x,
+                y: c.pos.y,
+                weapon: weapon && !healer,
+                healer: healer,
+                spawning: false,
+            });
         }
-        const slots = require('siegeSquad').assignFormSlots({x: pad.x, y: pad.y}, members);
-        leader.memory.misc.formAnchor = {x: pad.x, y: pad.y, roomName: pad.roomName};
-        leader.memory.misc.formSlots = slots;
-        return slots;
+        return members;
     }
 
     formationReady(creep) {
-        const slots = this.ensureFormSlots(creep);
-        if (!slots || !slots.length) return false;
-        const wave = this.squadForWave(creep);
-        if (wave.length < slots.length) return false;
-        const leader = this.formLeader(creep);
-        const roomName = (leader.memory.misc && leader.memory.misc.formAnchor
-            && leader.memory.misc.formAnchor.roomName) || (creep.pos && creep.pos.roomName);
-        for (let i = 0; i < slots.length; i++) {
-            const slot = slots[i];
-            let member = null;
-            for (let m = 0; m < wave.length; m++) {
-                if (wave[m] && wave[m].name === slot.name) member = wave[m];
-            }
-            if (!member || !member.pos || member.pos.roomName !== roomName) return false;
-            if (member.pos.x !== slot.x || member.pos.y !== slot.y) return false;
-        }
-        return true;
+        const waitFor = (creep.memory.misc && creep.memory.misc.waitFor) || 0;
+        const members = this.waveShapeMembers(creep);
+        if (waitFor > 1 && members.length < waitFor) return false;
+        return require('siegeSquad').shapeReady(members);
     }
 
-    // Boost-complete bodies walk onto their slot every tick. A creep already
-    // on that tile who does not belong there is shoved aside.
-    walkFormSlot(creep) {
-        const slots = this.ensureFormSlots(creep);
-        if (!slots || !creep.pos) return false;
-        let slot = null;
-        for (let i = 0; i < slots.length; i++) {
-            if (slots[i].name === creep.name) slot = slots[i];
+    // Cost of one tile. 255 is blocked (wall, structure, construction site,
+    // planned extension). 1 is a road. 0 is open. The footprint search
+    // prefers open ground.
+    tileFormCost(room, x, y) {
+        if (!room || x < 1 || y < 1 || x > 48 || y > 48) return 255;
+        const terrain = room.getTerrain && room.getTerrain();
+        if (terrain && terrain.get(x, y) === TERRAIN_MASK_WALL) return 255;
+        let road = false;
+        if (room.lookForAt) {
+            const structs = room.lookForAt(LOOK_STRUCTURES, x, y) || [];
+            for (let i = 0; i < structs.length; i++) {
+                const t = structs[i] && structs[i].structureType;
+                if (t === STRUCTURE_ROAD) road = true;
+                else if (t) return 255;
+            }
+            const sites = room.lookForAt(LOOK_CONSTRUCTION_SITES, x, y) || [];
+            for (let i = 0; i < sites.length; i++) {
+                const t = sites[i] && sites[i].structureType;
+                if (t && t !== STRUCTURE_ROAD) return 255;
+            }
         }
-        if (!slot) return false;
-        const roomName = creep.pos.roomName;
-        if (creep.pos.x === slot.x && creep.pos.y === slot.y && creep.pos.roomName === roomName) {
-            if (creep.memory.misc) creep.memory.misc.formStuck = 0;
-            return true;
-        }
-        const dist = Math.max(Math.abs(creep.pos.x - slot.x), Math.abs(creep.pos.y - slot.y));
-        const prev = creep.memory.misc && creep.memory.misc.formDist;
+        const planned = room.memory && room.memory._planned;
+        if (planned && planned[x + ',' + y]) return 255;
+        return road ? 1 : 0;
+    }
+
+    // Duos close on their partner, the same range-1 follow the exit code
+    // uses. Quads call getInPosition, the packed 2×2 filler. A partial
+    // slot map is never stored.
+    walkToShape(creep) {
+        if (!creep || !creep.pos) return false;
+        const wave = this.squadForWave(creep);
+        const quad = wave.length >= 4;
         if (!creep.memory.misc) creep.memory.misc = {};
+        if (quad && !creep.memory.leader) {
+            const leader = this.formLeader(creep);
+            if (leader && leader !== creep) return this.getInPosition(creep, leader);
+        }
+        let partner = null;
+        let best = Infinity;
+        const meWeapon = creep.hasActiveBodyparts && (creep.hasActiveBodyparts(ATTACK) || creep.hasActiveBodyparts(WORK))
+            && !(creep.hasActiveBodyparts(HEAL));
+        for (let i = 0; i < wave.length; i++) {
+            const other = wave[i];
+            if (!other || other.id === creep.id || !other.pos || other.pos.roomName !== creep.pos.roomName) continue;
+            const otherWeapon = other.hasActiveBodyparts && (other.hasActiveBodyparts(ATTACK) || other.hasActiveBodyparts(WORK))
+                && !(other.hasActiveBodyparts(HEAL));
+            if (meWeapon === !!otherWeapon && !quad) continue;
+            const d = creep.pos.getRangeTo(other);
+            if (d < best) {
+                best = d;
+                partner = other;
+            }
+        }
+        if (!partner) return false;
+        const dist = creep.pos.getRangeTo(partner);
+        const prev = creep.memory.misc.formDist;
         if (prev != null && dist >= prev) creep.memory.misc.formStuck = (creep.memory.misc.formStuck || 0) + 1;
         else creep.memory.misc.formStuck = 0;
         creep.memory.misc.formDist = dist;
-        const goal = new RoomPosition(slot.x, slot.y, roomName);
-        if ((creep.memory.misc.formStuck || 0) >= 3 && creep.room.lookForAt) {
-            const occ = creep.room.lookForAt(LOOK_CREEPS, slot.x, slot.y) || [];
+        if (dist <= 1 && !quad) return true;
+        if ((creep.memory.misc.formStuck || 0) >= 15 && creep.memory.leader) {
+            this.repickFormAnchor(creep);
+            creep.memory.misc.formStuck = 0;
+        } else if ((creep.memory.misc.formStuck || 0) >= 3 && creep.room.lookForAt) {
+            const occ = creep.room.lookForAt(LOOK_CREEPS, partner.pos.x, partner.pos.y) || [];
             for (let i = 0; i < occ.length; i++) {
-                if (!occ[i] || occ[i].id === creep.id) continue;
-                if (typeof yieldOccupant === 'function') yieldOccupant(occ[i], goal);
+                if (!occ[i] || occ[i].id === creep.id || occ[i].id === partner.id) continue;
+                if (typeof yieldOccupant === 'function') yieldOccupant(occ[i], partner.pos);
             }
         }
+        if (quad && creep.memory.leader) return false;
+        creep.shibMove(partner, {range: 1, forceSolo: true});
+        return true;
+    }
+
+    repickFormAnchor(creep) {
+        const room = creep.room;
+        if (!room) return false;
+        const blocked = (x, y) => this.tileFormCost(room, x, y) === 255;
+        const roads = Object.create(null);
+        const labs = room.labs || [];
+        let ox = creep.pos.x;
+        let oy = creep.pos.y;
+        if (labs.length) {
+            ox = labs[0].pos.x;
+            oy = labs[0].pos.y;
+        }
+        const spot = require('siegeSquad').pickFootprint({x: ox, y: oy}, 1, 1, blocked, roads);
+        if (!spot) return false;
+        const goal = new RoomPosition(spot.x, spot.y, room.name);
         creep.shibMove(goal, {range: 0, forceSolo: true});
         return true;
     }
@@ -2818,7 +2867,7 @@ class RoleLongbowSquad {
         }
         // Followers do not commit. Once boosted they still walk to their slot.
         if (!creep.memory.leader) {
-            if (this.memberHasRequiredSiegeBoosts(creep)) this.walkFormSlot(creep);
+            if (this.memberHasRequiredSiegeBoosts(creep)) this.walkToShape(creep);
             return true;
         }
 
@@ -2858,7 +2907,27 @@ class RoleLongbowSquad {
             return false;
         }
         if (report.complete) {
-            this.walkFormSlot(creep);
+            if (!creep.memory.misc) creep.memory.misc = {};
+            if (!creep.memory.misc.formSince) creep.memory.misc.formSince = Game.time;
+            const age = Game.time - creep.memory.misc.formSince;
+            if (age >= 150) {
+                if (this.formationReady(creep)) {
+                    this.commitSquad(creep);
+                    return false;
+                }
+                const members = this.waveShapeMembers(creep);
+                const where = [];
+                for (let i = 0; i < members.length; i++) {
+                    where.push(members[i].name + ' ' + members[i].x + ',' + members[i].y);
+                }
+                const dest = creep.memory.destination;
+                if (typeof log !== 'undefined' && log.a) {
+                    log.a(`Aborting form-up in ${roomLink(dest)} — not in shape after ${age} ticks. ${where.join('; ')}.`, 'OPERATIONS:');
+                }
+                this.recycleForming(creep, []);
+                return true;
+            }
+            this.walkToShape(creep);
             return true;
         }
         if (!ttlFailed && this.creepBoostOpen(creep)) return true;

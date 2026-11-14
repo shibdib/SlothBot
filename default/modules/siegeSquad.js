@@ -249,6 +249,196 @@ function assignFormSlots(anchor, members) {
     return slots;
 }
 
+// Same square the travel code accepts: four distinct inland tiles,
+// bounding box exactly 2 by 2. Any position of that square counts.
+function shapeReady(members) {
+    const list = [];
+    for (let i = 0; i < (members || []).length; i++) {
+        const m = members[i];
+        if (!m || m.spawning || m.x == null || m.y == null) continue;
+        list.push(m);
+    }
+    if (list.length >= 4) {
+        if (list.length !== 4) return false;
+        let minX = 49;
+        let minY = 49;
+        let maxX = 0;
+        let maxY = 0;
+        const seen = Object.create(null);
+        for (let i = 0; i < 4; i++) {
+            const m = list[i];
+            if (m.x <= 0 || m.x >= 49 || m.y <= 0 || m.y >= 49) return false;
+            const key = m.x + ',' + m.y;
+            if (seen[key]) return false;
+            seen[key] = 1;
+            if (m.x < minX) minX = m.x;
+            if (m.y < minY) minY = m.y;
+            if (m.x > maxX) maxX = m.x;
+            if (m.y > maxY) maxY = m.y;
+        }
+        return maxX === minX + 1 && maxY === minY + 1;
+    }
+    return weaponsBesideHealer(list);
+}
+
+// 2×2 footprint plus a one-tile margin. Roads are allowed but cost more
+// than open ground. A blocked margin tile rejects the anchor.
+function footprintCost(x, y, w, h, blocked, roads) {
+    let cost = 0;
+    for (let dy = -1; dy <= h; dy++) {
+        for (let dx = -1; dx <= w; dx++) {
+            const px = x + dx;
+            const py = y + dy;
+            if (px < 1 || py < 1 || px > 48 || py > 48) return null;
+            if (blocked && blocked(px, py)) return null;
+            if (roads && roads[px + ',' + py]) cost += 5;
+        }
+    }
+    return cost;
+}
+
+function pickFootprint(origin, width, height, blocked, roads) {
+    const ox = origin && origin.x || 0;
+    const oy = origin && origin.y || 0;
+    let best = null;
+    let bestScore = Infinity;
+    for (let r = 0; r <= 8; r++) {
+        for (let dx = -r; dx <= r; dx++) {
+            for (let dy = -r; dy <= r; dy++) {
+                if (r && Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+                const x = ox + dx;
+                const y = oy + dy;
+                const cost = footprintCost(x, y, width, height, blocked, roads);
+                if (cost == null) continue;
+                const score = cost * 20 + r;
+                if (score < bestScore) {
+                    bestScore = score;
+                    best = {x: x, y: y};
+                }
+            }
+        }
+        if (best && bestScore < 8) break;
+    }
+    return best;
+}
+
+// One step toward the shape. Duos close on their partner. Quads step
+// toward the nearest clear 2×2. A foreign tile is stepped around.
+function approachStep(positions, members, blocked, hold) {
+    const list = [];
+    for (let i = 0; i < (members || []).length; i++) {
+        const m = members[i];
+        if (!m || !m.name || !positions[m.name]) continue;
+        const p = positions[m.name];
+        list.push({name: m.name, weapon: !!m.weapon, healer: !!m.healer, x: p.x, y: p.y});
+    }
+    if (shapeReady(list)) return {positions: positions, ready: true, shoved: null};
+    const goals = Object.create(null);
+    const state = hold || {};
+    if (list.length >= 4) {
+        if (!state.anchor || state.stuck >= 15) {
+            let sx = 0;
+            let sy = 0;
+            for (let i = 0; i < list.length; i++) {
+                sx += list[i].x;
+                sy += list[i].y;
+            }
+            state.anchor = pickFootprint(
+                {x: Math.round(sx / list.length), y: Math.round(sy / list.length)},
+                1, 1, blocked, null
+            ) || {x: list[0].x, y: list[0].y};
+            state.stuck = 0;
+            state.best = Infinity;
+            const corners = [
+                {x: state.anchor.x, y: state.anchor.y},
+                {x: state.anchor.x + 1, y: state.anchor.y},
+                {x: state.anchor.x, y: state.anchor.y + 1},
+                {x: state.anchor.x + 1, y: state.anchor.y + 1}
+            ];
+            const names = [];
+            for (let i = 0; i < list.length; i++) names.push(list[i].name);
+            names.sort();
+            state.goals = Object.create(null);
+            for (let i = 0; i < names.length && i < corners.length; i++) {
+                state.goals[names[i]] = {x: corners[i].x, y: corners[i].y, range: 0};
+            }
+        }
+        let sum = 0;
+        for (let i = 0; i < list.length; i++) {
+            const g = state.goals[list[i].name];
+            if (!g) continue;
+            sum += Math.max(Math.abs(list[i].x - g.x), Math.abs(list[i].y - g.y));
+            goals[list[i].name] = g;
+        }
+        if (sum < state.best) {
+            state.best = sum;
+            state.stuck = 0;
+        } else state.stuck++;
+    } else {
+        for (let i = 0; i < list.length; i++) {
+            const me = list[i];
+            let partner = null;
+            let best = Infinity;
+            for (let j = 0; j < list.length; j++) {
+                if (i === j) continue;
+                const other = list[j];
+                if (me.weapon && other.weapon) continue;
+                if (!me.weapon && !other.weapon) continue;
+                const d = Math.max(Math.abs(me.x - other.x), Math.abs(me.y - other.y));
+                if (d < best) {
+                    best = d;
+                    partner = other;
+                }
+            }
+            if (!partner) continue;
+            goals[me.name] = {x: partner.x, y: partner.y, range: 1};
+        }
+    }
+    const names = Object.keys(goals);
+    const occ = Object.create(null);
+    for (let i = 0; i < names.length; i++) {
+        const p = positions[names[i]];
+        occ[p.x + ',' + p.y] = names[i];
+    }
+    const next = Object.create(null);
+    let shoved = null;
+    for (let i = 0; i < names.length; i++) {
+        const name = names[i];
+        const p = positions[name];
+        const goal = goals[name];
+        const dist = Math.max(Math.abs(goal.x - p.x), Math.abs(goal.y - p.y));
+        if (dist <= goal.range) {
+            next[name] = {x: p.x, y: p.y};
+            continue;
+        }
+        const dx = Math.sign(goal.x - p.x);
+        const dy = Math.sign(goal.y - p.y);
+        const tries = [{dx: dx, dy: dy}, {dx: dx, dy: 0}, {dx: 0, dy: dy}, {dx: dy, dy: dx}];
+        let moved = null;
+        for (let t = 0; t < tries.length; t++) {
+            const step = tries[t];
+            if (!step.dx && !step.dy) continue;
+            const nx = p.x + step.dx;
+            const ny = p.y + step.dy;
+            if (blocked && blocked(nx, ny, name)) {
+                shoved = shoved || name;
+                continue;
+            }
+            const k = nx + ',' + ny;
+            if (occ[k] && occ[k] !== name) continue;
+            moved = {x: nx, y: ny};
+            delete occ[p.x + ',' + p.y];
+            occ[k] = name;
+            break;
+        }
+        next[name] = moved || {x: p.x, y: p.y};
+    }
+    for (let i = 0; i < names.length; i++) {
+        if (!next[names[i]]) next[names[i]] = positions[names[i]];
+    }
+    return {positions: next, ready: false, shoved: shoved};
+}
+
 function inFormation(slots, positions) {
     const list = slots || [];
     if (!list.length) return false;
@@ -360,6 +550,10 @@ module.exports = {
     weaponsBesideHealer: weaponsBesideHealer,
     assignFormSlots: assignFormSlots,
     inFormation: inFormation,
+    shapeReady: shapeReady,
+    footprintCost: footprintCost,
+    pickFootprint: pickFootprint,
+    approachStep: approachStep,
     formStep: formStep,
     bodyTiers: bodyTiers,
     fullT3Breach: fullT3Breach,
