@@ -1616,6 +1616,27 @@ function testInRoomPullback() {
     assert(engine.intentDisagrees('retreat', 'retreat', 'pullback', 0), 'retreat plus why pullback disagrees');
     assert(engine.intentDisagrees('retreat', 'retreat', 'latched', 1), 'retreat plus misc.pullback disagrees');
     assert(!engine.intentDisagrees('pullback', 'retreat', 'pullback', 0), 'pullback phase retreat agrees');
+
+    const blockedCorner = engine.plan({
+        members: [
+            {name: 'A0', x: 20, y: 20, room: 'W0N1', leader: true},
+            {name: 'A1', x: 21, y: 20, room: 'W0N1'},
+            {name: 'A2', x: 20, y: 21, room: 'W0N1'},
+            {name: 'A3', x: 21, y: 21, room: 'W0N1'},
+        ],
+        time: 8,
+        sq: {phase: 'travel', since: 1, shape: 'pack', why: 'square'},
+        committed: true,
+        dest: 'W0N2', goalRoom: 'W0N2',
+        goal: {x: 20, y: 10, range: 0},
+        costAt: function (x, y) { return x === 21 && y === 19 ? 255 : 1; },
+        facing: 0,
+    });
+    const cornerDirs = ['A0', 'A1', 'A2', 'A3'].map(function (name) {
+        return blockedCorner.intents[name] ? blockedCorner.intents[name].dir || 0 : 0;
+    });
+    const cornerSame = cornerDirs.every(function (dir) { return dir === cornerDirs[0]; });
+    assert(cornerSame, 'a formed square shares one delta or holds, dirs ' + cornerDirs.join(','));
 }
 
 function testExitRoute() {

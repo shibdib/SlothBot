@@ -987,7 +987,11 @@ class RoleLongbowSquad {
         // Leader (or a solo) only. Followers read the same heap prediction.
         this.observeTowerHabits();
         const waitFor = this.creep.memory.misc && this.creep.memory.misc.waitFor;
-        if (!(waitFor > 1) && this.creep.fightFromRampart()) return true;
+        // Heal before a rampart fight returns. A pullback's only job is to
+        // restore hits; rampart pathing must not spend the tick or the move.
+        this.healSquad(this.creep);
+        const pulling = this.creep.memory.misc && this.creep.memory.misc.intent === 'pullback';
+        if (!pulling && !(waitFor > 1) && this.creep.fightFromRampart()) return true;
         this.creep.formSquad();
         if (this.creep.reserveWaveBoosts) this.creep.reserveWaveBoosts();
         if (this.shouldAttemptBoost() && this.creep.tryToBoost()) {
@@ -998,7 +1002,6 @@ class RoleLongbowSquad {
         // A finished body must not keep the only adjacent tile. The move is
         // this tick's intent; holdForWave still decides commit vs wait.
         if (this.creep.memory.boostAttempt) this.vacateBoostPad(this.creep);
-        this.healSquad(this.creep);
         return false;
     }
 
@@ -1067,7 +1070,40 @@ class RoleLongbowSquad {
     // Duos and quads share this. In the destination room one plan covers the
     // four bodies. Outside it, a confident habit still pre-heals and
     // healInRange remains the fallback.
+    // Pullback heals the lowest squadmate in range 3, ranged shot included.
+    // A parked 2×2 never recovers if the heal is skipped for rangedAttack.
+    pullbackHeal(creep) {
+        if (!creep || !creep.pos || !creep.memory || !creep.memory.misc) return false;
+        if (creep.memory.misc.intent !== 'pullback') return false;
+        if (!creep.hasActiveBodyparts(HEAL)) return false;
+        const squad = this.squadForWave(creep);
+        let best = null;
+        let bestRatio = 1;
+        for (let i = 0; i < squad.length; i++) {
+            const member = squad[i];
+            if (!member || !member.pos || member.pos.roomName !== creep.pos.roomName) continue;
+            if (!(member.hitsMax > 0) || member.hits >= member.hitsMax) continue;
+            const range = creep.pos.getRangeTo(member);
+            if (range > 3) continue;
+            const ratio = member.hits / member.hitsMax;
+            if (ratio < bestRatio) {
+                bestRatio = ratio;
+                best = member;
+            }
+        }
+        if (!best) return false;
+        const range = creep.pos.getRangeTo(best);
+        if (range <= 1) {
+            creep.heal(best);
+            creep._closePreHeal = true;
+            return true;
+        }
+        creep.rangedHeal(best);
+        return true;
+    }
+
     healSquad(creep) {
+        if (this.pullbackHeal(creep)) return;
         const dest = creep.memory && creep.memory.destination;
         const oldTank = typeof Memory !== 'undefined' && Memory._siegeOldTank;
         if (dest && creep.pos.roomName === dest && !oldTank && this.allocateGroupHeal(creep)) return;
@@ -5757,15 +5793,20 @@ class RoleLongbowSquad {
         const inDestNow = !!(creep.memory.destination && creep.room && creep.room.name === creep.memory.destination);
         if (!creep.memory.misc) creep.memory.misc = {};
         const misc = creep.memory.misc;
-        const recovered = squadHealth >= RETREAT_RECOVERY_THRESHOLD && !criticalMember;
+        const homeRecovered = squadHealth >= RETREAT_RECOVERY_THRESHOLD && !criticalMember;
         const incoming = this.incomingExceedsSurvival(creep, fullSquad);
         const inFire = inDestNow && this.squadInTowerFire(creep, fullSquad);
+        // 0.8 is a full heal. Parked squads idle out before unboosted heals
+        // get there. Out of the fire, stable, and above the hurt line is enough
+        // to walk back in.
+        const pullRecovered = !inFire && !incoming && !criticalMember
+            && squadHealth >= 0.45 && trend >= -0.05;
         let latch = true;
         if (misc.intent === 'retreat' || creep.memory.retreating || misc.siegeLeave) {
             if (inDestNow) misc.retreatOut = undefined;
             else if (!misc.retreatOut) misc.retreatOut = Game.time;
             const outAge = misc.retreatOut ? Game.time - misc.retreatOut : 0;
-            latch = require('siegeSquad').retreatLatch(true, inDestNow, outAge, recovered);
+            latch = require('siegeSquad').retreatLatch(true, inDestNow, outAge, homeRecovered);
         }
         const next = require('squadEngine').chooseIntent({
             intent: misc.intent,
@@ -5773,7 +5814,7 @@ class RoleLongbowSquad {
             retreating: !!creep.memory.retreating,
             inDest: inDestNow,
             hurt: !!(criticalMember || squadHealth < 0.45 || (squadHealth < 0.7 && trend < -0.05) || incoming),
-            recovered: recovered,
+            recovered: pullRecovered,
             // Inside tower focus there is a step that leaves it. On the safe
             // side, or already outside, damage is a home retreat.
             kite: !!(inDestNow && incoming && inFire),

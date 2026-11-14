@@ -1543,6 +1543,52 @@ function assignPack(members, dir, along, saved) {
     return assignSlots(members, slots, null, {x: along, y: 0});
 }
 
+// Open-ground 2×2. Edge squares belong to the exit cross. A rotate/slip
+// uses a different dir per body on purpose. Any other mix, or a shared
+// step one body cannot take, becomes a hold for all four.
+function lockFormedSquare(intents, members, costAt) {
+    const list = members || [];
+    if (list.length !== 4 || !isSquare(list)) return;
+    for (let i = 0; i < list.length; i++) {
+        if (list[i] && onEdge(list[i].x, list[i].y)) return;
+    }
+    let shared = null;
+    let mixed = false;
+    let defense = true;
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        const intent = m && intents[m.name];
+        const dir = intent && intent.dir || 0;
+        const source = intent && intent.source;
+        if (dir && source !== 'rotate' && source !== 'slip') defense = false;
+        if (shared == null) shared = dir;
+        else if (dir !== shared) mixed = true;
+    }
+    if (defense) return;
+    let ok = !mixed && !!shared;
+    if (ok) {
+        for (let i = 0; i < list.length; i++) {
+            const m = list[i];
+            if (!m || (m.fatigue || 0) > 0 || !memberCanDelta(m, shared, costAt)) ok = false;
+        }
+    }
+    if (ok) return;
+    for (let i = 0; i < list.length; i++) {
+        if (!list[i]) continue;
+        intents[list[i].name] = {dir: 0, source: 'hold', action: 'wait'};
+    }
+}
+
+function memberCanDelta(m, dir, costAt) {
+    if (!m || !dir) return false;
+    if (edgeExitStep(m.x, m.y, dir)) return true;
+    const nx = m.x + DX[dir];
+    const ny = m.y + DY[dir];
+    if (nx < 0 || ny < 0 || nx > 49 || ny > 49) return false;
+    if (costAt && costAt(nx, ny) >= BLOCKED) return false;
+    return true;
+}
+
 function squareCanStep(members, dir, costAt, stay) {
     if (!dir) return false;
     for (let j = 0; j < members.length; j++) {
@@ -2458,16 +2504,11 @@ function plan(input) {
             const d = chebyshev(sameRoom[i].x, sameRoom[i].y, goal.x, goal.y);
             if (d < nearest) nearest = d;
         }
-        const fitted = searchPath(
-            {x: minX, y: minY}, goal, costAt,
-            [[0, 0], [1, 0], [0, 1], [1, 1]],
-            goal.range || 0, 2000
-        );
-        if (!fitted.incomplete) {
-            const inRange = nearest <= (goal.range || 0);
-            const stay = goalRoom === here;
-            const fits = squareCanAdvance({x: minX, y: minY}, fitted.dir, costAt);
-            const together = !inRange && fits && (!stay || squareCanStep(sameRoom, fitted.dir, costAt, true)) ? fitted.dir : 0;
+        const inRange = nearest <= (goal.range || 0);
+        // Same rule as the first square step: the straight footprint, not
+        // whatever tile the pathfinder listed first. A narrow gap still files.
+        const together = !inRange ? squareTravelDir(minX, minY, goal, costAt) : 0;
+        if (together || inRange || !aheadNarrow(minX, minY, goal, costAt)) {
             for (let i = 0; i < sameRoom.length; i++) {
                 intents[sameRoom[i].name] = {
                     dir: together || 0,
@@ -2477,6 +2518,7 @@ function plan(input) {
             }
             source = together ? 'pack' : 'hold';
             shape = 'pack';
+            choke = false;
         }
     }
     if (phase.phase === 'engage' && square) {
@@ -2597,6 +2639,11 @@ function plan(input) {
     }
     if (!split && !gap && !stayFile && !choke && sameRoom.length === 4 && !isSquare(sameRoom) && (!cross || cross.done)) {
         ensureSlotSteps(intents, sameRoom, reformSave && reformSave.assign, costAt);
+    }
+    // A formed square in open ground takes one delta, or it holds.
+    // A file through a gap is allowed to use a different step per body.
+    if (!cross && !choke && shape !== 'file' && phase.phase !== 'exit-cross') {
+        lockFormedSquare(intents, sameRoom, costAt);
     }
 
     const fitting = !choke && shape === 'pack';
@@ -3029,6 +3076,19 @@ function run(role) {
     if (decided.phase === 'engage' && role.engageKiteDir) {
         try { kite = role.engageKiteDir(creep) || 0; } catch (e) { kite = 0; }
     }
+    if (kite && decided.phase === 'engage') {
+        const kited = Object.keys(decided.intents);
+        for (let i = 0; i < kited.length; i++) {
+            const intent = decided.intents[kited[i]];
+            if (!intent) continue;
+            intent.baseDir = intent.dir || 0;
+            intent.dir = kite;
+            intent.source = 'kite';
+        }
+    }
+    if (decided.phase !== 'exit-cross' && decided.shape !== 'file' && decided.why !== 'choke') {
+        lockFormedSquare(decided.intents, plain, costAt);
+    }
 
     const byName = Object.create(null);
     for (let i = 0; i < members.length; i++) byName[members[i].name] = members[i];
@@ -3040,17 +3100,13 @@ function run(role) {
         if (!body || !body.creep) continue;
         let dir = intent.dir || 0;
         let source = intent.source || decided.source;
-        if (kite && decided.phase === 'engage') {
-            dir = kite;
-            source = 'kite';
-        }
         const roomCost = body.creep.pos.roomName === creep.pos.roomName ? costAt : costFor(body.creep.pos.roomName, ids);
         if (dir && source === 'kite') {
             const nx = body.creep.pos.x + DX[dir];
             const ny = body.creep.pos.y + DY[dir];
             if (!edgeExitStep(body.creep.pos.x, body.creep.pos.y, dir) && (nx < 0 || ny < 0 || nx > 49 || ny > 49 || roomCost(nx, ny) >= BLOCKED)) {
-                dir = intent.dir || 0;
-                source = intent.source || decided.source;
+                dir = intent.baseDir || 0;
+                source = dir ? (decided.source || 'pack') : 'hold';
             }
         }
         if (!dir) {
@@ -3058,7 +3114,7 @@ function run(role) {
             continue;
         }
         const moved = issueOne(body.creep, dir, source, roomCost);
-        if (!moved && source === 'pack') {
+        if (!moved && source === 'pack' && !isSquare(plain)) {
             mem.sq.shape = 'file';
             mem.sq.why = 'choke';
             mem.sq.fittingTicks = 0;
