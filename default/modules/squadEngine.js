@@ -679,16 +679,22 @@ function squareInland(members, costAt, minDepth, saved) {
         const intents = Object.create(null);
         let ax = 49;
         let ay = 49;
+        let shallow = 99;
         let push = 0;
+        const need = minDepth > 0 ? minDepth : 3;
         for (let i = 0; i < list.length; i++) {
             const m = list[i];
             assign[m.name] = {x: m.x, y: m.y};
             if (m.x < ax) ax = m.x;
             if (m.y < ay) ay = m.y;
-            if (onEdge(m.x, m.y)) push = inlandDir(m.x, m.y) || push;
+            const depth = edgeDepth(m.x, m.y);
+            if (depth < need && depth < shallow) {
+                shallow = depth;
+                push = inlandDir(m.x, m.y);
+            }
         }
-        // A square that touches the exit steps inland together. Reform does
-        // not park anyone on an exit tile.
+        // Keep stepping until every tile is minDepth off an exit. Depth 1
+        // is not on the edge tile, and it is not deep enough to clear regroup.
         if (push && squareCanStep(list, push, costAt, false)) {
             for (let i = 0; i < list.length; i++) {
                 intents[list[i].name] = {dir: push, source: 'reform', action: 'inland'};
@@ -1491,7 +1497,8 @@ function plan(input) {
         phase.why = 'choke';
         phase.changed = true;
     } else if ((phase.phase === 'regroup' || phase.phase === 'reform' || reformHere) && !gaveUp) {
-        const squared = squareInland(sameRoom, costAt, phase.phase === 'regroup' ? 2 : 3, sq.reform);
+        const inlandDepth = phase.phase === 'regroup' ? 2 : 3;
+        const squared = squareInland(sameRoom, costAt, inlandDepth, sq.reform);
         reformSave = {ax: squared.anchor.x, ay: squared.anchor.y, assign: squared.assign};
         intents = squared.intents;
         for (let i = 0; i < members.length; i++) {
@@ -1641,9 +1648,10 @@ function plan(input) {
 
     forbidExitHold(intents, members, leaveDir);
     bringIn(intents, members, leader, goalRoom);
-    let squaredOff = !anyEdge;
+    const inlandDepth = phase.phase === 'regroup' ? 2 : 3;
+    let squaredOff = true;
     for (let i = 0; i < sameRoom.length; i++) {
-        if (edgeDepth(sameRoom[i].x, sameRoom[i].y) < (phase.phase === 'regroup' ? 2 : 3)) squaredOff = false;
+        if (edgeDepth(sameRoom[i].x, sameRoom[i].y) < inlandDepth) squaredOff = false;
     }
     if (square && squaredOff && (phase.phase === 'reform' || phase.phase === 'regroup')) {
         phase.why = phase.phase === 'regroup' ? 'staging' : phase.why;

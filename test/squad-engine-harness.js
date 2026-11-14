@@ -495,6 +495,54 @@ function testRetreatRegroup() {
     assert(engine.isSquare(group), 'the retreat squares up, ' + JSON.stringify(group));
 }
 
+// After the roll the square sits at y=1/2. Regroup must step it to depth 2
+// and only then mark it squared, which is what clears the retreat latch.
+function testShallowSquareInland() {
+    const members = [
+        {name: 'A0', x: 24, y: 1, room: 'W0N1', leader: true},
+        {name: 'A1', x: 25, y: 1, room: 'W0N1'},
+        {name: 'A2', x: 24, y: 2, room: 'W0N1'},
+        {name: 'A3', x: 25, y: 2, room: 'W0N1'},
+    ];
+    const first = engine.plan({
+        members: members,
+        time: 8,
+        sq: {phase: 'regroup', since: 7, shape: 'pack', why: 'inland'},
+        committed: true,
+        retreating: true,
+        latch: true,
+        dest: 'W0N2',
+        goalRoom: 'W0N1',
+        safeRoom: 'W0N1',
+        costAt: engine.openCost(null),
+        facing: 0,
+    });
+    assert(first.phase === 'regroup', 'a shallow square stays in regroup, got ' + first.phase);
+    assert(!first.sq.squared, 'depth 1 is not squared');
+    for (let i = 0; i < members.length; i++) {
+        const intent = first.intents[members[i].name];
+        assert(intent && intent.dir === 5, members[i].name + ' steps inland, got ' + JSON.stringify(intent));
+        members[i].y += 1;
+    }
+    const second = engine.plan({
+        members: members,
+        time: 9,
+        sq: first.sq,
+        committed: true,
+        retreating: true,
+        latch: true,
+        dest: 'W0N2',
+        goalRoom: 'W0N1',
+        safeRoom: 'W0N1',
+        costAt: engine.openCost(null),
+        facing: 0,
+    });
+    assert(second.sq.squared, 'depth 2 sets squared, ' + JSON.stringify(members));
+    for (let i = 0; i < members.length; i++) {
+        assert(engine.edgeDepth(members[i].x, members[i].y) >= 2, members[i].name + ' is still shallow');
+    }
+}
+
 function testRetreatDoor() {
     const blocks = [];
     for (let x = 0; x < 50; x++) {
@@ -1137,6 +1185,7 @@ testSingleIntent();
 testExitHoldForbidden();
 testArrivalReform();
 testRetreatRegroup();
+testShallowSquareInland();
 testRetreatDoor();
 testLeaveEdgeNotInland();
 testWideCrossSequence();
