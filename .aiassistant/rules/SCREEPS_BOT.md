@@ -1530,6 +1530,14 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   cached from a partial wave. No progress for 15 ticks re-picks the
   anchor off planned structures and roads. After 150 ticks a
   shape-ready wave commits; otherwise form-up aborts with positions.
+- **2026-11-14** — A committed pair crosses an exit one body at a time,
+  then walks at least two tiles inland before re-forming. A friendly on
+  the door is shoved inland. Press and harass longbows do not camp an
+  exit of the room they are already working, and they yield when a
+  squad is on that door. No member of an uncommitted wave leaves home.
+  A lab claim is the wave's dose, capped at the lab, and refilled for
+  the next body that still needs that compound. Unassign stays blocked
+  while a requested boost is still open.
 
 ---
 

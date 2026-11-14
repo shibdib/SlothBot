@@ -679,7 +679,14 @@ class RoleLongbowSquad {
         if (!forming && !this.isMeleeLoadout(creep) && this.kiteFromMelee(creep)) return;
 
         // New waitFor waves stay in the colony until full, renewed, and boosted.
+        // A shape-ready leader used to fall through and path out before commit.
+        const homeWait = (creep.memory.misc && creep.memory.misc.waitFor) || 0;
+        if (homeWait > 1 && !this.isSquadCommitted(creep)) {
+            this.holdForWave(creep);
+            return;
+        }
         if (this.holdForWave(creep)) return;
+        if (this.crossAsPair(creep)) return;
 
         // Committed quad: don't walk out of the bunker until everyone is nearby.
         if (this.gatherBeforeDepart(creep)) return;
@@ -807,8 +814,10 @@ class RoleLongbowSquad {
             && this.kiteFromMelee(this.creep)) return;
 
         if (waitFor > 1 && !this.isSquadCommitted(this.creep)) {
-            if (this.holdForWave(this.creep)) return;
+            this.holdForWave(this.creep);
+            return;
         }
+        if (this.crossAsPair(this.creep)) return;
 
         // Leader already issued the coordinated step (including a dest hop).
         if (leader.memory.squadMoveTick === Game.time || leader.memory.squadKiteTick === Game.time
@@ -3312,6 +3321,87 @@ class RoleLongbowSquad {
 
     onRoomExitTile(pos) {
         return !!(pos && (pos.x === 0 || pos.x === 49 || pos.y === 0 || pos.y === 49));
+    }
+
+    edgeDepth(pos) {
+        if (!pos) return 99;
+        const dx = pos.x < 49 - pos.x ? pos.x : 49 - pos.x;
+        const dy = pos.y < 49 - pos.y ? pos.y : 49 - pos.y;
+        return dx < dy ? dx : dy;
+    }
+
+    inlandDir(pos) {
+        if (!pos) return 0;
+        const dx = pos.x < 49 - pos.x ? pos.x : 49 - pos.x;
+        const dy = pos.y < 49 - pos.y ? pos.y : 49 - pos.y;
+        if (dx > 2 && dy > 2) return 0;
+        if (dy <= dx && dy <= 2) return pos.y < 25 ? BOTTOM : TOP;
+        if (dx <= 2) return pos.x < 25 ? RIGHT : LEFT;
+        return 0;
+    }
+
+    // Leader crosses, follower crosses on the following tick, then both walk
+    // two tiles inland before any re-form. A friendly on the tile is shoved.
+    crossAsPair(creep) {
+        const dest = creep.memory && creep.memory.destination;
+        if (!dest || !this.isSquadCommitted(creep)) return false;
+        const leader = creep.memory.leader ? creep : Game.getObjectById(creep.memory.groupLeader);
+        if (!leader || !leader.pos || !creep.pos) return false;
+        const leaderIn = leader.pos.roomName === dest;
+        const meIn = creep.pos.roomName === dest;
+        const split = leaderIn !== meIn;
+        const shallow = (meIn && this.edgeDepth(creep.pos) < 2)
+            || (leaderIn && this.edgeDepth(leader.pos) < 2);
+        if (!split && !shallow && !this.onDestFacingExit(creep, dest) && !this.onDestFacingExit(leader, dest)) {
+            return false;
+        }
+        this.shoveExitFriendlies(creep, dest);
+        if (!leaderIn && creep.memory.leader && this.onDestFacingExit(creep, dest)) {
+            const hop = this.canHopIntoDest(creep, dest);
+            if (hop) creep.move(hop);
+            return true;
+        }
+        if (leaderIn && !meIn && !creep.memory.leader) {
+            const dir = exitDirectionTo(creep.room.name, dest);
+            if (dir && this.onDestFacingExit(creep, dest)) {
+                const hop = this.canHopIntoDest(creep, dest);
+                if (hop) creep.move(hop);
+                else creep.shibMove(leader, {range: 1, forceSolo: true});
+            } else if (leader.pos) {
+                creep.shibMove(leader, {range: 1, forceSolo: true});
+            }
+            return true;
+        }
+        if (meIn && this.edgeDepth(creep.pos) < 2) {
+            const dir = this.inlandDir(creep.pos);
+            if (dir && !creep.fatigue) creep.move(dir);
+            return true;
+        }
+        if (split) return true;
+        return false;
+    }
+
+    shoveExitFriendlies(creep, dest) {
+        if (!creep.room || !creep.room.lookForAt) return;
+        const spots = [{x: creep.pos.x, y: creep.pos.y}];
+        const dir = exitDirectionTo(creep.room.name, dest);
+        if (dir) {
+            const land = this.destLandingCoords(dir, creep.pos.x, creep.pos.y);
+            spots.push(land);
+        }
+        const squad = this.squadForWave(creep);
+        const mine = Object.create(null);
+        for (let i = 0; i < squad.length; i++) if (squad[i]) mine[squad[i].id] = 1;
+        for (let s = 0; s < spots.length; s++) {
+            const occ = creep.room.lookForAt(LOOK_CREEPS, spots[s].x, spots[s].y) || [];
+            for (let i = 0; i < occ.length; i++) {
+                const other = occ[i];
+                if (!other || !other.my || mine[other.id]) continue;
+                if (this.edgeDepth(other.pos) > 2) continue;
+                const away = this.inlandDir(other.pos);
+                if (away && other.move) other.move(away);
+            }
+        }
     }
 
     squadOnDestExit(creep) {

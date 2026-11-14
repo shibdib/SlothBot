@@ -164,6 +164,18 @@ function run(creep) {
         return true;
     }
     remember(creep.name);
+    // An idle body on an exit tile blocks the squad that is trying to cross.
+    if (creep.pos && (creep.pos.x <= 2 || creep.pos.x >= 47 || creep.pos.y <= 2 || creep.pos.y >= 47)) {
+        let dir = 0;
+        const x = creep.pos.x;
+        const y = creep.pos.y;
+        const dx = x < 49 - x ? x : 49 - x;
+        const dy = y < 49 - y ? y : 49 - y;
+        if (dy <= dx && dy <= 2) dir = y < 25 ? BOTTOM : TOP;
+        else if (dx <= 2) dir = x < 25 ? RIGHT : LEFT;
+        if (dir && creep.move) creep.move(dir);
+        return true;
+    }
     // Stand still. Walking home or up to a spawn was a path every tick.
     const owned = creep.room && creep.room.controller && creep.room.controller.my;
     const hostiles = owned && creep.room.hostileCreeps;

@@ -542,6 +542,9 @@ testFormingGuardKeepsRecycling();
 testPrefilledWaveAssignment();
 testBoostedWaveCommits();
 testFormUpCommits();
+testExitCross();
+testQuadLabBudget();
+testQuadLabBudget();
 
 function testTwoCreepsShareLab() {
     const mem = {
@@ -1020,6 +1023,62 @@ function testFormUpCommits() {
     assert(qTicks <= 30, '2+2 closed within 30 ticks, took ' + qTicks);
     assert(claims.formCommit({complete: true, live: 4, waitFor: 4, paired: qReady}) === 'commit',
         'the quad commits on any valid 2x2, not one cached anchor');
+}
+
+// Leader crosses first. A friendly sitting on the exit is shoved inland.
+// The follower crosses the next tick, then both walk two tiles in before
+// anyone is allowed to re-form.
+function testExitCross() {
+    let state = {
+        leader: {room: 'out', x: 25, y: 0},
+        follower: {room: 'out', x: 26, y: 0},
+        blocker: {room: 'out', x: 26, y: 1},
+    };
+    const first = shape.stepExit(state);
+    assert(first.plan.moves.leader === 'cross', 'the leader crosses on the first tick');
+    assert(first.plan.moves.follower !== 'cross', 'the follower does not cross on the leader\'s tick');
+    assert(first.plan.reform === false, 'there is no re-form while the pair is on the door');
+    assert(first.plan.shove.length === 1, 'the longbow on the exit tile is shoved');
+    assert(shape.edgeDepth(first.state.blocker.x, first.state.blocker.y) > shape.edgeDepth(26, 1),
+        'the blocker moved inland');
+    state = first.state;
+    let ticks = 1;
+    let bounced = false;
+    while (ticks < 8 && !shape.exitPlan(state).done) {
+        const step = shape.stepExit(state);
+        if (step.state.leader.room === 'out' && state.leader.room === 'in') bounced = true;
+        if (step.state.follower.room === 'out' && state.follower.room === 'in') bounced = true;
+        state = step.state;
+        ticks++;
+    }
+    assert(!bounced, 'neither body steps back out of the room');
+    assert(shape.exitPlan(state).done, 'both are at least 2 tiles inland, ticks ' + ticks
+        + ' leader ' + state.leader.x + ',' + state.leader.y + ' follower ' + state.follower.x + ',' + state.follower.y);
+    assert(shape.edgeDepth(state.leader.x, state.leader.y) >= 2, 'the leader left the door');
+    assert(shape.edgeDepth(state.follower.x, state.follower.y) >= 2, 'the follower left the door');
+    const south = shape.exitPlan({
+        leader: {room: 'out', x: 25, y: 49},
+        follower: {room: 'out', x: 24, y: 49},
+        blocker: {room: 'out', x: 24, y: 47},
+    });
+    assert(south.shove.length === 1 && south.shove[0].y < 47,
+        'a harass longbow on the south approach is shoved inland');
+}
+
+// Two dismantlers at 960 each is 1920. Four would be 3840, over one lab.
+// The claim keeps a refill for whoever has not boosted yet.
+function testQuadLabBudget() {
+    const two = shape.claimBudget(960, 2, 3000);
+    assert(two.amount === 1920 && two.refill === false, 'two dismantlers fit in one lab, got ' + two.amount);
+    const four = shape.claimBudget(960, 4, 3000);
+    assert(four.total === 3840 && four.amount === 3000 && four.refill === true,
+        'four dismantlers budget the lab cap and a refill, got ' + JSON.stringify(four));
+    const after = shape.claimBudget(960, 1, 3000);
+    assert(after.amount === 960 && after.refill === false, 'after one boost the claim refills a single dose');
+    const forming = {misc: {waitFor: 4}, boosts: {requestedBoosts: {XZH2O: {boost: 'XZH2O'}}}};
+    assert(claims.countsAsForming(forming) === true, 'a quad still requesting XZH2O blocks unassign');
+    const sealed = {misc: {waitFor: 4, sealed: true}, boosts: {requestedBoosts: {XZH2O: {}}}};
+    assert(claims.countsAsForming(sealed) === false, 'a committed wave does not block unassign');
 }
 
 if (failed) {

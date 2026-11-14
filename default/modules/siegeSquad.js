@@ -510,6 +510,99 @@ function formStep(positions, slots, blocked) {
     return {positions: next, shoved: shoved};
 }
 
+function edgeDepth(x, y) {
+    if (x == null || y == null) return 99;
+    const dx = x < 49 - x ? x : 49 - x;
+    const dy = y < 49 - y ? y : 49 - y;
+    return dx < dy ? dx : dy;
+}
+
+function inlandDelta(x, y) {
+    const dx = x < 49 - x ? x : 49 - x;
+    const dy = y < 49 - y ? y : 49 - y;
+    if (dx > 2 && dy > 2) return null;
+    if (dy <= dx && dy <= 2) return {dx: 0, dy: y < 25 ? 1 : -1};
+    if (dx <= 2) return {dx: x < 25 ? 1 : -1, dy: 0};
+    return null;
+}
+
+// One tick of a pair crossing. The leader crosses first. The follower
+// crosses on the next tick. Both then walk at least 2 tiles inland before
+// any re-form. A friendly on the exit tile is shoved inland, not waited on.
+function exitPlan(state) {
+    const leader = state && state.leader || {};
+    const follower = state && state.follower || {};
+    const blocker = state && state.blocker;
+    const shove = [];
+    if (blocker && edgeDepth(blocker.x, blocker.y) <= 2) {
+        const delta = inlandDelta(blocker.x, blocker.y);
+        if (delta) shove.push({x: blocker.x + delta.dx, y: blocker.y + delta.dy});
+    }
+    const leaderIn = leader.room === 'in';
+    const followerIn = follower.room === 'in';
+    const leaderEdge = edgeDepth(leader.x, leader.y) < 2;
+    const followerEdge = edgeDepth(follower.x, follower.y) < 2;
+    const moves = {leader: 'hold', follower: 'hold'};
+    if (!leaderIn) {
+        moves.leader = edgeDepth(leader.x, leader.y) === 0 ? 'cross' : 'toExit';
+        moves.follower = 'follow';
+    } else if (!followerIn) {
+        moves.leader = leaderEdge ? 'inland' : 'hold';
+        moves.follower = 'cross';
+    } else if (leaderEdge || followerEdge) {
+        if (leaderEdge) moves.leader = 'inland';
+        if (followerEdge) moves.follower = 'inland';
+    }
+    const done = leaderIn && followerIn && !leaderEdge && !followerEdge;
+    return {moves: moves, shove: shove, done: done, reform: false};
+}
+
+function stepExit(state) {
+    const plan = exitPlan(state);
+    const next = {
+        leader: {room: state.leader.room, x: state.leader.x, y: state.leader.y},
+        follower: {room: state.follower.room, x: state.follower.x, y: state.follower.y},
+        blocker: state.blocker ? {room: state.blocker.room, x: state.blocker.x, y: state.blocker.y} : null,
+    };
+    const apply = (who, move) => {
+        const body = next[who];
+        if (move === 'cross') {
+            body.room = 'in';
+            if (body.y === 0) body.y = 49;
+            else if (body.y === 49) body.y = 0;
+            else if (body.x === 0) body.x = 49;
+            else if (body.x === 49) body.x = 0;
+        } else if (move === 'inland') {
+            const delta = inlandDelta(body.x, body.y);
+            if (delta) {
+                body.x += delta.dx;
+                body.y += delta.dy;
+            }
+        } else if (move === 'toExit' && body.y > 0) {
+            body.y -= 1;
+        }
+    };
+    apply('leader', plan.moves.leader);
+    apply('follower', plan.moves.follower);
+    if (plan.shove.length && next.blocker) {
+        next.blocker.x = plan.shove[0].x;
+        next.blocker.y = plan.shove[0].y;
+        if (edgeDepth(next.blocker.x, next.blocker.y) > 2) next.blocker = null;
+    }
+    return {state: next, plan: plan};
+}
+
+// Claim size for every body that still needs the compound. One lab holds
+// at most `cap`; the rest is a refill after each claimant boosts.
+function claimBudget(perBody, bodies, cap) {
+    const dose = perBody > 0 ? perBody : 0;
+    const count = bodies > 0 ? bodies : 0;
+    const total = dose * count;
+    const limit = cap > 0 ? cap : 3000;
+    const amount = total > limit ? limit : total;
+    return {amount: amount, total: total, refill: total > limit};
+}
+
 function weaponsBesideHealer(members) {
     const list = members || [];
     const weapons = [];
@@ -555,6 +648,10 @@ module.exports = {
     pickFootprint: pickFootprint,
     approachStep: approachStep,
     formStep: formStep,
+    edgeDepth: edgeDepth,
+    exitPlan: exitPlan,
+    stepExit: stepExit,
+    claimBudget: claimBudget,
     bodyTiers: bodyTiers,
     fullT3Breach: fullT3Breach,
     toughRoom: toughRoom,

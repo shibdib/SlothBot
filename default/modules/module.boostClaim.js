@@ -728,9 +728,14 @@ function boostStillOpen(mem) {
 // Recycling used to hide a forming wave from the unassign guard. An
 // unsealed waitFor body is still the wave, even if a stall marked it.
 function countsAsForming(mem) {
-    if (!mem || !mem.misc || !(mem.misc.waitFor > 1)) return false;
-    if (mem.initialFormUp || mem.misc.sealed) return false;
-    return true;
+    if (!mem) return false;
+    if (mem.initialFormUp || (mem.misc && mem.misc.sealed)) return false;
+    if (mem.misc && mem.misc.waitFor > 1) return true;
+    const req = mem.boosts && mem.boosts.requestedBoosts;
+    if (req) {
+        for (const key in req) return true;
+    }
+    return false;
 }
 
 // The lab was reserved for the name. The creep's id has to be on it too,

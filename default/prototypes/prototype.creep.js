@@ -2375,6 +2375,47 @@ function waveRemainingForBoost(creep, resource) {
     return Math.max(1, waitFor - boosted - already);
 }
 
+const BOOST_PART = {
+    XZH2O: 'work', ZH2O: 'work', ZH: 'work',
+    XGHO2: 'tough', GHO2: 'tough', GO: 'tough',
+    XLHO2: 'heal', LHO2: 'heal', LO: 'heal',
+    XZHO2: 'move', ZHO2: 'move', ZO: 'move',
+    XKHO2: 'ranged_attack', KHO2: 'ranged_attack', KO: 'ranged_attack',
+    XUH2O: 'attack', UH2O: 'attack', UH: 'attack',
+};
+
+function mateStillNeedsBoost(creep, resource) {
+    const has = creep.memory && creep.memory.hasBoosted;
+    if (has && has.indexOf(resource) >= 0) return false;
+    const req = creep.memory && creep.memory.boosts && creep.memory.boosts.requestedBoosts;
+    if (req) {
+        for (const key in req) {
+            const row = req[key];
+            if ((row && row.boost) === resource || key === resource) return true;
+        }
+        return false;
+    }
+    const part = BOOST_PART[resource];
+    if (!part || !creep.body) return false;
+    for (let i = 0; i < creep.body.length; i++) {
+        if (creep.body[i] && creep.body[i].type === part) return true;
+    }
+    return false;
+}
+
+function waveStillNeedBoost(creep, resource) {
+    if (!isWaitForWave(creep) || !resource) return 0;
+    const mates = waveBoostMates(creep);
+    let n = 0;
+    const names = mates.names || [];
+    for (let i = 0; i < names.length; i++) {
+        const c = Game.creeps[names[i]];
+        if (!c || c.id === creep.id) continue;
+        if (mateStillNeedsBoost(c, resource)) n++;
+    }
+    return n;
+}
+
 function wavePooledAmount(creep, perBody, resource) {
     if (!isWaitForWave(creep)) return perBody;
     return perBody * waveRemainingForBoost(creep, resource);
@@ -3035,6 +3076,18 @@ function applyBoost(creep, entryKey) {
             // Drop our share now so the next body in the wave can take the
             // same lab. Other requestors stay on the claim.
             releaseBoostLab(creep, lab, amountNeeded);
+            const remain = waveStillNeedBoost(creep, boostNeeded);
+            if (remain > 0) {
+                const struct = lab.room && lab.room.memory && lab.room.memory._structureMemory;
+                const kept = (struct && struct[lab.id]) || lab.memory;
+                if (kept) {
+                    const cap = labMineralCap(lab, boostNeeded);
+                    const budget = require('siegeSquad').claimBudget(amountNeeded, remain, cap);
+                    kept.neededBoost = boostNeeded;
+                    kept.amount = budget.amount;
+                    kept.paused = true;
+                }
+            }
             delete creep.memory.boosts.requestedBoosts[entryKey];
             if (creep.memory.boosts.labs) delete creep.memory.boosts.labs[entryKey];
             creep.say(ICONS.testFinished);
