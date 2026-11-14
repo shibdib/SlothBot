@@ -235,6 +235,12 @@ function listRooms(dest) {
     return out;
 }
 
+function stampQueueWhy(dest, reason) {
+    if (!dest || typeof Memory === 'undefined') return;
+    if (!Memory._siegeQueueWhy) Memory._siegeQueueWhy = {};
+    Memory._siegeQueueWhy[dest] = reason;
+}
+
 function readyToQueue(dest, loadout, waitFor) {
     const now = (typeof Game !== 'undefined' && Game.time) || 0;
     const hold = readHold();
@@ -270,6 +276,18 @@ function readyToQueue(dest, loadout, waitFor) {
         if (relaxed.queue) decision.queue = true;
     }
     publish(decision.hold);
+    const roomName = decision.hold && decision.hold.room;
+    const need = (decision.hold && decision.hold.need) || {};
+    const have = roomName ? stocksOf(roomName) : {};
+    const miss = [];
+    for (const res in need) {
+        const got = (have && have[res]) || 0;
+        if (got < need[res]) miss.push(res + ' ' + got + '/' + need[res]);
+    }
+    stampQueueWhy(dest, (decision.queue ? 'queue' : 'blocked')
+        + ' ' + (decision.reason || '')
+        + ' room=' + (roomName || 'none')
+        + (miss.length ? ' short=' + miss.join(',') : ' covered'));
     return !!decision.queue;
 }
 
@@ -971,6 +989,7 @@ module.exports = {
     pickRoom: pickRoom,
     decide: decide,
     readyToQueue: readyToQueue,
+    stampQueueWhy: stampQueueWhy,
     keepFor: keepFor,
     keepAmount: keepAmount,
     reservedElsewhere: reservedElsewhere,

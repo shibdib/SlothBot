@@ -115,12 +115,23 @@ function siegeWaveReady(key, operation, loadout, waitFor) {
     } catch (e) {
         ready = true;
     }
-    if (ready) return true;
+    let why = '';
+    try { why = require('siegeReserve').stampQueueWhy; } catch (e) { why = ''; }
+    const note = (reason) => { if (typeof why === 'function') why(key, reason); };
+    const prev = (typeof Memory !== 'undefined' && Memory._siegeQueueWhy && Memory._siegeQueueWhy[key]) || '';
+    if (ready) {
+        note('siegeWaveReady ' + loadout + ' wait=' + waitFor + ' | ' + prev);
+        return true;
+    }
     // Members already on the pad boosted out of this wave's stock, so the
     // room no longer covers a full wave. Keep the rest queued; the hold
     // above still pulls what they need.
     const forming = militaryBudget.opCounts(key, operation).forming || 0;
-    if (forming > 0) return true;
+    if (forming > 0) {
+        note('siegeWaveReady forming=' + forming + ' ' + loadout);
+        return true;
+    }
+    note('siegeWaveReady cleared ' + loadout + ' wait=' + waitFor + ' | ' + prev);
     clearOpQueueRole('longbowSquad', key, operation);
     clearOpQueueRole('longbow', key, operation);
     return false;
@@ -758,7 +769,12 @@ function globalCreepQueue() {
                         });
                     }
                     const launch = siegeLaunchPlan(operation, key);
+                    const noteQueue = (reason) => {
+                        try { require('siegeReserve').stampQueueWhy(key, reason); } catch (e) { /* stamp optional */ }
+                    };
                     if (launch !== 't3') {
+                        noteQueue('launch=' + launch + ' towers=' + rdTowers
+                            + ' defenders=' + (defenders ? 1 : 0));
                         operation.holdSafe = 1;
                         if (launch === 'wait' && rdIntel.safemode > Game.time) operation.t3At = rdIntel.safemode;
                         clearRoomDenialCombatQueue(key);
@@ -774,6 +790,7 @@ function globalCreepQueue() {
                             });
                         }
                     } else if (holdFresh) {
+                        noteQueue('cpu-gate holdFresh defenders=' + (defenders ? 1 : 0));
                         operation.holdSafe = undefined;
                         operation.t3At = undefined;
                         clearRoomDenialCombatQueue(key);
@@ -848,6 +865,10 @@ function globalCreepQueue() {
                         queueSiegeRemotePressure(key, priority);
                     }
                 } else {
+                    try {
+                        require('siegeReserve').stampQueueWhy(key, 'no-towers defenders='
+                            + ((rdIntel && (rdIntel.activeDefenders || rdIntel.armedHostile)) ? 1 : 0));
+                    } catch (e) { /* stamp optional */ }
                     // Intel says no towers. Do not send a naked longbow into a
                     // possible bunker — scout until vision converts to guard.
                     operation.boosts = undefined;

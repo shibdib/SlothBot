@@ -134,11 +134,13 @@ function queueCreepIfNeeded(spawnInfo) {
     // Escalating waitFor 2 → 4 uses a different count key. A sealed duo still
     // in the field must cover the slot until replacement lead time, or we
     // spawn a full quad on top of them.
-    if (waveWait && count === 0 && spawnInfo.destination && spawnInfo.operation && !assignment) {
+    if (waveWait && spawnInfo.destination && spawnInfo.operation && !assignment) {
         const anyWave = getCreepCount(spawnInfo.room, spawnInfo.role, spawnInfo.destination, spawnInfo.operation, spawnInfo.colony, assignment, undefined, loadout);
-        if (anyWave > 0 && !creepExpiringSoon(spawnInfo.room, spawnInfo.role, spawnInfo.destination, spawnInfo.operation, spawnInfo.colony, assignment, undefined, loadout)) {
-            return false;
-        }
+        const anyExpiring = creepExpiringSoon(spawnInfo.room, spawnInfo.role, spawnInfo.destination, spawnInfo.operation, spawnInfo.colony, assignment, undefined, loadout);
+        // A sealed quad still counts even when its waitFor key no longer
+        // matches the queue. That was the unboosted fifth body.
+        if (anyWave >= spawnInfo.numberNeeded && !anyExpiring) return false;
+        if (count === 0 && anyWave > 0 && !anyExpiring) return false;
     }
     const global = (!spawnInfo.room && spawnInfo.destination) || spawnInfo.global;
 

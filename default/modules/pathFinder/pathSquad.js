@@ -766,6 +766,14 @@ function squadMove(creep, path) {
     }
 
     const newLeaderPos = posAfterMove(creep.pos, move);
+    // A blocked north exit used to detour the quad out the west side into
+    // a room that is farther from the target. Never step away from dest.
+    if (dest && newLeaderPos && newLeaderPos.roomName !== creep.pos.roomName
+        && Game.map && Game.map.getRoomLinearDistance(newLeaderPos.roomName, dest)
+            > Game.map.getRoomLinearDistance(creep.pos.roomName, dest)) {
+        dropSquadPath(creep);
+        return false;
+    }
     const leaderEnteringDest = !!(dest && newLeaderPos && newLeaderPos.roomName === dest
         && creep.pos.roomName !== dest);
     const misc = creep.memory.misc;

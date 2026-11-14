@@ -691,6 +691,7 @@ class RoleLongbowSquad {
         }
         if (this.holdForWave(creep)) return;
         if (this.crossAsPair(creep)) return;
+        if (this.fileQuad(creep)) return;
 
         // Committed quad: don't walk out of the bunker until everyone is nearby.
         if (this.gatherBeforeDepart(creep)) return;
@@ -828,6 +829,7 @@ class RoleLongbowSquad {
             return;
         }
         if (this.crossAsPair(this.creep)) return;
+        if (this.fileQuad(this.creep)) return;
 
         // Leader already issued the coordinated step (including a dest hop).
         if (leader.memory.squadMoveTick === Game.time || leader.memory.squadKiteTick === Game.time
@@ -2006,6 +2008,10 @@ class RoleLongbowSquad {
             spawnInRoom: false,
         });
         if (action === 'keep') return false;
+        // The target is gone. Drop it so a cached path cannot walk out the
+        // west exit of home into an unplanned room.
+        mem.destination = undefined;
+        if (mem.misc) mem.misc.stagingRoom = undefined;
         if (action === 'suicide') {
             const spawns = creep.room && creep.room.spawns;
             if (spawns) {
@@ -2596,6 +2602,9 @@ class RoleLongbowSquad {
             c.memory.misc.boostWaitTick = undefined;
             c.memory.initialFormUp = true;
         }
+        const dest = creep.memory && creep.memory.destination;
+        const live = dest && typeof Memory !== 'undefined' && Memory.targetRooms && Memory.targetRooms[dest];
+        if (live && !live.launchTick) live.launchTick = Game.time;
         this.noteSiegeFormed(creep, members);
     }
 
@@ -3418,6 +3427,108 @@ class RoleLongbowSquad {
         if (dy <= dx && dy <= 2) return pos.y < 25 ? BOTTOM : TOP;
         if (dx <= 2) return pos.x < 25 ? RIGHT : LEFT;
         return 0;
+    }
+
+    // A 2-wide swamp exit cannot hold a 2×2. File one or two bodies through,
+    // hold the lead two tiles inland, and re-form only once everyone is across.
+    fileQuad(creep) {
+        if (!this.isQuad(creep) || !this.isSquadCommitted(creep)) return false;
+        const dest = creep.memory && creep.memory.destination;
+        if (!dest || !creep.pos || typeof Game === 'undefined' || !Game.map) return false;
+        const members = this.squadForWave(creep);
+        if (members.length < 4) return false;
+        const leader = creep.memory.leader ? creep : Game.getObjectById(creep.memory.groupLeader);
+        const book = (leader && leader.memory) ? leader : creep;
+        if (!book.memory.misc) book.memory.misc = {};
+        const misc = book.memory.misc;
+        let far = creep.pos.roomName;
+        let farDist = Game.map.getRoomLinearDistance(far, dest);
+        const rooms = Object.create(null);
+        let onExit = false;
+        for (let i = 0; i < members.length; i++) {
+            const m = members[i];
+            if (!m || !m.pos) continue;
+            rooms[m.pos.roomName] = 1;
+            const d = Game.map.getRoomLinearDistance(m.pos.roomName, dest);
+            if (d < farDist) {
+                farDist = d;
+                far = m.pos.roomName;
+            }
+            if (this.onRoomExitTile(m.pos)) onExit = true;
+        }
+        const split = Object.keys(rooms).length > 1;
+        let allInland = !split;
+        if (allInland) {
+            for (let i = 0; i < members.length; i++) {
+                const m = members[i];
+                if (!m || !m.pos || m.pos.roomName !== far || this.edgeDepth(m.pos) < 2) {
+                    allInland = false;
+                    break;
+                }
+            }
+        }
+        if (!split && allInland) {
+            misc.fileSince = undefined;
+            return false;
+        }
+        if (!split && !onExit) {
+            misc.fileSince = undefined;
+            return false;
+        }
+        if (!misc.fileSince) misc.fileSince = Game.time;
+        const age = Game.time - misc.fileSince;
+        // Let a packed step try the door. If it is still on the exit after
+        // 12 ticks, stop re-forming and file through.
+        if (!split && age < 12) return false;
+        const here = creep.pos.roomName;
+        let ahead = far;
+        if (!split || here !== far) {
+            const exits = Game.map.describeExits(here) || {};
+            let next = null;
+            let nextDist = Game.map.getRoomLinearDistance(here, dest);
+            for (const dir in exits) {
+                const name = exits[dir];
+                const d = Game.map.getRoomLinearDistance(name, dest);
+                if (d < nextDist) {
+                    nextDist = d;
+                    next = name;
+                }
+            }
+            if (!split) ahead = next;
+            else if (here !== far) ahead = far;
+        }
+        // Just landed. Step off that exit before anyone aims at the next door.
+        if (!split && this.edgeDepth(creep.pos) < 2 && !(ahead && this.posFacesDest(creep.pos, ahead))) {
+            const inland = this.inlandDir(creep.pos);
+            if (inland && !creep.fatigue) creep.move(inland);
+            return true;
+        }
+        if (age >= 80 && typeof log !== 'undefined' && log.a && misc.fileLog !== Game.time) {
+            misc.fileLog = Game.time;
+            log.a(`Filing quad through ${roomLink(ahead || far)} — exit held ${age} ticks.`, 'OPERATIONS:');
+        }
+
+        if (split && creep.pos.roomName === far) {
+            if (this.edgeDepth(creep.pos) < 2) {
+                const inland = this.inlandDir(creep.pos);
+                if (inland && !creep.fatigue) creep.move(inland);
+            }
+            return true;
+        }
+        const into = ahead || far;
+        const hop = exitDirectionTo(creep.pos.roomName, into);
+        if (hop && (this.posFacesDest(creep.pos, into) || (age >= 40 && this.edgeDepth(creep.pos) <= 2))) {
+            if (!creep.fatigue) creep.move(hop);
+            return true;
+        }
+        let spot = null;
+        if (creep.room && creep.room.findExitTo && creep.pos.findClosestByRange) {
+            const exit = creep.room.findExitTo(into);
+            if (exit > 0) spot = creep.pos.findClosestByRange(exit);
+        }
+        if (spot) creep.shibMove(spot, {range: 0, forceSolo: true});
+        else if (into) creep.shibMove(new RoomPosition(25, 25, into), {range: 20, forceSolo: true});
+        return true;
     }
 
     // Leader crosses, follower crosses on the following tick, then both walk

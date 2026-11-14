@@ -1558,6 +1558,15 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   The spawn room is not unassigned while a wave is already inside.
   The wave's stock check includes `room.store` when storage and the
   terminal do not show the mineral.
+- **2026-11-14** — A quad files through a narrow exit instead of holding a
+  2×2 on the door. The bodies already across step two tiles inland and
+  wait. The rest follow one or two at a time. Re-form starts only once
+  all four are inland. A packed step never leaves toward a room that is
+  farther from the target. A committed squad keeps its operation, and
+  records launch when it commits so a stall cannot delete the target
+  under it. An orphan drops the destination and recycles at home. A
+  sealed squad blocks an extra unboosted spawn. `Memory._siegeQueueWhy`
+  records why a siege wave did or did not queue.
 
 ---
 

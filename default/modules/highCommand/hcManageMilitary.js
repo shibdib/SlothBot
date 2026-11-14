@@ -53,6 +53,29 @@ function keepFormingTarget(key, why) {
     if (gate === 'abort') {
         log.a(`Aborting forming wave in ${roomLink(key)}.`, 'HIGH COMMAND: ');
     }
+    // A sealed squad is no longer "forming", so a soft cancel used to delete
+    // the target under it. Body, stall, and loss timeouts still remove it.
+    if (why === 'body' || why === 'stall' || why === 'losses') return false;
+    if (hasCommittedSquad(key)) {
+        const target = Memory.targetRooms && Memory.targetRooms[key];
+        if (target && target._liveKeep !== Game.time) {
+            target._liveKeep = Game.time;
+            log.a(`Keeping ${target.type || 'operation'} in ${roomLink(key)} — a committed squad is still out.`, 'HIGH COMMAND: ');
+        }
+        return true;
+    }
+    return false;
+}
+
+function hasCommittedSquad(key) {
+    if (!key || typeof Game === 'undefined' || !Game.creeps) return false;
+    for (const name in Game.creeps) {
+        const c = Game.creeps[name];
+        if (!c || !c.my || !c.memory || c.memory.destination !== key) continue;
+        const op = c.memory.operation;
+        if (op !== 'roomDenial' && op !== 'stronghold') continue;
+        if (c.memory.initialFormUp || (c.memory.misc && c.memory.misc.sealed)) return true;
+    }
     return false;
 }
 
