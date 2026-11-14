@@ -1567,6 +1567,14 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   under it. An orphan drops the destination and recycles at home. A
   sealed squad blocks an extra unboosted spawn. `Memory._siegeQueueWhy`
   records why a siege wave did or did not queue.
+- **2026-11-14** — Once a quad is off the exit tile, a touching cluster
+  or 25 ticks ends the file and travel resumes. A follower uses the
+  leader's squad size, and the last body walks to a free exit tile.
+  A same-room path failure no longer suicides a squad creep or deletes
+  the operation. A step onto a side edge, or into a room that is not
+  closer to the target, is dropped. `Memory._spawnWhy` records why a
+  queued siege body did not spawn. Boost stock reads `room.store` when
+  storage and the terminal do not show the mineral.
 
 ---
 

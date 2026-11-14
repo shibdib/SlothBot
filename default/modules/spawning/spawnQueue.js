@@ -359,6 +359,12 @@ function boostSpawnWaiting(creep) {
     }
 }
 
+function stampSpawnWhy(dest, reason) {
+    if (!dest || typeof Memory === 'undefined') return;
+    if (!Memory._spawnWhy) Memory._spawnWhy = {};
+    Memory._spawnWhy[dest] = reason;
+}
+
 function prepareQueueItems(merged, room) {
     const items = [];
     const recovery = roomInSpawnRecovery(room);
@@ -366,7 +372,12 @@ function prepareQueueItems(merged, room) {
     for (const key in merged) {
         const creep = merged[key];
         if (recovery) {
-            if (creep.operation || !isRecoverySpawnRole(creep.role)) continue;
+            if (creep.operation || !isRecoverySpawnRole(creep.role)) {
+                if (creep.operation === 'roomDenial' || creep.operation === 'stronghold') {
+                    stampSpawnWhy(creep.destination, 'recovery skip ' + creep.role);
+                }
+                continue;
+            }
             if (creep.destination && creep.destination !== room.name) continue;
         }
         const target = creep.destination && (creep.other && creep.other.assignment
@@ -381,16 +392,22 @@ function prepareQueueItems(merged, room) {
             if (creep.waveNeededBoosts) creep.neededBoosts = Object.assign({}, creep.waveNeededBoosts);
         } else {
             const tBody = Game.cpu.getUsed();
-            const generatedInfo = new generator(room.level, creep.role, room, creep).generateBody();
+            const gen = new generator(room.level, creep.role, room, creep);
+            const generatedInfo = gen.generateBody();
             bodyCpu += Game.cpu.getUsed() - tBody;
+            if (gen && gen._siegeFail) creep._siegeFail = gen._siegeFail;
             if (!generatedInfo || !generatedInfo.body || !generatedInfo.body.length) {
                 // The mineral is on its way to this pad. Unassigning here
                 // drops the only room the terminal can ship to.
-                if ((creep.operation === 'roomDenial' || creep.operation === 'stronghold')
-                    && boostSpawnWaiting(creep)) {
+                const siege = creep.operation === 'roomDenial' || creep.operation === 'stronghold';
+                const fail = (generatedInfo && generatedInfo.info && generatedInfo.info._siegeFail)
+                    || (creep._siegeFail) || 'no body';
+                if (siege && boostSpawnWaiting(creep)) {
+                    stampSpawnWhy(creep.destination, 'body waiting ' + fail);
                     if (waitForWave) markWaitForSpawnBlocked(cacheKey, true);
                     continue;
                 }
+                if (siege) stampSpawnWhy(creep.destination, 'body failed ' + fail);
                 if (waitForWave) markWaitForSpawnBlocked(cacheKey, true);
                 releaseAssignmentIfStuck(room, target, 'Unable to generate needed body.', creep);
                 continue;
@@ -402,6 +419,9 @@ function prepareQueueItems(merged, room) {
             }
         }
         if (generatedBodyMissingBoosts(room, body, creep)) {
+            if (creep.operation === 'roomDenial' || creep.operation === 'stronghold') {
+                stampSpawnWhy(creep.destination, 'missing boosts ' + (creep.role || ''));
+            }
             if (waitForWave) markWaitForSpawnBlocked(cacheKey, true);
             releaseAssignmentIfStuck(room, target, 'Missing required boosts.', creep);
             continue;
@@ -426,9 +446,11 @@ function prepareQueueItems(merged, room) {
             creep.remaining = Math.max(0, needed - live);
             creep.wave = true;
             if (creep.remaining <= 0) {
+                stampSpawnWhy(creep.destination, 'wave full ' + live + '/' + needed);
                 clearQueueEntry(creep.cacheKey || key);
                 continue;
             }
+            stampSpawnWhy(creep.destination, 'spawn ' + creep.role + ' remaining=' + creep.remaining);
         } else {
             if (creep.role === 'hubManager' && getCreepCount(room, 'hubManager') > 0) {
                 clearQueueEntry(creep.cacheKey || key);

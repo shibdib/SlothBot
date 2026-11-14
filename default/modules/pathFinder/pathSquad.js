@@ -768,11 +768,16 @@ function squadMove(creep, path) {
     const newLeaderPos = posAfterMove(creep.pos, move);
     // A blocked north exit used to detour the quad out the west side into
     // a room that is farther from the target. Never step away from dest.
-    if (dest && newLeaderPos && newLeaderPos.roomName !== creep.pos.roomName
-        && Game.map && Game.map.getRoomLinearDistance(newLeaderPos.roomName, dest)
-            > Game.map.getRoomLinearDistance(creep.pos.roomName, dest)) {
-        dropSquadPath(creep);
-        return false;
+    if (dest && newLeaderPos && Game.map) {
+        const leaving = newLeaderPos.roomName !== creep.pos.roomName;
+        if (leaving) {
+            const now = Game.map.getRoomLinearDistance(creep.pos.roomName, dest);
+            const then = Game.map.getRoomLinearDistance(newLeaderPos.roomName, dest);
+            if (then >= now) {
+                dropSquadPath(creep);
+                return false;
+            }
+        }
     }
     const leaderEnteringDest = !!(dest && newLeaderPos && newLeaderPos.roomName === dest
         && creep.pos.roomName !== dest);
@@ -873,6 +878,33 @@ function clearSquadFootprint(leader, packed, direction) {
 // Tower-damage and breach costs only in the room this squad is attacking.
 // Transit rooms keep the plain formation matrix. Kite still avoids towers
 // and does not open walls to flee.
+function paintSideEdges(matrix, roomName, dest) {
+    if (!matrix || !matrix.get || !dest || !Game.map) return;
+    let forward = exitDirectionTo(roomName, dest);
+    if (!forward && Game.map.describeExits) {
+        const exits = Game.map.describeExits(roomName) || {};
+        let best = Game.map.getRoomLinearDistance(roomName, dest);
+        for (const key in exits) {
+            const d = Game.map.getRoomLinearDistance(exits[key], dest);
+            if (d < best) {
+                best = d;
+                forward = exitDirectionTo(roomName, exits[key]);
+            }
+        }
+    }
+    const cost = 30;
+    const raise = (x, y) => {
+        if (x < 0 || y < 0 || x > 49 || y > 49) return;
+        if (matrix.get(x, y) < cost) matrix.set(x, y, cost);
+    };
+    for (let i = 0; i < 50; i++) {
+        if (forward !== LEFT) { raise(0, i); raise(1, i); }
+        if (forward !== RIGHT) { raise(49, i); raise(48, i); }
+        if (forward !== TOP) { raise(i, 0); raise(i, 1); }
+        if (forward !== BOTTOM) { raise(i, 49); raise(i, 48); }
+    }
+}
+
 function matrixForRoom(creep, roomName, orientation, squadSize, flee) {
     const dest = creep.memory && creep.memory.destination;
     if (dest && dest === roomName) {
@@ -884,7 +916,9 @@ function matrixForRoom(creep, roomName, orientation, squadSize, flee) {
             withdraw: !!flee
         });
     }
-    return getSquadMatrix(roomName, orientation, squadSize, creep);
+    const matrix = getSquadMatrix(roomName, orientation, squadSize, creep);
+    if (dest && dest !== roomName) paintSideEdges(matrix, roomName, dest);
+    return matrix;
 }
 
 function isOccupiedByEnemy(leader, pos) {

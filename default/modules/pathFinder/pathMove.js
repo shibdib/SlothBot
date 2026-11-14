@@ -1029,6 +1029,19 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
                 const dest = creep.memory.destination;
                 const hasTargetOp = dest && Memory.targetRooms && Memory.targetRooms[dest];
                 const hasAuxOp = dest && Memory.auxiliaryTargets && Memory.auxiliaryTargets[dest];
+                const squadOp = creep.memory.role === 'longbowSquad'
+                    || creep.memory.operation === 'roomDenial'
+                    || creep.memory.operation === 'stronghold';
+                // A 2×2 that cannot step used to suicide one body at home and
+                // delete the operation. Drop the path and keep the target.
+                if (squadOp && (hasTargetOp || hasAuxOp)) {
+                    if (typeof log !== 'undefined' && log.a) {
+                        log.a(`${creep.name} stuck pathing in ${roomLink(creep.room.name)}. Keeping ${roomLink(dest)}.`, 'HIGH COMMAND: ');
+                    }
+                    creep.memory.badPathing = 0;
+                    clearShibMove(creep);
+                    return false;
+                }
                 if (hasTargetOp || hasAuxOp) {
                     log.d(`${creep.name} is stuck in ${creep.room.name} and is unable to path from ${creep.pos} to ${target}. Suiciding for the good of the CPU.`);
                     log.d('Ret - ' + JSON.stringify(result));

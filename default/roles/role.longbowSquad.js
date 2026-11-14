@@ -2008,6 +2008,9 @@ class RoleLongbowSquad {
             spawnInRoom: false,
         });
         if (action === 'keep') return false;
+        if (typeof log !== 'undefined' && log.a) {
+            log.a(`Orphan ${creep.name} in ${roomLink(creep.room.name)} — ${roomLink(dest)} is gone. Holding to recycle.`, 'OPERATIONS:');
+        }
         // The target is gone. Drop it so a cached path cannot walk out the
         // west exit of home into an unplanned room.
         mem.destination = undefined;
@@ -3432,7 +3435,10 @@ class RoleLongbowSquad {
     // A 2-wide swamp exit cannot hold a 2×2. File one or two bodies through,
     // hold the lead two tiles inland, and re-form only once everyone is across.
     fileQuad(creep) {
-        if (!this.isQuad(creep) || !this.isSquadCommitted(creep)) return false;
+        if (!this.isSquadCommitted(creep)) return false;
+        const leaderNow = creep.memory.leader ? creep : Game.getObjectById(creep.memory.groupLeader);
+        const squadN = ((leaderNow && leaderNow.memory && leaderNow.memory.squadMembers) || creep.memory.squadMembers || []).length + 1;
+        if (squadN < 4) return false;
         const dest = creep.memory && creep.memory.destination;
         if (!dest || !creep.pos || typeof Game === 'undefined' || !Game.map) return false;
         const members = this.squadForWave(creep);
@@ -3467,13 +3473,45 @@ class RoleLongbowSquad {
                 }
             }
         }
-        if (!split && allInland) {
-            misc.fileSince = undefined;
-            return false;
-        }
-        if (!split && !onExit) {
-            misc.fileSince = undefined;
-            return false;
+        if (!split) {
+            if (!misc.fileRoomTick || misc.fileRoom !== far) {
+                misc.fileRoom = far;
+                misc.fileRoomTick = Game.time;
+            }
+            const offDoor = !onExit;
+            const together = Game.time - misc.fileRoomTick;
+            let shape = false;
+            if (offDoor) {
+                const spots = [];
+                for (let i = 0; i < members.length; i++) {
+                    const m = members[i];
+                    if (m && m.pos) spots.push({x: m.pos.x, y: m.pos.y});
+                }
+                shape = require('siegeSquad').shapeReady(spots);
+            }
+            // The cluster at y=46-48 is already a touching group, but one
+            // tile of depth-1 used to keep the file open for the rest of
+            // the stall. 25 ticks, then travel anyway.
+            if (offDoor && (shape || allInland || together >= 25)) {
+                misc.fileSince = undefined;
+                misc.fileRoomTick = undefined;
+                return false;
+            }
+            if (offDoor) {
+                let mate = null;
+                let best = 99;
+                for (let i = 0; i < members.length; i++) {
+                    const m = members[i];
+                    if (!m || m.id === creep.id || !m.pos) continue;
+                    const d = creep.pos.getRangeTo(m);
+                    if (d > 1 && d < best) {
+                        best = d;
+                        mate = m;
+                    }
+                }
+                if (mate) creep.shibMove(mate, {range: 1, forceSolo: true});
+                return true;
+            }
         }
         if (!misc.fileSince) misc.fileSince = Game.time;
         const age = Game.time - misc.fileSince;
@@ -3497,11 +3535,19 @@ class RoleLongbowSquad {
             if (!split) ahead = next;
             else if (here !== far) ahead = far;
         }
-        // Just landed. Step off that exit before anyone aims at the next door.
+        // Just landed on the far side. Step inland. A body still on the near
+        // approach (y=1 at a north door) must not be pushed back into the room.
         if (!split && this.edgeDepth(creep.pos) < 2 && !(ahead && this.posFacesDest(creep.pos, ahead))) {
-            const inland = this.inlandDir(creep.pos);
-            if (inland && !creep.fatigue) creep.move(inland);
-            return true;
+            const toward = ahead && exitDirectionTo(creep.pos.roomName, ahead);
+            const approach = (toward === TOP && creep.pos.y <= 2)
+                || (toward === BOTTOM && creep.pos.y >= 47)
+                || (toward === LEFT && creep.pos.x <= 2)
+                || (toward === RIGHT && creep.pos.x >= 47);
+            if (!approach) {
+                const inland = this.inlandDir(creep.pos);
+                if (inland && !creep.fatigue) creep.move(inland);
+                return true;
+            }
         }
         if (age >= 80 && typeof log !== 'undefined' && log.a && misc.fileLog !== Game.time) {
             misc.fileLog = Game.time;
@@ -3517,7 +3563,21 @@ class RoleLongbowSquad {
         }
         const into = ahead || far;
         const hop = exitDirectionTo(creep.pos.roomName, into);
-        if (hop && (this.posFacesDest(creep.pos, into) || (age >= 40 && this.edgeDepth(creep.pos) <= 2))) {
+        if (hop && this.posFacesDest(creep.pos, into)) {
+            if (!creep.fatigue) creep.move(hop);
+            return true;
+        }
+        if (hop && !this.posFacesDest(creep.pos, into)) {
+            const open = this.freeExitTile(creep, hop);
+            if (open) {
+                if (creep.pos.getRangeTo(open) <= 1) {
+                    const step = creep.pos.getDirectionTo(open);
+                    if (step && !creep.fatigue) creep.move(step);
+                } else creep.shibMove(open, {range: 0, forceSolo: true});
+                return true;
+            }
+        }
+        if (hop && age >= 40 && this.edgeDepth(creep.pos) <= 2) {
             if (!creep.fatigue) creep.move(hop);
             return true;
         }
@@ -3529,6 +3589,40 @@ class RoleLongbowSquad {
         if (spot) creep.shibMove(spot, {range: 0, forceSolo: true});
         else if (into) creep.shibMove(new RoomPosition(25, 25, into), {range: 20, forceSolo: true});
         return true;
+    }
+
+    // An exit tile with no creep on it, nearest to this body. The last
+    // healer was sitting on y=1 because the tile straight ahead was taken.
+    freeExitTile(creep, dir) {
+        const room = creep.room;
+        if (!room || !creep.pos) return null;
+        let best = null;
+        let bestD = 99;
+        for (let i = 1; i <= 48; i++) {
+            let x = i;
+            let y = i;
+            if (dir === TOP) y = 0;
+            else if (dir === BOTTOM) y = 49;
+            else if (dir === LEFT) x = 0;
+            else if (dir === RIGHT) x = 49;
+            else return null;
+            if (dir === TOP || dir === BOTTOM) x = i;
+            else y = i;
+            const pos = new RoomPosition(x, y, room.name);
+            if (room.getTerrain && room.getTerrain().get(x, y) === TERRAIN_MASK_WALL) continue;
+            const occ = room.lookForAt ? (room.lookForAt(LOOK_CREEPS, x, y) || []) : [];
+            let blocked = false;
+            for (let c = 0; c < occ.length; c++) {
+                if (occ[c] && occ[c].id !== creep.id) blocked = true;
+            }
+            if (blocked) continue;
+            const d = Math.max(Math.abs(x - creep.pos.x), Math.abs(y - creep.pos.y));
+            if (d < bestD) {
+                bestD = d;
+                best = pos;
+            }
+        }
+        return best;
     }
 
     // Leader crosses, follower crosses on the following tick, then both walk
