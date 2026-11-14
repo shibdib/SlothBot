@@ -1070,8 +1070,16 @@ function stepWouldTire(members, intents, leader, costAt, costAtFrom) {
     return false;
 }
 
-// Nearest 2×2 inside the room that is out of tower focus (range 20) and
-// out of defender reach. Null when every tile is still hot.
+// Tower shot at Chebyshev range. Same falloff the game uses: 600 inside 5,
+// 150 at 20 and beyond.
+function towerShot(dist) {
+    if (dist <= 5) return 600;
+    if (dist >= 20) return 150;
+    return 600 - (450 * (dist - 5)) / 15;
+}
+
+// Quietest 2×2 that does not touch the exit ring. A tile inside tower range
+// is fine when it is the lowest damage. Null only when the room has no park.
 function safeAnchor(members, costAt, towers, threats) {
     const list = members || [];
     const towerList = towers || [];
@@ -1090,54 +1098,35 @@ function safeAnchor(members, costAt, towers, threats) {
     const cy = n ? sy / n : 25;
     const tiles = [[0, 0], [1, 0], [0, 1], [1, 1]];
     let best = null;
+    let bestDmg = 1e9;
     let bestD = 999;
     for (let y = 2; y <= 46; y++) {
         for (let x = 2; x <= 46; x++) {
             if (!slotsOpen(x, y, costAt)) continue;
-            let safe = true;
-            for (let t = 0; t < tiles.length && safe; t++) {
-                const tx = x + tiles[t][0];
-                const ty = y + tiles[t][1];
-                for (let i = 0; i < towerList.length; i++) {
-                    if (chebyshev(tx, ty, towerList[i].x, towerList[i].y) < 20) safe = false;
-                }
-                for (let i = 0; i < threatList.length && safe; i++) {
-                    const reach = threatList[i].range > 0 ? threatList[i].range : 3;
-                    if (chebyshev(tx, ty, threatList[i].x, threatList[i].y) <= reach) safe = false;
-                }
-            }
-            if (!safe) continue;
-            const d = chebyshev(x, y, cx, cy);
-            if (d < bestD) {
-                bestD = d;
-                best = {x: x, y: y};
-            }
-        }
-    }
-    if (best) return best;
-    // Nothing is clear. Park on the quietest in-room 2×2, never the exit row.
-    let bestDmg = 1e9;
-    for (let y = 2; y <= 46; y++) {
-        for (let x = 2; x <= 46; x++) {
-            if (!slotsOpen(x, y, costAt)) continue;
-            let dmg = 0;
+            let hot = 0;
+            let exitish = false;
             for (let t = 0; t < tiles.length; t++) {
                 const tx = x + tiles[t][0];
                 const ty = y + tiles[t][1];
+                if (tx <= 1 || ty <= 1 || tx >= 48 || ty >= 48) exitish = true;
+                let dmg = 0;
                 for (let i = 0; i < towerList.length; i++) {
-                    const dist = chebyshev(tx, ty, towerList[i].x, towerList[i].y);
-                    if (dist < 20) dmg += 20 - dist;
+                    const tower = towerList[i];
+                    const mult = tower.mult > 0 ? tower.mult : 1;
+                    dmg += towerShot(chebyshev(tx, ty, tower.x, tower.y)) * mult;
                 }
                 for (let i = 0; i < threatList.length; i++) {
                     const reach = threatList[i].range > 0 ? threatList[i].range : 3;
-                    if (chebyshev(tx, ty, threatList[i].x, threatList[i].y) <= reach) dmg += 40;
+                    if (chebyshev(tx, ty, threatList[i].x, threatList[i].y) <= reach) dmg += 600;
                 }
+                if (dmg > hot) hot = dmg;
             }
+            if (exitish) continue;
             const d = chebyshev(x, y, cx, cy);
-            if (dmg < bestDmg || (dmg === bestDmg && d < bestD)) {
-                bestDmg = dmg;
+            if (hot < bestDmg || (hot === bestDmg && d < bestD)) {
+                bestDmg = hot;
                 bestD = d;
-                best = {x: x, y: y};
+                best = {x: x, y: y, dmg: hot};
             }
         }
     }
@@ -1546,30 +1535,35 @@ function assignPack(members, dir, along, saved) {
 // Open-ground 2×2. Edge squares belong to the exit cross. A rotate/slip
 // uses a different dir per body on purpose. Any other mix, or a shared
 // step one body cannot take, becomes a hold for all four.
-function lockFormedSquare(intents, members, costAt) {
+function lockFormedSquare(intents, members, costAt, stayInRoom) {
     const list = members || [];
     if (list.length !== 4 || !isSquare(list)) return;
-    for (let i = 0; i < list.length; i++) {
-        if (list[i] && onEdge(list[i].x, list[i].y)) return;
-    }
     let shared = null;
     let mixed = false;
     let defense = true;
+    let filing = false;
     for (let i = 0; i < list.length; i++) {
         const m = list[i];
         const intent = m && intents[m.name];
         const dir = intent && intent.dir || 0;
         const source = intent && intent.source;
+        // Rotate and slip are the only formed-square steps that differ per body.
         if (dir && source !== 'rotate' && source !== 'slip') defense = false;
+        if (dir && source === 'file') filing = true;
         if (shared == null) shared = dir;
         else if (dir !== shared) mixed = true;
     }
     if (defense) return;
+    // A column through a gap uses a different file step per body.
+    if (filing && mixed) return;
     let ok = !mixed && !!shared;
     if (ok) {
         for (let i = 0; i < list.length; i++) {
             const m = list[i];
-            if (!m || (m.fatigue || 0) > 0 || !memberCanDelta(m, shared, costAt)) ok = false;
+            const creep = m && m.creep;
+            const tired = (m && (m.fatigue || 0) > 0) || (creep && creep.fatigue > 0);
+            const already = creep && typeof Game !== 'undefined' && creep._movedThisTick === Game.time;
+            if (!m || tired || already || !memberCanDelta(m, shared, costAt, stayInRoom)) ok = false;
         }
     }
     if (ok) return;
@@ -1579,12 +1573,13 @@ function lockFormedSquare(intents, members, costAt) {
     }
 }
 
-function memberCanDelta(m, dir, costAt) {
+function memberCanDelta(m, dir, costAt, stayInRoom) {
     if (!m || !dir) return false;
-    if (edgeExitStep(m.x, m.y, dir)) return true;
+    if (edgeExitStep(m.x, m.y, dir)) return !stayInRoom;
     const nx = m.x + DX[dir];
     const ny = m.y + DY[dir];
-    if (nx < 0 || ny < 0 || nx > 49 || ny > 49) return false;
+    if (nx < 0 || ny < 0 || nx > 49 || ny > 49) return !stayInRoom && edgeExitStep(m.x, m.y, dir);
+    if (stayInRoom && onEdge(nx, ny)) return false;
     if (costAt && costAt(nx, ny) >= BLOCKED) return false;
     return true;
 }
@@ -2642,8 +2637,8 @@ function plan(input) {
     }
     // A formed square in open ground takes one delta, or it holds.
     // A file through a gap is allowed to use a different step per body.
-    if (!cross && !choke && shape !== 'file' && phase.phase !== 'exit-cross') {
-        lockFormedSquare(intents, sameRoom, costAt);
+    if (!cross && phase.phase !== 'exit-cross') {
+        lockFormedSquare(intents, sameRoom, costAt, !!facts.pullback);
     }
 
     const fitting = !choke && shape === 'pack';
@@ -3086,13 +3081,22 @@ function run(role) {
             intent.source = 'kite';
         }
     }
-    if (decided.phase !== 'exit-cross' && decided.shape !== 'file' && decided.why !== 'choke') {
-        lockFormedSquare(decided.intents, plain, costAt);
+    if (decided.phase !== 'exit-cross') {
+        lockFormedSquare(decided.intents, members, costAt, intent === 'pullback');
     }
 
     const byName = Object.create(null);
     for (let i = 0; i < members.length; i++) byName[members[i].name] = members[i];
     const names = Object.keys(decided.intents);
+    names.sort(function (a, b) {
+        const ba = byName[a];
+        const bb = byName[b];
+        const da = decided.intents[a] && decided.intents[a].dir || 0;
+        const db = decided.intents[b] && decided.intents[b].dir || 0;
+        if (!da || da !== db || !ba || !bb) return 0;
+        const front = function (m) { return m.x * DX[da] + m.y * DY[da]; };
+        return front(bb) - front(ba);
+    });
     for (let i = 0; i < names.length; i++) {
         const name = names[i];
         const intent = decided.intents[name];
@@ -3135,9 +3139,9 @@ function chooseIntent(state) {
     }
     if (s.intent === 'pullback') {
         if (s.recovered) return '';
-        // Still under fire on the safe side of the towers: stepping back
-        // did not help, so the order becomes a home retreat.
-        if (s.pinned) return 'retreat';
+        // Only the quietest in-room tile still killing them is a retreat.
+        // Being outside tower focus is not. That switch walked the park out the exit.
+        if (s.lethal) return 'retreat';
         return 'pullback';
     }
     if (!s.hurt) return '';

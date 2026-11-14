@@ -1608,7 +1608,8 @@ function testInRoomPullback() {
         intent: 'pullback', retreating: true, hurt: true, kite: false, pinned: false, recovered: false,
     }) === 'pullback', 'incoming cannot turn a pullback into a retreat');
     assert(engine.chooseIntent({intent: 'pullback', recovered: true}) === '', 'a healed pullback re-engages');
-    assert(engine.chooseIntent({intent: 'pullback', pinned: true, recovered: false}) === 'retreat', 'fire on the safe tile becomes a retreat');
+    assert(engine.chooseIntent({intent: 'pullback', pinned: true, recovered: false}) === 'pullback', 'outside tower focus stays a pullback');
+    assert(engine.chooseIntent({intent: 'pullback', lethal: true, recovered: false}) === 'retreat', 'a park that is still killing them is a retreat');
     assert(engine.chooseIntent({intent: 'retreat', kite: true, latch: true}) === 'retreat', 'a retreat does not become a pullback');
     assert(engine.chooseIntent({siegeLeave: true, kite: true, intent: 'pullback'}) === 'retreat', 'an explicit leave is a retreat');
     assert(engine.chooseIntent({hurt: false}) === '', 'a healthy squad has no intent');

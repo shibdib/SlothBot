@@ -5796,11 +5796,19 @@ class RoleLongbowSquad {
         const homeRecovered = squadHealth >= RETREAT_RECOVERY_THRESHOLD && !criticalMember;
         const incoming = this.incomingExceedsSurvival(creep, fullSquad);
         const inFire = inDestNow && this.squadInTowerFire(creep, fullSquad);
-        // 0.8 is a full heal. Parked squads idle out before unboosted heals
-        // get there. Out of the fire, stable, and above the hurt line is enough
-        // to walk back in.
-        const pullRecovered = !inFire && !incoming && !criticalMember
-            && squadHealth >= 0.45 && trend >= -0.05;
+        let lowest = 1;
+        for (let i = 0; i < fullSquad.length; i++) {
+            const body = fullSquad[i];
+            if (!body || !(body.hitsMax > 0)) continue;
+            const ratio = body.hits / body.hitsMax;
+            if (ratio < lowest) lowest = ratio;
+        }
+        // The lowest body crossing 45% outside tower focus is the re-engage.
+        // A falling trend used to hold them until the idle abort.
+        const pullRecovered = !inFire && lowest >= 0.45;
+        // Still dying on the quietest ground: heals are not keeping a critical
+        // body alive, so the park is not a pullback.
+        const lethal = misc.intent === 'pullback' && !inFire && lowest < RETREAT_CRITICAL_PER_CREEP && trend < -0.05;
         let latch = true;
         if (misc.intent === 'retreat' || creep.memory.retreating || misc.siegeLeave) {
             if (inDestNow) misc.retreatOut = undefined;
@@ -5815,10 +5823,8 @@ class RoleLongbowSquad {
             inDest: inDestNow,
             hurt: !!(criticalMember || squadHealth < 0.45 || (squadHealth < 0.7 && trend < -0.05) || incoming),
             recovered: pullRecovered,
-            // Inside tower focus there is a step that leaves it. On the safe
-            // side, or already outside, damage is a home retreat.
             kite: !!(inDestNow && incoming && inFire),
-            pinned: !!(incoming && !inFire),
+            lethal: lethal,
             latch: latch,
         });
         if (!next && misc.intent === 'retreat') misc.retreatOut = undefined;
