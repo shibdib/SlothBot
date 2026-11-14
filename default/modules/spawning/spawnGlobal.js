@@ -791,6 +791,12 @@ function globalCreepQueue() {
                         }
                     } else if (holdFresh) {
                         noteQueue('cpu-gate holdFresh defenders=' + (defenders ? 1 : 0));
+                        try {
+                            if (typeof Memory !== 'undefined') {
+                                if (!Memory._spawnWhy) Memory._spawnWhy = {};
+                                Memory._spawnWhy[key] = 'cpu-gate holdFresh';
+                            }
+                        } catch (e) { /* stamp optional */ }
                         operation.holdSafe = undefined;
                         operation.t3At = undefined;
                         clearRoomDenialCombatQueue(key);

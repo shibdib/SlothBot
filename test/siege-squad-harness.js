@@ -70,10 +70,94 @@ function testWiring() {
     assert(reserve.indexOf('dismantle') !== -1 && reserve.indexOf('XZH2O') !== -1, 'the reservation includes dismantle and move');
 }
 
+function testSoloRangedQueues() {
+    const Module = require('module');
+    const root = path.join(__dirname, '..');
+    const dirs = [
+        'default', 'default/modules', 'default/modules/spawning', 'default/modules/bodies',
+        'default/prototypes', 'default/misc',
+    ];
+    const resolveFilename = Module._resolveFilename;
+    Module._resolveFilename = function (request, parent, isMain, options) {
+        if (!request.startsWith('.') && !path.isAbsolute(request)) {
+            for (let i = 0; i < dirs.length; i++) {
+                const file = path.join(root, dirs[i], request + '.js');
+                if (fs.existsSync(file)) return file;
+            }
+        }
+        return resolveFilename.call(this, request, parent, isMain, options);
+    };
+    const stub = (rel, exports) => {
+        const filename = path.join(root, rel);
+        const mod = new Module(filename);
+        mod.filename = filename;
+        mod.loaded = true;
+        mod.exports = exports;
+        require.cache[filename] = mod;
+    };
+    let live = 0;
+    stub('default/modules/module.bodyGenerator.js', {});
+    stub('default/modules/spawning/spawnCounts.js', {
+        getCreepCount: () => live,
+        creepExpiringSoon: () => false,
+        invalidateCreepCountCache: () => {},
+    });
+    stub('default/modules/spawning/spawnOperations.js', {
+        collectGlobalOperations: () => ({}),
+        releaseAssignmentIfStuck: () => {},
+        generatedBodyMissingBoosts: () => false,
+    });
+    stub('default/modules/spawning/spawnFlow.js', {usableEnergyState: () => 2});
+    stub('default/modules/bodies/bodyHelpers.js', {
+        roomInSpawnRecovery: () => false,
+        isRecoverySpawnRole: () => false,
+    });
+    stub('default/prototypes/prototype.creep.js', {roleNamePrefix: (role) => (role || 'c').slice(0, 3)});
+    global._ = {defaults: (obj, defs) => {
+        obj = obj || {};
+        for (const key in defs) if (obj[key] == null) obj[key] = defs[key];
+        return obj;
+    }};
+    global.COMBAT_ROLES = ['longbow', 'longbowSquad'];
+    global.PRIORITIES = {secondary: 5};
+    global.Game = {time: 200, creeps: {}};
+    global.Memory = {_spawnWhy: {}};
+    global.CREEP_QUEUES = {};
+    const queue = require(path.join(root, 'default/modules/spawning/spawnQueue.js'));
+    const request = {
+        role: 'longbow',
+        priority: 4,
+        numberNeeded: 1,
+        destination: 'W0N4',
+        closestRoom: true,
+        operation: 'roomDenial',
+        misc: {boosts: ['heal', 'tough', 'ranged_attack', 'move']},
+    };
+    const queued = queue.queueCreepIfNeeded(request);
+    const bucket = global.CREEP_QUEUES.global || {};
+    const keys = Object.keys(bucket);
+    assert(queued === true && keys.length === 1, 'a solo ranged wait=1 op queues a body, got ' + queued + ' ' + keys.length);
+    const entry = bucket[keys[0]];
+    assert(entry && entry.role === 'longbow' && entry.numberNeeded === 1, 'the queued body is one longbow');
+    assert(!(entry.misc && entry.misc.waitFor > 1), 'wait=1 does not become a squad wave');
+    assert(global.Memory._spawnWhy.W0N4 === 'queued longbow', 'the spawn path records the queue, got ' + global.Memory._spawnWhy.W0N4);
+    live = 1;
+    const again = queue.queueCreepIfNeeded(Object.assign({}, request, {misc: {boosts: request.misc}}));
+    assert(again === false && global.Memory._spawnWhy.W0N4.indexOf('queue skip') === 0,
+        'a live solo is not queued twice, got ' + again + ' ' + global.Memory._spawnWhy.W0N4);
+    const role = fs.readFileSync(path.join(root, 'default/roles/role.longbowSquad.js'), 'utf8');
+    const trainAt = role.indexOf('trainQuad(creep) {');
+    const trainHead = role.slice(trainAt, trainAt + 500);
+    assert(trainHead.indexOf('!(wait > 1)') !== -1, 'the train returns before a wait=1 creep');
+    assert(role.indexOf('home-camp') === -1 && role.indexOf('_siegeQueueWhy') === -1,
+        'the squad role does not write the siege queue');
+}
+
 testLoadout();
 testMoveSizing();
 testPairing();
 testWiring();
+testSoloRangedQueues();
 
 if (failed) {
     console.error(failed + ' failed');

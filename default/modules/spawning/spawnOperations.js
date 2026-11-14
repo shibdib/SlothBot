@@ -352,8 +352,20 @@ function collectGlobalOperations(room) {
     return out;
 }
 
+function rejectMilitaryEntry(entry, reason) {
+    if (!entry || typeof Memory === 'undefined') return null;
+    const op = entry.operation;
+    if ((op === 'roomDenial' || op === 'stronghold')
+        && (entry.role === 'longbow' || entry.role === 'longbowSquad')
+        && entry.destination) {
+        if (!Memory._spawnWhy) Memory._spawnWhy = {};
+        Memory._spawnWhy[entry.destination] = reason;
+    }
+    return null;
+}
+
 function considerGlobalEntry(room, entry) {
-    if (roomInSpawnRecovery(room)) return null;
+    if (roomInSpawnRecovery(room)) return rejectMilitaryEntry(entry, 'assign recovery');
     if (!entry.destination) {
         if (entry.operation === 'harass') {
             if (!isRoomReadyForTier(room, OP_TIER.HARASS)) return null;
@@ -364,7 +376,9 @@ function considerGlobalEntry(room, entry) {
 
     const target = entryTarget(entry);
     const opMemory = Memory.targetRooms[target] || Memory.auxiliaryTargets[target];
-    if (!opMemory || opMemory.assignedRoom !== room.name) return null;
+    if (!opMemory || opMemory.assignedRoom !== room.name) {
+        return rejectMilitaryEntry(entry, 'assign room=' + ((opMemory && opMemory.assignedRoom) || 'none'));
+    }
 
     if (entry.role === 'scout' && !roomHasStableWorkingSet(room)) return null;
 
@@ -380,7 +394,9 @@ function considerGlobalEntry(room, entry) {
         // Intel can raise the floor (1-tower stronghold → 2 towers / RCL 8)
         // after this room already started a waitFor-4. Rejecting the entry
         // stranded 3 bodies on the pad with no 4th ever queued.
-        if (!hasUncommittedWaitForWave(target)) return null;
+        if (!hasUncommittedWaitForWave(target)) {
+            return rejectMilitaryEntry(entry, 'assign level ' + room.level + '<' + levelTarget);
+        }
     }
 
     return {...entry};

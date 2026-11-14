@@ -1575,12 +1575,15 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   closer to the target, is dropped. `Memory._spawnWhy` records why a
   queued siege body did not spawn.   Boost stock reads `room.store` when
   storage and the terminal do not show the mineral.
-- **2026-11-14** — A committed quad at home walks to the exit toward
-  its target, not a free path that camps the west edge. The file starts
-  when anyone is within two tiles of that door, including y=1. 180 ticks
-  still at home recycles the wave and stamps `Memory._siegeQueueWhy`.
-  The same file runs at the target-room door so the whole quad enters
-  before it fights.
+- **2026-11-14** — A quad crosses every room exit as one train. The
+  leader walks the exit tile, and each follower steps onto the tile the
+  creep ahead is leaving. On the far side the leader walks to a re-form
+  anchor at least three tiles inland and off the door column, away from
+  the heavier tower tile when the room is the target. The quad moves
+  again once the cluster closes, or 20 ticks after the last body
+  crosses. Solo and wait=1 creeps do not enter that path and do not
+  write the siege queue. A ranged wait=1 wave stamps `Memory._spawnWhy`
+  when it is queued, skipped, or blocked.
 
 ---
 

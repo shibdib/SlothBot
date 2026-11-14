@@ -571,9 +571,27 @@ function regenerateMixedBody(room, item) {
     return generated.body;
 }
 
+function noteBuild(item, reason) {
+    if (!item || typeof Memory === 'undefined') return;
+    const op = item.operation;
+    if (op !== 'roomDenial' && op !== 'stronghold') return;
+    if (item.role !== 'longbow' && item.role !== 'longbowSquad') return;
+    if (!item.destination) return;
+    if (!Memory._spawnWhy) Memory._spawnWhy = {};
+    Memory._spawnWhy[item.destination] = reason;
+}
+
+function noteBuildQueue(queue, reason) {
+    const list = queue || [];
+    for (let i = 0; i < list.length; i++) noteBuild(list[i], reason);
+}
+
 function processBuildQueue(room) {
     const queue = getQueue(room);
-    if (!room.level) return;
+    if (!room.level) {
+        noteBuildQueue(queue, 'no room level');
+        return;
+    }
 
     const wave = pickActiveWave(queue);
     const formingWave = !!(wave && wave.remaining > 0);
@@ -584,7 +602,10 @@ function processBuildQueue(room) {
     // free; 5-tick idle between 12-tick eggs is a large tax.
     const earlyRush = isColonyEarlyRush(room);
     const recovery = roomInSpawnRecovery(room);
-    if (!formingWave && !earlyRush && !recovery && !spawnState.throttleReady(spawnState.buildTick, room.name, 5)) return;
+    if (!formingWave && !earlyRush && !recovery && !spawnState.throttleReady(spawnState.buildTick, room.name, 5)) {
+        noteBuildQueue(queue, 'throttle');
+        return;
+    }
     spawnState.buildTick[room.name] = currentTick;
 
     const totalSpawns = room.spawns || [];
@@ -595,6 +616,7 @@ function processBuildQueue(room) {
     // Do not reserve a spawn for a renewer still walking — finishing the wave
     // is the TTL win; they top off after the last body pops.
     let availableSpawns = totalSpawns.filter(s => isMySpawn(s) && !s.spawning && !spawnHeldByRenewer(s, room));
+    if (!availableSpawns.length) noteBuildQueue(queue, 'spawn busy');
 
     const waitFor = (wave && wave.misc && wave.misc.waitFor) || 0;
     const needed = (wave && (wave.numberNeeded || waitFor)) || 0;
@@ -625,10 +647,21 @@ function processBuildQueue(room) {
     const skipOffensive = (item) => {
         if (!offGate || !item) return false;
         if (!offGate.isOffensiveRequest(item)) return false;
-        if (offBusy >= offGate.SPAWN_CAP) return true;
+        if (offBusy >= offGate.SPAWN_CAP) {
+            noteBuild(item, 'spawn-busy');
+            return true;
+        }
         // Each body uses its own floor. A harass request does not borrow
         // the siege wave's mid-buffer pass.
-        if (offGate.roomBlocked(room, item)) return true;
+        if (offGate.roomBlocked(room, item)) {
+            let why = 'spawn-blocked';
+            try {
+                const bucket = Game.cpu && Game.cpu.bucket;
+                if (bucket != null && bucket < 2000) why = 'bucket ' + bucket;
+            } catch (e) { /* bucket optional */ }
+            noteBuild(item, why);
+            return true;
+        }
         return false;
     };
     if (offGate && wave && offGate.isOffensiveRequest(wave)) {

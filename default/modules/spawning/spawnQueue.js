@@ -139,8 +139,14 @@ function queueCreepIfNeeded(spawnInfo) {
         const anyExpiring = creepExpiringSoon(spawnInfo.room, spawnInfo.role, spawnInfo.destination, spawnInfo.operation, spawnInfo.colony, assignment, undefined, loadout);
         // A sealed quad still counts even when its waitFor key no longer
         // matches the queue. That was the unboosted fifth body.
-        if (anyWave >= spawnInfo.numberNeeded && !anyExpiring) return false;
-        if (count === 0 && anyWave > 0 && !anyExpiring) return false;
+        if (anyWave >= spawnInfo.numberNeeded && !anyExpiring) {
+            noteMilitarySpawn(spawnInfo, 'queue skip live=' + anyWave + '/' + spawnInfo.numberNeeded);
+            return false;
+        }
+        if (count === 0 && anyWave > 0 && !anyExpiring) {
+            noteMilitarySpawn(spawnInfo, 'queue skip other=' + anyWave);
+            return false;
+        }
     }
     const global = (!spawnInfo.room && spawnInfo.destination) || spawnInfo.global;
 
@@ -154,7 +160,7 @@ function queueCreepIfNeeded(spawnInfo) {
         && creepExpiringSoon(spawnInfo.room, spawnInfo.role, spawnInfo.destination, spawnInfo.operation, spawnInfo.colony, assignment, waveWait, loadout);
     if (count < spawnInfo.numberNeeded || expireReplace) {
         spawnInfo.other.reboot = spawnInfo.rebootCondition;
-        return queueCreep(spawnInfo.room || spawnInfo.colony, spawnInfo.priority + count, {
+        const queued = queueCreep(spawnInfo.room || spawnInfo.colony, spawnInfo.priority + count, {
             role: spawnInfo.role,
             destination: spawnInfo.destination,
             other: spawnInfo.other,
@@ -164,7 +170,11 @@ function queueCreepIfNeeded(spawnInfo) {
             assignment: spawnInfo.assignment,
             numberNeeded: spawnInfo.numberNeeded
         }, global, spawnInfo.closestRoom);
+        noteMilitarySpawn(spawnInfo, (queued ? 'queued ' : 'queue kept ') + spawnInfo.role);
+        return queued;
     }
+    noteMilitarySpawn(spawnInfo, 'queue skip live=' + count + '/' + spawnInfo.numberNeeded);
+    return false;
 }
 
 function queueCreep(room = undefined, priority, options = {}, global = undefined, closestRoom = undefined) {
@@ -365,6 +375,14 @@ function stampSpawnWhy(dest, reason) {
     Memory._spawnWhy[dest] = reason;
 }
 
+function noteMilitarySpawn(info, reason) {
+    if (!info) return;
+    const op = info.operation;
+    if (op !== 'roomDenial' && op !== 'stronghold') return;
+    if (info.role !== 'longbow' && info.role !== 'longbowSquad') return;
+    stampSpawnWhy(info.destination, reason);
+}
+
 function prepareQueueItems(merged, room) {
     const items = [];
     const recovery = roomInSpawnRecovery(room);
@@ -458,6 +476,7 @@ function prepareQueueItems(merged, room) {
             }
             creep.remaining = 1;
             creep.wave = false;
+            noteMilitarySpawn(creep, 'spawn ' + creep.role + ' remaining=1');
         }
 
         items.push(creep);
