@@ -288,10 +288,13 @@ function searchPath(start, goal, costAt, mask, range, maxOps) {
         path.push({x: key % 50, y: (key / 50) | 0});
     }
     out.path = path;
-    out.incomplete = chebyshev(path[path.length - 1].x, path[path.length - 1].y, goal.x, goal.y) > Math.max(limit, goalOpen ? 0 : 1);
+    const end = path[path.length - 1];
+    const reached = chebyshev(end.x, end.y, goal.x, goal.y) <= Math.max(limit, goalOpen ? 0 : 1);
+    out.incomplete = !reached;
     out.cost = dist[found] === 0xffffffff ? 0 : dist[found];
-    if (path.length > 1) out.dir = dirFromDelta(path[1].x - start.x, path[1].y - start.y);
-    else out.incomplete = false;
+    // A path that stops short of the goal is not a step. Callers file
+    // instead of treating the closest standable tile as the destination.
+    if (!out.incomplete && path.length > 1) out.dir = dirFromDelta(path[1].x - start.x, path[1].y - start.y);
     return out;
 }
 
@@ -816,26 +819,21 @@ function anyFatigue(members) {
     return false;
 }
 
-// A swamp step the body cannot clear next tick. Edge entry adds none.
-// Unknown bodies are not predicted; that is what deadlocks an all-swamp door.
-function bodyKeepsSwamp(m) {
-    if (!m || m.weight == null || m.movePower == null) return false;
-    return m.weight * 10 > m.movePower * 2;
-}
-
 function terrainSwamp(costAt, x, y) {
     if (!costAt || x < 0 || y < 0 || x > 49 || y > 49) return false;
     const cost = costAt(x, y);
     return cost >= SWAMP && cost < BLOCKED;
 }
 
+// Any non-edge step that touches swamp. The fatigue number can show up a
+// tick later, so the landing itself is what holds the next tick.
 function stepTires(m, dir, costAt) {
-    if (!m || !dir || !bodyKeepsSwamp(m)) return false;
+    if (!m || !dir) return false;
     const nx = m.x + DX[dir];
     const ny = m.y + DY[dir];
     if (edgeExitStep(m.x, m.y, dir)) return false;
-    if (nx < 0 || ny < 0 || nx > 49 || ny > 49) return false;
-    return terrainSwamp(costAt, m.x, m.y) || terrainSwamp(costAt, nx, ny);
+    if (nx <= 0 || ny <= 0 || nx >= 49 || ny >= 49) return false;
+    return terrainSwamp(costAt, nx, ny);
 }
 
 function stepWouldTire(members, intents, leader, costAt, costAtFrom) {
@@ -901,23 +899,38 @@ function safeAnchor(members, costAt, towers, threats) {
 // One formed 2×2 step: side-slip out of tower focus, else rotate the
 // exposed body off the fire. A tired member holds the whole square.
 function defenseIntents(members, model, towers, threats, walkable) {
-    if (!model || !members || members.length !== 4 || !isSquare(members) || anyFatigue(members)) return null;
+    if (!members || members.length !== 4) return {why: 'squad', intents: null};
+    if (!isSquare(members)) return {why: 'not-square', intents: null};
+    if (anyFatigue(members)) return {why: 'fatigue', intents: null};
     let dm = null;
     try { dm = require('defenderModel'); } catch (e) { dm = null; }
     if (!dm) {
         try { dm = require('./defenderModel.js'); } catch (e2) { dm = null; }
     }
-    if (!dm || !dm.ready(model)) return null;
+    if (!dm) return {why: 'no-module', intents: null};
+    let used = model;
+    let why = null;
+    if (!dm.ready(used)) {
+        if (towers && towers.length) {
+            // Towers in the room are enough. Closest-body focus is the default
+            // until the learned row has six samples.
+            used = {n: 6, cl: 80, lo: 0, he: 0, la: 0, sp: 0, al: 0, ss: 100, ak: 0, hl: 0, rg: 3, md: 0, rd: 0, rp: 0, rx: -1, ry: -1};
+            why = 'visible-towers';
+        } else {
+            return {why: 'not-ready', intents: null};
+        }
+    }
+    model = used;
     const open = walkable || function () { return true; };
     const slip = dm.planSideSlip(model, members, towers || [], threats || [], open);
     if (slip && (slip.dx || slip.dy)) {
         const dir = dirFromDelta(slip.dx, slip.dy);
-        if (!dir) return null;
+        if (!dir) return {why: why || 'slip-dir', intents: null};
         const intents = Object.create(null);
         for (let i = 0; i < members.length; i++) {
             intents[members[i].name] = {dir: dir, source: 'slip', action: 'slip'};
         }
-        return {kind: 'slip', dir: dir, intents: intents};
+        return {kind: 'slip', dir: dir, why: why, intents: intents};
     }
     const face = dm.planFireFace(model, members, towers || [], threats || []);
     if (face && face.moves && face.moves.length) {
@@ -927,19 +940,19 @@ function defenseIntents(members, model, towers, threats, walkable) {
         for (let i = 0; i < face.moves.length; i++) {
             const step = face.moves[i];
             const body = byId[step.id];
-            if (!body) return null;
+            if (!body) return {why: 'face-id', intents: null};
             intents[body.name] = {dir: dirFromDelta(step.dx, step.dy) || 0, source: 'rotate', action: 'rotate'};
         }
-        return {kind: face.kind, intents: intents};
+        return {kind: face.kind, why: why, intents: intents};
     }
-    if (face && face.kind === 'hold') return {kind: 'hold', intents: null};
+    if (face && face.kind === 'hold') return {kind: 'hold', why: why || 'face-hold', intents: null};
     let formation = null;
     try { formation = require('pathFormation'); } catch (e) { formation = null; }
     if (!formation) {
         try { formation = require('./pathFinder/pathFormation.js'); } catch (e2) { formation = null; }
     }
     const aim = (towers && towers.length) ? towers[0] : ((threats && threats.length) ? threats[0] : null);
-    if (!formation || !formation.planPackedRotation || !aim) return null;
+    if (!formation || !formation.planPackedRotation || !aim) return {why: why || 'no-plan', intents: null};
     const spots = [];
     for (let i = 0; i < members.length; i++) {
         const m = members[i];
@@ -952,17 +965,17 @@ function defenseIntents(members, model, towers, threats, walkable) {
         });
     }
     const turned = formation.planPackedRotation(spots, aim);
-    if (!turned || !turned.moves) return null;
+    if (!turned || !turned.moves) return {why: why || 'no-rotate', intents: null};
     const byId = Object.create(null);
     for (let i = 0; i < members.length; i++) byId[members[i].id || members[i].name] = members[i];
     const intents = Object.create(null);
     for (let i = 0; i < turned.moves.length; i++) {
         const step = turned.moves[i];
         const body = byId[step.id];
-        if (!body) return null;
+        if (!body) return {why: 'rotate-id', intents: null};
         intents[body.name] = {dir: step.dir || 0, source: 'rotate', action: 'rotate'};
     }
-    return {kind: turned.kind, intents: intents, orientation: turned.orientation};
+    return {kind: turned.kind, why: why, intents: intents, orientation: turned.orientation};
 }
 
 const SQUARE_MASK = [[0, 0], [1, 0], [0, 1], [1, 1]];
@@ -1592,7 +1605,36 @@ function fileIntents(members, leader, goal, costAt) {
         if (!body || body.room === leader.room || intents[body.name]) continue;
         intents[body.name] = {dir: 0, source: 'hold'};
     }
+    // The lead step often lands on the squadmate beside them. That body
+    // steps the same way so the lead is not cancelled into a hold.
+    yieldToLead(intents, list, costAt);
     return {intents: intents, incomplete: found.incomplete, dir: found.dir, path: found.path};
+}
+
+function yieldToLead(intents, members, costAt) {
+    const at = Object.create(null);
+    for (let i = 0; i < members.length; i++) {
+        const m = members[i];
+        if (m) at[m.x + ',' + m.y] = m;
+    }
+    for (let i = 0; i < members.length; i++) {
+        const m = members[i];
+        const intent = m && intents[m.name];
+        const dir = intent && intent.dir;
+        if (!m || !dir) continue;
+        const nx = m.x + DX[dir];
+        const ny = m.y + DY[dir];
+        const occ = at[nx + ',' + ny];
+        if (!occ || occ.name === m.name) continue;
+        const other = intents[occ.name];
+        if (other && other.dir) continue;
+        const fx = nx + DX[dir];
+        const fy = ny + DY[dir];
+        if (fx < 1 || fy < 1 || fx > 48 || fy > 48) continue;
+        if (costAt && costAt(fx, fy) >= BLOCKED) continue;
+        if (at[fx + ',' + fy]) continue;
+        intents[occ.name] = {dir: dir, source: 'file', action: 'file'};
+    }
 }
 
 function packIntents(leader, members, goal, costAt, facing) {
@@ -1771,7 +1813,7 @@ function plan(input) {
     for (let i = 0; i < members.length; i++) {
         if (members[i] && members[i].room === here) hereNow.push(members[i]);
     }
-    if (o.pullback && !o.pullback.critical && !split) {
+    if (o.pullback && !split) {
         const anchor = safeAnchor(members, costAt, o.pullback.towers, o.pullback.threats);
         if (anchor) {
             goalRoom = here;
@@ -1808,6 +1850,27 @@ function plan(input) {
     let cross = null;
     let narrow = false;
     const gap = !duo ? findGap(members, costAt, goal) : null;
+    let routeX = leader ? leader.x : 0;
+    let routeY = leader ? leader.y : 0;
+    if (leader) {
+        const grouped = [];
+        for (let i = 0; i < members.length; i++) {
+            if (members[i] && members[i].room === leader.room) grouped.push(members[i]);
+        }
+        if (isSquare(grouped)) {
+            for (let i = 0; i < grouped.length; i++) {
+                if (grouped[i].x < routeX) routeX = grouped[i].x;
+                if (grouped[i].y < routeY) routeY = grouped[i].y;
+            }
+        }
+    }
+    const routeOpen = !leader ? false : !searchPath(
+        {x: routeX, y: routeY}, goal, costAt, SQUARE_MASK, goal.range || 0, 2000
+    ).incomplete;
+    // A 2×2 that cannot reach the goal stays in file until the route is open
+    // again. Packing after one step walks the square off to the side of the gap.
+    const stayFile = !!(sq.needFile && !routeOpen);
+    let routeBlocked = false;
     if (!gap && !duo && members.length === 4) {
         const latched = !giveUp && sq.cross && sq.cross.from && sq.cross.to && sq.cross.along != null;
         if (latched) {
@@ -1920,16 +1983,16 @@ function plan(input) {
             if (d < nearest) nearest = d;
         }
         const inRange = nearest <= (goal.range || 0);
-        // Stay a 2×2 while the next step fits, even if a choke is further on.
-        // File on the tick that step no longer fits.
-        const together = !inRange && squareCanAdvance({x: minX, y: minY}, fitted.dir, costAt) ? fitted.dir : 0;
+        // Only a path that reaches the goal moves the square. A closer tile
+        // on this side of a gap is not that path: file through the gap.
+        const together = !inRange && !fitted.incomplete && squareCanAdvance({x: minX, y: minY}, fitted.dir, costAt) ? fitted.dir : 0;
         if (together) {
             for (let i = 0; i < sameRoom.length; i++) {
                 intents[sameRoom[i].name] = {dir: together, source: 'pack', action: 'square'};
             }
             source = 'pack';
             shape = 'pack';
-        } else if (inRange || (!fitted.incomplete && !fitted.dir)) {
+        } else if (inRange && !fitted.incomplete) {
             for (let i = 0; i < sameRoom.length; i++) {
                 intents[sameRoom[i].name] = {dir: 0, source: 'hold', action: 'hold'};
             }
@@ -1937,19 +2000,35 @@ function plan(input) {
         } else {
             choke = true;
             shape = 'file';
+            routeBlocked = !!fitted.incomplete;
             const filed = fileIntents(sameRoom, leader, goal, costAt);
             intents = filed.intents;
             incomplete = filed.incomplete;
             source = 'file';
         }
-    } else if (!duo && !square && !gap && !nearLeave && !split && sameRoom.length === 4) {
+    } else if (!stayFile && !duo && !square && !gap && !nearLeave && !split && sameRoom.length === 4) {
         const packed = squareInland(sameRoom, costAt, 2, sq.reform);
         reformSave = {ax: packed.anchor.x, ay: packed.anchor.y, assign: packed.assign};
         intents = packed.intents;
-        source = 'reform';
-        shape = 'pack';
-        choke = false;
-        if (phase.phase === 'travel' || phase.phase === 'retreat') phase.why = 'pack';
+        let moving = false;
+        const packedNames = Object.keys(intents);
+        for (let i = 0; i < packedNames.length; i++) {
+            if (intents[packedNames[i]] && intents[packedNames[i]].dir) moving = true;
+        }
+        if (moving || isSquare(sameRoom)) {
+            source = 'reform';
+            shape = 'pack';
+            choke = false;
+            if (phase.phase === 'travel' || phase.phase === 'retreat') phase.why = 'pack';
+        } else {
+            const filed = fileIntents(members, leader, goal, costAt);
+            intents = filed.intents;
+            incomplete = filed.incomplete;
+            source = 'file';
+            shape = 'file';
+            choke = true;
+            phase.why = 'choke';
+        }
     } else {
         if (!duo && shape === 'pack' && !square) {
             shape = 'file';
@@ -1995,7 +2074,7 @@ function plan(input) {
             [[0, 0], [1, 0], [0, 1], [1, 1]],
             goal.range || 0, 2000
         );
-        if (!fitted.incomplete || squareCanAdvance({x: minX, y: minY}, fitted.dir, costAt)) {
+        if (!fitted.incomplete) {
             const inRange = nearest <= (goal.range || 0);
             const stay = goalRoom === here;
             const fits = squareCanAdvance({x: minX, y: minY}, fitted.dir, costAt);
@@ -2101,6 +2180,7 @@ function plan(input) {
         crossAlong: cross && cross.along != null ? cross.along : (exitAlong != null ? exitAlong : undefined),
         rollSwamp: (!rollHold && cross && stepWouldTire(members, intents, leader, costAt, o.costAtFrom)) ? 1 : undefined,
         gapped: gap ? 1 : (!square && sq.gapped ? 1 : undefined),
+        needFile: (routeBlocked || (sq.needFile && !routeOpen)) ? 1 : undefined,
         stall: stall || undefined,
         posKey: posKey,
         packDist: packDist != null ? packDist : undefined,
@@ -2439,56 +2519,53 @@ function run(role) {
     }
     creep.memory.squadMoveTick = now;
 
-    if (decided.phase === 'engage' && inDest && !anyFatigue(plain)) {
-        let holding = true;
-        const heldNames = Object.keys(decided.intents);
-        for (let i = 0; i < heldNames.length; i++) {
-            if (decided.intents[heldNames[i]] && decided.intents[heldNames[i]].dir) holding = false;
+    if (decided.phase === 'engage' && inDest) {
+        let model = null;
+        try {
+            const dm = require('defenderModel');
+            model = dm.forRoom(dest);
+        } catch (e) {
+            try { model = require('./defenderModel.js').forRoom(dest); } catch (e2) { model = null; }
         }
-        if (holding && heldNames.length) {
-            let model = null;
-            try {
-                const dm = require('defenderModel');
-                model = dm.forRoom(dest);
-            } catch (e) { model = null; }
-            const rich = [];
-            for (let i = 0; i < members.length; i++) {
-                const body = members[i].creep;
-                let heal = 0;
-                let tough = 0;
-                const parts = body && body.body || [];
-                for (let p = 0; p < parts.length; p++) {
-                    if (!parts[p] || (parts[p].hits != null && !(parts[p].hits > 0))) continue;
-                    if (parts[p].type === 'heal' || parts[p].type === 'HEAL') heal++;
-                    else if (parts[p].type === 'tough' || parts[p].type === 'TOUGH') tough += parts[p].hits || 100;
-                }
-                rich.push({
-                    name: members[i].name,
-                    id: members[i].id,
-                    x: members[i].x,
-                    y: members[i].y,
-                    fatigue: members[i].fatigue,
-                    weapon: members[i].weapon,
-                    leader: members[i].leader,
-                    hits: body ? body.hits : 1,
-                    hitsMax: body ? body.hitsMax : 1,
-                    heal: heal,
-                    tough: tough,
-                });
+        const rich = [];
+        for (let i = 0; i < members.length; i++) {
+            const body = members[i].creep;
+            let heal = 0;
+            let tough = 0;
+            const parts = body && body.body || [];
+            for (let p = 0; p < parts.length; p++) {
+                if (!parts[p] || (parts[p].hits != null && !(parts[p].hits > 0))) continue;
+                if (parts[p].type === 'heal' || parts[p].type === 'HEAL') heal++;
+                else if (parts[p].type === 'tough' || parts[p].type === 'TOUGH') tough += parts[p].hits || 100;
             }
-            const defense = defenseIntents(rich, model, towers, threats, function (x, y) {
-                return x > 0 && y > 0 && x < 49 && y < 49 && costAt(x, y) < BLOCKED;
+            rich.push({
+                name: members[i].name,
+                id: members[i].id,
+                x: members[i].x,
+                y: members[i].y,
+                fatigue: members[i].fatigue,
+                weapon: members[i].weapon,
+                leader: members[i].leader,
+                hits: body ? body.hits : 1,
+                hitsMax: body ? body.hitsMax : 1,
+                heal: heal,
+                tough: tough,
             });
-            if (defense && defense.intents) {
-                const moved = Object.keys(defense.intents);
-                let any = false;
-                for (let i = 0; i < moved.length; i++) {
-                    if (defense.intents[moved[i]] && defense.intents[moved[i]].dir) any = true;
-                }
-                if (any) {
-                    for (let i = 0; i < moved.length; i++) decided.intents[moved[i]] = defense.intents[moved[i]];
-                    if (defense.orientation != null) mem.squadOrientation = defense.orientation;
-                }
+        }
+        const defense = defenseIntents(rich, model, towers, threats, function (x, y) {
+            return x > 0 && y > 0 && x < 49 && y < 49 && costAt(x, y) < BLOCKED;
+        });
+        if (mem.sq) mem.sq.defenseWhy = defense && defense.why || (defense && defense.kind) || 'none';
+        dbg('squad', {defense: mem.sq && mem.sq.defenseWhy, phase: decided.phase, squad: creep.id});
+        if (defense && defense.intents && !anyFatigue(plain)) {
+            const moved = Object.keys(defense.intents);
+            let any = false;
+            for (let i = 0; i < moved.length; i++) {
+                if (defense.intents[moved[i]] && defense.intents[moved[i]].dir) any = true;
+            }
+            if (any) {
+                for (let i = 0; i < moved.length; i++) decided.intents[moved[i]] = defense.intents[moved[i]];
+                if (defense.orientation != null) mem.squadOrientation = defense.orientation;
             }
         }
     }

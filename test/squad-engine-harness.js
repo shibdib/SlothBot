@@ -92,8 +92,8 @@ function testChokeDowngrade() {
         costAt: cost,
         facing: 0,
     });
-    assert(first.shape === 'pack' && first.intents.L && first.intents.L.dir,
-        'open ground in front of a choke stays a 2x2, got ' + first.shape + ' ' + JSON.stringify(first.intents.L));
+    assert(first.shape === 'file' && first.intents.L && first.intents.L.dir,
+        'a goal beyond a 1-wide gap files and the lead steps, got ' + first.shape + ' ' + JSON.stringify(first.intents.L));
     const against = [
         {name: 'L', x: 25, y: 16, room: 'W0N3', leader: true},
         {name: 'a', x: 26, y: 16, room: 'W0N3'},
@@ -1523,7 +1523,7 @@ function testDefenseMoves() {
     assert(face.intents.se && face.intents.se.dir, 'the tough body is part of the turn, got ' + JSON.stringify(face.intents.se));
     members[0].fatigue = 4;
     const held = engine.defenseIntents(members, model, towers, [], function () { return true; });
-    assert(held == null, 'fatigue holds the whole square, no slip and no rotate');
+    assert(held && !held.intents && held.why === 'fatigue', 'fatigue holds the whole square, got ' + JSON.stringify(held));
     members[0].fatigue = 0;
     const melee = [{x: 18, y: 18, melee: 200, ranged: 0, fatigue: 0}];
     const slip = engine.defenseIntents(members, model, [], melee, function () { return true; });
@@ -1562,8 +1562,20 @@ function testInRoomPullback() {
         pullback: {towers: [{x: 40, y: 25}], threats: [], critical: true},
     });
     const out = leaving.intents.A0 && leaving.intents.A0.dir;
-    assert(leaving.goal && leaving.goal.y >= 45, 'a critical squad aims at the exit, ' + JSON.stringify(leaving.goal));
-    assert(out === 4 || out === 5 || out === 6, 'a critical squad steps toward the staging exit, dir ' + out);
+    assert(leaving.goal && leaving.goal.x < 20,
+        'low hits still use an in-room tile when one exists, ' + JSON.stringify(leaving.goal));
+    assert(out === 7 || out === 8, 'low hits step away from the tower, dir ' + out);
+    const boxed = engine.plan({
+        members: members, time: 5,
+        sq: {phase: 'retreat', since: 1, shape: 'pack', why: 'latched'},
+        committed: true, retreating: true, latch: true,
+        dest: 'W0N2', goalRoom: 'W0N1', safeRoom: 'W0N1',
+        costAt: engine.openCost(null), facing: 0,
+        pullback: {towers: [{x: 10, y: 10}, {x: 10, y: 40}, {x: 40, y: 10}, {x: 40, y: 40}], threats: []},
+    });
+    const exitDir = boxed.intents.A0 && boxed.intents.A0.dir;
+    assert(boxed.goal && boxed.goal.y >= 45, 'with no safe tile the squad aims at the exit, ' + JSON.stringify(boxed.goal));
+    assert(exitDir === 4 || exitDir === 5 || exitDir === 6, 'with no safe tile the squad steps out, dir ' + exitDir);
 }
 
 function testExitRoute() {
@@ -1609,7 +1621,218 @@ testNarrowExitFiles();
 testDiagonalWideDoor();
 testPermutedSquare();
 testEngageAfterCross();
+// Live engine path. These layouts are what the dojo ran; plan() alone hid them.
+function testRunLayouts() {
+    const DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+    const DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+    function boot(terrainFn) {
+        engine.resetHeap();
+        global.OK = 0;
+        global.TERRAIN_MASK_WALL = 1;
+        global.TERRAIN_MASK_SWAMP = 2;
+        global.FIND_CREEPS = 2;
+        global.FIND_STRUCTURES = 1;
+        global.Memory = {};
+        global.Game = {
+            time: 1,
+            rooms: {},
+            map: {getRoomTerrain: function () {
+                return {get: function (x, y) { return terrainFn(x, y) || 0; }};
+            }},
+            getObjectById: function (id) { return global.Game._objs ? global.Game._objs[id] : null; },
+        };
+    }
+    function make(spec) {
+        return {
+            id: spec.name,
+            name: spec.name,
+            hits: spec.hits == null ? 1000 : spec.hits,
+            hitsMax: spec.hitsMax == null ? 1000 : spec.hitsMax,
+            fatigue: 0,
+            body: spec.body || [
+                {type: 'move', hits: 100}, {type: 'move', hits: 100}, {type: 'move', hits: 100}, {type: 'move', hits: 100},
+                {type: 'ranged_attack', hits: 100}, {type: 'heal', hits: 100}, {type: 'tough', hits: 100},
+            ],
+            spawning: false,
+            memory: {
+                leader: !!spec.leader,
+                destination: spec.dest,
+                retreating: spec.retreating,
+                colony: spec.colony,
+                sq: {},
+                misc: spec.misc || {},
+            },
+            pos: {x: spec.x, y: spec.y, roomName: spec.room},
+            move: function (dir) { this._dir = dir; this._src = this._quadPath; return 0; },
+        };
+    }
+    function apply(c) {
+        const dir = c._dir || 0;
+        if (!dir || c.fatigue > 0) return;
+        const x = c.pos.x + DX[dir];
+        const y = c.pos.y + DY[dir];
+        const room = c.pos.roomName;
+        if (room === 'W0N1' && y <= 0) { c.pos.roomName = 'W0N2'; c.pos.x = x; c.pos.y = 49; return; }
+        if (room === 'W0N2' && y >= 49) { c.pos.roomName = 'W0N1'; c.pos.x = x; c.pos.y = 0; return; }
+        if (room === 'W0N2' && y <= 0) { c.pos.roomName = 'W0N3'; c.pos.x = x; c.pos.y = 49; return; }
+        if (x < 0 || y < 0 || x > 49 || y > 49) return;
+        c.pos.x = x;
+        c.pos.y = y;
+    }
+    function runTick(role, creeps) {
+        for (let i = 0; i < creeps.length; i++) {
+            creeps[i]._movedThisTick = 0;
+            creeps[i]._dir = 0;
+            creeps[i]._src = '';
+            creeps[i].room = {name: creeps[i].pos.roomName, find: function () { return []; }};
+        }
+        engine.run(role);
+        for (let i = 0; i < creeps.length; i++) apply(creeps[i]);
+        Game.time++;
+    }
+
+    boot(function () { return 0; });
+    const defend = [
+        make({name: 'D0', x: 20, y: 25, room: 'W0N2', leader: true, dest: 'W0N2'}),
+        make({name: 'D1', x: 21, y: 25, room: 'W0N2', dest: 'W0N2'}),
+        make({name: 'D2', x: 20, y: 26, room: 'W0N2', dest: 'W0N2'}),
+        make({name: 'D3', x: 21, y: 26, room: 'W0N2', dest: 'W0N2'}),
+    ];
+    defend[3].body = [{type: 'move', hits: 100}, {type: 'tough', hits: 100}, {type: 'tough', hits: 100}, {type: 'tough', hits: 100}];
+    defend[0].hits = 400;
+    defend[0].memory.target = 'fire-face';
+    global.Game._objs = { 'fire-face': { id: 'fire-face', pos: { x: 25, y: 10, roomName: 'W0N2' } } };
+    const defendRole = {
+        creep: defend[0],
+        squadForWave: function () { return defend; },
+        isSquadCommitted: function () { return true; },
+        hostileTowersIn: function () { return [{pos: {x: 8, y: 25}}]; },
+        adjustedThreats: function () { return []; },
+    };
+    let defenseMove = false;
+    for (let t = 0; t < 3; t++) {
+        runTick(defendRole, defend);
+        for (let i = 0; i < defend.length; i++) {
+            if (defend[i]._src === 'slip' || defend[i]._src === 'rotate') defenseMove = true;
+        }
+    }
+    assert(defenseMove, 'run() issues a slip or rotate while engaging under visible towers, why ' + (defend[0].memory.sq && defend[0].memory.sq.defenseWhy));
+    assert(defend.every(function (c) { return c.pos.roomName === 'W0N2'; }), 'a side-slip stays in the room');
+
+    boot(function () { return 0; });
+    const low = [
+        make({name: 'P0', x: 20, y: 25, room: 'W0N2', leader: true, dest: 'W0N2', retreating: true, hits: 40, colony: 'W0N1', misc: {stagingRoom: 'W0N1'}}),
+        make({name: 'P1', x: 21, y: 25, room: 'W0N2', dest: 'W0N2', hits: 40}),
+        make({name: 'P2', x: 20, y: 26, room: 'W0N2', dest: 'W0N2', hits: 40}),
+        make({name: 'P3', x: 21, y: 26, room: 'W0N2', dest: 'W0N2', hits: 40}),
+    ];
+    const pullRole = {
+        creep: low[0],
+        squadForWave: function () { return low; },
+        isSquadCommitted: function () { return true; },
+        hostileTowersIn: function () { return [{pos: {x: 40, y: 25}}]; },
+        adjustedThreats: function () { return []; },
+    };
+    for (let t = 0; t < 6; t++) runTick(pullRole, low);
+    assert(low.every(function (c) { return c.pos.roomName === 'W0N2' && c.pos.y < 40; }),
+        '4% hits stay on an in-room tile instead of the door, ' + low.map(function (c) { return c.pos.x + ',' + c.pos.y; }).join(' '));
+    assert(low.every(function (c) { return c.pos.x <= 21; }), 'the square steps away from the east tower');
+
+    boot(function (x, y) { return y === 15 && x !== 25 ? 1 : 0; });
+    const choke = [
+        make({name: 'C0', x: 24, y: 20, room: 'W0N1', leader: true, dest: 'W0N2'}),
+        make({name: 'C1', x: 25, y: 20, room: 'W0N1', dest: 'W0N2'}),
+        make({name: 'C2', x: 24, y: 21, room: 'W0N1', dest: 'W0N2'}),
+        make({name: 'C3', x: 25, y: 21, room: 'W0N1', dest: 'W0N2'}),
+    ];
+    const chokeRole = {creep: choke[0], squadForWave: function () { return choke; }, isSquadCommitted: function () { return true; }};
+    let held = 0;
+    let through = false;
+    for (let t = 0; t < 20; t++) {
+        let dirs = 0;
+        for (let i = 0; i < choke.length; i++) choke[i]._dir = 0;
+        runTick(chokeRole, choke);
+        for (let i = 0; i < choke.length; i++) if (choke[i]._dir) dirs++;
+        if (!dirs) held++;
+        if (choke.some(function (c) { return c.pos.y < 15; })) through = true;
+    }
+    assert(through, 'the lead files through the 1-wide gap, ' + choke.map(function (c) { return c.pos.x + ',' + c.pos.y; }).join(' '));
+    assert(held < 8, 'the square does not sit beside the gap, held ticks ' + held);
+
+    boot(function (x, y) {
+        if (y === 0 && (x < 24 || x > 25)) return 1;
+        if (x === 25 && (y === 1 || y === 2)) return 2;
+        return 0;
+    });
+    const heavy = [];
+    for (let i = 0; i < 10; i++) heavy.push({type: 'move', hits: 100});
+    for (let i = 0; i < 30; i++) heavy.push({type: 'tough', hits: 100});
+    const swamp = [
+        make({name: 'S0', x: 24, y: 1, room: 'W0N1', leader: true, dest: 'W0N2', body: heavy}),
+        make({name: 'S1', x: 25, y: 1, room: 'W0N1', dest: 'W0N2', body: heavy}),
+        make({name: 'S2', x: 24, y: 2, room: 'W0N1', dest: 'W0N2', body: heavy}),
+        make({name: 'S3', x: 25, y: 2, room: 'W0N1', dest: 'W0N2', body: heavy}),
+    ];
+    const swampRole = {creep: swamp[0], squadForWave: function () { return swamp; }, isSquadCommitted: function () { return true; }};
+    runTick(swampRole, swamp);
+    for (let i = 0; i < swamp.length; i++) swamp[i].fatigue = 0;
+    let inlandEarly = false;
+    for (let i = 0; i < swamp.length; i++) swamp[i]._dir = 0;
+    engine.resetHeap();
+    // Keep terrain. resetHeap drops the plan cache only; tiles were cleared too.
+    global.Game.time = 2;
+    runTick(swampRole, swamp);
+    for (let i = 0; i < swamp.length; i++) {
+        if (swamp[i].pos.roomName === 'W0N2' && swamp[i]._dir) inlandEarly = true;
+    }
+    assert(!inlandEarly, 'landed members do not step inland before swamp fatigue is visible, dirs ' + swamp.map(function (c) { return c._dir || 0; }).join(','));
+
+    boot(function (x, y) { return x === 25 && y === 25 ? 1 : 0; });
+    const around = [
+        make({name: 'W0', x: 24, y: 30, room: 'W0N1', leader: true, dest: 'W0N2'}),
+        make({name: 'W1', x: 25, y: 30, room: 'W0N1', dest: 'W0N2'}),
+        make({name: 'W2', x: 24, y: 31, room: 'W0N1', dest: 'W0N2'}),
+        make({name: 'W3', x: 25, y: 31, room: 'W0N1', dest: 'W0N2'}),
+    ];
+    const wallRole = {creep: around[0], squadForWave: function () { return around; }, isSquadCommitted: function () { return true; }};
+    let filed = false;
+    for (let t = 0; t < 12; t++) {
+        runTick(wallRole, around);
+        if (around[0].memory.sq && around[0].memory.sq.shape === 'file') filed = true;
+    }
+    assert(!filed, 'an isolated wall is walked around as a pack');
+    assert(around.every(function (c) { return c.pos.y < 25; }), 'the square gets past the wall, y ' + around[0].pos.y);
+
+    boot(function (x, y) {
+        if ((y === 49 || y === 0) && (x < 24 || x > 26)) return 1;
+        return 0;
+    });
+    const backers = [
+        make({name: 'R0', x: 23, y: 46, room: 'W0N2', leader: true, dest: 'W0N2', retreating: true, colony: 'W0N1', misc: {stagingRoom: 'W0N1'}}),
+        make({name: 'R1', x: 30, y: 44, room: 'W0N2', dest: 'W0N2'}),
+        make({name: 'R2', x: 22, y: 48, room: 'W0N2', dest: 'W0N2'}),
+        make({name: 'R3', x: 27, y: 42, room: 'W0N2', dest: 'W0N2'}),
+    ];
+    const retreatRole = {creep: backers[0], squadForWave: function () { return backers; }, isSquadCommitted: function () { return true; }};
+    let returned = false;
+    let squared = false;
+    for (let t = 0; t < 30 && !squared; t++) {
+        const was = backers.map(function (c) { return c.pos.roomName; });
+        runTick(retreatRole, backers);
+        for (let i = 0; i < backers.length; i++) {
+            if (was[i] === 'W0N1' && backers[i].pos.roomName === 'W0N2') returned = true;
+        }
+        if (backers.every(function (c) { return c.pos.roomName === 'W0N1'; }) && engine.isSquare(backers.map(function (c) {
+            return {name: c.name, x: c.pos.x, y: c.pos.y, room: c.pos.roomName};
+        }))) squared = true;
+    }
+    assert(squared && !returned, 'an unformed retreat lands all four and squares without bouncing, ' + backers.map(function (c) {
+        return c.pos.roomName + ':' + c.pos.x + ',' + c.pos.y;
+    }).join(' '));
+}
+
 testExitRoute();
+testRunLayouts();
 
 if (failed) {
     console.error(failed + ' failed');
