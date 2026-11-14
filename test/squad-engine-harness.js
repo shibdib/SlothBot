@@ -92,8 +92,9 @@ function testChokeDowngrade() {
         costAt: cost,
         facing: 0,
     });
-    assert(first.shape === 'pack' && first.intents.L && first.intents.L.dir === 1,
-        'a square steps toward a gap while the next footprint fits, got ' + first.shape + ' ' + JSON.stringify(first.intents.L));
+    const stepDirs = [first.intents.L, first.intents.a, first.intents.b, first.intents.c].map(function (i) { return i && i.dir; });
+    assert(first.shape === 'pack' && stepDirs.every(function (d) { return d && d === stepDirs[0]; }),
+        'a square steps together toward a gap while the next footprint fits, got ' + first.shape + ' ' + stepDirs.join(','));
     const against = [
         {name: 'L', x: 25, y: 16, room: 'W0N3', leader: true},
         {name: 'a', x: 26, y: 16, room: 'W0N3'},
@@ -1946,6 +1947,89 @@ function testRunLayouts() {
                 });
             }
         });
+
+    boot(function (x, y) {
+        if (y === 0 && (x < 20 || x > 22)) return 1;
+        if ((x === 25 && y === 20) || (x === 28 && y === 24) || (x === 32 && y === 30) || (x === 17 && y === 20)) return 1;
+        if ((x === 25 || x === 26) && (y === 24 || y === 25)) return 2;
+        return 0;
+    });
+    const field = [
+        make({name: 'F0', x: 21, y: 39, room: 'W0N1', leader: true, dest: 'W0N2'}),
+        make({name: 'F1', x: 22, y: 39, room: 'W0N1', dest: 'W0N2'}),
+        make({name: 'F2', x: 21, y: 40, room: 'W0N1', dest: 'W0N2'}),
+        make({name: 'F3', x: 22, y: 40, room: 'W0N1', dest: 'W0N2'}),
+    ];
+    const fieldRole = {creep: field[0], squadForWave: function () { return field; }, isSquadCommitted: function () { return true; }};
+    let fieldBroke = false;
+    let fieldSplit = false;
+    let fieldGoal = false;
+    let fieldFroze = false;
+    for (let t = 0; t < 40 && !fieldGoal; t++) {
+        runTick(fieldRole, field);
+        const square = engine.isSquare(field.map(function (c) {
+            return {name: c.name, x: c.pos.x, y: c.pos.y, room: c.pos.roomName};
+        }));
+        if (!square) fieldBroke = true;
+        const dirs = field.map(function (c) { return c._dir || 0; });
+        const used = {};
+        for (let i = 0; i < dirs.length; i++) if (dirs[i]) used[dirs[i]] = 1;
+        if (Object.keys(used).length > 1) fieldSplit = true;
+        const tired = field.some(function (c) { return c.fatigue > 0; });
+        if (!square && dirs.every(function (d) { return !d; }) && !tired) fieldFroze = true;
+        if (field.every(function (c) { return c.pos.roomName === 'W0N1' && c.pos.y <= 14; })) fieldGoal = true;
+    }
+    assert(!fieldBroke, 'open field stays a 2x2, ' + field.map(function (c) { return c.pos.x + ',' + c.pos.y; }).join(' '));
+    assert(!fieldSplit, 'open field uses one direction for the whole footprint');
+    assert(!fieldFroze, 'open field does not hold every body while unformed');
+    assert(fieldGoal, 'open field reaches the goal line as a 2x2');
+
+    boot(function (x, y) { return x === 22 && y === 18 ? 1 : 0; });
+    const wallSquad = [
+        make({name: 'W0', x: 21, y: 20, room: 'W0N1', leader: true, dest: 'W0N2'}),
+        make({name: 'W1', x: 22, y: 20, room: 'W0N1', dest: 'W0N2'}),
+        make({name: 'W2', x: 21, y: 21, room: 'W0N1', dest: 'W0N2'}),
+        make({name: 'W3', x: 22, y: 21, room: 'W0N1', dest: 'W0N2'}),
+    ];
+    const loneWallRole = {creep: wallSquad[0], squadForWave: function () { return wallSquad; }, isSquadCommitted: function () { return true; }};
+    let aroundBroke = false;
+    let aroundFiled = false;
+    for (let t = 0; t < 6; t++) {
+        runTick(loneWallRole, wallSquad);
+        if (!engine.isSquare(wallSquad.map(function (c) {
+            return {name: c.name, x: c.pos.x, y: c.pos.y, room: c.pos.roomName};
+        }))) aroundBroke = true;
+        if (wallSquad[0].memory.sq && wallSquad[0].memory.sq.shape === 'file') aroundFiled = true;
+    }
+    assert(!aroundBroke, 'a lone wall is walked around as a 2x2');
+    assert(!aroundFiled, 'a lone wall does not drop the squad into file');
+
+    boot(function (x, y) { return (y === 0 || y === 49) && (x < 24 || x > 25) ? 1 : 0; });
+    const pull = [
+        make({name: 'B0', x: 24, y: 22, room: 'W0N2', leader: true, dest: 'W0N2', retreating: true, colony: 'W0N1', misc: {stagingRoom: 'W0N1'}}),
+        make({name: 'B1', x: 25, y: 22, room: 'W0N2', dest: 'W0N2', retreating: true}),
+        make({name: 'B2', x: 24, y: 23, room: 'W0N2', dest: 'W0N2', retreating: true}),
+        make({name: 'B3', x: 25, y: 23, room: 'W0N2', dest: 'W0N2', retreating: true}),
+    ];
+    const pullRole = {
+        creep: pull[0], squadForWave: function () { return pull; }, isSquadCommitted: function () { return true; },
+        hostileTowersIn: function () { return [{pos: {x: 24, y: 10}}, {pos: {x: 23, y: 10}}, {pos: {x: 25, y: 10}}]; },
+        adjustedThreats: function () { return []; },
+    };
+    let pullLeft = false;
+    for (let t = 0; t < 20; t++) {
+        runTick(pullRole, pull);
+        if (pull.some(function (c) { return c.pos.roomName !== 'W0N2' || c.pos.y <= 0 || c.pos.y >= 49; })) pullLeft = true;
+    }
+    const pullSquare = engine.isSquare(pull.map(function (c) {
+        return {name: c.name, x: c.pos.x, y: c.pos.y, room: c.pos.roomName};
+    }));
+    const pullClear = pull.every(function (c) { return c.pos.y - 10 >= 20; });
+    assert(!pullLeft, 'an in-room pullback does not take the exit, ' + pull.map(function (c) {
+        return c.pos.roomName + ':' + c.pos.y;
+    }).join(' '));
+    assert(pullSquare && pullClear && pull.every(function (c) { return !c._dir; }),
+        'an in-room pullback holds on a safe 2x2, ' + pull.map(function (c) { return c.pos.x + ',' + c.pos.y; }).join(' '));
 
     boot(function (x, y) { return y === 15 && x !== 25 ? 1 : 0; });
     const choke = [

@@ -747,6 +747,35 @@ function assembleSquad(members, goal, costAt, saved) {
     };
 }
 
+// Next step of a 2×2 path. A lone blocked tile is walked around; the dir is
+// 0 only when no footprint step exists.
+function squareTravelDir(ax, ay, goal, costAt) {
+    const found = searchPath(
+        {x: ax, y: ay}, goal, costAt, SQUARE_MASK, goal.range || 0, 2000
+    );
+    if (found.path && found.path.length > 1) {
+        const dir = dirFromDelta(found.path[1].x - ax, found.path[1].y - ay);
+        if (squareCanAdvance({x: ax, y: ay}, dir, costAt)) return dir;
+    }
+    return squareStepToward(ax, ay, goal, costAt);
+}
+
+// The row or column directly in front of the footprint is under 2 tiles wide.
+function aheadNarrow(ax, ay, goal, costAt) {
+    if (!goal) return false;
+    const vertical = Math.abs(goal.y - ay) >= Math.abs(goal.x - ax);
+    if (vertical) {
+        const y = goal.y < ay ? ay - 1 : ay + 2;
+        if (y < 0 || y > 49) return false;
+        const run = openRun(costAt, y, true);
+        return run > 0 && run < 2;
+    }
+    const x = goal.x < ax ? ax - 1 : ax + 2;
+    if (x < 0 || x > 49) return false;
+    const run = openRun(costAt, x, false);
+    return run > 0 && run < 2;
+}
+
 // One 2×2 step that gets closer to the goal. 0 when the next footprint does not fit.
 function squareStepToward(ax, ay, goal, costAt) {
     if (!goal) return 0;
@@ -1079,7 +1108,53 @@ function safeAnchor(members, costAt, towers, threats) {
             }
         }
     }
+    if (best) return best;
+    // Nothing is clear. Park on the quietest in-room 2×2, never the exit row.
+    let bestDmg = 1e9;
+    for (let y = 2; y <= 46; y++) {
+        for (let x = 2; x <= 46; x++) {
+            if (!slotsOpen(x, y, costAt)) continue;
+            let dmg = 0;
+            for (let t = 0; t < tiles.length; t++) {
+                const tx = x + tiles[t][0];
+                const ty = y + tiles[t][1];
+                for (let i = 0; i < towerList.length; i++) {
+                    const dist = chebyshev(tx, ty, towerList[i].x, towerList[i].y);
+                    if (dist < 20) dmg += 20 - dist;
+                }
+                for (let i = 0; i < threatList.length; i++) {
+                    const reach = threatList[i].range > 0 ? threatList[i].range : 3;
+                    if (chebyshev(tx, ty, threatList[i].x, threatList[i].y) <= reach) dmg += 40;
+                }
+            }
+            const d = chebyshev(x, y, cx, cy);
+            if (dmg < bestDmg || (dmg === bestDmg && d < bestD)) {
+                bestDmg = dmg;
+                bestD = d;
+                best = {x: x, y: y};
+            }
+        }
+    }
     return best;
+}
+
+function squadInDanger(members, towers, threats, room) {
+    const list = members || [];
+    const towerList = towers || [];
+    const threatList = threats || [];
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m || (room && m.room !== room)) continue;
+        if (m.x <= 0 || m.y <= 0 || m.x >= 49 || m.y >= 49) continue;
+        for (let t = 0; t < towerList.length; t++) {
+            if (chebyshev(m.x, m.y, towerList[t].x, towerList[t].y) < 20) return true;
+        }
+        for (let t = 0; t < threatList.length; t++) {
+            const reach = threatList[t].range > 0 ? threatList[t].range : 3;
+            if (chebyshev(m.x, m.y, threatList[t].x, threatList[t].y) <= reach) return true;
+        }
+    }
+    return false;
 }
 
 // One formed 2×2 step: side-slip out of tower focus, else rotate the
@@ -2314,20 +2389,23 @@ function plan(input) {
             const d = chebyshev(sameRoom[i].x, sameRoom[i].y, goal.x, goal.y);
             if (d < nearest) nearest = d;
         }
-        const inRange = nearest <= (goal.range || 0);
-        // Stay a square while the next step fits. File only when it does not.
-        const together = !inRange ? squareStepToward(minX, minY, goal, costAt) : 0;
+        const inRange = (goal.range || 0) > 0
+            ? nearest <= goal.range
+            : chebyshev(minX, minY, goal.x, goal.y) === 0;
+        // One shared direction. File only when the way ahead is under 2 wide.
+        const together = !inRange ? squareTravelDir(minX, minY, goal, costAt) : 0;
         if (together) {
             for (let i = 0; i < sameRoom.length; i++) {
                 intents[sameRoom[i].name] = {dir: together, source: 'pack', action: 'square'};
             }
             source = 'pack';
             shape = 'pack';
-        } else if (inRange) {
+        } else if (inRange || !aheadNarrow(minX, minY, goal, costAt)) {
             for (let i = 0; i < sameRoom.length; i++) {
                 intents[sameRoom[i].name] = {dir: 0, source: 'hold', action: 'hold'};
             }
             source = 'hold';
+            shape = 'pack';
         } else {
             choke = true;
             shape = 'file';
@@ -2393,7 +2471,9 @@ function plan(input) {
             goal.range || 0, 2000
         );
         if (!fitted.incomplete) {
-            const inRange = nearest <= (goal.range || 0);
+            const inRange = (goal.range || 0) > 0
+                ? nearest <= goal.range
+                : chebyshev(minX, minY, goal.x, goal.y) === 0;
             const stay = goalRoom === here;
             const fits = squareCanAdvance({x: minX, y: minY}, fitted.dir, costAt);
             const together = !inRange && fits && (!stay || squareCanStep(sameRoom, fitted.dir, costAt, true)) ? fitted.dir : 0;
@@ -2856,6 +2936,15 @@ function run(role) {
             fatigue: m.fatigue, weapon: m.weapon, movePower: m.movePower, weight: m.weight,
         };
     });
+    const parked = !!(mem.sq && mem.sq.pullHold);
+    const danger = squadInDanger(members, towers, threats, creep.pos.roomName)
+        && members.every(function (m) {
+            return m.room === creep.pos.roomName && m.x > 0 && m.y > 0 && m.x < 49 && m.y < 49;
+        });
+    const stagingRoom = goalRoom;
+    // Damage inside the combat room parks on a safe 2×2. A retreat that is
+    // already clear of towers still takes the staging exit.
+    if (pullback && inDest && (danger || parked)) goalRoom = creep.pos.roomName;
     const decided = plan({
         members: plain,
         time: now,
@@ -2865,7 +2954,7 @@ function run(role) {
         latch: latch,
         dest: dest,
         goalRoom: goalRoom,
-        safeRoom: (retreating || latch || remnant) ? goalRoom : '',
+        safeRoom: (retreating || latch || remnant) && goalRoom !== (creep.pos && creep.pos.roomName) ? stagingRoom : '',
         goal: goal,
         costAt: costAt,
         costAtFar: costAtFar,
@@ -2885,6 +2974,10 @@ function run(role) {
             goal: goalRoom,
             squad: creep.id,
         });
+    }
+    if (decided.sq) {
+        if (pullback && inDest && (danger || parked)) decided.sq.pullHold = 1;
+        else if (!retreating) decided.sq.pullHold = undefined;
     }
     mem.sq = decided.sq;
     if (decided.phase === 'regroup' && decided.sq && decided.sq.squared && mem.retreating) {
