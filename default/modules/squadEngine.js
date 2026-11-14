@@ -123,14 +123,6 @@ function neighborRoom(room, dir) {
     return roomNameFrom(x, y);
 }
 
-function exitTile(dir) {
-    if (dir === 1) return {x: 25, y: 0};
-    if (dir === 5) return {x: 25, y: 49};
-    if (dir === 3) return {x: 49, y: 25};
-    if (dir === 7) return {x: 0, y: 25};
-    return null;
-}
-
 function maskFor(shape, facing) {
     if (shape === 'file') return FILE_MASK;
     return MASKS[facing] || MASKS[0];
@@ -347,7 +339,7 @@ function stepPhase(sq, facts, time) {
     } else if (latched) {
         // In the staging room the squad regroups, including while it is
         // still one tile off the door. Travel does not resume from here.
-        if (f.inSafe) {
+        if (f.inSafe && !f.split) {
             next = 'regroup';
             why = (f.safeDepth || 0) >= 2 && !f.onEdge ? 'staging' : 'inland';
         } else if (f.onEdge || f.split || f.nearExit) {
@@ -1072,6 +1064,29 @@ function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, cos
             };
         }
     }
+    if (here.length && arrived.length) {
+        const intents = Object.create(null);
+        for (let i = 0; i < members.length; i++) {
+            const m = members[i];
+            if (!m) continue;
+            if (m.room === toRoom) {
+                const depth = edgeDepth(m.x, m.y);
+                intents[m.name] = depth === 0
+                    ? {dir: dir, source: 'pack', action: 'inland'}
+                    : {dir: 0, source: 'hold', action: 'wait'};
+                continue;
+            }
+            intents[m.name] = {dir: dir, source: 'pack', action: 'cross'};
+        }
+        return {
+            intents: intents,
+            sub: 'cross',
+            along: along,
+            from: fromRoom,
+            to: toRoom,
+            dir: dir,
+        };
+    }
     return {
         intents: uniformDir(members, dir, 'cross'),
         sub: 'cross',
@@ -1105,36 +1120,6 @@ function toward(x, y, gx, gy, costAt, allowEdge) {
         return dir;
     }
     return 0;
-}
-
-// Arrival-room bodies step inland. Exit-tile bodies cross. The rest walk
-// to the shared exit. Nobody who is across walks back.
-function exitIntents(members, dir, arrival) {
-    const intents = Object.create(null);
-    const list = members || [];
-    const tile = exitTile(dir) || {x: 25, y: 0};
-    for (let i = 0; i < list.length; i++) {
-        const m = list[i];
-        if (!m || !m.name) continue;
-        if (arrival && m.room === arrival) {
-            const depth = edgeDepth(m.x, m.y);
-            intents[m.name] = {
-                dir: depth < 3 ? dir : 0,
-                source: depth < 3 ? 'exit' : 'hold',
-                action: depth < 3 ? 'inland' : 'hold',
-            };
-            continue;
-        }
-        const edge = (dir === 1 && m.y === 0) || (dir === 5 && m.y === 49)
-            || (dir === 3 && m.x === 49) || (dir === 7 && m.x === 0);
-        if (edge) {
-            intents[m.name] = {dir: dir, source: 'exit', action: 'cross'};
-            continue;
-        }
-        const step = toward(m.x, m.y, tile.x, tile.y, null, true);
-        intents[m.name] = {dir: step, source: 'exit', action: 'toExit'};
-    }
-    return intents;
 }
 
 function fileIntents(members, leader, goal, costAt) {
@@ -1286,7 +1271,7 @@ function plan(input) {
     if (goal && goal.x != null && !tileOpen(costAt, goal.x, goal.y) && !(goal.range > 0)) goal.range = 1;
     const giveUp = (sq.stall || 0) >= FAR_BLOCK_TICKS;
     let exitAlong = null;
-    if (!o.goal && hop && members.length === 4 && !o.retreating && !o.latch) {
+    if (!o.goal && hop && members.length === 4) {
         let prefer = 0;
         let n = 0;
         const horizontal = hop.dir === 1 || hop.dir === 5;
@@ -1398,7 +1383,7 @@ function plan(input) {
     if (sq.phase === 'reform' && reformAge >= REFORM_TICKS && !square) gaveUp = true;
     let cross = null;
     let narrow = false;
-    if (!o.retreating && !o.latch && !duo && members.length === 4) {
+    if (!duo && members.length === 4) {
         const latched = !giveUp && sq.cross && sq.cross.from && sq.cross.to && sq.cross.along != null;
         if (latched) {
             cross = scriptedCross(members, sq.cross.dir, sq.cross.along, sq.cross.from, sq.cross.to, costAt, sq.reform, o.costAtFar);
@@ -1415,7 +1400,6 @@ function plan(input) {
 
     const leaveDir = (function () {
         if (cross && cross.dir) return cross.dir;
-        if (o.retreating || o.latch) return 0;
         if (phase.phase === 'reform' || phase.phase === 'regroup' || phase.phase === 'engage') return 0;
         return hop ? hop.dir : 0;
     })();
@@ -1460,15 +1444,9 @@ function plan(input) {
             const m = members[i];
             if (!m || m.room === here) continue;
             const away = exitToward(m.room, goalRoom || here);
-            if (!away) {
-                intents[m.name] = {dir: 0, source: 'hold'};
-                continue;
-            }
-            const onDoor = (away.dir === 1 && m.y === 0) || (away.dir === 5 && m.y === 49)
-                || (away.dir === 3 && m.x === 49) || (away.dir === 7 && m.x === 0);
-            intents[m.name] = onDoor
-                ? {dir: away.dir, source: 'exit', action: 'cross'}
-                : {dir: toward(m.x, m.y, away.x, away.y, costAt, true), source: 'exit', action: 'toExit'};
+            intents[m.name] = away
+                ? {dir: away.dir, source: 'pack', action: 'cross'}
+                : {dir: 0, source: 'hold', action: 'hold'};
         }
         source = 'reform';
         if (phase.phase !== 'regroup' && (shallow || !square)) {
@@ -1479,12 +1457,6 @@ function plan(input) {
             }
             phase.phase = 'reform';
         }
-    } else if (phase.phase === 'exit-cross') {
-        const retreatDir = (o.retreating || o.latch) && o.dest && o.safeRoom ? exitToward(o.dest, o.safeRoom) : null;
-        const dir = (retreatDir && retreatDir.dir) || (hop && hop.dir) || o.exitDir || 0;
-        const arrival = (o.retreating || o.latch) ? o.safeRoom : (hop ? neighborRoom(here, hop.dir) : goalRoom);
-        intents = exitIntents(members, dir, arrival);
-        source = 'exit';
     } else if (phase.phase === 'assemble' && (!goalRoom || goalRoom === here)) {
         for (let i = 0; i < members.length; i++) {
             const m = members[i];
@@ -2011,7 +1983,6 @@ module.exports = {
     searchPath: searchPath,
     isSquare: isSquare,
     stepPhase: stepPhase,
-    exitIntents: exitIntents,
     plan: plan,
     openCost: openCost,
     run: run,
