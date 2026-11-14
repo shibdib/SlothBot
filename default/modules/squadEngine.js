@@ -343,12 +343,11 @@ function stepPhase(sq, facts, time) {
         next = 'assemble';
         why = 'form';
     } else if (latched) {
-        if (f.inSafe && (f.safeDepth || 0) >= 3 && !f.latch) {
-            next = 'travel';
-            why = 'latch-clear';
-        } else if (f.inSafe && (f.safeDepth || 0) >= 3) {
+        // In the staging room the squad regroups, including while it is
+        // still one tile off the door. Travel does not resume from here.
+        if (f.inSafe) {
             next = 'regroup';
-            why = 'staging';
+            why = (f.safeDepth || 0) >= 2 && !f.onEdge ? 'staging' : 'inland';
         } else if (f.onEdge || f.split || f.nearExit) {
             next = 'exit-cross';
             why = 'retreat-exit';
@@ -356,6 +355,12 @@ function stepPhase(sq, facts, time) {
             next = 'retreat';
             why = 'latched';
         }
+    } else if (prev === 'engage' && f.inDest && !f.onEdge && (f.edgeDepth || 0) >= 3) {
+        next = 'engage';
+        why = 'in-dest';
+    } else if (f.inDest && (f.onEdge || (f.edgeDepth || 0) < 3)) {
+        next = 'reform';
+        why = 'inland';
     } else if (f.anyInsideDest && f.anyOutsideDest) {
         next = 'exit-cross';
         why = 'door-hold';
@@ -421,6 +426,145 @@ function stepPhase(sq, facts, time) {
         changed: changed,
         from: prev,
     };
+}
+
+function outwardDir(x, y) {
+    if (y === 0) return 1;
+    if (y === 49) return 5;
+    if (x === 0) return 7;
+    if (x === 49) return 3;
+    return 0;
+}
+
+// Away from the nearest edge. 0 once the tile is 3 inland.
+function inlandDir(x, y) {
+    const top = y;
+    const bottom = 49 - y;
+    const left = x;
+    const right = 49 - x;
+    const nearest = Math.min(top, bottom, left, right);
+    if (nearest >= 3) return 0;
+    if (nearest === top) return 5;
+    if (nearest === bottom) return 1;
+    if (nearest === left) return 3;
+    return 7;
+}
+
+// A body that should remain in this room never finishes the tick on an
+// exit tile, and never steps back out through it.
+function forbidExitHold(intents, members, leaveDir) {
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m || !onEdge(m.x, m.y)) continue;
+        const out = outwardDir(m.x, m.y);
+        if (leaveDir && out === leaveDir) continue;
+        const inland = inlandDir(m.x, m.y);
+        const intent = intents[m.name] || {dir: 0, source: 'hold'};
+        const leaving = intent.dir && edgeExitStep(m.x, m.y, intent.dir);
+        if (!intent.dir || leaving) {
+            intents[m.name] = {dir: inland, source: 'exit', action: 'inland'};
+        }
+    }
+    return intents;
+}
+
+function landingFree(x, y, dir, self, occupied) {
+    if (!dir) return false;
+    const nx = x + DX[dir];
+    const ny = y + DY[dir];
+    if (nx < 0 || ny < 0 || nx > 49 || ny > 49) return false;
+    if (onEdge(nx, ny)) return false;
+    const who = occupied[nx + ',' + ny];
+    return !who || who === self;
+}
+
+// One step toward a slot. An occupied landing is skipped.
+function stepTowardSlot(m, slot, occupied, costAt) {
+    if (!slot || (m.x === slot.x && m.y === slot.y)) return 0;
+    const dx = Math.sign(slot.x - m.x);
+    const dy = Math.sign(slot.y - m.y);
+    const order = [
+        dirFromDelta(dx, dy),
+        dirFromDelta(dx, 0),
+        dirFromDelta(0, dy),
+        dirFromDelta(dy, -dx),
+        dirFromDelta(-dy, dx),
+    ];
+    for (let i = 0; i < order.length; i++) {
+        const dir = order[i];
+        if (!dir) continue;
+        const nx = m.x + DX[dir];
+        const ny = m.y + DY[dir];
+        if (nx < 0 || ny < 0 || nx > 49 || ny > 49) continue;
+        if (costAt && costAt(nx, ny) >= BLOCKED) continue;
+        if (onEdge(nx, ny) && edgeDepth(slot.x, slot.y) >= 2) continue;
+        if (!landingFree(m.x, m.y, dir, m.name, occupied)) continue;
+        if (chebyshev(nx, ny, slot.x, slot.y) >= chebyshev(m.x, m.y, slot.x, slot.y)) continue;
+        return dir;
+    }
+    return 0;
+}
+
+// Pull a loose group onto a 2×2 whose tiles are all at least minDepth inland.
+function squareInland(members, costAt, minDepth) {
+    const intents = Object.create(null);
+    const list = members || [];
+    const depth = minDepth > 0 ? minDepth : 3;
+    const lo = depth;
+    const hi = 49 - depth - 1;
+    let sx = 0;
+    let sy = 0;
+    for (let i = 0; i < list.length; i++) {
+        sx += list[i].x;
+        sy += list[i].y;
+    }
+    let ax = list.length ? Math.round(sx / list.length) : 25;
+    let ay = list.length ? Math.round(sy / list.length) : 25;
+    if (ax < lo) ax = lo;
+    if (ay < lo) ay = lo;
+    if (ax > hi) ax = hi;
+    if (ay > hi) ay = hi;
+    const slots = [
+        {x: ax, y: ay},
+        {x: ax + 1, y: ay},
+        {x: ax, y: ay + 1},
+        {x: ax + 1, y: ay + 1},
+    ];
+    const left = list.slice();
+    const assign = Object.create(null);
+    for (let s = 0; s < slots.length && left.length; s++) {
+        let best = 0;
+        let bd = 99;
+        for (let i = 1; i < left.length; i++) {
+            const d = chebyshev(left[i].x, left[i].y, slots[s].x, slots[s].y);
+            if (d < bd) {
+                bd = d;
+                best = i;
+            }
+        }
+        assign[left[best].name] = slots[s];
+        left.splice(best, 1);
+    }
+    const occupied = Object.create(null);
+    for (let i = 0; i < list.length; i++) occupied[list[i].x + ',' + list[i].y] = list[i].name;
+    const order = list.slice().sort(function (a, b) {
+        const as = assign[a.name];
+        const bs = assign[b.name];
+        const ad = as ? chebyshev(a.x, a.y, as.x, as.y) : 0;
+        const bd = bs ? chebyshev(b.x, b.y, bs.x, bs.y) : 0;
+        return ad - bd;
+    });
+    for (let i = 0; i < order.length; i++) {
+        const m = order[i];
+        const dir = stepTowardSlot(m, assign[m.name], occupied, costAt);
+        intents[m.name] = {dir: dir, source: dir ? 'reform' : 'hold', action: dir ? 'square' : 'hold'};
+        if (dir) {
+            delete occupied[m.x + ',' + m.y];
+            occupied[(m.x + DX[dir]) + ',' + (m.y + DY[dir])] = m.name;
+        }
+    }
+    return {intents: intents, anchor: {x: ax, y: ay}};
 }
 
 function toward(x, y, gx, gy, costAt, allowEdge) {
@@ -505,6 +649,8 @@ function fileIntents(members, leader, goal, costAt) {
         return chebyshev(a.x, a.y, leader.x, leader.y) - chebyshev(b.x, b.y, leader.x, leader.y);
     });
     for (let i = 0; i < rest.length; i++) order.push(rest[i]);
+    const occupied = Object.create(null);
+    for (let i = 0; i < order.length; i++) occupied[order[i].x + ',' + order[i].y] = order[i].name;
     for (let i = 1; i < order.length; i++) {
         const body = order[i];
         const ahead = order[i - 1];
@@ -517,14 +663,14 @@ function fileIntents(members, leader, goal, costAt) {
             continue;
         }
         const dist = chebyshev(body.x, body.y, ahead.x, ahead.y);
-        if (dist <= 1) {
-            intents[body.name] = {dir: 0, source: 'hold'};
-            continue;
+        let dir = 0;
+        if (dist > 1) dir = toward(body.x, body.y, ahead.x, ahead.y, costAt, false);
+        if (dir && !landingFree(body.x, body.y, dir, body.name, occupied)) dir = 0;
+        intents[body.name] = {dir: dir, source: dir ? 'file' : 'hold'};
+        if (dir) {
+            delete occupied[body.x + ',' + body.y];
+            occupied[(body.x + DX[dir]) + ',' + (body.y + DY[dir])] = body.name;
         }
-        intents[body.name] = {
-            dir: toward(body.x, body.y, ahead.x, ahead.y, costAt, false),
-            source: 'file',
-        };
     }
     // Bodies in another room still walk their own exit. The leader's
     // search does not cover them.
@@ -674,28 +820,47 @@ function plan(input) {
         return {phase: phase, intents: intents, sq: sq};
     }
 
-    if (phase.phase === 'exit-cross') {
+    const leaveDir = (function () {
+        if (o.retreating || o.latch) return 0;
+        if (phase.phase === 'reform' || phase.phase === 'regroup' || phase.phase === 'engage') return 0;
+        return hop ? hop.dir : 0;
+    })();
+    const shallow = minDepth < 3 || anyEdge;
+    const padOpen = !!(leader && footprintCost(leader.x, leader.y, MASKS[0], costAt) < BLOCKED);
+    const reformHere = !duo && sameRoom.length === 4 && !square
+        && (shallow || phase.phase === 'reform' || phase.phase === 'regroup' || (padOpen && phase.phase === 'travel'));
+
+    if (phase.phase === 'regroup' || phase.phase === 'reform' || reformHere) {
+        const squared = squareInland(sameRoom, costAt, phase.phase === 'regroup' ? 2 : 3);
+        intents = squared.intents;
+        for (let i = 0; i < members.length; i++) {
+            const m = members[i];
+            if (!m || m.room === here) continue;
+            const away = exitToward(m.room, goalRoom || here);
+            if (!away) {
+                intents[m.name] = {dir: 0, source: 'hold'};
+                continue;
+            }
+            const onDoor = (away.dir === 1 && m.y === 0) || (away.dir === 5 && m.y === 49)
+                || (away.dir === 3 && m.x === 49) || (away.dir === 7 && m.x === 0);
+            intents[m.name] = onDoor
+                ? {dir: away.dir, source: 'exit', action: 'cross'}
+                : {dir: toward(m.x, m.y, away.x, away.y, costAt, true), source: 'exit', action: 'toExit'};
+        }
+        source = 'reform';
+        if (phase.phase !== 'regroup' && (shallow || !square)) {
+            if (phase.phase !== 'reform') {
+                phase.from = phase.phase;
+                phase.changed = true;
+                phase.why = 'inland';
+            }
+            phase.phase = 'reform';
+        }
+    } else if (phase.phase === 'exit-cross') {
         const retreatDir = (o.retreating || o.latch) && o.dest && o.safeRoom ? exitToward(o.dest, o.safeRoom) : null;
         const dir = (retreatDir && retreatDir.dir) || (hop && hop.dir) || o.exitDir || 0;
         const arrival = (o.retreating || o.latch) ? o.safeRoom : (hop ? neighborRoom(here, hop.dir) : goalRoom);
         intents = exitIntents(members, dir, arrival);
-        source = 'exit';
-    } else if (phase.phase === 'regroup' || (phase.phase === 'reform' && minDepth < 3 && !split)) {
-        const dir = hop ? hop.dir : 0;
-        for (let i = 0; i < members.length; i++) {
-            const m = members[i];
-            if (!m) continue;
-            if (edgeDepth(m.x, m.y) < 3 && dir) {
-                intents[m.name] = {dir: dir, source: 'exit'};
-            } else if (phase.phase === 'reform' && !square) {
-                intents[m.name] = {
-                    dir: toward(m.x, m.y, leader.x, leader.y, costAt, false),
-                    source: 'file',
-                };
-            } else {
-                intents[m.name] = {dir: 0, source: 'hold'};
-            }
-        }
         source = 'exit';
     } else if (phase.phase === 'assemble' && (!goalRoom || goalRoom === here)) {
         for (let i = 0; i < members.length; i++) {
@@ -749,6 +914,15 @@ function plan(input) {
         }
     }
 
+    forbidExitHold(intents, members, leaveDir);
+    let squaredOff = !anyEdge;
+    for (let i = 0; i < sameRoom.length; i++) {
+        if (edgeDepth(sameRoom[i].x, sameRoom[i].y) < (phase.phase === 'regroup' ? 2 : 3)) squaredOff = false;
+    }
+    if (square && squaredOff && (phase.phase === 'reform' || phase.phase === 'regroup')) {
+        phase.why = phase.phase === 'regroup' ? 'staging' : phase.why;
+    }
+
     const fitting = !choke && shape === 'pack';
     const nextSq = {
         phase: phase.phase,
@@ -759,6 +933,7 @@ function plan(input) {
         fittingTicks: fitting ? (sq.fittingTicks || 0) + 1 : 0,
         crossSince: (split || anyEdge) ? (sq.crossSince != null ? sq.crossSince : time) : undefined,
         goalRoom: goalRoom || '',
+        squared: !!(square && squaredOff),
         changed: phase.changed || (sq.shape && sq.shape !== shape),
         from: phase.from,
     };
@@ -1010,6 +1185,11 @@ function run(role) {
         });
     }
     mem.sq = decided.sq;
+    if (decided.phase === 'regroup' && decided.sq && decided.sq.squared && mem.retreating) {
+        mem.retreating = undefined;
+        if (!mem.misc) mem.misc = {};
+        mem.misc.retreatOut = now - 40;
+    }
     creep.memory.squadMoveTick = now;
 
     let kite = 0;

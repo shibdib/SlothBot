@@ -203,7 +203,8 @@ function testRetreatLatch() {
         safeRoom: 'W0N1',
         costAt: engine.openCost(null),
     });
-    assert(planned.phase === 'exit-cross' || planned.phase === 'retreat', 'retreat stays on the way out, got ' + planned.phase);
+    assert(planned.phase === 'regroup' || planned.phase === 'exit-cross' || planned.phase === 'retreat',
+        'a body on the staging door regroups inland, got ' + planned.phase);
     assert(planned.intents.L && planned.intents.L.dir === 5, 'the staging door steps inland south, got ' + JSON.stringify(planned.intents.L));
     assert(planned.intents.L.dir !== 1, 'the body does not step back into the destination');
     const deep = engine.plan({
@@ -274,6 +275,146 @@ function testSingleIntent() {
     assert(keys.length === 4, 'each member is listed once, got ' + keys.length);
 }
 
+function testExitHoldForbidden() {
+    const members = [
+        {name: 'L', x: 25, y: 49, room: 'W0N2', leader: true},
+        {name: 'a', x: 25, y: 48, room: 'W0N2'},
+        {name: 'b', x: 25, y: 47, room: 'W0N2'},
+        {name: 'c', x: 25, y: 46, room: 'W0N2'},
+    ];
+    const planned = engine.plan({
+        members: members,
+        time: 4,
+        sq: {phase: 'exit-cross', since: 2, shape: 'file', why: 'crossing'},
+        committed: true,
+        dest: 'W0N4',
+        goalRoom: 'W0N4',
+        costAt: engine.openCost(null),
+        facing: 0,
+    });
+    const lead = planned.intents.L;
+    assert(lead && lead.dir && lead.dir !== 5, 'the arrival exit tile steps inland, got ' + JSON.stringify(lead));
+    const ly = 49 + [0, -1, -1, 0, 1, 1, 1, 0, -1][lead.dir];
+    assert(ly < 49 && ly >= 0, 'the landing is off the exit tile, y ' + ly);
+    const names = ['L', 'a', 'b', 'c'];
+    for (let i = 0; i < names.length; i++) {
+        const intent = planned.intents[names[i]];
+        const body = members[i];
+        if (!intent || !intent.dir) continue;
+        const nx = body.x + [0, 0, 1, 1, 1, 0, -1, -1, -1][intent.dir];
+        const ny = body.y + [0, -1, -1, 0, 1, 1, 1, 0, -1][intent.dir];
+        let blocked = false;
+        for (let j = 0; j < members.length; j++) {
+            if (members[j].name !== body.name && members[j].x === nx && members[j].y === ny) blocked = true;
+        }
+        assert(!blocked, names[i] + ' does not step onto a squadmate');
+    }
+}
+
+function testArrivalReform() {
+    let members = [
+        {name: 'L', x: 25, y: 49, room: 'W0N2', leader: true},
+        {name: 'a', x: 25, y: 48, room: 'W0N2'},
+        {name: 'b', x: 25, y: 47, room: 'W0N2'},
+        {name: 'c', x: 25, y: 46, room: 'W0N2'},
+    ];
+    let sq = {phase: 'exit-cross', since: 1, shape: 'file', why: 'crossing'};
+    const DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+    const DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+    for (let t = 2; t < 12; t++) {
+        const planned = engine.plan({
+            members: members,
+            time: t,
+            sq: sq,
+            committed: true,
+            dest: 'W0N4',
+            goalRoom: 'W0N4',
+            costAt: engine.openCost(null),
+            facing: 0,
+        });
+        sq = planned.sq;
+        for (let i = 0; i < members.length; i++) {
+            const intent = planned.intents[members[i].name];
+            if (!intent || !intent.dir) continue;
+            members[i].x += DX[intent.dir];
+            members[i].y += DY[intent.dir];
+        }
+    }
+    let maxY = 0;
+    for (let i = 0; i < members.length; i++) if (members[i].y > maxY) maxY = members[i].y;
+    assert(maxY <= 46, 'the arrival square is inland of the door, max y ' + maxY + ' ' + JSON.stringify(members));
+    assert(engine.isSquare(members), 'followers square around the anchor, not a column ' + JSON.stringify(members));
+    for (let i = 0; i < members.length; i++) {
+        assert(members[i].y !== 0 && members[i].y !== 49 && members[i].x !== 0 && members[i].x !== 49,
+            'nobody is left on an exit tile');
+    }
+}
+
+function testRetreatRegroup() {
+    const members = [
+        {name: 'A0', x: 25, y: 2, room: 'W0N1', leader: true},
+        {name: 'A1', x: 25, y: 1, room: 'W0N1'},
+        {name: 'A2', x: 24, y: 3, room: 'W0N1'},
+        {name: 'A3', x: 25, y: 3, room: 'W0N1'},
+    ];
+    const planned = engine.plan({
+        members: members,
+        time: 8,
+        sq: {phase: 'retreat', since: 1, shape: 'file', why: 'latched'},
+        committed: true,
+        retreating: true,
+        latch: true,
+        dest: 'W0N4',
+        goalRoom: 'W0N1',
+        safeRoom: 'W0N1',
+        costAt: engine.openCost(null),
+    });
+    assert(planned.phase === 'regroup', 'staging becomes regroup, got ' + planned.phase);
+    assert(planned.intents.A1 && planned.intents.A1.dir === 5, 'the body at y=1 steps inland, got ' + JSON.stringify(planned.intents.A1));
+    const a2 = planned.intents.A2 || {dir: 0};
+    if (a2.dir) {
+        const nx = 24 + [0, 0, 1, 1, 1, 0, -1, -1, -1][a2.dir];
+        const ny = 3 + [0, -1, -1, 0, 1, 1, 1, 0, -1][a2.dir];
+        const occupied = (nx === 25 && ny === 2) || (nx === 25 && ny === 1) || (nx === 25 && ny === 3);
+        assert(!occupied, 'a follower does not file onto an occupied tile, dir ' + a2.dir);
+    }
+    let sq = planned.sq;
+    const group = members.map(function (m) { return {name: m.name, x: m.x, y: m.y, room: m.room, leader: m.leader}; });
+    const DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+    const DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+    let phase = planned.phase;
+    for (let t = 9; t < 16; t++) {
+        const step = engine.plan({
+            members: group,
+            time: t,
+            sq: sq,
+            committed: true,
+            retreating: true,
+            latch: true,
+            dest: 'W0N4',
+            goalRoom: 'W0N1',
+            safeRoom: 'W0N1',
+            costAt: engine.openCost(null),
+        });
+        sq = step.sq;
+        phase = step.phase;
+        for (let i = 0; i < group.length; i++) {
+            const intent = step.intents[group[i].name];
+            if (!intent || !intent.dir) continue;
+            group[i].x += DX[intent.dir];
+            group[i].y += DY[intent.dir];
+        }
+    }
+    let minDepth = 99;
+    for (let i = 0; i < group.length; i++) {
+        const d = engine.edgeDepth(group[i].x, group[i].y);
+        if (d < minDepth) minDepth = d;
+    }
+    assert(phase === 'regroup', 'regroup stays latched, got ' + phase);
+    assert(minDepth >= 2, 'everyone is at least 2 inland, depth ' + minDepth + ' ' + JSON.stringify(group));
+    assert(engine.isSquare(group), 'the retreat squares up, ' + JSON.stringify(group));
+}
+
 function testExitRoute() {
     const hop = engine.exitToward('W0N1', 'W0N2');
     assert(hop && hop.dir === 1 && hop.y === 0, 'W0N1 to W0N2 is the north exit, got ' + JSON.stringify(hop));
@@ -291,6 +432,9 @@ testDoorDoesNotPark();
 testPhaseLatch();
 testRetreatLatch();
 testSingleIntent();
+testExitHoldForbidden();
+testArrivalReform();
+testRetreatRegroup();
 testExitRoute();
 
 if (failed) {
