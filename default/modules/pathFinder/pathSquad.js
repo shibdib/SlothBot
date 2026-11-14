@@ -937,8 +937,8 @@ Creep.prototype.shibSquadMovement = function (target, options = {}) {
     const goals = options.hopGoals && options.hopGoals.length
         ? options.hopGoals
         : {pos: searchTarget, range: options.range};
-    let result = require('pathMove').searchPath(origin, goals, Object.assign({maxOps}, searchOpts));
-    const detourSearch = (rooms, detourOps) => require('pathMove').searchPath(origin, goals, {
+    let result = PathFinder.search(origin, goals, Object.assign({maxOps}, searchOpts));
+    const detourSearch = (rooms, detourOps) => PathFinder.search(origin, goals, {
         maxOps: detourOps,
         maxRooms: rooms.length,
         heuristicWeight: 1,
@@ -949,7 +949,7 @@ Creep.prototype.shibSquadMovement = function (target, options = {}) {
     result = applySameRoomDetour(origin, searchTarget, result, options, detourSearch);
     if (result.incomplete && maxOps < MAZE_MAXOPS) {
         maxOps = MAZE_MAXOPS;
-        result = require('pathMove').searchPath(origin, goals, Object.assign({maxOps}, searchOpts));
+        result = PathFinder.search(origin, goals, Object.assign({maxOps}, searchOpts));
         options.maxOps = maxOps;
         result = applySameRoomDetour(origin, searchTarget, result, options, detourSearch);
     }
@@ -999,7 +999,7 @@ Creep.prototype.shibSquadKite = function (fleeRange = FLEE_RANGE, options = {}) 
         ? [currentRoom]
         : [currentRoom].concat(Object.values(Game.map.describeExits(currentRoom)));
 
-    const result = require('pathMove').searchPath(this.pos, fleeGoals, {
+    const result = PathFinder.search(this.pos, fleeGoals, {
         flee: true,
         maxRooms: allowedRooms.length * 1.5,
         roomCallback: roomName => {

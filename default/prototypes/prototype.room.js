@@ -1751,13 +1751,16 @@ function areExitsReachable(room) {
         }
         let pathsFound = false;
         for (let i = 0; i < samples.length; i++) {
-            const path = require('pathMove').searchPath(origin, {pos: samples[i], range: 0}, {
+            const path = PathFinder.search(origin, {pos: samples[i], range: 0}, {
                 maxOps: 2000,
                 maxRooms: 1,
                 plainCost: 1,
                 swampCost: 1,
                 roomCallback
             });
+            if (!global._cpuWatchHooks && typeof notePathFinderSearch === 'function') {
+                notePathFinderSearch(path, 0);
+            }
             if (!path.incomplete) {
                 pathsFound = true;
                 break;

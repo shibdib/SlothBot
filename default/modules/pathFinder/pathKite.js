@@ -38,7 +38,7 @@ Creep.prototype.shibKite = function (fleeRange = FLEE_RANGE) {
         ? [currentRoom]
         : [currentRoom].concat(Object.values(Game.map.describeExits(currentRoom)));
 
-    const result = require('pathMove').searchPath(this.pos, fleeGoals, {
+    const result = PathFinder.search(this.pos, fleeGoals, {
         flee: true,
         maxRooms: allowedRooms.length + 1,
         roomCallback: (roomName) => {
@@ -77,7 +77,7 @@ Creep.prototype.hide = function () {
         goals.push({pos: threats[i].pos, range: 5});
     }
 
-    const result = require('pathMove').searchPath(this.pos, goals, {
+    const result = PathFinder.search(this.pos, goals, {
         flee: true,
         maxRooms: 1,
         roomCallback: (roomName) => {
