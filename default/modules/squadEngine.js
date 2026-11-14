@@ -836,6 +836,30 @@ function stepTires(m, dir, costAt) {
     return terrainSwamp(costAt, nx, ny);
 }
 
+function swampCost(m, leader, costAt, costAtFrom) {
+    if (costAtFrom && leader && m && m.room !== leader.room) return costAtFrom;
+    return costAt;
+}
+
+// True when a body is on swamp now and was not on this tile last tick.
+// That is the tick fatigue can still read 0.
+function justReachedSwamp(members, posKey, leader, costAt, costAtFrom) {
+    if (!posKey) return false;
+    const have = Object.create(null);
+    const parts = String(posKey).split('|');
+    for (let i = 0; i < parts.length; i++) have[parts[i]] = 1;
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m) continue;
+        const cost = swampCost(m, leader, costAt, costAtFrom);
+        if (!terrainSwamp(cost, m.x, m.y)) continue;
+        const token = (m.name || i) + '@' + m.room + ':' + m.x + ',' + m.y;
+        if (!have[token]) return true;
+    }
+    return false;
+}
+
 function stepWouldTire(members, intents, leader, costAt, costAtFrom) {
     const list = members || [];
     for (let i = 0; i < list.length; i++) {
@@ -1813,7 +1837,9 @@ function plan(input) {
     for (let i = 0; i < members.length; i++) {
         if (members[i] && members[i].room === here) hereNow.push(members[i]);
     }
-    if (o.pullback && !split) {
+    // A safe tile inside the target room is only for engage / in-room
+    // pullback. A retreat whose goal is the staging room still takes the exit.
+    if (o.pullback && !split && goalRoom === here) {
         const anchor = safeAnchor(members, costAt, o.pullback.towers, o.pullback.threats);
         if (anchor) {
             goalRoom = here;
@@ -2132,7 +2158,8 @@ function plan(input) {
     // step, nobody moves — the front does not step inland alone. The roll
     // itself still starts. A blocked door still stalls.
     const lateSwamp = !!(cross && sq.rollSwamp && !cross.blocked);
-    const rollHold = lateSwamp || !!(cross && anyFatigue(members) && !cross.blocked);
+    const swampArrival = !!(cross && !cross.blocked && justReachedSwamp(members, sq.posKey, leader, costAt, o.costAtFrom));
+    const rollHold = lateSwamp || swampArrival || !!(cross && anyFatigue(members) && !cross.blocked);
     const fatigueWait = rollHold || !!(cross && cross.wait && !cross.blocked) || squareFatigued(sameRoom);
     if (rollHold) {
         for (let i = 0; i < members.length; i++) {
@@ -2142,6 +2169,30 @@ function plan(input) {
     } else if (squareFatigued(sameRoom)) {
         for (let i = 0; i < sameRoom.length; i++) {
             intents[sameRoom[i].name] = {dir: 0, source: 'hold', action: 'wait'};
+        }
+    }
+    // A member already in the destination holds on any tick a member still
+    // outside is not stepping. The plains side must not step inland first.
+    if (cross && cross.to && !cross.blocked) {
+        const outside = [];
+        const inside = [];
+        for (let i = 0; i < members.length; i++) {
+            const m = members[i];
+            if (!m) continue;
+            if (m.room === cross.to) inside.push(m);
+            else outside.push(m);
+        }
+        if (outside.length && inside.length) {
+            let outsideHeld = false;
+            for (let i = 0; i < outside.length; i++) {
+                const intent = intents[outside[i].name];
+                if (!intent || !intent.dir) outsideHeld = true;
+            }
+            if (outsideHeld) {
+                for (let i = 0; i < inside.length; i++) {
+                    intents[inside[i].name] = {dir: 0, source: 'hold', action: 'wait'};
+                }
+            }
         }
     }
     const inlandDepth = phase.phase === 'regroup' ? 2 : 3;

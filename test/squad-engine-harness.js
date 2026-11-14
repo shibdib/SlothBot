@@ -663,6 +663,31 @@ function applyNorth(members, intents, from, to) {
     }
 }
 
+// While someone outside the destination is not stepping, nobody already
+// inside may move. The plains side must not step inland first.
+function assertRollHold(members, intents, destRoom) {
+    const outside = [];
+    const inside = [];
+    for (let i = 0; i < members.length; i++) {
+        const m = members[i];
+        if (!m) continue;
+        if (m.room === destRoom) inside.push(m);
+        else outside.push(m);
+    }
+    if (!outside.length || !inside.length) return;
+    let held = false;
+    for (let i = 0; i < outside.length; i++) {
+        const intent = intents[outside[i].name];
+        if (!intent || !intent.dir) held = true;
+    }
+    if (!held) return;
+    for (let i = 0; i < inside.length; i++) {
+        const intent = intents[inside[i].name];
+        const dir = intent && intent.dir;
+        assert(!dir, inside[i].name + ' stepped inland while ' + outside[0].name + ' has not landed, dir ' + dir);
+    }
+}
+
 function testLeaveEdgeNotInland() {
     const members = [
         {name: 'A0', x: 23, y: 2, room: 'W0N1', leader: true},
@@ -723,6 +748,7 @@ function testWideCrossSequence() {
             facing: 0,
         });
         sq = planned.sq;
+        assertRollHold(members, planned.intents, 'W0N2');
         assert(planned.phase === 'exit-cross', 'tick ' + t + ' stays in the cross, got ' + planned.phase + ' ' + planned.why);
         for (let i = 0; i < members.length; i++) {
             const intent = planned.intents[members[i].name];
@@ -775,6 +801,7 @@ function testDoorCross() {
             facing: 0,
         });
         sq = planned.sq;
+        assertRollHold(members, planned.intents, 'W0N2');
         const rooms = {};
         for (let i = 0; i < members.length; i++) rooms[members[i].room] = 1;
         const split = Object.keys(rooms).length > 1;
@@ -1297,6 +1324,7 @@ function testRollFatigueHold() {
             dest: 'W0N2', goalRoom: 'W0N2', costAt: cost, facing: 0,
         });
         sq = planned.sq;
+        assertRollHold(members, planned.intents, 'W0N2');
         const dirs = dirsOf(planned, names);
         assert(dirs[0] === 0 && dirs[1] === 0 && dirs[2] === 0 && dirs[3] === 0,
             'tick ' + t + ' the fresh bodies wait with the tired one, got ' + dirs.join(','));
@@ -1429,6 +1457,7 @@ function testLateSwampHold() {
         members: members, time: 2, sq: sq, committed: true,
         dest: 'W0N2', goalRoom: 'W0N2', costAt: cost, facing: 0,
     });
+    assertRollHold(members, late.intents, 'W0N2');
     const lateDirs = dirsOf(late, names);
     assert(lateDirs[0] === 0 && lateDirs[1] === 0 && lateDirs[2] === 0 && lateDirs[3] === 0,
         'the tick before swamp fatigue is visible, nobody steps inland, got ' + lateDirs.join(','));
@@ -1549,22 +1578,21 @@ function testInRoomPullback() {
         pullback: {towers: [{x: 40, y: 25}], threats: []},
     });
     const dir = stayed.intents.A0 && stayed.intents.A0.dir;
-    assert(stayed.goal && stayed.goal.x < 20 && stayed.goal.y < 40,
-        'the retreat goal stays inside the room, ' + JSON.stringify(stayed.goal));
-    assert(dir === 7 || dir === 8, 'the square steps away from the tower, not out the exit, dir ' + dir);
-    assert(stayed.phase !== 'exit-cross', 'local fire does not start an exit cross, got ' + stayed.phase);
-    const leaving = engine.plan({
+    assert(stayed.goal && stayed.goal.y >= 45,
+        'a retreat home aims at the staging exit, not a safe tile in the target, ' + JSON.stringify(stayed.goal));
+    assert(dir === 4 || dir === 5 || dir === 6, 'the retreat steps toward the staging exit, dir ' + dir);
+    const here = engine.plan({
         members: members, time: 4,
-        sq: {phase: 'retreat', since: 1, shape: 'pack', why: 'latched'},
-        committed: true, retreating: true, latch: true,
-        dest: 'W0N2', goalRoom: 'W0N1', safeRoom: 'W0N1',
+        sq: {phase: 'engage', since: 1, shape: 'pack', why: 'in-dest'},
+        committed: true, retreating: false,
+        dest: 'W0N2', goalRoom: 'W0N2',
         costAt: engine.openCost(null), facing: 0,
-        pullback: {towers: [{x: 40, y: 25}], threats: [], critical: true},
+        pullback: {towers: [{x: 40, y: 25}], threats: []},
     });
-    const out = leaving.intents.A0 && leaving.intents.A0.dir;
-    assert(leaving.goal && leaving.goal.x < 20,
-        'low hits still use an in-room tile when one exists, ' + JSON.stringify(leaving.goal));
-    assert(out === 7 || out === 8, 'low hits step away from the tower, dir ' + out);
+    const inDir = here.intents.A0 && here.intents.A0.dir;
+    assert(here.goal && here.goal.x < 20 && here.goal.y < 40,
+        'while the goal is still this room, the safe tile wins, ' + JSON.stringify(here.goal));
+    assert(inDir === 7 || inDir === 8, 'in-room pullback steps away from the tower, dir ' + inDir);
     const boxed = engine.plan({
         members: members, time: 5,
         sq: {phase: 'retreat', since: 1, shape: 'pack', why: 'latched'},
@@ -1720,23 +1748,50 @@ function testRunLayouts() {
     assert(defend.every(function (c) { return c.pos.roomName === 'W0N2'; }), 'a side-slip stays in the room');
 
     boot(function () { return 0; });
-    const low = [
-        make({name: 'P0', x: 20, y: 25, room: 'W0N2', leader: true, dest: 'W0N2', retreating: true, hits: 40, colony: 'W0N1', misc: {stagingRoom: 'W0N1'}}),
-        make({name: 'P1', x: 21, y: 25, room: 'W0N2', dest: 'W0N2', hits: 40}),
-        make({name: 'P2', x: 20, y: 26, room: 'W0N2', dest: 'W0N2', hits: 40}),
-        make({name: 'P3', x: 21, y: 26, room: 'W0N2', dest: 'W0N2', hits: 40}),
+    const home = [
+        make({name: 'P0', x: 24, y: 46, room: 'W0N2', leader: true, dest: 'W0N2', retreating: true, colony: 'W0N1', misc: {stagingRoom: 'W0N1'}}),
+        make({name: 'P1', x: 25, y: 46, room: 'W0N2', dest: 'W0N2'}),
+        make({name: 'P2', x: 24, y: 47, room: 'W0N2', dest: 'W0N2'}),
+        make({name: 'P3', x: 25, y: 47, room: 'W0N2', dest: 'W0N2'}),
     ];
-    const pullRole = {
-        creep: low[0],
-        squadForWave: function () { return low; },
+    const homeRole = {
+        creep: home[0],
+        squadForWave: function () { return home; },
         isSquadCommitted: function () { return true; },
-        hostileTowersIn: function () { return [{pos: {x: 40, y: 25}}]; },
+        hostileTowersIn: function () { return [{pos: {x: 25, y: 10}}]; },
         adjustedThreats: function () { return []; },
     };
-    for (let t = 0; t < 6; t++) runTick(pullRole, low);
-    assert(low.every(function (c) { return c.pos.roomName === 'W0N2' && c.pos.y < 40; }),
-        '4% hits stay on an in-room tile instead of the door, ' + low.map(function (c) { return c.pos.x + ',' + c.pos.y; }).join(' '));
-    assert(low.every(function (c) { return c.pos.x <= 21; }), 'the square steps away from the east tower');
+    let entered = false;
+    let homeHeld = 0;
+    for (let t = 0; t < 12; t++) {
+        let dirs = 0;
+        runTick(homeRole, home);
+        for (let i = 0; i < home.length; i++) if (home[i]._dir) dirs++;
+        if (!dirs && home[0].pos.roomName === 'W0N2') homeHeld++;
+        if (home.every(function (c) { return c.pos.roomName === 'W0N1'; })) entered = true;
+    }
+    assert(entered, 'a formed retreat enters the staging room, ' + home.map(function (c) { return c.pos.roomName + ':' + c.pos.y; }).join(' '));
+    assert(homeHeld < 5, 'an already-safe square does not hold in the target room, held ' + homeHeld);
+
+    boot(function (x, y) {
+        if ((y === 49 || y === 0) && (x < 24 || x > 26)) return 1;
+        return 0;
+    });
+    const loose = [
+        make({name: 'U0', x: 23, y: 40, room: 'W0N2', leader: true, dest: 'W0N2', retreating: true, colony: 'W0N1', misc: {stagingRoom: 'W0N1'}}),
+        make({name: 'U1', x: 30, y: 36, room: 'W0N2', dest: 'W0N2'}),
+        make({name: 'U2', x: 22, y: 44, room: 'W0N2', dest: 'W0N2'}),
+        make({name: 'U3', x: 27, y: 33, room: 'W0N2', dest: 'W0N2'}),
+    ];
+    const looseRole = {creep: loose[0], squadForWave: function () { return loose; }, isSquadCommitted: function () { return true; }};
+    let looseIn = false;
+    for (let t = 0; t < 40 && !looseIn; t++) {
+        runTick(looseRole, loose);
+        looseIn = loose.every(function (c) { return c.pos.roomName === 'W0N1'; });
+    }
+    assert(looseIn, 'an unformed retreat packs and enters staging, ' + loose.map(function (c) {
+        return c.pos.roomName + ':' + c.pos.x + ',' + c.pos.y;
+    }).join(' '));
 
     boot(function (x, y) { return y === 15 && x !== 25 ? 1 : 0; });
     const choke = [
