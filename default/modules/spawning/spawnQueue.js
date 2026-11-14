@@ -310,7 +310,20 @@ function freezeWaitForWaveBody(cacheKey, body, neededBoosts) {
     if (neededBoosts) raw.waveNeededBoosts = Object.assign({}, neededBoosts);
 }
 
+function siegeOutranksEconomy(item) {
+    if (!item) return false;
+    const op = item.operation;
+    if (op !== 'roomDenial' && op !== 'stronghold') return false;
+    if (item.role !== 'longbow' && item.role !== 'longbowSquad') return false;
+    const hold = typeof Memory !== 'undefined' && Memory._boostHold;
+    return !!(hold && hold.dest && hold.dest === item.destination);
+}
+
 function computeSortPriority(item, room) {
+    // A held siege was multiplied by 6 whenever the room was below energy
+    // state 2, so wallers, shuttles, and remotes took every spawn. 1.4 is
+    // ahead of a shuttle (1.5), lab tech and hauler (2), wallers, and remotes.
+    if (siegeOutranksEconomy(item)) return 1.4;
     let sortPriority = item.priority;
     if (roomInSpawnRecovery(room) && !item.operation && item.role === 'shuttle'
         && sortPriority < PRIORITIES.hauler) {
@@ -644,6 +657,8 @@ function pruneQueueCache() {
 module.exports = {
     queueCacheKey,
     queueCreepIfNeeded,
+    computeSortPriority,
+    siegeOutranksEconomy,
     queueCreep,
     clearRoomRoleQueue,
     clearOpQueueRole,

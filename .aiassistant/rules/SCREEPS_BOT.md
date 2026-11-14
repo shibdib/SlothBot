@@ -1575,12 +1575,11 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   closer to the target, is dropped. `Memory._spawnWhy` records why a
   queued siege body did not spawn.   Boost stock reads `room.store` when
   storage and the terminal do not show the mineral.
-- **2026-11-14** — A committed quad at home paths to the route exit
-  toward its target, not to 25,25 of the destination. The file-through
-  also starts when a body is one tile off that door, including y=1.
-  A ranged wait=1 wave stamps `Memory._spawnWhy` when it is queued,
-  skipped, or blocked. The 5-tick spawn throttle still applies to a
-  solo; it is not a forming wave.
+- **2026-11-14** — A committed quad at home paths to the neighbor
+  that is closer to the target. A route that walks around tower rooms
+  was the west exit. A body on that side edge steps back inside.
+  A siege with a boost hold sorts ahead of shuttles, wallers, and
+  remotes, and other spawns do not spend the energy it needs.
 
 ---
 

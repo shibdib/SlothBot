@@ -12,7 +12,7 @@ const remoteMining = require('remoteMining');
 const {
     getQueue, generateCreepName, queueCacheKey,
     isWaitForLongbowWave, pickActiveWave, waveSpawnDemand, maxMilitaryReserve,
-    clearQueueEntry,
+    clearQueueEntry, siegeOutranksEconomy,
 } = require('spawnQueue');
 
 
@@ -360,6 +360,15 @@ function pickQueueItem(queue, energyLeft, energyCapacity, opts) {
     const {only, excludeKey, spawned, fallbackRoles} = opts;
     let waitingOnEnergy = false;
     let holdForEnergy = false;
+    let queueSiegeNeed = 0;
+    if (typeof global.UNIT_COST === 'function') {
+        for (let i = 0; i < queue.length; i++) {
+            const item = queue[i];
+            if (!siegeOutranksEconomy(item) || !item.body) continue;
+            const cost = global.UNIT_COST(item.body);
+            if (cost > queueSiegeNeed && cost <= energyCapacity) queueSiegeNeed = cost;
+        }
+    }
     for (let i = 0; i < queue.length; i++) {
         const item = queue[i];
         if (!item || !item.role || !item.body || !item.body.length) continue;
@@ -382,7 +391,18 @@ function pickQueueItem(queue, energyLeft, energyCapacity, opts) {
         const cost = global.UNIT_COST(item.body);
         if (cost > energyCapacity) continue;
         if (opts.skip && opts.skip(item)) continue;
+        if (queueSiegeNeed && !siegeOutranksEconomy(item)
+            && item.role !== 'stationaryHarvester' && item.role !== 'hauler'
+            && energyLeft - cost < queueSiegeNeed) {
+            continue;
+        }
         if (cost > energyLeft) {
+            if (siegeOutranksEconomy(item)) {
+                noteBuild(item, 'energy short ' + cost + '/' + energyLeft);
+                holdForEnergy = true;
+                waitingOnEnergy = true;
+                continue;
+            }
             if (only && !fallbackRoles) {
                 waitingOnEnergy = true;
                 break;

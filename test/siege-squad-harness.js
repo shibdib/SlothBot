@@ -177,8 +177,34 @@ testLoadout();
 testMoveSizing();
 testPairing();
 testWiring();
+function testSiegeSort() {
+    global.Memory = {_boostHold: {dest: 'W0N4', room: 'W0N1', tick: 1, need: {XKHO2: 250}}};
+    global.PRIORITIES = {hauler: 2, priority: 4, drone: 3};
+    const room = {};
+    const siege = {role: 'longbow', operation: 'roomDenial', destination: 'W0N4', priority: 4, military: true};
+    const waller = {role: 'waller', priority: 4};
+    const shuttle = {role: 'shuttle', priority: 2};
+    const remote = {role: 'remoteHarvester', priority: 4};
+    const q = queueModule();
+    const siegeRank = q.computeSortPriority(siege, room);
+    assert(siegeRank < q.computeSortPriority(waller, room), 'a held siege outranks a waller, got ' + siegeRank);
+    assert(siegeRank < q.computeSortPriority(shuttle, room), 'a held siege outranks a shuttle, got ' + siegeRank);
+    assert(siegeRank < q.computeSortPriority(remote, room), 'a held siege outranks a remote, got ' + siegeRank);
+}
+
+let queueExports = null;
+function queueModule() {
+    if (!queueExports) {
+        const Module = require('module');
+        const root = path.join(__dirname, '..');
+        queueExports = require(path.join(root, 'default/modules/spawning/spawnQueue.js'));
+    }
+    return queueExports;
+}
+
 testSoloRangedQueues();
 testQuadCross();
+testSiegeSort();
 
 if (failed) {
     console.error(failed + ' failed');

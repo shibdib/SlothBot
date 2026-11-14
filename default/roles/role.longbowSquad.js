@@ -689,6 +689,7 @@ class RoleLongbowSquad {
             this.holdForWave(creep);
             return;
         }
+        if (this.steerOffSideEdge(creep)) return;
         if (this.holdForWave(creep)) return;
         if (this.crossAsPair(creep)) return;
         if (this.fileQuad(creep)) return;
@@ -780,6 +781,7 @@ class RoleLongbowSquad {
         if (this.creep.memory.destination !== leader.memory.destination) {
             this.creep.memory.destination = leader.memory.destination;
         }
+        if (this.steerOffSideEdge(this.creep)) return;
 
         // Ensure we're in leader's squad list — only validates once per (leader, follower)
         // pair, so the per-tick includes/push goes away after the first success. Re-runs
@@ -1007,6 +1009,18 @@ class RoleLongbowSquad {
         // Never forceSolo into dest. That path is 1-at-a-time entry
         // (leader hops, each follower independently chases).
         const dest = this.creep.memory.destination;
+        // findRoute walks around tower rooms, so the "route exit" from W0N1
+        // was the west edge. The forward exit is the neighbor that is closer
+        // to the target. A committed quad at home uses that tile, including
+        // when it is still counted as a snake.
+        if (this.isSquadCommitted(this.creep) && this.inHomeColony(this.creep)
+            && dest && target && target.roomName && target.roomName !== this.creep.room.name) {
+            const tile = this.routeExitTile(this.creep);
+            if (tile) {
+                target = tile;
+                options = Object.assign({}, options, {range: 0});
+            }
+        }
         // Duos snake; forceSolo into dest is 1-at-a-time. Packed quads walk
         // dest the same way they walk any other room.
         if (this.snakesFormation(this.creep) && dest && target && target.roomName === dest && this.creep.room.name !== dest
@@ -1047,10 +1061,6 @@ class RoleLongbowSquad {
         // and pack in the first room after home. Dest-adjacent home still hops packed.
         const destAdj = !!(dest && exitDirectionTo(this.creep.room.name, dest));
         if (this.inHomeColony(this.creep) && !destAdj) {
-            if (this.isSquadCommitted(this.creep) && this.isQuad(this.creep) && dest) {
-                const tile = this.routeExitTile(this.creep);
-                if (tile) return this.creep.shibMove(tile, {range: 0, forceSolo: true});
-            }
             if (inRange) return false;
             return this.creep.shibMove(target, soloOpts);
         }
@@ -3618,14 +3628,26 @@ class RoleLongbowSquad {
         return true;
     }
 
+    forwardNeighbor(roomName, dest) {
+        if (!roomName || !dest || roomName === dest || !Game.map || !Game.map.describeExits) return null;
+        const exits = Game.map.describeExits(roomName) || {};
+        let best = null;
+        let bestD = Game.map.getRoomLinearDistance(roomName, dest);
+        for (const key in exits) {
+            const name = exits[key];
+            const d = Game.map.getRoomLinearDistance(name, dest);
+            if (d < bestD) {
+                bestD = d;
+                best = name;
+            }
+        }
+        return best;
+    }
+
     routeExitTile(creep) {
         const dest = creep.memory && creep.memory.destination;
         if (!dest || !creep.room || creep.room.name === dest) return null;
-        let next = null;
-        try {
-            const route = require('pathRoute').findRoute(creep.room.name, dest, {useCache: true});
-            if (route && route.length) next = route[0] === creep.room.name ? route[1] : route[0];
-        } catch (e) { next = null; }
+        const next = this.forwardNeighbor(creep.room.name, dest);
         if (!next) return null;
         const hop = require('pathRoute').exitHopTarget(creep.room.name, next, creep.pos, dest);
         return hop && hop.pos;
@@ -3633,17 +3655,32 @@ class RoleLongbowSquad {
 
     oneOffForward(pos, dest) {
         if (!pos || !dest || this.edgeDepth(pos) > 1) return false;
-        let next = null;
-        try {
-            const route = require('pathRoute').findRoute(pos.roomName, dest, {useCache: true});
-            if (route && route.length) next = route[0] === pos.roomName ? route[1] : route[0];
-        } catch (e) { next = null; }
+        const next = this.forwardNeighbor(pos.roomName, dest);
         const dir = next && exitDirectionTo(pos.roomName, next);
         if (dir === TOP) return pos.y <= 1;
         if (dir === BOTTOM) return pos.y >= 48;
         if (dir === LEFT) return pos.x <= 1;
         if (dir === RIGHT) return pos.x >= 48;
         return false;
+    }
+
+    // A committed or forming body on the west wall is not on the way north.
+    // The move that put it there was a path to 25,25, or a route that stepped
+    // around the corridor. Step back inside and drop that path.
+    steerOffSideEdge(creep) {
+        if (!creep || !creep.pos || !this.inHomeColony(creep)) return false;
+        const dest = creep.memory && creep.memory.destination;
+        if (!dest || creep.pos.roomName === dest) return false;
+        if (this.edgeDepth(creep.pos) > 1) return false;
+        if (this.oneOffForward(creep.pos, dest)) return false;
+        const next = this.forwardNeighbor(creep.pos.roomName, dest);
+        const dir = next && exitDirectionTo(creep.pos.roomName, next);
+        if (dir && this.posFacesDest(creep.pos, next)) return false;
+        const inland = this.inlandDir(creep.pos);
+        if (!inland) return false;
+        if (creep.clearShibMove) creep.clearShibMove();
+        if (!creep.fatigue) creep.move(inland);
+        return true;
     }
 
     // An exit tile with no creep on it, nearest to this body. The last
