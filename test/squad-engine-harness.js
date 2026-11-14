@@ -673,6 +673,96 @@ function testBlockedTile() {
     assert(cleared > 0, 'the square goes north of the wall, ' + trace.join(' '));
 }
 
+function offDoorSquad(stats) {
+    const extra = stats || {};
+    return [
+        {name: 'F0', x: 24, y: 1, room: 'W0N1', leader: true, movePower: extra.movePower, weight: extra.weight, fatigue: extra.fatigue || 0},
+        {name: 'F1', x: 25, y: 1, room: 'W0N1', movePower: extra.movePower, weight: extra.weight, fatigue: extra.fatigue || 0},
+        {name: 'B0', x: 24, y: 2, room: 'W0N1', movePower: extra.movePower, weight: extra.weight, fatigue: extra.fatigue || 0},
+        {name: 'B1', x: 25, y: 2, room: 'W0N1', movePower: extra.movePower, weight: extra.weight, fatigue: extra.fatigue || 0},
+    ];
+}
+
+function swampCost(x, y) {
+    if (x < 0 || y < 0 || x > 49 || y > 49) return 255;
+    if (y === 1 && (x === 24 || x === 25)) return 5;
+    return 1;
+}
+
+// A full-MOVE body adds no fatigue, so a swamp tile behind the exit still rolls.
+// A heavy body would still be tired next tick, so the square waits.
+function testSwampRoll() {
+    const light = engine.plan({
+        members: offDoorSquad({movePower: 10, weight: 0}),
+        time: 1,
+        sq: {phase: 'travel', since: 1, shape: 'pack', why: 'route'},
+        committed: true,
+        dest: 'W0N2',
+        goalRoom: 'W0N2',
+        costAt: swampCost,
+        facing: 0,
+    });
+    assert(light.why === 'cross' && light.intents.B0.dir === 1, 'a full-MOVE squad rolls across swamp, got ' + JSON.stringify(light.intents.B0) + ' ' + light.why);
+    const heavy = engine.plan({
+        members: offDoorSquad({movePower: 40, weight: 40}),
+        time: 1,
+        sq: {phase: 'travel', since: 1, shape: 'pack', why: 'route'},
+        committed: true,
+        dest: 'W0N2',
+        goalRoom: 'W0N2',
+        costAt: swampCost,
+        facing: 0,
+    });
+    assert(heavy.intents.F0.dir === 0 && heavy.intents.B0.dir === 0, 'a heavy body waits off the exit instead of rolling partway, got ' + JSON.stringify(heavy.intents.B0));
+    const tired = engine.plan({
+        members: offDoorSquad({fatigue: 4}),
+        time: 1,
+        sq: {phase: 'travel', since: 1, shape: 'pack', why: 'route'},
+        committed: true,
+        dest: 'W0N2',
+        goalRoom: 'W0N2',
+        costAt: engine.openCost(null),
+        facing: 0,
+    });
+    assert(tired.intents.F0.dir === 0, 'the square waits until fatigue is 0, got ' + JSON.stringify(tired.intents.F0));
+}
+
+// The inland row across this door stays blocked. After 10 ticks the squad
+// leaves that pair instead of waiting.
+function testFarBlockReroute() {
+    const far = function (x, y) {
+        if (y === 48 && (x === 24 || x === 25)) return 255;
+        return 1;
+    };
+    let sq = {
+        phase: 'exit-cross', since: 1, shape: 'pack', why: 'align',
+        cross: {dir: 1, along: 24, from: 'W0N1', to: 'W0N2'},
+        crossAlong: 24,
+    };
+    let left = false;
+    for (let t = 1; t <= 12; t++) {
+        const planned = engine.plan({
+            members: offDoorSquad(),
+            time: t,
+            sq: sq,
+            committed: true,
+            dest: 'W0N2',
+            goalRoom: 'W0N2',
+            costAt: engine.openCost(null),
+            costAtFar: far,
+            facing: 0,
+        });
+        sq = planned.sq;
+        const along = sq.cross && sq.cross.along;
+        const filing = planned.shape === 'file' || planned.why === 'choke';
+        if (filing || (along != null && along !== 24)) left = true;
+        if (t <= 10) {
+            assert(!filing && (along == null || along === 24), 'tick ' + t + ' still waits on the blocked door, ' + planned.phase + ' ' + planned.why + ' along ' + along);
+        }
+    }
+    assert(left, 'after 10 blocked ticks the squad picks another exit or files, along ' + (sq.cross && sq.cross.along));
+}
+
 function testNarrowExitFiles() {
     const blocks = [];
     for (let x = 0; x < 50; x++) {
@@ -862,6 +952,8 @@ testLeaveEdgeNotInland();
 testWideCrossSequence();
 testDoorCross();
 testBlockedTile();
+testSwampRoll();
+testFarBlockReroute();
 testNarrowExitFiles();
 testDiagonalWideDoor();
 testPermutedSquare();

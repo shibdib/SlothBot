@@ -22,8 +22,10 @@ const MASKS = {
 const FILE_MASK = [[0, 0]];
 
 const PLAIN = 1;
+const ROAD = 3;
 const SWAMP = 5;
 const BLOCKED = 255;
+const FAR_BLOCK_TICKS = 10;
 const STRAGGLER_TICKS = 40;
 const REFORM_TICKS = 15;
 const LATCH_TICKS = 2;
@@ -736,14 +738,6 @@ function tileOpen(costAt, x, y) {
     return costAt(x, y) < BLOCKED;
 }
 
-// A plain step can be repeated. Swamp and blockers cannot: T3 move clears
-// one plain step per tick, and a creep left on the arrival edge bounces.
-function canChain(costAt, x, y) {
-    if (!costAt) return true;
-    if (!tileOpen(costAt, x, y)) return false;
-    return costAt(x, y) < SWAMP;
-}
-
 function farInland(dir, along, depth) {
     const t = rankTile(dir, along);
     if (!t) return null;
@@ -754,32 +748,68 @@ function farInland(dir, along, depth) {
     return null;
 }
 
+// Engine terrain rates. Edge entry adds none. Road beats swamp and plain.
+function terrainRate(costAt, x, y) {
+    if (!costAt) return 2;
+    if (!tileOpen(costAt, x, y)) return -1;
+    const cost = costAt(x, y);
+    if (cost >= SWAMP) return 10;
+    if (cost === ROAD) return 1;
+    return 2;
+}
+
 function pairFits(costAt, dir, along, costAtFar) {
     const a = rankTile(dir, along);
     const b = rankTile(dir, along + 1);
     if (!a || !b) return false;
     if (!tileOpen(costAt, a.ex, a.ey) || !tileOpen(costAt, b.ex, b.ey)) return false;
-    if (!canChain(costAt, a.bx, a.by) || !canChain(costAt, b.bx, b.by)) return false;
+    if (!tileOpen(costAt, a.bx, a.by) || !tileOpen(costAt, b.bx, b.by)) return false;
     if (!costAtFar) return true;
     if (!tileOpen(costAtFar, a.fx, a.fy) || !tileOpen(costAtFar, b.fx, b.fy)) return false;
-    for (let depth = 1; depth <= 2; depth++) {
-        const left = farInland(dir, along, depth);
-        const right = farInland(dir, along + 1, depth);
-        if (!left || !right) return false;
-        if (!canChain(costAtFar, left.x, left.y) || !canChain(costAtFar, right.x, right.y)) return false;
-    }
-    return true;
+    const left = farInland(dir, along, 1);
+    const right = farInland(dir, along + 1, 1);
+    if (!left || !right) return false;
+    return tileOpen(costAtFar, left.x, left.y) && tileOpen(costAtFar, right.x, right.y);
 }
 
-// The roll is three steps. Everyone must be fresh, and the tiles those
-// steps land on must be plain. The inland row across the exit has to be
-// free of creeps and structures or the front pair bounces back.
-function rollReady(members, dir, along, costAt, costAtFar) {
+// Fatigue left for the next tick. A step onto the exit (rate 0) zeroes it.
+// weight is non-MOVE parts plus loaded CARRY. movePower is active MOVE,
+// already multiplied for ZO / ZHO2 / XZHO2. Regen is 2 per point of power.
+function fatigueAfter(weight, movePower, rate) {
+    if (!rate) return 0;
+    const added = (weight || 0) * rate;
+    const regen = 2 * (movePower || 0);
+    return added > regen ? added - regen : 0;
+}
+
+// 'go', 'tired', or 'blocked'. Tired waits off the exit. Blocked is the
+// inland row (creeps or structures) that would bounce the front pair.
+function rollGate(members, dir, along, costAt, costAtFar) {
+    const inland = pairCoords(dir, along, 'in1');
+    if (costAtFar && (!tileOpen(costAtFar, inland[0].x, inland[0].y) || !tileOpen(costAtFar, inland[1].x, inland[1].y))) {
+        return 'blocked';
+    }
     const list = members || [];
     for (let i = 0; i < list.length; i++) {
-        if (list[i] && (list[i].fatigue || 0) > 0) return false;
+        const m = list[i];
+        if (!m) continue;
+        if ((m.fatigue || 0) > 0) return 'tired';
+        if (m.movePower == null && m.weight == null) continue;
+        const front = exitDistance(m, dir) <= 1;
+        const behind = rankTile(dir, (dir === 1 || dir === 5) ? m.x : m.y);
+        const inland1 = farInland(dir, (dir === 1 || dir === 5) ? m.x : m.y, 1);
+        const inland2 = farInland(dir, (dir === 1 || dir === 5) ? m.x : m.y, 2);
+        const rates = front
+            ? [0, inland1 ? terrainRate(costAtFar, inland1.x, inland1.y) : 2, inland2 ? terrainRate(costAtFar, inland2.x, inland2.y) : 2]
+            : [behind ? terrainRate(costAt, behind.bx, behind.by) : 2, 0, inland1 ? terrainRate(costAtFar, inland1.x, inland1.y) : 2];
+        let fatigue = 0;
+        for (let s = 0; s < rates.length; s++) {
+            if (fatigue > 0 || rates[s] < 0) return rates[s] < 0 ? 'blocked' : 'tired';
+            fatigue = fatigueAfter(m.weight, m.movePower, rates[s]);
+        }
+        if (fatigue > 0) return 'tired';
     }
-    return pairFits(costAt, dir, along, costAtFar);
+    return 'go';
 }
 
 function portalWidth(costAt, dir) {
@@ -795,16 +825,16 @@ function portalWidth(costAt, dir) {
     return best;
 }
 
-function findPortal(costAt, dir, prefer, costAtFar, savedAlong) {
+function findPortal(costAt, dir, prefer, costAtFar, savedAlong, skip) {
     const width = portalWidth(costAt, dir);
     if (width < 2) return {width: width, dir: dir};
-    if (savedAlong != null && pairFits(costAt, dir, savedAlong, costAtFar)) {
+    if (savedAlong != null && savedAlong !== skip && pairFits(costAt, dir, savedAlong, costAtFar)) {
         return {width: width, dir: dir, along: savedAlong};
     }
     let best = null;
     let bestD = 99;
     for (let i = 0; i < 49; i++) {
-        if (!pairFits(costAt, dir, i, costAtFar)) continue;
+        if (i === skip || !pairFits(costAt, dir, i, costAtFar)) continue;
         const d = Math.abs(i + 0.5 - prefer);
         if (d < bestD) {
             bestD = d;
@@ -972,16 +1002,21 @@ function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, cos
             assign: assign,
         };
     }
-    if (here.length === members.length && !rollReady(here, dir, along, costAt, costAtFar)) {
-        return {
-            intents: uniformDir(here, 0, 'hold'),
-            sub: 'align',
-            along: along,
-            from: fromRoom,
-            to: toRoom,
-            dir: dir,
-            assign: saved && saved.assign,
-        };
+    if (here.length === members.length) {
+        const gate = rollGate(here, dir, along, costAt, costAtFar);
+        if (gate !== 'go') {
+            return {
+                intents: uniformDir(here, 0, 'hold'),
+                sub: 'align',
+                along: along,
+                from: fromRoom,
+                to: toRoom,
+                dir: dir,
+                assign: saved && saved.assign,
+                blocked: gate === 'blocked',
+                wait: true,
+            };
+        }
     }
     return {
         intents: uniformDir(members, dir, 'cross'),
@@ -1277,6 +1312,24 @@ function plan(input) {
         }
     }
     if (cross && cross.done) cross = null;
+    let farWait = cross && cross.blocked ? (sq.farWait || 0) + 1 : 0;
+    if (cross && cross.blocked && farWait > FAR_BLOCK_TICKS) {
+        let prefer = 25;
+        if (sameRoom.length) {
+            let sum = 0;
+            const horizontal = cross.dir === 1 || cross.dir === 5;
+            for (let i = 0; i < sameRoom.length; i++) sum += horizontal ? sameRoom[i].x : sameRoom[i].y;
+            prefer = sum / sameRoom.length;
+        }
+        const portal = findPortal(costAt, cross.dir, prefer, o.costAtFar, null, cross.along);
+        farWait = 0;
+        if (portal.along != null) {
+            cross = scriptedCross(members, cross.dir, portal.along, cross.from, cross.to, costAt, null, o.costAtFar);
+        } else {
+            cross = null;
+            narrow = true;
+        }
+    }
 
     const leaveDir = (function () {
         if (cross && cross.dir) return cross.dir;
@@ -1505,6 +1558,7 @@ function plan(input) {
         reform: reformSave || undefined,
         cross: cross && !cross.done ? {dir: cross.dir, along: cross.along, from: cross.from, to: cross.to} : undefined,
         crossAlong: cross && cross.along != null ? cross.along : undefined,
+        farWait: farWait || undefined,
     };
     if (choke) nextSq.why = 'choke';
     return {
@@ -1553,7 +1607,11 @@ function plainTiles(roomName) {
             const s = list[i];
             if (!s || !s.pos) continue;
             const kind = s.structureType;
-            if (kind === 'road' || kind === 'container') continue;
+            if (kind === 'road') {
+                grid[s.pos.y * 50 + s.pos.x] = ROAD;
+                continue;
+            }
+            if (kind === 'container') continue;
             if (kind === 'rampart' && (s.my || s.isPublic)) continue;
             grid[s.pos.y * 50 + s.pos.x] = BLOCKED;
         }
@@ -1643,6 +1701,39 @@ function issueOne(creep, dir, source, costAt) {
     return ok;
 }
 
+// Active MOVE power (boosted) and fatigue weight. Dead MOVE parts stop
+// regenerating. Other parts still weigh, and only filled CARRY parts do.
+function bodyLabor(creep) {
+    const boost = {XZHO2: 4, ZHO2: 3, ZO: 2};
+    const body = creep.body || [];
+    let movePower = 0;
+    let weight = 0;
+    let carry = 0;
+    for (let i = 0; i < body.length; i++) {
+        const part = body[i];
+        if (!part) continue;
+        const type = part.type;
+        const live = part.hits == null || part.hits > 0;
+        if (type === 'move' || type === 'MOVE') {
+            if (live) movePower += boost[part.boost] || 1;
+            continue;
+        }
+        if (type === 'carry' || type === 'CARRY') {
+            carry++;
+            continue;
+        }
+        weight++;
+    }
+    let used = 0;
+    const store = creep.store;
+    if (store) {
+        if (typeof store.getUsedCapacity === 'function') used = store.getUsedCapacity() || 0;
+        else used = store.energy || 0;
+    }
+    if (carry && used > 0) weight += Math.min(carry, Math.ceil(used / 50));
+    return {movePower: movePower, weight: weight};
+}
+
 function snapshot(role) {
     const creep = role.creep;
     const wave = role.squadForWave ? role.squadForWave(creep) : [creep];
@@ -1657,6 +1748,7 @@ function snapshot(role) {
             const ranged = typeof RANGED_ATTACK !== 'undefined' ? RANGED_ATTACK : 'ranged_attack';
             weapon = !!(c.getActiveBodyparts(attack) || c.getActiveBodyparts(work) || c.getActiveBodyparts(ranged));
         }
+        const labor = c.body ? bodyLabor(c) : null;
         members.push({
             name: c.name || c.id,
             id: c.id,
@@ -1666,6 +1758,8 @@ function snapshot(role) {
             leader: !!(c.memory && c.memory.leader),
             fatigue: c.fatigue || 0,
             weapon: weapon,
+            movePower: labor ? labor.movePower : undefined,
+            weight: labor ? labor.weight : undefined,
             creep: c,
         });
     }
@@ -1729,7 +1823,8 @@ function run(role) {
     }
     const plain = members.map(function (m) {
         return {
-            name: m.name, x: m.x, y: m.y, room: m.room, leader: m.leader, fatigue: m.fatigue, weapon: m.weapon,
+            name: m.name, x: m.x, y: m.y, room: m.room, leader: m.leader,
+            fatigue: m.fatigue, weapon: m.weapon, movePower: m.movePower, weight: m.weight,
         };
     });
     const decided = plan({
