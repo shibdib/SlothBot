@@ -806,6 +806,179 @@ function squareFatigued(members) {
     return false;
 }
 
+function anyFatigue(members) {
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        if (list[i] && (list[i].fatigue || 0) > 0) return true;
+    }
+    return false;
+}
+
+function openRun(costAt, fixed, horizontal) {
+    let best = 0;
+    let run = 0;
+    for (let i = 0; i < 50; i++) {
+        const x = horizontal ? i : fixed;
+        const y = horizontal ? fixed : i;
+        if (tileOpen(costAt, x, y)) {
+            run++;
+            if (run > best) best = run;
+        } else run = 0;
+    }
+    return best;
+}
+
+function openCell(costAt, fixed, horizontal) {
+    for (let i = 0; i < 50; i++) {
+        const x = horizontal ? i : fixed;
+        const y = horizontal ? fixed : i;
+        if (tileOpen(costAt, x, y)) return i;
+    }
+    return 0;
+}
+
+// A row or column narrower than 2 that still has a squad member on it
+// or on the far side, and the rest of the squad already past it.
+function findGap(members, costAt, goal) {
+    const rooms = Object.create(null);
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m) continue;
+        if (!rooms[m.room]) rooms[m.room] = [];
+        rooms[m.room].push(m);
+    }
+    const names = Object.keys(rooms);
+    for (let r = 0; r < names.length; r++) {
+        const g = rooms[names[r]];
+        if (g.length < 2) continue;
+        let minX = 49;
+        let maxX = 0;
+        let minY = 49;
+        let maxY = 0;
+        for (let i = 0; i < g.length; i++) {
+            if (g[i].x < minX) minX = g[i].x;
+            if (g[i].x > maxX) maxX = g[i].x;
+            if (g[i].y < minY) minY = g[i].y;
+            if (g[i].y > maxY) maxY = g[i].y;
+        }
+        for (let y = minY; y <= maxY; y++) {
+            const across = openRun(costAt, y, true);
+            if (!(across > 0 && across < 2)) continue;
+            if (!cutSplits(g, true, y, goal)) continue;
+            return {room: names[r], horizontal: true, line: y, open: openCell(costAt, y, true)};
+        }
+        for (let x = minX; x <= maxX; x++) {
+            const across = openRun(costAt, x, false);
+            if (!(across > 0 && across < 2)) continue;
+            if (!cutSplits(g, false, x, goal)) continue;
+            return {room: names[r], horizontal: false, line: x, open: openCell(costAt, x, false)};
+        }
+    }
+    return null;
+}
+
+// True when someone is already past this cut and someone is still on it
+// or on the far side. The goal picks which side is past.
+function cutSplits(group, horizontal, line, goal) {
+    const pastLow = horizontal ? (!goal || goal.y < line) : (!goal || goal.x < line);
+    let past = false;
+    let pending = false;
+    for (let i = 0; i < group.length; i++) {
+        const coord = horizontal ? group[i].y : group[i].x;
+        if (coord === line) pending = true;
+        else if (coord < line) {
+            if (pastLow) past = true;
+            else pending = true;
+        } else if (pastLow) pending = true;
+        else past = true;
+    }
+    return past && pending;
+}
+
+// A body still on the far side of a narrow gap steps toward the opening.
+// A hold there is the pack that left the trailers sitting on the choke.
+function nudgeBehind(intents, members, costAt, gap, goal) {
+    if (!gap) return;
+    const opening = gap.horizontal ? {x: gap.open, y: gap.line} : {x: gap.line, y: gap.open};
+    const low = gap.horizontal ? !goal || goal.y <= gap.line : !goal || goal.x <= gap.line;
+    const behind = [];
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m || m.room !== gap.room) continue;
+        const coord = gap.horizontal ? m.y : m.x;
+        if (low ? coord >= gap.line : coord <= gap.line) behind.push(m);
+    }
+    const occupied = Object.create(null);
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (m && m.room === gap.room) occupied[m.x + ',' + m.y] = m.name;
+    }
+    behind.sort(function (a, b) {
+        return chebyshev(a.x, a.y, opening.x, opening.y) - chebyshev(b.x, b.y, opening.x, opening.y);
+    });
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m || m.room !== gap.room) continue;
+        const intent = intents[m.name];
+        if (!intent || !intent.dir) continue;
+        delete occupied[m.x + ',' + m.y];
+        occupied[(m.x + DX[intent.dir]) + ',' + (m.y + DY[intent.dir])] = m.name;
+    }
+    for (let i = 0; i < behind.length; i++) {
+        const m = behind[i];
+        const intent = intents[m.name];
+        if (intent && intent.dir) continue;
+        const onLine = gap.horizontal ? m.y === gap.line : m.x === gap.line;
+        const past = onLine
+            ? (gap.horizontal
+                ? {x: m.x, y: gap.line + (low ? -1 : 1)}
+                : {x: gap.line + (low ? -1 : 1), y: m.y})
+            : opening;
+        const dir = closerOpen(m, past, costAt, occupied);
+        if (!dir) continue;
+        intents[m.name] = {dir: dir, source: 'file', action: 'file'};
+        delete occupied[m.x + ',' + m.y];
+        occupied[(m.x + DX[dir]) + ',' + (m.y + DY[dir])] = m.name;
+    }
+}
+
+function closerOpen(m, opening, costAt, occupied) {
+    const now = chebyshev(m.x, m.y, opening.x, opening.y);
+    let best = 0;
+    let bestD = now;
+    for (let dir = 1; dir <= 8; dir++) {
+        const nx = m.x + DX[dir];
+        const ny = m.y + DY[dir];
+        if (nx < 1 || ny < 1 || nx > 48 || ny > 48) continue;
+        if (costAt && costAt(nx, ny) >= BLOCKED) continue;
+        if (!landingFree(m.x, m.y, dir, m.name, occupied, false)) continue;
+        const d = chebyshev(nx, ny, opening.x, opening.y);
+        if (d < bestD) {
+            bestD = d;
+            best = dir;
+        }
+    }
+    return best;
+}
+
+// Filing through a choke stays in this room until the gap is clear.
+function holdOffEdge(intents, members) {
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        const intent = m && intents[m.name];
+        const dir = intent && intent.dir;
+        if (!m || !dir || onEdge(m.x, m.y)) continue;
+        const nx = m.x + DX[dir];
+        const ny = m.y + DY[dir];
+        if (nx <= 0 || ny <= 0 || nx >= 49 || ny >= 49) {
+            intents[m.name] = {dir: 0, source: 'hold', action: 'wait'};
+        }
+    }
+}
+
 function portalWidth(costAt, dir) {
     let run = 0;
     let best = 0;
@@ -827,6 +1000,8 @@ function findPortal(costAt, dir, prefer, costAtFar, savedAlong, skip) {
     }
     let best = null;
     let bestD = 99;
+    let plain = null;
+    let plainD = 99;
     for (let i = 0; i < 49; i++) {
         if (i === skip || !pairFits(costAt, dir, i, costAtFar)) continue;
         const d = Math.abs(i + 0.5 - prefer);
@@ -834,9 +1009,22 @@ function findPortal(costAt, dir, prefer, costAtFar, savedAlong, skip) {
             bestD = d;
             best = i;
         }
+        if (slicePlain(costAt, dir, i) && d < plainD) {
+            plainD = d;
+            plain = i;
+        }
     }
-    if (best == null) return {width: 0, dir: dir};
-    return {width: width, dir: dir, along: best};
+    const along = plain != null ? plain : best;
+    if (along == null) return {width: 0, dir: dir};
+    return {width: width, dir: dir, along: along};
+}
+
+function slicePlain(costAt, dir, along) {
+    const slots = packSlots(dir, along);
+    for (let i = 0; i < slots.length; i++) {
+        if (costAt && costAt(slots[i].x, slots[i].y) >= SWAMP) return false;
+    }
+    return true;
 }
 
 function memberAt(members, room, x, y) {
@@ -1000,7 +1188,8 @@ function touchesEdge(members) {
 // After that every body steps `dir` every tick: the front pair steps onto
 // the exit and the room transfer takes them, the back pair steps forward
 // onto the tile the front left. The same step continues until all four are
-// inland in the next room as a 2×2. Nobody holds across the border.
+// inland in the next room as a 2×2. A tired body holds the whole roll:
+// the front stays on the arrival edge and the back stays put.
 function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, costAtFar) {
     const arrived = [];
     const here = [];
@@ -1065,6 +1254,17 @@ function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, cos
                 wait: true,
             };
         }
+    }
+    if (here.length && arrived.length && anyFatigue(members)) {
+        return {
+            intents: uniformDir(members, 0, 'wait'),
+            sub: 'align',
+            along: along,
+            from: fromRoom,
+            to: toRoom,
+            dir: dir,
+            wait: true,
+        };
     }
     if (here.length && arrived.length) {
         const intents = Object.create(null);
@@ -1439,7 +1639,8 @@ function plan(input) {
     if (sq.phase === 'reform' && reformAge >= REFORM_TICKS && !square) gaveUp = true;
     let cross = null;
     let narrow = false;
-    if (!duo && members.length === 4) {
+    const gap = !duo ? findGap(members, costAt, goal) : null;
+    if (!gap && !duo && members.length === 4) {
         const latched = !giveUp && sq.cross && sq.cross.from && sq.cross.to && sq.cross.along != null;
         if (latched) {
             cross = scriptedCross(members, sq.cross.dir, sq.cross.along, sq.cross.from, sq.cross.to, costAt, sq.reform, o.costAtFar);
@@ -1644,8 +1845,31 @@ function plan(input) {
 
     forbidExitHold(intents, members, leaveDir);
     bringIn(intents, members, leader, goalRoom);
-    const fatigueWait = !!(cross && cross.wait && !cross.blocked) || squareFatigued(sameRoom);
-    if (squareFatigued(sameRoom)) {
+    if (gap) {
+        const filed = fileIntents(members, leader, goal, costAt);
+        intents = filed.intents;
+        incomplete = filed.incomplete;
+        source = 'file';
+        shape = 'file';
+        choke = true;
+        phase.phase = 'travel';
+        phase.why = 'choke';
+        phase.changed = true;
+        cross = null;
+        reformSave = null;
+        nudgeBehind(intents, members, costAt, gap, goal);
+        holdOffEdge(intents, members);
+    }
+    // During the roll a single tired body holds every member, including
+    // one bringIn would have sent across alone. A blocked door still stalls.
+    const rollHold = !!(cross && anyFatigue(members) && !cross.blocked);
+    const fatigueWait = rollHold || !!(cross && cross.wait && !cross.blocked) || squareFatigued(sameRoom);
+    if (rollHold) {
+        for (let i = 0; i < members.length; i++) {
+            if (!members[i]) continue;
+            intents[members[i].name] = {dir: 0, source: 'hold', action: 'wait'};
+        }
+    } else if (squareFatigued(sameRoom)) {
         for (let i = 0; i < sameRoom.length; i++) {
             intents[sameRoom[i].name] = {dir: 0, source: 'hold', action: 'wait'};
         }

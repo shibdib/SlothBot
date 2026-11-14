@@ -868,6 +868,7 @@ function offDoorSquad(stats) {
 
 function swampCost(x, y) {
     if (x < 0 || y < 0 || x > 49 || y > 49) return 255;
+    if (y === 0 && (x < 24 || x > 25)) return 255;
     if (y === 1 && (x === 24 || x === 25)) return 5;
     return 1;
 }
@@ -1252,6 +1253,146 @@ function testEngageAfterCross() {
     assert(members[0].y === 43, 'three engage steps close on the target, y ' + members[0].y);
 }
 
+// The transition step can drop the back rank onto swamp. Until that fatigue
+// is gone, the front stays on the arrival edge and nobody crosses alone.
+function testRollFatigueHold() {
+    const members = [
+        {name: 'F0', x: 24, y: 1, room: 'W0N1', leader: true},
+        {name: 'F1', x: 25, y: 1, room: 'W0N1'},
+        {name: 'B0', x: 24, y: 2, room: 'W0N1'},
+        {name: 'B1', x: 25, y: 2, room: 'W0N1'},
+    ];
+    const names = ['F0', 'F1', 'B0', 'B1'];
+    const cost = function (x, y) {
+        if (x < 0 || y < 0 || x > 49 || y > 49) return 255;
+        if (y === 0 && (x < 24 || x > 25)) return 255;
+        if (x === 25 && y === 1) return 5;
+        return 1;
+    };
+    let sq = {phase: 'travel', since: 1, shape: 'pack', why: 'route'};
+    const first = engine.plan({
+        members: members, time: 1, sq: sq, committed: true,
+        dest: 'W0N2', goalRoom: 'W0N2', costAt: cost, facing: 0,
+    });
+    const firstDirs = dirsOf(first, names);
+    assert(firstDirs[0] === 1 && firstDirs[1] === 1 && firstDirs[2] === 1 && firstDirs[3] === 1,
+        'a swamp landing does not block the start of the roll, got ' + firstDirs.join(','));
+    sq = first.sq;
+    applyNorth(members, first.intents, 'W0N1', 'W0N2');
+    let tired = null;
+    for (let i = 0; i < members.length; i++) {
+        if (members[i].room === 'W0N1' && members[i].x === 25 && members[i].y === 1) tired = members[i];
+    }
+    assert(tired, 'the back column stepped onto the swamp, ' + snapshot(members));
+    tired.fatigue = 230;
+    let filed = false;
+    for (let t = 2; t <= 12; t++) {
+        const planned = engine.plan({
+            members: members, time: t, sq: sq, committed: true,
+            dest: 'W0N2', goalRoom: 'W0N2', costAt: cost, facing: 0,
+        });
+        sq = planned.sq;
+        const dirs = dirsOf(planned, names);
+        assert(dirs[0] === 0 && dirs[1] === 0 && dirs[2] === 0 && dirs[3] === 0,
+            'tick ' + t + ' the fresh bodies wait with the tired one, got ' + dirs.join(','));
+        assert(planned.phase === 'exit-cross' && planned.shape !== 'file' && planned.why !== 'choke',
+            'tick ' + t + ' a fatigue hold stays in the roll, got ' + planned.phase + ' ' + planned.why);
+        if ((planned.sq.stall || 0) > 0) filed = true;
+        const front = members.filter(function (m) { return m.room === 'W0N2'; });
+        const back = members.filter(function (m) { return m.room === 'W0N1'; });
+        assert(front.length === 2 && front[0].y === 49 && front[1].y === 49, 'the front stays on the arrival edge');
+        assert(back.length === 2 && back[0].y === 1 && back[1].y === 1, 'the back stays put');
+    }
+    assert(!filed, 'the fatigue hold does not tick the stall clock');
+    tired.fatigue = 0;
+    const resume = engine.plan({
+        members: members, time: 13, sq: sq, committed: true,
+        dest: 'W0N2', goalRoom: 'W0N2', costAt: cost, facing: 0,
+    });
+    const resumeDirs = dirsOf(resume, names);
+    assert(resumeDirs[0] === 1 && resumeDirs[1] === 1 && resumeDirs[2] === 1 && resumeDirs[3] === 1,
+        'the roll resumes together when fatigue is 0, got ' + resumeDirs.join(','));
+}
+
+// A wider door with one plains pair and one swamp pair uses the plains pair.
+function testPlainsDoor() {
+    const members = [
+        {name: 'A0', x: 24, y: 10, room: 'W0N1', leader: true},
+        {name: 'A1', x: 25, y: 10, room: 'W0N1'},
+        {name: 'A2', x: 24, y: 11, room: 'W0N1'},
+        {name: 'A3', x: 25, y: 11, room: 'W0N1'},
+    ];
+    const cost = function (x, y) {
+        if (x < 0 || y < 0 || x > 49 || y > 49) return 255;
+        if (y === 0 && (x < 20 || x > 27)) return 255;
+        if ((y === 1 || y === 2) && (x === 24 || x === 25)) return 5;
+        return 1;
+    };
+    const planned = engine.plan({
+        members: members, time: 1, sq: {phase: 'travel', since: 1, shape: 'pack', why: 'route'},
+        committed: true, dest: 'W0N2', goalRoom: 'W0N2', costAt: cost, facing: 0,
+    });
+    assert(planned.goal && planned.goal.x === 22 && planned.goal.y === 1,
+        'the door uses the plains pair, goal ' + JSON.stringify(planned.goal));
+}
+
+// Front pair at the door, trailers still south of a 1-wide swamp gap.
+// The squad stays in file and the trailers keep stepping through it.
+function testGapKeepsFile() {
+    const blocks = [];
+    for (let x = 0; x < 50; x++) {
+        if (x !== 25) blocks.push({x: x, y: 18, kind: 'wall'});
+        else blocks.push({x: x, y: 18, kind: 'swamp'});
+    }
+    const members = [
+        {name: 'A0', x: 25, y: 4, room: 'W0N1', leader: true},
+        {name: 'A1', x: 26, y: 4, room: 'W0N1'},
+        {name: 'A2', x: 24, y: 19, room: 'W0N1'},
+        {name: 'A3', x: 25, y: 19, room: 'W0N1'},
+    ];
+    const DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+    const DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+    let sq = {
+        phase: 'exit-cross', since: 1, shape: 'pack', why: 'align',
+        cross: {dir: 1, along: 24, from: 'W0N1', to: 'W0N2'},
+    };
+    let through = false;
+    for (let t = 1; t <= 40; t++) {
+        const planned = engine.plan({
+            members: members, time: t, sq: sq, committed: true,
+            dest: 'W0N2', goalRoom: 'W0N2', costAt: wallGrid(blocks), facing: 0,
+        });
+        sq = planned.sq;
+        const trailers = members.filter(function (m) { return m.name === 'A2' || m.name === 'A3'; });
+        const stuck = trailers.filter(function (m) { return m.y >= 18; });
+        if (!stuck.length) {
+            through = true;
+            break;
+        }
+        const behind = trailers.filter(function (m) { return m.y > 18; });
+        assert(planned.phase !== 'exit-cross' && planned.shape === 'file',
+            'tick ' + t + ' stays in file while someone is behind the gap, got ' + planned.phase + ' ' + planned.shape + ' ' + planned.why);
+        let moving = 0;
+        for (let i = 0; i < behind.length; i++) {
+            const intent = planned.intents[behind[i].name];
+            if (intent && intent.dir) moving++;
+            assert(!intent || intent.source !== 'pack',
+                'tick ' + t + ' ' + behind[i].name + ' is not packed, got ' + JSON.stringify(intent));
+        }
+        if (behind.length) {
+            assert(moving > 0, 'tick ' + t + ' a body behind the gap steps, ' + snapshot(members) + ' ' + JSON.stringify(planned.intents));
+        }
+        for (let i = 0; i < members.length; i++) {
+            const intent = planned.intents[members[i].name];
+            const dir = intent && intent.dir;
+            if (!dir) continue;
+            members[i].x += DX[dir];
+            members[i].y += DY[dir];
+        }
+    }
+    assert(through, 'both trailers get through the 1-wide gap, ' + snapshot(members));
+}
+
 function testExitRoute() {
     const hop = engine.exitToward('W0N1', 'W0N2');
     assert(hop && hop.dir === 1 && hop.y === 0, 'W0N1 to W0N2 is the north exit, got ' + JSON.stringify(hop));
@@ -1282,6 +1423,9 @@ testBlockedTile();
 testOffsetSquareSlides();
 testSwampRoll();
 testSwampSquareWaits();
+testRollFatigueHold();
+testPlainsDoor();
+testGapKeepsFile();
 testFarBlockReroute();
 testNarrowExitFiles();
 testDiagonalWideDoor();
