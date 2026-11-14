@@ -1579,6 +1579,9 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   rings on `Memory._dbg` (`squad`, `move`, `spawn`, `boost`,
   `combat`, `errors`) through `dbg(channel, obj)`. The flag is off
   unless set, and a call then writes nothing.
+- **2026-11-14** — A `shibMove` and the `creep.move` inside it are
+  one engine intent. `multi-move` fires only when two of those
+  happen in the same tick. The high-level call stays in the detail.
 - **2026-11-14** — A siege direction step does not enter a wall.
   A narrow exit files the quad. Bodies already across stop waiting
   on a straggler after 40 ticks. Retreat stays latched until the
