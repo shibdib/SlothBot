@@ -1361,6 +1361,48 @@ function keepOffSquad(intents, members) {
     }
 }
 
+// One closing step onto open ground when a pack assignment produced none.
+function forcePackStep(intents, members, costAt) {
+    const list = members || [];
+    if (list.length < 2 || isSquare(list)) return;
+    let sx = 0;
+    let sy = 0;
+    const occ = Object.create(null);
+    for (let i = 0; i < list.length; i++) {
+        sx += list[i].x;
+        sy += list[i].y;
+        occ[list[i].x + ',' + list[i].y] = list[i].name;
+    }
+    const cx = sx / list.length;
+    const cy = sy / list.length;
+    const order = list.slice().sort(function (a, b) {
+        const da = (a.x - cx) * (a.x - cx) + (a.y - cy) * (a.y - cy);
+        const db = (b.x - cx) * (b.x - cx) + (b.y - cy) * (b.y - cy);
+        return db - da;
+    });
+    for (let i = 0; i < order.length; i++) {
+        const m = order[i];
+        const now = (m.x - cx) * (m.x - cx) + (m.y - cy) * (m.y - cy);
+        let best = 0;
+        let bestD = now;
+        for (let dir = 1; dir <= 8; dir++) {
+            const nx = m.x + DX[dir];
+            const ny = m.y + DY[dir];
+            if (nx < 1 || ny < 1 || nx > 48 || ny > 48) continue;
+            if (costAt && costAt(nx, ny) >= BLOCKED) continue;
+            if (occ[nx + ',' + ny]) continue;
+            const dist = (nx - cx) * (nx - cx) + (ny - cy) * (ny - cy);
+            if (dist < bestD) {
+                bestD = dist;
+                best = dir;
+            }
+        }
+        if (!best) continue;
+        intents[m.name] = {dir: best, source: 'reform', action: 'square'};
+        return;
+    }
+}
+
 function uniformDir(members, dir, action) {
     const intents = Object.create(null);
     for (let i = 0; i < members.length; i++) {
@@ -2183,14 +2225,21 @@ function plan(input) {
             else outside.push(m);
         }
         if (outside.length && inside.length) {
+            // No exception for a landed body while anyone outside is holding.
+            // When every outsider is stepping, the roll continues together.
             let outsideHeld = false;
             for (let i = 0; i < outside.length; i++) {
                 const intent = intents[outside[i].name];
                 if (!intent || !intent.dir) outsideHeld = true;
             }
-            if (outsideHeld) {
+            if (outsideHeld || anyFatigue(members) || lateSwamp || swampArrival) {
                 for (let i = 0; i < inside.length; i++) {
                     intents[inside[i].name] = {dir: 0, source: 'hold', action: 'wait'};
+                }
+                if (anyFatigue(members) || lateSwamp || swampArrival) {
+                    for (let i = 0; i < outside.length; i++) {
+                        intents[outside[i].name] = {dir: 0, source: 'hold', action: 'wait'};
+                    }
                 }
             }
         }
@@ -2202,6 +2251,16 @@ function plan(input) {
     }
     if (square && squaredOff && (phase.phase === 'reform' || phase.phase === 'regroup')) {
         phase.why = phase.phase === 'regroup' ? 'staging' : phase.why;
+    }
+    // An unformed squad packs toward a 2×2. A finished path to some other
+    // tile must not leave every body on hold.
+    if (!split && sameRoom.length === 4 && !isSquare(sameRoom) && (!cross || cross.done)) {
+        let anyStep = false;
+        for (let i = 0; i < sameRoom.length; i++) {
+            const intent = intents[sameRoom[i].name];
+            if (intent && intent.dir) anyStep = true;
+        }
+        if (!anyStep) forcePackStep(intents, sameRoom, costAt);
     }
 
     const fitting = !choke && shape === 'pack';

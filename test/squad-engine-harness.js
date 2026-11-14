@@ -675,16 +675,16 @@ function assertRollHold(members, intents, destRoom) {
         else outside.push(m);
     }
     if (!outside.length || !inside.length) return;
-    let held = false;
+    let outsiderHeld = false;
     for (let i = 0; i < outside.length; i++) {
         const intent = intents[outside[i].name];
-        if (!intent || !intent.dir) held = true;
+        if (!intent || !intent.dir) outsiderHeld = true;
     }
-    if (!held) return;
+    if (!outsiderHeld) return;
     for (let i = 0; i < inside.length; i++) {
         const intent = intents[inside[i].name];
         const dir = intent && intent.dir;
-        assert(!dir, inside[i].name + ' stepped inland while ' + outside[0].name + ' has not landed, dir ' + dir);
+        assert(!dir, inside[i].name + ' moved inland while ' + outside[0].name + ' is holding, dir ' + dir);
     }
 }
 
@@ -1791,6 +1791,37 @@ function testRunLayouts() {
     }
     assert(looseIn, 'an unformed retreat packs and enters staging, ' + loose.map(function (c) {
         return c.pos.roomName + ':' + c.pos.x + ',' + c.pos.y;
+    }).join(' '));
+
+    assert(shape.allInRoom([
+        {pos: {roomName: 'W0N2'}}, {pos: {roomName: 'W0N2'}},
+    ], 'W0N2'), 'four bodies in the destination have landed');
+    assert(!shape.allInRoom([
+        {pos: {roomName: 'W0N2'}}, {pos: {roomName: 'W0N1'}},
+    ], 'W0N2'), 'a body still in the origin has not landed');
+
+    boot(function () { return 0; });
+    const loosePack = [
+        make({name: 'A0', x: 20, y: 5, room: 'W0N1', leader: true, dest: 'W0N2'}),
+        make({name: 'A1', x: 21, y: 5, room: 'W0N1', dest: 'W0N2'}),
+        make({name: 'A2', x: 22, y: 6, room: 'W0N1', dest: 'W0N2'}),
+        make({name: 'A3', x: 21, y: 7, room: 'W0N1', dest: 'W0N2'}),
+    ];
+    const packRole = {creep: loosePack[0], squadForWave: function () { return loosePack; }, isSquadCommitted: function () { return true; }};
+    let packed = false;
+    let packHeld = 0;
+    for (let t = 0; t < 12 && !packed; t++) {
+        let dirs = 0;
+        runTick(packRole, loosePack);
+        for (let i = 0; i < loosePack.length; i++) if (loosePack[i]._dir) dirs++;
+        if (!dirs) packHeld++;
+        packed = engine.isSquare(loosePack.map(function (c) {
+            return {name: c.name, x: c.pos.x, y: c.pos.y, room: c.pos.roomName};
+        }));
+    }
+    assert(packHeld === 0, 'an unformed squad does not sit on hold, held ' + packHeld);
+    assert(packed, 'an unformed squad packs into a 2x2, ' + loosePack.map(function (c) {
+        return c.pos.x + ',' + c.pos.y;
     }).join(' '));
 
     boot(function (x, y) { return y === 15 && x !== 25 ? 1 : 0; });

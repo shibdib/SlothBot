@@ -3682,10 +3682,14 @@ class RoleLongbowSquad {
         const leader = this.quadLeader(creep);
         const leaving = this.squadLeaving(creep, leader);
         if (!require('siegeSquad').mayLeaveTarget(!!(dest && creep.room && creep.room.name === dest), leaving)) {
-            if (!this.onRoomExitTile(creep.pos)) return false;
-            const inland = this.inlandDir(creep.pos);
-            if (inland && !creep.fatigue) creep.move(inland);
-            return true;
+        if (!this.onRoomExitTile(creep.pos)) return false;
+        // A body on the arrival edge waits until every squadmate has landed.
+        // Stepping inland here used to run after the engine's hold.
+        const wave = this.squadForWave ? this.squadForWave(creep) : [];
+        if (!require('siegeSquad').allInRoom(wave, dest)) return false;
+        const inland = this.inlandDir(creep.pos);
+        if (inland && !creep.fatigue) creep.move(inland);
+        return true;
         }
         return false;
     }

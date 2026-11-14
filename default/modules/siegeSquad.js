@@ -594,6 +594,19 @@ function mayLeaveTarget(inTarget, retreating) {
     return !!retreating;
 }
 
+// Every living body is in this room. A split squad has not finished landing.
+function allInRoom(members, roomName) {
+    const list = members || [];
+    if (!list.length || !roomName) return false;
+    for (let i = 0; i < list.length; i++) {
+        const body = list[i];
+        const pos = body && (body.pos || body);
+        const name = pos && (pos.roomName || pos.room);
+        if (name !== roomName) return false;
+    }
+    return true;
+}
+
 // One step that reduces distance to the shared exit. 0 means already there.
 function stepTowardExit(from, exit) {
     if (!from || !exit) return 0;
@@ -964,6 +977,7 @@ module.exports = {
     inlandOffDoor: inlandOffDoor,
     quadTravelMode: quadTravelMode,
     mayLeaveTarget: mayLeaveTarget,
+    allInRoom: allInRoom,
     stepTowardExit: stepTowardExit,
     homeExitStep: homeExitStep,
     fileHomeTargets: fileHomeTargets,
