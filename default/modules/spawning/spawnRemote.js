@@ -16,7 +16,9 @@ const {
     haulerExpiringSoon,
     roomNeedsSpawnReboot,
     roomInSpawnRecovery,
+    roomSpawnStarved,
     recoverySpawnEnergy,
+    starveSpawnBudget,
     maxBodyNonMoveParts,
 } = require('bodyHelpers');
 const {remoteBuildersNeeded, colonyNeedsRoadWork} = require('planGeomRoads');
@@ -263,6 +265,10 @@ function sourceNeedsHaulerSpawn(opts) {
         rate, walk, onRoads, level, slots, allowed, urgent,
     } = opts;
     const tally = sourceHaulTally(opts);
+    // A small live hauler is not "missing". Queueing a near-max replacement
+    // while the bank is short leaves every spawn idle. One affordable body
+    // is enough until the room can fill a real one.
+    if (opts.starved && (tally.slots > 0 || tally.have > 0)) return false;
     // Coverage is the carry target (path, overhead, margin), not the bare
     // regen that let one short-clock body look full.
     const inFlight = targetCapacity > 0
@@ -841,6 +847,9 @@ function findAssignedRemoteThreat(room, extraRooms) {
 
 function handleReservation(room, remoteName) {
     if (room.level < 4 || isSkRoom(remoteName) || remoteMining.isSectorCenterRoomName(remoteName)) return;
+    // A CLAIM body is 1250. A short bank cannot spawn it, and it should not
+    // sit at the head of the queue ahead of a hauler.
+    if (roomSpawnStarved(room)) return;
     // A long hostile or denied remote does not get another CLAIM body.
     // Zero income and a lost reservation still do: that is what brings income back.
     if (!remoteMining.remoteReserverKept(remoteName)) return;
@@ -1322,9 +1331,10 @@ function handleRemoteHaulers(room) {
         if (srcObjEarly && srcObjEarly.pos) {
             remoteMining.noteHaulPath(room.name, sourceId, srcObjEarly.pos, onRoads);
         }
-        const spawnEnergy = roomInSpawnRecovery(room)
-            ? recoverySpawnEnergy(room)
-            : room.energyCapacityAvailable;
+        const starved = roomSpawnStarved(room);
+        const spawnEnergy = starved
+            ? starveSpawnBudget(room)
+            : (roomInSpawnRecovery(room) ? recoverySpawnEnergy(room) : room.energyCapacityAvailable);
         const maxCarryPerHauler = remoteMining.maxHaulerCarryParts(room.level, onRoads, spawnEnergy);
         const destIntel = INTEL[dest];
         const keeperYield = remoteMining.isKeeperYieldRoom(dest) || !!(destIntel && destIntel.sk);
@@ -1364,7 +1374,7 @@ function handleRemoteHaulers(room) {
             assignedHaulers, expiring, targetCapacity,
             maxCarryPerHauler, maxHaulers: haulLimit, padBuilt,
             rate, walk, onRoads, level: room.level,
-            slots, allowed, urgent,
+            slots, allowed, urgent, starved,
         };
         while (targetCapacity && sourceNeedsHaulerSpawn(Object.assign(haulOpts, {
             queuedHaulers: plan.n, queuedCarry: plan.carry, slots,

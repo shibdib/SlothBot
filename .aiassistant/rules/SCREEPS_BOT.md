@@ -338,7 +338,20 @@ expensive operations in frequently called code.
   drip, and the room does not hire the burst extension hauler. Remote
   miners and haulers keep spawning when the room can still pay for them
   (spawn bank above regen, or combined energy at or above 10k). A
-  spawn-level collapse only hauls miners already on a pad. Segment 30
+  spawn-level collapse only hauls miners already on a pad. A hauler counts
+  toward that working set only when it can move one spawn load (300 energy)
+  per trip; a 3C reboot body does not. While the latch is on and the spawn
+  bank is under a quarter of capacity, the room is in spawn recovery.
+  Starving rooms cap economy, remote, and utility bodies at
+  `min(capacity, max(550, energyAvailable))` and never below the 300 reboot
+  body. Lab techs and reservers wait. One affordable remote hauler is
+  queued before any near-max extra. If the queue head stays unaffordable
+  for 10 ticks and the bank is not rising, that body is rebuilt to fit.
+  The hub and the lab tech may spend terminal energy down to a 1k fee
+  reserve while the room is latched, storage is under 1k, or the spawn
+  bank is short. Rescue sends go to the lowest liquid energy first, and a
+  room at or above 20k does not take one while a poorer room is asking.
+  Segment 30
   counts the rooms at `empire.energyRecovery` and `rooms.<R>.energyRecovery`.
 - `room.memory.lowPower` — `1` while an RCL 8 room's storage and terminal are both near
   capacity. Enter: storage free under 100k and terminal free under 50k, energy at the
@@ -1475,8 +1488,18 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   A claim that is still short after 100 ticks, while stock exists, is
   logged and moved onto a lab that already holds the boost.
   `test/labs-phase3-harness.js`.
-- **2026-11-13** — Funnel drain and idle remotes. `Memory._funnelRoom` clears when the controller is RCL 8 or the room is no longer a valid sink. Spawn energy level does not keep the job. That room's factory stops unpacking batteries for the funnel. While empire free liquid is negative, funnel upgrade spend stays at 1 WORK and funnel battery unpack stays off. Empire batteries stay at least the energy reserve divided by unpack yield, and never under 5000. A finished RCL 8 sink keeps that unpack hold until free liquid recovers; the room refills from its own harvest. A remote with 0 income, a lost reservation, or 500 ticks hostile or denied stops spawning haulers and builders. An active claim keeps one. Reservers stay when a reservation would restore income. Defenders stay while the room is hostile. `test/funnel-drain-harness.js`, `test/remote-economics-harness.js`.
+- **2026-11-13** — Funnel drain and idle remotes. `Memory._funnelRoom` clears when the controller is RCL 8 or the room is no longer a valid sink. Spawn energy level does not keep the job. That room's factory stops unpacking batteries for the funnel. While empire free liquid is negative, funnel upgrade spend stays at 1 WORK and funnel battery unpack stays off. Empire batteries stay at least the energy reserve divided by unpack yield, and never under 5000. A finished RCL 8 sink keeps that unpack hold until free liquid recovers; the room refills from its own harvest. A remote with 0 income, a lost reservation, or 500 ticks hostile or denied stops spawning haulers and builders. An active claim keeps one. Reservers stay when a reservation would restore income. Defenders stay while the room is hostile.   `test/funnel-drain-harness.js`, `test/remote-economics-harness.js`.
+- **2026-11-14** — Spawn stall. A 3C hauler no longer ends spawn recovery.
+  Named recovery with the bank under a quarter of capacity is spawn
+  recovery. Starving rooms cap bodies to what the bank can fill (550 floor,
+  300 reboot), defer lab techs and reservers, and queue one affordable
+  remote hauler instead of a near-max extra. An unaffordable queue head
+  shrinks after 10 ticks if the bank is not rising. Hub and lab tech spend
+  terminal energy down to a 1k fee reserve when storage is empty, the room
+  is latched, or the bank is short. Recovery rescue prefers the lowest
+  liquid room and skips rooms at or above 20k while a poorer room is
+  asking. `test/spawn-starve-harness.js`.
 
 ---
 
-**Last updated:** 2026-11-13
+**Last updated:** 2026-11-14

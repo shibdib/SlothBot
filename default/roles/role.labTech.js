@@ -35,6 +35,7 @@ const {
 } = require('spawnFlow');
 const {allyNeedAmount, allyNeedFingerprint, shouldStageAllyEnergy} = require('termTransfers');
 const {hasLiveHubManager, hubManagerAdjacentTo} = require('spawnHub');
+const {terminalEnergyFloor} = require('bodyHelpers');
 
 const BALANCE_MIN_TRANSFER = 100;
 const STORAGE_ENERGY_RESERVE = 25000;
@@ -1868,7 +1869,9 @@ class RoleLabTech {
                     terminalFree, ENERGY_TRANSFER_MAX));
         }
 
-        const terminalRetain = TERMINAL_ENERGY_BUFFER;
+        // The 15k send buffer strands a few thousand next to an empty storage.
+        // Recovery, empty storage, or a short spawn bank keep only the fee reserve.
+        const terminalRetain = terminalEnergyFloor(this.room);
         const drainable = Math.max(0, terminalEnergy - terminalRetain);
 
         // Storage is primary: pull from terminal into storage when local reserve is low.

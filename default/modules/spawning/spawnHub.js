@@ -223,6 +223,11 @@ function roomHaulerBurstCount(room) {
         lowPower = !!require('module.lowPower').isOn(room);
     } catch (e) { /* optional */
     }
+    let starved = false;
+    try {
+        starved = !!require('bodyHelpers').roomSpawnStarved(room);
+    } catch (e) { /* optional */
+    }
     const level = (room.controller && room.controller.level) || room.level || 0;
     const count = haulerBurstCount({
         hasStorage: !!room.storage,
@@ -231,6 +236,7 @@ function roomHaulerBurstCount(room) {
         energyCapacityAvailable: room.energyCapacityAvailable || 0,
         recovery: recovery,
         energyRecovery: energyRecovery,
+        starved: starved,
         lowPower: lowPower,
     });
     if (typeof Game !== 'undefined' && room.energyInfo) {

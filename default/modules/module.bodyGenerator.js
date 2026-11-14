@@ -11,6 +11,8 @@ const {
     harvesterWorkCapUnlocked,
     roomInSpawnRecovery,
     recoverySpawnEnergy,
+    roomSpawnStarved,
+    starveSpawnBudget,
 } = require('bodyHelpers');
 const {usableEnergyState} = require('spawnFlow');
 const economic = require('bodyEconomic');
@@ -91,15 +93,27 @@ class ModuleBodyGenerator {
     }
 
     setEnergyAmount() {
+        const forced = this.creepInfo && this.creepInfo.other && this.creepInfo.other.spawnBudget;
+        const capTo = (energy) => {
+            let next = energy;
+            if (forced > 0 && forced < next) next = forced;
+            const cap = (this.room && this.room.energyCapacityAvailable) || next;
+            return next > cap ? cap : next;
+        };
         // SK mining is how an SK-only room recovers. A 300-energy recovery cap
         // hides the attacker body, so remotes spawn and the room stays starved.
         if (this.role === 'SKAttacker') {
-            this.energyAmount = this.room.energyCapacityAvailable;
+            this.energyAmount = capTo(this.room.energyCapacityAvailable);
             return;
         }
         const operation = this.creepInfo && this.creepInfo.operation;
-        if (roomInSpawnRecovery(this.room, this.creepInfo) && !operation) {
-            this.energyAmount = recoverySpawnEnergy(this.room);
+        const recovery = roomInSpawnRecovery(this.room, this.creepInfo);
+        const starved = !operation && roomSpawnStarved(this.room);
+        if (recovery && !operation) {
+            let energy = recoverySpawnEnergy(this.room);
+            // 834 in the bank should spawn a hauler that can refill, not another 3C.
+            if (starved) energy = Math.max(energy, starveSpawnBudget(this.room));
+            this.energyAmount = capTo(energy);
             return;
         }
         if (!this.creepInfo || !this.creepInfo.military) {
@@ -107,12 +121,17 @@ class ModuleBodyGenerator {
             if (shouldSpawnAtAvailableEnergy(this.room, this.role)) {
                 this.energyAmount = Math.min(this.energyAmount, this.room.energyAvailable);
             }
+            if (starved) {
+                this.energyAmount = Math.min(this.energyAmount, starveSpawnBudget(this.room));
+            }
             // Fat remote haulers are a 1500-tick investment. liquidSpawnBudget
             // on empty storage used to cost-trim them to 2 CARRY, which then
-            // occupied the source slot for a full life.
-            if (this.role !== 'remoteHauler') {
+            // occupied the source slot for a full life. A short bank still
+            // has to spawn one the room can fill.
+            if (this.role !== 'remoteHauler' || recovery || starved) {
                 this.energyAmount = Math.min(this.energyAmount, liquidSpawnBudget(this.room));
             }
+            this.energyAmount = capTo(this.energyAmount);
         }
     }
 

@@ -9,7 +9,7 @@ const {getFlowContext, spawnEnergyState} = require('spawnFlow');
 const {getCreepCount, getBodyAbilityPower} = require('spawnCounts');
 const {queueCreepIfNeeded, clearRoomRoleQueue, clearOpQueueRole} = require('spawnQueue');
 const militaryBudget = require('militaryBudget');
-const {roomHasStableWorkingSet, roomInSpawnRecovery} = require('bodyHelpers');
+const {roomHasStableWorkingSet, roomInSpawnRecovery, roomSpawnStarved} = require('bodyHelpers');
 
 function liveExtractorContainer(room, mineralPos) {
     if (!room || !mineralPos) return null;
@@ -275,9 +275,10 @@ function miscCreepQueue(room) {
     // packing, and boosts. Priority is already mineralHarvester so it still
     // loses to harvest/haul/remotes.
     clearRoomRoleQueue(room.name, 'labTech');
-    if ((room.storage && (room.terminal || room.factory
+    // 25 CARRY is 2500 energy. Leave the slot empty until the bank can fill it.
+    if (!roomSpawnStarved(room) && ((room.storage && (room.terminal || room.factory
             || (room.labs && room.labs.length) || miningThorium))
-        || (harvestDeposit && (room.storage || room.terminal))) {
+        || (harvestDeposit && (room.storage || room.terminal)))) {
         queueCreepIfNeeded({room, role: 'labTech', priority: PRIORITIES.mineralHarvester, numberNeeded: 1});
     }
 
