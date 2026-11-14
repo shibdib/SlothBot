@@ -17,11 +17,6 @@ function creepIsBoosted(creep) {
     return false;
 }
 
-function partCount(creep, type) {
-    if (!creep || !creep.getActiveBodyparts) return 0;
-    return creep.getActiveBodyparts(type) || 0;
-}
-
 class RoleSKAttacker {
     constructor(creep) {
         this.creep = creep;
@@ -99,21 +94,27 @@ class RoleSKAttacker {
         }
         this.healSelf();
         const dest = this.creep.memory.destination;
-        // Cores and towers are a TTL. A player or an invader pack we can already
-        // see is the same: do not walk onto it. A small invader wave is not.
-        if (remoteMining.remotePersistentBlock(dest) || this.wouldLeave(dest)) {
-            this.waitOutCombat(remoteMining.remotePersistentBlock(dest));
+        // Cores and towers last a TTL. A kite wave does too: stay out until
+        // invaderTTL ends, which is the pre-#85 pause. A lone melee we can
+        // catch is not this — walk in and hold it.
+        if (remoteMining.remotePersistentBlock(dest)) {
+            this.waitOutCombat(true);
+            return;
+        }
+        const vis = Game.rooms[dest];
+        if (vis) {
+            const decision = remoteMining.guardCombatDecision(
+                this.partsIn(vis), this.creep.hits, this.creep.hitsMax);
+            if (decision === 'leave') {
+                remoteMining.logSkWave(dest, 'leave');
+                this.waitOutCombat(false);
+                return;
+            }
+        } else if (remoteMining.skCombatBlocksMining(dest)) {
+            this.waitOutCombat(false);
             return;
         }
         this.creep.shibMove(new RoomPosition(25, 25, dest), {range: 23});
-    }
-
-    wouldLeave(roomName) {
-        const vis = Game.rooms[roomName];
-        if (!vis) return false;
-        const decision = remoteMining.guardCombatDecision(
-            this.partsIn(vis), this.creep.hits, this.creep.hitsMax);
-        return decision === 'leave';
     }
 
     noteTravel() {
@@ -131,9 +132,9 @@ class RoleSKAttacker {
             if (!c || !c.owner || c.owner.username !== 'Source Keeper') continue;
             out.push({
                 owner: 'Source Keeper',
-                attack: partCount(c, ATTACK),
-                ranged: partCount(c, RANGED_ATTACK),
-                heal: partCount(c, HEAL),
+                attack: remoteMining.skBoostedParts(c, ATTACK),
+                ranged: remoteMining.skBoostedParts(c, RANGED_ATTACK),
+                heal: remoteMining.skBoostedParts(c, HEAL),
             });
         }
         const hostiles = (room && room.hostileCreeps) || [];
@@ -142,12 +143,30 @@ class RoleSKAttacker {
             if (!c) continue;
             out.push({
                 owner: c.owner && c.owner.username,
-                attack: partCount(c, ATTACK),
-                ranged: partCount(c, RANGED_ATTACK),
-                heal: partCount(c, HEAL),
+                attack: remoteMining.skBoostedParts(c, ATTACK),
+                ranged: remoteMining.skBoostedParts(c, RANGED_ATTACK),
+                heal: remoteMining.skBoostedParts(c, HEAL),
             });
         }
         return out;
+    }
+
+    /** Step to range 4 from every ranged hostile before the walk home. */
+    escapeRanged() {
+        const hostiles = this.room.hostileCreeps || [];
+        if (remoteMining.skRangedFleeRange(this.partsIn(this.room)) < 4) return false;
+        let close = false;
+        for (let i = 0; i < hostiles.length; i++) {
+            const c = hostiles[i];
+            if (!c || !c.pos) continue;
+            if (remoteMining.skBoostedParts(c, RANGED_ATTACK) <= 0) continue;
+            if (this.creep.pos.getRangeTo(c) < 4) close = true;
+        }
+        if (!close) return false;
+        // shibKite(2) flees ranged threats to range 4 (fleeRange + 2).
+        if (typeof this.creep.shibKite === 'function' && this.creep.shibKite(2)) return true;
+        this.walkHome();
+        return true;
     }
 
     threatParts() {
@@ -162,8 +181,13 @@ class RoleSKAttacker {
         if (decision === 'leave') {
             this.room.cacheRoomIntel(true);
             this.room.invaderCheck();
+            remoteMining.logSkWave(this.room.name, 'leave');
+            if (this.escapeRanged()) return;
             this.waitOutCombat(remoteMining.remotePersistentBlock(this.room.name));
             return;
+        }
+        if (decision === 'hold') {
+            remoteMining.logSkWave(this.room.name, 'hold');
         }
         if (decision === 'retreat') {
             this.walkHome();

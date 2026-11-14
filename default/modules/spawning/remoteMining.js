@@ -3216,45 +3216,157 @@ function skGuardHealsInMelee(hits, hitsMax, range) {
 }
 
 /**
- * Leave for a player or an invader pack this body cannot out-trade.
- * Hold a smaller invader wave. Retreat from keepers only under 1/3 HP.
- * Parts are unboosted counts. Adapted from tigga runKeeperGuard2.
+ * Effective part count. A boost multiplies that part (UH/KO/LO tiers).
+ * Hostiles passed as {attack, ranged, heal} already include the multiplier.
  */
-function guardCombatDecision(hostiles, hits, hitsMax) {
+function skBoostedParts(creep, type) {
+    if (!creep) return 0;
+    const body = creep.body;
+    if (body && body.length) {
+        const table = typeof BOOSTS !== 'undefined' && BOOSTS[type];
+        let n = 0;
+        for (let i = 0; i < body.length; i++) {
+            const part = body[i];
+            if (!part || part.type !== type || part.hits === 0) continue;
+            let mult = 1;
+            if (part.boost && table && table[part.boost]) {
+                const effect = table[part.boost];
+                mult = effect.attack || effect.rangedAttack || effect.heal || 1;
+            }
+            n += mult;
+        }
+        return n;
+    }
+    if (creep.getActiveBodyparts) return creep.getActiveBodyparts(type) || 0;
+    return 0;
+}
+
+function skHostileTotals(hostiles) {
     const list = hostiles || [];
-    const power = skCombatPowers();
-    let player = false;
-    let attack = 0;
-    let ranged = 0;
-    let heal = 0;
-    let keepers = 0;
-    let invaders = 0;
+    const totals = {attack: 0, ranged: 0, heal: 0, n: 0, player: false, keepers: 0};
     for (let i = 0; i < list.length; i++) {
         const h = list[i];
         if (!h) continue;
         if (h.owner === 'Source Keeper') {
-            keepers++;
+            totals.keepers++;
             continue;
         }
-        if (h.owner && h.owner !== 'Invader') player = true;
-        else invaders++;
-        attack += h.attack || 0;
-        ranged += h.ranged || 0;
-        heal += h.heal || 0;
+        if (h.owner && h.owner !== 'Invader') totals.player = true;
+        else totals.n++;
+        totals.attack += h.attack || 0;
+        totals.ranged += h.ranged || 0;
+        totals.heal += h.heal || 0;
     }
-    if (player) return 'leave';
-    if (invaders) {
-        const ourDmg = SK_GUARD_ATTACK * power.attack + SK_GUARD_RANGED * power.ranged;
-        const ourHeal = SK_GUARD_HEAL * power.heal;
-        const theirDmg = attack * power.attack + ranged * power.ranged;
-        const theirHeal = heal * power.heal;
-        if (theirHeal >= ourDmg || theirDmg > ourHeal + ourDmg) return 'leave';
+    return totals;
+}
+
+/**
+ * The melee guard can catch lone melee, or a melee group with no heal,
+ * and only when its ATTACK still wins after their heal.
+ * Any RANGED_ATTACK, or two or more invaders that heal, kites this body.
+ */
+function guardHoldsInvaders(totals) {
+    if (!totals || totals.n <= 0) return false;
+    if (totals.ranged > 0) return false;
+    if (totals.n >= 2 && totals.heal > 0) return false;
+    const power = skCombatPowers();
+    const ourMelee = SK_GUARD_ATTACK * power.attack;
+    const ourHeal = SK_GUARD_HEAL * power.heal;
+    const theirDmg = totals.attack * power.attack;
+    const theirHeal = totals.heal * power.heal;
+    if (theirHeal >= ourMelee) return false;
+    if (theirDmg > ourHeal + ourMelee) return false;
+    return true;
+}
+
+/**
+ * Leave a player, any ranged pack, or a healing group of 2+.
+ * Hold melee we can catch and out-trade. Retreat from keepers under 1/3 HP.
+ * `attack`/`ranged`/`heal` are boost-weighted part counts.
+ */
+function guardCombatDecision(hostiles, hits, hitsMax) {
+    const totals = skHostileTotals(hostiles);
+    if (totals.player) return 'leave';
+    if (totals.n > 0) {
+        if (!guardHoldsInvaders(totals)) return 'leave';
         if (skGuardShouldRetreat(hits, hitsMax)) return 'retreat';
         return 'hold';
     }
-    if (keepers && skGuardShouldRetreat(hits, hitsMax)) return 'retreat';
-    if (keepers) return 'fight';
+    if (totals.keepers && skGuardShouldRetreat(hits, hitsMax)) return 'retreat';
+    if (totals.keepers) return 'fight';
     return 'camp';
+}
+
+/** Ranged hostiles are kited to this range. Melee we are holding is not a flee. */
+function skRangedFleeRange(hostiles) {
+    const totals = skHostileTotals(hostiles);
+    return totals.ranged > 0 ? 4 : 0;
+}
+
+/**
+ * One ranged follower. Its shot has to beat their heal, and its heal has
+ * to cover their ranged damage. A kiting squad fails both.
+ */
+function skFollowerCanBeat(hostiles, body) {
+    const totals = skHostileTotals(hostiles);
+    if (!body || totals.player || totals.n <= 0) return false;
+    const power = skCombatPowers();
+    const ourDmg = (body.ranged || 0) * power.ranged;
+    const ourHeal = (body.heal || 0) * power.heal;
+    const theirHeal = totals.heal * power.heal;
+    const theirRanged = totals.ranged * power.ranged;
+    if (!(ourDmg > theirHeal)) return false;
+    if (theirRanged > ourHeal) return false;
+    return true;
+}
+
+/** Parts the invaderKillerSk builder fields at this energy. */
+function skFollowerBody(energy) {
+    const rangedCost = ((typeof BODYPART_COST === 'object' && BODYPART_COST[RANGED_ATTACK]) || 150)
+        + ((typeof BODYPART_COST === 'object' && BODYPART_COST[MOVE]) || 50);
+    const healCost = ((typeof BODYPART_COST === 'object' && BODYPART_COST[HEAL]) || 250)
+        + ((typeof BODYPART_COST === 'object' && BODYPART_COST[MOVE]) || 50);
+    if (!(energy >= rangedCost * 5 + healCost)) return null;
+    let heal = 1;
+    let ranged = Math.min(22, Math.floor((energy - healCost) / rangedCost));
+    while (heal < 3 && ranged > (heal + 1) * 7) {
+        const next = heal + 1;
+        if (ranged * rangedCost + next * healCost > energy) {
+            ranged = Math.floor((energy - next * healCost) / rangedCost);
+        }
+        if (ranged < 5) break;
+        heal = next;
+    }
+    if (ranged < 5) return null;
+    return {ranged: ranged, heal: heal};
+}
+
+function skFollowerShouldSpawn(hostiles, energy) {
+    if (guardHoldsInvaders(skHostileTotals(hostiles))) return false;
+    const body = skFollowerBody(energy);
+    if (!body) return false;
+    return skFollowerCanBeat(hostiles, body);
+}
+
+/** Invader wave the melee guard will not hold. Remote defense takes it. */
+function skInvadersNeedPatrol(hostiles) {
+    const totals = skHostileTotals(hostiles);
+    if (totals.player || totals.n <= 0) return false;
+    return !guardHoldsInvaders(totals);
+}
+
+let skWaveLog = Object.create(null);
+
+/** One line per room per decision, not every tick of the wave. */
+function logSkWave(roomName, decision) {
+    if (!roomName || !decision) return false;
+    const prev = skWaveLog[roomName];
+    const life = typeof CREEP_LIFE_TIME === 'number' ? CREEP_LIFE_TIME : 1500;
+    if (prev && prev.decision === decision && prev.tick + life > Game.time) return false;
+    skWaveLog[roomName] = {decision: decision, tick: Game.time};
+    const line = roomName + ' SK wave ' + decision;
+    if (typeof log !== 'undefined' && log.a) log.a(line, 'SK');
+    return true;
 }
 
 function skTravelCeiling(hopTravel) {
@@ -3526,6 +3638,15 @@ module.exports = {
     skWithinHopRange,
     maxSkRoomsPerColony,
     guardCombatDecision,
+    guardHoldsInvaders,
+    skHostileTotals,
+    skBoostedParts,
+    skRangedFleeRange,
+    skFollowerCanBeat,
+    skFollowerBody,
+    skFollowerShouldSpawn,
+    skInvadersNeedPatrol,
+    logSkWave,
     skGuardShouldRetreat,
     skGuardHealsInMelee,
     skGuardReplaceLead,

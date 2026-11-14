@@ -949,6 +949,35 @@ function handleRemoteBuilder(room) {
     });
 }
 
+function skVisibleHostiles(remoteName) {
+    const vis = Game.rooms[remoteName];
+    if (!vis || !vis.hostileCreeps) return null;
+    const out = [];
+    const hostiles = vis.hostileCreeps;
+    for (let i = 0; i < hostiles.length; i++) {
+        const c = hostiles[i];
+        if (!c) continue;
+        out.push({
+            owner: c.owner && c.owner.username,
+            attack: remoteMining.skBoostedParts(c, ATTACK),
+            ranged: remoteMining.skBoostedParts(c, RANGED_ATTACK),
+            heal: remoteMining.skBoostedParts(c, HEAL),
+        });
+    }
+    const creeps = vis.creeps || [];
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || !c.owner || c.owner.username !== 'Source Keeper') continue;
+        out.push({
+            owner: 'Source Keeper',
+            attack: remoteMining.skBoostedParts(c, ATTACK),
+            ranged: remoteMining.skBoostedParts(c, RANGED_ATTACK),
+            heal: remoteMining.skBoostedParts(c, HEAL),
+        });
+    }
+    return out;
+}
+
 function handleSkCreeps(room, remoteName) {
     const live = getCreepCount(undefined, 'SKAttacker', remoteName);
     // Missing attacker is the bottleneck for SK/center income: beat drones so
@@ -963,9 +992,11 @@ function handleSkCreeps(room, remoteName) {
         destination: remoteName,
         colony: room.name,
     });
-    // Geir spawns a ranged follower with the keeper guard while invaders are up.
-    // Armed hostiles clear hasSkAttackerCoverage, so this cannot wait for that.
-    if (remoteMining.skInvaderWaveActive(remoteName)) {
+    // A kiting ranged wave is not this melee guard's fight. One ranged
+    // follower spawns only when it out-damages their heal and lives their
+    // shots. Otherwise the existing border-patrol pair takes the wave.
+    const wave = skVisibleHostiles(remoteName);
+    if (wave && remoteMining.skFollowerShouldSpawn(wave, room.energyCapacityAvailable || 0)) {
         queueCreepIfNeeded({
             room,
             role: 'invaderKillerSk',
@@ -974,6 +1005,9 @@ function handleSkCreeps(room, remoteName) {
             destination: remoteName,
             colony: room.name,
         });
+    } else if (wave && remoteMining.skInvadersNeedPatrol(wave)) {
+        remoteMining.logSkWave(remoteName, 'patrol');
+        if (!room.memory.borderPatrol) room.memory.borderPatrol = remoteName;
     }
     if (!hasSkAttackerCoverage(remoteName)) return;
     queueCreepIfNeeded({

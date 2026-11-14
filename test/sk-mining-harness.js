@@ -297,10 +297,36 @@ assert(remote.guardCombatDecision(keeper, 1000, 3000) === 'fight', 'exactly 1/3 
 assert(remote.guardCombatDecision(keeper, 999, 3000) === 'retreat', 'under 1/3 HP retreats from the keeper');
 assert(remote.skGuardHealsInMelee(2000, 3000, 1) === true, 'hurt and in melee, the guard heals');
 assert(remote.skGuardHealsInMelee(3000, 3000, 1) === false, 'full HP in melee does not spend the heal');
-const small = [{owner: 'Invader', attack: 6, ranged: 2, heal: 2}];
-assert(remote.guardCombatDecision(small, 3000, 3000) === 'hold', 'a small invader wave is held');
-const pack = [{owner: 'Invader', attack: 40, ranged: 10, heal: 20}];
-assert(remote.guardCombatDecision(pack, 3000, 3000) === 'leave', 'an invader pack the guard cannot beat is left');
+const lone = [{owner: 'Invader', attack: 6, ranged: 0, heal: 0}];
+assert(remote.guardCombatDecision(lone, 3000, 3000) === 'hold', 'a lone melee invader is held');
+const kite = [
+    {owner: 'Invader', attack: 0, ranged: 8, heal: 4},
+    {owner: 'Invader', attack: 0, ranged: 8, heal: 4},
+    {owner: 'Invader', attack: 0, ranged: 6, heal: 2},
+];
+assert(remote.guardCombatDecision(kite, 3000, 3000) === 'leave', 'a ranged+heal kite squad is left');
+assert(remote.skRangedFleeRange(kite) === 4, 'ranged hostiles are fled to range 4');
+assert(remote.skRangedFleeRange(lone) === 0, 'a melee hold is not a flee');
+assert(remote.skInvadersNeedPatrol(kite) === true, 'a kite wave goes to remote defense');
+assert(remote.skFollowerShouldSpawn(kite, 5600) === false, 'one ranged follower does not take a kite squad');
+const meleePack = [
+    {owner: 'Invader', attack: 5, ranged: 0, heal: 0},
+    {owner: 'Invader', attack: 4, ranged: 0, heal: 0},
+];
+assert(remote.guardCombatDecision(meleePack, 3000, 3000) === 'hold', 'a melee group with no heal is held');
+const healedPair = [
+    {owner: 'Invader', attack: 4, ranged: 0, heal: 2},
+    {owner: 'Invader', attack: 4, ranged: 0, heal: 1},
+];
+assert(remote.guardCombatDecision(healedPair, 3000, 3000) === 'leave', 'two invaders that heal are not chased');
+const boosted = {body: [{type: 'ranged_attack', hits: 100, boost: 'XKHO2'}]};
+global.BOOSTS = {ranged_attack: {XKHO2: {rangedAttack: 4}}};
+assert(remote.skBoostedParts(boosted, 'ranged_attack') === 4, 'a T3 ranged part counts as four');
+assert(remote.guardCombatDecision([{owner: 'Invader', attack: 0, ranged: 4, heal: 0}], 3000, 3000) === 'leave',
+    'boosted ranged parts still count as ranged');
+global.Game.time = 30050;
+assert(remote.logSkWave('E24N24', 'leave') === true, 'the first wave decision is logged');
+assert(remote.logSkWave('E24N24', 'leave') === false, 'the same wave is not logged again');
 const player = [{owner: 'Someone', attack: 1, ranged: 0, heal: 0}];
 assert(remote.guardCombatDecision(player, 3000, 3000) === 'leave', 'a player squad is left');
 assert(remote.skGuardReplaceLead(50, 80, 100) === 270, 'lead is spawn time plus a sane walk plus a small margin');

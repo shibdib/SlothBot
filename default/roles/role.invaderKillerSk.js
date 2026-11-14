@@ -23,6 +23,12 @@ class RoleInvaderKillerSk {
         }
         if (this.room.name !== dest) {
             this.creep.memory.arrived = undefined;
+            const vis = Game.rooms[dest];
+            if (vis && this.mustLeave(this.partsIn(vis))) {
+                this.healSelf();
+                this.walkHome();
+                return;
+            }
             this.healSelf();
             this.creep.shibMove(new RoomPosition(25, 25, dest), {range: 20});
             return;
@@ -30,12 +36,11 @@ class RoleInvaderKillerSk {
         if (!this.creep.memory.arrived && !this.creep.memory.skTravel) {
             remoteMining.noteSkArrival(this.creep);
         }
-        if (this.playerSquad()) {
-            this.healSelf();
-            const colony = this.creep.memory.colony;
-            if (colony && this.room.name !== colony) {
-                this.creep.shibMove(new RoomPosition(25, 25, colony), {range: 15});
-            }
+        const here = this.partsIn(this.room);
+        if (this.mustLeave(here)) {
+            remoteMining.logSkWave(this.room.name, 'leave');
+            if (this.escapeRanged()) return;
+            this.walkHome();
             return;
         }
         const guard = this.findGuard(dest);
@@ -46,13 +51,58 @@ class RoleInvaderKillerSk {
         if (!guard && !this.armedInvader()) this.creep.recycleCreep();
     }
 
-    playerSquad() {
-        const hostiles = this.room.hostileCreeps || [];
+    ownBody() {
+        return {
+            ranged: remoteMining.skBoostedParts(this.creep, RANGED_ATTACK),
+            heal: remoteMining.skBoostedParts(this.creep, HEAL),
+        };
+    }
+
+    partsIn(room) {
+        const out = [];
+        const hostiles = (room && room.hostileCreeps) || [];
         for (let i = 0; i < hostiles.length; i++) {
-            const owner = hostiles[i] && hostiles[i].owner && hostiles[i].owner.username;
-            if (owner && owner !== 'Invader' && owner !== 'Source Keeper') return true;
+            const c = hostiles[i];
+            if (!c) continue;
+            out.push({
+                owner: c.owner && c.owner.username,
+                attack: remoteMining.skBoostedParts(c, ATTACK),
+                ranged: remoteMining.skBoostedParts(c, RANGED_ATTACK),
+                heal: remoteMining.skBoostedParts(c, HEAL),
+            });
         }
-        return false;
+        return out;
+    }
+
+    mustLeave(hostiles) {
+        const totals = remoteMining.skHostileTotals(hostiles);
+        if (totals.player) return true;
+        if (totals.n <= 0) return false;
+        return !remoteMining.skFollowerCanBeat(hostiles, this.ownBody());
+    }
+
+    escapeRanged() {
+        if (remoteMining.skRangedFleeRange(this.partsIn(this.room)) < 4) return false;
+        const hostiles = this.room.hostileCreeps || [];
+        let close = false;
+        for (let i = 0; i < hostiles.length; i++) {
+            const c = hostiles[i];
+            if (!c || !c.pos) continue;
+            if (remoteMining.skBoostedParts(c, RANGED_ATTACK) <= 0) continue;
+            if (this.creep.pos.getRangeTo(c) < 4) close = true;
+        }
+        if (!close) return false;
+        if (typeof this.creep.shibKite === 'function' && this.creep.shibKite(2)) return true;
+        this.walkHome();
+        return true;
+    }
+
+    walkHome() {
+        this.healSelf();
+        const colony = this.creep.memory.colony;
+        if (colony && this.room.name !== colony) {
+            this.creep.shibMove(new RoomPosition(25, 25, colony), {range: 15});
+        }
     }
 
     armedInvader() {
