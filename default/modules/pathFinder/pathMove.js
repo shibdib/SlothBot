@@ -954,6 +954,14 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
             ? 1
             : (allowedRooms.length ? allowedRooms.length + 2 : (options.maxRooms || 1)),
     );
+    if (typeof Memory !== 'undefined' && Memory.dojoDebug === true && result) {
+        pathInfo._dbg = {
+            incomplete: !!result.incomplete,
+            len: result.path ? result.path.length : 0,
+            cost: result.cost,
+            ops: result.ops,
+        };
+    }
     if (!detourPending
         && allowSameRoomDetour(options, origin, target)
         && sameRoomSearchNeedsDetour(origin, target, result)) {
@@ -1038,11 +1046,41 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
                     if (typeof log !== 'undefined' && log.a) {
                         log.a(`${creep.name} stuck pathing in ${roomLink(creep.room.name)}. Keeping ${roomLink(dest)}.`, 'HIGH COMMAND: ');
                     }
+                    if (typeof Memory !== 'undefined' && Memory.dojoDebug === true) {
+                        require('dojoDebug').dbg('move', {
+                            name: creep.name,
+                            path: 'pathFail',
+                            guard: 'keep-op',
+                            bad: creep.memory.badPathing,
+                            room: creep.room && creep.room.name,
+                            incomplete: pathInfo._dbg && pathInfo._dbg.incomplete,
+                            len: pathInfo._dbg && pathInfo._dbg.len,
+                            cost: pathInfo._dbg && pathInfo._dbg.cost,
+                        });
+                    }
                     creep.memory.badPathing = 0;
                     clearShibMove(creep);
                     return false;
                 }
                 if (hasTargetOp || hasAuxOp) {
+                    if (typeof Memory !== 'undefined' && Memory.dojoDebug === true) {
+                        require('dojoDebug').dbg('move', {
+                            name: creep.name,
+                            path: 'pathFail',
+                            guard: 'suicide',
+                            bad: creep.memory.badPathing,
+                            room: creep.room && creep.room.name,
+                            incomplete: pathInfo._dbg && pathInfo._dbg.incomplete,
+                            len: pathInfo._dbg && pathInfo._dbg.len,
+                            cost: pathInfo._dbg && pathInfo._dbg.cost,
+                        });
+                        require('dojoDebug').dbg('squad', {
+                            phase: 'op cancel',
+                            reason: 'suicide',
+                            squad: creep.id,
+                            dest: dest,
+                        });
+                    }
                     log.d(`${creep.name} is stuck in ${creep.room.name} and is unable to path from ${creep.pos} to ${target}. Suiciding for the good of the CPU.`);
                     log.d('Ret - ' + JSON.stringify(result));
                     if (allowedRooms) log.d('Path - ' + allowedRooms);

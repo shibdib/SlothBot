@@ -255,6 +255,7 @@ class RoleLongbowSquad {
             // Last intent wins. Gather and the 2×2 step already ran.
             this.homeExit(this.creep);
         } else {
+            if (typeof Memory !== 'undefined' && Memory.dojoDebug === true) this.syncQuadTrace(this.creep);
             this.handleSolo();
         }
         this.noteSiege(true);
@@ -267,6 +268,7 @@ class RoleLongbowSquad {
     }
 
     quadTraceOpen(creep) {
+        if (typeof Memory !== 'undefined' && Memory.dojoDebug === true && this.siegeTraceCreep(creep)) return true;
         if (!creep || !creep.memory || typeof Game === 'undefined' || !this.isSquadCommitted(creep)) return false;
         const wait = (creep.memory.misc && creep.memory.misc.waitFor) || 0;
         const members = this.squadForWave(creep);
@@ -337,6 +339,155 @@ class RoleLongbowSquad {
             entry.to = aim.roomName || undefined;
         }
         Memory._quadMoveTrace = require('siegeSquad').pushQuadTrace(Memory._quadMoveTrace, entry, 400);
+        if (Memory.dojoDebug === true && this.moveSample(creep)) {
+            let info = null;
+            try { info = require('pathUtils').getShibMove(creep); } catch (e) { info = null; }
+            const found = info && info._dbg;
+            require('dojoDebug').dbg('move', {
+                name: entry.name,
+                path: entry.path,
+                via: entry.via,
+                rc: entry.rc,
+                fat: entry.fat,
+                x: entry.cx,
+                y: entry.cy,
+                room: entry.room,
+                tx: entry.x,
+                ty: entry.y,
+                to: entry.to,
+                dir: entry.dir,
+                incomplete: found ? found.incomplete : undefined,
+                len: found ? found.len : (info && info.path ? String(info.path).length : undefined),
+                cost: found ? found.cost : undefined,
+                bad: (creep.memory && creep.memory.badPathing) || 0,
+            });
+        }
+    }
+
+    // Read the wave without touching squadMembers. getSquad rewrites that list.
+    debugBodies(creep) {
+        const out = [];
+        const seen = Object.create(null);
+        const add = (body) => {
+            if (!body || !body.id || seen[body.id]) return;
+            seen[body.id] = 1;
+            out.push(body);
+        };
+        add(creep);
+        let leader = creep;
+        if (creep.memory && !creep.memory.leader && creep.memory.groupLeader && typeof Game !== 'undefined') {
+            const found = Game.getObjectById(creep.memory.groupLeader);
+            if (found) leader = found;
+        }
+        add(leader);
+        const ids = (leader.memory && leader.memory.squadMembers) || [];
+        for (let i = 0; i < ids.length; i++) {
+            if (typeof Game === 'undefined') break;
+            add(Game.getObjectById(ids[i]));
+        }
+        return out;
+    }
+
+    siegeTraceCreep(creep) {
+        const mem = creep && creep.memory;
+        if (!mem) return false;
+        if (mem.role === 'longbow' || mem.role === 'longbowSquad') return true;
+        return mem.operation === 'roomDenial' || mem.operation === 'stronghold';
+    }
+
+    // Home and door tiles every tick. Everywhere else, one tick in five.
+    moveSample(creep) {
+        if (!creep || !creep.pos || typeof Game === 'undefined') return false;
+        const home = (creep.memory.misc && creep.memory.misc.formColony) || creep.memory.colony;
+        if (home && creep.pos.roomName === home) return true;
+        const x = creep.pos.x;
+        const y = creep.pos.y;
+        if (x <= 1 || y <= 1 || x >= 48 || y >= 48) return true;
+        return Game.time % 5 === 0;
+    }
+
+    noteSquad(creep, phase, reason) {
+        if (typeof Memory === 'undefined' || Memory.dojoDebug !== true || !creep) return;
+        const key = phase + '|' + (reason || '');
+        if (creep._dbgPhase === key) return;
+        creep._dbgPhase = key;
+        const members = [];
+        try {
+            const wave = this.debugBodies(creep);
+            for (let i = 0; i < wave.length; i++) {
+                const m = wave[i];
+                if (!m || !m.pos) continue;
+                members.push({
+                    name: m.name, x: m.pos.x, y: m.pos.y, room: m.pos.roomName,
+                    hits: m.hits, max: m.hitsMax, fat: m.fatigue || 0,
+                });
+            }
+        } catch (err) { /* snapshot must not change the move */ }
+        const leader = this.quadLeader(creep);
+        require('dojoDebug').dbg('squad', {
+            phase: phase,
+            reason: reason || '',
+            squad: (leader && leader.id) || creep.id,
+            dest: creep.memory && creep.memory.destination,
+            members: members,
+        });
+    }
+
+    noteDojoCombat(creep, retreat) {
+        if (typeof Memory === 'undefined' || Memory.dojoDebug !== true || !creep || !creep.pos) return;
+        const dest = creep.memory && creep.memory.destination;
+        if (!dest || creep.pos.roomName !== dest) return;
+        if (creep.memory.groupLeader && !creep.memory.leader && !retreat) return;
+        let hits = 0;
+        let max = 0;
+        let dealt = 0;
+        let taken = 0;
+        let heal = 0;
+        const towers = [];
+        try {
+            const wave = this.debugBodies(creep);
+            const ids = Object.create(null);
+            for (let i = 0; i < wave.length; i++) {
+                const m = wave[i];
+                if (!m) continue;
+                hits += m.hits || 0;
+                max += m.hitsMax || 0;
+                if (m.id) ids[m.id] = 1;
+            }
+            const attack = typeof EVENT_ATTACK !== 'undefined' ? EVENT_ATTACK : 1;
+            const healEv = typeof EVENT_HEAL !== 'undefined' ? EVENT_HEAL : 6;
+            const events = creep.room && creep.room.getEventLog ? (creep.room.getEventLog() || []) : [];
+            for (let i = 0; i < events.length; i++) {
+                const ev = events[i];
+                if (!ev) continue;
+                const data = ev.data || {};
+                if (ev.event === healEv && ids[data.targetId]) heal += data.amount || 0;
+                if (ev.event === attack && ids[ev.objectId]) dealt += data.damage || data.amount || 0;
+                if (ev.event === attack && ids[data.targetId]) taken += data.damage || data.amount || 0;
+            }
+            const structs = creep.room.hostileStructures || [];
+            for (let i = 0; i < structs.length; i++) {
+                const s = structs[i];
+                if (s && (s.structureType === 'tower' || s.structureType === STRUCTURE_TOWER)) towers.push(s.id);
+            }
+        } catch (err) {
+            require('dojoDebug').dbg('errors', {
+                module: 'role.longbowSquad',
+                message: err && (err.message || String(err)),
+                stack: err && err.stack,
+            });
+        }
+        require('dojoDebug').dbg('combat', {
+            name: creep.name,
+            squad: creep.id,
+            target: creep.memory.target || null,
+            dealt: dealt,
+            taken: taken,
+            heal: heal,
+            towers: towers,
+            retreat: !!retreat || !!creep.memory.retreating,
+            hp: max ? Math.round(100 * hits / max) : 0,
+        });
     }
 
     // Committed and every living body is in the home room: step toward the
@@ -376,14 +527,30 @@ class RoleLongbowSquad {
     rememberSiegePos() {
         try {
             siegeLog.rememberCreep(this.creep);
-        } catch (e) { /* recorder must not change the fight */ }
+        } catch (e) {
+            if (typeof Memory !== 'undefined' && Memory.dojoDebug === true) {
+                require('dojoDebug').dbg('errors', {
+                    module: 'role.longbowSquad',
+                    message: e && (e.message || String(e)),
+                    stack: e && e.stack,
+                });
+            }
+        }
     }
 
     // Leader or solo, once per tick. Does not move or shoot.
     noteSiege(inFight) {
         try {
             this.noteSiegeInner(inFight);
-        } catch (e) { /* recorder must not change the fight */ }
+        } catch (e) {
+            if (typeof Memory !== 'undefined' && Memory.dojoDebug === true) {
+                require('dojoDebug').dbg('errors', {
+                    module: 'role.longbowSquad',
+                    message: e && (e.message || String(e)),
+                    stack: e && e.stack,
+                });
+            }
+        }
     }
 
     noteSiegeInner(inFight) {
@@ -399,6 +566,9 @@ class RoleLongbowSquad {
         const waitFor = (mem.misc && mem.misc.waitFor) || 0;
         const committed = !!(mem.initialFormUp || (mem.misc && mem.misc.sealed));
         const solo = !(waitFor > 1);
+        if (roomName === dest) this.noteDojoCombat(creep, false);
+        if (roomName && colony && roomName !== colony && roomName !== dest) this.noteSquad(creep, 'transit', roomName);
+        if (roomName === dest) this.noteSquad(creep, 'enter', dest);
         if ((committed || solo) && colony && roomName && roomName !== colony && roomName !== dest) {
             siegeLog.noteLaunch(dest, op, Game.time);
             const live = typeof Memory !== 'undefined' && Memory.targetRooms && Memory.targetRooms[dest];
@@ -803,10 +973,12 @@ class RoleLongbowSquad {
         // the entry lock — that hop is how a squad dies on the first tile.
         if (!forming && this.incomingExceedsSurvival(creep, fullSquad)) {
             creep.memory.retreating = true;
+            this.noteSquad(creep, 'retreat', 'incoming');
             this.retreatSquad(creep);
             return;
         }
         if (!forming && !lockingEntry && this.shouldRetreat(creep, fullSquad)) {
+            this.noteSquad(creep, 'retreat', 'shouldRetreat');
             this.retreatSquad(creep);
             return;
         }
@@ -818,6 +990,7 @@ class RoleLongbowSquad {
         // A shape-ready leader used to fall through and path out before commit.
         const homeWait = (creep.memory.misc && creep.memory.misc.waitFor) || 0;
         if (homeWait > 1 && !this.isSquadCommitted(creep)) {
+            this.noteSquad(creep, 'forming', 'waitFor ' + homeWait);
             this.holdForWave(creep);
             return;
         }
@@ -1162,7 +1335,12 @@ class RoleLongbowSquad {
             }
             const age = misc.reformTick ? Game.time - misc.reformTick : 0;
             const file = !!misc.fileLine || require('siegeSquad').quadTravelMode(age, shaped) === 'file';
-            if (file) misc.fileLine = true;
+            if (file) {
+                misc.fileLine = true;
+                this.noteSquad(this.creep, 'file', 'fallback');
+            } else if (shaped) {
+                this.noteSquad(this.creep, 're-form', 'square');
+            }
             if (this.inHomeColony(this.creep) || file) {
                 const tile = this.routeExitTile(this.creep);
                 if (tile) {
@@ -2172,6 +2350,7 @@ class RoleLongbowSquad {
             spawnInRoom: false,
         });
         if (action === 'keep') return false;
+        this.noteSquad(creep, 'abort', action);
         if (typeof log !== 'undefined' && log.a) {
             log.a(`Orphan ${creep.name} in ${roomLink(creep.room.name)} — ${roomLink(dest)} is gone. Holding to recycle.`, 'OPERATIONS:');
         }
@@ -2773,6 +2952,7 @@ class RoleLongbowSquad {
         const live = dest && typeof Memory !== 'undefined' && Memory.targetRooms && Memory.targetRooms[dest];
         if (live && !live.launchTick) live.launchTick = Game.time;
         this.noteSiegeFormed(creep, members);
+        this.noteSquad(creep, 'committed', 'seal');
     }
 
     markFormingLive(creep, live) {
@@ -3257,11 +3437,13 @@ class RoleLongbowSquad {
         if (!missing && here >= 2 && together === here) {
             creep.memory.misc.gatherDone = true;
             creep.memory.gatherTick = undefined;
+            this.noteSquad(creep, 'depart', 'together');
             return false;
         }
 
         if (missing) {
             if (creep.memory.gatherTick) creep.memory.gatherTick = undefined;
+            this.noteSquad(creep, 'gather', 'missing');
             return true;
         }
 
@@ -3271,8 +3453,10 @@ class RoleLongbowSquad {
         if (Game.time - creep.memory.gatherTick >= DEPART_GATHER_TICKS && here >= 2) {
             creep.memory.misc.gatherDone = true;
             creep.memory.gatherTick = undefined;
+            this.noteSquad(creep, 'depart', 'timeout');
             return false;
         }
+        this.noteSquad(creep, 'gather', 'spread ' + together + '/' + here);
         let farM = null;
         let farD = 0;
         for (let i = 0; i < members.length; i++) {
@@ -3780,8 +3964,11 @@ class RoleLongbowSquad {
             }
             const shaped = require('siegeSquad').shapeReady(spots);
             const mode = require('siegeSquad').quadTravelMode(Game.time - misc.reformTick, shaped);
-            if (mode === 'file') misc.fileLine = true;
-            else misc.fileLine = undefined;
+            if (mode === 'file') {
+                misc.fileLine = true;
+                this.noteSquad(creep, 'file', 'fallback');
+            } else misc.fileLine = undefined;
+            if (shaped) this.noteSquad(creep, 're-form', 'square');
             if (mode === 'pack' && !shaped) return true;
             return false;
         }
@@ -5108,6 +5295,8 @@ class RoleLongbowSquad {
     // Back out the way we came (staging, then colony). fleeHome alone can
     // path a duo through the bunker; the follower snakes on lastPos.
     retreatSquad(creep) {
+        this.noteSquad(creep, 'retreat', 'leave');
+        this.noteDojoCombat(creep, true);
         this.clearQuadSnake(creep);
         if (creep.ensureDenialStaging) creep.ensureDenialStaging();
         const staging = creep.memory.misc && creep.memory.misc.stagingRoom;
@@ -5753,6 +5942,10 @@ class RoleLongbowSquad {
     }
 
     fireSquadCombat(creep) {
+        if (creep.memory && creep.memory.destination && creep.room && creep.room.name === creep.memory.destination
+            && creep.memory.target) {
+            this.noteSquad(creep, 'engage', creep.memory.target);
+        }
         this.fireRangedAction(creep);
         this.fireMeleeAction(creep);
     }

@@ -606,10 +606,49 @@ function noteBuildQueue(queue, reason) {
     for (let i = 0; i < list.length; i++) noteBuild(list[i], reason);
 }
 
+function noteDojoSpawn(room, queue, chosen, why) {
+    if (!room || typeof Memory === 'undefined' || Memory.dojoDebug !== true) return;
+    const list = queue || [];
+    const top = [];
+    for (let i = 0; i < list.length && top.length < 5; i++) {
+        const item = list[i];
+        if (!item) continue;
+        top.push({
+            role: item.role,
+            priority: item.sortPriority != null ? item.sortPriority : item.priority,
+            dest: item.destination,
+            op: item.operation,
+        });
+    }
+    let reserved = 0;
+    const whyBits = [];
+    for (let i = 0; i < list.length; i++) {
+        const item = list[i];
+        if (!item || !item.body) continue;
+        if (item.operation !== 'roomDenial' && item.operation !== 'stronghold') continue;
+        if (typeof global.UNIT_COST === 'function') {
+            const cost = global.UNIT_COST(item.body) || 0;
+            if (cost > reserved) reserved = cost;
+        }
+        const note = item.destination && Memory._spawnWhy && Memory._spawnWhy[item.destination];
+        if (note) whyBits.push(item.destination + ' ' + note);
+    }
+    require('dojoDebug').dbg('spawn', {
+        room: room.name,
+        chosen: chosen || null,
+        top: top,
+        energy: room.energyAvailable,
+        capacity: room.energyCapacityAvailable,
+        reserved: reserved,
+        why: why || (whyBits.length ? whyBits.join('; ') : ''),
+    });
+}
+
 function processBuildQueue(room) {
     const queue = getQueue(room);
     if (!room.level) {
         noteBuildQueue(queue, 'no room level');
+        noteDojoSpawn(room, queue, null, 'no room level');
         return;
     }
 
@@ -624,6 +663,7 @@ function processBuildQueue(room) {
     const recovery = roomInSpawnRecovery(room);
     if (!formingWave && !earlyRush && !recovery && !spawnState.throttleReady(spawnState.buildTick, room.name, 5)) {
         noteBuildQueue(queue, 'throttle');
+        noteDojoSpawn(room, queue, null, 'throttle');
         return;
     }
     spawnState.buildTick[room.name] = currentTick;
@@ -695,6 +735,7 @@ function processBuildQueue(room) {
     let energyLeft = room.energyAvailable;
     const energyCapacity = room.energyCapacityAvailable;
     const spawned = {};
+    const chosen = [];
     let waveEnergyWait = false;
 
     const consume = (spawn, item, cost) => {
@@ -715,6 +756,7 @@ function processBuildQueue(room) {
         }
         // Reassignment spends no spawn energy. The queue slot is still filled.
         if (result === OK) energyLeft = Math.max(0, energyLeft - cost);
+        if (result === OK || result === REASSIGNED) chosen.push(item.role);
         if (result === OK && mixed) {
             require('siegeSquad').noteSpawnedSlot(item.destination, slotKind(body));
         }
@@ -795,6 +837,8 @@ function processBuildQueue(room) {
     } else if (spawnState.waveHud[room.name]) {
         spawnState.waveHud[room.name] = undefined;
     }
+    if (!availableSpawns.length) noteDojoSpawn(room, queue, chosen, 'spawn busy');
+    else noteDojoSpawn(room, queue, chosen, chosen.length ? 'spawned' : '');
 }
 
 module.exports = {

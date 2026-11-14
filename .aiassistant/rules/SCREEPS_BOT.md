@@ -1575,6 +1575,10 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   closer to the target, is dropped. `Memory._spawnWhy` records why a
   queued siege body did not spawn.   Boost stock reads `room.store` when
   storage and the terminal do not show the mineral.
+- **2026-11-14** — `Memory.dojoDebug === true` records bounded
+  rings on `Memory._dbg` (`squad`, `move`, `spawn`, `boost`,
+  `combat`, `errors`) through `dbg(channel, obj)`. The flag is off
+  unless set, and a call then writes nothing.
 - **2026-11-14** — Home movement is the 245c path again. After that
   path runs, a committed quad with every body still in the home room
   steps toward the shared exit, and that step is the last move of the

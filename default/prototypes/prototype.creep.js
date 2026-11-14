@@ -2561,6 +2561,19 @@ function bindBoostLab(lab, boostNeeded, amountNeeded, names, combat) {
 // Satellites first. A combat claim may borrow a hub or reagent lab that
 // already holds the boost; writeBoostClaim pauses that cook. `excludeIds`
 // skips labs already claimed for other boosts in the same plan.
+function noteDojoBoost(creep, kind, extra) {
+    if (!creep || typeof Memory === 'undefined' || Memory.dojoDebug !== true) return;
+    const entry = {
+        kind: kind,
+        name: creep.name,
+        room: creep.room && creep.room.name,
+    };
+    if (extra) {
+        for (const key in extra) entry[key] = extra[key];
+    }
+    require('dojoDebug').dbg('boost', entry);
+}
+
 function claimBoostLab(creep, boostNeeded, amountNeeded, excludeIds) {
     const combat = boostPlan().isCombatClaim(creep.memory && creep.memory.role, creep.memory && creep.memory.operation);
     const wave = isWaitForWave(creep);
@@ -2584,6 +2597,7 @@ function claimBoostLab(creep, boostNeeded, amountNeeded, excludeIds) {
     }, Game.time);
     if (!next) return null;
     writeBoostClaim(mem, next, labMineralCap(lab, boostNeeded));
+    noteDojoBoost(creep, 'claim', {res: boostNeeded, amount: need, lab: lab.id});
     return lab;
 }
 
@@ -2699,6 +2713,7 @@ function escalateStalledBoost(creep, entryKey, lab, boostNeeded, amountNeeded, b
             delete creep.memory.boosts.requestedBoosts[entryKey];
         }
         creep.memory.optionalBoostReleased = 1;
+        noteDojoBoost(creep, 'give-up', {res: boostNeeded, waited: waited});
         if (verdict.log && typeof log !== 'undefined' && log.a) {
             log.a(`${creep.room.name} ${creep.name} dropping optional boost ${boostNeeded} after ${waited} ticks`);
             mem.boostForceLog = 1;
@@ -2706,6 +2721,7 @@ function escalateStalledBoost(creep, entryKey, lab, boostNeeded, amountNeeded, b
         return null;
     }
     if (verdict.action === 'force') {
+        noteDojoBoost(creep, 'fill', {res: boostNeeded, amount: amountNeeded, lab: lab.id});
         mem.forceFill = Game.time;
         if (verdict.log && typeof log !== 'undefined' && log.a) {
             log.a(`${creep.room.name} ${creep.name} boost ${boostNeeded} still short after ${waited} ticks; hauling it into the lab`);
@@ -3071,6 +3087,7 @@ function applyBoost(creep, entryKey) {
                 global.bumpEnergyExpense('boost', (lab.room && lab.room.name) || creep.room.name, cost);
             }
             (creep.memory.hasBoosted = creep.memory.hasBoosted || []).push(boostNeeded);
+            noteDojoBoost(creep, 'applied', {res: boostNeeded, lab: lab.id, boosts: creep.memory.hasBoosted});
             (creep.memory.boostedFromLab = creep.memory.boostedFromLab || {})[lab.id] = boostNeeded;
             // Drop our share now so the next body in the wave can take the
             // same lab. Other requestors stay on the claim.
@@ -3137,6 +3154,7 @@ function releaseAllBoostLabs(creep) {
 }
 
 function finishBoosting(creep) {
+    noteDojoBoost(creep, 'finish', {boosts: creep.memory && creep.memory.hasBoosted});
     releaseAllBoostLabs(creep);
     creep.memory.boostAttempt = true;
 }
@@ -3324,6 +3342,7 @@ Creep.prototype.tryToBoost = function (bodyPart = []) {
     if (!roomHasActiveLab(this.room)) {
         if (isWaitForWave(this)) return false;
         if (this.memory.neededBoosts && !this.memory.hasBoosted && isSiegeBoostOp(this)) {
+            noteDojoBoost(this, 'give-up', {reason: 'no lab'});
             this.recycleCreep();
             return true;
         }
@@ -3339,6 +3358,7 @@ Creep.prototype.tryToBoost = function (bodyPart = []) {
                 if (!this.memory.boostWaitTick) this.memory.boostWaitTick = Game.time;
                 if (Game.time - this.memory.boostWaitTick < SOLO_BOOST_WAIT_TICKS) return true;
                 if (isSiegeBoostOp(this)) {
+                    noteDojoBoost(this, 'give-up', {reason: 'plan empty'});
                     this.recycleCreep();
                     return true;
                 }
@@ -3374,6 +3394,7 @@ Creep.prototype.tryToBoost = function (bodyPart = []) {
             }
         }
         this.memory.boosts = {requestedBoosts: plan, labs};
+        noteDojoBoost(this, 'attempt', {plan: Object.keys(plan), labs: Object.keys(labs)});
         if (isWaitForWave(this) && !Object.keys(labs).length) return false;
         return true;
     }
