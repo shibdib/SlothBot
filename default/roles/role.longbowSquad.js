@@ -331,6 +331,12 @@ class RoleLongbowSquad {
                 const nested = !!(direct && this._moveDepth);
                 const engine = !nested && (direct || name === 'shibMove' || name === 'shibSquadMovement');
                 if (!direct) this._moveDepth = (this._moveDepth || 0) + 1;
+                if (direct && typeof target === 'number' && role.refuseSquadMove(this, target)) {
+                    if (!this._moveIssuer) this._moveIssuer = 'refused';
+                    if (!direct) this._moveDepth--;
+                    role.recordQuadMove(this, name, target, typeof ERR_INVALID_ARGS !== 'undefined' ? ERR_INVALID_ARGS : -10, nested);
+                    return typeof ERR_INVALID_ARGS !== 'undefined' ? ERR_INVALID_ARGS : -10;
+                }
                 if (engine && this._movedThisTick === Game.time) {
                     if (!direct) this._moveDepth--;
                     role.recordQuadMove(this, name, target, typeof OK !== 'undefined' ? OK : 0, nested);
@@ -375,6 +381,7 @@ class RoleLongbowSquad {
             t: Game.time,
             name: creep.name || creep.id,
             path: creep._quadPath || quadMoveCaller(),
+            issuer: creep._moveIssuer || creep._quadPath || quadMoveCaller(),
             via: via,
             rc: rc,
             fat: creep.fatigue || 0,
@@ -425,6 +432,7 @@ class RoleLongbowSquad {
         require('dojoDebug').dbg('move', {
             name: entry.name,
             path: entry.path,
+            issuer: entry.issuer,
             via: entry.via,
             rc: entry.rc,
             fat: entry.fat,
@@ -2082,6 +2090,7 @@ class RoleLongbowSquad {
                 if (body.cancelOrder) body.cancelOrder('move');
                 continue;
             }
+            body._moveIssuer = 'issueSquadDirs';
             body.move(step.dir);
             moved = true;
         }
@@ -5754,6 +5763,68 @@ class RoleLongbowSquad {
         return false;
     }
 
+    // True when this move must not be applied. Runs on the creep.move that
+    // the dojo logs, including raw moves whose path is just "move".
+    refuseSquadMove(creep, dir) {
+        if (!creep || !creep.pos || typeof dir !== 'number' || dir < 1 || dir > 8) return false;
+        const leader = creep.memory && creep.memory.leader ? creep
+            : (creep.memory && creep.memory.groupLeader && typeof Game !== 'undefined' && Game.getObjectById
+                ? (Game.getObjectById(creep.memory.groupLeader) || creep) : creep);
+        const book = (leader && leader.memory && leader.memory.misc) || (creep.memory && creep.memory.misc) || {};
+        const intent = book.intent;
+        const dest = (leader.memory && leader.memory.destination) || creep.memory.destination;
+        const next = posAfterMove(creep.pos, dir);
+        if (intent === 'pullback' && creep.pos.roomName === dest) {
+            // Any issuer. The exit ring is 0, 1, 48, and 49.
+            if (!next || next.roomName !== dest || next.x <= 1 || next.y <= 1 || next.x >= 48 || next.y >= 48) {
+                return true;
+            }
+        }
+        const issuer = creep._moveIssuer || '';
+        if (issuer === 'rotate' || issuer === 'slip') return false;
+        const members = this.squadForWave(leader);
+        if (!members || members.length !== 4) return false;
+        const room = creep.pos.roomName;
+        const dx = [0, 0, 1, 1, 1, 0, -1, -1, -1][dir];
+        const dy = [0, -1, -1, 0, 1, 1, 1, 0, -1][dir];
+        let minX = 49;
+        let minY = 49;
+        let maxX = 0;
+        let maxY = 0;
+        const seen = Object.create(null);
+        for (let i = 0; i < members.length; i++) {
+            const body = members[i];
+            if (!body || !body.pos || body.pos.roomName !== room) return false;
+            if (body.pos.x <= 1 || body.pos.y <= 1 || body.pos.x >= 48 || body.pos.y >= 48) return false;
+            const key = body.pos.x + ',' + body.pos.y;
+            if (seen[key]) return false;
+            seen[key] = 1;
+            if (body.pos.x < minX) minX = body.pos.x;
+            if (body.pos.y < minY) minY = body.pos.y;
+            if (body.pos.x > maxX) maxX = body.pos.x;
+            if (body.pos.y > maxY) maxY = body.pos.y;
+        }
+        if ((maxX - minX) !== 1 || (maxY - minY) !== 1) return false;
+        if (!leader._sqGate || leader._sqGate.t !== Game.time) {
+            let ok = true;
+            let terrain = null;
+            try { terrain = Game.map.getRoomTerrain(room); } catch (e) { terrain = null; }
+            const wall = typeof TERRAIN_MASK_WALL !== 'undefined' ? TERRAIN_MASK_WALL : 1;
+            for (let i = 0; i < members.length; i++) {
+                const body = members[i];
+                if (body.fatigue > 0) ok = false;
+                const nx = body.pos.x + dx;
+                const ny = body.pos.y + dy;
+                if (intent === 'pullback' && (nx <= 1 || ny <= 1 || nx >= 48 || ny >= 48)) ok = false;
+                if (terrain && nx >= 0 && ny >= 0 && nx <= 49 && ny <= 49 && (terrain.get(nx, ny) & wall)) ok = false;
+            }
+            leader._sqGate = {t: Game.time, dir: dir, ok: ok};
+        } else if (leader._sqGate.dir !== dir) {
+            leader._sqGate.ok = false;
+        }
+        return !leader._sqGate.ok;
+    }
+
     assertSquadIntent(creep) {
         if (!creep || !creep.memory || typeof Memory === 'undefined' || Memory.dojoDebug !== true) return;
         const misc = creep.memory.misc || {};
@@ -5806,9 +5877,6 @@ class RoleLongbowSquad {
         // The lowest body crossing 45% outside tower focus is the re-engage.
         // A falling trend used to hold them until the idle abort.
         const pullRecovered = !inFire && lowest >= 0.45;
-        // Still dying on the quietest ground: heals are not keeping a critical
-        // body alive, so the park is not a pullback.
-        const lethal = misc.intent === 'pullback' && !inFire && lowest < RETREAT_CRITICAL_PER_CREEP && trend < -0.05;
         let latch = true;
         if (misc.intent === 'retreat' || creep.memory.retreating || misc.siegeLeave) {
             if (inDestNow) misc.retreatOut = undefined;
@@ -5824,7 +5892,6 @@ class RoleLongbowSquad {
             hurt: !!(criticalMember || squadHealth < 0.45 || (squadHealth < 0.7 && trend < -0.05) || incoming),
             recovered: pullRecovered,
             kite: !!(inDestNow && incoming && inFire),
-            lethal: lethal,
             latch: latch,
         });
         if (!next && misc.intent === 'retreat') misc.retreatOut = undefined;

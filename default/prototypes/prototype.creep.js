@@ -1970,6 +1970,7 @@ function squadDestExitSlide(creep) {
 function forceOffExit(creep) {
     if (stepInlandOffExit(creep)) return;
     const {x, y} = creep.pos;
+    creep._moveIssuer = 'forceOffExit';
     if (x === 0 && y === 0) creep.move(BOTTOM_RIGHT);
     else if (x === 0 && y === 49) creep.move(TOP_RIGHT);
     else if (x === 49 && y === 0) creep.move(BOTTOM_LEFT);

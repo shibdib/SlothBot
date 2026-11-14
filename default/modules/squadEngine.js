@@ -343,8 +343,9 @@ function stepPhase(sq, facts, time) {
         // Unformed, including beside a door: assemble before engage, travel, or the exit.
         next = 'reform';
         why = 'pack';
-    } else if (f.pullback && f.inDest && !f.onEdge && !f.split) {
-        // Damage pullback keeps the combat room. A retreat order does not set this.
+    } else if (f.pullback || f.intentPull) {
+        // Even on the exit ring, and even while split. Exit-cross is what
+        // walked a pullback out of the combat room.
         next = 'retreat';
         why = 'pullback';
     } else if (latched) {
@@ -2243,6 +2244,7 @@ function plan(input) {
         crossAge: split || anyEdge ? crossAge : 0,
         majorityAcross: majorityAcross,
         inSafe: !!(o.safeRoom && leader && leader.room === o.safeRoom),
+        intentPull: o.intent === 'pullback',
         safeDepth: leader && o.safeRoom && leader.room === o.safeRoom ? edgeDepth(leader.x, leader.y) : 0,
         reformTimeout: !!sq.reformTimeout,
     };
@@ -2261,8 +2263,9 @@ function plan(input) {
         if (anchor) {
             goalRoom = here;
             hop = null;
-            goal.x = anchor.x;
-            goal.y = anchor.y;
+            // Min corner stays in 2..46 so the whole 2×2 is inside 2..47.
+            goal.x = anchor.x < 2 ? 2 : (anchor.x > 46 ? 46 : anchor.x);
+            goal.y = anchor.y < 2 ? 2 : (anchor.y > 46 ? 46 : anchor.y);
             goal.range = 0;
             facts.nearExit = false;
         }
@@ -2316,7 +2319,7 @@ function plan(input) {
     const stayFile = !!(sq.needFile && !routeOpen);
     let routeBlocked = false;
     // A pullback heals inside the room. It never starts an exit cross.
-    if (!gap && !duo && members.length === 4 && !facts.pullback) {
+    if (!gap && !duo && members.length === 4 && !facts.pullback && o.intent !== 'pullback') {
         const latched = !giveUp && sq.cross && sq.cross.from && sq.cross.to && sq.cross.along != null;
         if (latched) {
             cross = scriptedCross(members, sq.cross.dir, sq.cross.along, sq.cross.from, sq.cross.to, costAt, sq.reform, o.costAtFar);
@@ -2767,6 +2770,7 @@ function issueOne(creep, dir, source, costAt) {
         dbg('move', {
             name: creep && creep.name,
             path: source || 'hold',
+            issuer: source || 'hold',
             dir: 0,
             result: 'hold',
         });
@@ -2783,6 +2787,7 @@ function issueOne(creep, dir, source, costAt) {
             dbg('move', {
                 name: creep.name,
                 path: source,
+                issuer: source,
                 dir: dir,
                 x: creep.pos.x,
                 y: creep.pos.y,
@@ -2796,6 +2801,7 @@ function issueOne(creep, dir, source, costAt) {
         }
     }
     creep._quadPath = source;
+    creep._moveIssuer = source || 'issueOne';
     creep._engineIssue = true;
     let rc = 0;
     if (typeof creep.move === 'function') rc = creep.move(dir);
@@ -2805,6 +2811,7 @@ function issueOne(creep, dir, source, costAt) {
     dbg('move', {
         name: creep.name,
         path: source,
+        issuer: creep._moveIssuer || source,
         dir: dir,
         x: creep.pos.x,
         y: creep.pos.y,
@@ -3114,8 +3121,19 @@ function run(role) {
             }
         }
         if (!dir) {
-            dbg('move', {name: name, path: 'hold', dir: 0, result: 'hold', room: body.room, x: body.x, y: body.y});
+            dbg('move', {name: name, path: 'hold', issuer: 'hold', dir: 0, result: 'hold', room: body.room, x: body.x, y: body.y});
             continue;
+        }
+        if (intent === 'pullback' && body.creep.pos && body.creep.pos.roomName === dest) {
+            const lx = body.creep.pos.x + DX[dir];
+            const ly = body.creep.pos.y + DY[dir];
+            if (edgeExitStep(body.creep.pos.x, body.creep.pos.y, dir) || lx <= 1 || ly <= 1 || lx >= 48 || ly >= 48) {
+                dbg('move', {
+                    name: name, path: source, issuer: 'pullback-exit', dir: 0, result: 'hold',
+                    room: body.room, x: body.x, y: body.y,
+                });
+                continue;
+            }
         }
         const moved = issueOne(body.creep, dir, source, roomCost);
         if (!moved && source === 'pack' && !isSquare(plain)) {
