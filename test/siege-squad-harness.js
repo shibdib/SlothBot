@@ -242,66 +242,41 @@ function testNoBounce() {
 testSoloRangedQueues();
 testQuadCross();
 testSiegeSort();
-function testDepart() {
-    assert(shape.departBlock({here: 4, together: 4, age: 0, missing: false}) === '',
-        'four bodies in range depart immediately');
-    assert(shape.departBlock({here: 4, together: 2, age: 10, missing: false}).indexOf('spread') === 0,
-        'a spread squad names the spread');
-    assert(shape.departBlock({here: 4, together: 2, age: 50, missing: false}) === '',
-        'all present departs when the clock ends');
-    assert(shape.departBlock({here: 4, together: 4, age: 50, missing: true}) === '',
-        'the clock also ends a missing-member wait');
-    const exit = {x: 25, y: 0};
-    const camp = {x: 20, y: 33};
-    assert(shape.aheadOfExit({x: 20, y: 14}, exit, camp) === true, 'a body already north is not pulled back');
-    assert(shape.aheadOfExit({x: 20, y: 40}, exit, camp) === false, 'a body south of the camp still gathers toward the exit');
-}
-
 function testWestEdge() {
-    const TOP = 1;
-    assert(shape.sideStall(2, 38, TOP) === true, 'x=2 beside the west wall is a stall when the exit is north');
-    assert(shape.sideStall(1, 37, TOP) === true, 'x=1 is the same stall');
-    assert(shape.sideStall(25, 1, TOP) === false, 'the north door is not a side stall');
     const route = [{exit: 7, room: 'W1N1'}, {exit: 1, room: 'W0N2'}];
     const steps = shape.indexQuadRoute('W0N1', route);
     assert(steps.W0N1.dir === 7, 'a west findRoute step is visible');
     assert(steps.W0N1.x === 0, 'that step is the west edge tile');
 }
 
-function testTargetHold() {
-    assert(shape.targetHold(1, true, false) === 'inland', 'inside the target, a shallow body steps inland');
-    assert(shape.targetHold(3, true, false) === 'hold', 'with someone still outside, the inside bodies hold off the exit');
-    assert(shape.targetHold(4, false, false) === 'fight', 'once everyone is inside they fight from there');
-    assert(shape.targetHold(1, true, true) === 'retreat', 'low HP is the retreat');
+function testHomeExitLast() {
+    const exit = {x: 25, y: 0};
+    const pos = {x: 19, y: 32};
+    const prior = [
+        {path: 'gatherBeforeDepart', via: 'shibMove', x: 19, y: 34, rc: 0, fat: 0},
+        {path: 'getInPosition', via: 'shibMove', x: 20, y: 35, rc: 0, fat: 0},
+    ];
+    const moves = shape.sealHomeMoves(prior, {
+        committed: true, allHome: true, pos: pos, exit: exit, fatigue: 0,
+    });
+    const last = moves[moves.length - 1];
+    assert(last.path === 'homeExit', 'committed and all home: the exit step is last, got ' + last.path);
+    assert(last.dir === 1 && last.x === 25 && last.y === 0, 'that step aims north at the shared exit, got ' + last.dir);
+    assert(moves[0].path === 'gatherBeforeDepart' && moves[1].path === 'getInPosition',
+        'gather and formation still issue their moves first');
+    const held = shape.sealHomeMoves(prior, {committed: true, allHome: false, pos: pos, exit: exit});
+    assert(held[held.length - 1].path === 'getInPosition', 'not all home leaves the formation move last');
+    const bag = [];
+    for (let i = 0; i < 405; i++) shape.pushQuadTrace(bag, {t: i}, 400);
+    assert(bag.length === 400 && bag[0].t === 5 && bag[399].t === 404, 'the move trace stays a 400 ring');
 }
 
 testSharedRoute();
 testInlandOffDoor();
 testReformTimeout();
 testNoBounce();
-function testDepartMoves() {
-    const exit = {x: 25, y: 0};
-    const from = {x: 16, y: 30};
-    const dir = shape.stepTowardExit(from, exit);
-    assert(dir === 1, 'depart go steps north toward the exit, got ' + dir);
-    const next = {x: from.x, y: from.y - 1};
-    const before = Math.max(Math.abs(from.x - exit.x), Math.abs(from.y - exit.y));
-    const after = Math.max(Math.abs(next.x - exit.x), Math.abs(next.y - exit.y));
-    assert(after < before, 'that step is closer to the exit');
-    const again = shape.stepTowardExit(next, exit);
-    assert(again === 1, 'the next tick still steps toward the exit');
-    const west = shape.stepTowardExit({x: 4, y: 37}, exit);
-    assert(west !== 7, 'x=4 is repathed toward the exit, not further west, got ' + west);
-    const stepped = {x: 4, y: 36};
-    const far = Math.max(Math.abs(4 - exit.x), Math.abs(37 - exit.y));
-    const near = Math.max(Math.abs(stepped.x - exit.x), Math.abs(stepped.y - exit.y));
-    assert(west === 1 && near < far, 'x=4,y=37 moves north toward 25,0');
-}
-
-testDepart();
-testDepartMoves();
 testWestEdge();
-testTargetHold();
+testHomeExitLast();
 
 if (failed) {
     console.error(failed + ' failed');

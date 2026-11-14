@@ -594,18 +594,6 @@ function mayLeaveTarget(inTarget, retreating) {
     return !!retreating;
 }
 
-// '' means leave. Anything else is the condition still holding the squad.
-function departBlock(state) {
-    const s = state || {};
-    const bound = s.bound > 0 ? s.bound : 50;
-    if (s.gatherDone) return '';
-    if (!(s.here >= 2)) return 'short';
-    if ((s.age || 0) >= bound) return '';
-    if (s.missing) return 'missing';
-    if (s.together === s.here) return '';
-    return 'spread ' + (s.together || 0) + '/' + s.here;
-}
-
 // One step that reduces distance to the shared exit. 0 means already there.
 function stepTowardExit(from, exit) {
     if (!from || !exit) return 0;
@@ -616,41 +604,31 @@ function stepTowardExit(from, exit) {
     return dx > 0 ? 3 : 7;
 }
 
-// If the straight step is blocked, the other axis still aims at the exit.
-function exitDirs(from, exit) {
-    const primary = stepTowardExit(from, exit);
-    if (!from || !exit || !primary) return {primary: 0, alt: 0};
-    const dx = exit.x - from.x;
-    const dy = exit.y - from.y;
-    let alt = 0;
-    if (Math.abs(dy) >= Math.abs(dx)) alt = dx > 0 ? 3 : dx < 0 ? 7 : 0;
-    else alt = dy < 0 ? 1 : dy > 0 ? 5 : 0;
-    return {primary: primary, alt: alt};
+// Gather and formation may move first. When the quad is committed and every
+// body is home, the shared-exit step is appended so it is the last move.
+function sealHomeMoves(prior, state) {
+    const moves = (prior || []).slice();
+    const s = state || {};
+    if (!s.committed || !s.allHome) return moves;
+    const dir = stepTowardExit(s.pos, s.exit);
+    if (!dir) return moves;
+    moves.push({
+        path: 'homeExit',
+        dir: dir,
+        x: s.exit.x,
+        y: s.exit.y,
+        rc: s.fatigue ? -11 : 0,
+        fat: s.fatigue || 0,
+    });
+    return moves;
 }
 
-// A body closer to the exit than the gather anchor is ahead. Do not walk it back.
-function aheadOfExit(member, exit, anchor) {
-    if (!member || !exit || !anchor) return false;
-    const dm = Math.max(Math.abs(member.x - exit.x), Math.abs(member.y - exit.y));
-    const da = Math.max(Math.abs(anchor.x - exit.x), Math.abs(anchor.y - exit.y));
-    return dm < da;
-}
-
-// West strip while the shared exit is north. x=1-3, y=36-40 is this, not the door.
-function sideStall(x, y, forwardDir) {
-    if (forwardDir === 1 || forwardDir === 5) return x <= 3 || x >= 46;
-    if (forwardDir === 3) return x <= 1 || y <= 1 || y >= 48;
-    if (forwardDir === 7) return x >= 48 || y <= 1 || y >= 48;
-    return false;
-}
-
-// Outsiders still crossing: hold 3 inland. On the exit itself, step in.
-// Low HP is the only retreat. Otherwise fight from inside.
-function targetHold(depth, outsider, hpLow) {
-    if (hpLow) return 'retreat';
-    if (depth < 3) return 'inland';
-    if (outsider) return 'hold';
-    return 'fight';
+function pushQuadTrace(bag, entry, cap) {
+    const out = bag || [];
+    out.push(entry);
+    const limit = cap > 0 ? cap : 400;
+    if (out.length > limit) out.splice(0, out.length - limit);
+    return out;
 }
 
 // Near-side bodies walk toward the exit. A body on the exit tile crosses.
@@ -817,12 +795,9 @@ module.exports = {
     inlandOffDoor: inlandOffDoor,
     quadTravelMode: quadTravelMode,
     mayLeaveTarget: mayLeaveTarget,
-    departBlock: departBlock,
-    aheadOfExit: aheadOfExit,
     stepTowardExit: stepTowardExit,
-    exitDirs: exitDirs,
-    sideStall: sideStall,
-    targetHold: targetHold,
+    sealHomeMoves: sealHomeMoves,
+    pushQuadTrace: pushQuadTrace,
     exitPlan: exitPlan,
     stepExit: stepExit,
     claimBudget: claimBudget,
