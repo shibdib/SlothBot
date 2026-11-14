@@ -212,6 +212,10 @@ class RoleLongbowSquad {
         // One move per tick, and it is tryToBoost's. walkOpenClaim used to
         // run second and send the creep at the first unready lab.
         const formHome = (this.creep.memory.misc && this.creep.memory.misc.formColony) || this.creep.memory.colony;
+        if (this.vacateBoostPad(this.creep)) {
+            this.healSquad(this.creep);
+            return;
+        }
         if (!this.creep.spawning && (!formHome || this.creep.room.name === formHome) && this.shouldAttemptBoost()) {
             if (this.creep.reserveWaveBoosts) this.creep.reserveWaveBoosts();
             const boosting = this.creep.tryToBoost();
@@ -686,6 +690,11 @@ class RoleLongbowSquad {
             return;
         }
         if (this.holdForWave(creep)) return;
+        if (creep.memory.misc && creep.memory.misc.siegeLeave && creep.room.name !== creep.memory.destination) {
+            const home = creep.memory.colony;
+            if (home && creep.room.name !== home) this.leaderTransit(new RoomPosition(25, 25, home), {range: 22});
+            return;
+        }
         if (this.crossAsPair(creep)) return;
 
         // Committed quad: don't walk out of the bunker until everyone is nearby.
@@ -747,8 +756,14 @@ class RoleLongbowSquad {
         } else {
             // Safe room, home, or duo: one solo move. denyRoom also paths, so skip
             // it here or the two shibMoves fight (last write wins, two PathFinders).
+            // Already in dest is the fight. transitToOpTarget(25,25, range 22)
+            // is satisfied on the south door, so a formed duo never stepped
+            // toward the spawn.
             this.clearQuadSnake(creep);
-            if (creep.memory.destination) {
+            if (creep.memory.destination && creep.room.name === creep.memory.destination
+                && (creep.memory.operation === 'roomDenial' || creep.memory.operation === 'stronghold')) {
+                this.leadPackedQuad(creep);
+            } else if (creep.memory.destination) {
                 this.transitToOpTarget(creep);
             } else if (creep.memory.operation) {
                 this.operationManagement();
@@ -2084,6 +2099,37 @@ class RoleLongbowSquad {
         return gaps.indexOf(nb.moveBoost) < 0;
     }
 
+    // How long the wave's hasBoosted set has sat unchanged. A lab that never
+    // refills used to hold form-up until TTL.
+    waveHasOpenBoost(creep) {
+        const wave = this.squadForWave(creep);
+        const open = require('module.boostClaim').boostStillOpen;
+        for (let i = 0; i < wave.length; i++) {
+            const member = wave[i];
+            if (!member || !member.memory) continue;
+            if (open(member.memory)) return true;
+            if (!member.memory.hasBoosted && member.memory.neededBoosts) return true;
+        }
+        return false;
+    }
+
+    boostProgressAge(creep) {
+        if (!creep.memory.misc) creep.memory.misc = {};
+        const wave = this.squadForWave(creep);
+        let sig = '';
+        for (let i = 0; i < wave.length; i++) {
+            const member = wave[i];
+            if (!member || !member.memory) continue;
+            sig += member.name + ':' + ((member.memory.hasBoosted || []).length) + ';';
+        }
+        const misc = creep.memory.misc;
+        if (misc.boostSig !== sig) {
+            misc.boostSig = sig;
+            misc.boostSigTick = Game.time;
+        }
+        return Game.time - (misc.boostSigTick || Game.time);
+    }
+
     waveBoostReport(creep) {
         const wave = this.squadForWave(creep);
         const gaps = [];
@@ -2939,7 +2985,38 @@ class RoleLongbowSquad {
             this.walkToShape(creep);
             return true;
         }
-        if (!ttlFailed && this.creepBoostOpen(creep)) return true;
+        if (!report.complete && (this.boostProgressAge(creep) >= BOOST_WAIT_TICKS || ttlFailed
+            || this.creepBoostOpen(creep) || this.waveHasOpenBoost(creep))) {
+            const age = this.boostProgressAge(creep);
+            if (!ttlFailed && age < BOOST_WAIT_TICKS) return true;
+            const ready = [];
+            const wave = this.squadForWave(creep);
+            for (let i = 0; i < wave.length; i++) {
+                const member = wave[i];
+                if (!member) continue;
+                if (this.memberHasRequiredSiegeBoosts(member)) ready.push(member);
+                else this.dropWaveWait(member);
+            }
+            if (ready.length >= 2) {
+                for (let i = 0; i < ready.length; i++) {
+                    const mem = ready[i].memory;
+                    if (!mem.misc) mem.misc = {};
+                    mem.misc.waitFor = ready.length;
+                    mem.misc.boostWaitTick = undefined;
+                }
+                if (typeof log !== 'undefined' && log.a) {
+                    log.a(`Launching ${ready.length} in ${roomLink(creep.memory.destination)} — boost wait expired for the rest.`, 'OPERATIONS:');
+                }
+                if (this.formationReady(creep)) {
+                    this.commitSquad(creep);
+                    return false;
+                }
+                this.walkToShape(creep);
+                return true;
+            }
+            this.recycleForming(creep, report.gaps);
+            return true;
+        }
         if (ttlFailed || !this.holdBoostStall(creep)) {
             this.recycleForming(creep, report.gaps);
             return true;
@@ -3350,9 +3427,13 @@ class RoleLongbowSquad {
         const leaderIn = leader.pos.roomName === dest;
         const meIn = creep.pos.roomName === dest;
         const split = leaderIn !== meIn;
-        const shallow = (meIn && this.edgeDepth(creep.pos) < 2)
-            || (leaderIn && this.edgeDepth(leader.pos) < 2);
-        if (!split && !shallow && !this.onDestFacingExit(creep, dest) && !this.onDestFacingExit(leader, dest)) {
+        const leaving = this.squadLeaving(creep, leader);
+        if (leaving) return this.leaveDest(creep, leader, dest);
+        // Off the exit tile the fight takes over. Holding depth < 2 here
+        // parked a formed duo on 25,48 and never issued an attack move.
+        const onEdge = (meIn && this.onRoomExitTile(creep.pos))
+            || (leaderIn && this.onRoomExitTile(leader.pos));
+        if (!split && !onEdge && !this.onDestFacingExit(creep, dest) && !this.onDestFacingExit(leader, dest)) {
             return false;
         }
         this.shoveExitFriendlies(creep, dest);
@@ -3372,13 +3453,51 @@ class RoleLongbowSquad {
             }
             return true;
         }
-        if (meIn && this.edgeDepth(creep.pos) < 2) {
+        if (meIn && this.onRoomExitTile(creep.pos)) {
             const dir = this.inlandDir(creep.pos);
             if (dir && !creep.fatigue) creep.move(dir);
             return true;
         }
         if (split) return true;
         return false;
+    }
+
+    squadLeaving(creep, leader) {
+        const flag = (c) => c && c.memory && ((c.memory.misc && c.memory.misc.siegeLeave) || c.memory.retreating);
+        return !!(flag(creep) || flag(leader));
+    }
+
+    // A damage or squad-size retreat used to path onto the exit, then the
+    // next tick hopped back in. Leave one body at a time and do not re-enter.
+    leaveDest(creep, leader, dest) {
+        if (!creep.memory.misc) creep.memory.misc = {};
+        creep.memory.misc.siegeLeave = 1;
+        if (leader && leader.memory && leader !== creep) {
+            if (!leader.memory.misc) leader.memory.misc = {};
+            leader.memory.misc.siegeLeave = 1;
+        }
+        const staging = (creep.memory.misc && creep.memory.misc.stagingRoom) || creep.memory.colony;
+        if (creep.pos.roomName !== dest) {
+            const away = this.inlandDir(creep.pos);
+            if (this.edgeDepth(creep.pos) <= 2 && away && !creep.fatigue) creep.move(away);
+            else if (staging && creep.room.name !== staging) {
+                creep.shibMove(new RoomPosition(25, 25, staging), {range: 22, forceSolo: true});
+            }
+            return true;
+        }
+        if (this.onRoomExitTile(creep.pos)) {
+            const leaderOnEdge = leader && leader.pos.roomName === dest && this.onRoomExitTile(leader.pos);
+            if (!creep.memory.leader && leaderOnEdge) return true;
+            const out = staging && exitDirectionTo(dest, staging);
+            if (out && !creep.fatigue) creep.move(out);
+            return true;
+        }
+        if (staging && staging !== dest) {
+            const dir = exitDirectionTo(dest, staging);
+            if (dir && !creep.fatigue) creep.move(dir);
+            else creep.shibMove(new RoomPosition(25, 25, staging), {range: 22, forceSolo: true});
+        }
+        return true;
     }
 
     shoveExitFriendlies(creep, dest) {
@@ -4374,11 +4493,10 @@ class RoleLongbowSquad {
         if (creep.ensureDenialStaging) creep.ensureDenialStaging();
         const staging = creep.memory.misc && creep.memory.misc.stagingRoom;
         const dest = creep.memory.destination;
-        if (dest && creep.room.name === dest) {
-            if (staging && staging !== creep.room.name) {
-                return this.leaderTransit(new RoomPosition(25, 25, staging), {range: 22});
-            }
-            return creep.moveToRoomExit(staging || creep.memory.colony);
+        if (dest && (creep.room.name === dest || (creep.memory.misc && creep.memory.misc.siegeLeave))) {
+            const leader = creep.memory.leader ? creep : Game.getObjectById(creep.memory.groupLeader);
+            this.leaveDest(creep, leader || creep, dest);
+            return;
         }
         if (staging && creep.room.name !== staging && this.nearDestination(creep)) {
             return this.leaderTransit(new RoomPosition(25, 25, staging), {range: 22});

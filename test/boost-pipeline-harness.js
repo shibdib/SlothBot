@@ -943,6 +943,12 @@ function testBoostedWaveCommits() {
     assert(claims.boostComplete(solo, {heal: 10, move: 10}) === false, 'a solo that has not boosted is not complete');
     solo.hasBoosted = ['XLHO2', 'XZHO2'];
     assert(claims.boostComplete(solo, {heal: 10, move: 10}) === true, 'a solo is complete once its pins are in hasBoosted');
+    const mixed = {hasBoosted: ['XGHO2', 'XZHO2', 'XZH2O'], neededBoosts: {}};
+    const mixedGaps = claims.boostGaps(mixed, {heal: 4, work: 8, tough: 4, move: 4});
+    assert(mixedGaps.indexOf('XLHO2') >= 0, 'heal parts still need XLHO2, got ' + mixedGaps.join(','));
+    const pure = {hasBoosted: ['XGHO2', 'XZHO2', 'XLHO2'], neededBoosts: {}};
+    assert(claims.boostGaps(pure, {heal: 32, tough: 8, move: 10}).indexOf('XZH2O') < 0,
+        'a healer with no work parts does not wait on XZH2O');
 }
 
 function asMembers(pos, kinds) {

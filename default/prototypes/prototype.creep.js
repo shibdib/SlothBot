@@ -2393,7 +2393,6 @@ function mateStillNeedsBoost(creep, resource) {
             const row = req[key];
             if ((row && row.boost) === resource || key === resource) return true;
         }
-        return false;
     }
     const part = BOOST_PART[resource];
     if (!part || !creep.body) return false;
@@ -3083,9 +3082,19 @@ function applyBoost(creep, entryKey) {
                 if (kept) {
                     const cap = labMineralCap(lab, boostNeeded);
                     const budget = require('siegeSquad').claimBudget(amountNeeded, remain, cap);
+                    const next = [];
+                    const mates = waveBoostMates(creep);
+                    const mateNames = mates.names || [];
+                    for (let i = 0; i < mateNames.length; i++) {
+                        const other = Game.creeps[mateNames[i]];
+                        if (!other || other.id === creep.id) continue;
+                        if (mateStillNeedsBoost(other, boostNeeded)) next.push(other.name);
+                    }
                     kept.neededBoost = boostNeeded;
                     kept.amount = budget.amount;
                     kept.paused = true;
+                    kept.forceFill = true;
+                    if (next.length) kept.preReservedFor = next;
                 }
             }
             delete creep.memory.boosts.requestedBoosts[entryKey];

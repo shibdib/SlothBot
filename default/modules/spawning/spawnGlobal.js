@@ -826,6 +826,23 @@ function globalCreepQueue() {
                                     closestRoom: true,
                                     operation: 'roomDenial'
                                 });
+                            } else {
+                                // Defenders pick ranged. XKHO2 that is not in
+                                // this room used to hold the queue while only
+                                // a scout left. Fall back to the chain we can
+                                // boost (dismantle or melee).
+                                const alt = closeLoadout(false);
+                                if (alt !== 'ranged') {
+                                    const altBase = (rdTowers >= 4 || siegeDamage > 1800) ? 4 : 2;
+                                    let altWait = militaryBudget.cappedWait(altBase, escalatedWaitFor(altBase, esc), gateOn);
+                                    try {
+                                        altWait = require('playerIntel').sizedWait(rdIntel.owner, altWait, gateOn);
+                                    } catch (e) { /* keep the budget size */
+                                    }
+                                    if (siegeWaveReady(key, 'roomDenial', alt, altWait)) {
+                                        queueSiegeClose(key, priority, altWait, 'roomDenial', alt);
+                                    }
+                                }
                             }
                         }
                         queueSiegeRemotePressure(key, priority);

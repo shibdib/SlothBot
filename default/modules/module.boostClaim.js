@@ -648,6 +648,12 @@ function boostGaps(mem, counts) {
         const n = partCount(counts, part);
         return n === 0;
     };
+    const chainOpen = (part, tiers, label) => {
+        if (skip(part) || partCount(counts, part) <= 0) return;
+        const has = mem.hasBoosted || [];
+        for (let i = 0; i < tiers.length; i++) if (has.indexOf(tiers[i]) >= 0) return;
+        if (missing.indexOf(label) < 0) missing.push(label);
+    };
     if (nb) {
         if (nb.boost && nb.boostPart !== 'ranged_attack' && nb.boostPart !== 'move' && nb.boostPart !== 'attack'
             && !skip(nb.boostPart) && !pinCovered(mem, nb.boost)) {
@@ -669,6 +675,9 @@ function boostGaps(mem, counts) {
             if (!pinCovered(mem, compound) && missing.indexOf(compound) < 0) missing.push(compound);
         }
     }
+    chainOpen('heal', ['XLHO2', 'LHO2', 'LO'], 'XLHO2');
+    chainOpen('work', ['XZH2O', 'ZH2O', 'ZH'], 'XZH2O');
+    chainOpen('tough', ['XGHO2', 'GHO2', 'GO'], 'XGHO2');
     return missing;
 }
 

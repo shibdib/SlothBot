@@ -947,6 +947,8 @@ function releaseAssignmentIfStuck(room, destination, reason, creep) {
     if (!opMemory || !room || opMemory.assignedRoom !== room.name) return;
     if (creep && HELPER_ROLES.has(creep.role)) return;
     if (hasUncommittedWaitForWave(destination)) return;
+    const hold = Memory._boostHold;
+    if (hold && hold.dest === destination && Game.time - (hold.tick || 0) < 3000) return;
 
     const levelTarget = computeOpLevelTarget(destination, opMemory, INTEL[destination]);
     if (tryStealAssignment(destination, opMemory, levelTarget, creep, reason, {force: true})) return;

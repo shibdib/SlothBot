@@ -1538,6 +1538,16 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   A lab claim is the wave's dose, capped at the lab, and refilled for
   the next body that still needs that compound. Unassign stays blocked
   while a requested boost is still open.
+- **2026-11-14** — A duo that has re-formed inside the destination
+  attacks. The south door is already in range of a 25,25 walk, so that
+  walk never stepped toward the spawn. A retreat leaves one body at a
+  time and does not hop back in. A finished booster steps off a lab a
+  squadmate still needs. A boost that does not land in 300 ticks
+  launches the bodies that are done, or recycles. Heal, work, and tough
+  parts are incomplete until that compound is on the body. A defender
+  room whose ranged chain is not in the room queues the dismantle or
+  melee chain instead of sending only a scout. A fresh boost hold is
+  not unassigned when a body fails to generate.
 
 ---
 
