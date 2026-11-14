@@ -1,0 +1,1078 @@
+/*
+ * One movement owner for a grouped squad. The leader calls run() once
+ * per tick. Every member gets one move() or none. Followers do not path.
+ *
+ * Phases live on leader.memory.sq and change on an explicit reason.
+ * A 2x2 mask paths as one footprint. A step that does not fit drops the
+ * mask and the squad snakes until a 2x2 step has fit for two ticks.
+ */
+
+'use strict';
+
+const DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+const DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+
+// Leader at the anchor. Same corners as QUAD_FOLLOWER_OFFSETS.
+const MASKS = {
+    0: [[0, 0], [0, 1], [1, 0], [1, 1]],
+    1: [[0, 0], [0, -1], [-1, 0], [-1, -1]],
+    2: [[0, 0], [0, 1], [-1, 0], [-1, 1]],
+    3: [[0, 0], [0, -1], [1, 0], [1, -1]],
+};
+const FILE_MASK = [[0, 0]];
+
+const PLAIN = 1;
+const SWAMP = 5;
+const BLOCKED = 255;
+const STRAGGLER_TICKS = 40;
+const REFORM_TICKS = 15;
+const LATCH_TICKS = 2;
+
+const heap = {
+    plans: Object.create(null),
+    paths: Object.create(null),
+    tiles: Object.create(null),
+};
+
+function resetHeap() {
+    heap.plans = Object.create(null);
+    heap.paths = Object.create(null);
+    heap.tiles = Object.create(null);
+}
+
+function dirFromDelta(dx, dy) {
+    if (!dx && !dy) return 0;
+    const sx = dx > 0 ? 1 : dx < 0 ? -1 : 0;
+    const sy = dy > 0 ? 1 : dy < 0 ? -1 : 0;
+    for (let d = 1; d <= 8; d++) {
+        if (DX[d] === sx && DY[d] === sy) return d;
+    }
+    return 0;
+}
+
+function chebyshev(ax, ay, bx, by) {
+    return Math.max(Math.abs(ax - bx), Math.abs(ay - by));
+}
+
+function edgeDepth(x, y) {
+    if (x == null || y == null) return 99;
+    const dx = x < 49 - x ? x : 49 - x;
+    const dy = y < 49 - y ? y : 49 - y;
+    return dx < dy ? dx : dy;
+}
+
+function onEdge(x, y) {
+    return x === 0 || x === 49 || y === 0 || y === 49;
+}
+
+// A step off the tile the creep is standing on. The other room's terrain
+// is not this room's wall.
+function edgeExitStep(x, y, dir) {
+    if (!(dir >= 1 && dir <= 8)) return false;
+    if (y === 0 && DY[dir] < 0) return true;
+    if (y === 49 && DY[dir] > 0) return true;
+    if (x === 0 && DX[dir] < 0) return true;
+    if (x === 49 && DX[dir] > 0) return true;
+    return false;
+}
+
+function roomCoord(name) {
+    if (!name || typeof name !== 'string') return null;
+    const m = /^([WE])(\d+)([NS])(\d+)$/.exec(name);
+    if (!m) return null;
+    const x = m[1] === 'W' ? -Number(m[2]) - 1 : Number(m[2]);
+    const y = m[3] === 'N' ? -Number(m[4]) - 1 : Number(m[4]);
+    return {x: x, y: y};
+}
+
+function exitToward(from, to) {
+    const a = roomCoord(from);
+    const b = roomCoord(to);
+    if (!a || !b || from === to) return null;
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    if (!dx && !dy) return null;
+    let dir;
+    if (Math.abs(dy) >= Math.abs(dx)) dir = dy < 0 ? 1 : 5;
+    else dir = dx > 0 ? 3 : 7;
+    const tile = dir === 1 ? {x: 25, y: 0}
+        : dir === 5 ? {x: 25, y: 49}
+        : dir === 3 ? {x: 49, y: 25}
+        : {x: 0, y: 25};
+    return {dir: dir, x: tile.x, y: tile.y, room: from};
+}
+
+function roomNameFrom(x, y) {
+    const we = x < 0 ? 'W' + (-x - 1) : 'E' + x;
+    const ns = y < 0 ? 'N' + (-y - 1) : 'S' + y;
+    return we + ns;
+}
+
+function neighborRoom(room, dir) {
+    const c = roomCoord(room);
+    if (!c || !(dir >= 1 && dir <= 8)) return '';
+    let x = c.x;
+    let y = c.y;
+    if (dir === 1 || dir === 2 || dir === 8) y -= 1;
+    if (dir === 4 || dir === 5 || dir === 6) y += 1;
+    if (dir === 2 || dir === 3 || dir === 4) x += 1;
+    if (dir === 6 || dir === 7 || dir === 8) x -= 1;
+    if ((dir === 2 || dir === 4 || dir === 6 || dir === 8)) return '';
+    return roomNameFrom(x, y);
+}
+
+function exitTile(dir) {
+    if (dir === 1) return {x: 25, y: 0};
+    if (dir === 5) return {x: 25, y: 49};
+    if (dir === 3) return {x: 49, y: 25};
+    if (dir === 7) return {x: 0, y: 25};
+    return null;
+}
+
+function maskFor(shape, facing) {
+    if (shape === 'file') return FILE_MASK;
+    return MASKS[facing] || MASKS[0];
+}
+
+// Cost of standing the mask on this anchor. 255 if any tile is blocked
+// or off the map. 5 if any tile is swamp. Otherwise 1.
+function footprintCost(anchorX, anchorY, mask, costAt) {
+    let swamp = false;
+    for (let i = 0; i < mask.length; i++) {
+        const x = anchorX + mask[i][0];
+        const y = anchorY + mask[i][1];
+        if (x < 0 || y < 0 || x > 49 || y > 49) return BLOCKED;
+        const cost = costAt(x, y);
+        if (cost >= BLOCKED) return BLOCKED;
+        if (cost >= SWAMP) swamp = true;
+    }
+    return swamp ? SWAMP : PLAIN;
+}
+
+// A step is legal when every mask tile lands in-room and open, or the
+// whole mask leaves across the same edge. A corner step is not a step.
+function stepCost(anchorX, anchorY, dir, mask, costAt) {
+    if (!(dir >= 1 && dir <= 8)) return 0;
+    const dx = DX[dir];
+    const dy = DY[dir];
+    let swamp = false;
+    let side = 0;
+    for (let i = 0; i < mask.length; i++) {
+        const x = anchorX + mask[i][0] + dx;
+        const y = anchorY + mask[i][1] + dy;
+        const outX = x < 0 || x > 49;
+        const outY = y < 0 || y > 49;
+        if (outX && outY) return 0;
+        if (outX || outY) {
+            const edge = outX ? (x < 0 ? 7 : 3) : (y < 0 ? 1 : 5);
+            if (side && side !== edge) return 0;
+            side = edge;
+            continue;
+        }
+        const cost = costAt(x, y);
+        if (cost >= BLOCKED) return 0;
+        if (cost >= SWAMP) swamp = true;
+    }
+    return swamp ? SWAMP : PLAIN;
+}
+
+function heapPush(h, node) {
+    h.push(node);
+    let i = h.length - 1;
+    while (i > 0) {
+        const p = (i - 1) >> 1;
+        if (h[p].cost <= h[i].cost) break;
+        const tmp = h[p];
+        h[p] = h[i];
+        h[i] = tmp;
+        i = p;
+    }
+}
+
+function heapPop(h) {
+    const top = h[0];
+    const last = h.pop();
+    if (!h.length || !top) return top;
+    h[0] = last;
+    let i = 0;
+    for (;;) {
+        const l = i * 2 + 1;
+        const r = l + 1;
+        let s = i;
+        if (l < h.length && h[l].cost < h[s].cost) s = l;
+        if (r < h.length && h[r].cost < h[s].cost) s = r;
+        if (s === i) break;
+        const tmp = h[s];
+        h[s] = h[i];
+        h[i] = tmp;
+        i = s;
+    }
+    return top;
+}
+
+// First step of a mask path. incomplete when the goal is not reached.
+function searchPath(start, goal, costAt, mask, range, maxOps) {
+    const out = {dir: 0, path: [], incomplete: true, cost: 0};
+    if (!start || !goal || !costAt) return out;
+    const limit = range > 0 ? range : 0;
+    const goalOpen = footprintCost(goal.x, goal.y, mask, costAt) < BLOCKED;
+    if (chebyshev(start.x, start.y, goal.x, goal.y) <= limit && footprintCost(start.x, start.y, mask, costAt) < BLOCKED) {
+        out.incomplete = false;
+        out.path = [{x: start.x, y: start.y}];
+        return out;
+    }
+    const dist = new Uint32Array(2500);
+    const parent = new Int16Array(2500);
+    for (let i = 0; i < 2500; i++) {
+        dist[i] = 0xffffffff;
+        parent[i] = -1;
+    }
+    const startKey = start.y * 50 + start.x;
+    dist[startKey] = 0;
+    parent[startKey] = startKey;
+    const open = [];
+    heapPush(open, {cost: chebyshev(start.x, start.y, goal.x, goal.y), g: 0, x: start.x, y: start.y});
+    const cap = maxOps > 0 ? maxOps : 2000;
+    let ops = 0;
+    let found = -1;
+    while (open.length && ops < cap) {
+        const node = heapPop(open);
+        if (!node) break;
+        const key = node.y * 50 + node.x;
+        if (node.g !== dist[key]) continue;
+        ops++;
+        if (chebyshev(node.x, node.y, goal.x, goal.y) <= limit) {
+            found = key;
+            break;
+        }
+        for (let d = 1; d <= 8; d++) {
+            const nx = node.x + DX[d];
+            const ny = node.y + DY[d];
+            if (nx < 0 || ny < 0 || nx > 49 || ny > 49) continue;
+            const step = stepCost(node.x, node.y, d, mask, costAt);
+            if (!step) continue;
+            const nk = ny * 50 + nx;
+            const next = node.g + step;
+            if (next >= dist[nk]) continue;
+            dist[nk] = next;
+            parent[nk] = key;
+            const estimate = next + chebyshev(nx, ny, goal.x, goal.y);
+            heapPush(open, {cost: estimate, g: next, x: nx, y: ny});
+        }
+    }
+    if (found < 0) {
+        // The exit tile itself often cannot hold the mask. A path that
+        // reaches range 1 of an unstandable goal is still complete.
+        if (!goalOpen) {
+            let best = -1;
+            let bestD = 99;
+            for (let i = 0; i < 2500; i++) {
+                if (parent[i] < 0 || dist[i] === 0xffffffff) continue;
+                const x = i % 50;
+                const y = (i / 50) | 0;
+                const d = chebyshev(x, y, goal.x, goal.y);
+                if (d < bestD) {
+                    bestD = d;
+                    best = i;
+                }
+            }
+            if (best >= 0 && bestD <= 1) found = best;
+        }
+    }
+    if (found < 0) return out;
+    const path = [];
+    let cursor = found;
+    const guard = new Array(64);
+    let n = 0;
+    while (cursor >= 0 && cursor !== startKey && n < 64) {
+        guard[n++] = cursor;
+        cursor = parent[cursor];
+    }
+    path.push({x: start.x, y: start.y});
+    for (let i = n - 1; i >= 0; i--) {
+        const key = guard[i];
+        path.push({x: key % 50, y: (key / 50) | 0});
+    }
+    out.path = path;
+    out.incomplete = chebyshev(path[path.length - 1].x, path[path.length - 1].y, goal.x, goal.y) > Math.max(limit, goalOpen ? 0 : 1);
+    out.cost = dist[found] === 0xffffffff ? 0 : dist[found];
+    if (path.length > 1) out.dir = dirFromDelta(path[1].x - start.x, path[1].y - start.y);
+    else out.incomplete = false;
+    return out;
+}
+
+function isSquare(members) {
+    if (!members || members.length !== 4) return false;
+    const room = members[0].room;
+    let minX = 49;
+    let minY = 49;
+    let maxX = 0;
+    let maxY = 0;
+    const seen = Object.create(null);
+    for (let i = 0; i < members.length; i++) {
+        const m = members[i];
+        if (!m || m.room !== room) return false;
+        if (seen[m.x + ',' + m.y]) return false;
+        seen[m.x + ',' + m.y] = 1;
+        if (m.x < minX) minX = m.x;
+        if (m.y < minY) minY = m.y;
+        if (m.x > maxX) maxX = m.x;
+        if (m.y > maxY) maxY = m.y;
+    }
+    return (maxX - minX) === 1 && (maxY - minY) === 1;
+}
+
+// One transition. The previous phase is sticky until a row in the design matches.
+function stepPhase(sq, facts, time) {
+    const prev = (sq && sq.phase) || 'assemble';
+    const since = sq && sq.since != null ? sq.since : time;
+    const age = time - since;
+    const f = facts || {};
+    let shape = f.duo ? 'file' : ((sq && sq.shape) || 'pack');
+    let next = prev;
+    let why = (sq && sq.why) || '';
+
+    if (f.choke) shape = 'file';
+    if (!f.duo && shape === 'file' && (f.fittingTicks || 0) >= LATCH_TICKS && !f.onEdge && !f.split) {
+        shape = 'pack';
+    }
+    if (f.reformTimeout) shape = 'file';
+
+    const latched = !!(f.retreating || f.latch);
+    if (!f.committed && !latched) {
+        next = 'assemble';
+        why = 'form';
+    } else if (latched) {
+        if (f.inSafe && (f.safeDepth || 0) >= 3 && !f.latch) {
+            next = 'travel';
+            why = 'latch-clear';
+        } else if (f.inSafe && (f.safeDepth || 0) >= 3) {
+            next = 'regroup';
+            why = 'staging';
+        } else if (f.onEdge || f.split || f.nearExit) {
+            next = 'exit-cross';
+            why = 'retreat-exit';
+        } else {
+            next = 'retreat';
+            why = 'latched';
+        }
+    } else if (f.anyInsideDest && f.anyOutsideDest) {
+        next = 'exit-cross';
+        why = 'door-hold';
+    } else if (f.inDest && (f.edgeDepth || 0) >= 3 && !f.onEdge) {
+        if (prev === 'reform' && (f.squareTicks || 0) < LATCH_TICKS && age < REFORM_TICKS) {
+            next = 'reform';
+            why = 'square';
+        } else if (prev === 'exit-cross' || prev === 'reform') {
+            if ((f.squareTicks || 0) >= LATCH_TICKS) {
+                next = 'travel';
+                why = 'square-held';
+            } else if (age >= REFORM_TICKS) {
+                next = 'travel';
+                why = 'reform-timeout';
+                shape = 'file';
+            } else {
+                next = 'reform';
+                why = 'square';
+            }
+        } else {
+            next = 'engage';
+            why = 'in-dest';
+        }
+    } else if (f.split || f.onEdge || f.nearExit) {
+        const ashore = !f.split && !f.onEdge && (f.edgeDepth || 0) >= 1 && prev === 'exit-cross';
+        const waited = (f.crossAge || 0) >= STRAGGLER_TICKS && (f.majorityAcross || (f.edgeDepth || 0) >= 1);
+        if ((ashore || waited) && !f.onEdge) {
+            next = 'reform';
+            why = waited && f.split ? 'straggler' : 'ashore';
+        } else {
+            next = 'exit-cross';
+            why = 'crossing';
+        }
+    } else if (prev === 'exit-cross' || prev === 'reform') {
+        if ((f.squareTicks || 0) >= LATCH_TICKS) {
+            next = 'travel';
+            why = 'square-held';
+        } else if (age >= REFORM_TICKS) {
+            next = 'travel';
+            why = 'reform-timeout';
+            shape = 'file';
+        } else {
+            next = 'reform';
+            why = 'square';
+        }
+    } else if (prev === 'regroup' || prev === 'assemble') {
+        next = 'travel';
+        why = prev === 'regroup' ? 'latch-clear' : 'committed';
+    } else {
+        next = 'travel';
+        why = f.choke ? 'choke' : 'route';
+    }
+
+    if (f.choke && (next === 'travel' || next === 'reform')) why = 'choke';
+    if (f.duo) shape = 'file';
+
+    const changed = next !== prev;
+    return {
+        phase: next,
+        why: why,
+        shape: shape,
+        since: changed ? time : since,
+        changed: changed,
+        from: prev,
+    };
+}
+
+function toward(x, y, gx, gy, costAt, allowEdge) {
+    const dx = Math.sign(gx - x);
+    const dy = Math.sign(gy - y);
+    const order = [
+        dirFromDelta(dx, dy),
+        dirFromDelta(dx, 0),
+        dirFromDelta(0, dy),
+        dirFromDelta(dy, dx),
+    ];
+    for (let i = 0; i < order.length; i++) {
+        const dir = order[i];
+        if (!dir) continue;
+        const nx = x + DX[dir];
+        const ny = y + DY[dir];
+        if (nx < 0 || ny < 0 || nx > 49 || ny > 49) {
+            if (allowEdge && edgeExitStep(x, y, dir)) return dir;
+            continue;
+        }
+        if (!allowEdge && onEdge(nx, ny) && !onEdge(x, y)) continue;
+        if (costAt && costAt(nx, ny) >= BLOCKED) continue;
+        return dir;
+    }
+    return 0;
+}
+
+// Arrival-room bodies step inland. Exit-tile bodies cross. The rest walk
+// to the shared exit. Nobody who is across walks back.
+function exitIntents(members, dir, arrival) {
+    const intents = Object.create(null);
+    const list = members || [];
+    const tile = exitTile(dir) || {x: 25, y: 0};
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m || !m.name) continue;
+        if (arrival && m.room === arrival) {
+            const depth = edgeDepth(m.x, m.y);
+            intents[m.name] = {
+                dir: depth < 3 ? dir : 0,
+                source: depth < 3 ? 'exit' : 'hold',
+                action: depth < 3 ? 'inland' : 'hold',
+            };
+            continue;
+        }
+        const edge = (dir === 1 && m.y === 0) || (dir === 5 && m.y === 49)
+            || (dir === 3 && m.x === 49) || (dir === 7 && m.x === 0);
+        if (edge) {
+            intents[m.name] = {dir: dir, source: 'exit', action: 'cross'};
+            continue;
+        }
+        const step = toward(m.x, m.y, tile.x, tile.y, null, true);
+        intents[m.name] = {dir: step, source: 'exit', action: 'toExit'};
+    }
+    return intents;
+}
+
+function fileIntents(members, leader, goal, costAt) {
+    const intents = Object.create(null);
+    const list = (members || []).slice();
+    if (!leader) return intents;
+    const found = searchPath(
+        {x: leader.x, y: leader.y},
+        {x: goal.x, y: goal.y},
+        costAt,
+        FILE_MASK,
+        goal.range || 0,
+        2000
+    );
+    intents[leader.name] = {
+        dir: found.dir,
+        source: 'file',
+        incomplete: found.incomplete,
+        path: found.path,
+    };
+    const order = [leader];
+    const rest = [];
+    for (let i = 0; i < list.length; i++) {
+        if (list[i] && list[i].name !== leader.name && list[i].room === leader.room) rest.push(list[i]);
+    }
+    rest.sort(function (a, b) {
+        return chebyshev(a.x, a.y, leader.x, leader.y) - chebyshev(b.x, b.y, leader.x, leader.y);
+    });
+    for (let i = 0; i < rest.length; i++) order.push(rest[i]);
+    for (let i = 1; i < order.length; i++) {
+        const body = order[i];
+        const ahead = order[i - 1];
+        if (body.room !== ahead.room) {
+            intents[body.name] = {dir: 0, source: 'hold'};
+            continue;
+        }
+        if (body.x === ahead.x && body.y === ahead.y) {
+            intents[body.name] = {dir: 0, source: 'hold'};
+            continue;
+        }
+        const dist = chebyshev(body.x, body.y, ahead.x, ahead.y);
+        if (dist <= 1) {
+            intents[body.name] = {dir: 0, source: 'hold'};
+            continue;
+        }
+        intents[body.name] = {
+            dir: toward(body.x, body.y, ahead.x, ahead.y, costAt, false),
+            source: 'file',
+        };
+    }
+    // Bodies in another room still walk their own exit. The leader's
+    // search does not cover them.
+    for (let i = 0; i < list.length; i++) {
+        const body = list[i];
+        if (!body || body.room === leader.room || intents[body.name]) continue;
+        intents[body.name] = {dir: 0, source: 'hold'};
+    }
+    return {intents: intents, incomplete: found.incomplete, dir: found.dir, path: found.path};
+}
+
+function packIntents(leader, members, goal, costAt, facing) {
+    const mask = maskFor('pack', facing);
+    const found = searchPath(
+        {x: leader.x, y: leader.y},
+        {x: goal.x, y: goal.y},
+        costAt,
+        mask,
+        goal.range || 0,
+        2000
+    );
+    const intents = Object.create(null);
+    const fits = found.dir && stepCost(leader.x, leader.y, found.dir, mask, costAt);
+    if (!found.dir || found.incomplete || !fits) {
+        return {ok: false, incomplete: true, dir: 0, path: found.path};
+    }
+    for (let i = 0; i < members.length; i++) {
+        const m = members[i];
+        if (!m || m.room !== leader.room) continue;
+        const landingX = m.x + DX[found.dir];
+        const landingY = m.y + DY[found.dir];
+        if (landingX < 0 || landingY < 0 || landingX > 49 || landingY > 49) {
+            if (!edgeExitStep(m.x, m.y, found.dir)) return {ok: false, incomplete: true, dir: 0};
+            intents[m.name] = {dir: found.dir, source: 'pack'};
+            continue;
+        }
+        if (costAt(landingX, landingY) >= BLOCKED) return {ok: false, incomplete: true, dir: 0};
+        intents[m.name] = {dir: found.dir, source: 'pack'};
+    }
+    return {ok: true, incomplete: false, dir: found.dir, path: found.path, intents: intents};
+}
+
+function openCost(blocked) {
+    return function (x, y) {
+        if (x < 0 || y < 0 || x > 49 || y > 49) return BLOCKED;
+        if (!blocked) return PLAIN;
+        const cell = blocked(x, y);
+        if (cell === 'wall' || cell === 'block' || cell === 255) return BLOCKED;
+        if (cell === 'swamp' || cell === 5) return SWAMP;
+        if (typeof cell === 'number') return cell;
+        return PLAIN;
+    };
+}
+
+// Pure plan. members are plain {name,x,y,room,leader,fatigue,weapon}.
+function plan(input) {
+    const o = input || {};
+    const members = o.members || [];
+    const time = o.time || 0;
+    const sq = o.sq || {};
+    let leader = null;
+    for (let i = 0; i < members.length; i++) {
+        if (members[i] && members[i].leader) leader = members[i];
+    }
+    if (!leader && members.length) leader = members[0];
+    const goalRoom = o.goalRoom;
+    const here = leader ? leader.room : '';
+    const hop = here && goalRoom && here !== goalRoom ? exitToward(here, goalRoom) : null;
+    const goal = o.goal || (hop ? {x: hop.x, y: hop.y, range: 0} : {x: leader ? leader.x : 25, y: leader ? leader.y : 25, range: 0});
+    const costAt = o.costAt || openCost(null);
+    const facing = o.facing || 0;
+    const duo = members.length !== 4;
+    const square = isSquare(members);
+    const squareTicks = square ? (sq.squareTicks || 0) + 1 : 0;
+    let minDepth = 99;
+    let anyEdge = false;
+    const rooms = Object.create(null);
+    let inside = 0;
+    let outside = 0;
+    let inSafe = 0;
+    let safeDepth = 99;
+    for (let i = 0; i < members.length; i++) {
+        const m = members[i];
+        if (!m) continue;
+        rooms[m.room] = (rooms[m.room] || 0) + 1;
+        const depth = edgeDepth(m.x, m.y);
+        if (m.room === here && depth < minDepth) minDepth = depth;
+        if (onEdge(m.x, m.y)) anyEdge = true;
+        if (o.dest && m.room === o.dest) inside++;
+        else outside++;
+        if (o.safeRoom && m.room === o.safeRoom) {
+            inSafe++;
+            if (depth < safeDepth) safeDepth = depth;
+        }
+    }
+    const roomNames = Object.keys(rooms);
+    const split = roomNames.length > 1;
+    const nearExit = !!(hop && leader && chebyshev(leader.x, leader.y, hop.x, hop.y) <= 1);
+    const crossAge = sq.crossSince != null ? time - sq.crossSince : 0;
+    let majorityAcross = false;
+    if (split && hop) {
+        const arrival = roomCoord(goalRoom);
+        let far = 0;
+        for (let i = 0; i < members.length; i++) {
+            const c = roomCoord(members[i].room);
+            if (!c || !arrival) continue;
+            const hereC = roomCoord(here);
+            if (hereC && chebyshev(c.x, c.y, arrival.x, arrival.y) < chebyshev(hereC.x, hereC.y, arrival.x, arrival.y)) far++;
+        }
+        majorityAcross = far >= Math.ceil(members.length / 2);
+    }
+    const facts = {
+        committed: !!o.committed,
+        retreating: !!o.retreating,
+        latch: !!o.latch,
+        duo: duo,
+        inDest: !!(o.dest && here === o.dest),
+        anyInsideDest: inside > 0 && !!o.dest,
+        anyOutsideDest: outside > 0 && inside > 0,
+        edgeDepth: minDepth === 99 ? 0 : minDepth,
+        onEdge: anyEdge,
+        split: split,
+        nearExit: nearExit && !o.retreating,
+        squareTicks: squareTicks,
+        fittingTicks: sq.fittingTicks || 0,
+        choke: !!o.choke,
+        crossAge: split || anyEdge ? crossAge : 0,
+        majorityAcross: majorityAcross,
+        inSafe: !!(o.safeRoom && leader && leader.room === o.safeRoom),
+        safeDepth: leader && o.safeRoom && leader.room === o.safeRoom ? edgeDepth(leader.x, leader.y) : 0,
+        reformTimeout: !!sq.reformTimeout,
+    };
+    if (inSafe && safeDepth < 99) facts.safeDepth = safeDepth;
+    const phase = stepPhase(sq, facts, time);
+    let shape = phase.shape;
+    let intents = Object.create(null);
+    let source = shape === 'file' ? 'file' : 'pack';
+    let incomplete = false;
+    let choke = false;
+
+    const sameRoom = [];
+    for (let i = 0; i < members.length; i++) {
+        if (members[i] && leader && members[i].room === leader.room) sameRoom.push(members[i]);
+    }
+
+    if (!leader) {
+        return {phase: phase, intents: intents, sq: sq};
+    }
+
+    if (phase.phase === 'exit-cross') {
+        const retreatDir = (o.retreating || o.latch) && o.dest && o.safeRoom ? exitToward(o.dest, o.safeRoom) : null;
+        const dir = (retreatDir && retreatDir.dir) || (hop && hop.dir) || o.exitDir || 0;
+        const arrival = (o.retreating || o.latch) ? o.safeRoom : (hop ? neighborRoom(here, hop.dir) : goalRoom);
+        intents = exitIntents(members, dir, arrival);
+        source = 'exit';
+    } else if (phase.phase === 'regroup' || (phase.phase === 'reform' && minDepth < 3 && !split)) {
+        const dir = hop ? hop.dir : 0;
+        for (let i = 0; i < members.length; i++) {
+            const m = members[i];
+            if (!m) continue;
+            if (edgeDepth(m.x, m.y) < 3 && dir) {
+                intents[m.name] = {dir: dir, source: 'exit'};
+            } else if (phase.phase === 'reform' && !square) {
+                intents[m.name] = {
+                    dir: toward(m.x, m.y, leader.x, leader.y, costAt, false),
+                    source: 'file',
+                };
+            } else {
+                intents[m.name] = {dir: 0, source: 'hold'};
+            }
+        }
+        source = 'exit';
+    } else if (phase.phase === 'assemble' && (!goalRoom || goalRoom === here)) {
+        for (let i = 0; i < members.length; i++) {
+            const m = members[i];
+            if (!m) continue;
+            if (m.name === leader.name || (m.x === leader.x && m.y === leader.y)) {
+                intents[m.name] = {dir: 0, source: 'hold'};
+                continue;
+            }
+            if (m.room !== leader.room) {
+                intents[m.name] = {dir: 0, source: 'hold'};
+                continue;
+            }
+            const dist = chebyshev(m.x, m.y, leader.x, leader.y);
+            intents[m.name] = {
+                dir: dist <= 1 ? 0 : toward(m.x, m.y, leader.x, leader.y, costAt, false),
+                source: dist <= 1 ? 'hold' : 'file',
+            };
+        }
+        source = 'file';
+    } else if (!duo && shape === 'pack' && sameRoom.length === 4 && square) {
+        const packed = packIntents(leader, sameRoom, goal, costAt, facing);
+        if (packed.ok) {
+            intents = packed.intents;
+            source = 'pack';
+        } else {
+            choke = true;
+            shape = 'file';
+            const filed = fileIntents(sameRoom, leader, goal, costAt);
+            intents = filed.intents;
+            incomplete = filed.incomplete;
+            source = 'file';
+        }
+    } else {
+        if (!duo && shape === 'pack' && !square) {
+            shape = 'file';
+            choke = !!o.wantPack;
+        }
+        const filed = fileIntents(members, leader, goal, costAt);
+        intents = filed.intents;
+        incomplete = filed.incomplete;
+        source = 'file';
+        if (!duo && square && !incomplete && (sq.fittingTicks || 0) + 1 >= LATCH_TICKS && !anyEdge && !split) {
+            const packed = packIntents(leader, sameRoom, goal, costAt, facing);
+            if (packed.ok) {
+                intents = packed.intents;
+                shape = 'pack';
+                source = 'pack';
+                choke = false;
+            }
+        }
+    }
+
+    const fitting = !choke && shape === 'pack';
+    const nextSq = {
+        phase: phase.phase,
+        why: choke ? 'choke' : phase.why,
+        shape: shape,
+        since: phase.since,
+        squareTicks: squareTicks,
+        fittingTicks: fitting ? (sq.fittingTicks || 0) + 1 : 0,
+        crossSince: (split || anyEdge) ? (sq.crossSince != null ? sq.crossSince : time) : undefined,
+        goalRoom: goalRoom || '',
+        changed: phase.changed || (sq.shape && sq.shape !== shape),
+        from: phase.from,
+    };
+    if (choke) nextSq.why = 'choke';
+    return {
+        phase: nextSq.phase,
+        why: nextSq.why,
+        shape: shape,
+        from: phase.from,
+        changed: phase.changed || shape !== (sq.shape || phase.shape),
+        intents: intents,
+        source: source,
+        incomplete: incomplete,
+        choke: choke,
+        sq: nextSq,
+        goal: goal,
+        hop: hop,
+    };
+}
+
+function plainTiles(roomName) {
+    const key = roomName + ':base';
+    if (heap.tiles[key]) return heap.tiles[key];
+    const grid = new Uint8Array(2500);
+    for (let i = 0; i < 2500; i++) grid[i] = PLAIN;
+    let terrain = null;
+    try {
+        if (typeof Game !== 'undefined' && Game.map && Game.map.getRoomTerrain) terrain = Game.map.getRoomTerrain(roomName);
+    } catch (e) { terrain = null; }
+    if (!terrain) return grid;
+    const wall = typeof TERRAIN_MASK_WALL !== 'undefined' ? TERRAIN_MASK_WALL : 1;
+    const swamp = typeof TERRAIN_MASK_SWAMP !== 'undefined' ? TERRAIN_MASK_SWAMP : 2;
+    for (let y = 0; y < 50; y++) {
+        for (let x = 0; x < 50; x++) {
+            const mask = terrain.get(x, y);
+            let cost = PLAIN;
+            if (mask & wall) cost = BLOCKED;
+            else if (mask & swamp) cost = SWAMP;
+            grid[y * 50 + x] = cost;
+        }
+    }
+    const room = typeof Game !== 'undefined' && Game.rooms ? Game.rooms[roomName] : null;
+    let structures = 0;
+    if (room && room.find) {
+        const list = room.find(typeof FIND_STRUCTURES !== 'undefined' ? FIND_STRUCTURES : 1) || [];
+        structures = list.length;
+        for (let i = 0; i < list.length; i++) {
+            const s = list[i];
+            if (!s || !s.pos) continue;
+            const kind = s.structureType;
+            if (kind === 'road' || kind === 'container') continue;
+            if (kind === 'rampart' && (s.my || s.isPublic)) continue;
+            grid[s.pos.y * 50 + s.pos.x] = BLOCKED;
+        }
+    }
+    heap.tiles[roomName + ':' + structures] = grid;
+    heap.tiles[key] = grid;
+    return grid;
+}
+
+function costFor(roomName, squadIds) {
+    const grid = plainTiles(roomName);
+    const tired = Object.create(null);
+    const room = typeof Game !== 'undefined' && Game.rooms ? Game.rooms[roomName] : null;
+    if (room && room.find) {
+        const creeps = room.find(typeof FIND_CREEPS !== 'undefined' ? FIND_CREEPS : 2) || [];
+        for (let i = 0; i < creeps.length; i++) {
+            const c = creeps[i];
+            if (!c || !c.pos || (squadIds && squadIds[c.id])) continue;
+            if (c.fatigue > 0) tired[c.pos.x + ',' + c.pos.y] = 1;
+        }
+    }
+    return function (x, y) {
+        if (tired[x + ',' + y]) return BLOCKED;
+        return grid[y * 50 + x] || PLAIN;
+    };
+}
+
+function dbg(channel, entry) {
+    if (typeof Memory === 'undefined' || !Memory || Memory.dojoDebug !== true) return;
+    try {
+        require('dojoDebug').dbg(channel, entry);
+    } catch (e) { /* logging must not move anyone */ }
+}
+
+function issueOne(creep, dir, source, costAt) {
+    if (!creep || !creep.pos || !dir) {
+        dbg('move', {
+            name: creep && creep.name,
+            path: source || 'hold',
+            dir: 0,
+            result: 'hold',
+        });
+        return false;
+    }
+    if (creep.fatigue > 0 || creep._movedThisTick === (typeof Game !== 'undefined' && Game.time)) return false;
+    const nx = creep.pos.x + DX[dir];
+    const ny = creep.pos.y + DY[dir];
+    const leaving = edgeExitStep(creep.pos.x, creep.pos.y, dir);
+    if (!leaving) {
+        if (nx < 0 || ny < 0 || nx > 49 || ny > 49) return false;
+        const blocked = costAt && costAt(nx, ny) >= BLOCKED;
+        if (blocked) {
+            dbg('move', {
+                name: creep.name,
+                path: source,
+                dir: dir,
+                x: creep.pos.x,
+                y: creep.pos.y,
+                room: creep.pos.roomName,
+                tx: nx,
+                ty: ny,
+                tile: 'blocked',
+                result: 'hold',
+            });
+            return false;
+        }
+    }
+    creep._quadPath = source;
+    creep._engineIssue = true;
+    let rc = 0;
+    if (typeof creep.move === 'function') rc = creep.move(dir);
+    creep._engineIssue = false;
+    const ok = rc === 0 || rc === (typeof OK !== 'undefined' ? OK : 0);
+    if (ok && typeof Game !== 'undefined') creep._movedThisTick = Game.time;
+    dbg('move', {
+        name: creep.name,
+        path: source,
+        dir: dir,
+        x: creep.pos.x,
+        y: creep.pos.y,
+        room: creep.pos.roomName,
+        tx: leaving ? undefined : nx,
+        ty: leaving ? undefined : ny,
+        tile: leaving ? 'exit' : undefined,
+        result: rc,
+    });
+    return ok;
+}
+
+function snapshot(role) {
+    const creep = role.creep;
+    const wave = role.squadForWave ? role.squadForWave(creep) : [creep];
+    const members = [];
+    for (let i = 0; i < wave.length; i++) {
+        const c = wave[i];
+        if (!c || !c.pos || c.spawning) continue;
+        let weapon = false;
+        if (typeof c.getActiveBodyparts === 'function') {
+            const attack = typeof ATTACK !== 'undefined' ? ATTACK : 'attack';
+            const work = typeof WORK !== 'undefined' ? WORK : 'work';
+            const ranged = typeof RANGED_ATTACK !== 'undefined' ? RANGED_ATTACK : 'ranged_attack';
+            weapon = !!(c.getActiveBodyparts(attack) || c.getActiveBodyparts(work) || c.getActiveBodyparts(ranged));
+        }
+        members.push({
+            name: c.name || c.id,
+            id: c.id,
+            x: c.pos.x,
+            y: c.pos.y,
+            room: c.pos.roomName,
+            leader: !!(c.memory && c.memory.leader),
+            fatigue: c.fatigue || 0,
+            weapon: weapon,
+            creep: c,
+        });
+    }
+    return members;
+}
+
+function run(role) {
+    if (!role || !role.creep || !role.creep.memory) return false;
+    const creep = role.creep;
+    if (!creep.memory.leader) return false;
+    const now = typeof Game !== 'undefined' && Game ? Game.time : 0;
+    if (heap.plans[creep.id] === now) return false;
+    heap.plans[creep.id] = now;
+
+    const members = snapshot(role);
+    const mem = creep.memory;
+    const misc = mem.misc || {};
+    const committed = role.isSquadCommitted ? !!role.isSquadCommitted(creep) : !!misc.sealed;
+    const retreating = !!mem.retreating;
+    const dest = mem.destination;
+    const inDest = !!(dest && creep.pos && creep.pos.roomName === dest);
+    let latch = false;
+    if (retreating) {
+        try {
+            const shape = require('siegeSquad');
+            const outAge = misc.retreatOut ? now - misc.retreatOut : 0;
+            latch = shape.retreatLatch(true, inDest, outAge, false);
+        } catch (e) {
+            latch = true;
+        }
+    }
+    const remnant = !!(misc.remnantHome);
+    const colony = misc.formColony || mem.colony;
+    const safe = (retreating || latch) ? (misc.stagingRoom || colony) : (remnant ? colony : null);
+    let goalRoom = dest;
+    if (!committed) goalRoom = colony || dest;
+    if (retreating || latch || remnant) goalRoom = safe || colony || dest;
+
+    let goal = null;
+    let range = 0;
+    if (committed && inDest && !retreating && !latch && !remnant) {
+        let target = null;
+        if (mem.target && typeof Game !== 'undefined' && Game.getObjectById) target = Game.getObjectById(mem.target);
+        if (target && target.pos && target.pos.roomName === creep.pos.roomName) {
+            range = 3;
+            if (role.siegeCloseRange) {
+                try { range = role.siegeCloseRange(creep, target); } catch (e) { range = 3; }
+            }
+            goal = {x: target.pos.x, y: target.pos.y, range: range};
+        }
+    }
+
+    const ids = Object.create(null);
+    for (let i = 0; i < members.length; i++) if (members[i].id) ids[members[i].id] = 1;
+    const costAt = costFor(creep.pos.roomName, ids);
+    const plain = members.map(function (m) {
+        return {
+            name: m.name, x: m.x, y: m.y, room: m.room, leader: m.leader, fatigue: m.fatigue, weapon: m.weapon,
+        };
+    });
+    const decided = plan({
+        members: plain,
+        time: now,
+        sq: mem.sq || {},
+        committed: committed,
+        retreating: retreating || remnant,
+        latch: latch,
+        dest: dest,
+        goalRoom: goalRoom,
+        safeRoom: (retreating || latch || remnant) ? goalRoom : '',
+        goal: goal,
+        costAt: costAt,
+        facing: mem.squadOrientation || 0,
+        choke: mem.sq && mem.sq.shape === 'file',
+    });
+
+    if (decided.changed) {
+        dbg('squad', {
+            phase: decided.phase,
+            from: decided.from,
+            why: decided.why,
+            reason: decided.why,
+            shape: decided.shape,
+            goal: goalRoom,
+            squad: creep.id,
+        });
+    }
+    mem.sq = decided.sq;
+    creep.memory.squadMoveTick = now;
+
+    let kite = 0;
+    if (decided.phase === 'engage' && role.engageKiteDir) {
+        try { kite = role.engageKiteDir(creep) || 0; } catch (e) { kite = 0; }
+    }
+
+    const byName = Object.create(null);
+    for (let i = 0; i < members.length; i++) byName[members[i].name] = members[i];
+    const names = Object.keys(decided.intents);
+    for (let i = 0; i < names.length; i++) {
+        const name = names[i];
+        const intent = decided.intents[name];
+        const body = byName[name];
+        if (!body || !body.creep) continue;
+        let dir = intent.dir || 0;
+        let source = intent.source || decided.source;
+        if (kite && decided.phase === 'engage') {
+            dir = kite;
+            source = 'kite';
+        }
+        const roomCost = body.creep.pos.roomName === creep.pos.roomName ? costAt : costFor(body.creep.pos.roomName, ids);
+        if (dir && source === 'kite') {
+            const nx = body.creep.pos.x + DX[dir];
+            const ny = body.creep.pos.y + DY[dir];
+            if (!edgeExitStep(body.creep.pos.x, body.creep.pos.y, dir) && (nx < 0 || ny < 0 || nx > 49 || ny > 49 || roomCost(nx, ny) >= BLOCKED)) {
+                dir = intent.dir || 0;
+                source = intent.source || decided.source;
+            }
+        }
+        if (!dir) {
+            dbg('move', {name: name, path: 'hold', dir: 0, result: 'hold', room: body.room, x: body.x, y: body.y});
+            continue;
+        }
+        const moved = issueOne(body.creep, dir, source, roomCost);
+        if (!moved && source === 'pack') {
+            mem.sq.shape = 'file';
+            mem.sq.why = 'choke';
+            mem.sq.fittingTicks = 0;
+            if (heap.paths[creep.id]) delete heap.paths[creep.id];
+        }
+    }
+    return true;
+}
+
+module.exports = {
+    MASKS: MASKS,
+    FILE_MASK: FILE_MASK,
+    PLAIN: PLAIN,
+    SWAMP: SWAMP,
+    BLOCKED: BLOCKED,
+    resetHeap: resetHeap,
+    dirFromDelta: dirFromDelta,
+    edgeDepth: edgeDepth,
+    edgeExitStep: edgeExitStep,
+    exitToward: exitToward,
+    footprintCost: footprintCost,
+    stepCost: stepCost,
+    searchPath: searchPath,
+    isSquare: isSquare,
+    stepPhase: stepPhase,
+    exitIntents: exitIntents,
+    plan: plan,
+    openCost: openCost,
+    run: run,
+};

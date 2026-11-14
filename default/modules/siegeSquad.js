@@ -717,7 +717,10 @@ function survivorRecycle(live, inHome, inDest) {
 
 // A shibMove and the creep.move inside it are one engine intent.
 // A second bare move or a second shibMove in the same tick is another.
-function engineIntent(via, nested) {
+// A move() that returned an error (ERR_TIRED and the rest) is not an
+// intent. Only rc OK is a move the engine will keep.
+function engineIntent(via, nested, rc) {
+    if (rc != null && rc !== 0) return false;
     const direct = via === 'move' || via === 'moveTo' || via === 'moveByPath';
     if (direct) return !nested;
     return via === 'shibMove' || via === 'shibSquadMovement';
@@ -728,7 +731,7 @@ function engineIntentCount(calls) {
     const list = calls || [];
     for (let i = 0; i < list.length; i++) {
         const call = list[i];
-        if (call && engineIntent(call.via, call.nested)) n++;
+        if (call && engineIntent(call.via, call.nested, call.rc)) n++;
     }
     return n;
 }
@@ -742,6 +745,8 @@ function dojoFault(view) {
         if ((v.streak || 0) >= 3) return 'move-stuck';
         return '';
     } else if (v.kind === 'dir-wall') {
+        // Crossing y/x 0 or 49 samples the other room's cell as this room's wall.
+        if (v.edgeExit) return '';
         if (!rawDirOpen(v.blocks)) return 'dir-wall';
     } else if (v.kind === 'gap') {
         if (v.rooms > 2) return 'squad-far';

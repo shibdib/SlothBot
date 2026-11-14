@@ -330,6 +330,10 @@ function testMoveGuards() {
     assert(shape.engineIntentCount(squadWrapped) === 1, 'a squad step and its inner move are one engine intent');
     const twice = [{via: 'move', nested: false}, {via: 'move', nested: false}];
     assert(shape.engineIntentCount(twice) === 2, 'two bare moves are two engine intents');
+    const tired = [{via: 'move', nested: false, rc: -11}, {via: 'move', nested: false, rc: 0}];
+    assert(shape.engineIntentCount(tired) === 1, 'ERR_TIRED then OK is one engine intent');
+    assert(shape.dojoFault({kind: 'dir-wall', blocks: [{kind: 'wall'}], edgeExit: true}) === '',
+        'an exit step that samples as wall is not dir-wall');
     assert(shape.dojoFault({kind: 'multi', count: shape.engineIntentCount(wrapped)}) === '',
         'the wrapped inner move is not a multi-move');
     assert(shape.dojoFault({kind: 'multi', count: shape.engineIntentCount(twice)}) === 'multi-move',

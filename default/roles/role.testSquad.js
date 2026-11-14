@@ -149,7 +149,7 @@ class RoleTestSquad {
     destinationManagement() {
         let destination = this.creep.memory.misc && this.creep.memory.misc.stagingRoom && !this.creep.memory.misc.staged ? this.creep.memory.misc.stagingRoom : this.creep.memory.destination;
         if (this.room.name !== destination) {
-            return this.creep.shibSquadMovement(new RoomPosition(25, 25, destination), {range: 22});
+            return this.creep.shibMove(new RoomPosition(25, 25, destination), {range: 22, forceSolo: true});
         } else {
             // Combat handling
             const squad = this.creep.memory.squadMembers.map(id => Game.getObjectById(id));
