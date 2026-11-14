@@ -101,8 +101,12 @@ module.exports.loop = function () {
             profiler.enable();
             global._profilerEnabled = true;
         }
+        // enable() wraps PathFinder.search. Arm after that, or the wrapper
+        // is the function pathing calls and the hot-tick clamp never runs.
+        cpuWatch.installPathFinderHook();
 
         profiler.wrap(function () {
+            cpuWatch.installPathFinderHook();
             // Purge broken owner refs before any room.find() rebuilds driver FIND caches.
             if (global.purgeCorruptOwnedStructures) global.purgeCorruptOwnedStructures();
 

@@ -186,12 +186,17 @@ function pathingSnapshot() {
     };
 }
 
+let pfHookFn = null;
+let pfHookWarned = false;
+
+function pathFinderHookLive() {
+    return !!(pfHookFn && typeof PathFinder !== 'undefined' && PathFinder.search === pfHookFn);
+}
+
 function notePathFinderSearch(result, cpuSpent) {
-    // The live PathFinder.search wrap already counted this search.
-    // pfHooked alone is not enough: the boot tick sets it, then the next
-    // tick's profiler.enable can replace PathFinder.search and the flag
-    // still says the wrap is counting.
-    if (pfHooked && typeof PathFinder !== 'undefined' && PathFinder.search && PathFinder.search._cpuWatchHook) return;
+    // Counted only when pathing called something other than our function.
+    // A copied _cpuWatchHook flag on a profiler wrapper is not our function.
+    if (pathFinderHookLive()) return;
     resetHookStats();
     pfSearches++;
     if (typeof cpuSpent === 'number' && cpuSpent > 0) pfCpu += cpuSpent;
@@ -220,16 +225,36 @@ function stampLastPf(origin, maxOps, used) {
     };
 }
 
+function assignPathFinderSearch(fn) {
+    const desc = Object.getOwnPropertyDescriptor(PathFinder, 'search');
+    const writable = !desc || (!!desc.writable && !desc.get && !desc.set);
+    if (writable) {
+        try {
+            PathFinder.search = fn;
+        } catch (e) { /* host rejected the write */ }
+        if (PathFinder.search === fn) return true;
+    }
+    try {
+        Object.defineProperty(PathFinder, 'search', {
+            configurable: true,
+            enumerable: !desc || desc.enumerable !== false,
+            writable: true,
+            value: fn,
+        });
+    } catch (e) { /* non-configurable */ }
+    return PathFinder.search === fn;
+}
+
 function installPathFinderHook() {
-    if (typeof PathFinder === 'undefined' || typeof PathFinder.search !== 'function') return;
-    // Re-arm every tick. The boot tick wraps PathFinder, then returns before
-    // profiler.enable. The next tick the runtime (or that enable) puts a fresh
-    // search back, and a one-shot global._cpuWatchHooks flag never rewraps it.
-    // The hour bag then stays at 0 searches, so this clamp never runs.
-    if (PathFinder.search._cpuWatchHook) {
+    if (typeof PathFinder === 'undefined' || typeof PathFinder.search !== 'function') return false;
+    // Identity, not a flag. profiler.enable copies own properties onto its
+    // wrapper, so a copied _cpuWatchHook can sit on a function that never
+    // calls us. Re-arm whenever the live search is not this function.
+    if (pathFinderHookLive()) {
         pfHooked = true;
         global._cpuWatchHooks = true;
-        return;
+        global._cpuWatchPfFn = pfHookFn;
+        return true;
     }
     const origPf = PathFinder.search.bind(PathFinder);
     function hookedSearch(origin, goal, opts) {
@@ -294,14 +319,33 @@ function installPathFinderHook() {
         if (spent >= 8) noteHot('pf', roomName, spent);
         return result;
     }
-    hookedSearch._cpuWatchHook = true;
-    PathFinder.search = hookedSearch;
+    if (!assignPathFinderSearch(hookedSearch)) {
+        pfHooked = false;
+        global._cpuWatchHooks = false;
+        global._cpuWatchPfFn = null;
+        return false;
+    }
+    pfHookFn = hookedSearch;
     pfHooked = true;
     global._cpuWatchHooks = true;
+    global._cpuWatchPfFn = pfHookFn;
+    return true;
+}
+
+// pfN from the manual note and pfCpu 0 means pathing never entered the wrap.
+function notePathFinderHookMiss() {
+    if (pfHookWarned) return false;
+    if (!(pfSearches > 0) || pfCpu > 0) return false;
+    pfHookWarned = true;
+    const msg = 'cpuWatch: PathFinder hook saw ' + pfSearches + ' searches and 0 CPU';
+    if (typeof log !== 'undefined' && log.e) log.e(msg);
+    else console.log(msg);
+    return true;
 }
 
 function installHooks() {
-    installPathFinderHook();
+    // PathFinder is armed after profiler.enable and again at the start of
+    // profiler.wrap. Doing it here, before enable, lets that wrap replace us.
     if (global._cpuWatchMarketHooks) return;
     global._cpuWatchMarketHooks = true;
     if (typeof Game !== 'undefined' && Game.market && Game.market.getAllOrders) {
@@ -1124,6 +1168,7 @@ function endTick() {
     foldHour(used, limit, tickLimit, h.phases, kind);
     if (kind) reportSpike(kind, used, limit, tickLimit, h.phases);
     maybeNotifyHourly(false);
+    notePathFinderHookMiss();
 }
 
 function status() {
@@ -1177,6 +1222,7 @@ if (typeof global !== 'undefined') {
     global.noteIntelCpu = noteIntelCpu;
     global.noteMarketCpu = noteMarketCpu;
     global.noteHot = noteHot;
+    global.installPathFinderHook = installPathFinderHook;
 }
 
 module.exports = {
@@ -1195,4 +1241,6 @@ module.exports = {
     noteIntelCpu,
     noteMarketCpu,
     noteHot,
+    installPathFinderHook,
+    notePathFinderHookMiss,
 };

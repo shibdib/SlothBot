@@ -628,7 +628,7 @@ function refreshRemoteRoomTargets(room) {
 
     for (let i = 0; i < candidates.length; i++) {
         const used = Game.cpu.getUsed();
-        if (used > tickLimit * 0.7 || tickLimit - used < 80 || (i > 0 && remoteSliceFull())) {
+        if (used > tickLimit * 0.7 || tickLimit - used < 80) {
             finished = false;
             break;
         }
@@ -1116,7 +1116,6 @@ function handleRemoteHarvesters(room) {
 
     const needsSpawn = [];
     for (let i = 0; i < ranked.length; i++) {
-        if (i > 0 && remoteSliceFull()) break;
         const s = ranked[i];
         if (sourceNeedsHarvester(room.name, s.source, s.room)) needsSpawn.push(s);
     }
@@ -1258,7 +1257,6 @@ function handleRemoteHaulers(room) {
     let allowed = 0;
     const seenKeep = new Set();
     for (let i = 0; i < scan.harvesters.length; i++) {
-        if (i > 0 && remoteSliceFull()) break;
         const harvester = scan.harvesters[i];
         // A miner still walking out of the colony does not justify a fleet.
         if (!remoteMining.harvesterCoversSource(harvester)) continue;
@@ -1536,14 +1534,14 @@ function roomRemoteRecoveryView(room, energyRecovery) {
     };
 }
 
-// Empire cap for remoteCreepQueue. One room's refresh was 44 CPU and the
-// staffing block 62, because every due room started on the same tick.
-// A room that does not start keeps its throttle, so the work retries.
+// Defer whole rooms once this tick has already spent 15 CPU inside
+// remoteCreepQueue. The check is before throttleReady, so a deferred room
+// retries next tick. Do not stop mid-room: skipping staff after the stamp,
+// or breaking the hauler ranking loop, applied a partial cap and stopped
+// replacements.
 const REMOTE_TICK_BUDGET = 15;
 let remoteWorkTick = -1;
 let remoteWorkCpu = 0;
-let remoteSliceOpen = false;
-let remoteSliceStart = 0;
 
 function remoteWorkSaturated() {
     if (remoteWorkTick !== Game.time) {
@@ -1562,22 +1560,14 @@ function chargeRemoteWork(start) {
     if (spent > 0) remoteWorkCpu += spent;
 }
 
-function remoteSliceFull() {
-    if (!remoteSliceOpen) return false;
-    if (remoteWorkSaturated()) return true;
-    return Game.cpu.getUsed() - remoteSliceStart >= REMOTE_TICK_BUDGET;
-}
-
 function remoteCreepQueue(room) {
     if (typeof REMOTE_MINING !== 'undefined' && !REMOTE_MINING) return;
     if (remoteWorkSaturated()) return;
-    remoteSliceOpen = true;
-    remoteSliceStart = Game.cpu.getUsed();
+    const tQueue = Game.cpu.getUsed();
     try {
         remoteCreepQueueBody(room);
     } finally {
-        chargeRemoteWork(remoteSliceStart);
-        remoteSliceOpen = false;
+        chargeRemoteWork(tQueue);
     }
 }
 
@@ -1637,8 +1627,7 @@ function remoteCreepQueueBody(room) {
     const refreshDue = !spawnState.lastRemoteRefresh[room.name]
         || spawnState.lastRemoteRefresh[room.name] + CREEP_LIFE_TIME < Game.time;
     let didRefresh = false;
-    if (since > 1 && !remoteSliceFull()
-        && (forceRefresh || (refreshDue && remoteMining.refreshStaggerDue(room.name, forceRefresh)))) {
+    if (since > 1 && (forceRefresh || (refreshDue && remoteMining.refreshStaggerDue(room.name, forceRefresh)))) {
         const tRf = Game.cpu.getUsed();
         refreshRemoteRoomTargets(room);
         didRefresh = true;
@@ -1718,12 +1707,6 @@ function remoteCreepQueueBody(room) {
     noteSpent('rq.work', room, tWork);
 
     if (room.memory.noRemote) return;
-
-    // Staffing is the rq.st block. If this room's refresh already used the
-    // tick budget, the throttle was consumed and the fleet is queued again
-    // in REMOTE_INTERVAL ticks. lastRemoteRefresh stays unset when the probe
-    // list did not finish, so that refresh is not dropped.
-    if (remoteSliceFull()) return;
 
     // Refresh already pruned at the end of that pass.
     const tStaff = Game.cpu.getUsed();

@@ -23,7 +23,6 @@ const season = require('module.season');
 const scheduler = require('module.scheduler');
 const creepFault = require('module.creepFault');
 const militaryBudget = require('militaryBudget');
-const spawnCounts = require('spawnCounts');
 let tickTracker = {};
 
 function rollEnergyExpense(kind, prevGlobal, leftoverMemoryKey) {
@@ -43,13 +42,9 @@ class World {
         this.colonyCreeps = {};
         const rolesToLoad = {longbowSquad: true};
         militaryBudget.beginTick();
-        // Same walk that buckets creeps also fills the spawn census. A second
-        // Game.creeps pass in primeCreepCounts is a no-op once this finishes.
-        spawnCounts.beginCreepCensus();
         for (const name in Game.creeps) {
             const creep = Game.creeps[name];
             if (creep.ensureCreepRole) creep.ensureCreepRole();
-            spawnCounts.noteCreepCensus(creep);
             const roleName = creep.memory && (creep.memory.role === 'roadBuilder' ? 'remoteBuilder' : creep.memory.role);
             if (roleName) rolesToLoad[roleName] = true;
             if (roleName === 'longbowSquad') militaryBudget.noteSquad(creep.memory);
@@ -61,7 +56,6 @@ class World {
                 this.colonyCreeps[colonyName].push(creep);
             }
         }
-        spawnCounts.finishCreepCensus();
         // Compile before colony work. A timeout mid-require sticks that module
         // for the rest of the global; loadRole swallows that instead of throwing.
         for (const roleName in rolesToLoad) loadRole(roleName);
