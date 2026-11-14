@@ -736,14 +736,50 @@ function tileOpen(costAt, x, y) {
     return costAt(x, y) < BLOCKED;
 }
 
+// A plain step can be repeated. Swamp and blockers cannot: T3 move clears
+// one plain step per tick, and a creep left on the arrival edge bounces.
+function canChain(costAt, x, y) {
+    if (!costAt) return true;
+    if (!tileOpen(costAt, x, y)) return false;
+    return costAt(x, y) < SWAMP;
+}
+
+function farInland(dir, along, depth) {
+    const t = rankTile(dir, along);
+    if (!t) return null;
+    if (dir === 1) return {x: t.fx, y: t.fy - depth};
+    if (dir === 5) return {x: t.fx, y: t.fy + depth};
+    if (dir === 3) return {x: t.fx + depth, y: t.fy};
+    if (dir === 7) return {x: t.fx - depth, y: t.fy};
+    return null;
+}
+
 function pairFits(costAt, dir, along, costAtFar) {
     const a = rankTile(dir, along);
     const b = rankTile(dir, along + 1);
     if (!a || !b) return false;
     if (!tileOpen(costAt, a.ex, a.ey) || !tileOpen(costAt, b.ex, b.ey)) return false;
-    if (!tileOpen(costAt, a.bx, a.by) || !tileOpen(costAt, b.bx, b.by)) return false;
-    if (costAtFar && (!tileOpen(costAtFar, a.fx, a.fy) || !tileOpen(costAtFar, b.fx, b.fy))) return false;
+    if (!canChain(costAt, a.bx, a.by) || !canChain(costAt, b.bx, b.by)) return false;
+    if (!costAtFar) return true;
+    if (!tileOpen(costAtFar, a.fx, a.fy) || !tileOpen(costAtFar, b.fx, b.fy)) return false;
+    for (let depth = 1; depth <= 2; depth++) {
+        const left = farInland(dir, along, depth);
+        const right = farInland(dir, along + 1, depth);
+        if (!left || !right) return false;
+        if (!canChain(costAtFar, left.x, left.y) || !canChain(costAtFar, right.x, right.y)) return false;
+    }
     return true;
+}
+
+// The roll is three steps. Everyone must be fresh, and the tiles those
+// steps land on must be plain. The inland row across the exit has to be
+// free of creeps and structures or the front pair bounces back.
+function rollReady(members, dir, along, costAt, costAtFar) {
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        if (list[i] && (list[i].fatigue || 0) > 0) return false;
+    }
+    return pairFits(costAt, dir, along, costAtFar);
 }
 
 function portalWidth(costAt, dir) {
@@ -840,51 +876,6 @@ function assignPack(members, dir, along, saved) {
     return assignSlots(members, slots, null, {x: along, y: 0});
 }
 
-function groupSquareDir(members, goal, costAt, stay) {
-    if (!goal || !members || !members.length) return 0;
-    let minX = 49;
-    let minY = 49;
-    let maxX = 0;
-    let maxY = 0;
-    for (let i = 0; i < members.length; i++) {
-        const m = members[i];
-        if (m.x < minX) minX = m.x;
-        if (m.y < minY) minY = m.y;
-        if (m.x > maxX) maxX = m.x;
-        if (m.y > maxY) maxY = m.y;
-    }
-    const cx = (minX + maxX) / 2;
-    const cy = (minY + maxY) / 2;
-    const dx = Math.sign(goal.x - cx);
-    const dy = Math.sign(goal.y - cy);
-    const order = Math.abs(goal.y - cy) >= Math.abs(goal.x - cx)
-        ? [dirFromDelta(0, dy), dirFromDelta(dx, dy), dirFromDelta(dx, 0)]
-        : [dirFromDelta(dx, 0), dirFromDelta(dx, dy), dirFromDelta(0, dy)];
-    for (let i = 0; i < order.length; i++) {
-        const dir = order[i];
-        if (!dir) continue;
-        let ok = true;
-        for (let j = 0; j < members.length; j++) {
-            const nx = members[j].x + DX[dir];
-            const ny = members[j].y + DY[dir];
-            if (nx < 0 || ny < 0 || nx > 49 || ny > 49) {
-                ok = false;
-                break;
-            }
-            if (stay && onEdge(nx, ny)) {
-                ok = false;
-                break;
-            }
-            if (costAt && costAt(nx, ny) >= BLOCKED) {
-                ok = false;
-                break;
-            }
-        }
-        if (ok) return dir;
-    }
-    return 0;
-}
-
 function squareCanStep(members, dir, costAt, stay) {
     if (!dir) return false;
     for (let j = 0; j < members.length; j++) {
@@ -949,7 +940,7 @@ function touchesEdge(members) {
 // the exit and the room transfer takes them, the back pair steps forward
 // onto the tile the front left. The same step continues until all four are
 // inland in the next room as a 2×2. Nobody holds across the border.
-function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved) {
+function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, costAtFar) {
     const arrived = [];
     const here = [];
     for (let i = 0; i < members.length; i++) {
@@ -979,6 +970,17 @@ function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved) {
             to: toRoom,
             dir: dir,
             assign: assign,
+        };
+    }
+    if (here.length === members.length && !rollReady(here, dir, along, costAt, costAtFar)) {
+        return {
+            intents: uniformDir(here, 0, 'hold'),
+            sub: 'align',
+            along: along,
+            from: fromRoom,
+            to: toRoom,
+            dir: dir,
+            assign: saved && saved.assign,
         };
     }
     return {
@@ -1260,7 +1262,7 @@ function plan(input) {
     let narrow = false;
     if (!o.retreating && !o.latch && !duo && members.length === 4) {
         if (sq.cross && sq.cross.from && sq.cross.to && sq.cross.along != null) {
-            cross = scriptedCross(members, sq.cross.dir, sq.cross.along, sq.cross.from, sq.cross.to, costAt, sq.reform);
+            cross = scriptedCross(members, sq.cross.dir, sq.cross.along, sq.cross.from, sq.cross.to, costAt, sq.reform, o.costAtFar);
         } else if (hop && nearLeave) {
             let prefer = 0;
             const horizontal = hop.dir === 1 || hop.dir === 5;
@@ -1268,7 +1270,7 @@ function plan(input) {
             prefer = sameRoom.length ? prefer / sameRoom.length : 25;
             const portal = findPortal(costAt, hop.dir, prefer, o.costAtFar, sq.crossAlong);
             if (portal.along != null) {
-                cross = scriptedCross(members, hop.dir, portal.along, here, neighborRoom(here, hop.dir), costAt, sq.reform);
+                cross = scriptedCross(members, hop.dir, portal.along, here, neighborRoom(here, hop.dir), costAt, sq.reform, o.costAtFar);
             } else {
                 narrow = true;
             }
@@ -1385,7 +1387,8 @@ function plan(input) {
             if (d < nearest) nearest = d;
         }
         const inRange = nearest <= (goal.range || 0);
-        const together = !inRange && !fitted.incomplete ? groupSquareDir(sameRoom, goal, costAt) : 0;
+        // A finished 2×2 path supplies the step. An unfinished one files.
+        const together = !inRange && !fitted.incomplete ? fitted.dir : 0;
         if (together) {
             for (let i = 0; i < sameRoom.length; i++) {
                 intents[sameRoom[i].name] = {dir: together, source: 'pack', action: 'square'};
@@ -1453,8 +1456,7 @@ function plan(input) {
         if (!fitted.incomplete) {
             const inRange = nearest <= (goal.range || 0);
             const stay = goalRoom === here;
-            let together = !inRange ? groupSquareDir(sameRoom, goal, costAt, stay) : 0;
-            if (!together && !inRange && squareCanStep(sameRoom, fitted.dir, costAt, stay)) together = fitted.dir;
+            const together = !inRange && (!stay || squareCanStep(sameRoom, fitted.dir, costAt, true)) ? fitted.dir : 0;
             for (let i = 0; i < sameRoom.length; i++) {
                 intents[sameRoom[i].name] = {
                     dir: together || 0,
@@ -1570,7 +1572,7 @@ function costFor(roomName, squadIds) {
         for (let i = 0; i < creeps.length; i++) {
             const c = creeps[i];
             if (!c || !c.pos || (squadIds && squadIds[c.id])) continue;
-            if (c.fatigue > 0) tired[c.pos.x + ',' + c.pos.y] = 1;
+            tired[c.pos.x + ',' + c.pos.y] = 1;
         }
     }
     return function (x, y) {
@@ -1719,6 +1721,12 @@ function run(role) {
     const ids = Object.create(null);
     for (let i = 0; i < members.length; i++) if (members[i].id) ids[members[i].id] = 1;
     const costAt = costFor(creep.pos.roomName, ids);
+    let costAtFar = null;
+    if (creep.pos && goalRoom && creep.pos.roomName !== goalRoom) {
+        const out = exitToward(creep.pos.roomName, goalRoom);
+        const farName = out ? neighborRoom(creep.pos.roomName, out.dir) : '';
+        if (farName) costAtFar = costFor(farName, ids);
+    }
     const plain = members.map(function (m) {
         return {
             name: m.name, x: m.x, y: m.y, room: m.room, leader: m.leader, fatigue: m.fatigue, weapon: m.weapon,
@@ -1736,6 +1744,7 @@ function run(role) {
         safeRoom: (retreating || latch || remnant) ? goalRoom : '',
         goal: goal,
         costAt: costAt,
+        costAtFar: costAtFar,
         facing: mem.squadOrientation || 0,
         choke: mem.sq && mem.sq.shape === 'file',
     });

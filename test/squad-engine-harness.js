@@ -625,6 +625,54 @@ function testDoorCross() {
     assert(engine.isSquare(members), 'the squad finishes as a 2x2, ' + snapshot(members));
 }
 
+// A wall on the north edge of the square. The 2x2 path goes around it.
+// A greedy one-step would step west, then east, and never go north.
+function testBlockedTile() {
+    const members = [
+        {name: 'A0', x: 25, y: 20, room: 'W0N1', leader: true},
+        {name: 'A1', x: 26, y: 20, room: 'W0N1'},
+        {name: 'A2', x: 25, y: 21, room: 'W0N1'},
+        {name: 'A3', x: 26, y: 21, room: 'W0N1'},
+    ];
+    let sq = {phase: 'travel', since: 1, shape: 'pack', why: 'route', squareTicks: 4, fittingTicks: 4};
+    const cost = wallGrid([{x: 25, y: 19, kind: 'wall'}]);
+    const DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+    const DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+    let cleared = -1;
+    const trace = [];
+    for (let t = 1; t <= 20; t++) {
+        const planned = engine.plan({
+            members: members,
+            time: t,
+            sq: sq,
+            committed: true,
+            dest: 'W0N2',
+            goalRoom: 'W0N2',
+            costAt: cost,
+            facing: 0,
+        });
+        sq = planned.sq;
+        const dir = planned.intents.A0 && planned.intents.A0.dir;
+        for (let i = 0; i < members.length; i++) {
+            const intent = planned.intents[members[i].name];
+            assert(intent && intent.dir === dir, 'tick ' + t + ' the square shares one step, got ' + JSON.stringify(planned.intents));
+        }
+        for (let i = 0; i < members.length; i++) {
+            const nx = members[i].x + DX[dir];
+            const ny = members[i].y + DY[dir];
+            assert(!(nx === 25 && ny === 19), 'tick ' + t + ' steps onto the wall');
+            members[i].x = nx;
+            members[i].y = ny;
+        }
+        assert(engine.isSquare(members), 'tick ' + t + ' stays a square ' + JSON.stringify(members));
+        trace.push(dir + '@' + members[0].x + ',' + members[0].y);
+        const north = members.every(function (m) { return m.y < 19; });
+        if (north && cleared < 0) cleared = t;
+        if (cleared > 0) break;
+    }
+    assert(cleared > 0, 'the square goes north of the wall, ' + trace.join(' '));
+}
+
 function testNarrowExitFiles() {
     const blocks = [];
     for (let x = 0; x < 50; x++) {
@@ -813,6 +861,7 @@ testRetreatRegroup();
 testLeaveEdgeNotInland();
 testWideCrossSequence();
 testDoorCross();
+testBlockedTile();
 testNarrowExitFiles();
 testDiagonalWideDoor();
 testPermutedSquare();
