@@ -351,7 +351,7 @@ function buildHaul(key, creep, from, to, rooms) {
         return null;
     }
     const origin = new RoomPosition(from.x, from.y, from.roomName);
-    const result = require('pathMove').searchPath(origin, {pos: new RoomPosition(to.x, to.y, to.roomName), range: 1}, {
+    const result = PathFinder.search(origin, {pos: new RoomPosition(to.x, to.y, to.roomName), range: 1}, {
         maxOps: 4000,
         maxRooms: list.length + 1,
         heuristicWeight: 1.2,

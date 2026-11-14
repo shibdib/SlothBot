@@ -305,7 +305,7 @@ class RoomDefenseViz {
 
     computePath(from, to) {
         const room = this.room;
-        const result = require('pathMove').searchPath(
+        const result = PathFinder.search(
             new RoomPosition(from.x, from.y, room.name),
             {pos: new RoomPosition(to.x, to.y, room.name), range: 1},
             {
