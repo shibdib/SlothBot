@@ -143,10 +143,8 @@ function testExitCross() {
         'a body already off the edge waits until the arrival needs that tile, got ' + JSON.stringify(planned.intents.A0));
     assert(planned.intents.A1.dir === 5 && planned.intents.A1.reason === 'roll-in',
         'the arrival edge steps inland, got ' + JSON.stringify(planned.intents.A1));
-    assert(planned.intents.A2.dir === 0 && planned.intents.A2.reason === 'column',
-        'the column under A0 is occupied, so that body waits off the exit, got ' + JSON.stringify(planned.intents.A2));
-    assert(planned.intents.A3.dir === 5,
-        'the open column still steps onto the exit, got ' + JSON.stringify(planned.intents.A3));
+    assert(planned.intents.A2.dir === 5 && planned.intents.A3.dir === 5,
+        'the pair still behind steps onto the exit behind the parked front, got ' + JSON.stringify(planned.intents));
 }
 
 // A0-A2 are with the leader in W0N2. A3 is a room behind, at 25,4.
@@ -1328,8 +1326,10 @@ function testRollFatigueHold() {
         sq = planned.sq;
         assertRollHold(members, planned.intents, 'W0N2');
         const dirs = dirsOf(planned, names);
-        assert(dirs[0] === 1 && dirs[1] === 1 && dirs[2] === 0 && dirs[3] === 0,
-            'tick ' + t + ' the arrival edge steps off while the tired body waits, got ' + dirs.join(','));
+        assert(dirs[0] === 1 && dirs[1] === 1 && dirs[3] === 0,
+            'tick ' + t + ' the edge steps off and the tired body waits, got ' + dirs.join(','));
+        assert(dirs[2] === (t === 2 ? 0 : 1),
+            'tick ' + t + ' the fresh rear follows once the swamp landing has registered, got ' + dirs.join(','));
         assert(planned.phase === 'exit-cross' && planned.shape !== 'file' && planned.why !== 'choke',
             'tick ' + t + ' a fatigue hold stays in the roll, got ' + planned.phase + ' ' + planned.why);
         if ((planned.sq.stall || 0) > 0) filed = true;
@@ -1474,8 +1474,8 @@ function testLateSwampHold() {
         dest: 'W0N2', goalRoom: 'W0N2', costAt: cost, facing: 0,
     });
     const tiredDirs = dirsOf(tired, names);
-    assert(tiredDirs[0] === 1 && tiredDirs[1] === 1 && tiredDirs[2] === 0 && tiredDirs[3] === 0,
-        'visible swamp fatigue holds the near side, the edge still steps off, got ' + tiredDirs.join(','));
+    assert(tiredDirs[0] === 1 && tiredDirs[1] === 1 && tiredDirs[3] === 0,
+        'visible swamp fatigue holds the tired body, the fresh rear still follows, got ' + tiredDirs.join(','));
     for (let i = 0; i < members.length; i++) members[i].fatigue = 0;
     const resume = engine.plan({
         members: members, time: 4, sq: tired.sq, committed: true,
@@ -2287,6 +2287,7 @@ testColumnBeforeExit();
 testSquareBeforeGap();
 testExitFatigueWaits();
 testFrontWaitsOneRank();
+testHalfCrossFollows();
 testRollWithoutLatch();
 testCatchUpReforms();
 testFormedLandingYield();
@@ -2317,8 +2318,8 @@ function testColumnBeforeExit() {
         costAt: engine.openCost(null),
         facing: 0,
     });
-    assert(held.intents.A0.dir === 0 && (held.intents.A0.reason === 'fatigue' || held.intents.A0.reason === 'column'),
-        'the leader waits off the ring while a squadmate is tired, got ' + JSON.stringify(held.intents.A0));
+    assert(held.intents.A0.dir === 5,
+        'a fresh leader follows onto the exit after a squadmate has crossed, got ' + JSON.stringify(held.intents.A0));
     const arrived = [
         {name: 'A0', x: 24, y: 0, room: 'W0N1', leader: true},
         {name: 'A1', x: 25, y: 48, room: 'W0N2'},
@@ -2465,8 +2466,17 @@ function testExitFatigueWaits() {
     });
     assert(planned.intents.A0.dir === 0 && planned.intents.A0.reason === 'fatigue',
         'a step onto a swamp exit that leaves fatigue waits off the ring, got ' + JSON.stringify(planned.intents.A0));
-    assert(planned.intents.A2.dir === 0,
-        'the whole squad waits with the tired exit step, got ' + JSON.stringify(planned.intents.A2));
+    assert(!stepsOntoExit(planned.intents.A2, 24, 2),
+        'the body behind does not step onto the ring, got ' + JSON.stringify(planned.intents.A2));
+}
+
+function stepsOntoExit(intent, x, y) {
+    const dir = intent && intent.dir || 0;
+    const dy = [0, -1, -1, 0, 1, 1, 1, 0, -1][dir] || 0;
+    const dx = [0, 0, 1, 1, 1, 0, -1, -1, -1][dir] || 0;
+    const nx = x + dx;
+    const ny = y + dy;
+    return ny <= 0 || ny >= 49 || nx <= 0 || nx >= 49;
 }
 
 // Rear is tired on the near side. The front, already one tile off the
@@ -2500,6 +2510,59 @@ function testFrontWaitsOneRank() {
         }
     }
     assert(members[0].y === 48 && members[2].y === 1, 'the ranks do not separate, ' + JSON.stringify(members));
+}
+
+// Front is parked one rank inland. The fresh rear must step onto the exit
+// behind them. A tired partner does not veto that step, and does not freeze
+// a file step that is not on the ring.
+function testHalfCrossFollows() {
+    const members = [
+        {name: 'A0', x: 24, y: 48, room: 'W0N2', leader: true},
+        {name: 'A1', x: 25, y: 48, room: 'W0N2'},
+        {name: 'A2', x: 24, y: 1, room: 'W0N1'},
+        {name: 'A3', x: 25, y: 1, room: 'W0N1', fatigue: 230},
+    ];
+    const planned = engine.plan({
+        members: members,
+        time: 7,
+        sq: {
+            phase: 'exit-cross', since: 1, shape: 'pack', why: 'crossing',
+            cross: {dir: 1, along: 24, from: 'W0N1', to: 'W0N2'},
+        },
+        committed: true,
+        dest: 'W0N2',
+        goalRoom: 'W0N2',
+        costAt: engine.openCost(null),
+        facing: 0,
+    });
+    assert(planned.intents.A0.dir === 0 && planned.intents.A0.reason === 'room',
+        'the front holds one rank inland, got ' + JSON.stringify(planned.intents.A0));
+    assert(planned.intents.A2.dir === 1,
+        'the fresh rear steps onto the free exit, got ' + JSON.stringify(planned.intents.A2));
+    assert(planned.intents.A3.dir === 0,
+        'the tired rear waits for its own fatigue, got ' + JSON.stringify(planned.intents.A3));
+    const filing = [
+        {name: 'F0', x: 25, y: 19, room: 'W0N1', leader: true, fatigue: 2},
+        {name: 'F1', x: 25, y: 20, room: 'W0N1'},
+        {name: 'F2', x: 25, y: 21, room: 'W0N1'},
+        {name: 'F3', x: 25, y: 22, room: 'W0N1'},
+    ];
+    const blocks = [];
+    for (let x = 0; x < 50; x++) {
+        if (x !== 24 && x !== 25) blocks.push({x: x, y: 15, kind: 'wall'});
+    }
+    const filed = engine.plan({
+        members: filing,
+        time: 17,
+        sq: {phase: 'travel', since: 1, shape: 'file', why: 'choke', needFile: 1},
+        committed: true,
+        dest: 'W0N2',
+        goalRoom: 'W0N2',
+        costAt: wallGrid(blocks),
+        facing: 0,
+    });
+    assert(filed.intents.F1 && filed.intents.F1.dir && filed.intents.F1.source !== 'hold',
+        'a fresh file step is not frozen by a tired squadmate, got ' + JSON.stringify(filed.intents.F1));
 }
 
 // The cross latch is gone. Arrivals are already at y=1 and the other pair is

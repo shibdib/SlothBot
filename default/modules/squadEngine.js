@@ -1107,54 +1107,56 @@ function farLanding(x, y, dir) {
     return null;
 }
 
-// The whole squad crosses together. One tired body, or one landing that
-// would still be tired next tick, keeps every body off the exit ring.
+function exitFactor(m, dir, costHere, costFar) {
+    const exit = dir === 1 ? {x: m.x, y: 0}
+        : dir === 5 ? {x: m.x, y: 49}
+        : dir === 3 ? {x: 49, y: m.y}
+        : dir === 7 ? {x: 0, y: m.y} : null;
+    if (!exit) return 2;
+    let factor = tileFactor(costHere, exit.x, exit.y);
+    const land = farLanding(m.x, m.y, dir);
+    if (land && costFar) factor = Math.max(factor, tileFactor(costFar, land.x, land.y));
+    return factor;
+}
+
+// Before anyone has crossed, one tired landing keeps the whole squad off
+// the ring. After that the cross is committed: each body still in the old
+// room steps onto the exit on its own fatigue-0 tick. Steps that are not
+// onto the ring are left alone, so a file in open ground is not frozen.
 function holdTiredExit(intents, members, costAt, costAtFrom, costAtFar, leader, cross) {
     const list = members || [];
     const info = cross && cross.dir ? cross : null;
-    const dir = info && info.dir;
-    let block = anyFatigue(list);
-    if (!block && dir) {
-        for (let i = 0; i < list.length && !block; i++) {
+    let anyoneAcross = false;
+    for (let i = 0; i < list.length; i++) {
+        if (list[i] && info && info.to && list[i].room === info.to) anyoneAcross = true;
+    }
+    let squadBlock = false;
+    if (!anyoneAcross && info && info.dir) {
+        if (anyFatigue(list)) squadBlock = true;
+        for (let i = 0; i < list.length && !squadBlock; i++) {
             const m = list[i];
-            if (!m || (info.to && m.room === info.to)) continue;
-            const exit = dir === 1 ? {x: m.x, y: 0}
-                : dir === 5 ? {x: m.x, y: 49}
-                : dir === 3 ? {x: 49, y: m.y}
-                : dir === 7 ? {x: 0, y: m.y} : null;
-            if (!exit) continue;
+            if (!m) continue;
             const here = (costAtFrom && leader && m.room !== leader.room) ? costAtFrom : costAt;
-            let factor = tileFactor(here, exit.x, exit.y);
-            const land = farLanding(m.x, m.y, dir);
-            if (land && costAtFar) factor = Math.max(factor, tileFactor(costAtFar, land.x, land.y));
-            if (fatigueAfterStep(m, factor) > 0) block = true;
+            if (fatigueAfterStep(m, exitFactor(m, info.dir, here, costAtFar)) > 0) squadBlock = true;
         }
     }
-    if (!block) {
-        for (let i = 0; i < list.length && !block; i++) {
-            const m = list[i];
-            const step = m && intents[m.name];
-            const stepDir = step && step.dir || 0;
-            if (!stepsOntoRing(m, stepDir)) continue;
-            const nx = m.x + DX[stepDir];
-            const ny = m.y + DY[stepDir];
-            const tx = nx < 0 || nx > 49 ? m.x : nx;
-            const ty = ny < 0 || ny > 49 ? m.y : ny;
-            const cost = (costAtFrom && leader && m.room !== leader.room) ? costAtFrom : costAt;
-            if (fatigueAfterStep(m, tileFactor(cost, tx, ty)) > 0) block = true;
-        }
-    }
-    if (!block) return;
     for (let i = 0; i < list.length; i++) {
         const m = list[i];
-        if (!m) continue;
-        if (info && info.to && m.room === info.to) continue;
+        if (!m || (info && info.to && m.room === info.to)) continue;
+        const step = intents[m.name];
+        const stepDir = step && step.dir || 0;
+        if (!stepsOntoRing(m, stepDir) && !(squadBlock && onEdge(m.x, m.y))) continue;
+        if (!stepsOntoRing(m, stepDir) && !onEdge(m.x, m.y)) continue;
+        const here = (costAtFrom && leader && m.room !== leader.room) ? costAtFrom : costAt;
+        const own = (m.fatigue || 0) > 0 || (info && info.dir && fatigueAfterStep(m, exitFactor(m, info.dir, here, costAtFar)) > 0);
+        if (!squadBlock && !own && !stepsOntoRing(m, stepDir)) continue;
+        if (!squadBlock && !own) continue;
         if (onEdge(m.x, m.y) && (m.fatigue || 0) === 0) {
             const back = inlandDir(m.x, m.y);
             intents[m.name] = back
                 ? {dir: back, source: 'hold', action: 'wait', reason: 'fatigue', fat: m.fatigue || 0}
                 : {dir: 0, source: 'hold', action: 'wait', reason: 'fatigue', fat: m.fatigue || 0};
-        } else {
+        } else if (stepsOntoRing(m, stepDir) || onEdge(m.x, m.y)) {
             intents[m.name] = {dir: 0, source: 'hold', action: 'wait', reason: 'fatigue', fat: m.fatigue || 0};
         }
     }
@@ -2029,17 +2031,6 @@ function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, cos
             };
         }
     }
-    if (here.length && arrived.length && anyFatigue(members)) {
-        return {
-            intents: uniformDir(members, 0, 'wait'),
-            sub: 'align',
-            along: along,
-            from: fromRoom,
-            to: toRoom,
-            dir: dir,
-            wait: true,
-        };
-    }
     if (here.length && arrived.length) {
         const intents = Object.create(null);
         for (let i = 0; i < members.length; i++) {
@@ -2300,19 +2291,18 @@ function memberOn(members, room, x, y) {
     return null;
 }
 
-// Someone on the landing column has to be stepping further inland. The
-// inland tile is the one the arriver needs on the tick after it lands, so
-// a tired body or a body stepping somewhere else keeps the exit closed.
+// The rear lands on the arrival edge, directly behind a partner who is
+// already one rank inland. That inland hold is the parking spot, not a block.
+// Only a body still standing on the edge itself closes the exit.
 function columnReady(members, tiles, room, inward, intents) {
-    for (let i = 0; i < tiles.length; i++) {
-        const occ = memberOn(members, room, tiles[i].x, tiles[i].y);
-        if (!occ) continue;
-        if ((occ.fatigue || 0) > 0) return false;
-        const step = intents[occ.name];
-        const dir = step && step.dir || 0;
-        if (dir !== inward) return false;
-    }
-    return true;
+    if (!tiles || !tiles.length) return true;
+    const edge = tiles[0];
+    const occ = memberOn(members, room, edge.x, edge.y);
+    if (!occ) return true;
+    if ((occ.fatigue || 0) > 0) return false;
+    const step = intents[occ.name];
+    const dir = step && step.dir || 0;
+    return dir === inward;
 }
 
 // Do not step onto the exit unless y=0 and y=1 (the landing column) are
@@ -3407,6 +3397,9 @@ function plan(input) {
     // The other three wait, or the square steps apart.
     const squareSwamp = !cross && isSquare(sameRoom) && justReachedSwamp(sameRoom, sq.posKey, leader, costAt, o.costAtFrom);
     const fatigueWait = rollHold || squareSwamp || !!(cross && cross.wait && !cross.blocked) || squareFatigued(sameRoom);
+    const anyoneAcross = !!(cross && cross.to && members.some(function (m) {
+        return m && m.room === cross.to;
+    }));
     if (rollHold || squareSwamp) {
         for (let i = 0; i < members.length; i++) {
             const m = members[i];
@@ -3414,6 +3407,11 @@ function plan(input) {
             // A tired-squad hold on the exit tile is a bounce. The body moves
             // off the ring, or it should not have stepped there.
             if (onEdge(m.x, m.y) && (m.fatigue || 0) === 0) continue;
+            const step = intents[m.name];
+            const stepDir = step && step.dir || 0;
+            // Once someone has crossed, a fresh body keeps its step, including
+            // the exit. Before that, one tired body still holds the squad.
+            if (anyoneAcross && (m.fatigue || 0) === 0 && !lateSwamp && !swampArrival && !squareSwamp) continue;
             intents[m.name] = {dir: 0, source: 'hold', action: 'wait', reason: 'tired', fat: m.fatigue || 0};
         }
     } else if (squareFatigued(sameRoom)) {
@@ -3450,7 +3448,11 @@ function plan(input) {
                 }
                 if (anyFatigue(members) || lateSwamp || swampArrival) {
                     for (let i = 0; i < outside.length; i++) {
-                        intents[outside[i].name] = {dir: 0, source: 'hold', action: 'wait'};
+                        const m = outside[i];
+                        const step = intents[m.name];
+                        const stepDir = step && step.dir || 0;
+                        if (anyoneAcross && (m.fatigue || 0) === 0 && !lateSwamp && !swampArrival) continue;
+                        intents[m.name] = {dir: 0, source: 'hold', action: 'wait', reason: 'tired', fat: m.fatigue || 0};
                     }
                 }
             }
