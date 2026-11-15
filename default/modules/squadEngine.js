@@ -1652,6 +1652,13 @@ function uniformDir(members, dir, action) {
     return intents;
 }
 
+function offRing(list) {
+    for (let i = 0; i < list.length; i++) {
+        if (!list[i] || edgeDepth(list[i].x, list[i].y) < 2) return false;
+    }
+    return true;
+}
+
 function touchesEdge(members) {
     for (let i = 0; i < members.length; i++) {
         if (members[i] && onEdge(members[i].x, members[i].y)) return true;
@@ -1674,7 +1681,9 @@ function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, cos
         if (m.room === toRoom) arrived.push(m);
         else if (m.room === fromRoom) here.push(m);
     }
-    if (arrived.length === members.length && isSquare(arrived) && !touchesEdge(arrived)) {
+    // Off the ring means two tiles inland. y=1 is still in front of the door,
+    // and a new arrival at y=0 cannot step onto it.
+    if (arrived.length === members.length && offRing(arrived)) {
         return {done: true, along: along, dir: dir, from: fromRoom, to: toRoom};
     }
     const packed = here.length === members.length
@@ -1747,13 +1756,19 @@ function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, cos
             const m = members[i];
             if (!m) continue;
             if (m.room === toRoom) {
+                // Direction from THIS room. The cross dir keeps going inland.
+                // The way back to fromRoom is never assigned here.
+                const back = exitToward(m.room, fromRoom);
                 const depth = edgeDepth(m.x, m.y);
-                intents[m.name] = depth === 0
-                    ? {dir: dir, source: 'pack', action: 'inland'}
-                    : {dir: 0, source: 'hold', action: 'wait'};
+                const inward = dir && (!back || dir !== back.dir) && !edgeExitStep(m.x, m.y, dir)
+                    ? dir
+                    : inlandDir(m.x, m.y);
+                intents[m.name] = depth < 2 && inward
+                    ? {dir: inward, source: 'pack', action: 'inland', reason: 'roll-in'}
+                    : {dir: 0, source: 'hold', action: 'wait', reason: 'off-ring'};
                 continue;
             }
-            intents[m.name] = {dir: dir, source: 'pack', action: 'cross'};
+            intents[m.name] = {dir: dir, source: 'pack', action: 'cross', reason: 'follow'};
         }
         return {
             intents: intents,
@@ -1851,14 +1866,48 @@ function catchUpSquare(intents, members, dir) {
         const s = score(members[i]);
         if (s > front) front = s;
     }
+    const landing = Object.create(null);
     for (let i = 0; i < members.length; i++) {
         const m = members[i];
-        if (score(m) >= front) {
-            intents[m.name] = {dir: 0, source: 'hold', action: 'wait', reason: 'square-broken'};
+        if (score(m) >= front) continue;
+        landing[(m.x + DX[dir]) + ',' + (m.y + DY[dir])] = 1;
+    }
+    for (let i = 0; i < members.length; i++) {
+        const m = members[i];
+        const onLanding = landing[m.x + ',' + m.y];
+        if (score(m) < front || onLanding) {
+            // The body on the straggler's tile has to leave it this tick.
+            intents[m.name] = {dir: dir, source: 'catchup', action: 'catchup', reason: onLanding ? 'vacate' : 'catchup'};
         } else {
-            intents[m.name] = {dir: dir, source: 'pack', action: 'catchup'};
+            intents[m.name] = {dir: 0, source: 'hold', action: 'wait', reason: 'square-broken'};
         }
     }
+}
+
+function lookKey(intents, members) {
+    if (!members) return undefined;
+    const parts = [];
+    for (let i = 0; i < members.length; i++) {
+        const m = members[i];
+        const step = intents[m.name];
+        const d = step && step.dir || 0;
+        if (!d) continue;
+        const tx = m.x + DX[d];
+        const ty = m.y + DY[d];
+        parts.push(m.name + '@' + m.room + ':' + tx + ',' + ty);
+    }
+    return parts.length ? parts.join('|') : undefined;
+}
+
+function relog(key) {
+    const parts = String(key || '').split('|');
+    const out = [];
+    for (let i = 0; i < parts.length; i++) {
+        const m = /^([^@]+)@([^:]+):(\d+),(\d+)$/.exec(parts[i]);
+        if (!m) continue;
+        out.push(m[1] + '@' + m[2] + ':' + m[3] + ',' + m[4] + '=' + lookTile(m[2], Number(m[3]), Number(m[4])));
+    }
+    return out.join(' ');
 }
 
 function squareStepDir(intents, members) {
@@ -2784,6 +2833,7 @@ function plan(input) {
         posKey: posKey,
         packDist: packDist != null ? packDist : undefined,
         stepDir: isSquare(members) ? squareStepDir(intents, members) : (!split ? sq.stepDir : undefined),
+        look: lookKey(intents, members),
     };
     if (choke) nextSq.why = 'choke';
     return {
@@ -2871,37 +2921,46 @@ function dbg(channel, entry) {
     } catch (e) { /* logging must not move anyone */ }
 }
 
-function squareTileAt(creep, dir) {
-    const out = {tx: undefined, ty: undefined, what: ''};
-    if (!creep || !creep.pos || !dir) return out;
-    const nx = creep.pos.x + DX[dir];
-    const ny = creep.pos.y + DY[dir];
-    out.tx = nx;
-    out.ty = ny;
+function lookTile(roomName, x, y) {
+    if (x < 0 || y < 0 || x > 49 || y > 49) return 'exit';
     const parts = [];
-    if (nx < 0 || ny < 0 || nx > 49 || ny > 49) {
-        out.what = 'exit';
-        return out;
-    }
     try {
         const wall = typeof TERRAIN_MASK_WALL !== 'undefined' ? TERRAIN_MASK_WALL : 1;
         const swamp = typeof TERRAIN_MASK_SWAMP !== 'undefined' ? TERRAIN_MASK_SWAMP : 2;
-        const mask = Game.map.getRoomTerrain(creep.pos.roomName).get(nx, ny);
+        const mask = Game.map.getRoomTerrain(roomName).get(x, y);
         if (mask & wall) parts.push('wall');
         else if (mask & swamp) parts.push('swamp');
         else parts.push('plain');
     } catch (e) { parts.push('terrain?'); }
     try {
-        const room = Game.rooms && Game.rooms[creep.pos.roomName];
-        const look = room && room.lookForAt;
-        if (look) {
-            const creeps = look.call(room, typeof LOOK_CREEPS !== 'undefined' ? LOOK_CREEPS : 'creep', nx, ny) || [];
-            const structs = look.call(room, typeof LOOK_STRUCTURES !== 'undefined' ? LOOK_STRUCTURES : 'structure', nx, ny) || [];
-            if (creeps[0]) parts.push('creep:' + (creeps[0].name || creeps[0].id));
-            if (structs[0]) parts.push(structs[0].structureType || 'struct');
+        const room = Game.rooms && Game.rooms[roomName];
+        const seen = room && room.lookAt ? room.lookAt(x, y) : null;
+        if (seen) {
+            for (let i = 0; i < seen.length; i++) {
+                const item = seen[i];
+                if (!item) continue;
+                if (item.type === 'creep' || (typeof LOOK_CREEPS !== 'undefined' && item.type === LOOK_CREEPS)) {
+                    const c = item.creep;
+                    parts.push('creep:' + (c && (c.name || c.id)) + (c && c.my ? '' : ':foe'));
+                } else if (item.type === 'structure' || (typeof LOOK_STRUCTURES !== 'undefined' && item.type === LOOK_STRUCTURES)) {
+                    parts.push('struct:' + (item.structure && item.structure.structureType));
+                } else if (item.type === 'constructionSite' || (typeof LOOK_CONSTRUCTION_SITES !== 'undefined' && item.type === LOOK_CONSTRUCTION_SITES)) {
+                    parts.push('site:' + (item.constructionSite && item.constructionSite.structureType));
+                } else if (item.type === 'powerCreep' || (typeof LOOK_POWER_CREEPS !== 'undefined' && item.type === LOOK_POWER_CREEPS)) {
+                    parts.push('power:' + (item.powerCreep && (item.powerCreep.name || item.powerCreep.id)));
+                }
+            }
         }
-    } catch (e2) { /* look is optional */ }
-    out.what = parts.join(',') || 'open';
+    } catch (e2) { /* lookAt is optional */ }
+    return parts.join(',') || 'open';
+}
+
+function squareTileAt(creep, dir) {
+    const out = {tx: undefined, ty: undefined, what: ''};
+    if (!creep || !creep.pos || !dir) return out;
+    out.tx = creep.pos.x + DX[dir];
+    out.ty = creep.pos.y + DY[dir];
+    out.what = lookTile(creep.pos.roomName, out.tx, out.ty);
     return out;
 }
 
@@ -2942,6 +3001,7 @@ function issueOne(creep, dir, source, costAt) {
     }
     creep._quadPath = source;
     creep._moveIssuer = source || 'issueOne';
+    creep._moveReason = creep._moveReason || '';
     creep._engineIssue = true;
     const tile = squareTileAt(creep, dir);
     let rc = 0;
@@ -2953,6 +3013,7 @@ function issueOne(creep, dir, source, costAt) {
         name: creep.name,
         path: source,
         issuer: creep._moveIssuer || source,
+        reason: creep._moveReason || '',
         dir: dir,
         x: creep.pos.x,
         y: creep.pos.y,
@@ -3042,6 +3103,7 @@ function run(role) {
 
     const members = snapshot(role);
     const mem = creep.memory;
+    if (mem.sq && mem.sq.look) dbg('square', {when: 'next', tiles: relog(mem.sq.look)});
     const misc = mem.misc || {};
     const committed = role.isSquadCommitted ? !!role.isSquadCommitted(creep) : !!misc.sealed;
     // misc.intent is the only order. Older saves still use retreating / pullback.
@@ -3331,6 +3393,7 @@ function run(role) {
                 continue;
             }
         }
+        body.creep._moveReason = (intent && (intent.reason || intent.action)) || '';
         const moved = issueOne(body.creep, dir, source, roomCost);
         if (!moved && source === 'pack' && !isSquare(plain)) {
             mem.sq.shape = 'file';

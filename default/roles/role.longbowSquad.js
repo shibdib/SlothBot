@@ -384,6 +384,7 @@ class RoleLongbowSquad {
             name: creep.name || creep.id,
             path: creep._quadPath || quadMoveCaller(),
             issuer: creep._moveIssuer || creep._quadPath || quadMoveCaller(),
+            reason: creep._moveReason || '',
             later: creep._moveLater ? 1 : 0,
             via: via,
             rc: rc,
@@ -436,6 +437,7 @@ class RoleLongbowSquad {
             name: entry.name,
             path: entry.path,
             issuer: entry.issuer,
+            reason: entry.reason,
             later: entry.later,
             via: entry.via,
             rc: entry.rc,
@@ -5800,7 +5802,7 @@ class RoleLongbowSquad {
         const issuer = creep._moveIssuer || '';
         // File steps at a choke are different dirs on purpose (t6: 2 and 7).
         // Rotate and slip differ per body too. Rejecting them held the square.
-        if (issuer === 'rotate' || issuer === 'slip' || issuer === 'file') return false;
+        if (issuer === 'rotate' || issuer === 'slip' || issuer === 'file' || issuer === 'catchup') return false;
         const members = this.squadForWave(leader);
         if (!members || members.length !== 4) return false;
         const room = creep.pos.roomName;
