@@ -1099,28 +1099,57 @@ function stepsOntoRing(m, dir) {
     return nx < 0 || ny < 0 || nx > 49 || ny > 49 || onEdge(nx, ny);
 }
 
-// Nobody steps onto the exit unless that step leaves fatigue 0 on the tick
-// they appear in the next room. Otherwise the squad waits off the ring.
-function holdTiredExit(intents, members, costAt, costAtFrom, leader) {
+function farLanding(x, y, dir) {
+    if (dir === 1) return {x: x, y: 49};
+    if (dir === 5) return {x: x, y: 0};
+    if (dir === 3) return {x: 0, y: y};
+    if (dir === 7) return {x: 49, y: y};
+    return null;
+}
+
+// The whole squad crosses together. One tired body, or one landing that
+// would still be tired next tick, keeps every body off the exit ring.
+function holdTiredExit(intents, members, costAt, costAtFrom, costAtFar, leader, cross) {
     const list = members || [];
-    let tired = false;
-    for (let i = 0; i < list.length; i++) {
-        const m = list[i];
-        const step = m && intents[m.name];
-        const dir = step && step.dir || 0;
-        if (!stepsOntoRing(m, dir)) continue;
-        const nx = m.x + DX[dir];
-        const ny = m.y + DY[dir];
-        const tx = nx < 0 || nx > 49 ? m.x : nx;
-        const ty = ny < 0 || ny > 49 ? m.y : ny;
-        const cost = (costAtFrom && leader && m.room !== leader.room) ? costAtFrom : costAt;
-        if (fatigueAfterStep(m, tileFactor(cost, tx, ty)) > 0) tired = true;
+    const info = cross && cross.dir ? cross : null;
+    const dir = info && info.dir;
+    let block = anyFatigue(list);
+    if (!block && dir) {
+        for (let i = 0; i < list.length && !block; i++) {
+            const m = list[i];
+            if (!m || (info.to && m.room === info.to)) continue;
+            const exit = dir === 1 ? {x: m.x, y: 0}
+                : dir === 5 ? {x: m.x, y: 49}
+                : dir === 3 ? {x: 49, y: m.y}
+                : dir === 7 ? {x: 0, y: m.y} : null;
+            if (!exit) continue;
+            const here = (costAtFrom && leader && m.room !== leader.room) ? costAtFrom : costAt;
+            let factor = tileFactor(here, exit.x, exit.y);
+            const land = farLanding(m.x, m.y, dir);
+            if (land && costAtFar) factor = Math.max(factor, tileFactor(costAtFar, land.x, land.y));
+            if (fatigueAfterStep(m, factor) > 0) block = true;
+        }
     }
-    if (!tired) return;
+    if (!block) {
+        for (let i = 0; i < list.length && !block; i++) {
+            const m = list[i];
+            const step = m && intents[m.name];
+            const stepDir = step && step.dir || 0;
+            if (!stepsOntoRing(m, stepDir)) continue;
+            const nx = m.x + DX[stepDir];
+            const ny = m.y + DY[stepDir];
+            const tx = nx < 0 || nx > 49 ? m.x : nx;
+            const ty = ny < 0 || ny > 49 ? m.y : ny;
+            const cost = (costAtFrom && leader && m.room !== leader.room) ? costAtFrom : costAt;
+            if (fatigueAfterStep(m, tileFactor(cost, tx, ty)) > 0) block = true;
+        }
+    }
+    if (!block) return;
     for (let i = 0; i < list.length; i++) {
         const m = list[i];
         if (!m) continue;
-        if (onEdge(m.x, m.y)) {
+        if (info && info.to && m.room === info.to) continue;
+        if (onEdge(m.x, m.y) && (m.fatigue || 0) === 0) {
             const back = inlandDir(m.x, m.y);
             intents[m.name] = back
                 ? {dir: back, source: 'hold', action: 'wait', reason: 'fatigue', fat: m.fatigue || 0}
@@ -2024,11 +2053,11 @@ function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, cos
                 const inward = dir && (!back || dir !== back.dir) && !edgeExitStep(m.x, m.y, dir)
                     ? dir
                     : inlandDir(m.x, m.y);
-                // Keep walking through y=2 while anyone is still on the ring.
-                // Stopping at y=1 leaves the next body sitting on the exit.
-                intents[m.name] = depth < 3 && inward
+                // Only the arrival edge steps in on its own. Anyone further
+                // inland moves only when the chain needs their tile.
+                intents[m.name] = depth === 0 && inward
                     ? {dir: inward, source: 'pack', action: 'inland', reason: 'roll-in'}
-                    : {dir: 0, source: 'hold', action: 'wait', reason: 'off-ring'};
+                    : {dir: 0, source: 'hold', action: 'wait', reason: 'room'};
                 continue;
             }
             intents[m.name] = {dir: dir, source: 'pack', action: 'cross', reason: 'follow'};
@@ -2227,7 +2256,7 @@ function continueRoll(intents, members, cross, goalRoom) {
         const m = inside[i];
         const column = horizontal ? m.x : m.y;
         if (column < along) along = column;
-        if (entryDepth(m, dir) >= 3) continue;
+        if (entryDepth(m, dir) !== 0) continue;
         if (back && dir === back.dir) continue;
         if (edgeExitStep(m.x, m.y, dir)) continue;
         const nx = m.x + DX[dir];
@@ -2340,6 +2369,43 @@ function forceArrivalInland(intents, members, cross, goalRoom) {
         const back = info.from ? exitToward(info.to, info.from) : null;
         const inward = back ? oppositeDir(back.dir) : info.dir;
         if (!inward) return;
+        let outside = false;
+        let rear = 99;
+        for (let i = 0; i < list.length; i++) {
+            const m = list[i];
+            if (!m) continue;
+            if (m.room !== info.to) outside = true;
+            else {
+                const depth = entryDepth(m, inward);
+                if (depth < rear) rear = depth;
+            }
+        }
+        if (!outside && rear >= 3 && !(cross && cross.to)) return;
+        for (let i = 0; i < list.length; i++) {
+            const m = list[i];
+            if (!m || m.room !== info.to) continue;
+            const depth = entryDepth(m, inward);
+            if ((m.fatigue || 0) > 0) {
+                intents[m.name] = {dir: 0, source: 'hold', action: 'wait', reason: 'tired', fat: m.fatigue || 0};
+                continue;
+            }
+            if (depth === 0) {
+                intents[m.name] = {dir: inward, source: 'pack', action: 'inland', reason: 'roll-in'};
+                continue;
+            }
+            // Ahead of the rear, or still waiting on the other room: hold.
+            // The chain below steps the one tile the arrival edge needs.
+            if (outside || depth > rear) {
+                intents[m.name] = {
+                    dir: 0, source: 'hold', action: 'wait',
+                    reason: outside ? 'room' : 'reform', fat: m.fatigue || 0,
+                };
+                continue;
+            }
+            if (depth === rear) {
+                intents[m.name] = {dir: inward, source: 'pack', action: 'inland', reason: 'roll-in'};
+            }
+        }
         for (let i = 0; i < list.length; i++) {
             const m = list[i];
             if (!m || (m.fatigue || 0) > 0 || m.room !== info.to || entryDepth(m, inward) > 0) continue;
@@ -2347,14 +2413,43 @@ function forceArrivalInland(intents, members, cross, goalRoom) {
         }
         return;
     }
-    // The cross latch is gone and everyone is in the goal room. A body
-    // still on the exit tile was getting the leader's wait and bouncing.
+    // The cross latch is gone. Same rule: the edge steps in, anyone more
+    // than one rank ahead of that edge holds so the square can re-form.
+    let inward = 0;
+    let room = goalRoom || '';
     for (let i = 0; i < list.length; i++) {
         const m = list[i];
-        if (!m || (m.fatigue || 0) > 0 || !onEdge(m.x, m.y)) continue;
+        if (!m || !onEdge(m.x, m.y)) continue;
         if (goalRoom && m.room !== goalRoom) continue;
-        const inward = inlandDir(m.x, m.y);
-        if (inward) chainInland(intents, list, m, inward, seen);
+        inward = inlandDir(m.x, m.y);
+        room = m.room;
+        break;
+    }
+    if (!inward) return;
+    let rear = 99;
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m || m.room !== room) continue;
+        const depth = entryDepth(m, inward);
+        if (depth < rear) rear = depth;
+    }
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m || m.room !== room) continue;
+        const depth = entryDepth(m, inward);
+        if ((m.fatigue || 0) > 0) continue;
+        if (depth === 0) {
+            intents[m.name] = {dir: inward, source: 'pack', action: 'inland', reason: 'roll-in'};
+            continue;
+        }
+        if (depth > rear) {
+            intents[m.name] = {dir: 0, source: 'hold', action: 'wait', reason: 'reform', fat: m.fatigue || 0};
+        }
+    }
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m || (m.fatigue || 0) > 0 || m.room !== room || entryDepth(m, inward) > 0) continue;
+        chainInland(intents, list, m, inward, seen);
     }
 }
 
@@ -3457,7 +3552,7 @@ function plan(input) {
             if (phase.phase === 'travel') phase.why = 'route';
         }
     }
-    holdTiredExit(intents, members, costAt, o.costAtFrom, leader);
+    holdTiredExit(intents, members, costAt, o.costAtFrom, o.costAtFar, leader, cross);
     // After every hold, including a tired squad. A body on the exit with
     // fatigue 0 still steps inland. A tired body cannot, and must not be
     // the one who steps onto the ring.

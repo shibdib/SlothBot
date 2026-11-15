@@ -139,12 +139,14 @@ function testExitCross() {
         facing: 0,
     });
     assert(planned.phase === 'exit-cross', 'regroup waits until the squad is in one room, got ' + planned.phase);
-    assert(planned.intents.A0.dir === 5 && planned.intents.A0.reason === 'roll-in',
-        'a body at y=1 keeps rolling while the door is occupied, got ' + JSON.stringify(planned.intents.A0));
+    assert(planned.intents.A0.dir === 0 && planned.intents.A0.reason === 'room',
+        'a body already off the edge waits until the arrival needs that tile, got ' + JSON.stringify(planned.intents.A0));
     assert(planned.intents.A1.dir === 5 && planned.intents.A1.reason === 'roll-in',
         'the arrival edge steps inland, got ' + JSON.stringify(planned.intents.A1));
-    assert(planned.intents.A2.dir === 5 && planned.intents.A3.dir === 5,
-        'the pair still behind keeps the same step, got ' + JSON.stringify(planned.intents));
+    assert(planned.intents.A2.dir === 0 && planned.intents.A2.reason === 'column',
+        'the column under A0 is occupied, so that body waits off the exit, got ' + JSON.stringify(planned.intents.A2));
+    assert(planned.intents.A3.dir === 5,
+        'the open column still steps onto the exit, got ' + JSON.stringify(planned.intents.A3));
 }
 
 // A0-A2 are with the leader in W0N2. A3 is a room behind, at 25,4.
@@ -2284,6 +2286,7 @@ testRunLayouts();
 testColumnBeforeExit();
 testSquareBeforeGap();
 testExitFatigueWaits();
+testFrontWaitsOneRank();
 testRollWithoutLatch();
 testCatchUpReforms();
 testFormedLandingYield();
@@ -2314,8 +2317,8 @@ function testColumnBeforeExit() {
         costAt: engine.openCost(null),
         facing: 0,
     });
-    assert(held.intents.A0.dir === 0 && held.intents.A0.reason === 'column',
-        'the leader waits off the ring while y=1 is occupied, got ' + JSON.stringify(held.intents.A0));
+    assert(held.intents.A0.dir === 0 && (held.intents.A0.reason === 'fatigue' || held.intents.A0.reason === 'column'),
+        'the leader waits off the ring while a squadmate is tired, got ' + JSON.stringify(held.intents.A0));
     const arrived = [
         {name: 'A0', x: 24, y: 0, room: 'W0N1', leader: true},
         {name: 'A1', x: 25, y: 48, room: 'W0N2'},
@@ -2466,6 +2469,39 @@ function testExitFatigueWaits() {
         'the whole squad waits with the tired exit step, got ' + JSON.stringify(planned.intents.A2));
 }
 
+// Rear is tired on the near side. The front, already one tile off the
+// arrival edge, must not walk further inland.
+function testFrontWaitsOneRank() {
+    const members = [
+        {name: 'A0', x: 24, y: 48, room: 'W0N2', leader: true},
+        {name: 'A1', x: 25, y: 48, room: 'W0N2'},
+        {name: 'A2', x: 24, y: 1, room: 'W0N1', fatigue: 230},
+        {name: 'A3', x: 25, y: 1, room: 'W0N1', fatigue: 230},
+    ];
+    const DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+    const DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+    let sq = {
+        phase: 'exit-cross', since: 1, shape: 'pack', why: 'crossing',
+        cross: {dir: 1, along: 24, from: 'W0N1', to: 'W0N2'},
+    };
+    for (let t = 1; t <= 4; t++) {
+        const planned = engine.plan({
+            members: members, time: t, sq: sq, committed: true,
+            dest: 'W0N2', goalRoom: 'W0N2', costAt: engine.openCost(null), facing: 0,
+        });
+        sq = planned.sq;
+        assert(planned.intents.A0.dir === 0, 'tick ' + t + ' the front holds one rank ahead, got ' + JSON.stringify(planned.intents.A0));
+        assert(planned.intents.A2.dir === 0, 'tick ' + t + ' the tired rear stays off the exit, got ' + JSON.stringify(planned.intents.A2));
+        for (let i = 0; i < members.length; i++) {
+            const dir = planned.intents[members[i].name] && planned.intents[members[i].name].dir;
+            if (!dir) continue;
+            members[i].x += DX[dir];
+            members[i].y += DY[dir];
+        }
+    }
+    assert(members[0].y === 48 && members[2].y === 1, 'the ranks do not separate, ' + JSON.stringify(members));
+}
+
 // The cross latch is gone. Arrivals are already at y=1 and the other pair is
 // still in the previous room. They must keep walking inland, not sit there.
 function testRollWithoutLatch() {
@@ -2489,10 +2525,10 @@ function testRollWithoutLatch() {
         costAt: engine.openCost(null),
         facing: 0,
     });
-    assert(planned.intents.A2.reason === 'roll-in' && planned.intents.A2.dir === 5,
-        'arrived body keeps rolling with no cross latch, got ' + JSON.stringify(planned.intents.A2));
-    assert(planned.intents.A3.dir === 5 && planned.intents.A3.reason === 'roll-in',
-        'the other arrival rolls too, got ' + JSON.stringify(planned.intents.A3));
+    assert(planned.intents.A2.dir === 0 && planned.intents.A2.reason === 'room',
+        'one tile off the edge waits while the rear is still in the other room, got ' + JSON.stringify(planned.intents.A2));
+    assert(planned.intents.A3.dir === 0 && planned.intents.A3.reason === 'room',
+        'the other arrival waits with it, got ' + JSON.stringify(planned.intents.A3));
     assert(planned.intents.A2.dir !== 1 && planned.intents.A0.dir !== 1,
         'nobody is sent back through the door, ' + JSON.stringify(planned.intents));
     const deeper = [
