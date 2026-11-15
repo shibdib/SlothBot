@@ -286,6 +286,110 @@ function testClaimSafeMode() {
     assert.strictEqual(reached.walled, false);
 }
 
+function testHomeSpawnPlan() {
+    const invader = {owner: 'Invader', attack: 1, ranged: 2, heal: 1};
+    const towers = hd.homeSpawnPlan({hostiles: [invader], towerPower: 600});
+    assert.strictEqual(towers.count, 0);
+    assert.strictEqual(towers.reason, 'towers', 'one invader a tower volley out-damages is not a defender');
+
+    const edge = hd.homeSpawnPlan({
+        hostiles: [{owner: 'Invader', x: 0, y: 20, attack: 1, ranged: 2, heal: 1}],
+        towerPower: 600,
+    });
+    assert.strictEqual(edge.count, 1, 'an invader on the exit is not left to a tower that will not shoot a dancer');
+
+    const dry = hd.homeSpawnPlan({hostiles: [invader], towerPower: 0});
+    assert.strictEqual(dry.count, 1);
+    assert.strictEqual(dry.reason, 'invader');
+    assert.strictEqual(dry.boost, false, 'the local body is not sent to a lab');
+
+    const healed = hd.homeSpawnPlan({
+        hostiles: [{owner: 'Invader', attack: 6, heal: 5, healBoost: 4, boosted: true}],
+        towerPower: 150,
+    });
+    assert.strictEqual(healed.count, 2, 'a boosted invader the edge shot cannot heal through gets a pair');
+
+    const player = hd.homeSpawnPlan({
+        hostiles: [{owner: 'Bob', attack: 10, ranged: 6, heal: 4}],
+        towerPower: 1800,
+    });
+    assert.strictEqual(player.reason, 'player');
+    assert.ok(player.count >= 1, 'a player in the room still gets a defender when towers are ahead');
+
+    const quiet = hd.homeSpawnPlan({hostiles: [], towerPower: 600});
+    assert.strictEqual(quiet.count, 0);
+
+    const hold = hd.homeSpawnPlan({hostiles: [], hold: true});
+    assert.strictEqual(hold.count, 1);
+    assert.strictEqual(hold.reason, 'hold');
+}
+
+function testRemoteResponse() {
+    const small = hd.remoteResponsePlan({
+        armed: true, threatLevel: 2, hostilePower: 80,
+        parts: {attack: 2, ranged: 1, heal: 1, work: 0},
+        ttl: 400, distance: 1, soloPower: 300,
+    });
+    assert.strictEqual(small.queue, 'solo');
+    assert.strictEqual(small.reason, 'sized');
+
+    const dying = hd.remoteResponsePlan({
+        armed: true, threatLevel: 2, hostilePower: 80,
+        parts: {attack: 2, ranged: 1, heal: 1},
+        ttl: 40, distance: 1, soloPower: 300,
+    });
+    assert.strictEqual(dying.queue, 'none');
+    assert.strictEqual(dying.reason, 'gone', 'an invader that dies on the walk is not a spawn');
+
+    const wave = hd.remoteResponsePlan({
+        armed: true, threatLevel: 2, hostilePower: 900, boosted: true,
+        parts: {attack: 20, ranged: 10, heal: 8},
+        ttl: 800, distance: 2, soloPower: 300,
+    });
+    assert.strictEqual(wave.queue, 'quad', 'a boosted invader wave is not one longbow');
+
+    const covered = hd.remoteResponsePlan({
+        armed: true, threatLevel: 2, hostilePower: 80,
+        parts: {attack: 2, ranged: 1, heal: 1},
+        ttl: 400, distance: 1, existingCreeps: 1, existingPower: 300, soloPower: 300,
+    });
+    assert.strictEqual(covered.queue, 'none');
+    assert.strictEqual(covered.reason, 'covered');
+
+    const player = hd.remoteResponsePlan({
+        armed: true, player: true, threatLevel: 3, hostilePower: 200,
+        parts: {attack: 4, ranged: 4, heal: 2},
+        ttl: 1000, distance: 1, soloPower: 300,
+    });
+    assert.strictEqual(player.queue, 'squad');
+    assert.strictEqual(player.reason, 'player');
+
+    const raid = hd.remoteResponsePlan({
+        armed: true, player: true, threatLevel: 4, hostilePower: 200,
+        parts: {attack: 6, ranged: 6, heal: 4},
+        ttl: 1200, distance: 1, soloPower: 300,
+    });
+    assert.strictEqual(raid.queue, 'quad', 'a threat-4 player raid stays a quad');
+
+    const stale = hd.remoteResponsePlan({armed: false, threatLevel: 0, ttl: 0});
+    assert.strictEqual(stale.queue, 'none');
+}
+
+function testOutsideInvaderIsNotAPicket() {
+    const nextDoor = hd.exitCampPlan('W1N1', [{
+        id: 'inv', room: 'W1N2', x: 20, y: 49, outside: true, exitX: 20, exitY: 0,
+        owner: 'Invader', attack: 4, ranged: 2,
+    }]);
+    assert.strictEqual(nextDoor.deploy, false);
+    assert.strictEqual(nextDoor.reason, 'none', 'an invader in the next room does not spawn a home defender');
+
+    const player = hd.exitCampPlan('W1N1', [{
+        id: 'p', room: 'W1N2', x: 20, y: 49, outside: true, exitX: 20, exitY: 0,
+        owner: 'Bob', attack: 4, ranged: 2,
+    }]);
+    assert.strictEqual(player.deploy, true, 'a player camping the exit is still a picket');
+}
+
 function main() {
     testThreatBeatsNearestMelee();
     testRangedCoversTheCluster();
@@ -295,6 +399,9 @@ function main() {
     testNeighborRambo();
     testExitCamp();
     testClaimSafeMode();
+    testHomeSpawnPlan();
+    testRemoteResponse();
+    testOutsideInvaderIsNotAPicket();
     console.log('home-defense-harness: ok');
 }
 

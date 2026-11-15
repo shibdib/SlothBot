@@ -3,8 +3,10 @@
  *
  * Home-defense decisions: where a defender stands, when a neighbor sends a
  * rambo, when an exit camper is worth a picket, and when a CLAIM creep
- * should open safe mode. The math does not touch Game. Live wrappers below
- * read the room only when a creep or the defense manager asks.
+ * should open safe mode. Spawn counts live here too: a lone invader the
+ * towers can kill is not a defender, and a remote response is sized to the
+ * body and the time left to reach it. The math does not touch Game. Live
+ * wrappers below read the room only when a creep or the defense manager asks.
  */
 
 'use strict';
@@ -16,6 +18,12 @@ const NEIGHBOR_RAMBO_RANGE = 5;
 const SWARM_COUNT = 3;
 const BOOST_STOCK = 450;
 const STAY_RATIO = 0.9;
+const DEFENDER_MAX = 6;
+// Same lead hcResponse uses. A body that arrives after the creep is dead
+// is a wasted spawn. 50 ticks covers the spawn of a small military body.
+const TRAVEL_TICKS_PER_ROOM = 50;
+const REMOTE_SPAWN_LEAD = 50;
+const SOLO_POWER_FALLBACK = 300;
 
 const ATTACK_MULT = {UH: 2, UH2O: 3, XUH2O: 4};
 const RANGED_MULT = {KO: 2, KHO2: 3, XKHO2: 4};
@@ -383,6 +391,10 @@ function exitSide(tile) {
 function isExitCamper(contact) {
     if (!contact) return false;
     if (!(contact.attack || contact.ranged || contact.heal || contact.work)) return false;
+    // An Invader standing in the next room is intel, or a remote patrol if
+    // we mine there. It does not spawn a defender in this room. A player
+    // camping the exit still does: towers cannot shoot across the border.
+    if (contact.outside && contact.owner === 'Invader') return false;
     if (contact.outside) return true;
     return contact.x === 0 || contact.x === 49 || contact.y === 0 || contact.y === 49;
 }
@@ -545,6 +557,105 @@ function controllerGuardState(hits, openAdjacent, claimRange) {
     return {exposed: true, breached: true, walled: false};
 }
 
+function summarizeHostiles(list) {
+    const summary = {
+        n: 0, maxHeal: 0, dps: 0, dismantle: 0,
+        boosted: false, player: false, claim: 0, edge: false,
+    };
+    const hostiles = list || [];
+    for (let i = 0; i < hostiles.length; i++) {
+        const row = hostiles[i];
+        if (!row) continue;
+        const threat = row._scored ? row : combatThreat(row);
+        if (!(threat.attack || threat.ranged || threat.work || threat.heal || threat.claim)) continue;
+        summary.n++;
+        if (threat.healPower > summary.maxHeal) summary.maxHeal = threat.healPower;
+        summary.dps += threat.dps;
+        summary.dismantle += threat.dismantle;
+        if (threat.boosted && (threat.attack || threat.ranged || threat.work || threat.heal)) summary.boosted = true;
+        if (threat.claim) summary.claim += threat.claim;
+        const owner = row.owner;
+        if (owner && owner !== 'Invader') summary.player = true;
+        const x = row.x != null ? row.x : (threat.x);
+        const y = row.y != null ? row.y : (threat.y);
+        if (x === 0 || x === 49 || y === 0 || y === 49) summary.edge = true;
+    }
+    return summary;
+}
+
+/**
+ * How many home defenders to queue.
+ * Towers focus-fire, so one volley is compared to the strongest heal, not
+ * the sum. A lone unboosted invader that volley can hurt is not a spawn.
+ * Players, boosted bodies, dismantlers, and claim creeps still are.
+ * `hold` is the short safe-mode tail: one unboosted body, then stop.
+ * Local bodies are not boosted. The neighbor rambo is the boosted response,
+ * and a lab stop would land the defender after the fight has moved.
+ */
+function homeSpawnPlan(view) {
+    const v = view || {};
+    if (v.safeModeLong) {
+        const n = (v.hostiles && v.hostiles.length) || 0;
+        return {count: n ? 1 : 0, boost: false, reason: 'safemode'};
+    }
+    const summary = summarizeHostiles(v.hostiles);
+    if (!summary.n) {
+        if (v.hold) return {count: 1, boost: false, reason: 'hold'};
+        return {count: 0, boost: false, reason: 'quiet'};
+    }
+    const tower = v.towerPower || 0;
+    const small = summary.n < 3 && summary.dps < 200;
+    // Exit tiles are where towers skip an edge dancer. A creep standing
+    // there is not "towers will handle it" even when the raw volley is high.
+    const towers = small && !summary.edge && !summary.player && !summary.boosted
+        && summary.dismantle <= 0 && !summary.claim && tower > summary.maxHeal;
+    if (towers) return {count: 0, boost: false, reason: 'towers', player: false};
+    let count = 1;
+    if (summary.n >= 2 || summary.boosted || (summary.player && !(tower > summary.maxHeal))) {
+        count = summary.n < 2 ? 2 : summary.n;
+    }
+    if (count > DEFENDER_MAX) count = DEFENDER_MAX;
+    return {
+        count,
+        boost: false,
+        reason: summary.player ? 'player' : 'invader',
+        player: summary.player,
+    };
+}
+
+/**
+ * Remote patrol size. Players and threat 3+ keep a squad. An invader wave
+ * is one longbow when the parts fit, a squad or quad when they do not.
+ * A creep that dies before the walk plus the spawn lead is not a spawn.
+ * `soloPower` is the longbow this room would build. Zero means the fallback.
+ */
+function remoteResponsePlan(view) {
+    const v = view || {};
+    const level = v.threatLevel || 0;
+    if (!v.armed && !(level > 1)) return {queue: 'none', reason: 'quiet'};
+    if (v.ttl > 0) {
+        const rooms = v.distance > 0 ? v.distance : 1;
+        const arrive = rooms * TRAVEL_TICKS_PER_ROOM + REMOTE_SPAWN_LEAD;
+        if (v.ttl < arrive) return {queue: 'none', reason: 'gone'};
+    }
+    const hostile = v.hostilePower > 0 ? v.hostilePower : 0;
+    const have = v.existingPower > 0 ? v.existingPower : 0;
+    if (!v.escalate && v.existingCreeps > 0 && hostile > 0 && have >= hostile) {
+        return {queue: 'none', reason: 'covered'};
+    }
+    const parts = v.parts || {};
+    const heal = parts.heal || 0;
+    const solo = v.soloPower > 0 ? v.soloPower : SOLO_POWER_FALLBACK;
+    const quad = !!(level >= 4 || hostile > solo * 2.5 || heal > 12);
+    if (v.escalate || v.player || level >= 3) {
+        return {queue: quad ? 'quad' : 'squad', reason: v.player || level >= 3 ? 'player' : 'escalate'};
+    }
+    const heavy = !!(v.boosted || (parts.attack || 0) + (parts.ranged || 0) > 10
+        || heal > 4 || (parts.work || 0) > 4 || (hostile > solo));
+    if (!heavy) return {queue: 'solo', reason: 'sized'};
+    return {queue: quad ? 'quad' : 'squad', reason: 'sized'};
+}
+
 function partCounts(creep) {
     let attack = 0;
     let ranged = 0;
@@ -654,6 +765,8 @@ module.exports = {
     combatThreat,
     scoreHostile,
     waveIsLowRisk,
+    homeSpawnPlan,
+    remoteResponsePlan,
     selectRampartStation,
     neighborRamboPlan,
     exitCampPlan,

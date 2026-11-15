@@ -68,7 +68,10 @@ function manageResponseForces() {
             const r = INTEL[rName];
             if (!r) continue;
             const responseStale = responseStaleCheck(r);
-            if (r.threatLevel > 1 && (r.activeRemote || 0) + CREEP_LIFE_TIME > ct &&
+            // invaderTTL is the body we actually saw. A threatLevel left
+            // behind after that creep died is not a remote to walk to.
+            if (r.threatLevel > 1 && (r.invaderTTL || 0) > ct
+                && (r.activeRemote || 0) + CREEP_LIFE_TIME > ct &&
                 (responseStale || r.friendlyPower < r.hostilePower)) {
                 const dist = findClosestOwnedRoom(rName, true);
                 if (dist <= 2) potential.push({type: 'remoteRoomAttack', room: rName, priority: 9 - dist});

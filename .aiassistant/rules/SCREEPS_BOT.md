@@ -202,9 +202,15 @@ Before a spawn spends energy on a new body, it can hand the job to an idle creep
 ### Defense
 
 Combination of tower focus, rampart planning, and active defensive creeps (`role.defender.js` style). Proper threat
-response and safe mode usage. Live `threatLevel` still clears once hostiles are gone. Defenders, safe mode,
+response and safe mode usage. Live `threatLevel` still clears once hostiles are gone. Safe mode,
 towers, and the waller priority read the decayed level: the last confirmed peak falls in a straight line to 0
-over 200 ticks, and a new hostile snaps it back the same tick. Towers keep a 25-tick edge-dancer history and skip a border creep that keeps
+over 200 ticks, and a new hostile snaps it back the same tick. Defender spawn does not. A lone unboosted
+invader that one tower volley out-damages is left to the towers. An Invader in a room we do not own is
+intel, or a sized remote patrol when that room is an active remote, not a defender queued at home.
+A player on the exit is still a picket. The remote patrol is skipped when the hostile dies before the
+walk plus a 50-tick spawn lead, and an existing patrol that already outguns the wave is reused. Players
+and threat 3+ keep a squad. The local defender is not boosted; the neighbor rambo is. A player warning
+next door keeps a home defender for 25 ticks, not the 200-tick tower line. Towers keep a 25-tick edge-dancer history and skip a border creep that keeps
 stepping out, unless the volley kills them before they leave or they are on a structure. When several
 hostiles are in the room, non-kill scores get ±10% noise and a target whose hits are falling stays
 sticky for a few ticks, and stays sticky through that decay if the same hostile steps out and back.
@@ -228,8 +234,9 @@ that covers the most threat inside range 3 and stays there instead of stepping o
 ramparts only when the room has none, or the contact is a low-risk cleanup. A heavy or boosted breach
 that outguns local towers, defenders, and spawns asks the nearest healthy RCL 7–8 neighbor for one
 boosted rambo. That neighbor is skipped while it is in energy recovery, already sending the creep,
-under attack, or out of attack and heal boosts. Hostiles on an exit, or just outside it where towers
-cannot shoot, get one fast picket; a swarm on that edge is left alone. A CLAIM creep within 5 tiles
+under attack, or out of attack and heal boosts. A player on an exit, or just outside it where towers
+cannot shoot, gets one fast picket; a swarm on that edge is left alone. An Invader outside the room
+does not. A CLAIM creep within 5 tiles
 of an open or breached controller activates safe mode while a charge is ready and the cooldown is
 clear. A safe-walled controller does not.
 
@@ -827,6 +834,7 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
 
 ## Changelog
 
+- **2026-11-15** — Defense spawns. An Invader in a neighbor that is not an active remote no longer queues a home defender or a picket. Home defenders spawn for hostiles in the room; towers keep a lone unboosted invader they out-damage. Remote patrols are sized to parts, boosts, and time-to-arrival, and a stale `threatLevel` without a live body or `invaderTTL` does not keep one queued. Towers shoot a player the volley is actually damaging. `test/home-defense-harness.js`, `test/defense-harness.js`.
 - **2026-11-14** — Intel audit (`docs/intel-audit.md`). Enemy light scans now record tower energy, RCL, spawn count, defender boost tier, defense sightings, and a cost-versus-value pair (`easeC` / `easeV`). Exit barrier hits are sampled only when the existing face search finishes inside its CPU budget. Dead keys (`shardName`, `extensions`, `roadCount`, `pathingPenalty`, `alertEmail`, `claimClear`) are no longer written. Portal decay is an absolute tick. Target selection is unchanged.
 - **2026-07-10** — Version 4 (Completed): Incorporated actual SlothBot folder structure (`default/`, `roles/`,
   `operations/`, `prototypes/`, `main.colony.js`, `main.world.js`, etc.), existing combat roles (including siegeDuo),
