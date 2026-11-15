@@ -14,6 +14,7 @@
 const {
     coreTemplate,
     bunkerTemplate,
+    fastfillTemplate,
     labTemplate,
     labRoadTemplate,
     hubLinkOffset,
@@ -22,6 +23,7 @@ const {
     FASTFILL_SEAT_OFFSETS,
     FASTFILL_BUFFER_OFFSETS,
 } = require('planTemplates');
+const planAccess = require('planAccess');
 
 const {
     determineTowerDamage,
@@ -44,6 +46,8 @@ const {
     clearDynamicLayoutMemory,
     countPlaceableBunkerExtensionsAt,
     getDynamicSpecialAssignments,
+    roomAccessSpec,
+    reservedAccessKeys,
 } = require('planGeomExtensions');
 
 const {
@@ -91,7 +95,9 @@ const TOWER_HUB_MAX_DIST = 5;
 const TOWER_SEAL_BAND_MIN = 1;
 const TOWER_SEAL_BAND_MAX = 5;
 const TOWER_SEAL_BAND_WIDEN = 10;
-const TOWER_LAYOUT_VERSION = 6;
+// v7: a short ring (swamp, map edge, exit clearance) is topped up from any
+// buildable tile, so a room is not frozen at 4 towers.
+const TOWER_LAYOUT_VERSION = 7;
 const TOWER_RESEAT_COOLDOWN = 300;
 const TOWER_SEAL_DRIFT_COUNT = 8;
 const TOWER_SEAL_DRIFT_CENTROID = 3;
@@ -747,8 +753,8 @@ function hubDefenseBand(sectors) {
  * 1-sector corner cannot beat a 2–3 sector pocket between sources and
  * controller), then centroid economy, then tighter stamp ring.
  */
-function pickDefensibleHub(room, candidates, template, sources) {
-    if (!candidates || !candidates.length) return null;
+function rankDefensibleHubs(room, candidates, template, sources) {
+    if (!candidates || !candidates.length) return [];
     const geom = require('planGeomRamparts');
     const terrain = Game.map.getRoomTerrain(room.name);
     const radius = geom.templateStampRadius(template);
@@ -768,7 +774,25 @@ function pickDefensibleHub(room, candidates, template, sources) {
         || a._sectors - b._sectors
         || a.x - b.x
         || a.y - b.y);
-    return candidates[0];
+    return candidates;
+}
+
+function pickDefensibleHub(room, candidates, template, sources) {
+    const ranked = rankDefensibleHubs(room, candidates, template, sources);
+    return ranked.length ? ranked[0] : null;
+}
+
+/**
+ * First ranked hub whose stamp leaves a path to every source, mineral,
+ * upgrade spot, and exit that was open before the stamp.
+ */
+function firstAccessibleHub(room, ranked, template, spec) {
+    if (!ranked || !ranked.length) return null;
+    const terrain = Game.map.getRoomTerrain(room.name);
+    for (let i = 0; i < ranked.length; i++) {
+        if (planAccess.stampKeepsAccess(terrain, ranked[i], template, spec)) return ranked[i];
+    }
+    return null;
 }
 
 function findCoreHub(room, options) {
@@ -787,7 +811,8 @@ function findCoreHub(room, options) {
             possiblePos.push({x, y});
         }
     }
-    if (prefer && coreHubFitsAt(room, prefer)) {
+    if (prefer && coreHubFitsAt(room, prefer)
+        && planAccess.stampKeepsAccess(terrain, prefer, coreTemplate, roomAccessSpec(room))) {
         commitCoreHub(room, prefer, {dynamicLayout: true});
         if (typeof log !== 'undefined' && log.a) {
             log.a(room.name + ' cannot fit full bunker — keeping hub at (' + prefer.x + ', ' + prefer.y
@@ -795,7 +820,8 @@ function findCoreHub(room, options) {
         }
         return true;
     }
-    const bestPos = pickDefensibleHub(room, possiblePos, coreTemplate, sources);
+    const ranked = rankDefensibleHubs(room, possiblePos, coreTemplate, sources);
+    const bestPos = firstAccessibleHub(room, ranked, coreTemplate, roomAccessSpec(room));
     if (!bestPos) return false;
     commitCoreHub(room, bestPos, {dynamicLayout: true});
     if (typeof log !== 'undefined' && log.a) {
@@ -847,10 +873,14 @@ function findFastfillAnchor(room) {
     let best = null;
     let bestScore = Infinity;
     const tileOk = (x, y) => coreTileTerrainOk(anchors, x, y);
+    const spec = roomAccessSpec(room);
     for (let y = HUB_SEARCH_MIN; y <= HUB_SEARCH_MAX; y++) {
         for (let x = HUB_SEARCH_MIN; x <= HUB_SEARCH_MAX; x++) {
             if (!fastfillStampFits(terrain, x, y, tileOk)) continue;
             if (!coreCandidateDistanceOk(room, x, y, sources)) continue;
+            // The fastfill extension cluster is an obstacle footprint. Skip a
+            // spot that would wall off a source, mineral, upgrade tile, or exit.
+            if (!planAccess.stampKeepsAccess(terrain, {x, y}, fastfillTemplate, spec)) continue;
             const score = fastfillAnchorScore(room, x, y, sources);
             if (score < bestScore) {
                 bestScore = score;
@@ -960,16 +990,46 @@ function findHub(room, isHubCheck) {
             log.a(room.name + ' hub search: ' + possiblePos.length + ' candidates, best extension fit '
                 + maxPlaceable + '/' + extensionTotal);
         }
-        const choice = pickDefensibleHub(room, tier, bunkerTemplate, sources) || tier[0];
-        commitCoreHub(room, {x: choice.x, y: choice.y});
-        if (typeof log !== 'undefined' && log.a) {
-            log.a('Hub at (' + choice.x + ', ' + choice.y + ') in ' + room.name
-                + ' — ' + choice.placeable + ' bunker extension slots'
-                + ' sectors=' + (choice._sectors != null ? choice._sectors : '?')
-                + ' ring=' + (choice._ring != null ? choice._ring : '?')
-                + ' economy=' + (choice._economy != null ? Math.round(choice._economy) : '?'));
+        const ranked = rankDefensibleHubs(room, tier, bunkerTemplate, sources);
+        let choice = firstAccessibleHub(room, ranked, bunkerTemplate, roomAccessSpec(room));
+        // A full stamp in a choke can still seal the only road out. Try hubs
+        // with fewer stamp slots before giving up on the bunker.
+        if (!choice) {
+            const rest = possiblePos.filter(p => p.placeable !== maxPlaceable);
+            rest.sort((a, b) => b.placeable - a.placeable || a.x - b.x || a.y - b.y);
+            let tierCount = null;
+            let bucket = [];
+            const spec = roomAccessSpec(room);
+            const flush = () => {
+                if (choice || !bucket.length) return;
+                const rankedBucket = rankDefensibleHubs(room, bucket, bunkerTemplate, sources);
+                choice = firstAccessibleHub(room, rankedBucket, bunkerTemplate, spec);
+            };
+            for (let i = 0; i < rest.length && !choice; i++) {
+                if (tierCount != null && rest[i].placeable !== tierCount) {
+                    flush();
+                    bucket = [];
+                }
+                tierCount = rest[i].placeable;
+                bucket.push(rest[i]);
+            }
+            flush();
         }
-        return finishHubSearch(room, t0, true, false);
+        if (!choice) {
+            if (typeof log !== 'undefined' && log.a) {
+                log.a(room.name + ' bunker stamps seal a source, mineral, upgrade spot, or exit — trying dynamic.');
+            }
+        } else {
+            commitCoreHub(room, {x: choice.x, y: choice.y});
+            if (typeof log !== 'undefined' && log.a) {
+                log.a('Hub at (' + choice.x + ', ' + choice.y + ') in ' + room.name
+                    + ' — ' + choice.placeable + ' bunker extension slots'
+                    + ' sectors=' + (choice._sectors != null ? choice._sectors : '?')
+                    + ' ring=' + (choice._ring != null ? choice._ring : '?')
+                    + ' economy=' + (choice._economy != null ? Math.round(choice._economy) : '?'));
+            }
+            return finishHubSearch(room, t0, true, false);
+        }
     }
 
     if (isHubCheck) return finishHubSearch(room, t0, coreLayoutCanFit(room), false);
@@ -1997,6 +2057,7 @@ function candidateAllowed(room, x, y, blocked, srcPos, ctrlPos, extensionStamp, 
     const key = towerTileKey(x, y);
     if (blocked.has(key)) return null;
     if (isTowerTileBlockedByWorld(room, x, y)) return null;
+    if (reservedAccessKeys(room).has(key)) return null;
     if (tooCloseToSpawn(x, y, spawnTilesForTowers(room, hubXY))) return null;
     for (let i = 0; i < srcPos.length; i++) {
         if (cheby(x, y, srcPos[i].x, srcPos[i].y) < TOWER_ANCHOR_CLEARANCE) return null;
@@ -2220,6 +2281,20 @@ function selectTowerHubs(room) {
     const selected = filtered.map(function (c) {
         return {x: c.x, y: c.y};
     });
+    // Ring clearance and a missing seal used to stop at 4 tiles. Swamp is
+    // buildable, so keep searching the open room until six towers fit.
+    if (selected.length < MAX_TOWER_HUBS) {
+        const extras = planAccess.towerFillTiles(terrain, {
+            blocked,
+            reserved: reservedAccessKeys(room),
+            taken: selected,
+            want: MAX_TOWER_HUBS,
+            center: hubXY,
+            avoid: spawnTilesForTowers(room, hubXY),
+            avoidRange: TOWER_SPAWN_CLEARANCE,
+        });
+        for (let i = 0; i < extras.length; i++) selected.push(extras[i]);
+    }
     return {
         hubs: selected,
         candidateCount: candidates.length,
@@ -2244,6 +2319,7 @@ function collectEmergencyTowerCandidates(room, hubXY, blocked, extensionStamp, w
             if (terrain.get(x, y) === TERRAIN_MASK_WALL) return;
             const key = towerTileKey(x, y);
             if (blocked.has(key)) return;
+            if (reservedAccessKeys(room).has(key)) return;
             if (tooCloseToSpawn(x, y, spawnTiles)) return;
             if (isTowerTileBlockedByWorld(room, x, y)) return;
             const sealDist = minDistToWalls(x, y, walls);

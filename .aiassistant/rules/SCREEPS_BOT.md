@@ -834,6 +834,7 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
 
 ## Changelog
 
+- **2026-11-15** — Room planner keeps a walk to every source, mineral, controller upgrade tile, and exit that open terrain could reach. The hub stamp is rejected when it sits on a harvest tile or walls those paths off. Extensions and towers are filled to 60 and 6 on swamp as well as plain, and they are not built on the reserved paths. `test/planner-access-harness.js`.
 - **2026-11-15** — Defense spawns. An Invader in a neighbor that is not an active remote no longer queues a home defender or a picket. Home defenders spawn for hostiles in the room; towers keep a lone unboosted invader they out-damage. Remote patrols are sized to parts, boosts, and time-to-arrival, and a stale `threatLevel` without a live body or `invaderTTL` does not keep one queued. Towers shoot a player the volley is actually damaging. `test/home-defense-harness.js`, `test/defense-harness.js`.
 - **2026-11-14** — Intel audit (`docs/intel-audit.md`). Enemy light scans now record tower energy, RCL, spawn count, defender boost tier, defense sightings, and a cost-versus-value pair (`easeC` / `easeV`). Exit barrier hits are sampled only when the existing face search finishes inside its CPU budget. Dead keys (`shardName`, `extensions`, `roadCount`, `pathingPenalty`, `alertEmail`, `claimClear`) are no longer written. Portal decay is an absolute tick. Target selection is unchanged.
 - **2026-07-10** — Version 4 (Completed): Incorporated actual SlothBot folder structure (`default/`, `roles/`,

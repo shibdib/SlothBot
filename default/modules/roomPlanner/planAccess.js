@@ -1,0 +1,526 @@
+/*
+ * Copyright for Bob "Shibdib" Sardinia - See license file for more information,(c) 2023.
+ *
+ * Tiles that must stay walkable after the base is stamped.
+ *
+ * Computed from terrain before extensions, towers, or the hub stamp are
+ * treated as final. One shortest path is reserved from the hub to each
+ * source harvest tile, the mineral harvest tile, a controller upgrade tile
+ * (range 3), and each exit that open terrain could already reach. Diagonal
+ * steps match the engine: both adjacent cardinals blocked means no squeeze.
+ * Swamp is walkable and buildable; only terrain walls are closed.
+ */
+
+const OCT = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
+const SPAWN_LEAVE_CHEBY = 3;
+const UPGRADE_RANGE = 3;
+const TOWER_SEPARATION = 2;
+
+function keyOf(x, y) {
+    return x + ',' + y;
+}
+
+function cheby(ax, ay, bx, by) {
+    return Math.max(Math.abs(ax - bx), Math.abs(ay - by));
+}
+
+function inBounds(x, y) {
+    return x >= 0 && x <= 49 && y >= 0 && y <= 49;
+}
+
+function isTerrainWall(terrain, x, y) {
+    return !terrain || terrain.get(x, y) === TERRAIN_MASK_WALL;
+}
+
+function isPassableStructure(structureType) {
+    return structureType === STRUCTURE_ROAD
+        || structureType === STRUCTURE_RAMPART
+        || structureType === STRUCTURE_CONTAINER;
+}
+
+function wallKeys(terrain, spec) {
+    if (spec && spec.walls) return spec.walls;
+    const walls = new Set();
+    if (!terrain) return walls;
+    for (let y = 0; y < 50; y++) {
+        for (let x = 0; x < 50; x++) {
+            if (terrain.get(x, y) === TERRAIN_MASK_WALL) walls.add(keyOf(x, y));
+        }
+    }
+    if (spec) spec.walls = walls;
+    return walls;
+}
+
+function blockedSet(terrain, obstacleKeys, spec) {
+    const blocked = new Set(wallKeys(terrain, spec));
+    if (obstacleKeys) {
+        obstacleKeys.forEach(function (k) { blocked.add(k); });
+    }
+    return blocked;
+}
+
+function blockedAt(blocked, x, y) {
+    if (!inBounds(x, y)) return true;
+    return blocked.has(keyOf(x, y));
+}
+
+/** Engine rule: a diagonal is closed when both side tiles are blocked. */
+function canStep(blocked, x, y, dx, dy) {
+    const nx = x + dx;
+    const ny = y + dy;
+    if (blockedAt(blocked, nx, ny)) return false;
+    if (dx && dy && blockedAt(blocked, x + dx, y) && blockedAt(blocked, x, y + dy)) return false;
+    return true;
+}
+
+/**
+ * 8-connected flood. Seeds on blocked tiles are skipped.
+ * @returns {{dist: Object, parent: Object}}
+ */
+function floodMeta(seeds, blocked) {
+    const dist = Object.create(null);
+    const parent = Object.create(null);
+    const q = [];
+    for (let i = 0; i < seeds.length; i++) {
+        const s = seeds[i];
+        if (!s || blockedAt(blocked, s.x, s.y)) continue;
+        const k = keyOf(s.x, s.y);
+        if (dist[k] != null) continue;
+        dist[k] = 0;
+        parent[k] = '';
+        q.push(s.x, s.y);
+    }
+    let qi = 0;
+    while (qi < q.length) {
+        const x = q[qi++];
+        const y = q[qi++];
+        const k = keyOf(x, y);
+        const d = dist[k];
+        for (let i = 0; i < OCT.length; i++) {
+            const dx = OCT[i][0];
+            const dy = OCT[i][1];
+            if (!canStep(blocked, x, y, dx, dy)) continue;
+            const nx = x + dx;
+            const ny = y + dy;
+            const nk = keyOf(nx, ny);
+            if (dist[nk] != null) continue;
+            dist[nk] = d + 1;
+            parent[nk] = k;
+            q.push(nx, ny);
+        }
+    }
+    return {dist, parent};
+}
+
+function hubSeeds(hub) {
+    if (!hub || hub.x == null) return [];
+    return [{x: hub.x | 0, y: hub.y | 0}];
+}
+
+/**
+ * Where creeps actually leave the core. The bunker hub is an empty tile
+ * boxed by spawn, storage, terminal, and the link, so a flood that starts
+ * only there never exits. The road ring at Chebyshev 2 is the real apron.
+ */
+function coreSeeds(hub, blocked) {
+    const hx = hub.x | 0;
+    const hy = hub.y | 0;
+    const seeds = [];
+    const seen = new Set();
+    const add = (x, y) => {
+        if (blockedAt(blocked, x, y)) return;
+        const k = keyOf(x, y);
+        if (seen.has(k)) return;
+        seen.add(k);
+        seeds.push({x, y});
+    };
+    let apron = 0;
+    for (let i = 0; i < OCT.length; i++) {
+        const x = hx + OCT[i][0];
+        const y = hy + OCT[i][1];
+        if (!blockedAt(blocked, x, y)) apron++;
+        add(x, y);
+    }
+    add(hx, hy);
+    if (apron > 0) return seeds;
+    for (let dy = -2; dy <= 2; dy++) {
+        for (let dx = -2; dx <= 2; dx++) {
+            if (Math.max(Math.abs(dx), Math.abs(dy)) !== 2) continue;
+            add(hx + dx, hy + dy);
+        }
+    }
+    return seeds;
+}
+
+function pushOpen(tiles, seen, terrain, x, y) {
+    if (!inBounds(x, y) || isTerrainWall(terrain, x, y)) return;
+    const k = keyOf(x, y);
+    if (seen.has(k)) return;
+    seen.add(k);
+    tiles.push({x, y, key: k});
+}
+
+function adjacentOpen(terrain, x, y) {
+    const tiles = [];
+    const seen = new Set();
+    for (let i = 0; i < OCT.length; i++) {
+        pushOpen(tiles, seen, terrain, x + OCT[i][0], y + OCT[i][1]);
+    }
+    return tiles;
+}
+
+function tilesInRange(terrain, x, y, range) {
+    const tiles = [];
+    const seen = new Set();
+    for (let dy = -range; dy <= range; dy++) {
+        for (let dx = -range; dx <= range; dx++) {
+            if (!dx && !dy) continue;
+            if (Math.max(Math.abs(dx), Math.abs(dy)) > range) continue;
+            pushOpen(tiles, seen, terrain, x + dx, y + dy);
+        }
+    }
+    return tiles;
+}
+
+function exitEdge(terrain, dir) {
+    const tiles = [];
+    const seen = new Set();
+    const d = +dir;
+        if (d === 1) {
+        for (let x = 0; x < 50; x++) pushOpen(tiles, seen, terrain, x, 0);
+    } else if (d === 5) {
+        for (let x = 0; x < 50; x++) pushOpen(tiles, seen, terrain, x, 49);
+    } else if (d === 7) {
+        for (let y = 0; y < 50; y++) pushOpen(tiles, seen, terrain, 0, y);
+    } else if (d === 3) {
+        for (let y = 0; y < 50; y++) pushOpen(tiles, seen, terrain, 49, y);
+    }
+    return tiles;
+}
+
+/**
+ * Groups that matter on this terrain. A group with no open tile is omitted:
+ * the room never had a harvest or exit there.
+ */
+function accessGroups(terrain, spec) {
+    const groups = [];
+    const sources = (spec && spec.sources) || [];
+    for (let i = 0; i < sources.length; i++) {
+        const s = sources[i];
+        if (!s || s.x == null) continue;
+        const tiles = adjacentOpen(terrain, s.x, s.y);
+        if (tiles.length) groups.push({id: 'source:' + i, tiles});
+    }
+    const minerals = (spec && spec.minerals) || [];
+    for (let i = 0; i < minerals.length; i++) {
+        const m = minerals[i];
+        if (!m || m.x == null) continue;
+        const tiles = adjacentOpen(terrain, m.x, m.y);
+        if (tiles.length) groups.push({id: 'mineral:' + i, tiles});
+    }
+    const ctrl = spec && spec.controller;
+    if (ctrl && ctrl.x != null) {
+        const tiles = tilesInRange(terrain, ctrl.x, ctrl.y, UPGRADE_RANGE);
+        if (tiles.length) groups.push({id: 'controller', tiles});
+    }
+    const exits = (spec && spec.exits) || {};
+    const dirs = Object.keys(exits);
+    for (let i = 0; i < dirs.length; i++) {
+        if (!exits[dirs[i]]) continue;
+        const tiles = exitEdge(terrain, dirs[i]);
+        if (tiles.length) groups.push({id: 'exit:' + (+dirs[i]), tiles});
+    }
+    return groups;
+}
+
+function groupsHit(dist, groups) {
+    const failed = [];
+    for (let g = 0; g < groups.length; g++) {
+        const tiles = groups[g].tiles;
+        let hit = false;
+        for (let t = 0; t < tiles.length; t++) {
+            if (dist[tiles[t].key] != null) {
+                hit = true;
+                break;
+            }
+        }
+        if (!hit) failed.push(groups[g].id);
+    }
+    return failed;
+}
+
+/**
+ * Walk the path back to the hub. A diagonal step stays legal only while at
+ * least one side tile is open, so that side is reserved too. Otherwise a
+ * later extension on the side would close the walk.
+ */
+function reserveChain(reserved, parent, blocked, tileKey) {
+    let k = tileKey;
+    let guard = 0;
+    while (k && guard++ < 3000) {
+        reserved.add(k);
+        const prev = parent[k];
+        if (prev) {
+            const comma = k.indexOf(',');
+            const x = +k.slice(0, comma);
+            const y = +k.slice(comma + 1);
+            const pc = prev.indexOf(',');
+            const px = +prev.slice(0, pc);
+            const py = +prev.slice(pc + 1);
+            const dx = x - px;
+            const dy = y - py;
+            if (dx && dy) {
+                const sideA = px + ',' + y;
+                const sideB = x + ',' + py;
+                if (!blocked.has(sideA)) reserved.add(sideA);
+                else if (!blocked.has(sideB)) reserved.add(sideB);
+            }
+        }
+        k = prev;
+    }
+}
+
+function closestTile(dist, tiles) {
+    let best = null;
+    let bestD = Infinity;
+    for (let i = 0; i < tiles.length; i++) {
+        const d = dist[tiles[i].key];
+        if (d == null) continue;
+        if (d < bestD || (d === bestD && best && (tiles[i].y < best.y || (tiles[i].y === best.y && tiles[i].x < best.x)))) {
+            bestD = d;
+            best = tiles[i];
+        }
+    }
+    return best;
+}
+
+/**
+ * Obstacle tiles of a stamp. Terrain walls are not obstacles: they are already
+ * closed, and a stamp tile on a wall is simply not built.
+ */
+function obstacleKeys(terrain, hub, template) {
+    const keys = new Set();
+    if (!hub || !template) return keys;
+    const hx = hub.x | 0;
+    const hy = hub.y | 0;
+    for (let e = 0; e < template.length; e++) {
+        const entry = template[e];
+        if (!entry || isPassableStructure(entry.structureType)) continue;
+        const pos = entry.pos || [];
+        for (let i = 0; i < pos.length; i++) {
+            const x = hx + pos[i].x;
+            const y = hy + pos[i].y;
+            if (!inBounds(x, y) || isTerrainWall(terrain, x, y)) continue;
+            keys.add(keyOf(x, y));
+        }
+    }
+    return keys;
+}
+
+function anchorTooClose(hub, points) {
+    if (!points) return false;
+    for (let i = 0; i < points.length; i++) {
+        const p = points[i];
+        if (!p || p.x == null) continue;
+        if (cheby(hub.x, hub.y, p.x, p.y) <= 1) return true;
+    }
+    return false;
+}
+
+/**
+ * The empty hub tile is where the 0-MOVE manager stands. It cannot be the
+ * harvest ring of a source or mineral: that ring has to stay a creep tile.
+ */
+function hubSitsOnHarvest(hub, spec) {
+    if (!hub || !spec) return false;
+    return anchorTooClose(hub, spec.sources) || anchorTooClose(hub, spec.minerals);
+}
+
+function spawnTiles(hub, template, terrain) {
+    const tiles = [];
+    if (!hub || !template) return tiles;
+    for (let e = 0; e < template.length; e++) {
+        const entry = template[e];
+        if (!entry || entry.structureType !== STRUCTURE_SPAWN) continue;
+        const pos = entry.pos || [];
+        for (let i = 0; i < pos.length; i++) {
+            const x = (hub.x | 0) + pos[i].x;
+            const y = (hub.y | 0) + pos[i].y;
+            if (!inBounds(x, y) || isTerrainWall(terrain, x, y)) continue;
+            tiles.push({x, y});
+        }
+    }
+    return tiles;
+}
+
+/**
+ * Each planned spawn must be able to step off the stamp onto open ground
+ * at least SPAWN_LEAVE_CHEBY from the hub. The hub tile alone is not enough
+ * when extensions wall the apron.
+ */
+function spawnsCanLeave(terrain, hub, template, obstacles, spec) {
+    const spawns = spawnTiles(hub, template, terrain);
+    if (!spawns.length) return true;
+    const blocked = blockedSet(terrain, obstacles, spec);
+    const seeds = [];
+    for (let s = 0; s < spawns.length; s++) {
+        for (let i = 0; i < OCT.length; i++) {
+            const x = spawns[s].x + OCT[i][0];
+            const y = spawns[s].y + OCT[i][1];
+            if (!blockedAt(blocked, x, y)) seeds.push({x, y});
+        }
+    }
+    if (!seeds.length) return false;
+    const meta = floodMeta(seeds, blocked);
+    const keys = Object.keys(meta.dist);
+    for (let i = 0; i < keys.length; i++) {
+        const comma = keys[i].indexOf(',');
+        const x = +keys[i].slice(0, comma);
+        const y = +keys[i].slice(comma + 1);
+        if (cheby(x, y, hub.x, hub.y) >= SPAWN_LEAVE_CHEBY) return true;
+    }
+    return false;
+}
+
+/**
+ * Paths that have to stay free of obstacle structures.
+ * Sources, the mineral, and the controller are always required when they have
+ * an open tile: a hub in a side pocket must not win just because the source
+ * was already on the other side of the wall. Exits are required only when
+ * open terrain from this hub could already reach them.
+ * @returns {{ok: boolean, failed: string[], reserved: Set, groups: object[]}}
+ */
+function reservePaths(terrain, hub, obstacles, spec) {
+    const empty = {ok: false, failed: ['no-hub'], reserved: new Set(), groups: []};
+    if (!terrain || !hub) return empty;
+    const openBlocked = wallKeys(terrain, spec);
+    const open = floodMeta(hubSeeds(hub), openBlocked);
+    const groups = accessGroups(terrain, spec).filter(function (g) {
+        if (g.id.indexOf('exit:') !== 0) return true;
+        return groupsHit(open.dist, [g]).length === 0;
+    });
+    const blocked = blockedSet(terrain, obstacles, spec);
+    const placed = floodMeta(coreSeeds(hub, blocked), blocked);
+    const failed = groupsHit(placed.dist, groups);
+    const reserved = new Set();
+    if (!failed.length) {
+        for (let g = 0; g < groups.length; g++) {
+            const tile = closestTile(placed.dist, groups[g].tiles);
+            if (!tile) continue;
+            reserveChain(reserved, placed.parent, blocked, tile.key);
+        }
+    }
+    return {ok: failed.length === 0, failed, reserved, groups};
+}
+
+/**
+ * True when this hub's obstacle footprint keeps every previously reachable
+ * source, mineral, upgrade spot, and exit, and spawns can still walk out.
+ */
+function stampKeepsAccess(terrain, hub, template, spec) {
+    if (!terrain || !hub) return false;
+    if (hubSitsOnHarvest(hub, spec)) return false;
+    const obstacles = obstacleKeys(terrain, hub, template);
+    const plan = reservePaths(terrain, hub, obstacles, spec);
+    if (!plan.ok) return false;
+    return spawnsCanLeave(terrain, hub, template, obstacles, spec);
+}
+
+/**
+ * Prefer `preferred` (the stamp), then `extras`, skipping reserved walk tiles.
+ * Both lists may include swamp. Stops at `limit` (60).
+ */
+function takeTiles(preferred, extras, reserved, limit) {
+    const out = [];
+    const seen = new Set();
+    const cap = limit || 60;
+    const push = (t) => {
+        if (!t || t.x == null || out.length >= cap) return;
+        const k = keyOf(t.x, t.y);
+        if (seen.has(k) || (reserved && reserved.has(k))) return;
+        seen.add(k);
+        out.push({x: t.x, y: t.y});
+    };
+    const pref = preferred || [];
+    for (let i = 0; i < pref.length; i++) push(pref[i]);
+    const rest = extras || [];
+    for (let i = 0; i < rest.length; i++) push(rest[i]);
+    return out;
+}
+
+/**
+ * Extra tower sites on any non-wall tile (plain or swamp) that is not already
+ * blocked or reserved. Separation matches the seal picker (Chebyshev >= 2).
+ * @returns {{x:number,y:number}[]} only the newly added tiles
+ */
+function towerFillTiles(terrain, options) {
+    const opts = options || {};
+    const blocked = opts.blocked;
+    const reserved = opts.reserved;
+    const taken = opts.taken || [];
+    const want = opts.want || 6;
+    const min = opts.min != null ? opts.min : 2;
+    const max = opts.max != null ? opts.max : 47;
+    const sep = opts.separation || TOWER_SEPARATION;
+    const avoid = opts.avoid || [];
+    const avoidRange = opts.avoidRange != null ? opts.avoidRange : 2;
+    const chosen = [];
+    for (let i = 0; i < taken.length; i++) {
+        if (taken[i] && taken[i].x != null) chosen.push(taken[i]);
+    }
+    const out = [];
+    if (!terrain || chosen.length >= want) return out;
+    const consider = (x, y) => {
+        if (chosen.length >= want) return;
+        if (x < min || x > max || y < min || y > max) return;
+        if (isTerrainWall(terrain, x, y)) return;
+        const k = keyOf(x, y);
+        if (blocked && blocked.has(k)) return;
+        if (reserved && reserved.has(k)) return;
+        for (let i = 0; i < avoid.length; i++) {
+            if (cheby(x, y, avoid[i].x, avoid[i].y) < avoidRange) return;
+        }
+        for (let i = 0; i < chosen.length; i++) {
+            if (cheby(x, y, chosen[i].x, chosen[i].y) < sep) return;
+        }
+        const tile = {x, y};
+        chosen.push(tile);
+        out.push(tile);
+    };
+    // Near the hub first so the extra towers stay with the base. A raster
+    // scan would park them in the corner of a swamp room.
+    const center = opts.center;
+    if (center && center.x != null) {
+        const cx = center.x | 0;
+        const cy = center.y | 0;
+        for (let r = 0; r <= 48 && chosen.length < want; r++) {
+            for (let dy = -r; dy <= r && chosen.length < want; dy++) {
+                for (let dx = -r; dx <= r && chosen.length < want; dx++) {
+                    if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+                    consider(cx + dx, cy + dy);
+                }
+            }
+        }
+        return out;
+    }
+    for (let y = min; y <= max && chosen.length < want; y++) {
+        for (let x = min; x <= max && chosen.length < want; x++) consider(x, y);
+    }
+    return out;
+}
+
+module.exports = {
+    UPGRADE_RANGE,
+    keyOf,
+    wallKeys,
+    obstacleKeys,
+    reservePaths,
+    stampKeepsAccess,
+    hubSitsOnHarvest,
+    coreSeeds,
+    spawnsCanLeave,
+    takeTiles,
+    towerFillTiles,
+    accessGroups,
+    floodMeta,
+};

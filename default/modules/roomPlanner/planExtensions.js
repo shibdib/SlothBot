@@ -32,6 +32,7 @@ const {
     getExtensionBatchMax,
     getExtensionPositions,
     getCorridorPositions,
+    extensionTilesForBunker,
     countPlaceableBunkerExtensions,
     findExtensionCandidatesNearHub,
     countOwnedOrSites,
@@ -662,7 +663,7 @@ function getBunkerExtensionTiles(room) {
 /**
  * Live placeable plan tiles for the room mode.
  * Dynamic: connectivity-safe plan from planExtensions.
- * Bunker: stamp tiles that currently classify as ok.
+ * Bunker: stamp tiles that classify as ok, then a swamp-legal fill to 60.
  * @param {Room} room
  * @returns {{
  *   mode: 'dynamic'|'bunker',
@@ -720,14 +721,8 @@ function computeExtensionPlan(room) {
         };
     }
 
-    // Bunker: stamp tiles still free
-    const stamps = getBunkerExtensionTiles(room);
-    const extensions = [];
-    for (let i = 0; i < stamps.length; i++) {
-        const t = stamps[i];
-        const pos = new RoomPosition(t.x, t.y, room.name);
-        if (classifyExtensionTile(room, pos) === 'ok') extensions.push(t);
-    }
+    // Bunker: stamp tiles that stay off the reserved paths, then fill to 60.
+    const extensions = extensionTilesForBunker(room);
 
     // Fallback candidates (near-hub flood) only if stamps exhausted and deficit remains
     let fallback = [];
@@ -913,6 +908,7 @@ function findFallbackCandidates(room) {
         }
     })();
     if (!hub) return [];
+    const dynamic = !!(room.memory && room.memory.dynamicLayout);
     const terrain = Game.map.getRoomTerrain(room.name);
     const extensions = [];
     const visited = new Set([`${hub.x},${hub.y}`]);
@@ -929,7 +925,9 @@ function findFallbackCandidates(room) {
             visited.add(key);
             if (terrain.get(nx, ny) === TERRAIN_MASK_WALL) continue;
             queue.push({x: nx, y: ny});
-            if (hub && !isHubRelativeExtensionParity(hub, nx, ny)) continue;
+            // Bunker fill is not a checkerboard. Parity here used to leave
+            // swamp rooms short of 60 even when open tiles remained.
+            if (dynamic && hub && !isHubRelativeExtensionParity(hub, nx, ny)) continue;
             const pos = new RoomPosition(nx, ny, room.name);
             if (classifyExtensionTile(room, pos) !== 'ok') continue;
             extensions.push({x: nx, y: ny});

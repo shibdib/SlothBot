@@ -15,6 +15,7 @@
  */
 
 const {extensionPositionCache, dynamicLayoutCache} = require('planState');
+const planAccess = require('planAccess');
 
 const {
     bunkerTemplate,
@@ -23,6 +24,7 @@ const {
     labTemplate,
     labRoadTemplate,
     roomLayoutMode,
+    stampForRoom,
     fastfillBlockedKeys,
     fastfillInteriorKeys,
 } = require('planTemplates');
@@ -53,9 +55,11 @@ const EXTENSION_MAX_WRAP = 4;
 // v8: walk-distance scoring, wrap prune, queue growth (no Chebyshev wall jump).
 // v9: exclude committed lab-stamp tiles so the flood cannot cover the hub.
 // v10: corridor-parity extensions are invalid (walk is the off-color).
+// v11: reserved harvest / upgrade / exit paths are not extension tiles, and a
+// short plan is filled from the whole walkable component (swamp included).
 // Access repair (planned stamps in the blocked set + relocate 1–2 live
 // extensions) does not bump this — a bump would reshuffle every packed blob.
-const EXTENSION_LAYOUT_VERSION = 10;
+const EXTENSION_LAYOUT_VERSION = 11;
 
 /** C4: plan.anchors.hub first, then room.hub / legacy bunkerHub. */
 function resolveHubXY(room) {
@@ -66,6 +70,86 @@ function resolveHubXY(room) {
     }
     if (room.hub) return {x: room.hub.x, y: room.hub.y};
     return room.memory && room.memory.bunkerHub ? room.memory.bunkerHub : null;
+}
+
+/**
+ * Plain coordinates for planAccess. Exits are only directions the map
+ * actually connects, so a walled map edge is not treated as a lost exit.
+ */
+function roomAccessSpec(room) {
+    const sources = [];
+    const list = (room && room.sources) || [];
+    for (let i = 0; i < list.length; i++) {
+        const pos = list[i] && (list[i].pos || list[i]);
+        if (pos && pos.x != null) sources.push({x: pos.x, y: pos.y});
+    }
+    const minerals = [];
+    let mins = [];
+    try {
+        mins = roomMinerals(room) || [];
+    } catch (e) {
+        mins = [];
+    }
+    for (let i = 0; i < mins.length; i++) {
+        const pos = mins[i] && (mins[i].pos || mins[i]);
+        if (pos && pos.x != null) minerals.push({x: pos.x, y: pos.y});
+    }
+    const ctrl = room && room.controller && room.controller.pos;
+    const exits = {};
+    try {
+        const described = (Game.map.describeExits(room.name) || {});
+        const dirs = Object.keys(described);
+        for (let i = 0; i < dirs.length; i++) {
+            if (described[dirs[i]]) exits[dirs[i]] = true;
+        }
+    } catch (e) { /* no map */
+    }
+    return {
+        sources,
+        minerals,
+        controller: ctrl ? {x: ctrl.x, y: ctrl.y} : null,
+        exits,
+    };
+}
+
+/**
+ * Walk tiles reserved for this hub's stamp: one path to each source, mineral,
+ * upgrade spot, and exit that open terrain could already reach. Cached per tick.
+ * @returns {Set<string>}
+ */
+function reservedAccessKeys(room) {
+    if (!room) return new Set();
+    const empty = new Set();
+    const hub = resolveHubXY(room);
+    // Do not cache a miss. Hub search classifies tiles before the hub is
+    // committed; an empty cache would hide the paths for the rest of the tick.
+    if (!hub || !room.name) return empty;
+    const mode = room.memory && room.memory.plan && room.memory.plan.mode;
+    const cacheKey = hub.x + ',' + hub.y + ':' + (mode || '');
+    if (room._reservedAccessTick === Game.time && room._reservedAccessHub === cacheKey
+        && room._reservedAccessKeys) {
+        return room._reservedAccessKeys;
+    }
+    let terrain = null;
+    try {
+        terrain = Game.map.getRoomTerrain(room.name);
+    } catch (e) {
+        terrain = null;
+    }
+    if (!terrain) {
+        room._reservedAccessKeys = empty;
+        room._reservedAccessTick = Game.time;
+        return empty;
+    }
+    const spec = roomAccessSpec(room);
+    const template = stampForRoom(room);
+    const obstacles = planAccess.obstacleKeys(terrain, hub, template);
+    const plan = planAccess.reservePaths(terrain, hub, obstacles, spec);
+    const reserved = (plan && plan.reserved) || empty;
+    room._reservedAccessKeys = reserved;
+    room._reservedAccessHub = cacheKey;
+    room._reservedAccessTick = Game.time;
+    return reserved;
 }
 
 const DYNAMIC_EXTENSION_TARGET = 60;
@@ -345,6 +429,8 @@ function getExtensionClearanceViolation(room, pos, excluded, options) {
 
 function classifyExtensionTile(room, pos, excluded, options) {
     if (pos.checkForWall()) return 'wall';
+    // Harvest, upgrade, and exit paths are reserved before any extension.
+    if (reservedAccessKeys(room).has(tileKey(pos.x, pos.y))) return 'protected';
     // ignoreWall + ignoreCreep — creeps must not block construction planning.
     if (pos.checkForImpassible(true, true)) return 'impassible';
     if (pos.checkForConstructionSites()) return 'site';
@@ -669,6 +755,79 @@ function countPlaceableBunkerExtensions(room) {
     return countPlaceableBunkerExtensionsAt(room, hub.x, hub.y);
 }
 
+/**
+ * Bunker extension list: stamp tiles that are still legal, then any other
+ * buildable tile (plain or swamp) until 60. Reserved paths are skipped by
+ * classifyExtensionTile, so the fill cannot close the last harvest or exit.
+ */
+function extensionTilesForBunker(room) {
+    const hub = resolveHubXY(room);
+    if (!hub) return [];
+    const cacheKey = hub.x + ',' + hub.y;
+    if (room._bunkerExtTilesTick === Game.time && room._bunkerExtHub === cacheKey && room._bunkerExtTiles) {
+        return room._bunkerExtTiles;
+    }
+    const excluded = buildLayoutExcluded(room);
+    const preferred = [];
+    const entry = bunkerTemplate.find(s => s.structureType === STRUCTURE_EXTENSION);
+    const stamp = (entry && entry.pos) || [];
+    for (let i = 0; i < stamp.length; i++) {
+        preferred.push({x: hub.x + stamp[i].x, y: hub.y + stamp[i].y});
+    }
+    const legal = [];
+    for (let i = 0; i < preferred.length; i++) {
+        const t = preferred[i];
+        if (t.x < 2 || t.x > 47 || t.y < 2 || t.y > 47) continue;
+        const pos = new RoomPosition(t.x, t.y, room.name);
+        if (classifyExtensionTile(room, pos, excluded) !== 'ok') continue;
+        legal.push(t);
+    }
+    let extras = [];
+    if (legal.length < DYNAMIC_EXTENSION_TARGET) {
+        extras = walkableFillTiles(room, hub, excluded, false);
+    }
+    const tiles = planAccess.takeTiles(legal, extras, null, DYNAMIC_EXTENSION_TARGET);
+    room._bunkerExtTiles = tiles;
+    room._bunkerExtHub = cacheKey;
+    room._bunkerExtTilesTick = Game.time;
+    return tiles;
+}
+
+/**
+ * Buildable tiles in walk order from the hub. `parity` keeps the dynamic
+ * checkerboard; bunker fill uses every open tile. Swamp is included.
+ */
+function walkableFillTiles(room, hub, excluded, parity) {
+    const terrain = Game.map.getRoomTerrain(room.name);
+    const out = [];
+    const visited = new Set();
+    const start = tileKey(hub.x, hub.y);
+    visited.add(start);
+    const q = [hub.x, hub.y];
+    let qi = 0;
+    while (qi < q.length) {
+        const x = q[qi++];
+        const y = q[qi++];
+        for (let i = 0; i < OCTALS.length; i++) {
+            const nx = x + OCTALS[i][0];
+            const ny = y + OCTALS[i][1];
+            if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
+            const key = tileKey(nx, ny);
+            if (visited.has(key)) continue;
+            if (terrain.get(nx, ny) === TERRAIN_MASK_WALL) continue;
+            visited.add(key);
+            q.push(nx, ny);
+            if (nx < 2 || nx > 47 || ny < 2 || ny > 47) continue;
+            if (parity && !isHubRelativeExtensionParity(hub, nx, ny)) continue;
+            const pos = new RoomPosition(nx, ny, room.name);
+            if (classifyExtensionTile(room, pos, excluded) !== 'ok') continue;
+            out.push({x: nx, y: ny});
+            if (out.length >= DYNAMIC_EXTENSION_TARGET * 3) return out;
+        }
+    }
+    return out;
+}
+
 function assessHubExtensionCapacity(room) {
     const deficit = getExtensionDeficit(room);
     if (deficit <= 0 || room.memory.dynamicLayout || !resolveHubXY(room)) {
@@ -936,6 +1095,22 @@ function buildLayoutBlockedSet(room, terrain) {
     return blocked;
 }
 
+function addTilesInRange(targets, terrain, blocked, x, y, range) {
+    for (let dy = -range; dy <= range; dy++) {
+        for (let dx = -range; dx <= range; dx++) {
+            if (!dx && !dy) continue;
+            if (Math.max(Math.abs(dx), Math.abs(dy)) > range) continue;
+            const nx = x + dx;
+            const ny = y + dy;
+            if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
+            const key = tileKey(nx, ny);
+            if (blocked.has(key)) continue;
+            if (terrain.get(nx, ny) === TERRAIN_MASK_WALL) continue;
+            targets.push({x: nx, y: ny, key});
+        }
+    }
+}
+
 function addWalkableAdjacents(targets, terrain, blocked, x, y) {
     for (const [dx, dy] of OCTALS) {
         const nx = x + dx;
@@ -957,8 +1132,10 @@ function collectCriticalAccessGroups(room, terrain, blocked) {
     const groups = [];
 
     if (room.controller) {
+        // Upgraders work at range 3. A controller against a wall often has no
+        // adjacent tile; the stand is further out and must stay reachable.
         const tiles = [];
-        addWalkableAdjacents(tiles, terrain, blocked, room.controller.pos.x, room.controller.pos.y);
+        addTilesInRange(tiles, terrain, blocked, room.controller.pos.x, room.controller.pos.y, 3);
         if (tiles.length) groups.push({id: 'controller', tiles});
     }
 
@@ -1542,7 +1719,14 @@ function computeDynamicLayoutTiles(room) {
     const candidates = collectHubComponentExtensionCandidates(
         room, hub, excluded, flood, DYNAMIC_EXTENSION_CANDIDATE_CAP, true);
 
-    const extensions = selectConnectivitySafeExtensions(room, candidates, seeds, groups, blocked);
+    let extensions = selectConnectivitySafeExtensions(room, candidates, seeds, groups, blocked);
+    // The wrap-pruned blob can run out of tiles in a maze or a swamp. Fill from
+    // the real connected component; reserved paths are already excluded by classify.
+    if (extensions.length < DYNAMIC_EXTENSION_TARGET) {
+        const wide = walkableFillTiles(room, hub, excluded, true);
+        const more = planAccess.takeTiles(extensions, wide, null, DYNAMIC_EXTENSION_TARGET);
+        if (more.length > extensions.length) extensions = more;
+    }
     const extensionSet = new Set(extensions.map(p => tileKey(p.x, p.y)));
 
     const corridors = [];
@@ -1743,6 +1927,9 @@ module.exports = {
     isHubRelativeExtensionParity,
 
     resolveHubXY,
+    roomAccessSpec,
+    reservedAccessKeys,
+    extensionTilesForBunker,
     buildLayoutExcluded,
     getExtensionClearanceViolation,
     classifySourceAccessTile,
