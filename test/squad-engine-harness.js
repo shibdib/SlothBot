@@ -687,6 +687,7 @@ function assertRollHold(members, intents, destRoom) {
     for (let i = 0; i < inside.length; i++) {
         const intent = intents[inside[i].name];
         const dir = intent && intent.dir;
+        if (inside[i].y === 0 || inside[i].y === 49 || inside[i].x === 0 || inside[i].x === 49) continue;
         assert(!dir, inside[i].name + ' moved inland while ' + outside[0].name + ' is holding, dir ' + dir);
     }
 }
@@ -1325,8 +1326,8 @@ function testRollFatigueHold() {
         sq = planned.sq;
         assertRollHold(members, planned.intents, 'W0N2');
         const dirs = dirsOf(planned, names);
-        assert(dirs[0] === 0 && dirs[1] === 0 && dirs[2] === 0 && dirs[3] === 0,
-            'tick ' + t + ' the fresh bodies wait with the tired one, got ' + dirs.join(','));
+        assert(dirs[0] === 1 && dirs[1] === 1 && dirs[2] === 0 && dirs[3] === 0,
+            'tick ' + t + ' the arrival edge steps off while the tired body waits, got ' + dirs.join(','));
         assert(planned.phase === 'exit-cross' && planned.shape !== 'file' && planned.why !== 'choke',
             'tick ' + t + ' a fatigue hold stays in the roll, got ' + planned.phase + ' ' + planned.why);
         if ((planned.sq.stall || 0) > 0) filed = true;
@@ -1458,8 +1459,8 @@ function testLateSwampHold() {
     });
     assertRollHold(members, late.intents, 'W0N2');
     const lateDirs = dirsOf(late, names);
-    assert(lateDirs[0] === 0 && lateDirs[1] === 0 && lateDirs[2] === 0 && lateDirs[3] === 0,
-        'the tick before swamp fatigue is visible, nobody steps inland, got ' + lateDirs.join(','));
+    assert(lateDirs[0] === 1 && lateDirs[1] === 1 && lateDirs[2] === 0 && lateDirs[3] === 0,
+        'the arrival edge steps off before swamp fatigue shows, got ' + lateDirs.join(','));
     const fronts = members.filter(function (m) { return m.room === 'W0N2'; });
     assert(fronts.length === 2 && fronts[0].y === 49 && fronts[1].y === 49, 'dest members stay on the landing row');
     sq = late.sq;
@@ -1471,8 +1472,8 @@ function testLateSwampHold() {
         dest: 'W0N2', goalRoom: 'W0N2', costAt: cost, facing: 0,
     });
     const tiredDirs = dirsOf(tired, names);
-    assert(tiredDirs[0] === 0 && tiredDirs[1] === 0 && tiredDirs[2] === 0 && tiredDirs[3] === 0,
-        'visible swamp fatigue keeps the hold, got ' + tiredDirs.join(','));
+    assert(tiredDirs[0] === 1 && tiredDirs[1] === 1 && tiredDirs[2] === 0 && tiredDirs[3] === 0,
+        'visible swamp fatigue holds the near side, the edge still steps off, got ' + tiredDirs.join(','));
     for (let i = 0; i < members.length; i++) members[i].fatigue = 0;
     const resume = engine.plan({
         members: members, time: 4, sq: tired.sq, committed: true,
@@ -2225,16 +2226,14 @@ function testRunLayouts() {
     const swampRole = {creep: swamp[0], squadForWave: function () { return swamp; }, isSquadCommitted: function () { return true; }};
     runTick(swampRole, swamp);
     for (let i = 0; i < swamp.length; i++) swamp[i].fatigue = 0;
-    let inlandEarly = false;
     for (let i = 0; i < swamp.length; i++) swamp[i]._dir = 0;
     engine.resetHeap();
     // Keep terrain. resetHeap drops the plan cache only; tiles were cleared too.
     global.Game.time = 2;
     runTick(swampRole, swamp);
-    for (let i = 0; i < swamp.length; i++) {
-        if (swamp[i].pos.roomName === 'W0N2' && swamp[i]._dir) inlandEarly = true;
-    }
-    assert(!inlandEarly, 'landed members do not step inland before swamp fatigue is visible, dirs ' + swamp.map(function (c) { return c._dir || 0; }).join(','));
+    const near = swamp.filter(function (c) { return c.pos.roomName === 'W0N1'; });
+    assert(near.every(function (c) { return !c._dir; }),
+        'the near side waits before swamp fatigue is visible, dirs ' + swamp.map(function (c) { return (c._dir || 0) + '@' + c.pos.roomName; }).join(','));
 
     boot(function (x, y) { return x === 25 && y === 25 ? 1 : 0; });
     const around = [
@@ -2284,6 +2283,7 @@ testExitRoute();
 testRunLayouts();
 testColumnBeforeExit();
 testSquareBeforeGap();
+testExitFatigueWaits();
 testRollWithoutLatch();
 testCatchUpReforms();
 testFormedLandingYield();
@@ -2411,6 +2411,59 @@ function testSquareBeforeGap() {
     });
     assert(filed.shape === 'file' || filed.why === 'choke' || (filed.intents.A0 && filed.intents.A0.source === 'file'),
         'against the 1-wide row it files, got ' + filed.phase + ' ' + filed.why + ' ' + filed.shape + ' ' + JSON.stringify(filed.intents.A0));
+    const clipped = [
+        {name: 'A0', x: 24, y: 19, room: 'W0N1', leader: true},
+        {name: 'A1', x: 25, y: 19, room: 'W0N1'},
+        {name: 'A2', x: 24, y: 20, room: 'W0N1'},
+        {name: 'A3', x: 25, y: 20, room: 'W0N1'},
+    ];
+    const clipWalls = [];
+    for (let x = 0; x < 50; x++) {
+        if (x === 25 || x === 26) clipWalls.push({x: x, y: 18, kind: 'wall'});
+    }
+    const shifted = engine.plan({
+        members: clipped,
+        time: 11,
+        sq: {phase: 'travel', since: 1, shape: 'file', why: 'choke', needFile: 1},
+        committed: true,
+        dest: 'W0N2',
+        goalRoom: 'W0N2',
+        costAt: wallGrid(clipWalls),
+        facing: 0,
+    });
+    const shiftDirs = ['A0', 'A1', 'A2', 'A3'].map(function (n) {
+        return shifted.intents[n] && shifted.intents[n].dir;
+    });
+    assert(shifted.intents.A0 && shifted.intents.A0.source !== 'file'
+        && shiftDirs[0] && shiftDirs.every(function (d) { return d === shiftDirs[0]; }),
+        'one clipped column stays a square, got ' + JSON.stringify(shifted.intents.A0) + ' dirs ' + shiftDirs.join(','));
+}
+
+function testExitFatigueWaits() {
+    const members = [
+        {name: 'A0', x: 24, y: 1, room: 'W0N1', leader: true, movePower: 10, weight: 30},
+        {name: 'A1', x: 25, y: 1, room: 'W0N1', movePower: 10, weight: 30},
+        {name: 'A2', x: 24, y: 2, room: 'W0N1', movePower: 10, weight: 30},
+        {name: 'A3', x: 25, y: 2, room: 'W0N1', movePower: 10, weight: 30},
+    ];
+    const cost = function (x, y) {
+        if (y === 0 && (x === 24 || x === 25)) return 5;
+        return 1;
+    };
+    const planned = engine.plan({
+        members: members,
+        time: 4,
+        sq: {phase: 'travel', since: 1, shape: 'pack', why: 'route'},
+        committed: true,
+        dest: 'W0N2',
+        goalRoom: 'W0N2',
+        costAt: cost,
+        facing: 0,
+    });
+    assert(planned.intents.A0.dir === 0 && planned.intents.A0.reason === 'fatigue',
+        'a step onto a swamp exit that leaves fatigue waits off the ring, got ' + JSON.stringify(planned.intents.A0));
+    assert(planned.intents.A2.dir === 0,
+        'the whole squad waits with the tired exit step, got ' + JSON.stringify(planned.intents.A2));
 }
 
 // The cross latch is gone. Arrivals are already at y=1 and the other pair is
@@ -2462,8 +2515,8 @@ function testRollWithoutLatch() {
         costAt: engine.openCost(null),
         facing: 0,
     });
-    assert(next.intents.A2.dir === 5 && next.intents.A2.reason === 'roll-in',
-        'y=2 steps to y=3 while y=0 is occupied, got ' + JSON.stringify(next.intents.A2));
+    assert(next.intents.A2.dir === 0 && next.intents.A2.reason === 'reform',
+        'once everyone is across, y=2 waits for the square, got ' + JSON.stringify(next.intents.A2));
     assert(next.intents.A0.dir === 5 && next.intents.A0.reason === 'roll-in',
         'the exit tile steps inland, got ' + JSON.stringify(next.intents.A0));
 }

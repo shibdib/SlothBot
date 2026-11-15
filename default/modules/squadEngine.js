@@ -1071,6 +1071,66 @@ function stepWouldTire(members, intents, leader, costAt, costAtFrom) {
     return false;
 }
 
+function tileFactor(costAt, x, y) {
+    if (!costAt) return 2;
+    const c = costAt(x, y);
+    if (c >= BLOCKED) return 2;
+    if (c >= SWAMP) return 10;
+    if (c === ROAD) return 1;
+    return 2;
+}
+
+// Fatigue still on the creep at the start of the next tick, after MOVE regen.
+// Road 1, plain 2, swamp 10. Above 0 means the landing tick cannot move.
+function fatigueAfterStep(m, factor) {
+    if (!m || m.movePower == null || m.weight == null) return 0;
+    const move = m.movePower;
+    const weight = m.weight;
+    if (move <= 0) return weight > 0 ? 99 : 0;
+    const generated = Math.ceil(weight * factor / move);
+    const left = generated - 2 * move;
+    return left > 0 ? left : 0;
+}
+
+function stepsOntoRing(m, dir) {
+    if (!m || !dir || onEdge(m.x, m.y)) return false;
+    const nx = m.x + DX[dir];
+    const ny = m.y + DY[dir];
+    return nx < 0 || ny < 0 || nx > 49 || ny > 49 || onEdge(nx, ny);
+}
+
+// Nobody steps onto the exit unless that step leaves fatigue 0 on the tick
+// they appear in the next room. Otherwise the squad waits off the ring.
+function holdTiredExit(intents, members, costAt, costAtFrom, leader) {
+    const list = members || [];
+    let tired = false;
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        const step = m && intents[m.name];
+        const dir = step && step.dir || 0;
+        if (!stepsOntoRing(m, dir)) continue;
+        const nx = m.x + DX[dir];
+        const ny = m.y + DY[dir];
+        const tx = nx < 0 || nx > 49 ? m.x : nx;
+        const ty = ny < 0 || ny > 49 ? m.y : ny;
+        const cost = (costAtFrom && leader && m.room !== leader.room) ? costAtFrom : costAt;
+        if (fatigueAfterStep(m, tileFactor(cost, tx, ty)) > 0) tired = true;
+    }
+    if (!tired) return;
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m) continue;
+        if (onEdge(m.x, m.y)) {
+            const back = inlandDir(m.x, m.y);
+            intents[m.name] = back
+                ? {dir: back, source: 'hold', action: 'wait', reason: 'fatigue', fat: m.fatigue || 0}
+                : {dir: 0, source: 'hold', action: 'wait', reason: 'fatigue', fat: m.fatigue || 0};
+        } else {
+            intents[m.name] = {dir: 0, source: 'hold', action: 'wait', reason: 'fatigue', fat: m.fatigue || 0};
+        }
+    }
+}
+
 // Tower shot at Chebyshev range. Same falloff the game uses: 600 inside 5,
 // 150 at 20 and beyond.
 function towerShot(dist) {
@@ -2273,7 +2333,6 @@ function chainInland(intents, list, m, inward, seen) {
 // Every body on the arrival edge steps inland, after every hold. The
 // squadmate on the tile they need steps too, and so on down the column.
 function forceArrivalInland(intents, members, cross, goalRoom) {
-    if (anyFatigue(members)) return;
     const list = members || [];
     const info = cross && cross.dir && cross.to ? cross : inferCross(list, goalRoom);
     const seen = Object.create(null);
@@ -2283,7 +2342,7 @@ function forceArrivalInland(intents, members, cross, goalRoom) {
         if (!inward) return;
         for (let i = 0; i < list.length; i++) {
             const m = list[i];
-            if (!m || m.room !== info.to || entryDepth(m, inward) > 0) continue;
+            if (!m || (m.fatigue || 0) > 0 || m.room !== info.to || entryDepth(m, inward) > 0) continue;
             chainInland(intents, list, m, inward, seen);
         }
         return;
@@ -2292,10 +2351,38 @@ function forceArrivalInland(intents, members, cross, goalRoom) {
     // still on the exit tile was getting the leader's wait and bouncing.
     for (let i = 0; i < list.length; i++) {
         const m = list[i];
-        if (!m || !onEdge(m.x, m.y)) continue;
+        if (!m || (m.fatigue || 0) > 0 || !onEdge(m.x, m.y)) continue;
         if (goalRoom && m.room !== goalRoom) continue;
         const inward = inlandDir(m.x, m.y);
         if (inward) chainInland(intents, list, m, inward, seen);
+    }
+}
+
+// All four are across and not a 2×2. The bodies already ahead wait.
+// The trailing rank, and the one tile it steps into, keep closing up.
+function holdAheadUntilSquare(intents, members, cross) {
+    if (!cross || !cross.to || !cross.dir) return;
+    const dir = cross.dir;
+    const inside = [];
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m) continue;
+        if (m.room !== cross.to) return;
+        inside.push(m);
+    }
+    if (inside.length !== 4 || isSquare(inside)) return;
+    const score = function (m) { return m.x * DX[dir] + m.y * DY[dir]; };
+    let back = 1e9;
+    for (let i = 0; i < inside.length; i++) {
+        const s = score(inside[i]);
+        if (s < back) back = s;
+    }
+    for (let i = 0; i < inside.length; i++) {
+        const m = inside[i];
+        if (score(m) <= back + 1) continue;
+        if (onEdge(m.x, m.y)) continue;
+        intents[m.name] = {dir: 0, source: 'hold', action: 'wait', reason: 'reform', fat: m.fatigue || 0};
     }
 }
 
@@ -2370,6 +2457,29 @@ function terrainSquareDir(members, goal, costAt) {
             bestD = dist;
             best = dir;
         }
+    }
+    return best;
+}
+
+// Forward 2×2 is blocked. A one-tile slide to either side keeps the square
+// when that footprint fits. 0 when neither neighbor is a 2-wide step.
+function sideShiftDir(members, goal, costAt) {
+    const aim = squareAim(members, goal);
+    if (!aim || !isSquare(members)) return 0;
+    const min = squareMin(members);
+    const room = members[0] && members[0].room;
+    if (footprintTerrainOk(min, aim, costAt, room, members)) return 0;
+    const side = (aim === 1 || aim === 5) ? [7, 3] : ((aim === 3 || aim === 7) ? [1, 5] : []);
+    let best = 0;
+    for (let i = 0; i < side.length; i++) {
+        const dir = side[i];
+        if (!footprintTerrainOk(min, dir, costAt, room, members)) continue;
+        const shifted = {x: min.x + DX[dir], y: min.y + DY[dir]};
+        // Only slide when that column's forward 2×2 is actually open.
+        // A wall that spans the row is a real choke and stays in file.
+        if (!footprintTerrainOk(shifted, aim, costAt, room, members)) continue;
+        best = dir;
+        break;
     }
     return best;
 }
@@ -3204,12 +3314,18 @@ function plan(input) {
     const fatigueWait = rollHold || squareSwamp || !!(cross && cross.wait && !cross.blocked) || squareFatigued(sameRoom);
     if (rollHold || squareSwamp) {
         for (let i = 0; i < members.length; i++) {
-            if (!members[i]) continue;
-            intents[members[i].name] = {dir: 0, source: 'hold', action: 'wait'};
+            const m = members[i];
+            if (!m) continue;
+            // A tired-squad hold on the exit tile is a bounce. The body moves
+            // off the ring, or it should not have stepped there.
+            if (onEdge(m.x, m.y) && (m.fatigue || 0) === 0) continue;
+            intents[m.name] = {dir: 0, source: 'hold', action: 'wait', reason: 'tired', fat: m.fatigue || 0};
         }
     } else if (squareFatigued(sameRoom)) {
         for (let i = 0; i < sameRoom.length; i++) {
-            intents[sameRoom[i].name] = {dir: 0, source: 'hold', action: 'wait'};
+            const m = sameRoom[i];
+            if (onEdge(m.x, m.y) && (m.fatigue || 0) === 0) continue;
+            intents[m.name] = {dir: 0, source: 'hold', action: 'wait', reason: 'tired', fat: m.fatigue || 0};
         }
     }
     // A member already in the destination holds on any tick a member still
@@ -3233,7 +3349,9 @@ function plan(input) {
             }
             if (outsideHeld || anyFatigue(members) || lateSwamp || swampArrival) {
                 for (let i = 0; i < inside.length; i++) {
-                    intents[inside[i].name] = {dir: 0, source: 'hold', action: 'wait'};
+                    const m = inside[i];
+                    if (onEdge(m.x, m.y) && (m.fatigue || 0) === 0) continue;
+                    intents[m.name] = {dir: 0, source: 'hold', action: 'wait', reason: 'tired', fat: m.fatigue || 0};
                 }
                 if (anyFatigue(members) || lateSwamp || swampArrival) {
                     for (let i = 0; i < outside.length; i++) {
@@ -3302,6 +3420,8 @@ function plan(input) {
     let squareKept = false;
     if (!split && isSquare(sameRoom) && (!cross || cross.done) && phase.phase !== 'exit-cross') {
         const wide = terrainSquareDir(sameRoom, goal, costAt);
+        const shift = wide ? 0 : sideShiftDir(sameRoom, goal, costAt);
+        const kept = wide || shift;
         let filing = false;
         for (let i = 0; i < sameRoom.length; i++) {
             const step = intents[sameRoom[i].name];
@@ -3310,16 +3430,24 @@ function plan(input) {
         const aim = wide || squareAim(sameRoom, goal);
         const block = forwardBlock(sameRoom, aim, costAt);
         if (filing) {
+            const row = aim === 1 ? (squareMin(sameRoom).y - 1)
+                : aim === 5 ? (squareMin(sameRoom).y + 2)
+                : aim === 3 ? (squareMin(sameRoom).x + 2)
+                : aim === 7 ? (squareMin(sameRoom).x - 1) : null;
+            const horizontal = aim === 1 || aim === 5;
             dbg('file', {
-                fit: wide ? 'yes' : 'no',
+                fit: kept ? 'yes' : 'no',
                 block: block || 'none',
-                dir: wide || aim || 0,
+                dir: kept || aim || 0,
+                gap: row == null ? '' : openRun(costAt, row, horizontal),
                 room: sameRoom[0] && sameRoom[0].room,
             });
         }
-        if (filing && wide) {
+        if (filing && kept) {
             for (let i = 0; i < sameRoom.length; i++) {
-                intents[sameRoom[i].name] = {dir: wide, source: 'pack', action: 'square', reason: 'wide'};
+                intents[sameRoom[i].name] = {
+                    dir: kept, source: 'pack', action: 'square', reason: shift ? 'shift' : 'wide',
+                };
             }
             shape = 'pack';
             source = 'pack';
@@ -3329,9 +3457,12 @@ function plan(input) {
             if (phase.phase === 'travel') phase.why = 'route';
         }
     }
-    // After every hold, including the leader's wait. A swamp roll still
-    // freezes everyone, including a body sitting on the arrival edge.
-    if (!rollHold && !squareSwamp) forceArrivalInland(intents, members, cross, goalRoom);
+    holdTiredExit(intents, members, costAt, o.costAtFrom, leader);
+    // After every hold, including a tired squad. A body on the exit with
+    // fatigue 0 still steps inland. A tired body cannot, and must not be
+    // the one who steps onto the ring.
+    forceArrivalInland(intents, members, cross, goalRoom);
+    holdAheadUntilSquare(intents, members, cross);
 
     const fitting = !choke && shape === 'pack';
     const posKey = positionKey(members);
@@ -3899,6 +4030,7 @@ function run(role) {
                 issuer: step.source || 'hold',
                 reason: step.reason || step.action || '',
                 dir: step.dir || 0,
+                fat: m.fatigue || 0,
             });
         }
     }
@@ -3944,7 +4076,8 @@ function run(role) {
             dbg('move', {
                 name: name, path: 'hold', issuer: 'hold',
                 reason: (intent && intent.reason) || (intent && intent.action) || 'hold',
-                dir: 0, result: 'hold', room: body.room, x: body.x, y: body.y, fat: body.fatigue || 0,
+                dir: 0, result: 'hold', room: body.room, x: body.x, y: body.y,
+                fat: body.fatigue || (intent && intent.fat) || 0,
             });
             continue;
         }
