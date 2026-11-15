@@ -1584,8 +1584,8 @@ function testTowerSideSlip() {
     const open = function () { return true; };
     const first = engine.defenseIntents(squad(), model, tower, [], open);
     const dirs = names.map(function (n) { return first.intents && first.intents[n] && first.intents[n].dir; });
-    assert(first.kind === 'slip' && dirs[0] === 1 && dirs.every(function (d) { return d === 1; }),
-        'flat tower focus takes the no-gain lateral, got ' + JSON.stringify({kind: first.kind, why: first.why, dirs: dirs}));
+    assert(first.kind === 'slip' && first.tier === 'lateral' && dirs[0] === 1 && dirs.every(function (d) { return d === 1; }),
+        'flat tower focus takes the no-gain lateral, got ' + JSON.stringify({kind: first.kind, tier: first.tier, why: first.why, dirs: dirs}));
     const moving = squad();
     let parked = 0;
     for (let t = 0; t < 8; t++) {
@@ -2889,11 +2889,11 @@ function testCrossingLanes() {
     assert(rolled.intents.A0.dir === 1 && rolled.intents.A2.dir === 1 && rolled.intents.A0.reason !== 'lane-forced',
         'a clean lane rolls, got ' + JSON.stringify(rolled.intents.A0) + ' ' + JSON.stringify(rolled.intents.A2));
 
-    // retreat s5. Front y=47, rear y=48, plain south exit, fat 0.
-    // A1 and A3 are weight 20 / MOVE 13, so a plain step leaves 14.
-    // Waiting cannot make that 14 into 0, so the squad crosses and says why.
+    // A plain step that leaves fatigue is not a cross. The square holds
+    // together until live MOVE makes the approach leave 0. Two live XZHO2
+    // MOVE are effectiveness 8, so weight 35 keeps 54.
     const light = {movePower: 40, weight: 40};
-    const heavy = {movePower: 13, weight: 20, fatigue: 0};
+    const heavy = {movePower: 13, weight: 20};
     const retreat = [
         {name: 'A0', x: 24, y: 47, room: 'W0N2', leader: true, movePower: light.movePower, weight: light.weight},
         {name: 'A1', x: 25, y: 47, room: 'W0N2', movePower: heavy.movePower, weight: heavy.weight},
@@ -2901,56 +2901,50 @@ function testCrossingLanes() {
         {name: 'A3', x: 25, y: 48, room: 'W0N2', movePower: heavy.movePower, weight: heavy.weight},
     ];
     const south = door(49, 20, 30, []);
-    let retreatSq = {phase: 'travel', since: 1, shape: 'pack', why: 'route', squareTicks: 4};
     const held = engine.plan({
-        members: retreat, time: 26, sq: retreatSq,
+        members: retreat, time: 26,
+        sq: {phase: 'travel', since: 1, shape: 'pack', why: 'route', squareTicks: 4},
         committed: true, retreating: true, intent: 'retreat',
         dest: 'W0N1', goalRoom: 'W0N1', costAt: south, facing: 0,
     });
-    assert(held.intents.A0.dir === 5 && held.intents.A0.reason === 'body-forced',
-        'a structural plain fatigue crosses, got ' + JSON.stringify(held.intents.A0));
-    assert(held.intents.A1.dir === 5 && held.intents.A3.dir === 5,
-        'the heavy bodies step with the square, got ' + JSON.stringify(held.intents.A1) + ' ' + JSON.stringify(held.intents.A3));
-    const predict = held.intents.A1.predict || held.sq.bodyPredict || '';
-    assert(predict.indexOf('A1:approach14') !== -1 && predict.indexOf('A3:exit0,roll14') !== -1,
-        'the prediction shows the plain step and the roll-in, got ' + predict);
-    let still = 0;
-    for (let t = 26; t <= 30; t++) {
-        const planned = engine.plan({
-            members: retreat, time: t, sq: retreatSq,
-            committed: true, retreating: true, intent: 'retreat',
-            dest: 'W0N1', goalRoom: 'W0N1', costAt: south, facing: 0,
-        });
-        retreatSq = planned.sq;
-        const dirs = ['A0', 'A1', 'A2', 'A3'].map(function (n) { return planned.intents[n] && planned.intents[n].dir; });
-        if (dirs.every(function (d) { return !d; })) still++;
-        else {
-            for (let i = 0; i < retreat.length; i++) {
-                const dir = planned.intents[retreat[i].name] && planned.intents[retreat[i].name].dir;
-                if (dir !== 5) continue;
-                retreat[i].y += 1;
-                if (retreat[i].y >= 49) {
-                    retreat[i].room = 'W0N1';
-                    retreat[i].y = 0;
-                }
-            }
-        }
-    }
-    assert(still === 0, 'the pre-ring hold does not repeat, still ' + still + ' ' + snapshot(retreat));
+    noExit(held, retreat);
+    assert(held.intents.A0.dir === 0 && held.intents.A0.reason === 'fatigue',
+        'a plain step that leaves fatigue holds the square, got ' + JSON.stringify(held.intents.A0));
+    assert(held.intents.A1.reason !== 'body-forced' && held.sq.body !== 'body-forced',
+        'the hold is not a body-forced split, got ' + JSON.stringify(held.intents.A1));
+    const damaged = retreat.map(function (m) {
+        return {name: m.name, x: m.x, y: m.y, room: m.room, leader: m.leader, movePower: 8, weight: 35, fatigue: 0};
+    });
+    const damagedHold = engine.plan({
+        members: damaged, time: 8,
+        sq: {phase: 'travel', since: 1, shape: 'pack', why: 'route', squareTicks: 4},
+        committed: true, retreating: true, intent: 'retreat',
+        dest: 'W0N1', goalRoom: 'W0N1', costAt: south, facing: 0,
+    });
+    noExit(damagedHold, damaged);
+    assert(engine.fatigueAfterStep({movePower: 8, weight: 35}, 2) === 54, 'two live boosted MOVE keep 54 on plain');
+    assert(damagedHold.intents.A2.dir === 0 && damagedHold.intents.A0.dir === 0,
+        'hits-200 bodies wait off the exit together, got ' + JSON.stringify(damagedHold.intents.A2));
 
-    // Current fatigue that decays into a clean roll may wait, and only for a few ticks.
-    const capped = squad(boosted, 'W0N2', 48);
-    capped[1].fatigue = 14;
-    const released = engine.plan({
-        members: capped, time: 30,
-        sq: {phase: 'travel', since: 1, shape: 'pack', why: 'route', squareTicks: 4, fatigueHold: 3},
+    // Front already across, rear on the approach at fatigue 0. The exit step
+    // itself is free, so the rear follows even when the later roll-in tires.
+    const follow = [
+        {name: 'A0', x: 21, y: 48, room: 'W0N2', leader: true, movePower: 8, weight: 35},
+        {name: 'A1', x: 22, y: 48, room: 'W0N2', movePower: 8, weight: 35},
+        {name: 'A2', x: 21, y: 1, room: 'W0N1', movePower: 8, weight: 35},
+        {name: 'A3', x: 22, y: 1, room: 'W0N1', movePower: 8, weight: 35},
+    ];
+    const followed = engine.plan({
+        members: follow, time: 9,
+        sq: {
+            phase: 'exit-cross', since: 1, shape: 'pack', why: 'cross',
+            cross: {dir: 5, along: 21, from: 'W0N2', to: 'W0N1'},
+        },
         committed: true, retreating: true, intent: 'retreat',
         dest: 'W0N1', goalRoom: 'W0N1', costAt: south, facing: 0,
     });
-    assert(released.intents.A0.dir === 5 && released.intents.A0.reason === 'body-forced',
-        'the hold cap releases the fresh bodies, got ' + JSON.stringify(released.intents.A0));
-    assert(released.intents.A1.dir === 0,
-        'the body that still has fatigue does not step, got ' + JSON.stringify(released.intents.A1));
+    assert(followed.intents.A0.dir === 5 && followed.intents.A1.dir === 5,
+        'a fresh rear steps onto the exit behind the front, got ' + JSON.stringify(followed.intents.A0) + ' ' + JSON.stringify(followed.intents.A1));
 
     // The 14 is current fatigue on a body that is fresh once it wears off.
     const lagging = squad(boosted, 'W0N2', 48);

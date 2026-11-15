@@ -1026,11 +1026,10 @@ function predictRoll(members, dir, costAt, costAtFar) {
     };
 }
 
-// 'go', 'tired', 'blocked', or 'body'. Tired waits only while current
-// fatigue is decaying toward a roll that is clean at 0. Body means the
-// steps themselves can never be clean, so the squad crosses and the trace
-// carries the prediction. A lane-forced door is already a terrain split.
-function rollGate(members, dir, along, costAt, costAtFar, forced, holdTicks) {
+// 'go', 'tired', or 'blocked'. A roll whose approach step leaves fatigue
+// is not started: the square holds until live MOVE can make every step
+// before the roll-in leave 0. A lane-forced door is the terrain exception.
+function rollGate(members, dir, along, costAt, costAtFar, forced) {
     const inland = pairCoords(dir, along, 'in1');
     if (costAtFar && inland && inland[0] && inland[1]
         && (!tileOpen(costAtFar, inland[0].x, inland[0].y) || !tileOpen(costAtFar, inland[1].x, inland[1].y))) {
@@ -1038,8 +1037,7 @@ function rollGate(members, dir, along, costAt, costAtFar, forced, holdTicks) {
     }
     const pred = predictRoll(members, dir, costAt, costAtFar);
     if (forced || pred.clean) return {result: 'go', predict: pred.text};
-    if (pred.waitHelps && (holdTicks || 0) < FATIGUE_HOLD_CAP) return {result: 'tired', predict: pred.text};
-    return {result: 'body', predict: pred.text};
+    return {result: 'tired', predict: pred.text};
 }
 
 // A formed square moves on a tick only when every body can move.
@@ -1166,7 +1164,9 @@ function stepLeavesFatigue(m, dir, costHere, costFar) {
     const nx = m.x + DX[dir];
     const ny = m.y + DY[dir];
     const leaves = nx < 0 || ny < 0 || nx > 49 || ny > 49 || onEdge(nx, ny) || edgeExitStep(m.x, m.y, dir);
-    if (leaves) return fatigueAfterStep(m, landingRate(m, dir, costFar)) > 0;
+    // Stepping onto the exit from inside clears fatigue. The roll-in is the
+    // next tick, and it must not keep a fresh rear off the door.
+    if (leaves) return false;
     return fatigueAfterStep(m, tileFactor(costHere, nx, ny)) > 0;
 }
 
@@ -1194,7 +1194,6 @@ function holdTiredExit(intents, members, costAt, costAtFrom, costAtFar, leader, 
             if (!m || (info.to && m.room === info.to)) continue;
             const here = roomCost(m, leader, costAt, costAtFrom);
             if (stepLeavesFatigue(m, dir, here, costAtFar)) squadBlock = true;
-            else if (exitDistance(m, dir) <= 1 && fatigueAfterStep(m, landingRate(m, dir, costAtFar)) > 0) squadBlock = true;
         }
     }
     for (let i = 0; i < list.length; i++) {
@@ -1318,7 +1317,7 @@ function defenseIntents(members, model, towers, threats, walkable) {
         for (let i = 0; i < members.length; i++) {
             intents[members[i].name] = {dir: slipDir, source: 'slip', action: 'slip'};
         }
-        return {kind: 'slip', dir: slipDir, why: why, intents: intents};
+        return {kind: 'slip', dir: slipDir, tier: 'gain', why: why, intents: intents};
     }
     const face = dm.planFireFace(model, members, towers || [], threats || []);
     if (face && face.moves && face.moves.length) {
@@ -1331,14 +1330,14 @@ function defenseIntents(members, model, towers, threats, walkable) {
             if (!body) return {why: 'face-id', intents: null};
             intents[body.name] = {dir: dirFromDelta(step.dx, step.dy) || 0, source: 'rotate', action: 'rotate'};
         }
-        return {kind: face.kind, why: why, intents: intents};
+        return {kind: face.kind, tier: 'face', why: why, intents: intents};
     }
     if (slip && slipDir) {
         const intents = Object.create(null);
         for (let i = 0; i < members.length; i++) {
             intents[members[i].name] = {dir: slipDir, source: 'slip', action: 'slip', reason: slip.tier};
         }
-        return {kind: 'slip', dir: slipDir, why: why || slip.tier, intents: intents};
+        return {kind: 'slip', dir: slipDir, tier: slip.tier, why: why || slip.tier, intents: intents};
     }
     const spin = towers && towers.length && dm.planSpin ? dm.planSpin(members) : null;
     if (spin && spin.moves && spin.moves.length) {
@@ -1351,7 +1350,7 @@ function defenseIntents(members, model, towers, threats, walkable) {
             if (!body) return {why: 'face-id', intents: null};
             intents[body.name] = {dir: dirFromDelta(step.dx, step.dy) || 0, source: 'rotate', action: 'rotate'};
         }
-        return {kind: spin.kind, why: why || 'spin', intents: intents};
+        return {kind: spin.kind, tier: 'spin', why: why || 'spin', intents: intents};
     }
     if (face && face.kind === 'hold') return {kind: 'hold', why: why || 'face-hold', intents: null};
     let formation = null;
@@ -2168,7 +2167,7 @@ function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, cos
         };
     }
     if (here.length === members.length) {
-        const gate = rollGate(here, dir, along, costAt, costAtFar, forced, holdTicks);
+        const gate = rollGate(here, dir, along, costAt, costAtFar, forced);
         if (gate.result === 'tired' || gate.result === 'blocked') {
             const intents = uniformDir(here, 0, 'hold');
             if (gate.result === 'tired') {
@@ -4250,7 +4249,17 @@ function run(role) {
             for (let i = 0; i < moved.length; i++) {
                 if (defense.intents[moved[i]] && defense.intents[moved[i]].dir) any = true;
             }
-            if (any) {
+            // A no-gain slip or an in-place spin fills a hold. It does not
+            // replace a retreat, a pullback, or a square that is already walking.
+            const fallback = defense.tier && defense.tier !== 'gain' && defense.tier !== 'face';
+            let traveling = order === 'retreat' || order === 'pullback' || retreating;
+            if (!traveling) {
+                for (let i = 0; i < plain.length; i++) {
+                    const step = decided.intents[plain[i].name];
+                    if (step && step.dir) traveling = true;
+                }
+            }
+            if (any && !(fallback && traveling)) {
                 for (let i = 0; i < moved.length; i++) decided.intents[moved[i]] = defense.intents[moved[i]];
                 if (defense.orientation != null) mem.squadOrientation = defense.orientation;
             }
