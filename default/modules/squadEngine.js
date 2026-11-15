@@ -2211,16 +2211,17 @@ function memberOn(members, room, x, y) {
     return null;
 }
 
-// True when nobody is standing on the arrival column, or each of them is
-// stepping further inland this tick and is not tired.
+// Someone on the landing column has to be stepping further inland. The
+// inland tile is the one the arriver needs on the tick after it lands, so
+// a tired body or a body stepping somewhere else keeps the exit closed.
 function columnReady(members, tiles, room, inward, intents) {
     for (let i = 0; i < tiles.length; i++) {
         const occ = memberOn(members, room, tiles[i].x, tiles[i].y);
         if (!occ) continue;
         if ((occ.fatigue || 0) > 0) return false;
         const step = intents[occ.name];
-        const d = step && step.dir || 0;
-        if (d !== inward) return false;
+        const dir = step && step.dir || 0;
+        if (dir !== inward) return false;
     }
     return true;
 }
@@ -2257,42 +2258,53 @@ function gateExitColumn(intents, members, cross, goalRoom) {
     }
 }
 
-// Whoever just appeared on the arrival edge, including the leader, steps
-// inland this tick. The squadmate on the tile they need steps too, or the
-// arrival stays on the exit and the room transfer sends them back.
+function chainInland(intents, list, m, inward, seen) {
+    if (!m || seen[m.name]) return;
+    seen[m.name] = 1;
+    if (edgeExitStep(m.x, m.y, inward)) return;
+    const nx = m.x + DX[inward];
+    const ny = m.y + DY[inward];
+    if (nx < 0 || ny < 0 || nx > 49 || ny > 49 || onEdge(nx, ny)) return;
+    intents[m.name] = {dir: inward, source: 'pack', action: 'inland', reason: 'roll-in'};
+    const occ = memberOn(list, m.room, nx, ny);
+    if (occ) chainInland(intents, list, occ, inward, seen);
+}
+
+// Every body on the arrival edge steps inland, after every hold. The
+// squadmate on the tile they need steps too, and so on down the column.
 function forceArrivalInland(intents, members, cross, goalRoom) {
-    const info = cross && cross.dir && cross.to ? cross : inferCross(members, goalRoom);
-    if (!info || !info.dir || !info.to) return;
+    if (anyFatigue(members)) return;
     const list = members || [];
-    let outside = false;
-    for (let i = 0; i < list.length; i++) {
-        if (list[i] && list[i].room !== info.to) outside = true;
+    const info = cross && cross.dir && cross.to ? cross : inferCross(list, goalRoom);
+    const seen = Object.create(null);
+    if (info && info.to) {
+        const back = info.from ? exitToward(info.to, info.from) : null;
+        const inward = back ? oppositeDir(back.dir) : info.dir;
+        if (!inward) return;
+        for (let i = 0; i < list.length; i++) {
+            const m = list[i];
+            if (!m || m.room !== info.to || entryDepth(m, inward) > 0) continue;
+            chainInland(intents, list, m, inward, seen);
+        }
+        return;
     }
-    if (!outside && !cross) return;
-    const inward = info.dir;
+    // The cross latch is gone and everyone is in the goal room. A body
+    // still on the exit tile was getting the leader's wait and bouncing.
     for (let i = 0; i < list.length; i++) {
         const m = list[i];
-        if (!m || m.room !== info.to || entryDepth(m, inward) > 0) continue;
-        if ((m.fatigue || 0) > 0) continue;
-        if (edgeExitStep(m.x, m.y, inward)) continue;
-        intents[m.name] = {dir: inward, source: 'pack', action: 'inland', reason: 'roll-in'};
-        const nx = m.x + DX[inward];
-        const ny = m.y + DY[inward];
-        const occ = memberOn(list, m.room, nx, ny);
-        if (!occ || (occ.fatigue || 0) > 0) continue;
-        const od = intents[occ.name] && intents[occ.name].dir || 0;
-        const ox = od ? occ.x + DX[od] : occ.x;
-        const oy = od ? occ.y + DY[od] : occ.y;
-        if (ox === nx && oy === ny) {
-            intents[occ.name] = {dir: inward, source: 'pack', action: 'inland', reason: 'roll-in'};
-        }
+        if (!m || !onEdge(m.x, m.y)) continue;
+        if (goalRoom && m.room !== goalRoom) continue;
+        const inward = inlandDir(m.x, m.y);
+        if (inward) chainInland(intents, list, m, inward, seen);
     }
 }
 
 // Terrain only. A creep standing on open ground is not a wall, so a drone
 // does not turn a 2×2 step into a file.
-function terrainWall(room, x, y, costAt) {
+function terrainWall(room, x, y, costAt, members) {
     if (x < 0 || y < 0 || x > 49 || y > 49) return true;
+    // A squadmate on plain ground is not a wall. plain,creep:lsqA3 is open.
+    if (memberOn(members, room, x, y)) return false;
     if (!costAt || costAt(x, y) < BLOCKED) return false;
     const creeps = roomCreeps(room);
     for (let i = 0; i < creeps.length; i++) {
@@ -2302,15 +2314,45 @@ function terrainWall(room, x, y, costAt) {
     return true;
 }
 
-function footprintTerrainOk(anchor, dir, costAt, room) {
+function footprintTerrainOk(anchor, dir, costAt, room, members) {
     if (!dir || !anchor) return false;
     for (let i = 0; i < SQUARE_MASK.length; i++) {
         const x = anchor.x + SQUARE_MASK[i][0] + DX[dir];
         const y = anchor.y + SQUARE_MASK[i][1] + DY[dir];
         if (x < 1 || y < 1 || x > 48 || y > 48) return false;
-        if (terrainWall(room, x, y, costAt)) return false;
+        if (terrainWall(room, x, y, costAt, members)) return false;
     }
     return true;
+}
+
+// First terrain wall on the two tiles in front of the square, if any.
+function forwardBlock(members, dir, costAt) {
+    if (!dir || !isSquare(members)) return '';
+    let front = -1e9;
+    const score = function (m) { return m.x * DX[dir] + m.y * DY[dir]; };
+    for (let i = 0; i < members.length; i++) {
+        const s = score(members[i]);
+        if (s > front) front = s;
+    }
+    for (let i = 0; i < members.length; i++) {
+        const m = members[i];
+        if (score(m) !== front) continue;
+        const x = m.x + DX[dir];
+        const y = m.y + DY[dir];
+        if (terrainWall(m.room, x, y, costAt, members)) return x + ',' + y;
+    }
+    return '';
+}
+
+function squareAim(members, goal) {
+    if (!goal || !members || !members.length) return 0;
+    const min = squareMin(members);
+    const dx = Math.sign((goal.x || 0) - min.x);
+    const dy = Math.sign((goal.y || 0) - min.y);
+    if (Math.abs((goal.y || 0) - min.y) >= Math.abs((goal.x || 0) - min.x)) {
+        return dirFromDelta(0, dy) || dirFromDelta(dx, dy) || 0;
+    }
+    return dirFromDelta(dx, 0) || dirFromDelta(dx, dy) || 0;
 }
 
 // A closer 2×2 step, or 0 when the next footprint does not fit the terrain.
@@ -2322,7 +2364,7 @@ function terrainSquareDir(members, goal, costAt) {
     let best = 0;
     let bestD = now;
     for (let dir = 1; dir <= 8; dir++) {
-        if (!footprintTerrainOk(min, dir, costAt, room)) continue;
+        if (!footprintTerrainOk(min, dir, costAt, room, members)) continue;
         const dist = chebyshev(min.x + DX[dir], min.y + DY[dir], goal.x, goal.y);
         if (dist < bestD) {
             bestD = dist;
@@ -3254,16 +3296,26 @@ function plan(input) {
     }
     // The leader lands on y=0 with no second move. Give that body, and the
     // squadmate on y=1, the inland step before anyone else steps onto the exit.
-    if (!rollHold && !squareSwamp) forceArrivalInland(intents, members, cross, goalRoom);
     gateExitColumn(intents, members, cross, goalRoom);
-    // File only once the next 2×2 step does not fit. Open ground stays a square.
+    // File only once the next 2×2 step does not fit. A squadmate on plain
+    // ground is not the wall. Open ground keeps one shared step.
     let squareKept = false;
     if (!split && isSquare(sameRoom) && (!cross || cross.done) && phase.phase !== 'exit-cross') {
         const wide = terrainSquareDir(sameRoom, goal, costAt);
         let filing = false;
         for (let i = 0; i < sameRoom.length; i++) {
             const step = intents[sameRoom[i].name];
-            if (step && step.dir && step.source === 'file') filing = true;
+            if (step && step.source === 'file') filing = true;
+        }
+        const aim = wide || squareAim(sameRoom, goal);
+        const block = forwardBlock(sameRoom, aim, costAt);
+        if (filing) {
+            dbg('file', {
+                fit: wide ? 'yes' : 'no',
+                block: block || 'none',
+                dir: wide || aim || 0,
+                room: sameRoom[0] && sameRoom[0].room,
+            });
         }
         if (filing && wide) {
             for (let i = 0; i < sameRoom.length; i++) {
@@ -3277,6 +3329,9 @@ function plan(input) {
             if (phase.phase === 'travel') phase.why = 'route';
         }
     }
+    // After every hold, including the leader's wait. A swamp roll still
+    // freezes everyone, including a body sitting on the arrival edge.
+    if (!rollHold && !squareSwamp) forceArrivalInland(intents, members, cross, goalRoom);
 
     const fitting = !choke && shape === 'pack';
     const posKey = positionKey(members);
@@ -3825,22 +3880,27 @@ function run(role) {
         }
         if (mem.sq) mem.sq.stepDir = squareStepDir(decided.intents, members);
     }
-    let traced = null;
+    let onRing = false;
     for (let i = 0; i < members.length; i++) {
-        if (members[i] && members[i].leader) traced = members[i];
+        const m = members[i];
+        if (!m) continue;
+        if (m.y <= 1 || m.y >= 48 || m.x <= 1 || m.x >= 48) onRing = true;
     }
-    if (!traced && members.length) traced = members[0];
-    if (traced) {
-        const step = decided.intents[traced.name] || {};
-        dbg('leader', {
-            name: traced.name,
-            room: traced.room,
-            x: traced.x,
-            y: traced.y,
-            issuer: step.source || 'hold',
-            reason: step.reason || step.action || '',
-            dir: step.dir || 0,
-        });
+    if (onRing) {
+        for (let i = 0; i < members.length; i++) {
+            const m = members[i];
+            if (!m) continue;
+            const step = decided.intents[m.name] || {};
+            dbg('leader', {
+                name: m.name,
+                room: m.room,
+                x: m.x,
+                y: m.y,
+                issuer: step.source || 'hold',
+                reason: step.reason || step.action || '',
+                dir: step.dir || 0,
+            });
+        }
     }
     const names = Object.keys(decided.intents);
     names.sort(function (a, b) {

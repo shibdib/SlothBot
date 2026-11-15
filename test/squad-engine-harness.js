@@ -2340,6 +2340,28 @@ function testColumnBeforeExit() {
         'the leader on y=0 rolls inland, got ' + JSON.stringify(inland.intents.A0));
     assert(inland.intents.A2.dir === 5 && inland.intents.A2.reason === 'roll-in',
         'the body on y=1 leaves the landing the same tick, got ' + JSON.stringify(inland.intents.A2));
+    const parked = [
+        {name: 'A0', x: 24, y: 2, room: 'W0N1', leader: true},
+        {name: 'A1', x: 25, y: 0, room: 'W0N1'},
+        {name: 'A2', x: 24, y: 3, room: 'W0N1'},
+        {name: 'A3', x: 25, y: 2, room: 'W0N1'},
+    ];
+    const edge = engine.plan({
+        members: parked,
+        time: 30,
+        sq: {phase: 'regroup', since: 20, shape: 'pack', why: 'inland'},
+        committed: true,
+        retreating: true,
+        latch: true,
+        intent: 'retreat',
+        dest: 'W0N2',
+        goalRoom: 'W0N1',
+        safeRoom: 'W0N1',
+        costAt: engine.openCost(null),
+        facing: 0,
+    });
+    assert(edge.intents.A1.dir === 5 && edge.intents.A1.reason === 'roll-in',
+        'a body on y=0 still rolls after the cross latch is gone, got ' + JSON.stringify(edge.intents.A1));
 }
 
 // A 1-wide gap still ahead does not break a square whose next step fits.
