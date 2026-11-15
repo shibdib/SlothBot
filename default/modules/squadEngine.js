@@ -26,6 +26,9 @@ const ROAD = 3;
 const SWAMP = 5;
 const BLOCKED = 255;
 const FAR_BLOCK_TICKS = 10;
+// A pre-ring fatigue hold is only useful while current fatigue is decaying
+// toward a roll that is actually clean. A few ticks is the whole budget.
+const FATIGUE_HOLD_CAP = 3;
 const STRAGGLER_TICKS = 40;
 const REFORM_TICKS = 15;
 const LATCH_TICKS = 2;
@@ -973,42 +976,70 @@ function pairFits(costAt, dir, along, costAtFar) {
     return tileOpen(costAtFar, left.x, left.y) && tileOpen(costAtFar, right.x, right.y);
 }
 
-// 'go', 'tired', or 'blocked'. Tired waits off the exit. Blocked is the
-// inland row (creeps or structures) that would bounce the front pair.
-// A lane-forced door has no swamp-free pair, so predicted fatigue does not
-// hold the roll: the split is the terrain, and the trace says so.
-function rollGate(members, dir, along, costAt, costAtFar, forced) {
-    const inland = pairCoords(dir, along, 'in1');
-    if (costAtFar && inland && inland[0] && inland[1]
-        && (!tileOpen(costAtFar, inland[0].x, inland[0].y) || !tileOpen(costAtFar, inland[1].x, inland[1].y))) {
-        return 'blocked';
+// Steps of one body's roll. Exit entry from inside the room is 0. The
+// roll-in is the last step: leftover fatigue there does not block the
+// cross, because the body does not have to move again to stay in formation.
+// An approach step that leaves fatigue does, and waiting cannot change it.
+function rollSteps(m, dir, costAt, costAtFar) {
+    const col = (dir === 1 || dir === 5) ? m.x : m.y;
+    const steps = [];
+    if (exitDistance(m, dir) > 1) {
+        const tile = rankTile(dir, col);
+        const rate = tile ? terrainRate(costAt, tile.bx, tile.by) : 2;
+        steps.push({tag: 'approach', fat: fatigueAfterStep(m, rate < 0 ? 2 : rate)});
     }
+    steps.push({tag: 'exit', fat: 0});
+    let rollRate = 2;
+    if (costAtFar) {
+        const land = farInland(dir, col, 1);
+        if (land) {
+            const rate = terrainRate(costAtFar, land.x, land.y);
+            rollRate = rate < 0 ? 2 : rate;
+        }
+    }
+    steps.push({tag: 'roll', fat: fatigueAfterStep(m, rollRate)});
+    return steps;
+}
+
+function predictRoll(members, dir, costAt, costAtFar) {
     const list = members || [];
-    for (let i = 0; i < list.length; i++) {
-        if (list[i] && (list[i].fatigue || 0) > 0) return 'tired';
-    }
-    if (forced) return 'go';
+    const parts = [];
+    let structural = false;
+    let resting = false;
     for (let i = 0; i < list.length; i++) {
         const m = list[i];
         if (!m) continue;
-        const col = (dir === 1 || dir === 5) ? m.x : m.y;
-        const front = exitDistance(m, dir) <= 1;
-        if (front) {
-            if (!costAtFar) continue;
-            const land = farInland(dir, col, 1);
-            if (!land) continue;
-            const rate = terrainRate(costAtFar, land.x, land.y);
-            if (rate < 0) return 'blocked';
-            if (fatigueAfterStep(m, rate) > 0) return 'tired';
-        } else {
-            const tile = rankTile(dir, col);
-            if (!tile) continue;
-            const rate = terrainRate(costAt, tile.bx, tile.by);
-            if (rate < 0) return 'blocked';
-            if (fatigueAfterStep(m, rate) > 0) return 'tired';
+        if ((m.fatigue || 0) > 0) resting = true;
+        const steps = rollSteps(m, dir, costAt, costAtFar);
+        let text = (m.name || i) + ':';
+        for (let s = 0; s < steps.length; s++) {
+            if (s < steps.length - 1 && steps[s].fat > 0) structural = true;
+            if (s) text += ',';
+            text += steps[s].tag + steps[s].fat;
         }
+        parts.push(text);
     }
-    return 'go';
+    return {
+        clean: !structural && !resting,
+        waitHelps: !structural && resting,
+        text: parts.join(' '),
+    };
+}
+
+// 'go', 'tired', 'blocked', or 'body'. Tired waits only while current
+// fatigue is decaying toward a roll that is clean at 0. Body means the
+// steps themselves can never be clean, so the squad crosses and the trace
+// carries the prediction. A lane-forced door is already a terrain split.
+function rollGate(members, dir, along, costAt, costAtFar, forced, holdTicks) {
+    const inland = pairCoords(dir, along, 'in1');
+    if (costAtFar && inland && inland[0] && inland[1]
+        && (!tileOpen(costAtFar, inland[0].x, inland[0].y) || !tileOpen(costAtFar, inland[1].x, inland[1].y))) {
+        return {result: 'blocked', predict: ''};
+    }
+    const pred = predictRoll(members, dir, costAt, costAtFar);
+    if (forced || pred.clean) return {result: 'go', predict: pred.text};
+    if (pred.waitHelps && (holdTicks || 0) < FATIGUE_HOLD_CAP) return {result: 'tired', predict: pred.text};
+    return {result: 'body', predict: pred.text};
 }
 
 // A formed square moves on a tick only when every body can move.
@@ -1153,9 +1184,10 @@ function holdTiredExit(intents, members, costAt, costAtFrom, costAtFar, leader, 
         if (list[i] && info && info.to && list[i].room === info.to) anyoneAcross = true;
     }
     let squadBlock = false;
-    // A forced lane has already been chosen because every pair in the span
-    // is swamp or blocked. Holding here waits forever on that swamp.
-    if (!anyoneAcross && dir && !info.forced) {
+    // Lane-forced and body-forced crosses are already the split we accepted.
+    // Holding them waits forever: the terrain or the body never becomes clean.
+    const release = info && (info.forced || info.body);
+    if (!anyoneAcross && dir && !release) {
         if (anyFatigue(list)) squadBlock = true;
         for (let i = 0; i < list.length && !squadBlock; i++) {
             const m = list[i];
@@ -1175,7 +1207,7 @@ function holdTiredExit(intents, members, costAt, costAtFrom, costAtFar, leader, 
         if (!squadBlock && !onto) continue;
         if (squadBlock && !along && !onto && !onEdge(m.x, m.y)) continue;
         const here = roomCost(m, leader, costAt, costAtFrom);
-        const own = (m.fatigue || 0) > 0 || (!(info && info.forced) && dir && stepLeavesFatigue(m, dir, here, costAtFar));
+        const own = (m.fatigue || 0) > 0 || (!release && dir && stepLeavesFatigue(m, dir, here, costAtFar));
         if (!squadBlock && !own) continue;
         if (onEdge(m.x, m.y) && (m.fatigue || 0) === 0) {
             const back = inlandDir(m.x, m.y);
@@ -2060,7 +2092,8 @@ function touchesEdge(members) {
 // onto the tile the front left. The same step continues until all four are
 // inland in the next room as a 2×2. A tired body holds the whole roll:
 // the front stays on the arrival edge and the back stays put.
-function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, costAtFar, forced) {
+function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, costAtFar, forced, holdTicks) {
+    let bodyNote = '';
     const arrived = [];
     const here = [];
     for (let i = 0; i < members.length; i++) {
@@ -2114,10 +2147,10 @@ function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, cos
         };
     }
     if (here.length === members.length) {
-        const gate = rollGate(here, dir, along, costAt, costAtFar, forced);
-        if (gate !== 'go') {
+        const gate = rollGate(here, dir, along, costAt, costAtFar, forced, holdTicks);
+        if (gate.result === 'tired' || gate.result === 'blocked') {
             const intents = uniformDir(here, 0, 'hold');
-            if (gate === 'tired') {
+            if (gate.result === 'tired') {
                 const names = Object.keys(intents);
                 for (let n = 0; n < names.length; n++) intents[names[n]].reason = 'fatigue';
             }
@@ -2129,10 +2162,11 @@ function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, cos
                 to: toRoom,
                 dir: dir,
                 assign: saved && saved.assign,
-                blocked: gate === 'blocked',
+                blocked: gate.result === 'blocked',
                 wait: true,
             };
         }
+        if (gate.result === 'body') bodyNote = gate.predict || 'body';
     }
     if (here.length && arrived.length) {
         const intents = Object.create(null);
@@ -2172,6 +2206,8 @@ function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, cos
         from: fromRoom,
         to: toRoom,
         dir: dir,
+        body: bodyNote ? 1 : undefined,
+        predict: bodyNote || undefined,
     };
 }
 
@@ -3255,7 +3291,7 @@ function plan(input) {
     if (!gap && !duo && members.length === 4 && !facts.pullback && o.intent !== 'pullback') {
         const latched = !giveUp && sq.cross && sq.cross.from && sq.cross.to && sq.cross.along != null;
         if (latched) {
-            cross = scriptedCross(members, sq.cross.dir, sq.cross.along, sq.cross.from, sq.cross.to, costAt, sq.reform, o.costAtFar, !!sq.cross.forced);
+            cross = scriptedCross(members, sq.cross.dir, sq.cross.along, sq.cross.from, sq.cross.to, costAt, sq.reform, o.costAtFar, !!sq.cross.forced, sq.fatigueHold || 0);
             if (cross) {
                 cross.forced = !!sq.cross.forced;
                 cross.scan = sq.cross.scan || '';
@@ -3263,7 +3299,7 @@ function plan(input) {
         } else if (hop && nearLeave && square) {
             const along = exitAlong != null ? exitAlong : null;
             if (along != null) {
-                cross = scriptedCross(members, hop.dir, along, here, neighborRoom(here, hop.dir), costAt, giveUp ? null : sq.reform, o.costAtFar, !!(portal && portal.forced));
+                cross = scriptedCross(members, hop.dir, along, here, neighborRoom(here, hop.dir), costAt, giveUp ? null : sq.reform, o.costAtFar, !!(portal && portal.forced), sq.fatigueHold || 0);
                 if (cross) {
                     cross.forced = !!(portal && portal.forced);
                     cross.scan = portal && portal.scan || '';
@@ -3504,7 +3540,7 @@ function plan(input) {
     // itself still starts. A blocked door still stalls.
     const lateSwamp = !!(cross && sq.rollSwamp && !cross.blocked);
     const swampArrival = !!(cross && !cross.blocked && justReachedSwamp(members, sq.posKey, leader, costAt, o.costAtFrom));
-    const rollHold = lateSwamp || swampArrival || !!(cross && anyFatigue(members) && !cross.blocked);
+    const rollHold = lateSwamp || swampArrival || !!(cross && anyFatigue(members) && !cross.blocked && !cross.body);
     // Open ground: one body on a swamp is tired a tick before fatigue shows.
     // The other three wait, or the square steps apart.
     const squareSwamp = !cross && isSquare(sameRoom) && justReachedSwamp(sameRoom, sq.posKey, leader, costAt, o.costAtFrom);
@@ -3526,7 +3562,7 @@ function plan(input) {
             if (anyoneAcross && (m.fatigue || 0) === 0 && !lateSwamp && !swampArrival && !squareSwamp) continue;
             intents[m.name] = {dir: 0, source: 'hold', action: 'wait', reason: 'tired', fat: m.fatigue || 0};
         }
-    } else if (squareFatigued(sameRoom)) {
+    } else if (squareFatigued(sameRoom) && !(cross && cross.body)) {
         for (let i = 0; i < sameRoom.length; i++) {
             const m = sameRoom[i];
             if (onEdge(m.x, m.y) && (m.fatigue || 0) === 0) continue;
@@ -3677,6 +3713,16 @@ function plan(input) {
             step.scan = cross.scan || '';
         }
     }
+    if (cross && cross.body && !cross.forced && cross.sub === 'cross') {
+        for (let i = 0; i < members.length; i++) {
+            const m = members[i];
+            const step = m && intents[m.name];
+            if (!step || step.dir !== cross.dir) continue;
+            if (cross.to && m.room === cross.to) continue;
+            step.reason = 'body-forced';
+            step.predict = cross.predict || '';
+        }
+    }
     // After every hold, including a tired squad. A body on the exit with
     // fatigue 0 still steps inland. A tired body cannot, and must not be
     // the one who steps onto the ring.
@@ -3713,6 +3759,9 @@ function plan(input) {
         } : undefined,
         lane: cross && cross.forced ? 'lane-forced' : undefined,
         laneScan: cross && cross.forced ? (cross.scan || '') : undefined,
+        body: cross && cross.body && !cross.forced ? 'body-forced' : undefined,
+        bodyPredict: cross && cross.body && !cross.forced ? (cross.predict || '') : undefined,
+        fatigueHold: cross && cross.wait && !cross.blocked ? (sq.fatigueHold || 0) + 1 : undefined,
         crossAlong: cross && cross.along != null ? cross.along : (exitAlong != null ? exitAlong : undefined),
         rollSwamp: (!rollHold && cross && stepWouldTire(members, intents, leader, costAt, o.costAtFrom)) ? 1 : undefined,
         gapped: gap ? 1 : (!square && sq.gapped ? 1 : undefined),
@@ -4258,6 +4307,7 @@ function run(role) {
                 fat: m.fatigue || 0,
             };
             if (step.scan) line.scan = step.scan;
+            if (step.predict) line.predict = step.predict;
             dbg('leader', line);
         }
     }
