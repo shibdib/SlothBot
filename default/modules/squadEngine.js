@@ -1119,25 +1119,45 @@ function exitFactor(m, dir, costHere, costFar) {
     return factor;
 }
 
-// Before anyone has crossed, one tired landing keeps the whole squad off
-// the ring. After that the cross is committed: each body still in the old
-// room steps onto the exit on its own fatigue-0 tick. Steps that are not
-// onto the ring are left alone, so a file in open ground is not frozen.
+function roomCost(m, leader, costAt, costAtFrom) {
+    if (costAtFrom && leader && m && m.room !== leader.room) return costAtFrom;
+    return costAt;
+}
+
+// Fatigue left by one step along the cross. The exit tile and the far
+// landing both count: the creep is in the next room on the following tick,
+// still carrying the fatigue from the tile it moved onto.
+function stepLeavesFatigue(m, dir, costHere, costFar) {
+    if (!m || !dir || (m.fatigue || 0) > 0) return (m && (m.fatigue || 0) > 0);
+    const nx = m.x + DX[dir];
+    const ny = m.y + DY[dir];
+    const leaves = nx < 0 || ny < 0 || nx > 49 || ny > 49 || onEdge(nx, ny) || edgeExitStep(m.x, m.y, dir);
+    if (leaves) return fatigueAfterStep(m, exitFactor(m, dir, costHere, costFar)) > 0;
+    return fatigueAfterStep(m, tileFactor(costHere, nx, ny)) > 0;
+}
+
+// Before anyone has crossed, the whole roll has to be fatigue-feasible:
+// the tile each body steps onto now, and the exit it takes next, must leave
+// fatigue 0. Otherwise nobody steps onto the ring. After the first body is
+// across, a tired body only holds itself. Steps that are not the cross are
+// left alone.
 function holdTiredExit(intents, members, costAt, costAtFrom, costAtFar, leader, cross) {
     const list = members || [];
     const info = cross && cross.dir ? cross : null;
+    const dir = info && info.dir;
     let anyoneAcross = false;
     for (let i = 0; i < list.length; i++) {
         if (list[i] && info && info.to && list[i].room === info.to) anyoneAcross = true;
     }
     let squadBlock = false;
-    if (!anyoneAcross && info && info.dir) {
+    if (!anyoneAcross && dir) {
         if (anyFatigue(list)) squadBlock = true;
         for (let i = 0; i < list.length && !squadBlock; i++) {
             const m = list[i];
-            if (!m) continue;
-            const here = (costAtFrom && leader && m.room !== leader.room) ? costAtFrom : costAt;
-            if (fatigueAfterStep(m, exitFactor(m, info.dir, here, costAtFar)) > 0) squadBlock = true;
+            if (!m || (info.to && m.room === info.to)) continue;
+            const here = roomCost(m, leader, costAt, costAtFrom);
+            if (stepLeavesFatigue(m, dir, here, costAtFar)) squadBlock = true;
+            else if (fatigueAfterStep(m, exitFactor(m, dir, here, costAtFar)) > 0) squadBlock = true;
         }
     }
     for (let i = 0; i < list.length; i++) {
@@ -1145,18 +1165,19 @@ function holdTiredExit(intents, members, costAt, costAtFrom, costAtFar, leader, 
         if (!m || (info && info.to && m.room === info.to)) continue;
         const step = intents[m.name];
         const stepDir = step && step.dir || 0;
-        if (!stepsOntoRing(m, stepDir) && !(squadBlock && onEdge(m.x, m.y))) continue;
-        if (!stepsOntoRing(m, stepDir) && !onEdge(m.x, m.y)) continue;
-        const here = (costAtFrom && leader && m.room !== leader.room) ? costAtFrom : costAt;
-        const own = (m.fatigue || 0) > 0 || (info && info.dir && fatigueAfterStep(m, exitFactor(m, info.dir, here, costAtFar)) > 0);
-        if (!squadBlock && !own && !stepsOntoRing(m, stepDir)) continue;
+        const along = dir && stepDir === dir;
+        const onto = stepsOntoRing(m, stepDir) || (onEdge(m.x, m.y) && along);
+        if (!squadBlock && !onto) continue;
+        if (squadBlock && !along && !onto && !onEdge(m.x, m.y)) continue;
+        const here = roomCost(m, leader, costAt, costAtFrom);
+        const own = (m.fatigue || 0) > 0 || (dir && stepLeavesFatigue(m, dir, here, costAtFar));
         if (!squadBlock && !own) continue;
         if (onEdge(m.x, m.y) && (m.fatigue || 0) === 0) {
             const back = inlandDir(m.x, m.y);
             intents[m.name] = back
                 ? {dir: back, source: 'hold', action: 'wait', reason: 'fatigue', fat: m.fatigue || 0}
                 : {dir: 0, source: 'hold', action: 'wait', reason: 'fatigue', fat: m.fatigue || 0};
-        } else if (stepsOntoRing(m, stepDir) || onEdge(m.x, m.y)) {
+        } else {
             intents[m.name] = {dir: 0, source: 'hold', action: 'wait', reason: 'fatigue', fat: m.fatigue || 0};
         }
     }

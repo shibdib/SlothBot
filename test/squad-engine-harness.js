@@ -2288,6 +2288,7 @@ testSquareBeforeGap();
 testExitFatigueWaits();
 testFrontWaitsOneRank();
 testHalfCrossFollows();
+testRollingCrossSameTick();
 testRollWithoutLatch();
 testCatchUpReforms();
 testFormedLandingYield();
@@ -2563,6 +2564,65 @@ function testHalfCrossFollows() {
     });
     assert(filed.intents.F1 && filed.intents.F1.dir && filed.intents.F1.source !== 'hold',
         'a fresh file step is not frozen by a tired squadmate, got ' + JSON.stringify(filed.intents.F1));
+}
+
+// Screeps transfers on the tick a creep steps onto the exit. The rear must
+// take that step on the same tick the front leaves the arrival edge, and a
+// swamp under the rear's approach must keep the whole squad off the ring.
+function testRollingCrossSameTick() {
+    const names = ['A0', 'A1', 'A2', 'A3'];
+    const heavy = {movePower: 10, weight: 30};
+    const members = [
+        {name: 'A0', x: 24, y: 1, room: 'W0N1', leader: true, movePower: heavy.movePower, weight: heavy.weight},
+        {name: 'A1', x: 25, y: 1, room: 'W0N1', movePower: heavy.movePower, weight: heavy.weight},
+        {name: 'A2', x: 24, y: 2, room: 'W0N1', movePower: heavy.movePower, weight: heavy.weight},
+        {name: 'A3', x: 25, y: 2, room: 'W0N1', movePower: heavy.movePower, weight: heavy.weight},
+    ];
+    const swamp = function (x, y) {
+        if (x < 0 || y < 0 || x > 49 || y > 49) return 255;
+        if (x === 25 && y === 1) return 5;
+        return 1;
+    };
+    const blocked = engine.plan({
+        members: members, time: 1,
+        sq: {phase: 'travel', since: 1, shape: 'pack', why: 'route', squareTicks: 4},
+        committed: true, dest: 'W0N2', goalRoom: 'W0N2', costAt: swamp, facing: 0,
+    });
+    names.forEach(function (n) {
+        const intent = blocked.intents[n];
+        const body = members.filter(function (m) { return m.name === n; })[0];
+        assert(!stepsOntoExit(intent, body.x, body.y),
+            n + ' stays off the ring when the approach tile tires, got ' + JSON.stringify(intent));
+    });
+    const plain = members.map(function (m) {
+        return {name: m.name, x: m.x, y: m.y, room: m.room, leader: m.leader};
+    });
+    let sq = {phase: 'travel', since: 1, shape: 'pack', why: 'route', squareTicks: 4};
+    const first = engine.plan({
+        members: plain, time: 1, sq: sq, committed: true,
+        dest: 'W0N2', goalRoom: 'W0N2', costAt: engine.openCost(null), facing: 0,
+    });
+    sq = first.sq;
+    applyNorth(plain, first.intents, 'W0N1', 'W0N2');
+    const frontIn = plain.filter(function (m) { return m.room === 'W0N2' && m.y === 49; });
+    const rearIn = plain.filter(function (m) { return m.room === 'W0N1' && m.y === 1; });
+    assert(frontIn.length === 2 && rearIn.length === 2, 'tick 1 transfers the front and parks the rear at y=1, ' + snapshot(plain));
+    const second = engine.plan({
+        members: plain, time: 2, sq: sq, committed: true,
+        dest: 'W0N2', goalRoom: 'W0N2', costAt: engine.openCost(null), facing: 0,
+    });
+    frontIn.forEach(function (m) {
+        assert(second.intents[m.name] && second.intents[m.name].dir === 1 && second.intents[m.name].reason === 'roll-in',
+            m.name + ' rolls inland the tick the rear exits, got ' + JSON.stringify(second.intents[m.name]));
+    });
+    rearIn.forEach(function (m) {
+        assert(second.intents[m.name] && second.intents[m.name].dir === 1,
+            m.name + ' steps onto the exit the same tick, got ' + JSON.stringify(second.intents[m.name]));
+    });
+    applyNorth(plain, second.intents, 'W0N1', 'W0N2');
+    const ys = plain.map(function (m) { return m.y; }).sort(function (a, b) { return a - b; });
+    assert(plain.every(function (m) { return m.room === 'W0N2'; }) && ys[0] === 48 && ys[3] === 49,
+        'after that tick the square is one rank apart in the new room, ' + snapshot(plain));
 }
 
 // The cross latch is gone. Arrivals are already at y=1 and the other pair is
