@@ -470,36 +470,60 @@ function centroid(list, dxKey, dyKey) {
     return {x: x / n, y: y / n};
 }
 
+function noteSlip(entry) {
+    if (typeof Memory === 'undefined' || !Memory || Memory.dojoDebug !== true) return;
+    try { require('dojoDebug').dbg('slip', entry); } catch (e) { /* log only */ }
+}
+
 function planSideSlip(model, members, towers, hostiles, walkable) {
-    if (!ready(model) || !members || members.length !== 4) return null;
+    if (!ready(model) || !members || members.length !== 4) {
+        noteSlip({why: 'not-ready', n: model && model.n, members: members && members.length});
+        return null;
+    }
     const base = exposure(model, members, towers, hostiles);
-    if (!(base > 0)) return null;
+    if (!(base > 0)) {
+        noteSlip({why: 'no-exposure', base: base, towers: towers && towers.length});
+        return null;
+    }
     const from = centroid(members, 'x', 'y');
     const toward = (towers && towers.length) ? centroid(towers, 'x', 'y')
         : centroid(hostiles || [], 'x', 'y');
-    if (!from || !toward) return null;
+    if (!from || !toward) {
+        noteSlip({why: 'no-centroid', base: base});
+        return null;
+    }
     const adx = toward.x - from.x;
     const ady = toward.y - from.y;
     const approach = Math.abs(adx) + Math.abs(ady);
     const shifts = [{dx: 1, dy: 0}, {dx: -1, dy: 0}, {dx: 0, dy: 1}, {dx: 0, dy: -1}];
     let best = null;
     let bestScore = base;
+    const tried = [];
     for (let s = 0; s < shifts.length; s++) {
         const shift = shifts[s];
         const dot = shift.dx * adx + shift.dy * ady;
-        if (dot > 0) continue;
-        if (approach > 0 && dot < -approach * 0.5) continue;
+        if (dot > 0) {
+            tried.push({dx: shift.dx, dy: shift.dy, why: 'toward'});
+            continue;
+        }
+        if (approach > 0 && dot < -approach * 0.5) {
+            tried.push({dx: shift.dx, dy: shift.dy, why: 'retreat'});
+            continue;
+        }
         let open = true;
+        let blocked = '';
         const moved = [];
         for (let i = 0; i < members.length; i++) {
             const nx = members[i].x + shift.dx;
             const ny = members[i].y + shift.dy;
             if (nx < 1 || ny < 1 || nx > 48 || ny > 48) {
                 open = false;
+                blocked = 'edge';
                 break;
             }
             if (walkable && !walkable(nx, ny)) {
                 open = false;
+                blocked = nx + ',' + ny;
                 break;
             }
             moved.push({
@@ -509,17 +533,22 @@ function planSideSlip(model, members, towers, hostiles, walkable) {
                 heal: members[i].heal, tough: members[i].tough,
             });
         }
-        if (!open) continue;
+        if (!open) {
+            tried.push({dx: shift.dx, dy: shift.dy, why: 'blocked', at: blocked});
+            continue;
+        }
         const score = exposure(model, moved, towers, hostiles);
-        // One tile of falloff is a small fraction of a full tower hit, so a
-        // lateral step is taken when the weighted damage actually falls.
         // Any real drop. A 20% cut never happened under even tower focus at
         // full HP, so the square held with no slip attempt.
         if (score < bestScore) {
+            tried.push({dx: shift.dx, dy: shift.dy, why: 'take', score: score, base: base});
             bestScore = score;
             best = shift;
+        } else {
+            tried.push({dx: shift.dx, dy: shift.dy, why: 'no-gain', score: score, base: base});
         }
     }
+    noteSlip({why: best ? 'slip' : 'none', dx: best && best.dx, dy: best && best.dy, base: base, tried: tried});
     return best;
 }
 

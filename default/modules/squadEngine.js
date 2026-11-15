@@ -2780,6 +2780,40 @@ function dbg(channel, entry) {
     } catch (e) { /* logging must not move anyone */ }
 }
 
+function squareTileAt(creep, dir) {
+    const out = {tx: undefined, ty: undefined, what: ''};
+    if (!creep || !creep.pos || !dir) return out;
+    const nx = creep.pos.x + DX[dir];
+    const ny = creep.pos.y + DY[dir];
+    out.tx = nx;
+    out.ty = ny;
+    const parts = [];
+    if (nx < 0 || ny < 0 || nx > 49 || ny > 49) {
+        out.what = 'exit';
+        return out;
+    }
+    try {
+        const wall = typeof TERRAIN_MASK_WALL !== 'undefined' ? TERRAIN_MASK_WALL : 1;
+        const swamp = typeof TERRAIN_MASK_SWAMP !== 'undefined' ? TERRAIN_MASK_SWAMP : 2;
+        const mask = Game.map.getRoomTerrain(creep.pos.roomName).get(nx, ny);
+        if (mask & wall) parts.push('wall');
+        else if (mask & swamp) parts.push('swamp');
+        else parts.push('plain');
+    } catch (e) { parts.push('terrain?'); }
+    try {
+        const room = Game.rooms && Game.rooms[creep.pos.roomName];
+        const look = room && room.lookForAt;
+        if (look) {
+            const creeps = look.call(room, typeof LOOK_CREEPS !== 'undefined' ? LOOK_CREEPS : 'creep', nx, ny) || [];
+            const structs = look.call(room, typeof LOOK_STRUCTURES !== 'undefined' ? LOOK_STRUCTURES : 'structure', nx, ny) || [];
+            if (creeps[0]) parts.push('creep:' + (creeps[0].name || creeps[0].id));
+            if (structs[0]) parts.push(structs[0].structureType || 'struct');
+        }
+    } catch (e2) { /* look is optional */ }
+    out.what = parts.join(',') || 'open';
+    return out;
+}
+
 function issueOne(creep, dir, source, costAt) {
     if (!creep || !creep.pos || !dir) {
         dbg('move', {
@@ -2818,6 +2852,7 @@ function issueOne(creep, dir, source, costAt) {
     creep._quadPath = source;
     creep._moveIssuer = source || 'issueOne';
     creep._engineIssue = true;
+    const tile = squareTileAt(creep, dir);
     let rc = 0;
     if (typeof creep.move === 'function') rc = creep.move(dir);
     creep._engineIssue = false;
@@ -2831,9 +2866,11 @@ function issueOne(creep, dir, source, costAt) {
         x: creep.pos.x,
         y: creep.pos.y,
         room: creep.pos.roomName,
-        tx: leaving ? undefined : nx,
-        ty: leaving ? undefined : ny,
-        tile: leaving ? 'exit' : undefined,
+        tx: tile.tx,
+        ty: tile.ty,
+        tile: tile.what,
+        fat: creep.fatigue || 0,
+        rc: rc,
         result: rc,
     });
     return ok;
@@ -2918,6 +2955,9 @@ function run(role) {
     const committed = role.isSquadCommitted ? !!role.isSquadCommitted(creep) : !!misc.sealed;
     // misc.intent is the only order. Older saves still use retreating / pullback.
     const intent = misc.intent === 'retreat' || misc.intent === 'pullback' ? misc.intent : '';
+    // The issue loop binds its own `intent` to the per-body step. Keep the
+    // squad order under a name that binding cannot hide.
+    const order = intent;
     const retreating = intent ? intent === 'retreat' : !!mem.retreating;
     const dest = mem.destination;
     const inDest = !!(dest && creep.pos && creep.pos.roomName === dest);
@@ -3017,6 +3057,16 @@ function run(role) {
         intent: intent,
         pullback: pullback,
     });
+    // An exit-cross is a retreat move. It cannot start on a pullback tick.
+    if (order === 'pullback' && decided.phase === 'exit-cross') {
+        decided.phase = 'retreat';
+        decided.why = 'pullback';
+        if (decided.sq) {
+            decided.sq.phase = 'retreat';
+            decided.sq.why = 'pullback';
+            decided.sq.cross = undefined;
+        }
+    }
 
     if (decided.changed) {
         dbg('squad', {
@@ -3076,6 +3126,9 @@ function run(role) {
         });
         if (mem.sq) mem.sq.defenseWhy = defense && defense.why || (defense && defense.kind) || 'none';
         dbg('squad', {defense: mem.sq && mem.sq.defenseWhy, phase: decided.phase, squad: creep.id});
+        if (inDest && towers.length && !(defense && defense.kind === 'slip')) {
+            dbg('slip', {why: 'no-slip', phase: decided.phase, defense: defense && (defense.why || defense.kind) || 'none'});
+        }
         if (defense && defense.intents && !anyFatigue(plain)) {
             const moved = Object.keys(defense.intents);
             let any = false;
@@ -3109,6 +3162,24 @@ function run(role) {
 
     const byName = Object.create(null);
     for (let i = 0; i < members.length; i++) byName[members[i].name] = members[i];
+    if (order === 'pullback') {
+        const ids = Object.keys(decided.intents);
+        let leaving = false;
+        for (let i = 0; i < ids.length && !leaving; i++) {
+            const body = byName[ids[i]];
+            const step = decided.intents[ids[i]];
+            const dir = step && step.dir;
+            if (!body || !dir) continue;
+            const lx = body.x + DX[dir];
+            const ly = body.y + DY[dir];
+            if (edgeExitStep(body.x, body.y, dir) || lx <= 1 || ly <= 1 || lx >= 48 || ly >= 48) leaving = true;
+        }
+        if (leaving) {
+            for (let i = 0; i < ids.length; i++) {
+                decided.intents[ids[i]] = {dir: 0, source: 'hold', action: 'wait'};
+            }
+        }
+    }
     const names = Object.keys(decided.intents);
     names.sort(function (a, b) {
         const ba = byName[a];
@@ -3139,10 +3210,13 @@ function run(role) {
             dbg('move', {name: name, path: 'hold', issuer: 'hold', dir: 0, result: 'hold', room: body.room, x: body.x, y: body.y});
             continue;
         }
-        if (intent === 'pullback' && body.creep.pos && body.creep.pos.roomName === dest) {
+        // Squad order, not the per-body intent object. The old check compared
+        // that object to the string 'pullback' and never matched, so only the
+        // traced leader was held and the rear pair crossed.
+        if (order === 'pullback' && body.creep.pos && (!dest || body.creep.pos.roomName === dest)) {
             const lx = body.creep.pos.x + DX[dir];
             const ly = body.creep.pos.y + DY[dir];
-            if (edgeExitStep(body.creep.pos.x, body.creep.pos.y, dir) || lx <= 1 || ly <= 1 || lx >= 48 || ly >= 48) {
+            if (edgeExitStep(body.creep.pos.x, body.creep.pos.y, dir) || lx <= 1 || ly <= 1 || lx >= 48 || ly >= 48 || lx < 0 || ly < 0 || lx > 49 || ly > 49) {
                 dbg('move', {
                     name: name, path: source, issuer: 'pullback-exit', dir: 0, result: 'hold',
                     room: body.room, x: body.x, y: body.y,
@@ -3172,12 +3246,15 @@ function chooseIntent(state) {
     }
     if (s.intent === 'pullback') {
         if (s.recovered) return '';
-        // Only the quietest in-room tile still killing them is a retreat.
-        // Being outside tower focus is not. That switch walked the park out the exit.
+        // Only after the square has sat on the park. Switching earlier left
+        // intent as pullback while the exit step was already queued.
         if (s.lethal) return 'retreat';
         return 'pullback';
     }
     if (!s.hurt) return '';
+    // Re-engage window: tower focus coming back is not a new pullback, and
+    // it is not a home retreat, until someone is critical again.
+    if (s.holdEngage && s.inDest && !s.critical) return '';
     if (s.inDest && s.kite) return 'pullback';
     return 'retreat';
 }

@@ -5782,7 +5782,7 @@ class RoleLongbowSquad {
         }
         const issuer = creep._moveIssuer || '';
         // File steps at a choke are different dirs on purpose (t6: 2 and 7).
-        // Rejecting them held the square until squad-still.
+        // Rotate and slip differ per body too. Rejecting them held the square.
         if (issuer === 'rotate' || issuer === 'slip' || issuer === 'file') return false;
         const members = this.squadForWave(leader);
         if (!members || members.length !== 4) return false;
@@ -5891,13 +5891,16 @@ class RoleLongbowSquad {
         // The lowest body crossing 45% outside tower focus is the re-engage.
         // A falling trend used to hold them until the idle abort.
         const pullRecovered = !inFire && lowest >= 0.45;
-        // Tower focus with falling HP used to take the health branch straight
-        // to retreat (goal W0N1, pack dir 5 off y=48). The forecast often says
-        // the volley is survivable, so incoming was false and kite never fired.
-        // Retreat is only after the squad has sat on the park and a critical
-        // body is still falling. Hurt outside the fire (retreat-path) stays a retreat.
+        // Sat on the park (position unchanged) and a critical body is still
+        // falling. Walking out of tower focus is not this. That used to flip
+        // intent after the exit step was already chosen.
         const parkedTicks = (creep.memory.sq && creep.memory.sq.stall) || 0;
         const lethal = misc.intent === 'pullback' && parkedTicks >= 2 && criticalMember && trend < -0.05;
+        // After a pullback clears, stay engaged. Tower focus on the way back
+        // in must not pull them out again the next tick.
+        const REENGAGE_TICKS = 8;
+        if (misc.intent === 'pullback' && pullRecovered) misc.reengageUntil = Game.time + REENGAGE_TICKS;
+        const committed = misc.reengageUntil && Game.time < misc.reengageUntil && lowest >= RETREAT_CRITICAL_PER_CREEP;
         let latch = true;
         if (misc.intent === 'retreat' || creep.memory.retreating || misc.siegeLeave) {
             if (inDestNow) misc.retreatOut = undefined;
@@ -5912,7 +5915,9 @@ class RoleLongbowSquad {
             inDest: inDestNow,
             hurt: !!(criticalMember || squadHealth < 0.45 || (squadHealth < 0.7 && trend < -0.05) || incoming),
             recovered: pullRecovered,
-            kite: !!(inDestNow && inFire),
+            kite: !!(inDestNow && inFire && !committed),
+            holdEngage: !!committed,
+            critical: criticalMember,
             lethal: lethal,
             latch: latch,
         });
