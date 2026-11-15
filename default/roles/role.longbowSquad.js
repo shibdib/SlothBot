@@ -5781,7 +5781,9 @@ class RoleLongbowSquad {
             }
         }
         const issuer = creep._moveIssuer || '';
-        if (issuer === 'rotate' || issuer === 'slip') return false;
+        // File steps at a choke are different dirs on purpose (t6: 2 and 7).
+        // Rejecting them held the square until squad-still.
+        if (issuer === 'rotate' || issuer === 'slip' || issuer === 'file') return false;
         const members = this.squadForWave(leader);
         if (!members || members.length !== 4) return false;
         const room = creep.pos.roomName;
@@ -5810,13 +5812,25 @@ class RoleLongbowSquad {
             let terrain = null;
             try { terrain = Game.map.getRoomTerrain(room); } catch (e) { terrain = null; }
             const wall = typeof TERRAIN_MASK_WALL !== 'undefined' ? TERRAIN_MASK_WALL : 1;
+            const occupied = Object.create(null);
             for (let i = 0; i < members.length; i++) {
                 const body = members[i];
-                if (body.fatigue > 0) ok = false;
+                occupied[body.pos.x + ',' + body.pos.y] = body;
+            }
+            for (let i = 0; i < members.length; i++) {
+                const body = members[i];
+                // fatigue 0 means this body can move. A swamp landing's fatigue
+                // shows up the tick after; a body that is already tired cannot land.
+                if ((body.fatigue || 0) !== 0) ok = false;
                 const nx = body.pos.x + dx;
                 const ny = body.pos.y + dy;
                 if (intent === 'pullback' && (nx <= 1 || ny <= 1 || nx >= 48 || ny >= 48)) ok = false;
-                if (terrain && nx >= 0 && ny >= 0 && nx <= 49 && ny <= 49 && (terrain.get(nx, ny) & wall)) ok = false;
+                if (nx >= 0 && ny >= 0 && nx <= 49 && ny <= 49) {
+                    if (terrain && (terrain.get(nx, ny) & wall)) ok = false;
+                    const occ = occupied[nx + ',' + ny];
+                    // Same dir vacates that tile this tick. Any other occupant blocks.
+                    if (occ && occ !== body && (occ.fatigue || 0) !== 0) ok = false;
+                }
             }
             leader._sqGate = {t: Game.time, dir: dir, ok: ok};
         } else if (leader._sqGate.dir !== dir) {
@@ -5877,6 +5891,13 @@ class RoleLongbowSquad {
         // The lowest body crossing 45% outside tower focus is the re-engage.
         // A falling trend used to hold them until the idle abort.
         const pullRecovered = !inFire && lowest >= 0.45;
+        // Tower focus with falling HP used to take the health branch straight
+        // to retreat (goal W0N1, pack dir 5 off y=48). The forecast often says
+        // the volley is survivable, so incoming was false and kite never fired.
+        // Retreat is only after the squad has sat on the park and a critical
+        // body is still falling. Hurt outside the fire (retreat-path) stays a retreat.
+        const parkedTicks = (creep.memory.sq && creep.memory.sq.stall) || 0;
+        const lethal = misc.intent === 'pullback' && parkedTicks >= 2 && criticalMember && trend < -0.05;
         let latch = true;
         if (misc.intent === 'retreat' || creep.memory.retreating || misc.siegeLeave) {
             if (inDestNow) misc.retreatOut = undefined;
@@ -5891,7 +5912,8 @@ class RoleLongbowSquad {
             inDest: inDestNow,
             hurt: !!(criticalMember || squadHealth < 0.45 || (squadHealth < 0.7 && trend < -0.05) || incoming),
             recovered: pullRecovered,
-            kite: !!(inDestNow && incoming && inFire),
+            kite: !!(inDestNow && inFire),
+            lethal: lethal,
             latch: latch,
         });
         if (!next && misc.intent === 'retreat') misc.retreatOut = undefined;

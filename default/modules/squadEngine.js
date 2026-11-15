@@ -1559,12 +1559,27 @@ function lockFormedSquare(intents, members, costAt, stayInRoom) {
     if (filing && mixed) return;
     let ok = !mixed && !!shared;
     if (ok) {
+        const vacated = Object.create(null);
+        for (let i = 0; i < list.length; i++) {
+            const m = list[i];
+            if (m) vacated[m.x + ',' + m.y] = 1;
+        }
         for (let i = 0; i < list.length; i++) {
             const m = list[i];
             const creep = m && m.creep;
-            const tired = (m && (m.fatigue || 0) > 0) || (creep && creep.fatigue > 0);
+            const tired = !m || (m.fatigue || 0) !== 0 || (creep && (creep.fatigue || 0) !== 0);
             const already = creep && typeof Game !== 'undefined' && creep._movedThisTick === Game.time;
-            if (!m || tired || already || !memberCanDelta(m, shared, costAt, stayInRoom)) ok = false;
+            if (tired || already || !memberCanDelta(m, shared, costAt, stayInRoom)) {
+                ok = false;
+                continue;
+            }
+            const nx = m.x + DX[shared];
+            const ny = m.y + DY[shared];
+            // A squadmate's tile is walkable only because that body takes the
+            // same step and leaves it. Any other blocker holds the square.
+            if (!edgeExitStep(m.x, m.y, shared) && costAt && costAt(nx, ny) >= BLOCKED && !vacated[nx + ',' + ny]) {
+                ok = false;
+            }
         }
     }
     if (ok) return;

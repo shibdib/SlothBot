@@ -513,7 +513,9 @@ function planSideSlip(model, members, towers, hostiles, walkable) {
         const score = exposure(model, moved, towers, hostiles);
         // One tile of falloff is a small fraction of a full tower hit, so a
         // lateral step is taken when the weighted damage actually falls.
-        if (score < bestScore * SLIP_KEEP && score < bestScore) {
+        // Any real drop. A 20% cut never happened under even tower focus at
+        // full HP, so the square held with no slip attempt.
+        if (score < bestScore) {
             bestScore = score;
             best = shift;
         }
