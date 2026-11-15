@@ -2286,6 +2286,7 @@ testRunLayouts();
 testColumnBeforeExit();
 testSquareBeforeGap();
 testExitFatigueWaits();
+testCrossingLanes();
 testFrontWaitsOneRank();
 testHalfCrossFollows();
 testRollingCrossSameTick();
@@ -2445,13 +2446,18 @@ function testSquareBeforeGap() {
 }
 
 function testExitFatigueWaits() {
+    // The exit step itself clears fatigue. A swamp exit with a plain pair
+    // beside it is a lane change, not a hold on the swamp columns.
+    const body = {movePower: 60, weight: 35};
     const members = [
-        {name: 'A0', x: 24, y: 1, room: 'W0N1', leader: true, movePower: 10, weight: 30},
-        {name: 'A1', x: 25, y: 1, room: 'W0N1', movePower: 10, weight: 30},
-        {name: 'A2', x: 24, y: 2, room: 'W0N1', movePower: 10, weight: 30},
-        {name: 'A3', x: 25, y: 2, room: 'W0N1', movePower: 10, weight: 30},
+        {name: 'A0', x: 24, y: 1, room: 'W0N1', leader: true, movePower: body.movePower, weight: body.weight},
+        {name: 'A1', x: 25, y: 1, room: 'W0N1', movePower: body.movePower, weight: body.weight},
+        {name: 'A2', x: 24, y: 2, room: 'W0N1', movePower: body.movePower, weight: body.weight},
+        {name: 'A3', x: 25, y: 2, room: 'W0N1', movePower: body.movePower, weight: body.weight},
     ];
     const cost = function (x, y) {
+        if (x < 0 || y < 0 || x > 49 || y > 49) return 255;
+        if (y === 0 && (x < 20 || x > 30)) return 255;
         if (y === 0 && (x === 24 || x === 25)) return 5;
         return 1;
     };
@@ -2465,10 +2471,11 @@ function testExitFatigueWaits() {
         costAt: cost,
         facing: 0,
     });
-    assert(planned.intents.A0.dir === 0 && planned.intents.A0.reason === 'fatigue',
-        'a step onto a swamp exit that leaves fatigue waits off the ring, got ' + JSON.stringify(planned.intents.A0));
-    assert(!stepsOntoExit(planned.intents.A2, 24, 2),
-        'the body behind does not step onto the ring, got ' + JSON.stringify(planned.intents.A2));
+    ['A0', 'A1', 'A2', 'A3'].forEach(function (name) {
+        const bodyAt = members.filter(function (m) { return m.name === name; })[0];
+        assert(!stepsOntoExit(planned.intents[name], bodyAt.x, bodyAt.y),
+            name + ' leaves the swamp exit for another lane, got ' + JSON.stringify(planned.intents[name]));
+    });
 }
 
 function stepsOntoExit(intent, x, y) {
@@ -2716,6 +2723,151 @@ function testCatchUpReforms() {
     assert(dirs.every(function (d) { return !d; }), 'a foreign body on the landing holds all four, got ' + dirs.join(','));
     assert(!planned.sq.stepDir, 'the failed catch-up does not stay latched, stepDir ' + planned.sq.stepDir);
     assert(planned.intents.A1.reason === 'reform', 'catch-up asks for a re-form, got ' + JSON.stringify(planned.intents.A1));
+}
+
+// door-cross s1 t4, s7, and retreat-path s5. The body that shows 230 on a
+// swamp is 15 boosted MOVE (effectiveness 60) and 35 other parts:
+// 35 * 10 - 2 * 60 = 230, and the same body on plain is 70 - 120 = 0.
+// Dividing by MOVE first (ceil(35 * 10 / 60) - 120) is 0, so the old gate
+// let the front exit. A body that still has 14 left on plain is weight 20
+// and move 13: 40 - 26 = 14.
+function testCrossingLanes() {
+    const boosted = {movePower: 60, weight: 35};
+    const plainTired = {movePower: 13, weight: 20};
+    assert(engine.fatigueAfterStep(boosted, 10) === 230, 'swamp fatigue is weight * 10 - 2 * move, got ' + engine.fatigueAfterStep(boosted, 10));
+    assert(engine.fatigueAfterStep(boosted, 2) === 0, 'this body is fresh on plain, got ' + engine.fatigueAfterStep(boosted, 2));
+    assert(engine.fatigueAfterStep(plainTired, 2) === 14, 'a heavier ratio keeps 14 on plain, got ' + engine.fatigueAfterStep(plainTired, 2));
+    const divided = Math.ceil(35 * 10 / 60) - 2 * 60;
+    assert(divided <= 0, 'the divided formula is why the t4 gate never fired');
+
+    function squad(stats, room, frontY) {
+        const backY = frontY + (frontY < 25 ? 1 : -1);
+        return [
+            {name: 'A0', x: 24, y: frontY, room: room, leader: true, movePower: stats.movePower, weight: stats.weight, fatigue: stats.fatigue || 0},
+            {name: 'A1', x: 25, y: frontY, room: room, movePower: stats.movePower, weight: stats.weight, fatigue: stats.fatigue || 0},
+            {name: 'A2', x: 24, y: backY, room: room, movePower: stats.movePower, weight: stats.weight, fatigue: stats.fatigue || 0},
+            {name: 'A3', x: 25, y: backY, room: room, movePower: stats.movePower, weight: stats.weight, fatigue: stats.fatigue || 0},
+        ];
+    }
+    function door(edgeY, lo, hi, swamps) {
+        const set = Object.create(null);
+        for (let i = 0; i < swamps.length; i++) set[swamps[i][0] + ',' + swamps[i][1]] = 1;
+        return function (x, y) {
+            if (x < 0 || y < 0 || x > 49 || y > 49) return 255;
+            if (y === edgeY && (x < lo || x > hi)) return 255;
+            if (set[x + ',' + y]) return 5;
+            return 1;
+        };
+    }
+    function noExit(planned, members) {
+        for (let i = 0; i < members.length; i++) {
+            const m = members[i];
+            assert(!stepsOntoExit(planned.intents[m.name], m.x, m.y),
+                m.name + ' stepped onto the exit, got ' + JSON.stringify(planned.intents[m.name]));
+        }
+    }
+
+    // s1 t4. All four fresh. A3's next tile is 25,1 swamp. A plain pair is in the door.
+    const s1 = squad(boosted, 'W0N1', 1);
+    const s1plan = engine.plan({
+        members: s1, time: 4,
+        sq: {phase: 'travel', since: 1, shape: 'pack', why: 'route', squareTicks: 4},
+        committed: true, dest: 'W0N2', goalRoom: 'W0N2',
+        costAt: door(0, 20, 30, [[25, 1]]), facing: 0,
+    });
+    noExit(s1plan, s1);
+    const s1dir = s1plan.intents.A0 && s1plan.intents.A0.dir;
+    assert(s1dir && s1dir !== 1, 'the square slides along the edge to a clean lane, dir ' + s1dir + ' ' + JSON.stringify(s1plan.goal));
+    assert(s1plan.intents.A3.dir === s1dir, 'the rear slides with the square, got ' + JSON.stringify(s1plan.intents.A3));
+
+    // Same terrain, but the doorway is only the swamp columns. Cross and mark it.
+    const forced = engine.plan({
+        members: squad(boosted, 'W0N1', 1), time: 4,
+        sq: {phase: 'travel', since: 1, shape: 'pack', why: 'route', squareTicks: 4},
+        committed: true, dest: 'W0N2', goalRoom: 'W0N2',
+        costAt: door(0, 24, 25, [[25, 1]]), facing: 0,
+    });
+    assert(forced.intents.A0.dir === 1 && forced.intents.A0.reason === 'lane-forced',
+        'no clean lane crosses and says so, got ' + JSON.stringify(forced.intents.A0));
+    assert(forced.intents.A3.dir === 1 && forced.intents.A3.reason === 'lane-forced',
+        'the rear crosses with the front, got ' + JSON.stringify(forced.intents.A3));
+    assert(forced.sq.lane === 'lane-forced' && forced.sq.laneScan && forced.sq.laneScan.indexOf('approach25,1=swamp') !== -1,
+        'the scan names the swamp approach, got ' + forced.sq.laneScan);
+
+    // s7. Swamp on both approach columns, and a clean pair in a wider door.
+    const s7 = squad(boosted, 'W0N1', 1);
+    const s7plan = engine.plan({
+        members: s7, time: 13,
+        sq: {phase: 'travel', since: 1, shape: 'pack', why: 'route', squareTicks: 4},
+        committed: true, dest: 'W0N2', goalRoom: 'W0N2',
+        costAt: door(0, 20, 30, [[24, 1], [25, 1]]), facing: 0,
+    });
+    noExit(s7plan, s7);
+    assert(s7plan.intents.A0.dir && s7plan.intents.A0.dir !== 1,
+        'both swamp columns slide to a clean lane, got ' + JSON.stringify(s7plan.intents.A0));
+    const s7forced = engine.plan({
+        members: squad(boosted, 'W0N1', 1), time: 14,
+        sq: {phase: 'travel', since: 1, shape: 'pack', why: 'route', squareTicks: 4},
+        committed: true, dest: 'W0N2', goalRoom: 'W0N2',
+        costAt: door(0, 24, 25, [[24, 1], [25, 1]]), facing: 0,
+    });
+    assert(s7forced.intents.A0.reason === 'lane-forced'
+        && s7forced.sq.laneScan.indexOf('approach24,1=swamp') !== -1
+        && s7forced.sq.laneScan.indexOf('approach25,1=swamp') !== -1,
+        'a door of only swamp columns is lane-forced, scan ' + s7forced.sq.laneScan);
+
+    // The boosted body, once it is standing on a clean pair, rolls.
+    const clean = [
+        {name: 'A0', x: 22, y: 1, room: 'W0N1', leader: true, movePower: 60, weight: 35},
+        {name: 'A1', x: 23, y: 1, room: 'W0N1', movePower: 60, weight: 35},
+        {name: 'A2', x: 22, y: 2, room: 'W0N1', movePower: 60, weight: 35},
+        {name: 'A3', x: 23, y: 2, room: 'W0N1', movePower: 60, weight: 35},
+    ];
+    const rolled = engine.plan({
+        members: clean, time: 5,
+        sq: {phase: 'travel', since: 1, shape: 'pack', why: 'route', squareTicks: 4},
+        committed: true, dest: 'W0N2', goalRoom: 'W0N2',
+        costAt: door(0, 20, 30, [[25, 1]]), facing: 0,
+    });
+    assert(rolled.intents.A0.dir === 1 && rolled.intents.A2.dir === 1 && rolled.intents.A0.reason !== 'lane-forced',
+        'a clean lane rolls, got ' + JSON.stringify(rolled.intents.A0) + ' ' + JSON.stringify(rolled.intents.A2));
+
+    // retreat s5. Plain leaves 14, so the exit waits inland until that is 0
+    // on every step. It never is, for this body, so nobody enters the ring.
+    const retreat = squad(plainTired, 'W0N2', 48);
+    const held = engine.plan({
+        members: retreat, time: 26,
+        sq: {phase: 'travel', since: 1, shape: 'pack', why: 'route', squareTicks: 4},
+        committed: true, retreating: true, intent: 'retreat',
+        dest: 'W0N1', goalRoom: 'W0N1',
+        costAt: door(49, 20, 30, []), facing: 0,
+    });
+    noExit(held, retreat);
+    assert(held.intents.A1.dir === 0 && held.intents.A1.reason === 'fatigue',
+        'plain fatigue holds the squad off the exit, got ' + JSON.stringify(held.intents.A1));
+
+    // The 14 is current fatigue on a body that is fresh once it wears off.
+    const lagging = squad(boosted, 'W0N2', 48);
+    lagging[1].fatigue = 14;
+    const waiting = engine.plan({
+        members: lagging, time: 26,
+        sq: {phase: 'travel', since: 1, shape: 'pack', why: 'route', squareTicks: 4},
+        committed: true, retreating: true, intent: 'retreat',
+        dest: 'W0N1', goalRoom: 'W0N1',
+        costAt: door(49, 20, 30, []), facing: 0,
+    });
+    noExit(waiting, lagging);
+    assert(waiting.intents.A0.dir === 0 && waiting.intents.A1.dir === 0,
+        'a body at 14 holds the exit, got ' + JSON.stringify(waiting.intents.A1));
+    lagging[1].fatigue = 0;
+    const resumed = engine.plan({
+        members: lagging, time: 27,
+        sq: waiting.sq, committed: true, retreating: true, intent: 'retreat',
+        dest: 'W0N1', goalRoom: 'W0N1',
+        costAt: door(49, 20, 30, []), facing: 0,
+    });
+    assert(resumed.intents.A0.dir === 5 && resumed.intents.A2.dir === 5,
+        'once the 14 is gone the south roll starts, got ' + JSON.stringify(resumed.intents.A0) + ' ' + JSON.stringify(resumed.intents.A2));
 }
 
 function testFormedLandingYield() {

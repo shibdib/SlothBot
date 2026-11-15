@@ -975,26 +975,37 @@ function pairFits(costAt, dir, along, costAtFar) {
 
 // 'go', 'tired', or 'blocked'. Tired waits off the exit. Blocked is the
 // inland row (creeps or structures) that would bounce the front pair.
-function rollGate(members, dir, along, costAt, costAtFar) {
+// A lane-forced door has no swamp-free pair, so predicted fatigue does not
+// hold the roll: the split is the terrain, and the trace says so.
+function rollGate(members, dir, along, costAt, costAtFar, forced) {
     const inland = pairCoords(dir, along, 'in1');
-    if (costAtFar && (!tileOpen(costAtFar, inland[0].x, inland[0].y) || !tileOpen(costAtFar, inland[1].x, inland[1].y))) {
+    if (costAtFar && inland && inland[0] && inland[1]
+        && (!tileOpen(costAtFar, inland[0].x, inland[0].y) || !tileOpen(costAtFar, inland[1].x, inland[1].y))) {
         return 'blocked';
     }
     const list = members || [];
     for (let i = 0; i < list.length; i++) {
+        if (list[i] && (list[i].fatigue || 0) > 0) return 'tired';
+    }
+    if (forced) return 'go';
+    for (let i = 0; i < list.length; i++) {
         const m = list[i];
         if (!m) continue;
-        if ((m.fatigue || 0) > 0) return 'tired';
         const col = (dir === 1 || dir === 5) ? m.x : m.y;
         const front = exitDistance(m, dir) <= 1;
-        const behind = rankTile(dir, col);
-        const inland1 = farInland(dir, col, 1);
-        const inland2 = farInland(dir, col, 2);
-        const rates = front
-            ? [0, inland1 ? terrainRate(costAtFar, inland1.x, inland1.y) : 2, inland2 ? terrainRate(costAtFar, inland2.x, inland2.y) : 2]
-            : [behind ? terrainRate(costAt, behind.bx, behind.by) : 2, 0, inland1 ? terrainRate(costAtFar, inland1.x, inland1.y) : 2];
-        for (let s = 0; s < rates.length; s++) {
-            if (rates[s] < 0) return 'blocked';
+        if (front) {
+            if (!costAtFar) continue;
+            const land = farInland(dir, col, 1);
+            if (!land) continue;
+            const rate = terrainRate(costAtFar, land.x, land.y);
+            if (rate < 0) return 'blocked';
+            if (fatigueAfterStep(m, rate) > 0) return 'tired';
+        } else {
+            const tile = rankTile(dir, col);
+            if (!tile) continue;
+            const rate = terrainRate(costAt, tile.bx, tile.by);
+            if (rate < 0) return 'blocked';
+            if (fatigueAfterStep(m, rate) > 0) return 'tired';
         }
     }
     return 'go';
@@ -1080,15 +1091,18 @@ function tileFactor(costAt, x, y) {
     return 2;
 }
 
-// Fatigue still on the creep at the start of the next tick, after MOVE regen.
-// Road 1, plain 2, swamp 10. Above 0 means the landing tick cannot move.
+// Fatigue still on the creep when the next tick's user code runs.
+// movement.js sets fatigue to (non-MOVE parts, plus filled CARRY) times the
+// DESTINATION terrain: road 1, plain 2, swamp 10. It does not divide by MOVE.
+// tick.js then subtracts 2 * MOVE effectiveness (XZHO2 counts as 4) in the
+// same tick. A step onto an exit from inside the room sets fatigue to 0;
+// callers pass factor 0 for that step. Above 0 means the next tick cannot move.
 function fatigueAfterStep(m, factor) {
     if (!m || m.movePower == null || m.weight == null) return 0;
     const move = m.movePower;
     const weight = m.weight;
     if (move <= 0) return weight > 0 ? 99 : 0;
-    const generated = Math.ceil(weight * factor / move);
-    const left = generated - 2 * move;
+    const left = weight * factor - 2 * move;
     return left > 0 ? left : 0;
 }
 
@@ -1099,24 +1113,13 @@ function stepsOntoRing(m, dir) {
     return nx < 0 || ny < 0 || nx > 49 || ny > 49 || onEdge(nx, ny);
 }
 
-function farLanding(x, y, dir) {
-    if (dir === 1) return {x: x, y: 49};
-    if (dir === 5) return {x: x, y: 0};
-    if (dir === 3) return {x: 0, y: y};
-    if (dir === 7) return {x: 49, y: y};
-    return null;
-}
-
-function exitFactor(m, dir, costHere, costFar) {
-    const exit = dir === 1 ? {x: m.x, y: 0}
-        : dir === 5 ? {x: m.x, y: 49}
-        : dir === 3 ? {x: 49, y: m.y}
-        : dir === 7 ? {x: 0, y: m.y} : null;
-    if (!exit) return 2;
-    let factor = tileFactor(costHere, exit.x, exit.y);
-    const land = farLanding(m.x, m.y, dir);
-    if (land && costFar) factor = Math.max(factor, tileFactor(costFar, land.x, land.y));
-    return factor;
+function landingRate(m, dir, costFar) {
+    if (!m || !dir || !costFar) return 0;
+    const col = (dir === 1 || dir === 5) ? m.x : m.y;
+    const land = farInland(dir, col, 1);
+    if (!land) return 0;
+    const rate = terrainRate(costFar, land.x, land.y);
+    return rate < 0 ? 0 : rate;
 }
 
 function roomCost(m, leader, costAt, costAtFrom) {
@@ -1124,15 +1127,15 @@ function roomCost(m, leader, costAt, costAtFrom) {
     return costAt;
 }
 
-// Fatigue left by one step along the cross. The exit tile and the far
-// landing both count: the creep is in the next room on the following tick,
-// still carrying the fatigue from the tile it moved onto.
+// Fatigue left by this step. The tile that matters is the one the body
+// steps onto. Stepping onto the exit from inside the room clears fatigue
+// (movement.js isAtEdge). The far landing is the step after that.
 function stepLeavesFatigue(m, dir, costHere, costFar) {
     if (!m || !dir || (m.fatigue || 0) > 0) return (m && (m.fatigue || 0) > 0);
     const nx = m.x + DX[dir];
     const ny = m.y + DY[dir];
     const leaves = nx < 0 || ny < 0 || nx > 49 || ny > 49 || onEdge(nx, ny) || edgeExitStep(m.x, m.y, dir);
-    if (leaves) return fatigueAfterStep(m, exitFactor(m, dir, costHere, costFar)) > 0;
+    if (leaves) return fatigueAfterStep(m, landingRate(m, dir, costFar)) > 0;
     return fatigueAfterStep(m, tileFactor(costHere, nx, ny)) > 0;
 }
 
@@ -1150,14 +1153,16 @@ function holdTiredExit(intents, members, costAt, costAtFrom, costAtFar, leader, 
         if (list[i] && info && info.to && list[i].room === info.to) anyoneAcross = true;
     }
     let squadBlock = false;
-    if (!anyoneAcross && dir) {
+    // A forced lane has already been chosen because every pair in the span
+    // is swamp or blocked. Holding here waits forever on that swamp.
+    if (!anyoneAcross && dir && !info.forced) {
         if (anyFatigue(list)) squadBlock = true;
         for (let i = 0; i < list.length && !squadBlock; i++) {
             const m = list[i];
             if (!m || (info.to && m.room === info.to)) continue;
             const here = roomCost(m, leader, costAt, costAtFrom);
             if (stepLeavesFatigue(m, dir, here, costAtFar)) squadBlock = true;
-            else if (fatigueAfterStep(m, exitFactor(m, dir, here, costAtFar)) > 0) squadBlock = true;
+            else if (exitDistance(m, dir) <= 1 && fatigueAfterStep(m, landingRate(m, dir, costAtFar)) > 0) squadBlock = true;
         }
     }
     for (let i = 0; i < list.length; i++) {
@@ -1170,7 +1175,7 @@ function holdTiredExit(intents, members, costAt, costAtFrom, costAtFar, leader, 
         if (!squadBlock && !onto) continue;
         if (squadBlock && !along && !onto && !onEdge(m.x, m.y)) continue;
         const here = roomCost(m, leader, costAt, costAtFrom);
-        const own = (m.fatigue || 0) > 0 || (dir && stepLeavesFatigue(m, dir, here, costAtFar));
+        const own = (m.fatigue || 0) > 0 || (!(info && info.forced) && dir && stepLeavesFatigue(m, dir, here, costAtFar));
         if (!squadBlock && !own) continue;
         if (onEdge(m.x, m.y) && (m.fatigue || 0) === 0) {
             const back = inlandDir(m.x, m.y);
@@ -1512,39 +1517,95 @@ function portalWidth(costAt, dir) {
     return best;
 }
 
-function findPortal(costAt, dir, prefer, costAtFar, savedAlong, skip) {
-    const width = portalWidth(costAt, dir);
-    if (width < 2) return {width: width, dir: dir};
-    if (savedAlong != null && savedAlong !== skip && pairFits(costAt, dir, savedAlong, costAtFar)) {
-        return {width: width, dir: dir, along: savedAlong};
-    }
+// The doorway is the open exit run nearest the squad, not a gap on the far wall.
+function exitSpan(costAt, dir, prefer) {
     let best = null;
-    let bestD = 99;
-    let plain = null;
-    let plainD = 99;
-    for (let i = 0; i < 49; i++) {
-        if (i === skip || !pairFits(costAt, dir, i, costAtFar)) continue;
-        const d = Math.abs(i + 0.5 - prefer);
-        if (d < bestD) {
-            bestD = d;
-            best = i;
-        }
-        if (slicePlain(costAt, dir, i) && d < plainD) {
-            plainD = d;
-            plain = i;
+    let start = -1;
+    for (let i = 0; i <= 50; i++) {
+        const tile = i < 50 ? rankTile(dir, i) : null;
+        const open = !!(tile && tileOpen(costAt, tile.ex, tile.ey));
+        if (open && start < 0) start = i;
+        if (!open && start >= 0) {
+            const end = i;
+            if (end - start >= 2) {
+                const dist = prefer < start ? start - prefer : (prefer > end - 1 ? prefer - (end - 1) : 0);
+                if (!best || dist < best.dist || (dist === best.dist && start < best.start)) {
+                    best = {start: start, end: end, dist: dist};
+                }
+            }
+            start = -1;
         }
     }
-    const along = plain != null ? plain : best;
-    if (along == null) return {width: 0, dir: dir};
-    return {width: width, dir: dir, along: along};
+    return best;
 }
 
-function slicePlain(costAt, dir, along) {
-    const slots = packSlots(dir, along);
-    for (let i = 0; i < slots.length; i++) {
-        if (costAt && costAt(slots[i].x, slots[i].y) >= SWAMP) return false;
+// Why a 2-wide pair cannot be the crossing lane. Empty means the approach
+// row, the exit tiles, and the landing-inland tiles are walkable and not swamp.
+function laneReject(costAt, costAtFar, dir, along) {
+    const a = rankTile(dir, along);
+    const b = rankTile(dir, along + 1);
+    if (!a || !b) return 'edge';
+    const bits = [];
+    const note = function (label, grid, x, y) {
+        if (!grid) return;
+        if (!tileOpen(grid, x, y)) bits.push(label + x + ',' + y + '=blocked');
+        else if (terrainRate(grid, x, y) >= 10) bits.push(label + x + ',' + y + '=swamp');
+    };
+    note('exit', costAt, a.ex, a.ey);
+    note('exit', costAt, b.ex, b.ey);
+    note('approach', costAt, a.bx, a.by);
+    note('approach', costAt, b.bx, b.by);
+    if (costAtFar) {
+        const left = farInland(dir, along, 1);
+        const right = farInland(dir, along + 1, 1);
+        if (left) note('land', costAtFar, left.x, left.y);
+        if (right) note('land', costAtFar, right.x, right.y);
     }
-    return true;
+    return bits.join(' ');
+}
+
+function findPortal(costAt, dir, prefer, costAtFar, savedAlong, skip) {
+    const span = exitSpan(costAt, dir, prefer);
+    if (!span) return {width: portalWidth(costAt, dir), dir: dir};
+    const scan = [];
+    let bestClean = null;
+    let bestCleanD = 99;
+    let bestAny = null;
+    let bestAnyD = 99;
+    for (let i = span.start; i < span.end - 1; i++) {
+        if (i === skip) continue;
+        if (!pairFits(costAt, dir, i, costAtFar)) {
+            scan.push(i + ':fit');
+            continue;
+        }
+        const why = laneReject(costAt, costAtFar, dir, i);
+        const d = Math.abs(i + 0.5 - prefer);
+        if (!why) {
+            if (d < bestCleanD) {
+                bestCleanD = d;
+                bestClean = i;
+            }
+        } else {
+            scan.push(i + ':' + why);
+            if (d < bestAnyD) {
+                bestAnyD = d;
+                bestAny = i;
+            }
+        }
+    }
+    const text = scan.join(';');
+    const width = span.end - span.start;
+    if (savedAlong != null && savedAlong !== skip && savedAlong >= span.start && savedAlong < span.end - 1
+        && pairFits(costAt, dir, savedAlong, costAtFar)) {
+        const savedWhy = laneReject(costAt, costAtFar, dir, savedAlong);
+        if (!savedWhy) return {width: width, dir: dir, along: savedAlong, forced: false, scan: text};
+        if (bestClean == null && savedAlong === bestAny) {
+            return {width: width, dir: dir, along: savedAlong, forced: true, scan: text};
+        }
+    }
+    if (bestClean != null) return {width: width, dir: dir, along: bestClean, forced: false, scan: text};
+    if (bestAny != null) return {width: width, dir: dir, along: bestAny, forced: true, scan: text};
+    return {width: 0, dir: dir, scan: text};
 }
 
 function memberAt(members, room, x, y) {
@@ -1621,6 +1682,20 @@ function squareMin(members) {
         if (members[i].y < y) y = members[i].y;
     }
     return {x: x, y: y};
+}
+
+// The slide to a lane stays in the old room. A step onto the exit transfers.
+function staysOffExit(members, dir) {
+    if (!dir) return true;
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m) continue;
+        const nx = m.x + DX[dir];
+        const ny = m.y + DY[dir];
+        if (nx <= 0 || ny <= 0 || nx >= 49 || ny >= 49) return false;
+    }
+    return true;
 }
 
 // One shared step that moves a formed square toward the off-door anchor.
@@ -1985,7 +2060,7 @@ function touchesEdge(members) {
 // onto the tile the front left. The same step continues until all four are
 // inland in the next room as a 2×2. A tired body holds the whole roll:
 // the front stays on the arrival edge and the back stays put.
-function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, costAtFar) {
+function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, costAtFar, forced) {
     const arrived = [];
     const here = [];
     for (let i = 0; i < members.length; i++) {
@@ -2026,7 +2101,9 @@ function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, cos
             min, {x: anchor.x, y: anchor.y}, costAt,
             [[0, 0], [1, 0], [0, 1], [1, 1]], 0, 2000
         );
-        const step = !fitted.incomplete && fitted.dir ? fitted.dir : groupSlide(here, anchor, costAt);
+        let step = !fitted.incomplete && fitted.dir && staysOffExit(here, fitted.dir) ? fitted.dir : 0;
+        if (!step) step = groupSlide(here, anchor, costAt);
+        if (!staysOffExit(here, step)) step = 0;
         return {
             intents: uniformDir(here, step || 0, step ? 'square' : 'hold'),
             sub: 'align',
@@ -2037,10 +2114,15 @@ function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, cos
         };
     }
     if (here.length === members.length) {
-        const gate = rollGate(here, dir, along, costAt, costAtFar);
+        const gate = rollGate(here, dir, along, costAt, costAtFar, forced);
         if (gate !== 'go') {
+            const intents = uniformDir(here, 0, 'hold');
+            if (gate === 'tired') {
+                const names = Object.keys(intents);
+                for (let n = 0; n < names.length; n++) intents[names[n]].reason = 'fatigue';
+            }
             return {
-                intents: uniformDir(here, 0, 'hold'),
+                intents: intents,
                 sub: 'align',
                 along: along,
                 from: fromRoom,
@@ -3015,6 +3097,7 @@ function plan(input) {
     if (goal && goal.x != null && !tileOpen(costAt, goal.x, goal.y) && !(goal.range > 0)) goal.range = 1;
     const giveUp = (sq.stall || 0) >= FAR_BLOCK_TICKS;
     let exitAlong = null;
+    let portal = null;
     if (!o.goal && hop && members.length === 4) {
         let prefer = 0;
         let n = 0;
@@ -3026,7 +3109,7 @@ function plan(input) {
         }
         prefer = n ? prefer / n : 25;
         const skipped = giveUp && sq.cross ? sq.cross.along : null;
-        const portal = findPortal(costAt, hop.dir, prefer, o.costAtFar, giveUp ? null : sq.crossAlong, skipped);
+        portal = findPortal(costAt, hop.dir, prefer, o.costAtFar, giveUp ? null : sq.crossAlong, skipped);
         if (portal.along != null) {
             const anchor = packAnchor(hop.dir, portal.along);
             goal.x = anchor.x;
@@ -3172,11 +3255,19 @@ function plan(input) {
     if (!gap && !duo && members.length === 4 && !facts.pullback && o.intent !== 'pullback') {
         const latched = !giveUp && sq.cross && sq.cross.from && sq.cross.to && sq.cross.along != null;
         if (latched) {
-            cross = scriptedCross(members, sq.cross.dir, sq.cross.along, sq.cross.from, sq.cross.to, costAt, sq.reform, o.costAtFar);
+            cross = scriptedCross(members, sq.cross.dir, sq.cross.along, sq.cross.from, sq.cross.to, costAt, sq.reform, o.costAtFar, !!sq.cross.forced);
+            if (cross) {
+                cross.forced = !!sq.cross.forced;
+                cross.scan = sq.cross.scan || '';
+            }
         } else if (hop && nearLeave && square) {
             const along = exitAlong != null ? exitAlong : null;
             if (along != null) {
-                cross = scriptedCross(members, hop.dir, along, here, neighborRoom(here, hop.dir), costAt, giveUp ? null : sq.reform, o.costAtFar);
+                cross = scriptedCross(members, hop.dir, along, here, neighborRoom(here, hop.dir), costAt, giveUp ? null : sq.reform, o.costAtFar, !!(portal && portal.forced));
+                if (cross) {
+                    cross.forced = !!(portal && portal.forced);
+                    cross.scan = portal && portal.scan || '';
+                }
             } else {
                 narrow = true;
             }
@@ -3576,6 +3667,16 @@ function plan(input) {
         }
     }
     holdTiredExit(intents, members, costAt, o.costAtFrom, o.costAtFar, leader, cross);
+    if (cross && cross.forced && cross.sub === 'cross') {
+        for (let i = 0; i < members.length; i++) {
+            const m = members[i];
+            const step = m && intents[m.name];
+            if (!step || step.dir !== cross.dir) continue;
+            if (cross.to && m.room === cross.to) continue;
+            step.reason = 'lane-forced';
+            step.scan = cross.scan || '';
+        }
+    }
     // After every hold, including a tired squad. A body on the exit with
     // fatigue 0 still steps inland. A tired body cannot, and must not be
     // the one who steps onto the ring.
@@ -3605,7 +3706,13 @@ function plan(input) {
         reformGaveUp: gaveUp ? 1 : undefined,
         reformSince: phase.phase === 'reform' && !gaveUp ? (sq.reformSince != null ? sq.reformSince : time) : undefined,
         reform: reformSave || undefined,
-        cross: cross && !cross.done ? {dir: cross.dir, along: cross.along, from: cross.from, to: cross.to} : undefined,
+        cross: cross && !cross.done ? {
+            dir: cross.dir, along: cross.along, from: cross.from, to: cross.to,
+            forced: cross.forced ? 1 : undefined,
+            scan: cross.scan || undefined,
+        } : undefined,
+        lane: cross && cross.forced ? 'lane-forced' : undefined,
+        laneScan: cross && cross.forced ? (cross.scan || '') : undefined,
         crossAlong: cross && cross.along != null ? cross.along : (exitAlong != null ? exitAlong : undefined),
         rollSwamp: (!rollHold && cross && stepWouldTire(members, intents, leader, costAt, o.costAtFrom)) ? 1 : undefined,
         gapped: gap ? 1 : (!square && sq.gapped ? 1 : undefined),
@@ -4140,7 +4247,7 @@ function run(role) {
             const m = members[i];
             if (!m) continue;
             const step = decided.intents[m.name] || {};
-            dbg('leader', {
+            const line = {
                 name: m.name,
                 room: m.room,
                 x: m.x,
@@ -4149,7 +4256,9 @@ function run(role) {
                 reason: step.reason || step.action || '',
                 dir: step.dir || 0,
                 fat: m.fatigue || 0,
-            });
+            };
+            if (step.scan) line.scan = step.scan;
+            dbg('leader', line);
         }
     }
     const names = Object.keys(decided.intents);
@@ -4273,6 +4382,7 @@ module.exports = {
     isSquare: isSquare,
     stepPhase: stepPhase,
     plan: plan,
+    fatigueAfterStep: fatigueAfterStep,
     chooseIntent: chooseIntent,
     intentDisagrees: intentDisagrees,
     openCost: openCost,
