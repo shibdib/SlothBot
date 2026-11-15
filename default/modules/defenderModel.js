@@ -496,20 +496,20 @@ function planSideSlip(model, members, towers, hostiles, walkable) {
     const ady = toward.y - from.y;
     const approach = Math.abs(adx) + Math.abs(ady);
     const shifts = [{dx: 1, dy: 0}, {dx: -1, dy: 0}, {dx: 0, dy: 1}, {dx: 0, dy: -1}];
-    let best = null;
-    let bestScore = base;
+    let gain = null;
+    let gainScore = base;
+    let lateral = null;
+    let lateralScore = Infinity;
+    let away = null;
+    let awayScore = Infinity;
+    let into = null;
+    let intoScore = Infinity;
     const tried = [];
     for (let s = 0; s < shifts.length; s++) {
         const shift = shifts[s];
         const dot = shift.dx * adx + shift.dy * ady;
-        if (dot > 0) {
-            tried.push({dx: shift.dx, dy: shift.dy, why: 'toward'});
-            continue;
-        }
-        if (approach > 0 && dot < -approach * 0.5) {
-            tried.push({dx: shift.dx, dy: shift.dy, why: 'retreat'});
-            continue;
-        }
+        const towardFire = dot > 0;
+        const backing = approach > 0 && dot < -approach * 0.5;
         let open = true;
         let blocked = '';
         const moved = [];
@@ -538,18 +538,51 @@ function planSideSlip(model, members, towers, hostiles, walkable) {
             continue;
         }
         const score = exposure(model, moved, towers, hostiles);
-        // Any real drop. A 20% cut never happened under even tower focus at
-        // full HP, so the square held with no slip attempt.
-        if (score < bestScore) {
+        if (towardFire) {
+            tried.push({dx: shift.dx, dy: shift.dy, why: 'toward', score: score, base: base});
+            if (score < intoScore) {
+                intoScore = score;
+                into = shift;
+            }
+            continue;
+        }
+        if (backing) {
+            tried.push({dx: shift.dx, dy: shift.dy, why: 'retreat', score: score, base: base});
+            if (score < awayScore) {
+                awayScore = score;
+                away = shift;
+            }
+            continue;
+        }
+        // Flat tower damage used to reject this as no-gain and the square
+        // parked. A legal step still beats standing still.
+        if (score < gainScore) {
             tried.push({dx: shift.dx, dy: shift.dy, why: 'take', score: score, base: base});
-            bestScore = score;
-            best = shift;
+            gainScore = score;
+            gain = shift;
         } else {
             tried.push({dx: shift.dx, dy: shift.dy, why: 'no-gain', score: score, base: base});
+            if (score < lateralScore) {
+                lateralScore = score;
+                lateral = shift;
+            }
         }
     }
-    noteSlip({why: best ? 'slip' : 'none', dx: best && best.dx, dy: best && best.dy, base: base, tried: tried});
-    return best;
+    const best = gain || lateral || away || into;
+    const tier = gain ? 'gain' : lateral ? 'lateral' : away ? 'away' : into ? 'into' : '';
+    noteSlip({why: best ? 'slip' : 'none', tier: tier, dx: best && best.dx, dy: best && best.dy, base: base, tried: tried});
+    if (!best) return null;
+    return {dx: best.dx, dy: best.dy, tier: tier};
+}
+
+// In-place quarter turn. Used when every side-slip is walled so the square
+// still changes shape instead of parking under towers.
+function planSpin(members) {
+    const box = squareBox(members);
+    if (!box) return null;
+    const turned = applyPerm(members, box, ROTATE.cw);
+    if (!turned) return null;
+    return {kind: 'cw', moves: turned.moves};
 }
 
 function squareBox(members) {
@@ -1025,6 +1058,7 @@ module.exports = {
     creepIncoming: creepIncoming,
     planSideSlip: planSideSlip,
     planFireFace: planFireFace,
+    planSpin: planSpin,
     waveDump: waveDump,
     addDefenders: addDefenders,
     escalationParts: escalationParts,

@@ -1310,14 +1310,15 @@ function defenseIntents(members, model, towers, threats, walkable) {
     model = used;
     const open = walkable || function () { return true; };
     const slip = dm.planSideSlip(model, members, towers || [], threats || [], open);
-    if (slip && (slip.dx || slip.dy)) {
-        const dir = dirFromDelta(slip.dx, slip.dy);
-        if (!dir) return {why: why || 'slip-dir', intents: null};
+    const slipDir = slip && dirFromDelta(slip.dx, slip.dy);
+    // A damage-reducing slip wins. A no-gain or retreat step waits until a
+    // useful rotate has been declined, so a tough body still turns into fire.
+    if (slip && slip.tier === 'gain' && slipDir) {
         const intents = Object.create(null);
         for (let i = 0; i < members.length; i++) {
-            intents[members[i].name] = {dir: dir, source: 'slip', action: 'slip'};
+            intents[members[i].name] = {dir: slipDir, source: 'slip', action: 'slip'};
         }
-        return {kind: 'slip', dir: dir, why: why, intents: intents};
+        return {kind: 'slip', dir: slipDir, why: why, intents: intents};
     }
     const face = dm.planFireFace(model, members, towers || [], threats || []);
     if (face && face.moves && face.moves.length) {
@@ -1331,6 +1332,26 @@ function defenseIntents(members, model, towers, threats, walkable) {
             intents[body.name] = {dir: dirFromDelta(step.dx, step.dy) || 0, source: 'rotate', action: 'rotate'};
         }
         return {kind: face.kind, why: why, intents: intents};
+    }
+    if (slip && slipDir) {
+        const intents = Object.create(null);
+        for (let i = 0; i < members.length; i++) {
+            intents[members[i].name] = {dir: slipDir, source: 'slip', action: 'slip', reason: slip.tier};
+        }
+        return {kind: 'slip', dir: slipDir, why: why || slip.tier, intents: intents};
+    }
+    const spin = towers && towers.length && dm.planSpin ? dm.planSpin(members) : null;
+    if (spin && spin.moves && spin.moves.length) {
+        const byId = Object.create(null);
+        for (let i = 0; i < members.length; i++) byId[members[i].id || members[i].name] = members[i];
+        const intents = Object.create(null);
+        for (let i = 0; i < spin.moves.length; i++) {
+            const step = spin.moves[i];
+            const body = byId[step.id];
+            if (!body) return {why: 'face-id', intents: null};
+            intents[body.name] = {dir: dirFromDelta(step.dx, step.dy) || 0, source: 'rotate', action: 'rotate'};
+        }
+        return {kind: spin.kind, why: why || 'spin', intents: intents};
     }
     if (face && face.kind === 'hold') return {kind: 'hold', why: why || 'face-hold', intents: null};
     let formation = null;

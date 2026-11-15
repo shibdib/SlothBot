@@ -1562,6 +1562,62 @@ function testDefenseMoves() {
         'the square side-slips off the melee as one step, got ' + JSON.stringify(slip && {kind: slip.kind, dir: slip.dir}));
 }
 
+// Parked square from tower-sideslip default: W0N2 A0 24,17 A1 25,17 A2 24,18
+// A3 25,18, fat 0. A tower due west past range 20 makes damage flat, so the
+// four candidates are toward, retreat, toward, and no-gain. The no-gain step
+// is still legal. Blocking it leaves the retreat step. Walling every step
+// rotates. The square does not hold.
+function testTowerSideSlip() {
+    const model = {n: 10, lo: 0, cl: 90, he: 0, la: 0, sp: 0, al: 0, ss: 100, ak: 0, hl: 0, rg: 3, md: 0, rd: 0, rp: 0, rx: -1, ry: -1};
+    const tower = [{x: 2, y: 18, mult: 1}];
+    function squad() {
+        return [
+            {name: 'A0', id: 'A0', x: 24, y: 17, hits: 1000, hitsMax: 1000, heal: 0, tough: 0, leader: true, fatigue: 0},
+            {name: 'A1', id: 'A1', x: 25, y: 17, hits: 1000, hitsMax: 1000, heal: 0, tough: 0, fatigue: 0},
+            {name: 'A2', id: 'A2', x: 24, y: 18, hits: 1000, hitsMax: 1000, heal: 0, tough: 0, fatigue: 0},
+            {name: 'A3', id: 'A3', x: 25, y: 18, hits: 1000, hitsMax: 1000, heal: 0, tough: 0, fatigue: 0},
+        ];
+    }
+    const names = ['A0', 'A1', 'A2', 'A3'];
+    const DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+    const DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+    const open = function () { return true; };
+    const first = engine.defenseIntents(squad(), model, tower, [], open);
+    const dirs = names.map(function (n) { return first.intents && first.intents[n] && first.intents[n].dir; });
+    assert(first.kind === 'slip' && dirs[0] === 1 && dirs.every(function (d) { return d === 1; }),
+        'flat tower focus takes the no-gain lateral, got ' + JSON.stringify({kind: first.kind, why: first.why, dirs: dirs}));
+    const moving = squad();
+    let parked = 0;
+    for (let t = 0; t < 8; t++) {
+        const planned = engine.defenseIntents(moving, model, tower, [], open);
+        const step = planned.intents && planned.intents.A0 && planned.intents.A0.dir;
+        if (!step || planned.kind !== 'slip') parked++;
+        else {
+            for (let i = 0; i < moving.length; i++) {
+                const dir = planned.intents[moving[i].name].dir;
+                assert(dir === step, 'tick ' + t + ' the square shares one step');
+                moving[i].x += DX[dir];
+                moving[i].y += DY[dir];
+            }
+        }
+        const xs = moving.map(function (m) { return m.x; });
+        const ys = moving.map(function (m) { return m.y; });
+        assert(Math.max.apply(null, xs) - Math.min.apply(null, xs) === 1
+            && Math.max.apply(null, ys) - Math.min.apply(null, ys) === 1,
+            'tick ' + t + ' stays a 2x2 ' + JSON.stringify(moving));
+    }
+    assert(parked === 0, 'the parked square keeps slipping, parked ticks ' + parked);
+    const cy = (moving[0].y + moving[1].y + moving[2].y + moving[3].y) / 4;
+    assert(Math.abs(cy - 17.5) >= 2, 'eight slips move the centroid by at least 2, y ' + cy);
+    const around = engine.defenseIntents(squad(), model, tower, [], function (x, y) { return y !== 16; });
+    assert(around.kind === 'slip' && around.dir && around.dir !== 1,
+        'blocking the lateral still slips, got ' + JSON.stringify({kind: around.kind, dir: around.dir, why: around.why}));
+    const boxed = engine.defenseIntents(squad(), model, tower, [], function () { return false; });
+    const spin = names.map(function (n) { return boxed.intents && boxed.intents[n] && boxed.intents[n].dir; });
+    assert(boxed.kind && boxed.kind !== 'slip' && spin.every(function (d) { return d; }),
+        'a walled square rotates instead of holding, got ' + JSON.stringify({kind: boxed.kind, dirs: spin}));
+}
+
 // Local towers pull the square sideways inside the room. A critical squad
 // still takes the exit. A healthy one does not.
 function testInRoomPullback() {
@@ -1682,6 +1738,7 @@ testLateSwampHold();
 testOpenPack();
 testReformAfterGap();
 testDefenseMoves();
+testTowerSideSlip();
 testInRoomPullback();
 testFarBlockReroute();
 testNarrowExitFiles();
