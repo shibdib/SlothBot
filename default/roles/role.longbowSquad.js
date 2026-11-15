@@ -339,7 +339,9 @@ class RoleLongbowSquad {
                 }
                 if (engine && this._movedThisTick === Game.time) {
                     if (!direct) this._moveDepth--;
+                    this._moveLater = true;
                     role.recordQuadMove(this, name, target, typeof OK !== 'undefined' ? OK : 0, nested);
+                    this._moveLater = false;
                     return direct ? (typeof OK !== 'undefined' ? OK : 0) : false;
                 }
                 if (engine) this._movedThisTick = Game.time;
@@ -382,6 +384,7 @@ class RoleLongbowSquad {
             name: creep.name || creep.id,
             path: creep._quadPath || quadMoveCaller(),
             issuer: creep._moveIssuer || creep._quadPath || quadMoveCaller(),
+            later: creep._moveLater ? 1 : 0,
             via: via,
             rc: rc,
             fat: creep.fatigue || 0,
@@ -433,6 +436,7 @@ class RoleLongbowSquad {
             name: entry.name,
             path: entry.path,
             issuer: entry.issuer,
+            later: entry.later,
             via: entry.via,
             rc: entry.rc,
             fat: entry.fat,
@@ -5765,6 +5769,19 @@ class RoleLongbowSquad {
 
     // True when this move must not be applied. Runs on the creep.move that
     // the dojo logs, including raw moves whose path is just "move".
+    squadTouchedExit(squad, dest) {
+        const list = squad || [];
+        for (let i = 0; i < list.length; i++) {
+            const body = list[i];
+            if (!body || !body.pos) continue;
+            if (dest && body.pos.roomName !== dest) return true;
+            const x = body.pos.x;
+            const y = body.pos.y;
+            if (x <= 1 || y <= 1 || x >= 48 || y >= 48) return true;
+        }
+        return false;
+    }
+
     refuseSquadMove(creep, dir) {
         if (!creep || !creep.pos || typeof dir !== 'number' || dir < 1 || dir > 8) return false;
         const leader = creep.memory && creep.memory.leader ? creep
@@ -5895,7 +5912,11 @@ class RoleLongbowSquad {
         // falling. Walking out of tower focus is not this. That used to flip
         // intent after the exit step was already chosen.
         const parkedTicks = (creep.memory.sq && creep.memory.sq.stall) || 0;
-        const lethal = misc.intent === 'pullback' && parkedTicks >= 2 && criticalMember && trend < -0.05;
+        const leaving = this.squadTouchedExit(fullSquad, creep.memory.destination);
+        // On the exit ring, or already split out of the room, this is a retreat
+        // the same tick. Pullback must not still be the intent when the cross runs.
+        const lethal = misc.intent === 'pullback' && criticalMember && trend < -0.05
+            && (parkedTicks >= 2 || leaving);
         // After a pullback clears, stay engaged. Tower focus on the way back
         // in must not pull them out again the next tick.
         const REENGAGE_TICKS = 8;
@@ -5915,7 +5936,9 @@ class RoleLongbowSquad {
             inDest: inDestNow,
             hurt: !!(criticalMember || squadHealth < 0.45 || (squadHealth < 0.7 && trend < -0.05) || incoming),
             recovered: pullRecovered,
-            kite: !!(inDestNow && inFire && !committed),
+            // Already inside the combat room is not a reason to pull back again
+            // once a body is on the exit or outside. That latch was s5 t8.
+            kite: !!(inDestNow && inFire && !committed && !leaving),
             holdEngage: !!committed,
             critical: criticalMember,
             lethal: lethal,

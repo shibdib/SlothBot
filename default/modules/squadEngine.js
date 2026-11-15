@@ -1794,6 +1794,86 @@ function roomSteps(from, to) {
 // there wait one tile inland of that arrival edge until the rooms match.
 // A body that is already closer to the goal than the leader is ahead, and
 // is not pulled back.
+// Near-side bodies were held after the rear pair crossed. The exit dir
+// stays on them until the rooms match. A hold that this replaces is logged.
+function commitExit(intents, members, goalRoom) {
+    const list = members || [];
+    const rooms = Object.create(null);
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m) continue;
+        if (!rooms[m.room]) rooms[m.room] = [];
+        rooms[m.room].push(m);
+    }
+    const names = Object.keys(rooms);
+    if (names.length < 2 || !goalRoom) return;
+    let near = null;
+    let far = null;
+    let nearDist = -1;
+    let farDist = 99;
+    for (let i = 0; i < names.length; i++) {
+        const dist = roomSteps(names[i], goalRoom);
+        if (dist > nearDist) {
+            nearDist = dist;
+            near = names[i];
+        }
+        if (dist < farDist) {
+            farDist = dist;
+            far = names[i];
+        }
+    }
+    if (!near || !far || near === far) return;
+    const hop = exitToward(near, far);
+    if (!hop) return;
+    const nearBodies = rooms[near];
+    for (let i = 0; i < nearBodies.length; i++) {
+        const m = nearBodies[i];
+        const cur = intents[m.name];
+        const had = cur && cur.dir || 0;
+        if (had !== hop.dir) {
+            intents[m.name] = {
+                dir: hop.dir,
+                source: 'cross',
+                action: 'follow',
+                reason: had ? ('was-' + had) : 'near-hold',
+            };
+        }
+    }
+}
+
+// The three who completed last tick's step wait. The body still behind
+// takes that same dir until the 2×2 exists again.
+function catchUpSquare(intents, members, dir) {
+    if (!dir) return;
+    let front = -1e9;
+    const score = function (m) { return m.x * DX[dir] + m.y * DY[dir]; };
+    for (let i = 0; i < members.length; i++) {
+        const s = score(members[i]);
+        if (s > front) front = s;
+    }
+    for (let i = 0; i < members.length; i++) {
+        const m = members[i];
+        if (score(m) >= front) {
+            intents[m.name] = {dir: 0, source: 'hold', action: 'wait', reason: 'square-broken'};
+        } else {
+            intents[m.name] = {dir: dir, source: 'pack', action: 'catchup'};
+        }
+    }
+}
+
+function squareStepDir(intents, members) {
+    if (!members || members.length !== 4 || !isSquare(members)) return undefined;
+    let dir = null;
+    for (let i = 0; i < members.length; i++) {
+        const step = intents[members[i].name];
+        const d = step && step.dir || 0;
+        if (!d) return undefined;
+        if (dir == null) dir = d;
+        else if (d !== dir) return undefined;
+    }
+    return dir;
+}
+
 function bringIn(intents, members, leader, goalRoom) {
     if (!leader) return intents;
     const behind = [];
@@ -2658,6 +2738,16 @@ function plan(input) {
     if (!cross && phase.phase !== 'exit-cross') {
         lockFormedSquare(intents, sameRoom, costAt, !!facts.pullback);
     }
+    // Once anyone is across, the bodies still on the near side keep stepping.
+    // bringIn used to hold them at y=47 after the rear pair had already left.
+    if (o.intent === 'retreat' || o.retreating) {
+        commitExit(intents, members, goalRoom);
+    }
+    // Last tick's square step did not land as a 2×2. The bodies that arrived
+    // wait; the one still behind takes the same dir. Same idea as a swamp hold.
+    if (!split && sameRoom.length === 4 && !isSquare(sameRoom) && sq.stepDir) {
+        catchUpSquare(intents, sameRoom, sq.stepDir);
+    }
 
     const fitting = !choke && shape === 'pack';
     const posKey = positionKey(members);
@@ -2693,6 +2783,7 @@ function plan(input) {
         stall: stall || undefined,
         posKey: posKey,
         packDist: packDist != null ? packDist : undefined,
+        stepDir: isSquare(members) ? squareStepDir(intents, members) : (!split ? sq.stepDir : undefined),
     };
     if (choke) nextSq.why = 'choke';
     return {
@@ -3190,6 +3281,18 @@ function run(role) {
         const front = function (m) { return m.x * DX[da] + m.y * DY[da]; };
         return front(bb) - front(ba);
     });
+    if (isSquare(members)) {
+        const seen = [];
+        for (let i = 0; i < members.length; i++) {
+            const m = members[i];
+            const step = decided.intents[m.name];
+            const d = step && step.dir || 0;
+            const tx = d ? m.x + DX[d] : m.x;
+            const ty = d ? m.y + DY[d] : m.y;
+            seen.push(m.name + '@' + m.x + ',' + m.y + '->' + tx + ',' + ty + ' d' + d + ' f' + (m.fatigue || 0));
+        }
+        dbg('square', {targets: seen.join(' '), issuer: 'pack'});
+    }
     for (let i = 0; i < names.length; i++) {
         const name = names[i];
         const intent = decided.intents[name];
@@ -3207,7 +3310,11 @@ function run(role) {
             }
         }
         if (!dir) {
-            dbg('move', {name: name, path: 'hold', issuer: 'hold', dir: 0, result: 'hold', room: body.room, x: body.x, y: body.y});
+            dbg('move', {
+                name: name, path: 'hold', issuer: 'hold',
+                reason: (intent && intent.reason) || (intent && intent.action) || 'hold',
+                dir: 0, result: 'hold', room: body.room, x: body.x, y: body.y, fat: body.fatigue || 0,
+            });
             continue;
         }
         // Squad order, not the per-body intent object. The old check compared
