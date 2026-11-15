@@ -2181,6 +2181,157 @@ function continueRoll(intents, members, cross, goalRoom) {
     return {dir: dir, from: info.from, to: info.to, along: info.along != null ? info.along : along};
 }
 
+function oppositeDir(dir) {
+    if (!(dir >= 1 && dir <= 8)) return 0;
+    return ((dir + 3) % 8) + 1;
+}
+
+// The two tiles this exit step appears on: the arrival edge and the tile
+// immediately inland of it. Dir 5 lands on y=0, then needs y=1 free.
+function destColumn(m, dir) {
+    if (!m || !dir) return null;
+    const nx = m.x + DX[dir];
+    const ny = m.y + DY[dir];
+    const ontoSouth = ny >= 49 || (m.y === 49 && DY[dir] > 0);
+    const ontoNorth = ny <= 0 || (m.y === 0 && DY[dir] < 0);
+    const ontoEast = nx >= 49 || (m.x === 49 && DX[dir] > 0);
+    const ontoWest = nx <= 0 || (m.x === 0 && DX[dir] < 0);
+    if (ontoSouth) return {tiles: [{x: m.x, y: 0}, {x: m.x, y: 1}], inward: 5};
+    if (ontoNorth) return {tiles: [{x: m.x, y: 49}, {x: m.x, y: 48}], inward: 1};
+    if (ontoEast) return {tiles: [{x: 0, y: m.y}, {x: 1, y: m.y}], inward: 3};
+    if (ontoWest) return {tiles: [{x: 49, y: m.y}, {x: 48, y: m.y}], inward: 7};
+    return null;
+}
+
+function memberOn(members, room, x, y) {
+    for (let i = 0; i < members.length; i++) {
+        const m = members[i];
+        if (m && m.room === room && m.x === x && m.y === y) return m;
+    }
+    return null;
+}
+
+// True when nobody is standing on the arrival column, or each of them is
+// stepping further inland this tick and is not tired.
+function columnReady(members, tiles, room, inward, intents) {
+    for (let i = 0; i < tiles.length; i++) {
+        const occ = memberOn(members, room, tiles[i].x, tiles[i].y);
+        if (!occ) continue;
+        if ((occ.fatigue || 0) > 0) return false;
+        const step = intents[occ.name];
+        const d = step && step.dir || 0;
+        if (d !== inward) return false;
+    }
+    return true;
+}
+
+// Do not step onto the exit unless y=0 and y=1 (the landing column) are
+// already clear or leaving this tick. A body already on the ring steps
+// back to the near side instead of sitting there.
+function gateExitColumn(intents, members, cross, goalRoom) {
+    const info = cross && cross.dir && cross.to ? cross : inferCross(members, goalRoom);
+    if (!info || !info.to) return;
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m || m.room === info.to) continue;
+        const step = intents[m.name];
+        const dir = step && step.dir || 0;
+        if (!dir) continue;
+        const hop = exitToward(m.room, info.to);
+        if (!hop || dir !== hop.dir) continue;
+        const nx = m.x + DX[dir];
+        const ny = m.y + DY[dir];
+        const ontoRing = edgeExitStep(m.x, m.y, dir) || onEdge(nx, ny);
+        if (!ontoRing) continue;
+        const col = destColumn(m, dir);
+        if (!col || columnReady(list, col.tiles, info.to, col.inward, intents)) continue;
+        if (onEdge(m.x, m.y)) {
+            const back = oppositeDir(dir);
+            intents[m.name] = back
+                ? {dir: back, source: 'hold', action: 'wait', reason: 'column'}
+                : {dir: 0, source: 'hold', action: 'wait', reason: 'column'};
+        } else {
+            intents[m.name] = {dir: 0, source: 'hold', action: 'wait', reason: 'column'};
+        }
+    }
+}
+
+// Whoever just appeared on the arrival edge, including the leader, steps
+// inland this tick. The squadmate on the tile they need steps too, or the
+// arrival stays on the exit and the room transfer sends them back.
+function forceArrivalInland(intents, members, cross, goalRoom) {
+    const info = cross && cross.dir && cross.to ? cross : inferCross(members, goalRoom);
+    if (!info || !info.dir || !info.to) return;
+    const list = members || [];
+    let outside = false;
+    for (let i = 0; i < list.length; i++) {
+        if (list[i] && list[i].room !== info.to) outside = true;
+    }
+    if (!outside && !cross) return;
+    const inward = info.dir;
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m || m.room !== info.to || entryDepth(m, inward) > 0) continue;
+        if ((m.fatigue || 0) > 0) continue;
+        if (edgeExitStep(m.x, m.y, inward)) continue;
+        intents[m.name] = {dir: inward, source: 'pack', action: 'inland', reason: 'roll-in'};
+        const nx = m.x + DX[inward];
+        const ny = m.y + DY[inward];
+        const occ = memberOn(list, m.room, nx, ny);
+        if (!occ || (occ.fatigue || 0) > 0) continue;
+        const od = intents[occ.name] && intents[occ.name].dir || 0;
+        const ox = od ? occ.x + DX[od] : occ.x;
+        const oy = od ? occ.y + DY[od] : occ.y;
+        if (ox === nx && oy === ny) {
+            intents[occ.name] = {dir: inward, source: 'pack', action: 'inland', reason: 'roll-in'};
+        }
+    }
+}
+
+// Terrain only. A creep standing on open ground is not a wall, so a drone
+// does not turn a 2×2 step into a file.
+function terrainWall(room, x, y, costAt) {
+    if (x < 0 || y < 0 || x > 49 || y > 49) return true;
+    if (!costAt || costAt(x, y) < BLOCKED) return false;
+    const creeps = roomCreeps(room);
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (c && c.pos && c.pos.x === x && c.pos.y === y) return false;
+    }
+    return true;
+}
+
+function footprintTerrainOk(anchor, dir, costAt, room) {
+    if (!dir || !anchor) return false;
+    for (let i = 0; i < SQUARE_MASK.length; i++) {
+        const x = anchor.x + SQUARE_MASK[i][0] + DX[dir];
+        const y = anchor.y + SQUARE_MASK[i][1] + DY[dir];
+        if (x < 1 || y < 1 || x > 48 || y > 48) return false;
+        if (terrainWall(room, x, y, costAt)) return false;
+    }
+    return true;
+}
+
+// A closer 2×2 step, or 0 when the next footprint does not fit the terrain.
+function terrainSquareDir(members, goal, costAt) {
+    if (!goal || !isSquare(members)) return 0;
+    const min = squareMin(members);
+    const room = members[0] && members[0].room;
+    const now = chebyshev(min.x, min.y, goal.x, goal.y);
+    let best = 0;
+    let bestD = now;
+    for (let dir = 1; dir <= 8; dir++) {
+        if (!footprintTerrainOk(min, dir, costAt, room)) continue;
+        const dist = chebyshev(min.x + DX[dir], min.y + DY[dir], goal.x, goal.y);
+        if (dist < bestD) {
+            bestD = dist;
+            best = dir;
+        }
+    }
+    return best;
+}
+
 function lookKey(intents, members) {
     if (!members) return undefined;
     const parts = [];
@@ -3101,6 +3252,31 @@ function plan(input) {
         const rolled = continueRoll(intents, members, cross, goalRoom);
         if (rolled && !cross) cross = rolled;
     }
+    // The leader lands on y=0 with no second move. Give that body, and the
+    // squadmate on y=1, the inland step before anyone else steps onto the exit.
+    if (!rollHold && !squareSwamp) forceArrivalInland(intents, members, cross, goalRoom);
+    gateExitColumn(intents, members, cross, goalRoom);
+    // File only once the next 2×2 step does not fit. Open ground stays a square.
+    let squareKept = false;
+    if (!split && isSquare(sameRoom) && (!cross || cross.done) && phase.phase !== 'exit-cross') {
+        const wide = terrainSquareDir(sameRoom, goal, costAt);
+        let filing = false;
+        for (let i = 0; i < sameRoom.length; i++) {
+            const step = intents[sameRoom[i].name];
+            if (step && step.dir && step.source === 'file') filing = true;
+        }
+        if (filing && wide) {
+            for (let i = 0; i < sameRoom.length; i++) {
+                intents[sameRoom[i].name] = {dir: wide, source: 'pack', action: 'square', reason: 'wide'};
+            }
+            shape = 'pack';
+            source = 'pack';
+            choke = false;
+            routeBlocked = false;
+            squareKept = true;
+            if (phase.phase === 'travel') phase.why = 'route';
+        }
+    }
 
     const fitting = !choke && shape === 'pack';
     const posKey = positionKey(members);
@@ -3132,7 +3308,7 @@ function plan(input) {
         fileGap: gap
             ? {horizontal: gap.horizontal ? 1 : 0, line: gap.line, open: gap.open}
             : (square ? undefined : sq.fileGap),
-        needFile: (routeBlocked || (sq.needFile && !routeOpen)) ? 1 : undefined,
+        needFile: squareKept ? undefined : ((routeBlocked || (sq.needFile && !routeOpen)) ? 1 : undefined),
         stall: stall || undefined,
         posKey: posKey,
         packDist: packDist != null ? packDist : undefined,
@@ -3648,6 +3824,23 @@ function run(role) {
             }
         }
         if (mem.sq) mem.sq.stepDir = squareStepDir(decided.intents, members);
+    }
+    let traced = null;
+    for (let i = 0; i < members.length; i++) {
+        if (members[i] && members[i].leader) traced = members[i];
+    }
+    if (!traced && members.length) traced = members[0];
+    if (traced) {
+        const step = decided.intents[traced.name] || {};
+        dbg('leader', {
+            name: traced.name,
+            room: traced.room,
+            x: traced.x,
+            y: traced.y,
+            issuer: step.source || 'hold',
+            reason: step.reason || step.action || '',
+            dir: step.dir || 0,
+        });
     }
     const names = Object.keys(decided.intents);
     names.sort(function (a, b) {

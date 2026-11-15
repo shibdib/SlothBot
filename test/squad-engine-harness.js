@@ -2282,9 +2282,114 @@ function testRunLayouts() {
 
 testExitRoute();
 testRunLayouts();
+testColumnBeforeExit();
+testSquareBeforeGap();
 testRollWithoutLatch();
 testCatchUpReforms();
 testFormedLandingYield();
+
+// A2 is tired on the landing column. A0 waits at y=48 instead of stepping
+// onto the exit. Once A0 is on y=0, both it and the body on y=1 roll inland.
+function testColumnBeforeExit() {
+    const blocked = [
+        {name: 'A0', x: 24, y: 48, room: 'W0N2', leader: true},
+        {name: 'A1', x: 25, y: 48, room: 'W0N2'},
+        {name: 'A2', x: 24, y: 1, room: 'W0N1', fatigue: 4},
+        {name: 'A3', x: 25, y: 2, room: 'W0N1'},
+    ];
+    const held = engine.plan({
+        members: blocked,
+        time: 27,
+        sq: {
+            phase: 'exit-cross', since: 1, shape: 'pack', why: 'retreat-exit',
+            cross: {dir: 5, along: 24, from: 'W0N2', to: 'W0N1'},
+        },
+        committed: true,
+        retreating: true,
+        latch: true,
+        intent: 'retreat',
+        dest: 'W0N2',
+        goalRoom: 'W0N1',
+        safeRoom: 'W0N1',
+        costAt: engine.openCost(null),
+        facing: 0,
+    });
+    assert(held.intents.A0.dir === 0 && held.intents.A0.reason === 'column',
+        'the leader waits off the ring while y=1 is occupied, got ' + JSON.stringify(held.intents.A0));
+    const arrived = [
+        {name: 'A0', x: 24, y: 0, room: 'W0N1', leader: true},
+        {name: 'A1', x: 25, y: 48, room: 'W0N2'},
+        {name: 'A2', x: 24, y: 1, room: 'W0N1'},
+        {name: 'A3', x: 25, y: 2, room: 'W0N1'},
+    ];
+    const inland = engine.plan({
+        members: arrived,
+        time: 28,
+        sq: held.sq,
+        committed: true,
+        retreating: true,
+        latch: true,
+        intent: 'retreat',
+        dest: 'W0N2',
+        goalRoom: 'W0N1',
+        safeRoom: 'W0N1',
+        costAt: engine.openCost(null),
+        facing: 0,
+    });
+    assert(inland.intents.A0.dir === 5 && inland.intents.A0.reason === 'roll-in',
+        'the leader on y=0 rolls inland, got ' + JSON.stringify(inland.intents.A0));
+    assert(inland.intents.A2.dir === 5 && inland.intents.A2.reason === 'roll-in',
+        'the body on y=1 leaves the landing the same tick, got ' + JSON.stringify(inland.intents.A2));
+}
+
+// A 1-wide gap still ahead does not break a square whose next step fits.
+function testSquareBeforeGap() {
+    const blocks = [];
+    for (let x = 0; x < 50; x++) {
+        if (x !== 25) blocks.push({x: x, y: 10, kind: 'wall'});
+    }
+    const members = [
+        {name: 'A0', x: 24, y: 20, room: 'W0N1', leader: true},
+        {name: 'A1', x: 25, y: 20, room: 'W0N1'},
+        {name: 'A2', x: 24, y: 21, room: 'W0N1'},
+        {name: 'A3', x: 25, y: 21, room: 'W0N1'},
+    ];
+    const planned = engine.plan({
+        members: members,
+        time: 13,
+        sq: {phase: 'travel', since: 1, shape: 'file', why: 'choke', needFile: 1},
+        committed: true,
+        dest: 'W0N2',
+        goalRoom: 'W0N2',
+        costAt: wallGrid(blocks),
+        facing: 0,
+    });
+    const dirs = ['A0', 'A1', 'A2', 'A3'].map(function (n) {
+        return planned.intents[n] && planned.intents[n].dir;
+    });
+    assert(dirs[0] && dirs.every(function (d) { return d === dirs[0]; }),
+        'the square shares one step while the gap is still ahead, got ' + dirs.join(',') + ' ' + JSON.stringify(planned.intents.A0));
+    assert(planned.intents.A0.source !== 'file',
+        'file waits until the 2x2 does not fit, got ' + JSON.stringify(planned.intents.A0));
+    const against = [
+        {name: 'A0', x: 24, y: 11, room: 'W0N1', leader: true},
+        {name: 'A1', x: 25, y: 11, room: 'W0N1'},
+        {name: 'A2', x: 24, y: 12, room: 'W0N1'},
+        {name: 'A3', x: 25, y: 12, room: 'W0N1'},
+    ];
+    const filed = engine.plan({
+        members: against,
+        time: 14,
+        sq: {phase: 'travel', since: 1, shape: 'pack', why: 'route', squareTicks: 4, fittingTicks: 4},
+        committed: true,
+        dest: 'W0N2',
+        goalRoom: 'W0N2',
+        costAt: wallGrid(blocks),
+        facing: 0,
+    });
+    assert(filed.shape === 'file' || filed.why === 'choke' || (filed.intents.A0 && filed.intents.A0.source === 'file'),
+        'against the 1-wide row it files, got ' + filed.phase + ' ' + filed.why + ' ' + filed.shape + ' ' + JSON.stringify(filed.intents.A0));
+}
 
 // The cross latch is gone. Arrivals are already at y=1 and the other pair is
 // still in the previous room. They must keep walking inland, not sit there.
