@@ -139,8 +139,10 @@ function testExitCross() {
         facing: 0,
     });
     assert(planned.phase === 'exit-cross', 'regroup waits until the squad is in one room, got ' + planned.phase);
-    assert(planned.intents.A0.dir === 0, 'a body one tile inland waits, got ' + JSON.stringify(planned.intents.A0));
-    assert(planned.intents.A1.dir === 5, 'the arrival edge steps inland, got ' + JSON.stringify(planned.intents.A1));
+    assert(planned.intents.A0.dir === 5 && planned.intents.A0.reason === 'roll-in',
+        'a body at y=1 keeps rolling while the door is occupied, got ' + JSON.stringify(planned.intents.A0));
+    assert(planned.intents.A1.dir === 5 && planned.intents.A1.reason === 'roll-in',
+        'the arrival edge steps inland, got ' + JSON.stringify(planned.intents.A1));
     assert(planned.intents.A2.dir === 5 && planned.intents.A3.dir === 5,
         'the pair still behind keeps the same step, got ' + JSON.stringify(planned.intents));
 }
@@ -2280,6 +2282,149 @@ function testRunLayouts() {
 
 testExitRoute();
 testRunLayouts();
+testRollWithoutLatch();
+testCatchUpReforms();
+testFormedLandingYield();
+
+// The cross latch is gone. Arrivals are already at y=1 and the other pair is
+// still in the previous room. They must keep walking inland, not sit there.
+function testRollWithoutLatch() {
+    const members = [
+        {name: 'A2', x: 24, y: 1, room: 'W0N1'},
+        {name: 'A3', x: 25, y: 1, room: 'W0N1'},
+        {name: 'A0', x: 24, y: 48, room: 'W0N2', leader: true},
+        {name: 'A1', x: 25, y: 48, room: 'W0N2'},
+    ];
+    const planned = engine.plan({
+        members: members,
+        time: 9,
+        sq: {phase: 'retreat', since: 1, shape: 'pack', why: 'latched'},
+        committed: true,
+        retreating: true,
+        latch: true,
+        intent: 'retreat',
+        dest: 'W0N2',
+        goalRoom: 'W0N1',
+        safeRoom: 'W0N1',
+        costAt: engine.openCost(null),
+        facing: 0,
+    });
+    assert(planned.intents.A2.reason === 'roll-in' && planned.intents.A2.dir === 5,
+        'arrived body keeps rolling with no cross latch, got ' + JSON.stringify(planned.intents.A2));
+    assert(planned.intents.A3.dir === 5 && planned.intents.A3.reason === 'roll-in',
+        'the other arrival rolls too, got ' + JSON.stringify(planned.intents.A3));
+    assert(planned.intents.A2.dir !== 1 && planned.intents.A0.dir !== 1,
+        'nobody is sent back through the door, ' + JSON.stringify(planned.intents));
+    const deeper = [
+        {name: 'A2', x: 24, y: 2, room: 'W0N1'},
+        {name: 'A3', x: 25, y: 2, room: 'W0N1'},
+        {name: 'A0', x: 24, y: 0, room: 'W0N1', leader: true},
+        {name: 'A1', x: 25, y: 0, room: 'W0N1'},
+    ];
+    const next = engine.plan({
+        members: deeper,
+        time: 10,
+        sq: planned.sq,
+        committed: true,
+        retreating: true,
+        latch: true,
+        intent: 'retreat',
+        dest: 'W0N2',
+        goalRoom: 'W0N1',
+        safeRoom: 'W0N1',
+        costAt: engine.openCost(null),
+        facing: 0,
+    });
+    assert(next.intents.A2.dir === 5 && next.intents.A2.reason === 'roll-in',
+        'y=2 steps to y=3 while y=0 is occupied, got ' + JSON.stringify(next.intents.A2));
+    assert(next.intents.A0.dir === 5 && next.intents.A0.reason === 'roll-in',
+        'the exit tile steps inland, got ' + JSON.stringify(next.intents.A0));
+}
+
+function testCatchUpReforms() {
+    const members = [
+        {name: 'A0', x: 20, y: 20, room: 'W0N1', leader: true},
+        {name: 'A1', x: 21, y: 20, room: 'W0N1'},
+        {name: 'A2', x: 20, y: 21, room: 'W0N1'},
+        {name: 'A3', x: 22, y: 21, room: 'W0N1'},
+    ];
+    const prev = global.Game;
+    global.Game = {
+        time: 5,
+        rooms: {
+            W0N1: {
+                find: function () {
+                    return [{
+                        name: 'invader', id: 'h', my: false, spawning: false, fatigue: 0,
+                        pos: {x: 22, y: 20, roomName: 'W0N1'},
+                    }];
+                },
+            },
+        },
+    };
+    const planned = engine.plan({
+        members: members,
+        time: 5,
+        sq: {phase: 'travel', since: 1, shape: 'pack', why: 'route', stepDir: 3, squareTicks: 4},
+        committed: true,
+        dest: 'W0N2',
+        goalRoom: 'W0N2',
+        costAt: engine.openCost(null),
+        facing: 0,
+    });
+    global.Game = prev;
+    const dirs = ['A0', 'A1', 'A2', 'A3'].map(function (n) { return planned.intents[n] && planned.intents[n].dir; });
+    assert(dirs.every(function (d) { return !d; }), 'a foreign body on the landing holds all four, got ' + dirs.join(','));
+    assert(!planned.sq.stepDir, 'the failed catch-up does not stay latched, stepDir ' + planned.sq.stepDir);
+    assert(planned.intents.A1.reason === 'reform', 'catch-up asks for a re-form, got ' + JSON.stringify(planned.intents.A1));
+}
+
+function testFormedLandingYield() {
+    engine.resetHeap();
+    global.OK = 0;
+    global.FIND_CREEPS = 2;
+    global.FIND_STRUCTURES = 1;
+    global.TERRAIN_MASK_WALL = 1;
+    global.TERRAIN_MASK_SWAMP = 2;
+    const drone = {
+        name: 'dro1664', id: 'dro1664', my: true, spawning: false, fatigue: 0,
+        memory: {role: 'drone'},
+        pos: {x: 20, y: 19, roomName: 'W0N1'},
+        move: function (dir) { this._dir = dir; return 0; },
+    };
+    global.Game = {
+        time: 3,
+        rooms: {
+            W0N1: {
+                name: 'W0N1',
+                find: function (kind) { return kind === 1 ? [] : [drone]; },
+            },
+        },
+        map: {getRoomTerrain: function () { return {get: function () { return 0; }}; }},
+        getObjectById: function () { return null; },
+    };
+    global.Memory = {};
+    const squad = [];
+    const spots = [{n: 'Q0', x: 20, y: 20, leader: true}, {n: 'Q1', x: 21, y: 20}, {n: 'Q2', x: 20, y: 21}, {n: 'Q3', x: 21, y: 21}];
+    for (let i = 0; i < spots.length; i++) {
+        const s = spots[i];
+        squad.push({
+            id: s.n, name: s.n, hits: 1000, hitsMax: 1000, fatigue: 0, spawning: false,
+            body: [{type: 'move', hits: 100}, {type: 'move', hits: 100}, {type: 'move', hits: 100}, {type: 'move', hits: 100}],
+            memory: {leader: !!s.leader, destination: 'W0N2', sq: {}, misc: {}},
+            pos: {x: s.x, y: s.y, roomName: 'W0N1'},
+            move: function (dir) { this._dir = dir; return 0; },
+        });
+    }
+    const role = {creep: squad[0], squadForWave: function () { return squad; }, isSquadCommitted: function () { return true; }};
+    engine.run(role);
+    const dirs = squad.map(function (c) { return c._dir || 0; });
+    const same = dirs.every(function (d) { return d === dirs[0]; });
+    assert(same, 'a formed step stays one dir when a drone is on the landing, got ' + dirs.join(','));
+    if (dirs[0] === 1) {
+        assert(drone._dir, 'our drone is shoved off the landing the squad is taking');
+    }
+}
 
 if (failed) {
     console.error(failed + ' failed');

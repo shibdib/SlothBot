@@ -1533,10 +1533,225 @@ function assignPack(members, dir, along, saved) {
     return assignSlots(members, slots, null, {x: along, y: 0});
 }
 
+function roomCreeps(roomName) {
+    if (!roomName || typeof Game === 'undefined' || !Game || !Game.rooms) return [];
+    const room = Game.rooms[roomName];
+    if (!room || typeof room.find !== 'function') return [];
+    const kind = typeof FIND_CREEPS !== 'undefined' ? FIND_CREEPS : 101;
+    try {
+        return room.find(kind) || [];
+    } catch (e) {
+        return [];
+    }
+}
+
+function isSquadBody(members, creep) {
+    if (!creep) return false;
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m) continue;
+        if (m.creep && m.creep === creep) return true;
+        if (m.id && creep.id && m.id === creep.id) return true;
+        if (m.name && creep.name && m.name === creep.name) return true;
+        if (creep.pos && m.x === creep.pos.x && m.y === creep.pos.y && m.room === creep.pos.roomName) return true;
+    }
+    return false;
+}
+
+// Our economy creeps can be asked to step off. Hostiles and parked creeps cannot.
+function canShove(creep) {
+    if (!creep || !creep.my || creep.spawning || (creep.fatigue || 0) > 0) return false;
+    const mem = creep.memory || {};
+    if (mem.other && mem.other.stationary) return false;
+    if (mem.grouped) return false;
+    if (typeof creep.hasActiveBodyparts === 'function') {
+        const move = typeof MOVE !== 'undefined' ? MOVE : 'move';
+        if (!creep.hasActiveBodyparts(move)) return false;
+    }
+    return typeof creep.move === 'function';
+}
+
+function landingTiles(members, dir) {
+    const tiles = [];
+    if (!dir) return tiles;
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m || edgeExitStep(m.x, m.y, dir)) continue;
+        const x = m.x + DX[dir];
+        const y = m.y + DY[dir];
+        if (x < 0 || y < 0 || x > 49 || y > 49) continue;
+        tiles.push({x: x, y: y, room: m.room});
+    }
+    return tiles;
+}
+
+// Anyone who could step onto a landing this tick, besides the squad itself.
+function threatsOn(members, tiles) {
+    const out = [];
+    const seen = Object.create(null);
+    if (!tiles || !tiles.length) return out;
+    const room = tiles[0].room;
+    const creeps = roomCreeps(room);
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || !c.pos || c.pos.roomName !== room || isSquadBody(members, c)) continue;
+        let close = false;
+        for (let t = 0; t < tiles.length; t++) {
+            const dx = c.pos.x > tiles[t].x ? c.pos.x - tiles[t].x : tiles[t].x - c.pos.x;
+            const dy = c.pos.y > tiles[t].y ? c.pos.y - tiles[t].y : tiles[t].y - c.pos.y;
+            if ((dx > dy ? dx : dy) <= 1) close = true;
+        }
+        if (!close || seen[c.id || c.name]) continue;
+        seen[c.id || c.name] = 1;
+        out.push(c);
+    }
+    return out;
+}
+
+function threatsNear(members, dir) {
+    return threatsOn(members, landingTiles(members, dir));
+}
+
+function trafficApi() {
+    if (heap.traffic !== undefined) return heap.traffic;
+    try {
+        heap.traffic = require('pathTraffic');
+    } catch (e) {
+        heap.traffic = null;
+    }
+    return heap.traffic;
+}
+
+// Squad priority: our creep leaves the landing set. Hostiles are not shoved.
+function shoveOff(creep, tiles) {
+    if (!canShove(creep) || !tiles || !tiles.length) return false;
+    const forbid = Object.create(null);
+    const forbidden = typeof Set === 'function' ? new Set() : null;
+    for (let i = 0; i < tiles.length; i++) {
+        const key = tiles[i].x + ',' + tiles[i].y + ',' + tiles[i].room;
+        forbid[tiles[i].x + ',' + tiles[i].y] = 1;
+        if (forbidden) forbidden.add(key);
+    }
+    const traffic = trafficApi();
+    if (traffic && typeof traffic.yieldOccupant === 'function' && creep.pos) {
+        const spot = tiles[0];
+        const contested = {
+            x: spot.x,
+            y: spot.y,
+            roomName: spot.room,
+            isEqualTo: function (other) {
+                return !!(other && other.x === spot.x && other.y === spot.y);
+            },
+        };
+        try {
+            return !!traffic.yieldOccupant(creep, contested, {forbidden: forbidden});
+        } catch (e) { /* node tests have no RoomPosition; step aside locally */ }
+    }
+    let best = 0;
+    let bestScore = -1;
+    for (let d = 1; d <= 8; d++) {
+        const nx = creep.pos.x + DX[d];
+        const ny = creep.pos.y + DY[d];
+        if (nx < 1 || ny < 1 || nx > 48 || ny > 48) continue;
+        if (forbid[nx + ',' + ny]) continue;
+        let score = 0;
+        for (let t = 0; t < tiles.length; t++) {
+            const dx = nx > tiles[t].x ? nx - tiles[t].x : tiles[t].x - nx;
+            const dy = ny > tiles[t].y ? ny - tiles[t].y : tiles[t].y - ny;
+            score += dx > dy ? dx : dy;
+        }
+        if (score > bestScore) {
+            bestScore = score;
+            best = d;
+        }
+    }
+    if (!best) return false;
+    const rc = creep.move(best);
+    if (creep.memory && typeof Game !== 'undefined') creep.memory.moveBlocked = Game.time;
+    const ok = typeof OK !== 'undefined' ? OK : 0;
+    return rc === 0 || rc === ok;
+}
+
+function yieldTiles(members, tiles) {
+    const threats = threatsOn(members, tiles);
+    if (!threats.length) return true;
+    for (let i = 0; i < threats.length; i++) {
+        if (!shoveOff(threats[i], tiles)) return false;
+    }
+    return true;
+}
+
+function yieldThreats(members, dir) {
+    return yieldTiles(members, landingTiles(members, dir));
+}
+
+function formedDirOk(members, dir, costAt, stayInRoom) {
+    if (!dir) return false;
+    const vacated = Object.create(null);
+    for (let i = 0; i < members.length; i++) {
+        const m = members[i];
+        if (m) vacated[m.x + ',' + m.y] = 1;
+    }
+    for (let i = 0; i < members.length; i++) {
+        const m = members[i];
+        const creep = m && m.creep;
+        const tired = !m || (m.fatigue || 0) !== 0 || (creep && (creep.fatigue || 0) !== 0);
+        const already = creep && typeof Game !== 'undefined' && creep._movedThisTick === Game.time;
+        if (tired || already) return false;
+        const nx = m.x + DX[dir];
+        const ny = m.y + DY[dir];
+        if (!edgeExitStep(m.x, m.y, dir) && (nx < 0 || ny < 0 || nx > 49 || ny > 49)) return false;
+        if (stayInRoom && onEdge(nx, ny)) return false;
+        const blocked = !edgeExitStep(m.x, m.y, dir) && costAt && costAt(nx, ny) >= BLOCKED && !vacated[nx + ',' + ny];
+        if (blocked && !yieldableOn(m.room, nx, ny, members)) return false;
+        if (!blocked && !memberCanDelta(m, dir, costAt, stayInRoom)) return false;
+    }
+    const threats = threatsNear(members, dir);
+    for (let i = 0; i < threats.length; i++) {
+        if (!canShove(threats[i])) return false;
+    }
+    return true;
+}
+
+function yieldableOn(room, x, y, members) {
+    const creeps = roomCreeps(room);
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || !c.pos || c.pos.x !== x || c.pos.y !== y) continue;
+        if (isSquadBody(members, c)) continue;
+        return canShove(c);
+    }
+    return false;
+}
+
+function otherClearDir(members, shared, costAt, stayInRoom, goal) {
+    let best = 0;
+    let bestScore = -1e9;
+    for (let dir = 1; dir <= 8; dir++) {
+        if (dir === shared) continue;
+        if (!formedDirOk(members, dir, costAt, stayInRoom)) continue;
+        let score = 0;
+        if (goal && goal.x != null) {
+            const min = squareMin(members);
+            const before = chebyshev(min.x, min.y, goal.x, goal.y);
+            const after = chebyshev(min.x + DX[dir], min.y + DY[dir], goal.x, goal.y);
+            score = before - after;
+        }
+        if (score > bestScore) {
+            bestScore = score;
+            best = dir;
+        }
+    }
+    if (goal && goal.x != null && bestScore < 0) return 0;
+    return best;
+}
+
 // Open-ground 2×2. Edge squares belong to the exit cross. A rotate/slip
 // uses a different dir per body on purpose. Any other mix, or a shared
 // step one body cannot take, becomes a hold for all four.
-function lockFormedSquare(intents, members, costAt, stayInRoom) {
+function lockFormedSquare(intents, members, costAt, stayInRoom, goal) {
     const list = members || [];
     if (list.length !== 4 || !isSquare(list)) return;
     let shared = null;
@@ -1557,32 +1772,18 @@ function lockFormedSquare(intents, members, costAt, stayInRoom) {
     if (defense) return;
     // A column through a gap uses a different file step per body.
     if (filing && mixed) return;
-    let ok = !mixed && !!shared;
-    if (ok) {
-        const vacated = Object.create(null);
-        for (let i = 0; i < list.length; i++) {
-            const m = list[i];
-            if (m) vacated[m.x + ',' + m.y] = 1;
-        }
-        for (let i = 0; i < list.length; i++) {
-            const m = list[i];
-            const creep = m && m.creep;
-            const tired = !m || (m.fatigue || 0) !== 0 || (creep && (creep.fatigue || 0) !== 0);
-            const already = creep && typeof Game !== 'undefined' && creep._movedThisTick === Game.time;
-            if (tired || already || !memberCanDelta(m, shared, costAt, stayInRoom)) {
-                ok = false;
-                continue;
+    const ok = !mixed && !!shared && formedDirOk(list, shared, costAt, stayInRoom);
+    if (ok) return;
+    if (!mixed && shared) {
+        const alt = otherClearDir(list, shared, costAt, stayInRoom, goal);
+        if (alt) {
+            for (let i = 0; i < list.length; i++) {
+                if (!list[i]) continue;
+                intents[list[i].name] = {dir: alt, source: 'pack', action: 'square', reason: 'clear'};
             }
-            const nx = m.x + DX[shared];
-            const ny = m.y + DY[shared];
-            // A squadmate's tile is walkable only because that body takes the
-            // same step and leaves it. Any other blocker holds the square.
-            if (!edgeExitStep(m.x, m.y, shared) && costAt && costAt(nx, ny) >= BLOCKED && !vacated[nx + ',' + ny]) {
-                ok = false;
-            }
+            return;
         }
     }
-    if (ok) return;
     for (let i = 0; i < list.length; i++) {
         if (!list[i]) continue;
         intents[list[i].name] = {dir: 0, source: 'hold', action: 'wait'};
@@ -1763,7 +1964,9 @@ function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, cos
                 const inward = dir && (!back || dir !== back.dir) && !edgeExitStep(m.x, m.y, dir)
                     ? dir
                     : inlandDir(m.x, m.y);
-                intents[m.name] = depth < 2 && inward
+                // Keep walking through y=2 while anyone is still on the ring.
+                // Stopping at y=1 leaves the next body sitting on the exit.
+                intents[m.name] = depth < 3 && inward
                     ? {dir: inward, source: 'pack', action: 'inland', reason: 'roll-in'}
                     : {dir: 0, source: 'hold', action: 'wait', reason: 'off-ring'};
                 continue;
@@ -1857,9 +2060,10 @@ function commitExit(intents, members, goalRoom) {
 }
 
 // The three who completed last tick's step wait. The body still behind
-// takes that same dir until the 2×2 exists again.
+// takes that same dir until the 2×2 exists again. A creep that is not in
+// the squad and will not leave the landing means all four hold and re-form.
 function catchUpSquare(intents, members, dir) {
-    if (!dir) return;
+    if (!dir) return '';
     let front = -1e9;
     const score = function (m) { return m.x * DX[dir] + m.y * DY[dir]; };
     for (let i = 0; i < members.length; i++) {
@@ -1872,6 +2076,19 @@ function catchUpSquare(intents, members, dir) {
         if (score(m) >= front) continue;
         landing[(m.x + DX[dir]) + ',' + (m.y + DY[dir])] = 1;
     }
+    const tiles = [];
+    const room = members[0] && members[0].room;
+    const keys = Object.keys(landing);
+    for (let i = 0; i < keys.length; i++) {
+        const parts = keys[i].split(',');
+        tiles.push({x: Number(parts[0]), y: Number(parts[1]), room: room});
+    }
+    if (tiles.length && !yieldTiles(members, tiles)) {
+        for (let i = 0; i < members.length; i++) {
+            intents[members[i].name] = {dir: 0, source: 'hold', action: 'wait', reason: 'reform'};
+        }
+        return 'reform';
+    }
     for (let i = 0; i < members.length; i++) {
         const m = members[i];
         const onLanding = landing[m.x + ',' + m.y];
@@ -1882,6 +2099,86 @@ function catchUpSquare(intents, members, dir) {
             intents[m.name] = {dir: 0, source: 'hold', action: 'wait', reason: 'square-broken'};
         }
     }
+    return '';
+}
+
+// Distance from the edge this dir entered through. Dir 5 landed on y=0.
+function entryDepth(m, dir) {
+    if (!m || !dir) return 99;
+    if (dir === 1) return 49 - m.y;
+    if (dir === 5) return m.y;
+    if (dir === 3) return m.x;
+    if (dir === 7) return 49 - m.x;
+    return edgeDepth(m.x, m.y);
+}
+
+function inferCross(members, goalRoom) {
+    const rooms = Object.create(null);
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m) continue;
+        if (!rooms[m.room]) rooms[m.room] = [];
+        rooms[m.room].push(m);
+    }
+    const names = Object.keys(rooms);
+    if (names.length !== 2 || !goalRoom) return null;
+    let to = names[0];
+    let from = names[1];
+    if (roomSteps(names[1], goalRoom) < roomSteps(names[0], goalRoom)) {
+        to = names[1];
+        from = names[0];
+    }
+    const hop = exitToward(from, to);
+    if (!hop) return null;
+    return {dir: hop.dir, from: from, to: to};
+}
+
+// forbidExitHold only steps a body that is standing on the exit itself, so
+// the arrival row stops at y=1 and the next pair lands on a blocked door.
+// While anyone is still on that ring or still in the other room, bodies
+// already across keep taking the cross dir (y=2, then y=3) and never the
+// direction back through the door.
+function continueRoll(intents, members, cross, goalRoom) {
+    if (anyFatigue(members)) return;
+    const info = cross && cross.dir && cross.to ? cross : inferCross(members, goalRoom);
+    if (!info || !info.dir || !info.to) return;
+    const dir = info.dir;
+    const back = info.from ? exitToward(info.to, info.from) : null;
+    const outside = [];
+    const inside = [];
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m) continue;
+        if (m.room === info.to) inside.push(m);
+        else outside.push(m);
+    }
+    if (!inside.length) return null;
+    let shallow = false;
+    for (let i = 0; i < inside.length; i++) {
+        if (entryDepth(inside[i], dir) <= 1) shallow = true;
+    }
+    if (!outside.length && !shallow) return null;
+    let stepped = false;
+    let along = 49;
+    const horizontal = dir === 1 || dir === 5;
+    for (let i = 0; i < inside.length; i++) {
+        const m = inside[i];
+        const column = horizontal ? m.x : m.y;
+        if (column < along) along = column;
+        if (entryDepth(m, dir) >= 3) continue;
+        if (back && dir === back.dir) continue;
+        if (edgeExitStep(m.x, m.y, dir)) continue;
+        const nx = m.x + DX[dir];
+        const ny = m.y + DY[dir];
+        if (nx < 0 || ny < 0 || nx > 49 || ny > 49) continue;
+        if (onEdge(nx, ny)) continue;
+        intents[m.name] = {dir: dir, source: 'pack', action: 'inland', reason: 'roll-in'};
+        stepped = true;
+    }
+    if (!stepped) return null;
+    return {dir: dir, from: info.from, to: info.to, along: info.along != null ? info.along : along};
 }
 
 function lookKey(intents, members) {
@@ -2785,7 +3082,7 @@ function plan(input) {
     // A formed square in open ground takes one delta, or it holds.
     // A file through a gap is allowed to use a different step per body.
     if (!cross && phase.phase !== 'exit-cross') {
-        lockFormedSquare(intents, sameRoom, costAt, !!facts.pullback);
+        lockFormedSquare(intents, sameRoom, costAt, !!facts.pullback, goal);
     }
     // Once anyone is across, the bodies still on the near side keep stepping.
     // bringIn used to hold them at y=47 after the rear pair had already left.
@@ -2794,8 +3091,15 @@ function plan(input) {
     }
     // Last tick's square step did not land as a 2×2. The bodies that arrived
     // wait; the one still behind takes the same dir. Same idea as a swamp hold.
+    let dropStep = false;
     if (!split && sameRoom.length === 4 && !isSquare(sameRoom) && sq.stepDir) {
-        catchUpSquare(intents, sameRoom, sq.stepDir);
+        if (catchUpSquare(intents, sameRoom, sq.stepDir) === 'reform') dropStep = true;
+    }
+    // Last, so a hold at y=1 cannot replace the inland step. Swamp fatigue
+    // still freezes the whole roll: that hold is the one continueRoll skips.
+    if (!rollHold && !squareSwamp) {
+        const rolled = continueRoll(intents, members, cross, goalRoom);
+        if (rolled && !cross) cross = rolled;
     }
 
     const fitting = !choke && shape === 'pack';
@@ -2832,7 +3136,8 @@ function plan(input) {
         stall: stall || undefined,
         posKey: posKey,
         packDist: packDist != null ? packDist : undefined,
-        stepDir: isSquare(members) ? squareStepDir(intents, members) : (!split ? sq.stepDir : undefined),
+        stepDir: dropStep ? undefined
+            : (isSquare(members) ? squareStepDir(intents, members) : (!split ? sq.stepDir : undefined)),
         look: lookKey(intents, members),
     };
     if (choke) nextSq.why = 'choke';
@@ -3310,7 +3615,7 @@ function run(role) {
         }
     }
     if (decided.phase !== 'exit-cross') {
-        lockFormedSquare(decided.intents, members, costAt, intent === 'pullback');
+        lockFormedSquare(decided.intents, members, costAt, intent === 'pullback', decided.goal);
     }
 
     const byName = Object.create(null);
@@ -3332,6 +3637,17 @@ function run(role) {
                 decided.intents[ids[i]] = {dir: 0, source: 'hold', action: 'wait'};
             }
         }
+    }
+    // A drone within one tile of a landing can step onto it the same tick
+    // the squad vacates it. Shove our own creeps aside; otherwise hold.
+    if (isSquare(members) && decided.phase !== 'exit-cross') {
+        const step = squareStepDir(decided.intents, members);
+        if (step && !yieldThreats(members, step)) {
+            for (let i = 0; i < members.length; i++) {
+                decided.intents[members[i].name] = {dir: 0, source: 'hold', action: 'wait', reason: 'contended'};
+            }
+        }
+        if (mem.sq) mem.sq.stepDir = squareStepDir(decided.intents, members);
     }
     const names = Object.keys(decided.intents);
     names.sort(function (a, b) {
