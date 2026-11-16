@@ -298,6 +298,8 @@ function testSwampTowers() {
     });
     assert.strictEqual(towers.length, 6, 'swamp outside the stamp still yields 6 towers');
     for (let i = 0; i < towers.length; i++) {
+        const away = Math.max(Math.abs(towers[i].x - hub.x), Math.abs(towers[i].y - hub.y));
+        assert.ok(away <= 8, 'tower stays next to the core, not in a far pocket');
         assert.ok(!blocked.has(key(towers[i].x, towers[i].y)), 'tower is outside the bunker disk');
         assert.ok(swamp.get(towers[i].x, towers[i].y) === 2, 'tower tile is swamp');
         for (let j = i + 1; j < towers.length; j++) {

@@ -786,10 +786,15 @@ function pickDefensibleHub(room, candidates, template, sources) {
  * First ranked hub whose stamp leaves a path to every source, mineral,
  * upgrade spot, and exit that was open before the stamp.
  */
+// A full-room flood per candidate blows the 500ms tick. The defense rank
+// already ordered these; a handful is enough before falling through.
+const ACCESS_CHECK_LIMIT = 4;
+
 function firstAccessibleHub(room, ranked, template, spec) {
     if (!ranked || !ranked.length) return null;
     const terrain = Game.map.getRoomTerrain(room.name);
-    for (let i = 0; i < ranked.length; i++) {
+    const limit = Math.min(ranked.length, ACCESS_CHECK_LIMIT);
+    for (let i = 0; i < limit; i++) {
         if (planAccess.stampKeepsAccess(terrain, ranked[i], template, spec)) return ranked[i];
     }
     return null;
@@ -870,25 +875,25 @@ function findFastfillAnchor(room) {
     const anchors = hubSearchAnchors(room, sources);
     const terrain = anchors.terrain;
     if (!terrain) return null;
-    let best = null;
-    let bestScore = Infinity;
     const tileOk = (x, y) => coreTileTerrainOk(anchors, x, y);
     const spec = roomAccessSpec(room);
+    const ranked = [];
     for (let y = HUB_SEARCH_MIN; y <= HUB_SEARCH_MAX; y++) {
         for (let x = HUB_SEARCH_MIN; x <= HUB_SEARCH_MAX; x++) {
             if (!fastfillStampFits(terrain, x, y, tileOk)) continue;
             if (!coreCandidateDistanceOk(room, x, y, sources)) continue;
-            // The fastfill extension cluster is an obstacle footprint. Skip a
-            // spot that would wall off a source, mineral, upgrade tile, or exit.
-            if (!planAccess.stampKeepsAccess(terrain, {x, y}, fastfillTemplate, spec)) continue;
-            const score = fastfillAnchorScore(room, x, y, sources);
-            if (score < bestScore) {
-                bestScore = score;
-                best = {x, y};
-            }
+            ranked.push({x, y, score: fastfillAnchorScore(room, x, y, sources)});
         }
     }
-    return best;
+    ranked.sort((a, b) => a.score - b.score || a.x - b.x || a.y - b.y);
+    // Score is cheap. The access flood is not: only the best few are checked.
+    const limit = Math.min(ranked.length, ACCESS_CHECK_LIMIT);
+    for (let i = 0; i < limit; i++) {
+        if (planAccess.stampKeepsAccess(terrain, ranked[i], fastfillTemplate, spec)) {
+            return {x: ranked[i].x, y: ranked[i].y};
+        }
+    }
+    return null;
 }
 
 function finishHubSearch(room, t0, ok, stampFail) {
@@ -991,30 +996,7 @@ function findHub(room, isHubCheck) {
                 + maxPlaceable + '/' + extensionTotal);
         }
         const ranked = rankDefensibleHubs(room, tier, bunkerTemplate, sources);
-        let choice = firstAccessibleHub(room, ranked, bunkerTemplate, roomAccessSpec(room));
-        // A full stamp in a choke can still seal the only road out. Try hubs
-        // with fewer stamp slots before giving up on the bunker.
-        if (!choice) {
-            const rest = possiblePos.filter(p => p.placeable !== maxPlaceable);
-            rest.sort((a, b) => b.placeable - a.placeable || a.x - b.x || a.y - b.y);
-            let tierCount = null;
-            let bucket = [];
-            const spec = roomAccessSpec(room);
-            const flush = () => {
-                if (choice || !bucket.length) return;
-                const rankedBucket = rankDefensibleHubs(room, bucket, bunkerTemplate, sources);
-                choice = firstAccessibleHub(room, rankedBucket, bunkerTemplate, spec);
-            };
-            for (let i = 0; i < rest.length && !choice; i++) {
-                if (tierCount != null && rest[i].placeable !== tierCount) {
-                    flush();
-                    bucket = [];
-                }
-                tierCount = rest[i].placeable;
-                bucket.push(rest[i]);
-            }
-            flush();
-        }
+        const choice = firstAccessibleHub(room, ranked, bunkerTemplate, roomAccessSpec(room));
         if (!choice) {
             if (typeof log !== 'undefined' && log.a) {
                 log.a(room.name + ' bunker stamps seal a source, mineral, upgrade spot, or exit — trying dynamic.');

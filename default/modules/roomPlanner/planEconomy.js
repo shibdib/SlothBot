@@ -925,21 +925,38 @@ function buildSourceLink(room, source) {
         return {ok: false, reason: 'site', busy: true};
     }
 
-    // Walk steps, not Chebyshev: a source 6 tiles across walls is still a shuttle slog.
-    if (room.hub) {
-        const walk = pathLengthToHub(sourceContainer.pos, room.hub);
-        if (walk <= 8) {
-            return {ok: false, reason: 'near-hub'};
+    // A source link has to sit within range 2 of the source. Skipping a short
+    // walk left the source with no link at all.
+    const around = [];
+    const seen = new Set();
+    const pushAround = (pos) => {
+        if (!pos || pos.x == null) return;
+        const key = pos.x + ',' + pos.y;
+        if (seen.has(key)) return;
+        if (pos.getRangeTo && pos.getRangeTo(source) > 2) return;
+        seen.add(key);
+        around.push(pos);
+    };
+    const nearContainer = adjacentPositions(sourceContainer.pos);
+    for (let i = 0; i < nearContainer.length; i++) pushAround(nearContainer[i]);
+    const origin = source.pos || source;
+    for (let dy = -2; dy <= 2; dy++) {
+        for (let dx = -2; dx <= 2; dx++) {
+            if (!dx && !dy) continue;
+            if (Math.max(Math.abs(dx), Math.abs(dy)) > 2) continue;
+            const x = origin.x + dx;
+            const y = origin.y + dy;
+            if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+            pushAround(new RoomPosition(x, y, room.name));
         }
     }
-
-    const around = adjacentPositions(sourceContainer.pos);
     const scored = [];
     for (let i = 0; i < around.length; i++) {
         const position = around[i];
         if (linkTileBlocked(position)) continue;
         if (!shared && room.controller && position.isNearTo(room.controller)) continue;
         let score = position.countOpenTerrainAround ? (position.countOpenTerrainAround(true, true) || 0) : 0;
+        if (sourceContainer && position.isNearTo(sourceContainer)) score += 50;
         if (shared && isControllerLinkPos(position, room)) {
             score += 100 + scoreControllerLinkCandidate(position, room, sourceContainer);
         } else if (linkTileOnRoadNet(position, room)) {

@@ -427,10 +427,32 @@ function getExtensionClearanceViolation(room, pos, excluded, options) {
     return getAnchorClearanceViolation(room, pos);
 }
 
+function fastfillPlannedExtension(room, x, y) {
+    if (!room || roomLayoutMode(room) !== 'fastfill') return false;
+    const hub = resolveHubXY(room);
+    if (!hub) return false;
+    const key = tileKey(x, y);
+    if (room._ffExtTick === Game.time && room._ffExtHub === (hub.x + ',' + hub.y) && room._ffExtKeys) {
+        return room._ffExtKeys.has(key);
+    }
+    const keys = new Set();
+    try {
+        const tiles = require('planTemplates').fastfillExtensionTiles(hub.x, hub.y);
+        for (let i = 0; i < tiles.length; i++) keys.add(tileKey(tiles[i].x, tiles[i].y));
+    } catch (e) { /* template optional */
+    }
+    room._ffExtKeys = keys;
+    room._ffExtHub = hub.x + ',' + hub.y;
+    room._ffExtTick = Game.time;
+    return keys.has(key);
+}
+
 function classifyExtensionTile(room, pos, excluded, options) {
     if (pos.checkForWall()) return 'wall';
-    // Harvest, upgrade, and exit paths are reserved before any extension.
-    if (reservedAccessKeys(room).has(tileKey(pos.x, pos.y))) return 'protected';
+    // The fastfill extension list is the plan. A reserved walk must go around
+    // it, not veto the tiles the stamp is supposed to build.
+    if (reservedAccessKeys(room).has(tileKey(pos.x, pos.y))
+        && !fastfillPlannedExtension(room, pos.x, pos.y)) return 'protected';
     // ignoreWall + ignoreCreep — creeps must not block construction planning.
     if (pos.checkForImpassible(true, true)) return 'impassible';
     if (pos.checkForConstructionSites()) return 'site';
@@ -554,7 +576,13 @@ function isUsableSpecialTile(room, x, y, hub, excluded) {
     if (excluded.has(`${x},${y}`)) return false;
     if (!isHubRelativeExtensionParity(hub, x, y)) return false;
     const pos = new RoomPosition(x, y, room.name);
-    if (pos.checkForWall && pos.checkForWall()) return false;
+    let terrainWall = false;
+    try {
+        terrainWall = Game.map.getRoomTerrain(room.name).get(x, y) === TERRAIN_MASK_WALL;
+    } catch (e) {
+        terrainWall = !!(pos.checkForWall && pos.checkForWall());
+    }
+    if (terrainWall || (pos.checkForWall && pos.checkForWall())) return false;
     if (isWithinExitClearance(pos)) return false;
     if (isWithinAnchorClearance(room, pos)) return false;
     const structs = pos.lookFor(LOOK_STRUCTURES) || [];

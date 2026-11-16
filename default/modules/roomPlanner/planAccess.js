@@ -77,10 +77,43 @@ function canStep(blocked, x, y, dx, dy) {
  * 8-connected flood. Seeds on blocked tiles are skipped.
  * @returns {{dist: Object, parent: Object}}
  */
-function floodMeta(seeds, blocked) {
+function goalIndex(groups) {
+    const goal = Object.create(null);
+    if (!groups) return goal;
+    for (let g = 0; g < groups.length; g++) {
+        const tiles = groups[g].tiles || [];
+        for (let t = 0; t < tiles.length; t++) {
+            const k = tiles[t].key;
+            if (!goal[k]) goal[k] = [];
+            goal[k].push(g);
+        }
+    }
+    return goal;
+}
+
+/**
+ * 8-connected flood. Seeds on blocked tiles are skipped.
+ * When `groups` is set, stop once every group has been touched: the first
+ * hit is the closest tile, and the rest of the room is not walked.
+ * @returns {{dist: Object, parent: Object, first: Array|null}}
+ */
+function floodMeta(seeds, blocked, groups) {
     const dist = Object.create(null);
     const parent = Object.create(null);
+    const goal = goalIndex(groups);
+    const first = groups ? new Array(groups.length) : null;
+    let left = groups ? groups.length : 0;
     const q = [];
+    const note = (k, x, y) => {
+        if (!left || !goal[k]) return;
+        const gs = goal[k];
+        for (let i = 0; i < gs.length; i++) {
+            const g = gs[i];
+            if (first[g]) continue;
+            first[g] = {x, y, key: k};
+            left--;
+        }
+    };
     for (let i = 0; i < seeds.length; i++) {
         const s = seeds[i];
         if (!s || blockedAt(blocked, s.x, s.y)) continue;
@@ -88,10 +121,11 @@ function floodMeta(seeds, blocked) {
         if (dist[k] != null) continue;
         dist[k] = 0;
         parent[k] = '';
+        note(k, s.x, s.y);
         q.push(s.x, s.y);
     }
     let qi = 0;
-    while (qi < q.length) {
+    while (qi < q.length && left > 0) {
         const x = q[qi++];
         const y = q[qi++];
         const k = keyOf(x, y);
@@ -106,10 +140,36 @@ function floodMeta(seeds, blocked) {
             if (dist[nk] != null) continue;
             dist[nk] = d + 1;
             parent[nk] = k;
+            note(nk, nx, ny);
             q.push(nx, ny);
+            if (left === 0) break;
         }
     }
-    return {dist, parent};
+    // No groups: walk the whole component (callers that need every distance).
+    if (!groups) {
+        while (qi < q.length) {
+            const x = q[qi++];
+            const y = q[qi++];
+            const d = dist[keyOf(x, y)];
+            for (let i = 0; i < OCT.length; i++) {
+                const dx = OCT[i][0];
+                const dy = OCT[i][1];
+                if (!canStep(blocked, x, y, dx, dy)) continue;
+                const nx = x + dx;
+                const ny = y + dy;
+                const nk = keyOf(nx, ny);
+                if (dist[nk] != null) continue;
+                dist[nk] = d + 1;
+                parent[nk] = kWait(parent, x, y);
+                q.push(nx, ny);
+            }
+        }
+    }
+    return {dist, parent, first};
+}
+
+function kWait(parent, x, y) {
+    return keyOf(x, y);
 }
 
 function hubSeeds(hub) {
@@ -371,15 +431,21 @@ function spawnsCanLeave(terrain, hub, template, obstacles, spec) {
         }
     }
     if (!seeds.length) return false;
-    const meta = floodMeta(seeds, blocked);
-    const keys = Object.keys(meta.dist);
-    for (let i = 0; i < keys.length; i++) {
-        const comma = keys[i].indexOf(',');
-        const x = +keys[i].slice(0, comma);
-        const y = +keys[i].slice(comma + 1);
-        if (cheby(x, y, hub.x, hub.y) >= SPAWN_LEAVE_CHEBY) return true;
+    const ring = [];
+    const hx = hub.x | 0;
+    const hy = hub.y | 0;
+    for (let dy = -SPAWN_LEAVE_CHEBY; dy <= SPAWN_LEAVE_CHEBY; dy++) {
+        for (let dx = -SPAWN_LEAVE_CHEBY; dx <= SPAWN_LEAVE_CHEBY; dx++) {
+            if (cheby(dx, dy, 0, 0) !== SPAWN_LEAVE_CHEBY) continue;
+            const x = hx + dx;
+            const y = hy + dy;
+            if (blockedAt(blocked, x, y)) continue;
+            ring.push({x, y, key: keyOf(x, y)});
+        }
     }
-    return false;
+    if (!ring.length) return false;
+    const meta = floodMeta(seeds, blocked, [{id: 'egress', tiles: ring}]);
+    return !!(meta.first && meta.first[0]);
 }
 
 /**
@@ -394,18 +460,25 @@ function reservePaths(terrain, hub, obstacles, spec) {
     const empty = {ok: false, failed: ['no-hub'], reserved: new Set(), groups: []};
     if (!terrain || !hub) return empty;
     const openBlocked = wallKeys(terrain, spec);
-    const open = floodMeta(hubSeeds(hub), openBlocked);
-    const groups = accessGroups(terrain, spec).filter(function (g) {
-        if (g.id.indexOf('exit:') !== 0) return true;
-        return groupsHit(open.dist, [g]).length === 0;
-    });
+    const all = accessGroups(terrain, spec);
+    // Stop once every group is touched. Unreached exits stay out of the
+    // requirement; an unreached source still fails the placed flood below.
+    const open = floodMeta(hubSeeds(hub), openBlocked, all);
+    const groups = [];
+    for (let g = 0; g < all.length; g++) {
+        if (all[g].id.indexOf('exit:') === 0 && !(open.first && open.first[g])) continue;
+        groups.push(all[g]);
+    }
     const blocked = blockedSet(terrain, obstacles, spec);
-    const placed = floodMeta(coreSeeds(hub, blocked), blocked);
-    const failed = groupsHit(placed.dist, groups);
+    const placed = floodMeta(coreSeeds(hub, blocked), blocked, groups);
+    const failed = [];
+    for (let g = 0; g < groups.length; g++) {
+        if (!(placed.first && placed.first[g])) failed.push(groups[g].id);
+    }
     const reserved = new Set();
     if (!failed.length) {
         for (let g = 0; g < groups.length; g++) {
-            const tile = closestTile(placed.dist, groups[g].tiles);
+            const tile = placed.first[g];
             if (!tile) continue;
             reserveChain(reserved, placed.parent, blocked, tile.key);
         }
@@ -493,7 +566,10 @@ function towerFillTiles(terrain, options) {
     if (center && center.x != null) {
         const cx = center.x | 0;
         const cy = center.y | 0;
-        for (let r = 0; r <= 48 && chosen.length < want; r++) {
+        // Stay next to the core. A tower in a far pocket ends up inside the
+        // seal with no interior path once the ramparts are up.
+        const maxR = opts.maxRadius != null ? opts.maxRadius : 8;
+        for (let r = 0; r <= maxR && chosen.length < want; r++) {
             for (let dy = -r; dy <= r && chosen.length < want; dy++) {
                 for (let dx = -r; dx <= r && chosen.length < want; dx++) {
                     if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;

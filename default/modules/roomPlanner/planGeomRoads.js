@@ -200,10 +200,69 @@ function collectContainerRoadKeys(room) {
     return keys;
 }
 
+/**
+ * Extension tiles the stamp will build. Roads must not pave them first:
+ * a road site on the tile makes the extension planner skip it, and a fastfill
+ * room then keeps only the first batch.
+ */
+function collectPlannedExtensionKeys(room) {
+    const keys = new Set();
+    const hub = room && room.hub;
+    if (!hub) return keys;
+    let mode = 'bunker';
+    try {
+        mode = roomLayoutMode(room);
+    } catch (e) { /* bunker */
+    }
+    if (mode === 'fastfill') {
+        let tiles = [];
+        try {
+            tiles = require('planTemplates').fastfillExtensionTiles(hub.x, hub.y) || [];
+        } catch (e) { /* ignore */
+        }
+        for (let i = 0; i < tiles.length; i++) keys.add(getPosKey(tiles[i]));
+        return keys;
+    }
+    if (mode === 'dynamic') return keys;
+    const entry = bunkerTemplate.find(s => s.structureType === STRUCTURE_EXTENSION);
+    const pos = (entry && entry.pos) || [];
+    for (let i = 0; i < pos.length; i++) {
+        keys.add(getPosKey({x: hub.x + pos[i].x, y: hub.y + pos[i].y}));
+    }
+    return keys;
+}
+
+/** Hub stand and fastfill seats are where a 0-MOVE creep sits, not a road. */
+function collectStandRoadKeys(room) {
+    const keys = new Set();
+    const hub = room && room.hub;
+    if (!hub) return keys;
+    keys.add(getPosKey(hub));
+    let mode = 'bunker';
+    try {
+        mode = roomLayoutMode(room);
+    } catch (e) { /* bunker */
+    }
+    if (mode !== 'fastfill') return keys;
+    let seats = [];
+    try {
+        seats = require('planTemplates').FASTFILL_SEAT_OFFSETS || [];
+    } catch (e) { /* ignore */
+    }
+    for (let i = 0; i < seats.length; i++) {
+        keys.add(getPosKey({x: hub.x + seats[i].x, y: hub.y + seats[i].y}));
+    }
+    return keys;
+}
+
 function collectAvoidRoadKeys(room) {
     const avoid = collectBlockedRoadKeys(room);
     const containers = collectContainerRoadKeys(room);
     for (const key of containers) avoid.add(key);
+    const planned = collectPlannedExtensionKeys(room);
+    for (const key of planned) avoid.add(key);
+    const stands = collectStandRoadKeys(room);
+    for (const key of stands) avoid.add(key);
     return avoid;
 }
 
@@ -399,7 +458,22 @@ function pathTilesNeedRoads(room, points, target) {
 }
 
 function getRoadOrigin(room) {
-    if (room.hub && !room.hub.checkForWall() && !room.hub.checkForImpassible(true)) return room.hub;
+    // The hub tile is the 0-MOVE filler's stand. Starting the road there puts
+    // that creep on the only through-tile. Leave from an open neighbor.
+    const hub = room.hub;
+    if (hub) {
+        const terrain = Game.map.getRoomTerrain(room.name);
+        const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+        for (let i = 0; i < dirs.length; i++) {
+            const x = hub.x + dirs[i][0];
+            const y = hub.y + dirs[i][1];
+            if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+            if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
+            const pos = new RoomPosition(x, y, room.name);
+            if (pos.checkForImpassible && pos.checkForImpassible(true)) continue;
+            return pos;
+        }
+    }
     if (room.spawns[0]) return room.spawns[0].pos;
     return null;
 }
@@ -799,17 +873,54 @@ function extensionSpurStandTiles(room, x, y, avoid) {
     return goals;
 }
 
+function paintOwnedRoad(room, x, y, network, connector, layout, matrix, avoid) {
+    if (x < 1 || x > 48 || y < 1 || y > 48) return false;
+    const key = getPosKey({x, y});
+    if (avoid.has(key)) return false;
+    const pos = new RoomPosition(x, y, room.name);
+    if (pos.isExit() || tileHasRoadAvoid(pos)) return false;
+    const terrain = Game.map.getRoomTerrain(room.name);
+    if (terrain.get(x, y) === TERRAIN_MASK_WALL) return false;
+    network.add(key);
+    markTileOnMatrix(matrix, key, 'owned');
+    if (!isRoadSatisfied(pos)) markPlannedTile(room.name, 'owned', key);
+    if (!layout.has(key)) connector.add(key);
+    return true;
+}
+
+/**
+ * A one-tile road is a choke: the filler or a hauler standing on it blocks
+ * the source. Where terrain allows, pave one perpendicular neighbor too.
+ */
+function widenRoadStep(room, x, y, px, py, network, connector, layout, matrix, avoid) {
+    let dx = 0;
+    let dy = 0;
+    if (px != null) {
+        dx = x === px ? 0 : (x > px ? 1 : -1);
+        dy = y === py ? 0 : (y > py ? 1 : -1);
+    }
+    const perps = (dx && dy) ? [[dx, 0], [0, dy]] : (dx ? [[0, 1], [0, -1]] : [[1, 0], [-1, 0]]);
+    for (let i = 0; i < perps.length; i++) {
+        if (paintOwnedRoad(room, x + perps[i][0], y + perps[i][1], network, connector, layout, matrix, avoid)) {
+            return;
+        }
+    }
+}
+
 function commitOwnedRoadPath(room, path, network, connector, layout, matrix, avoid) {
+    let prevX = null;
+    let prevY = null;
     for (let i = 0; i < path.length; i++) {
         const step = path[i];
         if ((step.roomName || room.name) !== room.name) continue;
         const key = getPosKey(step);
+        if (avoid.has(key)) continue;
         const pos = new RoomPosition(step.x, step.y, room.name);
-        if (pos.isExit() || avoid.has(key) || tileHasRoadAvoid(pos)) continue;
-        network.add(key);
-        markTileOnMatrix(matrix, key, 'owned');
-        if (!isRoadSatisfied(pos)) markPlannedTile(room.name, 'owned', key);
-        if (!layout.has(key)) connector.add(key);
+        if (pos.isExit() || tileHasRoadAvoid(pos)) continue;
+        paintOwnedRoad(room, step.x, step.y, network, connector, layout, matrix, avoid);
+        widenRoadStep(room, step.x, step.y, prevX, prevY, network, connector, layout, matrix, avoid);
+        prevX = step.x;
+        prevY = step.y;
     }
 }
 
@@ -850,6 +961,13 @@ function buildConnectorTiles(room, layout) {
     const avoid = collectAvoidRoadKeys(room);
     const matrix = ensureRoomMatrix(room.name, 'owned').clone();
     const terrain = Game.map.getRoomTerrain(room.name);
+    // Planned extensions, the hub stand, and filler seats are not roads.
+    // Painting them blocked keeps the first road pass from paving the
+    // fastfill extension tiles before those extensions exist.
+    avoid.forEach(function (key) {
+        const parts = key.split('x');
+        matrix.set(+parts[0], +parts[1], 255);
+    });
 
     for (const key of [...network]) {
         const parts = key.split('x');
