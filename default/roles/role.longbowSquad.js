@@ -5899,6 +5899,7 @@ class RoleLongbowSquad {
         const misc = creep.memory.misc;
         const homeRecovered = squadHealth >= RETREAT_RECOVERY_THRESHOLD && !criticalMember;
         const incoming = this.incomingExceedsSurvival(creep, fullSquad);
+        const damageOverHeal = this.incomingExceedsSurvival(creep, fullSquad, 0);
         const inFire = inDestNow && this.squadInTowerFire(creep, fullSquad);
         let lowest = 1;
         for (let i = 0; i < fullSquad.length; i++) {
@@ -5911,8 +5912,25 @@ class RoleLongbowSquad {
         // fully healed squad that can tank the current dump re-engages too.
         // Range alone used to keep intent=pullback after the hits had recovered.
         const healed = lowest >= RETREAT_RECOVERY_THRESHOLD && !criticalMember;
-        const pullRecovered = (!inFire && lowest >= 0.45)
-            || (healed && this.canTankLiveTowers(creep));
+        const canTank = this.canTankLiveTowers(creep);
+        const pullRecovered = (!inFire && lowest >= 0.45) || (healed && canTank);
+        let towerDist = 99;
+        const towers = this.hostileTowersIn(creep.room);
+        for (let i = 0; i < fullSquad.length; i++) {
+            const pos = fullSquad[i] && fullSquad[i].pos;
+            if (!pos || pos.roomName !== creep.room.name) continue;
+            for (let t = 0; t < towers.length; t++) {
+                const tp = towers[t] && towers[t].pos;
+                if (!tp) continue;
+                const dx = pos.x > tp.x ? pos.x - tp.x : tp.x - pos.x;
+                const dy = pos.y > tp.y ? pos.y - tp.y : tp.y - pos.y;
+                const range = dx > dy ? dx : dy;
+                if (range < towerDist) towerDist = range;
+            }
+        }
+        // The step-away has to actually happen. Healed or able-to-tank does
+        // not cancel the pullback on the tick it starts.
+        const pulled = misc.intent === 'pullback' && misc.pullFrom != null && towerDist >= misc.pullFrom + 3;
         // Sat on the park (position unchanged) and a critical body is still
         // falling. Walking out of tower focus is not this. That used to flip
         // intent after the exit step was already chosen.
@@ -5925,7 +5943,6 @@ class RoleLongbowSquad {
         // After a pullback clears, stay engaged. Tower focus on the way back
         // in must not pull them out again the next tick.
         const REENGAGE_TICKS = 8;
-        if (misc.intent === 'pullback' && pullRecovered) misc.reengageUntil = Game.time + REENGAGE_TICKS;
         const committed = misc.reengageUntil && Game.time < misc.reengageUntil && lowest >= RETREAT_CRITICAL_PER_CREEP;
         let latch = true;
         if (misc.intent === 'retreat' || creep.memory.retreating || misc.siegeLeave) {
@@ -5941,6 +5958,10 @@ class RoleLongbowSquad {
             inDest: inDestNow,
             hurt: !!(criticalMember || squadHealth < 0.45 || (squadHealth < 0.7 && trend < -0.05) || incoming),
             recovered: pullRecovered,
+            healed: healed,
+            canTank: canTank,
+            pulled: pulled,
+            damageOverHeal: damageOverHeal,
             // Already inside the combat room is not a reason to pull back again
             // once a body is on the exit or outside. That latch was s5 t8.
             kite: !!(inDestNow && inFire && !committed && !leaving),
@@ -5950,6 +5971,12 @@ class RoleLongbowSquad {
             latch: latch,
         });
         if (!next && misc.intent === 'retreat') misc.retreatOut = undefined;
+        if (misc.intent === 'pullback' && !next) misc.reengageUntil = Game.time + REENGAGE_TICKS;
+        if (next === 'pullback') {
+            if (misc.pullFrom == null) misc.pullFrom = towerDist;
+        } else {
+            misc.pullFrom = undefined;
+        }
         this.writeSquadIntent(creep, next);
         return !!next;
     }
@@ -6269,9 +6296,10 @@ class RoleLongbowSquad {
     // True when tower damage plus hostile creep damage, after boosted TOUGH
     // overflow, is more than the heal that can reach the focused body.
     // A 10% margin (squadSurvivesIncoming) retreats before the heal merely ties.
-    incomingExceedsSurvival(creep, members) {
+    incomingExceedsSurvival(creep, members, margin) {
         const squad = members && members.length ? members : [creep];
-        if (creep._surviveTick === Game.time && creep._surviveN === squad.length) return creep._survive;
+        const surviveKey = squad.length + ':' + (margin == null ? 'd' : margin);
+        if (creep._surviveTick === Game.time && creep._surviveKey === surviveKey) return creep._survive;
         const present = [];
         for (let i = 0; i < squad.length; i++) if (squad[i]) present.push(squad[i]);
         const modeled = this.modeledTowers(creep, present);
@@ -6303,9 +6331,9 @@ class RoleLongbowSquad {
             }
             entries.push({body: bodies[i].body, raw: raws[i], heal});
         }
-        const exceeds = !squadSurvivesIncoming(entries);
+        const exceeds = !squadSurvivesIncoming(entries, margin);
         creep._surviveTick = Game.time;
-        creep._surviveN = squad.length;
+        creep._surviveKey = surviveKey;
         creep._survive = exceeds;
         return exceeds;
     }

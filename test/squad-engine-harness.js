@@ -1668,7 +1668,23 @@ function testInRoomPullback() {
     assert(engine.chooseIntent({
         intent: 'pullback', retreating: true, hurt: true, kite: false, pinned: false, recovered: false,
     }) === 'pullback', 'incoming cannot turn a pullback into a retreat');
-    assert(engine.chooseIntent({intent: 'pullback', recovered: true}) === '', 'a healed pullback re-engages');
+    assert(engine.chooseIntent({intent: 'pullback', recovered: true, pulled: true}) === '', 'a healed pullback re-engages');
+    assert(engine.chooseIntent({inDest: true, damageOverHeal: true}) === 'pullback',
+        'damage above heal leaves engage for pullback');
+    assert(engine.chooseIntent({intent: 'pullback', healed: true, canTank: true, pulled: false}) === 'pullback',
+        'pullback keeps its step until the square has moved away');
+    assert(engine.chooseIntent({intent: 'pullback', healed: false, canTank: false, pulled: true}) === 'pullback',
+        'a pullback holds while the squad is still healing');
+    assert(engine.chooseIntent({intent: 'pullback', healed: true, pulled: true}) === '',
+        '80% hits re-engages');
+    assert(engine.chooseIntent({intent: 'pullback', canTank: true, pulled: true}) === '',
+        'a squad that can tank the dump re-engages');
+    assert(engine.chooseIntent({intent: 'pullback', healed: true, pulled: true, holdEngage: true, inDest: true, damageOverHeal: true}) === '',
+        'a cleared pullback does not re-enter on the same facts');
+    assert(engine.chooseIntent({holdEngage: true, inDest: true, damageOverHeal: true}) === '',
+        're-engage wins over a fresh damage check');
+    assert(engine.chooseIntent({intent: 'retreat', inDest: true, latch: true, kite: true, damageOverHeal: true}) === 'retreat',
+        'a committed retreat wins over slip and engage');
     assert(engine.chooseIntent({intent: 'pullback', pinned: true, recovered: false}) === 'pullback', 'outside tower focus stays a pullback');
     assert(engine.chooseIntent({intent: 'pullback', lethal: true, recovered: false}) === 'retreat', 'a park that is still killing them is a retreat');
     assert(engine.chooseIntent({intent: 'retreat', kite: true, latch: true}) === 'retreat', 'a retreat does not become a pullback');
@@ -2338,6 +2354,57 @@ function testRunLayouts() {
     assert(squared && !returned, 'an unformed retreat lands all four and squares without bouncing, ' + backers.map(function (c) {
         return c.pos.roomName + ':' + c.pos.x + ',' + c.pos.y;
     }).join(' '));
+
+    boot(function (x, y) {
+        if (y === 49 && (x < 24 || x > 26)) return 1;
+        if (x >= 28 && x <= 30 && (y === 47 || y === 48)) return 1;
+        return 0;
+    });
+    const seed4 = [
+        make({name: 'A0', x: 24, y: 44, room: 'W0N2', leader: true, dest: 'W0N2', colony: 'W0N1', misc: {stagingRoom: 'W0N1'}}),
+        make({name: 'A1', x: 25, y: 44, room: 'W0N2', dest: 'W0N2'}),
+        make({name: 'A2', x: 24, y: 45, room: 'W0N2', dest: 'W0N2'}),
+        make({name: 'A3', x: 26, y: 46, room: 'W0N2', dest: 'W0N2'}),
+    ];
+    const seed4Role = {
+        creep: seed4[0], squadForWave: function () { return seed4; }, isSquadCommitted: function () { return true; },
+        hostileTowersIn: function () { return [{pos: {x: 25, y: 20}}, {pos: {x: 26, y: 20}}, {pos: {x: 24, y: 20}}]; },
+        adjustedThreats: function () { return []; },
+    };
+    let eastSlip = 0;
+    let south = 0;
+    let retreated = false;
+    for (let t = 0; t < 10; t++) {
+        runTick(seed4Role, seed4);
+        const phase = seed4[0].memory.sq && seed4[0].memory.sq.phase;
+        if (phase === 'retreat' || phase === 'exit-cross' || seed4[0].memory.retreating) retreated = true;
+        const dir = seed4[0]._dir || 0;
+        if (dir === 3) eastSlip++;
+        if (dir === 4 || dir === 5 || dir === 6) south++;
+    }
+    const seed4Home = seed4.every(function (c) { return c.pos.roomName === 'W0N1'; });
+    assert(retreated && seed4Home && south > 0 && eastSlip <= 1,
+        'seed 4 retreats through the south door instead of slipping east, east ' + eastSlip + ' south ' + south + ' ' + seed4.map(function (c) {
+            return c.pos.roomName + ':' + c.pos.x + ',' + c.pos.y;
+        }).join(' '));
+
+    boot(function () { return 0; });
+    const backIn = [
+        make({name: 'H0', x: 24, y: 40, room: 'W0N2', leader: true, dest: 'W0N2', colony: 'W0N1', misc: {stagingRoom: 'W0N1', reengageUntil: 20}}),
+        make({name: 'H1', x: 25, y: 40, room: 'W0N2', dest: 'W0N2'}),
+        make({name: 'H2', x: 24, y: 41, room: 'W0N2', dest: 'W0N2'}),
+        make({name: 'H3', x: 25, y: 41, room: 'W0N2', dest: 'W0N2'}),
+    ];
+    global.Game.time = 10;
+    const backRole = {
+        creep: backIn[0], squadForWave: function () { return backIn; }, isSquadCommitted: function () { return true; },
+        hostileTowersIn: function () { return [{pos: {x: 24, y: 10}}, {pos: {x: 25, y: 10}}]; },
+        adjustedThreats: function () { return []; },
+    };
+    runTick(backRole, backIn);
+    const backDir = backIn[0]._dir || 0;
+    assert(backDir === 1 || backDir === 2 || backDir === 8,
+        'a healed pullback steps back toward the towers, dir ' + backDir);
 }
 
 testExitRoute();

@@ -495,6 +495,27 @@ function forbidExitHold(intents, members, leaveDir) {
     return intents;
 }
 
+// The home-door band: someone is within 4 of the staging exit, and the
+// closest body is already off the exit row. A square still crossing in
+// (depth 0-2) is not this. Slip along that band is a retreat, not engage.
+function doorBand(members, exit) {
+    if (!exit || !members) return false;
+    let near = false;
+    let minDepth = 99;
+    for (let i = 0; i < members.length; i++) {
+        const m = members[i];
+        if (!m) continue;
+        let dist = 99;
+        if (exit.dir === 1) dist = m.y;
+        else if (exit.dir === 5) dist = 49 - m.y;
+        else if (exit.dir === 3) dist = 49 - m.x;
+        else if (exit.dir === 7) dist = m.x;
+        if (dist <= 4) near = true;
+        if (dist < minDepth) minDepth = dist;
+    }
+    return near && minDepth >= 3 && minDepth <= 6;
+}
+
 function nearGoalEdge(members, hop) {
     if (!hop || !members) return false;
     for (let i = 0; i < members.length; i++) {
@@ -4088,11 +4109,11 @@ function run(role) {
     const misc = mem.misc || {};
     const committed = role.isSquadCommitted ? !!role.isSquadCommitted(creep) : !!misc.sealed;
     // misc.intent is the only order. Older saves still use retreating / pullback.
-    const intent = misc.intent === 'retreat' || misc.intent === 'pullback' ? misc.intent : '';
+    let intent = misc.intent === 'retreat' || misc.intent === 'pullback' ? misc.intent : '';
     // The issue loop binds its own `intent` to the per-body step. Keep the
     // squad order under a name that binding cannot hide.
-    const order = intent;
-    const retreating = intent ? intent === 'retreat' : !!mem.retreating;
+    let order = intent;
+    let retreating = intent ? intent === 'retreat' : !!mem.retreating;
     const dest = mem.destination;
     const inDest = !!(dest && creep.pos && creep.pos.roomName === dest);
     let latch = false;
@@ -4163,6 +4184,16 @@ function run(role) {
     }
     // Pullback is a damage hold with the combat room still the goal.
     // A retreat order (retreating / siegeLeave) keeps the staging exit.
+    const reengaging = !!(misc.reengageUntil && now < misc.reengageUntil) && !retreating;
+    if (reengaging && towers.length) {
+        let tx = 0;
+        let ty = 0;
+        for (let i = 0; i < towers.length; i++) {
+            tx += towers[i].x;
+            ty += towers[i].y;
+        }
+        goal = {x: Math.round(tx / towers.length), y: Math.round(ty / towers.length), range: 3};
+    }
     const explicitPull = intent === 'pullback' && inDest;
     const legacyPull = !intent && !!(misc.pullback) && inDest && !misc.siegeLeave && !mem.retreating;
     const pullback = (explicitPull || legacyPull) ? {towers: towers, threats: threats, critical: critical} : null;
@@ -4172,7 +4203,7 @@ function run(role) {
             fatigue: m.fatigue, weapon: m.weapon, movePower: m.movePower, weight: m.weight,
         };
     });
-    const decided = plan({
+    let decided = plan({
         members: plain,
         time: now,
         sq: mem.sq || {},
@@ -4200,6 +4231,42 @@ function run(role) {
             decided.sq.why = 'pullback';
             decided.sq.cross = undefined;
         }
+    }
+    // Beside the home door, engage plus a no-gain slip walks the square
+    // along the wall and the south step never commits. Retreat is its own
+    // phase from here until the door or home, and the slip does not run.
+    const homeName = misc.stagingRoom || colony;
+    const homeExit = creep.pos && homeName && homeName !== creep.pos.roomName
+        ? exitToward(creep.pos.roomName, homeName) : null;
+    if (inDest && order !== 'pullback' && !reengaging && !retreating && homeExit
+        && decided.phase === 'engage' && doorBand(plain, homeExit)) {
+        retreating = true;
+        intent = 'retreat';
+        order = 'retreat';
+        latch = true;
+        mem.retreating = true;
+        if (!mem.misc) mem.misc = {};
+        mem.misc.intent = 'retreat';
+        goalRoom = homeName || goalRoom;
+        decided = plan({
+            members: plain,
+            time: now,
+            sq: mem.sq || {},
+            committed: committed,
+            retreating: true,
+            latch: true,
+            dest: dest,
+            goalRoom: goalRoom,
+            safeRoom: goalRoom,
+            goal: null,
+            costAt: costAt,
+            costAtFar: costAtFar,
+            costAtFrom: costAtFrom,
+            facing: mem.squadOrientation || 0,
+            choke: mem.sq && mem.sq.shape === 'file',
+            intent: 'retreat',
+            pullback: null,
+        });
     }
 
     if (decided.changed) {
@@ -4278,7 +4345,7 @@ function run(role) {
             const leaving = order === 'retreat' || order === 'pullback' || retreating
                 || decided.phase === 'retreat' || decided.phase === 'exit-cross'
                 || !!(decided.hop);
-            if (any && !(fallback && leaving)) {
+            if (any && !(fallback && (leaving || reengaging))) {
                 for (let i = 0; i < moved.length; i++) decided.intents[moved[i]] = defense.intents[moved[i]];
                 if (defense.orientation != null) mem.squadOrientation = defense.orientation;
             }
@@ -4443,16 +4510,19 @@ function chooseIntent(state) {
         return s.latch === false ? '' : 'retreat';
     }
     if (s.intent === 'pullback') {
-        if (s.recovered) return '';
-        // Only after the square has sat on the park. Switching earlier left
-        // intent as pullback while the exit step was already queued.
+        // Keep walking away until the square has actually stepped out.
+        // Then hold only while it is still healing. 80% or a dump it can
+        // tank is the step back toward the towers. A lethal park leaves.
         if (s.lethal) return 'retreat';
+        if (s.pulled && (s.healed || s.canTank || s.recovered)) return '';
         return 'pullback';
     }
-    if (!s.hurt) return '';
-    // Re-engage window: tower focus coming back is not a new pullback, and
-    // it is not a home retreat, until someone is critical again.
+    // The re-engage window is a movement back in. A new damage check must
+    // not cancel it on the next tick.
     if (s.holdEngage && s.inDest && !s.critical) return '';
+    // Predicted tower damage above the heal that can reach the body.
+    if (s.inDest && s.damageOverHeal) return 'pullback';
+    if (!s.hurt) return '';
     if (s.inDest && s.kite) return 'pullback';
     return 'retreat';
 }
