@@ -37,6 +37,13 @@ class RoleRemoteHauler {
     }
 
     performRoleActions() {
+        // A leftover from an earlier yield is not this tick's block.
+        if (this.memory.moveBlocked != null && this.memory.moveBlocked !== Game.time) {
+            delete this.memory.moveBlocked;
+        }
+        if (this.memory.borderCountDown != null && !this.creep.pos.isExit()) {
+            this.memory.borderCountDown = undefined;
+        }
         const t0 = Game.cpu.getUsed();
         let tag;
         if (this.combatFlee()) tag = 'rh.fl';
@@ -605,13 +612,17 @@ function shouldDeliver(creep) {
     if (!used) return false;
     if (used > (creep.store[RESOURCE_ENERGY] || 0)) return true;
     if (creep.isFull) return true;
+    const cap = (creep.store.getCapacity && creep.store.getCapacity()) || 0;
+    // isFull is 98%. A body a few units under that still leaves.
+    if (cap > 0 && used >= cap * 0.9) return true;
     const remoteRoom = creep.memory.other && creep.memory.other.remoteRoom;
     // Off dest (including SK flee): any cargo goes home. Do not scoop in the hallway.
     if (!remoteRoom || creep.room.name !== remoteRoom) return true;
     if (ttlTooLowToWait(creep)) return true;
     // Just entered / still walking to the pad: finish the approach before
-    // dumping a trickle home from the portal.
-    if (!nearAssignment(creep)) return false;
+    // dumping a trickle home from the portal. Nothing worth taking is not
+    // a reason to keep walking.
+    if (!nearAssignment(creep) && energyWaitingAtAssignment(creep)) return false;
     // Source empty / no pile: don't sit a regen cycle on a half load.
     return used >= CARRY_CAPACITY && !energyWaitingAtAssignment(creep);
 }
@@ -721,15 +732,21 @@ function pickupPosFor(other, remoteRoom) {
 
 function energyWaitingAtAssignment(creep) {
     const other = creep.memory.other || {};
+    // One carry part. A scrap, or energy still in a miner out of reach,
+    // is not a reason to stay.
+    const worth = CARRY_CAPACITY || 50;
     const container = Game.getObjectById(creep.memory.containerID);
-    if (container && container.store && container.store[RESOURCE_ENERGY] > 0) return true;
-    if (container && energyPileAt(container.pos, creep.room, 1)) return true;
+    if (container && container.store && container.store[RESOURCE_ENERGY] >= worth) return true;
+    const onPad = container && energyPileAt(container.pos, creep.room, 1, worth);
+    if (onPad) return true;
     const harvester = Game.getObjectById(other.harvester);
-    if (harvester && harvester.store && harvester.store[RESOURCE_ENERGY] > 0) return true;
+    if (harvester && harvester.store && harvester.store[RESOURCE_ENERGY] >= worth
+        && harvester.pos && harvester.pos.roomName === creep.room.name
+        && creep.pos.getRangeTo(harvester) <= 3) return true;
     const anchor = (container && container.pos)
         || (other.pickupX != null ? {x: other.pickupX, y: other.pickupY, roomName: creep.room.name} : null)
         || (harvester && harvester.pos);
-    if (anchor && energyPileAt(anchor, creep.room, 3)) return true;
+    if (anchor && energyPileAt(anchor, creep.room, 3, worth)) return true;
     return false;
 }
 
@@ -749,8 +766,9 @@ function pileAtAssignment(creep, other, harvester) {
 }
 
 /** Pad overflow in SK rooms is filtered out of room.droppedEnergy. */
-function energyPileAt(pos, room, range) {
+function energyPileAt(pos, room, range, minAmount) {
     if (!pos || !room) return null;
+    const need = minAmount || 1;
     const roomName = pos.roomName || room.name;
     if (roomName !== room.name) return null;
     const x = pos.x;
@@ -770,7 +788,7 @@ function energyPileAt(pos, room, range) {
             if (!stuff || !stuff.length) continue;
             for (let i = 0; i < stuff.length; i++) {
                 const r = stuff[i];
-                if (r.resourceType !== RESOURCE_ENERGY || !(r.amount > 0)) continue;
+                if (r.resourceType !== RESOURCE_ENERGY || !(r.amount >= need)) continue;
                 best = r;
                 bestR = d;
                 break;

@@ -525,7 +525,13 @@ function normalizePos(destination) {
     return destination;
 }
 
-const reverseDirection = dir => (9 - parseInt(dir, 10)) % 8 + 1;
+// Opposite of a Screeps direction (1..8). (9 - dir) % 8 + 1 leaves TOP and
+// BOTTOM unchanged, so a fixed haul home kept walking outbound.
+const reverseDirection = dir => {
+    const n = parseInt(dir, 10);
+    if (!(n >= 1 && n <= 8)) return 0;
+    return ((n + 3) % 8) + 1;
+};
 
 const getPathKey = (from, to, weight) => `${from.x},${from.y},${from.roomName}_${to.x},${to.y},${to.roomName}_${weight}`;
 

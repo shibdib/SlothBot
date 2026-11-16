@@ -272,6 +272,10 @@ const {
 
 function shibMove(creep, heading, options = {}, pathOnly = false) {
     // Same-tick yield/bump: last move() wins in Screeps — do not let role pathing overwrite it.
+    // A stamp from an earlier tick is not a hold.
+    if (!pathOnly && creep.memory && creep.memory.moveBlocked != null && creep.memory.moveBlocked !== Game.time) {
+        delete creep.memory.moveBlocked;
+    }
     if (!pathOnly && creep.memory?.moveBlocked === Game.time) {
         return true;
     }
