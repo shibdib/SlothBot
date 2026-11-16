@@ -356,7 +356,9 @@ function hubSearchAnchors(room, sources) {
 
 function coreTileTerrainOk(anchors, x, y) {
     if (x < 1 || x > 48 || y < 1 || y > 48) return false;
-    if (anchors.terrain.get(x, y) === TERRAIN_MASK_WALL) return false;
+    const tile = anchors.terrain.get(x, y) | 0;
+    const wallBit = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
+    if ((tile & wallBit) !== 0) return false;
     if (anchors.ctrl && xyCheby(x, y, anchors.ctrl) <= 1) return false;
     const minerals = anchors.minerals;
     for (let i = 0; i < minerals.length; i++) {
@@ -788,7 +790,9 @@ function pickDefensibleHub(room, candidates, template, sources) {
  */
 // A full-room flood per candidate blows the 500ms tick. The defense rank
 // already ordered these; a handful is enough before falling through.
-const ACCESS_CHECK_LIMIT = 4;
+// One candidate. The open-terrain map is shared; a second hub would still
+// need its own obstacle flood, which is what blew the first tick.
+const ACCESS_CHECK_LIMIT = 1;
 
 function firstAccessibleHub(room, ranked, template, spec) {
     if (!ranked || !ranked.length) return null;

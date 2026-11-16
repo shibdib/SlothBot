@@ -38,17 +38,97 @@ function isPassableStructure(structureType) {
         || structureType === STRUCTURE_CONTAINER;
 }
 
-function wallKeys(terrain, spec) {
-    if (spec && spec.walls) return spec.walls;
+const terrainCache = new WeakMap();
+const planCache = new WeakMap();
+
+/**
+ * One label of every walkable component. Reused for every hub candidate and
+ * every later tick in this process: open-terrain reachability is "same
+ * component", not a fresh flood.
+ */
+function terrainAccess(terrain) {
+    if (!terrain) return {walls: new Set(), comp: null};
+    const hit = terrainCache.get(terrain);
+    if (hit) return hit;
+    const comp = new Int16Array(2500);
+    for (let i = 0; i < 2500; i++) comp[i] = -1;
     const walls = new Set();
-    if (!terrain) return walls;
     for (let y = 0; y < 50; y++) {
         for (let x = 0; x < 50; x++) {
-            if (terrain.get(x, y) === TERRAIN_MASK_WALL) walls.add(keyOf(x, y));
+            if (isTerrainWall(terrain, x, y)) walls.add(keyOf(x, y));
         }
     }
+    let nextId = 0;
+    for (let y = 0; y < 50; y++) {
+        for (let x = 0; x < 50; x++) {
+            const idx = y * 50 + x;
+            if (walls.has(keyOf(x, y))) continue;
+            if (comp[idx] !== -1) continue;
+            const id = nextId++;
+            const q = [x, y];
+            comp[idx] = id;
+            let qi = 0;
+            while (qi < q.length) {
+                const cx = q[qi++];
+                const cy = q[qi++];
+                for (let d = 0; d < OCT.length; d++) {
+                    const dx = OCT[d][0];
+                    const dy = OCT[d][1];
+                    if (!canStep(walls, cx, cy, dx, dy)) continue;
+                    const nx = cx + dx;
+                    const ny = cy + dy;
+                    const ni = ny * 50 + nx;
+                    if (comp[ni] !== -1) continue;
+                    comp[ni] = id;
+                    q.push(nx, ny);
+                }
+            }
+        }
+    }
+    const built = {walls, comp};
+    terrainCache.set(terrain, built);
+    return built;
+}
+
+function componentAt(index, x, y) {
+    if (!index || !index.comp || !inBounds(x, y)) return -1;
+    return index.comp[y * 50 + x];
+}
+
+function groupSharesComponent(index, hub, group) {
+    const id = componentAt(index, hub.x, hub.y);
+    if (id < 0) return false;
+    const tiles = group.tiles || [];
+    for (let i = 0; i < tiles.length; i++) {
+        if (componentAt(index, tiles[i].x, tiles[i].y) === id) return true;
+    }
+    return false;
+}
+
+function wallKeys(terrain, spec) {
+    if (spec && spec.walls) return spec.walls;
+    const walls = terrain ? terrainAccess(terrain).walls : new Set();
     if (spec) spec.walls = walls;
     return walls;
+}
+
+function planResultKey(hub, template, spec) {
+    const types = [];
+    const list = template || [];
+    for (let i = 0; i < list.length; i++) {
+        const entry = list[i];
+        const pos = (entry && entry.pos) || [];
+        types.push(entry && entry.structureType);
+        for (let p = 0; p < pos.length; p++) types.push(pos[p].x + ',' + pos[p].y);
+    }
+    const src = [];
+    const sources = (spec && spec.sources) || [];
+    for (let i = 0; i < sources.length; i++) src.push(sources[i].x + ',' + sources[i].y);
+    const mins = (spec && spec.minerals) || [];
+    for (let i = 0; i < mins.length; i++) src.push('m' + mins[i].x + ',' + mins[i].y);
+    const ctrl = spec && spec.controller ? spec.controller.x + ',' + spec.controller.y : '';
+    const exits = spec && spec.exits ? Object.keys(spec.exits).join(',') : '';
+    return (hub.x | 0) + ',' + (hub.y | 0) + '|' + types.join(',') + '|' + src.join(';') + '|' + ctrl + '|' + exits;
 }
 
 function blockedSet(terrain, obstacleKeys, spec) {
@@ -334,6 +414,18 @@ function reserveChain(reserved, parent, blocked, tileKey) {
                 const sideB = x + ',' + py;
                 if (!blocked.has(sideA)) reserved.add(sideA);
                 else if (!blocked.has(sideB)) reserved.add(sideB);
+            } else {
+                // Cardinal step: keep one perpendicular tile so the road can
+                // be two wide. A single-tile road is a choke.
+                const perps = dx ? [[0, 1], [0, -1]] : [[1, 0], [-1, 0]];
+                for (let p = 0; p < perps.length; p++) {
+                    const sx = x + perps[p][0];
+                    const sy = y + perps[p][1];
+                    const side = keyOf(sx, sy);
+                    if (!inBounds(sx, sy) || blocked.has(side)) continue;
+                    reserved.add(side);
+                    break;
+                }
             }
         }
         k = prev;
@@ -459,14 +551,14 @@ function spawnsCanLeave(terrain, hub, template, obstacles, spec) {
 function reservePaths(terrain, hub, obstacles, spec) {
     const empty = {ok: false, failed: ['no-hub'], reserved: new Set(), groups: []};
     if (!terrain || !hub) return empty;
-    const openBlocked = wallKeys(terrain, spec);
+    const index = terrainAccess(terrain);
     const all = accessGroups(terrain, spec);
-    // Stop once every group is touched. Unreached exits stay out of the
-    // requirement; an unreached source still fails the placed flood below.
-    const open = floodMeta(hubSeeds(hub), openBlocked, all);
+    // Open-terrain reachability is the cached component id. Only the obstacle
+    // flood depends on this hub, and that result is cached by cachedAccess.
     const groups = [];
     for (let g = 0; g < all.length; g++) {
-        if (all[g].id.indexOf('exit:') === 0 && !(open.first && open.first[g])) continue;
+        const open = groupSharesComponent(index, hub, all[g]);
+        if (all[g].id.indexOf('exit:') === 0 && !open) continue;
         groups.push(all[g]);
     }
     const blocked = blockedSet(terrain, obstacles, spec);
@@ -490,13 +582,42 @@ function reservePaths(terrain, hub, obstacles, spec) {
  * True when this hub's obstacle footprint keeps every previously reachable
  * source, mineral, upgrade spot, and exit, and spawns can still walk out.
  */
-function stampKeepsAccess(terrain, hub, template, spec) {
-    if (!terrain || !hub) return false;
-    if (hubSitsOnHarvest(hub, spec)) return false;
+/**
+ * Reserve + egress for this hub and stamp. The terrain component map is
+ * shared; the obstacle flood is stored on the terrain so a later extension
+ * pass and any other candidate check do not walk the room again.
+ */
+function cachedAccess(terrain, hub, template, spec) {
+    const empty = {ok: false, failed: ['no-hub'], reserved: new Set(), groups: []};
+    if (!terrain || !hub) return empty;
+    let bucket = planCache.get(terrain);
+    if (!bucket) {
+        bucket = new Map();
+        planCache.set(terrain, bucket);
+    }
+    const key = planResultKey(hub, template, spec);
+    const hit = bucket.get(key);
+    if (hit) return hit;
+    if (hubSitsOnHarvest(hub, spec)) {
+        const blocked = {ok: false, failed: ['harvest'], reserved: new Set(), groups: []};
+        bucket.set(key, blocked);
+        return blocked;
+    }
     const obstacles = obstacleKeys(terrain, hub, template);
     const plan = reservePaths(terrain, hub, obstacles, spec);
-    if (!plan.ok) return false;
-    return spawnsCanLeave(terrain, hub, template, obstacles, spec);
+    const egress = plan.ok && spawnsCanLeave(terrain, hub, template, obstacles, spec);
+    const stored = {
+        ok: !!(plan.ok && egress),
+        failed: plan.ok && !egress ? ['spawn-egress'] : plan.failed,
+        reserved: plan.reserved,
+        groups: plan.groups,
+    };
+    bucket.set(key, stored);
+    return stored;
+}
+
+function stampKeepsAccess(terrain, hub, template, spec) {
+    return cachedAccess(terrain, hub, template, spec).ok;
 }
 
 /**
@@ -591,6 +712,7 @@ module.exports = {
     wallKeys,
     obstacleKeys,
     reservePaths,
+    cachedAccess,
     stampKeepsAccess,
     hubSitsOnHarvest,
     coreSeeds,

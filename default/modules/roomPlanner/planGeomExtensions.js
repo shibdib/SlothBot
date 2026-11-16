@@ -143,8 +143,7 @@ function reservedAccessKeys(room) {
     }
     const spec = roomAccessSpec(room);
     const template = stampForRoom(room);
-    const obstacles = planAccess.obstacleKeys(terrain, hub, template);
-    const plan = planAccess.reservePaths(terrain, hub, obstacles, spec);
+    const plan = planAccess.cachedAccess(terrain, hub, template, spec);
     const reserved = (plan && plan.reserved) || empty;
     room._reservedAccessKeys = reserved;
     room._reservedAccessHub = cacheKey;
@@ -578,7 +577,9 @@ function isUsableSpecialTile(room, x, y, hub, excluded) {
     const pos = new RoomPosition(x, y, room.name);
     let terrainWall = false;
     try {
-        terrainWall = Game.map.getRoomTerrain(room.name).get(x, y) === TERRAIN_MASK_WALL;
+        const mask = Game.map.getRoomTerrain(room.name).get(x, y) | 0;
+        const wallBit = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
+        terrainWall = (mask & wallBit) !== 0;
     } catch (e) {
         terrainWall = !!(pos.checkForWall && pos.checkForWall());
     }
@@ -814,7 +815,7 @@ function extensionTilesForBunker(room) {
     if (legal.length < DYNAMIC_EXTENSION_TARGET) {
         extras = walkableFillTiles(room, hub, excluded, false);
     }
-    const tiles = planAccess.takeTiles(legal, extras, null, DYNAMIC_EXTENSION_TARGET);
+    const tiles = topUpExtensionTiles(room, planAccess.takeTiles(legal, extras, null, DYNAMIC_EXTENSION_TARGET));
     room._bunkerExtTiles = tiles;
     room._bunkerExtHub = cacheKey;
     room._bunkerExtTilesTick = Game.time;
@@ -825,6 +826,17 @@ function extensionTilesForBunker(room) {
  * Buildable tiles in walk order from the hub. `parity` keeps the dynamic
  * checkerboard; bunker fill uses every open tile. Swamp is included.
  */
+/** Bring a short stamp up to 60 from any other buildable tile (plain or swamp). */
+function topUpExtensionTiles(room, tiles) {
+    const have = tiles || [];
+    if (!room || have.length >= DYNAMIC_EXTENSION_TARGET) return have;
+    const hub = resolveHubXY(room);
+    if (!hub) return have;
+    const parity = roomLayoutMode(room) === 'dynamic';
+    const extras = walkableFillTiles(room, hub, buildLayoutExcluded(room), parity);
+    return planAccess.takeTiles(have, extras, null, DYNAMIC_EXTENSION_TARGET);
+}
+
 function walkableFillTiles(room, hub, excluded, parity) {
     const terrain = Game.map.getRoomTerrain(room.name);
     const out = [];
@@ -1958,6 +1970,7 @@ module.exports = {
     roomAccessSpec,
     reservedAccessKeys,
     extensionTilesForBunker,
+    topUpExtensionTiles,
     buildLayoutExcluded,
     getExtensionClearanceViolation,
     classifySourceAccessTile,

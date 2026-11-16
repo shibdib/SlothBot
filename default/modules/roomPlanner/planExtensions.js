@@ -33,6 +33,7 @@ const {
     getExtensionPositions,
     getCorridorPositions,
     extensionTilesForBunker,
+    topUpExtensionTiles,
     countPlaceableBunkerExtensions,
     findExtensionCandidatesNearHub,
     countOwnedOrSites,
@@ -693,7 +694,8 @@ function computeExtensionPlan(room) {
                 return null;
             }
         })();
-        const extensions = hub ? fastfillExtensionTiles(hub.x, hub.y, (x, y) => fastfillTileOpen(room, x, y)) : [];
+        const planned = hub ? fastfillExtensionTiles(hub.x, hub.y, (x, y) => fastfillTileOpen(room, x, y)) : [];
+        const extensions = topUpExtensionTiles(room, planned);
         return {
             mode,
             extensions,

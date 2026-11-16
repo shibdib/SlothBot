@@ -606,8 +606,33 @@ function perimeterCacheValid(room, layout) {
     return room.memory.perimeterSeedFp === protectSeedFingerprint(room, layout);
 }
 
+function labSeedKeySet(room) {
+    const keys = new Set();
+    const lab = resolveLabHubXY(room);
+    if (!lab || !labTemplate) return keys;
+    for (let i = 0; i < labTemplate.length; i++) {
+        keys.add(xyKey(lab.x + labTemplate[i].x, lab.y + labTemplate[i].y));
+    }
+    return keys;
+}
+
 function filterValidSeeds(room, seeds, flood) {
-    return filterSeedsWithFlood(room.hub, seeds, flood);
+    // A lab cluster past the hub cheby cap is still part of the base. Dropping
+    // it here leaves the labs outside the seal (E4N8).
+    const labs = labSeedKeySet(room);
+    const kept = [];
+    const rest = [];
+    const terrain = Game.map.getRoomTerrain(room.name);
+    for (let i = 0; i < seeds.length; i++) {
+        const s = seeds[i];
+        if (!labs.has(xyKey(s.x, s.y))) {
+            rest.push(s);
+            continue;
+        }
+        if (isTerrainWall(terrain, s.x, s.y)) continue;
+        kept.push(s);
+    }
+    return filterSeedsWithFlood(room.hub, rest, flood).concat(kept);
 }
 
 /**
