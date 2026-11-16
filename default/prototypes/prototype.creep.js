@@ -1974,10 +1974,36 @@ function forceOffExit(creep) {
     else creep.move(TOP);
 }
 
+// Memory.borderCountDown survives idle ticks (borderCheck does not run)
+// and a failed step-off. A leftover >= 5 yanks every tick and the role
+// never gets to cross. Count only an unbroken stay on the exit.
+const BORDER_HOLD = Object.create(null);
+
+function liveBorderHold(creep) {
+    const name = creep && creep.name;
+    if (!name) return 1;
+    const row = BORDER_HOLD[name];
+    if (row && row.tick === Game.time - 1) {
+        row.tick = Game.time;
+        row.n += 1;
+        return row.n;
+    }
+    BORDER_HOLD[name] = {tick: Game.time, n: 1};
+    return 1;
+}
+
+function clearBorderHold(creep) {
+    if (creep && creep.name) delete BORDER_HOLD[creep.name];
+}
+
 Creep.prototype.borderCheck = function () {
+    if (this.memory.moveBlocked != null && this.memory.moveBlocked !== Game.time) {
+        delete this.memory.moveBlocked;
+    }
     const {x, y} = this.pos;
     if (x !== 0 && y !== 0 && x !== 49 && y !== 49) {
         this.memory.borderCountDown = undefined;
+        clearBorderHold(this);
         return false;
     }
     this.attackInRange();
@@ -2031,10 +2057,13 @@ Creep.prototype.borderCheck = function () {
         }
     }
 
-    if (this.memory.borderCountDown) this.memory.borderCountDown++; else this.memory.borderCountDown = 1;
-    if (this.memory.borderCountDown < 5 && getShibMove(this)) return false;
+    // Drop a saved countdown. The heap count above is the one that matters.
+    this.memory.borderCountDown = undefined;
+    const hold = liveBorderHold(this);
+    if (hold < 5 && getShibMove(this)) return false;
 
     clearShibMove(this);
+    clearBorderHold(this);
     this.memory.moveBlocked = Game.time;
     forceOffExit(this);
     return true;

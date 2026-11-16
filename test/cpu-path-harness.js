@@ -282,6 +282,14 @@ function testHaul() {
     assert(!global._haulPaths['W1N1|s0'], 'the oldest haul path is dropped');
     assert(global._haulPaths['W1N1|s48'], 'the newest haul path stays');
     assert(global._haulPaths._tried && global._haulPaths._tried.keep, 'the try-gap map is not a path slot');
+
+    global.Game.creeps = {rHu8176: {name: 'rHu8176'}};
+    const row = pathCache.haulFollowRow({name: 'rHu8176'});
+    row.stuck = 2;
+    row.pos = '24.27.E32S16';
+    const keptRow = pathCache.haulFollowRow({name: 'rHu8176'});
+    assert(keptRow === row && keptRow.stuck === 2 && keptRow.pos === '24.27.E32S16',
+        'a blocked haul step is remembered on the next creep wrapper');
 }
 
 function testRepath() {

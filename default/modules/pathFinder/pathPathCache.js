@@ -387,6 +387,24 @@ function findHaulStep(steps, pos, toward) {
     return found;
 }
 
+// Creep objects are rebuilt every tick, so a counter on the creep never
+// reaches HAUL_STUCK and a blocked home step never falls through to PathFinder.
+let haulFollowSweep = -1;
+
+function haulFollowRow(creep) {
+    const heap = haulHeap();
+    const bag = heap._follow || (heap._follow = Object.create(null));
+    if (haulFollowSweep !== Game.time && Game.time % 100 === 0) {
+        haulFollowSweep = Game.time;
+        const live = Game.creeps;
+        if (live) {
+            for (const name in bag) if (!live[name]) delete bag[name];
+        }
+    }
+    const name = creep.name;
+    return bag[name] || (bag[name] = {});
+}
+
 /**
  * Follow the saved storage-to-source path. Returns true when this tick's move
  * was the saved path. Returns false to fall back to hop pathing.
@@ -397,8 +415,9 @@ function tryFixedHaul(creep, toward) {
     const mem = creep.memory;
     const other = mem.other;
     if (mem.role !== 'remoteHauler' || !other || !other.source || !mem.colony || !other.remoteRoom) return false;
+    const follow = haulFollowRow(creep);
     if (creep.fatigue > 0) {
-        creep._haulStuck = 0;
+        follow.stuck = 0;
         return false;
     }
     const key = mem.colony + '|' + other.source;
@@ -428,13 +447,13 @@ function tryFixedHaul(creep, toward) {
     if (toward === 'out' && idx >= entry.steps.length - 1) return false;
     if (toward !== 'out' && idx <= 0) return false;
     const posKey = creep.pos.x + '.' + creep.pos.y + '.' + creep.pos.roomName;
-    if (creep._haulFollow === key && creep._haulPos === posKey) creep._haulStuck = (creep._haulStuck || 0) + 1;
-    else creep._haulStuck = 0;
-    creep._haulFollow = key;
-    creep._haulPos = posKey;
-    if (creep._haulStuck >= HAUL_STUCK) {
+    if (follow.key === key && follow.pos === posKey) follow.stuck = (follow.stuck || 0) + 1;
+    else follow.stuck = 0;
+    follow.key = key;
+    follow.pos = posKey;
+    if (follow.stuck >= HAUL_STUCK) {
         dropHaul(key);
-        creep._haulStuck = 0;
+        follow.stuck = 0;
         return false;
     }
     const dir = toward === 'out' ? entry.steps[idx + 1].dir : reverseDirection(entry.steps[idx].dir);
@@ -453,6 +472,7 @@ module.exports = {
     getPath,
     PATH_CACHE_TTL,
     tryFixedHaul,
+    haulFollowRow,
     haulInvalidReason,
     decodeHaulSteps,
     packHaul,

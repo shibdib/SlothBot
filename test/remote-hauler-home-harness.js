@@ -146,6 +146,14 @@ assert(pathUtils.creepTravelRoom({
     memory: {role: 'hauler', destination: 'W1N1'},
 }) === 'W1N1', 'other roles keep their destination');
 
+// (9 - dir) % 8 + 1 left TOP (1) and BOTTOM (5) unchanged.
+assert(pathUtils.reverseDirection(1) === 5, 'home step reverses TOP to BOTTOM');
+assert(pathUtils.reverseDirection(5) === 1, 'home step reverses BOTTOM to TOP');
+assert(pathUtils.reverseDirection(3) === 7, 'home step reverses RIGHT to LEFT');
+assert(pathUtils.reverseDirection(7) === 3, 'home step reverses LEFT to RIGHT');
+assert(pathUtils.reverseDirection(2) === 6, 'home step reverses TOP_RIGHT');
+assert(pathUtils.reverseDirection(8) === 4, 'home step reverses TOP_LEFT');
+
 if (failed) {
     console.error(failed + ' failed');
     process.exit(1);
