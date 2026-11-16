@@ -1740,6 +1740,7 @@ testReformAfterGap();
 testDefenseMoves();
 testTowerSideSlip();
 testPullbackKeepsGoing();
+testUnformedRetreatDoor();
 testInRoomPullback();
 testFarBlockReroute();
 testNarrowExitFiles();
@@ -2958,6 +2959,55 @@ function testCrossingLanes() {
 
 // Towers at y=10. Damage is flat past range 20, so a nearest-quiet anchor
 // stops the square at y=30. The goal is the far side of that flat zone.
+// Seed 4 starts unformed on the south edge. Reform used to walk that square
+// east along the wall. A retreat goes to the home door.
+function testUnformedRetreatDoor() {
+    const members = [
+        {name: 'A0', x: 24, y: 44, room: 'W0N2', leader: true},
+        {name: 'A1', x: 25, y: 44, room: 'W0N2'},
+        {name: 'A2', x: 24, y: 45, room: 'W0N2'},
+        {name: 'A3', x: 26, y: 46, room: 'W0N2'},
+    ];
+    const blocks = [{x: 28, y: 47}, {x: 29, y: 47}, {x: 30, y: 47}, {x: 28, y: 48}, {x: 29, y: 48}, {x: 30, y: 48}];
+    const cost = function (x, y) {
+        if (x < 0 || y < 0 || x > 49 || y > 49) return 255;
+        if (y === 49 && (x < 24 || x > 26)) return 255;
+        for (let i = 0; i < blocks.length; i++) if (blocks[i].x === x && blocks[i].y === y) return 255;
+        return 1;
+    };
+    let east = 0;
+    let south = 0;
+    let sq = {phase: 'travel', since: 1, shape: 'pack', why: 'route'};
+    for (let t = 2; t <= 8; t++) {
+        const planned = engine.plan({
+            members: members, time: t, sq: sq,
+            committed: true, retreating: true, intent: 'retreat', latch: true,
+            dest: 'W0N2', goalRoom: 'W0N1', safeRoom: 'W0N1',
+            costAt: cost, facing: 0,
+        });
+        sq = planned.sq;
+        const dir = planned.intents.A0 && planned.intents.A0.dir;
+        if (dir === 3) east++;
+        if (dir === 4 || dir === 5 || dir === 6) south++;
+        const DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+        const DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+        for (let i = 0; i < members.length; i++) {
+            const step = planned.intents[members[i].name];
+            const d = step && step.dir;
+            if (!d) continue;
+            const nx = members[i].x + DX[d];
+            const ny = members[i].y + DY[d];
+            if (nx < 1 || ny < 1 || nx > 48 || ny > 48) continue;
+            if (cost(nx, ny) >= 255) continue;
+            members[i].x = nx;
+            members[i].y = ny;
+        }
+    }
+    const meanX = (members[0].x + members[1].x + members[2].x + members[3].x) / 4;
+    assert(south > 0 && east === 0 && meanX < 30,
+        'an unformed retreat steps to the south door, east ' + east + ' south ' + south + ' x ' + meanX + ' ' + snapshot(members));
+}
+
 function testPullbackKeepsGoing() {
     const members = [
         {name: 'A0', x: 24, y: 30, room: 'W0N2', leader: true},

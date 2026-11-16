@@ -342,10 +342,6 @@ function stepPhase(sq, facts, time) {
     if (!f.committed && !latched) {
         next = 'assemble';
         why = 'form';
-    } else if (f.square === false && !f.duo && !f.choke && !f.onEdge && !f.split && !f.inSafe) {
-        // Unformed, including beside a door: assemble before engage, travel, or the exit.
-        next = 'reform';
-        why = 'pack';
     } else if (f.pullback || f.intentPull) {
         // Even on the exit ring, and even while split. Exit-cross is what
         // walked a pullback out of the combat room.
@@ -364,6 +360,12 @@ function stepPhase(sq, facts, time) {
             next = 'retreat';
             why = 'latched';
         }
+    } else if (f.square === false && !f.duo && !f.choke && !f.onEdge && !f.split && !f.inSafe) {
+        // Unformed, including beside a door: assemble before engage, travel, or the exit.
+        // A retreat is not this. Reforming beside the home door walks the square
+        // along the edge, away from the exit.
+        next = 'reform';
+        why = 'pack';
     } else if (f.reformGaveUp && !f.inDest && !f.inSafe) {
         next = 'travel';
         why = 'reform-timeout';
@@ -4271,7 +4273,11 @@ function run(role) {
             // walking into range and would then park. Retreat and pullback
             // keep the step they already have.
             const fallback = defense.tier && defense.tier !== 'gain' && defense.tier !== 'face';
-            const leaving = order === 'retreat' || order === 'pullback' || retreating;
+            // Low residual fire still produces a lateral slip. That must not
+            // replace a retreat or a pullback that already has a goal.
+            const leaving = order === 'retreat' || order === 'pullback' || retreating
+                || decided.phase === 'retreat' || decided.phase === 'exit-cross'
+                || !!(decided.hop);
             if (any && !(fallback && leaving)) {
                 for (let i = 0; i < moved.length; i++) decided.intents[moved[i]] = defense.intents[moved[i]];
                 if (defense.orientation != null) mem.squadOrientation = defense.orientation;

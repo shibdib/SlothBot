@@ -5907,9 +5907,12 @@ class RoleLongbowSquad {
             const ratio = body.hits / body.hitsMax;
             if (ratio < lowest) lowest = ratio;
         }
-        // The lowest body crossing 45% outside tower focus is the re-engage.
-        // A falling trend used to hold them until the idle abort.
-        const pullRecovered = !inFire && lowest >= 0.45;
+        // Outside tower focus, 45% is enough to walk back in. Inside it, a
+        // fully healed squad that can tank the current dump re-engages too.
+        // Range alone used to keep intent=pullback after the hits had recovered.
+        const healed = lowest >= RETREAT_RECOVERY_THRESHOLD && !criticalMember;
+        const pullRecovered = (!inFire && lowest >= 0.45)
+            || (healed && this.canTankLiveTowers(creep));
         // Sat on the park (position unchanged) and a critical body is still
         // falling. Walking out of tower focus is not this. That used to flip
         // intent after the exit step was already chosen.
