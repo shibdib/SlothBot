@@ -1648,9 +1648,9 @@ function testInRoomPullback() {
         pullback: {towers: [{x: 40, y: 25}], threats: []},
     });
     const inDir = here.intents.A0 && here.intents.A0.dir;
-    assert(here.goal && here.goal.x < 20 && here.goal.y < 40,
-        'while the goal is still this room, the safe tile wins, ' + JSON.stringify(here.goal));
-    assert(inDir === 7 || inDir === 8, 'in-room pullback steps away from the tower, dir ' + inDir);
+    assert(here.goal && Math.max(Math.abs(here.goal.x - 40), Math.abs(here.goal.y - 25)) > 20,
+        'while the goal is still this room, the far quiet tile wins, ' + JSON.stringify(here.goal));
+    assert(inDir && inDir !== 3 && inDir !== 4, 'in-room pullback steps away from the tower, dir ' + inDir);
     const boxed = engine.plan({
         members: members, time: 5,
         sq: {phase: 'retreat', since: 1, shape: 'pack', why: 'latched'},
@@ -1739,6 +1739,7 @@ testOpenPack();
 testReformAfterGap();
 testDefenseMoves();
 testTowerSideSlip();
+testPullbackKeepsGoing();
 testInRoomPullback();
 testFarBlockReroute();
 testNarrowExitFiles();
@@ -2127,8 +2128,8 @@ function testRunLayouts() {
     assert(!pullLeft, 'an in-room pullback does not take the exit, ' + pull.map(function (c) {
         return c.pos.roomName + ':' + c.pos.y;
     }).join(' '));
-    assert(pullSquare && pullClear && pull.every(function (c) { return !c._dir; }),
-        'an in-room pullback holds on a safe 2x2, ' + pull.map(function (c) { return c.pos.x + ',' + c.pos.y; }).join(' '));
+    assert(pullSquare && pullClear,
+        'an in-room pullback keeps walking away from the towers as a 2x2, ' + pull.map(function (c) { return c.pos.x + ',' + c.pos.y; }).join(' '));
 
     boot(function () { return 0; });
     const hurtRetreat = [
@@ -2889,42 +2890,27 @@ function testCrossingLanes() {
     assert(rolled.intents.A0.dir === 1 && rolled.intents.A2.dir === 1 && rolled.intents.A0.reason !== 'lane-forced',
         'a clean lane rolls, got ' + JSON.stringify(rolled.intents.A0) + ' ' + JSON.stringify(rolled.intents.A2));
 
-    // A plain step that leaves fatigue is not a cross. The square holds
-    // together until live MOVE makes the approach leave 0. Two live XZHO2
-    // MOVE are effectiveness 8, so weight 35 keeps 54.
-    const light = {movePower: 40, weight: 40};
-    const heavy = {movePower: 13, weight: 20};
-    const retreat = [
-        {name: 'A0', x: 24, y: 47, room: 'W0N2', leader: true, movePower: light.movePower, weight: light.weight},
-        {name: 'A1', x: 25, y: 47, room: 'W0N2', movePower: heavy.movePower, weight: heavy.weight},
-        {name: 'A2', x: 24, y: 48, room: 'W0N2', movePower: light.movePower, weight: light.weight},
-        {name: 'A3', x: 25, y: 48, room: 'W0N2', movePower: heavy.movePower, weight: heavy.weight},
-    ];
+    // Two live XZHO2 MOVE are effectiveness 8. Weight 35 keeps 54 on plain,
+    // and hits are floored, so waiting never clears it. The square crosses
+    // and logs body-forced instead of sitting under fire.
     const south = door(49, 20, 30, []);
-    const held = engine.plan({
-        members: retreat, time: 26,
-        sq: {phase: 'travel', since: 1, shape: 'pack', why: 'route', squareTicks: 4},
-        committed: true, retreating: true, intent: 'retreat',
-        dest: 'W0N1', goalRoom: 'W0N1', costAt: south, facing: 0,
-    });
-    noExit(held, retreat);
-    assert(held.intents.A0.dir === 0 && held.intents.A0.reason === 'fatigue',
-        'a plain step that leaves fatigue holds the square, got ' + JSON.stringify(held.intents.A0));
-    assert(held.intents.A1.reason !== 'body-forced' && held.sq.body !== 'body-forced',
-        'the hold is not a body-forced split, got ' + JSON.stringify(held.intents.A1));
-    const damaged = retreat.map(function (m) {
-        return {name: m.name, x: m.x, y: m.y, room: m.room, leader: m.leader, movePower: 8, weight: 35, fatigue: 0};
-    });
-    const damagedHold = engine.plan({
+    const damaged = [
+        {name: 'A0', x: 24, y: 47, room: 'W0N2', leader: true, movePower: 8, weight: 35},
+        {name: 'A1', x: 25, y: 47, room: 'W0N2', movePower: 8, weight: 35},
+        {name: 'A2', x: 24, y: 48, room: 'W0N2', movePower: 8, weight: 35},
+        {name: 'A3', x: 25, y: 48, room: 'W0N2', movePower: 8, weight: 35},
+    ];
+    const bodyCross = engine.plan({
         members: damaged, time: 8,
         sq: {phase: 'travel', since: 1, shape: 'pack', why: 'route', squareTicks: 4},
         committed: true, retreating: true, intent: 'retreat',
         dest: 'W0N1', goalRoom: 'W0N1', costAt: south, facing: 0,
     });
-    noExit(damagedHold, damaged);
     assert(engine.fatigueAfterStep({movePower: 8, weight: 35}, 2) === 54, 'two live boosted MOVE keep 54 on plain');
-    assert(damagedHold.intents.A2.dir === 0 && damagedHold.intents.A0.dir === 0,
-        'hits-200 bodies wait off the exit together, got ' + JSON.stringify(damagedHold.intents.A2));
+    assert(bodyCross.intents.A0.dir === 5 && bodyCross.intents.A0.reason === 'body-forced',
+        'a leftover that cannot decay still crosses, got ' + JSON.stringify(bodyCross.intents.A0));
+    assert((bodyCross.intents.A1.predict || '').indexOf('approach54') !== -1,
+        'the prediction records the plain leftover, got ' + bodyCross.intents.A1.predict);
 
     // Front already across, rear on the approach at fatigue 0. The exit step
     // itself is free, so the rear follows even when the later roll-in tires.
@@ -2968,6 +2954,44 @@ function testCrossingLanes() {
     });
     assert(resumed.intents.A0.dir === 5 && resumed.intents.A2.dir === 5,
         'once the 14 is gone the south roll starts, got ' + JSON.stringify(resumed.intents.A0) + ' ' + JSON.stringify(resumed.intents.A2));
+}
+
+// Towers at y=10. Damage is flat past range 20, so a nearest-quiet anchor
+// stops the square at y=30. The goal is the far side of that flat zone.
+function testPullbackKeepsGoing() {
+    const members = [
+        {name: 'A0', x: 24, y: 30, room: 'W0N2', leader: true},
+        {name: 'A1', x: 25, y: 30, room: 'W0N2'},
+        {name: 'A2', x: 24, y: 31, room: 'W0N2'},
+        {name: 'A3', x: 25, y: 31, room: 'W0N2'},
+    ];
+    const planned = engine.plan({
+        members: members, time: 18,
+        sq: {phase: 'retreat', since: 6, shape: 'pack', why: 'pullback', squareTicks: 4},
+        committed: true, dest: 'W0N2', goalRoom: 'W0N2',
+        intent: 'pullback',
+        pullback: {towers: [{x: 24, y: 10, mult: 1}], threats: []},
+        costAt: engine.openCost(null), facing: 0,
+    });
+    const tower = {x: 24, y: 10};
+    const goal = planned.goal;
+    assert(goal && Math.max(Math.abs(goal.x - tower.x), Math.abs(goal.y - tower.y)) >= 30,
+        'the pullback goal is the far side of the towers, ' + JSON.stringify(goal));
+    assert(planned.intents.A0.dir,
+        'the square keeps walking to that goal, got ' + JSON.stringify(planned.intents.A0));
+    members[0].x = goal.x; members[0].y = goal.y;
+    members[1].x = goal.x + 1; members[1].y = goal.y;
+    members[2].x = goal.x; members[2].y = goal.y + 1;
+    members[3].x = goal.x + 1; members[3].y = goal.y + 1;
+    const arrived = engine.plan({
+        members: members, time: 40,
+        sq: planned.sq, committed: true, dest: 'W0N2', goalRoom: 'W0N2',
+        intent: 'pullback',
+        pullback: {towers: [{x: 24, y: 10, mult: 1}], threats: []},
+        costAt: engine.openCost(null), facing: 0,
+    });
+    assert(arrived.intents.A0.dir === 0 && arrived.intents.A0.reason === 'pullback',
+        'holding at the goal says why, got ' + JSON.stringify(arrived.intents.A0));
 }
 
 function testFormedLandingYield() {

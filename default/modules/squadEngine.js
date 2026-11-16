@@ -1037,7 +1037,10 @@ function rollGate(members, dir, along, costAt, costAtFar, forced) {
     }
     const pred = predictRoll(members, dir, costAt, costAtFar);
     if (forced || pred.clean) return {result: 'go', predict: pred.text};
-    return {result: 'tired', predict: pred.text};
+    // Current fatigue will decay into a clean roll. A plain step that still
+    // leaves fatigue at 0 will never clear under fire, so the cross is forced.
+    if (pred.waitHelps) return {result: 'tired', predict: pred.text};
+    return {result: 'body', predict: pred.text};
 }
 
 // A formed square moves on a tick only when every body can move.
@@ -1246,9 +1249,20 @@ function safeAnchor(members, costAt, towers, threats) {
     const cx = n ? sx / n : 25;
     const cy = n ? sy / n : 25;
     const tiles = [[0, 0], [1, 0], [0, 1], [1, 1]];
+    let tx = 0;
+    let ty = 0;
+    let tn = 0;
+    const focus = towerList.length ? towerList : threatList;
+    for (let i = 0; i < focus.length; i++) {
+        tx += focus[i].x;
+        ty += focus[i].y;
+        tn++;
+    }
+    const fx = tn ? tx / tn : cx;
+    const fy = tn ? ty / tn : cy;
     let best = null;
     let bestDmg = 1e9;
-    let bestD = 999;
+    let bestAway = -1;
     for (let y = 2; y <= 46; y++) {
         for (let x = 2; x <= 46; x++) {
             if (!slotsOpen(x, y, costAt)) continue;
@@ -1271,10 +1285,12 @@ function safeAnchor(members, costAt, towers, threats) {
                 if (dmg > hot) hot = dmg;
             }
             if (exitish) continue;
-            const d = chebyshev(x, y, cx, cy);
-            if (hot < bestDmg || (hot === bestDmg && d < bestD)) {
+            // Equal damage is the whole flat zone. The goal is the far side
+            // of that zone, not the first quiet tile under the squad.
+            const away = chebyshev(x, y, fx, fy);
+            if (hot < bestDmg || (hot === bestDmg && away > bestAway)) {
                 bestDmg = hot;
-                bestD = d;
+                bestAway = away;
                 best = {x: x, y: y, dmg: hot};
             }
         }
@@ -3436,7 +3452,9 @@ function plan(input) {
             shape = 'pack';
         } else if (inRange || !aheadNarrow(minX, minY, goal, costAt)) {
             for (let i = 0; i < sameRoom.length; i++) {
-                intents[sameRoom[i].name] = {dir: 0, source: 'hold', action: 'hold'};
+                intents[sameRoom[i].name] = {
+                    dir: 0, source: 'hold', action: 'hold', reason: parking ? 'pullback' : 'hold',
+                };
             }
             source = 'hold';
             shape = 'pack';
@@ -4249,17 +4267,12 @@ function run(role) {
             for (let i = 0; i < moved.length; i++) {
                 if (defense.intents[moved[i]] && defense.intents[moved[i]].dir) any = true;
             }
-            // A no-gain slip or an in-place spin fills a hold. It does not
-            // replace a retreat, a pullback, or a square that is already walking.
+            // A no-gain slip fills tower focus, including a square that is
+            // walking into range and would then park. Retreat and pullback
+            // keep the step they already have.
             const fallback = defense.tier && defense.tier !== 'gain' && defense.tier !== 'face';
-            let traveling = order === 'retreat' || order === 'pullback' || retreating;
-            if (!traveling) {
-                for (let i = 0; i < plain.length; i++) {
-                    const step = decided.intents[plain[i].name];
-                    if (step && step.dir) traveling = true;
-                }
-            }
-            if (any && !(fallback && traveling)) {
+            const leaving = order === 'retreat' || order === 'pullback' || retreating;
+            if (any && !(fallback && leaving)) {
                 for (let i = 0; i < moved.length; i++) decided.intents[moved[i]] = defense.intents[moved[i]];
                 if (defense.orientation != null) mem.squadOrientation = defense.orientation;
             }
