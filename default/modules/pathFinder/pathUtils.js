@@ -259,15 +259,74 @@ function isOffAssignedRemote(creep) {
 }
 
 /**
+ * Next room on a colony→remote mining route. `dest` is the remote when the
+ * hauler is empty and the colony when it is carrying. A multi-room exit
+ * leads here; the far room is not a neighbor, so borderCheck would pull
+ * the creep back inland.
+ */
+function nextHaulRoom(here, dest, route) {
+    if (!here || !dest || here === dest) return dest || undefined;
+    if (route && route.length) {
+        const idx = route.indexOf(here);
+        if (idx >= 0) {
+            // Routes are stored colony → remote.
+            const forward = route[route.length - 1] === dest;
+            if (forward && idx < route.length - 1) return route[idx + 1];
+            if (!forward && idx > 0) return route[idx - 1];
+        }
+    }
+    return closerNeighbor(here, dest);
+}
+
+function closerNeighbor(here, dest) {
+    let exits;
+    let distance;
+    try {
+        exits = Game.map.describeExits(here);
+        distance = Game.map.getRoomLinearDistance;
+    } catch (e) {
+        return dest;
+    }
+    if (!exits || typeof distance !== 'function') return dest;
+    let best = null;
+    let bestD = distance(here, dest);
+    const dirs = Object.keys(exits);
+    for (let i = 0; i < dirs.length; i++) {
+        const n = exits[dirs[i]];
+        if (!n) continue;
+        const d = distance(n, dest);
+        if (d < bestD) {
+            bestD = d;
+            best = n;
+        }
+    }
+    return best || dest;
+}
+
+/**
  * Room this creep is walking toward. Remote haulers store the colony in
- * memory.destination; empty ones are going to other.remoteRoom.
+ * memory.destination; empty ones are going to other.remoteRoom. Either
+ * trip still has a room in between, so the walk target is that next hop.
  */
 function creepTravelRoom(creep) {
     const mem = creep && creep.memory;
     if (!mem) return undefined;
     if (mem.role === 'remoteHauler') {
         const remote = mem.other && mem.other.remoteRoom;
-        if (remote && !(creep.store && creep.store.getUsedCapacity())) return remote;
+        const home = mem.destination || mem.colony;
+        const here = creep.room && creep.room.name;
+        const carrying = !!(creep.store && creep.store.getUsedCapacity());
+        if (remote && here && here !== (carrying ? home : remote)) {
+            let route = null;
+            try {
+                route = require('remoteMining').getMiningRouteRooms(home, remote) || null;
+            } catch (e) {
+                route = null;
+            }
+            const next = nextHaulRoom(here, carrying ? home : remote, route);
+            if (next) return next;
+        }
+        if (remote && !carrying) return remote;
     }
     return mem.destination;
 }
@@ -855,6 +914,7 @@ module.exports = {
     isParkedWorkTile,
     isOffAssignedRemote,
     creepTravelRoom,
+    nextHaulRoom,
     isPullSwapBlocker,
     isImmobileBlocker,
     canTowCreep,
