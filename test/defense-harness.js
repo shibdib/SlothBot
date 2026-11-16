@@ -109,7 +109,11 @@ assert(tower.shotMode({
 assert(tower.shotMode({
     kill: false, blacklisted: false, contact: false, structureThreat: false,
     cover: false, invader: false, net: 500
-}) === null, 'a border kite is not shot just because net damage is positive');
+}) === 'defend', 'a player the volley is damaging is shot');
+assert(tower.shotMode({
+    kill: false, blacklisted: false, contact: false, structureThreat: false,
+    cover: false, invader: false, net: -10
+}) === null, 'an out-healed player off the seal is not a drain target');
 
 const profileCreep = {
     body: [

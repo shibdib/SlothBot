@@ -806,22 +806,54 @@ function handleThreatLevel(room, remoteName) {
     room.memory.borderPatrol = remoteName;
 }
 
-function assignedRemoteNeedsPatrol(remoteName) {
+function remoteCreepArmed(creep) {
+    if (!creep) return false;
+    if (creep.hasActiveBodyparts(ATTACK) || creep.hasActiveBodyparts(RANGED_ATTACK)) return true;
+    if (creep.hasActiveBodyparts(HEAL) || creep.hasActiveBodyparts(WORK)) return true;
+    return false;
+}
+
+function assignedRemoteNeedsPatrol(remoteName, homeName) {
     if (!remoteName) return false;
     const intel = INTEL[remoteName];
     if (!intel) return false;
     // SK and sector-center: abandon the wave. Longbows pathing through
     // keepers is worse than waiting out invaderTTL.
     if (intel.sk || remoteMining.isKeeperYieldRoom(remoteName)) return false;
-    if (intel.threatLevel > 1 && (intel.tickDetected || 0) + CREEP_LIFE_TIME >= Game.time) return true;
     const vis = Game.rooms[remoteName];
-    if (!vis) return false;
-    const hostiles = vis.hostileCreeps;
-    for (let i = 0; i < hostiles.length; i++) {
-        const c = hostiles[i];
-        if (c.hasActiveBodyparts(ATTACK) || c.hasActiveBodyparts(RANGED_ATTACK)) return true;
+    let armed = false;
+    let player = false;
+    let ttl = 0;
+    if (vis) {
+        const hostiles = vis.hostileCreeps || [];
+        for (let i = 0; i < hostiles.length; i++) {
+            const c = hostiles[i];
+            if (!remoteCreepArmed(c)) continue;
+            armed = true;
+            const owner = c.owner && c.owner.username;
+            if (owner && owner !== 'Invader' && owner !== 'Source Keeper') player = true;
+            if ((c.ticksToLive || 0) > ttl) ttl = c.ticksToLive;
+        }
+        // Vision wins. A threatLevel left from the last look is not a patrol.
+        if (!armed) return false;
+    } else if ((intel.threatLevel || 0) > 1 && (intel.invaderTTL || 0) > Game.time) {
+        armed = true;
+        player = (intel.threatLevel || 0) >= 3;
+        ttl = intel.invaderTTL - Game.time;
     }
-    return false;
+    if (!armed) return false;
+    const distance = homeName && Game.map && Game.map.getRoomLinearDistance
+        ? Game.map.getRoomLinearDistance(homeName, remoteName)
+        : 1;
+    const plan = require('module.homeDefense').remoteResponsePlan({
+        armed: true,
+        player,
+        threatLevel: player ? Math.max(intel.threatLevel || 0, 3) : (intel.threatLevel || 2),
+        hostilePower: intel.hostilePower || 1,
+        ttl,
+        distance,
+    });
+    return plan.queue !== 'none';
 }
 
 function findAssignedRemoteThreat(room, extraRooms) {
@@ -829,7 +861,7 @@ function findAssignedRemoteThreat(room, extraRooms) {
     const consider = (rName) => {
         if (!rName || seen.has(rName)) return false;
         seen.add(rName);
-        return assignedRemoteNeedsPatrol(rName);
+        return assignedRemoteNeedsPatrol(rName, room.name);
     };
     const targets = ROOM_REMOTE_TARGETS[room.name];
     if (targets) {

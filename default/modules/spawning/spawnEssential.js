@@ -32,6 +32,7 @@ const {isHubManagerSlotReady, recycleHubSlotIntruder, roomHaulerBurstCount} = re
 const {relocateHubObserver} = require('planCore');
 const {warehouseAmount} = require('termKeep');
 const {readThreat, threatHolds} = require('module.threatDecay');
+const homeDefense = require('module.homeDefense');
 
 const SECOND_WALLER_WORK = 30;
 
@@ -66,7 +67,6 @@ function queueFastFillers(room, spawnReboot, recovery) {
         });
     }
 }
-const DEFENDER_MAX = 6;
 const PLAYER_HOSTILE_PARTS = [ATTACK, RANGED_ATTACK, WORK, CLAIM];
 // Same lead as defense.js safeModeManager. Enough ticks to form a real wave.
 const SAFEMODE_DEFENDER_LEAD = 750;
@@ -117,19 +117,15 @@ function intelIsOtherPlayerHold(intel) {
     return false;
 }
 
-function intelOwnRoomThreat(intel) {
-    if (!intel || intelIsOtherPlayerHold(intel)) return false;
-    // Holds through the tail, so a level-2 contact does not clear the queue
-    // on the first tick the line drops under 2.
-    return threatHolds(intel, Game.time, 2);
-}
+// Matches defense.js earlyWarning's floor. Invaders are threat 2 and belong
+// to that room's towers, or to border patrol when the room is a remote.
+// 25 ticks, not the 200-tick tower line: a player who already left must
+// not keep a defender in this queue.
+const NEIGHBOR_SPAWN_TAIL = 25;
 
-// Matches defense.js earlyWarning. Invaders in an adjacent remote are threat 2
-// and belong to border patrol, not a home-room defender.
 function intelIncomingNeighborThreat(intel) {
     if (!intel || intelIsOtherPlayerHold(intel)) return false;
-    if (threatHolds(intel, Game.time, 3)) return true;
-    return intel.owner === MY_USERNAME && threatHolds(intel, Game.time, 2);
+    return threatHolds(intel, Game.time, 3, NEIGHBOR_SPAWN_TAIL);
 }
 
 function adjacentIncomingThreat(room) {
@@ -141,16 +137,25 @@ function adjacentIncomingThreat(room) {
     return false;
 }
 
-function liveDefenseThreat(room) {
-    if ((room.memory.defenseCooldown || 0) > Game.time) return true;
-    if (room.memory.dangerousAttack) return true;
-    if (countArmedHostiles(room) > 0) return true;
-    return intelOwnRoomThreat(INTEL[room.name]);
+function neighborDefenseThreat(room) {
+    return adjacentIncomingThreat(room);
 }
 
-function neighborDefenseThreat(room) {
-    if (room.memory.earlyWarning) return true;
-    return adjacentIncomingThreat(room);
+function homeHostileRows(room) {
+    const list = room.hostileCreeps || [];
+    const out = [];
+    for (let i = 0; i < list.length; i++) {
+        const creep = list[i];
+        if (!creep) continue;
+        out.push({
+            id: creep.id,
+            x: creep.pos && creep.pos.x,
+            y: creep.pos && creep.pos.y,
+            parts: creep.body,
+            owner: creep.owner && creep.owner.username,
+        });
+    }
+    return out;
 }
 
 function comfortableOwnSafeMode(room) {
@@ -159,15 +164,12 @@ function comfortableOwnSafeMode(room) {
 }
 
 function defenderCountFor(room) {
+    // Only the long safe-mode window calls this. One body while hostiles
+    // are still inside, then none. The live count is homeSpawnPlan.
     if (comfortableOwnSafeMode(room)) {
         return (room.hostileCreeps || []).length > 0 ? 1 : 0;
     }
-    const armed = countArmedHostiles(room);
-    if (armed) return Math.min(DEFENDER_MAX, Math.max(2, armed));
-    const shown = readThreat(INTEL[room.name], Game.time);
-    if (shown >= 4) return 4;
-    if (shown >= 3) return 3;
-    return 2;
+    return 0;
 }
 
 function queueRoomDefenders(room) {
@@ -183,9 +185,24 @@ function queueRoomDefenders(room) {
         });
         return;
     }
-    const live = liveDefenseThreat(room);
-    const neighbor = !live && neighborDefenseThreat(room);
-    if (!live && !neighbor) {
+    const hostiles = homeHostileRows(room);
+    let towerPower = 0;
+    if (hostiles.length && room.towers && room.towers.length) {
+        try {
+            towerPower = require('module.towerController').towerVolleyPower(room.towers, room.hostileCreeps) || 0;
+        } catch (e) {
+            towerPower = 0;
+        }
+    }
+    const plan = homeDefense.homeSpawnPlan({
+        hostiles,
+        towerPower,
+        // Safe-mode tail only. The 200-tick threat line is for towers and
+        // wallers. A dead invader must not keep a defender queued.
+        hold: (room.memory.defenseCooldown || 0) > Game.time,
+    });
+    const neighbor = !(plan.count > 0) && neighborDefenseThreat(room);
+    if (!(plan.count > 0) && !neighbor) {
         clearRoomRoleQueue(room.name, 'defender');
         return;
     }
@@ -197,20 +214,22 @@ function queueRoomDefenders(room) {
     }
     // Neighbor staging is not a siege. Two boosted bodies parked harvest,
     // haul, and the first drone. Border patrol already covers assigned remotes.
-    if (neighbor && (usableEnergyState(room) < 1 || !roomHasStableWorkingSet(room))) {
+    if (!(plan.count > 0) && neighbor && (usableEnergyState(room) < 1 || !roomHasStableWorkingSet(room))) {
         clearRoomRoleQueue(room.name, 'defender');
         return;
     }
-    const liveAttack = countArmedHostiles(room) > 0 || room.memory.dangerousAttack;
+    const inRoom = plan.reason === 'player' || plan.reason === 'invader';
     // Boosts change the queue key; drop the other variant first.
     // Cooldown/intel after the fight is one unboosted body, not a boosted wave.
+    // The body itself is unboosted too. Waiting in a lab misses the contact.
+    // The neighbor rambo is the boosted one.
     clearRoomRoleQueue(room.name, 'defender');
     queueCreepIfNeeded({
         room, role: 'defender',
-        priority: liveAttack ? PRIORITIES.hauler
-            : (live ? PRIORITIES.defender : PRIORITIES.borderPatrol),
-        numberNeeded: liveAttack ? defenderCountFor(room) : 1,
-        misc: liveAttack ? {boosts: [ATTACK, RANGED_ATTACK]} : {}
+        priority: inRoom ? PRIORITIES.hauler
+            : (plan.reason === 'hold' ? PRIORITIES.defender : PRIORITIES.borderPatrol),
+        numberNeeded: plan.count > 0 ? plan.count : 1,
+        misc: {}
     });
 }
 
