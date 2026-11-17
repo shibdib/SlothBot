@@ -249,6 +249,11 @@ function removeInvalidExtensions(room, options = {}) {
     for (const ext of room.extensions) {
         const violation = getExtensionClearanceViolation(room, ext.pos, excluded);
         if (!violation) continue;
+        // Extensions already in the room when planning started stay. Ones this
+        // planner just placed can still be cleared for the lab collar.
+        const prior = room.memory && room.memory.liveExtSnapshot;
+        if (prior && prior.indexOf(ext.pos.x + ',' + ext.pos.y) !== -1
+            && (violation === 'labStamp' || violation === 'labCollar')) continue;
         try {
             ext.destroy();
             structures++;

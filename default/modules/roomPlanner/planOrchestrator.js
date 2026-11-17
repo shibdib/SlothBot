@@ -874,6 +874,25 @@ function buildRoom() {
 
     const rooms = getVisibleOwnedRooms();
     report.ownedCount = rooms.length;
+    // Roads already in the room when planning starts are the live network.
+    // Later solves may add an access road; they must not delete these.
+    try {
+        const roads = require('planRoads');
+        const anchorsMod = require('planAnchors');
+        for (let i = 0; i < rooms.length; i++) {
+            if (anchorsMod.rememberLiveTowers) anchorsMod.rememberLiveTowers(rooms[i]);
+            roads.rememberLiveRoads(rooms[i]);
+            const room = rooms[i];
+            if (room.memory && !room.memory.liveExtSnapshot) {
+                const keys = [];
+                const exts = room.extensions || [];
+                for (let e = 0; e < exts.length; e++) {
+                    if (exts[e] && exts[e].pos) keys.push(exts[e].pos.x + ',' + exts[e].pos.y);
+                }
+                room.memory.liveExtSnapshot = keys;
+            }
+        }
+    } catch (e) { /* road module optional during boot */ }
 
     // Hub bootstrap — bypass every-other-tick throttle (same as V1).
     // Do NOT empire-wide plan-sync first: that dirtied every room.memory.plan every tick.

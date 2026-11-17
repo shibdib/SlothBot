@@ -44,6 +44,9 @@ function planOnce(layout, engine, botDir, opts) {
     const maxTicks = opts.maxTicks != null ? opts.maxTicks : 300;
     const world = createWorld(layout, engine, opts);
     world.installGlobals();
+    if (layout.seedMemory && Memory.rooms && Memory.rooms[world.roomName]) {
+        Object.assign(Memory.rooms[world.roomName], layout.seedMemory);
+    }
     const {planner} = loadPlanner(botDir);
     if (typeof Memory !== 'undefined') {
         Memory.constructionCheck = true;

@@ -4100,6 +4100,21 @@ function labRetryIfChoke(room) {
     return true;
 }
 
+function tileHasFixedStructure(room, x, y) {
+    const lists = [room.structures, room.constructionSites];
+    for (let L = 0; L < lists.length; L++) {
+        const list = lists[L] || [];
+        for (let i = 0; i < list.length; i++) {
+            const s = list[i];
+            if (!s || !s.pos || s.pos.x !== x || s.pos.y !== y) continue;
+            const t = s.structureType || s.type;
+            if (t === STRUCTURE_ROAD || t === STRUCTURE_RAMPART || t === STRUCTURE_LAB) continue;
+            return true;
+        }
+    }
+    return false;
+}
+
 function seedBuiltLabCluster(room) {
     const list = room.labs || [];
     const labs = [];
@@ -4175,6 +4190,7 @@ function seedBuiltLabCluster(room) {
                 if (have.has(x + y * 50)) continue;
                 if (reserved.has(x + ',' + y)) continue;
                 if (terrain.get(x, y) & TERRAIN_MASK_WALL) continue;
+                if (tileHasFixedStructure(room, x, y)) continue;
                 extra.push({x: x, y: y});
             }
         }
@@ -4883,7 +4899,6 @@ function labTrialStep(room) {
     // Leave the road and rampart planners alone until the plan has settled.
     // Scoring a placed cluster made them recompute around the labs all run.
     if (Game.time < 282) return false;
-    if (Game.cpu && Game.cpu.getUsed() > 25) return false;
     const packedRoads = room.memory.plan && room.memory.plan.layers
         && room.memory.plan.layers.roads && room.memory.plan.layers.roads.packed;
     let worse = false;
@@ -4899,8 +4914,6 @@ function labTrialStep(room) {
                 worse = true;
                 whyName = 'path';
             }
-        } else if ((cache.scored || 0) < 2 && Game.cpu.getUsed() > 18) {
-            return false;
         } else {
             const live = labLivePack(room, hub);
             const haveRoad = new Set();
@@ -4956,7 +4969,7 @@ function labTrialStep(room) {
         const why = room.memory.labDrop || [];
         why.push(cache.x + ',' + cache.y + ' ' + whyName);
         room.memory.labDrop = why;
-        if ((cache.attempts || 1) >= 3 || Game.time > 290) {
+        if ((cache.attempts || 1) >= 2 || Game.time > 290) {
             console.log('[lab] ' + room.name + ' none ' + why.join('; '));
             room.memory.labClusterCache = {key: cache.key, none: 1, phase: 'direct'};
             room.memory.labHubSearchFailed = Game.time + LAB_HUB_SEARCH_COOLDOWN;
@@ -5891,6 +5904,43 @@ function roomUnsafeForTowerMove(room) {
     return roomHasCombatHostiles(room);
 }
 
+function rememberLiveTowers(room) {
+    if (!room || !room.memory || room.memory.liveTowerSnapshot) return;
+    const keys = [];
+    const list = room.towers || [];
+    for (let i = 0; i < list.length; i++) {
+        const t = list[i];
+        if (t && t.pos) keys.push(towerTileKey(t.pos.x, t.pos.y));
+    }
+    room.memory.liveTowerSnapshot = keys;
+}
+
+function withBuiltTowers(room, picked) {
+    const prior = room.memory && room.memory.liveTowerSnapshot;
+    if (!prior || !prior.length) return picked || [];
+    const built = [];
+    const seen = new Set();
+    const list = room.towers || [];
+    for (let i = 0; i < list.length; i++) {
+        const t = list[i];
+        if (!t || !t.pos) continue;
+        const key = towerTileKey(t.pos.x, t.pos.y);
+        if (prior.indexOf(key) === -1 || seen.has(key)) continue;
+        seen.add(key);
+        built.push({x: t.pos.x | 0, y: t.pos.y | 0});
+    }
+    if (!built.length) return picked || [];
+    const out = built.slice(0, MAX_TOWER_HUBS);
+    const rest = picked || [];
+    for (let i = 0; i < rest.length && out.length < MAX_TOWER_HUBS; i++) {
+        const key = towerTileKey(rest[i].x, rest[i].y);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({x: rest[i].x | 0, y: rest[i].y | 0});
+    }
+    return out;
+}
+
 function relocateOffPlanTowers(room, hubs) {
     if (!hubs || !hubs.length) return {destroyed: 0, sitesRemoved: 0};
     const hubSet = new Set();
@@ -6063,6 +6113,8 @@ function ensureTowerHubs(room, options) {
     }
 
     const selected = selectTowerHubs(room);
+    // Built towers are the stamp. A lab cluster must not reseat them.
+    selected.hubs = withBuiltTowers(room, selected.hubs);
     const existing = resolveTowerHubs(room);
     if (!selected.hubs.length) {
         if (selected.reason === 'no_seal') {
@@ -6954,6 +7006,7 @@ function inspectAnchors(room) {
 }
 
 module.exports = {
+    rememberLiveTowers,
     TOWER_LAYOUT_VERSION,
     TOWER_HUB_MIN_DIST,
     TOWER_HUB_MAX_DIST,

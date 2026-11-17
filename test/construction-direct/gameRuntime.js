@@ -659,6 +659,16 @@ function createWorld(layout, engine, opts) {
     if (layout.mineral) {
         addRaw({type: 'mineral', x: layout.mineral.x, y: layout.mineral.y, mineralType: layout.mineral.type || 'H', density: 3, mineralAmount: 100000});
     }
+    // Live replan pre-seeds built structures the same way live-plan-diff.js does:
+    // they exist before the first planner tick.
+    for (const s of layout.seedStructures || []) {
+        if (!s || s.x == null) continue;
+        const typ = s.type;
+        addRaw({
+            type: typ, x: s.x, y: s.y, user: USER_ID, my: true,
+            hits: hitsMaxFor(typ, C), hitsMax: hitsMaxFor(typ, C),
+        });
+    }
     refreshRoomPointers();
     // Keep controller.my / level live (wrap was a snapshot of fields).
     const ctrlRaw = objects.find((o) => o.type === 'controller');

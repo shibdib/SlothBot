@@ -179,9 +179,8 @@ function getHeapEntry(roomName, profile) {
 function collectBlockedRoadKeys(room) {
     const blocked = new Set();
     if (!room) return blocked;
-    // Labs are scored against the road plan that already exists. Treating them
-    // as obstacles forces a new PathFinder pass that both costs the tick and
-    // moves the haul roads onto new chokes.
+    // Labs are not part of the haul-road solve. Putting them in this set
+    // recomputes every path and deletes live roads dev keeps.
     for (const s of room.structures) {
         if (s.structureType === STRUCTURE_LAB) continue;
         if (isBlockingRoadStructureType(s.structureType)) blocked.add(getPosKey(s.pos));
@@ -1160,7 +1159,22 @@ function ownedRoadFingerprint(room) {
     }
     targetKeys.sort();
     parts.push(targetKeys.join('|'));
-    const avoided = [...collectAvoidRoadKeys(room)].sort();
+    // Labs must not invalidate the cached haul plan. A recompute here deletes
+    // live roads that dev keeps. The access road is appended beside the labs.
+    const labKeys = new Set();
+    const builtLabs = room.labs || [];
+    for (let i = 0; i < builtLabs.length; i++) {
+        const lab = builtLabs[i];
+        if (lab && lab.pos) labKeys.add(getPosKey(lab.pos));
+    }
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        const site = sites[i];
+        if (site && site.structureType === STRUCTURE_LAB && site.pos) labKeys.add(getPosKey(site.pos));
+    }
+    const avoided = [...collectAvoidRoadKeys(room)].filter(function (key) {
+        return !labKeys.has(key);
+    }).sort();
     parts.push(String(avoided.length));
     parts.push(hashString(avoided.join('|')));
     const fp = parts.join(';');

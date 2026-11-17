@@ -140,13 +140,45 @@ function clearOwnedRoomRoadNetwork(roomOrName) {
  * extensions that landed on an existing road. Network planning already routes
  * around the building; without this the dead road remains underneath.
  */
+function liveRoadSnapshot(room) {
+    if (!room || !room.memory) return new Set();
+    if (!room.memory.liveRoadSnapshot) {
+        const keys = [];
+        const roads = room.roads || [];
+        for (let i = 0; i < roads.length; i++) {
+            const road = roads[i];
+            if (road && road.pos) keys.push(road.pos.x + ',' + road.pos.y);
+        }
+        room.memory.liveRoadSnapshot = keys;
+    }
+    return new Set(room.memory.liveRoadSnapshot);
+}
+
+function labOnTile(room, x, y) {
+    const labs = room.labs || [];
+    for (let i = 0; i < labs.length; i++) {
+        const lab = labs[i];
+        if (lab && lab.pos && lab.pos.x === x && lab.pos.y === y) return true;
+    }
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        const site = sites[i];
+        if (!site || !site.pos || site.structureType !== STRUCTURE_LAB) continue;
+        if (site.pos.x === x && site.pos.y === y) return true;
+    }
+    return false;
+}
+
 function removeRoadsUnderObstacles(room) {
     if (!room) return 0;
     let changed = 0;
+    const kept = liveRoadSnapshot(room);
 
     const roads = room.roads || [];
     for (const road of roads) {
         if (!tileHasRoadBlockingStructure(road.pos)) continue;
+        // A road that was already built stays, unless a lab is standing on it.
+        if (kept.has(road.pos.x + ',' + road.pos.y) && !labOnTile(room, road.pos.x, road.pos.y)) continue;
         if (road.destroy() === OK) changed++;
     }
 
@@ -244,6 +276,8 @@ function removeOffPlanOwnedRoads(room, options) {
     for (let i = 0; i < roads.length; i++) {
         const road = roads[i];
         if (!road || keep.has(getPosKey(road.pos))) continue;
+        const snap = liveRoadSnapshot(room);
+        if (snap.has(road.pos.x + ',' + road.pos.y) && !labOnTile(room, road.pos.x, road.pos.y)) continue;
         const rangeKeep = minRangeToKeep(road.pos.x, road.pos.y, keep);
         if (isolatedOnly && rangeKeep < ISOLATED_ROAD_RANGE) continue;
         if (isolatedOnly && guards && minRangeToKeep(road.pos.x, road.pos.y, guards) < ISOLATED_ROAD_RANGE) continue;
@@ -596,6 +630,7 @@ module.exports = Object.assign({}, geom, {
     ensureOwnedRoadsProgress,
     tryPlaceNextRemoteRoad,
     removeRoadsUnderObstacles,
+    rememberLiveRoads: liveRoadSnapshot,
     removeOffPlanOwnedRoads,
     clearOwnedRoomRoadNetwork,
     syncRemoteRoadBuiltFlag,
