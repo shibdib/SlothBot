@@ -825,7 +825,7 @@ function buildRoom() {
     };
     // Mutated by planAccess floods and planGeomRoads PathFinder.search.
     // phases[].cpu is already the per-phase Game.cpu delta.
-    global._plannerStats = {search: 0, flood: 0};
+    global._plannerStats = {search: 0, ops: 0, flood: 0, minCut: 0};
     report.profile = global._plannerStats;
     lastTickReport = report;
 

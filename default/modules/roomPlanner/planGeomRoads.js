@@ -383,7 +383,6 @@ function searchOnMatrix(from, to, matrix, options) {
             pos: (to instanceof RoomPosition ? to : to.pos),
             range: options && options.range != null ? options.range : 1
         };
-    if (global._plannerStats) global._plannerStats.search = (global._plannerStats.search || 0) + 1;
     const result = PathFinder.search(begin, goals, {
         heuristicWeight: 1,
         maxRooms: 1,
@@ -392,6 +391,10 @@ function searchOnMatrix(from, to, matrix, options) {
         // exit and mark the search incomplete under maxRooms:1.
         roomCallback: (rn) => (rn === roomName ? matrix : false),
     });
+    if (global._plannerStats) {
+        global._plannerStats.search = (global._plannerStats.search || 0) + 1;
+        global._plannerStats.ops = (global._plannerStats.ops || 0) + (result.ops || 0);
+    }
     if (typeof global !== 'undefined' && !global._cpuWatchHooks && typeof notePathFinderSearch === 'function') {
         notePathFinderSearch(result, 0);
     }
@@ -404,13 +407,16 @@ function searchRemoteRoadPath(from, to, matrix) {
     const begin = from instanceof RoomPosition ? from : from.pos;
     const target = to instanceof RoomPosition ? to : to.pos;
     const roomName = begin.roomName;
-    if (global._plannerStats) global._plannerStats.search = (global._plannerStats.search || 0) + 1;
     const result = PathFinder.search(begin, {pos: target, range: 1}, {
         heuristicWeight: 1,
         maxRooms: 1,
         maxOps: 8000,
         roomCallback: (rn) => (rn === roomName ? matrix : false),
     });
+    if (global._plannerStats) {
+        global._plannerStats.search = (global._plannerStats.search || 0) + 1;
+        global._plannerStats.ops = (global._plannerStats.ops || 0) + (result.ops || 0);
+    }
     if (typeof global !== 'undefined' && !global._cpuWatchHooks && typeof notePathFinderSearch === 'function') {
         notePathFinderSearch(result, 0);
     }
@@ -460,22 +466,9 @@ function pathTilesNeedRoads(room, points, target) {
 }
 
 function getRoadOrigin(room) {
-    // The hub tile is the 0-MOVE filler's stand. Starting the road there puts
-    // that creep on the only through-tile. Leave from an open neighbor.
-    const hub = room.hub;
-    if (hub) {
-        const terrain = Game.map.getRoomTerrain(room.name);
-        const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
-        for (let i = 0; i < dirs.length; i++) {
-            const x = hub.x + dirs[i][0];
-            const y = hub.y + dirs[i][1];
-            if (x < 1 || x > 48 || y < 1 || y > 48) continue;
-            if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
-            const pos = new RoomPosition(x, y, room.name);
-            if (pos.checkForImpassible && pos.checkForImpassible(true)) continue;
-            return pos;
-        }
-    }
+    // Same start as the baseline search. A neighbor start pushed the whole
+    // net through filler seats and the W4N1 swamp corridor.
+    if (room.hub && !room.hub.checkForWall() && !room.hub.checkForImpassible(true)) return room.hub;
     if (room.spawns[0]) return room.spawns[0].pos;
     return null;
 }
@@ -1012,14 +1005,9 @@ function buildConnectorTilesInner(room, layout) {
     const avoid = collectAvoidRoadKeys(room);
     const matrix = ensureRoomMatrix(room.name, 'owned').clone();
     const terrain = Game.map.getRoomTerrain(room.name);
-    // Only the filler stand is impassable to the search. Marking every planned
-    // extension as a wall made each PathFinder.search walk around the stamp
-    // (maxOps, then a retry) and was the tick-1 cost above baseline. Paint
-    // still skips those tiles via `avoid`, so the road is not built on them.
-    collectStandRoadKeys(room).forEach(function (key) {
-        const parts = key.split('x');
-        matrix.set(+parts[0], +parts[1], 255);
-    });
+    // Filler seats are not a search wall. Blocking the hub and the seats made
+    // every path detour through the seat column and the swamp. Paint still
+    // skips those tiles via `avoid`, so the road is not built under the creep.
 
     for (const key of [...network]) {
         const parts = key.split('x');
@@ -1082,6 +1070,13 @@ function buildConnectorTilesInner(room, layout) {
     }
 
     addDynamicExtensionSpurs(room, network, connector, layout, matrix, avoid, origin);
+
+    // The search may step on the hub or a filler seat. Those tiles stay out
+    // of the published net so a 0-MOVE creep is not standing on the road.
+    collectStandRoadKeys(room).forEach(function (key) {
+        network.delete(key);
+        connector.delete(key);
+    });
 
     return {connector, pathFailures, pathsAttempted};
 }

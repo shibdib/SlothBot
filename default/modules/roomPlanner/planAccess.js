@@ -684,7 +684,13 @@ function towerFillTiles(terrain, options) {
         if (isTerrainWall(terrain, x, y)) return;
         const k = keyOf(x, y);
         if (blocked && blocked.has(k)) return;
-        if (reserved && reserved.has(k)) return;
+        if (reserved) {
+            for (let dy = -2; dy <= 2; dy++) {
+                for (let dx = -2; dx <= 2; dx++) {
+                    if (reserved.has(keyOf(x + dx, y + dy))) return;
+                }
+            }
+        }
         for (let i = 0; i < avoid.length; i++) {
             if (cheby(x, y, avoid[i].x, avoid[i].y) < avoidRange) return;
         }
@@ -710,7 +716,9 @@ function towerFillTiles(terrain, options) {
         const cy = center.y | 0;
         // Stay next to the core. A tower in a far pocket ends up inside the
         // seal with no interior path once the ramparts are up.
-        const maxR = opts.maxRadius != null ? opts.maxRadius : 8;
+        // Radius 6 still clears a 5-tile bunker disk (the swamp-tower case)
+        // without parking a tower in the exit pocket.
+        const maxR = opts.maxRadius != null ? opts.maxRadius : 6;
         for (let r = 0; r <= maxR && chosen.length < want; r++) {
             for (let dy = -r; dy <= r && chosen.length < want; dy++) {
                 for (let dx = -r; dx <= r && chosen.length < want; dx++) {

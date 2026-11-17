@@ -454,19 +454,22 @@ function addHubComponentSeed(seeds, seen, x, y, flood) {
 function addDynamicExtensionSeeds(room, seeds, seen) {
     if (!room.memory || !room.memory.dynamicLayout) return;
     const flood = room.hub ? getHubWalkableFlood(room) : null;
+    const hub = room.hub;
+    const nearHub = (x, y) => !hub || chebyDistance(x, y, hub.x, hub.y) <= 6;
     const planned = getDynamicExtensionProtectTiles(room);
     for (let i = 0; i < planned.length; i++) {
+        if (!nearHub(planned[i].x, planned[i].y)) continue;
         addHubComponentSeed(seeds, seen, planned[i].x, planned[i].y, flood);
     }
     const exts = room.extensions || [];
     for (let i = 0; i < exts.length; i++) {
         const e = exts[i];
-        if (e && e.pos) addHubComponentSeed(seeds, seen, e.pos.x, e.pos.y, flood);
+        if (e && e.pos && nearHub(e.pos.x, e.pos.y)) addHubComponentSeed(seeds, seen, e.pos.x, e.pos.y, flood);
     }
     const sites = room.constructionSites || [];
     for (let i = 0; i < sites.length; i++) {
         const s = sites[i];
-        if (s && s.pos && s.structureType === STRUCTURE_EXTENSION) {
+        if (s && s.pos && s.structureType === STRUCTURE_EXTENSION && nearHub(s.pos.x, s.pos.y)) {
             addHubComponentSeed(seeds, seen, s.pos.x, s.pos.y, flood);
         }
     }
@@ -488,15 +491,22 @@ function collectProtectSeeds(room, layout) {
 
     if (roomLayoutMode(room) === 'fastfill') {
         const footprint = fastfillProtectSeeds(hub.x, hub.y);
+        let footprintReach = 0;
         for (let i = 0; i < footprint.length; i++) {
             addSeed(seeds, seen, footprint[i].x, footprint[i].y);
+            footprintReach = Math.max(footprintReach, chebyDistance(footprint[i].x, footprint[i].y, hub.x, hub.y));
         }
+        // Backfill extensions outside the footprint were pulling the min-cut
+        // across the room (E8N1 254 ramparts, E12S5 191).
         try {
             const packed = require('planDoc').getLayerPacked(room, 'extensions');
             if (packed && packed.length) {
                 for (let i = 0; i < packed.length; i++) {
                     const n = packed[i];
-                    addSeed(seeds, seen, n % 50, Math.floor(n / 50));
+                    const x = n % 50;
+                    const y = Math.floor(n / 50);
+                    if (chebyDistance(x, y, hub.x, hub.y) > footprintReach) continue;
+                    addSeed(seeds, seen, x, y);
                 }
             }
         } catch (e) { /* plan doc optional */
@@ -525,6 +535,8 @@ function collectProtectSeeds(room, layout) {
 
     const towers = resolveTowerHubList(room);
     for (let i = 0; i < towers.length; i++) {
+        // A tower in the exit pocket must not drag the seal out to it.
+        if (chebyDistance(towers[i].x, towers[i].y, hub.x, hub.y) > 8) continue;
         addSeed(seeds, seen, towers[i].x, towers[i].y);
     }
 

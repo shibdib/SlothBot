@@ -68,6 +68,9 @@ function canAffordMinCut() {
 
 function noteMinCut() {
     plannerMinCuts++;
+    if (typeof global !== 'undefined' && global._plannerStats) {
+        global._plannerStats.minCut = (global._plannerStats.minCut || 0) + 1;
+    }
 }
 
 module.exports = {
