@@ -144,6 +144,9 @@ function computeCoreStampPlan(room) {
                 const x = hub.x + off.x;
                 const y = hub.y + off.y;
                 if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+                const tileMask = Game.map.getRoomTerrain(room.name).get(x, y) | 0;
+                const wallBit = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
+                if ((tileMask & wallBit) !== 0) continue;
                 const pos = new RoomPosition(x, y, room.name);
                 const onTile = (pos.lookFor(LOOK_STRUCTURES) || [])
                     .some(s => s.structureType === type);

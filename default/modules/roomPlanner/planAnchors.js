@@ -14,6 +14,7 @@
 const {
     coreTemplate,
     bunkerTemplate,
+    fastfillTemplate,
     labTemplate,
     labRoadTemplate,
     hubLinkOffset,
@@ -22,6 +23,7 @@ const {
     FASTFILL_SEAT_OFFSETS,
     FASTFILL_BUFFER_OFFSETS,
 } = require('planTemplates');
+const planAccess = require('planAccess');
 
 const {
     determineTowerDamage,
@@ -91,7 +93,9 @@ const TOWER_HUB_MAX_DIST = 5;
 const TOWER_SEAL_BAND_MIN = 1;
 const TOWER_SEAL_BAND_MAX = 5;
 const TOWER_SEAL_BAND_WIDEN = 10;
-const TOWER_LAYOUT_VERSION = 6;
+// v7: a short ring (swamp, map edge, exit clearance) is topped up from any
+// buildable tile, so a room is not frozen at 4 towers.
+const TOWER_LAYOUT_VERSION = 7;
 const TOWER_RESEAT_COOLDOWN = 300;
 const TOWER_SEAL_DRIFT_COUNT = 8;
 const TOWER_SEAL_DRIFT_CENTROID = 3;
@@ -350,7 +354,9 @@ function hubSearchAnchors(room, sources) {
 
 function coreTileTerrainOk(anchors, x, y) {
     if (x < 1 || x > 48 || y < 1 || y > 48) return false;
-    if (anchors.terrain.get(x, y) === TERRAIN_MASK_WALL) return false;
+    const tile = anchors.terrain.get(x, y) | 0;
+    const wallBit = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
+    if ((tile & wallBit) !== 0) return false;
     if (anchors.ctrl && xyCheby(x, y, anchors.ctrl) <= 1) return false;
     const minerals = anchors.minerals;
     for (let i = 0; i < minerals.length; i++) {
@@ -747,8 +753,8 @@ function hubDefenseBand(sectors) {
  * 1-sector corner cannot beat a 2–3 sector pocket between sources and
  * controller), then centroid economy, then tighter stamp ring.
  */
-function pickDefensibleHub(room, candidates, template, sources) {
-    if (!candidates || !candidates.length) return null;
+function rankDefensibleHubs(room, candidates, template, sources) {
+    if (!candidates || !candidates.length) return [];
     const geom = require('planGeomRamparts');
     const terrain = Game.map.getRoomTerrain(room.name);
     const radius = geom.templateStampRadius(template);
@@ -768,7 +774,12 @@ function pickDefensibleHub(room, candidates, template, sources) {
         || a._sectors - b._sectors
         || a.x - b.x
         || a.y - b.y);
-    return candidates[0];
+    return candidates;
+}
+
+function pickDefensibleHub(room, candidates, template, sources) {
+    const ranked = rankDefensibleHubs(room, candidates, template, sources);
+    return ranked.length ? ranked[0] : null;
 }
 
 function findCoreHub(room, options) {
@@ -776,6 +787,16 @@ function findCoreHub(room, options) {
     const sources = room.sources && room.sources.length ? room.sources : room.find(FIND_SOURCES);
     const anchors = hubSearchAnchors(room, sources);
     const terrain = anchors.terrain;
+    // An already-placed hub stays on its tile. Re-ranking after a nuke picks
+    // a different coordinate and orphans the collar.
+    if (prefer) {
+        commitCoreHub(room, prefer, {dynamicLayout: true});
+        if (typeof log !== 'undefined' && log.a) {
+            log.a(room.name + ' cannot fit full bunker — keeping hub at (' + prefer.x + ', ' + prefer.y
+                + ') for dynamic layout.');
+        }
+        return true;
+    }
     const possiblePos = [];
     for (let x = 3; x <= 46; x++) {
         for (let y = 3; y <= 46; y++) {
@@ -787,15 +808,8 @@ function findCoreHub(room, options) {
             possiblePos.push({x, y});
         }
     }
-    if (prefer && coreHubFitsAt(room, prefer)) {
-        commitCoreHub(room, prefer, {dynamicLayout: true});
-        if (typeof log !== 'undefined' && log.a) {
-            log.a(room.name + ' cannot fit full bunker — keeping hub at (' + prefer.x + ', ' + prefer.y
-                + ') for dynamic layout.');
-        }
-        return true;
-    }
-    const bestPos = pickDefensibleHub(room, possiblePos, coreTemplate, sources);
+    const ranked = rankDefensibleHubs(room, possiblePos, coreTemplate, sources);
+    const bestPos = ranked.length ? ranked[0] : null;
     if (!bestPos) return false;
     commitCoreHub(room, bestPos, {dynamicLayout: true});
     if (typeof log !== 'undefined' && log.a) {
@@ -844,21 +858,19 @@ function findFastfillAnchor(room) {
     const anchors = hubSearchAnchors(room, sources);
     const terrain = anchors.terrain;
     if (!terrain) return null;
-    let best = null;
-    let bestScore = Infinity;
     const tileOk = (x, y) => coreTileTerrainOk(anchors, x, y);
+    const ranked = [];
     for (let y = HUB_SEARCH_MIN; y <= HUB_SEARCH_MAX; y++) {
         for (let x = HUB_SEARCH_MIN; x <= HUB_SEARCH_MAX; x++) {
             if (!fastfillStampFits(terrain, x, y, tileOk)) continue;
             if (!coreCandidateDistanceOk(room, x, y, sources)) continue;
-            const score = fastfillAnchorScore(room, x, y, sources);
-            if (score < bestScore) {
-                bestScore = score;
-                best = {x, y};
-            }
+            ranked.push({x, y, score: fastfillAnchorScore(room, x, y, sources)});
         }
     }
-    return best;
+    ranked.sort((a, b) => a.score - b.score || a.x - b.x || a.y - b.y);
+    // Do not flood here. Access is reserved once, after the hub is committed.
+    if (!ranked.length) return null;
+    return {x: ranked[0].x, y: ranked[0].y};
 }
 
 function finishHubSearch(room, t0, ok, stampFail) {
@@ -960,16 +972,26 @@ function findHub(room, isHubCheck) {
             log.a(room.name + ' hub search: ' + possiblePos.length + ' candidates, best extension fit '
                 + maxPlaceable + '/' + extensionTotal);
         }
-        const choice = pickDefensibleHub(room, tier, bunkerTemplate, sources) || tier[0];
-        commitCoreHub(room, {x: choice.x, y: choice.y});
-        if (typeof log !== 'undefined' && log.a) {
-            log.a('Hub at (' + choice.x + ', ' + choice.y + ') in ' + room.name
-                + ' — ' + choice.placeable + ' bunker extension slots'
-                + ' sectors=' + (choice._sectors != null ? choice._sectors : '?')
-                + ' ring=' + (choice._ring != null ? choice._ring : '?')
-                + ' economy=' + (choice._economy != null ? Math.round(choice._economy) : '?'));
+        const ranked = rankDefensibleHubs(room, tier, bunkerTemplate, sources);
+        // Same tile the ranker would have committed before the access gate.
+        // Rejecting it and falling through to a full dynamic scan both moved
+        // the hub and paid for a second room-wide search.
+        const choice = ranked.length ? ranked[0] : null;
+        if (!choice) {
+            if (typeof log !== 'undefined' && log.a) {
+                log.a(room.name + ' bunker search had no ranked hub — trying dynamic.');
+            }
+        } else {
+            commitCoreHub(room, {x: choice.x, y: choice.y});
+            if (typeof log !== 'undefined' && log.a) {
+                log.a('Hub at (' + choice.x + ', ' + choice.y + ') in ' + room.name
+                    + ' — ' + choice.placeable + ' bunker extension slots'
+                    + ' sectors=' + (choice._sectors != null ? choice._sectors : '?')
+                    + ' ring=' + (choice._ring != null ? choice._ring : '?')
+                    + ' economy=' + (choice._economy != null ? Math.round(choice._economy) : '?'));
+            }
+            return finishHubSearch(room, t0, true, false);
         }
-        return finishHubSearch(room, t0, true, false);
     }
 
     if (isHubCheck) return finishHubSearch(room, t0, coreLayoutCanFit(room), false);
@@ -3293,6 +3315,9 @@ function clearHubAnchor(room) {
  * spawn/storage/terminal exists — moving the hub then orphans the collar.
  */
 function maybeReseatBoxedDynamicHub(room) {
+    // Never drop a stored hub to search again. A nuke removes the collar and
+    // the re-search was landing on a different tile (W17N3, gen-controller-against-wall).
+    if (resolveHub(room)) return false;
     if (!room || !room.memory || !room.memory.dynamicLayout) return false;
     if (roomHasBuiltCollar(room)) return false;
     const hub = resolveHub(room);

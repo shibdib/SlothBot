@@ -200,10 +200,69 @@ function collectContainerRoadKeys(room) {
     return keys;
 }
 
+/**
+ * Extension tiles the stamp will build. Roads must not pave them first:
+ * a road site on the tile makes the extension planner skip it, and a fastfill
+ * room then keeps only the first batch.
+ */
+function collectPlannedExtensionKeys(room) {
+    const keys = new Set();
+    const hub = room && room.hub;
+    if (!hub) return keys;
+    let mode = 'bunker';
+    try {
+        mode = roomLayoutMode(room);
+    } catch (e) { /* bunker */
+    }
+    if (mode === 'fastfill') {
+        let tiles = [];
+        try {
+            tiles = require('planTemplates').fastfillExtensionTiles(hub.x, hub.y) || [];
+        } catch (e) { /* ignore */
+        }
+        for (let i = 0; i < tiles.length; i++) keys.add(getPosKey(tiles[i]));
+        return keys;
+    }
+    if (mode === 'dynamic') return keys;
+    const entry = bunkerTemplate.find(s => s.structureType === STRUCTURE_EXTENSION);
+    const pos = (entry && entry.pos) || [];
+    for (let i = 0; i < pos.length; i++) {
+        keys.add(getPosKey({x: hub.x + pos[i].x, y: hub.y + pos[i].y}));
+    }
+    return keys;
+}
+
+/** Hub stand and fastfill seats are where a 0-MOVE creep sits, not a road. */
+function collectStandRoadKeys(room) {
+    const keys = new Set();
+    const hub = room && room.hub;
+    if (!hub) return keys;
+    keys.add(getPosKey(hub));
+    let mode = 'bunker';
+    try {
+        mode = roomLayoutMode(room);
+    } catch (e) { /* bunker */
+    }
+    if (mode !== 'fastfill') return keys;
+    let seats = [];
+    try {
+        seats = require('planTemplates').FASTFILL_SEAT_OFFSETS || [];
+    } catch (e) { /* ignore */
+    }
+    for (let i = 0; i < seats.length; i++) {
+        keys.add(getPosKey({x: hub.x + seats[i].x, y: hub.y + seats[i].y}));
+    }
+    return keys;
+}
+
 function collectAvoidRoadKeys(room) {
     const avoid = collectBlockedRoadKeys(room);
     const containers = collectContainerRoadKeys(room);
     for (const key of containers) avoid.add(key);
+    const planned = collectPlannedExtensionKeys(room);
+    for (const key of planned) avoid.add(key);
+    const stands = collectStandRoadKeys(room);
+    for (const key of stands) avoid.add(key);
     return avoid;
 }
 
@@ -332,6 +391,10 @@ function searchOnMatrix(from, to, matrix, options) {
         // exit and mark the search incomplete under maxRooms:1.
         roomCallback: (rn) => (rn === roomName ? matrix : false),
     });
+    if (global._plannerStats) {
+        global._plannerStats.search = (global._plannerStats.search || 0) + 1;
+        global._plannerStats.ops = (global._plannerStats.ops || 0) + (result.ops || 0);
+    }
     if (typeof global !== 'undefined' && !global._cpuWatchHooks && typeof notePathFinderSearch === 'function') {
         notePathFinderSearch(result, 0);
     }
@@ -350,6 +413,10 @@ function searchRemoteRoadPath(from, to, matrix) {
         maxOps: 8000,
         roomCallback: (rn) => (rn === roomName ? matrix : false),
     });
+    if (global._plannerStats) {
+        global._plannerStats.search = (global._plannerStats.search || 0) + 1;
+        global._plannerStats.ops = (global._plannerStats.ops || 0) + (result.ops || 0);
+    }
     if (typeof global !== 'undefined' && !global._cpuWatchHooks && typeof notePathFinderSearch === 'function') {
         notePathFinderSearch(result, 0);
     }
@@ -399,6 +466,8 @@ function pathTilesNeedRoads(room, points, target) {
 }
 
 function getRoadOrigin(room) {
+    // Same start as the baseline search. A neighbor start pushed the whole
+    // net through filler seats and the W4N1 swamp corridor.
     if (room.hub && !room.hub.checkForWall() && !room.hub.checkForImpassible(true)) return room.hub;
     if (room.spawns[0]) return room.spawns[0].pos;
     return null;
@@ -467,12 +536,17 @@ function getWalkwayRoadTiles(room) {
         return tiles;
     }
     if (!spots || !spots.length) return tiles;
+    const extensions = collectPlannedExtensionKeys(room);
     for (let i = 0; i < spots.length; i++) {
         const p = spots[i];
         if (!p) continue;
+        const key = getPosKey(p);
+        // A walkway on a planned extension removes that extension and pulls
+        // hub traffic through the filler seats.
+        if (extensions.has(key)) continue;
         const pos = new RoomPosition(p.x, p.y, room.name);
         if (pos.isExit() || tileHasRoadAvoid(pos)) continue;
-        tiles.add(getPosKey(pos));
+        tiles.add(key);
     }
     return tiles;
 }
@@ -799,17 +873,83 @@ function extensionSpurStandTiles(room, x, y, avoid) {
     return goals;
 }
 
+function paintOwnedRoad(room, x, y, network, connector, layout, matrix, avoid) {
+    if (x < 1 || x > 48 || y < 1 || y > 48) return false;
+    const key = getPosKey({x, y});
+    if (avoid.has(key)) return false;
+    const pos = new RoomPosition(x, y, room.name);
+    if (pos.isExit() || tileHasRoadAvoid(pos)) return false;
+    const terrain = Game.map.getRoomTerrain(room.name);
+    if (terrain.get(x, y) === TERRAIN_MASK_WALL) return false;
+    network.add(key);
+    markTileOnMatrix(matrix, key, 'owned');
+    if (!isRoadSatisfied(pos)) markPlannedTile(room.name, 'owned', key);
+    if (!layout.has(key)) connector.add(key);
+    return true;
+}
+
+/**
+ * A one-tile road is a choke: the filler or a hauler standing on it blocks
+ * the source. Where terrain allows, pave one perpendicular neighbor too.
+ */
+function clearExtensionForRoad(room, x, y) {
+    const pos = new RoomPosition(x, y, room.name);
+    const structs = (pos.lookFor && pos.lookFor(LOOK_STRUCTURES)) || [];
+    for (let i = 0; i < structs.length; i++) {
+        const type = structs[i].structureType;
+        if (type === STRUCTURE_ROAD || type === STRUCTURE_RAMPART) continue;
+        if (type !== STRUCTURE_EXTENSION) return false;
+        try {
+            if (structs[i].destroy() !== OK) return false;
+        } catch (e) {
+            return false;
+        }
+    }
+    const sites = (pos.lookFor && pos.lookFor(LOOK_CONSTRUCTION_SITES)) || [];
+    for (let i = 0; i < sites.length; i++) {
+        const type = sites[i].structureType;
+        if (type === STRUCTURE_ROAD || type === STRUCTURE_RAMPART) continue;
+        if (type !== STRUCTURE_EXTENSION) return false;
+        try {
+            if (sites[i].remove() !== OK) return false;
+        } catch (e) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function widenRoadStep(room, x, y, px, py, network, connector, layout, matrix, avoid) {
+    let dx = 0;
+    let dy = 0;
+    if (px != null) {
+        dx = x === px ? 0 : (x > px ? 1 : -1);
+        dy = y === py ? 0 : (y > py ? 1 : -1);
+    }
+    const perps = (dx && dy) ? [[dx, 0], [0, dy]] : (dx ? [[0, 1], [0, -1]] : [[1, 0], [-1, 0]]);
+    for (let i = 0; i < perps.length; i++) {
+        if (paintOwnedRoad(room, x + perps[i][0], y + perps[i][1], network, connector, layout, matrix, avoid)) {
+            return;
+        }
+    }
+}
+
 function commitOwnedRoadPath(room, path, network, connector, layout, matrix, avoid) {
+    let prevX = null;
+    let prevY = null;
     for (let i = 0; i < path.length; i++) {
         const step = path[i];
         if ((step.roomName || room.name) !== room.name) continue;
         const key = getPosKey(step);
+        if (avoid.has(key)) continue;
         const pos = new RoomPosition(step.x, step.y, room.name);
-        if (pos.isExit() || avoid.has(key) || tileHasRoadAvoid(pos)) continue;
-        network.add(key);
-        markTileOnMatrix(matrix, key, 'owned');
-        if (!isRoadSatisfied(pos)) markPlannedTile(room.name, 'owned', key);
-        if (!layout.has(key)) connector.add(key);
+        if (pos.isExit() || tileHasRoadAvoid(pos)) continue;
+        paintOwnedRoad(room, step.x, step.y, network, connector, layout, matrix, avoid);
+        // A second lane on every step doubled W5N2's road net (204 vs 113) and
+        // the global road placer. Single-tile chokes are still rejected by
+        // keeping filler seats and planned extensions out of the path.
+        prevX = step.x;
+        prevY = step.y;
     }
 }
 
@@ -840,6 +980,15 @@ function addDynamicExtensionSpurs(room, network, connector, layout, matrix, avoi
 }
 
 function buildConnectorTiles(room, layout) {
+    room._planningRoads = true;
+    try {
+        return buildConnectorTilesInner(room, layout);
+    } finally {
+        room._planningRoads = false;
+    }
+}
+
+function buildConnectorTilesInner(room, layout) {
     const network = new Set(layout);
     const origin = getRoadOrigin(room);
     if (origin) network.add(getPosKey(origin));
@@ -850,6 +999,9 @@ function buildConnectorTiles(room, layout) {
     const avoid = collectAvoidRoadKeys(room);
     const matrix = ensureRoomMatrix(room.name, 'owned').clone();
     const terrain = Game.map.getRoomTerrain(room.name);
+    // Filler seats are not a search wall. Blocking the hub and the seats made
+    // every path detour through the seat column and the swamp. Paint still
+    // skips those tiles via `avoid`, so the road is not built under the creep.
 
     for (const key of [...network]) {
         const parts = key.split('x');
@@ -912,6 +1064,13 @@ function buildConnectorTiles(room, layout) {
     }
 
     addDynamicExtensionSpurs(room, network, connector, layout, matrix, avoid, origin);
+
+    // The search may step on the hub or a filler seat. Those tiles stay out
+    // of the published net so a 0-MOVE creep is not standing on the road.
+    collectStandRoadKeys(room).forEach(function (key) {
+        network.delete(key);
+        connector.delete(key);
+    });
 
     return {connector, pathFailures, pathsAttempted};
 }
@@ -1232,6 +1391,11 @@ function computeOwnedRoadPlan(room, fingerprint) {
 
 function getRoadPlan(room, options) {
     const force = !!(options && options.force);
+    // One PathFinder + min-cut pass per tick. A second call after extensions
+    // land was the tick-1 cost above baseline (fingerprint changed, full replan).
+    if (!force && room && room._roadPlanTick === Game.time && room._roadPlanFrozen) {
+        return room._roadPlanFrozen;
+    }
     const fingerprint = ownedRoadFingerprint(room);
     const heap = PLAN_CACHE[room.name];
     const needsCleanupReplan = persistedCleanupRev(room) !== OWNED_ROAD_CLEANUP_REV;
@@ -1240,14 +1404,14 @@ function getRoadPlan(room, options) {
         && !shouldRetryFailedPaths(heap.plan)
         && (heap.plan.desired.size > 0 || !(heap.plan.targetCount > 0 && heap.plan.origin));
     if (!force && !needsCleanupReplan && heapUsable) {
-        return refreshRoadPlanMissing(room, heap.plan);
+        return rememberRoadPlan(room, refreshRoadPlanMissing(room, heap.plan));
     }
 
     if (!force && !needsCleanupReplan) {
         const hydrated = hydrateRoadPlanFromDoc(room, fingerprint);
         if (hydrated && !shouldRetryFailedPaths(hydrated)) {
             PLAN_CACHE[room.name] = {fingerprint, plan: hydrated};
-            return hydrated;
+            return rememberRoadPlan(room, hydrated);
         }
     }
 
@@ -1255,6 +1419,15 @@ function getRoadPlan(room, options) {
     const plan = computeOwnedRoadPlan(room, fingerprint);
     PLAN_CACHE[room.name] = {fingerprint, plan};
     persistOwnedRoadPlan(room, plan);
+    return rememberRoadPlan(room, plan);
+}
+
+function rememberRoadPlan(room, plan) {
+    if (room) {
+        room._roadPlanTick = Game.time;
+        room._roadPlanFrozen = plan;
+        if (plan && plan.desired) room._roadDesiredPeek = plan.desired;
+    }
     return plan;
 }
 

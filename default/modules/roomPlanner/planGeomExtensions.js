@@ -15,6 +15,7 @@
  */
 
 const {extensionPositionCache, dynamicLayoutCache} = require('planState');
+const planAccess = require('planAccess');
 
 const {
     bunkerTemplate,
@@ -23,8 +24,11 @@ const {
     labTemplate,
     labRoadTemplate,
     roomLayoutMode,
+    stampForRoom,
     fastfillBlockedKeys,
     fastfillInteriorKeys,
+    FASTFILL_SEAT_OFFSETS,
+    FASTFILL_ROAD_OFFSETS,
 } = require('planTemplates');
 
 const {
@@ -53,9 +57,11 @@ const EXTENSION_MAX_WRAP = 4;
 // v8: walk-distance scoring, wrap prune, queue growth (no Chebyshev wall jump).
 // v9: exclude committed lab-stamp tiles so the flood cannot cover the hub.
 // v10: corridor-parity extensions are invalid (walk is the off-color).
+// v11: reserved harvest / upgrade / exit paths are not extension tiles, and a
+// short plan is filled from the whole walkable component (swamp included).
 // Access repair (planned stamps in the blocked set + relocate 1–2 live
 // extensions) does not bump this — a bump would reshuffle every packed blob.
-const EXTENSION_LAYOUT_VERSION = 10;
+const EXTENSION_LAYOUT_VERSION = 11;
 
 /** C4: plan.anchors.hub first, then room.hub / legacy bunkerHub. */
 function resolveHubXY(room) {
@@ -66,6 +72,98 @@ function resolveHubXY(room) {
     }
     if (room.hub) return {x: room.hub.x, y: room.hub.y};
     return room.memory && room.memory.bunkerHub ? room.memory.bunkerHub : null;
+}
+
+/**
+ * Plain coordinates for planAccess. Exits are only directions the map
+ * actually connects, so a walled map edge is not treated as a lost exit.
+ */
+function roomAccessSpec(room) {
+    const sources = [];
+    const list = (room && room.sources) || [];
+    for (let i = 0; i < list.length; i++) {
+        const pos = list[i] && (list[i].pos || list[i]);
+        if (pos && pos.x != null) sources.push({x: pos.x, y: pos.y});
+    }
+    const minerals = [];
+    let mins = [];
+    try {
+        mins = roomMinerals(room) || [];
+    } catch (e) {
+        mins = [];
+    }
+    for (let i = 0; i < mins.length; i++) {
+        const pos = mins[i] && (mins[i].pos || mins[i]);
+        if (pos && pos.x != null) minerals.push({x: pos.x, y: pos.y});
+    }
+    const ctrl = room && room.controller && room.controller.pos;
+    const exits = {};
+    try {
+        const described = (Game.map.describeExits(room.name) || {});
+        const dirs = Object.keys(described);
+        for (let i = 0; i < dirs.length; i++) {
+            if (described[dirs[i]]) exits[dirs[i]] = true;
+        }
+    } catch (e) { /* no map */
+    }
+    return {
+        sources,
+        minerals,
+        controller: ctrl ? {x: ctrl.x, y: ctrl.y} : null,
+        exits,
+    };
+}
+
+/**
+ * Walk tiles reserved for this hub's stamp: one path to each source, mineral,
+ * upgrade spot, and exit that open terrain could already reach. Cached per tick.
+ * @returns {Set<string>}
+ */
+function reservedFromMemory(room, cacheKey) {
+    const mem = room.memory && room.memory.accessReserve;
+    if (!mem || mem.key !== cacheKey || !mem.tiles) return null;
+    return new Set(mem.tiles);
+}
+
+function reservedAccessKeys(room) {
+    if (!room) return new Set();
+    const empty = new Set();
+    const hub = resolveHubXY(room);
+    // Do not cache a miss. Hub search classifies tiles before the hub is
+    // committed; an empty cache would hide the paths for the rest of the tick.
+    if (!hub || !room.name) return empty;
+    const mode = room.memory && room.memory.plan && room.memory.plan.mode;
+    const cacheKey = hub.x + ',' + hub.y + ':' + (mode || '');
+    if (room._reservedAccessHub === cacheKey && room._reservedAccessKeys) {
+        return room._reservedAccessKeys;
+    }
+    const stored = reservedFromMemory(room, cacheKey);
+    if (stored) {
+        room._reservedAccessKeys = stored;
+        room._reservedAccessHub = cacheKey;
+        return stored;
+    }
+    let terrain = null;
+    try {
+        terrain = Game.map.getRoomTerrain(room.name);
+    } catch (e) {
+        terrain = null;
+    }
+    if (!terrain) {
+        room._reservedAccessKeys = empty;
+        room._reservedAccessHub = cacheKey;
+        return empty;
+    }
+    const spec = roomAccessSpec(room);
+    const template = stampForRoom(room);
+    const plan = planAccess.cachedAccess(terrain, hub, template, spec);
+    const reserved = (plan && plan.reserved) || empty;
+    const tiles = [];
+    reserved.forEach(function (key) { tiles.push(key); });
+    if (room.memory) room.memory.accessReserve = {key: cacheKey, tiles: tiles};
+    room._reservedAccessKeys = reserved;
+    room._reservedAccessHub = cacheKey;
+    return reserved;
 }
 
 const DYNAMIC_EXTENSION_TARGET = 60;
@@ -343,8 +441,47 @@ function getExtensionClearanceViolation(room, pos, excluded, options) {
     return getAnchorClearanceViolation(room, pos);
 }
 
+function fastfillPlannedExtension(room, x, y) {
+    if (!room || roomLayoutMode(room) !== 'fastfill') return false;
+    const hub = resolveHubXY(room);
+    if (!hub) return false;
+    const key = tileKey(x, y);
+    if (room._ffExtTick === Game.time && room._ffExtHub === (hub.x + ',' + hub.y) && room._ffExtKeys) {
+        return room._ffExtKeys.has(key);
+    }
+    const keys = new Set();
+    try {
+        const tiles = require('planTemplates').fastfillExtensionTiles(hub.x, hub.y);
+        for (let i = 0; i < tiles.length; i++) keys.add(tileKey(tiles[i].x, tiles[i].y));
+    } catch (e) { /* template optional */
+    }
+    room._ffExtKeys = keys;
+    room._ffExtHub = hub.x + ',' + hub.y;
+    room._ffExtTick = Game.time;
+    return keys.has(key);
+}
+
+function tileIsMineralSourceOrController(room, pos) {
+    if (!room || !pos) return false;
+    if (room.mineral && room.mineral.pos && room.mineral.pos.x === pos.x && room.mineral.pos.y === pos.y) return true;
+    if (room.controller && room.controller.pos && room.controller.pos.x === pos.x && room.controller.pos.y === pos.y) return true;
+    const sources = room.sources || [];
+    for (let i = 0; i < sources.length; i++) {
+        const s = sources[i] && (sources[i].pos || sources[i]);
+        if (s && s.x === pos.x && s.y === pos.y) return true;
+    }
+    return false;
+}
+
 function classifyExtensionTile(room, pos, excluded, options) {
     if (pos.checkForWall()) return 'wall';
+    // The extractor has to sit on the mineral. A fill tile here is why several
+    // rooms report extractor 0/1.
+    if (tileIsMineralSourceOrController(room, pos)) return 'anchor';
+    // The fastfill extension list is the plan. A reserved walk must go around
+    // it, not veto the tiles the stamp is supposed to build.
+    if (reservedAccessKeys(room).has(tileKey(pos.x, pos.y))
+        && !fastfillPlannedExtension(room, pos.x, pos.y)) return 'protected';
     // ignoreWall + ignoreCreep — creeps must not block construction planning.
     if (pos.checkForImpassible(true, true)) return 'impassible';
     if (pos.checkForConstructionSites()) return 'site';
@@ -468,7 +605,15 @@ function isUsableSpecialTile(room, x, y, hub, excluded) {
     if (excluded.has(`${x},${y}`)) return false;
     if (!isHubRelativeExtensionParity(hub, x, y)) return false;
     const pos = new RoomPosition(x, y, room.name);
-    if (pos.checkForWall && pos.checkForWall()) return false;
+    let terrainWall = false;
+    try {
+        const mask = Game.map.getRoomTerrain(room.name).get(x, y) | 0;
+        const wallBit = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
+        terrainWall = (mask & wallBit) !== 0;
+    } catch (e) {
+        terrainWall = !!(pos.checkForWall && pos.checkForWall());
+    }
+    if (terrainWall || (pos.checkForWall && pos.checkForWall())) return false;
     if (isWithinExitClearance(pos)) return false;
     if (isWithinAnchorClearance(room, pos)) return false;
     const structs = pos.lookFor(LOOK_STRUCTURES) || [];
@@ -511,6 +656,12 @@ function computeDynamicSpecialSlotTiles(room) {
     const candidates = [];
     const seen = new Set(excluded);
     seen.add(`${hub.x},${hub.y}`);
+    let terrain = null;
+    try {
+        terrain = Game.map.getRoomTerrain(room.name);
+    } catch (e) {
+        terrain = null;
+    }
 
     for (let r = 1; r <= 8 && candidates.length < 12; r++) {
         for (let dx = -r; dx <= r; dx++) {
@@ -521,6 +672,9 @@ function computeDynamicSpecialSlotTiles(room) {
                 const key = `${x},${y}`;
                 if (seen.has(key)) continue;
                 seen.add(key);
+                // Factory is the first ring tile. A wall here is the W3N5/W4N1
+                // site; do not offer it even if a later filter is skipped.
+                if (terrain && (terrain.get(x, y) & 1) !== 0) continue;
                 if (!isUsableSpecialTile(room, x, y, hub, excluded)) continue;
                 candidates.push({x, y, range: r});
             }
@@ -667,6 +821,933 @@ function countPlaceableBunkerExtensions(room) {
     const hub = resolveHubXY(room);
     if (!hub || hub.x === undefined) return {placeable: 0, total: 0, blocked: []};
     return countPlaceableBunkerExtensionsAt(room, hub.x, hub.y);
+}
+
+/**
+ * Bunker extension list: stamp tiles that are still legal, then any other
+ * buildable tile (plain or swamp) until 60. Reserved paths are skipped by
+ * classifyExtensionTile, so the fill cannot close the last harvest or exit.
+ */
+function extensionTilesForBunker(room) {
+    const hub = resolveHubXY(room);
+    if (!hub) return [];
+    const cacheKey = hub.x + ',' + hub.y;
+    if (room._bunkerExtTilesTick === Game.time && room._bunkerExtHub === cacheKey && room._bunkerExtTiles) {
+        return room._bunkerExtTiles;
+    }
+    const excluded = buildLayoutExcluded(room);
+    const preferred = [];
+    const entry = bunkerTemplate.find(s => s.structureType === STRUCTURE_EXTENSION);
+    const stamp = (entry && entry.pos) || [];
+    for (let i = 0; i < stamp.length; i++) {
+        preferred.push({x: hub.x + stamp[i].x, y: hub.y + stamp[i].y});
+    }
+    const legal = [];
+    for (let i = 0; i < preferred.length; i++) {
+        const t = preferred[i];
+        if (t.x < 2 || t.x > 47 || t.y < 2 || t.y > 47) continue;
+        if (extensionRoadAvoid(room).has(t.x + ',' + t.y)) continue;
+        const pos = new RoomPosition(t.x, t.y, room.name);
+        if (classifyExtensionTile(room, pos, excluded) !== 'ok') continue;
+        legal.push(t);
+    }
+    let extras = [];
+    if (legal.length < DYNAMIC_EXTENSION_TARGET) {
+        extras = walkableFillTiles(room, hub, excluded, false);
+    }
+    const tiles = planAccess.takeTiles(legal, extras, null, DYNAMIC_EXTENSION_TARGET);
+    room._bunkerExtTiles = tiles;
+    room._bunkerExtHub = cacheKey;
+    room._bunkerExtTilesTick = Game.time;
+    return tiles;
+}
+
+/**
+ * Buildable tiles in walk order from the hub. `parity` keeps the dynamic
+ * checkerboard; bunker fill uses every open tile. Swamp is included.
+ */
+/** Bring a short stamp up to 60. Fastfill uses the seal-safe pass only. */
+function topUpExtensionTiles(room, tiles) {
+    return sealSafeBackfill(room, tiles);
+}
+
+const EXTENSION_OBSTACLE_TYPES = {
+    [STRUCTURE_SPAWN]: 1,
+    [STRUCTURE_EXTENSION]: 1,
+    [STRUCTURE_LINK]: 1,
+    [STRUCTURE_STORAGE]: 1,
+    [STRUCTURE_OBSERVER]: 1,
+    [STRUCTURE_TOWER]: 1,
+    [STRUCTURE_POWER_SPAWN]: 1,
+    [STRUCTURE_LAB]: 1,
+    [STRUCTURE_TERMINAL]: 1,
+    [STRUCTURE_FACTORY]: 1,
+    [STRUCTURE_NUKER]: 1,
+    [STRUCTURE_WALL]: 1,
+};
+
+function pushKey(set, x, y) {
+    if (x == null || y == null) return;
+    set.add(x + ',' + y);
+}
+
+/**
+ * Tiles the final rampart/wall ring keeps off the exit flood.
+ * Null until that ring exists, so backfill waits instead of guessing.
+ */
+function sealInteriorKeySet(room) {
+    const terrain = Game.map.getRoomTerrain(room.name);
+    const barriers = new Set();
+    const take = (x, y, type) => {
+        if (type !== STRUCTURE_RAMPART && type !== STRUCTURE_WALL) return;
+        pushKey(barriers, x, y);
+    };
+    const structs = room.structures || [];
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (s && s.pos) take(s.pos.x, s.pos.y, s.structureType);
+    }
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        const s = sites[i];
+        if (s && s.pos) take(s.pos.x, s.pos.y, s.structureType);
+    }
+    if (barriers.size < 8) return null;
+    const outside = new Set();
+    const q = [];
+    const push = (x, y) => {
+        if (x < 0 || y < 0 || x > 49 || y > 49) return;
+        const key = x + ',' + y;
+        if (outside.has(key) || barriers.has(key)) return;
+        if (terrain.get(x, y) === TERRAIN_MASK_WALL) return;
+        outside.add(key);
+        q.push(x, y);
+    };
+    for (let i = 0; i < 50; i++) {
+        push(i, 0);
+        push(i, 49);
+        push(0, i);
+        push(49, i);
+    }
+    let qi = 0;
+    while (qi < q.length) {
+        const x = q[qi++];
+        const y = q[qi++];
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                push(x + dx, y + dy);
+            }
+        }
+    }
+    const interior = new Set();
+    for (let y = 0; y < 50; y++) {
+        for (let x = 0; x < 50; x++) {
+            if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
+            const key = x + ',' + y;
+            if (outside.has(key) || barriers.has(key)) continue;
+            interior.add(key);
+        }
+    }
+    return interior;
+}
+
+function extensionObstacleKeys(room, have) {
+    const blocked = new Set();
+    const mark = (x, y, type) => {
+        if (!EXTENSION_OBSTACLE_TYPES[type]) return;
+        pushKey(blocked, x, y);
+    };
+    const structs = room.structures || [];
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (s && s.pos) mark(s.pos.x, s.pos.y, s.structureType);
+    }
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        const s = sites[i];
+        if (s && s.pos) mark(s.pos.x, s.pos.y, s.structureType);
+    }
+    const sources = room.sources || [];
+    for (let i = 0; i < sources.length; i++) {
+        const s = sources[i] && (sources[i].pos || sources[i]);
+        if (s) pushKey(blocked, s.x, s.y);
+    }
+    if (room.controller && room.controller.pos) {
+        pushKey(blocked, room.controller.pos.x, room.controller.pos.y);
+    }
+    if (room.mineral && room.mineral.pos) pushKey(blocked, room.mineral.pos.x, room.mineral.pos.y);
+    for (let i = 0; i < have.length; i++) pushKey(blocked, have[i].x, have[i].y);
+    return blocked;
+}
+
+function ownerWalkStarts(room, open) {
+    const seeds = [];
+    const hub = resolveHubXY(room);
+    if (hub) seeds.push(hub);
+    const structs = room.structures || [];
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (!s || !s.pos) continue;
+        const type = s.structureType;
+        if (type === STRUCTURE_STORAGE || type === STRUCTURE_TERMINAL || type === STRUCTURE_SPAWN
+            || type === STRUCTURE_LINK) {
+            seeds.push(s.pos);
+        }
+    }
+    const starts = [];
+    const seen = new Set();
+    for (let i = 0; i < seeds.length; i++) {
+        const s = seeds[i];
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                const x = s.x + dx;
+                const y = s.y + dy;
+                if (!open(x, y)) continue;
+                const key = x + ',' + y;
+                if (seen.has(key)) continue;
+                seen.add(key);
+                starts.push({x, y});
+            }
+        }
+    }
+    if (!starts.length && hub) starts.push(hub);
+    return starts;
+}
+
+/**
+ * Shortest owner-walk paths from the core to each exit, source, and the
+ * controller. Tiles on those paths are not backfill: blocking one would
+ * move through-traffic, often onto a filler seat.
+ */
+function buildThroughPaths(open, starts, room) {
+    const goals = [];
+    const sources = room.sources || [];
+    for (let i = 0; i < sources.length; i++) {
+        const s = sources[i] && (sources[i].pos || sources[i]);
+        if (!s) continue;
+        const tiles = [];
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                if (open(s.x + dx, s.y + dy)) tiles.push((s.x + dx) + ',' + (s.y + dy));
+            }
+        }
+        if (tiles.length) goals.push(tiles);
+    }
+    if (room.controller && room.controller.pos) {
+        const c = room.controller.pos;
+        const tiles = [];
+        for (let y = c.y - 3; y <= c.y + 3; y++) {
+            for (let x = c.x - 3; x <= c.x + 3; x++) {
+                if (x === c.x && y === c.y) continue;
+                if (open(x, y)) tiles.push(x + ',' + y);
+            }
+        }
+        if (tiles.length) goals.push(tiles);
+    }
+    const terrain = Game.map.getRoomTerrain(room.name);
+    const sides = [[], [], [], []];
+    for (let i = 0; i < 50; i++) {
+        if (terrain.get(i, 0) !== TERRAIN_MASK_WALL) sides[0].push(i + ',0');
+        if (terrain.get(i, 49) !== TERRAIN_MASK_WALL) sides[1].push(i + ',49');
+        if (terrain.get(0, i) !== TERRAIN_MASK_WALL) sides[2].push('0,' + i);
+        if (terrain.get(49, i) !== TERRAIN_MASK_WALL) sides[3].push('49,' + i);
+    }
+    for (let s = 0; s < sides.length; s++) if (sides[s].length) goals.push(sides[s]);
+
+    const onPath = new Set();
+    const paths = [];
+    if (!starts.length || !goals.length) return {onPath, paths, starts, seen: new Set()};
+    const prev = new Map();
+    const seen = new Set();
+    const q = [];
+    for (let i = 0; i < starts.length; i++) {
+        const key = starts[i].x + ',' + starts[i].y;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        q.push(starts[i].x, starts[i].y);
+    }
+    const pending = [];
+    for (let g = 0; g < goals.length; g++) pending.push({tiles: new Set(goals[g]), hit: null});
+    let left = pending.length;
+    let qi = 0;
+    while (qi < q.length && left) {
+        const x = q[qi++];
+        const y = q[qi++];
+        const key = x + ',' + y;
+        for (let g = 0; g < pending.length; g++) {
+            if (!pending[g].hit && pending[g].tiles.has(key)) {
+                pending[g].hit = key;
+                left--;
+            }
+        }
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                const nx = x + dx;
+                const ny = y + dy;
+                if (!open(nx, ny)) continue;
+                const nk = nx + ',' + ny;
+                if (seen.has(nk)) continue;
+                seen.add(nk);
+                prev.set(nk, key);
+                q.push(nx, ny);
+            }
+        }
+    }
+    for (let g = 0; g < pending.length; g++) {
+        const path = [];
+        let key = pending[g].hit;
+        const guard = new Set();
+        while (key && !guard.has(key)) {
+            guard.add(key);
+            onPath.add(key);
+            path.push(key);
+            key = prev.get(key);
+        }
+        if (path.length) paths.push({tiles: pending[g].tiles, path});
+    }
+    return {onPath, paths, starts, seen};
+}
+
+function exitGapKeys(terrain) {
+    const keys = new Set();
+    const mark = (x, y) => {
+        for (let dy = -2; dy <= 2; dy++) {
+            for (let dx = -2; dx <= 2; dx++) {
+                const nx = x + dx;
+                const ny = y + dy;
+                if (nx < 0 || ny < 0 || nx > 49 || ny > 49) continue;
+                keys.add(nx + ',' + ny);
+            }
+        }
+    };
+    for (let i = 0; i < 50; i++) {
+        if (terrain.get(i, 0) !== TERRAIN_MASK_WALL) mark(i, 0);
+        if (terrain.get(i, 49) !== TERRAIN_MASK_WALL) mark(i, 49);
+        if (terrain.get(0, i) !== TERRAIN_MASK_WALL) mark(0, i);
+        if (terrain.get(49, i) !== TERRAIN_MASK_WALL) mark(49, i);
+    }
+    return keys;
+}
+
+function structureAnchors(room) {
+    const out = [];
+    const structs = room.structures || [];
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (!s || !s.pos) continue;
+        const type = s.structureType;
+        if (type === STRUCTURE_TOWER || type === STRUCTURE_SPAWN || type === STRUCTURE_STORAGE
+            || type === STRUCTURE_TERMINAL || type === STRUCTURE_LINK || type === STRUCTURE_LAB
+            || type === STRUCTURE_FACTORY || type === STRUCTURE_OBSERVER || type === STRUCTURE_NUKER
+            || type === STRUCTURE_POWER_SPAWN) {
+            out.push(s.pos);
+        }
+    }
+    return out;
+}
+
+/** Leave every sealed structure one open neighbor. The last gap is not an extension. */
+function sealsReachableStructure(open, anchors, x, y) {
+    for (let i = 0; i < anchors.length; i++) {
+        const s = anchors[i];
+        if (Math.max(Math.abs(s.x - x), Math.abs(s.y - y)) > 1) continue;
+        let others = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                if (s.x + dx === x && s.y + dy === y) continue;
+                if (open(s.x + dx, s.y + dy)) others++;
+            }
+        }
+        if (others < 1) return true;
+    }
+    return false;
+}
+
+function nearPath(x, y, onPath) {
+    for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+            if (onPath.has((x + dx) + ',' + (y + dy))) return true;
+        }
+    }
+    return false;
+}
+
+function chebyNear(x, y, points, range) {
+    for (let i = 0; i < points.length; i++) {
+        const p = points[i];
+        if (Math.max(Math.abs(x - p.x), Math.abs(y - p.y)) <= range) return true;
+    }
+    return false;
+}
+
+function backfillResult(tiles, added, achievable) {
+    const have = achievable == null ? tiles.length : achievable;
+    return {
+        tiles,
+        added: added || [],
+        shortfall: have < DYNAMIC_EXTENSION_TARGET
+            ? {have, want: DYNAMIC_EXTENSION_TARGET}
+            : null,
+    };
+}
+
+function extensionTileUnbuildable(room, x, y, roads) {
+    const terrain = Game.map.getRoomTerrain(room.name);
+    if (terrain.get(x, y) === TERRAIN_MASK_WALL) return true;
+    if (roads && roads.has(x + ',' + y)) return true;
+    if (room.controller && room.controller.pos
+        && room.controller.pos.x === x && room.controller.pos.y === y) return true;
+    if (room.mineral && room.mineral.pos && room.mineral.pos.x === x && room.mineral.pos.y === y) return true;
+    const sources = room.sources || [];
+    for (let i = 0; i < sources.length; i++) {
+        const s = sources[i] && (sources[i].pos || sources[i]);
+        if (s && s.x === x && s.y === y) return true;
+    }
+    const stay = {
+        [STRUCTURE_LINK]: 1,
+        [STRUCTURE_TOWER]: 1,
+        [STRUCTURE_SPAWN]: 1,
+        [STRUCTURE_STORAGE]: 1,
+        [STRUCTURE_TERMINAL]: 1,
+        [STRUCTURE_CONTAINER]: 1,
+        [STRUCTURE_LAB]: 1,
+        [STRUCTURE_FACTORY]: 1,
+        [STRUCTURE_OBSERVER]: 1,
+        [STRUCTURE_NUKER]: 1,
+        [STRUCTURE_POWER_SPAWN]: 1,
+        [STRUCTURE_WALL]: 1,
+    };
+    const structs = room.structures || [];
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (!s || !s.pos || s.pos.x !== x || s.pos.y !== y) continue;
+        if (stay[s.structureType]) return true;
+    }
+    return false;
+}
+
+function countAchievableExtensions(room, tiles) {
+    const terrain = Game.map.getRoomTerrain(room.name);
+    const roads = extensionRoadAvoid(room);
+    const stay = {
+        [STRUCTURE_LINK]: 1,
+        [STRUCTURE_TOWER]: 1,
+        [STRUCTURE_SPAWN]: 1,
+        [STRUCTURE_STORAGE]: 1,
+        [STRUCTURE_TERMINAL]: 1,
+        [STRUCTURE_CONTAINER]: 1,
+        [STRUCTURE_LAB]: 1,
+        [STRUCTURE_FACTORY]: 1,
+        [STRUCTURE_OBSERVER]: 1,
+        [STRUCTURE_NUKER]: 1,
+        [STRUCTURE_POWER_SPAWN]: 1,
+        [STRUCTURE_WALL]: 1,
+    };
+    const blocked = new Set();
+    const structs = room.structures || [];
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (s && s.pos && stay[s.structureType]) blocked.add(s.pos.x + ',' + s.pos.y);
+    }
+    const sources = room.sources || [];
+    for (let i = 0; i < sources.length; i++) {
+        const s = sources[i] && (sources[i].pos || sources[i]);
+        if (s) blocked.add(s.x + ',' + s.y);
+    }
+    if (room.mineral && room.mineral.pos) blocked.add(room.mineral.pos.x + ',' + room.mineral.pos.y);
+    if (room.controller && room.controller.pos) {
+        blocked.add(room.controller.pos.x + ',' + room.controller.pos.y);
+    }
+    let n = 0;
+    for (let i = 0; i < tiles.length; i++) {
+        const key = tiles[i].x + ',' + tiles[i].y;
+        if (terrain.get(tiles[i].x, tiles[i].y) === TERRAIN_MASK_WALL) continue;
+        if (blocked.has(key) || roads.has(key)) continue;
+        n++;
+    }
+    return n;
+}
+
+function towerAnchorList(room) {
+    const out = [];
+    const seen = new Set();
+    const push = (x, y) => {
+        if (x == null || y == null) return;
+        const key = x + ',' + y;
+        if (seen.has(key)) return;
+        seen.add(key);
+        out.push({x, y});
+    };
+    const structs = room.structures || [];
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (s && s.pos && s.structureType === STRUCTURE_TOWER) push(s.pos.x, s.pos.y);
+    }
+    try {
+        const hubs = require('planDoc').getTowerHubs(room) || [];
+        for (let i = 0; i < hubs.length; i++) push(hubs[i] && hubs[i].x, hubs[i] && hubs[i].y);
+    } catch (e) { /* towers optional */
+    }
+    return out;
+}
+
+/**
+ * True when `x,y` is the only core-reached open neighbor of a tower.
+ * `reach` is the owner walk after the road net exists. Roads count.
+ * Tiles already chosen in this batch count as closed.
+ */
+function takesLastTowerNeighbor(reach, towers, x, y, taken) {
+    for (let i = 0; i < towers.length; i++) {
+        const s = towers[i];
+        if (Math.max(Math.abs(s.x - x), Math.abs(s.y - y)) > 1) continue;
+        let spare = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                const nx = s.x + dx;
+                const ny = s.y + dy;
+                if (nx === x && ny === y) continue;
+                const key = nx + ',' + ny;
+                if (taken.has(key)) continue;
+                if (reach.has(key)) spare++;
+            }
+        }
+        if (spare < 1) return true;
+    }
+    return false;
+}
+
+function collectBackfillCandidates(room, hub, have) {
+    const interior = sealInteriorKeySet(room);
+    if (!interior) return null;
+    const terrain = Game.map.getRoomTerrain(room.name);
+    const seen = new Set();
+    for (let i = 0; i < have.length; i++) seen.add(have[i].x + ',' + have[i].y);
+    const roads = new Set(extensionRoadAvoid(room));
+    if (roomLayoutMode(room) === 'fastfill') {
+        for (let i = 0; i < FASTFILL_ROAD_OFFSETS.length; i++) {
+            roads.add((hub.x + FASTFILL_ROAD_OFFSETS[i].x) + ',' + (hub.y + FASTFILL_ROAD_OFFSETS[i].y));
+        }
+    }
+    const shoulder = new Set();
+    roads.forEach(function (key) {
+        const comma = key.indexOf(',');
+        if (comma < 0) return;
+        const x = Number(key.slice(0, comma));
+        const y = Number(key.slice(comma + 1));
+        shoulder.add((x + 1) + ',' + y);
+        shoulder.add((x - 1) + ',' + y);
+        shoulder.add(x + ',' + (y + 1));
+        shoulder.add(x + ',' + (y - 1));
+    });
+    const stands = [{x: hub.x, y: hub.y}];
+    const lane = [];
+    if (roomLayoutMode(room) === 'fastfill') {
+        for (let i = 0; i < FASTFILL_SEAT_OFFSETS.length; i++) {
+            stands.push({x: hub.x + FASTFILL_SEAT_OFFSETS[i].x, y: hub.y + FASTFILL_SEAT_OFFSETS[i].y});
+        }
+        for (let i = 0; i < FASTFILL_ROAD_OFFSETS.length; i++) {
+            lane.push({x: hub.x + FASTFILL_ROAD_OFFSETS[i].x, y: hub.y + FASTFILL_ROAD_OFFSETS[i].y});
+        }
+    }
+    const harvest = [];
+    const sources = room.sources || [];
+    for (let i = 0; i < sources.length; i++) {
+        const s = sources[i] && (sources[i].pos || sources[i]);
+        if (s) harvest.push(s);
+    }
+    if (room.mineral && room.mineral.pos) harvest.push(room.mineral.pos);
+    const controller = room.controller && room.controller.pos;
+    const exitBand = exitGapKeys(terrain);
+    const order = [];
+    const consider = (nx, ny, inside) => {
+        if (order.length >= 24) return;
+        if (nx < 2 || ny < 2 || nx > 47 || ny > 47) return;
+        const key = nx + ',' + ny;
+        if (seen.has(key)) return;
+        if (terrain.get(nx, ny) === TERRAIN_MASK_WALL) return;
+        if (Math.max(Math.abs(nx - hub.x), Math.abs(ny - hub.y)) <= 4) return;
+        if (Math.max(Math.abs(nx - hub.x), Math.abs(ny - hub.y)) > 14) return;
+        if (!inside && interior.has(key)) return;
+        if (inside && !interior.has(key)) return;
+        if (roads.has(key) || shoulder.has(key) || exitBand.has(key)) return;
+        if (chebyNear(nx, ny, stands, 1) || chebyNear(nx, ny, lane, 1)) return;
+        if (chebyNear(nx, ny, harvest, 1)) return;
+        if (controller && Math.max(Math.abs(nx - controller.x), Math.abs(ny - controller.y)) <= 3) return;
+        seen.add(key);
+        order.push({x: nx, y: ny});
+    };
+    const visited = new Set();
+    const q = [hub.x, hub.y];
+    visited.add(hub.x + ',' + hub.y);
+    let qi = 0;
+    while (qi < q.length && order.length < 24) {
+        const x = q[qi++];
+        const y = q[qi++];
+        for (let i = 0; i < OCTALS.length; i++) {
+            const nx = x + OCTALS[i][0];
+            const ny = y + OCTALS[i][1];
+            if (nx < 0 || ny < 0 || nx > 49 || ny > 49) continue;
+            const key = nx + ',' + ny;
+            if (visited.has(key)) continue;
+            if (terrain.get(nx, ny) === TERRAIN_MASK_WALL) continue;
+            visited.add(key);
+            q.push(nx, ny);
+            consider(nx, ny, true);
+        }
+    }
+    if (order.length < 24) {
+        for (let dy = -14; dy <= 14 && order.length < 24; dy++) {
+            for (let dx = -14; dx <= 14 && order.length < 24; dx++) {
+                consider(hub.x + dx, hub.y + dy, false);
+            }
+        }
+    }
+    return order;
+}
+
+/**
+ * One owner-walk of the stored candidate batch. Reject the whole batch when
+ * it sits on a through-path or takes a tower's last reached neighbor.
+ * Roads are walkable. No per-tile flood.
+ */
+function verifyBackfillBatch(room, hub, have, cands) {
+    const terrain = Game.map.getRoomTerrain(room.name);
+    const blocked = extensionObstacleKeys(room, have);
+    const roads = extensionRoadAvoid(room);
+    roads.forEach(function (key) { blocked.delete(key); });
+    const open = (x, y) => {
+        if (x < 0 || y < 0 || x > 49 || y > 49) return false;
+        if (terrain.get(x, y) === TERRAIN_MASK_WALL) return false;
+        return !blocked.has(x + ',' + y);
+    };
+    const pathInfo = buildThroughPaths(open, ownerWalkStarts(room, open), room);
+    const reach = pathInfo.seen || pathInfo.onPath;
+    const towers = towerAnchorList(room);
+    const roadKeys = extensionRoadAvoid(room);
+    const taken = new Set();
+    const accepted = [];
+    for (let i = 0; i < cands.length && accepted.length < 12; i++) {
+        const t = cands[i];
+        const key = t.x + ',' + t.y;
+        if (roadKeys.has(key)) continue;
+        if (pathInfo.onPath.has(key)) continue;
+        if (takesLastTowerNeighbor(reach, towers, t.x, t.y, taken)) continue;
+        taken.add(key);
+        accepted.push(t);
+    }
+    return accepted;
+}
+
+/**
+ * Tiles still missing after the fastfill template. At most one flood per
+ * buildRoom: collect candidates, then on a later tick verify that batch
+ * once against the road net. A plan that still cannot build 60 sets shortfall.
+ */
+function sealSafeBackfill(room, tiles) {
+    const have = [];
+    const seen = new Set();
+    const src = tiles || [];
+    for (let i = 0; i < src.length; i++) {
+        const t = src[i];
+        if (!t || t.x == null) continue;
+        const key = t.x + ',' + t.y;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        have.push({x: t.x, y: t.y});
+    }
+    if (!room) return backfillResult(have, [], have.length);
+    const hub = resolveHubXY(room);
+    if (!hub) return {tiles: have, added: [], shortfall: have.length < DYNAMIC_EXTENSION_TARGET ? {have: have.length, want: DYNAMIC_EXTENSION_TARGET} : null};
+    const root = typeof global !== 'undefined' ? global : {};
+    if (!root._extBackfillByRoom) root._extBackfillByRoom = {};
+    const stateKey = room.name + ':' + hub.x + ',' + hub.y;
+    let state = root._extBackfillByRoom[stateKey];
+    if (!state) {
+        state = {step: 0, added: []};
+        root._extBackfillByRoom[stateKey] = state;
+    }
+    if (state.step === 3 && state.result) return state.result;
+    // Nearly full stamps skip the walk once we know the tiles can actually
+    // be built. The structure scan happens once, after roads exist, not on
+    // every buildRoom (that scan was W5N2's extra cost).
+    if (have.length >= DYNAMIC_EXTENSION_TARGET - 2 && state.step === 0) {
+        if (countSealBarriers(room) < 8 || extensionRoadAvoid(room).size < 1) {
+            return {tiles: have, added: [], shortfall: null};
+        }
+        const blocked = stayingExtensionBlockers(room);
+        let live = 0;
+        for (let i = 0; i < have.length; i++) {
+            const t = have[i];
+            if (t.x < 2 || t.y < 2 || t.x > 47 || t.y > 47) continue;
+            if (!blocked.has(t.x + ',' + t.y)) live++;
+        }
+        state.live = live;
+        if (live >= DYNAMIC_EXTENSION_TARGET - 2) {
+            state.step = 3;
+            state.result = {
+                tiles: have,
+                added: [],
+                shortfall: live < DYNAMIC_EXTENSION_TARGET ? {have: live, want: DYNAMIC_EXTENSION_TARGET} : null,
+            };
+            return state.result;
+        }
+    }
+    const roadN = extensionRoadAvoid(room).size;
+    if (state.step === 0) {
+        if (countSealBarriers(room) < 8) {
+            return {tiles: have, added: [], shortfall: {have: have.length, want: DYNAMIC_EXTENSION_TARGET}};
+        }
+        const cands = collectBackfillCandidates(room, hub, have);
+        if (!cands) {
+            return {tiles: have, added: [], shortfall: {have: have.length, want: DYNAMIC_EXTENSION_TARGET}};
+        }
+        state.cands = cands;
+        state.step = 1;
+        return {tiles: have, added: [], shortfall: {have: have.length, want: DYNAMIC_EXTENSION_TARGET}};
+    }
+    if (state.step === 1) {
+        if (roadN < 1) {
+            return {tiles: have, added: [], shortfall: {have: have.length, want: DYNAMIC_EXTENSION_TARGET}};
+        }
+        state.step = 2;
+        return {tiles: have, added: [], shortfall: {have: have.length, want: DYNAMIC_EXTENSION_TARGET}};
+    }
+    state.added = verifyBackfillBatch(room, hub, have, state.cands || []);
+    state.step = 3;
+    state.result = mergeBackfill(room, have, seen, state.added);
+    return state.result;
+}
+
+function mergeBackfill(room, have, seen, extra) {
+    const blocked = stayingExtensionBlockers(room);
+    const buildable = (x, y) => {
+        if (x < 2 || y < 2 || x > 47 || y > 47) return false;
+        return !blocked.has(x + ',' + y);
+    };
+    const merged = have.slice();
+    let live = 0;
+    for (let i = 0; i < merged.length; i++) {
+        if (buildable(merged[i].x, merged[i].y)) live++;
+    }
+    const added = [];
+    for (let i = 0; i < extra.length && live < DYNAMIC_EXTENSION_TARGET && added.length < 12; i++) {
+        const key = extra[i].x + ',' + extra[i].y;
+        if (seen.has(key) || !buildable(extra[i].x, extra[i].y)) continue;
+        seen.add(key);
+        merged.push(extra[i]);
+        added.push(key);
+        live++;
+    }
+    return {
+        tiles: merged,
+        added,
+        shortfall: live < DYNAMIC_EXTENSION_TARGET ? {have: live, want: DYNAMIC_EXTENSION_TARGET} : null,
+    };
+}
+
+function stayingExtensionBlockers(room) {
+    const blocked = new Set();
+    const terrain = Game.map.getRoomTerrain(room.name);
+    for (let y = 0; y < 50; y++) {
+        for (let x = 0; x < 50; x++) {
+            if (terrain.get(x, y) === TERRAIN_MASK_WALL) blocked.add(x + ',' + y);
+        }
+    }
+    const stay = {
+        [STRUCTURE_LINK]: 1,
+        [STRUCTURE_TOWER]: 1,
+        [STRUCTURE_SPAWN]: 1,
+        [STRUCTURE_STORAGE]: 1,
+        [STRUCTURE_TERMINAL]: 1,
+        [STRUCTURE_CONTAINER]: 1,
+        [STRUCTURE_LAB]: 1,
+        [STRUCTURE_FACTORY]: 1,
+        [STRUCTURE_OBSERVER]: 1,
+        [STRUCTURE_NUKER]: 1,
+        [STRUCTURE_POWER_SPAWN]: 1,
+        [STRUCTURE_WALL]: 1,
+        source: 1,
+        mineral: 1,
+        controller: 1,
+    };
+    const structs = room.structures || [];
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (!s || !s.pos) continue;
+        const type = s.structureType || s.type;
+        if (stay[type]) blocked.add(s.pos.x + ',' + s.pos.y);
+    }
+    const sources = room.sources || [];
+    for (let i = 0; i < sources.length; i++) {
+        const s = sources[i] && (sources[i].pos || sources[i]);
+        if (s) blocked.add(s.x + ',' + s.y);
+    }
+    if (room.mineral && room.mineral.pos) blocked.add(room.mineral.pos.x + ',' + room.mineral.pos.y);
+    if (room.controller && room.controller.pos) {
+        blocked.add(room.controller.pos.x + ',' + room.controller.pos.y);
+    }
+    const roads = extensionRoadAvoid(room);
+    roads.forEach(function (key) { blocked.add(key); });
+    return blocked;
+}
+
+function countSealBarriers(room) {
+    let n = 0;
+    const structs = room.structures || [];
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (!s) continue;
+        if (s.structureType === STRUCTURE_RAMPART || s.structureType === STRUCTURE_WALL) n++;
+    }
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        const s = sites[i];
+        if (!s) continue;
+        if (s.structureType === STRUCTURE_RAMPART || s.structureType === STRUCTURE_WALL) n++;
+    }
+    return n;
+}
+
+function roadKeyToTile(key) {
+    const splitAt = key.indexOf('x');
+    if (splitAt < 0) return null;
+    return key.slice(0, splitAt) + ',' + key.slice(splitAt + 1);
+}
+
+/**
+ * Road tiles extensions must not occupy. Layout roads, plus the desired set
+ * once the road plan exists. Does not call PathFinder — that call from
+ * backfill was a second cold road+min-cut plan on tick 1.
+ * Keyed as "x,y".
+ */
+function extensionRoadAvoid(room) {
+    if (!room || room._planningRoads) return new Set();
+    if (room._extRoadAvoidTick === Game.time && room._extRoadAvoid) return room._extRoadAvoid;
+    const keys = new Set();
+    const addSet = (set) => {
+        if (!set || !set.forEach) return;
+        set.forEach(function (key) {
+            const tile = roadKeyToTile(key);
+            if (tile) keys.add(tile);
+        });
+    };
+    try {
+        addSet(require('planGeomRoads').getLayoutRoadTiles(room));
+    } catch (e) { /* layout optional */
+    }
+    addSet(room._roadDesiredPeek);
+    try {
+        const packed = room.memory && room.memory.plan && room.memory.plan.layers
+            && room.memory.plan.layers.roads && room.memory.plan.layers.roads.packed;
+        if (packed && packed.length) {
+            for (let i = 0; i < packed.length; i++) {
+                const n = packed[i];
+                keys.add((n % 50) + ',' + Math.floor(n / 50));
+            }
+        }
+    } catch (e) { /* plan optional */
+    }
+    room._extRoadAvoid = keys;
+    room._extRoadAvoidTick = Game.time;
+    return keys;
+}
+
+/**
+ * The road plan owns these tiles, including the widened shoulder. Drop any
+ * extension that landed on one and fill the deficit from other open tiles.
+ */
+function dropExtensionsOnRoadTiles(room, desired) {
+    if (!room || !desired || !desired.size) return;
+    room._roadDesiredPeek = desired;
+    room._extRoadAvoidTick = -1;
+    const onRoad = (x, y) => desired.has(x + 'x' + y);
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        const site = sites[i];
+        if (!site || site.structureType !== STRUCTURE_EXTENSION || !site.pos) continue;
+        if (!onRoad(site.pos.x, site.pos.y)) continue;
+        try { site.remove(); } catch (e) { /* ignore */ }
+    }
+    const structs = room.structures || [];
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (!s || s.structureType !== STRUCTURE_EXTENSION || !s.pos) continue;
+        if (!onRoad(s.pos.x, s.pos.y)) continue;
+        try { s.destroy(); } catch (e) { /* ignore */ }
+    }
+    room._bunkerExtTilesTick = -1;
+    let plan = null;
+    try {
+        plan = require('planDoc').getPlan(room);
+    } catch (e) {
+        plan = room.memory && room.memory.plan;
+    }
+    const layer = plan && plan.layers && plan.layers.extensions;
+    if (!layer || !layer.packed || !layer.packed.length) return;
+    const keep = [];
+    for (let i = 0; i < layer.packed.length; i++) {
+        const n = layer.packed[i];
+        const x = n % 50;
+        const y = Math.floor(n / 50);
+        if (!onRoad(x, y)) keep.push({x, y});
+    }
+    const hub = resolveHubXY(room);
+    let tiles = keep;
+    if (hub && keep.length < DYNAMIC_EXTENSION_TARGET) {
+        const parity = roomLayoutMode(room) === 'dynamic';
+        const extras = walkableFillTiles(room, hub, buildLayoutExcluded(room), parity);
+        tiles = planAccess.takeTiles(keep, extras, null, DYNAMIC_EXTENSION_TARGET);
+    }
+    layer.packed = tiles.map(p => p.x + p.y * 50);
+}
+
+function walkableFillTiles(room, hub, excluded, parity) {
+    const terrain = Game.map.getRoomTerrain(room.name);
+    const roads = extensionRoadAvoid(room);
+    const out = [];
+    const visited = new Set();
+    const start = tileKey(hub.x, hub.y);
+    visited.add(start);
+    const q = [hub.x, hub.y];
+    let qi = 0;
+    while (qi < q.length) {
+        const x = q[qi++];
+        const y = q[qi++];
+        for (let i = 0; i < OCTALS.length; i++) {
+            const nx = x + OCTALS[i][0];
+            const ny = y + OCTALS[i][1];
+            if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
+            const key = tileKey(nx, ny);
+            if (visited.has(key)) continue;
+            if (terrain.get(nx, ny) === TERRAIN_MASK_WALL) continue;
+            visited.add(key);
+            q.push(nx, ny);
+            if (nx < 2 || nx > 47 || ny < 2 || ny > 47) continue;
+            if (roads.has(key)) continue;
+            // Keep one open shoulder beside fastfill roads. Filling it made
+            // the road column a cut and pulled the shortest path onto a seat.
+            if (roomLayoutMode(room) === 'fastfill') {
+                let besideRoad = false;
+                if (roads.has((nx + 1) + ',' + ny) || roads.has((nx - 1) + ',' + ny)
+                    || roads.has(nx + ',' + (ny + 1)) || roads.has(nx + ',' + (ny - 1))) {
+                    besideRoad = true;
+                }
+                if (besideRoad) continue;
+            }
+            if (parity && !isHubRelativeExtensionParity(hub, nx, ny)) continue;
+            const pos = new RoomPosition(nx, ny, room.name);
+            if (classifyExtensionTile(room, pos, excluded) !== 'ok') continue;
+            out.push({x: nx, y: ny});
+            if (out.length >= DYNAMIC_EXTENSION_TARGET * 3) return out;
+        }
+    }
+    return out;
 }
 
 function assessHubExtensionCapacity(room) {
@@ -936,6 +2017,22 @@ function buildLayoutBlockedSet(room, terrain) {
     return blocked;
 }
 
+function addTilesInRange(targets, terrain, blocked, x, y, range) {
+    for (let dy = -range; dy <= range; dy++) {
+        for (let dx = -range; dx <= range; dx++) {
+            if (!dx && !dy) continue;
+            if (Math.max(Math.abs(dx), Math.abs(dy)) > range) continue;
+            const nx = x + dx;
+            const ny = y + dy;
+            if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
+            const key = tileKey(nx, ny);
+            if (blocked.has(key)) continue;
+            if (terrain.get(nx, ny) === TERRAIN_MASK_WALL) continue;
+            targets.push({x: nx, y: ny, key});
+        }
+    }
+}
+
 function addWalkableAdjacents(targets, terrain, blocked, x, y) {
     for (const [dx, dy] of OCTALS) {
         const nx = x + dx;
@@ -957,8 +2054,10 @@ function collectCriticalAccessGroups(room, terrain, blocked) {
     const groups = [];
 
     if (room.controller) {
+        // Upgraders work at range 3. A controller against a wall often has no
+        // adjacent tile; the stand is further out and must stay reachable.
         const tiles = [];
-        addWalkableAdjacents(tiles, terrain, blocked, room.controller.pos.x, room.controller.pos.y);
+        addTilesInRange(tiles, terrain, blocked, room.controller.pos.x, room.controller.pos.y, 3);
         if (tiles.length) groups.push({id: 'controller', tiles});
     }
 
@@ -1542,7 +2641,14 @@ function computeDynamicLayoutTiles(room) {
     const candidates = collectHubComponentExtensionCandidates(
         room, hub, excluded, flood, DYNAMIC_EXTENSION_CANDIDATE_CAP, true);
 
-    const extensions = selectConnectivitySafeExtensions(room, candidates, seeds, groups, blocked);
+    let extensions = selectConnectivitySafeExtensions(room, candidates, seeds, groups, blocked);
+    // The wrap-pruned blob can run out of tiles in a maze or a swamp. Fill from
+    // the real connected component; reserved paths are already excluded by classify.
+    if (extensions.length < DYNAMIC_EXTENSION_TARGET) {
+        const wide = walkableFillTiles(room, hub, excluded, true);
+        const more = planAccess.takeTiles(extensions, wide, null, DYNAMIC_EXTENSION_TARGET);
+        if (more.length > extensions.length) extensions = more;
+    }
     const extensionSet = new Set(extensions.map(p => tileKey(p.x, p.y)));
 
     const corridors = [];
@@ -1743,6 +2849,11 @@ module.exports = {
     isHubRelativeExtensionParity,
 
     resolveHubXY,
+    roomAccessSpec,
+    reservedAccessKeys,
+    extensionTilesForBunker,
+    dropExtensionsOnRoadTiles,
+    topUpExtensionTiles,
     buildLayoutExcluded,
     getExtensionClearanceViolation,
     classifySourceAccessTile,

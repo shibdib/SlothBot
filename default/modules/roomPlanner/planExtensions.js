@@ -32,6 +32,8 @@ const {
     getExtensionBatchMax,
     getExtensionPositions,
     getCorridorPositions,
+    extensionTilesForBunker,
+    topUpExtensionTiles,
     countPlaceableBunkerExtensions,
     findExtensionCandidatesNearHub,
     countOwnedOrSites,
@@ -662,7 +664,7 @@ function getBunkerExtensionTiles(room) {
 /**
  * Live placeable plan tiles for the room mode.
  * Dynamic: connectivity-safe plan from planExtensions.
- * Bunker: stamp tiles that currently classify as ok.
+ * Bunker: stamp tiles that classify as ok, then a swamp-legal fill to 60.
  * @param {Room} room
  * @returns {{
  *   mode: 'dynamic'|'bunker',
@@ -692,14 +694,17 @@ function computeExtensionPlan(room) {
                 return null;
             }
         })();
-        const extensions = hub ? fastfillExtensionTiles(hub.x, hub.y, (x, y) => fastfillTileOpen(room, x, y)) : [];
+        const planned = hub ? fastfillExtensionTiles(hub.x, hub.y, (x, y) => fastfillTileOpen(room, x, y)) : [];
+        const filled = topUpExtensionTiles(room, planned);
         return {
             mode,
-            extensions,
+            extensions: filled.tiles || filled,
             corridors: [],
             fallback: [],
             deficit,
             access: null,
+            shortfall: filled.shortfall || null,
+            added: filled.added || [],
         };
     }
 
@@ -717,17 +722,14 @@ function computeExtensionPlan(room) {
                 failed: room.memory.dynamicAccessFailed,
                 skipped: room.memory.dynamicAccessSkipped,
             },
+            shortfall: null,
+            added: [],
         };
     }
 
-    // Bunker: stamp tiles still free
-    const stamps = getBunkerExtensionTiles(room);
-    const extensions = [];
-    for (let i = 0; i < stamps.length; i++) {
-        const t = stamps[i];
-        const pos = new RoomPosition(t.x, t.y, room.name);
-        if (classifyExtensionTile(room, pos) === 'ok') extensions.push(t);
-    }
+    // Bunker keeps its own stamp fill. The seal backfill is fastfill-only so
+    // a bunker room does not pay for a second walk.
+    const extensions = extensionTilesForBunker(room);
 
     // Fallback candidates (near-hub flood) only if stamps exhausted and deficit remains
     let fallback = [];
@@ -746,6 +748,8 @@ function computeExtensionPlan(room) {
         deficit,
         access: null,
         bunkerPlaceable: countPlaceableBunkerExtensions(room),
+        shortfall: null,
+        added: [],
     };
 }
 
@@ -754,6 +758,34 @@ function computeExtensionPlan(room) {
  * @param {Room} room
  * @param {object} [planResult] from computeExtensionPlan
  */
+function retireStaleBackfill(room, result) {
+    const extensions = (result && result.extensions) || [];
+    const keep = new Set();
+    for (let i = 0; i < extensions.length; i++) {
+        keep.add(extensions[i].x + ',' + extensions[i].y);
+    }
+    const prev = (room.memory && room.memory.extensionBackfillKeys) || room._backfillKeys || [];
+    const exts = room.extensions || [];
+    for (let i = 0; i < exts.length; i++) {
+        const ext = exts[i];
+        if (!ext || !ext.pos) continue;
+        const key = ext.pos.x + ',' + ext.pos.y;
+        if (keep.has(key) || prev.indexOf(key) < 0) continue;
+        try { ext.destroy(); } catch (e) { /* already gone */ }
+    }
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        const site = sites[i];
+        if (!site || !site.pos || site.structureType !== STRUCTURE_EXTENSION) continue;
+        const key = site.pos.x + ',' + site.pos.y;
+        if (keep.has(key) || prev.indexOf(key) < 0) continue;
+        try { site.remove(); } catch (e) { /* already gone */ }
+    }
+    const added = result && result.added ? result.added.slice() : [];
+    room._backfillKeys = added;
+    if (room.memory) room.memory.extensionBackfillKeys = added;
+}
+
 function syncExtensionPlanToDoc(room, planResult) {
     const plan = ensurePlan(room, {resync: false}) || getPlan(room);
     if (!plan || !plan.layers) return null;
@@ -772,6 +804,8 @@ function syncExtensionPlanToDoc(room, planResult) {
 
     plan.meta.layoutVersions = plan.meta.layoutVersions || {};
     plan.meta.layoutVersions.extensions = EXTENSION_LAYOUT_VERSION;
+    writeExtensionShortfall(room, plan);
+    retireStaleBackfill(room, result);
     plan.meta.lastSyncTick = Game.time;
     return plan;
 }
@@ -913,6 +947,7 @@ function findFallbackCandidates(room) {
         }
     })();
     if (!hub) return [];
+    const dynamic = !!(room.memory && room.memory.dynamicLayout);
     const terrain = Game.map.getRoomTerrain(room.name);
     const extensions = [];
     const visited = new Set([`${hub.x},${hub.y}`]);
@@ -929,7 +964,9 @@ function findFallbackCandidates(room) {
             visited.add(key);
             if (terrain.get(nx, ny) === TERRAIN_MASK_WALL) continue;
             queue.push({x: nx, y: ny});
-            if (hub && !isHubRelativeExtensionParity(hub, nx, ny)) continue;
+            // Bunker fill is not a checkerboard. Parity here used to leave
+            // swamp rooms short of 60 even when open tiles remained.
+            if (dynamic && hub && !isHubRelativeExtensionParity(hub, nx, ny)) continue;
             const pos = new RoomPosition(nx, ny, room.name);
             if (classifyExtensionTile(room, pos) !== 'ok') continue;
             extensions.push({x: nx, y: ny});
@@ -1215,6 +1252,7 @@ function placeExtensions(room, options) {
         });
     }
 
+    publishExtensionShortfall(room);
     return {
         placed,
         method,
@@ -1228,6 +1266,33 @@ function placeExtensions(room, options) {
         clearance,
         accessRepair,
     };
+}
+
+function extensionPlaceCount(room) {
+    let n = (room.extensions || []).length;
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        if (sites[i] && sites[i].structureType === STRUCTURE_EXTENSION) n++;
+    }
+    return n;
+}
+
+function writeExtensionShortfall(room, plan) {
+    const doc = plan || getPlan(room);
+    if (!doc) return;
+    doc.meta = doc.meta || {};
+    const have = extensionPlaceCount(room);
+    const prev = doc.meta.extensionBackfillShort;
+    if (have >= 60) {
+        if (prev) delete doc.meta.extensionBackfillShort;
+        return;
+    }
+    if (prev && prev.have === have && prev.want === 60) return;
+    doc.meta.extensionBackfillShort = {have, want: 60};
+}
+
+function publishExtensionShortfall(room) {
+    writeExtensionShortfall(room, getPlan(room));
 }
 
 /**
