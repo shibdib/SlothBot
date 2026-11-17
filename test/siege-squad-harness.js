@@ -351,11 +351,15 @@ function testMoveGuards() {
     assert(clock.progressTick === 401 && clock.stillTick === 401, 'forming to transit resets the stall clock');
     shape.watchBaseline(clock, 'travel', true, false, 12, 500);
     assert(clock.stillTick === 500 && clock.progressTick === 500, 'fatigue is not a stall');
-    const first = shape.squadMoveDecision(false, true);
-    const second = shape.squadMoveDecision(first.own, true);
-    const early = shape.squadMoveDecision(false, false);
-    assert(first.apply && first.own && !second.apply && early.apply && !early.own,
-        'the squad issue is the only move that sticks, and a later one is dropped');
+    const hold = shape.squadMoveDecision(0, shape.movePriority(true, 'hold', 0));
+    const pack = shape.squadMoveDecision(hold.rank, shape.movePriority(true, 'pack', 1));
+    const again = shape.squadMoveDecision(pack.rank, shape.movePriority(false, '', 1));
+    const reform = shape.squadMoveDecision(0, shape.movePriority(true, 'reform', 6));
+    const rolled = shape.squadMoveDecision(reform.rank, shape.movePriority(true, 'pack', 1));
+    assert(!hold.apply && hold.rank === 1 && pack.apply && !pack.later,
+        'a hold does not own the move, so the exit roll still steps');
+    assert(!again.apply && again.later, 'a later non-squad shibMove is marked later and dropped');
+    assert(rolled.apply && rolled.rank === 3, 'pack replaces a reform step that ran first');
     const engine = require('../default/modules/squadEngine.js');
     const swamp = engine.openCost(function (x, y) {
         if (x >= 10 && x <= 13 && y >= 20 && y <= 23) return 5;

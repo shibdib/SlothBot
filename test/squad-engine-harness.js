@@ -115,6 +115,76 @@ function testChokeDowngrade() {
     assert(filed.intents.L && filed.intents.L.dir, 'the leader keeps a file step through the gap, got ' + JSON.stringify(filed.intents.L));
 }
 
+// Front pair on the first inland row, rear pair on the exit ring.
+// The hold used to stick and the rear rolled onto the front.
+function testExitRollChain() {
+    const north = [
+        {name: 'F0', x: 24, y: 47, room: 'W0N2', leader: true},
+        {name: 'F1', x: 25, y: 47, room: 'W0N2'},
+        {name: 'B0', x: 24, y: 48, room: 'W0N2'},
+        {name: 'B1', x: 25, y: 48, room: 'W0N2'},
+    ];
+    const northPlan = engine.plan({
+        members: north, time: 4,
+        sq: {phase: 'exit-cross', since: 1, shape: 'pack', why: 'crossing', cross: {dir: 1, along: 24, from: 'W0N1', to: 'W0N2'}},
+        committed: true, dest: 'W0N2', goalRoom: 'W0N2',
+        costAt: engine.openCost(null), facing: 0,
+    });
+    assert(northPlan.intents.F0.dir === 1 && northPlan.intents.F0.reason === 'roll-in',
+        'the north front pair steps inland instead of holding, ' + JSON.stringify(northPlan.intents.F0));
+    assert(northPlan.intents.B0.dir === 1 && northPlan.intents.B0.reason === 'roll-in',
+        'the rear pair keeps the exit roll, ' + JSON.stringify(northPlan.intents.B0));
+    const south = [
+        {name: 'F0', x: 24, y: 2, room: 'W0N1', leader: true},
+        {name: 'F1', x: 25, y: 2, room: 'W0N1'},
+        {name: 'B0', x: 24, y: 1, room: 'W0N1'},
+        {name: 'B1', x: 25, y: 1, room: 'W0N1'},
+    ];
+    const southPlan = engine.plan({
+        members: south, time: 4,
+        sq: {phase: 'exit-cross', since: 1, shape: 'pack', why: 'crossing', cross: {dir: 5, along: 24, from: 'W0N2', to: 'W0N1'}},
+        committed: true, dest: 'W0N1', goalRoom: 'W0N1',
+        costAt: engine.openCost(null), facing: 0,
+    });
+    assert(southPlan.intents.F0.dir === 5 && southPlan.intents.F0.reason === 'roll-in',
+        'the south front pair steps inland instead of holding, ' + JSON.stringify(southPlan.intents.F0));
+    assert(southPlan.intents.B0.reason === 'roll-in' && southPlan.intents.B0.dir === 5,
+        'the south rear pair rolls in behind them, ' + JSON.stringify(southPlan.intents.B0));
+}
+
+// A formed committed quad paths from where it stands. The forming anchor is gone.
+function testFormedDropsAnchor() {
+    const members = [
+        {name: 'A', x: 18, y: 35, room: 'W0N1', leader: true},
+        {name: 'B', x: 19, y: 35, room: 'W0N1'},
+        {name: 'C', x: 18, y: 36, room: 'W0N1'},
+        {name: 'D', x: 19, y: 36, room: 'W0N1'},
+    ];
+    const saved = {ax: 19, ay: 34, assign: {A: {x: 19, y: 34}, B: {x: 20, y: 34}, C: {x: 19, y: 35}, D: {x: 20, y: 35}}};
+    const planned = engine.plan({
+        members: members, time: 8,
+        sq: {phase: 'reform', since: 1, shape: 'pack', why: 'pack', reform: saved, stall: 4},
+        committed: true, dest: 'W0N4', goalRoom: 'W0N4', colony: 'W0N1',
+        costAt: engine.openCost(null), facing: 0,
+    });
+    assert(planned.intents.A.dir === 1 && planned.intents.A.source === 'pack',
+        'a formed quad steps toward the exit, not back to the forming anchor, ' + JSON.stringify(planned.intents.A));
+    assert(!planned.sq.reform, 'the forming anchor is dropped once the quad exists, ' + JSON.stringify(planned.sq.reform));
+    const tired = engine.plan({
+        members: [
+            {name: 'A', x: 18, y: 36, room: 'W0N1', leader: true, fatigue: 0},
+            {name: 'B', x: 19, y: 36, room: 'W0N1', fatigue: 0},
+            {name: 'C', x: 20, y: 36, room: 'W0N1', fatigue: 0},
+            {name: 'D', x: 24, y: 21, room: 'W0N1', fatigue: 280},
+        ],
+        time: 12,
+        sq: {phase: 'reform', since: 1, shape: 'pack', why: 'pack', stall: 8},
+        committed: true, dest: 'W0N4', goalRoom: 'W0N4', colony: 'W0N1',
+        costAt: engine.openCost(null), facing: 0,
+    });
+    assert(!tired.sq.stall, 'waiting on a tired squadmate does not count as a stall, ' + tired.sq.stall);
+}
+
 function testExitCross() {
     const members = [
         {name: 'A0', x: 24, y: 1, room: 'W0N1', leader: true},
@@ -2068,6 +2138,8 @@ function testExitRoute() {
 testFootprint();
 testPlainsGap();
 testChokeDowngrade();
+testExitRollChain();
+testFormedDropsAnchor();
 testExitCross();
 testStragglerJoins();
 testDoorDoesNotPark();

@@ -347,15 +347,20 @@ class RoleLongbowSquad {
                     return typeof ERR_INVALID_ARGS !== 'undefined' ? ERR_INVALID_ARGS : -10;
                 }
                 const shape = require('siegeSquad');
-                const decision = engine ? shape.squadMoveDecision(this._squadIssued === Game.time, !!this._engineIssue) : {apply: true, own: false};
-                if (engine && !decision.apply) {
+                const issuedDir = typeof target === 'number' ? target : 0;
+                const nextRank = shape.movePriority(!!this._engineIssue, this._moveIssuer || this._quadPath || '', issuedDir);
+                const decision = engine
+                    ? shape.squadMoveDecision(this._moveRank || 0, nextRank)
+                    : {apply: true, later: false, rank: this._moveRank || 0};
+                if (!decision.apply) {
                     if (!direct) this._moveDepth--;
-                    this._moveLater = true;
+                    this._moveLater = !!decision.later;
+                    if (decision.rank) this._moveRank = decision.rank;
                     role.recordQuadMove(this, name, target, typeof OK !== 'undefined' ? OK : 0, nested);
                     this._moveLater = false;
                     return direct ? (typeof OK !== 'undefined' ? OK : 0) : false;
                 }
-                if (decision.own) this._squadIssued = Game.time;
+                if (decision.rank) this._moveRank = decision.rank;
                 let rc;
                 try {
                     rc = orig.apply(this, arguments);
@@ -824,7 +829,13 @@ class RoleLongbowSquad {
         const dest = creep.memory && creep.memory.destination;
         const committed = this.isSquadCommitted(creep);
         const phase = (creep.memory && creep.memory.sq && creep.memory.sq.phase) || '';
-        require('siegeSquad').watchBaseline(rec, phase, committed, !!rec.moved, creep.fatigue || 0, Game.time);
+        let squadFatigue = creep.fatigue || 0;
+        const watched = this.debugBodies(creep);
+        for (let i = 0; i < watched.length; i++) {
+            const fat = watched[i] && watched[i].fatigue || 0;
+            if (fat > squadFatigue) squadFatigue = fat;
+        }
+        require('siegeSquad').watchBaseline(rec, phase, committed, !!rec.moved, squadFatigue, Game.time);
         if (dest && Game.map && Game.map.getRoomLinearDistance) {
             const dist = Game.map.getRoomLinearDistance(creep.pos.roomName, dest);
             if (rec.destDist == null || dist < rec.destDist) {
@@ -854,7 +865,7 @@ class RoleLongbowSquad {
             farTicks = Game.time - rec.gapTick;
         } else rec.gapTick = undefined;
         this.raiseDojo(creep, 'squad-gap', {kind: 'gap', rooms: farRooms, ticks: farTicks}, String(farRooms));
-        if (moved || creep.fatigue > 0) rec.stillTick = Game.time;
+        if (moved || squadFatigue > 0) rec.stillTick = Game.time;
         else if (!rec.stillTick) rec.stillTick = Game.time;
         this.raiseDojo(creep, 'squad-still', {
             kind: 'still', committed: committed, ticks: Game.time - (rec.stillTick || Game.time),

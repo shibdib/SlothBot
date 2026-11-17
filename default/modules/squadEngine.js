@@ -3127,9 +3127,15 @@ function forceArrivalInland(intents, members, cross, goalRoom) {
                 intents[m.name] = {dir: inward, source: 'pack', action: 'inland', reason: 'roll-in'};
             }
         }
+        // The rear's inland step lands on the front. The front has to take
+        // the same dir, or the rear moves onto a body that was told to hold.
+        // While someone is still outside, only the edge tile starts that chain.
         for (let i = 0; i < list.length; i++) {
             const m = list[i];
-            if (!m || (m.fatigue || 0) > 0 || m.room !== info.to || entryDepth(m, inward) > 0) continue;
+            if (!m || (m.fatigue || 0) > 0 || m.room !== info.to) continue;
+            if (outside && entryDepth(m, inward) > 0) continue;
+            const step = intents[m.name];
+            if (!step || step.dir !== inward || step.reason !== 'roll-in') continue;
             chainInland(intents, list, m, inward, seen);
         }
         return;
@@ -3169,7 +3175,9 @@ function forceArrivalInland(intents, members, cross, goalRoom) {
     }
     for (let i = 0; i < list.length; i++) {
         const m = list[i];
-        if (!m || (m.fatigue || 0) > 0 || m.room !== room || entryDepth(m, inward) > 0) continue;
+        if (!m || (m.fatigue || 0) > 0 || m.room !== room) continue;
+        const step = intents[m.name];
+        if (!step || step.dir !== inward || step.reason !== 'roll-in') continue;
         chainInland(intents, list, m, inward, seen);
     }
 }
@@ -4153,7 +4161,7 @@ function plan(input) {
         phase.phase = 'travel';
         phase.why = 'choke';
         phase.changed = true;
-    } else if ((phase.phase === 'regroup' || phase.phase === 'reform' || reformHere) && !gaveUp) {
+    } else if ((phase.phase === 'regroup' || ((phase.phase === 'reform' || reformHere) && !(square && o.committed))) && !gaveUp) {
         const inlandDepth = phase.phase === 'regroup' ? 2 : 3;
         const squared = squareInland(sameRoom, costAt, inlandDepth, sq.reform, anchorOpts);
         reformSave = {ax: squared.anchor.x, ay: squared.anchor.y, assign: squared.assign};
@@ -4633,8 +4641,11 @@ function plan(input) {
     const samePos = sq.posKey != null && posKey === sq.posKey;
     const packStuck = packDist != null && sq.packDist != null && packDist >= sq.packDist;
     const phaseChanged = !!(phase.changed || (sq.phase && phase.phase && sq.phase !== phase.phase));
-    const stall = (phaseChanged || giveUp || fatigueWait) ? 0
+    // A tired body, including one still walking to its slot, is not a stall.
+    const waitingTired = anyFatigue(members);
+    const stall = (phaseChanged || giveUp || fatigueWait || waitingTired) ? 0
         : ((samePos || packStuck) ? (sq.stall || 0) + 1 : 0);
+    if (square && o.committed && phase.phase !== 'regroup') reformSave = null;
     const nextSq = {
         phase: phase.phase,
         why: choke ? 'choke' : phase.why,
@@ -4825,7 +4836,9 @@ function issueOne(creep, dir, source, costAt) {
         });
         return false;
     }
-    if (creep.fatigue > 0 || creep._movedThisTick === (typeof Game !== 'undefined' && Game.time)) return false;
+    if (creep.fatigue > 0) return false;
+    // A hold or a reform step earlier this tick must not block the exit roll.
+    // The wrapper keeps the higher-priority move and drops the other.
     const nx = creep.pos.x + DX[dir];
     const ny = creep.pos.y + DY[dir];
     const leaving = edgeExitStep(creep.pos.x, creep.pos.y, dir);
@@ -5447,6 +5460,12 @@ function run(role) {
             }
         }
         if (!dir) {
+            // A hold does not own the move. It only blocks a later non-squad path.
+            const owned = body.creep._moveRank || 0;
+            if (owned <= 1) {
+                body.creep._moveRank = 1;
+                if (owned < 1 && typeof body.creep.cancelOrder === 'function') body.creep.cancelOrder('move');
+            }
             dbg('move', {
                 name: name, path: 'hold', issuer: 'hold',
                 reason: (intent && intent.reason) || (intent && intent.action) || 'hold',

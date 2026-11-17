@@ -753,12 +753,32 @@ function watchBaseline(rec, phase, committed, moved, fatigue, time) {
     return state;
 }
 
-// The squad engine issue is the only move that sticks. A call before it is
-// overwritten by that issue. A call after it is dropped.
-function squadMoveDecision(owned, engineIssue) {
-    if (owned) return {apply: false, own: true};
-    if (engineIssue) return {apply: true, own: true};
-    return {apply: true, own: false};
+// exit-roll and pack outrank reform. A hold is the absence of a move: it
+// must not be the call that sticks, and it must not block a later pack.
+// A non-squad path is below all of those.
+function movePriority(engineIssue, issuer, dir) {
+    if (!engineIssue) return 0;
+    const src = String(issuer || '');
+    if (!dir || src === 'hold') return 1;
+    if (src === 'pack' || src === 'cross' || src === 'exit' || src === 'kite') return 3;
+    return 2;
+}
+
+// currentRank is what already owns the creep. nextRank is this call.
+// apply means the move is issued. later means this call lost and must be logged as such.
+function squadMoveDecision(currentRank, nextRank) {
+    const cur = currentRank || 0;
+    const next = nextRank || 0;
+    if (!next) {
+        if (cur > 0) return {apply: false, later: true, rank: cur};
+        return {apply: true, later: false, rank: 0};
+    }
+    if (next === 1) {
+        if (cur > 1) return {apply: false, later: true, rank: cur};
+        return {apply: false, later: false, rank: 1};
+    }
+    if (next > cur) return {apply: true, later: false, rank: next};
+    return {apply: false, later: true, rank: cur};
 }
 
 function engineIntent(via, nested, rc) {
@@ -1023,6 +1043,7 @@ module.exports = {
     dojoFault: dojoFault,
     engineIntent: engineIntent,
     watchBaseline: watchBaseline,
+    movePriority: movePriority,
     squadMoveDecision: squadMoveDecision,
     engineIntentCount: engineIntentCount,
     clusterLoose: clusterLoose,
