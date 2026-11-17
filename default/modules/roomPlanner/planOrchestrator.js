@@ -823,6 +823,10 @@ function buildRoom() {
         bootstrap: null,
         skipped: false,
     };
+    // Mutated by planAccess floods and planGeomRoads PathFinder.search.
+    // phases[].cpu is already the per-phase Game.cpu delta.
+    global._plannerStats = {search: 0, flood: 0};
+    report.profile = global._plannerStats;
     lastTickReport = report;
 
     const rooms = getVisibleOwnedRooms();

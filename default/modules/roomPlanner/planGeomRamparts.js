@@ -631,6 +631,11 @@ function sealLabsOutsideCut(room, spots, interior, terrain) {
     if (!outside) return out;
     const seen = new Set();
     for (let i = 0; i < out.length; i++) seen.add(xyKey(out[i].x, out[i].y));
+    let reserved = null;
+    try {
+        reserved = require('planGeomExtensions').reservedAccessKeys(room);
+    } catch (e) { /* access optional */
+    }
     labs.forEach(function (key) {
         const comma = key.indexOf(',');
         const x = Number(key.slice(0, comma));
@@ -643,8 +648,9 @@ function sealLabsOutsideCut(room, spots, interior, terrain) {
                 const ny = y + dy;
                 const nk = xyKey(nx, ny);
                 if (labs.has(nk) || seen.has(nk)) continue;
-                if (nx < 2 || nx > 47 || ny < 2 || ny > 47) continue;
+                if (nx < 3 || nx > 46 || ny < 3 || ny > 46) continue;
                 if (isTerrainWall(terrain, nx, ny)) continue;
+                if (reserved && reserved.has(nk)) continue;
                 seen.add(nk);
                 out.push({x: nx, y: ny});
             }
@@ -654,22 +660,9 @@ function sealLabsOutsideCut(room, spots, interior, terrain) {
 }
 
 function filterValidSeeds(room, seeds, flood) {
-    // A lab cluster past the hub cheby cap is still part of the base. Dropping
-    // it here leaves the labs outside the seal (E4N8).
-    const labs = labSeedKeySet(room);
-    const kept = [];
-    const rest = [];
-    const terrain = Game.map.getRoomTerrain(room.name);
-    for (let i = 0; i < seeds.length; i++) {
-        const s = seeds[i];
-        if (!labs.has(xyKey(s.x, s.y))) {
-            rest.push(s);
-            continue;
-        }
-        if (isTerrainWall(terrain, s.x, s.y)) continue;
-        kept.push(s);
-    }
-    return filterSeedsWithFlood(room.hub, rest, flood).concat(kept);
+    // Labs outside this cap get a local ring in sealLabsOutsideCut. Pulling
+    // them into the room-wide min-cut redrew the seal across exits.
+    return filterSeedsWithFlood(room.hub, seeds, flood);
 }
 
 /**

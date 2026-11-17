@@ -852,7 +852,7 @@ function extensionTilesForBunker(room) {
     if (legal.length < DYNAMIC_EXTENSION_TARGET) {
         extras = walkableFillTiles(room, hub, excluded, false);
     }
-    const tiles = topUpExtensionTiles(room, planAccess.takeTiles(legal, extras, null, DYNAMIC_EXTENSION_TARGET));
+    const tiles = planAccess.takeTiles(legal, extras, null, DYNAMIC_EXTENSION_TARGET);
     room._bunkerExtTiles = tiles;
     room._bunkerExtHub = cacheKey;
     room._bunkerExtTilesTick = Game.time;
@@ -874,8 +874,34 @@ function topUpExtensionTiles(room, tiles) {
     return planAccess.takeTiles(have, extras, null, DYNAMIC_EXTENSION_TARGET);
 }
 
+/**
+ * Road tiles already chosen for this hub. Backfill must not reuse them
+ * (gen-controller-against-wall overlapped at 36,24 and 36,25).
+ * Keyed as "x,y". Empty while the road search itself is on the stack.
+ */
+function extensionRoadAvoid(room) {
+    if (!room || room._planningRoads) return new Set();
+    if (room._extRoadAvoidTick === Game.time && room._extRoadAvoid) return room._extRoadAvoid;
+    const keys = new Set();
+    try {
+        const desired = require('planGeomRoads').getDesiredRoadTiles(room);
+        if (desired && desired.forEach) {
+            desired.forEach(function (key) {
+                const splitAt = key.indexOf('x');
+                if (splitAt < 0) return;
+                keys.add(key.slice(0, splitAt) + ',' + key.slice(splitAt + 1));
+            });
+        }
+    } catch (e) { /* roads optional */
+    }
+    room._extRoadAvoid = keys;
+    room._extRoadAvoidTick = Game.time;
+    return keys;
+}
+
 function walkableFillTiles(room, hub, excluded, parity) {
     const terrain = Game.map.getRoomTerrain(room.name);
+    const roads = extensionRoadAvoid(room);
     const out = [];
     const visited = new Set();
     const start = tileKey(hub.x, hub.y);
@@ -895,6 +921,7 @@ function walkableFillTiles(room, hub, excluded, parity) {
             visited.add(key);
             q.push(nx, ny);
             if (nx < 2 || nx > 47 || ny < 2 || ny > 47) continue;
+            if (roads.has(key)) continue;
             if (parity && !isHubRelativeExtensionParity(hub, nx, ny)) continue;
             const pos = new RoomPosition(nx, ny, room.name);
             if (classifyExtensionTile(room, pos, excluded) !== 'ok') continue;

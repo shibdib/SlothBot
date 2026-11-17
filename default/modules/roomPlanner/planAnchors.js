@@ -2255,6 +2255,8 @@ function selectTowerHubs(room) {
             center: hubXY,
             avoid: spawnTilesForTowers(room, hubXY),
             avoidRange: TOWER_SPAWN_CLEARANCE,
+            exits: collectExitTiles(room),
+            exitClearance: TOWER_EXIT_CLEARANCE,
         });
         for (let i = 0; i < extras.length; i++) selected.push(extras[i]);
     }

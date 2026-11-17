@@ -383,6 +383,7 @@ function searchOnMatrix(from, to, matrix, options) {
             pos: (to instanceof RoomPosition ? to : to.pos),
             range: options && options.range != null ? options.range : 1
         };
+    if (global._plannerStats) global._plannerStats.search = (global._plannerStats.search || 0) + 1;
     const result = PathFinder.search(begin, goals, {
         heuristicWeight: 1,
         maxRooms: 1,
@@ -403,6 +404,7 @@ function searchRemoteRoadPath(from, to, matrix) {
     const begin = from instanceof RoomPosition ? from : from.pos;
     const target = to instanceof RoomPosition ? to : to.pos;
     const roomName = begin.roomName;
+    if (global._plannerStats) global._plannerStats.search = (global._plannerStats.search || 0) + 1;
     const result = PathFinder.search(begin, {pos: target, range: 1}, {
         heuristicWeight: 1,
         maxRooms: 1,
@@ -991,6 +993,15 @@ function addDynamicExtensionSpurs(room, network, connector, layout, matrix, avoi
 }
 
 function buildConnectorTiles(room, layout) {
+    room._planningRoads = true;
+    try {
+        return buildConnectorTilesInner(room, layout);
+    } finally {
+        room._planningRoads = false;
+    }
+}
+
+function buildConnectorTilesInner(room, layout) {
     const network = new Set(layout);
     const origin = getRoadOrigin(room);
     if (origin) network.add(getPosKey(origin));
@@ -1001,10 +1012,11 @@ function buildConnectorTiles(room, layout) {
     const avoid = collectAvoidRoadKeys(room);
     const matrix = ensureRoomMatrix(room.name, 'owned').clone();
     const terrain = Game.map.getRoomTerrain(room.name);
-    // Planned extensions, the hub stand, and filler seats are not roads.
-    // Painting them blocked keeps the first road pass from paving the
-    // fastfill extension tiles before those extensions exist.
-    avoid.forEach(function (key) {
+    // Only the filler stand is impassable to the search. Marking every planned
+    // extension as a wall made each PathFinder.search walk around the stamp
+    // (maxOps, then a retry) and was the tick-1 cost above baseline. Paint
+    // still skips those tiles via `avoid`, so the road is not built on them.
+    collectStandRoadKeys(room).forEach(function (key) {
         const parts = key.split('x');
         matrix.set(+parts[0], +parts[1], 255);
     });

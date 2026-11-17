@@ -50,6 +50,7 @@ function terrainAccess(terrain) {
     if (!terrain) return {walls: new Set(), comp: null};
     const hit = terrainCache.get(terrain);
     if (hit) return hit;
+    if (global._plannerStats) global._plannerStats.flood = (global._plannerStats.flood || 0) + 1;
     const comp = new Int16Array(2500);
     for (let i = 0; i < 2500; i++) comp[i] = -1;
     const walls = new Set();
@@ -178,6 +179,7 @@ function goalIndex(groups) {
  * @returns {{dist: Object, parent: Object, first: Array|null}}
  */
 function floodMeta(seeds, blocked, groups) {
+    if (global._plannerStats) global._plannerStats.flood = (global._plannerStats.flood || 0) + 1;
     const dist = Object.create(null);
     const parent = Object.create(null);
     const goal = goalIndex(groups);
@@ -676,6 +678,13 @@ function towerFillTiles(terrain, options) {
         }
         for (let i = 0; i < chosen.length; i++) {
             if (cheby(x, y, chosen[i].x, chosen[i].y) < sep) return;
+        }
+        const exits = opts.exits;
+        const exitClearance = opts.exitClearance || 0;
+        if (exits && exitClearance) {
+            for (let i = 0; i < exits.length; i++) {
+                if (cheby(x, y, exits[i].x, exits[i].y) < exitClearance) return;
+            }
         }
         const tile = {x, y};
         chosen.push(tile);
