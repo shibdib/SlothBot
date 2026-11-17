@@ -1076,7 +1076,9 @@ function stepsToSlots(members, assign, costAt, allowEdge) {
     for (let i = 0; i < list.length; i++) {
         const m = list[i];
         const slot = assign && assign[m.name];
-        if (!slot || (m.x === slot.x && m.y === slot.y)) {
+        const slotBad = slot && (slot.x === 0 || slot.y === 0 || slot.x === 49 || slot.y === 49
+            || (costAt && costAt(slot.x, slot.y) >= BLOCKED));
+        if (!slot || slotBad || (m.x === slot.x && m.y === slot.y)) {
             pref[m.name] = 0;
             dir[m.name] = 0;
             why[m.name] = 'seated';
@@ -1776,7 +1778,10 @@ function guardCombatExit(intents, members, combatRoom, safeRoom, exitDir) {
         }
         // A cross-room file holds or crosses together. Inland would walk it
         // back off the staging row and swap with the rank behind.
-        if (filing || worsens) {
+        const onExit = m.x === 0 || m.y === 0 || m.x === 49 || m.y === 49;
+        if (onExit && inland) {
+            intents[m.name] = {dir: inland, source: 'pack', action: 'inland', reason: 'together'};
+        } else if (filing || worsens) {
             intents[m.name] = {dir: 0, source: 'hold', action: 'stage', reason: 'together'};
         } else {
             intents[m.name] = inland
@@ -5472,6 +5477,13 @@ function run(role) {
             if (!edgeExitStep(body.creep.pos.x, body.creep.pos.y, dir) && (nx < 0 || ny < 0 || nx > 49 || ny > 49 || roomCost(nx, ny) >= BLOCKED)) {
                 dir = intent.baseDir || 0;
                 source = dir ? (decided.source || 'pack') : 'hold';
+            }
+        }
+        if (!dir && (body.x === 0 || body.y === 0 || body.x === 49 || body.y === 49)) {
+            const inland = inlandDir(body.x, body.y);
+            if (inland) {
+                dir = inland;
+                source = 'pack';
             }
         }
         if (!dir) {

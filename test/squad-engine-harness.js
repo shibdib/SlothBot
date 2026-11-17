@@ -185,6 +185,65 @@ function testFormedDropsAnchor() {
     assert(!tired.sq.stall, 'waiting on a tired squadmate does not count as a stall, ' + tired.sq.stall);
 }
 
+function testExitArrivalInland() {
+    const members = [
+        {name: 'A0', x: 24, y: 47, room: 'W0N2', leader: true},
+        {name: 'A1', x: 25, y: 47, room: 'W0N2'},
+        {name: 'A2', x: 24, y: 48, room: 'W0N2'},
+        {name: 'A3', x: 25, y: 49, room: 'W0N2'},
+    ];
+    const planned = engine.plan({
+        members: members, time: 8,
+        sq: {phase: 'exit-cross', since: 1, shape: 'pack', why: 'crossing', cross: {dir: 1, along: 24, from: 'W0N1', to: 'W0N2'}},
+        committed: true, dest: 'W0N2', goalRoom: 'W0N2', colony: 'W0N1',
+        costAt: engine.openCost(null), facing: 0,
+    });
+    engine.guardCombatExit(planned.intents, members, 'W0N2', 'W0N1', 5);
+    const arrived = planned.intents.A3;
+    assert(arrived && arrived.dir === 1 && arrived.dir !== 0,
+        'the body on the exit tile steps inland, ' + JSON.stringify(arrived));
+    members[3].y = 48;
+    const next = engine.plan({
+        members: members, time: 9,
+        sq: planned.sq, committed: true, dest: 'W0N2', goalRoom: 'W0N2', colony: 'W0N1',
+        costAt: engine.openCost(null), facing: 0,
+    });
+    assert(engine.isSquare(members), 'stepping inland closes the 2x2, ' + JSON.stringify(members));
+    assert(!next.intents.A3 || next.intents.A3.reason !== 'together',
+        'the exit body is not held on the tile, ' + JSON.stringify(next.intents.A3));
+}
+
+function testReformSkipsDoorWall() {
+    const members = [
+        {name: 'A', x: 24, y: 46, room: 'W0N2', leader: true},
+        {name: 'B', x: 25, y: 46, room: 'W0N2'},
+        {name: 'C', x: 24, y: 47, room: 'W0N2'},
+        {name: 'D', x: 20, y: 40, room: 'W0N2'},
+    ];
+    const cost = engine.openCost(function (x, y) {
+        if (x === 20 && (y === 48 || y === 49)) return 'wall';
+        return 'plain';
+    });
+    const planned = engine.plan({
+        members: members, time: 7,
+        sq: {phase: 'reform', since: 1, shape: 'pack', why: 'pack'},
+        committed: true, dest: 'W0N3', goalRoom: 'W0N3', colony: 'W0N1',
+        costAt: cost, facing: 0,
+    });
+    const assign = planned.sq && planned.sq.reform && planned.sq.reform.assign;
+    const names = assign ? Object.keys(assign) : [];
+    for (let i = 0; i < names.length; i++) {
+        const slot = assign[names[i]];
+        assert(slot && slot.y !== 0 && slot.y !== 49 && slot.x !== 0 && slot.x !== 49,
+            names[i] + ' reform slot is an exit coordinate, ' + JSON.stringify(slot));
+        assert(!(slot.x === 20 && (slot.y === 48 || slot.y === 49)),
+            names[i] + ' reform slot is the door wall, ' + JSON.stringify(slot));
+    }
+    const step = planned.intents.D;
+    assert(!step || step.dir !== 5 || members[3].y + 1 < 48,
+        'the straggler is not sent onto the door wall, ' + JSON.stringify(step));
+}
+
 function testArrivalHold() {
     const members = [
         {name: 'A0', x: 24, y: 45, room: 'W0N3', leader: true},
@@ -2168,6 +2227,8 @@ testFootprint();
 testPlainsGap();
 testChokeDowngrade();
 testExitRollChain();
+testExitArrivalInland();
+testReformSkipsDoorWall();
 testFormedDropsAnchor();
 testArrivalHold();
 testExitCross();

@@ -501,9 +501,14 @@ class RoleLongbowSquad {
             bad: (creep.memory && creep.memory.badPathing) || 0,
         });
         if (found && found.incomplete && creep.memory && creep.memory.destination) {
-            this.raiseDojo(creep, 'path-incomplete', {
-                kind: 'path', incomplete: true, squadDest: true,
-            }, creep.memory.destination);
+            const tile = entry.tile || '';
+            const stepOk = !!(entry.dir && tile.indexOf('wall') === -1);
+            const towardDest = !!(entry.to && entry.to === creep.memory.destination);
+            if (!stepOk && towardDest) {
+                this.raiseDojo(creep, 'path-incomplete', {
+                    kind: 'path', incomplete: true, squadDest: true,
+                }, creep.memory.destination);
+            }
         }
     }
 
