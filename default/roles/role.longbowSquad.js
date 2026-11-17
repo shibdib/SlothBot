@@ -923,11 +923,17 @@ class RoleLongbowSquad {
         if (roomName === dest) this.noteDojoCombat(creep, false);
         if (roomName && colony && roomName !== colony && roomName !== dest) this.noteSquad(creep, 'transit', roomName);
         if (roomName === dest) {
+            // Enter is the approach, before the cross. Inside the room it
+            // does not come back; a stale enter label becomes engage.
             const sqPhase = mem.sq && mem.sq.phase;
             const logged = creep._dbgPhase || '';
-            if ((!sqPhase || sqPhase === 'engage') && logged.indexOf('engage') !== 0) {
-                this.noteSquad(creep, 'enter', dest);
-            }
+            const leaving = (mem.misc && mem.misc.intent === 'retreat') || mem.retreating
+                || sqPhase === 'retreat' || sqPhase === 'exit-cross';
+            if (!leaving && logged.indexOf('enter') === 0) this.noteSquad(creep, 'engage', dest);
+        } else if (dest && roomName && (creep._dbgPhase || '').indexOf('retreat') !== 0
+            && (creep._dbgPhase || '').indexOf('enter') !== 0) {
+            const sqPhase = mem.sq && mem.sq.phase;
+            if (!sqPhase || sqPhase === 'travel' || sqPhase === 'exit-cross') this.noteSquad(creep, 'enter', dest);
         }
         if ((committed || solo) && colony && roomName && roomName !== colony && roomName !== dest) {
             siegeLog.noteLaunch(dest, op, Game.time);
@@ -5967,7 +5973,10 @@ class RoleLongbowSquad {
             const outAge = misc.retreatOut ? Game.time - misc.retreatOut : 0;
             latch = require('siegeSquad').retreatLatch(true, inDestNow, outAge, homeRecovered);
         }
+        const phaseAge = misc.phaseSince != null ? Game.time - misc.phaseSince : require('squadEngine').PHASE_DWELL;
         const next = require('squadEngine').chooseIntent({
+            prev: misc.phaseOrder,
+            age: phaseAge,
             intent: misc.intent,
             siegeLeave: !!misc.siegeLeave,
             retreating: !!creep.memory.retreating,
@@ -5996,6 +6005,11 @@ class RoleLongbowSquad {
             if (misc.pullFrom == null) misc.pullFrom = towerDist;
         } else {
             misc.pullFrom = undefined;
+        }
+        const order = next || 'engage';
+        if (order !== misc.phaseOrder) {
+            misc.phaseOrder = order;
+            misc.phaseSince = Game.time;
         }
         this.writeSquadIntent(creep, next);
         return !!next;

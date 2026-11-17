@@ -1683,18 +1683,33 @@ function testInRoomPullback() {
         'a cleared pullback does not re-enter on the same facts');
     assert(engine.chooseIntent({holdEngage: true, inDest: true, damageOverHeal: true}) === '',
         're-engage wins over a fresh damage check');
-    assert(engine.chooseIntent({intent: 'retreat', inDest: true, latch: true, kite: true, damageOverHeal: true, underFire: true}) === 'pullback',
-        'in-room pullback beats a latched retreat');
-    assert(engine.chooseIntent({intent: 'retreat', inDest: true, latch: true, hurt: true, underFire: true, retreating: true}) === 'pullback',
-        'under fire in the room, pullback beats shouldRetreat');
+    assert(engine.chooseIntent({intent: 'retreat', inDest: true, latch: true, kite: true, damageOverHeal: true, underFire: true}) === 'retreat',
+        'a latched home retreat beats in-room pullback');
+    assert(engine.chooseIntent({intent: 'retreat', inDest: true, latch: true, hurt: true, underFire: true, retreating: true}) === 'retreat',
+        'retreat-home stays ahead of a fresh pullback');
     assert(engine.chooseIntent({intent: 'retreat', inDest: true, latch: true, hurt: true, underFire: true, doorRetreat: true}) === 'retreat',
         'the home-door band still retreats');
     assert(engine.chooseIntent({intent: 'pullback', inDest: true, holdTimeout: true, healed: false, canTank: false, pulled: false}) === '',
         'a hold whose hits stopped changing re-engages');
     assert(engine.chooseIntent({intent: 'pullback', inDest: true, holding: true, healed: true, pulled: false}) === '',
         '80% while holding hands retreat-pullback back to engage');
-    assert(engine.chooseIntent({intent: 'retreat', inDest: true, latch: true, kite: true, damageOverHeal: true}) === 'pullback',
-        'a committed retreat does not keep the phase once pullback applies');
+    assert(engine.chooseIntent({intent: 'retreat', inDest: true, latch: true, kite: true, damageOverHeal: true}) === 'retreat',
+        'a committed retreat is not replaced by pullback');
+    assert(engine.choosePhase({inDest: true, damageOverHeal: true}) !== 'enter',
+        'enter is not chosen once the squad is inside');
+    assert(engine.choosePhase({inDest: false}) === 'enter',
+        'enter is the approach, before the cross');
+    assert(engine.choosePhase({
+        prev: 'pullback', age: 2, inDest: true, intent: 'pullback', doorRetreat: true,
+    }) === 'pullback', 'a pullback dwells before it can become a retreat');
+    assert(engine.choosePhase({
+        prev: 'engage', age: 2, inDest: true, damageOverHeal: true,
+    }) === 'engage', 'engage dwells before a new pullback');
+    assert(engine.choosePhase({
+        prev: 'pullback', age: 1, inDest: true, intent: 'pullback', lethal: true,
+    }) === 'retreat', 'predicted death skips the dwell');
+    assert(engine.choosePhase({prev: 'enter', age: 1, inDest: true}) === 'engage',
+        'enter is not kept once the squad is inside');
     assert(engine.chooseIntent({intent: 'pullback', pinned: true, recovered: false}) === 'pullback', 'outside tower focus stays a pullback');
     assert(engine.chooseIntent({intent: 'pullback', lethal: true, recovered: false}) === 'retreat', 'a park that is still killing them is a retreat');
     assert(engine.chooseIntent({intent: 'retreat', kite: true, latch: true}) === 'retreat', 'a retreat does not become a pullback');
@@ -2442,6 +2457,40 @@ function testRunLayouts() {
         'a pullback hold on the south edge steps back toward the towers, y ' + minY + ' froze ' + froze + ' ' + parked.map(function (c) {
             return c.pos.y;
         }).join(','));
+
+    // Retreat-path seed 8: already inside, on the south exit row, sliding west.
+    // Enter must not be the phase, and the goal is the door, not x=1.
+    boot(function (x, y) {
+        if (y === 49 && (x < 24 || x > 26)) return 1;
+        return 0;
+    });
+    const edge8 = [
+        make({name: 'E0', x: 29, y: 47, room: 'W0N2', leader: true, dest: 'W0N2', colony: 'W0N1', misc: {stagingRoom: 'W0N1'}}),
+        make({name: 'E1', x: 30, y: 47, room: 'W0N2', dest: 'W0N2'}),
+        make({name: 'E2', x: 29, y: 48, room: 'W0N2', dest: 'W0N2'}),
+        make({name: 'E3', x: 30, y: 48, room: 'W0N2', dest: 'W0N2'}),
+    ];
+    const edgeRole = {
+        creep: edge8[0], squadForWave: function () { return edge8; }, isSquadCommitted: function () { return true; },
+        hostileTowersIn: function () { return [{pos: {x: 25, y: 20}}, {pos: {x: 26, y: 20}}, {pos: {x: 24, y: 20}}]; },
+        adjustedThreats: function () { return []; },
+    };
+    let westOnly = 0;
+    let towardDoor = 0;
+    for (let t = 0; t < 12; t++) {
+        runTick(edgeRole, edge8);
+        const phase = edge8[0].memory.sq && edge8[0].memory.sq.phase;
+        assert(phase !== 'enter', 'enter is not re-selected inside the room, phase ' + phase);
+        const dir = edge8[0]._dir || 0;
+        if (dir === 7) westOnly++;
+        if (dir === 4 || dir === 5 || dir === 6 || dir === 7) towardDoor++;
+    }
+    const left = edge8.some(function (c) { return c.pos.roomName === 'W0N1' || c.pos.x < 29; });
+    assert(edge8[0].memory.retreating || (edge8[0].memory.sq && edge8[0].memory.sq.phase === 'retreat') || left,
+        'retreat-path seed 8 leaves the south edge instead of camping, ' + edge8.map(function (c) {
+            return c.pos.roomName + ':' + c.pos.x + ',' + c.pos.y;
+        }).join(' '));
+    assert(westOnly < 12, 'retreat-path seed 8 does not only slide west, west ' + westOnly + ' door ' + towardDoor);
 }
 
 testExitRoute();

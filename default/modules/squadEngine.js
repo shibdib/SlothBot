@@ -516,6 +516,34 @@ function doorBand(members, exit) {
     return near && minDepth >= 3 && minDepth <= 6;
 }
 
+// Anyone already within 4 of the home exit, including the exit row.
+// doorBand skips that row so a cross can finish. A slide along the row
+// is not a cross.
+function homeEdge(members, exit) {
+    if (!exit || !members) return false;
+    for (let i = 0; i < members.length; i++) {
+        const m = members[i];
+        if (!m) continue;
+        let dist = 99;
+        if (exit.dir === 1) dist = m.y;
+        else if (exit.dir === 5) dist = 49 - m.y;
+        else if (exit.dir === 3) dist = 49 - m.x;
+        else if (exit.dir === 7) dist = m.x;
+        if (dist <= 4) return true;
+    }
+    return false;
+}
+
+// South exit: north is into the room. A west slide along that edge is not.
+function movesInward(dir, exit) {
+    if (!dir || !exit) return false;
+    if (exit.dir === 5) return DY[dir] < 0;
+    if (exit.dir === 1) return DY[dir] > 0;
+    if (exit.dir === 3) return DX[dir] < 0;
+    if (exit.dir === 7) return DX[dir] > 0;
+    return false;
+}
+
 // A pullback hold that is not healing. Hits unchanged this many ticks
 // means the park is over and the square steps back toward the towers.
 const PULL_HOLD_TICKS = 4;
@@ -4242,8 +4270,11 @@ function run(role) {
     const homeName = misc.stagingRoom || colony;
     const homeExit = creep.pos && homeName && homeName !== creep.pos.roomName
         ? exitToward(creep.pos.roomName, homeName) : null;
+    const leaderStep = decided.intents && creep.name && decided.intents[creep.name];
+    const leaderDir = leaderStep && leaderStep.dir || 0;
+    const slidingEdge = homeExit && homeEdge(plain, homeExit) && !movesInward(leaderDir, homeExit);
     if (inDest && order !== 'pullback' && !reengaging && !retreating && homeExit
-        && decided.phase === 'engage' && doorBand(plain, homeExit)) {
+        && decided.phase === 'engage' && (doorBand(plain, homeExit) || slidingEdge)) {
         retreating = true;
         intent = 'retreat';
         order = 'retreat';
@@ -4567,39 +4598,44 @@ function run(role) {
     return true;
 }
 
-// One order for the whole squad. Callers pass the facts; this is the only
-// place that picks retreat versus pullback. In the combat room a pullback
-// is that path even when the phase is still retreat. A door-band retreat
-// (the way home) is the exception.
-function chooseIntent(state) {
+// One order per tick. retreat-home, then in-room pullback, then engage.
+// Enter exists only outside the target room. A phase just chosen stays for
+// PHASE_DWELL ticks. Predicted death (lethal) is the exception.
+const PHASE_DWELL = 5;
+
+function choosePhase(state) {
     const s = state || {};
-    // The re-engage window is a movement back in. A new damage check must
-    // not cancel it on the next tick.
-    if (s.holdEngage && s.inDest && !s.critical) return '';
-    // Home door, not a pullback already in progress. Seed 4 leaves.
-    if (s.doorRetreat && s.intent !== 'pullback') return 'retreat';
-    // An explicit leave outside the combat room is still a retreat. Inside
-    // the room, pullback below wins.
-    if (s.siegeLeave && !s.inDest) return 'retreat';
-    // A park that is still killing them leaves. In-room or not.
-    if (s.intent === 'pullback' && s.lethal) return 'retreat';
-    const inRoomPull = s.inDest && (s.damageOverHeal || (s.kite && s.hurt) || (s.underFire && s.hurt));
-    // intent pullback is this path in either phase. inRoomPull is how a
-    // latched retreat becomes a pullback instead of leaving.
-    if (s.intent === 'pullback' || inRoomPull) {
-        // Still in the room. A latched retreat must not walk this out the door.
-        // 80%, able to tank, or a hold whose hits stopped changing.
-        const back = s.holdTimeout || ((s.pulled || s.holding) && (s.healed || s.canTank || s.recovered));
-        if (s.intent === 'pullback' && back) return '';
-        return 'pullback';
-    }
-    if (s.siegeLeave) return 'retreat';
-    if (s.intent === 'retreat' || (s.retreating && s.intent !== 'pullback')) {
-        return s.latch === false ? '' : 'retreat';
-    }
-    if (!s.hurt) return '';
-    if (s.inDest && s.kite) return 'pullback';
-    return 'retreat';
+    const pulling = !!(s.inDest && (
+        s.intent === 'pullback' || s.damageOverHeal || (s.kite && s.hurt) || (s.underFire && s.hurt)
+    ));
+    const donePull = !!(s.intent === 'pullback' && (
+        s.holdTimeout || s.holdEngage || ((s.pulled || s.holding) && (s.healed || s.canTank || s.recovered))
+    ));
+    let want = s.inDest ? 'engage' : 'enter';
+    if (s.intent === 'pullback' && !donePull) want = 'pullback';
+    else if (pulling && !donePull && !(s.holdEngage && !s.critical)) want = 'pullback';
+    if (s.inDest && s.hurt && !s.kite && !s.underFire && !s.damageOverHeal && s.intent !== 'pullback') want = 'retreat';
+    // Retreat-home beats a new pullback. A pullback already in progress
+    // finishes into engage instead of being relabeled on the edge.
+    const home = !!((s.doorRetreat && s.intent !== 'pullback') || s.siegeLeave
+        || ((s.intent === 'retreat' || (s.retreating && s.intent !== 'pullback')) && s.latch !== false));
+    if (donePull || (s.holdEngage && s.inDest && !s.critical)) {
+        if (s.inDest) want = 'engage';
+    } else if (home) want = 'retreat';
+    if (s.lethal) want = 'retreat';
+    if (s.inDest && want === 'enter') want = 'engage';
+    // Enter does not linger after the cross. Any other phase dwells.
+    const age = s.age == null ? PHASE_DWELL : s.age;
+    const lingered = s.prev === 'enter' && s.inDest ? '' : s.prev;
+    if (!s.lethal && lingered && lingered !== want && age < PHASE_DWELL) return lingered;
+    return want;
+}
+
+function chooseIntent(state) {
+    const phase = choosePhase(state);
+    if (phase === 'retreat') return 'retreat';
+    if (phase === 'pullback') return 'pullback';
+    return '';
 }
 
 // Pullback must not be an exit cross. Retreat must not be a pullback park.
@@ -4619,6 +4655,9 @@ module.exports = {
     dirFromDelta: dirFromDelta,
     edgeDepth: edgeDepth,
     doorBand: doorBand,
+    homeEdge: homeEdge,
+    choosePhase: choosePhase,
+    PHASE_DWELL: PHASE_DWELL,
     edgeExitStep: edgeExitStep,
     exitToward: exitToward,
     footprintCost: footprintCost,
