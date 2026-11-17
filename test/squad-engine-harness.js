@@ -375,6 +375,77 @@ function testPocketDoesNotReverse() {
     assert(far <= 2, 'forming does not drag the square more than 2 tiles, drift ' + far);
 }
 
+function testLongRouteFirstStep() {
+    function corridor(x, y) {
+        if (x < 2 || x > 47 || y < 2 || y > 20) return false;
+        if (y % 2 === 0) return true;
+        const above = y - 1;
+        if (above % 4 === 2 && x === 47) return true;
+        if (above % 4 === 0 && x === 2) return true;
+        return false;
+    }
+    const cost = engine.openCost(function (x, y) { return corridor(x, y) ? 'plain' : 'wall'; });
+    const found = engine.searchPath({x: 2, y: 2}, {x: 2, y: 6}, cost, engine.FILE_MASK, 0, 4000);
+    const path = found.path || [];
+    const second = path[1];
+    const last = path[path.length - 1];
+    assert(path.length > 64, 'the snake is longer than the old 64-tile rebuild, len ' + path.length);
+    assert(second && Math.max(Math.abs(second.x - 2), Math.abs(second.y - 2)) === 1,
+        'path[1] is the tile next to the start, ' + (second && (second.x + ',' + second.y)));
+    assert(!found.incomplete && last && last.x === 2 && last.y === 6,
+        'the long route reaches the goal, incomplete ' + found.incomplete + ' end ' + (last && (last.x + ',' + last.y)));
+    assert(found.dir === 3, 'the first step is east along the corridor, dir ' + found.dir);
+}
+
+function testFormSpotStays() {
+    const DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+    const DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+    const members = [
+        {name: 'A', x: 22, y: 28, room: 'W0N1', leader: true},
+        {name: 'B', x: 26, y: 28, room: 'W0N1'},
+        {name: 'C', x: 22, y: 32, room: 'W0N1'},
+        {name: 'D', x: 27, y: 33, room: 'W0N1'},
+    ];
+    let sq = {phase: 'assemble', since: 1};
+    let origin = null;
+    let worst = 0;
+    for (let t = 0; t < 12; t++) {
+        const planned = engine.plan({
+            members: members, time: t + 1, sq: sq,
+            committed: false, dest: 'W0N1', goalRoom: 'W0N1', colony: 'W0N1',
+            goal: {x: members[0].x, y: members[0].y, range: 0},
+            costAt: engine.openCost(null),
+        });
+        const spot = planned.sq && planned.sq.reform;
+        if (spot && !origin) origin = {x: spot.x, y: spot.y};
+        if (spot && origin) {
+            const drift = Math.max(Math.abs(spot.x - origin.x), Math.abs(spot.y - origin.y));
+            if (drift > worst) worst = drift;
+        }
+        for (let i = 0; i < members.length; i++) {
+            const step = planned.intents[members[i].name];
+            const dir = step && step.dir || 0;
+            if (!dir) continue;
+            members[i].x += DX[dir];
+            members[i].y += DY[dir];
+        }
+        const lx = members[0].x - 1;
+        const ly = members[0].y + 1;
+        let open = lx > 1 && ly < 48;
+        for (let i = 1; i < members.length; i++) {
+            if (members[i].x === lx && members[i].y === ly) open = false;
+        }
+        if (open) {
+            members[0].x = lx;
+            members[0].y = ly;
+        }
+        sq = planned.sq || sq;
+    }
+    assert(origin && worst <= 2,
+        'form-up does not move the formation spot more than 2 tiles, drift ' + worst
+        + ' from ' + (origin && (origin.x + ',' + origin.y)));
+}
+
 function testExitCross() {
     const members = [
         {name: 'A0', x: 24, y: 1, room: 'W0N1', leader: true},
@@ -2334,6 +2405,8 @@ testReformSkipsDoorWall();
 testFormedDropsAnchor();
 testArrivalHold();
 testPocketDoesNotReverse();
+testLongRouteFirstStep();
+testFormSpotStays();
 testExitCross();
 testStragglerJoins();
 testDoorDoesNotPark();

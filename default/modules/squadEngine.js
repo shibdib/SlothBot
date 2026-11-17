@@ -277,17 +277,19 @@ function searchPath(start, goal, costAt, mask, range, maxOps) {
         if (best >= 0) found = best;
     }
     if (found < 0) return out;
-    const path = [];
+    // The whole parent chain. A 64-tile cap made path[1] a tile far down a
+    // long route, and the sign of that delta was issued as the next step.
+    const chain = [];
     let cursor = found;
-    const guard = new Array(64);
-    let n = 0;
-    while (cursor >= 0 && cursor !== startKey && n < 64) {
-        guard[n++] = cursor;
-        cursor = parent[cursor];
+    while (cursor >= 0 && cursor !== startKey && chain.length < 2500) {
+        chain.push(cursor);
+        const prev = parent[cursor];
+        if (prev === cursor) break;
+        cursor = prev;
     }
-    path.push({x: start.x, y: start.y});
-    for (let i = n - 1; i >= 0; i--) {
-        const key = guard[i];
+    const path = [{x: start.x, y: start.y}];
+    for (let i = chain.length - 1; i >= 0; i--) {
+        const key = chain[i];
         path.push({x: key % 50, y: (key / 50) | 0});
     }
     out.path = path;
@@ -297,7 +299,11 @@ function searchPath(start, goal, costAt, mask, range, maxOps) {
     out.cost = dist[found] === 0xffffffff ? 0 : dist[found];
     // A path that stops short of the goal is not a step. Callers file
     // instead of treating the closest standable tile as the destination.
-    if (!out.incomplete && path.length > 1) out.dir = dirFromDelta(path[1].x - start.x, path[1].y - start.y);
+    // A step is only the tile next to the start.
+    if (!out.incomplete && path.length > 1
+        && Math.max(Math.abs(path[1].x - start.x), Math.abs(path[1].y - start.y)) === 1) {
+        out.dir = dirFromDelta(path[1].x - start.x, path[1].y - start.y);
+    }
     return out;
 }
 
@@ -802,8 +808,13 @@ function assemblyAnchor(members, goal, costAt, saved, opts) {
     }
     const cx = list.length ? Math.round(sx / list.length) : 25;
     const cy = list.length ? Math.round(sy / list.length) : 25;
-    const gx = goal && goal.x != null ? goal.x : cx;
-    const gy = goal && goal.y != null ? goal.y : cy;
+    const pinned = opts && opts.pin && opts.pin.x != null;
+    const ox = pinned ? opts.pin.x : cx;
+    const oy = pinned ? opts.pin.y : cy;
+    let gx = pinned ? ox : (goal && goal.x != null ? goal.x : cx);
+    let gy = pinned ? oy : (goal && goal.y != null ? goal.y : cy);
+    // A saved spot that has already followed the leader off the pin is not kept.
+    if (pinned && saved && saved.ax != null && chebyshev(saved.ax, saved.ay, ox, oy) > 2) saved = null;
     if (saved && saved.ax != null && !slotOnEdge(saved.ax, saved.ay)) {
         // Once a body is on its slot, the anchor does not jump to a nearer quad,
         // even when colony traffic is standing on one of the other slots.
@@ -829,7 +840,10 @@ function assemblyAnchor(members, goal, costAt, saved, opts) {
     for (let y = 1; y <= 47; y++) {
         for (let x = 1; x <= 47; x++) {
             if (slotOnEdge(x, y) || !slotsOpen(x, y, costAt)) continue;
-            const cent = chebyshev(x, y, cx, cy);
+            const cent = chebyshev(x, y, ox, oy);
+            // Forming keeps the spot it started on. The leader walking off
+            // does not pull a new quad across the room.
+            if (pinned && cent > 2) continue;
             const dist = chebyshev(x, y, gx, gy);
             if (cent < bestCent || (cent === bestCent && dist < bestGoal)) {
                 bestCent = cent;
@@ -841,12 +855,18 @@ function assemblyAnchor(members, goal, costAt, saved, opts) {
                 plainGoal = dist;
                 plain = {x: x, y: y};
             }
-            if (cent <= 8) alts.push({x: x, y: y, cent: cent, dist: dist});
+            if (cent <= (pinned ? 2 : 8)) alts.push({x: x, y: y, cent: cent, dist: dist});
         }
     }
     if (opts && plain) best = plain;
     if (opts && !plain) {
         // no plain quad; keep the nearest open one
+    }
+    if (!best && pinned) {
+        const hold = Object.create(null);
+        for (let i = 0; i < list.length; i++) hold[list[i].name] = {x: list[i].x, y: list[i].y};
+        dbg('reform', {ax: ox, ay: oy, reach: '', why: 'pin', goal: gx + ',' + gy});
+        return {x: ox, y: oy, assign: hold, reach: [], ok: false};
     }
     if (!best) best = {x: cx, y: cy};
     const first = reachReport(list, best, costAt);
@@ -982,8 +1002,10 @@ function squareTravelDir(ax, ay, goal, costAt, prevDir) {
             {x: ax, y: ay}, goal, costAt, SQUARE_MASK, goal.range || 0, 2000
         );
         if (found.path && found.path.length > 1) {
-            const step = dirFromDelta(found.path[1].x - ax, found.path[1].y - ay);
-            if (squareCanAdvance({x: ax, y: ay}, step, costAt)) route = step;
+            const tile = found.path[1];
+            const beside = tile && Math.max(Math.abs(tile.x - ax), Math.abs(tile.y - ay)) === 1;
+            const step = beside ? dirFromDelta(tile.x - ax, tile.y - ay) : 0;
+            if (step && squareCanAdvance({x: ax, y: ay}, step, costAt)) route = step;
         }
     }
     if (undo && route && route !== direct) return route;
@@ -3965,7 +3987,7 @@ function plan(input) {
     let goalRoom = o.goalRoom;
     const here = leader ? leader.room : '';
     const homeForm = !!(o.colony && here === o.colony);
-    const anchorOpts = homeForm ? {avoidSwamp: true, avoidRoad: true, hubs: o.hubs || null} : null;
+    let anchorOpts = homeForm ? {avoidSwamp: true, avoidRoad: true, hubs: o.hubs || null} : null;
     let hop = here && goalRoom && here !== goalRoom ? exitToward(here, goalRoom) : null;
     const goal = o.goal || (hop ? {x: hop.x, y: hop.y, range: 0} : {x: leader ? leader.x : 25, y: leader ? leader.y : 25, range: 0});
     const costAt = o.costAt || openCost(null);
@@ -4100,6 +4122,10 @@ function plan(input) {
     let formOrigin = null;
     if (!o.committed) {
         formOrigin = (sq.formOrigin && sq.formOrigin.x != null) ? sq.formOrigin : waveCentroid(sameRoom);
+        if (formOrigin) {
+            if (!anchorOpts) anchorOpts = {};
+            anchorOpts.pin = formOrigin;
+        }
     }
     // Both square sites ask for the same anchor. One search per plan.
     let travelMemo = null;
