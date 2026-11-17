@@ -1366,7 +1366,7 @@ function collectBackfillCandidates(room, hub, have) {
     const exitBand = exitGapKeys(terrain);
     const order = [];
     const consider = (nx, ny, inside) => {
-        if (order.length >= 12) return;
+        if (order.length >= 24) return;
         if (nx < 2 || ny < 2 || nx > 47 || ny > 47) return;
         const key = nx + ',' + ny;
         if (seen.has(key)) return;
@@ -1386,7 +1386,7 @@ function collectBackfillCandidates(room, hub, have) {
     const q = [hub.x, hub.y];
     visited.add(hub.x + ',' + hub.y);
     let qi = 0;
-    while (qi < q.length && order.length < 12) {
+    while (qi < q.length && order.length < 24) {
         const x = q[qi++];
         const y = q[qi++];
         for (let i = 0; i < OCTALS.length; i++) {
@@ -1401,9 +1401,9 @@ function collectBackfillCandidates(room, hub, have) {
             consider(nx, ny, true);
         }
     }
-    if (order.length < 12) {
-        for (let dy = -14; dy <= 14 && order.length < 12; dy++) {
-            for (let dx = -14; dx <= 14 && order.length < 12; dx++) {
+    if (order.length < 24) {
+        for (let dy = -14; dy <= 14 && order.length < 24; dy++) {
+            for (let dx = -14; dx <= 14 && order.length < 24; dx++) {
                 consider(hub.x + dx, hub.y + dy, false);
             }
         }
@@ -1432,7 +1432,7 @@ function verifyBackfillBatch(room, hub, have, cands) {
     const roadKeys = extensionRoadAvoid(room);
     const taken = new Set();
     const accepted = [];
-    for (let i = 0; i < cands.length && accepted.length < 4; i++) {
+    for (let i = 0; i < cands.length && accepted.length < 12; i++) {
         const t = cands[i];
         const key = t.x + ',' + t.y;
         if (roadKeys.has(key)) continue;
@@ -1463,52 +1463,138 @@ function sealSafeBackfill(room, tiles) {
     }
     if (!room) return backfillResult(have, [], have.length);
     const hub = resolveHubXY(room);
-    if (!hub) return backfillResult(have, [], countAchievableExtensions(room, have));
-    const achievable = countAchievableExtensions(room, have);
-    // Source pads cover a stamp that is already one or two short, and a full
-    // stamp does not need a walk. Still report a shortfall when blocked
-    // template tiles mean fewer than 60 can actually be built.
-    if (achievable >= DYNAMIC_EXTENSION_TARGET - 2) {
-        return backfillResult(have, [], achievable >= DYNAMIC_EXTENSION_TARGET ? DYNAMIC_EXTENSION_TARGET : achievable);
+    if (!hub) return {tiles: have, added: [], shortfall: have.length < DYNAMIC_EXTENSION_TARGET ? {have: have.length, want: DYNAMIC_EXTENSION_TARGET} : null};
+    const root = typeof global !== 'undefined' ? global : {};
+    if (!root._extBackfillByRoom) root._extBackfillByRoom = {};
+    const stateKey = room.name + ':' + hub.x + ',' + hub.y;
+    let state = root._extBackfillByRoom[stateKey];
+    if (!state) {
+        state = {step: 0, added: []};
+        root._extBackfillByRoom[stateKey] = state;
     }
-    let state = room._extBackfillState;
-    if (!state || !state.hub || state.hub.x !== hub.x || state.hub.y !== hub.y) {
-        state = {step: 0, added: [], hub: {x: hub.x, y: hub.y}, rechecks: 0};
-        room._extBackfillState = state;
+    if (state.step === 3 && state.result) return state.result;
+    // Nearly full stamps skip the walk once we know the tiles can actually
+    // be built. The structure scan happens once, after roads exist, not on
+    // every buildRoom (that scan was W5N2's extra cost).
+    if (have.length >= DYNAMIC_EXTENSION_TARGET - 2 && state.step === 0) {
+        if (countSealBarriers(room) < 8 || extensionRoadAvoid(room).size < 1) {
+            return {tiles: have, added: [], shortfall: null};
+        }
+        const blocked = stayingExtensionBlockers(room);
+        let live = 0;
+        for (let i = 0; i < have.length; i++) {
+            const t = have[i];
+            if (t.x < 2 || t.y < 2 || t.x > 47 || t.y > 47) continue;
+            if (!blocked.has(t.x + ',' + t.y)) live++;
+        }
+        state.live = live;
+        if (live >= DYNAMIC_EXTENSION_TARGET - 2) {
+            state.step = 3;
+            state.result = {
+                tiles: have,
+                added: [],
+                shortfall: live < DYNAMIC_EXTENSION_TARGET ? {have: live, want: DYNAMIC_EXTENSION_TARGET} : null,
+            };
+            return state.result;
+        }
     }
     const roadN = extensionRoadAvoid(room).size;
     if (state.step === 0) {
-        if (countSealBarriers(room) < 8) return backfillResult(have, [], achievable);
+        if (countSealBarriers(room) < 8) {
+            return {tiles: have, added: [], shortfall: {have: have.length, want: DYNAMIC_EXTENSION_TARGET}};
+        }
         const cands = collectBackfillCandidates(room, hub, have);
-        if (!cands) return backfillResult(have, [], achievable);
+        if (!cands) {
+            return {tiles: have, added: [], shortfall: {have: have.length, want: DYNAMIC_EXTENSION_TARGET}};
+        }
         state.cands = cands;
         state.step = 1;
-        return backfillResult(have, [], achievable);
+        return {tiles: have, added: [], shortfall: {have: have.length, want: DYNAMIC_EXTENSION_TARGET}};
     }
     if (state.step === 1) {
-        if (roadN < 1) return backfillResult(have, [], achievable);
+        if (roadN < 1) {
+            return {tiles: have, added: [], shortfall: {have: have.length, want: DYNAMIC_EXTENSION_TARGET}};
+        }
         state.step = 2;
-        return backfillResult(have, [], achievable);
+        return {tiles: have, added: [], shortfall: {have: have.length, want: DYNAMIC_EXTENSION_TARGET}};
     }
-    if (state.step === 2) {
-        state.added = verifyBackfillBatch(room, hub, have, state.cands || []);
-        state.roads = roadN;
-        state.step = 3;
-    }
-    const extra = state.added || [];
+    state.added = verifyBackfillBatch(room, hub, have, state.cands || []);
+    state.step = 3;
+    state.result = mergeBackfill(room, have, seen, state.added);
+    return state.result;
+}
+
+function mergeBackfill(room, have, seen, extra) {
+    const blocked = stayingExtensionBlockers(room);
+    const buildable = (x, y) => {
+        if (x < 2 || y < 2 || x > 47 || y > 47) return false;
+        return !blocked.has(x + ',' + y);
+    };
     const merged = have.slice();
+    let live = 0;
+    for (let i = 0; i < merged.length; i++) {
+        if (buildable(merged[i].x, merged[i].y)) live++;
+    }
     const added = [];
-    let ach = achievable;
-    for (let i = 0; i < extra.length && ach < DYNAMIC_EXTENSION_TARGET && added.length < 4; i++) {
+    for (let i = 0; i < extra.length && live < DYNAMIC_EXTENSION_TARGET && added.length < 12; i++) {
         const key = extra[i].x + ',' + extra[i].y;
-        if (seen.has(key)) continue;
-        if (extensionTileUnbuildable(room, extra[i].x, extra[i].y, extensionRoadAvoid(room))) continue;
+        if (seen.has(key) || !buildable(extra[i].x, extra[i].y)) continue;
         seen.add(key);
         merged.push(extra[i]);
         added.push(key);
-        ach++;
+        live++;
     }
-    return backfillResult(merged, added, ach);
+    return {
+        tiles: merged,
+        added,
+        shortfall: live < DYNAMIC_EXTENSION_TARGET ? {have: live, want: DYNAMIC_EXTENSION_TARGET} : null,
+    };
+}
+
+function stayingExtensionBlockers(room) {
+    const blocked = new Set();
+    const terrain = Game.map.getRoomTerrain(room.name);
+    for (let y = 0; y < 50; y++) {
+        for (let x = 0; x < 50; x++) {
+            if (terrain.get(x, y) === TERRAIN_MASK_WALL) blocked.add(x + ',' + y);
+        }
+    }
+    const stay = {
+        [STRUCTURE_LINK]: 1,
+        [STRUCTURE_TOWER]: 1,
+        [STRUCTURE_SPAWN]: 1,
+        [STRUCTURE_STORAGE]: 1,
+        [STRUCTURE_TERMINAL]: 1,
+        [STRUCTURE_CONTAINER]: 1,
+        [STRUCTURE_LAB]: 1,
+        [STRUCTURE_FACTORY]: 1,
+        [STRUCTURE_OBSERVER]: 1,
+        [STRUCTURE_NUKER]: 1,
+        [STRUCTURE_POWER_SPAWN]: 1,
+        [STRUCTURE_WALL]: 1,
+        source: 1,
+        mineral: 1,
+        controller: 1,
+    };
+    const structs = room.structures || [];
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (!s || !s.pos) continue;
+        const type = s.structureType || s.type;
+        if (stay[type]) blocked.add(s.pos.x + ',' + s.pos.y);
+    }
+    const sources = room.sources || [];
+    for (let i = 0; i < sources.length; i++) {
+        const s = sources[i] && (sources[i].pos || sources[i]);
+        if (s) blocked.add(s.x + ',' + s.y);
+    }
+    if (room.mineral && room.mineral.pos) blocked.add(room.mineral.pos.x + ',' + room.mineral.pos.y);
+    if (room.controller && room.controller.pos) {
+        blocked.add(room.controller.pos.x + ',' + room.controller.pos.y);
+    }
+    const roads = extensionRoadAvoid(room);
+    roads.forEach(function (key) { blocked.add(key); });
+    return blocked;
 }
 
 function countSealBarriers(room) {

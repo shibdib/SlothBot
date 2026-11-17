@@ -945,7 +945,9 @@ function commitOwnedRoadPath(room, path, network, connector, layout, matrix, avo
         const pos = new RoomPosition(step.x, step.y, room.name);
         if (pos.isExit() || tileHasRoadAvoid(pos)) continue;
         paintOwnedRoad(room, step.x, step.y, network, connector, layout, matrix, avoid);
-        widenRoadStep(room, step.x, step.y, prevX, prevY, network, connector, layout, matrix, avoid);
+        // A second lane on every step doubled W5N2's road net (204 vs 113) and
+        // the global road placer. Single-tile chokes are still rejected by
+        // keeping filler seats and planned extensions out of the path.
         prevX = step.x;
         prevY = step.y;
     }

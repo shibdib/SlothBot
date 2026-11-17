@@ -1282,8 +1282,13 @@ function writeExtensionShortfall(room, plan) {
     if (!doc) return;
     doc.meta = doc.meta || {};
     const have = extensionPlaceCount(room);
-    if (have >= 60) delete doc.meta.extensionBackfillShort;
-    else doc.meta.extensionBackfillShort = {have, want: 60};
+    const prev = doc.meta.extensionBackfillShort;
+    if (have >= 60) {
+        if (prev) delete doc.meta.extensionBackfillShort;
+        return;
+    }
+    if (prev && prev.have === have && prev.want === 60) return;
+    doc.meta.extensionBackfillShort = {have, want: 60};
 }
 
 function publishExtensionShortfall(room) {
