@@ -13,7 +13,7 @@
  * in planExtensions / templates / planRoads / planRamparts helpers.
  */
 
-const {tickTracker, beginPlannerCpu, plannerShouldStop} = require('planState');
+const {tickTracker, beginPlannerCpu, plannerShouldStop, noteExtensionWork} = require('planState');
 const {isColonyEarlyRush} = require('bodyHelpers');
 const {listVisibleOwnedRooms} = require('planUtils');
 
@@ -351,7 +351,7 @@ function markPlannerPhase(label) {
 }
 
 function safeRun(label, fn, report, always) {
-    if (plannerShouldStop() && !always && !CRITICAL_PHASES[label]) {
+    if (plannerShouldStop(label) && !always && !CRITICAL_PHASES[label]) {
         if (report && report.phases) {
             report.phases.push({phase: label, ok: true, skipped: 'cpu'});
         }
@@ -362,6 +362,7 @@ function safeRun(label, fn, report, always) {
         : null;
     try {
         fn();
+        if (label === PHASE.EXTENSIONS) noteExtensionWork();
         if (report && report.phases) {
             const entry = {phase: label, ok: true};
             if (t0 != null) {
@@ -478,10 +479,6 @@ function needsCriticalCore(room) {
  * Tower layout reset is intentionally NOT here — V1 only runs it after throttle.
  */
 function runGlobalPhases(report) {
-    if (plannerShouldStop()) {
-        report.globalSkipped = 'cpu';
-        return;
-    }
     safeRun(PHASE.GLOBAL_PERIMETER, () => {
         // Always siteBudget path (Phase 2 — no V1 ensure hybrid).
         require('planRamparts').ensureAllIncompletePerimeters();

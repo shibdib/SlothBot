@@ -1471,6 +1471,7 @@ function getRoadPlan(room, options) {
     // A full solve already spent this tick. Lab search and the checker wait
     // for a tick that does not also cut the seal or rebuild the road net.
     room._heavyPlan = Game.time;
+    try { require('planState').noteHeavySolve(); } catch (e) { /* schedule only */ }
     const plan = computeOwnedRoadPlan(room, fingerprint);
     PLAN_CACHE[room.name] = {fingerprint, plan};
     persistOwnedRoadPlan(room, plan);
