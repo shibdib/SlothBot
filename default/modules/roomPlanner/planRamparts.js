@@ -26,6 +26,7 @@ const {
     invalidateRampartSpots,
     perimeterCacheValid,
     perimeterFailIsCurrent,
+    coreSealFingerprint,
     initializeRampartSpots,
     auditRampartRecalc,
     isRemovableStrayBarrier,
@@ -1609,6 +1610,15 @@ function placeRamparts(room, options) {
     }
 
     consumePerimeterDirty(room);
+
+    // The stored ring was cut against an earlier core. Recut once the spawn,
+    // storage and terminal are in their final tiles, on a tick that has not
+    // already spent its cut.
+    if (hasPerimeterSpots(room.name) && room.memory
+        && room.memory.perimeterCoreFp !== coreSealFingerprint(room)
+        && !plannerShouldStop() && canAffordMinCut()) {
+        recalculateRampartsForRoom(room, undefined, {destroyOffPlan: false, holdCleanup: false});
+    }
 
     const perimeter = placePerimeter(room, {
         layoutPending,

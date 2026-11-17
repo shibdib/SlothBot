@@ -9,7 +9,7 @@ const crypto = require('crypto');
 const {spawnSync} = require('child_process');
 const path = require('path');
 
-const ROOMS = ['gen-controller-corner', 'W4N1', 'E4S2', 'W4N8', 'E4N8'];
+const ROOMS = ['gen-controller-corner', 'gen-source-next-to-exit', 'W4N1', 'E4S2', 'W4N8', 'E4N8'];
 const SEEDS = [1, 2, 3, 4, 5];
 
 if (process.env.JITTER_ROOM) {

@@ -13,9 +13,10 @@ const quadTraps = {};
 // ROOM_RAMPART_SPOTS (that set is the leak-seal / isInBunker ring).
 const walkwayCache = {};
 
-// No wall-clock gate. Every phase the orchestrator reaches does run, and a
-// tick may cut at most twice. Skipping on Game.cpu.getUsed changed which
-// phase observed which structures.
+// No wall-clock gate. A tick cuts at most once, and never on a tick that
+// already placed extensions or solved roads. Rampart sites still get placed
+// on those ticks from the plan already stored. Skipping on Game.cpu.getUsed
+// changed which phase observed which structures.
 
 let plannerStartCpu = 0;
 let plannerMinCuts = 0;
@@ -52,12 +53,15 @@ function noteHeavySolve() {
 function plannerShouldStop(phase) {
     // A second cut in the same tick is what made anchors spend ~400 ms.
     if (!phase) return plannerMinCuts >= 1;
-    if (heavySolve && (phase === 'extensions' || phase === 'ramparts')) return true;
-    if (phase === 'ramparts' && extensionWork) return true;
+    // A road solve or a cut already filled this tick. Don't also run the
+    // big extension pass. Ramparts still place queued sites; they just
+    // don't start another cut (canAffordMinCut).
+    if (heavySolve && phase === 'extensions') return true;
     return false;
 }
 
 function canAffordMinCut() {
+    if (extensionWork || heavySolve) return false;
     return plannerMinCuts < 1;
 }
 
