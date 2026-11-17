@@ -732,6 +732,35 @@ function survivorRecycle(live, inHome, inDest) {
 // A second bare move or a second shibMove in the same tick is another.
 // A move() that returned an error (ERR_TIRED and the rest) is not an
 // intent. Only rc OK is a move the engine will keep.
+// Forming, the moment the quad exists, and travel are different clocks.
+// Fatigue is a chosen wait, not a stall.
+function watchBaseline(rec, phase, committed, moved, fatigue, time) {
+    const state = rec || {};
+    const key = (committed ? 'go' : 'form') + ':' + (phase || '');
+    if (state.baseKey !== key) {
+        state.baseKey = key;
+        state.progressTick = time;
+        state.stillTick = time;
+        state.destDist = undefined;
+    }
+    if (moved || fatigue > 0) {
+        state.stillTick = time;
+        // A heavy body on swamp is tired on purpose. That wait is not a stall.
+        if (fatigue > 0) state.progressTick = time;
+    }
+    if (!state.progressTick) state.progressTick = time;
+    if (!state.stillTick) state.stillTick = time;
+    return state;
+}
+
+// The squad engine issue is the only move that sticks. A call before it is
+// overwritten by that issue. A call after it is dropped.
+function squadMoveDecision(owned, engineIssue) {
+    if (owned) return {apply: false, own: true};
+    if (engineIssue) return {apply: true, own: true};
+    return {apply: true, own: false};
+}
+
 function engineIntent(via, nested, rc) {
     if (rc != null && rc !== 0) return false;
     const direct = via === 'move' || via === 'moveTo' || via === 'moveByPath';
@@ -993,6 +1022,8 @@ module.exports = {
     survivorRecycle: survivorRecycle,
     dojoFault: dojoFault,
     engineIntent: engineIntent,
+    watchBaseline: watchBaseline,
+    squadMoveDecision: squadMoveDecision,
     engineIntentCount: engineIntentCount,
     clusterLoose: clusterLoose,
     exitPlan: exitPlan,

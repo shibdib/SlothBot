@@ -610,7 +610,7 @@ function slotsOpen(ax, ay, costAt) {
     return true;
 }
 
-function pickAnchor(members, costAt, minDepth) {
+function pickAnchor(members, costAt, minDepth, opts) {
     const depth = minDepth > 0 ? minDepth : 3;
     const lo = depth;
     const hi = 49 - depth - 1;
@@ -627,7 +627,11 @@ function pickAnchor(members, costAt, minDepth) {
     if (cy < lo) cy = lo;
     if (cx > hi) cx = hi;
     if (cy > hi) cy = hi;
-    if (slotsOpen(cx, cy, costAt)) return {x: cx, y: cy};
+    function acceptable(ax, ay) {
+        return slotsOpen(ax, ay, costAt) && slotFormOk(ax, ay, costAt, opts);
+    }
+    if (acceptable(cx, cy)) return {x: cx, y: cy};
+    let fallback = null;
     for (let r = 1; r <= 8; r++) {
         for (let dx = -r; dx <= r; dx++) {
             for (let dy = -r; dy <= r; dy++) {
@@ -635,11 +639,12 @@ function pickAnchor(members, costAt, minDepth) {
                 const ax = cx + dx;
                 const ay = cy + dy;
                 if (ax < lo || ay < lo || ax > hi || ay > hi) continue;
-                if (slotsOpen(ax, ay, costAt)) return {x: ax, y: ay};
+                if (acceptable(ax, ay)) return {x: ax, y: ay};
+                if (!fallback && slotsOpen(ax, ay, costAt)) fallback = {x: ax, y: ay};
             }
         }
     }
-    return {x: cx, y: cy};
+    return fallback || {x: cx, y: cy};
 }
 
 function landingFree(x, y, dir, self, occupied, allowEdge) {
@@ -720,6 +725,37 @@ function slotOnEdge(x, y) {
     return onEdge(x, y) || onEdge(x + 1, y) || onEdge(x, y + 1) || onEdge(x + 1, y + 1);
 }
 
+// Colony form-up stays off swamp, roads, and the tiles next to a spawn.
+function slotFormOk(x, y, costAt, opts) {
+    if (!opts) return true;
+    const tiles = [[0, 0], [1, 0], [0, 1], [1, 1]];
+    const hubs = opts.hubs || [];
+    for (let i = 0; i < tiles.length; i++) {
+        const tx = x + tiles[i][0];
+        const ty = y + tiles[i][1];
+        const cost = costAt ? costAt(tx, ty) : 0;
+        if (opts.avoidSwamp && cost === SWAMP) return false;
+        if (opts.avoidRoad && cost === ROAD) return false;
+        for (let h = 0; h < hubs.length; h++) {
+            if (chebyshev(tx, ty, hubs[h].x, hubs[h].y) <= 2) return false;
+        }
+    }
+    return true;
+}
+
+function seatedCount(saved, members) {
+    const assign = saved && saved.assign;
+    if (!assign) return 0;
+    let n = 0;
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        const slot = m && assign[m.name];
+        if (slot && m.x === slot.x && m.y === slot.y) n++;
+    }
+    return n;
+}
+
 // True when a creep can path onto the slot. Squadmates are not walls.
 function slotReachable(member, slot, costAt) {
     if (!member || !slot) return false;
@@ -756,7 +792,7 @@ function reachReport(members, anchor, costAt) {
 // Nearest walkable 2×2 to the centroid that every member can path to.
 // Ties, and a blocked nearest quad, go to the one closer to the exit.
 // A saved anchor stays put until the squad occupies it.
-function assemblyAnchor(members, goal, costAt, saved) {
+function assemblyAnchor(members, goal, costAt, saved, opts) {
     const list = members || [];
     let sx = 0;
     let sy = 0;
@@ -768,9 +804,17 @@ function assemblyAnchor(members, goal, costAt, saved) {
     const cy = list.length ? Math.round(sy / list.length) : 25;
     const gx = goal && goal.x != null ? goal.x : cx;
     const gy = goal && goal.y != null ? goal.y : cy;
+    if (saved && saved.ax != null && !slotOnEdge(saved.ax, saved.ay)) {
+        // Once a body is on its slot, the anchor does not jump to a nearer quad,
+        // even when colony traffic is standing on one of the other slots.
+        if (seatedCount(saved, list) > 0) {
+            dbg('reform', {ax: saved.ax, ay: saved.ay, reach: 'seated', why: 'saved', goal: gx + ',' + gy});
+            return {x: saved.ax, y: saved.ay, assign: saved.assign, reach: [], ok: true};
+        }
+    }
     if (saved && saved.ax != null && !slotOnEdge(saved.ax, saved.ay) && slotsOpen(saved.ax, saved.ay, costAt)) {
         const kept = reachReport(list, {x: saved.ax, y: saved.ay}, costAt);
-        if (kept.ok) {
+        if (kept.ok && slotFormOk(saved.ax, saved.ay, costAt, opts)) {
             dbg('reform', {ax: saved.ax, ay: saved.ay, reach: kept.parts.join(' '), why: 'saved', goal: gx + ',' + gy});
             return {x: saved.ax, y: saved.ay, assign: kept.assign, reach: kept.parts, ok: true};
         }
@@ -778,6 +822,9 @@ function assemblyAnchor(members, goal, costAt, saved) {
     let best = null;
     let bestCent = 999;
     let bestGoal = 999;
+    let plain = null;
+    let plainCent = 999;
+    let plainGoal = 999;
     const alts = [];
     for (let y = 1; y <= 47; y++) {
         for (let x = 1; x <= 47; x++) {
@@ -789,8 +836,17 @@ function assemblyAnchor(members, goal, costAt, saved) {
                 bestGoal = dist;
                 best = {x: x, y: y};
             }
+            if (slotFormOk(x, y, costAt, opts) && (cent < plainCent || (cent === plainCent && dist < plainGoal))) {
+                plainCent = cent;
+                plainGoal = dist;
+                plain = {x: x, y: y};
+            }
             if (cent <= 8) alts.push({x: x, y: y, cent: cent, dist: dist});
         }
+    }
+    if (opts && plain) best = plain;
+    if (opts && !plain) {
+        // no plain quad; keep the nearest open one
     }
     if (!best) best = {x: cx, y: cy};
     const first = reachReport(list, best, costAt);
@@ -896,8 +952,8 @@ function ensureSlotSteps(intents, members, assign, costAt) {
     }
 }
 
-function assembleSquad(members, goal, costAt, saved) {
-    const anchor = assemblyAnchor(members, goal, costAt, saved);
+function assembleSquad(members, goal, costAt, saved, opts) {
+    const anchor = assemblyAnchor(members, goal, costAt, saved, opts);
     const assign = anchor.assign
         || ((saved && saved.ax === anchor.x && saved.ay === anchor.y && assignmentCovers(saved.assign, members))
             ? saved.assign
@@ -1120,7 +1176,7 @@ function stepsToSlots(members, assign, costAt, allowEdge) {
 
 // Pull a loose group onto a 2×2 whose tiles are all at least minDepth inland.
 // The anchor and the name-to-slot map are kept until the anchor has to move.
-function squareInland(members, costAt, minDepth, saved) {
+function squareInland(members, costAt, minDepth, saved, opts) {
     const list = members || [];
     if (isSquare(list)) {
         const assign = Object.create(null);
@@ -1155,11 +1211,15 @@ function squareInland(members, costAt, minDepth, saved) {
         return {intents: intents, anchor: {x: ax, y: ay}, assign: assign};
     }
     let anchor = null;
-    if (saved && saved.ax != null && slotsOpen(saved.ax, saved.ay, costAt)) {
+    if (saved && saved.ax != null && seatedCount(saved, list) > 0) {
+        anchor = {x: saved.ax, y: saved.ay};
+    } else if (saved && saved.ax != null && slotsOpen(saved.ax, saved.ay, costAt)
+        && slotFormOk(saved.ax, saved.ay, costAt, opts)) {
         anchor = {x: saved.ax, y: saved.ay};
     }
-    if (!anchor) anchor = pickAnchor(list, costAt, minDepth);
-    if (!slotsOpen(anchor.x, anchor.y, costAt)) anchor = pickAnchor(list, costAt, Math.max(1, (minDepth || 3) - 1));
+    const seated = !!(anchor && saved && anchor.x === saved.ax && anchor.y === saved.ay && seatedCount(saved, list) > 0);
+    if (!anchor) anchor = pickAnchor(list, costAt, minDepth, opts);
+    if (!seated && !slotsOpen(anchor.x, anchor.y, costAt)) anchor = pickAnchor(list, costAt, Math.max(1, (minDepth || 3) - 1));
     const slots = slotList(anchor);
     const assign = assignSlots(list, slots, saved, anchor);
     return {
@@ -2397,7 +2457,7 @@ function shoveOff(creep, tiles) {
             },
         };
         try {
-            return !!traffic.yieldOccupant(creep, contested, {forbidden: forbidden});
+            if (traffic.yieldOccupant(creep, contested, {forbidden: forbidden})) return true;
         } catch (e) { /* node tests have no RoomPosition; step aside locally */ }
     }
     let best = 0;
@@ -3853,6 +3913,8 @@ function plan(input) {
     if (!leader && members.length) leader = members[0];
     let goalRoom = o.goalRoom;
     const here = leader ? leader.room : '';
+    const homeForm = !!(o.colony && here === o.colony);
+    const anchorOpts = homeForm ? {avoidSwamp: true, avoidRoad: true, hubs: o.hubs || null} : null;
     let hop = here && goalRoom && here !== goalRoom ? exitToward(here, goalRoom) : null;
     const goal = o.goal || (hop ? {x: hop.x, y: hop.y, range: 0} : {x: leader ? leader.x : 25, y: leader ? leader.y : 25, range: 0});
     const costAt = o.costAt || openCost(null);
@@ -4093,7 +4155,7 @@ function plan(input) {
         phase.changed = true;
     } else if ((phase.phase === 'regroup' || phase.phase === 'reform' || reformHere) && !gaveUp) {
         const inlandDepth = phase.phase === 'regroup' ? 2 : 3;
-        const squared = squareInland(sameRoom, costAt, inlandDepth, sq.reform);
+        const squared = squareInland(sameRoom, costAt, inlandDepth, sq.reform, anchorOpts);
         reformSave = {ax: squared.anchor.x, ay: squared.anchor.y, assign: squared.assign};
         intents = squared.intents;
         for (let i = 0; i < members.length; i++) {
@@ -4175,7 +4237,7 @@ function plan(input) {
             source = 'file';
         }
     } else if (!gaveUp && !stayFile && !duo && !square && !gap && !split && sameRoom.length === 4) {
-        const packed = assembleSquad(sameRoom, goal, costAt, packSaved(sq, gap, goal, costAt));
+        const packed = assembleSquad(sameRoom, goal, costAt, packSaved(sq, gap, goal, costAt), anchorOpts);
         reformSave = {ax: packed.anchor.x, ay: packed.anchor.y, assign: packed.assign};
         intents = packed.intents;
         source = 'reform';
@@ -4277,7 +4339,7 @@ function plan(input) {
         nudgeBehind(intents, members, costAt, gap, goal);
         holdOffEdge(intents, members);
     } else if ((sq.gapped || (sq.needFile && routeOpen)) && !square && sameRoom.length === 4 && !split && !gap) {
-        const packed = assembleSquad(sameRoom, goal, costAt, packSaved(sq, gap, goal, costAt));
+        const packed = assembleSquad(sameRoom, goal, costAt, packSaved(sq, gap, goal, costAt), anchorOpts);
         reformSave = {ax: packed.anchor.x, ay: packed.anchor.y, assign: packed.assign};
         intents = packed.intents;
         source = 'reform';
@@ -4397,14 +4459,14 @@ function plan(input) {
     // the exit instead, and re-square only when the next 2×2 is actually closing.
     if (!gaveUp && !split && !gap && !stayFile && !choke && sameRoom.length === 4 && !isSquare(sameRoom) && (!cross || cross.done)) {
         const gapSaved = !gap && sq.fileGap ? packSaved(sq, gap, goal, costAt) : null;
-        const packed = assembleSquad(sameRoom, goal, costAt, gapSaved || reformSave || sq.reform);
+        const packed = assembleSquad(sameRoom, goal, costAt, gapSaved || reformSave || sq.reform, anchorOpts);
         reformSave = {ax: packed.anchor.x, ay: packed.anchor.y, assign: packed.assign};
         intents = packed.intents;
         source = 'reform';
         shape = 'pack';
         choke = false;
     } else if (gaveUp && !hop && !split && !gap && sameRoom.length === 4 && !isSquare(sameRoom) && (!cross || cross.done)) {
-        const packed = assembleSquad(sameRoom, goal, costAt, null);
+        const packed = assembleSquad(sameRoom, goal, costAt, null, anchorOpts);
         let closing = true;
         let off = 0;
         for (let i = 0; i < sameRoom.length; i++) {
@@ -4570,9 +4632,9 @@ function plan(input) {
     const packDist = slotDistance(members, (cross && cross.assign) || (reformSave && reformSave.assign));
     const samePos = sq.posKey != null && posKey === sq.posKey;
     const packStuck = packDist != null && sq.packDist != null && packDist >= sq.packDist;
-    const stall = giveUp ? 0
-        : (fatigueWait ? (sq.stall || 0)
-            : ((samePos || packStuck) ? (sq.stall || 0) + 1 : 0));
+    const phaseChanged = !!(phase.changed || (sq.phase && phase.phase && sq.phase !== phase.phase));
+    const stall = (phaseChanged || giveUp || fatigueWait) ? 0
+        : ((samePos || packStuck) ? (sq.stall || 0) + 1 : 0);
     const nextSq = {
         phase: phase.phase,
         why: choke ? 'choke' : phase.why,
@@ -5014,6 +5076,20 @@ function run(role) {
         safeRoom: (retreating || latch || remnant) ? goalRoom : '',
         goal: goal,
         costAt: costAt,
+        colony: colony,
+        hubs: (function () {
+            const spots = [];
+            if (!creep.room || !creep.room.find || creep.pos.roomName !== colony) return spots;
+            let found = [];
+            try {
+                const spawnFind = typeof FIND_MY_SPAWNS !== 'undefined' ? FIND_MY_SPAWNS : null;
+                if (spawnFind != null) found = creep.room.find(spawnFind) || [];
+            } catch (e) { found = []; }
+            for (let i = 0; i < found.length; i++) {
+                if (found[i] && found[i].pos) spots.push({x: found[i].pos.x, y: found[i].pos.y});
+            }
+            return spots;
+        })(),
         costAtFar: costAtFar,
         costAtFrom: costAtFrom,
         facing: mem.squadOrientation || 0,
@@ -5087,6 +5163,7 @@ function run(role) {
         });
     }
     if (decided.sq) decided.sq.pullHold = (explicitPull || legacyPull) ? 1 : undefined;
+    const prevHub = mem.sq && mem.sq.hubBlock || 0;
     mem.sq = decided.sq;
     if (decided.phase === 'regroup' && decided.sq && decided.sq.squared && mem.retreating) {
         mem.retreating = undefined;
@@ -5312,6 +5389,46 @@ function run(role) {
             seen.push(m.name + '@' + m.x + ',' + m.y + '->' + tx + ',' + ty + ' d' + d + ' f' + (m.fatigue || 0));
         }
         dbg('square', {targets: seen.join(' '), issuer: 'pack'});
+    }
+    // Colony traffic stands on the forming slots. Ask it to move. Two ticks
+    // of the same block drops the anchor so the next tick picks a clear quad.
+    if (colony && creep.pos && creep.pos.roomName === colony && mem.sq && creep.room && creep.room.lookForAt) {
+        const spots = [];
+        const assign = mem.sq.reform && mem.sq.reform.assign;
+        if (assign) {
+            const slots = Object.keys(assign);
+            for (let s = 0; s < slots.length; s++) if (assign[slots[s]]) spots.push(assign[slots[s]]);
+        }
+        for (let n = 0; n < names.length; n++) {
+            const body = byName[names[n]];
+            const intent = decided.intents[names[n]];
+            const step = intent && intent.dir || 0;
+            if (!body || !step) continue;
+            spots.push({x: body.x + DX[step], y: body.y + DY[step]});
+        }
+        let blocked = false;
+        const look = typeof LOOK_CREEPS !== 'undefined' ? LOOK_CREEPS : 'creep';
+        const seen = Object.create(null);
+        for (let s = 0; s < spots.length; s++) {
+            const slot = spots[s];
+            if (!slot || seen[slot.x + ',' + slot.y]) continue;
+            seen[slot.x + ',' + slot.y] = 1;
+            let bodies = [];
+            try { bodies = creep.room.lookForAt(look, slot.x, slot.y) || []; } catch (e) { bodies = []; }
+            for (let b = 0; b < bodies.length; b++) {
+                const occ = bodies[b];
+                if (!occ || ids[occ.id]) continue;
+                blocked = true;
+                shoveOff(occ, [{x: slot.x, y: slot.y, room: creep.pos.roomName}]);
+            }
+        }
+        if (blocked) {
+            mem.sq.hubBlock = prevHub + 1;
+            if (mem.sq.hubBlock >= 2) {
+                mem.sq.reform = undefined;
+                mem.sq.hubBlock = 0;
+            }
+        } else if (mem.sq.hubBlock) mem.sq.hubBlock = 0;
     }
     for (let i = 0; i < names.length; i++) {
         const name = names[i];

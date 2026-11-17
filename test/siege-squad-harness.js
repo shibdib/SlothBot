@@ -343,8 +343,188 @@ function testMoveGuards() {
     assert(shape.dojoFault({kind: 'recycle', boosted: true, opLive: true, recycled: true}) === 'boost-recycle',
         'recycling a boosted creep on a live op is an assertion');
     assert(shape.dojoFault({kind: 'transit', ticks: 100}) === 'transit-stall', '100 ticks without closing on the target is an assertion');
+    const clock = {};
+    shape.watchBaseline(clock, 'reform', false, false, 0, 10);
+    shape.watchBaseline(clock, 'reform', false, false, 0, 400);
+    assert(clock.progressTick === 10, 'forming keeps the baseline while it is still the same phase');
+    shape.watchBaseline(clock, 'travel', true, false, 0, 401);
+    assert(clock.progressTick === 401 && clock.stillTick === 401, 'forming to transit resets the stall clock');
+    shape.watchBaseline(clock, 'travel', true, false, 12, 500);
+    assert(clock.stillTick === 500 && clock.progressTick === 500, 'fatigue is not a stall');
+    const first = shape.squadMoveDecision(false, true);
+    const second = shape.squadMoveDecision(first.own, true);
+    const early = shape.squadMoveDecision(false, false);
+    assert(first.apply && first.own && !second.apply && early.apply && !early.own,
+        'the squad issue is the only move that sticks, and a later one is dropped');
+    const engine = require('../default/modules/squadEngine.js');
+    const swamp = engine.openCost(function (x, y) {
+        if (x >= 10 && x <= 13 && y >= 20 && y <= 23) return 5;
+        if (y === 18) return 3;
+        return 'plain';
+    });
+    const heavy = engine.plan({
+        members: [
+            {name: 'H0', x: 10, y: 20, room: 'W0N1', leader: true},
+            {name: 'H1', x: 11, y: 20, room: 'W0N1'},
+            {name: 'H2', x: 10, y: 22, room: 'W0N1'},
+            {name: 'H3', x: 12, y: 21, room: 'W0N1'},
+        ],
+        time: 3,
+        sq: {phase: 'travel', since: 1, shape: 'pack'},
+        committed: true,
+        dest: 'W0N4',
+        goalRoom: 'W0N4',
+        colony: 'W0N1',
+        hubs: [{x: 11, y: 21}],
+        costAt: swamp,
+        facing: 0,
+    });
+    const heavyAnchor = heavy.sq && heavy.sq.reform;
+    assert(heavyAnchor && (heavyAnchor.ax < 9 || heavyAnchor.ax > 12 || heavyAnchor.ay < 19 || heavyAnchor.ay > 22),
+        'a heavy form-up does not sit the 2x2 on swamp or the spawn hub, ' + JSON.stringify(heavyAnchor));
+    const sticky = engine.plan({
+        members: [
+            {name: 'A', x: 22, y: 29, room: 'W0N1', leader: true},
+            {name: 'B', x: 30, y: 30, room: 'W0N1'},
+            {name: 'C', x: 31, y: 31, room: 'W0N1'},
+            {name: 'D', x: 32, y: 32, room: 'W0N1'},
+        ],
+        time: 9,
+        sq: {
+            phase: 'reform', since: 1, shape: 'pack', why: 'pack',
+            reform: {
+                ax: 22, ay: 29,
+                assign: {A: {x: 22, y: 29}, B: {x: 23, y: 29}, C: {x: 22, y: 30}, D: {x: 23, y: 30}},
+            },
+        },
+        committed: true,
+        dest: 'W0N4',
+        goalRoom: 'W0N4',
+        colony: 'W0N1',
+        costAt: engine.openCost(null),
+        facing: 0,
+    });
+    const stuck = sticky.sq && sticky.sq.reform;
+    assert(stuck && stuck.ax === 22 && stuck.ay === 29,
+        'a saved anchor stays once a member is seated, ' + JSON.stringify(stuck));
+    testColonyTraffic(engine);
     assert(shape.survivorRecycle(2, false, false) === true, 'two survivors outside home and the target go home');
     assert(shape.survivorRecycle(2, false, true) === false, 'a pair still in the target is not pulled home by this rule');
+}
+
+function testColonyTraffic(engine) {
+    engine.resetHeap();
+    global.OK = 0;
+    global.FIND_CREEPS = 2;
+    global.FIND_STRUCTURES = 1;
+    global.FIND_MY_SPAWNS = 3;
+    global.LOOK_CREEPS = 'creep';
+    global.TERRAIN_MASK_WALL = 1;
+    global.TERRAIN_MASK_SWAMP = 2;
+    const heavy = [];
+    for (let i = 0; i < 10; i++) heavy.push({type: 'tough', hits: 100});
+    for (let i = 0; i < 20; i++) heavy.push({type: 'ranged_attack', hits: 100});
+    for (let i = 0; i < 10; i++) heavy.push({type: 'move', hits: 100});
+    for (let i = 0; i < 10; i++) heavy.push({type: 'heal', hits: 100});
+    const spots = [
+        {n: 'H0', x: 10, y: 20, leader: true},
+        {n: 'H1', x: 11, y: 20},
+        {n: 'H2', x: 10, y: 22},
+        {n: 'H3', x: 12, y: 21},
+    ];
+    const squad = [];
+    for (let i = 0; i < spots.length; i++) {
+        const s = spots[i];
+        squad.push({
+            id: s.n, name: s.n, my: true, hits: 5000, hitsMax: 5000, fatigue: 0, spawning: false,
+            body: heavy.slice(),
+            memory: {
+                leader: !!s.leader, role: 'longbowSquad', destination: 'W0N4', colony: 'W0N1',
+                sq: {}, misc: {formColony: 'W0N1', sealed: true},
+            },
+            pos: {x: s.x, y: s.y, roomName: 'W0N1'},
+            room: null,
+            move: function (dir) { this._dir = dir; return 0; },
+        });
+    }
+    const hauler = {
+        id: 'haul', name: 'haul', my: true, spawning: false, fatigue: 0,
+        memory: {role: 'hauler'},
+        pos: {x: 40, y: 40, roomName: 'W0N1'},
+        move: function (dir) { this._dir = dir; return 0; },
+    };
+    const creeps = squad.concat([hauler]);
+    const structures = [{pos: {x: 11, y: 21}, structureType: 'spawn', my: true}];
+    for (let x = 8; x <= 16; x++) structures.push({pos: {x: x, y: 18}, structureType: 'road'});
+    const room = {
+        name: 'W0N1',
+        find: function (kind) {
+            if (kind === global.FIND_MY_SPAWNS) return [{pos: {x: 11, y: 21}, structureType: 'spawn', my: true}];
+            if (kind === global.FIND_STRUCTURES) return structures;
+            if (kind === global.FIND_CREEPS) return creeps;
+            return [];
+        },
+        lookForAt: function (type, x, y) {
+            if (type !== global.LOOK_CREEPS && type !== 'creep') return [];
+            const out = [];
+            for (let i = 0; i < creeps.length; i++) {
+                if (creeps[i].pos.x === x && creeps[i].pos.y === y) out.push(creeps[i]);
+            }
+            return out;
+        },
+        getTerrain: function () {
+            return {get: function (x, y) {
+                if (x >= 10 && x <= 13 && y >= 20 && y <= 23) return 2;
+                return 0;
+            }};
+        },
+    };
+    for (let i = 0; i < squad.length; i++) squad[i].room = room;
+    hauler.room = room;
+    global.Game = {
+        time: 20,
+        rooms: {W0N1: room},
+        map: {getRoomTerrain: function () { return room.getTerrain(); }},
+        getObjectById: function () { return null; },
+    };
+    global.Memory = {};
+    const role = {
+        creep: squad[0],
+        squadForWave: function () { return squad; },
+        isSquadCommitted: function () { return true; },
+    };
+    engine.run(role);
+    const formed = squad[0].memory.sq && squad[0].memory.sq.reform;
+    assert(formed, 'heavy bodies form a 2x2 in the colony, ' + JSON.stringify(squad[0].memory.sq));
+    if (!formed) return;
+    const tiles = [[0, 0], [1, 0], [0, 1], [1, 1]];
+    let swamp = false;
+    let hub = false;
+    let road = false;
+    for (let i = 0; i < tiles.length; i++) {
+        const x = formed.ax + tiles[i][0];
+        const y = formed.ay + tiles[i][1];
+        if (x >= 10 && x <= 13 && y >= 20 && y <= 23) swamp = true;
+        if (y === 18) road = true;
+        if (Math.max(Math.abs(x - 11), Math.abs(y - 21)) <= 2) hub = true;
+    }
+    assert(!swamp && !hub && !road,
+        'the colony anchor stays off swamp, the spawn, and the hub road, ' + JSON.stringify(formed));
+    const seat = formed.assign.H0;
+    const blocked = formed.assign.H1;
+    squad[0].pos.x = seat.x;
+    squad[0].pos.y = seat.y;
+    hauler.pos.x = blocked.x;
+    hauler.pos.y = blocked.y;
+    global.Game.time = 21;
+    engine.run(role);
+    assert(hauler._dir, 'a hauler standing on a forming slot is asked to move, dir ' + hauler._dir
+        + ' slot ' + JSON.stringify(blocked) + ' hub ' + (squad[0].memory.sq && squad[0].memory.sq.hubBlock)
+        + ' at ' + hauler.pos.x + ',' + hauler.pos.y);
+    global.Game.time = 22;
+    engine.run(role);
+    assert(!squad[0].memory.sq.reform,
+        'two ticks of colony traffic drops the anchor so the squad can re-form');
 }
 
 testWestEdge();

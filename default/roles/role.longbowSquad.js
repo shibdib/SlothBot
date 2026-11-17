@@ -290,6 +290,7 @@ class RoleLongbowSquad {
             return;
         }
         if (this.creep.memory.grouped || this.creep.memory.leader) {
+            this.armQuadTrace(this.creep);
             this.syncQuadTrace(this.creep);
             if (this.creep.memory.leader) {
                 this.handleLeader();
@@ -312,8 +313,9 @@ class RoleLongbowSquad {
 
     // First 100 ticks after commit: remember the move that actually stuck.
     syncQuadTrace(creep) {
-        if (this.quadTraceOpen(creep)) this.armQuadTrace(creep);
-        else this.disarmQuadTrace(creep);
+        // The wrapper is the move owner for the whole tick. Do not take it off
+        // when the trace window closes, or a later moveTo overwrites the squad step.
+        this.armQuadTrace(creep);
     }
 
     quadTraceOpen(creep) {
@@ -344,14 +346,16 @@ class RoleLongbowSquad {
                     role.recordQuadMove(this, name, target, typeof ERR_INVALID_ARGS !== 'undefined' ? ERR_INVALID_ARGS : -10, nested);
                     return typeof ERR_INVALID_ARGS !== 'undefined' ? ERR_INVALID_ARGS : -10;
                 }
-                if (engine && this._movedThisTick === Game.time) {
+                const shape = require('siegeSquad');
+                const decision = engine ? shape.squadMoveDecision(this._squadIssued === Game.time, !!this._engineIssue) : {apply: true, own: false};
+                if (engine && !decision.apply) {
                     if (!direct) this._moveDepth--;
                     this._moveLater = true;
                     role.recordQuadMove(this, name, target, typeof OK !== 'undefined' ? OK : 0, nested);
                     this._moveLater = false;
                     return direct ? (typeof OK !== 'undefined' ? OK : 0) : false;
                 }
-                if (engine) this._movedThisTick = Game.time;
+                if (decision.own) this._squadIssued = Game.time;
                 let rc;
                 try {
                     rc = orig.apply(this, arguments);
@@ -408,6 +412,9 @@ class RoleLongbowSquad {
             entry.x = aim.x;
             entry.y = aim.y;
             entry.to = aim.roomName || undefined;
+            if (sample && (!aim.roomName || !pos || aim.roomName === pos.roomName)) {
+                entry.tile = this.tileAt(creep, aim.x, aim.y);
+            }
         }
         if (tracing) Memory._quadMoveTrace = require('siegeSquad').pushQuadTrace(Memory._quadMoveTrace, entry, 400);
         const rec = trackDbg(creep);
@@ -531,6 +538,31 @@ class RoleLongbowSquad {
             fault,
             detail || ''
         );
+    }
+
+    tileAt(creep, x, y) {
+        if (!creep || !creep.room || x == null || y == null) return '';
+        const parts = [];
+        try {
+            const terrain = creep.room.getTerrain && creep.room.getTerrain();
+            const mask = terrain ? terrain.get(x, y) : 0;
+            const wall = typeof TERRAIN_MASK_WALL !== 'undefined' ? TERRAIN_MASK_WALL : 1;
+            const swamp = typeof TERRAIN_MASK_SWAMP !== 'undefined' ? TERRAIN_MASK_SWAMP : 2;
+            if (mask & wall) parts.push('wall');
+            else if (mask & swamp) parts.push('swamp');
+            else parts.push('plain');
+            if (creep.room.lookForAt) {
+                const structs = creep.room.lookForAt(typeof LOOK_STRUCTURES !== 'undefined' ? LOOK_STRUCTURES : 'structure', x, y) || [];
+                for (let i = 0; i < structs.length; i++) {
+                    if (structs[i] && structs[i].structureType) parts.push(structs[i].structureType);
+                }
+                const bodies = creep.room.lookForAt(typeof LOOK_CREEPS !== 'undefined' ? LOOK_CREEPS : 'creep', x, y) || [];
+                for (let i = 0; i < bodies.length; i++) {
+                    if (bodies[i] && bodies[i].id !== creep.id && bodies[i].name) parts.push(bodies[i].name);
+                }
+            }
+        } catch (e) { /* tile note must not change the move */ }
+        return parts.join(',');
     }
 
     tileAhead(creep, dir) {
@@ -791,6 +823,8 @@ class RoleLongbowSquad {
         }
         const dest = creep.memory && creep.memory.destination;
         const committed = this.isSquadCommitted(creep);
+        const phase = (creep.memory && creep.memory.sq && creep.memory.sq.phase) || '';
+        require('siegeSquad').watchBaseline(rec, phase, committed, !!rec.moved, creep.fatigue || 0, Game.time);
         if (dest && Game.map && Game.map.getRoomLinearDistance) {
             const dist = Game.map.getRoomLinearDistance(creep.pos.roomName, dest);
             if (rec.destDist == null || dist < rec.destDist) {
@@ -820,15 +854,15 @@ class RoleLongbowSquad {
             farTicks = Game.time - rec.gapTick;
         } else rec.gapTick = undefined;
         this.raiseDojo(creep, 'squad-gap', {kind: 'gap', rooms: farRooms, ticks: farTicks}, String(farRooms));
-        if (moved) rec.stillTick = Game.time;
+        if (moved || creep.fatigue > 0) rec.stillTick = Game.time;
         else if (!rec.stillTick) rec.stillTick = Game.time;
         this.raiseDojo(creep, 'squad-still', {
             kind: 'still', committed: committed, ticks: Game.time - (rec.stillTick || Game.time),
         }, '');
-        const phase = creep._dbgPhase || '';
-        if (phase.indexOf('retreat') === 0 || phase.indexOf('enter') === 0) {
-            if (rec.lastFlip !== phase) {
-                rec.lastFlip = phase;
+        const flipPhase = creep._dbgPhase || '';
+        if (flipPhase.indexOf('retreat') === 0 || flipPhase.indexOf('enter') === 0) {
+            if (rec.lastFlip !== flipPhase) {
+                rec.lastFlip = flipPhase;
                 if (!rec.flips) rec.flips = [];
                 rec.flips.push(Game.time);
             }
@@ -839,7 +873,7 @@ class RoleLongbowSquad {
             if (Game.time - flips[i] <= 50) recent.push(flips[i]);
         }
         rec.flips = recent;
-        this.raiseDojo(creep, 'phase-flip', {kind: 'flip', transitions: recent.length}, phase);
+        this.raiseDojo(creep, 'phase-flip', {kind: 'flip', transitions: recent.length}, flipPhase);
     }
 
     noteBoostLoss(creep) {
