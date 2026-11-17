@@ -4917,14 +4917,15 @@ function labTrialStep(room) {
     let worse = false;
     let whyName = 'path';
     if (packedRoads && packedRoads.length) {
-        if (room._labPathKey !== cache.key + ':' + cache.x + ':' + cache.y) {
+        // The walk and the checker are separate ticks. Together they were
+        // large enough to stack past the max-tick gate.
+        if (cache.prepKey !== cache.key + ':' + cache.x + ':' + cache.y) {
             labPathTiles(room, hub);
-            room._labPathKey = cache.key + ':' + cache.x + ':' + cache.y;
+            if (cache.phase !== 'stamp') cache.access = labAccessPacked(room, hub, cache.tiles);
+            cache.prepKey = cache.key + ':' + cache.x + ':' + cache.y;
+            return false;
         }
         const api = labCheckerApi();
-        if (cache.phase !== 'stamp') {
-            cache.access = labAccessPacked(room, hub, cache.tiles);
-        }
         if (!api) {
             if (cache.phase !== 'stamp' && !cache.access.length && !labStandReached(room, cache.tiles)) {
                 worse = true;
@@ -5022,6 +5023,9 @@ function labTrialStep(room) {
 
 function planLabsAfterSeal(room) {
     if (!room) return {ok: false, reason: 'no_room'};
+    // Roads and the min-cut already ran this tick. Doing the lab search or
+    // the checker on top of them is the gen-controller-corner max-tick spike.
+    if (room._heavyPlan === Game.time) return {ok: false, reason: 'defer'};
     room._planLabsAfterSeal = true;
     let hubRes = {ok: false, reason: 'skipped'};
     try {

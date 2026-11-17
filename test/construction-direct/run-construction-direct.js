@@ -116,6 +116,8 @@ function scoreResult(layout, planned, C) {
         phaseCpu: planned.phaseCpu || null,
         phaseSums: planned.phaseSums || null,
         profile: planned.profile || null,
+        topTicks: planned.topTicks || null,
+        cpuSkips: planned.cpuSkips || null,
     };
 }
 

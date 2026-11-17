@@ -876,6 +876,8 @@ function computeMinCutSpots(roomName, protectTiles) {
     }
     if (!tiles.length) return [];
     noteMinCut();
+    const cutRoom = typeof Game !== 'undefined' && Game.rooms && Game.rooms[roomName];
+    if (cutRoom) cutRoom._heavyPlan = Game.time;
     let positions;
     try {
         positions = mincut.GetCutTilesFromTiles(roomName, tiles);

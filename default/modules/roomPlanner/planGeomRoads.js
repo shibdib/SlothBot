@@ -778,7 +778,9 @@ function sortTargets(room, origin, targets) {
         const pa = TARGET_ORDER[classifyTarget(room, a)] ?? 9;
         const pb = TARGET_ORDER[classifyTarget(room, b)] ?? 9;
         if (pa !== pb) return pa - pb;
-        return origin.getRangeTo(a) - origin.getRangeTo(b);
+        const range = origin.getRangeTo(a) - origin.getRangeTo(b);
+        if (range) return range;
+        return a.x - b.x || a.y - b.y;
     });
 }
 
@@ -800,7 +802,9 @@ function nearestNetworkPos(target, network, roomName, avoid) {
         const parts = key.split('x');
         const pos = new RoomPosition(Number(parts[0]), Number(parts[1]), roomName);
         const range = target.getRangeTo(pos);
-        if (range < bestRange) {
+        const closer = range < bestRange
+            || (range === bestRange && best && (pos.x < best.x || (pos.x === best.x && pos.y < best.y)));
+        if (closer) {
             bestRange = range;
             best = pos;
         }
@@ -1464,6 +1468,9 @@ function getRoadPlan(room, options) {
     }
 
     invalidateOwnedPlanGeometry(room.name);
+    // A full solve already spent this tick. Lab search and the checker wait
+    // for a tick that does not also cut the seal or rebuild the road net.
+    room._heavyPlan = Game.time;
     const plan = computeOwnedRoadPlan(room, fingerprint);
     PLAN_CACHE[room.name] = {fingerprint, plan};
     persistOwnedRoadPlan(room, plan);

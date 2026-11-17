@@ -67,6 +67,8 @@ function planOnce(layout, engine, botDir, opts) {
     const tickCpuSamples = [];
     let jumpedLabCooldown = false;
     let phaseSums = null;
+    const topTicks = [];
+    const cpuSkips = [];
     const loopHr0 = process.hrtime.bigint();
     const loopCpu0 = process.cpuUsage();
 
@@ -90,6 +92,18 @@ function planOnce(layout, engine, botDir, opts) {
         plannerCpuMs += tickCpu;
         plannerWallMs += tickWall;
         if (tickCpu > maxTickCpu) { maxTickCpu = tickCpu; maxTickAt = world.time; }
+        if (report && Array.isArray(report.phases)) {
+            const heavy = [];
+            for (let p = 0; p < report.phases.length; p++) {
+                const ph = report.phases[p];
+                if (!ph) continue;
+                if (ph.skipped === 'cpu') cpuSkips.push({tick: world.time, phase: ph.phase});
+                if (ph.cpu) heavy.push(ph.phase + ':' + ph.cpu);
+            }
+            topTicks.push({tick: world.time, cpu: Math.round(tickCpu * 10) / 10, phases: heavy});
+            topTicks.sort((a, b) => b.cpu - a.cpu);
+            if (topTicks.length > 3) topTicks.length = 3;
+        }
         if (tickWall > maxTickWall) maxTickWall = tickWall;
         if (tickCpuSamples.length < 12 || tickCpu >= 5) {
             tickCpuSamples.push({tick: world.time, cpu: Math.round(tickCpu * 10) / 10, wall: Math.round(tickWall * 10) / 10, reportCpu: report && report.cpu});
@@ -152,7 +166,7 @@ function planOnce(layout, engine, botDir, opts) {
         plannerCpuMs, plannerWallMs, loopCpuMs, loopWallMs, tickCpuSamples,
         cpuUserMs: loopCpu.user / 1000, cpuSystemMs: loopCpu.system / 1000,
         ticks: world.time, errors: world.errors.slice(), reports,
-        fingerprint: lastFp, phaseCpu, phaseSums, profile,
+        fingerprint: lastFp, phaseCpu, phaseSums, profile, topTicks, cpuSkips,
     };
 }
 
@@ -227,6 +241,8 @@ function planLayout(layout, opts) {
         phaseCpu: first.phaseCpu,
         phaseSums: first.phaseSums,
         profile: first.profile,
+        topTicks: first.topTicks,
+        cpuSkips: first.cpuSkips,
         determinism: {sameHub, sameFp, firstHub: first.hub, secondHub: second.hub},
         nuke: {
             at: blastAt,

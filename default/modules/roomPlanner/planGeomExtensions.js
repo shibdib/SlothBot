@@ -1263,7 +1263,6 @@ function countAchievableExtensions(room, tiles) {
     if (room.controller && room.controller.pos) {
         blocked.add(room.controller.pos.x + ',' + room.controller.pos.y);
     }
-    addCoreCorridor(room, blocked);
     let n = 0;
     for (let i = 0; i < tiles.length; i++) {
         const key = tiles[i].x + ',' + tiles[i].y;
@@ -1552,15 +1551,6 @@ function mergeBackfill(room, have, seen, extra) {
     };
 }
 
-function addCoreCorridor(room, blocked) {
-    const packed = room.memory && room.memory.coreCorridor;
-    if (!packed || !packed.length) return;
-    for (let i = 0; i < packed.length; i++) {
-        const t = packed[i] | 0;
-        blocked.add((t % 50) + ',' + ((t / 50) | 0));
-    }
-}
-
 function stayingExtensionBlockers(room) {
     const blocked = new Set();
     const terrain = Game.map.getRoomTerrain(room.name);
@@ -1604,7 +1594,6 @@ function stayingExtensionBlockers(room) {
     }
     const roads = extensionRoadAvoid(room);
     roads.forEach(function (key) { blocked.add(key); });
-    addCoreCorridor(room, blocked);
     return blocked;
 }
 
