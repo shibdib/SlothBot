@@ -1668,7 +1668,8 @@ function testInRoomPullback() {
     assert(engine.chooseIntent({
         intent: 'pullback', retreating: true, hurt: true, kite: false, pinned: false, recovered: false,
     }) === 'pullback', 'incoming cannot turn a pullback into a retreat');
-    assert(engine.chooseIntent({intent: 'pullback', recovered: true, pulled: true}) === '', 'a healed pullback re-engages');
+    assert(engine.chooseIntent({intent: 'pullback', healed: true, outOfRange: true, pulled: true, recentDamage: false}) === '',
+        'a healed pullback out of range re-engages');
     assert(engine.chooseIntent({inDest: true, damageOverHeal: true}) === 'pullback',
         'damage above heal leaves engage for pullback');
     assert(engine.chooseIntent({intent: 'pullback', healed: true, canTank: true, pulled: false}) === 'pullback',
@@ -1677,8 +1678,8 @@ function testInRoomPullback() {
         'a pullback holds while the squad is still healing');
     assert(engine.chooseIntent({intent: 'pullback', healed: true, pulled: true, outOfRange: true}) === '',
         'out of tower range and above 80% re-engages');
-    assert(engine.chooseIntent({intent: 'pullback', canTank: true, pulled: true}) === '',
-        'a squad that can tank the dump re-engages');
+    assert(engine.chooseIntent({intent: 'pullback', canTank: true, pulled: true, healed: false, outOfRange: true, healCoversFight: false}) === 'pullback',
+        'tanking the quiet tile does not re-engage at low HP');
     assert(engine.chooseIntent({intent: 'pullback', healed: true, pulled: true, holdEngage: true, inDest: true, damageOverHeal: true}) === '',
         'a cleared pullback does not re-enter on the same facts');
     assert(engine.chooseIntent({holdEngage: true, inDest: true, damageOverHeal: true}) === '',
@@ -1693,8 +1694,31 @@ function testInRoomPullback() {
         'a quiet hold keeps pulling back until heal covers or they are out of range');
     assert(engine.chooseIntent({intent: 'pullback', inDest: true, holding: true, healed: true, outOfRange: true}) === '',
         '80% and out of range re-engages');
-    assert(engine.chooseIntent({intent: 'pullback', inDest: true, pulled: true, healCovers: true}) === '',
-        'heal covering tower DPS re-engages after the step-away');
+    assert(engine.chooseIntent({intent: 'pullback', inDest: true, pulled: true, healCoversFight: true, recentDamage: false}) === '',
+        'heal covering the fight-tile DPS re-engages after the step-away');
+    assert(engine.chooseIntent({
+        intent: 'pullback', inDest: true, outOfRange: true, healed: false, pulled: true,
+        healCovers: true, healCoversFight: false, recentDamage: false, age: 8,
+    }) === 'pullback', '20% HP out of range does not re-engage');
+    assert(engine.chooseIntent({
+        intent: 'pullback', inDest: true, outOfRange: true, healed: true, recentDamage: true, age: 8,
+    }) === 'pullback', 'a hit in the last two ticks blocks re-engage');
+    const closeHeal = engine.squadHealAction(
+        {name: 'H', x: 10, y: 10, room: 'W0N2'},
+        [{name: 'A', x: 10, y: 11, room: 'W0N2', hits: 200, hitsMax: 1000},
+            {name: 'B', x: 12, y: 10, room: 'W0N2', hits: 1000, hitsMax: 1000}]
+    );
+    assert(closeHeal && closeHeal.name === 'A' && !closeHeal.ranged,
+        'a damaged neighbor is a close heal, got ' + JSON.stringify(closeHeal));
+    const farHeal = engine.squadHealAction(
+        {name: 'H', x: 10, y: 10, room: 'W0N2'},
+        [{name: 'A', x: 10, y: 12, room: 'W0N2', hits: 200, hitsMax: 1000}]
+    );
+    assert(farHeal && farHeal.ranged, 'a damaged ally at range 2 is rangedHeal, got ' + JSON.stringify(farHeal));
+    assert(!engine.squadHealAction(
+        {name: 'H', x: 10, y: 10, room: 'W0N2'},
+        [{name: 'A', x: 11, y: 10, room: 'W0N2', hits: 1000, hitsMax: 1000}]
+    ), 'full HP has no heal target');
     assert(engine.chooseIntent({intent: 'pullback', inDest: true, fallingOut: true, healed: false, age: 1}) === 'retreat',
         'HP still falling out of range is retreat-home');
     assert(engine.chooseIntent({intent: 'pullback', inDest: true, doorRetreat: true, outOfRange: true, healed: true, age: 6}) === '',

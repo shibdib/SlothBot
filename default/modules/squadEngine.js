@@ -3700,6 +3700,31 @@ function plan(input) {
         }
     }
     const inlandDepth = phase.phase === 'regroup' ? 2 : 3;
+    // Squared at depth 2 used to stop on the staging edge. Keep walking to a
+    // rally until depth 8 so a retreat-home does not sit there.
+    if (phase.phase === 'regroup' && square && sameRoom.length === 4) {
+        let shallowest = 99;
+        let idle = true;
+        for (let i = 0; i < sameRoom.length; i++) {
+            const d = edgeDepth(sameRoom[i].x, sameRoom[i].y);
+            if (d < shallowest) shallowest = d;
+            const step = intents[sameRoom[i].name];
+            if (step && step.dir) idle = false;
+        }
+        if (idle && shallowest < 8) {
+            let rally = 0;
+            const lead = sameRoom[0];
+            if (lead.y <= 8) rally = 5;
+            else if (lead.y >= 41) rally = 1;
+            else if (lead.x <= 8) rally = 3;
+            else if (lead.x >= 41) rally = 7;
+            if (rally) {
+                for (let i = 0; i < sameRoom.length; i++) {
+                    intents[sameRoom[i].name] = {dir: rally, source: 'pack', action: 'rally'};
+                }
+            }
+        }
+    }
     let squaredOff = true;
     for (let i = 0; i < sameRoom.length; i++) {
         if (edgeDepth(sameRoom[i].x, sameRoom[i].y) < inlandDepth) squaredOff = false;
@@ -4605,16 +4630,46 @@ function run(role) {
 // PHASE_DWELL ticks. Predicted death (lethal) is the exception.
 const PHASE_DWELL = 5;
 
-// How an in-room pullback ends. Re-engage when they are out of tower range
-// and healed, or when heal covers the tower DPS after the step-away.
-// Retreat-home only for predicted death, or HP still falling out of range.
+// How an in-room pullback ends. The DPS check is the tile they would
+// engage from, not the quiet tile (tower DPS there is ~0). Re-engage only
+// when HP is at 80% or heal covers that fight DPS, and nobody was hit in
+// the last two ticks. Retreat-home is predicted death, or HP still falling
+// out of range.
+// Who a healer should touch. Range 1 is a close heal. Range 2–3 is rangedHeal.
+// Null when nobody in range is damaged.
+function squadHealAction(healer, members) {
+    if (!healer || healer.x == null) return null;
+    const room = healer.room || healer.roomName;
+    let best = null;
+    let bestRatio = 1;
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m || m.x == null) continue;
+        const mRoom = m.room || m.roomName;
+        if (room && mRoom && mRoom !== room) continue;
+        if (!(m.hitsMax > 0) || m.hits >= m.hitsMax) continue;
+        const range = chebyshev(healer.x, healer.y, m.x, m.y);
+        if (range > 3) continue;
+        const ratio = m.hits / m.hitsMax;
+        if (ratio < bestRatio) {
+            bestRatio = ratio;
+            best = m;
+        }
+    }
+    if (!best) return null;
+    const range = chebyshev(healer.x, healer.y, best.x, best.y);
+    return {name: best.name, ranged: range > 1, hits: best.hits};
+}
+
 function pullbackEnd(state) {
     const s = state || {};
     if (s.intent !== 'pullback' && !s.pullCycle) return '';
     if (s.lethal || s.fallingOut) return 'retreat';
-    if (s.outOfRange && s.healed) return 'engage';
-    if ((s.pulled || s.holding) && (s.healCovers || s.canTank || s.recovered)) return 'engage';
-    if (s.holdEngage && s.inDest && !s.critical) return 'engage';
+    if (s.recentDamage) return s.intent === 'pullback' ? 'pullback' : '';
+    const ready = s.healed || s.healCoversFight;
+    if (ready && (s.outOfRange || s.pulled || s.holding)) return 'engage';
+    if (s.holdEngage && s.inDest && !s.critical && ready) return 'engage';
     if (s.intent === 'pullback') return 'pullback';
     return '';
 }
@@ -4674,6 +4729,7 @@ module.exports = {
     doorBand: doorBand,
     homeEdge: homeEdge,
     choosePhase: choosePhase,
+    squadHealAction: squadHealAction,
     PHASE_DWELL: PHASE_DWELL,
     edgeExitStep: edgeExitStep,
     exitToward: exitToward,

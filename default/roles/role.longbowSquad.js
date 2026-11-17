@@ -1070,8 +1070,9 @@ class RoleLongbowSquad {
         return attackIntel.predictTowerTarget(Game.rooms[dest], this.habitFriendlies(dest));
     }
 
-    // Close heal does not consume the ranged-attack slot. A pure healer at
-    // range 2–3 may rangedHeal; a ranged body leaves that shot alone.
+    // Close heal does not consume the ranged-attack slot. A damaged ally at
+    // range 2–3 is rangedHeal even for a ranged body: retreat and pullback
+    // were skipping that shot, so the heal log stayed 0.
     preHealFocus(creep, focus) {
         if (!focus || !focus.pos || !creep.hasActiveBodyparts(HEAL)) return false;
         if (focus.pos.roomName !== creep.pos.roomName) return false;
@@ -1082,7 +1083,8 @@ class RoleLongbowSquad {
             creep._closePreHeal = true;
             return true;
         }
-        if (creep.hasActiveBodyparts(RANGED_ATTACK)) return false;
+        const hurt = focus.hits < focus.hitsMax;
+        if (!hurt && creep.hasActiveBodyparts(RANGED_ATTACK)) return false;
         creep.rangedHeal(focus);
         return true;
     }
@@ -1090,40 +1092,34 @@ class RoleLongbowSquad {
     // Duos and quads share this. In the destination room one plan covers the
     // four bodies. Outside it, a confident habit still pre-heals and
     // healInRange remains the fallback.
-    // Pullback heals the lowest squadmate in range 3, ranged shot included.
-    // A parked 2×2 never recovers if the heal is skipped for rangedAttack.
-    pullbackHeal(creep) {
-        if (!creep || !creep.pos || !creep.memory || !creep.memory.misc) return false;
-        if (creep.memory.misc.intent !== 'pullback') return false;
-        if (!creep.hasActiveBodyparts(HEAL)) return false;
+    // Lowest squadmate in range 3, every phase. Range 1 is heal(); 2–3 is
+    // rangedHeal. A damaged 2×2 was skipping this while the intent was retreat.
+    squadMateHeal(creep) {
+        if (!creep || !creep.pos || !creep.hasActiveBodyparts(HEAL)) return false;
         const squad = this.squadForWave(creep);
-        let best = null;
-        let bestRatio = 1;
+        const plain = [];
         for (let i = 0; i < squad.length; i++) {
             const member = squad[i];
-            if (!member || !member.pos || member.pos.roomName !== creep.pos.roomName) continue;
-            if (!(member.hitsMax > 0) || member.hits >= member.hitsMax) continue;
-            const range = creep.pos.getRangeTo(member);
-            if (range > 3) continue;
-            const ratio = member.hits / member.hitsMax;
-            if (ratio < bestRatio) {
-                bestRatio = ratio;
-                best = member;
-            }
+            if (!member || !member.pos) continue;
+            plain.push({
+                name: member.name, x: member.pos.x, y: member.pos.y, room: member.pos.roomName,
+                hits: member.hits, hitsMax: member.hitsMax, creep: member,
+            });
         }
-        if (!best) return false;
-        const range = creep.pos.getRangeTo(best);
-        if (range <= 1) {
-            creep.heal(best);
-            creep._closePreHeal = true;
-            return true;
+        const action = require('squadEngine').squadHealAction({
+            x: creep.pos.x, y: creep.pos.y, room: creep.pos.roomName,
+        }, plain);
+        if (!action) return false;
+        let target = null;
+        for (let i = 0; i < plain.length; i++) {
+            if (plain[i].name === action.name) target = plain[i].creep;
         }
-        creep.rangedHeal(best);
-        return true;
+        if (!target) return false;
+        return this.preHealFocus(creep, target);
     }
 
     healSquad(creep) {
-        if (this.pullbackHeal(creep)) return;
+        if (this.squadMateHeal(creep)) return;
         const dest = creep.memory && creep.memory.destination;
         const oldTank = typeof Memory !== 'undefined' && Memory._siegeOldTank;
         if (dest && creep.pos.roomName === dest && !oldTank && this.allocateGroupHeal(creep)) return;
@@ -5941,10 +5937,27 @@ class RoleLongbowSquad {
         const holding = ((creep.memory.sq && creep.memory.sq.stall) || 0) >= 1;
         const holdTimeout = (misc.pullStill || 0) >= 4;
         const outOfRange = !inFire;
-        // Heal per tick versus the tower dump. canTankLiveTowers stores both.
-        const healTick = creep._siegeHps || 0;
-        const towerDps = creep._siegeInc || 0;
-        const healCovers = !damageOverHeal;
+        // Live heal power, not the tank sample. That sample stays 0 when the
+        // tower list is empty, which made a damaged retreat look unhealed.
+        let healTick = 0;
+        for (let i = 0; i < fullSquad.length; i++) {
+            const body = fullSquad[i] && fullSquad[i].body;
+            if (!body || typeof abilityPower !== 'function') continue;
+            healTick += abilityPower(body).heal || 0;
+        }
+        const fightRange = misc.pullFrom != null ? misc.pullFrom : (towerDist < 20 ? towerDist : 5);
+        let fightDps = 0;
+        for (let t = 0; t < towers.length; t++) {
+            const range = fightRange <= 5 ? 5 : fightRange;
+            fightDps += range <= 5 ? 600 : range >= 20 ? 150 : (600 - (450 * (range - 5)) / 15);
+        }
+        const towerDps = Math.round(fightDps);
+        const healCoversFight = fightDps > 0 && healTick >= fightDps;
+        const prevHits = misc.hitMark == null ? totalHits : misc.hitMark;
+        const prevHits2 = misc.hitMark2 == null ? totalHits : misc.hitMark2;
+        misc.hitMark2 = misc.hitMark;
+        misc.hitMark = totalHits;
+        const recentDamage = totalHits < prevHits || totalHits < prevHits2;
         if (inFire && trend < -0.01) misc.fireFall = (misc.fireFall || 0) + 1;
         else misc.fireFall = 0;
         if (inDestNow && inFire && lowest < 1) misc.hurtFire = (misc.hurtFire || 0) + 1;
@@ -5988,6 +6001,9 @@ class RoleLongbowSquad {
             else if (!misc.retreatOut) misc.retreatOut = Game.time;
             const outAge = misc.retreatOut ? Game.time - misc.retreatOut : 0;
             latch = require('siegeSquad').retreatLatch(true, inDestNow, outAge, homeRecovered);
+            // Healed, and already out of the fight: look at the attack again
+            // instead of sitting on the staging edge.
+            if (!inDestNow && homeRecovered) latch = false;
         }
         const phaseAge = misc.phaseSince != null ? Game.time - misc.phaseSince : require('squadEngine').PHASE_DWELL;
         const next = require('squadEngine').chooseIntent({
@@ -6008,7 +6024,8 @@ class RoleLongbowSquad {
             underFire: underFire,
             damageOverHeal: damageOverHeal,
             outOfRange: outOfRange,
-            healCovers: healCovers,
+            healCoversFight: healCoversFight,
+            recentDamage: recentDamage,
             sustained: sustained,
             fallingOut: fallingOut,
             pullCycle: !!misc.pullCycle,
@@ -6028,7 +6045,7 @@ class RoleLongbowSquad {
             misc.retreatWhy = undefined;
         } else if (next === 'retreat' && (misc.intent === 'pullback' || misc.pullCycle)) {
             misc.pullCycle = undefined;
-            misc.retreatWhy = 'hp=' + Math.round(lowest * 100) + '% dps=' + Math.round(towerDps) + ' heal=' + Math.round(healTick);
+            misc.retreatWhy = 'hp=' + Math.round(lowest * 100) + '% dps=' + towerDps + ' heal=' + Math.round(healTick);
         } else {
             misc.pullFrom = undefined;
             if (next !== 'retreat') misc.retreatWhy = undefined;
