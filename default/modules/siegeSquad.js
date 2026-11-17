@@ -715,26 +715,79 @@ function posChanged(prev, now) {
     return prev.x !== now.x || prev.y !== now.y || prev.room !== now.room;
 }
 
-// A grouped or sealed squad body. Boost-park and idle must not move it.
-function squadOwnsBody(mem) {
+// Boosts are still owed. The squad must not claim this body's move yet.
+function boostsPending(mem) {
+    if (!mem || mem.boostAttempt) return false;
+    const req = mem.boosts && mem.boosts.requestedBoosts;
+    if (req) {
+        const has = mem.hasBoosted || [];
+        for (const key in req) {
+            const row = req[key];
+            const boost = (row && (row.boost || key)) || key;
+            if (has.indexOf(boost) < 0) return true;
+        }
+    }
+    if (mem.neededBoosts && !(mem.hasBoosted && mem.hasBoosted.length)) return true;
+    return false;
+}
+
+// Sealed into the wave. The post-boost pad step stops here, not at grouping.
+function squadCommitted(mem) {
     if (!mem) return false;
-    if (mem.initialFormUp) return true;
-    if (mem.misc && mem.misc.sealed) return true;
+    return !!(mem.initialFormUp || (mem.misc && mem.misc.sealed));
+}
+
+// A squad body whose boosts are done. Until then the lab walk is the move.
+function squadOwnsBody(mem) {
+    if (!mem || boostsPending(mem)) return false;
+    if (squadCommitted(mem)) return true;
     if (mem.grouped || mem.leader) return true;
     if (mem.sq && mem.sq.phase) return true;
     return false;
 }
 
-// Last three end-of-tick positions. A-B-A is an oscillation, not a missed step.
-function oscillateFault(ends) {
-    if (!ends || ends.length < 3) return '';
-    const a = ends[ends.length - 3];
-    const b = ends[ends.length - 2];
-    const c = ends[ends.length - 1];
-    if (!a || !b || !c) return '';
-    if (a.room !== b.room || b.room !== c.room) return '';
-    if (a.x === c.x && a.y === c.y && (a.x !== b.x || a.y !== b.y)) return 'oscillate';
-    return '';
+function sameTile(p, q) {
+    return !!(p && q && p.x === q.x && p.y === q.y && p.room === q.room);
+}
+
+// Two full A-B-A-B cycles with the body stuck on those two tiles.
+// One rotate inside a 2×2 whose centroid is still moving is not this.
+function oscillateFault(ends, view) {
+    if (!ends || ends.length < 4) return '';
+    const w = ends.slice(ends.length - 4);
+    if (!sameTile(w[0], w[2]) || !sameTile(w[1], w[3]) || sameTile(w[0], w[1])) return '';
+    if (view && view.formed && view.centroidMoved) return '';
+    const cx = (w[0].x + w[1].x + w[2].x + w[3].x) / 4;
+    const cy = (w[0].y + w[1].y + w[2].y + w[3].y) / 4;
+    const start = (w[0].x + w[1].x) / 2;
+    const startY = (w[0].y + w[1].y) / 2;
+    if (Math.abs(cx - start) > 0.5 || Math.abs(cy - startY) > 0.5) return '';
+    return 'oscillate';
+}
+
+// A tile the creep can stand on next to the lab. The lab tile itself is not one.
+function labStand(lab, from, blocked, range) {
+    if (!lab) return null;
+    const max = range > 0 ? range : 1;
+    const origin = from || lab;
+    let best = null;
+    let bestD = 99;
+    for (let dx = -max; dx <= max; dx++) {
+        for (let dy = -max; dy <= max; dy++) {
+            const dist = Math.max(Math.abs(dx), Math.abs(dy));
+            if (dist < 1 || dist > max) continue;
+            const x = lab.x + dx;
+            const y = lab.y + dy;
+            if (x < 1 || y < 1 || x > 48 || y > 48) continue;
+            if (blocked && blocked(x, y)) continue;
+            const d = Math.max(Math.abs(x - origin.x), Math.abs(y - origin.y));
+            if (d < bestD) {
+                bestD = d;
+                best = {x: x, y: y};
+            }
+        }
+    }
+    return best;
 }
 
 // Stay in retreat while still in the target, and for a short latch after leaving.
@@ -1061,8 +1114,11 @@ module.exports = {
     splitWaitDone: splitWaitDone,
     chokeNeedsFile: chokeNeedsFile,
     posChanged: posChanged,
+    boostsPending: boostsPending,
+    squadCommitted: squadCommitted,
     squadOwnsBody: squadOwnsBody,
     oscillateFault: oscillateFault,
+    labStand: labStand,
     retreatLatch: retreatLatch,
     survivorRecycle: survivorRecycle,
     dojoFault: dojoFault,

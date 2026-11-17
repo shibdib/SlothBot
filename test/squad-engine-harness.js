@@ -185,6 +185,31 @@ function testFormedDropsAnchor() {
     assert(!tired.sq.stall, 'waiting on a tired squadmate does not count as a stall, ' + tired.sq.stall);
 }
 
+function testArrivalHold() {
+    const members = [
+        {name: 'A0', x: 24, y: 45, room: 'W0N3', leader: true},
+        {name: 'A1', x: 25, y: 45, room: 'W0N3'},
+        {name: 'A2', x: 24, y: 46, room: 'W0N3'},
+        {name: 'A3', x: 25, y: 46, room: 'W0N3'},
+    ];
+    const planned = engine.plan({
+        members: members, time: 51,
+        sq: {phase: 'exit-cross', since: 47, shape: 'pack', why: 'crossing'},
+        committed: true, dest: 'W0N3', goalRoom: 'W0N3', colony: 'W0N1',
+        costAt: engine.openCost(null), facing: 0,
+    });
+    assert(planned.sq.goalRoom === 'W0N3',
+        'arrival keeps the target room, ' + planned.phase + ' ' + planned.sq.goalRoom);
+    assert(engine.chooseIntent({
+        inDest: true, doorRetreat: true, age: 8, prev: 'engage',
+        hurt: false, recentDamage: false, sustained: false, damageOverHeal: false, critical: false,
+    }) === '', 'arrival without damage does not retreat home');
+    assert(engine.chooseIntent({
+        inDest: true, doorRetreat: true, age: 8, prev: 'engage',
+        hurt: true, recentDamage: true,
+    }) === 'retreat', 'arrival with damage still retreats');
+}
+
 function testExitCross() {
     const members = [
         {name: 'A0', x: 24, y: 1, room: 'W0N1', leader: true},
@@ -2140,6 +2165,7 @@ testPlainsGap();
 testChokeDowngrade();
 testExitRollChain();
 testFormedDropsAnchor();
+testArrivalHold();
 testExitCross();
 testStragglerJoins();
 testDoorDoesNotPark();

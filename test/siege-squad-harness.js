@@ -360,16 +360,35 @@ function testMoveGuards() {
         {x: 18, y: 36, room: 'W0N1'},
         {x: 19, y: 35, room: 'W0N1'},
         {x: 18, y: 36, room: 'W0N1'},
-    ]) === 'oscillate', '18,36 to 19,35 and back is an oscillation');
+    ]) === '', 'one rotate reversal is not an oscillation');
+    assert(shape.oscillateFault([
+        {x: 24, y: 20, room: 'W0N3'},
+        {x: 25, y: 20, room: 'W0N3'},
+        {x: 24, y: 20, room: 'W0N3'},
+        {x: 25, y: 21, room: 'W0N3'},
+    ], {formed: true, centroidMoved: true}) === '', 'a formed square whose centroid moves does not oscillate');
     assert(shape.oscillateFault([
         {x: 18, y: 36, room: 'W0N1'},
         {x: 19, y: 35, room: 'W0N1'},
-        {x: 20, y: 34, room: 'W0N1'},
-    ]) === '', 'three different tiles are not an oscillation');
+        {x: 18, y: 36, room: 'W0N1'},
+        {x: 19, y: 35, room: 'W0N1'},
+    ]) === 'oscillate', 'two full cycles on the same two tiles is an oscillation');
     assert(shape.dojoFault({kind: 'oscillate', caller: 'stepOffBoostLab'}) === 'oscillate',
         'oscillation is its own assertion');
-    assert(shape.squadOwnsBody({grouped: true}) === true, 'a grouped body belongs to the squad');
-    assert(shape.squadOwnsBody({boostAttempt: true}) === false, 'a finished boost by itself is not squad ownership');
+    assert(shape.squadOwnsBody({grouped: true, boostAttempt: true}) === true, 'a grouped body belongs to the squad once boosting is finished');
+    assert(shape.squadOwnsBody({
+        grouped: true,
+        boosts: {requestedBoosts: {XZHO2: {boost: 'XZHO2'}}},
+    }) === false, 'a member still owed a boost is not owned by the squad');
+    const labWalk = shape.squadMoveDecision(0, shape.movePriority(false, 'creep', 0));
+    assert(labWalk.apply && !labWalk.later, 'the lab walk is kept while the squad has not claimed the body');
+    assert(shape.boostsPending({boostAttempt: true, neededBoosts: {XZHO2: 1}}) === false, 'boostAttempt means the labs are done');
+    const stand = shape.labStand({x: 18, y: 34}, {x: 19, y: 32}, function (x, y) {
+        return x === 18 && y === 34;
+    }, 1);
+    assert(stand && !(stand.x === 18 && stand.y === 34)
+        && Math.max(Math.abs(stand.x - 18), Math.abs(stand.y - 34)) === 1,
+        'boost travel stands beside the lab, not on it, ' + JSON.stringify(stand));
     assert(!hold.apply && hold.rank === 1 && pack.apply && !pack.later,
         'a hold does not own the move, so the exit roll still steps');
     assert(!again.apply && again.later, 'a later non-squad shibMove is marked later and dropped');

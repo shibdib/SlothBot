@@ -85,7 +85,7 @@ function trackDbg(creep) {
         rec.moved = shape.posChanged(rec.pos, now);
         rec.ends = rec.ends || [];
         rec.ends.push(now);
-        if (rec.ends.length > 3) rec.ends.shift();
+        if (rec.ends.length > 4) rec.ends.shift();
         rec.stuck = null;
         const swung = shape.oscillateFault(rec.ends);
         if (swung) {
@@ -1358,10 +1358,8 @@ class RoleLongbowSquad {
             const found = id && Game.getObjectById(id);
             if (found) { lab = found; break; }
         }
-        if (!lab) return false;
-        if (creep.pos.getRangeTo(lab) <= 1) return true;
-        creep.shibMove(lab, {range: 1, forceSolo: true});
-        return true;
+        if (!lab || !creep.moveNearLab) return false;
+        return creep.moveNearLab(lab, 1);
     }
 
     shouldAttemptBoost() {
@@ -3044,7 +3042,7 @@ class RoleLongbowSquad {
         if (!creep || !creep.memory || !creep.memory.boostAttempt || !creep.pos || !creep.room) return false;
         // Committed or already grouped: the squad step is the only move.
         // Walking back to the chebyshev-2 lab pad oscillates with the slot.
-        if (require('siegeSquad').squadOwnsBody(creep.memory)) return false;
+        if (require('siegeSquad').squadCommitted(creep.memory)) return false;
         const labs = creep.room.labs || [];
         const claims = require('module.boostClaim');
         for (let i = 0; i < labs.length; i++) {

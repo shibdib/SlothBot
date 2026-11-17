@@ -730,7 +730,7 @@ Object.defineProperty(Creep.prototype, "idle", {
         if (heap.idle === undefined) return 0;
         // A squad body must reach its role. Idle used to move it back to the
         // boost pad and then skip the squad step entirely.
-        if (this.memory && require('siegeSquad').squadOwnsBody(this.memory)) {
+        if (this.memory && (require('siegeSquad').squadOwnsBody(this.memory) || require('siegeSquad').boostsPending(this.memory))) {
             delete heap.idle;
             delete heap.idleSet;
             return 0;
@@ -2809,8 +2809,44 @@ function labReadyForBoost(lab, boostNeeded, amountNeeded) {
 
 // 0-MOVE on the lab pad blocks labTech. Park at Chebyshev 2 until the lab is
 // ready — towing to a spawn and back is the fill/tow bounce.
+function labTileBlocked(creep, x, y) {
+    if (!creep || !creep.room || x < 1 || y < 1 || x > 48 || y > 48) return true;
+    let terrain = null;
+    try { terrain = creep.room.getTerrain && creep.room.getTerrain(); } catch (e) { terrain = null; }
+    const wall = typeof TERRAIN_MASK_WALL !== 'undefined' ? TERRAIN_MASK_WALL : 1;
+    if (terrain && (terrain.get(x, y) & wall)) return true;
+    let structs = [];
+    try {
+        const look = typeof LOOK_STRUCTURES !== 'undefined' ? LOOK_STRUCTURES : 'structure';
+        const pos = new RoomPosition(x, y, creep.pos.roomName);
+        structs = pos.lookFor ? (pos.lookFor(look) || []) : [];
+    } catch (e2) { structs = []; }
+    for (let i = 0; i < structs.length; i++) {
+        const kind = structs[i] && structs[i].structureType;
+        if (!kind || kind === 'road' || kind === 'container') continue;
+        if (kind === 'rampart' && (structs[i].my || structs[i].isPublic)) continue;
+        return true;
+    }
+    return false;
+}
+
+// Stand beside the lab. The lab tile is a structure, so it is not the goal.
+function moveNearLab(creep, lab, range) {
+    if (!creep || !lab || !lab.pos || !creep.pos) return false;
+    const stand = require('siegeSquad').labStand(
+        {x: lab.pos.x, y: lab.pos.y},
+        {x: creep.pos.x, y: creep.pos.y},
+        function (x, y) { return labTileBlocked(creep, x, y); },
+        range
+    );
+    if (!stand) return false;
+    if (creep.pos.x === stand.x && creep.pos.y === stand.y && creep.pos.roomName === lab.pos.roomName) return true;
+    creep.shibMove(new RoomPosition(stand.x, stand.y, lab.pos.roomName), {range: 0, forceSolo: true});
+    return true;
+}
+
 function stepOffBoostLab(creep, lab) {
-    if (creep && creep.memory && require('siegeSquad').squadOwnsBody(creep.memory)) {
+    if (creep && creep.memory && require('siegeSquad').squadCommitted(creep.memory)) {
         // The squad already owns this body. Log the site and do not move.
         if (typeof Memory !== 'undefined' && Memory.dojoDebug === true) {
             let site = 'stepOffBoostLab';
@@ -3099,11 +3135,11 @@ function applyBoost(creep, entryKey) {
                 return true;
             }
             creep.say(ICONS.boost);
-            return creep.shibMove(lab, {range: 2, forceSolo: true});
+            return moveNearLab(creep, lab, 2);
         }
         if (!creep.pos.isNearTo(lab)) {
             creep.say(ICONS.boost);
-            return creep.shibMove(lab, {forceSolo: true});
+            return moveNearLab(creep, lab, 1);
         }
         creep.memory.boostNotReady = (creep.memory.boostNotReady || 0) + 1;
         if (creep.memory.boostNotReady === 1 || creep.memory.boostNotReady % 25 === 0) {
@@ -3163,7 +3199,7 @@ function applyBoost(creep, entryKey) {
                 if (creep.pos.getRangeTo(lab) <= 2) return true;
                 return creep.shibMove(lab, {range: 2, forceSolo: true});
             }
-            creep.shibMove(lab, {forceSolo: true});
+            moveNearLab(creep, lab, 1);
             return true;
         default:
             creep.say('Error');
@@ -3499,6 +3535,10 @@ Creep.prototype.releaseBoostLabs = function () {
 };
 
 // Done boosting, still standing on a pad the next body needs.
+Creep.prototype.moveNearLab = function (lab, range) {
+    return moveNearLab(this, lab, range);
+};
+
 Creep.prototype.leaveBoostPad = function (lab) {
     if (!lab || !this.pos || this.pos.getRangeTo(lab) > 1) return false;
     return stepOffBoostLab(this, lab);

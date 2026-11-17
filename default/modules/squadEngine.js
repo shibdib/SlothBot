@@ -4161,7 +4161,7 @@ function plan(input) {
         phase.phase = 'travel';
         phase.why = 'choke';
         phase.changed = true;
-    } else if ((phase.phase === 'regroup' || ((phase.phase === 'reform' || reformHere) && !(square && o.committed))) && !gaveUp) {
+    } else if ((phase.phase === 'regroup' || ((phase.phase === 'reform' || reformHere) && !(square && o.committed && o.colony && here === o.colony))) && !gaveUp) {
         const inlandDepth = phase.phase === 'regroup' ? 2 : 3;
         const squared = squareInland(sameRoom, costAt, inlandDepth, sq.reform, anchorOpts);
         reformSave = {ax: squared.anchor.x, ay: squared.anchor.y, assign: squared.assign};
@@ -4645,7 +4645,7 @@ function plan(input) {
     const waitingTired = anyFatigue(members);
     const stall = (phaseChanged || giveUp || fatigueWait || waitingTired) ? 0
         : ((samePos || packStuck) ? (sq.stall || 0) + 1 : 0);
-    if (square && o.committed && phase.phase !== 'regroup') reformSave = null;
+    if (square && o.committed && o.colony && here === o.colony && phase.phase !== 'regroup') reformSave = null;
     const nextSq = {
         phase: phase.phase,
         why: choke ? 'choke' : phase.why,
@@ -5448,6 +5448,12 @@ function run(role) {
         const intent = decided.intents[name];
         const body = byName[name];
         if (!body || !body.creep) continue;
+        // Still walking to a lab. A hold or a file here cancels that walk.
+        let boosting = false;
+        try {
+            boosting = !!(body.creep.memory && require('siegeSquad').boostsPending(body.creep.memory));
+        } catch (e) { boosting = false; }
+        if (boosting) continue;
         let dir = intent.dir || 0;
         let source = intent.source || decided.source;
         const roomCost = body.creep.pos.roomName === creep.pos.roomName ? costAt : costFor(body.creep.pos.roomName, ids);
@@ -5570,7 +5576,8 @@ function choosePhase(state) {
         else want = 'engage';
     } else if (pulling && !(s.holdEngage && !s.critical)) want = 'pullback';
     if (s.intent !== 'pullback' && !s.pullCycle && s.inDest && s.hurt && !s.kite && !s.underFire && !s.damageOverHeal) want = 'retreat';
-    const home = !!((s.doorRetreat && s.intent !== 'pullback' && !s.pullCycle) || s.siegeLeave
+    const arrivedClean = s.doorRetreat && !s.hurt && !s.recentDamage && !s.sustained && !s.damageOverHeal && !s.critical;
+    const home = !!((s.doorRetreat && !arrivedClean && s.intent !== 'pullback' && !s.pullCycle) || s.siegeLeave
         || ((s.intent === 'retreat' || (s.retreating && s.intent !== 'pullback')) && s.latch !== false && !s.pullCycle));
     if (s.intent !== 'pullback' && home) want = 'retreat';
     if (s.lethal && s.intent !== 'pullback') want = 'retreat';
