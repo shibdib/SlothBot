@@ -259,6 +259,7 @@ class RoleLongbowSquad {
     }
 
     performRoleActions() {
+        try {
         this.rememberSiegePos();
         // Last tick's freeze must not count again if this tick shoots or moves.
         this.creep._siegeIdle = undefined;
@@ -301,6 +302,12 @@ class RoleLongbowSquad {
         }
         this.noteSiege(true);
         if (typeof Memory !== 'undefined' && Memory.dojoDebug === true) this.noteDojoWatch(this.creep);
+        } finally {
+            // Move and heal are separate intents. Pack, slip, cross, and
+            // retreat must not be the last word, and an early return must
+            // not skip the heal.
+            if (this.creep && !this.creep.spawning) this.healSquad(this.creep);
+        }
     }
 
     // First 100 ticks after commit: remember the move that actually stuck.

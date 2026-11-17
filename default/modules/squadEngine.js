@@ -463,6 +463,44 @@ function outwardDir(x, y) {
 }
 
 // Away from the nearest edge. 0 once the tile is 3 inland.
+// Goal is this room. Do not step onto an exit tile. Off an exit-adjacent
+// tile, inland comes before any other step.
+function stayInGoalRoom(intents, members) {
+    const list = members || [];
+    let touch = false;
+    let inland = 0;
+    let shallow = 99;
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m) continue;
+        const depth = edgeDepth(m.x, m.y);
+        if (depth <= 1 && depth < shallow) {
+            shallow = depth;
+            inland = inlandDir(m.x, m.y);
+            touch = true;
+        }
+    }
+    if (touch && inland) {
+        for (let i = 0; i < list.length; i++) {
+            const m = list[i];
+            if (!m) continue;
+            intents[m.name] = {dir: inland, source: 'pack', action: 'inland', reason: 'stay'};
+        }
+    }
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        const step = m && intents[m.name];
+        if (!m || !step || !step.dir) continue;
+        const nx = m.x + DX[step.dir];
+        const ny = m.y + DY[step.dir];
+        if (!edgeExitStep(m.x, m.y, step.dir) && !onEdge(nx, ny) && nx >= 0 && ny >= 0 && nx <= 49 && ny <= 49) continue;
+        const back = inlandDir(m.x, m.y);
+        intents[m.name] = back
+            ? {dir: back, source: 'pack', action: 'inland', reason: 'stay'}
+            : {dir: 0, source: 'hold', action: 'hold', reason: 'stay'};
+    }
+}
+
 function inlandDir(x, y) {
     const top = y;
     const bottom = 49 - y;
@@ -3379,6 +3417,17 @@ function plan(input) {
     const stayFile = !!(sq.needFile && !routeOpen);
     let routeBlocked = false;
     // A pullback heals inside the room. It never starts an exit cross.
+    // A squad whose goal is the room it is already in never finishes a cross
+    // out of that room either. The latch from an earlier route does not count.
+    let everyoneHere = goalRoom === here;
+    if (everyoneHere) {
+        for (let i = 0; i < members.length; i++) {
+            if (!members[i] || members[i].room !== here) everyoneHere = false;
+        }
+    }
+    // Only drop a cross that would leave the goal room once the whole squad
+    // is already inside it. A roll that is still split has to finish.
+    if (everyoneHere && sq.cross && sq.cross.to && sq.cross.to !== here) sq.cross = undefined;
     if (!gap && !duo && members.length === 4 && !facts.pullback && o.intent !== 'pullback') {
         const latched = !giveUp && sq.cross && sq.cross.from && sq.cross.to && sq.cross.along != null;
         if (latched) {
@@ -3758,6 +3807,7 @@ function plan(input) {
     if (!cross && phase.phase !== 'exit-cross') {
         lockFormedSquare(intents, sameRoom, costAt, !!facts.pullback, goal);
     }
+    if (everyoneHere && !cross && phase.phase !== 'exit-cross') stayInGoalRoom(intents, members);
     // Once anyone is across, the bodies still on the near side keep stepping.
     // bringIn used to hold them at y=47 after the rear pair had already left.
     if (o.intent === 'retreat' || o.retreating) {
@@ -4470,7 +4520,44 @@ function run(role) {
             const leaving = order === 'retreat' || order === 'pullback' || retreating
                 || decided.phase === 'retreat' || decided.phase === 'exit-cross'
                 || !!(decided.hop);
-            if (any && !(fallback && (leaving || reengaging))) {
+            // Slip is a damage response. A healthy engage closes on the
+            // target, and a slip never walks further from it.
+            let hitsNow = 0;
+            for (let h = 0; h < members.length; h++) {
+                const body = members[h].creep;
+                hitsNow += body && body.hits || 0;
+            }
+            const took = (misc.slipHits != null && hitsNow < misc.slipHits)
+                || (misc.slipHits2 != null && hitsNow < misc.slipHits2);
+            misc.slipHits2 = misc.slipHits;
+            misc.slipHits = hitsNow;
+            let inFight = false;
+            for (let t = 0; t < towers.length && !inFight; t++) {
+                for (let p = 0; p < plain.length; p++) {
+                    if (chebyshev(plain[p].x, plain[p].y, towers[t].x, towers[t].y) < 20) inFight = true;
+                }
+            }
+            let aim = goal && goal.x != null ? {x: goal.x, y: goal.y} : null;
+            if (!aim && towers.length) {
+                let sx = 0;
+                let sy = 0;
+                for (let t = 0; t < towers.length; t++) { sx += towers[t].x; sy += towers[t].y; }
+                aim = {x: sx / towers.length, y: sy / towers.length};
+            }
+            let further = false;
+            if (aim && defense.dir) {
+                let before = 0;
+                let after = 0;
+                let n = 0;
+                for (let p = 0; p < plain.length; p++) {
+                    before += chebyshev(plain[p].x, plain[p].y, aim.x, aim.y);
+                    after += chebyshev(plain[p].x + DX[defense.dir], plain[p].y + DY[defense.dir], aim.x, aim.y);
+                    n++;
+                }
+                further = n && after > before;
+            }
+            const damageSlip = took || inFight;
+            if (any && !(fallback && (leaving || reengaging || !damageSlip || further)) && !further) {
                 for (let i = 0; i < moved.length; i++) decided.intents[moved[i]] = defense.intents[moved[i]];
                 if (defense.orientation != null) mem.squadOrientation = defense.orientation;
             }
@@ -4662,6 +4749,15 @@ function squadHealAction(healer, members) {
     return {name: best.name, ranged: range > 1, hits: best.hits};
 }
 
+// Heal amount that would be issued. 0 when nobody in range is damaged.
+function squadHealOutput(healer, members) {
+    const action = squadHealAction(healer, members);
+    if (!action) return 0;
+    const power = healer && healer.heal > 0 ? healer.heal : 0;
+    if (!(power > 0)) return 0;
+    return action.ranged ? Math.ceil(power / 3) : power;
+}
+
 function pullbackEnd(state) {
     const s = state || {};
     if (s.intent !== 'pullback' && !s.pullCycle) return '';
@@ -4730,6 +4826,7 @@ module.exports = {
     homeEdge: homeEdge,
     choosePhase: choosePhase,
     squadHealAction: squadHealAction,
+    squadHealOutput: squadHealOutput,
     PHASE_DWELL: PHASE_DWELL,
     edgeExitStep: edgeExitStep,
     exitToward: exitToward,

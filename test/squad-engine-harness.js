@@ -1719,6 +1719,27 @@ function testInRoomPullback() {
         {name: 'H', x: 10, y: 10, room: 'W0N2'},
         [{name: 'A', x: 11, y: 10, room: 'W0N2', hits: 1000, hitsMax: 1000}]
     ), 'full HP has no heal target');
+    assert(engine.squadHealOutput(
+        {name: 'H', x: 10, y: 10, room: 'W0N2', heal: 12},
+        [{name: 'A', x: 12, y: 10, room: 'W0N2', hits: 200, hitsMax: 1000}]
+    ) > 0, 'heal output is positive when a damaged ally is in range 3');
+    const edgeStay = engine.plan({
+        members: [
+            {name: 'A0', x: 24, y: 47, room: 'W0N2', leader: true},
+            {name: 'A1', x: 25, y: 47, room: 'W0N2'},
+            {name: 'A2', x: 24, y: 48, room: 'W0N2'},
+            {name: 'A3', x: 25, y: 48, room: 'W0N2'},
+        ],
+        time: 7,
+        sq: {phase: 'engage', since: 1, shape: 'pack', why: 'in-dest', cross: {dir: 5, along: 24, from: 'W0N2', to: 'W0N1'}},
+        committed: true,
+        dest: 'W0N2', goalRoom: 'W0N2',
+        goal: {x: 26, y: 11, range: 3},
+        costAt: engine.openCost(null), facing: 0,
+    });
+    const edgeDir = edgeStay.intents.A0 && edgeStay.intents.A0.dir;
+    assert(edgeStay.phase !== 'exit-cross' && edgeDir !== 5,
+        'a squad already in its goal room does not cross out, phase ' + edgeStay.phase + ' dir ' + edgeDir);
     assert(engine.chooseIntent({intent: 'pullback', inDest: true, fallingOut: true, healed: false, age: 1}) === 'retreat',
         'HP still falling out of range is retreat-home');
     assert(engine.chooseIntent({intent: 'pullback', inDest: true, doorRetreat: true, outOfRange: true, healed: true, age: 6}) === '',
@@ -2554,6 +2575,44 @@ function testRunLayouts() {
             return c.pos.roomName + ':' + c.pos.x + ',' + c.pos.y;
         }).join(' '));
     assert(steppedBack, 'a healed pullback steps back toward the towers');
+
+    // Healthy engage, no damage for 2 ticks: never increase range to the target.
+    boot(function () { return 0; });
+    const healthy = [
+        make({name: 'N0', x: 24, y: 40, room: 'W0N2', leader: true, dest: 'W0N2', hits: 950, hitsMax: 1000}),
+        make({name: 'N1', x: 25, y: 40, room: 'W0N2', hits: 950, hitsMax: 1000}),
+        make({name: 'N2', x: 24, y: 41, room: 'W0N2', hits: 950, hitsMax: 1000}),
+        make({name: 'N3', x: 25, y: 41, room: 'W0N2', hits: 950, hitsMax: 1000}),
+    ];
+    healthy[0].memory.target = 'north-tower';
+    healthy[0].memory.misc.slipHits = 3800;
+    healthy[0].memory.misc.slipHits2 = 3800;
+    global.Game._objs = {'north-tower': {id: 'north-tower', pos: {x: 26, y: 11, roomName: 'W0N2'}}};
+    const healthyRole = {
+        creep: healthy[0], squadForWave: function () { return healthy; }, isSquadCommitted: function () { return true; },
+        hostileTowersIn: function () { return [{pos: {x: 26, y: 11}}]; },
+        adjustedThreats: function () { return []; },
+        siegeCloseRange: function () { return 3; },
+    };
+    function meanRange(list) {
+        let s = 0;
+        for (let i = 0; i < list.length; i++) {
+            const dx = Math.abs(list[i].pos.x - 26);
+            const dy = Math.abs(list[i].pos.y - 11);
+            s += dx > dy ? dx : dy;
+        }
+        return s / list.length;
+    }
+    let grew = false;
+    for (let t = 0; t < 6; t++) {
+        const before = meanRange(healthy);
+        runTick(healthyRole, healthy);
+        const after = meanRange(healthy);
+        if (after > before + 0.01) grew = true;
+    }
+    assert(!grew, 'a healthy engage does not slip away from the target, ' + healthy.map(function (c) {
+        return c.pos.x + ',' + c.pos.y + ':' + (c._dir || 0);
+    }).join(' '));
 }
 
 testExitRoute();
