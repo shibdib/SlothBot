@@ -383,6 +383,30 @@ function testMoveGuards() {
     const labWalk = shape.squadMoveDecision(0, shape.movePriority(false, 'creep', 0));
     assert(labWalk.apply && !labWalk.later, 'the lab walk is kept while the squad has not claimed the body');
     assert(shape.boostsPending({boostAttempt: true, neededBoosts: {XZHO2: 1}}) === false, 'boostAttempt means the labs are done');
+    assert(shape.squadOwnsBody({grouped: true, boostAttempt: true}, [
+        {boosts: {requestedBoosts: {XZHO2: {boost: 'XZHO2'}}}},
+    ]) === false, 'an open claim on any wave-mate keeps a finished body unowned');
+    assert(shape.waveBoostOpen([
+        {boostAttempt: true},
+        {boosts: {requestedBoosts: {XLHO2: {boost: 'XLHO2'}}}},
+    ]) === true, 'one open claim opens the whole wave');
+    assert(shape.creepBlocksStand({id: 'a'}, 'b') === true, 'a creep that has not moved blocks the lab stand');
+    assert(shape.creepBlocksStand({id: 'a', _movedThisTick: true}, 'b') === false, 'a creep already stepping off does not block the stand');
+    assert(shape.creepBlocksStand({id: 'b'}, 'b') === false, 'a body does not block its own stand');
+    const occupied = shape.labStand({x: 18, y: 34}, {x: 19, y: 32}, function (x, y) {
+        return (x === 18 && y === 34) || (x === 19 && y === 33);
+    }, 1);
+    assert(occupied && !(occupied.x === 19 && occupied.y === 33),
+        'boost travel does not stand on a tile an unmoved creep still holds, ' + JSON.stringify(occupied));
+    const boosting = [
+        {name: 'a', leader: true, pending: true},
+        {name: 'b', pending: false},
+        {name: 'c', pending: true},
+        {name: 'd', pending: true},
+    ];
+    assert(shape.pickWaveLeader(boosting) === 'b', 'a finished body leads while mates are still boosting');
+    boosting[0].pending = false;
+    assert(shape.pickWaveLeader(boosting) === 'a', 'a finished leader is kept on the next bind');
     const stand = shape.labStand({x: 18, y: 34}, {x: 19, y: 32}, function (x, y) {
         return x === 18 && y === 34;
     }, 1);

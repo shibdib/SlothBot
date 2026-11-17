@@ -738,8 +738,49 @@ function squadCommitted(mem) {
 }
 
 // A squad body whose boosts are done. Until then the lab walk is the move.
-function squadOwnsBody(mem) {
+function waveBoostOpen(mems) {
+    const list = mems || [];
+    for (let i = 0; i < list.length; i++) if (boostsPending(list[i])) return true;
+    return false;
+}
+
+// A creep that has not left the tile yet blocks a lab stand. One that
+// already issued a move this tick is stepping off and does not.
+function creepBlocksStand(body, selfId) {
+    if (!body || body.id === selfId) return false;
+    if ((body.fatigue || 0) > 0) return true;
+    if (body._movedThisTick) return false;
+    return true;
+}
+
+// Keep a leader that is done boosting. Re-picking the alphabetical name
+// every bind put a still-boosting body in charge, and that body returns
+// before the engine runs.
+function pickWaveLeader(rows) {
+    const list = rows || [];
+    if (!list.length) return '';
+    let current = null;
+    let free = null;
+    let freeAttack = null;
+    let melee = false;
+    for (let i = 0; i < list.length; i++) {
+        const row = list[i];
+        if (!row) continue;
+        if (row.melee) melee = true;
+        if (row.leader && !current) current = row;
+        if (!row.pending && !free) free = row;
+        if (!row.pending && row.attack && !freeAttack) freeAttack = row;
+    }
+    if (current && !current.pending) return current.name;
+    if (melee && freeAttack) return freeAttack.name;
+    if (free) return free.name;
+    if (current) return current.name;
+    return list[0].name || '';
+}
+
+function squadOwnsBody(mem, mates) {
     if (!mem || boostsPending(mem)) return false;
+    if (waveBoostOpen(mates)) return false;
     if (squadCommitted(mem)) return true;
     if (mem.grouped || mem.leader) return true;
     if (mem.sq && mem.sq.phase) return true;
@@ -1145,6 +1186,9 @@ module.exports = {
     boostsPending: boostsPending,
     squadCommitted: squadCommitted,
     squadOwnsBody: squadOwnsBody,
+    waveBoostOpen: waveBoostOpen,
+    creepBlocksStand: creepBlocksStand,
+    pickWaveLeader: pickWaveLeader,
     oscillateFault: oscillateFault,
     labStand: labStand,
     labPad: labPad,

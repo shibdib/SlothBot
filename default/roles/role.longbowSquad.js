@@ -289,6 +289,10 @@ class RoleLongbowSquad {
             idleMilitary.run(this.creep);
             return;
         }
+        if (this.creep.memory.recycleAsk) {
+            this.dropWaveWait(this.creep);
+            return;
+        }
         if (this.retireOrphan()) return;
         // An open claim is the whole tick. Muster, form-up, and a stall
         // used to run after tryToBoost and leave the creep on the pad.
@@ -1499,10 +1503,6 @@ class RoleLongbowSquad {
                 creep.denyRoom({squadMove: true});
             }
         }
-        const wave = this.squadForWave(creep);
-        for (let i = 0; i < wave.length; i++) {
-            if (wave[i] && wave[i] !== creep) this.vacateBoostPad(wave[i]);
-        }
         require('squadEngine').run(this);
         this.assertSquadIntent(creep);
     }
@@ -2559,14 +2559,23 @@ class RoleLongbowSquad {
     forceWaveGroup(mates) {
         if (!mates || mates.length < 2) return false;
         const sorted = mates.slice().sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+        const shape = require('siegeSquad');
+        const rows = [];
+        for (let i = 0; i < sorted.length; i++) {
+            const mate = sorted[i];
+            const mem = mate.memory || {};
+            rows.push({
+                name: mate.name,
+                leader: !!mem.leader,
+                pending: shape.boostsPending(mem),
+                attack: !!(mate.hasActiveBodyparts && mate.hasActiveBodyparts(ATTACK)),
+                melee: !!(mem.misc && mem.misc.loadout === 'melee'),
+            });
+        }
+        const leaderName = shape.pickWaveLeader(rows);
         let leader = sorted[0];
-        if (leader.memory.misc && leader.memory.misc.loadout === 'melee') {
-            for (let i = 0; i < sorted.length; i++) {
-                if (sorted[i].hasActiveBodyparts(ATTACK)) {
-                    leader = sorted[i];
-                    break;
-                }
-            }
+        for (let i = 0; i < sorted.length; i++) {
+            if (sorted[i].name === leaderName) { leader = sorted[i]; break; }
         }
         if (!leader.memory.oldRole) leader.memory.oldRole = leader.memory.role;
         leader.memory.role = 'longbowSquad';
@@ -3054,27 +3063,21 @@ class RoleLongbowSquad {
         const shape = require('siegeSquad');
         // Committed squads do not walk back to the pad at all.
         if (shape.squadCommitted(creep.memory)) return false;
+        const wave = this.sameWaveLive(creep);
+        const mems = [];
+        for (let i = 0; i < wave.length; i++) if (wave[i] && wave[i].memory) mems.push(wave[i].memory);
+        // While a mate still has a claim, a finished body walks itself at
+        // least two tiles off every lab. The engine does not issue that step.
+        if (!shape.waveBoostOpen(mems)) return false;
         const labs = creep.room.labs || [];
-        const claims = require('module.boostClaim');
-        let owned = false;
         for (let i = 0; i < labs.length; i++) {
             const lab = labs[i];
-            if (!lab || creep.pos.getRangeTo(lab) > 1) continue;
-            if (!claims.shouldVacatePad({done: true, adjacent: true, mateNeeds: this.mateNeedsLab(creep, lab)})) continue;
-            // A forming body is already squad-owned. The engine steps it off.
-            // A second shibMove here was dropped and counted as a stuck move.
-            if (shape.squadOwnsBody(creep.memory)) {
-                owned = true;
-                const pad = shape.labPad({x: lab.pos.x, y: lab.pos.y}, {x: creep.pos.x, y: creep.pos.y});
-                const dir = pad && require('squadEngine').dirFromDelta(pad.x - creep.pos.x, pad.y - creep.pos.y);
-                if (dir) creep._vacateDir = dir;
-                else {
-                    creep._padBlocked = lab.id;
-                    this.raiseDojo(creep, 'blocked-pad', {kind: 'blocked-pad', lab: lab.id}, creep.name);
-                }
-                continue;
-            }
+            if (!lab || !lab.pos || creep.pos.getRangeTo(lab) >= 2) continue;
             if (creep.leaveBoostPad) creep.leaveBoostPad(lab);
+            else {
+                creep._padBlocked = lab.id;
+                this.raiseDojo(creep, 'blocked-pad', {kind: 'blocked-pad', lab: lab.id}, creep.name);
+            }
             return true;
         }
         return false;
@@ -3189,6 +3192,12 @@ class RoleLongbowSquad {
     // next spawn saw healers at 0 and weapons at 4.
     dropWaveWait(creep) {
         if (!creep) return;
+        // The leader's tick must not move a mate. The mate recycles on its own tick.
+        if (creep !== this.creep) {
+            if (creep.memory) creep.memory.recycleAsk = Game.time;
+            return;
+        }
+        if (creep.memory) creep.memory.recycleAsk = undefined;
         if (idleMilitary.park(creep)) return;
         const mem = creep.memory;
         if (mem && mem.misc) {
@@ -6133,7 +6142,7 @@ class RoleLongbowSquad {
         const fallingOut = misc.intent === 'pullback' && !inFire && misc.fallOut >= 4;
         let doorRetreat = false;
         const staging = misc.stagingRoom || creep.memory.colony;
-        if (staging && creep.room && creep.room.name !== staging && inDestNow && misc.intent !== 'pullback') {
+        if (staging && creep.room && creep.room.name !== staging && inDestNow) {
             const engine = require('squadEngine');
             const exit = engine.exitToward(creep.room.name, staging);
             const bodies = [];

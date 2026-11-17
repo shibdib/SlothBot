@@ -2815,6 +2815,15 @@ function labTileBlocked(creep, x, y) {
     try { terrain = creep.room.getTerrain && creep.room.getTerrain(); } catch (e) { terrain = null; }
     const wall = typeof TERRAIN_MASK_WALL !== 'undefined' ? TERRAIN_MASK_WALL : 1;
     if (terrain && (terrain.get(x, y) & wall)) return true;
+    try {
+        const lookC = typeof LOOK_CREEPS !== 'undefined' ? LOOK_CREEPS : 'creep';
+        const pos = new RoomPosition(x, y, creep.pos.roomName);
+        const bodies = pos.lookFor ? (pos.lookFor(lookC) || []) : [];
+        const shape = require('siegeSquad');
+        for (let i = 0; i < bodies.length; i++) {
+            if (shape.creepBlocksStand(bodies[i], creep.id)) return true;
+        }
+    } catch (e3) { /* no creep list */ }
     let structs = [];
     try {
         const look = typeof LOOK_STRUCTURES !== 'undefined' ? LOOK_STRUCTURES : 'structure';
@@ -2877,23 +2886,34 @@ function stepOffBoostLab(creep, lab) {
     }
     const room = creep.room;
     const terrain = room.getTerrain();
+    const labs = room.labs && room.labs.length ? room.labs : [lab];
     let best = null;
     let bestDist = Infinity;
-    for (let dx = -2; dx <= 2; dx++) {
-        for (let dy = -2; dy <= 2; dy++) {
-            if (Math.max(Math.abs(dx), Math.abs(dy)) !== 2) continue;
-            const x = lab.pos.x + dx;
-            const y = lab.pos.y + dy;
-            if (x < 1 || x > 48 || y < 1 || y > 48) continue;
-            if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
-            const pos = new RoomPosition(x, y, room.name);
-            if (pos.checkForObstacleStructure && pos.checkForObstacleStructure()) continue;
-            const occ = pos.checkForCreep && pos.checkForCreep();
-            if (occ && occ.id !== creep.id) continue;
-            const d = creep.pos.getRangeTo(pos);
-            if (d < bestDist) {
-                bestDist = d;
-                best = pos;
+    // At least two tiles from every lab, so a finished body is not a stand.
+    for (let r = 2; r <= 6 && !best; r++) {
+        for (let dx = -r; dx <= r; dx++) {
+            for (let dy = -r; dy <= r; dy++) {
+                if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+                const x = creep.pos.x + dx;
+                const y = creep.pos.y + dy;
+                if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+                let close = false;
+                for (let i = 0; i < labs.length; i++) {
+                    const p = labs[i] && labs[i].pos;
+                    if (!p) continue;
+                    if (Math.max(Math.abs(p.x - x), Math.abs(p.y - y)) < 2) { close = true; break; }
+                }
+                if (close) continue;
+                if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
+                const pos = new RoomPosition(x, y, room.name);
+                if (pos.checkForObstacleStructure && pos.checkForObstacleStructure()) continue;
+                const occ = pos.checkForCreep && pos.checkForCreep();
+                if (occ && occ.id !== creep.id) continue;
+                const d = creep.pos.getRangeTo(pos);
+                if (d < bestDist) {
+                    bestDist = d;
+                    best = pos;
+                }
             }
         }
     }

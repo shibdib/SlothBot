@@ -271,6 +271,14 @@ function testArrivalHold() {
         inDest: true, doorRetreat: true, age: 8, prev: 'engage',
         hurt: true, recentDamage: true,
     }) === 'retreat', 'arrival with damage still retreats');
+    assert(engine.chooseIntent({
+        inDest: true, doorRetreat: true, intent: 'pullback', prev: 'pullback', age: 4,
+        recentDamage: true, hurt: true,
+    }) === 'retreat', 'a door-band pullback that is still taking hits retreats');
+    assert(engine.chooseIntent({
+        inDest: true, doorRetreat: true, intent: 'pullback', prev: 'pullback', age: 4,
+        forecast: true, hurt: false, recentDamage: false, sustained: false, critical: false,
+    }) === 'pullback', 'a door-band pullback with only a forecast stays in the room');
 }
 
 function testExitCross() {
@@ -2876,7 +2884,7 @@ function testRunLayouts() {
         adjustedThreats: function () { return []; },
     };
     let eastSlip = 0;
-    let south = 0;
+    let inland = 0;
     let retreated = false;
     for (let t = 0; t < 10; t++) {
         runTick(seed4Role, seed4);
@@ -2884,11 +2892,11 @@ function testRunLayouts() {
         if (phase === 'retreat' || phase === 'exit-cross' || seed4[0].memory.retreating) retreated = true;
         const dir = seed4[0]._dir || 0;
         if (dir === 3) eastSlip++;
-        if (dir === 4 || dir === 5 || dir === 6) south++;
+        if (dir === 1 || dir === 2 || dir === 8) inland++;
     }
     const seed4Home = seed4.every(function (c) { return c.pos.roomName === 'W0N1'; });
-    assert(retreated && seed4Home && south > 0 && eastSlip <= 1,
-        'seed 4 retreats through the south door instead of slipping east, east ' + eastSlip + ' south ' + south + ' ' + seed4.map(function (c) {
+    assert(!retreated && !seed4Home && inland > 0 && eastSlip <= 1,
+        'seed 4 steps inland beside the door instead of leaving or slipping east, east ' + eastSlip + ' inland ' + inland + ' ' + seed4.map(function (c) {
             return c.pos.roomName + ':' + c.pos.x + ',' + c.pos.y;
         }).join(' '));
 
@@ -2935,8 +2943,8 @@ function testRunLayouts() {
             return c.pos.roomName + ':' + c.pos.y;
         }).join(' '));
 
-    // Retreat-path seed 8: already inside, on the south exit row, sliding west.
-    // Enter must not be the phase, and the goal is the door, not x=1.
+    // Retreat-path seed 8 with no hit loss: already inside, on the south exit
+    // row. A wall slip steps inland. It does not leave, and enter is not the phase.
     boot(function (x, y) {
         if (y === 49 && (x < 24 || x > 26)) return 1;
         return 0;
@@ -2962,9 +2970,10 @@ function testRunLayouts() {
         if (dir === 7) westOnly++;
         if (dir === 4 || dir === 5 || dir === 6 || dir === 7) towardDoor++;
     }
-    const left = edge8.some(function (c) { return c.pos.roomName === 'W0N1' || c.pos.x < 29; });
-    assert(edge8[0].memory.retreating || (edge8[0].memory.sq && edge8[0].memory.sq.phase === 'retreat') || left,
-        'retreat-path seed 8 leaves the south edge instead of camping, ' + edge8.map(function (c) {
+    const steppedIn = edge8.every(function (c) { return c.pos.roomName === 'W0N2' && c.pos.y < 47; });
+    assert(!edge8[0].memory.retreating && steppedIn
+        && !(edge8[0].memory.sq && edge8[0].memory.sq.phase === 'retreat'),
+        'retreat-path seed 8 steps inland off the south edge instead of leaving, ' + edge8.map(function (c) {
             return c.pos.roomName + ':' + c.pos.x + ',' + c.pos.y;
         }).join(' '));
     assert(westOnly < 12, 'retreat-path seed 8 does not only slide west, west ' + westOnly + ' door ' + towardDoor);

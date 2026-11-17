@@ -5129,46 +5129,28 @@ function run(role) {
             decided.sq.cross = undefined;
         }
     }
-    // Beside the home door, engage plus a no-gain slip walks the square
-    // along the wall and the south step never commits. Retreat is its own
-    // phase from here until the door or home, and the slip does not run.
+    // A wall slip beside the home door steps inland. choosePhase is the only
+    // place that sends the squad home, and only after a real hit.
     const homeName = misc.stagingRoom || colony;
     const homeExit = creep.pos && homeName && homeName !== creep.pos.roomName
         ? exitToward(creep.pos.roomName, homeName) : null;
     const leaderStep = decided.intents && creep.name && decided.intents[creep.name];
     const leaderDir = leaderStep && leaderStep.dir || 0;
     const slidingEdge = homeExit && homeEdge(plain, homeExit) && !movesInward(leaderDir, homeExit);
-    // An in-room pullback that reached this edge re-engages. It does not
-    // become a home retreat just because the quiet tile is by the door.
     if (!misc.pullCycle && inDest && order !== 'pullback' && !reengaging && !retreating && homeExit
-        && decided.phase === 'engage' && (doorBand(plain, homeExit) || slidingEdge)) {
-        retreating = true;
-        intent = 'retreat';
-        order = 'retreat';
-        latch = true;
-        mem.retreating = true;
-        if (!mem.misc) mem.misc = {};
-        mem.misc.intent = 'retreat';
-        goalRoom = homeName || goalRoom;
-        decided = plan({
-            members: plain,
-            time: now,
-            sq: mem.sq || {},
-            committed: committed,
-            retreating: true,
-            latch: true,
-            dest: dest,
-            goalRoom: goalRoom,
-            safeRoom: goalRoom,
-            goal: null,
-            costAt: costAt,
-            costAtFar: costAtFar,
-            costAtFrom: costAtFrom,
-            facing: mem.squadOrientation || 0,
-            choke: mem.sq && mem.sq.shape === 'file',
-            intent: 'retreat',
-            pullback: null,
-        });
+        && decided.phase === 'engage' && slidingEdge) {
+        const inward = oppositeDir(homeExit.dir);
+        if (inward && decided.intents) {
+            const keys = Object.keys(decided.intents);
+            for (let i = 0; i < keys.length; i++) {
+                const step = decided.intents[keys[i]];
+                if (!step || movesInward(step.dir || 0, homeExit)) continue;
+                step.dir = inward;
+                step.source = 'pack';
+                step.action = 'inland';
+                step.reason = 'edge';
+            }
+        }
     }
     // The role owns the return. A hold whose hits are flat stays in pullback
     // until 95% and two quiet ticks, or until the heal stall says retreat.
@@ -5452,24 +5434,25 @@ function run(role) {
             }
         } else if (mem.sq.hubBlock) mem.sq.hubBlock = 0;
     }
+    let waveOpen = false;
+    try {
+        const shape = require('siegeSquad');
+        const mems = [];
+        for (let i = 0; i < members.length; i++) {
+            if (members[i] && members[i].creep && members[i].creep.memory) mems.push(members[i].creep.memory);
+        }
+        waveOpen = shape.waveBoostOpen(mems);
+    } catch (e) { waveOpen = false; }
     for (let i = 0; i < names.length; i++) {
         const name = names[i];
         const intent = decided.intents[name];
         const body = byName[name];
         if (!body || !body.creep) continue;
-        // Still walking to a lab. A hold or a file here cancels that walk.
-        let boosting = false;
-        try {
-            boosting = !!(body.creep.memory && require('siegeSquad').boostsPending(body.creep.memory));
-        } catch (e) { boosting = false; }
-        if (boosting) continue;
+        // Any open claim in the wave: each body walks its own lab. A hold
+        // here is what pinned the finished body on the stand.
+        if (waveOpen) continue;
         let dir = intent.dir || 0;
         let source = intent.source || decided.source;
-        if (body.creep._vacateDir) {
-            dir = body.creep._vacateDir;
-            source = 'pad';
-            body.creep._moveIssuer = 'pad';
-        }
         const roomCost = body.creep.pos.roomName === creep.pos.roomName ? costAt : costFor(body.creep.pos.roomName, ids);
         if (dir && source === 'kite') {
             const nx = body.creep.pos.x + DX[dir];
@@ -5580,6 +5563,9 @@ function pullbackEnd(state) {
     // not a stalled heal. Home is only when no tile covers the focus.
     if (s.healed95 && !s.recentDamage && s.underHeal) return 'engage';
     if (s.noSafe) return 'retreat';
+    // Hits still landing in the door band is a home retreat, not a park.
+    const hit = !!(s.recentDamage || s.sustained || s.critical || s.hurt);
+    if (s.doorRetreat && hit) return 'retreat';
     return 'pullback';
 }
 
@@ -5599,8 +5585,10 @@ function choosePhase(state) {
     if (s.intent !== 'pullback' && !s.pullCycle && s.inDest && s.hurt && !s.kite && !s.underFire && !s.damageOverHeal) want = 'retreat';
     // Standing in the door band is not a reason to leave. A forecast with no
     // hits steps inland and stays in the room.
-    const noHits = !s.recentDamage && !s.sustained && !s.critical && !s.hurt;
-    const home = !!(s.siegeLeave
+    const hit = !!(s.recentDamage || s.sustained || s.critical || s.hurt);
+    const noHits = !hit;
+    // The door band alone is not a retreat. A real hit there is.
+    const home = !!((s.doorRetreat && hit) || s.siegeLeave
         || ((s.intent === 'retreat' || (s.retreating && s.intent !== 'pullback')) && s.latch !== false && !s.pullCycle));
     if (s.intent !== 'pullback' && home) want = 'retreat';
     if (s.inDest && noHits && !s.noSafe && want === 'retreat' && s.intent !== 'retreat' && s.intent !== 'pullback' && !s.retreating && !s.siegeLeave) {
@@ -5613,7 +5601,7 @@ function choosePhase(state) {
     // Enter does not linger after the cross. Death and a failed heal skip the dwell.
     const age = s.age == null ? PHASE_DWELL : s.age;
     const lingered = s.prev === 'enter' && s.inDest ? '' : s.prev;
-    const emergency = s.lethal || s.noSafe;
+    const emergency = s.lethal || s.noSafe || (s.doorRetreat && hit);
     if (!emergency && lingered && lingered !== want && age < PHASE_DWELL) return lingered;
     return want;
 }
