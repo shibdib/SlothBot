@@ -5978,8 +5978,35 @@ class RoleLongbowSquad {
         misc.hitMark2 = misc.hitMark;
         misc.hitMark = totalHits;
         const recentDamage = totalHits < prevHits || totalHits < prevHits2;
+        // Predicted damage on the tile they stand on, against live heal.
+        // Hits that do not rise while that damage is still above heal are
+        // another step away, not a stalled heal.
+        let park = null;
+        if (misc.intent === 'pullback' && inDestNow && creep.room) {
+            const stamp = Game.time + ':' + Math.round(healTick);
+            if (creep.room._parkStamp !== stamp) {
+                const bodies = [];
+                for (let i = 0; i < fullSquad.length; i++) {
+                    const pos = fullSquad[i] && fullSquad[i].pos;
+                    if (!pos || pos.roomName !== creep.room.name) continue;
+                    bodies.push({x: pos.x, y: pos.y, room: pos.roomName});
+                }
+                const tw = [];
+                for (let t = 0; t < towers.length; t++) {
+                    if (towers[t] && towers[t].pos) tw.push({x: towers[t].pos.x, y: towers[t].pos.y, mult: 1});
+                }
+                creep.room._parkStamp = stamp;
+                creep.room._park = require('squadEngine').pullbackPark(bodies, null, tw, [], healTick);
+            }
+            park = creep.room._park;
+        }
+        const underHeal = !!(park && healTick > park.dmg);
+        const noSafe = !!(park && park.noSafe);
         if (misc.intent === 'pullback') {
-            if (totalHits > (misc.healSeen || 0)) {
+            if (!underHeal) {
+                misc.healStall = 0;
+                misc.healSeen = totalHits;
+            } else if (totalHits > (misc.healSeen || 0)) {
                 misc.healSeen = totalHits;
                 misc.healStall = 0;
             } else misc.healStall = (misc.healStall || 0) + 1;
@@ -5987,7 +6014,7 @@ class RoleLongbowSquad {
             misc.healStall = 0;
             misc.healSeen = totalHits;
         }
-        const healStall = misc.intent === 'pullback' && misc.healStall >= 8;
+        const healStall = misc.intent === 'pullback' && underHeal && misc.healStall >= 8;
         if (inFire && trend < -0.01) misc.fireFall = (misc.fireFall || 0) + 1;
         else misc.fireFall = 0;
         if (inDestNow && inFire && lowest < 1) misc.hurtFire = (misc.hurtFire || 0) + 1;
@@ -6047,6 +6074,8 @@ class RoleLongbowSquad {
             healed: healed,
             healed95: healed95,
             healStall: healStall,
+            underHeal: underHeal,
+            noSafe: noSafe,
             canTank: canTank,
             pulled: pulled,
             holding: holding,

@@ -1662,25 +1662,75 @@ function testInRoomPullback() {
     const exitDir = boxed.intents.A0 && boxed.intents.A0.dir;
     assert(boxed.goal && boxed.goal.y >= 45, 'with no safe tile the squad aims at the exit, ' + JSON.stringify(boxed.goal));
     assert(exitDir === 4 || exitDir === 5 || exitDir === 6, 'with no safe tile the squad steps out, dir ' + exitDir);
+    const under = engine.plan({
+        members: members, time: 6,
+        sq: {phase: 'retreat', since: 1, shape: 'pack', why: 'pullback'},
+        committed: true, intent: 'pullback',
+        dest: 'W0N2', goalRoom: 'W0N2',
+        costAt: engine.openCost(null), facing: 0,
+        pullback: {towers: [{x: 40, y: 25}], threats: [], heal: 200},
+    });
+    const underDir = under.intents.A0 && under.intents.A0.dir;
+    assert(under.sq && under.sq.park && under.sq.park.hold === 1 && under.sq.park.dps < under.sq.park.heal,
+        'a tile already under heal holds, ' + JSON.stringify(under.sq && under.sq.park));
+    assert(!underDir, 'holding under heal does not step toward the exit, dir ' + underDir);
+    const walking = engine.plan({
+        members: members, time: 7,
+        sq: {phase: 'retreat', since: 1, shape: 'pack', why: 'pullback'},
+        committed: true, intent: 'pullback',
+        dest: 'W0N2', goalRoom: 'W0N2',
+        costAt: engine.openCost(null), facing: 0,
+        pullback: {towers: [{x: 30, y: 25}], threats: [], heal: 200},
+    });
+    const walkDir = walking.intents.A0 && walking.intents.A0.dir;
+    assert(walking.goal && walking.goal.x < 20 && walking.goal.x > 5,
+        'the pullback stops at the first tile under heal, ' + JSON.stringify(walking.goal));
+    assert(walkDir === 7 || walkDir === 8 || walkDir === 6,
+        'the square steps away while the next tile is still hot, dir ' + walkDir);
+    const partial = {
+        A0: {dir: 5}, A1: {dir: 5}, A2: {dir: 5}, A3: {dir: 0},
+    };
+    const split = [
+        {name: 'A0', x: 24, y: 49, room: 'W0N2'},
+        {name: 'A1', x: 25, y: 49, room: 'W0N2'},
+        {name: 'A2', x: 24, y: 48, room: 'W0N2'},
+        {name: 'A3', x: 25, y: 47, room: 'W0N2'},
+    ];
+    engine.guardCombatExit(partial, split, 'W0N2', 'W0N1');
+    assert(partial.A0.reason === 'together' && partial.A1.reason === 'together',
+        'a retreat that parks two on the exit is pulled inland, ' + JSON.stringify(partial));
+    const bounced = {
+        A0: {dir: 5}, A1: {dir: 5},
+        A2: {dir: 1}, A3: {dir: 1},
+    };
+    const across = [
+        {name: 'A0', x: 24, y: 49, room: 'W0N2'},
+        {name: 'A1', x: 25, y: 49, room: 'W0N2'},
+        {name: 'A2', x: 24, y: 0, room: 'W0N1'},
+        {name: 'A3', x: 25, y: 0, room: 'W0N1'},
+    ];
+    engine.guardCombatExit(bounced, across, 'W0N2', 'W0N1');
+    assert(bounced.A2.reason === 'latch' && bounced.A2.dir === 5,
+        'bodies already home do not step back into the fight, ' + JSON.stringify(bounced));
 
     assert(engine.chooseIntent({hurt: true, inDest: true, kite: true}) === 'pullback', 'tower focus with a step out is pullback');
     assert(engine.chooseIntent({hurt: true, inDest: true, kite: false}) === 'retreat', 'damage outside tower focus is a home retreat');
     assert(engine.chooseIntent({
         intent: 'pullback', retreating: true, hurt: true, kite: false, pinned: false, recovered: false,
     }) === 'pullback', 'incoming cannot turn a pullback into a retreat');
-    assert(engine.chooseIntent({intent: 'pullback', healed95: true, outOfRange: true, pulled: true, recentDamage: false, age: 8}) === '',
-        '95% and quiet re-engages');
+    assert(engine.chooseIntent({intent: 'pullback', healed95: true, underHeal: true, outOfRange: true, pulled: true, recentDamage: false, age: 8}) === '',
+        '95% and quiet on a tile under heal re-engages');
     assert(engine.chooseIntent({inDest: true, damageOverHeal: true}) === 'pullback',
         'damage above heal leaves engage for pullback');
     assert(engine.chooseIntent({intent: 'pullback', healed: true, canTank: true, pulled: false}) === 'pullback',
         'pullback keeps its step until the square has moved away');
     assert(engine.chooseIntent({intent: 'pullback', healed: false, canTank: false, pulled: true}) === 'pullback',
         'a pullback holds while the squad is still healing');
-    assert(engine.chooseIntent({intent: 'pullback', healed95: true, pulled: true, outOfRange: true, age: 8}) === '',
+    assert(engine.chooseIntent({intent: 'pullback', healed95: true, underHeal: true, pulled: true, outOfRange: true, age: 8}) === '',
         'out of tower range and at 95% re-engages');
     assert(engine.chooseIntent({intent: 'pullback', canTank: true, pulled: true, healed: false, outOfRange: true, healCoversFight: false}) === 'pullback',
         'tanking the quiet tile does not re-engage at low HP');
-    assert(engine.chooseIntent({intent: 'pullback', healed95: true, pulled: true, holdEngage: true, inDest: true, damageOverHeal: true, age: 8}) === '',
+    assert(engine.chooseIntent({intent: 'pullback', healed95: true, underHeal: true, pulled: true, holdEngage: true, inDest: true, damageOverHeal: true, age: 8}) === '',
         'a cleared pullback does not re-enter on the same facts');
     assert(engine.chooseIntent({holdEngage: true, inDest: true, damageOverHeal: true}) === '',
         're-engage wins over a fresh damage check');
@@ -1692,7 +1742,7 @@ function testInRoomPullback() {
         'the home-door band still retreats');
     assert(engine.chooseIntent({intent: 'pullback', inDest: true, holdTimeout: true, healed: false, canTank: false, pulled: false}) === 'pullback',
         'a quiet hold keeps pulling back until heal covers or they are out of range');
-    assert(engine.chooseIntent({intent: 'pullback', inDest: true, holding: true, healed95: true, outOfRange: true, age: 8}) === '',
+    assert(engine.chooseIntent({intent: 'pullback', inDest: true, holding: true, healed95: true, underHeal: true, outOfRange: true, age: 8}) === '',
         '95% out of range re-engages');
     assert(engine.chooseIntent({intent: 'pullback', inDest: true, pulled: true, healCoversFight: true, healed95: false, recentDamage: false, age: 8}) === 'pullback',
         'covering the quiet tile does not re-engage below 95%');
@@ -1701,14 +1751,20 @@ function testInRoomPullback() {
         healCovers: true, healCoversFight: false, recentDamage: false, age: 8,
     }) === 'pullback', '20% HP out of range does not re-engage');
     assert(engine.chooseIntent({
-        intent: 'pullback', inDest: true, outOfRange: true, healed95: true, recentDamage: true, age: 8,
+        intent: 'pullback', inDest: true, outOfRange: true, healed95: true, underHeal: true, recentDamage: true, age: 8,
     }) === 'pullback', 'a hit in the last two ticks blocks re-engage');
     assert(engine.chooseIntent({
         intent: 'pullback', prev: 'pullback', age: 6, inDest: true, outOfRange: true, healed: false, healCoversFight: true,
     }) === 'pullback', '20% HP stays in pullback past the dwell');
     assert(engine.chooseIntent({
-        intent: 'pullback', prev: 'pullback', age: 8, inDest: true, healStall: true,
-    }) === 'retreat', 'heal that cannot progress retreats home');
+        intent: 'pullback', prev: 'pullback', age: 8, inDest: true, healStall: true, underHeal: false,
+    }) === 'pullback', 'hits that do not rise while still out-damaged are not a stall');
+    assert(engine.chooseIntent({
+        intent: 'pullback', prev: 'pullback', age: 8, inDest: true, healStall: true, underHeal: true,
+    }) === 'retreat', 'a hold under heal that cannot progress retreats home');
+    assert(engine.chooseIntent({
+        intent: 'pullback', prev: 'pullback', age: 1, inDest: true, noSafe: true,
+    }) === 'retreat', 'no tile under heal is retreat-home');
     const closeHeal = engine.squadHealAction(
         {name: 'H', x: 10, y: 10, room: 'W0N2'},
         [{name: 'A', x: 10, y: 11, room: 'W0N2', hits: 200, hitsMax: 1000},
@@ -1774,9 +1830,9 @@ function testInRoomPullback() {
     const edgeDir = edgeStay.intents.A0 && edgeStay.intents.A0.dir;
     assert(edgeStay.phase !== 'exit-cross' && edgeDir !== 5,
         'a squad already in its goal room does not cross out, phase ' + edgeStay.phase + ' dir ' + edgeDir);
-    assert(engine.chooseIntent({intent: 'pullback', inDest: true, fallingOut: true, healed: false, age: 1}) === 'retreat',
-        'HP still falling out of range is retreat-home');
-    assert(engine.chooseIntent({intent: 'pullback', inDest: true, doorRetreat: true, outOfRange: true, healed95: true, age: 6}) === '',
+    assert(engine.chooseIntent({intent: 'pullback', inDest: true, fallingOut: true, healed: false, underHeal: false, age: 8}) === 'pullback',
+        'HP falling while still out-damaged keeps stepping away');
+    assert(engine.chooseIntent({intent: 'pullback', inDest: true, doorRetreat: true, outOfRange: true, healed95: true, underHeal: true, age: 6}) === '',
         'the home door does not steal a pullback at 95%');
     assert(engine.chooseIntent({inDest: true, sustained: true, age: 5}) === 'pullback',
         'sustained tower damage while engaging pulls back');
@@ -2530,20 +2586,18 @@ function testRunLayouts() {
         hostileTowersIn: function () { return [{pos: {x: 24, y: 10}}, {pos: {x: 25, y: 10}}]; },
         adjustedThreats: function () { return []; },
     };
-    let toward = false;
-    let froze = 0;
-    const startY = 46;
+    let toward = 0;
+    let leftRoom = false;
     for (let t = 0; t < 10; t++) {
         runTick(parkRole, parked);
         const dir = parked[0]._dir || 0;
-        if (!dir) froze++;
-        if (dir === 1 || dir === 2 || dir === 8) toward = true;
+        if (dir === 1 || dir === 2 || dir === 8) toward++;
+        if (parked.some(function (c) { return c.pos.roomName !== 'W0N2'; })) leftRoom = true;
     }
-    const minY = Math.min(parked[0].pos.y, parked[1].pos.y, parked[2].pos.y, parked[3].pos.y);
-    assert(toward && minY < startY && parked.every(function (c) { return c.pos.roomName === 'W0N2'; }),
-        'a pullback hold on the south edge steps back toward the towers, y ' + minY + ' froze ' + froze + ' ' + parked.map(function (c) {
-            return c.pos.y;
-        }).join(','));
+    assert(!leftRoom && toward === 0,
+        'a pullback on the south edge does not walk back into the towers or leave, toward ' + toward + ' ' + parked.map(function (c) {
+            return c.pos.roomName + ':' + c.pos.y;
+        }).join(' '));
 
     // Retreat-path seed 8: already inside, on the south exit row, sliding west.
     // Enter must not be the phase, and the goal is the door, not x=1.

@@ -1323,6 +1323,166 @@ function towerShot(dist) {
     return 600 - (450 * (dist - 5)) / 15;
 }
 
+// Max tower shot on a 2×2. Towers focus one body, so the hot tile is the cost.
+function footprintHot(ax, ay, towers, threats) {
+    const towerList = towers || [];
+    const threatList = threats || [];
+    const tiles = [[0, 0], [1, 0], [0, 1], [1, 1]];
+    let hot = 0;
+    for (let t = 0; t < tiles.length; t++) {
+        const x = ax + tiles[t][0];
+        const y = ay + tiles[t][1];
+        let dmg = 0;
+        for (let i = 0; i < towerList.length; i++) {
+            const tower = towerList[i];
+            const mult = tower.mult > 0 ? tower.mult : 1;
+            dmg += towerShot(chebyshev(x, y, tower.x, tower.y)) * mult;
+        }
+        for (let i = 0; i < threatList.length; i++) {
+            const reach = threatList[i].range > 0 ? threatList[i].range : 3;
+            if (chebyshev(x, y, threatList[i].x, threatList[i].y) <= reach) dmg += 600;
+        }
+        if (dmg > hot) hot = dmg;
+    }
+    return hot;
+}
+
+// Nearest 2×2 whose predicted damage is under the squad heal, stepping away
+// from the towers. The current tile wins when it is already under heal.
+// noSafe means every in-room tile is still over heal.
+function pullbackPark(members, costAt, towers, threats, heal) {
+    const list = members || [];
+    const budget = heal > 0 ? heal : 0;
+    if (!isSquare(list)) {
+        let hot = 0;
+        for (let i = 0; i < list.length; i++) {
+            const m = list[i];
+            if (!m) continue;
+            const dmg = footprintHot(m.x, m.y, towers, threats);
+            if (dmg > hot) hot = dmg;
+        }
+        return {x: 0, y: 0, dmg: hot, next: hot, dir: 0, hold: false, noSafe: false};
+    }
+    const min = squareMin(list);
+    const here = footprintHot(min.x, min.y, towers, threats);
+    if (!(budget > 0)) {
+        return {x: min.x, y: min.y, dmg: here, next: here, dir: 0, hold: false, noSafe: false};
+    }
+    if (here < budget) {
+        return {x: min.x, y: min.y, dmg: here, next: here, dir: 0, hold: true, noSafe: false};
+    }
+    let fx = 0;
+    let fy = 0;
+    let fn = 0;
+    const focus = (towers && towers.length) ? towers : (threats || []);
+    for (let i = 0; i < focus.length; i++) {
+        fx += focus[i].x;
+        fy += focus[i].y;
+        fn++;
+    }
+    const cx = fn ? fx / fn : min.x;
+    const cy = fn ? fy / fn : min.y;
+    const awayNow = chebyshev(min.x, min.y, cx, cy);
+    let best = null;
+    for (let y = 2; y <= 46; y++) {
+        for (let x = 2; x <= 46; x++) {
+            if (!slotsOpen(x, y, costAt)) continue;
+            const hot = footprintHot(x, y, towers, threats);
+            if (!(hot < budget)) continue;
+            const away = chebyshev(x, y, cx, cy);
+            if (away < awayNow && hot >= here) continue;
+            const dist = chebyshev(x, y, min.x, min.y);
+            if (!best || dist < best.dist || (dist === best.dist && hot < best.dmg)) {
+                best = {x: x, y: y, dmg: hot, dist: dist};
+            }
+        }
+    }
+    if (!best) return {x: min.x, y: min.y, dmg: here, next: here, dir: 0, hold: false, noSafe: true};
+    const dx = best.x === min.x ? 0 : (best.x > min.x ? 1 : -1);
+    const dy = best.y === min.y ? 0 : (best.y > min.y ? 1 : -1);
+    const options = Math.abs(best.x - min.x) >= Math.abs(best.y - min.y)
+        ? [dirFromDelta(dx, 0), dirFromDelta(dx, dy), dirFromDelta(0, dy)]
+        : [dirFromDelta(0, dy), dirFromDelta(dx, dy), dirFromDelta(dx, 0)];
+    let dir = 0;
+    for (let i = 0; i < options.length; i++) {
+        const d = options[i];
+        if (!d) continue;
+        const nx = min.x + DX[d];
+        const ny = min.y + DY[d];
+        if (nx < 2 || ny < 2 || nx > 46 || ny > 46) continue;
+        if (!slotsOpen(nx, ny, costAt)) continue;
+        dir = d;
+        break;
+    }
+    const nx = dir ? min.x + DX[dir] : min.x;
+    const ny = dir ? min.y + DY[dir] : min.y;
+    return {
+        x: best.x, y: best.y, dmg: here, next: footprintHot(nx, ny, towers, threats),
+        dir: dir, hold: false, noSafe: false,
+    };
+}
+
+// A partial step onto the combat-room exit bounces. All four are still in
+// the room and all four take that step, or nobody is parked on the tile.
+// Bodies already in the safe room do not step back.
+function guardCombatExit(intents, members, combatRoom, safeRoom) {
+    if (!combatRoom || !members || members.length !== 4) return;
+    const onto = [];
+    let inCombat = 0;
+    let inSafe = 0;
+    for (let i = 0; i < members.length; i++) {
+        const m = members[i];
+        if (!m) continue;
+        if (m.room === combatRoom) {
+            inCombat++;
+            const step = intents[m.name];
+            const dir = step && step.dir;
+            const nx = dir ? m.x + DX[dir] : m.x;
+            const ny = dir ? m.y + DY[dir] : m.y;
+            const onRow = m.x === 0 || m.y === 0 || m.x === 49 || m.y === 49;
+            const landRow = nx === 0 || ny === 0 || nx === 49 || ny === 49;
+            const touch = (dir && (edgeExitStep(m.x, m.y, dir) || landRow)) || onRow;
+            if (touch) onto.push(m);
+        } else if (safeRoom && m.room === safeRoom) inSafe++;
+    }
+    if (inSafe > 0 && safeRoom) {
+        const back = exitToward(safeRoom, combatRoom);
+        for (let i = 0; i < members.length; i++) {
+            const m = members[i];
+            if (!m || m.room !== safeRoom || !back) continue;
+            const step = intents[m.name];
+            const dir = step && step.dir || 0;
+            if (dir !== back.dir) continue;
+            if (!edgeExitStep(m.x, m.y, dir) && !onEdge(m.x, m.y)) continue;
+            const inland = oppositeDir(back.dir) || inlandDir(m.x, m.y);
+            intents[m.name] = inland
+                ? {dir: inland, source: 'pack', action: 'inland', reason: 'latch'}
+                : {dir: 0, source: 'hold', action: 'hold', reason: 'latch'};
+        }
+        return;
+    }
+    if (inCombat !== 4 || !onto.length || onto.length === 4) return;
+    let shared = -1;
+    let same = true;
+    for (let i = 0; i < members.length; i++) {
+        const m = members[i];
+        if (!m || m.room !== combatRoom) continue;
+        const step = intents[m.name];
+        const dir = step && step.dir || 0;
+        if (shared < 0) shared = dir;
+        else if (dir !== shared) same = false;
+    }
+    // One direction for the whole square is the exit roll. A partial park is not.
+    if (same && shared > 0) return;
+    for (let i = 0; i < onto.length; i++) {
+        const m = onto[i];
+        const back = inlandDir(m.x, m.y);
+        intents[m.name] = back
+            ? {dir: back, source: 'pack', action: 'inland', reason: 'together'}
+            : {dir: 0, source: 'hold', action: 'hold', reason: 'together'};
+    }
+}
+
 // Quietest 2×2 that does not touch the exit ring. A tile inside tower range
 // is fine when it is the lowest damage. Null only when the room has no park.
 function safeAnchor(members, costAt, towers, threats) {
@@ -3355,9 +3515,11 @@ function plan(input) {
     // pullback. A retreat whose goal is the staging room still takes the exit.
     // intent retreat never parks, even if a pullback object was also passed.
     const pulling = o.intent !== 'retreat' && (o.intent === 'pullback' || o.pullback);
+    let park = null;
     if (pulling && !split && goalRoom === here) {
         const pull = o.pullback || {};
-        const anchor = safeAnchor(members, costAt, pull.towers, pull.threats);
+        park = pull.heal > 0 ? pullbackPark(members, costAt, pull.towers, pull.threats, pull.heal) : null;
+        const anchor = park && !park.noSafe ? park : (park ? null : safeAnchor(members, costAt, pull.towers, pull.threats));
         if (anchor) {
             goalRoom = here;
             hop = null;
@@ -3943,6 +4105,12 @@ function plan(input) {
         stepDir: dropStep ? undefined
             : (isSquare(members) ? squareStepDir(intents, members) : (!split ? sq.stepDir : undefined)),
         look: lookKey(intents, members),
+        park: park ? {
+            dps: Math.round(park.dmg),
+            next: Math.round(park.next),
+            heal: Math.round(o.pullback && o.pullback.heal || 0),
+            hold: park.hold ? 1 : 0,
+        } : undefined,
     };
     if (choke) nextSq.why = 'choke';
     return {
@@ -4303,7 +4471,17 @@ function run(role) {
     }
     const explicitPull = intent === 'pullback' && inDest;
     const legacyPull = !intent && !!(misc.pullback) && inDest && !misc.siegeLeave && !mem.retreating;
-    const pullback = (explicitPull || legacyPull) ? {towers: towers, threats: threats, critical: critical} : null;
+    let healOut = 0;
+    if (explicitPull || legacyPull) {
+        for (let i = 0; i < members.length; i++) {
+            const body = members[i].creep && members[i].creep.body;
+            if (!body || typeof abilityPower !== 'function') continue;
+            healOut += abilityPower(body).heal || 0;
+        }
+    }
+    const pullback = (explicitPull || legacyPull)
+        ? {towers: towers, threats: threats, critical: critical, heal: healOut}
+        : null;
     const plain = members.map(function (m) {
         return {
             name: m.name, id: m.id, x: m.x, y: m.y, room: m.room, leader: m.leader,
@@ -4380,69 +4558,8 @@ function run(role) {
             pullback: null,
         });
     }
-    // Retreat with reason pullback is the same pullback. A hold whose hits
-    // are not changing hands back to engage and steps toward the towers.
-    // The phase no longer gets to sit on the south edge with intent=pullback.
-    if (order === 'pullback' && inDest) {
-        let hitsNow = 0;
-        let anyMove = false;
-        let anyExit = false;
-        for (let i = 0; i < members.length; i++) {
-            const body = members[i].creep;
-            hitsNow += body && body.hits || 0;
-            const step = decided.intents[members[i].name];
-            const dir = step && step.dir;
-            if (!dir) continue;
-            anyMove = true;
-            const lx = members[i].x + DX[dir];
-            const ly = members[i].y + DY[dir];
-            // One body stepping onto the exit ring holds the whole square.
-            if (edgeExitStep(members[i].x, members[i].y, dir) || lx <= 1 || ly <= 1 || lx >= 48 || ly >= 48) anyExit = true;
-        }
-        const holding = !anyMove || anyExit;
-        const sameHits = misc.pullHits === hitsNow;
-        misc.pullHits = hitsNow;
-        misc.pullStill = holding && sameHits ? (misc.pullStill || 0) + 1 : 0;
-        if (holding && misc.pullStill >= PULL_HOLD_TICKS && towers.length) {
-            let tx = 0;
-            let ty = 0;
-            for (let i = 0; i < towers.length; i++) {
-                tx += towers[i].x;
-                ty += towers[i].y;
-            }
-            intent = '';
-            order = '';
-            retreating = false;
-            reengaging = true;
-            mem.retreating = undefined;
-            if (!mem.misc) mem.misc = {};
-            mem.misc.intent = undefined;
-            mem.misc.pullback = undefined;
-            mem.misc.reengageUntil = now + 8;
-            mem.misc.pullStill = 0;
-            goal = {x: Math.round(tx / towers.length), y: Math.round(ty / towers.length), range: 3};
-            goalRoom = dest;
-            decided = plan({
-                members: plain,
-                time: now,
-                sq: mem.sq || {},
-                committed: committed,
-                retreating: false,
-                latch: false,
-                dest: dest,
-                goalRoom: dest,
-                safeRoom: '',
-                goal: goal,
-                costAt: costAt,
-                costAtFar: costAtFar,
-                costAtFrom: costAtFrom,
-                facing: mem.squadOrientation || 0,
-                choke: false,
-                intent: '',
-                pullback: null,
-            });
-        }
-    }
+    // The role owns the return. A hold whose hits are flat stays in pullback
+    // until 95% and two quiet ticks, or until the heal stall says retreat.
 
     if (decided.changed) {
         dbg('squad', {
@@ -4639,28 +4756,19 @@ function run(role) {
             dbg('leader', line);
         }
     }
-    // One creep on the combat-room exit bounces across the edge. All four
-    // cross that tick, or nobody steps onto the tile.
-    if (dest && order !== 'retreat' && !retreating && members.length === 4) {
-        const onto = [];
-        for (let i = 0; i < members.length; i++) {
-            const m = members[i];
-            const step = m && decided.intents[m.name];
-            const dir = step && step.dir;
-            if (!m || m.room !== dest || !dir) continue;
-            const nx = m.x + DX[dir];
-            const ny = m.y + DY[dir];
-            if (edgeExitStep(m.x, m.y, dir) || onEdge(nx, ny)) onto.push(m);
-        }
-        if (onto.length > 0 && onto.length < 4) {
-            for (let i = 0; i < onto.length; i++) {
-                const m = onto[i];
-                const back = inlandDir(m.x, m.y);
-                decided.intents[m.name] = back
-                    ? {dir: back, source: 'pack', action: 'inland', reason: 'together'}
-                    : {dir: 0, source: 'hold', action: 'hold', reason: 'together'};
-            }
-        }
+    // Retreat-home uses the same exit rule as an in-room step. A body already
+    // in the safe room does not walk back onto the combat exit.
+    const safeRoom = misc.stagingRoom || colony;
+    guardCombatExit(decided.intents, plain, dest, safeRoom);
+    if (order === 'pullback' && decided.sq && decided.sq.park) {
+        const step = decided.intents[creep.name];
+        dbg('pullback', {
+            dps: decided.sq.park.dps,
+            next: decided.sq.park.next,
+            heal: decided.sq.park.heal,
+            dir: step && step.dir || 0,
+            hold: decided.sq.park.hold || 0,
+        });
     }
     const names = Object.keys(decided.intents);
     names.sort(function (a, b) {
@@ -4784,10 +4892,13 @@ function squadHealOutput(healer, members) {
 function pullbackEnd(state) {
     const s = state || {};
     if (s.intent !== 'pullback' && !s.pullCycle && s.prev !== 'pullback') return '';
-    if (s.lethal || s.fallingOut || s.healStall) return 'retreat';
+    // No in-room tile is under heal, or the hold tile is under heal and hits
+    // still are not rising. Being out-damaged while still in tower range is
+    // not a stall: that is another step away.
+    if (s.lethal || s.noSafe) return 'retreat';
+    if (s.healStall && s.underHeal) return 'retreat';
     if (s.recentDamage) return 'pullback';
-    // 95% and quiet. Covering the quiet tile's DPS is not a return.
-    if (s.healed95) return 'engage';
+    if (s.healed95 && s.underHeal) return 'engage';
     return 'pullback';
 }
 
@@ -4799,7 +4910,7 @@ function choosePhase(state) {
     ));
     let want = s.inDest ? 'engage' : 'enter';
     if (s.intent === 'pullback') want = end === 'retreat' || end === 'engage' ? end : 'pullback';
-    else if (s.pullCycle && !s.lethal && !s.fallingOut) {
+    else if (s.pullCycle && !s.lethal) {
         // The edge is not a home retreat after a pullback. Death is.
         if (pulling && !(s.holdEngage && !s.critical)) want = 'pullback';
         else want = 'engage';
@@ -4809,13 +4920,13 @@ function choosePhase(state) {
         || ((s.intent === 'retreat' || (s.retreating && s.intent !== 'pullback')) && s.latch !== false && !s.pullCycle));
     if (s.intent !== 'pullback' && home) want = 'retreat';
     if (s.lethal && s.intent !== 'pullback') want = 'retreat';
-    if (s.intent === 'pullback' && (s.lethal || s.fallingOut)) want = 'retreat';
+    if (s.intent === 'pullback' && s.lethal) want = 'retreat';
     if (s.siegeLeave && !s.inDest) want = 'retreat';
     if (s.inDest && want === 'enter') want = 'engage';
     // Enter does not linger after the cross. Death and a failed heal skip the dwell.
     const age = s.age == null ? PHASE_DWELL : s.age;
     const lingered = s.prev === 'enter' && s.inDest ? '' : s.prev;
-    const emergency = s.lethal || s.fallingOut;
+    const emergency = s.lethal || s.noSafe;
     if (!emergency && lingered && lingered !== want && age < PHASE_DWELL) return lingered;
     return want;
 }
@@ -4859,6 +4970,8 @@ module.exports = {
     plan: plan,
     fatigueAfterStep: fatigueAfterStep,
     chooseIntent: chooseIntent,
+    pullbackPark: pullbackPark,
+    guardCombatExit: guardCombatExit,
     intentDisagrees: intentDisagrees,
     openCost: openCost,
     defenseIntents: defenseIntents,
