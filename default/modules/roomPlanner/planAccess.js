@@ -570,11 +570,23 @@ function reservePaths(terrain, hub, obstacles, spec) {
         if (!(placed.first && placed.first[g])) failed.push(groups[g].id);
     }
     const reserved = new Set();
-    if (!failed.length) {
+    for (let g = 0; g < groups.length; g++) {
+        const tile = placed.first && placed.first[g];
+        if (!tile) continue;
+        reserveChain(reserved, placed.parent, blocked, tile.key);
+    }
+    // A stamp that blocks one target used to throw away every reservation,
+    // so towers and extensions were then built on the exit path (W3N5).
+    if (failed.length) {
+        const missed = [];
         for (let g = 0; g < groups.length; g++) {
-            const tile = placed.first[g];
+            if (!(placed.first && placed.first[g])) missed.push(groups[g]);
+        }
+        const open = floodMeta(hubSeeds(hub), wallKeys(terrain, spec), missed);
+        for (let g = 0; g < missed.length; g++) {
+            const tile = open.first && open.first[g];
             if (!tile) continue;
-            reserveChain(reserved, placed.parent, blocked, tile.key);
+            reserveChain(reserved, open.parent, wallKeys(terrain, spec), tile.key);
         }
     }
     return {ok: failed.length === 0, failed, reserved, groups};

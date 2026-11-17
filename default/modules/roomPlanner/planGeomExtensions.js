@@ -844,6 +844,7 @@ function extensionTilesForBunker(room) {
     for (let i = 0; i < preferred.length; i++) {
         const t = preferred[i];
         if (t.x < 2 || t.x > 47 || t.y < 2 || t.y > 47) continue;
+        if (extensionRoadAvoid(room).has(t.x + ',' + t.y)) continue;
         const pos = new RoomPosition(t.x, t.y, room.name);
         if (classifyExtensionTile(room, pos, excluded) !== 'ok') continue;
         legal.push(t);
@@ -865,7 +866,14 @@ function extensionTilesForBunker(room) {
  */
 /** Bring a short stamp up to 60 from any other buildable tile (plain or swamp). */
 function topUpExtensionTiles(room, tiles) {
-    const have = tiles || [];
+    const roads = extensionRoadAvoid(room);
+    const have = [];
+    const src = tiles || [];
+    for (let i = 0; i < src.length; i++) {
+        const t = src[i];
+        if (!t || roads.has(t.x + ',' + t.y)) continue;
+        have.push(t);
+    }
     if (!room || have.length >= DYNAMIC_EXTENSION_TARGET) return have;
     const hub = resolveHubXY(room);
     if (!hub) return have;
@@ -874,29 +882,97 @@ function topUpExtensionTiles(room, tiles) {
     return planAccess.takeTiles(have, extras, null, DYNAMIC_EXTENSION_TARGET);
 }
 
+function roadKeyToTile(key) {
+    const splitAt = key.indexOf('x');
+    if (splitAt < 0) return null;
+    return key.slice(0, splitAt) + ',' + key.slice(splitAt + 1);
+}
+
 /**
- * Road tiles already chosen for this hub. Backfill must not reuse them
- * (gen-controller-against-wall overlapped at 36,24 and 36,25).
- * Keyed as "x,y". Empty while the road search itself is on the stack.
+ * Road tiles extensions must not occupy. Layout roads, plus the desired set
+ * once the road plan exists. Does not call PathFinder — that call from
+ * backfill was a second cold road+min-cut plan on tick 1.
+ * Keyed as "x,y".
  */
 function extensionRoadAvoid(room) {
     if (!room || room._planningRoads) return new Set();
     if (room._extRoadAvoidTick === Game.time && room._extRoadAvoid) return room._extRoadAvoid;
     const keys = new Set();
+    const addSet = (set) => {
+        if (!set || !set.forEach) return;
+        set.forEach(function (key) {
+            const tile = roadKeyToTile(key);
+            if (tile) keys.add(tile);
+        });
+    };
     try {
-        const desired = require('planGeomRoads').getDesiredRoadTiles(room);
-        if (desired && desired.forEach) {
-            desired.forEach(function (key) {
-                const splitAt = key.indexOf('x');
-                if (splitAt < 0) return;
-                keys.add(key.slice(0, splitAt) + ',' + key.slice(splitAt + 1));
-            });
+        addSet(require('planGeomRoads').getLayoutRoadTiles(room));
+    } catch (e) { /* layout optional */
+    }
+    addSet(room._roadDesiredPeek);
+    try {
+        const packed = room.memory && room.memory.plan && room.memory.plan.layers
+            && room.memory.plan.layers.roads && room.memory.plan.layers.roads.packed;
+        if (packed && packed.length) {
+            for (let i = 0; i < packed.length; i++) {
+                const n = packed[i];
+                keys.add((n % 50) + ',' + Math.floor(n / 50));
+            }
         }
-    } catch (e) { /* roads optional */
+    } catch (e) { /* plan optional */
     }
     room._extRoadAvoid = keys;
     room._extRoadAvoidTick = Game.time;
     return keys;
+}
+
+/**
+ * The road plan owns these tiles, including the widened shoulder. Drop any
+ * extension that landed on one and fill the deficit from other open tiles.
+ */
+function dropExtensionsOnRoadTiles(room, desired) {
+    if (!room || !desired || !desired.size) return;
+    room._roadDesiredPeek = desired;
+    room._extRoadAvoidTick = -1;
+    const onRoad = (x, y) => desired.has(x + 'x' + y);
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        const site = sites[i];
+        if (!site || site.structureType !== STRUCTURE_EXTENSION || !site.pos) continue;
+        if (!onRoad(site.pos.x, site.pos.y)) continue;
+        try { site.remove(); } catch (e) { /* ignore */ }
+    }
+    const structs = room.structures || [];
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (!s || s.structureType !== STRUCTURE_EXTENSION || !s.pos) continue;
+        if (!onRoad(s.pos.x, s.pos.y)) continue;
+        try { s.destroy(); } catch (e) { /* ignore */ }
+    }
+    room._bunkerExtTilesTick = -1;
+    let plan = null;
+    try {
+        plan = require('planDoc').getPlan(room);
+    } catch (e) {
+        plan = room.memory && room.memory.plan;
+    }
+    const layer = plan && plan.layers && plan.layers.extensions;
+    if (!layer || !layer.packed || !layer.packed.length) return;
+    const keep = [];
+    for (let i = 0; i < layer.packed.length; i++) {
+        const n = layer.packed[i];
+        const x = n % 50;
+        const y = Math.floor(n / 50);
+        if (!onRoad(x, y)) keep.push({x, y});
+    }
+    const hub = resolveHubXY(room);
+    let tiles = keep;
+    if (hub && keep.length < DYNAMIC_EXTENSION_TARGET) {
+        const parity = roomLayoutMode(room) === 'dynamic';
+        const extras = walkableFillTiles(room, hub, buildLayoutExcluded(room), parity);
+        tiles = planAccess.takeTiles(keep, extras, null, DYNAMIC_EXTENSION_TARGET);
+    }
+    layer.packed = tiles.map(p => p.x + p.y * 50);
 }
 
 function walkableFillTiles(room, hub, excluded, parity) {
@@ -2034,6 +2110,7 @@ module.exports = {
     roomAccessSpec,
     reservedAccessKeys,
     extensionTilesForBunker,
+    dropExtensionsOnRoadTiles,
     topUpExtensionTiles,
     buildLayoutExcluded,
     getExtensionClearanceViolation,

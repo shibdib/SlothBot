@@ -606,62 +606,9 @@ function perimeterCacheValid(room, layout) {
     return room.memory.perimeterSeedFp === protectSeedFingerprint(room, layout);
 }
 
-function labSeedKeySet(room) {
-    const keys = new Set();
-    const lab = resolveLabHubXY(room);
-    if (!lab || !labTemplate) return keys;
-    for (let i = 0; i < labTemplate.length; i++) {
-        keys.add(xyKey(lab.x + labTemplate[i].x, lab.y + labTemplate[i].y));
-    }
-    return keys;
-}
-
-/**
- * Labs past the hub cut are still outside the seal. A one-tile rampart ring
- * around that cluster closes them without growing the room-wide min-cut.
- */
-function sealLabsOutsideCut(room, spots, interior, terrain) {
-    const out = spots || [];
-    const labs = labSeedKeySet(room);
-    if (!labs.size) return out;
-    let outside = false;
-    labs.forEach(function (key) {
-        if (!interior || !interior.has(key)) outside = true;
-    });
-    if (!outside) return out;
-    const seen = new Set();
-    for (let i = 0; i < out.length; i++) seen.add(xyKey(out[i].x, out[i].y));
-    let reserved = null;
-    try {
-        reserved = require('planGeomExtensions').reservedAccessKeys(room);
-    } catch (e) { /* access optional */
-    }
-    labs.forEach(function (key) {
-        const comma = key.indexOf(',');
-        const x = Number(key.slice(0, comma));
-        const y = Number(key.slice(comma + 1));
-        if (interior) interior.add(key);
-        for (let dy = -1; dy <= 1; dy++) {
-            for (let dx = -1; dx <= 1; dx++) {
-                if (!dx && !dy) continue;
-                const nx = x + dx;
-                const ny = y + dy;
-                const nk = xyKey(nx, ny);
-                if (labs.has(nk) || seen.has(nk)) continue;
-                if (nx < 3 || nx > 46 || ny < 3 || ny > 46) continue;
-                if (isTerrainWall(terrain, nx, ny)) continue;
-                if (reserved && reserved.has(nk)) continue;
-                seen.add(nk);
-                out.push({x: nx, y: ny});
-            }
-        }
-    });
-    return out;
-}
-
 function filterValidSeeds(room, seeds, flood) {
-    // Labs outside this cap get a local ring in sealLabsOutsideCut. Pulling
-    // them into the room-wide min-cut redrew the seal across exits.
+    // Labs past the hub distance cap stay outside the seal. A second ring
+    // around them grew gen-controller-corner from 62 ramparts to 276.
     return filterSeedsWithFlood(room.hub, seeds, flood);
 }
 
@@ -1137,7 +1084,6 @@ function computeFloodfillPerimeter(room, layout) {
         algorithm = fb.algorithm;
     }
 
-    spots = sealLabsOutsideCut(room, spots, interior, terrain);
     const walkway = computeWalkwayTiles(interior, spots, terrain);
     return {
         spots,

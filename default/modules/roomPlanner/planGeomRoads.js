@@ -1381,6 +1381,10 @@ function computeOwnedRoadPlan(room, fingerprint) {
         for (const key of walkway) built.connector.add(key);
     }
     const desired = new Set([...networkSeed, ...built.connector]);
+    try {
+        require('planGeomExtensions').dropExtensionsOnRoadTiles(room, desired);
+    } catch (e) { /* extensions optional */
+    }
     const targets = getRoadTargets(room);
     const origin = getRoadOrigin(room);
     const plan = {
@@ -1402,6 +1406,11 @@ function computeOwnedRoadPlan(room, fingerprint) {
 
 function getRoadPlan(room, options) {
     const force = !!(options && options.force);
+    // One PathFinder + min-cut pass per tick. A second call after extensions
+    // land was the tick-1 cost above baseline (fingerprint changed, full replan).
+    if (!force && room && room._roadPlanTick === Game.time && room._roadPlanFrozen) {
+        return room._roadPlanFrozen;
+    }
     const fingerprint = ownedRoadFingerprint(room);
     const heap = PLAN_CACHE[room.name];
     const needsCleanupReplan = persistedCleanupRev(room) !== OWNED_ROAD_CLEANUP_REV;
@@ -1410,14 +1419,14 @@ function getRoadPlan(room, options) {
         && !shouldRetryFailedPaths(heap.plan)
         && (heap.plan.desired.size > 0 || !(heap.plan.targetCount > 0 && heap.plan.origin));
     if (!force && !needsCleanupReplan && heapUsable) {
-        return refreshRoadPlanMissing(room, heap.plan);
+        return rememberRoadPlan(room, refreshRoadPlanMissing(room, heap.plan));
     }
 
     if (!force && !needsCleanupReplan) {
         const hydrated = hydrateRoadPlanFromDoc(room, fingerprint);
         if (hydrated && !shouldRetryFailedPaths(hydrated)) {
             PLAN_CACHE[room.name] = {fingerprint, plan: hydrated};
-            return hydrated;
+            return rememberRoadPlan(room, hydrated);
         }
     }
 
@@ -1425,6 +1434,15 @@ function getRoadPlan(room, options) {
     const plan = computeOwnedRoadPlan(room, fingerprint);
     PLAN_CACHE[room.name] = {fingerprint, plan};
     persistOwnedRoadPlan(room, plan);
+    return rememberRoadPlan(room, plan);
+}
+
+function rememberRoadPlan(room, plan) {
+    if (room) {
+        room._roadPlanTick = Game.time;
+        room._roadPlanFrozen = plan;
+        if (plan && plan.desired) room._roadDesiredPeek = plan.desired;
+    }
     return plan;
 }
 
