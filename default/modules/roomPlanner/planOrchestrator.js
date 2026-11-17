@@ -898,6 +898,7 @@ function buildRoom() {
                 }
                 room.memory.liveStructSnapshot = structs;
                 room.memory.liveExtSnapshot = exts;
+                room._builtKeep = null;
             }
         }
     } catch (e) { /* road module optional during boot */ }

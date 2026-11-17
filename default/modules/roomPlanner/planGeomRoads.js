@@ -179,8 +179,8 @@ function getHeapEntry(roomName, profile) {
 function collectBlockedRoadKeys(room) {
     const blocked = new Set();
     if (!room) return blocked;
-    // Labs are not part of the haul-road solve. Putting them in this set
-    // recomputes every path and deletes live roads dev keeps.
+    // Labs stay out of the haul matrix. A lab tile is not a road target, and
+    // routing through it redraws the net (W4N8 grew by 30 roads).
     for (const s of room.structures) {
         if (s.structureType === STRUCTURE_LAB) continue;
         if (isBlockingRoadStructureType(s.structureType)) blocked.add(getPosKey(s.pos));
@@ -399,6 +399,7 @@ function searchOnMatrix(from, to, matrix, options) {
         global._plannerStats.search = (global._plannerStats.search || 0) + 1;
         global._plannerStats.ops = (global._plannerStats.ops || 0) + (result.ops || 0);
     }
+    global._lastPf = {ops: result.ops || 0, incomplete: !!result.incomplete, len: result.path ? result.path.length : 0};
     if (typeof global !== 'undefined' && !global._cpuWatchHooks && typeof notePathFinderSearch === 'function') {
         notePathFinderSearch(result, 0);
     }
@@ -1047,6 +1048,12 @@ function buildConnectorTilesInner(room, layout) {
         }
         if (anchor.getRangeTo(target) <= goalRange) continue;
 
+        // A controller walled in by the bunker has no route. Remember that
+        // and don't PathFinder it again on every extension fingerprint bump.
+        const controllerTile = room.controller && room.controller.pos
+            && target.x === room.controller.pos.x && target.y === room.controller.pos.y;
+        if (controllerTile && room._controllerRoadSealed) continue;
+
         pathsAttempted++;
         let path = searchOnMatrix(anchor, target, matrix, {range: goalRange});
         // Harvest ring fully blocked (source-pad extensions): still reach the
@@ -1071,6 +1078,15 @@ function buildConnectorTilesInner(room, layout) {
             path = searchOnMatrix(origin, target, matrix, {range: goalRange});
         }
         if (!path) {
+            // A search that dies well under maxOps has no route: the goal is
+            // walled off. Counting it as a failure recomputes the whole net
+            // every few ticks (gen-controller's controller notch). Blockers
+            // changing is already a new fingerprint, so this does not need a retry.
+            const last = global._lastPf || {};
+            if (last.incomplete && last.ops < 4000) {
+                if (controllerTile) room._controllerRoadSealed = 1;
+                continue;
+            }
             pathFailures++;
             continue;
         }
@@ -1160,17 +1176,18 @@ function ownedRoadFingerprint(room) {
     }
     targetKeys.sort();
     parts.push(targetKeys.join('|'));
-    // Labs must not invalidate the cached haul plan. A recompute here deletes
-    // live roads that dev keeps. The access road is appended beside the labs.
+    // A lab site must not change this hash. The recompute that followed was
+    // a second full solve on top of dev's, and it is what pushed the two
+    // heavy rooms over the CPU gate.
     const labKeys = new Set();
     const builtLabs = room.labs || [];
     for (let i = 0; i < builtLabs.length; i++) {
         const lab = builtLabs[i];
         if (lab && lab.pos) labKeys.add(getPosKey(lab.pos));
     }
-    const sites = room.constructionSites || [];
-    for (let i = 0; i < sites.length; i++) {
-        const site = sites[i];
+    const labSites = room.constructionSites || [];
+    for (let i = 0; i < labSites.length; i++) {
+        const site = labSites[i];
         if (site && site.structureType === STRUCTURE_LAB && site.pos) labKeys.add(getPosKey(site.pos));
     }
     const avoided = [...collectAvoidRoadKeys(room)].filter(function (key) {

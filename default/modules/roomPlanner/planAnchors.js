@@ -1138,11 +1138,19 @@ function isLabStampTileFreeOrReclaimable(room, x, y) {
     return true;
 }
 
-const LAB_SEARCH_CPU = 4;
+// Ops per search tick. A millisecond cap slices the scan at a different pair
+// when the host is loaded, and E12S5 then keeps 59 extensions instead of 60.
+const LAB_SEARCH_OPS = 64;
+let labOpsLeft = 0;
 
-function labSearchOver(started) {
-    if (typeof Game === 'undefined' || !Game.cpu || !Game.cpu.getUsed) return false;
-    return Game.cpu.getUsed() - started > LAB_SEARCH_CPU;
+function labSearchBegin() {
+    labOpsLeft = LAB_SEARCH_OPS;
+}
+
+function labSearchOver() {
+    if (labOpsLeft <= 0) return true;
+    labOpsLeft--;
+    return false;
 }
 const LAB_M_PLACE = 1;
 const LAB_M_WALL = 2;
@@ -3155,10 +3163,9 @@ function recoverLabHubFromLabs(room) {
 }
 
 function labSearchCpuExceeded() {
-    if (typeof Game === 'undefined' || !Game.cpu || !Game.cpu.getUsed) return false;
-    if (plannerShouldStop()) return true;
-    const limit = Game.cpu.limit || 20;
-    return Game.cpu.getUsed() > limit - LAB_HUB_SEARCH_CPU_RESERVE;
+    // The ring search yields after a fixed number of rings. A getUsed() cutoff
+    // made the same room pick a different hub when the shard was busy.
+    return labSearchOver();
 }
 
 function isLabBlockingStructureType(structureType, allowWalls) {
@@ -4269,9 +4276,8 @@ function findLabHub(room) {
     // The haul plan and the seal settle first. Searching from tick 40 paid
     // the lab budget on every heavy road tick in gen-controller-against-wall.
     if (Game.time < 220) return false;
-    const started = (typeof Game !== 'undefined' && Game.cpu && Game.cpu.getUsed)
-        ? Game.cpu.getUsed() : 0;
-    if (started > 30) return false;
+    labSearchBegin();
+    const started = 0;
     room._labScanTick = Game.time;
     reserveCoreCorridor(room);
     const direct = cache && cache.phase === 'direct';
@@ -4911,7 +4917,10 @@ function labTrialStep(room) {
     let worse = false;
     let whyName = 'path';
     if (packedRoads && packedRoads.length) {
-        labPathTiles(room, hub);
+        if (room._labPathKey !== cache.key + ':' + cache.x + ':' + cache.y) {
+            labPathTiles(room, hub);
+            room._labPathKey = cache.key + ':' + cache.x + ':' + cache.y;
+        }
         const api = labCheckerApi();
         if (cache.phase !== 'stamp') {
             cache.access = labAccessPacked(room, hub, cache.tiles);

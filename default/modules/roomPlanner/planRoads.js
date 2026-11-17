@@ -141,6 +141,16 @@ function clearOwnedRoomRoadNetwork(roomOrName) {
  * extensions that landed on an existing road. Network planning already routes
  * around the building; without this the dead road remains underneath.
  */
+function builtKeep(room) {
+    if (room._builtKeep) return room._builtKeep;
+    const mem = room.memory || {};
+    const roads = new Set(mem.liveRoadSnapshot || []);
+    const structs = new Set(mem.liveStructSnapshot || []);
+    const keep = {roads: roads, structs: structs, empty: roads.size === 0 && structs.size === 0};
+    room._builtKeep = keep;
+    return keep;
+}
+
 function liveRoadSnapshot(room) {
     if (!room || !room.memory) return new Set();
     if (!room.memory.liveRoadSnapshot) {
@@ -151,8 +161,9 @@ function liveRoadSnapshot(room) {
             if (road && road.pos) keys.push(road.pos.x + ',' + road.pos.y);
         }
         room.memory.liveRoadSnapshot = keys;
+        room._builtKeep = null;
     }
-    return new Set(room.memory.liveRoadSnapshot);
+    return (room._builtKeep || builtKeep(room)).roads;
 }
 
 /**
@@ -162,16 +173,17 @@ function liveRoadSnapshot(room) {
  */
 function mayRemoveBuilt(room, obj, reason) {
     if (!room || !obj || !obj.pos || !room.memory) return true;
+    const sets = room._builtKeep || builtKeep(room);
+    if (sets.empty) return true;
     const type = obj.structureType || obj.type;
     const key = obj.pos.x + ',' + obj.pos.y;
     const mem = room.memory;
     let keep = false;
-    if (type === STRUCTURE_ROAD && mem.liveRoadSnapshot && mem.liveRoadSnapshot.indexOf(key) !== -1
+    if (type === STRUCTURE_ROAD && sets.roads.has(key)
         && reason !== 'lab-tile' && !labOnTile(room, obj.pos.x, obj.pos.y)) {
         keep = true;
     }
-    if (type !== STRUCTURE_ROAD && mem.liveStructSnapshot
-        && mem.liveStructSnapshot.indexOf(type + '@' + key) !== -1) {
+    if (type !== STRUCTURE_ROAD && sets.structs.has(type + '@' + key)) {
         keep = true;
     }
     if (!room._keptBuiltLog) room._keptBuiltLog = {};
@@ -183,7 +195,7 @@ function mayRemoveBuilt(room, obj, reason) {
         }
         return false;
     }
-    if (type === STRUCTURE_ROAD && mem.liveRoadSnapshot && mem.liveRoadSnapshot.indexOf(key) !== -1
+    if (type === STRUCTURE_ROAD && sets.roads.has(key)
         && !room._keptBuiltLog[id] && typeof log !== 'undefined' && log.a) {
         room._keptBuiltLog[id] = 1;
         log.a(room.name + ' removed built road ' + key + ' (' + reason + ')', 'PLANNER');
@@ -196,26 +208,27 @@ function mayRemoveBuilt(room, obj, reason) {
  * a new lab is standing on. Returns the packed list (y*50+x).
  */
 function keepLiveRoadsInPacked(room, packed) {
-    const snap = room && room.memory && room.memory.liveRoadSnapshot;
-    if (!snap || !snap.length) return packed || [];
+    if (!room || !room.memory) return packed || [];
+    const sets = room._builtKeep || builtKeep(room);
+    if (!sets.roads.size) return packed || [];
     const out = packed ? packed.slice() : [];
     const have = {};
     for (let i = 0; i < out.length; i++) have[out[i]] = 1;
     let kept = 0;
-    for (let i = 0; i < snap.length; i++) {
-        const parts = String(snap[i]).split(',');
-        const x = +parts[0];
-        const y = +parts[1];
+    sets.roads.forEach(function (key) {
+        const comma = key.indexOf(',');
+        const x = +key.slice(0, comma);
+        const y = +key.slice(comma + 1);
         if (labOnTile(room, x, y)) {
             mayRemoveBuilt(room, {structureType: STRUCTURE_ROAD, pos: {x: x, y: y}}, 'lab-tile');
-            continue;
+            return;
         }
         const n = y * 50 + x;
-        if (have[n]) continue;
+        if (have[n]) return;
         have[n] = 1;
         out.push(n);
         kept++;
-    }
+    });
     if (kept && typeof log !== 'undefined' && log.a && !room._keptRoadPlanLog) {
         room._keptRoadPlanLog = 1;
         log.a(room.name + ' kept ' + kept + ' built road(s) in the road plan', 'PLANNER');
