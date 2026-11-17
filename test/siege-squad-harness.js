@@ -356,6 +356,20 @@ function testMoveGuards() {
     const again = shape.squadMoveDecision(pack.rank, shape.movePriority(false, '', 1));
     const reform = shape.squadMoveDecision(0, shape.movePriority(true, 'reform', 6));
     const rolled = shape.squadMoveDecision(reform.rank, shape.movePriority(true, 'pack', 1));
+    assert(shape.oscillateFault([
+        {x: 18, y: 36, room: 'W0N1'},
+        {x: 19, y: 35, room: 'W0N1'},
+        {x: 18, y: 36, room: 'W0N1'},
+    ]) === 'oscillate', '18,36 to 19,35 and back is an oscillation');
+    assert(shape.oscillateFault([
+        {x: 18, y: 36, room: 'W0N1'},
+        {x: 19, y: 35, room: 'W0N1'},
+        {x: 20, y: 34, room: 'W0N1'},
+    ]) === '', 'three different tiles are not an oscillation');
+    assert(shape.dojoFault({kind: 'oscillate', caller: 'stepOffBoostLab'}) === 'oscillate',
+        'oscillation is its own assertion');
+    assert(shape.squadOwnsBody({grouped: true}) === true, 'a grouped body belongs to the squad');
+    assert(shape.squadOwnsBody({boostAttempt: true}) === false, 'a finished boost by itself is not squad ownership');
     assert(!hold.apply && hold.rank === 1 && pack.apply && !pack.later,
         'a hold does not own the move, so the exit roll still steps');
     assert(!again.apply && again.later, 'a later non-squad shibMove is marked later and dropped');
@@ -531,9 +545,67 @@ function testColonyTraffic(engine) {
         'two ticks of colony traffic drops the anchor so the squad can re-form');
 }
 
+function testBoostParkStays() {
+    const engine = require('../default/modules/squadEngine.js');
+    const DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+    const DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+    const lab = {x: 18, y: 34};
+    const members = [
+        {name: 'P', x: 18, y: 36, room: 'W0N1', leader: true},
+        {name: 'B', x: 22, y: 30, room: 'W0N1'},
+        {name: 'C', x: 23, y: 30, room: 'W0N1'},
+        {name: 'D', x: 22, y: 31, room: 'W0N1'},
+    ];
+    const mem = {grouped: true, leader: true, initialFormUp: true, misc: {sealed: true}, boostAttempt: true};
+    assert(shape.squadOwnsBody(mem) === true, 'commit makes the squad the only mover');
+    let sq = {phase: 'travel', since: 1, shape: 'pack'};
+    let onSlot = -1;
+    let slot = null;
+    for (let t = 1; t <= 12; t++) {
+        const planned = engine.plan({
+            members: members, time: t, sq: sq,
+            committed: true, dest: 'W0N1', goalRoom: 'W0N1', colony: 'W0N1',
+            costAt: engine.openCost(null), facing: 0,
+        });
+        sq = planned.sq;
+        const parked = members[0];
+        const nearLab = Math.max(Math.abs(parked.x - lab.x), Math.abs(parked.y - lab.y)) === 1;
+        if (nearLab) {
+            assert(shape.squadOwnsBody(mem) === true, 'adjacent to the lab after commit does not restore the park move');
+        }
+        const step = planned.intents.P;
+        const dir = step && step.dir || 0;
+        if (dir) {
+            parked.x += DX[dir];
+            parked.y += DY[dir];
+        }
+        for (let i = 1; i < members.length; i++) {
+            const other = planned.intents[members[i].name];
+            const d = other && other.dir || 0;
+            if (!d) continue;
+            members[i].x += DX[d];
+            members[i].y += DY[d];
+        }
+        const assign = planned.sq && planned.sq.reform && planned.sq.reform.assign;
+        const mine = assign && assign.P;
+        if (mine && parked.x === mine.x && parked.y === mine.y && onSlot < 0) {
+            onSlot = t;
+            slot = mine;
+        }
+        if (onSlot > 0 && t > onSlot) {
+            assert(parked.x === slot.x && parked.y === slot.y,
+                'tick ' + t + ' the boosted body left its slot for the lab pad');
+        }
+        if (onSlot > 0 && t >= onSlot + 3) break;
+    }
+    assert(onSlot > 0, 'the boosted body reaches its slot, last pos ' + members[0].x + ',' + members[0].y);
+    assert(members[0].x !== 18 || members[0].y !== 36, 'it does not finish on the post-boost pad');
+}
+
 testWestEdge();
 testHomeExitLast();
 testMoveGuards();
+testBoostParkStays();
 
 if (failed) {
     console.error(failed + ' failed');

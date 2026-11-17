@@ -80,9 +80,24 @@ function trackDbg(creep) {
     const now = {x: creep.pos.x, y: creep.pos.y, room: creep.pos.roomName};
     if (rec.tick !== Game.time) {
         const shape = require('siegeSquad');
+        // now is last tick's end position. Compare the move to that, not to
+        // the sample from two ticks ago.
         rec.moved = shape.posChanged(rec.pos, now);
+        rec.ends = rec.ends || [];
+        rec.ends.push(now);
+        if (rec.ends.length > 3) rec.ends.shift();
         rec.stuck = null;
-        if (rec.hadMove && rec.lastRc === 0 && !(rec.lastFat > 0) && rec.pos && !shape.posChanged(rec.pos, now)) {
+        const swung = shape.oscillateFault(rec.ends);
+        if (swung) {
+            rec.stuck = {
+                oscillate: true,
+                caller: rec.issuedCaller || rec.prevCaller || rec.path || rec.via || '',
+                tile: rec.tile || '',
+                path: rec.issuedCaller || rec.prevCaller || rec.path || '',
+                via: rec.via || '',
+            };
+            rec.stuckStreak = 0;
+        } else if (rec.hadMove && rec.lastRc === 0 && !(rec.lastFat > 0) && rec.pos && !shape.posChanged(rec.pos, now)) {
             if (rec.tileBlocked && !rec.swap) {
                 rec.stuckStreak = (rec.stuckStreak || 0) + 1;
                 rec.stuck = {tile: rec.tile || '', path: rec.path || '', via: rec.via || '', blocked: true, streak: rec.stuckStreak};
@@ -97,6 +112,8 @@ function trackDbg(creep) {
         } else if (shape.posChanged(rec.pos, now)) {
             rec.stuckStreak = 0;
         }
+        rec.prevCaller = rec.issuedCaller || '';
+        rec.issuedCaller = '';
         rec.pos = now;
         rec.tick = Game.time;
         rec.intents = 0;
@@ -261,6 +278,11 @@ class RoleLongbowSquad {
     performRoleActions() {
         try {
         this.rememberSiegePos();
+        // Arm before boost-park. A return to the lab pad used to move on the
+        // raw prototype, then the role returned and the squad step never ran.
+        if (this.creep.memory.grouped || this.creep.memory.leader || this.isSquadCommitted(this.creep)) {
+            this.armQuadTrace(this.creep);
+        }
         // Last tick's freeze must not count again if this tick shoots or moves.
         this.creep._siegeIdle = undefined;
         if (this.creep.memory.idleMil) {
@@ -433,6 +455,7 @@ class RoleLongbowSquad {
         rec.tile = entry.tile || '';
         rec.path = entry.path;
         rec.via = via;
+        rec.issuedCaller = entry.issuer || entry.path || via || '';
         const label = (entry.path || via) + ':' + via + (nested ? ' (inside)' : '');
         rec.sites.push(label);
         const rcNum = typeof rc === 'number' ? rc : undefined;
@@ -482,6 +505,21 @@ class RoleLongbowSquad {
         }
     }
 
+    noteStuck(creep, rec) {
+        if (!rec || !rec.stuck) return;
+        if (rec.stuck.oscillate) {
+            this.raiseDojo(creep, 'oscillate', {
+                kind: 'oscillate', caller: rec.stuck.caller || '',
+            }, rec.stuck.caller || '');
+        } else {
+            this.raiseDojo(creep, 'move-stuck', {
+                kind: 'move-stuck', rc: 0, fatigue: 0, swap: false, issued: true, moved: false,
+                streak: rec.stuck.streak || 0, blocked: !!rec.stuck.blocked, creepBlock: false,
+            }, (rec.stuck.path || '') + ' ' + (rec.stuck.via || '') + ' ' + (rec.stuck.tile || ''));
+        }
+        rec.stuck = null;
+    }
+
     tileHasCreep(tile) {
         if (!tile) return false;
         const known = {
@@ -502,13 +540,7 @@ class RoleLongbowSquad {
         if (!creep || !creep.pos || typeof Game === 'undefined') return false;
         const rec = trackDbg(creep);
         creep._dbgMoved = !!rec.moved;
-        if (rec.stuck) {
-            this.raiseDojo(creep, 'move-stuck', {
-                kind: 'move-stuck', rc: 0, fatigue: 0, swap: false, issued: true, moved: false,
-                streak: rec.stuck.streak || 0, blocked: !!rec.stuck.blocked, creepBlock: false,
-            }, (rec.stuck.path || '') + ' ' + (rec.stuck.via || '') + ' ' + (rec.stuck.tile || ''));
-            rec.stuck = null;
-        }
+        this.noteStuck(creep, rec);
         if (creep.memory && creep.memory.role === 'longbowSquad') return true;
         const state = creep._dbgPhase || '';
         const stateChanged = creep._dbgLoggedState !== state;
@@ -819,13 +851,7 @@ class RoleLongbowSquad {
         if (creep.memory && creep.memory.groupLeader && !creep.memory.leader) return;
         const shape = require('siegeSquad');
         const rec = trackDbg(creep);
-        if (rec.stuck) {
-            this.raiseDojo(creep, 'move-stuck', {
-                kind: 'move-stuck', rc: 0, fatigue: 0, swap: false, issued: true, moved: false,
-                streak: rec.stuck.streak || 0, blocked: !!rec.stuck.blocked, creepBlock: false,
-            }, (rec.stuck.path || '') + ' ' + (rec.stuck.tile || ''));
-            rec.stuck = null;
-        }
+        this.noteStuck(creep, rec);
         const dest = creep.memory && creep.memory.destination;
         const committed = this.isSquadCommitted(creep);
         const phase = (creep.memory && creep.memory.sq && creep.memory.sq.phase) || '';
@@ -932,6 +958,7 @@ class RoleLongbowSquad {
     // Position only. Death reads it after the creep is gone. Not Memory.
     rememberSiegePos() {
         try {
+            trackDbg(this.creep);
             siegeLog.rememberCreep(this.creep);
         } catch (e) {
             if (typeof Memory !== 'undefined' && Memory.dojoDebug === true) {
@@ -2876,11 +2903,16 @@ class RoleLongbowSquad {
             const c = members[i];
             if (!c) continue;
             if (c.clearBoostLabs) c.clearBoostLabs();
+            if (c.clearShibMove) c.clearShibMove();
             if (!c.memory.misc) c.memory.misc = {};
             c.memory.misc.sealed = true;
             c.memory.misc.committedSize = waitFor;
             c.memory.misc.boostWaitTick = undefined;
             c.memory.initialFormUp = true;
+            if (c.memory._shibMove !== undefined) delete c.memory._shibMove;
+            if (c.memory.idle !== undefined) delete c.memory.idle;
+            if (c.memory.idleSet !== undefined) delete c.memory.idleSet;
+            try { c.idle = 0; } catch (e) { /* idle setter is optional in harnesses */ }
         }
         const dest = creep.memory && creep.memory.destination;
         const live = dest && typeof Memory !== 'undefined' && Memory.targetRooms && Memory.targetRooms[dest];
@@ -3010,6 +3042,9 @@ class RoleLongbowSquad {
 
     vacateBoostPad(creep) {
         if (!creep || !creep.memory || !creep.memory.boostAttempt || !creep.pos || !creep.room) return false;
+        // Committed or already grouped: the squad step is the only move.
+        // Walking back to the chebyshev-2 lab pad oscillates with the slot.
+        if (require('siegeSquad').squadOwnsBody(creep.memory)) return false;
         const labs = creep.room.labs || [];
         const claims = require('module.boostClaim');
         for (let i = 0; i < labs.length; i++) {

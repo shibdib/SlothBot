@@ -728,6 +728,13 @@ Object.defineProperty(Creep.prototype, "idle", {
     get: function () {
         const heap = creepIdleState(this);
         if (heap.idle === undefined) return 0;
+        // A squad body must reach its role. Idle used to move it back to the
+        // boost pad and then skip the squad step entirely.
+        if (this.memory && require('siegeSquad').squadOwnsBody(this.memory)) {
+            delete heap.idle;
+            delete heap.idleSet;
+            return 0;
+        }
 
         const now = Game.time;
         const hostiles = this.room.hostileCreeps;
@@ -2803,6 +2810,35 @@ function labReadyForBoost(lab, boostNeeded, amountNeeded) {
 // 0-MOVE on the lab pad blocks labTech. Park at Chebyshev 2 until the lab is
 // ready — towing to a spawn and back is the fill/tow bounce.
 function stepOffBoostLab(creep, lab) {
+    if (creep && creep.memory && require('siegeSquad').squadOwnsBody(creep.memory)) {
+        // The squad already owns this body. Log the site and do not move.
+        if (typeof Memory !== 'undefined' && Memory.dojoDebug === true) {
+            let site = 'stepOffBoostLab';
+            try {
+                const lines = ((new Error()).stack || '').split('\n');
+                for (let i = 0; i < lines.length; i++) {
+                    const named = lines[i].match(/at\s+(?:[\w.$]+\.)?([A-Za-z_][A-Za-z0-9_]*)/);
+                    if (!named || !named[1] || named[1] === 'stepOffBoostLab') continue;
+                    site = named[1];
+                    break;
+                }
+            } catch (e) { /* the log is optional */ }
+            try {
+                require('dojoDebug').dbg('move', {
+                    name: creep.name,
+                    path: 'boost-park',
+                    issuer: site,
+                    later: 1,
+                    dir: 0,
+                    result: 'dropped',
+                    x: creep.pos && creep.pos.x,
+                    y: creep.pos && creep.pos.y,
+                    room: creep.pos && creep.pos.roomName,
+                });
+            } catch (e2) { /* logging must not move anyone */ }
+        }
+        return false;
+    }
     const room = creep.room;
     const terrain = room.getTerrain();
     let best = null;

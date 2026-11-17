@@ -715,6 +715,28 @@ function posChanged(prev, now) {
     return prev.x !== now.x || prev.y !== now.y || prev.room !== now.room;
 }
 
+// A grouped or sealed squad body. Boost-park and idle must not move it.
+function squadOwnsBody(mem) {
+    if (!mem) return false;
+    if (mem.initialFormUp) return true;
+    if (mem.misc && mem.misc.sealed) return true;
+    if (mem.grouped || mem.leader) return true;
+    if (mem.sq && mem.sq.phase) return true;
+    return false;
+}
+
+// Last three end-of-tick positions. A-B-A is an oscillation, not a missed step.
+function oscillateFault(ends) {
+    if (!ends || ends.length < 3) return '';
+    const a = ends[ends.length - 3];
+    const b = ends[ends.length - 2];
+    const c = ends[ends.length - 1];
+    if (!a || !b || !c) return '';
+    if (a.room !== b.room || b.room !== c.room) return '';
+    if (a.x === c.x && a.y === c.y && (a.x !== b.x || a.y !== b.y)) return 'oscillate';
+    return '';
+}
+
 // Stay in retreat while still in the target, and for a short latch after leaving.
 function retreatLatch(retreating, inDest, outAge, recovered) {
     if (!retreating) return false;
@@ -801,6 +823,7 @@ function engineIntentCount(calls) {
 // Dojo fault codes. Empty string means the sample is fine.
 function dojoFault(view) {
     const v = view || {};
+    if (v.kind === 'oscillate') return 'oscillate';
     if (v.kind === 'move-stuck') {
         if (v.rc !== 0 || v.fatigue || v.swap || !v.issued || v.moved) return '';
         if (v.blocked && !v.creepBlock) return 'move-stuck';
@@ -1038,6 +1061,8 @@ module.exports = {
     splitWaitDone: splitWaitDone,
     chokeNeedsFile: chokeNeedsFile,
     posChanged: posChanged,
+    squadOwnsBody: squadOwnsBody,
+    oscillateFault: oscillateFault,
     retreatLatch: retreatLatch,
     survivorRecycle: survivorRecycle,
     dojoFault: dojoFault,
