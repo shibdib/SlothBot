@@ -966,19 +966,57 @@ function assembleSquad(members, goal, costAt, saved, opts) {
     };
 }
 
-// Next 2×2 step. The straight goal-ward step wins whenever that footprint
-// fits. A sidestep is only for a step the footprint cannot take.
-function squareTravelDir(ax, ay, goal, costAt) {
+// Next 2×2 step. A closer footprint wins when it is also what the route
+// would do. The failure mode is a closer step that reverses last tick's
+// detour: the route already left the pocket, and greedy walks back in.
+// With no closer step, the route's first step is the move.
+function squareTravelDir(ax, ay, goal, costAt, prevDir) {
     const direct = squareStepToward(ax, ay, goal, costAt);
-    if (direct) return direct;
-    const found = searchPath(
-        {x: ax, y: ay}, goal, costAt, SQUARE_MASK, goal.range || 0, 2000
-    );
-    if (found.path && found.path.length > 1) {
-        const dir = dirFromDelta(found.path[1].x - ax, found.path[1].y - ay);
-        if (squareCanAdvance({x: ax, y: ay}, dir, costAt)) return dir;
+    const undo = !!(prevDir && direct && direct === oppositeDir(prevDir));
+    // Open ground does not search. The search is the detour, and the check
+    // that a closer step is not walking that detour back.
+    if (direct && !undo) return direct;
+    let route = 0;
+    if (goal && costAt) {
+        const found = searchPath(
+            {x: ax, y: ay}, goal, costAt, SQUARE_MASK, goal.range || 0, 2000
+        );
+        if (found.path && found.path.length > 1) {
+            const step = dirFromDelta(found.path[1].x - ax, found.path[1].y - ay);
+            if (squareCanAdvance({x: ax, y: ay}, step, costAt)) route = step;
+        }
     }
-    return 0;
+    if (undo && route && route !== direct) return route;
+    if (undo && !route && squareCanAdvance({x: ax, y: ay}, prevDir, costAt)) return prevDir;
+    if (direct) return direct;
+    return route || 0;
+}
+
+// Forming may close the wave. It may not translate it. Two tiles from the
+// first centroid is the whole budget; after that the square holds.
+function waveCentroid(members) {
+    const list = members || [];
+    let sx = 0;
+    let sy = 0;
+    let n = 0;
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m) continue;
+        sx += m.x;
+        sy += m.y;
+        n++;
+    }
+    if (!n) return null;
+    return {x: Math.round(sx / n), y: Math.round(sy / n)};
+}
+
+function pastFormStart(members, origin, dir) {
+    if (!origin || origin.x == null || !dir) return false;
+    const c = waveCentroid(members);
+    if (!c) return false;
+    const nx = c.x + DX[dir];
+    const ny = c.y + DY[dir];
+    return Math.max(Math.abs(nx - origin.x), Math.abs(ny - origin.y)) > 2;
 }
 
 // The row or column directly in front of the footprint is under 2 tiles wide.
@@ -4057,6 +4095,21 @@ function plan(input) {
     for (let i = 0; i < members.length; i++) {
         if (members[i] && leader && members[i].room === leader.room) sameRoom.push(members[i]);
     }
+    // The first centroid of an uncommitted wave. Later ticks keep it, so a
+    // leader who keeps stepping cannot drag the square across the room.
+    let formOrigin = null;
+    if (!o.committed) {
+        formOrigin = (sq.formOrigin && sq.formOrigin.x != null) ? sq.formOrigin : waveCentroid(sameRoom);
+    }
+    // Both square sites ask for the same anchor. One search per plan.
+    let travelMemo = null;
+    function memoTravel(ax, ay) {
+        if (travelMemo && travelMemo.x === ax && travelMemo.y === ay) return travelMemo.dir;
+        let dir = squareTravelDir(ax, ay, goal, costAt, sq.stepDir);
+        if (dir && pastFormStart(sameRoom, formOrigin, dir)) dir = 0;
+        travelMemo = {x: ax, y: ay, dir: dir};
+        return dir;
+    }
 
     if (!leader) {
         return {phase: phase, intents: intents, sq: sq};
@@ -4224,7 +4277,7 @@ function plan(input) {
             ? chebyshev(minX, minY, goal.x, goal.y) === 0
             : nearest <= (goal.range || 0);
         // One shared direction. File only when the way ahead is under 2 wide.
-        const together = !inRange ? squareTravelDir(minX, minY, goal, costAt) : 0;
+        const together = !inRange ? memoTravel(minX, minY) : 0;
         if (together) {
             for (let i = 0; i < sameRoom.length; i++) {
                 intents[sameRoom[i].name] = {dir: together, source: 'pack', action: 'square'};
@@ -4308,9 +4361,8 @@ function plan(input) {
             if (d < nearest) nearest = d;
         }
         const inRange = nearest <= (goal.range || 0);
-        // Same rule as the first square step: the straight footprint, not
-        // whatever tile the pathfinder listed first. A narrow gap still files.
-        const together = !inRange ? squareTravelDir(minX, minY, goal, costAt) : 0;
+        // The route's first step, not the closer tile beside it. A narrow gap still files.
+        const together = !inRange ? memoTravel(minX, minY) : 0;
         if (together || inRange || !aheadNarrow(minX, minY, goal, costAt)) {
             for (let i = 0; i < sameRoom.length; i++) {
                 intents[sameRoom[i].name] = {
@@ -4579,7 +4631,9 @@ function plan(input) {
                 room: sameRoom[0] && sameRoom[0].room,
             });
         }
-        if (filing && kept) {
+        if (filing && kept && pastFormStart(sameRoom, formOrigin, kept)) {
+            // Forming already spent its two tiles. Leave the holds in place.
+        } else if (filing && kept) {
             for (let i = 0; i < sameRoom.length; i++) {
                 intents[sameRoom[i].name] = {
                     dir: kept, source: 'pack', action: 'square', reason: shift ? 'shift' : 'wide',
@@ -4691,6 +4745,7 @@ function plan(input) {
         packDist: packDist != null ? packDist : undefined,
         stepDir: dropStep ? undefined
             : (isSquare(members) ? squareStepDir(intents, members) : (!split ? sq.stepDir : undefined)),
+        formOrigin: formOrigin ? {x: formOrigin.x, y: formOrigin.y} : undefined,
         look: lookKey(intents, members),
         park: park ? {
             dps: Math.round(park.dmg),

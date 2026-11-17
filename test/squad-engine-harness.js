@@ -281,6 +281,100 @@ function testArrivalHold() {
     }) === 'pullback', 'a door-band pullback with only a forecast stays in the room');
 }
 
+function testPocketDoesNotReverse() {
+    const DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+    const DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+    const blocks = [];
+    for (let x = 14; x <= 17; x++) blocks.push({x: x, y: 37, kind: 'wall'});
+    blocks.push({x: 14, y: 38, kind: 'wall'});
+    blocks.push({x: 17, y: 38, kind: 'wall'});
+    const cost = wallGrid(blocks);
+    const base = [
+        {name: 'A', x: 15, y: 38, room: 'W0N1', leader: true},
+        {name: 'B', x: 16, y: 38, room: 'W0N1'},
+        {name: 'C', x: 15, y: 39, room: 'W0N1'},
+        {name: 'D', x: 16, y: 39, room: 'W0N1'},
+    ];
+    function step(members, sq, time) {
+        return engine.plan({
+            members: members, time: time, sq: sq || {phase: 'travel', since: 1},
+            committed: true, dest: 'W0N4', goalRoom: 'W0N4', colony: 'W0N1',
+            goal: {x: 25, y: 1, range: 0}, costAt: cost,
+        });
+    }
+    const first = step(base, {phase: 'travel', since: 1}, 1);
+    const dir1 = first.intents.A && first.intents.A.dir;
+    assert(dir1, 'a north-walled square still takes a step, dir ' + dir1);
+    const moved = base.map(function (m) {
+        return {name: m.name, x: m.x + DX[dir1], y: m.y + DY[dir1], room: m.room, leader: m.leader};
+    });
+    const second = step(moved, first.sq, 2);
+    const dir2 = second.intents.A && second.intents.A.dir;
+    assert(dir2 !== ((dir1 + 3) % 8) + 1,
+        'two plans in a north-walled pocket do not reverse, ' + dir1 + ' then ' + dir2);
+    const flipped = [
+        {name: 'D', x: 16, y: 39, room: 'W0N1', leader: true},
+        {name: 'C', x: 15, y: 39, room: 'W0N1'},
+        {name: 'B', x: 16, y: 38, room: 'W0N1'},
+        {name: 'A', x: 15, y: 38, room: 'W0N1'},
+    ];
+    const other = step(flipped, {phase: 'travel', since: 1}, 1);
+    const dirF = other.intents.A && other.intents.A.dir;
+    assert(dirF === dir1, 'member order does not change the pocket step, ' + dir1 + ' vs ' + dirF);
+
+    let members = base.map(function (m) {
+        return {name: m.name, x: m.x, y: m.y, room: m.room, leader: m.leader};
+    });
+    let sq = {phase: 'travel', since: 1};
+    let prev = 0;
+    let minY = 38;
+    let reversed = false;
+    for (let t = 0; t < 80; t++) {
+        const planned = step(members, sq, t + 1);
+        const dir = planned.intents.A && planned.intents.A.dir || 0;
+        if (prev && dir === ((prev + 3) % 8) + 1) reversed = true;
+        if (dir) {
+            for (let i = 0; i < members.length; i++) {
+                members[i].x += DX[dir];
+                members[i].y += DY[dir];
+                if (members[i].y < minY) minY = members[i].y;
+            }
+        }
+        prev = dir || prev;
+        sq = planned.sq || sq;
+    }
+    assert(!reversed && minY <= 2,
+        'the pocket square reaches the north exit toward W0N4, y ' + minY + ' reversed ' + reversed);
+
+    const forming = [
+        {name: 'A', x: 20, y: 20, room: 'W0N1', leader: true},
+        {name: 'B', x: 21, y: 20, room: 'W0N1'},
+        {name: 'C', x: 20, y: 21, room: 'W0N1'},
+        {name: 'D', x: 21, y: 21, room: 'W0N1'},
+    ];
+    let formSq = {phase: 'assemble', since: 1};
+    let far = 0;
+    for (let t = 0; t < 8; t++) {
+        const planned = engine.plan({
+            members: forming, time: t + 1, sq: formSq,
+            committed: false, dest: 'W0N4', goalRoom: 'W0N4',
+            goal: {x: 10, y: 40, range: 0},
+            costAt: engine.openCost(null),
+        });
+        const dir = planned.intents.A && planned.intents.A.dir || 0;
+        if (dir) {
+            for (let i = 0; i < forming.length; i++) {
+                forming[i].x += DX[dir];
+                forming[i].y += DY[dir];
+            }
+        }
+        formSq = planned.sq || formSq;
+        const drift = Math.max(Math.abs(forming[0].x - 20), Math.abs(forming[0].y - 20));
+        if (drift > far) far = drift;
+    }
+    assert(far <= 2, 'forming does not drag the square more than 2 tiles, drift ' + far);
+}
+
 function testExitCross() {
     const members = [
         {name: 'A0', x: 24, y: 1, room: 'W0N1', leader: true},
@@ -2239,6 +2333,7 @@ testExitArrivalInland();
 testReformSkipsDoorWall();
 testFormedDropsAnchor();
 testArrivalHold();
+testPocketDoesNotReverse();
 testExitCross();
 testStragglerJoins();
 testDoorDoesNotPark();
