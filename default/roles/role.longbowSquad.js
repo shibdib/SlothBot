@@ -1085,15 +1085,27 @@ class RoleLongbowSquad {
         if (focus.pos.roomName !== creep.pos.roomName) return false;
         const range = creep.pos.getRangeTo(focus);
         if (range > 3) return false;
+        let rc = -1;
         if (range <= 1) {
-            creep.heal(focus);
+            rc = creep.heal(focus);
             creep._closePreHeal = true;
-            return true;
+        } else {
+            const hurt = focus.hits < focus.hitsMax;
+            if (!hurt && creep.hasActiveBodyparts(RANGED_ATTACK)) return false;
+            rc = creep.rangedHeal(focus);
         }
-        const hurt = focus.hits < focus.hitsMax;
-        if (!hurt && creep.hasActiveBodyparts(RANGED_ATTACK)) return false;
-        creep.rangedHeal(focus);
-        return true;
+        creep._healRc = rc;
+        if (typeof Memory !== 'undefined' && Memory.dojoDebug === true) {
+            let parts = 0;
+            try { parts = creep.getActiveBodyparts(HEAL); } catch (e) { parts = 0; }
+            try {
+                require('dojoDebug').dbg('heal', {
+                    name: creep.name, rc: rc, parts: parts, range: range,
+                    target: focus.name || focus.id,
+                });
+            } catch (e2) { /* log only */ }
+        }
+        return rc === 0 || rc === (typeof OK !== 'undefined' ? OK : 0);
     }
 
     // Duos and quads share this. In the destination room one plan covers the
@@ -5922,6 +5934,7 @@ class RoleLongbowSquad {
         // fully healed squad that can tank the current dump re-engages too.
         // Range alone used to keep intent=pullback after the hits had recovered.
         const healed = lowest >= RETREAT_RECOVERY_THRESHOLD && !criticalMember;
+        const healed95 = lowest >= 0.95 && !criticalMember;
         const canTank = this.canTankLiveTowers(creep);
         const pullRecovered = (!inFire && lowest >= 0.45) || (healed && canTank);
         let towerDist = 99;
@@ -5965,6 +5978,16 @@ class RoleLongbowSquad {
         misc.hitMark2 = misc.hitMark;
         misc.hitMark = totalHits;
         const recentDamage = totalHits < prevHits || totalHits < prevHits2;
+        if (misc.intent === 'pullback') {
+            if (totalHits > (misc.healSeen || 0)) {
+                misc.healSeen = totalHits;
+                misc.healStall = 0;
+            } else misc.healStall = (misc.healStall || 0) + 1;
+        } else {
+            misc.healStall = 0;
+            misc.healSeen = totalHits;
+        }
+        const healStall = misc.intent === 'pullback' && misc.healStall >= 8;
         if (inFire && trend < -0.01) misc.fireFall = (misc.fireFall || 0) + 1;
         else misc.fireFall = 0;
         if (inDestNow && inFire && lowest < 1) misc.hurtFire = (misc.hurtFire || 0) + 1;
@@ -6008,9 +6031,8 @@ class RoleLongbowSquad {
             else if (!misc.retreatOut) misc.retreatOut = Game.time;
             const outAge = misc.retreatOut ? Game.time - misc.retreatOut : 0;
             latch = require('siegeSquad').retreatLatch(true, inDestNow, outAge, homeRecovered);
-            // Healed, and already out of the fight: look at the attack again
-            // instead of sitting on the staging edge.
-            if (!inDestNow && homeRecovered) latch = false;
+            // A finished retreat stays in the safe room. Full HP alone does
+            // not walk them back into the fight.
         }
         const phaseAge = misc.phaseSince != null ? Game.time - misc.phaseSince : require('squadEngine').PHASE_DWELL;
         const next = require('squadEngine').chooseIntent({
@@ -6023,6 +6045,8 @@ class RoleLongbowSquad {
             hurt: !!(criticalMember || squadHealth < 0.45 || (squadHealth < 0.7 && trend < -0.05) || incoming),
             recovered: pullRecovered,
             healed: healed,
+            healed95: healed95,
+            healStall: healStall,
             canTank: canTank,
             pulled: pulled,
             holding: holding,

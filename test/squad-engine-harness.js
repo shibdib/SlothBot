@@ -1668,19 +1668,19 @@ function testInRoomPullback() {
     assert(engine.chooseIntent({
         intent: 'pullback', retreating: true, hurt: true, kite: false, pinned: false, recovered: false,
     }) === 'pullback', 'incoming cannot turn a pullback into a retreat');
-    assert(engine.chooseIntent({intent: 'pullback', healed: true, outOfRange: true, pulled: true, recentDamage: false}) === '',
-        'a healed pullback out of range re-engages');
+    assert(engine.chooseIntent({intent: 'pullback', healed95: true, outOfRange: true, pulled: true, recentDamage: false, age: 8}) === '',
+        '95% and quiet re-engages');
     assert(engine.chooseIntent({inDest: true, damageOverHeal: true}) === 'pullback',
         'damage above heal leaves engage for pullback');
     assert(engine.chooseIntent({intent: 'pullback', healed: true, canTank: true, pulled: false}) === 'pullback',
         'pullback keeps its step until the square has moved away');
     assert(engine.chooseIntent({intent: 'pullback', healed: false, canTank: false, pulled: true}) === 'pullback',
         'a pullback holds while the squad is still healing');
-    assert(engine.chooseIntent({intent: 'pullback', healed: true, pulled: true, outOfRange: true}) === '',
-        'out of tower range and above 80% re-engages');
+    assert(engine.chooseIntent({intent: 'pullback', healed95: true, pulled: true, outOfRange: true, age: 8}) === '',
+        'out of tower range and at 95% re-engages');
     assert(engine.chooseIntent({intent: 'pullback', canTank: true, pulled: true, healed: false, outOfRange: true, healCoversFight: false}) === 'pullback',
         'tanking the quiet tile does not re-engage at low HP');
-    assert(engine.chooseIntent({intent: 'pullback', healed: true, pulled: true, holdEngage: true, inDest: true, damageOverHeal: true}) === '',
+    assert(engine.chooseIntent({intent: 'pullback', healed95: true, pulled: true, holdEngage: true, inDest: true, damageOverHeal: true, age: 8}) === '',
         'a cleared pullback does not re-enter on the same facts');
     assert(engine.chooseIntent({holdEngage: true, inDest: true, damageOverHeal: true}) === '',
         're-engage wins over a fresh damage check');
@@ -1692,17 +1692,23 @@ function testInRoomPullback() {
         'the home-door band still retreats');
     assert(engine.chooseIntent({intent: 'pullback', inDest: true, holdTimeout: true, healed: false, canTank: false, pulled: false}) === 'pullback',
         'a quiet hold keeps pulling back until heal covers or they are out of range');
-    assert(engine.chooseIntent({intent: 'pullback', inDest: true, holding: true, healed: true, outOfRange: true}) === '',
-        '80% and out of range re-engages');
-    assert(engine.chooseIntent({intent: 'pullback', inDest: true, pulled: true, healCoversFight: true, recentDamage: false}) === '',
-        'heal covering the fight-tile DPS re-engages after the step-away');
+    assert(engine.chooseIntent({intent: 'pullback', inDest: true, holding: true, healed95: true, outOfRange: true, age: 8}) === '',
+        '95% out of range re-engages');
+    assert(engine.chooseIntent({intent: 'pullback', inDest: true, pulled: true, healCoversFight: true, healed95: false, recentDamage: false, age: 8}) === 'pullback',
+        'covering the quiet tile does not re-engage below 95%');
     assert(engine.chooseIntent({
         intent: 'pullback', inDest: true, outOfRange: true, healed: false, pulled: true,
         healCovers: true, healCoversFight: false, recentDamage: false, age: 8,
     }) === 'pullback', '20% HP out of range does not re-engage');
     assert(engine.chooseIntent({
-        intent: 'pullback', inDest: true, outOfRange: true, healed: true, recentDamage: true, age: 8,
+        intent: 'pullback', inDest: true, outOfRange: true, healed95: true, recentDamage: true, age: 8,
     }) === 'pullback', 'a hit in the last two ticks blocks re-engage');
+    assert(engine.chooseIntent({
+        intent: 'pullback', prev: 'pullback', age: 6, inDest: true, outOfRange: true, healed: false, healCoversFight: true,
+    }) === 'pullback', '20% HP stays in pullback past the dwell');
+    assert(engine.chooseIntent({
+        intent: 'pullback', prev: 'pullback', age: 8, inDest: true, healStall: true,
+    }) === 'retreat', 'heal that cannot progress retreats home');
     const closeHeal = engine.squadHealAction(
         {name: 'H', x: 10, y: 10, room: 'W0N2'},
         [{name: 'A', x: 10, y: 11, room: 'W0N2', hits: 200, hitsMax: 1000},
@@ -1723,6 +1729,34 @@ function testInRoomPullback() {
         {name: 'H', x: 10, y: 10, room: 'W0N2', heal: 12},
         [{name: 'A', x: 12, y: 10, room: 'W0N2', hits: 200, hitsMax: 1000}]
     ) > 0, 'heal output is positive when a damaged ally is in range 3');
+    // Siege body: TOUGH, weapons, MOVE, HEAL last. At 31% the live suffix is still HEAL.
+    (function () {
+        const tough = 8;
+        const ranged = 16;
+        const heal = 16;
+        const move = Math.ceil((tough + ranged + heal) / 4);
+        const body = [];
+        for (let i = 0; i < tough; i++) body.push('tough');
+        for (let i = 0; i < ranged; i++) body.push('ranged_attack');
+        for (let i = 0; i < move; i++) body.push('move');
+        for (let i = 0; i < heal; i++) body.push('heal');
+        const shaped = body.slice(0, 50);
+        assert(shaped[0] === 'tough' && shaped[shaped.length - 1] === 'heal',
+            'squad body is TOUGH first and HEAL last');
+        const hits = [];
+        let left = Math.round(shaped.length * 100 * 0.31);
+        for (let i = shaped.length - 1; i >= 0; i--) {
+            const h = Math.min(100, Math.max(0, left));
+            hits[i] = h;
+            left -= h;
+        }
+        let live = 0;
+        for (let i = shaped.length - 1; i >= 0; i--) {
+            if (!(hits[i] > 0)) break;
+            if (shaped[i] === 'heal') live++;
+        }
+        assert(live > 0, '31% HP still has live HEAL parts, got ' + live);
+    })();
     const edgeStay = engine.plan({
         members: [
             {name: 'A0', x: 24, y: 47, room: 'W0N2', leader: true},
@@ -1742,8 +1776,8 @@ function testInRoomPullback() {
         'a squad already in its goal room does not cross out, phase ' + edgeStay.phase + ' dir ' + edgeDir);
     assert(engine.chooseIntent({intent: 'pullback', inDest: true, fallingOut: true, healed: false, age: 1}) === 'retreat',
         'HP still falling out of range is retreat-home');
-    assert(engine.chooseIntent({intent: 'pullback', inDest: true, doorRetreat: true, outOfRange: true, healed: true, age: 6}) === '',
-        'the home door does not steal a healed pullback');
+    assert(engine.chooseIntent({intent: 'pullback', inDest: true, doorRetreat: true, outOfRange: true, healed95: true, age: 6}) === '',
+        'the home door does not steal a pullback at 95%');
     assert(engine.chooseIntent({inDest: true, sustained: true, age: 5}) === 'pullback',
         'sustained tower damage while engaging pulls back');
     assert(engine.chooseIntent({intent: 'retreat', inDest: true, latch: true, kite: true, damageOverHeal: true}) === 'retreat',

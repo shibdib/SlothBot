@@ -4639,6 +4639,29 @@ function run(role) {
             dbg('leader', line);
         }
     }
+    // One creep on the combat-room exit bounces across the edge. All four
+    // cross that tick, or nobody steps onto the tile.
+    if (dest && order !== 'retreat' && !retreating && members.length === 4) {
+        const onto = [];
+        for (let i = 0; i < members.length; i++) {
+            const m = members[i];
+            const step = m && decided.intents[m.name];
+            const dir = step && step.dir;
+            if (!m || m.room !== dest || !dir) continue;
+            const nx = m.x + DX[dir];
+            const ny = m.y + DY[dir];
+            if (edgeExitStep(m.x, m.y, dir) || onEdge(nx, ny)) onto.push(m);
+        }
+        if (onto.length > 0 && onto.length < 4) {
+            for (let i = 0; i < onto.length; i++) {
+                const m = onto[i];
+                const back = inlandDir(m.x, m.y);
+                decided.intents[m.name] = back
+                    ? {dir: back, source: 'pack', action: 'inland', reason: 'together'}
+                    : {dir: 0, source: 'hold', action: 'hold', reason: 'together'};
+            }
+        }
+    }
     const names = Object.keys(decided.intents);
     names.sort(function (a, b) {
         const ba = byName[a];
@@ -4760,14 +4783,12 @@ function squadHealOutput(healer, members) {
 
 function pullbackEnd(state) {
     const s = state || {};
-    if (s.intent !== 'pullback' && !s.pullCycle) return '';
-    if (s.lethal || s.fallingOut) return 'retreat';
-    if (s.recentDamage) return s.intent === 'pullback' ? 'pullback' : '';
-    const ready = s.healed || s.healCoversFight;
-    if (ready && (s.outOfRange || s.pulled || s.holding)) return 'engage';
-    if (s.holdEngage && s.inDest && !s.critical && ready) return 'engage';
-    if (s.intent === 'pullback') return 'pullback';
-    return '';
+    if (s.intent !== 'pullback' && !s.pullCycle && s.prev !== 'pullback') return '';
+    if (s.lethal || s.fallingOut || s.healStall) return 'retreat';
+    if (s.recentDamage) return 'pullback';
+    // 95% and quiet. Covering the quiet tile's DPS is not a return.
+    if (s.healed95) return 'engage';
+    return 'pullback';
 }
 
 function choosePhase(state) {
