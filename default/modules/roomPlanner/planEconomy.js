@@ -2003,6 +2003,13 @@ function placeLabs(room) {
         const structure = labTemplate[i];
         const pos = new RoomPosition(labHub.x + structure.x, labHub.y + structure.y, room.name);
         if (pos.x < 1 || pos.x > 48 || pos.y < 1 || pos.y > 48) continue;
+        // Only tiles the lab search left free. Never clear a road, tower,
+        // link, factory, observer, or upgrader stand to make room.
+        try {
+            if (!require('planAnchors').isLabTemplateTileOpen(room, pos.x, pos.y)) continue;
+        } catch (e) {
+            continue;
+        }
         const wall = pos.checkForBuiltWall && pos.checkForBuiltWall();
         if (wall && !isPlannerShadow(room)) {
             try {
@@ -2023,7 +2030,6 @@ function placeLabs(room) {
             if (!clearedBlocker
                 && (site.structureType === STRUCTURE_RAMPART
                     || site.structureType === STRUCTURE_WALL
-                    || site.structureType === STRUCTURE_ROAD
                     || site.structureType === STRUCTURE_EXTENSION)) {
                 if (!isPlannerShadow(room)) {
                     try {
@@ -2070,7 +2076,9 @@ function placeLabs(room) {
         if (res.ok) {
             noteLayerTile(room, 'labs', pos);
             details.push({x: pos.x, y: pos.y, status: res.shadow ? 'shadow' : 'placed'});
-            return {placed: 1, details};
+            // Place the whole cluster this tick. A later road phase will
+            // otherwise pave the tiles we have not sited yet.
+            continue;
         }
         details.push({x: pos.x, y: pos.y, status: 'fail', code: res.code});
         if (res.code === FailureCodes.SITE_BUDGET_ROOM
@@ -2079,6 +2087,12 @@ function placeLabs(room) {
             break;
         }
     }
+    let placed = 0;
+    for (let i = 0; i < details.length; i++) {
+        if (details[i].status === 'placed' || details[i].status === 'shadow') placed++;
+    }
+    if (placed) return {placed: placed, details};
+
     let budgetFail = false;
     for (let i = 0; i < details.length; i++) {
         const code = details[i].code;

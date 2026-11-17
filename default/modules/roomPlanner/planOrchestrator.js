@@ -778,6 +778,15 @@ function runRoomPhases(room, lastRun, ctx, report) {
         }
     }
 
+    // Rampart spots are stored, and this tick's roads are down, so the
+    // cluster is checked against the seal that will actually be built.
+    if (!shadow && room.controller && room.controller.my) {
+        try {
+            require('planAnchors').planLabsAfterSeal(room);
+        } catch (e) { /* a miss must not fail the rest of the plan */
+        }
+    }
+
     if (typeof Memory !== 'undefined' && Memory.plannerDebug) {
         report.budgetAfter = siteBudget.snapshot(room, {layoutPending});
     } else {
