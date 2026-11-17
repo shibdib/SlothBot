@@ -447,15 +447,17 @@ class RoleLongbowSquad {
         const rec = trackDbg(creep);
         entry.moved = !!rec.moved;
         creep._dbgMoved = !!rec.moved;
-        rec.hadMove = true;
-        rec.lastRc = rc === 0 ? 0 : rc;
-        rec.lastFat = creep.fatigue || 0;
-        rec.swap = this.tileHasCreep(entry.tile);
-        rec.tileBlocked = this.tileBlocked(entry.tile);
-        rec.tile = entry.tile || '';
-        rec.path = entry.path;
-        rec.via = via;
-        rec.issuedCaller = entry.issuer || entry.path || via || '';
+        if (require('siegeSquad').winningMove(entry.later)) {
+            rec.hadMove = true;
+            rec.lastRc = rc === 0 ? 0 : rc;
+            rec.lastFat = creep.fatigue || 0;
+            rec.swap = this.tileHasCreep(entry.tile);
+            rec.tileBlocked = this.tileBlocked(entry.tile);
+            rec.tile = entry.tile || '';
+            rec.path = entry.path;
+            rec.via = via;
+            rec.issuedCaller = entry.issuer || entry.path || via || '';
+        }
         const label = (entry.path || via) + ':' + via + (nested ? ' (inside)' : '');
         rec.sites.push(label);
         const rcNum = typeof rc === 'number' ? rc : undefined;
@@ -1491,6 +1493,10 @@ class RoleLongbowSquad {
             } else if (creep.memory.operation === 'roomDenial' && creep.denyRoom) {
                 creep.denyRoom({squadMove: true});
             }
+        }
+        const wave = this.squadForWave(creep);
+        for (let i = 0; i < wave.length; i++) {
+            if (wave[i] && wave[i] !== creep) this.vacateBoostPad(wave[i]);
         }
         require('squadEngine').run(this);
         this.assertSquadIntent(creep);
@@ -3040,15 +3046,29 @@ class RoleLongbowSquad {
 
     vacateBoostPad(creep) {
         if (!creep || !creep.memory || !creep.memory.boostAttempt || !creep.pos || !creep.room) return false;
-        // Committed or already grouped: the squad step is the only move.
-        // Walking back to the chebyshev-2 lab pad oscillates with the slot.
-        if (require('siegeSquad').squadCommitted(creep.memory)) return false;
+        const shape = require('siegeSquad');
+        // Committed squads do not walk back to the pad at all.
+        if (shape.squadCommitted(creep.memory)) return false;
         const labs = creep.room.labs || [];
         const claims = require('module.boostClaim');
+        let owned = false;
         for (let i = 0; i < labs.length; i++) {
             const lab = labs[i];
             if (!lab || creep.pos.getRangeTo(lab) > 1) continue;
             if (!claims.shouldVacatePad({done: true, adjacent: true, mateNeeds: this.mateNeedsLab(creep, lab)})) continue;
+            // A forming body is already squad-owned. The engine steps it off.
+            // A second shibMove here was dropped and counted as a stuck move.
+            if (shape.squadOwnsBody(creep.memory)) {
+                owned = true;
+                const pad = shape.labPad({x: lab.pos.x, y: lab.pos.y}, {x: creep.pos.x, y: creep.pos.y});
+                const dir = pad && require('squadEngine').dirFromDelta(pad.x - creep.pos.x, pad.y - creep.pos.y);
+                if (dir) creep._vacateDir = dir;
+                else {
+                    creep._padBlocked = lab.id;
+                    this.raiseDojo(creep, 'blocked-pad', {kind: 'blocked-pad', lab: lab.id}, creep.name);
+                }
+                continue;
+            }
             if (creep.leaveBoostPad) creep.leaveBoostPad(lab);
             return true;
         }
@@ -6150,7 +6170,8 @@ class RoleLongbowSquad {
             siegeLeave: !!misc.siegeLeave,
             retreating: !!creep.memory.retreating,
             inDest: inDestNow,
-            hurt: !!(criticalMember || squadHealth < 0.45 || (squadHealth < 0.7 && trend < -0.05) || incoming),
+            hurt: !!(criticalMember || squadHealth < 0.45 || (squadHealth < 0.7 && trend < -0.05) || recentDamage),
+            forecast: !!incoming,
             recovered: pullRecovered,
             healed: healed,
             healed95: healed95,
@@ -6404,6 +6425,9 @@ class RoleLongbowSquad {
         if (member && member.pos && member.pos.roomName === dest && visible) {
             return this.liveTowerDumpAt(member.pos, this.hostileTowersIn(visible));
         }
+        // Already in the room: only towers that can hit this tile. The coldest
+        // anchor and the intel dump are for the approach, not an arrival.
+        if (creep.room && creep.room.name === dest) return 0;
         if (visible) {
             const size = (creep.memory.squadMembers || []).length + 1;
             const coldest = minAttackTowerDamage(dest, creep.memory.squadOrientation || 0, size);

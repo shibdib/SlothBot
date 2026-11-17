@@ -564,6 +564,52 @@ function testColonyTraffic(engine) {
         'two ticks of colony traffic drops the anchor so the squad can re-form');
 }
 
+function testBoostWave() {
+    const lab = {x: 18, y: 34};
+    const pad = shape.labPad(lab, {x: 19, y: 35});
+    assert(pad && Math.max(Math.abs(pad.x - lab.x), Math.abs(pad.y - lab.y)) === 2,
+        'a mate who needs the lab gets the parked body off the pad, ' + JSON.stringify(pad));
+    assert(Math.max(Math.abs(pad.x - 19), Math.abs(pad.y - 35)) === 1, 'that step is one tile');
+    const hold = shape.squadMoveDecision(0, shape.movePriority(true, 'hold', 0));
+    const off = shape.squadMoveDecision(hold.rank, shape.movePriority(true, 'pad', 4));
+    assert(off.apply && off.rank === 3, 'the squad owner issues the step-off ahead of a forming hold');
+    assert(shape.winningMove(1) === false && shape.winningMove(0) === true, 'a dropped move is not the winning intent');
+    assert(shape.dojoFault({kind: 'blocked-pad'}) === 'blocked-pad', 'failing to leave the pad is its own fault');
+    const engine = require('../default/modules/squadEngine.js');
+    const DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+    const DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+    const members = [
+        {name: 'A', x: pad.x, y: pad.y, room: 'W0N1', leader: true},
+        {name: 'B', x: 20, y: 32, room: 'W0N1'},
+        {name: 'C', x: 22, y: 30, room: 'W0N1'},
+        {name: 'D', x: 23, y: 31, room: 'W0N1'},
+    ];
+    let sq = {phase: 'travel', since: 1, shape: 'pack'};
+    let formed = false;
+    for (let t = 1; t <= 16; t++) {
+        const planned = engine.plan({
+            members: members, time: t, sq: sq,
+            committed: true, dest: 'W0N1', goalRoom: 'W0N1', colony: 'W0N1',
+            costAt: engine.openCost(null), facing: 0,
+        });
+        sq = planned.sq;
+        for (let i = 0; i < members.length; i++) {
+            const step = planned.intents[members[i].name];
+            const dir = step && step.dir || 0;
+            if (!dir) continue;
+            members[i].x += DX[dir];
+            members[i].y += DY[dir];
+        }
+        if (engine.isSquare(members)) {
+            formed = true;
+            break;
+        }
+    }
+    assert(formed, 'once the pads are clear the four finish forming, ' + members.map(function (m) {
+        return m.name + '@' + m.x + ',' + m.y;
+    }).join(' '));
+}
+
 function testBoostParkStays() {
     const engine = require('../default/modules/squadEngine.js');
     const DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
@@ -625,6 +671,7 @@ testWestEdge();
 testHomeExitLast();
 testMoveGuards();
 testBoostParkStays();
+testBoostWave();
 
 if (failed) {
     console.error(failed + ' failed');

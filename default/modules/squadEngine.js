@@ -5101,6 +5101,10 @@ function run(role) {
             for (let i = 0; i < found.length; i++) {
                 if (found[i] && found[i].pos) spots.push({x: found[i].pos.x, y: found[i].pos.y});
             }
+            const labs = creep.room.labs || [];
+            for (let i = 0; i < labs.length; i++) {
+                if (labs[i] && labs[i].pos) spots.push({x: labs[i].pos.x, y: labs[i].pos.y});
+            }
             return spots;
         })(),
         costAtFar: costAtFar,
@@ -5456,6 +5460,11 @@ function run(role) {
         if (boosting) continue;
         let dir = intent.dir || 0;
         let source = intent.source || decided.source;
+        if (body.creep._vacateDir) {
+            dir = body.creep._vacateDir;
+            source = 'pad';
+            body.creep._moveIssuer = 'pad';
+        }
         const roomCost = body.creep.pos.roomName === creep.pos.roomName ? costAt : costFor(body.creep.pos.roomName, ids);
         if (dir && source === 'kite') {
             const nx = body.creep.pos.x + DX[dir];
@@ -5576,10 +5585,15 @@ function choosePhase(state) {
         else want = 'engage';
     } else if (pulling && !(s.holdEngage && !s.critical)) want = 'pullback';
     if (s.intent !== 'pullback' && !s.pullCycle && s.inDest && s.hurt && !s.kite && !s.underFire && !s.damageOverHeal) want = 'retreat';
-    const arrivedClean = s.doorRetreat && !s.hurt && !s.recentDamage && !s.sustained && !s.damageOverHeal && !s.critical;
-    const home = !!((s.doorRetreat && !arrivedClean && s.intent !== 'pullback' && !s.pullCycle) || s.siegeLeave
+    // Standing in the door band is not a reason to leave. A forecast with no
+    // hits steps inland and stays in the room.
+    const noHits = !s.recentDamage && !s.sustained && !s.critical && !s.hurt;
+    const home = !!(s.siegeLeave
         || ((s.intent === 'retreat' || (s.retreating && s.intent !== 'pullback')) && s.latch !== false && !s.pullCycle));
     if (s.intent !== 'pullback' && home) want = 'retreat';
+    if (s.inDest && noHits && !s.noSafe && want === 'retreat' && s.intent !== 'retreat' && s.intent !== 'pullback' && !s.retreating && !s.siegeLeave) {
+        want = s.forecast ? 'pullback' : 'engage';
+    }
     if (s.lethal && s.intent !== 'pullback') want = 'retreat';
     if (s.intent === 'pullback' && s.lethal) want = 'retreat';
     if (s.siegeLeave && !s.inDest) want = 'retreat';

@@ -790,6 +790,33 @@ function labStand(lab, from, blocked, range) {
     return best;
 }
 
+// Chebyshev-2 pad around a lab, nearest to the creep so one step clears the pad.
+function labPad(lab, from, blocked) {
+    if (!lab || !from) return null;
+    let best = null;
+    let bestD = 99;
+    for (let dx = -2; dx <= 2; dx++) {
+        for (let dy = -2; dy <= 2; dy++) {
+            if (Math.max(Math.abs(dx), Math.abs(dy)) !== 2) continue;
+            const x = lab.x + dx;
+            const y = lab.y + dy;
+            if (x < 1 || y < 1 || x > 48 || y > 48) continue;
+            if (blocked && blocked(x, y)) continue;
+            const d = Math.max(Math.abs(x - from.x), Math.abs(y - from.y));
+            if (d < bestD) {
+                bestD = d;
+                best = {x: x, y: y};
+            }
+        }
+    }
+    return best;
+}
+
+// A dropped later=1 call is not the move that stuck.
+function winningMove(later) {
+    return !later;
+}
+
 // Stay in retreat while still in the target, and for a short latch after leaving.
 function retreatLatch(retreating, inDest, outAge, recovered) {
     if (!retreating) return false;
@@ -835,7 +862,7 @@ function movePriority(engineIssue, issuer, dir) {
     if (!engineIssue) return 0;
     const src = String(issuer || '');
     if (!dir || src === 'hold') return 1;
-    if (src === 'pack' || src === 'cross' || src === 'exit' || src === 'kite') return 3;
+    if (src === 'pack' || src === 'cross' || src === 'exit' || src === 'kite' || src === 'pad') return 3;
     return 2;
 }
 
@@ -877,6 +904,7 @@ function engineIntentCount(calls) {
 function dojoFault(view) {
     const v = view || {};
     if (v.kind === 'oscillate') return 'oscillate';
+    if (v.kind === 'blocked-pad') return 'blocked-pad';
     if (v.kind === 'move-stuck') {
         if (v.rc !== 0 || v.fatigue || v.swap || !v.issued || v.moved) return '';
         if (v.blocked && !v.creepBlock) return 'move-stuck';
@@ -1119,6 +1147,8 @@ module.exports = {
     squadOwnsBody: squadOwnsBody,
     oscillateFault: oscillateFault,
     labStand: labStand,
+    labPad: labPad,
+    winningMove: winningMove,
     retreatLatch: retreatLatch,
     survivorRecycle: survivorRecycle,
     dojoFault: dojoFault,

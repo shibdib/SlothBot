@@ -205,6 +205,10 @@ function testArrivalHold() {
         hurt: false, recentDamage: false, sustained: false, damageOverHeal: false, critical: false,
     }) === '', 'arrival without damage does not retreat home');
     assert(engine.chooseIntent({
+        inDest: true, doorRetreat: true, forecast: true, age: 8, prev: 'engage',
+        hurt: false, recentDamage: false, sustained: false, damageOverHeal: false, critical: false,
+    }) !== 'retreat', 'a forecast with no hits does not leave through the door');
+    assert(engine.chooseIntent({
         inDest: true, doorRetreat: true, age: 8, prev: 'engage',
         hurt: true, recentDamage: true,
     }) === 'retreat', 'arrival with damage still retreats');
