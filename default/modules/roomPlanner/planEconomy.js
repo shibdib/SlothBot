@@ -553,6 +553,9 @@ function freeTileForControllerContainer(room, pos, opts) {
         if (s.structureType === STRUCTURE_EXTENSION) {
             if (!isPlannerShadow(room)) {
                 try {
+                    if (!require('planRoads').mayRemoveBuilt(room, s, 'container-pad')) {
+                        return {ok: false, destroyed, removedSites};
+                    }
                     if (s.destroy() === OK) destroyed++;
                 } catch (e) {
                     return {ok: false, destroyed, removedSites};
@@ -564,6 +567,9 @@ function freeTileForControllerContainer(room, pos, opts) {
             if (!allowDestroyRoad) return {ok: false, destroyed, removedSites, needRoadDestroy: true};
             if (!isPlannerShadow(room)) {
                 try {
+                    if (!require('planRoads').mayRemoveBuilt(room, s, 'container-pad')) {
+                        return {ok: false, destroyed, removedSites};
+                    }
                     if (s.destroy() === OK) destroyed++;
                 } catch (e) {
                     return {ok: false, destroyed, removedSites};
@@ -650,7 +656,7 @@ function placeControllerContainer(room) {
         if (legacy && legacy.store && legacy.store.getUsedCapacity() === 0
             && !isPlannerShadow(room)) {
             try {
-                legacy.destroy();
+                if (require('planRoads').mayRemoveBuilt(room, legacy, 'controller-container')) legacy.destroy();
             } catch (e) { /* ignore */
             }
             room.memory.controllerContainer = undefined;
@@ -1542,6 +1548,7 @@ function destroyLinkStructure(room, link) {
     const x = link.pos && link.pos.x;
     const y = link.pos && link.pos.y;
     try {
+        if (!require('planRoads').mayRemoveBuilt(room, link, 'link')) return false;
         if (link.destroy() === OK) {
             forgetLinkId(room, id);
             // Keep this tick's room.links / structure counts in sync so hub
@@ -1691,6 +1698,7 @@ function ensureHubLink(room) {
             for (let b = 0; b < structs.length; b++) {
                 if (HUB_LINK_RECLAIM.indexOf(structs[b].structureType) === -1) continue;
                 try {
+                    if (!require('planRoads').mayRemoveBuilt(room, structs[b], 'hub-link')) continue;
                     structs[b].destroy();
                 } catch (e) { /* ignore */
                 }
@@ -2030,7 +2038,7 @@ function placeLabs(room) {
         const wall = pos.checkForBuiltWall && pos.checkForBuiltWall();
         if (wall && !isPlannerShadow(room)) {
             try {
-                wall.destroy();
+                if (require('planRoads').mayRemoveBuilt(room, wall, 'lab-tile')) wall.destroy();
             } catch (e) { /* ignore */
             }
         }
@@ -2073,7 +2081,9 @@ function placeLabs(room) {
             }
             if (t === STRUCTURE_ROAD) {
                 if (!isPlannerShadow(room)) {
-                    try { structs[s].destroy(); } catch (e) { /* the road moves off this lab */
+                    try {
+                        if (require('planRoads').mayRemoveBuilt(room, structs[s], 'lab-tile')) structs[s].destroy();
+                    } catch (e) { /* the road moves off this lab */
                     }
                 }
                 continue;
@@ -2081,6 +2091,10 @@ function placeLabs(room) {
             if (t === STRUCTURE_RAMPART) continue;
             if ((t === STRUCTURE_WALL || t === STRUCTURE_EXTENSION) && !isPlannerShadow(room)) {
                 try {
+                    if (!require('planRoads').mayRemoveBuilt(room, structs[s], 'lab-tile')) {
+                        blocked = true;
+                        break;
+                    }
                     structs[s].destroy();
                 } catch (e) { /* ignore */
                 }
@@ -2254,7 +2268,7 @@ function vacateExtractorPad(room, pos) {
     const extractor = extractorOn(pos);
     if (extractor) {
         try {
-            if (extractor.destroy() === OK) {
+            if (require('planRoads').mayRemoveBuilt(room, extractor, 'extractor') && extractor.destroy() === OK) {
                 changed = true;
                 if (typeof log !== 'undefined' && log.a) {
                     log.a(`${room.name} removing extractor at ${pos.x},${pos.y} (thorium depleted)`, 'PLANNER');
@@ -2269,7 +2283,7 @@ function vacateExtractorPad(room, pos) {
         if (!c || !c.pos || c.pos.getRangeTo(pos) !== 1) continue;
         if (isSourceOrControllerPad(room, c.pos)) continue;
         try {
-            if (c.destroy() === OK) {
+            if (require('planRoads').mayRemoveBuilt(room, c, 'extractor-pad') && c.destroy() === OK) {
                 changed = true;
                 if (room.memory.extractorContainer === c.id) room.memory.extractorContainer = undefined;
             }
@@ -2330,7 +2344,7 @@ function vacateLeftoverThoriumPads(room, mineral) {
     if (rememberedPad && rememberedPad.pos && !(keep && rememberedPad.pos.getRangeTo(keep) === 1)
         && !isPlannerShadow(room) && !isSourceOrControllerPad(room, rememberedPad.pos)) {
         try {
-            if (rememberedPad.destroy() === OK) {
+            if (require('planRoads').mayRemoveBuilt(room, rememberedPad, 'extractor-pad') && rememberedPad.destroy() === OK) {
                 room.memory.extractorContainer = undefined;
                 if (room._invalidateStructureCaches) room._invalidateStructureCaches();
             }

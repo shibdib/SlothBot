@@ -1690,7 +1690,10 @@ function dropExtensionsOnRoadTiles(room, desired) {
         const s = structs[i];
         if (!s || s.structureType !== STRUCTURE_EXTENSION || !s.pos) continue;
         if (!onRoad(s.pos.x, s.pos.y)) continue;
-        try { s.destroy(); } catch (e) { /* ignore */ }
+        try {
+            if (!require('planRoads').mayRemoveBuilt(room, s, 'extension-on-road')) continue;
+            s.destroy();
+        } catch (e) { /* ignore */ }
     }
     room._bunkerExtTilesTick = -1;
     let plan = null;

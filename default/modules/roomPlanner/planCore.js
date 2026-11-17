@@ -401,6 +401,7 @@ function relocateHubObserver(room) {
         }
 
         try {
+            if (!require('planRoads').mayRemoveBuilt(room, observer, 'observer')) return {ok: false, reason: 'built'};
             if (observer.destroy() !== OK) return {ok: false, reason: 'destroy-fail'};
             if (room._invalidateStructureCaches) room._invalidateStructureCaches();
         } catch (e) {
@@ -456,6 +457,7 @@ function reclaimHubCollarTile(room, pos, keepType) {
         if (s.structureType === STRUCTURE_ROAD || s.structureType === STRUCTURE_RAMPART) continue;
         if (!HUB_COLLAR_RECLAIM.includes(s.structureType)) continue;
         try {
+            if (!require('planRoads').mayRemoveBuilt(room, s, 'hub-collar')) continue;
             if (s.destroy() !== OK) return {ok: false, destroyed, reason: 'destroy-fail', type: s.structureType};
             destroyed++;
             if (typeof log !== 'undefined' && log.a) {
@@ -485,6 +487,7 @@ function relocateOwnedSpecial(room, existing) {
     if (!existing || !existing.pos) return false;
     try {
         if (typeof existing.hits === 'number' && existing.destroy) {
+            if (!require('planRoads').mayRemoveBuilt(room, existing, 'relocate-special')) return false;
             if (existing.destroy() !== OK) return false;
         } else if (existing.remove) {
             if (existing.remove() !== OK) return false;
@@ -523,6 +526,7 @@ function freeTileForSpecial(room, pos, structureType) {
                     || s.structureType === STRUCTURE_TOWER
                     || s.structureType === STRUCTURE_WALL))) {
             try {
+                if (!require('planRoads').mayRemoveBuilt(room, s, 'free-special')) return {ok: false, destroyed};
                 if (s.destroy() !== OK) return {ok: false, destroyed};
                 destroyed++;
             } catch (e) {
@@ -770,7 +774,7 @@ function placeCoreStamps(room, options) {
         const protoStorage = Game.getObjectById(room.memory.protoStorage);
         if (protoStorage) {
             try {
-                protoStorage.destroy();
+                if (require('planRoads').mayRemoveBuilt(room, protoStorage, 'proto-storage')) protoStorage.destroy();
             } catch (e) { /* ignore */
             }
         }

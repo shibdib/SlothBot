@@ -107,7 +107,7 @@ function planOnce(layout, engine, botDir, opts) {
         }
         const completed = world.completeSites();
         const roomMem = global.Memory.rooms && global.Memory.rooms[world.roomName];
-        if (!jumpedLabCooldown && roomMem && roomMem.labHubSearchFailed && roomMem.labHubSearchFailed > world.time) {
+        if (!opts.noLabJump && !jumpedLabCooldown && roomMem && roomMem.labHubSearchFailed && roomMem.labHubSearchFailed > world.time) {
             world.jumpTime(roomMem.labHubSearchFailed);
             jumpedLabCooldown = true;
         }

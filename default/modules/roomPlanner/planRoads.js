@@ -104,6 +104,7 @@ function clearOwnedRoomRoadNetwork(roomOrName) {
 
     const roads = collectRoomRoadStructures(roomName);
     for (const road of roads) {
+        if (room && !mayRemoveBuilt(room, road, 'clear-network')) { failed++; continue; }
         if (road.destroy() === OK) destroyed++;
         else failed++;
     }
@@ -154,6 +155,74 @@ function liveRoadSnapshot(room) {
     return new Set(room.memory.liveRoadSnapshot);
 }
 
+/**
+ * One gate for deleting something that was already built when planning started.
+ * Returns false when the object must stay. Logs every keep and every allowed
+ * removal of a snapshotted road (a lab tile).
+ */
+function mayRemoveBuilt(room, obj, reason) {
+    if (!room || !obj || !obj.pos || !room.memory) return true;
+    const type = obj.structureType || obj.type;
+    const key = obj.pos.x + ',' + obj.pos.y;
+    const mem = room.memory;
+    let keep = false;
+    if (type === STRUCTURE_ROAD && mem.liveRoadSnapshot && mem.liveRoadSnapshot.indexOf(key) !== -1
+        && reason !== 'lab-tile' && !labOnTile(room, obj.pos.x, obj.pos.y)) {
+        keep = true;
+    }
+    if (type !== STRUCTURE_ROAD && mem.liveStructSnapshot
+        && mem.liveStructSnapshot.indexOf(type + '@' + key) !== -1) {
+        keep = true;
+    }
+    if (!room._keptBuiltLog) room._keptBuiltLog = {};
+    const id = (keep ? 'keep:' : 'drop:') + type + ':' + key + ':' + reason;
+    if (keep) {
+        if (!room._keptBuiltLog[id] && typeof log !== 'undefined' && log.a) {
+            room._keptBuiltLog[id] = 1;
+            log.a(room.name + ' kept built ' + type + ' ' + key + ' (' + reason + ')', 'PLANNER');
+        }
+        return false;
+    }
+    if (type === STRUCTURE_ROAD && mem.liveRoadSnapshot && mem.liveRoadSnapshot.indexOf(key) !== -1
+        && !room._keptBuiltLog[id] && typeof log !== 'undefined' && log.a) {
+        room._keptBuiltLog[id] = 1;
+        log.a(room.name + ' removed built road ' + key + ' (' + reason + ')', 'PLANNER');
+    }
+    return true;
+}
+
+/**
+ * A rebuilt road plan keeps every road that was already built, except a tile
+ * a new lab is standing on. Returns the packed list (y*50+x).
+ */
+function keepLiveRoadsInPacked(room, packed) {
+    const snap = room && room.memory && room.memory.liveRoadSnapshot;
+    if (!snap || !snap.length) return packed || [];
+    const out = packed ? packed.slice() : [];
+    const have = {};
+    for (let i = 0; i < out.length; i++) have[out[i]] = 1;
+    let kept = 0;
+    for (let i = 0; i < snap.length; i++) {
+        const parts = String(snap[i]).split(',');
+        const x = +parts[0];
+        const y = +parts[1];
+        if (labOnTile(room, x, y)) {
+            mayRemoveBuilt(room, {structureType: STRUCTURE_ROAD, pos: {x: x, y: y}}, 'lab-tile');
+            continue;
+        }
+        const n = y * 50 + x;
+        if (have[n]) continue;
+        have[n] = 1;
+        out.push(n);
+        kept++;
+    }
+    if (kept && typeof log !== 'undefined' && log.a && !room._keptRoadPlanLog) {
+        room._keptRoadPlanLog = 1;
+        log.a(room.name + ' kept ' + kept + ' built road(s) in the road plan', 'PLANNER');
+    }
+    return out;
+}
+
 function labOnTile(room, x, y) {
     const labs = room.labs || [];
     for (let i = 0; i < labs.length; i++) {
@@ -172,13 +241,12 @@ function labOnTile(room, x, y) {
 function removeRoadsUnderObstacles(room) {
     if (!room) return 0;
     let changed = 0;
-    const kept = liveRoadSnapshot(room);
 
     const roads = room.roads || [];
     for (const road of roads) {
         if (!tileHasRoadBlockingStructure(road.pos)) continue;
-        // A road that was already built stays, unless a lab is standing on it.
-        if (kept.has(road.pos.x + ',' + road.pos.y) && !labOnTile(room, road.pos.x, road.pos.y)) continue;
+        const reason = labOnTile(room, road.pos.x, road.pos.y) ? 'lab-tile' : 'under-obstacle';
+        if (!mayRemoveBuilt(room, road, reason)) continue;
         if (road.destroy() === OK) changed++;
     }
 
@@ -276,8 +344,7 @@ function removeOffPlanOwnedRoads(room, options) {
     for (let i = 0; i < roads.length; i++) {
         const road = roads[i];
         if (!road || keep.has(getPosKey(road.pos))) continue;
-        const snap = liveRoadSnapshot(room);
-        if (snap.has(road.pos.x + ',' + road.pos.y) && !labOnTile(room, road.pos.x, road.pos.y)) continue;
+        if (!mayRemoveBuilt(room, road, 'off-plan')) continue;
         const rangeKeep = minRangeToKeep(road.pos.x, road.pos.y, keep);
         if (isolatedOnly && rangeKeep < ISOLATED_ROAD_RANGE) continue;
         if (isolatedOnly && guards && minRangeToKeep(road.pos.x, road.pos.y, guards) < ISOLATED_ROAD_RANGE) continue;
@@ -297,6 +364,7 @@ function removeOffPlanOwnedRoads(room, options) {
     const stray = candidates.length;
     for (let i = 0; i < candidates.length && removed < maxDestroy; i++) {
         try {
+            if (!mayRemoveBuilt(room, candidates[i].road, 'off-plan')) continue;
             if (candidates[i].road.destroy() === OK) removed++;
         } catch (e) { /* ignore */
         }
@@ -631,6 +699,8 @@ module.exports = Object.assign({}, geom, {
     tryPlaceNextRemoteRoad,
     removeRoadsUnderObstacles,
     rememberLiveRoads: liveRoadSnapshot,
+    mayRemoveBuilt,
+    keepLiveRoadsInPacked,
     removeOffPlanOwnedRoads,
     clearOwnedRoomRoadNetwork,
     syncRemoteRoadBuiltFlag,

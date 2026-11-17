@@ -911,6 +911,7 @@ function findHub(room, isHubCheck) {
                 const s = structures[i];
                 if (s instanceof OwnedStructure && safeStructureOwner(s) === MY_USERNAME) continue;
                 try {
+                    if (!require('planRoads').mayRemoveBuilt(room, s, 'hub-clear')) continue;
                     s.destroy();
                 } catch (e) { /* ignore */
                 }
@@ -3771,6 +3772,7 @@ function destroyLabsNotIn(room, tiles) {
     eachLabObject(room, function (s) {
         if (keep.has(s.pos.x + ',' + s.pos.y)) return;
         try {
+            if (!require('planRoads').mayRemoveBuilt(room, s, 'lab-not-in-plan')) return;
             if (typeof s.destroy === 'function' && s.destroy() === OK) n++;
             else if (typeof s.remove === 'function' && s.remove() === OK) n++;
         } catch (e) { /* ignore */
@@ -4264,7 +4266,9 @@ function findLabHub(room) {
     } catch (e) {
         sealReady = false;
     }
-    if (Game.time < 40) return false;
+    // The haul plan and the seal settle first. Searching from tick 40 paid
+    // the lab budget on every heavy road tick in gen-controller-against-wall.
+    if (Game.time < 220) return false;
     const started = (typeof Game !== 'undefined' && Game.cpu && Game.cpu.getUsed)
         ? Game.cpu.getUsed() : 0;
     if (started > 30) return false;
@@ -4628,7 +4632,10 @@ function labRollbackAttempt(room, cache) {
             const s = list[i];
             if (!s || !s.pos || s.structureType !== STRUCTURE_ROAD) continue;
             if (keep.has(s.pos.y * 50 + s.pos.x)) continue;
-            try { if (typeof s.destroy === 'function') s.destroy(); } catch (e) { /* rolled back */ }
+            try {
+                if (!require('planRoads').mayRemoveBuilt(room, s, 'lab-rollback')) continue;
+                if (typeof s.destroy === 'function') s.destroy();
+            } catch (e) { /* rolled back */ }
         }
     }
     const layer = room.memory && room.memory.plan && room.memory.plan.layers && room.memory.plan.layers.roads;
@@ -5955,6 +5962,7 @@ function relocateOffPlanTowers(room, hubs) {
         if (!t || !t.pos) continue;
         if (hubSet.has(towerTileKey(t.pos.x, t.pos.y))) continue;
         try {
+            if (!require('planRoads').mayRemoveBuilt(room, t, 'tower-relocate')) continue;
             if (t.destroy() === OK) destroyed++;
         } catch (e) { /* ignore */
         }
@@ -6395,6 +6403,7 @@ function clearTowerHubBlockers(room, pos) {
             continue;
         }
         try {
+            if (!require('planRoads').mayRemoveBuilt(room, s, 'tower-hub')) continue;
             if (s.destroy() === OK) {
                 changed = true;
                 if (typeof log !== 'undefined' && log.a) {
@@ -6651,6 +6660,7 @@ function wipeTowersInRoom(room) {
     const liveTowers = getLiveTowerStructures(room);
     for (let i = 0; i < liveTowers.length; i++) {
         try {
+            if (!require('planRoads').mayRemoveBuilt(room, liveTowers[i], 'tower-wipe')) continue;
             if (liveTowers[i].destroy() === OK) towers++;
         } catch (e) {
             failed++;

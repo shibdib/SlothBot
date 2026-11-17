@@ -914,6 +914,7 @@ function clearExtensionForRoad(room, x, y) {
         if (type === STRUCTURE_ROAD || type === STRUCTURE_RAMPART) continue;
         if (type !== STRUCTURE_EXTENSION) return false;
         try {
+            if (!require('planRoads').mayRemoveBuilt(room, structs[i], 'widen-road')) return false;
             if (structs[i].destroy() !== OK) return false;
         } catch (e) {
             return false;
@@ -1290,7 +1291,8 @@ function persistOwnedRoadPlan(room, plan, extraMeta) {
         const doc = ensurePlan(room, {resync: false}) || getPlan(room);
         if (!doc || !doc.layers || !doc.layers.roads) return null;
         const tiles = desiredTilesForPack(room, plan.desired);
-        const packed = packTiles(tiles).sort((a, b) => a - b);
+        const packed = require('planRoads').keepLiveRoadsInPacked(room, packTiles(tiles))
+            .sort((a, b) => a - b);
         const packedChanged = !packedNumsSame(doc.layers.roads.packed, packed);
         doc.layers.roads.packed = packed.length ? packed : [];
         if (packedChanged) doc.layers.roads.rev = (doc.layers.roads.rev || 0) + 1;
@@ -2153,7 +2155,10 @@ function clearOwnedRoomRoadCaches(roomName) {
     const room = typeof Game !== 'undefined' ? Game.rooms[roomName] : null;
     const clearLayer = (layer) => {
         if (!layer) return;
-        layer.packed = null;
+        // Drop the computed plan, then put the built roads straight back.
+        // A null packed list is what let a later replan delete them.
+        const kept = room ? require('planRoads').keepLiveRoadsInPacked(room, []) : [];
+        layer.packed = kept.length ? kept : null;
         if (layer.extra) {
             delete layer.extra.complete;
             delete layer.extra.fingerprint;

@@ -1,8 +1,13 @@
 'use strict';
 /**
- * Mirrors live-plan-diff.js: pre-seed built structures, run the planner, and
- * compare removals to dev. Non-road built structures the PR removes and dev
- * keeps must be 0. Road removals stay within 5% of dev.
+ * A real-shaped live replan, not the official 24-room snapshot.
+ * Terrain has interior walls and swamp, a full base (spawn, storage, terminal,
+ * towers, a lab cluster, extensions two tiles south of it) and a dense road
+ * net. The loop is the worker's buildRoom/completeSites loop with the lab
+ * cooldown jump left off, so those ticks still run.
+ *
+ * HomeServer's live-plan-diff.js on the real 24-room snapshot remains the
+ * arbiter. This only checks the same removal rule on one built base.
  *
  *   node live-seed-replan.js [--dev /path/to/dev]
  */
@@ -15,92 +20,92 @@ const DEV = process.argv.includes('--dev')
     : path.resolve(__dirname, '../../../slothbot-dev');
 const PR = path.resolve(__dirname, '../..');
 
-function layout(room, seeds, towers) {
-    const terrain = new Array(2500).fill(0);
+function terrain() {
+    const t = new Array(2500).fill(0);
+    const wall = (x, y) => { if (x >= 0 && x < 50 && y >= 0 && y < 50) t[y * 50 + x] = 1; };
+    const swamp = (x, y) => { if (x >= 0 && x < 50 && y >= 0 && y < 50 && t[y * 50 + x] === 0) t[y * 50 + x] = 2; };
     for (let i = 0; i < 50; i++) {
-        terrain[i] = 1;
-        terrain[49 * 50 + i] = 1;
-        terrain[i * 50] = 1;
-        terrain[i * 50 + 49] = 1;
+        wall(i, 0); wall(i, 49); wall(0, i); wall(49, i);
+        if (i > 2 && i < 18) wall(i, 14);
+        if (i > 30 && i < 46) wall(34, i);
     }
-    const seedMemory = {
-        towerLayoutVersion: 7,
-        towerSealLocked: 1,
-        towerSealKey: 'live',
-    };
-    if (towers && towers.length) {
-        seedMemory.towerHubs = towers.map(function (t) { return {x: t.x, y: t.y}; });
-    }
-    return {
-        id: 'live-' + room,
-        room,
-        terrain,
-        controller: {x: 10, y: 10},
-        sources: [{x: 40, y: 30}],
-        mineral: {x: 30, y: 40, type: 'H'},
-        seedStructures: seeds,
-        seedMemory,
-    };
+    for (let y = 8; y < 14; y++) for (let x = 8; x < 16; x++) swamp(x, y);
+    for (let y = 36; y < 44; y++) for (let x = 36; x < 46; x++) swamp(x, y);
+    return t;
 }
 
-const ROOMS = [
-    layout('E39S16', [
-        {type: 'spawn', x: 25, y: 25},
+function base() {
+    const seeds = [
+        {type: 'spawn', x: 20, y: 22},
+        {type: 'storage', x: 22, y: 22},
+        {type: 'terminal', x: 23, y: 22},
         {type: 'tower', x: 13, y: 41},
         {type: 'tower', x: 16, y: 43},
         {type: 'tower', x: 17, y: 31},
+        {type: 'tower', x: 28, y: 18},
+        {type: 'tower', x: 11, y: 18},
+        {type: 'tower', x: 30, y: 27},
         {type: 'rampart', x: 13, y: 41},
-        {type: 'road', x: 24, y: 25},
-        {type: 'road', x: 23, y: 25},
-        {type: 'road', x: 22, y: 30},
-        {type: 'road', x: 18, y: 31},
-    ], [
-        {x: 13, y: 41}, {x: 16, y: 43}, {x: 17, y: 31},
-    ]),
-    layout('E36S13', [
-        {type: 'spawn', x: 20, y: 20},
-        {type: 'extension', x: 7, y: 8},
-        {type: 'road', x: 19, y: 20},
-        {type: 'road', x: 8, y: 8},
-    ]),
-    layout('E42S26', [
-        {type: 'spawn', x: 25, y: 20},
-        {type: 'extension', x: 35, y: 17},
-        {type: 'road', x: 34, y: 17},
-        {type: 'road', x: 24, y: 20},
-    ]),
-    layout('E43S23', [
-        {type: 'spawn', x: 19, y: 27},
-        {type: 'extension', x: 17, y: 33},
-        {type: 'lab', x: 18, y: 29}, {type: 'lab', x: 18, y: 30}, {type: 'lab', x: 18, y: 31},
-        {type: 'lab', x: 19, y: 29}, {type: 'lab', x: 19, y: 30}, {type: 'lab', x: 19, y: 31},
-        {type: 'lab', x: 20, y: 29}, {type: 'lab', x: 20, y: 30},
-        {type: 'road', x: 18, y: 27}, {type: 'road', x: 17, y: 32},
-    ]),
-    layout('E44S23', [
-        {type: 'spawn', x: 20, y: 25},
-        {type: 'extension', x: 6, y: 40},
-        {type: 'road', x: 19, y: 25},
-        {type: 'road', x: 7, y: 40},
-    ]),
-];
-
-function key(o) {
-    return o.type + '@' + o.x + ',' + o.y;
+    ];
+    // Lab cluster (the live E43S23 shape, shifted next to the spawn).
+    const labs = [[18, 29], [18, 30], [18, 31], [19, 29], [19, 30], [19, 31], [20, 29], [20, 30]];
+    labs.forEach(function (xy) { seeds.push({type: 'lab', x: xy[0], y: xy[1]}); });
+    // Extensions two tiles south of that cluster, plus the four live removals
+    // placed where they still sit on open ground.
+    [[17, 33], [18, 33], [19, 33], [20, 33], [7, 8], [35, 17], [6, 40]].forEach(function (xy) {
+        seeds.push({type: 'extension', x: xy[0], y: xy[1]});
+    });
+    const road = {};
+    const addRoad = (x, y) => {
+        if (x < 2 || x > 47 || y < 2 || y > 47) return;
+        if (terrain()[y * 50 + x] === 1) return;
+        road[x + ',' + y] = {type: 'road', x: x, y: y};
+    };
+    for (let x = 2; x <= 47; x += 2) {
+        for (let y = 2; y <= 47; y++) addRoad(x, y);
+    }
+    for (let y = 2; y <= 47; y += 2) {
+        for (let x = 2; x <= 47; x++) addRoad(x, y);
+    }
+    Object.keys(road).forEach(function (k) { seeds.push(road[k]); });
+    return seeds;
 }
+
+const T = terrain();
+const SEEDS = base();
+const LAYOUT = {
+    id: 'live-shaped-E43S23',
+    room: 'E43S23',
+    terrain: T,
+    controller: {x: 12, y: 8},
+    sources: [{x: 42, y: 12}, {x: 8, y: 40}],
+    mineral: {x: 40, y: 42, type: 'H'},
+    seedStructures: SEEDS,
+    seedMemory: {
+        towerLayoutVersion: 7,
+        towerSealLocked: 1,
+        towerSealKey: 'live',
+        towerHubs: [
+            {x: 13, y: 41}, {x: 16, y: 43}, {x: 17, y: 31},
+            {x: 28, y: 18}, {x: 11, y: 18}, {x: 30, y: 27},
+        ],
+    },
+};
+
+function keyOf(o) { return o.type + '@' + o.x + ',' + o.y; }
 
 function present(objects) {
     const set = new Set();
     for (const o of objects || []) {
         if (!o || o.x == null || o.type === 'constructionSite') continue;
-        set.add(key(o));
+        set.add(keyOf(o));
     }
     return set;
 }
 
-function run(botDir, lay) {
+function run(botDir) {
     const engine = load();
-    const planned = planOnce(lay, engine, botDir, {maxTicks: 300});
+    const planned = planOnce(LAYOUT, engine, botDir, {maxTicks: 300, noLabJump: true});
     return present(planned.objects);
 }
 
@@ -112,33 +117,26 @@ function assert(cond, msg) {
     }
 }
 
+const dev = run(DEV);
+const pr = run(PR);
 let prRoad = 0;
 let devRoad = 0;
-for (const lay of ROOMS) {
-    const seeded = lay.seedStructures.map(key);
-    const dev = run(DEV, lay);
-    const pr = run(PR, lay);
-    for (const k of seeded) {
-        const type = k.split('@')[0];
-        const devKept = dev.has(k);
-        const prKept = pr.has(k);
-        if (type === 'road') {
-            if (!devKept) devRoad++;
-            if (!prKept) prRoad++;
-            continue;
-        }
-        if (devKept && !prKept) {
-            assert(false, lay.room + ' PR removed built ' + k + ' that dev kept');
-        }
+let roads = 0;
+for (let i = 0; i < SEEDS.length; i++) {
+    const k = keyOf(SEEDS[i]);
+    if (SEEDS[i].type === 'road') {
+        roads++;
+        if (!dev.has(k)) devRoad++;
+        if (!pr.has(k)) prRoad++;
+        continue;
     }
-    console.log(lay.room + ' non-road seeded still in PR where dev kept them');
+    if (dev.has(k) && !pr.has(k)) assert(false, 'PR removed built ' + k + ' that dev kept');
 }
-
 const cap = Math.ceil(devRoad * 1.05);
 assert(prRoad <= cap, 'PR road removals ' + prRoad + ' exceed 5% over dev ' + devRoad + ' (cap ' + cap + ')');
-console.log('road removals pr=' + prRoad + ' dev=' + devRoad);
+console.log('seeded roads ' + roads + ' removals pr=' + prRoad + ' dev=' + devRoad);
 if (failed) {
     console.error(failed + ' assertion(s) failed');
     process.exit(1);
 }
-console.log('live seed replan ok');
+console.log('live-shaped replan ok (not the official 24-room snapshot)');

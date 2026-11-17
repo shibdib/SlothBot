@@ -883,13 +883,21 @@ function buildRoom() {
             if (anchorsMod.rememberLiveTowers) anchorsMod.rememberLiveTowers(rooms[i]);
             roads.rememberLiveRoads(rooms[i]);
             const room = rooms[i];
-            if (room.memory && !room.memory.liveExtSnapshot) {
-                const keys = [];
-                const exts = room.extensions || [];
-                for (let e = 0; e < exts.length; e++) {
-                    if (exts[e] && exts[e].pos) keys.push(exts[e].pos.x + ',' + exts[e].pos.y);
+            if (room.memory && !room.memory.liveStructSnapshot) {
+                const structs = [];
+                const exts = [];
+                const list = room.structures || [];
+                for (let s = 0; s < list.length; s++) {
+                    const obj = list[s];
+                    if (!obj || !obj.pos || obj.structureType === 'road') continue;
+                    const owner = obj.owner && (obj.owner.username || obj.owner);
+                    if (owner && typeof MY_USERNAME !== 'undefined' && owner !== MY_USERNAME) continue;
+                    const key = obj.pos.x + ',' + obj.pos.y;
+                    structs.push((obj.structureType || obj.type) + '@' + key);
+                    if (obj.structureType === 'extension') exts.push(key);
                 }
-                room.memory.liveExtSnapshot = keys;
+                room.memory.liveStructSnapshot = structs;
+                room.memory.liveExtSnapshot = exts;
             }
         }
     } catch (e) { /* road module optional during boot */ }
