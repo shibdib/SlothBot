@@ -4273,7 +4273,9 @@ function run(role) {
     const leaderStep = decided.intents && creep.name && decided.intents[creep.name];
     const leaderDir = leaderStep && leaderStep.dir || 0;
     const slidingEdge = homeExit && homeEdge(plain, homeExit) && !movesInward(leaderDir, homeExit);
-    if (inDest && order !== 'pullback' && !reengaging && !retreating && homeExit
+    // An in-room pullback that reached this edge re-engages. It does not
+    // become a home retreat just because the quiet tile is by the door.
+    if (!misc.pullCycle && inDest && order !== 'pullback' && !reengaging && !retreating && homeExit
         && decided.phase === 'engage' && (doorBand(plain, homeExit) || slidingEdge)) {
         retreating = true;
         intent = 'retreat';
@@ -4603,31 +4605,46 @@ function run(role) {
 // PHASE_DWELL ticks. Predicted death (lethal) is the exception.
 const PHASE_DWELL = 5;
 
+// How an in-room pullback ends. Re-engage when they are out of tower range
+// and healed, or when heal covers the tower DPS after the step-away.
+// Retreat-home only for predicted death, or HP still falling out of range.
+function pullbackEnd(state) {
+    const s = state || {};
+    if (s.intent !== 'pullback' && !s.pullCycle) return '';
+    if (s.lethal || s.fallingOut) return 'retreat';
+    if (s.outOfRange && s.healed) return 'engage';
+    if ((s.pulled || s.holding) && (s.healCovers || s.canTank || s.recovered)) return 'engage';
+    if (s.holdEngage && s.inDest && !s.critical) return 'engage';
+    if (s.intent === 'pullback') return 'pullback';
+    return '';
+}
+
 function choosePhase(state) {
     const s = state || {};
+    const end = pullbackEnd(s);
     const pulling = !!(s.inDest && (
-        s.intent === 'pullback' || s.damageOverHeal || (s.kite && s.hurt) || (s.underFire && s.hurt)
-    ));
-    const donePull = !!(s.intent === 'pullback' && (
-        s.holdTimeout || s.holdEngage || ((s.pulled || s.holding) && (s.healed || s.canTank || s.recovered))
+        s.damageOverHeal || s.sustained || (s.kite && s.hurt) || (s.underFire && s.hurt)
     ));
     let want = s.inDest ? 'engage' : 'enter';
-    if (s.intent === 'pullback' && !donePull) want = 'pullback';
-    else if (pulling && !donePull && !(s.holdEngage && !s.critical)) want = 'pullback';
-    if (s.inDest && s.hurt && !s.kite && !s.underFire && !s.damageOverHeal && s.intent !== 'pullback') want = 'retreat';
-    // Retreat-home beats a new pullback. A pullback already in progress
-    // finishes into engage instead of being relabeled on the edge.
-    const home = !!((s.doorRetreat && s.intent !== 'pullback') || s.siegeLeave
-        || ((s.intent === 'retreat' || (s.retreating && s.intent !== 'pullback')) && s.latch !== false));
-    if (donePull || (s.holdEngage && s.inDest && !s.critical)) {
-        if (s.inDest) want = 'engage';
-    } else if (home) want = 'retreat';
-    if (s.lethal) want = 'retreat';
+    if (s.intent === 'pullback') want = end === 'retreat' || end === 'engage' ? end : 'pullback';
+    else if (s.pullCycle && !s.lethal && !s.fallingOut) {
+        // The edge is not a home retreat after a pullback. Death is.
+        if (pulling && !(s.holdEngage && !s.critical)) want = 'pullback';
+        else want = 'engage';
+    } else if (pulling && !(s.holdEngage && !s.critical)) want = 'pullback';
+    if (s.intent !== 'pullback' && !s.pullCycle && s.inDest && s.hurt && !s.kite && !s.underFire && !s.damageOverHeal) want = 'retreat';
+    const home = !!((s.doorRetreat && s.intent !== 'pullback' && !s.pullCycle) || s.siegeLeave
+        || ((s.intent === 'retreat' || (s.retreating && s.intent !== 'pullback')) && s.latch !== false && !s.pullCycle));
+    if (s.intent !== 'pullback' && home) want = 'retreat';
+    if (s.lethal && s.intent !== 'pullback') want = 'retreat';
+    if (s.intent === 'pullback' && (s.lethal || s.fallingOut)) want = 'retreat';
+    if (s.siegeLeave && !s.inDest) want = 'retreat';
     if (s.inDest && want === 'enter') want = 'engage';
-    // Enter does not linger after the cross. Any other phase dwells.
+    // Enter does not linger after the cross. Death and a failed heal skip the dwell.
     const age = s.age == null ? PHASE_DWELL : s.age;
     const lingered = s.prev === 'enter' && s.inDest ? '' : s.prev;
-    if (!s.lethal && lingered && lingered !== want && age < PHASE_DWELL) return lingered;
+    const emergency = s.lethal || s.fallingOut;
+    if (!emergency && lingered && lingered !== want && age < PHASE_DWELL) return lingered;
     return want;
 }
 

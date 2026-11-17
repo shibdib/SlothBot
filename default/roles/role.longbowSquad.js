@@ -1384,7 +1384,8 @@ class RoleLongbowSquad {
 
         // One intent. Incoming damage does not write a second retreat flag.
         if (!forming && this.shouldRetreat(creep, fullSquad)) {
-            const why = creep.memory.misc && creep.memory.misc.intent === 'pullback' ? 'pullback' : 'shouldRetreat';
+            const why = (creep.memory.misc && creep.memory.misc.retreatWhy)
+                || (creep.memory.misc && creep.memory.misc.intent === 'pullback' ? 'pullback' : 'shouldRetreat');
             this.noteSquad(creep, 'retreat', why);
         }
 
@@ -5939,6 +5940,21 @@ class RoleLongbowSquad {
         const pulled = misc.intent === 'pullback' && misc.pullFrom != null && towerDist >= misc.pullFrom + 3;
         const holding = ((creep.memory.sq && creep.memory.sq.stall) || 0) >= 1;
         const holdTimeout = (misc.pullStill || 0) >= 4;
+        const outOfRange = !inFire;
+        // Heal per tick versus the tower dump. canTankLiveTowers stores both.
+        const healTick = creep._siegeHps || 0;
+        const towerDps = creep._siegeInc || 0;
+        const healCovers = !damageOverHeal;
+        if (inFire && trend < -0.01) misc.fireFall = (misc.fireFall || 0) + 1;
+        else misc.fireFall = 0;
+        if (inDestNow && inFire && lowest < 1) misc.hurtFire = (misc.hurtFire || 0) + 1;
+        else misc.hurtFire = 0;
+        if (!inFire && trend < -0.01) misc.fallOut = (misc.fallOut || 0) + 1;
+        else misc.fallOut = 0;
+        // Hits are down and the towers have been on them. A full-HP square
+        // that is only side-slipping does not take this.
+        const sustained = inDestNow && lowest < 1 && (misc.fireFall >= 3 || misc.hurtFire >= 5);
+        const fallingOut = misc.intent === 'pullback' && !inFire && misc.fallOut >= 4;
         let doorRetreat = false;
         const staging = misc.stagingRoom || creep.memory.colony;
         if (staging && creep.room && creep.room.name !== staging && inDestNow && misc.intent !== 'pullback') {
@@ -5956,12 +5972,12 @@ class RoleLongbowSquad {
         // Sat on the park (position unchanged) and a critical body is still
         // falling. Walking out of tower focus is not this. That used to flip
         // intent after the exit step was already chosen.
-        const parkedTicks = (creep.memory.sq && creep.memory.sq.stall) || 0;
         const leaving = this.squadTouchedExit(fullSquad, creep.memory.destination);
         // On the exit ring, or already split out of the room, this is a retreat
         // the same tick. Pullback must not still be the intent when the cross runs.
-        const lethal = misc.intent === 'pullback' && criticalMember && trend < -0.05
-            && (parkedTicks >= 2 || leaving);
+        // Predicted death: a critical body whose heal does not cover the dump.
+        // Parking on the pullback tile is not this.
+        const lethal = criticalMember && damageOverHeal && trend < -0.05;
         // After a pullback clears, stay engaged. Tower focus on the way back
         // in must not pull them out again the next tick.
         const REENGAGE_TICKS = 8;
@@ -5991,6 +6007,11 @@ class RoleLongbowSquad {
             doorRetreat: doorRetreat,
             underFire: underFire,
             damageOverHeal: damageOverHeal,
+            outOfRange: outOfRange,
+            healCovers: healCovers,
+            sustained: sustained,
+            fallingOut: fallingOut,
+            pullCycle: !!misc.pullCycle,
             // Already inside the combat room is not a reason to pull back again
             // once a body is on the exit or outside. That latch was s5 t8.
             kite: !!(inDestNow && inFire && !committed && !leaving),
@@ -6002,9 +6023,15 @@ class RoleLongbowSquad {
         if (!next && misc.intent === 'retreat') misc.retreatOut = undefined;
         if (misc.intent === 'pullback' && !next) misc.reengageUntil = Game.time + REENGAGE_TICKS;
         if (next === 'pullback') {
+            misc.pullCycle = 1;
             if (misc.pullFrom == null) misc.pullFrom = towerDist;
+            misc.retreatWhy = undefined;
+        } else if (next === 'retreat' && (misc.intent === 'pullback' || misc.pullCycle)) {
+            misc.pullCycle = undefined;
+            misc.retreatWhy = 'hp=' + Math.round(lowest * 100) + '% dps=' + Math.round(towerDps) + ' heal=' + Math.round(healTick);
         } else {
             misc.pullFrom = undefined;
+            if (next !== 'retreat') misc.retreatWhy = undefined;
         }
         const order = next || 'engage';
         if (order !== misc.phaseOrder) {

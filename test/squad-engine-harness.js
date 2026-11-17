@@ -1675,8 +1675,8 @@ function testInRoomPullback() {
         'pullback keeps its step until the square has moved away');
     assert(engine.chooseIntent({intent: 'pullback', healed: false, canTank: false, pulled: true}) === 'pullback',
         'a pullback holds while the squad is still healing');
-    assert(engine.chooseIntent({intent: 'pullback', healed: true, pulled: true}) === '',
-        '80% hits re-engages');
+    assert(engine.chooseIntent({intent: 'pullback', healed: true, pulled: true, outOfRange: true}) === '',
+        'out of tower range and above 80% re-engages');
     assert(engine.chooseIntent({intent: 'pullback', canTank: true, pulled: true}) === '',
         'a squad that can tank the dump re-engages');
     assert(engine.chooseIntent({intent: 'pullback', healed: true, pulled: true, holdEngage: true, inDest: true, damageOverHeal: true}) === '',
@@ -1689,10 +1689,18 @@ function testInRoomPullback() {
         'retreat-home stays ahead of a fresh pullback');
     assert(engine.chooseIntent({intent: 'retreat', inDest: true, latch: true, hurt: true, underFire: true, doorRetreat: true}) === 'retreat',
         'the home-door band still retreats');
-    assert(engine.chooseIntent({intent: 'pullback', inDest: true, holdTimeout: true, healed: false, canTank: false, pulled: false}) === '',
-        'a hold whose hits stopped changing re-engages');
-    assert(engine.chooseIntent({intent: 'pullback', inDest: true, holding: true, healed: true, pulled: false}) === '',
-        '80% while holding hands retreat-pullback back to engage');
+    assert(engine.chooseIntent({intent: 'pullback', inDest: true, holdTimeout: true, healed: false, canTank: false, pulled: false}) === 'pullback',
+        'a quiet hold keeps pulling back until heal covers or they are out of range');
+    assert(engine.chooseIntent({intent: 'pullback', inDest: true, holding: true, healed: true, outOfRange: true}) === '',
+        '80% and out of range re-engages');
+    assert(engine.chooseIntent({intent: 'pullback', inDest: true, pulled: true, healCovers: true}) === '',
+        'heal covering tower DPS re-engages after the step-away');
+    assert(engine.chooseIntent({intent: 'pullback', inDest: true, fallingOut: true, healed: false, age: 1}) === 'retreat',
+        'HP still falling out of range is retreat-home');
+    assert(engine.chooseIntent({intent: 'pullback', inDest: true, doorRetreat: true, outOfRange: true, healed: true, age: 6}) === '',
+        'the home door does not steal a healed pullback');
+    assert(engine.chooseIntent({inDest: true, sustained: true, age: 5}) === 'pullback',
+        'sustained tower damage while engaging pulls back');
     assert(engine.chooseIntent({intent: 'retreat', inDest: true, latch: true, kite: true, damageOverHeal: true}) === 'retreat',
         'a committed retreat is not replaced by pullback');
     assert(engine.choosePhase({inDest: true, damageOverHeal: true}) !== 'enter',
@@ -2491,6 +2499,37 @@ function testRunLayouts() {
             return c.pos.roomName + ':' + c.pos.x + ',' + c.pos.y;
         }).join(' '));
     assert(westOnly < 12, 'retreat-path seed 8 does not only slide west, west ' + westOnly + ' door ' + towardDoor);
+
+    // A finished pullback on the south edge re-engages. It does not leave.
+    boot(function (x, y) {
+        if (y === 49 && (x < 24 || x > 26)) return 1;
+        return 0;
+    });
+    const healedBack = [
+        make({name: 'H0', x: 22, y: 46, room: 'W0N2', leader: true, dest: 'W0N2', colony: 'W0N1', misc: {stagingRoom: 'W0N1', intent: 'pullback', pullCycle: 1, reengageUntil: 30}}),
+        make({name: 'H1', x: 23, y: 46, room: 'W0N2', dest: 'W0N2'}),
+        make({name: 'H2', x: 22, y: 47, room: 'W0N2', dest: 'W0N2'}),
+        make({name: 'H3', x: 23, y: 47, room: 'W0N2', dest: 'W0N2'}),
+    ];
+    global.Game.time = 10;
+    const healRole = {
+        creep: healedBack[0], squadForWave: function () { return healedBack; }, isSquadCommitted: function () { return true; },
+        hostileTowersIn: function () { return [{pos: {x: 24, y: 10}}]; },
+        adjustedThreats: function () { return []; },
+    };
+    // The order is already cleared the way shouldRetreat does after a heal.
+    healedBack[0].memory.misc.intent = undefined;
+    let steppedBack = false;
+    for (let t = 0; t < 8; t++) {
+        runTick(healRole, healedBack);
+        const dir = healedBack[0]._dir || 0;
+        if (dir === 1 || dir === 2 || dir === 8) steppedBack = true;
+    }
+    assert(!healedBack[0].memory.retreating && healedBack.every(function (c) { return c.pos.roomName === 'W0N2'; }),
+        'a healed pullback stays in the room, ' + healedBack.map(function (c) {
+            return c.pos.roomName + ':' + c.pos.x + ',' + c.pos.y;
+        }).join(' '));
+    assert(steppedBack, 'a healed pullback steps back toward the towers');
 }
 
 testExitRoute();
