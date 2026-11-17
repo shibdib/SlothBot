@@ -1620,6 +1620,64 @@ function testTowerSideSlip() {
 
 // Local towers pull the square sideways inside the room. A critical squad
 // still takes the exit. A healthy one does not.
+// Unformed squad wedged beside a wall. Reform timed out, so travel has to
+// walk toward the exit instead of holding on slots nobody can enter.
+function testBlockedTileReform() {
+    const members = [
+        {name: 'A0', x: 25, y: 24, room: 'W0N1', leader: true},
+        {name: 'A1', x: 26, y: 24, room: 'W0N1'},
+        {name: 'A2', x: 27, y: 24, room: 'W0N1'},
+        {name: 'A3', x: 26, y: 25, room: 'W0N1'},
+    ];
+    const cost = wallGrid([{x: 24, y: 22, kind: 'wall'}]);
+    const planned = engine.plan({
+        members: members,
+        time: 20,
+        sq: {phase: 'reform', since: 1, reformSince: 1, shape: 'pack', why: 'pack'},
+        committed: true,
+        dest: 'W0N2',
+        goalRoom: 'W0N2',
+        costAt: cost,
+        facing: 0,
+    });
+    assert(planned.phase === 'travel' && planned.why === 'reform-timeout',
+        'a failed reform becomes travel, got ' + planned.phase + ' ' + planned.why);
+    let north = 0;
+    let holds = 0;
+    for (let i = 0; i < members.length; i++) {
+        const step = planned.intents[members[i].name] || {};
+        if (!step.dir) holds++;
+        if (step.dir === 1 || step.dir === 2 || step.dir === 8) north++;
+    }
+    assert(holds < 4 && north > 0,
+        'after reform-timeout the squad marches to the exit, north ' + north + ' holds ' + holds);
+    const start = [
+        {name: 'A0', x: 24, y: 23, room: 'W0N1', leader: true},
+        {name: 'A1', x: 25, y: 24, room: 'W0N1'},
+        {name: 'A2', x: 26, y: 25, room: 'W0N1'},
+        {name: 'A3', x: 27, y: 26, room: 'W0N1'},
+    ];
+    const forming = engine.plan({
+        members: start,
+        time: 2,
+        sq: {phase: 'travel', since: 0, shape: 'pack', why: 'route'},
+        committed: true,
+        dest: 'W0N2',
+        goalRoom: 'W0N2',
+        costAt: cost,
+        facing: 0,
+    });
+    const anchor = forming.sq && forming.sq.reform;
+    assert(forming.phase === 'reform' && anchor && !(anchor.ax === 24 && anchor.ay === 22),
+        'reform does not sit the quad on the wall, ' + JSON.stringify(anchor));
+    let moving = 0;
+    for (let i = 0; i < start.length; i++) {
+        const step = forming.intents[start[i].name];
+        if (step && step.dir) moving++;
+    }
+    assert(moving > 0, 'the diagonal still steps into a reachable 2x2');
+}
+
 function testInRoomPullback() {
     const members = [
         {name: 'A0', x: 20, y: 25, room: 'W0N2', leader: true},
@@ -1939,6 +1997,7 @@ testTowerSideSlip();
 testPullbackKeepsGoing();
 testUnformedRetreatDoor();
 testInRoomPullback();
+testBlockedTileReform();
 testFarBlockReroute();
 testNarrowExitFiles();
 testDiagonalWideDoor();

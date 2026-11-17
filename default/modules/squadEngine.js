@@ -720,12 +720,43 @@ function slotOnEdge(x, y) {
     return onEdge(x, y) || onEdge(x + 1, y) || onEdge(x, y + 1) || onEdge(x + 1, y + 1);
 }
 
-// Nearest walkable 2×2 to the centroid. Ties go to the one closer to the goal.
+// True when a creep can path onto the slot. Squadmates are not walls.
+function slotReachable(member, slot, costAt) {
+    if (!member || !slot) return false;
+    if (member.x === slot.x && member.y === slot.y) return true;
+    if (!costAt) return true;
+    const found = searchPath(
+        {x: member.x, y: member.y},
+        {x: slot.x, y: slot.y},
+        costAt,
+        FILE_MASK,
+        0,
+        800
+    );
+    return !!(found && !found.incomplete);
+}
+
+// Each member's assigned slot, and whether a wall-aware path reaches it.
+function reachReport(members, anchor, costAt) {
+    const slots = slotList(anchor);
+    const assign = assignMinTotal(members, slots);
+    const parts = [];
+    let ok = true;
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        const slot = m && assign[m.name];
+        const reach = slotReachable(m, slot, costAt);
+        if (!reach) ok = false;
+        parts.push((m && m.name || i) + ':' + (slot ? slot.x + ',' + slot.y : '?') + ':' + (reach ? 'yes' : 'no'));
+    }
+    return {ok: ok, assign: assign, parts: parts};
+}
+
+// Nearest walkable 2×2 to the centroid that every member can path to.
+// Ties, and a blocked nearest quad, go to the one closer to the exit.
 // A saved anchor stays put until the squad occupies it.
 function assemblyAnchor(members, goal, costAt, saved) {
-    if (saved && saved.ax != null && !slotOnEdge(saved.ax, saved.ay) && slotsOpen(saved.ax, saved.ay, costAt)) {
-        return {x: saved.ax, y: saved.ay};
-    }
     const list = members || [];
     let sx = 0;
     let sy = 0;
@@ -737,9 +768,17 @@ function assemblyAnchor(members, goal, costAt, saved) {
     const cy = list.length ? Math.round(sy / list.length) : 25;
     const gx = goal && goal.x != null ? goal.x : cx;
     const gy = goal && goal.y != null ? goal.y : cy;
+    if (saved && saved.ax != null && !slotOnEdge(saved.ax, saved.ay) && slotsOpen(saved.ax, saved.ay, costAt)) {
+        const kept = reachReport(list, {x: saved.ax, y: saved.ay}, costAt);
+        if (kept.ok) {
+            dbg('reform', {ax: saved.ax, ay: saved.ay, reach: kept.parts.join(' '), why: 'saved', goal: gx + ',' + gy});
+            return {x: saved.ax, y: saved.ay, assign: kept.assign, reach: kept.parts, ok: true};
+        }
+    }
     let best = null;
     let bestCent = 999;
     let bestGoal = 999;
+    const alts = [];
     for (let y = 1; y <= 47; y++) {
         for (let x = 1; x <= 47; x++) {
             if (slotOnEdge(x, y) || !slotsOpen(x, y, costAt)) continue;
@@ -750,9 +789,31 @@ function assemblyAnchor(members, goal, costAt, saved) {
                 bestGoal = dist;
                 best = {x: x, y: y};
             }
+            if (cent <= 8) alts.push({x: x, y: y, cent: cent, dist: dist});
         }
     }
-    return best || {x: cx, y: cy};
+    if (!best) best = {x: cx, y: cy};
+    const first = reachReport(list, best, costAt);
+    if (first.ok) {
+        dbg('reform', {ax: best.x, ay: best.y, reach: first.parts.join(' '), why: 'near', goal: gx + ',' + gy});
+        return {x: best.x, y: best.y, assign: first.assign, reach: first.parts, ok: true};
+    }
+    alts.sort(function (a, b) {
+        if (a.dist !== b.dist) return a.dist - b.dist;
+        return a.cent - b.cent;
+    });
+    let tried = 0;
+    for (let i = 0; i < alts.length && tried < 8; i++) {
+        const alt = alts[i];
+        if (alt.x === best.x && alt.y === best.y) continue;
+        tried++;
+        const report = reachReport(list, alt, costAt);
+        if (!report.ok) continue;
+        dbg('reform', {ax: alt.x, ay: alt.y, reach: report.parts.join(' '), why: 'toward', goal: gx + ',' + gy});
+        return {x: alt.x, y: alt.y, assign: report.assign, reach: report.parts, ok: true};
+    }
+    dbg('reform', {ax: best.x, ay: best.y, reach: first.parts.join(' '), why: 'blocked', goal: gx + ',' + gy});
+    return {x: best.x, y: best.y, assign: first.assign, reach: first.parts, ok: false};
 }
 
 // Minimum total Chebyshev. Equal totals keep the lexicographically smaller slot list.
@@ -837,14 +898,15 @@ function ensureSlotSteps(intents, members, assign, costAt) {
 
 function assembleSquad(members, goal, costAt, saved) {
     const anchor = assemblyAnchor(members, goal, costAt, saved);
-    const slots = slotList(anchor);
-    const assign = (saved && saved.ax === anchor.x && saved.ay === anchor.y && assignmentCovers(saved.assign, members))
-        ? saved.assign
-        : assignMinTotal(members, slots);
+    const assign = anchor.assign
+        || ((saved && saved.ax === anchor.x && saved.ay === anchor.y && assignmentCovers(saved.assign, members))
+            ? saved.assign
+            : assignMinTotal(members, slotList(anchor)));
     return {
         intents: stepsToSlots(members, assign, costAt, false),
         anchor: anchor,
         assign: assign,
+        reachable: anchor.ok !== false,
     };
 }
 
@@ -3812,7 +3874,7 @@ function plan(input) {
             incomplete = filed.incomplete;
             source = 'file';
         }
-    } else if (!stayFile && !duo && !square && !gap && !split && sameRoom.length === 4) {
+    } else if (!gaveUp && !stayFile && !duo && !square && !gap && !split && sameRoom.length === 4) {
         const packed = assembleSquad(sameRoom, goal, costAt, packSaved(sq, gap, goal, costAt));
         reformSave = {ax: packed.anchor.x, ay: packed.anchor.y, assign: packed.assign};
         intents = packed.intents;
@@ -4022,7 +4084,9 @@ function plan(input) {
         phase.why = phase.phase === 'regroup' ? 'staging' : phase.why;
     }
     // Unformed and not in a choke or a doorway: every body paths to one fixed 2×2.
-    if (!split && !gap && !stayFile && !choke && sameRoom.length === 4 && !isSquare(sameRoom) && (!cross || cross.done)) {
+    // After reform times out, that quad is what froze them. March loose toward
+    // the exit instead, and re-square only when the next 2×2 is actually closing.
+    if (!gaveUp && !split && !gap && !stayFile && !choke && sameRoom.length === 4 && !isSquare(sameRoom) && (!cross || cross.done)) {
         const gapSaved = !gap && sq.fileGap ? packSaved(sq, gap, goal, costAt) : null;
         const packed = assembleSquad(sameRoom, goal, costAt, gapSaved || reformSave || sq.reform);
         reformSave = {ax: packed.anchor.x, ay: packed.anchor.y, assign: packed.assign};
@@ -4030,6 +4094,41 @@ function plan(input) {
         source = 'reform';
         shape = 'pack';
         choke = false;
+    } else if (gaveUp && !split && !gap && sameRoom.length === 4 && !isSquare(sameRoom) && (!cross || cross.done)) {
+        const packed = assembleSquad(sameRoom, goal, costAt, null);
+        let closing = true;
+        let off = 0;
+        for (let i = 0; i < sameRoom.length; i++) {
+            const m = sameRoom[i];
+            const slot = packed.assign && packed.assign[m.name];
+            const step = packed.intents[m.name];
+            const seated = slot && m.x === slot.x && m.y === slot.y;
+            if (seated) continue;
+            off++;
+            const dir = step && step.dir;
+            if (!dir || !goal) {
+                closing = false;
+                continue;
+            }
+            const nx = m.x + DX[dir];
+            const ny = m.y + DY[dir];
+            if (chebyshev(nx, ny, goal.x, goal.y) >= chebyshev(m.x, m.y, goal.x, goal.y)) closing = false;
+        }
+        const near = packed.anchor && chebyshev(packed.anchor.x, packed.anchor.y, squareMin(sameRoom).x, squareMin(sameRoom).y) <= 3;
+        const resquare = packed.reachable && near && off > 0 && closing;
+        if (resquare) {
+            reformSave = {ax: packed.anchor.x, ay: packed.anchor.y, assign: packed.assign};
+            intents = packed.intents;
+            source = 'reform';
+            shape = 'pack';
+        }
+        dbg('reform', {
+            ax: packed.anchor && packed.anchor.x,
+            ay: packed.anchor && packed.anchor.y,
+            reach: packed.anchor && packed.anchor.reach ? packed.anchor.reach.join(' ') : '',
+            why: resquare ? 'resquare' : 'file',
+            goal: goal ? goal.x + ',' + goal.y : '',
+        });
     }
     if (!cross || cross.done) {
         for (let i = 0; i < members.length; i++) {
@@ -4039,7 +4138,7 @@ function plan(input) {
         }
         keepOffSquad(intents, members);
     }
-    if (!split && !gap && !stayFile && !choke && sameRoom.length === 4 && !isSquare(sameRoom) && (!cross || cross.done)) {
+    if (!gaveUp && !split && !gap && !stayFile && !choke && sameRoom.length === 4 && !isSquare(sameRoom) && (!cross || cross.done)) {
         ensureSlotSteps(intents, sameRoom, reformSave && reformSave.assign, costAt);
     }
     // A formed square in open ground takes one delta, or it holds.
