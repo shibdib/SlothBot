@@ -1998,16 +1998,33 @@ function placeLabs(room) {
     const labHub = new RoomPosition(labXY.x, labXY.y, room.name);
     const details = [];
     let clearedBlocker = false;
+    let hardBlocked = 0;
+    let already = 0;
+    let planned = null;
+    try {
+        planned = require('planAnchors').labPlacementTiles(room, {x: labXY.x, y: labXY.y});
+    } catch (e) {
+        planned = null;
+    }
+    if (!planned || !planned.length) {
+        planned = [];
+        for (let i = 0; i < labTemplate.length; i++) {
+            planned.push({x: labHub.x + labTemplate[i].x, y: labHub.y + labTemplate[i].y});
+        }
+    }
 
-    for (let i = 0; i < labTemplate.length; i++) {
-        const structure = labTemplate[i];
-        const pos = new RoomPosition(labHub.x + structure.x, labHub.y + structure.y, room.name);
+    for (let i = 0; i < planned.length; i++) {
+        const pos = new RoomPosition(planned[i].x, planned[i].y, room.name);
         if (pos.x < 1 || pos.x > 48 || pos.y < 1 || pos.y > 48) continue;
         // Only tiles the lab search left free. Never clear a road, tower,
         // link, factory, observer, or upgrader stand to make room.
         try {
-            if (!require('planAnchors').isLabTemplateTileOpen(room, pos.x, pos.y)) continue;
+            if (!require('planAnchors').isLabTemplateTileOpen(room, pos.x, pos.y)) {
+                hardBlocked++;
+                continue;
+            }
         } catch (e) {
+            hardBlocked++;
             continue;
         }
         const wall = pos.checkForBuiltWall && pos.checkForBuiltWall();
@@ -2046,8 +2063,13 @@ function placeLabs(room) {
         // lookFor is live; checkForAllStructure can still see a wall we just destroyed.
         const structs = pos.lookFor(LOOK_STRUCTURES);
         let blocked = false;
+        let haveLab = false;
         for (let s = 0; s < structs.length; s++) {
             const t = structs[s].structureType;
+            if (t === STRUCTURE_LAB) {
+                haveLab = true;
+                continue;
+            }
             if (t === STRUCTURE_ROAD || t === STRUCTURE_RAMPART) continue;
             if ((t === STRUCTURE_WALL || t === STRUCTURE_EXTENSION) && !isPlannerShadow(room)) {
                 try {
@@ -2059,7 +2081,14 @@ function placeLabs(room) {
             blocked = true;
             break;
         }
-        if (blocked) continue;
+        if (haveLab) {
+            already++;
+            continue;
+        }
+        if (blocked) {
+            hardBlocked++;
+            continue;
+        }
         const after = pos.lookFor(LOOK_STRUCTURES);
         for (let s = 0; s < after.length; s++) {
             const t = after[s].structureType;
@@ -2067,7 +2096,10 @@ function placeLabs(room) {
             blocked = true;
             break;
         }
-        if (blocked) continue;
+        if (blocked) {
+            hardBlocked++;
+            continue;
+        }
         // Terrain only — checkForImpassible caches a just-destroyed extension
         // for up to 10 ticks and would skip the tile we just freed.
         if (partial && pos.checkForWall && pos.checkForWall()) continue;
@@ -2091,7 +2123,29 @@ function placeLabs(room) {
     for (let i = 0; i < details.length; i++) {
         if (details[i].status === 'placed' || details[i].status === 'shadow') placed++;
     }
+    // A road on one stamp tile used to freeze nine labs. Drop that anchor and
+    // let the search continue from its cursor. A site-budget pause is not a miss.
+    if (hardBlocked && already + placed < planned.length) {
+        let budgetFail = false;
+        for (let i = 0; i < details.length; i++) {
+            const code = details[i].code;
+            if (code === FailureCodes.SITE_BUDGET_ROOM
+                || code === FailureCodes.SITE_BUDGET_GLOBAL
+                || code === FailureCodes.BUDGET_RESERVED_FOR_HIGHER) {
+                budgetFail = true;
+                break;
+            }
+        }
+        if (!budgetFail) {
+            try {
+                require('planAnchors').abandonLabCluster(room);
+            } catch (e) { /* keep the partial cluster if the helper is missing */
+            }
+            return {placed: placed, details, reason: 'incomplete'};
+        }
+    }
     if (placed) return {placed: placed, details};
+    if (already >= planned.length) return {placed: 0, details, reason: 'have'};
 
     let budgetFail = false;
     for (let i = 0; i < details.length; i++) {
@@ -2107,7 +2161,7 @@ function placeLabs(room) {
     // Do not drop after a same-tick site reclaim — that tile is free next visit.
     if (!budgetFail && !clearedBlocker) {
         try {
-            require('planAnchors').clearLabHubAnchor(room);
+            require('planAnchors').abandonLabCluster(room);
         } catch (e) {
             if (room.memory) {
                 delete room.memory.labHub;

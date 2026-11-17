@@ -115,7 +115,11 @@ for (let y = 11; y <= 39; y++) {
 ROOM_RAMPART_SPOTS[room.name] = JSON.stringify(ring);
 
 room._planLabsAfterSeal = true;
-const ok = anchors.findLabHub(room);
+let ok = false;
+for (let n = 0; n < 400 && !ok; n++) {
+    ok = anchors.findLabHub(room);
+    if (!ok) Game.time += 1;
+}
 const hub = room.memory.labHub || (room.memory.plan && room.memory.plan.anchors && room.memory.plan.anchors.lab);
 assert(ok === true, 'findLabHub did not commit (' + (room.memory && room.memory.labHubFailReason) + ')');
 assert(hub && typeof hub.x === 'number', 'no lab hub stored');
@@ -160,7 +164,11 @@ delete room.memory.labHubPartial;
 delete room.memory.labHubSearchFailed;
 delete room.memory.labClusterCache;
 Game.time += 1;
-const moved = anchors.findLabHub(room);
+let moved = false;
+for (let n = 0; n < 200 && !moved; n++) {
+    moved = anchors.findLabHub(room);
+    if (!moved) Game.time += 1;
+}
 const hubMoved = room.memory.labHub
     || (room.memory.plan && room.memory.plan.anchors && room.memory.plan.anchors.lab);
 assert(moved === true && hubMoved, 'no replacement lab hub when the first cluster is a road');

@@ -145,8 +145,9 @@ function clearLabHubAnchor(room) {
 function removeLabSitesOnHub(room, hub) {
     if (!room || !hub || !labTemplate || isPlannerShadow(room)) return 0;
     const keys = new Set();
-    for (let i = 0; i < labTemplate.length; i++) {
-        keys.add((hub.x + labTemplate[i].x) + ',' + (hub.y + labTemplate[i].y));
+    const planned = labPlacementTiles(room, hub);
+    for (let i = 0; i < planned.length; i++) {
+        keys.add(planned[i].x + ',' + planned[i].y);
     }
     let n = 0;
     const sites = room.constructionSites || [];
@@ -1172,7 +1173,29 @@ function labPlanKey(room) {
         const t = towers[i];
         if (t) th = (th * 13 + t.x + t.y * 50) | 0;
     }
-    return hub.x + ',' + hub.y + '|' + ext + '|' + towersVer + '|' + spotN + '|' + spotH + '|' + th;
+    // Roads land after the first lab pass. A new packed road has to miss the
+    // cache, or a cluster chosen on an empty tile stays committed once that
+    // tile is paved.
+    let roadN = 0;
+    let roadH = 0;
+    const roads = plan && plan.layers && plan.layers.roads && plan.layers.roads.packed;
+    if (roads && roads.length) {
+        roadN = roads.length;
+        for (let i = 0; i < roads.length; i += 8) roadH = (roadH + roads[i]) | 0;
+    }
+    // A road site can sit on a lab tile before it is copied into packed.
+    const liveLists = [room.structures, room.constructionSites];
+    for (let L = 0; L < liveLists.length; L++) {
+        const list = liveLists[L] || [];
+        for (let i = 0; i < list.length; i++) {
+            const s = list[i];
+            if (!s || !s.pos || s.structureType !== STRUCTURE_ROAD) continue;
+            roadN++;
+            roadH = (roadH + s.pos.x + s.pos.y * 50) | 0;
+        }
+    }
+    return hub.x + ',' + hub.y + '|' + ext + '|' + towersVer + '|' + spotN + '|' + spotH + '|' + th
+        + '|' + roadN + '|' + roadH;
 }
 
 function labMaskAt(mask, x, y) {
@@ -1191,6 +1214,7 @@ function labMaskBlockMove(mask, x, y) {
  */
 function buildLabPlaceMask(room, hub) {
     const mask = new Uint8Array(2500);
+    const labHere = new Uint8Array(2500);
     const terrain = Game.map.getRoomTerrain(room.name);
     for (let y = 0; y < 50; y++) {
         for (let x = 0; x < 50; x++) {
@@ -1203,6 +1227,14 @@ function buildLabPlaceMask(room, hub) {
         if (mask[i] & LAB_M_WALL) return;
         mask[i] |= bit;
     };
+    // A road on a wall tile is walkable. The traffic check treats it that way.
+    const markRoad = (x, y) => {
+        if (x < 0 || x > 49 || y < 0 || y > 49) return;
+        const i = y * 50 + x;
+        mask[i] |= LAB_M_ROAD;
+        if (mask[i] & LAB_M_WALL) return;
+        mask[i] |= LAB_M_PLACE;
+    };
     const stamp = stampForRoom(room) || [];
     for (let e = 0; e < stamp.length; e++) {
         const entry = stamp[e];
@@ -1211,7 +1243,7 @@ function buildLabPlaceMask(room, hub) {
         for (let p = 0; p < entry.pos.length; p++) {
             const x = hub.x + entry.pos[p].x;
             const y = hub.y + entry.pos[p].y;
-            if (road) mark(x, y, LAB_M_ROAD | LAB_M_PLACE);
+            if (road) markRoad(x, y);
             else mark(x, y, LAB_M_SOLID | LAB_M_PLACE);
         }
     }
@@ -1220,7 +1252,7 @@ function buildLabPlaceMask(room, hub) {
     if (roadPacked) {
         for (let i = 0; i < roadPacked.length; i++) {
             const n = roadPacked[i] | 0;
-            mark(n % 50, Math.floor(n / 50), LAB_M_ROAD | LAB_M_PLACE);
+            markRoad(n % 50, Math.floor(n / 50));
         }
     }
     for (let dx = -1; dx <= 1; dx++) {
@@ -1233,8 +1265,12 @@ function buildLabPlaceMask(room, hub) {
             const s = list[i];
             if (!s || !s.pos) continue;
             if (s.structureType === STRUCTURE_RAMPART) continue;
-            if (s.structureType === STRUCTURE_ROAD) mark(s.pos.x, s.pos.y, LAB_M_ROAD | LAB_M_PLACE);
-            else if (s.structureType !== STRUCTURE_LAB) mark(s.pos.x, s.pos.y, LAB_M_SOLID | LAB_M_PLACE);
+            if (s.structureType === STRUCTURE_LAB) {
+                labHere[s.pos.y * 50 + s.pos.x] = 1;
+                continue;
+            }
+            if (s.structureType === STRUCTURE_ROAD) markRoad(s.pos.x, s.pos.y);
+            else mark(s.pos.x, s.pos.y, LAB_M_SOLID | LAB_M_PLACE);
         }
     }
     const towers = resolveTowerHubs(room) || [];
@@ -1339,7 +1375,7 @@ function buildLabPlaceMask(room, hub) {
             mask[i] |= LAB_M_IN;
         }
     }
-    return {mask: mask, hasSeal: spotN > 0};
+    return {mask: mask, hasSeal: spotN > 0, labHere: labHere};
 }
 
 function labTilePlaceable(built, x, y) {
@@ -1532,50 +1568,550 @@ function clusterKeepsAccess(built, room, hub, cx, cy) {
     return true;
 }
 
-function scanLabCluster(room, hub, started) {
-    let spotN = 0;
-    try {
-        const spots = require('planGeomRamparts').getPerimeterSpots(room.name) || [];
-        spotN = spots.length;
-    } catch (e) { /* no seal */
+// Identity, then the other three rotations, then the four mirrors. Chebyshev
+// range is preserved, so each one is still one range-2 lab cluster.
+const LAB_ROT = [
+    [1, 0, 0, 1],
+    [0, -1, 1, 0],
+    [-1, 0, 0, -1],
+    [0, 1, -1, 0],
+    [-1, 0, 0, 1],
+    [0, 1, 1, 0],
+    [1, 0, 0, -1],
+    [0, -1, -1, 0],
+];
+// Tiles inside range 2 of both inputs that the stamp does not use. One of
+// these replaces a stamp tile that a road already owns.
+const LAB_ALT = [
+    [-2, -1], [-2, 0], [-2, 1], [-2, 2],
+    [-1, -1], [1, 2],
+    [2, -1], [2, 0], [2, 1], [2, 2],
+];
+const LAB_FLOOD_STEPS = 400;
+
+function rotLabOff(rot, x, y) {
+    const m = LAB_ROT[rot] || LAB_ROT[0];
+    return [m[0] * x + m[1] * y, m[2] * x + m[3] * y];
+}
+
+function labShapeTiles(built, cx, cy, rot, allowSubstitute) {
+    const tiles = [];
+    let missing = -1;
+    for (let i = 0; i < labTemplate.length; i++) {
+        const off = rotLabOff(rot, labTemplate[i].x, labTemplate[i].y);
+        const x = cx + off[0];
+        const y = cy + off[1];
+        if (!labTilePlaceable(built, x, y)) {
+            if (!allowSubstitute || missing >= 0) return null;
+            missing = tiles.length;
+            tiles.push(null);
+        } else {
+            tiles.push({x: x, y: y});
+        }
     }
-    if (!spotN) return {chosen: null, waiting: true};
-    const built = buildLabPlaceMask(room, hub);
-    if (!built.hasSeal) return {chosen: null, waiting: true};
-    // Close to the hub only. A full-map choke search is what blew the CPU
-    // budget on rooms whose seal has no nearby cluster.
-    const maxR = Math.min(16, Math.max(hub.x, hub.y, 49 - hub.x, 49 - hub.y));
-    let tested = 0;
-    for (let r = 0; r <= maxR; r++) {
-        if (tested >= 8) break;
-        if (typeof Game !== 'undefined' && Game.cpu && Game.cpu.getUsed
-            && Game.cpu.getUsed() - started > LAB_SEARCH_CPU) {
+    if (missing < 0) return tiles;
+    for (let a = 0; a < LAB_ALT.length; a++) {
+        const off = rotLabOff(rot, LAB_ALT[a][0], LAB_ALT[a][1]);
+        const x = cx + off[0];
+        const y = cy + off[1];
+        if (!labTilePlaceable(built, x, y)) continue;
+        let dup = false;
+        for (let t = 0; t < tiles.length; t++) {
+            if (tiles[t] && tiles[t].x === x && tiles[t].y === y) dup = true;
+        }
+        if (dup) continue;
+        const copy = tiles.slice();
+        copy[missing] = {x: x, y: y};
+        return copy;
+    }
+    return null;
+}
+
+/**
+ * Full rotated and mirrored stamps first, then a stamp with one road tile
+ * replaced by another tile in range 2 of both inputs. Order is fixed.
+ */
+function fitLabAnchor(built, cx, cy) {
+    let near = 0;
+    for (let dy = -3; dy <= 3; dy++) {
+        for (let dx = -3; dx <= 3; dx++) {
+            if (labTilePlaceable(built, cx + dx, cy + dy)) near++;
+        }
+    }
+    if (near < labTemplate.length) return null;
+    for (let rot = 0; rot < LAB_ROT.length; rot++) {
+        const tiles = labShapeTiles(built, cx, cy, rot, false);
+        if (tiles) return {tiles: tiles, rot: rot};
+    }
+    for (let rot = 0; rot < LAB_ROT.length; rot++) {
+        const tiles = labShapeTiles(built, cx, cy, rot, true);
+        if (tiles) return {tiles: tiles, rot: rot};
+    }
+    return null;
+}
+
+function labDiagClosed(built, labAt, x, y, dx, dy) {
+    if (!dx || !dy) return false;
+    const blocked = (nx, ny) => {
+        if (nx < 0 || nx > 49 || ny < 0 || ny > 49) return true;
+        const i = ny * 50 + nx;
+        if (labAt && labAt[i]) return true;
+        if (built.labHere && built.labHere[i]) return true;
+        return (built.mask[i] & (LAB_M_WALL | LAB_M_SOLID)) !== 0;
+    };
+    return blocked(x + dx, y) && blocked(x, y + dy);
+}
+
+function labJobWalk(built, labAt, x, y) {
+    if (x < 0 || x > 49 || y < 0 || y > 49) return false;
+    const i = y * 50 + x;
+    if (labAt && labAt[i]) return false;
+    if (built.labHere && built.labHere[i]) return false;
+    const b = built.mask[i];
+    if (b & LAB_M_SOLID) return false;
+    if ((b & LAB_M_WALL) && !(b & LAB_M_ROAD)) return false;
+    return true;
+}
+
+function seedLabJobFlood(job, hub, walk, withParent) {
+    job.q = [];
+    job.qi = 0;
+    job.seen = new Uint8Array(2500);
+    job.parent = withParent ? new Int32Array(2500) : null;
+    if (job.parent) job.parent.fill(-1);
+    job.found = -1;
+    const start = hub.y * 50 + hub.x;
+    const seedAt = (x, y) => {
+        if (x < 0 || x > 49 || y < 0 || y > 49) return;
+        if (!(x === hub.x && y === hub.y) && !walk(x, y)) return;
+        // Chebyshev-2 seeds are the road ring. A lab-adjacent one is the
+        // bunker door; seeding it hides that tile from the path the traffic
+        // check scores.
+        if (withParent && Math.max(Math.abs(x - hub.x), Math.abs(y - hub.y)) >= 2
+            && labNear(job.labAt, x, y)) return;
+        const i = y * 50 + x;
+        if (job.seen[i]) return;
+        job.seen[i] = 1;
+        if (job.parent) job.parent[i] = start;
+        job.q.push(x, y);
+    };
+    if (!withParent) {
+        seedAt(hub.x, hub.y);
+        if (job.parent) job.parent[start] = start;
+        for (let dy = -2; dy <= 2; dy++) {
+            for (let dx = -2; dx <= 2; dx++) seedAt(hub.x + dx, hub.y + dy);
+        }
+        return;
+    }
+    // Same start the traffic check uses: the first walkable neighbor of the
+    // hub, in dx/dy order. One start, so the path is the checker's path.
+    let sx = hub.x;
+    let sy = hub.y;
+    let foundStart = false;
+    for (let dy = -1; dy <= 1 && !foundStart; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+            if (!dx && !dy) continue;
+            if (!walk(hub.x + dx, hub.y + dy)) continue;
+            sx = hub.x + dx;
+            sy = hub.y + dy;
+            foundStart = true;
             break;
         }
-        let hit = null;
-        forEachChebyshevRing(hub.x, hub.y, r, 1, 48, 1, 48, function (cx, cy) {
-            if (hit || tested >= 8) return;
-            const rejected = room.memory && room.memory.labReject;
-            if (rejected) {
-                let skip = false;
-                for (let i = 0; i < rejected.length; i++) {
-                    if (rejected[i] && rejected[i].x === cx && rejected[i].y === cy) skip = true;
-                }
-                if (skip) return;
-            }
-            for (let i = 0; i < labTemplate.length; i++) {
-                if (!labTilePlaceable(built, cx + labTemplate[i].x, cy + labTemplate[i].y)) return;
-            }
-            if (labSearchOver(started)) return;
-            tested++;
-            if (!clusterKeepsAccess(built, room, hub, cx, cy)) return;
-            if (labSearchOver(started)) return;
-            if (clusterCreatesChoke(built, room, hub, cx, cy, started)) return;
-            hit = {x: cx, y: cy, score: r, extraCount: labTemplate.length - 2, partial: false};
-        });
-        if (hit) return {chosen: hit, waiting: false};
     }
-    return {chosen: null, waiting: false};
+    if (!foundStart && !walk(hub.x, hub.y)) {
+        for (let dy = -2; dy <= 2 && !foundStart; dy++) {
+            for (let dx = -2; dx <= 2; dx++) {
+                if (Math.max(Math.abs(dx), Math.abs(dy)) !== 2) continue;
+                if (labNear(job.labAt, hub.x + dx, hub.y + dy)) continue;
+                if (!walk(hub.x + dx, hub.y + dy)) continue;
+                sx = hub.x + dx;
+                sy = hub.y + dy;
+                foundStart = true;
+                break;
+            }
+        }
+    }
+    const si = sy * 50 + sx;
+    job.seen[si] = 1;
+    if (job.parent) job.parent[si] = si;
+    job.q.push(sx, sy);
+}
+
+function startLabJob(cursor, cx, cy, rot, score, tiles, built, hub) {
+    const labAt = new Uint8Array(2500);
+    for (let i = 0; i < tiles.length; i++) {
+        const t = tiles[i];
+        if (t.x >= 0 && t.x <= 49 && t.y >= 0 && t.y <= 49) labAt[t.y * 50 + t.x] = 1;
+    }
+    const job = {
+        cursor: cursor, cx: cx, cy: cy, rot: rot, score: score,
+        tiles: tiles, labAt: labAt, phase: 'access', goal: 0,
+    };
+    seedLabJobFlood(job, hub, function (x, y) { return labJobWalk(built, labAt, x, y); }, false);
+    return job;
+}
+
+function labAccessOk(job, built, room, hub) {
+    const seen = job.seen;
+    const walk = (x, y) => labJobWalk(built, job.labAt, x, y);
+    const reached = (x, y) => x >= 0 && x <= 49 && y >= 0 && y <= 49 && seen[y * 50 + x];
+    const sources = room.sources || [];
+    for (let s = 0; s < sources.length; s++) {
+        const p = sources[s] && sources[s].pos;
+        if (!p) continue;
+        let harvest = false;
+        for (let dy = -1; dy <= 1 && !harvest; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                if (reached(p.x + dx, p.y + dy) && walk(p.x + dx, p.y + dy)) harvest = true;
+            }
+        }
+        if (!harvest) return false;
+    }
+    let exit = false;
+    for (let i = 0; i < 50 && !exit; i++) {
+        if (reached(i, 0) || reached(i, 49) || reached(0, i) || reached(49, i)) exit = true;
+    }
+    if (!exit) return false;
+    const tiles = job.tiles;
+    for (let i = 0; i < tiles.length; i++) {
+        const lx = tiles[i].x;
+        const ly = tiles[i].y;
+        let stand = reached(lx, ly);
+        for (let dy = -1; dy <= 1 && !stand; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                if (reached(lx + dx, ly + dy) && walk(lx + dx, ly + dy)) stand = true;
+            }
+        }
+        if (!stand) return false;
+    }
+    return true;
+}
+
+function labChokeGoals(room) {
+    const goals = [];
+    const sources = room.sources || [];
+    for (let s = 0; s < sources.length; s++) {
+        const p = sources[s] && sources[s].pos;
+        if (p) goals.push(p);
+    }
+    if (room.controller && room.controller.pos) goals.push(room.controller.pos);
+    return goals;
+}
+
+function labNear(labAt, x, y) {
+    if (!labAt) return false;
+    for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+            if (!dx && !dy) continue;
+            const nx = x + dx;
+            const ny = y + dy;
+            if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
+            if (labAt[ny * 50 + nx]) return true;
+        }
+    }
+    return false;
+}
+
+function labLocalDetour(walk, from, around, to) {
+    // The traffic check drops the tile and looks for any other path. A short
+    // flood is enough to notice a lab pinching the road, and it stays inside
+    // the per-tick budget.
+    const seen = new Uint8Array(2500);
+    const q = [from.x, from.y];
+    seen[from.y * 50 + from.x] = 1;
+    let qi = 0;
+    let steps = 0;
+    while (qi < q.length && steps < 80) {
+        const x = q[qi++];
+        const y = q[qi++];
+        steps++;
+        if (x === to.x && y === to.y) return true;
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                const nx = x + dx;
+                const ny = y + dy;
+                if (nx === around.x && ny === around.y) continue;
+                if (dx && dy && !walk(x + dx, y) && !walk(x, y + dy)) continue;
+                if (!walk(nx, ny)) continue;
+                const ni = ny * 50 + nx;
+                if (seen[ni]) continue;
+                seen[ni] = 1;
+                q.push(nx, ny);
+            }
+        }
+    }
+    return false;
+}
+
+function labCollectPath(job, hub) {
+    const parent = job.parent;
+    const path = [];
+    let cur = job.found;
+    let guard = 0;
+    while (cur >= 0 && guard++ < 2500) {
+        path.push({x: cur % 50, y: (cur / 50) | 0});
+        const prev = parent ? parent[cur] : -1;
+        if (prev < 0 || prev === cur) break;
+        cur = prev;
+    }
+    path.reverse();
+    return path;
+}
+
+function labSeedCut(job, hub, built, blocked, bare) {
+    const walk = (x, y) => {
+        if (x === blocked.x && y === blocked.y) return false;
+        return labJobWalk(built, bare ? null : job.labAt, x, y);
+    };
+    job.cutQ = [];
+    job.cutQi = 0;
+    job.cutSeen = new Uint8Array(2500);
+    job.cutFound = -1;
+    const push = (x, y) => {
+        if (x < 0 || x > 49 || y < 0 || y > 49) return;
+        if (!(x === hub.x && y === hub.y) && !walk(x, y)) return;
+        const i = y * 50 + x;
+        if (job.cutSeen[i]) return;
+        job.cutSeen[i] = 1;
+        job.cutQ.push(x, y);
+    };
+    let sx = hub.x;
+    let sy = hub.y;
+    let foundStart = false;
+    for (let dy = -1; dy <= 1 && !foundStart; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+            if (!dx && !dy) continue;
+            if (hub.x + dx === blocked.x && hub.y + dy === blocked.y) continue;
+            if (!walk(hub.x + dx, hub.y + dy)) continue;
+            sx = hub.x + dx;
+            sy = hub.y + dy;
+            foundStart = true;
+            break;
+        }
+    }
+    if (!foundStart) {
+        sx = hub.x;
+        sy = hub.y;
+    }
+    const si = sy * 50 + sx;
+    if (!job.cutSeen[si] && (sx !== blocked.x || sy !== blocked.y)) {
+        job.cutSeen[si] = 1;
+        job.cutQ.push(sx, sy);
+    }
+    job.cutWalk = walk;
+}
+
+/**
+ * Same cut-vertex test as the construction checker: shortest path, then a
+ * second search with that tile removed. Only tiles next to a lab can be a
+ * new choke. Returns true (reject), false (ok), or 'more' (resume next tick).
+ */
+function labPathIsChoke(job, built, hub, started) {
+    // No path from this start means access already failed, or this start is
+    // boxed. It is not a new choke.
+    if (job.found < 0) return false;
+    if (!job.cuts) {
+        const path = labCollectPath(job, hub);
+        const cuts = [];
+        const walk = (x, y) => labJobWalk(built, job.labAt, x, y);
+        // A lab only pinches a narrow tile it touches. Wide tiles keep an
+        // alternate the traffic check can use.
+        for (let i = 1; i < path.length - 1; i++) {
+            const tile = path[i];
+            if (!labNear(job.labAt, tile.x, tile.y)) continue;
+            let open = 0;
+            for (let dy = -1; dy <= 1; dy++) {
+                for (let dx = -1; dx <= 1; dx++) {
+                    if (!dx && !dy) continue;
+                    if (walk(tile.x + dx, tile.y + dy)) open++;
+                }
+            }
+            if (open <= 5) cuts.push(tile);
+        }
+        job.cuts = cuts;
+        job.cuti = 0;
+        job.cutQ = null;
+    }
+    const goal = job.goals && job.goals[job.goal];
+    while (job.cuti < job.cuts.length) {
+        if (!job.cutQ) labSeedCut(job, hub, built, job.cuts[job.cuti], !!job.cutBare);
+        let steps = 0;
+        while (job.cutQi < job.cutQ.length && job.cutFound < 0 && steps < LAB_FLOOD_STEPS) {
+            if ((steps & 31) === 0 && steps > 0 && labSearchOver(started)) return 'more';
+            const x = job.cutQ[job.cutQi++];
+            const y = job.cutQ[job.cutQi++];
+            steps++;
+            for (let dy = -1; dy <= 1; dy++) {
+                for (let dx = -1; dx <= 1; dx++) {
+                    if (!dx && !dy) continue;
+                    const nx = x + dx;
+                    const ny = y + dy;
+                    if (!job.cutWalk(nx, ny)) continue;
+                    const ni = ny * 50 + nx;
+                    if (job.cutSeen[ni]) continue;
+                    job.cutSeen[ni] = 1;
+                    if (goal && Math.max(Math.abs(nx - goal.x), Math.abs(ny - goal.y)) <= 1) job.cutFound = ni;
+                    job.cutQ.push(nx, ny);
+                }
+            }
+        }
+        if (job.cutFound < 0 && job.cutQi < job.cutQ.length) return 'more';
+        if (job.cutFound < 0) {
+            if (!job.cutBare) {
+                // No way around with the labs down. If the tile was already a
+                // cut before the labs, it is not one this cluster created.
+                job.cutBare = true;
+                labSeedCut(job, hub, built, job.cuts[job.cuti], true);
+                continue;
+            }
+            job.cutBare = false;
+            job.cutQ = null;
+            job.cuti++;
+            continue;
+        }
+        if (job.cutBare) return true;
+        job.cutBare = false;
+        job.cutQ = null;
+        job.cuti++;
+    }
+    return false;
+}
+
+function pumpLabJob(room, hub, started) {
+    const job = room._labJob;
+    const built = room._labBuilt;
+    const walk = (x, y) => labJobWalk(built, job.labAt, x, y);
+    let steps = 0;
+    while (steps < LAB_FLOOD_STEPS) {
+        if ((steps & 31) === 0 && steps > 0 && labSearchOver(started)) return 'more';
+        if (job.qi >= job.q.length) {
+            if (job.phase === 'access') {
+                if (!labAccessOk(job, built, room, hub)) return 'no';
+                job.phase = 'choke';
+                job.goal = 0;
+                job.goals = labChokeGoals(room);
+                if (job.goal >= job.goals.length) return 'yes';
+                seedLabJobFlood(job, hub, walk, true);
+                continue;
+            }
+            const choke = labPathIsChoke(job, built, hub, started);
+            if (choke === 'more') return 'more';
+            if (choke) return 'no';
+            job.cuts = null;
+            job.cutQ = null;
+            job.goal++;
+            if (!job.goals || job.goal >= job.goals.length) return 'yes';
+            seedLabJobFlood(job, hub, walk, true);
+            continue;
+        }
+        const x = job.q[job.qi++];
+        const y = job.q[job.qi++];
+        steps++;
+        const goal = job.phase === 'choke' && job.goals ? job.goals[job.goal] : null;
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                const nx = x + dx;
+                const ny = y + dy;
+                if (!walk(nx, ny)) continue;
+                const ni = ny * 50 + nx;
+                if (job.seen[ni]) continue;
+                job.seen[ni] = 1;
+                if (job.parent) job.parent[ni] = y * 50 + x;
+                if (goal && Math.max(Math.abs(nx - goal.x), Math.abs(ny - goal.y)) <= 1) job.found = ni;
+                job.q.push(nx, ny);
+            }
+        }
+        if (job.phase === 'choke' && job.found >= 0) job.qi = job.q.length;
+        if (job.phase === 'access' && (steps & 31) === 0 && labAccessOk(job, built, room, hub)) {
+            job.qi = job.q.length;
+        }
+    }
+    return 'more';
+}
+
+/**
+ * One slice of the lab search. The cursor is the next anchor/rotation to
+ * try. A slice stops after a few hundred flood steps so one buildRoom cannot
+ * spend the tick inside the proof. none is written only by findLabHub once
+ * this returns no chosen and more is not set.
+ */
+function labFreeCount(built) {
+    if (built.freeCount != null) return built.freeCount;
+    let n = 0;
+    for (let y = 1; y <= 48; y++) {
+        for (let x = 1; x <= 48; x++) {
+            if (labTilePlaceable(built, x, y)) n++;
+        }
+    }
+    built.freeCount = n;
+    return n;
+}
+
+function stepLabScan(room, hub, started, cursor) {
+    const built = room._labBuilt;
+    if (!built || !built.hasSeal) return {waiting: true};
+    if (labFreeCount(built) < labTemplate.length) return {chosen: null};
+    const job = room._labJob;
+    if (job && job.cursor >= cursor) {
+        const status = pumpLabJob(room, hub, started);
+        if (status === 'more') return {more: true, cursor: job.cursor};
+        if (status === 'yes') {
+            return {
+                chosen: {x: job.cx, y: job.cy, rot: job.rot, score: job.score, tiles: job.tiles, partial: false},
+                cursor: job.cursor + 1,
+            };
+        }
+        room._labJob = null;
+        cursor = job.cursor + 1;
+        if (labSearchOver(started)) return {more: true, cursor: cursor};
+    }
+    const maxR = Math.min(32, Math.max(hub.x, hub.y, 49 - hub.x, 49 - hub.y));
+    let index = 0;
+    let stop = null;
+    for (let r = 0; r <= maxR && !stop; r++) {
+        forEachChebyshevRing(hub.x, hub.y, r, 1, 48, 1, 48, function (cx, cy) {
+            if (stop) return;
+            const my = index++;
+            if (my < cursor) return;
+            if ((my & 15) === 0 && labSearchOver(started)) {
+                stop = {more: true, cursor: my};
+                return;
+            }
+            const fit = fitLabAnchor(built, cx, cy);
+            if (!fit) return;
+            if (labSearchOver(started)) {
+                stop = {more: true, cursor: my};
+                return;
+            }
+            room._labJob = startLabJob(my, cx, cy, fit.rot, r, fit.tiles, built, hub);
+            const status = pumpLabJob(room, hub, started);
+            if (status === 'more') {
+                stop = {more: true, cursor: my};
+                return;
+            }
+            if (status === 'yes') {
+                stop = {
+                    chosen: {
+                        x: cx, y: cy, rot: fit.rot, score: r,
+                        tiles: fit.tiles, partial: false,
+                    },
+                    cursor: my + 1,
+                };
+                return;
+            }
+            room._labJob = null;
+            if (labSearchOver(started)) {
+                stop = {more: true, cursor: my + 1};
+                return;
+            }
+        });
+    }
+    if (stop) return stop;
+    return {chosen: null};
 }
 
 /** Keep a committed hub while the plan revision it was chosen under still matches. */
@@ -2084,9 +2620,10 @@ function isLabTemplateTileOpen(room, x, y) {
     const resolved = resolveLabHub(room);
     const hub = resolved && resolved.hub;
     if (!hub) return false;
+    const planned = labPlacementTiles(room, hub);
     let onTemplate = false;
-    for (let i = 0; i < labTemplate.length; i++) {
-        if (hub.x + labTemplate[i].x === x && hub.y + labTemplate[i].y === y) {
+    for (let i = 0; i < planned.length; i++) {
+        if (planned[i].x === x && planned[i].y === y) {
             onTemplate = true;
             break;
         }
@@ -2127,6 +2664,109 @@ function commitFoundLabHub(room, chosen, partial) {
     return true;
 }
 
+function labTilesOf(cache, hub) {
+    if (cache && cache.tiles && cache.tiles.length && hub
+        && cache.x === hub.x && cache.y === hub.y) {
+        const out = [];
+        for (let i = 0; i < cache.tiles.length; i++) {
+            const n = cache.tiles[i] | 0;
+            out.push({x: n % 50, y: (n / 50) | 0});
+        }
+        return out;
+    }
+    if (!hub) return [];
+    const out = [];
+    for (let i = 0; i < labTemplate.length; i++) {
+        out.push({x: hub.x + labTemplate[i].x, y: hub.y + labTemplate[i].y});
+    }
+    return out;
+}
+
+function labPlacementTiles(room, hub) {
+    const cache = room && room.memory && room.memory.labClusterCache;
+    return labTilesOf(cache, hub);
+}
+
+function labClusterStillOpen(room, hub) {
+    const tiles = labPlacementTiles(room, hub);
+    if (tiles.length < labTemplate.length) return false;
+    const roads = new Set();
+    const packed = room.memory && room.memory.plan && room.memory.plan.layers
+        && room.memory.plan.layers.roads && room.memory.plan.layers.roads.packed;
+    if (packed) {
+        for (let i = 0; i < packed.length; i++) roads.add(packed[i] | 0);
+    }
+    const terrain = Game.map.getRoomTerrain(room.name);
+    const lists = [room.structures, room.constructionSites];
+    for (let t = 0; t < tiles.length; t++) {
+        const x = tiles[t].x;
+        const y = tiles[t].y;
+        if (x < 1 || x > 48 || y < 1 || y > 48) return false;
+        if (terrain.get(x, y) & TERRAIN_MASK_WALL) return false;
+        if (roads.has(x + y * 50)) return false;
+        for (let L = 0; L < lists.length; L++) {
+            const list = lists[L] || [];
+            for (let i = 0; i < list.length; i++) {
+                const s = list[i];
+                if (!s || !s.pos || s.pos.x !== x || s.pos.y !== y) continue;
+                if (s.structureType === STRUCTURE_LAB || s.structureType === STRUCTURE_RAMPART) continue;
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+function eachLabObject(room, fn) {
+    const lists = [room.structures, room.constructionSites];
+    for (let L = 0; L < lists.length; L++) {
+        const list = lists[L] || [];
+        for (let i = 0; i < list.length; i++) {
+            const s = list[i];
+            if (!s || !s.pos || s.structureType !== STRUCTURE_LAB) continue;
+            fn(s, L === 1);
+        }
+    }
+}
+
+function destroyLabsNotIn(room, tiles) {
+    if (!room || isPlannerShadow(room)) return 0;
+    const keep = new Set();
+    for (let i = 0; i < tiles.length; i++) keep.add(tiles[i].x + ',' + tiles[i].y);
+    let n = 0;
+    eachLabObject(room, function (s) {
+        if (keep.has(s.pos.x + ',' + s.pos.y)) return;
+        try {
+            if (typeof s.destroy === 'function' && s.destroy() === OK) n++;
+            else if (typeof s.remove === 'function' && s.remove() === OK) n++;
+        } catch (e) { /* ignore */
+        }
+    });
+    if (n) invalidateRoomConstructionSiteCache(room);
+    return n;
+}
+
+function abandonLabCluster(room) {
+    if (!room || !room.memory) return;
+    const cache = room.memory.labClusterCache || {};
+    const hub = resolveLabHub(room).hub;
+    const tiles = labTilesOf(cache, hub);
+    if (hub) removeLabSitesOnHub(room, hub);
+    destroyLabsNotIn(room, []);
+    clearLabHubAnchor(room);
+    const skip = Array.isArray(cache.skip) ? cache.skip.slice() : [];
+    // Retry this anchor. The stamp tile that just became a road can be
+    // replaced by another range-2 tile on the next pass.
+    const cursor = cache.cursor ? Math.max(0, cache.cursor - 1) : 0;
+    room.memory.labClusterCache = {
+        key: cache.key || labPlanKey(room),
+        cursor: cursor,
+        skip: skip.slice(-24),
+    };
+    room._labJob = null;
+    room._labMaskKey = null;
+}
+
 function findLabHub(room) {
     if (resolveLabHub(room).hub) return true;
     const hub = resolveHub(room);
@@ -2135,37 +2775,68 @@ function findLabHub(room) {
 
     const key = labPlanKey(room);
     const cache = room.memory.labClusterCache;
-    if (cache && cache.key === key) {
-        if (cache.none) return false;
+    if (cache && cache.key === key && cache.none) return false;
+    // Towers are seated before labs. Searching while a tower is still a site
+    // lets the lab stamp steal the tile and the tower plan moves.
+    const towerHubs = resolveTowerHubs(room) || [];
+    const builtTowers = (room.towers || []).length;
+    if (!towerHubs.length) {
+        if (Game.time < 40) return false;
+    } else if (builtTowers < towerHubs.length) return false;
+    if (cache && cache.key === key && cache.x != null) {
         return commitFoundLabHub(room, cache, !!cache.partial);
     }
 
-    if (recoverLabHubFromLabs(room)) return true;
+    // A finished 10 can be recovered. Nine labs are a stalled stamp, not a hub.
+    if ((room.labs || []).length >= 10 && recoverLabHubFromLabs(room)) return true;
     if (room._labScanTick === Game.time) return false;
 
     const started = (typeof Game !== 'undefined' && Game.cpu && Game.cpu.getUsed)
         ? Game.cpu.getUsed() : 0;
     room._labScanTick = Game.time;
-    const scanned = scanLabCluster(room, hub, started);
+    if (room._labMaskKey !== key) {
+        room._labJob = null;
+        room._labBuilt = buildLabPlaceMask(room, hub);
+        room._labMaskKey = key;
+    }
+    const same = cache && cache.key === key;
+    const cursor = same && cache.cursor ? cache.cursor : 0;
+    if (labSearchOver(started)) {
+        room.memory.labClusterCache = {key: key, cursor: cursor};
+        return false;
+    }
+    const scanned = stepLabScan(room, hub, started, cursor);
     if (scanned.waiting) return false;
-    if (labSearchOver(started) && !scanned.chosen) return false;
+    if (scanned.more) {
+        room.memory.labClusterCache = {key: key, cursor: scanned.cursor};
+        return false;
+    }
     if (!scanned.chosen) {
         room.memory.labClusterCache = {key: key, none: 1};
+        room._labJob = null;
         // Same cooldown dev uses when no cluster fits, so the checker still
         // jumps to the lab retry instead of ending the run early.
         room.memory.labHubSearchFailed = Game.time + LAB_HUB_SEARCH_COOLDOWN;
         return false;
     }
     const chosen = scanned.chosen;
+    destroyLabsNotIn(room, chosen.tiles);
+    const packed = [];
+    for (let i = 0; i < chosen.tiles.length; i++) {
+        packed.push(chosen.tiles[i].x + chosen.tiles[i].y * 50);
+    }
     room.memory.labClusterCache = {
         key: key,
         x: chosen.x,
         y: chosen.y,
-        partial: !!chosen.partial,
-        extraCount: chosen.extraCount,
+        rot: chosen.rot || 0,
+        tiles: packed,
+        partial: false,
         score: chosen.score,
+        cursor: scanned.cursor,
     };
-    return commitFoundLabHub(room, chosen, !!chosen.partial);
+    room._labJob = null;
+    return commitFoundLabHub(room, chosen, false);
 }
 
 function planLabsAfterSeal(room) {
@@ -2199,11 +2870,28 @@ function ensureLabHub(room) {
                 reason: 'existing',
             };
         }
+        if (labClusterStillOpen(room, existing.hub)) {
+            if (room.memory && room.memory.labClusterCache) {
+                room.memory.labClusterCache.key = labPlanKey(room);
+            }
+            return {
+                ok: true,
+                lab: existing.hub,
+                partial: existing.partial,
+                reason: 'existing',
+            };
+        }
         if (typeof log !== 'undefined' && log.a) {
             log.a(room.name + ' dropping stale lab hub at (' + existing.hub.x + ',' + existing.hub.y + ')', 'PLANNER');
         }
         removeLabSitesOnHub(room, existing.hub);
+        destroyLabsNotIn(room, []);
         clearLabHubAnchor(room);
+        room._labJob = null;
+        room._labMaskKey = null;
+        if (room.memory) {
+            room.memory.labClusterCache = {key: labPlanKey(room), cursor: 0};
+        }
     }
 
     const result = findLabHub(room);
@@ -2251,17 +2939,20 @@ function towerTileKey(x, y) {
 /** Lab stamp plus collar stand/walk tiles. A tower on the collar can trap a lab. */
 function labTowerReserveKeys(room) {
     const keys = new Set();
+    const cache = room.memory && room.memory.labClusterCache;
+    if (cache && cache.tiles && cache.tiles.length) {
+        for (let i = 0; i < cache.tiles.length; i++) {
+            const n = cache.tiles[i] | 0;
+            keys.add(towerTileKey(n % 50, (n / 50) | 0));
+        }
+        return keys;
+    }
     const lab = resolveLabHub(room);
     if (!lab || !lab.hub || !labTemplate) return keys;
     const hx = lab.hub.x;
     const hy = lab.hub.y;
     for (let i = 0; i < labTemplate.length; i++) {
         keys.add(towerTileKey(hx + labTemplate[i].x, hy + labTemplate[i].y));
-    }
-    if (labRoadTemplate) {
-        for (let i = 0; i < labRoadTemplate.length; i++) {
-            keys.add(towerTileKey(hx + labRoadTemplate[i].x, hy + labRoadTemplate[i].y));
-        }
     }
     return keys;
 }
@@ -4097,6 +4788,8 @@ module.exports = {
     ensureLabHub,
     planLabsAfterSeal,
     isLabTemplateTileOpen,
+    labPlacementTiles,
+    abandonLabCluster,
     // Towers
     selectTowerHubs,
     recoverTowerHubsFromWorld,
