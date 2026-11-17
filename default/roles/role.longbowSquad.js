@@ -5987,9 +5987,12 @@ class RoleLongbowSquad {
             if (creep.room._parkStamp !== stamp) {
                 const bodies = [];
                 for (let i = 0; i < fullSquad.length; i++) {
-                    const pos = fullSquad[i] && fullSquad[i].pos;
+                    const body = fullSquad[i];
+                    const pos = body && body.pos;
                     if (!pos || pos.roomName !== creep.room.name) continue;
-                    bodies.push({x: pos.x, y: pos.y, room: pos.roomName});
+                    let part = 0;
+                    if (body.body && typeof abilityPower === 'function') part = abilityPower(body.body).heal || 0;
+                    bodies.push({x: pos.x, y: pos.y, room: pos.roomName, name: body.name, heal: part});
                 }
                 const tw = [];
                 for (let t = 0; t < towers.length; t++) {
@@ -6000,7 +6003,7 @@ class RoleLongbowSquad {
             }
             park = creep.room._park;
         }
-        const underHeal = !!(park && healTick > park.dmg);
+        const underHeal = !!(park && park.covered);
         const noSafe = !!(park && park.noSafe);
         if (misc.intent === 'pullback') {
             if (!underHeal) {
@@ -6103,11 +6106,16 @@ class RoleLongbowSquad {
             misc.pullCycle = 1;
             if (misc.pullFrom == null) misc.pullFrom = towerDist;
             misc.retreatWhy = undefined;
+            // The tick pullback starts, and every tick hits are still falling,
+            // takes a step. A covered tile does not hold until the trend is up.
+            const entry = misc.intent !== 'pullback';
+            misc.mustStep = (entry || !(trend > 0)) ? 1 : undefined;
         } else if (next === 'retreat' && (misc.intent === 'pullback' || misc.pullCycle)) {
             misc.pullCycle = undefined;
             misc.retreatWhy = 'hp=' + Math.round(lowest * 100) + '% dps=' + towerDps + ' heal=' + Math.round(healTick);
         } else {
             misc.pullFrom = undefined;
+            misc.mustStep = undefined;
             if (next !== 'retreat') misc.retreatWhy = undefined;
         }
         const order = next || 'engage';

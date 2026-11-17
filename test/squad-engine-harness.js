@@ -1761,7 +1761,20 @@ function testInRoomPullback() {
     }) === 'pullback', 'hits that do not rise while still out-damaged are not a stall');
     assert(engine.chooseIntent({
         intent: 'pullback', prev: 'pullback', age: 8, inDest: true, healStall: true, underHeal: true,
-    }) === 'retreat', 'a hold under heal that cannot progress retreats home');
+    }) === 'pullback', 'flat hits on a covered hold are not a home retreat');
+    assert(engine.chooseIntent({
+        intent: 'pullback', prev: 'pullback', age: 8, inDest: true, healed95: true, underHeal: true,
+        recentDamage: false, healStall: true,
+    }) === '', '95% and two quiet ticks re-engages even when hits are flat');
+    const focus = engine.pullbackPark([
+        {name: 'A0', x: 20, y: 20, heal: 600},
+        {name: 'A1', x: 21, y: 20, heal: 600},
+        {name: 'A2', x: 20, y: 21, heal: 600},
+        {name: 'A3', x: 21, y: 21, heal: 600},
+    ], engine.openCost(null), [{x: 25, y: 10}, {x: 26, y: 10}, {x: 24, y: 10}], [], {mustStep: 1});
+    assert(focus && !focus.hold && focus.dmg > focus.heal,
+        'per-creep incoming is compared with deliverable heal, ' + JSON.stringify(focus));
+    assert(focus.creeps && focus.creeps.indexOf('/') > 0, 'the park names each creep incoming/heal');
     assert(engine.chooseIntent({
         intent: 'pullback', prev: 'pullback', age: 1, inDest: true, noSafe: true,
     }) === 'retreat', 'no tile under heal is retreat-home');

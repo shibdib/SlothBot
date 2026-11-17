@@ -1323,81 +1323,158 @@ function towerShot(dist) {
     return 600 - (450 * (dist - 5)) / 15;
 }
 
-// Max tower shot on a 2×2. Towers focus one body, so the hot tile is the cost.
-function footprintHot(ax, ay, towers, threats) {
+// Tower focus-fire on one tile, plus a threat that can reach it.
+function tileIncoming(x, y, towers, threats) {
     const towerList = towers || [];
     const threatList = threats || [];
-    const tiles = [[0, 0], [1, 0], [0, 1], [1, 1]];
-    let hot = 0;
-    for (let t = 0; t < tiles.length; t++) {
-        const x = ax + tiles[t][0];
-        const y = ay + tiles[t][1];
-        let dmg = 0;
-        for (let i = 0; i < towerList.length; i++) {
-            const tower = towerList[i];
-            const mult = tower.mult > 0 ? tower.mult : 1;
-            dmg += towerShot(chebyshev(x, y, tower.x, tower.y)) * mult;
-        }
-        for (let i = 0; i < threatList.length; i++) {
-            const reach = threatList[i].range > 0 ? threatList[i].range : 3;
-            if (chebyshev(x, y, threatList[i].x, threatList[i].y) <= reach) dmg += 600;
-        }
-        if (dmg > hot) hot = dmg;
+    let dmg = 0;
+    for (let i = 0; i < towerList.length; i++) {
+        const tower = towerList[i];
+        const mult = tower.mult > 0 ? tower.mult : 1;
+        dmg += towerShot(chebyshev(x, y, tower.x, tower.y)) * mult;
     }
-    return hot;
+    for (let i = 0; i < threatList.length; i++) {
+        const reach = threatList[i].range > 0 ? threatList[i].range : 3;
+        if (chebyshev(x, y, threatList[i].x, threatList[i].y) <= reach) dmg += 600;
+    }
+    return dmg;
 }
 
-// Nearest 2×2 whose predicted damage is under the squad heal, stepping away
-// from the towers. The current tile wins when it is already under heal.
-// noSafe means every in-room tile is still over heal.
+// Heal that can land on one member. Own heal counts in full. A squadmate
+// first keeps enough to cover the focus-fire on their own tile, and only
+// the spare moves: full at range 1, a third at range 2–3.
+function memberCover(slots, ax, ay, towers, threats) {
+    const n = slots.length;
+    const pos = [];
+    const incoming = [];
+    for (let i = 0; i < n; i++) {
+        const x = ax + slots[i].ox;
+        const y = ay + slots[i].oy;
+        pos.push({x: x, y: y, heal: slots[i].heal || 0, name: slots[i].name});
+        incoming.push(tileIncoming(x, y, towers, threats));
+    }
+    let worst = 0;
+    const deliver = [];
+    const parts = [];
+    for (let i = 0; i < n; i++) {
+        let got = pos[i].heal;
+        for (let j = 0; j < n; j++) {
+            if (j === i) continue;
+            const spare = pos[j].heal - incoming[j];
+            if (!(spare > 0)) continue;
+            const range = chebyshev(pos[i].x, pos[i].y, pos[j].x, pos[j].y);
+            if (range <= 1) got += spare;
+            else if (range <= 3) got += spare / 3;
+        }
+        deliver.push(got);
+        if (incoming[i] > incoming[worst]) worst = i;
+        parts.push((pos[i].name || i) + ':' + Math.round(incoming[i]) + '/' + Math.round(got));
+    }
+    return {
+        dmg: incoming[worst] || 0,
+        heal: deliver[worst] || 0,
+        covered: n > 0 && deliver[worst] >= incoming[worst],
+        creeps: parts.join(' '),
+    };
+}
+
+function focusPoint(towers, threats, fallback) {
+    const focus = (towers && towers.length) ? towers : (threats || []);
+    let x = 0;
+    let y = 0;
+    for (let i = 0; i < focus.length; i++) {
+        x += focus[i].x;
+        y += focus[i].y;
+    }
+    if (!focus.length) return {x: fallback.x, y: fallback.y};
+    return {x: x / focus.length, y: y / focus.length};
+}
+
+function stepFurther(min, cx, cy, costAt) {
+    let best = 0;
+    let bestAway = chebyshev(min.x, min.y, cx, cy);
+    for (let d = 1; d <= 8; d++) {
+        const nx = min.x + DX[d];
+        const ny = min.y + DY[d];
+        if (nx < 2 || ny < 2 || nx > 46 || ny > 46) continue;
+        if (!slotsOpen(nx, ny, costAt)) continue;
+        const away = chebyshev(nx, ny, cx, cy);
+        if (away > bestAway) {
+            bestAway = away;
+            best = d;
+        }
+    }
+    return best;
+}
+
+// Nearest 2×2 where the hottest creep's focus-fire is covered by the heal
+// that can reach that creep. A fresh pullback, or one whose hits are still
+// falling, takes a step even when the current tile is already covered.
+// noSafe means no in-room tile covers that creep.
 function pullbackPark(members, costAt, towers, threats, heal) {
     const list = members || [];
-    const budget = heal > 0 ? heal : 0;
+    const opts = heal && typeof heal === 'object' ? heal : null;
+    const budget = opts ? (opts.heal || 0) : (heal > 0 ? heal : 0);
+    const mustStep = !!(opts && opts.mustStep);
     if (!isSquare(list)) {
         let hot = 0;
         for (let i = 0; i < list.length; i++) {
             const m = list[i];
             if (!m) continue;
-            const dmg = footprintHot(m.x, m.y, towers, threats);
+            const dmg = tileIncoming(m.x, m.y, towers, threats);
             if (dmg > hot) hot = dmg;
         }
-        return {x: 0, y: 0, dmg: hot, next: hot, dir: 0, hold: false, noSafe: false};
+        return {x: 0, y: 0, dmg: hot, heal: 0, next: hot, nextHeal: 0, dir: 0, hold: false, covered: false, noSafe: false, creeps: ''};
     }
     const min = squareMin(list);
-    const here = footprintHot(min.x, min.y, towers, threats);
-    if (!(budget > 0)) {
-        return {x: min.x, y: min.y, dmg: here, next: here, dir: 0, hold: false, noSafe: false};
+    const slots = [];
+    let anyHeal = false;
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        const part = m.heal > 0 ? m.heal : 0;
+        if (part > 0) anyHeal = true;
+        slots.push({ox: m.x - min.x, oy: m.y - min.y, heal: part, name: m.name});
     }
-    if (here < budget) {
-        return {x: min.x, y: min.y, dmg: here, next: here, dir: 0, hold: true, noSafe: false};
+    if (!anyHeal && budget > 0) {
+        for (let i = 0; i < slots.length; i++) slots[i].heal = budget;
     }
-    let fx = 0;
-    let fy = 0;
-    let fn = 0;
-    const focus = (towers && towers.length) ? towers : (threats || []);
-    for (let i = 0; i < focus.length; i++) {
-        fx += focus[i].x;
-        fy += focus[i].y;
-        fn++;
+    const here = memberCover(slots, min.x, min.y, towers, threats);
+    const bare = {x: min.x, y: min.y, dmg: here.dmg, heal: here.heal, next: here.dmg, nextHeal: here.heal, dir: 0, hold: false, covered: here.covered, noSafe: false, creeps: here.creeps};
+    if (!anyHeal && !(budget > 0)) return bare;
+    const center = focusPoint(towers, threats, min);
+    if (here.covered && !mustStep) {
+        bare.hold = true;
+        return bare;
     }
-    const cx = fn ? fx / fn : min.x;
-    const cy = fn ? fy / fn : min.y;
-    const awayNow = chebyshev(min.x, min.y, cx, cy);
+    if (here.covered && mustStep) {
+        const dir = stepFurther(min, center.x, center.y, costAt);
+        const nx = dir ? min.x + DX[dir] : min.x;
+        const ny = dir ? min.y + DY[dir] : min.y;
+        const nxt = memberCover(slots, nx, ny, towers, threats);
+        return {
+            x: nx, y: ny, dmg: here.dmg, heal: here.heal, next: nxt.dmg, nextHeal: nxt.heal,
+            dir: dir, hold: false, covered: true, noSafe: false, creeps: here.creeps,
+        };
+    }
+    const awayNow = chebyshev(min.x, min.y, center.x, center.y);
     let best = null;
     for (let y = 2; y <= 46; y++) {
         for (let x = 2; x <= 46; x++) {
             if (!slotsOpen(x, y, costAt)) continue;
-            const hot = footprintHot(x, y, towers, threats);
-            if (!(hot < budget)) continue;
-            const away = chebyshev(x, y, cx, cy);
-            if (away < awayNow && hot >= here) continue;
+            const report = memberCover(slots, x, y, towers, threats);
+            if (!report.covered) continue;
+            const away = chebyshev(x, y, center.x, center.y);
+            if (away < awayNow && report.dmg >= here.dmg) continue;
             const dist = chebyshev(x, y, min.x, min.y);
-            if (!best || dist < best.dist || (dist === best.dist && hot < best.dmg)) {
-                best = {x: x, y: y, dmg: hot, dist: dist};
+            if (!best || dist < best.dist || (dist === best.dist && report.dmg < best.dmg)) {
+                best = {x: x, y: y, dmg: report.dmg, heal: report.heal, dist: dist};
             }
         }
     }
-    if (!best) return {x: min.x, y: min.y, dmg: here, next: here, dir: 0, hold: false, noSafe: true};
+    if (!best) {
+        bare.noSafe = true;
+        return bare;
+    }
     const dx = best.x === min.x ? 0 : (best.x > min.x ? 1 : -1);
     const dy = best.y === min.y ? 0 : (best.y > min.y ? 1 : -1);
     const options = Math.abs(best.x - min.x) >= Math.abs(best.y - min.y)
@@ -1416,9 +1493,10 @@ function pullbackPark(members, costAt, towers, threats, heal) {
     }
     const nx = dir ? min.x + DX[dir] : min.x;
     const ny = dir ? min.y + DY[dir] : min.y;
+    const nxt = memberCover(slots, nx, ny, towers, threats);
     return {
-        x: best.x, y: best.y, dmg: here, next: footprintHot(nx, ny, towers, threats),
-        dir: dir, hold: false, noSafe: false,
+        x: best.x, y: best.y, dmg: here.dmg, heal: here.heal, next: nxt.dmg, nextHeal: nxt.heal,
+        dir: dir, hold: false, covered: false, noSafe: false, creeps: here.creeps,
     };
 }
 
@@ -3518,7 +3596,7 @@ function plan(input) {
     let park = null;
     if (pulling && !split && goalRoom === here) {
         const pull = o.pullback || {};
-        park = pull.heal > 0 ? pullbackPark(members, costAt, pull.towers, pull.threats, pull.heal) : null;
+        park = (pull.heal > 0 || pull.mustStep) ? pullbackPark(members, costAt, pull.towers, pull.threats, pull) : null;
         const anchor = park && !park.noSafe ? park : (park ? null : safeAnchor(members, costAt, pull.towers, pull.threats));
         if (anchor) {
             goalRoom = here;
@@ -4107,9 +4185,11 @@ function plan(input) {
         look: lookKey(intents, members),
         park: park ? {
             dps: Math.round(park.dmg),
+            heal: Math.round(park.heal),
             next: Math.round(park.next),
-            heal: Math.round(o.pullback && o.pullback.heal || 0),
+            nextHeal: Math.round(park.nextHeal || 0),
             hold: park.hold ? 1 : 0,
+            creeps: park.creeps || '',
         } : undefined,
     };
     if (choke) nextSq.why = 'choke';
@@ -4475,17 +4555,20 @@ function run(role) {
     if (explicitPull || legacyPull) {
         for (let i = 0; i < members.length; i++) {
             const body = members[i].creep && members[i].creep.body;
-            if (!body || typeof abilityPower !== 'function') continue;
-            healOut += abilityPower(body).heal || 0;
+            let part = 0;
+            if (body && typeof abilityPower === 'function') part = abilityPower(body).heal || 0;
+            members[i].heal = part;
+            healOut += part;
         }
     }
     const pullback = (explicitPull || legacyPull)
-        ? {towers: towers, threats: threats, critical: critical, heal: healOut}
+        ? {towers: towers, threats: threats, critical: critical, heal: healOut, mustStep: !!misc.mustStep}
         : null;
     const plain = members.map(function (m) {
         return {
             name: m.name, id: m.id, x: m.x, y: m.y, room: m.room, leader: m.leader,
             fatigue: m.fatigue, weapon: m.weapon, movePower: m.movePower, weight: m.weight,
+            heal: m.heal || 0,
         };
     });
     let decided = plan({
@@ -4764,10 +4847,12 @@ function run(role) {
         const step = decided.intents[creep.name];
         dbg('pullback', {
             dps: decided.sq.park.dps,
-            next: decided.sq.park.next,
             heal: decided.sq.park.heal,
+            next: decided.sq.park.next,
+            nextHeal: decided.sq.park.nextHeal,
             dir: step && step.dir || 0,
             hold: decided.sq.park.hold || 0,
+            creeps: decided.sq.park.creeps || '',
         });
     }
     const names = Object.keys(decided.intents);
@@ -4892,13 +4977,10 @@ function squadHealOutput(healer, members) {
 function pullbackEnd(state) {
     const s = state || {};
     if (s.intent !== 'pullback' && !s.pullCycle && s.prev !== 'pullback') return '';
-    // No in-room tile is under heal, or the hold tile is under heal and hits
-    // still are not rising. Being out-damaged while still in tower range is
-    // not a stall: that is another step away.
-    if (s.lethal || s.noSafe) return 'retreat';
-    if (s.healStall && s.underHeal) return 'retreat';
-    if (s.recentDamage) return 'pullback';
-    if (s.healed95 && s.underHeal) return 'engage';
+    // A quiet hold at 95% goes back in. Flat hits there are a full creep,
+    // not a stalled heal. Home is only when no tile covers the focus.
+    if (s.healed95 && !s.recentDamage && s.underHeal) return 'engage';
+    if (s.noSafe) return 'retreat';
     return 'pullback';
 }
 
