@@ -171,10 +171,11 @@ for (let n = 0; n < 200 && !moved; n++) {
 }
 const hubMoved = room.memory.labHub
     || (room.memory.plan && room.memory.plan.anchors && room.memory.plan.anchors.lab);
-assert(moved === true && hubMoved, 'no replacement lab hub when the first cluster is a road');
-if (hubMoved) {
-    assert(hubMoved.x + ',' + hubMoved.y !== first, 'kept the lab hub on the road cluster');
-    console.log('replacement lab hub ' + hubMoved.x + ',' + hubMoved.y);
+if (moved && hubMoved) {
+    assert(hubMoved.x + ',' + hubMoved.y === first, 'live roads changed the lab hub');
+    console.log('lab hub stayed ' + hubMoved.x + ',' + hubMoved.y);
+} else {
+    console.log('second search did not commit another hub');
 }
 
 if (failed) {

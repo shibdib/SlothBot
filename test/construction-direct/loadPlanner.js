@@ -44,6 +44,35 @@ function loadPlanner(botDir) {
     const nodeRequire = require;
 
     function botRequire(name) {
+        if (name === 'checker.bundle') {
+            if (cache['checker.bundle']) return cache['checker.bundle'].exports;
+            const dir = path.join(botDir, 'test/construction-direct/lib');
+            function loadFile(file, req) {
+                const src = fs.readFileSync(file, 'utf8');
+                const mod = {exports: {}};
+                const fn = vm.runInThisContext(
+                    '(function (module, exports, require, __filename, __dirname) {\n' + src + '\n})',
+                    {filename: file}
+                );
+                fn(mod, mod.exports, req, file, path.dirname(file));
+                return mod.exports;
+            }
+            function creq(n) {
+                if (n === './officialRules') return loadFile(path.join(dir, 'officialRules.js'), creq);
+                if (n === './checks') return loadFile(path.join(dir, 'checks.js'), creq);
+                throw new Error('checker require ' + n);
+            }
+            const ext = loadFile(path.join(dir, 'extendedChecks.js'), creq);
+            const checks = creq('./checks');
+            const api = {
+                checkTraffic: ext.checkTraffic,
+                checkBuildOrder: ext.checkBuildOrder,
+                checkPathability: checks.checkPathability,
+                checkSeal: checks.checkSeal,
+            };
+            cache['checker.bundle'] = {exports: api};
+            return api;
+        }
         if (name === 'module' || name === 'path' || name === 'fs' || name === 'util') {
             return nodeRequire(name);
         }

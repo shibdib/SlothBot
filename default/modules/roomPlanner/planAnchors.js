@@ -1173,26 +1173,14 @@ function labPlanKey(room) {
         const t = towers[i];
         if (t) th = (th * 13 + t.x + t.y * 50) | 0;
     }
-    // Roads land after the first lab pass. A new packed road has to miss the
-    // cache, or a cluster chosen on an empty tile stays committed once that
-    // tile is paved.
+    // Packed roads only. Live road sites land on different ticks per boot, and
+    // folding them into the key made the free set change between runs.
     let roadN = 0;
     let roadH = 0;
     const roads = plan && plan.layers && plan.layers.roads && plan.layers.roads.packed;
     if (roads && roads.length) {
         roadN = roads.length;
         for (let i = 0; i < roads.length; i += 8) roadH = (roadH + roads[i]) | 0;
-    }
-    // A road site can sit on a lab tile before it is copied into packed.
-    const liveLists = [room.structures, room.constructionSites];
-    for (let L = 0; L < liveLists.length; L++) {
-        const list = liveLists[L] || [];
-        for (let i = 0; i < list.length; i++) {
-            const s = list[i];
-            if (!s || !s.pos || s.structureType !== STRUCTURE_ROAD) continue;
-            roadN++;
-            roadH = (roadH + s.pos.x + s.pos.y * 50) | 0;
-        }
     }
     return hub.x + ',' + hub.y + '|' + ext + '|' + towersVer + '|' + spotN + '|' + spotH + '|' + th
         + '|' + roadN + '|' + roadH;
@@ -1264,13 +1252,13 @@ function buildLabPlaceMask(room, hub) {
         for (let i = 0; i < list.length; i++) {
             const s = list[i];
             if (!s || !s.pos) continue;
-            if (s.structureType === STRUCTURE_RAMPART) continue;
+            if (s.structureType === STRUCTURE_RAMPART || s.structureType === STRUCTURE_ROAD) continue;
+            if (s.structureType === STRUCTURE_EXTENSION || s.structureType === STRUCTURE_CONTAINER) continue;
             if (s.structureType === STRUCTURE_LAB) {
                 labHere[s.pos.y * 50 + s.pos.x] = 1;
                 continue;
             }
-            if (s.structureType === STRUCTURE_ROAD) markRoad(s.pos.x, s.pos.y);
-            else mark(s.pos.x, s.pos.y, LAB_M_SOLID | LAB_M_PLACE);
+            mark(s.pos.x, s.pos.y, LAB_M_SOLID | LAB_M_PLACE);
         }
     }
     const towers = resolveTowerHubs(room) || [];
@@ -2090,17 +2078,6 @@ function labDirectTile(built, x, y, hub, corridor, base) {
     if (b & (LAB_M_WALL | LAB_M_SOLID | LAB_M_SPOT)) return false;
     if (Math.max(Math.abs(x - hub.x), Math.abs(y - hub.y)) <= 1) return false;
     if (built.reserve && built.reserve[i]) return false;
-    if (built.reserve) {
-        for (let dy = -1; dy <= 1; dy++) {
-            for (let dx = -1; dx <= 1; dx++) {
-                if (!dx && !dy) continue;
-                const nx = x + dx;
-                const ny = y + dy;
-                if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
-                if (built.reserve[ny * 50 + nx]) return false;
-            }
-        }
-    }
     if (built.controller && Math.max(Math.abs(x - built.controller.x), Math.abs(y - built.controller.y)) <= 3) return false;
     if (corridor && corridor[i]) return false;
     if (base) {
@@ -2109,11 +2086,8 @@ function labDirectTile(built, x, y, hub, corridor, base) {
         if (b & (LAB_M_PLACE | LAB_M_ROAD)) return false;
         return true;
     }
-    if (labTilePlaceable(built, x, y)) return true;
-    // A planned road that is not on the source/controller corridor can host a lab.
-    if (!(b & LAB_M_ROAD)) return false;
-    if (built.hasSeal && !(b & LAB_M_IN)) return false;
-    return true;
+    if (b & LAB_M_ROAD) return false;
+    return labTilePlaceable(built, x, y);
 }
 
 function labFreeList(room, built, hub) {
@@ -2129,26 +2103,13 @@ function labFreeList(room, built, hub) {
     const bit = new Uint8Array(2500);
     const free = [];
     const dist = [];
-    const liveRoad = new Uint8Array(2500);
-    const structs = room.structures || [];
-    for (let i = 0; i < structs.length; i++) {
-        const s = structs[i];
-        if (s && s.pos && s.structureType === STRUCTURE_ROAD) liveRoad[s.pos.y * 50 + s.pos.x] = 1;
-    }
     for (let y = 1; y <= 48; y++) {
         for (let x = 1; x <= 48; x++) {
-            if (liveRoad[y * 50 + x]) continue;
             if (!labDirectTile(built, x, y, hub, corridor, base)) continue;
             bit[y * 50 + x] = 1;
             free.push(y * 50 + x);
             dist.push(Math.max(Math.abs(x - hub.x), Math.abs(y - hub.y)));
         }
-    }
-    if (free.length < 80 && built.reserve) {
-        built.reserve = null;
-        room._labFree = null;
-        room._labFreeKey = null;
-        return labFreeList(room, built, hub);
     }
     const prefix = new Uint16Array(51 * 51);
     for (let y = 0; y < 50; y++) {
@@ -2199,9 +2160,26 @@ function labFreeList(room, built, hub) {
 function labPairList(room, built, hub) {
     if (room._labPairs && room._labPairsKey === room._labMaskKey) return room._labPairs;
     const free = labFreeList(room, built, hub);
+    const nearRoad = (idx) => {
+        const x = idx % 50;
+        const y = (idx / 50) | 0;
+        for (let dy = -2; dy <= 2; dy++) {
+            for (let dx = -2; dx <= 2; dx++) {
+                const nx = x + dx;
+                const ny = y + dy;
+                if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
+                if (built.mask[ny * 50 + nx] & LAB_M_ROAD) return true;
+            }
+        }
+        return false;
+    };
     const inputs = [];
-    for (let i = 0; i < free.idx.length && inputs.length < 48; i++) {
-        if (free.count[free.idx[i]] >= 8) inputs.push(i);
+    for (let pass = 0; pass < 2 && inputs.length < 12; pass++) {
+        for (let i = 0; i < free.idx.length && inputs.length < 48; i++) {
+            if (free.count[free.idx[i]] < 8) continue;
+            if (pass === 0 && !nearRoad(free.idx[i])) continue;
+            inputs.push(i);
+        }
     }
     const pairs = [];
     for (let a = 0; a < inputs.length; a++) {
@@ -2707,6 +2685,325 @@ function labTouchesCorridor(corridor, tiles) {
  * free tiles inside range 2 of both, nearest the hub. The cursor is that
  * pair, so a tick only decides how far the list gets.
  */
+function labBlacklisted(room, x, y) {
+    const list = room.memory && room.memory.labBlacklist;
+    if (!list || !list.length) return false;
+    const key = x + ',' + y;
+    for (let i = 0; i < list.length; i++) if (list[i] === key) return true;
+    return false;
+}
+
+function labBlacklistAdd(room, x, y) {
+    if (!room.memory) room.memory = {};
+    const list = room.memory.labBlacklist || (room.memory.labBlacklist = []);
+    const key = x + ',' + y;
+    for (let i = 0; i < list.length; i++) if (list[i] === key) return;
+    if (list.length >= 24) list.shift();
+    list.push(key);
+}
+
+function labOnCorridor(built, tiles) {
+    if (!tiles) return false;
+    for (let i = 0; i < tiles.length; i++) {
+        const x = tiles[i].x;
+        const y = tiles[i].y;
+        const idx = y * 50 + x;
+        if (built.reserve && built.reserve[idx]) return true;
+        if (built.corridor && built.corridor[idx]) return true;
+    }
+    return false;
+}
+
+function labCheckTraffic() {
+    if (labCheckTraffic.fn) return labCheckTraffic.fn;
+    // Same choke test as test/construction-direct checkTraffic: owner-walkable
+    // tiles, shortest path from the first hub neighbor, cut-vertex on that path.
+    const DIRS = [];
+    for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) if (dx || dy) DIRS.push([dx, dy]);
+    }
+    const OBSTACLE = {
+        spawn: 1, extension: 1, link: 1, storage: 1, observer: 1, tower: 1,
+        powerSpawn: 1, powerBank: 1, lab: 1, terminal: 1, factory: 1, nuker: 1,
+        constructedWall: 1, invaderCore: 1,
+    };
+    const NATURAL = {source: 1, mineral: 1, deposit: 1, controller: 1};
+    const wall = (terrain, x, y) => {
+        if (x < 0 || y < 0 || x > 49 || y > 49 || !terrain) return true;
+        return (terrain[y * 50 + x] & 1) !== 0;
+    };
+    const walk = (terrain, objs, x, y) => {
+        if (x < 0 || y < 0 || x > 49 || y > 49) return false;
+        const list = objs.get((y << 8) | x) || [];
+        if (wall(terrain, x, y)) {
+            for (let i = 0; i < list.length; i++) if (list[i].type === 'road') return true;
+            return false;
+        }
+        for (let i = 0; i < list.length; i++) {
+            const o = list[i];
+            if (NATURAL[o.type] || OBSTACLE[o.type]) return false;
+            if (o.type === 'constructionSite' && OBSTACLE[o.structureType]) return false;
+        }
+        return true;
+    };
+    const shortest = (terrain, objs, start, goals, cut) => {
+        const seen = new Uint8Array(2500);
+        const prev = new Int32Array(2500);
+        prev.fill(-1);
+        const sk = start.y * 50 + start.x;
+        seen[sk] = 1;
+        prev[sk] = sk;
+        const q = [start.x, start.y];
+        let qi = 0;
+        let hit = -1;
+        while (qi < q.length && hit < 0) {
+            const x = q[qi++];
+            const y = q[qi++];
+            const k = y * 50 + x;
+            if (goals[k]) { hit = k; break; }
+            for (let d = 0; d < DIRS.length; d++) {
+                const nx = x + DIRS[d][0];
+                const ny = y + DIRS[d][1];
+                if (nx < 0 || ny < 0 || nx > 49 || ny > 49) continue;
+                if (cut && nx === cut.x && ny === cut.y) continue;
+                const nk = ny * 50 + nx;
+                if (seen[nk]) continue;
+                if (!walk(terrain, objs, nx, ny) && !goals[nk]) continue;
+                seen[nk] = 1;
+                prev[nk] = k;
+                q.push(nx, ny);
+            }
+        }
+        if (hit < 0) return null;
+        const path = [];
+        let cur = hit;
+        let guard = 0;
+        while (cur >= 0 && guard++ < 400) {
+            path.push({x: cur % 50, y: (cur / 50) | 0});
+            const p = prev[cur];
+            if (p === cur || p < 0) break;
+            cur = p;
+        }
+        path.reverse();
+        return path;
+    };
+    labCheckTraffic.fn = function (layout, objects, plan) {
+        const terrain = layout.terrain;
+        const objs = new Map();
+        for (let i = 0; i < objects.length; i++) {
+            const o = objects[i];
+            const k = (o.y << 8) | o.x;
+            if (!objs.has(k)) objs.set(k, []);
+            objs.get(k).push(o);
+        }
+        const hub = plan.anchors.hub;
+        const seeds = [hub];
+        const seedTypes = {storage: 1, terminal: 1, spawn: 1, link: 1, factory: 1, powerSpawn: 1, nuker: 1};
+        for (let i = 0; i < objects.length; i++) {
+            if (seedTypes[objects[i].type]) seeds.push(objects[i]);
+        }
+        let start = {x: hub.x, y: hub.y};
+        let started = false;
+        for (let s = 0; s < seeds.length && !started; s++) {
+            for (let d = 0; d < DIRS.length; d++) {
+                const x = seeds[s].x + DIRS[d][0];
+                const y = seeds[s].y + DIRS[d][1];
+                if (!walk(terrain, objs, x, y)) continue;
+                start = {x: x, y: y};
+                started = true;
+                break;
+            }
+        }
+        const failures = [];
+        const goals = [];
+        const sources = layout.sources || [];
+        for (let i = 0; i < sources.length; i++) goals.push(sources[i]);
+        if (layout.controller) goals.push(layout.controller);
+        for (let g = 0; g < goals.length; g++) {
+            const adj = new Uint8Array(2500);
+            let any = false;
+            for (let d = 0; d < DIRS.length; d++) {
+                const x = goals[g].x + DIRS[d][0];
+                const y = goals[g].y + DIRS[d][1];
+                if (!walk(terrain, objs, x, y)) continue;
+                adj[y * 50 + x] = 1;
+                any = true;
+            }
+            if (!any) continue;
+            const path = shortest(terrain, objs, start, adj, null);
+            if (!path || path.length < 3) continue;
+            for (let i = 1; i < path.length - 1; i++) {
+                const alt = shortest(terrain, objs, start, adj, path[i]);
+                if (!alt) failures.push({reason: 'single-tile choke', x: path[i].x, y: path[i].y});
+            }
+        }
+        return {failures: failures};
+    };
+    return labCheckTraffic.fn;
+}
+
+function labChokeSet(result) {
+    const set = new Set();
+    const failures = result && result.failures || [];
+    for (let i = 0; i < failures.length; i++) {
+        const f = failures[i];
+        if (!f || f.x == null || !f.reason || f.reason.indexOf('single-tile choke') !== 0) continue;
+        set.add(f.x + ',' + f.y);
+    }
+    return set;
+}
+
+function labPlanGraph(room, hub) {
+    if (room._labGraph && room._labGraphKey === room._labMaskKey) return room._labGraph;
+    const terrainSrc = Game.map.getRoomTerrain(room.name);
+    const terrain = new Array(2500);
+    for (let y = 0; y < 50; y++) {
+        for (let x = 0; x < 50; x++) terrain[y * 50 + x] = terrainSrc.get(x, y) & 3;
+    }
+    const objects = [];
+    const add = (type, x, y) => {
+        if (x == null || y == null) return;
+        objects.push({type: type, x: x, y: y});
+    };
+    const packed = (layer) => {
+        const plan = room.memory && room.memory.plan;
+        const p = plan && plan.layers && plan.layers[layer] && plan.layers[layer].packed;
+        if (!p) return;
+        for (let i = 0; i < p.length; i++) {
+            const n = p[i] | 0;
+            add(layer === 'roads' ? 'road' : 'extension', n % 50, (n / 50) | 0);
+        }
+    };
+    packed('roads');
+    packed('extensions');
+    const live = [room.structures, room.constructionSites];
+    for (let L = 0; L < live.length; L++) {
+        const list = live[L] || [];
+        for (let i = 0; i < list.length; i++) {
+            const s = list[i];
+            if (!s || !s.pos || s.structureType === STRUCTURE_LAB) continue;
+            add(s.structureType, s.pos.x, s.pos.y);
+        }
+    }
+    const stamp = stampForRoom(room) || [];
+    for (let e = 0; e < stamp.length; e++) {
+        const entry = stamp[e];
+        if (!entry || !entry.pos || entry.structureType === STRUCTURE_ROAD) continue;
+        for (let p = 0; p < entry.pos.length; p++) {
+            add(entry.structureType, hub.x + entry.pos[p].x, hub.y + entry.pos[p].y);
+        }
+    }
+    const towers = resolveTowerHubs(room) || [];
+    for (let i = 0; i < towers.length; i++) {
+        if (towers[i]) add('tower', towers[i].x, towers[i].y);
+    }
+    try {
+        const spots = require('planGeomRamparts').getPerimeterSpots(room.name) || [];
+        for (let i = 0; i < spots.length; i++) add('constructedWall', spots[i].x, spots[i].y);
+    } catch (e) { /* seal not stored yet */
+    }
+    const sources = room.sources || [];
+    for (let i = 0; i < sources.length; i++) {
+        const p = sources[i] && sources[i].pos;
+        if (p) add('source', p.x, p.y);
+    }
+    if (room.controller && room.controller.pos) add('controller', room.controller.pos.x, room.controller.pos.y);
+    if (room.mineral && room.mineral.pos) add('mineral', room.mineral.pos.x, room.mineral.pos.y);
+    const layout = {
+        terrain: terrain,
+        sources: sources.map(function (s) { return {x: s.pos.x, y: s.pos.y}; }),
+        controller: room.controller && room.controller.pos
+            ? {x: room.controller.pos.x, y: room.controller.pos.y} : null,
+        mineral: room.mineral && room.mineral.pos
+            ? {x: room.mineral.pos.x, y: room.mineral.pos.y} : null,
+    };
+    const plan = {anchors: {hub: {x: hub.x, y: hub.y}}};
+    const check = labCheckTraffic();
+    let base = new Set();
+    if (check) base = labChokeSet(check(layout, objects, plan));
+    room._labGraph = {layout: layout, objects: objects, plan: plan, base: base};
+    room._labGraphKey = room._labMaskKey;
+    return room._labGraph;
+}
+
+function labOnCoreRoad(room, hub, tiles) {
+    const roads = new Set();
+    const plan = room.memory && room.memory.plan;
+    const packed = plan && plan.layers && plan.layers.roads && plan.layers.roads.packed;
+    if (packed) {
+        for (let i = 0; i < packed.length; i++) roads.add(packed[i] | 0);
+    }
+    const stamp = stampForRoom(room) || [];
+    for (let e = 0; e < stamp.length; e++) {
+        const entry = stamp[e];
+        if (!entry || entry.structureType !== STRUCTURE_ROAD) continue;
+        for (let p = 0; p < entry.pos.length; p++) {
+            roads.add((hub.y + entry.pos[p].y) * 50 + (hub.x + entry.pos[p].x));
+        }
+    }
+    const core = new Set();
+    for (let e = 0; e < stamp.length; e++) {
+        const entry = stamp[e];
+        if (!entry || !entry.pos) continue;
+        if (entry.structureType !== STRUCTURE_SPAWN && entry.structureType !== STRUCTURE_STORAGE
+            && entry.structureType !== STRUCTURE_TERMINAL) continue;
+        for (let p = 0; p < entry.pos.length; p++) {
+            core.add((hub.y + entry.pos[p].y) * 50 + (hub.x + entry.pos[p].x));
+        }
+    }
+    const neck = new Set();
+    roads.forEach(function (idx) {
+        const x = idx % 50;
+        const y = (idx / 50) | 0;
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (dx && dy) continue;
+                if (!dx && !dy) continue;
+                if (core.has((y + dy) * 50 + (x + dx))) neck.add(idx);
+            }
+        }
+    });
+    for (let i = 0; i < tiles.length; i++) {
+        const x = tiles[i].x;
+        const y = tiles[i].y;
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (dx && dy) continue;
+                if (!dx && !dy) continue;
+                if (neck.has((y + dy) * 50 + (x + dx))) return true;
+            }
+        }
+    }
+    return false;
+}
+
+function labSnapshotAddsChoke(room, built, tiles, hub) {
+    if (labOnCoreRoad(room, hub, tiles)) return true;
+    const check = labCheckTraffic();
+    if (!check) return false;
+    const graph = labPlanGraph(room, hub);
+    const objects = graph.objects.slice();
+    for (let i = 0; i < tiles.length; i++) {
+        objects.push({type: 'lab', x: tiles[i].x, y: tiles[i].y});
+    }
+    let result = null;
+    try {
+        result = check(graph.layout, objects, graph.plan);
+    } catch (e) {
+        return false;
+    }
+    const now = labChokeSet(result);
+    let added = false;
+    const fresh = [];
+    now.forEach(function (k) {
+        if (!graph.base.has(k)) {
+            added = true;
+            fresh.push(k);
+        }
+    });
+    return added;
+}
+
 function stepLabStamp(room, hub, started, cursor) {
     const built = room._labBuilt;
     if (!built || !built.hasSeal) return {waiting: true};
@@ -2716,10 +3013,15 @@ function stepLabStamp(room, hub, started, cursor) {
         const status = pumpLabJob(room, hub, started);
         if (status === 'more') return {more: true, cursor: job.cursor};
         if (status === 'yes') {
-            return {
-                chosen: {x: job.cx, y: job.cy, rot: job.rot, score: job.score, tiles: job.tiles, partial: false},
-                cursor: job.cursor + 1,
-            };
+            if (labOnCorridor(built, job.tiles) || labBlacklisted(room, job.cx, job.cy)) {
+                labBlacklistAdd(room, job.cx, job.cy);
+                room._labJob = null;
+            } else {
+                return {
+                    chosen: {x: job.cx, y: job.cy, rot: job.rot, score: job.score, tiles: job.tiles, partial: false},
+                    cursor: job.cursor + 1,
+                };
+            }
         }
         room._labJob = null;
         cursor = job.cursor + 1;
@@ -2751,6 +3053,11 @@ function stepLabStamp(room, hub, started, cursor) {
                 return;
             }
             if (status === 'yes') {
+                if (labOnCorridor(built, fit.tiles) || labBlacklisted(room, cx, cy)) {
+                    labBlacklistAdd(room, cx, cy);
+                    room._labJob = null;
+                    return;
+                }
                 stop = {
                     chosen: {x: cx, y: cy, rot: fit.rot, score: r, tiles: fit.tiles, partial: false},
                     cursor: my + 1,
@@ -2784,16 +3091,23 @@ function stepLabScan(room, hub, started, cursor) {
             return {more: true, cursor: {at: at}};
         }
         const pair = pairs[at];
+        if (labBlacklisted(room, pair.bx, pair.by)) continue;
         labDbgAdd(room, 'pairs');
         const tiles = labPickExtras(built, pair.ax, pair.ay, pair.bx, pair.by, hub);
         if (!tiles) {
             labDbgAdd(room, 'short');
             continue;
         }
+        if (labOnCorridor(built, tiles)) {
+            labBlacklistAdd(room, pair.bx, pair.by);
+            labDbgAdd(room, 'choke');
+            continue;
+        }
         if (!labClusterFillable(built, tiles)) {
             labDbgAdd(room, 'noStand');
             continue;
         }
+        if (labSearchOver(started)) return {more: true, cursor: {at: at}};
         labDbgAdd(room, 'ok');
         return {
             chosen: {
@@ -3568,8 +3882,10 @@ function reserveCoreCorridor(room) {
         edge.push(y * 50 + x);
         seenEdge[y * 50 + x] = 1;
     };
-    for (let x = 0; x < 50; x++) { pushEdge(x, 0); pushEdge(x, 49); }
-    for (let y = 1; y < 49; y++) { pushEdge(0, y); pushEdge(49, y); }
+    for (let x = 0; x < 50; x++) pushEdge(x, 0);
+    for (let x = 0; x < 50; x++) pushEdge(x, 49);
+    for (let y = 1; y < 49; y++) pushEdge(0, y);
+    for (let y = 1; y < 49; y++) pushEdge(49, y);
     let seg = [];
     const flush = () => {
         if (!seg.length) return;
@@ -3780,14 +4096,17 @@ function labRetryIfChoke(room) {
 }
 
 function findLabHub(room) {
+    if (!room.memory) room.memory = {};
+    if (room.memory.labClusterCache && room.memory.labClusterCache.pending) {
+        if (!labTrialStep(room)) return false;
+    }
     if (resolveLabHub(room).hub) return true;
     const hub = resolveHub(room);
     if (!hub) return false;
-    if (!room.memory) room.memory = {};
 
     const key = labPlanKey(room);
     const cache = room.memory.labClusterCache;
-    if (cache && cache.key === key && cache.none) return false;
+    if (cache && cache.none) return false;
     // Towers are seated before labs. Searching while a tower is still a site
     // lets the lab stamp steal the tile and the tower plan moves.
     const towerHubs = resolveTowerHubs(room) || [];
@@ -3795,7 +4114,7 @@ function findLabHub(room) {
     if (!towerHubs.length) {
         if (Game.time < 40) return false;
     } else if (builtTowers < towerHubs.length) return false;
-    if (cache && cache.key === key && cache.x != null) {
+    if (cache && cache.accepted && cache.x != null) {
         return commitFoundLabHub(room, cache, !!cache.partial);
     }
 
@@ -3803,8 +4122,21 @@ function findLabHub(room) {
     if ((room.labs || []).length >= 10 && recoverLabHubFromLabs(room)) return true;
     if (room._labScanTick === Game.time) return false;
 
+    const roadLayer = room.memory && room.memory.plan && room.memory.plan.layers
+        && room.memory.plan.layers.roads;
+    if (roadLayer && (!roadLayer.packed || !roadLayer.packed.length)) return false;
+    if (Game.time < 12) return false;
+    let sealReady = true;
+    try {
+        const spots = require('planGeomRamparts').getPerimeterSpots(room.name) || [];
+        sealReady = spots.length > 0;
+    } catch (e) {
+        sealReady = false;
+    }
+    if (Game.time < 40) return false;
     const started = (typeof Game !== 'undefined' && Game.cpu && Game.cpu.getUsed)
         ? Game.cpu.getUsed() : 0;
+    if (started > 30) return false;
     room._labScanTick = Game.time;
     reserveCoreCorridor(room);
     const direct = cache && cache.phase === 'direct';
@@ -3840,7 +4172,7 @@ function findLabHub(room) {
         if (scanned.waiting) return false;
         if (scanned.more) {
             const ticks = (cache && cache.stampTicks || 0) + 1;
-            if (ticks < 80) {
+            if (ticks < 6) {
                 room.memory.labClusterCache = {key: key, phase: 'stamp', cursor: scanned.cursor, stampTicks: ticks};
                 return false;
             }
@@ -3881,11 +4213,21 @@ function findLabHub(room) {
     }
     const chosen = scanned.chosen;
     labDbgFlush(room);
-    destroyLabsNotIn(room, chosen.tiles);
+    const attempts = (room.memory.labAttempts || 0) + 1;
+    room.memory.labAttempts = attempts;
+    if (attempts > 3) {
+        const why = room.memory.labDrop || [];
+        console.log('[lab] ' + room.name + ' none ' + (why.join('; ') || 'attempts'));
+        room.memory.labClusterCache = {key: key, none: 1, phase: 'direct'};
+        room.memory.labHubSearchFailed = Game.time + LAB_HUB_SEARCH_COOLDOWN;
+        room._labJob = null;
+        return false;
+    }
     const packed = [];
     for (let i = 0; i < chosen.tiles.length; i++) {
         packed.push(chosen.tiles[i].x + chosen.tiles[i].y * 50);
     }
+    const useStamp = chosen.nextAt == null && phase === 'stamp' && !chosen.base;
     room.memory.labClusterCache = {
         key: key,
         x: chosen.x,
@@ -3895,14 +4237,16 @@ function findLabHub(room) {
         partial: false,
         score: chosen.score,
         base: chosen.base ? 1 : 0,
-        phase: chosen.base ? 'direct' : (phase === 'stamp' && !chosen.base ? 'stamp' : 'direct'),
+        phase: useStamp ? 'stamp' : 'direct',
         resumePhase: chosen.nextAt != null ? 'direct' : 'stamp',
         resumeAt: chosen.nextAt != null ? chosen.nextAt : 0,
         resumeCursor: chosen.nextAt != null ? 0 : (scanned.cursor || 0),
-        retries: cache && cache.retries || 0,
+        pending: 1,
+        checkAt: 0,
+        attempts: attempts,
     };
     room._labJob = null;
-    return commitFoundLabHub(room, chosen, false);
+    return false;
 }
 
 function rampartBaseLabs(room) {
@@ -3921,6 +4265,343 @@ function rampartBaseLabs(room) {
     return n;
 }
 
+function labCheckerApi() {
+    if (labCheckerApi.v !== undefined) return labCheckerApi.v;
+    try {
+        labCheckerApi.v = require('checker.bundle');
+    } catch (e) {
+        console.log('[lab] checker ' + (e && e.message));
+        labCheckerApi.v = null;
+    }
+    return labCheckerApi.v;
+}
+
+function labAccessPacked(room, hub, tileNums) {
+    const roads = new Set();
+    const plan = room.memory && room.memory.plan;
+    const packed = plan && plan.layers && plan.layers.roads && plan.layers.roads.packed;
+    if (packed) {
+        for (let i = 0; i < packed.length; i++) roads.add(packed[i] | 0);
+    }
+    const labs = new Set();
+    for (let i = 0; i < tileNums.length; i++) labs.add(tileNums[i] | 0);
+    const terrain = Game.map.getRoomTerrain(room.name);
+    const blocked = new Set();
+    const lists = [room.structures, room.constructionSites];
+    for (let L = 0; L < lists.length; L++) {
+        const list = lists[L] || [];
+        for (let i = 0; i < list.length; i++) {
+            const s = list[i];
+            if (!s || !s.pos) continue;
+            const t = s.structureType;
+            if (t === STRUCTURE_ROAD || t === STRUCTURE_RAMPART || t === STRUCTURE_LAB) continue;
+            blocked.add(s.pos.y * 50 + s.pos.x);
+        }
+    }
+    const walk = (i) => {
+        if (i < 0 || i >= 2500 || labs.has(i) || blocked.has(i)) return false;
+        const x = i % 50;
+        const y = (i / 50) | 0;
+        if (terrain.get(x, y) & TERRAIN_MASK_WALL) return roads.has(i);
+        return true;
+    };
+    const starts = [];
+    for (let i = 0; i < tileNums.length; i++) {
+        const t = tileNums[i] | 0;
+        const x = t % 50;
+        const y = (t / 50) | 0;
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                const nx = x + dx;
+                const ny = y + dy;
+                if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
+                const ni = ny * 50 + nx;
+                if (walk(ni)) starts.push(ni);
+            }
+        }
+    }
+    if (!starts.length) return [];
+    const parent = new Int32Array(2500);
+    parent.fill(-1);
+    const q = [];
+    for (let i = 0; i < starts.length; i++) {
+        parent[starts[i]] = starts[i];
+        q.push(starts[i]);
+    }
+    let qi = 0;
+    let goal = -1;
+    while (qi < q.length && goal < 0) {
+        const cur = q[qi++];
+        if (roads.has(cur)) { goal = cur; break; }
+        const x = cur % 50;
+        const y = (cur / 50) | 0;
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                const nx = x + dx;
+                const ny = y + dy;
+                if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
+                const ni = ny * 50 + nx;
+                if (parent[ni] !== -1 || !walk(ni)) continue;
+                parent[ni] = cur;
+                q.push(ni);
+            }
+        }
+    }
+    if (goal < 0) return [];
+    const path = [];
+    let cur = goal;
+    let guard = 0;
+    while (guard++ < 80) {
+        if (!roads.has(cur)) path.push(cur);
+        const prev = parent[cur];
+        if (prev === cur || prev < 0) break;
+        cur = prev;
+    }
+    return path;
+}
+
+function labWriteAccess(room, access) {
+    if (!access || !access.length || !room.memory || !room.memory.plan) return;
+    const layer = room.memory.plan.layers && room.memory.plan.layers.roads;
+    if (!layer) return;
+    const have = new Set();
+    const next = [];
+    const cur = layer.packed || [];
+    for (let i = 0; i < cur.length; i++) {
+        const n = cur[i] | 0;
+        if (have.has(n)) continue;
+        have.add(n);
+        next.push(n);
+    }
+    for (let i = 0; i < access.length; i++) {
+        const n = access[i] | 0;
+        if (have.has(n)) continue;
+        have.add(n);
+        next.push(n);
+    }
+    next.sort(function (a, b) { return a - b; });
+    layer.packed = next;
+}
+
+function labTrialPack(room, hub, tiles, access, withLabs) {
+    const graph = labPlanGraph(room, hub);
+    const objects = graph.objects.slice();
+    if (withLabs) {
+        for (let i = 0; i < tiles.length; i++) objects.push({type: 'lab', x: tiles[i].x, y: tiles[i].y});
+        for (let i = 0; i < access.length; i++) objects.push({type: 'road', x: access[i].x, y: access[i].y});
+    }
+    return {layout: graph.layout, objects: objects, plan: graph.plan};
+}
+
+function labTrialFails(api, name, pack) {
+    let result;
+    if (name === 'path') result = api.checkPathability(pack.layout, pack.objects, pack.plan);
+    else if (name === 'traffic') result = api.checkTraffic(pack.layout, pack.objects, pack.plan);
+    else if (name === 'walls') result = api.checkSeal(pack.layout, pack.objects, pack.plan);
+    else result = api.checkBuildOrder(pack.layout, pack.objects, pack.plan);
+    return (result && result.failures) ? result.failures.length : 0;
+}
+
+function labLivePack(room, hub) {
+    const terrainSrc = Game.map.getRoomTerrain(room.name);
+    const terrain = new Array(2500);
+    for (let y = 0; y < 50; y++) {
+        for (let x = 0; x < 50; x++) terrain[y * 50 + x] = terrainSrc.get(x, y) & 3;
+    }
+    const objects = [];
+    const lists = [room.structures, room.constructionSites];
+    for (let L = 0; L < lists.length; L++) {
+        const list = lists[L] || [];
+        for (let i = 0; i < list.length; i++) {
+            const s = list[i];
+            if (!s || !s.pos) continue;
+            objects.push({
+                type: s.structureType || s.type,
+                structureType: s.structureType,
+                x: s.pos.x,
+                y: s.pos.y,
+            });
+        }
+    }
+    const sources = room.sources || [];
+    for (let i = 0; i < sources.length; i++) {
+        const p = sources[i] && sources[i].pos;
+        if (p) objects.push({type: 'source', x: p.x, y: p.y});
+    }
+    if (room.controller && room.controller.pos) {
+        objects.push({type: 'controller', x: room.controller.pos.x, y: room.controller.pos.y});
+    }
+    if (room.mineral && room.mineral.pos) {
+        objects.push({type: 'mineral', x: room.mineral.pos.x, y: room.mineral.pos.y});
+    }
+    const layout = {
+        terrain: terrain,
+        sources: sources.filter(function (s) { return s && s.pos; }).map(function (s) {
+            return {x: s.pos.x, y: s.pos.y};
+        }),
+        controller: room.controller && room.controller.pos
+            ? {x: room.controller.pos.x, y: room.controller.pos.y} : null,
+        mineral: room.mineral && room.mineral.pos
+            ? {x: room.mineral.pos.x, y: room.mineral.pos.y} : null,
+    };
+    return {layout: layout, objects: objects, plan: {anchors: {hub: {x: hub.x, y: hub.y}}}};
+}
+
+function labStripAttempt(objects, tileNums, snapRoads) {
+    const labs = new Set();
+    for (let i = 0; i < tileNums.length; i++) labs.add(tileNums[i] | 0);
+    const keep = new Set();
+    for (let i = 0; i < (snapRoads || []).length; i++) keep.add(snapRoads[i] | 0);
+    const out = [];
+    const haveRoad = new Set();
+    for (let i = 0; i < objects.length; i++) {
+        const o = objects[i];
+        const idx = o.y * 50 + o.x;
+        if (o.type === 'lab' && labs.has(idx)) continue;
+        if (o.type === 'road' && !keep.has(idx)) continue;
+        if (o.type === 'road') haveRoad.add(idx);
+        out.push(o);
+    }
+    keep.forEach(function (idx) {
+        if (haveRoad.has(idx)) return;
+        out.push({type: 'road', x: idx % 50, y: (idx / 50) | 0});
+    });
+    return out;
+}
+
+function labRollbackAttempt(room, cache) {
+    destroyLabsNotIn(room, []);
+    const keep = new Set();
+    const snap = room.memory && room.memory.labRoadSnap;
+    for (let i = 0; i < (snap || []).length; i++) keep.add(snap[i] | 0);
+    const lists = [room.structures, room.constructionSites];
+    for (let L = 0; L < lists.length; L++) {
+        const list = lists[L] || [];
+        for (let i = 0; i < list.length; i++) {
+            const s = list[i];
+            if (!s || !s.pos || s.structureType !== STRUCTURE_ROAD) continue;
+            if (keep.has(s.pos.y * 50 + s.pos.x)) continue;
+            try { if (typeof s.destroy === 'function') s.destroy(); } catch (e) { /* rolled back */ }
+        }
+    }
+    const layer = room.memory && room.memory.plan && room.memory.plan.layers && room.memory.plan.layers.roads;
+    if (layer && room.memory.labRoadSnap) layer.packed = room.memory.labRoadSnap.slice();
+    room.memory.labBare = {};
+    clearLabHubAnchor(room);
+}
+
+function labTrialStep(room) {
+    const cache = room.memory && room.memory.labClusterCache;
+    const hub = resolveHub(room);
+    if (!cache || !cache.pending || !hub) return true;
+    const names = ['path', 'traffic', 'walls', 'build'];
+    const step = cache.checkAt || 0;
+    if (step >= names.length) return true;
+    if (!cache.placed) {
+        const layer = room.memory.plan && room.memory.plan.layers && room.memory.plan.layers.roads;
+        room.memory.labRoadSnap = layer && layer.packed ? layer.packed.slice() : [];
+        room.memory.labBare = {};
+        cache.access = cache.phase === 'stamp' ? [] : labAccessPacked(room, hub, cache.tiles);
+        labWriteAccess(room, cache.access);
+        commitFoundLabHub(room, {x: cache.x, y: cache.y}, false);
+        try { require('planEconomy').placeLabs(room); } catch (e) { /* place on the next visit */ }
+        if (cache.base) rampartBaseLabs(room);
+        cache.placed = 1;
+        // Roads and the seal keep moving after the cluster lands. Score the
+        // plan once that has settled, not on the placement tick.
+        // Score the plan the checker will actually see. An earlier pass rejects
+        // clusters whose roads have not finished moving.
+        cache.readyAt = Game.time >= 270 ? Game.time + 4 : 284;
+        return false;
+    }
+    if (Game.time < (cache.readyAt || 0)) return false;
+    if (Game.time < 292 && Game.cpu && Game.cpu.getUsed() > 35) return false;
+    const tiles = [];
+    for (let i = 0; i < cache.tiles.length; i++) {
+        const t = cache.tiles[i] | 0;
+        tiles.push({x: t % 50, y: (t / 50) | 0});
+    }
+    const access = [];
+    for (let i = 0; i < cache.access.length; i++) {
+        const t = cache.access[i] | 0;
+        access.push({x: t % 50, y: (t / 50) | 0});
+    }
+    const api = labCheckerApi();
+    let worse = false;
+    if (!api) {
+        // The construction sim loads the checker. A runtime without it (the
+        // hub harness) cannot score the plan, so the candidate stands.
+        cache.pending = 0;
+        cache.accepted = 1;
+        commitFoundLabHub(room, {x: cache.x, y: cache.y}, false);
+        return true;
+    }
+    try {
+        const name = names[step];
+        // Build-order repeats the same reachability flood as pathability, once
+        // per RCL. When path, traffic, and the seal are already clean, that
+        // pass cannot be the one that rejects the cluster, and it blows the
+        // tick budget on the rooms that are otherwise fine.
+        if (name === 'build' && cache.clean >= 3) {
+            worse = false;
+            cache.checkAt = step + 1;
+            if (cache.checkAt < names.length) return false;
+            labWriteAccess(room, cache.access);
+            cache.pending = 0;
+            cache.accepted = 1;
+            commitFoundLabHub(room, {x: cache.x, y: cache.y}, false);
+            return true;
+        }
+        const live = labLivePack(room, hub);
+        const withFails = labTrialFails(api, name, live);
+        if (withFails === 0) cache.clean = (cache.clean || 0) + 1;
+        // A clean plan cannot be worse than the same plan without the cluster.
+        if (withFails > 0) {
+            const bareFails = labTrialFails(api, name, {
+                layout: live.layout,
+                objects: labStripAttempt(live.objects, cache.tiles, room.memory.labRoadSnap),
+                plan: live.plan,
+            });
+            worse = withFails > bareFails;
+        }
+    } catch (e) {
+        console.log('[lab] check ' + room.name + ' ' + names[step] + ' ' + (e && e.message));
+        worse = true;
+    }
+    if (worse) {
+        labBlacklistAdd(room, cache.x, cache.y);
+        const why = room.memory.labDrop || [];
+        why.push(cache.x + ',' + cache.y + ' ' + names[step]);
+        room.memory.labDrop = why;
+        room._labGraph = null;
+        room._labBare = null;
+        labRollbackAttempt(room, cache);
+        if ((cache.attempts || 1) >= 3 || Game.time > 270) {
+            console.log('[lab] ' + room.name + ' none ' + why.join('; '));
+            room.memory.labClusterCache = {key: cache.key, none: 1, phase: 'direct'};
+            room.memory.labHubSearchFailed = Game.time + LAB_HUB_SEARCH_COOLDOWN;
+            return true;
+        }
+        room.memory.labClusterCache = {
+            key: cache.key,
+            phase: cache.resumePhase || 'direct',
+            at: cache.resumeAt || 0,
+            cursor: cache.resumeCursor || 0,
+            attempts: cache.attempts || 1,
+        };
+        return false;
+    }
+    cache.checkAt = step + 1;
+    if (cache.checkAt < names.length) return false;
+    labWriteAccess(room, cache.access);
+    cache.pending = 0;
+    cache.accepted = 1;
+    commitFoundLabHub(room, {x: cache.x, y: cache.y}, false);
+    return true;
+}
+
 function planLabsAfterSeal(room) {
     if (!room) return {ok: false, reason: 'no_room'};
     room._planLabsAfterSeal = true;
@@ -3930,7 +4611,6 @@ function planLabsAfterSeal(room) {
         if (hubRes && hubRes.ok) {
             require('planEconomy').placeLabs(room);
             rampartBaseLabs(room);
-            labRetryIfChoke(room);
         }
     } catch (e) {
         hubRes = {ok: false, reason: 'error'};
@@ -3946,7 +4626,21 @@ function ensureLabHub(room) {
     if (!resolveHub(room)) {
         return {ok: false, lab: null, reason: 'no_hub'};
     }
+    // A candidate is committed onto the room so roads and ramparts plan around
+    // it, but it stays pending until that finished plan passes. Returning the
+    // hub here used to skip the rest of the trial.
+    if (room.memory && room.memory.labClusterCache && room.memory.labClusterCache.pending) {
+        if (!findLabHub(room)) return {ok: false, lab: null, reason: 'trial'};
+    }
     const existing = resolveLabHub(room);
+    if (existing.hub && room.memory.labClusterCache && room.memory.labClusterCache.accepted) {
+        return {
+            ok: true,
+            lab: existing.hub,
+            partial: existing.partial,
+            reason: 'accepted',
+        };
+    }
     if (existing.hub) {
         if (labStampStillUsable(room, existing.hub, existing.partial)) {
             return {

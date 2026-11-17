@@ -510,6 +510,8 @@ function resolveLabHubXY(room) {
  */
 function getLabRingRoadTiles(room) {
     const tiles = new Set();
+    const cache = room.memory && room.memory.labClusterCache;
+    if (cache && cache.phase && cache.phase !== 'stamp') return tiles;
     const hub = resolveLabHubXY(room);
     if (!hub || !labRoadTemplate) return tiles;
     const terrain = Game.map.getRoomTerrain(room.name);
@@ -747,11 +749,17 @@ function getRoadTargets(room) {
     }
 
     if (!spineOnly) {
-        const lab = getLabHub(room);
-        if (lab && lab.hub) {
-            add(new RoomPosition(lab.hub.x, lab.hub.y, room.name));
-        } else if (room.memory.labHub) {
-            add(new RoomPosition(room.memory.labHub.x, room.memory.labHub.y, room.name));
+        const cache = room.memory && room.memory.labClusterCache;
+        // A stored cluster brings its own access road. A second path to the
+        // lab hub redraws the haul network around the labs.
+        const beside = !!(cache && cache.tiles && cache.tiles.length);
+        if (!beside) {
+            const lab = getLabHub(room);
+            if (lab && lab.hub) {
+                add(new RoomPosition(lab.hub.x, lab.hub.y, room.name));
+            } else if (room.memory.labHub) {
+                add(new RoomPosition(room.memory.labHub.x, room.memory.labHub.y, room.name));
+            }
         }
     }
 
