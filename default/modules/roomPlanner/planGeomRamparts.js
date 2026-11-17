@@ -616,6 +616,43 @@ function labSeedKeySet(room) {
     return keys;
 }
 
+/**
+ * Labs past the hub cut are still outside the seal. A one-tile rampart ring
+ * around that cluster closes them without growing the room-wide min-cut.
+ */
+function sealLabsOutsideCut(room, spots, interior, terrain) {
+    const out = spots || [];
+    const labs = labSeedKeySet(room);
+    if (!labs.size) return out;
+    let outside = false;
+    labs.forEach(function (key) {
+        if (!interior || !interior.has(key)) outside = true;
+    });
+    if (!outside) return out;
+    const seen = new Set();
+    for (let i = 0; i < out.length; i++) seen.add(xyKey(out[i].x, out[i].y));
+    labs.forEach(function (key) {
+        const comma = key.indexOf(',');
+        const x = Number(key.slice(0, comma));
+        const y = Number(key.slice(comma + 1));
+        if (interior) interior.add(key);
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                const nx = x + dx;
+                const ny = y + dy;
+                const nk = xyKey(nx, ny);
+                if (labs.has(nk) || seen.has(nk)) continue;
+                if (nx < 2 || nx > 47 || ny < 2 || ny > 47) continue;
+                if (isTerrainWall(terrain, nx, ny)) continue;
+                seen.add(nk);
+                out.push({x: nx, y: ny});
+            }
+        }
+    });
+    return out;
+}
+
 function filterValidSeeds(room, seeds, flood) {
     // A lab cluster past the hub cheby cap is still part of the base. Dropping
     // it here leaves the labs outside the seal (E4N8).
@@ -1107,6 +1144,7 @@ function computeFloodfillPerimeter(room, layout) {
         algorithm = fb.algorithm;
     }
 
+    spots = sealLabsOutsideCut(room, spots, interior, terrain);
     const walkway = computeWalkwayTiles(interior, spots, terrain);
     return {
         spots,

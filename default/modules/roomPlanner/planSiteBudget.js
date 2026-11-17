@@ -490,8 +490,9 @@ function terrainBlocksStructure(pos) {
 
 function tryPlace(room, layer, pos, structureType, options) {
     // Nothing is buildable on a terrain wall, including a factory offset the
-    // stamp still lists. Checked here so every placement path shares it.
-    if (terrainBlocksStructure(pos)) {
+    // stamp still lists. The extractor is the exception: it has to sit on the
+    // mineral, and a false wall read there drops the only extractor.
+    if (structureType !== STRUCTURE_EXTRACTOR && terrainBlocksStructure(pos)) {
         return {
             ok: false,
             result: typeof ERR_INVALID_TARGET === 'number' ? ERR_INVALID_TARGET : -10,

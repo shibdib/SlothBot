@@ -892,6 +892,33 @@ function paintOwnedRoad(room, x, y, network, connector, layout, matrix, avoid) {
  * A one-tile road is a choke: the filler or a hauler standing on it blocks
  * the source. Where terrain allows, pave one perpendicular neighbor too.
  */
+function clearExtensionForRoad(room, x, y) {
+    const pos = new RoomPosition(x, y, room.name);
+    const structs = (pos.lookFor && pos.lookFor(LOOK_STRUCTURES)) || [];
+    for (let i = 0; i < structs.length; i++) {
+        const type = structs[i].structureType;
+        if (type === STRUCTURE_ROAD || type === STRUCTURE_RAMPART) continue;
+        if (type !== STRUCTURE_EXTENSION) return false;
+        try {
+            if (structs[i].destroy() !== OK) return false;
+        } catch (e) {
+            return false;
+        }
+    }
+    const sites = (pos.lookFor && pos.lookFor(LOOK_CONSTRUCTION_SITES)) || [];
+    for (let i = 0; i < sites.length; i++) {
+        const type = sites[i].structureType;
+        if (type === STRUCTURE_ROAD || type === STRUCTURE_RAMPART) continue;
+        if (type !== STRUCTURE_EXTENSION) return false;
+        try {
+            if (sites[i].remove() !== OK) return false;
+        } catch (e) {
+            return false;
+        }
+    }
+    return true;
+}
+
 function widenRoadStep(room, x, y, px, py, network, connector, layout, matrix, avoid) {
     let dx = 0;
     let dy = 0;
@@ -904,6 +931,19 @@ function widenRoadStep(room, x, y, px, py, network, connector, layout, matrix, a
         if (paintOwnedRoad(room, x + perps[i][0], y + perps[i][1], network, connector, layout, matrix, avoid)) {
             return;
         }
+    }
+    // Both open sides were planned extensions. One of them has to be the
+    // passing lane or the controller road stays a single-tile choke.
+    const terrain = Game.map.getRoomTerrain(room.name);
+    for (let i = 0; i < perps.length; i++) {
+        const sx = x + perps[i][0];
+        const sy = y + perps[i][1];
+        if (sx < 1 || sx > 48 || sy < 1 || sy > 48) continue;
+        if (terrain.get(sx, sy) === TERRAIN_MASK_WALL) continue;
+        const key = getPosKey({x: sx, y: sy});
+        if (!clearExtensionForRoad(room, sx, sy)) continue;
+        avoid.delete(key);
+        if (paintOwnedRoad(room, sx, sy, network, connector, layout, matrix, avoid)) return;
     }
 }
 

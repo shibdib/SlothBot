@@ -117,6 +117,12 @@ function roomAccessSpec(room) {
  * upgrade spot, and exit that open terrain could already reach. Cached per tick.
  * @returns {Set<string>}
  */
+function reservedFromMemory(room, cacheKey) {
+    const mem = room.memory && room.memory.accessReserve;
+    if (!mem || mem.key !== cacheKey || !mem.tiles) return null;
+    return new Set(mem.tiles);
+}
+
 function reservedAccessKeys(room) {
     if (!room) return new Set();
     const empty = new Set();
@@ -126,9 +132,14 @@ function reservedAccessKeys(room) {
     if (!hub || !room.name) return empty;
     const mode = room.memory && room.memory.plan && room.memory.plan.mode;
     const cacheKey = hub.x + ',' + hub.y + ':' + (mode || '');
-    if (room._reservedAccessTick === Game.time && room._reservedAccessHub === cacheKey
-        && room._reservedAccessKeys) {
+    if (room._reservedAccessHub === cacheKey && room._reservedAccessKeys) {
         return room._reservedAccessKeys;
+    }
+    const stored = reservedFromMemory(room, cacheKey);
+    if (stored) {
+        room._reservedAccessKeys = stored;
+        room._reservedAccessHub = cacheKey;
+        return stored;
     }
     let terrain = null;
     try {
@@ -138,16 +149,18 @@ function reservedAccessKeys(room) {
     }
     if (!terrain) {
         room._reservedAccessKeys = empty;
-        room._reservedAccessTick = Game.time;
+        room._reservedAccessHub = cacheKey;
         return empty;
     }
     const spec = roomAccessSpec(room);
     const template = stampForRoom(room);
     const plan = planAccess.cachedAccess(terrain, hub, template, spec);
     const reserved = (plan && plan.reserved) || empty;
+    const tiles = [];
+    reserved.forEach(function (key) { tiles.push(key); });
+    if (room.memory) room.memory.accessReserve = {key: cacheKey, tiles: tiles};
     room._reservedAccessKeys = reserved;
     room._reservedAccessHub = cacheKey;
-    room._reservedAccessTick = Game.time;
     return reserved;
 }
 
@@ -446,8 +459,23 @@ function fastfillPlannedExtension(room, x, y) {
     return keys.has(key);
 }
 
+function tileIsMineralSourceOrController(room, pos) {
+    if (!room || !pos) return false;
+    if (room.mineral && room.mineral.pos && room.mineral.pos.x === pos.x && room.mineral.pos.y === pos.y) return true;
+    if (room.controller && room.controller.pos && room.controller.pos.x === pos.x && room.controller.pos.y === pos.y) return true;
+    const sources = room.sources || [];
+    for (let i = 0; i < sources.length; i++) {
+        const s = sources[i] && (sources[i].pos || sources[i]);
+        if (s && s.x === pos.x && s.y === pos.y) return true;
+    }
+    return false;
+}
+
 function classifyExtensionTile(room, pos, excluded, options) {
     if (pos.checkForWall()) return 'wall';
+    // The extractor has to sit on the mineral. A fill tile here is why several
+    // rooms report extractor 0/1.
+    if (tileIsMineralSourceOrController(room, pos)) return 'anchor';
     // The fastfill extension list is the plan. A reserved walk must go around
     // it, not veto the tiles the stamp is supposed to build.
     if (reservedAccessKeys(room).has(tileKey(pos.x, pos.y))
@@ -626,6 +654,12 @@ function computeDynamicSpecialSlotTiles(room) {
     const candidates = [];
     const seen = new Set(excluded);
     seen.add(`${hub.x},${hub.y}`);
+    let terrain = null;
+    try {
+        terrain = Game.map.getRoomTerrain(room.name);
+    } catch (e) {
+        terrain = null;
+    }
 
     for (let r = 1; r <= 8 && candidates.length < 12; r++) {
         for (let dx = -r; dx <= r; dx++) {
@@ -636,6 +670,9 @@ function computeDynamicSpecialSlotTiles(room) {
                 const key = `${x},${y}`;
                 if (seen.has(key)) continue;
                 seen.add(key);
+                // Factory is the first ring tile. A wall here is the W3N5/W4N1
+                // site; do not offer it even if a later filter is skipped.
+                if (terrain && (terrain.get(x, y) & 1) !== 0) continue;
                 if (!isUsableSpecialTile(room, x, y, hub, excluded)) continue;
                 candidates.push({x, y, range: r});
             }
