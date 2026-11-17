@@ -491,21 +491,24 @@ function collectProtectSeeds(room, layout) {
 
     if (roomLayoutMode(room) === 'fastfill') {
         const footprint = fastfillProtectSeeds(hub.x, hub.y);
-        let footprintReach = 0;
         for (let i = 0; i < footprint.length; i++) {
             addSeed(seeds, seen, footprint[i].x, footprint[i].y);
-            footprintReach = Math.max(footprintReach, chebyDistance(footprint[i].x, footprint[i].y, hub.x, hub.y));
         }
-        // Backfill extensions outside the footprint were pulling the min-cut
-        // across the room (E8N1 254 ramparts, E12S5 191).
+        // Only the fastfill template extensions. Backfill tiles inside the
+        // same chebyshev still pulled the seal out (E8N1, E12S5).
         try {
+            const planned = require('planTemplates').fastfillExtensionTiles(hub.x, hub.y) || [];
+            const allowed = new Set();
+            for (let i = 0; i < planned.length; i++) {
+                allowed.add(planned[i].x + ',' + planned[i].y);
+            }
             const packed = require('planDoc').getLayerPacked(room, 'extensions');
             if (packed && packed.length) {
                 for (let i = 0; i < packed.length; i++) {
                     const n = packed[i];
                     const x = n % 50;
                     const y = Math.floor(n / 50);
-                    if (chebyDistance(x, y, hub.x, hub.y) > footprintReach) continue;
+                    if (!allowed.has(x + ',' + y)) continue;
                     addSeed(seeds, seen, x, y);
                 }
             }

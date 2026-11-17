@@ -809,6 +809,37 @@ function runRoomPhases(room, lastRun, ctx, report) {
 /**
  * Main entry — behavioral parity with planBuild.buildRoom, structured.
  */
+function emptyProfile() {
+    return {search: 0, ops: 0, flood: 0, minCut: 0};
+}
+
+function addProfile(into, tick) {
+    into.search += tick.search || 0;
+    into.ops += tick.ops || 0;
+    into.flood += tick.flood || 0;
+    into.minCut += tick.minCut || 0;
+}
+
+function publishProfile(report) {
+    const tick = global._plannerStats || emptyProfile();
+    if (!global._plannerStatsByRoom) global._plannerStatsByRoom = {};
+    const name = report.room || '_shared';
+    const bucket = global._plannerStatsByRoom[name] || emptyProfile();
+    addProfile(bucket, tick);
+    global._plannerStatsByRoom[name] = bucket;
+    global._plannerStats = emptyProfile();
+    const shown = report.room ? bucket : Object.keys(global._plannerStatsByRoom).reduce((sum, key) => {
+        addProfile(sum, global._plannerStatsByRoom[key]);
+        return sum;
+    }, emptyProfile());
+    report.profile = {
+        search: shown.search,
+        ops: shown.ops,
+        flood: shown.flood,
+        minCut: shown.minCut,
+    };
+}
+
 function buildRoom() {
     beginPlannerCpu();
     const cpuStart = typeof Game !== 'undefined' && Game.cpu && Game.cpu.getUsed
@@ -825,7 +856,8 @@ function buildRoom() {
     };
     // Mutated by planAccess floods and planGeomRoads PathFinder.search.
     // phases[].cpu is already the per-phase Game.cpu delta.
-    global._plannerStats = {search: 0, ops: 0, flood: 0, minCut: 0};
+    global._plannerStats = emptyProfile();
+    if (!global._plannerStatsByRoom) global._plannerStatsByRoom = {};
     report.profile = global._plannerStats;
     lastTickReport = report;
 
@@ -855,6 +887,7 @@ function buildRoom() {
         // Keep GLOBAL_ROADS / GLOBAL_PERIMETER alive while a new room bootstraps.
         runGlobalPhases(report);
         report.cpu = Math.round((Game.cpu.getUsed() - cpuStart) * 1000) / 1000;
+        publishProfile(report);
         return report;
     }
 
@@ -879,6 +912,7 @@ function buildRoom() {
         noteRecentRoomTurn(room.name, QUEUE.SPAWN_SITE, report.v2, false);
         runGlobalPhases(report);
         report.cpu = Math.round((Game.cpu.getUsed() - cpuStart) * 1000) / 1000;
+        publishProfile(report);
         return report;
     }
 
@@ -889,6 +923,7 @@ function buildRoom() {
         report.skipped = true;
         report.skipReason = 'throttle';
         report.cpu = Math.round((Game.cpu.getUsed() - cpuStart) * 1000) / 1000;
+        publishProfile(report);
         return report;
     }
 
@@ -936,6 +971,7 @@ function buildRoom() {
             report.skipReason = 'no_room';
             runGlobalPhases(report);
             report.cpu = Math.round((Game.cpu.getUsed() - cpuStart) * 1000) / 1000;
+            publishProfile(report);
             return report;
         }
         room = picked.room;
@@ -989,6 +1025,7 @@ function buildRoom() {
     // Soak aid: recent room-turns (RR coverage across empire).
     noteRecentRoomTurn(room.name, queue, report.v2, forced);
     report.cpu = Math.round((Game.cpu.getUsed() - cpuStart) * 1000) / 1000;
+    publishProfile(report);
     // Top phase costs for console triage (heap only — not written to Memory).
     if (report.phases && report.phases.length) {
         report.topPhases = report.phases

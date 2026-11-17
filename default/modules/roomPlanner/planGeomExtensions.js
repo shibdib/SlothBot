@@ -878,8 +878,98 @@ function topUpExtensionTiles(room, tiles) {
     const hub = resolveHubXY(room);
     if (!hub) return have;
     const parity = roomLayoutMode(room) === 'dynamic';
-    const extras = walkableFillTiles(room, hub, buildLayoutExcluded(room), parity);
+    let extras = walkableFillTiles(room, hub, buildLayoutExcluded(room), parity);
+    if (roomLayoutMode(room) === 'fastfill') extras = fastfillExtrasThatKeepAccess(room, hub, have, extras);
     return planAccess.takeTiles(have, extras, null, DYNAMIC_EXTENSION_TARGET);
+}
+
+/** Backfill must not be the tile that disconnects an exit, source, or the controller. */
+function fastfillExtrasThatKeepAccess(room, hub, have, extras) {
+    const terrain = Game.map.getRoomTerrain(room.name);
+    const open = (x, y) => {
+        if (x < 0 || y < 0 || x > 49 || y > 49) return false;
+        return terrain.get(x, y) !== TERRAIN_MASK_WALL;
+    };
+    const groups = [];
+    const edge = (id, tiles) => {
+        const live = [];
+        for (let i = 0; i < tiles.length; i++) if (open(tiles[i].x, tiles[i].y)) live.push(tiles[i]);
+        if (live.length) groups.push({id, tiles: live});
+    };
+    const north = [], south = [], west = [], east = [];
+    for (let i = 0; i < 50; i++) {
+        north.push({x: i, y: 0});
+        south.push({x: i, y: 49});
+        west.push({x: 0, y: i});
+        east.push({x: 49, y: i});
+    }
+    edge('N', north); edge('S', south); edge('W', west); edge('E', east);
+    const sources = room.sources || [];
+    for (let i = 0; i < sources.length; i++) {
+        const s = sources[i] && (sources[i].pos || sources[i]);
+        if (s) groups.push({id: 'src' + i, tiles: [{x: s.x, y: s.y}]});
+    }
+    if (room.controller && room.controller.pos) {
+        const c = room.controller.pos;
+        groups.push({id: 'ctrl', tiles: [{x: c.x, y: c.y}]});
+    }
+    const baseBlocked = new Set();
+    for (let i = 0; i < have.length; i++) baseBlocked.add(have[i].x + ',' + have[i].y);
+    const reach = (blocked) => {
+        const seen = new Set();
+        const q = [hub.x, hub.y];
+        let qi = 0;
+        seen.add(hub.x + ',' + hub.y);
+        while (qi < q.length) {
+            const x = q[qi++];
+            const y = q[qi++];
+            for (let dy = -1; dy <= 1; dy++) {
+                for (let dx = -1; dx <= 1; dx++) {
+                    if (!dx && !dy) continue;
+                    const nx = x + dx;
+                    const ny = y + dy;
+                    const k = nx + ',' + ny;
+                    if (seen.has(k) || !open(nx, ny) || blocked.has(k)) continue;
+                    seen.add(k);
+                    q.push(nx, ny);
+                }
+            }
+        }
+        return seen;
+    };
+    const touched = (seen, tiles) => {
+        for (let i = 0; i < tiles.length; i++) {
+            const t = tiles[i];
+            if (seen.has(t.x + ',' + t.y)) return true;
+            for (let dy = -1; dy <= 1; dy++) {
+                for (let dx = -1; dx <= 1; dx++) {
+                    if (seen.has((t.x + dx) + ',' + (t.y + dy))) return true;
+                }
+            }
+        }
+        return false;
+    };
+    const base = reach(baseBlocked);
+    const required = [];
+    for (let g = 0; g < groups.length; g++) {
+        if (touched(base, groups[g].tiles)) required.push(groups[g]);
+    }
+    const kept = [];
+    const used = new Set(baseBlocked);
+    for (let i = 0; i < extras.length && have.length + kept.length < DYNAMIC_EXTENSION_TARGET; i++) {
+        const t = extras[i];
+        const k = t.x + ',' + t.y;
+        if (used.has(k)) continue;
+        used.add(k);
+        const seen = reach(used);
+        let ok = true;
+        for (let g = 0; g < required.length; g++) {
+            if (!touched(seen, required[g].tiles)) { ok = false; break; }
+        }
+        if (!ok) used.delete(k);
+        else kept.push(t);
+    }
+    return kept;
 }
 
 function roadKeyToTile(key) {
@@ -998,6 +1088,16 @@ function walkableFillTiles(room, hub, excluded, parity) {
             q.push(nx, ny);
             if (nx < 2 || nx > 47 || ny < 2 || ny > 47) continue;
             if (roads.has(key)) continue;
+            // Keep one open shoulder beside fastfill roads. Filling it made
+            // the road column a cut and pulled the shortest path onto a seat.
+            if (roomLayoutMode(room) === 'fastfill') {
+                let besideRoad = false;
+                if (roads.has((nx + 1) + ',' + ny) || roads.has((nx - 1) + ',' + ny)
+                    || roads.has(nx + ',' + (ny + 1)) || roads.has(nx + ',' + (ny - 1))) {
+                    besideRoad = true;
+                }
+                if (besideRoad) continue;
+            }
             if (parity && !isHubRelativeExtensionParity(hub, nx, ny)) continue;
             const pos = new RoomPosition(nx, ny, room.name);
             if (classifyExtensionTile(room, pos, excluded) !== 'ok') continue;

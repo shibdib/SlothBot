@@ -1,0 +1,4370 @@
+{
+  "layoutId": "shard0-E7N7",
+  "ok": false,
+  "failureCount": 10,
+  "checks": [
+    {
+      "name": "completeness",
+      "ok": false,
+      "failures": [
+        {
+          "reason": "extension incomplete: 55/60",
+          "x": null,
+          "y": null
+        },
+        {
+          "reason": "lab incomplete: 0/10",
+          "x": null,
+          "y": null
+        },
+        {
+          "reason": "factory incomplete: 0/1",
+          "x": null,
+          "y": null
+        },
+        {
+          "reason": "link incomplete: 3/6",
+          "x": null,
+          "y": null
+        },
+        {
+          "reason": "observer incomplete: 0/1",
+          "x": null,
+          "y": null
+        },
+        {
+          "reason": "powerSpawn incomplete: 0/1",
+          "x": null,
+          "y": null
+        },
+        {
+          "reason": "nuker incomplete: 0/1",
+          "x": null,
+          "y": null
+        }
+      ],
+      "metrics": {
+        "spawn": 3,
+        "extension": 55,
+        "tower": 6,
+        "storage": 1,
+        "terminal": 1,
+        "lab": 0,
+        "factory": 0,
+        "extractor": 1,
+        "link": 3,
+        "observer": 0,
+        "powerSpawn": 0,
+        "nuker": 0,
+        "road": 87,
+        "rampart": 80,
+        "constructedWall": 14
+      }
+    },
+    {
+      "name": "overlaps-placement",
+      "ok": true,
+      "failures": [],
+      "metrics": {
+        "counts": {
+          "tower": 6,
+          "spawn": 3,
+          "container": 3,
+          "extractor": 1,
+          "storage": 1,
+          "terminal": 1,
+          "extension": 55,
+          "link": 3,
+          "rampart": 80,
+          "road": 87,
+          "constructedWall": 14
+        }
+      }
+    },
+    {
+      "name": "pathability",
+      "ok": true,
+      "failures": []
+    },
+    {
+      "name": "walls-ramparts",
+      "ok": true,
+      "failures": [],
+      "metrics": {
+        "interior": 462,
+        "barrier": 94,
+        "walkable": 1817,
+        "exitTiles": 78,
+        "leaks": 0
+      }
+    },
+    {
+      "name": "towers",
+      "ok": true,
+      "failures": [],
+      "metrics": {
+        "towers": 6,
+        "want": 6,
+        "perimeterTiles": 44,
+        "min": 1920,
+        "avg": 2482,
+        "max": 3090,
+        "worst": {
+          "x": 28,
+          "y": 40,
+          "sum": 1920,
+          "type": "constructedWall"
+        }
+      }
+    },
+    {
+      "name": "hub",
+      "ok": true,
+      "failures": [],
+      "metrics": {
+        "hub": {
+          "x": 14,
+          "y": 25,
+          "source": "plan"
+        },
+        "mode": "fastfill",
+        "bunkerFits": true,
+        "fastfillFits": true,
+        "fastfillDespiteBunkerFit": true,
+        "pathCosts": [
+          {
+            "kind": "source",
+            "cost": 4,
+            "x": 7,
+            "y": 23
+          },
+          {
+            "kind": "source",
+            "cost": 0,
+            "x": 37,
+            "y": 17
+          },
+          {
+            "kind": "mineral",
+            "cost": 15,
+            "x": 29,
+            "y": 24
+          },
+          {
+            "kind": "controller",
+            "cost": 0,
+            "x": 31,
+            "y": 17
+          },
+          {
+            "kind": "exit-N",
+            "cost": 36,
+            "x": 10,
+            "y": 0
+          },
+          {
+            "kind": "exit-W",
+            "cost": 40,
+            "x": 0,
+            "y": 23
+          },
+          {
+            "kind": "exit-E",
+            "cost": 19,
+            "x": 49,
+            "y": 2
+          }
+        ],
+        "hubTimelineCount": 300,
+        "firstHub": {
+          "tick": 2,
+          "rcl": 8,
+          "x": 14,
+          "y": 25,
+          "mode": "fastfill"
+        },
+        "lastHub": {
+          "tick": 801,
+          "rcl": 8,
+          "x": 14,
+          "y": 25,
+          "mode": "fastfill"
+        },
+        "secondHub": {
+          "x": 14,
+          "y": 25,
+          "mode": "fastfill"
+        }
+      }
+    },
+    {
+      "name": "build-order",
+      "ok": true,
+      "failures": [],
+      "metrics": {
+        "byRcl": {
+          "1": {
+            "spawn": 1,
+            "container": 3,
+            "road": 87
+          },
+          "2": {
+            "extension": 5,
+            "rampart": 80,
+            "constructedWall": 14
+          },
+          "3": {
+            "tower": 1,
+            "extension": 5
+          },
+          "4": {
+            "storage": 1,
+            "extension": 10
+          },
+          "5": {
+            "tower": 1,
+            "link": 2,
+            "extension": 10
+          },
+          "6": {
+            "terminal": 1,
+            "link": 1,
+            "extension": 10
+          },
+          "7": {
+            "spawn": 1,
+            "tower": 1,
+            "extension": 10
+          },
+          "8": {
+            "tower": 3,
+            "spawn": 1,
+            "extension": 5
+          }
+        }
+      }
+    },
+    {
+      "name": "ramparts-key",
+      "ok": false,
+      "failures": [
+        {
+          "reason": "tower inside the seal is not reachable once ramparts are up",
+          "x": 20,
+          "y": 26
+        }
+      ],
+      "metrics": {
+        "protected": 11,
+        "total": 11,
+        "viaRampart": 11,
+        "viaSeal": 0
+      }
+    },
+    {
+      "name": "traffic",
+      "ok": true,
+      "failures": [],
+      "metrics": {
+        "chokes": [],
+        "standHits": [],
+        "upgraderOffPath": 19,
+        "upgraderOnPath": 2
+      }
+    },
+    {
+      "name": "upgrader-area",
+      "ok": true,
+      "failures": [],
+      "metrics": {
+        "controllerLinks": 1,
+        "controllerContainers": 0,
+        "openUpgradeTiles": 21
+      }
+    },
+    {
+      "name": "links",
+      "ok": false,
+      "failures": [
+        {
+          "reason": "no source link within range 2 of source at (7,23)",
+          "x": 7,
+          "y": 23
+        }
+      ],
+      "metrics": {
+        "links": 3,
+        "hubLinkAdjacent": 1
+      }
+    },
+    {
+      "name": "labs",
+      "ok": false,
+      "failures": [
+        {
+          "reason": "labs 0/10 (need 10 to score the input-pair range-2 rule)"
+        }
+      ],
+      "metrics": {
+        "labs": 0
+      }
+    },
+    {
+      "name": "cpu",
+      "ok": true,
+      "failures": [],
+      "metrics": {
+        "maxUsed": 1924.922,
+        "maxTick": 1,
+        "maxLabel": "replan",
+        "planMs": 2095.0360000000014,
+        "replanMs": 1924.922,
+        "maxTickCpu": 151.194,
+        "officialTickLimit": 500,
+        "flagAt": 400,
+        "absoluteFailAt": 5000,
+        "timeoutCount": 0
+      }
+    },
+    {
+      "name": "nuke-replan",
+      "ok": true,
+      "failures": [],
+      "metrics": {
+        "at": {
+          "x": 14,
+          "y": 25,
+          "mode": "fastfill"
+        },
+        "removed": 28,
+        "firstHub": {
+          "x": 14,
+          "y": 25,
+          "mode": "fastfill"
+        },
+        "afterHub": {
+          "x": 14,
+          "y": 25,
+          "mode": "fastfill"
+        },
+        "hubMoved": false,
+        "beforeFp": "constructedWall@11,23|constructedWall@12,22|constructedWall@14,22|constructedWall@16,22|constructedWall@18,22|constructedWall@2,26|constructedWall@25,23|constructedWall@26,24|constructedWall@28,34|constructedWall@28,36|constructedWall@28,38|constructedWall@28,40|constructedWall@4,26|constructedWall@9,23|container@28,23|container@38,16|container@6,22|extension@14,27|extension@15,26|extension@15,27|extension@15,28|extension@15,29|extension@15,30|extension@15,31|extension@15,32|extension@15,33|extension@15,34|extension@15,35|extension@16,34|extension@16,35|extension@17,24|extension@17,25|extension@17,26|extension@17,28|extension@17,30|extension@17,32|extension@17,34|extension@17,35|extension@18,24|extension@18,25|extension@18,26|extension@18,28|extension@18,30|extension@18,32|extension@18,34|extension@18,35|extension@19,24|extension@19,25|extension@19,26|extension@19,27|extension@19,29|extension@19,31|extension@19,33|extension@19,34|extension@19,35|extension@20,25|extension@20,27|extension@20,28|extension@20,29|extension@20,32|extension@20,33|extension@20,34|extension@21,25|extension@21,26|extension@21,27|extension@21,28|extension@21,35|extension@37,16|extension@38,17|extension@39,15|extension@39,16|extension@39,17|extractor@29,24|link@14,26|link@31,15|link@38,15|rampart@10,24|rampart@10,25|rampart@11,24|rampart@11,25|rampart@12,23|rampart@12,24|rampart@12,25|rampart@13,23|rampart@13,24|rampart@13,25|rampart@14,23|rampart@14,24|rampart@15,23|rampart@15,24|rampart@15,25|rampart@16,23|rampart@16,24|rampart@17,23|rampart@17,24|rampart@18,23|rampart@18,24|rampart@19,23|rampart@19,24|rampart@2,27|rampart@2,28|rampart@2,29|rampart@2,30|rampart@20,22|rampart@20,23|rampart@20,24|rampart@20,26|rampart@21,22|rampart@21,23|rampart@21,24|rampart@22,35|rampart@23,24|rampart@23,25|rampart@23,26|rampart@24,24|rampart@24,25|rampart@24,26|rampart@24,34|rampart@25,25|rampart@25,26|rampart@26,33|rampart@26,34|rampart@26,35|rampart@26,36|rampart@26,37|rampart@26,38|rampart@26,39|rampart@26,40|rampart@26,41|rampart@26,42|rampart@27,33|rampart@27,34|rampart@27,35|rampart@27,36|rampart@27,37|rampart@27,38|rampart@27,39|rampart@27,40|rampart@27,41|rampart@27,42|rampart@3,27|rampart@3,28|rampart@3,29|rampart@3,30|rampart@3,31|rampart@4,27|rampart@4,28|rampart@5,26|rampart@5,27|rampart@5,28|rampart@6,26|rampart@6,27|rampart@6,28|rampart@8,26|rampart@8,28|rampart@8,30|road@10,23|road@10,25|road@11,24|road@11,25|road@12,25|road@13,26|road@16,24|road@16,25|road@16,26|road@16,27|road@16,28|road@16,29|road@16,30|road@16,31|road@16,32|road@16,33|road@17,23|road@17,27|road@17,29|road@17,31|road@17,33|road@19,19|road@19,20|road@19,21|road@20,18|road@20,24|road@21,17|road@21,22|road@21,23|road@21,24|road@22,16|road@23,15|road@23,17|road@23,24|road@23,25|road@23,26|road@24,14|road@24,18|road@24,26|road@25,14|road@25,19|road@25,26|road@26,14|road@26,20|road@26,33|road@26,34|road@26,35|road@26,36|road@26,37|road@26,38|road@26,39|road@26,40|road@26,41|road@26,42|road@27,14|road@27,21|road@27,42|road@28,14|road@28,22|road@29,14|road@29,23|road@3,28|road@3,29|road@3,30|road@3,31|road@30,15|road@31,16|road@32,15|road@33,15|road@34,15|road@35,15|road@36,15|road@37,14|road@38,14|road@38,18|road@39,14|road@39,18|road@4,28|road@40,15|road@40,16|road@40,17|road@5,28|road@6,26|road@6,27|road@6,28|road@8,22|road@9,22|spawn@13,24|spawn@14,24|spawn@15,24|storage@15,25|terminal@13,25|tower@20,26|tower@22,35|tower@24,34|tower@8,26|tower@8,28|tower@8,30",
+        "afterFp": "container@19,28|container@19,32|container@28,23|container@38,16|container@6,22|extractor@29,24|link@14,26|link@32,15|link@38,15|rampart@10,24|rampart@10,25|rampart@11,24|rampart@11,25|rampart@12,23|rampart@12,24|rampart@12,25|rampart@13,23|rampart@13,24|rampart@13,25|rampart@14,23|rampart@14,24|rampart@15,23|rampart@15,24|rampart@15,25|rampart@16,23|rampart@16,24|rampart@17,23|rampart@17,24|rampart@18,23|rampart@18,24|rampart@19,23|rampart@19,24|rampart@2,27|rampart@2,28|rampart@2,29|rampart@2,30|rampart@20,22|rampart@20,23|rampart@20,24|rampart@20,26|rampart@21,22|rampart@21,23|rampart@21,24|rampart@22,35|rampart@23,24|rampart@23,25|rampart@23,26|rampart@24,24|rampart@24,25|rampart@24,26|rampart@24,34|rampart@25,25|rampart@25,26|rampart@26,33|rampart@26,34|rampart@26,35|rampart@26,36|rampart@26,37|rampart@26,38|rampart@26,39|rampart@26,40|rampart@26,41|rampart@26,42|rampart@27,33|rampart@27,34|rampart@27,35|rampart@27,36|rampart@27,37|rampart@27,38|rampart@27,39|rampart@27,40|rampart@27,41|rampart@27,42|rampart@3,27|rampart@3,28|rampart@3,29|rampart@3,30|rampart@3,31|rampart@4,27|rampart@4,28|rampart@5,26|rampart@5,27|rampart@5,28|rampart@6,26|rampart@6,27|rampart@6,28|rampart@8,26|rampart@8,28|rampart@8,30|road@10,23|road@10,25|road@11,24|road@11,25|road@12,25|road@13,26|road@16,24|road@16,25|road@16,26|road@16,27|road@16,28|road@16,29|road@16,30|road@16,31|road@16,32|road@16,33|road@17,23|road@17,27|road@17,29|road@17,31|road@17,33|road@18,22|road@19,19|road@19,20|road@19,21|road@20,18|road@20,24|road@21,17|road@21,22|road@21,23|road@21,24|road@22,16|road@23,15|road@23,17|road@23,24|road@23,25|road@23,26|road@24,14|road@24,18|road@24,26|road@25,14|road@25,19|road@25,26|road@26,14|road@26,20|road@26,33|road@26,34|road@26,35|road@26,36|road@26,37|road@26,38|road@26,39|road@26,40|road@26,41|road@26,42|road@27,14|road@27,21|road@27,42|road@28,14|road@28,22|road@29,14|road@29,23|road@3,28|road@3,29|road@3,30|road@3,31|road@30,15|road@31,16|road@32,16|road@33,15|road@34,15|road@35,15|road@36,15|road@4,28|road@5,28|road@6,26|road@6,27|road@6,28|road@8,22|road@9,22|spawn@13,24|spawn@14,24|spawn@15,24|storage@15,25|terminal@13,25|tower@20,26|tower@22,35|tower@24,34|tower@8,26|tower@8,28|tower@8,30",
+        "samePositions": false,
+        "missingAfter": 2,
+        "restored": 3458
+      }
+    }
+  ],
+  "counts": {
+    "controller": 1,
+    "source": 2,
+    "mineral": 1,
+    "tower": 6,
+    "spawn": 3,
+    "container": 3,
+    "extractor": 1,
+    "storage": 1,
+    "terminal": 1,
+    "extension": 55,
+    "link": 3,
+    "rampart": 80,
+    "road": 87,
+    "constructedWall": 14
+  },
+  "hub": {
+    "x": 14,
+    "y": 25,
+    "mode": "fastfill"
+  },
+  "secondHub": {
+    "x": 14,
+    "y": 25,
+    "mode": "fastfill"
+  },
+  "ticks": 801,
+  "elapsedMs": 1862.6066,
+  "cpuMs": 2095.0360000000014,
+  "maxTickCpu": 151.194,
+  "maxTickWall": 95.898458,
+  "maxTickAt": 5,
+  "plannerWallMs": 1702.397789999999,
+  "loopCpuMs": 2282.277,
+  "loopWallMs": 1862.6066,
+  "tickCpuSamples": [
+    {
+      "tick": 2,
+      "cpu": 37.5,
+      "wall": 16.9,
+      "reportCpu": 37.15
+    },
+    {
+      "tick": 3,
+      "cpu": 40.9,
+      "wall": 25.4,
+      "reportCpu": 40.856
+    },
+    {
+      "tick": 4,
+      "cpu": 39.9,
+      "wall": 22.1,
+      "reportCpu": 39.86
+    },
+    {
+      "tick": 5,
+      "cpu": 151.2,
+      "wall": 95.9,
+      "reportCpu": 151.082
+    },
+    {
+      "tick": 506,
+      "cpu": 72.7,
+      "wall": 49.2,
+      "reportCpu": 72.64
+    },
+    {
+      "tick": 507,
+      "cpu": 57.6,
+      "wall": 28,
+      "reportCpu": 57.586
+    },
+    {
+      "tick": 508,
+      "cpu": 82.9,
+      "wall": 64.5,
+      "reportCpu": 82.905
+    },
+    {
+      "tick": 509,
+      "cpu": 28.3,
+      "wall": 22.8,
+      "reportCpu": 28.272
+    },
+    {
+      "tick": 510,
+      "cpu": 20,
+      "wall": 13,
+      "reportCpu": 19.98
+    },
+    {
+      "tick": 511,
+      "cpu": 28.5,
+      "wall": 16.6,
+      "reportCpu": 28.466
+    },
+    {
+      "tick": 512,
+      "cpu": 11.9,
+      "wall": 9.8,
+      "reportCpu": 11.773
+    },
+    {
+      "tick": 513,
+      "cpu": 29,
+      "wall": 15.8,
+      "reportCpu": 28.918
+    },
+    {
+      "tick": 514,
+      "cpu": 10.6,
+      "wall": 34.4,
+      "reportCpu": 10.571
+    },
+    {
+      "tick": 515,
+      "cpu": 23.2,
+      "wall": 14.5,
+      "reportCpu": 23.148
+    },
+    {
+      "tick": 516,
+      "cpu": 21.4,
+      "wall": 9.5,
+      "reportCpu": 21.406
+    },
+    {
+      "tick": 517,
+      "cpu": 28,
+      "wall": 14.5,
+      "reportCpu": 27.944
+    },
+    {
+      "tick": 518,
+      "cpu": 16.8,
+      "wall": 9.3,
+      "reportCpu": 16.827
+    },
+    {
+      "tick": 519,
+      "cpu": 24.6,
+      "wall": 50.5,
+      "reportCpu": 24.601
+    },
+    {
+      "tick": 520,
+      "cpu": 14.2,
+      "wall": 10.9,
+      "reportCpu": 14.101
+    },
+    {
+      "tick": 521,
+      "cpu": 30.9,
+      "wall": 24.1,
+      "reportCpu": 30.836
+    },
+    {
+      "tick": 522,
+      "cpu": 9.7,
+      "wall": 8,
+      "reportCpu": 9.661
+    },
+    {
+      "tick": 523,
+      "cpu": 46.4,
+      "wall": 17,
+      "reportCpu": 46.357
+    },
+    {
+      "tick": 524,
+      "cpu": 13.6,
+      "wall": 37.5,
+      "reportCpu": 13.564
+    },
+    {
+      "tick": 525,
+      "cpu": 25.2,
+      "wall": 22.4,
+      "reportCpu": 25.136
+    },
+    {
+      "tick": 526,
+      "cpu": 8.5,
+      "wall": 8.5,
+      "reportCpu": 8.512
+    },
+    {
+      "tick": 527,
+      "cpu": 27.7,
+      "wall": 20.1,
+      "reportCpu": 27.681
+    },
+    {
+      "tick": 528,
+      "cpu": 6.6,
+      "wall": 6.6,
+      "reportCpu": 6.593
+    },
+    {
+      "tick": 529,
+      "cpu": 11.8,
+      "wall": 37.2,
+      "reportCpu": 11.792
+    },
+    {
+      "tick": 530,
+      "cpu": 8.5,
+      "wall": 6.6,
+      "reportCpu": 8.445
+    },
+    {
+      "tick": 531,
+      "cpu": 37.9,
+      "wall": 20.2,
+      "reportCpu": 37.848
+    },
+    {
+      "tick": 532,
+      "cpu": 18.2,
+      "wall": 10.9,
+      "reportCpu": 18.206
+    },
+    {
+      "tick": 533,
+      "cpu": 17.4,
+      "wall": 15.3,
+      "reportCpu": 17.392
+    },
+    {
+      "tick": 534,
+      "cpu": 11.6,
+      "wall": 7.3,
+      "reportCpu": 11.556
+    },
+    {
+      "tick": 535,
+      "cpu": 30.1,
+      "wall": 38.9,
+      "reportCpu": 30.078
+    },
+    {
+      "tick": 536,
+      "cpu": 10.4,
+      "wall": 8.2,
+      "reportCpu": 10.365
+    },
+    {
+      "tick": 537,
+      "cpu": 24.7,
+      "wall": 19.8,
+      "reportCpu": 24.705
+    },
+    {
+      "tick": 538,
+      "cpu": 13.5,
+      "wall": 13,
+      "reportCpu": 13.481
+    },
+    {
+      "tick": 539,
+      "cpu": 43.7,
+      "wall": 29.3,
+      "reportCpu": 43.671
+    },
+    {
+      "tick": 540,
+      "cpu": 7.3,
+      "wall": 23.8,
+      "reportCpu": 7.319
+    },
+    {
+      "tick": 541,
+      "cpu": 15.4,
+      "wall": 15.4,
+      "reportCpu": 15.329
+    },
+    {
+      "tick": 543,
+      "cpu": 6.3,
+      "wall": 5.9,
+      "reportCpu": 6.229
+    },
+    {
+      "tick": 544,
+      "cpu": 12.1,
+      "wall": 10.5,
+      "reportCpu": 12.071
+    },
+    {
+      "tick": 545,
+      "cpu": 5.9,
+      "wall": 4.7,
+      "reportCpu": 5.823
+    },
+    {
+      "tick": 546,
+      "cpu": 25,
+      "wall": 15,
+      "reportCpu": 24.969
+    },
+    {
+      "tick": 547,
+      "cpu": 35.3,
+      "wall": 17.5,
+      "reportCpu": 35.258
+    },
+    {
+      "tick": 551,
+      "cpu": 7.3,
+      "wall": 3.1,
+      "reportCpu": 7.315
+    },
+    {
+      "tick": 553,
+      "cpu": 7.9,
+      "wall": 3.6,
+      "reportCpu": 7.928
+    },
+    {
+      "tick": 555,
+      "cpu": 13.9,
+      "wall": 3.9,
+      "reportCpu": 13.822
+    },
+    {
+      "tick": 559,
+      "cpu": 10.2,
+      "wall": 8.6,
+      "reportCpu": 10.205
+    },
+    {
+      "tick": 563,
+      "cpu": 8.5,
+      "wall": 6.9,
+      "reportCpu": 8.454
+    },
+    {
+      "tick": 564,
+      "cpu": 9,
+      "wall": 9,
+      "reportCpu": 8.974
+    },
+    {
+      "tick": 565,
+      "cpu": 6.3,
+      "wall": 4.2,
+      "reportCpu": 6.278
+    },
+    {
+      "tick": 571,
+      "cpu": 10.3,
+      "wall": 3.4,
+      "reportCpu": 10.25
+    },
+    {
+      "tick": 583,
+      "cpu": 6.6,
+      "wall": 6.1,
+      "reportCpu": 6.62
+    },
+    {
+      "tick": 584,
+      "cpu": 12.1,
+      "wall": 12.1,
+      "reportCpu": 11.984
+    },
+    {
+      "tick": 599,
+      "cpu": 12,
+      "wall": 24.1,
+      "reportCpu": 11.984
+    },
+    {
+      "tick": 600,
+      "cpu": 5.2,
+      "wall": 4.2,
+      "reportCpu": 5.14
+    },
+    {
+      "tick": 603,
+      "cpu": 5.1,
+      "wall": 5.1,
+      "reportCpu": 5.072
+    },
+    {
+      "tick": 604,
+      "cpu": 13.6,
+      "wall": 10.1,
+      "reportCpu": 13.573
+    },
+    {
+      "tick": 605,
+      "cpu": 6.2,
+      "wall": 3.9,
+      "reportCpu": 6.153
+    },
+    {
+      "tick": 609,
+      "cpu": 7.2,
+      "wall": 7.2,
+      "reportCpu": 7.196
+    },
+    {
+      "tick": 611,
+      "cpu": 10.4,
+      "wall": 4.2,
+      "reportCpu": 10.361
+    },
+    {
+      "tick": 613,
+      "cpu": 17.5,
+      "wall": 4.5,
+      "reportCpu": 17.444
+    },
+    {
+      "tick": 623,
+      "cpu": 8.1,
+      "wall": 22.9,
+      "reportCpu": 8.072
+    },
+    {
+      "tick": 624,
+      "cpu": 21.2,
+      "wall": 12.4,
+      "reportCpu": 21.233
+    },
+    {
+      "tick": 631,
+      "cpu": 6.3,
+      "wall": 4.5,
+      "reportCpu": 6.278
+    },
+    {
+      "tick": 641,
+      "cpu": 7.8,
+      "wall": 3.4,
+      "reportCpu": 7.805
+    },
+    {
+      "tick": 644,
+      "cpu": 7.8,
+      "wall": 7.8,
+      "reportCpu": 7.817
+    },
+    {
+      "tick": 655,
+      "cpu": 14.6,
+      "wall": 14.6,
+      "reportCpu": 14.531
+    },
+    {
+      "tick": 658,
+      "cpu": 10.5,
+      "wall": 10.5,
+      "reportCpu": 10.492
+    },
+    {
+      "tick": 659,
+      "cpu": 33.1,
+      "wall": 17.2,
+      "reportCpu": 33.123
+    },
+    {
+      "tick": 663,
+      "cpu": 26.1,
+      "wall": 12,
+      "reportCpu": 26.04
+    },
+    {
+      "tick": 667,
+      "cpu": 8.8,
+      "wall": 4,
+      "reportCpu": 8.772
+    },
+    {
+      "tick": 669,
+      "cpu": 9.3,
+      "wall": 8.7,
+      "reportCpu": 9.226
+    },
+    {
+      "tick": 671,
+      "cpu": 11.3,
+      "wall": 3.6,
+      "reportCpu": 11.257
+    },
+    {
+      "tick": 673,
+      "cpu": 9.5,
+      "wall": 2.8,
+      "reportCpu": 9.47
+    },
+    {
+      "tick": 683,
+      "cpu": 13.8,
+      "wall": 5.2,
+      "reportCpu": 13.747
+    },
+    {
+      "tick": 707,
+      "cpu": 7.5,
+      "wall": 7.5,
+      "reportCpu": 7.455
+    },
+    {
+      "tick": 709,
+      "cpu": 7,
+      "wall": 7,
+      "reportCpu": 6.932
+    },
+    {
+      "tick": 715,
+      "cpu": 5.8,
+      "wall": 3.2,
+      "reportCpu": 5.802
+    },
+    {
+      "tick": 717,
+      "cpu": 7.9,
+      "wall": 7.8,
+      "reportCpu": 7.911
+    },
+    {
+      "tick": 723,
+      "cpu": 13.3,
+      "wall": 5.5,
+      "reportCpu": 13.225
+    },
+    {
+      "tick": 725,
+      "cpu": 6.2,
+      "wall": 6.2,
+      "reportCpu": 6.087
+    },
+    {
+      "tick": 737,
+      "cpu": 6.1,
+      "wall": 6.1,
+      "reportCpu": 6.029
+    },
+    {
+      "tick": 743,
+      "cpu": 6.4,
+      "wall": 6,
+      "reportCpu": 6.361
+    },
+    {
+      "tick": 755,
+      "cpu": 5.1,
+      "wall": 5.1,
+      "reportCpu": 5.039
+    },
+    {
+      "tick": 757,
+      "cpu": 13.1,
+      "wall": 4.1,
+      "reportCpu": 13.033
+    },
+    {
+      "tick": 759,
+      "cpu": 7.9,
+      "wall": 7.9,
+      "reportCpu": 7.89
+    },
+    {
+      "tick": 767,
+      "cpu": 6.1,
+      "wall": 3.7,
+      "reportCpu": 6.128
+    },
+    {
+      "tick": 787,
+      "cpu": 5.4,
+      "wall": 2.9,
+      "reportCpu": 5.342
+    }
+  ],
+  "plan": {
+    "schema": 1,
+    "mode": "fastfill",
+    "anchors": {
+      "hub": {
+        "x": 14,
+        "y": 25
+      },
+      "towers": [
+        {
+          "x": 20,
+          "y": 26
+        },
+        {
+          "x": 8,
+          "y": 26
+        },
+        {
+          "x": 24,
+          "y": 34
+        },
+        {
+          "x": 8,
+          "y": 28
+        },
+        {
+          "x": 22,
+          "y": 35
+        },
+        {
+          "x": 8,
+          "y": 30
+        }
+      ],
+      "lab": null,
+      "labPartial": false,
+      "seats": [
+        {
+          "x": 18,
+          "y": 27
+        },
+        {
+          "x": 18,
+          "y": 29
+        },
+        {
+          "x": 18,
+          "y": 31
+        },
+        {
+          "x": 18,
+          "y": 33
+        }
+      ],
+      "buffers": [
+        {
+          "x": 19,
+          "y": 28,
+          "structureType": "container"
+        },
+        {
+          "x": 19,
+          "y": 32,
+          "structureType": "container"
+        },
+        {
+          "x": 19,
+          "y": 30,
+          "structureType": "link"
+        }
+      ]
+    },
+    "layers": {
+      "spawn": {
+        "packed": [
+          1213,
+          1214,
+          1215
+        ],
+        "rev": 2,
+        "access": null,
+        "extra": null
+      },
+      "extensions": {
+        "packed": [
+          1317,
+          1318,
+          1319,
+          1369,
+          1417,
+          1418,
+          1469,
+          1517,
+          1518,
+          1569,
+          1617,
+          1618,
+          1669,
+          1717,
+          1718,
+          1719,
+          1470,
+          1420,
+          1421,
+          1620,
+          1370,
+          1371,
+          1670,
+          1315,
+          1320,
+          1321,
+          1365,
+          1415,
+          1465,
+          1515,
+          1565,
+          1615,
+          1665,
+          1715,
+          1716,
+          1720,
+          1267,
+          1268,
+          1269,
+          1270,
+          1271,
+          1364,
+          1765,
+          1766,
+          1767,
+          1768,
+          1769,
+          1771,
+          1217,
+          1218,
+          1219
+        ],
+        "rev": 10,
+        "access": null,
+        "extra": null
+      },
+      "corridors": {
+        "packed": null,
+        "rev": 0,
+        "access": null,
+        "extra": null
+      },
+      "specials": {
+        "packed": [
+          1313,
+          1315,
+          1362,
+          1364
+        ],
+        "rev": 11,
+        "access": null,
+        "extra": {
+          "deferred": false,
+          "reason": null,
+          "assignments": [
+            {
+              "structureType": "factory",
+              "minRcl": 7,
+              "x": 13,
+              "y": 26
+            },
+            {
+              "structureType": "powerSpawn",
+              "minRcl": 8,
+              "x": 15,
+              "y": 26
+            },
+            {
+              "structureType": "nuker",
+              "minRcl": 8,
+              "x": 12,
+              "y": 27
+            },
+            {
+              "structureType": "observer",
+              "minRcl": 8,
+              "x": 14,
+              "y": 27
+            }
+          ]
+        }
+      },
+      "towers": {
+        "packed": null,
+        "rev": 0,
+        "access": null,
+        "extra": null
+      },
+      "core": {
+        "packed": [],
+        "rev": 149,
+        "access": null,
+        "extra": []
+      },
+      "sources": {
+        "packed": [
+          1106,
+          838
+        ],
+        "rev": 2,
+        "access": null,
+        "extra": null
+      },
+      "controller": {
+        "packed": null,
+        "rev": 0,
+        "access": null,
+        "extra": null
+      },
+      "links": {
+        "packed": [
+          1314,
+          788,
+          781
+        ],
+        "rev": 3,
+        "access": null,
+        "extra": null
+      },
+      "labs": {
+        "packed": null,
+        "rev": 0,
+        "access": null,
+        "extra": null
+      },
+      "mineral": {
+        "packed": [
+          1229,
+          1178
+        ],
+        "rev": 2,
+        "access": null,
+        "extra": null
+      },
+      "roads": {
+        "packed": [
+          724,
+          725,
+          726,
+          727,
+          728,
+          729,
+          737,
+          738,
+          739,
+          773,
+          780,
+          782,
+          783,
+          784,
+          785,
+          786,
+          790,
+          822,
+          831,
+          840,
+          871,
+          873,
+          890,
+          920,
+          924,
+          938,
+          939,
+          969,
+          975,
+          1019,
+          1026,
+          1069,
+          1077,
+          1108,
+          1109,
+          1121,
+          1128,
+          1160,
+          1167,
+          1171,
+          1179,
+          1211,
+          1216,
+          1220,
+          1221,
+          1223,
+          1260,
+          1261,
+          1262,
+          1266,
+          1273,
+          1306,
+          1313,
+          1316,
+          1323,
+          1324,
+          1325,
+          1356,
+          1366,
+          1367,
+          1403,
+          1404,
+          1405,
+          1406,
+          1416,
+          1453,
+          1466,
+          1467,
+          1503,
+          1516,
+          1553,
+          1566,
+          1567,
+          1616,
+          1666,
+          1667,
+          1676,
+          1726,
+          1776,
+          1826,
+          1876,
+          1926,
+          1976,
+          2026,
+          2076,
+          2126,
+          2127
+        ],
+        "rev": 6,
+        "access": null,
+        "extra": {
+          "missing": 0,
+          "connector": 33,
+          "layout": 14,
+          "desired": 87,
+          "pathFailures": 0,
+          "pathsAttempted": 0,
+          "targetCount": 4,
+          "fingerprint": "r6;14,25;b;full;w8;ww40;ex0;29x23|31x17|37x17|7x23;87;kothin",
+          "computedTick": 644,
+          "planRev": 6,
+          "cleanupRev": 1,
+          "layoutPending": false,
+          "reason": "roads_built",
+          "placed": 0,
+          "v2": true,
+          "shadow": false,
+          "complete": true
+        }
+      },
+      "ramparts": {
+        "packed": [],
+        "rev": 154,
+        "access": null,
+        "extra": {
+          "planned": 33,
+          "missing": 0,
+          "complete": true,
+          "barrierSites": 0,
+          "placed": 0,
+          "layoutPending": false,
+          "reason": "nothing_to_build",
+          "v2": true
+        }
+      }
+    },
+    "meta": {
+      "migratedFrom": "legacy-v1",
+      "migratedTick": 2,
+      "lastSyncTick": 801,
+      "lastRun": {
+        "tick": 801,
+        "queue": "soft_layout",
+        "task": "auxiliary",
+        "forceLayout": false,
+        "placed": 0
+      },
+      "lastFailures": [
+        {
+          "code": "PLAN_EMPTY",
+          "layer": "extensions",
+          "detail": {
+            "tick": 785,
+            "reason": "place-failed",
+            "deficit": 5,
+            "v2": true,
+            "limit": 3,
+            "planTiles": 51,
+            "mode": "fastfill",
+            "access": null
+          },
+          "tick": 785,
+          "source": "planExtensions.placeExtensions"
+        },
+        {
+          "code": "PLAN_EMPTY",
+          "layer": "extensions",
+          "detail": {
+            "tick": 785,
+            "reason": "place-failed",
+            "deficit": 5,
+            "v2": true,
+            "limit": 3,
+            "planTiles": 51,
+            "mode": "fastfill",
+            "access": null
+          },
+          "tick": 785,
+          "source": "legacy.plannerExtensionSkip"
+        },
+        {
+          "code": "PLAN_EMPTY",
+          "layer": "extensions",
+          "detail": {
+            "tick": 787,
+            "reason": "place-failed",
+            "deficit": 5,
+            "v2": true,
+            "limit": 3,
+            "planTiles": 51,
+            "mode": "fastfill",
+            "access": null
+          },
+          "tick": 787,
+          "source": "planExtensions.placeExtensions"
+        },
+        {
+          "code": "PLAN_EMPTY",
+          "layer": "extensions",
+          "detail": {
+            "tick": 787,
+            "reason": "place-failed",
+            "deficit": 5,
+            "v2": true,
+            "limit": 3,
+            "planTiles": 51,
+            "mode": "fastfill",
+            "access": null
+          },
+          "tick": 787,
+          "source": "legacy.plannerExtensionSkip"
+        },
+        {
+          "code": "TILE_BLOCKED",
+          "layer": "unknown",
+          "detail": {
+            "tick": 508,
+            "x": 8,
+            "y": 30,
+            "type": "rampart",
+            "result": -7,
+            "built": 10,
+            "limit": 2500,
+            "globalSites": 4,
+            "roomSites": 4,
+            "globalBudget": 96,
+            "roomBudget": 6
+          },
+          "tick": 508,
+          "source": "legacy.plannerLastSiteError"
+        },
+        {
+          "code": "PLAN_EMPTY",
+          "layer": "extensions",
+          "detail": {
+            "tick": 789,
+            "reason": "place-failed",
+            "deficit": 5,
+            "v2": true,
+            "limit": 3,
+            "planTiles": 51,
+            "mode": "fastfill",
+            "access": null
+          },
+          "tick": 789,
+          "source": "planExtensions.placeExtensions"
+        },
+        {
+          "code": "PLAN_EMPTY",
+          "layer": "extensions",
+          "detail": {
+            "tick": 789,
+            "reason": "place-failed",
+            "deficit": 5,
+            "v2": true,
+            "limit": 3,
+            "planTiles": 51,
+            "mode": "fastfill",
+            "access": null
+          },
+          "tick": 789,
+          "source": "legacy.plannerExtensionSkip"
+        },
+        {
+          "code": "PLAN_EMPTY",
+          "layer": "extensions",
+          "detail": {
+            "tick": 791,
+            "reason": "place-failed",
+            "deficit": 5,
+            "v2": true,
+            "limit": 3,
+            "planTiles": 51,
+            "mode": "fastfill",
+            "access": null
+          },
+          "tick": 791,
+          "source": "planExtensions.placeExtensions"
+        },
+        {
+          "code": "PLAN_EMPTY",
+          "layer": "extensions",
+          "detail": {
+            "tick": 791,
+            "reason": "place-failed",
+            "deficit": 5,
+            "v2": true,
+            "limit": 3,
+            "planTiles": 51,
+            "mode": "fastfill",
+            "access": null
+          },
+          "tick": 791,
+          "source": "legacy.plannerExtensionSkip"
+        },
+        {
+          "code": "PLAN_EMPTY",
+          "layer": "extensions",
+          "detail": {
+            "tick": 793,
+            "reason": "place-failed",
+            "deficit": 5,
+            "v2": true,
+            "limit": 3,
+            "planTiles": 51,
+            "mode": "fastfill",
+            "access": null
+          },
+          "tick": 793,
+          "source": "planExtensions.placeExtensions"
+        },
+        {
+          "code": "PLAN_EMPTY",
+          "layer": "extensions",
+          "detail": {
+            "tick": 793,
+            "reason": "place-failed",
+            "deficit": 5,
+            "v2": true,
+            "limit": 3,
+            "planTiles": 51,
+            "mode": "fastfill",
+            "access": null
+          },
+          "tick": 793,
+          "source": "legacy.plannerExtensionSkip"
+        },
+        {
+          "code": "TILE_BLOCKED",
+          "layer": "unknown",
+          "detail": {
+            "tick": 508,
+            "x": 8,
+            "y": 30,
+            "type": "rampart",
+            "result": -7,
+            "built": 10,
+            "limit": 2500,
+            "globalSites": 4,
+            "roomSites": 4,
+            "globalBudget": 96,
+            "roomBudget": 6
+          },
+          "tick": 508,
+          "source": "legacy.plannerLastSiteError"
+        },
+        {
+          "code": "PLAN_EMPTY",
+          "layer": "extensions",
+          "detail": {
+            "tick": 795,
+            "reason": "place-failed",
+            "deficit": 5,
+            "v2": true,
+            "limit": 3,
+            "planTiles": 51,
+            "mode": "fastfill",
+            "access": null
+          },
+          "tick": 795,
+          "source": "planExtensions.placeExtensions"
+        },
+        {
+          "code": "PLAN_EMPTY",
+          "layer": "extensions",
+          "detail": {
+            "tick": 795,
+            "reason": "place-failed",
+            "deficit": 5,
+            "v2": true,
+            "limit": 3,
+            "planTiles": 51,
+            "mode": "fastfill",
+            "access": null
+          },
+          "tick": 795,
+          "source": "legacy.plannerExtensionSkip"
+        },
+        {
+          "code": "PLAN_EMPTY",
+          "layer": "extensions",
+          "detail": {
+            "tick": 797,
+            "reason": "place-failed",
+            "deficit": 5,
+            "v2": true,
+            "limit": 3,
+            "planTiles": 51,
+            "mode": "fastfill",
+            "access": null
+          },
+          "tick": 797,
+          "source": "planExtensions.placeExtensions"
+        },
+        {
+          "code": "PLAN_EMPTY",
+          "layer": "extensions",
+          "detail": {
+            "tick": 797,
+            "reason": "place-failed",
+            "deficit": 5,
+            "v2": true,
+            "limit": 3,
+            "planTiles": 51,
+            "mode": "fastfill",
+            "access": null
+          },
+          "tick": 797,
+          "source": "legacy.plannerExtensionSkip"
+        },
+        {
+          "code": "PLAN_EMPTY",
+          "layer": "extensions",
+          "detail": {
+            "tick": 799,
+            "reason": "place-failed",
+            "deficit": 5,
+            "v2": true,
+            "limit": 3,
+            "planTiles": 51,
+            "mode": "fastfill",
+            "access": null
+          },
+          "tick": 799,
+          "source": "planExtensions.placeExtensions"
+        },
+        {
+          "code": "PLAN_EMPTY",
+          "layer": "extensions",
+          "detail": {
+            "tick": 799,
+            "reason": "place-failed",
+            "deficit": 5,
+            "v2": true,
+            "limit": 3,
+            "planTiles": 51,
+            "mode": "fastfill",
+            "access": null
+          },
+          "tick": 799,
+          "source": "legacy.plannerExtensionSkip"
+        },
+        {
+          "code": "TILE_BLOCKED",
+          "layer": "unknown",
+          "detail": {
+            "tick": 508,
+            "x": 8,
+            "y": 30,
+            "type": "rampart",
+            "result": -7,
+            "built": 10,
+            "limit": 2500,
+            "globalSites": 4,
+            "roomSites": 4,
+            "globalBudget": 96,
+            "roomBudget": 6
+          },
+          "tick": 508,
+          "source": "legacy.plannerLastSiteError"
+        },
+        {
+          "code": "PLAN_EMPTY",
+          "layer": "extensions",
+          "detail": {
+            "tick": 801,
+            "reason": "place-failed",
+            "deficit": 5,
+            "v2": true,
+            "limit": 3,
+            "planTiles": 51,
+            "mode": "fastfill",
+            "access": null
+          },
+          "tick": 801,
+          "source": "planExtensions.placeExtensions"
+        }
+      ],
+      "layoutVersions": {
+        "extensions": 10,
+        "towers": 6,
+        "specials": 10
+      },
+      "legacyVersions": {
+        "extensionClearance": 10,
+        "towerLayout": 6
+      },
+      "authority": "plan",
+      "lastEconomy": {
+        "tick": 801,
+        "sources": 0,
+        "controller": 0,
+        "controllerReason": "rcl8-link",
+        "mineral": 0,
+        "labs": 0,
+        "labsReason": "no-lab-hub",
+        "links": 0,
+        "placed": 0
+      }
+    }
+  },
+  "determinism": {
+    "sameHub": true,
+    "sameFp": false,
+    "firstHub": {
+      "x": 14,
+      "y": 25,
+      "mode": "fastfill"
+    },
+    "secondHub": {
+      "x": 14,
+      "y": 25,
+      "mode": "fastfill"
+    }
+  },
+  "nuke": {
+    "at": {
+      "x": 14,
+      "y": 25,
+      "mode": "fastfill"
+    },
+    "removed": 28,
+    "firstHub": {
+      "x": 14,
+      "y": 25,
+      "mode": "fastfill"
+    },
+    "afterHub": {
+      "x": 14,
+      "y": 25,
+      "mode": "fastfill"
+    },
+    "hubMoved": false,
+    "beforeFp": "constructedWall@11,23|constructedWall@12,22|constructedWall@14,22|constructedWall@16,22|constructedWall@18,22|constructedWall@2,26|constructedWall@25,23|constructedWall@26,24|constructedWall@28,34|constructedWall@28,36|constructedWall@28,38|constructedWall@28,40|constructedWall@4,26|constructedWall@9,23|container@28,23|container@38,16|container@6,22|extension@14,27|extension@15,26|extension@15,27|extension@15,28|extension@15,29|extension@15,30|extension@15,31|extension@15,32|extension@15,33|extension@15,34|extension@15,35|extension@16,34|extension@16,35|extension@17,24|extension@17,25|extension@17,26|extension@17,28|extension@17,30|extension@17,32|extension@17,34|extension@17,35|extension@18,24|extension@18,25|extension@18,26|extension@18,28|extension@18,30|extension@18,32|extension@18,34|extension@18,35|extension@19,24|extension@19,25|extension@19,26|extension@19,27|extension@19,29|extension@19,31|extension@19,33|extension@19,34|extension@19,35|extension@20,25|extension@20,27|extension@20,28|extension@20,29|extension@20,32|extension@20,33|extension@20,34|extension@21,25|extension@21,26|extension@21,27|extension@21,28|extension@21,35|extension@37,16|extension@38,17|extension@39,15|extension@39,16|extension@39,17|extractor@29,24|link@14,26|link@31,15|link@38,15|rampart@10,24|rampart@10,25|rampart@11,24|rampart@11,25|rampart@12,23|rampart@12,24|rampart@12,25|rampart@13,23|rampart@13,24|rampart@13,25|rampart@14,23|rampart@14,24|rampart@15,23|rampart@15,24|rampart@15,25|rampart@16,23|rampart@16,24|rampart@17,23|rampart@17,24|rampart@18,23|rampart@18,24|rampart@19,23|rampart@19,24|rampart@2,27|rampart@2,28|rampart@2,29|rampart@2,30|rampart@20,22|rampart@20,23|rampart@20,24|rampart@20,26|rampart@21,22|rampart@21,23|rampart@21,24|rampart@22,35|rampart@23,24|rampart@23,25|rampart@23,26|rampart@24,24|rampart@24,25|rampart@24,26|rampart@24,34|rampart@25,25|rampart@25,26|rampart@26,33|rampart@26,34|rampart@26,35|rampart@26,36|rampart@26,37|rampart@26,38|rampart@26,39|rampart@26,40|rampart@26,41|rampart@26,42|rampart@27,33|rampart@27,34|rampart@27,35|rampart@27,36|rampart@27,37|rampart@27,38|rampart@27,39|rampart@27,40|rampart@27,41|rampart@27,42|rampart@3,27|rampart@3,28|rampart@3,29|rampart@3,30|rampart@3,31|rampart@4,27|rampart@4,28|rampart@5,26|rampart@5,27|rampart@5,28|rampart@6,26|rampart@6,27|rampart@6,28|rampart@8,26|rampart@8,28|rampart@8,30|road@10,23|road@10,25|road@11,24|road@11,25|road@12,25|road@13,26|road@16,24|road@16,25|road@16,26|road@16,27|road@16,28|road@16,29|road@16,30|road@16,31|road@16,32|road@16,33|road@17,23|road@17,27|road@17,29|road@17,31|road@17,33|road@19,19|road@19,20|road@19,21|road@20,18|road@20,24|road@21,17|road@21,22|road@21,23|road@21,24|road@22,16|road@23,15|road@23,17|road@23,24|road@23,25|road@23,26|road@24,14|road@24,18|road@24,26|road@25,14|road@25,19|road@25,26|road@26,14|road@26,20|road@26,33|road@26,34|road@26,35|road@26,36|road@26,37|road@26,38|road@26,39|road@26,40|road@26,41|road@26,42|road@27,14|road@27,21|road@27,42|road@28,14|road@28,22|road@29,14|road@29,23|road@3,28|road@3,29|road@3,30|road@3,31|road@30,15|road@31,16|road@32,15|road@33,15|road@34,15|road@35,15|road@36,15|road@37,14|road@38,14|road@38,18|road@39,14|road@39,18|road@4,28|road@40,15|road@40,16|road@40,17|road@5,28|road@6,26|road@6,27|road@6,28|road@8,22|road@9,22|spawn@13,24|spawn@14,24|spawn@15,24|storage@15,25|terminal@13,25|tower@20,26|tower@22,35|tower@24,34|tower@8,26|tower@8,28|tower@8,30",
+    "afterFp": "container@19,28|container@19,32|container@28,23|container@38,16|container@6,22|extractor@29,24|link@14,26|link@32,15|link@38,15|rampart@10,24|rampart@10,25|rampart@11,24|rampart@11,25|rampart@12,23|rampart@12,24|rampart@12,25|rampart@13,23|rampart@13,24|rampart@13,25|rampart@14,23|rampart@14,24|rampart@15,23|rampart@15,24|rampart@15,25|rampart@16,23|rampart@16,24|rampart@17,23|rampart@17,24|rampart@18,23|rampart@18,24|rampart@19,23|rampart@19,24|rampart@2,27|rampart@2,28|rampart@2,29|rampart@2,30|rampart@20,22|rampart@20,23|rampart@20,24|rampart@20,26|rampart@21,22|rampart@21,23|rampart@21,24|rampart@22,35|rampart@23,24|rampart@23,25|rampart@23,26|rampart@24,24|rampart@24,25|rampart@24,26|rampart@24,34|rampart@25,25|rampart@25,26|rampart@26,33|rampart@26,34|rampart@26,35|rampart@26,36|rampart@26,37|rampart@26,38|rampart@26,39|rampart@26,40|rampart@26,41|rampart@26,42|rampart@27,33|rampart@27,34|rampart@27,35|rampart@27,36|rampart@27,37|rampart@27,38|rampart@27,39|rampart@27,40|rampart@27,41|rampart@27,42|rampart@3,27|rampart@3,28|rampart@3,29|rampart@3,30|rampart@3,31|rampart@4,27|rampart@4,28|rampart@5,26|rampart@5,27|rampart@5,28|rampart@6,26|rampart@6,27|rampart@6,28|rampart@8,26|rampart@8,28|rampart@8,30|road@10,23|road@10,25|road@11,24|road@11,25|road@12,25|road@13,26|road@16,24|road@16,25|road@16,26|road@16,27|road@16,28|road@16,29|road@16,30|road@16,31|road@16,32|road@16,33|road@17,23|road@17,27|road@17,29|road@17,31|road@17,33|road@18,22|road@19,19|road@19,20|road@19,21|road@20,18|road@20,24|road@21,17|road@21,22|road@21,23|road@21,24|road@22,16|road@23,15|road@23,17|road@23,24|road@23,25|road@23,26|road@24,14|road@24,18|road@24,26|road@25,14|road@25,19|road@25,26|road@26,14|road@26,20|road@26,33|road@26,34|road@26,35|road@26,36|road@26,37|road@26,38|road@26,39|road@26,40|road@26,41|road@26,42|road@27,14|road@27,21|road@27,42|road@28,14|road@28,22|road@29,14|road@29,23|road@3,28|road@3,29|road@3,30|road@3,31|road@30,15|road@31,16|road@32,16|road@33,15|road@34,15|road@35,15|road@36,15|road@4,28|road@5,28|road@6,26|road@6,27|road@6,28|road@8,22|road@9,22|spawn@13,24|spawn@14,24|spawn@15,24|storage@15,25|terminal@13,25|tower@20,26|tower@22,35|tower@24,34|tower@8,26|tower@8,28|tower@8,30",
+    "samePositions": false,
+    "missingAfter": 2,
+    "restored": 3458
+  },
+  "errors": [
+    "boot logger: TypeError: Class constructor Log cannot be invoked without 'new'",
+    "boot logger: TypeError: Class constructor Log cannot be invoked without 'new'",
+    "boot logger: TypeError: Class constructor Log cannot be invoked without 'new'"
+  ],
+  "byRcl": {
+    "8": {
+      "hub": {
+        "x": 14,
+        "y": 25,
+        "mode": "fastfill"
+      },
+      "stop": "max-ticks",
+      "ticks": 801,
+      "counts": {
+        "controller": 1,
+        "source": 2,
+        "mineral": 1,
+        "tower": 6,
+        "spawn": 3,
+        "container": 3,
+        "extractor": 1,
+        "storage": 1,
+        "terminal": 1,
+        "extension": 55,
+        "link": 3,
+        "rampart": 80,
+        "road": 87,
+        "constructedWall": 14
+      }
+    }
+  },
+  "objects": [
+    {
+      "type": "controller",
+      "structureType": "controller",
+      "x": 31,
+      "y": 17,
+      "user": "bot",
+      "room": "E7N7"
+    },
+    {
+      "type": "source",
+      "structureType": "source",
+      "x": 7,
+      "y": 23,
+      "room": "E7N7"
+    },
+    {
+      "type": "source",
+      "structureType": "source",
+      "x": 37,
+      "y": 17,
+      "room": "E7N7"
+    },
+    {
+      "type": "mineral",
+      "structureType": "mineral",
+      "x": 29,
+      "y": 24,
+      "room": "E7N7"
+    },
+    {
+      "type": "tower",
+      "structureType": "tower",
+      "x": 8,
+      "y": 26,
+      "user": "bot",
+      "hits": 3000,
+      "hitsMax": 3000,
+      "room": "E7N7"
+    },
+    {
+      "type": "tower",
+      "structureType": "tower",
+      "x": 8,
+      "y": 28,
+      "user": "bot",
+      "hits": 3000,
+      "hitsMax": 3000,
+      "room": "E7N7"
+    },
+    {
+      "type": "spawn",
+      "structureType": "spawn",
+      "x": 13,
+      "y": 24,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7",
+      "name": "Spawn1"
+    },
+    {
+      "type": "container",
+      "structureType": "container",
+      "x": 6,
+      "y": 22,
+      "user": "bot",
+      "hits": 250000,
+      "hitsMax": 250000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extractor",
+      "structureType": "extractor",
+      "x": 29,
+      "y": 24,
+      "user": "bot",
+      "hits": 500,
+      "hitsMax": 500,
+      "room": "E7N7"
+    },
+    {
+      "type": "storage",
+      "structureType": "storage",
+      "x": 15,
+      "y": 25,
+      "user": "bot",
+      "hits": 10000,
+      "hitsMax": 10000,
+      "room": "E7N7"
+    },
+    {
+      "type": "terminal",
+      "structureType": "terminal",
+      "x": 13,
+      "y": 25,
+      "user": "bot",
+      "hits": 3000,
+      "hitsMax": 3000,
+      "room": "E7N7"
+    },
+    {
+      "type": "spawn",
+      "structureType": "spawn",
+      "x": 14,
+      "y": 24,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7",
+      "name": "Spawn2"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 17,
+      "y": 26,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "tower",
+      "structureType": "tower",
+      "x": 20,
+      "y": 26,
+      "user": "bot",
+      "hits": 3000,
+      "hitsMax": 3000,
+      "room": "E7N7"
+    },
+    {
+      "type": "tower",
+      "structureType": "tower",
+      "x": 24,
+      "y": 34,
+      "user": "bot",
+      "hits": 3000,
+      "hitsMax": 3000,
+      "room": "E7N7"
+    },
+    {
+      "type": "tower",
+      "structureType": "tower",
+      "x": 22,
+      "y": 35,
+      "user": "bot",
+      "hits": 3000,
+      "hitsMax": 3000,
+      "room": "E7N7"
+    },
+    {
+      "type": "tower",
+      "structureType": "tower",
+      "x": 8,
+      "y": 30,
+      "user": "bot",
+      "hits": 3000,
+      "hitsMax": 3000,
+      "room": "E7N7"
+    },
+    {
+      "type": "container",
+      "structureType": "container",
+      "x": 38,
+      "y": 16,
+      "user": "bot",
+      "hits": 250000,
+      "hitsMax": 250000,
+      "room": "E7N7"
+    },
+    {
+      "type": "container",
+      "structureType": "container",
+      "x": 28,
+      "y": 23,
+      "user": "bot",
+      "hits": 250000,
+      "hitsMax": 250000,
+      "room": "E7N7"
+    },
+    {
+      "type": "link",
+      "structureType": "link",
+      "x": 14,
+      "y": 26,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 18,
+      "y": 26,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 19,
+      "y": 26,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "spawn",
+      "structureType": "spawn",
+      "x": 15,
+      "y": 24,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7",
+      "name": "Spawn3"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 20,
+      "y": 26,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 8,
+      "y": 26,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 24,
+      "y": 34,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 8,
+      "y": 28,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 22,
+      "y": 35,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 8,
+      "y": 30,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 19,
+      "y": 27,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 17,
+      "y": 28,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 18,
+      "y": 28,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "link",
+      "structureType": "link",
+      "x": 38,
+      "y": 15,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 12,
+      "y": 23,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 12,
+      "y": 24,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 13,
+      "y": 23,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 13,
+      "y": 26,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 16,
+      "y": 27,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 16,
+      "y": 25,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 16,
+      "y": 26,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 19,
+      "y": 29,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 17,
+      "y": 30,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 18,
+      "y": 30,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "link",
+      "structureType": "link",
+      "x": 31,
+      "y": 15,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 11,
+      "y": 24,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 14,
+      "y": 23,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 10,
+      "y": 24,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 5,
+      "y": 26,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 5,
+      "y": 27,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 4,
+      "y": 27,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 16,
+      "y": 28,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 17,
+      "y": 27,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 11,
+      "y": 24,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 17,
+      "y": 23,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 19,
+      "y": 31,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 17,
+      "y": 32,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 18,
+      "y": 32,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 3,
+      "y": 27,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 2,
+      "y": 27,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 2,
+      "y": 28,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 13,
+      "y": 24,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 2,
+      "y": 29,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 2,
+      "y": 30,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 16,
+      "y": 23,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 16,
+      "y": 29,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 17,
+      "y": 29,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 10,
+      "y": 23,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 19,
+      "y": 33,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 17,
+      "y": 34,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 18,
+      "y": 34,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 15,
+      "y": 23,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 18,
+      "y": 23,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 19,
+      "y": 23,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 14,
+      "y": 24,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 17,
+      "y": 23,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 24,
+      "y": 25,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 25,
+      "y": 25,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 16,
+      "y": 30,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 9,
+      "y": 22,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 19,
+      "y": 20,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 19,
+      "y": 21,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 19,
+      "y": 34,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 20,
+      "y": 29,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 20,
+      "y": 28,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 20,
+      "y": 23,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 20,
+      "y": 22,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 27,
+      "y": 41,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 15,
+      "y": 24,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 24,
+      "y": 24,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 27,
+      "y": 34,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 27,
+      "y": 33,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 16,
+      "y": 31,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 17,
+      "y": 31,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 8,
+      "y": 22,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 19,
+      "y": 19,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 21,
+      "y": 28,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 20,
+      "y": 32,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 20,
+      "y": 27,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 27,
+      "y": 35,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 27,
+      "y": 36,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 27,
+      "y": 38,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 13,
+      "y": 25,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 27,
+      "y": 37,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 27,
+      "y": 40,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 27,
+      "y": 39,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 16,
+      "y": 32,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 20,
+      "y": 18,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 16,
+      "y": 33,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 17,
+      "y": 33,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 21,
+      "y": 27,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 20,
+      "y": 33,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 15,
+      "y": 26,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 15,
+      "y": 25,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 11,
+      "y": 25,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 12,
+      "y": 25,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 16,
+      "y": 24,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 21,
+      "y": 17,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 22,
+      "y": 16,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 23,
+      "y": 17,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 23,
+      "y": 15,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 24,
+      "y": 18,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 21,
+      "y": 26,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 15,
+      "y": 27,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 15,
+      "y": 28,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 17,
+      "y": 24,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 18,
+      "y": 24,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 19,
+      "y": 24,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 24,
+      "y": 14,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 25,
+      "y": 19,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 25,
+      "y": 14,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 26,
+      "y": 20,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 26,
+      "y": 14,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 27,
+      "y": 21,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 15,
+      "y": 29,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 15,
+      "y": 30,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 15,
+      "y": 31,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 20,
+      "y": 24,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 21,
+      "y": 22,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 21,
+      "y": 23,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 27,
+      "y": 14,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 28,
+      "y": 22,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 28,
+      "y": 14,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 29,
+      "y": 23,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 29,
+      "y": 14,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 30,
+      "y": 15,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 15,
+      "y": 32,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 15,
+      "y": 33,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 15,
+      "y": 34,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 21,
+      "y": 24,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 10,
+      "y": 25,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 23,
+      "y": 24,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 31,
+      "y": 16,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 32,
+      "y": 15,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 33,
+      "y": 15,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 34,
+      "y": 15,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 35,
+      "y": 15,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 36,
+      "y": 15,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 16,
+      "y": 34,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 20,
+      "y": 34,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 17,
+      "y": 25,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 23,
+      "y": 25,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 23,
+      "y": 26,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 24,
+      "y": 26,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 12,
+      "y": 25,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 16,
+      "y": 24,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 11,
+      "y": 25,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 10,
+      "y": 25,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 18,
+      "y": 25,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 19,
+      "y": 25,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 20,
+      "y": 25,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 25,
+      "y": 26,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 4,
+      "y": 28,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 5,
+      "y": 28,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 20,
+      "y": 24,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 21,
+      "y": 22,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 21,
+      "y": 23,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 21,
+      "y": 24,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 21,
+      "y": 25,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 14,
+      "y": 27,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 15,
+      "y": 35,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 6,
+      "y": 26,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 6,
+      "y": 27,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 6,
+      "y": 28,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 5,
+      "y": 28,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 6,
+      "y": 26,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 6,
+      "y": 27,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 6,
+      "y": 28,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 23,
+      "y": 24,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 23,
+      "y": 25,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 16,
+      "y": 35,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 17,
+      "y": 35,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 18,
+      "y": 35,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 3,
+      "y": 28,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 26,
+      "y": 40,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 26,
+      "y": 41,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 23,
+      "y": 26,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 4,
+      "y": 28,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 24,
+      "y": 26,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 3,
+      "y": 28,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 3,
+      "y": 29,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 3,
+      "y": 30,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 19,
+      "y": 35,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 21,
+      "y": 35,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 17,
+      "y": 24,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 26,
+      "y": 42,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 27,
+      "y": 42,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 26,
+      "y": 33,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 3,
+      "y": 31,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 25,
+      "y": 26,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 26,
+      "y": 36,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 26,
+      "y": 37,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 26,
+      "y": 33,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 26,
+      "y": 34,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 18,
+      "y": 24,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 19,
+      "y": 24,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 39,
+      "y": 15,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 26,
+      "y": 34,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 26,
+      "y": 35,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 26,
+      "y": 36,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 26,
+      "y": 38,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 26,
+      "y": 35,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 26,
+      "y": 39,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 26,
+      "y": 40,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 26,
+      "y": 41,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 26,
+      "y": 42,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 39,
+      "y": 16,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 26,
+      "y": 37,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 26,
+      "y": 38,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 26,
+      "y": 39,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 27,
+      "y": 42,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 39,
+      "y": 17,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 3,
+      "y": 29,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 3,
+      "y": 30,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "rampart",
+      "structureType": "rampart",
+      "x": 3,
+      "y": 31,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 37,
+      "y": 16,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 37,
+      "y": 14,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 38,
+      "y": 14,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 39,
+      "y": 14,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 39,
+      "y": 18,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "extension",
+      "structureType": "extension",
+      "x": 38,
+      "y": 17,
+      "user": "bot",
+      "hits": 1000,
+      "hitsMax": 1000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 38,
+      "y": 18,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 40,
+      "y": 15,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 40,
+      "y": 16,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "road",
+      "structureType": "road",
+      "x": 40,
+      "y": 17,
+      "user": "bot",
+      "hits": 5000,
+      "hitsMax": 5000,
+      "room": "E7N7"
+    },
+    {
+      "type": "constructedWall",
+      "structureType": "constructedWall",
+      "x": 12,
+      "y": 22,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "constructedWall",
+      "structureType": "constructedWall",
+      "x": 11,
+      "y": 23,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "constructedWall",
+      "structureType": "constructedWall",
+      "x": 14,
+      "y": 22,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "constructedWall",
+      "structureType": "constructedWall",
+      "x": 16,
+      "y": 22,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "constructedWall",
+      "structureType": "constructedWall",
+      "x": 18,
+      "y": 22,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "constructedWall",
+      "structureType": "constructedWall",
+      "x": 9,
+      "y": 23,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "constructedWall",
+      "structureType": "constructedWall",
+      "x": 26,
+      "y": 24,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "constructedWall",
+      "structureType": "constructedWall",
+      "x": 25,
+      "y": 23,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "constructedWall",
+      "structureType": "constructedWall",
+      "x": 4,
+      "y": 26,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "constructedWall",
+      "structureType": "constructedWall",
+      "x": 2,
+      "y": 26,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "constructedWall",
+      "structureType": "constructedWall",
+      "x": 28,
+      "y": 34,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "constructedWall",
+      "structureType": "constructedWall",
+      "x": 28,
+      "y": 36,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "constructedWall",
+      "structureType": "constructedWall",
+      "x": 28,
+      "y": 38,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    },
+    {
+      "type": "constructedWall",
+      "structureType": "constructedWall",
+      "x": 28,
+      "y": 40,
+      "user": "bot",
+      "hits": 1,
+      "hitsMax": 1,
+      "room": "E7N7"
+    }
+  ],
+  "phaseCpu": [
+    {
+      "phase": "plan_sync",
+      "cpu": 0.003,
+      "ok": true
+    },
+    {
+      "phase": "plan_sync",
+      "cpu": 0.023,
+      "ok": true
+    },
+    {
+      "phase": "hub",
+      "cpu": 0.014,
+      "ok": true
+    },
+    {
+      "phase": "anchors",
+      "cpu": 0.301,
+      "ok": true
+    },
+    {
+      "phase": "extensions",
+      "cpu": 0.311,
+      "ok": true
+    },
+    {
+      "phase": "core",
+      "cpu": 0.569,
+      "ok": true
+    },
+    {
+      "phase": "economy",
+      "cpu": 0.489,
+      "ok": true
+    },
+    {
+      "phase": "auxiliary",
+      "cpu": 0.005,
+      "ok": true
+    },
+    {
+      "phase": "ramparts",
+      "cpu": 0.381,
+      "ok": true
+    },
+    {
+      "phase": "global_perimeter",
+      "cpu": 0.004,
+      "ok": true
+    },
+    {
+      "phase": "global_roads",
+      "cpu": 0.01,
+      "ok": true
+    }
+  ],
+  "profile": null
+}

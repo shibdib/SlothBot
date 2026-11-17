@@ -1,0 +1,15 @@
+shibdib/SlothBot fabdf26ec0fe197a74baa12316bfeef41b79cd1d
+pre-#93 parent (Audit intel and add an attack-ease snapshot #92)
+fetched 2026-11-14 America/New_York from Bob-Desktop git archive (fetch-only, no checkout)
+previous official-run snapshot was 5547cdbca6cf (kept at vendor/SlothBot-5547cdbc)
+BOT_DIR=/dojo/construction/vendor/SlothBot
+harness=direct-planner
+engine=4.3.2 common=2.16.1 driver=5.3.0
+maxTicks=300
+ticksPerRcl=80
+cpuLimit=300
+rclStart=8
+isolation=fresh-node-per-layout
+parallel=6
+started=2026-11-17T01:32:33.837Z
+startedLocal=11/16/2026, 8:32:33 PM America/New_York

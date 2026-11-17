@@ -536,12 +536,17 @@ function getWalkwayRoadTiles(room) {
         return tiles;
     }
     if (!spots || !spots.length) return tiles;
+    const extensions = collectPlannedExtensionKeys(room);
     for (let i = 0; i < spots.length; i++) {
         const p = spots[i];
         if (!p) continue;
+        const key = getPosKey(p);
+        // A walkway on a planned extension removes that extension and pulls
+        // hub traffic through the filler seats.
+        if (extensions.has(key)) continue;
         const pos = new RoomPosition(p.x, p.y, room.name);
         if (pos.isExit() || tileHasRoadAvoid(pos)) continue;
-        tiles.add(getPosKey(pos));
+        tiles.add(key);
     }
     return tiles;
 }
@@ -926,19 +931,6 @@ function widenRoadStep(room, x, y, px, py, network, connector, layout, matrix, a
         if (paintOwnedRoad(room, x + perps[i][0], y + perps[i][1], network, connector, layout, matrix, avoid)) {
             return;
         }
-    }
-    // Both open sides were planned extensions. One of them has to be the
-    // passing lane or the controller road stays a single-tile choke.
-    const terrain = Game.map.getRoomTerrain(room.name);
-    for (let i = 0; i < perps.length; i++) {
-        const sx = x + perps[i][0];
-        const sy = y + perps[i][1];
-        if (sx < 1 || sx > 48 || sy < 1 || sy > 48) continue;
-        if (terrain.get(sx, sy) === TERRAIN_MASK_WALL) continue;
-        const key = getPosKey({x: sx, y: sy});
-        if (!clearExtensionForRoad(room, sx, sy)) continue;
-        avoid.delete(key);
-        if (paintOwnedRoad(room, sx, sy, network, connector, layout, matrix, avoid)) return;
     }
 }
 
@@ -1376,10 +1368,6 @@ function computeOwnedRoadPlan(room, fingerprint) {
         for (const key of walkway) built.connector.add(key);
     }
     const desired = new Set([...networkSeed, ...built.connector]);
-    try {
-        require('planGeomExtensions').dropExtensionsOnRoadTiles(room, desired);
-    } catch (e) { /* extensions optional */
-    }
     const targets = getRoadTargets(room);
     const origin = getRoadOrigin(room);
     const plan = {

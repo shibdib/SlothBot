@@ -46,7 +46,6 @@ const {
     clearDynamicLayoutMemory,
     countPlaceableBunkerExtensionsAt,
     getDynamicSpecialAssignments,
-    reservedAccessKeys,
 } = require('planGeomExtensions');
 
 const {
@@ -2013,18 +2012,6 @@ function towerHubsTooCloseToSpawn(room, hubs) {
     return false;
 }
 
-/** Exit and harvest walks stay two tiles clear of a tower, not just the path tile. */
-function blocksReservedWalk(room, x, y) {
-    const reserved = reservedAccessKeys(room);
-    if (!reserved || !reserved.size) return false;
-    for (let dy = -2; dy <= 2; dy++) {
-        for (let dx = -2; dx <= 2; dx++) {
-            if (reserved.has((x + dx) + ',' + (y + dy))) return true;
-        }
-    }
-    return false;
-}
-
 function candidateAllowed(room, x, y, blocked, srcPos, ctrlPos, extensionStamp, hubXY, skipExit) {
     if (x < 2 || x > 47 || y < 2 || y > 47) return null;
     const terrain = Game.map.getRoomTerrain(room.name);
@@ -2032,7 +2019,6 @@ function candidateAllowed(room, x, y, blocked, srcPos, ctrlPos, extensionStamp, 
     const key = towerTileKey(x, y);
     if (blocked.has(key)) return null;
     if (isTowerTileBlockedByWorld(room, x, y)) return null;
-    if (blocksReservedWalk(room, x, y)) return null;
     if (tooCloseToSpawn(x, y, spawnTilesForTowers(room, hubXY))) return null;
     for (let i = 0; i < srcPos.length; i++) {
         if (cheby(x, y, srcPos[i].x, srcPos[i].y) < TOWER_ANCHOR_CLEARANCE) return null;
@@ -2256,22 +2242,6 @@ function selectTowerHubs(room) {
     const selected = filtered.map(function (c) {
         return {x: c.x, y: c.y};
     });
-    // Ring clearance and a missing seal used to stop at 4 tiles. Swamp is
-    // buildable, so keep searching the open room until six towers fit.
-    if (selected.length < MAX_TOWER_HUBS) {
-        const extras = planAccess.towerFillTiles(terrain, {
-            blocked,
-            reserved: reservedAccessKeys(room),
-            taken: selected,
-            want: MAX_TOWER_HUBS,
-            center: hubXY,
-            avoid: spawnTilesForTowers(room, hubXY),
-            avoidRange: TOWER_SPAWN_CLEARANCE,
-            exits: collectExitTiles(room),
-            exitClearance: TOWER_EXIT_CLEARANCE,
-        });
-        for (let i = 0; i < extras.length; i++) selected.push(extras[i]);
-    }
     return {
         hubs: selected,
         candidateCount: candidates.length,
@@ -2296,7 +2266,6 @@ function collectEmergencyTowerCandidates(room, hubXY, blocked, extensionStamp, w
             if (terrain.get(x, y) === TERRAIN_MASK_WALL) return;
             const key = towerTileKey(x, y);
             if (blocked.has(key)) return;
-            if (blocksReservedWalk(room, x, y)) return;
             if (tooCloseToSpawn(x, y, spawnTiles)) return;
             if (isTowerTileBlockedByWorld(room, x, y)) return;
             const sealDist = minDistToWalls(x, y, walls);

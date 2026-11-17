@@ -1,0 +1,14 @@
+{
+  "name": "construction-direct",
+  "private": true,
+  "description": "Direct official-engine construction planner harness (planner-only cpuMs, compare-offline).",
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@screeps/common": "2.16.1",
+    "@screeps/driver": "5.3.0",
+    "@screeps/engine": "4.3.2",
+    "lodash": "4.17.21"
+  }
+}

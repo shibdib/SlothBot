@@ -694,8 +694,7 @@ function computeExtensionPlan(room) {
                 return null;
             }
         })();
-        const planned = hub ? fastfillExtensionTiles(hub.x, hub.y, (x, y) => fastfillTileOpen(room, x, y)) : [];
-        const extensions = topUpExtensionTiles(room, planned);
+        const extensions = hub ? fastfillExtensionTiles(hub.x, hub.y, (x, y) => fastfillTileOpen(room, x, y)) : [];
         return {
             mode,
             extensions,
