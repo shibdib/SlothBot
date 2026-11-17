@@ -978,54 +978,141 @@ function assignSlots(members, slots, saved, anchor) {
     return assign;
 }
 
-// One step onto the assigned slot. Two bodies that want each other's tiles swap.
+// A seated mate steps off the tile someone needs. Own creeps swap and chain
+// in one tick, so a hold on an occupied next step is a missed move.
+function yieldDir(blocker, mover, assign, costAt, claimed) {
+    const want = assign && mover && assign[mover.name];
+    const options = [];
+    if (want && chebyshev(blocker.x, blocker.y, want.x, want.y) === 1) options.push(want);
+    if (mover) options.push({x: mover.x, y: mover.y});
+    for (let d = 1; d <= 8; d++) {
+        options.push({x: blocker.x + DX[d], y: blocker.y + DY[d]});
+    }
+    for (let i = 0; i < options.length; i++) {
+        const tile = options[i];
+        if (tile.x < 0 || tile.y < 0 || tile.x > 49 || tile.y > 49) continue;
+        if (costAt && costAt(tile.x, tile.y) >= BLOCKED) continue;
+        const key = tile.x + ',' + tile.y;
+        if (claimed[key] && claimed[key] !== blocker.name) continue;
+        const dir = dirFromDelta(tile.x - blocker.x, tile.y - blocker.y);
+        if (!dir) continue;
+        return dir;
+    }
+    return 0;
+}
+
+// One step onto the assigned slot. A free next tile, or a mate who leaves
+// it this tick, is a legal step. Swaps and short chains are issued together.
 function stepsToSlots(members, assign, costAt, allowEdge) {
     const intents = Object.create(null);
     const list = members || [];
-    const pref = Object.create(null);
+    const by = Object.create(null);
+    const at = Object.create(null);
     for (let i = 0; i < list.length; i++) {
         const m = list[i];
-        pref[m.name] = stepTowardSlot(m, assign[m.name], Object.create(null), costAt, allowEdge, list);
+        if (!m) continue;
+        by[m.name] = m;
+        at[m.x + ',' + m.y] = m;
+    }
+    const pref = Object.create(null);
+    const dir = Object.create(null);
+    const why = Object.create(null);
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        const slot = assign && assign[m.name];
+        if (!slot || (m.x === slot.x && m.y === slot.y)) {
+            pref[m.name] = 0;
+            dir[m.name] = 0;
+            why[m.name] = 'seated';
+            continue;
+        }
+        let step = 0;
+        if (costAt) {
+            const found = searchPath(
+                {x: m.x, y: m.y}, {x: slot.x, y: slot.y}, costAt, FILE_MASK, 0, 800
+            );
+            if (found && !found.incomplete) step = found.dir || 0;
+        }
+        if (!step) step = stepTowardSlot(m, slot, Object.create(null), costAt, allowEdge, list);
+        pref[m.name] = step || 0;
+    }
+    for (let pass = 0; pass < list.length + 1; pass++) {
+        for (let i = 0; i < list.length; i++) {
+            const m = list[i];
+            if (!m || dir[m.name] || why[m.name] === 'seated') continue;
+            const step = pref[m.name] || 0;
+            if (!step) {
+                why[m.name] = 'no-step';
+                continue;
+            }
+            const nx = m.x + DX[step];
+            const ny = m.y + DY[step];
+            if (nx < 0 || ny < 0 || nx > 49 || ny > 49) continue;
+            if (costAt && costAt(nx, ny) >= BLOCKED) {
+                why[m.name] = 'wall';
+                continue;
+            }
+            const exitRow = nx === 0 || ny === 0 || nx === 49 || ny === 49;
+            const slot = assign && assign[m.name];
+            if (exitRow && !(allowEdge && slot && nx === slot.x && ny === slot.y)) {
+                why[m.name] = 'edge';
+                continue;
+            }
+            const occ = at[nx + ',' + ny];
+            if (!occ || occ.name === m.name) {
+                dir[m.name] = step;
+                why[m.name] = 'free';
+                continue;
+            }
+            const occDir = dir[occ.name] || 0;
+            const swap = occDir && occ.x + DX[occDir] === m.x && occ.y + DY[occDir] === m.y;
+            const gone = occDir && (occ.x + DX[occDir] !== nx || occ.y + DY[occDir] !== ny);
+            if (swap || gone) {
+                dir[m.name] = step;
+                why[m.name] = swap ? 'swap' : 'chain';
+                continue;
+            }
+            if (occDir) continue;
+            const claimed = Object.create(null);
+            const names = Object.keys(dir);
+            for (let c = 0; c < names.length; c++) {
+                const who = by[names[c]];
+                const d = dir[names[c]] || 0;
+                if (!who) continue;
+                const lx = d ? who.x + DX[d] : who.x;
+                const ly = d ? who.y + DY[d] : who.y;
+                claimed[lx + ',' + ly] = who.name;
+            }
+            const vac = yieldDir(occ, m, assign, costAt, claimed);
+            if (!vac) {
+                why[m.name] = 'blocked';
+                continue;
+            }
+            dir[occ.name] = vac;
+            why[occ.name] = 'yield';
+            dir[m.name] = step;
+            why[m.name] = 'chain';
+        }
     }
     for (let i = 0; i < list.length; i++) {
         const m = list[i];
-        const slot = assign[m.name];
-        let dir = pref[m.name] || 0;
-        const occMap = Object.create(null);
-        for (let j = 0; j < list.length; j++) {
-            const other = list[j];
-            if (!other || other.name === m.name) continue;
-            const otherDir = pref[other.name] || 0;
-            if (!otherDir) occMap[other.x + ',' + other.y] = other.name;
-            else occMap[(other.x + DX[otherDir]) + ',' + (other.y + DY[otherDir])] = other.name;
-        }
-        const onto = !!(slot && allowEdge && onEdge(slot.x, slot.y));
-        if (dir && !landingFree(m.x, m.y, dir, m.name, occMap, onto)) {
-            const nx = m.x + DX[dir];
-            const ny = m.y + DY[dir];
-            let swap = false;
-            for (let j = 0; j < list.length; j++) {
-                const other = list[j];
-                if (!other || other.x !== nx || other.y !== ny) continue;
-                const otherDir = pref[other.name] || 0;
-                if (otherDir && other.x + DX[otherDir] === m.x && other.y + DY[otherDir] === m.y) swap = true;
-            }
-            if (!swap) dir = stepTowardSlot(m, slot, occMap, costAt, allowEdge, list);
-        }
-        if (!dir && slot && (m.x !== slot.x || m.y !== slot.y)) {
-            const still = Object.create(null);
-            for (let j = 0; j < list.length; j++) {
-                const other = list[j];
-                if (!other || other.name === m.name) continue;
-                if (!(pref[other.name])) still[other.x + ',' + other.y] = other.name;
-            }
-            dir = closerOpen(m, slot, costAt, still);
-        }
+        if (!m) continue;
+        const step = dir[m.name] || 0;
+        const slot = assign && assign[m.name];
+        if (!why[m.name]) why[m.name] = step ? 'free' : 'hold';
+        dbg('reform', {
+            name: m.name,
+            from: m.x + ',' + m.y,
+            slot: slot ? slot.x + ',' + slot.y : '',
+            dir: step,
+            why: why[m.name],
+        });
         intents[m.name] = {
-            dir: dir,
-            source: dir ? 'reform' : 'hold',
-            action: dir ? 'square' : 'hold',
+            dir: step,
+            source: step ? 'reform' : 'hold',
+            action: step ? 'square' : 'hold',
             slot: slot,
+            reason: why[m.name],
         };
     }
     return intents;
@@ -3479,44 +3566,49 @@ function doorRun(costAt, dir, along) {
             if (along >= lo && along <= hi) chosen = row;
         }
     }
-    if (chosen.length > 4) {
-        let best = 0;
-        let bestD = 1e9;
-        const aim = along != null ? along : (horizontal ? chosen[0].x : chosen[0].y);
-        for (let i = 0; i + 4 <= chosen.length; i++) {
-            const mid = horizontal
-                ? (chosen[i].x + chosen[i + 3].x) / 2
-                : (chosen[i].y + chosen[i + 3].y) / 2;
-            const d = Math.abs(mid - aim);
-            if (d < bestD) {
-                bestD = d;
-                best = i;
-            }
-        }
-        chosen = chosen.slice(best, best + 4);
-    }
     return chosen;
 }
 
-// Tiles directly inside the door. Four-wide doors use one row. A narrower
-// door adds the row behind it so the squad can cross two then two.
-function stagingSlots(run, dir) {
+// A 2×2 just inside a door that is at least two tiles wide. A one-tile door
+// is a file of four, the terrain exception.
+function stagingSlots(run, dir, along) {
+    if (!run || !run.length) return [];
     const horizontal = dir === 1 || dir === 5;
     const inward = dir === 5 ? -1 : dir === 1 ? 1 : dir === 3 ? -1 : 1;
-    const front = [];
-    for (let i = 0; i < run.length; i++) {
-        const edge = run[i];
-        front.push(horizontal
-            ? {x: edge.x, y: edge.y + inward, edge: edge, row: 'front'}
-            : {x: edge.x + inward, y: edge.y, edge: edge, row: 'front'});
+    if (run.length === 1) {
+        const edge = run[0];
+        const slots = [];
+        for (let i = 1; i <= 4; i++) {
+            const tile = horizontal
+                ? {x: edge.x, y: edge.y + inward * i}
+                : {x: edge.x + inward * i, y: edge.y};
+            if (tile.x < 1 || tile.y < 1 || tile.x > 48 || tile.y > 48) break;
+            slots.push(tile);
+        }
+        return slots;
     }
-    if (front.length >= 4) return front.slice(0, 4);
-    const slots = front.slice();
-    for (let i = 0; i < front.length && slots.length < 4; i++) {
-        const tile = front[i];
-        slots.push(horizontal
-            ? {x: tile.x, y: tile.y + inward, edge: tile.edge, row: 'back'}
-            : {x: tile.x + inward, y: tile.y, edge: tile.edge, row: 'back'});
+    let i0 = 0;
+    if (run.length > 2) {
+        const aim = along != null ? along : (horizontal ? run[0].x : run[0].y);
+        let bestD = 1e9;
+        for (let i = 0; i + 1 < run.length; i++) {
+            const mid = horizontal ? (run[i].x + run[i + 1].x) / 2 : (run[i].y + run[i + 1].y) / 2;
+            const d = Math.abs(mid - aim);
+            if (d < bestD) {
+                bestD = d;
+                i0 = i;
+            }
+        }
+    }
+    const cols = [run[i0], run[i0 + 1]];
+    const slots = [];
+    for (let row = 1; row <= 2; row++) {
+        for (let c = 0; c < cols.length; c++) {
+            const edge = cols[c];
+            slots.push(horizontal
+                ? {x: edge.x, y: edge.y + inward * row}
+                : {x: edge.x + inward * row, y: edge.y});
+        }
     }
     return slots;
 }
@@ -3524,7 +3616,7 @@ function stagingSlots(run, dir) {
 // File across a room onto a staging row inside the door, then step onto the
 // exit together. A body on its staging tile holds. It does not step onto the
 // edge alone, which the exit guard would pull back inland.
-function fileToExit(members, leader, hop, costAt, along, stall) {
+function fileToExit(members, leader, hop, costAt, along, stall, savedAssign) {
     const intents = Object.create(null);
     const list = [];
     const room = leader && leader.room;
@@ -3534,11 +3626,20 @@ function fileToExit(members, leader, hop, costAt, along, stall) {
     }
     if (!hop || !list.length) return {intents: intents, incomplete: true, dir: 0, seated: 0};
     const run = doorRun(costAt, hop.dir, along);
-    const slots = stagingSlots(run, hop.dir);
+    const slots = stagingSlots(run, hop.dir, along);
     list.sort(function (a, b) { return exitDistance(a, hop.dir) - exitDistance(b, hop.dir); });
     const used = Object.create(null);
-    const assign = Object.create(null);
-    for (let i = 0; i < list.length; i++) {
+    let assign = null;
+    if (savedAssign) {
+        let keep = true;
+        for (let i = 0; i < list.length; i++) {
+            const slot = savedAssign[list[i].name];
+            if (!slot) keep = false;
+        }
+        if (keep) assign = savedAssign;
+    }
+    if (!assign) assign = Object.create(null);
+    for (let i = 0; i < list.length && i < slots.length && assign !== savedAssign; i++) {
         const m = list[i];
         let best = null;
         let bestD = 1e9;
@@ -3556,65 +3657,22 @@ function fileToExit(members, leader, hop, costAt, along, stall) {
         used[best.x + ',' + best.y] = m.name;
         assign[m.name] = best;
     }
+    const packed = stepsToSlots(list, assign, costAt, true);
     let seated = 0;
     for (let i = 0; i < list.length; i++) {
         const m = list[i];
         const slot = assign[m.name];
-        if (slot && m.x === slot.x && m.y === slot.y) seated++;
-    }
-    // All four on the staging row, or the stragglers have not got closer.
-    const ready = seated === list.length || (stall >= 4 && seated >= Math.min(2, list.length));
-    const occupied = Object.create(null);
-    for (let i = 0; i < list.length; i++) occupied[list[i].x + ',' + list[i].y] = list[i].name;
-    for (let i = 0; i < list.length; i++) {
-        const m = list[i];
-        const slot = assign[m.name];
-        let dir = 0;
-        let action = 'hold';
-        if (slot && m.x === slot.x && m.y === slot.y) {
-            // On the staging tile. Step onto the exit only when the whole file does.
-            if (ready) {
-                dir = hop.dir;
-                action = 'exit';
-            } else {
-                action = 'stage';
+        const step = packed[m.name];
+        if (slot && m.x === slot.x && m.y === slot.y && !(step && step.dir)) {
+            seated++;
+            if (step) {
+                step.action = 'stage';
+                step.reason = 'stage';
             }
-        } else if (slot) {
-            const found = searchPath(
-                {x: m.x, y: m.y},
-                {x: slot.x, y: slot.y},
-                costAt,
-                FILE_MASK,
-                0,
-                800
-            );
-            dir = found && !found.incomplete ? (found.dir || 0) : 0;
-            if (dir) {
-                const nx = m.x + DX[dir];
-                const ny = m.y + DY[dir];
-                const onExit = ny === 0 || ny === 49 || nx === 0 || nx === 49 || edgeExitStep(m.x, m.y, dir);
-                const alongNow = (hop.dir === 1 || hop.dir === 5) ? Math.abs(m.x - slot.x) : Math.abs(m.y - slot.y);
-                const alongNext = (hop.dir === 1 || hop.dir === 5) ? Math.abs(nx - slot.x) : Math.abs(ny - slot.y);
-                const who = occupied[nx + ',' + ny];
-                if (onExit || alongNext > alongNow || (who && who !== m.name)) dir = 0;
-            }
-            if (!dir) dir = closerExitDir(m, hop.dir, slot, costAt, occupied);
-            if (dir && edgeExitStep(m.x, m.y, dir)) dir = 0;
-            action = dir ? 'file' : 'hold';
-        }
-        intents[m.name] = {
-            dir: dir,
-            source: dir ? 'file' : 'hold',
-            action: action,
-            reason: action === 'stage' ? 'stage' : action,
-        };
-        if (dir && !edgeExitStep(m.x, m.y, dir)) {
-            delete occupied[m.x + ',' + m.y];
-            occupied[(m.x + DX[dir]) + ',' + (m.y + DY[dir])] = m.name;
         }
     }
-    const lead = intents[leader.name];
-    return {intents: intents, incomplete: false, dir: lead && lead.dir || 0, assign: assign, seated: seated};
+    const lead = packed[leader.name];
+    return {intents: packed, incomplete: false, dir: lead && lead.dir || 0, assign: assign, seated: seated};
 }
 
 function fileIntents(members, leader, goal, costAt) {
@@ -3934,6 +3992,7 @@ function plan(input) {
     let gaveUp = !!sq.reformGaveUp;
     let stageStall = sq.stageStall || 0;
     let stageSeated = sq.stageSeated || 0;
+    let stageAssign = sq.stageAssign;
     if (sq.phase === 'reform' && reformAge >= REFORM_TICKS && !square) gaveUp = true;
     let cross = null;
     let narrow = false;
@@ -4130,8 +4189,9 @@ function plan(input) {
         }
         const crossing = gaveUp && hop && goalRoom !== here && !square;
         const filed = crossing
-            ? fileToExit(members, leader, hop, costAt, exitAlong, sq.stageStall || 0)
+            ? fileToExit(members, leader, hop, costAt, exitAlong, sq.stageStall || 0, sq.stageAssign)
             : fileIntents(members, leader, goal, costAt);
+        if (crossing && filed.assign) stageAssign = filed.assign;
         if (crossing) {
             const got = filed.seated || 0;
             stageSeated = got;
@@ -4528,6 +4588,7 @@ function plan(input) {
         reformGaveUp: gaveUp ? 1 : undefined,
         stageStall: stageStall || undefined,
         stageSeated: stageSeated || undefined,
+        stageAssign: stageAssign || undefined,
         reformSince: phase.phase === 'reform' && !gaveUp ? (sq.reformSince != null ? sq.reformSince : time) : undefined,
         reform: reformSave || undefined,
         cross: cross && !cross.done ? {

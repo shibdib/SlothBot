@@ -1643,7 +1643,11 @@ function testRetreatFileExit() {
     let sq = {phase: 'travel', since: 17, reformGaveUp: 1, shape: 'file', why: 'reform-timeout'};
     let home = false;
     let bounced = false;
-    for (let t = 18; t <= 40 && !home; t++) {
+    let squareBefore = false;
+    let rolled = false;
+    let landed = 0;
+    let squareAfter = 0;
+    for (let t = 18; t <= 40 && !(landed && t > landed + 2); t++) {
         const planned = engine.plan({
             members: members, time: t, sq: sq,
             committed: true, retreating: true, latch: true,
@@ -1651,6 +1655,10 @@ function testRetreatFileExit() {
             costAt: cost, facing: 0,
         });
         engine.guardCombatExit(planned.intents, members, 'W0N2', 'W0N1', 5);
+        const stillHere = members.every(function (m) { return m.room === 'W0N2'; });
+        const dirsNow = members.map(function (m) { return planned.intents[m.name] && planned.intents[m.name].dir; });
+        if (stillHere && engine.isSquare(members) && members.every(function (m) { return m.y <= 48; })) squareBefore = true;
+        if (stillHere && engine.isSquare(members) && dirsNow.every(function (d) { return d === 5; })) rolled = true;
         for (let i = 0; i < members.length; i++) {
             const m = members[i];
             const step = planned.intents[m.name] || {};
@@ -1672,9 +1680,14 @@ function testRetreatFileExit() {
         }
         sq = planned.sq;
         home = members.every(function (m) { return m.room === 'W0N1'; });
+        if (home && !landed) landed = t;
+        if (landed && !squareAfter && engine.isSquare(members)) squareAfter = t;
     }
     assert(!bounced, 'the exit guard does not pull a staging file back north');
-    assert(home, 'seed 30 reaches W0N1, ' + members.map(function (m) {
+    assert(squareBefore, 'seed 30 is a 2x2 before it steps onto the door');
+    assert(rolled, 'seed 30 uses the formed exit roll');
+    assert(home && squareAfter && squareAfter <= landed + 2,
+        'seed 30 is a 2x2 within 2 ticks of landing, landed ' + landed + ' square ' + squareAfter + ' ' + members.map(function (m) {
         return m.room + ':' + m.x + ',' + m.y;
     }).join(' '));
     const formed = [
