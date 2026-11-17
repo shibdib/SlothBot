@@ -144,6 +144,7 @@ function freeTileForDynamicSpecial(room, pos, structureType) {
         if (s.structureType === STRUCTURE_ROAD || s.structureType === STRUCTURE_RAMPART) continue;
         if (s.structureType === STRUCTURE_EXTENSION || s.structureType === STRUCTURE_CONTAINER) {
             try {
+                if (!require('planRoads').mayRemoveBuilt(room, s, 'dynamic-special')) return false;
                 if (s.destroy() !== OK) return false;
             } catch (e) {
                 return false;
@@ -250,6 +251,7 @@ function removeInvalidExtensions(room, options = {}) {
         const violation = getExtensionClearanceViolation(room, ext.pos, excluded);
         if (!violation) continue;
         try {
+            if (!require('planRoads').mayRemoveBuilt(room, ext, 'clearance-' + violation)) continue;
             ext.destroy();
             structures++;
             reasons[violation] = (reasons[violation] || 0) + 1;
@@ -771,7 +773,10 @@ function retireStaleBackfill(room, result) {
         if (!ext || !ext.pos) continue;
         const key = ext.pos.x + ',' + ext.pos.y;
         if (keep.has(key) || prev.indexOf(key) < 0) continue;
-        try { ext.destroy(); } catch (e) { /* already gone */ }
+        try {
+            if (!require('planRoads').mayRemoveBuilt(room, ext, 'backfill')) continue;
+            ext.destroy();
+        } catch (e) { /* already gone */ }
     }
     const sites = room.constructionSites || [];
     for (let i = 0; i < sites.length; i++) {
@@ -1007,6 +1012,46 @@ function liveAccessFingerprint(room) {
     return exts + ':' + sites + ':' + structs + ':' + lab;
 }
 
+function paveAroundBuiltExtension(room, pos) {
+    const terrain = Game.map.getRoomTerrain(room.name);
+    let labTiles = null;
+    try {
+        const cache = room.memory && room.memory.labClusterCache;
+        if (cache && cache.tiles) {
+            labTiles = {};
+            for (let i = 0; i < cache.tiles.length; i++) labTiles[cache.tiles[i]] = 1;
+        }
+    } catch (e) { /* no cache */ }
+    const dirs = [[0, -1], [1, 0], [0, 1], [-1, 0], [1, -1], [1, 1], [-1, 1], [-1, -1]];
+    let open = null;
+    for (let i = 0; i < dirs.length; i++) {
+        const x = pos.x + dirs[i][0];
+        const y = pos.y + dirs[i][1];
+        if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+        if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
+        if (labTiles && labTiles[x + y * 50]) continue;
+        const p = new RoomPosition(x, y, room.name);
+        const structs = p.lookFor(LOOK_STRUCTURES) || [];
+        let blocked = false;
+        let road = false;
+        for (let s = 0; s < structs.length; s++) {
+            const type = structs[s].structureType;
+            if (type === STRUCTURE_ROAD) road = true;
+            else if (type !== STRUCTURE_RAMPART) blocked = true;
+        }
+        if (blocked) continue;
+        if (road) return;
+        if (!open) open = p;
+    }
+    if (!open) return;
+    try {
+        if (open.createConstructionSite(STRUCTURE_ROAD) === OK && typeof log !== 'undefined' && log.a) {
+            log.a(room.name + ' road ' + open.x + ',' + open.y
+                + ' restores access around built extension ' + pos.x + ',' + pos.y, 'PLANNER');
+        }
+    } catch (e) { /* the extension stays either way */ }
+}
+
 function repairDynamicExtensionAccess(room) {
     if (!room || !room.memory || !room.memory.dynamicLayout) {
         return {ok: true, repaired: 0, skipped: 'not-dynamic'};
@@ -1048,6 +1093,10 @@ function repairDynamicExtensionAccess(room) {
         for (let s = 0; s < structs.length; s++) {
             if (structs[s].structureType !== STRUCTURE_EXTENSION) continue;
             try {
+                if (!require('planRoads').mayRemoveBuilt(room, structs[s], 'dynamic-access')) {
+                    paveAroundBuiltExtension(room, pos);
+                    continue;
+                }
                 if (structs[s].destroy() === OK) repaired++;
             } catch (e) { /* ignore */
             }

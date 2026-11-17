@@ -44,6 +44,9 @@ function planOnce(layout, engine, botDir, opts) {
     const maxTicks = opts.maxTicks != null ? opts.maxTicks : 300;
     const world = createWorld(layout, engine, opts);
     world.installGlobals();
+    if (layout.seedMemory && Memory.rooms && Memory.rooms[world.roomName]) {
+        Object.assign(Memory.rooms[world.roomName], layout.seedMemory);
+    }
     const {planner} = loadPlanner(botDir);
     if (typeof Memory !== 'undefined') {
         Memory.constructionCheck = true;
@@ -63,6 +66,9 @@ function planOnce(layout, engine, botDir, opts) {
     let plannerWallMs = 0;
     const tickCpuSamples = [];
     let jumpedLabCooldown = false;
+    let phaseSums = null;
+    const topTicks = [];
+    const cpuSkips = [];
     const loopHr0 = process.hrtime.bigint();
     const loopCpu0 = process.cpuUsage();
 
@@ -86,14 +92,36 @@ function planOnce(layout, engine, botDir, opts) {
         plannerCpuMs += tickCpu;
         plannerWallMs += tickWall;
         if (tickCpu > maxTickCpu) { maxTickCpu = tickCpu; maxTickAt = world.time; }
+        if (report && Array.isArray(report.phases)) {
+            const heavy = [];
+            for (let p = 0; p < report.phases.length; p++) {
+                const ph = report.phases[p];
+                if (!ph) continue;
+                if (ph.skipped === 'cpu') cpuSkips.push({tick: world.time, phase: ph.phase});
+                if (ph.cpu) heavy.push(ph.phase + ':' + ph.cpu);
+            }
+            topTicks.push({tick: world.time, cpu: Math.round(tickCpu * 10) / 10, phases: heavy});
+            topTicks.sort((a, b) => b.cpu - a.cpu);
+            if (topTicks.length > 3) topTicks.length = 3;
+        }
         if (tickWall > maxTickWall) maxTickWall = tickWall;
         if (tickCpuSamples.length < 12 || tickCpu >= 5) {
             tickCpuSamples.push({tick: world.time, cpu: Math.round(tickCpu * 10) / 10, wall: Math.round(tickWall * 10) / 10, reportCpu: report && report.cpu});
         }
-        if (report) lastReport = report;
+        if (report) {
+            lastReport = report;
+            if (Array.isArray(report.phases)) {
+                if (!phaseSums) phaseSums = {};
+                for (let p = 0; p < report.phases.length; p++) {
+                    const ph = report.phases[p];
+                    if (!ph || !ph.phase || !ph.cpu) continue;
+                    phaseSums[ph.phase] = (phaseSums[ph.phase] || 0) + ph.cpu;
+                }
+            }
+        }
         const completed = world.completeSites();
         const roomMem = global.Memory.rooms && global.Memory.rooms[world.roomName];
-        if (!jumpedLabCooldown && roomMem && roomMem.labHubSearchFailed && roomMem.labHubSearchFailed > world.time) {
+        if (!opts.noLabJump && !jumpedLabCooldown && roomMem && roomMem.labHubSearchFailed && roomMem.labHubSearchFailed > world.time) {
             world.jumpTime(roomMem.labHubSearchFailed);
             jumpedLabCooldown = true;
         }
@@ -138,7 +166,7 @@ function planOnce(layout, engine, botDir, opts) {
         plannerCpuMs, plannerWallMs, loopCpuMs, loopWallMs, tickCpuSamples,
         cpuUserMs: loopCpu.user / 1000, cpuSystemMs: loopCpu.system / 1000,
         ticks: world.time, errors: world.errors.slice(), reports,
-        fingerprint: lastFp, phaseCpu, profile,
+        fingerprint: lastFp, phaseCpu, phaseSums, profile, topTicks, cpuSkips,
     };
 }
 
@@ -211,7 +239,10 @@ function planLayout(layout, opts) {
         reportsTail: first.reports.slice(-8),
         fingerprint: first.fingerprint,
         phaseCpu: first.phaseCpu,
+        phaseSums: first.phaseSums,
         profile: first.profile,
+        topTicks: first.topTicks,
+        cpuSkips: first.cpuSkips,
         determinism: {sameHub, sameFp, firstHub: first.hub, secondHub: second.hub},
         nuke: {
             at: blastAt,

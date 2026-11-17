@@ -13,7 +13,7 @@
  * in planExtensions / templates / planRoads / planRamparts helpers.
  */
 
-const {tickTracker, beginPlannerCpu, plannerShouldStop} = require('planState');
+const {tickTracker, beginPlannerCpu, plannerShouldStop, noteExtensionWork} = require('planState');
 const {isColonyEarlyRush} = require('bodyHelpers');
 const {listVisibleOwnedRooms} = require('planUtils');
 
@@ -351,7 +351,7 @@ function markPlannerPhase(label) {
 }
 
 function safeRun(label, fn, report, always) {
-    if (plannerShouldStop() && !always && !CRITICAL_PHASES[label]) {
+    if (plannerShouldStop(label) && !always && !CRITICAL_PHASES[label]) {
         if (report && report.phases) {
             report.phases.push({phase: label, ok: true, skipped: 'cpu'});
         }
@@ -362,6 +362,7 @@ function safeRun(label, fn, report, always) {
         : null;
     try {
         fn();
+        if (label === PHASE.EXTENSIONS) noteExtensionWork();
         if (report && report.phases) {
             const entry = {phase: label, ok: true};
             if (t0 != null) {
@@ -478,10 +479,6 @@ function needsCriticalCore(room) {
  * Tower layout reset is intentionally NOT here — V1 only runs it after throttle.
  */
 function runGlobalPhases(report) {
-    if (plannerShouldStop()) {
-        report.globalSkipped = 'cpu';
-        return;
-    }
     safeRun(PHASE.GLOBAL_PERIMETER, () => {
         // Always siteBudget path (Phase 2 — no V1 ensure hybrid).
         require('planRamparts').ensureAllIncompletePerimeters();
@@ -778,6 +775,15 @@ function runRoomPhases(room, lastRun, ctx, report) {
         }
     }
 
+    // Rampart spots are stored, and this tick's roads are down, so the
+    // cluster is checked against the seal that will actually be built.
+    if (!shadow && room.controller && room.controller.my) {
+        try {
+            require('planAnchors').planLabsAfterSeal(room);
+        } catch (e) { /* a miss must not fail the rest of the plan */
+        }
+    }
+
     if (typeof Memory !== 'undefined' && Memory.plannerDebug) {
         report.budgetAfter = siteBudget.snapshot(room, {layoutPending});
     } else {
@@ -863,6 +869,34 @@ function buildRoom() {
 
     const rooms = getVisibleOwnedRooms();
     report.ownedCount = rooms.length;
+    // Roads already in the room when planning starts are the live network.
+    // Later solves may add an access road; they must not delete these.
+    try {
+        const roads = require('planRoads');
+        const anchorsMod = require('planAnchors');
+        for (let i = 0; i < rooms.length; i++) {
+            if (anchorsMod.rememberLiveTowers) anchorsMod.rememberLiveTowers(rooms[i]);
+            roads.rememberLiveRoads(rooms[i]);
+            const room = rooms[i];
+            if (room.memory && !room.memory.liveStructSnapshot) {
+                const structs = [];
+                const exts = [];
+                const list = room.structures || [];
+                for (let s = 0; s < list.length; s++) {
+                    const obj = list[s];
+                    if (!obj || !obj.pos || obj.structureType === 'road') continue;
+                    const owner = obj.owner && (obj.owner.username || obj.owner);
+                    if (owner && typeof MY_USERNAME !== 'undefined' && owner !== MY_USERNAME) continue;
+                    const key = obj.pos.x + ',' + obj.pos.y;
+                    structs.push((obj.structureType || obj.type) + '@' + key);
+                    if (obj.structureType === 'extension') exts.push(key);
+                }
+                room.memory.liveStructSnapshot = structs;
+                room.memory.liveExtSnapshot = exts;
+                room._builtKeep = null;
+            }
+        }
+    } catch (e) { /* road module optional during boot */ }
 
     // Hub bootstrap — bypass every-other-tick throttle (same as V1).
     // Do NOT empire-wide plan-sync first: that dirtied every room.memory.plan every tick.

@@ -26,6 +26,7 @@ const {
     invalidateRampartSpots,
     perimeterCacheValid,
     perimeterFailIsCurrent,
+    coreSealFingerprint,
     initializeRampartSpots,
     auditRampartRecalc,
     isRemovableStrayBarrier,
@@ -103,7 +104,7 @@ function removeStrayPerimeterBarriers(room, perimeterSpotSet) {
         if (s.structureType !== STRUCTURE_RAMPART && s.structureType !== STRUCTURE_WALL) continue;
         if (!isRemovableStrayBarrier(s.pos, room, perimeterSpotSet)) continue;
         try {
-            if (s.destroy() === OK) removed++;
+            if (require('planRoads').mayRemoveBuilt(room, s, 'barrier') && s.destroy() === OK) removed++;
         } catch (e) {
         }
     }
@@ -167,6 +168,7 @@ function cleanupOffPlanBarriers(room, options) {
     const tryDestroy = (obj, kind) => {
         if (removed >= maxDestroy) return false;
         try {
+            if (obj.destroy && !require('planRoads').mayRemoveBuilt(room, obj, 'barrier-' + kind)) return false;
             const result = obj.destroy ? obj.destroy() : obj.remove();
             if (result === OK) {
                 removed++;
@@ -232,7 +234,7 @@ function removeUncachedPerimeterBarriers(room, newSpotSet) {
         if (s.structureType !== STRUCTURE_RAMPART && s.structureType !== STRUCTURE_WALL) continue;
         if (!isOrphanedUncachedBarrier(s.pos, room, newSpotSet, ctx)) continue;
         try {
-            if (s.destroy() === OK) removed++;
+            if (require('planRoads').mayRemoveBuilt(room, s, 'barrier') && s.destroy() === OK) removed++;
         } catch (e) {
         }
     }
@@ -266,7 +268,7 @@ function removeStalePerimeterBarriers(room, oldSpotSet, newSpotSet) {
         // Don't strip structure covers when the plan ring moves off a building tile.
         if (hasBarrierUnderlay(s.pos)) continue;
         try {
-            if (s.destroy() === OK) removed++;
+            if (require('planRoads').mayRemoveBuilt(room, s, 'barrier') && s.destroy() === OK) removed++;
         } catch (e) {
         }
     }
@@ -463,7 +465,7 @@ function wipeRoomBarriers(room) {
         const s = barriers[i];
         if (!s || (s.structureType !== STRUCTURE_RAMPART && s.structureType !== STRUCTURE_WALL)) continue;
         try {
-            if (s.destroy() === OK) destroyed++;
+            if (require('planRoads').mayRemoveBuilt(room, s, 'barrier-wipe') && s.destroy() === OK) destroyed++;
         } catch (e) { /* ignore */
         }
     }
@@ -584,6 +586,7 @@ function rampartBuilder(room, layout = undefined, count = false, options = {}) {
             if (!hasRampart && !hasRampartSite && sites.length) continue;
             if (!hasRampart && !hasRampartSite && !canPlaceConstructionSite(room)) return false;
             try {
+                if (!require('planRoads').mayRemoveBuilt(room, wall, 'seal-wall')) continue;
                 if (wall.destroy() !== OK) continue;
             } catch (e) {
                 continue;
@@ -1607,6 +1610,15 @@ function placeRamparts(room, options) {
     }
 
     consumePerimeterDirty(room);
+
+    // The stored ring was cut against an earlier core. Recut once the spawn,
+    // storage and terminal are in their final tiles, on a tick that has not
+    // already spent its cut.
+    if (hasPerimeterSpots(room.name) && room.memory
+        && room.memory.perimeterCoreFp !== coreSealFingerprint(room)
+        && !plannerShouldStop() && canAffordMinCut()) {
+        recalculateRampartsForRoom(room, undefined, {destroyOffPlan: false, holdCleanup: false});
+    }
 
     const perimeter = placePerimeter(room, {
         layoutPending,

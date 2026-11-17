@@ -148,9 +148,26 @@ function createWorld(layout, engine, opts) {
         tickStartCpu = process.cpuUsage();
     }
 
+    let jitterCalls = 0;
     function cpuUsed() {
         const cpu = process.cpuUsage(tickStartCpu);
         return (cpu.user + cpu.system) / 1000;
+    }
+    // Scheduling must not read this. The jitter test adds 0..N ms per call
+    // so a getUsed() branch cannot stay hidden. The harness clock stays real.
+    function getUsedForGame() {
+        let ms = cpuUsed();
+        const seed = Number(process.env.PLANNER_CPU_JITTER_SEED || 0);
+        if (seed) {
+            jitterCalls++;
+            let x = (Math.imul(seed, 1000003) + Math.imul(jitterCalls, 9973)) >>> 0;
+            x ^= x << 13; x >>>= 0;
+            x ^= x >> 17; x >>>= 0;
+            x ^= x << 5; x >>>= 0;
+            const max = Number(process.env.PLANNER_CPU_JITTER_MAX || 60);
+            ms += (x % (max * 1000)) / 1000;
+        }
+        return ms;
     }
 
     function wallUsed() {
@@ -659,6 +676,16 @@ function createWorld(layout, engine, opts) {
     if (layout.mineral) {
         addRaw({type: 'mineral', x: layout.mineral.x, y: layout.mineral.y, mineralType: layout.mineral.type || 'H', density: 3, mineralAmount: 100000});
     }
+    // Live replan pre-seeds built structures the same way live-plan-diff.js does:
+    // they exist before the first planner tick.
+    for (const s of layout.seedStructures || []) {
+        if (!s || s.x == null) continue;
+        const typ = s.type;
+        addRaw({
+            type: typ, x: s.x, y: s.y, user: USER_ID, my: true,
+            hits: hitsMaxFor(typ, C), hitsMax: hitsMaxFor(typ, C),
+        });
+    }
     refreshRoomPointers();
     // Keep controller.my / level live (wrap was a snapshot of fields).
     const ctrlRaw = objects.find((o) => o.type === 'controller');
@@ -693,7 +720,7 @@ function createWorld(layout, engine, opts) {
             tickLimit: 500,
             bucket: 10000,
             shardLimits: {},
-            getUsed: cpuUsed,
+            getUsed: getUsedForGame,
             getHeapStatistics: () => undefined,
             setShardLimits() { return C.OK; },
         },

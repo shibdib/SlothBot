@@ -34,6 +34,7 @@ const {
     labTemplate,
     roomLayoutMode,
     fastfillProtectSeeds,
+    FASTFILL_CORE_OFFSETS,
     stampForRoom,
 } = require('planTemplates');
 const mincut = require('util.minCut');
@@ -529,10 +530,21 @@ function collectProtectSeeds(room, layout) {
         addDynamicExtensionSeeds(room, seeds, seen);
     }
 
-    const labHub = resolveLabHubXY(room);
-    if (labHub && labTemplate) {
-        for (let i = 0; i < labTemplate.length; i++) {
-            addSeed(seeds, seen, labHub.x + labTemplate[i].x, labHub.y + labTemplate[i].y);
+    const labCache = room.memory && room.memory.labClusterCache;
+    const baseLabs = !!(labCache && labCache.base && labCache.tiles && labCache.tiles.length);
+    if (!baseLabs && !room._protectSkipLabs) {
+        if (labCache && labCache.tiles && labCache.tiles.length) {
+            for (let i = 0; i < labCache.tiles.length; i++) {
+                const t = labCache.tiles[i] | 0;
+                addSeed(seeds, seen, t % 50, (t / 50) | 0);
+            }
+        } else {
+            const labHub = resolveLabHubXY(room);
+            if (labHub && labTemplate) {
+                for (let i = 0; i < labTemplate.length; i++) {
+                    addSeed(seeds, seen, labHub.x + labTemplate[i].x, labHub.y + labTemplate[i].y);
+                }
+            }
         }
     }
 
@@ -547,6 +559,7 @@ function collectProtectSeeds(room, layout) {
     for (let i = 0; i < structs.length; i++) {
         const s = structs[i];
         if (!s || !s.pos || !isPrimaryHubType(s.structureType)) continue;
+        if (baseLabs && s.structureType === STRUCTURE_LAB) continue;
         if (s.structureType === STRUCTURE_LINK && chebyDistance(s.pos.x, s.pos.y, hub.x, hub.y) > 4) continue;
         addSeed(seeds, seen, s.pos.x, s.pos.y);
     }
@@ -555,6 +568,7 @@ function collectProtectSeeds(room, layout) {
     for (let i = 0; i < sites.length; i++) {
         const s = sites[i];
         if (!s || !s.pos || !isPrimaryHubType(s.structureType)) continue;
+        if (baseLabs && s.structureType === STRUCTURE_LAB) continue;
         if (s.structureType === STRUCTURE_LINK && chebyDistance(s.pos.x, s.pos.y, hub.x, hub.y) > 4) continue;
         addSeed(seeds, seen, s.pos.x, s.pos.y);
     }
@@ -589,9 +603,84 @@ function protectSeedFingerprint(room, layout) {
     return fp;
 }
 
+function coreSealTiles(room) {
+    const tiles = [];
+    const hub = room && room.hub;
+    if (!hub) return tiles;
+    tiles.push({x: hub.x, y: hub.y});
+    const mode = roomLayoutMode(room);
+    if (mode === 'fastfill' && FASTFILL_CORE_OFFSETS) {
+        for (let i = 0; i < FASTFILL_CORE_OFFSETS.length; i++) {
+            const o = FASTFILL_CORE_OFFSETS[i];
+            if (!o) continue;
+            if (o.structureType !== STRUCTURE_SPAWN && o.structureType !== STRUCTURE_STORAGE
+                && o.structureType !== STRUCTURE_TERMINAL) continue;
+            tiles.push({x: hub.x + o.x, y: hub.y + o.y});
+        }
+    } else {
+        const tmpl = mode === 'dynamic' ? coreTemplate : bunkerTemplate;
+        if (tmpl) {
+            for (let i = 0; i < tmpl.length; i++) {
+                const entry = tmpl[i];
+                if (!entry || (entry.structureType !== STRUCTURE_SPAWN
+                    && entry.structureType !== STRUCTURE_STORAGE
+                    && entry.structureType !== STRUCTURE_TERMINAL)) continue;
+                const pos = entry.pos || [];
+                for (let j = 0; j < pos.length; j++) {
+                    tiles.push({x: hub.x + pos[j].x, y: hub.y + pos[j].y});
+                }
+            }
+        }
+    }
+    return tiles;
+}
+
+function sealHoldsCore(room, result) {
+    if (!room || !result || !result.spots) return false;
+    const interior = result.interior;
+    const spots = new Set();
+    for (let i = 0; i < result.spots.length; i++) {
+        const p = result.spots[i];
+        if (p) spots.add(xyKey(p.x, p.y));
+    }
+    const tiles = coreSealTiles(room);
+    for (let i = 0; i < tiles.length; i++) {
+        const t = tiles[i];
+        if (t.x < 0 || t.x > 49 || t.y < 0 || t.y > 49) continue;
+        const key = xyKey(t.x, t.y);
+        if (interior && interior.has && interior.has(key)) continue;
+        if (spots.has(key)) continue;
+        return false;
+    }
+    return tiles.length > 0;
+}
+
+function coreSealFingerprint(room) {
+    const tiles = coreSealTiles(room);
+    const seen = {};
+    const keys = [];
+    const structs = (room && room.structures) || [];
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (!s || !s.pos) continue;
+        if (s.structureType !== STRUCTURE_SPAWN && s.structureType !== STRUCTURE_STORAGE
+            && s.structureType !== STRUCTURE_TERMINAL) continue;
+        tiles.push({x: s.pos.x, y: s.pos.y});
+    }
+    for (let i = 0; i < tiles.length; i++) {
+        const key = xyKey(tiles[i].x, tiles[i].y);
+        if (seen[key]) continue;
+        seen[key] = 1;
+        keys.push(key);
+    }
+    keys.sort();
+    return keys.join('|');
+}
+
 function storePerimeterSeedFp(room, layout) {
     if (!room || !room.memory) return;
     room.memory.perimeterSeedFp = protectSeedFingerprint(room, layout);
+    room.memory.perimeterCoreFp = coreSealFingerprint(room);
     room.memory.perimeterPlanRev = PERIMETER_PLAN_REV;
     delete room.memory.perimeterFailFp;
     delete room.memory.perimeterFailTick;
@@ -863,6 +952,8 @@ function computeMinCutSpots(roomName, protectTiles) {
     }
     if (!tiles.length) return [];
     noteMinCut();
+    const cutRoom = typeof Game !== 'undefined' && Game.rooms && Game.rooms[roomName];
+    if (cutRoom) cutRoom._heavyPlan = Game.time;
     let positions;
     try {
         positions = mincut.GetCutTilesFromTiles(roomName, tiles);
@@ -1032,7 +1123,7 @@ function computeFloodfillPerimeter(room, layout) {
     const hub = room.hub;
     const empty = {spots: [], interior: new Set(), radius: 0, seeds: 0, validSeeds: 0, bounds: null};
     if (!hub) return empty;
-    if (plannerShouldStop() || !canAffordMinCut()) {
+    if (!room._sealForce && (plannerShouldStop() || !canAffordMinCut())) {
         empty.aborted = true;
         return empty;
     }
@@ -1087,7 +1178,7 @@ function computeFloodfillPerimeter(room, layout) {
         spots = null;
     }
     if (!spots) {
-        if (plannerShouldStop()) {
+        if (!room._sealForce && plannerShouldStop()) {
             empty.aborted = true;
             return empty;
         }
@@ -1820,9 +1911,26 @@ function initializeRampartSpots(room, layout, count) {
     }
     const tmpl = layout || stampForRoom(room);
     try {
-        const result = computeFloodfillPerimeter(room, tmpl);
+        let result = computeFloodfillPerimeter(room, tmpl);
+        // Lab seeds can pull the ring off the spawn. Cut again without them
+        // so the stored seal still holds the final core, on whatever tick
+        // this pass landed.
+        if (result && !result.aborted && !sealHoldsCore(room, result) && !room._protectSkipLabs) {
+            room._protectSkipLabs = 1;
+            room._sealForce = 1;
+            result = computeFloodfillPerimeter(room, tmpl);
+            room._sealForce = 0;
+            room._protectSkipLabs = 0;
+        }
         if (result && result.aborted) {
             room._perimeterComputeOk = false;
+            return count ? 0 : undefined;
+        }
+        if (result && !sealHoldsCore(room, result)) {
+            // Keep a previous ring that still held the core. A cut that
+            // leaves the spawn outside is not a finished seal.
+            room._perimeterComputeOk = false;
+            if (!hasPerimeterSpots(room.name)) storePerimeterFail(room, tmpl);
             return count ? 0 : undefined;
         }
         const spots = result.spots || [];
@@ -2382,6 +2490,7 @@ module.exports = {
     invalidateRampartSpots,
     perimeterCacheValid,
     perimeterFailIsCurrent,
+    coreSealFingerprint,
     protectSeedFingerprint,
     getDynamicExtensionProtectTiles,
     initializeRampartSpots,

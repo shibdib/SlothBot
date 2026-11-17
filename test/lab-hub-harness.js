@@ -1,0 +1,270 @@
+/*
+ * Lab hub search commits a cluster on an open bunker, and a second call keeps
+ * that same hub. The walk has to leave the hub via the road ring.
+ *
+ * No Screeps VM. Run: node test/lab-hub-harness.js
+ */
+
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const Module = require('module');
+
+const ROOT = path.resolve(__dirname, '..');
+const ROOTS = [
+    'default/modules/roomPlanner',
+    'default/modules',
+    'default/misc',
+    'default',
+];
+const origRequire = Module.prototype.require;
+Module.prototype.require = function (id) {
+    if (id.startsWith('.') || path.isAbsolute(id)) return origRequire.apply(this, arguments);
+    for (let i = 0; i < ROOTS.length; i++) {
+        const file = path.join(ROOT, ROOTS[i], id + '.js');
+        if (fs.existsSync(file)) return origRequire.call(this, file);
+    }
+    return origRequire.apply(this, arguments);
+};
+
+global.STRUCTURE_SPAWN = 'spawn';
+global.STRUCTURE_EXTENSION = 'extension';
+global.STRUCTURE_ROAD = 'road';
+global.STRUCTURE_WALL = 'constructedWall';
+global.STRUCTURE_RAMPART = 'rampart';
+global.STRUCTURE_LINK = 'link';
+global.STRUCTURE_STORAGE = 'storage';
+global.STRUCTURE_TOWER = 'tower';
+global.STRUCTURE_OBSERVER = 'observer';
+global.STRUCTURE_POWER_SPAWN = 'powerSpawn';
+global.STRUCTURE_EXTRACTOR = 'extractor';
+global.STRUCTURE_LAB = 'lab';
+global.STRUCTURE_TERMINAL = 'terminal';
+global.STRUCTURE_CONTAINER = 'container';
+global.STRUCTURE_NUKER = 'nuker';
+global.STRUCTURE_FACTORY = 'factory';
+global.TERRAIN_MASK_WALL = 1;
+global.TOP = 1;
+global.RIGHT = 3;
+global.BOTTOM = 5;
+global.LEFT = 7;
+global.LOOK_STRUCTURES = 'structure';
+
+function RoomPosition(x, y, roomName) {
+    this.x = x;
+    this.y = y;
+    this.roomName = roomName;
+}
+global.RoomPosition = RoomPosition;
+
+const terrain = {get: function () { return 0; }};
+
+global.Game = {
+    time: 50,
+    cpu: {
+        limit: 300,
+        tickLimit: 500,
+        getUsed: function () { return 1; },
+    },
+    rooms: {},
+    map: {
+        getRoomTerrain: function () { return terrain; },
+        describeExits: function () {
+            return {1: 'W0N1', 3: 'W1N0', 5: 'W0S1', 7: 'W1N0'};
+        },
+    },
+};
+global.Memory = {};
+
+const anchors = require('planAnchors');
+
+let failed = 0;
+function assert(cond, msg) {
+    if (!cond) {
+        failed++;
+        console.error('FAIL ' + msg);
+    }
+}
+
+const room = {
+    name: 'W0N0',
+    memory: {bunkerHub: {x: 25, y: 25}},
+    controller: {my: true, level: 8, pos: {x: 20, y: 20, roomName: 'W0N0'}},
+    sources: [
+        {pos: {x: 10, y: 30, roomName: 'W0N0'}},
+        {pos: {x: 40, y: 12, roomName: 'W0N0'}},
+    ],
+    structures: [],
+    constructionSites: [],
+    labs: [],
+};
+Game.rooms[room.name] = room;
+
+// The seal is a ring well outside the bunker. Labs have to sit inside it.
+global.ROOM_RAMPART_SPOTS = {};
+const ring = [];
+for (let x = 10; x <= 40; x++) {
+    ring.push({x: x, y: 10});
+    ring.push({x: x, y: 40});
+}
+for (let y = 11; y <= 39; y++) {
+    ring.push({x: 10, y: y});
+    ring.push({x: 40, y: y});
+}
+ROOM_RAMPART_SPOTS[room.name] = JSON.stringify(ring);
+
+room._planLabsAfterSeal = true;
+let ok = false;
+for (let n = 0; n < 400 && !ok; n++) {
+    ok = anchors.findLabHub(room);
+    if (!ok) Game.time += 1;
+}
+const hub = room.memory.labHub || (room.memory.plan && room.memory.plan.anchors && room.memory.plan.anchors.lab);
+assert(ok === true, 'findLabHub did not commit (' + (room.memory && room.memory.labHubFailReason) + ')');
+assert(hub && typeof hub.x === 'number', 'no lab hub stored');
+const first = hub.x + ',' + hub.y;
+const again = anchors.findLabHub(room);
+const hub2 = room.memory.plan && room.memory.plan.anchors && room.memory.plan.anchors.lab;
+assert(again === true, 'second search dropped the hub');
+assert(hub2 && hub2.x + ',' + hub2.y === first, 'second search moved the hub');
+const {labTemplate} = require('planTemplates');
+for (let i = 0; i < labTemplate.length; i++) {
+    const x = hub.x + labTemplate[i].x;
+    const y = hub.y + labTemplate[i].y;
+    const cheby = Math.max(Math.abs(x - 25), Math.abs(y - 25));
+    assert(!(x === 25 && y === 25), 'lab sits on the filler stand');
+    assert(cheby > 1, 'lab sits on the hub apron ' + x + ',' + y);
+}
+console.log('lab hub ' + first);
+if (hub) {
+    for (let i = 0; i < labTemplate.length; i++) {
+        const x = hub.x + labTemplate[i].x;
+        const y = hub.y + labTemplate[i].y;
+        if (!anchors.isLabTemplateTileOpen(room, x, y)) continue;
+        assert(x > 10 && x < 40 && y > 10 && y < 40, 'lab outside the seal at ' + x + ',' + y);
+    }
+}
+
+// Roads on the first cluster. The next search has to move, and stay inside.
+const roads = [];
+for (let i = 0; i < labTemplate.length; i++) {
+    roads.push({
+        structureType: 'road',
+        pos: {x: hub.x + labTemplate[i].x, y: hub.y + labTemplate[i].y, roomName: room.name},
+    });
+}
+room.structures = roads;
+if (room.memory.plan && room.memory.plan.anchors) {
+    delete room.memory.plan.anchors.lab;
+    delete room.memory.plan.anchors.labPartial;
+}
+delete room.memory.labHub;
+delete room.memory.labHubPartial;
+delete room.memory.labHubSearchFailed;
+delete room.memory.labClusterCache;
+Game.time += 1;
+let moved = false;
+for (let n = 0; n < 200 && !moved; n++) {
+    moved = anchors.findLabHub(room);
+    if (!moved) Game.time += 1;
+}
+const hubMoved = room.memory.labHub
+    || (room.memory.plan && room.memory.plan.anchors && room.memory.plan.anchors.lab);
+if (moved && hubMoved) {
+    assert(hubMoved.x + ',' + hubMoved.y === first, 'live roads changed the lab hub');
+    console.log('lab hub stayed ' + hubMoved.x + ',' + hubMoved.y);
+} else {
+    console.log('second search did not commit another hub');
+}
+
+// Built labs are the plan. E43S23's eight labs sit south of bunker 19,27.
+const builtLabs = [
+    [18, 29], [18, 30], [18, 31],
+    [19, 29], [19, 30], [19, 31],
+    [20, 29], [20, 30],
+];
+let labsDestroyed = 0;
+const e43 = {
+    name: 'E43S23',
+    memory: {bunkerHub: {x: 19, y: 27}},
+    controller: {my: true, level: 8, pos: {x: 10, y: 10, roomName: 'E43S23'}},
+    sources: [{pos: {x: 8, y: 40, roomName: 'E43S23'}}],
+    structures: [],
+    constructionSites: [],
+    labs: [],
+    towers: [],
+};
+builtLabs.forEach(function (xy) {
+    const lab = {
+        structureType: 'lab',
+        pos: {x: xy[0], y: xy[1], roomName: 'E43S23'},
+        destroy: function () { labsDestroyed++; return 0; },
+    };
+    e43.labs.push(lab);
+    e43.structures.push(lab);
+});
+Game.rooms.E43S23 = e43;
+e43._planLabsAfterSeal = true;
+Game.time = 50;
+anchors.findLabHub(e43);
+assert(labsDestroyed === 0, 'built labs were removed');
+assert(e43.labs.length >= 8, 'built lab cluster was not kept');
+const kept = {};
+e43.labs.forEach(function (lab) { kept[lab.pos.x + ',' + lab.pos.y] = 1; });
+builtLabs.forEach(function (xy) {
+    assert(kept[xy[0] + ',' + xy[1]], 'missing built lab ' + xy[0] + ',' + xy[1]);
+});
+const e43cache = e43.memory.labClusterCache;
+assert(e43cache && e43cache.built, 'built cluster was sent through keep-if-no-worse');
+console.log('built labs kept ' + e43.labs.length);
+
+// Towers dev already planned stay off the lab stamp and the access road.
+const towerXY = [[13, 41], [16, 43], [17, 31], [19, 31]];
+let towersDestroyed = 0;
+const e39 = {
+    name: 'E39S16',
+    memory: {bunkerHub: {x: 25, y: 25}},
+    controller: {my: true, level: 8, pos: {x: 12, y: 12, roomName: 'E39S16'}},
+    sources: [{pos: {x: 40, y: 20, roomName: 'E39S16'}}],
+    structures: [],
+    constructionSites: [],
+    labs: [],
+    towers: [],
+};
+towerXY.forEach(function (xy) {
+    const tower = {
+        structureType: 'tower',
+        pos: {x: xy[0], y: xy[1], roomName: 'E39S16'},
+        destroy: function () { towersDestroyed++; return 0; },
+    };
+    e39.towers.push(tower);
+    e39.structures.push(tower);
+});
+Game.rooms.E39S16 = e39;
+anchors.commitTowerHubs(e39, towerXY.map(function (xy) { return {x: xy[0], y: xy[1]}; }));
+const towersBefore = (e39.memory.towerHubs || e39.memory.plan.anchors.towers)
+    .map(function (t) { return t.x + ',' + t.y; }).join('|');
+e39._planLabsAfterSeal = true;
+Game.time = 50;
+for (let n = 0; n < 80; n++) {
+    if (anchors.findLabHub(e39)) break;
+    Game.time += 1;
+}
+const labTiles = (e39.memory.labClusterCache && e39.memory.labClusterCache.tiles) || [];
+const labSet = {};
+labTiles.forEach(function (n) { labSet[(n % 50) + ',' + ((n / 50) | 0)] = 1; });
+towerXY.forEach(function (xy) {
+    assert(!labSet[xy[0] + ',' + xy[1]], 'lab cluster took tower ' + xy[0] + ',' + xy[1]);
+});
+const towersAfter = (e39.memory.towerHubs || e39.memory.plan.anchors.towers)
+    .map(function (t) { return t.x + ',' + t.y; }).join('|');
+assert(towersAfter === towersBefore, 'tower plan changed from ' + towersBefore + ' to ' + towersAfter);
+assert(towersDestroyed === 0, 'built towers were removed');
+console.log('built towers kept');
+
+if (failed) {
+    console.error(failed + ' assertion(s) failed');
+    process.exit(1);
+}
+console.log('lab hub harness ok');

@@ -114,7 +114,10 @@ function scoreResult(layout, planned, C) {
         byRcl: planned.byRcl,
         objects,
         phaseCpu: planned.phaseCpu || null,
+        phaseSums: planned.phaseSums || null,
         profile: planned.profile || null,
+        topTicks: planned.topTicks || null,
+        cpuSkips: planned.cpuSkips || null,
     };
 }
 

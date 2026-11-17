@@ -13,25 +13,27 @@ const quadTraps = {};
 // ROOM_RAMPART_SPOTS (that set is the leak-seal / isInBunker ring).
 const walkwayCache = {};
 
-// Planner used tickLimit (500) as the abort line, so one min-cut pass or
-// a tower reseat could spend 100+ CPU on a 100-limit shard.
-const PLANNER_SOFT_BUDGET = 35;
-const PLANNER_HARD_RESERVE = 50;
+// No wall-clock gate. A tick cuts at most once, and never on a tick that
+// already placed extensions or solved roads. Rampart sites still get placed
+// on those ticks from the plan already stored. Skipping on Game.cpu.getUsed
+// changed which phase observed which structures.
 
 let plannerStartCpu = 0;
 let plannerMinCuts = 0;
 let plannerCpuTick = -1;
+let extensionWork = false;
+let heavySolve = false;
 
 function beginPlannerCpu() {
+    plannerMinCuts = 0;
+    extensionWork = false;
+    heavySolve = false;
+    plannerCpuTick = (typeof Game !== 'undefined') ? Game.time : -1;
     if (typeof Game === 'undefined' || !Game.cpu || !Game.cpu.getUsed) {
         plannerStartCpu = 0;
-        plannerMinCuts = 0;
-        plannerCpuTick = -1;
         return;
     }
     plannerStartCpu = Game.cpu.getUsed();
-    plannerMinCuts = 0;
-    plannerCpuTick = Game.time;
 }
 
 function plannerCpuSpent() {
@@ -40,34 +42,32 @@ function plannerCpuSpent() {
     return Game.cpu.getUsed() - plannerStartCpu;
 }
 
-function plannerShouldStop() {
-    if (typeof Game === 'undefined' || !Game.cpu || !Game.cpu.getUsed) return false;
-    const used = Game.cpu.getUsed();
-    const tickLimit = Game.cpu.tickLimit || 500;
-    const limit = Game.cpu.limit || 20;
-    if (used > tickLimit - PLANNER_HARD_RESERVE) return true;
-    if (plannerCpuTick === Game.time && plannerCpuSpent() > PLANNER_SOFT_BUDGET) return true;
-    // Colonies already spent the GCL limit — skip non-critical planner (safeRun
-    // still runs HUB/SPAWN/TOWERS). The old 12 CPU grace let global_perimeter
-    // start a flood fill that ran to 40+ on a 400 CPU tick.
-    if (used > limit) return true;
+function noteExtensionWork() {
+    extensionWork = true;
+}
+
+function noteHeavySolve() {
+    heavySolve = true;
+}
+
+function plannerShouldStop(phase) {
+    // A second cut in the same tick is what made anchors spend ~400 ms.
+    if (!phase) return plannerMinCuts >= 1;
+    // A road solve or a cut already filled this tick. Don't also run the
+    // big extension pass. Ramparts still place queued sites; they just
+    // don't start another cut (canAffordMinCut).
+    if (heavySolve && phase === 'extensions') return true;
     return false;
 }
 
 function canAffordMinCut() {
-    if (plannerShouldStop()) return false;
-    if (typeof Game === 'undefined' || !Game.cpu || !Game.cpu.getUsed) return true;
-    const used = Game.cpu.getUsed();
-    const tickLimit = Game.cpu.tickLimit || 500;
-    const limit = Game.cpu.limit || 20;
-    if (used > tickLimit - PLANNER_HARD_RESERVE - 30) return false;
-    if (used > limit * 0.85) return false;
-    const maxCuts = used < limit * 0.5 ? 2 : 1;
-    return plannerMinCuts < maxCuts;
+    if (extensionWork || heavySolve) return false;
+    return plannerMinCuts < 1;
 }
 
 function noteMinCut() {
     plannerMinCuts++;
+    heavySolve = true;
     if (typeof global !== 'undefined' && global._plannerStats) {
         global._plannerStats.minCut = (global._plannerStats.minCut || 0) + 1;
     }
@@ -84,4 +84,6 @@ module.exports = {
     plannerShouldStop,
     canAffordMinCut,
     noteMinCut,
+    noteExtensionWork,
+    noteHeavySolve,
 };

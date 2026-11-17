@@ -179,10 +179,14 @@ function getHeapEntry(roomName, profile) {
 function collectBlockedRoadKeys(room) {
     const blocked = new Set();
     if (!room) return blocked;
+    // Labs stay out of the haul matrix. A lab tile is not a road target, and
+    // routing through it redraws the net (W4N8 grew by 30 roads).
     for (const s of room.structures) {
+        if (s.structureType === STRUCTURE_LAB) continue;
         if (isBlockingRoadStructureType(s.structureType)) blocked.add(getPosKey(s.pos));
     }
     for (const site of room.constructionSites) {
+        if (site.structureType === STRUCTURE_LAB) continue;
         if (isBlockingRoadStructureType(site.structureType)) blocked.add(getPosKey(site.pos));
     }
     return blocked;
@@ -395,6 +399,7 @@ function searchOnMatrix(from, to, matrix, options) {
         global._plannerStats.search = (global._plannerStats.search || 0) + 1;
         global._plannerStats.ops = (global._plannerStats.ops || 0) + (result.ops || 0);
     }
+    global._lastPf = {ops: result.ops || 0, incomplete: !!result.incomplete, len: result.path ? result.path.length : 0};
     if (typeof global !== 'undefined' && !global._cpuWatchHooks && typeof notePathFinderSearch === 'function') {
         notePathFinderSearch(result, 0);
     }
@@ -510,6 +515,10 @@ function resolveLabHubXY(room) {
  */
 function getLabRingRoadTiles(room) {
     const tiles = new Set();
+    const cache = room.memory && room.memory.labClusterCache;
+    // Pair clusters get one access road placed beside the labs. Folding it
+    // into the haul plan recomputes every road and moves towers.
+    if (cache && cache.phase && cache.phase !== 'stamp') return tiles;
     const hub = resolveLabHubXY(room);
     if (!hub || !labRoadTemplate) return tiles;
     const terrain = Game.map.getRoomTerrain(room.name);
@@ -747,11 +756,17 @@ function getRoadTargets(room) {
     }
 
     if (!spineOnly) {
-        const lab = getLabHub(room);
-        if (lab && lab.hub) {
-            add(new RoomPosition(lab.hub.x, lab.hub.y, room.name));
-        } else if (room.memory.labHub) {
-            add(new RoomPosition(room.memory.labHub.x, room.memory.labHub.y, room.name));
+        const cache = room.memory && room.memory.labClusterCache;
+        // A stored cluster brings its own access road. A second path to the
+        // lab hub redraws the haul network around the labs.
+        const beside = !!(cache && cache.tiles && cache.tiles.length);
+        if (!beside) {
+            const lab = getLabHub(room);
+            if (lab && lab.hub) {
+                add(new RoomPosition(lab.hub.x, lab.hub.y, room.name));
+            } else if (room.memory.labHub) {
+                add(new RoomPosition(room.memory.labHub.x, room.memory.labHub.y, room.name));
+            }
         }
     }
 
@@ -763,7 +778,9 @@ function sortTargets(room, origin, targets) {
         const pa = TARGET_ORDER[classifyTarget(room, a)] ?? 9;
         const pb = TARGET_ORDER[classifyTarget(room, b)] ?? 9;
         if (pa !== pb) return pa - pb;
-        return origin.getRangeTo(a) - origin.getRangeTo(b);
+        const range = origin.getRangeTo(a) - origin.getRangeTo(b);
+        if (range) return range;
+        return a.x - b.x || a.y - b.y;
     });
 }
 
@@ -785,7 +802,9 @@ function nearestNetworkPos(target, network, roomName, avoid) {
         const parts = key.split('x');
         const pos = new RoomPosition(Number(parts[0]), Number(parts[1]), roomName);
         const range = target.getRangeTo(pos);
-        if (range < bestRange) {
+        const closer = range < bestRange
+            || (range === bestRange && best && (pos.x < best.x || (pos.x === best.x && pos.y < best.y)));
+        if (closer) {
             bestRange = range;
             best = pos;
         }
@@ -900,6 +919,7 @@ function clearExtensionForRoad(room, x, y) {
         if (type === STRUCTURE_ROAD || type === STRUCTURE_RAMPART) continue;
         if (type !== STRUCTURE_EXTENSION) return false;
         try {
+            if (!require('planRoads').mayRemoveBuilt(room, structs[i], 'widen-road')) return false;
             if (structs[i].destroy() !== OK) return false;
         } catch (e) {
             return false;
@@ -1032,6 +1052,12 @@ function buildConnectorTilesInner(room, layout) {
         }
         if (anchor.getRangeTo(target) <= goalRange) continue;
 
+        // A controller walled in by the bunker has no route. Remember that
+        // and don't PathFinder it again on every extension fingerprint bump.
+        const controllerTile = room.controller && room.controller.pos
+            && target.x === room.controller.pos.x && target.y === room.controller.pos.y;
+        if (controllerTile && room._controllerRoadSealed) continue;
+
         pathsAttempted++;
         let path = searchOnMatrix(anchor, target, matrix, {range: goalRange});
         // Harvest ring fully blocked (source-pad extensions): still reach the
@@ -1056,6 +1082,15 @@ function buildConnectorTilesInner(room, layout) {
             path = searchOnMatrix(origin, target, matrix, {range: goalRange});
         }
         if (!path) {
+            // A search that dies well under maxOps has no route: the goal is
+            // walled off. Counting it as a failure recomputes the whole net
+            // every few ticks (gen-controller's controller notch). Blockers
+            // changing is already a new fingerprint, so this does not need a retry.
+            const last = global._lastPf || {};
+            if (last.incomplete && last.ops < 4000) {
+                if (controllerTile) room._controllerRoadSealed = 1;
+                continue;
+            }
             pathFailures++;
             continue;
         }
@@ -1145,7 +1180,23 @@ function ownedRoadFingerprint(room) {
     }
     targetKeys.sort();
     parts.push(targetKeys.join('|'));
-    const avoided = [...collectAvoidRoadKeys(room)].sort();
+    // A lab site must not change this hash. The recompute that followed was
+    // a second full solve on top of dev's, and it is what pushed the two
+    // heavy rooms over the CPU gate.
+    const labKeys = new Set();
+    const builtLabs = room.labs || [];
+    for (let i = 0; i < builtLabs.length; i++) {
+        const lab = builtLabs[i];
+        if (lab && lab.pos) labKeys.add(getPosKey(lab.pos));
+    }
+    const labSites = room.constructionSites || [];
+    for (let i = 0; i < labSites.length; i++) {
+        const site = labSites[i];
+        if (site && site.structureType === STRUCTURE_LAB && site.pos) labKeys.add(getPosKey(site.pos));
+    }
+    const avoided = [...collectAvoidRoadKeys(room)].filter(function (key) {
+        return !labKeys.has(key);
+    }).sort();
     parts.push(String(avoided.length));
     parts.push(hashString(avoided.join('|')));
     const fp = parts.join(';');
@@ -1261,7 +1312,8 @@ function persistOwnedRoadPlan(room, plan, extraMeta) {
         const doc = ensurePlan(room, {resync: false}) || getPlan(room);
         if (!doc || !doc.layers || !doc.layers.roads) return null;
         const tiles = desiredTilesForPack(room, plan.desired);
-        const packed = packTiles(tiles).sort((a, b) => a - b);
+        const packed = require('planRoads').keepLiveRoadsInPacked(room, packTiles(tiles))
+            .sort((a, b) => a - b);
         const packedChanged = !packedNumsSame(doc.layers.roads.packed, packed);
         doc.layers.roads.packed = packed.length ? packed : [];
         if (packedChanged) doc.layers.roads.rev = (doc.layers.roads.rev || 0) + 1;
@@ -1416,6 +1468,10 @@ function getRoadPlan(room, options) {
     }
 
     invalidateOwnedPlanGeometry(room.name);
+    // A full solve already spent this tick. Lab search and the checker wait
+    // for a tick that does not also cut the seal or rebuild the road net.
+    room._heavyPlan = Game.time;
+    try { require('planState').noteHeavySolve(); } catch (e) { /* schedule only */ }
     const plan = computeOwnedRoadPlan(room, fingerprint);
     PLAN_CACHE[room.name] = {fingerprint, plan};
     persistOwnedRoadPlan(room, plan);
@@ -2124,7 +2180,10 @@ function clearOwnedRoomRoadCaches(roomName) {
     const room = typeof Game !== 'undefined' ? Game.rooms[roomName] : null;
     const clearLayer = (layer) => {
         if (!layer) return;
-        layer.packed = null;
+        // Drop the computed plan, then put the built roads straight back.
+        // A null packed list is what let a later replan delete them.
+        const kept = room ? require('planRoads').keepLiveRoadsInPacked(room, []) : [];
+        layer.packed = kept.length ? kept : null;
         if (layer.extra) {
             delete layer.extra.complete;
             delete layer.extra.fingerprint;
