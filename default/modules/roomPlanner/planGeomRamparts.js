@@ -529,10 +529,21 @@ function collectProtectSeeds(room, layout) {
         addDynamicExtensionSeeds(room, seeds, seen);
     }
 
-    const labHub = resolveLabHubXY(room);
-    if (labHub && labTemplate) {
-        for (let i = 0; i < labTemplate.length; i++) {
-            addSeed(seeds, seen, labHub.x + labTemplate[i].x, labHub.y + labTemplate[i].y);
+    const labCache = room.memory && room.memory.labClusterCache;
+    const baseLabs = !!(labCache && labCache.base && labCache.tiles && labCache.tiles.length);
+    if (!baseLabs) {
+        if (labCache && labCache.tiles && labCache.tiles.length) {
+            for (let i = 0; i < labCache.tiles.length; i++) {
+                const t = labCache.tiles[i] | 0;
+                addSeed(seeds, seen, t % 50, (t / 50) | 0);
+            }
+        } else {
+            const labHub = resolveLabHubXY(room);
+            if (labHub && labTemplate) {
+                for (let i = 0; i < labTemplate.length; i++) {
+                    addSeed(seeds, seen, labHub.x + labTemplate[i].x, labHub.y + labTemplate[i].y);
+                }
+            }
         }
     }
 
@@ -547,6 +558,7 @@ function collectProtectSeeds(room, layout) {
     for (let i = 0; i < structs.length; i++) {
         const s = structs[i];
         if (!s || !s.pos || !isPrimaryHubType(s.structureType)) continue;
+        if (baseLabs && s.structureType === STRUCTURE_LAB) continue;
         if (s.structureType === STRUCTURE_LINK && chebyDistance(s.pos.x, s.pos.y, hub.x, hub.y) > 4) continue;
         addSeed(seeds, seen, s.pos.x, s.pos.y);
     }
@@ -555,6 +567,7 @@ function collectProtectSeeds(room, layout) {
     for (let i = 0; i < sites.length; i++) {
         const s = sites[i];
         if (!s || !s.pos || !isPrimaryHubType(s.structureType)) continue;
+        if (baseLabs && s.structureType === STRUCTURE_LAB) continue;
         if (s.structureType === STRUCTURE_LINK && chebyDistance(s.pos.x, s.pos.y, hub.x, hub.y) > 4) continue;
         addSeed(seeds, seen, s.pos.x, s.pos.y);
     }

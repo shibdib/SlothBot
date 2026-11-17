@@ -517,6 +517,7 @@ function runRoomPhases(room, lastRun, ctx, report) {
         if (!hasBunkerHub(room)) {
             report.stopped = 'no_hub';
             if (room.controller.level >= 2 && actors.hasSpawnOrSpawnSite(room)) {
+                anchors.reserveCoreCorridor(room);
                 safeRun(PHASE.EXTENSIONS, () => {
                     const extRes = extLayer.placeExtensions(room);
                     report.extensionsDetail = extRes;
@@ -695,6 +696,7 @@ function runRoomPhases(room, lastRun, ctx, report) {
                 || room.memory.dynamicAccessRepairTick + DYNAMIC_ACCESS_REPAIR_INTERVAL <= Game.time));
         if (extDeficit <= 0 && !accessDue) return;
         if (!(forceLayout || shouldRunLayout(lastRun) || accessDue)) return;
+        anchors.reserveCoreCorridor(room);
         safeRun(PHASE.EXTENSIONS, () => {
             const extRes = extLayer.placeExtensions(room);
             report.extensionsDetail = extRes;

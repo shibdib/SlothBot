@@ -2047,7 +2047,8 @@ function placeLabs(room) {
             if (!clearedBlocker
                 && (site.structureType === STRUCTURE_RAMPART
                     || site.structureType === STRUCTURE_WALL
-                    || site.structureType === STRUCTURE_EXTENSION)) {
+                    || site.structureType === STRUCTURE_EXTENSION
+                    || site.structureType === STRUCTURE_ROAD)) {
                 if (!isPlannerShadow(room)) {
                     try {
                         if (site.remove() === OK) {
@@ -2070,7 +2071,14 @@ function placeLabs(room) {
                 haveLab = true;
                 continue;
             }
-            if (t === STRUCTURE_ROAD || t === STRUCTURE_RAMPART) continue;
+            if (t === STRUCTURE_ROAD) {
+                if (!isPlannerShadow(room)) {
+                    try { structs[s].destroy(); } catch (e) { /* the road moves off this lab */
+                    }
+                }
+                continue;
+            }
+            if (t === STRUCTURE_RAMPART) continue;
             if ((t === STRUCTURE_WALL || t === STRUCTURE_EXTENSION) && !isPlannerShadow(room)) {
                 try {
                     structs[s].destroy();
@@ -2137,6 +2145,8 @@ function placeLabs(room) {
             }
         }
         if (!budgetFail) {
+            const held = room.memory && room.memory.labClusterCache && room.memory.labClusterCache.base;
+            if (held) return {placed: placed, details, reason: 'base'};
             try {
                 require('planAnchors').abandonLabCluster(room);
             } catch (e) { /* keep the partial cluster if the helper is missing */
@@ -2160,6 +2170,8 @@ function placeLabs(room) {
     // Unclaim/reclaim leaves a committed hub whose stamp is hard-blocked.
     // Do not drop after a same-tick site reclaim — that tile is free next visit.
     if (!budgetFail && !clearedBlocker) {
+        const held = room.memory && room.memory.labClusterCache && room.memory.labClusterCache.base;
+        if (held) return {placed: placed, details, reason: 'base'};
         try {
             require('planAnchors').abandonLabCluster(room);
         } catch (e) {
