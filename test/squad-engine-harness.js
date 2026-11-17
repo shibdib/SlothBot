@@ -1631,34 +1631,80 @@ function testRetreatFileExit() {
         blocks.push({x: x, y: 47, kind: 'wall'});
         blocks.push({x: x, y: 48, kind: 'wall'});
     }
+    const cost = wallGrid(blocks);
+    const DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+    const DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
     const members = [
         {name: 'A0', x: 25, y: 47, room: 'W0N2', leader: true},
         {name: 'A1', x: 26, y: 46, room: 'W0N2'},
-        {name: 'A2', x: 27, y: 46, room: 'W0N2'},
-        {name: 'A3', x: 27, y: 45, room: 'W0N2'},
+        {name: 'A2', x: 27, y: 47, room: 'W0N2'},
+        {name: 'A3', x: 28, y: 46, room: 'W0N2'},
     ];
-    const planned = engine.plan({
-        members: members,
-        time: 21,
-        sq: {phase: 'travel', since: 17, reformSince: 1, reformGaveUp: 1, shape: 'file', why: 'reform-timeout'},
-        committed: true,
-        retreating: true,
-        latch: true,
-        dest: 'W0N2',
-        goalRoom: 'W0N1',
-        safeRoom: 'W0N1',
-        costAt: wallGrid(blocks),
-        facing: 0,
-    });
-    let south = 0;
-    let holds = 0;
-    for (let i = 0; i < members.length; i++) {
-        const step = planned.intents[members[i].name] || {};
-        if (!step.dir) holds++;
-        if (step.dir === 4 || step.dir === 5 || step.dir === 6) south++;
+    let sq = {phase: 'travel', since: 17, reformGaveUp: 1, shape: 'file', why: 'reform-timeout'};
+    let home = false;
+    let bounced = false;
+    for (let t = 18; t <= 40 && !home; t++) {
+        const planned = engine.plan({
+            members: members, time: t, sq: sq,
+            committed: true, retreating: true, latch: true,
+            dest: 'W0N2', goalRoom: 'W0N1', safeRoom: 'W0N1',
+            costAt: cost, facing: 0,
+        });
+        engine.guardCombatExit(planned.intents, members, 'W0N2', 'W0N1', 5);
+        for (let i = 0; i < members.length; i++) {
+            const m = members[i];
+            const step = planned.intents[m.name] || {};
+            const dir = step.dir || 0;
+            if (step.reason === 'together' && (dir === 1 || dir === 2 || dir === 8) && m.y >= 47) bounced = true;
+            if (!dir) continue;
+            const nx = m.x + DX[dir];
+            const ny = m.y + DY[dir];
+            if (m.room === 'W0N2' && ny >= 49) {
+                m.room = 'W0N1';
+                m.y = 0;
+                m.x = nx;
+                continue;
+            }
+            if (nx < 0 || ny < 0 || nx > 49 || ny > 49) continue;
+            if (cost(nx, ny) >= 255) continue;
+            m.x = nx;
+            m.y = ny;
+        }
+        sq = planned.sq;
+        home = members.every(function (m) { return m.room === 'W0N1'; });
     }
-    assert(holds < 4 && south > 0,
-        'a timed-out retreat files onto the south door, south ' + south + ' holds ' + holds);
+    assert(!bounced, 'the exit guard does not pull a staging file back north');
+    assert(home, 'seed 30 reaches W0N1, ' + members.map(function (m) {
+        return m.room + ':' + m.x + ',' + m.y;
+    }).join(' '));
+    const formed = [
+        {name: 'A0', x: 24, y: 47, room: 'W0N2', leader: true},
+        {name: 'A1', x: 25, y: 47, room: 'W0N2'},
+        {name: 'A2', x: 24, y: 48, room: 'W0N2'},
+        {name: 'A3', x: 25, y: 48, room: 'W0N2'},
+    ];
+    const roll = engine.plan({
+        members: formed, time: 5,
+        sq: {phase: 'retreat', since: 1, shape: 'pack', why: 'latched'},
+        committed: true, retreating: true, latch: true,
+        dest: 'W0N2', goalRoom: 'W0N1', safeRoom: 'W0N1',
+        costAt: cost, facing: 0,
+    });
+    engine.guardCombatExit(roll.intents, formed, 'W0N2', 'W0N1', 5);
+    const dirs = formed.map(function (m) { return roll.intents[m.name] && roll.intents[m.name].dir; });
+    assert(roll.phase === 'exit-cross' && dirs.every(function (d) { return d === 5; }),
+        'a formed square still rolls south together, ' + roll.phase + ' ' + dirs.join(','));
+    const pull = engine.plan({
+        members: formed, time: 6,
+        sq: {phase: 'engage', since: 1, shape: 'pack', why: 'in-dest'},
+        committed: true, intent: 'pullback',
+        dest: 'W0N2', goalRoom: 'W0N2',
+        costAt: cost, facing: 0,
+        pullback: {towers: [{x: 25, y: 20}], threats: [], heal: 200},
+    });
+    const pullDir = pull.intents.A2 && pull.intents.A2.dir;
+    assert(pull.phase !== 'exit-cross' && pullDir !== 5,
+        'pullback on the door does not take the exit roll, ' + pull.phase + ' dir ' + pullDir);
 }
 
 // Unformed squad wedged beside a wall. Reform timed out, so travel has to
