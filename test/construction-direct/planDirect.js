@@ -63,6 +63,7 @@ function planOnce(layout, engine, botDir, opts) {
     let plannerWallMs = 0;
     const tickCpuSamples = [];
     let jumpedLabCooldown = false;
+    let phaseSums = null;
     const loopHr0 = process.hrtime.bigint();
     const loopCpu0 = process.cpuUsage();
 
@@ -90,7 +91,17 @@ function planOnce(layout, engine, botDir, opts) {
         if (tickCpuSamples.length < 12 || tickCpu >= 5) {
             tickCpuSamples.push({tick: world.time, cpu: Math.round(tickCpu * 10) / 10, wall: Math.round(tickWall * 10) / 10, reportCpu: report && report.cpu});
         }
-        if (report) lastReport = report;
+        if (report) {
+            lastReport = report;
+            if (Array.isArray(report.phases)) {
+                if (!phaseSums) phaseSums = {};
+                for (let p = 0; p < report.phases.length; p++) {
+                    const ph = report.phases[p];
+                    if (!ph || !ph.phase || !ph.cpu) continue;
+                    phaseSums[ph.phase] = (phaseSums[ph.phase] || 0) + ph.cpu;
+                }
+            }
+        }
         const completed = world.completeSites();
         const roomMem = global.Memory.rooms && global.Memory.rooms[world.roomName];
         if (!jumpedLabCooldown && roomMem && roomMem.labHubSearchFailed && roomMem.labHubSearchFailed > world.time) {
@@ -138,7 +149,7 @@ function planOnce(layout, engine, botDir, opts) {
         plannerCpuMs, plannerWallMs, loopCpuMs, loopWallMs, tickCpuSamples,
         cpuUserMs: loopCpu.user / 1000, cpuSystemMs: loopCpu.system / 1000,
         ticks: world.time, errors: world.errors.slice(), reports,
-        fingerprint: lastFp, phaseCpu, profile,
+        fingerprint: lastFp, phaseCpu, phaseSums, profile,
     };
 }
 
@@ -211,6 +222,7 @@ function planLayout(layout, opts) {
         reportsTail: first.reports.slice(-8),
         fingerprint: first.fingerprint,
         phaseCpu: first.phaseCpu,
+        phaseSums: first.phaseSums,
         profile: first.profile,
         determinism: {sameHub, sameFp, firstHub: first.hub, secondHub: second.hub},
         nuke: {

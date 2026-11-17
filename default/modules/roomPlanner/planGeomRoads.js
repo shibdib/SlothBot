@@ -179,10 +179,15 @@ function getHeapEntry(roomName, profile) {
 function collectBlockedRoadKeys(room) {
     const blocked = new Set();
     if (!room) return blocked;
+    // Labs are scored against the road plan that already exists. Treating them
+    // as obstacles forces a new PathFinder pass that both costs the tick and
+    // moves the haul roads onto new chokes.
     for (const s of room.structures) {
+        if (s.structureType === STRUCTURE_LAB) continue;
         if (isBlockingRoadStructureType(s.structureType)) blocked.add(getPosKey(s.pos));
     }
     for (const site of room.constructionSites) {
+        if (site.structureType === STRUCTURE_LAB) continue;
         if (isBlockingRoadStructureType(site.structureType)) blocked.add(getPosKey(site.pos));
     }
     return blocked;
@@ -511,6 +516,8 @@ function resolveLabHubXY(room) {
 function getLabRingRoadTiles(room) {
     const tiles = new Set();
     const cache = room.memory && room.memory.labClusterCache;
+    // Pair clusters get one access road placed beside the labs. Folding it
+    // into the haul plan recomputes every road and moves towers.
     if (cache && cache.phase && cache.phase !== 'stamp') return tiles;
     const hub = resolveLabHubXY(room);
     if (!hub || !labRoadTemplate) return tiles;
