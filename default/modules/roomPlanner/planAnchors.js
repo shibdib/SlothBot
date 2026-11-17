@@ -98,6 +98,8 @@ const TOWER_SEAL_BAND_WIDEN = 10;
 // buildable tile, so a room is not frozen at 4 towers.
 const TOWER_LAYOUT_VERSION = 7;
 const TOWER_RESEAT_COOLDOWN = 300;
+// A move must leave at least this many built towers standing.
+const TOWER_MOVE_MIN_ACTIVE = 4;
 const TOWER_SEAL_DRIFT_COUNT = 8;
 const TOWER_SEAL_DRIFT_CENTROID = 3;
 const MAX_TOWER_HUBS = 6;
@@ -170,6 +172,7 @@ function resetSealAndTowersForHubMove(room) {
     delete room.memory.towerSealKey;
     delete room.memory.towerSealRev;
     delete room.memory.towerReseatTick;
+    delete room.memory.towerRampartSettled;
     delete room.memory._perimeterDirty;
     try {
         require('planGeomRamparts').invalidateRampartSpots(room);
@@ -228,12 +231,12 @@ function commitTowerHubs(room, hubs) {
         plan.meta.layoutVersions = plan.meta.layoutVersions || {};
         plan.meta.layoutVersions.towers = TOWER_LAYOUT_VERSION;
         plan.meta.authority = 'plan';
+        applyTowerLayoutVersion(room);
         syncToLegacy(room, plan);
     } else {
         room.memory.towerHubs = list;
+        applyTowerLayoutVersion(room);
     }
-    // Version gate still on memory for clearance/reset consumers.
-    room.memory.towerLayoutVersion = TOWER_LAYOUT_VERSION;
     room._towerDeficitTick = undefined;
     // Do not clear ROOM_RAMPART_SPOTS: currentSealKey would fall back to the
     // stamp ring and the next tick would destroy the towers just committed.
@@ -5868,24 +5871,172 @@ function dynamicSealDrifted(room) {
         || Math.abs(now.y - was.y) >= TOWER_SEAL_DRIFT_CENTROID;
 }
 
+/**
+ * The Rampart v3 wipe has produced this room's seal. RCL under 6 never gets
+ * one. A lock taken before this returns is the pre-wipe ring (W9N9).
+ */
+function rampartPlanCompleted(room) {
+    if (!room || !room.memory || !room.controller || !room.controller.my) return true;
+    if ((room.controller.level || 0) < 6 || !resolveHub(room)) return true;
+    if (typeof RAMPART_VERSION === 'undefined') return true;
+    if (typeof Memory === 'undefined' || Memory.rampartVersion !== RAMPART_VERSION) return false;
+    if (room.memory.perimeterPlanRev !== perimeterRevForTowers()) return false;
+    return hasCachedSealSpots(room);
+}
+
+/** Tower sites wait until the seal matches the lab decision, not an earlier cut. */
+function towerSitesReady(room) {
+    if (!rampartPlanCompleted(room)) return false;
+    if (!room || !room.controller || (room.controller.level || 0) < 6) return true;
+    const lab = resolveLabHub(room);
+    if (lab && lab.hub) return true;
+    if (room.memory.labHubSearchFailed && room.memory.labHubSearchFailed > Game.time) return true;
+    const cache = room.memory.labClusterCache;
+    if (cache && (cache.none || (cache.tiles && cache.tiles.length))) return true;
+    return false;
+}
+
+function perimeterRevBump(room) {
+    const rev = perimeterRevForTowers();
+    return !!(rev && room.memory && room.memory.towerSealRev != null
+        && room.memory.towerSealRev !== rev);
+}
+
+function anchorHasBuiltTower(room) {
+    const hubs = resolveTowerHubs(room);
+    if (!hubs.length) return false;
+    const set = new Set();
+    for (let i = 0; i < hubs.length; i++) set.add(towerTileKey(hubs[i].x, hubs[i].y));
+    const list = room.towers || [];
+    for (let i = 0; i < list.length; i++) {
+        const t = list[i];
+        if (t && t.pos && set.has(towerTileKey(t.pos.x, t.pos.y))) return true;
+    }
+    return false;
+}
+
+/** Short of 6 towers. Retried on the reseat cooldown, not every visit. */
+function towerLayoutNeedsTopUp(room) {
+    const hubs = resolveTowerHubs(room);
+    if (hubs.length >= MAX_TOWER_HUBS) return false;
+    if (getTowerDeficit(room) <= 0) return false;
+    if (room.memory.towerReseatTick && room.memory.towerReseatTick > Game.time) return false;
+    return true;
+}
+
 function towerLayoutStale(room) {
     if (!room || !room.memory) return true;
-    if (room.memory.towerLayoutVersion !== TOWER_LAYOUT_VERSION) return true;
-    const rev = perimeterRevForTowers();
-    // Missing rev is "never stamped", not a geometry bump. Filling it must not
-    // reseat hubs — that used to fire on the first planner turn after a reset.
-    if (rev && room.memory.towerSealRev != null && room.memory.towerSealRev !== rev) return true;
-    if (dynamicSealDrifted(room)) {
-        if (room.memory.towerReseatTick && room.memory.towerReseatTick > Game.time) return false;
+    const locked = !!room.memory.towerSealLocked;
+    const versionBehind = room.memory.towerLayoutVersion !== TOWER_LAYOUT_VERSION;
+    const planDone = rampartPlanCompleted(room);
+
+    // Perimeter rev moved, and either nothing is built on the old anchors or
+    // the rampart plan has not finished. One re-pick; stamp writes the new rev.
+    // Built towers on legal tiles are kept by hubsKeepingLegalTowers.
+    if (locked && perimeterRevBump(room) && (!anchorHasBuiltTower(room) || !planDone)) {
         return true;
     }
-    // Bunker: freeze after the first seal pick. Dynamic rooms reseat when the
-    // packed blob / seal centroid drifts (see dynamicSealDrifted).
-    if (room.memory.towerSealLocked) return false;
-    // First seal only: cache exists and we never recorded a real seal key.
-    // Rebuilt cache after a global reset is not a reason to move hubs.
+    // One pass once Rampart v3 has cut the room. Pre-wipe towers are not in
+    // the boot snapshot, so this pass can move them onto the finished seal.
+    // Towers that were already standing are in the snapshot and stay.
+    if (planDone && !room.memory.towerRampartSettled) return true;
+
+    if (versionBehind) {
+        // E44S23: a built ring on a locked seal is topped up, not replaced.
+        if (locked && anchorHasBuiltTower(room)) return towerLayoutNeedsTopUp(room);
+        return true;
+    }
+    // Seal drift is not a reset. That was the second wipe, hours later.
+    if (locked) return towerLayoutNeedsTopUp(room);
     if (!hasCachedSealSpots(room)) return false;
-    return !room.memory.towerSealKey || room.memory.towerSealKey === 'none';
+    // Re-pick an unlocked ring once the rampart plan exists. Before that the
+    // stamp-ring key must not be refreshed every visit.
+    if (!room.memory.towerSealKey || room.memory.towerSealKey === 'none') return planDone;
+    return false;
+}
+
+/** Stamp vN on the plan and on memory, so syncToLegacy cannot roll it back. */
+function applyTowerLayoutVersion(room) {
+    if (!room || !room.memory) return false;
+    const prev = room.memory.towerLayoutVersion;
+    const plan = getPlan(room);
+    if (plan) {
+        plan.meta = plan.meta || {};
+        plan.meta.layoutVersions = plan.meta.layoutVersions || {};
+        plan.meta.layoutVersions.towers = TOWER_LAYOUT_VERSION;
+    }
+    room.memory.towerLayoutVersion = TOWER_LAYOUT_VERSION;
+    if (prev !== TOWER_LAYOUT_VERSION && typeof log !== 'undefined' && log.a) {
+        log.a(room.name + ': tower layout v' + TOWER_LAYOUT_VERSION
+            + ' applied (existing towers kept; short rings only top up)', 'PLANNER');
+    }
+    return prev !== TOWER_LAYOUT_VERSION;
+}
+
+function towerTileForbidden(room, x, y) {
+    if (x < 0 || y < 0 || x > 49 || y > 49) return true;
+    let terrain = null;
+    try {
+        terrain = Game.map.getRoomTerrain(room.name);
+    } catch (e) { /* no map */
+    }
+    if (terrain && terrain.get(x, y) === TERRAIN_MASK_WALL) return true;
+    if (blockedSetForTowers(room).has(towerTileKey(x, y))) return true;
+    const core = resolveHub(room);
+    if (core && tooCloseToSpawn(x, y, spawnTilesForTowers(room, core))) return true;
+    if (isTowerTileBlockedByWorld(room, x, y)) return true;
+    return false;
+}
+
+function legalBuiltTowerTiles(room) {
+    const out = [];
+    const seen = new Set();
+    const list = getLiveTowerStructures(room);
+    for (let i = 0; i < list.length; i++) {
+        const t = list[i];
+        if (!t || !t.pos) continue;
+        if (towerTileForbidden(room, t.pos.x, t.pos.y)) continue;
+        const key = towerTileKey(t.pos.x, t.pos.y);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({x: t.pos.x | 0, y: t.pos.y | 0});
+        if (out.length >= MAX_TOWER_HUBS) break;
+    }
+    return out;
+}
+
+/** Legal built towers first. New tiles only fill slots those towers did not take. */
+function hubsKeepingLegalTowers(room, proposed) {
+    const keep = legalBuiltTowerTiles(room);
+    const out = [];
+    const seen = new Set();
+    const add = (x, y) => {
+        const key = towerTileKey(x, y);
+        if (seen.has(key) || out.length >= MAX_TOWER_HUBS) return;
+        seen.add(key);
+        out.push({x: x | 0, y: y | 0});
+    };
+    for (let i = 0; i < keep.length; i++) add(keep[i].x, keep[i].y);
+    const list = proposed || [];
+    for (let i = 0; i < list.length; i++) {
+        const p = list[i];
+        if (!p || towerTileForbidden(room, p.x, p.y)) continue;
+        let separated = true;
+        for (let j = 0; j < out.length; j++) {
+            if (cheby(p.x, p.y, out[j].x, out[j].y) < TOWER_HUB_SEPARATION) {
+                separated = false;
+                break;
+            }
+        }
+        if (!separated) continue;
+        add(p.x, p.y);
+    }
+    if (!out.length) {
+        for (let i = 0; i < list.length && out.length < MAX_TOWER_HUBS; i++) {
+            if (list[i]) add(list[i].x, list[i].y);
+        }
+    }
+    return out;
 }
 
 function hubsMatch(a, b) {
@@ -5961,38 +6112,81 @@ function withBuiltTowers(room, picked) {
     return out;
 }
 
+function towerSnapshot(room) {
+    const prior = room.memory && room.memory.liveTowerSnapshot;
+    const set = new Set();
+    if (!prior) return set;
+    for (let i = 0; i < prior.length; i++) set.add(prior[i]);
+    return set;
+}
+
 function relocateOffPlanTowers(room, hubs) {
-    if (!hubs || !hubs.length) return {destroyed: 0, sitesRemoved: 0};
+    const none = {destroyed: 0, sitesRemoved: 0, deferred: 0};
+    if (!hubs || !hubs.length) return none;
     const hubSet = new Set();
     for (let i = 0; i < hubs.length; i++) {
         hubSet.add(towerTileKey(hubs[i].x, hubs[i].y));
     }
-    let destroyed = 0;
-    let sitesRemoved = 0;
+    const snap = towerSnapshot(room);
+    const settled = !!(room.memory && room.memory.towerRampartSettled);
     const liveTowers = getLiveTowerStructures(room);
+    const off = [];
     for (let i = 0; i < liveTowers.length; i++) {
         const t = liveTowers[i];
         if (!t || !t.pos) continue;
-        if (hubSet.has(towerTileKey(t.pos.x, t.pos.y))) continue;
-        try {
-            if (!require('planRoads').mayRemoveBuilt(room, t, 'tower-relocate')) continue;
-            if (t.destroy() === OK) destroyed++;
-        } catch (e) { /* ignore */
-        }
+        const key = towerTileKey(t.pos.x, t.pos.y);
+        if (hubSet.has(key)) continue;
+        // A tower that was already standing on a legal tile is never removed.
+        if (snap.has(key) && !towerTileForbidden(room, t.pos.x, t.pos.y)) continue;
+        // After the rampart plan is frozen, any legal tile is kept. Before
+        // that, a tower built on the pre-wipe ring may move, one per call.
+        if (settled && !towerTileForbidden(room, t.pos.x, t.pos.y)) continue;
+        off.push(t);
     }
+    let sitesRemoved = 0;
     const liveSites = getLiveTowerSites(room);
     for (let i = 0; i < liveSites.length; i++) {
         const s = liveSites[i];
         if (!s || !s.pos) continue;
         if (hubSet.has(towerTileKey(s.pos.x, s.pos.y))) continue;
         try {
-            s.remove();
-            sitesRemoved++;
+            if (s.remove() === OK) sitesRemoved++;
         } catch (e) { /* ignore */
         }
     }
+    if (!off.length) {
+        if (sitesRemoved) invalidateRoomCaches(room);
+        return {destroyed: 0, sitesRemoved, deferred: 0};
+    }
+    if (roomUnsafeForTowerMove(room)) {
+        if (sitesRemoved) invalidateRoomCaches(room);
+        return {destroyed: 0, sitesRemoved, deferred: off.length};
+    }
+    // A locked room is the live defense: one tower, and never under 4.
+    // An unlocked room is still on the pre-wipe ring; towers that were not
+    // already standing (the boot snapshot) can leave in this call so the
+    // finished seal is not stuck with them. Snapshot / locked legal towers
+    // were filtered out above.
+    const cap = settled ? 1 : off.length;
+    if (settled && liveTowers.length - 1 < TOWER_MOVE_MIN_ACTIVE) {
+        if (sitesRemoved) invalidateRoomCaches(room);
+        return {destroyed: 0, sitesRemoved, deferred: off.length};
+    }
+    let destroyed = 0;
+    const roads = require('planRoads');
+    for (let i = 0; i < off.length && destroyed < cap; i++) {
+        if (settled && liveTowers.length - destroyed - 1 < TOWER_MOVE_MIN_ACTIVE) break;
+        try {
+            if (!roads.mayRemoveBuilt(room, off[i], 'tower-relocate')) continue;
+            if (off[i].destroy() === OK) destroyed++;
+        } catch (e) { /* ignore */
+        }
+    }
+    if (destroyed && typeof log !== 'undefined' && log.a) {
+        log.a(room.name + ': moved ' + destroyed + ' tower(s)', 'PLANNER');
+    }
     if (destroyed || sitesRemoved) invalidateRoomCaches(room);
-    return {destroyed, sitesRemoved};
+    return {destroyed, sitesRemoved, deferred: off.length - destroyed};
 }
 
 function ensureTowerRamparts(room, hubs) {
@@ -6018,18 +6212,24 @@ function ensureTowerRamparts(room, hubs) {
 
 function stampTowerLayoutMeta(room) {
     if (!room || !room.memory) return;
-    room.memory.towerLayoutVersion = TOWER_LAYOUT_VERSION;
+    applyTowerLayoutVersion(room);
     room.memory.towerSealRev = perimeterRevForTowers();
+}
+
+function freezeTowerSeal(room) {
+    if (!room || !room.memory) return;
+    // A lock before Rampart v3 rewrites the seal is what stuck W9N9 on the
+    // pre-wipe ring. Freeze only against that plan.
+    if (!rampartPlanCompleted(room)) return;
+    room.memory.towerRampartSettled = 1;
+    if (!hasCachedSealSpots(room)) return;
+    room.memory.towerSealKey = currentSealKey(room);
+    room.memory.towerSealLocked = 1;
 }
 
 function stampTowerLayout(room) {
     stampTowerLayoutMeta(room);
-    // Only freeze against a real min-cut cache. Writing the stamp-ring key
-    // after a global reset made the next cache rebuild look like drift.
-    if (hasCachedSealSpots(room)) {
-        room.memory.towerSealKey = currentSealKey(room);
-        room.memory.towerSealLocked = 1;
-    }
+    freezeTowerSeal(room);
     if (room.memory.dynamicLayout) {
         room.memory.towerReseatTick = Game.time + TOWER_RESEAT_COOLDOWN;
     }
@@ -6037,10 +6237,7 @@ function stampTowerLayout(room) {
 
 function keepExistingTowerHubs(room, hubs, reason) {
     stampTowerLayoutMeta(room);
-    if (hasCachedSealSpots(room) && !room.memory.towerSealLocked) {
-        room.memory.towerSealKey = currentSealKey(room);
-        room.memory.towerSealLocked = 1;
-    }
+    freezeTowerSeal(room);
     if (getTowerDeficit(room) > 0) placeTowerSites(room, Math.min(2, getTowerDeficit(room)));
     ensureTowerRamparts(room, hubs);
     return {ok: true, hubs: hubs.slice(), reason: reason || 'existing'};
@@ -6052,6 +6249,7 @@ function ensureTowerHubs(room, options) {
         return {ok: false, hubs: [], reason: 'no_hub'};
     }
 
+    rememberLiveTowers(room);
     const existingNow = resolveTowerHubs(room);
     const reseatSpawn = existingNow.length && towerHubsTooCloseToSpawn(room, existingNow);
     const stampStuck = (existingNow.length && towerHubsOnBlockedTiles(room, existingNow))
@@ -6134,8 +6332,13 @@ function ensureTowerHubs(room, options) {
     }
 
     const selected = selectTowerHubs(room);
-    // Built towers are the stamp. A lab cluster must not reseat them.
-    selected.hubs = withBuiltTowers(room, selected.hubs);
+    // Towers that were already standing when planning started stay on the
+    // anchor list. Towers built on a pre-wipe ring do not, so the settle
+    // pass can move them one at a time onto the finished seal.
+    selected.hubs = withBuiltTowers(room, selected.hubs).filter(function (h) {
+        return h && !towerTileForbidden(room, h.x, h.y);
+    });
+    if (!selected.hubs.length) selected.hubs = withBuiltTowers(room, []);
     const existing = resolveTowerHubs(room);
     if (!selected.hubs.length) {
         if (selected.reason === 'no_seal') {
@@ -6440,7 +6643,6 @@ function placeTowerSites(room, maxPerCall) {
     if (!room.controller || !room.controller.my) {
         return {placed: 0, attempts, code: FailureCodes.RCL_GATE};
     }
-
     let hubs = resolveTowerHubs(room);
     let search = null;
     const coreHub = resolveHub(room);
@@ -6666,32 +6868,10 @@ function getLiveTowerSites(room) {
 }
 
 function wipeTowersInRoom(room) {
-    let towers = 0;
-    let sites = 0;
-    let failed = 0;
-
-    const liveTowers = getLiveTowerStructures(room);
-    for (let i = 0; i < liveTowers.length; i++) {
-        try {
-            if (!require('planRoads').mayRemoveBuilt(room, liveTowers[i], 'tower-wipe')) continue;
-            if (liveTowers[i].destroy() === OK) towers++;
-        } catch (e) {
-            failed++;
-        }
-    }
-
-    const liveSites = getLiveTowerSites(room);
-    for (let i = 0; i < liveSites.length; i++) {
-        try {
-            liveSites[i].remove();
-            sites++;
-        } catch (e) {
-            failed++;
-        }
-    }
-
-    invalidateRoomCaches(room);
-    return {towers, sites, failed};
+    // No caller. A full wipe is not a planner path: at most one illegal tower.
+    const hubs = resolveTowerHubs(room);
+    const moved = relocateOffPlanTowers(room, hubs.length ? hubs : [{x: 0, y: 0}]);
+    return {towers: moved.destroyed || 0, sites: moved.sitesRemoved || 0, failed: 0};
 }
 
 function resetTowerLayoutForRoom(room) {
@@ -6701,7 +6881,7 @@ function resetTowerLayoutForRoom(room) {
     if (!resolveHub(room)) {
         return {roomName: room.name, skipped: true, reason: 'no hub'};
     }
-    // Shadow canary: refuse destructive wipe (console must go live first).
+    // Shadow canary: refuse a layout pass (console must go live first).
     if (isPlannerShadow(room)) {
         return {
             roomName: room.name,
@@ -6710,59 +6890,52 @@ function resetTowerLayoutForRoom(room) {
             hint: "planner.enable(['" + room.name + "']) without shadow, or reset after disable shadow",
         };
     }
+    if (room.memory.towerLayoutVersion === TOWER_LAYOUT_VERSION) {
+        return {
+            roomName: room.name,
+            skipped: true,
+            reason: 'version_current',
+            towerLayoutVersion: TOWER_LAYOUT_VERSION,
+            towers: getLiveTowerStructures(room).length,
+        };
+    }
 
-    const wiped = wipeTowersInRoom(room);
+    const before = getLiveTowerStructures(room).length;
     const oldTowerHubs = resolveTowerHubs(room).length;
-    delete room.memory.towerHubs;
-    delete room.memory.towerSealLocked;
-    delete room.memory.towerSealKey;
-    const planDoc = getPlan(room);
-    if (planDoc && planDoc.anchors) {
-        planDoc.anchors.towers = [];
-    }
-
-    // Force-search against the real seal, not the stamp-ring fallback.
-    try {
-        if (!hasCachedSealSpots(room)) {
-            require('planRamparts').recalculateRampartsForRoom(room, undefined, {destroyOffPlan: false});
-        }
-    } catch (e) { /* optional */
-    }
-
     ensureTowerHubs(room, {forceSearch: true});
+    const after = getLiveTowerStructures(room).length;
+    const destroyed = Math.max(0, before - after);
     const newTowerHubs = resolveTowerHubs(room).length;
 
     syncAnchorsToPlan(room);
     const res = placeTowerSites(room, getTowerDeficit(room));
     const towerSitesPlaced = (res && res.placed) || 0;
-
-    let ramparts = null;
-    try {
-        ramparts = require('planRamparts').recalculateRampartsForRoom(room);
-    } catch (e) {
-        ramparts = {error: (e && e.message) || String(e)};
-    }
-
     stampTowerLayout(room);
     ensureTowerRamparts(room, resolveTowerHubs(room));
     if (typeof log !== 'undefined' && log.a) {
-        log.a(room.name + ' tower layout reset: destroyed ' + wiped.towers + ' tower(s), '
-            + wiped.sites + ' site(s), hubs ' + oldTowerHubs + '->' + newTowerHubs
-            + ', placed ' + towerSitesPlaced + ' site(s) [budget], ramparts '
-            + (ramparts && ramparts.spots != null ? ramparts.spots : '?') + ' spot(s)');
+        log.a(room.name + ' tower layout migrate v' + TOWER_LAYOUT_VERSION
+            + ': destroyed ' + destroyed + ' tower(s), kept ' + after
+            + ', hubs ' + oldTowerHubs + '->' + newTowerHubs
+            + ', placed ' + towerSitesPlaced + ' site(s)', 'PLANNER');
     }
 
     return {
         roomName: room.name,
-        wiped,
+        wiped: {towers: destroyed, sites: 0, failed: 0},
         oldTowerHubs,
         newTowerHubs,
-        towerHubs: room.memory.towerHubs,
+        towerHubs: resolveTowerHubs(room),
         towerSitesPlaced,
         towerPlacePath: 'budget',
-        ramparts,
         towerLayoutVersion: TOWER_LAYOUT_VERSION,
     };
+}
+
+/** After Rampart v3 rewrites the seal, move tower sites onto it the same tick. */
+function reseatTowersAfterRampartPlan(room) {
+    if (!room || !room.memory || room.memory.towerRampartSettled) return null;
+    if (!towerSitesReady(room)) return null;
+    return ensureTowerHubs(room);
 }
 
 function queueTowerLayoutReset(roomNames) {
@@ -7010,6 +7183,7 @@ function inspectAnchors(room) {
             version: room.memory.towerLayoutVersion,
             target: TOWER_LAYOUT_VERSION,
             stale: towerLayoutStale(room),
+            drifted: dynamicSealDrifted(room),
             locked: !!room.memory.towerSealLocked,
             cachedSeal: hasCachedSealSpots(room),
             sealKey: room.memory.towerSealKey || null,
@@ -7077,6 +7251,7 @@ module.exports = {
     auditTowerHubTiles,
     clearTowerHubBlockers,
     resetTowerLayoutForRoom,
+    reseatTowersAfterRampartPlan,
     queueTowerLayoutReset,
     processTowerLayoutResetQueue,
     inspectAnchors,

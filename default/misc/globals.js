@@ -873,7 +873,7 @@ let globals = function () {
         return {recalc, purge, placed, debug};
     };
 
-    // Wipe towers, re-search hubs (closest to core, dist 2-5), and recalculate ramparts.
+    // Top up tower hubs for the current layout version. Standing towers stay.
     // resetAllTowerLayouts() queues one room per planner tick; pass true to run all now.
     global.resetTowerLayout = function (roomName) {
         const room = Game.rooms[roomName];
