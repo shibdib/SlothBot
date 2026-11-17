@@ -1620,6 +1620,47 @@ function testTowerSideSlip() {
 
 // Local towers pull the square sideways inside the room. A critical squad
 // still takes the exit. A healthy one does not.
+// Retreat-path seed 30: after reform-timeout the file was aiming at 25,47,
+// which was already occupied, so every body held just off the south door.
+function testRetreatFileExit() {
+    const blocks = [];
+    for (let x = 0; x < 50; x++) {
+        if (x < 23 || x > 26) blocks.push({x: x, y: 49, kind: 'wall'});
+    }
+    for (let x = 28; x <= 30; x++) {
+        blocks.push({x: x, y: 47, kind: 'wall'});
+        blocks.push({x: x, y: 48, kind: 'wall'});
+    }
+    const members = [
+        {name: 'A0', x: 25, y: 47, room: 'W0N2', leader: true},
+        {name: 'A1', x: 26, y: 46, room: 'W0N2'},
+        {name: 'A2', x: 27, y: 46, room: 'W0N2'},
+        {name: 'A3', x: 27, y: 45, room: 'W0N2'},
+    ];
+    const planned = engine.plan({
+        members: members,
+        time: 21,
+        sq: {phase: 'travel', since: 17, reformSince: 1, reformGaveUp: 1, shape: 'file', why: 'reform-timeout'},
+        committed: true,
+        retreating: true,
+        latch: true,
+        dest: 'W0N2',
+        goalRoom: 'W0N1',
+        safeRoom: 'W0N1',
+        costAt: wallGrid(blocks),
+        facing: 0,
+    });
+    let south = 0;
+    let holds = 0;
+    for (let i = 0; i < members.length; i++) {
+        const step = planned.intents[members[i].name] || {};
+        if (!step.dir) holds++;
+        if (step.dir === 4 || step.dir === 5 || step.dir === 6) south++;
+    }
+    assert(holds < 4 && south > 0,
+        'a timed-out retreat files onto the south door, south ' + south + ' holds ' + holds);
+}
+
 // Unformed squad wedged beside a wall. Reform timed out, so travel has to
 // walk toward the exit instead of holding on slots nobody can enter.
 function testBlockedTileReform() {
@@ -1998,6 +2039,7 @@ testPullbackKeepsGoing();
 testUnformedRetreatDoor();
 testInRoomPullback();
 testBlockedTileReform();
+testRetreatFileExit();
 testFarBlockReroute();
 testNarrowExitFiles();
 testDiagonalWideDoor();

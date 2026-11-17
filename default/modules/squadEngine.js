@@ -3378,6 +3378,132 @@ function tightenFile(intents, members, goal, costAt) {
     }
 }
 
+// Open tiles on the exit edge for this direction. A south door at x 23–26
+// is y=49 on those columns, not the interior square in front of it.
+function exitEdgeTiles(costAt, dir) {
+    const tiles = [];
+    if (dir === 1 || dir === 5) {
+        const y = dir === 1 ? 0 : 49;
+        for (let x = 1; x <= 48; x++) {
+            if (costAt && costAt(x, y) >= BLOCKED) continue;
+            tiles.push({x: x, y: y});
+        }
+    } else if (dir === 3 || dir === 7) {
+        const x = dir === 3 ? 49 : 0;
+        for (let y = 1; y <= 48; y++) {
+            if (costAt && costAt(x, y) >= BLOCKED) continue;
+            tiles.push({x: x, y: y});
+        }
+    }
+    return tiles;
+}
+
+// One step closer to a door tile. A step that walks off the opening, or onto
+// a wall, does not count. 0 when nothing legal gets closer.
+function closerExitDir(m, edgeDir, slot, costAt, occupied) {
+    if (!m || !edgeDir) return 0;
+    const aim = slot || {x: m.x, y: edgeDir === 1 ? 0 : edgeDir === 5 ? 49 : m.y};
+    const now = chebyshev(m.x, m.y, aim.x, aim.y);
+    const along = function (x, y) {
+        return (edgeDir === 1 || edgeDir === 5) ? Math.abs(x - aim.x) : Math.abs(y - aim.y);
+    };
+    const nowAlong = along(m.x, m.y);
+    let best = 0;
+    let bestD = now;
+    let bestAlong = nowAlong;
+    for (let d = 1; d <= 8; d++) {
+        const nx = m.x + DX[d];
+        const ny = m.y + DY[d];
+        if (nx < 0 || ny < 0 || nx > 49 || ny > 49) {
+            if (!(slot && edgeExitStep(m.x, m.y, d) && m.x === slot.x && m.y === slot.y)) continue;
+            return d;
+        }
+        if (costAt && costAt(nx, ny) >= BLOCKED) continue;
+        const who = occupied && occupied[nx + ',' + ny];
+        if (who && who !== m.name) continue;
+        const nextAlong = along(nx, ny);
+        if (nextAlong > nowAlong) continue;
+        const next = chebyshev(nx, ny, aim.x, aim.y);
+        if (next < bestD || (next === bestD && nextAlong < bestAlong)) {
+            bestD = next;
+            bestAlong = nextAlong;
+            best = d;
+        }
+    }
+    return best;
+}
+
+// File across a room onto distinct exit tiles. The member nearest the door
+// steps onto it; the ones behind keep a step that still closes on the edge.
+function fileToExit(members, leader, hop, costAt) {
+    const intents = Object.create(null);
+    const list = [];
+    const room = leader && leader.room;
+    for (let i = 0; i < (members || []).length; i++) {
+        const m = members[i];
+        if (m && m.room === room) list.push(m);
+    }
+    if (!hop || !list.length) return {intents: intents, incomplete: true, dir: 0};
+    const tiles = exitEdgeTiles(costAt, hop.dir);
+    list.sort(function (a, b) { return exitDistance(a, hop.dir) - exitDistance(b, hop.dir); });
+    const used = Object.create(null);
+    const assign = Object.create(null);
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        let best = null;
+        let bestD = 1e9;
+        for (let t = 0; t < tiles.length; t++) {
+            const tile = tiles[t];
+            const key = tile.x + ',' + tile.y;
+            if (used[key]) continue;
+            const d = chebyshev(m.x, m.y, tile.x, tile.y);
+            if (d < bestD) {
+                bestD = d;
+                best = tile;
+            }
+        }
+        if (!best) continue;
+        used[best.x + ',' + best.y] = m.name;
+        assign[m.name] = best;
+    }
+    const occupied = Object.create(null);
+    for (let i = 0; i < list.length; i++) occupied[list[i].x + ',' + list[i].y] = list[i].name;
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        const slot = assign[m.name];
+        let dir = 0;
+        if (slot && m.x === slot.x && m.y === slot.y) {
+            dir = edgeExitStep(m.x, m.y, hop.dir) ? hop.dir : 0;
+        } else if (slot) {
+            const found = searchPath(
+                {x: m.x, y: m.y},
+                {x: slot.x, y: slot.y},
+                costAt,
+                FILE_MASK,
+                0,
+                800
+            );
+            dir = found && !found.incomplete ? (found.dir || 0) : 0;
+            if (dir) {
+                const nx = m.x + DX[dir];
+                const ny = m.y + DY[dir];
+                const alongNow = (hop.dir === 1 || hop.dir === 5) ? Math.abs(m.x - slot.x) : Math.abs(m.y - slot.y);
+                const alongNext = (hop.dir === 1 || hop.dir === 5) ? Math.abs(nx - slot.x) : Math.abs(ny - slot.y);
+                const who = occupied[nx + ',' + ny];
+                if (alongNext > alongNow || (who && who !== m.name)) dir = 0;
+            }
+        }
+        if (!dir) dir = closerExitDir(m, hop.dir, slot, costAt, occupied);
+        intents[m.name] = {dir: dir, source: dir ? 'file' : 'hold', action: dir ? 'exit' : 'hold'};
+        if (dir && !edgeExitStep(m.x, m.y, dir)) {
+            delete occupied[m.x + ',' + m.y];
+            occupied[(m.x + DX[dir]) + ',' + (m.y + DY[dir])] = m.name;
+        }
+    }
+    const lead = intents[leader.name];
+    return {intents: intents, incomplete: false, dir: lead && lead.dir || 0, assign: assign};
+}
+
 function fileIntents(members, leader, goal, costAt) {
     const intents = Object.create(null);
     const list = (members || []).slice();
@@ -3887,8 +4013,11 @@ function plan(input) {
             shape = 'file';
             choke = !!o.wantPack;
         }
-        const filed = fileIntents(members, leader, goal, costAt);
-        if (stayFile) tightenFile(filed.intents, members, goal, costAt);
+        const crossing = gaveUp && hop && goalRoom !== here && !square;
+        const filed = crossing
+            ? fileToExit(members, leader, hop, costAt)
+            : fileIntents(members, leader, goal, costAt);
+        if (!crossing && stayFile) tightenFile(filed.intents, members, goal, costAt);
         intents = filed.intents;
         incomplete = filed.incomplete;
         source = 'file';
@@ -4094,7 +4223,7 @@ function plan(input) {
         source = 'reform';
         shape = 'pack';
         choke = false;
-    } else if (gaveUp && !split && !gap && sameRoom.length === 4 && !isSquare(sameRoom) && (!cross || cross.done)) {
+    } else if (gaveUp && !hop && !split && !gap && sameRoom.length === 4 && !isSquare(sameRoom) && (!cross || cross.done)) {
         const packed = assembleSquad(sameRoom, goal, costAt, null);
         let closing = true;
         let off = 0;
@@ -4235,6 +4364,48 @@ function plan(input) {
     // the one who steps onto the ring.
     forceArrivalInland(intents, members, cross, goalRoom);
     holdAheadUntilSquare(intents, members, cross);
+    // A file at an interior door tile holds once one body is standing on it.
+    // Anyone who can still get closer to the exit edge takes that step.
+    if (gaveUp && hop && goalRoom !== here && !isSquare(sameRoom) && (!cross || cross.done)) {
+        const occupied = Object.create(null);
+        for (let i = 0; i < sameRoom.length; i++) {
+            const m = sameRoom[i];
+            const step = intents[m.name];
+            const dir = step && step.dir || 0;
+            const x = dir && !edgeExitStep(m.x, m.y, dir) ? m.x + DX[dir] : m.x;
+            const y = dir && !edgeExitStep(m.x, m.y, dir) ? m.y + DY[dir] : m.y;
+            occupied[x + ',' + y] = m.name;
+        }
+        let moving = false;
+        for (let i = 0; i < sameRoom.length; i++) {
+            const step = intents[sameRoom[i].name];
+            if (step && step.dir) moving = true;
+        }
+        if (!moving) {
+            const order = sameRoom.slice().sort(function (a, b) {
+                return exitDistance(a, hop.dir) - exitDistance(b, hop.dir);
+            });
+            for (let i = 0; i < order.length; i++) {
+                const m = order[i];
+                const dir = closerExitDir(m, hop.dir, null, costAt, occupied);
+                if (!dir) continue;
+                intents[m.name] = {dir: dir, source: 'file', action: 'exit'};
+                if (!edgeExitStep(m.x, m.y, dir)) {
+                    delete occupied[m.x + ',' + m.y];
+                    occupied[(m.x + DX[dir]) + ',' + (m.y + DY[dir])] = m.name;
+                }
+            }
+        }
+        const edge = exitEdgeTiles(costAt, hop.dir);
+        const door = edge.length ? edge[0] : null;
+        dbg('reform', {
+            ax: door && door.x,
+            ay: door && door.y,
+            why: 'exit',
+            goal: door ? door.x + ',' + door.y : '',
+            dir: hop.dir,
+        });
+    }
 
     const fitting = !choke && shape === 'pack';
     const posKey = positionKey(members);
