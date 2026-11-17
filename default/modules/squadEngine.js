@@ -516,6 +516,10 @@ function doorBand(members, exit) {
     return near && minDepth >= 3 && minDepth <= 6;
 }
 
+// A pullback hold that is not healing. Hits unchanged this many ticks
+// means the park is over and the square steps back toward the towers.
+const PULL_HOLD_TICKS = 4;
+
 function nearGoalEdge(members, hop) {
     if (!hop || !members) return false;
     for (let i = 0; i < members.length; i++) {
@@ -4184,7 +4188,7 @@ function run(role) {
     }
     // Pullback is a damage hold with the combat room still the goal.
     // A retreat order (retreating / siegeLeave) keeps the staging exit.
-    const reengaging = !!(misc.reengageUntil && now < misc.reengageUntil) && !retreating;
+    let reengaging = !!(misc.reengageUntil && now < misc.reengageUntil) && !retreating;
     if (reengaging && towers.length) {
         let tx = 0;
         let ty = 0;
@@ -4267,6 +4271,69 @@ function run(role) {
             intent: 'retreat',
             pullback: null,
         });
+    }
+    // Retreat with reason pullback is the same pullback. A hold whose hits
+    // are not changing hands back to engage and steps toward the towers.
+    // The phase no longer gets to sit on the south edge with intent=pullback.
+    if (order === 'pullback' && inDest) {
+        let hitsNow = 0;
+        let anyMove = false;
+        let anyExit = false;
+        for (let i = 0; i < members.length; i++) {
+            const body = members[i].creep;
+            hitsNow += body && body.hits || 0;
+            const step = decided.intents[members[i].name];
+            const dir = step && step.dir;
+            if (!dir) continue;
+            anyMove = true;
+            const lx = members[i].x + DX[dir];
+            const ly = members[i].y + DY[dir];
+            // One body stepping onto the exit ring holds the whole square.
+            if (edgeExitStep(members[i].x, members[i].y, dir) || lx <= 1 || ly <= 1 || lx >= 48 || ly >= 48) anyExit = true;
+        }
+        const holding = !anyMove || anyExit;
+        const sameHits = misc.pullHits === hitsNow;
+        misc.pullHits = hitsNow;
+        misc.pullStill = holding && sameHits ? (misc.pullStill || 0) + 1 : 0;
+        if (holding && misc.pullStill >= PULL_HOLD_TICKS && towers.length) {
+            let tx = 0;
+            let ty = 0;
+            for (let i = 0; i < towers.length; i++) {
+                tx += towers[i].x;
+                ty += towers[i].y;
+            }
+            intent = '';
+            order = '';
+            retreating = false;
+            reengaging = true;
+            mem.retreating = undefined;
+            if (!mem.misc) mem.misc = {};
+            mem.misc.intent = undefined;
+            mem.misc.pullback = undefined;
+            mem.misc.reengageUntil = now + 8;
+            mem.misc.pullStill = 0;
+            goal = {x: Math.round(tx / towers.length), y: Math.round(ty / towers.length), range: 3};
+            goalRoom = dest;
+            decided = plan({
+                members: plain,
+                time: now,
+                sq: mem.sq || {},
+                committed: committed,
+                retreating: false,
+                latch: false,
+                dest: dest,
+                goalRoom: dest,
+                safeRoom: '',
+                goal: goal,
+                costAt: costAt,
+                costAtFar: costAtFar,
+                costAtFrom: costAtFrom,
+                facing: mem.squadOrientation || 0,
+                choke: false,
+                intent: '',
+                pullback: null,
+            });
+        }
     }
 
     if (decided.changed) {
@@ -4501,27 +4568,35 @@ function run(role) {
 }
 
 // One order for the whole squad. Callers pass the facts; this is the only
-// place that picks retreat versus pullback. A later incoming check cannot
-// replace a pullback, and a pullback flag cannot park a retreat.
+// place that picks retreat versus pullback. In the combat room a pullback
+// is that path even when the phase is still retreat. A door-band retreat
+// (the way home) is the exception.
 function chooseIntent(state) {
     const s = state || {};
+    // The re-engage window is a movement back in. A new damage check must
+    // not cancel it on the next tick.
+    if (s.holdEngage && s.inDest && !s.critical) return '';
+    // Home door, not a pullback already in progress. Seed 4 leaves.
+    if (s.doorRetreat && s.intent !== 'pullback') return 'retreat';
+    // An explicit leave outside the combat room is still a retreat. Inside
+    // the room, pullback below wins.
+    if (s.siegeLeave && !s.inDest) return 'retreat';
+    // A park that is still killing them leaves. In-room or not.
+    if (s.intent === 'pullback' && s.lethal) return 'retreat';
+    const inRoomPull = s.inDest && (s.damageOverHeal || (s.kite && s.hurt) || (s.underFire && s.hurt));
+    // intent pullback is this path in either phase. inRoomPull is how a
+    // latched retreat becomes a pullback instead of leaving.
+    if (s.intent === 'pullback' || inRoomPull) {
+        // Still in the room. A latched retreat must not walk this out the door.
+        // 80%, able to tank, or a hold whose hits stopped changing.
+        const back = s.holdTimeout || ((s.pulled || s.holding) && (s.healed || s.canTank || s.recovered));
+        if (s.intent === 'pullback' && back) return '';
+        return 'pullback';
+    }
     if (s.siegeLeave) return 'retreat';
     if (s.intent === 'retreat' || (s.retreating && s.intent !== 'pullback')) {
         return s.latch === false ? '' : 'retreat';
     }
-    if (s.intent === 'pullback') {
-        // Keep walking away until the square has actually stepped out.
-        // Then hold only while it is still healing. 80% or a dump it can
-        // tank is the step back toward the towers. A lethal park leaves.
-        if (s.lethal) return 'retreat';
-        if (s.pulled && (s.healed || s.canTank || s.recovered)) return '';
-        return 'pullback';
-    }
-    // The re-engage window is a movement back in. A new damage check must
-    // not cancel it on the next tick.
-    if (s.holdEngage && s.inDest && !s.critical) return '';
-    // Predicted tower damage above the heal that can reach the body.
-    if (s.inDest && s.damageOverHeal) return 'pullback';
     if (!s.hurt) return '';
     if (s.inDest && s.kite) return 'pullback';
     return 'retreat';
@@ -4543,6 +4618,7 @@ module.exports = {
     resetHeap: resetHeap,
     dirFromDelta: dirFromDelta,
     edgeDepth: edgeDepth,
+    doorBand: doorBand,
     edgeExitStep: edgeExitStep,
     exitToward: exitToward,
     footprintCost: footprintCost,

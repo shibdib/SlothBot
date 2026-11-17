@@ -5931,6 +5931,22 @@ class RoleLongbowSquad {
         // The step-away has to actually happen. Healed or able-to-tank does
         // not cancel the pullback on the tick it starts.
         const pulled = misc.intent === 'pullback' && misc.pullFrom != null && towerDist >= misc.pullFrom + 3;
+        const holding = ((creep.memory.sq && creep.memory.sq.stall) || 0) >= 1;
+        const holdTimeout = (misc.pullStill || 0) >= 4;
+        let doorRetreat = false;
+        const staging = misc.stagingRoom || creep.memory.colony;
+        if (staging && creep.room && creep.room.name !== staging && inDestNow && misc.intent !== 'pullback') {
+            const engine = require('squadEngine');
+            const exit = engine.exitToward(creep.room.name, staging);
+            const bodies = [];
+            for (let i = 0; i < fullSquad.length; i++) {
+                const pos = fullSquad[i] && fullSquad[i].pos;
+                if (!pos || pos.roomName !== creep.room.name) continue;
+                bodies.push({x: pos.x, y: pos.y});
+            }
+            doorRetreat = !!(exit && engine.doorBand(bodies, exit));
+        }
+        const underFire = inFire || towers.length > 0;
         // Sat on the park (position unchanged) and a critical body is still
         // falling. Walking out of tower focus is not this. That used to flip
         // intent after the exit step was already chosen.
@@ -5961,6 +5977,10 @@ class RoleLongbowSquad {
             healed: healed,
             canTank: canTank,
             pulled: pulled,
+            holding: holding,
+            holdTimeout: holdTimeout,
+            doorRetreat: doorRetreat,
+            underFire: underFire,
             damageOverHeal: damageOverHeal,
             // Already inside the combat room is not a reason to pull back again
             // once a body is on the exit or outside. That latch was s5 t8.
