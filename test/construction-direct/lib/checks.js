@@ -530,7 +530,7 @@ function checkPlacement(layout, objects, C) {
     return {name: 'overlaps-placement', ok: failures.length === 0, failures, metrics: {counts: counted}};
 }
 
-function checkCompleteness(layout, objects, C) {
+function checkCompleteness(layout, objects, C, plan) {
     const failures = [];
     const by = indexByType(objects);
     const expect = [
@@ -553,7 +553,13 @@ function checkCompleteness(layout, objects, C) {
         const n = (by[type] || []).length;
         metrics[type] = n;
         if (n < cap) {
-            failures.push({reason: `${type} incomplete: ${n}/${cap}`, x: null, y: null});
+            let reason = `${type} incomplete: ${n}/${cap}`;
+            if (type === 'extension' && plan && plan.meta && plan.meta.extensionBackfillShort) {
+                const short = plan.meta.extensionBackfillShort;
+                reason += ` (backfill short: no seal-safe tile left, plan ${short.have}/${short.want})`;
+                metrics.extensionBackfillShort = short;
+            }
+            failures.push({reason, x: null, y: null});
         }
     }
     const roads = (by.road || []).length;
@@ -570,7 +576,7 @@ function checkCompleteness(layout, objects, C) {
 
 function runAll(layout, objects, plan, C) {
     const checks = [
-        checkCompleteness(layout, objects, C),
+        checkCompleteness(layout, objects, C, plan),
         checkPlacement(layout, objects, C),
         checkPathability(layout, objects, plan),
         checkSeal(layout, objects, plan),

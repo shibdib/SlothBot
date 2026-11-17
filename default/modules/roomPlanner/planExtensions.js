@@ -694,23 +694,27 @@ function computeExtensionPlan(room) {
                 return null;
             }
         })();
-        const extensions = hub ? fastfillExtensionTiles(hub.x, hub.y, (x, y) => fastfillTileOpen(room, x, y)) : [];
+        const planned = hub ? fastfillExtensionTiles(hub.x, hub.y, (x, y) => fastfillTileOpen(room, x, y)) : [];
+        const filled = topUpExtensionTiles(room, planned);
         return {
             mode,
-            extensions,
+            extensions: filled.tiles || filled,
             corridors: [],
             fallback: [],
             deficit,
             access: null,
+            shortfall: filled.shortfall || null,
+            added: filled.added || [],
         };
     }
 
     if (mode === 'dynamic') {
         const extensions = getExtensionPositions(room) || [];
         const corridors = getCorridorPositions(room) || [];
+        const filled = topUpExtensionTiles(room, extensions.map(p => ({x: p.x, y: p.y})));
         return {
             mode,
-            extensions: extensions.map(p => ({x: p.x, y: p.y})),
+            extensions: filled.tiles || filled,
             corridors: corridors.map(p => ({x: p.x, y: p.y})),
             fallback: [],
             deficit,
@@ -719,11 +723,15 @@ function computeExtensionPlan(room) {
                 failed: room.memory.dynamicAccessFailed,
                 skipped: room.memory.dynamicAccessSkipped,
             },
+            shortfall: filled.shortfall || null,
+            added: filled.added || [],
         };
     }
 
     // Bunker: stamp tiles that stay off the reserved paths, then fill to 60.
-    const extensions = extensionTilesForBunker(room);
+    const bunkerTiles = extensionTilesForBunker(room);
+    const filledBunker = topUpExtensionTiles(room, bunkerTiles);
+    const extensions = filledBunker.tiles || filledBunker;
 
     // Fallback candidates (near-hub flood) only if stamps exhausted and deficit remains
     let fallback = [];
@@ -742,6 +750,8 @@ function computeExtensionPlan(room) {
         deficit,
         access: null,
         bunkerPlaceable: countPlaceableBunkerExtensions(room),
+        shortfall: filledBunker.shortfall || null,
+        added: filledBunker.added || [],
     };
 }
 
@@ -750,6 +760,34 @@ function computeExtensionPlan(room) {
  * @param {Room} room
  * @param {object} [planResult] from computeExtensionPlan
  */
+function retireStaleBackfill(room, result) {
+    const extensions = (result && result.extensions) || [];
+    const keep = new Set();
+    for (let i = 0; i < extensions.length; i++) {
+        keep.add(extensions[i].x + ',' + extensions[i].y);
+    }
+    const prev = (room.memory && room.memory.extensionBackfillKeys) || room._backfillKeys || [];
+    const exts = room.extensions || [];
+    for (let i = 0; i < exts.length; i++) {
+        const ext = exts[i];
+        if (!ext || !ext.pos) continue;
+        const key = ext.pos.x + ',' + ext.pos.y;
+        if (keep.has(key) || prev.indexOf(key) < 0) continue;
+        try { ext.destroy(); } catch (e) { /* already gone */ }
+    }
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        const site = sites[i];
+        if (!site || !site.pos || site.structureType !== STRUCTURE_EXTENSION) continue;
+        const key = site.pos.x + ',' + site.pos.y;
+        if (keep.has(key) || prev.indexOf(key) < 0) continue;
+        try { site.remove(); } catch (e) { /* already gone */ }
+    }
+    const added = result && result.added ? result.added.slice() : [];
+    room._backfillKeys = added;
+    if (room.memory) room.memory.extensionBackfillKeys = added;
+}
+
 function syncExtensionPlanToDoc(room, planResult) {
     const plan = ensurePlan(room, {resync: false}) || getPlan(room);
     if (!plan || !plan.layers) return null;
@@ -768,6 +806,9 @@ function syncExtensionPlanToDoc(room, planResult) {
 
     plan.meta.layoutVersions = plan.meta.layoutVersions || {};
     plan.meta.layoutVersions.extensions = EXTENSION_LAYOUT_VERSION;
+    if (result.shortfall) plan.meta.extensionBackfillShort = result.shortfall;
+    else delete plan.meta.extensionBackfillShort;
+    retireStaleBackfill(room, result);
     plan.meta.lastSyncTick = Game.time;
     return plan;
 }

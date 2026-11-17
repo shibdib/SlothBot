@@ -27,6 +27,8 @@ const {
     stampForRoom,
     fastfillBlockedKeys,
     fastfillInteriorKeys,
+    FASTFILL_SEAT_OFFSETS,
+    FASTFILL_ROAD_OFFSETS,
 } = require('planTemplates');
 
 const {
@@ -864,112 +866,519 @@ function extensionTilesForBunker(room) {
  * Buildable tiles in walk order from the hub. `parity` keeps the dynamic
  * checkerboard; bunker fill uses every open tile. Swamp is included.
  */
-/** Bring a short stamp up to 60 from any other buildable tile (plain or swamp). */
+/** Bring a short stamp up to 60. Fastfill uses the seal-safe pass only. */
 function topUpExtensionTiles(room, tiles) {
-    const roads = extensionRoadAvoid(room);
-    const have = [];
-    const src = tiles || [];
-    for (let i = 0; i < src.length; i++) {
-        const t = src[i];
-        if (!t || roads.has(t.x + ',' + t.y)) continue;
-        have.push(t);
-    }
-    if (!room || have.length >= DYNAMIC_EXTENSION_TARGET) return have;
-    const hub = resolveHubXY(room);
-    if (!hub) return have;
-    const parity = roomLayoutMode(room) === 'dynamic';
-    let extras = walkableFillTiles(room, hub, buildLayoutExcluded(room), parity);
-    if (roomLayoutMode(room) === 'fastfill') extras = fastfillExtrasThatKeepAccess(room, hub, have, extras);
-    return planAccess.takeTiles(have, extras, null, DYNAMIC_EXTENSION_TARGET);
+    return sealSafeBackfill(room, tiles).tiles;
 }
 
-/** Backfill must not be the tile that disconnects an exit, source, or the controller. */
-function fastfillExtrasThatKeepAccess(room, hub, have, extras) {
+const EXTENSION_OBSTACLE_TYPES = {
+    [STRUCTURE_SPAWN]: 1,
+    [STRUCTURE_EXTENSION]: 1,
+    [STRUCTURE_LINK]: 1,
+    [STRUCTURE_STORAGE]: 1,
+    [STRUCTURE_OBSERVER]: 1,
+    [STRUCTURE_TOWER]: 1,
+    [STRUCTURE_POWER_SPAWN]: 1,
+    [STRUCTURE_LAB]: 1,
+    [STRUCTURE_TERMINAL]: 1,
+    [STRUCTURE_FACTORY]: 1,
+    [STRUCTURE_NUKER]: 1,
+    [STRUCTURE_WALL]: 1,
+};
+
+function pushKey(set, x, y) {
+    if (x == null || y == null) return;
+    set.add(x + ',' + y);
+}
+
+/**
+ * Tiles the final rampart/wall ring keeps off the exit flood.
+ * Null until that ring exists, so backfill waits instead of guessing.
+ */
+function sealInteriorKeySet(room) {
     const terrain = Game.map.getRoomTerrain(room.name);
-    const open = (x, y) => {
-        if (x < 0 || y < 0 || x > 49 || y > 49) return false;
-        return terrain.get(x, y) !== TERRAIN_MASK_WALL;
+    const barriers = new Set();
+    const take = (x, y, type) => {
+        if (type !== STRUCTURE_RAMPART && type !== STRUCTURE_WALL) return;
+        pushKey(barriers, x, y);
     };
-    const groups = [];
-    const edge = (id, tiles) => {
-        const live = [];
-        for (let i = 0; i < tiles.length; i++) if (open(tiles[i].x, tiles[i].y)) live.push(tiles[i]);
-        if (live.length) groups.push({id, tiles: live});
-    };
-    const north = [], south = [], west = [], east = [];
-    for (let i = 0; i < 50; i++) {
-        north.push({x: i, y: 0});
-        south.push({x: i, y: 49});
-        west.push({x: 0, y: i});
-        east.push({x: 49, y: i});
+    const structs = room.structures || [];
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (s && s.pos) take(s.pos.x, s.pos.y, s.structureType);
     }
-    edge('N', north); edge('S', south); edge('W', west); edge('E', east);
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        const s = sites[i];
+        if (s && s.pos) take(s.pos.x, s.pos.y, s.structureType);
+    }
+    if (barriers.size < 8) return null;
+    const outside = new Set();
+    const q = [];
+    const push = (x, y) => {
+        if (x < 0 || y < 0 || x > 49 || y > 49) return;
+        const key = x + ',' + y;
+        if (outside.has(key) || barriers.has(key)) return;
+        if (terrain.get(x, y) === TERRAIN_MASK_WALL) return;
+        outside.add(key);
+        q.push(x, y);
+    };
+    for (let i = 0; i < 50; i++) {
+        push(i, 0);
+        push(i, 49);
+        push(0, i);
+        push(49, i);
+    }
+    let qi = 0;
+    while (qi < q.length) {
+        const x = q[qi++];
+        const y = q[qi++];
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                push(x + dx, y + dy);
+            }
+        }
+    }
+    const interior = new Set();
+    for (let y = 0; y < 50; y++) {
+        for (let x = 0; x < 50; x++) {
+            if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
+            const key = x + ',' + y;
+            if (outside.has(key) || barriers.has(key)) continue;
+            interior.add(key);
+        }
+    }
+    return interior;
+}
+
+function extensionObstacleKeys(room, have) {
+    const blocked = new Set();
+    const mark = (x, y, type) => {
+        if (!EXTENSION_OBSTACLE_TYPES[type]) return;
+        pushKey(blocked, x, y);
+    };
+    const structs = room.structures || [];
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (s && s.pos) mark(s.pos.x, s.pos.y, s.structureType);
+    }
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        const s = sites[i];
+        if (s && s.pos) mark(s.pos.x, s.pos.y, s.structureType);
+    }
     const sources = room.sources || [];
     for (let i = 0; i < sources.length; i++) {
         const s = sources[i] && (sources[i].pos || sources[i]);
-        if (s) groups.push({id: 'src' + i, tiles: [{x: s.x, y: s.y}]});
+        if (s) pushKey(blocked, s.x, s.y);
+    }
+    if (room.controller && room.controller.pos) {
+        pushKey(blocked, room.controller.pos.x, room.controller.pos.y);
+    }
+    if (room.mineral && room.mineral.pos) pushKey(blocked, room.mineral.pos.x, room.mineral.pos.y);
+    for (let i = 0; i < have.length; i++) pushKey(blocked, have[i].x, have[i].y);
+    return blocked;
+}
+
+function ownerWalkStarts(room, open) {
+    const seeds = [];
+    const hub = resolveHubXY(room);
+    if (hub) seeds.push(hub);
+    const structs = room.structures || [];
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (!s || !s.pos) continue;
+        const type = s.structureType;
+        if (type === STRUCTURE_STORAGE || type === STRUCTURE_TERMINAL || type === STRUCTURE_SPAWN
+            || type === STRUCTURE_LINK) {
+            seeds.push(s.pos);
+        }
+    }
+    const starts = [];
+    const seen = new Set();
+    for (let i = 0; i < seeds.length; i++) {
+        const s = seeds[i];
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                const x = s.x + dx;
+                const y = s.y + dy;
+                if (!open(x, y)) continue;
+                const key = x + ',' + y;
+                if (seen.has(key)) continue;
+                seen.add(key);
+                starts.push({x, y});
+            }
+        }
+    }
+    if (!starts.length && hub) starts.push(hub);
+    return starts;
+}
+
+/**
+ * Shortest owner-walk paths from the core to each exit, source, and the
+ * controller. Tiles on those paths are not backfill: blocking one would
+ * move through-traffic, often onto a filler seat.
+ */
+function buildThroughPaths(open, starts, room) {
+    const goals = [];
+    const sources = room.sources || [];
+    for (let i = 0; i < sources.length; i++) {
+        const s = sources[i] && (sources[i].pos || sources[i]);
+        if (!s) continue;
+        const tiles = [];
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                if (open(s.x + dx, s.y + dy)) tiles.push((s.x + dx) + ',' + (s.y + dy));
+            }
+        }
+        if (tiles.length) goals.push(tiles);
     }
     if (room.controller && room.controller.pos) {
         const c = room.controller.pos;
-        groups.push({id: 'ctrl', tiles: [{x: c.x, y: c.y}]});
-    }
-    const baseBlocked = new Set();
-    for (let i = 0; i < have.length; i++) baseBlocked.add(have[i].x + ',' + have[i].y);
-    const reach = (blocked) => {
-        const seen = new Set();
-        const q = [hub.x, hub.y];
-        let qi = 0;
-        seen.add(hub.x + ',' + hub.y);
-        while (qi < q.length) {
-            const x = q[qi++];
-            const y = q[qi++];
-            for (let dy = -1; dy <= 1; dy++) {
-                for (let dx = -1; dx <= 1; dx++) {
-                    if (!dx && !dy) continue;
-                    const nx = x + dx;
-                    const ny = y + dy;
-                    const k = nx + ',' + ny;
-                    if (seen.has(k) || !open(nx, ny) || blocked.has(k)) continue;
-                    seen.add(k);
-                    q.push(nx, ny);
-                }
+        const tiles = [];
+        for (let y = c.y - 3; y <= c.y + 3; y++) {
+            for (let x = c.x - 3; x <= c.x + 3; x++) {
+                if (x === c.x && y === c.y) continue;
+                if (open(x, y)) tiles.push(x + ',' + y);
             }
         }
-        return seen;
-    };
-    const touched = (seen, tiles) => {
-        for (let i = 0; i < tiles.length; i++) {
-            const t = tiles[i];
-            if (seen.has(t.x + ',' + t.y)) return true;
-            for (let dy = -1; dy <= 1; dy++) {
-                for (let dx = -1; dx <= 1; dx++) {
-                    if (seen.has((t.x + dx) + ',' + (t.y + dy))) return true;
-                }
+        if (tiles.length) goals.push(tiles);
+    }
+    const terrain = Game.map.getRoomTerrain(room.name);
+    const sides = [[], [], [], []];
+    for (let i = 0; i < 50; i++) {
+        if (terrain.get(i, 0) !== TERRAIN_MASK_WALL) sides[0].push(i + ',0');
+        if (terrain.get(i, 49) !== TERRAIN_MASK_WALL) sides[1].push(i + ',49');
+        if (terrain.get(0, i) !== TERRAIN_MASK_WALL) sides[2].push('0,' + i);
+        if (terrain.get(49, i) !== TERRAIN_MASK_WALL) sides[3].push('49,' + i);
+    }
+    for (let s = 0; s < sides.length; s++) if (sides[s].length) goals.push(sides[s]);
+
+    const onPath = new Set();
+    const paths = [];
+    if (!starts.length || !goals.length) return {onPath, paths};
+    const prev = new Map();
+    const seen = new Set();
+    const q = [];
+    for (let i = 0; i < starts.length; i++) {
+        const key = starts[i].x + ',' + starts[i].y;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        q.push(starts[i].x, starts[i].y);
+    }
+    const pending = [];
+    for (let g = 0; g < goals.length; g++) pending.push({tiles: new Set(goals[g]), hit: null});
+    let left = pending.length;
+    let qi = 0;
+    while (qi < q.length && left) {
+        const x = q[qi++];
+        const y = q[qi++];
+        const key = x + ',' + y;
+        for (let g = 0; g < pending.length; g++) {
+            if (!pending[g].hit && pending[g].tiles.has(key)) {
+                pending[g].hit = key;
+                left--;
             }
         }
-        return false;
-    };
-    const base = reach(baseBlocked);
-    const required = [];
-    for (let g = 0; g < groups.length; g++) {
-        if (touched(base, groups[g].tiles)) required.push(groups[g]);
-    }
-    const kept = [];
-    const used = new Set(baseBlocked);
-    for (let i = 0; i < extras.length && have.length + kept.length < DYNAMIC_EXTENSION_TARGET; i++) {
-        const t = extras[i];
-        const k = t.x + ',' + t.y;
-        if (used.has(k)) continue;
-        used.add(k);
-        const seen = reach(used);
-        let ok = true;
-        for (let g = 0; g < required.length; g++) {
-            if (!touched(seen, required[g].tiles)) { ok = false; break; }
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                const nx = x + dx;
+                const ny = y + dy;
+                if (!open(nx, ny)) continue;
+                const nk = nx + ',' + ny;
+                if (seen.has(nk)) continue;
+                seen.add(nk);
+                prev.set(nk, key);
+                q.push(nx, ny);
+            }
         }
-        if (!ok) used.delete(k);
-        else kept.push(t);
     }
-    return kept;
+    for (let g = 0; g < pending.length; g++) {
+        const path = [];
+        let key = pending[g].hit;
+        const guard = new Set();
+        while (key && !guard.has(key)) {
+            guard.add(key);
+            onPath.add(key);
+            path.push(key);
+            key = prev.get(key);
+        }
+        if (path.length) paths.push({tiles: pending[g].tiles, path});
+    }
+    return {onPath, paths, starts};
+}
+
+function exitGapKeys(terrain) {
+    const keys = new Set();
+    const mark = (x, y) => {
+        for (let dy = -2; dy <= 2; dy++) {
+            for (let dx = -2; dx <= 2; dx++) {
+                const nx = x + dx;
+                const ny = y + dy;
+                if (nx < 0 || ny < 0 || nx > 49 || ny > 49) continue;
+                keys.add(nx + ',' + ny);
+            }
+        }
+    };
+    for (let i = 0; i < 50; i++) {
+        if (terrain.get(i, 0) !== TERRAIN_MASK_WALL) mark(i, 0);
+        if (terrain.get(i, 49) !== TERRAIN_MASK_WALL) mark(i, 49);
+        if (terrain.get(0, i) !== TERRAIN_MASK_WALL) mark(0, i);
+        if (terrain.get(49, i) !== TERRAIN_MASK_WALL) mark(49, i);
+    }
+    return keys;
+}
+
+function structureAnchors(room) {
+    const out = [];
+    const structs = room.structures || [];
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (!s || !s.pos) continue;
+        const type = s.structureType;
+        if (type === STRUCTURE_TOWER || type === STRUCTURE_SPAWN || type === STRUCTURE_STORAGE
+            || type === STRUCTURE_TERMINAL || type === STRUCTURE_LINK || type === STRUCTURE_LAB
+            || type === STRUCTURE_FACTORY || type === STRUCTURE_OBSERVER || type === STRUCTURE_NUKER
+            || type === STRUCTURE_POWER_SPAWN) {
+            out.push(s.pos);
+        }
+    }
+    return out;
+}
+
+/** Leave every sealed structure one open neighbor. The last gap is not an extension. */
+function sealsReachableStructure(open, anchors, x, y) {
+    for (let i = 0; i < anchors.length; i++) {
+        const s = anchors[i];
+        if (Math.max(Math.abs(s.x - x), Math.abs(s.y - y)) > 1) continue;
+        let others = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                if (s.x + dx === x && s.y + dy === y) continue;
+                if (open(s.x + dx, s.y + dy)) others++;
+            }
+        }
+        if (others < 1) return true;
+    }
+    return false;
+}
+
+function nearPath(x, y, onPath) {
+    for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+            if (onPath.has((x + dx) + ',' + (y + dy))) return true;
+        }
+    }
+    return false;
+}
+
+function chebyNear(x, y, points, range) {
+    for (let i = 0; i < points.length; i++) {
+        const p = points[i];
+        if (Math.max(Math.abs(x - p.x), Math.abs(y - p.y)) <= range) return true;
+    }
+    return false;
+}
+
+/**
+ * Tiles still missing after the fastfill template or the bunker/dynamic
+ * stamp. Only inside the finished seal, off roads and their shoulders, off
+ * filler seats and the fastfill lane, and off the walks that already reach
+ * exits, sources, and the controller.
+ * @returns {{tiles: {x:number,y:number}[], shortfall: {have:number,want:number}|null}}
+ */
+function sealSafeBackfill(room, tiles) {
+    const have = [];
+    const seen = new Set();
+    const src = tiles || [];
+    for (let i = 0; i < src.length; i++) {
+        const t = src[i];
+        if (!t || t.x == null) continue;
+        const key = t.x + ',' + t.y;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        have.push({x: t.x, y: t.y});
+    }
+    if (!room || have.length >= DYNAMIC_EXTENSION_TARGET) {
+        return {tiles: have, shortfall: null};
+    }
+    // One or two template misses are already covered by source pads. The
+    // walk below is for stamps that are several tiles short of 60.
+    if (have.length >= DYNAMIC_EXTENSION_TARGET - 2) {
+        return {tiles: have, shortfall: null, added: []};
+    }
+    const hub = resolveHubXY(room);
+    if (!hub) return {tiles: have, shortfall: null};
+    const barrierN = countSealBarriers(room);
+    const roadN = extensionRoadAvoid(room).size;
+    // Bucket so a road or rampart landing nearby does not rerun the walk.
+    const stamp = (barrierN < 8 ? 'open' : 'seal' + Math.floor(barrierN / 25))
+        + '/' + Math.floor(roadN / 25)
+        + '/' + have.length + '/' + hub.x + ',' + hub.y;
+    if (room._sealFillCache && room._sealFillCache.stamp === stamp) return room._sealFillCache.result;
+    const interior = sealInteriorKeySet(room);
+    if (!interior) {
+        const early = {tiles: have, shortfall: null};
+        // No ring yet. Don't cache that: the ring appears a few ticks later.
+        return early;
+    }
+
+    const terrain = Game.map.getRoomTerrain(room.name);
+    const blocked = extensionObstacleKeys(room, have);
+    const remembered = (room.memory && room.memory.extensionBackfillKeys) || room._backfillKeys || [];
+    const prevBackfill = new Set(remembered);
+    prevBackfill.forEach(function (key) { blocked.delete(key); });
+    const open = (x, y) => {
+        if (x < 0 || y < 0 || x > 49 || y > 49) return false;
+        if (terrain.get(x, y) === TERRAIN_MASK_WALL) return false;
+        return !blocked.has(x + ',' + y);
+    };
+    const pathInfo = buildThroughPaths(open, ownerWalkStarts(room, open), room);
+    const onPath = pathInfo.onPath;
+    const roads = new Set(extensionRoadAvoid(room));
+    const fastfill = roomLayoutMode(room) === 'fastfill';
+    if (fastfill) {
+        for (let i = 0; i < FASTFILL_ROAD_OFFSETS.length; i++) {
+            roads.add((hub.x + FASTFILL_ROAD_OFFSETS[i].x) + ',' + (hub.y + FASTFILL_ROAD_OFFSETS[i].y));
+        }
+    }
+    const shoulder = new Set();
+    roads.forEach(function (key) {
+        const comma = key.indexOf(',');
+        if (comma < 0) return;
+        const x = Number(key.slice(0, comma));
+        const y = Number(key.slice(comma + 1));
+        shoulder.add((x + 1) + ',' + y);
+        shoulder.add((x - 1) + ',' + y);
+        shoulder.add(x + ',' + (y + 1));
+        shoulder.add(x + ',' + (y - 1));
+    });
+    const stands = [{x: hub.x, y: hub.y}];
+    const lane = [];
+    if (fastfill) {
+        for (let i = 0; i < FASTFILL_SEAT_OFFSETS.length; i++) {
+            stands.push({
+                x: hub.x + FASTFILL_SEAT_OFFSETS[i].x,
+                y: hub.y + FASTFILL_SEAT_OFFSETS[i].y,
+            });
+        }
+        for (let i = 0; i < FASTFILL_ROAD_OFFSETS.length; i++) {
+            lane.push({
+                x: hub.x + FASTFILL_ROAD_OFFSETS[i].x,
+                y: hub.y + FASTFILL_ROAD_OFFSETS[i].y,
+            });
+        }
+    }
+    const harvest = [];
+    const sources = room.sources || [];
+    for (let i = 0; i < sources.length; i++) {
+        const s = sources[i] && (sources[i].pos || sources[i]);
+        if (s) harvest.push(s);
+    }
+    if (room.mineral && room.mineral.pos) harvest.push(room.mineral.pos);
+    const controller = room.controller && room.controller.pos;
+    const excluded = buildLayoutExcluded(room);
+    const order = [];
+    const visited = new Set();
+    const q = [hub.x, hub.y];
+    visited.add(hub.x + ',' + hub.y);
+    let qi = 0;
+    while (qi < q.length) {
+        const x = q[qi++];
+        const y = q[qi++];
+        for (let i = 0; i < OCTALS.length; i++) {
+            const nx = x + OCTALS[i][0];
+            const ny = y + OCTALS[i][1];
+            if (nx < 0 || ny < 0 || nx > 49 || ny > 49) continue;
+            const key = nx + ',' + ny;
+            if (visited.has(key)) continue;
+            if (terrain.get(nx, ny) === TERRAIN_MASK_WALL) continue;
+            visited.add(key);
+            q.push(nx, ny);
+            if (!interior.has(key) || seen.has(key) || onPath.has(key)) continue;
+            if (nx < 2 || ny < 2 || nx > 47 || ny > 47) continue;
+            // The stamp already fills the hub ring. Backfill there is what
+            // turns the hub exits into single-tile chokes.
+            if (Math.max(Math.abs(nx - hub.x), Math.abs(ny - hub.y)) <= 4) continue;
+            if (roads.has(key) || shoulder.has(key)) continue;
+            if (chebyNear(nx, ny, stands, 1) || chebyNear(nx, ny, lane, 1)) continue;
+            if (chebyNear(nx, ny, harvest, 1)) continue;
+            if (controller && Math.max(Math.abs(nx - controller.x), Math.abs(ny - controller.y)) <= 3) continue;
+            const pos = new RoomPosition(nx, ny, room.name);
+            if (classifyExtensionTile(room, pos, excluded) !== 'ok' && !prevBackfill.has(key)) continue;
+            order.push({x: nx, y: ny, inside: true});
+        }
+    }
+    // The ring can be full of roads (E4S2). A second pass stays next to the
+    // hub, still off the exit gap, and still off the through-paths.
+    if (have.length + order.length < DYNAMIC_EXTENSION_TARGET) {
+        const exitBand = exitGapKeys(terrain);
+        for (let dy = -14; dy <= 14; dy++) {
+            for (let dx = -14; dx <= 14; dx++) {
+                if (Math.max(Math.abs(dx), Math.abs(dy)) > 14) continue;
+                const nx = hub.x + dx;
+                const ny = hub.y + dy;
+                if (nx < 2 || ny < 2 || nx > 47 || ny > 47) continue;
+                if (Math.max(Math.abs(dx), Math.abs(dy)) <= 4) continue;
+                const key = nx + ',' + ny;
+                if (seen.has(key) || interior.has(key) || onPath.has(key)) continue;
+                if (exitBand.has(key) || roads.has(key) || shoulder.has(key)) continue;
+                if (terrain.get(nx, ny) === TERRAIN_MASK_WALL) continue;
+                if (chebyNear(nx, ny, stands, 1) || chebyNear(nx, ny, lane, 1)) continue;
+                if (chebyNear(nx, ny, harvest, 1)) continue;
+                if (controller && Math.max(Math.abs(nx - controller.x), Math.abs(ny - controller.y)) <= 3) continue;
+                const pos = new RoomPosition(nx, ny, room.name);
+                if (classifyExtensionTile(room, pos, excluded) !== 'ok' && !prevBackfill.has(key)) continue;
+                order.push({x: nx, y: ny, inside: false});
+            }
+        }
+    }
+    const added = [];
+    // A long backfill row seals an alternate route and leaves a choke on the
+    // path we were careful not to stand on. A handful of tiles covers a
+    // template that is only a few short of 60.
+    const BACKFILL_CAP = 4;
+    for (let i = 0; i < order.length && have.length < DYNAMIC_EXTENSION_TARGET && added.length < BACKFILL_CAP; i++) {
+        const t = order[i];
+        const key = t.x + ',' + t.y;
+        if (seen.has(key) || nearPath(t.x, t.y, onPath)) continue;
+        if (sealsReachableStructure(open, structureAnchors(room), t.x, t.y)) continue;
+        seen.add(key);
+        blocked.add(key);
+        have.push({x: t.x, y: t.y});
+        added.push(key);
+    }
+    const result = {
+        tiles: have,
+        added,
+        shortfall: have.length < DYNAMIC_EXTENSION_TARGET
+            ? {have: have.length, want: DYNAMIC_EXTENSION_TARGET}
+            : null,
+    };
+    room._sealFillCache = {stamp, result};
+    return result;
+}
+
+function countSealBarriers(room) {
+    let n = 0;
+    const structs = room.structures || [];
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (!s) continue;
+        if (s.structureType === STRUCTURE_RAMPART || s.structureType === STRUCTURE_WALL) n++;
+    }
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        const s = sites[i];
+        if (!s) continue;
+        if (s.structureType === STRUCTURE_RAMPART || s.structureType === STRUCTURE_WALL) n++;
+    }
+    return n;
 }
 
 function roadKeyToTile(key) {
