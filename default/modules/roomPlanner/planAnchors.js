@@ -5649,6 +5649,16 @@ function selectTowerHubs(room) {
     const hubXY = {x: hubX, y: hubY};
     const terrain = Game.map.getRoomTerrain(room.name);
     const blocked = collectTowerBlockedKeys(room, hubX, hubY);
+    // #100 reserved walk tiles (harvest / upgrade / exit corridors). Merge
+    // into the local candidate block-list only — do not treat live towers
+    // on these tiles as stampStuck or auto-destroy them.
+    try {
+        const plan = getPlan(room);
+        const packed = plan && plan.layers && plan.layers.corridors && plan.layers.corridors.packed;
+        const reserved = require('planAccess').reservedKeysFromPackedCorridors(packed);
+        reserved.forEach(function (key) { blocked.add(key); });
+    } catch (e) { /* access/plan optional */
+    }
     const extensionStamp = collectExtensionStampKeys(room, hubX, hubY);
     const srcPos = (room.sources || []).map(s => s.pos);
     const ctrlPos = room.controller ? room.controller.pos : null;
