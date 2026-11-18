@@ -31,6 +31,9 @@ const STALL_GRACE = CREEP_LIFE_TIME;
 const WORKING_STOCK = 6000;
 const REACTION_RANGE = 2;
 const GO_OVER_CAP_MULT = 2;
+// Resume cooking only after empire stock falls this far below the halt cutoff
+// so a batch that lands on the cutoff does not start/halt every tick.
+const STOCK_RESUME_RATIO = 0.9;
 // One terminal send. The cook stays put until reagents can arrive.
 function reagentShipWait() {
     if (typeof TERMINAL_COOLDOWN === 'number' && TERMINAL_COOLDOWN > 0) return TERMINAL_COOLDOWN;
@@ -247,12 +250,8 @@ class LabManager {
         // A room that keeps this boost (launch combat T3, core everything
         // else) fills its own cutoff. Other rooms stop once the empire has
         // that much, unless a priority goal still needs a local working batch.
-        if (!goOverCap[room.name] && getRoomKeepAmount(room, boost) < cutoff
-            && empireStockFilled(this.empireAmount(boost), cutoff)) {
-            const local = warehouseAmount(room, boost);
-            if (local >= this.getWorkingStock(boost) || !this.precursorNeeded(room, boost)) {
-                return {reason: 'Empire stock filled.', chain: true};
-            }
+        if (this.empireStockWouldHalt(room, boost)) {
+            return {reason: 'Empire stock filled.', chain: true};
         }
 
         if (!this.hub || this.hub.length < 2) {
@@ -418,6 +417,22 @@ class LabManager {
         return Math.min(this.getProductionCutoff(boost), WORKING_STOCK);
     }
 
+    // Same fill rule the halt check uses. Picker passes a resume ratio so a
+    // compound that just hit the cutoff is not selected again next tick.
+    empireStockWouldHalt(room, boost, resumeRatio = 1) {
+        if (!room || !boost || goOverCap[room.name]) return false;
+        const cutoff = this.getProductionCutoff(boost);
+        if (!(cutoff > 0) || getRoomKeepAmount(room, boost) >= cutoff) return false;
+        const threshold = cutoff * (resumeRatio > 0 && resumeRatio < 1 ? resumeRatio : 1);
+        if (!empireStockFilled(this.empireAmount(boost), threshold)) return false;
+        const local = warehouseAmount(room, boost);
+        return local >= this.getWorkingStock(boost) || !this.precursorNeeded(room, boost);
+    }
+
+    empireStockWouldSkip(room, boost) {
+        return this.empireStockWouldHalt(room, boost, STOCK_RESUME_RATIO);
+    }
+
     getAvailableInput(room, resource) {
         let amount = warehouseAmount(room, resource);
         const factory = room.factory;
@@ -529,7 +544,8 @@ class LabManager {
         };
         const waiting = room.memory.labProductionWaiting;
         if (waiting && waiting.boost && waiting.until > Game.time
-            && warehouseAmount(room, waiting.boost) < this.getProductionCutoff(waiting.boost)) {
+            && warehouseAmount(room, waiting.boost) < this.getProductionCutoff(waiting.boost)
+            && !this.empireStockWouldSkip(room, waiting.boost)) {
             // Reagents are still in flight. A recipe that becomes ready
             // this tick does not steal the labs before that send lands.
             return pick(waiting.boost);
@@ -669,7 +685,8 @@ class LabManager {
     tryPriority(room) {
         const held = room.memory.labProductionWaiting;
         if (held && held.boost && held.until > Game.time
-            && warehouseAmount(room, held.boost) < this.getProductionCutoff(held.boost)) {
+            && warehouseAmount(room, held.boost) < this.getProductionCutoff(held.boost)
+            && !this.empireStockWouldSkip(room, held.boost)) {
             return held.boost;
         }
         // One compound for this room, chosen from the shared deficit list.
@@ -677,9 +694,13 @@ class LabManager {
         const assigned = this.assignedTarget(room);
         const runAssigned = () => {
             if (!assigned || warehouseAmount(room, assigned) >= this.getProductionCutoff(assigned)) return null;
+            // Do not return the assignment when the halt check already
+            // considers empire stock filled — that start/halts every tick.
+            if (this.empireStockWouldSkip(room, assigned)) return null;
             this.noteAssignment(room, assigned);
             const made = this.findProducible(room, assigned, true, true);
             if (made) return made;
+            if (this.empireStockWouldSkip(room, assigned)) return null;
             return assigned;
         };
         // Combat chains keep the labs. Nuker G is the next floor, ahead of
@@ -733,6 +754,8 @@ class LabManager {
             : (isGoal ? warehouseAmount(room, boost) : this.getAvailableInput(room, boost));
         if (current >= cutoff) return null;
         if (isGoal && warehouseAmount(room, boost) >= cutoff) return null;
+        // Skip anything shouldStopProduction would immediately halt as filled.
+        if (this.empireStockWouldSkip(room, boost)) return null;
 
         if (this.checkForInputs(room, boost)) return boost;
 
