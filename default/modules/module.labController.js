@@ -286,6 +286,10 @@ class LabManager {
         if (!paused) return;
 
         if (!room.memory.producingBoost) {
+            if (this.empireStockWouldSkip(room, paused.boost)) {
+                delete room.memory.labProductionPaused;
+                return;
+            }
             room.memory.producingBoost = paused.boost;
             if (this.hub && this.hub.length >= 2) {
                 const structMem = room.memory._structureMemory;
@@ -363,7 +367,8 @@ class LabManager {
             const holding = waiting && waiting.boost === current && waiting.until > Game.time;
             const assignedReady = this.checkForInputs(room, assigned);
             if (!holding && warehouseAmount(room, assigned) < this.getProductionCutoff(assigned)
-                && (assignedReady || stockFull)) {
+                && (assignedReady || stockFull)
+                && !this.empireStockWouldSkip(room, assigned)) {
                 this.noteAssignment(room, assigned);
                 this.setupProduction(this.hub, assigned, room);
                 return;
@@ -935,6 +940,10 @@ class LabManager {
 
     setupProduction(hub, boost, room) {
         if (!hub || hub.length < 2) return;
+        // Every start path must honor the same fill rule as the halt check.
+        // Otherwise retargetIfInvalid can re-apply an assigned UO after a
+        // reagent wait and flap every terminal cooldown.
+        if (this.empireStockWouldSkip(room, boost)) return;
         const components = BOOST_COMPONENTS[boost];
         // Output-lab boost claims are not consulted. They must not block the hub.
         const reagents = planHubSetup(hub.map(lab => ({liveClaim: labHasLiveBoostClaim(lab)})), components);
