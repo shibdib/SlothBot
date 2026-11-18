@@ -735,6 +735,44 @@ function towerFillTiles(terrain, options) {
     return out;
 }
 
+
+/**
+ * Packed corridor / reserved-walk tiles (x + y*50). Used so tower hub
+ * selection skips the same access paths #100 reserves for extensions.
+ */
+function unpackCorridorKey(packed) {
+    const p = packed | 0;
+    if (p < 0) return null;
+    return keyOf(p % 50, (p / 50) | 0);
+}
+
+function reservedKeysFromPackedCorridors(packed) {
+    const keys = new Set();
+    if (!packed || !packed.length) return keys;
+    for (let i = 0; i < packed.length; i++) {
+        const k = unpackCorridorKey(packed[i]);
+        if (k) keys.add(k);
+    }
+    return keys;
+}
+
+function isAccessReservedTile(reserved, x, y) {
+    return !!(reserved && reserved.has(keyOf(x, y)));
+}
+
+/** Drop hubs that sit on reserved harvest / upgrade / exit walk tiles. */
+function filterHubsOffReserved(hubs, reserved) {
+    if (!hubs || !hubs.length) return [];
+    if (!reserved || !reserved.size) return hubs.slice();
+    const out = [];
+    for (let i = 0; i < hubs.length; i++) {
+        const h = hubs[i];
+        if (!h || isAccessReservedTile(reserved, h.x, h.y)) continue;
+        out.push(h);
+    }
+    return out;
+}
+
 module.exports = {
     UPGRADE_RANGE,
     keyOf,
@@ -750,4 +788,8 @@ module.exports = {
     towerFillTiles,
     accessGroups,
     floodMeta,
+    unpackCorridorKey,
+    reservedKeysFromPackedCorridors,
+    isAccessReservedTile,
+    filterHubsOffReserved,
 };
