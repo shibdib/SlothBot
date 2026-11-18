@@ -22,9 +22,39 @@ const TerminalControl = require('termClass');
 
 Object.assign(TerminalControl.prototype, {
 
+    // Loose G (and melt, while nukers are short) needed to fill empty nukers.
+    nukerResourceKeep(resource) {
+        try {
+            const siege = require('siegeReserve');
+            const g = typeof RESOURCE_GHODIUM !== 'undefined' ? RESOURCE_GHODIUM : 'G';
+            const melt = typeof RESOURCE_GHODIUM_MELT !== 'undefined' ? RESOURCE_GHODIUM_MELT : 'ghodium_melt';
+            if (resource !== g && resource !== melt) return 0;
+            const state = siege.nukerGhodiumState ? siege.nukerGhodiumState() : null;
+            const unfilled = (state && state.unfilled) || 0;
+            if (!(unfilled > 0)) return 0;
+            if (resource === g) return unfilled;
+            if (siege.nukerGhodiumMeltBlocked && siege.nukerGhodiumMeltBlocked()) return Infinity;
+            return 0;
+        } catch (e) {
+            return 0;
+        }
+    },
+
+    sumRoomKeepAmount(resource) {
+        let total = 0;
+        for (const name of MY_ROOMS) {
+            const room = Game.rooms[name];
+            if (room) total += getRoomKeepAmount(room, resource);
+        }
+        return total;
+    },
+
     getEmpireKeepAmount(resource) {
-        const ledgerDemand = getEmpireDemand(resource);
-        if (ledgerDemand) return ledgerDemand;
+        // Take the highest applicable floor. A low ledger demand must not
+        // wipe out combat, lab, or nuker reserves.
+        let keep = this.nukerResourceKeep(resource) || 0;
+        const ledgerDemand = getEmpireDemand(resource) || 0;
+        if (ledgerDemand > keep) keep = ledgerDemand;
 
         if (ALL_COMMODITIES.includes(resource) && !COMPRESSED_COMMODITIES.includes(resource)) {
             let need = 0;
@@ -37,7 +67,7 @@ Object.assign(TerminalControl.prototype, {
                     if (comm && comm.components && comm.components[resource]) need += REACTION_AMOUNT;
                 }
             }
-            return need;
+            return Math.max(keep, need);
         }
         if (ALL_BOOSTS.includes(resource)) {
             // Combat T3 sells above the empire setpoint (plus live
@@ -45,29 +75,22 @@ Object.assign(TerminalControl.prototype, {
             // Precursors of an open T3 stay unsold until that gap is covered.
             try {
                 const gov = require('module.reactionGovernor');
-                if (gov.isCombatResource(resource)) return gov.combatSellKeep(resource);
+                if (gov.isCombatResource(resource)) {
+                    const combat = gov.combatSellKeep(resource) || 0;
+                    if (combat > keep) keep = combat;
+                }
                 if (gov.intermediateInDemand(resource)) {
                     const reserve = gov.intermediateReserve(resource) || 0;
-                    if (reserve > 0) return reserve;
+                    if (reserve > keep) keep = reserve;
                 }
             } catch (e) { /* sum the room keeps */
             }
-            let total = 0;
-            for (const name of MY_ROOMS) {
-                const room = Game.rooms[name];
-                if (room) total += getRoomKeepAmount(room, resource);
-            }
-            return total;
+            return Math.max(keep, this.sumRoomKeepAmount(resource));
         }
         if (BASE_MINERALS.includes(resource)) {
-            let total = 0;
-            for (const name of MY_ROOMS) {
-                const room = Game.rooms[name];
-                if (room) total += getRoomKeepAmount(room, resource);
-            }
-            return total;
+            return Math.max(keep, this.sumRoomKeepAmount(resource));
         }
-        return this.determineKeepAmount(resource);
+        return Math.max(keep, this.determineKeepAmount(resource) || 0);
     },
 
     empireLabPipelineReserve(resource) {
@@ -95,7 +118,15 @@ Object.assign(TerminalControl.prototype, {
         const inTerminal = terminal.store[resource] || 0;
         if (!inTerminal) return 0;
         try {
-            if (require('siegeReserve').blockHealFeedSale(resource)) return 0;
+            const siege = require('siegeReserve');
+            if (siege.blockHealFeedSale(resource)) return 0;
+            // Melt is a compressed commodity and would otherwise skip the
+            // empire-keep path below. Do not sell G or melt while nukers are short.
+            if (siege.nukerGhodiumMeltBlocked && siege.nukerGhodiumMeltBlocked()) {
+                const g = typeof RESOURCE_GHODIUM !== 'undefined' ? RESOURCE_GHODIUM : 'G';
+                const melt = typeof RESOURCE_GHODIUM_MELT !== 'undefined' ? RESOURCE_GHODIUM_MELT : 'ghodium_melt';
+                if (resource === g || resource === melt) return 0;
+            }
         } catch (e) { /* sale gate optional */
         }
         if (!empireCanSell(resource)) return 0;
@@ -152,10 +183,9 @@ Object.assign(TerminalControl.prototype, {
 
     /**
      * Amount safe to dump when storage/terminal are under capacity pressure.
-     * Uses room-level surplus (not empire keep) so a non-hub can clear local piles
-     * like hundreds of thousands of UH even if empire stock looks "under target".
-     * When storage itself is critically full, generic keep floors are dropped so
-     * the terminal can evacuate and take the warehouse pile (e.g. 776k K).
+     * Room surplus still prefers shedding a stuffed local pile, but the dump
+     * is capped by computeSellableAmount so we never fire-sale below the
+     * empire reserve for boost production, nukers, or labs.
      */
     computePressureDumpAmount(terminal, resource) {
         const inTerminal = terminal.store[resource] || 0;
@@ -169,7 +199,9 @@ Object.assign(TerminalControl.prototype, {
         if (roomSurplus < 100) return 0;
         const outsideTerminal = Math.max(0, roomTotal - inTerminal);
         const terminalFloor = Math.max(0, protect - outsideTerminal);
-        return Math.max(0, Math.min(inTerminal - terminalFloor, roomSurplus, inTerminal));
+        const dump = Math.max(0, Math.min(inTerminal - terminalFloor, roomSurplus, inTerminal));
+        if (dump < 100) return 0;
+        return Math.min(dump, this.computeSellableAmount(terminal, resource));
     },
 
     /**
