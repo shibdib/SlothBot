@@ -851,37 +851,53 @@ function roomCanBurnSurplus(room) {
     return !flowStressed && spareIncome >= ENERGY_ACCRUAL_FLOOR && trend >= 0;
 }
 
-/** Leave this much stock (raw + batteries) after a nuker fill. */
+/** Last-resort keep if the governor/profile are unavailable. */
 const NUKER_ENERGY_FLOOR = 10000;
 
 /**
- * Nuker energy is a one-time fill from the stockpile (up to 300k) and is not
- * counted in rawEnergy. Only a room that is already processing power fills
- * one. Surplus elsewhere ships to that room instead.
+ * Any room with a nuker may fill it gradually once it is above the energy
+ * governor's operating floor (grade >= 1, not in recovery). Do not require
+ * a power-processing room or the full remaining 300k in one lump.
  */
 function roomCanFillNuker(room) {
-    return roomCanProcessPower(room);
+    if (!room || !room.nuker) return false;
+    try {
+        if (require('module.energyGovernor').roomInEnergyRecovery(room)) return false;
+    } catch (e) { /* governor optional */
+    }
+    if (usableEnergyState(room) < 1) return false;
+    return nukerEnergySpare(room) > 0;
 }
 
 /**
- * Packed rooms sit near the raw operating target (~150–320k) and park the
- * rest as batteries. Scoring the 300k lump against rawEnergy alone means a
- * surplus room never starts the fill. Use total wealth.
+ * A hauler-sized chunk is enough. Requiring stock >= remaining need + 10k
+ * blocked every packed room whose nuker was more than a few thousand short.
  */
 function roomCanAffordNukerEnergy(room, need) {
     if (!room || !(need > 0)) return false;
     if (!roomCanFillNuker(room)) return false;
-    return roomStockEnergy(room) >= need + NUKER_ENERGY_FLOOR;
+    return nukerEnergySpare(room) > 0;
 }
 
 /** Liquid energy that must stay in the warehouse while hauling to a nuker. */
 function nukerEnergyKeep(room) {
+    // Reuse governor thresholds so upgrade, ramparts, and spawning stay funded.
+    // Grade 1 enters at 50% of the raw operating target; never dip below the
+    // recovery-exit floor (50k).
+    let keep = NUKER_ENERGY_FLOOR;
+    try {
+        const gov = require('module.energyGovernor');
+        if (gov.RECOVERY_EXIT_ENERGY > 0) keep = gov.RECOVERY_EXIT_ENERGY;
+        else if (gov.RESERVE_FLOOR > 0) keep = Math.max(keep, gov.RESERVE_FLOOR);
+    } catch (e) {
+        keep = 50000;
+    }
     try {
         const target = require('module.colonyProfile').rawEnergyTarget(room);
-        if (target > 0) return target;
+        if (target > 0) keep = Math.max(keep, Math.floor(target * 0.5));
     } catch (e) { /* profile unavailable */
     }
-    return NUKER_ENERGY_FLOOR;
+    return keep;
 }
 
 /**
