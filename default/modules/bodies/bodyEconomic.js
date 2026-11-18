@@ -45,6 +45,40 @@ function droneHasBuildWork(room) {
     return false;
 }
 
+
+/** RCL8 maintenance drip while local income is tight (~1–2 e/tick). */
+const WALLER_DRIP_WORK = 2;
+const WALLER_LOW_INCOME_SPARE = 10;
+
+function wallerRampartsAtTarget(room) {
+    const ram = room && room.ramparts;
+    if (!ram || !ram.length) return false;
+    let min = Infinity;
+    for (let i = 0; i < ram.length; i++) {
+        const h = ram[i] && ram[i].hits;
+        if (h < min) min = h;
+    }
+    if (!(min < Infinity)) return false;
+    let target = 200000;
+    try {
+        target = require('spawnFlow').barrierHitsTarget(room, false);
+    } catch (e) { /* RCL8 hungry default */
+    }
+    return min >= target;
+}
+
+function wallerShouldDrip(room, spareIncome) {
+    if (!(spareIncome < WALLER_LOW_INCOME_SPARE)) return false;
+    return wallerRampartsAtTarget(room);
+}
+
+function applyLowIncomeWallerCap(wallerCount, spendState, spareIncome, nukePlan, atTarget) {
+    if (spendState < 2 && spareIncome < WALLER_LOW_INCOME_SPARE && !nukePlan && atTarget) {
+        return Math.min(wallerCount, 1);
+    }
+    return wallerCount;
+}
+
 function buildRoadDroneWaller(gen) {
     const leanColony = gen.room.level >= 7 && !gen.creepInfo.destination;
     const isDrone = gen.role === 'drone';
@@ -80,6 +114,11 @@ function buildRoadDroneWaller(gen) {
             const scale = Math.max(0.65, gen.flowScale(0.7, 12));
             work *= scale;
             carry *= Math.max(0.5, gen.flowScale(0.5, 12));
+        } else if (gen.role === 'waller' && wallerShouldDrip(gen.room, gen.spareIncome)) {
+            // Low spare: a 15W body would spend the whole local harvest. Drip
+            // keeps the seal ticking without draining a boxed or remote-less room.
+            work = Math.min(Math.max(1, work), WALLER_DRIP_WORK);
+            carry = Math.min(Math.max(1, carry), 2);
         } else if (gen.role === 'waller' && barrierEnergyState(gen.room) >= 2) {
             // Walls are the surplus sink. EVENT_REPAIR is expense, so flowScale
             // would shrink the waller that is creating the negative spare.
@@ -958,4 +997,9 @@ module.exports = {
     planEarlyDroneNeed,
     hubManagerCarry,
     hubManagerNeedsBiggerBody,
+    WALLER_DRIP_WORK,
+    WALLER_LOW_INCOME_SPARE,
+    wallerRampartsAtTarget,
+    wallerShouldDrip,
+    applyLowIncomeWallerCap,
 };

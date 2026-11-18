@@ -17,7 +17,7 @@ const {
 } = require('spawnFlow');
 const {getCreepCount} = require('spawnCounts');
 const {queueCreepIfNeeded, clearRoomRoleQueue} = require('spawnQueue');
-const {planShuttleForSource, planUpgraderNeed, planEarlyDroneNeed, DUMP_BACKLOG_SPAWN} = require('bodyEconomic');
+const {planShuttleForSource, planUpgraderNeed, planEarlyDroneNeed, DUMP_BACKLOG_SPAWN, applyLowIncomeWallerCap} = require('bodyEconomic');
 const {
     roomHasCriticalBuildSites,
     roomNeedsSpawnReboot,
@@ -297,9 +297,10 @@ function resolveWallerNeed(room, barrierSites, spareIncome) {
     }
     if (spendState >= 2 && thin >= SECOND_WALLER_WORK) wallerCount = Math.max(wallerCount, 2);
     if (spendState >= 3 && thin > 0) wallerCount = Math.max(wallerCount, 2);
-    if (rcl < 8 && spendState < 2 && spareIncome < 10 && !nukePlan) {
-        wallerCount = Math.min(wallerCount, 1);
-    }
+    // RCL8 used to keep a full-size pack even at spare < 10. When the seal is
+    // already at the operating target, cap to one waller and let the body drip.
+    const atTarget = dying === 0 && unsafe === 0 && thin === 0;
+    wallerCount = applyLowIncomeWallerCap(wallerCount, spendState, spareIncome, nukePlan, atTarget);
     if (nukePlan) wallerCount = Math.max(wallerCount, nukePlan.count);
     return {
         wallerCount,
