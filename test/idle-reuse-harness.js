@@ -215,6 +215,8 @@ assert(pick({ticksToLive: idle.ticksNeeded('E10N10', 'E10N10', even)}), 'TTL equ
 assert(!pick({roomName: 'E12N10', ticksToLive: 199}), 'two rooms away needs 200 ticks');
 assert(pick({roomName: 'E12N10', ticksToLive: 200}), 'two rooms at 200 ticks covers plains plus work');
 assert(pick({roomName: 'E11N10', ticksToLive: 150}), 'one room away at 150 ticks covers the trip');
+assert(!pick({roomName: 'E48S21', ticksToLive: 5000}, {jobRoom: 'E35S17', colony: 'E35S17'}), 'a creep 13 rooms away is not reused even with plenty of TTL');
+assert(pick({roomName: 'E38S17', ticksToLive: 1200}, {jobRoom: 'E35S17', colony: 'E35S17'}), 'a creep 3 rooms away is reused');
 assert(!pick({
     body: parts([['carry', 2]]),
     roomName: 'E11N10',
