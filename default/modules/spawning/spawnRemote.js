@@ -1505,6 +1505,59 @@ function shouldSkipRemoteUncached(room, remoteName) {
     return remoteMining.remoteCombatBlocksMining(remoteName);
 }
 
+const CORE_CLEAR_MAX_ROOMS = 2;
+let coreClearTick = -1;
+const coreClearCache = Object.create(null);
+
+/** The one owned RCL4+ room within CORE_CLEAR_MAX_ROOMS that clears a level-0 core. */
+function coreClearColony(remoteName) {
+    if (!remoteName) return null;
+    if (coreClearTick !== Game.time) {
+        coreClearTick = Game.time;
+        for (const key in coreClearCache) delete coreClearCache[key];
+    }
+    if (remoteName in coreClearCache) return coreClearCache[remoteName];
+    const intel = INTEL[remoteName];
+    const listed = (intel && intel.remoteRoom) || [];
+    const candidates = [];
+    for (const name in Game.rooms) {
+        const room = Game.rooms[name];
+        if (!room.controller || !room.controller.my || room.controller.level < 4) continue;
+        const linear = Game.map.getRoomLinearDistance(name, remoteName);
+        if (linear > CORE_CLEAR_MAX_ROOMS) continue;
+        const targets = ROOM_REMOTE_TARGETS[name] || [];
+        const isListed = listed.indexOf(name) !== -1 || targets.some(s => s.room === remoteName);
+        candidates.push({name: name, listed: isListed, linear: linear, level: room.controller.level});
+    }
+    candidates.sort((a, b) => {
+        if (a.listed !== b.listed) return a.listed ? -1 : 1;
+        if (a.linear !== b.linear) return a.linear - b.linear;
+        if (a.level !== b.level) return b.level - a.level;
+        return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+    });
+    const pick = candidates.length ? candidates[0].name : null;
+    coreClearCache[remoteName] = pick;
+    return pick;
+}
+
+/** Level-0 invader cores in unassigned rooms still get a clearing attacker. */
+const coreClearScanTick = Object.create(null);
+
+function queueLevelZeroCoreClears(room, activeRemotes) {
+    // remoteCreepQueue is already throttled per room, so a Game.time modulo would never line up.
+    if (coreClearScanTick[room.name] && Game.time - coreClearScanTick[room.name] < 10) return;
+    coreClearScanTick[room.name] = Game.time;
+    const active = activeRemotes || [];
+    const avoid = Memory.avoidRemotes || [];
+    for (const remoteName in INTEL) {
+        if (active.indexOf(remoteName) !== -1 || avoid.indexOf(remoteName) !== -1) continue;
+        if (!remoteMining.clearableInvaderCore(remoteName)) continue;
+        if (!INTEL[remoteName].sources) continue;
+        if (coreClearColony(remoteName) !== room.name) continue;
+        handleInvaderCore(room, remoteName);
+    }
+}
+
 function handleInvaderCore(room, remoteName) {
     if (!INTEL[remoteName] || INTEL[remoteName].obstacles) return;
     // SK cores sit on keeper pads. A generic attacker dies to keepers; abandon
@@ -1667,6 +1720,7 @@ function remoteCreepQueue(room) {
     for (let i = 0; i < activeRemotes.length; i++) {
         processRemoteSpecificTasks(room, activeRemotes[i]);
     }
+    queueLevelZeroCoreClears(room, activeRemotes);
     noteSpent('rq.proc', room, t);
 
     // SK guard is independent of harvest vision/threat gates. If the assignment

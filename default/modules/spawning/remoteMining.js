@@ -2140,8 +2140,28 @@ function visHasInvaderCore(room) {
     return !!room.invaderCore;
 }
 
+/**
+ * A level-0 invader core has no towers and no owner, so a regular attacker can
+ * kill it before it levels up. Prune keeps the claim while it is clearable.
+ */
+function clearableInvaderCore(remoteName) {
+    if (!remoteName || typeof INTEL === 'undefined') return false;
+    const intel = INTEL[remoteName];
+    if (!intel || !(intel.invaderCore > Game.time)) return false;
+    if (isSkRoomName(remoteName) || isSectorCenterRoomName(remoteName)) return false;
+    if (intel.owner || intel.towers) return false;
+    const vis = Game.rooms[remoteName];
+    if (vis) {
+        if (visHasHostileTower(vis)) return false;
+        if (vis.invaderCore && (vis.invaderCore.level || 0) !== 0) return false;
+        return true;
+    }
+    return intel.invaderCoreLevel === 0;
+}
+
 /** Towers/cores are not a short invader wave — paper claims sit in [Er] until dropped. */
 function remotePersistentBlock(remoteName) {
+    if (clearableInvaderCore(remoteName)) return false;
     const vis = Game.rooms[remoteName];
     if (vis) return visHasHostileTower(vis) || visHasInvaderCore(vis);
     const intel = typeof INTEL !== 'undefined' && INTEL[remoteName];
@@ -3812,6 +3832,7 @@ module.exports = {
     isSkRoomName,
     skCombatBlocksMining,
     remotePersistentBlock,
+    clearableInvaderCore,
     remoteCombatBlocksMining,
     remoteEconomySuspended,
     neighborStrongholdSuspends,
