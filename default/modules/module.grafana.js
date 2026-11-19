@@ -20,6 +20,7 @@ const profiler = require('tools.profiler');
 const energyTracker = require('module.energyTracker');
 const {getEmpireReadiness} = require('hcReadiness');
 const state = require('hcState');
+const cpuPhases = require('cpuPhases');
 
 const ROLE_CODE = {core: 0, frontier: 1, launch: 2, outpost: 3};
 const OP_CODE = {
@@ -44,8 +45,8 @@ const DOWNGRADE_WARN = 5000;
 const SAFE_MODE_DURATION = typeof CONTROLLER_SAFE_MODE_DURATION === 'number' ? CONTROLLER_SAFE_MODE_DURATION : 20000;
 const EV_ATTACK = typeof EVENT_ATTACK !== 'undefined' ? EVENT_ATTACK : 1;
 const EV_DESTROYED = typeof EVENT_OBJECT_DESTROYED !== 'undefined' ? EVENT_OBJECT_DESTROYED : 2;
-const PHASE_SKIP = {start: 1, end: 1, world: 1, colony: 1, colonies: 1};
-const PHASE_RENAME = {graf: 'stats'};
+const PHASE_SKIP = {end: 1, colony: 1, colonies: 1};
+const PHASE_RENAME = {graf: 'stats', start: 'init', world: 'toolsRun'};
 const MODULE_NAMES = ['spawning', 'creeps', 'towers', 'links', 'market', 'military', 'planner', 'stats'];
 const COLONY_CPU = [
     ['_colonyCreepsCpu', 'creeps'],
@@ -53,6 +54,9 @@ const COLONY_CPU = [
     ['_colonyDefenseCpu', 'towers'],
     ['_colonyLinkCpu', 'links'],
     ['_colonyTermCpu', 'market'],
+    ['_colonyLabCpu', 'labs'],
+    ['_colonyObsCpu', 'observer'],
+    ['_colonyFacCpu', 'factory'],
 ];
 const KEY_UNSAFE = /[^A-Za-z0-9_]/g;
 
@@ -220,19 +224,14 @@ function sample() {
     const win = getWin();
     if (win.lastSample === Game.time) return;
 
+    let pd = null;
     const h = global._cpuWatchHeap;
     if (h && h.tick === Game.time && h.phases) {
-        let prev = 0;
-        for (let i = 0; i < h.phases.length; i++) {
-            const p = h.phases[i];
-            if (!p) continue;
-            const delta = p.spent != null ? p.spent : p.cpu - prev;
-            prev = p.cpu;
-            if (PHASE_SKIP[p.name]) continue;
-            addPhase(win, PHASE_RENAME[p.name] || p.name, delta);
-        }
+        pd = cpuPhases.phaseDeltas(h.phases, Game.cpu.getUsed(), PHASE_SKIP, PHASE_RENAME);
+        for (const key in pd.deltas) addPhase(win, key, pd.deltas[key]);
     }
 
+    let colonyAttributed = 0;
     const owned = global.MY_ROOMS;
     if (owned) {
         for (let i = 0; i < owned.length; i++) {
@@ -240,7 +239,9 @@ function sample() {
             const room = Game.rooms[name];
             if (!room) continue;
             for (let j = 0; j < COLONY_CPU.length; j++) {
-                addPhase(win, COLONY_CPU[j][1], room[COLONY_CPU[j][0]]);
+                const v = room[COLONY_CPU[j][0]];
+                addPhase(win, COLONY_CPU[j][1], v);
+                if (typeof v === 'number' && isFinite(v)) colonyAttributed += v;
             }
             const spawns = room.spawns;
             if (spawns && spawns.length) {
@@ -282,6 +283,10 @@ function sample() {
                 }
             }
         }
+    }
+
+    if (pd && pd.colonyWall != null) {
+        addPhase(win, 'colonyOther', pd.colonyWall - colonyAttributed);
     }
 
     for (const rName in Game.rooms) {
