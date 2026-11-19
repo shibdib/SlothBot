@@ -21,6 +21,7 @@ const {scoreOriginMinLevel, empireDistance, empirePriority} = require('hcUtils')
 const {getColonyRole} = require('module.colonyProfile');
 const {warehouseAmount} = require('termKeep');
 const offensiveGate = require('offensiveGate');
+const {betterSourceHoldReady, isMeaningfullyBetterSource} = require('opSourceHysteresis');
 
 const CLAIM_ROLES = new Set(['claimer', 'claimAttacker', 'reserver', 'reactorClaimer']);
 const HELPER_ROLES = new Set(['cleaner', 'claimAttacker', 'remoteHauler']);
@@ -38,9 +39,8 @@ const STEAL_MARGIN = 4;
 const STEAL_CHECK_INTERVAL = 15;
 // Better-source steals used load/flow, which flips every interval and
 // ping-ponged whole batches between two origins in one tick.
-const BETTER_SOURCE_HOLD = 200;
+// Hold and improvement rules live in opSourceHysteresis.js.
 const BETTER_SOURCE_INTERVAL = 50;
-const BETTER_SOURCE_MARGIN = 2;
 const ROLE_ASSIGN_WEIGHT = {
     longbowSquad: 100,
     siegeDuo: 90,
@@ -596,7 +596,7 @@ function stealCheckDue(target, assignedAt) {
 function canStealForBetterSource(opMemory, target) {
     if (betterSourceStealTick !== -1 && betterSourceStealTick + BETTER_SOURCE_INTERVAL > Game.time) return false;
     const assignedAt = (opMemory && opMemory.assignedAt) || 0;
-    if (assignedAt + BETTER_SOURCE_HOLD > Game.time) return false;
+    if (!betterSourceHoldReady(assignedAt, Game.time)) return false;
     return stealCheckDue(target, assignedAt);
 }
 
@@ -636,11 +636,10 @@ function tryStealAssignment(target, opMemory, levelTarget, entry, reason, option
         const loads = getMilitaryLoadByColony();
         const flags = assignmentFlags(target, creepInfo);
         const currentEval = assigned && evaluateAssignmentCandidate(assigned, target, levelTarget, creepInfo, loads, flags);
-        if (currentEval) {
-            const margin = options.betterSource ? BETTER_SOURCE_MARGIN : STEAL_MARGIN;
-            const bestCmp = options.betterSource ? best.stickyScore : best.score;
-            const curCmp = options.betterSource ? currentEval.stickyScore : currentEval.score;
-            if (bestCmp + margin > curCmp) return null;
+        if (options.betterSource) {
+            if (!isMeaningfullyBetterSource(currentEval, best)) return null;
+        } else if (currentEval) {
+            if (best.score + STEAL_MARGIN > currentEval.score) return null;
         }
     }
 
