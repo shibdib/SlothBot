@@ -76,6 +76,10 @@ module.exports.cleanup = function () {
                         }
                     }
                 }
+                try {
+                    require('invariants').noteDeath(name, Memory.creeps[name]);
+                } catch (e) { /* ignore */
+                }
                 delete Memory.creeps[name];
                 if (global.CREEP_HEAP) delete global.CREEP_HEAP[name];
             } else {
