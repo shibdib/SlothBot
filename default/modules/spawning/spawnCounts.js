@@ -399,6 +399,40 @@ function haulerCarryCapacity(creep) {
     return creep.getActiveBodyparts(CARRY) * CARRY_CAPACITY;
 }
 
+/**
+ * spawnCreep OK is not in Game.creeps until next tick. Count it now so the
+ * same-tick queue builders do not re-queue the slot it just filled.
+ */
+function notePendingSpawn(name, memory, body, roomName) {
+    try {
+        updateCreepCountCache();
+        const fake = {
+            name: name,
+            id: undefined,
+            my: true,
+            spawning: true,
+            memory: memory,
+            body: body || [],
+            room: {name: roomName},
+            ticksToLive: undefined,
+        };
+        // Recycling and idle military are excluded from counts, as in updateCreepCountCache.
+        if (!memory.recycling && !memory.idleMil) {
+            processCreepForCache(CREEP_COUNT_CACHE.counts, fake,
+                CREEP_COUNT_CACHE.keysByName || (CREEP_COUNT_CACHE.keysByName = {}),
+                CREEP_COUNT_CACHE.keyGen || 0);
+        }
+        indexRemoteCreep(CREEP_COUNT_CACHE.remoteScan || (CREEP_COUNT_CACHE.remoteScan = {}), fake);
+        // Keep the live harvester if one already owns the source.
+        if (memory.role === 'remoteHarvester' && memory.other && memory.other.source) {
+            const bySource = CREEP_COUNT_CACHE.harvesterBySource;
+            if (!bySource[memory.other.source]) bySource[memory.other.source] = fake;
+        }
+    } catch (e) {
+        if (typeof log !== 'undefined' && log.e) log.e(`notePendingSpawn ${name}: ${e && e.message || e}`);
+    }
+}
+
 function invalidateCreepCountCache() {
     CREEP_COUNT_CACHE.tick = 0;
     SQUAD_STAT_CACHE.tick = 0;
@@ -413,4 +447,5 @@ module.exports = {
     getBodyAbilityPower,
     haulerCarryCapacity,
     invalidateCreepCountCache,
+    notePendingSpawn,
 };

@@ -156,8 +156,13 @@ function liveDoubleCovers(colonyName, sourceId) {
     const harvesters = scan && scan.harvesters;
     if (!harvesters) return false;
     for (let i = 0; i < harvesters.length; i++) {
-        const other = harvesters[i].memory && harvesters[i].memory.other;
-        if (other && other.pair === sourceId) return true;
+        const mem = harvesters[i].memory;
+        const other = mem && mem.other;
+        if (!other || !other.pair) continue;
+        // Own slot: the count and expiry path handles it.
+        if (mem.assignment === sourceId) continue;
+        // switchSource swaps source and pair at runtime, so check both.
+        if (other.pair === sourceId || other.source === sourceId) return true;
     }
     return false;
 }
