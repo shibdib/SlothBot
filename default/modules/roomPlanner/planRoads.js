@@ -168,9 +168,18 @@ function liveRoadSnapshot(room) {
 
 /**
  * One gate for deleting something that was already built when planning started.
- * Returns false when the object must stay. Logs every keep and every allowed
- * removal of a snapshotted road (a lab tile).
+ * Returns false when the object must stay. Keep-notes are debug-only and fire
+ * at most once per room/structure (heap; room objects reset every tick).
+ * Removals of a snapshotted road still log at ALERT, once.
  */
+function plannerAlreadyLogged(room, id) {
+    const bag = global._plannerKeepLog || (global._plannerKeepLog = {});
+    const key = room.name + '|' + id;
+    if (bag[key]) return true;
+    bag[key] = 1;
+    return false;
+}
+
 function mayRemoveBuilt(room, obj, reason) {
     if (!room || !obj || !obj.pos || !room.memory) return true;
     const sets = room._builtKeep || builtKeep(room);
@@ -186,18 +195,15 @@ function mayRemoveBuilt(room, obj, reason) {
     if (type !== STRUCTURE_ROAD && sets.structs.has(type + '@' + key)) {
         keep = true;
     }
-    if (!room._keptBuiltLog) room._keptBuiltLog = {};
     const id = (keep ? 'keep:' : 'drop:') + type + ':' + key + ':' + reason;
     if (keep) {
-        if (!room._keptBuiltLog[id] && typeof log !== 'undefined' && log.a) {
-            room._keptBuiltLog[id] = 1;
-            log.a(room.name + ' kept built ' + type + ' ' + key + ' (' + reason + ')', 'PLANNER');
+        if (typeof log !== 'undefined' && log.d && !plannerAlreadyLogged(room, id)) {
+            log.d(room.name + ' kept built ' + type + ' ' + key + ' (' + reason + ')', 'PLANNER');
         }
         return false;
     }
     if (type === STRUCTURE_ROAD && sets.roads.has(key)
-        && !room._keptBuiltLog[id] && typeof log !== 'undefined' && log.a) {
-        room._keptBuiltLog[id] = 1;
+        && typeof log !== 'undefined' && log.a && !plannerAlreadyLogged(room, id)) {
         log.a(room.name + ' removed built road ' + key + ' (' + reason + ')', 'PLANNER');
     }
     return true;
@@ -229,9 +235,8 @@ function keepLiveRoadsInPacked(room, packed) {
         out.push(n);
         kept++;
     });
-    if (kept && typeof log !== 'undefined' && log.a && !room._keptRoadPlanLog) {
-        room._keptRoadPlanLog = 1;
-        log.a(room.name + ' kept ' + kept + ' built road(s) in the road plan', 'PLANNER');
+    if (kept && typeof log !== 'undefined' && log.d && !plannerAlreadyLogged(room, 'roadplan:' + kept)) {
+        log.d(room.name + ' kept ' + kept + ' built road(s) in the road plan', 'PLANNER');
     }
     return out;
 }

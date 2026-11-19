@@ -1179,13 +1179,15 @@ function noteNukerEnergyDeposit(dest, resource, amount) {
     const before = rec.amount;
     rec.amount += amount;
     if (before <= 0 || rec.amount >= NUKER_FILL_WINDOW_CAP) {
-        const raw = rawEnergyNow(room);
-        const keep = nukerEnergyKeep(room);
-        const parts = ['nukerFill', roomName, '+' + amount,
-            'window=' + rec.amount + '/' + NUKER_FILL_WINDOW_CAP,
-            'raw=' + raw, 'keep=' + keep];
-        if (rec.amount >= NUKER_FILL_WINDOW_CAP) parts.push('cap');
-        console.log.apply(console, parts);
+        if (typeof log !== 'undefined' && log.d) {
+            const raw = rawEnergyNow(room);
+            const keep = nukerEnergyKeep(room);
+            const parts = ['nukerFill', roomName, '+' + amount,
+                'window=' + rec.amount + '/' + NUKER_FILL_WINDOW_CAP,
+                'raw=' + raw, 'keep=' + keep];
+            if (rec.amount >= NUKER_FILL_WINDOW_CAP) parts.push('cap');
+            log.d(parts.join(' '));
+        }
     }
 }
 
