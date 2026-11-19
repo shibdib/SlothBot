@@ -16,7 +16,8 @@
  * it is harvest minus ground decay minus those costs. A full sample under
  * 0 drops the remote.
  * It comes back only when a later full sample is at or above NET_RESTORE.
- * Exit-neighbor mines stay. Source-keeper rooms are not protected.
+ * Exit-neighbor mines stay. Source-keeper rooms are not protected,
+ * but a parked keeper room still queues its SKAttacker until the probe.
  * Memory._netPark[room] = {probe, reset} while the veto holds.
  */
 
@@ -326,6 +327,17 @@ function netHeld(roomName) {
     return hold.probe > now;
 }
 
+/**
+ * Parked remotes skip civilian staff. SKAttacker and its wave follower
+ * still spawn so a parked keeper room can restaff and the next probe
+ * sample is fair. Commodity miners and haulers stay parked.
+ */
+function netHeldBlocksRole(role, roomName) {
+    if (!netHeld(roomName)) return false;
+    if (role === 'SKAttacker' || role === 'invaderKillerSk') return false;
+    return true;
+}
+
 function admit(roomName) {
     if (netHeld(roomName)) return false;
     const saved = read();
@@ -390,6 +402,7 @@ module.exports = {
     netStaff: netStaff,
     applyNetDecision: applyNetDecision,
     netHeld: netHeld,
+    netHeldBlocksRole: netHeldBlocksRole,
     empireBudget: empireBudget,
     refresh: refresh,
     yieldPerCpu: yieldPerCpu,

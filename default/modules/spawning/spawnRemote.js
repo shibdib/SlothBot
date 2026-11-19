@@ -1011,7 +1011,7 @@ function skVisibleHostiles(remoteName) {
     return out;
 }
 
-function handleSkCreeps(room, remoteName) {
+function handleSkCreeps(room, remoteName, opts) {
     const live = getCreepCount(undefined, 'SKAttacker', remoteName);
     // Missing attacker is the bottleneck for SK/center income: beat drones so
     // spawn energy can accumulate on the guard body instead of cheap remotes.
@@ -1042,6 +1042,8 @@ function handleSkCreeps(room, remoteName) {
         remoteMining.logSkWave(remoteName, 'patrol');
         if (!room.memory.borderPatrol) room.memory.borderPatrol = remoteName;
     }
+    // A netHeld park pauses civilian SK work, not the attacker / wave follower.
+    if (opts && opts.guardOnly) return;
     if (!hasSkAttackerCoverage(remoteName)) return;
     queueCreepIfNeeded({
         room, role: 'commodityMiner', priority: PRIORITIES.roadBuilder,
@@ -1752,17 +1754,18 @@ function remoteCreepQueue(room) {
         const guarded = new Set();
         const queueGuard = (name) => {
             if (!name || guarded.has(name) || !isSkRoom(name)) return;
-            try {
-                if (require('remoteBudget').netHeld(name)) return;
-            } catch (e) { /* budget optional */
-            }
             if (!remoteMining.isAllowedSkRoom(room.name, name)) return;
             guarded.add(name);
             // Cores/towers stay blocked for a TTL — do not spawn the guard.
             // Invader waves: still queue the attacker so it is ready when dest clears.
             if (remoteMining.remotePersistentBlock(name)) return;
-            handleSkCreeps(room, name);
-            if (skTowersOrCombatBlock(name)) return;
+            // netHeld pauses civilian staff (shouldSkipRemote). The attacker
+            // still queues so a parked keeper room can restaff and the next
+            // probe sample is fair. Commodity and source ingest stay parked.
+            let parked = false;
+            try { parked = require('remoteBudget').netHeld(name); } catch (e) { parked = false; }
+            handleSkCreeps(room, name, {guardOnly: parked});
+            if (parked || skTowersOrCombatBlock(name)) return;
             if (!remoteMining.getMiningRouteRecord(name, room.name)) {
                 remoteMining.probeMiningRoute(room.name, name, {allowLive: false});
             }

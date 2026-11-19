@@ -80,6 +80,29 @@ assert(back.veto === false && back.hold === null, 'a probe at the restore line c
 const neighbor = budget.applyNetDecision(null, {net: -8, measured: true, sticky: true}, 10000);
 assert(neighbor.veto === false && neighbor.hold === null, 'an exit-neighbor mine is never parked');
 
+const prevMemory = typeof Memory === 'undefined' ? undefined : Memory;
+const prevGame = typeof Game === 'undefined' ? undefined : Game;
+global.Memory = {_netPark: {E44S24: {probe: 2000, reset: 0}}};
+global.Game = {time: 1000};
+assert(budget.netHeld('E44S24') === true, 'a probe in the future holds the remote');
+assert(budget.netHeldBlocksRole('SKAttacker', 'E44S24') === false,
+    'a parked keeper room still queues its attacker');
+assert(budget.netHeldBlocksRole('invaderKillerSk', 'E44S24') === false,
+    'a parked keeper room still queues its wave follower');
+assert(budget.netHeldBlocksRole('remoteHarvester', 'E44S24') === true,
+    'civilian SK staff stays parked');
+assert(budget.netHeldBlocksRole('remoteHauler', 'E44S24') === true,
+    'parked keeper haulers stay parked');
+assert(budget.netHeldBlocksRole('commodityMiner', 'E44S24') === true,
+    'parked keeper commodity miners stay parked');
+global.Game.time = 2000;
+assert(budget.netHeld('E44S24') === false, 'the hold lifts when the probe tick arrives');
+assert(budget.netHeldBlocksRole('remoteHarvester', 'E44S24') === false,
+    'civilian staff can return once the probe opens');
+if (prevMemory === undefined) delete global.Memory; else global.Memory = prevMemory;
+if (prevGame === undefined) delete global.Game; else global.Game = prevGame;
+
+
 const open = budget.selectRows([
     {room: 'W1N2', cpu: 2, energyPerCpu: 20, measured: true, sticky: false, veto: true},
     {room: 'W1N3', cpu: 2, energyPerCpu: 10, measured: true, sticky: false},
