@@ -1338,9 +1338,16 @@ Creep.prototype.locateEnergy = function (room = this.room) {
     if (idx.includeLinks && role !== 'shuttle') {
         const skipHub = role === 'hauler' && idx.hubManaged;
         const hubId = room.memory && room.memory.hubLink;
+        // The controller link feeds the upgrader; it is a sink, never a pickup.
+        const ctrlLinkId = idx.controllerLink && idx.controllerLink.id;
+        const linkCap = (typeof LINK_CAPACITY === 'number' && LINK_CAPACITY) || 800;
         for (let i = 0; i < idx.links.length; i++) {
             const s = idx.links[i];
             if (skipHub && s.id === hubId) continue;
+            if (ctrlLinkId && s.id === ctrlLinkId) continue;
+            // Skip trickle links that cannot fill a meaningful share of this creep;
+            // a far link with a few dozen energy wastes the trip. Same claimed-share rule as containers.
+            if ((s.store[RESOURCE_ENERGY] || 0) < (claimed(s.id) + 1) * Math.min(freeCapacity, linkCap) * 0.5) continue;
             potentialEnergy.push(s);
         }
     }
