@@ -1202,10 +1202,26 @@ function energyPickupIndex(room) {
     return room._energyPickup;
 }
 
+// Same rule as the includeLinks pick: never the controller link (upgrader feed), never a trickle.
+function linkWorthPickup(creep, room, link) {
+    const ctrlId = room && room.memory && room.memory.controllerLink;
+    // Mobile upgraders may still draw from their own link.
+    if (ctrlId && link.id === ctrlId && !(creep.memory && creep.memory.role === 'upgrader')) return false;
+    const linkCap = (typeof LINK_CAPACITY === 'number' && LINK_CAPACITY) || 800;
+    const free = creep.store.getFreeCapacity();
+    return (link.store[RESOURCE_ENERGY] || 0) >= Math.min(free, linkCap) * 0.5;
+}
+
 Creep.prototype.locateEnergy = function (room = this.room) {
     if (this.memory.energyDestination) {
         const dest = Game.getObjectById(this.memory.energyDestination);
-        if (dest && (dest.amount || (dest.store && dest.store.getUsedCapacity(RESOURCE_ENERGY) > 0))) {
+        // The hub link is claimed explicitly by the hauler path, so it is exempt here.
+        if (dest && dest.structureType === STRUCTURE_LINK
+            && !(room.memory && dest.id === room.memory.hubLink)
+            && !linkWorthPickup(this, room, dest)) {
+            delete this.memory.energyDestination;
+            clearShibMove(this);
+        } else if (dest && (dest.amount || (dest.store && dest.store.getUsedCapacity(RESOURCE_ENERGY) > 0))) {
             if (this.memory.role === 'hauler' && isRoomStockpile(room, dest) && !haulerNeedsStockpileEnergy(room)) {
                 delete this.memory.energyDestination;
                 clearShibMove(this);
@@ -1344,7 +1360,7 @@ Creep.prototype.locateEnergy = function (room = this.room) {
         for (let i = 0; i < idx.links.length; i++) {
             const s = idx.links[i];
             if (skipHub && s.id === hubId) continue;
-            if (ctrlLinkId && s.id === ctrlLinkId) continue;
+            if (ctrlLinkId && s.id === ctrlLinkId && role !== 'upgrader') continue;
             // Skip trickle links that cannot fill a meaningful share of this creep;
             // a far link with a few dozen energy wastes the trip. Same claimed-share rule as containers.
             if ((s.store[RESOURCE_ENERGY] || 0) < (claimed(s.id) + 1) * Math.min(freeCapacity, linkCap) * 0.5) continue;

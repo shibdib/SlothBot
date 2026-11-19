@@ -10,6 +10,8 @@ const path = require('path');
 
 const ROOT = path.resolve(__dirname, '..');
 global.WORK = 'work';
+global.RESOURCE_ENERGY = 'energy';
+global.LINK_CAPACITY = 800;
 
 let failed = 0;
 function assert(cond, msg) {
@@ -25,10 +27,37 @@ const linksStart = creepSrc.indexOf("if (idx.includeLinks && role !== 'shuttle')
 const linksEnd = creepSrc.indexOf('const closest = closestByRange(this.pos, potentialEnergy);', linksStart);
 assert(linksStart !== -1 && linksEnd > linksStart, 'includeLinks block found in prototype.creep.js');
 const linksBlock = creepSrc.slice(linksStart, linksEnd);
-assert(linksBlock.indexOf('if (ctrlLinkId && s.id === ctrlLinkId) continue;') !== -1,
+assert(linksBlock.indexOf("if (ctrlLinkId && s.id === ctrlLinkId && role !== 'upgrader') continue;") !== -1,
     'the controller link is skipped as a pickup');
 assert(linksBlock.indexOf('Math.min(freeCapacity, linkCap) * 0.5') !== -1,
     'trickle links below the claimed-share threshold are skipped');
+
+// FIX A2: locateEnergy sticky block drops link targets that fail the pickup rule.
+const stickyStart = creepSrc.indexOf('Creep.prototype.locateEnergy = function');
+const stickyEnd = creepSrc.indexOf("if (this.memory.role === 'hauler' && isRoomStockpile", stickyStart);
+assert(stickyStart !== -1 && stickyEnd > stickyStart, 'locateEnergy sticky block found in prototype.creep.js');
+if (stickyStart !== -1 && stickyEnd > stickyStart) {
+    assert(creepSrc.slice(stickyStart, stickyEnd).indexOf('linkWorthPickup(this, room, dest)') !== -1,
+        'locateEnergy sticky block calls linkWorthPickup');
+}
+const helperMatch = creepSrc.match(/function linkWorthPickup\([\s\S]*?\n}\n/);
+assert(helperMatch !== null, 'linkWorthPickup is defined in prototype.creep.js');
+if (helperMatch) {
+    const linkWorthPickup = new Function(helperMatch[0] + '\nreturn linkWorthPickup;')();
+    const creepWithFree = (free) => ({store: {getFreeCapacity: () => free}});
+    const roomWithCtrl = {memory: {controllerLink: 'CTRL'}};
+    const roomNoCtrl = {memory: {}};
+    assert(linkWorthPickup(creepWithFree(1438), roomWithCtrl, {id: 'CTRL', store: {energy: 500}}) === false,
+        'controller link is never a pickup');
+    assert(linkWorthPickup({memory: {role: 'upgrader'}, store: {getFreeCapacity: () => 100}}, roomWithCtrl, {id: 'CTRL', store: {energy: 500}}) === true,
+        'a mobile upgrader may still draw from the controller link');
+    assert(linkWorthPickup(creepWithFree(1438), roomNoCtrl, {id: 'L1', store: {energy: 72}}) === false,
+        '72-energy link is a trickle for a creep with 1438 free');
+    assert(linkWorthPickup(creepWithFree(1438), roomNoCtrl, {id: 'L2', store: {energy: 500}}) === true,
+        '500-energy link is worth it for a creep with 1438 free');
+    assert(linkWorthPickup(creepWithFree(40), roomNoCtrl, {id: 'L3', store: {energy: 30}}) === true,
+        '30-energy link is worth it for a creep with 40 free');
+}
 
 // FIX B: reboot harvester replacement in spawnEssential.
 const essSrc = fs.readFileSync(path.join(ROOT, 'default/modules/spawning/spawnEssential.js'), 'utf8');
