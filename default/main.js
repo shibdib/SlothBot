@@ -246,6 +246,11 @@ module.exports.loop = function () {
                 tools.status();
                 populateLOANlist();
                 cleanUp.cleanup();
+                try {
+                    require('invariants').run();
+                } catch (e) {
+                    log.e('invariants: ' + (e && e.message || e));
+                }
             } catch (e) {
                 log.e(`main tools: ${e && e.message || e}`);
                 if (e && e.stack) log.d(e.stack);
