@@ -77,7 +77,16 @@ assert(queueMatch !== null, 'queueLevelZeroCoreClears is defined in spawnRemote.
 if (queueMatch) {
     assert(queueMatch[0].indexOf('handleInvaderCore(room, remoteName)') !== -1,
         'queueLevelZeroCoreClears calls handleInvaderCore');
+    assert(queueMatch[0].indexOf('coreClearAssignments()') !== -1,
+        'queueLevelZeroCoreClears uses the once-per-tick assignment map');
+    assert(queueMatch[0].indexOf('for (const remoteName in INTEL)') === -1,
+        'queueLevelZeroCoreClears does not walk INTEL per colony');
 }
+
+assert(spawnSrc.indexOf('function coreClearAssignments()') !== -1,
+    'coreClearAssignments is defined in spawnRemote.js');
+assert(spawnSrc.indexOf('if (coreClearAssignTick === Game.time) return coreClearByColony;') !== -1,
+    'coreClearAssignments is cached for the current tick');
 
 if (failed) {
     console.error(failed + ' failed');

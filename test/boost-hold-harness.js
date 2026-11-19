@@ -20,6 +20,7 @@ const DIRS = [
     'default/modules/highCommand',
     'default/modules/spawning',
     'default/modules/bodies',
+    'default/modules/pathFinder',
     'default/misc',
     'default/roles',
     'default/prototypes',
@@ -150,6 +151,16 @@ global.Game = {
 global.Game._byId = {};
 global.Memory = {targetRooms: {}, _banker: {marketHub: 'E41S23'}};
 global.MY_ROOMS = [];
+
+global.STRUCTURE_SPAWN = 'spawn';
+global.STRUCTURE_EXTENSION = 'extension';
+global.STRUCTURE_STORAGE = 'storage';
+global.STRUCTURE_LINK = 'link';
+global.STRUCTURE_TERMINAL = 'terminal';
+global.STRUCTURE_TOWER = 'tower';
+global.STRUCTURE_LAB = 'lab';
+global.STRUCTURE_FACTORY = 'factory';
+global.STRUCTURE_POWER_SPAWN = 'powerSpawn';
 
 const plan = require(path.join(ROOT, 'default/modules/siegeReserve.js'));
 const keep = require(path.join(ROOT, 'default/modules/terminal/termKeep.js'));
