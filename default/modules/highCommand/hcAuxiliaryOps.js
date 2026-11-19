@@ -232,6 +232,13 @@ function scorePowerBank(r, linear) {
 }
 
 function logPowerSkip(reason) {
+    // At-capacity is the steady state, not an event. Debug-only.
+    if (typeof reason === 'string' && reason.indexOf('ops already running') !== -1) {
+        if (typeof log !== 'undefined' && log.d) {
+            log.d(`Power mining skipped — ${reason}`, 'HIGH COMMAND: ');
+        }
+        return;
+    }
     if (lastPowerSkipLog + POWER_SKIP_LOG_INTERVAL > Game.time) return;
     lastPowerSkipLog = Game.time;
     log.a(`Power mining skipped — ${reason}`, 'HIGH COMMAND: ');
