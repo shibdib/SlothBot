@@ -24,6 +24,7 @@ const {spawnDirectionsForRole, hubSlotSpawnDirection} = require('spawnHub');
 const {tryReassignIdle, REASSIGNED} = require('idleReuse');
 let idleMilitary;
 const {warehouseAmount} = require('termKeep');
+const {notePendingSpawn} = require('spawnCounts');
 
 const RENEW_ROLES = new Set(['hauler', 'shuttle', 'stationaryHarvester', 'upgrader', 'hubManager']);
 const {assessSourceHaulBacklog, hubManagerNeedsBiggerBody} = require('bodyEconomic');
@@ -568,6 +569,7 @@ function spawnQueuedCreep(room, availableSpawn, queuedBuild, body) {
     }
 
     if (spawnResult === OK) {
+        notePendingSpawn(name, spawnOpts.memory, body, availableSpawn.room.name);
         const cost = bodyCost;
         if (cost > 0 && global.bumpEnergyExpense) {
             const mil = !!(military || (typeof COMBAT_ROLES !== 'undefined' && COMBAT_ROLES.includes(role)));
