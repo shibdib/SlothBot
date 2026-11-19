@@ -81,6 +81,20 @@ function liveLink(id) {
     return (obj && obj.structureType === STRUCTURE_LINK) ? obj : null;
 }
 
+// True when a live reboot-sized harvester (under 5 WORK) is on this source.
+function liveRebootHarvester(room, sourceId) {
+    const creeps = room.myCreeps || [];
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        const m = c && c.memory;
+        if (!m || m.role !== 'stationaryHarvester' || c.spawning || m.recycling) continue;
+        const sid = (m.other && m.other.source) || m.assignment;
+        if (sid !== sourceId || !(m.other && m.other.reboot)) continue;
+        if (c.getActiveBodyparts(WORK) < 5) return true;
+    }
+    return false;
+}
+
 function queueRoleOrClear(spawnInfo) {
     if (spawnInfo.numberNeeded > 0) {
         queueCreepIfNeeded(spawnInfo);
@@ -528,10 +542,13 @@ function essentialCreepQueue(room) {
         const anyHarvester = getCreepCount(room, 'stationaryHarvester');
         for (let i = 0; i < sources.length; i++) {
             const sourceId = sources[i].id;
+            // Reboot bodies are sized from energyAvailable: queue one full body
+            // beside it and yieldPadToReplacement retires the small one.
+            const replaceReboot = !spawnReboot && !recovery && liveRebootHarvester(room, sourceId);
             queueCreepIfNeeded({
                 room, role: 'stationaryHarvester',
                 priority: PRIORITIES.stationaryHarvester,
-                numberNeeded: 1,
+                numberNeeded: replaceReboot ? 2 : 1,
                 assignment: sourceId,
                 other: {source: sourceId},
                 rebootCondition: spawnReboot || recovery || !anyHarvester,
