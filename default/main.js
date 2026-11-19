@@ -246,11 +246,6 @@ module.exports.loop = function () {
                 tools.status();
                 populateLOANlist();
                 cleanUp.cleanup();
-                try {
-                    require('invariants').run();
-                } catch (e) {
-                    log.e('invariants: ' + (e && e.message || e));
-                }
             } catch (e) {
                 log.e(`main tools: ${e && e.message || e}`);
                 if (e && e.stack) log.d(e.stack);
@@ -263,6 +258,13 @@ module.exports.loop = function () {
             } catch (e) {
                 log.e(`World: ${e && e.message || e}`);
                 if (e && e.stack) log.d(e.stack);
+            }
+
+            // Invariant counters run after world so room getters are already warm.
+            try {
+                require('invariants').run();
+            } catch (e) {
+                log.e('invariants: ' + (e && e.message || e));
             }
 
             // Save Caches
