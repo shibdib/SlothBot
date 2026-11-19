@@ -1542,18 +1542,40 @@ function coreClearColony(remoteName) {
 
 /** Level-0 invader cores in unassigned rooms still get a clearing attacker. */
 const coreClearScanTick = Object.create(null);
+let coreClearAssignTick = -1;
+let coreClearByColony = Object.create(null);
+
+/**
+ * Walk INTEL once per tick and group clearable cores by the colony that
+ * should handle them. queueLevelZeroCoreClears used to scan every INTEL
+ * key from every colony, which cost ~1.6 CPU/tick.
+ */
+function coreClearAssignments() {
+    if (coreClearAssignTick === Game.time) return coreClearByColony;
+    coreClearAssignTick = Game.time;
+    coreClearByColony = Object.create(null);
+    const avoid = Memory.avoidRemotes || [];
+    for (const remoteName in INTEL) {
+        if (avoid.indexOf(remoteName) !== -1) continue;
+        if (!remoteMining.clearableInvaderCore(remoteName)) continue;
+        if (!INTEL[remoteName].sources) continue;
+        const colony = coreClearColony(remoteName);
+        if (!colony) continue;
+        const list = coreClearByColony[colony] || (coreClearByColony[colony] = []);
+        list.push(remoteName);
+    }
+    return coreClearByColony;
+}
 
 function queueLevelZeroCoreClears(room, activeRemotes) {
     // remoteCreepQueue is already throttled per room, so a Game.time modulo would never line up.
     if (coreClearScanTick[room.name] && Game.time - coreClearScanTick[room.name] < 10) return;
     coreClearScanTick[room.name] = Game.time;
     const active = activeRemotes || [];
-    const avoid = Memory.avoidRemotes || [];
-    for (const remoteName in INTEL) {
-        if (active.indexOf(remoteName) !== -1 || avoid.indexOf(remoteName) !== -1) continue;
-        if (!remoteMining.clearableInvaderCore(remoteName)) continue;
-        if (!INTEL[remoteName].sources) continue;
-        if (coreClearColony(remoteName) !== room.name) continue;
+    const assigned = coreClearAssignments()[room.name] || [];
+    for (let i = 0; i < assigned.length; i++) {
+        const remoteName = assigned[i];
+        if (active.indexOf(remoteName) !== -1) continue;
         handleInvaderCore(room, remoteName);
     }
 }

@@ -18,6 +18,7 @@ const DIRS = [
     'default/modules/highCommand',
     'default/modules/spawning',
     'default/modules/bodies',
+    'default/modules/pathFinder',
     'default/modules/roomPlanner',
     'default/misc',
     'default/roles',
@@ -298,9 +299,16 @@ global.LAB_REACTION_MINERAL = 5;
 global.REACTION_TIME = {XLHO2: 60, OH: 20, GH2O: 15, UH: 10};
 global.STORAGE_CAPACITY = 1000000;
 global.TERMINAL_CAPACITY = 300000;
+global.STRUCTURE_SPAWN = 'spawn';
+global.STRUCTURE_EXTENSION = 'extension';
 global.STRUCTURE_STORAGE = 'storage';
+global.STRUCTURE_LINK = 'link';
 global.STRUCTURE_TERMINAL = 'terminal';
+global.STRUCTURE_TOWER = 'tower';
 global.STRUCTURE_LAB = 'lab';
+global.STRUCTURE_FACTORY = 'factory';
+global.STRUCTURE_POWER_SPAWN = 'powerSpawn';
+
 global.FIND_STRUCTURES = 1;
 global.BOOST_AMOUNT = function () { return 1000; };
 global.log = {a() {}, e() {}, w() {}, d() {}};
