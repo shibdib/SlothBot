@@ -4,6 +4,9 @@ const KEYS = ['rh', 'ro', 'di', 'hi', 'hw', 'rb', 'cs', 'fr', 'sp', 'lo', 'st', 
 const ECON = ['hauler', 'remoteHarvester', 'remoteHauler', 'remoteBuilder', 'reserver', 'drone', 'upgrader',
   'stationaryHarvester', 'waller', 'fastFiller', 'hubManager', 'labTech', 'mineralHarvester', 'shuttle', 'preHauler'];
 const COMBAT = ['attacker', 'defender', 'longbow', 'SKAttacker', 'invaderKillerSk'];
+const ENERGY = typeof RESOURCE_ENERGY !== 'undefined' ? RESOURCE_ENERGY : 'energy';
+const MOVERS = ['hauler', 'remoteHauler', 'drone', 'remoteBuilder', 'shuttle', 'preHauler',
+  'powerHauler', 'thoriumHauler', 'scout', 'explorer'];
 
 function inList(list, v) {
   return list.indexOf(v) !== -1;
@@ -12,13 +15,8 @@ function inList(list, v) {
 function defaultDeps() {
   return {
     remoteBlocked(r) {
-      try {
-        const rm = require('remoteMining');
-        return !!(rm.remoteCombatBlocksMining(r) ||
-          (typeof rm.remotePersistentBlock === 'function' && rm.remotePersistentBlock(r)));
-      } catch (e) {
-        return false;
-      }
+      const i = (global.INTEL || {})[r];
+      return !!(i && ((i.invaderCore > Game.time) || i.towers || (i.invaderTTL > Game.time)));
     },
     neighborThreat(room) {
       try {
@@ -60,9 +58,26 @@ function hit(ctx, key, name) {
   if (b.ex.length < 3) b.ex.push(String(name).slice(0, 24));
 }
 
+function roles(ctx, list) {
+  let out = [];
+  for (const r of list) {
+    const b = ctx.byRole[r];
+    if (b) out = out.concat(b);
+  }
+  return out;
+}
+
 function gather(ctx) {
+  const M = Memory.creeps || {};
+  ctx.byRole = {};
   ctx.creeps = [];
-  for (const n in Game.creeps) ctx.creeps.push(Game.creeps[n]);
+  for (const n in Game.creeps) {
+    const m = M[n];
+    if (!m) continue;
+    const e = {c: Game.creeps[n], m: m, name: n};
+    ctx.creeps.push(e);
+    (ctx.byRole[m.role] || (ctx.byRole[m.role] = [])).push(e);
+  }
   ctx.sites = [];
   for (const id in Game.constructionSites) ctx.sites.push(Game.constructionSites[id]);
   const mine = global.MY_ROOMS ||
@@ -96,18 +111,24 @@ function remoteRooms(ctx) {
   for (const room of ctx.rooms) {
     for (const t of targets[room.name] || []) if (t && t.room) out[t.room] = true;
   }
-  for (const r in ctx.intel) {
-    const i = ctx.intel[r];
-    if (i && i.invaderCore > ctx.now && i.remoteRoom) out[r] = true;
+  if (ctx.heap.coreRoomsAt === undefined || ctx.now - ctx.heap.coreRoomsAt >= 1000) {
+    const cores = [];
+    for (const r in ctx.intel) {
+      const i = ctx.intel[r];
+      if (i && i.invaderCore > ctx.now && i.remoteRoom) cores.push(r);
+    }
+    ctx.heap.coreRooms = cores;
+    ctx.heap.coreRoomsAt = ctx.now;
   }
+  for (const r of ctx.heap.coreRooms) out[r] = true;
   return Object.keys(out);
 }
 
 function countRh(ctx) {
   const groups = {};
-  for (const c of ctx.creeps) {
-    const m = c.memory;
-    if (m.role !== 'remoteHarvester' || !(c.spawning || c.ticksToLive > 300)) continue;
+  for (const e of ctx.byRole.remoteHarvester || []) {
+    const m = e.m;
+    if (!(e.c.spawning || e.c.ticksToLive > 300)) continue;
     const k = m.colony + '|' + m.assignment;
     groups[k] = (groups[k] || 0) + 1;
   }
@@ -120,11 +141,11 @@ function countRh(ctx) {
 
 function countRo(ctx) {
   const t = {};
-  for (const c of ctx.creeps) {
-    const m = c.memory;
+  for (const e of roles(ctx, ['stationaryHarvester', 'mineralHarvester', 'hubManager', 'reserver'])) {
+    const m = e.m;
     if (!m.colony) continue;
     const o = t[m.colony] || (t[m.colony] = { sh: 0, mh: 0, hm: 0, rs: {} });
-    if (m.role === 'stationaryHarvester' && (c.spawning || c.ticksToLive > 200)) o.sh++;
+    if (m.role === 'stationaryHarvester' && (e.c.spawning || e.c.ticksToLive > 200)) o.sh++;
     else if (m.role === 'mineralHarvester') o.mh++;
     else if (m.role === 'hubManager') o.hm++;
     else if (m.role === 'reserver' && m.destination) o.rs[m.destination] = (o.rs[m.destination] || 0) + 1;
@@ -144,11 +165,11 @@ function countRo(ctx) {
 }
 
 function countDi(ctx) {
-  for (const c of ctx.creeps) {
-    const m = c.memory;
-    if (m.role !== 'defender' || m.operation) continue;
-    const rn = c.room ? c.room.name : m.colony;
-    if (!threatened(ctx, rn) && since(ctx, 'di:' + c.name) >= 300) hit(ctx, 'di', c.name);
+  for (const e of ctx.byRole.defender || []) {
+    const m = e.m;
+    if (m.operation) continue;
+    const rn = e.c.room ? e.c.room.name : m.colony;
+    if (!threatened(ctx, rn) && since(ctx, 'di:' + e.name) >= 300) hit(ctx, 'di', e.name);
   }
 }
 
@@ -156,30 +177,32 @@ function countHi(ctx) {
   const old = ctx.heap.haul || {};
   const next = {};
   ctx.heap.haul = next;
-  for (const c of ctx.creeps) {
-    const m = c.memory;
-    if ((m.role !== 'hauler' && m.role !== 'preHauler') || c.spawning) continue;
+  for (const e of roles(ctx, ['hauler', 'preHauler'])) {
+    const c = e.c;
+    const m = e.m;
+    if (c.spawning) continue;
     const tgt = m.energyDestination || m.storageDestination;
-    const used = c.store.getUsedCapacity();
-    const prev = old[c.name];
-    next[c.name] = { tgt: tgt, used: used };
+    const res = typeof RESOURCE_ENERGY !== 'undefined' ? RESOURCE_ENERGY : 'energy';
+    const used = (c.store && c.store[res]) || 0;
+    const prev = old[e.name];
+    next[e.name] = { tgt: tgt, used: used };
     const stuck = !tgt || (!!prev && prev.tgt === tgt && prev.used === used);
-    if (stuck && since(ctx, 'hi:' + c.name) >= 50) hit(ctx, 'hi', c.name);
+    if (stuck && since(ctx, 'hi:' + e.name) >= 50) hit(ctx, 'hi', e.name);
   }
 }
 
 function countHw(ctx) {
-  for (const c of ctx.creeps) {
-    if (c.memory.role !== 'stationaryHarvester' || c.spawning) continue;
-    const col = Game.rooms[c.memory.colony];
-    if (col && col.energyCapacityAvailable >= 800 && workParts(c) < 5) hit(ctx, 'hw', c.name);
+  for (const e of ctx.byRole.stationaryHarvester || []) {
+    if (e.c.spawning) continue;
+    const col = Game.rooms[e.m.colony];
+    if (col && col.energyCapacityAvailable >= 800 && workParts(e.c) < 5) hit(ctx, 'hw', e.name);
   }
 }
 
 function countRb(ctx) {
   const busy = {};
-  for (const c of ctx.creeps) {
-    if (inList(COMBAT, c.memory.role) && c.memory.destination) busy[c.memory.destination] = true;
+  for (const e of roles(ctx, COMBAT)) {
+    if (e.m.destination) busy[e.m.destination] = true;
   }
   for (const r of remoteRooms(ctx)) {
     if (!ctx.deps.remoteBlocked(r)) continue;
@@ -205,10 +228,10 @@ function countCs(ctx) {
 }
 
 function countFr(ctx) {
-  for (const c of ctx.creeps) {
-    const m = c.memory;
-    if (!inList(ECON, m.role) || m.operation || !m.colony || !c.room) continue;
-    if (Game.map.getRoomLinearDistance(c.room.name, m.colony) > 5) hit(ctx, 'fr', c.name);
+  for (const e of roles(ctx, ECON)) {
+    const m = e.m;
+    if (m.operation || !m.colony || !e.c.pos) continue;
+    if (Game.map.getRoomLinearDistance(e.c.pos.roomName, m.colony) > 5) hit(ctx, 'fr', e.name);
   }
 }
 
@@ -229,17 +252,15 @@ function countLo(ctx) {
   }
 }
 function countSt(ctx) {
-  const movers = ['hauler', 'remoteHauler', 'drone', 'remoteBuilder', 'shuttle', 'preHauler',
-    'powerHauler', 'thoriumHauler', 'scout', 'explorer'];
   const prevPos = ctx.heap.pos || {};
   const nextPos = {};
   ctx.heap.pos = nextPos;
-  for (const c of ctx.creeps) {
-    if (!inList(movers, c.memory.role)) continue;
+  for (const e of roles(ctx, MOVERS)) {
+    const c = e.c;
     const key = c.pos.x + ',' + c.pos.y + ',' + c.pos.roomName;
-    nextPos[c.name] = key;
-    if (c.spawning || c.fatigue !== 0 || prevPos[c.name] !== key) continue;
-    if (since(ctx, 'st:' + c.name + ':' + key) >= 50) hit(ctx, 'st', c.name);
+    nextPos[e.name] = key;
+    if (c.spawning || c.fatigue !== 0 || prevPos[e.name] !== key) continue;
+    if (since(ctx, 'st:' + e.name + ':' + key) >= 50) hit(ctx, 'st', e.name);
   }
 }
 function countLb(ctx) {
@@ -286,8 +307,8 @@ function countTw(ctx) {
 function countCt(ctx) {
   const dg = global.CONTROLLER_DOWNGRADE || {};
   const upgraded = {};
-  for (const c of ctx.creeps) {
-    if (c.memory.role === 'upgrader' && c.memory.colony) upgraded[c.memory.colony] = true;
+  for (const e of ctx.byRole.upgrader || []) {
+    if (e.m.colony) upgraded[e.m.colony] = true;
   }
   for (const room of ctx.rooms) {
     const ctl = room.controller;
