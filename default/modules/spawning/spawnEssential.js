@@ -738,4 +738,4 @@ function essentialCreepQueue(room) {
     }
 }
 
-module.exports = {essentialCreepQueue, queueRoomDefenders};
+module.exports = {essentialCreepQueue, queueRoomDefenders, neighborDefenseThreat};
