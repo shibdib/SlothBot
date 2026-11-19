@@ -364,7 +364,16 @@ function collect(now, deps) {
   const ctx = newCtx(now, deps);
   for (const k of KEYS) ctx.c[k] = { n: 0, ex: [] };
   gather(ctx);
-  for (const fn of COUNTERS) fn(ctx);
+  // Per-counter CPU stays on the heap (global._invCpu) for console checks.
+  const cb = {};
+  let tc = Game.cpu.getUsed();
+  for (let i = 0; i < COUNTERS.length; i++) {
+    COUNTERS[i](ctx);
+    const tn = Game.cpu.getUsed();
+    cb[KEYS[i]] = Math.round((tn - tc) * 100) / 100;
+    tc = tn;
+  }
+  global._invCpu = cb;
   const c = {};
   for (const k of KEYS) c[k] = [ctx.c[k].n].concat(ctx.c[k].ex);
   prune(ctx);
