@@ -44,6 +44,7 @@ function creep(name, role, room, o) {
     getActiveBodyparts(t) { return this.body.filter(p => p === t).length; },
   };
   Game.creeps[name] = c;
+  Memory.creeps[name] = c.memory;
   return c;
 }
 
@@ -76,7 +77,7 @@ function resetWorld() {
       },
     },
   };
-  global.Memory = {};
+  global.Memory = {creeps: {}};
   global.INTEL = {};
   global.CREEP_QUEUES = {};
   global.ROOM_REMOTE_TARGETS = {};
