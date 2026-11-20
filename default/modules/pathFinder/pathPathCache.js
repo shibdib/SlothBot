@@ -22,6 +22,7 @@ const PATH_CACHE_MAX = 2000;
 
 let prunedTick = -1;
 let suffixWipedAt = 0;
+let sizeSampledAt = 0;
 
 function prunePathCache() {
     const cache = CACHE.PATH_CACHE;
@@ -33,6 +34,18 @@ function prunePathCache() {
     if (Game.time - suffixWipedAt >= 1500) {
         suffixWipedAt = Game.time;
         CACHE.PATH_SUFFIX = Object.create(null);
+    }
+    // Instrumentation only: approximate heap chars every 100 ticks.
+    if (Game.time - sizeSampledAt >= 100) {
+        sizeSampledAt = Game.time;
+        let entries = 0;
+        let bytes = 0;
+        for (const k in cache) {
+            const e = cache[k];
+            entries++;
+            bytes += k.length + (e && e.path ? e.path.length : 0) + 24;
+        }
+        global._pathCacheSize = {entries, bytes, tick: Game.time};
     }
     const remain = ((Game.cpu && Game.cpu.tickLimit) || 500) - Game.cpu.getUsed();
     if (remain < 40) return;
@@ -522,10 +535,110 @@ function tryFixedHaul(creep, toward) {
     return false;
 }
 
+// Two directions per character. Code 92 (backslash) is skipped so the packed
+// string never needs JSON escaping. 8 in the second slot means "no second step".
+function packDirs(dirs) {
+    if (typeof dirs !== 'string') return null;
+    let out = '';
+    for (let i = 0; i < dirs.length; i += 2) {
+        const a = dirs.charCodeAt(i) - 49;
+        if (a < 0 || a > 7) return null;
+        let b = 8;
+        if (i + 1 < dirs.length) {
+            b = dirs.charCodeAt(i + 1) - 49;
+            if (b < 0 || b > 7) return null;
+        }
+        let code = 48 + a * 9 + b;
+        if (code >= 92) code++;
+        out += String.fromCharCode(code);
+    }
+    return out;
+}
+
+function unpackDirs(packed) {
+    if (typeof packed !== 'string') return null;
+    let out = '';
+    for (let i = 0; i < packed.length; i++) {
+        let code = packed.charCodeAt(i);
+        if (code === 92 || code < 48 || code > 120) return null;
+        if (code > 92) code--;
+        const v = code - 48;
+        const a = Math.floor(v / 9);
+        const b = v % 9;
+        out += String(a + 1);
+        if (b !== 8) out += String(b + 1);
+    }
+    return out;
+}
+
+function roomOfKey(key) {
+    return String(key).split('_')[0].split(',')[2];
+}
+
+// Compact form for segment 69: {v: 2, e: {key: 'tick36,hash,uses,packedPath'}}.
+function exportPathCache(cache) {
+    const e = {};
+    if (!cache) return {v: 2, e: e};
+    for (const key in cache) {
+        if (!Object.prototype.hasOwnProperty.call(cache, key)) continue;
+        const entry = cache[key];
+        if (!entry || !entry.path) continue;
+        const packed = packDirs(entry.path);
+        if (packed === null) continue;
+        const uses = Math.min(999, entry.uses | 0);
+        e[key] = (entry.tick || 0).toString(36) + ',' + (entry.structuresHash || '') + ',' +
+            uses + ',' + packed;
+    }
+    return {v: 2, e: e};
+}
+
+// Accepts the compact form and the old plain-object form. Never throws.
+function importPathCache(parsed) {
+    const out = {};
+    if (!parsed || typeof parsed !== 'object') return out;
+    try {
+        if (parsed.v === 2 && parsed.e && typeof parsed.e === 'object') {
+            for (const key in parsed.e) {
+                const row = parsed.e[key];
+                if (typeof row !== 'string') continue;
+                const parts = row.split(',');
+                if (parts.length !== 4) continue;
+                const path = unpackDirs(parts[3]);
+                if (!path) continue;
+                out[key] = {
+                    path: path,
+                    key: key,
+                    tick: parseInt(parts[0], 36),
+                    structuresHash: parts[1],
+                    uses: parseInt(parts[2], 10) || 0,
+                    fromRoom: roomOfKey(key),
+                };
+            }
+            return out;
+        }
+        for (const key in parsed) {
+            const entry = parsed[key];
+            if (!entry || typeof entry.path !== 'string' || !entry.path) continue;
+            if (!/^[1-8]+$/.test(entry.path) || entry.key !== key) continue;
+            if (entry.fromRoom == null) entry.fromRoom = roomOfKey(key);
+            out[key] = entry;
+        }
+    } catch (e) {
+        return {};
+    }
+    return out;
+}
+
 module.exports = {
     serializePath,
+    PATH_CACHE_MAX,
+    packDirs,
+    unpackDirs,
+    exportPathCache,
+    importPathCache,
     cachePath,
     getPath,
+    prunePathCache,
     PATH_CACHE_TTL,
     tryFixedHaul,
     haulFollowRow,

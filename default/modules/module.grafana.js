@@ -117,6 +117,9 @@ function pathingOut(win) {
         suffixHits: avg(p.suffixHits),
         towerMatrix: avg(p.towerMatrix),
         breachMatrix: avg(p.breachMatrix),
+        cacheEntries: p.cacheEntries || 0,
+        cacheBytes: p.cacheBytes || 0,
+        segBytes: p.segBytes || 0,
     };
 }
 
@@ -342,6 +345,10 @@ function sample() {
         p.hauledPathHits += snap.hauledPathHits || 0;
         p.hauledPathInvalidations += snap.hauledPathInvalidations || 0;
         p.suffixHits = (p.suffixHits || 0) + (snap.suffixHits || 0);
+        // Gauges, not per-tick counts: keep the latest value.
+        if (snap.cacheEntries) p.cacheEntries = snap.cacheEntries;
+        if (snap.cacheBytes) p.cacheBytes = snap.cacheBytes;
+        if (snap.segBytes) p.segBytes = snap.segBytes;
         p.towerMatrix += snap.towerMatrix || 0;
         p.breachMatrix += snap.breachMatrix || 0;
     } catch (e) { /* boot */
