@@ -97,6 +97,7 @@ let hotNotes = null;
 function resetHookStats() {
     if (hookTick === Game.time) return;
     hookTick = Game.time;
+    moveDepth = 0; // A CPU timeout inside shibMove skips the finally block and leaves moveDepth stuck > 0, which silently disabled the creeps:move label.
     pfSearches = 0;
     pfOps = 0;
     pfIncomplete = 0;
@@ -250,8 +251,9 @@ if (typeof global !== 'undefined') global.pfSearch = pfSearch;
 // outermost shibMove is billed.
 function timeMove(fn) {
     return function (...args) {
-        if (moveDepth > 0) return fn.apply(this, args);
+        // Reset first: a stuck moveDepth from a timed-out tick must not skip the new-tick reset.
         resetHookStats();
+        if (moveDepth > 0) return fn.apply(this, args);
         moveDepth++;
         const t0 = Game.cpu.getUsed();
         try {
