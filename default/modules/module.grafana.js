@@ -1405,6 +1405,37 @@ function foldDenial(targets) {
     return {n: n, rooms: rooms};
 }
 
+const POWER_ATTACKER_DPS = 750;
+
+/**
+ * Active power ops whose bank will outlive its decay timer at the assigned
+ * unboosted attacker count. Best-effort gauge: any failure reports 0.
+ */
+function countPowerAtRisk() {
+    try {
+        let n = 0;
+        const cache = Memory.auxiliaryTargets || {};
+        for (const k in cache) {
+            const op = cache[k];
+            if (!op || op.type !== 'power' || op.complete) continue;
+            const intel = typeof INTEL !== 'undefined' ? INTEL[k] : null;
+            if (!intel || !(intel.power > Game.time)) continue;
+            let hits = intel.powerHits != null ? intel.powerHits : 2000000;
+            const room = Game.rooms[k];
+            if (room) {
+                const bank = room.find(FIND_STRUCTURES, {filter: s => s.structureType === STRUCTURE_POWER_BANK})[0];
+                if (!bank) continue;
+                hits = bank.hits;
+            }
+            const dps = Math.max(1, op.attackers || 1) * POWER_ATTACKER_DPS;
+            if (hits / dps > intel.power - Game.time) n++;
+        }
+        return n;
+    } catch (e) {
+        return 0;
+    }
+}
+
 function collectCombat(assigned) {
     const byType = Object.create(null);
     const targets = Object.create(null);
@@ -1421,6 +1452,7 @@ function collectCombat(assigned) {
         campaignPhase: camp && camp.phase ? (PHASE_CODE[camp.phase] || 0) : 0,
         campaignRooms: camp && camp.rooms && camp.rooms.length ? camp.rooms.length : 0,
         strongholdOps: byType.stronghold || 0,
+        powerAtRisk: countPowerAtRisk(),
         strongholdBlocked: (function () {
             try {
                 return require('hcTargets').strongholdBlockedCount();

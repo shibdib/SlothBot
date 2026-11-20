@@ -24,30 +24,68 @@ function attackers(extra) {
     return plan.planPowerAttackers(Object.assign({}, LIFE, extra));
 }
 
-test('one unboosted attacker finishes a full bank six rooms out', () => {
-    // travel (6+1)*50 = 350; mine ceil(2e6/750) = 2667; total 3267.
-    assert.equal(attackers({hits: 2000000, ticksLeft: 4500, linear: 6}), 1);
+test('a full bank six rooms out needs two unboosted attackers (relay waves do not overlap)', () => {
+    // travel (6+1)*50 = 350; onSite 1500-250-350 = 900.
+    // n=1: mine 2667, lives 3, calendar 3*600+2667 = 4467, x1.2 = 5361 > 4500.
+    // n=2: mine 1334, lives 2, calendar 2*600+1334 = 2534, x1.2 = 3041 <= 4500.
+    assert.equal(attackers({hits: 2000000, ticksLeft: 4500, linear: 6}), 2);
 });
 
 test('a tight far bank steps up to two, then three, then refuses', () => {
-    assert.equal(attackers({hits: 2000000, ticksLeft: 3200, linear: 12}), 2);
-    assert.equal(attackers({hits: 2000000, ticksLeft: 2000, linear: 12}), 3);
-    assert.equal(attackers({hits: 2000000, ticksLeft: 1600, linear: 12}), null);
+    // linear 12: travel 650, onSite 600, spawn+travel 900.
+    // n=1: mine 2667, lives 5, calendar 7167, x1.2 = 8601.
+    // n=2: mine 1334, lives 3, calendar 4034, x1.2 = 4841.
+    // n=3: mine 889, lives 2, calendar 2689, x1.2 = 3227.
+    assert.equal(attackers({hits: 2000000, ticksLeft: 5000, linear: 12}), 2);
+    assert.equal(attackers({hits: 2000000, ticksLeft: 3500, linear: 12}), 3);
+    assert.equal(attackers({hits: 2000000, ticksLeft: 3000, linear: 12}), null);
 });
 
-test('boosted DPS does not hire the extra attackers', () => {
+test('boosted DPS fits one attacker where unboosted cannot fit a squad', () => {
+    // dps 3000: mine 667, lives 2, calendar 2*900+667 = 2467, x1.2 = 2961.
     assert.equal(attackers({
-        hits: 2000000, ticksLeft: 2500, linear: 12, dpsEach: 3000,
+        hits: 2000000, ticksLeft: 3000, linear: 12, dpsEach: 3000,
     }), 1);
+    assert.equal(attackers({hits: 2000000, ticksLeft: 3000, linear: 12}), null);
 });
 
 test('open tiles cap the squad even when more bodies would finish', () => {
     assert.equal(attackers({
-        hits: 2000000, ticksLeft: 2500, linear: 12, space: 1,
+        hits: 2000000, ticksLeft: 5000, linear: 12, space: 1,
     }), null);
     assert.equal(attackers({
-        hits: 2000000, ticksLeft: 3200, linear: 12, space: 2,
+        hits: 2000000, ticksLeft: 5000, linear: 12, space: 2,
     }), 2);
+});
+
+test('E32S20: three relay lives of one attacker miss the decay, so hire two', () => {
+    // linear 3: travel 200, onSite 1050. n=1: mine 2667, lives 3,
+    // calendar 3*450+2667 = 4017, x1.2 = 4821 > 4371.
+    // n=2: mine 1334, lives 2, calendar 2*450+1334 = 2234, x1.2 = 2681.
+    const opts = Object.assign({}, LIFE, {hits: 2000000, linear: 3, ticksLeft: 4371, dpsEach: 750});
+    assert.equal(plan.powerCalendarTicks(opts, 1), 4821);
+    assert.equal(plan.powerCalendarTicks(opts, 2), 2681);
+    assert.equal(plan.planPowerAttackers(opts), 2);
+});
+
+test('calendar is Infinity when a body would arrive under minOnSite or inputs are invalid', () => {
+    // linear 17: travel 900, onSite 350 < 400.
+    const far = Object.assign({}, LIFE, {hits: 500000, linear: 17});
+    assert.equal(plan.powerCalendarTicks(far, 1), Infinity);
+    const near = Object.assign({}, LIFE, {hits: 2000000, linear: 3});
+    assert.equal(plan.powerCalendarTicks(Object.assign({}, near, {hits: 0}), 1), Infinity);
+    assert.equal(plan.powerCalendarTicks(Object.assign({}, near, {dpsEach: 0}), 1), Infinity);
+    assert.equal(plan.powerCalendarTicks(near, 0), Infinity);
+});
+
+test('margin 1 reproduces the unpadded calendar', () => {
+    const opts = Object.assign({}, LIFE, {hits: 2000000, linear: 3, margin: 1});
+    assert.equal(plan.powerCalendarTicks(opts, 1), 4017);
+    assert.equal(plan.powerCalendarTicks(opts, 2), 2234);
+    assert.equal(plan.POWER_PLAN_MARGIN, 1.2);
+    // Unpadded, one attacker just fits 4017 ticks; padded it does not.
+    assert.equal(plan.planPowerAttackers(Object.assign({}, opts, {ticksLeft: 4017})), 1);
+    assert.equal(plan.planPowerAttackers(Object.assign({}, opts, {ticksLeft: 4017, margin: undefined})), 2);
 });
 
 test('a body that arrives with under 400 ticks is not a squad', () => {
@@ -136,4 +174,46 @@ test('parking picks an interior rampart off the wall line and out of hostile ran
         {id: 'quiet', x: 22, y: 22, hits: 1000000, wallLine: true},
     ], [{x: 31, y: 31}]);
     assert.equal(underFire.id, 'quiet');
+});
+
+function grid(openList) {
+    const open = new Set(openList);
+    return (x, y) => open.has(`${x},${y}`);
+}
+
+function allOpen() {
+    return () => true;
+}
+
+test('one open tile around the bank is one seat, and it needs the relay calendar', () => {
+    const isWalkable = grid(['25,24', '24,23', '25,23', '26,23']);
+    assert.equal(plan.powerSeatCapacity(25, 25, isWalkable, 3, 2), 1);
+    // n=1 needs 4821 ticks (see the E32S20 test); 4500 is too few, 5000 fits.
+    assert.equal(plan.planPowerAttackers(Object.assign({}, LIFE, {
+        space: 1, hits: 2000000, linear: 3, ticksLeft: 4500,
+    })), null);
+    assert.equal(plan.planPowerAttackers(Object.assign({}, LIFE, {
+        space: 1, hits: 2000000, linear: 3, ticksLeft: 5000,
+    })), 1);
+});
+
+test('a seat with only one free neighbour cannot take two healers', () => {
+    const isWalkable = grid(['25,24', '25,23']);
+    assert.equal(plan.powerSeatCapacity(25, 25, isWalkable, 3, 2), 0);
+});
+
+test('two seats cap a bank at two attackers, so a 3-attacker calendar is refused', () => {
+    const open = ['24,24', '26,24'];
+    for (let x = 22; x <= 28; x++) open.push(`${x},23`);
+    const isWalkable = grid(open);
+    assert.equal(plan.powerSeatCapacity(25, 25, isWalkable, 3, 2), 2);
+    assert.equal(plan.planPowerAttackers(Object.assign({}, LIFE, {
+        space: 2, hits: 2000000, linear: 12, ticksLeft: 3500,
+    })), null);
+});
+
+test('an open bank seats three attackers, and eight with the full ring', () => {
+    assert.equal(plan.powerSeatCapacity(25, 25, allOpen(), 3, 2), 3);
+    // Eight seats, each with two healers on the outer ring (perfect matching).
+    assert.equal(plan.powerSeatCapacity(25, 25, allOpen(), 8, 2), 8);
 });

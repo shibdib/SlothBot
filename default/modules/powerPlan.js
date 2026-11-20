@@ -10,12 +10,37 @@
 const POWER_FRESH_RANGE = 8;
 const POWER_FAR_MIN_AMOUNT = 2000;
 
+// Calendar padding for what the arithmetic ignores: healers that spawn after
+// the attacker, pathing detours, and contested bank seats.
+const POWER_PLAN_MARGIN = 1.2;
+
 // Deposit near full (Overmind keeps the creep on station until ~90%).
 // Half a carry is the working stock for OPERATE_SPAWN / OPERATE_POWER.
 const OPS_DEPOSIT_RATIO = 0.9;
 const OPS_KEEP_RATIO = 0.5;
 // One room's spawn + power + lab refreshes for thousands of ticks.
 const OPS_ROOM_RESERVE = 2000;
+
+/**
+ * Calendar ticks (padded by the margin) for n attackers to finish the bank.
+ * Replacement waves do NOT overlap: a new attacker + healers only spawn after
+ * the previous wave dies, then walk out, so every relay life pays spawn and
+ * travel again. Infinity when inputs are invalid or a body would arrive with
+ * under minOnSite ticks of life.
+ */
+function powerCalendarTicks(opts, n) {
+    const hits = opts.hits != null ? opts.hits : opts.maxHits;
+    const dpsEach = opts.dpsEach;
+    if (!(hits > 0) || !(dpsEach > 0) || !(n >= 1)) return Infinity;
+    const travel = (opts.linear + opts.exitHop) * opts.travelPerRoom;
+    const onSite = opts.creepLife - opts.spawnTicks - travel;
+    if (!(onSite > 0) || onSite < (opts.minOnSite || 0)) return Infinity;
+    const mineTicks = Math.ceil(hits / (n * dpsEach));
+    const lives = Math.ceil(mineTicks / onSite);
+    const calendar = lives * (opts.spawnTicks + travel) + mineTicks;
+    const margin = opts.margin != null ? opts.margin : POWER_PLAN_MARGIN;
+    return Math.ceil(calendar * margin);
+}
 
 function planPowerAttackers(opts) {
     const hits = opts.hits != null ? opts.hits : opts.maxHits;
@@ -29,10 +54,9 @@ function planPowerAttackers(opts) {
     // A body that arrives with almost no life left cannot hold the seat.
     if (onSite < opts.minOnSite) return null;
     for (let n = 1; n <= cap; n++) {
-        // Replacements overlap, so calendar melee is hits / (n * dps),
-        // not one life of damage.
-        const mineTicks = Math.ceil(hits / (n * dpsEach));
-        if (opts.spawnTicks + travel + mineTicks <= ticksLeft) return n;
+        // Replacements do not overlap: each relay wave pays spawn + travel
+        // again (see powerCalendarTicks).
+        if (powerCalendarTicks(opts, n) <= ticksLeft) return n;
     }
     return null;
 }
@@ -181,15 +205,121 @@ function pickOperatorRampart(tiles, hostiles) {
     return safe || best;
 }
 
+// Ring of 8 tiles around a bank, as [dx, dy].
+const SEAT_RING = [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1]];
+
+function seatKey(x, y) {
+    return x + ',' + y;
+}
+
+/** Every size-k combination of list (list is at most 8 long). */
+function seatCombos(list, k) {
+    const out = [];
+    const pick = [];
+    const walk = (start) => {
+        if (pick.length === k) {
+            out.push(pick.slice());
+            return;
+        }
+        for (let i = start; i <= list.length - (k - pick.length); i++) {
+            pick.push(list[i]);
+            walk(i + 1);
+            pick.pop();
+        }
+    };
+    walk(0);
+    return out;
+}
+
+/** Augmenting path: give slot a healer tile, re-homing earlier slots if needed. */
+function augmentSlot(slot, slotSeat, adj, owner, seen) {
+    const list = adj[slotSeat[slot]];
+    for (let i = 0; i < list.length; i++) {
+        const h = list[i];
+        if (seen[h]) continue;
+        seen[h] = true;
+        if (owner[h] === -1 || augmentSlot(owner[h], slotSeat, adj, owner, seen)) {
+            owner[h] = slot;
+            return true;
+        }
+    }
+    return false;
+}
+
+/** True when every attacker in group can get perSeat private healer tiles. */
+function seatGroupFits(group, bankX, bankY, walk, perSeat) {
+    const inGroup = new Set(group.map((s) => seatKey(s.x, s.y)));
+    const healerAt = new Map();
+    const healers = [];
+    for (const s of group) {
+        for (let dx = -1; dx <= 1; dx++) {
+            for (let dy = -1; dy <= 1; dy++) {
+                const x = s.x + dx;
+                const y = s.y + dy;
+                const k = seatKey(x, y);
+                if ((x === bankX && y === bankY) || inGroup.has(k) || healerAt.has(k)) continue;
+                if (!walk(x, y)) continue;
+                healerAt.set(k, healers.length);
+                healers.push({x, y});
+            }
+        }
+    }
+    const adj = group.map((s) => {
+        const list = [];
+        for (let h = 0; h < healers.length; h++) {
+            if (Math.max(Math.abs(healers[h].x - s.x), Math.abs(healers[h].y - s.y)) <= 1) list.push(h);
+        }
+        return list;
+    });
+    const slotSeat = [];
+    for (let a = 0; a < group.length; a++) {
+        for (let j = 0; j < perSeat; j++) slotSeat.push(a);
+    }
+    const owner = new Array(healers.length).fill(-1);
+    for (let slot = 0; slot < slotSeat.length; slot++) {
+        const seen = new Array(healers.length).fill(false);
+        if (!augmentSlot(slot, slotSeat, adj, owner, seen)) return false;
+    }
+    return true;
+}
+
+/**
+ * How many attackers can physically stand next to a bank, each with its own
+ * healers. isWalkable(x, y) is supplied by the caller (walls and blocking
+ * structures excluded). Tiles outside 1..48 are never walkable.
+ * Returns the largest k <= maxAttackers that fits, or 0.
+ */
+function powerSeatCapacity(bankX, bankY, isWalkable, maxAttackers, healersPer) {
+    const perSeat = healersPer > 0 ? healersPer : 2;
+    const walk = (x, y) => x >= 1 && x <= 48 && y >= 1 && y <= 48 && !!isWalkable(x, y);
+    const seats = [];
+    for (let i = 0; i < SEAT_RING.length; i++) {
+        const x = bankX + SEAT_RING[i][0];
+        const y = bankY + SEAT_RING[i][1];
+        if (walk(x, y)) seats.push({x, y});
+    }
+    const top = Math.min(maxAttackers || 0, seats.length);
+    for (let k = top; k >= 1; k--) {
+        const groups = seatCombos(seats, k);
+        for (let g = 0; g < groups.length; g++) {
+            if (seatGroupFits(groups[g], bankX, bankY, walk, perSeat)) return k;
+        }
+    }
+    return 0;
+}
+
 module.exports = {
     POWER_FRESH_RANGE,
     POWER_FAR_MIN_AMOUNT,
+    POWER_PLAN_MARGIN,
     OPS_DEPOSIT_RATIO,
     OPS_KEEP_RATIO,
     OPS_ROOM_RESERVE,
     OPS_THREAT_RESERVE,
     SHELTER_HIT_RATIO,
     planPowerAttackers,
+    powerCalendarTicks,
+    powerSeatCapacity,
     farBankTooSmall,
     haulersDue,
     shouldDepositOps,

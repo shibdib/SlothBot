@@ -16,7 +16,7 @@ const {
     POWER_STOCK_TARGET,
     POWER_STOCK_RESUME,
 } = require('spawnFlow');
-const {planPowerAttackers, farBankTooSmall, POWER_FRESH_RANGE, POWER_FAR_MIN_AMOUNT} = require('powerPlan');
+const {planPowerAttackers, powerCalendarTicks, powerSeatCapacity, farBankTooSmall, POWER_FRESH_RANGE, POWER_FAR_MIN_AMOUNT} = require('powerPlan');
 const {planTeams, stockLimit, cooldownLine, sectorKey, commodityPause, commodityLossView} = require('module.depositEconomics');
 
 const POWER_MAX_RANGE = 12;
@@ -46,6 +46,48 @@ let powerBoostCache = {tick: -1, mult: 1};
 const POWER_EXIT_HOP = 1;
 const POWER_SKIP_LOG_INTERVAL = 100;
 let lastPowerSkipLog = 0;
+const POWER_SEAT_TTL = 1500;
+const powerSeatCache = {};
+const loggedBankSkips = {};
+
+/**
+ * Open attacker seats around a bank (powerSeatCapacity). Terrain-only results
+ * never expire; results from a visible room are re-read after POWER_SEAT_TTL.
+ */
+function powerSeatsFor(rName, r) {
+    const fallback = Math.min(POWER_MAX_ATTACKERS, Math.max(1, r.powerSpace || 1));
+    if (r.powerX == null || r.powerY == null) return fallback;
+    const key = `${rName}:${r.powerX}:${r.powerY}`;
+    const hit = powerSeatCache[key];
+    if (hit && (!hit.visible || Game.time - hit.tick <= POWER_SEAT_TTL)) return hit.seats;
+    const room = Game.rooms[rName];
+    const terrain = Game.map.getRoomTerrain(rName);
+    const blocked = Object.create(null);
+    if (room) {
+        const structures = room.find(FIND_STRUCTURES);
+        for (let i = 0; i < structures.length; i++) {
+            const s = structures[i];
+            const type = s.structureType;
+            const obstacle = typeof OBSTACLE_OBJECT_TYPES !== 'undefined' && OBSTACLE_OBJECT_TYPES.includes(type);
+            if (obstacle || type === STRUCTURE_POWER_BANK || type === STRUCTURE_WALL) {
+                blocked[`${s.pos.x},${s.pos.y}`] = true;
+            }
+        }
+    }
+    const isWalkable = (x, y) => terrain.get(x, y) !== TERRAIN_MASK_WALL && !blocked[`${x},${y}`];
+    const seats = powerSeatCapacity(r.powerX, r.powerY, isWalkable, POWER_MAX_ATTACKERS, POWER_HEALERS_PER_ATTACKER);
+    powerSeatCache[key] = {seats, tick: Game.time, visible: !!room};
+    return seats;
+}
+
+/** Log a bank that has no launchable squad or seat, once per bank per ttl. */
+function logBankSkipOnce(rName, r, reason) {
+    if (reason.indexOf('no squad fits') !== 0 && reason.indexOf('no seat') !== 0) return;
+    const key = `${rName}:${r.power}`;
+    if (loggedBankSkips[key]) return;
+    loggedBankSkips[key] = 1;
+    log.a(`Power bank ${roomLink(rName)} skipped — ${reason}`, 'HIGH COMMAND: ');
+}
 
 const REBUILD_ABANDON_TICKS = 200;
 const REBUILD_ABANDON_MAX_RCL = 3;
@@ -191,30 +233,36 @@ function powerTravelTicks(linear) {
     return (linear + POWER_EXIT_HOP) * POWER_TRAVEL_PER_ROOM;
 }
 
-function powerAttackersFor(r, linear) {
+/**
+ * Shared planner inputs. DPS is UNBOOSTED on purpose: boosts are optional and
+ * not applied live, and relay waves do not overlap (see powerCalendarTicks).
+ */
+function powerPlanOpts(rName, r, linear) {
     const hits = r.powerHits != null ? r.powerHits : POWER_BANK_MAX_HITS;
-    return planPowerAttackers({
+    return {
         hits,
         ticksLeft: (r.power || 0) - Game.time,
         linear: linear || 0,
-        dpsEach: powerAttackDps(),
-        space: r.powerSpace,
+        dpsEach: POWER_ATTACK_PARTS * POWER_ATTACK_POWER,
+        space: powerSeatsFor(rName, r),
         creepLife: typeof CREEP_LIFE_TIME !== 'undefined' ? CREEP_LIFE_TIME : 1500,
         spawnTicks: POWER_TEAM_SPAWN,
         travelPerRoom: POWER_TRAVEL_PER_ROOM,
         exitHop: POWER_EXIT_HOP,
         minOnSite: 400,
         maxAttackers: POWER_MAX_ATTACKERS,
-    });
+    };
 }
 
-function powerTimeNeeded(r, linear) {
-    const attackers = powerAttackersFor(r, linear);
+function powerAttackersFor(rName, r, linear) {
+    return planPowerAttackers(powerPlanOpts(rName, r, linear));
+}
+
+function powerTimeNeeded(rName, r, linear) {
+    const attackers = powerAttackersFor(rName, r, linear);
     if (!attackers) return Infinity;
-    const hits = r.powerHits != null ? r.powerHits : POWER_BANK_MAX_HITS;
-    // Expire-replace overlaps the next wave, so calendar melee is hits/dps,
-    // not one life. powerAttackersFor already picked the smallest n that fits.
-    return POWER_TEAM_SPAWN + powerTravelTicks(linear) + Math.ceil(hits / (attackers * powerAttackDps()));
+    // powerAttackersFor already picked the smallest n that fits the calendar.
+    return powerCalendarTicks(powerPlanOpts(rName, r, linear), attackers);
 }
 
 function isUncontestedPowerBank(r) {
@@ -264,22 +312,25 @@ function powerBankSkipReason(rName, r, cache) {
     if (farBankTooSmall(r.powerAmount, origin.linear)) {
         return `amount ${r.powerAmount} < ${POWER_FAR_MIN_AMOUNT} past ${POWER_FRESH_RANGE} rooms`;
     }
+    const seats = powerSeatsFor(rName, r);
+    if (seats < 1) return `no seat with ${POWER_HEALERS_PER_ATTACKER} healer tiles`;
     const left = r.power - Game.time;
-    const attackers = powerAttackersFor(r, origin.linear);
+    const attackers = powerAttackersFor(rName, r, origin.linear);
     if (!attackers) {
-        return `no squad fits ttl ${left} (${origin.linear} rooms, ${r.powerSpace || 1} tiles, x${powerBoostMultiplier()})`;
+        const calendar = powerCalendarTicks(powerPlanOpts(rName, r, origin.linear), seats);
+        return `no squad fits ttl ${left}: ${seats} seats need ${calendar}t (${origin.linear} rooms)`;
     }
-    const need = powerTimeNeeded(r, origin.linear);
+    const need = powerTimeNeeded(rName, r, origin.linear);
     if (left < need) {
         return `ttl ${left} < ${need} (${origin.linear} rooms, ${attackers} atk x${powerBoostMultiplier()}, ${r.powerAmount || '?'} power)`;
     }
     return null;
 }
 
-function planPowerTeam(r, linear) {
+function planPowerTeam(rName, r, linear) {
     // Fewest 25-ATTACK bodies that finish before decay at the stocked boost.
-    // Two healers spawn per attacker. Open tiles still cap the squad at 3.
-    const attackers = powerAttackersFor(r, linear);
+    // Two healers spawn per attacker. Open seats still cap the squad at 3.
+    const attackers = powerAttackersFor(rName, r, linear);
     if (!attackers) return null;
     const haulers = Math.max(1, Math.ceil((r.powerAmount || POWER_MIN_AMOUNT) / POWER_HAULER_CARRY));
     return {attackers, haulers};
@@ -432,6 +483,7 @@ function auxiliaryOperations() {
         forEachPowerRoom((rName, r) => {
             const skip = powerBankSkipReason(rName, r, cache);
             if (skip) {
+                logBankSkipOnce(rName, r, skip);
                 const amount = (r && r.powerAmount) || 0;
                 if (amount >= skipAmount) {
                     skipAmount = amount;
@@ -446,24 +498,27 @@ function auxiliaryOperations() {
         const take = Math.min(slots, candidates.length);
         for (let i = 0; i < take; i++) {
             const {r, rName, linear} = candidates[i];
-            const team = planPowerTeam(r, linear);
+            const team = planPowerTeam(rName, r, linear);
             if (!team) continue;
+            const planTicks = powerTimeNeeded(rName, r, linear);
+            const seats = powerSeatsFor(rName, r);
             const previous = cache[rName];
             cache[rName] = {
                 tick: Game.time,
                 type: 'power',
                 level: 1,
                 priority: PRIORITIES.urgent,
-                // Open tiles. Healers step off a bank seat when this is > 1.
-                space: Math.max(1, r.powerSpace || 1),
+                // Open attacker seats. Healers step off a bank seat when this is > 1.
+                space: seats,
                 attackers: team.attackers,
                 powerAmount: r.powerAmount,
+                planTicks: planTicks,
                 haulers: team.haulers,
                 optionalBoosts: [ATTACK, HEAL],
             };
             const replaced = previous && previous.type && previous.type !== 'power'
                 ? ` (replaced ${previous.type})` : '';
-            log.a(`Power mining planned for ${roomLink(rName)} (${r.powerAmount} power, ${team.attackers} attackers / ${team.attackers * 2} healers / ${team.haulers} haulers)${replaced}`, 'HIGH COMMAND: ');
+            log.a(`Power mining planned for ${roomLink(rName)} (${r.powerAmount} power, ${team.attackers} attackers / ${team.attackers * 2} healers / ${team.haulers} haulers, seats ${seats}) plan ${planTicks}t of ${r.power - Game.time}t${replaced}`, 'HIGH COMMAND: ');
         }
         if (!take) {
             const n = idx.power && (idx.power.size != null ? idx.power.size : 0);
