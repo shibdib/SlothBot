@@ -1751,7 +1751,7 @@ function areExitsReachable(room) {
         }
         let pathsFound = false;
         for (let i = 0; i < samples.length; i++) {
-            const path = PathFinder.search(origin, {pos: samples[i], range: 0}, {
+            const path = pfSearch(origin, {pos: samples[i], range: 0}, {
                 maxOps: 2000,
                 maxRooms: 1,
                 plainCost: 1,

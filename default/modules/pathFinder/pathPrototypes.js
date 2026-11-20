@@ -56,6 +56,10 @@ RoomPosition.prototype.shibMove = function (destination, options = {}) {
     return shibMove(this, destination, options, true);
 };
 
+const {timeMove} = require('module.cpuWatch');
+Creep.prototype.shibMove = timeMove(Creep.prototype.shibMove);
+PowerCreep.prototype.shibMove = timeMove(PowerCreep.prototype.shibMove);
+
 
 Room.prototype.routeDistance = function (destination, options = {}) {
     const dest = destination && destination.name ? destination.name : destination;

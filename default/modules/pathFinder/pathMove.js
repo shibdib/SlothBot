@@ -411,8 +411,6 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
     }
 
     if (pathOnly) {
-        const cached = getPath(creep, origin, target, undefined);
-        if (cached) return cached;
         let allowedRooms = options.route;
         // Scoring / remote distance must not pay Game.map.findRoute on every call.
         // Callers that need a route should pass options.route (mining route) or omit noLiveRoute.
@@ -432,7 +430,7 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
         allowedRooms = filterAvoidedRooms(allowedRooms, options, [origin.roomName, target.roomName]);
         const pathOnlyGoals = {pos: target, range: options.range || 1};
         const pathOnlySearch = (rooms, maxOps, maxRooms) => {
-            const result = PathFinder.search(origin, pathOnlyGoals, {
+            const result = pfSearch(origin, pathOnlyGoals, {
                 maxOps,
                 maxRooms,
                 heuristicWeight: searchHeuristic(creep, origin, target, options),
@@ -938,7 +936,7 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
         ? options.hopGoals
         : {pos: target, range: options.range};
     const runSearch = (rooms, maxOps, maxRooms) => {
-        const result = PathFinder.search(origin, goals, {
+        const result = pfSearch(origin, goals, {
             maxOps,
             maxRooms,
             heuristicWeight: searchHeuristic(creep, origin, target, options),

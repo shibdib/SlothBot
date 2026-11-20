@@ -114,6 +114,7 @@ function pathingOut(win) {
         arrived: avg(p.arrived),
         hauledPathHits: avg(p.hauledPathHits),
         hauledPathInvalidations: avg(p.hauledPathInvalidations),
+        suffixHits: avg(p.suffixHits),
         towerMatrix: avg(p.towerMatrix),
         breachMatrix: avg(p.breachMatrix),
     };
@@ -177,7 +178,7 @@ function emptyPathing() {
         n: 0, searchCpu: 0, searches: 0, ops: 0, incomplete: 0, skipped: 0,
         cacheHits: 0, cacheMisses: 0, routeHits: 0, routeFinds: 0,
         stuckRepaths: 0, matrixClones: 0, arrived: 0,
-        hauledPathHits: 0, hauledPathInvalidations: 0,
+        hauledPathHits: 0, hauledPathInvalidations: 0, suffixHits: 0,
         towerMatrix: 0, breachMatrix: 0,
     };
 }
@@ -241,6 +242,13 @@ function sample() {
         addPhase(win, 'pinActive', tail.pin);
         addPhase(win, 'endTick', tail.endTick);
         addPhase(win, 'finishMem', tail.finish);
+    }
+    try {
+        const mv = require('module.cpuWatch').moveSnapshot();
+        addPhase(win, 'creeps:move', mv.cpu);
+        const ps = require('module.cpuWatch').pathingSnapshot();
+        addPhase(win, 'creeps:pfSearch', ps.cpu);
+    } catch (e) { /* boot */
     }
 
     let colonyAttributed = 0;
@@ -333,6 +341,7 @@ function sample() {
         p.arrived += snap.arrived || 0;
         p.hauledPathHits += snap.hauledPathHits || 0;
         p.hauledPathInvalidations += snap.hauledPathInvalidations || 0;
+        p.suffixHits = (p.suffixHits || 0) + (snap.suffixHits || 0);
         p.towerMatrix += snap.towerMatrix || 0;
         p.breachMatrix += snap.breachMatrix || 0;
     } catch (e) { /* boot */
