@@ -185,7 +185,7 @@ function findBestCleaningPath(creep, target, range = 0) {
         costMatrix.set(structure.pos.x, structure.pos.y, cost);
     }
 
-    const path = PathFinder.search(creep.pos, goals, {
+    const path = pfSearch(creep.pos, goals, {
         roomCallback: function (roomName) {
             return roomName === room.name ? costMatrix : false;
         },
