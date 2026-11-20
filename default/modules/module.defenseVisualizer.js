@@ -305,7 +305,7 @@ class RoomDefenseViz {
 
     computePath(from, to) {
         const room = this.room;
-        const result = PathFinder.search(
+        const result = pfSearch(
             new RoomPosition(from.x, from.y, room.name),
             {pos: new RoomPosition(to.x, to.y, room.name), range: 1},
             {
