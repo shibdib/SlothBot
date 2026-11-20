@@ -5,7 +5,7 @@ const {getMilitaryCreeps, isSectorCrushRoom, crushSkipsCooldown, isCampaignUser}
 const {notifySiegeEnd} = require('module.notifications');
 const {SIEGE_REQUIRED_BOOSTS, SIEGE_OPTIONAL_BOOSTS} = require('bodySiegeBoosts');
 const {canLaunchNewRoomDenial, tryOpenSectorCrush} = require('hcMilitaryOps');
-const {promoteToRoomDenial} = require('hcTargets');
+const {promoteToRoomDenial, strongholdAttacksEnabled} = require('hcTargets');
 const {markAsPending} = require('hcSustainability');
 const {tryQueueClaimMission} = require('module.expansion');
 
@@ -212,6 +212,11 @@ function handleScoutOperation(room) {
     const ownedHostile = owner && !FRIENDLIES.includes(owner);
 
     if (intel.sk && towers.length) {
+        if (!strongholdAttacksEnabled()) {
+            delete Memory.targetRooms[room.name];
+            log.a(`Scout of ${roomLink(room.name)} found a stronghold; not converting: stronghold attacks disabled until dojo-tested.`, 'HIGH COMMAND: ');
+            return;
+        }
         op.type = 'stronghold';
         op.boosts = SIEGE_REQUIRED_BOOSTS.slice();
         op.optionalBoosts = SIEGE_OPTIONAL_BOOSTS.slice();
