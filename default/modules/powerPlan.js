@@ -308,6 +308,26 @@ function powerSeatCapacity(bankX, bankY, isWalkable, maxAttackers, healersPer) {
     return 0;
 }
 
+/**
+ * A bank that decayed (or was looted by others) leaves no power, so the op
+ * must end instead of sending haulers.
+ */
+function powerBankGoneOutcome(hasLoot) {
+    return hasLoot ? 'complete' : 'end';
+}
+
+function powerOpAlive(op) {
+    return !!op && typeof op === 'object' && op.type === 'power';
+}
+
+/**
+ * Planning stays unboosted unless boosts are actually reserved for the squad;
+ * empire-wide stock does not count.
+ */
+function powerPlanBoostMult(reservedMult) {
+    return typeof reservedMult === 'number' && reservedMult > 1 ? reservedMult : 1;
+}
+
 module.exports = {
     POWER_FRESH_RANGE,
     POWER_FAR_MIN_AMOUNT,
@@ -330,4 +350,7 @@ module.exports = {
     operatorHoldsRampart,
     opsWithdrawAmount,
     pickOperatorRampart,
+    powerBankGoneOutcome,
+    powerOpAlive,
+    powerPlanBoostMult,
 };
