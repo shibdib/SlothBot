@@ -17,7 +17,7 @@ const {
     isSectorCrushOp,
     isCampaignTarget,
 } = require('hcUtils');
-const {stampOperationCooldown} = require('hcTargets');
+const {stampOperationCooldown, strongholdAttacksEnabled} = require('hcTargets');
 const {notifySiegeEnd} = require('module.notifications');
 const {tryOffensiveNuke, offensiveNukePossible, beginNukeFollowUp, hasPendingNuke} = require('hcNukes');
 const offensiveGate = require('offensiveGate');
@@ -44,6 +44,16 @@ function dropSiegeQueue(key) {
 }
 
 function manageMilitary() {
+    if (!strongholdAttacksEnabled() && Memory.auxiliaryTargets) {
+        for (const k in Memory.auxiliaryTargets) {
+            const a = Memory.auxiliaryTargets[k];
+            if (a && a.type === 'stronghold') {
+                log.a(`Canceling aux stronghold in ${roomLink(k)} — stronghold attacks disabled until dojo-tested.`, 'HIGH COMMAND: ');
+                dropSiegeQueue(k);
+                delete Memory.auxiliaryTargets[k];
+            }
+        }
+    }
     if (!Memory.targetRooms || !_.size(Memory.targetRooms)) return;
 
     const warTargetUsers = warTargetUserSet();
@@ -266,6 +276,12 @@ function manageMilitary() {
                 break;
 
             case 'stronghold':
+                if (!strongholdAttacksEnabled()) {
+                    log.a(`Canceling stronghold in ${roomLink(key)} — stronghold attacks disabled until dojo-tested.`, 'HIGH COMMAND: ');
+                    dropSiegeQueue(key);
+                    delete Memory.targetRooms[key];
+                    continue;
+                }
                 staleMulti = 5;
                 if (!INTEL[key] || !INTEL[key].invaderCore || INTEL[key].invaderCore < Game.time) {
                     log.a(`Canceling stronghold in ${roomLink(key)} — core gone.`, 'HIGH COMMAND: ');

@@ -9,6 +9,25 @@ const {decayLevel} = require('hcCombatAdapt');
 const {notifySiegeLaunch} = require('module.notifications');
 const {SIEGE_REQUIRED_BOOSTS, SIEGE_OPTIONAL_BOOSTS} = require('bodySiegeBoosts');
 
+const STRONGHOLD_BLOCK_LOG = Object.create(null);
+let strongholdBlocked = 0;
+
+function strongholdAttacksEnabled() {
+    return typeof global !== 'undefined' && global.STRONGHOLD_ATTACKS_ENABLED === true;
+}
+
+function strongholdBlockedCount() {
+    return strongholdBlocked;
+}
+
+function noteStrongholdBlocked(room) {
+    strongholdBlocked++;
+    if (!(STRONGHOLD_BLOCK_LOG[room] > Game.time)) {
+        STRONGHOLD_BLOCK_LOG[room] = Game.time + 1500;
+        log.d(`Stronghold op in ${room} not launched: stronghold attacks disabled until dojo-tested.`, 'HIGH COMMAND: ');
+    }
+}
+
 function inheritEscalation(entry, room) {
     if (!entry || !room) return;
     const intel = typeof INTEL !== 'undefined' ? INTEL[room] : null;
@@ -34,6 +53,7 @@ function inheritEscalation(entry, room) {
 }
 
 function setTarget(room, operation, level = 1, military = true, flags) {
+    if (operation === 'stronghold' && !strongholdAttacksEnabled()) { noteStrongholdBlocked(room); return; }
     let cache = Memory.targetRooms || {};
     if (!military) cache = Memory.auxiliaryTargets || {};
     const entry = {
@@ -158,4 +178,6 @@ module.exports = {
     recordSiegeWave,
     operationRan,
     stampOperationCooldown,
+    strongholdAttacksEnabled,
+    strongholdBlockedCount,
 };

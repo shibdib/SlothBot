@@ -1420,6 +1420,14 @@ function collectCombat(assigned) {
         targets,
         campaignPhase: camp && camp.phase ? (PHASE_CODE[camp.phase] || 0) : 0,
         campaignRooms: camp && camp.rooms && camp.rooms.length ? camp.rooms.length : 0,
+        strongholdOps: byType.stronghold || 0,
+        strongholdBlocked: (function () {
+            try {
+                return require('hcTargets').strongholdBlockedCount();
+            } catch (e) {
+                return 0;
+            }
+        })(),
     };
 }
 

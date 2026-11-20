@@ -1,0 +1,87 @@
+/*
+ * Node checks for the stronghold attack gate in hcTargets.js.
+ * Run: node test/stronghold-gate-harness.js
+ */
+
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const ROOT = path.resolve(__dirname, '..');
+const HC_TARGETS = path.join(ROOT, 'default/modules/highCommand/hcTargets.js');
+
+global.Game = {time: 40000};
+global.Memory = {};
+global.INTEL = {};
+global.log = {a() {}, d() {}, e() {}};
+global.roomLink = (r) => r;
+
+const stubs = {
+    hcUtils: {
+        getPriority: () => 1,
+        scoreOriginDistance: () => 3,
+        siegeOpLevel: () => 1,
+        isSiegeCounted: () => false,
+    },
+    hcCombatAdapt: {decayLevel: (level, at) => ({level: level, at: at})},
+    'module.notifications': {notifySiegeLaunch() {}, notifySiegeEvent() {}},
+    bodySiegeBoosts: {SIEGE_REQUIRED_BOOSTS: [], SIEGE_OPTIONAL_BOOSTS: []},
+};
+
+function load(file) {
+    const src = fs.readFileSync(file, 'utf8');
+    const module = {exports: {}};
+    const wrapper = vm.runInThisContext(
+        '(function (exports, require, module, __filename, __dirname) {\n' + src + '\n})',
+        {filename: file}
+    );
+    const req = (name) => {
+        if (!(name in stubs)) throw new Error('unstubbed require ' + name);
+        return stubs[name];
+    };
+    wrapper(module.exports, req, module, file, path.dirname(file));
+    return module.exports;
+}
+
+let failed = 0;
+function check(cond, msg) {
+    if (cond) {
+        console.log('PASS ' + msg);
+    } else {
+        failed++;
+        console.error('FAIL ' + msg);
+    }
+}
+
+const targets = load(HC_TARGETS);
+
+// Flag unset: stronghold attacks are disabled.
+check(targets.strongholdAttacksEnabled() === false, 'strongholdAttacksEnabled is false when flag unset');
+targets.setTarget('E36S15', 'stronghold', 1);
+check(!Memory.targetRooms || !Memory.targetRooms.E36S15,
+    'stronghold op is not created while disabled');
+check(targets.strongholdBlockedCount() === 1,
+    'blocked counter is 1 after one blocked stronghold, got ' + targets.strongholdBlockedCount());
+
+targets.setTarget('E1S1', 'guard', 1);
+check(!!Memory.targetRooms && !!Memory.targetRooms.E1S1,
+    'guard op is still created while stronghold attacks are disabled');
+check(targets.strongholdBlockedCount() === 1,
+    'guard op does not touch the stronghold blocked counter');
+
+// Flag set: stronghold attacks are enabled.
+global.STRONGHOLD_ATTACKS_ENABLED = true;
+check(targets.strongholdAttacksEnabled() === true, 'strongholdAttacksEnabled is true when flag set');
+targets.setTarget('E36S15', 'stronghold', 1);
+check(!!Memory.targetRooms && !!Memory.targetRooms.E36S15,
+    'stronghold op is created when enabled');
+check(targets.strongholdBlockedCount() === 1,
+    'blocked counter is unchanged when enabled, got ' + targets.strongholdBlockedCount());
+
+if (failed) {
+    console.error(failed + ' failed');
+    process.exit(1);
+}
+console.log('stronghold gate harness ok');
