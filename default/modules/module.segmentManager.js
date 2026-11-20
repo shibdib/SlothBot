@@ -316,9 +316,10 @@ module.exports.retrievePathing = function () {
 
             if (_.size(RawMemory.segments[69])) {
                 try {
-                    CACHE.PATH_CACHE = JSON.parse(RawMemory.segments[69]);
-                    const restored = CACHE.PATH_CACHE && Object.keys(CACHE.PATH_CACHE).length;
-                    if (restored > 800) CACHE.PATH_CACHE = {};
+                    const pc = require('pathPathCache');
+                    CACHE.PATH_CACHE = pc.importPathCache(JSON.parse(RawMemory.segments[69]));
+                    const restored = Object.keys(CACHE.PATH_CACHE).length;
+                    if (restored > pc.PATH_CACHE_MAX) CACHE.PATH_CACHE = {};
                     log.d('Pathing segment retrieved.', 'PATHING MANAGER: ');
                 } catch (e) {
                     CACHE.PATH_CACHE = {};
@@ -374,15 +375,23 @@ module.exports.storePathing = function () {
             RawMemory.segments[69] = '';
         } else {
             try {
-                let stringified = JSON.stringify(CACHE.PATH_CACHE);
+                const pc = require('pathPathCache');
+                let exported = pc.exportPathCache(CACHE.PATH_CACHE);
+                let stringified = JSON.stringify(exported);
                 let safetyGuard = 0;
                 while (stringified.length >= 95000 && _.size(CACHE.PATH_CACHE) && safetyGuard++ < 10) {
                     cleanStore(CACHE.PATH_CACHE);
-                    stringified = JSON.stringify(CACHE.PATH_CACHE);
+                    exported = pc.exportPathCache(CACHE.PATH_CACHE);
+                    stringified = JSON.stringify(exported);
                 }
                 if (stringified.length < 100000) {
                     RawMemory.segments[69] = stringified;
                     lastPathStore = Game.time;
+                    global._pathSegStore = {
+                        bytes: stringified.length,
+                        entries: Object.keys(exported.e).length,
+                        tick: Game.time,
+                    };
                 } else {
                     log.d('Path cache still over 100KB after cleanup, clearing.', 'PATHING MANAGER: ');
                     global.CACHE.PATH_CACHE = {};

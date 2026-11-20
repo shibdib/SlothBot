@@ -189,6 +189,9 @@ function pathingSnapshot() {
         suffixHits: extra ? extra.suffixHits : 0,
         towerMatrix: extra ? extra.towerMatrix : 0,
         breachMatrix: extra ? extra.breachMatrix : 0,
+        cacheEntries: global._pathCacheSize ? global._pathCacheSize.entries : 0,
+        cacheBytes: global._pathCacheSize ? global._pathCacheSize.bytes : 0,
+        segBytes: global._pathSegStore ? global._pathSegStore.bytes : 0,
     };
 }
 
