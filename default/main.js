@@ -68,8 +68,12 @@ function logBootSkip(reason) {
 }
 
 module.exports.loop = function () {
+    const cpuAtLoopStart = Game.cpu.getUsed();
     try {
+        const m0 = Game.cpu.getUsed();
         tryInitSameMemory();
+        const memInitCpu = Game.cpu.getUsed() - m0;
+        global._cpuPre = {tick: Game.time, pre: cpuAtLoopStart, memInit: memInitCpu};
         cpuWatch.startTick();
 
         try {
@@ -304,12 +308,17 @@ module.exports.loop = function () {
         } finally {
             // After grafana's write. This is the last setActiveSegments of the tick,
             // so a retry earlier in the tick cannot leave 32 off the list.
+            const f0 = Game.cpu.getUsed();
             try {
                 segments.pinActive();
             } catch (e) { /* segment request is best-effort */
             }
+            const f1 = Game.cpu.getUsed();
             cpuWatch.endTick();
+            const f2 = Game.cpu.getUsed();
             finishMemory();
+            const f3 = Game.cpu.getUsed();
+            global._cpuTail = {tick: Game.time, pin: f1 - f0, endTick: f2 - f1, finish: f3 - f2, end: f3};
         }
     } catch (e) {
         log.e(`Error Caught - ${e && e.message || e}`);

@@ -231,6 +231,18 @@ function sample() {
         for (const key in pd.deltas) addPhase(win, key, pd.deltas[key]);
     }
 
+    const pre = global._cpuPre;
+    if (pre && pre.tick === Game.time) {
+        addPhase(win, 'preLoop', pre.pre);
+        addPhase(win, 'memInit', pre.memInit);
+    }
+    const tail = global._cpuTail;
+    if (tail && tail.tick === Game.time - 1) {
+        addPhase(win, 'pinActive', tail.pin);
+        addPhase(win, 'endTick', tail.endTick);
+        addPhase(win, 'finishMem', tail.finish);
+    }
+
     let colonyAttributed = 0;
     const owned = global.MY_ROOMS;
     if (owned) {
@@ -335,6 +347,23 @@ function sample() {
 
     win.n++;
     win.lastSample = Game.time;
+
+    // Rare heavy sample. Runs last and is never added to a phase.
+    if (Game.time % 1000 === 0 && Game.cpu.bucket > 5000 && typeof RawMemory !== 'undefined') {
+        try {
+            const raw = RawMemory.get();
+            const t0 = Game.cpu.getUsed();
+            JSON.parse(raw);
+            const parseCpu = Game.cpu.getUsed() - t0;
+            global._memSample = {
+                t: Game.time,
+                len: raw.length,
+                parseCpu: round1(parseCpu),
+                top: cpuPhases.topKeysBySize(Memory, 8),
+            };
+        } catch (e) { /* sample is best-effort */
+        }
+    }
 }
 
 function foldEvents(room, win) {
@@ -1671,14 +1700,17 @@ function collect() {
     const gclRate = round1(rateOverWindow(num(gcl.progress), prev && prev.gclP, !!(prev && prev.gclL != null && prev.gclL !== num(gcl.level)), dt));
     const gplRate = round1(rateOverWindow(num(gpl && gpl.progress), prev && prev.gplP, !!(prev && prev.gplL != null && prev.gplL !== num(gpl && gpl.level)), dt));
 
+    const byModule = collectByModule(win);
     const cpuOut = {
         used: round1(watch.lastCpu != null ? watch.lastCpu : cpu.getUsed()),
         limit: num(cpu.limit),
         tickLimit: num(cpu.tickLimit),
         bucket: num(cpu.bucket),
         lowPower: lowPowerRooms,
-        byModule: collectByModule(win),
+        byModule: byModule,
         globalAge: num(global.ticksSinceLastGlobalReset && global.ticksSinceLastGlobalReset()),
+        unlabeled: cpuPhases.unlabeled(byModule, win.cpuN > 0 ? win.cpuSum / win.cpuN : null),
+        mem: global._memSample || null,
     };
     const heapMb = heapUsedMb();
     if (heapMb != null) cpuOut.heap = heapMb;
