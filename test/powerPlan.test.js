@@ -9,6 +9,25 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const plan = require('../default/modules/powerPlan');
 
+test('a gone bank completes the op only when power is on the ground', () => {
+    assert.equal(plan.powerBankGoneOutcome(true), 'complete');
+    assert.equal(plan.powerBankGoneOutcome(false), 'end');
+    assert.equal(plan.powerBankGoneOutcome(0), 'end');
+});
+
+test('only a power op counts as alive', () => {
+    assert.equal(plan.powerOpAlive(undefined), false);
+    assert.equal(plan.powerOpAlive({type: 'commodity'}), false);
+    assert.equal(plan.powerOpAlive({type: 'power'}), true);
+});
+
+test('planning boost multiplier is 1 unless a real reservation above 1 is passed', () => {
+    assert.equal(plan.powerPlanBoostMult(undefined), 1);
+    assert.equal(plan.powerPlanBoostMult(0), 1);
+    assert.equal(plan.powerPlanBoostMult(1), 1);
+    assert.equal(plan.powerPlanBoostMult(4), 4);
+});
+
 const LIFE = {
     dpsEach: 25 * 30,
     space: 3,

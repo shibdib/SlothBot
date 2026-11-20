@@ -16,7 +16,7 @@ const {
     POWER_STOCK_TARGET,
     POWER_STOCK_RESUME,
 } = require('spawnFlow');
-const {planPowerAttackers, powerCalendarTicks, powerSeatCapacity, farBankTooSmall, POWER_FRESH_RANGE, POWER_FAR_MIN_AMOUNT} = require('powerPlan');
+const {planPowerAttackers, powerCalendarTicks, powerSeatCapacity, farBankTooSmall, powerPlanBoostMult, POWER_FRESH_RANGE, POWER_FAR_MIN_AMOUNT} = require('powerPlan');
 const {planTeams, stockLimit, cooldownLine, sectorKey, commodityPause, commodityLossView} = require('module.depositEconomics');
 
 const POWER_MAX_RANGE = 12;
@@ -193,8 +193,13 @@ function powerBoostMultiplier() {
     return mult;
 }
 
+// No boost reservation exists for power squads yet, so planning and logs use 1x.
+function powerPlanMult() {
+    return powerPlanBoostMult(0);
+}
+
 function powerAttackDps() {
-    return POWER_ATTACK_PARTS * POWER_ATTACK_POWER * powerBoostMultiplier();
+    return POWER_ATTACK_PARTS * POWER_ATTACK_POWER * powerPlanMult();
 }
 
 function forEachPowerRoom(cb) {
@@ -322,7 +327,7 @@ function powerBankSkipReason(rName, r, cache) {
     }
     const need = powerTimeNeeded(rName, r, origin.linear);
     if (left < need) {
-        return `ttl ${left} < ${need} (${origin.linear} rooms, ${attackers} atk x${powerBoostMultiplier()}, ${r.powerAmount || '?'} power)`;
+        return `ttl ${left} < ${need} (${origin.linear} rooms, ${attackers} atk x${powerPlanMult()}, ${r.powerAmount || '?'} power)`;
     }
     return null;
 }
@@ -575,7 +580,7 @@ function powerDebug(roomName) {
     }
     const bucketOk = bucket >= 500;
     const maxOps = powerMaxOps();
-    log.a(`t=${Game.time} maxRCL=${typeof MAX_LEVEL !== 'undefined' ? MAX_LEVEL : '?'} bucket=${bucket} stock=${stock} need=${needsPower} (pause>=${POWER_STOCK_TARGET} resume<${POWER_STOCK_RESUME}) origin=${countPowerOrigins()} boost=${powerBoostMultiplier()}x powerOps=${activePower}/${maxOps} canLaunch=${anyPowerOrigin() && activePower < maxOps && bucketOk && needsPower}`, 'POWER DEBUG: ');
+    log.a(`t=${Game.time} maxRCL=${typeof MAX_LEVEL !== 'undefined' ? MAX_LEVEL : '?'} bucket=${bucket} stock=${stock} need=${needsPower} (pause>=${POWER_STOCK_TARGET} resume<${POWER_STOCK_RESUME}) origin=${countPowerOrigins()} plan=${powerPlanMult()}x stockTier=${powerBoostMultiplier()}x(not reserved) powerOps=${activePower}/${maxOps} canLaunch=${anyPowerOrigin() && activePower < maxOps && bucketOk && needsPower}`, 'POWER DEBUG: ');
     if (MY_ROOMS) {
         for (let i = 0; i < MY_ROOMS.length; i++) {
             const room = Game.rooms[MY_ROOMS[i]];

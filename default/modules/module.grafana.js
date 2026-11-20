@@ -1910,6 +1910,7 @@ function collect() {
             strongholdOps: combat.strongholdOps || 0,
             strongholdBlocked: combat.strongholdBlocked || 0,
             powerAtRisk: combat.powerAtRisk || 0,
+            powerDecayed: (typeof global !== 'undefined' && global.POWER_DECAYED_OPS) || 0,
             targets: combat.targets,
             denialBackoff: denial.rooms,
         },

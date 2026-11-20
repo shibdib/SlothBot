@@ -4,6 +4,7 @@
 
 const profiler = require("tools.profiler");
 const {warehouseAmount} = require('termKeep');
+const {powerBankGoneOutcome, powerOpAlive} = require('powerPlan');
 
 const POWER_HIT_BACK = typeof POWER_BANK_HIT_BACK !== 'undefined' ? POWER_BANK_HIT_BACK : 0.5;
 const POWER_HAULER_CARRY = 1250;
@@ -28,7 +29,7 @@ class RolePowerAttacker {
         this.alignAttackBoosts();
         if (this.creep.tryToBoost()) return true;
         const op = Memory.auxiliaryTargets[this.creep.memory.destination];
-        if (!op || op.complete) {
+        if (!powerOpAlive(op) || op.complete) {
             this.creep.recycleCreep();
             return true;
         }
@@ -79,7 +80,13 @@ class RolePowerAttacker {
             : _.find(this.room.impassibleStructures, (s) => s.structureType === STRUCTURE_POWER_BANK);
 
         if (!powerBank) {
-            this.finishMining(op);
+            if (powerBankGoneOutcome(roomHasPowerLoot(this.room)) === 'complete') {
+                this.finishMining(op);
+            } else {
+                log.a(`Power bank in ${roomLink(dest)} is gone with no power on the ground — ending op (decayed or looted).`, 'HIGH COMMAND: ');
+                delete Memory.auxiliaryTargets[dest];
+                global.POWER_DECAYED_OPS = (global.POWER_DECAYED_OPS || 0) + 1;
+            }
             this.creep.recycleCreep();
             return;
         }
@@ -157,6 +164,19 @@ class RolePowerAttacker {
             op.haulers = Math.max(1, Math.ceil(amount / POWER_HAULER_CARRY));
         }
     }
+}
+
+function roomHasPowerLoot(room) {
+    const drops = room.droppedResources || [];
+    for (let i = 0; i < drops.length; i++) {
+        if (drops[i].resourceType === RESOURCE_POWER && drops[i].amount > 0) return true;
+    }
+    const piles = (room.tombstones || []).concat(room.ruins || []);
+    for (let i = 0; i < piles.length; i++) {
+        const store = piles[i].store;
+        if (store && store[RESOURCE_POWER] > 0) return true;
+    }
+    return false;
 }
 
 function powerBankPos(roomName) {
