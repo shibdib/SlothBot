@@ -50,4 +50,46 @@ function phaseDeltas(phases, nowCpu, skip, rename) {
     }
 }
 
-module.exports = {phaseDeltas};
+/**
+ * Average CPU not covered by any top-level byModule label.
+ * Keys containing ':' are sub-labels already counted inside their parent.
+ * Returns null when avgUsed is not a finite number > 0.
+ */
+function unlabeled(byModule, avgUsed) {
+    if (!finiteNumber(avgUsed) || !(avgUsed > 0)) return null;
+    let sum = 0;
+    if (byModule) {
+        for (const key in byModule) {
+            if (key.indexOf(':') !== -1) continue;
+            const v = byModule[key];
+            if (finiteNumber(v)) sum += v;
+        }
+    }
+    return Math.round((avgUsed - sum) * 10) / 10;
+}
+
+/**
+ * The n largest own keys of obj by JSON length, as [[key, size], ...] descending.
+ * Size is 0 for undefined values and -1 when stringify throws.
+ */
+function topKeysBySize(obj, n) {
+    const rows = [];
+    if (!obj || !(n > 0)) return rows;
+    for (const key in obj) {
+        if (!Object.prototype.hasOwnProperty.call(obj, key)) continue;
+        let size = 0;
+        try {
+            const json = JSON.stringify(obj[key]);
+            size = json === undefined ? 0 : json.length;
+        } catch (e) {
+            size = -1;
+        }
+        rows.push([key, size]);
+    }
+    rows.sort(function (a, b) {
+        return b[1] - a[1];
+    });
+    return rows.slice(0, n);
+}
+
+module.exports = {phaseDeltas, unlabeled, topKeysBySize};
