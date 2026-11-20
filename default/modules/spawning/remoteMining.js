@@ -248,7 +248,7 @@ function noteHaulPath(colonyName, sourceId, goalPos, onRoads) {
     haulSearchTick = Game.time;
     let result;
     try {
-        result = PathFinder.search(origin, {pos: goalPos, range: 1}, {
+        result = pfSearch(origin, {pos: goalPos, range: 1}, {
             plainCost: 1,
             swampCost: 5,
             maxOps: 2000,
