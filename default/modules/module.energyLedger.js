@@ -12,14 +12,18 @@
  * towers, labs, nuker, power spawn, factory, plus creep stores in the room,
  * dropped energy, tombstones and ruins.
  *
- * Income keys: hv harvest, tr terminal received, fa factory energy output.
+ * Income keys: hv harvest, tr terminal received, fa factory energy output,
+ *              xin energy carried in by creeps that crossed a room border,
+ *              cor corpse energy of our dead creeps (tombstone, or container
+ *              spill; recycle or kill; net of the energy the creep carried).
  * Spend keys:  spn spawn body cost, bld build, rpr repair (creeps), upg upgrade,
  *              twr tower (attack/heal/repair, 10 each), lnk link loss,
  *              trm terminal send + fees + energy sold, snk lab/nuker/power/
  *              factory consumption (negative stock delta of that structure),
- *              dec dropped-energy decay, rnw renewal (existing heap bag).
- * Anything not measured (recycle refunds, tombstone energy from killed creeps,
- * border crossings with an unseen room, ...) stays in the residual.
+ *              dec dropped-energy decay, rnw renewal (existing heap bag),
+ *              xout energy carried out by creeps that crossed a room border.
+ * Anything not measured (a creep dying on its border-crossing tick, energy
+ * hauled to or from an untracked room, ...) stays in the residual.
  *
  * State lives in the module heap and is lost on global reset.
  */
@@ -32,8 +36,14 @@ const SIZE_LIMIT = 1200;
 const RM_CAP = 15;
 const FLAG_CAP = 20;
 const STALE_TICKS = PERIOD * WINDOW * 2;
-const INC_KEYS = ['hv', 'tr', 'fa'];
-const SP_KEYS = ['spn', 'bld', 'rpr', 'upg', 'twr', 'lnk', 'trm', 'snk', 'dec', 'rnw'];
+const INC_KEYS = ['hv', 'tr', 'fa', 'xin', 'cor'];
+const SP_KEYS = ['spn', 'bld', 'rpr', 'upg', 'twr', 'lnk', 'trm', 'snk', 'dec', 'rnw', 'xout'];
+const CORPSE_PART_CAP = 125;
+const CORPSE_BOOST_ENERGY = 20;
+const CORPSE_RATE_RECYCLE = 1.0;
+const CORPSE_RATE_KILL = 0.2;
+const LIFE_TIME = 1500;
+const CLAIM_LIFE_TIME = 600;
 const SUM_LISTS = ['containers', 'links', 'towers', 'spawns', 'extensions', 'labs'];
 
 // [accessor, structureType, minControllerLevel, isList]
@@ -220,9 +230,16 @@ function snapRoom(room, creepEnergy, wantLists) {
     const ruins = room.find(FIND_RUINS) || [];
     for (let i = 0; i < ruins.length; i++) total += energyOf(ruins[i]);
 
+    const cont = {};
+    const conts = st.containers || [];
+    for (let i = 0; i < conts.length; i++) {
+        if (conts[i] && conts[i].id != null) cont[conts[i].id] = energyOf(conts[i]);
+    }
+
     return {
-        total, lab, nuk, pwr, fac, bat, spawning, decay,
-        lists: wantLists ? {towers: st.towers, links: st.links, spawns: st.spawns} : null,
+        total, lab, nuk, pwr, fac, bat, spawning, decay, tombs, cont,
+        lists: wantLists ?
+            {towers: st.towers, links: st.links, spawns: st.spawns, containers: st.containers} : null,
     };
 }
 
@@ -304,9 +321,113 @@ function bodyCost(creep) {
     return n;
 }
 
-function roomFlow(room, before, cur, mkt) {
-    const inc = {hv: 0, tr: 0, fa: 0};
-    const sp = {spn: 0, bld: 0, rpr: 0, upg: 0, twr: 0, lnk: 0, trm: 0, snk: 0, dec: 0, rnw: 0};
+/**
+ * Energy dropped by a dead creep. body: array of part type strings or {type}.
+ * rate 1.0 = recycleCreep, 0.2 = any other death (CREEP_CORPSE_RATE).
+ */
+function corpseEnergy(body, ttl, boostedParts, rate) {
+    if (!body || !body.length || !(ttl > 0) || !(rate > 0)) return 0;
+    const claim = typeof CLAIM !== 'undefined' ? CLAIM : 'claim';
+    let life = LIFE_TIME;
+    let total = 0;
+    for (let i = 0; i < body.length; i++) {
+        const p = body[i];
+        if ((typeof p === 'string' ? p : p && p.type) === claim) {
+            life = CLAIM_LIFE_TIME;
+            break;
+        }
+    }
+    for (let i = 0; i < body.length; i++) {
+        const p = body[i];
+        const type = typeof p === 'string' ? p : p && p.type;
+        const cost = BODYPART_COST[type] || 0;
+        total += Math.min(CORPSE_PART_CAP, cost * rate * ttl / life);
+    }
+    if (boostedParts > 0) total += boostedParts * CORPSE_BOOST_ENERGY * rate * ttl / life;
+    // Epsilon guards float noise right below an exact integer total.
+    return Math.floor(total + 1e-9);
+}
+
+/**
+ * Border flows from creeps that changed room since the previous snapshot.
+ * prevCreeps: {name: {r, e, b}}, nowList: [{name, room, e}] with the energy
+ * carried NOW (the creep's own transfer/withdraw that tick happened in the old room).
+ */
+function borderFlows(prevCreeps, nowList) {
+    const xin = Object.create(null);
+    const xout = Object.create(null);
+    if (!prevCreeps || !nowList) return {xin, xout};
+    for (let i = 0; i < nowList.length; i++) {
+        const c = nowList[i];
+        const was = c && prevCreeps[c.name];
+        if (!was || was.r === c.room || !(c.e > 0)) continue;
+        xout[was.r] = (xout[was.r] || 0) + c.e;
+        xin[c.room] = (xin[c.room] || 0) + c.e;
+    }
+    return {xin, xout};
+}
+
+// Compact per-creep snapshot: room, carried energy, boosted part count.
+function creepSnapshot() {
+    const out = Object.create(null);
+    const creeps = Game.creeps;
+    for (const name in creeps) {
+        const c = creeps[name];
+        if (!c || !c.pos) continue;
+        let b = 0;
+        const body = c.body;
+        if (body) {
+            for (let i = 0; i < body.length; i++) {
+                if (body[i] && body[i].boost) b++;
+            }
+        }
+        out[name] = {r: c.pos.roomName, e: (c.store && c.store[ENERGY]) || 0, b};
+    }
+    return out;
+}
+
+// Corpse energy from our creeps whose tombstone appeared since the snapshot.
+// The exact rate (recycle 1.0 vs kill 0.2) is inferred: pick the candidate
+// closest to the observed gain instead of trusting the observation.
+function corpseIncome(name, cur, prev) {
+    const tombs = cur.tombs;
+    if (!tombs || !tombs.length) return 0;
+    const known = new Set((prev.tombs && prev.tombs[name]) || []);
+    const prevCreeps = prev.creeps || {};
+    const prevCont = (prev.cont && prev.cont[name]) || {};
+    const conts = (cur.lists && cur.lists.containers) || [];
+    const used = new Set();
+    let total = 0;
+    for (let i = 0; i < tombs.length; i++) {
+        const tomb = tombs[i];
+        if (!tomb || known.has(tomb.id)) continue;
+        const dead = tomb.creep;
+        if (!dead || dead.my === false) continue;
+        const was = prevCreeps[dead.name];
+        const carried = was ? was.e : 0;
+        const boosted = was ? was.b : 0;
+        let gain = 0;
+        if (tomb.pos) {
+            for (let j = 0; j < conts.length; j++) {
+                const c = conts[j];
+                if (!c || !c.pos || used.has(c.id) || prevCont[c.id] === undefined) continue;
+                if (c.pos.x !== tomb.pos.x || c.pos.y !== tomb.pos.y) continue;
+                gain = Math.max(0, energyOf(c) - prevCont[c.id]);
+                used.add(c.id);
+                break;
+            }
+        }
+        const observed = energyOf(tomb) + gain - carried;
+        const full = corpseEnergy(dead.body, dead.ticksToLive, boosted, CORPSE_RATE_RECYCLE);
+        const part = corpseEnergy(dead.body, dead.ticksToLive, boosted, CORPSE_RATE_KILL);
+        total += Math.abs(full - observed) < Math.abs(part - observed) ? full : part;
+    }
+    return total;
+}
+
+function roomFlow(room, before, cur, mkt, border, prev) {
+    const inc = {hv: 0, tr: 0, fa: 0, xin: 0, cor: 0};
+    const sp = {spn: 0, bld: 0, rpr: 0, upg: 0, twr: 0, lnk: 0, trm: 0, snk: 0, dec: 0, rnw: 0, xout: 0};
     const name = room.name;
     const lists = cur.lists || {};
     const towerIds = idSet(lists.towers);
@@ -359,6 +480,9 @@ function roomFlow(room, before, cur, mkt) {
 
     inc.tr = mkt.tr[name] || 0;
     sp.trm = mkt.trm[name] || 0;
+    inc.xin = border.xin[name] || 0;
+    sp.xout = border.xout[name] || 0;
+    inc.cor = corpseIncome(name, cur, prev);
 
     // Sink consumption from the structure's own stock drop.
     const dLab = cur.lab - before.lab;
@@ -423,15 +547,27 @@ function takeSnapshots() {
     const creepMap = creepStockByRoom();
     const tracked = trackedRooms();
     const rooms = Object.create(null);
+    const tombs = Object.create(null);
+    const cont = Object.create(null);
     for (let i = 0; i < tracked.length; i++) {
         const t = tracked[i];
         try {
-            rooms[t.name] = snapRoom(t.room, creepMap[t.name] || 0, false);
+            const snap = snapRoom(t.room, creepMap[t.name] || 0, false);
+            const ids = [];
+            for (let k = 0; k < snap.tombs.length; k++) {
+                if (snap.tombs[k] && snap.tombs[k].id != null) ids.push(snap.tombs[k].id);
+            }
+            tombs[t.name] = ids;
+            cont[t.name] = snap.cont;
+            // Do not keep game objects or duplicate data in the heap.
+            delete snap.tombs;
+            delete snap.cont;
+            rooms[t.name] = snap;
         } catch (e) {
             noteError(e);
         }
     }
-    heap.prev = {tick: Game.time, rooms};
+    heap.prev = {tick: Game.time, rooms, creeps: creepSnapshot(), tombs, cont};
     return true;
 }
 
@@ -445,6 +581,13 @@ function closeSample() {
     const creepMap = creepStockByRoom();
     const tracked = trackedRooms();
     const mkt = marketFlows();
+    const nowList = [];
+    for (const cname in Game.creeps) {
+        const c = Game.creeps[cname];
+        if (!c || !c.pos) continue;
+        nowList.push({name: cname, room: c.pos.roomName, e: (c.store && c.store[ENERGY]) || 0});
+    }
+    const border = borderFlows(prev.creeps, nowList);
     let any = false;
     for (let i = 0; i < tracked.length; i++) {
         const t = tracked[i];
@@ -452,7 +595,7 @@ function closeSample() {
         if (!before) continue;
         try {
             const cur = snapRoom(t.room, creepMap[t.name] || 0, true);
-            record(t.name, t.owned, roomFlow(t.room, before, cur, mkt));
+            record(t.name, t.owned, roomFlow(t.room, before, cur, mkt, border, prev));
             any = true;
         } catch (e) {
             noteError(e);
@@ -576,6 +719,8 @@ module.exports = {
     run,
     summary,
     reset,
+    corpseEnergy,
+    borderFlows,
     PERIOD,
     WINDOW,
     _heap: function () {

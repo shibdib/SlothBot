@@ -12,7 +12,8 @@ global.FIND_DROPPED_RESOURCES = 106;
 global.FIND_STRUCTURES = 107;
 global.FIND_TOMBSTONES = 118;
 global.FIND_RUINS = 123;
-global.BODYPART_COST = {work: 100, carry: 50, move: 50};
+global.BODYPART_COST = {work: 100, carry: 50, move: 50, ranged_attack: 150, heal: 250, claim: 600};
+global.CLAIM = 'claim';
 global.TOWER_ENERGY_COST = 10;
 global.LINK_LOSS_RATIO = 0.03;
 
@@ -50,8 +51,9 @@ function mkRoom(name, o) {
         droppedEnergy: [],
         events: [],
         logReads: 0,
-        find() {
-            return [];
+        tombs: [],
+        find(type) {
+            return type === FIND_TOMBSTONES ? room.tombs : [];
         },
         getEventLog() {
             room.logReads++;
@@ -239,6 +241,148 @@ function harvest(room, n) {
     check('size rm capped', s && Object.keys(s.rm).length, 15);
     check('size flags owned', s && s.flag.length > 0, true);
     check('size flags no remotes', s && s.flag.every(n => n.indexOf('S5') > 0), true);
+}
+
+function roomSum(name) {
+    return ledger._heap().rooms[name].sum;
+}
+
+function sumOf(o) {
+    let n = 0;
+    for (const k in o) n += o[k];
+    return n;
+}
+
+function roomRes(name) {
+    const s = roomSum(name);
+    return s.d - (sumOf(s.inc) - sumOf(s.sp));
+}
+
+// a) A hauler carrying 1000 crosses from tracked room A to tracked room B.
+{
+    const a = mkRoom('W7N7', {storage: {id: 'sa', structureType: 'storage', store: store(500)}});
+    const b = mkRoom('W8N7', {storage: {id: 'sb', structureType: 'storage', store: store(500)}});
+    world(19, 10000, [a, b]);
+    Game.creeps.h = {body: [{type: 'carry'}], store: store(1000), pos: {roomName: 'W7N7'}};
+    ledger.run();
+    Game.creeps.h.pos = {roomName: 'W8N7'};
+    Game.time = 20;
+    ledger.run();
+    const s = ledger.summary();
+    check('border A xout', roomSum('W7N7').sp.xout, 1000);
+    check('border A xin', roomSum('W7N7').inc.xin, 0);
+    check('border B xin', roomSum('W8N7').inc.xin, 1000);
+    check('border B xout', roomSum('W8N7').sp.xout, 0);
+    check('border A residual', roomRes('W7N7'), 0);
+    check('border B residual', roomRes('W8N7'), 0);
+    check('border empire xin', s && s.inc.xin, 1000);
+    check('border empire xout', s && s.sp.xout, 1000);
+    check('border empire residual', s && s.res, 0);
+}
+
+// f) A creep crossing a border with 0 energy produces no xin/xout.
+{
+    const a = mkRoom('W9N7', {storage: {id: 'sa', structureType: 'storage', store: store(500)}});
+    const b = mkRoom('W9N8', {storage: {id: 'sb', structureType: 'storage', store: store(500)}});
+    world(19, 10000, [a, b]);
+    Game.creeps.z = {body: [{type: 'move'}], store: store(0), pos: {roomName: 'W9N7'}};
+    ledger.run();
+    Game.creeps.z.pos = {roomName: 'W9N8'};
+    Game.time = 20;
+    ledger.run();
+    const s = ledger.summary();
+    check('empty border xin', s && s.inc.xin, undefined);
+    check('empty border xout', s && s.sp.xout, undefined);
+    check('empty border A xout', roomSum('W9N7').sp.xout, 0);
+    check('empty border B xin', roomSum('W9N8').inc.xin, 0);
+    const none = ledger.borderFlows({z: {r: 'A', e: 0}}, [{name: 'z', room: 'B', e: 0}]);
+    check('borderFlows empty xin', Object.keys(none.xin).length, 0);
+    check('borderFlows empty xout', Object.keys(none.xout).length, 0);
+}
+
+// borderFlows pure helper: unknown creeps and same-room creeps are ignored.
+{
+    const bf = ledger.borderFlows(
+        {h: {r: 'A', e: 5, b: 0}, s: {r: 'A', e: 3, b: 0}},
+        [{name: 'h', room: 'B', e: 7}, {name: 'n', room: 'B', e: 9}, {name: 's', room: 'A', e: 3}]
+    );
+    check('borderFlows xin B', bf.xin.B, 7);
+    check('borderFlows xout A', bf.xout.A, 7);
+    check('borderFlows xin keys', Object.keys(bf.xin).length, 1);
+    check('borderFlows xout keys', Object.keys(bf.xout).length, 1);
+}
+
+const BODY_TYPES = [];
+for (let i = 0; i < 10; i++) BODY_TYPES.push('work');
+for (let i = 0; i < 10; i++) BODY_TYPES.push('carry');
+for (let i = 0; i < 10; i++) BODY_TYPES.push('move');
+
+// A creep (10 WORK/10 CARRY/10 MOVE, ttl 750, carrying 200) dies in a room.
+function corpseCase(name, t0, rate, toContainer) {
+    const cont = {id: name + '-c', structureType: 'container', store: store(0), pos: {x: 10, y: 10}};
+    const room = mkRoom(name, {containers: [cont]});
+    world(t0 - 1, 10000, [room]);
+    Game.creeps.cr = {
+        body: BODY_TYPES.map(t => ({type: t})),
+        store: store(200),
+        pos: {roomName: name, x: 10, y: 10},
+    };
+    ledger.run();
+    delete Game.creeps.cr;
+    const corpse = ledger.corpseEnergy(BODY_TYPES, 750, 0, rate);
+    const tomb = {
+        id: name + '-t',
+        pos: {x: 10, y: 10},
+        store: store(toContainer ? 0 : 200 + corpse),
+        creep: {name: 'cr', my: true, body: BODY_TYPES.map(t => ({type: t})), ticksToLive: 750},
+    };
+    if (toContainer) cont.store.energy = 200 + corpse;
+    room.tombs = [tomb];
+    Game.time = t0;
+    ledger.run();
+    return {s: ledger.summary(), corpse};
+}
+
+// b) Recycled creep: rate 1.0.
+{
+    const r = corpseCase('W1N2', 100, 1.0, false);
+    check('recycle corpse value', r.corpse, 1000);
+    check('recycle cor', r.s && r.s.inc.cor, r.corpse);
+    check('recycle residual', r.s && r.s.res, 0);
+    check('recycle room residual', roomRes('W1N2'), 0);
+}
+
+// c) Killed creep: rate 0.2.
+{
+    const r = corpseCase('W2N3', 120, 0.2, false);
+    check('kill corpse value', r.corpse, 200);
+    check('kill cor', r.s && r.s.inc.cor, r.corpse);
+    check('kill residual', r.s && r.s.res, 0);
+    check('kill room residual', roomRes('W2N3'), 0);
+}
+
+// d) Corpse energy spills into a container on the same tile, tombstone empty.
+{
+    const r = corpseCase('W3N4', 140, 1.0, true);
+    check('spill cor', r.s && r.s.inc.cor, r.corpse);
+    check('spill residual', r.s && r.s.res, 0);
+    check('spill room residual', roomRes('W3N4'), 0);
+}
+
+// e) corpseEnergy unit checks.
+{
+    check('corpse ttl 0', ledger.corpseEnergy(BODY_TYPES, 0, 0, 1), 0);
+    check('corpse ttl negative', ledger.corpseEnergy(BODY_TYPES, -5, 0, 1), 0);
+    check('corpse no body', ledger.corpseEnergy(null, 100, 0, 1), 0);
+    const fifty = [];
+    for (let i = 0; i < 50; i++) fifty.push('heal');
+    check('corpse part cap', ledger.corpseEnergy(fifty, 1500, 0, 1), 50 * 125);
+    check('corpse part uncapped', ledger.corpseEnergy(fifty, 1500, 0, 0.2), 50 * 50);
+    check('corpse claim life', ledger.corpseEnergy(['claim', 'move'], 600, 0, 1), 175);
+    check('corpse object body', ledger.corpseEnergy([{type: 'work'}, {type: 'move'}], 1500, 0, 1), 150);
+    check('corpse boosted', ledger.corpseEnergy(['work', 'work'], 1500, 1, 1), 220);
+    check('corpse rate 1 body', ledger.corpseEnergy(BODY_TYPES, 750, 0, 1), 1000);
+    check('corpse rate 0.2 body', ledger.corpseEnergy(BODY_TYPES, 750, 0, 0.2), 200);
 }
 
 if (failed) {
