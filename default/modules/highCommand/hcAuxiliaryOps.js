@@ -16,7 +16,7 @@ const {
     POWER_STOCK_TARGET,
     POWER_STOCK_RESUME,
 } = require('spawnFlow');
-const {planPowerAttackers, farBankTooSmall, POWER_FRESH_RANGE, POWER_FAR_MIN_AMOUNT} = require('powerPlan');
+const {planPowerAttackers, powerCalendarTicks, farBankTooSmall, POWER_FRESH_RANGE, POWER_FAR_MIN_AMOUNT} = require('powerPlan');
 const {planTeams, stockLimit, cooldownLine, sectorKey, commodityPause, commodityLossView} = require('module.depositEconomics');
 
 const POWER_MAX_RANGE = 12;
@@ -191,13 +191,17 @@ function powerTravelTicks(linear) {
     return (linear + POWER_EXIT_HOP) * POWER_TRAVEL_PER_ROOM;
 }
 
-function powerAttackersFor(r, linear) {
+/**
+ * Shared planner inputs. DPS is UNBOOSTED on purpose: boosts are optional and
+ * not applied live, and relay waves do not overlap (see powerCalendarTicks).
+ */
+function powerPlanOpts(r, linear) {
     const hits = r.powerHits != null ? r.powerHits : POWER_BANK_MAX_HITS;
-    return planPowerAttackers({
+    return {
         hits,
         ticksLeft: (r.power || 0) - Game.time,
         linear: linear || 0,
-        dpsEach: powerAttackDps(),
+        dpsEach: POWER_ATTACK_PARTS * POWER_ATTACK_POWER,
         space: r.powerSpace,
         creepLife: typeof CREEP_LIFE_TIME !== 'undefined' ? CREEP_LIFE_TIME : 1500,
         spawnTicks: POWER_TEAM_SPAWN,
@@ -205,16 +209,18 @@ function powerAttackersFor(r, linear) {
         exitHop: POWER_EXIT_HOP,
         minOnSite: 400,
         maxAttackers: POWER_MAX_ATTACKERS,
-    });
+    };
+}
+
+function powerAttackersFor(r, linear) {
+    return planPowerAttackers(powerPlanOpts(r, linear));
 }
 
 function powerTimeNeeded(r, linear) {
     const attackers = powerAttackersFor(r, linear);
     if (!attackers) return Infinity;
-    const hits = r.powerHits != null ? r.powerHits : POWER_BANK_MAX_HITS;
-    // Expire-replace overlaps the next wave, so calendar melee is hits/dps,
-    // not one life. powerAttackersFor already picked the smallest n that fits.
-    return POWER_TEAM_SPAWN + powerTravelTicks(linear) + Math.ceil(hits / (attackers * powerAttackDps()));
+    // powerAttackersFor already picked the smallest n that fits the calendar.
+    return powerCalendarTicks(powerPlanOpts(r, linear), attackers);
 }
 
 function isUncontestedPowerBank(r) {
@@ -448,6 +454,7 @@ function auxiliaryOperations() {
             const {r, rName, linear} = candidates[i];
             const team = planPowerTeam(r, linear);
             if (!team) continue;
+            const planTicks = powerTimeNeeded(r, linear);
             const previous = cache[rName];
             cache[rName] = {
                 tick: Game.time,
@@ -458,12 +465,13 @@ function auxiliaryOperations() {
                 space: Math.max(1, r.powerSpace || 1),
                 attackers: team.attackers,
                 powerAmount: r.powerAmount,
+                planTicks: planTicks,
                 haulers: team.haulers,
                 optionalBoosts: [ATTACK, HEAL],
             };
             const replaced = previous && previous.type && previous.type !== 'power'
                 ? ` (replaced ${previous.type})` : '';
-            log.a(`Power mining planned for ${roomLink(rName)} (${r.powerAmount} power, ${team.attackers} attackers / ${team.attackers * 2} healers / ${team.haulers} haulers)${replaced}`, 'HIGH COMMAND: ');
+            log.a(`Power mining planned for ${roomLink(rName)} (${r.powerAmount} power, ${team.attackers} attackers / ${team.attackers * 2} healers / ${team.haulers} haulers) plan ${planTicks}t of ${r.power - Game.time}t${replaced}`, 'HIGH COMMAND: ');
         }
         if (!take) {
             const n = idx.power && (idx.power.size != null ? idx.power.size : 0);

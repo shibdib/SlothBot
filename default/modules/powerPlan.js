@@ -10,12 +10,37 @@
 const POWER_FRESH_RANGE = 8;
 const POWER_FAR_MIN_AMOUNT = 2000;
 
+// Calendar padding for what the arithmetic ignores: healers that spawn after
+// the attacker, pathing detours, and contested bank seats.
+const POWER_PLAN_MARGIN = 1.2;
+
 // Deposit near full (Overmind keeps the creep on station until ~90%).
 // Half a carry is the working stock for OPERATE_SPAWN / OPERATE_POWER.
 const OPS_DEPOSIT_RATIO = 0.9;
 const OPS_KEEP_RATIO = 0.5;
 // One room's spawn + power + lab refreshes for thousands of ticks.
 const OPS_ROOM_RESERVE = 2000;
+
+/**
+ * Calendar ticks (padded by the margin) for n attackers to finish the bank.
+ * Replacement waves do NOT overlap: a new attacker + healers only spawn after
+ * the previous wave dies, then walk out, so every relay life pays spawn and
+ * travel again. Infinity when inputs are invalid or a body would arrive with
+ * under minOnSite ticks of life.
+ */
+function powerCalendarTicks(opts, n) {
+    const hits = opts.hits != null ? opts.hits : opts.maxHits;
+    const dpsEach = opts.dpsEach;
+    if (!(hits > 0) || !(dpsEach > 0) || !(n >= 1)) return Infinity;
+    const travel = (opts.linear + opts.exitHop) * opts.travelPerRoom;
+    const onSite = opts.creepLife - opts.spawnTicks - travel;
+    if (!(onSite > 0) || onSite < (opts.minOnSite || 0)) return Infinity;
+    const mineTicks = Math.ceil(hits / (n * dpsEach));
+    const lives = Math.ceil(mineTicks / onSite);
+    const calendar = lives * (opts.spawnTicks + travel) + mineTicks;
+    const margin = opts.margin != null ? opts.margin : POWER_PLAN_MARGIN;
+    return Math.ceil(calendar * margin);
+}
 
 function planPowerAttackers(opts) {
     const hits = opts.hits != null ? opts.hits : opts.maxHits;
@@ -29,10 +54,9 @@ function planPowerAttackers(opts) {
     // A body that arrives with almost no life left cannot hold the seat.
     if (onSite < opts.minOnSite) return null;
     for (let n = 1; n <= cap; n++) {
-        // Replacements overlap, so calendar melee is hits / (n * dps),
-        // not one life of damage.
-        const mineTicks = Math.ceil(hits / (n * dpsEach));
-        if (opts.spawnTicks + travel + mineTicks <= ticksLeft) return n;
+        // Replacements do not overlap: each relay wave pays spawn + travel
+        // again (see powerCalendarTicks).
+        if (powerCalendarTicks(opts, n) <= ticksLeft) return n;
     }
     return null;
 }
@@ -184,12 +208,14 @@ function pickOperatorRampart(tiles, hostiles) {
 module.exports = {
     POWER_FRESH_RANGE,
     POWER_FAR_MIN_AMOUNT,
+    POWER_PLAN_MARGIN,
     OPS_DEPOSIT_RATIO,
     OPS_KEEP_RATIO,
     OPS_ROOM_RESERVE,
     OPS_THREAT_RESERVE,
     SHELTER_HIT_RATIO,
     planPowerAttackers,
+    powerCalendarTicks,
     farBankTooSmall,
     haulersDue,
     shouldDepositOps,
