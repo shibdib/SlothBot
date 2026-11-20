@@ -205,6 +205,109 @@ function pickOperatorRampart(tiles, hostiles) {
     return safe || best;
 }
 
+// Ring of 8 tiles around a bank, as [dx, dy].
+const SEAT_RING = [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1]];
+
+function seatKey(x, y) {
+    return x + ',' + y;
+}
+
+/** Every size-k combination of list (list is at most 8 long). */
+function seatCombos(list, k) {
+    const out = [];
+    const pick = [];
+    const walk = (start) => {
+        if (pick.length === k) {
+            out.push(pick.slice());
+            return;
+        }
+        for (let i = start; i <= list.length - (k - pick.length); i++) {
+            pick.push(list[i]);
+            walk(i + 1);
+            pick.pop();
+        }
+    };
+    walk(0);
+    return out;
+}
+
+/** Augmenting path: give slot a healer tile, re-homing earlier slots if needed. */
+function augmentSlot(slot, slotSeat, adj, owner, seen) {
+    const list = adj[slotSeat[slot]];
+    for (let i = 0; i < list.length; i++) {
+        const h = list[i];
+        if (seen[h]) continue;
+        seen[h] = true;
+        if (owner[h] === -1 || augmentSlot(owner[h], slotSeat, adj, owner, seen)) {
+            owner[h] = slot;
+            return true;
+        }
+    }
+    return false;
+}
+
+/** True when every attacker in group can get perSeat private healer tiles. */
+function seatGroupFits(group, bankX, bankY, walk, perSeat) {
+    const inGroup = new Set(group.map((s) => seatKey(s.x, s.y)));
+    const healerAt = new Map();
+    const healers = [];
+    for (const s of group) {
+        for (let dx = -1; dx <= 1; dx++) {
+            for (let dy = -1; dy <= 1; dy++) {
+                const x = s.x + dx;
+                const y = s.y + dy;
+                const k = seatKey(x, y);
+                if ((x === bankX && y === bankY) || inGroup.has(k) || healerAt.has(k)) continue;
+                if (!walk(x, y)) continue;
+                healerAt.set(k, healers.length);
+                healers.push({x, y});
+            }
+        }
+    }
+    const adj = group.map((s) => {
+        const list = [];
+        for (let h = 0; h < healers.length; h++) {
+            if (Math.max(Math.abs(healers[h].x - s.x), Math.abs(healers[h].y - s.y)) <= 1) list.push(h);
+        }
+        return list;
+    });
+    const slotSeat = [];
+    for (let a = 0; a < group.length; a++) {
+        for (let j = 0; j < perSeat; j++) slotSeat.push(a);
+    }
+    const owner = new Array(healers.length).fill(-1);
+    for (let slot = 0; slot < slotSeat.length; slot++) {
+        const seen = new Array(healers.length).fill(false);
+        if (!augmentSlot(slot, slotSeat, adj, owner, seen)) return false;
+    }
+    return true;
+}
+
+/**
+ * How many attackers can physically stand next to a bank, each with its own
+ * healers. isWalkable(x, y) is supplied by the caller (walls and blocking
+ * structures excluded). Tiles outside 1..48 are never walkable.
+ * Returns the largest k <= maxAttackers that fits, or 0.
+ */
+function powerSeatCapacity(bankX, bankY, isWalkable, maxAttackers, healersPer) {
+    const perSeat = healersPer > 0 ? healersPer : 2;
+    const walk = (x, y) => x >= 1 && x <= 48 && y >= 1 && y <= 48 && !!isWalkable(x, y);
+    const seats = [];
+    for (let i = 0; i < SEAT_RING.length; i++) {
+        const x = bankX + SEAT_RING[i][0];
+        const y = bankY + SEAT_RING[i][1];
+        if (walk(x, y)) seats.push({x, y});
+    }
+    const top = Math.min(maxAttackers || 0, seats.length);
+    for (let k = top; k >= 1; k--) {
+        const groups = seatCombos(seats, k);
+        for (let g = 0; g < groups.length; g++) {
+            if (seatGroupFits(groups[g], bankX, bankY, walk, perSeat)) return k;
+        }
+    }
+    return 0;
+}
+
 module.exports = {
     POWER_FRESH_RANGE,
     POWER_FAR_MIN_AMOUNT,
@@ -216,6 +319,7 @@ module.exports = {
     SHELTER_HIT_RATIO,
     planPowerAttackers,
     powerCalendarTicks,
+    powerSeatCapacity,
     farBankTooSmall,
     haulersDue,
     shouldDepositOps,

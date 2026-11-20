@@ -175,3 +175,45 @@ test('parking picks an interior rampart off the wall line and out of hostile ran
     ], [{x: 31, y: 31}]);
     assert.equal(underFire.id, 'quiet');
 });
+
+function grid(openList) {
+    const open = new Set(openList);
+    return (x, y) => open.has(`${x},${y}`);
+}
+
+function allOpen() {
+    return () => true;
+}
+
+test('one open tile around the bank is one seat, and it needs the relay calendar', () => {
+    const isWalkable = grid(['25,24', '24,23', '25,23', '26,23']);
+    assert.equal(plan.powerSeatCapacity(25, 25, isWalkable, 3, 2), 1);
+    // n=1 needs 4821 ticks (see the E32S20 test); 4500 is too few, 5000 fits.
+    assert.equal(plan.planPowerAttackers(Object.assign({}, LIFE, {
+        space: 1, hits: 2000000, linear: 3, ticksLeft: 4500,
+    })), null);
+    assert.equal(plan.planPowerAttackers(Object.assign({}, LIFE, {
+        space: 1, hits: 2000000, linear: 3, ticksLeft: 5000,
+    })), 1);
+});
+
+test('a seat with only one free neighbour cannot take two healers', () => {
+    const isWalkable = grid(['25,24', '25,23']);
+    assert.equal(plan.powerSeatCapacity(25, 25, isWalkable, 3, 2), 0);
+});
+
+test('two seats cap a bank at two attackers, so a 3-attacker calendar is refused', () => {
+    const open = ['24,24', '26,24'];
+    for (let x = 22; x <= 28; x++) open.push(`${x},23`);
+    const isWalkable = grid(open);
+    assert.equal(plan.powerSeatCapacity(25, 25, isWalkable, 3, 2), 2);
+    assert.equal(plan.planPowerAttackers(Object.assign({}, LIFE, {
+        space: 2, hits: 2000000, linear: 12, ticksLeft: 3500,
+    })), null);
+});
+
+test('an open bank seats three attackers, and eight with the full ring', () => {
+    assert.equal(plan.powerSeatCapacity(25, 25, allOpen(), 3, 2), 3);
+    // Eight seats, each with two healers on the outer ring (perfect matching).
+    assert.equal(plan.powerSeatCapacity(25, 25, allOpen(), 8, 2), 8);
+});
