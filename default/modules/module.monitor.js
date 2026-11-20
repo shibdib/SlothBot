@@ -314,6 +314,7 @@ function buildSummary(ctx) {
         }
     }
     summary.emp = buildEmpire(ctx.emp);
+    if (ctx.ledger) summary.eco = {ledger: ctx.ledger};
     if (ctx.pi && ctx.pi.length) summary.pi = ctx.pi;
     if (ctx.inv) summary.inv = ctx.inv;
     return summary;
@@ -329,6 +330,9 @@ function slimSiege(summary, key) {
 
 function fit(summary) {
     let json = JSON.stringify(summary);
+    if (json.length <= MAX_BYTES) return json;
+    delete summary.eco;
+    json = JSON.stringify(summary);
     if (json.length <= MAX_BYTES) return json;
     delete summary.eRecent;
     json = JSON.stringify(summary);
@@ -915,7 +919,16 @@ function gather(stats, win, lastSpawn) {
         siege: siegeSnapshot(),
         emp: gatherEmpire(rooms),
         pi: playerIntelRows(),
+        ledger: ledgerSummary(),
     };
+}
+
+function ledgerSummary() {
+    try {
+        return require('module.energyLedger').summary();
+    } catch (e) {
+        return null;
+    }
 }
 
 function playerIntelRows() {
