@@ -17,14 +17,23 @@ const {directionBetween, exitDirectionTo, posAfterMove, onExitTile} = require('p
 // A remote haul out and back is often longer than 80 ticks. The structure
 // stamp still drops the entry when this room's obstacles change.
 const PATH_CACHE_TTL = 250;
-const PATH_CACHE_MAX = 800;
+// 800 lasted ~30 ticks at ~30 new entries/tick, far short of the TTL.
+const PATH_CACHE_MAX = 2000;
 
 let prunedTick = -1;
+let suffixWipedAt = 0;
 
 function prunePathCache() {
     const cache = CACHE.PATH_CACHE;
     if (!cache) return;
-    if (prunedTick === Game.time) return;
+    // Counting 2000 keys every tick is waste; every 10th tick is enough.
+    if (prunedTick === Game.time || Game.time % 10 !== 0) return;
+    // Suffix refs to pruned entries fail the lookup; wipe the index only
+    // now and then so dead buckets do not pile up.
+    if (Game.time - suffixWipedAt >= 1500) {
+        suffixWipedAt = Game.time;
+        CACHE.PATH_SUFFIX = Object.create(null);
+    }
     const remain = ((Game.cpu && Game.cpu.tickLimit) || 500) - Game.cpu.getUsed();
     if (remain < 40) return;
     prunedTick = Game.time;
@@ -34,6 +43,7 @@ function prunePathCache() {
         n++;
         if (n > PATH_CACHE_MAX * 2) {
             CACHE.PATH_CACHE = {};
+            CACHE.PATH_SUFFIX = Object.create(null);
             return;
         }
     }
@@ -103,6 +113,25 @@ function serializePath(startPos, path) {
 }
 
 
+// Index every in-room tile of a cached path so a creep standing anywhere on
+// it can reuse the rest. Bucketed per target tile and weight.
+function indexSuffixes(entry, from, to, weight) {
+    if (!entry || !entry.path || !from || !to || typeof from.roomName !== 'string') return;
+    if (!CACHE.PATH_SUFFIX) CACHE.PATH_SUFFIX = Object.create(null);
+    const sk = to.x + ',' + to.y + ',' + to.roomName + '_' + weight;
+    let bucket = CACHE.PATH_SUFFIX[sk];
+    if (!bucket) bucket = CACHE.PATH_SUFFIX[sk] = Object.create(null);
+    let pos = {x: from.x, y: from.y, roomName: from.roomName};
+    for (let i = 0; i < entry.path.length; i++) {
+        if (pos.roomName !== from.roomName) break;
+        if (pos.x >= 1 && pos.x <= 48 && pos.y >= 1 && pos.y <= 48) {
+            bucket[pos.x * 50 + pos.y] = {k: entry.key, i: i, t: entry.tick};
+        }
+        pos = posAfterMove(pos, parseInt(entry.path[i], 10));
+        if (!pos) break;
+    }
+}
+
 function cachePath(creep, from, to, pathInfo) {
     if (!pathInfo.path?.length) return;
     const {pathOptions: options = {}} = pathInfo;
@@ -116,19 +145,40 @@ function cachePath(creep, from, to, pathInfo) {
     entry.tick = tick;
     entry.structuresHash = hashRoomStructures(creep.room);
     entry.uses = (entry.uses || 0) + 1;
+    entry.fromRoom = from.roomName;
 
+    let reverseEntry = null;
     if (from.roomName === to.roomName && !pathInfo.sameRoomDetour) {
         const reverseKey = getPathKey(to, from, weight);
         if (!CACHE.PATH_CACHE[reverseKey]) {
-            CACHE.PATH_CACHE[reverseKey] = {
+            reverseEntry = {
                 ...entry,
                 path: pathInfo.path.split('').reverse().map(reverseDirection).join(''),
-                key: reverseKey
+                key: reverseKey,
+                fromRoom: to.roomName
             };
+            CACHE.PATH_CACHE[reverseKey] = reverseEntry;
         }
     }
     CACHE.PATH_CACHE[key] = entry;
     prunePathCache();
+    // Index after the prune: a periodic prune may wipe the index.
+    indexSuffixes(entry, from, to, weight);
+    if (reverseEntry) indexSuffixes(reverseEntry, to, from, weight);
+}
+
+// A creep standing on a cached path to the same target reuses the rest of it.
+function suffixPath(creep, to, weight) {
+    const bucket = CACHE.PATH_SUFFIX && CACHE.PATH_SUFFIX[to.x + ',' + to.y + ',' + to.roomName + '_' + weight];
+    const ref = bucket && bucket[creep.pos.x * 50 + creep.pos.y];
+    const entry = ref && CACHE.PATH_CACHE[ref.k];
+    if (!entry || entry.tick !== ref.t || !entry.key || !entry.path) return null;
+    if (entry.fromRoom !== creep.pos.roomName || ref.i >= entry.path.length) return null;
+    if (Game.time >= entry.tick + PATH_CACHE_TTL) return null;
+    if (entry.structuresHash !== hashRoomStructures(creep.room)) return null;
+    if ((getShibMove(creep)?.pathPosTime || 0) >= STATE_STUCK) return null;
+    entry.uses++;
+    return entry.path.slice(ref.i);
 }
 
 function getPath(creep, from, to, pathInfo) {
@@ -143,6 +193,12 @@ function getPath(creep, from, to, pathInfo) {
         cached.uses++;
         notePath('cacheHits');
         return cached.path;
+    }
+    const suffix = (creep.pos && creep.room) ? suffixPath(creep, to, weight) : null;
+    if (suffix) {
+        notePath('cacheHits');
+        notePath('suffixHits');
+        return suffix;
     }
     notePath('cacheMisses');
     return null;
@@ -351,7 +407,7 @@ function buildHaul(key, creep, from, to, rooms) {
         return null;
     }
     const origin = new RoomPosition(from.x, from.y, from.roomName);
-    const result = PathFinder.search(origin, {pos: new RoomPosition(to.x, to.y, to.roomName), range: 1}, {
+    const result = pfSearch(origin, {pos: new RoomPosition(to.x, to.y, to.roomName), range: 1}, {
         maxOps: 4000,
         maxRooms: list.length + 1,
         heuristicWeight: 1.2,
