@@ -3,6 +3,7 @@
  */
 
 const profiler = require("tools.profiler");
+const {powerOpAlive} = require('powerPlan');
 
 class RolePowerHealer {
     constructor(creep) {
@@ -23,7 +24,7 @@ class RolePowerHealer {
     housekeeping() {
         if (this.creep.tryToBoost()) return true;
         const op = Memory.auxiliaryTargets[this.creep.memory.destination];
-        if (!this.creep.memory.destination || !op || op.complete) {
+        if (!this.creep.memory.destination || !powerOpAlive(op) || op.complete) {
             this.creep.recycleCreep();
             return true;
         }

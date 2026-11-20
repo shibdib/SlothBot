@@ -3,6 +3,7 @@
  */
 
 const profiler = require("tools.profiler");
+const {powerOpAlive} = require('powerPlan');
 
 class RolePowerHauler {
     constructor(creep) {
@@ -24,6 +25,8 @@ class RolePowerHauler {
         if (!this.creep.memory.destination) {
             return this.creep.recycleCreep();
         }
+        const op = Memory.auxiliaryTargets && Memory.auxiliaryTargets[this.creep.memory.destination];
+        if (!powerOpAlive(op) && !(_.sum(this.creep.store) > 0)) return this.creep.recycleCreep();
         const carrying = _.sum(this.creep.store) > 0;
         const home = carrying
             ? (this.creep.memory.closestRoom || findClosestOwnedRoom(this.room.name, false, 6) || this.creep.memory.colony)
