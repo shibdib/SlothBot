@@ -19,6 +19,12 @@ const STOCK_PER_ROOM = 30000;
 const BUCKET_FULL = 10000;
 const DECAY_TIME = 50000;
 const MAX_RANGE = 8;
+// Linear room distance at which a commodity deposit gets a second miner.
+const COMMODITY_LONG_WALK_DIST = 5;
+const COMMODITY_MINERS_NEAR = 1;
+const COMMODITY_MINERS_FAR = 2;
+// Stock of a resource type at which an unworked type may open a new team.
+const NEW_TYPE_MIN_STOCK = 1000;
 const LOSS_WINDOW = 1500;
 // Two deaths above the previous window pauses the team. It stays paused
 // until that count falls back to zero and, when a net is known, the net
@@ -116,12 +122,25 @@ function overstocked(stock, roomCount) {
     return (stock || 0) >= stockLimit(roomCount);
 }
 
+/** Miners for one commodity deposit: 2 only on a long walk, else 1. */
+function commodityMinerCount(linear) {
+    return linear >= COMMODITY_LONG_WALK_DIST ? COMMODITY_MINERS_FAR : COMMODITY_MINERS_NEAR;
+}
+
+/** True when the deposit has live miners and every one is recycling. */
+function minersAllRecycling(row) {
+    const live = (row && row.minersLive) || 0;
+    return live > 0 && ((row.minersRecycling || 0) >= live);
+}
+
 /**
  * A fresh deposit (cooldown 0) still gets a team. Anything else has to sit
  * under the sector line, and the resource has to be under the stock cap.
  */
 function keepsTeam(row) {
     if (!row) return false;
+    if (row.ticksToDecay != null && row.ticksToDecay <= 0) return false;
+    if (minersAllRecycling(row)) return false;
     if (overstocked(row.stock, row.roomCount)) return false;
     const cooldown = row.cooldown || 0;
     if (cooldown <= 0) return true;
@@ -169,17 +188,29 @@ function planTeams(deposits, existing, ctx) {
     const stocks = options.stocks || {};
     const roomCount = options.roomCount || 1;
     const bucket = options.bucket || 0;
+    const haveRooms = Object.create(null);
+    for (let i = 0; i < have.length; i++) haveRooms[have[i]] = 1;
+    // Only types already worked by a team, or with real stock, may open a team.
+    const workedTypes = Object.create(null);
+    for (let i = 0; i < list.length; i++) {
+        const row = list[i];
+        if (row && row.resource && haveRooms[row.room]) workedTypes[row.resource] = 1;
+    }
     const qualified = [];
     for (let i = 0; i < list.length; i++) {
         const row = list[i];
         if (!row || !row.room || row.blocked) continue;
         if (!(row.dist <= maxRange)) continue;
+        if (!haveRooms[row.room] && !workedTypes[row.resource]
+            && (stocks[row.resource] || 0) < NEW_TYPE_MIN_STOCK) continue;
         const sectorAvg = avg[sectorKey(row.room)] || 0;
         if (!keepsTeam({
             cooldown: row.cooldown || 0,
             sectorAvg,
             bucket,
             ticksToDecay: row.ticksToDecay,
+            minersLive: row.minersLive || 0,
+            minersRecycling: row.minersRecycling || 0,
             stock: stocks[row.resource] || 0,
             roomCount,
         })) continue;
@@ -234,6 +265,10 @@ module.exports = {
     LOSS_WINDOW,
     COMMODITY_LOSS_LINE,
     COMMODITY_RESTORE,
+    COMMODITY_LONG_WALK_DIST,
+    NEW_TYPE_MIN_STOCK,
+    commodityMinerCount,
+    minersAllRecycling,
     noteCommodityLoss,
     commodityLossView,
     commodityPause,

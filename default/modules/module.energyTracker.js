@@ -208,6 +208,19 @@ function remoteAssignedByRoom() {
     return map;
 }
 
+// Barrier (rampart/wall) and infrastructure (road/container) id sets for the repair split.
+function repairTargetSets(room) {
+    const barrier = new Set();
+    const infra = new Set();
+    const bars = room.barriers || [];
+    for (let i = 0; i < bars.length; i++) barrier.add(bars[i].id);
+    const roads = room.roads || [];
+    for (let i = 0; i < roads.length; i++) infra.add(roads[i].id);
+    const conts = room.containers || [];
+    for (let i = 0; i < conts.length; i++) infra.add(conts[i].id);
+    return {barrier, infra};
+}
+
 function tickRoom(room, assignedIds) {
     const events = room.getEventLog();
     let inc = 0;
@@ -216,6 +229,9 @@ function tickRoom(room, assignedIds) {
     let rpr = 0;
     let twr = 0;
     let lnk = 0;
+    let rprBar = 0;
+    let rprInf = 0;
+    let repairSets = null;
     let harvestedIds = null;
 
     if (events.length) {
@@ -243,9 +259,17 @@ function tickRoom(room, assignedIds) {
                 case EVENT_BUILD:
                     bld += d.energySpent || 0;
                     break;
-                case EVENT_REPAIR:
-                    rpr += d.energySpent || 0;
+                case EVENT_REPAIR: {
+                    const es = d.energySpent || 0;
+                    rpr += es;
+                    // Non-tower repairs only, split by what was repaired. Combined rpr is unchanged.
+                    if (es > 0 && d.targetId && !towerIds.has(e.objectId)) {
+                        if (!repairSets) repairSets = repairTargetSets(room);
+                        if (repairSets.barrier.has(d.targetId)) rprBar += es;
+                        else if (repairSets.infra.has(d.targetId)) rprInf += es;
+                    }
                     break;
+                }
                 case EVENT_ATTACK:
                     if (towerIds.has(e.objectId)) twr += TOWER_ENERGY_COST;
                     break;
@@ -317,14 +341,14 @@ function tickRoom(room, assignedIds) {
     s.lastWaste = audit.waste;
     s.lastCont = audit.cont;
     s.last = {
-        upg, bld, rpr, twr, lnk, extra,
+        upg, bld, rpr, rprBar, rprInf, twr, lnk, extra,
         terminal: parts.terminal, renewal: parts.renewal, nuke: parts.nuke,
         factory: parts.factory, power: parts.power, boost: parts.boost,
         attrition: parts.attrition,
     };
 
     return {
-        inc, exp, eventExp, upg, bld, rpr, twr, lnk,
+        inc, exp, eventExp, upg, bld, rpr, rprBar, rprInf, twr, lnk,
         pot: audit.pot, idle: audit.idle, waste: audit.waste, cont: audit.cont,
         padFull: audit.padFull, drop,
     };
