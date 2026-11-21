@@ -20,6 +20,9 @@ const PATH_CACHE_TTL = 250;
 // 800 lasted ~30 ticks at ~30 new entries/tick, far short of the TTL.
 const PATH_CACHE_MAX = 2000;
 
+// Last time an entry was written or hit. Hot entries stay alive past the TTL.
+function lastSeen(e) { return Math.max(e.lastUsed || 0, e.tick || 0); }
+
 let prunedTick = -1;
 let suffixWipedAt = 0;
 let sizeSampledAt = 0;
@@ -63,21 +66,20 @@ function prunePathCache() {
     if (n <= PATH_CACHE_MAX) return;
     const keys = Object.keys(cache);
     const now = Game.time;
-    for (let i = 0; i < keys.length && n > PATH_CACHE_MAX; i++) {
+    let expired = 0;
+    const live = [];
+    for (let i = 0; i < keys.length; i++) {
         const e = cache[keys[i]];
-        if (!e || (e.tick || 0) + PATH_CACHE_TTL < now) {
-            delete cache[keys[i]];
-            n--;
-        }
+        if (!e || lastSeen(e) + PATH_CACHE_TTL < now) { delete cache[keys[i]]; n--; expired++; }
+        else live.push(keys[i]);
     }
+    if (expired) notePath('cacheTtlEvictions', expired);
     if (n <= PATH_CACHE_MAX) return;
-    let extra = n - PATH_CACHE_MAX;
-    for (let i = 0; i < keys.length && extra > 0; i++) {
-        if (cache[keys[i]]) {
-            delete cache[keys[i]];
-            extra--;
-        }
-    }
+    // Least recently used first, fewest uses as tie-break.
+    live.sort((a, b) => (lastSeen(cache[a]) - lastSeen(cache[b])) || ((cache[a].uses || 0) - (cache[b].uses || 0)));
+    const extra = n - PATH_CACHE_MAX;
+    for (let i = 0; i < extra && i < live.length; i++) delete cache[live[i]];
+    notePath('cacheLruEvictions', Math.min(extra, live.length));
 }
 
 function serializePath(startPos, path) {
@@ -187,9 +189,11 @@ function suffixPath(creep, to, weight) {
     const entry = ref && CACHE.PATH_CACHE[ref.k];
     if (!entry || entry.tick !== ref.t || !entry.key || !entry.path) return null;
     if (entry.fromRoom !== creep.pos.roomName || ref.i >= entry.path.length) return null;
-    if (Game.time >= entry.tick + PATH_CACHE_TTL) return null;
+    if (Game.time >= lastSeen(entry) + PATH_CACHE_TTL) return null;
     if (entry.structuresHash !== hashRoomStructures(creep.room)) return null;
     if ((getShibMove(creep)?.pathPosTime || 0) >= STATE_STUCK) return null;
+    if (Game.time - (entry.tick || 0) >= PATH_CACHE_TTL) notePath('cacheRefreshSaves');
+    entry.lastUsed = Game.time;
     entry.uses++;
     return entry.path.slice(ref.i);
 }
@@ -200,9 +204,11 @@ function getPath(creep, from, to, pathInfo) {
     const key = getPathKey(from, to, weight);
     let cached = CACHE.PATH_CACHE[key] || CACHE.PATH_CACHE[getPathKey(to, from, weight)];
 
-    if (creep.room && cached && Game.time < cached.tick + PATH_CACHE_TTL &&
+    if (creep.room && cached && Game.time < lastSeen(cached) + PATH_CACHE_TTL &&
         cached.structuresHash === hashRoomStructures(creep.room) &&
         (getShibMove(creep)?.pathPosTime || 0) < STATE_STUCK) {
+        if (Game.time - (cached.tick || 0) >= PATH_CACHE_TTL) notePath('cacheRefreshSaves');
+        cached.lastUsed = Game.time;
         cached.uses++;
         notePath('cacheHits');
         return cached.path;
@@ -586,7 +592,7 @@ function exportPathCache(cache) {
         const packed = packDirs(entry.path);
         if (packed === null) continue;
         const uses = Math.min(999, entry.uses | 0);
-        e[key] = (entry.tick || 0).toString(36) + ',' + (entry.structuresHash || '') + ',' +
+        e[key] = lastSeen(entry).toString(36) + ',' + (entry.structuresHash || '') + ',' +
             uses + ',' + packed;
     }
     return {v: 2, e: e};
