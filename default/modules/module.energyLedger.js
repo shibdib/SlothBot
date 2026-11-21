@@ -16,7 +16,7 @@
  *              xin energy carried in by creeps that crossed a room border,
  *              cor corpse energy of our dead creeps (tombstone, or container
  *              spill; recycle or kill; net of the energy the creep carried),
- *              fin energy foreign creeps (other players, invaders, source
+ *              foreign energy foreign creeps (other players, invaders, source
  *                  keepers) put into our stock, incl. their tombstones and
  *                  spilled container energy.
  * Spend keys:  spn spawn body cost, bld build, rpr repair (creeps), upg upgrade,
@@ -26,7 +26,8 @@
  *              dec decay of dropped piles still on the ground at close,
  *              rnw renewal (existing heap bag),
  *              xout energy carried out by creeps that crossed a room border,
- *              fout energy foreign creeps took out of our stock (pickup,
+ *              foreign (spend side; same name as the income key, separate
+ *                  inc/sp maps) energy foreign creeps took out of our stock (pickup,
  *                  withdraw, transfer from our creep; net of their own
  *                  harvest and spend).
  * Foreign creeps: their harvest, build, repair and upgrade never count as
@@ -45,8 +46,8 @@ const SIZE_LIMIT = 1200;
 const RM_CAP = 15;
 const FLAG_CAP = 20;
 const STALE_TICKS = PERIOD * WINDOW * 2;
-const INC_KEYS = ['hv', 'tr', 'fa', 'xin', 'cor', 'fin'];
-const SP_KEYS = ['spn', 'bld', 'rpr', 'upg', 'twr', 'lnk', 'trm', 'snk', 'dec', 'rnw', 'xout', 'fout'];
+const INC_KEYS = ['hv', 'tr', 'fa', 'xin', 'cor', 'foreign'];
+const SP_KEYS = ['spn', 'bld', 'rpr', 'upg', 'twr', 'lnk', 'trm', 'snk', 'dec', 'rnw', 'xout', 'foreign'];
 const CORPSE_PART_CAP = 125;
 const CORPSE_BOOST_ENERGY = 20;
 const CORPSE_RATE_RECYCLE = 1.0;
@@ -409,11 +410,11 @@ function tileGain(tomb, conts, prevCont, used) {
  * Our creeps: corpse income (cor), the exact rate (recycle 1.0 vs kill 0.2) is
  * inferred by picking the candidate closest to the observed gain.
  * Foreign creeps (creep.my === false): tombstone energy plus tile container gain
- * is fin. dead[creepId] keeps the cargo it died with (tombstone minus corpse)
+ * is foreign income. dead[creepId] keeps the cargo it died with (tombstone minus corpse)
  * so the caller can charge what the creep took from our stock.
  */
 function tombFlows(name, cur, prev, used) {
-    const out = {cor: 0, fin: 0, dead: Object.create(null)};
+    const out = {cor: 0, foreign: 0, dead: Object.create(null)};
     const tombs = cur.tombs;
     if (!tombs || !tombs.length) return out;
     const known = new Set((prev.tombs && prev.tombs[name]) || []);
@@ -429,7 +430,7 @@ function tombFlows(name, cur, prev, used) {
         const gain = tileGain(tomb, conts, prevCont, used);
         if (dead.my === false) {
             const amt = energyOf(tomb) + gain;
-            out.fin += amt;
+            out.foreign += amt;
             if (dead.id != null && prevForeign[dead.id]) {
                 // Cargo at death = tombstone minus the body's corpse energy (killed, rate 0.2).
                 let boosted = 0;
@@ -465,8 +466,8 @@ function foreignTaken(prevE, nowE, spend, harv) {
 }
 
 function roomFlow(room, before, cur, mkt, border, prev) {
-    const inc = {hv: 0, tr: 0, fa: 0, xin: 0, cor: 0, fin: 0};
-    const sp = {spn: 0, bld: 0, rpr: 0, upg: 0, twr: 0, lnk: 0, trm: 0, snk: 0, dec: 0, rnw: 0, xout: 0, fout: 0};
+    const inc = {hv: 0, tr: 0, fa: 0, xin: 0, cor: 0, foreign: 0};
+    const sp = {spn: 0, bld: 0, rpr: 0, upg: 0, twr: 0, lnk: 0, trm: 0, snk: 0, dec: 0, rnw: 0, xout: 0, foreign: 0};
     const name = room.name;
     const lists = cur.lists || {};
     const foreign = prev.foreign || {};
@@ -539,7 +540,7 @@ function roomFlow(room, before, cur, mkt, border, prev) {
     sp.xout = border.xout[name] || 0;
     const tf = tombFlows(name, cur, prev, used);
     inc.cor = tf.cor;
-    inc.fin = tf.fin;
+    inc.foreign = tf.foreign;
 
     // Foreign creeps last seen in this room. Their cargo is never our stock, so
     // the energy they moved is the change in the stock they touched.
@@ -556,8 +557,8 @@ function roomFlow(room, before, cur, mkt, border, prev) {
             if (live) taken = foreignTaken(f.e, energyOf(live), spend, harv);
             else taken = (fWd[id] || 0) - (fTr[id] || 0);
         }
-        if (taken > 0) sp.fout += taken;
-        else if (taken < 0) inc.fin -= taken;
+        if (taken > 0) sp.foreign += taken;
+        else if (taken < 0) inc.foreign -= taken;
     }
 
     // Sink consumption from the structure's own stock drop.
@@ -735,50 +736,104 @@ function fitSize(out) {
     return out;
 }
 
+function pctOf(res, thr) {
+    return thr > 0 ? Math.round(1000 * res / thr) / 10 : 0;
+}
+
+/**
+ * Window sums over every tracked room. Shared by summary() and graphite() so
+ * res, resPct and the flagged rooms always agree. nets holds each room's
+ * (sum of inc terms) - (sum of sp terms).
+ */
+function aggregate() {
+    const t = {n: 0, d: 0, incAll: 0, spAll: 0, incT: {}, spT: {}, flagRows: [], rmRows: [], nets: []};
+    for (const name in heap.rooms) {
+        const r = heap.rooms[name];
+        if (!r.n) continue;
+        if (r.n > t.n) t.n = r.n;
+        let ri = 0;
+        let rs = 0;
+        for (let i = 0; i < INC_KEYS.length; i++) {
+            const v = r.sum.inc[INC_KEYS[i]];
+            t.incT[INC_KEYS[i]] = (t.incT[INC_KEYS[i]] || 0) + v;
+            ri += v;
+        }
+        for (let i = 0; i < SP_KEYS.length; i++) {
+            const v = r.sum.sp[SP_KEYS[i]];
+            t.spT[SP_KEYS[i]] = (t.spT[SP_KEYS[i]] || 0) + v;
+            rs += v;
+        }
+        t.incAll += ri;
+        t.spAll += rs;
+        t.d += r.sum.d;
+        t.nets.push({name, owned: r.owned, net: ri - rs});
+        const res = r.sum.d - (ri - rs);
+        if (r.owned) {
+            if (Math.abs(res) > (ri + rs) * 0.01) t.flagRows.push({name, a: Math.abs(res)});
+        } else {
+            const net = r.sum.inc.hv - r.sum.sp.bld - r.sum.sp.rpr;
+            if (net) t.rmRows.push({name, net});
+        }
+    }
+    return t;
+}
+
+function roundAll(src, keys) {
+    const out = {};
+    for (let i = 0; i < keys.length; i++) out[keys[i]] = Math.round(src[keys[i]] || 0);
+    return out;
+}
+
+/**
+ * Graphite payload, or null before the first sample (same condition as
+ * summary()). Window sums rounded to integers, every INC/SP key present.
+ * rooms/remotes hold per-room net (inc minus sp), zero nets omitted.
+ */
+function graphite() {
+    try {
+        const t = aggregate();
+        if (!t.n) return null;
+        const res = t.d - (t.incAll - t.spAll);
+        const rooms = {};
+        const remotes = {};
+        for (let i = 0; i < t.nets.length; i++) {
+            const row = t.nets[i];
+            const v = Math.round(row.net);
+            if (!v) continue;
+            if (row.owned) rooms[row.name] = v;
+            else remotes[row.name] = v;
+        }
+        return {
+            n: t.n,
+            inc: roundAll(t.incT, INC_KEYS),
+            sp: roundAll(t.spT, SP_KEYS),
+            res: Math.round(res),
+            resPct: pctOf(res, t.incAll + t.spAll),
+            flagged: t.flagRows.length,
+            rooms,
+            remotes,
+        };
+    } catch (e) {
+        noteError(e);
+        return null;
+    }
+}
+
 /**
  * Empire-level compact summary, or null before the first sample. Values are
  * sums over the n sampled ticks in the window.
  */
 function summary() {
     try {
-        let n = 0;
-        let d = 0;
-        let incAll = 0;
-        let spAll = 0;
-        const incT = {};
-        const spT = {};
-        const flagRows = [];
-        const rmRows = [];
-        for (const name in heap.rooms) {
-            const r = heap.rooms[name];
-            if (!r.n) continue;
-            if (r.n > n) n = r.n;
-            let ri = 0;
-            let rs = 0;
-            for (let i = 0; i < INC_KEYS.length; i++) {
-                const v = r.sum.inc[INC_KEYS[i]];
-                incT[INC_KEYS[i]] = (incT[INC_KEYS[i]] || 0) + v;
-                ri += v;
-            }
-            for (let i = 0; i < SP_KEYS.length; i++) {
-                const v = r.sum.sp[SP_KEYS[i]];
-                spT[SP_KEYS[i]] = (spT[SP_KEYS[i]] || 0) + v;
-                rs += v;
-            }
-            incAll += ri;
-            spAll += rs;
-            d += r.sum.d;
-            const res = r.sum.d - (ri - rs);
-            if (r.owned) {
-                if (Math.abs(res) > (ri + rs) * 0.01) flagRows.push({name, a: Math.abs(res)});
-            } else {
-                const net = r.sum.inc.hv - r.sum.sp.bld - r.sum.sp.rpr;
-                if (net) rmRows.push({name, net});
-            }
-        }
+        const t = aggregate();
+        const n = t.n;
+        const incT = t.incT;
+        const spT = t.spT;
+        const flagRows = t.flagRows;
+        const rmRows = t.rmRows;
         if (!n) return null;
-        const res = d - (incAll - spAll);
-        const thr = incAll + spAll;
+        const res = t.d - (t.incAll - t.spAll);
+        const thr = t.incAll + t.spAll;
         flagRows.sort((a, b) => b.a - a.a);
         rmRows.sort((a, b) => a.net - b.net);
         const rm = {};
@@ -790,7 +845,7 @@ function summary() {
             inc: compactInts(incT),
             sp: compactInts(spT),
             res: Math.round(res),
-            resPct: thr > 0 ? Math.round(1000 * res / thr) / 10 : 0,
+            resPct: pctOf(res, thr),
             flag,
             rm,
         });
@@ -803,6 +858,7 @@ function summary() {
 module.exports = {
     run,
     summary,
+    graphite,
     reset,
     corpseEnergy,
     borderFlows,

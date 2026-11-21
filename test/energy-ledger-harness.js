@@ -414,7 +414,7 @@ function live(c) {
     Game.time = 20;
     ledger.run();
     const s = ledger.summary();
-    check('pickup fout', s && s.sp.fout, 1561);
+    check('pickup foreign out', s && s.sp.foreign, 1561);
     check('pickup residual', roomRes('W10N10'), 0);
 }
 
@@ -434,9 +434,9 @@ function live(c) {
     Game.time = 20;
     ledger.run();
     const s = ledger.summary();
-    check('move fout', s && s.sp.fout, 1561);
-    check('move A fout', roomSum('W11N10').sp.fout, 1561);
-    check('move B fout', roomSum('W12N10').sp.fout, 0);
+    check('move foreign out', s && s.sp.foreign, 1561);
+    check('move A foreign out', roomSum('W11N10').sp.foreign, 1561);
+    check('move B foreign out', roomSum('W12N10').sp.foreign, 0);
     check('move xin', s && s.inc.xin, undefined);
     check('move xout', s && s.sp.xout, undefined);
     check('move residual A', roomRes('W11N10'), 0);
@@ -459,7 +459,7 @@ function live(c) {
     const s = ledger.summary();
     check('foreign harvest summary', !!s, true);
     check('foreign harvest hv', s && s.inc.hv, undefined);
-    check('foreign harvest fout', s && s.sp.fout, undefined);
+    check('foreign harvest foreign out', s && s.sp.foreign, undefined);
     check('foreign harvest residual', roomRes('W13N10'), 0);
 }
 
@@ -476,7 +476,7 @@ function live(c) {
     Game.time = 20;
     ledger.run();
     const s = ledger.summary();
-    check('withdraw fout', s && s.sp.fout, 500);
+    check('withdraw foreign out', s && s.sp.foreign, 500);
     check('withdraw residual', roomRes('W15N10'), 0);
 }
 
@@ -495,7 +495,7 @@ function live(c) {
     Game.time = 20;
     ledger.run();
     const s = ledger.summary();
-    check('deposit fin', s && s.inc.fin, 100);
+    check('deposit foreign in', s && s.inc.foreign, 100);
     check('deposit residual', roomRes('W18N10'), 0);
 }
 
@@ -508,7 +508,7 @@ function live(c) {
     Game.time = 20;
     ledger.run();
     const s = ledger.summary();
-    check('keeper fin', s && s.inc.fin, 620);
+    check('keeper foreign in', s && s.inc.foreign, 620);
     check('keeper cor', (s && s.inc.cor) || 0, 0);
     check('keeper residual', roomRes('W19N10'), 0);
 }
@@ -517,8 +517,8 @@ function live(c) {
 {
     const r = corpseCase('W20N10', 160, 1.0, false);
     check('own tomb cor', r.s && r.s.inc.cor, r.corpse);
-    check('own tomb fin', (r.s && r.s.inc.fin) || 0, 0);
-    check('own tomb fout', (r.s && r.s.sp.fout) || 0, 0);
+    check('own tomb foreign in', (r.s && r.s.inc.foreign) || 0, 0);
+    check('own tomb foreign out', (r.s && r.s.sp.foreign) || 0, 0);
     check('own tomb residual', roomRes('W20N10'), 0);
 }
 
@@ -537,7 +537,7 @@ function live(c) {
     const s = ledger.summary();
     check('foreign build summary', !!s, true);
     check('foreign build bld', (s && s.sp.bld) || 0, 0);
-    check('foreign build fout', (s && s.sp.fout) || 0, 0);
+    check('foreign build foreign out', (s && s.sp.foreign) || 0, 0);
     check('foreign build residual', roomRes('W17N10'), 0);
 }
 
@@ -561,8 +561,8 @@ function live(c) {
     ledger.run();
     const s = ledger.summary();
     check('foreign death corpse>0', corpse > 0, true);
-    check('foreign death fout', s && s.sp.fout, 300);
-    check('foreign death fin', s && s.inc.fin, 400 + corpse);
+    check('foreign death foreign out', s && s.sp.foreign, 300);
+    check('foreign death foreign in', s && s.inc.foreign, 400 + corpse);
     check('foreign death residual', roomRes('W21N10'), 0);
 }
 
