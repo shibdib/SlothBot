@@ -138,9 +138,8 @@ function indexSuffixes(entry, from, to, weight) {
     if (!bucket) bucket = CACHE.PATH_SUFFIX[sk] = Object.create(null);
     let pos = {x: from.x, y: from.y, roomName: from.roomName};
     for (let i = 0; i < entry.path.length; i++) {
-        if (pos.roomName !== from.roomName) break;
         if (pos.x >= 1 && pos.x <= 48 && pos.y >= 1 && pos.y <= 48) {
-            bucket[pos.x * 50 + pos.y] = {k: entry.key, i: i, t: entry.tick};
+            bucket[pos.roomName + ':' + (pos.x * 50 + pos.y)] = {k: entry.key, i: i, t: entry.tick};
         }
         pos = posAfterMove(pos, parseInt(entry.path[i], 10));
         if (!pos) break;
@@ -159,6 +158,7 @@ function cachePath(creep, from, to, pathInfo) {
     entry.key = key;
     entry.tick = tick;
     entry.structuresHash = hashRoomStructures(creep.room);
+    entry.roomHashes = undefined;
     entry.uses = (entry.uses || 0) + 1;
     entry.fromRoom = from.roomName;
 
@@ -185,15 +185,27 @@ function cachePath(creep, from, to, pathInfo) {
 // A creep standing on a cached path to the same target reuses the rest of it.
 function suffixPath(creep, to, weight) {
     const bucket = CACHE.PATH_SUFFIX && CACHE.PATH_SUFFIX[to.x + ',' + to.y + ',' + to.roomName + '_' + weight];
-    const ref = bucket && bucket[creep.pos.x * 50 + creep.pos.y];
+    const ref = bucket && bucket[creep.pos.roomName + ':' + (creep.pos.x * 50 + creep.pos.y)];
     const entry = ref && CACHE.PATH_CACHE[ref.k];
     if (!entry || entry.tick !== ref.t || !entry.key || !entry.path) return null;
-    if (entry.fromRoom !== creep.pos.roomName || ref.i >= entry.path.length) return null;
+    if (ref.i >= entry.path.length) return null;
+    const otherRoom = entry.fromRoom !== creep.pos.roomName;
     if (Game.time >= lastSeen(entry) + PATH_CACHE_TTL) return null;
-    if (entry.structuresHash !== hashRoomStructures(creep.room)) return null;
+    if (!otherRoom) {
+        if (entry.structuresHash !== hashRoomStructures(creep.room)) return null;
+    } else {
+        // entry.structuresHash only covers the first room. Other rooms get
+        // their own stamp, taken on first use and checked on later uses.
+        if (!entry.roomHashes) entry.roomHashes = {};
+        const h = hashRoomStructures(creep.room);
+        const seen = entry.roomHashes[creep.pos.roomName];
+        if (seen === undefined) entry.roomHashes[creep.pos.roomName] = h;
+        else if (seen !== h) return null;
+    }
     if ((getShibMove(creep)?.pathPosTime || 0) >= STATE_STUCK) return null;
     if (Game.time - (entry.tick || 0) >= PATH_CACHE_TTL) notePath('cacheRefreshSaves');
     entry.lastUsed = Game.time;
+    if (otherRoom) notePath('suffixHitsMulti');
     entry.uses++;
     return entry.path.slice(ref.i);
 }
