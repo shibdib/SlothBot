@@ -292,6 +292,7 @@ module.exports.loop = function () {
                 segments.storeAllyRequests();
                 require('planStore').flush();
                 require('snapStore').flush();
+                try { const net = require('pathNetwork'); net.run(); net.flush(); } catch (e) { log.e('pathNetwork: ' + (e && e.message || e)); }
             } catch (e) {
                 log.e(`saving caches: ${e && e.message || e}`);
                 if (e && e.stack) log.d(e.stack);
