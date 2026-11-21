@@ -2067,6 +2067,10 @@ function collect() {
         stats.segments = require('module.segmentManager').stats();
     } catch (e) { /* broker optional on the stats tick */
     }
+    try {
+        stats.plans = require('planStore').stats();
+    } catch (e) { /* plan store optional on the stats tick */
+    }
     return diet(stats);
 }
 
