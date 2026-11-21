@@ -867,6 +867,20 @@ function buildRoom() {
     report.profile = global._plannerStats;
     lastTickReport = report;
 
+    // Plans stored in segments 40-49 are not all on the heap yet (just after a
+    // global reset). Skip the planner this tick: a room whose plan is not loaded
+    // would otherwise look unplanned and be re-planned.
+    try {
+        const ps = require('planStore');
+        if (ps.anyNotReady()) {
+            ps.noteSkip(null, 'planner');
+            report.skipped = true;
+            report.skipReason = 'plans_not_loaded';
+            return report;
+        }
+    } catch (e) { /* store optional */
+    }
+
     const rooms = getVisibleOwnedRooms();
     report.ownedCount = rooms.length;
     // Roads already in the room when planning starts are the live network.

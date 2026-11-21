@@ -221,6 +221,10 @@ function pruneRoomMemoryFat() {
         }
         if (owned[name] || name === claimRoom) continue;
         if (mem.plan || mem.bunkerHub) continue;
+        try {
+            if (require('planStore').has(name)) continue;
+        } catch (e) { /* store optional */
+        }
         delete Memory.rooms[name];
     }
 }

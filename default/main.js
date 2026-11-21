@@ -189,6 +189,13 @@ module.exports.loop = function () {
             // Initialize Pathing Cache
             if (!segments.retrievePathing()) return;
 
+            // Room plans (segments 40-49): load after reset, getters, migration.
+            try {
+                require('planStore').tick();
+            } catch (e) {
+                log.e(`planStore: ${e && e.message || e}`);
+            }
+
             // Auto Respawn Logic — Game.spawns / Game.creeps, not a full Game.structures walk.
             if (!running) {
                 const ownedRoom = (global.MY_ROOMS && global.MY_ROOMS.length)
@@ -277,6 +284,7 @@ module.exports.loop = function () {
                 segments.storeIntel();
                 segments.storePathing();
                 segments.storeAllyRequests();
+                require('planStore').flush();
             } catch (e) {
                 log.e(`saving caches: ${e && e.message || e}`);
                 if (e && e.stack) log.d(e.stack);
