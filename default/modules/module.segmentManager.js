@@ -2,63 +2,266 @@
  * Copyright for Bob "Shibdib" Sardinia - See license file for more information,(c) 2023.
  */
 
-// 0-3 intel | 69 path | 70 routes | 90 public ally requests | 30 grafana | 31 transfers | 32 monitor
-// Screeps allows 10 active segments. This list is at that cap.
+// Segment broker. 0-3 intel | 69 path | 70 routes | 90 public ally requests
+// 30 grafana | 31 transfers | 32 monitor. IDs and formats are unchanged.
+//
+// Engine facts (screeps/driver lib/runtime/*.js):
+// - setActiveSegments(ids) takes effect next tick and is capped at 10 (runtime.js:129-146,
+//   make.js:200-202, data.js:228-252).
+// - Every loaded segment is copied into RawMemory.segments (runtime.js:191-195) and every key
+//   there is saved at the end of the tick, capped at 10 keys (runtime.js:250-268). A write
+//   does not need the segment to be active, but loaded + written-but-not-loaded must be <= 10
+//   or the whole tick's result is thrown away.
+// So the broker loads only what a reader needs next tick, and write() checks the save cap.
 const INTEL_SEGMENTS = [0, 1, 2, 3];
-const BASE_SEGMENTS = [...INTEL_SEGMENTS, 69, 70, 90];
+const RESERVED_SEGMENTS = [...INTEL_SEGMENTS, 69, 70, 90];
 const publicSegments = [90];
+const MAX_ACTIVE = 10;
+const MAX_SAVED = 10;
+
+// Priorities: higher wins a slot. Unread caches outrank everything; a reset without them
+// would wipe intel/paths.
+const P_UNREAD = 100;
+const P_STATS = 90;
+const P_ALWAYS = 80;
+const P_DIRTY = 70;
+const P_ROTATE = 20;
+const INTEL_EVERY = 500;
+const INTEL_PHASE = 250;
+const ALLY_EVERY = 15;
+const ALLY_PHASE = 7;
+
+function statsOn() {
+    return typeof GRAFANA_STATS !== 'undefined' && !!GRAFANA_STATS;
+}
 
 function grafanaSegmentId() {
-    if (typeof GRAFANA_STATS === 'undefined' || !GRAFANA_STATS) return -1;
+    if (!statsOn()) return -1;
     const id = typeof GRAFANA_SEGMENT === 'number' ? GRAFANA_SEGMENT : 30;
-    if (!(id >= 0 && id <= 99)) return -1;
-    for (let i = 0; i < BASE_SEGMENTS.length; i++) {
-        if (BASE_SEGMENTS[i] === id) return -1;
-    }
+    if (!(id >= 0 && id <= 99) || RESERVED_SEGMENTS.indexOf(id) >= 0) return -1;
     return id;
 }
 
 function transferSegmentId() {
-    if (typeof GRAFANA_STATS === 'undefined' || !GRAFANA_STATS) return -1;
+    if (!statsOn()) return -1;
     const id = typeof GRAFANA_TRANSFER_SEGMENT === 'number' ? GRAFANA_TRANSFER_SEGMENT : 31;
-    if (!(id >= 0 && id <= 99)) return -1;
-    const g = grafanaSegmentId();
-    if (id === g) return -1;
-    for (let i = 0; i < BASE_SEGMENTS.length; i++) {
-        if (BASE_SEGMENTS[i] === id) return -1;
-    }
+    if (!(id >= 0 && id <= 99) || id === grafanaSegmentId() || RESERVED_SEGMENTS.indexOf(id) >= 0) return -1;
     return id;
 }
 
 function monitorSegmentId() {
-    if (typeof GRAFANA_STATS === 'undefined' || !GRAFANA_STATS) return -1;
+    if (!statsOn()) return -1;
     const id = typeof GRAFANA_MONITOR_SEGMENT === 'number' ? GRAFANA_MONITOR_SEGMENT : 32;
-    if (!(id >= 0 && id <= 99)) return -1;
-    if (id === grafanaSegmentId() || id === transferSegmentId()) return -1;
-    for (let i = 0; i < BASE_SEGMENTS.length; i++) {
-        if (BASE_SEGMENTS[i] === id) return -1;
-    }
+    if (!(id >= 0 && id <= 99) || id === grafanaSegmentId() || id === transferSegmentId()) return -1;
+    if (RESERVED_SEGMENTS.indexOf(id) >= 0) return -1;
     return id;
 }
 
-function activeSegmentList() {
-    const g = grafanaSegmentId();
-    const t = transferSegmentId();
-    const m = monitorSegmentId();
-    const segs = BASE_SEGMENTS.slice();
-    const add = (id) => {
-        if (!(id >= 0 && id <= 99) || segs.indexOf(id) >= 0 || segs.length >= 10) return;
-        segs.push(id);
-    };
-    add(g);
-    add(t);
-    add(m >= 0 ? m : 32);
-    return segs;
+function grafanaInterval() {
+    const n = typeof GRAFANA_INTERVAL === 'number' ? GRAFANA_INTERVAL : 20;
+    return n > 0 ? n : 20;
 }
 
-// Last request of the tick wins. Later callers must not drop 32.
+// Heap state. Requests live until their `until` tick; a global reset clears them and the
+// static rules below re-request what the caches need.
+function state() {
+    if (!global._segBroker) {
+        global._segBroker = {
+            req: {},            // id -> {p, every, phase, until, tag}
+            intelRead: false,
+            pathRead: false,
+            lastList: null,
+            loadedTick: -1,
+            loaded: 0,
+            win: {n: 0, freeSum: 0, freeMin: MAX_ACTIVE, reqMax: 0, loadedMax: 0, missed: 0, deferred: 0},
+            missedTotal: 0,
+            missedBy: {},
+        };
+    }
+    return global._segBroker;
+}
+
+function now() {
+    return typeof Game !== 'undefined' && Game ? Game.time : 0;
+}
+
+/**
+ * Ask for segment `id` to be loaded. Evaluated for the next tick (the engine loads it then).
+ * opts.every/opts.phase: only on ticks where (tick % every) === phase.
+ * opts.until: last tick the request is wanted (default: next tick only).
+ */
+function request(id, priority, opts) {
+    id = +id;
+    if (!(id >= 0 && id <= 99)) return false;
+    const o = opts || {};
+    const st = state();
+    const until = o.until != null ? o.until : now() + 1;
+    const prev = st.req[id];
+    if (prev && prev.until >= until && prev.p >= (priority || 0) && !prev.every) return true;
+    st.req[id] = {
+        p: priority || 0,
+        every: o.every > 0 ? o.every : 0,
+        phase: o.every > 0 ? ((o.phase || 0) % o.every) : 0,
+        until,
+        tag: o.tag || '',
+    };
+    return true;
+}
+
+function release(id) {
+    delete state().req[+id];
+}
+
+function wantedOn(r, tick) {
+    if (r.until != null && tick > r.until) return false;
+    if (r.every > 0 && (tick % r.every) !== r.phase) return false;
+    return true;
+}
+
+// Static rules: what the bot's own readers need on `tick`.
+function staticWants(tick) {
+    const st = state();
+    const out = [];
+    for (const id of INTEL_SEGMENTS) {
+        if (!st.intelRead) out.push([id, P_UNREAD]);
+        else if (tick % INTEL_EVERY === INTEL_PHASE) out.push([id, P_ROTATE]);
+    }
+    if (!st.pathRead) {
+        out.push([69, P_UNREAD]);
+        out.push([70, P_UNREAD]);
+    } else {
+        out.push([69, P_ALWAYS]);
+        out.push([70, P_ALWAYS]);
+    }
+    if (tick % ALLY_EVERY === ALLY_PHASE) out.push([90, P_ROTATE]);
+    // Grafana writes 30/31/32 only on tick % interval === 0 and only when the segment is
+    // loaded; 31 is also read back into the heap the first time it is loaded.
+    if (statsOn() && tick % grafanaInterval() === 0) {
+        const g = grafanaSegmentId();
+        const t = transferSegmentId();
+        const m = monitorSegmentId();
+        if (g >= 0) out.push([g, P_STATS]);
+        if (t >= 0) out.push([t, P_STATS]);
+        if (m >= 0) out.push([m, P_STATS]);
+    }
+    return out;
+}
+
+// The list for `tick` (normally Game.time + 1), highest priority first, capped at 10.
+function plan(tick) {
+    const st = state();
+    const best = {};
+    const add = (id, p) => {
+        if (best[id] == null || p > best[id]) best[id] = p;
+    };
+    for (const [id, p] of staticWants(tick)) add(id, p);
+    for (const k in st.req) {
+        const r = st.req[k];
+        if (r.until != null && r.until < tick) {
+            delete st.req[k];
+            continue;
+        }
+        if (wantedOn(r, tick)) add(+k, r.p);
+    }
+    const ids = Object.keys(best).map(Number);
+    ids.sort((a, b) => (best[b] - best[a]) || (a - b));
+    return {list: ids.slice(0, MAX_ACTIVE), requested: ids.length};
+}
+
+// Count what the engine handed us this tick (before any write adds keys).
+function observe() {
+    const st = state();
+    const t = now();
+    if (st.loadedTick === t || typeof RawMemory === 'undefined' || !RawMemory.segments) return;
+    st.loadedTick = t;
+    st.loaded = Object.keys(RawMemory.segments).length;
+}
+
+// Last request of the tick wins. main.js calls this in its finally block.
 function pinActive() {
-    RawMemory.setActiveSegments(activeSegmentList());
+    const st = state();
+    const p = plan(now() + 1);
+    RawMemory.setActiveSegments(p.list);
+    st.lastList = p.list;
+    const w = st.win;
+    const free = MAX_ACTIVE - p.list.length;
+    w.n++;
+    w.freeSum += free;
+    if (free < w.freeMin) w.freeMin = free;
+    if (p.requested > w.reqMax) w.reqMax = p.requested;
+    if (st.loaded > w.loadedMax) w.loadedMax = st.loaded;
+    st.requested = p.requested;
+    return p.list;
+}
+
+function isLoaded(id) {
+    return typeof RawMemory !== 'undefined' && !!RawMemory.segments && RawMemory.segments[id] !== undefined;
+}
+
+// A reader wanted `id` this tick and it was not loaded. It falls back to the heap.
+function noteMiss(id, why) {
+    const st = state();
+    st.win.missed++;
+    st.missedTotal++;
+    const k = String(id) + (why ? ':' + why : '');
+    st.missedBy[k] = (st.missedBy[k] || 0) + 1;
+}
+
+// Save-cap check: the engine saves every key in RawMemory.segments (loaded + written).
+function canWrite(ids) {
+    if (typeof RawMemory === 'undefined' || !RawMemory.segments) return false;
+    const keys = Object.keys(RawMemory.segments);
+    let extra = 0;
+    for (const id of ids) if (RawMemory.segments[id] === undefined) extra++;
+    return keys.length + extra <= MAX_SAVED;
+}
+
+/**
+ * Write one or more whole segments ({id: string}) all-or-nothing. Returns false and asks for
+ * the segments next tick when the save cap would be exceeded; the caller retries then.
+ */
+function writeMany(map) {
+    observe();
+    const ids = Object.keys(map).map(Number);
+    if (!canWrite(ids)) {
+        const st = state();
+        st.win.deferred++;
+        for (const id of ids) request(id, P_DIRTY, {until: now() + 1, tag: 'dirty'});
+        return false;
+    }
+    for (const id of ids) RawMemory.segments[id] = map[id];
+    return true;
+}
+
+function write(id, str) {
+    const m = {};
+    m[id] = str;
+    return writeMany(m);
+}
+
+// Per-window numbers for seg30; resets the window.
+function stats() {
+    const st = state();
+    const w = st.win;
+    const out = {
+        requested: st.requested || 0,
+        requestedMax: w.reqMax,
+        loaded: st.loaded,
+        loadedMax: w.loadedMax,
+        active: st.lastList ? st.lastList.length : 0,
+        freeSlots: {min: w.n ? w.freeMin : 0, avg: w.n ? Math.round(w.freeSum / w.n * 100) / 100 : 0},
+        missedReads: w.missed,
+        missedTotal: st.missedTotal,
+        deferredWrites: w.deferred,
+        intelRead: st.intelRead ? 1 : 0,
+        pathRead: st.pathRead ? 1 : 0,
+    };
+    st.win = {n: 0, freeSum: 0, freeMin: MAX_ACTIVE, reqMax: 0, loadedMax: 0, missed: 0, deferred: 0};
+    return out;
+}
+
+function activeSegmentList() {
+    return plan(now() + 1).list;
 }
 
 const DEFAULT_ALLY_REQUESTS = () => ({
@@ -83,9 +286,9 @@ function isValidIntel() {
 }
 
 function clearIntelSegments() {
-    for (const id of INTEL_SEGMENTS) {
-        RawMemory.segments[id] = '';
-    }
+    const m = {};
+    for (const id of INTEL_SEGMENTS) m[id] = '';
+    return writeMany(m);
 }
 
 function parseAllyRequests(raw) {
@@ -139,8 +342,22 @@ function scheduleForeignAllyRead() {
 }
 
 module.exports.pinActive = pinActive;
+module.exports.request = request;
+module.exports.release = release;
+module.exports.isLoaded = isLoaded;
+module.exports.noteMiss = noteMiss;
+module.exports.write = write;
+module.exports.writeMany = writeMany;
+module.exports.canWrite = canWrite;
+module.exports.stats = stats;
+module.exports.plan = plan;
+module.exports.activeSegmentList = activeSegmentList;
+module.exports.observe = observe;
+module.exports.PRIORITY = {UNREAD: P_UNREAD, STATS: P_STATS, ALWAYS: P_ALWAYS, DIRTY: P_DIRTY, ROTATE: P_ROTATE};
+module.exports.MAX_ACTIVE = MAX_ACTIVE;
 
 module.exports.init = function () {
+    observe();
     pinActive();
     RawMemory.setPublicSegments(publicSegments);
     RawMemory.setDefaultPublicSegment(publicSegments[0]);
@@ -161,7 +378,7 @@ module.exports.storeAllyRequests = function () {
         log.d(`Error syncing ally boost requests: ${e}`, 'SEGMENT MANAGER: ');
     }
     try {
-        RawMemory.segments[90] = JSON.stringify(ALLY_HELP_REQUESTS[MY_USERNAME]);
+        write(90, JSON.stringify(ALLY_HELP_REQUESTS[MY_USERNAME]));
     } catch (e) {
         log.e(`Error storing ally requests: ${e}`, 'SEGMENT MANAGER: ');
     }
@@ -186,6 +403,7 @@ module.exports.retrieveIntel = function () {
 
             if (allAccessible) {
                 intelSegmentChecked = true;
+                state().intelRead = true;
                 intelCheckCounter = 0;
                 global.INTEL = {};
                 for (const id of INTEL_SEGMENTS) {
@@ -204,14 +422,19 @@ module.exports.retrieveIntel = function () {
                 log.d('Intel segments retrieved.', 'INTEL MANAGER: ');
             } else {
                 intelCheckCounter++;
-                RawMemory.setActiveSegments(activeSegmentList());
+                for (const id of INTEL_SEGMENTS) {
+                    if (RawMemory.segments[id] === undefined) noteMiss(id, 'intel');
+                    request(id, P_UNREAD, {until: Game.time + 1, tag: 'intel'});
+                }
                 log.d('Intel segments not accessible, retrying next tick.', 'INTEL MANAGER: ');
                 return true;
             }
         } else {
             intelSegmentChecked = true;
+            state().intelRead = true;
             intelCheckCounter = 0;
             global.INTEL = {};
+            // storeIntel runs later this tick (lastIntelStore unset) and rewrites all four.
             clearIntelSegments();
             Memory.intelVersion = INTEL_VERSION;
             global.rebuildIntelIndexes();
@@ -219,6 +442,7 @@ module.exports.retrieveIntel = function () {
         }
     } else {
         intelSegmentChecked = true;
+        state().intelRead = true;
         intelCheckCounter = 0;
         global.INTEL = {};
         global.rebuildIntelIndexes();
@@ -255,8 +479,7 @@ module.exports.storeIntel = function () {
         if (!isValidIntel()) {
             log.a('Invalid intel cache, clearing.', 'INTEL MANAGER: ');
             global.INTEL = {};
-            clearIntelSegments();
-            lastIntelStore = Game.time;
+            if (clearIntelSegments()) lastIntelStore = Game.time;
             return;
         }
 
@@ -279,16 +502,19 @@ module.exports.storeIntel = function () {
                 i++;
             }
 
+            const out = {};
             for (const id of INTEL_SEGMENTS) {
                 let stringified = JSON.stringify(segmentsData[id]);
                 if (stringified.length >= 95000) {
                     cleanStore(segmentsData[id]);
                     stringified = JSON.stringify(segmentsData[id]);
                 }
-                RawMemory.segments[id] = stringified;
+                out[id] = stringified;
             }
 
-            lastIntelStore = Game.time;
+            // All four or none: a partial write would mix old and new room splits.
+            // On a deferred write the broker loads them next tick and this retries.
+            if (writeMany(out)) lastIntelStore = Game.time;
         } catch (e) {
             log.e('Error stringifying intel cache, skipping store.', 'INTEL MANAGER: ');
             if (e && e.stack) log.d(e.stack);
@@ -306,12 +532,16 @@ module.exports.retrievePathing = function () {
         if (Memory.pathingVersion === PATHFINDER_VERSION) {
             if (RawMemory.segments[69] === undefined || RawMemory.segments[70] === undefined) {
                 pathingCheckCounter++;
-                RawMemory.setActiveSegments(activeSegmentList());
+                for (const id of [69, 70]) {
+                    if (RawMemory.segments[id] === undefined) noteMiss(id, 'path');
+                    request(id, P_UNREAD, {until: Game.time + 1, tag: 'path'});
+                }
                 log.d('Pathing/Routing segments not accessible, retrying next tick.', 'PATHING MANAGER: ');
                 return true;
             }
 
             pathingSegmentChecked = true;
+            state().pathRead = true;
             pathingCheckCounter = 0;
 
             if (_.size(RawMemory.segments[69])) {
@@ -342,16 +572,17 @@ module.exports.retrievePathing = function () {
             }
         } else {
             pathingSegmentChecked = true;
+            state().pathRead = true;
             pathingCheckCounter = 0;
             global.CACHE.PATH_CACHE = {};
             global.CACHE.ROUTE_CACHE = {};
-            RawMemory.segments[69] = '';
-            RawMemory.segments[70] = '';
+            writeMany({69: '', 70: ''});
             Memory.pathingVersion = PATHFINDER_VERSION;
             log.a('Pathfinder update detected, wiping caches.', 'PATHING MANAGER: ');
         }
     } else {
         pathingSegmentChecked = true;
+        state().pathRead = true;
         pathingCheckCounter = 0;
         global.CACHE.PATH_CACHE = {};
         global.CACHE.ROUTE_CACHE = {};
@@ -372,7 +603,7 @@ module.exports.storePathing = function () {
     if (!lastPathStore || lastPathStore + CREEP_LIFE_TIME < Game.time) {
         if (!_.size(CACHE.PATH_CACHE)) {
             global.CACHE.PATH_CACHE = {};
-            RawMemory.segments[69] = '';
+            write(69, '');
         } else {
             try {
                 const pc = require('pathPathCache');
@@ -385,18 +616,18 @@ module.exports.storePathing = function () {
                     stringified = JSON.stringify(exported);
                 }
                 if (stringified.length < 100000) {
-                    RawMemory.segments[69] = stringified;
-                    lastPathStore = Game.time;
-                    global._pathSegStore = {
-                        bytes: stringified.length,
-                        entries: Object.keys(exported.e).length,
-                        tick: Game.time,
-                    };
+                    if (write(69, stringified)) {
+                        lastPathStore = Game.time;
+                        global._pathSegStore = {
+                            bytes: stringified.length,
+                            entries: Object.keys(exported.e).length,
+                            tick: Game.time,
+                        };
+                    }
                 } else {
                     log.d('Path cache still over 100KB after cleanup, clearing.', 'PATHING MANAGER: ');
                     global.CACHE.PATH_CACHE = {};
-                    RawMemory.segments[69] = '';
-                    lastPathStore = Game.time;
+                    if (write(69, '')) lastPathStore = Game.time;
                 }
             } catch (e) {
                 log.e('Error stringifying pathing cache, skipping store.', 'PATHING MANAGER: ');
@@ -408,7 +639,7 @@ module.exports.storePathing = function () {
     if (!lastRouteStore || lastRouteStore + CREEP_LIFE_TIME < Game.time) {
         if (!_.size(CACHE.ROUTE_CACHE)) {
             global.CACHE.ROUTE_CACHE = {};
-            RawMemory.segments[70] = '';
+            write(70, '');
         } else {
             try {
                 let stringified = JSON.stringify(CACHE.ROUTE_CACHE);
@@ -418,13 +649,11 @@ module.exports.storePathing = function () {
                     stringified = JSON.stringify(CACHE.ROUTE_CACHE);
                 }
                 if (stringified.length < 100000) {
-                    RawMemory.segments[70] = stringified;
-                    lastRouteStore = Game.time;
+                    if (write(70, stringified)) lastRouteStore = Game.time;
                 } else {
                     log.e('Route cache still over 100KB after cleanup, clearing.', 'PATHING MANAGER: ');
                     global.CACHE.ROUTE_CACHE = {};
-                    RawMemory.segments[70] = '';
-                    lastRouteStore = Game.time;
+                    if (write(70, '')) lastRouteStore = Game.time;
                 }
             } catch (e) {
                 log.e('Error stringifying routing cache, skipping store.', 'PATHING MANAGER: ');
