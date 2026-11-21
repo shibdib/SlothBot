@@ -172,6 +172,14 @@ const FORMING_RENEW_TARGET = CREEP_LIFE_TIME - 25;
 // together so one body on the labs cannot hop dest alone.
 const DEPART_GATHER_TICKS = 50;
 
+// BEGIN contestOrphan
+// A contestRemote body with no destination: the contest is gone and nothing
+// in operationManagement handles it. Idle-pool and recycling bodies are excluded.
+function contestOrphan(memory) {
+    return !!(memory && memory.operation === 'contestRemote' && !memory.destination && !memory.idleMil && !memory.recycling);
+}
+// END contestOrphan
+
 class RoleLongbowSquad {
     constructor(creep) {
         this.creep = creep;
@@ -198,6 +206,14 @@ class RoleLongbowSquad {
         return this.squad;
     }
 
+    // Contest bodies with no destination: park in the idle pool or recycle.
+    retireContestOrphan() {
+        const creep = this.creep;
+        if (!creep || !contestOrphan(creep.memory)) return false;
+        this.offerReuse(creep);
+        return true;
+    }
+
     performRoleActions() {
         this.rememberSiegePos();
         // Last tick's freeze must not count again if this tick shoots or moves.
@@ -207,6 +223,7 @@ class RoleLongbowSquad {
             return;
         }
         if (this.retireOrphan()) return;
+        if (this.retireContestOrphan()) return;
         if (this.housekeeping()) {
             this.noteSiege(false);
             return;
@@ -5252,3 +5269,4 @@ class RoleLongbowSquad {
 
 profiler.registerClass(RoleLongbowSquad, 'longbowSquad');
 module.exports = RoleLongbowSquad;
+module.exports.contestOrphan = contestOrphan;
