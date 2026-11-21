@@ -98,7 +98,7 @@ class RoleRemoteHauler {
                 return true;
             }
         }
-        if (Game.time % 50 === 0 && safemodeGeneration(this.creep)) return true;
+        if ((Game.time % 50 === 0 || (this.store[RESOURCE_GHODIUM] || 0) > 0) && safemodeGeneration(this.creep)) return true;
         // Recycle if the assigned remote is no longer viable (destination is the colony, not the remote).
         if (Game.time % 30 === 0 && remoteRoom && INTEL[remoteRoom]) {
             const intel = INTEL[remoteRoom];
@@ -1097,41 +1097,50 @@ function dropOff(creep) {
 function safemodeGeneration(creep) {
     const memory = creep.memory;
     if (memory.safemodeCheck || creep.room.name !== memory.colony) return false;
-    memory.safemodeCheck = true;
 
-    const ghodiumHave = ((creep.room.storage && creep.room.storage.store[RESOURCE_GHODIUM]) || 0)
+    // Ghodium already on the creep counts toward the charge.
+    const held = creep.store[RESOURCE_GHODIUM] || 0;
+    const need = Math.max(0, SAFE_MODE_COST - held);
+    const ghodiumHave = held
+        + ((creep.room.storage && creep.room.storage.store[RESOURCE_GHODIUM]) || 0)
         + ((creep.room.terminal && creep.room.terminal.store[RESOURCE_GHODIUM]) || 0);
-    if (creep.store.getFreeCapacity() < SAFE_MODE_COST ||
+    // The latch is set only when this room cannot do the job now. Otherwise a later % 50 tick may still finish it.
+    if (creep.store.getFreeCapacity() < need ||
         ghodiumHave < SAFE_MODE_COST ||
         creep.room.controller.safeModeAvailable >= 2) {
+        memory.safemodeCheck = true;
         return false;
     }
 
-    if (creep.store[RESOURCE_GHODIUM] < SAFE_MODE_COST) {
-        const ghodiumStorage = (creep.room.storage && (creep.room.storage.store[RESOURCE_GHODIUM] || 0) >= SAFE_MODE_COST)
+    if (held < SAFE_MODE_COST) {
+        const ghodiumStorage = (creep.room.storage && (creep.room.storage.store[RESOURCE_GHODIUM] || 0) >= need)
             ? creep.room.storage
-            : (creep.room.terminal && (creep.room.terminal.store[RESOURCE_GHODIUM] || 0) >= SAFE_MODE_COST)
+            : (creep.room.terminal && (creep.room.terminal.store[RESOURCE_GHODIUM] || 0) >= need)
                 ? creep.room.terminal
                 : null;
         if (ghodiumStorage) {
-            const result = creep.withdraw(ghodiumStorage, RESOURCE_GHODIUM, SAFE_MODE_COST);
+            const result = creep.withdraw(ghodiumStorage, RESOURCE_GHODIUM, need);
             if (result === ERR_NOT_IN_RANGE) {
                 creep.shibMove(ghodiumStorage);
-            } else if (result === OK || result === ERR_FULL || result === ERR_NOT_ENOUGH_RESOURCES) {
-                memory.storageDestination = undefined;
-                creep.clearShibMove();
+                return true;
             }
+            // A successful withdraw leaves the latch open so the next tick generates.
+            memory.storageDestination = undefined;
+            creep.clearShibMove();
+            if (result !== OK) memory.safemodeCheck = true;
             return true;
         }
-    } else {
-        const result = creep.generateSafeMode(creep.room.controller);
-        if (result === ERR_NOT_IN_RANGE) {
-            creep.shibMove(creep.room.controller);
-            return true;
-        }
-        return result === OK;
+        memory.safemodeCheck = true;
+        return false;
     }
-    return false;
+
+    const result = creep.generateSafeMode(creep.room.controller);
+    if (result === ERR_NOT_IN_RANGE) {
+        creep.shibMove(creep.room.controller);
+        return true;
+    }
+    memory.safemodeCheck = true;
+    return result === OK;
 }
 
 profiler.registerClass(RoleRemoteHauler, 'RemoteHauler');

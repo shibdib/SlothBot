@@ -299,6 +299,9 @@ function canUseTerminal(roomName) {
 const txFactorByPair = Object.create(null);
 // resource|from>to -> Game.time of the last owned send. Global reset clears it.
 const energyFlow = Object.create(null);
+// Battery-only destination cooldown. planBatteryTransfers reads it; canUseTerminal never does.
+const batteryDestLock = Object.create(null);
+const BATTERY_DEST_LOCK = 500;
 let termHoldTick = -1;
 let termHoldIndex = null;
 
@@ -430,8 +433,9 @@ function siegeStagingSend(destName, resource) {
     }
 }
 
+// Returns true when the transfer was queued, false when a fee or budget gate rejected it.
 function addTransfer(transfers, transfer) {
-    if (transfer.amount < minSendAmount(transfer.resource)) return;
+    if (transfer.amount < minSendAmount(transfer.resource)) return false;
     if (transfer.resource !== RESOURCE_ENERGY && transfer.resource !== RESOURCE_BATTERY && transfer.resource !== RESOURCE_OPS) {
         const kind = transfer.kind;
         const siege = kind === 'siege';
@@ -442,14 +446,14 @@ function addTransfer(transfers, transfer) {
         // A siege pad waiting on T3 pays the fee from whatever energy is
         // actually in the terminal. The 15k buffer is for ordinary deals.
         if (siege) {
-            if (fee > energy) return;
+            if (fee > energy) return false;
         } else if (!emergency) {
             let allowed = true;
             try {
                 allowed = require('termBudget').mineralFeeAllowed(energy, fee, {emergency: false});
             } catch (e) { /* budget module optional */
             }
-            if (!allowed) return;
+            if (!allowed) return false;
         }
     }
     transfers.push(transfer);
@@ -457,6 +461,7 @@ function addTransfer(transfers, transfer) {
     let bag = inboundIndex[transfer.to];
     if (!bag) bag = inboundIndex[transfer.to] = Object.create(null);
     bag[transfer.resource] = (bag[transfer.resource] || 0) + transfer.amount;
+    return true;
 }
 
 function planResourceTransfers(transfers, resource, profiles, options = {}) {
@@ -526,12 +531,12 @@ function planResourceTransfers(transfers, resource, profiles, options = {}) {
         }
 
         candidates.sort((a, b) => b.score - a.score);
-        const best = candidates[0];
-        if (!best) continue;
-
-        addTransfer(transfers, best);
-        const srcEntry = exportable.find(e => e.name === best.from);
-        if (srcEntry) srcEntry.amount -= best.amount;
+        for (const best of candidates) {
+            if (!addTransfer(transfers, best)) continue;
+            const srcEntry = exportable.find(e => e.name === best.from);
+            if (srcEntry) srcEntry.amount -= best.amount;
+            break;
+        }
     }
 }
 
@@ -602,7 +607,9 @@ function planUrgentTransfers(transfers, ledger, profiles) {
         }
 
         candidates.sort((a, b) => b.score - a.score);
-        if (candidates[0]) addTransfer(transfers, candidates[0]);
+        for (const c of candidates) {
+            if (addTransfer(transfers, c)) break;
+        }
     }
 }
 
@@ -611,6 +618,7 @@ function planBatteryTransfers(transfers, profiles) {
         const destRoom = Game.rooms[profile.name];
         if (!destRoom?.terminal || !destRoom.factory || !canUseTerminal(profile.name)) continue;
         if (destRoom.memory.dangerousAttack || !FactoryControl.roomNeedsBatteryInbound(destRoom)) continue;
+        if (isRoomCapacityPressured(destRoom) || batteryDestLock[profile.name] > Game.time) continue;
         // CRIT dests need raw energy now; unpack whatever batteries they already have.
         if (liquidGrade(destRoom) <= 0) continue;
 
@@ -657,7 +665,9 @@ function planBatteryTransfers(transfers, profiles) {
         }
 
         candidates.sort((a, b) => b.score - a.score);
-        if (candidates[0]) addTransfer(transfers, candidates[0]);
+        for (const c of candidates) {
+            if (addTransfer(transfers, c)) break;
+        }
     }
 }
 
@@ -876,7 +886,9 @@ function planFunnelEnergy(transfers, profiles) {
     }
 
     candidates.sort((a, b) => b.score - a.score);
-    if (candidates[0]) addTransfer(transfers, candidates[0]);
+    for (const c of candidates) {
+        if (addTransfer(transfers, c)) break;
+    }
 }
 
 function planSurplusEnergyToCores(transfers, profiles) {
@@ -929,8 +941,7 @@ function planSurplusEnergyToCores(transfers, profiles) {
         considerEnergyDonor(picked, srcRoom, Game.rooms[dest.name], desired, ENERGY_SEND_MIN, {
             kind: 'energy',
         });
-        if (!picked[0]) continue;
-        addTransfer(transfers, picked[0]);
+        if (!picked[0] || !addTransfer(transfers, picked[0])) continue;
         if (picked[0].resource === RESOURCE_ENERGY) {
             dest.free -= picked[0].amount;
             dest.stock += picked[0].amount;
@@ -990,10 +1001,11 @@ function planEnergyTransfers(transfers, profiles) {
         }
 
         candidates.sort((a, b) => b.score - a.score);
-        const best = candidates[0];
-        if (!best) continue;
-        addTransfer(transfers, best);
-        usedSources[best.from] = true;
+        for (const c of candidates) {
+            if (!addTransfer(transfers, c)) continue;
+            usedSources[c.from] = true;
+            break;
+        }
     }
 }
 
@@ -1249,10 +1261,14 @@ function planAllyTransfers(transfers, ledger, profiles) {
         }
 
         candidates.sort((a, b) => b.score - a.score);
-        if (candidates[0]) {
-            addTransfer(transfers, candidates[0]);
-            usedSources[candidates[0].from] = true;
-        } else {
+        let accepted = false;
+        for (const c of candidates) {
+            if (!addTransfer(transfers, c)) continue;
+            usedSources[c.from] = true;
+            accepted = true;
+            break;
+        }
+        if (!accepted) {
             try {
                 require('module.grafana').noteAllyDecline(username, resourceType);
             } catch (e) { /* ignore */
@@ -1445,8 +1461,14 @@ function planPressureTransfers(transfers, profiles) {
             }
 
             candidates.sort((a, b) => b.score - a.score);
-            if (candidates[0]) {
-                addTransfer(transfers, candidates[0]);
+            let accepted = false;
+            for (const c of candidates) {
+                if (addTransfer(transfers, c)) {
+                    accepted = true;
+                    break;
+                }
+            }
+            if (accepted) {
                 planned = true;
                 // One outbound pressure plan per source room is enough; only one send/tick executes.
                 break;
@@ -1500,7 +1522,9 @@ function planPressureTransfers(transfers, profiles) {
         }
 
         energyCandidates.sort((a, b) => b.score - a.score);
-        if (energyCandidates[0]) addTransfer(transfers, energyCandidates[0]);
+        for (const c of energyCandidates) {
+            if (addTransfer(transfers, c)) break;
+        }
     }
 }
 
@@ -1543,7 +1567,9 @@ function planEnergyRescue(transfers, profiles) {
             });
         }
         candidates.sort((a, b) => b.score - a.score);
-        if (candidates[0]) addTransfer(transfers, candidates[0]);
+        for (const c of candidates) {
+            if (addTransfer(transfers, c)) break;
+        }
     }
 }
 
@@ -1643,9 +1669,10 @@ function planRecoveryRescue(transfers, profiles) {
             });
         }
         candidates.sort((a, b) => b.score - a.score);
-        if (candidates[0]) {
-            addTransfer(transfers, candidates[0]);
-            usedDonors[candidates[0].from] = 1;
+        for (const c of candidates) {
+            if (!addTransfer(transfers, c)) continue;
+            usedDonors[c.from] = 1;
+            break;
         }
     }
 }
@@ -1722,15 +1749,13 @@ function recordTransferEnergyCost(terminal, resource, amount, destRoom) {
 function markTerminalsUsed(from, to, resource, kind) {
     noteOwnedFlow(from, to, resource, kind);
     state.usedTerminals[from] = {tick: Game.time};
-    // Dest lock matches terminal cooldown (10) so a lab can take a second input
-    // next cycle. Batteries use a longer lock only when the dest is energy-OK
-    // so a CRIT/LOW room is not blocked from energy fills for 500 ticks.
-    let destLock = 10;
+    // Every dest takes the 10-tick terminal cooldown. A battery send to an
+    // energy-OK dest also paces later battery sends through batteryDestLock.
+    state.usedTerminals[to] = {tick: Game.time + 10};
     if (resource === RESOURCE_BATTERY) {
         const dest = Game.rooms[to];
-        destLock = dest && liquidGrade(dest) < 2 ? 10 : 500;
+        if (dest && liquidGrade(dest) >= 2) batteryDestLock[to] = Game.time + BATTERY_DEST_LOCK;
     }
-    state.usedTerminals[to] = {tick: Game.time + destLock};
 }
 
 function executeTransfer(terminal, transfer) {
