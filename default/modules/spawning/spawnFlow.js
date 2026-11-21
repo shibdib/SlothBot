@@ -208,6 +208,12 @@ function rampartHitsMax(rcl) {
     return rcl >= 8 ? 300000000 : 30000000;
 }
 
+/**
+ * Minimum rampart pump target for an RCL8 room that is not spending from a
+ * surplus. Below this, wallers drip at 2 WORK and the seal never climbs.
+ */
+const RCL8_BARRIER_FLOOR = 2000000;
+
 /** Pump cap for wallers/drones. Maintenance goes to hitsMax separately. */
 function barrierHitsTarget(room, maintenance) {
     const rcl = (room && room.controller && room.controller.level != null)
@@ -223,7 +229,7 @@ function barrierHitsTarget(room, maintenance) {
             else if (stock >= 1000000) target = 20000000;
             else target = 10000000;
         } else if (energyState >= 2) target = 2000000;
-        else target = 200000;
+        else target = RCL8_BARRIER_FLOOR;
     } else {
         target = 100000;
         if (rcl >= 6) target = 5000000;
@@ -1394,6 +1400,7 @@ module.exports = {
     barrierEnergyState,
     barrierHitsTarget,
     barrierHitsFor,
+    RCL8_BARRIER_FLOOR,
     nukeHitsAt,
     nukeGap,
     nukeDefenseStatus,

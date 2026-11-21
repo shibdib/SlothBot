@@ -8,6 +8,7 @@ const spawnState = require('spawnState');
 const {
     getFlowContext,
     spawnEnergyState,
+    RCL8_BARRIER_FLOOR,
     usableEnergyState,
     barrierEnergyState,
     barrierHitsTarget,
@@ -273,7 +274,21 @@ function countRampartsByHits(room, dyingHits, unsafeHits, thinHits) {
     return {dying, unsafe, thin};
 }
 
+function minRampartHits(room) {
+    const ram = room.ramparts || [];
+    let min = Infinity;
+    for (let i = 0; i < ram.length; i++) {
+        const h = ram[i].hits;
+        if (h < min) min = h;
+    }
+    return min;
+}
+
 function resolveWallerNeed(room, barrierSites, spareIncome) {
+    // RCL8 below the barrier floor keeps a waller; a hole well under it gets two.
+    const minHits = minRampartHits(room);
+    const rcl8Hungry = !!(room.controller && room.controller.level >= 8 && minHits < RCL8_BARRIER_FLOOR);
+    const hungryCount = rcl8Hungry ? (minHits < RCL8_BARRIER_FLOOR / 2 ? 2 : 1) : 0;
     let allowsSeal = false;
     try {
         allowsSeal = require('planGeomRamparts').roomAllowsBunkerPerimeter(room);
@@ -283,8 +298,13 @@ function resolveWallerNeed(room, barrierSites, spareIncome) {
     const nuke = nukeDefenseStatus(room);
     const nukePlan = wallerNukePlan(nuke.short, nuke.eta, barrierEnergyState(room));
     if (!allowsSeal) {
-        if (!nukePlan) return {wallerCount: 0, urgentWalls: false, pumping: false, nukeBand: null};
-        return {wallerCount: nukePlan.count, urgentWalls: true, pumping: false, nukeBand: nukePlan.band};
+        if (!nukePlan && !rcl8Hungry) return {wallerCount: 0, urgentWalls: false, pumping: false, nukeBand: null};
+        return {
+            wallerCount: Math.max(nukePlan ? nukePlan.count : 0, hungryCount),
+            urgentWalls: true,
+            pumping: false,
+            nukeBand: nukePlan ? nukePlan.band : null,
+        };
     }
     let missingSeal = false;
     try {
@@ -311,6 +331,7 @@ function resolveWallerNeed(room, barrierSites, spareIncome) {
     }
     if (spendState >= 2 && thin >= SECOND_WALLER_WORK) wallerCount = Math.max(wallerCount, 2);
     if (spendState >= 3 && thin > 0) wallerCount = Math.max(wallerCount, 2);
+    if (rcl8Hungry) wallerCount = Math.max(wallerCount, hungryCount);
     // RCL8 used to keep a full-size pack even at spare < 10. When the seal is
     // already at the operating target, cap to one waller and let the body drip.
     const atTarget = dying === 0 && unsafe === 0 && thin === 0;

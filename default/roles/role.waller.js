@@ -5,6 +5,7 @@
 const profiler = require("tools.profiler");
 const {
     spawnEnergyState,
+    RCL8_BARRIER_FLOOR,
     barrierHitsTarget,
     barrierHitsFor,
     nukeHitsAt,
@@ -33,6 +34,29 @@ function bootstrapHits() {
 
 function roomRcl(room) {
     return room && room.controller && room.controller.level != null ? room.controller.level : (room && room.level) || 0;
+}
+
+// Hungry RCL8 rooms give up the boost wait after this many ticks.
+const WALLER_BOOST_GIVE_UP = 50;
+
+function minRampartHitsOf(room) {
+    const ram = room.ramparts || [];
+    let min = Infinity;
+    for (let i = 0; i < ram.length; i++) {
+        const h = ram[i].hits;
+        if (h < min) min = h;
+    }
+    return min;
+}
+
+// RCL8 rooms whose weakest rampart is below the barrier floor.
+function rcl8HungryBarrier(room) {
+    if (!room || roomRcl(room) < 8) return false;
+    return minRampartHitsOf(room) < RCL8_BARRIER_FLOOR;
+}
+
+function isBarrierSiteType(type) {
+    return type === STRUCTURE_RAMPART || type === STRUCTURE_WALL;
 }
 
 function isQuadTripwire(room, pos) {
@@ -164,8 +188,9 @@ class RoleWaller {
         // SK Safety - Throttled
         if ((this.room.memory.sk || (INTEL[this.room.name] && INTEL[this.room.name].sk)) && this.creep.skSafety()) return true;
 
-        // Boosting
-        if (this.creep.tryToBoost()) return true;
+        // Boosting. Hungry RCL8 rooms stop waiting on labs after a short wait.
+        if (this.wallerBoostWaitExpired()) this.creep.clearBoostLabs();
+        else if (this.creep.tryToBoost()) return true;
 
         const usedCapacity = this.creep.store.getUsedCapacity();
         // If full clear memory
@@ -188,12 +213,22 @@ class RoleWaller {
         return false;
     }
 
+    wallerBoostWaitExpired() {
+        const mem = this.creep.memory;
+        if (mem.boostAttempt || mem.hasBoosted || !mem.boostWaitTick) return false;
+        if (Game.time - mem.boostWaitTick < WALLER_BOOST_GIVE_UP) return false;
+        return rcl8HungryBarrier(this.room);
+    }
+
     jobManager() {
         if (this.creep.memory.currentTarget) {
             if (this.continueWall(!!this.creep.memory.wallMaintenance)) return;
         } else if (this.creep.memory.task && this.taskedOut()) {
             return;
         }
+
+        // Hungry RCL8: wall existing ramparts before any non-barrier build.
+        if (rcl8HungryBarrier(this.room) && this.walling()) return;
 
         const pendingBuilds = this.room.constructionSites.length > 0 || this.creep.memory.constructionSite;
         if (pendingBuilds && this.building()) return;
@@ -224,6 +259,14 @@ class RoleWaller {
     }
 
     continueBuild() {
+        if (rcl8HungryBarrier(this.room)) {
+            const site = Game.getObjectById(this.creep.memory.constructionSite);
+            if (site && !isBarrierSiteType(site.structureType)) {
+                this.creep.memory.constructionSite = undefined;
+                this.creep.memory.task = undefined;
+                return false;
+            }
+        }
         return this.creep.builderFunction();
     }
 
