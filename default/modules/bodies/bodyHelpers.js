@@ -518,6 +518,8 @@ function computeRoomInSpawnRecovery(room) {
     // miners used to clear the working set and size bodies at 12900.
     if (roomRecoveryBankLow(room)) return true;
     if (roomHasRecoveryWorkingSet(room)) return false;
+    // A bank that is not short, backed by a stocked storage, is not a collapse.
+    if (!spawnBankShort(room) && structureEnergy(room.storage) >= STORAGE_EMPTY_ENERGY) return false;
     // Healthy rooms missing one harvester stay on full-size replacements.
     return countRecoveryEconomyCreeps(room) < recoveryEconomyTarget(room);
 }

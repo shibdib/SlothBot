@@ -189,6 +189,44 @@ assert(helpers.starveSpawnBudget(dry) === 550,
 assert(helpers.starveSpawnBudget({energyCapacityAvailable: 300, energyAvailable: 100}) === 300,
     'an RCL1 room stays on the reboot body');
 
+global.Game.time = 6;
+const fullStockedCrew = [
+    creep('hubManager', 16),
+    creep('hauler', 4),
+    {spawning: false, memory: {role: 'stationaryHarvester'}, body: part('work', 2)},
+    {spawning: false, memory: {role: 'stationaryHarvester'}, body: part('work', 2)},
+];
+const fullStocked = room({
+    name: 'E42S27',
+    energyAvailable: 12900,
+    storage: {store: {energy: 351982}},
+    myCreeps: fullStockedCrew,
+});
+assert(helpers.roomHasRecoveryWorkingSet(fullStocked) === false,
+    'a 4C hauler with no refill load is not a working set');
+assert(helpers.roomInSpawnRecovery(fullStocked) === false,
+    'full bank with stocked storage is not spawn recovery');
+
+global.Game.time = 7;
+const shortCrew = room({
+    name: 'E42S27',
+    energyAvailable: 2000,
+    storage: {store: {energy: 351982}},
+    myCreeps: fullStockedCrew,
+});
+assert(helpers.roomInSpawnRecovery(shortCrew) === true,
+    'short bank with a thin crew is still recovery');
+
+global.Game.time = 8;
+const emptyStorageCrew = room({
+    name: 'E42S27',
+    energyAvailable: 12900,
+    storage: {store: {energy: 0}},
+    myCreeps: fullStockedCrew,
+});
+assert(helpers.roomInSpawnRecovery(emptyStorageCrew) === true,
+    'empty storage keeps recovery');
+
 const termSrc = fs.readFileSync(path.join(ROOT, 'default/modules/terminal/termTransfers.js'), 'utf8');
 const rescueStart = termSrc.indexOf('const RESCUE_LIQUID_CAP');
 const rescueEnd = termSrc.indexOf('function planRecoveryRescue');
