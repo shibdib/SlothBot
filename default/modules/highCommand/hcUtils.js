@@ -46,6 +46,7 @@ function countActiveSieges(skipSectorCrush) {
 
 /** Room-level gates for opening a roomDenial. Capacity and ring are planner-side. */
 function roomDenialLaunchOk(intel) {
+    if (!require('siegePause').siegesEnabled()) return false;
     if (!intel || !intel.owner || !intel.towers) return false;
     if (FRIENDLIES.includes(intel.owner)) return false;
     if (NO_DIRECT_ATTACKS.includes(intel.owner)) return false;
