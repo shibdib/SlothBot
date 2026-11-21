@@ -383,7 +383,9 @@ function tryInitSameMemory() {
         global.Memory = global.LastMemory
         RawMemory._parsed = global.LastMemory
     } else {
+        const c0 = Game.cpu.getUsed();
         Memory;
+        global._memParse = {cpu: Game.cpu.getUsed() - c0, tick: Game.time};
         global.LastMemory = RawMemory._parsed
     }
     lastMemoryTick = Game.time
