@@ -309,6 +309,16 @@ function refreshCampaign(idx) {
         if (!c.focus || focusGone || focusBlocked || (c.focusWave != null && waves !== c.focusWave)) {
             c.focus = pickFocus(c);
         }
+        if (!c.focus && c.reason !== 'holdSector') {
+            log.a(`Campaign vs ${c.user} in ${c.sector} ended — no winnable focus.`, 'HIGH COMMAND: ');
+            delete Memory._campaign;
+            c = pickCampaign(idx, null);
+            if (c) {
+                Memory._campaign = c;
+                logStart(c);
+            }
+            return Memory._campaign || null;
+        }
         const nextOp = c.focus && Memory.targetRooms && Memory.targetRooms[c.focus];
         c.focusWave = (nextOp && nextOp.waves) || 0;
         updatePhase(c);

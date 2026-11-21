@@ -46,11 +46,11 @@ function manageResponseForces() {
     }
     if (!idleResponders.length) return;
 
-    const target = getPriorityTarget();
+    const targets = getPriorityTargets();
 
     trackPower(patrols);
 
-    function getPriorityTarget() {
+    function getPriorityTargets() {
         const potential = [];
 
         // Use indexes to avoid full INTEL scan for response priorities
@@ -60,6 +60,7 @@ function manageResponseForces() {
         for (const rName of (idx.requestingSupport || [])) {
             const r = INTEL[rName];
             if (!r) continue;
+            if (!responseStaleCheck(r)) continue;
             let prio = 10;
             if (r.owner === MY_USERNAME) prio += 5;
             potential.push({type: 'ownedRoomAttack', room: rName, priority: prio});
@@ -88,7 +89,7 @@ function manageResponseForces() {
             }
         }
 
-        return _.max(potential, 'priority');
+        return potential.sort((a, b) => b.priority - a.priority);
     }
 
     function assignRespondersToTarget(targetRoom, logMessage, requiredPower) {
@@ -129,7 +130,7 @@ function manageResponseForces() {
         return assigned > 0;
     }
 
-    if (target) {
+    for (const target of targets) {
         let dispatched = false;
 
         switch (target.type) {
@@ -150,8 +151,9 @@ function manageResponseForces() {
                 break;
         }
 
-        if (dispatched && INTEL[target.room]) {
-            INTEL[target.room].responseDispatched = Game.time;
+        if (dispatched) {
+            if (INTEL[target.room]) INTEL[target.room].responseDispatched = Game.time;
+            break;
         }
     }
 
