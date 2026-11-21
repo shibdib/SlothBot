@@ -690,7 +690,13 @@ class LabManager {
         if (!(waiting.until > waiting.checkAt)) waiting.until = waiting.checkAt;
         if (this.productionHeldForBoost(room, labs)) return true;
         const age = Game.time - (waiting.since || Game.time);
-        if (age < DRY_MAX_AGE && this.inputsReachable(room, boost)) return true;
+        // Recheck tick: an empire-filled recipe is halted, not held.
+        if (this.empireStockWouldSkip(room, boost)) {
+            this.haltRecipe(room, 'Empire stock filled.');
+            return true;
+        }
+        // Still reachable on this recheck: let the caller retarget and stop-check.
+        if (age < DRY_MAX_AGE && this.inputsReachable(room, boost)) return false;
         this.dropDeadCook(room, boost, age);
         return true;
     }
