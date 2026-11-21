@@ -28,6 +28,7 @@ const offensiveGate = require('offensiveGate');
 const {getColonyProfile} = require('module.colonyProfile');
 const ExpansionControl = require('module.expansion');
 const lootValue = require('lootValue');
+const {commodityMinerCount} = require('module.depositEconomics');
 
 function modeledDump(roomName, raw) {
     if (!(raw > 0)) return raw || 0;
@@ -630,9 +631,16 @@ function globalCreepQueue() {
                 break;
             }
             case 'commodity':
+                queueCreepIfNeeded({
+                    role: 'commodityMiner', priority,
+                    numberNeeded: commodityMinerCount(nearestOwnedLinear(key)),
+                    destination: key,
+                    misc: {boosts: [WORK]}, closestRoom: true
+                });
+                break;
             case 'mineral':
                 queueCreepIfNeeded({
-                    role: 'commodityMiner', priority, numberNeeded: 3, destination: key,
+                    role: 'commodityMiner', priority, numberNeeded: commodityMinerCount(nearestOwnedLinear(key)), destination: key,
                     misc: {boosts: [WORK]}, closestRoom: true
                 });
                 break;

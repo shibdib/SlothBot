@@ -28,6 +28,7 @@ const {
     barrierEnergyState,
     spawnEnergyHungry,
     rcl8SurplusUpgradeWork,
+    RCL8_BARRIER_FLOOR,
 } = require('spawnFlow');
 
 function bodyEnergyState(room) {
@@ -77,6 +78,39 @@ function applyLowIncomeWallerCap(wallerCount, spendState, spareIncome, nukePlan,
         return Math.min(wallerCount, 1);
     }
     return wallerCount;
+}
+
+const WALLER_STAT_KEY = '_ed';
+
+function minRampartHits(room) {
+    const ram = room && room.ramparts;
+    let min = Infinity;
+    if (!ram) return min;
+    for (let i = 0; i < ram.length; i++) {
+        const h = ram[i] && ram[i].hits;
+        if (h < min) min = h;
+    }
+    return min;
+}
+
+/**
+ * Once-per-tick waller body stats on Memory._ed: drip vs full bodies, and the
+ * min rampart hits for RCL8 rooms still under the 2M floor.
+ */
+function noteWallerBody(room, work, dripped) {
+    if (typeof Memory === 'undefined' || !Memory || !room) return;
+    const now = Game.time;
+    let s = Memory[WALLER_STAT_KEY];
+    if (!s || s.tick !== now) {
+        s = Memory[WALLER_STAT_KEY] = {tick: now, drip: 0, full: 0, under: {}};
+    }
+    if (dripped) s.drip++;
+    else s.full++;
+    const rcl = (room.controller && room.controller.level) || 0;
+    if (rcl >= 8) {
+        const min = minRampartHits(room);
+        if (min < RCL8_BARRIER_FLOOR) s.under[room.name] = min;
+    }
 }
 
 function buildRoadDroneWaller(gen) {
@@ -142,6 +176,7 @@ function buildRoadDroneWaller(gen) {
         }
     }
     ({work, carry} = clampWorkCarryPair(work, carry, maxNonMove));
+    if (gen.role === 'waller') noteWallerBody(gen.room, work, work <= WALLER_DRIP_WORK);
     return {work, carry, halfMove};
 }
 

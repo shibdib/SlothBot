@@ -352,6 +352,37 @@ function nearestOwnedLinear(roomName) {
     return best;
 }
 
+function commodityMinersByRoom() {
+    const out = Object.create(null);
+    if (typeof Game === 'undefined' || !Game.creeps) return out;
+    for (const name in Game.creeps) {
+        const c = Game.creeps[name];
+        if (!c || !c.memory || c.memory.role !== 'commodityMiner') continue;
+        const dest = c.memory.destination;
+        if (!dest) continue;
+        const rec = out[dest] || (out[dest] = {live: 0, recycling: 0});
+        rec.live++;
+        if (c.memory.recycling) rec.recycling++;
+    }
+    return out;
+}
+
+// Once per tick. Keeps the waller fields from bodyEconomic and adds live
+// (non-recycling) commodity miners and active commodity ops.
+function noteCommodityStats(opRooms, minersByRoom) {
+    if (typeof Memory === 'undefined' || !Memory || typeof Game === 'undefined') return;
+    const now = Game.time;
+    let s = Memory._ed;
+    if (!s || s.tick !== now) s = Memory._ed = {tick: now, drip: 0, full: 0, under: {}};
+    let live = 0;
+    for (let i = 0; i < opRooms.length; i++) {
+        const m = minersByRoom[opRooms[i]];
+        if (m) live += Math.max(0, m.live - m.recycling);
+    }
+    s.commodityMiners = live;
+    s.commodityOps = opRooms.length;
+}
+
 /**
  * One team per deposit that is still under its sector cooldown line.
  * Linear distance only — route searches stay on the creep that walks there.
@@ -366,6 +397,7 @@ function planCommodityTeams(cache, idx, freezeAdds) {
     for (const key in cache) {
         if (cache[key] && cache[key].type === 'commodity') existing.push(key);
     }
+    const minersByRoom = commodityMinersByRoom();
     const seenResource = Object.create(null);
     for (const rName of names) {
         const intel = INTEL[rName];
@@ -414,6 +446,8 @@ function planCommodityTeams(cache, idx, freezeAdds) {
             cooldown: intel.commodityCooldown || 0,
             ticksToDecay,
             dist: nearestOwnedLinear(rName),
+            minersLive: (minersByRoom[rName] || {}).live || 0,
+            minersRecycling: (minersByRoom[rName] || {}).recycling || 0,
             blocked: blocked || pause,
         });
     }
@@ -435,6 +469,8 @@ function planCommodityTeams(cache, idx, freezeAdds) {
         delete cache[room];
         log.a(`Commodity team stopped in ${roomLink(room)}`, 'HIGH COMMAND: ');
     }
+    const opRooms = decision.keep.concat(freezeAdds ? [] : decision.add);
+    noteCommodityStats(opRooms, minersByRoom);
     if (freezeAdds) return;
     const byRoom = Object.create(null);
     for (let i = 0; i < deposits.length; i++) byRoom[deposits[i].room] = deposits[i];
