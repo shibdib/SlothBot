@@ -3191,6 +3191,10 @@ function shouldRecycleUnguardedSkCreep(creep) {
     if (!creep || !creep.memory) return false;
     if (creep.memory.skUnguardedSince) delete creep.memory.skUnguardedSince;
     const name = creep.name;
+    if (creep.memory.recycling) {
+        delete skUnguardedSince[name];
+        return false;
+    }
     const role = creep.memory.role;
     const isGuardDependent = SK_GUARD_DEPENDENT_ROLES.has(role);
     const isSkAttacker = role === 'SKAttacker';
@@ -3219,7 +3223,9 @@ function shouldRecycleUnguardedSkCreep(creep) {
         skUnguardedSince[name] = Game.time;
         return false;
     }
-    return Game.time - skUnguardedSince[name] >= SK_UNGUARDED_RECYCLE_TICKS;
+    if (Game.time - skUnguardedSince[name] < SK_UNGUARDED_RECYCLE_TICKS) return false;
+    delete skUnguardedSince[name];
+    return true;
 }
 
 /** Ticks of zero income, a lost reservation, or hostile/denied before haul and build spawn stops. */
@@ -3701,10 +3707,10 @@ function skReplacementInFlight(role, destination) {
 
 /** True when this TTL should start the single pre-spawn, and nothing is in flight. */
 function skShouldPrespawn(role, destination, ttl, bodyLen, hopTravel) {
-    if (skReplacementInFlight(role, destination)) return false;
     if (!(ttl > 0) || ttl === Infinity) return false;
     const lead = skGuardReplaceLead(bodyLen, skMeasuredTravel(destination), hopTravel);
-    return ttl <= lead;
+    if (ttl > lead) return false;
+    return !skReplacementInFlight(role, destination);
 }
 
 function creepStoreFull(creep) {
