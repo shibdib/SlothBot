@@ -15,13 +15,22 @@
  * Income keys: hv harvest, tr terminal received, fa factory energy output,
  *              xin energy carried in by creeps that crossed a room border,
  *              cor corpse energy of our dead creeps (tombstone, or container
- *              spill; recycle or kill; net of the energy the creep carried).
+ *              spill; recycle or kill; net of the energy the creep carried),
+ *              fin energy foreign creeps (other players, invaders, source
+ *                  keepers) put into our stock, incl. their tombstones and
+ *                  spilled container energy.
  * Spend keys:  spn spawn body cost, bld build, rpr repair (creeps), upg upgrade,
  *              twr tower (attack/heal/repair, 10 each), lnk link loss,
  *              trm terminal send + fees + energy sold, snk lab/nuker/power/
  *              factory consumption (negative stock delta of that structure),
- *              dec dropped-energy decay, rnw renewal (existing heap bag),
- *              xout energy carried out by creeps that crossed a room border.
+ *              dec decay of dropped piles still on the ground at close,
+ *              rnw renewal (existing heap bag),
+ *              xout energy carried out by creeps that crossed a room border,
+ *              fout energy foreign creeps took out of our stock (pickup,
+ *                  withdraw, transfer from our creep; net of their own
+ *                  harvest and spend).
+ * Foreign creeps: their harvest, build, repair and upgrade never count as
+ * hv, bld, rpr or upg. Foreign cargo is never part of room stock.
  * Anything not measured (a creep dying on its border-crossing tick, energy
  * hauled to or from an untracked room, ...) stays in the residual.
  *
@@ -36,8 +45,8 @@ const SIZE_LIMIT = 1200;
 const RM_CAP = 15;
 const FLAG_CAP = 20;
 const STALE_TICKS = PERIOD * WINDOW * 2;
-const INC_KEYS = ['hv', 'tr', 'fa', 'xin', 'cor'];
-const SP_KEYS = ['spn', 'bld', 'rpr', 'upg', 'twr', 'lnk', 'trm', 'snk', 'dec', 'rnw', 'xout'];
+const INC_KEYS = ['hv', 'tr', 'fa', 'xin', 'cor', 'fin'];
+const SP_KEYS = ['spn', 'bld', 'rpr', 'upg', 'twr', 'lnk', 'trm', 'snk', 'dec', 'rnw', 'xout', 'fout'];
 const CORPSE_PART_CAP = 125;
 const CORPSE_BOOST_ENERGY = 20;
 const CORPSE_RATE_RECYCLE = 1.0;
@@ -208,12 +217,13 @@ function snapRoom(room, creepEnergy, wantLists) {
     }
 
     let ground = 0;
-    let decay = 0;
+    const decay = Object.create(null); // pile id -> one tick of decay
     if (Array.isArray(room.droppedEnergy)) {
         for (let i = 0; i < room.droppedEnergy.length; i++) {
-            const amt = room.droppedEnergy[i].amount || 0;
+            const pile = room.droppedEnergy[i];
+            const amt = pile.amount || 0;
             ground += amt;
-            if (amt > 0) decay += Math.ceil(amt / 1000);
+            if (amt > 0 && pile.id != null) decay[pile.id] = Math.ceil(amt / 1000);
         }
     } else {
         const res = room.find(FIND_DROPPED_RESOURCES) || [];
@@ -221,7 +231,7 @@ function snapRoom(room, creepEnergy, wantLists) {
             if (res[i].resourceType !== ENERGY) continue;
             const amt = res[i].amount || 0;
             ground += amt;
-            if (amt > 0) decay += Math.ceil(amt / 1000);
+            if (amt > 0 && res[i].id != null) decay[res[i].id] = Math.ceil(amt / 1000);
         }
     }
     total += ground;
@@ -386,50 +396,90 @@ function creepSnapshot() {
     return out;
 }
 
-// Corpse energy from our creeps whose tombstone appeared since the snapshot.
-// The exact rate (recycle 1.0 vs kill 0.2) is inferred: pick the candidate
-// closest to the observed gain instead of trusting the observation.
-function corpseIncome(name, cur, prev) {
+/** Container gain on the tombstone's tile since the snapshot. Each container counts once per room. */
+function tileGain(tomb, conts, prevCont, used) {
+    if (!tomb.pos) return 0;
+    for (let j = 0; j < conts.length; j++) {
+        const c = conts[j];
+        if (!c || !c.pos || used.has(c.id) || prevCont[c.id] === undefined) continue;
+        if (c.pos.x !== tomb.pos.x || c.pos.y !== tomb.pos.y) continue;
+        used.add(c.id);
+        return Math.max(0, energyOf(c) - prevCont[c.id]);
+    }
+    return 0;
+}
+
+/**
+ * New tombstones in one room since the snapshot.
+ * Our creeps: corpse income (cor), the exact rate (recycle 1.0 vs kill 0.2) is
+ * inferred by picking the candidate closest to the observed gain.
+ * Foreign creeps (creep.my === false): tombstone energy plus tile container gain
+ * is fin. dead[creepId] keeps the cargo it died with (tombstone minus corpse)
+ * so the caller can charge what the creep took from our stock.
+ */
+function tombFlows(name, cur, prev, used) {
+    const out = {cor: 0, fin: 0, dead: Object.create(null)};
     const tombs = cur.tombs;
-    if (!tombs || !tombs.length) return 0;
+    if (!tombs || !tombs.length) return out;
     const known = new Set((prev.tombs && prev.tombs[name]) || []);
     const prevCreeps = prev.creeps || {};
     const prevCont = (prev.cont && prev.cont[name]) || {};
+    const prevForeign = prev.foreign || {};
     const conts = (cur.lists && cur.lists.containers) || [];
-    const used = new Set();
-    let total = 0;
     for (let i = 0; i < tombs.length; i++) {
         const tomb = tombs[i];
         if (!tomb || known.has(tomb.id)) continue;
         const dead = tomb.creep;
-        if (!dead || dead.my === false) continue;
+        if (!dead) continue;
+        const gain = tileGain(tomb, conts, prevCont, used);
+        if (dead.my === false) {
+            const amt = energyOf(tomb) + gain;
+            out.fin += amt;
+            if (dead.id != null && prevForeign[dead.id]) {
+                // Cargo at death = tombstone minus the body's corpse energy (killed, rate 0.2).
+                let boosted = 0;
+                const body = dead.body || [];
+                for (let k = 0; k < body.length; k++) if (body[k] && body[k].boost) boosted++;
+                const corpse = corpseEnergy(body, dead.ticksToLive, boosted, CORPSE_RATE_KILL);
+                out.dead[dead.id] = Math.max(0, amt - corpse);
+            }
+            continue;
+        }
         const was = prevCreeps[dead.name];
         const carried = was ? was.e : 0;
         const boosted = was ? was.b : 0;
-        let gain = 0;
-        if (tomb.pos) {
-            for (let j = 0; j < conts.length; j++) {
-                const c = conts[j];
-                if (!c || !c.pos || used.has(c.id) || prevCont[c.id] === undefined) continue;
-                if (c.pos.x !== tomb.pos.x || c.pos.y !== tomb.pos.y) continue;
-                gain = Math.max(0, energyOf(c) - prevCont[c.id]);
-                used.add(c.id);
-                break;
-            }
-        }
         const observed = energyOf(tomb) + gain - carried;
         const full = corpseEnergy(dead.body, dead.ticksToLive, boosted, CORPSE_RATE_RECYCLE);
         const part = corpseEnergy(dead.body, dead.ticksToLive, boosted, CORPSE_RATE_KILL);
-        total += Math.abs(full - observed) < Math.abs(part - observed) ? full : part;
+        out.cor += Math.abs(full - observed) < Math.abs(part - observed) ? full : part;
     }
-    return total;
+    return out;
+}
+
+function addTo(map, id, v) {
+    map[id] = (map[id] || 0) + v;
+}
+
+function isForeign(foreign, id) {
+    return id != null && !!foreign[id];
+}
+
+/** Energy a foreign creep took out of our stock (>0) or put in (<0) since the snapshot. */
+function foreignTaken(prevE, nowE, spend, harv) {
+    return (nowE - prevE) + spend - harv;
 }
 
 function roomFlow(room, before, cur, mkt, border, prev) {
-    const inc = {hv: 0, tr: 0, fa: 0, xin: 0, cor: 0};
-    const sp = {spn: 0, bld: 0, rpr: 0, upg: 0, twr: 0, lnk: 0, trm: 0, snk: 0, dec: 0, rnw: 0, xout: 0};
+    const inc = {hv: 0, tr: 0, fa: 0, xin: 0, cor: 0, fin: 0};
+    const sp = {spn: 0, bld: 0, rpr: 0, upg: 0, twr: 0, lnk: 0, trm: 0, snk: 0, dec: 0, rnw: 0, xout: 0, fout: 0};
     const name = room.name;
     const lists = cur.lists || {};
+    const foreign = prev.foreign || {};
+    const used = new Set();
+    const fHarv = Object.create(null);
+    const fSpend = Object.create(null);
+    const fWd = Object.create(null);
+    const fTr = Object.create(null);
     const towerIds = idSet(lists.towers);
     const linkIds = idSet(lists.links);
     const sourceIds = idSet(Array.isArray(room.sources) ? room.sources : (room.find(FIND_SOURCES) || []));
@@ -443,14 +493,17 @@ function roomFlow(room, before, cur, mkt, border, prev) {
         if (!d) continue;
         switch (e.event) {
             case EVENT_HARVEST:
-                if (sourceIds.has(d.targetId)) inc.hv += d.amount || 0;
+                if (isForeign(foreign, e.objectId)) addTo(fHarv, e.objectId, d.amount || 0);
+                else if (sourceIds.has(d.targetId)) inc.hv += d.amount || 0;
                 break;
             case EVENT_BUILD:
-                sp.bld += d.energySpent || 0;
+                if (isForeign(foreign, e.objectId)) addTo(fSpend, e.objectId, d.energySpent || 0);
+                else sp.bld += d.energySpent || 0;
                 break;
             case EVENT_REPAIR:
                 // Tower repairs are the flat tower cost, never also repair spend.
                 if (towerIds.has(e.objectId)) sp.twr += tcost;
+                else if (isForeign(foreign, e.objectId)) addTo(fSpend, e.objectId, d.energySpent || 0);
                 else sp.rpr += d.energySpent || 0;
                 break;
             case EVENT_ATTACK:
@@ -458,11 +511,18 @@ function roomFlow(room, before, cur, mkt, border, prev) {
                 if (towerIds.has(e.objectId)) sp.twr += tcost;
                 break;
             case EVENT_UPGRADE_CONTROLLER:
-                sp.upg += d.energySpent || 0;
+                if (isForeign(foreign, e.objectId)) addTo(fSpend, e.objectId, d.energySpent || 0);
+                else sp.upg += d.energySpent || 0;
                 break;
             case EVENT_TRANSFER:
                 if (d.resourceType === ENERGY && linkIds.has(e.objectId) && linkIds.has(d.targetId)) {
                     sp.lnk += Math.ceil((d.amount || 0) * loss);
+                }
+                if (d.resourceType === ENERGY) {
+                    const fromF = isForeign(foreign, e.objectId);
+                    const toF = isForeign(foreign, d.targetId);
+                    if (toF && !fromF) addTo(fWd, d.targetId, d.amount || 0);
+                    else if (fromF && !toF) addTo(fTr, e.objectId, d.amount || 0);
                 }
                 break;
         }
@@ -482,7 +542,28 @@ function roomFlow(room, before, cur, mkt, border, prev) {
     sp.trm = mkt.trm[name] || 0;
     inc.xin = border.xin[name] || 0;
     sp.xout = border.xout[name] || 0;
-    inc.cor = corpseIncome(name, cur, prev);
+    const tf = tombFlows(name, cur, prev, used);
+    inc.cor = tf.cor;
+    inc.fin = tf.fin;
+
+    // Foreign creeps last seen in this room. Their cargo is never our stock, so
+    // the energy they moved is the change in the stock they touched.
+    for (const id in foreign) {
+        const f = foreign[id];
+        if (f.r !== name) continue;
+        const spend = fSpend[id] || 0;
+        const harv = fHarv[id] || 0;
+        let taken;
+        if (tf.dead[id] !== undefined) {
+            taken = foreignTaken(f.e, tf.dead[id], spend, harv);
+        } else {
+            const live = Game.getObjectById(id);
+            if (live) taken = foreignTaken(f.e, energyOf(live), spend, harv);
+            else taken = (fWd[id] || 0) - (fTr[id] || 0);
+        }
+        if (taken > 0) sp.fout += taken;
+        else if (taken < 0) inc.fin -= taken;
+    }
 
     // Sink consumption from the structure's own stock drop.
     const dLab = cur.lab - before.lab;
@@ -501,7 +582,10 @@ function roomFlow(room, before, cur, mkt, border, prev) {
         sp.snk += -dFac;
     }
 
-    sp.dec = before.decay || 0;
+    // Decay only for piles still on the ground: a pile picked up this window did not decay.
+    for (const pid in before.decay) {
+        if (cur.decay[pid] !== undefined) sp.dec += before.decay[pid];
+    }
 
     const bag = global.ENERGY_EXPENSE && global.ENERGY_EXPENSE.renewal;
     const rnw = bag && bag[name];
@@ -549,10 +633,16 @@ function takeSnapshots() {
     const rooms = Object.create(null);
     const tombs = Object.create(null);
     const cont = Object.create(null);
+    const foreign = Object.create(null);
     for (let i = 0; i < tracked.length; i++) {
         const t = tracked[i];
         try {
             const snap = snapRoom(t.room, creepMap[t.name] || 0, false);
+            const hostiles = t.room.find(FIND_HOSTILE_CREEPS) || [];
+            for (let k = 0; k < hostiles.length; k++) {
+                const h = hostiles[k];
+                if (h && h.id != null) foreign[h.id] = {r: t.name, e: energyOf(h)};
+            }
             const ids = [];
             for (let k = 0; k < snap.tombs.length; k++) {
                 if (snap.tombs[k] && snap.tombs[k].id != null) ids.push(snap.tombs[k].id);
@@ -567,7 +657,7 @@ function takeSnapshots() {
             noteError(e);
         }
     }
-    heap.prev = {tick: Game.time, rooms, creeps: creepSnapshot(), tombs, cont};
+    heap.prev = {tick: Game.time, rooms, creeps: creepSnapshot(), tombs, cont, foreign};
     return true;
 }
 
@@ -721,6 +811,7 @@ module.exports = {
     reset,
     corpseEnergy,
     borderFlows,
+    foreignTaken,
     PERIOD,
     WINDOW,
     _heap: function () {
