@@ -970,6 +970,7 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
         }
     }
 
+    if (result.incomplete) notePath('missIncompleteNotCached');
     if (!result.incomplete) {
         pathInfo.target = {x: target.x, y: target.y, roomName: target.roomName};
         pathInfo.path = serializePath(creep.pos, result.path);
