@@ -33,6 +33,7 @@ const {
 const {setTarget, stampOperationCooldown, promoteToRoomDenial} = require('hcTargets');
 const {notifySiegeLaunch} = require('module.notifications');
 const {refreshCampaign} = require('hcCampaign');
+const siegePause = require('siegePause');
 const {getOpsPauseReason} = require('hcReadiness');
 const {
     siegeAffordable,
@@ -349,6 +350,7 @@ function canLaunchNewRoomDenial(intel) {
 function militaryOperations() {
     if (MANUAL_OPERATIONS.length) {
         for (const op of MANUAL_OPERATIONS) {
+            if ((op.type || 'guard') === 'roomDenial' && !siegePause.siegesEnabled()) { siegePause.notePaused(op.room, 'manual roomDenial'); continue; }
             if (!Memory.targetRooms[op.room]) {
                 Memory.targetRooms[op.room] = {
                     tick: Game.time,
