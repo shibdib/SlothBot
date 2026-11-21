@@ -8,6 +8,8 @@ function noteMonitorError(message) {
     let bag = global._monErr;
     if (!bag) bag = global._monErr = {n: 0, rows: []};
     bag.n++;
+    // Cumulative console error count for the grafana gauge. Never reset here.
+    global._errTotal = (global._errTotal || 0) + 1;
     const text = String(message);
     let mod = 'err';
     let msg = text;
