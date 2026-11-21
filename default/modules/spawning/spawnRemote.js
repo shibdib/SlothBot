@@ -1146,7 +1146,7 @@ function handleRemoteHarvesters(room) {
 
     const ranked = rankRemoteSources(room);
     const maxH = spawnRemoteHarvesterCap(room, ranked);
-    const assigned = assignedRemoteSourceSet(room.name);
+    const assigned = new Set(ranked.filter(s => s && s.source).map(s => s.source));
     const live = countCappedRemoteHarvesters(room.name, assigned);
     const queued = countQueuedHarvestersForAssigned(room.name, assigned);
     const slots = live + queued;
