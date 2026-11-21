@@ -395,6 +395,28 @@ assert(zones.remoteEligible('Alice', 'W1N1') === false, 'a room that gains an ow
 assert(zones.eligibleRemotes('Alice', [], global.Game.time).indexOf('W1N1') === -1,
     'eligible remotes drop a room once it is owned');
 
+// Over-budget live harassers shed desired seats so the plan fits the cap.
+reset();
+global.THREATS = ['Alice', 'Bob', 'Cara'];
+global.WAR_TARGETS = [];
+const crowded = {
+    Alice: ['W1N1', 'W1N3', 'W1N5', 'W1N7', 'W1N9'],
+    Bob: ['W2N1', 'W2N3', 'W2N5', 'W2N7', 'W2N9'],
+    Cara: ['W3N1', 'W3N3', 'W3N5', 'W3N7', 'W3N9'],
+};
+const sumCounts = (p) => p.reduce((s, e) => s + e.count, 0);
+
+const over = zones.planHarassAssignments(crowded, 3, {Alice: 5, Bob: 4, Cara: 2}, 11);
+assert(sumCounts(over) === 3, 'live harassers above the cap are shed so the plan sums to the budget');
+const liveOver = {Alice: 5, Bob: 4, Cara: 2};
+for (let i = 0; i < over.length; i++) {
+    assert(over[i].count <= liveOver[over[i].owner],
+        'no owner is planned above its live count when over budget (' + over[i].owner + ')');
+}
+
+const filled = zones.planHarassAssignments(crowded, 3, {Alice: 1}, 1);
+assert(sumCounts(filled) === 3, 'spare slots still fill to the budget when under cap');
+
 const harassSrc = read('default/operations/operation.harass.js');
 const spawnSrc = read('default/modules/spawning/spawnGlobal.js');
 const buildSrc = read('default/modules/spawning/spawnBuild.js');
