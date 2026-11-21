@@ -60,9 +60,16 @@ const COLONY_CPU = [
 ];
 const KEY_UNSAFE = /[^A-Za-z0-9_]/g;
 
+const POST_RESET_DEFAULT = 150;
+const INFO_FIELDS = ['income', 'expense', 'spare', 'trend'];
+const DIAG_FIELDS = ['rawEnergy', 'stockEnergy', 'rawPct', 'stockPct'];
+const EMPIRE_ENERGY_FIELDS = ['income', 'expense', 'spare', 'stockEnergy', 'rawEnergy'];
+
 const last = {tick: 0, cpu: 0, bytes: 0, skipped: ''};
 
 let mineralWatch = null;
+// global._errTotal seen by the previous collect(). Lost on global reset together with the counter.
+let lastErrTotal = null;
 
 function enabled() {
     return typeof GRAFANA_STATS !== 'undefined' && !!GRAFANA_STATS;
@@ -1164,6 +1171,55 @@ function pruneOpLoss(assignedTargets) {
     }
 }
 
+function postResetTicks() {
+    const v = global.POST_RESET_DANGER_TICKS;
+    return typeof v === 'number' && v >= 0 ? v : POST_RESET_DEFAULT;
+}
+
+function resetAge() {
+    return global.ticksSinceLastGlobalReset ? global.ticksSinceLastGlobalReset() : 9999;
+}
+
+function dropFields(rec, fields) {
+    for (let i = 0; i < fields.length; i++) delete rec[fields[i]];
+}
+
+/**
+ * energyInfo/energyDiag are recomputed after a global reset and read 0 for a
+ * while. Omit those fields (no point is better than a false zero).
+ */
+function pruneEnergyFields(rec, room) {
+    const young = resetAge() < postResetTicks();
+    if (young || !(room && room.energyInfo)) dropFields(rec, INFO_FIELDS);
+    if (young || !(room && room.energyDiag)) dropFields(rec, DIAG_FIELDS);
+    return rec;
+}
+
+function hasEnergyGap(rec) {
+    for (let i = 0; i < EMPIRE_ENERGY_FIELDS.length; i++) {
+        if (rec[EMPIRE_ENERGY_FIELDS[i]] === undefined) return true;
+    }
+    return false;
+}
+
+function setEmpireEnergy(empire, sums, gap) {
+    if (gap) return false;
+    empire.income = round1(sums.income);
+    empire.expense = round1(sums.expense);
+    empire.spare = round1(sums.spare);
+    empire.stockEnergy = Math.round(sums.stockEnergy);
+    empire.rawEnergy = Math.round(sums.rawEnergy);
+    return true;
+}
+
+/** Console errors since the previous collect (first call after reset: the total so far). */
+function errorGauge() {
+    const total = num(global._errTotal);
+    const delta = lastErrTotal == null ? total : Math.max(0, total - lastErrTotal);
+    lastErrTotal = total;
+    return {consoleErrors: delta, consoleErrorsTotal: total};
+}
+
 function collectOwned(room, name) {
     const info = (room && room.energyInfo) || {};
     const diag = (room && room.energyDiag) || {};
@@ -1176,7 +1232,7 @@ function collectOwned(room, name) {
     } catch (e) {
         hostiles = 0;
     }
-    return {
+    const rec = {
         energyAvailable: num(room && room.energyAvailable),
         energyCapacityAvailable: num(room && room.energyCapacityAvailable),
         storageEnergy: storeEnergy(room && room.storage && room.storage.store, RESOURCE_ENERGY),
@@ -1214,6 +1270,7 @@ function collectOwned(room, name) {
         lowPower: room && room.memory && room.memory.lowPower ? 1 : 0,
         energyRecovery: (Memory._energyRecovery && Memory._energyRecovery[name]) ? 1 : 0,
     };
+    return pruneEnergyFields(rec, room);
 }
 
 function collectRoles() {
@@ -1678,6 +1735,7 @@ function collect() {
     let stockSum = 0;
     let rawSum = 0;
     let lowPowerRooms = 0;
+    let energyHole = resetAge() < postResetTicks();
     let offensiveGatedRooms = 0;
     let barrierTarget = null;
     let gateMod = null;
@@ -1704,11 +1762,12 @@ function collect() {
         const rec = collectOwned(Game.rooms[name], name);
         decorateOwned(rec, name, Game.rooms[name], win, roles.rooms[name], empireMinerals, prev, empireAlerts);
         rooms[name] = rec;
-        incomeSum += rec.income;
-        expenseSum += rec.expense;
-        spareSum += rec.spare;
-        stockSum += rec.stockEnergy;
-        rawSum += rec.rawEnergy;
+        incomeSum += rec.income || 0;
+        expenseSum += rec.expense || 0;
+        spareSum += rec.spare || 0;
+        stockSum += rec.stockEnergy || 0;
+        rawSum += rec.rawEnergy || 0;
+        if (hasEnergyGap(rec)) energyHole = true;
         if (rec.lowPower) lowPowerRooms++;
         if (gateMod && barrierTarget && Game.rooms[name]) {
             const target = barrierTarget(Game.rooms[name], false) || 0;
@@ -1829,11 +1888,6 @@ function collect() {
         rooms: owned.length,
         creeps,
         militaryCreeps,
-        income: round1(incomeSum),
-        expense: round1(expenseSum),
-        spare: round1(spareSum),
-        stockEnergy: Math.round(stockSum),
-        rawEnergy: Math.round(rawSum),
         combatReady: num(readiness.combatReady),
         auxReady: num(readiness.auxReady),
         struggling: num(readiness.struggling),
@@ -1874,6 +1928,16 @@ function collect() {
             transfersPerTick: round1(win.transfers / (win.n > 0 ? win.n : 1)),
         },
     };
+    setEmpireEnergy(empire, {
+        income: incomeSum,
+        expense: expenseSum,
+        spare: spareSum,
+        stockEnergy: stockSum,
+        rawEnergy: rawSum,
+    }, energyHole);
+    const gauge = errorGauge();
+    empire.consoleErrors = gauge.consoleErrors;
+    empire.consoleErrorsTotal = gauge.consoleErrorsTotal;
     const boostsReady = collectBoostsReady();
     if (countKeys(boostsReady)) empire.boostsReady = boostsReady;
     const gaps = collectBoostGaps();
@@ -1927,6 +1991,11 @@ function collect() {
         },
         pixelGen: {lastHour: pixelLastHour()},
     };
+    try {
+        const ledgerOut = require('module.energyLedger').graphite();
+        if (ledgerOut) stats.ledger = ledgerOut;
+    } catch (e) { /* ledger optional on the stats tick */
+    }
     return diet(stats);
 }
 
@@ -2218,6 +2287,15 @@ module.exports = {
     collectFactory,
     collectNuker,
     collectPowerSpawn,
+    _test: {
+        collectOwned,
+        pruneEnergyFields,
+        hasEnergyGap,
+        setEmpireEnergy,
+        errorGauge,
+        resetAge,
+        postResetTicks,
+    },
     MAX_SEGMENT,
     BOOK_CAP,
     TRANSFER_LOG_MAX,
