@@ -314,11 +314,30 @@ function testFees(grafana) {
     assert(parsed.every(function (row) { return row.fee === 3; }), 'trimmed rows keep fee');
 }
 
+// Segment 31 is only loaded on stats ticks (segment broker). Rows recorded before the
+// first load must join the stored history, not replace it.
+function testTransferPending(grafana) {
+    global._grafanaTransferLog = null;
+    global._grafanaTransferPending = undefined;
+    global.RawMemory = {segments: {}};
+    grafana.appendTransfer({time: 950, amount: 5, resourceType: 'U', fee: 1}, true);
+    assert(grafana.transferLog().length === 1, 'pending row kept while 31 is unloaded');
+    grafana.writeTransferLog();
+    assert(global.RawMemory.segments[31] === undefined, 'no write while 31 is unloaded');
+    global.RawMemory.segments[31] = JSON.stringify([{t: 10, dir: 'in', resource: 'H', amount: 1}]);
+    const log = grafana.transferLog();
+    assert(log.length === 2 && log[0].t === 10 && log[1].t === 950, 'history first, then pending: ' + JSON.stringify(log));
+    assert(!global._grafanaTransferPending, 'pending cleared');
+    grafana.writeTransferLog();
+    assert(JSON.parse(global.RawMemory.segments[31]).length === 2, 'both rows written');
+}
+
 testEmp();
 const grafana = loadGrafana();
 const names = installWorld();
 testSegment30(grafana, names);
 testFees(grafana);
+testTransferPending(grafana);
 
 if (failed) {
     console.error(failed + ' failed');

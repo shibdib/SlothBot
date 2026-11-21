@@ -531,23 +531,45 @@ function txPlayer(tx, outgoing) {
     return (side && side.username) || 'npc';
 }
 
+function segMiss(id, why) {
+    try {
+        require('module.segmentManager').noteMiss(id, why);
+    } catch (e) { /* broker optional */
+    }
+}
+
+// Segment 31 is loaded only on stats ticks. Until it has been read into the heap once,
+// new rows wait in a pending list so a write cannot replace the stored history with them.
 function getTransferLog() {
     if (global._grafanaTransferLog) return global._grafanaTransferLog;
     const seg = transferSegmentId();
-    const raw = seg >= 0 ? RawMemory.segments[seg] : undefined;
+    const raw = seg >= 0 && typeof RawMemory !== 'undefined' ? RawMemory.segments[seg] : undefined;
+    if (seg >= 0 && raw === undefined) {
+        if (!global._grafanaTransferPending) global._grafanaTransferPending = [];
+        return global._grafanaTransferPending;
+    }
+    const pending = global._grafanaTransferPending;
+    global._grafanaTransferPending = undefined;
+    const withPending = (log) => {
+        if (pending && pending.length) {
+            for (let i = 0; i < pending.length; i++) log.push(pending[i]);
+            if (log.length > TRANSFER_LOG_MAX) log.splice(0, log.length - TRANSFER_LOG_MAX);
+        }
+        return log;
+    };
     if (raw) {
         try {
             const parsed = JSON.parse(raw);
             if (Array.isArray(parsed)) {
-                global._grafanaTransferLog = parsed.length > TRANSFER_LOG_MAX
+                global._grafanaTransferLog = withPending(parsed.length > TRANSFER_LOG_MAX
                     ? parsed.slice(parsed.length - TRANSFER_LOG_MAX)
-                    : parsed;
+                    : parsed);
                 return global._grafanaTransferLog;
             }
         } catch (e) { /* empty */
         }
     }
-    global._grafanaTransferLog = [];
+    global._grafanaTransferLog = withPending([]);
     return global._grafanaTransferLog;
 }
 
@@ -605,7 +627,10 @@ function boundedTransferJson(rows) {
 function writeTransferLog() {
     const seg = transferSegmentId();
     if (seg < 0) return;
-    if (RawMemory.segments[seg] === undefined) return;
+    if (RawMemory.segments[seg] === undefined) {
+        segMiss(seg, 'transfers');
+        return;
+    }
     try {
         RawMemory.segments[seg] = boundedTransferJson(getTransferLog());
     } catch (e) {
@@ -2038,6 +2063,10 @@ function collect() {
         stats.remoteDrop = require('module.remoteLedger').stats();
     } catch (e) { /* stage b optional on the stats tick */
     }
+    try {
+        stats.segments = require('module.segmentManager').stats();
+    } catch (e) { /* broker optional on the stats tick */
+    }
     return diet(stats);
 }
 
@@ -2210,8 +2239,11 @@ function monitorSegmentId() {
 
 function publishMonitor(stats) {
     const id = monitorSegmentId();
-    // Not fetched this tick. pinActive() has already requested it for the next tick.
-    if (RawMemory.segments[id] === undefined) return;
+    // Not fetched this tick. The segment broker loads it on stats ticks.
+    if (RawMemory.segments[id] === undefined) {
+        segMiss(id, 'monitor');
+        return;
+    }
     try {
         const ok = require('module.monitor').write(stats, getWin(), lastSpawnMap());
         if (!ok || !RawMemory.segments[id]) {
@@ -2243,6 +2275,7 @@ function writeNow() {
     const seg = segmentId();
     if (RawMemory.segments[seg] === undefined) {
         last.skipped = 'segment';
+        segMiss(seg, 'grafana');
         publishMonitor(null);
         return false;
     }
