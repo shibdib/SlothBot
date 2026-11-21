@@ -2034,6 +2034,10 @@ function collect() {
         if (ledgerOut) stats.ledger = ledgerOut;
     } catch (e) { /* ledger optional on the stats tick */
     }
+    try {
+        stats.remoteDrop = require('module.remoteLedger').stats();
+    } catch (e) { /* stage b optional on the stats tick */
+    }
     return diet(stats);
 }
 

@@ -675,17 +675,26 @@ function closeSample() {
     }
     const border = borderFlows(prev.creeps, nowList);
     let any = false;
+    const remoteRows = [];
     for (let i = 0; i < tracked.length; i++) {
         const t = tracked[i];
         const before = prev.rooms[t.name];
         if (!before) continue;
         try {
             const cur = snapRoom(t.room, creepMap[t.name] || 0, true);
-            record(t.name, t.owned, roomFlow(t.room, before, cur, mkt, border, prev));
+            const flow = roomFlow(t.room, before, cur, mkt, border, prev);
+            record(t.name, t.owned, flow);
+            if (!t.owned) remoteRows.push({name: t.name, flow});
             any = true;
         } catch (e) {
             noteError(e);
         }
+    }
+    // Long-window remote value for stage b (module.remoteLedger).
+    try {
+        require('module.remoteLedger').noteSamples(remoteRows);
+    } catch (e) {
+        noteError(e);
     }
     prune();
     if (any) heap.samples++;

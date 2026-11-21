@@ -2230,7 +2230,17 @@ function invaderOwnsController(remoteName) {
  * restaffs when the core timer ends. An Invader owner is also closed.
  */
 function remoteEconomySuspended(remoteName) {
-    return invaderOwnsController(remoteName) || neighborStrongholdSuspends(remoteName);
+    return invaderOwnsController(remoteName) || neighborStrongholdSuspends(remoteName)
+        || ledgerDropped(remoteName);
+}
+
+/** Stage b: suspended after a long net-negative ledger window (module.remoteLedger). */
+function ledgerDropped(remoteName) {
+    try {
+        return require('module.remoteLedger').isDropped(remoteName);
+    } catch (e) {
+        return false;
+    }
 }
 
 /** Player or Invader owns it, or a non-Invader reservation holds it. Level 0 is not enough. */
