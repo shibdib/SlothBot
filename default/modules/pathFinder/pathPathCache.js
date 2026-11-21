@@ -11,7 +11,7 @@
 
 const profiler = require('tools.profiler');
 const {STATE_STUCK, notePath} = require('pathState');
-const {getPathKey, hashRoomStructures, reverseDirection, getShibMove} = require('pathUtils');
+const {getPathKey, reverseDirection, getShibMove} = require('pathUtils');
 const {directionBetween, exitDirectionTo, posAfterMove, onExitTile} = require('pathFormation');
 
 // A remote haul out and back is often longer than 80 ticks. The structure
@@ -19,6 +19,69 @@ const {directionBetween, exitDirectionTo, posAfterMove, onExitTile} = require('p
 const PATH_CACHE_TTL = 250;
 // 800 lasted ~30 ticks at ~30 new entries/tick, far short of the TTL.
 const PATH_CACHE_MAX = 2000;
+// Per-room obstacle version. Bumped when the structure count or obstacle-site
+// count changes, or the event log shows a destroyed structure. Paths store the
+// version of each room they cross and drop only when one of those changes.
+const OBSTACLE_VER = Object.create(null);
+let obstacleVerTick = -1;
+let obstacleVerSeen = Object.create(null);
+function roomObstacleVersion(room) {
+    if (!room || !room.name) return 0;
+    if (obstacleVerTick !== Game.time) { obstacleVerTick = Game.time; obstacleVerSeen = Object.create(null); }
+    const done = obstacleVerSeen[room.name];
+    if (done !== undefined) return done;
+    const t0 = Game.cpu.getUsed();
+    const structs = room.structures || [];
+    const sites = room.constructionSites || [];
+    let siteCount = 0;
+    for (let i = 0; i < sites.length; i++) {
+        if (sites[i] && OBSTACLE_OBJECT_TYPES.includes(sites[i].structureType)) siteCount++;
+    }
+    const sig = structs.length + ':' + siteCount;
+    let rec = OBSTACLE_VER[room.name];
+    if (!rec) {
+        rec = OBSTACLE_VER[room.name] = {sig: sig, v: 0};
+    } else {
+        let bump = rec.sig !== sig;
+        if (!bump && typeof room.getEventLog === 'function') {
+            const destroyed = typeof EVENT_OBJECT_DESTROYED !== 'undefined' ? EVENT_OBJECT_DESTROYED : 2;
+            let log = null;
+            try { log = room.getEventLog(); } catch (e) { log = null; }
+            if (log) for (let i = 0; i < log.length; i++) {
+                const ev = log[i];
+                if (ev && ev.event === destroyed && ev.data && ev.data.type !== 'creep') { bump = true; break; }
+            }
+        }
+        if (bump) { rec.v++; rec.sig = sig; notePath('obstacleVerBumps'); }
+    }
+    obstacleVerSeen[room.name] = rec.v;
+    notePath('obstacleVerCpuX1000', Math.round((Game.cpu.getUsed() - t0) * 1000));
+    return rec.v;
+}
+// First sight of a room stamps its version; a later mismatch drops the entry.
+function versionOk(entry, room) {
+    if (!room || !room.name) return true;
+    const v = roomObstacleVersion(room);
+    if (!entry.rv) entry.rv = {};
+    const seen = entry.rv[room.name];
+    if (seen === undefined) { entry.rv[room.name] = v; return true; }
+    if (seen !== v) { notePath('cacheVerInvalidations'); return false; }
+    return true;
+}
+function stampVersions(from, path) {
+    const rv = {};
+    let pos = from && {x: from.x, y: from.y, roomName: from.roomName};
+    let last = null;
+    for (let i = 0; pos && i <= path.length; i++) {
+        if (pos.roomName !== last) {
+            last = pos.roomName;
+            const r = Game.rooms[last];
+            if (r && rv[last] === undefined) rv[last] = roomObstacleVersion(r);
+        }
+        if (i < path.length) pos = posAfterMove(pos, parseInt(path[i], 10));
+    }
+    return rv;
+}
 
 // Last time an entry was written or hit. Hot entries stay alive past the TTL.
 function lastSeen(e) { return Math.max(e.lastUsed || 0, e.tick || 0); }
@@ -157,8 +220,8 @@ function cachePath(creep, from, to, pathInfo) {
     entry.path = pathInfo.path;
     entry.key = key;
     entry.tick = tick;
-    entry.structuresHash = hashRoomStructures(creep.room);
-    entry.roomHashes = undefined;
+    entry.rv = stampVersions(from, pathInfo.path);
+    entry.structuresHash = '';
     entry.uses = (entry.uses || 0) + 1;
     entry.fromRoom = from.roomName;
 
@@ -168,6 +231,7 @@ function cachePath(creep, from, to, pathInfo) {
         if (!CACHE.PATH_CACHE[reverseKey]) {
             reverseEntry = {
                 ...entry,
+                rv: Object.assign({}, entry.rv),
                 path: pathInfo.path.split('').reverse().map(reverseDirection).join(''),
                 key: reverseKey,
                 fromRoom: to.roomName
@@ -191,17 +255,7 @@ function suffixPath(creep, to, weight) {
     if (ref.i >= entry.path.length) return null;
     const otherRoom = entry.fromRoom !== creep.pos.roomName;
     if (Game.time >= lastSeen(entry) + PATH_CACHE_TTL) return null;
-    if (!otherRoom) {
-        if (entry.structuresHash !== hashRoomStructures(creep.room)) return null;
-    } else {
-        // entry.structuresHash only covers the first room. Other rooms get
-        // their own stamp, taken on first use and checked on later uses.
-        if (!entry.roomHashes) entry.roomHashes = {};
-        const h = hashRoomStructures(creep.room);
-        const seen = entry.roomHashes[creep.pos.roomName];
-        if (seen === undefined) entry.roomHashes[creep.pos.roomName] = h;
-        else if (seen !== h) return null;
-    }
+    if (!versionOk(entry, creep.room)) return null;
     if ((getShibMove(creep)?.pathPosTime || 0) >= STATE_STUCK) return null;
     if (Game.time - (entry.tick || 0) >= PATH_CACHE_TTL) notePath('cacheRefreshSaves');
     entry.lastUsed = Game.time;
@@ -217,7 +271,7 @@ function getPath(creep, from, to, pathInfo) {
     let cached = CACHE.PATH_CACHE[key] || CACHE.PATH_CACHE[getPathKey(to, from, weight)];
 
     if (creep.room && cached && Game.time < lastSeen(cached) + PATH_CACHE_TTL &&
-        cached.structuresHash === hashRoomStructures(creep.room) &&
+        versionOk(cached, creep.room) &&
         (getShibMove(creep)?.pathPosTime || 0) < STATE_STUCK) {
         if (Game.time - (cached.tick || 0) >= PATH_CACHE_TTL) notePath('cacheRefreshSaves');
         cached.lastUsed = Game.time;
@@ -658,6 +712,7 @@ module.exports = {
     getPath,
     prunePathCache,
     PATH_CACHE_TTL,
+    roomObstacleVersion,
     tryFixedHaul,
     haulFollowRow,
     haulInvalidReason,
