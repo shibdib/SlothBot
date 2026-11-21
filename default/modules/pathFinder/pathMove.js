@@ -42,6 +42,24 @@ const {
 
 const {isSquadCreep, wouldEnterDest, posAfterMove, stepInlandOffExit, onExitTile} = require('pathFormation');
 
+// e0: same-room move of 6+ tiles in an owned or my-reserved room with no threat,
+// by a non-combat creep. These are the moves the static network (e) should serve.
+const NETWORK_MIN_RANGE = 6;
+function networkEligibleMove(creep, origin, target) {
+    if (!origin || !target || origin.roomName !== target.roomName) return false;
+    if (Math.max(Math.abs(origin.x - target.x), Math.abs(origin.y - target.y)) < NETWORK_MIN_RANGE) return false;
+    const room = Game.rooms[origin.roomName];
+    const ctrl = room && room.controller;
+    if (!ctrl) return false;
+    const mine = ctrl.my || (ctrl.reservation && typeof MY_USERNAME !== 'undefined' && ctrl.reservation.username === MY_USERNAME);
+    if (!mine) return false;
+    const intel = typeof INTEL !== 'undefined' ? INTEL[origin.roomName] : undefined;
+    if (intel && intel.threatLevel) return false;
+    const role = creep && creep.memory && creep.memory.role;
+    if (role && typeof COMBAT_ROLES !== 'undefined' && COMBAT_ROLES.includes(role)) return false;
+    return true;
+}
+
 /**
  * Claim/reserver TTL gate for *mission* travel only.
  * @returns {boolean} true if the creep cannot reach its claim destination in time.
@@ -845,6 +863,9 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
         return creep.move(dir);
     }
 
+    const netMove = networkEligibleMove(creep, origin, target);
+    if (netMove) notePath('inRoomLong');
+
     // Cached path?
     let cached;
     if (options.useCache && (!INTEL[creep.room.name] || !INTEL[creep.room.name].threatLevel) && !options.tunnel) {
@@ -852,6 +873,7 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
         else notePath('cacheLookupSkipped');
     }
     if (cached && options.ignoreCreeps) {
+        if (netMove) notePath('inRoomCache');
         pathInfo.target = {x: target.x, y: target.y, roomName: target.roomName};
         pathInfo.path = cached;
         pathInfo.usingCached = true;
@@ -937,6 +959,7 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
         ? options.hopGoals
         : {pos: target, range: options.range};
     const runSearch = (rooms, maxOps, maxRooms) => {
+        if (netMove) notePath('inRoomPf');
         const result = pfSearch(origin, goals, {
             maxOps,
             maxRooms,
@@ -1249,4 +1272,5 @@ module.exports = {
     creepBumping,
     searchHeuristic,
     shouldTravelerRepath,
+    networkEligibleMove,
 };
