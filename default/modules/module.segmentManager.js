@@ -140,6 +140,11 @@ function staticWants(tick) {
         for (const id of ps.unreadSegments()) out.push([id, P_UNREAD - 1]);
     } catch (e) { /* store optional */
     }
+    try {
+        const ss = require('snapStore');
+        for (const id of ss.unreadSegments()) out.push([id, P_UNREAD - 2]);
+    } catch (e) { /* store optional */
+    }
     // Grafana writes 30/31/32 only on tick % interval === 0 and only when the segment is
     // loaded; 31 is also read back into the heap the first time it is loaded.
     if (statsOn() && tick % grafanaInterval() === 0) {

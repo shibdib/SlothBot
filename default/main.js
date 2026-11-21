@@ -195,6 +195,12 @@ module.exports.loop = function () {
             } catch (e) {
                 log.e(`planStore: ${e && e.message || e}`);
             }
+            // Built-structure snapshots (segments 45-49), same pattern.
+            try {
+                require('snapStore').tick();
+            } catch (e) {
+                log.e(`snapStore: ${e && e.message || e}`);
+            }
 
             // Auto Respawn Logic — Game.spawns / Game.creeps, not a full Game.structures walk.
             if (!running) {
@@ -285,6 +291,7 @@ module.exports.loop = function () {
                 segments.storePathing();
                 segments.storeAllyRequests();
                 require('planStore').flush();
+                require('snapStore').flush();
             } catch (e) {
                 log.e(`saving caches: ${e && e.message || e}`);
                 if (e && e.stack) log.d(e.stack);
