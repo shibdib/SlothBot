@@ -6,6 +6,7 @@ const profiler = require("tools.profiler");
 const lowPower = require('module.lowPower');
 const {towerFillFloor, closestTowerUnder, spawnEnergyHungry} = require('spawnFlow');
 const {roomHaulerBurstCount, burstTenderRole} = require('spawnHub');
+const RoleLabTech = require('role.labTech');
 
 // BEGIN haulerAwayFromColony
 function haulerAwayFromColony(roomName, memory) {
@@ -45,6 +46,7 @@ class RoleHauler {
             this.creep.idleFor(10);
             return;
         }
+        if (this.runLabDuty()) return;
         let tag;
         if (this.creep.store.getUsedCapacity() > this.creep.store.getCapacity() * 0.2) {
             this.deliverResource();
@@ -94,6 +96,92 @@ class RoleHauler {
         } else {
             this.creep.idleFor(5);
         }
+    }
+
+    // Lab-side duties moved off labTech (power feed, factory, ghodium, cleanup,
+    // overflow, ally energy). Hauled through here, not haulerDelivery, so
+    // non-energy loads are not dumped into storage.
+    runLabDuty() {
+        const creep = this.creep;
+        const room = creep.room;
+        if (!room) return false;
+        let duty = creep.memory.labDuty;
+        if (duty && !this.labDutyLive(duty)) {
+            creep.memory.labDuty = undefined;
+            duty = undefined;
+        }
+        if (!duty) {
+            if (creep.store.getUsedCapacity() > 0) return false;
+            if (this.emergencyEnergyNeed(room)) return false;
+            const planned = RoleLabTech.planHaulerDuty(room, creep);
+            if (!planned) return false;
+            duty = creep.memory.labDuty = {
+                withdrawTarget: planned.withdrawTarget,
+                deliveryTarget: planned.deliveryTarget,
+                resource: planned.resource,
+                amount: planned.amount,
+                pickedUp: false,
+            };
+            RoleLabTech.noteEdCount('dutyHauler');
+        }
+        return this.stepLabDuty(duty);
+    }
+
+    emergencyEnergyNeed(room) {
+        return !!(closestTowerUnder(this.creep.pos, room, towerFillFloor(room)) || spawnEnergyHungry(room));
+    }
+
+    labDutyLive(duty) {
+        const dest = Game.getObjectById(duty.deliveryTarget);
+        if (!dest || !dest.store) return false;
+        if (duty.pickedUp) return (this.creep.store[duty.resource] || 0) > 0;
+        const src = Game.getObjectById(duty.withdrawTarget);
+        if (!src) return false;
+        if (!src.store) return (src.amount || 0) > 0;
+        return (src.store[duty.resource] || 0) > 0;
+    }
+
+    stepLabDuty(duty) {
+        const creep = this.creep;
+        if (!duty.pickedUp) {
+            const src = Game.getObjectById(duty.withdrawTarget);
+            if (!src) {
+                creep.memory.labDuty = undefined;
+                return false;
+            }
+            if (!creep.pos.isNearTo(src)) {
+                creep.shibMove(src);
+                return true;
+            }
+            const free = creep.store.getFreeCapacity(duty.resource);
+            const have = src.store ? (src.store[duty.resource] || 0) : (src.amount || 0);
+            const amount = Math.min(duty.amount || have, free, have);
+            if (!(amount > 0)) {
+                creep.memory.labDuty = undefined;
+                return false;
+            }
+            const result = src.store ? creep.withdraw(src, duty.resource, amount) : creep.pickup(src);
+            if (result !== OK) {
+                creep.memory.labDuty = undefined;
+                return false;
+            }
+            duty.pickedUp = true;
+            return true;
+        }
+        const dest = Game.getObjectById(duty.deliveryTarget);
+        if (!dest || !dest.store) {
+            creep.memory.labDuty = undefined;
+            return false;
+        }
+        if (!creep.pos.isNearTo(dest)) {
+            creep.shibMove(dest);
+            return true;
+        }
+        const carried = creep.store[duty.resource] || 0;
+        const amount = Math.min(carried, dest.store.getFreeCapacity(duty.resource) || 0);
+        if (amount > 0) creep.transfer(dest, duty.resource, amount);
+        creep.memory.labDuty = undefined;
+        return true;
     }
 
     retireBurstTender() {
