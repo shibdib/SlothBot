@@ -268,7 +268,8 @@ function getPath(creep, from, to, pathInfo) {
     const options = pathInfo?.pathOptions || {};
     const weight = options.offRoad ? 1 : options.ignoreRoads ? 2 : 3;
     const key = getPathKey(from, to, weight);
-    let cached = CACHE.PATH_CACHE[key] || CACHE.PATH_CACHE[getPathKey(to, from, weight)];
+    let cached = CACHE.PATH_CACHE[key];
+    if (!cached && CACHE.PATH_CACHE[getPathKey(to, from, weight)]) notePath('reverseKeySkips');
 
     if (creep.room && cached && Game.time < lastSeen(cached) + PATH_CACHE_TTL &&
         versionOk(cached, creep.room) &&
