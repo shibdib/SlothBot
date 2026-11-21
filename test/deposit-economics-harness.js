@@ -65,7 +65,7 @@ const many = [
     dep('E24S44', 15, 5),
     dep('E25S45', 18, 6),
 ];
-const open = econ.planTeams(many, [], {bucket: 10000, roomCount: 10, stocks: {silicon: 0}});
+const open = econ.planTeams(many, [], {bucket: 10000, roomCount: 10, stocks: {silicon: econ.NEW_TYPE_MIN_STOCK}});
 assert(open.add.length === 4, 'a full bucket starts four teams, not every deposit');
 assert(open.add[0] === 'E21S41', 'the coolest deposit is first');
 assert(open.add.indexOf('E25S45') === -1, 'the fifth deposit waits for a free slot');
@@ -87,7 +87,14 @@ const stocked = econ.planTeams(
     {bucket: 10000, roomCount: 2, stocks: {silicon: 60000, metal: 0}}
 );
 assert(stocked.drop.indexOf('E21S41') !== -1, 'a stocked resource sends its team home');
-assert(stocked.add.indexOf('E22S42') !== -1, 'another resource under the cap still starts');
+assert(stocked.add.indexOf('E22S42') === -1, 'an unworked metal type at zero stock does not start');
+
+const metalStocked = econ.planTeams(
+    [dep('E21S41', 0, 1), dep('E22S42', 0, 1, {resource: 'metal'})],
+    ['E21S41'],
+    {bucket: 10000, roomCount: 2, stocks: {silicon: 60000, metal: econ.NEW_TYPE_MIN_STOCK}}
+);
+assert(metalStocked.add.indexOf('E22S42') !== -1, 'another resource starts once its stock is meaningful');
 
 const withBlocked = [
     dep('E21S41', 20, 2),
@@ -97,7 +104,7 @@ const blockedAvg = econ.planTeams(withBlocked, [], {bucket: 10000, roomCount: 4,
 assert(blockedAvg.add.length === 0, 'a blocked neighbor lowers the sector line enough to wait');
 assert(blockedAvg.sectorAvg.E2S4 === 10, 'blocked deposits still count in the sector average');
 
-const frozen = econ.planTeams(many, ['E21S41', 'E29S49'], {bucket: 10000, roomCount: 4, stocks: {silicon: 0}, freezeAdds: true});
+const frozen = econ.planTeams(many, ['E21S41', 'E29S49'], {bucket: 10000, roomCount: 4, stocks: {silicon: econ.NEW_TYPE_MIN_STOCK}, freezeAdds: true});
 assert(frozen.add.length === 0, 'a paused empire does not start teams');
 assert(frozen.keep.indexOf('E21S41') !== -1, 'a paused empire keeps a team that still qualifies');
 assert(frozen.drop.indexOf('E29S49') !== -1, 'a paused empire still drops a team that is gone');

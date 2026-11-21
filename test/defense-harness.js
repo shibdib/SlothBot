@@ -584,7 +584,7 @@ assert(safeCap === 3000000, 'safe mode adds the hits half the surplus can buy');
 const hungry = flow.barrierHitsTarget(barrierRoom({
     time: 9102, safeMode: 5000, energyState: 1, stock: 100000
 }), false);
-assert(hungry === 200000, 'safe mode does not raise ramparts while the room is hungry');
+assert(hungry === flow.RCL8_BARRIER_FLOOR, 'safe mode does not raise ramparts while the room is hungry');
 
 const noSurplus = flow.barrierHitsTarget(barrierRoom({
     time: 9103, safeMode: 5000, raw: 180000
