@@ -291,6 +291,7 @@ function queueBorderPatrol(room, dest, escalate) {
         forming: counts.forming,
         committed: counts.committed,
     });
+    militaryBudget.noteWave('borderPatrol', dest, {queue: decision.queue, waitFor: decision.waitFor});
     if (decision.queue === 'none') {
         clearOpQueueRole('longbowSquad', dest, 'borderPatrol');
         clearOpQueueRole('longbow', dest, 'borderPatrol');

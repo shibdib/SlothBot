@@ -1905,6 +1905,9 @@ function collect() {
         cpuOut.militaryBudget = round1(mil.budget);
         cpuOut.militaryUsed = round1(mil.used);
         cpuOut.militaryGated = mil.gated ? 1 : 0;
+        // Bucket/CPU no longer gate military; kept so Checks can see them.
+        cpuOut.militaryCpuHot = (mil.bucketLow || mil.cpuHot || mil.overCpu) ? 1 : 0;
+        cpuOut.militaryWaves = num(mil.waveChanges);
     } catch (e) { /* military budget optional */
     }
 

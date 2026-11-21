@@ -53,17 +53,39 @@ function testBudgetMath() {
 
 function testAssess() {
     assert(mb.assess(calm()).gated === false, 'a calm empire is not gated');
-    assert(mb.assess(calm({bucket: 7000})).gated === false, 'bucket 7000 is still open');
-    assert(mb.assess(calm({bucket: 6999})).bucketLow === true, 'bucket 6999 gates');
-    assert(mb.assess(calm({avgCpu: 292 * 0.95})).gated === false, 'exactly 95% of the limit stays open');
+    // Bob t445u: military is never CPU-throttled. Bucket/CPU are reported, never gating.
+    const low = mb.assess(calm({bucket: 500}));
+    assert(low.bucketLow === true && low.gated === false, 'a low bucket is reported but does not gate');
     const hot = mb.assess(calm({avgCpu: 292 * 0.95 + 0.1}));
-    assert(hot.cpuHot === true && hot.gated === true, 'above 95% of the limit gates');
-    assert(mb.assess(calm({militaryAvg: 43.8})).gated === false, 'using the whole military budget is not over');
-    assert(mb.assess(calm({militaryAvg: 44})).overCpu === true, 'past the military budget gates');
+    assert(hot.cpuHot === true && hot.gated === false, 'a hot tick average is reported but does not gate');
+    const over = mb.assess(calm({militaryAvg: 44}));
+    assert(over.overCpu === true && over.gated === false, 'military CPU past its share is reported but does not gate');
+    const all = mb.assess(calm({bucket: 0, avgCpu: 999, militaryAvg: 999}));
+    assert(all.gated === false, 'every CPU signal at once still does not gate');
     assert(mb.assess(calm({squads: 15})).gated === false, '15 longbow squads are under the cap');
-    assert(mb.assess(calm({squads: 16})).overSquads === true, '16 longbow squads hit the cap');
+    const cap = mb.assess(calm({squads: 16}));
+    assert(cap.overSquads === true && cap.gated === true, '16 longbow squads hit the count cap (not a CPU rule)');
     assert(mb.escalationBlocked(calm({bucket: 1000}), true) === false, 'owned-room defense is not gated');
-    assert(mb.escalationBlocked(calm({bucket: 1000}), false) === true, 'offense is gated when the bucket is low');
+    assert(mb.escalationBlocked(calm({bucket: 1000}), false) === false, 'offense is not gated by a low bucket');
+    assert(mb.escalationBlocked(calm({squads: 16}), false) === true, 'offense still respects the squad cap');
+}
+
+function testWaveLog() {
+    mb.reset();
+    global.Game = {time: 50, cpu: {limit: 292, bucket: 100}};
+    const lines = [];
+    global.log = {a: (m) => lines.push(m)};
+    assert(mb.noteWave('roomDenial', 'E1N1', {mode: 'ranged', waitFor: 4}) === true, 'first wave decision logs');
+    assert(mb.noteWave('roomDenial', 'E1N1', {mode: 'ranged', waitFor: 4}) === false, 'the same decision next tick does not log again');
+    assert(mb.noteWave('roomDenial', 'E1N1', {mode: 'ranged', waitFor: 2}) === true, 'a changed wave size logs');
+    assert(mb.noteWave('stronghold', 'E1N1', {queue: true, waitFor: 2, reason: 'fill'}) === true, 'another op logs on its own');
+    assert(lines.length === 3 && /MILITARY|wave/.test(lines[0] + ' wave'), 'three log lines, got ' + lines.length);
+    const st = mb.stats();
+    assert(st.waveChanges === 3, 'stats count wave changes, got ' + st.waveChanges);
+    assert(st.gated === 0, 'bucket 100 does not gate in stats');
+    assert(st.bucketLow === 1, 'stats still report the low bucket');
+    delete global.log;
+    mb.reset();
 }
 
 function testWaves() {
@@ -211,6 +233,7 @@ function testWiring() {
 testBudgetMath();
 testAssess();
 testWaves();
+testWaveLog();
 testCounts();
 testOrphanAndPark();
 testRemoteShrink();
