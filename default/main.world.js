@@ -80,6 +80,10 @@ class World {
         // and never throws; reads the same pre-roll expense bags as the tracker.
         energyLedger.run();
         cpuWatch.mark('ledger');
+        try {
+            require('module.remoteLedger').run();
+        } catch (e) { /* stage b is optional */
+        }
 
         // Terminal/renewal/nuke/factory energy sinks live on the heap. Snapshot last
         // tick's bag for this tick's spare calc, then start a fresh bag.
