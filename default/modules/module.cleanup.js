@@ -200,6 +200,10 @@ function pruneRoomMemoryFat() {
         prunePackedDualWrite(mem);
         if (mem.plan) {
             try {
+                require('planDoc').migrateFailures(mem.plan);
+            } catch (e) { /* failure-log migration is best-effort */
+            }
+            try {
                 require('module.memoryPersist').slimPlan(mem.plan);
             } catch (e) { /* plan slim is best-effort */
             }

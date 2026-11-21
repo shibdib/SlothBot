@@ -1220,6 +1220,43 @@ function errorGauge() {
     return {consoleErrors: delta, consoleErrorsTotal: total};
 }
 
+const MEM_SER_EVERY = 1500;
+
+/**
+ * Memory size and cost. memBytes = the raw string loaded this tick (cheap).
+ * memParseCpu = the last full JSON.parse (global reset or a skipped tick).
+ * memSerializeCpu = a timed JSON.stringify(Memory), sampled every MEM_SER_EVERY
+ * ticks when the bucket allows (the driver bills about the same on save ticks).
+ */
+function memoryGauge() {
+    const out = {};
+    try {
+        if (typeof RawMemory !== 'undefined' && RawMemory.get) {
+            const raw = RawMemory.get();
+            if (typeof raw === 'string') out.memBytes = raw.length;
+        }
+    } catch (e) { /* raw memory optional */
+    }
+    const p = global._memParse;
+    if (p && p.cpu >= 0) out.memParseCpu = round1(p.cpu);
+    let ser = global._memSer;
+    const bucket = Game.cpu && Game.cpu.bucket;
+    if ((!ser || Game.time - ser.tick >= MEM_SER_EVERY) && (bucket == null || bucket > 3000)
+        && typeof Memory !== 'undefined') {
+        try {
+            const c0 = Game.cpu.getUsed();
+            const len = JSON.stringify(Memory).length;
+            ser = global._memSer = {cpu: Game.cpu.getUsed() - c0, bytes: len, tick: Game.time};
+        } catch (e) { /* skip this sample */
+        }
+    }
+    if (ser) {
+        out.memSerializeCpu = round1(ser.cpu);
+        out.memBytesLive = ser.bytes;
+    }
+    return out;
+}
+
 function collectOwned(room, name) {
     const info = (room && room.energyInfo) || {};
     const diag = (room && room.energyDiag) || {};
@@ -1938,6 +1975,7 @@ function collect() {
     const gauge = errorGauge();
     empire.consoleErrors = gauge.consoleErrors;
     empire.consoleErrorsTotal = gauge.consoleErrorsTotal;
+    Object.assign(empire, memoryGauge());
     const boostsReady = collectBoostsReady();
     if (countKeys(boostsReady)) empire.boostsReady = boostsReady;
     const gaps = collectBoostGaps();
@@ -2293,6 +2331,7 @@ module.exports = {
         hasEnergyGap,
         setEmpireEnergy,
         errorGauge,
+        memoryGauge,
         resetAge,
         postResetTicks,
     },
