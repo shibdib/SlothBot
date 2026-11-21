@@ -6,7 +6,7 @@ const {empireOpsPaused} = require('hcReadiness');
 const {energyTarget: colonyEnergyTarget, rawEnergyTarget: colonyRawEnergyTarget} = require('module.colonyProfile');
 const {roomCanBurnSurplus, usableEnergyState: roomUsableEnergyState, roomWantsNukerEnergy} = require('spawnFlow');
 const {compressedSet, warehouseAmount} = require('termKeep');
-const {listedSellPrice, commodityChain, bestChainTier, factoryConsumesReserved, markChainReagents} = require('module.reactionPlan');
+const {listedSellPrice, batchMargin, commodityChain, bestChainTier, factoryConsumesReserved, markChainReagents} = require('module.reactionPlan');
 let tickTracker = {};
 let cooldownTracker = {};
 

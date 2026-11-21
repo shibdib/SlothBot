@@ -99,6 +99,22 @@ function pickCargo(store, storageEnergy, keep, feeReserve, resourceMax, energyMa
 function pickStorageCargo(storageStore, terminalStore, terminalFree, keep, feeReserve) {
     if (!(terminalFree > 0)) return null;
     const energy = energyKey();
+    const reserve = feeReserve == null ? FEE_RESERVE : feeReserve;
+    const terminalEnergy = (terminalStore && terminalStore[energy]) || 0;
+    // Fee energy to the reserve. Done before minerals so a mineral pile cannot
+    // fill the terminal and leave the evac unable to pay its fees.
+    const feeCargo = () => {
+        if (terminalEnergy >= reserve) return null;
+        const storageEnergy = (storageStore && storageStore[energy]) || 0;
+        const spare = Math.max(0, storageEnergy + terminalEnergy - (keep == null ? ENERGY_KEEP : keep));
+        const amount = Math.min(spare, reserve - terminalEnergy, terminalFree, storageEnergy);
+        if (amount >= RESOURCE_MIN) return {resource: energy, amount: Math.floor(amount)};
+        return null;
+    };
+    if (terminalEnergy < reserve) {
+        const fee = feeCargo();
+        if (fee) return fee;
+    }
     let best = null;
     let bestAmt = 0;
     eachAmount(storageStore, (key, amount) => {
@@ -111,14 +127,7 @@ function pickStorageCargo(storageStore, terminalStore, terminalFree, keep, feeRe
     if (best && bestAmt >= RESOURCE_MIN) {
         return {resource: best, amount: Math.min(bestAmt, terminalFree, RESOURCE_MAX)};
     }
-    const terminalEnergy = (terminalStore && terminalStore[energy]) || 0;
-    const reserve = feeReserve == null ? FEE_RESERVE : feeReserve;
-    if (terminalEnergy >= reserve) return null;
-    const storageEnergy = (storageStore && storageStore[energy]) || 0;
-    const spare = Math.max(0, storageEnergy + terminalEnergy - (keep == null ? ENERGY_KEEP : keep));
-    const amount = Math.min(spare, reserve - terminalEnergy, terminalFree, storageEnergy);
-    if (amount >= RESOURCE_MIN) return {resource: energy, amount: Math.floor(amount)};
-    return null;
+    return feeCargo();
 }
 
 function minSend(resource) {

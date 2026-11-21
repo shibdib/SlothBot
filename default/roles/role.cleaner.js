@@ -25,6 +25,13 @@ class RoleCleaner {
 
     housekeeping() {
         if (!this.creep.memory.other) this.creep.memory.other = {};
+        // No WORK means this role cannot dismantle anything. Recycle instead of idling to TTL.
+        if (!this.creep.hasActiveBodyparts(WORK)) {
+            this.creep.memory.target = undefined;
+            this.creep.memory.lootTarget = undefined;
+            this.creep.recycleCreep();
+            return true;
+        }
         // Boosting
         if (this.creep.tryToBoost()) return true;
         this.creep.say('NOM!', true);
