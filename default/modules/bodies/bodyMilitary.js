@@ -2,7 +2,7 @@
  * Copyright for Bob "Shibdib" Sardinia - See license file for more information,(c) 2023.
  */
 
-const {getSiegeDuoUnpaired} = require('bodyHelpers');
+const {getSiegeDuoUnpaired, maxBodyNonMoveParts} = require('bodyHelpers');
 const {wantHealerBody, combatFill} = require('siegeSquad');
 const {
     toughMulti,
@@ -356,6 +356,7 @@ const builders = {
         const energy = gen.energyAmount || 0;
         const halfMove = gen.room.level >= 4 || undefined;
         const moveRatio = halfMove ? 0.5 : 1;
+        const maxNonMove = maxBodyNonMoveParts(halfMove);
         const moveCost = BODYPART_COST[MOVE] * moveRatio;
         const healPair = BODYPART_COST[HEAL] + moveCost;
         const attackPair = BODYPART_COST[ATTACK] + moveCost;
@@ -379,10 +380,10 @@ const builders = {
         let attack, rangedAttack;
         if (wantRanged) {
             rangedAttack = Math.floor(remainingEnergy / rangedPair) || 1;
-            rangedAttack = Math.min(rangedAttack, 49 - (heal || 0));
+            rangedAttack = Math.min(rangedAttack, maxNonMove - (heal || 0));
         } else {
             attack = Math.floor(remainingEnergy / attackPair) || 1;
-            attack = Math.min(attack, 49 - (heal || 0));
+            attack = Math.min(attack, maxNonMove - (heal || 0));
         }
         return {heal, attack, rangedAttack, halfMove};
     },

@@ -720,7 +720,8 @@ function processBuildQueue(room) {
             spawnWaveFallback(reservedSpawns[i]);
             continue;
         }
-        break;
+        freeSpawns.push(reservedSpawns[i]);
+        continue;
     }
 
     for (let i = 0; i < freeSpawns.length; i++) {
