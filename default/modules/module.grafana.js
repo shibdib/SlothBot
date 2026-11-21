@@ -2071,6 +2071,10 @@ function collect() {
         stats.plans = require('planStore').stats();
     } catch (e) { /* plan store optional on the stats tick */
     }
+    try {
+        stats.snaps = require('snapStore').stats();
+    } catch (e) { /* snapshot store optional on the stats tick */
+    }
     return diet(stats);
 }
 
