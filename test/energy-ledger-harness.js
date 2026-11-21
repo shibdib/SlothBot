@@ -56,6 +56,10 @@ function mkRoom(name, o) {
         tombs: [],
         find(type) {
             if (type === FIND_HOSTILE_CREEPS) return room.hostiles || [];
+            if (type === FIND_DROPPED_RESOURCES) {
+                const raw = room.rawDropped || room.droppedEnergy || [];
+                return raw.map(r => Object.assign({resourceType: 'energy'}, r));
+            }
             return type === FIND_TOMBSTONES ? room.tombs : [];
         },
         getEventLog() {
@@ -560,6 +564,22 @@ function live(c) {
     check('foreign death fout', s && s.sp.fout, 300);
     check('foreign death fin', s && s.inc.fin, 400 + corpse);
     check('foreign death residual', roomRes('W21N10'), 0);
+}
+
+// x) room.droppedEnergy hides a pile near a keeper; the ledger must still see it (raw find).
+{
+    const room = mkRoom('W22N10');
+    room.rawDropped = [{id: 'pk', amount: 1466}];
+    room.droppedEnergy = [{id: 'pk', amount: 1466}];
+    world(19, 10000, [room]);
+    ledger.run();
+    room.rawDropped = [{id: 'pk', amount: 1464}];
+    room.droppedEnergy = []; // keeper walked within range 3
+    Game.time = 20;
+    ledger.run();
+    const s = ledger.summary();
+    check('hidden pile dec', s && s.sp.dec, 2);
+    check('hidden pile residual', roomRes('W22N10'), 0);
 }
 
 if (failed) {
