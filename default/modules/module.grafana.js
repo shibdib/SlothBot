@@ -106,7 +106,7 @@ function pathingOut(win) {
     const n = p && p.n > 0 ? p.n : 0;
     if (!n) return null;
     const avg = (v) => round1((v || 0) / n);
-    return {
+    const out = {
         searchCpu: avg(p.searchCpu),
         searches: avg(p.searches),
         ops: Math.round((p.ops || 0) / n),
@@ -128,6 +128,8 @@ function pathingOut(win) {
         cacheBytes: p.cacheBytes || 0,
         segBytes: p.segBytes || 0,
     };
+    if (p.x) for (const k in p.x) out[k] = avg(p.x[k]);
+    return out;
 }
 
 function round4(v) {
@@ -190,6 +192,7 @@ function emptyPathing() {
         stuckRepaths: 0, matrixClones: 0, arrived: 0,
         hauledPathHits: 0, hauledPathInvalidations: 0, suffixHits: 0,
         towerMatrix: 0, breachMatrix: 0,
+        x: {},
     };
 }
 
@@ -352,6 +355,8 @@ function sample() {
         p.hauledPathHits += snap.hauledPathHits || 0;
         p.hauledPathInvalidations += snap.hauledPathInvalidations || 0;
         p.suffixHits = (p.suffixHits || 0) + (snap.suffixHits || 0);
+        if (!p.x) p.x = {};
+        if (snap.extra) for (const k in snap.extra) p.x[k] = (p.x[k] || 0) + (snap.extra[k] || 0);
         // Gauges, not per-tick counts: keep the latest value.
         if (snap.cacheEntries) p.cacheEntries = snap.cacheEntries;
         if (snap.cacheBytes) p.cacheBytes = snap.cacheBytes;
