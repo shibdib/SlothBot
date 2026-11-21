@@ -326,15 +326,6 @@ function getBaseMatrix(roomName, creep, options) {
             matrix.set(room.thorium.pos.x, room.thorium.pos.y, 256);
         }
 
-        for (const sCreep of room.myCreeps) {
-            const immobile = sCreep.memory?.other?.stationary
-                || (sCreep.memory?.grouped && !isHomeRoomYieldingSquad(sCreep))
-                || (typeof sCreep.hasActiveBodyparts === 'function' ? !sCreep.hasActiveBodyparts(MOVE) : false);
-            if (immobile) {
-                matrix.set(sCreep.pos.x, sCreep.pos.y, 200);
-            }
-        }
-
         // Engine lookFor is authoritative for constructed walls/containers/etc.
         applyLookObstaclesToMatrix(matrix, room);
     }
@@ -377,7 +368,7 @@ function paintStamp(room) {
             const c = mine[i];
             const mem = c && c.memory;
             if (!mem || !c.pos) continue;
-            if (mem.trailer || (mem.towCreep && mem.towDestination)) text += c.pos.x + ',' + c.pos.y + ';';
+            if (mem.trailer || (mem.towCreep && mem.towDestination) || isImmobileCreep(c)) text += c.pos.x + ',' + c.pos.y + ';';
         }
         text += '|';
         const plan = room.memory && room.memory.plan;
@@ -524,6 +515,14 @@ function paintFastfillSeats(room, matrix, creep) {
     return matrix;
 }
 
+// Immobile creeps are obstacles for everyone else. Painted per live matrix,
+// never baked into the cached base matrix.
+function isImmobileCreep(sCreep) {
+    return !!(sCreep.memory?.other?.stationary
+        || (sCreep.memory?.grouped && !isHomeRoomYieldingSquad(sCreep))
+        || (typeof sCreep.hasActiveBodyparts === 'function' ? !sCreep.hasActiveBodyparts(MOVE) : false));
+}
+
 function addCreepsToMatrix(room, matrix, creep, options) {
     const paint = getOccupancyPaint(room);
     const skSelf = !!(creep instanceof Creep && creep.memory && creep.memory.role === 'SKAttacker');
@@ -532,6 +531,12 @@ function addCreepsToMatrix(room, matrix, creep, options) {
     const walls = paint.walls;
     for (let i = 0; i < walls.length; i++) {
         matrix.set(walls[i].x, walls[i].y, 255);
+    }
+
+    const mine = room.myCreeps || [];
+    for (let i = 0; i < mine.length; i++) {
+        const sCreep = mine[i];
+        if (sCreep && sCreep.pos && isImmobileCreep(sCreep)) matrix.set(sCreep.pos.x, sCreep.pos.y, 200);
     }
 
     if (!options.ignoreCreeps) {
