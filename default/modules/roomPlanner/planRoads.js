@@ -141,6 +141,18 @@ function clearOwnedRoomRoadNetwork(roomOrName) {
  * extensions that landed on an existing road. Network planning already routes
  * around the building; without this the dead road remains underneath.
  */
+// Snapshots live in segments 45-49 (snapStore). Not on the heap yet = unknown, not empty.
+function snapReady(room) {
+    try {
+        const ss = require('snapStore');
+        if (ss.ready(room.name)) return true;
+        ss.noteSkip();
+        return false;
+    } catch (e) {
+        return true;
+    }
+}
+
 function builtKeep(room) {
     if (room._builtKeep) return room._builtKeep;
     const mem = room.memory || {};
@@ -153,6 +165,7 @@ function builtKeep(room) {
 
 function liveRoadSnapshot(room) {
     if (!room || !room.memory) return new Set();
+    if (!snapReady(room)) return new Set();
     if (!room.memory.liveRoadSnapshot) {
         const keys = [];
         const roads = room.roads || [];
@@ -182,6 +195,8 @@ function plannerAlreadyLogged(room, id) {
 
 function mayRemoveBuilt(room, obj, reason) {
     if (!room || !obj || !obj.pos || !room.memory) return true;
+    // Snapshot not loaded: keep everything this tick.
+    if (!snapReady(room)) return false;
     const sets = room._builtKeep || builtKeep(room);
     if (sets.empty) return true;
     const type = obj.structureType || obj.type;
@@ -215,6 +230,7 @@ function mayRemoveBuilt(room, obj, reason) {
  */
 function keepLiveRoadsInPacked(room, packed) {
     if (!room || !room.memory) return packed || [];
+    if (!snapReady(room)) return packed || [];
     const sets = room._builtKeep || builtKeep(room);
     if (!sets.roads.size) return packed || [];
     const out = packed ? packed.slice() : [];

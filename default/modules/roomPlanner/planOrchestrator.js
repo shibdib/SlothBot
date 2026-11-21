@@ -872,7 +872,8 @@ function buildRoom() {
     // would otherwise look unplanned and be re-planned.
     try {
         const ps = require('planStore');
-        if (ps.anyNotReady()) {
+        const ss = require('snapStore');
+        if (ps.anyNotReady() || ss.anyNotReady()) {
             ps.noteSkip(null, 'planner');
             report.skipped = true;
             report.skipReason = 'plans_not_loaded';
@@ -892,7 +893,7 @@ function buildRoom() {
             if (anchorsMod.rememberLiveTowers) anchorsMod.rememberLiveTowers(rooms[i]);
             roads.rememberLiveRoads(rooms[i]);
             const room = rooms[i];
-            if (room.memory && !room.memory.liveStructSnapshot) {
+            if (room.memory && require('snapStore').ready(room.name) && !room.memory.liveStructSnapshot) {
                 const structs = [];
                 const exts = [];
                 const list = room.structures || [];

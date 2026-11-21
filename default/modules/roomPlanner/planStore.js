@@ -1,7 +1,7 @@
 /*
  * Copyright for Bob "Shibdib" Sardinia - See license file for more information,(c) 2023.
  *
- * Room plans live in raw segments 40-49 (plain JSON, sharded by room) with the
+ * Room plans live in raw segments 40-44 (plain JSON, sharded by room) with the
  * authoritative copy on the heap. Memory.rooms[r].plan becomes a non-enumerable
  * getter/setter onto the heap copy, so the ~40 synchronous readers keep working
  * and JSON.stringify(Memory) no longer carries the plans.
@@ -25,7 +25,7 @@
 'use strict';
 
 const SEG_FIRST = 40;
-const SEG_LAST = 49;
+const SEG_LAST = 44;            // 45-49 belong to snapStore
 const SHARD_TARGET = 60000;   // assignment target per segment
 const SHARD_HARD = 95000;     // never write a shard above this
 const CHECK_PER_TICK = 3;     // rooms re-stringified per tick for in-place changes
