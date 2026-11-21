@@ -74,7 +74,8 @@ function nextStockAction(view) {
     if ((view.free || 0) < deficit && other > 0) return view.nearStore ? 'dump' : 'moveStore';
     // Partial ghodium and no room to finish it. Drop the job instead of stalling.
     if ((view.free || 0) < deficit) return 'abort';
-    if (!view.storeHas) return 'abort';
+    const supply = view.storeSupply != null ? view.storeSupply : (view.storeHas ? deficit : 0);
+    if (supply < deficit) return 'abort';
     return view.nearStore ? 'withdraw' : 'moveStore';
 }
 
@@ -85,12 +86,26 @@ function ghodiumHave(room) {
     return storage + terminal;
 }
 
-function ghodiumPile(room, cost) {
+function pickGhodiumStore(storageAmt, terminalAmt, remaining) {
+    const s = storageAmt || 0;
+    const t = terminalAmt || 0;
+    const need = remaining > 0 ? remaining : 0;
+    if (s > 0 && s >= need) return 'storage';
+    if (t > 0 && t >= need) return 'terminal';
+    if (s > 0 || t > 0) return s >= t ? 'storage' : 'terminal';
+    return null;
+}
+
+function ghodiumPile(room, remaining) {
     const key = ghodiumKey();
     const storage = room.storage;
-    if (storage && storage.store && (storage.store[key] || 0) >= cost) return storage;
     const terminal = room.terminal;
-    if (terminal && terminal.store && (terminal.store[key] || 0) >= cost) return terminal;
+    const pick = pickGhodiumStore(
+        storage && storage.store ? storage.store[key] : 0,
+        terminal && terminal.store ? terminal.store[key] : 0,
+        remaining);
+    if (pick === 'storage') return storage;
+    if (pick === 'terminal') return terminal;
     return storage || terminal || null;
 }
 
@@ -207,8 +222,9 @@ function drive(creep) {
     }
     const cost = stockCost();
     const key = ghodiumKey();
-    const pile = ghodiumPile(home, cost);
     const ghodium = (creep.store && creep.store[key]) || 0;
+    const deficit = Math.max(0, cost - ghodium);
+    const pile = ghodiumPile(home, deficit);
     const inColony = !!(creep.room && creep.room.name === home.name);
     const action = nextStockAction({
         charges: home.controller.safeModeAvailable || 0,
@@ -220,7 +236,8 @@ function drive(creep) {
         free: carryFree(creep),
         nearController: !!(inColony && creep.pos && creep.pos.isNearTo(home.controller)),
         nearStore: !!(pile && creep.pos && creep.pos.isNearTo(pile)),
-        storeHas: !!(pile && pile.store && (pile.store[key] || 0) >= cost),
+        storeHas: !!(pile && pile.store && (pile.store[key] || 0) > 0),
+        storeSupply: ghodiumHave(home),
     });
     if (action === 'done' || action === 'abort') {
         clearJob(creep, home);
@@ -247,7 +264,8 @@ function drive(creep) {
     }
     if (action === 'withdraw' && pile) {
         const free = carryFree(creep);
-        const amount = Math.min(cost, free || cost);
+        const pileG = (pile.store && pile.store[key]) || 0;
+        const amount = Math.min(deficit, free || deficit, pileG);
         creep.withdraw(pile, key, amount);
         return true;
     }
@@ -274,6 +292,7 @@ module.exports = {
     STOCK_TARGET,
     needsStock,
     pickStockCreep,
+    pickGhodiumStore,
     nextStockAction,
     consider,
     drive,

@@ -40,6 +40,9 @@ Object.assign(TerminalControl.prototype, {
             if (resource === RESOURCE_OPS) continue;
             if ((resource === RESOURCE_ENERGY || resource === RESOURCE_BATTERY)
                 && !this.allowEnergySell(terminal)) continue;
+            // Same one-listing rule as placeSellOrders. Cleanup cancels extra empire listings and does not refund fees.
+            if (hasEmpireOrder(myOrders, resource, ORDER_SELL)) continue;
+            if (hasEmpireOrder(myOrders, resource, ORDER_BUY)) continue;
             if (hasRoomOrder(myOrders, terminal.pos.roomName, resource, ORDER_SELL)) continue;
 
             let sellAmount = this.computePressureDumpAmount(terminal, resource);
