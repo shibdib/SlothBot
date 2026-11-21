@@ -7,6 +7,13 @@ const lowPower = require('module.lowPower');
 const {towerFillFloor, closestTowerUnder, spawnEnergyHungry} = require('spawnFlow');
 const {roomHaulerBurstCount, burstTenderRole} = require('spawnHub');
 
+// BEGIN haulerAwayFromColony
+function haulerAwayFromColony(roomName, memory) {
+    return !!(memory && memory.colony && roomName && roomName !== memory.colony &&
+        !memory.safeModeJob && !memory.breachLoad && !memory.destination);
+}
+// END haulerAwayFromColony
+
 class RoleHauler {
     constructor(creep) {
         this.creep = creep;
@@ -16,6 +23,19 @@ class RoleHauler {
     performRoleActions() {
         const t0 = Game.cpu.getUsed();
         this.housekeeping()
+        // A colony hauler stranded in a remote room cannot deliver or locate
+        // energy there (both only look at creep.room). Walk it home instead.
+        if (haulerAwayFromColony(this.creep.room.name, this.creep.memory)) {
+            const colony = this.creep.memory.colony;
+            delete this.creep.memory.energyDestination;
+            const colonyRoom = Game.rooms[colony];
+            if (colonyRoom && colonyRoom.storage) {
+                this.creep.shibMove(colonyRoom.storage, {range: 1});
+            } else {
+                this.creep.shibMove(new RoomPosition(25, 25, colony), {range: 22});
+            }
+            return;
+        }
         // The newer body is the tender. Once the bank catches up it
         // recycles instead of idling beside the veteran for a full life.
         if (this.retireBurstTender()) return;
@@ -107,3 +127,4 @@ class RoleHauler {
 
 profiler.registerClass(RoleHauler, 'Hauler');
 module.exports = RoleHauler;
+module.exports.haulerAwayFromColony = haulerAwayFromColony;
