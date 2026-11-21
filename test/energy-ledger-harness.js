@@ -7,6 +7,7 @@ global.EVENT_HEAL = 6;
 global.EVENT_REPAIR = 7;
 global.EVENT_UPGRADE_CONTROLLER = 9;
 global.EVENT_TRANSFER = 12;
+global.FIND_HOSTILE_CREEPS = 103;
 global.FIND_SOURCES = 105;
 global.FIND_DROPPED_RESOURCES = 106;
 global.FIND_STRUCTURES = 107;
@@ -20,6 +21,7 @@ global.LINK_LOSS_RATIO = 0.03;
 const ledger = require('../default/modules/module.energyLedger.js');
 
 let failed = 0;
+let liveById = {};
 function check(name, actual, expected) {
     if (actual !== expected) {
         failed++;
@@ -53,6 +55,7 @@ function mkRoom(name, o) {
         logReads: 0,
         tombs: [],
         find(type) {
+            if (type === FIND_HOSTILE_CREEPS) return room.hostiles || [];
             return type === FIND_TOMBSTONES ? room.tombs : [];
         },
         getEventLog() {
@@ -65,11 +68,13 @@ function mkRoom(name, o) {
 
 function world(time, bucket, owned, remotes) {
     ledger.reset();
+    liveById = {};
     global.Game = {
         time,
         cpu: {bucket, limit: 20, getUsed() { return 0; }},
         creeps: {},
         rooms: {},
+        getObjectById(id) { return liveById[id] || null; },
         market: {
             incomingTransactions: [],
             outgoingTransactions: [],
@@ -383,6 +388,178 @@ function corpseCase(name, t0, rate, toContainer) {
     check('corpse boosted', ledger.corpseEnergy(['work', 'work'], 1500, 1, 1), 220);
     check('corpse rate 1 body', ledger.corpseEnergy(BODY_TYPES, 750, 0, 1), 1000);
     check('corpse rate 0.2 body', ledger.corpseEnergy(BODY_TYPES, 750, 0, 0.2), 200);
+}
+
+// Foreign creeps: visible ones are registered with live(), unseen ones are not.
+function live(c) {
+    liveById[c.id] = c;
+    return c;
+}
+
+// i) Foreign creep picks up a dropped pile of 1561 and stays in the room.
+{
+    const room = mkRoom('W10N10');
+    room.droppedEnergy = [{id: 'p1', amount: 1561}];
+    const f = {id: 'f1', my: false, pos: {roomName: 'W10N10'}, store: store(0)};
+    room.hostiles = [f];
+    world(19, 10000, [room]);
+    live(f);
+    ledger.run();
+    room.droppedEnergy = [];
+    f.store.energy = 1561;
+    Game.time = 20;
+    ledger.run();
+    const s = ledger.summary();
+    check('pickup fout', s && s.sp.fout, 1561);
+    check('pickup residual', roomRes('W10N10'), 0);
+}
+
+// ii) Same pickup, but the creep walks into an adjacent visible room.
+{
+    const a = mkRoom('W11N10');
+    const b = mkRoom('W12N10');
+    a.droppedEnergy = [{id: 'p2', amount: 1561}];
+    const f = {id: 'f2', my: false, pos: {roomName: 'W11N10'}, store: store(0)};
+    a.hostiles = [f];
+    world(19, 10000, [a, b]);
+    live(f);
+    ledger.run();
+    a.droppedEnergy = [];
+    f.store.energy = 1561;
+    f.pos = {roomName: 'W12N10'};
+    Game.time = 20;
+    ledger.run();
+    const s = ledger.summary();
+    check('move fout', s && s.sp.fout, 1561);
+    check('move A fout', roomSum('W11N10').sp.fout, 1561);
+    check('move B fout', roomSum('W12N10').sp.fout, 0);
+    check('move xin', s && s.inc.xin, undefined);
+    check('move xout', s && s.sp.xout, undefined);
+    check('move residual A', roomRes('W11N10'), 0);
+    check('move residual B', roomRes('W12N10'), 0);
+}
+
+// iii) Foreign creep harvests 20 from a source in our remote: not hv, not fout.
+{
+    const home = mkRoom('W14N10');
+    const remote = mkRoom('W13N10', {remote: true});
+    const f = {id: 'f3', my: false, pos: {roomName: 'W13N10'}, store: store(0)};
+    remote.hostiles = [f];
+    world(19, 10000, [home], [remote]);
+    live(f);
+    ledger.run();
+    f.store.energy = 20;
+    remote.events = [{event: EVENT_HARVEST, objectId: 'f3', data: {targetId: 'W13N10-src', amount: 20}}];
+    Game.time = 20;
+    ledger.run();
+    const s = ledger.summary();
+    check('foreign harvest summary', !!s, true);
+    check('foreign harvest hv', s && s.inc.hv, undefined);
+    check('foreign harvest fout', s && s.sp.fout, undefined);
+    check('foreign harvest residual', roomRes('W13N10'), 0);
+}
+
+// iv) Foreign creep withdraws 500 from our container, then is out of sight.
+{
+    const cont = {id: 'c4', structureType: 'container', store: store(500)};
+    const room = mkRoom('W15N10', {containers: [cont]});
+    const f = {id: 'f4', my: false, pos: {roomName: 'W15N10'}, store: store(0)};
+    room.hostiles = [f];
+    world(19, 10000, [room]);
+    ledger.run();
+    cont.store.energy = 0;
+    room.events = [{event: EVENT_TRANSFER, objectId: 'c4', data: {targetId: 'f4', amount: 500, resourceType: 'energy'}}];
+    Game.time = 20;
+    ledger.run();
+    const s = ledger.summary();
+    check('withdraw fout', s && s.sp.fout, 500);
+    check('withdraw residual', roomRes('W15N10'), 0);
+}
+
+// v) Foreign creep transfers 100 into our container: fin.
+{
+    const cont = {id: 'c5', structureType: 'container', store: store(0)};
+    const room = mkRoom('W18N10', {containers: [cont]});
+    const f = {id: 'f5', my: false, pos: {roomName: 'W18N10'}, store: store(100)};
+    room.hostiles = [f];
+    world(19, 10000, [room]);
+    live(f);
+    ledger.run();
+    cont.store.energy = 100;
+    f.store.energy = 0;
+    room.events = [{event: EVENT_TRANSFER, objectId: 'f5', data: {targetId: 'c5', amount: 100, resourceType: 'energy'}}];
+    Game.time = 20;
+    ledger.run();
+    const s = ledger.summary();
+    check('deposit fin', s && s.inc.fin, 100);
+    check('deposit residual', roomRes('W18N10'), 0);
+}
+
+// vi) Source keeper tombstone appears with 620 energy: fin, not cor.
+{
+    const room = mkRoom('W19N10');
+    world(19, 10000, [room]);
+    ledger.run();
+    room.tombs = [{id: 't6', pos: {x: 5, y: 5}, store: store(620), creep: {id: 'sk6', name: 'Keeper', my: false}}];
+    Game.time = 20;
+    ledger.run();
+    const s = ledger.summary();
+    check('keeper fin', s && s.inc.fin, 620);
+    check('keeper cor', (s && s.inc.cor) || 0, 0);
+    check('keeper residual', roomRes('W19N10'), 0);
+}
+
+// vii) Our own recycle tombstone is counted only as cor.
+{
+    const r = corpseCase('W20N10', 160, 1.0, false);
+    check('own tomb cor', r.s && r.s.inc.cor, r.corpse);
+    check('own tomb fin', (r.s && r.s.inc.fin) || 0, 0);
+    check('own tomb fout', (r.s && r.s.sp.fout) || 0, 0);
+    check('own tomb residual', roomRes('W20N10'), 0);
+}
+
+// viii) Foreign creep builds its own site with 50: no bld, no fout.
+{
+    const room = mkRoom('W17N10');
+    const f = {id: 'f8', my: false, pos: {roomName: 'W17N10'}, store: store(50)};
+    room.hostiles = [f];
+    world(19, 10000, [room]);
+    live(f);
+    ledger.run();
+    f.store.energy = 0;
+    room.events = [{event: EVENT_BUILD, objectId: 'f8', data: {energySpent: 50}}];
+    Game.time = 20;
+    ledger.run();
+    const s = ledger.summary();
+    check('foreign build summary', !!s, true);
+    check('foreign build bld', (s && s.sp.bld) || 0, 0);
+    check('foreign build fout', (s && s.sp.fout) || 0, 0);
+    check('foreign build residual', roomRes('W17N10'), 0);
+}
+
+// ix) Foreign creep carrying 100 picks up a 300 pile, then dies: tombstone 400 + corpse.
+{
+    const room = mkRoom('W21N10');
+    room.droppedEnergy = [{id: 'p9', amount: 300}];
+    const f = {id: 'f9', my: false, pos: {roomName: 'W21N10'}, store: store(100)};
+    room.hostiles = [f];
+    world(19, 10000, [room]);
+    live(f);
+    ledger.run();
+    const body = [{type: 'move'}, {type: 'move'}, {type: 'carry'}, {type: 'work'}];
+    const corpse = ledger.corpseEnergy(body, 1500, 0, 0.2);
+    room.droppedEnergy = [];
+    room.hostiles = [];
+    delete liveById.f9;
+    room.tombs = [{id: 't9', pos: {x: 9, y: 9}, store: store(400 + corpse),
+        creep: {id: 'f9', name: 'x', my: false, body, ticksToLive: 1500}}];
+    Game.time = 20;
+    ledger.run();
+    const s = ledger.summary();
+    check('foreign death corpse>0', corpse > 0, true);
+    check('foreign death fout', s && s.sp.fout, 300);
+    check('foreign death fin', s && s.inc.fin, 400 + corpse);
+    check('foreign death residual', roomRes('W21N10'), 0);
 }
 
 if (failed) {
