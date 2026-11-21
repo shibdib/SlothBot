@@ -618,12 +618,13 @@ module.exports.storePathing = function () {
         } else {
             try {
                 const pc = require('pathPathCache');
+                let limit = _.size(CACHE.PATH_CACHE);
                 let exported = pc.exportPathCache(CACHE.PATH_CACHE);
                 let stringified = JSON.stringify(exported);
                 let safetyGuard = 0;
-                while (stringified.length >= 95000 && _.size(CACHE.PATH_CACHE) && safetyGuard++ < 10) {
-                    cleanStore(CACHE.PATH_CACHE);
-                    exported = pc.exportPathCache(CACHE.PATH_CACHE);
+                while (stringified.length >= 95000 && limit > 50 && safetyGuard++ < 12) {
+                    limit = Math.floor(limit * 0.8);
+                    exported = pc.exportPathCache(CACHE.PATH_CACHE, limit);
                     stringified = JSON.stringify(exported);
                 }
                 if (stringified.length < 100000) {
@@ -637,7 +638,6 @@ module.exports.storePathing = function () {
                     }
                 } else {
                     log.d('Path cache still over 100KB after cleanup, clearing.', 'PATHING MANAGER: ');
-                    global.CACHE.PATH_CACHE = {};
                     if (write(69, '')) lastPathStore = Game.time;
                 }
             } catch (e) {

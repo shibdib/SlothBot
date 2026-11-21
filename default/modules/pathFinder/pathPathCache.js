@@ -18,7 +18,27 @@ const {directionBetween, exitDirectionTo, posAfterMove, onExitTile} = require('p
 // stamp still drops the entry when this room's obstacles change.
 const PATH_CACHE_TTL = 250;
 // 800 lasted ~30 ticks at ~30 new entries/tick, far short of the TTL.
-const PATH_CACHE_MAX = 2000;
+const PATH_CACHE_MAX = 4000;
+// Falls back to the old cap when heap use (incl. external) passes 70% of the limit.
+const PATH_CACHE_MIN = 2000;
+const HEAP_SHRINK_RATIO = 0.7;
+let capCheckedAt = -1000;
+let effectiveCapValue = PATH_CACHE_MAX;
+function effectiveCap() {
+    if (Game.time - capCheckedAt < 100) return effectiveCapValue;
+    capCheckedAt = Game.time;
+    effectiveCapValue = PATH_CACHE_MAX;
+    try {
+        const h = Game.cpu.getHeapStatistics && Game.cpu.getHeapStatistics();
+        if (h && h.heap_size_limit) {
+            const ratio = ((h.used_heap_size || 0) + (h.externally_allocated_size || 0)) / h.heap_size_limit;
+            if (ratio > HEAP_SHRINK_RATIO) { effectiveCapValue = PATH_CACHE_MIN; notePath('cacheHeapShrink'); }
+        }
+    } catch (e) { /* no heap stats */ }
+    return effectiveCapValue;
+}
+// Keys removed by prune, so a later miss can be told apart from "never cached".
+let evictedKeys = Object.create(null);
 // Per-room obstacle version. Bumped when the structure count or obstacle-site
 // count changes, or the event log shows a destroyed structure. Paths store the
 // version of each room they cross and drop only when one of those changes.
@@ -93,6 +113,7 @@ let sizeSampledAt = 0;
 function prunePathCache() {
     const cache = CACHE.PATH_CACHE;
     if (!cache) return;
+    const cap = effectiveCap();
     // Counting 2000 keys every tick is waste; every 10th tick is enough.
     if (prunedTick === Game.time || Game.time % 10 !== 0) return;
     // Suffix refs to pruned entries fail the lookup; wipe the index only
@@ -100,6 +121,7 @@ function prunePathCache() {
     if (Game.time - suffixWipedAt >= 1500) {
         suffixWipedAt = Game.time;
         CACHE.PATH_SUFFIX = Object.create(null);
+        evictedKeys = Object.create(null);
     }
     // Instrumentation only: approximate heap chars every 100 ticks.
     if (Game.time - sizeSampledAt >= 100) {
@@ -126,22 +148,22 @@ function prunePathCache() {
             return;
         }
     }
-    if (n <= PATH_CACHE_MAX) return;
+    if (n <= cap) return;
     const keys = Object.keys(cache);
     const now = Game.time;
     let expired = 0;
     const live = [];
     for (let i = 0; i < keys.length; i++) {
         const e = cache[keys[i]];
-        if (!e || lastSeen(e) + PATH_CACHE_TTL < now) { delete cache[keys[i]]; n--; expired++; }
+        if (!e || lastSeen(e) + PATH_CACHE_TTL < now) { delete cache[keys[i]]; evictedKeys[keys[i]] = 1; n--; expired++; }
         else live.push(keys[i]);
     }
     if (expired) notePath('cacheTtlEvictions', expired);
-    if (n <= PATH_CACHE_MAX) return;
+    if (n <= cap) return;
     // Least recently used first, fewest uses as tie-break.
     live.sort((a, b) => (lastSeen(cache[a]) - lastSeen(cache[b])) || ((cache[a].uses || 0) - (cache[b].uses || 0)));
-    const extra = n - PATH_CACHE_MAX;
-    for (let i = 0; i < extra && i < live.length; i++) delete cache[live[i]];
+    const extra = n - cap;
+    for (let i = 0; i < extra && i < live.length; i++) { delete cache[live[i]]; evictedKeys[live[i]] = 1; }
     notePath('cacheLruEvictions', Math.min(extra, live.length));
 }
 
@@ -286,6 +308,10 @@ function getPath(creep, from, to, pathInfo) {
         notePath('suffixHits');
         return suffix;
     }
+    if (!cached) notePath(evictedKeys[key] ? 'missEvicted' : 'missNoEntry');
+    else if (Game.time >= lastSeen(cached) + PATH_CACHE_TTL) notePath('missExpired');
+    else if ((getShibMove(creep)?.pathPosTime || 0) >= STATE_STUCK) notePath('missStuck');
+    else notePath('missInvalidated');
     notePath('cacheMisses');
     return null;
 }
@@ -649,10 +675,15 @@ function roomOfKey(key) {
 }
 
 // Compact form for segment 69: {v: 2, e: {key: 'tick36,hash,uses,packedPath'}}.
-function exportPathCache(cache) {
+function exportPathCache(cache, limit) {
     const e = {};
     if (!cache) return {v: 2, e: e};
-    for (const key in cache) {
+    let keys = Object.keys(cache);
+    if (typeof limit === 'number' && limit < keys.length) {
+        keys.sort((a, b) => lastSeen(cache[b] || {}) - lastSeen(cache[a] || {}));
+        keys = keys.slice(0, Math.max(0, limit));
+    }
+    for (const key of keys) {
         if (!Object.prototype.hasOwnProperty.call(cache, key)) continue;
         const entry = cache[key];
         if (!entry || !entry.path) continue;
