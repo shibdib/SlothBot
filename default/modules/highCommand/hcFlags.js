@@ -126,6 +126,7 @@ function manualAttacks() {
             Memory.auxiliaryTargets[roomName] = {tick, type: operation, level: 1, manual: true};
             removeFlagAndLog('Manual ' + operation + ' task in ' + roomLink(roomName) + ' has been initiated.');
         } else {
+            if (operation === 'roomDenial' && !require('siegePause').siegesEnabled()) { require('siegePause').notePaused(roomName, 'flag roomDenial'); removeFlagAndLog('Siege flag in ' + roomLink(roomName) + ' ignored: sieges paused until dojo-tested (t473u).'); continue; }
             Memory.targetRooms[roomName] = {tick, type: operation, level: 1, manual: true};
             if (operation === 'roomDenial') notifySiegeLaunch(roomName);
             removeFlagAndLog('Manual ' + operation + ' task in ' + roomLink(roomName) + ' has been initiated.');

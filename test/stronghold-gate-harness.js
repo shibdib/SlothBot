@@ -28,6 +28,7 @@ const stubs = {
     hcCombatAdapt: {decayLevel: (level, at) => ({level: level, at: at})},
     'module.notifications': {notifySiegeLaunch() {}, notifySiegeEvent() {}},
     bodySiegeBoosts: {SIEGE_REQUIRED_BOOSTS: [], SIEGE_OPTIONAL_BOOSTS: []},
+    siegePause: require(path.join(ROOT, 'default/modules/siegePause.js')),
 };
 
 function load(file) {
