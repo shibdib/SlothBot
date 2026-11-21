@@ -169,6 +169,16 @@ function noteIntelCpu(room, spent, tag) {
     intelNotes.push({r: room, c: Math.round(spent), t: tag});
 }
 
+const KNOWN_PATH_TICKS = {tick: 1, cacheHits: 1, cacheMisses: 1, routeHits: 1, routeFinds: 1, stuckRepaths: 1, matrixClones: 1, arrived: 1, hauledPathHits: 1, hauledPathInvalidations: 1, suffixHits: 1, towerMatrix: 1, breachMatrix: 1};
+function extraCounts(t) {
+    const out = {};
+    for (const k in t) {
+        if (KNOWN_PATH_TICKS[k]) continue;
+        if (typeof t[k] === 'number') out[k] = t[k];
+    }
+    return out;
+}
+
 function pathingSnapshot() {
     resetHookStats();
     const extra = global._pathTicks && global._pathTicks.tick === Game.time ? global._pathTicks : null;
@@ -193,6 +203,7 @@ function pathingSnapshot() {
         cacheEntries: global._pathCacheSize ? global._pathCacheSize.entries : 0,
         cacheBytes: global._pathCacheSize ? global._pathCacheSize.bytes : 0,
         segBytes: global._pathSegStore ? global._pathSegStore.bytes : 0,
+        extra: extra ? extraCounts(extra) : {},
     };
 }
 

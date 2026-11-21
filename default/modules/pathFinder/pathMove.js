@@ -848,7 +848,8 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
     // Cached path?
     let cached;
     if (options.useCache && (!INTEL[creep.room.name] || !INTEL[creep.room.name].threatLevel) && !options.tunnel) {
-        cached = getPath(creep, origin, target, pathInfo);
+        if (options.ignoreCreeps) cached = getPath(creep, origin, target, pathInfo);
+        else notePath('cacheLookupSkipped');
     }
     if (cached && options.ignoreCreeps) {
         pathInfo.target = {x: target.x, y: target.y, roomName: target.roomName};

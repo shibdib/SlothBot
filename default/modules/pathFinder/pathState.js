@@ -50,26 +50,18 @@ const PATH_TICKS = {
     suffixHits: 0,
     towerMatrix: 0,
     breachMatrix: 0,
+    cacheLookupSkipped: 0,
 };
 if (typeof global !== 'undefined') global._pathTicks = PATH_TICKS;
 
-function notePath(field) {
+function notePath(field, n) {
     if (PATH_TICKS.tick !== Game.time) {
         PATH_TICKS.tick = Game.time;
-        PATH_TICKS.cacheHits = 0;
-        PATH_TICKS.cacheMisses = 0;
-        PATH_TICKS.routeHits = 0;
-        PATH_TICKS.routeFinds = 0;
-        PATH_TICKS.stuckRepaths = 0;
-        PATH_TICKS.matrixClones = 0;
-        PATH_TICKS.arrived = 0;
-        PATH_TICKS.hauledPathHits = 0;
-        PATH_TICKS.hauledPathInvalidations = 0;
-        PATH_TICKS.towerMatrix = 0;
-        PATH_TICKS.breachMatrix = 0;
-        PATH_TICKS.suffixHits = 0;
+        for (const k in PATH_TICKS) {
+            if (k !== 'tick') PATH_TICKS[k] = 0;
+        }
     }
-    PATH_TICKS[field]++;
+    PATH_TICKS[field] = (PATH_TICKS[field] || 0) + (typeof n === 'number' ? n : 1);
 }
 
 module.exports = {
