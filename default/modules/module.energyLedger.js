@@ -218,14 +218,9 @@ function snapRoom(room, creepEnergy, wantLists) {
 
     let ground = 0;
     const decay = Object.create(null); // pile id -> one tick of decay
-    if (Array.isArray(room.droppedEnergy)) {
-        for (let i = 0; i < room.droppedEnergy.length; i++) {
-            const pile = room.droppedEnergy[i];
-            const amt = pile.amount || 0;
-            ground += amt;
-            if (amt > 0 && pile.id != null) decay[pile.id] = Math.ceil(amt / 1000);
-        }
-    } else {
+    // Always the raw find: room.droppedEnergy hides piles within range 3 of
+    // hostiles and source keepers, which made piles vanish/reappear from stock.
+    {
         const res = room.find(FIND_DROPPED_RESOURCES) || [];
         for (let i = 0; i < res.length; i++) {
             if (res[i].resourceType !== ENERGY) continue;
