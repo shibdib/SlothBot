@@ -2075,6 +2075,10 @@ function collect() {
         stats.snaps = require('snapStore').stats();
     } catch (e) { /* snapshot store optional on the stats tick */
     }
+    try {
+        stats.labs = require('module.labController').stats();
+    } catch (e) { /* lab stats optional on the stats tick */
+    }
     return diet(stats);
 }
 

@@ -34,6 +34,19 @@ const GO_OVER_CAP_MULT = 2;
 // Resume cooking only after empire stock falls this far below the halt cutoff
 // so a batch that lands on the cutoff does not start/halt every tick.
 const STOCK_RESUME_RATIO = 0.9;
+// A cook waiting on reagents that are not in the room is re-judged this often
+// instead of every terminal cooldown (that re-plan was ~15 of 20 lab CPU with
+// 12 rooms holding dry recipes for up to ~143k ticks).
+const DRY_RECHECK = 100;
+// A wait this old has shown the inputs are not coming, whatever the empire
+// total says (9 rooms waited ~143k ticks on 1,771 UL that never shipped).
+const DRY_MAX_AGE = 3000;
+// A dropped recipe is not picked again in that room for this long.
+const DEAD_TTL = 10000;
+const DRY_STUCK_AGE = 1000;
+let deadDrops = 0;
+let cookingTick = -1;
+let cookingSet = null;
 // One terminal send. The cook stays put until reagents can arrive.
 function reagentShipWait() {
     if (typeof TERMINAL_COOLDOWN === 'number' && TERMINAL_COOLDOWN > 0) return TERMINAL_COOLDOWN;
@@ -156,6 +169,9 @@ class LabManager {
         this.markUnboostLab(room, labs);
 
         if (room.memory.producingBoost) {
+            // Dry cook: reagents are not here. Sleep between rechecks and drop
+            // the recipe when its inputs exist nowhere / never arrive.
+            if (this.dryHold(room, labs)) return;
             // A slow cook may hand the reagents to the other pair before the
             // cooldown sleep, so the labs that just reacted are not stuck as
             // outputs. A live boost claim keeps the anchor hub.
@@ -362,6 +378,7 @@ class LabManager {
         // the hub pair every terminal cooldown.
         const assigned = this.assignedTarget(room);
         if (assigned && current && assigned !== current
+            && !this.isDeadRecipe(room, assigned)
             && !chainUses(BOOST_COMPONENTS, assigned, current)) {
             const waiting = room.memory.labProductionWaiting;
             const holding = waiting && waiting.boost === current && waiting.until > Game.time;
@@ -556,7 +573,7 @@ class LabManager {
             return pick(waiting.boost);
         }
         const priority = this.tryPriority(room);
-        if (priority) return pick(priority);
+        if (priority && !this.isDeadRecipe(room, priority)) return pick(priority);
         const boostList = uniqueProduceBoosts();
         if (goOverCap[room.name]) {
             let belowBase = false;
@@ -593,10 +610,119 @@ class LabManager {
         for (let i = 0; i < scored.length; i++) {
             if (this.checkForInputs(room, scored[i].boost)) return pick(scored[i].boost);
         }
-        // No local reagents. Commit to the largest gap so terminals can
-        // ship the inputs. The wait above keeps this from flipping.
-        if (scored.length) return pick(scored[0].boost);
+        // No local reagents. Commit to the largest gap whose inputs exist
+        // somewhere (another room's stock, or a room cooking them) so
+        // terminals can ship them. A gap with no inputs anywhere is skipped:
+        // committing to it parked 9 rooms on G for days.
+        for (let i = 0; i < scored.length; i++) {
+            const boost = scored[i].boost;
+            if (this.isDeadRecipe(room, boost)) continue;
+            if (this.inputsReachable(room, boost)) return pick(boost);
+        }
         return pick(null);
+    }
+
+    // Rooms whose labs are cooking `resource` right now (not a dry hold).
+    roomsCooking(resource) {
+        if (cookingTick !== Game.time || !cookingSet) {
+            cookingTick = Game.time;
+            cookingSet = Object.create(null);
+            const names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
+            for (let i = 0; i < names.length; i++) {
+                const r = Game.rooms[names[i]];
+                const mem = r && r.memory;
+                const b = mem && mem.producingBoost;
+                if (!b) continue;
+                const w = mem.labProductionWaiting;
+                if (w && w.boost === b) continue;
+                cookingSet[b] = (cookingSet[b] || 0) + 1;
+            }
+        }
+        return cookingSet[resource] || 0;
+    }
+
+    // One input can reach this room: it is here, another room holds enough to
+    // ship, or another room is cooking it.
+    inputReachable(room, resource) {
+        const local = this.getAvailableInput(room, resource);
+        if (local >= this.getInputStopThreshold(room, resource)) return true;
+        const elsewhere = this.empireAmount(resource) - local;
+        if (elsewhere >= this.getInputStartThreshold(room, resource)) return true;
+        return this.roomsCooking(resource) > 0;
+    }
+
+    inputsReachable(room, boost) {
+        const components = BOOST_COMPONENTS[boost];
+        if (!components || !components.length) return false;
+        for (let i = 0; i < components.length; i++) {
+            if (!this.inputReachable(room, components[i])) return false;
+        }
+        return true;
+    }
+
+    isDeadRecipe(room, boost) {
+        const dead = room && room.memory && room.memory._labDead;
+        if (!dead || !boost) return false;
+        const until = dead[boost];
+        if (!until) return false;
+        if (until <= Game.time) {
+            delete dead[boost];
+            if (!Object.keys(dead).length) delete room.memory._labDead;
+            return false;
+        }
+        // Reagents on hand: cooking it is fine again.
+        return !this.checkForInputs(room, boost);
+    }
+
+    // Returns true when run() should stop for this tick. Only acts on a cook
+    // that is waiting for reagents (labProductionWaiting on the current
+    // recipe) with nothing to react in the hub. Labs holding or reserved for
+    // boosts, or a staged wave hold, keep the cook untouched.
+    dryHold(room, labs) {
+        const boost = room.memory.producingBoost;
+        const waiting = room.memory.labProductionWaiting;
+        if (!boost || !waiting || waiting.boost !== boost) return false;
+        if (this.hub && this.hubCanReactNow(room)) return false;
+        if (this.checkForInputs(room, boost)) return false;
+        if (waiting.checkAt && waiting.checkAt > Game.time) return true;
+        waiting.checkAt = Game.time + DRY_RECHECK;
+        // Keep the hold visible to inputsStillViable and the lb invariant.
+        if (!(waiting.until > waiting.checkAt)) waiting.until = waiting.checkAt;
+        if (this.productionHeldForBoost(room, labs)) return true;
+        const age = Game.time - (waiting.since || Game.time);
+        if (age < DRY_MAX_AGE && this.inputsReachable(room, boost)) return true;
+        this.dropDeadCook(room, boost, age);
+        return true;
+    }
+
+    dropDeadCook(room, boost, age) {
+        const components = BOOST_COMPONENTS[boost] || [];
+        const missing = components.filter(c => !this.inputReachable(room, c));
+        const why = missing.length ? `inputs ${missing.join(', ')} exist nowhere` : `inputs never arrived`;
+        if (!room.memory._labDead) room.memory._labDead = {};
+        room.memory._labDead[boost] = Game.time + DEAD_TTL;
+        deadDrops++;
+        this.stopProduction(room, `Dry ${age} ticks: ${why}.`);
+        const assigned = this.assignedTarget(room);
+        let next = null;
+        if (assigned && assigned !== boost && !this.isDeadRecipe(room, assigned)
+            && warehouseAmount(room, assigned) < this.getProductionCutoff(assigned)
+            && !this.empireStockWouldSkip(room, assigned)
+            && this.inputsReachable(room, assigned)) {
+            next = assigned;
+            this.noteAssignment(room, assigned);
+        }
+        if (!next) {
+            const pick = this.findBoostToProduce(room);
+            if (pick && pick !== boost && this.inputsReachable(room, pick)) next = pick;
+        }
+        if (next && this.hub && this.hub.length >= 2) {
+            this.setupProduction(this.hub, next, room);
+            log.a(`${roomLink(room.name)} dropped dry ${boost} (${why}, ${age} ticks) -> ${room.memory.producingBoost || 'none'}`);
+        } else {
+            runNext[room.name] = Game.time + DRY_RECHECK;
+            log.a(`${roomLink(room.name)} dropped dry ${boost} (${why}, ${age} ticks); nothing reachable to cook, recheck in ${DRY_RECHECK}`);
+        }
     }
 
     // A combat T3, or the staging room's wave of it, is still under the
@@ -1330,6 +1456,35 @@ class LabManager {
         return remember(null);
     }
 }
+
+// seg30 `labs`: empire lab uptime and dry holds (one walk on the stats tick).
+LabManager.stats = function () {
+    const out = {active: 0, idle: 0, cookingRooms: 0, dryRooms: 0, stuckWaits: 0, oldestWaitTicks: 0, deadDrops: deadDrops};
+    const names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
+    for (let i = 0; i < names.length; i++) {
+        const room = Game.rooms[names[i]];
+        if (!room || !room.labs || !room.labs.length) continue;
+        let busy = 0;
+        for (let j = 0; j < room.labs.length; j++) {
+            const lab = room.labs[j];
+            if (lab && (lab.cooldown || 0) > 0) busy++;
+        }
+        out.active += busy;
+        out.idle += room.labs.length - busy;
+        if (busy) out.cookingRooms++;
+        const mem = room.memory || {};
+        const w = mem.labProductionWaiting;
+        if (mem.producingBoost && w && w.boost === mem.producingBoost) {
+            out.dryRooms++;
+            const age = Game.time - (w.since || Game.time);
+            if (age >= DRY_STUCK_AGE) out.stuckWaits++;
+            if (age > out.oldestWaitTicks) out.oldestWaitTicks = age;
+        }
+    }
+    return out;
+};
+LabManager.DRY_RECHECK = DRY_RECHECK;
+LabManager.DRY_MAX_AGE = DRY_MAX_AGE;
 
 profiler.registerClass(LabManager, 'LabManager');
 module.exports = LabManager;
