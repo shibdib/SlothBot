@@ -656,6 +656,7 @@ function pushFailure(plan, entry, now) {
  * @returns {object} plan
  */
 function migrateFromLegacy(room) {
+    if (!room || !storeReady(room)) return null;
     const mode = room.memory && room.memory.dynamicLayout ? 'dynamic' : 'bunker';
     const plan = createEmptyPlan({mode});
     syncFromLegacy(room, plan);
@@ -672,10 +673,23 @@ function migrateFromLegacy(room) {
  * @param {{resync?: boolean, forceMigrate?: boolean, authority?: 'plan'|'legacy'}} [options]
  * @returns {object|null}
  */
+function storeReady(room) {
+    try {
+        const ps = require('planStore');
+        if (ps.ready(room.name)) return true;
+        ps.noteSkip(room.name, 'ensure');
+        return false;
+    } catch (e) {
+        return true;
+    }
+}
+
 function ensurePlan(room, options) {
     if (!room || !room.memory) return null;
     const opts = options || {};
     let plan = getPlan(room);
+    // Plan stored in a segment that is not on the heap yet: skip, never re-plan.
+    if (!storeReady(room)) return plan || null;
 
     if (!plan || opts.forceMigrate) {
         plan = migrateFromLegacy(room);
@@ -814,6 +828,11 @@ function summarizeLegacy(mem) {
  */
 function clearPlan(room) {
     if (!room || !room.memory) return false;
+    if (!storeReady(room)) return false;
+    try {
+        require('planStore').remove(room.name);
+    } catch (e) { /* store optional */
+    }
     delete room.memory[PLAN_MEMORY_KEY];
     return true;
 }
