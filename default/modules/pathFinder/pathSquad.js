@@ -952,10 +952,6 @@ function isOccupiedByEnemy(leader, pos) {
 }
 
 
-<<<<<<< HEAD
-Creep.prototype.shibSquadMovement = function () {
-    return false;
-=======
 Creep.prototype.shibSquadMovement = function (target, options = {}) {
     target = normalizePos(target);
     if (!target) return false;
@@ -1049,14 +1045,11 @@ Creep.prototype.shibSquadMovement = function (target, options = {}) {
     cache.searchFailedTick = undefined;
     cache.stepBlockedTick = undefined;
     return squadMove(this, cache.path);
->>>>>>> d41fc77b
 };
 
 
-<<<<<<< HEAD
 Creep.prototype.shibSquadKite = function () {
-    return false;
-=======
+    const fleeRange = FLEE_RANGE;
     const threats = gatherThreats(this, fleeRange);
     if (!threats.length) return false;
 
@@ -1081,7 +1074,6 @@ Creep.prototype.shibSquadKite = function () {
 
     if (!result.path.length) return false;
     return !!squadMove(this, serializePath(this.pos, result.path));
->>>>>>> d41fc77b
 };
 
 
