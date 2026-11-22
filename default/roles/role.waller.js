@@ -257,6 +257,7 @@ class RoleWaller {
     }
 
     jobManager() {
+        this.dropOverlargeHungryTarget();
         if (this.creep.memory.currentTarget) {
             if (this.continueWall(!!this.creep.memory.wallMaintenance)) return;
         } else if (this.creep.memory.task && this.taskedOut()) {
