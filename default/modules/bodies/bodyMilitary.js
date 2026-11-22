@@ -2,13 +2,8 @@
  * Copyright for Bob "Shibdib" Sardinia - See license file for more information,(c) 2023.
  */
 
-<<<<<<< HEAD
-const {getSiegeDuoUnpaired} = require('bodyHelpers');
-const {wantHealerBody, combatFill, pendingAdds} = require('siegeSquad');
-=======
 const {getSiegeDuoUnpaired, maxBodyNonMoveParts} = require('bodyHelpers');
-const {wantHealerBody, combatFill} = require('siegeSquad');
->>>>>>> d41fc77b
+const {wantHealerBody, combatFill, pendingAdds} = require('siegeSquad');
 const {
     toughMulti,
     getMaxSiegeCombatBudget,
