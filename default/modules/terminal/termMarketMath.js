@@ -502,6 +502,41 @@ function arbLot(limits) {
     return {amount: amount, profit: profit, energy: energyFor(amount), cost: askPrice * amount};
 }
 
+const ENERGY_BUY_CAP_RATIO = 1.1;
+
+/**
+ * Price for one energy buy order. Bid at the current market, and a hair
+ * above the best competing bid when that still fits under the cap.
+ * A book we cannot reach without overpaying returns 0 so the caller skips
+ * the order instead of posting another unfilled one.
+ */
+function energyBuyPrice(market, opts) {
+    const fair = +market || 0;
+    if (!(fair > 0)) return 0;
+    const o = opts || {};
+    const capRatio = o.capRatio > 0 ? o.capRatio : ENERGY_BUY_CAP_RATIO;
+    const cap = fair * capRatio;
+    let price = fair;
+    const bestBuy = +o.bestBuy || 0;
+    if (bestBuy > cap) return 0;
+    if (bestBuy > 0) {
+        const beat = bestBuy + (o.tick > 0 ? o.tick : 0.001);
+        if (beat > price) price = beat;
+    }
+    if (price > cap) return 0;
+    return Math.round(price * 1000) / 1000;
+}
+
+/** create a missing order, reprice the one we have, or leave it alone. */
+function energyBuyDecision(existing, price) {
+    if (!(price > 0)) return 'skip';
+    if (!existing) return 'create';
+    const cur = +existing.price || 0;
+    if (!(cur > 0)) return 'reprice';
+    if (Math.abs(cur - price) <= price * 0.02) return 'keep';
+    return 'reprice';
+}
+
 module.exports = {
     PRICE_CHANGE_MIN_RATIO,
     RESTING_ASK_RATIO,
@@ -535,4 +570,7 @@ module.exports = {
     arbCycleState,
     crossedQuote,
     arbLot,
+    ENERGY_BUY_CAP_RATIO,
+    energyBuyPrice,
+    energyBuyDecision,
 };

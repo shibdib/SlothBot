@@ -28,6 +28,7 @@ const {
     barrierEnergyState,
     spawnEnergyHungry,
     rcl8SurplusUpgradeWork,
+    RCL8_BARRIER_FLOOR,
 } = require('spawnFlow');
 
 function bodyEnergyState(room) {
@@ -43,6 +44,73 @@ function droneHasBuildWork(room) {
         if (t !== STRUCTURE_WALL && t !== STRUCTURE_RAMPART) return true;
     }
     return false;
+}
+
+
+/** RCL8 maintenance drip while local income is tight (~1–2 e/tick). */
+const WALLER_DRIP_WORK = 2;
+const WALLER_LOW_INCOME_SPARE = 10;
+
+function wallerRampartsAtTarget(room) {
+    const ram = room && room.ramparts;
+    if (!ram || !ram.length) return false;
+    let min = Infinity;
+    for (let i = 0; i < ram.length; i++) {
+        const h = ram[i] && ram[i].hits;
+        if (h < min) min = h;
+    }
+    if (!(min < Infinity)) return false;
+    let target = 200000;
+    try {
+        target = require('spawnFlow').barrierHitsTarget(room, false);
+    } catch (e) { /* RCL8 hungry default */
+    }
+    return min >= target;
+}
+
+function wallerShouldDrip(room, spareIncome) {
+    if (!(spareIncome < WALLER_LOW_INCOME_SPARE)) return false;
+    return wallerRampartsAtTarget(room);
+}
+
+function applyLowIncomeWallerCap(wallerCount, spendState, spareIncome, nukePlan, atTarget) {
+    if (spendState < 2 && spareIncome < WALLER_LOW_INCOME_SPARE && !nukePlan && atTarget) {
+        return Math.min(wallerCount, 1);
+    }
+    return wallerCount;
+}
+
+const WALLER_STAT_KEY = '_ed';
+
+function minRampartHits(room) {
+    const ram = room && room.ramparts;
+    let min = Infinity;
+    if (!ram) return min;
+    for (let i = 0; i < ram.length; i++) {
+        const h = ram[i] && ram[i].hits;
+        if (h < min) min = h;
+    }
+    return min;
+}
+
+/**
+ * Once-per-tick waller body stats on Memory._ed: drip vs full bodies, and the
+ * min rampart hits for RCL8 rooms still under the 2M floor.
+ */
+function noteWallerBody(room, work, dripped) {
+    if (typeof Memory === 'undefined' || !Memory || !room) return;
+    const now = Game.time;
+    let s = Memory[WALLER_STAT_KEY];
+    if (!s || s.tick !== now) {
+        s = Memory[WALLER_STAT_KEY] = {tick: now, drip: 0, full: 0, under: {}};
+    }
+    if (dripped) s.drip++;
+    else s.full++;
+    const rcl = (room.controller && room.controller.level) || 0;
+    if (rcl >= 8) {
+        const min = minRampartHits(room);
+        if (min < RCL8_BARRIER_FLOOR) s.under[room.name] = min;
+    }
 }
 
 function buildRoadDroneWaller(gen) {
@@ -80,6 +148,11 @@ function buildRoadDroneWaller(gen) {
             const scale = Math.max(0.65, gen.flowScale(0.7, 12));
             work *= scale;
             carry *= Math.max(0.5, gen.flowScale(0.5, 12));
+        } else if (gen.role === 'waller' && wallerShouldDrip(gen.room, gen.spareIncome)) {
+            // Low spare: a 15W body would spend the whole local harvest. Drip
+            // keeps the seal ticking without draining a boxed or remote-less room.
+            work = Math.min(Math.max(1, work), WALLER_DRIP_WORK);
+            carry = Math.min(Math.max(1, carry), 2);
         } else if (gen.role === 'waller' && barrierEnergyState(gen.room) >= 2) {
             // Walls are the surplus sink. EVENT_REPAIR is expense, so flowScale
             // would shrink the waller that is creating the negative spare.
@@ -103,6 +176,7 @@ function buildRoadDroneWaller(gen) {
         }
     }
     ({work, carry} = clampWorkCarryPair(work, carry, maxNonMove));
+    if (gen.role === 'waller') noteWallerBody(gen.room, work, work <= WALLER_DRIP_WORK);
     return {work, carry, halfMove};
 }
 
@@ -163,6 +237,42 @@ function isFunnelUpgradeRoom(room) {
     } catch (e) {
         return false;
     }
+}
+
+/**
+ * Funnel upgrade spend. One compare for every other room. The sink, and a
+ * finished RCL8 sink, hold the controller at 1 WORK while free liquid is
+ * negative. The governor view is already cached for the tick.
+ */
+function funnelSpendHeld(room) {
+    if (!room) return false;
+    if (room._funnelHoldTick === Game.time) return room._funnelHold === 1;
+    const mem = room.memory;
+    const memory = typeof Memory !== 'undefined' ? Memory : null;
+    const named = !!(memory && memory._funnelRoom === room.name);
+    const flagged = !!(mem && mem._funnelUnpackOff);
+    if (!named && !flagged) {
+        room._funnelHoldTick = Game.time;
+        room._funnelHold = 0;
+        return false;
+    }
+    if (named) isFunnelUpgradeRoom(room);
+    const stillNamed = !!(memory && memory._funnelRoom === room.name);
+    const stillFlag = !!(room.memory && room.memory._funnelUnpackOff);
+    let held = false;
+    if (stillNamed || stillFlag) {
+        try {
+            const gov = require('module.energyGovernor');
+            const pool = gov.view().pool;
+            held = gov.funnelSpendShouldHold(stillNamed, stillFlag && !stillNamed, pool);
+            if (stillFlag && !stillNamed && !held && room.memory) delete room.memory._funnelUnpackOff;
+        } catch (e) {
+            held = true;
+        }
+    }
+    room._funnelHoldTick = Game.time;
+    room._funnelHold = held ? 1 : 0;
+    return held;
 }
 
 function empireCpuRatio() {
@@ -236,6 +346,9 @@ function planUpgraderNeed(room, flow = {}) {
     }
 
     const funnel = isFunnelUpgradeRoom(room);
+    if (funnel && funnelSpendHeld(room)) {
+        return {count: 1, maxWork: 1, backlog};
+    }
     const state = bodyEnergyState(room);
     const preStorage = preStorageRoom(room);
     const padEnergy = (container && container.store && container.store[RESOURCE_ENERGY]) || 0;
@@ -553,6 +666,14 @@ function buildUpgrader(gen) {
         work = Math.min(Math.floor(gen.energyAmount * 0.4 / BODYPART_COST[WORK]) || 1, 15);
         carry = Math.min(Math.floor(gen.energyAmount * 0.1 / BODYPART_COST[CARRY]) || 1, 10);
         if (colonyRoadsBuilt(gen.room.name)) halfMove = true;
+    }
+
+    // A closed funnel drain does not rebuild the pack that was burning
+    // batteries. 1 WORK holds the controller. The 5 WORK floor is above this.
+    if (funnelSpendHeld(gen.room)) {
+        work = 1;
+        carry = 1;
+        if (move > 1) move = 1;
     }
 
     if (work < 1) work = 1;
@@ -905,9 +1026,15 @@ module.exports = {
     planShuttleForSource,
     maxStationaryUpgraderWork,
     planUpgraderNeed,
+    funnelSpendHeld,
     upgradeDumpBacklog,
     DUMP_BACKLOG_SPAWN,
     planEarlyDroneNeed,
     hubManagerCarry,
     hubManagerNeedsBiggerBody,
+    WALLER_DRIP_WORK,
+    WALLER_LOW_INCOME_SPARE,
+    wallerRampartsAtTarget,
+    wallerShouldDrip,
+    applyLowIncomeWallerCap,
 };

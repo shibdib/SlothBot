@@ -13,6 +13,7 @@ const HudControl = require('module.hud');
 const DefenseVisualizer = require('module.defenseVisualizer');
 const StateManager = require('module.stateManager');
 const energyTracker = require('module.energyTracker');
+const energyLedger = require('module.energyLedger');
 const profiler = require('tools.profiler');
 const cpuWatch = require('module.cpuWatch');
 const {sortCreepsForMovement} = require('pathTraffic');
@@ -74,6 +75,15 @@ class World {
         // Must run before stateManager, which snapshots the rolling averages.
         energyTracker.runAll();
         cpuWatch.mark('et');
+
+        // Exact energy ledger (instrumentation only). Samples every 20 ticks
+        // and never throws; reads the same pre-roll expense bags as the tracker.
+        energyLedger.run();
+        cpuWatch.mark('ledger');
+        try {
+            require('module.remoteLedger').run();
+        } catch (e) { /* stage b is optional */
+        }
 
         // Terminal/renewal/nuke/factory energy sinks live on the heap. Snapshot last
         // tick's bag for this tick's spare calc, then start a fresh bag.

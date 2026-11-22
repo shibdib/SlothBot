@@ -5,6 +5,7 @@
 const profiler = require("tools.profiler");
 const {
     spawnEnergyState,
+    RCL8_BARRIER_FLOOR,
     barrierHitsTarget,
     barrierHitsFor,
     nukeHitsAt,
@@ -12,6 +13,8 @@ const {
     widestNukeGap,
     hasRampartPressure,
     lowestAdjusted,
+    pickLowestRampart,
+    HUNGRY_POOR_WALL_CHUNK,
 } = require('spawnFlow');
 const {readThreat} = require('module.threatDecay');
 
@@ -27,12 +30,69 @@ let wallerTargetCache = {};
 let urgentTick = -1;
 const urgentCache = {};
 
+// Hungry RCL8: a rampart this far above the room's lowest rampart is dropped as a target.
+const HUNGRY_TARGET_SLACK = 300000;
+
+/**
+ * True when a hungry RCL8 waller should abandon its current rampart target.
+ * @param {number} targetHits hits on the current target
+ * @param {number} lowestHits lowest rampart hits in the room
+ * @returns {boolean}
+ */
+function shouldDropHungryTarget(targetHits, lowestHits) {
+    return targetHits - lowestHits > HUNGRY_TARGET_SLACK;
+}
+
+let lowestRampartTick = -1;
+const lowestRampartCache = {};
+
+/** Lowest rampart hits in the room, cached per tick. */
+function lowestRampartHits(room) {
+    if (lowestRampartTick !== Game.time) {
+        lowestRampartTick = Game.time;
+        for (const key in lowestRampartCache) delete lowestRampartCache[key];
+    }
+    if (lowestRampartCache[room.name] === undefined) {
+        let min = Infinity;
+        const barriers = room.barriers || [];
+        for (let i = 0; i < barriers.length; i++) {
+            const s = barriers[i];
+            if (s.structureType === STRUCTURE_RAMPART && s.hits < min) min = s.hits;
+        }
+        lowestRampartCache[room.name] = min;
+    }
+    return lowestRampartCache[room.name];
+}
+
 function bootstrapHits() {
     return typeof RAMPART_BOOTSTRAP_HITS === 'number' ? RAMPART_BOOTSTRAP_HITS : 3000;
 }
 
 function roomRcl(room) {
     return room && room.controller && room.controller.level != null ? room.controller.level : (room && room.level) || 0;
+}
+
+// Hungry RCL8 rooms give up the boost wait after this many ticks.
+const WALLER_BOOST_GIVE_UP = 50;
+
+function minRampartHitsOf(room) {
+    const ram = room.ramparts || [];
+    let min = Infinity;
+    for (let i = 0; i < ram.length; i++) {
+        const h = ram[i].hits;
+        if (h < min) min = h;
+    }
+    return min;
+}
+
+// RCL8 rooms whose weakest rampart is below the barrier floor.
+function rcl8HungryBarrier(room) {
+    if (!room || roomRcl(room) < 8) return false;
+    return minRampartHitsOf(room) < RCL8_BARRIER_FLOOR;
+}
+
+function isBarrierSiteType(type) {
+    return type === STRUCTURE_RAMPART || type === STRUCTURE_WALL;
 }
 
 function isQuadTripwire(room, pos) {
@@ -164,8 +224,9 @@ class RoleWaller {
         // SK Safety - Throttled
         if ((this.room.memory.sk || (INTEL[this.room.name] && INTEL[this.room.name].sk)) && this.creep.skSafety()) return true;
 
-        // Boosting
-        if (this.creep.tryToBoost()) return true;
+        // Boosting. Hungry RCL8 rooms stop waiting on labs after a short wait.
+        if (this.wallerBoostWaitExpired()) this.creep.clearBoostLabs();
+        else if (this.creep.tryToBoost()) return true;
 
         const usedCapacity = this.creep.store.getUsedCapacity();
         // If full clear memory
@@ -188,12 +249,23 @@ class RoleWaller {
         return false;
     }
 
+    wallerBoostWaitExpired() {
+        const mem = this.creep.memory;
+        if (mem.boostAttempt || mem.hasBoosted || !mem.boostWaitTick) return false;
+        if (Game.time - mem.boostWaitTick < WALLER_BOOST_GIVE_UP) return false;
+        return rcl8HungryBarrier(this.room);
+    }
+
     jobManager() {
+        this.dropOverlargeHungryTarget();
         if (this.creep.memory.currentTarget) {
             if (this.continueWall(!!this.creep.memory.wallMaintenance)) return;
         } else if (this.creep.memory.task && this.taskedOut()) {
             return;
         }
+
+        // Hungry RCL8: wall existing ramparts before any non-barrier build.
+        if (rcl8HungryBarrier(this.room) && this.walling()) return;
 
         const pendingBuilds = this.room.constructionSites.length > 0 || this.creep.memory.constructionSite;
         if (pendingBuilds && this.building()) return;
@@ -224,6 +296,14 @@ class RoleWaller {
     }
 
     continueBuild() {
+        if (rcl8HungryBarrier(this.room)) {
+            const site = Game.getObjectById(this.creep.memory.constructionSite);
+            if (site && !isBarrierSiteType(site.structureType)) {
+                this.creep.memory.constructionSite = undefined;
+                this.creep.memory.task = undefined;
+                return false;
+            }
+        }
         return this.creep.builderFunction();
     }
 
@@ -395,7 +475,22 @@ class RoleWaller {
         return this.barriersNeedingRepair(maintenance).length > 0;
     }
 
+    // Hungry RCL8: drop a rampart target far above the lowest rampart so the waller re-picks.
+    dropOverlargeHungryTarget() {
+        const id = this.creep.memory.currentTarget;
+        if (!id || rampartsNeedBootstrap(this.room) || !rcl8HungryBarrier(this.room)) return;
+        if (roomThreat(this.room)) return;
+        const nuke = nukeDefenseStatus(this.room);
+        if (nuke.short > 0 && nuke.eta > 0 && nuke.eta <= 30000) return;
+        const target = Game.getObjectById(id);
+        if (!target || target.structureType !== STRUCTURE_RAMPART) return;
+        if (!shouldDropHungryTarget(target.hits, lowestRampartHits(this.room))) return;
+        delete this.creep.memory.currentTarget;
+        delete this.creep.memory.targetWallHits;
+    }
+
     walling(maintenance = false) {
+        this.dropOverlargeHungryTarget();
         if (this.creep.memory.currentTarget && Game.getObjectById(this.creep.memory.currentTarget)) {
             return this.continueWall(maintenance);
         }
@@ -422,6 +517,7 @@ class RoleWaller {
         if (barrierStructures.length && this.room.controller && this.room.controller.my) {
             const floor = bootstrapHits();
             const bootstrap = rampartsNeedBootstrap(this.room);
+            const hungry = !bootstrap && rcl8HungryBarrier(this.room);
             let pool = barrierStructures;
             if (bootstrap) {
                 const dying = barrierStructures.filter((s) =>
@@ -454,7 +550,10 @@ class RoleWaller {
             } else if (!target) {
                 const available = open(pool);
                 const pickFrom = available.length ? available : pool;
-                if (hasRampartPressure(this.room)) {
+                const hungryPick = hungry ? pickLowestRampart(pool, claimed, myId) : null;
+                if (hungryPick) {
+                    target = hungryPick;
+                } else if (hasRampartPressure(this.room)) {
                     target = lowestAdjusted(this.room, pickFrom);
                 } else {
                     const minHits = _.min(pickFrom, 'hits').hits;
@@ -476,7 +575,8 @@ class RoleWaller {
                 } else if (target.structureType === STRUCTURE_RAMPART && target.hits < SAFE_RAMPART_HITS) {
                     this.creep.memory.targetWallHits = SAFE_RAMPART_HITS;
                 } else {
-                    const chunk = maintenance ? 100000 : 200000;
+                    let chunk = maintenance ? 100000 : 200000;
+                    if (hungry) chunk = HUNGRY_POOR_WALL_CHUNK;
                     this.creep.memory.targetWallHits = Math.min(target.hits + chunk, cap);
                 }
             }
@@ -488,4 +588,5 @@ class RoleWaller {
 }
 
 profiler.registerClass(RoleWaller, 'Waller');
+RoleWaller.shouldDropHungryTarget = shouldDropHungryTarget;
 module.exports = RoleWaller;

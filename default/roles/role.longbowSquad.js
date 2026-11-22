@@ -249,6 +249,14 @@ const FORMING_RENEW_TARGET = CREEP_LIFE_TIME - 25;
 // together so one body on the labs cannot hop dest alone.
 const DEPART_GATHER_TICKS = 50;
 
+// BEGIN contestOrphan
+// A contestRemote body with no destination: the contest is gone and nothing
+// in operationManagement handles it. Idle-pool and recycling bodies are excluded.
+function contestOrphan(memory) {
+    return !!(memory && memory.operation === 'contestRemote' && !memory.destination && !memory.idleMil && !memory.recycling);
+}
+// END contestOrphan
+
 class RoleLongbowSquad {
     constructor(creep) {
         this.creep = creep;
@@ -275,6 +283,14 @@ class RoleLongbowSquad {
         return this.squad;
     }
 
+    // Contest bodies with no destination: park in the idle pool or recycle.
+    retireContestOrphan() {
+        const creep = this.creep;
+        if (!creep || !contestOrphan(creep.memory)) return false;
+        this.offerReuse(creep);
+        return true;
+    }
+
     performRoleActions() {
         try {
         this.rememberSiegePos();
@@ -294,6 +310,7 @@ class RoleLongbowSquad {
             return;
         }
         if (this.retireOrphan()) return;
+<<<<<<< HEAD
         // An open claim is the whole tick. Muster, form-up, and a stall
         // used to run after tryToBoost and leave the creep on the pad.
         // One move per tick, and it is tryToBoost's. walkOpenClaim used to
@@ -311,6 +328,9 @@ class RoleLongbowSquad {
                 return;
             }
         }
+=======
+        if (this.retireContestOrphan()) return;
+>>>>>>> d41fc77b
         if (this.housekeeping()) {
             this.noteSiege(false);
             return;
@@ -4093,13 +4113,6 @@ class RoleLongbowSquad {
         return false;
     }
 
-    squadOnAnyExit(creep) {
-        const members = this.squadForWave(creep);
-        for (let i = 0; i < members.length; i++) {
-            if (members[i] && this.onRoomExitTile(members[i].pos)) return true;
-        }
-        return false;
-    }
 
     // Packed dest hop / inward slide. shibSquadStep refuses the step when the
     // next footprint does not fit, which is how we occupy "as much as fits":
@@ -6784,3 +6797,4 @@ class RoleLongbowSquad {
 
 profiler.registerClass(RoleLongbowSquad, 'longbowSquad');
 module.exports = RoleLongbowSquad;
+module.exports.contestOrphan = contestOrphan;

@@ -26,6 +26,7 @@ const {
     invalidateRampartSpots,
     perimeterCacheValid,
     perimeterFailIsCurrent,
+    coreSealFingerprint,
     initializeRampartSpots,
     auditRampartRecalc,
     isRemovableStrayBarrier,
@@ -103,7 +104,7 @@ function removeStrayPerimeterBarriers(room, perimeterSpotSet) {
         if (s.structureType !== STRUCTURE_RAMPART && s.structureType !== STRUCTURE_WALL) continue;
         if (!isRemovableStrayBarrier(s.pos, room, perimeterSpotSet)) continue;
         try {
-            if (s.destroy() === OK) removed++;
+            if (require('planRoads').mayRemoveBuilt(room, s, 'barrier') && s.destroy() === OK) removed++;
         } catch (e) {
         }
     }
@@ -167,6 +168,7 @@ function cleanupOffPlanBarriers(room, options) {
     const tryDestroy = (obj, kind) => {
         if (removed >= maxDestroy) return false;
         try {
+            if (obj.destroy && !require('planRoads').mayRemoveBuilt(room, obj, 'barrier-' + kind)) return false;
             const result = obj.destroy ? obj.destroy() : obj.remove();
             if (result === OK) {
                 removed++;
@@ -232,7 +234,7 @@ function removeUncachedPerimeterBarriers(room, newSpotSet) {
         if (s.structureType !== STRUCTURE_RAMPART && s.structureType !== STRUCTURE_WALL) continue;
         if (!isOrphanedUncachedBarrier(s.pos, room, newSpotSet, ctx)) continue;
         try {
-            if (s.destroy() === OK) removed++;
+            if (require('planRoads').mayRemoveBuilt(room, s, 'barrier') && s.destroy() === OK) removed++;
         } catch (e) {
         }
     }
@@ -266,7 +268,7 @@ function removeStalePerimeterBarriers(room, oldSpotSet, newSpotSet) {
         // Don't strip structure covers when the plan ring moves off a building tile.
         if (hasBarrierUnderlay(s.pos)) continue;
         try {
-            if (s.destroy() === OK) removed++;
+            if (require('planRoads').mayRemoveBuilt(room, s, 'barrier') && s.destroy() === OK) removed++;
         } catch (e) {
         }
     }
@@ -463,7 +465,7 @@ function wipeRoomBarriers(room) {
         const s = barriers[i];
         if (!s || (s.structureType !== STRUCTURE_RAMPART && s.structureType !== STRUCTURE_WALL)) continue;
         try {
-            if (s.destroy() === OK) destroyed++;
+            if (require('planRoads').mayRemoveBuilt(room, s, 'barrier-wipe') && s.destroy() === OK) destroyed++;
         } catch (e) { /* ignore */
         }
     }
@@ -584,6 +586,7 @@ function rampartBuilder(room, layout = undefined, count = false, options = {}) {
             if (!hasRampart && !hasRampartSite && sites.length) continue;
             if (!hasRampart && !hasRampartSite && !canPlaceConstructionSite(room)) return false;
             try {
+                if (!require('planRoads').mayRemoveBuilt(room, wall, 'seal-wall')) continue;
                 if (wall.destroy() !== OK) continue;
             } catch (e) {
                 continue;
@@ -820,11 +823,6 @@ function rampartBuilder(room, layout = undefined, count = false, options = {}) {
     }
 
 
-    function addExistingRampartsToSpots(room, spots) {
-        // Only add existing ramparts or walls once
-        let existingRamparts = room.ramparts.concat(room.constructedWalls).filter(Boolean);
-        existingRamparts.forEach((b) => spots.push({x: b.pos.x, y: b.pos.y}));
-    }
 
     function isNearProtectedStructure(pos, room) {
         return pos.isNearTo(room.controller) || pos.isNearTo(room.mineral) || pos.isNearTo(pos.findClosestByRange(FIND_SOURCES));
@@ -1386,84 +1384,6 @@ function perimeterRevStale(room) {
  * Extension placement calls invalidateRampartSpots, so wipe/rebuild could leave
  * incomplete seals with zero sites until a lucky auxiliary layout turn re-inited.
  */
-function ensureAllIncompletePerimetersDirect() {
-    // Skip every other tick when bucket is healthy; harder skip when low.
-    const bucket = Game.cpu && Game.cpu.bucket != null ? Game.cpu.bucket : 10000;
-    if (bucket < 2000 && Game.time % 5 !== 0) return 0;
-    if (bucket < 5000 && Game.time % 3 !== 0) return 0;
-    if (bucket >= 5000 && Game.time % 2 !== 0) return 0;
-
-    const owned = listVisibleOwnedRooms();
-    const rooms = [];
-    for (let i = 0; i < owned.length; i++) rooms.push(owned[i].name);
-    if (!rooms.length) return 0;
-
-    // One room per invocation; rotate so all incomplete rooms get turns.
-    const start = perimeterEnsureCursor % rooms.length;
-    perimeterEnsureCursor = start + 1;
-    let placed = 0;
-    let initedThisCall = false;
-
-    for (let offset = 0; offset < rooms.length; offset++) {
-        if (plannerShouldStop()) return placed;
-        const name = rooms[(start + offset) % rooms.length];
-        const room = Game.rooms[name];
-        if (!room || !bunkerLevelAllowsPerimeter(room) || !room.hub) continue;
-
-        // Re-init missing cache (at most one floodfill per ensure call).
-        if (!hasPerimeterSpots(room.name)) {
-            if (initedThisCall) continue;
-            if (plannerShouldStop() || !canAffordMinCut()) continue;
-            try {
-                const tmpl = stampForRoom(room);
-                initializeRampartSpots(room, tmpl, false);
-                initedThisCall = true;
-            } catch (e) {
-                if (Game.time % 100 === 0 && typeof log !== 'undefined' && log.e) {
-                    log.e(`${room.name} perimeter init threw: ${e && e.stack ? e.stack : e}`, 'PLANNER');
-                }
-                continue;
-            }
-            if (!hasPerimeterSpots(room.name)) {
-                if (Game.time % 50 === 0) {
-                    recordPerimeterPlaceStatus(room, {reason: 'init_zero_spots', placed: 0});
-                }
-                continue;
-            }
-        }
-
-        // Cheap incomplete: structure-list set, no lookFor per tile.
-        // Stale rev must not be skipped: a finished old ring looks complete and
-        // would never reach ensurePerimeterSites (the only place that replans).
-        if (!perimeterRevStale(room) && !perimeterHasPlaceableMissing(room)) continue;
-        if (plannerShouldStop()) return placed;
-
-        try {
-            // maxPlace 3, no bridge on the hot path (bridge runs at init/recalc).
-            placed = ensurePerimeterSites(room, {
-                maxPlace: 3,
-                bridge: false,
-                allowInit: false,
-                recordStatus: false,
-            });
-        } catch (e) {
-            if (Game.time % 100 === 0) {
-                room.memory._perimeterPlaceFails = {
-                    tick: Game.time,
-                    reason: 'exception',
-                    error: (e && e.message) || String(e),
-                    stack: e && e.stack ? String(e.stack).slice(0, 300) : undefined,
-                };
-                if (typeof log !== 'undefined' && log.e) {
-                    log.e(`${room.name} ensurePerimeterSites threw: ${e && e.stack ? e.stack : e}`, 'PLANNER');
-                }
-            }
-        }
-        // Only work one incomplete room per tick.
-        break;
-    }
-    return placed;
-}
 
 function countBarrierConstructionSites(room) {
     const sites = room.constructionSites || [];
@@ -1690,6 +1610,15 @@ function placeRamparts(room, options) {
     }
 
     consumePerimeterDirty(room);
+
+    // The stored ring was cut against an earlier core. Recut once the spawn,
+    // storage and terminal are in their final tiles, on a tick that has not
+    // already spent its cut.
+    if (hasPerimeterSpots(room.name) && room.memory
+        && room.memory.perimeterCoreFp !== coreSealFingerprint(room)
+        && !plannerShouldStop() && canAffordMinCut()) {
+        recalculateRampartsForRoom(room, undefined, {destroyOffPlan: false, holdCleanup: false});
+    }
 
     const perimeter = placePerimeter(room, {
         layoutPending,

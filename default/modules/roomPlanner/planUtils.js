@@ -395,7 +395,7 @@ function freeRemoteContainerSlot(room) {
         const energy = c.store && c.store[RESOURCE_ENERGY] || 0;
         if (!energy) {
             try {
-                if (c.destroy() === OK) {
+                if (require('planRoads').mayRemoveBuilt(room, c, 'container') && c.destroy() === OK) {
                     if (room._invalidateStructureCaches) room._invalidateStructureCaches();
                     return true;
                 }
@@ -407,7 +407,7 @@ function freeRemoteContainerSlot(room) {
     }
     if (fallback) {
         try {
-            if (fallback.destroy() === OK) {
+            if (require('planRoads').mayRemoveBuilt(room, fallback, 'container') && fallback.destroy() === OK) {
                 if (room._invalidateStructureCaches) room._invalidateStructureCaches();
                 return true;
             }
@@ -1454,7 +1454,7 @@ function resolveControllerContainer(room, syncMemory = false) {
     const keeper = pickCanonicalControllerContainer(room, adjacent);
     if (keeper && adjacent.length > 1) {
         for (const s of adjacent) {
-            if (s.id !== keeper.id) s.destroy();
+            if (s.id !== keeper.id && require('planRoads').mayRemoveBuilt(room, s, 'container-dup')) s.destroy();
         }
     }
     if (keeper) {
@@ -1558,7 +1558,7 @@ function resolveSourceContainer(source, room, syncMemory = false) {
     const keeper = pickCanonicalSourceContainer(source, adjacent);
     if (keeper && adjacent.length > 1) {
         for (const s of adjacent) {
-            if (s.id !== keeper.id) s.destroy();
+            if (s.id !== keeper.id && require('planRoads').mayRemoveBuilt(room, s, 'container-dup')) s.destroy();
         }
     }
     if (keeper) {

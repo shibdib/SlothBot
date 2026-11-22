@@ -68,8 +68,12 @@ function logBootSkip(reason) {
 }
 
 module.exports.loop = function () {
+    const cpuAtLoopStart = Game.cpu.getUsed();
     try {
+        const m0 = Game.cpu.getUsed();
         tryInitSameMemory();
+        const memInitCpu = Game.cpu.getUsed() - m0;
+        global._cpuPre = {tick: Game.time, pre: cpuAtLoopStart, memInit: memInitCpu};
         cpuWatch.startTick();
 
         try {
@@ -169,7 +173,6 @@ module.exports.loop = function () {
                         global.MY_ROOMS = ownedRooms.map((r) => r.name);
                         global.MY_ROOM_SET = new Set(global.MY_ROOMS);
                         global.MAX_LEVEL = Math.max(...ownedRooms.map((r) => r.controller.level));
-                        global.MIN_LEVEL = Math.min(...ownedRooms.map((r) => r.controller.level));
 
                         for (const key in INTEL) {
                             if (INTEL[key] && INTEL[key].owner === MY_USERNAME && !global.MY_ROOMS.includes(key)) {
@@ -185,6 +188,19 @@ module.exports.loop = function () {
 
             // Initialize Pathing Cache
             if (!segments.retrievePathing()) return;
+
+            // Room plans (segments 40-49): load after reset, getters, migration.
+            try {
+                require('planStore').tick();
+            } catch (e) {
+                log.e(`planStore: ${e && e.message || e}`);
+            }
+            // Built-structure snapshots (segments 45-49), same pattern.
+            try {
+                require('snapStore').tick();
+            } catch (e) {
+                log.e(`snapStore: ${e && e.message || e}`);
+            }
 
             // Auto Respawn Logic — Game.spawns / Game.creeps, not a full Game.structures walk.
             if (!running) {
@@ -267,12 +283,22 @@ module.exports.loop = function () {
                 } catch (ignore) { /* debug must not change the tick */ }
             }
 
+            // Invariant counters run after world so room getters are already warm.
+            try {
+                require('invariants').run();
+            } catch (e) {
+                log.e('invariants: ' + (e && e.message || e));
+            }
+
             // Save Caches
             try {
                 cpuWatch.mark('save');
                 segments.storeIntel();
                 segments.storePathing();
                 segments.storeAllyRequests();
+                require('planStore').flush();
+                require('snapStore').flush();
+                try { const net = require('pathNetwork'); net.run(); net.flush(); } catch (e) { log.e('pathNetwork: ' + (e && e.message || e)); }
             } catch (e) {
                 log.e(`saving caches: ${e && e.message || e}`);
                 if (e && e.stack) log.d(e.stack);
@@ -304,12 +330,17 @@ module.exports.loop = function () {
         } finally {
             // After grafana's write. This is the last setActiveSegments of the tick,
             // so a retry earlier in the tick cannot leave 32 off the list.
+            const f0 = Game.cpu.getUsed();
             try {
                 segments.pinActive();
             } catch (e) { /* segment request is best-effort */
             }
+            const f1 = Game.cpu.getUsed();
             cpuWatch.endTick();
+            const f2 = Game.cpu.getUsed();
             finishMemory();
+            const f3 = Game.cpu.getUsed();
+            global._cpuTail = {tick: Game.time, pin: f1 - f0, endTick: f2 - f1, finish: f3 - f2, end: f3};
         }
     } catch (e) {
         log.e(`Error Caught - ${e && e.message || e}`);
@@ -374,7 +405,9 @@ function tryInitSameMemory() {
         global.Memory = global.LastMemory
         RawMemory._parsed = global.LastMemory
     } else {
+        const c0 = Game.cpu.getUsed();
         Memory;
+        global._memParse = {cpu: Game.cpu.getUsed() - c0, tick: Game.time};
         global.LastMemory = RawMemory._parsed
     }
     lastMemoryTick = Game.time

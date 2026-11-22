@@ -18,6 +18,8 @@ const ROUTE_TTL = 500;
 const ROUTE_DISTANCE_TTL = CREEP_LIFE_TIME * 3;
 
 const EXIT_TILE_CACHE = Object.create(null);
+// True when the last findRoute call was cut short by the CPU budget (not a real "no route").
+let lastRouteBudgetAbort = false;
 const HOP_GOAL_COUNT = 3;
 
 function avoidList(options) {
@@ -857,6 +859,7 @@ function findRoute(origin, destination, options = {}) {
     if (options.useCache == null) options.useCache = true;
     if (options.shortest == null) options.shortest = false;
 
+    lastRouteBudgetAbort = false;
     const cacheKey = routeCacheKey(origin, destination, options);
     const cached = options.useCache && CACHE.ROUTE_CACHE[cacheKey];
     if (cached && cached.tick + ROUTE_TTL > Game.time) {
@@ -880,13 +883,17 @@ function findRoute(origin, destination, options = {}) {
     // compare that ignored hemisphere) left scouts with no route at all.
     const useIntelCosts = linear <= 20 || options.shortest;
     const originStatus = roomStatus(origin);
+    let budgetAbort = false;
     const t0 = Game.cpu.getUsed();
     notePath('routeFinds');
     const route = Game.map.findRoute(origin, destination, {
         routeCallback: (roomName, fromRoomName) => {
             if (roomName === origin || roomName === destination) return 1;
             if (isAvoided(roomName, options)) return Infinity;
-            if (Game.cpu.getUsed() - t0 > 25) return Infinity;
+            if (Game.cpu.getUsed() - t0 > 25) {
+                budgetAbort = true;
+                return Infinity;
+            }
             // Nested engine findRoute (findExit used to do this) must not BFS.
             const nested = findRoute._cbDepth > 0;
             findRoute._cbDepth = (findRoute._cbDepth || 0) + 1;
@@ -911,8 +918,10 @@ function findRoute(origin, destination, options = {}) {
         },
     });
 
+    lastRouteBudgetAbort = budgetAbort;
     if (typeof route === 'number' || !route.length) {
-        cacheRoute(origin, destination, undefined, true, options);
+        // A budget abort is not "no route": leave it uncached so the next tick retries.
+        if (!budgetAbort) cacheRoute(origin, destination, undefined, true, options);
         return [];
     }
 
@@ -960,6 +969,8 @@ function routeDistance(from, to, options = {}) {
     if (remain < 50) return Game.map.getRoomLinearDistance(from, to);
 
     const route = findRoute(from, to, Object.assign({}, options, {noSkCrossing: true}));
+    // CPU-budget abort is not "no route": answer linear and write nothing long-lived.
+    if (lastRouteBudgetAbort) return Game.map.getRoomLinearDistance(from, to);
     const distance = Array.isArray(route) && route.length ? route.length : Infinity;
     table[key] = {distance, tick: Game.time};
     return distance;
@@ -1002,6 +1013,10 @@ function parsePortalIntel(raw) {
         room = dest.roomName || dest.room || null;
     }
     if (!room) return null;
+    if (data.until != null) {
+        const now = (typeof Game !== 'undefined' && Game.time) || 0;
+        return {room, shard, ticks: data.until - now, absolute: true};
+    }
     const ticks = data.ticks != null ? data.ticks : data.ticksToDecay;
     return {room, shard, ticks: ticks == null ? null : ticks};
 }
@@ -1020,8 +1035,12 @@ function portalIndex() {
             const parsed = parsePortalIntel(intel.portal);
             if (!parsed || !parsed.room) continue;
             let ticks = parsed.ticks;
-            if (typeof ticks === 'number' && intel.cached) {
-                ticks -= Math.max(0, Game.time - intel.cached);
+            // `until` is an absolute tick. Older rows stored ticksToDecay and
+            // aged it against `cached`, which heavy intel refreshes without
+            // rewriting the portal. Light intel (microUpdate) is the snapshot.
+            if (!parsed.absolute && typeof ticks === 'number') {
+                const seen = intel.microUpdate || intel.cached;
+                if (seen) ticks -= Math.max(0, Game.time - seen);
             }
             list.push({
                 room: roomName,

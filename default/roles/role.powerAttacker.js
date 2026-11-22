@@ -4,9 +4,11 @@
 
 const profiler = require("tools.profiler");
 const {warehouseAmount} = require('termKeep');
+const {powerBankGoneOutcome, powerOpAlive} = require('powerPlan');
 
 const POWER_HIT_BACK = typeof POWER_BANK_HIT_BACK !== 'undefined' ? POWER_BANK_HIT_BACK : 0.5;
 const POWER_HAULER_CARRY = 1250;
+let readyHealerCache = {tick: -1, counts: null};
 
 class RolePowerAttacker {
     constructor(creep) {
@@ -28,7 +30,7 @@ class RolePowerAttacker {
         this.alignAttackBoosts();
         if (this.creep.tryToBoost()) return true;
         const op = Memory.auxiliaryTargets[this.creep.memory.destination];
-        if (!op || op.complete) {
+        if (!powerOpAlive(op) || op.complete) {
             this.creep.recycleCreep();
             return true;
         }
@@ -79,7 +81,13 @@ class RolePowerAttacker {
             : _.find(this.room.impassibleStructures, (s) => s.structureType === STRUCTURE_POWER_BANK);
 
         if (!powerBank) {
-            this.finishMining(op);
+            if (powerBankGoneOutcome(roomHasPowerLoot(this.room)) === 'complete') {
+                this.finishMining(op);
+            } else {
+                log.a(`Power bank in ${roomLink(dest)} is gone with no power on the ground — ending op (decayed or looted).`, 'HIGH COMMAND: ');
+                delete Memory.auxiliaryTargets[dest];
+                global.POWER_DECAYED_OPS = (global.POWER_DECAYED_OPS || 0) + 1;
+            }
             this.creep.recycleCreep();
             return;
         }
@@ -159,6 +167,19 @@ class RolePowerAttacker {
     }
 }
 
+function roomHasPowerLoot(room) {
+    const drops = room.droppedResources || [];
+    for (let i = 0; i < drops.length; i++) {
+        if (drops[i].resourceType === RESOURCE_POWER && drops[i].amount > 0) return true;
+    }
+    const piles = (room.tombstones || []).concat(room.ruins || []);
+    for (let i = 0; i < piles.length; i++) {
+        const store = piles[i].store;
+        if (store && store[RESOURCE_POWER] > 0) return true;
+    }
+    return false;
+}
+
 function powerBankPos(roomName) {
     const intel = INTEL[roomName];
     if (!intel || intel.powerX == null || intel.powerY == null) return null;
@@ -183,18 +204,41 @@ function powerAttackBoostsAvailable(room, creep) {
     return false;
 }
 
-function readyPowerHealers(dest) {
-    let n = 0;
-    for (const name in Game.creeps) {
-        const c = Game.creeps[name];
-        if (!c.my || !c.memory) continue;
-        if (c.memory.role !== 'powerHealer' || c.memory.destination !== dest) continue;
+/**
+ * Ready power healers per destination, built once per game tick.
+ * @returns {Object<string, number>} counts keyed by destination room
+ */
+function buildReadyHealerCounts() {
+    const counts = Object.create(null);
+    const list = global.world && Array.isArray(global.world.militaryCreeps)
+        ? global.world.militaryCreeps
+        : Object.values(Game.creeps);
+    for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        if (!c || !c.my || !c.memory || c.memory.role !== 'powerHealer') continue;
         if (c.spawning) continue;
         if (!c.memory.boostAttempt && c.memory.misc && c.memory.misc.boosts) continue;
-        n++;
+        const d = c.memory.destination;
+        counts[d] = (counts[d] || 0) + 1;
     }
-    return n;
+    return counts;
+}
+
+/**
+ * Count ready power healers heading to a destination (cached per tick).
+ * @param {string} dest destination room name
+ * @returns {number}
+ */
+function readyPowerHealers(dest) {
+    if (readyHealerCache.tick !== Game.time || !readyHealerCache.counts) {
+        readyHealerCache = {tick: Game.time, counts: buildReadyHealerCounts()};
+    }
+    return readyHealerCache.counts[dest] || 0;
 }
 
 profiler.registerClass(RolePowerAttacker, 'PowerAttacker');
 module.exports = RolePowerAttacker;
+module.exports.readyPowerHealers = readyPowerHealers;
+module.exports._resetReadyHealerCache = () => {
+    readyHealerCache = {tick: -1, counts: null};
+};

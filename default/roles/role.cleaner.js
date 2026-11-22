@@ -25,6 +25,13 @@ class RoleCleaner {
 
     housekeeping() {
         if (!this.creep.memory.other) this.creep.memory.other = {};
+        // No WORK means this role cannot dismantle anything. Recycle instead of idling to TTL.
+        if (!this.creep.hasActiveBodyparts(WORK)) {
+            this.creep.memory.target = undefined;
+            this.creep.memory.lootTarget = undefined;
+            this.creep.recycleCreep();
+            return true;
+        }
         // Boosting
         if (this.creep.tryToBoost()) return true;
         this.creep.say('NOM!', true);
@@ -142,13 +149,7 @@ function blockedLocations(creep) {
 
     if (room.controller) {
         const toController = findBestCleaningPath(creep, room.controller.pos, 1);
-        if (toController.structures.length) {
-            if (INTEL[room.name]) INTEL[room.name].claimClear = undefined;
-            return toController.structures;
-        }
-        if (INTEL[room.name]) {
-            INTEL[room.name].claimClear = toController.complete || undefined;
-        }
+        if (toController.structures.length) return toController.structures;
     }
 
     const exits = Game.map.describeExits(room.name) || {};
@@ -191,7 +192,7 @@ function findBestCleaningPath(creep, target, range = 0) {
         costMatrix.set(structure.pos.x, structure.pos.y, cost);
     }
 
-    const path = PathFinder.search(creep.pos, goals, {
+    const path = pfSearch(creep.pos, goals, {
         roomCallback: function (roomName) {
             return roomName === room.name ? costMatrix : false;
         },

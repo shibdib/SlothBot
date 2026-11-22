@@ -5,6 +5,9 @@
 const profiler = require("tools.profiler");
 const homeDefense = require('module.homeDefense');
 
+// Recycle refunds remaining life, so an idle defender goes back once the room has been quiet this long.
+const DEFENDER_QUIET_RECYCLE = 300;
+
 class RoleDefender {
     constructor(creep) {
         this.creep = creep;
@@ -35,12 +38,35 @@ class RoleDefender {
                 return;
             }
         }
-        if (!this.creep.memory.operation && !INTEL[this.room.name].threatLevel && this.creep.ticksToLive <= 100) {
-            return this.creep.recycleCreep();
-        }
+        if (this.recycleWhenQuiet()) return;
         // Stationing is inside fightFromRampart / findDefensivePosition. A
         // defender's rampart is scored by threat, not by which one is closest.
         if (!this.creep.handleMilitaryCreep() && this.creep.findDefensivePosition(this.creep)) this.creep.idleFor(5);
+    }
+
+    // Recycle refunds remaining life. A neighbor blip must not park a 3490-energy
+    // body for 1500 ticks, so an idle defender goes back after a quiet window.
+    recycleWhenQuiet() {
+        const creep = this.creep;
+        if (creep.memory.operation) return false;
+        const intel = typeof INTEL !== 'undefined' ? INTEL[this.room.name] : null;
+        const hold = (this.room.memory && this.room.memory.defenseCooldown || 0) > Game.time;
+        let neighbor = false;
+        try {
+            neighbor = !!require('spawnEssential').neighborDefenseThreat(this.room);
+        } catch (e) {
+            // Fail safe: keep the defender if the neighbor check is unavailable.
+            neighbor = true;
+        }
+        const busy = (intel && intel.threatLevel) || (this.room.hostileCreeps && this.room.hostileCreeps.length) || hold || neighbor;
+        if (busy) {
+            if (creep.memory.quietSince) delete creep.memory.quietSince;
+            return false;
+        }
+        if (!creep.memory.quietSince) creep.memory.quietSince = Game.time;
+        if (creep.ticksToLive > 100 && Game.time - creep.memory.quietSince < DEFENDER_QUIET_RECYCLE) return false;
+        creep.recycleCreep();
+        return true;
     }
 
     travelToAssist() {

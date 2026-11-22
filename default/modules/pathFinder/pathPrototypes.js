@@ -22,7 +22,7 @@ PowerCreep.prototype.clearShibMove = function () {
 
 const {shibMove} = require('pathMove');
 
-const {findRoute, nativeFindRoute, getRoute, routeDistance} = require('pathRoute');
+const {findRoute, nativeFindRoute, routeDistance} = require('pathRoute');
 
 const {getMatrix} = require('pathMatrix');
 
@@ -60,11 +60,10 @@ RoomPosition.prototype.shibMove = function (destination, options = {}) {
     return shibMove(this, destination, options, true);
 };
 
-Room.prototype.shibRoute = function (destination, options = {}) {
-    const route = getRoute(this.name, destination, options);
-    if (route) return route;
-    return findRoute(this.name, destination, options);
-};
+const {timeMove} = require('module.cpuWatch');
+Creep.prototype.shibMove = timeMove(Creep.prototype.shibMove);
+PowerCreep.prototype.shibMove = timeMove(PowerCreep.prototype.shibMove);
+
 
 Room.prototype.routeDistance = function (destination, options = {}) {
     const dest = destination && destination.name ? destination.name : destination;

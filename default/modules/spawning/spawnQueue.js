@@ -8,7 +8,7 @@ const generator = require('module.bodyGenerator');
 const {getCreepCount, creepExpiringSoon, invalidateCreepCountCache} = require('spawnCounts');
 const {collectGlobalOperations, releaseAssignmentIfStuck, generatedBodyMissingBoosts} = require('spawnOperations');
 const {usableEnergyState} = require('spawnFlow');
-const {roomInSpawnRecovery, isRecoverySpawnRole} = require('bodyHelpers');
+const {roomInSpawnRecovery, roomSpawnStarved, isRecoverySpawnRole} = require('bodyHelpers');
 const {roleNamePrefix} = require('prototype.creep');
 
 let queueCache = {};
@@ -399,10 +399,12 @@ function noteMilitarySpawn(info, reason) {
 function prepareQueueItems(merged, room) {
     const items = [];
     const recovery = roomInSpawnRecovery(room);
+    const starved = roomSpawnStarved(room);
     let bodyCpu = 0;
     for (const key in merged) {
         const creep = merged[key];
         if (recovery) {
+<<<<<<< HEAD
             if (creep.operation || !isRecoverySpawnRole(creep.role)) {
                 if (creep.operation === 'roomDenial' || creep.operation === 'stronghold') {
                     stampSpawnWhy(creep.destination, 'recovery skip ' + creep.role);
@@ -410,7 +412,17 @@ function prepareQueueItems(merged, room) {
                 continue;
             }
             if (creep.destination && creep.destination !== room.name) continue;
+=======
+            // Haul mode already queued a remote hauler for a miner on a pad.
+            // Dropping it here left that pad full while the spawn sat idle.
+            const remoteHaul = creep.role === 'remoteHauler';
+            if (creep.operation || (!isRecoverySpawnRole(creep.role) && !remoteHaul)) continue;
+            if (!remoteHaul && creep.destination && creep.destination !== room.name) continue;
+>>>>>>> d41fc77b
         }
+        // Lab tech and reserver bodies are larger than a short bank. They
+        // wait until a hauler can fill the room.
+        if (starved && (creep.role === 'labTech' || creep.role === 'reserver')) continue;
         const target = creep.destination && (creep.other && creep.other.assignment
             ? creep.other.assignment
             : creep.destination);

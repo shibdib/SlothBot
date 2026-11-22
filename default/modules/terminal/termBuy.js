@@ -27,7 +27,7 @@ const {
     maxBarBuyPrice
 } = require('termMarket');
 const {hasRoomOrder, recordCreatedOrder, ordersFor} = require('termCache');
-const {buyUnitCost} = require('termMarketMath');
+const {buyUnitCost, energyBuyPrice, energyBuyDecision} = require('termMarketMath');
 const {empireHasSpareBoost, warehouseAmount} = require('termKeep');
 const FactoryControl = require('module.factoryController');
 
@@ -372,22 +372,27 @@ Object.assign(TerminalControl.prototype, {
         // Batteries that cover the raw gap at unpack yield skip the buy.
         if (roomWantsMarketEnergy(terminal)) {
             const energyHist = latestMarketHistory(RESOURCE_ENERGY);
-            const histAvg = parseFloat(energyHist.median) || parseFloat(energyHist.avg) || 1;
-            const currentEnergyBuyOrders = ordersFor(RESOURCE_ENERGY, ORDER_BUY, true).filter(o => o.remainingAmount >= 500);
-            const sortedBuyPrices = currentEnergyBuyOrders.map(o => o.price).sort((a, b) => a - b);
-            const p90 = sortedBuyPrices.length ? sortedBuyPrices[Math.floor(sortedBuyPrices.length * 0.9)] : null;
-            const refPrice = p90 ? Math.min(histAvg, p90) : histAvg;
-            const existingOrder = _.find(myOrders, o => o.resourceType === RESOURCE_ENERGY && o.roomName === terminal.room.name && o.type === ORDER_BUY);
-            const orderAge = existingOrder ? Game.time - existingOrder.created : 0;
-            const ageMult = Math.min(1.0, 0.85 + (orderAge / 25000) * 0.15);
-            const targetPrice = refPrice * ageMult;
-            if (!existingOrder) {
+            const market = parseFloat(energyHist.median) || parseFloat(energyHist.avg) || 0;
+            let bestBuy = 0;
+            const foreignBuys = ordersFor(RESOURCE_ENERGY, ORDER_BUY, true);
+            for (let i = 0; i < foreignBuys.length; i++) {
+                const row = foreignBuys[i];
+                if (!row || !(row.remainingAmount >= 500)) continue;
+                if (row.price > bestBuy) bestBuy = row.price;
+            }
+            const existingOrder = _.find(myOrders, o => o && o.resourceType === RESOURCE_ENERGY && o.roomName === terminal.room.name && o.type === ORDER_BUY);
+            const targetPrice = energyBuyPrice(market, {bestBuy: bestBuy});
+            const decision = energyBuyDecision(existingOrder, targetPrice);
+            // A new order at 85% of market never filled and the 5% create fee
+            // was paid again every time cleanup cancelled it. Reprice the one
+            // order, or skip when the book is above the cap.
+            if (decision === 'create') {
                 if (createBuyOrder(RESOURCE_ENERGY, targetPrice, 10000, {
                     emergency: true,
                     floor: typeof BUY_ENERGY_CREDIT_BUFFER !== 'undefined' ? BUY_ENERGY_CREDIT_BUFFER : 500000,
                 })) return true;
-            } else {
-                adjustBuyPrice(existingOrder, targetPrice, refPrice, {emergency: true});
+            } else if (decision === 'reprice' && !existingOrder.pending) {
+                adjustBuyPrice(existingOrder, targetPrice, market, {emergency: true});
             }
         }
 
@@ -427,4 +432,4 @@ Object.assign(TerminalControl.prototype, {
 
 });
 
-module.exports = {syncOwnAllyRequests, syncAllyBoostRequests};
+module.exports = {syncOwnAllyRequests, syncAllyBoostRequests, roomWantsMarketEnergy};

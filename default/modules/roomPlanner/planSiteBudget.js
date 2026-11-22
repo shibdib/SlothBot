@@ -477,7 +477,29 @@ function compareRampartLimit(room, options) {
  * @param {{layoutPending?: boolean}} [options]
  * @returns {{ok: boolean, result: number, shadow?: boolean, code: string|null, request: object}}
  */
+function terrainBlocksStructure(pos) {
+    if (!pos) return true;
+    try {
+        const mask = Game.map.getRoomTerrain(pos.roomName).get(pos.x, pos.y) | 0;
+        const wallBit = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
+        if ((mask & wallBit) !== 0) return true;
+    } catch (e) { /* fall through */
+    }
+    return !!(pos.checkForWall && pos.checkForWall());
+}
+
 function tryPlace(room, layer, pos, structureType, options) {
+    // Nothing is buildable on a terrain wall, including a factory offset the
+    // stamp still lists. The extractor is the exception: it has to sit on the
+    // mineral, and a false wall read there drops the only extractor.
+    if (structureType !== STRUCTURE_EXTRACTOR && terrainBlocksStructure(pos)) {
+        return {
+            ok: false,
+            result: typeof ERR_INVALID_TARGET === 'number' ? ERR_INVALID_TARGET : -10,
+            code: FailureCodes.TILE_BLOCKED,
+            request: null,
+        };
+    }
     let req = request(room, layer, 1, options);
     if (req.allowed < 1
         && layer !== 'roads'

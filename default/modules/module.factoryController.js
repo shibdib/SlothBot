@@ -6,7 +6,7 @@ const {empireOpsPaused} = require('hcReadiness');
 const {energyTarget: colonyEnergyTarget, rawEnergyTarget: colonyRawEnergyTarget} = require('module.colonyProfile');
 const {roomCanBurnSurplus, usableEnergyState: roomUsableEnergyState, roomWantsNukerEnergy} = require('spawnFlow');
 const {compressedSet, warehouseAmount} = require('termKeep');
-const {listedSellPrice, commodityChain, bestChainTier, factoryConsumesReserved, markChainReagents} = require('module.reactionPlan');
+const {listedSellPrice, batchMargin, commodityChain, bestChainTier, factoryConsumesReserved, markChainReagents} = require('module.reactionPlan');
 let tickTracker = {};
 let cooldownTracker = {};
 
@@ -355,8 +355,49 @@ class FactoryControl {
         } catch (e) {
             unpack = !!(target > 0 && (raw < target * UNPACK_MULT || (recovery && raw < target)));
         }
+        // The sink unpacks to feed upgrades. Stop that when free liquid is
+        // negative or the empire is down to its battery reserve. A room that
+        // just finished RCL8 keeps the same hold until the pool recovers;
+        // its own harvest refills raw. Other short rooms are unchanged.
+        if (unpack && FactoryControl.funnelBlocksUnpack(room)) unpack = false;
         if (room) room._unpackOn = unpack ? 1 : 0;
         return unpack;
+    }
+
+    static funnelBlocksUnpack(room) {
+        if (!room) return false;
+        const mem = room.memory;
+        const named = typeof Memory !== 'undefined' && Memory && Memory._funnelRoom === room.name;
+        if (!named && !(mem && mem._funnelUnpackOff)) return false;
+        let still = false;
+        if (named) {
+            try {
+                still = require('module.colonyProfile').isFunnelRoom(room);
+            } catch (e) {
+                return true;
+            }
+        }
+        const finished = !!(room.memory && room.memory._funnelUnpackOff);
+        let gov;
+        try {
+            gov = require('module.energyGovernor');
+        } catch (e) {
+            return true;
+        }
+        const view = gov.view();
+        if (!still && finished) {
+            if (gov.funnelUpgradeAllowed(view.pool)) {
+                if (room.memory) delete room.memory._funnelUnpackOff;
+                return false;
+            }
+            return true;
+        }
+        if (!still) return false;
+        const y = gov.batteryUnpackYield();
+        const bats = y > 0 ? (view.unpack || 0) / y : 0;
+        return !gov.funnelUnpackAllowed(
+            view.pool, bats, gov.batteryReserveCount(view.reserve, y), FactoryControl.batteryBatchCost()
+        );
     }
 
     static needsBatteryUnpack(room) {
@@ -951,13 +992,6 @@ class FactoryControl {
         });
     }
 
-    hasStorageSpace(room) {
-        const storageFull = room.storage && room.storage.store.getFreeCapacity() < STORAGE_CAPACITY * 0.1;
-        const terminalFull = room.terminal && room.terminal.store.getFreeCapacity() < 10000;
-        if (!room.storage) return !terminalFull;
-        if (!room.terminal) return !storageFull;
-        return !(storageFull && terminalFull);
-    }
 }
 
 profiler.registerClass(FactoryControl, 'FactoryControl');

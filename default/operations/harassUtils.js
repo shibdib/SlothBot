@@ -403,6 +403,36 @@ function planHarassAssignments(zones, budget, liveCounts, totalLive) {
         desired[owner] = have > roomCount[owner] ? roomCount[owner] : have;
     }
 
+    // Over-budget live harassers are not replaced. Shed desired seats until the
+    // total fits the cap. Worst rank loses first, then fewer rooms, then last name.
+    let sum = 0;
+    for (let i = 0; i < owners.length; i++) sum += desired[owners[i]];
+    while (sum > cap) {
+        let worst = null;
+        let worstHave = -1;
+        let worstRank = -1;
+        let worstRooms = Infinity;
+        for (let i = 0; i < owners.length; i++) {
+            const owner = owners[i];
+            const have = desired[owner];
+            if (have <= 0) continue;
+            const rank = ownerRank(owner);
+            const rooms = roomCount[owner];
+            const worse = worst == null
+                || have > worstHave
+                || (have === worstHave && (rank > worstRank
+                    || (rank === worstRank && (rooms < worstRooms || (rooms === worstRooms && owner > worst)))));
+            if (!worse) continue;
+            worst = owner;
+            worstHave = have;
+            worstRank = rank;
+            worstRooms = rooms;
+        }
+        if (!worst) break;
+        desired[worst]--;
+        sum--;
+    }
+
     while (slots > 0) {
         let best = null;
         let bestHave = Infinity;

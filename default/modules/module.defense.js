@@ -120,10 +120,12 @@ class DefenseManager {
                 // Only unowned/ours staging next door is an incoming attack.
                 if (intel.owner && intel.owner !== MY_USERNAME) continue;
                 if (intel.reservation && intel.reservation !== MY_USERNAME) continue;
-                // Same floors as spawnEssential intelIncomingNeighborThreat.
-                // threatHolds keeps the warning through the 200-tick tail.
-                if (threatHolds(intel, Game.time, 3)
-                    || (intel.owner === MY_USERNAME && threatHolds(intel, Game.time, 2))) {
+                // Same floor as spawnEssential intelIncomingNeighborThreat.
+                // An invader (threat 2) in the next room is that room's
+                // towers or its remote patrol, not a warning here. The
+                // 200-tick tail still holds a player warning for the market
+                // and the observer. Defender spawn uses a shorter tail.
+                if (threatHolds(intel, Game.time, 3)) {
                     warn = true;
                     break;
                 }
@@ -773,6 +775,7 @@ function camperContact(hostile, outside, exitX, exitY) {
         outside,
         exitX,
         exitY,
+        owner: hostile.owner && hostile.owner.username,
         attack: threat.attack,
         ranged: threat.ranged,
         heal: threat.heal,
@@ -1350,8 +1353,6 @@ function sendHostileNotification(room, hostileOwners, threatening) {
     };
 
     if (!reason) return;
-
-    if (INTEL[room.name]) INTEL[room.name].alertEmail = true;
 
     const firstAlert = (state && state.firstAlert) || Game.time;
     defenseNotify(room.name, buildHostileNotificationMessage(room, reason, assessment, firstAlert));

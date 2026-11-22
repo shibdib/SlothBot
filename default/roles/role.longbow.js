@@ -3,6 +3,22 @@
  */
 
 const profiler = require("tools.profiler");
+const spawnState = require('spawnState');
+
+const CONTEST_STALE_RECYCLE = 300;
+
+// BEGIN contestStaleAction
+/**
+ * Decide what a contest longbow does when no live contest targets its destination.
+ * @returns {'clear'|'start'|'retire'|'wait'}
+ */
+function contestStaleAction(live, staleSince, now, limit) {
+    if (live) return 'clear';
+    if (typeof staleSince !== 'number') return 'start';
+    if (now - staleSince >= limit) return 'retire';
+    return 'wait';
+}
+// END contestStaleAction
 
 class RoleLongbow {
     constructor(creep) {
@@ -114,6 +130,19 @@ class RoleLongbow {
             }
         }
 
+        const mem = this.creep.memory;
+        const live = spawnState.contestDestLive(mem.colony, mem.destination);
+        const action = contestStaleAction(live, mem.contestStaleSince, Game.time, CONTEST_STALE_RECYCLE);
+        if (action === 'clear') {
+            if (mem.contestStaleSince !== undefined) delete mem.contestStaleSince;
+        } else if (action === 'start') {
+            mem.contestStaleSince = Game.time;
+        } else if (action === 'retire') {
+            delete mem.contestStaleSince;
+            this.creep.recycleCreep();
+            return;
+        }
+
         if (this.room.name !== this.creep.memory.destination) {
             return this.creep.shibMove(new RoomPosition(25, 25, this.creep.memory.destination), {range: 22});
         } else {
@@ -124,3 +153,4 @@ class RoleLongbow {
 
 profiler.registerClass(RoleLongbow, 'Longbow');
 module.exports = RoleLongbow;
+module.exports.contestStaleAction = contestStaleAction;

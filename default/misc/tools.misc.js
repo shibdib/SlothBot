@@ -21,7 +21,6 @@ module.exports.tickLength = function () {
     const avg = Math.round((sum / tickLengthArray.length) * 1000) / 1000;
     Memory.tickInfo.tickLength = avg;
     // globals.js copies this once per global reset. Keep the live copy current.
-    global.EST_SEC_PER_TICK = avg;
 }
 
 // Respawn leftover-Memory wipe. `memCleaned` lives on the heap, so this runs
@@ -108,6 +107,33 @@ function adjustedCPULimit(limit, bucket, target = BUCKET_MAX * 0.8, maxCpuPerTic
 
 // Status console with cache expiration and enhanced output formatting
 let lastStatus = 0;
+// Status table only. Does not clear Memory._campaign: a sticky campaign stays
+// until the sector is clear, even after roomDenial ops abort.
+function campaignStatusActive(camp) {
+    if (!camp || !camp.user) return false;
+    const rooms = [];
+    if (camp.focus) rooms.push(camp.focus);
+    const listed = camp.rooms;
+    if (listed) {
+        for (let i = 0; i < listed.length; i++) {
+            const name = listed[i];
+            if (name && rooms.indexOf(name) === -1) rooms.push(name);
+        }
+    }
+    const targets = Memory.targetRooms;
+    const aux = Memory.auxiliaryTargets;
+    const denial = Memory._denial;
+    const now = typeof Game !== 'undefined' && Game.time;
+    for (let i = 0; i < rooms.length; i++) {
+        const name = rooms[i];
+        if (targets && targets[name]) return true;
+        if (aux && aux[name]) return true;
+        const row = denial && denial[name];
+        if (row && row.u > now) return true;
+    }
+    return false;
+}
+
 module.exports.status = function () {
     const currentTime = _.round(new Date().getTime() / 1000, 2);
     const timeSinceLastStatus = currentTime - lastStatus;
@@ -221,7 +247,7 @@ module.exports.status = function () {
                 log.a(`Hostile: <font color="#FF4500">${enemies.join(", ")}</font>`, ' ');
             }
             const camp = Memory._campaign;
-            if (camp && camp.user) {
+            if (camp && camp.user && campaignStatusActive(camp)) {
                 log.a(`Campaign: ${camp.user} ${camp.sector || ''} ${camp.phase || ''} focus ${camp.focus || '-'}`, ' ');
             }
             if (activeHarassers.length > 0) {

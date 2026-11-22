@@ -334,6 +334,7 @@ function observe(room, intel, now) {
     capMap(rec.sm, SM_ROOMS, roomName);
     resum(rec);
 
+    if (room._piBoostTick === t) return;
     const creeps = room.hostileCreeps;
     if (!creeps || !creeps.length) return;
     const seen = Object.create(null);

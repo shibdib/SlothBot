@@ -39,6 +39,7 @@ const HOT_HOUR_AVG_LIMIT = 12;
 const HOT_HOUR_SPIKE_MIN = 12;
 const HOT_HOUR_SPIKE_EXTRA = 8;
 const HOT_ACCUM_MIN = 0.15;
+// Unused: the old PathFinder.search hook never installed (non-writable on the engine).
 const PF_RESERVE = 40;
 const PF_CPU_CAP = 50;
 const PF_INCOMPLETE_CAP = 35;
@@ -73,7 +74,6 @@ function cpuHeadroom() {
 }
 
 let hookTick = -1;
-let pfHooked = false;
 let pfSearches = 0;
 let pfOps = 0;
 let pfIncomplete = 0;
@@ -83,6 +83,9 @@ let pfCbAbort = 0;
 let pfByRoom = null;
 let marketCalls = 0;
 let marketCpu = 0;
+let moveCpu = 0;
+let moveCalls = 0;
+let moveDepth = 0;
 let roleCpu = null;
 let roleCount = null;
 let roleRooms = null;
@@ -94,6 +97,7 @@ let hotNotes = null;
 function resetHookStats() {
     if (hookTick === Game.time) return;
     hookTick = Game.time;
+    moveDepth = 0; // A CPU timeout inside shibMove skips the finally block and leaves moveDepth stuck > 0, which silently disabled the creeps:move label.
     pfSearches = 0;
     pfOps = 0;
     pfIncomplete = 0;
@@ -103,6 +107,8 @@ function resetHookStats() {
     pfByRoom = Object.create(null);
     marketCalls = 0;
     marketCpu = 0;
+    moveCpu = 0;
+    moveCalls = 0;
     roleCpu = Object.create(null);
     roleCount = Object.create(null);
     roleRooms = Object.create(null);
@@ -163,6 +169,16 @@ function noteIntelCpu(room, spent, tag) {
     intelNotes.push({r: room, c: Math.round(spent), t: tag});
 }
 
+const KNOWN_PATH_TICKS = {tick: 1, cacheHits: 1, cacheMisses: 1, routeHits: 1, routeFinds: 1, stuckRepaths: 1, matrixClones: 1, arrived: 1, hauledPathHits: 1, hauledPathInvalidations: 1, suffixHits: 1, towerMatrix: 1, breachMatrix: 1};
+function extraCounts(t) {
+    const out = {};
+    for (const k in t) {
+        if (KNOWN_PATH_TICKS[k]) continue;
+        if (typeof t[k] === 'number') out[k] = t[k];
+    }
+    return out;
+}
+
 function pathingSnapshot() {
     resetHookStats();
     const extra = global._pathTicks && global._pathTicks.tick === Game.time ? global._pathTicks : null;
@@ -181,21 +197,19 @@ function pathingSnapshot() {
         arrived: extra ? extra.arrived : 0,
         hauledPathHits: extra ? extra.hauledPathHits : 0,
         hauledPathInvalidations: extra ? extra.hauledPathInvalidations : 0,
+        suffixHits: extra ? extra.suffixHits : 0,
         towerMatrix: extra ? extra.towerMatrix : 0,
         breachMatrix: extra ? extra.breachMatrix : 0,
+        cacheEntries: global._pathCacheSize ? global._pathCacheSize.entries : 0,
+        cacheBytes: global._pathCacheSize ? global._pathCacheSize.bytes : 0,
+        segBytes: global._pathSegStore ? global._pathSegStore.bytes : 0,
+        extra: extra ? extraCounts(extra) : {},
     };
 }
 
 function notePathFinderSearch(result, cpuSpent) {
-    // PathFinder.search wrap already counted this search.
-    if (pfHooked) return;
-    resetHookStats();
-    pfSearches++;
-    if (typeof cpuSpent === 'number' && cpuSpent > 0) pfCpu += cpuSpent;
-    if (result) {
-        pfOps += result.ops || 0;
-        if (result.incomplete) pfIncomplete++;
-    }
+    // pfSearch counts every search now; callers may still invoke this safely.
+    return;
 }
 
 function pfRoomName(origin) {
@@ -217,67 +231,60 @@ function stampLastPf(origin, maxOps, used) {
     };
 }
 
+// Timed at the call site: PathFinder.search is non-writable on the engine,
+// so wrapping it never took effect.
+function pfSearch(origin, goal, opts) {
+    resetHookStats();
+    const t0 = Game.cpu.getUsed();
+    stampLastPf(origin, (opts && opts.maxOps) || 2000, t0);
+    const result = PathFinder.search(origin, goal, opts);
+    const spent = Game.cpu.getUsed() - t0;
+    pfCpu += spent;
+    pfSearches++;
+    if (result) {
+        pfOps += result.ops || 0;
+        if (result.incomplete) pfIncomplete++;
+    }
+    const roomName = pfRoomName(origin);
+    if (roomName && pfByRoom) {
+        const row = pfByRoom[roomName] || (pfByRoom[roomName] = {n: 0, c: 0, i: 0});
+        row.n++;
+        row.c += spent;
+        if (result && result.incomplete) row.i++;
+    }
+    if (spent >= 8) noteHot('pf', roomName, spent);
+    return result;
+}
+
+if (typeof global !== 'undefined') global.pfSearch = pfSearch;
+
+// Wraps a creep move entry point. Nested calls pass through so only the
+// outermost shibMove is billed.
+function timeMove(fn) {
+    return function (...args) {
+        // Reset first: a stuck moveDepth from a timed-out tick must not skip the new-tick reset.
+        resetHookStats();
+        if (moveDepth > 0) return fn.apply(this, args);
+        moveDepth++;
+        const t0 = Game.cpu.getUsed();
+        try {
+            return fn.apply(this, args);
+        } finally {
+            moveDepth--;
+            moveCpu += Game.cpu.getUsed() - t0;
+            moveCalls++;
+        }
+    };
+}
+
+function moveSnapshot() {
+    resetHookStats();
+    return {cpu: moveCpu, calls: moveCalls};
+}
+
 function installHooks() {
     if (global._cpuWatchHooks) return;
     global._cpuWatchHooks = true;
-    if (typeof PathFinder !== 'undefined' && PathFinder.search) {
-        const origPf = PathFinder.search.bind(PathFinder);
-        pfHooked = true;
-        PathFinder.search = function (origin, goal, opts) {
-            resetHookStats();
-            const used = Game.cpu.getUsed();
-            const tickLimit = (Game.cpu && Game.cpu.tickLimit) || 500;
-            const remain = tickLimit - used;
-            const wantOps = (opts && opts.maxOps) || 2000;
-            stampLastPf(origin, wantOps, used);
-
-            if (remain < PF_RESERVE || pfCpu >= PF_CPU_CAP || pfIncomplete >= PF_INCOMPLETE_CAP) {
-                pfSkipped++;
-                return {path: [], ops: 0, cost: 0, incomplete: true};
-            }
-
-            let maxOps = wantOps;
-            if (remain < 80 && maxOps > 2000) maxOps = 2000;
-            if (remain < 50 && maxOps > 800) maxOps = 800;
-            if (pfIncomplete >= PF_INCOMPLETE_CLAMP && maxOps > 1000) maxOps = 1000;
-            const opsCap = Math.max(400, Math.floor(remain * 400));
-            if (maxOps > opsCap) maxOps = opsCap;
-            const userCb = opts && opts.roomCallback;
-            const searchOpts = Object.assign({}, opts || {}, {
-                maxOps: maxOps,
-                roomCallback: function (cbRoom) {
-                    const left = ((Game.cpu && Game.cpu.tickLimit) || 500) - Game.cpu.getUsed();
-                    const h = global._cpuWatchHeap;
-                    if (h && h.lastPf) h.lastPf.cb = cbRoom;
-                    if (left < 35) {
-                        pfCbAbort++;
-                        return false;
-                    }
-                    if (typeof userCb === 'function') return userCb(cbRoom);
-                    return undefined;
-                },
-            });
-
-            const t0 = used;
-            const result = origPf(origin, goal, searchOpts);
-            const spent = Game.cpu.getUsed() - t0;
-            pfCpu += spent;
-            pfSearches++;
-            if (result) {
-                pfOps += result.ops || 0;
-                if (result.incomplete) pfIncomplete++;
-            }
-            const roomName = pfRoomName(origin);
-            if (roomName && pfByRoom) {
-                const row = pfByRoom[roomName] || (pfByRoom[roomName] = {n: 0, c: 0, i: 0});
-                row.n++;
-                row.c += spent;
-                if (result && result.incomplete) row.i++;
-            }
-            if (spent >= 8) noteHot('pf', roomName, spent);
-            return result;
-        };
-    }
     if (typeof Game !== 'undefined' && Game.market && Game.market.getAllOrders) {
         const origOrders = Game.market.getAllOrders.bind(Game.market);
         Game.market.getAllOrders = function (filter) {
@@ -516,17 +523,6 @@ function contextBits() {
     return `r${rooms} c${creepCount()} b${Game.cpu.bucket}`;
 }
 
-function profilerDump(maxLen) {
-    try {
-        if (!Memory.profiler || !Memory.profiler.enabledTick) return '';
-        const text = profiler.output(maxLen);
-        if (!text || text === 'Profiler not active.') return '';
-        if (text.indexOf('Avg: 0.00') !== -1 && text.indexOf('Total: 0.00') !== -1) return '';
-        return text;
-    } catch (e) {
-        return '';
-    }
-}
 
 function armProfiler(ticks) {
     if (typeof Game === 'undefined' || !Game.profiler || !Game.profiler.email) return false;
@@ -1175,6 +1171,9 @@ module.exports = {
     cpuHeadroom,
     noteRoleCpu,
     notePathFinderSearch,
+    pfSearch,
+    timeMove,
+    moveSnapshot,
     pathingSnapshot,
     noteObsCpu,
     noteIntelCpu,

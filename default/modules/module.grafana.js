@@ -20,6 +20,7 @@ const profiler = require('tools.profiler');
 const energyTracker = require('module.energyTracker');
 const {getEmpireReadiness} = require('hcReadiness');
 const state = require('hcState');
+const cpuPhases = require('cpuPhases');
 
 const ROLE_CODE = {core: 0, frontier: 1, launch: 2, outpost: 3};
 const OP_CODE = {
@@ -44,8 +45,8 @@ const DOWNGRADE_WARN = 5000;
 const SAFE_MODE_DURATION = typeof CONTROLLER_SAFE_MODE_DURATION === 'number' ? CONTROLLER_SAFE_MODE_DURATION : 20000;
 const EV_ATTACK = typeof EVENT_ATTACK !== 'undefined' ? EVENT_ATTACK : 1;
 const EV_DESTROYED = typeof EVENT_OBJECT_DESTROYED !== 'undefined' ? EVENT_OBJECT_DESTROYED : 2;
-const PHASE_SKIP = {start: 1, end: 1, world: 1, colony: 1, colonies: 1};
-const PHASE_RENAME = {graf: 'stats'};
+const PHASE_SKIP = {end: 1, colony: 1, colonies: 1};
+const PHASE_RENAME = {graf: 'stats', start: 'init', world: 'toolsRun'};
 const MODULE_NAMES = ['spawning', 'creeps', 'towers', 'links', 'market', 'military', 'planner', 'stats'];
 const COLONY_CPU = [
     ['_colonyCreepsCpu', 'creeps'],
@@ -53,12 +54,22 @@ const COLONY_CPU = [
     ['_colonyDefenseCpu', 'towers'],
     ['_colonyLinkCpu', 'links'],
     ['_colonyTermCpu', 'market'],
+    ['_colonyLabCpu', 'labs'],
+    ['_colonyObsCpu', 'observer'],
+    ['_colonyFacCpu', 'factory'],
 ];
 const KEY_UNSAFE = /[^A-Za-z0-9_]/g;
+
+const POST_RESET_DEFAULT = 150;
+const INFO_FIELDS = ['income', 'expense', 'spare', 'trend'];
+const DIAG_FIELDS = ['rawEnergy', 'stockEnergy', 'rawPct', 'stockPct'];
+const EMPIRE_ENERGY_FIELDS = ['income', 'expense', 'spare', 'stockEnergy', 'rawEnergy'];
 
 const last = {tick: 0, cpu: 0, bytes: 0, skipped: ''};
 
 let mineralWatch = null;
+// global._errTotal seen by the previous collect(). Lost on global reset together with the counter.
+let lastErrTotal = null;
 
 function enabled() {
     return typeof GRAFANA_STATS !== 'undefined' && !!GRAFANA_STATS;
@@ -95,7 +106,7 @@ function pathingOut(win) {
     const n = p && p.n > 0 ? p.n : 0;
     if (!n) return null;
     const avg = (v) => round1((v || 0) / n);
-    return {
+    const out = {
         searchCpu: avg(p.searchCpu),
         searches: avg(p.searches),
         ops: Math.round((p.ops || 0) / n),
@@ -110,9 +121,15 @@ function pathingOut(win) {
         arrived: avg(p.arrived),
         hauledPathHits: avg(p.hauledPathHits),
         hauledPathInvalidations: avg(p.hauledPathInvalidations),
+        suffixHits: avg(p.suffixHits),
         towerMatrix: avg(p.towerMatrix),
         breachMatrix: avg(p.breachMatrix),
+        cacheEntries: p.cacheEntries || 0,
+        cacheBytes: p.cacheBytes || 0,
+        segBytes: p.segBytes || 0,
     };
+    if (p.x) for (const k in p.x) out[k] = avg(p.x[k]);
+    return out;
 }
 
 function round4(v) {
@@ -173,8 +190,9 @@ function emptyPathing() {
         n: 0, searchCpu: 0, searches: 0, ops: 0, incomplete: 0, skipped: 0,
         cacheHits: 0, cacheMisses: 0, routeHits: 0, routeFinds: 0,
         stuckRepaths: 0, matrixClones: 0, arrived: 0,
-        hauledPathHits: 0, hauledPathInvalidations: 0,
+        hauledPathHits: 0, hauledPathInvalidations: 0, suffixHits: 0,
         towerMatrix: 0, breachMatrix: 0,
+        x: {},
     };
 }
 
@@ -220,19 +238,33 @@ function sample() {
     const win = getWin();
     if (win.lastSample === Game.time) return;
 
+    let pd = null;
     const h = global._cpuWatchHeap;
     if (h && h.tick === Game.time && h.phases) {
-        let prev = 0;
-        for (let i = 0; i < h.phases.length; i++) {
-            const p = h.phases[i];
-            if (!p) continue;
-            const delta = p.spent != null ? p.spent : p.cpu - prev;
-            prev = p.cpu;
-            if (PHASE_SKIP[p.name]) continue;
-            addPhase(win, PHASE_RENAME[p.name] || p.name, delta);
-        }
+        pd = cpuPhases.phaseDeltas(h.phases, Game.cpu.getUsed(), PHASE_SKIP, PHASE_RENAME);
+        for (const key in pd.deltas) addPhase(win, key, pd.deltas[key]);
     }
 
+    const pre = global._cpuPre;
+    if (pre && pre.tick === Game.time) {
+        addPhase(win, 'preLoop', pre.pre);
+        addPhase(win, 'memInit', pre.memInit);
+    }
+    const tail = global._cpuTail;
+    if (tail && tail.tick === Game.time - 1) {
+        addPhase(win, 'pinActive', tail.pin);
+        addPhase(win, 'endTick', tail.endTick);
+        addPhase(win, 'finishMem', tail.finish);
+    }
+    try {
+        const mv = require('module.cpuWatch').moveSnapshot();
+        addPhase(win, 'creeps:move', mv.cpu);
+        const ps = require('module.cpuWatch').pathingSnapshot();
+        addPhase(win, 'creeps:pfSearch', ps.cpu);
+    } catch (e) { /* boot */
+    }
+
+    let colonyAttributed = 0;
     const owned = global.MY_ROOMS;
     if (owned) {
         for (let i = 0; i < owned.length; i++) {
@@ -240,7 +272,9 @@ function sample() {
             const room = Game.rooms[name];
             if (!room) continue;
             for (let j = 0; j < COLONY_CPU.length; j++) {
-                addPhase(win, COLONY_CPU[j][1], room[COLONY_CPU[j][0]]);
+                const v = room[COLONY_CPU[j][0]];
+                addPhase(win, COLONY_CPU[j][1], v);
+                if (typeof v === 'number' && isFinite(v)) colonyAttributed += v;
             }
             const spawns = room.spawns;
             if (spawns && spawns.length) {
@@ -284,6 +318,10 @@ function sample() {
         }
     }
 
+    if (pd && pd.colonyWall != null) {
+        addPhase(win, 'colonyOther', pd.colonyWall - colonyAttributed);
+    }
+
     for (const rName in Game.rooms) {
         foldEvents(Game.rooms[rName], win);
     }
@@ -316,6 +354,13 @@ function sample() {
         p.arrived += snap.arrived || 0;
         p.hauledPathHits += snap.hauledPathHits || 0;
         p.hauledPathInvalidations += snap.hauledPathInvalidations || 0;
+        p.suffixHits = (p.suffixHits || 0) + (snap.suffixHits || 0);
+        if (!p.x) p.x = {};
+        if (snap.extra) for (const k in snap.extra) p.x[k] = (p.x[k] || 0) + (snap.extra[k] || 0);
+        // Gauges, not per-tick counts: keep the latest value.
+        if (snap.cacheEntries) p.cacheEntries = snap.cacheEntries;
+        if (snap.cacheBytes) p.cacheBytes = snap.cacheBytes;
+        if (snap.segBytes) p.segBytes = snap.segBytes;
         p.towerMatrix += snap.towerMatrix || 0;
         p.breachMatrix += snap.breachMatrix || 0;
     } catch (e) { /* boot */
@@ -330,6 +375,23 @@ function sample() {
 
     win.n++;
     win.lastSample = Game.time;
+
+    // Rare heavy sample. Runs last and is never added to a phase.
+    if (Game.time % 1000 === 0 && Game.cpu.bucket > 5000 && typeof RawMemory !== 'undefined') {
+        try {
+            const raw = RawMemory.get();
+            const t0 = Game.cpu.getUsed();
+            JSON.parse(raw);
+            const parseCpu = Game.cpu.getUsed() - t0;
+            global._memSample = {
+                t: Game.time,
+                len: raw.length,
+                parseCpu: round1(parseCpu),
+                top: cpuPhases.topKeysBySize(Memory, 8),
+            };
+        } catch (e) { /* sample is best-effort */
+        }
+    }
 }
 
 function foldEvents(room, win) {
@@ -474,23 +536,45 @@ function txPlayer(tx, outgoing) {
     return (side && side.username) || 'npc';
 }
 
+function segMiss(id, why) {
+    try {
+        require('module.segmentManager').noteMiss(id, why);
+    } catch (e) { /* broker optional */
+    }
+}
+
+// Segment 31 is loaded only on stats ticks. Until it has been read into the heap once,
+// new rows wait in a pending list so a write cannot replace the stored history with them.
 function getTransferLog() {
     if (global._grafanaTransferLog) return global._grafanaTransferLog;
     const seg = transferSegmentId();
-    const raw = seg >= 0 ? RawMemory.segments[seg] : undefined;
+    const raw = seg >= 0 && typeof RawMemory !== 'undefined' ? RawMemory.segments[seg] : undefined;
+    if (seg >= 0 && raw === undefined) {
+        if (!global._grafanaTransferPending) global._grafanaTransferPending = [];
+        return global._grafanaTransferPending;
+    }
+    const pending = global._grafanaTransferPending;
+    global._grafanaTransferPending = undefined;
+    const withPending = (log) => {
+        if (pending && pending.length) {
+            for (let i = 0; i < pending.length; i++) log.push(pending[i]);
+            if (log.length > TRANSFER_LOG_MAX) log.splice(0, log.length - TRANSFER_LOG_MAX);
+        }
+        return log;
+    };
     if (raw) {
         try {
             const parsed = JSON.parse(raw);
             if (Array.isArray(parsed)) {
-                global._grafanaTransferLog = parsed.length > TRANSFER_LOG_MAX
+                global._grafanaTransferLog = withPending(parsed.length > TRANSFER_LOG_MAX
                     ? parsed.slice(parsed.length - TRANSFER_LOG_MAX)
-                    : parsed;
+                    : parsed);
                 return global._grafanaTransferLog;
             }
         } catch (e) { /* empty */
         }
     }
-    global._grafanaTransferLog = [];
+    global._grafanaTransferLog = withPending([]);
     return global._grafanaTransferLog;
 }
 
@@ -548,7 +632,10 @@ function boundedTransferJson(rows) {
 function writeTransferLog() {
     const seg = transferSegmentId();
     if (seg < 0) return;
-    if (RawMemory.segments[seg] === undefined) return;
+    if (RawMemory.segments[seg] === undefined) {
+        segMiss(seg, 'transfers');
+        return;
+    }
     try {
         RawMemory.segments[seg] = boundedTransferJson(getTransferLog());
     } catch (e) {
@@ -1114,6 +1201,92 @@ function pruneOpLoss(assignedTargets) {
     }
 }
 
+function postResetTicks() {
+    const v = global.POST_RESET_DANGER_TICKS;
+    return typeof v === 'number' && v >= 0 ? v : POST_RESET_DEFAULT;
+}
+
+function resetAge() {
+    return global.ticksSinceLastGlobalReset ? global.ticksSinceLastGlobalReset() : 9999;
+}
+
+function dropFields(rec, fields) {
+    for (let i = 0; i < fields.length; i++) delete rec[fields[i]];
+}
+
+/**
+ * energyInfo/energyDiag are recomputed after a global reset and read 0 for a
+ * while. Omit those fields (no point is better than a false zero).
+ */
+function pruneEnergyFields(rec, room) {
+    const young = resetAge() < postResetTicks();
+    if (young || !(room && room.energyInfo)) dropFields(rec, INFO_FIELDS);
+    if (young || !(room && room.energyDiag)) dropFields(rec, DIAG_FIELDS);
+    return rec;
+}
+
+function hasEnergyGap(rec) {
+    for (let i = 0; i < EMPIRE_ENERGY_FIELDS.length; i++) {
+        if (rec[EMPIRE_ENERGY_FIELDS[i]] === undefined) return true;
+    }
+    return false;
+}
+
+function setEmpireEnergy(empire, sums, gap) {
+    if (gap) return false;
+    empire.income = round1(sums.income);
+    empire.expense = round1(sums.expense);
+    empire.spare = round1(sums.spare);
+    empire.stockEnergy = Math.round(sums.stockEnergy);
+    empire.rawEnergy = Math.round(sums.rawEnergy);
+    return true;
+}
+
+/** Console errors since the previous collect (first call after reset: the total so far). */
+function errorGauge() {
+    const total = num(global._errTotal);
+    const delta = lastErrTotal == null ? total : Math.max(0, total - lastErrTotal);
+    lastErrTotal = total;
+    return {consoleErrors: delta, consoleErrorsTotal: total};
+}
+
+const MEM_SER_EVERY = 1500;
+
+/**
+ * Memory size and cost. memBytes = the raw string loaded this tick (cheap).
+ * memParseCpu = the last full JSON.parse (global reset or a skipped tick).
+ * memSerializeCpu = a timed JSON.stringify(Memory), sampled every MEM_SER_EVERY
+ * ticks when the bucket allows (the driver bills about the same on save ticks).
+ */
+function memoryGauge() {
+    const out = {};
+    try {
+        if (typeof RawMemory !== 'undefined' && RawMemory.get) {
+            const raw = RawMemory.get();
+            if (typeof raw === 'string') out.memBytes = raw.length;
+        }
+    } catch (e) { /* raw memory optional */
+    }
+    const p = global._memParse;
+    if (p && p.cpu >= 0) out.memParseCpu = round1(p.cpu);
+    let ser = global._memSer;
+    const bucket = Game.cpu && Game.cpu.bucket;
+    if ((!ser || Game.time - ser.tick >= MEM_SER_EVERY) && (bucket == null || bucket > 3000)
+        && typeof Memory !== 'undefined') {
+        try {
+            const c0 = Game.cpu.getUsed();
+            const len = JSON.stringify(Memory).length;
+            ser = global._memSer = {cpu: Game.cpu.getUsed() - c0, bytes: len, tick: Game.time};
+        } catch (e) { /* skip this sample */
+        }
+    }
+    if (ser) {
+        out.memSerializeCpu = round1(ser.cpu);
+        out.memBytesLive = ser.bytes;
+    }
+    return out;
+}
+
 function collectOwned(room, name) {
     const info = (room && room.energyInfo) || {};
     const diag = (room && room.energyDiag) || {};
@@ -1126,7 +1299,7 @@ function collectOwned(room, name) {
     } catch (e) {
         hostiles = 0;
     }
-    return {
+    const rec = {
         energyAvailable: num(room && room.energyAvailable),
         energyCapacityAvailable: num(room && room.energyCapacityAvailable),
         storageEnergy: storeEnergy(room && room.storage && room.storage.store, RESOURCE_ENERGY),
@@ -1164,6 +1337,7 @@ function collectOwned(room, name) {
         lowPower: room && room.memory && room.memory.lowPower ? 1 : 0,
         energyRecovery: (Memory._energyRecovery && Memory._energyRecovery[name]) ? 1 : 0,
     };
+    return pruneEnergyFields(rec, room);
 }
 
 function collectRoles() {
@@ -1266,6 +1440,11 @@ function collectRemote(roomName) {
         cpuStat = require('remoteCpu').statsFor(roomName);
     } catch (e) { /* boot */
     }
+    let haul = null;
+    try {
+        haul = require('remoteMining').haulBalanceFor(roomName);
+    } catch (e) { /* boot */
+    }
     return {
         income: round1(snap.income),
         expense: round1(snap.expense),
@@ -1278,6 +1457,11 @@ function collectRemote(roomName) {
         cpu: cpuStat ? cpuStat.cpu : 0,
         energy: cpuStat ? cpuStat.energy : 0,
         energyPerCpu: cpuStat ? cpuStat.energyPerCpu : 0,
+        delivered: cpuStat ? cpuStat.delivered : 0,
+        decay: cpuStat ? cpuStat.decay : 0,
+        net: cpuStat ? cpuStat.net : 0,
+        haulHave: haul ? round1(haul.have) : 0,
+        haulNeed: haul ? round1(haul.need) : 0,
     };
 }
 
@@ -1345,6 +1529,37 @@ function foldDenial(targets) {
     return {n: n, rooms: rooms};
 }
 
+const POWER_ATTACKER_DPS = 750;
+
+/**
+ * Active power ops whose bank will outlive its decay timer at the assigned
+ * unboosted attacker count. Best-effort gauge: any failure reports 0.
+ */
+function countPowerAtRisk() {
+    try {
+        let n = 0;
+        const cache = Memory.auxiliaryTargets || {};
+        for (const k in cache) {
+            const op = cache[k];
+            if (!op || op.type !== 'power' || op.complete) continue;
+            const intel = typeof INTEL !== 'undefined' ? INTEL[k] : null;
+            if (!intel || !(intel.power > Game.time)) continue;
+            let hits = intel.powerHits != null ? intel.powerHits : 2000000;
+            const room = Game.rooms[k];
+            if (room) {
+                const bank = room.find(FIND_STRUCTURES, {filter: s => s.structureType === STRUCTURE_POWER_BANK})[0];
+                if (!bank) continue;
+                hits = bank.hits;
+            }
+            const dps = Math.max(1, op.attackers || 1) * POWER_ATTACKER_DPS;
+            if (hits / dps > intel.power - Game.time) n++;
+        }
+        return n;
+    } catch (e) {
+        return 0;
+    }
+}
+
 function collectCombat(assigned) {
     const byType = Object.create(null);
     const targets = Object.create(null);
@@ -1360,6 +1575,15 @@ function collectCombat(assigned) {
         targets,
         campaignPhase: camp && camp.phase ? (PHASE_CODE[camp.phase] || 0) : 0,
         campaignRooms: camp && camp.rooms && camp.rooms.length ? camp.rooms.length : 0,
+        strongholdOps: byType.stronghold || 0,
+        powerAtRisk: countPowerAtRisk(),
+        strongholdBlocked: (function () {
+            try {
+                return require('hcTargets').strongholdBlockedCount();
+            } catch (e) {
+                return 0;
+            }
+        })(),
     };
 }
 
@@ -1578,6 +1802,7 @@ function collect() {
     let stockSum = 0;
     let rawSum = 0;
     let lowPowerRooms = 0;
+    let energyHole = resetAge() < postResetTicks();
     let offensiveGatedRooms = 0;
     let barrierTarget = null;
     let gateMod = null;
@@ -1604,11 +1829,12 @@ function collect() {
         const rec = collectOwned(Game.rooms[name], name);
         decorateOwned(rec, name, Game.rooms[name], win, roles.rooms[name], empireMinerals, prev, empireAlerts);
         rooms[name] = rec;
-        incomeSum += rec.income;
-        expenseSum += rec.expense;
-        spareSum += rec.spare;
-        stockSum += rec.stockEnergy;
-        rawSum += rec.rawEnergy;
+        incomeSum += rec.income || 0;
+        expenseSum += rec.expense || 0;
+        spareSum += rec.spare || 0;
+        stockSum += rec.stockEnergy || 0;
+        rawSum += rec.rawEnergy || 0;
+        if (hasEnergyGap(rec)) energyHole = true;
         if (rec.lowPower) lowPowerRooms++;
         if (gateMod && barrierTarget && Game.rooms[name]) {
             const target = barrierTarget(Game.rooms[name], false) || 0;
@@ -1656,14 +1882,17 @@ function collect() {
     const gclRate = round1(rateOverWindow(num(gcl.progress), prev && prev.gclP, !!(prev && prev.gclL != null && prev.gclL !== num(gcl.level)), dt));
     const gplRate = round1(rateOverWindow(num(gpl && gpl.progress), prev && prev.gplP, !!(prev && prev.gplL != null && prev.gplL !== num(gpl && gpl.level)), dt));
 
+    const byModule = collectByModule(win);
     const cpuOut = {
         used: round1(watch.lastCpu != null ? watch.lastCpu : cpu.getUsed()),
         limit: num(cpu.limit),
         tickLimit: num(cpu.tickLimit),
         bucket: num(cpu.bucket),
         lowPower: lowPowerRooms,
-        byModule: collectByModule(win),
+        byModule: byModule,
         globalAge: num(global.ticksSinceLastGlobalReset && global.ticksSinceLastGlobalReset()),
+        unlabeled: cpuPhases.unlabeled(byModule, win.cpuN > 0 ? win.cpuSum / win.cpuN : null),
+        mem: global._memSample || null,
     };
     const heapMb = heapUsedMb();
     if (heapMb != null) cpuOut.heap = heapMb;
@@ -1681,6 +1910,9 @@ function collect() {
         cpuOut.militaryBudget = round1(mil.budget);
         cpuOut.militaryUsed = round1(mil.used);
         cpuOut.militaryGated = mil.gated ? 1 : 0;
+        // Bucket/CPU no longer gate military; kept so Checks can see them.
+        cpuOut.militaryCpuHot = (mil.bucketLow || mil.cpuHot || mil.overCpu) ? 1 : 0;
+        cpuOut.militaryWaves = num(mil.waveChanges);
     } catch (e) { /* military budget optional */
     }
 
@@ -1726,11 +1958,6 @@ function collect() {
         rooms: owned.length,
         creeps,
         militaryCreeps,
-        income: round1(incomeSum),
-        expense: round1(expenseSum),
-        spare: round1(spareSum),
-        stockEnergy: Math.round(stockSum),
-        rawEnergy: Math.round(rawSum),
         combatReady: num(readiness.combatReady),
         auxReady: num(readiness.auxReady),
         struggling: num(readiness.struggling),
@@ -1771,6 +1998,17 @@ function collect() {
             transfersPerTick: round1(win.transfers / (win.n > 0 ? win.n : 1)),
         },
     };
+    setEmpireEnergy(empire, {
+        income: incomeSum,
+        expense: expenseSum,
+        spare: spareSum,
+        stockEnergy: stockSum,
+        rawEnergy: rawSum,
+    }, energyHole);
+    const gauge = errorGauge();
+    empire.consoleErrors = gauge.consoleErrors;
+    empire.consoleErrorsTotal = gauge.consoleErrorsTotal;
+    Object.assign(empire, memoryGauge());
     const boostsReady = collectBoostsReady();
     if (countKeys(boostsReady)) empire.boostsReady = boostsReady;
     const gaps = collectBoostGaps();
@@ -1804,6 +2042,10 @@ function collect() {
             campaignPhase: combat.campaignPhase,
             campaignRooms: combat.campaignRooms,
             byType: combat.byType,
+            strongholdOps: combat.strongholdOps || 0,
+            strongholdBlocked: combat.strongholdBlocked || 0,
+            powerAtRisk: combat.powerAtRisk || 0,
+            powerDecayed: (typeof global !== 'undefined' && global.POWER_DECAYED_OPS) || 0,
             targets: combat.targets,
             denialBackoff: denial.rooms,
         },
@@ -1820,6 +2062,31 @@ function collect() {
         },
         pixelGen: {lastHour: pixelLastHour()},
     };
+    try {
+        const ledgerOut = require('module.energyLedger').graphite();
+        if (ledgerOut) stats.ledger = ledgerOut;
+    } catch (e) { /* ledger optional on the stats tick */
+    }
+    try {
+        stats.remoteDrop = require('module.remoteLedger').stats();
+    } catch (e) { /* stage b optional on the stats tick */
+    }
+    try {
+        stats.segments = require('module.segmentManager').stats();
+    } catch (e) { /* broker optional on the stats tick */
+    }
+    try {
+        stats.plans = require('planStore').stats();
+    } catch (e) { /* plan store optional on the stats tick */
+    }
+    try {
+        stats.snaps = require('snapStore').stats();
+    } catch (e) { /* snapshot store optional on the stats tick */
+    }
+    try {
+        stats.labs = require('module.labController').stats();
+    } catch (e) { /* lab stats optional on the stats tick */
+    }
     return diet(stats);
 }
 
@@ -1992,8 +2259,11 @@ function monitorSegmentId() {
 
 function publishMonitor(stats) {
     const id = monitorSegmentId();
-    // Not fetched this tick. pinActive() has already requested it for the next tick.
-    if (RawMemory.segments[id] === undefined) return;
+    // Not fetched this tick. The segment broker loads it on stats ticks.
+    if (RawMemory.segments[id] === undefined) {
+        segMiss(id, 'monitor');
+        return;
+    }
     try {
         const ok = require('module.monitor').write(stats, getWin(), lastSpawnMap());
         if (!ok || !RawMemory.segments[id]) {
@@ -2025,6 +2295,7 @@ function writeNow() {
     const seg = segmentId();
     if (RawMemory.segments[seg] === undefined) {
         last.skipped = 'segment';
+        segMiss(seg, 'grafana');
         publishMonitor(null);
         return false;
     }
@@ -2111,6 +2382,16 @@ module.exports = {
     collectFactory,
     collectNuker,
     collectPowerSpawn,
+    _test: {
+        collectOwned,
+        pruneEnergyFields,
+        hasEnergyGap,
+        setEmpireEnergy,
+        errorGauge,
+        memoryGauge,
+        resetAge,
+        postResetTicks,
+    },
     MAX_SEGMENT,
     BOOK_CAP,
     TRANSFER_LOG_MAX,

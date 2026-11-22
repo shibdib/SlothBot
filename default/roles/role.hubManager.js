@@ -19,6 +19,7 @@ const {
 } = require('spawnFlow');
 const RoleLabTech = require('role.labTech');
 const {hubManagerNeedsBiggerBody} = require('bodyEconomic');
+const {terminalEnergyFloor} = require('bodyHelpers');
 
 const HUB_RENEW_START = 400;
 const HUB_RENEW_TARGET = CREEP_LIFE_TIME - 50;
@@ -424,13 +425,20 @@ class RoleHubManager {
         const terminal = this.room.terminal;
         const storageE = storage ? (storage.store[RESOURCE_ENERGY] || 0) : 0;
         const termE = terminal ? (terminal.store[RESOURCE_ENERGY] || 0) : 0;
-        const pullEnergy = () => {
+        // Spawn and tower fills may spend terminal energy down to the fee
+        // reserve. Controller drip and surplus sinks keep the send buffer.
+        const pullEnergy = (forBank) => {
             if (storageE > 0 && adjacentTo(this.creep, storage)) {
                 this.creep.withdraw(storage, RESOURCE_ENERGY);
                 return true;
             }
-            if (terminal && termE > TERMINAL_ENERGY_BUFFER && adjacentTo(this.creep, terminal)) {
-                this.creep.withdraw(terminal, RESOURCE_ENERGY);
+            const floor = forBank
+                ? terminalEnergyFloor(this.room)
+                : (typeof TERMINAL_ENERGY_BUFFER === 'number' ? TERMINAL_ENERGY_BUFFER : 0);
+            const free = this.creep.store.getFreeCapacity(RESOURCE_ENERGY);
+            const amount = Math.min(free, termE - floor);
+            if (terminal && amount > 0 && adjacentTo(this.creep, terminal)) {
+                this.creep.withdraw(terminal, RESOURCE_ENERGY, amount);
                 return true;
             }
             return false;
@@ -450,10 +458,10 @@ class RoleHubManager {
             }
         }
 
-        if (this.spawnNeed().length && pullEnergy()) return;
-        if (this.adjacentLowTower() && pullEnergy()) return;
+        if (this.spawnNeed().length && pullEnergy(true)) return;
+        if (this.adjacentLowTower() && pullEnergy(true)) return;
         if (feedController && this.controllerFeedStockOk()
-            && hubLink.store.getFreeCapacity(RESOURCE_ENERGY) > 0 && pullEnergy()) return;
+            && hubLink.store.getFreeCapacity(RESOURCE_ENERGY) > 0 && pullEnergy(false)) return;
 
         let task = this.liveWarehouseTask();
         if (!task) {
@@ -474,7 +482,7 @@ class RoleHubManager {
             this.creep.memory.warehouse = undefined;
         }
 
-        if (this.surplusSink() && pullEnergy()) return;
+        if (this.surplusSink() && pullEnergy(false)) return;
         this.creep.idleFor(8);
     }
 }

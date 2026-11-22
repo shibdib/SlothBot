@@ -17,11 +17,12 @@ const {
     isSectorCrushOp,
     isCampaignTarget,
 } = require('hcUtils');
-const {stampOperationCooldown} = require('hcTargets');
+const {stampOperationCooldown, strongholdAttacksEnabled} = require('hcTargets');
 const {notifySiegeEnd} = require('module.notifications');
 const {tryOffensiveNuke, offensiveNukePossible, beginNukeFollowUp, hasPendingNuke} = require('hcNukes');
 const offensiveGate = require('offensiveGate');
 const {tryQueueClaimMission} = require('module.expansion');
+const siegePause = require('siegePause');
 
 function abortPhrase(why, outcome) {
     const delay = outcome && outcome.delay;
@@ -92,6 +93,26 @@ function dropSiegeQueue(key) {
 }
 
 function manageMilitary() {
+    if (!strongholdAttacksEnabled() && Memory.auxiliaryTargets) {
+        for (const k in Memory.auxiliaryTargets) {
+            const a = Memory.auxiliaryTargets[k];
+            if (a && a.type === 'stronghold') {
+                log.a(`Canceling aux stronghold in ${roomLink(k)} — stronghold attacks disabled until dojo-tested.`, 'HIGH COMMAND: ');
+                dropSiegeQueue(k);
+                delete Memory.auxiliaryTargets[k];
+            }
+        }
+    }
+    if (!siegePause.siegesEnabled() && Memory.targetRooms) {
+        for (const k in Memory.targetRooms) {
+            const t = Memory.targetRooms[k];
+            if (!t || t.type !== 'roomDenial') continue;
+            siegePause.notePaused(k, 'active roomDenial');
+            log.a(`Canceling roomDenial in ${roomLink(k)} — sieges paused until dojo-tested (t473u).`, 'HIGH COMMAND: ');
+            dropSiegeQueue(k);
+            delete Memory.targetRooms[k];
+        }
+    }
     if (!Memory.targetRooms || !_.size(Memory.targetRooms)) return;
 
     const warTargetUsers = warTargetUserSet();
@@ -323,6 +344,12 @@ function manageMilitary() {
                 break;
 
             case 'stronghold':
+                if (!strongholdAttacksEnabled()) {
+                    log.a(`Canceling stronghold in ${roomLink(key)} — stronghold attacks disabled until dojo-tested.`, 'HIGH COMMAND: ');
+                    dropSiegeQueue(key);
+                    delete Memory.targetRooms[key];
+                    continue;
+                }
                 staleMulti = 5;
                 if (!INTEL[key] || !INTEL[key].invaderCore || INTEL[key].invaderCore < Game.time) {
                     if (keepFormingTarget(key)) continue;

@@ -77,6 +77,10 @@ module.exports.cleanup = function () {
                         }
                     }
                 }
+                try {
+                    require('invariants').noteDeath(name, Memory.creeps[name]);
+                } catch (e) { /* ignore */
+                }
                 delete Memory.creeps[name];
                 if (global.CREEP_HEAP) delete global.CREEP_HEAP[name];
                 deadBoostNames.push(name);
@@ -204,6 +208,10 @@ function pruneRoomMemoryFat() {
         prunePackedDualWrite(mem);
         if (mem.plan) {
             try {
+                require('planDoc').migrateFailures(mem.plan);
+            } catch (e) { /* failure-log migration is best-effort */
+            }
+            try {
                 require('module.memoryPersist').slimPlan(mem.plan);
             } catch (e) { /* plan slim is best-effort */
             }
@@ -221,6 +229,10 @@ function pruneRoomMemoryFat() {
         }
         if (owned[name] || name === claimRoom) continue;
         if (mem.plan || mem.bunkerHub) continue;
+        try {
+            if (require('planStore').has(name)) continue;
+        } catch (e) { /* store optional */
+        }
         delete Memory.rooms[name];
     }
 }

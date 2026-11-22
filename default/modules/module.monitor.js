@@ -314,7 +314,9 @@ function buildSummary(ctx) {
         }
     }
     summary.emp = buildEmpire(ctx.emp);
+    if (ctx.ledger) summary.eco = {ledger: ctx.ledger};
     if (ctx.pi && ctx.pi.length) summary.pi = ctx.pi;
+    if (ctx.inv) summary.inv = ctx.inv;
     return summary;
 }
 
@@ -328,6 +330,9 @@ function slimSiege(summary, key) {
 
 function fit(summary) {
     let json = JSON.stringify(summary);
+    if (json.length <= MAX_BYTES) return json;
+    delete summary.eco;
+    json = JSON.stringify(summary);
     if (json.length <= MAX_BYTES) return json;
     delete summary.eRecent;
     json = JSON.stringify(summary);
@@ -393,6 +398,15 @@ function fit(summary) {
     if (json.length > MAX_BYTES && summary.pi) {
         delete summary.pi;
         json = JSON.stringify(summary);
+    }
+    // Invariant counters: drop the examples, then the block, before emp.
+    if (json.length > MAX_BYTES && summary.inv && summary.inv.c) {
+        for (const k in summary.inv.c) summary.inv.c[k] = [summary.inv.c[k][0]];
+        json = JSON.stringify(summary);
+        if (json.length > MAX_BYTES) {
+            delete summary.inv;
+            json = JSON.stringify(summary);
+        }
     }
     if (json.length > MAX_BYTES && summary.emp) {
         delete summary.emp;
@@ -905,7 +919,16 @@ function gather(stats, win, lastSpawn) {
         siege: siegeSnapshot(),
         emp: gatherEmpire(rooms),
         pi: playerIntelRows(),
+        ledger: ledgerSummary(),
     };
+}
+
+function ledgerSummary() {
+    try {
+        return require('module.energyLedger').summary();
+    } catch (e) {
+        return null;
+    }
 }
 
 function playerIntelRows() {
@@ -1021,6 +1044,10 @@ function write(stats, win, lastSpawn) {
     let json;
     try {
         ctx = gather(stats, win, lastSpawn);
+        try {
+            const inv = require('invariants').latest();
+            if (inv) ctx.inv = inv;
+        } catch (e) { /* invariants are optional */ }
         json = fit(buildSummary(ctx));
     } catch (e) {
         json = stub(e && e.message || e);

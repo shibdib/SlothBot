@@ -13,7 +13,7 @@
  * in planExtensions / templates / planRoads / planRamparts helpers.
  */
 
-const {tickTracker, beginPlannerCpu, plannerShouldStop} = require('planState');
+const {tickTracker, beginPlannerCpu, plannerShouldStop, noteExtensionWork} = require('planState');
 const {isColonyEarlyRush} = require('bodyHelpers');
 const {listVisibleOwnedRooms} = require('planUtils');
 
@@ -351,7 +351,7 @@ function markPlannerPhase(label) {
 }
 
 function safeRun(label, fn, report, always) {
-    if (plannerShouldStop() && !always && !CRITICAL_PHASES[label]) {
+    if (plannerShouldStop(label) && !always && !CRITICAL_PHASES[label]) {
         if (report && report.phases) {
             report.phases.push({phase: label, ok: true, skipped: 'cpu'});
         }
@@ -362,6 +362,7 @@ function safeRun(label, fn, report, always) {
         : null;
     try {
         fn();
+        if (label === PHASE.EXTENSIONS) noteExtensionWork();
         if (report && report.phases) {
             const entry = {phase: label, ok: true};
             if (t0 != null) {
@@ -478,10 +479,6 @@ function needsCriticalCore(room) {
  * Tower layout reset is intentionally NOT here — V1 only runs it after throttle.
  */
 function runGlobalPhases(report) {
-    if (plannerShouldStop()) {
-        report.globalSkipped = 'cpu';
-        return;
-    }
     safeRun(PHASE.GLOBAL_PERIMETER, () => {
         // Always siteBudget path (Phase 2 — no V1 ensure hybrid).
         require('planRamparts').ensureAllIncompletePerimeters();
@@ -778,6 +775,15 @@ function runRoomPhases(room, lastRun, ctx, report) {
         }
     }
 
+    // Rampart spots are stored, and this tick's roads are down, so the
+    // cluster is checked against the seal that will actually be built.
+    if (!shadow && room.controller && room.controller.my) {
+        try {
+            require('planAnchors').planLabsAfterSeal(room);
+        } catch (e) { /* a miss must not fail the rest of the plan */
+        }
+    }
+
     if (typeof Memory !== 'undefined' && Memory.plannerDebug) {
         report.budgetAfter = siteBudget.snapshot(room, {layoutPending});
     } else {
@@ -809,6 +815,37 @@ function runRoomPhases(room, lastRun, ctx, report) {
 /**
  * Main entry — behavioral parity with planBuild.buildRoom, structured.
  */
+function emptyProfile() {
+    return {search: 0, ops: 0, flood: 0, minCut: 0};
+}
+
+function addProfile(into, tick) {
+    into.search += tick.search || 0;
+    into.ops += tick.ops || 0;
+    into.flood += tick.flood || 0;
+    into.minCut += tick.minCut || 0;
+}
+
+function publishProfile(report) {
+    const tick = global._plannerStats || emptyProfile();
+    if (!global._plannerStatsByRoom) global._plannerStatsByRoom = {};
+    const name = report.room || '_shared';
+    const bucket = global._plannerStatsByRoom[name] || emptyProfile();
+    addProfile(bucket, tick);
+    global._plannerStatsByRoom[name] = bucket;
+    global._plannerStats = emptyProfile();
+    const shown = report.room ? bucket : Object.keys(global._plannerStatsByRoom).reduce((sum, key) => {
+        addProfile(sum, global._plannerStatsByRoom[key]);
+        return sum;
+    }, emptyProfile());
+    report.profile = {
+        search: shown.search,
+        ops: shown.ops,
+        flood: shown.flood,
+        minCut: shown.minCut,
+    };
+}
+
 function buildRoom() {
     beginPlannerCpu();
     const cpuStart = typeof Game !== 'undefined' && Game.cpu && Game.cpu.getUsed
@@ -823,10 +860,58 @@ function buildRoom() {
         bootstrap: null,
         skipped: false,
     };
+    // Mutated by planAccess floods and planGeomRoads PathFinder.search.
+    // phases[].cpu is already the per-phase Game.cpu delta.
+    global._plannerStats = emptyProfile();
+    if (!global._plannerStatsByRoom) global._plannerStatsByRoom = {};
+    report.profile = global._plannerStats;
     lastTickReport = report;
+
+    // Plans stored in segments 40-49 are not all on the heap yet (just after a
+    // global reset). Skip the planner this tick: a room whose plan is not loaded
+    // would otherwise look unplanned and be re-planned.
+    try {
+        const ps = require('planStore');
+        const ss = require('snapStore');
+        if (ps.anyNotReady() || ss.anyNotReady()) {
+            ps.noteSkip(null, 'planner');
+            report.skipped = true;
+            report.skipReason = 'plans_not_loaded';
+            return report;
+        }
+    } catch (e) { /* store optional */
+    }
 
     const rooms = getVisibleOwnedRooms();
     report.ownedCount = rooms.length;
+    // Roads already in the room when planning starts are the live network.
+    // Later solves may add an access road; they must not delete these.
+    try {
+        const roads = require('planRoads');
+        const anchorsMod = require('planAnchors');
+        for (let i = 0; i < rooms.length; i++) {
+            if (anchorsMod.rememberLiveTowers) anchorsMod.rememberLiveTowers(rooms[i]);
+            roads.rememberLiveRoads(rooms[i]);
+            const room = rooms[i];
+            if (room.memory && require('snapStore').ready(room.name) && !room.memory.liveStructSnapshot) {
+                const structs = [];
+                const exts = [];
+                const list = room.structures || [];
+                for (let s = 0; s < list.length; s++) {
+                    const obj = list[s];
+                    if (!obj || !obj.pos || obj.structureType === 'road') continue;
+                    const owner = obj.owner && (obj.owner.username || obj.owner);
+                    if (owner && typeof MY_USERNAME !== 'undefined' && owner !== MY_USERNAME) continue;
+                    const key = obj.pos.x + ',' + obj.pos.y;
+                    structs.push((obj.structureType || obj.type) + '@' + key);
+                    if (obj.structureType === 'extension') exts.push(key);
+                }
+                room.memory.liveStructSnapshot = structs;
+                room.memory.liveExtSnapshot = exts;
+                room._builtKeep = null;
+            }
+        }
+    } catch (e) { /* road module optional during boot */ }
 
     // Hub bootstrap — bypass every-other-tick throttle (same as V1).
     // Do NOT empire-wide plan-sync first: that dirtied every room.memory.plan every tick.
@@ -851,6 +936,7 @@ function buildRoom() {
         // Keep GLOBAL_ROADS / GLOBAL_PERIMETER alive while a new room bootstraps.
         runGlobalPhases(report);
         report.cpu = Math.round((Game.cpu.getUsed() - cpuStart) * 1000) / 1000;
+        publishProfile(report);
         return report;
     }
 
@@ -875,6 +961,7 @@ function buildRoom() {
         noteRecentRoomTurn(room.name, QUEUE.SPAWN_SITE, report.v2, false);
         runGlobalPhases(report);
         report.cpu = Math.round((Game.cpu.getUsed() - cpuStart) * 1000) / 1000;
+        publishProfile(report);
         return report;
     }
 
@@ -885,6 +972,7 @@ function buildRoom() {
         report.skipped = true;
         report.skipReason = 'throttle';
         report.cpu = Math.round((Game.cpu.getUsed() - cpuStart) * 1000) / 1000;
+        publishProfile(report);
         return report;
     }
 
@@ -932,6 +1020,7 @@ function buildRoom() {
             report.skipReason = 'no_room';
             runGlobalPhases(report);
             report.cpu = Math.round((Game.cpu.getUsed() - cpuStart) * 1000) / 1000;
+            publishProfile(report);
             return report;
         }
         room = picked.room;
@@ -985,6 +1074,7 @@ function buildRoom() {
     // Soak aid: recent room-turns (RR coverage across empire).
     noteRecentRoomTurn(room.name, queue, report.v2, forced);
     report.cpu = Math.round((Game.cpu.getUsed() - cpuStart) * 1000) / 1000;
+    publishProfile(report);
     // Top phase costs for console triage (heap only — not written to Memory).
     if (report.phases && report.phases.length) {
         report.topPhases = report.phases

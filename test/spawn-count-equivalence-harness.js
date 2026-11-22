@@ -1,0 +1,215 @@
+/*
+ * The creep-count cache compares fields instead of building a string key per
+ * creep per tick. Counts must be identical to the old code. Runs both versions
+ * over 456 live creep memories (shardX, Nov 20 2026) across several ticks with
+ * room changes, destination changes, squads, spawning and pending spawns.
+ * Run: node test/spawn-count-equivalence-harness.js
+ */
+
+'use strict';
+
+const path = require('path');
+const Module = require('module');
+
+const ROOT = path.resolve(__dirname, '..');
+const origRequire = Module.prototype.require;
+Module.prototype.require = function (id) {
+    if (id === 'module.bodyGenerator') {
+        return function BodyGenerator() {
+            this.generateBody = function () { return {body: []}; };
+        };
+    }
+    if (id === 'hcCombatAdapt') {
+        return {
+            launchPull: function () { return 0; },
+            decayLevel: function (level) { return {level: level}; },
+        };
+    }
+    return origRequire.apply(this, arguments);
+};
+
+let failed = 0;
+function assert(cond, msg) {
+    if (!cond) {
+        failed++;
+        console.error('FAIL ' + msg);
+    }
+}
+
+const MEMS = require(path.join(ROOT, 'test/fixtures/creeps-memory-20261120.json'));
+
+function hash(s) {
+    let h = 0;
+    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+    return h >>> 0;
+}
+
+function buildCreeps(tick) {
+    const creeps = {};
+    const byId = {};
+    for (const name in MEMS) {
+        const mem = JSON.parse(JSON.stringify(MEMS[name]));
+        const h = hash(name);
+        // Tick-varying edits that must invalidate the cached keys.
+        if (tick >= 2 && h % 7 === 0 && mem.destination) mem.destination = 'E0N' + (h % 5);
+        if (tick >= 3 && h % 11 === 0) mem.operation = mem.operation ? undefined : 'borderPatrol';
+        if (tick >= 3 && h % 13 === 0 && mem.misc) mem.misc.loadout = 'melee';
+        const atDest = mem.destination && ((h + tick) % 3 !== 0);
+        const roomName = atDest ? mem.destination : (mem.colony || 'E1N1');
+        const spawning = (h + tick) % 29 === 0;
+        const creep = {
+            name: name,
+            id: 'id' + name,
+            my: true,
+            spawning: spawning,
+            memory: mem,
+            body: new Array(1 + (h % 50)),
+            room: {name: roomName},
+            ticksToLive: spawning ? undefined : 1 + ((h + tick * 17) % 1500),
+        };
+        creeps[name] = creep;
+        byId[creep.id] = creep;
+    }
+    // A few live squads so the waitFor / sealed paths run on both sides.
+    const names = Object.keys(creeps).filter(n => creeps[n].memory.role === 'longbowSquad' || creeps[n].memory.role === 'longbow');
+    if (names.length >= 2) {
+        const lead = creeps[names[0]];
+        lead.memory.leader = true;
+        lead.memory.misc = Object.assign({}, lead.memory.misc, {waitFor: 2, sealed: tick % 2 === 0, committedSize: 2});
+        lead.memory.squadMembers = [creeps[names[1]].id];
+        creeps[names[1]].memory.groupLeader = lead.id;
+        creeps[names[1]].memory.misc = Object.assign({}, creeps[names[1]].memory.misc, {waitFor: 2});
+        lead.memory.destination = lead.memory.destination || 'E9N9';
+        lead.memory.operation = 'roomDenial';
+    }
+    return {creeps, byId};
+}
+
+function load(file) {
+    const p = path.join(ROOT, file);
+    delete require.cache[require.resolve(p)];
+    return require(p);
+}
+
+function setGame(tick, world) {
+    global.Game = {
+        time: tick,
+        creeps: world.creeps,
+        rooms: {},
+        map: {getRoomLinearDistance: function () { return 1; }},
+        cpu: {getUsed: function () { return 0; }},
+        getObjectById: function (id) { return world.byId[id] || null; },
+    };
+    global.Memory = {targetRooms: {}};
+}
+
+function normCounts(counts) {
+    const out = {};
+    for (const k of Object.keys(counts).sort()) {
+        const e = counts[k];
+        out[k] = [e.count, e.minTTL, e.bodyLen, e.minTTLAtDest, e.bodyLenAtDest];
+    }
+    return JSON.stringify(out);
+}
+
+function normScan(scan) {
+    const out = {};
+    for (const colony of Object.keys(scan || {}).sort()) {
+        const b = scan[colony];
+        const row = {};
+        for (const k of Object.keys(b).sort()) {
+            const v = b[k];
+            if (v instanceof Set) row[k] = Array.from(v).sort();
+            else if (Array.isArray(v)) row[k] = v.map(c => c.name || c).sort();
+            else if (v && typeof v === 'object') {
+                const o = {};
+                for (const kk of Object.keys(v).sort()) o[kk] = (v[kk] || []).map(c => c.name || c).sort();
+                row[k] = o;
+            } else row[k] = v;
+        }
+        out[colony] = row;
+    }
+    return JSON.stringify(out);
+}
+
+function normHarv(map) {
+    const out = {};
+    for (const k of Object.keys(map || {}).sort()) out[k] = map[k] && map[k].name;
+    return JSON.stringify(out);
+}
+
+const oldMod = load('test/fixtures/spawnCounts-pre-fieldcompare.js');
+const newMod = load('default/modules/spawning/spawnCounts.js');
+
+let keyTotal = 0;
+for (let tick = 1; tick <= 6; tick++) {
+    const world = buildCreeps(tick);
+    setGame(tick, world);
+    // Same Game for both; each module keeps its own cache.
+    oldMod.invalidateCreepCountCache();
+    newMod.invalidateCreepCountCache();
+    oldMod.primeCreepCounts();
+    newMod.primeCreepCounts();
+    if (tick === 4) {
+        // Same-tick pending spawn path (fake creep without pos).
+        const mem = {role: 'remoteHarvester', colony: 'E44S21', destination: 'E45S21', other: {source: 'srcX'}};
+        oldMod.notePendingSpawn('rHaNew', JSON.parse(JSON.stringify(mem)), new Array(30), 'E44S21');
+        newMod.notePendingSpawn('rHaNew', JSON.parse(JSON.stringify(mem)), new Array(30), 'E44S21');
+    }
+    const a = oldMod._cacheForTest();
+    const b = newMod._cacheForTest();
+    keyTotal = Object.keys(b.counts).length;
+    assert(normCounts(a.counts) === normCounts(b.counts), 'tick ' + tick + ': counts identical to the old code');
+    assert(normScan(a.remoteScan) === normScan(b.remoteScan), 'tick ' + tick + ': remote scan identical');
+    assert(normHarv(a.harvesterBySource) === normHarv(b.harvesterBySource), 'tick ' + tick + ': harvesterBySource identical');
+    // Public lookups agree too.
+    for (const name of Object.keys(world.creeps).slice(0, 120)) {
+        const m = world.creeps[name].memory;
+        const args = [undefined, m.role, m.destination, m.operation, m.colony, m.assignment || (m.other && m.other.source)];
+        assert(oldMod.getCreepCount.apply(null, args) === newMod.getCreepCount.apply(null, args), 'tick ' + tick + ' getCreepCount ' + name);
+        assert(oldMod.creepExpiringSoon.apply(null, args) === newMod.creepExpiringSoon.apply(null, args), 'tick ' + tick + ' creepExpiringSoon ' + name);
+    }
+}
+assert(keyTotal > 100, 'the fixture exercises many count keys, got ' + keyTotal);
+assert(Object.keys(MEMS).length > 400, 'the fixture has the live creep set');
+
+// Key cache follows a field change on the same creep.
+{
+    const world = buildCreeps(1);
+    setGame(10, world);
+    newMod.invalidateCreepCountCache();
+    newMod.primeCreepCounts();
+    const anyName = Object.keys(world.creeps).find(n => world.creeps[n].memory.role === 'hauler') || Object.keys(world.creeps)[0];
+    const role = world.creeps[anyName].memory.role;
+    world.creeps[anyName].memory.role = 'zzMoved';
+    setGame(11, world);
+    newMod.invalidateCreepCountCache();
+    newMod.primeCreepCounts();
+    const c = newMod._cacheForTest().counts;
+    assert(c['zzMoved_noDest_noOp_noColony'] && c['zzMoved_noDest_noOp_noColony'].count === 1, 'a role change rebuilds that creep\'s keys');
+    world.creeps[anyName].memory.role = role;
+}
+
+// Rough speed check (informational; not a gate).
+{
+    const world = buildCreeps(1);
+    const run = (mod) => {
+        const t0 = process.hrtime.bigint();
+        for (let t = 0; t < 300; t++) {
+            setGame(100 + t, world);
+            mod.invalidateCreepCountCache();
+            mod.primeCreepCounts();
+        }
+        return Number(process.hrtime.bigint() - t0) / 1e6 / 300;
+    };
+    run(oldMod); run(newMod);
+    const o = run(oldMod);
+    const n = run(newMod);
+    console.log(`per-tick rebuild (node, 456 creeps): old ${o.toFixed(3)} ms, new ${n.toFixed(3)} ms`);
+}
+
+if (failed) {
+    console.error(failed + ' failed');
+    process.exit(1);
+}
+console.log('spawn-count-equivalence-harness ok');

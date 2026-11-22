@@ -208,6 +208,12 @@ function rampartHitsMax(rcl) {
     return rcl >= 8 ? 300000000 : 30000000;
 }
 
+/**
+ * Minimum rampart pump target for an RCL8 room that is not spending from a
+ * surplus. Below this, wallers drip at 2 WORK and the seal never climbs.
+ */
+const RCL8_BARRIER_FLOOR = 2000000;
+
 /** Pump cap for wallers/drones. Maintenance goes to hitsMax separately. */
 function barrierHitsTarget(room, maintenance) {
     const rcl = (room && room.controller && room.controller.level != null)
@@ -223,7 +229,7 @@ function barrierHitsTarget(room, maintenance) {
             else if (stock >= 1000000) target = 20000000;
             else target = 10000000;
         } else if (energyState >= 2) target = 2000000;
-        else target = 200000;
+        else target = RCL8_BARRIER_FLOOR;
     } else {
         target = 100000;
         if (rcl >= 6) target = 5000000;
@@ -651,6 +657,40 @@ function lowestAdjusted(room, list) {
     return best;
 }
 
+/** Rampart hits added per repair chunk while a hungry RCL8 room is energy-poor. */
+const HUNGRY_POOR_WALL_CHUNK = 50000;
+
+/** Below the RCL8 floor with no live waller, queue the waller just behind drones. Never lowers an already-better (smaller) priority. */
+function hungryWallerPriority(basePriority, hungry, liveWallers) {
+    if (!hungry || liveWallers > 0) return basePriority;
+    const urgent = PRIORITIES.drone + 1;
+    return basePriority < urgent ? basePriority : urgent;
+}
+
+/** Lowest-hits rampart in list (STRUCTURE_RAMPART only). Prefer ones not in claimed (a Set of ids, may be null) or equal to myId; if all are claimed use all ramparts. Return null when there are no ramparts. Ties: first in list. */
+function pickLowestRampart(list, claimed, myId) {
+    if (!list || !list.length) return null;
+    let open = null;
+    let openHits = Infinity;
+    let any = null;
+    let anyHits = Infinity;
+    for (let i = 0; i < list.length; i++) {
+        const s = list[i];
+        if (!s || s.structureType !== STRUCTURE_RAMPART) continue;
+        const h = s.hits || 0;
+        if (h < anyHits) {
+            any = s;
+            anyHits = h;
+        }
+        const free = !claimed || !claimed.has(s.id) || s.id === myId;
+        if (free && h < openHits) {
+            open = s;
+            openHits = h;
+        }
+    }
+    return open || any;
+}
+
 function roomAnchorXY(room) {
     const spot = (room && room.storage && room.storage.pos)
         || (room && room.spawns && room.spawns[0] && room.spawns[0].pos)
@@ -851,50 +891,111 @@ function roomCanBurnSurplus(room) {
     return !flowStressed && spareIncome >= ENERGY_ACCRUAL_FLOOR && trend >= 0;
 }
 
-/** Leave this much stock (raw + batteries) after a nuker fill. */
+/** Last-resort keep if the governor/profile are unavailable. */
 const NUKER_ENERGY_FLOOR = 10000;
+/** Per-room energy that may enter a nuker in one window. */
+const NUKER_FILL_WINDOW = 100;
+const NUKER_FILL_WINDOW_CAP = 3000;
 
-/**
- * Nuker energy is a one-time fill from the stockpile (up to 300k) and is not
- * counted in rawEnergy. Only a room that is already processing power fills
- * one. Surplus elsewhere ships to that room instead.
- */
-function roomCanFillNuker(room) {
-    return roomCanProcessPower(room);
+// Survives ticks until a global reset. Keys are room names.
+const nukerFillWindows = Object.create(null);
+let nukerFillSweepWindow = -1;
+
+function nukerFillWindowId() {
+    return Math.floor((Game.time || 0) / NUKER_FILL_WINDOW);
+}
+
+function sweepNukerFillWindows(windowId) {
+    if (nukerFillSweepWindow === windowId) return;
+    nukerFillSweepWindow = windowId;
+    for (const name in nukerFillWindows) {
+        if (nukerFillWindows[name].window < windowId - 1) delete nukerFillWindows[name];
+    }
+}
+
+function nukerFillDeposited(roomName) {
+    const windowId = nukerFillWindowId();
+    sweepNukerFillWindows(windowId);
+    const rec = roomName && nukerFillWindows[roomName];
+    if (!rec || rec.window !== windowId) return 0;
+    return rec.amount || 0;
+}
+
+function nukerFillRateRemaining(room) {
+    if (!room || !room.name) return 0;
+    return Math.max(0, NUKER_FILL_WINDOW_CAP - nukerFillDeposited(room.name));
+}
+
+function rawEnergyNow(room) {
+    if (!room) return 0;
+    if (room._rawEnergyTick === Game.time && room._rawEnergy != null) return room._rawEnergy;
+    return (typeof room.rawEnergy === 'number') ? room.rawEnergy : 0;
 }
 
 /**
- * Packed rooms sit near the raw operating target (~150–320k) and park the
- * rest as batteries. Scoring the 300k lump against rawEnergy alone means a
- * surplus room never starts the fill. Use total wealth.
+ * Any room with a nuker may drip energy into it only while raw energy is
+ * above the full operating target (grade >= 1, not in recovery), and only
+ * a few thousand energy per 100 ticks. Do not require a power-processing
+ * room or the full remaining 300k in one lump.
+ */
+function roomCanFillNuker(room) {
+    if (!room || !room.nuker) return false;
+    try {
+        if (require('module.energyGovernor').roomInEnergyRecovery(room)) return false;
+    } catch (e) { /* governor optional */
+    }
+    if (usableEnergyState(room) < 1) return false;
+    if (nukerEnergyAboveTarget(room) <= 0) return false;
+    return nukerFillRateRemaining(room) > 0;
+}
+
+/**
+ * A hauler-sized chunk is enough. Requiring stock >= remaining need + 10k
+ * blocked every packed room whose nuker was more than a few thousand short.
  */
 function roomCanAffordNukerEnergy(room, need) {
     if (!room || !(need > 0)) return false;
     if (!roomCanFillNuker(room)) return false;
-    return roomStockEnergy(room) >= need + NUKER_ENERGY_FLOOR;
+    return nukerEnergySpare(room) > 0;
 }
 
 /** Liquid energy that must stay in the warehouse while hauling to a nuker. */
 function nukerEnergyKeep(room) {
+    // Fill only while the room is above its full raw operating target.
+    // The 50% grade-1 floor let hubs dump storage down to the recovery
+    // band in minutes. Fall back to the recovery-exit floor if the
+    // profile target is missing.
+    let keep = NUKER_ENERGY_FLOOR;
+    try {
+        const gov = require('module.energyGovernor');
+        if (gov.RECOVERY_EXIT_ENERGY > 0) keep = gov.RECOVERY_EXIT_ENERGY;
+        else if (gov.RESERVE_FLOOR > 0) keep = Math.max(keep, gov.RESERVE_FLOOR);
+    } catch (e) {
+        keep = 50000;
+    }
     try {
         const target = require('module.colonyProfile').rawEnergyTarget(room);
-        if (target > 0) return target;
+        if (target > 0) keep = Math.max(keep, target);
     } catch (e) { /* profile unavailable */
     }
-    return NUKER_ENERGY_FLOOR;
+    return keep;
+}
+
+/** Energy above the full raw operating target, ignoring the rate cap. */
+function nukerEnergyAboveTarget(room) {
+    if (!room) return 0;
+    return Math.max(0, rawEnergyNow(room) - nukerEnergyKeep(room));
 }
 
 /**
- * Energy above the operating buffer. Warehouse pulls use this so a packed
- * room drips income into the nuker instead of draining spawn fuel and then
- * unpacking for thousands of ticks.
+ * Energy this room may still send to its nuker right now: the leftover
+ * above the full operating target, capped by the per-window rate limit.
+ * Warehouse pulls use this so a rich room drips instead of emptying
+ * storage into the nuker in a few ticks.
  */
 function nukerEnergySpare(room) {
     if (!room) return 0;
-    let raw;
-    if (room._rawEnergyTick === Game.time && room._rawEnergy != null) raw = room._rawEnergy;
-    else raw = (typeof room.rawEnergy === 'number') ? room.rawEnergy : 0;
-    return Math.max(0, raw - nukerEnergyKeep(room));
+    return Math.min(nukerEnergyAboveTarget(room), nukerFillRateRemaining(room));
 }
 
 function roomWantsNukerEnergy(room) {
@@ -1104,7 +1205,30 @@ function noteNukerEnergyDeposit(dest, resource, amount) {
     if (resource && resource !== RESOURCE_ENERGY) return;
     if (!dest || dest.structureType !== STRUCTURE_NUKER) return;
     if (!(amount > 0)) return;
-    if (global.bumpEnergyExpense) global.bumpEnergyExpense('nuke', dest.room.name, amount);
+    const room = dest.room;
+    const roomName = room && room.name;
+    if (global.bumpEnergyExpense && roomName) global.bumpEnergyExpense('nuke', roomName, amount);
+    if (!roomName) return;
+    const windowId = nukerFillWindowId();
+    sweepNukerFillWindows(windowId);
+    let rec = nukerFillWindows[roomName];
+    if (!rec || rec.window !== windowId) {
+        rec = {window: windowId, amount: 0};
+        nukerFillWindows[roomName] = rec;
+    }
+    const before = rec.amount;
+    rec.amount += amount;
+    if (before <= 0 || rec.amount >= NUKER_FILL_WINDOW_CAP) {
+        if (typeof log !== 'undefined' && log.d) {
+            const raw = rawEnergyNow(room);
+            const keep = nukerEnergyKeep(room);
+            const parts = ['nukerFill', roomName, '+' + amount,
+                'window=' + rec.amount + '/' + NUKER_FILL_WINDOW_CAP,
+                'raw=' + raw, 'keep=' + keep];
+            if (rec.amount >= NUKER_FILL_WINDOW_CAP) parts.push('cap');
+            log.d(parts.join(' '));
+        }
+    }
 }
 
 // Peace keeps a 100-energy gap so one repair shot does not yank every hauler.
@@ -1310,6 +1434,7 @@ module.exports = {
     barrierEnergyState,
     barrierHitsTarget,
     barrierHitsFor,
+    RCL8_BARRIER_FLOOR,
     nukeHitsAt,
     nukeGap,
     nukeDefenseStatus,
@@ -1323,6 +1448,9 @@ module.exports = {
     markPressurePlaced,
     pressureAdjustedHits,
     lowestAdjusted,
+    pickLowestRampart,
+    hungryWallerPriority,
+    HUNGRY_POOR_WALL_CHUNK,
     towerCoverage,
     tileNearExit,
     roomAnchorXY,
@@ -1331,7 +1459,9 @@ module.exports = {
     roomCanBurnSurplus,
     roomCanFillNuker,
     roomCanAffordNukerEnergy,
+    nukerEnergyKeep,
     nukerEnergySpare,
+    nukerFillRateRemaining,
     roomWantsNukerEnergy,
     roomCanProcessPower,
     roomIsPowerSink,

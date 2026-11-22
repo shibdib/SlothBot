@@ -14,6 +14,7 @@ let _haulersScanned = false;
 let _siegeDuoCache = {};
 let _roleDestCache = {};
 let _recoveryCache = {};
+let _starvedCache = {};
 let _ownedExitRoadCache = {};
 
 function ensureTickCaches() {
@@ -25,6 +26,7 @@ function ensureTickCaches() {
     _siegeDuoCache = {};
     _roleDestCache = {};
     _recoveryCache = {};
+    _starvedCache = {};
     _ownedExitRoadCache = {};
 }
 
@@ -270,15 +272,102 @@ function recoveryEconomyTarget(room) {
     return harvest + 2;
 }
 
+// One spawn load per trip. A 3C reboot hauler (150) cannot refill an RCL8 bank.
+const REFILL_CARRY_ENERGY = 300;
+// Extension bank. Bodies shrink to this before they shrink to the 300 reboot.
+const STARVE_BODY_FLOOR = 550;
+// Fee energy left in the terminal when the bank has to spend below the buffer.
+const TERMINAL_FEE_RESERVE = 1000;
+// Storage dust is not a warehouse. Below this, terminal energy is the pile.
+const STORAGE_EMPTY_ENERGY = 1000;
+// Head stayed unaffordable this long, and the bank did not rise: shrink it.
+const SPAWN_STALL_TICKS = 10;
+
+function energyStoreKey() {
+    return typeof RESOURCE_ENERGY !== 'undefined' ? RESOURCE_ENERGY : 'energy';
+}
+
+function structureEnergy(structure) {
+    const store = structure && structure.store;
+    if (!store) return 0;
+    return store[energyStoreKey()] || 0;
+}
+
+function creepCarryEnergy(creep) {
+    if (!creep || creep.spawning) return 0;
+    const body = creep.body;
+    if (!body || !body.length) return 0;
+    const carry = typeof CARRY !== 'undefined' ? CARRY : 'carry';
+    const packet = typeof CARRY_CAPACITY === 'number' ? CARRY_CAPACITY : 50;
+    let n = 0;
+    for (let i = 0; i < body.length; i++) {
+        const part = body[i];
+        if (!part || part.hits === 0 || part.type !== carry) continue;
+        n++;
+    }
+    return n * packet;
+}
+
+/**
+ * Local hauler or shuttle that can put a spawn load into extensions.
+ * A 300-energy 3C body keeps the working set from looking staffed.
+ */
+function roomHasRefillHauler(room) {
+    const creeps = room && room.myCreeps;
+    if (!creeps || !creeps.length) return false;
+    if (typeof Game !== 'undefined' && room._refillTick === Game.time && room._refillHauler != null) {
+        return !!room._refillHauler;
+    }
+    let found = false;
+    for (let i = 0; i < creeps.length; i++) {
+        const creep = creeps[i];
+        if (!creep || creep.spawning || !creep.memory) continue;
+        const role = creep.memory.role;
+        if (role !== 'hauler' && role !== 'shuttle') continue;
+        if (creep.memory.onContainer || creep.memory.inPlace) continue;
+        if (creepCarryEnergy(creep) >= REFILL_CARRY_ENERGY) {
+            found = true;
+            break;
+        }
+    }
+    if (room && typeof Game !== 'undefined') {
+        room._refillTick = Game.time;
+        room._refillHauler = found ? 1 : 0;
+    }
+    return found;
+}
+
+function energyRecoveryLatched(room) {
+    if (!room || typeof Memory === 'undefined' || !Memory || !Memory._energyRecovery) return false;
+    return !!Memory._energyRecovery[room.name];
+}
+
+/** Spawn bank under a quarter of capacity. 834/12900 is short; half a bank is not. */
+function spawnBankShort(room) {
+    if (!room) return false;
+    const cap = room.energyCapacityAvailable || 0;
+    const avail = room.energyAvailable || 0;
+    if (cap < STARVE_BODY_FLOOR) return false;
+    return avail * 4 < cap;
+}
+
+/**
+ * Named recovery with a spawn bank that cannot pay a normal body.
+ * The latch stays on until 50k, which is not the same as a filled bank.
+ */
+function roomRecoveryBankLow(room) {
+    return energyRecoveryLatched(room) && spawnBankShort(room);
+}
+
 /**
  * Harvest + haul needed before cheap 300-energy recovery can end.
- * Storage rooms need a hauler; pre-storage drones haul. Stationary
- * harvesters once the room can spawn them (level 2 / 550).
+ * Storage rooms need a hauler that can refill; a reboot 3C does not.
+ * Pre-storage drones haul. Stationary harvesters once the room can
+ * spawn them (level 2 / 550).
  */
 function roomHasRecoveryWorkingSet(room) {
     if (!room || !room.controller) return false;
-    const hasHaul = creepRoleInRoom(room, 'hauler')
-        || creepRoleInRoom(room, 'shuttle')
+    const hasHaul = roomHasRefillHauler(room)
         || (!roomUsesDedicatedHauler(room) && creepRoleInRoom(room, 'drone'));
     if (!hasHaul) return false;
     const sources = (room.sources && room.sources.length) || 0;
@@ -425,9 +514,71 @@ function computeRoomInSpawnRecovery(room) {
     if (roomNeedsSpawnReboot(room)) return true;
     // Early rooms grow with extension capacity once a drone can fill the spawn.
     if (isColonyEarlyRush(room)) return false;
+    // Latched and the bank is a fraction of capacity. A 3C hauler plus two
+    // miners used to clear the working set and size bodies at 12900.
+    if (roomRecoveryBankLow(room)) return true;
     if (roomHasRecoveryWorkingSet(room)) return false;
+    // A bank that is not short, backed by a stocked storage, is not a collapse.
+    if (!spawnBankShort(room) && structureEnergy(room.storage) >= STORAGE_EMPTY_ENERGY) return false;
     // Healthy rooms missing one harvester stay on full-size replacements.
     return countRecoveryEconomyCreeps(room) < recoveryEconomyTarget(room);
+}
+
+/**
+ * Energy the room can assemble into one body while the bank is short.
+ * At least the extension floor (550) when capacity allows, otherwise the
+ * 300 reboot body, and never more than what is already in the bank when
+ * that is the larger number.
+ */
+function starveSpawnBudget(room) {
+    const cap = (room && room.energyCapacityAvailable) || 0;
+    const avail = (room && room.energyAvailable) || 0;
+    const reboot = Math.min(cap || SPAWN_ENERGY_CAPACITY, typeof SPAWN_ENERGY_CAPACITY === 'number' ? SPAWN_ENERGY_CAPACITY : 300);
+    const floor = Math.min(cap || STARVE_BODY_FLOOR, Math.max(reboot, STARVE_BODY_FLOOR));
+    const onHand = avail > floor ? avail : floor;
+    return Math.min(cap || onHand, onHand);
+}
+
+/**
+ * The bank will not fill on its own: no refill hauler, storage is empty,
+ * or named recovery still has a short spawn bank.
+ */
+function roomSpawnStarved(room) {
+    if (!room || !room.name) return false;
+    ensureTickCaches();
+    if (Object.prototype.hasOwnProperty.call(_starvedCache, room.name)) {
+        return _starvedCache[room.name];
+    }
+    let starved = false;
+    const cap = room.energyCapacityAvailable || 0;
+    const avail = room.energyAvailable || 0;
+    // Half a bank can still pay a normal body. Below that, an empty warehouse
+    // or a hauler that cannot refill will not catch up before the spawn idles.
+    if (cap >= STARVE_BODY_FLOOR && avail + 50 < cap) {
+        if (roomRecoveryBankLow(room)) {
+            starved = true;
+        } else if (avail * 2 < cap
+            && (!roomHasRefillHauler(room) || structureEnergy(room.storage) < STORAGE_EMPTY_ENERGY)) {
+            starved = true;
+        }
+    }
+    _starvedCache[room.name] = starved;
+    return starved;
+}
+
+/**
+ * Terminal energy the hub and lab tech may spend. The 15k buffer stays
+ * while storage can feed the bank. Recovery, an empty storage, or a short
+ * spawn bank keep only the fee reserve.
+ */
+function terminalEnergyFloor(room) {
+    const buffer = typeof TERMINAL_ENERGY_BUFFER === 'number' ? TERMINAL_ENERGY_BUFFER : 15000;
+    const fee = TERMINAL_FEE_RESERVE < buffer ? TERMINAL_FEE_RESERVE : buffer;
+    if (!room) return buffer;
+    if (energyRecoveryLatched(room)) return fee;
+    if (structureEnergy(room.storage) < STORAGE_EMPTY_ENERGY) return fee;
+    if (spawnBankShort(room)) return fee;
+    return buffer;
 }
 
 /**
@@ -752,6 +903,17 @@ module.exports = {
     roomSpawnEnergyStuck,
     roomInSpawnRecovery,
     roomHasRecoveryWorkingSet,
+    roomHasRefillHauler,
+    roomSpawnStarved,
+    roomRecoveryBankLow,
+    starveSpawnBudget,
+    terminalEnergyFloor,
+    spawnBankShort,
+    REFILL_CARRY_ENERGY,
+    STARVE_BODY_FLOOR,
+    TERMINAL_FEE_RESERVE,
+    STORAGE_EMPTY_ENERGY,
+    SPAWN_STALL_TICKS,
     isRecoverySpawnRole,
     recoverySpawnEnergy,
     isColonyEarlyRush,

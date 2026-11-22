@@ -14,6 +14,8 @@ const IDLE_SUSTAIN = 25;
 const MIN_JOB_TICKS = 100;
 /** Plains path, one room. Matches the rest of the spawn lead-time math. */
 const TILES_PER_ROOM = 50;
+/** Farthest room an idle creep may walk to take a job. Beyond this it spawns fresh. */
+const IDLE_REUSE_MAX_ROOMS = 5;
 const REASSIGNED = 'reassigned';
 
 // Best tier first, same order as global.BOOST_USE. Used when that global
@@ -77,7 +79,7 @@ const YIELD_SIZED = {
 // again at claim time if one was listed before its memory changed.
 const DENY = {
     attacker: 1, claimAttacker: 1, defender: 1, longbow: 1, longbowSquad: 1,
-    siegeDuo: 1, SKAttacker: 1, powerAttacker: 1, powerHealer: 1, cleaner: 1,
+    siegeDuo: 1, SKAttacker: 1, invaderKillerSk: 1, powerAttacker: 1, powerHealer: 1, cleaner: 1,
     stationaryHarvester: 1, hubManager: 1, fastFiller: 1, preHauler: 1, reserver: 1, claimer: 1,
     reactorClaimer: 1, powerManager: 1, powerHauler: 1, scout: 1,
     test: 1, testSquad: 1,
@@ -438,6 +440,7 @@ function pickIdleCreep(candidates, request) {
         if (!sustained(creep, now)) continue;
         if (alreadyFills(creep, request)) continue;
         if (!bodyMatches(creep.body, request.body, request.neededBoosts, request.miscBoosts)) continue;
+        if (roomDistance(creep.roomName, jobRoom) > IDLE_REUSE_MAX_ROOMS) continue;
         // Travel uses the creep's boosts. The request body is unboosted parts.
         const travel = travelTicks(creep.roomName, jobRoom, creep.body);
         const need = ticksNeeded(creep.roomName, jobRoom, creep.body);
@@ -640,6 +643,7 @@ module.exports = {
     IDLE_SUSTAIN,
     MIN_JOB_TICKS,
     TILES_PER_ROOM,
+    IDLE_REUSE_MAX_ROOMS,
     REASSIGNED,
     partCounts,
     bodyMatches,

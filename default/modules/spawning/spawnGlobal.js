@@ -28,6 +28,7 @@ const offensiveGate = require('offensiveGate');
 const {getColonyProfile} = require('module.colonyProfile');
 const ExpansionControl = require('module.expansion');
 const lootValue = require('lootValue');
+const {commodityMinerCount} = require('module.depositEconomics');
 
 function modeledDump(roomName, raw) {
     if (!(raw > 0)) return raw || 0;
@@ -641,9 +642,16 @@ function globalCreepQueue() {
                 break;
             }
             case 'commodity':
+                queueCreepIfNeeded({
+                    role: 'commodityMiner', priority,
+                    numberNeeded: commodityMinerCount(nearestOwnedLinear(key)),
+                    destination: key,
+                    misc: {boosts: [WORK]}, closestRoom: true
+                });
+                break;
             case 'mineral':
                 queueCreepIfNeeded({
-                    role: 'commodityMiner', priority, numberNeeded: 3, destination: key,
+                    role: 'commodityMiner', priority, numberNeeded: commodityMinerCount(nearestOwnedLinear(key)), destination: key,
                     misc: {boosts: [WORK]}, closestRoom: true
                 });
                 break;
@@ -800,11 +808,13 @@ function globalCreepQueue() {
                         operation.holdSafe = undefined;
                         operation.t3At = undefined;
                         clearRoomDenialCombatQueue(key);
+                        militaryBudget.noteWave('roomDenial', key, {mode: 'held', reason: 'squadCap'});
                     } else if (useSolo) {
                         operation.holdSafe = undefined;
                         clearOpQueueRole('longbowSquad', key, 'roomDenial');
                         clearOpQueueRole('siegeDuo', key, 'roomDenial');
                         clearOpQueueRole('longbow', key, 'remoteDenial');
+                        militaryBudget.noteWave('roomDenial', key, {mode: 'solo', waitFor: 1});
                         if (siegeWaveReady(key, 'roomDenial', 'ranged', 1)) {
                             queueCreepIfNeeded({
                                 role: 'longbow',
@@ -830,6 +840,7 @@ function globalCreepQueue() {
                             }
                             clearOpQueueRole('siegeDuo', key, 'roomDenial');
                             clearOpQueueRole('longbowSquad', key, 'roomDenial');
+                            militaryBudget.noteWave('roomDenial', key, {mode: close, waitFor: closeWait});
                             if (siegeWaveReady(key, 'roomDenial', close, closeWait)) {
                                 queueSiegeClose(key, priority, closeWait, 'roomDenial', close);
                             }
@@ -842,6 +853,7 @@ function globalCreepQueue() {
                             } catch (e) { /* keep the budget size */
                             }
                             if (gateOn && waitFor < 4) clearOpQueueRole('longbowSquad', key, 'roomDenial');
+                            militaryBudget.noteWave('roomDenial', key, {mode: 'ranged', waitFor: waitFor});
                             if (siegeWaveReady(key, 'roomDenial', 'ranged', waitFor)) {
                                 queueCreepIfNeeded({
                                     role: 'longbowSquad', priority, numberNeeded: waitFor, destination: key,
@@ -977,6 +989,7 @@ function globalCreepQueue() {
                     waveLimit: operation.waveLimit || shPlan.waveLimit,
                 });
                 let shWait = shDecision.waitFor;
+                militaryBudget.noteWave('stronghold', key, {queue: shDecision.queue, waitFor: shWait, reason: shDecision.reason});
                 try {
                     shWait = require('playerIntel').sizedWait(intel && intel.owner, shWait, militaryBudget.blocked());
                 } catch (e) { /* keep the budget size */

@@ -34,6 +34,7 @@ const {
 const {findYieldDirection, markMoveBlocked, isTileWalkable} = require('pathTraffic');
 const {stepInlandOffExit, isSquadCreep, isQuadCreep} = require('pathFormation');
 const {skInShot, skStepOut} = require('pathMatrix');
+const remoteMining = require('remoteMining');
 const {
     roomCanBurnSurplus,
     usableEnergyState,
@@ -51,17 +52,12 @@ const {isOptionalSiegeBoost} = require('bodySiegeBoosts');
 const {hasLiveHubManager, haulerEnergyStructures, stepExtensionFill} = require('spawnHub');
 const {noteIdle, expireIdle, clearIdle, noteRecycling} = require('idleReuse');
 
-const exitTileCache = {};
 
 function factoryUnpackingEnergy(room) {
     const factory = room.factory;
     return factory && (factory.memory.producing === RESOURCE_ENERGY || !factory.memory.producing) && factory.store[RESOURCE_ENERGY] > 0;
 }
 
-function getRoomExits(room) {
-    if (!exitTileCache[room.name]) exitTileCache[room.name] = room.find(FIND_EXIT);
-    return exitTileCache[room.name];
-}
 
 const REMOTE_REPAIRABLE = new Set([STRUCTURE_ROAD, STRUCTURE_CONTAINER, STRUCTURE_WALL, STRUCTURE_RAMPART]);
 const NO_REMOTE_HAULER_PICKUP = new Set(['hauler', 'shuttle', 'remoteHauler', 'upgrader']);
@@ -901,12 +897,6 @@ Creep.prototype.hasActiveBodyparts = function (type) {
     return found;
 };
 
-Creep.prototype.wrongRoom = function () {
-    if (this.pos.roomName !== this.memory.colony) {
-        this.shibMove(new RoomPosition(25, 25, this.memory.colony), {range: 23});
-        return true;
-    }
-};
 
 Creep.prototype.findSource = function (ignoreOthers = false) {
     if (!this.memory.other) this.memory.other = {};
@@ -944,6 +934,18 @@ Creep.prototype.skSafety = function (opts) {
         return true;
     }
 
+    // A lair inside range 4 that spawns in under 13 ticks flees for 14 ticks,
+    // including after the creep has stepped into the next room. Adapted from
+    // tigga civilianSpookedSK.
+    if (this.memory.role !== 'SKAttacker' && this.memory.role !== 'invaderKillerSk') {
+        const spook = remoteMining.civilianSkSpook(this);
+        if (spook) {
+            if (spook.drop) this.drop(RESOURCE_ENERGY);
+            if (!this.fleeHome(true)) this.idleFor(3);
+            return true;
+        }
+    }
+
     const intel = INTEL[this.room.name];
     const isSkRoom = !!(intel?.sk || this.room.keeperLairs.length ||
         (global.isSourceKeeperRoomName && global.isSourceKeeperRoomName(this.room.name)));
@@ -964,9 +966,12 @@ Creep.prototype.skSafety = function (opts) {
         return true;
     }
 
-    // Civilian SK miners suicide on a core. Claimers/haulers transiting the
-    // ring must not — SK rooms and sector centers often have invader cores.
-    if (this.room.invaderCore && !opts.noSuicide) return this.suicide() === OK;
+    // Civilians used to suicide on a core. Walk home instead. Transit roles
+    // pass noSuicide so a core on the ring does not turn them around.
+    if (this.room.invaderCore && !opts.noSuicide && remoteMining.skCoreCivilianAction() === 'flee') {
+        this.fleeHome(true);
+        return true;
+    }
     return false;
 };
 
@@ -998,22 +1003,11 @@ Creep.prototype.skImminentLair = function (pos, range) {
     const lairs = room.keeperLairs;
     for (let i = 0; i < lairs.length; i++) {
         const s = lairs[i];
-        if (s.ticksToSpawn && s.ticksToSpawn <= 5 && s.pos.inRangeTo(pos, range)) return s;
+        if (s.ticksToSpawn && s.ticksToSpawn < 13 && s.pos.inRangeTo(pos, range)) return s;
     }
     return undefined;
 };
 
-Creep.prototype.opportunisticRepair = function () {
-    if (!this.hasActiveBodyparts(WORK) || !this.store[RESOURCE_ENERGY]) return false;
-    try {
-        const structure = this.pos.checkForAllStructure(true);
-        if (structure && structure.hits < structure.hitsMax) {
-            this.say("Repairman!", true);
-            this.repair(structure);
-        }
-    } catch (e) {
-    }
-};
 
 let hungryFillTick = -1;
 const hungryFillCache = {};
@@ -1215,10 +1209,26 @@ function energyPickupIndex(room) {
     return room._energyPickup;
 }
 
+// Same rule as the includeLinks pick: never the controller link (upgrader feed), never a trickle.
+function linkWorthPickup(creep, room, link) {
+    const ctrlId = room && room.memory && room.memory.controllerLink;
+    // Mobile upgraders may still draw from their own link.
+    if (ctrlId && link.id === ctrlId && !(creep.memory && creep.memory.role === 'upgrader')) return false;
+    const linkCap = (typeof LINK_CAPACITY === 'number' && LINK_CAPACITY) || 800;
+    const free = creep.store.getFreeCapacity();
+    return (link.store[RESOURCE_ENERGY] || 0) >= Math.min(free, linkCap) * 0.5;
+}
+
 Creep.prototype.locateEnergy = function (room = this.room) {
     if (this.memory.energyDestination) {
         const dest = Game.getObjectById(this.memory.energyDestination);
-        if (dest && (dest.amount || (dest.store && dest.store.getUsedCapacity(RESOURCE_ENERGY) > 0))) {
+        // The hub link is claimed explicitly by the hauler path, so it is exempt here.
+        if (dest && dest.structureType === STRUCTURE_LINK
+            && !(room.memory && dest.id === room.memory.hubLink)
+            && !linkWorthPickup(this, room, dest)) {
+            delete this.memory.energyDestination;
+            clearShibMove(this);
+        } else if (dest && (dest.amount || (dest.store && dest.store.getUsedCapacity(RESOURCE_ENERGY) > 0))) {
             if (this.memory.role === 'hauler' && isRoomStockpile(room, dest) && !haulerNeedsStockpileEnergy(room)) {
                 delete this.memory.energyDestination;
                 clearShibMove(this);
@@ -1351,9 +1361,16 @@ Creep.prototype.locateEnergy = function (room = this.room) {
     if (idx.includeLinks && role !== 'shuttle') {
         const skipHub = role === 'hauler' && idx.hubManaged;
         const hubId = room.memory && room.memory.hubLink;
+        // The controller link feeds the upgrader; it is a sink, never a pickup.
+        const ctrlLinkId = idx.controllerLink && idx.controllerLink.id;
+        const linkCap = (typeof LINK_CAPACITY === 'number' && LINK_CAPACITY) || 800;
         for (let i = 0; i < idx.links.length; i++) {
             const s = idx.links[i];
             if (skipHub && s.id === hubId) continue;
+            if (ctrlLinkId && s.id === ctrlLinkId && role !== 'upgrader') continue;
+            // Skip trickle links that cannot fill a meaningful share of this creep;
+            // a far link with a few dozen energy wastes the trip. Same claimed-share rule as containers.
+            if ((s.store[RESOURCE_ENERGY] || 0) < (claimed(s.id) + 1) * Math.min(freeCapacity, linkCap) * 0.5) continue;
             potentialEnergy.push(s);
         }
     }
@@ -1988,10 +2005,36 @@ function forceOffExit(creep) {
     else creep.move(TOP);
 }
 
+// Memory.borderCountDown survives idle ticks (borderCheck does not run)
+// and a failed step-off. A leftover >= 5 yanks every tick and the role
+// never gets to cross. Count only an unbroken stay on the exit.
+const BORDER_HOLD = Object.create(null);
+
+function liveBorderHold(creep) {
+    const name = creep && creep.name;
+    if (!name) return 1;
+    const row = BORDER_HOLD[name];
+    if (row && row.tick === Game.time - 1) {
+        row.tick = Game.time;
+        row.n += 1;
+        return row.n;
+    }
+    BORDER_HOLD[name] = {tick: Game.time, n: 1};
+    return 1;
+}
+
+function clearBorderHold(creep) {
+    if (creep && creep.name) delete BORDER_HOLD[creep.name];
+}
+
 Creep.prototype.borderCheck = function () {
+    if (this.memory.moveBlocked != null && this.memory.moveBlocked !== Game.time) {
+        delete this.memory.moveBlocked;
+    }
     const {x, y} = this.pos;
     if (x !== 0 && y !== 0 && x !== 49 && y !== 49) {
         this.memory.borderCountDown = undefined;
+        clearBorderHold(this);
         return false;
     }
     this.attackInRange();
@@ -2045,10 +2088,13 @@ Creep.prototype.borderCheck = function () {
         }
     }
 
-    if (this.memory.borderCountDown) this.memory.borderCountDown++; else this.memory.borderCountDown = 1;
-    if (this.memory.borderCountDown < 5 && getShibMove(this)) return false;
+    // Drop a saved countdown. The heap count above is the one that matters.
+    this.memory.borderCountDown = undefined;
+    const hold = liveBorderHold(this);
+    if (hold < 5 && getShibMove(this)) return false;
 
     clearShibMove(this);
+    clearBorderHold(this);
     this.memory.moveBlocked = Game.time;
     forceOffExit(this);
     return true;

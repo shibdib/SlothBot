@@ -8,16 +8,18 @@ const spawnState = require('spawnState');
 const {
     getFlowContext,
     spawnEnergyState,
+    RCL8_BARRIER_FLOOR,
     usableEnergyState,
     barrierEnergyState,
     barrierHitsTarget,
     nukeDefenseStatus,
     wallerNukePlan,
-    spawnEnergyHungry
+    spawnEnergyHungry,
+    hungryWallerPriority
 } = require('spawnFlow');
 const {getCreepCount} = require('spawnCounts');
 const {queueCreepIfNeeded, clearRoomRoleQueue} = require('spawnQueue');
-const {planShuttleForSource, planUpgraderNeed, planEarlyDroneNeed, DUMP_BACKLOG_SPAWN} = require('bodyEconomic');
+const {planShuttleForSource, planUpgraderNeed, planEarlyDroneNeed, DUMP_BACKLOG_SPAWN, applyLowIncomeWallerCap} = require('bodyEconomic');
 const {
     roomHasCriticalBuildSites,
     roomNeedsSpawnReboot,
@@ -32,6 +34,7 @@ const {isHubManagerSlotReady, recycleHubSlotIntruder, roomHaulerBurstCount} = re
 const {relocateHubObserver} = require('planCore');
 const {warehouseAmount} = require('termKeep');
 const {readThreat, threatHolds} = require('module.threatDecay');
+const homeDefense = require('module.homeDefense');
 
 const SECOND_WALLER_WORK = 30;
 
@@ -66,7 +69,6 @@ function queueFastFillers(room, spawnReboot, recovery) {
         });
     }
 }
-const DEFENDER_MAX = 6;
 const PLAYER_HOSTILE_PARTS = [ATTACK, RANGED_ATTACK, WORK, CLAIM];
 // Same lead as defense.js safeModeManager. Enough ticks to form a real wave.
 const SAFEMODE_DEFENDER_LEAD = 750;
@@ -79,6 +81,20 @@ function liveLink(id) {
     if (!id) return null;
     const obj = Game.getObjectById(id);
     return (obj && obj.structureType === STRUCTURE_LINK) ? obj : null;
+}
+
+// True when a live reboot-sized harvester (under 5 WORK) is on this source.
+function liveRebootHarvester(room, sourceId) {
+    const creeps = room.myCreeps || [];
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        const m = c && c.memory;
+        if (!m || m.role !== 'stationaryHarvester' || c.spawning || m.recycling) continue;
+        const sid = (m.other && m.other.source) || m.assignment;
+        if (sid !== sourceId || !(m.other && m.other.reboot)) continue;
+        if (c.getActiveBodyparts(WORK) < 5) return true;
+    }
+    return false;
 }
 
 function queueRoleOrClear(spawnInfo) {
@@ -117,19 +133,15 @@ function intelIsOtherPlayerHold(intel) {
     return false;
 }
 
-function intelOwnRoomThreat(intel) {
-    if (!intel || intelIsOtherPlayerHold(intel)) return false;
-    // Holds through the tail, so a level-2 contact does not clear the queue
-    // on the first tick the line drops under 2.
-    return threatHolds(intel, Game.time, 2);
-}
+// Matches defense.js earlyWarning's floor. Invaders are threat 2 and belong
+// to that room's towers, or to border patrol when the room is a remote.
+// 25 ticks, not the 200-tick tower line: a player who already left must
+// not keep a defender in this queue.
+const NEIGHBOR_SPAWN_TAIL = 25;
 
-// Matches defense.js earlyWarning. Invaders in an adjacent remote are threat 2
-// and belong to border patrol, not a home-room defender.
 function intelIncomingNeighborThreat(intel) {
     if (!intel || intelIsOtherPlayerHold(intel)) return false;
-    if (threatHolds(intel, Game.time, 3)) return true;
-    return intel.owner === MY_USERNAME && threatHolds(intel, Game.time, 2);
+    return threatHolds(intel, Game.time, 3, NEIGHBOR_SPAWN_TAIL);
 }
 
 function adjacentIncomingThreat(room) {
@@ -141,16 +153,25 @@ function adjacentIncomingThreat(room) {
     return false;
 }
 
-function liveDefenseThreat(room) {
-    if ((room.memory.defenseCooldown || 0) > Game.time) return true;
-    if (room.memory.dangerousAttack) return true;
-    if (countArmedHostiles(room) > 0) return true;
-    return intelOwnRoomThreat(INTEL[room.name]);
+function neighborDefenseThreat(room) {
+    return adjacentIncomingThreat(room);
 }
 
-function neighborDefenseThreat(room) {
-    if (room.memory.earlyWarning) return true;
-    return adjacentIncomingThreat(room);
+function homeHostileRows(room) {
+    const list = room.hostileCreeps || [];
+    const out = [];
+    for (let i = 0; i < list.length; i++) {
+        const creep = list[i];
+        if (!creep) continue;
+        out.push({
+            id: creep.id,
+            x: creep.pos && creep.pos.x,
+            y: creep.pos && creep.pos.y,
+            parts: creep.body,
+            owner: creep.owner && creep.owner.username,
+        });
+    }
+    return out;
 }
 
 function comfortableOwnSafeMode(room) {
@@ -159,15 +180,12 @@ function comfortableOwnSafeMode(room) {
 }
 
 function defenderCountFor(room) {
+    // Only the long safe-mode window calls this. One body while hostiles
+    // are still inside, then none. The live count is homeSpawnPlan.
     if (comfortableOwnSafeMode(room)) {
         return (room.hostileCreeps || []).length > 0 ? 1 : 0;
     }
-    const armed = countArmedHostiles(room);
-    if (armed) return Math.min(DEFENDER_MAX, Math.max(2, armed));
-    const shown = readThreat(INTEL[room.name], Game.time);
-    if (shown >= 4) return 4;
-    if (shown >= 3) return 3;
-    return 2;
+    return 0;
 }
 
 function queueRoomDefenders(room) {
@@ -183,9 +201,24 @@ function queueRoomDefenders(room) {
         });
         return;
     }
-    const live = liveDefenseThreat(room);
-    const neighbor = !live && neighborDefenseThreat(room);
-    if (!live && !neighbor) {
+    const hostiles = homeHostileRows(room);
+    let towerPower = 0;
+    if (hostiles.length && room.towers && room.towers.length) {
+        try {
+            towerPower = require('module.towerController').towerVolleyPower(room.towers, room.hostileCreeps) || 0;
+        } catch (e) {
+            towerPower = 0;
+        }
+    }
+    const plan = homeDefense.homeSpawnPlan({
+        hostiles,
+        towerPower,
+        // Safe-mode tail only. The 200-tick threat line is for towers and
+        // wallers. A dead invader must not keep a defender queued.
+        hold: (room.memory.defenseCooldown || 0) > Game.time,
+    });
+    const neighbor = !(plan.count > 0) && neighborDefenseThreat(room);
+    if (!(plan.count > 0) && !neighbor) {
         clearRoomRoleQueue(room.name, 'defender');
         return;
     }
@@ -197,20 +230,22 @@ function queueRoomDefenders(room) {
     }
     // Neighbor staging is not a siege. Two boosted bodies parked harvest,
     // haul, and the first drone. Border patrol already covers assigned remotes.
-    if (neighbor && (usableEnergyState(room) < 1 || !roomHasStableWorkingSet(room))) {
+    if (!(plan.count > 0) && neighbor && (usableEnergyState(room) < 1 || !roomHasStableWorkingSet(room))) {
         clearRoomRoleQueue(room.name, 'defender');
         return;
     }
-    const liveAttack = countArmedHostiles(room) > 0 || room.memory.dangerousAttack;
+    const inRoom = plan.reason === 'player' || plan.reason === 'invader';
     // Boosts change the queue key; drop the other variant first.
     // Cooldown/intel after the fight is one unboosted body, not a boosted wave.
+    // The body itself is unboosted too. Waiting in a lab misses the contact.
+    // The neighbor rambo is the boosted one.
     clearRoomRoleQueue(room.name, 'defender');
     queueCreepIfNeeded({
         room, role: 'defender',
-        priority: liveAttack ? PRIORITIES.hauler
-            : (live ? PRIORITIES.defender : PRIORITIES.borderPatrol),
-        numberNeeded: liveAttack ? defenderCountFor(room) : 1,
-        misc: liveAttack ? {boosts: [ATTACK, RANGED_ATTACK]} : {}
+        priority: inRoom ? PRIORITIES.hauler
+            : (plan.reason === 'hold' ? PRIORITIES.defender : PRIORITIES.borderPatrol),
+        numberNeeded: plan.count > 0 ? plan.count : 1,
+        misc: {}
     });
 }
 
@@ -240,7 +275,21 @@ function countRampartsByHits(room, dyingHits, unsafeHits, thinHits) {
     return {dying, unsafe, thin};
 }
 
+function minRampartHits(room) {
+    const ram = room.ramparts || [];
+    let min = Infinity;
+    for (let i = 0; i < ram.length; i++) {
+        const h = ram[i].hits;
+        if (h < min) min = h;
+    }
+    return min;
+}
+
 function resolveWallerNeed(room, barrierSites, spareIncome) {
+    // RCL8 below the barrier floor keeps a waller; a hole well under it gets two.
+    const minHits = minRampartHits(room);
+    const rcl8Hungry = !!(room.controller && room.controller.level >= 8 && minHits < RCL8_BARRIER_FLOOR);
+    const hungryCount = rcl8Hungry ? (minHits < RCL8_BARRIER_FLOOR / 2 ? 2 : 1) : 0;
     let allowsSeal = false;
     try {
         allowsSeal = require('planGeomRamparts').roomAllowsBunkerPerimeter(room);
@@ -250,8 +299,14 @@ function resolveWallerNeed(room, barrierSites, spareIncome) {
     const nuke = nukeDefenseStatus(room);
     const nukePlan = wallerNukePlan(nuke.short, nuke.eta, barrierEnergyState(room));
     if (!allowsSeal) {
-        if (!nukePlan) return {wallerCount: 0, urgentWalls: false, pumping: false, nukeBand: null};
-        return {wallerCount: nukePlan.count, urgentWalls: true, pumping: false, nukeBand: nukePlan.band};
+        if (!nukePlan && !rcl8Hungry) return {wallerCount: 0, urgentWalls: false, pumping: false, nukeBand: null, hungry: false};
+        return {
+            wallerCount: Math.max(nukePlan ? nukePlan.count : 0, hungryCount),
+            urgentWalls: true,
+            pumping: false,
+            nukeBand: nukePlan ? nukePlan.band : null,
+            hungry: rcl8Hungry,
+        };
     }
     let missingSeal = false;
     try {
@@ -278,15 +333,19 @@ function resolveWallerNeed(room, barrierSites, spareIncome) {
     }
     if (spendState >= 2 && thin >= SECOND_WALLER_WORK) wallerCount = Math.max(wallerCount, 2);
     if (spendState >= 3 && thin > 0) wallerCount = Math.max(wallerCount, 2);
-    if (rcl < 8 && spendState < 2 && spareIncome < 10 && !nukePlan) {
-        wallerCount = Math.min(wallerCount, 1);
-    }
+    if (rcl8Hungry) wallerCount = Math.max(wallerCount, hungryCount);
+    // RCL8 used to keep a full-size pack even at spare < 10. When the seal is
+    // already at the operating target, cap to one waller and let the body drip.
+    const atTarget = dying === 0 && unsafe === 0 && thin === 0;
+    wallerCount = applyLowIncomeWallerCap(wallerCount, spendState, spareIncome, nukePlan, atTarget);
     if (nukePlan) wallerCount = Math.max(wallerCount, nukePlan.count);
+    if (rcl8Hungry) wallerCount = Math.max(wallerCount, 1);
     return {
         wallerCount,
         urgentWalls: bootstrap || sealUnsafe || !!nukePlan,
         pumping: thin > 0 && spendState >= 2,
         nukeBand: nukePlan ? nukePlan.band : null,
+        hungry: rcl8Hungry,
     };
 }
 
@@ -481,7 +540,7 @@ function essentialCreepQueue(room) {
     // -- Wallers --
     if (!recovery) {
         const tWall = Game.cpu.getUsed();
-        const {wallerCount, urgentWalls, pumping, nukeBand} = resolveWallerNeed(room, barrierSites, spareIncome);
+        const {wallerCount, urgentWalls, pumping, nukeBand, hungry} = resolveWallerNeed(room, barrierSites, spareIncome);
         mark('wall', tWall);
         // A decaying threat keeps the waller ahead of remote builders until the
         // line reaches 0. Nuke bands still outrank that, and the count does not change.
@@ -490,6 +549,7 @@ function essentialCreepQueue(room) {
             : (pumping ? PRIORITIES.upgrader : PRIORITIES.remoteBuilder);
         if (nukeBand === 'soon') wallerPriority = PRIORITIES.hauler;
         else if (nukeBand === 'mid') wallerPriority = PRIORITIES.defender;
+        wallerPriority = hungryWallerPriority(wallerPriority, hungry, getCreepCount(room, 'waller'));
         queueRoleOrClear({
             room, role: 'waller',
             priority: wallerPriority,
@@ -508,10 +568,13 @@ function essentialCreepQueue(room) {
         const anyHarvester = getCreepCount(room, 'stationaryHarvester');
         for (let i = 0; i < sources.length; i++) {
             const sourceId = sources[i].id;
+            // Reboot bodies are sized from energyAvailable: queue one full body
+            // beside it and yieldPadToReplacement retires the small one.
+            const replaceReboot = !spawnReboot && !recovery && liveRebootHarvester(room, sourceId);
             queueCreepIfNeeded({
                 room, role: 'stationaryHarvester',
                 priority: PRIORITIES.stationaryHarvester,
-                numberNeeded: 1,
+                numberNeeded: replaceReboot ? 2 : 1,
                 assignment: sourceId,
                 other: {source: sourceId},
                 rebootCondition: spawnReboot || recovery || !anyHarvester,
@@ -701,4 +764,4 @@ function essentialCreepQueue(room) {
     }
 }
 
-module.exports = {essentialCreepQueue, queueRoomDefenders};
+module.exports = {essentialCreepQueue, queueRoomDefenders, neighborDefenseThreat};

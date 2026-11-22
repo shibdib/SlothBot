@@ -106,11 +106,12 @@ function updateCreepCountCache() {
         // Recycling is walking home. Counting it as the live slot delayed
         // SKAttacker restaff until the old body reached a spawn.
         // Idle military is parked for the next spawn. Counting it filled the slot.
-        if (creep.memory.recycling || creep.memory.idleMil) continue;
+        const mem = creep.memory;
+        if (mem.recycling || mem.idleMil) continue;
         processCreepForCache(counts, creep, keyCache, gen);
         indexRemoteCreep(remoteScan, creep);
-        if (creep.memory.role === 'remoteHarvester') {
-            const sourceId = creep.memory.other && creep.memory.other.source;
+        if (mem.role === 'remoteHarvester') {
+            const sourceId = mem.other && mem.other.source;
             if (sourceId) harvesterBySource[sourceId] = creep;
         }
     }
@@ -145,21 +146,22 @@ function ensureRemoteScanBucket(scan, colony) {
 }
 
 function indexRemoteCreep(scan, creep) {
-    const colony = creep.memory.colony;
+    const mem = creep.memory;
+    const colony = mem.colony;
     if (!colony) return;
-    const role = creep.memory.role;
+    const role = mem.role;
     if (role === 'remoteHarvester') {
         const bucket = ensureRemoteScanBucket(scan, colony);
-        const source = creep.memory.other && creep.memory.other.source;
+        const source = mem.other && mem.other.source;
         if (source) {
             bucket.occupiedSources.add(source);
             bucket.harvesters.push(creep);
         }
-        if (creep.memory.destination) bucket.liveRemoteRooms.add(creep.memory.destination);
-    } else if (role === 'reserver' && creep.memory.destination) {
-        ensureRemoteScanBucket(scan, colony).liveRemoteRooms.add(creep.memory.destination);
+        if (mem.destination) bucket.liveRemoteRooms.add(mem.destination);
+    } else if (role === 'reserver' && mem.destination) {
+        ensureRemoteScanBucket(scan, colony).liveRemoteRooms.add(mem.destination);
     } else if (role === 'remoteHauler') {
-        const other = creep.memory.other;
+        const other = mem.other;
         const sid = other && other.source;
         if (!sid) return;
         const bucket = ensureRemoteScanBucket(scan, colony);
@@ -176,10 +178,6 @@ function getColonyRemoteCreepScan() {
 
 function primeCreepCounts() {
     updateCreepCountCache();
-}
-
-function countKeySig(role, room, colony, destination, operation, assignment, waveSize, loadout) {
-    return role + '|' + room + '|' + colony + '|' + destination + '|' + operation + '|' + assignment + '|' + waveSize + '|' + (loadout || '');
 }
 
 function buildCountKeys(role, room, colony, destination, operation, assignment, waveSize, loadout) {
@@ -214,35 +212,43 @@ function buildCountKeys(role, room, colony, destination, operation, assignment, 
 }
 
 function processCreepForCache(counts, creep, keyCache, gen) {
-    const waitFor = creep.memory.misc && creep.memory.misc.waitFor;
-    if ((waitFor > 1 || (creep.memory.misc && creep.memory.misc.sealed) || creep.memory.initialFormUp)
+    // One memory read and one room read per creep. The old path built an
+    // 8-field string per creep per tick just to check the key cache (hot
+    // tag `cnt`, ~5.7 CPU/tick at ~470 creeps); fields are compared instead.
+    const mem = creep.memory;
+    const misc = mem.misc;
+    const waitFor = misc && misc.waitFor;
+    if ((waitFor > 1 || (misc && misc.sealed) || mem.initialFormUp)
         && !waitForSquadCountsTowardCap(creep)) {
         return;
     }
-    const role = creep.memory.oldRole || creep.memory.role || '';
-    const destination = creep.memory.destination || creep.room.name;
-    const room = creep.room.name || creep.memory.colony;
-    const colony = creep.memory.colony || creep.room.name;
-    const operation = creep.memory.operation || '';
-    const assignment = creep.memory.assignment
-        || (creep.memory.other && creep.memory.other.source)
+    const roomName = creep.room.name;
+    const role = mem.oldRole || mem.role || '';
+    const destination = mem.destination || roomName;
+    const room = roomName || mem.colony;
+    const colony = mem.colony || roomName;
+    const operation = mem.operation || '';
+    const assignment = mem.assignment
+        || (mem.other && mem.other.source)
         || '';
-    const waveSize = creepWaveSize(creep);
-    const loadout = creep.memory.misc && creep.memory.misc.loadout;
-    const sig = countKeySig(role, room, colony, destination, operation, assignment, waveSize, loadout);
+    const waveSize = misc ? (misc.committedSize || misc.waitFor || 0) : 0;
+    const loadout = (misc && misc.loadout) || '';
     let cached = keyCache[creep.name];
-    if (!cached || cached.sig !== sig) {
+    if (!cached || cached.role !== role || cached.room !== room || cached.colony !== colony
+        || cached.destination !== destination || cached.operation !== operation
+        || cached.assignment !== assignment || cached.waveSize !== waveSize || cached.loadout !== loadout) {
         cached = keyCache[creep.name] = {
-            sig,
+            role, room, colony, destination, operation, assignment, waveSize, loadout,
             keys: buildCountKeys(role, room, colony, destination, operation, assignment, waveSize, loadout)
         };
     }
     cached.gen = gen;
 
-    const ttl = creep.spawning ? Infinity : (creep.ticksToLive || Infinity);
+    const spawning = creep.spawning;
+    const ttl = spawning ? Infinity : (creep.ticksToLive || Infinity);
     const bodyLen = creep.body.length;
-    const dest = creep.memory.destination;
-    const atDest = !!(dest && !creep.spawning && creep.room.name === dest);
+    const dest = mem.destination;
+    const atDest = !!(dest && !spawning && roomName === dest);
     const keys = cached.keys;
     for (let i = 0; i < keys.length; i++) {
         incrementCreepCount(counts, keys[i], ttl, bodyLen, atDest);
@@ -263,12 +269,6 @@ function incrementCreepCount(counts, key, ttl, bodyLen, atDest) {
         entry.minTTLAtDest = ttl;
         entry.bodyLenAtDest = bodyLen;
     }
-}
-
-function creepWaveSize(creep) {
-    const misc = creep.memory.misc || {};
-    if (misc.committedSize) return misc.committedSize;
-    return misc.waitFor || 0;
 }
 
 function countLookupKey(role, room, destination, operation, colony, assignment, waitFor, loadout) {
@@ -297,7 +297,6 @@ function getCreepCount(room = undefined, role, destination = undefined, operatio
 }
 
 const REPLACEMENT_BUFFER = 80;
-const SK_ATTACKER_OVERLAP = 100;
 const RESERVER_OVERLAP = 80;
 const TICKS_PER_ROOM = 50;
 
@@ -328,14 +327,28 @@ function replacementLeadTime(role, bodyLen, origin, destination) {
     // Same-room 0-MOVE: spawn + tow to the pad while the incumbent still
     // harvests. 50 ticks missed the truck when it was across the bunker.
     if (role === 'stationaryHarvester') return spawnTime + 120;
+    // Keeper guard and its ranged follower. Lead is spawn time plus the
+    // walk, plus a small margin. A sample longer than that walk is ignored.
+    if (role === 'SKAttacker' || role === 'invaderKillerSk') {
+        const hopTravel = (replacementHops(origin, destination) + 1) * TICKS_PER_ROOM;
+        try {
+            const mining = require('remoteMining');
+            return mining.skGuardReplaceLead(
+                bodyLen || mining.SK_GUARD_BODY_PARTS,
+                mining.skMeasuredTravel(destination),
+                hopTravel
+            );
+        } catch (e) {
+            return spawnTime + hopTravel + 40;
+        }
+    }
     // +1 hop: walk from spawn to the colony exit (linear distance ignores that).
     const travel = (replacementHops(origin, destination) + 1) * TICKS_PER_ROOM;
-    const overlap = role === 'SKAttacker' ? SK_ATTACKER_OVERLAP : 0;
     let pull = 0;
     if (destination && (role === 'longbow' || role === 'longbowSquad' || role === 'siegeDuo' || role === 'attacker')) {
         pull = militaryLaunchPull(destination);
     }
-    return spawnTime + travel + REPLACEMENT_BUFFER + overlap + pull;
+    return spawnTime + travel + REPLACEMENT_BUFFER + pull;
 }
 
 function creepExpiringSoon(room = undefined, role, destination = undefined, operation = undefined, colony = undefined, assignment = undefined, waitFor = undefined, loadout = undefined) {
@@ -345,6 +358,14 @@ function creepExpiringSoon(room = undefined, role, destination = undefined, oper
 
     const data = CREEP_COUNT_CACHE.counts[key];
     if (!data || data.count <= 0 || data.minTTL === Infinity) return false;
+
+    // A spawning body has no TTL, so minTTL stays on the camped guard.
+    // A queued body is not in the count yet. Either one is the replacement.
+    if ((role === 'SKAttacker' || role === 'invaderKillerSk') && destination) {
+        try {
+            if (require('remoteMining').skReplacementInFlight(role, destination)) return false;
+        } catch (e) { /* keep the TTL check */ }
+    }
 
     let ttl = data.minTTL;
     let bodyLen = data.bodyLen;
@@ -378,6 +399,40 @@ function haulerCarryCapacity(creep) {
     return creep.getActiveBodyparts(CARRY) * CARRY_CAPACITY;
 }
 
+/**
+ * spawnCreep OK is not in Game.creeps until next tick. Count it now so the
+ * same-tick queue builders do not re-queue the slot it just filled.
+ */
+function notePendingSpawn(name, memory, body, roomName) {
+    try {
+        updateCreepCountCache();
+        const fake = {
+            name: name,
+            id: undefined,
+            my: true,
+            spawning: true,
+            memory: memory,
+            body: body || [],
+            room: {name: roomName},
+            ticksToLive: undefined,
+        };
+        // Recycling and idle military are excluded from counts, as in updateCreepCountCache.
+        if (!memory.recycling && !memory.idleMil) {
+            processCreepForCache(CREEP_COUNT_CACHE.counts, fake,
+                CREEP_COUNT_CACHE.keysByName || (CREEP_COUNT_CACHE.keysByName = {}),
+                CREEP_COUNT_CACHE.keyGen || 0);
+        }
+        indexRemoteCreep(CREEP_COUNT_CACHE.remoteScan || (CREEP_COUNT_CACHE.remoteScan = {}), fake);
+        // Keep the live harvester if one already owns the source.
+        if (memory.role === 'remoteHarvester' && memory.other && memory.other.source) {
+            const bySource = CREEP_COUNT_CACHE.harvesterBySource;
+            if (!bySource[memory.other.source]) bySource[memory.other.source] = fake;
+        }
+    } catch (e) {
+        if (typeof log !== 'undefined' && log.e) log.e(`notePendingSpawn ${name}: ${e && e.message || e}`);
+    }
+}
+
 function invalidateCreepCountCache() {
     CREEP_COUNT_CACHE.tick = 0;
     SQUAD_STAT_CACHE.tick = 0;
@@ -392,4 +447,7 @@ module.exports = {
     getBodyAbilityPower,
     haulerCarryCapacity,
     invalidateCreepCountCache,
+    notePendingSpawn,
+    // Harness only: the raw count cache.
+    _cacheForTest: () => CREEP_COUNT_CACHE,
 };

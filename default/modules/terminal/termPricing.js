@@ -12,7 +12,6 @@ const {
     isCompressedBar,
     maxBarBuyPrice
 } = require('termMarket');
-const FactoryControl = require('module.factoryController');
 const {getCreditFloor, getSpendingAccount, canAffordCredits, recordCreditSpend} = require('termBudget');
 const {warehouseAmount} = require('termKeep');
 const {ordersFor} = require('termCache');
@@ -349,13 +348,19 @@ Object.assign(TerminalControl.prototype, {
             if (order.resourceType === RESOURCE_ENERGY) {
                 if (order.type === ORDER_BUY) {
                     const orderRoom = Game.rooms[order.roomName];
-                    // Cancel only if the room placing the order itself no longer needs energy
-                    if (!orderRoom || orderRoom.energyState >= 1) {
-                        this.cancelOrder(order, 'Energy surplus detected');
-                        continue;
+                    // energyState >= 1 used to cancel a buy the room still
+                    // wanted (batteries hold that grade while raw is short).
+                    // The next market tick created a new order and paid the
+                    // 5% fee again. Cancel only when the buy itself is unwanted.
+                    let keep = false;
+                    try {
+                        const terminal = orderRoom && (orderRoom.terminal || {room: orderRoom});
+                        keep = !!(terminal && require('termBuy').roomWantsMarketEnergy(terminal));
+                    } catch (e) {
+                        keep = false;
                     }
-                    if (warehouseAmount(orderRoom, RESOURCE_BATTERY) >= FactoryControl.batteryBatchCost()) {
-                        this.cancelOrder(order, 'Unpack batteries before buying energy');
+                    if (!keep) {
+                        this.cancelOrder(order, 'Energy buy no longer wanted');
                         continue;
                     }
                 } else if (order.type === ORDER_SELL) {

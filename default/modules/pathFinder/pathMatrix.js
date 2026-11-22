@@ -326,15 +326,6 @@ function getBaseMatrix(roomName, creep, options) {
             matrix.set(room.thorium.pos.x, room.thorium.pos.y, 256);
         }
 
-        for (const sCreep of room.myCreeps) {
-            const immobile = sCreep.memory?.other?.stationary
-                || (sCreep.memory?.grouped && !isHomeRoomYieldingSquad(sCreep))
-                || (typeof sCreep.hasActiveBodyparts === 'function' ? !sCreep.hasActiveBodyparts(MOVE) : false);
-            if (immobile) {
-                matrix.set(sCreep.pos.x, sCreep.pos.y, 200);
-            }
-        }
-
         // Engine lookFor is authoritative for constructed walls/containers/etc.
         applyLookObstaclesToMatrix(matrix, room);
     }
@@ -348,6 +339,71 @@ function getBaseMatrix(roomName, creep, options) {
 
 let liveMatrixTick = -1;
 let LIVE_MATRIX = Object.create(null);
+
+// Painted matrices survive across ticks while nothing painted on them changed.
+// Never reset per tick. Entries are only ever handed out behind cowMatrix.
+const PAINTED = Object.create(null);
+let paintedPruneAt = 0;
+let paintStampTick = -1;
+const paintStampByRoom = Object.create(null);
+
+// Everything the shared paint passes read, as one string. null means the
+// room cannot be reused (armed hostiles move every tick).
+function paintStamp(room) {
+    if (!room) return null;
+    if (paintStampTick !== Game.time) {
+        paintStampTick = Game.time;
+        for (const key in paintStampByRoom) delete paintStampByRoom[key];
+    }
+    const cached = paintStampByRoom[room.name];
+    if (cached !== undefined) return cached;
+    let stamp = null;
+    if (!armedHostileCreeps(room).length) {
+        const walls = getOccupancyPaint(room).walls;
+        let text = '';
+        for (let i = 0; i < walls.length; i++) text += walls[i].x + ',' + walls[i].y + ';';
+        text += '|';
+        const mine = room.myCreeps || [];
+        for (let i = 0; i < mine.length; i++) {
+            const c = mine[i];
+            const mem = c && c.memory;
+            if (!mem || !c.pos) continue;
+            if (mem.trailer || (mem.towCreep && mem.towDestination) || isImmobileCreep(c)) text += c.pos.x + ',' + c.pos.y + ';';
+        }
+        text += '|';
+        const plan = room.memory && room.memory.plan;
+        const seats = plan && plan.mode === 'fastfill' && plan.anchors && plan.anchors.seats;
+        text += seats && seats.length ? seats.length : 0;
+        stamp = text;
+    }
+    paintStampByRoom[room.name] = stamp;
+    return stamp;
+}
+
+function prunePainted() {
+    if (Game.time < paintedPruneAt) return;
+    paintedPruneAt = Game.time + 500;
+    for (const key in PAINTED) {
+        const entry = PAINTED[key];
+        if (!entry || Game.time - (entry.tick || 0) >= 1500) delete PAINTED[key];
+    }
+}
+
+// The cached object is never returned: callers get a copy-on-write wrapper, so
+// a later set() clones instead of mutating the cache. A private terrain clone
+// is sealed first so cowMatrix wraps it rather than passing it through.
+function paintedMatrix(key, base, stamp, build) {
+    const prev = PAINTED[key];
+    if (prev && prev.base === base && prev.stamp === stamp) {
+        prev.tick = Game.time;
+        return cowMatrix(prev.matrix);
+    }
+    prunePainted();
+    const built = build();
+    if (built && built._terrainClone && !built._sealed) sealSharedMatrix(built);
+    PAINTED[key] = {base: base, stamp: stamp, matrix: built, tick: Game.time};
+    return cowMatrix(built);
+}
 
 function liveMatrixKey(roomName, creep, options) {
     const flags = creepMoveFlags(creep);
@@ -373,6 +429,35 @@ function liveMatrixKey(roomName, creep, options) {
     return `${roomName}_${type}_${ignore}_${flee}_${skSelf}_${keeper}_${who}_${cap}_${flags.hasAttack ? 1 : 0}_${flags.hasRanged ? 1 : 0}_${options.tunnel ? 1 : 0}_${avoidH}`;
 }
 
+function paintLiveMatrix(roomName, creep, options, base) {
+    const room = Game.rooms[roomName];
+    let matrix;
+    // A terrain fallback is already a private clone. A sealed base is
+    // shared even if it still carries _terrainClone: paint through a
+    // wrapper that copies on the first write.
+    if (base && base._terrainClone && !base._sealed) {
+        notePath('matrixClones');
+        matrix = base;
+    } else {
+        matrix = cowMatrix(base);
+    }
+    if (room) {
+        matrix = addCreepsToMatrix(room, matrix, creep, options);
+        matrix = paintFastfillSeats(room, matrix, creep);
+        const flags = creepMoveFlags(creep);
+        const armedEnemies = armedHostileCreeps(room);
+        if (armedEnemies.length) {
+            const unarmedCreep = creep instanceof Creep && !flags.hasAttack && !flags.hasRanged;
+            // Power creeps are not Creeps, so a threatened renew or
+            // rampart walk opts in. Armed creeps still path through.
+            if (unarmedCreep || options.flee || options.avoidHostiles) {
+                matrix = addHostilesToMatrix(room, matrix);
+            }
+        }
+    }
+    return addSksToMatrix(roomName, matrix, options, creep);
+}
+
 function getMatrix(roomName, creep, options) {
     if (liveMatrixTick !== Game.time) {
         liveMatrixTick = Game.time;
@@ -383,30 +468,18 @@ function getMatrix(roomName, creep, options) {
     if (!matrix) {
         const room = Game.rooms[roomName];
         const base = getBaseMatrix(roomName, creep, options);
-        // A terrain fallback is already a private clone. A sealed base is
-        // shared even if it still carries _terrainClone: paint through a
-        // wrapper that copies on the first write.
-        if (base && base._terrainClone && !base._sealed) {
-            notePath('matrixClones');
-            matrix = base;
-        } else {
-            matrix = cowMatrix(base);
+        const build = () => paintLiveMatrix(roomName, creep, options, base);
+        // Reusable across ticks only when the paint depends on nothing live:
+        // creeps ignored (truthy, because addCreepsToMatrix paints all creeps
+        // on a falsy value), not a fast filler, not a keeper room, no armed
+        // hostiles.
+        let stamp = null;
+        if (room && options.ignoreCreeps
+            && !(creep && creep.memory && creep.memory.role === 'fastFiller')
+            && !roomIsSkName(roomName, typeof INTEL !== 'undefined' ? INTEL[roomName] : undefined)) {
+            stamp = paintStamp(room);
         }
-        if (room) {
-            matrix = addCreepsToMatrix(room, matrix, creep, options);
-            matrix = paintFastfillSeats(room, matrix, creep);
-            const flags = creepMoveFlags(creep);
-            const armedEnemies = armedHostileCreeps(room);
-            if (armedEnemies.length) {
-                const unarmedCreep = creep instanceof Creep && !flags.hasAttack && !flags.hasRanged;
-                // Power creeps are not Creeps, so a threatened renew or
-                // rampart walk opts in. Armed creeps still path through.
-                if (unarmedCreep || options.flee || options.avoidHostiles) {
-                    matrix = addHostilesToMatrix(room, matrix);
-                }
-            }
-        }
-        matrix = addSksToMatrix(roomName, matrix, options, creep);
+        matrix = stamp !== null ? paintedMatrix(key, base, stamp, build) : build();
         LIVE_MATRIX[key] = matrix;
     }
     const room = Game.rooms[roomName];
@@ -442,6 +515,14 @@ function paintFastfillSeats(room, matrix, creep) {
     return matrix;
 }
 
+// Immobile creeps are obstacles for everyone else. Painted per live matrix,
+// never baked into the cached base matrix.
+function isImmobileCreep(sCreep) {
+    return !!(sCreep.memory?.other?.stationary
+        || (sCreep.memory?.grouped && !isHomeRoomYieldingSquad(sCreep))
+        || (typeof sCreep.hasActiveBodyparts === 'function' ? !sCreep.hasActiveBodyparts(MOVE) : false));
+}
+
 function addCreepsToMatrix(room, matrix, creep, options) {
     const paint = getOccupancyPaint(room);
     const skSelf = !!(creep instanceof Creep && creep.memory && creep.memory.role === 'SKAttacker');
@@ -450,6 +531,12 @@ function addCreepsToMatrix(room, matrix, creep, options) {
     const walls = paint.walls;
     for (let i = 0; i < walls.length; i++) {
         matrix.set(walls[i].x, walls[i].y, 255);
+    }
+
+    const mine = room.myCreeps || [];
+    for (let i = 0; i < mine.length; i++) {
+        const sCreep = mine[i];
+        if (sCreep && sCreep.pos && isImmobileCreep(sCreep)) matrix.set(sCreep.pos.x, sCreep.pos.y, 200);
     }
 
     if (!options.ignoreCreeps) {
@@ -1029,4 +1116,8 @@ module.exports = {
     SK_SHOT_RANGE,
     SK_BLOCK_COST,
     SK_EXIT_COST,
+    PAINTED,
+    paintStamp,
+    paintedMatrix,
+    prunePainted,
 };

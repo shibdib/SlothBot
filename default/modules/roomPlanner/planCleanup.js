@@ -53,7 +53,7 @@ function removeBadStructures(room) {
         const s = structures[i];
         if (!isBadStructure(s, room)) continue;
         try {
-            if (s.destroy && s.destroy() === OK) removed++;
+            if (s.destroy && require('planRoads').mayRemoveBuilt(room, s, 'hostile') && s.destroy() === OK) removed++;
         } catch (e) { /* ignore */
         }
     }

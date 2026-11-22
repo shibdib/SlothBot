@@ -3,7 +3,7 @@
  */
 
 const profiler = require("tools.profiler");
-const {planUpgraderNeed} = require('bodyEconomic');
+const {planUpgraderNeed, funnelSpendHeld} = require('bodyEconomic');
 const {liveControllerLink, roomExpectsUpgradePad} = require('bodyHelpers');
 const {
     pickLinkUpgradeStand,
@@ -138,7 +138,7 @@ class RoleUpgrader {
     retireForPadRebuild() {
         const controller = this.room.controller;
         const inRange = controller && this.creep.pos.getRangeTo(controller) <= 3;
-        if (this.creep.store[RESOURCE_ENERGY] > 0 && inRange) {
+        if (this.creep.store[RESOURCE_ENERGY] > 0 && inRange && !funnelSpendHeld(this.room)) {
             this.creep.upgradeController(controller);
             return;
         }
@@ -152,6 +152,10 @@ class RoleUpgrader {
     }
 
     stationaryUpgrading() {
+        if (funnelSpendHeld(this.room)) {
+            this.creep.idleFor(5);
+            return;
+        }
         if (!this.container && !this.link) {
             return this.retireForPadRebuild();
         }
@@ -202,6 +206,10 @@ class RoleUpgrader {
     }
 
     mobileUpgrading() {
+        if (funnelSpendHeld(this.room)) {
+            this.creep.idleFor(5);
+            return;
+        }
         if (this.creep.store[RESOURCE_ENERGY] > 0) {
             const result = this.creep.upgradeController(this.room.controller);
             if (result === OK) {

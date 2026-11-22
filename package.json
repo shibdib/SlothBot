@@ -2,6 +2,7 @@
   "name": "screeps",
   "version": "0.0.1",
   "dependencies": {
+    "acorn": "^8.15.0",
     "grunt": "latest",
     "nodejs": "latest",
     "screeps-api": "latest",

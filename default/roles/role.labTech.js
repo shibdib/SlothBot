@@ -35,7 +35,11 @@ const {
 } = require('spawnFlow');
 const {allyNeedAmount, allyNeedFingerprint, shouldStageAllyEnergy} = require('termTransfers');
 const {hasLiveHubManager, hubManagerAdjacentTo} = require('spawnHub');
+<<<<<<< HEAD
 const boostClaim = require('module.boostClaim');
+=======
+const {terminalEnergyFloor} = require('bodyHelpers');
+>>>>>>> d41fc77b
 
 const BALANCE_MIN_TRANSFER = 100;
 // A haul that does not change tile or carry is not walking. Drop it so the
@@ -1120,31 +1124,6 @@ class RoleLabTech {
         return false;
     }
 
-    findOutputEnergyTask(labs) {
-        const energySupplier = this.pickBestSupplier(RESOURCE_ENERGY);
-        if (!energySupplier) return null;
-        let outputLab = null;
-        let lowestEnergy = Infinity;
-        for (let i = 0; i < labs.length; i++) {
-            const s = labs[i];
-            if (!this.outputLabNeedsEnergy(s)) continue;
-            const have = s.store[RESOURCE_ENERGY] || 0;
-            if (have < lowestEnergy) {
-                lowestEnergy = have;
-                outputLab = s;
-            }
-        }
-        if (!outputLab) return null;
-        return {
-            withdrawTarget: energySupplier.id,
-            deliveryTarget: outputLab.id,
-            resource: RESOURCE_ENERGY,
-            amount: Math.min(
-                outputLab.store.getFreeCapacity(RESOURCE_ENERGY),
-                energySupplier.store[RESOURCE_ENERGY]
-            )
-        };
-    }
 
     makeHubFillTask(labStructMem, hubNeed) {
         if (!hubNeed || !hubNeed.length) return null;
@@ -1792,7 +1771,9 @@ class RoleLabTech {
                     terminalFree, ENERGY_TRANSFER_MAX));
         }
 
-        const terminalRetain = TERMINAL_ENERGY_BUFFER;
+        // The 15k send buffer strands a few thousand next to an empty storage.
+        // Recovery, empty storage, or a short spawn bank keep only the fee reserve.
+        const terminalRetain = terminalEnergyFloor(this.room);
         const drainable = Math.max(0, terminalEnergy - terminalRetain);
 
         // Storage is primary: pull from terminal into storage when local reserve is low.

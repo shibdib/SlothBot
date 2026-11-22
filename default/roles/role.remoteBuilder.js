@@ -429,7 +429,6 @@ class RoleRemoteBuilder {
     markRoadsComplete(room) {
         setRoadsBuiltFlag(room, true);
         const intel = INTEL[room.name];
-        if (intel) intel.roadCount = room.roads.length;
         clearRemoteRoadVerifyCache(room.name);
         this.releaseRoom(room);
         const claimants = intel && intel.remoteRoom;

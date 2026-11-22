@@ -24,6 +24,12 @@
  * governor is off. Unpacking starts near 0.8× raw, or during recovery.
  * Spendable battery wealth uses the 10-energy unpack yield.
  *
+ * The RCL funnel is a separate drain. Its upgrade spend and its battery
+ * unpack stay off while free liquid (pool) is negative. Unpack also stops
+ * at the empire battery reserve: the energy reserve divided by unpack
+ * yield, and never under 5000 batteries. A finished sink does not keep
+ * unpacking that pile while the pool is still negative.
+ *
  * Memory._energyRecovery is the per-room 0-energy latch. It is not the
  * spend grade. Grade 0 is raw at or under half of rawEnergyTarget, which
  * at RCL 8 is still 90k–160k. The latch enters when storage and terminal
@@ -64,6 +70,8 @@ const PACK_ENTER_MULT = 1.5;
 const PACK_EXIT_MULT = 1.35;
 const PACK_ALWAYS_MULT = 2.0;
 const UNPACK_MULT = 0.8;
+/** Batteries the funnel may not unpack. 5000 is the 50k energy floor at yield 10. */
+const BATTERY_RESERVE_FLOOR = 5000;
 
 function batteryUnpackYield() {
     const energy = typeof RESOURCE_ENERGY !== 'undefined' ? RESOURCE_ENERGY : 'energy';
@@ -602,6 +610,39 @@ function refresh() {
     }
 }
 
+/**
+ * How many batteries stay put. The energy reserve converted at unpack
+ * yield, and at least BATTERY_RESERVE_FLOOR when that reserve is small.
+ */
+function batteryReserveCount(reserveEnergy, yieldPer) {
+    const y = yieldPer > 0 ? yieldPer : batteryUnpackYield();
+    const energy = reserveEnergy > 0 ? reserveEnergy : RESERVE_FLOOR;
+    const fromEnergy = Math.ceil(energy / y);
+    return fromEnergy > BATTERY_RESERVE_FLOOR ? fromEnergy : BATTERY_RESERVE_FLOOR;
+}
+
+/** Free liquid is the pool (spare minus the empire reserve). Negative means below it. */
+function funnelUpgradeAllowed(pool) {
+    return pool >= 0;
+}
+
+/**
+ * Funnel unpack needs a non-negative pool and a full batch left above the
+ * battery reserve. `batch` is one factory produce (50 batteries).
+ */
+function funnelUnpackAllowed(pool, batteries, reserveBatteries, batch) {
+    if (!funnelUpgradeAllowed(pool)) return false;
+    const floor = reserveBatteries > 0 ? reserveBatteries : BATTERY_RESERVE_FLOOR;
+    const need = batch > 0 ? batch : 0;
+    return (batteries || 0) >= floor + need;
+}
+
+/** Hold upgrade spend for the live sink, or for a finished one while the pool is negative. */
+function funnelSpendShouldHold(isSink, finishedUnpack, pool) {
+    if (!isSink && !finishedUnpack) return false;
+    return !funnelUpgradeAllowed(pool);
+}
+
 function discretionarySpendAllowed() {
     try {
         return !!refresh().allowed;
@@ -646,6 +687,11 @@ module.exports = {
     PACK_EXIT_MULT: PACK_EXIT_MULT,
     PACK_ALWAYS_MULT: PACK_ALWAYS_MULT,
     UNPACK_MULT: UNPACK_MULT,
+    BATTERY_RESERVE_FLOOR: BATTERY_RESERVE_FLOOR,
+    batteryReserveCount: batteryReserveCount,
+    funnelUpgradeAllowed: funnelUpgradeAllowed,
+    funnelUnpackAllowed: funnelUnpackAllowed,
+    funnelSpendShouldHold: funnelSpendShouldHold,
     spendDeadband: spendDeadband,
     gradeCuts: gradeCuts,
     stepSpendGrade: stepSpendGrade,

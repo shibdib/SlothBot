@@ -952,13 +952,136 @@ function isOccupiedByEnemy(leader, pos) {
 }
 
 
+<<<<<<< HEAD
 Creep.prototype.shibSquadMovement = function () {
     return false;
+=======
+Creep.prototype.shibSquadMovement = function (target, options = {}) {
+    target = normalizePos(target);
+    if (!target) return false;
+
+    const cache = ensureShibSquadMove(this);
+    options.squad = true;
+    _.defaults(options, {range: 1});
+    attachStagingAvoid(this, target, options);
+
+    const orientation = this.memory.squadOrientation || 0;
+    const squadSize = (this.memory.squadMembers || []).length + 1;
+    const targetKey = getPosKey(target);
+
+    if (skSquadInShot(this)) {
+        dropSquadPath(this);
+        const dir = skEscapeDirection(this);
+        if (!dir) return false;
+        return squadMove(this, String(dir));
+    }
+
+    if (cache.path?.length && cache.orientation === orientation && cache.squadSize === squadSize && cache.endpoint) {
+        if (cache.target === targetKey || endpointInRange(cache.endpoint, target, options.range)) {
+            return squadMove(this, cache.path);
+        }
+    }
+
+    if (cache.stepBlockedTick && Game.time - cache.stepBlockedTick < STEP_BLOCK_HOLD) {
+        return rescueLeaderExit(this);
+    }
+
+    if (cache.searchFailedTick && Game.time - cache.searchFailedTick < SEARCH_FAIL_HOLD) {
+        return rescueLeaderExit(this);
+    }
+
+    const origin = this.pos;
+    options.squadSize = squadSize;
+    const searchTarget = applySquadHop(origin, target, options) || target;
+
+    const allowedRooms = resolveAllowedRooms(origin.roomName, searchTarget.roomName, options);
+
+    const maze = roomNeedsMazeOps(origin.roomName) || roomNeedsMazeOps(searchTarget.roomName);
+    let maxOps = Math.max(DEFAULT_MAXOPS * Math.max(1, allowedRooms.length), maze ? MAZE_MAXOPS : DEFAULT_MAXOPS);
+    const searchOpts = {
+        maxRooms: options.maxRooms || Math.max(1, Math.ceil(allowedRooms.length * 1.5)),
+        heuristicWeight: 1,
+        roomCallback: roomName => allowedRooms.includes(roomName) ? matrixForRoom(this, roomName, orientation, squadSize, false) : false,
+    };
+    const goals = options.hopGoals && options.hopGoals.length
+        ? options.hopGoals
+        : {pos: searchTarget, range: options.range};
+    let result = pfSearch(origin, goals, Object.assign({maxOps}, searchOpts));
+    const detourSearch = (rooms, detourOps) => pfSearch(origin, goals, {
+        maxOps: detourOps,
+        maxRooms: rooms.length,
+        heuristicWeight: 1,
+        roomCallback: roomName => rooms.includes(roomName)
+            ? matrixForRoom(this, roomName, orientation, squadSize, false) : false,
+    });
+    options.maxOps = Math.max(options.maxOps || 0, maxOps);
+    result = applySameRoomDetour(origin, searchTarget, result, options, detourSearch);
+    if (result.incomplete && maxOps < MAZE_MAXOPS) {
+        maxOps = MAZE_MAXOPS;
+        result = pfSearch(origin, goals, Object.assign({maxOps}, searchOpts));
+        options.maxOps = maxOps;
+        result = applySameRoomDetour(origin, searchTarget, result, options, detourSearch);
+    }
+
+    if (!result.path.length) {
+        cache.path = undefined;
+        cache.endpoint = undefined;
+        cache.searchFailed = true;
+        cache.searchFailedTick = Game.time;
+        return rescueLeaderExit(this);
+    }
+    // Incomplete walks into the nearest wall and never explores the tunnel.
+    if (result.incomplete && !squadEndpointUsable(result.path[result.path.length - 1], searchTarget, options.range)) {
+        cache.path = undefined;
+        cache.endpoint = undefined;
+        cache.searchFailed = true;
+        cache.searchFailedTick = Game.time;
+        return rescueLeaderExit(this);
+    }
+
+    cache.target = targetKey;
+    cache.orientation = orientation;
+    cache.squadSize = squadSize;
+    cache.endpoint = getPosKey(result.path[result.path.length - 1]);
+    cache.path = serializePath(origin, result.path);
+    cache.sameRoomDetour = options.sameRoomDetour || undefined;
+    cache.searchFailed = undefined;
+    cache.searchFailedTick = undefined;
+    cache.stepBlockedTick = undefined;
+    return squadMove(this, cache.path);
+>>>>>>> d41fc77b
 };
 
 
+<<<<<<< HEAD
 Creep.prototype.shibSquadKite = function () {
     return false;
+=======
+    const threats = gatherThreats(this, fleeRange);
+    if (!threats.length) return false;
+
+    const fleeGoals = threats.map(t => ({pos: t.pos, range: fleeRange + 2}));
+    const currentRoom = this.pos.roomName;
+    const orientation = this.memory.squadOrientation || 0;
+    const squadSize = (this.memory.squadMembers || []).length + 1;
+    const dest = this.memory && this.memory.destination;
+    const allowedRooms = (dest && dest === currentRoom)
+        ? [currentRoom]
+        : [currentRoom].concat(Object.values(Game.map.describeExits(currentRoom)));
+
+    const result = pfSearch(this.pos, fleeGoals, {
+        flee: true,
+        maxRooms: allowedRooms.length * 1.5,
+        roomCallback: roomName => {
+            if (!allowedRooms.includes(roomName)) return false;
+            if (roomName !== currentRoom && INTEL[roomName]?.owner && !FRIENDLIES.includes(INTEL[roomName].owner)) return false;
+            return matrixForRoom(this, roomName, orientation, squadSize, true);
+        },
+    });
+
+    if (!result.path.length) return false;
+    return !!squadMove(this, serializePath(this.pos, result.path));
+>>>>>>> d41fc77b
 };
 
 

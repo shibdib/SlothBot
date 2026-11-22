@@ -26,6 +26,14 @@ function homeHarvestersOnSource(room, sourceId) {
     return homeHarvestersBySource(room)[sourceId] || [];
 }
 
+/** Replacement is in position to take over: next to (or on) the pad, or in harvest range when there is no pad. */
+function replacementInPosition(otherPos, sourcePos, padPos) {
+    if (padPos) return otherPos.isNearTo(padPos) || otherPos.isEqualTo(padPos);
+    return otherPos.getRangeTo(sourcePos) <= 1;
+}
+
+let padYields = 0;
+
 class RoleStationaryHarvester {
     constructor(creep) {
         this.creep = creep;
@@ -73,10 +81,10 @@ class RoleStationaryHarvester {
             const other = peers[i];
             if (!other || other.id === creep.id || other.spawning) continue;
             if ((other.ticksToLive || 0) <= myTtl) continue;
-            if (other.pos.getRangeTo(source) > 1) continue;
-            if (pad && !other.pos.isNearTo(pad) && !other.pos.isEqualTo(pad.pos)) continue;
+            if (!replacementInPosition(other.pos, source.pos, pad && pad.pos)) continue;
             const work = other.getActiveBodyparts(WORK);
             if (work < myWork && work < 5) continue;
+            padYields++;
             creep.suicide();
             return true;
         }
@@ -526,4 +534,5 @@ function extensionFiller(creep) {
 }
 
 profiler.registerClass(RoleStationaryHarvester, 'StationaryHarvester');
+RoleStationaryHarvester.padYields = () => padYields;
 module.exports = RoleStationaryHarvester;

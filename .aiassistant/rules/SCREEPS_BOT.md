@@ -111,8 +111,8 @@ segment publish, and credit logic live there so we do not bid against ourselves.
 core exists (scored by energy, RCL, storage headroom, distance from hostiles). If the empire is all frontier, the hub
 falls back to the best available room and that room temporarily gets warehouse keep.
 
-**RCL funnel** is also a job, not a role: `Memory._funnelRoom`. One owned RCL &lt; 8 room at a time is the empire energy
-sink until it hits 8. Prefer a room that can receive (has a terminal); sticky until RCL 8 or attack. A room with storage
+**RCL funnel** is also a job, not a role: `Memory._funnelRoom`. One owned room below controller RCL 8 at a time is the empire energy
+sink until that controller hits 8. Prefer a room that can receive (has a terminal). The job sticks until the controller is RCL 8 or the room can no longer take the energy. Spawn energy level does not keep it. Clearing the job stops that room's factory from unpacking batteries for the sink. A finished RCL 8 room keeps that hold while empire free liquid is negative and refills from its own harvest. While free liquid is below the reserve, the sink does not unpack batteries and holds upgrade spend at 1 WORK. Batteries stay at least the energy reserve divided by unpack yield, and never under 5000. A room with storage
 or a terminal and under 50k liquid energy stays the sink even when a source pad is backed up or a miner is off the pad.
 Above that pile, full pads still drop it. Near 90% of the CPU limit, or while the energy governor is off, that room keeps one upgrader. While that sink exists, each RCL8 upgrader stays 1 WORK. With no funnel, the governor on, the room at its raw target, and spare income positive, that same creep sizes WORK to spare income, capped at 15/tick. RCL7 still caps the controller link at 5 WORK while short and 12 while recovering. Cores donate
 energy (batteries when the fee is steep). That room scales upgraders off inbound stock and holds remotes while an RCL 8
@@ -148,8 +148,11 @@ fifth role.
 - Warehouse **is** core.
 - Combat pad **is** launch.
 - Factory/commodity assignment is already per-room mineral (`commodityProduction`), not a geography role.
-- Power processing and SK mining are room features, not empire roles. RCL 8
-  colonies mine a second adjacent SK room when CPU/bucket/energy allow (`SK_MINING_MAX_ROOMS` cap). Power bank ops scale
+- Power processing and SK mining are room features, not empire roles. SK rooms
+  are scored with normal remotes out to about 2 route hops (4000-energy sources,
+  keeper tombstone credit, guard and haul cost, no reserver). RCL 7 keeps one
+  and RCL 8 a second when CPU, bucket, and energy allow (`SK_MINING_MAX_ROOMS`
+  is a ceiling). Power bank ops scale
   with RCL 8 origins (2–4). The squad is the fewest attackers (two healers each)
   that finish before decay at the stocked ATTACK/HEAL tier, capped by open tiles
   and 3. Banks past the highway sweep (8 rooms) under 2000 power are skipped.
@@ -194,14 +197,20 @@ that throws stays inside its own try/catch. After ten errors it parks for an
 exponential cooldown (16, 32, 64, 128 ticks) and is retried; a clean tick forgets
 the streak. Suicide or recycle happens only after four cooldowns still throw.
 
-Before a spawn spends energy on a new body, it can hand the job to an idle creep of a compatible role. The body must match (live part counts and boosts, including tier) and `ticksToLive` must cover the plains trip plus time to work. Donors are haulers, remote haulers, remote harvesters, shuttles, drones, builders, wallers, and mineral harvesters. A colony hauler does not fill a remote haul: that body is sized from `yieldPerCPU`. A miner or remote hauler that still has a source assignment stays there, including the burst sleep between refills. A creep whose colony is in low power stays there too, unless it is already recycling. A recycling one can take a new job only when its part counts match the body that yield would spawn. Defense, squads, operations, upgraders, lab techs, and stationary harvesters are never taken. A 5-tick pause between loads is not idle; the creep has to have been idle for 25 ticks, or be on its way to recycle. The idle list lives on the heap and is updated from `idleFor` / `recycleCreep`, so a spawn request does not scan `Game.creeps`. `creep.memory._reuseTo` is set only while that creep still has to walk to the job room, then deleted.
+Before a spawn spends energy on a new body, it can hand the job to an idle creep of a compatible role. The body must match (live part counts and boosts, including tier) and `ticksToLive` must cover the plains trip plus time to work. Donors are haulers, remote haulers, remote harvesters, shuttles, drones, builders, wallers, and mineral harvesters. A colony hauler does not fill a remote haul: that body is sized from `yieldPerCPU`. A miner or remote hauler that still has a source assignment stays there, including the burst sleep between refills. A creep whose colony is in low power stays there too, unless it is already recycling. A recycling one can take a new job only when its part counts match the body that yield would spawn. Defense, squads, operations, upgraders, lab techs, and stationary harvesters are never taken. A 5-tick pause between loads is not idle; the creep has to have been idle for 25 ticks, or be on its way to recycle. The idle list lives on the heap and is updated from `idleFor` / `recycleCreep`, so a spawn request does not scan `Game.creeps`. `creep.memory._reuseTo` is set only while that creep still has to walk to the job room, then deleted. A remote that has shown 0 income, a lost reservation, or has been hostile or denied for 500 ticks stops spawning haulers and builders until it produces again. An active claim keeps one of each. Reservers stay when a reservation would restore income. Defenders stay while the room is hostile. Harvesters are unchanged. The timer is a heap row updated from the existing remote spawn pass.
 
 ### Defense
 
 Combination of tower focus, rampart planning, and active defensive creeps (`role.defender.js` style). Proper threat
-response and safe mode usage. Live `threatLevel` still clears once hostiles are gone. Defenders, safe mode,
+response and safe mode usage. Live `threatLevel` still clears once hostiles are gone. Safe mode,
 towers, and the waller priority read the decayed level: the last confirmed peak falls in a straight line to 0
-over 200 ticks, and a new hostile snaps it back the same tick. Towers keep a 25-tick edge-dancer history and skip a border creep that keeps
+over 200 ticks, and a new hostile snaps it back the same tick. Defender spawn does not. A lone unboosted
+invader that one tower volley out-damages is left to the towers. An Invader in a room we do not own is
+intel, or a sized remote patrol when that room is an active remote, not a defender queued at home.
+A player on the exit is still a picket. The remote patrol is skipped when the hostile dies before the
+walk plus a 50-tick spawn lead, and an existing patrol that already outguns the wave is reused. Players
+and threat 3+ keep a squad. The local defender is not boosted; the neighbor rambo is. A player warning
+next door keeps a home defender for 25 ticks, not the 200-tick tower line. Towers keep a 25-tick edge-dancer history and skip a border creep that keeps
 stepping out, unless the volley kills them before they leave or they are on a structure. When several
 hostiles are in the room, non-kill scores get ±10% noise and a target whose hits are falling stays
 sticky for a few ticks, and stays sticky through that decay if the same hostile steps out and back.
@@ -225,8 +234,9 @@ that covers the most threat inside range 3 and stays there instead of stepping o
 ramparts only when the room has none, or the contact is a low-risk cleanup. A heavy or boosted breach
 that outguns local towers, defenders, and spawns asks the nearest healthy RCL 7–8 neighbor for one
 boosted rambo. That neighbor is skipped while it is in energy recovery, already sending the creep,
-under attack, or out of attack and heal boosts. Hostiles on an exit, or just outside it where towers
-cannot shoot, get one fast picket; a swarm on that edge is left alone. A CLAIM creep within 5 tiles
+under attack, or out of attack and heal boosts. A player on an exit, or just outside it where towers
+cannot shoot, gets one fast picket; a swarm on that edge is left alone. An Invader outside the room
+does not. A CLAIM creep within 5 tiles
 of an open or breached controller activates safe mode while a charge is ready and the cooldown is
 clear. A safe-walled controller does not.
 
@@ -335,7 +345,20 @@ expensive operations in frequently called code.
   drip, and the room does not hire the burst extension hauler. Remote
   miners and haulers keep spawning when the room can still pay for them
   (spawn bank above regen, or combined energy at or above 10k). A
-  spawn-level collapse only hauls miners already on a pad. Segment 30
+  spawn-level collapse only hauls miners already on a pad. A hauler counts
+  toward that working set only when it can move one spawn load (300 energy)
+  per trip; a 3C reboot body does not. While the latch is on and the spawn
+  bank is under a quarter of capacity, the room is in spawn recovery.
+  Starving rooms cap economy, remote, and utility bodies at
+  `min(capacity, max(550, energyAvailable))` and never below the 300 reboot
+  body. Lab techs and reservers wait. One affordable remote hauler is
+  queued before any near-max extra. If the queue head stays unaffordable
+  for 10 ticks and the bank is not rising, that body is rebuilt to fit.
+  The hub and the lab tech may spend terminal energy down to a 1k fee
+  reserve while the room is latched, storage is under 1k, or the spawn
+  bank is short. Rescue sends go to the lowest liquid energy first, and a
+  room at or above 20k does not take one while a poorer room is asking.
+  Segment 30
   counts the rooms at `empire.energyRecovery` and `rooms.<R>.energyRecovery`.
 - `room.memory.lowPower` — `1` while an RCL 8 room's storage and terminal are both near
   capacity. Enter: storage free under 100k and terminal free under 50k, energy at the
@@ -568,6 +591,24 @@ expensive operations in frequently called code.
 - `INTEL[room].safeModeCooldown` — absolute tick when that controller can safe
   mode again. `storageEnergy` / `terminalEnergy` are 0 when the structure is
   empty; the key is omitted when the structure is absent.
+- `INTEL[room].easeC` / `easeV` — cost to crack versus stored-energy value for
+  an enemy room. Written on the light scan and again when heavy intel refreshes
+  ramparts. Target selection does not read them yet. `towerEnergy` is the sum
+  of tower energy from the same tower walk. `breach` / `breachAt` are wall plus
+  rampart hits two tiles in from the chosen exit, and only when that search
+  finished inside its CPU budget. `rampartMinHP` is the weakest rampart from
+  the heavy pass. `boostedDefense` is 1–3 for the owner's combat creeps.
+  `defSeen` counts distinct defense sightings, capped at 15. `raidAt` is the
+  tick an armed creep who does not own the room was there. Owner room-count
+  and GCL floor stay on `Memory._pi` (`n`, `g`). Terminal minerals stay on
+  `Memory._pi[user].sm[room].stk`.
+- Intel freshness is one stamp per pass, not a tick on every key.
+  `lastObservation` is every visit (safe mode, power). `microUpdate` is the
+  light scan (towers, tower energy, RCL, spawns, stores, ease, defenders).
+  `cached` is heavy (minerals, ramparts, tower positions). `attackAt` is the
+  exit and its tower damage. `breachAt`, `armedHostile`, and `raidAt` are the
+  ticks for those fields. A portal's `until` is the absolute decay tick. Older
+  portal rows still store relative `ticks` and age from `microUpdate`.
 - `Memory._pi` — per-player intel, at most 8 users. Refreshed on the intel
   light scan and on war-target rebuild, not every tick. `h` hate 0..100
   (attacks, kills, remote harassment; −1 per 3000 quiet ticks), `k` kills,
@@ -793,6 +834,9 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
 
 ## Changelog
 
+- **2026-11-17** — Room planner keeps a walk to every source, mineral, controller upgrade tile, and exit that open terrain could reach. The hub stamp is rejected when it sits on a harvest tile or walls those paths off. A fastfill stamp within two tiles of 60 does not scan for backfill. A shorter stamp collects candidates once and checks that batch once, after roads exist, replacing tiles a tower, link, or the map edge will never build. Owned roads are a single lane again so the global road placer is not walking a doubled net. `plan.meta.extensionBackfillShort` is updated only when the extension count changes. Walkways do not replace a planned extension, and widening a road no longer deletes one. Rampart seeds are the fastfill footprint plus template extensions. `report.profile` accumulates PathFinder searches, ops, floods, and min-cuts per room across every `buildRoom` return, including throttle skips. `test/construction-direct/` is the official-engine checker. `test/planner-access-harness.js`.
+- **2026-11-15** — Defense spawns. An Invader in a neighbor that is not an active remote no longer queues a home defender or a picket. Home defenders spawn for hostiles in the room; towers keep a lone unboosted invader they out-damage. Remote patrols are sized to parts, boosts, and time-to-arrival, and a stale `threatLevel` without a live body or `invaderTTL` does not keep one queued. Towers shoot a player the volley is actually damaging. `test/home-defense-harness.js`, `test/defense-harness.js`.
+- **2026-11-14** — Intel audit (`docs/intel-audit.md`). Enemy light scans now record tower energy, RCL, spawn count, defender boost tier, defense sightings, and a cost-versus-value pair (`easeC` / `easeV`). Exit barrier hits are sampled only when the existing face search finishes inside its CPU budget. Dead keys (`shardName`, `extensions`, `roadCount`, `pathingPenalty`, `alertEmail`, `claimClear`) are no longer written. Portal decay is an absolute tick. Target selection is unchanged.
 - **2026-07-10** — Version 4 (Completed): Incorporated actual SlothBot folder structure (`default/`, `roles/`,
   `operations/`, `prototypes/`, `main.colony.js`, `main.world.js`, etc.), existing combat roles (including siegeDuo),
   and aligned all sections with user goals.
@@ -1472,6 +1516,7 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   A claim that is still short after 100 ticks, while stock exists, is
   logged and moved onto a lab that already holds the boost.
   `test/labs-phase3-harness.js`.
+<<<<<<< HEAD
 - **2026-11-13** — One owner for boost claims. `module.boostClaim` writes
   the lab record, decides the haul, and ends the claim. An energy-only
   satellite (mineral capacity null) is still filled from storage. A wrong
@@ -1613,6 +1658,19 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   timeout instead of waiting on range 3.
   A siege with a boost hold sorts ahead of shuttles, wallers, and
   remotes, and other spawns do not spend the energy it needs.
+=======
+- **2026-11-13** — Funnel drain and idle remotes. `Memory._funnelRoom` clears when the controller is RCL 8 or the room is no longer a valid sink. Spawn energy level does not keep the job. That room's factory stops unpacking batteries for the funnel. While empire free liquid is negative, funnel upgrade spend stays at 1 WORK and funnel battery unpack stays off. Empire batteries stay at least the energy reserve divided by unpack yield, and never under 5000. A finished RCL 8 sink keeps that unpack hold until free liquid recovers; the room refills from its own harvest. A remote with 0 income, a lost reservation, or 500 ticks hostile or denied stops spawning haulers and builders. An active claim keeps one. Reservers stay when a reservation would restore income. Defenders stay while the room is hostile.   `test/funnel-drain-harness.js`, `test/remote-economics-harness.js`.
+- **2026-11-14** — Spawn stall. A 3C hauler no longer ends spawn recovery.
+  Named recovery with the bank under a quarter of capacity is spawn
+  recovery. Starving rooms cap bodies to what the bank can fill (550 floor,
+  300 reboot), defer lab techs and reservers, and queue one affordable
+  remote hauler instead of a near-max extra. An unaffordable queue head
+  shrinks after 10 ticks if the bank is not rising. Hub and lab tech spend
+  terminal energy down to a 1k fee reserve when storage is empty, the room
+  is latched, or the bank is short. Recovery rescue prefers the lowest
+  liquid room and skips rooms at or above 20k while a poorer room is
+  asking. `test/spawn-starve-harness.js`.
+>>>>>>> d41fc77b
 
 ---
 

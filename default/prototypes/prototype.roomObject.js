@@ -137,10 +137,3 @@ RoomObject.prototype.say = function (what) {
  * @param to
  * @param color
  */
-RoomObject.prototype.lineTo = function (to, color = "#eeeeee") {
-    this.room.visual.line(this.pos.x, this.pos.y, to.pos.x, to.pos.y, {
-        color: color,
-        opacity: 0.9,
-        width: 0.1
-    });
-};

@@ -8,6 +8,26 @@ const {getPriority, scoreOriginDistance, siegeOpLevel, isSiegeCounted} = require
 const {decayLevel} = require('hcCombatAdapt');
 const {notifySiegeLaunch} = require('module.notifications');
 const {SIEGE_REQUIRED_BOOSTS, SIEGE_OPTIONAL_BOOSTS} = require('bodySiegeBoosts');
+const siegePause = require('siegePause');
+
+const STRONGHOLD_BLOCK_LOG = Object.create(null);
+let strongholdBlocked = 0;
+
+function strongholdAttacksEnabled() {
+    return typeof global !== 'undefined' && global.STRONGHOLD_ATTACKS_ENABLED === true;
+}
+
+function strongholdBlockedCount() {
+    return strongholdBlocked;
+}
+
+function noteStrongholdBlocked(room) {
+    strongholdBlocked++;
+    if (!(STRONGHOLD_BLOCK_LOG[room] > Game.time)) {
+        STRONGHOLD_BLOCK_LOG[room] = Game.time + 1500;
+        log.d(`Stronghold op in ${room} not launched: stronghold attacks disabled until dojo-tested.`, 'HIGH COMMAND: ');
+    }
+}
 
 function inheritEscalation(entry, room) {
     if (!entry || !room) return;
@@ -34,6 +54,8 @@ function inheritEscalation(entry, room) {
 }
 
 function setTarget(room, operation, level = 1, military = true, flags) {
+    if (operation === 'stronghold' && !strongholdAttacksEnabled()) { noteStrongholdBlocked(room); return; }
+    if (operation === 'roomDenial' && !siegePause.siegesEnabled()) { siegePause.notePaused(room, 'new roomDenial'); return; }
     let cache = Memory.targetRooms || {};
     if (!military) cache = Memory.auxiliaryTargets || {};
     const entry = {
@@ -72,6 +94,7 @@ function setTarget(room, operation, level = 1, military = true, flags) {
  * assignedRoom / userList. Resets tick so siege stale uses a full lifetime.
  */
 function promoteToRoomDenial(roomName) {
+    if (!siegePause.siegesEnabled()) { siegePause.notePaused(roomName, 'roomDenial promotion'); return; }
     const intel = INTEL[roomName] || {};
     const existing = Memory.targetRooms && Memory.targetRooms[roomName];
     const sectorCrush = !!(existing && existing.sectorCrush)
@@ -158,4 +181,6 @@ module.exports = {
     recordSiegeWave,
     operationRan,
     stampOperationCooldown,
+    strongholdAttacksEnabled,
+    strongholdBlockedCount,
 };

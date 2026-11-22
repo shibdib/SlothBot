@@ -9,7 +9,7 @@ const {getFlowContext, spawnEnergyState} = require('spawnFlow');
 const {getCreepCount, getBodyAbilityPower} = require('spawnCounts');
 const {queueCreepIfNeeded, clearRoomRoleQueue, clearOpQueueRole} = require('spawnQueue');
 const militaryBudget = require('militaryBudget');
-const {roomHasStableWorkingSet, roomInSpawnRecovery} = require('bodyHelpers');
+const {roomHasStableWorkingSet, roomInSpawnRecovery, roomSpawnStarved} = require('bodyHelpers');
 
 function liveExtractorContainer(room, mineralPos) {
     if (!room || !mineralPos) return null;
@@ -182,19 +182,107 @@ function longbowCombatPower(room) {
     return power;
 }
 
+function patrolAlreadyThere(dest) {
+    let power = 0;
+    let n = 0;
+    const note = (creep) => {
+        if (!creep || !creep.my || !creep.memory) return;
+        if (creep.memory.operation !== 'borderPatrol' || creep.memory.destination !== dest) return;
+        n++;
+        power += creep.combatPower || 0;
+    };
+    const pool = global.world && global.world.militaryCreeps;
+    if (Array.isArray(pool)) {
+        for (let i = 0; i < pool.length; i++) note(pool[i]);
+        return {power, n};
+    }
+    if (typeof Game === 'undefined' || !Game.creeps) return {power: 0, n: 0};
+    for (const name in Game.creeps) note(Game.creeps[name]);
+    return {power, n};
+}
+
+function remoteThreatView(room, dest, intel) {
+    const vis = Game.rooms && Game.rooms[dest];
+    const parts = {attack: 0, ranged: 0, heal: 0, work: 0};
+    let armed = false;
+    let player = false;
+    let boosted = false;
+    let hostilePower = intel.hostilePower || 0;
+    let ttl = (intel.invaderTTL || 0) > Game.time ? intel.invaderTTL - Game.time : 0;
+    if (vis && vis.hostileCreeps) {
+        let livePower = 0;
+        let liveTtl = 0;
+        const list = vis.hostileCreeps;
+        for (let i = 0; i < list.length; i++) {
+            const c = list[i];
+            if (!c) continue;
+            const owner = c.owner && c.owner.username;
+            if (owner && owner !== 'Invader' && owner !== 'Source Keeper') player = true;
+            const body = c.body || [];
+            let any = false;
+            for (let p = 0; p < body.length; p++) {
+                const part = body[p];
+                if (!part || part.hits === 0) continue;
+                if (part.boost) boosted = true;
+                if (part.type === ATTACK) { parts.attack++; any = true; }
+                else if (part.type === RANGED_ATTACK) { parts.ranged++; any = true; }
+                else if (part.type === HEAL) { parts.heal++; any = true; }
+                else if (part.type === WORK) { parts.work++; any = true; }
+            }
+            if (!any) continue;
+            armed = true;
+            if (c.combatPower) livePower += c.combatPower;
+            if ((c.ticksToLive || 0) > liveTtl) liveTtl = c.ticksToLive;
+        }
+        if (armed) {
+            if (livePower > 0) hostilePower = livePower;
+            if (liveTtl > 0) ttl = liveTtl;
+        } else {
+            // The room is empty. Stale threatLevel is not a wave.
+            hostilePower = 0;
+            ttl = 0;
+        }
+    } else if ((intel.threatLevel || 0) > 1 && ttl > 0) {
+        armed = true;
+        if (intel.threatLevel >= 3) player = true;
+    }
+    const have = patrolAlreadyThere(dest);
+    const distance = Game.map && Game.map.getRoomLinearDistance
+        ? Game.map.getRoomLinearDistance(room.name, dest)
+        : 1;
+    return {
+        armed,
+        threatLevel: armed ? (intel.threatLevel || 0) : 0,
+        hostilePower,
+        parts,
+        boosted,
+        player,
+        ttl,
+        distance,
+        existingPower: have.power,
+        existingCreeps: have.n,
+    };
+}
+
 function queueBorderPatrol(room, dest, escalate) {
     const intel = (typeof INTEL !== 'undefined' && INTEL[dest]) || {};
-    const threat = intel.threatLevel || 0;
-    const hostile = intel.hostilePower || 0;
     const one = longbowCombatPower(room);
-    const duoPower = one * 2;
+    const view = remoteThreatView(room, dest, intel);
+    view.soloPower = one;
+    view.escalate = !!escalate;
+    const plan = require('module.homeDefense').remoteResponsePlan(view);
+    if (plan.queue === 'none') {
+        clearOpQueueRole('longbowSquad', dest, 'borderPatrol');
+        clearOpQueueRole('longbow', dest, 'borderPatrol');
+        return;
+    }
     // Threat 2 used to queue up to four solos. They never pair, and each one
     // flees the fight the group was spawned to win. One body that cannot cover
     // the room, or a creep that already asked, is a duo. A duo that is short
     // is a quad. The military gate keeps that at a duo, or a solo if no wave
     // is already forming.
-    const needSquad = !!(escalate || threat >= 3 || (one > 0 && hostile > one));
-    const wantQuad = threat >= 4 || (one > 0 && duoPower * 1.25 < hostile);
+    const needSquad = plan.queue !== 'solo';
+    const wantQuad = plan.queue === 'quad';
     const counts = militaryBudget.opCounts(dest, 'borderPatrol');
     const decision = militaryBudget.borderDecision({
         needSquad: needSquad,
@@ -203,6 +291,7 @@ function queueBorderPatrol(room, dest, escalate) {
         forming: counts.forming,
         committed: counts.committed,
     });
+    militaryBudget.noteWave('borderPatrol', dest, {queue: decision.queue, waitFor: decision.waitFor});
     if (decision.queue === 'none') {
         clearOpQueueRole('longbowSquad', dest, 'borderPatrol');
         clearOpQueueRole('longbow', dest, 'borderPatrol');
@@ -294,8 +383,10 @@ function miscCreepQueue(room) {
     // packing, and boosts. Priority is already mineralHarvester so it still
     // loses to harvest/haul/remotes.
     clearRoomRoleQueue(room.name, 'labTech');
-    if ((room.storage && (room.terminal || room.factory
+    // 25 CARRY is 2500 energy. Leave the slot empty until the bank can fill it.
+    if (!roomSpawnStarved(room) && ((room.storage && (room.terminal || room.factory
             || (room.labs && room.labs.length) || miningThorium))
+<<<<<<< HEAD
         || (harvestDeposit && (room.storage || room.terminal))) {
         // A siege wave floors near hauler+0.5 and used to spawn the whole
         // quad before the only creep that can fill the labs.
@@ -303,6 +394,10 @@ function miscCreepQueue(room) {
             ? PRIORITIES.hauler
             : PRIORITIES.mineralHarvester;
         queueCreepIfNeeded({room, role: 'labTech', priority: techPri, numberNeeded: 1});
+=======
+        || (harvestDeposit && (room.storage || room.terminal)))) {
+        queueCreepIfNeeded({room, role: 'labTech', priority: PRIORITIES.mineralHarvester, numberNeeded: 1});
+>>>>>>> d41fc77b
     }
 
     if (room.level >= MAX_LEVEL - 1 && room.level >= 4 && !room.memory.dangerousAttack) {

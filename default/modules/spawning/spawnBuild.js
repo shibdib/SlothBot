@@ -7,7 +7,11 @@
 const spawnState = require('spawnState');
 const {usableEnergyState, rcl8SurplusUpgradeWork} = require('spawnFlow');
 const {getCreepCount} = require('spawnCounts');
-const {ownedSpawnCount, isColonyEarlyRush, roomInSpawnRecovery} = require('bodyHelpers');
+const {
+    ownedSpawnCount, isColonyEarlyRush, roomInSpawnRecovery,
+    recoverySpawnEnergy, SPAWN_STALL_TICKS,
+} = require('bodyHelpers');
+const BodyGenerator = require('module.bodyGenerator');
 const remoteMining = require('remoteMining');
 const {
     getQueue, generateCreepName, queueCacheKey,
@@ -20,6 +24,7 @@ const {spawnDirectionsForRole, hubSlotSpawnDirection} = require('spawnHub');
 const {tryReassignIdle, REASSIGNED} = require('idleReuse');
 let idleMilitary;
 const {warehouseAmount} = require('termKeep');
+const {notePendingSpawn} = require('spawnCounts');
 
 const RENEW_ROLES = new Set(['hauler', 'shuttle', 'stationaryHarvester', 'upgrader', 'hubManager']);
 const {assessSourceHaulBacklog, hubManagerNeedsBiggerBody} = require('bodyEconomic');
@@ -314,6 +319,12 @@ function reservationAllowed(room, waveStarted) {
 const WAVE_FALLBACK_ROLES = new Set(['hauler', 'stationaryHarvester', 'shuttle']);
 const ENERGY_HOLD_ROLES = new Set(['SKAttacker']);
 const ENERGY_HOLD_FALLBACK = new Set(['stationaryHarvester', 'hauler', 'shuttle', 'defender']);
+// Economy, remote, and utility. Military and the deferred lab/reserve bodies stay.
+const SHRINK_ROLES = new Set([
+    'drone', 'stationaryHarvester', 'hauler', 'shuttle', 'preHauler',
+    'remoteHauler', 'remoteHarvester', 'remoteBuilder', 'roadBuilder',
+    'upgrader', 'hubManager', 'fastFiller', 'mineralHarvester', 'defender',
+]);
 
 function energyHoldFallback(item, room) {
     if (ENERGY_HOLD_FALLBACK.has(item.role)) return true;
@@ -354,6 +365,91 @@ function spawnHeldByRenewer(spawn, room) {
         return true;
     }
     return false;
+}
+
+function queueBodyCost(body) {
+    return global.UNIT_COST ? global.UNIT_COST(body) : 0;
+}
+
+function skEnergyHold(queue, energyLeft) {
+    if (!queue || !queue.length) return false;
+    for (let i = 0; i < queue.length; i++) {
+        const item = queue[i];
+        if (!item || item.role !== 'SKAttacker' || !item.body) continue;
+        if (queueBodyCost(item.body) > energyLeft) return true;
+    }
+    return false;
+}
+
+/**
+ * The head has cost more than the bank for several ticks and the bank is
+ * not rising. Rebuild a useful body that fits, instead of leaving every
+ * spawn idle behind a 2500-energy queue.
+ */
+function shrinkStalledBody(room, queue, energyLeft, energyCapacity, spawned) {
+    if (!room || !queue || !queue.length) return null;
+    const reboot = recoverySpawnEnergy(room);
+    if (energyLeft < reboot) {
+        return null;
+    }
+    const hold = skEnergyHold(queue, energyLeft);
+    let head = null;
+    for (let i = 0; i < queue.length; i++) {
+        const item = queue[i];
+        if (!item || !item.body || !item.body.length || item.wave || item.military || item.operation) continue;
+        if (!SHRINK_ROLES.has(item.role)) continue;
+        if (hold && !ENERGY_HOLD_FALLBACK.has(item.role)) continue;
+        const left = (item.remaining || 1) - (spawned[item.cacheKey] || 0);
+        if (left <= 0) continue;
+        const cost = queueBodyCost(item.body);
+        if (cost > energyCapacity || cost <= energyLeft) continue;
+        head = item;
+        break;
+    }
+    if (!head) {
+        room._spawnStall = undefined;
+        return null;
+    }
+    const cost = queueBodyCost(head.body);
+    let stall = room._spawnStall;
+    if (!stall || stall.key !== head.cacheKey || stall.cost !== cost) {
+        room._spawnStall = {key: head.cacheKey, cost: cost, since: Game.time, energy: energyLeft};
+        return null;
+    }
+    if (energyLeft > stall.energy + 50) {
+        stall.energy = energyLeft;
+        stall.since = Game.time;
+        return null;
+    }
+    if (Game.time - stall.since < SPAWN_STALL_TICKS) return null;
+
+    const budget = Math.floor(energyLeft / 50) * 50;
+    if (budget < reboot) return null;
+    let attempts = 0;
+    for (let i = 0; i < queue.length && attempts < 3; i++) {
+        const item = queue[i];
+        if (!item || !SHRINK_ROLES.has(item.role) || item.wave || item.military || item.operation) continue;
+        if (hold && !ENERGY_HOLD_FALLBACK.has(item.role)) continue;
+        const left = (item.remaining || 1) - (spawned[item.cacheKey] || 0);
+        if (left <= 0) continue;
+        const itemCost = queueBodyCost(item.body);
+        if (itemCost <= energyLeft || itemCost > energyCapacity) continue;
+        attempts++;
+        const info = Object.assign({}, item, {
+            other: Object.assign({}, item.other, {spawnBudget: budget}),
+        });
+        let generated;
+        try {
+            generated = new BodyGenerator(room.level, item.role, room, info).generateBody();
+        } catch (e) {
+            generated = null;
+        }
+        if (!generated || !generated.body || !generated.body.length) continue;
+        const nextCost = queueBodyCost(generated.body);
+        if (nextCost > energyLeft || nextCost < reboot) continue;
+        return {item: Object.assign({}, item, {body: generated.body}), cost: nextCost};
+    }
+    return null;
 }
 
 function pickQueueItem(queue, energyLeft, energyCapacity, opts) {
@@ -407,9 +503,9 @@ function pickQueueItem(queue, energyLeft, energyCapacity, opts) {
                 waitingOnEnergy = true;
                 break;
             }
-            // SKAttacker is 4100. Hold at every energy state so cheap remotes
+            // SKAttacker is the 4410 keeper guard. Hold at every energy state so cheap remotes
             // cannot drain the pad. Notify eN includes batteries; usableState
-            // 0/1 rooms with assigned SK never reached 4100 and sat ska0/skn12.
+            // 0/1 rooms with assigned SK never reached the guard cost and sat ska0/skn12.
             // Local SH/hauler/shuttle/defender and next-door miners still spawn.
             if (ENERGY_HOLD_ROLES.has(item.role) && opts.room) {
                 holdForEnergy = true;
@@ -544,6 +640,7 @@ function spawnQueuedCreep(room, availableSpawn, queuedBuild, body) {
     }
 
     if (spawnResult === OK) {
+        notePendingSpawn(name, spawnOpts.memory, body, availableSpawn.room.name);
         const cost = bodyCost;
         if (cost > 0 && global.bumpEnergyExpense) {
             const mil = !!(military || (typeof COMBAT_ROLES !== 'undefined' && COMBAT_ROLES.includes(role)));
@@ -803,7 +900,8 @@ function processBuildQueue(room) {
             spawnWaveFallback(reservedSpawns[i]);
             continue;
         }
-        break;
+        freeSpawns.push(reservedSpawns[i]);
+        continue;
     }
 
     for (let i = 0; i < freeSpawns.length; i++) {
@@ -816,9 +914,13 @@ function processBuildQueue(room) {
             skip: skipOffensive,
         });
         if (!pick.item) {
-            renewNearbyCreepIfNeeded(room, freeSpawns[i]);
+            const shrunk = shrinkStalledBody(room, queue, energyLeft, energyCapacity, spawned);
+            if (!shrunk || !consume(freeSpawns[i], shrunk.item, shrunk.cost)) {
+                renewNearbyCreepIfNeeded(room, freeSpawns[i]);
+            }
             continue;
         }
+        room._spawnStall = undefined;
         if (!consume(freeSpawns[i], pick.item, pick.cost)) {
             renewNearbyCreepIfNeeded(room, freeSpawns[i]);
         }

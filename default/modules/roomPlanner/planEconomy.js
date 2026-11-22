@@ -553,6 +553,9 @@ function freeTileForControllerContainer(room, pos, opts) {
         if (s.structureType === STRUCTURE_EXTENSION) {
             if (!isPlannerShadow(room)) {
                 try {
+                    if (!require('planRoads').mayRemoveBuilt(room, s, 'container-pad')) {
+                        return {ok: false, destroyed, removedSites};
+                    }
                     if (s.destroy() === OK) destroyed++;
                 } catch (e) {
                     return {ok: false, destroyed, removedSites};
@@ -564,6 +567,9 @@ function freeTileForControllerContainer(room, pos, opts) {
             if (!allowDestroyRoad) return {ok: false, destroyed, removedSites, needRoadDestroy: true};
             if (!isPlannerShadow(room)) {
                 try {
+                    if (!require('planRoads').mayRemoveBuilt(room, s, 'container-pad')) {
+                        return {ok: false, destroyed, removedSites};
+                    }
                     if (s.destroy() === OK) destroyed++;
                 } catch (e) {
                     return {ok: false, destroyed, removedSites};
@@ -650,7 +656,7 @@ function placeControllerContainer(room) {
         if (legacy && legacy.store && legacy.store.getUsedCapacity() === 0
             && !isPlannerShadow(room)) {
             try {
-                legacy.destroy();
+                if (require('planRoads').mayRemoveBuilt(room, legacy, 'controller-container')) legacy.destroy();
             } catch (e) { /* ignore */
             }
             room.memory.controllerContainer = undefined;
@@ -925,21 +931,38 @@ function buildSourceLink(room, source) {
         return {ok: false, reason: 'site', busy: true};
     }
 
-    // Walk steps, not Chebyshev: a source 6 tiles across walls is still a shuttle slog.
-    if (room.hub) {
-        const walk = pathLengthToHub(sourceContainer.pos, room.hub);
-        if (walk <= 8) {
-            return {ok: false, reason: 'near-hub'};
+    // A source link has to sit within range 2 of the source. Skipping a short
+    // walk left the source with no link at all.
+    const around = [];
+    const seen = new Set();
+    const pushAround = (pos) => {
+        if (!pos || pos.x == null) return;
+        const key = pos.x + ',' + pos.y;
+        if (seen.has(key)) return;
+        if (pos.getRangeTo && pos.getRangeTo(source) > 2) return;
+        seen.add(key);
+        around.push(pos);
+    };
+    const nearContainer = adjacentPositions(sourceContainer.pos);
+    for (let i = 0; i < nearContainer.length; i++) pushAround(nearContainer[i]);
+    const origin = source.pos || source;
+    for (let dy = -2; dy <= 2; dy++) {
+        for (let dx = -2; dx <= 2; dx++) {
+            if (!dx && !dy) continue;
+            if (Math.max(Math.abs(dx), Math.abs(dy)) > 2) continue;
+            const x = origin.x + dx;
+            const y = origin.y + dy;
+            if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+            pushAround(new RoomPosition(x, y, room.name));
         }
     }
-
-    const around = adjacentPositions(sourceContainer.pos);
     const scored = [];
     for (let i = 0; i < around.length; i++) {
         const position = around[i];
         if (linkTileBlocked(position)) continue;
         if (!shared && room.controller && position.isNearTo(room.controller)) continue;
         let score = position.countOpenTerrainAround ? (position.countOpenTerrainAround(true, true) || 0) : 0;
+        if (sourceContainer && position.isNearTo(sourceContainer)) score += 50;
         if (shared && isControllerLinkPos(position, room)) {
             score += 100 + scoreControllerLinkCandidate(position, room, sourceContainer);
         } else if (linkTileOnRoadNet(position, room)) {
@@ -1525,6 +1548,7 @@ function destroyLinkStructure(room, link) {
     const x = link.pos && link.pos.x;
     const y = link.pos && link.pos.y;
     try {
+        if (!require('planRoads').mayRemoveBuilt(room, link, 'link')) return false;
         if (link.destroy() === OK) {
             forgetLinkId(room, id);
             // Keep this tick's room.links / structure counts in sync so hub
@@ -1674,6 +1698,7 @@ function ensureHubLink(room) {
             for (let b = 0; b < structs.length; b++) {
                 if (HUB_LINK_RECLAIM.indexOf(structs[b].structureType) === -1) continue;
                 try {
+                    if (!require('planRoads').mayRemoveBuilt(room, structs[b], 'hub-link')) continue;
                     structs[b].destroy();
                 } catch (e) { /* ignore */
                 }
@@ -1981,15 +2006,39 @@ function placeLabs(room) {
     const labHub = new RoomPosition(labXY.x, labXY.y, room.name);
     const details = [];
     let clearedBlocker = false;
+    let hardBlocked = 0;
+    let already = 0;
+    let planned = null;
+    try {
+        planned = require('planAnchors').labPlacementTiles(room, {x: labXY.x, y: labXY.y});
+    } catch (e) {
+        planned = null;
+    }
+    if (!planned || !planned.length) {
+        planned = [];
+        for (let i = 0; i < labTemplate.length; i++) {
+            planned.push({x: labHub.x + labTemplate[i].x, y: labHub.y + labTemplate[i].y});
+        }
+    }
 
-    for (let i = 0; i < labTemplate.length; i++) {
-        const structure = labTemplate[i];
-        const pos = new RoomPosition(labHub.x + structure.x, labHub.y + structure.y, room.name);
+    for (let i = 0; i < planned.length; i++) {
+        const pos = new RoomPosition(planned[i].x, planned[i].y, room.name);
         if (pos.x < 1 || pos.x > 48 || pos.y < 1 || pos.y > 48) continue;
+        // Only tiles the lab search left free. Never clear a road, tower,
+        // link, factory, observer, or upgrader stand to make room.
+        try {
+            if (!require('planAnchors').isLabTemplateTileOpen(room, pos.x, pos.y)) {
+                hardBlocked++;
+                continue;
+            }
+        } catch (e) {
+            hardBlocked++;
+            continue;
+        }
         const wall = pos.checkForBuiltWall && pos.checkForBuiltWall();
         if (wall && !isPlannerShadow(room)) {
             try {
-                wall.destroy();
+                if (require('planRoads').mayRemoveBuilt(room, wall, 'lab-tile')) wall.destroy();
             } catch (e) { /* ignore */
             }
         }
@@ -2006,8 +2055,8 @@ function placeLabs(room) {
             if (!clearedBlocker
                 && (site.structureType === STRUCTURE_RAMPART
                     || site.structureType === STRUCTURE_WALL
-                    || site.structureType === STRUCTURE_ROAD
-                    || site.structureType === STRUCTURE_EXTENSION)) {
+                    || site.structureType === STRUCTURE_EXTENSION
+                    || site.structureType === STRUCTURE_ROAD)) {
                 if (!isPlannerShadow(room)) {
                     try {
                         if (site.remove() === OK) {
@@ -2023,11 +2072,29 @@ function placeLabs(room) {
         // lookFor is live; checkForAllStructure can still see a wall we just destroyed.
         const structs = pos.lookFor(LOOK_STRUCTURES);
         let blocked = false;
+        let haveLab = false;
         for (let s = 0; s < structs.length; s++) {
             const t = structs[s].structureType;
-            if (t === STRUCTURE_ROAD || t === STRUCTURE_RAMPART) continue;
+            if (t === STRUCTURE_LAB) {
+                haveLab = true;
+                continue;
+            }
+            if (t === STRUCTURE_ROAD) {
+                if (!isPlannerShadow(room)) {
+                    try {
+                        if (require('planRoads').mayRemoveBuilt(room, structs[s], 'lab-tile')) structs[s].destroy();
+                    } catch (e) { /* the road moves off this lab */
+                    }
+                }
+                continue;
+            }
+            if (t === STRUCTURE_RAMPART) continue;
             if ((t === STRUCTURE_WALL || t === STRUCTURE_EXTENSION) && !isPlannerShadow(room)) {
                 try {
+                    if (!require('planRoads').mayRemoveBuilt(room, structs[s], 'lab-tile')) {
+                        blocked = true;
+                        break;
+                    }
                     structs[s].destroy();
                 } catch (e) { /* ignore */
                 }
@@ -2036,7 +2103,14 @@ function placeLabs(room) {
             blocked = true;
             break;
         }
-        if (blocked) continue;
+        if (haveLab) {
+            already++;
+            continue;
+        }
+        if (blocked) {
+            hardBlocked++;
+            continue;
+        }
         const after = pos.lookFor(LOOK_STRUCTURES);
         for (let s = 0; s < after.length; s++) {
             const t = after[s].structureType;
@@ -2044,7 +2118,10 @@ function placeLabs(room) {
             blocked = true;
             break;
         }
-        if (blocked) continue;
+        if (blocked) {
+            hardBlocked++;
+            continue;
+        }
         // Terrain only — checkForImpassible caches a just-destroyed extension
         // for up to 10 ticks and would skip the tile we just freed.
         if (partial && pos.checkForWall && pos.checkForWall()) continue;
@@ -2053,7 +2130,9 @@ function placeLabs(room) {
         if (res.ok) {
             noteLayerTile(room, 'labs', pos);
             details.push({x: pos.x, y: pos.y, status: res.shadow ? 'shadow' : 'placed'});
-            return {placed: 1, details};
+            // Place the whole cluster this tick. A later road phase will
+            // otherwise pave the tiles we have not sited yet.
+            continue;
         }
         details.push({x: pos.x, y: pos.y, status: 'fail', code: res.code});
         if (res.code === FailureCodes.SITE_BUDGET_ROOM
@@ -2062,6 +2141,36 @@ function placeLabs(room) {
             break;
         }
     }
+    let placed = 0;
+    for (let i = 0; i < details.length; i++) {
+        if (details[i].status === 'placed' || details[i].status === 'shadow') placed++;
+    }
+    // A road on one stamp tile used to freeze nine labs. Drop that anchor and
+    // let the search continue from its cursor. A site-budget pause is not a miss.
+    if (hardBlocked && already + placed < planned.length) {
+        let budgetFail = false;
+        for (let i = 0; i < details.length; i++) {
+            const code = details[i].code;
+            if (code === FailureCodes.SITE_BUDGET_ROOM
+                || code === FailureCodes.SITE_BUDGET_GLOBAL
+                || code === FailureCodes.BUDGET_RESERVED_FOR_HIGHER) {
+                budgetFail = true;
+                break;
+            }
+        }
+        if (!budgetFail) {
+            const held = room.memory && room.memory.labClusterCache && room.memory.labClusterCache.base;
+            if (held) return {placed: placed, details, reason: 'base'};
+            try {
+                require('planAnchors').abandonLabCluster(room);
+            } catch (e) { /* keep the partial cluster if the helper is missing */
+            }
+            return {placed: placed, details, reason: 'incomplete'};
+        }
+    }
+    if (placed) return {placed: placed, details};
+    if (already >= planned.length) return {placed: 0, details, reason: 'have'};
+
     let budgetFail = false;
     for (let i = 0; i < details.length; i++) {
         const code = details[i].code;
@@ -2075,8 +2184,10 @@ function placeLabs(room) {
     // Unclaim/reclaim leaves a committed hub whose stamp is hard-blocked.
     // Do not drop after a same-tick site reclaim — that tile is free next visit.
     if (!budgetFail && !clearedBlocker) {
+        const held = room.memory && room.memory.labClusterCache && room.memory.labClusterCache.base;
+        if (held) return {placed: placed, details, reason: 'base'};
         try {
-            require('planAnchors').clearLabHubAnchor(room);
+            require('planAnchors').abandonLabCluster(room);
         } catch (e) {
             if (room.memory) {
                 delete room.memory.labHub;
@@ -2157,7 +2268,7 @@ function vacateExtractorPad(room, pos) {
     const extractor = extractorOn(pos);
     if (extractor) {
         try {
-            if (extractor.destroy() === OK) {
+            if (require('planRoads').mayRemoveBuilt(room, extractor, 'extractor') && extractor.destroy() === OK) {
                 changed = true;
                 if (typeof log !== 'undefined' && log.a) {
                     log.a(`${room.name} removing extractor at ${pos.x},${pos.y} (thorium depleted)`, 'PLANNER');
@@ -2172,7 +2283,7 @@ function vacateExtractorPad(room, pos) {
         if (!c || !c.pos || c.pos.getRangeTo(pos) !== 1) continue;
         if (isSourceOrControllerPad(room, c.pos)) continue;
         try {
-            if (c.destroy() === OK) {
+            if (require('planRoads').mayRemoveBuilt(room, c, 'extractor-pad') && c.destroy() === OK) {
                 changed = true;
                 if (room.memory.extractorContainer === c.id) room.memory.extractorContainer = undefined;
             }
@@ -2233,7 +2344,7 @@ function vacateLeftoverThoriumPads(room, mineral) {
     if (rememberedPad && rememberedPad.pos && !(keep && rememberedPad.pos.getRangeTo(keep) === 1)
         && !isPlannerShadow(room) && !isSourceOrControllerPad(room, rememberedPad.pos)) {
         try {
-            if (rememberedPad.destroy() === OK) {
+            if (require('planRoads').mayRemoveBuilt(room, rememberedPad, 'extractor-pad') && rememberedPad.destroy() === OK) {
                 room.memory.extractorContainer = undefined;
                 if (room._invalidateStructureCaches) room._invalidateStructureCaches();
             }

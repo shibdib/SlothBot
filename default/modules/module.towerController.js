@@ -840,7 +840,10 @@ function findBestTarget(room, towers, hostiles, roomDrain, friendlies) {
  */
 function shotMode(state) {
     if (state.blacklisted && !state.contact) return null;
-    if (!state.kill && !state.structureThreat && !state.cover && !state.invader) return null;
+    // Edge dancers are dropped before this runs. A player standing in the
+    // room is shot when the volley beats their heal, same as an invader.
+    // An out-healed creep that is not on a structure and not in a fight is
+    // still a drain.
     if (!state.kill && !(state.net > 0) && !state.contact && !state.cover) return null;
     return state.kill ? 'kill' : 'defend';
 }

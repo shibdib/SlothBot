@@ -259,6 +259,7 @@ function clearSpawnTile(room, pos) {
         }
         if (s.structureType === STRUCTURE_RAMPART || s.structureType === STRUCTURE_ROAD) continue;
         try {
+            if (!require('planRoads').mayRemoveBuilt(room, s, 'spawn-tile')) continue;
             if (s.destroy() === OK) {
                 destroyed++;
                 if (typeof log !== 'undefined' && log.a) {

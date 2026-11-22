@@ -2,9 +2,12 @@
  * Military CPU budget.
  *
  * The unused CPU_TASK_LIMITS.military value (tools.misc) is 15% of the
- * account limit. Gating reads that number. A 25-tick average of the military
- * phase, plus a cap on longbowSquad creeps, holds offensive, stronghold, and
- * patrol escalation. Owned-room defense does not.
+ * account limit. The 25-tick military phase average, the bucket and the
+ * tick average are still measured and reported (bucketLow / cpuHot /
+ * overCpu), but they no longer gate anything: Bob's rule (t445u) is that
+ * military is never CPU-throttled, because waves held or shrunk for CPU
+ * lose ops. Only the longbowSquad count cap (not a CPU rule) holds
+ * offensive, stronghold, and patrol escalation. Owned-room defense never.
  *
  * Squad counts are filled once per tick from the creep loop. No second scan.
  */
@@ -57,7 +60,8 @@ function assess(view) {
     const overCpu = used > budget;
     const overSquads = squads >= cap;
     return {
-        gated: bucketLow || cpuHot || overCpu || overSquads,
+        // CPU/bucket state is informational only. The squad cap is a count rule.
+        gated: overSquads,
         bucketLow: bucketLow,
         cpuHot: cpuHot,
         overCpu: overCpu,
@@ -249,6 +253,30 @@ function parkedStep(input) {
     return step;
 }
 
+// One log line per wave decision change per op/destination, so a held,
+// shrunk or launched wave is visible in the console without a line per tick.
+const waveSeen = Object.create(null);
+let waveChanges = 0;
+let waveLog = [];
+
+function noteWave(operation, dest, info) {
+    if (!operation || !dest) return false;
+    const v = info || {};
+    const sig = String(v.mode || '') + '|' + (v.queue === undefined ? '' : String(v.queue))
+        + '|' + (v.waitFor || 0) + '|' + String(v.reason || '');
+    const key = operation + ':' + dest;
+    if (waveSeen[key] === sig) return false;
+    waveSeen[key] = sig;
+    waveChanges++;
+    const now = typeof Game !== 'undefined' ? Game.time : 0;
+    waveLog.push({t: now, op: operation, dest: dest, sig: sig});
+    if (waveLog.length > 20) waveLog.shift();
+    if (typeof log !== 'undefined' && log && log.a) {
+        log.a(`${operation} ${dest} wave ${sig} (squads ${squads()}/${SQUAD_CAP})`, 'MILITARY WAVE:');
+    }
+    return true;
+}
+
 function stats() {
     const g = currentGate();
     return {
@@ -256,6 +284,11 @@ function stats() {
         used: g.used,
         gated: g.gated ? 1 : 0,
         squads: g.squads,
+        // Informational: these used to gate waves and must not again.
+        bucketLow: g.bucketLow ? 1 : 0,
+        cpuHot: g.cpuHot ? 1 : 0,
+        overCpu: g.overCpu ? 1 : 0,
+        waveChanges: waveChanges,
     };
 }
 
@@ -265,6 +298,9 @@ function reset() {
     gateTick = -1;
     gateCache = null;
     tally = null;
+    for (const k in waveSeen) delete waveSeen[k];
+    waveChanges = 0;
+    waveLog = [];
 }
 
 module.exports = {
@@ -293,5 +329,7 @@ module.exports = {
     orphanAction: orphanAction,
     parkedStep: parkedStep,
     stats: stats,
+    noteWave: noteWave,
+    waveLog: () => waveLog.slice(),
     reset: reset,
 };

@@ -81,7 +81,6 @@ function createEmptyPlan(options) {
             migratedTick: null,
             lastSyncTick: null,
             lastRun: null,
-            lastFailures: [],
             layoutVersions: {},
             legacyVersions: {},
         },
@@ -580,16 +579,59 @@ function absorbLegacySkip(plan, mem) {
     }
 }
 
+// Planner failure log lives on the heap (diagnostic only; ~240 KB of Memory
+// across 41 rooms before). Keyed by the plan object; lost on global reset.
+const FAILURES = typeof WeakMap === 'function' ? new WeakMap() : null;
+
+function failuresOf(plan, create) {
+    if (!plan || typeof plan !== 'object') return [];
+    if (!FAILURES) {
+        if (!plan.meta) plan.meta = {};
+        if (!plan.meta.lastFailures && create) plan.meta.lastFailures = [];
+        return plan.meta.lastFailures || [];
+    }
+    let list = FAILURES.get(plan);
+    if (!list) {
+        list = [];
+        if (create) FAILURES.set(plan, list);
+    }
+    return list;
+}
+
+/**
+ * Move plan.meta.lastFailures from Memory to the heap. The Memory key is
+ * deleted only after the heap copy is verified equal.
+ * @returns {number} entries moved (0 when nothing to do or not verified)
+ */
+function migrateFailures(plan) {
+    if (!FAILURES || !plan || !plan.meta || plan.meta.lastFailures === undefined) return 0;
+    const old = plan.meta.lastFailures;
+    if (!Array.isArray(old)) {
+        delete plan.meta.lastFailures;
+        return 0;
+    }
+    const list = failuresOf(plan, true);
+    for (let i = 0; i < old.length; i++) list.push(old[i]);
+    while (list.length > MAX_FAILURES) list.shift();
+    const tail = old.slice(-Math.min(old.length, list.length));
+    let ok = FAILURES.get(plan) === list;
+    for (let i = 0; ok && i < tail.length; i++) {
+        if (list[list.length - tail.length + i] !== tail[i]) ok = false;
+    }
+    if (!ok) return 0;
+    delete plan.meta.lastFailures;
+    return old.length;
+}
+
 /**
  * @param {object} plan
  * @param {{code:string, layer?:string, detail?:*, tick?:number, source?:string}} entry
  * @param {number} [now]
  */
 function pushFailure(plan, entry, now) {
-    if (!plan.meta.lastFailures) plan.meta.lastFailures = [];
     const tick = entry.tick != null ? entry.tick : (now || 0);
     // Dedupe identical code+layer+source within same tick
-    const list = plan.meta.lastFailures;
+    const list = failuresOf(plan, true);
     for (let i = list.length - 1; i >= 0 && i >= list.length - 5; i--) {
         const prev = list[i];
         if (prev.tick === tick && prev.code === entry.code && prev.layer === entry.layer
@@ -614,6 +656,7 @@ function pushFailure(plan, entry, now) {
  * @returns {object} plan
  */
 function migrateFromLegacy(room) {
+    if (!room || !storeReady(room)) return null;
     const mode = room.memory && room.memory.dynamicLayout ? 'dynamic' : 'bunker';
     const plan = createEmptyPlan({mode});
     syncFromLegacy(room, plan);
@@ -630,10 +673,23 @@ function migrateFromLegacy(room) {
  * @param {{resync?: boolean, forceMigrate?: boolean, authority?: 'plan'|'legacy'}} [options]
  * @returns {object|null}
  */
+function storeReady(room) {
+    try {
+        const ps = require('planStore');
+        if (ps.ready(room.name)) return true;
+        ps.noteSkip(room.name, 'ensure');
+        return false;
+    } catch (e) {
+        return true;
+    }
+}
+
 function ensurePlan(room, options) {
     if (!room || !room.memory) return null;
     const opts = options || {};
     let plan = getPlan(room);
+    // Plan stored in a segment that is not on the heap yet: skip, never re-plan.
+    if (!storeReady(room)) return plan || null;
 
     if (!plan || opts.forceMigrate) {
         plan = migrateFromLegacy(room);
@@ -744,7 +800,7 @@ function inspectPlan(room) {
             authority: plan.meta.authority,
             layoutVersions: plan.meta.layoutVersions,
             legacyVersions: plan.meta.legacyVersions,
-            lastFailures: (plan.meta.lastFailures || []).slice(-5),
+            lastFailures: failuresOf(plan, false).slice(-5),
         },
         legacy: summarizeLegacy(room.memory),
     };
@@ -772,6 +828,11 @@ function summarizeLegacy(mem) {
  */
 function clearPlan(room) {
     if (!room || !room.memory) return false;
+    if (!storeReady(room)) return false;
+    try {
+        require('planStore').remove(room.name);
+    } catch (e) { /* store optional */
+    }
     delete room.memory[PLAN_MEMORY_KEY];
     return true;
 }
@@ -845,6 +906,8 @@ module.exports = {
     clearPlan,
     remigratePlan,
     pushFailure,
+    failuresOf,
+    migrateFailures,
     packTiles,
     unpackTiles,
     getHub,
