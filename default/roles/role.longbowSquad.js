@@ -310,7 +310,7 @@ class RoleLongbowSquad {
             return;
         }
         if (this.retireOrphan()) return;
-<<<<<<< HEAD
+        if (this.retireContestOrphan()) return;
         // An open claim is the whole tick. Muster, form-up, and a stall
         // used to run after tryToBoost and leave the creep on the pad.
         // One move per tick, and it is tryToBoost's. walkOpenClaim used to
@@ -328,9 +328,6 @@ class RoleLongbowSquad {
                 return;
             }
         }
-=======
-        if (this.retireContestOrphan()) return;
->>>>>>> d41fc77b
         if (this.housekeeping()) {
             this.noteSiege(false);
             return;
