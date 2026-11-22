@@ -404,21 +404,16 @@ function prepareQueueItems(merged, room) {
     for (const key in merged) {
         const creep = merged[key];
         if (recovery) {
-<<<<<<< HEAD
-            if (creep.operation || !isRecoverySpawnRole(creep.role)) {
+            // Haul mode already queued a remote hauler for a miner on a pad.
+            // Dropping it here left that pad full while the spawn sat idle.
+            const remoteHaul = creep.role === 'remoteHauler';
+            if (creep.operation || (!isRecoverySpawnRole(creep.role) && !remoteHaul)) {
                 if (creep.operation === 'roomDenial' || creep.operation === 'stronghold') {
                     stampSpawnWhy(creep.destination, 'recovery skip ' + creep.role);
                 }
                 continue;
             }
-            if (creep.destination && creep.destination !== room.name) continue;
-=======
-            // Haul mode already queued a remote hauler for a miner on a pad.
-            // Dropping it here left that pad full while the spawn sat idle.
-            const remoteHaul = creep.role === 'remoteHauler';
-            if (creep.operation || (!isRecoverySpawnRole(creep.role) && !remoteHaul)) continue;
             if (!remoteHaul && creep.destination && creep.destination !== room.name) continue;
->>>>>>> d41fc77b
         }
         // Lab tech and reserver bodies are larger than a short bank. They
         // wait until a hauler can fill the room.
