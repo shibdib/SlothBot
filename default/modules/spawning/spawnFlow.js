@@ -657,6 +657,40 @@ function lowestAdjusted(room, list) {
     return best;
 }
 
+/** Rampart hits added per repair chunk while a hungry RCL8 room is energy-poor. */
+const HUNGRY_POOR_WALL_CHUNK = 50000;
+
+/** Below the RCL8 floor with no live waller, queue the waller just behind drones. Never lowers an already-better (smaller) priority. */
+function hungryWallerPriority(basePriority, hungry, liveWallers) {
+    if (!hungry || liveWallers > 0) return basePriority;
+    const urgent = PRIORITIES.drone + 1;
+    return basePriority < urgent ? basePriority : urgent;
+}
+
+/** Lowest-hits rampart in list (STRUCTURE_RAMPART only). Prefer ones not in claimed (a Set of ids, may be null) or equal to myId; if all are claimed use all ramparts. Return null when there are no ramparts. Ties: first in list. */
+function pickLowestRampart(list, claimed, myId) {
+    if (!list || !list.length) return null;
+    let open = null;
+    let openHits = Infinity;
+    let any = null;
+    let anyHits = Infinity;
+    for (let i = 0; i < list.length; i++) {
+        const s = list[i];
+        if (!s || s.structureType !== STRUCTURE_RAMPART) continue;
+        const h = s.hits || 0;
+        if (h < anyHits) {
+            any = s;
+            anyHits = h;
+        }
+        const free = !claimed || !claimed.has(s.id) || s.id === myId;
+        if (free && h < openHits) {
+            open = s;
+            openHits = h;
+        }
+    }
+    return open || any;
+}
+
 function roomAnchorXY(room) {
     const spot = (room && room.storage && room.storage.pos)
         || (room && room.spawns && room.spawns[0] && room.spawns[0].pos)
@@ -1414,6 +1448,9 @@ module.exports = {
     markPressurePlaced,
     pressureAdjustedHits,
     lowestAdjusted,
+    pickLowestRampart,
+    hungryWallerPriority,
+    HUNGRY_POOR_WALL_CHUNK,
     towerCoverage,
     tileNearExit,
     roomAnchorXY,

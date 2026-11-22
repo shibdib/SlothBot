@@ -13,6 +13,9 @@ const {
     widestNukeGap,
     hasRampartPressure,
     lowestAdjusted,
+    barrierEnergyState,
+    pickLowestRampart,
+    HUNGRY_POOR_WALL_CHUNK,
 } = require('spawnFlow');
 const {readThreat} = require('module.threatDecay');
 
@@ -465,6 +468,7 @@ class RoleWaller {
         if (barrierStructures.length && this.room.controller && this.room.controller.my) {
             const floor = bootstrapHits();
             const bootstrap = rampartsNeedBootstrap(this.room);
+            const hungryPoor = !bootstrap && rcl8HungryBarrier(this.room) && barrierEnergyState(this.room) < 2;
             let pool = barrierStructures;
             if (bootstrap) {
                 const dying = barrierStructures.filter((s) =>
@@ -497,7 +501,10 @@ class RoleWaller {
             } else if (!target) {
                 const available = open(pool);
                 const pickFrom = available.length ? available : pool;
-                if (hasRampartPressure(this.room)) {
+                const hungryPick = hungryPoor ? pickLowestRampart(pool, claimed, myId) : null;
+                if (hungryPick) {
+                    target = hungryPick;
+                } else if (hasRampartPressure(this.room)) {
                     target = lowestAdjusted(this.room, pickFrom);
                 } else {
                     const minHits = _.min(pickFrom, 'hits').hits;
@@ -519,7 +526,8 @@ class RoleWaller {
                 } else if (target.structureType === STRUCTURE_RAMPART && target.hits < SAFE_RAMPART_HITS) {
                     this.creep.memory.targetWallHits = SAFE_RAMPART_HITS;
                 } else {
-                    const chunk = maintenance ? 100000 : 200000;
+                    let chunk = maintenance ? 100000 : 200000;
+                    if (hungryPoor) chunk = HUNGRY_POOR_WALL_CHUNK;
                     this.creep.memory.targetWallHits = Math.min(target.hits + chunk, cap);
                 }
             }
