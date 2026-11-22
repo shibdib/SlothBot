@@ -228,6 +228,12 @@ class RoleHubManager {
     // new request does not wait on the warehouse plan TTL.
     warehouseTask() {
         const cap = this.creep.store.getCapacity() || 0;
+        const drain = RoleLabTech.planTerminalEnergyDrain(this.room, cap);
+        if (drain
+            && adjacentTo(this.creep, Game.getObjectById(drain.withdrawTarget))
+            && adjacentTo(this.creep, Game.getObjectById(drain.deliveryTarget))) {
+            return drain;
+        }
         const ally = RoleLabTech.planAllyExportTask(this.room, cap);
         if (ally) {
             const aSrc = Game.getObjectById(ally.withdrawTarget);
