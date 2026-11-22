@@ -13,7 +13,6 @@ const {
     widestNukeGap,
     hasRampartPressure,
     lowestAdjusted,
-    barrierEnergyState,
     pickLowestRampart,
     HUNGRY_POOR_WALL_CHUNK,
 } = require('spawnFlow');
@@ -30,6 +29,40 @@ let wallerTargetTick = -1;
 let wallerTargetCache = {};
 let urgentTick = -1;
 const urgentCache = {};
+
+// Hungry RCL8: a rampart this far above the room's lowest rampart is dropped as a target.
+const HUNGRY_TARGET_SLACK = 300000;
+
+/**
+ * True when a hungry RCL8 waller should abandon its current rampart target.
+ * @param {number} targetHits hits on the current target
+ * @param {number} lowestHits lowest rampart hits in the room
+ * @returns {boolean}
+ */
+function shouldDropHungryTarget(targetHits, lowestHits) {
+    return targetHits - lowestHits > HUNGRY_TARGET_SLACK;
+}
+
+let lowestRampartTick = -1;
+const lowestRampartCache = {};
+
+/** Lowest rampart hits in the room, cached per tick. */
+function lowestRampartHits(room) {
+    if (lowestRampartTick !== Game.time) {
+        lowestRampartTick = Game.time;
+        for (const key in lowestRampartCache) delete lowestRampartCache[key];
+    }
+    if (lowestRampartCache[room.name] === undefined) {
+        let min = Infinity;
+        const barriers = room.barriers || [];
+        for (let i = 0; i < barriers.length; i++) {
+            const s = barriers[i];
+            if (s.structureType === STRUCTURE_RAMPART && s.hits < min) min = s.hits;
+        }
+        lowestRampartCache[room.name] = min;
+    }
+    return lowestRampartCache[room.name];
+}
 
 function bootstrapHits() {
     return typeof RAMPART_BOOTSTRAP_HITS === 'number' ? RAMPART_BOOTSTRAP_HITS : 3000;
@@ -441,7 +474,22 @@ class RoleWaller {
         return this.barriersNeedingRepair(maintenance).length > 0;
     }
 
+    // Hungry RCL8: drop a rampart target far above the lowest rampart so the waller re-picks.
+    dropOverlargeHungryTarget() {
+        const id = this.creep.memory.currentTarget;
+        if (!id || rampartsNeedBootstrap(this.room) || !rcl8HungryBarrier(this.room)) return;
+        if (roomThreat(this.room)) return;
+        const nuke = nukeDefenseStatus(this.room);
+        if (nuke.short > 0 && nuke.eta > 0 && nuke.eta <= 30000) return;
+        const target = Game.getObjectById(id);
+        if (!target || target.structureType !== STRUCTURE_RAMPART) return;
+        if (!shouldDropHungryTarget(target.hits, lowestRampartHits(this.room))) return;
+        delete this.creep.memory.currentTarget;
+        delete this.creep.memory.targetWallHits;
+    }
+
     walling(maintenance = false) {
+        this.dropOverlargeHungryTarget();
         if (this.creep.memory.currentTarget && Game.getObjectById(this.creep.memory.currentTarget)) {
             return this.continueWall(maintenance);
         }
@@ -468,7 +516,7 @@ class RoleWaller {
         if (barrierStructures.length && this.room.controller && this.room.controller.my) {
             const floor = bootstrapHits();
             const bootstrap = rampartsNeedBootstrap(this.room);
-            const hungryPoor = !bootstrap && rcl8HungryBarrier(this.room) && barrierEnergyState(this.room) < 2;
+            const hungry = !bootstrap && rcl8HungryBarrier(this.room);
             let pool = barrierStructures;
             if (bootstrap) {
                 const dying = barrierStructures.filter((s) =>
@@ -501,7 +549,7 @@ class RoleWaller {
             } else if (!target) {
                 const available = open(pool);
                 const pickFrom = available.length ? available : pool;
-                const hungryPick = hungryPoor ? pickLowestRampart(pool, claimed, myId) : null;
+                const hungryPick = hungry ? pickLowestRampart(pool, claimed, myId) : null;
                 if (hungryPick) {
                     target = hungryPick;
                 } else if (hasRampartPressure(this.room)) {
@@ -527,7 +575,7 @@ class RoleWaller {
                     this.creep.memory.targetWallHits = SAFE_RAMPART_HITS;
                 } else {
                     let chunk = maintenance ? 100000 : 200000;
-                    if (hungryPoor) chunk = HUNGRY_POOR_WALL_CHUNK;
+                    if (hungry) chunk = HUNGRY_POOR_WALL_CHUNK;
                     this.creep.memory.targetWallHits = Math.min(target.hits + chunk, cap);
                 }
             }
@@ -539,4 +587,5 @@ class RoleWaller {
 }
 
 profiler.registerClass(RoleWaller, 'Waller');
+RoleWaller.shouldDropHungryTarget = shouldDropHungryTarget;
 module.exports = RoleWaller;

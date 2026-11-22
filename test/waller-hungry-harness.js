@@ -32,6 +32,8 @@ Module.prototype.require = function (id) {
             isFunnelRoom: function () { return false; },
         };
     }
+    if (id === 'tools.profiler') return {registerClass: function () {}};
+    if (id === 'module.threatDecay') return {readThreat: function () { return 0; }};
     return origRequire.apply(this, arguments);
 };
 
@@ -46,6 +48,10 @@ global.Memory = {};
 global.PRIORITIES = {drone: 3, remoteBuilder: 7, upgrader: 6, hauler: 2, defender: 3};
 global.STRUCTURE_RAMPART = 'rampart';
 global.STRUCTURE_WALL = 'constructedWall';
+global.OK = 0;
+global.ICONS = {castle: 'castle'};
+global.SAFE_RAMPART_HITS = 100000;
+global.RAMPART_HITS_MAX = {8: 300000000};
 
 const flow = require(SPAWN_FLOW);
 
@@ -92,6 +98,56 @@ assert(flow.pickLowestRampart([{id: 'w', structureType: 'constructedWall', hits:
     'walls-only list returns null');
 
 assert(flow.HUNGRY_POOR_WALL_CHUNK === 50000, 'the hungry poor chunk is 50k');
+
+const RoleWaller = require(path.join(ROOT, 'default/roles/role.waller.js'));
+
+assert(RoleWaller.shouldDropHungryTarget(1600000, 116000) === true,
+    'a 1.6M target is dropped when the lowest rampart is 116k');
+assert(RoleWaller.shouldDropHungryTarget(141000, 116000) === false,
+    'a 141k target is kept when the lowest rampart is 116k');
+
+const byId = {};
+Game.creeps = {};
+Game.getObjectById = function (id) { return byId[id] || null; };
+
+function hungryRoom(name, list) {
+    const ramparts = list.map((r, i) => ({id: r.id, structureType: STRUCTURE_RAMPART, hits: r.hits, pos: {x: i, y: 0}}));
+    ramparts.forEach((s) => { byId[s.id] = s; });
+    return {name, controller: {my: true, level: 8}, ramparts, barriers: ramparts, constructionSites: [], memory: {}, myCreeps: []};
+}
+
+function makeWaller(room, memory) {
+    const w = Object.create(RoleWaller.prototype);
+    w.room = room;
+    w.creep = {
+        memory, room, pos: {x: 0, y: 0},
+        say() {}, repair() { return OK; }, holdRangedWork() {}, clearShibMove() {}, shibMove() {},
+    };
+    w.barriersNeedingRepair = () => room.ramparts;
+    w.barrierRepairCap = () => 300000000;
+    return w;
+}
+
+Game.time = 10;
+const roomA = hungryRoom('E37S16', [{id: 'big', hits: 1633891}, {id: 'mid', hits: 141000}, {id: 'low', hits: 116801}]);
+const wallerA = makeWaller(roomA, {currentTarget: 'big', targetWallHits: 1700000, task: 'waller'});
+wallerA.walling();
+assert(wallerA.creep.memory.currentTarget === 'low',
+    'hungry room drops the 1.6M target and repairs the lowest rampart');
+
+Game.time = 11;
+const roomB = hungryRoom('E38S16', [{id: 'mid2', hits: 141000}, {id: 'low2', hits: 116000}]);
+const wallerB = makeWaller(roomB, {currentTarget: 'mid2', targetWallHits: 150000, task: 'waller'});
+wallerB.walling();
+assert(wallerB.creep.memory.currentTarget === 'mid2',
+    'a 141k target is kept when the lowest rampart is 116k');
+
+Game.time = 12;
+const roomC = hungryRoom('E39S16', [{id: 'a3', hits: 300000}, {id: 'b3', hits: 145772}, {id: 'c3', hits: 116000}]);
+const wallerC = makeWaller(roomC, {});
+wallerC.walling();
+assert(wallerC.creep.memory.currentTarget === 'c3',
+    'hungry room with no target picks the lowest rampart');
 
 if (failed) {
     console.error(failed + ' failed');
