@@ -35,11 +35,8 @@ const {
 } = require('spawnFlow');
 const {allyNeedAmount, allyNeedFingerprint, shouldStageAllyEnergy} = require('termTransfers');
 const {hasLiveHubManager, hubManagerAdjacentTo} = require('spawnHub');
-<<<<<<< HEAD
 const boostClaim = require('module.boostClaim');
-=======
 const {terminalEnergyFloor} = require('bodyHelpers');
->>>>>>> d41fc77b
 
 const BALANCE_MIN_TRANSFER = 100;
 // A haul that does not change tile or carry is not walking. Drop it so the
