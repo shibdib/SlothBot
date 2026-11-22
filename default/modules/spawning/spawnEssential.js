@@ -14,7 +14,8 @@ const {
     barrierHitsTarget,
     nukeDefenseStatus,
     wallerNukePlan,
-    spawnEnergyHungry
+    spawnEnergyHungry,
+    hungryWallerPriority
 } = require('spawnFlow');
 const {getCreepCount} = require('spawnCounts');
 const {queueCreepIfNeeded, clearRoomRoleQueue} = require('spawnQueue');
@@ -298,12 +299,13 @@ function resolveWallerNeed(room, barrierSites, spareIncome) {
     const nuke = nukeDefenseStatus(room);
     const nukePlan = wallerNukePlan(nuke.short, nuke.eta, barrierEnergyState(room));
     if (!allowsSeal) {
-        if (!nukePlan && !rcl8Hungry) return {wallerCount: 0, urgentWalls: false, pumping: false, nukeBand: null};
+        if (!nukePlan && !rcl8Hungry) return {wallerCount: 0, urgentWalls: false, pumping: false, nukeBand: null, hungry: false};
         return {
             wallerCount: Math.max(nukePlan ? nukePlan.count : 0, hungryCount),
             urgentWalls: true,
             pumping: false,
             nukeBand: nukePlan ? nukePlan.band : null,
+            hungry: rcl8Hungry,
         };
     }
     let missingSeal = false;
@@ -337,11 +339,13 @@ function resolveWallerNeed(room, barrierSites, spareIncome) {
     const atTarget = dying === 0 && unsafe === 0 && thin === 0;
     wallerCount = applyLowIncomeWallerCap(wallerCount, spendState, spareIncome, nukePlan, atTarget);
     if (nukePlan) wallerCount = Math.max(wallerCount, nukePlan.count);
+    if (rcl8Hungry) wallerCount = Math.max(wallerCount, 1);
     return {
         wallerCount,
         urgentWalls: bootstrap || sealUnsafe || !!nukePlan,
         pumping: thin > 0 && spendState >= 2,
         nukeBand: nukePlan ? nukePlan.band : null,
+        hungry: rcl8Hungry,
     };
 }
 
@@ -536,7 +540,7 @@ function essentialCreepQueue(room) {
     // -- Wallers --
     if (!recovery) {
         const tWall = Game.cpu.getUsed();
-        const {wallerCount, urgentWalls, pumping, nukeBand} = resolveWallerNeed(room, barrierSites, spareIncome);
+        const {wallerCount, urgentWalls, pumping, nukeBand, hungry} = resolveWallerNeed(room, barrierSites, spareIncome);
         mark('wall', tWall);
         // A decaying threat keeps the waller ahead of remote builders until the
         // line reaches 0. Nuke bands still outrank that, and the count does not change.
@@ -545,6 +549,7 @@ function essentialCreepQueue(room) {
             : (pumping ? PRIORITIES.upgrader : PRIORITIES.remoteBuilder);
         if (nukeBand === 'soon') wallerPriority = PRIORITIES.hauler;
         else if (nukeBand === 'mid') wallerPriority = PRIORITIES.defender;
+        wallerPriority = hungryWallerPriority(wallerPriority, hungry, getCreepCount(room, 'waller'));
         queueRoleOrClear({
             room, role: 'waller',
             priority: wallerPriority,
