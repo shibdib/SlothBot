@@ -227,8 +227,27 @@ function canMoveTrailer(truck, trailer) {
     return canMoveTrailerWeight(truck, getCreepMoveWeight(trailer), false);
 }
 
+/**
+ * Stationary harvester still travelling on too few MOVE parts. Only counts
+ * before it reaches its work tile (same arrived flags as isParkedWorkTile).
+ */
+function isSlowStationaryHarvester(creep) {
+    if (!creep || creep.className) return false;
+    const mem = creep.memory;
+    if (!mem || mem.role !== 'stationaryHarvester') return false;
+    if (mem.onContainer || mem.inPlace || mem.inPosition) return false;
+    if (typeof creep.getActiveBodyparts !== 'function' || typeof creep.hasActiveBodyparts !== 'function') return false;
+    if (creep.hasActiveBodyparts(HEAL)) return false;
+    const move = creep.getActiveBodyparts(MOVE);
+    if (!move) return false;
+    const body = creep.body;
+    if (!body) return false;
+    return move * 4 < body.length - move;
+}
+
 function needsTow(creep) {
-    return !!(creep && !creep.className && !creep.hasActiveBodyparts(MOVE) && !creep.hasActiveBodyparts(HEAL));
+    if (creep && !creep.className && !creep.hasActiveBodyparts(MOVE) && !creep.hasActiveBodyparts(HEAL)) return true;
+    return isSlowStationaryHarvester(creep);
 }
 
 function isPullSwapBlocker(creep) {
