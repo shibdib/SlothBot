@@ -386,18 +386,14 @@ function miscCreepQueue(room) {
     // 25 CARRY is 2500 energy. Leave the slot empty until the bank can fill it.
     if (!roomSpawnStarved(room) && ((room.storage && (room.terminal || room.factory
             || (room.labs && room.labs.length) || miningThorium))
-<<<<<<< HEAD
-        || (harvestDeposit && (room.storage || room.terminal))) {
+        || (harvestDeposit && (room.storage || room.terminal)))) {
         // A siege wave floors near hauler+0.5 and used to spawn the whole
-        // quad before the only creep that can fill the labs.
-        const techPri = (!getCreepCount(room, 'labTech') && boostClaimNeedsHaul(room))
+        // quad before the only creep that can fill the labs. The cheap lab
+        // scan runs first so getCreepCount is only read when a haul is due.
+        const techPri = (boostClaimNeedsHaul(room) && !getCreepCount(room, 'labTech'))
             ? PRIORITIES.hauler
             : PRIORITIES.mineralHarvester;
         queueCreepIfNeeded({room, role: 'labTech', priority: techPri, numberNeeded: 1});
-=======
-        || (harvestDeposit && (room.storage || room.terminal)))) {
-        queueCreepIfNeeded({room, role: 'labTech', priority: PRIORITIES.mineralHarvester, numberNeeded: 1});
->>>>>>> d41fc77b
     }
 
     if (room.level >= MAX_LEVEL - 1 && room.level >= 4 && !room.memory.dangerousAttack) {
