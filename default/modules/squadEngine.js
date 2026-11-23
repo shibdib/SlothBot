@@ -4843,9 +4843,28 @@ function plainTiles(roomName) {
     return grid;
 }
 
+// Engine rule (movement.js): our own construction site for an obstacle
+// structure blocks movement exactly like a wall. This is the one place
+// that decides it. Every squad search and step check reads it via costAt.
+function obstacleTypes() {
+    if (typeof OBSTACLE_OBJECT_TYPES !== 'undefined' && OBSTACLE_OBJECT_TYPES) return OBSTACLE_OBJECT_TYPES;
+    return ['spawn', 'extension', 'link', 'constructedWall', 'storage', 'tower', 'observer',
+        'powerSpawn', 'powerBank', 'lab', 'terminal', 'nuker', 'factory', 'invaderCore'];
+}
+
+function isOwnObstacleSite(site) {
+    if (!site || !site.pos || !site.my) return false;
+    const types = obstacleTypes();
+    for (let i = 0; i < types.length; i++) {
+        if (types[i] === site.structureType) return true;
+    }
+    return false;
+}
+
 function costFor(roomName, squadIds) {
     const grid = plainTiles(roomName);
     const tired = Object.create(null);
+    const obstacle = Object.create(null);
     const room = typeof Game !== 'undefined' && Game.rooms ? Game.rooms[roomName] : null;
     if (room && room.find) {
         const creeps = room.find(typeof FIND_CREEPS !== 'undefined' ? FIND_CREEPS : 2) || [];
@@ -4854,9 +4873,15 @@ function costFor(roomName, squadIds) {
             if (!c || !c.pos || (squadIds && squadIds[c.id])) continue;
             tired[c.pos.x + ',' + c.pos.y] = 1;
         }
+        const findSites = typeof FIND_CONSTRUCTION_SITES !== 'undefined' ? FIND_CONSTRUCTION_SITES : 111;
+        const sites = room.find(findSites) || [];
+        for (let i = 0; i < sites.length; i++) {
+            const site = sites[i];
+            if (isOwnObstacleSite(site)) obstacle[site.pos.x + ',' + site.pos.y] = 1;
+        }
     }
     return function (x, y) {
-        if (tired[x + ',' + y]) return BLOCKED;
+        if (tired[x + ',' + y] || obstacle[x + ',' + y]) return BLOCKED;
         return grid[y * 50 + x] || PLAIN;
     };
 }
