@@ -15,6 +15,7 @@ const {plannerShouldStop, canAffordMinCut} = require('planState');
 const geom = require('planGeomRamparts');
 const {
     PERIMETER_PLAN_REV,
+    rampartCpuHigh,
     hasPerimeterSpots,
     getPerimeterSpots,
     perimeterHasMissingBuilt,
@@ -348,7 +349,9 @@ function recalculateRampartsForRoom(room, layout, options = {}) {
     if (!(options && options.force) && perimeterFailIsCurrent(room, layout)) {
         return {spots: 0, skipped: 'fail_fp'};
     }
-    if (plannerShouldStop() || !canAffordMinCut()) {
+    // Hot tick: the seal recompute (min-cut + leak plug + audit) can exceed the
+    // script limit. Defer to a later tick; the dirty flag re-runs it.
+    if (!(options && options.force) && (plannerShouldStop() || !canAffordMinCut() || rampartCpuHigh())) {
         if (room && room.memory) room.memory._perimeterDirty = 1;
         const cached = ROOM_RAMPART_SPOTS && ROOM_RAMPART_SPOTS[room.name]
             ? JSON.parse(ROOM_RAMPART_SPOTS[room.name])
