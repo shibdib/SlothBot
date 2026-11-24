@@ -1156,6 +1156,9 @@ function stepsToSlots(members, assign, costAt, allowEdge) {
             if (found && !found.incomplete) step = found.dir || 0;
         }
         if (!step) step = stepTowardSlot(m, slot, Object.create(null), costAt, allowEdge, list);
+        // Last resort for an off-slot body: any walkable tile that closes the
+        // range. Collisions are settled by the swap and yield pass below.
+        if (!step) step = closerOpen(m, slot, costAt, Object.create(null)) || 0;
         pref[m.name] = step || 0;
     }
     for (let pass = 0; pass < list.length + 1; pass++) {
