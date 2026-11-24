@@ -13,6 +13,7 @@ const ROOT = path.resolve(__dirname, '..');
 const DIRS = [
     'default',
     'default/modules',
+    'default/modules/pathFinder',
     'default/modules/terminal',
     'default/modules/highCommand',
     'default/modules/spawning',
@@ -83,6 +84,12 @@ global.TERMINAL_CAPACITY = 300000;
 global.STRUCTURE_STORAGE = 'storage';
 global.STRUCTURE_TERMINAL = 'terminal';
 global.STRUCTURE_LAB = 'lab';
+global.STRUCTURE_SPAWN = 'spawn';
+global.STRUCTURE_EXTENSION = 'extension';
+global.STRUCTURE_LINK = 'link';
+global.STRUCTURE_TOWER = 'tower';
+global.STRUCTURE_FACTORY = 'factory';
+global.STRUCTURE_POWER_SPAWN = 'powerSpawn';
 global.FIND_STRUCTURES = 1;
 global.BOOST_AMOUNT = function () { return 1000; };
 global.log = {a() {}, e() {}, w() {}, d() {}};
