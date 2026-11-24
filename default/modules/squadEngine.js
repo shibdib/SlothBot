@@ -4955,6 +4955,7 @@ function issueOne(creep, dir, source, costAt) {
         return false;
     }
     if (creep.fatigue > 0) return false;
+    if (creep._movedThisTick === Game.time && source !== 'pack' && source !== 'cross') return false;
     // A hold or a reform step earlier this tick must not block the exit roll.
     // The wrapper keeps the higher-priority move and drops the other.
     const nx = creep.pos.x + DX[dir];
@@ -5600,10 +5601,15 @@ function run(role) {
         }
         if (!dir) {
             // A hold does not own the move. It only blocks a later non-squad path.
+            // A formed square's hold must not cancel a move another squad path
+            // already issued this tick (ERR_BUSY from cancelOrder).
             const owned = body.creep._moveRank || 0;
-            if (owned <= 1) {
+            const formed = isSquare(sameRoom);
+            if (owned <= 1 && !formed) {
                 body.creep._moveRank = 1;
                 if (owned < 1 && typeof body.creep.cancelOrder === 'function') body.creep.cancelOrder('move');
+            } else if (owned <= 1) {
+                body.creep._moveRank = 1;
             }
             dbg('move', {
                 name: name, path: 'hold', issuer: 'hold',

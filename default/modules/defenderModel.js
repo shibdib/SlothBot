@@ -715,7 +715,7 @@ function planFireFace(model, members, towers, hostiles) {
             best = {kind: kinds[k], moves: turned.moves};
         }
     }
-    if (best) return best;
+    if (best && !backsUp(members, best.moves)) return best;
     // Already the safest facing. A small gap still lets the weapon turn run.
     if (!better) return {kind: 'hold', moves: null};
     return null;

@@ -3904,7 +3904,7 @@ class RoleLongbowSquad {
         const wave = this.squadForWave ? this.squadForWave(creep) : [];
         if (!require('siegeSquad').allInRoom(wave, dest)) return false;
         const inland = this.inlandDir(creep.pos);
-        if (inland && !creep.fatigue) creep.move(inland);
+        if (inland && !creep.fatigue) this.moveOpen(creep, inland);
         return true;
         }
         return false;
@@ -4029,7 +4029,7 @@ class RoleLongbowSquad {
         }
         if (meIn && this.onRoomExitTile(creep.pos)) {
             const dir = this.inlandDir(creep.pos);
-            if (dir && !creep.fatigue) creep.move(dir);
+            if (dir && !creep.fatigue) this.moveOpen(creep, dir);
             return true;
         }
         if (split) return true;
