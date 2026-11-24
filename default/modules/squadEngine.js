@@ -5393,7 +5393,7 @@ function run(role) {
                 let turned = false;
                 for (let i = 0; i < rich.length; i++) {
                     const step = decided.intents[rich[i].name];
-                    if (step && step.source === 'rotate' && step.dir) {
+                    if (step && (step.source === 'rotate' || step.source === 'slip') && step.dir) {
                         spun[rich[i].id] = {x: rich[i].x, y: rich[i].y};
                         turned = true;
                     }
@@ -5604,7 +5604,7 @@ function run(role) {
             // A formed square's hold must not cancel a move another squad path
             // already issued this tick (ERR_BUSY from cancelOrder).
             const owned = body.creep._moveRank || 0;
-            const formed = isSquare(sameRoom);
+            const formed = isSquare(members);
             if (owned <= 1 && !formed) {
                 body.creep._moveRank = 1;
                 if (owned < 1 && typeof body.creep.cancelOrder === 'function') body.creep.cancelOrder('move');

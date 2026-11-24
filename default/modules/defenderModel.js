@@ -537,6 +537,16 @@ function planSideSlip(model, members, towers, hostiles, walkable) {
             tried.push({dx: shift.dx, dy: shift.dy, why: 'blocked', at: blocked});
             continue;
         }
+        // A slip must not step back onto the tiles left last tick, or the
+        // square swings between two positions.
+        const slipMoves = [];
+        for (let i = 0; i < members.length; i++) {
+            slipMoves.push({id: members[i].id, dx: shift.dx, dy: shift.dy});
+        }
+        if (backsUp(members, slipMoves)) {
+            tried.push({dx: shift.dx, dy: shift.dy, why: 'back'});
+            continue;
+        }
         const score = exposure(model, moved, towers, hostiles);
         if (towardFire) {
             tried.push({dx: shift.dx, dy: shift.dy, why: 'toward', score: score, base: base});

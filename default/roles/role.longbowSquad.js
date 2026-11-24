@@ -4013,14 +4013,14 @@ class RoleLongbowSquad {
         this.shoveExitFriendlies(creep, dest);
         if (!leaderIn && creep.memory.leader && this.onDestFacingExit(creep, dest)) {
             const hop = this.canHopIntoDest(creep, dest);
-            if (hop) creep.move(hop);
+            if (hop) this.moveOpen(creep, hop);
             return true;
         }
         if (leaderIn && !meIn && !creep.memory.leader) {
             const dir = exitDirectionTo(creep.room.name, dest);
             if (dir && this.onDestFacingExit(creep, dest)) {
                 const hop = this.canHopIntoDest(creep, dest);
-                if (hop) creep.move(hop);
+                if (hop) this.moveOpen(creep, hop);
                 else creep.shibMove(leader, {range: 1, forceSolo: true});
             } else if (leader.pos) {
                 creep.shibMove(leader, {range: 1, forceSolo: true});
