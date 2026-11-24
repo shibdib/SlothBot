@@ -490,6 +490,23 @@ function roomHasExtensionFiller(room) {
     return (room.energyAvailable || 0) > regen + 100;
 }
 
+/** Storage holds enough energy to refill spawns and extensions. */
+function roomStorageStocked(room) {
+    return !!room && structureEnergy(room.storage) >= STORAGE_EMPTY_ENERGY;
+}
+
+/**
+ * Stocked storage plus a live creep that can carry it to the spawns and
+ * extensions (hubManager, drone, or any existing filler). Stock alone does
+ * not refill the bank; without a carrier the room still needs the reboot.
+ */
+function roomStorageCanFillSpawns(room) {
+    if (!roomStorageStocked(room)) return false;
+    return creepRoleInRoom(room, 'hubManager')
+        || creepRoleInRoom(room, 'drone')
+        || roomHasExtensionFiller(room);
+}
+
 /**
  * Room cannot grow energy past spawn regen. Used for body caps, reboot
  * flags, and "skip this queue item" — not for waiting on extensions.
@@ -497,10 +514,14 @@ function roomHasExtensionFiller(room) {
 function roomNeedsSpawnReboot(room, creepInfo) {
     if (!room) return false;
     if (creepInfo && creepInfo.other && creepInfo.other.reboot) return true;
+    // Stocked storage with a creep that can carry it refills the bank, so a
+    // missing hauler is a normal-size spawn, not a collapse.
+    const stockedCarrier = roomStorageCanFillSpawns(room);
     // A live drone can fill the spawn. <=3 used to keep every RCL 1–2 room
     // on 300-energy bodies even with 550 capacity.
-    if (!creepRoleInRoom(room, 'drone') && room.myCreeps && room.myCreeps.length <= 3) return true;
+    if (!stockedCarrier && !creepRoleInRoom(room, 'drone') && room.myCreeps && room.myCreeps.length <= 3) return true;
     if (roomHasExtensionFiller(room)) return false;
+    if (stockedCarrier) return false;
     const regen = recoverySpawnEnergy(room);
     const capacity = room.energyCapacityAvailable || 0;
     return capacity > regen + 50;
@@ -888,6 +909,7 @@ module.exports = {
     roomUsesDedicatedHauler,
     roomHasExtensionFiller,
     roomNeedsSpawnReboot,
+    roomStorageCanFillSpawns,
     roomSpawnEnergyStuck,
     roomInSpawnRecovery,
     roomHasRecoveryWorkingSet,
