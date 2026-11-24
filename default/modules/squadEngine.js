@@ -1121,6 +1121,33 @@ function yieldDir(blocker, mover, assign, costAt, claimed) {
     return 0;
 }
 
+// Last resort for a body that is still off its slot and has no path step:
+// the legal neighbor that strictly closes range, with the euclidean
+// tie-break. A squad-mate on that tile is settled by the swap and yield
+// pass, not here, so an unformed square never freezes in open terrain.
+function closestAnyStep(m, slot, costAt) {
+    if (!m || !slot) return 0;
+    const now = chebyshev(m.x, m.y, slot.x, slot.y);
+    const nowSq = (m.x - slot.x) * (m.x - slot.x) + (m.y - slot.y) * (m.y - slot.y);
+    let best = 0;
+    let bestD = now;
+    let bestSq = nowSq;
+    for (let dir = 1; dir <= 8; dir++) {
+        const nx = m.x + DX[dir];
+        const ny = m.y + DY[dir];
+        if (nx < 1 || ny < 1 || nx > 48 || ny > 48) continue;
+        if (costAt && costAt(nx, ny) >= BLOCKED) continue;
+        const d = chebyshev(nx, ny, slot.x, slot.y);
+        const sq = (nx - slot.x) * (nx - slot.x) + (ny - slot.y) * (ny - slot.y);
+        if (d < bestD || (d === bestD && sq < bestSq)) {
+            bestD = d;
+            bestSq = sq;
+            best = dir;
+        }
+    }
+    return best;
+}
+
 // One step onto the assigned slot. A free next tile, or a mate who leaves
 // it this tick, is a legal step. Swaps and short chains are issued together.
 function stepsToSlots(members, assign, costAt, allowEdge) {
@@ -1159,6 +1186,7 @@ function stepsToSlots(members, assign, costAt, allowEdge) {
         // Last resort for an off-slot body: any walkable tile that closes the
         // range. Collisions are settled by the swap and yield pass below.
         if (!step) step = closerOpen(m, slot, costAt, Object.create(null)) || 0;
+        if (!step) step = closestAnyStep(m, slot, costAt) || 0;
         pref[m.name] = step || 0;
     }
     for (let pass = 0; pass < list.length + 1; pass++) {
