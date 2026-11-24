@@ -818,7 +818,11 @@ function assemblyAnchor(members, goal, costAt, saved, opts) {
     if (saved && saved.ax != null && !slotOnEdge(saved.ax, saved.ay)) {
         // Once a body is on its slot, the anchor does not jump to a nearer quad,
         // even when colony traffic is standing on one of the other slots.
-        if (seatedCount(saved, list) > 0) {
+        // A square counts as formed only with all 4 seated. With 3 seated the
+        // last body still has to reach its slot, or the anchor is re-picked.
+        const seated = seatedCount(saved, list);
+        if (seated > 0 && (seated < list.length - 1
+            || reachReport(list, {x: saved.ax, y: saved.ay}, costAt).ok)) {
             dbg('reform', {ax: saved.ax, ay: saved.ay, reach: 'seated', why: 'saved', goal: gx + ',' + gy});
             return {x: saved.ax, y: saved.ay, assign: saved.assign, reach: [], ok: true};
         }
@@ -5290,6 +5294,8 @@ function run(role) {
         } catch (e) {
             try { model = require('./defenderModel.js').forRoom(dest); } catch (e2) { model = null; }
         }
+        // Tiles each body left on last tick's rotate. A rotate never steps back onto one.
+        const left = misc.rotLeft && misc.rotLeft.tick === now - 1 ? misc.rotLeft : null;
         const rich = [];
         for (let i = 0; i < members.length; i++) {
             const body = members[i].creep;
@@ -5313,6 +5319,7 @@ function run(role) {
                 hitsMax: body ? body.hitsMax : 1,
                 heal: heal,
                 tough: tough,
+                back: (left && left[members[i].id]) || undefined,
             });
         }
         const defense = defenseIntents(rich, model, towers, threats, function (x, y) {
@@ -5378,6 +5385,19 @@ function run(role) {
             if (any && !(fallback && (leaving || reengaging || !damageSlip || further)) && !further) {
                 for (let i = 0; i < moved.length; i++) decided.intents[moved[i]] = defense.intents[moved[i]];
                 if (defense.orientation != null) mem.squadOrientation = defense.orientation;
+                const spun = {tick: now};
+                let turned = false;
+                for (let i = 0; i < rich.length; i++) {
+                    const step = decided.intents[rich[i].name];
+                    if (step && step.source === 'rotate' && step.dir) {
+                        spun[rich[i].id] = {x: rich[i].x, y: rich[i].y};
+                        turned = true;
+                    }
+                }
+                if (turned) {
+                    if (!mem.misc) mem.misc = {};
+                    mem.misc.rotLeft = spun;
+                }
             }
         }
     }

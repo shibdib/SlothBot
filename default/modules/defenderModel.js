@@ -575,13 +575,29 @@ function planSideSlip(model, members, towers, hostiles, walkable) {
     return {dx: best.dx, dy: best.dy, tier: tier};
 }
 
+// A rotate must not step a body back onto the tile it left last tick.
+function backsUp(members, moves) {
+    const list = members || [];
+    const steps = moves || [];
+    for (let i = 0; i < steps.length; i++) {
+        const step = steps[i];
+        if (!step || (!step.dx && !step.dy)) continue;
+        for (let j = 0; j < list.length; j++) {
+            const m = list[j];
+            if (!m || m.id !== step.id || !m.back) continue;
+            if (m.x + step.dx === m.back.x && m.y + step.dy === m.back.y) return true;
+        }
+    }
+    return false;
+}
+
 // In-place quarter turn. Used when every side-slip is walled so the square
 // still changes shape instead of parking under towers.
 function planSpin(members) {
     const box = squareBox(members);
     if (!box) return null;
     const turned = applyPerm(members, box, ROTATE.cw);
-    if (!turned) return null;
+    if (!turned || backsUp(members, turned.moves)) return null;
     return {kind: 'cw', moves: turned.moves};
 }
 
@@ -691,7 +707,7 @@ function planFireFace(model, members, towers, hostiles) {
     let better = false;
     for (let k = 0; k < kinds.length; k++) {
         const turned = applyPerm(members, box, ROTATE[kinds[k]]);
-        if (!turned) continue;
+        if (!turned || backsUp(members, turned.moves)) continue;
         const score = faceScore(model, turned.members, towers, hostiles);
         if (score < base) better = true;
         if (score < bestScore) {
