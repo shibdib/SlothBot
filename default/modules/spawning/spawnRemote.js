@@ -1511,6 +1511,22 @@ const CORE_CLEAR_MAX_ROOMS = 2;
 let coreClearTick = -1;
 const coreClearCache = Object.create(null);
 
+/**
+ * True when we own the room, or it is on one of our remote lists (ROOM_REMOTE_TARGETS
+ * or INTEL remoteRoom) for the given colony and no ally holds it.
+ */
+function coreClearTargetIsOurs(remoteName, colony) {
+    const room = Game.rooms[remoteName];
+    if (room && room.controller && room.controller.my) return true;
+    if (!colony) return false;
+    const intel = INTEL[remoteName];
+    const listed = (intel && intel.remoteRoom) || [];
+    const targets = ROOM_REMOTE_TARGETS[colony] || [];
+    const isListed = listed.indexOf(colony) !== -1 || targets.some(s => s.room === remoteName);
+    if (!isListed) return false;
+    return !remoteMining.allyHoldsRemote(colony, remoteName);
+}
+
 /** The one owned RCL4+ room within CORE_CLEAR_MAX_ROOMS that clears a level-0 core. */
 function coreClearColony(remoteName) {
     if (!remoteName) return null;
@@ -1528,11 +1544,11 @@ function coreClearColony(remoteName) {
         const linear = Game.map.getRoomLinearDistance(name, remoteName);
         if (linear > CORE_CLEAR_MAX_ROOMS) continue;
         const targets = ROOM_REMOTE_TARGETS[name] || [];
-        const isListed = listed.indexOf(name) !== -1 || targets.some(s => s.room === remoteName);
-        candidates.push({name: name, listed: isListed, linear: linear, level: room.controller.level});
+        const isListed = name === remoteName || listed.indexOf(name) !== -1 || targets.some(s => s.room === remoteName);
+        if (!isListed) continue;
+        candidates.push({name: name, linear: linear, level: room.controller.level});
     }
     candidates.sort((a, b) => {
-        if (a.listed !== b.listed) return a.listed ? -1 : 1;
         if (a.linear !== b.linear) return a.linear - b.linear;
         if (a.level !== b.level) return b.level - a.level;
         return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
@@ -1542,7 +1558,7 @@ function coreClearColony(remoteName) {
     return pick;
 }
 
-/** Level-0 invader cores in unassigned rooms still get a clearing attacker. */
+/** Level-0 invader cores in our owned rooms or on our remote lists (not allied) get a clearing attacker. */
 const coreClearScanTick = Object.create(null);
 let coreClearAssignTick = -1;
 let coreClearByColony = Object.create(null);
@@ -1562,7 +1578,7 @@ function coreClearAssignments() {
         if (!remoteMining.clearableInvaderCore(remoteName)) continue;
         if (!INTEL[remoteName].sources) continue;
         const colony = coreClearColony(remoteName);
-        if (!colony) continue;
+        if (!colony || !coreClearTargetIsOurs(remoteName, colony)) continue;
         const list = coreClearByColony[colony] || (coreClearByColony[colony] = []);
         list.push(remoteName);
     }
@@ -1584,6 +1600,7 @@ function queueLevelZeroCoreClears(room, activeRemotes) {
 
 function handleInvaderCore(room, remoteName) {
     if (!INTEL[remoteName] || INTEL[remoteName].obstacles) return;
+    if (!coreClearTargetIsOurs(remoteName, room.name)) return;
     // SK cores sit on keeper pads. A generic attacker dies to keepers; abandon
     // like an invader wave (skCombatBlocksMining) until the core is gone.
     if (isSkRoom(remoteName)) return;
