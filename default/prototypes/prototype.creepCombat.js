@@ -151,7 +151,7 @@ function ownSafeModeActive(room) {
     return !!(controller && controller.safeMode && (controller.my || room.user === MY_USERNAME));
 }
 
-/** True when another player's FRIENDLIES creep is within rangedMassAttack splash range (3). */
+/** True when a FRIENDLIES creep or structure is within rangedMassAttack splash range (3). */
 Creep.prototype.alliedInMassRange = function () {
     const list = this.room.creeps || [];
     for (let i = 0; i < list.length; i++) {
@@ -159,6 +159,14 @@ Creep.prototype.alliedInMassRange = function () {
         if (!c || c.my || !c.owner) continue;
         if (!FRIENDLIES.includes(c.owner.username)) continue;
         if (this.pos.getRangeTo(c) <= 3) return true;
+    }
+    const structs = this.room.structures || [];
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (!s || structMy(s)) continue;
+        const owner = structOwner(s);
+        if (!owner || !FRIENDLIES.includes(owner)) continue;
+        if (this.pos.getRangeTo(s) <= 3) return true;
     }
     return false;
 };
