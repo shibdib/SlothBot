@@ -1167,7 +1167,8 @@ class RoleLongbowSquad {
             const occupant = s.checkForCreep();
             if (occupant && occupant.id !== creep.id) {
                 const mate = occupant.id === leader.id
-                    || occupant.memory.groupLeader === leader.id
+                    // A formup occupant can be a creep with no memory; treat that as not a mate.
+                    || (occupant.memory && occupant.memory.groupLeader === leader.id)
                     || (leader.memory.squadMembers || []).includes(occupant.id);
                 if (mate || !isBumperCandidate(occupant)) occupied.add(formupKey(s.x, s.y, s.roomName));
             }
