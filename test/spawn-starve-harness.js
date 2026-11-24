@@ -227,6 +227,26 @@ const emptyStorageCrew = room({
 assert(helpers.roomInSpawnRecovery(emptyStorageCrew) === true,
     'empty storage keeps recovery');
 
+global.Game.time = 9;
+const richNoHauler = room({
+    name: 'E53S18',
+    energyAvailable: 12000,
+    storage: {store: {energy: 200000}},
+    terminal: {store: {energy: 20000}},
+    myCreeps: [
+        creep('stationaryHarvester', 1),
+        creep('stationaryHarvester', 1),
+        creep('hubManager', 16),
+        creep('drone', 2),
+    ],
+});
+assert(helpers.roomNeedsSpawnReboot(richNoHauler) === false,
+    'storage 200k with no hauler is not a spawn reboot');
+assert(helpers.roomInSpawnRecovery(richNoHauler) === false,
+    'storage 200k with no hauler is not spawn recovery');
+assert(helpers.roomSpawnStarved(richNoHauler) === false,
+    'storage 200k with no hauler is not starved, so reservers are not dropped');
+
 const termSrc = fs.readFileSync(path.join(ROOT, 'default/modules/terminal/termTransfers.js'), 'utf8');
 const rescueStart = termSrc.indexOf('const RESCUE_LIQUID_CAP');
 const rescueEnd = termSrc.indexOf('function planRecoveryRescue');

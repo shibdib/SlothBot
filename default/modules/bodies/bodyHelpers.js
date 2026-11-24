@@ -337,6 +337,11 @@ function roomHasRefillHauler(room) {
     return found;
 }
 
+/** Storage holds enough energy to refill spawns and extensions without a hauler. */
+function roomStorageStocked(room) {
+    return structureEnergy(room && room.storage) >= STORAGE_EMPTY_ENERGY;
+}
+
 function energyRecoveryLatched(room) {
     if (!room || typeof Memory === 'undefined' || !Memory || !Memory._energyRecovery) return false;
     return !!Memory._energyRecovery[room.name];
@@ -499,8 +504,13 @@ function roomNeedsSpawnReboot(room, creepInfo) {
     if (creepInfo && creepInfo.other && creepInfo.other.reboot) return true;
     // A live drone can fill the spawn. <=3 used to keep every RCL 1–2 room
     // on 300-energy bodies even with 550 capacity.
-    if (!creepRoleInRoom(room, 'drone') && room.myCreeps && room.myCreeps.length <= 3) return true;
+    // True collapse: no drone and almost no creeps, with no storage to refill from.
+    if (!creepRoleInRoom(room, 'drone') && room.myCreeps && room.myCreeps.length <= 3
+        && !roomStorageStocked(room)) return true;
     if (roomHasExtensionFiller(room)) return false;
+    // Stocked storage refills the spawns, so a missing hauler is a normal
+    // full-size replacement, not a reboot.
+    if (roomStorageStocked(room)) return false;
     const regen = recoverySpawnEnergy(room);
     const capacity = room.energyCapacityAvailable || 0;
     return capacity > regen + 50;
