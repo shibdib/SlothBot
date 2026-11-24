@@ -26,6 +26,7 @@ const ENEMY = 'Enemy';
 // ---- Screeps constants (only what the loaded modules touch) ----
 const CONSTS = {
     OK: 0,
+    CREEP_LIFE_TIME: 1500,
     ERR_NOT_IN_RANGE: -9,
     TOP: 1, TOP_RIGHT: 2, RIGHT: 3, BOTTOM_RIGHT: 4, BOTTOM: 5, BOTTOM_LEFT: 6, LEFT: 7, TOP_LEFT: 8,
     ATTACK: 'attack',
