@@ -151,6 +151,18 @@ function ownSafeModeActive(room) {
     return !!(controller && controller.safeMode && (controller.my || room.user === MY_USERNAME));
 }
 
+/** True when another player's FRIENDLIES creep is within rangedMassAttack splash range (3). */
+Creep.prototype.alliedInMassRange = function () {
+    const list = this.room.creeps || [];
+    for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        if (!c || c.my || !c.owner) continue;
+        if (!FRIENDLIES.includes(c.owner.username)) continue;
+        if (this.pos.getRangeTo(c) <= 3) return true;
+    }
+    return false;
+};
+
 function clearAssignedRampart(creep) {
     if (creep && creep.memory && creep.memory.assignedRampart) delete creep.memory.assignedRampart;
 }
@@ -513,7 +525,7 @@ Creep.prototype.attackHostile = function (hostile) {
     if (this.hasActiveBodyparts(RANGED_ATTACK) && range <= 3) {
         const nearby = this.pos.findInRange(this.room.hostileCreeps, 2);
         const poke = this.memory && this.memory.misc && this.memory.misc.poke;
-        if (nearby.length >= 2 && !poke) {
+        if (nearby.length >= 2 && !poke && !this.alliedInMassRange()) {
             this.say('BIG PEW!', true);
             this.rangedMassAttack();
         } else {
@@ -772,7 +784,7 @@ Creep.prototype.fightFromRampart = function (hostile = undefined) {
 
     if (this.hasActiveBodyparts(RANGED_ATTACK) && this.pos.getRangeTo(target) <= 3) {
         const threats = this.pos.findInRange(FIND_HOSTILE_CREEPS, 3);
-        if (threats.length >= 2) this.rangedMassAttack();
+        if (threats.length >= 2 && !this.alliedInMassRange()) this.rangedMassAttack();
         else this.rangedAttack(target);
     }
     if (this.hasActiveBodyparts(ATTACK) && this.pos.isNearTo(target)) this.attack(target);
@@ -878,7 +890,7 @@ Creep.prototype.fightRanged = function (target) {
         if (range <= 3) {
             const nearby = this.pos.findInRange(this.room.hostileCreeps, 2);
             const poke = this.memory && this.memory.misc && this.memory.misc.poke;
-            if (nearby.length >= 2 && !poke) this.rangedMassAttack();
+            if (nearby.length >= 2 && !poke && !this.alliedInMassRange()) this.rangedMassAttack();
             else this.rangedAttack(target);
         } else {
             this.attackInRange();
@@ -911,7 +923,7 @@ Creep.prototype.fightRanged = function (target) {
     if (range <= targetRange) {
         const nearby = this.pos.findInRange(this.room.hostileCreeps, 2);
         const poke = this.memory && this.memory.misc && this.memory.misc.poke;
-        if (nearby.length >= 2 && !poke) this.rangedMassAttack();
+        if (nearby.length >= 2 && !poke && !this.alliedInMassRange()) this.rangedMassAttack();
         else this.rangedAttack(target);
         if (!reckless && range < targetRange) stepAwayFromTarget(this, target);
     } else {
