@@ -227,6 +227,68 @@ const emptyStorageCrew = room({
 assert(helpers.roomInSpawnRecovery(emptyStorageCrew) === true,
     'empty storage keeps recovery');
 
+global.Game.time = 9;
+const richNoHauler = room({
+    name: 'E60S10',
+    energyAvailable: 12000,
+    storage: {store: {energy: 200000}},
+    myCreeps: [
+        creep('stationaryHarvester', 1),
+        creep('stationaryHarvester', 1),
+        creep('hubManager', 16),
+    ],
+});
+assert(helpers.roomNeedsSpawnReboot(richNoHauler) === false,
+    'rich storage with a live hubManager and no hauler is not a reboot');
+assert(helpers.roomInSpawnRecovery(richNoHauler) === false,
+    'rich storage with a live hubManager and no hauler is not spawn recovery');
+assert(helpers.roomSpawnStarved(richNoHauler) === false,
+    'rich storage with a live hubManager and no hauler is not starved');
+
+global.Game.time = 10;
+const richNoDrone = room({
+    name: 'E61S10',
+    energyAvailable: 12000,
+    storage: {store: {energy: 200000}},
+    myCreeps: [
+        creep('stationaryHarvester', 1),
+        creep('stationaryHarvester', 1),
+    ],
+});
+assert(helpers.roomNeedsSpawnReboot(richNoDrone) === true,
+    'rich storage with no drone, no filler, and two miners is still a reboot');
+
+global.Game.time = 11;
+const emptyNoFiller = room({
+    name: 'E62S10',
+    energyAvailable: 834,
+    storage: {store: {energy: 0}},
+    myCreeps: [
+        creep('stationaryHarvester', 1),
+        creep('stationaryHarvester', 1),
+    ],
+});
+assert(helpers.roomNeedsSpawnReboot(emptyNoFiller) === true,
+    'empty storage with no filler keeps the reboot body');
+
+global.Game.time = 12;
+const richLowBank = room({
+    name: 'E63S10',
+    energyAvailable: 2000,
+    storage: {store: {energy: 200000}},
+    myCreeps: [
+        creep('stationaryHarvester', 1),
+        creep('stationaryHarvester', 1),
+        creep('hubManager', 16),
+    ],
+});
+assert(helpers.roomStorageCanFillSpawns(richLowBank) === true,
+    'stocked storage with a live hubManager can fill the spawns');
+assert(helpers.roomNeedsSpawnReboot(richLowBank) === false,
+    'a low bank with stocked storage and a hubManager is not a reboot');
+assert(queueSrc.indexOf('roomSpawnStarved(room) && !roomStorageCanFillSpawns(room)') !== -1,
+    'reservers and lab techs are not dropped while stocked storage can refill the bank');
+
 const termSrc = fs.readFileSync(path.join(ROOT, 'default/modules/terminal/termTransfers.js'), 'utf8');
 const rescueStart = termSrc.indexOf('const RESCUE_LIQUID_CAP');
 const rescueEnd = termSrc.indexOf('function planRecoveryRescue');

@@ -888,6 +888,7 @@ module.exports = {
     roomUsesDedicatedHauler,
     roomHasExtensionFiller,
     roomNeedsSpawnReboot,
+    roomStorageCanFillSpawns,
     roomSpawnEnergyStuck,
     roomInSpawnRecovery,
     roomHasRecoveryWorkingSet,
