@@ -14,11 +14,11 @@ global.PIXEL_BUFFER = 1000; // Sell any pixels above this amount
 global.DESIRED_LOGGING_LEVEL = 4; //Set level 1-5 (5 being most info)
 global.TOWER_FIRST = false; // Set to true to have towers built before spawns
 global.FORCE_CLAIM = undefined;
-global.CPU_SPIKE_NOTIFY = true; // Email Game.notify on tick timeouts and abnormal CPU spikes
-global.CPU_HOURLY_NOTIFY = true; // Email Game.notify hourly CPU average/role/hot-tag audit
-global.CPU_HOURLY_MINUTES = 60; // Real-time minutes between CPU audit emails
-global.ENERGY_HOURLY_NOTIFY = true; // Email Game.notify hourly energy income/spend audit
-global.ENERGY_HOURLY_MINUTES = 60; // Real-time minutes between energy audit emails
+global.CPU_SPIKE_NOTIFY = true; // Write tick timeouts and abnormal CPU spikes to report segment 33
+global.CPU_HOURLY_NOTIFY = true; // Write hourly CPU average/role/hot-tag audit to report segment 33
+global.CPU_HOURLY_MINUTES = 60; // Real-time minutes between CPU audit reports
+global.ENERGY_HOURLY_NOTIFY = true; // Write hourly energy income/spend audit to report segment 33
+global.ENERGY_HOURLY_MINUTES = 60; // Real-time minutes between energy audit reports
 // Grafana / PandaScreeps (https://pandascreeps.com). Writes numeric stats to a
 // memory segment so main Memory stringify stays cheap. PandaScreeps config:
 // source=segment 30 (SCREEPS_MEMORY_SEGMENT=30). Grafana: grafana.pandascreeps.com
@@ -27,6 +27,7 @@ global.GRAFANA_SEGMENT = 30;
 global.GRAFANA_TRANSFER_SEGMENT = 31; // Rolling terminal transfer log (JSON array, newest 200)
 global.GRAFANA_INTERVAL = 20; // Ticks between segment writes (~1 min real-time)
 global.GRAFANA_MONITOR_SEGMENT = 32; // Compact health summary (short keys, under 9KB)
+global.REPORT_SEGMENT = 33; // Report log (JSON lines, capped at 50KB): CPU/energy digests, spike and timeout reports
 
 // Diplomacy
 global.AVOID_ALLIED_SECTORS = true; // Try not to claim rooms in allied sectors
