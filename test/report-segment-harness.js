@@ -130,6 +130,39 @@ test('no write when nothing was logged', () => {
     assert.strictEqual(writes.length, 0);
 });
 
+// A write blocked by the 10-key save cap stays dirty, asks for segment 33 next tick, then retries.
+test('deferred write stays dirty, requests segment 33, and retries next tick', () => {
+    const seg = fresh(500);
+    for (let id = 50; id < 60; id++) global.RawMemory.segments[id] = 'x';
+    seg.reportLog('C', '[C] t500 a1');
+    const list = seg.pinActive();
+
+    assert.strictEqual(writes.length, 0, 'write should be deferred by the save cap');
+    assert.ok(list.indexOf(REPORT_ID) >= 0, 'segment 33 should be requested for next tick');
+
+    for (let id = 50; id < 60; id++) delete global.RawMemory.segments[id];
+    global.Game.time = 501;
+    seg.pinActive();
+
+    assert.strictEqual(writes.length, 1, 'deferred write should happen on retry');
+    const data = lastWritten();
+    assert.strictEqual(data.u, 501);
+    assert.deepStrictEqual(data.lines, ['500 C [C] t500 a1']);
+});
+
+// After a successful flush nothing is stringified or written again until new lines arrive.
+test('no second write after a successful flush', () => {
+    const seg = fresh(600);
+    seg.reportLog('E', '[E] t600 x');
+    seg.pinActive();
+    seg.pinActive();
+    assert.strictEqual(writes.length, 1, 'second pinActive in the same tick must not write');
+
+    global.Game.time = 601;
+    seg.pinActive();
+    assert.strictEqual(writes.length, 1, 'clean buffer must not write on a later tick');
+});
+
 let failed = 0;
 for (const t of tests) {
     try {
