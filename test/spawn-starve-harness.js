@@ -238,6 +238,8 @@ const richNoHauler = room({
         creep('hubManager', 16),
     ],
 });
+assert(helpers.roomStorageCanFillSpawns(richNoHauler) === true,
+    'stocked storage with a live hubManager can fill the spawns');
 assert(helpers.roomNeedsSpawnReboot(richNoHauler) === false,
     'rich storage with a live hubManager and no hauler is not a reboot');
 assert(helpers.roomInSpawnRecovery(richNoHauler) === false,
@@ -255,6 +257,8 @@ const richNoDrone = room({
         creep('stationaryHarvester', 1),
     ],
 });
+assert(helpers.roomStorageCanFillSpawns(richNoDrone) === false,
+    'stocked storage with no creep to carry it cannot fill the spawns');
 assert(helpers.roomNeedsSpawnReboot(richNoDrone) === true,
     'rich storage with no drone, no filler, and two miners is still a reboot');
 
@@ -286,9 +290,6 @@ assert(helpers.roomStorageCanFillSpawns(richLowBank) === true,
     'stocked storage with a live hubManager can fill the spawns');
 assert(helpers.roomNeedsSpawnReboot(richLowBank) === false,
     'a low bank with stocked storage and a hubManager is not a reboot');
-assert(queueSrc.indexOf('roomSpawnStarved(room) && !roomStorageCanFillSpawns(room)') !== -1,
-    'reservers and lab techs are not dropped while stocked storage can refill the bank');
-
 const termSrc = fs.readFileSync(path.join(ROOT, 'default/modules/terminal/termTransfers.js'), 'utf8');
 const rescueStart = termSrc.indexOf('const RESCUE_LIQUID_CAP');
 const rescueEnd = termSrc.indexOf('function planRecoveryRescue');
@@ -332,6 +333,8 @@ assert(queueSrc.indexOf("creep.role === 'remoteHauler'") !== -1,
     'spawn recovery still builds the remote hauler it queued');
 assert(queueSrc.indexOf("creep.role === 'labTech' || creep.role === 'reserver'") !== -1,
     'lab tech and reserver wait while the room is starved');
+assert(queueSrc.indexOf('roomSpawnStarved(room) && !roomStorageCanFillSpawns(room)') !== -1,
+    'reservers and lab techs are not dropped while stocked storage can refill the bank');
 
 const bodySrc = fs.readFileSync(path.join(ROOT, 'default/modules/module.bodyGenerator.js'), 'utf8');
 assert(bodySrc.indexOf("this.role !== 'remoteHauler' || recovery || starved") !== -1,
