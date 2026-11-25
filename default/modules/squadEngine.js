@@ -3910,7 +3910,37 @@ function fileIntents(members, leader, goal, costAt) {
     // The lead step often lands on the squadmate beside them. That body
     // steps the same way so the lead is not cancelled into a hold.
     yieldToLead(intents, list, costAt);
+    // A body that is leaving a tile hands it to the next squad body in file
+    // order in the same tick. The follower's step is claimed before any
+    // foreign creep can take the vacated tile.
+    followVacated(intents, order, costAt);
     return {intents: intents, incomplete: found.incomplete, dir: found.dir, path: found.path};
+}
+
+// Reserve each vacated tile for the squad body directly behind it. A body
+// that has no step of its own steps onto the tile its leader is leaving, so
+// the file stays contiguous and a foreign creep cannot claim the gap.
+function followVacated(intents, order, costAt) {
+    if (!order || order.length < 2) return;
+    for (let i = 1; i < order.length; i++) {
+        const ahead = order[i - 1];
+        const body = order[i];
+        if (!ahead || !body || ahead.room !== body.room) continue;
+        const aheadStep = intents[ahead.name];
+        const aheadDir = aheadStep && aheadStep.dir || 0;
+        if (!aheadDir) continue;
+        const bodyStep = intents[body.name];
+        if (bodyStep && bodyStep.dir) continue;
+        const landX = ahead.x + DX[aheadDir];
+        const landY = ahead.y + DY[aheadDir];
+        if (body.x + DX[dirFromDelta(ahead.x - body.x, ahead.y - body.y)] !== ahead.x
+            && chebyshev(body.x, body.y, ahead.x, ahead.y) !== 1) continue;
+        if (landX === body.x && landY === body.y) continue;
+        const dir = dirFromDelta(ahead.x - body.x, ahead.y - body.y);
+        if (!dir) continue;
+        if (costAt && costAt(ahead.x, ahead.y) >= BLOCKED) continue;
+        intents[body.name] = {dir: dir, source: 'file', action: 'file', reason: 'vacate'};
+    }
 }
 
 function yieldToLead(intents, members, costAt) {
