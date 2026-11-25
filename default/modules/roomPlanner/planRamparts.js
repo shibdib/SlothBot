@@ -348,7 +348,13 @@ function recalculateRampartsForRoom(room, layout, options = {}) {
     if (!(options && options.force) && perimeterFailIsCurrent(room, layout)) {
         return {spots: 0, skipped: 'fail_fp'};
     }
-    if (plannerShouldStop() || !canAffordMinCut()) {
+    // Hot tick: the seal recompute (min-cut + leak plug + audit) can exceed the
+    // tickLimit abort. Defer to a later tick; the dirty flag re-runs it.
+    // The hard tickLimit gate applies to forced passes too; force only skips soft plan gates.
+    const state = require('planState');
+    const forced = !!(options && options.force);
+    if (state.cpuBudgetExhausted(state.CPU_RESERVE_MINCUT)
+        || (!forced && (plannerShouldStop() || !canAffordMinCut() || rampartCpuHigh()))) {
         if (room && room.memory) room.memory._perimeterDirty = 1;
         const cached = ROOM_RAMPART_SPOTS && ROOM_RAMPART_SPOTS[room.name]
             ? JSON.parse(ROOM_RAMPART_SPOTS[room.name])
@@ -370,6 +376,15 @@ function recalculateRampartsForRoom(room, layout, options = {}) {
 
     if (shouldComputeBunkerRampartSpots(room)) {
         initializeRampartSpots(room, tmpl, false);
+    }
+
+    // Budget ran out mid-seal (min-cut or leak plug). Keep the last complete ring,
+    // mark the room dirty, and retry on a later tick. Never cache the partial ring.
+    if (room._sealDeferred === Game.time) {
+        ROOM_RAMPART_SPOTS[room.name] = oldSpots.length ? JSON.stringify(oldSpots) : undefined;
+        room._perimeterComputeOk = false;
+        if (room.memory) room.memory._perimeterDirty = 1;
+        return {spots: oldSpots.length, deferred: true, reason: 'cpu_budget', removedBarriers: 0};
     }
 
     const computedOk = !!room._perimeterComputeOk;
@@ -621,6 +636,8 @@ function rampartBuilder(room, layout = undefined, count = false, options = {}) {
     function handleBunkerRamparts(room, layout, count) {
         // Undefined cache → compute. Cached [] is a real plan (terrain-sealed).
         if (!hasPerimeterSpots(room.name)) {
+            // Hard CPU gate: cold init runs min-cut. Retry on a later tick.
+            if (require('planState').cpuBudgetExhausted(require('planState').CPU_RESERVE_MINCUT)) return false;
             return initializeRampartSpots(room, layout, count);
         }
         // Layout path: place a few sites; bridging already done at init/recalc.
@@ -1741,7 +1758,7 @@ function ensureAllIncompletePerimeters() {
     let initedThisCall = false;
 
     for (let offset = 0; offset < rooms.length; offset++) {
-        if (plannerShouldStop()) return 0;
+        if (plannerShouldStop() || require('planState').cpuBudgetExhausted(require('planState').CPU_RESERVE_MINCUT)) return 0;
         const name = rooms[(start + offset) % rooms.length];
         const room = Game.rooms[name];
         if (!room || !bunkerLevelAllowsPerimeter(room) || !room.hub) continue;
