@@ -101,6 +101,7 @@ function classify(creep, roomName) {
 
 function clearClaim(mem) {
     if (!mem) return;
+    noteClaimWrite();
     mem.neededBoost = undefined;
     mem.amount = undefined;
     mem.paused = undefined;
@@ -117,6 +118,7 @@ function clearClaim(mem) {
 
 function writeClaim(mem, next, cap) {
     if (!mem || !next) return;
+    noteClaimWrite();
     mem.paused = true;
     mem.neededBoost = next.neededBoost;
     const limit = cap > 0 ? cap : mineralCap();
@@ -143,6 +145,7 @@ function writeClaim(mem, next, cap) {
 
 function release(mem, creepId, creepName, amount, abandon) {
     if (!mem) return false;
+    noteClaimWrite();
     mem.amount = Math.max(0, (mem.amount || 0) - (amount || 0));
     if (mem.requestors) {
         const keep = [];
@@ -237,7 +240,22 @@ function sweep(mem, roomName, opts) {
     return 'keep';
 }
 
-function isLocked(mem, roomName) {
+// Lock memo: one owner walk per claim per tick. Any claim write bumps
+// claimVersion, and the signature covers fields a direct write could change.
+let claimVersion = 0;
+const lockMemo = new WeakMap();
+
+function noteClaimWrite() {
+    claimVersion++;
+}
+
+function lockSignature(mem, roomName) {
+    return claimVersion + '|' + mem.neededBoost + '|' + roomName + '|'
+        + (mem.requestors ? mem.requestors.join(',') : '') + '|'
+        + (mem.preReservedFor ? mem.preReservedFor.join(',') : '');
+}
+
+function computeLocked(mem, roomName) {
     if (!mem || !mem.neededBoost) return false;
     const ids = mem.requestors;
     if (ids) {
@@ -255,10 +273,22 @@ function isLocked(mem, roomName) {
     return false;
 }
 
+function isLocked(mem, roomName) {
+    if (!mem || !mem.neededBoost) return false;
+    const tick = nowTick();
+    const sig = lockSignature(mem, roomName);
+    const hit = lockMemo.get(mem);
+    if (hit && hit.t === tick && hit.sig === sig) return hit.v;
+    const v = computeLocked(mem, roomName);
+    lockMemo.set(mem, {t: tick, sig: sig, v: v});
+    return v;
+}
+
 // Death cleanup. Only claims that named one of these creeps are touched,
 // then requestor ids that no longer resolve are dropped with them.
 function forgetCreeps(names) {
     if (!names || !names.length) return 0;
+    noteClaimWrite();
     if (typeof Game === 'undefined' || !Game.rooms) return 0;
     const dead = Object.create(null);
     for (let i = 0; i < names.length; i++) if (names[i]) dead[names[i]] = 1;
@@ -751,6 +781,7 @@ function countsAsForming(mem) {
 // or getEntryLab drops the claim and only the leader keeps the map entry.
 function adoptClaim(mem, id, name) {
     if (!mem) return false;
+    noteClaimWrite();
     if (name) {
         if (!mem.preReservedFor) mem.preReservedFor = [];
         if (mem.preReservedFor.indexOf(name) < 0) mem.preReservedFor.push(name);

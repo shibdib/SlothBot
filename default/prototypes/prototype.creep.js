@@ -2398,20 +2398,16 @@ function requiredSiegeDone(creep) {
     return true;
 }
 
-function creepPartCounts(c) {
-    const counts = {};
-    const body = c && c.body;
-    if (!body) return null;
-    for (let i = 0; i < body.length; i++) {
-        const part = body[i] && (body[i].type || body[i]);
-        if (part) counts[part] = (counts[part] || 0) + 1;
-    }
-    return counts;
-}
+let boostMemoMod = null;
+let boostClaimMod = null;
 
+// Memoized per creep per tick (module.boostMemo). The body is walked at most
+// once per creep per tick, and a mid-tick boost write is recomputed.
 function creepHasRequiredSiegeBoosts(c) {
     if (!c || !c.memory) return false;
-    return require('module.boostClaim').boostComplete(c.memory, creepPartCounts(c));
+    if (!boostMemoMod) boostMemoMod = require('module.boostMemo');
+    if (!boostClaimMod) boostClaimMod = require('module.boostClaim');
+    return boostMemoMod.boostComplete(c, boostClaimMod);
 }
 
 function waitForMayFinishBoosting(creep) {
@@ -2420,11 +2416,11 @@ function waitForMayFinishBoosting(creep) {
     return true;
 }
 
-Creep.prototype.hasRequiredSiegeBoosts = function () {
+Creep.prototype.hasRequiredSiegeBoosts = function hasRequiredSiegeBoosts() {
     return creepHasRequiredSiegeBoosts(this);
 };
 
-Creep.prototype.hasPinnedMoveBoost = function () {
+Creep.prototype.hasPinnedMoveBoost = function hasPinnedMoveBoost() {
     return creepHasPinnedMoveBoost(this);
 };
 
