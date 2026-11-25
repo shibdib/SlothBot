@@ -5045,7 +5045,40 @@ function issueOne(creep, dir, source, costAt) {
 // pulled mover wins the tile in the engine's contest regardless of body load.
 // Swaps are left to the engine's own rate. Each creep pulls once and is
 // pulled once per tick.
-function pullFollowers(steps) {
+// True when a creep outside the squad stands within range 1 of the tile
+// a squad body is vacating. Only then does a pull earn its fatigue cost.
+// Missing game API or room data counts as not contested.
+function vacatedTileContested(roomName, x, y, squadNames) {
+    if (typeof Game === 'undefined' || !Game || !Game.rooms) return false;
+    const room = Game.rooms[roomName];
+    if (!room || typeof room.lookForAtArea !== 'function') return false;
+    const top = Math.max(0, y - 1);
+    const left = Math.max(0, x - 1);
+    const bottom = Math.min(49, y + 1);
+    const right = Math.min(49, x + 1);
+    const kinds = [];
+    if (typeof LOOK_CREEPS !== 'undefined') kinds.push(LOOK_CREEPS);
+    if (typeof LOOK_POWER_CREEPS !== 'undefined') kinds.push(LOOK_POWER_CREEPS);
+    for (let k = 0; k < kinds.length; k++) {
+        let found = null;
+        try {
+            found = room.lookForAtArea(kinds[k], top, left, bottom, right, true);
+        } catch (e) {
+            found = null;
+        }
+        if (!found) continue;
+        for (let i = 0; i < found.length; i++) {
+            const entry = found[i];
+            const creep = entry && (entry.creep || entry.powerCreep || entry);
+            const name = creep && (creep.name || creep.id);
+            if (name && squadNames && squadNames[name]) continue;
+            return true;
+        }
+    }
+    return false;
+}
+
+function pullFollowers(steps, squadNames) {
     if (!steps || steps.length < 2) return;
     const okCode = typeof OK !== 'undefined' ? OK : 0;
     const pullers = Object.create(null);
@@ -5061,6 +5094,13 @@ function pullFollowers(steps) {
             if (follow.tx !== lead.x || follow.ty !== lead.y) continue;
             if (lead.tx === follow.x && lead.ty === follow.y) continue;
             if (pulled[follow.name]) continue;
+            // Room exits: the engine resets fatigue on edge steps and transfers
+            // creeps across, so a pull there only bounces the square.
+            if (lead.x === 0 || lead.x === 49 || lead.y === 0 || lead.y === 49
+                || lead.tx === 0 || lead.tx === 49 || lead.ty === 0 || lead.ty === 49
+                || follow.x === 0 || follow.x === 49 || follow.y === 0 || follow.y === 49) continue;
+            // A pull is only needed when a non-squad creep could take the vacated tile.
+            if (!vacatedTileContested(lead.room, lead.x, lead.y, squadNames)) continue;
             const rc = lead.creep.pull(follow.creep);
             dbg('move', {
                 name: lead.name,
@@ -5071,6 +5111,7 @@ function pullFollowers(steps) {
                 tx: follow.tx,
                 ty: follow.ty,
                 rc: rc,
+                contested: true,
             });
             if (rc === okCode) {
                 pullers[lead.name] = 1;
@@ -5725,7 +5766,9 @@ function run(role) {
             if (heap.paths[creep.id]) delete heap.paths[creep.id];
         }
     }
-    pullFollowers(issuedSteps);
+    const squadSet = Object.create(null);
+    for (let i = 0; i < names.length; i++) squadSet[names[i]] = 1;
+    pullFollowers(issuedSteps, squadSet);
     return true;
 }
 
