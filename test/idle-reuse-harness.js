@@ -610,6 +610,7 @@ if (getterMatch) {
             id: over.id || name,
             room,
             pos,
+            parkOffBunkerTraffic: fakeParkOffBunkerTraffic,
             memory: Object.assign({role: 'hauler', colony: 'E10N10'}, over.memory || {}),
             ticksToLive: over.ticksToLive == null ? 1000 : over.ticksToLive,
             className: over.className,
