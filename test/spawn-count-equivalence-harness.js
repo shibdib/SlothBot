@@ -138,8 +138,49 @@ function normHarv(map) {
     return JSON.stringify(out);
 }
 
+function forceFullRebuild(mod) {
+    mod.invalidateCreepCountCache();
+    mod.primeCreepCounts();
+}
+
+function normCache(cache) {
+    return normCounts(cache.counts) + '|' + normScan(cache.remoteScan) + '|' + normHarv(cache.harvesterBySource);
+}
+
+function assertCacheEqual(label, incremental, full) {
+    const a = normCache(incremental._cacheForTest());
+    const b = normCache(full._cacheForTest());
+    assert(a === b, label + ': incremental cache matches a full rebuild');
+}
+
+function advanceWorld(world) {
+    for (const name in world.creeps) {
+        const creep = world.creeps[name];
+        if (!creep.spawning && typeof creep.ticksToLive === 'number') {
+            creep.ticksToLive = Math.max(1, creep.ticksToLive - 1);
+        }
+    }
+}
+
+function addCreepToWorld(world, name, memory, roomName, ttl, bodyLen) {
+    const creep = {
+        name: name,
+        id: 'id' + name,
+        my: true,
+        spawning: false,
+        memory: memory,
+        body: new Array(bodyLen || 10),
+        room: {name: roomName},
+        ticksToLive: ttl || 1000,
+    };
+    world.creeps[name] = creep;
+    world.byId[creep.id] = creep;
+    return creep;
+}
+
 const oldMod = load('test/fixtures/spawnCounts-pre-fieldcompare.js');
 const newMod = load('default/modules/spawning/spawnCounts.js');
+const fullMod = load('default/modules/spawning/spawnCounts.js');
 
 let keyTotal = 0;
 for (let tick = 1; tick <= 6; tick++) {
@@ -172,6 +213,116 @@ for (let tick = 1; tick <= 6; tick++) {
 }
 assert(keyTotal > 100, 'the fixture exercises many count keys, got ' + keyTotal);
 assert(Object.keys(MEMS).length > 400, 'the fixture has the live creep set');
+
+// Incremental cache: every mutation is compared against a full rebuild on
+// the same Game.creeps + memory, including all count entry fields.
+{
+    const world = buildCreeps(1);
+    let tick = 20;
+    setGame(tick, world);
+    forceFullRebuild(newMod);
+    forceFullRebuild(fullMod);
+    assertCacheEqual('incremental baseline', newMod, fullMod);
+
+    tick++;
+    advanceWorld(world);
+    setGame(tick, world);
+    newMod.primeCreepCounts();
+    forceFullRebuild(fullMod);
+    assertCacheEqual('stable set', newMod, fullMod);
+
+    const spawnedName = 'cntIncSpawned';
+    addCreepToWorld(world, spawnedName, {
+        role: 'hauler', colony: 'E1N1', destination: 'E2N1', assignment: 'cntIncSrc',
+    }, 'E2N1', 900, 12);
+    tick++;
+    advanceWorld(world);
+    setGame(tick, world);
+    newMod.primeCreepCounts();
+    forceFullRebuild(fullMod);
+    assertCacheEqual('spawned creep', newMod, fullMod);
+
+    delete world.creeps[spawnedName];
+    delete world.byId['id' + spawnedName];
+    tick++;
+    advanceWorld(world);
+    setGame(tick, world);
+    newMod.primeCreepCounts();
+    forceFullRebuild(fullMod);
+    assertCacheEqual('deleted creep', newMod, fullMod);
+
+    const changedName = Object.keys(world.creeps).find(n => world.creeps[n].memory.role === 'hauler') || Object.keys(world.creeps)[0];
+    const changedMem = world.creeps[changedName].memory;
+    changedMem.role = 'cntIncRole';
+    changedMem.destination = 'E7N7';
+    changedMem.assignment = 'cntIncSrc';
+    changedMem.colony = 'E8N8';
+    tick++;
+    advanceWorld(world);
+    setGame(tick, world);
+    newMod.primeCreepCounts();
+    forceFullRebuild(fullMod);
+    assertCacheEqual('role/destination/assignment/colony changes', newMod, fullMod);
+
+    changedMem.recycling = true;
+    tick++;
+    advanceWorld(world);
+    setGame(tick, world);
+    newMod.primeCreepCounts();
+    forceFullRebuild(fullMod);
+    assertCacheEqual('recycling excluded', newMod, fullMod);
+
+    changedMem.recycling = false;
+    tick++;
+    advanceWorld(world);
+    setGame(tick, world);
+    newMod.primeCreepCounts();
+    forceFullRebuild(fullMod);
+    assertCacheEqual('recycling restored', newMod, fullMod);
+
+    changedMem.idleMil = true;
+    tick++;
+    advanceWorld(world);
+    setGame(tick, world);
+    newMod.primeCreepCounts();
+    forceFullRebuild(fullMod);
+    assertCacheEqual('idleMil excluded', newMod, fullMod);
+
+    changedMem.idleMil = false;
+    tick++;
+    advanceWorld(world);
+    setGame(tick, world);
+    newMod.primeCreepCounts();
+    forceFullRebuild(fullMod);
+    assertCacheEqual('idleMil restored', newMod, fullMod);
+
+    const squadName = Object.keys(world.creeps).find(n => {
+        const role = world.creeps[n].memory.role;
+        return role === 'longbowSquad' || role === 'longbow';
+    }) || changedName;
+    const squadMem = world.creeps[squadName].memory;
+    squadMem.misc = {waitFor: 2, sealed: true, committedSize: 99};
+    tick++;
+    advanceWorld(world);
+    setGame(tick, world);
+    newMod.primeCreepCounts();
+    forceFullRebuild(fullMod);
+    assertCacheEqual('waitFor squad excluded', newMod, fullMod);
+
+    squadMem.misc = {};
+    tick++;
+    advanceWorld(world);
+    setGame(tick, world);
+    newMod.primeCreepCounts();
+    forceFullRebuild(fullMod);
+    assertCacheEqual('waitFor squad restored', newMod, fullMod);
+
+    const beforeSameTick = normCache(newMod._cacheForTest());
+    changedMem.role = 'cntIncSameTick';
+    newMod.primeCreepCounts();
+    assert(normCache(newMod._cacheForTest()) === beforeSameTick, 'second call in the same tick is a no-op');
+    changedMem.role = 'cntIncRole';
+}
 
 // Key cache follows a field change on the same creep.
 {

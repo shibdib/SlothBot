@@ -84,45 +84,282 @@ function waitForSquadCountsTowardCap(creep) {
     return true;
 }
 
-function updateCreepCountCache() {
-    const currentTick = Game.time;
-    if (CREEP_COUNT_CACHE.tick === currentTick) return;
-    const t0 = Game.cpu.getUsed();
+function creepCountSnapshotValid() {
+    return !!(CREEP_COUNT_CACHE.contribByName && CREEP_COUNT_CACHE.keyMembers
+        && CREEP_COUNT_CACHE.snapshotTick === CREEP_COUNT_CACHE.tick);
+}
 
-    const counts = {};
-    CREEP_COUNT_CACHE.counts = counts;
-    const harvesterBySource = {};
-    CREEP_COUNT_CACHE.harvesterBySource = harvesterBySource;
-
-    const keyCache = CREEP_COUNT_CACHE.keysByName || (CREEP_COUNT_CACHE.keysByName = {});
-    const gen = (CREEP_COUNT_CACHE.keyGen || 0) + 1;
-    CREEP_COUNT_CACHE.keyGen = gen;
-    const remoteScan = {};
-    CREEP_COUNT_CACHE.remoteScan = remoteScan;
-
-    for (const name in Game.creeps) {
-        const creep = Game.creeps[name];
-        if (!creep || !creep.my) continue;
-        // Recycling is walking home. Counting it as the live slot delayed
-        // SKAttacker restaff until the old body reached a spawn.
-        // Idle military is parked for the next spawn. Counting it filled the slot.
-        const mem = creep.memory;
-        if (mem.recycling || mem.idleMil) continue;
-        processCreepForCache(counts, creep, keyCache, gen);
-        indexRemoteCreep(remoteScan, creep);
-        if (mem.role === 'remoteHarvester') {
-            const sourceId = mem.other && mem.other.source;
-            if (sourceId) harvesterBySource[sourceId] = creep;
+function creepCountCacheMatchesSnapshot() {
+    const counts = CREEP_COUNT_CACHE.counts || {};
+    const keyMembers = CREEP_COUNT_CACHE.keyMembers || {};
+    const contribByName = CREEP_COUNT_CACHE.contribByName || {};
+    const harvesterBySource = CREEP_COUNT_CACHE.harvesterBySource || {};
+    for (const key in counts) {
+        const members = keyMembers[key];
+        const memberCount = members ? Object.keys(members).length : 0;
+        if (!counts[key] || counts[key].count !== memberCount) return false;
+    }
+    for (const key in keyMembers) {
+        if (!counts[key]) return false;
+        for (const name in keyMembers[key]) {
+            if (!contribByName[name]) return false;
         }
     }
+    for (const sourceId in harvesterBySource) {
+        const creep = harvesterBySource[sourceId];
+        const contrib = creep && contribByName[creep.name];
+        if (!contrib || contrib.sourceId !== sourceId) return false;
+    }
+    for (const name in contribByName) {
+        const sourceId = contribByName[name].sourceId;
+        if (!sourceId) continue;
+        const creep = harvesterBySource[sourceId];
+        const contrib = creep && contribByName[creep.name];
+        if (!contrib || contrib.sourceId !== sourceId) return false;
+    }
+    return true;
+}
 
+function markCountKeysDirty(dirtyKeys, keys) {
+    for (let i = 0; i < keys.length; i++) dirtyKeys[keys[i]] = true;
+}
+
+function recomputeCountKey(key) {
+    const counts = CREEP_COUNT_CACHE.counts;
+    const members = CREEP_COUNT_CACHE.keyMembers[key];
+    const contribByName = CREEP_COUNT_CACHE.contribByName;
+    if (!members) {
+        delete counts[key];
+        return;
+    }
+    let count = 0, minTTL = Infinity, bodyLen = 0, minTTLAtDest = Infinity, bodyLenAtDest = 0;
+    let minOrder = Infinity, minOrderAtDest = Infinity;
+    for (const name in members) {
+        const contrib = contribByName[name];
+        if (!contrib) continue;
+        count++;
+        if (contrib.ttl < minTTL || (contrib.ttl === minTTL && contrib.order < minOrder)) {
+            minTTL = contrib.ttl;
+            bodyLen = contrib.bodyLen;
+            minOrder = contrib.order;
+        }
+        if (contrib.atDest && (contrib.ttl < minTTLAtDest
+            || (contrib.ttl === minTTLAtDest && contrib.order < minOrderAtDest))) {
+            minTTLAtDest = contrib.ttl;
+            bodyLenAtDest = contrib.bodyLen;
+            minOrderAtDest = contrib.order;
+        }
+    }
+    if (!count) {
+        delete counts[key];
+        delete CREEP_COUNT_CACHE.keyMembers[key];
+        return;
+    }
+    counts[key] = {
+        count: count,
+        minTTL: minTTL,
+        bodyLen: bodyLen,
+        minTTLAtDest: minTTLAtDest,
+        bodyLenAtDest: bodyLenAtDest
+    };
+}
+
+function addCreepCountContribution(name, contrib, dirtyKeys) {
+    const keyMembers = CREEP_COUNT_CACHE.keyMembers;
+    CREEP_COUNT_CACHE.contribByName[name] = contrib;
+    for (let i = 0; i < contrib.keys.length; i++) {
+        const key = contrib.keys[i];
+        const members = keyMembers[key] || (keyMembers[key] = {});
+        members[name] = true;
+        if (dirtyKeys) dirtyKeys[key] = true;
+        else recomputeCountKey(key);
+    }
+}
+
+function removeCreepCountContribution(name, dirtyKeys) {
+    const contrib = CREEP_COUNT_CACHE.contribByName[name];
+    if (!contrib) return false;
+    delete CREEP_COUNT_CACHE.contribByName[name];
+    const keyMembers = CREEP_COUNT_CACHE.keyMembers;
+    for (let i = 0; i < contrib.keys.length; i++) {
+        const key = contrib.keys[i];
+        const members = keyMembers[key];
+        if (!members) continue;
+        delete members[name];
+        if (dirtyKeys) dirtyKeys[key] = true;
+        else recomputeCountKey(key);
+    }
+    return true;
+}
+
+function sameCreepContribution(a, b) {
+    if (!a || !b) return false;
+    const fields = ['role', 'room', 'colony', 'destination', 'operation', 'assignment', 'waveSize', 'loadout', 'sourceId'];
+    for (let i = 0; i < fields.length; i++) {
+        if (a[fields[i]] !== b[fields[i]]) return false;
+    }
+    if (!a.keys || !b.keys || a.keys.length !== b.keys.length) return false;
+    for (let i = 0; i < a.keys.length; i++) {
+        if (a.keys[i] !== b.keys[i]) return false;
+    }
+    return true;
+}
+
+function rebuildRemoteScanForCache() {
+    const remoteScan = {};
+    const contribByName = CREEP_COUNT_CACHE.contribByName;
+    for (const name in Game.creeps) {
+        const creep = Game.creeps[name];
+        if (!creep || !creep.my || !contribByName[name]) continue;
+        indexRemoteCreep(remoteScan, creep);
+    }
+    CREEP_COUNT_CACHE.remoteScan = remoteScan;
+}
+
+function rebuildHarvesterBySourceForCache() {
+    const harvesterBySource = {};
+    const contribByName = CREEP_COUNT_CACHE.contribByName;
+    for (const name in Game.creeps) {
+        const creep = Game.creeps[name];
+        const contrib = creep && contribByName[name];
+        if (!contrib || !contrib.sourceId) continue;
+        harvesterBySource[contrib.sourceId] = creep;
+    }
+    CREEP_COUNT_CACHE.harvesterBySource = harvesterBySource;
+}
+
+function cleanupCreepCountKeyCache(keyCache, gen) {
     if (gen % 100 === 0) {
         for (const name in keyCache) {
             if (keyCache[name].gen !== gen) delete keyCache[name];
         }
     }
+}
 
+function fullRebuildCreepCountCache(currentTick, keyCache, gen, t0) {
+    CREEP_COUNT_CACHE.counts = {};
+    CREEP_COUNT_CACHE.keyMembers = {};
+    CREEP_COUNT_CACHE.contribByName = {};
+    const harvesterBySource = CREEP_COUNT_CACHE.harvesterBySource = {};
+    const remoteScan = CREEP_COUNT_CACHE.remoteScan = {};
+    let order = 0;
+    for (const name in Game.creeps) {
+        const creepOrder = order++;
+        const creep = Game.creeps[name];
+        if (!creep || !creep.my) continue;
+        const mem = creep.memory;
+        if (mem.recycling || mem.idleMil) continue;
+        const contrib = processCreepForCache(null, creep, keyCache, gen, creepOrder);
+        if (!contrib) continue;
+        addCreepCountContribution(name, contrib);
+        indexRemoteCreep(remoteScan, creep);
+        if (contrib.sourceId) harvesterBySource[contrib.sourceId] = creep;
+    }
     CREEP_COUNT_CACHE.tick = currentTick;
+    CREEP_COUNT_CACHE.snapshotTick = currentTick;
+    if (typeof noteHot === 'function') noteHot('cnt', 'emp', Game.cpu.getUsed() - t0);
+}
+
+function updateCreepCountCache() {
+    const currentTick = Game.time;
+    if (CREEP_COUNT_CACHE.tick === currentTick) return;
+    const t0 = Game.cpu.getUsed();
+
+    const keyCache = CREEP_COUNT_CACHE.keysByName || (CREEP_COUNT_CACHE.keysByName = {});
+    const gen = (CREEP_COUNT_CACHE.keyGen || 0) + 1;
+    CREEP_COUNT_CACHE.keyGen = gen;
+
+    const canIncrement = creepCountSnapshotValid()
+        && CREEP_COUNT_CACHE.tick === currentTick - 1
+        && creepCountCacheMatchesSnapshot();
+    if (!canIncrement) {
+        fullRebuildCreepCountCache(currentTick, keyCache, gen, t0);
+        cleanupCreepCountKeyCache(keyCache, gen);
+        return;
+    }
+
+    const counts = CREEP_COUNT_CACHE.counts;
+    for (const key in counts) {
+        const entry = counts[key];
+        if (entry.minTTL !== Infinity) entry.minTTL--;
+        if (entry.minTTLAtDest !== Infinity) entry.minTTLAtDest--;
+    }
+
+    const contribByName = CREEP_COUNT_CACHE.contribByName;
+    const dirtyKeys = {};
+    const seen = {};
+    const actions = [];
+    let order = 0;
+
+    for (const name in Game.creeps) {
+        const creepOrder = order++;
+        const creep = Game.creeps[name];
+        if (!creep || !creep.my) {
+            actions.push({type: 'remove', name: name});
+            continue;
+        }
+        const mem = creep.memory;
+        if (mem.recycling || mem.idleMil) {
+            actions.push({type: 'remove', name: name});
+            continue;
+        }
+        const next = processCreepForCache(null, creep, keyCache, gen, creepOrder);
+        if (!next) {
+            actions.push({type: 'remove', name: name});
+            continue;
+        }
+        const prev = contribByName[name];
+        if (!prev) {
+            actions.push({type: 'add', name: name, contrib: next});
+            seen[name] = true;
+            continue;
+        }
+        if (prev.ttl !== next.ttl || prev.bodyLen !== next.bodyLen
+            || prev.atDest !== next.atDest || prev.order !== next.order) {
+            markCountKeysDirty(dirtyKeys, prev.keys);
+            prev.ttl = next.ttl;
+            prev.bodyLen = next.bodyLen;
+            prev.atDest = next.atDest;
+            prev.order = next.order;
+        }
+        if (!sameCreepContribution(prev, next)) {
+            actions.push({type: 'replace', name: name, prev: prev, contrib: next});
+        }
+        seen[name] = true;
+    }
+
+    for (const name in contribByName) {
+        if (!seen[name]) actions.push({type: 'remove', name: name});
+    }
+
+    let remoteDirty = false;
+    let harvesterDirty = false;
+    for (let i = 0; i < actions.length; i++) {
+        const action = actions[i];
+        if (action.type === 'remove') {
+            if (removeCreepCountContribution(action.name, dirtyKeys)) {
+                remoteDirty = true;
+                harvesterDirty = true;
+            }
+        } else if (action.type === 'add') {
+            addCreepCountContribution(action.name, action.contrib, dirtyKeys);
+            remoteDirty = true;
+            if (action.contrib.sourceId) harvesterDirty = true;
+        } else if (action.type === 'replace') {
+            removeCreepCountContribution(action.name, dirtyKeys);
+            addCreepCountContribution(action.name, action.contrib, dirtyKeys);
+            remoteDirty = true;
+            harvesterDirty = true;
+        }
+    }
+
+    for (const key in dirtyKeys) recomputeCountKey(key);
+    if (remoteDirty) rebuildRemoteScanForCache();
+    if (harvesterDirty) rebuildHarvesterBySourceForCache();
+
+    cleanupCreepCountKeyCache(keyCache, gen);
+    CREEP_COUNT_CACHE.tick = currentTick;
+    CREEP_COUNT_CACHE.snapshotTick = currentTick;
     if (typeof noteHot === 'function') noteHot('cnt', 'emp', Game.cpu.getUsed() - t0);
 }
 
@@ -211,16 +448,18 @@ function buildCountKeys(role, room, colony, destination, operation, assignment, 
     return keys;
 }
 
-function processCreepForCache(counts, creep, keyCache, gen) {
+function processCreepForCache(counts, creep, keyCache, gen, order) {
     // One memory read and one room read per creep. The old path built an
     // 8-field string per creep per tick just to check the key cache (hot
     // tag `cnt`, ~5.7 CPU/tick at ~470 creeps); fields are compared instead.
+    // The incremental cache also needs the per-creep contribution so it can
+    // add/drop/rekey only changed creeps without rebuilding every bucket.
     const mem = creep.memory;
     const misc = mem.misc;
     const waitFor = misc && misc.waitFor;
     if ((waitFor > 1 || (misc && misc.sealed) || mem.initialFormUp)
         && !waitForSquadCountsTowardCap(creep)) {
-        return;
+        return null;
     }
     const roomName = creep.room.name;
     const role = mem.oldRole || mem.role || '';
@@ -233,6 +472,7 @@ function processCreepForCache(counts, creep, keyCache, gen) {
         || '';
     const waveSize = misc ? (misc.committedSize || misc.waitFor || 0) : 0;
     const loadout = (misc && misc.loadout) || '';
+    const sourceId = mem.role === 'remoteHarvester' ? (mem.other && mem.other.source) : '';
     let cached = keyCache[creep.name];
     if (!cached || cached.role !== role || cached.room !== room || cached.colony !== colony
         || cached.destination !== destination || cached.operation !== operation
@@ -250,9 +490,28 @@ function processCreepForCache(counts, creep, keyCache, gen) {
     const dest = mem.destination;
     const atDest = !!(dest && !spawning && roomName === dest);
     const keys = cached.keys;
-    for (let i = 0; i < keys.length; i++) {
-        incrementCreepCount(counts, keys[i], ttl, bodyLen, atDest);
+    const contribution = {
+        keys: keys,
+        ttl: ttl,
+        bodyLen: bodyLen,
+        atDest: atDest,
+        sourceId: sourceId,
+        order: order || 0,
+        role: role,
+        room: room,
+        colony: colony,
+        destination: destination,
+        operation: operation,
+        assignment: assignment,
+        waveSize: waveSize,
+        loadout: loadout
+    };
+    if (counts) {
+        for (let i = 0; i < keys.length; i++) {
+            incrementCreepCount(counts, keys[i], ttl, bodyLen, atDest);
+        }
     }
+    return contribution;
 }
 
 function incrementCreepCount(counts, key, ttl, bodyLen, atDest) {
