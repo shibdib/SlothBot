@@ -1121,10 +1121,17 @@ function yieldDir(blocker, mover, assign, costAt, claimed) {
     return 0;
 }
 
+// A tile that only a non-squad creep is standing on. Terrain and structures
+// still decide walls; the creep is the only thing costFor marked there.
+function softCreepTile(costAt, x, y) {
+    return !!(costAt && costAt.creepTile && costAt.creepTile(x, y));
+}
+
 // Last resort for a body that is still off its slot and has no path step:
 // the legal neighbor that strictly closes range, with the euclidean
-// tie-break. A squad-mate on that tile is settled by the swap and yield
-// pass, not here, so an unformed square never freezes in open terrain.
+// tie-break. A foreign creep on that tile does not block the step; the move
+// is issued and either clears or fails. Squad-mates are settled by the swap
+// and yield pass, so an unformed square never freezes in open terrain.
 function closestAnyStep(m, slot, costAt) {
     if (!m || !slot) return 0;
     const now = chebyshev(m.x, m.y, slot.x, slot.y);
@@ -1136,7 +1143,7 @@ function closestAnyStep(m, slot, costAt) {
         const nx = m.x + DX[dir];
         const ny = m.y + DY[dir];
         if (nx < 1 || ny < 1 || nx > 48 || ny > 48) continue;
-        if (costAt && costAt(nx, ny) >= BLOCKED) continue;
+        if (costAt && costAt(nx, ny) >= BLOCKED && !softCreepTile(costAt, nx, ny)) continue;
         const d = chebyshev(nx, ny, slot.x, slot.y);
         const sq = (nx - slot.x) * (nx - slot.x) + (ny - slot.y) * (ny - slot.y);
         if (d < bestD || (d === bestD && sq < bestSq)) {
@@ -1201,7 +1208,7 @@ function stepsToSlots(members, assign, costAt, allowEdge) {
             const nx = m.x + DX[step];
             const ny = m.y + DY[step];
             if (nx < 0 || ny < 0 || nx > 49 || ny > 49) continue;
-            if (costAt && costAt(nx, ny) >= BLOCKED) {
+            if (costAt && costAt(nx, ny) >= BLOCKED && !softCreepTile(costAt, nx, ny)) {
                 why[m.name] = 'wall';
                 continue;
             }
@@ -4915,10 +4922,14 @@ function costFor(roomName, squadIds) {
             if (isOwnObstacleSite(site)) obstacle[site.pos.x + ',' + site.pos.y] = 1;
         }
     }
-    return function (x, y) {
+    const soft = function (x, y) {
         if (tired[x + ',' + y] || obstacle[x + ',' + y]) return BLOCKED;
         return grid[y * 50 + x] || PLAIN;
     };
+    soft.creepTile = function (x, y) {
+        return !!tired[x + ',' + y] && !obstacle[x + ',' + y];
+    };
+    return soft;
 }
 
 function dbg(channel, entry) {
@@ -4991,7 +5002,8 @@ function issueOne(creep, dir, source, costAt) {
     const leaving = edgeExitStep(creep.pos.x, creep.pos.y, dir);
     if (!leaving) {
         if (nx < 0 || ny < 0 || nx > 49 || ny > 49) return false;
-        const blocked = costAt && costAt(nx, ny) >= BLOCKED;
+        const blocked = costAt && costAt(nx, ny) >= BLOCKED
+            && !(source === 'reform' && softCreepTile(costAt, nx, ny));
         if (blocked) {
             dbg('move', {
                 name: creep.name,
