@@ -2,8 +2,9 @@
  * Per-room offensive spawn gate, siege abort, and invader-core squad size.
  *
  * A room under 150k stored energy, or whose weakest rampart is still under
- * the waller target, does not spawn room-denial, stronghold, harass, or
- * border-patrol bodies. Owned rooms under attack still spawn defenders.
+ * the waller target, does not spawn room-denial, stronghold, or harass
+ * bodies. Remote defense (border patrol) is defense, so it is never gated
+ * here. Owned rooms under attack still spawn defenders.
  * One room keeps at most one spawn on that work so a 3-spawn colony cannot
  * spend the whole queue on squads.
  *
@@ -28,7 +29,6 @@ const OFFENSIVE_OPS = {
     roomDenial: 1,
     stronghold: 1,
     harass: 1,
-    borderPatrol: 1,
     remoteDenial: 1,
     guard: 1,
 };

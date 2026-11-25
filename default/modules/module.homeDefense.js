@@ -24,6 +24,7 @@ const DEFENDER_MAX = 6;
 const TRAVEL_TICKS_PER_ROOM = 50;
 const REMOTE_SPAWN_LEAD = 50;
 const SOLO_POWER_FALLBACK = 300;
+const SCOUT_MAX_PARTS = 3;
 
 const ATTACK_MULT = {UH: 2, UH2O: 3, XUH2O: 4};
 const RANGED_MULT = {KO: 2, KHO2: 3, XKHO2: 4};
@@ -623,6 +624,60 @@ function homeSpawnPlan(view) {
     };
 }
 
+// Part-type names as Screeps reports them or as harness maps spell them.
+function normPartType(type) {
+    return String(type || '').toLowerCase().replace(/_/g, '');
+}
+
+function bodyPartCounts(body) {
+    const counts = {};
+    if (!body) return counts;
+    if (Array.isArray(body)) {
+        for (let i = 0; i < body.length; i++) {
+            const part = body[i];
+            if (!part) continue;
+            if (typeof part === 'string') {
+                const s = normPartType(part);
+                counts[s] = (counts[s] || 0) + 1;
+                continue;
+            }
+            if (part.hits === 0) continue;
+            const t = normPartType(part.type);
+            if (t) counts[t] = (counts[t] || 0) + 1;
+        }
+        return counts;
+    }
+    for (const k in body) counts[normPartType(k)] = +body[k] || 0;
+    return counts;
+}
+
+/**
+ * One body classifier for remote defense. Pure: no Game access.
+ * kind: 'armed' (live ATTACK, RANGED_ATTACK, HEAL or WORK),
+ *       'unarmedPlayer' (player creep with no armed parts, not a scout),
+ *       'scout' (a single MOVE, or a body of at most 3 parts with no CARRY
+ *       or CLAIM), or 'none'. Unarmed NPC bodies are 'none'.
+ */
+function classifyHostileBody(body, owner) {
+    const c = bodyPartCounts(body);
+    const n = (k) => c[k] || 0;
+    let total = 0;
+    for (const k in c) total += c[k] || 0;
+    const armedParts = n('attack') + n('rangedattack') + n('heal') + n('work');
+    const player = !!owner && owner !== 'Invader' && owner !== 'Source Keeper';
+    let kind = 'none';
+    if (armedParts > 0) kind = 'armed';
+    else if (!total) kind = 'none';
+    else if (total <= SCOUT_MAX_PARTS && !n('carry') && !n('claim')) kind = 'scout';
+    else if (player) kind = 'unarmedPlayer';
+    return {
+        kind,
+        armed: kind === 'armed',
+        unarmedPlayer: kind === 'unarmedPlayer',
+        scout: kind === 'scout',
+    };
+}
+
 /**
  * Remote patrol size. Players and threat 3+ keep a squad. An invader wave
  * is one longbow when the parts fit, a squad or quad when they do not.
@@ -632,7 +687,8 @@ function homeSpawnPlan(view) {
 function remoteResponsePlan(view) {
     const v = view || {};
     const level = v.threatLevel || 0;
-    if (!v.armed && !(level > 1)) return {queue: 'none', reason: 'quiet'};
+    const unarmed = !!v.unarmedPlayer && !v.armed;
+    if (!v.armed && !(level > 1) && !unarmed) return {queue: 'none', reason: 'quiet'};
     if (v.ttl > 0) {
         const rooms = v.distance > 0 ? v.distance : 1;
         const arrive = rooms * TRAVEL_TICKS_PER_ROOM + REMOTE_SPAWN_LEAD;
@@ -642,6 +698,11 @@ function remoteResponsePlan(view) {
     const have = v.existingPower > 0 ? v.existingPower : 0;
     if (!v.escalate && v.existingCreeps > 0 && hostile > 0 && have >= hostile) {
         return {queue: 'none', reason: 'covered'};
+    }
+    // An unarmed player gets one cheap solo. A defender already there covers it.
+    if (unarmed) {
+        if (v.existingCreeps > 0) return {queue: 'none', reason: 'covered'};
+        return {queue: 'solo', reason: 'unarmed'};
     }
     const parts = v.parts || {};
     const heal = parts.heal || 0;
@@ -763,6 +824,7 @@ module.exports = {
     SWARM_COUNT,
     BOOST_STOCK,
     combatThreat,
+    classifyHostileBody,
     scoreHostile,
     waveIsLowRisk,
     homeSpawnPlan,

@@ -149,6 +149,16 @@ function fillBoosted(moveFactor, tough, count) {
     return combatFill(getMaxSiegeCombatBudget(moveFactor), tough, count);
 }
 
+// Unarmed player hunter: unboosted RANGED_ATTACK with its MOVE. Capped small,
+// since the target has no weapons to answer it.
+const UNARMED_HUNTER_MAX_RANGED = 6;
+function unarmedHunterBody(gen) {
+    const pair = BODYPART_COST[RANGED_ATTACK] + BODYPART_COST[MOVE];
+    const ranged = Math.floor((gen.energyAmount || 0) / pair);
+    if (ranged < 1) return false;
+    return {rangedAttack: Math.min(ranged, UNARMED_HUNTER_MAX_RANGED)};
+}
+
 function buildLongbowFamily(gen) {
     let tough, toughData, heal, rangedAttack;
 
@@ -159,6 +169,12 @@ function buildLongbowFamily(gen) {
 
     if (gen.creepInfo && gen.creepInfo.operation === 'harass') {
         return {rangedAttack: 1};
+    }
+
+    // Unarmed player creep (CARRY/MOVE hauler). One cheap unboosted ranged
+    // body; a threat-sized longbow is wasted on a creep with no weapons.
+    if (gen.creepInfo && gen.creepInfo.misc && gen.creepInfo.misc.unarmed) {
+        return unarmedHunterBody(gen);
     }
 
     const defaultWaitFor = gen.role === 'longbow' ? 1 : 2;

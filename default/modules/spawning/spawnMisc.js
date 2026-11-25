@@ -207,29 +207,39 @@ function remoteThreatView(room, dest, intel) {
     let armed = false;
     let player = false;
     let boosted = false;
+    let unarmedPlayer = false;
+    let unarmedTtl = 0;
     let hostilePower = intel.hostilePower || 0;
     let ttl = (intel.invaderTTL || 0) > Game.time ? intel.invaderTTL - Game.time : 0;
     if (vis && vis.hostileCreeps) {
         let livePower = 0;
         let liveTtl = 0;
         const list = vis.hostileCreeps;
+        const homeDefense = require('module.homeDefense');
         for (let i = 0; i < list.length; i++) {
             const c = list[i];
             if (!c) continue;
             const owner = c.owner && c.owner.username;
             if (owner && owner !== 'Invader' && owner !== 'Source Keeper') player = true;
+            const cls = homeDefense.classifyHostileBody(c.body, owner);
+            if (cls.unarmedPlayer) {
+                // Unarmed player creep: no parts to count, but its TTL still
+                // decides whether a defender can get there in time.
+                unarmedPlayer = true;
+                if ((c.ticksToLive || 0) > unarmedTtl) unarmedTtl = c.ticksToLive;
+                continue;
+            }
+            if (!cls.armed) continue;
             const body = c.body || [];
-            let any = false;
             for (let p = 0; p < body.length; p++) {
                 const part = body[p];
                 if (!part || part.hits === 0) continue;
                 if (part.boost) boosted = true;
-                if (part.type === ATTACK) { parts.attack++; any = true; }
-                else if (part.type === RANGED_ATTACK) { parts.ranged++; any = true; }
-                else if (part.type === HEAL) { parts.heal++; any = true; }
-                else if (part.type === WORK) { parts.work++; any = true; }
+                if (part.type === ATTACK) parts.attack++;
+                else if (part.type === RANGED_ATTACK) parts.ranged++;
+                else if (part.type === HEAL) parts.heal++;
+                else if (part.type === WORK) parts.work++;
             }
-            if (!any) continue;
             armed = true;
             if (c.combatPower) livePower += c.combatPower;
             if ((c.ticksToLive || 0) > liveTtl) liveTtl = c.ticksToLive;
@@ -237,6 +247,10 @@ function remoteThreatView(room, dest, intel) {
         if (armed) {
             if (livePower > 0) hostilePower = livePower;
             if (liveTtl > 0) ttl = liveTtl;
+        } else if (unarmedPlayer) {
+            // Only an unarmed player is here. No hostile power, but its TTL stays.
+            hostilePower = 0;
+            ttl = unarmedTtl;
         } else {
             // The room is empty. Stale threatLevel is not a wave.
             hostilePower = 0;
@@ -253,6 +267,7 @@ function remoteThreatView(room, dest, intel) {
     return {
         armed,
         threatLevel: armed ? (intel.threatLevel || 0) : 0,
+        unarmedPlayer: unarmedPlayer && !armed,
         hostilePower,
         parts,
         boosted,
@@ -317,7 +332,9 @@ function queueBorderPatrol(room, dest, escalate) {
         priority: PRIORITIES.borderPatrol,
         numberNeeded: 1,
         destination: dest,
-        operation: 'borderPatrol'
+        operation: 'borderPatrol',
+        // Unarmed player creep: the body generator builds one cheap ranged body.
+        misc: view.unarmedPlayer ? {unarmed: true} : undefined,
     });
 }
 
