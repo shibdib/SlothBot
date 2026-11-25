@@ -710,10 +710,12 @@ function creepIdleState(creep) {
         if (creep.memory.idle !== undefined) {
             heap.idle = creep.memory.idle;
             delete creep.memory.idle;
+            heap.idleReadTick = undefined;
         }
         if (creep.memory.idleSet !== undefined) {
             heap.idleSet = creep.memory.idleSet;
             delete creep.memory.idleSet;
+            heap.idleReadTick = undefined;
         }
     }
     return heap;
@@ -721,9 +723,12 @@ function creepIdleState(creep) {
 
 Object.defineProperty(Creep.prototype, "idle", {
     configurable: true,
-    get: function () {
+    get: function idle() {
         const heap = creepIdleState(this);
-        if (heap.idle === undefined) return 0;
+        // One idle read per creep per tick; setters invalidate when a role refreshes the timer.
+        if (heap.idleReadTick === Game.time) return heap.idleReadValue || 0;
+        const value = (function idleRead() {
+            if (heap.idle === undefined) return 0;
         // A squad body must reach its role. Idle used to move it back to the
         // boost pad and then skip the squad step entirely.
         if (this.memory && (require('siegeSquad').squadOwnsBody(this.memory) || require('siegeSquad').boostsPending(this.memory))) {
@@ -783,10 +788,15 @@ Object.defineProperty(Creep.prototype, "idle", {
             const offAssignedRemote = (role === 'remoteHarvester' && dest && this.room.name !== dest)
                 || ((role === 'remoteBuilder' || role === 'roadBuilder' || role === 'reserver') && ownedHome);
             let nearSource = false;
-            try {
-                const nearby = this.pos.lookForNearby(LOOK_SOURCES, true, 2);
-                nearSource = !!(nearby && nearby[0]);
-            } catch (e) { /* look can throw on some servers */
+            // room.sources is already cached; lookForNearby walked the room look table every idle read.
+            const sources = this.room && this.room.sources;
+            if (sources) {
+                for (let i = 0; i < sources.length; i++) {
+                    if (this.pos.getRangeTo(sources[i]) <= 2) {
+                        nearSource = true;
+                        break;
+                    }
+                }
             }
             // Harvesters idle on the pad through regen. Forcing them off
             // (nearSource / pad road) just walks them back next tick.
@@ -823,9 +833,15 @@ Object.defineProperty(Creep.prototype, "idle", {
 
         this.say(_.sample([ICONS.wait23, ICONS.wait21, ICONS.wait19, ICONS.wait17, ICONS.wait13, ICONS.wait11, ICONS.wait7, ICONS.wait10, ICONS.wait3, ICONS.wait1]), true);
         return heap.idle;
+        }).call(this);
+        heap.idleReadTick = Game.time;
+        heap.idleReadValue = value || 0;
+        return heap.idleReadValue;
     },
     set: function (val) {
         const heap = creepIdleState(this);
+        heap.idleReadTick = undefined;
+        heap.idleReadValue = undefined;
         if (!val) {
             clearIdle(this);
             delete heap.idle;
