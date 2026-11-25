@@ -324,6 +324,47 @@ assert(Object.keys(MEMS).length > 400, 'the fixture has the live creep set');
     changedMem.role = 'cntIncRole';
 }
 
+// Ttl-only change, global reset, and recycle-then-delete stay equal to a full rebuild.
+{
+    const world = buildCreeps(2);
+    let tick = 40;
+    setGame(tick, world);
+    forceFullRebuild(newMod);
+    forceFullRebuild(fullMod);
+    assertCacheEqual('ttl baseline', newMod, fullMod);
+
+    const victim = Object.keys(world.creeps).find(n => !world.creeps[n].spawning) || Object.keys(world.creeps)[0];
+    tick++;
+    advanceWorld(world);
+    world.creeps[victim].ticksToLive = 1400;
+    setGame(tick, world);
+    newMod.primeCreepCounts();
+    forceFullRebuild(fullMod);
+    assertCacheEqual('ttl-only change', newMod, fullMod);
+
+    world.creeps[victim].memory.recycling = true;
+    tick++;
+    advanceWorld(world);
+    setGame(tick, world);
+    newMod.primeCreepCounts();
+    forceFullRebuild(fullMod);
+    assertCacheEqual('victim recycling', newMod, fullMod);
+
+    delete world.creeps[victim];
+    delete world.byId['id' + victim];
+    tick++;
+    advanceWorld(world);
+    setGame(tick, world);
+    newMod.primeCreepCounts();
+    forceFullRebuild(fullMod);
+    assertCacheEqual('victim deleted after recycling', newMod, fullMod);
+
+    newMod.invalidateCreepCountCache();
+    newMod.primeCreepCounts();
+    forceFullRebuild(fullMod);
+    assertCacheEqual('global reset', newMod, fullMod);
+}
+
 // Key cache follows a field change on the same creep.
 {
     const world = buildCreeps(1);
