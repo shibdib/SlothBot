@@ -83,12 +83,40 @@ function getUpgraderRetireState(room) {
     return state;
 }
 
+function ensureUpgraderPadState(room) {
+    if (!room) return null;
+    if (room._upgraderPadStateTick !== Game.time) {
+        room._upgraderPadStateTick = Game.time;
+        room._upgraderPadLink = liveControllerLink(room);
+        room._upgraderPadContainer = global.resolveControllerContainer(room);
+        room._upgraderPadExpects = roomExpectsUpgradePad(room);
+        room._upgraderStandPenaltyTick = Game.time;
+        room._upgraderStandPenalty = Object.create(null);
+    }
+    return room;
+}
+
+function cachedLinkUpgradeStandPenalty(room, pos) {
+    if (!room || !pos) return 0;
+    ensureUpgraderPadState(room);
+    if (room._upgraderStandPenaltyTick !== Game.time || !room._upgraderStandPenalty) {
+        room._upgraderStandPenaltyTick = Game.time;
+        room._upgraderStandPenalty = Object.create(null);
+    }
+    const key = pos.x + ',' + pos.y + ',' + (pos.roomName || room.name);
+    if (!Object.prototype.hasOwnProperty.call(room._upgraderStandPenalty, key)) {
+        room._upgraderStandPenalty[key] = linkUpgradeStandPenalty(room, pos);
+    }
+    return room._upgraderStandPenalty[key];
+}
+
 class RoleUpgrader {
     constructor(creep) {
         this.creep = creep;
         this.room = creep.room;
-        this.container = global.resolveControllerContainer(this.room);
-        this.link = liveControllerLink(this.room);
+        ensureUpgraderPadState(this.room);
+        this.container = this.room._upgraderPadContainer;
+        this.link = this.room._upgraderPadLink;
         this.performRoleActions();
     }
 
@@ -96,7 +124,7 @@ class RoleUpgrader {
         if (this.housekeeping()) return;
         if (!this.creep.memory.other) this.creep.memory.other = {};
         const canStation = !!(this.link || this.container);
-        const expectsPad = roomExpectsUpgradePad(this.room);
+        const expectsPad = this.room._upgraderPadExpects;
         const noMove = this.creep.memory.other.noMove || !this.creep.hasActiveBodyparts(MOVE);
         // Pad rooms park on a stand even with 1 MOVE (walk-in extras).
         if (canStation) {
@@ -166,7 +194,7 @@ class RoleUpgrader {
         // Only the link-adjacent tiles can withdraw. A funnel pack of 20 still
         // upgrades from the other range-3 tiles. Clearing inPosition on !canFeed
         // made those bodies shibMove every tick (up@room:62).
-        const blockingStand = this.link && linkUpgradeStandPenalty(this.room, this.creep.pos) <= -40;
+        const blockingStand = this.link && cachedLinkUpgradeStandPenalty(this.room, this.creep.pos) <= -40;
         if (this.creep.memory.inPosition && (!inUpgradeRange || (!hasEnergy && !canFeed) || blockingStand)) {
             this.creep.memory.inPosition = undefined;
         }
