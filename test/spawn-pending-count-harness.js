@@ -90,6 +90,17 @@ Game.time++;
 assert(getCreepCount(undefined, 'remoteHarvester', 'W2N1', undefined, undefined, 'S1') === 1,
     'the count rebuilds from Game.creeps next tick');
 
+// (e) incremental tick after a pending spawn drops the pending creep
+notePendingSpawn('rHa3', harvesterMemory(), new Array(30).fill('work'), 'W1N1');
+assert(getCreepCount(undefined, 'remoteHarvester', 'W2N1', undefined, undefined, 'S1') === 2,
+    'a second pending spawn counts in the same tick');
+Game.time++;
+Game.creeps.rHa1.ticksToLive = 49;
+assert(getCreepCount(undefined, 'remoteHarvester', 'W2N1', undefined, undefined, 'S1') === 1,
+    'a pending spawn is not carried into the next tick');
+assert(creepExpiringSoon(undefined, 'remoteHarvester', 'W2N1', undefined, 'W1N1', 'S1') === true,
+    'the live harvester is still expiring after the incremental tick');
+
 // (d) bad input fails soft
 let threw = false;
 try {
