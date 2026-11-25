@@ -59,7 +59,9 @@ function factoryUnpackingEnergy(room) {
 }
 
 
-const REMOTE_REPAIRABLE = new Set([STRUCTURE_ROAD, STRUCTURE_CONTAINER, STRUCTURE_WALL, STRUCTURE_RAMPART]);
+// Module-level constants below use the literal Screeps values (STRUCTURE_* are
+// fixed strings) so this file loads without the game's globals, e.g. in node harnesses.
+const REMOTE_REPAIRABLE = new Set(['road', 'container', 'constructedWall', 'rampart']);
 const NO_REMOTE_HAULER_PICKUP = new Set(['hauler', 'shuttle', 'remoteHauler', 'upgrader']);
 const CONTAINER_ENERGY_ROLES = new Set(['shuttle', 'remoteHauler', 'drone']);
 
@@ -210,12 +212,12 @@ function computeHaulerNeedsStockpileEnergy(room) {
 // Spawn/storage/extractor must land before we spend energy on the RCL dump.
 // Extensions/labs are not urgent enough to let roads and containers finish decaying.
 const URGENT_BUILD_TYPES = [
-    STRUCTURE_SPAWN, STRUCTURE_STORAGE, STRUCTURE_EXTRACTOR, STRUCTURE_TERMINAL,
-    STRUCTURE_CONTAINER, STRUCTURE_LINK,
+    'spawn', 'storage', 'extractor', 'terminal',
+    'container', 'link',
 ];
 const PRIORITY_BUILD_TYPES = [
-    STRUCTURE_SPAWN, STRUCTURE_EXTENSION, STRUCTURE_STORAGE, STRUCTURE_EXTRACTOR, STRUCTURE_TERMINAL,
-    STRUCTURE_CONTAINER, STRUCTURE_LINK, STRUCTURE_LAB, STRUCTURE_FACTORY, STRUCTURE_POWER_SPAWN,
+    'spawn', 'extension', 'storage', 'extractor', 'terminal',
+    'container', 'link', 'lab', 'factory', 'powerSpawn',
 ];
 const INFRA_DECAY_RATIO = 0.5;
 const CONTAINER_REPAIR_RATIO = 0.75;
@@ -2138,10 +2140,11 @@ Creep.prototype.borderCheck = function () {
     return true;
 };
 
-const BOOST_AMOUNT_PER_PART = LAB_BOOST_MINERAL;
-const BOOST_TTL_FLOOR = CREEP_LIFE_TIME * 0.6;
-const BOOST_RENEW_INITIAL = CREEP_LIFE_TIME * 0.85;
-const BOOST_RENEW_WAITING = CREEP_LIFE_TIME * 0.95;
+const BOOST_AMOUNT_PER_PART = typeof LAB_BOOST_MINERAL !== 'undefined' ? LAB_BOOST_MINERAL : 30;
+const BOOST_LIFE = typeof CREEP_LIFE_TIME !== 'undefined' ? CREEP_LIFE_TIME : 1500;
+const BOOST_TTL_FLOOR = BOOST_LIFE * 0.6;
+const BOOST_RENEW_INITIAL = BOOST_LIFE * 0.85;
+const BOOST_RENEW_WAITING = BOOST_LIFE * 0.95;
 const SOLO_BOOST_WAIT_TICKS = 300;
 
 function warehouseStock(room, resource) {
