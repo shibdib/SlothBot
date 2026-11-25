@@ -725,6 +725,7 @@ Object.defineProperty(Creep.prototype, "idle", {
     configurable: true,
     get: function idle() {
         const heap = creepIdleState(this);
+        // idleg1: named getter so the cpu-scale profile labels it "idle".
         // One idle read per creep per tick; setters invalidate when a role refreshes the timer.
         if (heap.idleReadTick === Game.time) return heap.idleReadValue || 0;
         const value = (function idleRead() {

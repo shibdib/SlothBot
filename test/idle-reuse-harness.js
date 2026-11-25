@@ -493,6 +493,7 @@ const idleProtoSource = fs.readFileSync(idleProtoPath, 'utf8');
 assert(/get:\s*function\s+idle\s*\(\)/.test(idleProtoSource), 'Creep.idle getter is named idle');
 assert(!/lookForNearby\(LOOK_SOURCES/.test(idleProtoSource), 'Creep.idle does not scan LOOK_SOURCES');
 assert(/const sources = this\.room && this\.room\.sources;/.test(idleProtoSource), 'Creep.idle checks room.sources directly');
+assert(/heap\.idleReadTick === Game\.time/.test(idleProtoSource), 'idleg1: Creep.idle memoizes one read per creep per tick');
 
 const getterMatch = /get:\s*function\s+idle\s*\(\)\s*\{([\s\S]*?)\n    \},\n    set: function \(val\)/.exec(idleProtoSource);
 assert(getterMatch, 'Creep.idle getter body can be loaded for behavior checks');
