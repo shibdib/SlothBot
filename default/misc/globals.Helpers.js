@@ -318,10 +318,19 @@ let helpers = function () {
     // order book when history was empty) was a 40–60 CPU terminal spike.
     const MARKET_HISTORY_TTL = 1000;
     global.latestMarketHistory = function (resource) {
-        const cached = MARKET_HISTORY[resource];
-        if (cached && cached.data && cached.tick && Game.time - cached.tick < MARKET_HISTORY_TTL) {
-            return cached.data;
-        }
+        const guard = require('termMarketGuard');
+        // Fresh getHistory calls are capped per tick and held back during the
+        // boot floor after a global reset. Expired entries keep serving their
+        // last-known stats until a slot opens; a resource never seen before
+        // gets the neutral summary until then.
+        return guard.historyLookup(MARKET_HISTORY, resource, Game.time, fetchMarketHistory, {
+            ttl: MARKET_HISTORY_TTL,
+            bootAge: guard.currentBootAge(),
+            fallback: () => require('termMarketMath').summarizeHistory([]),
+        });
+    };
+
+    function fetchMarketHistory(resource) {
         let history;
         try {
             history = Game.market.getHistory(resource);
@@ -333,7 +342,6 @@ let helpers = function () {
         const stats = require('termMarketMath').summarizeHistory(
             Array.isArray(history) ? history : []
         );
-        MARKET_HISTORY[resource] = {data: stats, tick: Game.time};
         return stats;
     }
 

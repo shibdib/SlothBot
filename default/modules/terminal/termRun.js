@@ -13,6 +13,7 @@ const state = require('termState');
 const {getLedger} = require('termNetwork');
 
 const {getCachedGlobalOrders, getCachedMyOrders} = require('termCache');
+const {deskRunsThisTick, currentBootAge} = require('termMarketGuard');
 const {isMarketHub, runHousekeeping, runActiveMarket, runPassiveMarket} = require('termMarket');
 const {getSpendingAccount} = require('termBudget');
 
@@ -57,8 +58,13 @@ Object.assign(TerminalControl.prototype, {
         const seasonNoMarket = typeof IS_SEASON !== 'undefined' && IS_SEASON;
         const globalOrders = seasonNoMarket ? [] : this.getGlobalOrders();
         const myOrders = seasonNoMarket ? {} : getCachedMyOrders();
+        // A tick that paid for a fresh getAllOrders, or sits inside the boot
+        // floor after a global reset, yields the market desk. Emergency and
+        // planned transfers below still run on every such tick.
+        const bookPaid = !seasonNoMarket && state.globalOrdersCache.tick === Game.time;
+        const desk = deskRunsThisTick(bookPaid, seasonNoMarket, currentBootAge());
 
-        if (hub && !seasonNoMarket) {
+        if (hub && desk) {
             const tHk = Game.cpu.getUsed();
             this.pruneNonHubOrders(myOrders);
             runHousekeeping(this, globalOrders, myOrders);
@@ -70,12 +76,12 @@ Object.assign(TerminalControl.prototype, {
         // Overfull rooms: list sell orders (no cooldown), then evacuate, then fire-sale.
         if (pressured) {
             const tPress = Game.cpu.getUsed();
-            if (!seasonNoMarket) this.placePressureSellOrders(terminal, myOrders);
+            if (desk) this.placePressureSellOrders(terminal, myOrders);
             if (this.relieveStoragePressure(terminal)) {
                 mark('xfer', tPress);
                 return;
             }
-            if (!seasonNoMarket && runActiveMarket(this, globalOrders)) {
+            if (desk && runActiveMarket(this, globalOrders)) {
                 mark('mkt', tPress);
                 return;
             }
@@ -103,7 +109,7 @@ Object.assign(TerminalControl.prototype, {
             mark('xfer', tXfer);
 
         // Hub surplus sells before keep-fills so the tick is not spent restocking satellites.
-        if (!seasonNoMarket && hub && this.hasSellableSurplus(terminal)) {
+        if (desk && hub && this.hasSellableSurplus(terminal)) {
             const tMkt = Game.cpu.getUsed();
             if (runActiveMarket(this, globalOrders, {skipBuys: true})) {
                 mark('mkt', tMkt);
@@ -120,7 +126,7 @@ Object.assign(TerminalControl.prototype, {
                 return;
             }
 
-        if (seasonNoMarket) return;
+        if (!desk) return;
             const tMkt = Game.cpu.getUsed();
             if (runActiveMarket(this, globalOrders)) {
                 mark('mkt', tMkt);

@@ -289,6 +289,255 @@ assert(math.energyBuyDecision({price: 100.3, id: 'live'}, 100.3) === 'keep',
 assert(math.energyBuyDecision({price: 85.2, id: 'old'}, 0) === 'skip',
     'a skip does not open a second order');
 
+// CPU spike guards: one book fetch per tick, capped history fetches, boot
+// floor, and the desk yielding on a book-refresh tick.
+{
+    const path = require('path');
+    const Module = require('module');
+    const guard = require('../default/modules/terminal/termMarketGuard');
+    const termDir = path.join(__dirname, '..', 'default', 'modules', 'terminal');
+
+    assert(guard.MARKET_BOOT_FLOOR === 30, 'boot floor is 30 ticks');
+    assert(guard.bookFetchAllowed(undefined, 500, Infinity, 30) === true, 'first book fetch is allowed');
+    assert(guard.bookFetchAllowed(500, 500, Infinity, 30) === false, 'a second getAllOrders on the same tick is refused');
+    assert(guard.bookFetchAllowed(400, 500, 10, 30) === false, 'a book fetch is held inside the boot floor');
+    assert(guard.bookFetchAllowed(400, 500, 31, 30) === true, 'a book fetch is allowed past the boot floor');
+    assert(guard.bookFetchAllowed(400, 500, undefined, 30) === true, 'an unknown boot age does not block the book');
+
+    let budget = null;
+    let granted = 0;
+    for (let i = 0; i < 5; i++) {
+        const slot = guard.takeFetchSlot(budget, 900, 2);
+        budget = slot.budget;
+        if (slot.ok) granted++;
+    }
+    assert(granted === 2, 'at most two fetches per tick, got ' + granted);
+    assert(guard.takeFetchSlot(budget, 901, 2).ok === true, 'the fetch budget resets on the next tick');
+
+    assert(guard.deskRunsThisTick(true, false, Infinity) === false, 'a book-refresh tick skips the market desk');
+    assert(guard.deskRunsThisTick(false, false, Infinity) === true, 'a normal tick runs the market desk');
+    assert(guard.deskRunsThisTick(false, true, Infinity) === false, 'a season with no market skips the desk');
+    assert(guard.deskRunsThisTick(false, false, 5) === false, 'the market desk waits out the boot floor');
+    assert(guard.deskRunsThisTick(false, false) === true, 'no boot age given does not block the desk');
+
+    // History: capped fresh fetches, stale stats still served.
+    const store = {};
+    let histFetches = 0;
+    const fetchStats = () => {
+        histFetches++;
+        return {avg: '2.00000'};
+    };
+    const fallback = () => ({avg: '1.00000', entries: 0});
+    const names = ['H', 'O', 'U', 'L', 'K'];
+    const first = names.map(n => guard.historyLookup(store, n, 7000, fetchStats, {ttl: 1000, bootAge: Infinity, fallback}));
+    assert(histFetches === 2, 'at most two fresh getHistory calls per tick, got ' + histFetches);
+    assert(first.every(Boolean), 'every resource still gets stats');
+    for (const n of names) store[n] = {data: {avg: 'old'}, tick: 1};
+    histFetches = 0;
+    const stale = names.map(n => guard.historyLookup(store, n, 9000, fetchStats, {ttl: 1000, bootAge: Infinity, fallback}));
+    assert(histFetches === 2, 'expired entries refresh at most twice per tick, got ' + histFetches);
+    assert(stale.filter(s => s.avg === 'old').length === 3, 'expired entries serve last-known stats');
+    histFetches = 0;
+    const booting = guard.historyLookup({}, 'X', 12000, fetchStats, {ttl: 1000, bootAge: 5, fallback});
+    assert(histFetches === 0 && booting.entries === 0, 'no history fetch inside the boot floor');
+
+    // Integration: real termCache / termRun / termPricing with stubbed deps.
+    global.ORDER_BUY = 'buy';
+    global.ORDER_SELL = 'sell';
+    global.MY_ROOMS = ['E41S23'];
+    global.PIXEL = 'pixel';
+    global.PIXEL_BUFFER = 10;
+    global.OK = 0;
+    global.log = {a() {}, w() {}};
+    let fetches = 0;
+    const deals = [];
+    const orderBook = [{id: 'px1', type: 'buy', resourceType: 'pixel', price: 3000, remainingAmount: 500}];
+    global.Game = {
+        time: 6001,
+        shard: {name: 'shard3'},
+        resources: {pixel: 100},
+        cpu: {tickLimit: 500, bucket: 10000, getUsed: () => 0},
+        market: {
+            getAllOrders() {
+                fetches++;
+                return orderBook;
+            },
+            deal(id, amount) {
+                deals.push([id, amount]);
+                return 0;
+            },
+        },
+    };
+    global.Memory = {lastGlobalReset: 1000};
+    global.ticksSinceLastGlobalReset = () => Game.time - Memory.lastGlobalReset;
+    global.latestMarketHistory = () => ({median: '1000.00000', avg: '1000.00000', last: '1000.00000'});
+
+    const termState = {globalOrdersCache: {}, lastRun: {}, ledger: null, priceUpdateTracker: {}};
+    class TC {
+        constructor(room) {
+            this.room = room;
+        }
+    }
+    const deskCalls = {housekeeping: 0, active: 0, passive: 0};
+    const stubs = {
+        termState: termState,
+        termNetwork: {buildEquivalenceMap: () => ({}), getLedger: () => {}},
+        termKeep: {warehouseBag: () => null, warehouseAmount: () => 0},
+        termMarketMath: math,
+        termMarketGuard: guard,
+        termClass: TC,
+        termBudget: {
+            getSpendingAccount: () => 1000,
+            getCreditFloor: () => 0,
+            canAffordCredits: () => true,
+            recordCreditSpend() {},
+        },
+        termMarket: {
+            isMarketHub: () => true,
+            runHousekeeping() {
+                deskCalls.housekeeping++;
+            },
+            runActiveMarket() {
+                deskCalls.active++;
+                return false;
+            },
+            runPassiveMarket() {
+                deskCalls.passive++;
+                return false;
+            },
+            selectMarketHub: () => 'E41S23',
+            shouldProcureResource: () => false,
+            isMarketProcureResource: () => false,
+            isCompressedBar: () => false,
+            maxBarBuyPrice: () => 0,
+        },
+    };
+    const realLoad = Module._load;
+    Module._load = function (request) {
+        if (Object.prototype.hasOwnProperty.call(stubs, request)) return stubs[request];
+        try {
+            return realLoad.apply(this, arguments);
+        } catch (e) {
+            // Unknown flat game module (profiler and the like): inert stand-in.
+            if (e && e.code === 'MODULE_NOT_FOUND' && /^[\w.]+$/.test(request)) {
+                return new Proxy({}, {get: (t, k) => (k in t ? t[k] : () => undefined)});
+            }
+            throw e;
+        }
+    };
+    let cacheMod = null;
+    let runLoaded = false;
+    let pricingLoaded = false;
+    try {
+        cacheMod = require(path.join(termDir, 'termCache.js'));
+        stubs.termCache = cacheMod;
+        require(path.join(termDir, 'termRun.js'));
+        runLoaded = true;
+        require(path.join(termDir, 'termPricing.js'));
+        pricingLoaded = true;
+    } catch (e) {
+        assert(false, 'load terminal modules: ' + e.message);
+    }
+    Module._load = realLoad;
+
+    function resetMarketState(time, lastReset) {
+        termState.globalOrdersCache = {};
+        termState.lastRun = {};
+        fetches = 0;
+        deskCalls.housekeeping = deskCalls.active = deskCalls.passive = 0;
+        Game.time = time;
+        Memory.lastGlobalReset = lastReset;
+    }
+
+    if (cacheMod) {
+        resetMarketState(6200, 1000);
+        cacheMod.getCachedGlobalOrders();
+        cacheMod.getCachedGlobalOrders();
+        assert(fetches === 1, 'getAllOrders runs once per tick, got ' + fetches);
+        Game.time = 6500;
+        cacheMod.getCachedGlobalOrders();
+        cacheMod.getCachedGlobalOrders();
+        assert(fetches === 2, 'an expired book refreshes once on its tick, got ' + fetches);
+
+        resetMarketState(6300, 6290);
+        const bootBook = cacheMod.getCachedGlobalOrders();
+        assert(fetches === 0 && Array.isArray(bootBook) && bootBook.length === 0,
+            'no getAllOrders inside the boot floor, and callers still get an array');
+        Memory.lastGlobalReset = 6300 - 40;
+        cacheMod.getCachedGlobalOrders();
+        assert(fetches === 1, 'getAllOrders runs once the boot floor has passed');
+    }
+
+    if (cacheMod && runLoaded) {
+        const runTick = (time) => {
+            Game.time = time;
+            const calls = {emergency: 0, planned: 0};
+            const ctrl = new TC({name: 'E41S23', terminal: {store: {}}});
+            ctrl.isCapacityPressured = () => false;
+            ctrl.pruneNonHubOrders = () => {};
+            ctrl.emergencyEnergy = () => {
+                calls.emergency++;
+                return false;
+            };
+            ctrl.executePlannedTransfers = () => {
+                calls.planned++;
+                return false;
+            };
+            ctrl.hasSellableSurplus = () => false;
+            ctrl.relieveStoragePressure = () => false;
+            ctrl.placePressureSellOrders = () => false;
+            try {
+                ctrl.run();
+            } catch (e) {
+                assert(false, 'terminal run threw at ' + time + ': ' + e.message);
+            }
+            return calls;
+        };
+
+        // E41S23 runs when Game.time % 25 === 10 (healthy cooldown 25, phase
+        // (52 + 83) % 25), so 6010 and 6035 are both on the phase.
+        resetMarketState(6010, 1000);
+        const refresh = runTick(6010);
+        assert(fetches === 1, 'the refresh tick pays for exactly one getAllOrders, got ' + fetches);
+        assert(deskCalls.housekeeping === 0 && deskCalls.active === 0 && deskCalls.passive === 0,
+            'a book-refresh tick does not also run housekeeping/active/passive');
+        assert(refresh.emergency === 1 && refresh.planned > 0,
+            'emergency and planned transfers still run on the refresh tick');
+        const later = runTick(6035);
+        assert(fetches === 1, 'the next tick reuses the book, got ' + fetches);
+        assert(deskCalls.housekeeping === 1 && deskCalls.active === 1 && deskCalls.passive === 1,
+            'the desk runs on the later tick');
+        assert(later.emergency === 1 && later.planned > 0, 'transfers still run on the desk tick');
+
+        // 6110 is on the phase, 10 ticks after a reset.
+        resetMarketState(6110, 6100);
+        const booted = runTick(6110);
+        assert(fetches === 0, 'no getAllOrders inside the boot floor, got ' + fetches);
+        assert(deskCalls.housekeeping === 0 && deskCalls.active === 0 && deskCalls.passive === 0,
+            'the desk waits out the boot floor');
+        assert(booted.emergency === 1 && booted.planned > 0, 'transfers still run inside the boot floor');
+    }
+
+    if (cacheMod && pricingLoaded) {
+        resetMarketState(7001, 1000);
+        const seller = new TC({name: 'E41S23'});
+        seller.getGlobalOrders = () => {
+            throw new Error('sellPixels scanned the whole book');
+        };
+        seller.getCreditTrend = () => 1;
+        let sold = false;
+        try {
+            sold = seller.sellPixels();
+        } catch (e) {
+            assert(false, 'sellPixels: ' + e.message);
+        }
+        assert(sold === true, 'sellPixels deals from the indexed book');
+        assert(deals.length === 1 && deals[0][0] === 'px1' && deals[0][1] === 90,
+            'sellPixels sells the surplus into the best bid, got ' + JSON.stringify(deals));
+        assert(fetches === 1, 'sellPixels fetches the book at most once, got ' + fetches);
+    }
+}
+
 if (failed) {
     console.error(failed + ' failed');
     process.exit(1);

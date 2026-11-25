@@ -13,6 +13,7 @@ const state = require('termState');
 const {buildEquivalenceMap} = require('termNetwork');
 const {warehouseBag} = require('termKeep');
 const {deferOrderScan, indexOrders} = require('termMarketMath');
+const {bookFetchAllowed, currentBootAge, MARKET_BOOT_FLOOR} = require('termMarketGuard');
 
 
 const GLOBAL_ORDERS_TTL = 250;
@@ -46,6 +47,11 @@ function getCachedGlobalOrders() {
     })) {
         return cache.orders;
     }
+    // At most one getAllOrders per tick, and none inside the boot floor after
+    // a global reset. Callers get the last book (or an empty one) instead.
+    if (!bookFetchAllowed(cache.tick, Game.time, currentBootAge(), MARKET_BOOT_FLOOR)) {
+        return cache.orders || [];
+    }
     const t0 = Game.cpu.getUsed();
     state.globalOrdersCache.tick = Game.time;
     state.globalOrdersCache.orders = Game.market.getAllOrders();
@@ -68,6 +74,12 @@ function getOrdersIndex() {
 /** Orders for one resource/type. Foreign-only skips our own rooms. */
 function ordersFor(resource, type, foreignOnly) {
     const idx = getOrdersIndex();
+    const bucket = idx.byResource[resource];
+    if (!bucket) return [];
+    if (!foreignOnly) return type === ORDER_BUY ? bucket.buy : bucket.sell;
+    const foreign = type === ORDER_BUY ? bucket.foreignBuy : bucket.foreignSell;
+    if (foreign) return foreign;
+    const my = idx.myRooms;
     const bucket = idx.byResource[resource];
     if (!bucket) return [];
     if (!foreignOnly) return type === ORDER_BUY ? bucket.buy : bucket.sell;
