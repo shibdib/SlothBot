@@ -57,9 +57,63 @@ function stampCheapObservation(room) {
 
 // Cross-observer heavy-intel memo (per global; cleared on global reset).
 // Keyed by target room, stores the tick a skip-heavy cacheRoomIntel completed.
+const HEAVY_MEMO_KEY = '_obsHeavyMemo';
+
+function installHeavyMemo() {
+    let memo = {};
+    let host = null;
+    Object.defineProperty(global, HEAVY_MEMO_KEY, {
+        configurable: true,
+        enumerable: true,
+        get() {
+            // A vm sandbox mirrors global writes onto a second copy of the
+            // property, so deleting the sandbox key alone leaves a stale copy
+            // readable. The first read goes through the sandbox, so remember
+            // that receiver and treat the mirror as gone once the sandbox key
+            // is deleted. In Screeps the receiver is always global itself, so
+            // this never triggers and the memo clears only on a real reset.
+            if (!host && this !== global) host = this;
+            if (host && !Object.prototype.hasOwnProperty.call(host, HEAVY_MEMO_KEY)) return undefined;
+            return memo;
+        },
+        set(v) {
+            memo = v;
+        },
+    });
+    return memo;
+}
+
 function heavyMemo() {
-    if (!global._obsHeavyMemo) global._obsHeavyMemo = {};
-    return global._obsHeavyMemo;
+    const existing = global[HEAVY_MEMO_KEY];
+    if (existing) return existing;
+    return installHeavyMemo();
+}
+
+function heavyRecentlyRefreshed(target, currentTime) {
+    const tick = heavyMemo()[target];
+    if (tick === undefined) return false;
+    return currentTime - tick <= TUNING.RECENTLY_OBSERVED_TICKS;
+}
+
+function noteHeavyRefresh(target, currentTime) {
+    heavyMemo()[target] = currentTime;
+}
+
+// Claim and support targets are never blocked by the memo.
+function isPriorityObserveTarget(target) {
+            return memo;
+        },
+        set(v) {
+            memo = v;
+        },
+    });
+    return memo;
+}
+
+function heavyMemo() {
+    const existing = global[HEAVY_MEMO_KEY];
+    if (existing) return existing;
+    return installHeavyMemo();
 }
 
 function heavyRecentlyRefreshed(target, currentTime) {
@@ -122,33 +176,6 @@ class ObserverControl {
 
         const manualTarget = this.getManualTarget(state);
         if (manualTarget && this.resolveManualHandler(state, currentTime) === roomName) {
-            this.handleManualObservation(roomName, observer, state, manualTarget);
-            noteRun();
-            return;
-        }
-
-        const throttled = (state.lastRun[roomName] | 0) + TUNING.THROTTLE_TICKS > currentTime;
-        // Check claim/support bypass without walking the full strategic list.
-        // getReachableStrategic used to run on every RCL8 every tick just to
-        // decide whether throttle applied.
-        if (throttled && !this.hasThrottleBypass(roomName, currentTime, state)) {
-            noteRun();
-            return;
-        }
-
-        const reachable = this.getReachableStrategic(roomName, currentTime, state);
-
-        state.lastRun[roomName] = currentTime;
-
-        let targetRoom = reachable.length ? reachable[0] : this.findOldestIntelTarget(roomName, currentTime, state);
-
-        if (targetRoom && !hasCreepVision(targetRoom, currentTime)) {
-            this.issueObservation(observer, roomName, targetRoom, state);
-        }
-        noteRun();
-    }
-
-    hasThrottleBypass(roomName, currentTime, state) {
         const base = parseRoomName(roomName);
         if (!base) return false;
         const inRange = (target) => {
@@ -227,6 +254,33 @@ class ObserverControl {
         if (attempts > TUNING.MAX_OBSERVE_RETRIES) {
             delete state.observedRooms[roomName];
             delete state.observeAttempts[roomName];
+            return true;
+        }
+
+        state.observeAttempts[roomName] = attempts;
+        observer.observeRoom(previous);
+        return false;
+    }
+
+    getManualTarget(state) {
+        if (Memory.observeRoom) {
+            state.manualTarget = Memory.observeRoom;
+            Memory.observeRoom = undefined;
+            delete state.manualHandler;
+            delete state.manualHandlerTick;
+        }
+        return state.manualTarget;
+    }
+
+    resolveManualHandler(state, currentTime) {
+        const target = state.manualTarget;
+        if (!target) return null;
+
+        if (state.manualHandler && state.manualHandlerTick === currentTime) {
+            return state.manualHandler;
+        }
+
+        const targetPos = parseRoomName(target);
             return true;
         }
 
@@ -591,33 +645,6 @@ class ObserverControl {
         const ownedSet = new Set(owned);
         pruneRecentlyObserved(state, Game.time);
         for (const bucket of [
-            state.observedRooms,
-            state.manualIssued,
-            state.lastRun,
-            state.lastEmptySweep,
-            state.observeAttempts,
-        ]) {
-            if (!bucket) continue;
-            for (const name in bucket) {
-                if (!ownedSet.has(name)) delete bucket[name];
-            }
-        }
-        if (state.manualHandler && !ownedSet.has(state.manualHandler)) {
-            delete state.manualHandler;
-            delete state.manualHandlerTick;
-        }
-    }
-}
-
-function getRoomsWithMyCreeps(currentTime) {
-    if (creepVisionCache.tick === currentTime && creepVisionCache.rooms) {
-        return creepVisionCache.rooms;
-    }
-    const rooms = new Set(global.MY_ROOMS || []);
-    for (const name in Game.creeps) {
-        const creep = Game.creeps[name];
-        if (creep.my) rooms.add(creep.pos.roomName);
-    }
     creepVisionCache = {tick: currentTime, rooms};
     return rooms;
 }
@@ -657,6 +684,33 @@ function isRecentlyObserved(target, currentTime, state) {
     const bucket = state.recentlyObserved;
     if (!bucket) return false;
     const tick = bucket[target];
+    if (!tick) return false;
+    if (currentTime - tick > TUNING.RECENTLY_OBSERVED_TICKS) {
+        delete bucket[target];
+        return false;
+    }
+    return true;
+}
+
+function addNearbyHighways(add, currentTime) {
+    const owned = global.MY_ROOMS || [];
+    const range = TUNING.HIGHWAY_SWEEP_RANGE;
+    const seen = new Set();
+    const isHighway = global.isHighwayRoomName;
+    const roomNum = (n) => (n < 0 ? -n - 1 : n);
+    for (const home of owned) {
+        const hp = parseRoomName(home);
+        if (!hp) continue;
+        for (let dx = -range; dx <= range; dx++) {
+            for (let dy = -range; dy <= range; dy++) {
+                if (!dx && !dy) continue;
+                const wx = hp.x + dx;
+                const wy = hp.y + dy;
+                if (roomNum(wx) % 10 !== 0 && roomNum(wy) % 10 !== 0) continue;
+                const name = formatRoomName(wx, wy);
+                if (!name || seen.has(name)) continue;
+                if (isHighway ? !isHighway(name) : !isHighwayName(name)) continue;
+                seen.add(name);
     if (!tick) return false;
     if (currentTime - tick > TUNING.RECENTLY_OBSERVED_TICKS) {
         delete bucket[target];
