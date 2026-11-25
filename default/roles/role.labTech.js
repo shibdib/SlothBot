@@ -2763,6 +2763,26 @@ profiler.registerClass(RoleLabTech, 'LabTech');
 RoleLabTech.noteEdCount = noteEdCount;
 RoleLabTech.hasLiveColonyHauler = hasLiveColonyHauler;
 
+// Nuker energy from storage. Spare energy and the storage reserve bound the
+// load, so the nuker never drains a room below its working bank.
+function planNukerEnergyDuty(room, storage, cap) {
+    const nuker = room && room.nuker;
+    if (!nuker || !nuker.store || !storage || !storage.store) return null;
+    const free = nuker.store.getFreeCapacity(RESOURCE_ENERGY) || 0;
+    if (free <= 0) return null;
+    if (!roomCanAffordNukerEnergy(room)) return null;
+    const banked = (storage.store[RESOURCE_ENERGY] || 0) - STORAGE_ENERGY_RESERVE;
+    let amount = Math.min(free, banked, nukerEnergySpare(room));
+    if (cap > 0) amount = Math.min(amount, cap);
+    if (!(amount > 0)) return null;
+    return {
+        withdrawTarget: storage.id,
+        deliveryTarget: nuker.id,
+        resource: RESOURCE_ENERGY,
+        amount: amount,
+    };
+}
+
 // Duties labTech hands to a live colony hauler, in run order. Reuses the
 // labTech finders so both paths plan the same work. Null when nothing is due.
 RoleLabTech.planHaulerDuty = function (room, creep) {
@@ -2790,6 +2810,9 @@ RoleLabTech.planHaulerDuty = function (room, creep) {
             || planner.findFactoryRecipeFeedTask(factory, storage, terminal);
     }
     if (!task) task = planner.findNukerGhodiumTask(room.nuker);
+    // Off-hub nuker energy is a moved duty too. Without it here, a room with
+    // no live hauler plans nothing for the nuker and labTechWanted stays false.
+    if (!task) task = planNukerEnergyDuty(room, storage, cap);
     if (!task) task = planner.findGroundCleanupTask(storeTarget);
     if (!task) task = planner.findContainerCleanupTask(storeTarget, true);
     if (!task) task = planner.findContainerCleanupTask(storeTarget, false);
