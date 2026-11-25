@@ -82,6 +82,8 @@ assert(creepExpiringSoon(undefined, 'remoteHarvester', 'W2N1', undefined, 'W1N1'
 notePendingSpawn('rHa2', harvesterMemory(), new Array(30).fill('work'), 'W1N1');
 assert(getCreepCount(undefined, 'remoteHarvester', 'W2N1', undefined, undefined, 'S1') === 2,
     'a pending spawn counts in the same tick');
+assert(getCreepCount(undefined, 'remoteHarvester', 'W2N1', undefined, undefined, 'S1') === 2,
+    'a repeated same-tick lookup still counts the pending spawn');
 
 // (c) next tick: cache rebuilds from Game.creeps
 Game.time++;
