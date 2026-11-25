@@ -88,6 +88,69 @@ assert(spawnSrc.indexOf('function coreClearAssignments()') !== -1,
 assert(spawnSrc.indexOf('if (coreClearAssignTick === Game.time) return coreClearByColony;') !== -1,
     'coreClearAssignments is cached for the current tick');
 
+// Behavioral checks: extract the real core-clear functions from spawnRemote.js and run them with mocked globals.
+const coreClearMatch = spawnSrc.match(/const CORE_CLEAR_MAX_ROOMS[\s\S]*?\nfunction handleInvaderCore\([\s\S]*?\n}\n/);
+assert(coreClearMatch !== null, 'core clear block (CORE_CLEAR_MAX_ROOMS..handleInvaderCore) is extractable');
+
+function coreClearHarness(opts) {
+    const queued = [];
+    const Game = {
+        time: 100,
+        rooms: opts.rooms,
+        map: {getRoomLinearDistance: () => 1},
+    };
+    const remoteMiningMock = {
+        clearableInvaderCore: () => true,
+        allyHoldsRemote: opts.allyHoldsRemote || (() => false),
+    };
+    const api = new Function(
+        'Game', 'INTEL', 'Memory', 'ROOM_REMOTE_TARGETS', 'PRIORITIES', 'MY_USERNAME',
+        'isSkRoom', 'queueCreepIfNeeded', 'remoteMining',
+        coreClearMatch[0] + '\nreturn {coreClearAssignments, handleInvaderCore, queueLevelZeroCoreClears};'
+    )(Game, opts.INTEL, {avoidRemotes: []}, opts.targets || {}, {drone: 10}, 'me',
+        (name) => name.indexOf('SK') === 0, (req) => queued.push(req), remoteMiningMock);
+    return {api, queued, Game};
+}
+
+if (coreClearMatch) {
+    const ownedRooms = () => ({
+        H1: {name: 'H1', controller: {my: true, level: 4}},
+        U1: {name: 'U1', controller: {my: true, level: 4}},
+        OWN1: {name: 'OWN1', controller: {my: true, level: 4}},
+    });
+    const targets = {H1: [{room: 'R_LIST'}, {room: 'R_ALLY'}]};
+    const intel = () => ({
+        R_UN: {sources: 1},
+        R_LIST: {sources: 1},
+        R_ALLY: {sources: 1},
+        R_INTEL: {sources: 1, remoteRoom: ['H1']},
+        OWN1: {sources: 1},
+    });
+    const allyR_ALLY = (colony, remote) => remote === 'R_ALLY';
+
+    // Colony H1 scans: unlisted and allied rooms must not get attackers, listed rooms must.
+    let h = coreClearHarness({rooms: ownedRooms(), INTEL: intel(), targets, allyHoldsRemote: allyR_ALLY});
+    h.api.queueLevelZeroCoreClears(h.Game.rooms.H1, []);
+    let names = h.queued.map((q) => q.destination);
+    assert(names.indexOf('R_UN') === -1, 'unlisted nearby room R_UN gets no attacker');
+    assert(names.indexOf('R_ALLY') === -1, 'allied remote R_ALLY gets no attacker');
+    assert(names.indexOf('R_LIST') !== -1, 'listed remote R_LIST (missing from activeRemotes) gets an attacker');
+    assert(names.indexOf('R_INTEL') !== -1, 'room listing H1 in remoteRoom gets an attacker');
+
+    // Owned room with a level-0 core gets an attacker from its own colony.
+    h = coreClearHarness({rooms: ownedRooms(), INTEL: intel(), targets, allyHoldsRemote: allyR_ALLY});
+    h.api.queueLevelZeroCoreClears(h.Game.rooms.OWN1, []);
+    assert(h.queued.some((q) => q.destination === 'OWN1'), 'owned room OWN1 with a level-0 core gets an attacker');
+
+    // handleInvaderCore backstop.
+    h = coreClearHarness({rooms: ownedRooms(), INTEL: intel(), targets, allyHoldsRemote: allyR_ALLY});
+    h.api.handleInvaderCore(h.Game.rooms.H1, 'R_UN');
+    h.api.handleInvaderCore(h.Game.rooms.H1, 'R_ALLY');
+    assert(h.queued.length === 0, 'handleInvaderCore backstop: unlisted and allied rooms get no attacker');
+    h.api.handleInvaderCore(h.Game.rooms.H1, 'R_LIST');
+    assert(h.queued.some((q) => q.destination === 'R_LIST'), 'handleInvaderCore still queues for listed R_LIST');
+}
+
 if (failed) {
     console.error(failed + ' failed');
     process.exit(1);
