@@ -746,7 +746,9 @@ function energyWaitingAtAssignment(creep) {
     const onPad = container && energyPileAt(container.pos, creep.room, 1, worth);
     if (onPad) return true;
     const harvester = Game.getObjectById(other.harvester);
-    if (harvester && harvester.store && harvester.store[RESOURCE_ENERGY] >= worth
+    // Read the store once: it is a live getter on the game object.
+    const harvesterStore = harvester && harvester.store;
+    if (harvesterStore && harvesterStore[RESOURCE_ENERGY] >= worth
         && harvester.pos && harvester.pos.roomName === creep.room.name
         && creep.pos.getRangeTo(harvester) <= 3) return true;
     const anchor = (container && container.pos)
