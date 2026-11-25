@@ -3910,38 +3910,9 @@ function fileIntents(members, leader, goal, costAt) {
     // The lead step often lands on the squadmate beside them. That body
     // steps the same way so the lead is not cancelled into a hold.
     yieldToLead(intents, list, costAt);
-    // A body that is leaving a tile hands it to the next squad body in file
-    // order in the same tick. The follower's step is claimed before any
-    // foreign creep can take the vacated tile.
-    followVacated(intents, order, costAt);
     return {intents: intents, incomplete: found.incomplete, dir: found.dir, path: found.path};
 }
 
-// Reserve each vacated tile for the squad body directly behind it. A body
-// that has no step of its own steps onto the tile its leader is leaving, so
-// the file stays contiguous and a foreign creep cannot claim the gap.
-function followVacated(intents, order, costAt) {
-    if (!order || order.length < 2) return;
-    for (let i = 1; i < order.length; i++) {
-        const ahead = order[i - 1];
-        const body = order[i];
-        if (!ahead || !body || ahead.room !== body.room) continue;
-        const aheadStep = intents[ahead.name];
-        const aheadDir = aheadStep && aheadStep.dir || 0;
-        if (!aheadDir) continue;
-        const bodyStep = intents[body.name];
-        if (bodyStep && bodyStep.dir) continue;
-        const landX = ahead.x + DX[aheadDir];
-        const landY = ahead.y + DY[aheadDir];
-        if (body.x + DX[dirFromDelta(ahead.x - body.x, ahead.y - body.y)] !== ahead.x
-            && chebyshev(body.x, body.y, ahead.x, ahead.y) !== 1) continue;
-        if (landX === body.x && landY === body.y) continue;
-        const dir = dirFromDelta(ahead.x - body.x, ahead.y - body.y);
-        if (!dir) continue;
-        if (costAt && costAt(ahead.x, ahead.y) >= BLOCKED) continue;
-        intents[body.name] = {dir: dir, source: 'file', action: 'file', reason: 'vacate'};
-    }
-}
 
 function yieldToLead(intents, members, costAt) {
     const at = Object.create(null);
@@ -5070,6 +5041,46 @@ function issueOne(creep, dir, source, costAt) {
     return ok;
 }
 
+// The squad body leaving a tile pulls the squad body stepping onto it. A
+// pulled mover wins the tile in the engine's contest regardless of body load.
+// Swaps are left to the engine's own rate. Each creep pulls once and is
+// pulled once per tick.
+function pullFollowers(steps) {
+    if (!steps || steps.length < 2) return;
+    const okCode = typeof OK !== 'undefined' ? OK : 0;
+    const pullers = Object.create(null);
+    const pulled = Object.create(null);
+    for (let i = 0; i < steps.length; i++) {
+        const lead = steps[i];
+        if (!lead || !lead.creep || typeof lead.creep.pull !== 'function') continue;
+        if (pullers[lead.name]) continue;
+        for (let j = 0; j < steps.length; j++) {
+            const follow = steps[j];
+            if (!follow || follow === lead || !follow.creep) continue;
+            if (follow.room !== lead.room) continue;
+            if (follow.tx !== lead.x || follow.ty !== lead.y) continue;
+            if (lead.tx === follow.x && lead.ty === follow.y) continue;
+            if (pulled[follow.name]) continue;
+            const rc = lead.creep.pull(follow.creep);
+            dbg('move', {
+                name: lead.name,
+                issuer: 'pull',
+                pulled: follow.name,
+                x: lead.x,
+                y: lead.y,
+                tx: follow.tx,
+                ty: follow.ty,
+                rc: rc,
+            });
+            if (rc === okCode) {
+                pullers[lead.name] = 1;
+                pulled[follow.name] = 1;
+                break;
+            }
+        }
+    }
+}
+
 // Active MOVE power (boosted) and fatigue weight. Dead MOVE parts stop
 // regenerating. Other parts still weigh, and only filled CARRY parts do.
 function bodyLabor(creep) {
@@ -5624,6 +5635,7 @@ function run(role) {
             }
         } else if (mem.sq.hubBlock) mem.sq.hubBlock = 0;
     }
+    const issuedSteps = [];
     let waveOpen = false;
     try {
         const shape = require('siegeSquad');
@@ -5695,6 +5707,17 @@ function run(role) {
         }
         body.creep._moveReason = (intent && (intent.reason || intent.action)) || '';
         const moved = issueOne(body.creep, dir, source, roomCost);
+        if (moved) {
+            issuedSteps.push({
+                creep: body.creep,
+                name: body.creep.name,
+                room: body.creep.pos.roomName,
+                x: body.creep.pos.x,
+                y: body.creep.pos.y,
+                tx: body.creep.pos.x + DX[dir],
+                ty: body.creep.pos.y + DY[dir],
+            });
+        }
         if (!moved && source === 'pack' && !isSquare(plain)) {
             mem.sq.shape = 'file';
             mem.sq.why = 'choke';
@@ -5702,6 +5725,7 @@ function run(role) {
             if (heap.paths[creep.id]) delete heap.paths[creep.id];
         }
     }
+    pullFollowers(issuedSteps);
     return true;
 }
 
