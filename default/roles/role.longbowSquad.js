@@ -2552,10 +2552,19 @@ class RoleLongbowSquad {
     }
 
     sameWaveLive(creep) {
+        const shape = require('siegeSquad');
+        let pool = shape.waveCandidates(Game.creeps, Game.time, shape.sharedWaveCache);
+        // A body whose role changed this tick is not in the cached list yet.
+        let seen = false;
+        for (let i = 0; i < pool.length; i++) {
+            if (pool[i] && creep && pool[i].name === creep.name) { seen = true; break; }
+        }
+        if (creep && !seen && shape.isWaveRole(creep)) {
+            pool = shape.waveCandidates(Game.creeps, Game.time, shape.sharedWaveCache, {force: true});
+        }
         const mates = [];
-        for (const name in Game.creeps) {
-            const c = Game.creeps[name];
-            if (this.isSameWaveMate(creep, c)) mates.push(c);
+        for (let i = 0; i < pool.length; i++) {
+            if (this.isSameWaveMate(creep, pool[i])) mates.push(pool[i]);
         }
         return mates;
     }

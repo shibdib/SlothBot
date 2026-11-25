@@ -1145,8 +1145,53 @@ function weaponsBesideHealer(members) {
     return true;
 }
 
+// Wave-mate index. Only the role match is cached per tick. The per-call
+// checks in isSameWaveMate still read live memory.
+const WAVE_ROLES = ['longbowSquad', 'longbow'];
+const sharedWaveCache = {time: null, list: null};
+
+function isWaveRole(c) {
+    const mem = c && c.memory;
+    if (!mem) return false;
+    return WAVE_ROLES.indexOf(mem.role || '') >= 0 || WAVE_ROLES.indexOf(mem.oldRole || '') >= 0;
+}
+
+// The creep-only part of the wave-mate rule.
+function isWaveCandidate(c) {
+    if (!c || !c.my || !c.memory || c.spawning || c.memory.recycling) return false;
+    return isWaveRole(c);
+}
+
+function waveKey(mem) {
+    const m = mem || {};
+    const misc = m.misc || {};
+    return [m.destination || '', m.operation || '', misc.waitFor || 0, misc.loadout || ''].join('|');
+}
+
+// One pass over a creeps object ({name: creep}), keeping only longbow roles
+// and preserving iteration order. Memoised per time on the cache object.
+function waveCandidates(creepsObj, time, cache, opts) {
+    const store = cache || sharedWaveCache;
+    const force = !!(opts && opts.force);
+    if (!force && store.list && store.time === time) return store.list;
+    const list = [];
+    const src = creepsObj || {};
+    for (const name in src) {
+        const c = src[name];
+        if (isWaveRole(c)) list.push(c);
+    }
+    store.time = time;
+    store.list = list;
+    return list;
+}
+
 module.exports = {
     ATTACK_CHAIN: ATTACK_CHAIN,
+    isWaveRole: isWaveRole,
+    isWaveCandidate: isWaveCandidate,
+    waveKey: waveKey,
+    waveCandidates: waveCandidates,
+    sharedWaveCache: sharedWaveCache,
     DISMANTLE_CHAIN: DISMANTLE_CHAIN,
     stockedTier: stockedTier,
     empireTier: empireTier,
