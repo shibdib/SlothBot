@@ -222,6 +222,51 @@ function testSuffixCache() {
     check(pathCache.getPath(c15, c15.pos, pos(10, 10), undefined) === null, 'an expired reverse suffix misses');
 }
 
+function testIncompleteEntry() {
+    resetCache();
+    global.Game.time = 40000;
+    const room = makeRoom('W1N1');
+    global.Game.rooms.W1N1 = room;
+    const hauler = makeCreep('ih1', 10, 10, room);
+    const military = makeCreep('imil', 10, 10, room);
+    military.memory = {military: true};
+    const milComplete = makeCreep('imil2', 30, 10, room);
+    milComplete.memory = {military: true};
+
+    pathCache.cachePath(hauler, pos(10, 10), pos(20, 10), {path: '333', pathOptions: {}, incomplete: true});
+    const reuse = pathCache.getPath(hauler, hauler.pos, pos(20, 10), undefined);
+    check(reuse === '333', 'an incomplete entry is reused for the same key, got ' + reuse);
+    check(pathCache.getPath(hauler, pos(20, 10), pos(10, 10), undefined) === null,
+        'an incomplete entry does not create a reverse entry');
+    check(pathCache.getPath(military, military.pos, pos(20, 10), undefined) === null,
+        'a military creep never reads an incomplete entry');
+
+    pathCache.cachePath(hauler, pos(30, 10), pos(40, 10), {path: '3333333333', pathOptions: {}});
+    const full = pathCache.getPath(milComplete, milComplete.pos, pos(40, 10), undefined);
+    check(full === '3333333333', 'a complete entry still serves a military creep, got ' + full);
+
+    global.Game.time = 40030;
+    const later = pathCache.getPath(hauler, hauler.pos, pos(20, 10), undefined);
+    check(later === '333', 'the incomplete entry still hits 30 ticks later, got ' + later);
+
+    global.Game.time = 40041;
+    const expired = pathCache.getPath(hauler, hauler.pos, pos(20, 10), undefined);
+    check(expired === null, 'the incomplete entry expires after 40 ticks, got ' + expired);
+    const stillFull = pathCache.getPath(milComplete, milComplete.pos, pos(40, 10), undefined);
+    check(stillFull === '3333333333', 'the complete entry is still live at 41 ticks, got ' + stillFull);
+
+    global.Game.time = 40100;
+    pathCache.cachePath(hauler, pos(10, 10), pos(20, 10), {path: '333', pathOptions: {}, incomplete: true});
+    room.structures.push({structureType: 'constructedWall', pos: {x: 12, y: 12}, x: 12, y: 12});
+    global.Game.time = 40101;
+    const bumped = pathCache.getPath(hauler, hauler.pos, pos(20, 10), undefined);
+    check(bumped === null, 'a room version change forces a new search for an incomplete entry, got ' + bumped);
+
+    const before = Object.keys(global.CACHE.PATH_CACHE).length;
+    pathCache.cachePath(hauler, pos(10, 11), pos(20, 10), {path: '', pathOptions: {}, incomplete: true});
+    check(Object.keys(global.CACHE.PATH_CACHE).length === before, 'an empty incomplete path is never cached');
+}
+
 function testMatrixReuse() {
     const room = makeRoom('W5N5');
     global.Game.rooms.W5N5 = room;
@@ -308,6 +353,7 @@ function testMatrixReuse() {
 }
 
 testSuffixCache();
+testIncompleteEntry();
 testMatrixReuse();
 
 if (failed) {

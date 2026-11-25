@@ -122,13 +122,20 @@ global.Game = {
 };
 
 // Search stub: every search is incomplete. Counted so tests can see retries.
+// partialPath = true makes each incomplete result carry a partial route.
 let searches = 0;
+let partialPath = false;
 global.pfSearch = function () {
     searches++;
-    return {incomplete: true, path: [], ops: 0, cost: 0};
+    return {incomplete: true, path: partialPath ? [{x: 11, y: 10, roomName: HOME}] : [], ops: 0, cost: 0};
 };
 
 let deletedRoutes = [];
+// Partial (incomplete) route cache stub: mirrors economy-only reuse.
+const partialCache = Object.create(null);
+function partialKey(from, to) {
+    return `${from.x},${from.y},${from.roomName}_${to.x},${to.y},${to.roomName}`;
+}
 
 const formation = {
     isSquadCreep(c) {
@@ -184,7 +191,16 @@ const route = {
 const stubs = {
     'tools.profiler': {registerFN: (fn) => fn, registerClass() {}},
     pathTow: {requestTow: () => false, needsTow: () => false, runTowTruck: () => false},
-    pathPathCache: {getPath: () => undefined, cachePath() {}, serializePath: () => []},
+    pathPathCache: {
+        getPath(creep, from, to) {
+            if (creep.memory && creep.memory.military) return undefined;
+            return partialCache[partialKey(from, to)];
+        },
+        cachePath(creep, from, to, info) {
+            if (info.incomplete) partialCache[partialKey(from, to)] = info.path;
+        },
+        serializePath: () => (partialPath ? '333' : []),
+    },
     pathMatrix: {
         getMatrix: () => null, skAdviseStep: () => null, skStepOut() {},
         roomIsSkName: () => false, skInShot: () => false,
@@ -452,6 +468,37 @@ const idleFor = loadIdleFor();
     const c = idleCreep(49, 20, {role: 'hauler', destination: 'E38S18'});
     idleFor.call(c, 5);
     assert(c.moves.length === 0, 'dest-facing exit is exempt, same as borderCheck');
+}
+
+// --- Economy partial result: cached, reused, creep still steps ---
+
+{
+    partialPath = true;
+    const dest = new RoomPosition(40, 40, HOME);
+    const p1 = makeCreep('hauPart1', 10, 10, {role: 'hauler', colony: HOME});
+    let moved = 0;
+    for (let i = 0; i < 3; i++) {
+        step(p1, dest, {range: 1});
+        moved += p1.moves.length;
+    }
+    assert(moved >= 1, 'an economy partial result moves the creep, got ' + moved);
+    assert(p1.idleCalls.length === 0, 'an economy partial result does not idle the creep');
+
+    const before = searches;
+    const p2 = makeCreep('hauPart2', 10, 10, {role: 'hauler', colony: HOME});
+    step(p2, dest, {range: 1});
+    assert(searches === before, 'a second creep on the same key reuses the partial entry with no new search');
+    assert(p2.moves.length === 1, 'the reused partial entry moves the creep this tick');
+
+    const m = makeCreep('attPart', 10, 10, {role: 'attacker', military: true});
+    let militaryMoved = 0;
+    for (let i = 0; i < 3; i++) {
+        step(m, dest, {range: 1});
+        militaryMoved += m.moves.length;
+    }
+    assert(militaryMoved === 0, 'military mover never reads or moves on a partial entry, got ' + militaryMoved);
+
+    partialPath = false;
 }
 
 if (failed) {

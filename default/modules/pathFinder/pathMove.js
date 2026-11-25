@@ -980,6 +980,20 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
             ? 1
             : (allowedRooms.length ? allowedRooms.length + 2 : (options.maxRooms || 1)),
     );
+    // Economy partial result: keep it for recoverIncompletePath (never complete).
+    if (result.incomplete && result.path && result.path.length && isEconomyPathMover(creep)) {
+        pathInfo._incPartial = result.path;
+    } else if (pathInfo._incPartial) {
+        delete pathInfo._incPartial;
+    }
+    if (typeof Memory !== 'undefined' && Memory.dojoDebug === true && result) {
+        pathInfo._dbg = {
+            incomplete: !!result.incomplete,
+            len: result.path ? result.path.length : 0,
+            cost: result.cost,
+            ops: result.ops,
+        };
+    }
     if (!detourPending
         && allowSameRoomDetour(options, origin, target)
         && sameRoomSearchNeedsDetour(origin, target, result)) {
@@ -1122,6 +1136,30 @@ function isEconomyPathMover(creep) {
 // Incomplete search with no bump left. Never idle here: step off the exit edge
 // first, then drop the stale route and hop state so the next tick re-resolves.
 function recoverIncompletePath(creep, pathInfo) {
+    // Economy partial route from this tick's search: cache it for a short TTL
+    // (economy-only reads), then step along it now. Never marked complete.
+    if (pathInfo && pathInfo._incPartial && pathInfo.target) {
+        const partial = pathInfo._incPartial;
+        delete pathInfo._incPartial;
+        const serialized = serializePath(creep.pos, partial);
+        if (serialized) {
+            cachePath(creep, creep.pos, pathInfo.target, {
+                path: serialized,
+                pathOptions: pathInfo.pathOptions,
+                incomplete: true,
+            });
+            notePath('incompleteCached');
+            pathInfo.path = serialized;
+            pathInfo.pathPos = undefined;
+            pathInfo.pathPosTime = 0;
+            setShibMove(creep, pathInfo);
+            const t = pathInfo.target;
+            const range = pathInfo.pathOptions ? pathInfo.pathOptions.range : 1;
+            return executePath(creep, pathInfo, {range: range ?? 1}, creep.pos,
+                new RoomPosition(t.x, t.y, t.roomName), new RoomPosition(t.x, t.y, t.roomName));
+        }
+    }
+    if (pathInfo) delete pathInfo._incPartial;
     if (creep.pos && onExitTile(creep.pos) && stepInlandOffExit(creep)) {
         markMoveBlocked(creep);
         clearShibMove(creep);

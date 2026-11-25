@@ -155,7 +155,7 @@ function prunePathCache() {
     const live = [];
     for (let i = 0; i < keys.length; i++) {
         const e = cache[keys[i]];
-        if (!e || lastSeen(e) + PATH_CACHE_TTL < now) { delete cache[keys[i]]; evictedKeys[keys[i]] = 1; n--; expired++; }
+        if (!e || !entryLive(e)) { delete cache[keys[i]]; evictedKeys[keys[i]] = 1; n--; expired++; }
         else live.push(keys[i]);
     }
     if (expired) notePath('cacheTtlEvictions', expired);
@@ -213,6 +213,23 @@ function serializePath(startPos, path) {
 }
 
 
+// Partial (incomplete) PathFinder results: short TTL keyed on the write tick,
+// economy movers only. Military, squad and quad creeps never read them.
+const PATH_INCOMPLETE_TTL = 40;
+
+function incompleteReusable(creep) {
+    const mem = creep && creep.memory;
+    if (!mem) return false;
+    if (mem.military || mem.grouped || (mem.squadMembers && mem.squadMembers.length)) return false;
+    if (typeof COMBAT_ROLES !== 'undefined' && COMBAT_ROLES.includes(mem.role)) return false;
+    return true;
+}
+
+function entryLive(e) {
+    if (e.incomplete) return Game.time < (e.tick || 0) + PATH_INCOMPLETE_TTL;
+    return Game.time < lastSeen(e) + PATH_CACHE_TTL;
+}
+
 // Index every in-room tile of a cached path so a creep standing anywhere on
 // it can reuse the rest. Bucketed per target tile and weight.
 function indexSuffixes(entry, from, to, weight) {
@@ -242,13 +259,14 @@ function cachePath(creep, from, to, pathInfo) {
     entry.path = pathInfo.path;
     entry.key = key;
     entry.tick = tick;
+    entry.incomplete = pathInfo.incomplete ? true : undefined;
     entry.rv = stampVersions(from, pathInfo.path);
     entry.structuresHash = '';
     entry.uses = (entry.uses || 0) + 1;
     entry.fromRoom = from.roomName;
 
     let reverseEntry = null;
-    if (from.roomName === to.roomName && !pathInfo.sameRoomDetour) {
+    if (from.roomName === to.roomName && !pathInfo.sameRoomDetour && !entry.incomplete) {
         const reverseKey = getPathKey(to, from, weight);
         if (!CACHE.PATH_CACHE[reverseKey]) {
             reverseEntry = {
@@ -276,7 +294,8 @@ function suffixPath(creep, to, weight) {
     if (!entry || entry.tick !== ref.t || !entry.key || !entry.path) return null;
     if (ref.i >= entry.path.length) return null;
     const otherRoom = entry.fromRoom !== creep.pos.roomName;
-    if (Game.time >= lastSeen(entry) + PATH_CACHE_TTL) return null;
+    if (!entryLive(entry)) return null;
+    if (entry.incomplete && !incompleteReusable(creep)) return null;
     if (!versionOk(entry, creep.room)) return null;
     if ((getShibMove(creep)?.pathPosTime || 0) >= STATE_STUCK) return null;
     if (Game.time - (entry.tick || 0) >= PATH_CACHE_TTL) notePath('cacheRefreshSaves');
@@ -291,9 +310,10 @@ function getPath(creep, from, to, pathInfo) {
     const weight = options.offRoad ? 1 : options.ignoreRoads ? 2 : 3;
     const key = getPathKey(from, to, weight);
     let cached = CACHE.PATH_CACHE[key];
+    if (cached && cached.incomplete && !incompleteReusable(creep)) cached = undefined;
     if (!cached && CACHE.PATH_CACHE[getPathKey(to, from, weight)]) notePath('reverseKeySkips');
 
-    if (creep.room && cached && Game.time < lastSeen(cached) + PATH_CACHE_TTL &&
+    if (creep.room && cached && entryLive(cached) &&
         versionOk(cached, creep.room) &&
         (getShibMove(creep)?.pathPosTime || 0) < STATE_STUCK) {
         if (Game.time - (cached.tick || 0) >= PATH_CACHE_TTL) notePath('cacheRefreshSaves');
@@ -309,7 +329,7 @@ function getPath(creep, from, to, pathInfo) {
         return suffix;
     }
     if (!cached) notePath(evictedKeys[key] ? 'missEvicted' : 'missNoEntry');
-    else if (Game.time >= lastSeen(cached) + PATH_CACHE_TTL) notePath('missExpired');
+    else if (!entryLive(cached)) notePath('missExpired');
     else if ((getShibMove(creep)?.pathPosTime || 0) >= STATE_STUCK) notePath('missStuck');
     else notePath('missInvalidated');
     notePath('cacheMisses');
