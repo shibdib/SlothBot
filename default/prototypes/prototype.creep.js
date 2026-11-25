@@ -842,9 +842,29 @@ Object.defineProperty(Creep.prototype, 'isFull', {
     configurable: true
 });
 
+// A non-exempt civilian never ends an idle tick on 0/49 (borderCheck does not
+// run while idle). Exempt: military, squads/quads, holdPortal, and a dest-facing
+// or same-room detour exit that borderCheck already declines to yank.
+function idleOffExitFirst(creep) {
+    const p = creep.pos;
+    if (!p || !(p.x === 0 || p.x === 49 || p.y === 0 || p.y === 49)) return false;
+    const mem = creep.memory;
+    if (mem && (mem.military || mem.holdPortal || mem.grouped)) return false;
+    if (isSquadCreep(creep) || isQuadCreep(creep)) return false;
+    if (pathLeavesForSameRoomTarget(creep) || pathIsSameRoomDetour(creep)) return false;
+    const dest = creepTravelRoom(creep);
+    if (dest && dest !== creep.room.name) {
+        const exits = Game.map.describeExits(creep.room.name);
+        if (exits && ((p.x === 49 && exits[RIGHT] === dest) || (p.x === 0 && exits[LEFT] === dest)
+            || (p.y === 0 && exits[TOP] === dest) || (p.y === 49 && exits[BOTTOM] === dest))) return false;
+    }
+    return stepInlandOffExit(creep);
+}
+
 Creep.prototype.idleFor = function (ticks = 0) {
     if (this.hits < this.hitsMax && this.hasActiveBodyparts(HEAL)) return this.heal(this);
     if (ticks > 0) {
+        idleOffExitFirst(this);
         this.idle = Game.time + ticks;
         clearShibMove(this);
         const heap = creepIdleState(this);

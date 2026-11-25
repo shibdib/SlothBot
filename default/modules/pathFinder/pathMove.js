@@ -1038,11 +1038,23 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
         return false;
     }
 
+    // Economy: a bump cannot change hop goals or a cross-room search, and a
+    // same-room bump is one-shot and capped at 10. Military keeps the old bump.
+    const econMover = isEconomyPathMover(creep);
+    const baseRange = options.range ?? 1;
+    const canBump = !econMover || (!(options.hopGoals && options.hopGoals.length)
+        && origin.roomName === target.roomName
+        && creep.memory._pathRangeBump === undefined
+        && baseRange < 10);
     if (!creep.memory.repathAttempt || creep.memory.repathAttempt + 10 < Game.time) {
         creep.memory.repathAttempt = Game.time;
-        creep.memory._pathRangeBump = (options.range ?? 1) + 1;
-        return false;
+        if (canBump) {
+            creep.memory._pathRangeBump = econMover ? Math.min(baseRange + 1, 10) : baseRange + 1;
+            return false;
+        }
     }
+    // Economy never reaches the badPathing / idle ladder below.
+    if (econMover) return recoverIncompletePath(creep, pathInfo);
 
     // Permanent failure path
     if (!creep.memory.badPathing && roomDistance) {
@@ -1095,6 +1107,32 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
     return false;
 }
 
+
+// Economy movers only: haulers, remote haulers, pre-haulers and other non-military
+// walkers. Military, squad and quad movement keeps the existing incomplete tail.
+function isEconomyPathMover(creep) {
+    const mem = creep && creep.memory;
+    if (!mem) return false;
+    if (mem.military || mem.grouped) return false;
+    if (mem.squadMembers && mem.squadMembers.length) return false;
+    if (typeof COMBAT_ROLES !== 'undefined' && COMBAT_ROLES.includes(mem.role)) return false;
+    return !isSquadCreep(creep);
+}
+
+// Incomplete search with no bump left. Never idle here: step off the exit edge
+// first, then drop the stale route and hop state so the next tick re-resolves.
+function recoverIncompletePath(creep, pathInfo) {
+    if (creep.pos && onExitTile(creep.pos) && stepInlandOffExit(creep)) {
+        markMoveBlocked(creep);
+        clearShibMove(creep);
+        return true;
+    }
+    if (pathInfo && pathInfo.targetRoom && pathInfo.targetRoom !== creep.room.name) {
+        deleteRoute(creep.room.name, pathInfo.targetRoom);
+    }
+    clearShibMove(creep);
+    return false;
+}
 
 function nextPosFromPath(pathInfo, creep) {
     if (!pathInfo || !pathInfo.path || !pathInfo.path.length || !creep || !creep.pos) return null;
