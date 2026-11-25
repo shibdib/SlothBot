@@ -553,7 +553,7 @@ function pack(parts) {
 function reportLine(message) {
     const m = /^\[([A-Za-z]+\d*)\]/.exec(message);
     try {
-        require('segmentManager').reportLog(m ? m[1] : 'C', message);
+        require('module.segmentManager').reportLog(m ? m[1] : 'C', message);
     } catch (e) { /* report segment optional */
     }
 }

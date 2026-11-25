@@ -1283,7 +1283,7 @@ function leakRemotes(rates) {
 function reportLine(message) {
     const m = /^\[([A-Za-z]+\d*)\]/.exec(message);
     try {
-        require('segmentManager').reportLog(m ? m[1] : 'E', message);
+        require('module.segmentManager').reportLog(m ? m[1] : 'E', message);
     } catch (e) { /* report segment optional */
     }
 }

@@ -328,19 +328,19 @@ module.exports.loop = function () {
             }
         });
         } finally {
-            // After grafana's write. This is the last setActiveSegments of the tick,
+            // After cpuWatch.endTick and grafana's write. This is the last setActiveSegments of the tick,
             // so a retry earlier in the tick cannot leave 32 off the list.
             const f0 = Game.cpu.getUsed();
+            cpuWatch.endTick();
+            const f1 = Game.cpu.getUsed();
             try {
                 segments.pinActive();
             } catch (e) { /* segment request is best-effort */
             }
-            const f1 = Game.cpu.getUsed();
-            cpuWatch.endTick();
             const f2 = Game.cpu.getUsed();
             finishMemory();
             const f3 = Game.cpu.getUsed();
-            global._cpuTail = {tick: Game.time, pin: f1 - f0, endTick: f2 - f1, finish: f3 - f2, end: f3};
+            global._cpuTail = {tick: Game.time, endTick: f1 - f0, pin: f2 - f1, finish: f3 - f2, end: f3};
         }
     } catch (e) {
         log.e(`Error Caught - ${e && e.message || e}`);
@@ -348,6 +348,10 @@ module.exports.loop = function () {
         try {
             cpuWatch.endTick();
         } catch (e2) { /* ignore */
+        }
+        try {
+            segments.pinActive();
+        } catch (e2) { /* segment request is best-effort */
         }
         try {
             finishMemory();
