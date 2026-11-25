@@ -278,6 +278,7 @@ module.exports.loop = function () {
             // World
             try {
                 cpuWatch.mark('world');
+                cpuWatch.censusBegin();
                 new world();
             } catch (e) {
                 log.e(`World: ${e && e.message || e}`);
@@ -285,6 +286,12 @@ module.exports.loop = function () {
                 try {
                     require('dojoDebug').dbg('errors', {module: 'main.world', message: e && (e.message || String(e)), stack: e && e.stack});
                 } catch (ignore) { /* debug must not change the tick */ }
+            }
+
+            // Intent census restore (telemetry only). Runs even if world threw.
+            try {
+                cpuWatch.censusEnd();
+            } catch (e) { /* census is telemetry only */
             }
 
             // Invariant counters run after world so room getters are already warm.

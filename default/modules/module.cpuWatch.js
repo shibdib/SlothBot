@@ -1170,7 +1170,134 @@ if (typeof global !== 'undefined') {
     global.noteHot = noteHot;
 }
 
+// Sampled intent census (telemetry only). Every INTENT_CENSUS_EVERY ticks the
+// listed Creep methods are wrapped for that one tick so OK intents are counted
+// per role and method, and a second OK call by the same creep in the same tick
+// is flagged as a duplicate. Wrappers return the original result unchanged.
+// Originals are restored in censusEnd.
+const INTENT_CENSUS_EVERY = 500;
+const INTENT_CENSUS_HIST = 48;
+const INTENT_CENSUS_CPU = 0.2;
+const INTENT_CENSUS_METHODS = [
+    'move', 'harvest', 'transfer', 'withdraw', 'pickup', 'repair', 'build',
+    'upgradeController', 'dismantle', 'attack', 'rangedAttack', 'rangedMassAttack',
+    'heal', 'rangedHeal', 'reserveController', 'claimController', 'attackController',
+    'drop', 'pull', 'signController', 'notifyWhenAttacked', 'suicide', 'generateSafeMode',
+];
+
+function censusHeap() {
+    if (!global._intentCensus) {
+        global._intentCensus = {
+            installed: false,
+            originals: null,
+            counts: null,
+            seen: null,
+            dupes: null,
+            total: 0,
+            dupTotal: 0,
+            sampleT: 0,
+        };
+    }
+    return global._intentCensus;
+}
+
+function censusRestore(c) {
+    if (c.originals && typeof Creep !== 'undefined' && Creep && Creep.prototype) {
+        const proto = Creep.prototype;
+        for (const name in c.originals) {
+            const saved = c.originals[name];
+            if (saved.own) proto[name] = saved.fn;
+            else delete proto[name];
+        }
+    }
+    c.originals = null;
+    c.installed = false;
+}
+
+function censusWrap(c, name, fn) {
+    return function () {
+        const result = fn.apply(this, arguments);
+        if (result === OK) {
+            try {
+                const role = (this.memory && this.memory.role) || 'none';
+                const id = this.id || this.name || '?';
+                const key = id + ':' + name;
+                c.total++;
+                if (c.seen[key]) {
+                    c.dupTotal++;
+                    c.dupes[name] = (c.dupes[name] || 0) + 1;
+                } else {
+                    c.seen[key] = true;
+                }
+                let row = c.counts[role];
+                if (!row) row = c.counts[role] = {total: 0, m: {}, ids: {}};
+                row.total++;
+                row.m[name] = (row.m[name] || 0) + 1;
+                row.ids[id] = true;
+            } catch (e) { /* census bookkeeping must never change the call */
+            }
+        }
+        return result;
+    };
+}
+
+function censusBegin() {
+    if (Game.time % INTENT_CENSUS_EVERY !== 0) return;
+    if (typeof Creep === 'undefined' || !Creep || !Creep.prototype) return;
+    const c = censusHeap();
+    censusRestore(c);
+    const proto = Creep.prototype;
+    c.originals = {};
+    c.counts = {};
+    c.seen = {};
+    c.dupes = {};
+    c.total = 0;
+    c.dupTotal = 0;
+    c.sampleT = Game.time;
+    for (let i = 0; i < INTENT_CENSUS_METHODS.length; i++) {
+        const name = INTENT_CENSUS_METHODS[i];
+        const fn = proto[name];
+        if (typeof fn !== 'function') continue;
+        c.originals[name] = {fn: fn, own: Object.prototype.hasOwnProperty.call(proto, name)};
+        proto[name] = censusWrap(c, name, fn);
+    }
+    c.installed = true;
+}
+
+function censusEnd() {
+    const c = global._intentCensus;
+    if (!c || !c.installed) return;
+    censusRestore(c);
+    let creeps = 0;
+    for (const _n in Game.creeps) creeps++;
+    const byRole = {};
+    for (const role in c.counts) {
+        const row = c.counts[role];
+        byRole[role] = {n: Object.keys(row.ids).length, total: row.total, m: row.m};
+    }
+    const total = c.total;
+    const dupTotal = c.dupTotal;
+    const watch = watchMem();
+    watch.intentCensus = {
+        t: c.sampleT,
+        creeps: creeps,
+        total: total,
+        cpuEst: Math.round(total * INTENT_CENSUS_CPU * 10) / 10,
+        dupes: c.dupes,
+        dupTotal: dupTotal,
+        byRole: byRole,
+    };
+    if (!watch.intentCensusHist) watch.intentCensusHist = [];
+    watch.intentCensusHist.push({t: c.sampleT, total: total, dupTotal: dupTotal, creeps: creeps});
+    while (watch.intentCensusHist.length > INTENT_CENSUS_HIST) watch.intentCensusHist.shift();
+    c.counts = null;
+    c.seen = null;
+    c.dupes = null;
+}
+
 module.exports = {
+    censusBegin,
+    censusEnd,
     startTick,
     endTick,
     mark,
