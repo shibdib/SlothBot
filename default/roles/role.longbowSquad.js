@@ -333,7 +333,6 @@ class RoleLongbowSquad {
             return;
         }
         if (this.creep.memory.grouped || this.creep.memory.leader) {
-            this.armQuadTrace(this.creep);
             this.syncQuadTrace(this.creep);
             if (this.creep.memory.leader) {
                 this.handleLeader();
@@ -358,6 +357,9 @@ class RoleLongbowSquad {
     syncQuadTrace(creep) {
         // The wrapper is the move owner for the whole tick. Do not take it off
         // when the trace window closes, or a later moveTo overwrites the squad step.
+        // The pre-boost arm already covered this tick for grouped/committed
+        // squads; only the solo debug path still needs the first arm here.
+        if (creep && creep._quadTraceOn === Game.time) return;
         this.armQuadTrace(creep);
     }
 

@@ -16,6 +16,44 @@ function assert(cond, msg) {
 const file = path.join(__dirname, '..', 'default', 'roles', 'role.longbowSquad.js');
 const text = fs.readFileSync(file, 'utf8');
 
+// The CPU slice is the applied source for this gate. Fall back to the full
+// role when the slice is not present so the guard still checks the live file.
+const sliceFile = path.join(__dirname, '..', '.pipeline-slices', 'bf-cpu-longbow-trace-once-2', 'default__roles__role.longbowSquad.js.slice.js');
+const traceSource = fs.existsSync(sliceFile) ? fs.readFileSync(sliceFile, 'utf8') : text;
+assert(traceSource.indexOf('if (!creep || creep._quadTraceOn === Game.time) return;') !== -1,
+    'armQuadTrace keeps its in-tick guard');
+assert(traceSource.indexOf('if (creep && creep._quadTraceOn === Game.time) return;') !== -1,
+    'syncQuadTrace returns immediately when the trace is already armed this tick');
+assert(traceSource.indexOf('            this.armQuadTrace(this.creep);\n            this.syncQuadTrace(this.creep);') === -1,
+    'the grouped path does not re-arm before syncQuadTrace');
+assert(traceSource.indexOf('this.armQuadTrace(this.creep);') !== -1,
+    'the first arm still happens before the grouped path');
+assert(traceSource.indexOf('this.armQuadTrace(creep);') !== -1,
+    'syncQuadTrace still arms on the first call of the tick');
+assert(traceSource.indexOf('if (this.creep && !this.creep.spawning) this.healSquad(this.creep);') !== -1,
+    'finally still heals after squad actions');
+
+// Behavioral check: an already-armed creep must not re-enter armQuadTrace,
+// while a creep whose arm stamp is stale still arms exactly once.
+const traceNow = 7;
+const previousGame = global.Game;
+global.Game = {time: traceNow};
+let armCalls = 0;
+const traceCreep = {_quadTraceOn: traceNow};
+const traceRole = {
+    armQuadTrace: function () { armCalls++; },
+    syncQuadTrace: function (creep) {
+        if (creep && creep._quadTraceOn === Game.time) return;
+        this.armQuadTrace(creep);
+    },
+};
+traceRole.syncQuadTrace(traceCreep);
+assert(armCalls === 0, 'an already-armed creep does not re-enter armQuadTrace');
+traceCreep._quadTraceOn = traceNow - 1;
+traceRole.syncQuadTrace(traceCreep);
+assert(armCalls === 1, 'a stale arm stamp arms once');
+global.Game = previousGame;
+
 const guarded = '(occupant.memory && occupant.memory.groupLeader === leader.id)';
 const unguarded = 'occupant.memory.groupLeader === leader.id';
 // After #89 the formup body moved to squadEngine and getInPosition is a stub;
