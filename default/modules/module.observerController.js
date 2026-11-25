@@ -34,6 +34,7 @@ const TUNING = {
     RECENTLY_OBSERVED_TICKS: 75,
     HEAVY_INTEL_TICKS: CREEP_LIFE_TIME * 5,
     ACTIVE_REMOTE_WINDOW: 500,
+    OBS_PLANNER_MAX_INTEL_CPU: 5,     // operationPlanner only when this observe's heavy intel was cheap
 };
 
 let cachedDirections = null;
@@ -52,6 +53,32 @@ function stampCheapObservation(room) {
             ? Game.time + room.controller.safeMode : undefined;
     }
     intel.sources = room.sources ? room.sources.length : 0;
+}
+
+// Cross-observer heavy-intel memo (per global; cleared on global reset).
+// Keyed by target room, stores the tick a skip-heavy cacheRoomIntel completed.
+function heavyMemo() {
+    if (!global._obsHeavyMemo) global._obsHeavyMemo = {};
+    return global._obsHeavyMemo;
+}
+
+function heavyRecentlyRefreshed(target, currentTime) {
+    const tick = heavyMemo()[target];
+    if (tick === undefined) return false;
+    return currentTime - tick <= TUNING.RECENTLY_OBSERVED_TICKS;
+}
+
+function noteHeavyRefresh(target, currentTime) {
+    heavyMemo()[target] = currentTime;
+}
+
+// Claim and support targets are never blocked by the memo.
+function isPriorityObserveTarget(target) {
+    const claim = Memory.claimTarget && Memory.claimTarget.room;
+    if (claim === target) return true;
+    const idx = global.getIntelIndexes ? global.getIntelIndexes(Game.time) : null;
+    const support = idx && idx.requestingSupport;
+    return !!(support && support.indexOf(target) !== -1);
 }
 
 class ObserverControl {
@@ -163,18 +190,31 @@ class ObserverControl {
                 return true;
             }
             const t0 = used;
-            global._intelSkipHeavy = true;
-            try {
-                observed.cacheRoomIntel();
-            } finally {
-                global._intelSkipHeavy = false;
+            const priority = isPriorityObserveTarget(previous);
+            const memoHit = !priority && heavyRecentlyRefreshed(previous, currentTime);
+            let intelCpu = 0;
+            if (memoHit) {
+                // Target already had a heavy refresh this window (any observer).
+                // Stamp cheap intel only; no PathFinder work.
+                stampCheapObservation(observed);
+            } else {
+                global._intelSkipHeavy = true;
+                try {
+                    observed.cacheRoomIntel();
+                } finally {
+                    global._intelSkipHeavy = false;
+                }
+                intelCpu = Game.cpu.getUsed() - t0;
+                noteHeavyRefresh(previous, currentTime);
             }
-            const intelCpu = Game.cpu.getUsed() - t0;
             global._obsIntelSpent = spentAlready + intelCpu;
-            if (Game.cpu.getUsed() < limit && tickLimit - Game.cpu.getUsed() >= 80) {
+            // operationPlanner can refresh intel outside the skip flag, so only run it
+            // when this observe's own heavy work was cheap and the tick has headroom.
+            if (!memoHit && intelCpu < TUNING.OBS_PLANNER_MAX_INTEL_CPU
+                && Game.cpu.getUsed() < limit && tickLimit - Game.cpu.getUsed() >= 80) {
                 observer.operationPlanner(observed);
             }
-            if (typeof noteObsCpu === 'function') {
+            if (!memoHit && typeof noteObsCpu === 'function') {
                 noteObsCpu(roomName, previous, intelCpu, Game.cpu.getUsed() - t0);
             }
             markRecentlyObserved(state, previous, currentTime);
