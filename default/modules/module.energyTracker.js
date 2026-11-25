@@ -209,16 +209,59 @@ function remoteAssignedByRoom() {
 }
 
 // Barrier (rampart/wall) and infrastructure (road/container) id sets for the repair split.
+// Cached per room: reused for every repair event this tick, and across ticks while the
+// barrier/road/container id lists are unchanged. Rebuilt only when a structure id changes.
+const REPAIR_SET_CACHE = Object.create(null);
+
+function repairIdsMatch(entry, bars, roads, conts) {
+    const bIds = entry.barrierIds;
+    const iIds = entry.infraIds;
+    if (bars.length !== bIds.length || roads.length + conts.length !== iIds.length) return false;
+    for (let i = 0; i < bars.length; i++) {
+        if (bars[i].id !== bIds[i]) return false;
+    }
+    let k = 0;
+    for (let i = 0; i < roads.length; i++, k++) {
+        if (roads[i].id !== iIds[k]) return false;
+    }
+    for (let i = 0; i < conts.length; i++, k++) {
+        if (conts[i].id !== iIds[k]) return false;
+    }
+    return true;
+}
+
 function repairTargetSets(room) {
+    const bars = room.barriers || [];
+    const roads = room.roads || [];
+    const conts = room.containers || [];
+    const hit = REPAIR_SET_CACHE[room.name];
+    if (hit) {
+        if (hit.tick === Game.time) return hit.sets;
+        if (repairIdsMatch(hit, bars, roads, conts)) {
+            hit.tick = Game.time;
+            return hit.sets;
+        }
+    }
     const barrier = new Set();
     const infra = new Set();
-    const bars = room.barriers || [];
-    for (let i = 0; i < bars.length; i++) barrier.add(bars[i].id);
-    const roads = room.roads || [];
-    for (let i = 0; i < roads.length; i++) infra.add(roads[i].id);
-    const conts = room.containers || [];
-    for (let i = 0; i < conts.length; i++) infra.add(conts[i].id);
-    return {barrier, infra};
+    const barrierIds = new Array(bars.length);
+    const infraIds = new Array(roads.length + conts.length);
+    for (let i = 0; i < bars.length; i++) {
+        barrierIds[i] = bars[i].id;
+        barrier.add(bars[i].id);
+    }
+    let k = 0;
+    for (let i = 0; i < roads.length; i++, k++) {
+        infraIds[k] = roads[i].id;
+        infra.add(roads[i].id);
+    }
+    for (let i = 0; i < conts.length; i++, k++) {
+        infraIds[k] = conts[i].id;
+        infra.add(conts[i].id);
+    }
+    const sets = {barrier, infra};
+    REPAIR_SET_CACHE[room.name] = {tick: Game.time, sets, barrierIds, infraIds};
+    return sets;
 }
 
 function tickRoom(room, assignedIds) {
