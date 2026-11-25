@@ -301,10 +301,7 @@ class RoleLabTech {
     preemptLiveBoostHaul() {
         const labs = this.room && this.room.labs;
         if (!labs || !labs.length || !this.creep || !this.creep.memory) return false;
-        const storage = this.room.storage;
-        const terminal = this.room.terminal;
-        const storeTarget = this.pickStoreTarget(storage, terminal);
-        const haul = this.findLiveBoostTask(labs, this.room.memory && this.room.memory._structureMemory, storage, terminal, storeTarget);
+        const haul = this.liveBoostHaul();
         if (!haul || haul.resource === RESOURCE_ENERGY) return false;
         const tasks = this.creep.memory.tasks;
         const cur = tasks && tasks[0];
@@ -588,7 +585,7 @@ class RoleLabTech {
             const attackTower = this.findTowerFillTask(this.roomUnderTowerThreat() ? towerFillFloor(this.room) : TOWER_FILL_URGENT);
             if (attackTower) return attackTower;
         }
-        const liveBoost = this.findLiveBoostTask(labs, labStructMem, storage, terminal, storeTarget);
+        const liveBoost = this.liveBoostHaul();
         if (liveBoost) return liveBoost;
 
         // Unpacking is how a dry room gets energy back; packing is how a full
@@ -953,6 +950,23 @@ class RoleLabTech {
         if (!mem || !mem.neededBoost) return false;
         return (lab.store[RESOURCE_ENERGY] || 0) < LAB_OUTPUT_ENERGY_REFILL
             && lab.store.getFreeCapacity(RESOURCE_ENERGY) > 0;
+    }
+
+    // One boost plan per LabTech tick. Preemption and findTask must read the
+    // same decision, otherwise a claim can be swept/planned twice in a pass.
+    liveBoostHaul() {
+        if (this._liveBoostHaulTick === Game.time && this._liveBoostHaul !== undefined) {
+            return this._liveBoostHaul;
+        }
+        const labs = this.room && this.room.labs;
+        const storage = this.room && this.room.storage;
+        const terminal = this.room && this.room.terminal;
+        const storeTarget = this.pickStoreTarget(storage, terminal);
+        const labStructMem = this.room && this.room.memory && this.room.memory._structureMemory;
+        const haul = this.findLiveBoostTask(labs, labStructMem, storage, terminal, storeTarget);
+        this._liveBoostHaulTick = Game.time;
+        this._liveBoostHaul = haul;
+        return haul;
     }
 
     // Mineral first, then the energy that boostCreep spends (20 per part).

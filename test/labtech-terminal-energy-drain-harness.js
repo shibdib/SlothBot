@@ -15,6 +15,9 @@ const ROOT = path.resolve(__dirname, '..');
 const ROLE = path.join(ROOT, 'default', 'roles', 'role.labTech.js');
 
 let liveHubManager = false;
+let planHaulCalls = 0;
+let planHaulResult = null;
+let mineralFreeResult = 0;
 
 const STUBS = {
     'tools.profiler': {registerClass: function () {}},
@@ -67,11 +70,15 @@ const STUBS = {
         hubManagerAdjacentTo: () => false,
     },
     bodyHelpers: {terminalEnergyFloor: () => 15000},
-    // #84 (boost claims) adds this require to role.labTech. No claims in these cases.
+    // #84 (boost claims) adds this require to role.labTech. No claims in the
+    // terminal-drain cases; boost cases set planHaulResult explicitly.
     'module.boostClaim': {
         claimRejectsResource: () => false,
-        planHaul: () => null,
-        mineralFree: () => 0,
+        planHaul: () => {
+            planHaulCalls++;
+            return planHaulResult;
+        },
+        mineralFree: () => mineralFreeResult,
         energyNeed: () => 0,
         isLocked: () => false,
         clearClaim: () => {},
@@ -176,6 +183,62 @@ function makeRoom(terminalContents, storageContents) {
 
 const RoleLabTech = require(ROLE);
 
+const originalFindLiveBoostTask = RoleLabTech.prototype.findLiveBoostTask;
+let findLiveBoostTaskCalls = 0;
+RoleLabTech.prototype.findLiveBoostTask = function () {
+    findLiveBoostTaskCalls++;
+    return originalFindLiveBoostTask.apply(this, arguments);
+};
+
+function makeLabRoom() {
+    const room = makeRoom({energy: 30000, O: 10000}, {energy: 10000, XKHO2: 1000});
+    const lab = {
+        id: 'boostLab1',
+        structureType: STRUCTURE_LAB,
+        pos: {roomName: 'E1N1'},
+        store: makeStore({XKHO2: 50, energy: 400}, 2000),
+        memory: {neededBoost: 'XKHO2', amount: 100},
+        room: null,
+    };
+    lab.room = room;
+    objects[lab.id] = lab;
+    room.labs.push(lab);
+    room.memory._structureMemory = {
+        [lab.id]: {neededBoost: 'XKHO2', amount: 100},
+    };
+    return room;
+}
+
+function makeTechCreep(room, memory) {
+    return {
+        name: 'labTech1',
+        room: room,
+        memory: memory || {},
+        pos: {x: 10, y: 10, isNearTo: () => true, getRangeTo: () => 1},
+        store: {
+            getCapacity: () => 300,
+            getFreeCapacity: () => 300,
+            getUsedCapacity: () => 0,
+        },
+        say: () => {},
+        idleFor: () => {},
+        shibMove: () => {},
+        withdraw: () => OK,
+        transfer: () => OK,
+        drop: () => {},
+    };
+}
+
+function setBoostPlan(forceFill) {
+    planHaulCalls = 0;
+    findLiveBoostTaskCalls = 0;
+    planHaulResult = {mineral: {id: 'boostLab1', resource: 'XKHO2', amount: 100}};
+    mineralFreeResult = 100;
+    const room = makeLabRoom();
+    if (forceFill) room.memory._structureMemory.boostLab1.forceFill = 1;
+    return room;
+}
+
 function findTaskFor(room) {
     const tech = Object.create(RoleLabTech.prototype);
     tech.room = room;
@@ -227,6 +290,39 @@ const low = makeRoom({energy: 30000, O: 10000}, {energy: 500000});
 task = findTaskFor(low);
 assert(!isTerminalToStorageEnergy(task),
     'terminal under target drained to storage (' + JSON.stringify(task) + ')');
+
+function testLiveBoostHaulReused() {
+    const room = setBoostPlan(false);
+    const creep = makeTechCreep(room, {
+        tasks: [{withdrawTarget: 'missing', deliveryTarget: 'missing', resource: 'XKHO2'}],
+    });
+    new RoleLabTech(creep);
+    assert(findLiveBoostTaskCalls === 1,
+        'live boost haul planned more than once in one tick (' + findLiveBoostTaskCalls + ')');
+    assert(planHaulCalls === 1,
+        'boostClaim.planHaul called more than once in one tick (' + planHaulCalls + ')');
+    assert(creep.memory.tasks && creep.memory.tasks[0].deliveryTarget === 'boostLab1'
+        && creep.memory.tasks[0].resource === 'XKHO2',
+        'reused live boost haul was not assigned (' + JSON.stringify(creep.memory.tasks) + ')');
+}
+
+function testForcedBoostPreemptsHubDrain() {
+    const room = setBoostPlan(true);
+    const creep = makeTechCreep(room, {
+        tasks: [{withdrawTarget: 'boostLab1', deliveryTarget: 'storage1', resource: 'XLHO2'}],
+    });
+    new RoleLabTech(creep);
+    assert(findLiveBoostTaskCalls === 1,
+        'forced boost planned more than once in one tick (' + findLiveBoostTaskCalls + ')');
+    assert(planHaulCalls === 1,
+        'boostClaim.planHaul called more than once for forceFill (' + planHaulCalls + ')');
+    assert(creep.memory.tasks && creep.memory.tasks[0].deliveryTarget === 'boostLab1'
+        && creep.memory.tasks[0].resource === 'XKHO2',
+        'forceFill boost did not preempt leftover hub drain (' + JSON.stringify(creep.memory.tasks) + ')');
+}
+
+testLiveBoostHaulReused();
+testForcedBoostPreemptsHubDrain();
 
 if (failed) {
     console.error(failed + ' assertion(s) failed');
