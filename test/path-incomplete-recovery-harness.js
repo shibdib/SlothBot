@@ -282,11 +282,12 @@ function step(creep, heading, options) {
 // the module imports it uses supplied by the harness.
 function loadIdleFor() {
     const src = fs.readFileSync(path.join(ROOT, 'default/prototypes/prototype.creep.js'), 'utf8');
-    const helperStart = src.indexOf('function idleOffExitFirst(');
-    const helperEnd = src.indexOf('\n}\n', helperStart) + 3;
+    const helperStart = src.indexOf('const IDLE_EXIT');
+    const firstAt = src.indexOf('function idleOffExitFirst(');
+    const helperEnd = src.indexOf('\n}\n', firstAt) + 3;
     const fnStart = src.indexOf('Creep.prototype.idleFor = function');
     const fnEnd = src.indexOf('\n};', fnStart) + 3;
-    if (helperStart < 0 || helperEnd < 3 || fnStart < 0 || fnEnd < 3) {
+    if (helperStart < 0 || firstAt < 0 || helperEnd < 3 || fnStart < 0 || fnEnd < 3) {
         throw new Error('idleFor source not found');
     }
     const code = src.slice(helperStart, helperEnd) + '\n' + src.slice(fnStart, fnEnd);
@@ -317,6 +318,8 @@ function loadIdleFor() {
 }
 
 function idleCreep(x, y, memory) {
+    // New tick per creep: the idle exit decision is memoized per creep name per tick.
+    Game.time += 1;
     return {
         name: 'idler',
         pos: new RoomPosition(x, y, HOME),

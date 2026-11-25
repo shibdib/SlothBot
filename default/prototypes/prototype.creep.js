@@ -842,12 +842,21 @@ Object.defineProperty(Creep.prototype, 'isFull', {
     configurable: true
 });
 
-// A non-exempt civilian never ends an idle tick on 0/49 (borderCheck does not
-// run while idle). Exempt: military, squads/quads, holdPortal, and a dest-facing
-// or same-room detour exit that borderCheck already declines to yank.
-function idleOffExitFirst(creep) {
-    const p = creep.pos;
-    if (!p || !(p.x === 0 || p.x === 49 || p.y === 0 || p.y === 49)) return false;
+// Per-tick memo of idle exit decisions, keyed by creep name. Repeated idleFor
+// calls in one tick reuse the result, so a step is issued at most once per tick.
+const IDLE_EXIT = {tick: -1, seen: Object.create(null)};
+
+function idleExitMemo() {
+    if (IDLE_EXIT.tick !== Game.time) {
+        IDLE_EXIT.tick = Game.time;
+        IDLE_EXIT.seen = Object.create(null);
+    }
+    return IDLE_EXIT.seen;
+}
+
+// Exit-tile decision. Only reached for creeps on 0/49 (see idleOffExitFirst).
+function idleOffExitDecide(creep, p) {
+    if (!(p.x === 0 || p.x === 49 || p.y === 0 || p.y === 49)) return false;
     const mem = creep.memory;
     if (mem && (mem.military || mem.holdPortal || mem.grouped)) return false;
     if (isSquadCreep(creep) || isQuadCreep(creep)) return false;
@@ -859,6 +868,23 @@ function idleOffExitFirst(creep) {
             || (p.y === 0 && exits[TOP] === dest) || (p.y === 49 && exits[BOTTOM] === dest))) return false;
     }
     return stepInlandOffExit(creep);
+}
+
+// A non-exempt civilian never ends an idle tick on 0/49 (borderCheck does not
+// run while idle). Exempt: military, squads/quads, holdPortal, and a dest-facing
+// or same-room detour exit that borderCheck already declines to yank.
+// Cheap pre-filter: interior creeps (not on or next to the exit ring) return
+// before any squad, path, map, or memory lookup.
+function idleOffExitFirst(creep) {
+    const p = creep.pos;
+    if (!p) return false;
+    if (!(p.x <= 1 || p.x >= 48 || p.y <= 1 || p.y >= 48)) return false;
+    const memo = idleExitMemo();
+    const key = creep.name;
+    if (key !== undefined && memo[key] !== undefined) return memo[key];
+    const acted = idleOffExitDecide(creep, p);
+    if (key !== undefined) memo[key] = acted;
+    return acted;
 }
 
 Creep.prototype.idleFor = function (ticks = 0) {
