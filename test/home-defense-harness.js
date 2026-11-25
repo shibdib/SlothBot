@@ -419,6 +419,32 @@ function testUnarmedHunters() {
     assert.strictEqual(armedPlayer.queue, 'squad', 'an armed player keeps the squad sizing');
 }
 
+// Live 2026-11-25 06:05-06:20 ET (ticks 8567060-8567400): E48S24 of E49S24
+// had one non-Invader unarmed hostile at INTEL.threatLevel 1 and nothing
+// responded. E49S24 rampMin was 3.02M, so the barrier floor was not involved.
+// The threat path must queue one cheap solo, not quiet/none/squad.
+function testLiveUnarmedE48S24() {
+    const body = {move: 16, carry: 32};
+    const cls = hd.classifyHostileBody(body, 'Screepburner');
+    assert.strictEqual(cls.kind, 'unarmedPlayer', 'the E48S24 hauler class is unarmedPlayer');
+    assert.strictEqual(cls.armed, false);
+    const plan = hd.remoteResponsePlan({
+        armed: false,
+        unarmedPlayer: true,
+        player: true,
+        threatLevel: 1,
+        hostilePower: 0,
+        ttl: 800,
+        distance: 1,
+        soloPower: 300,
+        existingCreeps: 0,
+    });
+    assert.strictEqual(plan.queue, 'solo', 'E48S24 threat 1 unarmed player gets one cheap defender');
+    assert.strictEqual(plan.reason, 'unarmed');
+    assert.notStrictEqual(plan.queue, 'none', 'must not stay quiet when the only hostile is an unarmed player');
+    assert.notStrictEqual(plan.queue, 'squad', 'must not be a squad');
+}
+
 function main() {
     testThreatBeatsNearestMelee();
     testRangedCoversTheCluster();
@@ -432,6 +458,7 @@ function main() {
     testRemoteResponse();
     testOutsideInvaderIsNotAPicket();
     testUnarmedHunters();
+    testLiveUnarmedE48S24();
     console.log('home-defense-harness: ok');
 }
 
