@@ -8,7 +8,7 @@ const generator = require('module.bodyGenerator');
 const {getCreepCount, creepExpiringSoon, invalidateCreepCountCache} = require('spawnCounts');
 const {collectGlobalOperations, releaseAssignmentIfStuck, generatedBodyMissingBoosts} = require('spawnOperations');
 const {usableEnergyState} = require('spawnFlow');
-const {roomInSpawnRecovery, roomSpawnStarved, isRecoverySpawnRole} = require('bodyHelpers');
+const {roomInSpawnRecovery, roomSpawnStarved, roomStorageCanFillSpawns, isRecoverySpawnRole} = require('bodyHelpers');
 const {roleNamePrefix} = require('prototype.creep');
 
 let queueCache = {};
@@ -399,7 +399,9 @@ function noteMilitarySpawn(info, reason) {
 function prepareQueueItems(merged, room) {
     const items = [];
     const recovery = roomInSpawnRecovery(room);
-    const starved = roomSpawnStarved(room);
+    // Stocked storage with a filler creep refills the bank, so a low bank alone
+    // does not hold back reservers and lab techs.
+    const starved = roomSpawnStarved(room) && !roomStorageCanFillSpawns(room);
     let bodyCpu = 0;
     for (const key in merged) {
         const creep = merged[key];

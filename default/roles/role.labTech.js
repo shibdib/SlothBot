@@ -551,6 +551,14 @@ class RoleLabTech {
             };
         }
 
+        // 4b. Terminal energy above the export target goes home to storage.
+        // Runs ahead of the hub-manager gate below, so an idle hub manager
+        // cannot leave 250k+ energy parked in the terminal.
+        if (storage && terminal) {
+            const energyDrain = this.findTerminalEnergyDrain(storage, terminal);
+            if (energyDrain) return energyDrain;
+        }
+
         // 5. Either store under headroom — drain/overflow before nuker/factory
         // pack the last free slot. Dual-zero swap stays at 2.
         // Hub manager owns storage↔terminal warehouse when it is sitting on (0,0).
@@ -1714,6 +1722,17 @@ class RoleLabTech {
         return null;
     }
 
+    // Terminal energy above the export target returns to storage whenever
+    // storage has room. Storage headroom and the direction lock still apply.
+    findTerminalEnergyDrain(storage, terminal) {
+        if (!storage || !terminal) return null;
+        const excess = (terminal.store[RESOURCE_ENERGY] || 0) - (typeof terminalEnergyTarget === 'function' ? terminalEnergyTarget() : TERMINAL_ENERGY_BUFFER + 20000);
+        if (excess < BALANCE_MIN_TRANSFER) return null;
+        if (this.isStructureNearFull(storage)) return null;
+        return this.makeBalanceTask(terminal, storage, RESOURCE_ENERGY,
+            Math.min(excess, ENERGY_TRANSFER_MAX));
+    }
+
     findEnergyStorageBalance(storage, terminal) {
         const terminalEnergy = terminal.store[RESOURCE_ENERGY] || 0;
         const storageEnergy = storage.store[RESOURCE_ENERGY] || 0;
@@ -2690,4 +2709,18 @@ RoleLabTech.planWarehouseTask = function (room, carry) {
 };
 
 RoleLabTech.TASK_STALL_TICKS = TASK_STALL_TICKS;
+
+// Direct terminal energy drain, bypassing the cached warehouse plan. Used by
+// the hub manager so an idle hub never waits on a stale null plan.
+RoleLabTech.planTerminalEnergyDrain = function (room, carry) {
+    if (!room || !room.storage || !room.terminal) return null;
+    const cap = carry || 0;
+    const planner = Object.create(RoleLabTech.prototype);
+    planner.room = room;
+    const task = planner.findTerminalEnergyDrain(room.storage, room.terminal);
+    if (!task) return null;
+    if (task.amount) task.amount = Math.min(task.amount, cap);
+    return task;
+};
+
 module.exports = RoleLabTech;
