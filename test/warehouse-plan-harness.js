@@ -27,6 +27,22 @@ const stubs = {
     },
     spawnHub: {},
     bodyHelpers: {},
+    // Later cpu-pass labTech requires module.boostClaim (#84). No claims in these cases.
+    'module.boostClaim': {
+        claimRejectsResource: function () { return false; },
+        planHaul: function () { return {empty: null, mineral: null, energy: null}; },
+        mineralFree: function (lab, res) {
+            if (lab && lab.store && typeof lab.store.getFreeCapacity === 'function') {
+                const n = lab.store.getFreeCapacity(res);
+                if (typeof n === 'number' && n > 0) return n;
+            }
+            return 0;
+        },
+        energyNeed: function () { return 0; },
+        isLocked: function () { return false; },
+        clearClaim: function () {},
+        sweep: function () { return 'clear'; },
+    },
 };
 
 Module.prototype.require = function (id) {

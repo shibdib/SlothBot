@@ -71,6 +71,46 @@ const stubs = {
         hubManagerAdjacentTo: function () { return false; },
     },
     bodyHelpers: {terminalEnergyFloor: function () { return 15000; }},
+    // Later cpu-pass labTech requires module.boostClaim (#84). No claims in these cases.
+    'module.boostClaim': {
+        claimRejectsResource: function () { return false; },
+        // planHaul never returns null in production; findLiveBoostTask reads .empty/.mineral.
+        planHaul: function (labs, roomName) {
+            const none = {empty: null, mineral: null, energy: null};
+            const room = (typeof Game !== 'undefined' && Game.rooms) ? Game.rooms[roomName] : null;
+            const mems = room && room.memory && room.memory._structureMemory;
+            if (!labs || !mems) return none;
+            for (let i = 0; i < labs.length; i++) {
+                const lab = labs[i];
+                if (!lab) continue;
+                const mem = mems[lab.id];
+                if (!mem || !mem.neededBoost) continue;
+                const live = (mem.requestors && mem.requestors.length)
+                    || (mem.preReservedFor && mem.preReservedFor.length);
+                if (!live) continue;
+                const have = (lab.store && lab.store.getUsedCapacity)
+                    ? (lab.store.getUsedCapacity(mem.neededBoost) || 0) : 0;
+                const amount = Math.max(0, (mem.amount || 0) - have);
+                if (amount > 0) {
+                    return {empty: null, mineral: {id: lab.id, resource: mem.neededBoost, amount: amount}, energy: null};
+                }
+            }
+            return none;
+        },
+        mineralFree: function (lab, res) {
+            if (lab && lab.store && typeof lab.store.getFreeCapacity === 'function') {
+                const n = lab.store.getFreeCapacity(res);
+                if (typeof n === 'number' && n > 0) return n;
+                const all = lab.store.getFreeCapacity();
+                if (typeof all === 'number' && all > 0) return all;
+            }
+            return 0;
+        },
+        energyNeed: function () { return 0; },
+        isLocked: function () { return false; },
+        clearClaim: function () {},
+        sweep: function () { return 'clear'; },
+    },
 };
 
 Module.prototype.require = function (id) {
@@ -109,6 +149,7 @@ global.Game = {
     time: 1000,
     cpu: {getUsed: function () { return 0; }},
     creeps: {},
+    rooms: {},
     getObjectById: function (id) { return objects[id] || null; },
 };
 global._ = {
@@ -170,7 +211,7 @@ function structure(id, type, contents, free) {
 }
 
 function makeRoom(name, cfg) {
-    return {
+    const room = {
         name: name,
         memory: {},
         labs: cfg.labs || [],
@@ -186,6 +227,8 @@ function makeRoom(name, cfg) {
         nuker: cfg.nuker || null,
         powerSpawn: cfg.powerSpawn || null,
     };
+    Game.rooms[name] = room;
+    return room;
 }
 
 function haulerCreep(colony) {
