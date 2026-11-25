@@ -3,9 +3,12 @@
  * Loads module.segmentManager.js against stub Game/RawMemory objects. No Screeps VM.
  */
 const assert = require('assert');
+const fs = require('fs');
 const path = require('path');
 
 const SEG = path.join(__dirname, '..', 'default', 'modules', 'module.segmentManager.js');
+const CPU_WATCH = path.join(__dirname, '..', 'default', 'modules', 'module.cpuWatch.js');
+const ENERGY_TRACKER = path.join(__dirname, '..', 'default', 'modules', 'module.energyTracker.js');
 const REPORT_ID = 33;
 
 global.REPORT_SEGMENT = REPORT_ID;
@@ -48,6 +51,16 @@ const tests = [];
 function test(name, fn) {
     tests.push({name, fn});
 }
+
+// (a) Both reporters must use the real segment manager module name.
+test('reporters require module.segmentManager', () => {
+    const files = [CPU_WATCH, ENERGY_TRACKER];
+    for (const file of files) {
+        const src = fs.readFileSync(file, 'utf8');
+        assert.ok(src.includes("require('module.segmentManager')"), file + ' must require module.segmentManager');
+        assert.ok(!src.includes("require('segmentManager')"), file + ' must not require segmentManager');
+    }
+});
 
 // (1) The 50KB cap keeps the newest entries and drops the oldest.
 test('50KB cap keeps the newest lines and drops the oldest', () => {
