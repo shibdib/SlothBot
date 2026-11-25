@@ -622,9 +622,15 @@ function shouldDeliver(creep) {
     // Just entered / still walking to the pad: finish the approach before
     // dumping a trickle home from the portal. Nothing worth taking is not
     // a reason to keep walking.
-    if (!nearAssignment(creep) && energyWaitingAtAssignment(creep)) return false;
+    // energyWaitingAtAssignment is computed at most once per call, lazily.
+    let waiting;
+    const waitingAtAssignment = () => {
+        if (waiting === undefined) waiting = energyWaitingAtAssignment(creep);
+        return waiting;
+    };
+    if (!nearAssignment(creep) && waitingAtAssignment()) return false;
     // Source empty / no pile: don't sit a regen cycle on a half load.
-    return used >= CARRY_CAPACITY && !energyWaitingAtAssignment(creep);
+    return used >= CARRY_CAPACITY && !waitingAtAssignment();
 }
 
 function nearAssignment(creep) {
@@ -765,6 +771,23 @@ function pileAtAssignment(creep, other, harvester) {
     return null;
 }
 
+// Per-tick energy pile index: one raw room.find(FIND_DROPPED_RESOURCES) per room per Game.time.
+let pileIndexTick = -1;
+const pileIndex = Object.create(null);
+
+function energyPilesFor(room) {
+    if (pileIndexTick !== Game.time) {
+        pileIndexTick = Game.time;
+        for (const k in pileIndex) delete pileIndex[k];
+    }
+    let list = pileIndex[room.name];
+    if (!list) {
+        list = room.find(FIND_DROPPED_RESOURCES).filter(r => r.resourceType === RESOURCE_ENERGY);
+        pileIndex[room.name] = list;
+    }
+    return list;
+}
+
 /** Pad overflow in SK rooms is filtered out of room.droppedEnergy. */
 function energyPileAt(pos, room, range, minAmount) {
     if (!pos || !room) return null;
@@ -775,24 +798,23 @@ function energyPileAt(pos, room, range, minAmount) {
     const y = pos.y;
     if (x == null || y == null) return null;
     const lookRange = range || 0;
+    // Scans the per-tick energy pile index (not droppedEnergy) so SK pad overflow is still seen.
+    const piles = energyPilesFor(room);
     let best = null;
-    let bestR = lookRange + 1;
-    for (let dx = -lookRange; dx <= lookRange; dx++) {
-        for (let dy = -lookRange; dy <= lookRange; dy++) {
-            const d = Math.max(Math.abs(dx), Math.abs(dy));
-            if (d >= bestR) continue;
-            const tx = x + dx;
-            const ty = y + dy;
-            if (tx < 0 || tx > 49 || ty < 0 || ty > 49) continue;
-            const stuff = room.lookForAt(LOOK_RESOURCES, tx, ty);
-            if (!stuff || !stuff.length) continue;
-            for (let i = 0; i < stuff.length; i++) {
-                const r = stuff[i];
-                if (r.resourceType !== RESOURCE_ENERGY || !(r.amount >= need)) continue;
-                best = r;
-                bestR = d;
-                break;
-            }
+    let bestD = lookRange + 1;
+    for (let i = 0; i < piles.length; i++) {
+        const r = piles[i];
+        if (!(r.amount >= need)) continue;
+        const px = r.pos.x;
+        const py = r.pos.y;
+        if (px < 0 || px > 49 || py < 0 || py > 49) continue;
+        const d = Math.max(Math.abs(px - x), Math.abs(py - y));
+        if (d > lookRange) continue;
+        // Smallest distance wins; ties go to the smallest x, then smallest y.
+        if (best === null || d < bestD
+            || (d === bestD && (px < best.pos.x || (px === best.pos.x && py < best.pos.y)))) {
+            best = r;
+            bestD = d;
         }
     }
     return best;
