@@ -22,6 +22,12 @@ const stubs = {
     'hcUtils': {
         roomNameToWorld() { return {x: 0, y: 0}; },
     },
+    'pathRoute': {
+        findRoute() { return []; },
+    },
+    'remoteMining': {
+        getMiningRouteRooms() { return []; },
+    },
 };
 
 const originalLoad = Module._load;
@@ -33,6 +39,16 @@ Module._load = function (request, parent, isMain) {
 global.CREEP_LIFE_TIME = 1500;
 global.RESOURCE_ENERGY = 'energy';
 global.RESOURCE_BATTERY = 'battery';
+global.STRUCTURE_SPAWN = 'spawn';
+global.STRUCTURE_EXTENSION = 'extension';
+global.STRUCTURE_STORAGE = 'storage';
+global.STRUCTURE_LINK = 'link';
+global.STRUCTURE_TERMINAL = 'terminal';
+global.STRUCTURE_TOWER = 'tower';
+global.STRUCTURE_LAB = 'lab';
+global.STRUCTURE_FACTORY = 'factory';
+global.STRUCTURE_POWER_SPAWN = 'powerSpawn';
+global.STRUCTURE_CONTAINER = 'container';
 global.MY_USERNAME = 'me';
 global.FRIENDLIES = ['me'];
 global.MY_ROOMS = [];
@@ -44,9 +60,12 @@ global.Game = {
     cpu: {limit: 292, bucket: 10000, getUsed() { return 0; }},
     rooms: {},
     map: {getRoomLinearDistance() { return 2; }},
+    _objects: {},
+    getObjectById(id) { return this._objects[id] || null; },
 };
 
 const profile = require(path.join(ROOT, 'default/modules/module.colonyProfile.js'));
+const bodyHelpers = require(path.join(ROOT, 'default/modules/bodies/bodyHelpers.js'));
 
 let failed = 0;
 function assert(cond, msg) {
@@ -74,6 +93,70 @@ assert(gov.funnelUnpackAllowed(10000, 5000, 5000, 50) === false, 'unpack stops o
 assert(gov.funnelUnpackAllowed(10000, 5049, 5000, 50) === false, 'a short batch does not cross the battery reserve');
 assert(gov.funnelUnpackAllowed(10000, 5050, 5000, 50) === true, 'a full batch above the reserve can unpack');
 assert(gov.funnelUnpackAllowed(0, 20000, 5000, 50) === true, 'a pool of 0 with batteries above the reserve can unpack');
+
+function rawLiveControllerLink(targetRoom) {
+    const remembered = targetRoom.memory && global.Game.getObjectById(targetRoom.memory.controllerLink);
+    if (remembered && remembered.structureType === STRUCTURE_LINK) return remembered;
+    const ctrl = targetRoom.controller;
+    const links = targetRoom.links;
+    if (!ctrl || !links || !links.length) return null;
+    let best = null;
+    let bestRange = 4;
+    for (let i = 0; i < links.length; i++) {
+        const link = links[i];
+        if (!link || link.structureType !== STRUCTURE_LINK) continue;
+        if (link.isActive && !link.isActive()) continue;
+        const range = link.pos.getRangeTo(ctrl);
+        if (range <= 3 && range < bestRange) {
+            bestRange = range;
+            best = link;
+        }
+    }
+    return best;
+}
+
+function padLink(id, x, y, active = true) {
+    return {
+        id,
+        structureType: STRUCTURE_LINK,
+        isActive() { return active; },
+        pos: {
+            getRangeTo(target) {
+                return Math.max(Math.abs(x - target.x), Math.abs(y - target.y));
+            },
+        },
+    };
+}
+
+const padController = {x: 25, y: 25, level: 7};
+const rememberedPadLink = padLink('rememberedPadLink', 20, 20);
+global.Game._objects.rememberedPadLink = rememberedPadLink;
+const rememberedPadRoom = {
+    name: 'E1N1',
+    controller: padController,
+    memory: {controllerLink: 'rememberedPadLink'},
+    links: [padLink('closerPadLink', 25, 26)],
+};
+const rememberedPadExpected = rawLiveControllerLink(rememberedPadRoom);
+assert(bodyHelpers.liveControllerLink(rememberedPadRoom) === rememberedPadExpected, 'liveControllerLink matches the raw walk with memory.controllerLink');
+assert(bodyHelpers.liveControllerLink(rememberedPadRoom) === rememberedPadExpected, 'liveControllerLink is stable within a tick with memory.controllerLink');
+assert(bodyHelpers.roomExpectsUpgradePad(rememberedPadRoom) === true, 'RCL2+ rooms expect an upgrade pad');
+assert(bodyHelpers.roomExpectsUpgradePad(rememberedPadRoom) === true, 'roomExpectsUpgradePad is stable within a tick');
+
+const walkedPadRoom = {
+    name: 'E2N1',
+    controller: padController,
+    memory: {},
+    links: [
+        padLink('farPadLink', 20, 20),
+        padLink('nearPadLink', 25, 26),
+        padLink('inactivePadLink', 25, 25, false),
+    ],
+};
+const walkedPadExpected = rawLiveControllerLink(walkedPadRoom);
+assert(walkedPadExpected && walkedPadExpected.id === 'nearPadLink', 'raw walk picks the closest active controller link');
+assert(bodyHelpers.liveControllerLink(walkedPadRoom) === walkedPadExpected, 'liveControllerLink matches the raw walk without memory.controllerLink');
+assert(bodyHelpers.liveControllerLink(walkedPadRoom) === walkedPadExpected, 'liveControllerLink is stable within a tick without memory.controllerLink');
 
 function room(name, controllerLevel, spawnLevel, energy) {
     return {
@@ -145,11 +228,25 @@ assert(profile.pickFunnelRoom() === 'E44S23', 'spawn energy at 8 does not end a 
 
 const factory = fs.readFileSync(path.join(ROOT, 'default/modules/module.factoryController.js'), 'utf8');
 const bodies = fs.readFileSync(path.join(ROOT, 'default/modules/bodies/bodyEconomic.js'), 'utf8');
+const bodyHelpersSource = fs.readFileSync(path.join(ROOT, 'default/modules/bodies/bodyHelpers.js'), 'utf8');
 const upgrader = fs.readFileSync(path.join(ROOT, 'default/roles/role.upgrader.js'), 'utf8');
 assert(factory.includes('funnelBlocksUnpack'), 'the factory asks the funnel unpack gate');
 assert(factory.includes('funnelUnpackAllowed'), 'the factory stops funnel battery unpack from the governor');
 assert(bodies.includes('funnelSpendHeld'), 'upgrader bodies hold funnel spend');
 assert(upgrader.includes('funnelSpendHeld'), 'a live upgrader does not spend while the funnel drain is held');
+assert(bodyHelpersSource.includes('_upgraderLinkTick'), 'liveControllerLink caches its result on the room for the tick');
+assert(bodyHelpersSource.includes('_upgraderExpectsPadTick'), 'roomExpectsUpgradePad caches its result on the room for the tick');
+assert(upgrader.includes('ensureUpgraderPadState(this.room)'), 'RoleUpgrader initializes room-tick pad state once');
+assert(upgrader.includes('this.room._upgraderPadLink'), 'RoleUpgrader reads the cached link field');
+assert(upgrader.includes('this.room._upgraderPadContainer'), 'RoleUpgrader reads the cached container field');
+assert(upgrader.includes('this.room._upgraderPadExpects'), 'RoleUpgrader reads the cached pad expectation field');
+assert(upgrader.includes('cachedLinkUpgradeStandPenalty'), 'stand penalty geometry is cached per room and tick');
+assert(upgrader.includes('this.creep.upgradeController(this.room.controller)'), 'a parked upgrader still runs the upgrade intent');
+assert(upgrader.includes('this.withdraw();'), 'a parked upgrader still withdraws after upgrading');
+assert(upgrader.includes('this.creep.recycleCreep()'), 'recycle intents are still available');
+assert(upgrader.includes('RETIRE_INTERVAL'), 'the retire interval cache is unchanged');
+assert(upgrader.includes('retireCache[room.name] = state;'), 'retire state is still cached per room');
+assert(upgrader.includes('retireBuiltAt[room.name] = Game.time;'), 'retire cache build time is still tracked');
 
 if (failed) {
     console.error(failed + ' failed');
