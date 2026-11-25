@@ -80,12 +80,6 @@ function ordersFor(resource, type, foreignOnly) {
     const foreign = type === ORDER_BUY ? bucket.foreignBuy : bucket.foreignSell;
     if (foreign) return foreign;
     const my = idx.myRooms;
-    const bucket = idx.byResource[resource];
-    if (!bucket) return [];
-    if (!foreignOnly) return type === ORDER_BUY ? bucket.buy : bucket.sell;
-    const foreign = type === ORDER_BUY ? bucket.foreignBuy : bucket.foreignSell;
-    if (foreign) return foreign;
-    const my = idx.myRooms;
     const list = type === ORDER_BUY ? bucket.buy : bucket.sell;
     const out = [];
     for (let i = 0; i < list.length; i++) {

@@ -372,7 +372,13 @@ assert(math.energyBuyDecision({price: 85.2, id: 'old'}, 0) === 'skip',
     global.ticksSinceLastGlobalReset = () => Game.time - Memory.lastGlobalReset;
     global.latestMarketHistory = () => ({median: '1000.00000', avg: '1000.00000', last: '1000.00000'});
 
-    const termState = {globalOrdersCache: {}, lastRun: {}, ledger: null, priceUpdateTracker: {}};
+    const termState = {
+        globalOrdersCache: {},
+        myOrdersCache: {tick: -1, orders: {}},
+        lastRun: {},
+        ledger: null,
+        priceUpdateTracker: {},
+    };
     class TC {
         constructor(room) {
             this.room = room;
@@ -442,7 +448,10 @@ assert(math.energyBuyDecision({price: 85.2, id: 'old'}, 0) === 'skip',
 
     function resetMarketState(time, lastReset) {
         termState.globalOrdersCache = {};
+        termState.myOrdersCache = {tick: -1, orders: {}};
         termState.lastRun = {};
+        termState.ledger = null;
+        termState.priceUpdateTracker = {};
         fetches = 0;
         deskCalls.housekeeping = deskCalls.active = deskCalls.passive = 0;
         Game.time = time;
