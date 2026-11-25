@@ -165,6 +165,21 @@ function queueCreepIfNeeded(spawnInfo) {
     }
 }
 
+// A room queue entry is a lease. Producers re-assert every 5-12 ticks, so an
+// entry with no re-assert for this long is a ghost whose producer stopped
+// asking. 200 is well under the 300-tick inv.sp alarm.
+const QUEUE_LEASE_TICKS = 200;
+
+function expireStaleRoomQueue(roomName) {
+    const cache = CREEP_QUEUES[roomName];
+    if (!cache) return;
+    for (const key in cache) {
+        const e = cache[key];
+        if (!e) continue;
+        if (Game.time - (e.seen || e.cached || 0) > QUEUE_LEASE_TICKS) delete cache[key];
+    }
+}
+
 function queueCreep(room = undefined, priority, options = {}, global = undefined, closestRoom = undefined) {
     if (global && !CREEP_QUEUES['global']) CREEP_QUEUES['global'] = {};
     if (room && !CREEP_QUEUES[room.name]) CREEP_QUEUES[room.name] = {};
@@ -178,6 +193,8 @@ function queueCreep(room = undefined, priority, options = {}, global = undefined
     if (siblingKey !== cacheKey && cache[siblingKey]) delete cache[siblingKey];
 
     if (cache[cacheKey] && cache[cacheKey].priority <= priority) {
+        // Re-assert refreshes the lease. Without this the entry expires.
+        cache[cacheKey].seen = Game.time;
         if (options.numberNeeded) cache[cacheKey].numberNeeded = options.numberNeeded;
         return;
     }
@@ -188,6 +205,7 @@ function queueCreep(room = undefined, priority, options = {}, global = undefined
 
     cache[cacheKey] = {
         cached: Game.time,
+        seen: Game.time,
         priority,
         role: options.role,
         assignedSource: options.assignedSource,
@@ -567,6 +585,8 @@ function refreshQueueRemaining(items) {
 }
 
 function getQueue(room) {
+    // Drop ghost room entries before the operation/room merge and signature.
+    expireStaleRoomQueue(room.name);
     const cached = queueCache[room.name];
     if (cached && cached.tick === Game.time) return cached.queue;
 
