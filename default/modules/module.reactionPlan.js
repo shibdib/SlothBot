@@ -762,6 +762,7 @@ function selectBoostLab(labs, incoming, now) {
     let partial = null;
     let any = null;
     let bump = null;
+    let preempt = null;
     const combat = !!incoming.combat;
     for (let i = 0; i < labs.length; i++) {
         const lab = labs[i];
@@ -770,7 +771,12 @@ function selectBoostLab(labs, incoming, now) {
         // Civilian claims leave the cook alone. Combat only borrows a hub
         // or reagent lab that already contains this boost (or is claimed for it).
         if (locked && !combat) continue;
-        if (locked && lab.neededBoost !== incoming.boost && lab.mineral !== incoming.boost) continue;
+        if (locked && lab.neededBoost !== incoming.boost && lab.mineral !== incoming.boost) {
+            // An empty hub or reagent lab can be taken for a combat boost.
+            // A satellite that already holds a different compound cannot.
+            if (combat && !lab.mineral && !preempt) preempt = lab;
+            continue;
+        }
         if (lab.neededBoost && lab.neededBoost !== incoming.boost) {
             if (!locked && combat && !bump && canBumpCivilian(lab, now)) bump = lab;
             continue;
@@ -798,13 +804,58 @@ function selectBoostLab(labs, incoming, now) {
         } else if (!lab.mineral) {
             if (!empty) empty = lab;
         } else if (!any) {
-            any = lab;
+            const blocked = incoming.blockMinerals && lab.mineral && incoming.blockMinerals[lab.mineral];
+            if (!blocked) any = lab;
         }
     }
-    // A hub that already holds the dose beats an empty satellite. Empty
-    // still beats a dirty swap, and a short pile beats neither.
-    const picked = match || mineral || held || empty || partial || any || bump;
+    // Match, then a lab that already holds the compound, then an empty
+    // satellite, then an empty hub. A dirty satellite is last.
+    const picked = match || mineral || held || empty || partial || bump || preempt || any;
     return picked ? picked.id : null;
+}
+
+// One pass for every compound in the wave. A lab that already holds a
+// requested mineral keeps it. A new compound takes an empty satellite,
+// then an empty hub, and never a lab whose mineral another request needs.
+function assignWaveLabs(labs, needs) {
+    const list = labs || [];
+    const reqs = needs || [];
+    const used = Object.create(null);
+    const out = Object.create(null);
+    const want = Object.create(null);
+    for (let i = 0; i < reqs.length; i++) {
+        if (reqs[i] && reqs[i].boost) want[reqs[i].boost] = 1;
+    }
+    const take = (need, pred) => {
+        if (!need || !need.boost || out[need.boost]) return;
+        for (let i = 0; i < list.length; i++) {
+            const lab = list[i];
+            if (!lab || used[lab.id] || lab.exclude || lab.unboost) continue;
+            if (!pred(lab)) continue;
+            used[lab.id] = 1;
+            out[need.boost] = lab.id;
+            return;
+        }
+    };
+    for (let i = 0; i < reqs.length; i++) {
+        take(reqs[i], (lab) => lab.mineral === reqs[i].boost && (lab.qty || 0) > 0);
+    }
+    for (let i = 0; i < reqs.length; i++) {
+        take(reqs[i], (lab) => lab.neededBoost === reqs[i].boost);
+    }
+    for (let i = 0; i < reqs.length; i++) {
+        take(reqs[i], (lab) => !lab.mineral && !lab.hub && !lab.itemNeeded && !lab.neededBoost);
+    }
+    for (let i = 0; i < reqs.length; i++) {
+        const need = reqs[i];
+        if (!need || !need.combat) continue;
+        take(need, (lab) => !!(lab.hub || lab.itemNeeded) && !lab.mineral);
+    }
+    for (let i = 0; i < reqs.length; i++) {
+        const need = reqs[i];
+        take(need, (lab) => !!(lab.mineral && !want[lab.mineral] && !lab.neededBoost));
+    }
+    return out;
 }
 
 /**
@@ -1056,6 +1107,7 @@ module.exports = {
     planHubSetup,
     applyBoostClaim,
     selectBoostLab,
+    assignWaveLabs,
     BOOST_FILL_WAIT,
     boostFillStalled,
     chooseReagentPair,

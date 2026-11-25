@@ -47,6 +47,10 @@ const {
 } = require('planUtils');
 
 const PERIMETER_ORPHAN_EXIT_CLEARANCE = 5;
+// Heavy seal work (min-cut, leak plugging, audit) defers to a later tick when the
+// tick is already expensive. Same spirit as planAnchors / planOrchestrator guards.
+const RAMPART_CPU_HOT_FRACTION = 0.6;
+const RAMPART_CPU_HOT_BUCKET = 3000;
 const PERIMETER_BUILD_INSET = 3;
 const PERIMETER_EDGE = 2;
 const PERIMETER_PAD = 1;
@@ -109,6 +113,20 @@ const PERIMETER_PLAN_REV = 14;
 
 function chebyDistance(ax, ay, bx, by) {
     return Math.max(Math.abs(ax - bx), Math.abs(ay - by));
+}
+
+/**
+ * True when this tick has already spent a large share of its CPU limit, or the
+ * bucket is low. Heavy rampart recalculation must defer to a later tick instead
+ * of running into the script timeout.
+ * @returns {boolean}
+ */
+function rampartCpuHigh() {
+    if (typeof Game === 'undefined' || !Game.cpu || !Game.cpu.getUsed) return false;
+    const limit = Game.cpu.limit || 20;
+    const used = Game.cpu.getUsed();
+    const bucket = Game.cpu.bucket != null ? Game.cpu.bucket : 10000;
+    return used > limit * RAMPART_CPU_HOT_FRACTION || bucket < RAMPART_CPU_HOT_BUCKET;
 }
 
 function xyKey(x, y) {
@@ -1058,6 +1076,12 @@ function plugHubLeaks(terrain, hub, spots, room) {
     for (let i = 0; i < out.length; i++) spotSet.add(xyKey(out[i].x, out[i].y));
     const hubKey = hub ? xyKey(hub.x, hub.y) : '';
     for (let n = 0; n < 24; n++) {
+        // Stop plugging when hot. The caller sees an incomplete leak check and
+        // defers the whole computation instead of caching a half-sealed ring.
+        if (n > 0 && rampartCpuHigh()) {
+            if (room) room._sealDeferred = Game.time;
+            break;
+        }
         const path = findHubLeakPath(terrain, hub, spotSet);
         if (!path) return out;
         // path is exit → hub. First buildable tile closes the hole even if it
@@ -1125,6 +1149,12 @@ function computeFloodfillPerimeter(room, layout) {
     if (!hub) return empty;
     if (!room._sealForce && (plannerShouldStop() || !canAffordMinCut())) {
         empty.aborted = true;
+        return empty;
+    }
+    // Hot tick: do not start min-cut + leak plugging. Retry on a later tick.
+    if (!room._sealForce && rampartCpuHigh()) {
+        empty.aborted = true;
+        empty.deferred = 'cpu';
         return empty;
     }
 
@@ -1863,6 +1893,10 @@ function getPerimeterSpots(roomName) {
 }
 
 function auditRampartRecalc(room, layout) {
+    // Audit recomputes the whole seal. Skip it on hot ticks; it is diagnostics only.
+    if (rampartCpuHigh()) {
+        return {roomName: room.name, deferred: 'cpu', planRev: PERIMETER_PLAN_REV};
+    }
     const tmpl = layout || (room.memory.dynamicLayout ? coreTemplate : bunkerTemplate);
     const cached = ROOM_RAMPART_SPOTS && ROOM_RAMPART_SPOTS[room.name]
         ? JSON.parse(ROOM_RAMPART_SPOTS[room.name])
@@ -2470,6 +2504,7 @@ function debugBarriers(room, options = {}) {
 module.exports = {
     PERIMETER_PLAN_REV,
     QUAD_TRAP_TRIPWIRE_HITS,
+    rampartCpuHigh,
     hasPerimeterSpots,
     getPerimeterSpots,
     getWalkwaySpots,

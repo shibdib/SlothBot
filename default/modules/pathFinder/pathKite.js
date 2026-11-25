@@ -16,7 +16,7 @@ const {getMoveWeight, gatherThreats} = require('pathUtils');
 const {getMatrix} = require('pathMatrix');
 
 Creep.prototype.shibKite = function (fleeRange = FLEE_RANGE) {
-    if (this.memory.squadMembers) return this.shibSquadKite(fleeRange);
+    if (this.memory && (this.memory.squadMembers || this.memory.grouped)) return false;
 
     if (!this.hasActiveBodyparts(MOVE) || (this.room.controller?.safeMode) || this.pos.checkForRampart()) return false;
 

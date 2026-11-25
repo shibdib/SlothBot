@@ -36,7 +36,11 @@ PowerCreep.prototype.shibMove = function (destination, options = {}) {
 };
 
 Creep.prototype.shibMove = function (destination, options = {}) {
-    if (!options.forceSolo && (options.squad || this.memory.grouped)) return this.shibSquadMovement(destination, options);
+    // Grouped squads move only through squadEngine. A second path here
+    // used to overwrite that step.
+    if (!options.forceSolo && (options.squad || (this.memory && this.memory.grouped && this.memory.role === 'longbowSquad'))) {
+        return false;
+    }
     clearShibSquadMove(this);
     if (this.memory.grouped) options.squad = true;
     destination = normalizePos(destination);

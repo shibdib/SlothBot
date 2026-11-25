@@ -136,7 +136,7 @@ class World {
         }
 
         // Handle room building
-        this.constructionController();
+        if (!global.ticksSinceLastGlobalReset || global.ticksSinceLastGlobalReset() > 5) this.constructionController();
         cpuWatch.mark('planner');
 
         // Global Queue (Every 10 Ticks)

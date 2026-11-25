@@ -240,7 +240,7 @@ function paintBreach(room) {
 
 // --- retreat stays on the raw forecast ---
 const roleSrc = fs.readFileSync(path.join(ROOT, 'default/roles/role.longbowSquad.js'), 'utf8');
-const retreatStart = roleSrc.indexOf('incomingExceedsSurvival(creep, members)');
+const retreatStart = roleSrc.indexOf('incomingExceedsSurvival(creep, members, margin)');
 const retreatEnd = roleSrc.indexOf('engagementForecast(creep, fullSquad)');
 const retreatBody = roleSrc.slice(retreatStart, retreatEnd);
 assert(retreatStart > 0 && retreatBody.includes('forecastTowerRaw'), 'retreat still reads the raw tower dump');

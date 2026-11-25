@@ -36,6 +36,7 @@ module.exports.cleanup = function () {
     if (Game.time % 5 === 3 && since > 25) {
         pruneDeadEmpireKeys();
         pruneRoomMemoryFat();
+        const deadBoostNames = [];
         for (let name in Memory.creeps) {
             if (!Game.creeps[name]) {
                 const deadMem = Memory.creeps[name];
@@ -82,6 +83,7 @@ module.exports.cleanup = function () {
                 }
                 delete Memory.creeps[name];
                 if (global.CREEP_HEAP) delete global.CREEP_HEAP[name];
+                deadBoostNames.push(name);
             } else {
                 const mem = Memory.creeps[name];
                 if (mem) {
@@ -89,6 +91,12 @@ module.exports.cleanup = function () {
                     if (mem.idleSet !== undefined) delete mem.idleSet;
                     if (mem._shibMove !== undefined) delete mem._shibMove;
                 }
+            }
+        }
+        if (deadBoostNames.length) {
+            try {
+                require('module.boostClaim').forgetCreeps(deadBoostNames);
+            } catch (e) { /* claim expiry is best-effort */
             }
         }
         try {

@@ -1516,6 +1516,149 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   A claim that is still short after 100 ticks, while stock exists, is
   logged and moved onto a lab that already holds the boost.
   `test/labs-phase3-harness.js`.
+<<<<<<< HEAD
+- **2026-11-13** — One owner for boost claims. `module.boostClaim` writes
+  the lab record, decides the haul, and ends the claim. An energy-only
+  satellite (mineral capacity null) is still filled from storage. A wrong
+  mineral is emptied first. After 100 ticks the watchdog forces that haul
+  or moves onto a lab that already holds the dose. Optional move and
+  ranged boosts are dropped about 150 ticks after heal and tough are on,
+  sooner when TTL is short. A required boost is never dropped that way.
+  A dead or departed creep releases the lab. A live boost fill replaces
+  a hub drain, including `forceFill`, and a haul that does not move for
+  20 ticks is dropped. After the optional give-up the plan is final:
+  MOVE and ranged are not requested again, and the creep leaves the
+  boost procedure. A waitFor wave boosts one lab in turn: the body that
+  just boosted drops its claim and steps off the pad, and the next body
+  waits at range 2 only while that pad is still in use. A required boost
+  that is already in the room extends the 300-tick stall once instead of
+  recycling the wave. `BOOST_AUDIT.md`, `test/boost-pipeline-harness.js`.
+- **2026-11-14** — A wave's boost plan is every member's parts. Heal and
+  tough that cannot be shipped are not queued. Work, ranged, attack, and
+  move that nobody has are optional on that creep and cooked. A mineral
+  in another room is claimed and shipped. `longbowSquad` WORK is the
+  dismantle boost. Each spawn claims for that creep, including one that
+  pops late, and an unboosted claim walks to the lab before muster.
+  The hold's missing mineral is cooked ahead of a heal precursor the
+  room is no longer short of. A forming wave is not deleted by a soft
+  cancel; a stall, body, or loss timeout logs `Aborting forming wave`.
+- **2026-11-14** — Mixed siege waves are not one frozen body. Each spawn
+  picks healer or weapon from `floor(waitFor / 2)` weapon slots, and a
+  second spawn in the same tick counts the body just spawned once.
+  A lab reserved by name is that creep's claim even before its id is
+  on `requestors`. An open requested boost walks to the lab before
+  muster, including when `boostAttempt` is set. A recycling unsealed
+  waitFor creep still blocks unassign. A forming recycle logs
+  `Recycling forming wave`.
+- **2026-11-14** — A wave's labs are assigned together. A compound that is
+  already in a lab stays there. A missing one takes an empty satellite,
+  then an empty hub, and not a satellite holding another boost from the
+  same wave. A live claim refuses a refill of the wrong mineral. If a
+  claim still needs a haul and no labTech exists, the tech spawns at
+  hauler priority, ahead of the wave. Squad members boost as soon as
+  they are alive. One move per tick, to the ready lab or else the next
+  claim. Waiting on an unready lab logs every 25 ticks.
+- **2026-11-14** — A squad commits when every member's hasBoosted covers
+  its plan. Satisfied pins are cleared, and a mate is judged from
+  memory rather than a leftover neededBoosts record. The 300-tick stall
+  does not recycle a finished wave. A stall recycle names the member
+  and the missing compound, and leaves the other bodies' waitFor alone.
+- **2026-11-14** — A boost-complete wave walks onto formation slots
+  before commit. Duos stand weapon-beside-healer. Quads use the transit
+  2×2. A creep on the wrong slot is swapped. The boost stall does not
+  recycle a wave that is only walking into formation. Leaving the wave
+  clears waitFor on every body that goes, so survivors are not split
+  between waitFor 0 and waitFor 4.
+- **2026-11-14** — Home form-up uses the travel shape. A duo is ready
+  when every weapon is adjacent to a healer. A quad is ready on any
+  inland 2×2. Slots are only a place to walk. The slot map is not
+  cached from a partial wave. No progress for 15 ticks re-picks the
+  anchor off planned structures and roads. After 150 ticks a
+  shape-ready wave commits; otherwise form-up aborts with positions.
+- **2026-11-14** — A committed pair crosses an exit one body at a time,
+  then walks at least two tiles inland before re-forming. A friendly on
+  the door is shoved inland. Press and harass longbows do not camp an
+  exit of the room they are already working, and they yield when a
+  squad is on that door. No member of an uncommitted wave leaves home.
+  A lab claim is the wave's dose, capped at the lab, and refilled for
+  the next body that still needs that compound. Unassign stays blocked
+  while a requested boost is still open.
+- **2026-11-14** — A duo that has re-formed inside the destination
+  attacks. The south door is already in range of a 25,25 walk, so that
+  walk never stepped toward the spawn. A retreat leaves one body at a
+  time and does not hop back in. A finished booster steps off a lab a
+  squadmate still needs. A boost that does not land in 300 ticks
+  launches the bodies that are done, or recycles. Heal, work, and tough
+  parts are incomplete until that compound is on the body. A defender
+  room whose ranged chain is not in the room queues the dismantle or
+  melee chain instead of sending only a scout. A fresh boost hold is
+  not unassigned when a body fails to generate.
+- **2026-11-14** — A formed quad commits on any touching cluster within
+  chebyshev 2, not only a perfect square. The 150-tick form abort is
+  gone. One 300-tick clock walks them into shape, then recycles. A
+  forming body on the exit steps inland. Towers and spawns outrank
+  other structures, and a blocked step chips the lowest-hits rampart
+  toward that goal. Three towers queue a quad. A retreated duo heals
+  in the room outside the door and crosses back in once HP recovers.
+  The spawn room is not unassigned while a wave is already inside.
+  The wave's stock check includes `room.store` when storage and the
+  terminal do not show the mineral.
+- **2026-11-14** — A quad files through a narrow exit instead of holding a
+  2×2 on the door. The bodies already across step two tiles inland and
+  wait. The rest follow one or two at a time. Re-form starts only once
+  all four are inland. A packed step never leaves toward a room that is
+  farther from the target. A committed squad keeps its operation, and
+  records launch when it commits so a stall cannot delete the target
+  under it. An orphan drops the destination and recycles at home. A
+  sealed squad blocks an extra unboosted spawn. `Memory._siegeQueueWhy`
+  records why a siege wave did or did not queue.
+- **2026-11-14** — Once a quad is off the exit tile, a touching cluster
+  or 25 ticks ends the file and travel resumes. A follower uses the
+  leader's squad size, and the last body walks to a free exit tile.
+  A same-room path failure no longer suicides a squad creep or deletes
+  the operation. A step onto a side edge, or into a room that is not
+  closer to the target, is dropped. `Memory._spawnWhy` records why a
+  queued siege body did not spawn.   Boost stock reads `room.store` when
+  storage and the terminal do not show the mineral.
+- **2026-11-14** — `Memory.dojoDebug === true` records bounded
+  rings on `Memory._dbg` (`squad`, `move`, `spawn`, `boost`,
+  `combat`, `errors`) through `dbg(channel, obj)`. The flag is off
+  unless set, and a call then writes nothing.
+- **2026-11-14** — A `shibMove` and the `creep.move` inside it are
+  one engine intent. `multi-move` fires only when two of those
+  happen in the same tick. The high-level call stays in the detail.
+- **2026-11-14** — A siege direction step does not enter a wall.
+  A narrow exit files the quad. Bodies already across stop waiting
+  on a straggler after 40 ticks. Retreat stays latched until the
+  squad has been outside the target for 30 ticks. A remnant below
+  quad size outside the target walks home. With `Memory.dojoDebug`,
+  `Memory._dbg.assert` records stuck moves, wall steps, squad gaps,
+  idle squads, retreat flip-flops, double intents, incomplete paths,
+  boosted recycles, and transit stalls. `moved` compares the previous
+  tick's room and tile.
+- **2026-11-14** — Home departure follows the path to the shared
+  exit. A raw step north is not issued onto a structure, a wall, or a
+  stationary creep. In the home file, every body targets that exit.
+  `Memory._dbg.move` records whether the position changed and what
+  was on a direction tile, and a stationary siege creep is logged
+  every 10th tick.
+- **2026-11-14** — Home movement is the 245c path again. After that
+  path runs, a committed quad with every body still in the home room
+  steps toward the shared exit, and that step is the last move of the
+  tick. For the first 100 ticks after commit, each member's moves are
+  appended to `Memory._quadMoveTrace` (400 entries): path, target,
+  return code, and fatigue.
+- **2026-11-14** — A quad shares one `Game.map.findRoute` exit, stored
+  on the leader, so followers cannot pick a different door. After a
+  crossing the bodies step off that column and at least 3 inland before
+  they re-form. If the square is still open after 15 ticks they travel
+  in file. A body inside the target does not step back out unless it is
+  retreating, and a body more than one room behind walks that route
+  alone. A gather that has everyone in the room departs after its
+  timeout instead of waiting on range 3.
+  A siege with a boost hold sorts ahead of shuttles, wallers, and
+  remotes, and other spawns do not spend the energy it needs.
+=======
 - **2026-11-13** — Funnel drain and idle remotes. `Memory._funnelRoom` clears when the controller is RCL 8 or the room is no longer a valid sink. Spawn energy level does not keep the job. That room's factory stops unpacking batteries for the funnel. While empire free liquid is negative, funnel upgrade spend stays at 1 WORK and funnel battery unpack stays off. Empire batteries stay at least the energy reserve divided by unpack yield, and never under 5000. A finished RCL 8 sink keeps that unpack hold until free liquid recovers; the room refills from its own harvest. A remote with 0 income, a lost reservation, or 500 ticks hostile or denied stops spawning haulers and builders. An active claim keeps one. Reservers stay when a reservation would restore income. Defenders stay while the room is hostile.   `test/funnel-drain-harness.js`, `test/remote-economics-harness.js`.
 - **2026-11-14** — Spawn stall. A 3C hauler no longer ends spawn recovery.
   Named recovery with the bank under a quarter of capacity is spawn
@@ -1527,6 +1670,7 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   is latched, or the bank is short. Recovery rescue prefers the lowest
   liquid room and skips rooms at or above 20k while a poorer room is
   asking. `test/spawn-starve-harness.js`.
+>>>>>>> d41fc77b
 
 ---
 

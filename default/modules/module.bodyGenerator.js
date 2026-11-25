@@ -315,8 +315,18 @@ class ModuleBodyGenerator {
             generatedBody = [...toughArray, ..._.shuffle(bodyArray), ...moveArray, ...healArray];
         }
 
-        if (generatedBody.length > 50) {
-            generatedBody = generatedBody.slice(0, 50);
+        // Damage walks the array from the front. HEAL is the tail, so a
+        // 50-part cut must not slice it off. Drop MOVE and weapons first.
+        while (generatedBody.length > 50) {
+            let cut = -1;
+            for (let p = generatedBody.length - 1; p >= 0; p--) {
+                if (generatedBody[p] !== HEAL && generatedBody[p] !== TOUGH) {
+                    cut = p;
+                    break;
+                }
+            }
+            if (cut < 0) break;
+            generatedBody.splice(cut, 1);
         }
 
         if (!generatedBody.length || this.bodyCost(generatedBody) > this.energyAmount) return false;

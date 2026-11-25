@@ -1,0 +1,808 @@
+/*
+ * One owner for a boost claim, the haul that fills it, and the way it ends.
+ *
+ * Lab memory is the record: neededBoost, amount, paused, requestors,
+ * preReservedFor, combat, boostUntil, requested. Spawn, the creep, lab
+ * tech, and the lab manager all used to write those fields themselves.
+ * A null mineral capacity (energy-only lab, storeCapacity cleared) made
+ * every one of those writers treat the open slot as full.
+ */
+
+'use strict';
+
+const plan = require('module.reactionPlan');
+
+const OPTIONAL_WAIT = 150;
+const LEAVE_TTL = 50;
+
+function mineralCap() {
+    return (typeof LAB_MINERAL_CAPACITY === 'number' && LAB_MINERAL_CAPACITY) || 3000;
+}
+
+function energyName() {
+    return typeof RESOURCE_ENERGY !== 'undefined' ? RESOURCE_ENERGY : 'energy';
+}
+
+function nowTick(now) {
+    if (now != null) return now;
+    return (typeof Game !== 'undefined' && Game.time) || 0;
+}
+
+// Free space for one mineral. A lab that holds a different mineral is 0
+// (empty it first). A reported null or 0 on an otherwise open slot is the
+// energy-only shape, not a full lab: the mineral channel is still empty.
+function mineralSlot(lab, resource) {
+    const none = {free: 0, reported: 0, assumed: false};
+    if (!lab || !resource || resource === energyName()) return none;
+    const have = (lab.store && lab.store[resource]) || 0;
+    let reported = 0;
+    let reportedNull = false;
+    if (lab.store && lab.store.getFreeCapacity) {
+        const value = lab.store.getFreeCapacity(resource);
+        if (value == null || value !== value) reportedNull = true;
+        else reported = value;
+    } else reportedNull = true;
+    if (lab.mineralType && lab.mineralType !== resource) {
+        return {free: 0, reported: reported, assumed: false};
+    }
+    if (reported > 0) return {free: reported, reported: reported, assumed: false};
+    // Genuinely full of this mineral.
+    if (!reportedNull && reported === 0 && have > 0) return {free: 0, reported: 0, assumed: false};
+    return {free: Math.max(0, mineralCap() - have), reported: reported, assumed: true};
+}
+
+function mineralFree(lab, resource) {
+    return mineralSlot(lab, resource).free;
+}
+
+function energyNeed(lab, mem) {
+    const energy = energyName();
+    const cap = (lab && lab.store && lab.store.getCapacity && lab.store.getCapacity(energy)) || 2000;
+    const mineralAmount = (mem && mem.amount) || 0;
+    const per = (typeof LAB_BOOST_MINERAL === 'number' && LAB_BOOST_MINERAL) || 30;
+    const each = (typeof LAB_BOOST_ENERGY === 'number' && LAB_BOOST_ENERGY) || 20;
+    const parts = Math.ceil(mineralAmount / per) || 1;
+    return Math.min(cap, Math.max(parts * each, 400));
+}
+
+function labRecord(lab) {
+    if (!lab) return null;
+    const bag = lab.room && lab.room.memory && lab.room.memory._structureMemory;
+    const fromRoom = bag && bag[lab.id];
+    if (fromRoom && (fromRoom.neededBoost || !lab.memory)) return fromRoom;
+    return lab.memory || fromRoom || null;
+}
+
+function creepById(id) {
+    if (!id || typeof Game === 'undefined' || !Game.getObjectById) return null;
+    return Game.getObjectById(id) || null;
+}
+
+function creepByName(name) {
+    if (!name || typeof Game === 'undefined') return null;
+    if (Game.creeps && Game.creeps[name]) return Game.creeps[name];
+    if (typeof Memory !== 'undefined' && Memory.creeps && Memory.creeps[name]) {
+        return {egg: true, memory: Memory.creeps[name]};
+    }
+    return null;
+}
+
+// here: boosting in this room. egg: spawned name, body not in Game yet.
+// departed: finished or left with no boost procedure still open.
+// missing: id/name does not resolve (dead, or a stub that has no Game).
+function classify(creep, roomName) {
+    if (!creep) return 'missing';
+    if (creep.egg) return 'egg';
+    const mem = creep.memory;
+    if (mem && mem.boostAttempt) return 'departed';
+    if (creep.room && roomName && creep.room.name !== roomName && !(mem && mem.boosts)) return 'departed';
+    return 'here';
+}
+
+function clearClaim(mem) {
+    if (!mem) return;
+    mem.neededBoost = undefined;
+    mem.amount = undefined;
+    mem.paused = undefined;
+    mem.requested = undefined;
+    delete mem.combat;
+    delete mem.boostUntil;
+    delete mem.requestors;
+    delete mem.preReservedFor;
+    delete mem.forceFill;
+    delete mem.boostEscalated;
+    delete mem.boostReject;
+    delete mem.boostForceLog;
+}
+
+function writeClaim(mem, next, cap) {
+    if (!mem || !next) return;
+    mem.paused = true;
+    mem.neededBoost = next.neededBoost;
+    const limit = cap > 0 ? cap : mineralCap();
+    mem.amount = Math.min(limit, next.amount || 0);
+    mem.requested = next.requested;
+    mem.boostUntil = next.boostUntil;
+    if (next.combat) mem.combat = 1;
+    else delete mem.combat;
+    if (next.preReservedFor && next.preReservedFor.length) mem.preReservedFor = next.preReservedFor;
+    else delete mem.preReservedFor;
+    if (next.requestors && next.requestors.length) mem.requestors = next.requestors;
+    else delete mem.requestors;
+    // A reagent lab that is borrowed for a boost must not be emptied as the
+    // wrong cook input. paused stays until the claim is cleared.
+    if (mem.itemNeeded) {
+        mem.itemNeeded = undefined;
+        delete mem.spinCap;
+    }
+    delete mem.boostReject;
+    delete mem.forceFill;
+    delete mem.boostEscalated;
+    delete mem.boostForceLog;
+}
+
+function release(mem, creepId, creepName, amount, abandon) {
+    if (!mem) return false;
+    mem.amount = Math.max(0, (mem.amount || 0) - (amount || 0));
+    if (mem.requestors) {
+        const keep = [];
+        for (let i = 0; i < mem.requestors.length; i++) {
+            if (mem.requestors[i] && mem.requestors[i] !== creepId) keep.push(mem.requestors[i]);
+        }
+        mem.requestors = keep.length ? keep : undefined;
+    }
+    if (mem.preReservedFor) {
+        const keep = [];
+        for (let i = 0; i < mem.preReservedFor.length; i++) {
+            const name = mem.preReservedFor[i];
+            if (name && name !== creepName) keep.push(name);
+        }
+        mem.preReservedFor = keep.length ? keep : undefined;
+    }
+    if (mem.requestors || mem.preReservedFor) return false;
+    // A wave may still need the pooled mineral after this body is done.
+    if (!abandon && (mem.amount || 0) > 0 && mem.neededBoost) {
+        mem.paused = true;
+        return false;
+    }
+    clearClaim(mem);
+    return true;
+}
+
+function refreshUntil(mem, now) {
+    mem.requested = now;
+    const wave = !!(mem.preReservedFor && (mem.preReservedFor.length > 1 || mem.combat));
+    const until = plan.boostUntilFor(now, !!mem.combat, wave);
+    if (!(mem.boostUntil > until)) mem.boostUntil = until;
+}
+
+// Drop owners that have left. Missing ids stay unless dropMissing (the
+// lab manager's clean pass, and a death sweep). A future boostUntil keeps
+// a claim that simply has no creep yet.
+function sweep(mem, roomName, opts) {
+    if (!mem || !mem.neededBoost) return 'empty';
+    const dropMissing = !!(opts && opts.dropMissing);
+    const now = nowTick(opts && opts.now);
+    let here = false;
+    let egg = false;
+    let departed = false;
+
+    if (mem.requestors) {
+        const keep = [];
+        for (let i = 0; i < mem.requestors.length; i++) {
+            const id = mem.requestors[i];
+            if (!id) continue;
+            const kind = classify(creepById(id), roomName);
+            if (kind === 'here') {
+                here = true;
+                keep.push(id);
+            } else if (kind === 'departed') departed = true;
+            else if (!dropMissing) keep.push(id);
+        }
+        mem.requestors = keep.length ? keep : undefined;
+    }
+    if (mem.preReservedFor) {
+        const keep = [];
+        for (let i = 0; i < mem.preReservedFor.length; i++) {
+            const name = mem.preReservedFor[i];
+            if (!name) continue;
+            const kind = classify(creepByName(name), roomName);
+            if (kind === 'here' || kind === 'egg') {
+                if (kind === 'egg') egg = true;
+                else here = true;
+                keep.push(name);
+            } else if (kind === 'departed') departed = true;
+            else if (!dropMissing) keep.push(name);
+        }
+        mem.preReservedFor = keep.length ? keep : undefined;
+    }
+
+    if (here || egg) {
+        if (opts && opts.refresh) refreshUntil(mem, now);
+        return 'keep';
+    }
+    if (departed) {
+        clearClaim(mem);
+        return 'clear';
+    }
+    if (dropMissing && plan.claimExpired({
+        neededBoost: mem.neededBoost,
+        boostUntil: mem.boostUntil,
+        requested: mem.requested,
+        amount: mem.amount,
+    }, now)) {
+        clearClaim(mem);
+        return 'clear';
+    }
+    return 'keep';
+}
+
+function isLocked(mem, roomName) {
+    if (!mem || !mem.neededBoost) return false;
+    const ids = mem.requestors;
+    if (ids) {
+        for (let i = 0; i < ids.length; i++) {
+            if (classify(creepById(ids[i]), roomName) === 'here') return true;
+        }
+    }
+    const names = mem.preReservedFor;
+    if (names) {
+        for (let i = 0; i < names.length; i++) {
+            const kind = classify(creepByName(names[i]), roomName);
+            if (kind === 'here' || kind === 'egg') return true;
+        }
+    }
+    return false;
+}
+
+// Death cleanup. Only claims that named one of these creeps are touched,
+// then requestor ids that no longer resolve are dropped with them.
+function forgetCreeps(names) {
+    if (!names || !names.length) return 0;
+    if (typeof Game === 'undefined' || !Game.rooms) return 0;
+    const dead = Object.create(null);
+    for (let i = 0; i < names.length; i++) if (names[i]) dead[names[i]] = 1;
+    const rooms = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
+    let cleared = 0;
+    for (let r = 0; r < rooms.length; r++) {
+        const room = Game.rooms[rooms[r]];
+        const bag = room && room.memory && room.memory._structureMemory;
+        if (!bag) continue;
+        const labs = room.labs || [];
+        for (let i = 0; i < labs.length; i++) {
+            const lab = labs[i];
+            const mem = lab && bag[lab.id];
+            if (!mem || !mem.neededBoost || !mem.preReservedFor) continue;
+            let named = false;
+            const keep = [];
+            for (let n = 0; n < mem.preReservedFor.length; n++) {
+                const name = mem.preReservedFor[n];
+                if (dead[name]) named = true;
+                else if (name) keep.push(name);
+            }
+            if (!named) continue;
+            mem.preReservedFor = keep.length ? keep : undefined;
+            if (mem.requestors) {
+                const ids = [];
+                for (let q = 0; q < mem.requestors.length; q++) {
+                    const id = mem.requestors[q];
+                    if (id && creepById(id)) ids.push(id);
+                }
+                mem.requestors = ids.length ? ids : undefined;
+            }
+            if (!mem.requestors && !mem.preReservedFor) {
+                clearClaim(mem);
+                cleared++;
+            }
+        }
+    }
+    return cleared;
+}
+
+function rank(mem) {
+    if (!mem || !mem.neededBoost) return 99;
+    if (mem.forceFill) return -1;
+    const names = mem.preReservedFor;
+    if (names && typeof Game !== 'undefined' && Game.creeps) {
+        for (let i = 0; i < names.length; i++) {
+            if (names[i] && Game.creeps[names[i]]) return 0;
+        }
+    }
+    const ids = mem.requestors;
+    if (ids) {
+        for (let i = 0; i < ids.length; i++) {
+            if (creepById(ids[i])) return 1;
+        }
+    }
+    return 2;
+}
+
+function fillAmount(mem) {
+    if (mem && mem.amount > 0) return mem.amount;
+    return (typeof LAB_BOOST_MINERAL === 'number' && LAB_BOOST_MINERAL) || 30;
+}
+
+// One walk. Wrong mineral first, then the shortest live claim, then energy.
+// A lab the engine already refused (boostReject) is not hauled again while
+// its capacity is only assumed.
+function planHaul(labs, roomName) {
+    const list = labs || [];
+    let empty = null;
+    let emptyPri = 99;
+    let mineral = null;
+    let mineralPri = 99;
+    let mineralShort = 0;
+    let energy = null;
+    let energyPri = 99;
+    for (let i = 0; i < list.length; i++) {
+        const lab = list[i];
+        if (!lab) continue;
+        const mem = labRecord(lab);
+        if (!mem || !mem.neededBoost) continue;
+        sweep(mem, roomName, {dropMissing: false});
+        if (!mem.neededBoost) continue;
+        const pri = rank(mem);
+        if (lab.mineralType && lab.mineralType !== mem.neededBoost) {
+            const amount = (lab.store && lab.store[lab.mineralType]) || 0;
+            if (amount > 0 && pri < emptyPri) {
+                emptyPri = pri;
+                empty = {kind: 'empty', id: lab.id, resource: lab.mineralType, amount: amount};
+            }
+            continue;
+        }
+        const need = fillAmount(mem);
+        const have = (lab.store && lab.store[mem.neededBoost]) || 0;
+        if (have < need) {
+            const slot = mineralSlot(lab, mem.neededBoost);
+            const rejected = mem.boostReject && slot.assumed;
+            if (!rejected && slot.free > 0) {
+                const short = need - have;
+                if (pri < mineralPri || (pri === mineralPri && short > mineralShort)) {
+                    mineralPri = pri;
+                    mineralShort = short;
+                    mineral = {
+                        kind: 'mineral',
+                        id: lab.id,
+                        resource: mem.neededBoost,
+                        amount: Math.min(short, slot.free),
+                    };
+                }
+            }
+        }
+        const energyHave = (lab.store && lab.store[energyName()]) || 0;
+        const energyGoal = energyNeed(lab, mem);
+        if (energyHave < energyGoal && pri < energyPri) {
+            const energyFree = lab.store && lab.store.getFreeCapacity && lab.store.getFreeCapacity(energyName());
+            if (energyFree > 0) {
+                energyPri = pri;
+                energy = {
+                    kind: 'energy',
+                    id: lab.id,
+                    resource: energyName(),
+                    amount: Math.min(energyGoal - energyHave, energyFree),
+                };
+            }
+        }
+    }
+    return {empty: empty, mineral: mineral, energy: energy};
+}
+
+// Required boosts are already on the creep. Optional entries that are
+// still not in a ready lab are dropped once the wait (capped by TTL) ends.
+// Same lab, one creep at a time. A mate already on the tile who still
+// needs the dose goes first. Everyone else waits at range 2.
+function boostQueueWait(view) {
+    if (!view || view.range <= 1) return false;
+    const mates = view.mates || [];
+    for (let i = 0; i < mates.length; i++) {
+        const mate = mates[i];
+        if (mate && mate.needsLab && !mate.done && mate.adjacent) return true;
+    }
+    return false;
+}
+
+// Finished booster standing on a pad a squadmate still has to use.
+function shouldVacatePad(view) {
+    return !!(view && view.done && view.adjacent && view.mateNeeds);
+}
+
+// Required boost still in the room: extend the stall once. Recycle only
+// when the mineral is gone, or the one extension has also run out.
+function stallAction(view) {
+    if (!view || !view.stalled) return 'wait';
+    if (!view.mineralInRoom) return 'recycle';
+    if (!view.extended) return 'extend';
+    const bound = view.bound > 0 ? view.bound : 300;
+    if ((view.age || 0) < bound) return 'wait';
+    return 'recycle';
+}
+
+// After a give-up, optional entries are not requested again. MOVE is
+// optional unless the squad marked that part required.
+function nextPlanAction(view) {
+    const requested = (view && view.requested) || [];
+    let required = 0;
+    for (let i = 0; i < requested.length; i++) {
+        if (requested[i] && !requested[i].optional) required++;
+    }
+    if (view && view.released) return {action: required ? 'keep' : 'finish'};
+    if (!requested.length) return {action: 'reopen'};
+    return {action: 'keep'};
+}
+
+function optionalRelease(view) {
+    const out = {drop: [], optionalUntil: view && view.optionalUntil, log: false};
+    if (!view || !view.requiredDone) return out;
+    const now = nowTick(view.now);
+    const ttl = view.ttl > 0 ? view.ttl : 0;
+    if (!(out.optionalUntil > 0)) out.optionalUntil = now + Math.min(OPTIONAL_WAIT, Math.max(0, ttl - LEAVE_TTL));
+    if (now < out.optionalUntil) return out;
+    const entries = view.entries || [];
+    for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        if (!entry || !entry.optional || entry.covered || entry.ready) continue;
+        out.drop.push(entry.key);
+    }
+    out.log = out.drop.length > 0 && !view.logged;
+    return out;
+}
+
+// 100 ticks short, with stock somewhere: move to a lab that already holds
+// it, or force the haul. An optional claim past its give-up is dropped.
+// A required claim is never dropped here.
+function watchdog(view) {
+    const wait = {action: 'wait', log: false};
+    if (!view) return wait;
+    const now = nowTick(view.now);
+    if (view.optional && view.requiredDone && view.optionalUntil > 0 && now >= view.optionalUntil && !view.ready) {
+        return {action: 'drop', log: !view.logged};
+    }
+    const stalled = plan.boostFillStalled({
+        have: view.have,
+        need: view.need,
+        since: view.since,
+        stock: view.stock,
+        escalated: view.escalated,
+    }, now);
+    if (!stalled) return wait;
+    if (view.holder) return {action: 'repick', log: !view.logged};
+    return {action: 'force', log: !view.logged};
+}
+
+// T3 each body part asks for. Heal and tough size the creep, so a wave
+// is not queued when those two are neither here nor in another room.
+// Work, ranged, attack, and move are dropped from the required set and
+// cooked for the next wave when nothing can deliver them in time.
+const PART_T3 = {
+    tough: 'XGHO2',
+    heal: 'XLHO2',
+    attack: 'XUH2O',
+    ranged_attack: 'XKHO2',
+    work: 'XZH2O',
+    move: 'XZHO2',
+};
+const CORE_PART = {tough: 1, heal: 1};
+const CORE_RES = {XGHO2: 1, XLHO2: 1};
+const DOSE = 30;
+
+function remember(list, value, seen) {
+    if (!value || seen[value]) return;
+    seen[value] = 1;
+    list.push(value);
+}
+
+// members: [{name, parts: {tough: n, heal: n, work: n, ...}}]
+// stockOf(resource) -> {room, empire}. empire is every other room.
+// queue is false when a heal or tough dose cannot be shipped or is not
+// already in the room. Anything else missing becomes optional and is
+// listed on produce so a lab starts it. ship stays required.
+function planWaveSupply(members, stockOf) {
+    const out = [];
+    const produce = [];
+    const ship = [];
+    const demoted = [];
+    const seenProduce = {};
+    const seenShip = {};
+    let queue = true;
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const member = list[i] || {};
+        const parts = member.parts || {};
+        const boosts = [];
+        const keys = Object.keys(parts);
+        for (let p = 0; p < keys.length; p++) {
+            const part = keys[p];
+            const count = parts[part] || 0;
+            if (!(count > 0)) continue;
+            const resource = PART_T3[part];
+            if (!resource) continue;
+            const amount = count * DOSE;
+            const stock = stockOf ? (stockOf(resource) || {}) : {};
+            const room = stock.room || 0;
+            const empire = stock.empire || 0;
+            let supply = 'room';
+            let required = true;
+            if (room >= amount) supply = 'room';
+            else if (room + empire >= amount) {
+                supply = 'ship';
+                remember(ship, resource, seenShip);
+            } else if (CORE_PART[part]) {
+                supply = 'produce';
+                queue = false;
+                remember(produce, resource, seenProduce);
+            } else {
+                supply = 'optional';
+                required = false;
+                demoted.push({name: member.name || '', part: part, resource: resource});
+                remember(produce, resource, seenProduce);
+            }
+            boosts.push({
+                part: part,
+                resource: resource,
+                amount: amount,
+                required: required,
+                supply: supply,
+            });
+        }
+        out.push({name: member.name || '', boosts: boosts});
+    }
+    return {queue: queue, members: out, produce: produce, ship: ship, demoted: demoted};
+}
+
+// need is the hold bag. A non-core mineral nobody has is removed and
+// returned on produce. One the empire has stays, and queue stays false
+// until this room holds it. Core minerals are never removed.
+function relaxHold(need, stockOf) {
+    const next = {};
+    const produce = [];
+    const src = need || {};
+    let dropped = false;
+    for (const res in src) {
+        if (!(src[res] > 0)) continue;
+        const stock = stockOf ? (stockOf(res) || {}) : {};
+        const room = stock.room || 0;
+        const empire = stock.empire || 0;
+        if (!CORE_RES[res] && room + empire < src[res]) {
+            produce.push(res);
+            dropped = true;
+            continue;
+        }
+        next[res] = src[res];
+    }
+    if (!dropped) return {need: next, produce: produce, queue: false};
+    let covered = true;
+    for (const res in next) {
+        const stock = stockOf ? (stockOf(res) || {}) : {};
+        if ((stock.room || 0) < next[res]) covered = false;
+    }
+    return {need: next, produce: produce, queue: covered};
+}
+
+// A name that spawned after the first claim still owns that claim.
+function claimOwners(existing, name) {
+    const out = [];
+    const seen = {};
+    const src = existing || [];
+    for (let i = 0; i < src.length; i++) {
+        if (!src[i] || seen[src[i]]) continue;
+        seen[src[i]] = 1;
+        out.push(src[i]);
+    }
+    if (name && !seen[name]) out.push(name);
+    return out;
+}
+
+// Boosting beats muster. A finished attempt does not walk back to the lab.
+function shouldWalkToLab(view) {
+    if (!view || view.boostAttempt) return false;
+    return !!view.hasClaim;
+}
+
+// Requested boosts that are not on the body yet. boostAttempt does not
+// close this: that flag used to skip the lab walk while the claim was live.
+// Energy is always fine. Any other mineral is refused while the lab is
+// claimed for a different boost, so an in-flight empty cannot be refilled.
+function claimRejectsResource(mem, resource) {
+    if (!mem || !mem.neededBoost || !resource) return false;
+    const energy = energyName();
+    if (resource === energy) return false;
+    return resource !== mem.neededBoost;
+}
+
+// Ready lab first. Otherwise the claim that is next, not a second
+// destination in the same tick.
+function boostMoveTarget(view) {
+    const req = (view && view.requested) || [];
+    const has = (view && view.has) || [];
+    let next = null;
+    for (let i = 0; i < req.length; i++) {
+        const row = req[i];
+        if (!row || has.indexOf(row.boost) >= 0) continue;
+        if (row.ready) return row.labId || null;
+        if (!next) next = row.labId || null;
+    }
+    return next;
+}
+
+function pinCovered(mem, resource) {
+    if (!resource) return true;
+    const has = mem && mem.hasBoosted;
+    return !!(has && has.indexOf(resource) >= 0);
+}
+
+function partCount(counts, part) {
+    if (!counts || !part) return -1;
+    return counts[part] || 0;
+}
+
+// Pins for parts this body does not carry are not its plan. A resource
+// already in hasBoosted is done. optionalBoostReleased closes pinned MOVE.
+function boostGaps(mem, counts) {
+    const missing = [];
+    if (!mem) return missing;
+    const nb = mem.neededBoosts;
+    const demoted = (mem.misc && mem.misc.demotedBoosts) || [];
+    const skip = (part) => {
+        if (!part) return false;
+        if (demoted.indexOf(part) >= 0) return true;
+        const n = partCount(counts, part);
+        return n === 0;
+    };
+    const chainOpen = (part, tiers, label) => {
+        if (skip(part) || partCount(counts, part) <= 0) return;
+        const has = mem.hasBoosted || [];
+        for (let i = 0; i < tiers.length; i++) if (has.indexOf(tiers[i]) >= 0) return;
+        if (missing.indexOf(label) < 0) missing.push(label);
+    };
+    if (nb) {
+        if (nb.boost && nb.boostPart !== 'ranged_attack' && nb.boostPart !== 'move' && nb.boostPart !== 'attack'
+            && !skip(nb.boostPart) && !pinCovered(mem, nb.boost)) {
+            missing.push(nb.boost);
+        }
+        if (nb.toughBoost && !skip('tough') && !pinCovered(mem, nb.toughBoost)) missing.push(nb.toughBoost);
+        if (nb.moveBoost && !mem.optionalBoostReleased && !skip('move') && !pinCovered(mem, nb.moveBoost)) {
+            missing.push(nb.moveBoost);
+        }
+    }
+    const req = mem.boosts && mem.boosts.requestedBoosts;
+    if (req) {
+        for (const key in req) {
+            const row = req[key];
+            const compound = (row && row.boost) || key;
+            const part = row && row.type;
+            if (part === 'ranged_attack' || part === 'move' || part === 'attack') continue;
+            if (skip(part)) continue;
+            if (!pinCovered(mem, compound) && missing.indexOf(compound) < 0) missing.push(compound);
+        }
+    }
+    chainOpen('heal', ['XLHO2', 'LHO2', 'LO'], 'XLHO2');
+    chainOpen('work', ['XZH2O', 'ZH2O', 'ZH'], 'XZH2O');
+    chainOpen('tough', ['XGHO2', 'GHO2', 'GO'], 'XGHO2');
+    return missing;
+}
+
+// One answer for this creep and for a mate read on another tick.
+// Satisfied pins are dropped so a leftover neededBoosts record cannot
+// keep a finished body looking incomplete.
+function reconcileBoosts(mem, counts) {
+    if (!mem || !mem.neededBoosts) return;
+    const nb = mem.neededBoosts;
+    const has = mem.hasBoosted || [];
+    const gone = (part) => partCount(counts, part) === 0;
+    if (nb.boost && (has.indexOf(nb.boost) >= 0 || gone(nb.boostPart))) {
+        delete nb.boost;
+        delete nb.boostPart;
+        delete nb.boostTier;
+        delete nb.amount;
+    }
+    if (nb.toughBoost && (has.indexOf(nb.toughBoost) >= 0 || gone('tough'))) {
+        delete nb.toughBoost;
+        delete nb.toughCount;
+    }
+    if (nb.moveBoost && (has.indexOf(nb.moveBoost) >= 0 || mem.optionalBoostReleased || gone('move'))) {
+        delete nb.moveBoost;
+        delete nb.moveFactor;
+    }
+    if (!nb.boost && !nb.toughBoost && !nb.moveBoost) mem.neededBoosts = undefined;
+}
+
+function boostComplete(mem, counts) {
+    if (!mem) return false;
+    reconcileBoosts(mem, counts);
+    return boostGaps(mem, counts).length === 0;
+}
+
+// complete + the wave is fully spawned + paired → commit now.
+// The 300-tick stall is only for a member that is actually missing a compound.
+function formCommit(view) {
+    const v = view || {};
+    if (v.complete && v.live >= (v.waitFor || 0) && v.paired && !v.tierBlocked && !v.survivalFail) return 'commit';
+    if (v.ttlFailed) return 'recycle';
+    if (!v.complete && v.stalled && v.stallAction === 'recycle') return 'recycle';
+    return 'wait';
+}
+
+function boostStillOpen(mem) {
+    if (!mem || !mem.boosts || !mem.boosts.requestedBoosts) return false;
+    const has = mem.hasBoosted || [];
+    const req = mem.boosts.requestedBoosts;
+    for (const key in req) {
+        const row = req[key];
+        const boost = (row && (row.boost || key)) || key;
+        if (has.indexOf(boost) < 0) return true;
+    }
+    return false;
+}
+
+// Recycling used to hide a forming wave from the unassign guard. An
+// unsealed waitFor body is still the wave, even if a stall marked it.
+function countsAsForming(mem) {
+    if (!mem) return false;
+    if (mem.initialFormUp || (mem.misc && mem.misc.sealed)) return false;
+    if (mem.misc && mem.misc.waitFor > 1) return true;
+    const req = mem.boosts && mem.boosts.requestedBoosts;
+    if (req) {
+        for (const key in req) return true;
+    }
+    return false;
+}
+
+// The lab was reserved for the name. The creep's id has to be on it too,
+// or getEntryLab drops the claim and only the leader keeps the map entry.
+function adoptClaim(mem, id, name) {
+    if (!mem) return false;
+    if (name) {
+        if (!mem.preReservedFor) mem.preReservedFor = [];
+        if (mem.preReservedFor.indexOf(name) < 0) mem.preReservedFor.push(name);
+    }
+    if (id) {
+        if (!mem.requestors) mem.requestors = [];
+        if (mem.requestors.indexOf(id) < 0) mem.requestors.push(id);
+    }
+    return true;
+}
+
+// A forming wave is not deleted on a soft cancel. A real timeout still
+// aborts, and the caller logs that abort.
+function abortFormingTarget(why, forming) {
+    if (!forming) return 'drop';
+    if (why === 'stall' || why === 'body' || why === 'losses') return 'abort';
+    return 'keep';
+}
+
+module.exports = {
+    OPTIONAL_WAIT,
+    LEAVE_TTL,
+    mineralCap,
+    mineralSlot,
+    mineralFree,
+    energyNeed,
+    writeClaim,
+    clearClaim,
+    release,
+    sweep,
+    isLocked,
+    forgetCreeps,
+    planHaul,
+    optionalRelease,
+    nextPlanAction,
+    boostQueueWait,
+    shouldVacatePad,
+    stallAction,
+    watchdog,
+    rank,
+    planWaveSupply,
+    relaxHold,
+    claimOwners,
+    shouldWalkToLab,
+    abortFormingTarget,
+    boostStillOpen,
+    boostGaps,
+    boostComplete,
+    reconcileBoosts,
+    formCommit,
+    claimRejectsResource,
+    boostMoveTarget,
+    countsAsForming,
+    adoptClaim,
+};

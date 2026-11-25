@@ -35,9 +35,13 @@ const {
 } = require('spawnFlow');
 const {allyNeedAmount, allyNeedFingerprint, shouldStageAllyEnergy} = require('termTransfers');
 const {hasLiveHubManager, hubManagerAdjacentTo} = require('spawnHub');
+const boostClaim = require('module.boostClaim');
 const {terminalEnergyFloor} = require('bodyHelpers');
 
 const BALANCE_MIN_TRANSFER = 100;
+// A haul that does not change tile or carry is not walking. Drop it so the
+// next pass can take the boost fill. Long enough for one fatigue tick.
+const TASK_STALL_TICKS = 20;
 const STORAGE_ENERGY_RESERVE = 25000;
 const BALANCE_KEEP_HYSTERESIS = 500;
 const BATTERY_TERMINAL_SOFT_CAP = 2000;
@@ -219,14 +223,23 @@ class RoleLabTech {
     }
 
     performRoleActions() {
+        // A live boost fill, and forceFill in particular, replaces a drain
+        // that is still "valid" because the hub has leftover mineral.
+        if (this.preemptLiveBoostHaul()) return;
+        if (this.abandonStalledHaul()) {
+            this.startNextBatch();
+            return;
+        }
         if (!this.creep.memory.tasks || !this.creep.memory.tasks.length) {
             this.startNextBatch();
             return;
         }
 
         // Drop tasks whose source vanished (pre-pickup) or destination vanished.
+        // A hub that still feeds an unfinished boost claim is not a drain.
         // Picked-up tasks survive a missing source — the goods are already on us.
         this.creep.memory.tasks = this.creep.memory.tasks.filter(t => {
+            if (!t.pickedUp && this.isLiveBoostSourceDrain(t)) return false;
             if (!Game.getObjectById(t.deliveryTarget)) return false;
             if (t.pickedUp) return true;
             const wt = Game.getObjectById(t.withdrawTarget);
@@ -254,6 +267,91 @@ class RoleLabTech {
 
         this.creep.memory.tasks = undefined;
         this.startNextBatch();
+    }
+
+    // Mineral fill or a wrong-mineral empty for a claim. Energy top-ups do
+    // not kick a haul that is already walking.
+    preemptLiveBoostHaul() {
+        const labs = this.room && this.room.labs;
+        if (!labs || !labs.length || !this.creep || !this.creep.memory) return false;
+        const storage = this.room.storage;
+        const terminal = this.room.terminal;
+        const storeTarget = this.pickStoreTarget(storage, terminal);
+        const haul = this.findLiveBoostTask(labs, this.room.memory && this.room.memory._structureMemory, storage, terminal, storeTarget);
+        if (!haul || haul.resource === RESOURCE_ENERGY) return false;
+        const tasks = this.creep.memory.tasks;
+        const cur = tasks && tasks[0];
+        if (cur && cur.withdrawTarget === haul.withdrawTarget && cur.deliveryTarget === haul.deliveryTarget
+            && cur.resource === haul.resource) return false;
+        if (cur && !this.haulPreempts(cur, haul)) return false;
+        this.assignHaul(haul);
+        return true;
+    }
+
+    haulPreempts(task, haul) {
+        if (this.haulIsForced(haul)) return true;
+        return this.isLabHaul(task);
+    }
+
+    haulIsForced(haul) {
+        if (!haul) return false;
+        const lab = Game.getObjectById(haul.deliveryTarget) || Game.getObjectById(haul.withdrawTarget);
+        const mem = lab && ((lab.room && lab.room.memory && lab.room.memory._structureMemory
+            && lab.room.memory._structureMemory[lab.id]) || lab.memory);
+        return !!(mem && mem.forceFill && mem.neededBoost === haul.resource);
+    }
+
+    isLabHaul(task) {
+        if (!task) return false;
+        const src = Game.getObjectById(task.withdrawTarget);
+        const dest = Game.getObjectById(task.deliveryTarget);
+        const lab = typeof STRUCTURE_LAB !== 'undefined' ? STRUCTURE_LAB : 'lab';
+        return (src && src.structureType === lab) || (dest && dest.structureType === lab);
+    }
+
+    // Withdrawing a mineral a live claim still needs, out of the lab that
+    // holds it, into storage. Leftover XLHO2 on the heal hub is this task.
+    isLiveBoostSourceDrain(task) {
+        if (!task || task.pickedUp) return false;
+        const src = Game.getObjectById(task.withdrawTarget);
+        const dest = Game.getObjectById(task.deliveryTarget);
+        if (!src || src.structureType !== STRUCTURE_LAB) return false;
+        const storeType = dest && dest.structureType;
+        if (storeType !== STRUCTURE_STORAGE && storeType !== STRUCTURE_TERMINAL) return false;
+        if (!task.resource || task.resource === RESOURCE_ENERGY) return false;
+        const mem = (src.room && src.room.memory && src.room.memory._structureMemory
+            && src.room.memory._structureMemory[src.id]) || src.memory;
+        if (mem && mem.neededBoost === task.resource) return true;
+        if (mem && mem.neededBoost && mem.neededBoost !== task.resource) return false;
+        return this.boostClaimWants(task.resource);
+    }
+
+    assignHaul(haul) {
+        delete this.creep.memory._haulSig;
+        delete this.creep.memory._haulSigTick;
+        this.creep.memory.tasks = this.batchTasks(haul);
+        const pending = this.creep.memory.tasks && this.creep.memory.tasks.find(t => !t.pickedUp);
+        if (pending && this.creep.store.getFreeCapacity() > 0) this.executePickup(pending);
+    }
+
+    // Same tile and same carry means the pickup never started. Drop it.
+    abandonStalledHaul() {
+        const tasks = this.creep.memory && this.creep.memory.tasks;
+        const pos = this.creep && this.creep.pos;
+        if (!tasks || !tasks.length || !pos) return false;
+        const carry = this.creep.store && this.creep.store.getUsedCapacity ? (this.creep.store.getUsedCapacity() || 0) : 0;
+        const sig = pos.x + ',' + pos.y + ':' + carry + ':' + (tasks[0].pickedUp ? 1 : 0) + ':' + tasks[0].withdrawTarget;
+        const mem = this.creep.memory;
+        if (mem._haulSig !== sig) {
+            mem._haulSig = sig;
+            mem._haulSigTick = Game.time;
+            return false;
+        }
+        if (!(mem._haulSigTick > 0) || Game.time - mem._haulSigTick < TASK_STALL_TICKS) return false;
+        mem.tasks = undefined;
+        delete mem._haulSig;
+        delete mem._haulSigTick;
+        return true;
     }
 
     startNextBatch() {
@@ -403,15 +501,6 @@ class RoleLabTech {
             const stuck = this.findOverflowRelief(storage, terminal);
             if (stuck) return stuck;
         }
-
-        // 3. Boost labs beat production, nuker, and cleanup. Pre-stage first,
-        // then live requestors, then leftover neededBoost; energy with them.
-        const emptyBoost = this.findBoostLabEmptyTask(labs, labStructMem, storeTarget);
-        if (emptyBoost) return emptyBoost;
-        const fillBoost = this.findBoostLabFillTask(labs, labStructMem, storage, terminal);
-        if (fillBoost) return fillBoost;
-        const energyBoost = this.findBoostLabEnergyTask(labs, labStructMem, storage, terminal);
-        if (energyBoost) return energyBoost;
 
         // Unboost refunds sit on the tile beside the lab and decay. Boost
         // fills stay ahead of this so a live wave is not delayed.
@@ -660,6 +749,11 @@ class RoleLabTech {
     labCanAcceptResource(lab, resource) {
         if (!lab || !resource) return false;
         if (resource === RESOURCE_ENERGY) return true;
+        const mems = this.room && this.room.memory && this.room.memory._structureMemory;
+        const mem = (mems && mems[lab.id]) || lab.memory;
+        // A live claim is being emptied of the previous mineral. Nothing
+        // may pour that mineral back in while the claim stands.
+        if (boostClaim.claimRejectsResource(mem, resource)) return false;
         return !lab.mineralType || lab.mineralType === resource;
     }
 
@@ -802,223 +896,53 @@ class RoleLabTech {
             && lab.store.getFreeCapacity(RESOURCE_ENERGY) > 0;
     }
 
-    // requestors / preReservedFor, including a name that has not spawned yet.
-    // paused and combat do not exclude the lab. A missing amount is one part.
-    claimIsLive(mem) {
-        if (!mem || !mem.neededBoost) return false;
-        if (mem.requestors && mem.requestors.length) return true;
-        if (mem.preReservedFor && mem.preReservedFor.length) return true;
-        return false;
-    }
-
-    boostFillNeed(mem) {
-        if (mem && mem.amount > 0) return mem.amount;
-        return (typeof LAB_BOOST_MINERAL === 'number' && LAB_BOOST_MINERAL) || 30;
-    }
-
     // Mineral first, then the energy that boostCreep spends (20 per part).
-    // Storage and the terminal are suppliers; a hub that already holds the
-    // mineral is too, via getIdleLabSources.
+    // The claim module picks the lab. Storage, the terminal, and a hub that
+    // already holds the mineral are suppliers.
     findLiveBoostTask(labs, labStructMem, storage, terminal, storeTarget) {
         if (!labs || !labs.length) return null;
-        if (storeTarget) {
-            let best = null;
-            let bestPri = 99;
-            for (let i = 0; i < labs.length; i++) {
-                const lab = labs[i];
-                if (!lab || !lab.mineralType) continue;
-                const mem = labStructMem && labStructMem[lab.id];
-                if (!this.claimIsLive(mem)) continue;
-                if (lab.mineralType === mem.neededBoost) continue;
-                const pri = this.boostRequestPriority(mem);
-                if (pri < bestPri) {
-                    bestPri = pri;
-                    best = lab;
-                }
-            }
-            if (best) {
-                return {
-                    withdrawTarget: best.id,
-                    deliveryTarget: storeTarget.id,
-                    resource: best.mineralType,
-                    amount: best.store[best.mineralType],
-                };
-            }
+        const haul = boostClaim.planHaul(labs, this.room && this.room.name);
+        if (haul.empty && storeTarget) {
+            return {
+                withdrawTarget: haul.empty.id,
+                deliveryTarget: storeTarget.id,
+                resource: haul.empty.resource,
+                amount: haul.empty.amount,
+            };
         }
-        let best = null;
-        let bestPri = 99;
-        let bestShort = 0;
-        for (let i = 0; i < labs.length; i++) {
-            const lab = labs[i];
-            if (!lab || !lab.store) continue;
-            const mem = labStructMem && labStructMem[lab.id];
-            if (!this.claimIsLive(mem)) continue;
-            if (!this.labCanAcceptResource(lab, mem.neededBoost)) continue;
-            const need = this.boostFillNeed(mem);
-            const have = lab.store[mem.neededBoost] || 0;
-            if (have >= need) continue;
-            if (lab.store.getFreeCapacity(mem.neededBoost) <= 0) continue;
-            const pri = this.boostRequestPriority(mem);
-            const short = need - have;
-            if (pri < bestPri || (pri === bestPri && short > bestShort)) {
-                best = lab;
-                bestPri = pri;
-                bestShort = short;
-            }
-        }
-        if (best) {
-            const mem = labStructMem[best.id];
-            const boost = mem.neededBoost;
-            const need = this.boostFillNeed(mem);
-            const have = best.store[boost] || 0;
-            const supplier = this.pickBestSupplier(boost, this.getIdleLabSources(boost, best.id));
+        if (haul.mineral) {
+            const boost = haul.mineral.resource;
+            const supplier = this.pickBestSupplier(boost, this.getIdleLabSources(boost, haul.mineral.id));
             if (supplier) {
-                const amount = Math.min(need - have, supplier.store[boost] || 0, best.store.getFreeCapacity(boost));
+                const lab = Game.getObjectById ? Game.getObjectById(haul.mineral.id) : null;
+                const dest = lab || labs.find(s => s && s.id === haul.mineral.id);
+                const slot = dest ? boostClaim.mineralFree(dest, boost) : haul.mineral.amount;
+                const amount = Math.min(haul.mineral.amount, supplier.store[boost] || 0, slot);
                 if (amount > 0) {
                     return {
                         withdrawTarget: supplier.id,
-                        deliveryTarget: best.id,
+                        deliveryTarget: haul.mineral.id,
                         resource: boost,
                         amount: amount,
                     };
                 }
             }
         }
+        if (!haul.energy) return null;
         const energy = this.pickBestSupplier(RESOURCE_ENERGY);
-        if (!energy) return null;
-        let energyLab = null;
-        let energyPri = 99;
-        for (let i = 0; i < labs.length; i++) {
-            const lab = labs[i];
-            if (!lab || !lab.store) continue;
-            const mem = labStructMem && labStructMem[lab.id];
-            if (!this.claimIsLive(mem)) continue;
-            if (lab.store.getFreeCapacity(RESOURCE_ENERGY) <= 0) continue;
-            const need = this.boostEnergyTarget(lab, mem);
-            const have = lab.store[RESOURCE_ENERGY] || 0;
-            if (have >= need) continue;
-            const pri = this.boostRequestPriority(mem);
-            if (pri < energyPri) {
-                energyPri = pri;
-                energyLab = lab;
-            }
-        }
-        if (!energyLab) return null;
-        const mem = labStructMem[energyLab.id];
-        const need = this.boostEnergyTarget(energyLab, mem);
-        const have = energyLab.store[RESOURCE_ENERGY] || 0;
-        const amount = Math.min(need - have, energyLab.store.getFreeCapacity(RESOURCE_ENERGY), energy.store[RESOURCE_ENERGY] || 0);
+        if (!energy || !(haul.energy.amount > 0)) return null;
+        const amount = Math.min(haul.energy.amount, energy.store[RESOURCE_ENERGY] || 0);
         if (!(amount > 0)) return null;
         return {
             withdrawTarget: energy.id,
-            deliveryTarget: energyLab.id,
+            deliveryTarget: haul.energy.id,
             resource: RESOURCE_ENERGY,
             amount: amount,
         };
     }
 
-    // 0 = pre-staged wave, 1 = creep at the lab, 2 = leftover neededBoost.
-    boostRequestPriority(mem) {
-        if (!mem || !mem.neededBoost) return 99;
-        if (mem.preReservedFor && mem.preReservedFor.some(n => Game.creeps[n])) return 0;
-        if (mem.requestors && mem.requestors.some(id => Game.getObjectById(id))) return 1;
-        return 2;
-    }
-
     boostEnergyTarget(lab, mem) {
-        const cap = (lab.store.getCapacity && lab.store.getCapacity(RESOURCE_ENERGY)) || 2000;
-        const mineralAmount = (mem && mem.amount) || 0;
-        const parts = Math.ceil(mineralAmount / LAB_BOOST_MINERAL);
-        return Math.min(cap, Math.max(parts * LAB_BOOST_ENERGY, 400));
-    }
-
-    findBoostLabEmptyTask(labs, labStructMem, storeTarget) {
-        if (!storeTarget) return null;
-        let best = null;
-        let bestPri = 99;
-        for (let i = 0; i < labs.length; i++) {
-            const lab = labs[i];
-            if (!lab.mineralType) continue;
-            const mem = labStructMem && labStructMem[lab.id];
-            if (!mem || !mem.neededBoost) continue;
-            if (lab.mineralType === mem.neededBoost) continue;
-            const pri = this.boostRequestPriority(mem);
-            if (pri < bestPri) {
-                bestPri = pri;
-                best = lab;
-            }
-        }
-        if (!best) return null;
-        return {
-            withdrawTarget: best.id,
-            deliveryTarget: storeTarget.id,
-            resource: best.mineralType,
-            amount: best.store[best.mineralType]
-        };
-    }
-
-    findBoostLabFillTask(labs, labStructMem, storage, terminal) {
-        let best = null;
-        let bestPri = 99;
-        let bestShort = 0;
-        for (let i = 0; i < labs.length; i++) {
-            const lab = labs[i];
-            const mem = labStructMem && labStructMem[lab.id];
-            if (!mem || !mem.neededBoost) continue;
-            if (!this.labCanAcceptResource(lab, mem.neededBoost)) continue;
-            if (lab.store.getFreeCapacity(mem.neededBoost) <= 0) continue;
-            const have = lab.store[mem.neededBoost] || 0;
-            if (have >= mem.amount) continue;
-            const pri = this.boostRequestPriority(mem);
-            const short = mem.amount - have;
-            if (pri < bestPri || (pri === bestPri && short > bestShort)) {
-                best = lab;
-                bestPri = pri;
-                bestShort = short;
-            }
-        }
-        if (!best) return null;
-        const boostMem = labStructMem[best.id];
-        const boostNeeded = boostMem.neededBoost;
-        const supplier = this.pickBestSupplier(boostNeeded, this.getIdleLabSources(boostNeeded, best.id));
-        if (!supplier) return null;
-        return {
-            withdrawTarget: supplier.id,
-            deliveryTarget: best.id,
-            resource: boostNeeded,
-            amount: boostMem.amount - best.store.getUsedCapacity(boostNeeded)
-        };
-    }
-
-    findBoostLabEnergyTask(labs, labStructMem, storage, terminal) {
-        const supplier = this.pickBestSupplier(RESOURCE_ENERGY);
-        if (!supplier) return null;
-        let best = null;
-        let bestPri = 99;
-        for (let i = 0; i < labs.length; i++) {
-            const lab = labs[i];
-            const mem = labStructMem && labStructMem[lab.id];
-            if (!mem || !mem.neededBoost) continue;
-            if (lab.store.getFreeCapacity(RESOURCE_ENERGY) <= 0) continue;
-            const need = this.boostEnergyTarget(lab, mem);
-            const have = lab.store[RESOURCE_ENERGY] || 0;
-            if (have >= need) continue;
-            const pri = this.boostRequestPriority(mem);
-            if (pri < bestPri) {
-                bestPri = pri;
-                best = lab;
-            }
-        }
-        if (!best) return null;
-        const mem = labStructMem[best.id];
-        const need = this.boostEnergyTarget(best, mem);
-        const have = best.store[RESOURCE_ENERGY] || 0;
-        return {
-            withdrawTarget: supplier.id,
-            deliveryTarget: best.id,
-            resource: RESOURCE_ENERGY,
-            amount: Math.min(need - have, best.store.getFreeCapacity(RESOURCE_ENERGY), supplier.store[RESOURCE_ENERGY])
-        };
+        return boostClaim.energyNeed(lab, mem);
     }
 
     hubNeedsLabFeed(resource) {
@@ -2411,7 +2335,11 @@ class RoleLabTech {
         if (!candidates.length || capacity <= 0) return 0;
         for (const t of candidates) {
             const dest = Game.getObjectById(t.deliveryTarget);
-            const destFree = dest && dest.store ? dest.store.getFreeCapacity(t.resource) : Infinity;
+            let destFree = dest && dest.store ? dest.store.getFreeCapacity(t.resource) : Infinity;
+            if (dest && dest.structureType === STRUCTURE_LAB && t.resource !== RESOURCE_ENERGY) {
+                const slot = boostClaim.mineralFree(dest, t.resource);
+                if (slot > 0) destFree = slot;
+            }
             t.amount = Math.min(t.amount == null ? destFree : t.amount, destFree);
             if (!(t.amount > 0)) t.amount = 0;
         }
@@ -2511,15 +2439,16 @@ class RoleLabTech {
         // Boost reservation refill (mirrors findTask lab boost fill).
         if (mem && mem.neededBoost) {
             const res = mem.neededBoost;
+            const slot = boostClaim.mineralFree(lab, res);
             if (this.labCanAcceptResource(lab, res) &&
-                lab.store.getFreeCapacity(res) > 0 &&
-                lab.store[res] < mem.amount &&
+                slot > 0 &&
+                (lab.store[res] || 0) < (mem.amount || 0) &&
                 source.store[res] > 0) {
                 return {
                     withdrawTarget: source.id,
                     deliveryTarget: lab.id,
                     resource: res,
-                    amount: Math.min(mem.amount - lab.store.getUsedCapacity(res), source.store[res])
+                    amount: Math.min((mem.amount || 0) - (lab.store[res] || 0), source.store[res], slot)
                 };
             }
             if (source.store[RESOURCE_ENERGY] > 0) {
@@ -2630,10 +2559,14 @@ class RoleLabTech {
         const labBlocked = deliveryTarget
             && deliveryTarget.structureType === STRUCTURE_LAB
             && !this.labCanAcceptResource(deliveryTarget, task.resource);
-        const destFree = deliveryTarget && deliveryTarget.store
+        let destFree = deliveryTarget && deliveryTarget.store
             ? deliveryTarget.store.getFreeCapacity(task.resource)
             : 0;
-        if (!deliveryTarget || labBlocked || destFree <= 0) {
+        if (deliveryTarget && deliveryTarget.structureType === STRUCTURE_LAB && task.resource !== RESOURCE_ENERGY) {
+            const slot = boostClaim.mineralFree(deliveryTarget, task.resource);
+            if (slot > 0) destFree = slot;
+        }
+        if (!deliveryTarget || labBlocked || !(destFree > 0)) {
             this.dropTask(task);
             return this.fallbackDelivery();
         }
@@ -2654,7 +2587,8 @@ class RoleLabTech {
             this.dropTask(task);
             return this.fallbackDelivery();
         }
-        if (this.creep.transfer(deliveryTarget, task.resource, transferAmount) === OK) {
+        const transferred = this.creep.transfer(deliveryTarget, task.resource, transferAmount);
+        if (transferred === OK) {
             noteNukerEnergyDeposit(deliveryTarget, task.resource, transferAmount);
             this.dropTask(task);
             const next = this.creep.memory.tasks
@@ -2664,6 +2598,11 @@ class RoleLabTech {
                 if (target) this.moveToTaskTarget(target, next.resource);
             }
             return true;
+        }
+        const rejected = typeof ERR_INVALID_TARGET !== 'undefined' ? ERR_INVALID_TARGET : -7;
+        if (transferred === rejected && deliveryTarget.structureType === STRUCTURE_LAB && task.resource !== RESOURCE_ENERGY) {
+            const mem = this.room.memory._structureMemory && this.room.memory._structureMemory[deliveryTarget.id];
+            if (mem) mem.boostReject = Game.time;
         }
         this.dropTask(task);
         return this.fallbackDelivery();
@@ -2768,6 +2707,8 @@ RoleLabTech.planWarehouseTask = function (room, carry) {
     if (task.amount) task.amount = Math.min(task.amount, cap);
     return task;
 };
+
+RoleLabTech.TASK_STALL_TICKS = TASK_STALL_TICKS;
 
 // Direct terminal energy drain, bypassing the cached warehouse plan. Used by
 // the hub manager so an idle hub never waits on a stale null plan.

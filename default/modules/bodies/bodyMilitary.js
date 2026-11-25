@@ -3,7 +3,7 @@
  */
 
 const {getSiegeDuoUnpaired, maxBodyNonMoveParts} = require('bodyHelpers');
-const {wantHealerBody, combatFill} = require('siegeSquad');
+const {wantHealerBody, combatFill, pendingAdds} = require('siegeSquad');
 const {
     toughMulti,
     getMaxSiegeCombatBudget,
@@ -250,10 +250,12 @@ function buildSiegeDuo(gen) {
     const moveFactor = moveData.factor || 1;
     const moveShare = BODYPART_COST[MOVE] / moveFactor;
 
-    const attackSlots = Math.max(1, Math.floor(waitFor / 2));
     const dismantle = squadLoadout(gen) === 'dismantle';
     const weaponPart = dismantle ? BODYPART_COST[WORK] : BODYPART_COST[ATTACK];
-    if (!wantHealerBody(unpairedAttackers, unpairedHealers, waitFor) && unpairedAttackers < attackSlots) {
+    // Same-tick spawns are pendingAdds. The unpaired cache does not see
+    // them, and must not count them again.
+    const extra = pendingAdds(dest);
+    if (!wantHealerBody(unpairedAttackers + extra.weapon, unpairedHealers + extra.heal, waitFor)) {
         if (wantsListedBoost(gen, TOUGH)) {
             const desiredTough = checkForNeededTough(gen, 1, false, moveFactor);
             if (desiredTough.boost && desiredTough.count) {

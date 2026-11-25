@@ -470,36 +470,60 @@ function centroid(list, dxKey, dyKey) {
     return {x: x / n, y: y / n};
 }
 
+function noteSlip(entry) {
+    if (typeof Memory === 'undefined' || !Memory || Memory.dojoDebug !== true) return;
+    try { require('dojoDebug').dbg('slip', entry); } catch (e) { /* log only */ }
+}
+
 function planSideSlip(model, members, towers, hostiles, walkable) {
-    if (!ready(model) || !members || members.length !== 4) return null;
+    if (!ready(model) || !members || members.length !== 4) {
+        noteSlip({why: 'not-ready', n: model && model.n, members: members && members.length});
+        return null;
+    }
     const base = exposure(model, members, towers, hostiles);
-    if (!(base > 0)) return null;
+    if (!(base > 0)) {
+        noteSlip({why: 'no-exposure', base: base, towers: towers && towers.length});
+        return null;
+    }
     const from = centroid(members, 'x', 'y');
     const toward = (towers && towers.length) ? centroid(towers, 'x', 'y')
         : centroid(hostiles || [], 'x', 'y');
-    if (!from || !toward) return null;
+    if (!from || !toward) {
+        noteSlip({why: 'no-centroid', base: base});
+        return null;
+    }
     const adx = toward.x - from.x;
     const ady = toward.y - from.y;
     const approach = Math.abs(adx) + Math.abs(ady);
     const shifts = [{dx: 1, dy: 0}, {dx: -1, dy: 0}, {dx: 0, dy: 1}, {dx: 0, dy: -1}];
-    let best = null;
-    let bestScore = base;
+    let gain = null;
+    let gainScore = base;
+    let lateral = null;
+    let lateralScore = Infinity;
+    let away = null;
+    let awayScore = Infinity;
+    let into = null;
+    let intoScore = Infinity;
+    const tried = [];
     for (let s = 0; s < shifts.length; s++) {
         const shift = shifts[s];
         const dot = shift.dx * adx + shift.dy * ady;
-        if (dot > 0) continue;
-        if (approach > 0 && dot < -approach * 0.5) continue;
+        const towardFire = dot > 0;
+        const backing = approach > 0 && dot < -approach * 0.5;
         let open = true;
+        let blocked = '';
         const moved = [];
         for (let i = 0; i < members.length; i++) {
             const nx = members[i].x + shift.dx;
             const ny = members[i].y + shift.dy;
             if (nx < 1 || ny < 1 || nx > 48 || ny > 48) {
                 open = false;
+                blocked = 'edge';
                 break;
             }
             if (walkable && !walkable(nx, ny)) {
                 open = false;
+                blocked = nx + ',' + ny;
                 break;
             }
             moved.push({
@@ -509,16 +533,82 @@ function planSideSlip(model, members, towers, hostiles, walkable) {
                 heal: members[i].heal, tough: members[i].tough,
             });
         }
-        if (!open) continue;
+        if (!open) {
+            tried.push({dx: shift.dx, dy: shift.dy, why: 'blocked', at: blocked});
+            continue;
+        }
+        // A slip must not step back onto the tiles left last tick, or the
+        // square swings between two positions.
+        const slipMoves = [];
+        for (let i = 0; i < members.length; i++) {
+            slipMoves.push({id: members[i].id, dx: shift.dx, dy: shift.dy});
+        }
+        if (backsUp(members, slipMoves)) {
+            tried.push({dx: shift.dx, dy: shift.dy, why: 'back'});
+            continue;
+        }
         const score = exposure(model, moved, towers, hostiles);
-        // One tile of falloff is a small fraction of a full tower hit, so a
-        // lateral step is taken when the weighted damage actually falls.
-        if (score < bestScore * SLIP_KEEP && score < bestScore) {
-            bestScore = score;
-            best = shift;
+        if (towardFire) {
+            tried.push({dx: shift.dx, dy: shift.dy, why: 'toward', score: score, base: base});
+            if (score < intoScore) {
+                intoScore = score;
+                into = shift;
+            }
+            continue;
+        }
+        if (backing) {
+            tried.push({dx: shift.dx, dy: shift.dy, why: 'retreat', score: score, base: base});
+            if (score < awayScore) {
+                awayScore = score;
+                away = shift;
+            }
+            continue;
+        }
+        // Flat tower damage used to reject this as no-gain and the square
+        // parked. A legal step still beats standing still.
+        if (score < gainScore) {
+            tried.push({dx: shift.dx, dy: shift.dy, why: 'take', score: score, base: base});
+            gainScore = score;
+            gain = shift;
+        } else {
+            tried.push({dx: shift.dx, dy: shift.dy, why: 'no-gain', score: score, base: base});
+            if (score < lateralScore) {
+                lateralScore = score;
+                lateral = shift;
+            }
         }
     }
-    return best;
+    const best = gain || lateral || away || into;
+    const tier = gain ? 'gain' : lateral ? 'lateral' : away ? 'away' : into ? 'into' : '';
+    noteSlip({why: best ? 'slip' : 'none', tier: tier, dx: best && best.dx, dy: best && best.dy, base: base, tried: tried});
+    if (!best) return null;
+    return {dx: best.dx, dy: best.dy, tier: tier};
+}
+
+// A rotate must not step a body back onto the tile it left last tick.
+function backsUp(members, moves) {
+    const list = members || [];
+    const steps = moves || [];
+    for (let i = 0; i < steps.length; i++) {
+        const step = steps[i];
+        if (!step || (!step.dx && !step.dy)) continue;
+        for (let j = 0; j < list.length; j++) {
+            const m = list[j];
+            if (!m || m.id !== step.id || !m.back) continue;
+            if (m.x + step.dx === m.back.x && m.y + step.dy === m.back.y) return true;
+        }
+    }
+    return false;
+}
+
+// In-place quarter turn. Used when every side-slip is walled so the square
+// still changes shape instead of parking under towers.
+function planSpin(members) {
+    const box = squareBox(members);
+    if (!box) return null;
+    const turned = applyPerm(members, box, ROTATE.cw);
+    if (!turned || backsUp(members, turned.moves)) return null;
+    return {kind: 'cw', moves: turned.moves};
 }
 
 function squareBox(members) {
@@ -627,7 +717,7 @@ function planFireFace(model, members, towers, hostiles) {
     let better = false;
     for (let k = 0; k < kinds.length; k++) {
         const turned = applyPerm(members, box, ROTATE[kinds[k]]);
-        if (!turned) continue;
+        if (!turned || backsUp(members, turned.moves)) continue;
         const score = faceScore(model, turned.members, towers, hostiles);
         if (score < base) better = true;
         if (score < bestScore) {
@@ -635,7 +725,7 @@ function planFireFace(model, members, towers, hostiles) {
             best = {kind: kinds[k], moves: turned.moves};
         }
     }
-    if (best) return best;
+    if (best && !backsUp(members, best.moves)) return best;
     // Already the safest facing. A small gap still lets the weapon turn run.
     if (!better) return {kind: 'hold', moves: null};
     return null;
@@ -994,6 +1084,7 @@ module.exports = {
     creepIncoming: creepIncoming,
     planSideSlip: planSideSlip,
     planFireFace: planFireFace,
+    planSpin: planSpin,
     waveDump: waveDump,
     addDefenders: addDefenders,
     escalationParts: escalationParts,

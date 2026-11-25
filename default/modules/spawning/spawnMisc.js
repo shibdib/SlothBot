@@ -345,6 +345,25 @@ function findNeedyBorderPatrol(roomName) {
     return undefined;
 }
 
+// A reserved lab that holds the wrong mineral, or not enough of the right
+// one, still needs a haul. That tech has to exist before the wave fills
+// the spawns.
+function boostClaimNeedsHaul(room) {
+    const labs = room && room.labs;
+    if (!labs || !labs.length) return false;
+    const mems = room.memory && room.memory._structureMemory;
+    for (let i = 0; i < labs.length; i++) {
+        const lab = labs[i];
+        if (!lab) continue;
+        const mem = (mems && mems[lab.id]) || lab.memory;
+        if (!mem || !mem.neededBoost) continue;
+        if (lab.mineralType && lab.mineralType !== mem.neededBoost) return true;
+        const have = (lab.store && lab.store[mem.neededBoost]) || 0;
+        if (have < (mem.amount || 30)) return true;
+    }
+    return false;
+}
+
 function miscCreepQueue(room) {
     if (roomInSpawnRecovery(room)) return;
     if (!spawnState.throttleReady(spawnState.miscTick, room.name, spawnState.MISC_INTERVAL)) return;
@@ -368,7 +387,13 @@ function miscCreepQueue(room) {
     if (!roomSpawnStarved(room) && ((room.storage && (room.terminal || room.factory
             || (room.labs && room.labs.length) || miningThorium))
         || (harvestDeposit && (room.storage || room.terminal)))) {
-        queueCreepIfNeeded({room, role: 'labTech', priority: PRIORITIES.mineralHarvester, numberNeeded: 1});
+        // A siege wave floors near hauler+0.5 and used to spawn the whole
+        // quad before the only creep that can fill the labs. The cheap lab
+        // scan runs first so getCreepCount is only read when a haul is due.
+        const techPri = (boostClaimNeedsHaul(room) && !getCreepCount(room, 'labTech'))
+            ? PRIORITIES.hauler
+            : PRIORITIES.mineralHarvester;
+        queueCreepIfNeeded({room, role: 'labTech', priority: techPri, numberNeeded: 1});
     }
 
     if (room.level >= MAX_LEVEL - 1 && room.level >= 4 && !room.memory.dangerousAttack) {

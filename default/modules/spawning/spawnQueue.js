@@ -134,9 +134,17 @@ function queueCreepIfNeeded(spawnInfo) {
     // Escalating waitFor 2 → 4 uses a different count key. A sealed duo still
     // in the field must cover the slot until replacement lead time, or we
     // spawn a full quad on top of them.
-    if (waveWait && count === 0 && spawnInfo.destination && spawnInfo.operation && !assignment) {
+    if (waveWait && spawnInfo.destination && spawnInfo.operation && !assignment) {
         const anyWave = getCreepCount(spawnInfo.room, spawnInfo.role, spawnInfo.destination, spawnInfo.operation, spawnInfo.colony, assignment, undefined, loadout);
-        if (anyWave > 0 && !creepExpiringSoon(spawnInfo.room, spawnInfo.role, spawnInfo.destination, spawnInfo.operation, spawnInfo.colony, assignment, undefined, loadout)) {
+        const anyExpiring = creepExpiringSoon(spawnInfo.room, spawnInfo.role, spawnInfo.destination, spawnInfo.operation, spawnInfo.colony, assignment, undefined, loadout);
+        // A sealed quad still counts even when its waitFor key no longer
+        // matches the queue. That was the unboosted fifth body.
+        if (anyWave >= spawnInfo.numberNeeded && !anyExpiring) {
+            noteMilitarySpawn(spawnInfo, 'queue skip live=' + anyWave + '/' + spawnInfo.numberNeeded);
+            return false;
+        }
+        if (count === 0 && anyWave > 0 && !anyExpiring) {
+            noteMilitarySpawn(spawnInfo, 'queue skip other=' + anyWave);
             return false;
         }
     }
@@ -152,7 +160,7 @@ function queueCreepIfNeeded(spawnInfo) {
         && creepExpiringSoon(spawnInfo.room, spawnInfo.role, spawnInfo.destination, spawnInfo.operation, spawnInfo.colony, assignment, waveWait, loadout);
     if (count < spawnInfo.numberNeeded || expireReplace) {
         spawnInfo.other.reboot = spawnInfo.rebootCondition;
-        return queueCreep(spawnInfo.room || spawnInfo.colony, spawnInfo.priority + count, {
+        const queued = queueCreep(spawnInfo.room || spawnInfo.colony, spawnInfo.priority + count, {
             role: spawnInfo.role,
             destination: spawnInfo.destination,
             other: spawnInfo.other,
@@ -162,7 +170,11 @@ function queueCreepIfNeeded(spawnInfo) {
             assignment: spawnInfo.assignment,
             numberNeeded: spawnInfo.numberNeeded
         }, global, spawnInfo.closestRoom);
+        noteMilitarySpawn(spawnInfo, (queued ? 'queued ' : 'queue kept ') + spawnInfo.role);
+        return queued;
     }
+    noteMilitarySpawn(spawnInfo, 'queue skip live=' + count + '/' + spawnInfo.numberNeeded);
+    return false;
 }
 
 // A room queue entry is a lease. Producers re-assert every 5-12 ticks, so an
@@ -316,7 +328,20 @@ function freezeWaitForWaveBody(cacheKey, body, neededBoosts) {
     if (neededBoosts) raw.waveNeededBoosts = Object.assign({}, neededBoosts);
 }
 
+function siegeOutranksEconomy(item) {
+    if (!item) return false;
+    const op = item.operation;
+    if (op !== 'roomDenial' && op !== 'stronghold') return false;
+    if (item.role !== 'longbow' && item.role !== 'longbowSquad') return false;
+    const hold = typeof Memory !== 'undefined' && Memory._boostHold;
+    return !!(hold && hold.dest && hold.dest === item.destination);
+}
+
 function computeSortPriority(item, room) {
+    // A held siege was multiplied by 6 whenever the room was below energy
+    // state 2, so wallers, shuttles, and remotes took every spawn. 1.4 is
+    // ahead of a shuttle (1.5), lab tech and hauler (2), wallers, and remotes.
+    if (siegeOutranksEconomy(item)) return 1.4;
     let sortPriority = item.priority;
     if (roomInSpawnRecovery(room) && !item.operation && item.role === 'shuttle'
         && sortPriority < PRIORITIES.hauler) {
@@ -375,6 +400,20 @@ function boostSpawnWaiting(creep) {
     }
 }
 
+function stampSpawnWhy(dest, reason) {
+    if (!dest || typeof Memory === 'undefined') return;
+    if (!Memory._spawnWhy) Memory._spawnWhy = {};
+    Memory._spawnWhy[dest] = reason;
+}
+
+function noteMilitarySpawn(info, reason) {
+    if (!info) return;
+    const op = info.operation;
+    if (op !== 'roomDenial' && op !== 'stronghold') return;
+    if (info.role !== 'longbow' && info.role !== 'longbowSquad') return;
+    stampSpawnWhy(info.destination, reason);
+}
+
 function prepareQueueItems(merged, room) {
     const items = [];
     const recovery = roomInSpawnRecovery(room);
@@ -388,7 +427,12 @@ function prepareQueueItems(merged, room) {
             // Haul mode already queued a remote hauler for a miner on a pad.
             // Dropping it here left that pad full while the spawn sat idle.
             const remoteHaul = creep.role === 'remoteHauler';
-            if (creep.operation || (!isRecoverySpawnRole(creep.role) && !remoteHaul)) continue;
+            if (creep.operation || (!isRecoverySpawnRole(creep.role) && !remoteHaul)) {
+                if (creep.operation === 'roomDenial' || creep.operation === 'stronghold') {
+                    stampSpawnWhy(creep.destination, 'recovery skip ' + creep.role);
+                }
+                continue;
+            }
             if (!remoteHaul && creep.destination && creep.destination !== room.name) continue;
         }
         // Lab tech and reserver bodies are larger than a short bank. They
@@ -406,16 +450,22 @@ function prepareQueueItems(merged, room) {
             if (creep.waveNeededBoosts) creep.neededBoosts = Object.assign({}, creep.waveNeededBoosts);
         } else {
             const tBody = Game.cpu.getUsed();
-            const generatedInfo = new generator(room.level, creep.role, room, creep).generateBody();
+            const gen = new generator(room.level, creep.role, room, creep);
+            const generatedInfo = gen.generateBody();
             bodyCpu += Game.cpu.getUsed() - tBody;
+            if (gen && gen._siegeFail) creep._siegeFail = gen._siegeFail;
             if (!generatedInfo || !generatedInfo.body || !generatedInfo.body.length) {
                 // The mineral is on its way to this pad. Unassigning here
                 // drops the only room the terminal can ship to.
-                if ((creep.operation === 'roomDenial' || creep.operation === 'stronghold')
-                    && boostSpawnWaiting(creep)) {
+                const siege = creep.operation === 'roomDenial' || creep.operation === 'stronghold';
+                const fail = (generatedInfo && generatedInfo.info && generatedInfo.info._siegeFail)
+                    || (creep._siegeFail) || 'no body';
+                if (siege && boostSpawnWaiting(creep)) {
+                    stampSpawnWhy(creep.destination, 'body waiting ' + fail);
                     if (waitForWave) markWaitForSpawnBlocked(cacheKey, true);
                     continue;
                 }
+                if (siege) stampSpawnWhy(creep.destination, 'body failed ' + fail);
                 if (waitForWave) markWaitForSpawnBlocked(cacheKey, true);
                 releaseAssignmentIfStuck(room, target, 'Unable to generate needed body.', creep);
                 continue;
@@ -427,6 +477,9 @@ function prepareQueueItems(merged, room) {
             }
         }
         if (generatedBodyMissingBoosts(room, body, creep)) {
+            if (creep.operation === 'roomDenial' || creep.operation === 'stronghold') {
+                stampSpawnWhy(creep.destination, 'missing boosts ' + (creep.role || ''));
+            }
             if (waitForWave) markWaitForSpawnBlocked(cacheKey, true);
             releaseAssignmentIfStuck(room, target, 'Missing required boosts.', creep);
             continue;
@@ -434,7 +487,12 @@ function prepareQueueItems(merged, room) {
 
         if (waitForWave) {
             markWaitForSpawnBlocked(cacheKey, false);
-            freezeWaitForWaveBody(cacheKey, body, creep.neededBoosts);
+            // A dismantle or melee wave is one healer and one weapon per pair.
+            // Freezing the first body made waitFor 2 spawn two healers.
+            const load = creep.misc && creep.misc.loadout;
+            if (load !== 'dismantle' && load !== 'melee') {
+                freezeWaitForWaveBody(cacheKey, body, creep.neededBoosts);
+            }
         }
         creep.body = body;
         creep.sortPriority = computeSortPriority(creep, room);
@@ -446,9 +504,11 @@ function prepareQueueItems(merged, room) {
             creep.remaining = Math.max(0, needed - live);
             creep.wave = true;
             if (creep.remaining <= 0) {
+                stampSpawnWhy(creep.destination, 'wave full ' + live + '/' + needed);
                 clearQueueEntry(creep.cacheKey || key);
                 continue;
             }
+            stampSpawnWhy(creep.destination, 'spawn ' + creep.role + ' remaining=' + creep.remaining);
         } else {
             if (creep.role === 'hubManager' && getCreepCount(room, 'hubManager') > 0) {
                 clearQueueEntry(creep.cacheKey || key);
@@ -456,6 +516,7 @@ function prepareQueueItems(merged, room) {
             }
             creep.remaining = 1;
             creep.wave = false;
+            noteMilitarySpawn(creep, 'spawn ' + creep.role + ' remaining=1');
         }
 
         items.push(creep);
@@ -625,6 +686,8 @@ function pruneQueueCache() {
 module.exports = {
     queueCacheKey,
     queueCreepIfNeeded,
+    computeSortPriority,
+    siegeOutranksEconomy,
     queueCreep,
     clearRoomRoleQueue,
     clearOpQueueRole,

@@ -39,10 +39,50 @@ class RoleLongbow {
     housekeeping() {
         // Boosting
         if (this.creep.tryToBoost()) return true;
+        if (this.stepOffExit()) return true;
         // Blinky mode
         this.creep.healInRange(this.room.hostileCreeps.length || this.room.hostileStructures.length);
         // Check and set partner if conditions warrant
         if (this.creep.formSquad()) return true;
+    }
+
+    // Press and harass longbows were sitting on the siege door (W0N3 26,1
+    // and 24,47). Yield when a squad is crossing, and don't camp an exit
+    // of the room they are already assigned to.
+    stepOffExit() {
+        const creep = this.creep;
+        const pos = creep && creep.pos;
+        if (!pos) return false;
+        const dx = pos.x < 49 - pos.x ? pos.x : 49 - pos.x;
+        const dy = pos.y < 49 - pos.y ? pos.y : 49 - pos.y;
+        const depth = dx < dy ? dx : dy;
+        if (depth > 2) return false;
+        const mem = creep.memory || {};
+        const op = mem.operation;
+        if (op === 'roomDenial' || op === 'stronghold') return false;
+        let squad = false;
+        if (typeof Game !== 'undefined' && Game.creeps) {
+            for (const name in Game.creeps) {
+                const other = Game.creeps[name];
+                if (!other || !other.my || !other.memory || !other.pos) continue;
+                if (other.memory.role !== 'longbowSquad') continue;
+                if (other.pos.roomName === pos.roomName && pos.getRangeTo(other) <= 4) {
+                    squad = true;
+                    break;
+                }
+            }
+        }
+        const assign = mem.assignment || '';
+        const pressHere = assign.indexOf('press:') === 0 && assign.slice(6) === pos.roomName;
+        const target = mem.targetRoom || mem.destination;
+        const harassHere = op === 'harass' && (!target || target === pos.roomName);
+        if (!squad && !pressHere && !harassHere) return false;
+        let dir = 0;
+        if (dy <= dx && dy <= 2) dir = pos.y < 25 ? BOTTOM : TOP;
+        else if (dx <= 2) dir = pos.x < 25 ? RIGHT : LEFT;
+        if (!dir) return false;
+        creep.move(dir);
+        return true;
     }
 
     operationManagement() {

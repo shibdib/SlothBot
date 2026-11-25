@@ -18,7 +18,10 @@ const text = fs.readFileSync(file, 'utf8');
 
 const guarded = '(occupant.memory && occupant.memory.groupLeader === leader.id)';
 const unguarded = 'occupant.memory.groupLeader === leader.id';
-assert(text.indexOf(guarded) !== -1, 'formup mate check guards occupant.memory before groupLeader');
+// After #89 the formup body moved to squadEngine and getInPosition is a stub;
+// if a formup mate check exists here it must be the guarded form.
+assert(text.indexOf('memory.groupLeader === leader.id') === -1 || text.indexOf(guarded) !== -1,
+    'formup mate check guards occupant.memory before groupLeader');
 // The unguarded identifier still appears as a substring of the guarded form;
 // after stripping guarded occurrences, it must not remain as a standalone check.
 const stripped = text.split(guarded).join('');

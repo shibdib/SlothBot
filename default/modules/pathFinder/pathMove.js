@@ -657,6 +657,21 @@ function avoidHostileStep(creep, pathState) {
     return false;
 }
 
+function refuseSquadWall(creep, dir) {
+    if (!dir || !creep || !creep.pos || !isSquadCreep(creep)) return false;
+    const next = stepXY(creep.pos, dir);
+    if (!next || next.roomName !== creep.pos.roomName) return false;
+    let terrain = null;
+    try {
+        terrain = Game.map && Game.map.getRoomTerrain && Game.map.getRoomTerrain(creep.pos.roomName);
+    } catch (e) { terrain = null; }
+    if (!terrain) return false;
+    const wall = typeof TERRAIN_MASK_WALL !== 'undefined' ? TERRAIN_MASK_WALL : 1;
+    if (!(terrain.get(next.x, next.y) & wall)) return false;
+    clearShibMove(creep);
+    return true;
+}
+
 function stepXY(pos, dir) {
     if (!pos || !dir) return null;
     const x = pos.x + DIR_DX[dir];
@@ -776,6 +791,7 @@ function executePath(creep, pathInfo, options, origin, heading, target) {
                 return false;
             }
         }
+        if (refuseSquadWall(creep, nextDirection)) return false;
         const exitMove = creep.move(nextDirection);
         if (exitMove === OK || exitMove === ERR_TIRED || exitMove === ERR_BUSY) return true;
         return false;
@@ -798,6 +814,7 @@ function executePath(creep, pathInfo, options, origin, heading, target) {
         // follow/swap/no-op is how a hub ring keeps moving.
     }
 
+    if (refuseSquadWall(creep, nextDirection)) return false;
     const moveResult = creep.move(nextDirection);
     if (moveResult === OK || moveResult === ERR_TIRED) {
         return true;
@@ -860,6 +877,7 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
             }
         }
         clearShibMove(creep);
+        if (refuseSquadWall(creep, dir)) return false;
         return creep.move(dir);
     }
 
@@ -980,6 +998,14 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
             ? 1
             : (allowedRooms.length ? allowedRooms.length + 2 : (options.maxRooms || 1)),
     );
+    if (typeof Memory !== 'undefined' && Memory.dojoDebug === true && result) {
+        pathInfo._dbg = {
+            incomplete: !!result.incomplete,
+            len: result.path ? result.path.length : 0,
+            cost: result.cost,
+            ops: result.ops,
+        };
+    }
     if (!detourPending
         && allowSameRoomDetour(options, origin, target)
         && sameRoomSearchNeedsDetour(origin, target, result)) {
@@ -1056,7 +1082,50 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
                 const dest = creep.memory.destination;
                 const hasTargetOp = dest && Memory.targetRooms && Memory.targetRooms[dest];
                 const hasAuxOp = dest && Memory.auxiliaryTargets && Memory.auxiliaryTargets[dest];
+                const squadOp = creep.memory.role === 'longbowSquad'
+                    || creep.memory.operation === 'roomDenial'
+                    || creep.memory.operation === 'stronghold';
+                // A 2×2 that cannot step used to suicide one body at home and
+                // delete the operation. Drop the path and keep the target.
+                if (squadOp && (hasTargetOp || hasAuxOp)) {
+                    if (typeof log !== 'undefined' && log.a) {
+                        log.a(`${creep.name} stuck pathing in ${roomLink(creep.room.name)}. Keeping ${roomLink(dest)}.`, 'HIGH COMMAND: ');
+                    }
+                    if (typeof Memory !== 'undefined' && Memory.dojoDebug === true) {
+                        require('dojoDebug').dbg('move', {
+                            name: creep.name,
+                            path: 'pathFail',
+                            guard: 'keep-op',
+                            bad: creep.memory.badPathing,
+                            room: creep.room && creep.room.name,
+                            incomplete: pathInfo._dbg && pathInfo._dbg.incomplete,
+                            len: pathInfo._dbg && pathInfo._dbg.len,
+                            cost: pathInfo._dbg && pathInfo._dbg.cost,
+                        });
+                    }
+                    creep.memory.badPathing = 0;
+                    clearShibMove(creep);
+                    return false;
+                }
                 if (hasTargetOp || hasAuxOp) {
+                    if (typeof Memory !== 'undefined' && Memory.dojoDebug === true) {
+                        require('dojoDebug').dbg('move', {
+                            name: creep.name,
+                            path: 'pathFail',
+                            guard: 'suicide',
+                            bad: creep.memory.badPathing,
+                            room: creep.room && creep.room.name,
+                            incomplete: pathInfo._dbg && pathInfo._dbg.incomplete,
+                            len: pathInfo._dbg && pathInfo._dbg.len,
+                            cost: pathInfo._dbg && pathInfo._dbg.cost,
+                        });
+                        require('dojoDebug').dbg('squad', {
+                            phase: 'op cancel',
+                            reason: 'suicide',
+                            squad: creep.id,
+                            dest: dest,
+                        });
+                    }
                     log.d(`${creep.name} is stuck in ${creep.room.name} and is unable to path from ${creep.pos} to ${target}. Suiciding for the good of the CPU.`);
                     log.d('Ret - ' + JSON.stringify(result));
                     if (allowedRooms) log.d('Path - ' + allowedRooms);

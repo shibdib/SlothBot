@@ -266,6 +266,9 @@ module.exports.loop = function () {
             } catch (e) {
                 log.e(`main tools: ${e && e.message || e}`);
                 if (e && e.stack) log.d(e.stack);
+                try {
+                    require('dojoDebug').dbg('errors', {module: 'main.tools', message: e && (e.message || String(e)), stack: e && e.stack});
+                } catch (ignore) { /* debug must not change the tick */ }
             }
 
             // World
@@ -275,6 +278,9 @@ module.exports.loop = function () {
             } catch (e) {
                 log.e(`World: ${e && e.message || e}`);
                 if (e && e.stack) log.d(e.stack);
+                try {
+                    require('dojoDebug').dbg('errors', {module: 'main.world', message: e && (e.message || String(e)), stack: e && e.stack});
+                } catch (ignore) { /* debug must not change the tick */ }
             }
 
             // Invariant counters run after world so room getters are already warm.

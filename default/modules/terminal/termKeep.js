@@ -87,7 +87,13 @@ function warehouseBag(room) {
 function warehouseAmount(room, resource) {
     if (!room || !resource) return 0;
     const bag = warehouseBag(room);
-    return (bag && bag[resource]) || 0;
+    let n = (bag && bag[resource]) || 0;
+    if (n >= 30 || !room.store) return n;
+    try {
+        const stored = room.store(resource, true) || 0;
+        if (stored > n) n = stored;
+    } catch (e) { /* bag is the fallback */ }
+    return n;
 }
 
 let empireWhTick = -1;

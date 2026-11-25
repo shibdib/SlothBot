@@ -32,6 +32,54 @@ function abortPhrase(why, outcome) {
     return `${losses} losses and no wave landed. Backoff ${delay}.`;
 }
 
+// Soft cancels (no intel, not a threat, stale, too many ops) used to
+// delete the target while a wave was still boosting at home. A stall,
+// body, or loss timeout still aborts, and says so.
+function keepFormingTarget(key, why) {
+    let forming = false;
+    try {
+        forming = require('spawnOperations').hasUncommittedWaitForWave(key);
+    } catch (e) {
+        forming = false;
+    }
+    const gate = require('module.boostClaim').abortFormingTarget(why || '', forming);
+    if (gate === 'keep') {
+        const target = Memory.targetRooms && Memory.targetRooms[key];
+        if (target && target._formKeep !== Game.time) {
+            target._formKeep = Game.time;
+            log.a(`Keeping ${target.type || 'operation'} in ${roomLink(key)} — a wave is still forming.`, 'HIGH COMMAND: ');
+        }
+        return true;
+    }
+    if (gate === 'abort') {
+        log.a(`Aborting forming wave in ${roomLink(key)}.`, 'HIGH COMMAND: ');
+    }
+    // A sealed squad is no longer "forming", so a soft cancel used to delete
+    // the target under it. Body, stall, and loss timeouts still remove it.
+    if (why === 'body' || why === 'stall' || why === 'losses') return false;
+    if (hasCommittedSquad(key)) {
+        const target = Memory.targetRooms && Memory.targetRooms[key];
+        if (target && target._liveKeep !== Game.time) {
+            target._liveKeep = Game.time;
+            log.a(`Keeping ${target.type || 'operation'} in ${roomLink(key)} — a committed squad is still out.`, 'HIGH COMMAND: ');
+        }
+        return true;
+    }
+    return false;
+}
+
+function hasCommittedSquad(key) {
+    if (!key || typeof Game === 'undefined' || !Game.creeps) return false;
+    for (const name in Game.creeps) {
+        const c = Game.creeps[name];
+        if (!c || !c.my || !c.memory || c.memory.destination !== key) continue;
+        const op = c.memory.operation;
+        if (op !== 'roomDenial' && op !== 'stronghold') continue;
+        if (c.memory.initialFormUp || (c.memory.misc && c.memory.misc.sealed)) return true;
+    }
+    return false;
+}
+
 function dropSiegeQueue(key) {
     try {
         const queue = require('spawnQueue');
@@ -104,6 +152,7 @@ function manageMilitary() {
             } catch (e) { /* recorder optional */
             }
             const why = offensiveGate.siegeAbortReason(target, Game.time, key);
+            if (why && keepFormingTarget(key, why)) continue;
             if (why) {
                 let intel = typeof INTEL !== 'undefined' ? INTEL[key] : null;
                 if (!intel && typeof INTEL !== 'undefined') intel = INTEL[key] = {name: key};
@@ -202,6 +251,7 @@ function manageMilitary() {
                 else staleMulti = 8;
 
                 if (INTEL[key] && FRIENDLIES.includes(intelOwner(INTEL[key]))) {
+                    if (keepFormingTarget(key)) continue;
                     log.a(`Canceling roomDenial in ${roomLink(key)} — too many sieges or non-hostile.`, 'HIGH COMMAND: ');
                     stampOperationCooldown(key, target);
                     delete Memory.targetRooms[key];
@@ -211,6 +261,7 @@ function manageMilitary() {
                 if (!nukePending && INTEL[key]) {
                     const siegeOwner = intelOwner(INTEL[key]);
                     if (siegeOwner && !keepOffensiveOp(siegeOwner, key, warTargetUsers)) {
+                        if (keepFormingTarget(key)) continue;
                         log.a(`Canceling roomDenial in ${roomLink(key)} — too many sieges or non-hostile.`, 'HIGH COMMAND: ');
                         stampOperationCooldown(key, target);
                         delete Memory.targetRooms[key];
@@ -226,13 +277,15 @@ function manageMilitary() {
                 if (!nukePending && activeNonSiege > operationLimit) {
                     log.a(`Canceling ${type} in ${roomLink(key)} — too many operations.`, 'HIGH COMMAND: ');
                     stampOperationCooldown(key, target);
-                    delete Memory.targetRooms[key];
+                    if (keepFormingTarget(key)) continue;
+                delete Memory.targetRooms[key];
                     activeNonSiege--;
                     continue;
                 }
                 if (INTEL[key] && FRIENDLIES.includes(intelOwner(INTEL[key]))) {
                     log.a(`Canceling ${type} in ${roomLink(key)} — not a war target.`, 'HIGH COMMAND: ');
-                    delete Memory.targetRooms[key];
+                    if (keepFormingTarget(key)) continue;
+                delete Memory.targetRooms[key];
                     activeNonSiege--;
                     continue;
                 }
@@ -243,7 +296,8 @@ function manageMilitary() {
                     const denialOwner = intelOwner(INTEL[key]);
                     if (denialOwner && !keepOffensiveOp(denialOwner, key, warTargetUsers)) {
                         log.a(`Canceling ${type} in ${roomLink(key)} — not a war target.`, 'HIGH COMMAND: ');
-                        delete Memory.targetRooms[key];
+                        if (keepFormingTarget(key)) continue;
+                delete Memory.targetRooms[key];
                         activeNonSiege--;
                         continue;
                     }
@@ -260,7 +314,8 @@ function manageMilitary() {
                         log.a(`Canceling guard in ${roomLink(key)} — room is no longer owned.`, 'HIGH COMMAND: ');
                         notifySiegeEnd(key, 'SUCCESS', target);
                         if (!campIntel.owner) tryQueueClaimMission(key, {fromSiege: true});
-                        delete Memory.targetRooms[key];
+                        if (keepFormingTarget(key)) continue;
+                delete Memory.targetRooms[key];
                         activeNonSiege--;
                         continue;
                     }
@@ -270,7 +325,8 @@ function manageMilitary() {
                 if (activeNonSiege > operationLimit) {
                     log.a(`Canceling guard in ${roomLink(key)} — too many operations.`, 'HIGH COMMAND: ');
                     stampOperationCooldown(key, target);
-                    delete Memory.targetRooms[key];
+                    if (keepFormingTarget(key)) continue;
+                delete Memory.targetRooms[key];
                     activeNonSiege--;
                     continue;
                 }
@@ -280,7 +336,8 @@ function manageMilitary() {
                     && !FRIENDLIES.includes(INTEL[key].owner)
                     && !keepOffensiveOp(INTEL[key].owner, key, warTargetUsers)) {
                     log.a(`Canceling guard in ${roomLink(key)} — not a war target.`, 'HIGH COMMAND: ');
-                    delete Memory.targetRooms[key];
+                    if (keepFormingTarget(key)) continue;
+                delete Memory.targetRooms[key];
                     activeNonSiege--;
                     continue;
                 }
@@ -295,11 +352,13 @@ function manageMilitary() {
                 }
                 staleMulti = 5;
                 if (!INTEL[key] || !INTEL[key].invaderCore || INTEL[key].invaderCore < Game.time) {
+                    if (keepFormingTarget(key)) continue;
                     log.a(`Canceling stronghold in ${roomLink(key)} — core gone.`, 'HIGH COMMAND: ');
                     delete Memory.targetRooms[key];
                     continue;
                 }
                 if (INTEL[key].invaderCoreInvuln && INTEL[key].invaderCoreInvuln > Game.time) {
+                    if (keepFormingTarget(key)) continue;
                     log.a(`Canceling stronghold in ${roomLink(key)} — core invulnerable.`, 'HIGH COMMAND: ');
                     delete Memory.targetRooms[key];
                     continue;
@@ -313,12 +372,14 @@ function manageMilitary() {
             case 'score':
             case 'scoreCleaner':
             case 'claim':
+                if (keepFormingTarget(key)) continue;
                 delete Memory.targetRooms[key];
                 continue;
         }
 
         if (_.includes(Memory.nonCombatRooms, key)) {
-            delete Memory.targetRooms[key];
+            if (keepFormingTarget(key)) continue;
+                delete Memory.targetRooms[key];
             log.a(`Canceling operation in ${roomLink(key)} — manual non-combat room.`, 'HIGH COMMAND: ');
             continue;
         }
@@ -328,6 +389,7 @@ function manageMilitary() {
         if (!INTEL[key]) {
             if (Game.rooms[key]) Game.rooms[key].cacheRoomIntel();
             else if (type !== 'scout' && !occupyHold && !nukePending) {
+                if (keepFormingTarget(key)) continue;
                 log.a(`Canceling operation in ${roomLink(key)} — no intel.`, 'HIGH COMMAND: ');
                 delete Memory.targetRooms[key];
                 continue;
@@ -341,6 +403,7 @@ function manageMilitary() {
         const lastKillTime = lastKill && lastKill.deathTime;
         const lastActivity = Math.max(target.tick || 0, lastKillTime || 0, target.lastWave || 0);
         if (!occupyHold && !nukePending && lastActivity + staleWindow < Game.time) {
+            if (keepFormingTarget(key)) continue;
             log.a(`Canceling operation in ${roomLink(key)} — stale.`, 'HIGH COMMAND: ');
             stampOperationCooldown(key, target);
             delete Memory.targetRooms[key];
@@ -349,13 +412,15 @@ function manageMilitary() {
 
         if (owner === MY_USERNAME && !(target.manual && type === 'guard')) {
             log.a(`Canceling operation in ${roomLink(key)} — targeting our own room.`, 'HIGH COMMAND: ');
-            delete Memory.targetRooms[key];
+            if (keepFormingTarget(key)) continue;
+                delete Memory.targetRooms[key];
             continue;
         }
 
         if (owner && (FRIENDLIES.includes(owner) || checkForNap(owner)) && !(target.manual && type === 'guard')) {
             log.a(`Canceling operation in ${roomLink(key)} — allied/NAP room.`, 'HIGH COMMAND: ');
-            delete Memory.targetRooms[key];
+            if (keepFormingTarget(key)) continue;
+                delete Memory.targetRooms[key];
             continue;
         }
 
@@ -363,7 +428,8 @@ function manageMilitary() {
             type !== 'scout' && type !== 'guard' && type !== 'roomDenial' && owner &&
             !keepOffensiveOp(owner, key, warTargetUsers)) {
             log.a(`Canceling operation in ${roomLink(key)} — ${owner} no longer a threat.`, 'HIGH COMMAND: ');
-            delete Memory.targetRooms[key];
+            if (keepFormingTarget(key)) continue;
+                delete Memory.targetRooms[key];
             continue;
         }
 
@@ -380,7 +446,8 @@ function manageMilitary() {
                 }
             }
             stampOperationCooldown(key, target);
-            delete Memory.targetRooms[key];
+            if (keepFormingTarget(key)) continue;
+                delete Memory.targetRooms[key];
             continue;
         }
 
@@ -397,6 +464,7 @@ function manageMilitary() {
                     }
                 }
                 stampOperationCooldown(key, target);
+                if (keepFormingTarget(key)) continue;
                 delete Memory.targetRooms[key];
                 continue;
             }
@@ -416,6 +484,7 @@ function trimOutsideSiegeRing(activeSiege, warTargetUsers) {
             // Threats and the defensive bubble stay, same as keepOffensiveOp.
             // Campaign membership is included in that check.
             if (keepOffensiveOp(owner, key, warTargetUsers)) continue;
+            if (keepFormingTarget(key)) continue;
             log.a(`Canceling roomDenial in ${roomLink(key)} — not the campaign.`, 'HIGH COMMAND: ');
             stampOperationCooldown(key, op);
             delete Memory.targetRooms[key];
@@ -442,6 +511,7 @@ function trimOutsideSiegeRing(activeSiege, warTargetUsers) {
     const keepStretch = inRing.length ? 0 : 1;
     for (let i = keepStretch; i < outRing.length; i++) {
         const s = outRing[i];
+        if (keepFormingTarget(s.key)) continue;
         log.a(`Canceling roomDenial in ${roomLink(s.key)} — outside siege ring.`, 'HIGH COMMAND: ');
         stampOperationCooldown(s.key, s.op);
         delete Memory.targetRooms[s.key];
@@ -470,6 +540,7 @@ function trimExcessSieges(activeSiege) {
     });
     for (let i = 0; i < sieges.length && activeSiege > state.SIEGE_LIMIT; i++) {
         const s = sieges[i];
+        if (keepFormingTarget(s.key)) continue;
         log.a(`Canceling roomDenial in ${roomLink(s.key)} — over siege limit.`, 'HIGH COMMAND: ');
         stampOperationCooldown(s.key, s.op);
         delete Memory.targetRooms[s.key];

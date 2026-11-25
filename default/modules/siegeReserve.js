@@ -164,11 +164,25 @@ function stocksOf(name) {
     if (!name || typeof Game === 'undefined' || !Game.rooms) return {};
     const room = Game.rooms[name];
     if (!room) return {};
+    let bag = {};
     try {
-        return require('termKeep').warehouseBag(room) || {};
+        bag = require('termKeep').warehouseBag(room) || {};
     } catch (e) {
-        return {};
+        bag = {};
     }
+    // warehouseBag is storage + terminal. A room whose T3 is only on
+    // room.store (the harness bag, or storage not grouped yet) still covers
+    // the wave. One lookup per combat mineral, and only when the bag is short.
+    if (room.store) {
+        const keys = ['XGHO2', 'XLHO2', 'XKHO2', 'XZHO2', 'XZH2O', 'XUH2O'];
+        for (let i = 0; i < keys.length; i++) {
+            if ((bag[keys[i]] || 0) >= 1000) continue;
+            let n = 0;
+            try { n = room.store(keys[i], true) || 0; } catch (e2) { n = 0; }
+            if (n > (bag[keys[i]] || 0)) bag[keys[i]] = n;
+        }
+    }
+    return bag;
 }
 
 function stagingOk(room) {
@@ -184,7 +198,13 @@ function spawnRoomFor(dest) {
         || (Memory.auxiliaryTargets && Memory.auxiliaryTargets[dest]);
     const name = op && op.assignedRoom;
     if (!name) return null;
-    return stagingOk(Game.rooms[name]) ? name : null;
+    const room = Game.rooms[name];
+    if (!room) return null;
+    const level = room.level || (room.controller && room.controller.level) || 0;
+    // A terminal is how another room ships the minerals in. The assigned
+    // room can boost from what it already holds without one.
+    if (level < 6) return null;
+    return name;
 }
 
 function listRooms(dest) {
@@ -215,6 +235,12 @@ function listRooms(dest) {
     return out;
 }
 
+function stampQueueWhy(dest, reason) {
+    if (!dest || typeof Memory === 'undefined') return;
+    if (!Memory._siegeQueueWhy) Memory._siegeQueueWhy = {};
+    Memory._siegeQueueWhy[dest] = reason;
+}
+
 function readyToQueue(dest, loadout, waitFor) {
     const now = (typeof Game !== 'undefined' && Game.time) || 0;
     const hold = readHold();
@@ -229,7 +255,39 @@ function readyToQueue(dest, loadout, waitFor) {
         spawnRoom: spawnRoomFor(dest),
         stocksOf: stocksOf,
     });
+    // A mineral nobody can ship is not a reason to sit on the queue. Drop
+    // it from this wave and cook it. Heal and tough still block the queue.
+    if (!decision.queue && decision.reason === 'pull' && decision.hold && decision.hold.need) {
+        const roomName = decision.hold.room;
+        const empire = {};
+        const rooms = listRooms(dest);
+        for (let i = 0; i < rooms.length; i++) {
+            if (!rooms[i] || rooms[i].name === roomName) continue;
+            const stocks = stocksOf(rooms[i].name);
+            for (const res in stocks) empire[res] = (empire[res] || 0) + (stocks[res] || 0);
+        }
+        const local = stocksOf(roomName);
+        const relaxed = require('module.boostClaim').relaxHold(decision.hold.need, (res) => ({
+            room: (local && local[res]) || 0,
+            empire: empire[res] || 0,
+        }));
+        decision.hold.need = relaxed.need;
+        if (relaxed.produce.length) decision.hold.produce = relaxed.produce;
+        if (relaxed.queue) decision.queue = true;
+    }
     publish(decision.hold);
+    const roomName = decision.hold && decision.hold.room;
+    const need = (decision.hold && decision.hold.need) || {};
+    const have = roomName ? stocksOf(roomName) : {};
+    const miss = [];
+    for (const res in need) {
+        const got = (have && have[res]) || 0;
+        if (got < need[res]) miss.push(res + ' ' + got + '/' + need[res]);
+    }
+    stampQueueWhy(dest, (decision.queue ? 'queue' : 'blocked')
+        + ' ' + (decision.reason || '')
+        + ' room=' + (roomName || 'none')
+        + (miss.length ? ' short=' + miss.join(',') : ' covered'));
     return !!decision.queue;
 }
 
@@ -931,6 +989,7 @@ module.exports = {
     pickRoom: pickRoom,
     decide: decide,
     readyToQueue: readyToQueue,
+    stampQueueWhy: stampQueueWhy,
     keepFor: keepFor,
     keepAmount: keepAmount,
     reservedElsewhere: reservedElsewhere,

@@ -10,7 +10,6 @@ const {
     keepMakingPrecursor,
     planHubSetup,
     claimExpired,
-    boostUntilFor,
     isSlowReaction,
     chooseReagentPair,
     secondReagentPair,
@@ -92,30 +91,11 @@ function uniqueProduceBoosts() {
 }
 
 function labHasLiveBoostClaim(lab) {
-    const mem = lab && lab.memory;
-    if (!mem) return false;
-    const requestors = mem.requestors;
-    if (requestors) {
-        for (let i = 0; i < requestors.length; i++) {
-            if (requestors[i] && Game.getObjectById(requestors[i])) return true;
-        }
-    }
-    const reserved = mem.preReservedFor;
-    if (reserved) {
-        for (let i = 0; i < reserved.length; i++) {
-            const name = reserved[i];
-            if (name && (Game.creeps[name] || (Memory.creeps && Memory.creeps[name]))) return true;
-        }
-    }
-    return false;
+    return require('module.boostClaim').isLocked(lab && lab.memory, lab && lab.room && lab.room.name);
 }
 
 function clearStaleBoostClaim(mem) {
-    mem.neededBoost = undefined;
-    mem.amount = undefined;
-    mem.paused = undefined;
-    delete mem.requestors;
-    delete mem.preReservedFor;
+    require('module.boostClaim').clearClaim(mem);
 }
 
 function activeLabs(room) {
@@ -356,9 +336,40 @@ class LabManager {
         return (Game.time || 0) - (hold.tick || 0) < 3000;
     }
 
+    // Compounds the wave plan could not ship. A hold by itself still
+    // keeps the current cook (tough stays on the hub while heal is pulled).
+    // produce is the list that must actually start, ahead of LHO2.
+    holdCookTarget(room) {
+        const hold = typeof Memory !== 'undefined' && Memory._boostHold;
+        if (!hold || !room || hold.room !== room.name) return null;
+        const produce = hold.produce || [];
+        if (!produce.length) return null;
+        const ordered = produce.slice();
+        ordered.sort((a, b) => (warehouseAmount(room, a) || 0) - (warehouseAmount(room, b) || 0));
+        for (let i = 0; i < ordered.length; i++) {
+            const res = ordered[i];
+            if ((warehouseAmount(room, res) || 0) > 0 && this.empireAmount(res) >= (hold.need && hold.need[res] || 0)) continue;
+            const made = this.findProducible(room, res, false, false);
+            if (made) return made;
+            return res;
+        }
+        return null;
+    }
+
     retargetIfInvalid(room, labs) {
         const current = room.memory.producingBoost;
-        if (!current || this.isValidProductionTarget(room, current)) return;
+        // LHO2 used to stay on the hub for the whole hold, including while
+        // the hold's unmet mineral was XZH2O and no lab ever held it.
+        const gap = this.holdCookTarget(room);
+        if (gap && current && gap !== current && !chainUses(BOOST_COMPONENTS, gap, current)) {
+            const before = current;
+            this.setupProduction(this.hub, gap, room);
+            if (room.memory.producingBoost === gap && before !== gap) {
+                log.a(`${roomLink(room.name)} cooking ${gap} for the boost hold instead of ${before}.`);
+                return;
+            }
+        }
+        if (!room.memory.producingBoost || this.isValidProductionTarget(room, room.memory.producingBoost)) return;
 
         const hubIds = this.primaryLabs[room.name];
         if (!this.hub || this.hub.length < 2 || !hubIds || !labs.some(lab => !hubIds.includes(lab.id))) return;
@@ -826,6 +837,8 @@ class LabManager {
             && !this.empireStockWouldSkip(room, held.boost)) {
             return held.boost;
         }
+        const gap = this.holdCookTarget(room);
+        if (gap) return gap;
         // One compound for this room, chosen from the shared deficit list.
         // Fall through only when this room was not given a chain.
         const assigned = this.assignedTarget(room);
@@ -1108,61 +1121,15 @@ class LabManager {
     }
 
     cleanLabs(labs) {
+        const claims = require('module.boostClaim');
         labs.forEach(lab => {
             const structMem = lab.room.memory._structureMemory;
             const mem = structMem && structMem[lab.id];
             if (!mem || !mem.neededBoost) return;
-            // Drop dead claimants every pass. A busy lab used to return while any
-            // one creep was alive, so requestors and preReservedFor grew forever.
-            // Spawn writes Memory.creeps a tick before Game.creeps exists, so a
-            // name still in Memory.creeps is an egg, not a corpse.
-            if (mem.requestors) {
-                const live = [];
-                for (let i = 0; i < mem.requestors.length; i++) {
-                    const id = mem.requestors[i];
-                    if (id && Game.getObjectById(id)) live.push(id);
-                }
-                if (live.length) mem.requestors = live;
-                else delete mem.requestors;
-            }
-            if (mem.preReservedFor) {
-                const live = [];
-                for (let i = 0; i < mem.preReservedFor.length; i++) {
-                    const name = mem.preReservedFor[i];
-                    if (name && (Game.creeps[name] || (Memory.creeps && Memory.creeps[name]))) live.push(name);
-                }
-                if (live.length) mem.preReservedFor = live;
-                else delete mem.preReservedFor;
-            }
-            if (mem.requestors) {
-                mem.requested = Game.time;
-                const until = boostUntilFor(Game.time, mem.combat, false);
-                if (!(mem.boostUntil > until)) mem.boostUntil = until;
-                return;
-            }
-            if (mem.preReservedFor) {
-                mem.requested = Game.time;
-                const wave = mem.preReservedFor.length > 1 || mem.combat;
-                const until = boostUntilFor(Game.time, mem.combat, wave);
-                if (!(mem.boostUntil > until)) mem.boostUntil = until;
-                return;
-            }
-            // No live owner. boostUntil is the reservation. Older claims that
-            // never stored one still use the 150 / 250 tick grace.
-            if (claimExpired({
-                neededBoost: mem.neededBoost,
-                boostUntil: mem.boostUntil,
-                requested: mem.requested,
-                amount: mem.amount,
-            }, Game.time)) {
-                mem.neededBoost = undefined;
-                mem.amount = undefined;
-                mem.paused = undefined;
-                mem.requested = undefined;
-                delete mem.combat;
-                delete mem.boostUntil;
-                lab.memory = undefined;
-            }
+            // Dead ids, departed creeps, and a boostUntil that has passed.
+            // An egg (Memory.creeps, no Game.creeps yet) keeps the lab.
+            const state = claims.sweep(mem, lab.room && lab.room.name, {dropMissing: true, refresh: true, now: Game.time});
+            if (state === 'clear') lab.memory = undefined;
         });
     }
 

@@ -77,6 +77,12 @@ const stubs = {
     'module.energyGovernor': {
         roomInEnergyRecovery: () => false,
     },
+    // labController's live-claim guard reads this. No claims in these cases.
+    'module.boostClaim': {
+        isLocked: () => false,
+        clearClaim: () => {},
+        sweep: () => 'clear',
+    },
 };
 
 const realLoad = Module._load;

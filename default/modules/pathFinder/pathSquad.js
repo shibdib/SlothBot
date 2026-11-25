@@ -369,6 +369,20 @@ function rejectSquadStep(creep, path, packed, movers) {
     dropSquadPath(creep);
     if (rescueSquadExit(creep, packed, movers)) return true;
     if (transit) cache.stepBlockedTick = Game.time;
+    if (typeof Memory !== 'undefined' && Memory.dojoDebug === true && creep) {
+        try {
+            require('dojoDebug').dbg('move', {
+                name: creep.name,
+                path: 'squadMove',
+                via: 'hold',
+                rc: 0,
+                detail: 'all-or-nothing',
+                x: creep.pos && creep.pos.x,
+                y: creep.pos && creep.pos.y,
+                room: creep.pos && creep.pos.roomName,
+            });
+        } catch (e) { /* debug must not change the step */ }
+    }
     return false;
 }
 
@@ -766,6 +780,19 @@ function squadMove(creep, path) {
     }
 
     const newLeaderPos = posAfterMove(creep.pos, move);
+    // A blocked north exit used to detour the quad out the west side into
+    // a room that is farther from the target. Never step away from dest.
+    if (dest && newLeaderPos && Game.map) {
+        const leaving = newLeaderPos.roomName !== creep.pos.roomName;
+        if (leaving) {
+            const now = Game.map.getRoomLinearDistance(creep.pos.roomName, dest);
+            const then = Game.map.getRoomLinearDistance(newLeaderPos.roomName, dest);
+            if (then >= now) {
+                dropSquadPath(creep);
+                return false;
+            }
+        }
+    }
     const leaderEnteringDest = !!(dest && newLeaderPos && newLeaderPos.roomName === dest
         && creep.pos.roomName !== dest);
     const misc = creep.memory.misc;
@@ -780,7 +807,16 @@ function squadMove(creep, path) {
     if (!clearSquadFootprint(creep, packed, move)) return rescueSquadExit(creep, packed, movers);
 
     if (creep.memory.squadBreach) creep.memory.squadBreach = undefined;
-    for (let i = 0; i < movers.length; i++) movers[i].move(move);
+    let pending = false;
+    for (let i = 0; i < movers.length; i++) {
+        if (movers[i]._movedThisTick !== Game.time) pending = true;
+    }
+    if (!pending) return false;
+    for (let i = 0; i < movers.length; i++) {
+        if (movers[i]._movedThisTick === Game.time) continue;
+        movers[i].move(move);
+        movers[i]._movedThisTick = Game.time;
+    }
 
     // Followers run in undefined order; this tick's intent wins over getInPosition.
     creep.memory.squadMoveTick = Game.time;
@@ -865,6 +901,33 @@ function clearSquadFootprint(leader, packed, direction) {
 // Tower-damage and breach costs only in the room this squad is attacking.
 // Transit rooms keep the plain formation matrix. Kite still avoids towers
 // and does not open walls to flee.
+function paintSideEdges(matrix, roomName, dest) {
+    if (!matrix || !matrix.get || !dest || !Game.map) return;
+    let forward = exitDirectionTo(roomName, dest);
+    if (!forward && Game.map.describeExits) {
+        const exits = Game.map.describeExits(roomName) || {};
+        let best = Game.map.getRoomLinearDistance(roomName, dest);
+        for (const key in exits) {
+            const d = Game.map.getRoomLinearDistance(exits[key], dest);
+            if (d < best) {
+                best = d;
+                forward = exitDirectionTo(roomName, exits[key]);
+            }
+        }
+    }
+    const cost = 30;
+    const raise = (x, y) => {
+        if (x < 0 || y < 0 || x > 49 || y > 49) return;
+        if (matrix.get(x, y) < cost) matrix.set(x, y, cost);
+    };
+    for (let i = 0; i < 50; i++) {
+        if (forward !== LEFT) { raise(0, i); raise(1, i); }
+        if (forward !== RIGHT) { raise(49, i); raise(48, i); }
+        if (forward !== TOP) { raise(i, 0); raise(i, 1); }
+        if (forward !== BOTTOM) { raise(i, 49); raise(i, 48); }
+    }
+}
+
 function matrixForRoom(creep, roomName, orientation, squadSize, flee) {
     const dest = creep.memory && creep.memory.destination;
     if (dest && dest === roomName) {
@@ -876,7 +939,9 @@ function matrixForRoom(creep, roomName, orientation, squadSize, flee) {
             withdraw: !!flee
         });
     }
-    return getSquadMatrix(roomName, orientation, squadSize, creep);
+    const matrix = getSquadMatrix(roomName, orientation, squadSize, creep);
+    if (dest && dest !== roomName) paintSideEdges(matrix, roomName, dest);
+    return matrix;
 }
 
 function isOccupiedByEnemy(leader, pos) {
@@ -982,11 +1047,9 @@ Creep.prototype.shibSquadMovement = function (target, options = {}) {
     return squadMove(this, cache.path);
 };
 
-Creep.prototype.shibSquadKite = function (fleeRange = FLEE_RANGE, options = {}) {
-    ensureShibSquadMove(this);
-    options.squad = true;
-    options.flee = true;
 
+Creep.prototype.shibSquadKite = function () {
+    const fleeRange = FLEE_RANGE;
     const threats = gatherThreats(this, fleeRange);
     if (!threats.length) return false;
 
@@ -1013,10 +1076,11 @@ Creep.prototype.shibSquadKite = function (fleeRange = FLEE_RANGE, options = {}) 
     return !!squadMove(this, serializePath(this.pos, result.path));
 };
 
-Creep.prototype.shibSquadStep = function (direction) {
-    if (!(direction >= TOP && direction <= TOP_LEFT)) return false;
-    return squadMove(this, String(direction));
+
+Creep.prototype.shibSquadStep = function () {
+    return false;
 };
+
 
 module.exports = {
 

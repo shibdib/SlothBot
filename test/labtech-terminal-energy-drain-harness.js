@@ -67,6 +67,16 @@ const STUBS = {
         hubManagerAdjacentTo: () => false,
     },
     bodyHelpers: {terminalEnergyFloor: () => 15000},
+    // #84 (boost claims) adds this require to role.labTech. No claims in these cases.
+    'module.boostClaim': {
+        claimRejectsResource: () => false,
+        planHaul: () => null,
+        mineralFree: () => 0,
+        energyNeed: () => 0,
+        isLocked: () => false,
+        clearClaim: () => {},
+        sweep: () => 'clear',
+    },
 };
 
 const origRequire = Module.prototype.require;
