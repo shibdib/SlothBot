@@ -381,6 +381,48 @@ function boostClaimNeedsHaul(room) {
     return false;
 }
 
+// A LabTech is worth a spawn slot only where boosts are made or claimed.
+// Live claims go through module.boostClaim, the same owner the labs use.
+function hasLiveBoostClaim(room) {
+    const labs = room && room.labs;
+    if (!labs || !labs.length) return false;
+    const boostClaim = require('module.boostClaim');
+    const mems = room.memory && room.memory._structureMemory;
+    for (let i = 0; i < labs.length; i++) {
+        const lab = labs[i];
+        if (!lab) continue;
+        const mem = (mems && mems[lab.id]) || lab.memory;
+        if (mem && mem.neededBoost && boostClaim.isLocked(mem, room.name)) return true;
+    }
+    return false;
+}
+
+// Producing a boost, a lab that still needs its haul, or a live claim.
+function roomHasBoostWork(room) {
+    if (!room) return false;
+    if (room.memory && room.memory.producingBoost) return true;
+    if (boostClaimNeedsHaul(room)) return true;
+    return hasLiveBoostClaim(room);
+}
+
+// Capacity only. The probe creep is never spawned or moved.
+const LAB_DUTY_PROBE_CAPACITY = 800;
+
+// Factory, power, nuker, cleanup, and overflow duties belong to a live colony
+// hauler (#173). With no hauler alive, the same planner says whether a
+// LabTech must do them, so labs, factory, power, and nuker do not starve.
+function labTechWanted(room, harvestDeposit, miningThorium) {
+    if (!room) return false;
+    if (roomHasBoostWork(room)) return true;
+    if (harvestDeposit && (room.storage || room.terminal)) return true;
+    if (miningThorium && room.storage) return true;
+    if (!room.storage) return false;
+    const RoleLabTech = require('role.labTech');
+    if (RoleLabTech.hasLiveColonyHauler(room)) return false;
+    const probe = {store: {getCapacity: () => LAB_DUTY_PROBE_CAPACITY}};
+    return !!RoleLabTech.planHaulerDuty(room, probe);
+}
+
 function miscCreepQueue(room) {
     if (roomInSpawnRecovery(room)) return;
     if (!spawnState.throttleReady(spawnState.miscTick, room.name, spawnState.MISC_INTERVAL)) return;
@@ -401,9 +443,10 @@ function miscCreepQueue(room) {
     // loses to harvest/haul/remotes.
     clearRoomRoleQueue(room.name, 'labTech');
     // 25 CARRY is 2500 energy. Leave the slot empty until the bank can fill it.
-    if (!roomSpawnStarved(room) && ((room.storage && (room.terminal || room.factory
-            || (room.labs && room.labs.length) || miningThorium))
-        || (harvestDeposit && (room.storage || room.terminal)))) {
+    // Only boost work, a mineral or thorium need, or a moved duty with no live
+    // hauler queues one (labTechWanted). Factory-only, power-only, nuker-only,
+    // and warehouse-only rooms with a hauler alive get no LabTech.
+    if (!roomSpawnStarved(room) && labTechWanted(room, harvestDeposit, miningThorium)) {
         // A siege wave floors near hauler+0.5 and used to spawn the whole
         // quad before the only creep that can fill the labs. The cheap lab
         // scan runs first so getCreepCount is only read when a haul is due.
@@ -500,4 +543,4 @@ function miscCreepQueue(room) {
     noteMisc();
 }
 
-module.exports = {miscCreepQueue};
+module.exports = {miscCreepQueue, labTechWanted, roomHasBoostWork};
