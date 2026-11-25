@@ -16,6 +16,15 @@ const FILE = path.join(ROOT, 'default/modules/pathFinder/pathTraffic.js');
 global.MOVE = 'move';
 global.OK = 0;
 global.ERR_TIRED = -11;
+// pathTraffic builds its spawn-exit direction table at module load.
+global.TOP = 1;
+global.TOP_RIGHT = 2;
+global.RIGHT = 3;
+global.BOTTOM_RIGHT = 4;
+global.BOTTOM = 5;
+global.BOTTOM_LEFT = 6;
+global.LEFT = 7;
+global.TOP_LEFT = 8;
 global.PRIORITIES = {
     hauler: 2,
     drone: 3,
