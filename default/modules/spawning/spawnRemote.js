@@ -813,8 +813,17 @@ function handleThreatLevel(room, remoteName) {
 
 function remoteCreepArmed(creep) {
     if (!creep) return false;
-    if (creep.hasActiveBodyparts(ATTACK) || creep.hasActiveBodyparts(RANGED_ATTACK)) return true;
-    if (creep.hasActiveBodyparts(HEAL) || creep.hasActiveBodyparts(WORK)) return true;
+    return require('module.homeDefense').classifyHostileBody(creep.body).armed;
+}
+
+// The origin's live remote assignments. A room not in here is abandoned.
+function isAssignedRemote(remoteName, homeName) {
+    if (!remoteName || !homeName) return false;
+    const targets = ROOM_REMOTE_TARGETS[homeName];
+    if (!targets) return false;
+    for (let i = 0; i < targets.length; i++) {
+        if (targets[i] && targets[i].room === remoteName) return true;
+    }
     return false;
 }
 
@@ -826,32 +835,44 @@ function assignedRemoteNeedsPatrol(remoteName, homeName) {
     // keepers is worse than waiting out invaderTTL.
     if (intel.sk || remoteMining.isKeeperYieldRoom(remoteName)) return false;
     const vis = Game.rooms[remoteName];
+    const homeDefense = require('module.homeDefense');
     let armed = false;
+    let unarmedPlayer = false;
     let player = false;
     let ttl = 0;
     if (vis) {
         const hostiles = vis.hostileCreeps || [];
         for (let i = 0; i < hostiles.length; i++) {
             const c = hostiles[i];
-            if (!remoteCreepArmed(c)) continue;
-            armed = true;
             const owner = c.owner && c.owner.username;
+            const cls = homeDefense.classifyHostileBody(c.body, owner);
+            if (cls.unarmedPlayer) {
+                unarmedPlayer = true;
+                if ((c.ticksToLive || 0) > ttl) ttl = c.ticksToLive;
+                continue;
+            }
+            if (!cls.armed) continue;
+            armed = true;
             if (owner && owner !== 'Invader' && owner !== 'Source Keeper') player = true;
             if ((c.ticksToLive || 0) > ttl) ttl = c.ticksToLive;
         }
         // Vision wins. A threatLevel left from the last look is not a patrol.
-        if (!armed) return false;
+        if (!armed && !unarmedPlayer) return false;
     } else if ((intel.threatLevel || 0) > 1 && (intel.invaderTTL || 0) > Game.time) {
         armed = true;
         player = (intel.threatLevel || 0) >= 3;
         ttl = intel.invaderTTL - Game.time;
     }
-    if (!armed) return false;
+    // An unarmed player (CARRY/MOVE hauler) needs a patrol only in a remote
+    // this origin works. An abandoned room is not a patrol.
+    if (!armed && unarmedPlayer && !isAssignedRemote(remoteName, homeName)) return false;
+    if (!armed && !unarmedPlayer) return false;
     const distance = homeName && Game.map && Game.map.getRoomLinearDistance
         ? Game.map.getRoomLinearDistance(homeName, remoteName)
         : 1;
     const plan = require('module.homeDefense').remoteResponsePlan({
-        armed: true,
+        armed: armed,
+        unarmedPlayer: unarmedPlayer && !armed,
         player,
         threatLevel: player ? Math.max(intel.threatLevel || 0, 3) : (intel.threatLevel || 2),
         hostilePower: intel.hostilePower || 1,

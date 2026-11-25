@@ -130,7 +130,11 @@ function testGate() {
     assert(gate.isOffensiveWork({role: 'defender', operation: 'guard'}, false) === false, 'a defender is never offensive');
     assert(gate.isOffensiveWork({role: 'scout', operation: 'roomDenial'}, false) === false, 'a scout is not an offensive body');
     assert(gate.isOffensiveWork({role: 'longbow', operation: 'harass'}, false) === true, 'harass longbows are offensive');
-    assert(gate.isOffensiveWork({role: 'longbowSquad', operation: 'borderPatrol'}, false) === true, 'border-patrol squads are offensive');
+    assert(gate.isOffensiveWork({role: 'longbowSquad', operation: 'borderPatrol'}, false) === false, 'border-patrol squads are defense, not offense');
+    assert(gate.isOffensiveWork({role: 'longbow', operation: 'borderPatrol'}, false) === false, 'a border-patrol longbow is not gated under the rampart floor');
+    assert(gate.roomEligible({energy: 400000, rampartMin: 199999, rampartTarget: 200000}) === false, 'the rampart floor still blocks offense');
+    assert(gate.isOffensiveWork({role: 'longbow', operation: 'stronghold'}, false) === true, 'stronghold stays gated under the same floor');
+    assert(gate.isOffensiveWork({role: 'longbow', operation: 'harass'}, false) === true, 'harass stays gated under the same floor');
     assert(gate.isOffensiveWork({role: 'longbowSquad', operation: 'stronghold'}, false) === true, 'stronghold squads are offensive');
     assert(gate.isOffensiveWork({role: 'SKAttacker', operation: 'remote'}, false) === false, 'source-keeper work is not this gate');
 }
