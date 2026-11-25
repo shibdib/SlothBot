@@ -51,6 +51,13 @@ class RoleCommodityMiner {
             }
         }
 
+        // A creep with no destination cannot compute distances or be assigned work.
+        // Recycle it before any room math touches destination (getRoomLinearDistance throws on undefined).
+        if (!this.creep.memory.destination) {
+            this.creep.recycleCreep();
+            return true;
+        }
+
         // Set dropoff
         this.creep.memory.closestRoom = this.creep.memory.closestRoom || findClosestOwnedRoom(this.room.name, false, 4) || this.creep.memory.colony;
 
@@ -65,10 +72,6 @@ class RoleCommodityMiner {
 
         // Colony-local SK / sector-center mining does not use auxiliaryTargets.
         const localMineral = this.creep.memory.other && this.creep.memory.other.localMineral;
-        if (!this.creep.memory.destination) {
-            this.creep.recycleCreep();
-            return true;
-        }
         if (localMineral) {
             const colony = this.creep.memory.colony;
             const skRoom = this.creep.memory.other.skRoom || this.creep.memory.destination;
