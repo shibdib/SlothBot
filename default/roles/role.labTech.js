@@ -249,7 +249,23 @@ class RoleLabTech {
         this.performRoleActions();
     }
 
+    // The live boost plan is shared by preemptLiveBoostHaul and findTask for
+    // the length of this one pass only. Direct findTask callers outside a
+    // pass always plan fresh.
     performRoleActions() {
+        this._boostHaulScope = true;
+        this._liveBoostHaulSet = false;
+        this._liveBoostHaul = undefined;
+        try {
+            this.runRoleActions();
+        } finally {
+            this._boostHaulScope = false;
+            this._liveBoostHaulSet = false;
+            this._liveBoostHaul = undefined;
+        }
+    }
+
+    runRoleActions() {
         // A live boost fill, and forceFill in particular, replaces a drain
         // that is still "valid" because the hub has leftover mineral.
         if (this.preemptLiveBoostHaul()) return;
@@ -952,10 +968,10 @@ class RoleLabTech {
             && lab.store.getFreeCapacity(RESOURCE_ENERGY) > 0;
     }
 
-    // One boost plan per LabTech tick. Preemption and findTask must read the
+    // One boost plan per LabTech pass. Preemption and findTask must read the
     // same decision, otherwise a claim can be swept/planned twice in a pass.
     liveBoostHaul() {
-        if (this._liveBoostHaulTick === Game.time && this._liveBoostHaulSet) {
+        if (this._boostHaulScope && this._liveBoostHaulSet) {
             return this._liveBoostHaul;
         }
         const labs = this.room && this.room.labs;
@@ -964,9 +980,10 @@ class RoleLabTech {
         const storeTarget = this.pickStoreTarget(storage, terminal);
         const labStructMem = this.room && this.room.memory && this.room.memory._structureMemory;
         const haul = this.findLiveBoostTask(labs, labStructMem, storage, terminal, storeTarget);
-        this._liveBoostHaulTick = Game.time;
-        this._liveBoostHaul = haul;
-        this._liveBoostHaulSet = true;
+        if (this._boostHaulScope) {
+            this._liveBoostHaul = haul;
+            this._liveBoostHaulSet = true;
+        }
         return haul;
     }
 
