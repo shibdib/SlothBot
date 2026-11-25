@@ -332,12 +332,140 @@ function testTransferPending(grafana) {
     assert(JSON.parse(global.RawMemory.segments[31]).length === 2, 'both rows written');
 }
 
+function loadEnergyTracker() {
+    const file = path.join(ROOT, 'default/modules/module.energyTracker.js');
+    const src = fs.readFileSync(file, 'utf8');
+    const profiler = {
+        registerFN: function (fn) { return fn; },
+        registerClass: function (c) { return c; },
+        registerObject: function (o) { return o; },
+        wrap: function (fn) { return fn(); },
+    };
+    const mod = {exports: {}};
+    // Every other require in the tracker is lazy and wrapped in try/catch.
+    const localRequire = function (name) {
+        if (name === 'tools.profiler') return profiler;
+        throw new Error('unexpected require ' + name);
+    };
+    vm.runInThisContext(
+        '(function (exports, require, module) {\n' + src + '\n})',
+        {filename: file}
+    )(mod.exports, localRequire, mod);
+    return mod.exports;
+}
+
+// repairTargetSets is cached per room. The Sets are rebuilt only when a barrier, road,
+// or container id changes, never twice in one tick, and the owned-room rings keep moving.
+function testRepairSetCache() {
+    const realAdd = Set.prototype.add;
+    let tracked = 0;
+    try {
+        global.EVENT_ATTACK = 1;
+        global.EVENT_BUILD = 4;
+        global.EVENT_HARVEST = 5;
+        global.EVENT_HEAL = 6;
+        global.EVENT_REPAIR = 7;
+        global.EVENT_UPGRADE_CONTROLLER = 9;
+        global.EVENT_TRANSFER = 12;
+        global.TOWER_ENERGY_COST = 10;
+        global.LINK_LOSS_RATIO = 0.03;
+        global.RESOURCE_ENERGY = 'energy';
+        global.ENERGY_EXPENSE = {};
+        global.log = {d: function () {}, e: function () {}, a: function () {}, w: function () {}};
+        global.Memory = {};
+        global.ROOM_REMOTE_TARGETS = undefined;
+        global._energyHour = undefined;
+
+        const ids = function (prefix, n) {
+            const out = [];
+            for (let i = 0; i < n; i++) out.push({id: prefix + i});
+            return out;
+        };
+        let events = [];
+        const room = {
+            name: 'E1N1',
+            controller: {my: true},
+            getEventLog: function () { return events; },
+            barriers: ids('rb-', 3),
+            roads: ids('rd-', 2),
+            containers: ids('ct-', 1),
+            sources: [{id: 'src1', energy: 3000, energyCapacity: 3000, ticksToRegeneration: 100, memory: {}}],
+            towers: [],
+            links: [],
+            droppedEnergy: [],
+        };
+        global.MY_ROOMS = ['E1N1'];
+        global.Game = {
+            time: 7001,
+            creeps: {},
+            rooms: {E1N1: room},
+            getObjectById: function () { return null; },
+            cpu: {limit: 100, bucket: 9000, getUsed: function () { return 0; }},
+        };
+        const et = loadEnergyTracker();
+
+        Set.prototype.add = function (v) {
+            if (typeof v === 'string' && /^(rb|rd|ct)-/.test(v)) tracked++;
+            return realAdd.call(this, v);
+        };
+
+        const makeEvents = function (harvest, barrierTarget) {
+            return [
+                {event: EVENT_HARVEST, objectId: 'creep1', data: {targetId: 'src1', amount: harvest}},
+                {event: EVENT_UPGRADE_CONTROLLER, objectId: 'creep2', data: {energySpent: 20}},
+                {event: EVENT_REPAIR, objectId: 'creep3', data: {targetId: barrierTarget, energySpent: 100}},
+                {event: EVENT_REPAIR, objectId: 'creep3', data: {targetId: 'rd-1', energySpent: 40}},
+            ];
+        };
+
+        events = makeEvents(10, 'rb-1');
+        et.runAll();
+        let snap = et.snapshot('E1N1');
+        assert(snap.last && snap.last.rprBar === 100 && snap.last.rprInf === 40,
+            'repair split on a cold cache, got ' + JSON.stringify(snap.last));
+        assert(tracked === 6, 'sets built once for two repair events in a tick, got ' + tracked);
+        assert(snap.income === 10, 'income after first tick, got ' + snap.income);
+
+        Game.time = 7002;
+        events = makeEvents(30, 'rb-1');
+        et.runAll();
+        snap = et.snapshot('E1N1');
+        assert(tracked === 6, 'stable structures reuse the sets on the next tick, got ' + tracked);
+        assert(snap.last && snap.last.rprBar === 100 && snap.last.rprInf === 40,
+            'repair split unchanged on a cache hit, got ' + JSON.stringify(snap.last));
+        assert(snap.income === 20, 'owned-room income ring moves every tick, got ' + snap.income);
+        assert(snap.expense === 160, 'owned-room expense ring moves every tick, got ' + snap.expense);
+
+        Game.time = 7003;
+        events = makeEvents(30, 'rb-1');
+        et.runAll();
+        et.runAll();
+        assert(tracked === 6, 'a second runAll in the same tick does not rebuild the sets, got ' + tracked);
+
+        // A structure id change invalidates the cache. The new rampart must count as a barrier.
+        room.barriers = [{id: 'rb-0'}, {id: 'rb-new'}, {id: 'rb-2'}];
+        Game.time = 7004;
+        events = makeEvents(30, 'rb-new');
+        et.runAll();
+        snap = et.snapshot('E1N1');
+        assert(tracked === 12, 'an id change rebuilds the sets once, got ' + tracked);
+        assert(snap.last && snap.last.rprBar === 100 && snap.last.rprInf === 40,
+            'new barrier is split as a barrier, got ' + JSON.stringify(snap.last));
+    } catch (e) {
+        failed++;
+        console.error('FAIL repair set cache threw: ' + (e && e.stack || e));
+    } finally {
+        Set.prototype.add = realAdd;
+    }
+}
+
 testEmp();
 const grafana = loadGrafana();
 const names = installWorld();
 testSegment30(grafana, names);
 testFees(grafana);
 testTransferPending(grafana);
+testRepairSetCache();
 
 if (failed) {
     console.error(failed + ' failed');
