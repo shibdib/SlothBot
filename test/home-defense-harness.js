@@ -390,6 +390,35 @@ function testOutsideInvaderIsNotAPicket() {
     assert.strictEqual(player.deploy, true, 'a player camping the exit is still a picket');
 }
 
+function testUnarmedHunters() {
+    const hauler = {move: 16, carry: 32};
+    assert.strictEqual(hd.classifyHostileBody(hauler, 'Screepburner').kind, 'unarmedPlayer', 'a CARRY/MOVE player hauler is unarmed, not armed');
+    assert.strictEqual(hd.classifyHostileBody({move: 1}, 'Bob').kind, 'scout', 'a single MOVE is a scout');
+    assert.strictEqual(hd.classifyHostileBody({move: 2, tough: 1}, 'Bob').kind, 'scout', 'a 3-part body with no CARRY is a scout');
+    assert.strictEqual(hd.classifyHostileBody({move: 4, heal: 1}, 'Bob').kind, 'armed', 'a healer is armed');
+    assert.strictEqual(hd.classifyHostileBody({move: 2, claim: 1}, 'Bob').kind, 'unarmedPlayer', 'a CLAIM player is not a scout');
+    assert.strictEqual(hd.classifyHostileBody(hauler, 'Invader').kind, 'none', 'an unarmed NPC body is not a player');
+
+    const unarmed = {armed: false, unarmedPlayer: true, threatLevel: 0, ttl: 929, distance: 1, soloPower: 300};
+    const low = hd.remoteResponsePlan(unarmed);
+    assert.strictEqual(low.queue, 'solo', 'an unarmed hauler gets one solo at threat 0');
+    assert.strictEqual(low.reason, 'unarmed');
+    const one = hd.remoteResponsePlan(Object.assign({}, unarmed, {threatLevel: 1}));
+    assert.strictEqual(one.queue, 'solo', 'an unarmed hauler gets one solo at threat 1');
+    assert.strictEqual(hd.remoteResponsePlan(Object.assign({}, unarmed, {ttl: 40})).reason, 'gone', 'a dying unarmed creep is not a spawn');
+    assert.strictEqual(hd.remoteResponsePlan(Object.assign({}, unarmed, {existingCreeps: 1})).queue, 'none', 'a solo already there covers it');
+
+    const scout = hd.remoteResponsePlan({armed: false, unarmedPlayer: false, threatLevel: 0, ttl: 0});
+    assert.strictEqual(scout.queue, 'none', 'a scout is ignored');
+
+    const armedPlayer = hd.remoteResponsePlan({
+        armed: true, player: true, threatLevel: 3, hostilePower: 200,
+        parts: {attack: 4, ranged: 4, heal: 2},
+        ttl: 1000, distance: 1, soloPower: 300,
+    });
+    assert.strictEqual(armedPlayer.queue, 'squad', 'an armed player keeps the squad sizing');
+}
+
 function main() {
     testThreatBeatsNearestMelee();
     testRangedCoversTheCluster();
@@ -402,6 +431,7 @@ function main() {
     testHomeSpawnPlan();
     testRemoteResponse();
     testOutsideInvaderIsNotAPicket();
+    testUnarmedHunters();
     console.log('home-defense-harness: ok');
 }
 

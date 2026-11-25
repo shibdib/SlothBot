@@ -758,7 +758,9 @@ function processBuildQueue(room) {
     // free; 5-tick idle between 12-tick eggs is a large tax.
     const earlyRush = isColonyEarlyRush(room);
     const recovery = roomInSpawnRecovery(room);
-    if (!formingWave && !earlyRush && !recovery && !spawnState.throttleReady(spawnState.buildTick, room.name, 5)) {
+    // Remote defense is never throttled: a queued borderPatrol skips the 5-tick gap.
+    const defenseQueued = queue.some(i => !!i && i.operation === 'borderPatrol');
+    if (!formingWave && !earlyRush && !recovery && !defenseQueued && !spawnState.throttleReady(spawnState.buildTick, room.name, 5)) {
         noteBuildQueue(queue, 'throttle');
         noteDojoSpawn(room, queue, null, 'throttle');
         return;
