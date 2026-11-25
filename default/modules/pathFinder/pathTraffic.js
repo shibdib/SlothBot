@@ -81,12 +81,19 @@ function movementSortPriority(creep) {
     return creepTrafficPriority(creep);
 }
 
+// Decorate once: movementSortPriority walks memory and heap, so it runs one
+// time per creep instead of once per comparator call. Same order as before:
+// priority first, then name.
 function sortCreepsForMovement(creeps) {
-    return creeps.slice().sort((a, b) => {
-        const diff = movementSortPriority(a) - movementSortPriority(b);
-        if (diff) return diff;
-        return a.name.localeCompare(b.name);
-    });
+    const rows = new Array(creeps.length);
+    for (let i = 0; i < creeps.length; i++) {
+        const creep = creeps[i];
+        rows[i] = {creep, pri: movementSortPriority(creep), name: creep.name};
+    }
+    rows.sort((a, b) => (a.pri - b.pri) || a.name.localeCompare(b.name));
+    const out = new Array(rows.length);
+    for (let i = 0; i < rows.length; i++) out[i] = rows[i].creep;
+    return out;
 }
 
 /**
