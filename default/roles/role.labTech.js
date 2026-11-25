@@ -955,7 +955,7 @@ class RoleLabTech {
     // One boost plan per LabTech tick. Preemption and findTask must read the
     // same decision, otherwise a claim can be swept/planned twice in a pass.
     liveBoostHaul() {
-        if (this._liveBoostHaulTick === Game.time && this._liveBoostHaul !== undefined) {
+        if (this._liveBoostHaulTick === Game.time && this._liveBoostHaulSet) {
             return this._liveBoostHaul;
         }
         const labs = this.room && this.room.labs;
@@ -966,6 +966,7 @@ class RoleLabTech {
         const haul = this.findLiveBoostTask(labs, labStructMem, storage, terminal, storeTarget);
         this._liveBoostHaulTick = Game.time;
         this._liveBoostHaul = haul;
+        this._liveBoostHaulSet = true;
         return haul;
     }
 
