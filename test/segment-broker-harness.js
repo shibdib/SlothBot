@@ -135,13 +135,14 @@ global.CACHE = {};
 global.INTEL = {};
 runTick(sm, 1000, {boot: true});
 // boot tick asks for intel + paths; nothing else is due on 1001
-assert.deepStrictEqual(activeDb.slice().sort((a, b) => a - b), [0, 1, 2, 3, 69, 70], 'boot asks for intel+path, got ' + activeDb);
+assert.deepStrictEqual(activeDb.slice().sort((a, b) => a - b), [0, 1, 2, 3, 33, 69, 70], 'boot asks for intel+path+report, got ' + activeDb);
 runTick(sm, 1001);
 assert.strictEqual(Object.keys(INTEL).length, 40, 'intel read on tick 2');
 assert.deepStrictEqual(CACHE.ROUTE_CACHE, {r1: {route: ['A'], tick: 1}}, 'routes read');
 assert.ok(CACHE.PATH_CACHE.p1, 'paths read');
 assert.ok(!activeDb.includes(0), 'intel released after the read: ' + activeDb);
 assert.ok(activeDb.includes(69) && activeDb.includes(70), '69/70 always');
+assert.ok(!activeDb.includes(33), '33 dropped after reportParsed: ' + activeDb);
 
 // ---- 2. long run: caps hold, stats segments loaded on every stats tick ----
 let changed = 0;
@@ -169,7 +170,7 @@ assert.strictEqual(grafanaMisses, 0, 'no grafana misses');
 assert.ok(grafanaWrites[30] >= 145 && grafanaWrites[31] === grafanaWrites[30] && grafanaWrites[32] === grafanaWrites[30], 'stats written every 20: ' + JSON.stringify(grafanaWrites));
 const st = sm.stats();
 assert.ok(st.freeSlots.avg > 7 && st.freeSlots.avg < 8.1, 'free slots avg ' + st.freeSlots.avg);
-assert.ok(st.freeSlots.min >= 4, 'free slots min ' + st.freeSlots.min);
+assert.ok(st.freeSlots.min >= 3, 'free slots min ' + st.freeSlots.min);
 assert.strictEqual(st.missedReads, 0, 'no misses');
 assert.strictEqual(st.intelRead, 1);
 // stats() resets the window
