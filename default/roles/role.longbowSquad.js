@@ -552,9 +552,17 @@ class RoleLongbowSquad {
         creep.memory.lastPos = {x: creep.pos.x, y: creep.pos.y, roomName: creep.pos.roomName};
         this.recordSquadSiegeDeparture(creep);
 
+        // Resolve the leader's squad once per tick. getSquad() prunes dead IDs;
+        // reuse that result below so the same members are not looked up twice.
+        let squad = this._leaderSquadTick === Game.time ? this._leaderSquad : null;
+        if (!squad) {
+            squad = this.getSquad();
+            this._leaderSquadTick = Game.time;
+            this._leaderSquad = squad;
+        }
+
         // ensure all creeps in the squad have the same operation, and set followers to have the leaders operation
         if (creep.memory.operation) {
-            const squad = this.getSquad();
             const squadOperation = creep.memory.operation;
             for (const member of squad) {
                 if (member.memory.operation !== squadOperation) {
@@ -563,8 +571,6 @@ class RoleLongbowSquad {
             }
         }
 
-
-        const squad = this.getSquad();
         const fullSquad = squad.concat(creep);
         this.adoptDuoIfQuadRemnant(creep);
         this.rememberQuadAnchor(creep, fullSquad);
