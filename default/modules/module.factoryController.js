@@ -548,6 +548,12 @@ class FactoryControl {
         return FactoryControl.factoryBatteryInboundNeed(room) >= FactoryControl.batteryBatchCost();
     }
 
+    // Coarse used-capacity bin for the no-recipe fingerprint. Ordinary hauls
+    // stay in the same bin so they do not force a replan.
+    static inventoryBin(n) {
+        return Math.floor((n || 0) / 5000);
+    }
+
     static terminalBatterySendAmount(surplus, terminalFreeCapacity) {
         const free = terminalFreeCapacity || TERMINAL_BATTERY_SEND_MAX;
         return Math.min(surplus, TERMINAL_BATTERY_SEND_MAX, free);
@@ -586,6 +592,11 @@ class FactoryControl {
         const factoryLevel = factory.level || 0;
 
         if (currentTime % 1000 === 0) this._pruneTrackers();
+
+        // Idle factory still inside its cooldown window: nothing can be
+        // selected or produced this tick, so skip the store and recipe walk.
+        // A producing factory never takes this exit, so produce() is unaffected.
+        if (!factory.memory.producing && (tickTracker[room.name] || 0) + (cooldownTracker[room.name] || 10) > currentTime) return;
 
         // Render production label every tick so it stays visible during cooldown
         if (factory.memory.producing && Game.time % 5 === 0 && (!Game.cpu || Game.cpu.bucket >= 5000)) {
@@ -649,7 +660,7 @@ class FactoryControl {
             const st = room.storage ? room.storage.store.getUsedCapacity() : 0;
             const tm = room.terminal ? room.terminal.store.getUsedCapacity() : 0;
             const fc = factory.store.getUsedCapacity();
-            const invFp = `${st}|${tm}|${fc}|${FactoryControl.usableEnergyState(room)}|${Math.floor((room.rawEnergy || 0) / 2000)}|${reservedInputKey()}`;
+            const invFp = `${FactoryControl.inventoryBin(st)}|${FactoryControl.inventoryBin(tm)}|${FactoryControl.inventoryBin(fc)}|${FactoryControl.usableEnergyState(room)}|${Math.floor((room.rawEnergy || 0) / 2000)}|${reservedInputKey()}`;
             if (room._factoryNoRecipeFp !== invFp) {
                 const tDc = Game.cpu.getUsed();
                 this.decideProduction(room, factory, factoryLevel);
