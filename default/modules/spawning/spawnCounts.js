@@ -291,21 +291,29 @@ function updateCreepCountCache() {
     const actions = [];
     let order = 0;
 
+    // Each name is queued for removal at most once, so a creep that is both
+    // excluded here and absent from the sweep below is not removed twice.
+    const queueRemove = (name) => {
+        if (seen[name]) return;
+        seen[name] = true;
+        actions.push({type: 'remove', name: name});
+    };
+
     for (const name in Game.creeps) {
         const creepOrder = order++;
         const creep = Game.creeps[name];
         if (!creep || !creep.my) {
-            actions.push({type: 'remove', name: name});
+            queueRemove(name);
             continue;
         }
         const mem = creep.memory;
         if (mem.recycling || mem.idleMil) {
-            actions.push({type: 'remove', name: name});
+            queueRemove(name);
             continue;
         }
         const next = processCreepForCache(null, creep, keyCache, gen, creepOrder);
         if (!next) {
-            actions.push({type: 'remove', name: name});
+            queueRemove(name);
             continue;
         }
         const prev = contribByName[name];
@@ -329,7 +337,7 @@ function updateCreepCountCache() {
     }
 
     for (const name in contribByName) {
-        if (!seen[name]) actions.push({type: 'remove', name: name});
+        if (!seen[name]) queueRemove(name);
     }
 
     let remoteDirty = false;
