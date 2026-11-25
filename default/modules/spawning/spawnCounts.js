@@ -236,38 +236,6 @@ function fullRebuildCreepCountCache(currentTick, keyCache, gen, t0) {
     if (typeof noteHot === 'function') noteHot('cnt', 'emp', Game.cpu.getUsed() - t0);
 }
 
-function updateCreepCountCache() {
-    const currentTick = Game.time;
-    if (CREEP_COUNT_CACHE.tick === currentTick) return;
-    const t0 = Game.cpu.getUsed();
-    // Fresh state for a full rebuild: counts, per-creep contributions and the
-    // per-key member index are all rebuilt together so they cannot drift.
-    CREEP_COUNT_CACHE.counts = {};
-    CREEP_COUNT_CACHE.contribByName = {};
-    CREEP_COUNT_CACHE.keyMembers = {};
-    CREEP_COUNT_CACHE.incTotal = 0;
-    const fullDirty = {};
-    const harvesterBySource = CREEP_COUNT_CACHE.harvesterBySource = {};
-    const remoteScan = CREEP_COUNT_CACHE.remoteScan = {};
-    let order = 0;
-    for (const name in Game.creeps) {
-        const creepOrder = order++;
-        const creep = Game.creeps[name];
-        if (!creep || !creep.my) continue;
-        const mem = creep.memory;
-        if (mem.recycling || mem.idleMil) continue;
-        const contrib = processCreepForCache(null, creep, keyCache, gen, creepOrder);
-        if (!contrib) continue;
-        incAddContribution(name, contrib, fullDirty);
-        indexRemoteCreep(remoteScan, creep);
-        if (contrib.sourceId) harvesterBySource[contrib.sourceId] = creep;
-    }
-    for (const key in fullDirty) incRecomputeKey(key);
-    CREEP_COUNT_CACHE.incCounts = CREEP_COUNT_CACHE.counts;
-    CREEP_COUNT_CACHE.tick = currentTick;
-    CREEP_COUNT_CACHE.snapshotTick = currentTick;
-    if (typeof noteHot === 'function') noteHot('cnt', 'emp', Game.cpu.getUsed() - t0);
-}
 
 function updateCreepCountCache() {
     const currentTick = Game.time;
@@ -504,6 +472,33 @@ function ensureRemoteScanBucket(scan, colony) {
     return bucket;
 }
 
+function indexRemoteCreep(scan, creep) {
+    const mem = creep.memory;
+    const colony = mem.colony;
+    if (!colony) return;
+    const role = mem.role;
+    if (role === 'remoteHarvester') {
+        const bucket = ensureRemoteScanBucket(scan, colony);
+        const source = mem.other && mem.other.source;
+        if (source) {
+            bucket.occupiedSources.add(source);
+            bucket.harvesters.push(creep);
+        }
+        if (mem.destination) bucket.liveRemoteRooms.add(mem.destination);
+    } else if (role === 'reserver' && mem.destination) {
+        ensureRemoteScanBucket(scan, colony).liveRemoteRooms.add(mem.destination);
+    } else if (role === 'remoteHauler') {
+        const other = mem.other;
+        const sid = other && other.source;
+        if (!sid) return;
+        const bucket = ensureRemoteScanBucket(scan, colony);
+        if (!bucket.haulersBySource[sid]) bucket.haulersBySource[sid] = [];
+        bucket.haulersBySource[sid].push(creep);
+        if (other.remoteRoom) bucket.liveRemoteRooms.add(other.remoteRoom);
+    }
+}
+
+function getColonyRemoteCreepScan() {
     updateCreepCountCache();
     return CREEP_COUNT_CACHE.remoteScan || {};
 }
@@ -523,33 +518,6 @@ function buildCountKeys(role, room, colony, destination, operation, assignment, 
         if (!destination || destination === room) {
             keys.push(`${role}_${room}_noDest_${operation}`);
         }
-        keys.push(`${role}_noDest_${operation}`);
-    }
-    if (assignment) keys.push(`${role}_${assignment}`);
-    if (destination) keys.push(`${role}_${destination}_noOp`);
-    if (destination && operation) keys.push(`${role}_${destination}_${operation}`);
-    if (colony) keys.push(`${role}_noDest_noOp_${colony}`);
-    if (waveSize > 1) {
-        if (destination) keys.push(`${role}_${destination}_noOp_w:${waveSize}`);
-        if (operation) keys.push(`${role}_noDest_${operation}_w:${waveSize}`);
-        if (destination && operation) keys.push(`${role}_${destination}_${operation}_w:${waveSize}`);
-    }
-    if (loadout && destination && operation) {
-        keys.push(`${role}_${destination}_${operation}_l:${loadout}`);
-        if (waveSize > 1) {
-            keys.push(`${role}_${destination}_${operation}_w:${waveSize}_l:${loadout}`);
-        }
-    }
-    return keys;
-}
-
-function processCreepForCache(counts, creep, keyCache, gen, order) {
-    // One memory read and one room read per creep. The old path built an
-    // 8-field string per creep per tick just to check the key cache (hot
-    // tag `cnt`, ~5.7 CPU/tick at ~470 creeps); fields are compared instead.
-    // The incremental cache also needs the per-creep contribution so it can
-    // add/drop/rekey only changed creeps without rebuilding every bucket.
-    const mem = creep.memory;
         keys.push(`${role}_noDest_${operation}`);
     }
     if (assignment) keys.push(`${role}_${assignment}`);
@@ -655,6 +623,33 @@ function incrementCreepCount(counts, key, ttl, bodyLen, atDest) {
 function countLookupKey(role, room, destination, operation, colony, assignment, waitFor, loadout) {
     const colonyKey = colony && (typeof colony === 'string' ? colony : colony.name);
     let key;
+    if (assignment) key = `${role}_${assignment}`;
+    else if (!destination && !operation && !assignment && colonyKey) key = `${role}_noDest_noOp_${colonyKey}`;
+    else if (!destination && !operation && !assignment && room) key = `${role}_${room.name}_noDest_noOp`;
+    else if (room && operation && !destination && !assignment) key = `${role}_${room.name}_noDest_${operation}`;
+    else if (destination && !operation) key = `${role}_${destination}_noOp`;
+    else if (!destination && operation) key = `${role}_noDest_${operation}`;
+    else if (destination && operation) key = `${role}_${destination}_${operation}`;
+    else if (!destination && !operation && !room) key = `${role}_noDest_noOp_noColony`;
+    else return '';
+    if (waitFor > 1 && !assignment && (destination || operation)) key += `_w:${waitFor}`;
+    if (loadout && destination && operation) key += `_l:${loadout}`;
+    return key;
+}
+
+function getCreepCount(room = undefined, role, destination = undefined, operation = undefined, colony = undefined, assignment = undefined, waitFor = undefined, loadout = undefined) {
+    updateCreepCountCache();
+    const key = countLookupKey(role, room, destination, operation, colony, assignment, waitFor, loadout);
+    if (!key) return 0;
+    const data = CREEP_COUNT_CACHE.counts[key];
+    return data ? data.count : 0;
+}
+
+const REPLACEMENT_BUFFER = 80;
+const RESERVER_OVERLAP = 80;
+const TICKS_PER_ROOM = 50;
+
+function replacementOrigin(room, colony, destination) {
     const colonyKey = colony && (typeof colony === 'string' ? colony : colony.name);
     if (colonyKey) return colonyKey;
     if (room) return typeof room === 'string' ? room : room.name;
