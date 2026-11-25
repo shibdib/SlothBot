@@ -123,10 +123,13 @@ function chebyDistance(ax, ay, bx, by) {
  */
 function rampartCpuHigh() {
     if (typeof Game === 'undefined' || !Game.cpu || !Game.cpu.getUsed) return false;
-    const limit = Game.cpu.limit || 20;
-    const used = Game.cpu.getUsed();
+    const state = require('planState');
     const bucket = Game.cpu.bucket != null ? Game.cpu.bucket : 10000;
-    return used > limit * RAMPART_CPU_HOT_FRACTION || bucket < RAMPART_CPU_HOT_BUCKET;
+    if (bucket < RAMPART_CPU_HOT_BUCKET) return true;
+    // Hard gate against the tickLimit abort, with room for one more heavy pass.
+    if (state.cpuBudgetExhausted(state.CPU_RESERVE_MINCUT)) return true;
+    // Soft gate: do not start a heavy pass past this share of the tick ceiling.
+    return Game.cpu.getUsed() > state.cpuTickLimit() * RAMPART_CPU_HOT_FRACTION;
 }
 
 function xyKey(x, y) {
@@ -1022,6 +1025,19 @@ function floodInteriorFromHub(terrain, hub, cutSet) {
     return interior;
 }
 
+/**
+ * Hard CPU gate for seal work. True when the tick cannot afford one more heavy
+ * BFS or min-cut before tickLimit. Marks room._sealDeferred so callers never
+ * cache a half-finished ring as the plan.
+ */
+function sealBudgetSpent(room, reserve) {
+    if (room && room._sealDeferred === Game.time) return true;
+    const state = require('planState');
+    const spent = state.cpuBudgetExhausted(reserve != null ? reserve : state.CPU_RESERVE_MINCUT);
+    if (spent && room) room._sealDeferred = Game.time;
+    return spent;
+}
+
 function findHubLeakPath(terrain, hub, spotSet) {
     if (!hub || !terrain) return null;
     const hubKey = xyKey(hub.x, hub.y);
@@ -1076,9 +1092,9 @@ function plugHubLeaks(terrain, hub, spots, room) {
     for (let i = 0; i < out.length; i++) spotSet.add(xyKey(out[i].x, out[i].y));
     const hubKey = hub ? xyKey(hub.x, hub.y) : '';
     for (let n = 0; n < 24; n++) {
-        // Stop plugging when hot. The caller sees an incomplete leak check and
-        // defers the whole computation instead of caching a half-sealed ring.
-        if (n > 0 && rampartCpuHigh()) {
+        // Hard gate before every BFS, including the first. A stop leaves the leak
+        // check incomplete; the caller defers instead of caching a half-sealed ring.
+        if (sealBudgetSpent(room, require('planState').CPU_RESERVE_BFS)) {
             if (room) room._sealDeferred = Game.time;
             break;
         }
@@ -1147,6 +1163,12 @@ function computeFloodfillPerimeter(room, layout) {
     const hub = room.hub;
     const empty = {spots: [], interior: new Set(), radius: 0, seeds: 0, validSeeds: 0, bounds: null};
     if (!hub) return empty;
+    // Hard tickLimit gate. _sealForce does not bypass it; forced work spreads across ticks.
+    if (sealBudgetSpent(room)) {
+        empty.aborted = true;
+        empty.deferred = 'cpu';
+        return empty;
+    }
     if (!room._sealForce && (plannerShouldStop() || !canAffordMinCut())) {
         empty.aborted = true;
         return empty;
@@ -1164,6 +1186,11 @@ function computeFloodfillPerimeter(room, layout) {
     const valid = filterValidSeeds(room, seeds, flood);
     const protect = valid.length ? valid : [{x: hub.x, y: hub.y}];
 
+    if (sealBudgetSpent(room)) {
+        empty.aborted = true;
+        empty.deferred = 'cpu';
+        return empty;
+    }
     let spots = computeMinCutSpots(room.name, protect);
     let interior = new Set();
     let bounds = null;
@@ -1172,6 +1199,11 @@ function computeFloodfillPerimeter(room, layout) {
 
     if (spots && spots.length) {
         for (let round = 0; round < 4; round++) {
+            if (sealBudgetSpent(room)) {
+                empty.aborted = true;
+                empty.deferred = 'cpu';
+                return empty;
+            }
             const cutSet = new Set();
             for (let i = 0; i < spots.length; i++) cutSet.add(xyKey(spots[i].x, spots[i].y));
             interior = floodInteriorFromHub(terrain, hub, cutSet);
@@ -1195,6 +1227,11 @@ function computeFloodfillPerimeter(room, layout) {
         spots = filterPerimeterBarrierSpots(room, spots);
         const sealed = new Set();
         for (let i = 0; i < spots.length; i++) sealed.add(xyKey(spots[i].x, spots[i].y));
+        if (sealBudgetSpent(room)) {
+            empty.aborted = true;
+            empty.deferred = 'cpu';
+            return empty;
+        }
         if (spots.length) {
             if (hubLeaksToExit(terrain, hub, sealed)) algorithm = 'mincut-tiles-plugged';
             bounds = interiorBounds(interior, hub);
@@ -1208,11 +1245,21 @@ function computeFloodfillPerimeter(room, layout) {
         spots = null;
     }
     if (!spots) {
+        if (sealBudgetSpent(room)) {
+            empty.aborted = true;
+            empty.deferred = 'cpu';
+            return empty;
+        }
         if (!room._sealForce && plannerShouldStop()) {
             empty.aborted = true;
             return empty;
         }
         const fb = contourFallbackPerimeter(room, hub, valid, flood, terrain);
+        if (sealBudgetSpent(room)) {
+            empty.aborted = true;
+            empty.deferred = 'cpu';
+            return empty;
+        }
         spots = fb.spots;
         interior = fb.interior;
         bounds = fb.bounds;
@@ -1902,6 +1949,9 @@ function auditRampartRecalc(room, layout) {
         ? JSON.parse(ROOM_RAMPART_SPOTS[room.name])
         : [];
     const computed = room.hub ? computeFloodfillPerimeter(room, tmpl) : null;
+    if (computed && computed.aborted) {
+        return {roomName: room.name, deferred: 'cpu', planRev: PERIMETER_PLAN_REV};
+    }
     return {
         roomName: room.name,
         controllerLevel: room.controller && room.controller.level,
@@ -1932,7 +1982,7 @@ function initializeRampartSpots(room, layout, count) {
         room._perimeterComputeOk = false;
         return count ? 0 : undefined;
     }
-    if (plannerShouldStop() || !canAffordMinCut()) {
+    if (plannerShouldStop() || !canAffordMinCut() || sealBudgetSpent(room)) {
         return count ? 0 : undefined;
     }
     ROOM_RAMPART_SPOTS[room.name] = undefined;
