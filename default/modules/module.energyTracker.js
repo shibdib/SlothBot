@@ -1278,6 +1278,16 @@ function leakRemotes(rates) {
     return remotes;
 }
 
+// Energy digests go to report segment 33 instead of Game.notify. The leading [Tag] of the
+// line picks the segment tag (E, Ec, Er, with paged forms such as Ec2).
+function reportLine(message) {
+    const m = /^\[([A-Za-z]+\d*)\]/.exec(message);
+    try {
+        require('segmentManager').reportLog(m ? m[1] : 'E', message);
+    } catch (e) { /* report segment optional */
+    }
+}
+
 function sendHour(h, rates, stock1) {
     const cov = snapshotCoverage();
     const empire = buildEmpireMessage(h, rates, stock1, cov, true);
@@ -1311,7 +1321,7 @@ function sendHour(h, rates, stock1) {
     const remMails = paginateMails('Er', remCloak, ';', EMAIL_LIMIT, left);
     mails.push.apply(mails, remMails);
 
-    for (let i = 0; i < mails.length; i++) Game.notify(mails[i], 0);
+    for (let i = 0; i < mails.length; i++) reportLine(mails[i]);
 
     const textParts = [empireFull];
     if (colFull.length) textParts.push(colFull.join('; '));

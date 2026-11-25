@@ -548,6 +548,16 @@ function pack(parts) {
     return msg;
 }
 
+// Spike, timeout, and hourly CPU reports go to report segment 33 instead of Game.notify.
+// The leading [Tag] of the line picks the segment tag (NT, SP, TO, C, Cr, Ch, Cc, with paged forms).
+function reportLine(message) {
+    const m = /^\[([A-Za-z]+\d*)\]/.exec(message);
+    try {
+        require('segmentManager').reportLog(m ? m[1] : 'C', message);
+    } catch (e) { /* report segment optional */
+    }
+}
+
 function send(message) {
     const extra = watchMem().suppressed || 0;
     if (extra) {
@@ -556,7 +566,7 @@ function send(message) {
         watchMem().suppressed = 0;
     }
     if (message.length > EMAIL_LIMIT) message = message.slice(0, EMAIL_LIMIT);
-    Game.notify(message, 0);
+    reportLine(message);
     if (typeof log !== 'undefined' && log.a) log.a(message, 'CPU: ');
     else console.log(message);
     watchMem().lastNotify = Game.time;
@@ -1013,7 +1023,7 @@ function sendCpuHour(h, rates) {
     const roomMails = paginateCpuMails('Cc', roomLines, '; ', EMAIL_LIMIT, left);
     mails.push.apply(mails, roomMails);
 
-    for (let i = 0; i < mails.length; i++) Game.notify(mails[i], 0);
+    for (let i = 0; i < mails.length; i++) reportLine(mails[i]);
 
     const textParts = [empireFull];
     if (hotLines.length) textParts.push('hot ' + hotLines.join('; '));

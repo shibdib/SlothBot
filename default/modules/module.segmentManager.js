@@ -3,7 +3,7 @@
  */
 
 // Segment broker. 0-3 intel | 69 path | 70 routes | 90 public ally requests
-// 30 grafana | 31 transfers | 32 monitor. IDs and formats are unchanged.
+// 30 grafana | 31 transfers | 32 monitor | 33 report log. IDs and formats are unchanged.
 //
 // Engine facts (screeps/driver lib/runtime/*.js):
 // - setActiveSegments(ids) takes effect next tick and is capped at 10 (runtime.js:129-146,
@@ -18,6 +18,8 @@ const RESERVED_SEGMENTS = [...INTEL_SEGMENTS, 69, 70, 90];
 const publicSegments = [90];
 const MAX_ACTIVE = 10;
 const MAX_SAVED = 10;
+const REPORT_BYTES = 50000;
+const REPORT_VERSION = 1;
 
 // Priorities: higher wins a slot. Unread caches outrank everything; a reset without them
 // would wipe intel/paths.
@@ -76,6 +78,10 @@ function state() {
             win: {n: 0, freeSum: 0, freeMin: MAX_ACTIVE, reqMax: 0, loadedMax: 0, missed: 0, deferred: 0},
             missedTotal: 0,
             missedBy: {},
+            reportLines: null,    // segment 33 heap buffer ("<tick> <tag> <line>"); null = empty heap
+            reportDirty: false,
+            reportParsed: false,  // segment 33 read back at most once per global reset
+            reportAsked: -1,      // tick the report segment was requested for
         };
     }
     return global._segBroker;
@@ -145,6 +151,12 @@ function staticWants(tick) {
         for (const id of ss.unreadSegments()) out.push([id, P_UNREAD - 2]);
     } catch (e) { /* store optional */
     }
+    // Report segment 33: request while dirty, or after a reset until its content is read.
+    const rep = reportSegmentId();
+    if (rep >= 0 && (st.reportDirty || !st.reportParsed)) {
+        out.push([rep, P_DIRTY]);
+        if (!st.reportParsed) st.reportAsked = tick;
+    }
     // Grafana writes 30/31/32 only on tick % interval === 0 and only when the segment is
     // loaded; 31 is also read back into the heap the first time it is loaded.
     if (statsOn() && tick % grafanaInterval() === 0) {
@@ -191,6 +203,7 @@ function observe() {
 // Last request of the tick wins. main.js calls this in its finally block.
 function pinActive() {
     const st = state();
+    flushReport();
     const p = plan(now() + 1);
     RawMemory.setActiveSegments(p.list);
     st.lastList = p.list;
@@ -248,6 +261,86 @@ function write(id, str) {
     const m = {};
     m[id] = str;
     return writeMany(m);
+}
+
+// Report segment (REPORT_SEGMENT, default 33). Lines are "<tick> <tag> <line>" where <line>
+// is the exact Game.notify text that used to be emailed. Kept in heap; flushed once per tick.
+function reportSegmentId() {
+    const id = typeof REPORT_SEGMENT === 'number' ? REPORT_SEGMENT : 33;
+    if (!(id >= 0 && id <= 99) || RESERVED_SEGMENTS.indexOf(id) >= 0) return -1;
+    if (id === grafanaSegmentId() || id === transferSegmentId() || id === monitorSegmentId()) return -1;
+    return id;
+}
+
+function reportEncode(lines, tick) {
+    return JSON.stringify({v: REPORT_VERSION, u: tick, lines: lines});
+}
+
+// Drop the oldest lines until the encoded segment fits REPORT_BYTES. Walks back from the
+// newest line so each entry is measured once (the +1 per entry over-counts the comma, which is safe).
+function trimReport(lines, tick) {
+    let size = reportEncode([], tick).length;
+    let keep = 0;
+    for (let i = lines.length - 1; i >= 0; i--) {
+        const add = JSON.stringify(lines[i]).length + 1;
+        if (size + add > REPORT_BYTES) break;
+        size += add;
+        keep++;
+    }
+    if (keep < lines.length) lines.splice(0, lines.length - keep);
+}
+
+function parseReportLines(raw) {
+    if (!raw) return [];
+    try {
+        const parsed = JSON.parse(raw);
+        return parsed && Array.isArray(parsed.lines) ? parsed.lines.filter((l) => typeof l === 'string') : [];
+    } catch (e) {
+        return [];
+    }
+}
+
+// Once per global reset: read segment 33 back into the heap if it is loaded. Parsing happens
+// only once; the heap is authoritative afterwards. If the segment was requested for this tick
+// and is absent, there is nothing to read, so the flag is set without parsing.
+function reportSync() {
+    const st = state();
+    const id = reportSegmentId();
+    if (st.reportParsed || id < 0) return;
+    if (isLoaded(id)) {
+        st.reportParsed = true;
+        const old = parseReportLines(RawMemory.segments[id]);
+        st.reportLines = old.concat(st.reportLines || []);
+    } else if (st.reportAsked === now()) {
+        st.reportParsed = true;
+    }
+}
+
+/**
+ * Append one report line to the heap buffer. Callers gate on their own on/off flags
+ * (CPU_SPIKE_NOTIFY, CPU_HOURLY_NOTIFY, ENERGY_HOURLY_NOTIFY). Nothing is written here.
+ */
+function reportLog(tag, line) {
+    const st = state();
+    if (reportSegmentId() < 0) return;
+    if (!st.reportLines) st.reportLines = [];
+    st.reportLines.push(now() + ' ' + tag + ' ' + line);
+    st.reportDirty = true;
+}
+
+// Once per tick from pinActive(). Encodes and writes only when lines were added. A deferred
+// write (save cap) keeps the buffer dirty; writeMany requests the segment for next tick.
+function flushReport() {
+    const st = state();
+    reportSync();
+    const id = reportSegmentId();
+    if (id < 0 || !st.reportDirty || !st.reportLines) return;
+    const tick = now();
+    trimReport(st.reportLines, tick);
+    if (write(id, reportEncode(st.reportLines, tick))) {
+        st.reportDirty = false;
+        st.reportParsed = true;
+    }
 }
 
 // Per-window numbers for seg30; resets the window.
@@ -358,6 +451,7 @@ module.exports.release = release;
 module.exports.isLoaded = isLoaded;
 module.exports.noteMiss = noteMiss;
 module.exports.write = write;
+module.exports.reportLog = reportLog;
 module.exports.writeMany = writeMany;
 module.exports.canWrite = canWrite;
 module.exports.stats = stats;
