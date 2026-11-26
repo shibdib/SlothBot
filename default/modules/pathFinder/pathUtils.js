@@ -250,6 +250,16 @@ function needsTow(creep) {
     return isSlowStationaryHarvester(creep);
 }
 
+/**
+ * Tow-scan gate. Memory is checked before any body part so creeps that never
+ * asked for a tow skip hasActiveBodyparts. Power creeps never tow.
+ */
+function towNeedCandidate(creep) {
+    if (!creep || !creep.memory || !creep.memory.towDestination) return false;
+    if (creep.className) return false;
+    return needsTow(creep);
+}
+
 function isPullSwapBlocker(creep) {
     if (!creep || creep.className) return false;
     if (typeof creep.hasActiveBodyparts === 'function' && !creep.hasActiveBodyparts(MOVE)) return true;
@@ -933,6 +943,7 @@ module.exports = {
     canMoveTrailerWeight,
     MAX_TOW_PLAINS_GAP,
     towTruckEligible,
+    towNeedCandidate,
     haulReservedForPad,
     roomHomePadsBacklogged,
     needsTow,
