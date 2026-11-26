@@ -58,24 +58,6 @@ function empireLooksLive() {
     return false;
 }
 
-// Debug trace from role.longbowSquad. It is only written inside a 100-tick
-// commit window. Once the newest entry is 200+ ticks old (two full windows),
-// the array is stale and is dropped so it stops costing parse/serialize CPU
-// every tick. A missing key stays missing; pushQuadTrace recreates the array
-// when a new window opens.
-function trimQuadMoveTrace() {
-    if (typeof Memory === 'undefined' || !('_quadMoveTrace' in Memory)) return;
-    const trace = Memory._quadMoveTrace;
-    if (!Array.isArray(trace) || !trace.length) {
-        delete Memory._quadMoveTrace;
-        return;
-    }
-    // Read only the last entry to stay O(1).
-    const last = trace[trace.length - 1];
-    const lastT = last && typeof last.t === 'number' ? last.t : -Infinity;
-    if (lastT < Game.time - 200) delete Memory._quadMoveTrace;
-}
-
 module.exports.cleanMemory = function () {
     if (!memCleaned && !empireLooksLive()) {
         log.a('cleanMemory: wiping leftover Memory (no creeps and no established rooms)');
@@ -83,7 +65,6 @@ module.exports.cleanMemory = function () {
         Memory.spawnIn = Game.time;
     }
     if (!Memory.spawnIn) Memory.spawnIn = Game.time - 5000;
-    trimQuadMoveTrace();
     memCleaned = true;
 }
 
