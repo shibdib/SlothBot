@@ -105,7 +105,7 @@ function isPriorityObserveTarget(target) {
     if (claim === target) return true;
     const idx = global.getIntelIndexes ? global.getIntelIndexes(Game.time) : null;
     const support = idx && idx.requestingSupport;
-    return !!(support && support.indexOf(target) !== -1);
+    return !!(support && support.has(target));
 }
 
 class ObserverControl {
@@ -189,8 +189,8 @@ class ObserverControl {
         const idx = global.getIntelIndexes ? global.getIntelIndexes(currentTime) : null;
         const support = idx && idx.requestingSupport;
         if (support) {
-            for (let i = 0; i < support.length; i++) {
-                if (inRange(support[i])) return true;
+            for (const rName of support) {
+                if (inRange(rName)) return true;
             }
         }
         return false;
@@ -385,12 +385,12 @@ class ObserverControl {
 
         // Use pre-built indexes (one INTEL walk per tick, shared) instead of full scan every rebuild
         const idx = global.getIntelIndexes ? global.getIntelIndexes(currentTime) : {
-            requestingSupport: [],
-            threats: [],
-            invaderCores: [],
-            power: [],
-            commodity: [],
-            activeRemotes: []
+            requestingSupport: new Set(),
+            threats: new Set(),
+            invaderCores: new Set(),
+            power: new Set(),
+            commodity: new Set(),
+            activeRemotes: new Set()
         };
         const ct = currentTime;
         if (typeof IS_SEASON !== 'undefined' && IS_SEASON) {
