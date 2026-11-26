@@ -91,6 +91,66 @@ function hasBunkerHub(room) {
     return ok;
 }
 
+/**
+ * Hub-phase memo fingerprint. Covers the inputs planAnchors reads for a bunker
+ * room: controller level, plan mode + hub anchor + authority, legacy bunkerHub /
+ * dynamicLayout memory, and owned structure/site/spawn counts. Storage and
+ * terminal presence are included because the collar moves with them.
+ * plan.meta.lastSyncTick is left out on purpose: ensurePlan rewrites it on every
+ * sync, so including it would never match.
+ */
+const HUB_MEMO_MEMORY_FIELDS = ['dynamicLayout', 'bunkerHub'];
+// Memo ceiling: even an unchanged room is resynced after this many ticks.
+const HUB_MEMO_MAX_TICKS = 1500;
+
+function hubMemoFingerprint(room) {
+    const mem = room.memory || {};
+    const plan = getPlan(room);
+    const hub = plan && plan.anchors ? plan.anchors.hub : null;
+    const parts = [
+        room.controller ? room.controller.level : 0,
+        plan ? plan.mode : '-',
+        plan && plan.meta ? plan.meta.authority : '-',
+        hub ? hub.x + ',' + hub.y : '-',
+        room.structures ? room.structures.length : 0,
+        room.constructionSites ? room.constructionSites.length : 0,
+        room.spawns ? room.spawns.length : 0,
+        room.storage ? 1 : 0,
+        room.terminal ? 1 : 0,
+    ];
+    for (let i = 0; i < HUB_MEMO_MEMORY_FIELDS.length; i++) {
+        const v = mem[HUB_MEMO_MEMORY_FIELDS[i]];
+        parts.push(v && typeof v === 'object' ? v.x + ',' + v.y : (v ? 1 : 0));
+    }
+    return parts.join('|');
+}
+
+/**
+ * Heap-only memo (global, keyed by room name). A global reset has no entry,
+ * so the first visit after it recomputes once.
+ * Why this is safe: syncAnchorsToPlan (plan resync) and
+ * maybePromoteUnfitStampToDynamic are deterministic over plan, terrain and
+ * room.memory dynamicLayout/bunkerHub for unchanged inputs; promote only logs.
+ * ensureCoreHub is NOT memoized here: its cooldown and branches run live.
+ */
+function hubSyncMemoStore() {
+    if (!global._hubSyncMemo) global._hubSyncMemo = {};
+    return global._hubSyncMemo;
+}
+
+/** True when the last sync for this room used the same fingerprint and is under the ceiling. */
+function hubSyncMemoFresh(room) {
+    const memo = hubSyncMemoStore()[room.name];
+    if (!memo) return false;
+    if (Game.time - memo.tick >= HUB_MEMO_MAX_TICKS) return false;
+    return memo.fp === hubMemoFingerprint(room);
+}
+
+/** Record the fingerprint after a successful sync (post-state, so the next visit matches). */
+function noteHubSync(room) {
+    hubSyncMemoStore()[room.name] = {fp: hubMemoFingerprint(room), tick: Game.time};
+}
+
 function needsOwnSpawn(room) {
     return !!(room.controller && room.controller.my && hasBunkerHub(room) && !(room.spawns && room.spawns.length));
 }
@@ -525,8 +585,14 @@ function runRoomPhases(room, lastRun, ctx, report) {
     } else {
         // Plan dual-write; capacity validation on cooldown only.
         safeRun(PHASE.HUB, () => {
-            anchors.syncAnchorsToPlan(room);
-            const promoted = anchors.maybePromoteUnfitStampToDynamic(room);
+            // Memo: an unchanged room fingerprint skips the two recompute calls.
+            // The cooldown and ensureCoreHub below still run every visit.
+            let promoted = false;
+            if (!hubSyncMemoFresh(room)) {
+                anchors.syncAnchorsToPlan(room);
+                promoted = anchors.maybePromoteUnfitStampToDynamic(room);
+                noteHubSync(room);
+            }
             const until = room.memory.hubExtensionValidateTick;
             if (!until || until <= Game.time) {
                 report.hubEnsure = anchors.ensureCoreHub(room);
@@ -1159,4 +1225,7 @@ module.exports = {
     isSoftLayoutWork,
     getRecentRoomTurns,
     noteRecentRoomTurn,
+    HUB_MEMO_MEMORY_FIELDS,
+    HUB_MEMO_MAX_TICKS,
+    hubMemoFingerprint,
 };
