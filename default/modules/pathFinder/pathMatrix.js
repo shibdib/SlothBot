@@ -655,6 +655,12 @@ const SK_DIRS = [
     [BOTTOM, 0, 1], [BOTTOM_LEFT, -1, 1], [LEFT, -1, 0], [TOP_LEFT, -1, -1],
 ];
 
+// Room exits never change. Read them through the lifetime roomExits cache
+// (globals.Helpers) so describeExits runs once per room, not every search.
+function cachedExits(roomName) {
+    return typeof global.roomExits === 'function' ? global.roomExits(roomName) : Game.map.describeExits(roomName);
+}
+
 function cheb(x1, y1, x2, y2) {
     return Math.max(Math.abs(x1 - x2), Math.abs(y1 - y2));
 }
@@ -719,7 +725,7 @@ function leadTicks(creep, roomName) {
     const x = creep.pos.x;
     const y = creep.pos.y;
     let tiles;
-    const exits = Game.map.describeExits(roomName);
+    const exits = cachedExits(roomName);
     if (dest && dest !== roomName && exits) {
         if (exits[TOP] === dest) tiles = y;
         else if (exits[BOTTOM] === dest) tiles = 49 - y;
@@ -735,7 +741,7 @@ function leadTicks(creep, roomName) {
 
 function exitDirToward(roomName, dest) {
     if (!dest || dest === roomName) return 0;
-    const exits = Game.map.describeExits(roomName);
+    const exits = cachedExits(roomName);
     if (!exits) return 0;
     if (exits[TOP] === dest) return TOP;
     if (exits[RIGHT] === dest) return RIGHT;
