@@ -99,13 +99,22 @@ function noteHeavyRefresh(target, currentTime) {
     heavyMemo()[target] = currentTime;
 }
 
+// INTEL_INDEX.requestingSupport is a Set in production, but tests and
+// older fixtures may still pass an Array. Accept both; do not assume .has.
+function supportContains(support, target) {
+    if (!support || !target) return false;
+    if (typeof support.has === 'function') return !!support.has(target);
+    if (typeof support.indexOf === 'function') return support.indexOf(target) !== -1;
+    return false;
+}
+
 // Claim and support targets are never blocked by the memo.
 function isPriorityObserveTarget(target) {
     const claim = Memory.claimTarget && Memory.claimTarget.room;
     if (claim === target) return true;
     const idx = global.getIntelIndexes ? global.getIntelIndexes(Game.time) : null;
     const support = idx && idx.requestingSupport;
-    return !!(support && support.has(target));
+    return supportContains(support, target);
 }
 
 class ObserverControl {

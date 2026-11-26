@@ -145,10 +145,20 @@ function testClaimTargetNotBlockedByMemo() {
 function testSupportTargetNotBlockedByMemo() {
     const world = freshWorld();
     const ctx = freshCtx(world);
+    // Production is a Set, but a leftover Array stub must not throw.
     ctx.getIntelIndexes = () => ({requestingSupport: ['E49S24']});
     observeOnce(ctx, world, 'E49S24', 1000, 2);
     observeOnce(ctx, world, 'E49S24', 1010, 2);
-    assert(world.cacheCalls['E49S24'] === 2, 'requesting-support target is not blocked by the memo');
+    assert(world.cacheCalls['E49S24'] === 2, 'requesting-support Array stub is not blocked by the memo');
+}
+
+function testSupportTargetSetNotBlockedByMemo() {
+    const world = freshWorld();
+    const ctx = freshCtx(world);
+    ctx.getIntelIndexes = () => ({requestingSupport: new Set(['E49S24'])});
+    observeOnce(ctx, world, 'E49S24', 1000, 2);
+    observeOnce(ctx, world, 'E49S24', 1010, 2);
+    assert(world.cacheCalls['E49S24'] === 2, 'requesting-support Set is not blocked by the memo');
 }
 
 const tests = [
@@ -160,6 +170,7 @@ const tests = [
     testObserveRoomStillIssued,
     testClaimTargetNotBlockedByMemo,
     testSupportTargetNotBlockedByMemo,
+    testSupportTargetSetNotBlockedByMemo,
 ];
 
 for (const t of tests) {
