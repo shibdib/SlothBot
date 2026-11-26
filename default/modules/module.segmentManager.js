@@ -557,7 +557,18 @@ module.exports.retrieveIntel = function () {
 };
 
 let lastIntelStore;
+// Built-but-unlanded intel payload after a deferred writeMany: {out, rooms}. It exists so a
+// save-cap deferral does not rebuild and re-stringify all four segments every tick. It is only
+// valid while there is no pending purge/forceIntel and the INTEL room count still matches the
+// count taken when it was built. Any other change drops it and the full rebuild runs.
+let pendingIntelStore = null;
 let deadIntelTrimmed = false;
+
+function intelRoomCount() {
+    let n = 0;
+    for (const r in INTEL) if (INTEL[r]) n++;
+    return n;
+}
 const DEAD_INTEL_KEYS = ['shardName', 'extensions', 'roadCount', 'pathingPenalty', 'alertEmail', 'claimClear', 'attackDirectionOrigin'];
 
 function trimDeadIntel() {
@@ -578,7 +589,21 @@ module.exports.storeIntel = function () {
         log.d('Intel segments not accessed, not storing.', 'INTEL MANAGER: ');
         return;
     }
-    if (!lastIntelStore || lastIntelStore + 500 < Game.time || INTEL_ROOM_PURGE.length || Memory.forceIntel) {
+    // Retry a deferred payload as-is: no rebuild, no re-stringify. lastIntelStore is not
+    // changed while it is pending, so the gate that opened the build stays open for retries.
+    const purgePending = INTEL_ROOM_PURGE.length > 0 || !!Memory.forceIntel;
+    if (pendingIntelStore) {
+        if (!purgePending && intelRoomCount() === pendingIntelStore.rooms) {
+            if (writeMany(pendingIntelStore.out)) {
+                lastIntelStore = Game.time;
+                pendingIntelStore = null;
+            }
+            return;
+        }
+        pendingIntelStore = null;
+    }
+
+    if (!lastIntelStore || lastIntelStore + 500 < Game.time || purgePending) {
         Memory.forceIntel = undefined;
 
         if (!isValidIntel()) {
@@ -618,8 +643,14 @@ module.exports.storeIntel = function () {
             }
 
             // All four or none: a partial write would mix old and new room splits.
-            // On a deferred write the broker loads them next tick and this retries.
-            if (writeMany(out)) lastIntelStore = Game.time;
+            // On a deferred write the built payload is kept and retried next tick
+            // (see pendingIntelStore). lastIntelStore is only set once it lands.
+            if (writeMany(out)) {
+                lastIntelStore = Game.time;
+                pendingIntelStore = null;
+            } else {
+                pendingIntelStore = {out, rooms: intelRoomCount()};
+            }
         } catch (e) {
             log.e('Error stringifying intel cache, skipping store.', 'INTEL MANAGER: ');
             if (e && e.stack) log.d(e.stack);
