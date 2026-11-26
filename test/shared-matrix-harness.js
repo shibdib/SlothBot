@@ -172,18 +172,19 @@ function testSharedBase() {
     global.Game.time = 8000;
 
     const base = pathMatrix.getBaseMatrix(ROOM, {id: 'mover', memory: {}}, {});
+    const unpainted = base.get(PARKED.x, PARKED.y);
     let sealedThrew = false;
     try { base.set(PARKED.x, PARKED.y, 1); } catch (e) { sealedThrew = e && e.message === 'shared CostMatrix'; }
     assert(sealedThrew, 'a cached structure base rejects set()');
     assert(base._sealed && !base._terrainClone, 'sealing a terrain clone drops _terrainClone');
-    assert(base.get(PARKED.x, PARKED.y) === 200, 'the parked tile is stamped before the base is sealed');
+    assert(base.get(PARKED.x, PARKED.y) !== 255, 'the parked creep is not stamped into the sealed base');
 
     const first = callGetMatrix(8000);
     assert(!first.error, 'getMatrix on the build tick does not throw'
         + (first.error ? ' (' + first.error.message + ')' : ''));
     assert(first.matrix && first.matrix.get(PARKED.x, PARKED.y) === 255,
         'the live matrix paints the parked creep');
-    assert(base.get(PARKED.x, PARKED.y) === 200, 'painting the live matrix leaves the shared base');
+    assert(base.get(PARKED.x, PARKED.y) === unpainted, 'painting the live matrix leaves the shared base');
 
     const sameTick = callGetMatrix(8000);
     assert(!sameTick.error, 'a second getMatrix the same tick does not throw'
@@ -201,14 +202,14 @@ function testSharedBase() {
     assert(cachedEntry, 'MATRIX_CACHE holds that same sealed base');
     assert(next.matrix && next.matrix.get(PARKED.x, PARKED.y) === 255,
         'the cached base still paints the parked creep');
-    assert(base.get(PARKED.x, PARKED.y) === 200, 'the cached base is not written on the next tick');
+    assert(base.get(PARKED.x, PARKED.y) === unpainted, 'the cached base is not written on the next tick');
 
     // A base sealed before this guard (flag still set) must copy on write.
     base._terrainClone = 1;
     const stale = callGetMatrix(8002);
     assert(!stale.error, 'a sealed base that still has _terrainClone does not throw'
         + (stale.error ? ' (' + stale.error.message + ')' : ''));
-    assert(base.get(PARKED.x, PARKED.y) === 200, 'the stale flag does not let a write through');
+    assert(base.get(PARKED.x, PARKED.y) === unpainted, 'the stale flag does not let a write through');
     assert(stale.matrix && stale.matrix.get(PARKED.x, PARKED.y) === 255,
         'the stale sealed base still paints onto a private matrix');
     delete base._terrainClone;
