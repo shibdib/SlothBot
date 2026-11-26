@@ -251,10 +251,12 @@ module.exports.loop = function () {
             }
 
             scheduler.beginTick();
+            // Bills startTick through MY_ROOMS, intel/pathing retrieve, plan/snap stores,
+            // auto-respawn, pixel checks, and beginTick to 'setup' (not to 'tools').
+            cpuWatch.mark('setup');
 
             // Miscellaneous Tools
             try {
-                cpuWatch.mark('tools');
                 // roomLimit / worldTasks are still unused. Military (15% of the
                 // limit) is written and read by militaryBudget. Bucket gating
                 // for optional work stays in module.scheduler.
@@ -267,6 +269,9 @@ module.exports.loop = function () {
                 log.e(`main tools: ${e && e.message || e}`);
                 if (e && e.stack) log.d(e.stack);
             }
+
+            // Tools phase is billed here, after the tools try/catch (also on throw).
+            cpuWatch.mark('tools');
 
             // World
             try {
