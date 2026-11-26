@@ -86,7 +86,8 @@ function collectWarCandidates(idx, warTargetUsers, campaign) {
 }
 
 function roomHasRemote(roomName, owner) {
-    const exits = Game.map.describeExits(roomName);
+    // Exits are stable; use the shared roomExits cache when available.
+    const exits = typeof global.roomExits === 'function' ? global.roomExits(roomName) : Game.map.describeExits(roomName);
     if (!exits) return false;
     const neighbors = Object.values(exits);
     for (let i = 0; i < neighbors.length; i++) {

@@ -99,7 +99,8 @@ function minHostileHops(start) {
     for (let hops = 1; hops <= HOSTILE_HOP_CAP; hops++) {
         const next = [];
         for (let i = 0; i < frontier.length; i++) {
-            const exits = Game.map.describeExits(frontier[i]);
+            // Exits are stable; use the shared roomExits cache when available.
+            const exits = typeof global.roomExits === 'function' ? global.roomExits(frontier[i]) : Game.map.describeExits(frontier[i]);
             if (!exits) continue;
             const neighbors = Object.values(exits);
             for (let j = 0; j < neighbors.length; j++) {
