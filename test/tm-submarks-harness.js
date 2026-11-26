@@ -57,7 +57,7 @@ function makeStubs(options) {
     const calls = [];
     const notes = [];
     const ledgerCalls = [];
-    const state = {lastRun: {}, ledger: {plannedTransfers: []}};
+    const state = {lastRun: {}, ledger: {plannedTransfers: []}, globalOrdersCache: {tick: -1}};
     let now = 0;
 
     function advance(cost) {
@@ -146,6 +146,15 @@ function makeStubs(options) {
             },
         },
         termClass: TerminalControl,
+        // Present when termRun is combined with tm-spread. Stub keeps the
+        // pre-spread desk rule: market work runs unless this is a season tick.
+        termMarketGuard: {
+            currentBootAge() { return 1000; },
+            deskRunsThisTick(bookPaid, seasonNoMarket) {
+                if (bookPaid || seasonNoMarket) return false;
+                return true;
+            },
+        },
     };
 
     return {
