@@ -62,7 +62,8 @@ function testToolsPlacement() {
     const loan = src.indexOf('populateLOANlist();');
     const cleanup = src.indexOf('cleanUp.cleanup();');
     const toolsMark = src.indexOf("cpuWatch.mark('tools')");
-    const toolsCatch = src.indexOf("module: 'main.tools'");
+    const toolsCatchHit = src.indexOf("module: 'main.tools'");
+    const toolsCatch = toolsCatchHit >= 0 ? toolsCatchHit : src.indexOf('main tools:');
     const world = src.indexOf("cpuWatch.mark('world')");
 
     assert(setup < tickLen && tickLen < status && status < loan && loan < cleanup,
