@@ -99,7 +99,12 @@ function minHostileHops(start) {
     for (let hops = 1; hops <= HOSTILE_HOP_CAP; hops++) {
         const next = [];
         for (let i = 0; i < frontier.length; i++) {
-            const exits = Game.map.describeExits(frontier[i]);
+            // Prefer the cached roomExits (globals.Helpers.js). Exit topology is
+            // stable map data, so this avoids repeated describeExits calls per hop.
+            // Fall back to the raw API when the helper is not loaded.
+            const exits = typeof roomExits === 'function'
+                ? roomExits(frontier[i])
+                : Game.map.describeExits(frontier[i]);
             if (!exits) continue;
             const neighbors = Object.values(exits);
             for (let j = 0; j < neighbors.length; j++) {
