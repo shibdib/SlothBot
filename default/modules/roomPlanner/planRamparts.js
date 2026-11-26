@@ -15,6 +15,7 @@ const {plannerShouldStop, canAffordMinCut} = require('planState');
 const geom = require('planGeomRamparts');
 const {
     PERIMETER_PLAN_REV,
+    rampartCpuHigh,
     hasPerimeterSpots,
     getPerimeterSpots,
     perimeterHasMissingBuilt,

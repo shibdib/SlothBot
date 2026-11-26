@@ -609,12 +609,9 @@ function processBuildQueue(room) {
     const earlyRush = isColonyEarlyRush(room);
     const recovery = roomInSpawnRecovery(room);
     // Remote defense is never throttled: a queued borderPatrol skips the 5-tick gap.
+    // 10a has no noteBuildQueue/noteDojoSpawn (those live on the #89 line only).
     const defenseQueued = queue.some(i => !!i && i.operation === 'borderPatrol');
-    if (!formingWave && !earlyRush && !recovery && !defenseQueued && !spawnState.throttleReady(spawnState.buildTick, room.name, 5)) {
-        noteBuildQueue(queue, 'throttle');
-        noteDojoSpawn(room, queue, null, 'throttle');
-        return;
-    }
+    if (!formingWave && !earlyRush && !recovery && !defenseQueued && !spawnState.throttleReady(spawnState.buildTick, room.name, 5)) return;
     spawnState.buildTick[room.name] = currentTick;
 
     const totalSpawns = room.spawns || [];
