@@ -353,8 +353,13 @@ class RoleLabTech {
     haulIsForced(haul) {
         if (!haul) return false;
         const lab = Game.getObjectById(haul.deliveryTarget) || Game.getObjectById(haul.withdrawTarget);
-        const mem = lab && ((lab.room && lab.room.memory && lab.room.memory._structureMemory
-            && lab.room.memory._structureMemory[lab.id]) || lab.memory);
+        if (!lab) return false;
+        // The haul belongs to this room, so its claim memory is the first place to look.
+        const roomMems = this.room && this.room.memory && this.room.memory._structureMemory;
+        const mem = (roomMems && roomMems[lab.id])
+            || (lab.room && lab.room.memory && lab.room.memory._structureMemory
+                && lab.room.memory._structureMemory[lab.id])
+            || lab.memory;
         return !!(mem && mem.forceFill && mem.neededBoost === haul.resource);
     }
 
@@ -1005,12 +1010,19 @@ class RoleLabTech {
     // because intents apply next tick. The one mid-tick write labTech makes to
     // that memory (boostReject) drops the entry. Each caller gets a copy, so a
     // batch that mutates its task cannot change the shared plan.
+    // The memo is only used inside a performRoleActions pass, which is where
+    // several techs of one room share a tick. Direct findTask callers outside a
+    // pass always plan fresh. An entry also remembers the room object it was
+    // built for, so a different room object under the same name never reuses it.
     roomLiveBoostHaul() {
         const name = this.room && this.room.name;
-        if (!tickMemoEnabled || !name) return this.computeLiveBoostHaul();
+        if (!tickMemoEnabled || !name || !this._boostHaulScope) return this.computeLiveBoostHaul();
         resetHaulMemoIfNewTick();
-        if (!(name in haulMemo)) haulMemo[name] = this.computeLiveBoostHaul();
-        const plan = haulMemo[name];
+        let entry = haulMemo[name];
+        if (!entry || entry.room !== this.room) {
+            entry = haulMemo[name] = {room: this.room, plan: this.computeLiveBoostHaul()};
+        }
+        const plan = entry.plan;
         return plan ? Object.assign({}, plan) : null;
     }
 
