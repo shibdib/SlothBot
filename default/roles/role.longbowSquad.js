@@ -1227,7 +1227,7 @@ class RoleLongbowSquad {
                 hits: member.hits, hitsMax: member.hitsMax, creep: member,
             });
         }
-        const action = require('squadEngine').squadHealAction({
+        const action = require('squadHeal').squadHealAction({
             x: creep.pos.x, y: creep.pos.y, room: creep.pos.roomName,
         }, plain);
         if (!action) return false;

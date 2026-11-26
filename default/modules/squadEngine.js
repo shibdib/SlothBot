@@ -9,6 +9,12 @@
 
 'use strict';
 
+let _squadHeal;
+try { _squadHeal = require('squadHeal'); } catch (e) {
+    try { _squadHeal = require('./squadHeal.js'); } catch (e2) { _squadHeal = require('./squadHeal'); }
+}
+const {squadHealAction, squadHealOutput} = _squadHeal;
+
 const DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
 const DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
 
@@ -5784,40 +5790,6 @@ const PHASE_DWELL = 5;
 // out of range.
 // Who a healer should touch. Range 1 is a close heal. Range 2–3 is rangedHeal.
 // Null when nobody in range is damaged.
-function squadHealAction(healer, members) {
-    if (!healer || healer.x == null) return null;
-    const room = healer.room || healer.roomName;
-    let best = null;
-    let bestRatio = 1;
-    const list = members || [];
-    for (let i = 0; i < list.length; i++) {
-        const m = list[i];
-        if (!m || m.x == null) continue;
-        const mRoom = m.room || m.roomName;
-        if (room && mRoom && mRoom !== room) continue;
-        if (!(m.hitsMax > 0) || m.hits >= m.hitsMax) continue;
-        const range = chebyshev(healer.x, healer.y, m.x, m.y);
-        if (range > 3) continue;
-        const ratio = m.hits / m.hitsMax;
-        if (ratio < bestRatio) {
-            bestRatio = ratio;
-            best = m;
-        }
-    }
-    if (!best) return null;
-    const range = chebyshev(healer.x, healer.y, best.x, best.y);
-    return {name: best.name, ranged: range > 1, hits: best.hits};
-}
-
-// Heal amount that would be issued. 0 when nobody in range is damaged.
-function squadHealOutput(healer, members) {
-    const action = squadHealAction(healer, members);
-    if (!action) return 0;
-    const power = healer && healer.heal > 0 ? healer.heal : 0;
-    if (!(power > 0)) return 0;
-    return action.ranged ? Math.ceil(power / 3) : power;
-}
-
 function pullbackEnd(state) {
     const s = state || {};
     if (s.intent !== 'pullback' && !s.pullCycle && s.prev !== 'pullback') return '';

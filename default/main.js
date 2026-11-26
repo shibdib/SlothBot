@@ -28,6 +28,10 @@ function loadLoopModules() {
     require("operation.harass");
     require("operation.remoteDenial");
     require("operation.stronghold");
+    // Compile the squad movement engine on the deferred load tick, not
+    // mid-creep via a lazy require in role.longbowSquad (that first
+    // evaluation after a global reset produced Circular reference errors).
+    require('squadEngine');
     tools = require("tools.misc");
     world = require('main.world');
     cleanUp = require('module.cleanup');
