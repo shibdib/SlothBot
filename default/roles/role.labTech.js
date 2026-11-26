@@ -233,6 +233,23 @@ function hasLiveColonyHauler(room) {
     return false;
 }
 
+// Room boost-haul plan memo. Reset when Game.time moves. See roomLiveBoostHaul.
+// tickMemoEnabled exists so the harness can run the unmemoized path as a reference.
+let tickMemoEnabled = true;
+let haulMemoTick = -1;
+let haulMemo = Object.create(null);
+
+function resetHaulMemoIfNewTick() {
+    if (haulMemoTick === Game.time) return;
+    haulMemoTick = Game.time;
+    haulMemo = Object.create(null);
+}
+
+// A labTech write that changes lab memory (boostReject) drops that room's plan.
+function dropRoomHaulMemo(roomName) {
+    if (roomName && haulMemo) delete haulMemo[roomName];
+}
+
 function noteEdCount(key) {
     if (typeof Memory === 'undefined' || !Memory) return;
     let ed = Memory._ed;
@@ -974,17 +991,36 @@ class RoleLabTech {
         if (this._boostHaulScope && this._liveBoostHaulSet) {
             return this._liveBoostHaul;
         }
-        const labs = this.room && this.room.labs;
-        const storage = this.room && this.room.storage;
-        const terminal = this.room && this.room.terminal;
-        const storeTarget = this.pickStoreTarget(storage, terminal);
-        const labStructMem = this.room && this.room.memory && this.room.memory._structureMemory;
-        const haul = this.findLiveBoostTask(labs, labStructMem, storage, terminal, storeTarget);
+        const haul = this.roomLiveBoostHaul();
         if (this._boostHaulScope) {
             this._liveBoostHaul = haul;
             this._liveBoostHaulSet = true;
         }
         return haul;
+    }
+
+    // Room-level memo for the boost-haul plan, one entry per room per Game.time.
+    // Inputs it relies on: lab, storage and terminal stores, claim state from
+    // boostClaim, and room._structureMemory. None of these change within a tick
+    // because intents apply next tick. The one mid-tick write labTech makes to
+    // that memory (boostReject) drops the entry. Each caller gets a copy, so a
+    // batch that mutates its task cannot change the shared plan.
+    roomLiveBoostHaul() {
+        const name = this.room && this.room.name;
+        if (!tickMemoEnabled || !name) return this.computeLiveBoostHaul();
+        resetHaulMemoIfNewTick();
+        if (!(name in haulMemo)) haulMemo[name] = this.computeLiveBoostHaul();
+        const plan = haulMemo[name];
+        return plan ? Object.assign({}, plan) : null;
+    }
+
+    computeLiveBoostHaul() {
+        const labs = this.room && this.room.labs;
+        const storage = this.room && this.room.storage;
+        const terminal = this.room && this.room.terminal;
+        const storeTarget = this.pickStoreTarget(storage, terminal);
+        const labStructMem = this.room && this.room.memory && this.room.memory._structureMemory;
+        return this.findLiveBoostTask(labs, labStructMem, storage, terminal, storeTarget);
     }
 
     // Mineral first, then the energy that boostCreep spends (20 per part).
@@ -2694,7 +2730,11 @@ class RoleLabTech {
         const rejected = typeof ERR_INVALID_TARGET !== 'undefined' ? ERR_INVALID_TARGET : -7;
         if (transferred === rejected && deliveryTarget.structureType === STRUCTURE_LAB && task.resource !== RESOURCE_ENERGY) {
             const mem = this.room.memory._structureMemory && this.room.memory._structureMemory[deliveryTarget.id];
-            if (mem) mem.boostReject = Game.time;
+            if (mem) {
+                mem.boostReject = Game.time;
+                // The lab memory changed, so the room plan is rebuilt next pass.
+                dropRoomHaulMemo(this.room.name);
+            }
         }
         this.dropTask(task);
         return this.fallbackDelivery();
@@ -2733,6 +2773,13 @@ profiler.registerClass(RoleLabTech, 'LabTech');
 
 RoleLabTech.noteEdCount = noteEdCount;
 RoleLabTech.hasLiveColonyHauler = hasLiveColonyHauler;
+
+// Test hook. Turning the memo off gives the unmemoized reference path.
+RoleLabTech.setTickMemoEnabled = function (on) {
+    tickMemoEnabled = !!on;
+    haulMemoTick = -1;
+    haulMemo = Object.create(null);
+};
 
 // Nuker energy from storage. Spare energy and the storage reserve bound the
 // load, so the nuker never drains a room below its working bank.
