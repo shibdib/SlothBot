@@ -52,6 +52,21 @@ const ROLE_ABBR = {
     attacker: 'atk', claimer: 'cl', powerHauler: 'ph', preHauler: 'pt',
 };
 
+function regenTicks() {
+    return (typeof ENERGY_REGEN_TIME === 'number' && ENERGY_REGEN_TIME > 0) ? ENERGY_REGEN_TIME : 300;
+}
+
+// Regen-length EMA of per-sample harvest. Not used for owned rooms; see snapshot().
+function updateIncomeRegen(s, inc) {
+    const v = isFinite(inc) ? inc : 0;
+    if (!s.regenSeeded || !isFinite(s.incRegen)) {
+        s.incRegen = v;
+        s.regenSeeded = true;
+        return;
+    }
+    s.incRegen += (v - s.incRegen) / regenTicks();
+}
+
 function roomSlot(name, buckets) {
     let h = 5381;
     const s = name || '';
@@ -128,6 +143,8 @@ function getOrInit(roomName) {
             sumExpense: 0,
             sumUpgrade: 0,
             sumUpgradeWork: 0,
+            incRegen: 0,
+            regenSeeded: false,
             attrition: new Array(WINDOW).fill(0),
             sumAttrition: 0,
             idx: 0,
@@ -349,6 +366,7 @@ function tickRoom(room, assignedIds) {
     if (!isFinite(theoryUpg)) theoryUpg = 0;
 
     const s = getOrInit(room.name);
+    updateIncomeRegen(s, inc);
     if (!isFinite(s.sumIncome)) s.sumIncome = s.income.reduce((a, b) => a + (isFinite(b) ? b : 0), 0);
     if (!isFinite(s.sumExpense)) s.sumExpense = s.expense.reduce((a, b) => a + (isFinite(b) ? b : 0), 0);
     if (!isFinite(s.sumUpgrade)) s.sumUpgrade = s.upgrade.reduce((a, b) => a + (isFinite(b) ? b : 0), 0);
@@ -397,23 +415,34 @@ function tickRoom(room, assignedIds) {
     };
 }
 
+function isOwnedName(name) {
+    if (global.MY_ROOM_SET && typeof global.MY_ROOM_SET.has === 'function' && global.MY_ROOM_SET.has(name)) return true;
+    const owned = global.MY_ROOMS;
+    return !!(owned && owned.indexOf(name) !== -1);
+}
+
 function snapshot(roomName) {
     const s = TRACKER[roomName];
     if (!s || s.samples === 0) {
         return {
-            income: 0, expense: 0, upgrade: 0, upgradeWork: 0, spareIncome: 0, samples: 0,
+            income: 0, incomeRegen: 0, expense: 0, upgrade: 0, upgradeWork: 0, spareIncome: 0, samples: 0,
             attrition: 0,
             harvestPot: 0, idleSources: 0, regenWaste: 0, containerEnergy: 0, last: null,
         };
     }
     const safe = v => (isFinite(v) ? v : 0);
-    const income = safe(s.sumIncome) / s.samples;
+    const income50 = safe(s.sumIncome) / s.samples;
+    const incomeRegen = safe(s.incRegen);
+    // Owned rooms keep the 50-tick average. Remote rooms read the regen average,
+    // which does not overshoot on a burst that drains a source early.
+    const income = isOwnedName(roomName) ? income50 : incomeRegen;
     const expense = safe(s.sumExpense) / s.samples;
     const upgrade = safe(s.sumUpgrade) / s.samples;
     const upgradeWork = safe(s.sumUpgradeWork) / s.samples;
     const attrition = safe(s.sumAttrition) / s.samples;
     return {
         income,
+        incomeRegen,
         expense,
         upgrade,
         upgradeWork,
