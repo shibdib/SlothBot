@@ -1089,6 +1089,43 @@ function roleBagLine(bag, ticks, prefix) {
     return prefix ? prefix + '=' + bits.join(',') : bits.join(',');
 }
 
+/**
+ * Expected suspensions for the digest only. These are not dead remotes:
+ *   cd  - Memory._cpuDrop still active for this room
+ *   ld  - remoteLedger has dropped the room after a long net-negative window
+ *   nss - a neighbor stronghold suspends staffing (derived from remoteMining exports,
+ *         excluding Invader-owned controllers and ledger drops)
+ */
+function expectedSuspendBits(name) {
+    const out = [];
+    if (!name) return out;
+    try {
+        const drops = typeof Memory !== 'undefined' && Memory ? Memory._cpuDrop : null;
+        const until = drops ? drops[name] : undefined;
+        if (until > Game.time) out.push('cd');
+    } catch (e) { /* optional */
+    }
+    let ledger = false;
+    try {
+        ledger = !!require('module.remoteLedger').isDropped(name);
+    } catch (e) {
+        ledger = false;
+    }
+    if (ledger) out.push('ld');
+    let rm = null;
+    try {
+        rm = require('remoteMining');
+    } catch (e) {
+        rm = null;
+    }
+    if (rm && rm.remoteEconomySuspended && rm.invaderOwnsController) {
+        const suspended = !!rm.remoteEconomySuspended(name);
+        const invader = !!rm.invaderOwnsController(name);
+        if (suspended && !invader && !ledger) out.push('nss');
+    }
+    return out;
+}
+
 function remoteLeakReason(name, cov) {
     const bits = [];
     const live = (cov.rmByDest && cov.rmByDest[name]) || 0;
@@ -1116,7 +1153,7 @@ function remoteLeakReason(name, cov) {
         if (intel.invaderCore) bits.push('core');
         if (intel.reservation && intel.reservation !== MY_USERNAME && intel.reservation !== 'Invader') bits.push('res');
     }
-    return bits.join(' ');
+    return bits.concat(expectedSuspendBits(name)).join(' ');
 }
 
 function colonyIsFunnel(name) {
@@ -1520,5 +1557,5 @@ profiler.registerObject({
 
 module.exports = {
     tickRoom, snapshot, colonySnapshot, colonyTrend, runAll, roomSlot, finishTick,
-    noteSpawn, status, testNotify,
+    noteSpawn, status, testNotify, remoteLeakReason,
 };
