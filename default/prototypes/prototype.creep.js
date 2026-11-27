@@ -249,8 +249,13 @@ function collectConstructionBuckets(room) {
     const roads = [];
     const barriers = [];
     let misc = [];
+    // Bootstrap rooms leave container/road/link sites alone until the
+    // workforce exists (bodyHelpers roomBootstrapping).
+    const bootstrap = require('bodyHelpers');
+    const gate = bootstrap.roomBootstrapping(room);
     for (const s of room.constructionSites) {
         if (!isFriendlyConstructionSite(s)) continue;
+        if (gate && bootstrap.bootstrapDefersStructure(room, s.structureType)) continue;
         (byType[s.structureType] = byType[s.structureType] || []).push(s);
         if (s.structureType === STRUCTURE_WALL || s.structureType === STRUCTURE_RAMPART) barriers.push(s);
         else if (s.structureType === STRUCTURE_ROAD) roads.push(s);

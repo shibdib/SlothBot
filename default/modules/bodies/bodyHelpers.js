@@ -170,7 +170,82 @@ function roomHasUpgradePad(room) {
 }
 
 function roomMissingUpgradePad(room) {
+    // A bootstrapping room has nobody to park on a pad. The missing pad used
+    // to make the 5k controller container "critical" at RCL2 (E43S9).
+    if (roomBootstrapping(room)) return false;
     return roomExpectsUpgradePad(room) && !roomHasUpgradePad(room);
+}
+
+/*
+ * Bootstrap: one rule for a fresh claim, or a pre-storage room that lost its
+ * workforce. Until the room has its own spawn and enough local WORK to drain
+ * its sources, it only spends on what makes more workforce: spawn,
+ * extensions, towers and the spawn seal. Containers, roads, links, labs and
+ * remotes wait. Gated in four places: site placement (planSiteBudget
+ * tryPlace), builder site pick (prototype.creep collectConstructionBuckets),
+ * drone builder flags (role.drone droneRoomFlags) and remote claims
+ * (spawnRemote remoteCreepQueue / remoteMining colonyRemoteHardBlocked).
+ * E43S9 (shardX, Nov 2026) sat at RCL2 with two 1-WORK drones, three
+ * container sites (one 529/5000 at the controller), three paper remotes and
+ * a spawn at 92 energy that could not form a replacement.
+ */
+// Full drain of one 3000/300 source at HARVEST_POWER 2.
+const BOOTSTRAP_WORK_PER_SOURCE = 5;
+// RCL4+ has storage. Recovery there is roomNeedsSpawnReboot's job.
+const BOOTSTRAP_MAX_LEVEL = 3;
+const BOOTSTRAP_BUILD_TYPES = new Set(['spawn', 'extension', 'tower', 'rampart', 'constructedWall']);
+let _bootstrapTick = -1;
+let _bootstrapCache = {};
+
+function roomLocalWorkParts(room) {
+    let work = 0;
+    const creeps = room.myCreeps || [];
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || c.spawning || !c.memory || c.memory.military) continue;
+        work += c.getActiveBodyparts ? c.getActiveBodyparts(WORK) : 0;
+    }
+    return work;
+}
+
+/**
+ * True while an owned RCL1-3 room has no spawn, or too little local WORK to
+ * drain its sources. Enters at half the drain line and leaves at the full
+ * line (room.memory.bootstrap) so drones aging out do not flip the gate.
+ */
+function roomBootstrapping(room) {
+    if (!room || !room.controller || !room.controller.my) return false;
+    if (_bootstrapTick !== Game.time) {
+        _bootstrapTick = Game.time;
+        _bootstrapCache = {};
+    }
+    const hit = _bootstrapCache[room.name];
+    if (hit !== undefined) return hit;
+    let active = false;
+    const level = room.controller.level || 0;
+    const ownStorage = room.storage && room.storage.my;
+    if (level <= BOOTSTRAP_MAX_LEVEL && !ownStorage) {
+        const spawns = (room.spawns || []).length;
+        const sources = Math.max(1, (room.sources || []).length);
+        const needWork = sources * BOOTSTRAP_WORK_PER_SOURCE;
+        const work = roomLocalWorkParts(room);
+        const mem = room.memory || {};
+        if (!spawns) active = true;
+        else if (mem.bootstrap) active = work < needWork;
+        else active = work < needWork / 2;
+    }
+    if (room.memory) {
+        if (active && !room.memory.bootstrap) room.memory.bootstrap = Game.time;
+        else if (!active && room.memory.bootstrap) delete room.memory.bootstrap;
+    }
+    _bootstrapCache[room.name] = active;
+    return active;
+}
+
+/** Site types a bootstrapping room neither places nor builds. */
+function bootstrapDefersStructure(room, structureType) {
+    if (!structureType || BOOTSTRAP_BUILD_TYPES.has(structureType)) return false;
+    return roomBootstrapping(room);
 }
 
 function isSourcePadConstructionSite(room, site) {
@@ -933,6 +1008,8 @@ module.exports = {
     roomExpectsUpgradePad,
     roomHasUpgradePad,
     roomMissingUpgradePad,
+    roomBootstrapping,
+    bootstrapDefersStructure,
     isSourcePadConstructionSite,
     droneDefersSourcePadSites,
     getOwnedExtensionDeficit,
