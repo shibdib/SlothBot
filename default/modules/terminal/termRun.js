@@ -74,7 +74,9 @@ Object.assign(TerminalControl.prototype, {
         // Spread: housekeeping (order pruning, pricing) runs on alternating
         // terminal cycles, matching runHousekeeping's own 50-tick cadence, so it
         // does not stack on every market tick. Market desk logic is unchanged.
-        const hkCycle = require('cpuSpread').cycleDue(Math.floor(Game.time / cooldown) + phase, 2, 0);
+        // Every other terminal cycle (odd cycle index), inlined so termRun has no
+        // extra module dependency.
+        const hkCycle = (Math.floor(Game.time / cooldown) + phase) % 2 === 1;
         if (hub && desk && hkCycle) {
             markBlock('hk', () => {
                 this.pruneNonHubOrders(myOrders);

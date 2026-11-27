@@ -534,6 +534,13 @@ function needsCriticalCore(room) {
     return result;
 }
 
+// Spread slots (same values as cpuSpread.js). Inlined because the planner must
+// not depend on a lazy require that tests and boot ordering may not resolve.
+const SPREAD_SLOTS = 4;
+const PLANNER_ROADS_SLOT = 0;
+// Ceiling for the no-spot extension memo. Real changes invalidate it sooner.
+const NOSPOT_MAX_TICKS = 50;
+
 /**
  * Global work that runs every orchestrator tick (not tied to the selected room).
  * Tower layout reset is intentionally NOT here — V1 only runs it after throttle.
@@ -547,8 +554,7 @@ function runGlobalPhases(report) {
     // Spread: roads run on their planner slot only, so they do not stack on the
     // same tick as the selected room's extension/hub work. Placement still runs
     // (at most a few ticks later); nothing is dropped.
-    const spread = require('cpuSpread');
-    if (spread.spreadDue(spread.SPREAD_KIND.PLANNER_ROADS, Game.time)) {
+    if (Game.time % SPREAD_SLOTS === PLANNER_ROADS_SLOT) {
         safeRun(PHASE.GLOBAL_ROADS, () => {
             require('planRoads').ensureOwnedRoadsProgress();
         }, report);
@@ -767,11 +773,12 @@ function runRoomPhases(room, lastRun, ctx, report) {
         // Memo: an unchanged no-spot result (same deficit, structure and site
         // counts) is not recomputed for NOSPOT_MAX_TICKS. Any real change
         // invalidates it, and an accessDue repair always runs. Heap-only.
-        const spread = require('cpuSpread');
         const noSpot = global._extNoSpot || (global._extNoSpot = {});
         const extFp = extDeficit + '|' + (room.structures ? room.structures.length : 0)
             + '|' + (room.constructionSites ? room.constructionSites.length : 0);
-        if (!accessDue && spread.memoFresh(noSpot[room.name], extFp, Game.time, spread.NOSPOT_MAX_TICKS)) return;
+        const noSpotMemo = noSpot[room.name];
+        if (!accessDue && noSpotMemo && noSpotMemo.fp === extFp
+            && Game.time - noSpotMemo.tick < NOSPOT_MAX_TICKS) return;
         safeRun(PHASE.EXTENSIONS, () => {
             const extRes = extLayer.placeExtensions(room);
             report.extensionsDetail = extRes;
