@@ -131,7 +131,6 @@ class RoleRemoteHauler {
         if (this.store[RESOURCE_ENERGY] && this.room.name === this.memory.colony) {
             this.creep.opportunisticFill();
         }
-        if (this.store[RESOURCE_ENERGY]) repairRouteRoad(this.creep);
         this.creep.say(ICONS.haul2, true);
         return false;
     }
@@ -940,12 +939,8 @@ function moveToPickupPad(creep, other, harvester) {
     return false;
 }
 
-function repairRouteRoad(creep) {
-    if (!creep.hasActiveBodyparts(WORK) || !creep.store[RESOURCE_ENERGY]) return;
-    const road = creep.pos.checkForRoad && creep.pos.checkForRoad();
-    if (road && road.hits < road.hitsMax) creep.repair(road);
-}
-
+// Hauler road maintenance removed (no WORK on remoteHauler). remoteBuilder owns
+// decay repair for roads and containers in remote work rooms.
 function isRemoteDumpTarget(colony, dest, exitLinkId) {
     if (!dest || !colony) return false;
     if (exitLinkId && dest.id === exitLinkId) return true;

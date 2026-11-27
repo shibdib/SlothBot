@@ -318,6 +318,9 @@ class RoleRemoteBuilder {
             return;
         }
 
+        // Decayed roads/containers come before completion. Repair-only work
+        // is otherwise idle, which let roads decay with no one repairing.
+        if (this.repairDecayingStructure(room)) return;
         syncRemoteRoadBuiltFlag(room, colony, context);
         // Plan complete (no missing tiles / sites) — leave even if some roads need repair
         // so other remotes can get paved. Repair-only rooms are picked only when nothing
@@ -334,6 +337,22 @@ class RoleRemoteBuilder {
         }
 
         this.releaseRoom(room);
+    }
+
+    /**
+     * Maintenance: repair the most decayed road/container in the work room.
+     * Haulers no longer repair, so this is the only repair path.
+     * Returns true when the creep is busy (moving or repairing).
+     */
+    repairDecayingStructure(room) {
+        const target = nearestDecayingStructure(room, this.creep.pos);
+        if (!target) return false;
+        if (this.creep.pos.getRangeTo(target) > 3) {
+            this.creep.shibMove(target, {range: 3});
+            return true;
+        }
+        this.creep.repair(target);
+        return true;
     }
 
     travelTo(dest) {
@@ -429,6 +448,8 @@ class RoleRemoteBuilder {
     markRoadsComplete(room) {
         setRoadsBuiltFlag(room, true);
         const intel = INTEL[room.name];
+        // Verified clean: close any invisible-decay verify window.
+        if (intel) intel.roadSweepUntil = undefined;
         clearRemoteRoadVerifyCache(room.name);
         this.releaseRoom(room);
         const claimants = intel && intel.remoteRoom;
@@ -453,6 +474,26 @@ class RoleRemoteBuilder {
             ? {type: 'transit', remote: info.remote}
             : {type: 'remote'};
     }
+}
+
+const DECAY_REPAIR_RATIO = 0.75;
+
+/** Lowest-hits road or container below DECAY_REPAIR_RATIO in the room. */
+function nearestDecayingStructure(room, pos) {
+    let best = null;
+    let bestRatio = 1;
+    const candidates = [].concat(room.roads || [], room.containers || []);
+    for (let i = 0; i < candidates.length; i++) {
+        const s = candidates[i];
+        if (!s || !s.hitsMax) continue;
+        const ratio = s.hits / s.hitsMax;
+        if (ratio >= DECAY_REPAIR_RATIO) continue;
+        if (!best || ratio < bestRatio) {
+            best = s;
+            bestRatio = ratio;
+        }
+    }
+    return best;
 }
 
 function colonyStorageCrowded(room, self) {
