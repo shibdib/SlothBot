@@ -820,12 +820,13 @@ function labStand(lab, from, blocked, range) {
             const x = lab.x + dx;
             const y = lab.y + dy;
             if (x < 1 || y < 1 || x > 48 || y > 48) continue;
-            if (blocked && blocked(x, y)) continue;
             const d = Math.max(Math.abs(x - origin.x), Math.abs(y - origin.y));
-            if (d < bestD) {
-                bestD = d;
-                best = {x: x, y: y};
-            }
+            // A tile no closer than the best so far cannot win, so skip its
+            // (look-heavy) blocked test. Same pick, far fewer room looks.
+            if (d >= bestD) continue;
+            if (blocked && blocked(x, y)) continue;
+            bestD = d;
+            best = {x: x, y: y};
         }
     }
     return best;
