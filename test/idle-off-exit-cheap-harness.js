@@ -95,6 +95,9 @@ const sandbox = {
         C.path++;
         return false;
     },
+    exitBounceActive() {
+        return false;
+    },
     pathIsSameRoomDetour(c) {
         C.path++;
         return !!(c && c.memory && c.memory.detour);

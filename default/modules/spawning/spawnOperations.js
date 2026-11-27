@@ -16,7 +16,7 @@ const {
 } = require('hcReadiness');
 const {usableEnergyState} = require('spawnFlow');
 const {isOptionalSiegeBoost} = require('bodySiegeBoosts');
-const {roomHasStableWorkingSet, roomInSpawnRecovery} = require('bodyHelpers');
+const {roomHasStableWorkingSet, roomInSpawnRecovery, supportOriginOk} = require('bodyHelpers');
 const {scoreOriginMinLevel, empireDistance, empirePriority} = require('hcUtils');
 const {getColonyRole} = require('module.colonyProfile');
 const {warehouseAmount} = require('termKeep');
@@ -381,6 +381,8 @@ function considerGlobalEntry(room, entry) {
     }
 
     if (entry.role === 'scout' && !roomHasStableWorkingSet(room)) return null;
+    // Same origin rule when the op was assigned by another entry (squad probe).
+    if (entry.role === 'drone' && !supportOriginOk(room, room.routeDistance(target))) return null;
 
     if (HELPER_ROLES.has(entry.role)) {
         if (room.level < HELPER_LEVEL) return null;
@@ -846,6 +848,7 @@ function evaluateAssignmentCandidate(myRoom, targetRoom, level, creepInfo, loads
     const distance = myRoom.routeDistance(targetRoom, flags.isClaimRole ? {shortest: true} : {});
     if (distance > flags.maxDistance) return null;
     if (flags.isClaimRole && estimateClaimRouteTicks(distance) > CREEP_CLAIM_LIFE_TIME - 10) return null;
+    if (creepInfo && creepInfo.role === 'drone' && !supportOriginOk(myRoom, distance)) return null;
 
     if (isAssignmentExcluded(targetRoom, key)) return null;
 

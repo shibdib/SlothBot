@@ -27,6 +27,8 @@ const {
     clearShibMove,
     getShibMove,
     pathLeavesForSameRoomTarget,
+    noteExitArrival,
+    exitBounceActive,
     pathIsSameRoomDetour,
     clearTrailerTowState,
     creepTravelRoom,
@@ -874,7 +876,7 @@ function idleOffExitDecide(creep, p) {
     const mem = creep.memory;
     if (mem && (mem.military || mem.holdPortal || mem.grouped)) return false;
     if (isSquadCreep(creep) || isQuadCreep(creep)) return false;
-    if (pathLeavesForSameRoomTarget(creep) || pathIsSameRoomDetour(creep)) return false;
+    if (!exitBounceActive(creep) && (pathLeavesForSameRoomTarget(creep) || pathIsSameRoomDetour(creep))) return false;
     const dest = creepTravelRoom(creep);
     if (dest && dest !== creep.room.name) {
         const exits = Game.map.describeExits(creep.room.name);
@@ -1272,6 +1274,58 @@ function linkWorthPickup(creep, room, link) {
     return (link.store[RESOURCE_ENERGY] || 0) >= Math.min(free, linkCap) * 0.5;
 }
 
+// Leftover enemy stores we can withdraw from (engine processor/intents/creeps/withdraw):
+// refused under a non-public rampart that is not ours, under the owner's safe
+// mode, and always from nuker/powerBank. Unowned rooms keep the storage/terminal
+// scope. A claimed room (memory.hostileLoot) drains every hostile store, destroys
+// each one once empty, and turns the nuker into a ruin only after our own
+// storage can bank it. Per-tick cached on the room.
+function lootNoWithdraw(type) {
+    return type === STRUCTURE_NUKER || type === STRUCTURE_POWER_BANK;
+}
+
+function lootBlockedByRampart(pos) {
+    const r = pos.checkForRampart(true);
+    return !!(r && !r.my);
+}
+
+function hostileLootTargets(room) {
+    if (room._lootTick === Game.time) return room._loot;
+    room._lootTick = Game.time;
+    const out = room._loot = [];
+    const ctrl = room.controller;
+    if (ctrl && ctrl.safeMode && !ctrl.my) return out;
+    const owned = !!(ctrl && ctrl.my);
+    const pool = owned ? (room.structures || []) : (room.hostileStructures || []);
+    let nuker = null;
+    let loaded = 0;
+    for (let i = 0; i < pool.length; i++) {
+        const s = pool[i];
+        if (!s.store) continue;
+        // Owned room: only structures with an owner that is not us. Containers
+        // (no owner) are ordinary pickup.
+        if (owned && s.my !== false) continue;
+        if (!owned && s.structureType !== STRUCTURE_STORAGE && s.structureType !== STRUCTURE_TERMINAL) continue;
+        const used = s.store.getUsedCapacity() || 0;
+        if (lootNoWithdraw(s.structureType)) {
+            if (used > 0) nuker = s;
+            continue;
+        }
+        if (!used) {
+            if (owned) s.destroy();
+            continue;
+        }
+        loaded++;
+        if (!(s.store[RESOURCE_ENERGY] > 0) || lootBlockedByRampart(s.pos)) continue;
+        out.push(s);
+    }
+    if (owned && !loaded) {
+        if (nuker && room.storage && room.storage.my) nuker.destroy();
+        else if (!nuker && room.memory) delete room.memory.hostileLoot;
+    }
+    return out;
+}
+
 Creep.prototype.locateEnergy = function (room = this.room) {
     if (this.memory.energyDestination) {
         const dest = Game.getObjectById(this.memory.energyDestination);
@@ -1322,26 +1376,24 @@ Creep.prototype.locateEnergy = function (room = this.room) {
         return false;
     }
 
-    // Hostile storage/terminal loot. Owned rooms have none; skip the
-    // structures walk that hostileStructures pays on every first hauler.
-    if (!(room.controller && room.controller.my)) {
-        const hostileStorages = room.hostileStructures.filter(s => s.structureType === STRUCTURE_STORAGE || s.structureType === STRUCTURE_TERMINAL);
-        if (hostileStorages.length) {
-            for (let i = 0; i < hostileStorages.length; i++) {
-                const s = hostileStorages[i];
-                if (s.store[RESOURCE_ENERGY] > 0) {
-                    const result = this.withdraw(s, RESOURCE_ENERGY);
-                    if (result === OK) {
-                        delete this.memory.energyDestination;
-                        return true;
-                    } else if (result === ERR_NOT_IN_RANGE) {
-                        this.shibMove(s);
-                    }
-                } else {
-                    s.destroy();
-                }
+    // Hostile loot. Owned rooms only after a claim left stores standing
+    // (memory.hostileLoot); skip the structures walk otherwise. One claimed
+    // target per creep: the old loop shibMoved to every rampart-sealed store in
+    // one tick and fell through, which sent pre-claim drones out the edge.
+    if (!(room.controller && room.controller.my) || (room.memory && room.memory.hostileLoot)) {
+        const loot = hostileLootTargets(room);
+        let best = null;
+        let bestRange = Infinity;
+        for (let i = 0; i < loot.length; i++) {
+            const s = loot[i];
+            if (s.store[RESOURCE_ENERGY] < (claimed(s.id) + 1) * (freeCapacity * 0.5)) continue;
+            const r = this.pos.getRangeTo(s);
+            if (r < bestRange) {
+                best = s;
+                bestRange = r;
             }
         }
+        if (best) return claimEnergy(best.id);
     }
 
     const idx = energyPickupIndex(room);
@@ -2100,6 +2152,26 @@ Creep.prototype.borderCheck = function () {
     }
 
     const dest = creepTravelRoom(this);
+    // Edge ping-pong: the creep keeps arriving on an exit from the room it just
+    // left (dro8755/dro8826 crossed E42S9|E43S9 45/58 times). A same-room path
+    // that steps out (sealed target, partial path) is exempt below, and the
+    // neighbor routes straight back in. Once flagged, keep the creep in this
+    // room unless the exit leads to its destination. Squads/quads, military and
+    // portal holders keep their own crossing rules.
+    const mem = this.memory || {};
+    if (!mem.military && !mem.holdPortal && !isSquadCreep(this) && noteExitArrival(this)) {
+        const exits = Game.map.describeExits(this.room.name);
+        const towardDest = dest && dest !== this.room.name && exits && (
+            (x === 49 && exits[RIGHT] === dest) || (x === 0 && exits[LEFT] === dest) ||
+            (y === 0 && exits[TOP] === dest) || (y === 49 && exits[BOTTOM] === dest));
+        if (!towardDest) {
+            this.memory.borderCountDown = undefined;
+            clearShibMove(this);
+            this.memory.moveBlocked = Game.time;
+            forceOffExit(this);
+            return true;
+        }
+    }
     // Dest landing is a portal. Sitting here teleports back out.
     // Denial that cannot tank holds the portal on purpose (kite through it).
     // Packed waitFor waves slide via stepOffDestExit — yanking each body

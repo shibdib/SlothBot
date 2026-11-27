@@ -271,6 +271,35 @@ function rebuildNeedsGuard(roomName) {
     return (profile.pressure || 0) >= 15;
 }
 
+// No owned tower with energy and no safe mode we can pop: support drones have
+// nothing between them and an invader (E43S9 lost 9 drones to one invader).
+function rebuildLacksDefense(roomName) {
+    const room = Game.rooms[roomName];
+    if (room && room.controller) {
+        const structures = room.structures || [];
+        for (let i = 0; i < structures.length; i++) {
+            const s = structures[i];
+            if (s.structureType === STRUCTURE_TOWER && s.my && s.store
+                && s.store[RESOURCE_ENERGY] >= TOWER_ENERGY_COST) return false;
+        }
+        const c = room.controller;
+        return !(c.my && (c.safeMode || (c.safeModeAvailable > 0 && !c.safeModeCooldown)));
+    }
+    const intel = typeof INTEL !== 'undefined' ? INTEL[roomName] : null;
+    return !(intel && intel.towers);
+}
+
+// Guard sized to the invader threat: planRebuildForce when there is a threat
+// it can win, otherwise an unboosted duo.
+function rebuildGuardPlan(roomName) {
+    const intel = typeof INTEL !== 'undefined' ? INTEL[roomName] : null;
+    if (intel && intel.threatLevel) {
+        const plan = planRebuildForce(roomName);
+        if (plan.canWin) return plan;
+    }
+    return {waitFor: 2, canWin: true, boosted: false};
+}
+
 const REBUILD_WIN_MARGIN = 1.25;
 let rebuildSquadPowerCache = {tick: -1, one: 0};
 
@@ -612,8 +641,9 @@ function globalCreepQueue() {
                     clearOpQueueRole('longbowSquad', key, 'rebuild');
                     queueRebuildDrones(key, rebuildPriority);
                     if (operation.waitFor) delete operation.waitFor;
-                    if (rebuildNeedsGuard(key)) {
-                        queueRebuildSquad(key, priority + 1, {waitFor: 2, canWin: true, boosted: false});
+                    if (rebuildNeedsGuard(key) || rebuildLacksDefense(key)) {
+                        // With or ahead of the drones: never a worse priority than theirs.
+                        queueRebuildSquad(key, Math.min(priority + 1, rebuildPriority), rebuildGuardPlan(key));
                     }
                 } else {
                     clearOpQueueRole('drone', key);

@@ -113,6 +113,21 @@ module.exports.loop = function () {
         profiler.wrap(function () {
             // Purge broken owner refs before any room.find() rebuilds driver FIND caches.
             if (global.purgeCorruptOwnedStructures) global.purgeCorruptOwnedStructures();
+            // The engine sets room.storage/terminal to ANY storage/terminal, so a
+            // claimed room's leftover enemy store looked like our bank. Park them on
+            // _hostileStorage/_hostileTerminal; hostileLootTargets drains them.
+            for (const rn in Game.rooms) {
+                const r = Game.rooms[rn];
+                if (!r.controller || !r.controller.my) continue;
+                if (r.storage && !r.storage.my) {
+                    r._hostileStorage = r.storage;
+                    r.storage = undefined;
+                }
+                if (r.terminal && !r.terminal.my) {
+                    r._hostileTerminal = r.terminal;
+                    r.terminal = undefined;
+                }
+            }
 
             // CPU Bucket Cooldown Check
             if (!Memory.cpuTracking) Memory.cpuTracking = {};

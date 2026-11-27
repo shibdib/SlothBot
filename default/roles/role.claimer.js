@@ -46,7 +46,8 @@ class RoleClaimer {
 
     claimRoom() {
         if (this.creep.room.controller.owner) {
-            this.cleanRoom(this.room);
+            // destroy() needs ownership, so clean only once the room is ours.
+            if (this.creep.room.controller.my) this.cleanRoom(this.room);
             return this.creep.recycleCreep();
         } else if (!this.creep.memory.signed) {
             switch (this.creep.signController(this.room.controller, _.sample(OWNED_ROOM_SIGNS))) {
@@ -78,13 +79,24 @@ class RoleClaimer {
                     Memory.targetRooms[this.room.name] = undefined;
                     this.room.memory.buildersNeeded = true;
                     MY_ROOMS.push(this.room.name);
-                    this.room.structures.forEach((s) => (![STRUCTURE_TERMINAL, STRUCTURE_STORAGE].includes(s.structureType) || !s.store[RESOURCE_ENERGY]) && s.destroy());
+                    // No destroy here: the room is not ours until next tick, so every
+                    // destroy() failed. cleanRoom runs next tick; drones and haulers
+                    // drain what it keeps (prototype.creep hostileLootTargets).
+                    this.room.memory.hostileLoot = Game.time;
             }
         }
     }
 
     cleanRoom() {
-        _.filter(this.room.structures, (s) => s.structureType !== STRUCTURE_CONTROLLER && s.structureType !== STRUCTURE_ROAD).forEach((s) => s.destroy());
+        // Keep anything still holding resources (storage, terminal, labs, factory,
+        // nuker, links, spawns with energy) and every container. E43S9 lost 926k
+        // energy and 163k minerals to ruins that decayed before anyone came.
+        // Hostile ramparts go, so the kept stores become withdrawable.
+        _.filter(this.room.structures, (s) => s.structureType !== STRUCTURE_CONTROLLER
+            && s.structureType !== STRUCTURE_ROAD
+            && s.structureType !== STRUCTURE_CONTAINER
+            && !(s.store && s.store.getUsedCapacity() > 0)).forEach((s) => s.destroy());
+        if (this.room.memory) this.room.memory.hostileLoot = this.room.memory.hostileLoot || Game.time;
         _.filter(this.room.constructionSites, (s) => {
             try {
                 return s.owner && s.owner.username !== MY_USERNAME;
