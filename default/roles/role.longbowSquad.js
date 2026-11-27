@@ -3097,24 +3097,30 @@ class RoleLongbowSquad {
         const shape = require('siegeSquad');
         // Committed squads do not walk back to the pad at all.
         if (shape.squadCommitted(creep.memory)) return false;
+        // Cheap range test first. Only a body within range 1 of a lab can
+        // block a pad, and the wave scan below walks every wave creep
+        // (twice per tick per body). Same result, fewer scans.
+        const labs = creep.room.labs || [];
+        let padLab = null;
+        for (let i = 0; i < labs.length; i++) {
+            const lab = labs[i];
+            if (!lab || !lab.pos || creep.pos.getRangeTo(lab) >= 2) continue;
+            padLab = lab;
+            break;
+        }
+        if (!padLab) return false;
         const wave = this.sameWaveLive(creep);
         const mems = [];
         for (let i = 0; i < wave.length; i++) if (wave[i] && wave[i].memory) mems.push(wave[i].memory);
         // While a mate still has a claim, a finished body walks itself at
         // least two tiles off every lab. The engine does not issue that step.
         if (!shape.waveBoostOpen(mems)) return false;
-        const labs = creep.room.labs || [];
-        for (let i = 0; i < labs.length; i++) {
-            const lab = labs[i];
-            if (!lab || !lab.pos || creep.pos.getRangeTo(lab) >= 2) continue;
-            if (creep.leaveBoostPad) creep.leaveBoostPad(lab);
-            else {
-                creep._padBlocked = lab.id;
-                this.raiseDojo(creep, 'blocked-pad', {kind: 'blocked-pad', lab: lab.id}, creep.name);
-            }
-            return true;
+        if (creep.leaveBoostPad) creep.leaveBoostPad(padLab);
+        else {
+            creep._padBlocked = padLab.id;
+            this.raiseDojo(creep, 'blocked-pad', {kind: 'blocked-pad', lab: padLab.id}, creep.name);
         }
-        return false;
+        return true;
     }
 
     // Room-mates are the wave. Bind up to waitFor; recycle extras. Never shrink

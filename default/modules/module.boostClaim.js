@@ -145,6 +145,12 @@ function writeClaim(mem, next, cap) {
 
 function release(mem, creepId, creepName, amount, abandon) {
     if (!mem) return false;
+    // dropBoostReservations calls this for every lab in the room on every
+    // recycle tick. A lab with no claim on it has nothing to release; the
+    // writes below would leave it exactly as it is. Skipping them also keeps
+    // claimVersion (and the isLocked memo) from churning on no-op calls.
+    if (mem.neededBoost === undefined && mem.amount === undefined && mem.requestors === undefined
+        && mem.preReservedFor === undefined && !claimResidue(mem)) return true;
     noteClaimWrite();
     mem.amount = Math.max(0, (mem.amount || 0) - (amount || 0));
     if (mem.requestors) {
@@ -170,6 +176,14 @@ function release(mem, creepId, creepName, amount, abandon) {
     }
     clearClaim(mem);
     return true;
+}
+
+// Fields clearClaim() resets besides neededBoost/amount/requestors/preReservedFor.
+// All undefined means clearClaim() would not change the record.
+function claimResidue(mem) {
+    return mem.paused !== undefined || mem.requested !== undefined || mem.combat !== undefined
+        || mem.boostUntil !== undefined || mem.forceFill !== undefined || mem.boostEscalated !== undefined
+        || mem.boostReject !== undefined || mem.boostForceLog !== undefined;
 }
 
 function refreshUntil(mem, now) {
