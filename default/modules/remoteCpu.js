@@ -57,6 +57,8 @@ function bag() {
             calmSince: 0,
             dropTick: -1,
             decision: null,
+            rebuilt: false,
+            deliveredSeen: new Set(),
         };
     }
     return global._remoteCpu;
@@ -139,11 +141,45 @@ function activeSpawnPerTick(room) {
     return n;
 }
 
-function noteRemoteDelivery(room, amount) {
+/**
+ * Delivered energy for one room. A creep name makes the call idempotent for
+ * the tick: a second call for the same room from the same creep is ignored.
+ */
+function noteRemoteDelivery(room, amount, creepName) {
     if (!room || isOwnedRoom(room) || !(amount > 0)) return;
     const b = bag();
+    if (creepName) {
+        const key = room + '|' + creepName;
+        if (b.deliveredSeen.has(key)) return;
+        b.deliveredSeen.add(key);
+    }
     if (!b.delivered) b.delivered = Object.create(null);
     b.delivered[room] = (b.delivered[room] || 0) + amount;
+}
+
+/**
+ * Delivered energy for one remoteHauler, measured from its store between ticks.
+ * Only a tick pair that stays inside the owned colony counts, so the total can
+ * never exceed what the creep carried. Every drop-off target (storage, terminal,
+ * link, tower, pad, spawn/extensions) is covered. Road repair at home (at most
+ * 1 energy/tick, on roads we own) is not subtracted.
+ */
+function measureHaulerDelivery(creep) {
+    if (!creep || !creep.memory || !creep.room || !creep.store) return 0;
+    const mem = creep.memory;
+    const key = typeof RESOURCE_ENERGY !== 'undefined' ? RESOURCE_ENERGY : 'energy';
+    const energy = creep.store[key] || 0;
+    const colony = mem.colony;
+    const remote = mem.other && mem.other.remoteRoom;
+    const here = creep.room.name;
+    let delivered = 0;
+    if (colony && remote && here === colony && mem._dR === colony && mem._dE != null) {
+        delivered = Math.max(0, mem._dE - energy);
+        if (delivered > 0) noteRemoteDelivery(remote, delivered, creep.name);
+    }
+    mem._dE = energy;
+    mem._dR = here;
+    return delivered;
 }
 
 /**
@@ -238,11 +274,46 @@ function closeBucket(room, rec) {
     rec.cur = emptyCur();
 }
 
+function bodyCostOf(creep) {
+    const body = creep.body || [];
+    let cost = 0;
+    for (let i = 0; i < body.length; i++) {
+        const part = body[i];
+        if (!part) continue;
+        cost += (typeof BODYPART_COST !== 'undefined' && BODYPART_COST[part.type]) || 0;
+    }
+    return cost;
+}
+
+/**
+ * The spawn ledger lives on the heap. After a global reset, rebuild it once
+ * from the live remote creeps so remote costs do not read low until respawn.
+ */
+function rebuildSpawnLedger(b) {
+    if (typeof Game === 'undefined' || !Game.creeps) return;
+    const now = Game.time || 0;
+    for (const name in Game.creeps) {
+        const creep = Game.creeps[name];
+        if (!creep || !creep.memory) continue;
+        const room = remoteRoomOf(creep.memory);
+        if (!room || isOwnedRoom(room)) continue;
+        const cost = bodyCostOf(creep);
+        if (!(cost > 0)) continue;
+        const life = spawnLifeTicks(creep.memory);
+        const ttl = creep.ticksToLive > 0 ? creep.ticksToLive : life;
+        b.spawns.push({r: room, per: cost / life, until: now + ttl, k: costKind(creep.memory)});
+    }
+}
+
 function foldTick() {
     if (typeof Game === 'undefined') return;
     const b = bag();
     if (b.tick === Game.time) return;
     b.tick = Game.time;
+    if (!b.rebuilt) {
+        b.rebuilt = true;
+        if (!b.spawns.length) rebuildSpawnLedger(b);
+    }
 
     const watch = typeof Memory !== 'undefined' && Memory.cpuWatch;
     const used = watch && watch.lastCpu;
@@ -289,6 +360,7 @@ function foldTick() {
     }
     b.tickCpu = Object.create(null);
     b.delivered = Object.create(null);
+    b.deliveredSeen = new Set();
     refreshHolds(b);
 }
 
@@ -579,6 +651,8 @@ module.exports = {
     noteRemoteCreepCpu,
     noteRemoteSpawn,
     noteRemoteDelivery,
+    measureHaulerDelivery,
+    rebuildSpawnLedger,
     spawnLifeTicks,
     amortizedPerTick,
     remoteNet,

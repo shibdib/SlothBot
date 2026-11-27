@@ -26,6 +26,7 @@ const {
 const {findYieldDirection, markMoveBlocked} = require('pathTraffic');
 const {stepInlandOffExit} = require('pathFormation');
 const lootValue = require('lootValue');
+const remoteCpu = require('remoteCpu');
 
 class RoleRemoteHauler {
     constructor(creep) {
@@ -44,6 +45,8 @@ class RoleRemoteHauler {
         if (this.memory.borderCountDown != null && !this.creep.pos.isExit()) {
             this.memory.borderCountDown = undefined;
         }
+        // Measure before this tick's actions so the store delta is last tick's drop-offs.
+        remoteCpu.measureHaulerDelivery(this.creep);
         const t0 = Game.cpu.getUsed();
         let tag;
         if (this.combatFlee()) tag = 'rh.fl';
@@ -1003,14 +1006,6 @@ function dumpTo(creep, dest) {
         if (typeof amount === 'number' && !(amount > 0)) continue;
         const result = creep.transfer(dest, resourceType);
         if (result === OK) {
-            if ((resourceType === RESOURCE_ENERGY || resourceType === 'energy') && amount > 0) {
-                const remote = creep.memory.other && creep.memory.other.remoteRoom;
-                const left = creep.store[resourceType] || 0;
-                const moved = amount > left ? amount - left : amount;
-                if (remote && moved > 0 && typeof noteRemoteDelivery === 'function') {
-                    noteRemoteDelivery(remote, moved);
-                }
-            }
             delete creep.memory.storageDestination;
             delete creep.memory.lootResource;
             creep.clearShibMove();
