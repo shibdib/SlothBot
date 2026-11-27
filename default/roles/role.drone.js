@@ -7,6 +7,7 @@ const ExpansionControl = require('module.expansion');
 const {
     isCriticalBuildStructureType, roomHasCriticalBuildSites, roomMissingUpgradePad,
     isSourcePadConstructionSite, droneDefersSourcePadSites,
+    roomBootstrapping, bootstrapDefersStructure,
 } = require('bodyHelpers');
 const {towerFillFloor, closestTowerUnder, lowestTowerUnder, TOWER_FILL_URGENT} = require('spawnFlow');
 const {rebuildIsSafe} = require('hcAuxiliaryOps');
@@ -621,10 +622,13 @@ function droneRoomFlags(room) {
     let spawnTowerSites = false;
     const sites = room.constructionSites || [];
     const deferSourcePads = droneDefersSourcePadSites(room);
+    const bootstrap = roomBootstrapping(room);
     for (let i = 0; i < sites.length; i++) {
         const t = sites[i].structureType;
         if (t === STRUCTURE_SPAWN || t === STRUCTURE_TOWER) spawnTowerSites = true;
         if (t === STRUCTURE_WALL || t === STRUCTURE_RAMPART) continue;
+        // Bootstrap: a container/road site is not builder work yet.
+        if (bootstrap && bootstrapDefersStructure(room, t)) continue;
         if (deferSourcePads && isSourcePadConstructionSite(room, sites[i])) continue;
         hasBuilderWork = true;
     }

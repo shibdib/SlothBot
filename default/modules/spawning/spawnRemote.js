@@ -567,6 +567,7 @@ function maybeSkFirstVisit(room, rName) {
 function roomReadyForRemotes(room) {
     if (!room.controller) return false;
     if (room.level < 2) return false;
+    if (require('bodyHelpers').roomBootstrapping(room)) return false;
     if (roomNeedsSpawnReboot(room) || roomInSpawnRecovery(room)) return false;
     // Empire energy is dumping here — spend spawn on upgraders, not new remotes.
     if (isFunnelRoom(room) && empireHasRcl8Terminal()) return false;
@@ -1732,6 +1733,23 @@ function roomRemoteRecoveryView(room, energyRecovery) {
 
 function remoteCreepQueue(room) {
     if (typeof REMOTE_MINING !== 'undefined' && !REMOTE_MINING) return;
+    // Bootstrap rooms hold no paper remotes. E43S9 claimed three neighbors
+    // at RCL1 with no spawn. Unstaffed ones drop so a staffed neighbor can
+    // take them; a remote with live workers stays for the haul path below.
+    const bootstrap = require('bodyHelpers').roomBootstrapping(room);
+    if (bootstrap) {
+        const held = ROOM_REMOTE_TARGETS[room.name];
+        const names = [];
+        for (let i = 0; held && i < held.length; i++) {
+            const r = held[i] && held[i].room;
+            if (r && names.indexOf(r) === -1 && !remoteMining.hasLiveRemoteStaff(room.name, r)) names.push(r);
+        }
+        for (let i = 0; i < names.length; i++) remoteMining.dropRemoteFromColony(room.name, names[i]);
+        if (!(ROOM_REMOTE_TARGETS[room.name] || []).length) {
+            forgetBorderPatrol(room, room.memory.borderPatrol);
+            return;
+        }
+    }
     // Named energy recovery must not clear the remote fleet before the
     // spawn-collapse path. That wipe removed the income the room needed
     // to leave recovery. A room that can still pay keeps staffing. A real
@@ -1762,7 +1780,7 @@ function remoteCreepQueue(room) {
         return;
     }
     const tAs = Game.cpu.getUsed();
-    assignNeighborRemotes(room);
+    if (!bootstrap) assignNeighborRemotes(room);
     if (typeof noteHot === 'function') noteHot('rq.as', room.name, Game.cpu.getUsed() - tAs);
     // Local 5W harvesters still beat remotes on priority. Energy state never
     // blocks queueing a next-door harvester.

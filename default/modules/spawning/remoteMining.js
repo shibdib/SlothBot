@@ -1313,6 +1313,8 @@ function colonyRemoteHardBlocked(colonyName) {
     if (!room) return true;
     if (room.memory && room.memory.noRemote) return true;
     if (room.memory && room.memory.remotePenalty) return true;
+    // Bootstrap rooms cannot staff remotes (bodyHelpers roomBootstrapping).
+    if (require('bodyHelpers').roomBootstrapping(room)) return true;
     return false;
 }
 
