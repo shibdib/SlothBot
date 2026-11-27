@@ -55,7 +55,7 @@ function batchStocked(room, def) {
     const components = def && def.components;
     if (!components) return false;
     for (const component in components) {
-        if ((warehouseAmount(room, component) || 0) < components[component]) return false;
+        if ((memoWarehouseAmount(room, component) || 0) < components[component]) return false;
     }
     return true;
 }
@@ -121,6 +121,25 @@ function compressionInputStock(room, resource) {
     let n = warehouseMineral(room, resource);
     if (room.factory) n += room.factory.store[resource] || 0;
     return n;
+}
+
+// Per-tick memo for warehouseAmount(). Keyed by room name, then resource.
+// Dropped whenever Game.time changes, so values never carry across ticks.
+let warehouseMemoTick = -1;
+let warehouseMemo = null;
+
+function memoWarehouseAmount(room, resource) {
+    const now = Game.time;
+    if (!warehouseMemo || warehouseMemoTick !== now) {
+        warehouseMemoTick = now;
+        warehouseMemo = Object.create(null);
+    }
+    let byResource = warehouseMemo[room.name];
+    if (!byResource) byResource = warehouseMemo[room.name] = Object.create(null);
+    if (resource in byResource) return byResource[resource];
+    const value = warehouseAmount(room, resource);
+    byResource[resource] = value;
+    return value;
 }
 
 let reserveTick = -2;
@@ -548,6 +567,12 @@ class FactoryControl {
         return FactoryControl.factoryBatteryInboundNeed(room) >= FactoryControl.batteryBatchCost();
     }
 
+    // Coarse used-capacity bin for the no-recipe fingerprint. Ordinary hauls
+    // stay in the same bin so they do not force a replan.
+    static inventoryBin(n) {
+        return Math.floor((n || 0) / 5000);
+    }
+
     static terminalBatterySendAmount(surplus, terminalFreeCapacity) {
         const free = terminalFreeCapacity || TERMINAL_BATTERY_SEND_MAX;
         return Math.min(surplus, TERMINAL_BATTERY_SEND_MAX, free);
@@ -586,6 +611,11 @@ class FactoryControl {
         const factoryLevel = factory.level || 0;
 
         if (currentTime % 1000 === 0) this._pruneTrackers();
+
+        // Idle factory still inside its cooldown window: nothing can be
+        // selected or produced this tick, so skip the store and recipe walk.
+        // A producing factory never takes this exit, so produce() is unaffected.
+        if (!factory.memory.producing && (tickTracker[room.name] || 0) + (cooldownTracker[room.name] || 10) > currentTime) return;
 
         // Render production label every tick so it stays visible during cooldown
         if (factory.memory.producing && Game.time % 5 === 0 && (!Game.cpu || Game.cpu.bucket >= 5000)) {
@@ -649,7 +679,7 @@ class FactoryControl {
             const st = room.storage ? room.storage.store.getUsedCapacity() : 0;
             const tm = room.terminal ? room.terminal.store.getUsedCapacity() : 0;
             const fc = factory.store.getUsedCapacity();
-            const invFp = `${st}|${tm}|${fc}|${FactoryControl.usableEnergyState(room)}|${Math.floor((room.rawEnergy || 0) / 2000)}|${reservedInputKey()}`;
+            const invFp = `${FactoryControl.inventoryBin(st)}|${FactoryControl.inventoryBin(tm)}|${FactoryControl.inventoryBin(fc)}|${FactoryControl.usableEnergyState(room)}|${Math.floor((room.rawEnergy || 0) / 2000)}|${reservedInputKey()}`;
             if (room._factoryNoRecipeFp !== invFp) {
                 const tDc = Game.cpu.getUsed();
                 this.decideProduction(room, factory, factoryLevel);
@@ -738,7 +768,7 @@ class FactoryControl {
             return true;
         }
 
-        const batteryStored = warehouseAmount(room, RESOURCE_BATTERY);
+        const batteryStored = memoWarehouseAmount(room, RESOURCE_BATTERY);
         const batteryCost = commodity.components[RESOURCE_BATTERY] || 0;
 
         if (commodity.level && commodity.level !== (factory.level || 0)) {
@@ -773,7 +803,7 @@ class FactoryControl {
             return true;
         }
 
-        if (factory.memory.stepCap && warehouseAmount(room, producing) >= factory.memory.stepCap) {
+        if (factory.memory.stepCap && memoWarehouseAmount(room, producing) >= factory.memory.stepCap) {
             log.i(`${roomLink(room.name)} stopping ${producing} — step cap reached.`, 'FACTORY CONTROL:');
             return true;
         }
@@ -784,7 +814,7 @@ class FactoryControl {
                 return true;
             }
         }
-        if (warehouseAmount(room, producing) >= productionCap(producing)) {
+        if (memoWarehouseAmount(room, producing) >= productionCap(producing)) {
             log.i(`${roomLink(room.name)} stopping ${producing} — cap reached.`, 'FACTORY CONTROL:');
             return true;
         }
@@ -804,7 +834,7 @@ class FactoryControl {
         const inputFloor = compressing ? REACTION_AMOUNT : 0;
         if (Object.keys(commodity.components).some(r => {
             if (r === RESOURCE_ENERGY) return false;
-            const have = compressing ? compressionInputStock(room, r) : (warehouseAmount(room, r) || 0);
+            const have = compressing ? compressionInputStock(room, r) : (memoWarehouseAmount(room, r) || 0);
             const recipe = commodity.components[r] || 0;
             if (have < recipe) return true;
             return inputFloor && have < inputFloor + recipe;
@@ -842,7 +872,7 @@ class FactoryControl {
             const scored = [];
             for (let i = 0; i < list.length; i++) {
                 const resource = list[i];
-                scored.push({resource, deficit: productionCap(resource) - (warehouseAmount(room, resource) || 0)});
+                scored.push({resource, deficit: productionCap(resource) - (memoWarehouseAmount(room, resource) || 0)});
             }
             scored.sort((a, b) => b.deficit - a.deficit);
             return scored;
@@ -970,7 +1000,7 @@ class FactoryControl {
             return FactoryControl.shouldPackBatteries(room) && room.rawEnergy >= needed;
         }
 
-        if (warehouseAmount(room, resource) >= productionCap(resource)) return false;
+        if (memoWarehouseAmount(room, resource) >= productionCap(resource)) return false;
 
         // Skip energy-consuming commodities unless the room has overflow flow
         if (commodity.components[RESOURCE_ENERGY] && resource !== RESOURCE_ENERGY && resource !== RESOURCE_BATTERY) {
@@ -985,7 +1015,7 @@ class FactoryControl {
         return Object.keys(commodity.components).every(component => {
             const required = commodity.components[component];
             const compressing = isCompressedCommodity(resource) && component !== RESOURCE_ENERGY;
-            const stock = compressing ? compressionInputStock(room, component) : (warehouseAmount(room, component) || 0);
+            const stock = compressing ? compressionInputStock(room, component) : (memoWarehouseAmount(room, component) || 0);
             if (stock < required) return false;
             if (!compressing) return true;
             return stock >= compressInputStart();
@@ -999,6 +1029,7 @@ FactoryControl.BATTERY_FEED_STOCK = BATTERY_FEED_STOCK;
 FactoryControl.FACTORY_BATTERY_MAX = FACTORY_BATTERY_MAX;
 FactoryControl.TERMINAL_BATTERY_SEND_MAX = TERMINAL_BATTERY_SEND_MAX;
 FactoryControl.warehouseMineral = warehouseMineral;
+FactoryControl.memoWarehouseAmount = memoWarehouseAmount;
 FactoryControl.compressionWarehouseSpare = function (room, resource) {
     return Math.max(0, warehouseMineral(room, resource) - REACTION_AMOUNT);
 };

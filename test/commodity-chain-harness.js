@@ -80,6 +80,12 @@ assert(worse && worse.resource === 'wire', 'tier 0 wins when the next tier margi
 const missing = Object.assign({}, prices, {silicon: 0, wire: 0});
 assert(plan.chainMargin('wire', recipes, (r) => missing[r] || 0, power) === 0, 'a missing leaf price is not treated as free');
 
+// Tier choice is a pure function of the bag: the same fixed inputs pick the same tier.
+const fixedA = plan.bestChainTier(chain, 1, recipes, priceOf, power, () => true);
+const fixedB = plan.bestChainTier(chain, 1, recipes, priceOf, power, () => true);
+assert(fixedA && fixedB && fixedA.resource === fixedB.resource && fixedA.resource === 'switch',
+    'pickChainTier result is stable for a fixed bag');
+
 if (failed) {
     console.error(failed + ' failed');
     process.exit(1);

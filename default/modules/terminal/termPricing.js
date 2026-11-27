@@ -143,11 +143,8 @@ Object.assign(TerminalControl.prototype, {
             if (!(minPrice > 0)) minPrice = 1000;
 
             // Find best buyer globally (pixels don't have transaction costs)
-            let orders = this.getGlobalOrders().filter(order =>
-                order.resourceType === PIXEL &&
-                order.type === ORDER_BUY &&
-                order.price >= minPrice
-            );
+            // Indexed foreign bids only; no scan over the whole book.
+            let orders = ordersFor(PIXEL, ORDER_BUY, true).filter(order => order.price >= minPrice);
 
             if (orders.length > 0) {
                 let bestOrder = orders.sort((a, b) => b.price - a.price)[0];

@@ -114,27 +114,38 @@ function isCriticalBuildStructureType(structureType) {
 
 function liveControllerLink(room) {
     if (!room) return null;
+    // Upgraders used to re-walk room.links once per body. Keep the same
+    // result, but memoize the pad lookup on the room for this tick.
+    if (room._upgraderLinkTick === Game.time && Object.prototype.hasOwnProperty.call(room, '_upgraderLink')) {
+        return room._upgraderLink;
+    }
+    let link = null;
     const remembered = room.memory && Game.getObjectById(room.memory.controllerLink);
-    if (remembered && remembered.structureType === STRUCTURE_LINK) return remembered;
-    // Memory is cleared when linkController rejects a hub-dual or inactive
-    // candidate. A link still in upgrade range is a live pad — do not treat
-    // that as missing or 0-MOVE upgraders suicide after a few praise ticks.
-    const ctrl = room.controller;
-    const links = room.links;
-    if (!ctrl || !links || !links.length) return null;
-    let best = null;
-    let bestRange = 4;
-    for (let i = 0; i < links.length; i++) {
-        const l = links[i];
-        if (!l || l.structureType !== STRUCTURE_LINK) continue;
-        if (l.isActive && !l.isActive()) continue;
-        const range = l.pos.getRangeTo(ctrl);
-        if (range <= 3 && range < bestRange) {
-            bestRange = range;
-            best = l;
+    if (remembered && remembered.structureType === STRUCTURE_LINK) {
+        link = remembered;
+    } else {
+        // Memory is cleared when linkController rejects a hub-dual or inactive
+        // candidate. A link still in upgrade range is a live pad — do not treat
+        // that as missing or 0-MOVE upgraders suicide after a few praise ticks.
+        const ctrl = room.controller;
+        const links = room.links;
+        if (ctrl && links && links.length) {
+            let bestRange = 4;
+            for (let i = 0; i < links.length; i++) {
+                const l = links[i];
+                if (!l || l.structureType !== STRUCTURE_LINK) continue;
+                if (l.isActive && !l.isActive()) continue;
+                const range = l.pos.getRangeTo(ctrl);
+                if (range <= 3 && range < bestRange) {
+                    bestRange = range;
+                    link = l;
+                }
+            }
         }
     }
-    return best;
+    room._upgraderLinkTick = Game.time;
+    room._upgraderLink = link;
+    return link;
 }
 
 function liveControllerContainer(room) {
@@ -143,8 +154,15 @@ function liveControllerContainer(room) {
 
 /** RCL2+ runs a parked upgrader on a controller container and/or link. */
 function roomExpectsUpgradePad(room) {
-    const rcl = (room && room.controller && room.controller.level) || 0;
-    return rcl >= 2;
+    if (!room) return false;
+    if (room._upgraderExpectsPadTick === Game.time
+        && Object.prototype.hasOwnProperty.call(room, '_upgraderExpectsPad')) {
+        return room._upgraderExpectsPad;
+    }
+    const rcl = (room.controller && room.controller.level) || 0;
+    room._upgraderExpectsPadTick = Game.time;
+    room._upgraderExpectsPad = rcl >= 2;
+    return room._upgraderExpectsPad;
 }
 
 function roomHasUpgradePad(room) {
@@ -650,7 +668,8 @@ function routeRoomNames(route) {
 
 /** First owned-room neighbor on the haul to dest. Adjacent remotes omit the colony on the mining route. */
 function firstHaulNeighbor(colonyName, destName, routeRooms) {
-    const exits = Game.map.describeExits(colonyName);
+    // Exits are stable; use the shared roomExits cache when available.
+    const exits = typeof global.roomExits === 'function' ? global.roomExits(colonyName) : Game.map.describeExits(colonyName);
     if (!exits) return null;
     const neighborSet = new Set(Object.values(exits));
     if (neighborSet.has(destName)) return destName;

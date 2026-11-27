@@ -333,7 +333,6 @@ class RoleLongbowSquad {
             return;
         }
         if (this.creep.memory.grouped || this.creep.memory.leader) {
-            this.armQuadTrace(this.creep);
             this.syncQuadTrace(this.creep);
             if (this.creep.memory.leader) {
                 this.handleLeader();
@@ -358,6 +357,9 @@ class RoleLongbowSquad {
     syncQuadTrace(creep) {
         // The wrapper is the move owner for the whole tick. Do not take it off
         // when the trace window closes, or a later moveTo overwrites the squad step.
+        // The pre-boost arm already covered this tick for grouped/committed
+        // squads; only the solo debug path still needs the first arm here.
+        if (creep && creep._quadTraceOn === Game.time) return;
         this.armQuadTrace(creep);
     }
 
@@ -1225,7 +1227,7 @@ class RoleLongbowSquad {
                 hits: member.hits, hitsMax: member.hitsMax, creep: member,
             });
         }
-        const action = require('squadEngine').squadHealAction({
+        const action = require('squadHeal').squadHealAction({
             x: creep.pos.x, y: creep.pos.y, room: creep.pos.roomName,
         }, plain);
         if (!action) return false;
@@ -1413,9 +1415,17 @@ class RoleLongbowSquad {
         creep.memory.lastPos = {x: creep.pos.x, y: creep.pos.y, roomName: creep.pos.roomName};
         this.recordSquadSiegeDeparture(creep);
 
+        // Resolve the leader's squad once per tick. getSquad() prunes dead IDs;
+        // reuse that result below so the same members are not looked up twice.
+        let squad = this._leaderSquadTick === Game.time ? this._leaderSquad : null;
+        if (!squad) {
+            squad = this.getSquad();
+            this._leaderSquadTick = Game.time;
+            this._leaderSquad = squad;
+        }
+
         // ensure all creeps in the squad have the same operation, and set followers to have the leaders operation
         if (creep.memory.operation) {
-            const squad = this.getSquad();
             const squadOperation = creep.memory.operation;
             for (const member of squad) {
                 if (member.memory.operation !== squadOperation) {
@@ -1424,8 +1434,6 @@ class RoleLongbowSquad {
             }
         }
 
-
-        const squad = this.getSquad();
         const fullSquad = squad.concat(creep);
         this.adoptDuoIfQuadRemnant(creep);
         this.rememberQuadAnchor(creep, fullSquad);
@@ -2552,10 +2560,19 @@ class RoleLongbowSquad {
     }
 
     sameWaveLive(creep) {
+        const shape = require('siegeSquad');
+        let pool = shape.waveCandidates(Game.creeps, Game.time, shape.sharedWaveCache);
+        // A body whose role changed this tick is not in the cached list yet.
+        let seen = false;
+        for (let i = 0; i < pool.length; i++) {
+            if (pool[i] && creep && pool[i].name === creep.name) { seen = true; break; }
+        }
+        if (creep && !seen && shape.isWaveRole(creep)) {
+            pool = shape.waveCandidates(Game.creeps, Game.time, shape.sharedWaveCache, {force: true});
+        }
         const mates = [];
-        for (const name in Game.creeps) {
-            const c = Game.creeps[name];
-            if (this.isSameWaveMate(creep, c)) mates.push(c);
+        for (let i = 0; i < pool.length; i++) {
+            if (this.isSameWaveMate(creep, pool[i])) mates.push(pool[i]);
         }
         return mates;
     }

@@ -70,6 +70,30 @@ assert(/empireStockWouldSkip\(room, boost\)/.test(dryBody),
 assert(/return false;/.test(dryBody),
     'dryHold can return false so the caller retargets');
 
+// 5) factoryController: idle cooldown exit only for non-producing factories; produce() stays reachable.
+const runBody = sliceBetween(fc, '_runFactory(room, factory) {', 'clearProduction(factory) {');
+assert(/!factory\.memory\.producing && \(tickTracker\[room\.name\] \|\| 0\)/.test(runBody),
+    'idle cooldown early exit is limited to non-producing factories');
+assert(runBody.indexOf('factory.produce(') > runBody.indexOf('if (!factory.memory.producing && (tickTracker'),
+    'produce() is still reached after the idle exit (cooldown 0 and inputs ready)');
+assert(/factory\.produce\(factory\.memory\.producing\)/.test(runBody),
+    'produce() call is preserved');
+
+// 6) no-recipe fingerprint uses coarse bins for storage, terminal, and factory used-capacity.
+assert(/static inventoryBin\(n\) \{/.test(fc) && /\/ 5000\)/.test(fc),
+    'inventoryBin bins used-capacity in 5000 steps');
+assert(/inventoryBin\(st\)/.test(runBody) && /inventoryBin\(tm\)/.test(runBody) && /inventoryBin\(fc\)/.test(runBody),
+    'no-recipe fingerprint bins storage, terminal, and factory used-capacity');
+assert(!/invFp = `\$\{st\}\|/.test(runBody),
+    'no-recipe fingerprint no longer uses raw storage used-capacity');
+
+// 7) warehouseAmount trusts the structure bag and never scans the room store.
+const tk = readSrc('default/modules/terminal/termKeep.js');
+const whBody = sliceBetween(tk, 'function warehouseAmount(room, resource) {', 'let empireWhTick');
+assert(!/room\.store\(/.test(whBody), 'warehouseAmount does not call room.store');
+assert(/return \(bag && bag\[resource\]\) \|\| 0;/.test(whBody),
+    'warehouseAmount returns the structure bag amount');
+
 if (failed) {
     console.error(failed + ' failed');
     console.error('g2-factory-labs-harness: FAIL');

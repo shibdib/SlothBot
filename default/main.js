@@ -28,6 +28,10 @@ function loadLoopModules() {
     require("operation.harass");
     require("operation.remoteDenial");
     require("operation.stronghold");
+    // Compile the squad movement engine on the deferred load tick, not
+    // mid-creep via a lazy require in role.longbowSquad (that first
+    // evaluation after a global reset produced Circular reference errors).
+    require('squadEngine');
     tools = require("tools.misc");
     world = require('main.world');
     cleanUp = require('module.cleanup');
@@ -251,10 +255,12 @@ module.exports.loop = function () {
             }
 
             scheduler.beginTick();
+            // Bills startTick through MY_ROOMS, intel/pathing retrieve, plan/snap stores,
+            // auto-respawn, pixel checks, and beginTick to 'setup' (not to 'tools').
+            cpuWatch.mark('setup');
 
             // Miscellaneous Tools
             try {
-                cpuWatch.mark('tools');
                 // roomLimit / worldTasks are still unused. Military (15% of the
                 // limit) is written and read by militaryBudget. Bucket gating
                 // for optional work stays in module.scheduler.
@@ -270,6 +276,9 @@ module.exports.loop = function () {
                     require('dojoDebug').dbg('errors', {module: 'main.tools', message: e && (e.message || String(e)), stack: e && e.stack});
                 } catch (ignore) { /* debug must not change the tick */ }
             }
+
+            // Tools phase is billed here, after the tools try/catch (also on throw).
+            cpuWatch.mark('tools');
 
             // World
             try {
@@ -328,19 +337,19 @@ module.exports.loop = function () {
             }
         });
         } finally {
-            // After grafana's write. This is the last setActiveSegments of the tick,
+            // After cpuWatch.endTick and grafana's write. This is the last setActiveSegments of the tick,
             // so a retry earlier in the tick cannot leave 32 off the list.
             const f0 = Game.cpu.getUsed();
+            cpuWatch.endTick();
+            const f1 = Game.cpu.getUsed();
             try {
                 segments.pinActive();
             } catch (e) { /* segment request is best-effort */
             }
-            const f1 = Game.cpu.getUsed();
-            cpuWatch.endTick();
             const f2 = Game.cpu.getUsed();
             finishMemory();
             const f3 = Game.cpu.getUsed();
-            global._cpuTail = {tick: Game.time, pin: f1 - f0, endTick: f2 - f1, finish: f3 - f2, end: f3};
+            global._cpuTail = {tick: Game.time, endTick: f1 - f0, pin: f2 - f1, finish: f3 - f2, end: f3};
         }
     } catch (e) {
         log.e(`Error Caught - ${e && e.message || e}`);
@@ -348,6 +357,10 @@ module.exports.loop = function () {
         try {
             cpuWatch.endTick();
         } catch (e2) { /* ignore */
+        }
+        try {
+            segments.pinActive();
+        } catch (e2) { /* segment request is best-effort */
         }
         try {
             finishMemory();

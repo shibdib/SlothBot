@@ -96,6 +96,13 @@ function warehouseTaskFromCache(cached, cap) {
     const src = Game.getObjectById(cached.withdrawTarget);
     const dest = Game.getObjectById(cached.deliveryTarget);
     if (!src || !dest || !(src.store[cached.resource] || 0)) return null;
+    // Swap plans may target a full destination; their pickup frees the slot.
+    if (!cached.swapReverse) {
+        if (!dest.store) return null;
+        const free = dest.store.getFreeCapacity(cached.resource);
+        const room = typeof free === 'number' ? free : dest.store.getFreeCapacity();
+        if (!(room >= BALANCE_MIN_TRANSFER)) return null;
+    }
     const task = {
         withdrawTarget: cached.withdrawTarget,
         deliveryTarget: cached.deliveryTarget,
@@ -215,6 +222,26 @@ function hubManagerStagingBoost(room) {
 }
 
 
+function hasLiveColonyHauler(room) {
+    const creeps = room && room.myCreeps;
+    if (!creeps) return false;
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || c.spawning || !c.memory || c.memory.role !== 'hauler') continue;
+        if (!c.memory.colony || c.memory.colony === room.name) return true;
+    }
+    return false;
+}
+
+function noteEdCount(key) {
+    if (typeof Memory === 'undefined' || !Memory) return;
+    let ed = Memory._ed;
+    if (!ed || ed.tick !== Game.time) {
+        ed = Memory._ed = {tick: Game.time, drip: 0, full: 0, under: {}};
+    }
+    ed[key] = (ed[key] || 0) + 1;
+}
+
 class RoleLabTech {
     constructor(creep) {
         this.creep = creep;
@@ -222,7 +249,23 @@ class RoleLabTech {
         this.performRoleActions();
     }
 
+    // The live boost plan is shared by preemptLiveBoostHaul and findTask for
+    // the length of this one pass only. Direct findTask callers outside a
+    // pass always plan fresh.
     performRoleActions() {
+        this._boostHaulScope = true;
+        this._liveBoostHaulSet = false;
+        this._liveBoostHaul = undefined;
+        try {
+            this.runRoleActions();
+        } finally {
+            this._boostHaulScope = false;
+            this._liveBoostHaulSet = false;
+            this._liveBoostHaul = undefined;
+        }
+    }
+
+    runRoleActions() {
         // A live boost fill, and forceFill in particular, replaces a drain
         // that is still "valid" because the hub has leftover mineral.
         if (this.preemptLiveBoostHaul()) return;
@@ -274,10 +317,7 @@ class RoleLabTech {
     preemptLiveBoostHaul() {
         const labs = this.room && this.room.labs;
         if (!labs || !labs.length || !this.creep || !this.creep.memory) return false;
-        const storage = this.room.storage;
-        const terminal = this.room.terminal;
-        const storeTarget = this.pickStoreTarget(storage, terminal);
-        const haul = this.findLiveBoostTask(labs, this.room.memory && this.room.memory._structureMemory, storage, terminal, storeTarget);
+        const haul = this.liveBoostHaul();
         if (!haul || haul.resource === RESOURCE_ENERGY) return false;
         const tasks = this.creep.memory.tasks;
         const cur = tasks && tasks[0];
@@ -378,6 +418,14 @@ class RoleLabTech {
         return roomTowerThreat(this.room);
     }
 
+    // A live colony hauler runs the moved duties. Count the skip only when a
+    // duty would have been returned here.
+    skipForHauler() {
+        if (this.haulerDutyPlanner || !hasLiveColonyHauler(this.room)) return false;
+        noteEdCount('dutyLabSkip');
+        return true;
+    }
+
     findBatteryConversionTask(factory, storage, terminal) {
         if (!factory) return null;
         if (FactoryControl.shouldContinueBatteryUnpack(this.room)) {
@@ -450,6 +498,88 @@ class RoleLabTech {
         return null;
     }
 
+    findGroundCleanupTask(storeTarget) {
+        if (!storeTarget) return null;
+        const tombMineral = (t) => Object.keys(t.store).find(r => r !== RESOURCE_ENERGY && t.store[r] > 0);
+        const drop = this.room.droppedResources.find(r => r.resourceType !== RESOURCE_ENERGY)
+            || this.room.tombstones.find(t => tombMineral(t));
+        if (!drop) return null;
+        const res = drop.resourceType || tombMineral(drop);
+        if (!res) return null;
+        return {withdrawTarget: drop.id, deliveryTarget: storeTarget.id, resource: res};
+    }
+
+    findContainerCleanupTask(storeTarget, overfullOnly) {
+        if (!storeTarget) return null;
+        const resourceContainer = this.room.containers.find(s => {
+            if (overfullOnly) {
+                return s.store.getUsedCapacity() > s.store.getUsedCapacity(RESOURCE_ENERGY) && !s.store.getFreeCapacity();
+            }
+            return s.store.getUsedCapacity() > s.store.getUsedCapacity(RESOURCE_ENERGY);
+        });
+        if (!resourceContainer) return null;
+        const res = Object.keys(resourceContainer.store).find(r => r !== RESOURCE_ENERGY && resourceContainer.store[r] > 0);
+        if (!res) return null;
+        return {withdrawTarget: resourceContainer.id, deliveryTarget: storeTarget.id, resource: res};
+    }
+
+    findNukerGhodiumTask(nuker) {
+        if (!nuker || !(nuker.store.getFreeCapacity(RESOURCE_GHODIUM) > 0)) return null;
+        const ghodiumStore = this.pickBestSupplier(RESOURCE_GHODIUM);
+        if (!ghodiumStore) return null;
+        return {
+            withdrawTarget: ghodiumStore.id,
+            deliveryTarget: nuker.id,
+            resource: RESOURCE_GHODIUM,
+            amount: nuker.store.getFreeCapacity(RESOURCE_GHODIUM)
+        };
+    }
+
+    findFactoryResidueTask(factory, storage, terminal) {
+        if (!factory || !(factory.store.getUsedCapacity() > 0)) return null;
+        const contents = Object.keys(factory.store);
+        for (let i = 0; i < contents.length; i++) {
+            const res = contents[i];
+            if (!(factory.store[res] > 0)) continue;
+
+            if (res === RESOURCE_BATTERY && FactoryControl.shouldContinueBatteryUnpack(this.room)) continue;
+            if (res === RESOURCE_ENERGY && FactoryControl.shouldPackBatteries(this.room)
+                && !FactoryControl.shouldContinueBatteryUnpack(this.room)) continue;
+            if (factory.memory.producing && COMMODITIES[factory.memory.producing] && COMMODITIES[factory.memory.producing].components[res]) continue;
+            if (factory.memory.producing === res && factory.store[res] < 5000) continue;
+            const dumpTarget = this.pickFactoryClogTarget(res, storage, terminal);
+            if (!dumpTarget) continue;
+            return {withdrawTarget: factory.id, deliveryTarget: dumpTarget.id, resource: res};
+        }
+        return null;
+    }
+
+    findFactoryRecipeFeedTask(factory, storage, terminal) {
+        if (!factory || !factory.memory.producing) return null;
+        const commodity = COMMODITIES[factory.memory.producing];
+        if (!commodity) return null;
+        const components = Object.entries(commodity.components).sort((a, b) => {
+            if (a[0] === RESOURCE_BATTERY) return -1;
+            if (b[0] === RESOURCE_BATTERY) return 1;
+            return 0;
+        });
+        for (const [component] of components) {
+            if (component === RESOURCE_BATTERY && !this.shouldFeedFactoryBatteries(factory)) continue;
+            const supplier = [storage, terminal].find(s => s && s.store[component] > 0);
+            if (!supplier) continue;
+            const amount = this.getFactorySupplyAmount(factory, component, supplier);
+            if (amount > 0) {
+                return {
+                    withdrawTarget: supplier.id,
+                    deliveryTarget: factory.id,
+                    resource: component,
+                    amount
+                };
+            }
+        }
+        return null;
+    }
+
     // Task prioritizer - Returns {withdrawTarget, deliveryTarget, resource, amount}
     findTask() {
         const labs = this.room.labs;
@@ -471,7 +601,7 @@ class RoleLabTech {
             const attackTower = this.findTowerFillTask(this.roomUnderTowerThreat() ? towerFillFloor(this.room) : TOWER_FILL_URGENT);
             if (attackTower) return attackTower;
         }
-        const liveBoost = this.findLiveBoostTask(labs, labStructMem, storage, terminal, storeTarget);
+        const liveBoost = this.liveBoostHaul();
         if (liveBoost) return liveBoost;
 
         // Unpacking is how a dry room gets energy back; packing is how a full
@@ -479,7 +609,7 @@ class RoleLabTech {
         // still fills towers before either.
         if (!(this.room.memory && this.room.memory.dangerousAttack)) {
             const batteryTask = this.findBatteryConversionTask(factory, storage, terminal);
-            if (batteryTask) return batteryTask;
+            if (batteryTask && !this.skipForHauler()) return batteryTask;
         }
 
         // Dry towers, and any tower that can still take a load while under attack.
@@ -499,7 +629,7 @@ class RoleLabTech {
             && storage.store.getFreeCapacity() < BALANCE_MIN_TRANSFER
             && terminal.store.getFreeCapacity() < BALANCE_MIN_TRANSFER) {
             const stuck = this.findOverflowRelief(storage, terminal);
-            if (stuck) return stuck;
+            if (stuck && (stuck.swapReverse || !this.skipForHauler())) return stuck;
         }
 
         // Unboost refunds sit on the tile beside the lab and decay. Boost
@@ -512,7 +642,7 @@ class RoleLabTech {
         // haul is the feed. Placed above production labs so a busy lab room
         // still keeps the spawn topped up (one trip per ~20 ticks).
         const powerFeed = this.findPowerSpawnFeed(powerSpawn);
-        if (powerFeed) return powerFeed;
+        if (powerFeed && !this.skipForHauler()) return powerFeed;
 
         // 3b. Energy overflow packing. Production labs otherwise occupy labTech
         // forever and the factory never gets the 600 energy it needs to pack.
@@ -520,7 +650,7 @@ class RoleLabTech {
             && !FactoryControl.shouldContinueBatteryUnpack(this.room)
             && (!factory.memory.producing || factory.memory.producing === RESOURCE_BATTERY)) {
             const packTask = this.findFactoryPackEnergyTask(factory, storage, terminal);
-            if (packTask) return packTask;
+            if (packTask && !this.skipForHauler()) return packTask;
         }
 
         // 4. Lab hub feed beats store balancing. Filling labs from a stuffed
@@ -568,37 +698,16 @@ class RoleLabTech {
         }
 
         // 6. Ground cleanup — non-energy drops and mineral tombstones
-        if (storeTarget) {
-            const tombMineral = (t) => Object.keys(t.store).find(r => r !== RESOURCE_ENERGY && t.store[r] > 0);
-            const drop = this.room.droppedResources.find(r => r.resourceType !== RESOURCE_ENERGY)
-                || this.room.tombstones.find(t => tombMineral(t));
-            if (drop) {
-                const res = drop.resourceType || tombMineral(drop);
-                if (res) return {withdrawTarget: drop.id, deliveryTarget: storeTarget.id, resource: res};
-            }
-        }
+        const groundTask = this.findGroundCleanupTask(storeTarget);
+        if (groundTask && !this.skipForHauler()) return groundTask;
 
-        // 7. Nuker ghodium
-        if (nuker && nuker.store.getFreeCapacity(RESOURCE_GHODIUM) > 0) {
-            const ghodiumStore = this.pickBestSupplier(RESOURCE_GHODIUM);
-            if (ghodiumStore) {
-                return {
-                    withdrawTarget: ghodiumStore.id,
-                    deliveryTarget: nuker.id,
-                    resource: RESOURCE_GHODIUM,
-                    amount: nuker.store.getFreeCapacity(RESOURCE_GHODIUM)
-                };
-            }
-        }
+        // 7. Nuker ghodium (a live colony hauler runs this when present)
+        const ghodiumTask = this.findNukerGhodiumTask(nuker);
+        if (ghodiumTask && !this.skipForHauler()) return ghodiumTask;
 
         // 8. Mineral container overfull (no free capacity)
-        if (storeTarget) {
-            const resourceContainer = this.room.containers.find(s => s.store.getUsedCapacity() > s.store.getUsedCapacity(RESOURCE_ENERGY) && !s.store.getFreeCapacity());
-            if (resourceContainer) {
-                const res = Object.keys(resourceContainer.store).find(r => r !== RESOURCE_ENERGY && resourceContainer.store[r] > 0);
-                if (res) return {withdrawTarget: resourceContainer.id, deliveryTarget: storeTarget.id, resource: res};
-            }
-        }
+        const overfullTask = this.findContainerCleanupTask(storeTarget, true);
+        if (overfullTask && !this.skipForHauler()) return overfullTask;
 
         // 9. Lab empties — wrong mineral / output product that should not sit
         // `amount` is included so batchTasks can size the rest of an empty
@@ -631,21 +740,9 @@ class RoleLabTech {
         }
 
         // 10. Factory empties — residue not needed for current recipe
-        if (factory && factory.store.getUsedCapacity() > 0) {
-            const contents = Object.keys(factory.store);
-            for (let i = 0; i < contents.length; i++) {
-                const res = contents[i];
-                if (!(factory.store[res] > 0)) continue;
-
-                if (res === RESOURCE_BATTERY && FactoryControl.shouldContinueBatteryUnpack(this.room)) continue;
-                if (res === RESOURCE_ENERGY && FactoryControl.shouldPackBatteries(this.room)
-                    && !FactoryControl.shouldContinueBatteryUnpack(this.room)) continue;
-                if (factory.memory.producing && COMMODITIES[factory.memory.producing] && COMMODITIES[factory.memory.producing].components[res]) continue;
-                if (factory.memory.producing === res && factory.store[res] < 5000) continue;
-                const dumpTarget = this.pickFactoryClogTarget(res, storage, terminal);
-                if (!dumpTarget) continue;
-                return {withdrawTarget: factory.id, deliveryTarget: dumpTarget.id, resource: res};
-            }
+        if (factory) {
+            const residue = this.findFactoryResidueTask(factory, storage, terminal);
+            if (residue && !this.skipForHauler()) return residue;
         }
 
         // 11. Nuker energy from the stockpile (energyState 3). Afford from
@@ -657,7 +754,7 @@ class RoleLabTech {
             const spare = nukerEnergySpare(this.room);
             if (nukerEnergyNeed > 0 && spare > 0 && roomCanAffordNukerEnergy(this.room, nukerEnergyNeed)) {
                 const energySupplier = [storage, terminal].find(s => s && (s.store[RESOURCE_ENERGY] || 0) > 10000);
-                if (energySupplier) {
+                if (energySupplier && !this.skipForHauler()) {
                     return {
                         withdrawTarget: energySupplier.id,
                         deliveryTarget: nuker.id,
@@ -671,48 +768,23 @@ class RoleLabTech {
         // 12. Factory battery feed (unpack)
         if (factory && FactoryControl.shouldContinueBatteryUnpack(this.room)) {
             const batteryTask = this.findFactoryBatterySupply(factory, storage, terminal);
-            if (batteryTask) return batteryTask;
+            if (batteryTask && !this.skipForHauler()) return batteryTask;
         }
 
-        // 13. Factory supply — recipe inputs
-        if (factory && factory.memory.producing) {
-            const commodity = COMMODITIES[factory.memory.producing];
-            if (commodity) {
-                const components = Object.entries(commodity.components).sort((a, b) => {
-                    if (a[0] === RESOURCE_BATTERY) return -1;
-                    if (b[0] === RESOURCE_BATTERY) return 1;
-                    return 0;
-                });
-                for (const [component] of components) {
-                    if (component === RESOURCE_BATTERY && !this.shouldFeedFactoryBatteries(factory)) continue;
-                    const supplier = [storage, terminal].find(s => s && s.store[component] > 0);
-                    if (!supplier) continue;
-                    const amount = this.getFactorySupplyAmount(factory, component, supplier);
-                    if (amount > 0) {
-                        return {
-                            withdrawTarget: supplier.id,
-                            deliveryTarget: factory.id,
-                            resource: component,
-                            amount
-                        };
-                    }
-                }
-            }
+        // 13. Factory supply — recipe inputs (a live colony hauler runs this when present)
+        if (factory) {
+            const recipe = this.findFactoryRecipeFeedTask(factory, storage, terminal);
+            if (recipe && !this.skipForHauler()) return recipe;
         }
 
         // 14. Mineral container cleanup (has minerals, not necessarily full)
-        if (storeTarget) {
-            const resourceContainer = this.room.containers.find(s => s.store.getUsedCapacity() > s.store.getUsedCapacity(RESOURCE_ENERGY));
-            if (resourceContainer) {
-                const res = Object.keys(resourceContainer.store).find(r => r !== RESOURCE_ENERGY && resourceContainer.store[r] > 0);
-                if (res) return {withdrawTarget: resourceContainer.id, deliveryTarget: storeTarget.id, resource: res};
-            }
-        }
+        const containerTask = this.findContainerCleanupTask(storeTarget, false);
+        if (containerTask && !this.skipForHauler()) return containerTask;
 
         // 16. Routine storage/terminal balance (keep split, energy, export slices)
         if (!hasLiveHubManager(this.room)) {
             const allyExport = this.findAllyExportToTerminal(storage, terminal);
-            if (allyExport) return allyExport;
+            if (allyExport && !(allyExport.resource === RESOURCE_ENERGY && this.skipForHauler())) return allyExport;
             const balancingTask = RoleLabTech.planWarehouseTask(this.room, this.creep.store.getCapacity() || 0);
             if (balancingTask) return balancingTask;
         } else if (storage && terminal && !hubManagerStagingBoost(this.room)) {
@@ -894,6 +966,25 @@ class RoleLabTech {
         if (!mem || !mem.neededBoost) return false;
         return (lab.store[RESOURCE_ENERGY] || 0) < LAB_OUTPUT_ENERGY_REFILL
             && lab.store.getFreeCapacity(RESOURCE_ENERGY) > 0;
+    }
+
+    // One boost plan per LabTech pass. Preemption and findTask must read the
+    // same decision, otherwise a claim can be swept/planned twice in a pass.
+    liveBoostHaul() {
+        if (this._boostHaulScope && this._liveBoostHaulSet) {
+            return this._liveBoostHaul;
+        }
+        const labs = this.room && this.room.labs;
+        const storage = this.room && this.room.storage;
+        const terminal = this.room && this.room.terminal;
+        const storeTarget = this.pickStoreTarget(storage, terminal);
+        const labStructMem = this.room && this.room.memory && this.room.memory._structureMemory;
+        const haul = this.findLiveBoostTask(labs, labStructMem, storage, terminal, storeTarget);
+        if (this._boostHaulScope) {
+            this._liveBoostHaul = haul;
+            this._liveBoostHaulSet = true;
+        }
+        return haul;
     }
 
     // Mineral first, then the energy that boostCreep spends (20 per part).
@@ -1294,7 +1385,8 @@ class RoleLabTech {
      * above keep/labs. Planner still refuses the send if the empire is short.
      */
     allyTerminalWant(resource) {
-        if (!resource || resource === RESOURCE_ENERGY || resource === RESOURCE_OPS) return 0;
+        const opsRes = typeof RESOURCE_OPS !== 'undefined' ? RESOURCE_OPS : 'ops';
+        if (!resource || resource === RESOURCE_ENERGY || resource === opsRes) return 0;
         if (!this._allyWant) this._allyWant = Object.create(null);
         const cached = this._allyWant[resource];
         if (cached !== undefined) return cached;
@@ -2639,6 +2731,70 @@ class RoleLabTech {
 
 profiler.registerClass(RoleLabTech, 'LabTech');
 
+RoleLabTech.noteEdCount = noteEdCount;
+RoleLabTech.hasLiveColonyHauler = hasLiveColonyHauler;
+
+// Nuker energy from storage. Spare energy and the storage reserve bound the
+// load, so the nuker never drains a room below its working bank.
+function planNukerEnergyDuty(room, storage, cap) {
+    const nuker = room && room.nuker;
+    if (!nuker || !nuker.store || !storage || !storage.store) return null;
+    const free = nuker.store.getFreeCapacity(RESOURCE_ENERGY) || 0;
+    if (free <= 0) return null;
+    if (!roomCanAffordNukerEnergy(room)) return null;
+    const banked = (storage.store[RESOURCE_ENERGY] || 0) - STORAGE_ENERGY_RESERVE;
+    let amount = Math.min(free, banked, nukerEnergySpare(room));
+    if (cap > 0) amount = Math.min(amount, cap);
+    if (!(amount > 0)) return null;
+    return {
+        withdrawTarget: storage.id,
+        deliveryTarget: nuker.id,
+        resource: RESOURCE_ENERGY,
+        amount: amount,
+    };
+}
+
+// Duties labTech hands to a live colony hauler, in run order. Reuses the
+// labTech finders so both paths plan the same work. Null when nothing is due.
+RoleLabTech.planHaulerDuty = function (room, creep) {
+    if (!room) return null;
+    const cap = (creep && creep.store && creep.store.getCapacity()) || 0;
+    const planner = Object.create(RoleLabTech.prototype);
+    planner.room = room;
+    planner.haulerDutyPlanner = true;
+    planner.creep = {
+        memory: {role: 'hauler'},
+        store: {
+            getCapacity: () => cap,
+            getFreeCapacity: () => cap,
+            getUsedCapacity: () => 0,
+        },
+    };
+    const storage = room.storage;
+    const terminal = room.terminal;
+    const factory = room.factory;
+    const storeTarget = planner.pickStoreTarget(storage, terminal);
+    let task = planner.findPowerSpawnFeed(room.powerSpawn);
+    if (!task && factory) {
+        task = planner.findBatteryConversionTask(factory, storage, terminal)
+            || planner.findFactoryResidueTask(factory, storage, terminal)
+            || planner.findFactoryRecipeFeedTask(factory, storage, terminal);
+    }
+    if (!task) task = planner.findNukerGhodiumTask(room.nuker);
+    // Off-hub nuker energy is a moved duty too. Without it here, a room with
+    // no live hauler plans nothing for the nuker and labTechWanted stays false.
+    if (!task) task = planNukerEnergyDuty(room, storage, cap);
+    if (!task) task = planner.findGroundCleanupTask(storeTarget);
+    if (!task) task = planner.findContainerCleanupTask(storeTarget, true);
+    if (!task) task = planner.findContainerCleanupTask(storeTarget, false);
+    if (!task && storage && terminal) {
+        const relief = planner.findOverflowRelief(storage, terminal);
+        if (relief && !relief.swapReverse) task = relief;
+    }
+    if (!task && storage && terminal) task = planner.findAllyEnergyExport(storage, terminal);
+    return task || null;
+};
+
 RoleLabTech.planAllyExportTask = function (room, carry) {
     if (!room || !room.storage || !room.terminal) return null;
     const cap = carry || 0;
@@ -2668,7 +2824,10 @@ RoleLabTech.planWarehouseTask = function (room, carry) {
     // fingerprint every tick and rebuild findBalancingTask (~40 CPU) billed
     // as hubManager.
     if (heap && heap.warehousePlan) {
-        const task = reuse(heap.warehousePlan);
+        // A plan older than the TTL is rebuilt, not replayed.
+        const stale = heap.warehousePlanTick == null
+            || Game.time - heap.warehousePlanTick >= WAREHOUSE_PLAN_TTL;
+        const task = stale ? null : reuse(heap.warehousePlan);
         if (task) return task;
         heap.warehousePlan = null;
     }
@@ -2724,3 +2883,7 @@ RoleLabTech.planTerminalEnergyDrain = function (room, carry) {
 };
 
 module.exports = RoleLabTech;
+module.exports.warehouseTaskFromCache = warehouseTaskFromCache;
+module.exports.planWarehouseTask = RoleLabTech.planWarehouseTask;
+module.exports.WAREHOUSE_PLAN_TTL = WAREHOUSE_PLAN_TTL;
+module.exports.BALANCE_MIN_TRANSFER = BALANCE_MIN_TRANSFER;

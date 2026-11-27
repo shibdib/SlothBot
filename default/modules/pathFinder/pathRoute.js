@@ -22,6 +22,12 @@ const EXIT_TILE_CACHE = Object.create(null);
 let lastRouteBudgetAbort = false;
 const HOP_GOAL_COUNT = 3;
 
+// Room exits never change. Read them through the lifetime roomExits cache
+// (globals.Helpers) so describeExits runs once per room, not every search.
+function cachedExits(roomName) {
+    return typeof global.roomExits === 'function' ? global.roomExits(roomName) : Game.map.describeExits(roomName);
+}
+
 function avoidList(options) {
     if (!options || typeof options !== 'object' || !options.avoid) return null;
     return Array.isArray(options.avoid) ? options.avoid : [options.avoid];
@@ -185,7 +191,7 @@ function exitDirToNeighbor(from, to) {
 function greedyExitDir(from, to) {
     const adj = exitDirToNeighbor(from, to);
     if (adj) return adj;
-    const exits = Game.map.describeExits(from);
+    const exits = cachedExits(from);
     if (!exits) return 0;
     let best = 0;
     let bestD = Infinity;
@@ -319,7 +325,7 @@ function allowSameRoomDetour(options, origin, target) {
 }
 
 function sameRoomDetourRooms(originRoom, options = {}) {
-    const exits = Game.map.describeExits(originRoom);
+    const exits = cachedExits(originRoom);
     const rooms = [originRoom];
     if (!exits) return rooms;
     const dirs = Object.keys(exits);
@@ -791,7 +797,7 @@ function routeWithinClaimTTL(origin, destination, ticksRemaining, options = {}) 
 function greedyExitRooms(from, dest) {
     const rooms = [from];
     if (!from || !dest || from === dest) return rooms;
-    const exits = Game.map.describeExits(from);
+    const exits = cachedExits(from);
     if (!exits) return rooms;
     let best = null;
     let bestD = Game.map.getRoomLinearDistance(from, dest);
@@ -816,7 +822,7 @@ function findSectorCenterRoute(from, center, options = {}) {
     if (!(global.isSectorCenterRoomName && isSectorCenterRoomName(center))) {
         return findRoute(from, center, opts);
     }
-    const exits = Game.map.describeExits(center);
+    const exits = cachedExits(center);
     if (!exits) return findRoute(from, center, opts);
     let best = null;
     let bestScore = Infinity;

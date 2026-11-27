@@ -1009,10 +1009,17 @@ function roomWantsNukerEnergy(room) {
 const POWER_SINK_FLOOR = 5000;
 /** Per-core cap. Terminal-sized so a launch room can empty into a core that still has energy in storage. */
 const POWER_SINK_CAP = 300000;
-/** Stop new power-bank ops at the warehouse cap. */
-const POWER_STOCK_TARGET = POWER_SINK_CAP;
-/** Resume banks only after we burn/sell well below the cap (hysteresis). */
-const POWER_STOCK_RESUME = Math.floor(POWER_SINK_CAP / 2);
+/** Pause new power-bank ops once empire stock reaches this. In-flight banks finish. */
+const POWER_STOCK_TARGET = 100000;
+/** Resume new banks only after stock falls below this (hysteresis). */
+const POWER_STOCK_RESUME = 50000;
+/** Max rooms that run processPower at once. Extra OPERATE_POWER stations still hold power. */
+const POWER_PROCESS_ROOMS = 2;
+
+/** Richer liquid energy ranks first; raw energy breaks ties. */
+function powerProcessRank(room) {
+    return usableEnergyState(room) * 10000000 + rawEnergyNow(room);
+}
 
 function roomHasActivePowerSpawn(room) {
     const spawn = room && room.powerSpawn;
@@ -1137,14 +1144,18 @@ function refreshPowerSinks() {
     // Do not burn unbuffed spawns while a station exists.
     let chosen;
     if (assigned.length) {
+        assignedReady.sort((a, b) => powerProcessRank(Game.rooms[b]) - powerProcessRank(Game.rooms[a]));
+        const processReady = assignedReady.slice(0, POWER_PROCESS_ROOMS);
         chosen = assignedReady.length ? assignedReady : assignedHold;
         powerHoldNames = new Set(chosen);
-        powerProcessNames = new Set(assignedReady);
-        powerProcessSticky = new Set(assignedReady);
+        powerProcessNames = new Set(processReady);
+        powerProcessSticky = new Set(processReady);
     } else {
         chosen = holders.length ? holders : fallback;
+        const pool = holders.length ? ready : fallback;
+        pool.sort((a, b) => powerProcessRank(Game.rooms[b]) - powerProcessRank(Game.rooms[a]));
         powerHoldNames = new Set(chosen);
-        powerProcessNames = new Set(holders.length ? ready : fallback);
+        powerProcessNames = new Set(pool.slice(0, POWER_PROCESS_ROOMS));
         powerProcessSticky = new Set();
     }
     let total = 0;
@@ -1189,10 +1200,23 @@ function empirePowerStock() {
  * can feed processPower; resume after stock drops well below the cap so one
  * processed tick does not spawn a 3-attacker wave.
  */
+/** Once per tick: power stock, processing room count, and whether new banks may launch. */
+function notePowerStats(stock, harvestOpen) {
+    if (typeof Memory === 'undefined' || !Memory || typeof Game === 'undefined') return;
+    refreshPowerSinks();
+    const now = Game.time;
+    let s = Memory._ed;
+    if (!s || s.tick !== now) s = Memory._ed = {tick: now, drip: 0, full: 0, under: {}};
+    s.powerStock = stock;
+    s.processRoomCount = powerProcessNames ? powerProcessNames.size : 0;
+    s.harvestOpen = harvestOpen ? 1 : 0;
+}
+
 function empireNeedsPower() {
     const stock = empirePowerStock();
     if (stock >= POWER_STOCK_TARGET) powerHarvestOpen = false;
     else if (stock < POWER_STOCK_RESUME) powerHarvestOpen = true;
+    notePowerStats(stock, powerHarvestOpen);
     return powerHarvestOpen;
 }
 
@@ -1468,8 +1492,11 @@ module.exports = {
     powerSinkKeepAmount,
     empirePowerStock,
     empireNeedsPower,
+    POWER_SINK_CAP,
     POWER_STOCK_TARGET,
     POWER_STOCK_RESUME,
+    POWER_PROCESS_ROOMS,
+    refreshPowerSinks,
     roomHasPositiveFlow,
     noteNukerEnergyDeposit,
     TOWER_FILL_URGENT,

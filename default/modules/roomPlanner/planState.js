@@ -73,6 +73,27 @@ function noteMinCut() {
     }
 }
 
+// Hard per-tick CPU budget. The engine aborts the script at Game.cpu.tickLimit
+// (min(500, bucket)), not at Game.cpu.limit, so seal work is gated on what
+// remains of tickLimit. The reserve covers one more heavy BFS or min-cut.
+const CPU_RESERVE_BFS = 60;
+const CPU_RESERVE_MINCUT = 160;
+
+function cpuTickLimit() {
+    if (typeof Game === 'undefined' || !Game.cpu) return 500;
+    return Game.cpu.tickLimit || 500;
+}
+
+function cpuTickRemaining() {
+    if (typeof Game === 'undefined' || !Game.cpu || !Game.cpu.getUsed) return Infinity;
+    return cpuTickLimit() - Game.cpu.getUsed();
+}
+
+/** True when fewer than `reserve` CPU remain before the hard tickLimit abort. */
+function cpuBudgetExhausted(reserve) {
+    return cpuTickRemaining() <= (reserve != null ? reserve : CPU_RESERVE_BFS);
+}
+
 module.exports = {
     tickTracker,
     extensionPositionCache,
@@ -86,4 +107,9 @@ module.exports = {
     noteMinCut,
     noteExtensionWork,
     noteHeavySolve,
+    cpuTickLimit,
+    cpuTickRemaining,
+    cpuBudgetExhausted,
+    CPU_RESERVE_BFS,
+    CPU_RESERVE_MINCUT,
 };

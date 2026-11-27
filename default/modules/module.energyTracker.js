@@ -52,6 +52,21 @@ const ROLE_ABBR = {
     attacker: 'atk', claimer: 'cl', powerHauler: 'ph', preHauler: 'pt',
 };
 
+function regenTicks() {
+    return (typeof ENERGY_REGEN_TIME === 'number' && ENERGY_REGEN_TIME > 0) ? ENERGY_REGEN_TIME : 300;
+}
+
+// Regen-length EMA of per-sample harvest. Not used for owned rooms; see snapshot().
+function updateIncomeRegen(s, inc) {
+    const v = isFinite(inc) ? inc : 0;
+    if (!s.regenSeeded || !isFinite(s.incRegen)) {
+        s.incRegen = v;
+        s.regenSeeded = true;
+        return;
+    }
+    s.incRegen += (v - s.incRegen) / regenTicks();
+}
+
 function roomSlot(name, buckets) {
     let h = 5381;
     const s = name || '';
@@ -128,6 +143,8 @@ function getOrInit(roomName) {
             sumExpense: 0,
             sumUpgrade: 0,
             sumUpgradeWork: 0,
+            incRegen: 0,
+            regenSeeded: false,
             attrition: new Array(WINDOW).fill(0),
             sumAttrition: 0,
             idx: 0,
@@ -209,16 +226,59 @@ function remoteAssignedByRoom() {
 }
 
 // Barrier (rampart/wall) and infrastructure (road/container) id sets for the repair split.
+// Cached per room: reused for every repair event this tick, and across ticks while the
+// barrier/road/container id lists are unchanged. Rebuilt only when a structure id changes.
+const REPAIR_SET_CACHE = Object.create(null);
+
+function repairIdsMatch(entry, bars, roads, conts) {
+    const bIds = entry.barrierIds;
+    const iIds = entry.infraIds;
+    if (bars.length !== bIds.length || roads.length + conts.length !== iIds.length) return false;
+    for (let i = 0; i < bars.length; i++) {
+        if (bars[i].id !== bIds[i]) return false;
+    }
+    let k = 0;
+    for (let i = 0; i < roads.length; i++, k++) {
+        if (roads[i].id !== iIds[k]) return false;
+    }
+    for (let i = 0; i < conts.length; i++, k++) {
+        if (conts[i].id !== iIds[k]) return false;
+    }
+    return true;
+}
+
 function repairTargetSets(room) {
+    const bars = room.barriers || [];
+    const roads = room.roads || [];
+    const conts = room.containers || [];
+    const hit = REPAIR_SET_CACHE[room.name];
+    if (hit) {
+        if (hit.tick === Game.time) return hit.sets;
+        if (repairIdsMatch(hit, bars, roads, conts)) {
+            hit.tick = Game.time;
+            return hit.sets;
+        }
+    }
     const barrier = new Set();
     const infra = new Set();
-    const bars = room.barriers || [];
-    for (let i = 0; i < bars.length; i++) barrier.add(bars[i].id);
-    const roads = room.roads || [];
-    for (let i = 0; i < roads.length; i++) infra.add(roads[i].id);
-    const conts = room.containers || [];
-    for (let i = 0; i < conts.length; i++) infra.add(conts[i].id);
-    return {barrier, infra};
+    const barrierIds = new Array(bars.length);
+    const infraIds = new Array(roads.length + conts.length);
+    for (let i = 0; i < bars.length; i++) {
+        barrierIds[i] = bars[i].id;
+        barrier.add(bars[i].id);
+    }
+    let k = 0;
+    for (let i = 0; i < roads.length; i++, k++) {
+        infraIds[k] = roads[i].id;
+        infra.add(roads[i].id);
+    }
+    for (let i = 0; i < conts.length; i++, k++) {
+        infraIds[k] = conts[i].id;
+        infra.add(conts[i].id);
+    }
+    const sets = {barrier, infra};
+    REPAIR_SET_CACHE[room.name] = {tick: Game.time, sets, barrierIds, infraIds};
+    return sets;
 }
 
 function tickRoom(room, assignedIds) {
@@ -306,6 +366,7 @@ function tickRoom(room, assignedIds) {
     if (!isFinite(theoryUpg)) theoryUpg = 0;
 
     const s = getOrInit(room.name);
+    updateIncomeRegen(s, inc);
     if (!isFinite(s.sumIncome)) s.sumIncome = s.income.reduce((a, b) => a + (isFinite(b) ? b : 0), 0);
     if (!isFinite(s.sumExpense)) s.sumExpense = s.expense.reduce((a, b) => a + (isFinite(b) ? b : 0), 0);
     if (!isFinite(s.sumUpgrade)) s.sumUpgrade = s.upgrade.reduce((a, b) => a + (isFinite(b) ? b : 0), 0);
@@ -354,23 +415,34 @@ function tickRoom(room, assignedIds) {
     };
 }
 
+function isOwnedName(name) {
+    if (global.MY_ROOM_SET && typeof global.MY_ROOM_SET.has === 'function' && global.MY_ROOM_SET.has(name)) return true;
+    const owned = global.MY_ROOMS;
+    return !!(owned && owned.indexOf(name) !== -1);
+}
+
 function snapshot(roomName) {
     const s = TRACKER[roomName];
     if (!s || s.samples === 0) {
         return {
-            income: 0, expense: 0, upgrade: 0, upgradeWork: 0, spareIncome: 0, samples: 0,
+            income: 0, incomeRegen: 0, expense: 0, upgrade: 0, upgradeWork: 0, spareIncome: 0, samples: 0,
             attrition: 0,
             harvestPot: 0, idleSources: 0, regenWaste: 0, containerEnergy: 0, last: null,
         };
     }
     const safe = v => (isFinite(v) ? v : 0);
-    const income = safe(s.sumIncome) / s.samples;
+    const income50 = safe(s.sumIncome) / s.samples;
+    const incomeRegen = safe(s.incRegen);
+    // Owned rooms keep the 50-tick average. Remote rooms read the regen average,
+    // which does not overshoot on a burst that drains a source early.
+    const income = isOwnedName(roomName) ? income50 : incomeRegen;
     const expense = safe(s.sumExpense) / s.samples;
     const upgrade = safe(s.sumUpgrade) / s.samples;
     const upgradeWork = safe(s.sumUpgradeWork) / s.samples;
     const attrition = safe(s.sumAttrition) / s.samples;
     return {
         income,
+        incomeRegen,
         expense,
         upgrade,
         upgradeWork,
@@ -1046,6 +1118,43 @@ function roleBagLine(bag, ticks, prefix) {
     return prefix ? prefix + '=' + bits.join(',') : bits.join(',');
 }
 
+/**
+ * Expected suspensions for the digest only. These are not dead remotes:
+ *   cd  - Memory._cpuDrop still active for this room
+ *   ld  - remoteLedger has dropped the room after a long net-negative window
+ *   nss - a neighbor stronghold suspends staffing (derived from remoteMining exports,
+ *         excluding Invader-owned controllers and ledger drops)
+ */
+function expectedSuspendBits(name) {
+    const out = [];
+    if (!name) return out;
+    try {
+        const drops = typeof Memory !== 'undefined' && Memory ? Memory._cpuDrop : null;
+        const until = drops ? drops[name] : undefined;
+        if (until > Game.time) out.push('cd');
+    } catch (e) { /* optional */
+    }
+    let ledger = false;
+    try {
+        ledger = !!require('module.remoteLedger').isDropped(name);
+    } catch (e) {
+        ledger = false;
+    }
+    if (ledger) out.push('ld');
+    let rm = null;
+    try {
+        rm = require('remoteMining');
+    } catch (e) {
+        rm = null;
+    }
+    if (rm && rm.remoteEconomySuspended && rm.invaderOwnsController) {
+        const suspended = !!rm.remoteEconomySuspended(name);
+        const invader = !!rm.invaderOwnsController(name);
+        if (suspended && !invader && !ledger) out.push('nss');
+    }
+    return out;
+}
+
 function remoteLeakReason(name, cov) {
     const bits = [];
     const live = (cov.rmByDest && cov.rmByDest[name]) || 0;
@@ -1073,7 +1182,7 @@ function remoteLeakReason(name, cov) {
         if (intel.invaderCore) bits.push('core');
         if (intel.reservation && intel.reservation !== MY_USERNAME && intel.reservation !== 'Invader') bits.push('res');
     }
-    return bits.join(' ');
+    return bits.concat(expectedSuspendBits(name)).join(' ');
 }
 
 function colonyIsFunnel(name) {
@@ -1283,7 +1392,7 @@ function leakRemotes(rates) {
 function reportLine(message) {
     const m = /^\[([A-Za-z]+\d*)\]/.exec(message);
     try {
-        require('segmentManager').reportLog(m ? m[1] : 'E', message);
+        require('module.segmentManager').reportLog(m ? m[1] : 'E', message);
     } catch (e) { /* report segment optional */
     }
 }
@@ -1477,5 +1586,5 @@ profiler.registerObject({
 
 module.exports = {
     tickRoom, snapshot, colonySnapshot, colonyTrend, runAll, roomSlot, finishTick,
-    noteSpawn, status, testNotify,
+    noteSpawn, status, testNotify, remoteLeakReason,
 };
