@@ -179,7 +179,13 @@ class ObserverControl {
         let targetRoom = reachable.length ? reachable[0] : this.findOldestIntelTarget(roomName, currentTime, state);
 
         if (targetRoom && !hasCreepVision(targetRoom, currentTime)) {
-            this.issueObservation(observer, roomName, targetRoom, state);
+            // Spread: a non-priority observation is issued one tick before the
+            // observer heavy slot, so its heavy intel work lands there. Claim and
+            // support targets are never deferred.
+            const spread = require('cpuSpread');
+            if (isPriorityObserveTarget(targetRoom) || spread.observerIssueDue(currentTime)) {
+                this.issueObservation(observer, roomName, targetRoom, state);
+            }
         }
         noteRun();
     }
