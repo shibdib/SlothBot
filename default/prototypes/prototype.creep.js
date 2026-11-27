@@ -2900,10 +2900,13 @@ function labReadyForBoost(lab, boostNeeded, amountNeeded) {
 
 // 0-MOVE on the lab pad blocks labTech. Park at Chebyshev 2 until the lab is
 // ready — towing to a spawn and back is the fill/tow bounce.
-function labTileBlocked(creep, x, y) {
+function labTileBlocked(creep, x, y, roomTerrain) {
     if (!creep || !creep.room || x < 1 || y < 1 || x > 48 || y > 48) return true;
-    let terrain = null;
-    try { terrain = creep.room.getTerrain && creep.room.getTerrain(); } catch (e) { terrain = null; }
+    // moveNearLab passes the room terrain once per scan instead of once per tile.
+    let terrain = roomTerrain || null;
+    if (!terrain) {
+        try { terrain = creep.room.getTerrain && creep.room.getTerrain(); } catch (e) { terrain = null; }
+    }
     const wall = typeof TERRAIN_MASK_WALL !== 'undefined' ? TERRAIN_MASK_WALL : 1;
     if (terrain && (terrain.get(x, y) & wall)) return true;
     try {
@@ -2933,10 +2936,12 @@ function labTileBlocked(creep, x, y) {
 // Stand beside the lab. The lab tile is a structure, so it is not the goal.
 function moveNearLab(creep, lab, range) {
     if (!creep || !lab || !lab.pos || !creep.pos) return false;
+    let terrain = null;
+    try { terrain = creep.room && creep.room.getTerrain ? creep.room.getTerrain() : null; } catch (e) { terrain = null; }
     const stand = require('siegeSquad').labStand(
         {x: lab.pos.x, y: lab.pos.y},
         {x: creep.pos.x, y: creep.pos.y},
-        function (x, y) { return labTileBlocked(creep, x, y); },
+        function (x, y) { return labTileBlocked(creep, x, y, terrain); },
         range
     );
     if (!stand) return false;
