@@ -71,7 +71,11 @@ Object.assign(TerminalControl.prototype, {
         const bookPaid = !seasonNoMarket && state.globalOrdersCache.tick === Game.time;
         const desk = deskRunsThisTick(bookPaid, seasonNoMarket, currentBootAge());
 
-        if (hub && desk) {
+        // Spread: housekeeping (order pruning, pricing) runs on alternating
+        // terminal cycles, matching runHousekeeping's own 50-tick cadence, so it
+        // does not stack on every market tick. Market desk logic is unchanged.
+        const hkCycle = require('cpuSpread').cycleDue(Math.floor(Game.time / cooldown) + phase, 2, 0);
+        if (hub && desk && hkCycle) {
             markBlock('hk', () => {
                 this.pruneNonHubOrders(myOrders);
                 runHousekeeping(this, globalOrders, myOrders);

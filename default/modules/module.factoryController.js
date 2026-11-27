@@ -596,6 +596,11 @@ class FactoryControl {
     run(room) {
         const factory = room.factory;
         if (!factory || !this._factoryIsActive(factory) || room.nukes.length) return;
+        // Spread: an idle factory's recipe decision runs on its slot only, so it
+        // does not stack with the planner or observer heavy ticks. A producing
+        // factory always runs, so produce() and cooldown handling are unaffected.
+        const spread = require('cpuSpread');
+        if (!factory.memory.producing && !spread.spreadDue(spread.SPREAD_KIND.FACTORY, Game.time)) return;
         const t0 = Game.cpu.getUsed();
         try {
             this._runFactory(room, factory);

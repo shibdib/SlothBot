@@ -544,9 +544,15 @@ function runGlobalPhases(report) {
         require('planRamparts').ensureAllIncompletePerimeters();
     }, report);
 
-    safeRun(PHASE.GLOBAL_ROADS, () => {
-        require('planRoads').ensureOwnedRoadsProgress();
-    }, report);
+    // Spread: roads run on their planner slot only, so they do not stack on the
+    // same tick as the selected room's extension/hub work. Placement still runs
+    // (at most a few ticks later); nothing is dropped.
+    const spread = require('cpuSpread');
+    if (spread.spreadDue(spread.SPREAD_KIND.PLANNER_ROADS, Game.time)) {
+        safeRun(PHASE.GLOBAL_ROADS, () => {
+            require('planRoads').ensureOwnedRoadsProgress();
+        }, report);
+    }
 }
 
 /**
@@ -758,10 +764,20 @@ function runRoomPhases(room, lastRun, ctx, report) {
                 || room.memory.dynamicAccessRepairTick + DYNAMIC_ACCESS_REPAIR_INTERVAL <= Game.time));
         if (extDeficit <= 0 && !accessDue) return;
         if (!(forceLayout || shouldRunLayout(lastRun) || accessDue)) return;
+        // Memo: an unchanged no-spot result (same deficit, structure and site
+        // counts) is not recomputed for NOSPOT_MAX_TICKS. Any real change
+        // invalidates it, and an accessDue repair always runs. Heap-only.
+        const spread = require('cpuSpread');
+        const noSpot = global._extNoSpot || (global._extNoSpot = {});
+        const extFp = extDeficit + '|' + (room.structures ? room.structures.length : 0)
+            + '|' + (room.constructionSites ? room.constructionSites.length : 0);
+        if (!accessDue && spread.memoFresh(noSpot[room.name], extFp, Game.time, spread.NOSPOT_MAX_TICKS)) return;
         safeRun(PHASE.EXTENSIONS, () => {
             const extRes = extLayer.placeExtensions(room);
             report.extensionsDetail = extRes;
             report.extensionsPlaced = placedCount(extRes);
+            if (report.extensionsPlaced > 0 || accessDue) delete noSpot[room.name];
+            else noSpot[room.name] = {fp: extFp, tick: Game.time};
         }, report);
     };
 
