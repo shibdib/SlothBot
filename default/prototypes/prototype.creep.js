@@ -3902,7 +3902,10 @@ Creep.prototype.recycleCreep = function () {
         }
         return false;
     }
-    this.clearBoostLabs();
+    // Release labs on the first recycle tick, or when a claim record came
+    // back. Repeating it every tick walked every lab (twice with a home
+    // room) for every recycling creep; the death sweep still clears names.
+    if (!this.memory.recycling || this.memory.boosts || !this.memory.boostAttempt) this.clearBoostLabs();
     if (!this.hasActiveBodyparts(MOVE) && !MY_ROOMS.includes(this.room.name)) return this.suicide();
     this.memory.recycling = true;
     noteRecycling(this);
