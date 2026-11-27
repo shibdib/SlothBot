@@ -30,6 +30,9 @@ function clearStaleLinkMemory(room) {
 function isBadStructure(structure, room) {
     const owner = safeStructureOwner(structure);
     if (!owner) return false;
+    // Loot first: a hostile store that still holds resources is drained by
+    // drones/haulers (hostileLootTargets) and destroyed there once empty.
+    if (owner !== MY_USERNAME && structure.store && structure.store.getUsedCapacity() > 0) return false;
     const level = room.controller && room.controller.level;
     if (level >= 6) {
         return owner !== MY_USERNAME;

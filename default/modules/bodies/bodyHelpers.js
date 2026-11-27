@@ -243,6 +243,28 @@ function roomBootstrapping(room) {
 }
 
 /** Site types a bootstrapping room neither places nor builds. */
+// Support drones walk to another room (claim pioneers, rebuild, builders).
+// They must arrive as a real body with most of a life left: E43S9 got
+// 350-energy drones from economy-trimmed bodies. Origins need RCL 4 capacity
+// and SUPPORT_MIN_USEFUL_LIFE after ~1 tile/tick across each route room.
+const SUPPORT_DRONE_MIN_ENERGY = 1300;
+const SUPPORT_MIN_USEFUL_LIFE = 600;
+const SUPPORT_TICKS_PER_ROOM = 50;
+
+function isSupportDrone(creepInfo, room) {
+    return !!(creepInfo && creepInfo.role === 'drone' && creepInfo.destination
+        && room && creepInfo.destination !== room.name);
+}
+
+function supportArrivalLife(routeRooms) {
+    return CREEP_LIFE_TIME - routeRooms * SUPPORT_TICKS_PER_ROOM;
+}
+
+function supportOriginOk(room, routeRooms) {
+    if (!room || (room.energyCapacityAvailable || 0) < SUPPORT_DRONE_MIN_ENERGY) return false;
+    return Number.isFinite(routeRooms) && supportArrivalLife(routeRooms) >= SUPPORT_MIN_USEFUL_LIFE;
+}
+
 function bootstrapDefersStructure(room, structureType) {
     if (!structureType || BOOTSTRAP_BUILD_TYPES.has(structureType)) return false;
     return roomBootstrapping(room);
@@ -1010,6 +1032,9 @@ module.exports = {
     roomMissingUpgradePad,
     roomBootstrapping,
     bootstrapDefersStructure,
+    isSupportDrone,
+    supportOriginOk,
+    supportArrivalLife,
     isSourcePadConstructionSite,
     droneDefersSourcePadSites,
     getOwnedExtensionDeficit,

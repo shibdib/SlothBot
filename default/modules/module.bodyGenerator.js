@@ -128,7 +128,9 @@ class ModuleBodyGenerator {
             // on empty storage used to cost-trim them to 2 CARRY, which then
             // occupied the source slot for a full life. A short bank still
             // has to spawn one the room can fill.
-            if (this.role !== 'remoteHauler' || recovery || starved) {
+            // Support drones too: a liquid-budget trim sent 350-energy drones.
+            if ((this.role !== 'remoteHauler' && !require('bodyHelpers').isSupportDrone(this.creepInfo, this.room))
+                || recovery || starved) {
                 this.energyAmount = Math.min(this.energyAmount, liquidSpawnBudget(this.room));
             }
             this.energyAmount = capTo(this.energyAmount);

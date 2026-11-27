@@ -117,6 +117,8 @@ function buildRoadDroneWaller(gen) {
     const leanColony = gen.room.level >= 7 && !gen.creepInfo.destination;
     const isDrone = gen.role === 'drone';
     const earlyBootstrap = isDrone && isColonyEarlyRush(gen.room);
+    // Support drones are sized for the job, not the origin's spare income.
+    const supportDrone = require('bodyHelpers').isSupportDrone(gen.creepInfo, gen.room);
     const halfMove = !gen.creepInfo.destination
         && !['remoteBuilder', 'roadBuilder', 'waller'].includes(gen.role)
         && colonyRoadsBuilt(gen.room.name);
@@ -140,7 +142,7 @@ function buildRoadDroneWaller(gen) {
 
     // EVENT_BUILD is expense, so spareIncome is often <= 0 while extensions go
     // up. Skip flowScale for bootstrap drones or it shrinks the builders.
-    if (!earlyBootstrap) {
+    if (!earlyBootstrap && !supportDrone) {
         const building = isDrone && droneHasBuildWork(gen.room);
         if (building) {
             // flowScale(0.3) → 0.1 when spare is negative, which is the whole
