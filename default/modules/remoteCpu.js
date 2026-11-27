@@ -122,11 +122,12 @@ function amortizedPerTick(memory, cost) {
 }
 
 function noteRemoteSpawn(memory, cost) {
+    const b = bag();
     const room = remoteRoomOf(memory);
     if (!room || isOwnedRoom(room) || !(cost > 0)) return;
     const life = spawnLifeTicks(memory);
     const now = (typeof Game !== 'undefined' && Game.time) || 0;
-    bag().spawns.push({r: room, per: cost / life, until: now + life, k: costKind(memory)});
+    b.spawns.push({r: room, per: cost / life, until: now + life, k: costKind(memory)});
 }
 
 function activeSpawnPerTick(room) {
@@ -146,8 +147,8 @@ function activeSpawnPerTick(room) {
  * the tick: a second call for the same room from the same creep is ignored.
  */
 function noteRemoteDelivery(room, amount, creepName) {
-    if (!room || isOwnedRoom(room) || !(amount > 0)) return;
     const b = bag();
+    if (!room || isOwnedRoom(room) || !(amount > 0)) return;
     if (creepName) {
         const key = room + '|' + creepName;
         if (b.deliveredSeen.has(key)) return;
