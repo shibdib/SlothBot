@@ -312,8 +312,11 @@ function foldTick() {
     if (b.tick === Game.time) return;
     b.tick = Game.time;
     if (!b.rebuilt) {
+        // Always rebuild once per global. Pending spawn starts (noteRemoteSpawn
+        // runs during world(), before this fold) are kept; they are not in
+        // Game.creeps yet, so the live walk does not double them.
         b.rebuilt = true;
-        if (!b.spawns.length) rebuildSpawnLedger(b);
+        rebuildSpawnLedger(b);
     }
 
     const watch = typeof Memory !== 'undefined' && Memory.cpuWatch;

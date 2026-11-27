@@ -185,10 +185,65 @@ function testOwnedAndNonRemoteRecordNothing() {
         'a hauler whose remote is an owned room books nothing');
 }
 
+// (f) A pending spawn start noted before the first fold after a reset must not
+// suppress the live-creep rebuild. Live creeps are counted once, the pending
+// start is kept, and a later fold in the same global does not double them.
+function testPendingSpawnDoesNotSuppressRebuild() {
+    reset();
+    Game.time = 7000;
+    Game.creeps = {
+        a: {
+            name: 'a',
+            ticksToLive: 1200,
+            body: body(['work', 'carry', 'move']),
+            memory: {role: 'remoteHarvester', colony: COLONY, destination: REMOTE, other: {}},
+        },
+        b: {
+            name: 'b',
+            ticksToLive: 900,
+            body: body(['carry', 'carry', 'carry', 'carry', 'move', 'move', 'move', 'move']),
+            memory: {role: 'remoteHauler', colony: COLONY, other: {remoteRoom: REMOTE}},
+        },
+        c: {
+            name: 'c',
+            ticksToLive: 400,
+            body: body(['claim', 'claim', 'move', 'move']),
+            memory: {role: 'reserver', colony: COLONY, destination: REMOTE},
+        },
+    };
+    const liveExpected = 200 / 1500 + 400 / 1500 + 1300 / 600;
+    const pendingMem = {role: 'remoteHauler', colony: COLONY, other: {remoteRoom: REMOTE}};
+    const pendingCost = 1000;
+    const pendingExpected = pendingCost / 1500;
+
+    // spawnBuild calls noteRemoteSpawn during world(), before foldTick.
+    remote.noteRemoteSpawn(pendingMem, pendingCost);
+    remote.foldTick();
+    const first = remote.activeSpawnPerTick(REMOTE);
+    const firstExpected = liveExpected + pendingExpected;
+    assert.ok(Math.abs(first - firstExpected) <= firstExpected * 0.01,
+        'pending start plus live creeps on first fold: ' + first + ' should match ' + firstExpected);
+    assert.strictEqual(global._remoteCpu.rebuilt, true, 'rebuild flag is set after the first fold');
+    assert.strictEqual(global._remoteCpu.spawns.length, 4,
+        'three live creeps and one pending start are in the ledger');
+
+    // Next tick in the same global: no second rebuild, pending start still there.
+    Game.time += 1;
+    remote.foldTick();
+    const again = remote.activeSpawnPerTick(REMOTE);
+    assert.ok(Math.abs(again - firstExpected) <= firstExpected * 0.01,
+        'live creeps are not doubled on the next fold: ' + again + ' should match ' + firstExpected);
+    const pendingStill = global._remoteCpu.spawns.filter((s) => s.k === 'spawn' && s.r === REMOTE);
+    assert.ok(pendingStill.length >= 1, 'the pending spawn start persists across folds');
+    assert.strictEqual(global._remoteCpu.spawns.length, 4,
+        'no duplicate live entries after a second fold in the same global');
+}
+
 testSameTickCountedOnce();
 testColonyDeliveryMatchesCargo();
 testNothingOutsideColony();
 testConservation();
 testSpawnLedgerRebuiltAfterReset();
 testOwnedAndNonRemoteRecordNothing();
+testPendingSpawnDoesNotSuppressRebuild();
 console.log('remote income accounting harness ok');
