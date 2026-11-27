@@ -1280,7 +1280,9 @@ function linkWorthPickup(creep, room, link) {
 // scope. A claimed room (memory.hostileLoot) drains every hostile store, destroys
 // each one once empty, and turns the nuker into a ruin only after our own
 // storage can bank it. Per-tick cached on the room.
-const LOOT_NO_WITHDRAW = new Set([STRUCTURE_NUKER, STRUCTURE_POWER_BANK]);
+function lootNoWithdraw(type) {
+    return type === STRUCTURE_NUKER || type === STRUCTURE_POWER_BANK;
+}
 
 function lootBlockedByRampart(pos) {
     const r = pos.checkForRampart(true);
@@ -1305,7 +1307,7 @@ function hostileLootTargets(room) {
         if (owned && s.my !== false) continue;
         if (!owned && s.structureType !== STRUCTURE_STORAGE && s.structureType !== STRUCTURE_TERMINAL) continue;
         const used = s.store.getUsedCapacity() || 0;
-        if (LOOT_NO_WITHDRAW.has(s.structureType)) {
+        if (lootNoWithdraw(s.structureType)) {
             if (used > 0) nuker = s;
             continue;
         }

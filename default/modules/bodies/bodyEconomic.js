@@ -118,7 +118,7 @@ function buildRoadDroneWaller(gen) {
     const isDrone = gen.role === 'drone';
     const earlyBootstrap = isDrone && isColonyEarlyRush(gen.room);
     // Support drones are sized for the job, not the origin's spare income.
-    const supportDrone = require('bodyHelpers').isSupportDrone(gen.creepInfo, gen.room);
+    const supportDrone = isDrone && !!gen.creepInfo.destination && gen.creepInfo.destination !== gen.room.name;
     const halfMove = !gen.creepInfo.destination
         && !['remoteBuilder', 'roadBuilder', 'waller'].includes(gen.role)
         && colonyRoadsBuilt(gen.room.name);

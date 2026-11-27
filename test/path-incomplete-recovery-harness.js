@@ -325,6 +325,7 @@ function loadIdleFor() {
         isQuadCreep: formation.isQuadCreep,
         stepInlandOffExit: formation.stepInlandOffExit,
         pathLeavesForSameRoomTarget: pathUtils.pathLeavesForSameRoomTarget,
+        exitBounceActive: pathUtils.exitBounceActive,
         pathIsSameRoomDetour: pathUtils.pathIsSameRoomDetour,
         creepTravelRoom: pathUtils.creepTravelRoom,
     };

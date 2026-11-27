@@ -131,7 +131,7 @@ const Claimer = RoleClaimer.prototype ? RoleClaimer : (RoleClaimer.RoleClaimer |
 const creepSrc = read('default/prototypes/prototype.creep.js');
 let hostileLootTargets = null;
 {
-    const a = creepSrc.indexOf('const LOOT_NO_WITHDRAW');
+    const a = creepSrc.indexOf('function lootNoWithdraw');
     const b = creepSrc.indexOf('Creep.prototype.locateEnergy = function');
     if (a >= 0 && b > a) {
         hostileLootTargets = new Function(creepSrc.slice(a, b) + '\nreturn hostileLootTargets;')();
@@ -230,9 +230,10 @@ if (bh.supportOriginOk) {
 }
 {
     const econ = read('default/modules/bodies/bodyEconomic.js');
-    assert(/if \(!earlyBootstrap && !supportDrone\) \{/.test(econ), '(c) support drone bodies skip economy trimming');
+    assert(/if \(!earlyBootstrap && !supportDrone\) \{/.test(econ) && /const supportDrone = isDrone && !!gen\.creepInfo\.destination/.test(econ),
+        '(c) support drone bodies skip economy trimming');
     const gen = read('default/modules/module.bodyGenerator.js');
-    assert(/isSupportDrone\(this\.creepInfo, this\.room\)\)\s*\|\| recovery \|\| starved/.test(gen), '(c) support drones skip the liquid-budget trim');
+    assert(/if \(supportDrone && !recovery && !starved\) \{\s*\/\/ full capacity\s*\} else if \(this\.role !== 'remoteHauler'/.test(gen), '(c) support drones skip the liquid-budget trim');
     const ops = read('default/modules/spawning/spawnOperations.js');
     assert(/creepInfo\.role === 'drone' && !supportOriginOk\(myRoom, distance\)/.test(ops)
         && /entry\.role === 'drone' && !supportOriginOk\(room,/.test(ops), '(c) assignment and global accept apply the origin rule');
