@@ -16,7 +16,7 @@ const remoteMining = require('remoteMining');
 const {
     getQueue, generateCreepName, queueCacheKey,
     isWaitForLongbowWave, pickActiveWave, waveSpawnDemand, maxMilitaryReserve,
-    clearQueueEntry, siegeOutranksEconomy,
+    clearQueueEntry,
 } = require('spawnQueue');
 
 
@@ -177,53 +177,12 @@ function preReserveBoostLab(room, creepName, neededBoosts, body, role, misc, ope
         }
     }
 
-    // Every part on this body, not only the pins that were already in the
-    // room. A dose another room holds is still claimed (ship). A dose
-    // nobody has is recorded as optional so this creep does not wait on it,
-    // and the hold's produce list starts the cook.
-    const counts = {};
-    for (let i = 0; i < body.length; i++) counts[body[i]] = (counts[body[i]] || 0) + 1;
-    const supply = require('module.boostClaim').planWaveSupply([{name: creepName, parts: counts}], (res) => ({
-        room: roomBoostStock(room, res),
-        empire: empireBoostStock(room, res),
-    }));
-    const member = supply.members[0];
-    const demoted = [];
-    const ship = [];
-    if (member) {
-        for (let i = 0; i < member.boosts.length; i++) {
-            const row = member.boosts[i];
-            if (!row.required) {
-                demoted.push(row.part);
-                continue;
-            }
-            if (row.supply === 'produce' || reservedParts.has(row.part)) continue;
-            if (row.supply === 'ship') ship.push(row.resource);
-            reservations.push({boost: row.resource, amount: row.amount});
-            reservedParts.add(row.part);
-        }
-    }
-    const creepMem = Memory.creeps && Memory.creeps[creepName];
-    if (creepMem) {
-        if (!creepMem.misc) creepMem.misc = {};
-        if (demoted.length) creepMem.misc.demotedBoosts = demoted;
-        if (ship.length) creepMem.misc.shipBoosts = ship;
-    }
-    if (supply.produce && supply.produce.length && Memory._boostHold) {
-        const have = Memory._boostHold.produce || [];
-        for (let i = 0; i < supply.produce.length; i++) {
-            if (have.indexOf(supply.produce[i]) < 0) have.push(supply.produce[i]);
-        }
-        Memory._boostHold.produce = have;
-    }
-
     if (!reservations.length) return;
 
     const wave = (misc && misc.waitFor > 1) ? misc.waitFor : 1;
     const plan = require('module.reactionPlan');
     const combat = plan.isCombatClaim(role, operation);
     const usedLabs = new Set();
-    let claimed = false;
     for (const reservation of reservations) {
         const need = wave > 1 ? reservation.amount * wave : reservation.amount;
         const lab = (typeof pickBoostLab === 'function')
@@ -268,25 +227,23 @@ function preReserveBoostLab(room, creepName, neededBoosts, body, role, misc, ope
         if (!next) continue;
         usedLabs.add(lab.id);
         const cap = (lab.store.getCapacity && lab.store.getCapacity(reservation.boost)) || 3000;
-        require('module.boostClaim').writeClaim(mem, next, cap);
-        claimed = true;
+        mem.paused = true;
+        mem.neededBoost = next.neededBoost;
+        mem.amount = Math.min(cap, next.amount || 0);
+        mem.requested = next.requested;
+        mem.boostUntil = next.boostUntil;
+        if (next.combat) mem.combat = 1;
+        else delete mem.combat;
+        if (next.preReservedFor && next.preReservedFor.length) mem.preReservedFor = next.preReservedFor;
+        else delete mem.preReservedFor;
+        if (next.requestors && next.requestors.length) mem.requestors = next.requestors;
+        // Same pause as writeBoostClaim: a hub or reagent lab that already
+        // holds the boost stops cooking that mineral into storage.
+        if (mem.itemNeeded) {
+            mem.itemNeeded = undefined;
+            delete mem.spinCap;
+        }
     }
-    if (claimed && creepMem) creepMem.boostClaim = 1;
-}
-
-function roomBoostStock(room, resource) {
-    // warehouseAmount already includes lab stores once structures are grouped.
-    return warehouseAmount(room, resource) || 0;
-}
-
-function empireBoostStock(room, resource) {
-    let total = 0;
-    try {
-        total = require('termKeep').warehouseEmpireAmount(resource) || 0;
-    } catch (e) {
-        return 0;
-    }
-    return Math.max(0, total - (warehouseAmount(room, resource) || 0));
 }
 
 function isMySpawn(s) {
@@ -456,15 +413,6 @@ function pickQueueItem(queue, energyLeft, energyCapacity, opts) {
     const {only, excludeKey, spawned, fallbackRoles} = opts;
     let waitingOnEnergy = false;
     let holdForEnergy = false;
-    let queueSiegeNeed = 0;
-    if (typeof global.UNIT_COST === 'function') {
-        for (let i = 0; i < queue.length; i++) {
-            const item = queue[i];
-            if (!siegeOutranksEconomy(item) || !item.body) continue;
-            const cost = global.UNIT_COST(item.body);
-            if (cost > queueSiegeNeed && cost <= energyCapacity) queueSiegeNeed = cost;
-        }
-    }
     for (let i = 0; i < queue.length; i++) {
         const item = queue[i];
         if (!item || !item.role || !item.body || !item.body.length) continue;
@@ -487,18 +435,7 @@ function pickQueueItem(queue, energyLeft, energyCapacity, opts) {
         const cost = global.UNIT_COST(item.body);
         if (cost > energyCapacity) continue;
         if (opts.skip && opts.skip(item)) continue;
-        if (queueSiegeNeed && !siegeOutranksEconomy(item)
-            && item.role !== 'stationaryHarvester' && item.role !== 'hauler'
-            && energyLeft - cost < queueSiegeNeed) {
-            continue;
-        }
         if (cost > energyLeft) {
-            if (siegeOutranksEconomy(item)) {
-                noteBuild(item, 'energy short ' + cost + '/' + energyLeft);
-                holdForEnergy = true;
-                waitingOnEnergy = true;
-                continue;
-            }
             if (only && !fallbackRoles) {
                 waitingOnEnergy = true;
                 break;
@@ -588,15 +525,7 @@ function spawnQueuedCreep(room, availableSpawn, queuedBuild, body) {
 
     let miscMem = misc;
     if (misc && misc.waitFor > 1) {
-        const mixed = misc.loadout === 'dismantle' || misc.loadout === 'melee';
-        let workParts = 0;
-        if (mixed) {
-            for (let i = 0; i < body.length; i++) if (body[i] === WORK) workParts++;
-        }
-        const squadSlot = !mixed ? undefined
-            : ((workParts || attackParts) && !healParts) ? 'weapon'
-            : (healParts ? 'heal' : 'weapon');
-        miscMem = Object.assign({}, misc, {formColony: availableSpawn.room.name, squadSlot: squadSlot});
+        miscMem = Object.assign({}, misc, {formColony: availableSpawn.room.name});
     }
 
     const bodyCost = global.UNIT_COST ? global.UNIT_COST(body) : 0;
@@ -666,88 +595,9 @@ function spawnQueuedCreep(room, availableSpawn, queuedBuild, body) {
     return spawnResult;
 }
 
-function slotKind(body) {
-    let heal = 0;
-    let weapon = 0;
-    const list = body || [];
-    for (let i = 0; i < list.length; i++) {
-        const part = list[i];
-        if (part === HEAL) heal++;
-        else if (part === WORK || part === ATTACK) weapon++;
-    }
-    if (weapon && !heal) return 'weapon';
-    if (heal) return 'heal';
-    return 'weapon';
-}
-
-function regenerateMixedBody(room, item) {
-    if (!room || typeof generator !== 'function') return null;
-    const generated = new generator(room.level, item.role, room, item).generateBody();
-    if (!generated || !generated.body || !generated.body.length) return null;
-    if (generated.info && generated.info.neededBoosts) item.neededBoosts = generated.info.neededBoosts;
-    return generated.body;
-}
-
-function noteBuild(item, reason) {
-    if (!item || typeof Memory === 'undefined') return;
-    const op = item.operation;
-    if (op !== 'roomDenial' && op !== 'stronghold') return;
-    if (item.role !== 'longbow' && item.role !== 'longbowSquad') return;
-    if (!item.destination) return;
-    if (!Memory._spawnWhy) Memory._spawnWhy = {};
-    Memory._spawnWhy[item.destination] = reason;
-}
-
-function noteBuildQueue(queue, reason) {
-    const list = queue || [];
-    for (let i = 0; i < list.length; i++) noteBuild(list[i], reason);
-}
-
-function noteDojoSpawn(room, queue, chosen, why) {
-    if (!room || typeof Memory === 'undefined' || Memory.dojoDebug !== true) return;
-    const list = queue || [];
-    const top = [];
-    for (let i = 0; i < list.length && top.length < 5; i++) {
-        const item = list[i];
-        if (!item) continue;
-        top.push({
-            role: item.role,
-            priority: item.sortPriority != null ? item.sortPriority : item.priority,
-            dest: item.destination,
-            op: item.operation,
-        });
-    }
-    let reserved = 0;
-    const whyBits = [];
-    for (let i = 0; i < list.length; i++) {
-        const item = list[i];
-        if (!item || !item.body) continue;
-        if (item.operation !== 'roomDenial' && item.operation !== 'stronghold') continue;
-        if (typeof global.UNIT_COST === 'function') {
-            const cost = global.UNIT_COST(item.body) || 0;
-            if (cost > reserved) reserved = cost;
-        }
-        const note = item.destination && Memory._spawnWhy && Memory._spawnWhy[item.destination];
-        if (note) whyBits.push(item.destination + ' ' + note);
-    }
-    require('dojoDebug').dbg('spawn', {
-        room: room.name,
-        chosen: chosen || null,
-        top: top,
-        energy: room.energyAvailable,
-        capacity: room.energyCapacityAvailable,
-        reserved: reserved,
-        why: why || (whyBits.length ? whyBits.join('; ') : ''),
-    });
-}
-
 function processBuildQueue(room) {
     const queue = getQueue(room);
-    if (!room.level) {
-        noteBuildQueue(queue, 'no room level');
-        noteDojoSpawn(room, queue, null, 'no room level');
-        return;
-    }
+    if (!room.level) return;
 
     const wave = pickActiveWave(queue);
     const formingWave = !!(wave && wave.remaining > 0);
@@ -759,12 +609,9 @@ function processBuildQueue(room) {
     const earlyRush = isColonyEarlyRush(room);
     const recovery = roomInSpawnRecovery(room);
     // Remote defense is never throttled: a queued borderPatrol skips the 5-tick gap.
+    // 10a has no noteBuildQueue/noteDojoSpawn (those live on the #89 line only).
     const defenseQueued = queue.some(i => !!i && i.operation === 'borderPatrol');
-    if (!formingWave && !earlyRush && !recovery && !defenseQueued && !spawnState.throttleReady(spawnState.buildTick, room.name, 5)) {
-        noteBuildQueue(queue, 'throttle');
-        noteDojoSpawn(room, queue, null, 'throttle');
-        return;
-    }
+    if (!formingWave && !earlyRush && !recovery && !defenseQueued && !spawnState.throttleReady(spawnState.buildTick, room.name, 5)) return;
     spawnState.buildTick[room.name] = currentTick;
 
     const totalSpawns = room.spawns || [];
@@ -775,7 +622,6 @@ function processBuildQueue(room) {
     // Do not reserve a spawn for a renewer still walking — finishing the wave
     // is the TTL win; they top off after the last body pops.
     let availableSpawns = totalSpawns.filter(s => isMySpawn(s) && !s.spawning && !spawnHeldByRenewer(s, room));
-    if (!availableSpawns.length) noteBuildQueue(queue, 'spawn busy');
 
     const waitFor = (wave && wave.misc && wave.misc.waitFor) || 0;
     const needed = (wave && (wave.numberNeeded || waitFor)) || 0;
@@ -806,21 +652,10 @@ function processBuildQueue(room) {
     const skipOffensive = (item) => {
         if (!offGate || !item) return false;
         if (!offGate.isOffensiveRequest(item)) return false;
-        if (offBusy >= offGate.SPAWN_CAP) {
-            noteBuild(item, 'spawn-busy');
-            return true;
-        }
+        if (offBusy >= offGate.SPAWN_CAP) return true;
         // Each body uses its own floor. A harass request does not borrow
         // the siege wave's mid-buffer pass.
-        if (offGate.roomBlocked(room, item)) {
-            let why = 'spawn-blocked';
-            try {
-                const bucket = Game.cpu && Game.cpu.bucket;
-                if (bucket != null && bucket < 2000) why = 'bucket ' + bucket;
-            } catch (e) { /* bucket optional */ }
-            noteBuild(item, why);
-            return true;
-        }
+        if (offGate.roomBlocked(room, item)) return true;
         return false;
     };
     if (offGate && wave && offGate.isOffensiveRequest(wave)) {
@@ -834,31 +669,17 @@ function processBuildQueue(room) {
     let energyLeft = room.energyAvailable;
     const energyCapacity = room.energyCapacityAvailable;
     const spawned = {};
-    const chosen = [];
     let waveEnergyWait = false;
 
     const consume = (spawn, item, cost) => {
         determineEnergyOrder(room);
-        let body = item.body;
-        const mixed = item.misc && (item.misc.loadout === 'dismantle' || item.misc.loadout === 'melee')
-            && item.misc.waitFor > 1;
-        // The queue preview is one body. A second spawn this tick must ask
-        // again, or it copies the first healer.
-        if (mixed && (spawned[item.cacheKey] || 0) > 0) {
-            const fresh = regenerateMixedBody(room, item);
-            if (fresh && fresh.length) body = fresh;
-        }
-        const result = spawnQueuedCreep(room, spawn, item, body);
+        const result = spawnQueuedCreep(room, spawn, item, item.body);
         if (result !== OK && result !== REASSIGNED) {
             if (result === ERR_NOT_ENOUGH_ENERGY) energyLeft = Math.min(energyLeft, room.energyAvailable);
             return false;
         }
         // Reassignment spends no spawn energy. The queue slot is still filled.
         if (result === OK) energyLeft = Math.max(0, energyLeft - cost);
-        if (result === OK || result === REASSIGNED) chosen.push(item.role);
-        if (result === OK && mixed) {
-            require('siegeSquad').noteSpawnedSlot(item.destination, slotKind(body));
-        }
         if (result === OK && offGate && offGate.isOffensiveRequest(item)) offBusy++;
         spawned[item.cacheKey] = (spawned[item.cacheKey] || 0) + 1;
         const left = (item.remaining || 1) - spawned[item.cacheKey];
@@ -941,8 +762,6 @@ function processBuildQueue(room) {
     } else if (spawnState.waveHud[room.name]) {
         spawnState.waveHud[room.name] = undefined;
     }
-    if (!availableSpawns.length) noteDojoSpawn(room, queue, chosen, 'spawn busy');
-    else noteDojoSpawn(room, queue, chosen, chosen.length ? 'spawned' : '');
 }
 
 module.exports = {

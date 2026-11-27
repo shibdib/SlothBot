@@ -74,6 +74,13 @@ function applyNetDecision(held, row, now) {
     if (o.sticky && !o.keeper) return {veto: false, hold: null, resetWindow: false};
     const probe = held && held.probe;
     let reset = held && held.reset ? 1 : 0;
+    if (o.blocked) {
+        // Drop active: the sample is not evidence. Defer the probe, keep any
+        // hold, and clear the window so the next clean sample starts after the
+        // drop. A dropped-period sample never renews the veto.
+        if (!held) return {veto: false, hold: null, resetWindow: true};
+        return {veto: true, hold: {probe: now + 1, reset: 0}, resetWindow: true};
+    }
     const probing = !!(held && probe <= now);
     let resetWindow = false;
     if (probing && !reset) {
@@ -220,6 +227,13 @@ function collectRows(prev) {
     const homes = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
     const targets = typeof ROOM_REMOTE_TARGETS !== 'undefined' ? ROOM_REMOTE_TARGETS : null;
     if (!targets) return rows;
+    const staffed = Object.create(null);
+    if (typeof Game !== 'undefined' && Game.creeps) {
+        for (const cname in Game.creeps) {
+            const mem = Game.creeps[cname] && Game.creeps[cname].memory;
+            if (mem && mem.role === 'remoteHarvester' && mem.destination) staffed[mem.destination] = 1;
+        }
+    }
     let cpuMod = null;
     let mining = null;
     try { cpuMod = require('remoteCpu'); } catch (e) { cpuMod = null; }
@@ -249,7 +263,8 @@ function collectRows(prev) {
             const now = (typeof Game !== 'undefined' && Game.time) || 0;
             const decision = applyNetDecision(holdOf(name), {
                 net: stat ? stat.net : 0,
-                measured: measured,
+                measured: measured && !!staffed[name],
+                blocked: cpuDropHeld(name),
                 sticky: sticky,
                 keeper: keeper,
             }, now);
@@ -319,10 +334,19 @@ function writeHold(roomName, hold) {
     Memory._netPark[roomName] = {probe: hold.probe, reset: hold.reset ? 1 : 0};
 }
 
+/** True while the room is under a CPU drop (Memory._cpuDrop) and the drop has not expired. */
+function cpuDropHeld(roomName) {
+    if (!roomName || typeof Memory === 'undefined' || !Memory._cpuDrop) return false;
+    const until = Memory._cpuDrop[roomName];
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    return !!(until && until > now);
+}
+
 /** True while the remote is dropped and its probe window has not opened. */
 function netHeld(roomName) {
     const hold = holdOf(roomName);
     if (!hold) return false;
+    if (cpuDropHeld(roomName)) return true;
     const now = (typeof Game !== 'undefined' && Game.time) || 0;
     return hold.probe > now;
 }
@@ -402,6 +426,7 @@ module.exports = {
     netStaff: netStaff,
     applyNetDecision: applyNetDecision,
     netHeld: netHeld,
+    cpuDropHeld: cpuDropHeld,
     netHeldBlocksRole: netHeldBlocksRole,
     empireBudget: empireBudget,
     refresh: refresh,

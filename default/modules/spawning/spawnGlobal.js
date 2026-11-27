@@ -67,7 +67,9 @@ function liveEscalation(operation, roomName) {
 }
 
 function unownedNeighborRemotes(roomName) {
-    const exits = Game.map.describeExits(roomName);
+    // roomExits is the cached map-exit lookup (stable map data, already cached).
+    // Fall back to the raw API only when the cache helper is not loaded.
+    const exits = (typeof roomExits === 'function' ? roomExits(roomName) : Game.map.describeExits(roomName));
     if (!exits) return [];
     const remotes = [];
     const neighbors = Object.values(exits);
@@ -75,7 +77,8 @@ function unownedNeighborRemotes(roomName) {
         const r = neighbors[i];
         const intel = typeof INTEL !== 'undefined' ? INTEL[r] : null;
         if (intel && intel.owner) continue;
-        const remoteExits = Game.map.describeExits(r);
+        // Same cached lookup for the neighbor degree test (stable map data).
+        const remoteExits = (typeof roomExits === 'function' ? roomExits(r) : Game.map.describeExits(r));
         if (!remoteExits || Object.values(remoteExits).length <= 1) continue;
         remotes.push(r);
     }

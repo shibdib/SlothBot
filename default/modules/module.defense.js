@@ -473,8 +473,9 @@ const RANGED_BOOSTS = ['KO', 'KHO2', 'XKHO2'];
 function borderNeedsALook(room, hostiles) {
     if (hostiles.length) return true;
     if (room.memory._rambo || room.memory._picketOrder) return true;
-    if (!Game.map || !Game.map.describeExits) return false;
-    const exits = Game.map.describeExits(room.name) || {};
+    if (!Game.map || !Game.map['describeExits']) return false;
+    // Exits are stable; use the shared roomExits cache when available.
+    const exits = (typeof global.roomExits === 'function' ? global.roomExits(room.name) : Game.map.describeExits(room.name)) || {};
     for (const dir in exits) {
         const neighbor = Game.rooms[exits[dir]];
         if (neighbor && neighbor.hostileCreeps && neighbor.hostileCreeps.length) return true;
@@ -815,7 +816,11 @@ function gatherCampers(room, hostiles) {
         if (x !== 0 && x !== 49 && y !== 0 && y !== 49) continue;
         contacts.push(camperContact(hostile, false, x, y));
     }
-    const exits = Game.map && Game.map.describeExits ? Game.map.describeExits(room.name) : null;
+    const describeExits = Game.map && Game.map['describeExits'];
+    // Exits are stable; use the shared roomExits cache when available.
+    const exits = describeExits
+        ? (typeof global.roomExits === 'function' ? global.roomExits(room.name) : Game.map.describeExits(room.name))
+        : null;
     if (!exits) return contacts;
     for (const dir in exits) {
         const neighbor = Game.rooms[exits[dir]];

@@ -75,13 +75,23 @@ function roomRcl(room) {
 // Hungry RCL8 rooms give up the boost wait after this many ticks.
 const WALLER_BOOST_GIVE_UP = 50;
 
+// Per-tick cache of the weakest rampart's hits, keyed by room name.
+let minRampartTick = -1;
+const minRampartCache = {};
+
 function minRampartHitsOf(room) {
+    if (minRampartTick !== Game.time) {
+        minRampartTick = Game.time;
+        for (const key in minRampartCache) delete minRampartCache[key];
+    }
+    if (minRampartCache[room.name] !== undefined) return minRampartCache[room.name];
     const ram = room.ramparts || [];
     let min = Infinity;
     for (let i = 0; i < ram.length; i++) {
         const h = ram[i].hits;
         if (h < min) min = h;
     }
+    minRampartCache[room.name] = min;
     return min;
 }
 
@@ -89,6 +99,23 @@ function minRampartHitsOf(room) {
 function rcl8HungryBarrier(room) {
     if (!room || roomRcl(room) < 8) return false;
     return minRampartHitsOf(room) < RCL8_BARRIER_FLOOR;
+}
+
+// Per-tick cache of the barrier construction sites per room (same filter and order).
+let barrierSiteTick = -1;
+const barrierSiteCache = {};
+
+function barrierSitesOf(room) {
+    if (barrierSiteTick !== Game.time) {
+        barrierSiteTick = Game.time;
+        for (const key in barrierSiteCache) delete barrierSiteCache[key];
+    }
+    if (!barrierSiteCache[room.name]) {
+        barrierSiteCache[room.name] = room.constructionSites.filter(
+            (s) => s.structureType === STRUCTURE_RAMPART || s.structureType === STRUCTURE_WALL
+        );
+    }
+    return barrierSiteCache[room.name];
 }
 
 function isBarrierSiteType(type) {
@@ -501,9 +528,7 @@ class RoleWaller {
         const threatLevel = roomThreat(this.room);
 
         if (!maintenance && !barriersNeedUrgentRepair(this.room) && this.room.constructionSites.length) {
-            const barrierSites = this.room.constructionSites.filter(
-                (s) => s.structureType === STRUCTURE_RAMPART || s.structureType === STRUCTURE_WALL
-            );
+            const barrierSites = barrierSitesOf(this.room);
             const barrierSite = barrierSites.length ? this.creep.pos.findClosestByRange(barrierSites) : null;
             if (barrierSite && barrierSite.id) {
                 this.creep.memory.task = 'build';
@@ -589,4 +614,6 @@ class RoleWaller {
 
 profiler.registerClass(RoleWaller, 'Waller');
 RoleWaller.shouldDropHungryTarget = shouldDropHungryTarget;
+RoleWaller.minRampartHitsOf = minRampartHitsOf;
+RoleWaller.barrierSitesOf = barrierSitesOf;
 module.exports = RoleWaller;

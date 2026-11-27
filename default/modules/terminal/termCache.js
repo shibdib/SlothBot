@@ -13,6 +13,7 @@ const state = require('termState');
 const {buildEquivalenceMap} = require('termNetwork');
 const {warehouseBag} = require('termKeep');
 const {deferOrderScan, indexOrders} = require('termMarketMath');
+const {bookFetchAllowed, currentBootAge, MARKET_BOOT_FLOOR} = require('termMarketGuard');
 
 
 const GLOBAL_ORDERS_TTL = 250;
@@ -45,6 +46,11 @@ function getCachedGlobalOrders() {
         hot: hot,
     })) {
         return cache.orders;
+    }
+    // At most one getAllOrders per tick, and none inside the boot floor after
+    // a global reset. Callers get the last book (or an empty one) instead.
+    if (!bookFetchAllowed(cache.tick, Game.time, currentBootAge(), MARKET_BOOT_FLOOR)) {
+        return cache.orders || [];
     }
     const t0 = Game.cpu.getUsed();
     state.globalOrdersCache.tick = Game.time;

@@ -29,6 +29,38 @@ function maxRemoteHarvesters(room) {
     return remoteMining.remoteSourceStaffCap(room);
 }
 
+// Conservative ceiling over carryEnergyForRate's own margin (HAUL_MARGIN 1.12,
+// keeper +0.15). Live plus queued carry above this is waste, not coverage.
+const HAUL_CAP_RATIO = 1.2;
+const HAUL_CAP_LOG_INTERVAL = 1500;
+const haulCapLastLog = Object.create(null);
+
+function haulCarryCap(targetCapacity) {
+    return Math.ceil((targetCapacity || 0) * HAUL_CAP_RATIO);
+}
+
+/**
+ * Parts for the next hauler body, or 0 to refuse. With no carry yet this is
+ * the caller's size. Otherwise the body must keep have + body under the cap.
+ * A short source (have < target) may take a smaller body that fits, min 2 CARRY.
+ */
+function fitHaulBody(have, targetCapacity, cap, bodyParts) {
+    if (!(have > 0)) return bodyParts;
+    if (have + bodyParts * CARRY_CAPACITY <= cap) return bodyParts;
+    const fit = Math.floor((cap - have) / CARRY_CAPACITY);
+    if (have < targetCapacity && fit >= 2) return Math.min(bodyParts, fit);
+    return 0;
+}
+
+function logHaulCap(remoteName, sourceId, have, targetCapacity, cap, bodyParts) {
+    const key = sourceId || remoteName || '';
+    const last = haulCapLastLog[key];
+    if (last !== undefined && Game.time - last < HAUL_CAP_LOG_INTERVAL) return;
+    haulCapLastLog[key] = Game.time;
+    const short = String(sourceId || '').slice(-4);
+    console.log(`[HAULCAP] ${remoteName} ${short} have ${have} need ${targetCapacity} cap ${cap} body ${bodyParts}`);
+}
+
 function assignedRemoteSourceSet(roomName) {
     const set = new Set();
     const list = ROOM_REMOTE_TARGETS[roomName] || [];
@@ -270,6 +302,10 @@ function sourceNeedsHaulerSpawn(opts) {
         rate, walk, onRoads, level, slots, allowed, urgent,
     } = opts;
     const tally = sourceHaulTally(opts);
+    if (tally.have > 0 && tally.have >= haulCarryCap(targetCapacity)) {
+        logHaulCap(opts.dest, opts.sourceId, tally.have, targetCapacity, haulCarryCap(targetCapacity), 0);
+        return false;
+    }
     // A small live hauler is not "missing". Queueing a near-max replacement
     // while the bank is short leaves every spawn idle. One affordable body
     // is enough until the room can fill a real one.
@@ -1435,6 +1471,7 @@ function handleRemoteHaulers(room) {
             maxCarryPerHauler, maxHaulers: haulLimit, padBuilt,
             rate, walk, onRoads, level: room.level,
             slots, allowed, urgent, starved,
+            dest, sourceId,
         };
         while (targetCapacity && sourceNeedsHaulerSpawn(Object.assign(haulOpts, {
             queuedHaulers: plan.n, queuedCarry: plan.carry, slots,
@@ -1450,7 +1487,14 @@ function handleRemoteHaulers(room) {
                 haveForSize, targetCapacity, maxCarryPerHauler, onRoads, room.level, rate, walk);
             // parts is 0 when paper regen already fits. The pad is full anyway,
             // so this creep is a minCarry drain, not a 1-CARRY drip.
-            const spawnParts = parts > 0 ? parts : minCarryPerHauler;
+            const minParts = parts > 0 ? parts : minCarryPerHauler;
+            const cap = haulCarryCap(targetCapacity);
+            const spawnParts = fitHaulBody(tally.have, targetCapacity, cap, minParts);
+            if (!spawnParts) {
+                logHaulCap(dest, sourceId, tally.have, targetCapacity, cap, minParts);
+                break;
+            }
+            if (spawnParts < minParts) logHaulCap(dest, sourceId, tally.have, targetCapacity, cap, spawnParts);
             const added = queueCreep(room, priority + haulSlot, {
                 role: 'remoteHauler',
                 destination: room.name,
@@ -1860,4 +1904,4 @@ function remoteCreepQueue(room) {
     noteSpent('rq.st', room, tStaff);
 }
 
-module.exports = {remoteCreepQueue};
+module.exports = {remoteCreepQueue, haulCarryCap, fitHaulBody, sourceNeedsHaulerSpawn};
