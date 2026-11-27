@@ -13,6 +13,7 @@
 //   does not need the segment to be active, but loaded + written-but-not-loaded must be <= 10
 //   or the whole tick's result is thrown away.
 // So the broker loads only what a reader needs next tick, and write() checks the save cap.
+const memoryPersist = require('module.memoryPersist');
 const INTEL_SEGMENTS = [0, 1, 2, 3];
 const RESERVED_SEGMENTS = [...INTEL_SEGMENTS, 69, 70, 90];
 const publicSegments = [90];
@@ -157,9 +158,11 @@ function staticWants(tick) {
         out.push([rep, P_DIRTY]);
         if (!st.reportParsed) st.reportAsked = tick;
     }
-    // Grafana writes 30/31/32 only on tick % interval === 0 and only when the segment is
-    // loaded; 31 is also read back into the heap the first time it is loaded.
-    if (statsOn() && tick % grafanaInterval() === 0) {
+    // Grafana writes 30/31/32 only on tick % interval === statsPhase() and only when the
+    // segment is loaded; 31 is also read back into the heap the first time it is loaded.
+    // The phase is off the shared % 20 === 0 gameplay tick (see module.memoryPersist).
+    const gi = grafanaInterval();
+    if (statsOn() && tick % gi === memoryPersist.statsPhase(gi)) {
         const g = grafanaSegmentId();
         const t = transferSegmentId();
         const m = monitorSegmentId();
@@ -456,6 +459,7 @@ module.exports.writeMany = writeMany;
 module.exports.canWrite = canWrite;
 module.exports.stats = stats;
 module.exports.plan = plan;
+module.exports.staticWants = staticWants;
 module.exports.activeSegmentList = activeSegmentList;
 module.exports.observe = observe;
 module.exports.PRIORITY = {UNREAD: P_UNREAD, STATS: P_STATS, ALWAYS: P_ALWAYS, DIRTY: P_DIRTY, ROTATE: P_ROTATE};
