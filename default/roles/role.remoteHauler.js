@@ -19,6 +19,7 @@ const {
 const {getHaulersBySource, remoteSourcePadBuilt, haulerExpiringSoon} = require('bodyHelpers');
 const {travelRouteHops} = require('pathRoute');
 const {tryFixedHaul} = require('pathPathCache');
+const {pathFlagOn} = require('pathState');
 const {
     towerFillFloor, closestTowerUnder,
     colonyControllerPadDump, resolveColonyWarehouse, shouldPreferControllerPad,
@@ -146,6 +147,12 @@ class RoleRemoteHauler {
         const colony = this.memory.colony;
         if (colony && this.room.name !== colony) {
             const remoteRoom = (this.memory.other && this.memory.other.remoteRoom) || this.room.name;
+            // C2 flow-field: same-tick fallback to tryFixedHaul when the flag is off
+            // or fieldTravel returns false.
+            if (pathFlagOn('PATH_FIELDS_RH')) {
+                const {fieldTravel} = require('pathField');
+                if (fieldTravel(this.creep, 'home')) return;
+            }
             if (tryFixedHaul(this.creep, 'home')) return;
             const route = getMiningRouteRooms(colony, remoteRoom);
             return travelRouteHops(this.creep, colony, route, {range: 23});
@@ -200,6 +207,10 @@ class RoleRemoteHauler {
                 return true;
             }
             if (this.pickupColonyDroppedEnergy()) return true;
+            if (pathFlagOn('PATH_FIELDS_RH')) {
+                const {fieldTravel} = require('pathField');
+                if (fieldTravel(this.creep, 'out')) return true;
+            }
             if (tryFixedHaul(this.creep, 'out')) return true;
             const colony = this.memory.colony;
             const route = colony ? getMiningRouteRooms(colony, remoteRoom) : [];
