@@ -43,12 +43,20 @@ const heap = {
     plans: Object.create(null),
     paths: Object.create(null),
     tiles: Object.create(null),
+    costs: Object.create(null),
+    searches: Object.create(null),
+    costTick: -1,
+    searchTick: -1,
 };
 
 function resetHeap() {
     heap.plans = Object.create(null);
     heap.paths = Object.create(null);
     heap.tiles = Object.create(null);
+    heap.costs = Object.create(null);
+    heap.searches = Object.create(null);
+    heap.costTick = -1;
+    heap.searchTick = -1;
 }
 
 function dirFromDelta(dx, dy) {
@@ -214,15 +222,37 @@ function heapPop(h) {
 }
 
 // First step of a mask path. incomplete when the goal is not reached.
+function searchMaskTag(mask) {
+    if (mask === FILE_MASK || (mask && mask.length === 1)) return 'F';
+    if (mask && mask.length === 4) return 'S' + mask[0][0] + mask[0][1] + mask[3][0] + mask[3][1];
+    return 'M' + ((mask && mask.length) || 0);
+}
+
+function searchMemoKey(start, goal, costAt, mask, range, maxOps) {
+    const cid = (costAt && costAt._cid) || '0';
+    return start.x + ',' + start.y + '>' + goal.x + ',' + goal.y +
+        ':r' + (range || 0) + ':o' + (maxOps || 0) + ':' + searchMaskTag(mask) + ':' + cid;
+}
+
 function searchPath(start, goal, costAt, mask, range, maxOps) {
     const out = {dir: 0, path: [], incomplete: true, cost: 0};
     if (!start || !goal || !costAt) return out;
+    // One Dijkstra per identical query per tick. plan() can ask routeOpen,
+    // assemble, and inland with the same start/goal/mask. This does not
+    // skip a squad's move; it only reuses the same search result.
+    const now = typeof Game !== 'undefined' && Game ? Game.time : 0;
+    if (now !== heap.searchTick) {
+        heap.searchTick = now;
+        heap.searches = Object.create(null);
+    }
+    const memoKey = searchMemoKey(start, goal, costAt, mask, range, maxOps);
+    if (heap.searches[memoKey]) return heap.searches[memoKey];
     const limit = range > 0 ? range : 0;
     const goalOpen = footprintCost(goal.x, goal.y, mask, costAt) < BLOCKED;
     if (chebyshev(start.x, start.y, goal.x, goal.y) <= limit && footprintCost(start.x, start.y, mask, costAt) < BLOCKED) {
         out.incomplete = false;
         out.path = [{x: start.x, y: start.y}];
-        return out;
+        return heap.searches[memoKey] = out;
     }
     const dist = new Uint32Array(2500);
     const parent = new Int16Array(2500);
@@ -282,7 +312,7 @@ function searchPath(start, goal, costAt, mask, range, maxOps) {
         }
         if (best >= 0) found = best;
     }
-    if (found < 0) return out;
+    if (found < 0) return heap.searches[memoKey] = out;
     // The whole parent chain. A 64-tile cap made path[1] a tile far down a
     // long route, and the sign of that delta was issued as the next step.
     const chain = [];
@@ -310,7 +340,7 @@ function searchPath(start, goal, costAt, mask, range, maxOps) {
         && Math.max(Math.abs(path[1].x - start.x), Math.abs(path[1].y - start.y)) === 1) {
         out.dir = dirFromDelta(path[1].x - start.x, path[1].y - start.y);
     }
-    return out;
+    return heap.searches[memoKey] = out;
 }
 
 function isSquare(members) {
@@ -3978,7 +4008,7 @@ function packIntents(leader, members, goal, costAt, facing) {
 }
 
 function openCost(blocked) {
-    return function (x, y) {
+    const fn = function (x, y) {
         if (x < 0 || y < 0 || x > 49 || y > 49) return BLOCKED;
         if (!blocked) return PLAIN;
         const cell = blocked(x, y);
@@ -3987,6 +4017,9 @@ function openCost(blocked) {
         if (typeof cell === 'number') return cell;
         return PLAIN;
     };
+    fn._cid = blocked ? 'blocked' : 'open';
+    fn._occ = fn._cid;
+    return fn;
 }
 
 // Pure plan. members are plain {name,x,y,room,leader,fatigue,weapon}.
@@ -4208,9 +4241,23 @@ function plan(input) {
             }
         }
     }
-    const routeOpen = !leader ? false : !searchPath(
-        {x: routeX, y: routeY}, goal, costAt, SQUARE_MASK, goal.range || 0, 2000
-    ).incomplete;
+    // Reuse routeOpen when the squad has not moved, the goal is the same,
+    // and occupancy on the cost grid is unchanged. The squad still gets a
+    // move intent this tick; this only skips a 2000-op Dijkstra.
+    const posKeyEarly = positionKey(members);
+    const routeGoalKey = goal.x + ',' + goal.y + ':' + (goal.range || 0);
+    const routeOcc = (costAt && costAt._occ) || '';
+    let routeOpen = false;
+    if (leader) {
+        if (sq.posKey === posKeyEarly && sq.routeGoalKey === routeGoalKey &&
+            (sq.routeOcc || '') === routeOcc && sq.routeOpen != null) {
+            routeOpen = !!sq.routeOpen;
+        } else {
+            routeOpen = !searchPath(
+                {x: routeX, y: routeY}, goal, costAt, SQUARE_MASK, goal.range || 0, 2000
+            ).incomplete;
+        }
+    }
     // A 2×2 that cannot reach the goal stays in file until the route is open
     // again. Packing after one step walks the square off to the side of the gap.
     const stayFile = !!(sq.needFile && !routeOpen);
@@ -4811,6 +4858,9 @@ function plan(input) {
         needFile: squareKept ? undefined : ((routeBlocked || (sq.needFile && !routeOpen)) ? 1 : undefined),
         stall: stall || undefined,
         posKey: posKey,
+        routeOpen: routeOpen ? 1 : 0,
+        routeGoalKey: routeGoalKey,
+        routeOcc: routeOcc || undefined,
         packDist: packDist != null ? packDist : undefined,
         stepDir: dropStep ? undefined
             : (isSquare(members) ? squareStepDir(intents, members) : (!split ? sq.stepDir : undefined)),
@@ -4905,6 +4955,18 @@ function isOwnObstacleSite(site) {
 }
 
 function costFor(roomName, squadIds) {
+    const now = typeof Game !== 'undefined' && Game ? Game.time : 0;
+    if (now !== heap.costTick) {
+        heap.costTick = now;
+        heap.costs = Object.create(null);
+    }
+    const idKey = [];
+    if (squadIds) {
+        for (const k in squadIds) if (squadIds[k]) idKey.push(k);
+        idKey.sort();
+    }
+    const cacheKey = roomName + ':' + idKey.join(',');
+    if (heap.costs[cacheKey]) return heap.costs[cacheKey];
     const grid = plainTiles(roomName);
     const tired = Object.create(null);
     const obstacle = Object.create(null);
@@ -4927,6 +4989,11 @@ function costFor(roomName, squadIds) {
         if (tired[x + ',' + y] || obstacle[x + ',' + y]) return BLOCKED;
         return grid[y * 50 + x] || PLAIN;
     };
+    const occ = Object.keys(tired).concat(Object.keys(obstacle));
+    occ.sort();
+    soft._cid = cacheKey + '@' + now;
+    soft._occ = occ.join(';');
+    heap.costs[cacheKey] = soft;
     return soft;
 }
 
