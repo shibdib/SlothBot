@@ -81,6 +81,7 @@ const stubs = {
     pathTraffic: {findYieldDirection() { return null; }, markMoveBlocked() {}},
     pathFormation: {stepInlandOffExit() { return false; }},
     lootValue: {},
+    remoteCpu: {measureHaulerDelivery() {}},
 };
 
 // Test-only hook appended in memory; the source file itself is not changed.
