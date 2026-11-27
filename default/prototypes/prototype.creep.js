@@ -589,6 +589,21 @@ function radialParkGoal(room, pos, hub, creepName) {
     return new RoomPosition(tx, ty, room.name);
 }
 
+// milcpu: the dest-facing park goal only depends on (room, dest, name) and the
+// static map exits, so it is built once per creep per tick. A fresh
+// RoomPosition is handed out each call so callers never share an object.
+const milCpu = require('milCpu');
+const PARK_GOAL_MEMO = milCpu.tickBag();
+
+function parkExitGoal(room, dest, creepName) {
+    if (!room || !dest || dest === room.name) return null;
+    const hit = milCpu.memoTick(PARK_GOAL_MEMO, room.name + '|' + dest + '|' + creepName, Game.time, () => {
+        const g = destExitParkGoal(room, dest, creepName);
+        return g ? {x: g.x, y: g.y} : null;
+    });
+    return hit ? new RoomPosition(hit.x, hit.y, room.name) : null;
+}
+
 /**
  * Keep waiting remotes off the hub ring, spawn apron, and bunker roads.
  * Returns true only if a move was issued that can change position.
@@ -604,14 +619,15 @@ Creep.prototype.parkOffBunkerTraffic = function (allowPath) {
 
     const hub = ownedHubPos(room);
     const hubRange = hub ? this.pos.getRangeTo(hub) : 99;
-    const onRoad = !!(this.pos.checkForRoad && this.pos.checkForRoad());
     const {x, y} = this.pos;
     const nearEdge = x <= 2 || x >= 47 || y <= 2 || y >= 47;
     const onApron = spawnApronRange(room, x, y) <= 2;
+    // Cheap exit first: the road look and both goal builds are only needed
+    // when the creep is not already clear of the bunker. Same decision as before.
+    if (milCpu.parkEarlyExit(hubRange, nearEdge, onApron,
+        () => !!(this.pos.checkForRoad && this.pos.checkForRoad()))) return false;
     const dest = this.memory && this.memory.destination;
-    const goal = destExitParkGoal(room, dest, this.name) || radialParkGoal(room, this.pos, hub, this.name);
-    const clear = hubRange > 8 && !nearEdge && !onApron;
-    if (clear && (!onRoad || hubRange > 10)) return false;
+    const goal = parkExitGoal(room, dest, this.name) || radialParkGoal(room, this.pos, hub, this.name);
     if (goal && this.pos.getRangeTo(goal) <= 1 && hubRange > 6 && !onApron) return false;
 
     let bestDir = 0;

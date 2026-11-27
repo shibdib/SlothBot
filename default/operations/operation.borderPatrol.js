@@ -61,9 +61,11 @@ Creep.prototype.borderPatrol = function () {
             return this.fleeHome(true);
         }
         if (!this.room.hostileCreeps.length && !this.room.hostileStructures.length) {
-            if (!destStillHot(dest)) this.memory.needsMoreSquadMembers = undefined;
+            // One lookup for both uses; the answer is the same within the tick.
+            const hot = destStillHot(dest);
+            if (!hot) this.memory.needsMoreSquadMembers = undefined;
             holdPatrolEdge(this);
-            if (destStillHot(dest)) {
+            if (hot) {
                 this.memory.standingGuard = undefined;
                 return;
             }
