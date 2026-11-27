@@ -314,18 +314,68 @@ class RoleLabTech {
 
     // Mineral fill or a wrong-mineral empty for a claim. Energy top-ups do
     // not kick a haul that is already walking.
+    // Planning is the cost (planHaul sweeps every claim, then a supplier
+    // scan), and it used to run every tick for every LabTech. Plan only
+    // when a preemption can actually happen:
+    // - no task: startNextBatch -> findTask plans the live boost first.
+    // - no live claim in the room: planHaul has nothing to return.
+    // - a non-lab task only yields to a forceFill claim (haulPreempts).
+    // - a task already filling or emptying a claim lab finishes first.
     preemptLiveBoostHaul() {
         const labs = this.room && this.room.labs;
         if (!labs || !labs.length || !this.creep || !this.creep.memory) return false;
-        const haul = this.liveBoostHaul();
-        if (!haul || haul.resource === RESOURCE_ENERGY) return false;
         const tasks = this.creep.memory.tasks;
         const cur = tasks && tasks[0];
+        if (!cur) return false;
+        const claims = this.liveClaimState(labs);
+        if (!claims.any) return false;
+        if (!claims.forced && (!this.isLabHaul(cur) || this.servesLiveClaim(cur))) return false;
+        const haul = this.liveBoostHaul();
+        if (!haul || haul.resource === RESOURCE_ENERGY) return false;
         if (cur && cur.withdrawTarget === haul.withdrawTarget && cur.deliveryTarget === haul.deliveryTarget
             && cur.resource === haul.resource) return false;
         if (cur && !this.haulPreempts(cur, haul)) return false;
         this.assignHaul(haul);
         return true;
+    }
+
+    // Same record boostClaim reads: the room bag when it carries the claim,
+    // else lab.memory.
+    claimRecord(lab) {
+        const bag = lab.room && lab.room.memory && lab.room.memory._structureMemory;
+        const fromRoom = bag && bag[lab.id];
+        if (fromRoom && (fromRoom.neededBoost || !lab.memory)) return fromRoom;
+        return lab.memory || fromRoom || null;
+    }
+
+    // One cheap pass over lab records: is any claim live, and is one forced.
+    liveClaimState(labs) {
+        let any = false;
+        for (let i = 0; i < labs.length; i++) {
+            const mem = labs[i] && this.claimRecord(labs[i]);
+            if (!mem || !mem.neededBoost) continue;
+            if (mem.forceFill) return {any: true, forced: true};
+            any = true;
+        }
+        return {any: any, forced: false};
+    }
+
+    // The task is already the claim's own mineral haul: a fill of the
+    // claimed mineral into its lab, or a wrong mineral out of a claim lab.
+    servesLiveClaim(task) {
+        if (!task || !task.resource || task.resource === RESOURCE_ENERGY) return false;
+        const dest = Game.getObjectById(task.deliveryTarget);
+        if (dest && dest.structureType === STRUCTURE_LAB) {
+            const mem = this.claimRecord(dest);
+            return !!(mem && mem.neededBoost === task.resource
+                && (!dest.mineralType || dest.mineralType === task.resource));
+        }
+        const src = Game.getObjectById(task.withdrawTarget);
+        if (src && src.structureType === STRUCTURE_LAB) {
+            const mem = this.claimRecord(src);
+            return !!(mem && mem.neededBoost && mem.neededBoost !== task.resource);
+        }
+        return false;
     }
 
     haulPreempts(task, haul) {
