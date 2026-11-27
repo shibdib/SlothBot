@@ -7,6 +7,7 @@
 const {
     getCreepMoveWeight,
     needsTow,
+    towNeedCandidate,
     canActAsTowTruck,
     towTruckEligible,
     isCombatTowExempt,
@@ -497,7 +498,8 @@ function assignTowsForRoom(room) {
     for (let i = 0; i < creeps.length; i++) {
         const creep = creeps[i];
         if (creep.memory.trailer) busyTrucks.add(creep.id);
-        if (!needsTow(creep) || !creep.memory.towDestination) continue;
+        // Memory gate first: body checks only run for creeps that asked for a tow.
+        if (!towNeedCandidate(creep)) continue;
         if (trailerSettledOnWorkTile(creep)) {
             releaseArrivedTrailer(creep, busyTrucks);
             continue;

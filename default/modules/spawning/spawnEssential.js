@@ -285,9 +285,27 @@ function minRampartHits(room) {
     return min;
 }
 
+function scanRampartHits(room, dyingHits, unsafeHits, thinHits) {
+    let min = Infinity;
+    let dying = 0;
+    let unsafe = 0;
+    let thin = 0;
+    const ramparts = room.ramparts || [];
+    for (let i = 0; i < ramparts.length; i++) {
+        const h = ramparts[i].hits;
+        if (h < min) min = h;
+        if (h < dyingHits) dying++;
+        if (h < unsafeHits) unsafe++;
+        if (h < thinHits) thin++;
+    }
+    return {min, dying, unsafe, thin};
+}
+
 function resolveWallerNeed(room, barrierSites, spareIncome) {
     // RCL8 below the barrier floor keeps a waller; a hole well under it gets two.
-    const minHits = minRampartHits(room);
+    // One rampart walk feeds min hits and every threshold count.
+    const scan = scanRampartHits(room, rampartHitsFloor(), rampartSafeHits(), barrierHitsTarget(room, false));
+    const minHits = scan.min;
     const rcl8Hungry = !!(room.controller && room.controller.level >= 8 && minHits < RCL8_BARRIER_FLOOR);
     const hungryCount = rcl8Hungry ? (minHits < RCL8_BARRIER_FLOOR / 2 ? 2 : 1) : 0;
     let allowsSeal = false;
@@ -315,11 +333,9 @@ function resolveWallerNeed(room, barrierSites, spareIncome) {
     }
     const spendState = barrierEnergyState(room);
     const rcl = room.controller.level;
-    const hits = countRampartsByHits(room, rampartHitsFloor(), rampartSafeHits(),
-        barrierHitsTarget(room, false));
-    const dying = hits.dying;
-    const unsafe = hits.unsafe;
-    const thin = hits.thin;
+    const dying = scan.dying;
+    const unsafe = scan.unsafe;
+    const thin = scan.thin;
     const bootstrap = dying > 0 || missingSeal || barrierSites > 0;
     const sealUnsafe = unsafe > 0;
     // Stocked rooms dump into the seal. Climbing rooms used to wait for RCL8
@@ -764,4 +780,12 @@ function essentialCreepQueue(room) {
     }
 }
 
-module.exports = {essentialCreepQueue, queueRoomDefenders, neighborDefenseThreat};
+module.exports = {
+    essentialCreepQueue,
+    queueRoomDefenders,
+    neighborDefenseThreat,
+    resolveWallerNeed,
+    scanRampartHits,
+    minRampartHits,
+    countRampartsByHits,
+};

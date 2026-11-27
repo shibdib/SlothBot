@@ -178,7 +178,7 @@ function computeEffectiveSupply(supply, equivalence) {
     return effective;
 }
 
-function buildLedger() {
+function buildLedger(options = {}) {
     const t0 = Game.cpu.getUsed();
     const equivalence = buildEquivalenceMap();
     const resources = trackedResources();
@@ -211,17 +211,19 @@ function buildLedger() {
 
     state.ledger = ledger;
     const spent = Game.cpu.getUsed() - t0;
-    if (typeof noteHot === 'function') noteHot('ldgr', marketHub || '?', spent);
+    // TerminalControl.run() times this rebuild as tm.ldgr. Do not addBag the
+    // same spend twice as bare ldgr; other callers keep the old tag.
+    if (!options.attributed && typeof noteHot === 'function') noteHot('ldgr', marketHub || '?', spent);
     return state.ledger;
 }
 
-function getLedger(force = false) {
+function getLedger(force = false, options = {}) {
     if (state.ledger && state.ledger.tick === Game.time) return state.ledger;
     if (!force && state.ledger && state.ledger.tick + LEDGER_TTL > Game.time) return state.ledger;
     const used = Game.cpu.getUsed();
     const tickLimit = (Game.cpu && Game.cpu.tickLimit) || 500;
     if (state.ledger && (used > tickLimit * 0.7 || tickLimit - used < 80)) return state.ledger;
-    return buildLedger();
+    return buildLedger(options);
 }
 
 function getEffectiveSupply(resource, ledger = state.ledger) {

@@ -1097,7 +1097,10 @@ function selectBestDroneSource(creep, sources, assignedCounts) {
 }
 
 function findRemoteSource(creep) {
-    let adjacent = _.filter(Game.map.describeExits(creep.pos.roomName), (r) => INTEL[r] &&
+    // roomExits is the cached map lookup (stable map data, already cached);
+    // raw Game.map.describeExits is only the fallback when it is unavailable.
+    const exits = typeof roomExits === 'function' ? roomExits(creep.pos.roomName) : Game.map.describeExits(creep.pos.roomName);
+    let adjacent = _.filter(exits, (r) => INTEL[r] &&
         ((!INTEL[r].owner || INTEL[r].owner === MY_USERNAME)
             && (!INTEL[r].reservation || INTEL[r].reservation === MY_USERNAME)
             && !INTEL[r].sk && INTEL[r].sources));

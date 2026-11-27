@@ -64,6 +64,17 @@ function noteExplorerAssignment(roomName) {
     explorerDestCounts[roomName] = (explorerDestCounts[roomName] || 0) + 1;
 }
 
+/**
+ * Exit lookup for explorer BFS and destination picking.
+ * roomExits is preferred: room exits are stable map data and the shared cache
+ * avoids repeating Game.map.describeExits calls every tick. Falls back to the
+ * raw API when the helper is not loaded.
+ */
+function explorerExits(roomName) {
+    if (typeof roomExits === 'function') return roomExits(roomName);
+    return Game.map.describeExits(roomName);
+}
+
 function isOwnedHome(roomName) {
     return !!(MY_ROOMS && MY_ROOMS.includes(roomName));
 }
@@ -164,7 +175,7 @@ function getColonyGapRooms() {
     for (let hop = 0; hop < COLONY_GAP_HOPS; hop++) {
         const next = [];
         for (let i = 0; i < frontier.length; i++) {
-            const exits = Game.map.describeExits(frontier[i]);
+            const exits = explorerExits(frontier[i]);
             if (!exits) continue;
             for (const neighbor of Object.values(exits)) {
                 if (seen.has(neighbor) || roomStatus(neighbor) === 'closed') continue;
@@ -362,7 +373,7 @@ class RoleExplorer {
     }
 
     pickAdjacentTarget() {
-        const exits = Game.map.describeExits(this.room.name);
+        const exits = explorerExits(this.room.name);
         let candidates = [];
 
         for (const dir in exits) {
@@ -474,7 +485,7 @@ class RoleExplorer {
         for (let hop = 0; hop < maxHops; hop++) {
             const next = [];
             for (const roomName of frontier) {
-                const exits = Game.map.describeExits(roomName);
+                const exits = explorerExits(roomName);
                 if (!exits) continue;
                 for (const neighbor of Object.values(exits)) {
                     if (seen.has(neighbor) || roomStatus(neighbor) === 'closed') continue;

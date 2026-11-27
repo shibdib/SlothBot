@@ -1719,6 +1719,9 @@ function consumeHeavyIntelSlot() {
 }
 
 function areExitsReachable(room) {
+    // Observer skip-heavy path never PathFinds. Report unreachable (conservative:
+    // obstacles=true keeps the room out of claim candidates) rather than guessing.
+    if (global._intelSkipHeavy) return false;
     if (!room.controller) return true;
     const exits = Object.values((typeof roomExits === 'function' ? roomExits(room.name) : Game.map.describeExits(room.name)) || {});
     if (!exits.length) return true;

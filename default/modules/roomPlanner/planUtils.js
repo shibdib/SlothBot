@@ -549,7 +549,9 @@ function roomHasHostileNeighbor(room) {
 
 
 function getUndefendedExits(roomName) {
-    const neighbouring = Game.map.describeExits(roomName);
+    // roomExits (global) is the cached map-exit lookup, same as roomHasHostileNeighbor.
+    // Raw describeExits only when the cache is not loaded.
+    const neighbouring = (typeof global.roomExits === 'function' ? global.roomExits(roomName) : Game.map.describeExits(roomName));
     const dirToFind = {'1': FIND_EXIT_TOP, '3': FIND_EXIT_RIGHT, '5': FIND_EXIT_BOTTOM, '7': FIND_EXIT_LEFT};
     const undefended = [];
     for (const dir in dirToFind) {
@@ -557,7 +559,8 @@ function getUndefendedExits(roomName) {
         if (!neighbour) continue;
         const intel = INTEL[neighbour];
         if (intel && intel.owner && !FRIENDLIES.includes(intel.owner)) continue;
-        if (Object.keys(Game.map.describeExits(neighbour) || {}).length <= 1) {
+        const neighbourExits = (typeof global.roomExits === 'function' ? global.roomExits(neighbour) : Game.map.describeExits(neighbour));
+        if (Object.keys(neighbourExits || {}).length <= 1) {
             undefended.push(dirToFind[dir]);
         }
     }

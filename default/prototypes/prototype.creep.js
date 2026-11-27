@@ -59,7 +59,9 @@ function factoryUnpackingEnergy(room) {
 }
 
 
-const REMOTE_REPAIRABLE = new Set([STRUCTURE_ROAD, STRUCTURE_CONTAINER, STRUCTURE_WALL, STRUCTURE_RAMPART]);
+// Module-level constants below use the literal Screeps values (STRUCTURE_* are
+// fixed strings) so this file loads without the game's globals, e.g. in node harnesses.
+const REMOTE_REPAIRABLE = new Set(['road', 'container', 'constructedWall', 'rampart']);
 const NO_REMOTE_HAULER_PICKUP = new Set(['hauler', 'shuttle', 'remoteHauler', 'upgrader']);
 const CONTAINER_ENERGY_ROLES = new Set(['shuttle', 'remoteHauler', 'drone']);
 
@@ -210,12 +212,12 @@ function computeHaulerNeedsStockpileEnergy(room) {
 // Spawn/storage/extractor must land before we spend energy on the RCL dump.
 // Extensions/labs are not urgent enough to let roads and containers finish decaying.
 const URGENT_BUILD_TYPES = [
-    STRUCTURE_SPAWN, STRUCTURE_STORAGE, STRUCTURE_EXTRACTOR, STRUCTURE_TERMINAL,
-    STRUCTURE_CONTAINER, STRUCTURE_LINK,
+    'spawn', 'storage', 'extractor', 'terminal',
+    'container', 'link',
 ];
 const PRIORITY_BUILD_TYPES = [
-    STRUCTURE_SPAWN, STRUCTURE_EXTENSION, STRUCTURE_STORAGE, STRUCTURE_EXTRACTOR, STRUCTURE_TERMINAL,
-    STRUCTURE_CONTAINER, STRUCTURE_LINK, STRUCTURE_LAB, STRUCTURE_FACTORY, STRUCTURE_POWER_SPAWN,
+    'spawn', 'extension', 'storage', 'extractor', 'terminal',
+    'container', 'link', 'lab', 'factory', 'powerSpawn',
 ];
 const INFRA_DECAY_RATIO = 0.5;
 const CONTAINER_REPAIR_RATIO = 0.75;
@@ -2146,10 +2148,11 @@ Creep.prototype.borderCheck = function () {
     return true;
 };
 
-const BOOST_AMOUNT_PER_PART = LAB_BOOST_MINERAL;
-const BOOST_TTL_FLOOR = CREEP_LIFE_TIME * 0.6;
-const BOOST_RENEW_INITIAL = CREEP_LIFE_TIME * 0.85;
-const BOOST_RENEW_WAITING = CREEP_LIFE_TIME * 0.95;
+const BOOST_AMOUNT_PER_PART = typeof LAB_BOOST_MINERAL !== 'undefined' ? LAB_BOOST_MINERAL : 30;
+const BOOST_LIFE = typeof CREEP_LIFE_TIME !== 'undefined' ? CREEP_LIFE_TIME : 1500;
+const BOOST_TTL_FLOOR = BOOST_LIFE * 0.6;
+const BOOST_RENEW_INITIAL = BOOST_LIFE * 0.85;
+const BOOST_RENEW_WAITING = BOOST_LIFE * 0.95;
 const SOLO_BOOST_WAIT_TICKS = 300;
 
 function warehouseStock(room, resource) {
@@ -3862,6 +3865,28 @@ function tryUnboost(creep) {
     return false;
 }
 
+// Own spawns per room, built once per room per tick (keyed on Game.time).
+let ownSpawnTick = -1;
+let ownSpawnByRoom = {};
+function ownSpawnsInRoom(room) {
+    if (ownSpawnTick !== Game.time) {
+        ownSpawnTick = Game.time;
+        ownSpawnByRoom = {};
+    }
+    const cached = ownSpawnByRoom[room.name];
+    if (cached) return cached;
+    const all = room.spawns || [];
+    const mine = [];
+    for (let i = 0; i < all.length; i++) {
+        try {
+            if (all[i].my) mine.push(all[i]);
+        } catch (e) { /* ignore */
+        }
+    }
+    ownSpawnByRoom[room.name] = mine;
+    return mine;
+}
+
 Creep.prototype.recycleCreep = function () {
     const role = (this.memory && this.memory.role) || inferRoleFromName(this.name);
     if (role === 'drone') {
@@ -3881,14 +3906,7 @@ Creep.prototype.recycleCreep = function () {
     // Clear claim-TTL abort so pathing home is not blocked by applyClaimRouting.
     delete this.memory._claimAbort;
     if (tryUnboost(this)) return true;
-    const allSpawns = this.room.spawns || [];
-    const spawns = [];
-    for (let i = 0; i < allSpawns.length; i++) {
-        try {
-            if (allSpawns[i].my) spawns.push(allSpawns[i]);
-        } catch (e) { /* ignore */
-        }
-    }
+    const spawns = ownSpawnsInRoom(this.room);
     let spawn = spawns.length ? this.pos.findClosestByRange(spawns) : null;
     if (!spawn) {
         if (this.memory.colony && this.room.name !== this.memory.colony) {
@@ -3899,10 +3917,17 @@ Creep.prototype.recycleCreep = function () {
     if (this.store.getUsedCapacity()) {
         let deliver = this.room.terminal || this.room.storage;
         if (deliver) {
+            // Only one transfer can land per tick: stop at the first OK, and move at most once.
+            // Returns true so callers keep treating the creep as busy recycling.
             for (let resourceType in this.store) {
-                if (this.transfer(deliver, resourceType) === ERR_NOT_IN_RANGE) this.shibMove(deliver);
+                const res = this.transfer(deliver, resourceType);
+                if (res === OK) return true;
+                if (res === ERR_NOT_IN_RANGE) {
+                    this.shibMove(deliver);
+                    return true;
+                }
             }
-            return;
+            return true;
         }
     }
     switch (spawn.recycleCreep(this)) {
@@ -3923,14 +3948,7 @@ Creep.prototype.handleRenewing = function (targetTicks) {
     }
     if (!this.memory.renewalLimit) this.memory.renewalLimit = Game.time + 2000;
     this.memory.needsRenewal = true;
-    const mine = [];
-    const all = this.room.spawns || [];
-    for (let i = 0; i < all.length; i++) {
-        try {
-            if (all[i].my) mine.push(all[i]);
-        } catch (e) { /* ignore */
-        }
-    }
+    const mine = ownSpawnsInRoom(this.room);
     if (!mine.length) {
         if (this.memory.colony && this.room.name !== this.memory.colony) {
             this.shibMove(new RoomPosition(25, 25, this.memory.colony), {range: 22});

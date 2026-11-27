@@ -261,7 +261,9 @@ class ExpansionControl {
     }
 
     checkNeighboringRooms(roomName) {
-        const neighboring = Object.values(Game.map.describeExits(roomName));
+        // Exits are stable; use the shared roomExits cache when available.
+        const exits = typeof global.roomExits === 'function' ? global.roomExits(roomName) : Game.map.describeExits(roomName);
+        const neighboring = Object.values(exits);
         for (const neighbor of neighboring) {
             const intel = INTEL[neighbor];
             if (!intel) continue;
@@ -414,7 +416,9 @@ class ExpansionControl {
      * allyHoldsRemote; expansion still will not claim next to an ally colony.
      */
     getAllyRemoteBlock(roomName) {
-        const exits = Object.values(Game.map.describeExits(roomName) || {});
+        // Exits are stable; use the shared roomExits cache when available.
+        const exitsByDirection = typeof global.roomExits === 'function' ? global.roomExits(roomName) : Game.map.describeExits(roomName);
+        const exits = Object.values(exitsByDirection || {});
         for (let i = 0; i < exits.length; i++) {
             const neighbor = exits[i];
             const intel = INTEL[neighbor];
@@ -444,7 +448,9 @@ class ExpansionControl {
      * Our own reserved remotes still count — the new colony would take them.
      */
     getClaimRemoteAccess(roomName) {
-        const neighboring = Object.values(Game.map.describeExits(roomName) || {});
+        // Exits are stable; use the shared roomExits cache when available.
+        const exitsByDirection = typeof global.roomExits === 'function' ? global.roomExits(roomName) : Game.map.describeExits(roomName);
+        const neighboring = Object.values(exitsByDirection || {});
         let sources = 0;
         let unscouted = 0;
         let occupied = 0;
@@ -866,7 +872,9 @@ class ExpansionControl {
 
         if (this.claimTarget.room) {
             candidates.push(this.claimTarget.room);
-            for (const n of Object.values(Game.map.describeExits(this.claimTarget.room) || {})) candidates.push(n);
+            // Exits are stable; use the shared roomExits cache when available.
+            const exits = typeof global.roomExits === 'function' ? global.roomExits(this.claimTarget.room) : Game.map.describeExits(this.claimTarget.room);
+            for (const n of Object.values(exits || {})) candidates.push(n);
         }
         for (const room of this.worthyRooms.slice(0, 8)) {
             if (stale(room.name)) candidates.push(room.name);

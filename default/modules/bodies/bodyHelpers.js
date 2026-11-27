@@ -668,7 +668,8 @@ function routeRoomNames(route) {
 
 /** First owned-room neighbor on the haul to dest. Adjacent remotes omit the colony on the mining route. */
 function firstHaulNeighbor(colonyName, destName, routeRooms) {
-    const exits = Game.map.describeExits(colonyName);
+    // Exits are stable; use the shared roomExits cache when available.
+    const exits = typeof global.roomExits === 'function' ? global.roomExits(colonyName) : Game.map.describeExits(colonyName);
     if (!exits) return null;
     const neighborSet = new Set(Object.values(exits));
     if (neighborSet.has(destName)) return destName;

@@ -152,7 +152,9 @@ function blockedLocations(creep) {
         if (toController.structures.length) return toController.structures;
     }
 
-    const exits = Game.map.describeExits(room.name) || {};
+    // roomExits is the cached map lookup (stable map data, already cached);
+    // raw Game.map.describeExits is only the fallback when it is unavailable.
+    const exits = (typeof roomExits === 'function' ? roomExits(room.name) : Game.map.describeExits(room.name)) || {};
     for (const exitRoom of Object.values(exits)) {
         const exitDir = room.findExitTo(exitRoom);
         if (!(exitDir > 0)) continue;

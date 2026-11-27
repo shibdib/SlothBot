@@ -37,6 +37,12 @@ const EDGE_AT = {
     7: (i) => ({x: 0, y: i}),
 };
 
+// Room exits never change. Read them through the lifetime roomExits cache
+// (globals.Helpers) so describeExits runs once per room, not every search.
+function cachedExits(roomName) {
+    return typeof global.roomExits === 'function' ? global.roomExits(roomName) : Game.map.describeExits(roomName);
+}
+
 function segments() {
     try {
         return require('module.segmentManager');
@@ -108,7 +114,7 @@ function buildMatrix(room) {
 }
 
 function exitNodes(room, nodes) {
-    const exits = Game.map.describeExits(room.name);
+    const exits = cachedExits(room.name);
     if (!exits) return;
     const terrain = Game.map.getRoomTerrain(room.name);
     for (const dir in exits) {
