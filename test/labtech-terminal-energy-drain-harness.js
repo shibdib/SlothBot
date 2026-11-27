@@ -321,8 +321,36 @@ function testForcedBoostPreemptsHubDrain() {
         'forceFill boost did not preempt leftover hub drain (' + JSON.stringify(creep.memory.tasks) + ')');
 }
 
+// CPU: a LabTech already walking the claim's own fill, or a non-lab haul
+// with no forceFill claim, does not re-plan the boost haul every tick.
+function testClaimFillInProgressSkipsPlan() {
+    const room = setBoostPlan(false);
+    const fill = {withdrawTarget: 'storage1', deliveryTarget: 'boostLab1', resource: 'XKHO2', amount: 100};
+    const creep = makeTechCreep(room, {tasks: [Object.assign({}, fill)]});
+    const tech = Object.create(RoleLabTech.prototype);
+    tech.room = room;
+    tech.creep = creep;
+    assert(tech.preemptLiveBoostHaul() === false, 'in-progress claim fill was preempted');
+    assert(planHaulCalls === 0, 'in-progress claim fill re-planned the boost haul (' + planHaulCalls + ')');
+    assert(creep.memory.tasks[0].deliveryTarget === 'boostLab1', 'in-progress claim fill was replaced');
+}
+
+function testNonLabTaskSkipsPlanWithoutForce() {
+    const room = setBoostPlan(false);
+    const creep = makeTechCreep(room, {
+        tasks: [{withdrawTarget: 'terminal1', deliveryTarget: 'storage1', resource: RESOURCE_ENERGY, amount: 100}],
+    });
+    const tech = Object.create(RoleLabTech.prototype);
+    tech.room = room;
+    tech.creep = creep;
+    assert(tech.preemptLiveBoostHaul() === false, 'non-lab haul was preempted without forceFill');
+    assert(planHaulCalls === 0, 'non-lab haul re-planned the boost haul without forceFill (' + planHaulCalls + ')');
+}
+
 testLiveBoostHaulReused();
 testForcedBoostPreemptsHubDrain();
+testClaimFillInProgressSkipsPlan();
+testNonLabTaskSkipsPlanWithoutForce();
 
 if (failed) {
     console.error(failed + ' assertion(s) failed');
