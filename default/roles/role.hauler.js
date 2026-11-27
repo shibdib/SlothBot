@@ -7,6 +7,7 @@ const lowPower = require('module.lowPower');
 const {towerFillFloor, closestTowerUnder, spawnEnergyHungry} = require('spawnFlow');
 const {roomHaulerBurstCount, burstTenderRole} = require('spawnHub');
 const RoleLabTech = require('role.labTech');
+const findsfl = require('findsfl');
 
 // BEGIN haulerAwayFromColony
 function haulerAwayFromColony(roomName, memory) {
@@ -91,10 +92,24 @@ class RoleHauler {
     }
 
     findResource() {
-        if (this.creep.locateEnergy()) {
-            this.creep.withdrawResource()
+        const creep = this.creep;
+        const room = creep.room;
+        // Same-tick single-flight. The final pick is claim weighted, so it is
+        // not shared. A search that found nothing is: claims only grow within
+        // a tick, so a hauler with at least that much free capacity would also
+        // find nothing. Owned rooms only (locateEnergy has side effects elsewhere).
+        const shareable = !!(room && room.controller && room.controller.my
+            && !creep.memory.energyDestination);
+        const free = creep.store.getFreeCapacity();
+        if (shareable && findsfl.knownNoEnergy(room, free)) {
+            creep.idleFor(5);
+            return;
+        }
+        if (creep.locateEnergy()) {
+            creep.withdrawResource()
         } else {
-            this.creep.idleFor(5);
+            if (shareable) findsfl.noteNoEnergy(room, free);
+            creep.idleFor(5);
         }
     }
 

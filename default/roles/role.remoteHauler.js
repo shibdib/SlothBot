@@ -26,6 +26,7 @@ const {
 const {findYieldDirection, markMoveBlocked} = require('pathTraffic');
 const {stepInlandOffExit} = require('pathFormation');
 const lootValue = require('lootValue');
+const findsfl = require('findsfl');
 
 class RoleRemoteHauler {
     constructor(creep) {
@@ -224,7 +225,10 @@ class RoleRemoteHauler {
         // this creep is already on a container that has energy.
         if (remoteRoom && this.room.name === remoteRoom && drainStandingPile(this.creep)) return true;
 
-        const energyWaiting = energyWaitingAtAssignment(this.creep);
+        // Same-tick single-flight: haulers on one assignment share this
+        // lookForAt sweep. Each creep still aims and withdraws on its own.
+        const energyWaiting = findsfl.once(findsfl.waitKey(this.creep),
+            () => energyWaitingAtAssignment(this.creep));
         if (this.fieldLoot(energyWaiting)) return true;
 
         const container = Game.getObjectById(this.memory.containerID);
@@ -255,7 +259,9 @@ class RoleRemoteHauler {
             }
         }
 
-        const padPile = pileAtAssignment(this.creep, other, harvester);
+        // Same lookForAt sharing as above, keyed by the pad/harvester/source.
+        const padPile = findsfl.once(findsfl.pileKey(this.creep, other, harvester),
+            () => pileAtAssignment(this.creep, other, harvester));
         if (padPile) {
             stampPickup(other, padPile.pos);
             aimWithdraw(this.creep, padPile.id);
