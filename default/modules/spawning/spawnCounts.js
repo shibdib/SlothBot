@@ -186,6 +186,7 @@ function incRecomputeKey(key) {
 
 // True when the cached counts still hold exactly what the incremental index
 // put there. A same-tick mutation (notePendingSpawn) or a replaced counts
+const profiler = require('tools.profiler');
 // object makes this false, which forces a full rebuild.
 function incCountsIntact() {
     const cache = CREEP_COUNT_CACHE;
@@ -344,6 +345,9 @@ function updateCreepCountCache() {
     CREEP_COUNT_CACHE.snapshotTick = currentTick;
     if (typeof noteHot === 'function') noteHot('cnt', 'emp', Game.cpu.getUsed() - t0);
 }
+
+// Register the incremental update so the profiler and cpuWatch see the `cnt` tag.
+updateCreepCountCache = profiler.registerFN(updateCreepCountCache, 'cnt');
 
 // ---- Incremental count-bucket helpers (cntinc1) ----
 // CREEP_COUNT_CACHE.keyMembers[key][name] = how many times the creep's key list

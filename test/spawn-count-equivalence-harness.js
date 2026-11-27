@@ -19,6 +19,11 @@ Module.prototype.require = function (id) {
             this.generateBody = function () { return {body: []}; };
         };
     }
+    if (id === 'tools.profiler') {
+        return {
+            registerFN: function (fn) { return fn; },
+        };
+    }
     if (id === 'hcCombatAdapt') {
         return {
             launchPull: function () { return 0; },
