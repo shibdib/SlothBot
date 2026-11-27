@@ -8,7 +8,8 @@
  * swap every pass. The best room that did not fit becomes yieldPerCPU
  * for harvester and hauler size.
  *
- * Exit-neighbor mines (not source keepers) are kept and still spend budget.
+ * Exit-neighbor mines (not source keepers) are kept and still spend budget,
+ * unless a full measured net is strictly negative.
  * Memory._cpuDrop and room cpuOverage stay in place as the reactive backstop.
  *
  * A second veto uses the same 1500-tick sample. Net energy is energy
@@ -16,7 +17,8 @@
  * it is harvest minus ground decay minus those costs. A full sample under
  * 0 drops the remote.
  * It comes back only when a later full sample is at or above NET_RESTORE.
- * Exit-neighbor mines stay. Source-keeper rooms are not protected,
+ * Exit-neighbor mines stay unless a full sample is strictly negative.
+ * Source-keeper rooms are not protected,
  * but a parked keeper room still queues its SKAttacker until the probe.
  * Memory._netPark[room] = {probe, reset} while the veto holds.
  */
@@ -46,11 +48,19 @@ function netEnergy(parts) {
 /**
  * wasOut stays out until net reaches the restore line. A fresh remote
  * drops only on a full sample that is strictly negative. An exit-neighbor
- * mine that is not a source keeper is never vetoed.
+ * mine that is not a source keeper is kept unless that full sample is
+ * strictly negative.
  */
+function stickyExempt(opts, net) {
+    const o = opts || {};
+    if (!(o.sticky && !o.keeper)) return false;
+    if (o.measured && (+net || 0) < 0) return false;
+    return true;
+}
+
 function netVeto(wasOut, net, opts) {
     const o = opts || {};
-    if (o.sticky && !o.keeper) return false;
+    if (stickyExempt(o, net)) return false;
     if (!o.measured) return !!wasOut;
     const line = wasOut ? (o.restore != null ? o.restore : NET_RESTORE) : 0;
     return (+net || 0) < line;
@@ -58,7 +68,7 @@ function netVeto(wasOut, net, opts) {
 
 function netStaff(wasOut, net, opts) {
     const o = opts || {};
-    if (o.sticky && !o.keeper) return true;
+    if (stickyExempt(o, net)) return true;
     if (o.probing) return true;
     if (!o.measured) return !wasOut;
     return !netVeto(wasOut, net, o);
@@ -71,7 +81,7 @@ function netStaff(wasOut, net, opts) {
  */
 function applyNetDecision(held, row, now) {
     const o = row || {};
-    if (o.sticky && !o.keeper) return {veto: false, hold: null, resetWindow: false};
+    if (stickyExempt(o, o.net)) return {veto: false, hold: null, resetWindow: false};
     const probe = held && held.probe;
     let reset = held && held.reset ? 1 : 0;
     if (o.blocked) {
@@ -146,7 +156,7 @@ function selectRows(rows, budget, opts) {
             held: !!row.held,
             rank: epc * (row.held && epc > 0 ? boost : 1),
         };
-        if (row.veto && !row.sticky) continue;
+        if (row.veto) continue;
         if (row.sticky) sticky.push(item);
         else if (measured || row.held) rest.push(item);
     }
