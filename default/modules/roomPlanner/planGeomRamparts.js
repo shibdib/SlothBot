@@ -109,8 +109,6 @@ function resolveLabHubXY(room) {
 /**
  * Bump when the perimeter algorithm changes so owned rooms replan.
  */
-const RAMPART_CPU_HOT_FRACTION = 0.6;
-const RAMPART_CPU_HOT_BUCKET = 3000;
 const PERIMETER_PLAN_REV = 14;
 
 function chebyDistance(ax, ay, bx, by) {
