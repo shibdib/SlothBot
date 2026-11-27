@@ -96,8 +96,12 @@ function testNoDropUnchanged() {
     assert(fresh.veto === true, '(e) an ordinary negative measured sample still vetoes a fresh keeper remote');
     assert(fresh.hold && fresh.hold.probe === 1000 + MIN, '(e) the ordinary veto probe is MIN_SAMPLE ahead');
 
-    const sticky = rb.applyNetDecision(null, {net: -5, measured: true, blocked: false, sticky: true, keeper: false}, 1000);
-    assert(sticky.veto === false, '(e) an exit-neighbor non-keeper remote is never vetoed');
+    const stickyNeg = rb.applyNetDecision(null, {net: -5, measured: true, blocked: false, sticky: true, keeper: false}, 1000);
+    assert(stickyNeg.veto === true, '(e) an exit-neighbor non-keeper remote is vetoed when measured net is clearly negative');
+    const stickyOk = rb.applyNetDecision(null, {net: 5, measured: true, blocked: false, sticky: true, keeper: false}, 1000);
+    assert(stickyOk.veto === false, '(e) an exit-neighbor non-keeper remote is kept when measured net is not clearly negative');
+    const stickyUnmeas = rb.applyNetDecision(null, {net: -5, measured: false, blocked: false, sticky: true, keeper: false}, 1000);
+    assert(stickyUnmeas.veto === false, '(e) an exit-neighbor non-keeper remote is not vetoed without a measured net');
 }
 
 testProbeDeferredDuringDrop();
