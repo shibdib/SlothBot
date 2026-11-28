@@ -548,6 +548,7 @@ testReservedLabFillsAndApplies();
 testFormingGuardKeepsRecycling();
 testPrefilledWaveAssignment();
 testBoostedWaveCommits();
+testOptionalPinsAndRequiredComplete();
 testFormUpCommits();
 testExitCross();
 testQuadLabBudget();
@@ -956,6 +957,64 @@ function testBoostedWaveCommits() {
     const pure = {hasBoosted: ['XGHO2', 'XZHO2', 'XLHO2'], neededBoosts: {}};
     assert(claims.boostGaps(pure, {heal: 32, tough: 8, move: 10}).indexOf('XZH2O') < 0,
         'a healer with no work parts does not wait on XZH2O');
+}
+
+// Optional MOVE on neededBoosts must not recycle a forming squad, and a
+// give-up / recycle has to drop that pin so mates are not stuck waiting.
+function testOptionalPinsAndRequiredComplete() {
+    const counts = {heal: 10, tough: 6, move: 10, ranged_attack: 10};
+    const waiting = {
+        neededBoosts: {boost: 'XLHO2', boostPart: 'heal', toughBoost: 'XGHO2', moveBoost: 'XZHO2'},
+        hasBoosted: ['XLHO2', 'XGHO2'],
+    };
+    assert(claims.requiredComplete(waiting, counts) === true,
+        'heal and tough on the body are required-complete with MOVE still pinned');
+    assert(claims.boostComplete(waiting, counts) === false,
+        'full complete still waits on pinned MOVE until the give-up');
+    assert(waiting.neededBoosts && waiting.neededBoosts.moveBoost === 'XZHO2',
+        'waiting on optional MOVE does not clear the pin');
+    const gaps = claims.boostGaps(waiting, counts);
+    assert(gaps.indexOf('XZHO2') >= 0 && gaps.indexOf('XLHO2') < 0,
+        'the stall names optional MOVE, not a required that already landed, got ' + gaps.join(','));
+    const requiredGaps = claims.boostGaps(waiting, counts, true);
+    assert(requiredGaps.length === 0, 'required-only gaps ignore pinned MOVE, got ' + requiredGaps.join(','));
+
+    const give = {
+        neededBoosts: {boost: 'XLHO2', boostPart: 'heal', toughBoost: 'XGHO2', moveBoost: 'XZHO2'},
+        hasBoosted: ['XLHO2', 'XGHO2'],
+    };
+    claims.giveUpOptional(give, counts);
+    assert(give.optionalBoostReleased === 1, 'give-up sets optionalBoostReleased');
+    assert(!give.neededBoosts, 'give-up reconciles leftover MOVE off neededBoosts');
+    assert(claims.boostComplete(give, counts) === true, 'after give-up the body is complete');
+
+    const recycle = {
+        neededBoosts: {moveBoost: 'XZHO2'},
+        hasBoosted: ['XLHO2', 'XGHO2'],
+        optionalBoostReleased: 1,
+    };
+    claims.reconcileBoosts(recycle, counts);
+    assert(!recycle.neededBoosts, 'a recycle with released MOVE drops neededBoosts');
+
+    const missingHeal = {
+        neededBoosts: {boost: 'XLHO2', boostPart: 'heal', moveBoost: 'XZHO2'},
+        hasBoosted: [],
+    };
+    assert(claims.requiredComplete(missingHeal, counts) === false,
+        'a missing required heal still fails requiredComplete');
+    assert(claims.formCommit({
+        complete: false, live: 4, waitFor: 4, paired: true, stalled: true, stallAction: 'recycle',
+    }) === 'recycle', 'required boosts still recycle per the stall give-up rules');
+    assert(claims.formCommit({
+        complete: true, live: 4, waitFor: 4, paired: true, stalled: true, stallAction: 'recycle',
+    }) === 'commit', 'a wave that gave up on optional MOVE commits instead of recycling');
+
+    const role = fs.readFileSync(path.join(ROOT, 'default/roles/role.longbowSquad.js'), 'utf8');
+    assert(/requiredComplete\(c\.memory/.test(role),
+        'forming-wave ready uses requiredComplete so optional MOVE does not recycle the squad');
+    const proto = fs.readFileSync(path.join(ROOT, 'default/prototypes/prototype.creep.js'), 'utf8');
+    assert(/giveUpOptional\(this\.memory/.test(proto) && /neededBoosts = undefined/.test(proto),
+        'recycle and give-up clear leftover neededBoosts');
 }
 
 function asMembers(pos, kinds) {

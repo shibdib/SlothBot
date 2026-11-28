@@ -679,9 +679,16 @@ function partCount(counts, part) {
     return counts[part] || 0;
 }
 
+// MOVE/RA/ATTACK are opportunistic on a siege. Heal, tough, and work are not.
+function optionalBoostPart(part) {
+    return part === 'move' || part === 'ranged_attack' || part === 'attack';
+}
+
 // Pins for parts this body does not carry are not its plan. A resource
 // already in hasBoosted is done. optionalBoostReleased closes pinned MOVE.
-function boostGaps(mem, counts) {
+// requiredOnly skips opportunistic MOVE/RA so a forming squad is not
+// recycled for a missing optional boost (dojo SB-24 seeds 7-9).
+function boostGaps(mem, counts, requiredOnly) {
     const missing = [];
     if (!mem) return missing;
     const nb = mem.neededBoosts;
@@ -704,7 +711,7 @@ function boostGaps(mem, counts) {
             missing.push(nb.boost);
         }
         if (nb.toughBoost && !skip('tough') && !pinCovered(mem, nb.toughBoost)) missing.push(nb.toughBoost);
-        if (nb.moveBoost && !mem.optionalBoostReleased && !skip('move') && !pinCovered(mem, nb.moveBoost)) {
+        if (nb.moveBoost && !requiredOnly && !mem.optionalBoostReleased && !skip('move') && !pinCovered(mem, nb.moveBoost)) {
             missing.push(nb.moveBoost);
         }
     }
@@ -714,7 +721,7 @@ function boostGaps(mem, counts) {
             const row = req[key];
             const compound = (row && row.boost) || key;
             const part = row && row.type;
-            if (part === 'ranged_attack' || part === 'move' || part === 'attack') continue;
+            if (optionalBoostPart(part)) continue;
             if (skip(part)) continue;
             if (!pinCovered(mem, compound) && missing.indexOf(compound) < 0) missing.push(compound);
         }
@@ -750,10 +757,24 @@ function reconcileBoosts(mem, counts) {
     if (!nb.boost && !nb.toughBoost && !nb.moveBoost) mem.neededBoosts = undefined;
 }
 
+// Optional give-up or a recycle: close pinned MOVE so a leftover
+// neededBoosts record cannot keep the squad waiting or recycle it.
+function giveUpOptional(mem, counts) {
+    if (!mem) return;
+    mem.optionalBoostReleased = 1;
+    reconcileBoosts(mem, counts);
+}
+
 function boostComplete(mem, counts) {
     if (!mem) return false;
     reconcileBoosts(mem, counts);
     return boostGaps(mem, counts).length === 0;
+}
+
+function requiredComplete(mem, counts) {
+    if (!mem) return false;
+    reconcileBoosts(mem, counts);
+    return boostGaps(mem, counts, true).length === 0;
 }
 
 // complete + the wave is fully spawned + paired → commit now.
@@ -844,6 +865,8 @@ module.exports = {
     boostStillOpen,
     boostGaps,
     boostComplete,
+    requiredComplete,
+    giveUpOptional,
     reconcileBoosts,
     formCommit,
     claimRejectsResource,

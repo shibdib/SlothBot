@@ -2904,7 +2904,7 @@ function escalateStalledBoost(creep, entryKey, lab, boostNeeded, amountNeeded, b
         if (creep.memory.boosts && creep.memory.boosts.requestedBoosts) {
             delete creep.memory.boosts.requestedBoosts[entryKey];
         }
-        creep.memory.optionalBoostReleased = 1;
+        require('module.boostClaim').giveUpOptional(creep.memory, partCountsForBoost(creep));
         noteDojoBoost(creep, 'give-up', {res: boostNeeded, waited: waited});
         if (verdict.log && typeof log !== 'undefined' && log.a) {
             log.a(`${creep.room.name} ${creep.name} dropping optional boost ${boostNeeded} after ${waited} ticks`);
@@ -2959,7 +2959,18 @@ function dropOptionalBoosts(creep) {
             ready: labReadyForBoost(lab, entry.boost, entry.amount),
         });
     }
-    const verdict = require('module.boostClaim').optionalRelease({
+    // neededBoosts.moveBoost is optional even when it never became a claim.
+    const nb = creep.memory.neededBoosts;
+    if (nb && nb.moveBoost && !boostPartCovered(creep, MOVE, nb.moveBoost)) {
+        entries.push({
+            key: '_neededMove',
+            optional: true,
+            covered: false,
+            ready: false,
+        });
+    }
+    const claim = require('module.boostClaim');
+    const verdict = claim.optionalRelease({
         now: Game.time,
         ttl: creep.ticksToLive,
         requiredDone: requiredSiegeDone(creep),
@@ -2978,7 +2989,7 @@ function dropOptionalBoosts(creep) {
         if (creep.memory.boosts.labs) delete creep.memory.boosts.labs[key];
         delete requested[key];
     }
-    creep.memory.optionalBoostReleased = 1;
+    claim.giveUpOptional(creep.memory, partCountsForBoost(creep));
     if (verdict.log && typeof log !== 'undefined' && log.a) {
         log.a(`${creep.room.name} ${creep.name} leaving without optional boosts`);
         creep.memory._optBoostLog = 1;
@@ -3474,6 +3485,9 @@ function finishBoosting(creep) {
     noteDojoBoost(creep, 'finish', {boosts: creep.memory && creep.memory.hasBoosted});
     releaseAllBoostLabs(creep);
     creep.memory.boostAttempt = true;
+    const claim = require('module.boostClaim');
+    if (requiredSiegeDone(creep)) claim.giveUpOptional(creep.memory, partCountsForBoost(creep));
+    else claim.reconcileBoosts(creep.memory, partCountsForBoost(creep));
 }
 
 function bodyPartCount(creep, part) {
@@ -3482,6 +3496,17 @@ function bodyPartCount(creep, part) {
         if (creep.body[i].type === part) n++;
     }
     return n;
+}
+
+function partCountsForBoost(creep) {
+    const counts = {};
+    const body = creep && creep.body;
+    if (!body) return counts;
+    for (let i = 0; i < body.length; i++) {
+        const part = body[i] && body[i].type;
+        if (part) counts[part] = (counts[part] || 0) + 1;
+    }
+    return counts;
 }
 
 function resourceForBoostPart(creep, bodyPart, preferred) {
@@ -3739,31 +3764,39 @@ Creep.prototype.tryToBoost = function (bodyPart = []) {
             finishBoosting(this);
             return false;
         }
-        const leftover = addAvailableOptionalBoosts(this, {});
-        if (_.size(leftover)) {
-            const labs = this.memory.boosts.labs || {};
-            const reserved = new Set(Object.values(labs));
-            for (const resource of Object.keys(leftover)) {
-                const lab = claimBoostLab(this, resource, leftover[resource].amount, reserved);
-                if (lab) {
-                    labs[resource] = lab.id;
-                    reserved.add(lab.id);
+            const leftover = addAvailableOptionalBoosts(this, {});
+            if (_.size(leftover)) {
+                const labs = this.memory.boosts.labs || {};
+                const reserved = new Set(Object.values(labs));
+                for (const resource of Object.keys(leftover)) {
+                    const lab = claimBoostLab(this, resource, leftover[resource].amount, reserved);
+                    if (lab) {
+                        labs[resource] = lab.id;
+                        reserved.add(lab.id);
+                    }
                 }
-            }
-            this.memory.boosts.requestedBoosts = leftover;
-            this.memory.boosts.labs = labs;
-        } else {
-            if (isWaitForWave(this) && (!planCoversExpectedBoosts(this, {}) || !waitForMayFinishBoosting(this))) {
-                if (!waitForMayFinishBoosting(this)) {
-                    this.memory.boosts = undefined;
+                this.memory.boosts.requestedBoosts = leftover;
+                this.memory.boosts.labs = labs;
+            } else {
+                if (isWaitForWave(this) && (!planCoversExpectedBoosts(this, {}) || !waitForMayFinishBoosting(this))) {
+                    if (!waitForMayFinishBoosting(this)) {
+                        // Required HEAL/TOUGH are on; leftover optional pins
+                        // (neededBoosts.moveBoost with no claim) must not loop
+                        // or recycle the forming wave (dojo SB-24 seeds 7-9).
+                        if (requiredSiegeDone(this)) {
+                            require('module.boostClaim').giveUpOptional(this.memory, partCountsForBoost(this));
+                            finishBoosting(this);
+                            return false;
+                        }
+                        this.memory.boosts = undefined;
+                        return false;
+                    }
+                    finishBoosting(this);
                     return false;
                 }
                 finishBoosting(this);
                 return false;
             }
-            finishBoosting(this);
-            return false;
-        }
     }
 
     const waitFor = this.memory.misc && this.memory.misc.waitFor;
@@ -4036,6 +4069,12 @@ Creep.prototype.recycleCreep = function () {
     if (!this.memory.recycling || this.memory.boosts || !this.memory.boostAttempt) this.clearBoostLabs();
     if (!this.hasActiveBodyparts(MOVE) && !MY_ROOMS.includes(this.room.name)) return this.suicide();
     this.memory.recycling = true;
+    // Recycle is terminal for this body's boost plan. A leftover MOVE pin
+    // kept mates waiting (dojo SB-24 seeds 5, 7-9).
+    if (this.memory.neededBoosts) {
+        require('module.boostClaim').giveUpOptional(this.memory, partCountsForBoost(this));
+        this.memory.neededBoosts = undefined;
+    }
     noteRecycling(this);
     this.memory.onContainer = undefined;
     if (this.memory.other) this.memory.other.stationary = undefined;

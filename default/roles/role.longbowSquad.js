@@ -2519,7 +2519,7 @@ class RoleLongbowSquad {
     // methods, and a leftover neededBoosts pin is not "still missing".
     memberHasRequiredSiegeBoosts(c) {
         if (!c || !c.memory) return false;
-        return require('module.boostClaim').boostComplete(c.memory, this.partCounts(c));
+        return require('module.boostClaim').requiredComplete(c.memory, this.partCounts(c));
     }
 
     memberHasPinnedMoveBoost(c) {
