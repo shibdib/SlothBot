@@ -821,9 +821,11 @@ Object.defineProperty(Creep.prototype, "idle", {
             // (harvesters, upgraders, hub). Military holding a rampart stays put.
             // Off-pad remote harvesters still step off bunker roads so haul
             // can reach storage.
+            // Colony haulers idle near the hub. parkOffBunkerTraffic pushes
+            // waiting remotes to the edge, which left haulers on exits.
             if ((militaryCreep && this.pos.checkForRampart()) || (noMove && parked)) {
                 heap.idleSet = true;
-            } else if (this.parkOffBunkerTraffic(false)) {
+            } else if (!(this.memory && this.memory.role === 'hauler') && this.parkOffBunkerTraffic(false)) {
                 return heap.idle || 1;
             } else if ((!parked && nearIdleBlockingStructure(this)) ||
                 (!stayForHarvest && (this.pos.checkForRoad() || this.pos.checkForContainer() || nearSource))) {
@@ -1143,6 +1145,13 @@ Creep.prototype.withdrawResource = function (destination = undefined, resourceTy
         this.memory.energyDestination = undefined;
         return false;
     }
+    // Withdraw is same-room only. A stale id in another room walks the
+    // creep onto an exit and holds energyDestination forever.
+    if (destination.pos && this.pos && destination.pos.roomName
+        && destination.pos.roomName !== this.pos.roomName) {
+        delete this.memory.energyDestination;
+        return false;
+    }
 
     if (destination.resourceType && destination.resourceType !== resourceType) resourceType = destination.resourceType;
     else if (destination.store && !destination.store[resourceType]) {
@@ -1342,24 +1351,34 @@ function hostileLootTargets(room) {
     return out;
 }
 
+// BEGIN pickupDestLive
+function pickupDestLive(dest, roomName) {
+    if (!dest) return false;
+    if (roomName && dest.pos && dest.pos.roomName && dest.pos.roomName !== roomName) return false;
+    if (dest.amount > 0) return true;
+    return !!(dest.store && dest.store.getUsedCapacity(RESOURCE_ENERGY) > 0);
+}
+// END pickupDestLive
+
 Creep.prototype.locateEnergy = function (room = this.room) {
     if (this.memory.energyDestination) {
         const dest = Game.getObjectById(this.memory.energyDestination);
-        // The hub link is claimed explicitly by the hauler path, so it is exempt here.
-        if (dest && dest.structureType === STRUCTURE_LINK
+        // Drop a dest that is gone, empty, or in another room. Withdraw is
+        // same-room only; a stale id walks the creep onto an exit.
+        if (!pickupDestLive(dest, room && room.name)) {
+            delete this.memory.energyDestination;
+            clearShibMove(this);
+        } else if (dest.structureType === STRUCTURE_LINK
+            // The hub link is claimed explicitly by the hauler path, so it is exempt here.
             && !(room.memory && dest.id === room.memory.hubLink)
             && !linkWorthPickup(this, room, dest)) {
             delete this.memory.energyDestination;
             clearShibMove(this);
-        } else if (dest && (dest.amount || (dest.store && dest.store.getUsedCapacity(RESOURCE_ENERGY) > 0))) {
-            if (this.memory.role === 'hauler' && isRoomStockpile(room, dest) && !haulerNeedsStockpileEnergy(room)) {
-                delete this.memory.energyDestination;
-                clearShibMove(this);
-            } else {
-                return true;
-            }
-        } else {
+        } else if (this.memory.role === 'hauler' && isRoomStockpile(room, dest) && !haulerNeedsStockpileEnergy(room)) {
             delete this.memory.energyDestination;
+            clearShibMove(this);
+        } else {
+            return true;
         }
     }
 
@@ -1756,14 +1775,31 @@ Creep.prototype.haulerDelivery = function () {
     }
 
     // Leftover after a cancelled fill. locateEnergy will not pull this back
-    // out of storage unless a real sink exists.
-    const fallback = this.room.storage || this.room.terminal;
-    if (!holdEnergy && fallback && fallback.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
-        this.memory.storageDestination = fallback.id;
+    // out of storage unless a real sink exists. A loaded hauler with nothing
+    // to fill still dumps to storage or terminal — sitting with a tank is
+    // worse than one deposit, including in a full (low-power) room.
+    const dump = warehouseEnergyDump(this.room);
+    if (dump) {
+        this.memory.storageDestination = dump.id;
         return true;
     }
     return false;
 };
+
+// BEGIN warehouseEnergyDump
+function warehouseEnergyDump(room) {
+    if (!room) return null;
+    const storage = room.storage;
+    if (storage && storage.store && (storage.store.getFreeCapacity(RESOURCE_ENERGY) || 0) > 0) {
+        return storage;
+    }
+    const terminal = room.terminal;
+    if (terminal && terminal.store && (terminal.store.getFreeCapacity(RESOURCE_ENERGY) || 0) > 0) {
+        return terminal;
+    }
+    return null;
+}
+// END warehouseEnergyDump
 
 Creep.prototype.constructionWork = function (scope) {
     const barriersOnly = scope === 'barriers';

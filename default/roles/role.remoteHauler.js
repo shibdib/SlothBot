@@ -208,6 +208,7 @@ class RoleRemoteHauler {
                 markMoveBlocked(this.creep);
                 return true;
             }
+            return waitAtPickup(this.creep);
         }
         vacateHarvestPad(this.creep);
         if (remoteRoom && this.room.name !== remoteRoom) {
@@ -230,10 +231,16 @@ class RoleRemoteHauler {
         }
 
         if (this.memory.energyDestination) {
-            const resource = this.memory.lootResource || RESOURCE_ENERGY;
-            const ok = this.creep.withdrawResource(undefined, resource);
-            if (!this.memory.energyDestination) delete this.memory.lootResource;
-            if (ok) return true;
+            const dest = Game.getObjectById(this.memory.energyDestination);
+            if (!pickupInRoom(dest, this.room.name)) {
+                delete this.memory.energyDestination;
+                delete this.memory.lootResource;
+            } else {
+                const resource = this.memory.lootResource || RESOURCE_ENERGY;
+                const ok = this.creep.withdrawResource(undefined, resource);
+                if (!this.memory.energyDestination) delete this.memory.lootResource;
+                if (ok) return true;
+            }
         }
 
         if (this.lootAbandonedStores()) return true;
@@ -248,27 +255,32 @@ class RoleRemoteHauler {
 
         const container = Game.getObjectById(this.memory.containerID);
         if (container && container.store) {
-            stampPickup(other, container.pos);
-            return pickupFromAssignedContainer(this.creep, container);
+            if (!pickupInRoom(container, this.room.name)) {
+                delete this.memory.containerID;
+            } else {
+                stampPickup(other, container.pos);
+                return pickupFromAssignedContainer(this.creep, container);
+            }
         }
 
         const harvester = refreshAssignedHarvester(other);
         if (harvester) {
             const pad = Game.getObjectById(harvester.memory.containerID);
-            if (pad && pad.store) this.memory.containerID = pad.id;
+            if (pad && pad.store && pickupInRoom(pad, this.room.name)) this.memory.containerID = pad.id;
             const fresh = Game.getObjectById(this.memory.containerID);
-            if (fresh && fresh.store && fresh.store[RESOURCE_ENERGY]) {
+            if (fresh && fresh.store && fresh.store[RESOURCE_ENERGY]
+                && pickupInRoom(fresh, this.room.name)) {
                 aimWithdraw(this.creep, fresh.id);
                 return this.creep.withdrawResource();
             }
             if (harvester.memory.energyId) {
                 const resource = Game.getObjectById(harvester.memory.energyId);
-                if (resource) {
+                if (resource && pickupInRoom(resource, this.room.name)) {
                     aimWithdraw(this.creep, resource.id);
                     return this.creep.withdrawResource();
                 }
             }
-            if (harvester.store[RESOURCE_ENERGY] > 0) {
+            if (harvester.store[RESOURCE_ENERGY] > 0 && pickupInRoom(harvester, this.room.name)) {
                 aimWithdraw(this.creep, harvester.id);
                 return this.creep.withdrawResource();
             }
@@ -282,10 +294,10 @@ class RoleRemoteHauler {
         }
 
         if (other.source) {
-            return moveToPickupPad(this.creep, other, harvester);
+            if (moveToPickupPad(this.creep, other, harvester)) return true;
         }
 
-        return false;
+        return waitAtPickup(this.creep);
     }
 
     specialDuty() {
@@ -311,9 +323,15 @@ class RoleRemoteHauler {
     pickupColonyDroppedEnergy() {
         if (this.room.name !== this.memory.colony) return false;
         if (this.memory.energyDestination) {
-            const ok = this.creep.withdrawResource(undefined, this.memory.lootResource || RESOURCE_ENERGY);
-            if (!this.memory.energyDestination) delete this.memory.lootResource;
-            if (ok) return true;
+            const dest = Game.getObjectById(this.memory.energyDestination);
+            if (!pickupInRoom(dest, this.room.name)) {
+                delete this.memory.energyDestination;
+                delete this.memory.lootResource;
+            } else {
+                const ok = this.creep.withdrawResource(undefined, this.memory.lootResource || RESOURCE_ENERGY);
+                if (!this.memory.energyDestination) delete this.memory.lootResource;
+                if (ok) return true;
+            }
         }
 
         const piles = this.room.droppedEnergy;
@@ -694,7 +712,8 @@ function drainStandingPile(creep) {
     const pile = bestEnergyPile(creep.room && creep.room.droppedEnergy);
     if (!pile || pile.amount < 50) return false;
     const container = Game.getObjectById(creep.memory.containerID);
-    const onPad = container && container.pos && container.store
+    const onPad = container && pickupInRoom(container, creep.room && creep.room.name)
+        && container.store
         && creep.pos.getRangeTo(container) <= 1
         && container.store[RESOURCE_ENERGY] > 0;
     if (onPad) return false;
@@ -705,6 +724,7 @@ function drainStandingPile(creep) {
 }
 
 function pickupFromAssignedContainer(creep, container) {
+    if (!pickupInRoom(container, creep.room && creep.room.name)) return false;
     if (container.store && container.store[RESOURCE_ENERGY]) {
         aimWithdraw(creep, container.id);
         return creep.withdrawResource();
@@ -761,7 +781,8 @@ function energyWaitingAtAssignment(creep) {
     // is not a reason to stay.
     const worth = CARRY_CAPACITY || 50;
     const container = Game.getObjectById(creep.memory.containerID);
-    if (container && container.store && container.store[RESOURCE_ENERGY] >= worth) return true;
+    if (container && container.store && container.store[RESOURCE_ENERGY] >= worth
+        && pickupInRoom(container, creep.room && creep.room.name)) return true;
     const onPad = container && energyPileAt(container.pos, creep.room, 1, worth);
     if (onPad) return true;
     const harvester = Game.getObjectById(other.harvester);
@@ -1041,6 +1062,40 @@ function dumpTo(creep, dest) {
     return false;
 }
 
+// BEGIN pickupInRoom
+function pickupInRoom(obj, roomName) {
+    return !!(obj && obj.pos && roomName && obj.pos.roomName === roomName);
+}
+// END pickupInRoom
+
+function waitAtPickup(creep) {
+    if (creep.pos && creep.pos.isExit && creep.pos.isExit()) {
+        if (stepInlandOffExit(creep)) {
+            markMoveBlocked(creep);
+            return true;
+        }
+        const {x, y} = creep.pos;
+        const nx = x <= 1 ? 3 : x >= 48 ? 46 : x;
+        const ny = y <= 1 ? 3 : y >= 48 ? 46 : y;
+        if (nx !== x || ny !== y) {
+            creep.shibMove(new RoomPosition(nx, ny, creep.room.name), {range: 0, maxRooms: 1, maxOps: 800});
+            return true;
+        }
+    }
+    if (creep.room && creep.room.controller && creep.room.controller.my) {
+        return waitOffOwnedExit(creep);
+    }
+    if (creep.pos && creep.pos.checkForRoad && creep.pos.checkForRoad()) {
+        const dir = findYieldDirection(creep, null, {improve: true});
+        if (dir) {
+            creep.move(dir);
+            markMoveBlocked(creep);
+            return true;
+        }
+    }
+    return creep.idleFor(5);
+}
+
 function waitOffOwnedExit(creep) {
     if (creep.parkOffBunkerTraffic && creep.parkOffBunkerTraffic(true)) return true;
     const {x, y} = creep.pos;
@@ -1180,3 +1235,4 @@ function safemodeGeneration(creep) {
 
 profiler.registerClass(RoleRemoteHauler, 'RemoteHauler');
 module.exports = RoleRemoteHauler;
+module.exports.pickupInRoom = pickupInRoom;
