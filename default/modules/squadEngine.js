@@ -4277,9 +4277,14 @@ function plan(input) {
     }
     // The first centroid of an uncommitted wave. Later ticks keep it, so a
     // leader who keeps stepping cannot drag the square across the room.
+    // Dojo SB-24 seeds 2/10: the origin was taken when the first body walked out of the
+    // spawn (30,26), so the late fourth body was sent to a quad 6 tiles from where the
+    // other three stood (32,24), and the saved quad (32,30) then reversed it at the seal.
+    // The origin is retaken whenever a body joins the wave; it stays put otherwise.
     let formOrigin = null;
     if (!o.committed) {
-        formOrigin = (sq.formOrigin && sq.formOrigin.x != null) ? sq.formOrigin : waveCentroid(sameRoom);
+        const joined = sq.formN != null && sq.formN !== sameRoom.length;
+        formOrigin = (!joined && sq.formOrigin && sq.formOrigin.x != null) ? sq.formOrigin : waveCentroid(sameRoom);
         if (formOrigin) {
             if (!anchorOpts) anchorOpts = {};
             anchorOpts.pin = formOrigin;
@@ -4935,6 +4940,7 @@ function plan(input) {
         stepDir: dropStep ? undefined
             : (isSquare(members) ? squareStepDir(intents, members) : (!split ? sq.stepDir : undefined)),
         formOrigin: formOrigin ? {x: formOrigin.x, y: formOrigin.y} : undefined,
+        formN: formOrigin ? sameRoom.length : undefined,
         look: lookKey(intents, members),
         park: park ? {
             dps: Math.round(park.dmg),

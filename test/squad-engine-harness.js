@@ -3227,6 +3227,31 @@ testHalfCrossFollows();
 testRollingCrossSameTick();
 testRollWithoutLatch();
 testCatchUpReforms();
+function testFormOriginFollowsJoiner() {
+    // Seeds 2/10: the pin was the centroid of the first body out of the spawn. A fourth
+    // body joining retakes it where the wave actually stands.
+    const open = wallGrid([]);
+    const bodies = [
+        {name: 'a', x: 35, y: 28, room: 'W0N1', leader: true},
+        {name: 'b', x: 36, y: 28, room: 'W0N1'},
+        {name: 'c', x: 34, y: 29, room: 'W0N1'},
+        {name: 'd', x: 38, y: 30, room: 'W0N1'},
+    ];
+    const joined = engine.plan({
+        members: bodies, time: 20, committed: false, dest: 'W0N4', goalRoom: 'W0N4', costAt: open, facing: 0,
+        sq: {phase: 'forming', since: 1, formOrigin: {x: 30, y: 26}, formN: 3},
+    });
+    const o1 = joined.sq && joined.sq.formOrigin;
+    assert(o1 && Math.abs(o1.x - 36) <= 1 && Math.abs(o1.y - 29) <= 1 && joined.sq.formN === 4, 'a joining body retakes the form origin, got ' + JSON.stringify(o1));
+    const same = engine.plan({
+        members: bodies, time: 21, committed: false, dest: 'W0N4', goalRoom: 'W0N4', costAt: open, facing: 0,
+        sq: {phase: 'forming', since: 1, formOrigin: {x: 30, y: 26}, formN: 4},
+    });
+    const o2 = same.sq && same.sq.formOrigin;
+    assert(o2 && o2.x === 30 && o2.y === 26, 'with no new body the origin is kept, got ' + JSON.stringify(o2));
+}
+
+testFormOriginFollowsJoiner();
 testFormedLandingYield();
 
 // A2 is tired on the landing column. A0 waits at y=48 instead of stepping
