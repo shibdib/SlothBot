@@ -716,17 +716,12 @@ function posChanged(prev, now) {
 }
 
 // Boosts are still owed. The squad must not claim this body's move yet.
+// A finished required set (or an optional that was given up) does not
+// keep waveOpen — leftover requested XZH2O on a body that already
+// boosted it, or on a healer with no WORK, froze r11 at the labs.
 function boostsPending(mem) {
     if (!mem || mem.boostAttempt) return false;
-    const req = mem.boosts && mem.boosts.requestedBoosts;
-    if (req) {
-        const has = mem.hasBoosted || [];
-        for (const key in req) {
-            const row = req[key];
-            const boost = (row && (row.boost || key)) || key;
-            if (has.indexOf(boost) < 0) return true;
-        }
-    }
+    if (require('module.boostClaim').boostStillOpen(mem)) return true;
     if (mem.neededBoosts && !(mem.hasBoosted && mem.hasBoosted.length)) return true;
     return false;
 }

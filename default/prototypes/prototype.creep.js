@@ -2557,14 +2557,13 @@ function waveBoostMates(creep) {
 
 function waveRemainingForBoost(creep, resource) {
     if (!isWaitForWave(creep)) return 1;
-    const waitFor = creep.memory.misc.waitFor;
-    const {names, boosted} = waveBoostMates(creep);
-    let already = 0;
+    const {names} = waveBoostMates(creep);
+    let n = 0;
     for (let i = 0; i < names.length; i++) {
         const c = Game.creeps[names[i]];
-        if (c && c.memory.hasBoosted && c.memory.hasBoosted.includes(resource)) already++;
+        if (c && mateStillNeedsBoost(c, resource)) n++;
     }
-    return Math.max(1, waitFor - boosted - already);
+    return n;
 }
 
 const BOOST_PART = {
@@ -2577,21 +2576,32 @@ const BOOST_PART = {
 };
 
 function mateStillNeedsBoost(creep, resource) {
-    const has = creep.memory && creep.memory.hasBoosted;
-    if (has && has.indexOf(resource) >= 0) return false;
-    const req = creep.memory && creep.memory.boosts && creep.memory.boosts.requestedBoosts;
-    if (req) {
-        for (const key in req) {
-            const row = req[key];
-            if ((row && row.boost) === resource || key === resource) return true;
+    if (!creep || !creep.memory || !resource) return false;
+    const part = BOOST_PART[resource];
+    const counts = {};
+    const boostedParts = {};
+    const body = creep.body;
+    if (body) {
+        for (let i = 0; i < body.length; i++) {
+            const p = body[i];
+            if (!p) continue;
+            const type = p.type || p;
+            if (!type) continue;
+            counts[type] = (counts[type] || 0) + 1;
+            if (p.boost) boostedParts[type] = 1;
         }
     }
-    const part = BOOST_PART[resource];
-    if (!part || !creep.body) return false;
-    for (let i = 0; i < creep.body.length; i++) {
-        if (creep.body[i] && creep.body[i].type === part) return true;
-    }
-    return false;
+    return require('module.boostClaim').stillNeedsBoost({
+        resource: resource,
+        part: part,
+        hasBoosted: creep.memory.hasBoosted,
+        requested: creep.memory.boosts && creep.memory.boosts.requestedBoosts,
+        optionalReleased: creep.memory.optionalBoostReleased,
+        counts: counts,
+        boostedParts: boostedParts,
+        body: body,
+        demoted: creep.memory.misc && creep.memory.misc.demotedBoosts,
+    });
 }
 
 function waveStillNeedBoost(creep, resource) {
@@ -2605,6 +2615,35 @@ function waveStillNeedBoost(creep, resource) {
         if (mateStillNeedsBoost(c, resource)) n++;
     }
     return n;
+}
+
+function waveNextNames(creep, resource) {
+    const next = [];
+    if (!isWaitForWave(creep) || !resource) return next;
+    const names = (waveBoostMates(creep).names) || [];
+    for (let i = 0; i < names.length; i++) {
+        const other = Game.creeps[names[i]];
+        if (!other || other.id === creep.id) continue;
+        if (mateStillNeedsBoost(other, resource)) next.push(other.name);
+    }
+    return next;
+}
+
+function settleWaveClaim(creep, lab, resource, dose) {
+    if (!lab) return;
+    const struct = lab.room && lab.room.memory && lab.room.memory._structureMemory;
+    const kept = (struct && struct[lab.id]) || lab.memory;
+    if (!kept) return;
+    const remain = waveStillNeedBoost(creep, resource);
+    const next = waveNextNames(creep, resource);
+    const cap = labMineralCap(lab, resource);
+    const budget = remain > 0 ? require('siegeSquad').claimBudget(dose, remain, cap) : {amount: 0};
+    require('module.boostClaim').settleClaim(kept, {
+        remain: remain,
+        nextNames: next,
+        resource: resource,
+        amount: budget.amount,
+    });
 }
 
 function wavePooledAmount(creep, perBody, resource) {
@@ -2985,7 +3024,10 @@ function dropOptionalBoosts(creep) {
         const entry = requested[key];
         if (!entry) continue;
         const lab = getEntryLab(creep, key, entry.boost);
-        if (lab) releaseBoostLab(creep, lab, entry.amount, true);
+        if (lab) {
+            releaseBoostLab(creep, lab, entry.amount, true);
+            settleWaveClaim(creep, lab, entry.boost, entry.amount);
+        }
         if (creep.memory.boosts.labs) delete creep.memory.boosts.labs[key];
         delete requested[key];
     }
@@ -2993,6 +3035,29 @@ function dropOptionalBoosts(creep) {
     if (verdict.log && typeof log !== 'undefined' && log.a) {
         log.a(`${creep.room.name} ${creep.name} leaving without optional boosts`);
         creep.memory._optBoostLog = 1;
+    }
+}
+
+// Requested boosts this body cannot apply (no parts) or already landed.
+// Drop the entry without subtracting mineral unless this lab boosted us.
+function pruneUnusableBoosts(creep) {
+    const requested = creep.memory && creep.memory.boosts && creep.memory.boosts.requestedBoosts;
+    if (!requested) return;
+    const keys = Object.keys(requested);
+    for (let i = 0; i < keys.length; i++) {
+        const key = keys[i];
+        const entry = requested[key];
+        if (!entry) continue;
+        const boost = entry.boost || key;
+        if (mateStillNeedsBoost(creep, boost)) continue;
+        const lab = getEntryLab(creep, key, boost) || reservedLabFor(creep, boost);
+        const usedHere = !!(creep.memory.boostedFromLab && lab && creep.memory.boostedFromLab[lab.id] === boost);
+        if (lab) {
+            releaseBoostLab(creep, lab, usedHere ? (entry.amount || 0) : 0);
+            settleWaveClaim(creep, lab, boost, entry.amount || 0);
+        }
+        if (creep.memory.boosts.labs) delete creep.memory.boosts.labs[key];
+        delete requested[key];
     }
 }
 
@@ -3320,6 +3385,7 @@ function boostQueueMates(creep, lab) {
     const dest = creep.memory.destination || '';
     const op = creep.memory.operation || '';
     const waitFor = (creep.memory.misc && creep.memory.misc.waitFor) || 0;
+    const labBoost = labMem(lab) && labMem(lab).neededBoost;
     const list = creep.room.myCreeps || [];
     for (let i = 0; i < list.length; i++) {
         const c = list[i];
@@ -3329,10 +3395,15 @@ function boostQueueMates(creep, lab) {
         if (((c.memory.misc && c.memory.misc.waitFor) || 0) !== waitFor) continue;
         const labs = c.memory.boosts && c.memory.boosts.labs;
         const req = c.memory.boosts && c.memory.boosts.requestedBoosts;
+        const has = c.memory.hasBoosted || [];
         let needs = false;
         if (labs && req) {
             for (const key in labs) {
-                if (labs[key] === lab.id && req[key]) needs = true;
+                if (labs[key] !== lab.id || !req[key]) continue;
+                const boost = (req[key] && req[key].boost) || key || labBoost;
+                if (boost && has.indexOf(boost) >= 0) continue;
+                if (boost && !mateStillNeedsBoost(c, boost)) continue;
+                needs = true;
             }
         }
         out.push({
@@ -3392,9 +3463,14 @@ function applyBoost(creep, entryKey) {
     if (!lab) return true;
 
     const unboostedPart = creep.body.find(p => p.type === boostType && !p.boost);
+    const usedHere = !!(creep.memory.boostedFromLab && creep.memory.boostedFromLab[lab.id] === boostNeeded);
 
     if (!unboostedPart) {
-        releaseBoostLab(creep, lab, amountNeeded);
+        // Drop this body from the claim. Only subtract mineral if this lab
+        // is the one that boosted us — otherwise the last WORK body of a
+        // waitFor wave is starved of XZH2O (dojo r11).
+        releaseBoostLab(creep, lab, usedHere ? amountNeeded : 0);
+        settleWaveClaim(creep, lab, boostNeeded, amountNeeded);
         delete creep.memory.boosts.requestedBoosts[entryKey];
         if (creep.memory.boosts.labs) delete creep.memory.boosts.labs[entryKey];
         creep.say(ICONS.greenCheck);
@@ -3440,30 +3516,10 @@ function applyBoost(creep, entryKey) {
             noteDojoBoost(creep, 'applied', {res: boostNeeded, lab: lab.id, boosts: creep.memory.hasBoosted});
             (creep.memory.boostedFromLab = creep.memory.boostedFromLab || {})[lab.id] = boostNeeded;
             // Drop our share now so the next body in the wave can take the
-            // same lab. Other requestors stay on the claim.
+            // same lab. If nobody else still needs this mineral, the claim
+            // clears even when healer names or pooled amount remain.
             releaseBoostLab(creep, lab, amountNeeded);
-            const remain = waveStillNeedBoost(creep, boostNeeded);
-            if (remain > 0) {
-                const struct = lab.room && lab.room.memory && lab.room.memory._structureMemory;
-                const kept = (struct && struct[lab.id]) || lab.memory;
-                if (kept) {
-                    const cap = labMineralCap(lab, boostNeeded);
-                    const budget = require('siegeSquad').claimBudget(amountNeeded, remain, cap);
-                    const next = [];
-                    const mates = waveBoostMates(creep);
-                    const mateNames = mates.names || [];
-                    for (let i = 0; i < mateNames.length; i++) {
-                        const other = Game.creeps[mateNames[i]];
-                        if (!other || other.id === creep.id) continue;
-                        if (mateStillNeedsBoost(other, boostNeeded)) next.push(other.name);
-                    }
-                    kept.neededBoost = boostNeeded;
-                    kept.amount = budget.amount;
-                    kept.paused = true;
-                    kept.forceFill = true;
-                    if (next.length) kept.preReservedFor = next;
-                }
-            }
+            settleWaveClaim(creep, lab, boostNeeded, amountNeeded);
             delete creep.memory.boosts.requestedBoosts[entryKey];
             if (creep.memory.boosts.labs) delete creep.memory.boosts.labs[entryKey];
             creep.say(ICONS.testFinished);
@@ -3589,14 +3645,23 @@ function resourceForBoostPart(creep, bodyPart, preferred) {
     return findAvailableBoostTier(creep.room, boostType, amount);
 }
 
-// Full-body plan (including already-boosted parts) so a boosted mate still
-// stages the same labs for the rest of the waitFor wave.
+// Still-unboosted parts only. A mate that already landed XZH2O must not
+// keep staging that lab; the last WORK body that still needs it does.
 function addCreepWaveBoosts(plan, creep) {
     if (!creep) return;
     const reservedParts = new Set();
     const nb = creep.memory.neededBoosts;
+    const has = creep.memory && creep.memory.hasBoosted;
     const add = (resource, part) => {
         if (!resource || !part || isDemotedPart(creep, part)) return;
+        if (has && has.indexOf(resource) >= 0) return;
+        if (creep.body) {
+            let unboosted = 0;
+            for (let i = 0; i < creep.body.length; i++) {
+                if (creep.body[i] && creep.body[i].type === part && !creep.body[i].boost) unboosted++;
+            }
+            if (!unboosted) return;
+        }
         const amount = bodyPartCount(creep, part) * BOOST_AMOUNT_PER_PART;
         if (!amount) return;
         const prev = plan[resource];
@@ -3702,14 +3767,25 @@ Creep.prototype.reserveWaveBoosts = function () {
 
     const keys = Object.keys(plan);
     const needs = [];
+    const namesByBoost = {};
     for (let i = 0; i < keys.length; i++) {
         const resource = keys[i];
+        const remain = waveRemainingForBoost(this, resource);
+        if (!remain) continue;
+        const needNames = [];
+        for (let n = 0; n < names.length; n++) {
+            const mate = Game.creeps[names[n]];
+            if (mate && mateStillNeedsBoost(mate, resource)) needNames.push(names[n]);
+        }
+        if (!needNames.length) continue;
+        namesByBoost[resource] = needNames;
         needs.push({
             boost: resource,
-            amount: plan[resource].amount * waveRemainingForBoost(this, resource),
+            amount: plan[resource].amount * remain,
             combat: true,
         });
     }
+    if (!needs.length) return;
     const rows = [];
     const byId = Object.create(null);
     const structMem = this.room.memory._structureMemory;
@@ -3733,7 +3809,7 @@ Creep.prototype.reserveWaveBoosts = function () {
     for (let i = 0; i < needs.length; i++) {
         const need = needs[i];
         const lab = byId[assigned[need.boost]];
-        if (lab) bindBoostLab(lab, need.boost, need.amount, names, true);
+        if (lab) bindBoostLab(lab, need.boost, need.amount, namesByBoost[need.boost] || names, true);
     }
 };
 
@@ -3812,6 +3888,7 @@ Creep.prototype.tryToBoost = function (bodyPart = []) {
     }
 
     dropOptionalBoosts(this);
+    pruneUnusableBoosts(this);
 
     const requestedNow = (this.memory.boosts && this.memory.boosts.requestedBoosts) || {};
     const planRows = [];
