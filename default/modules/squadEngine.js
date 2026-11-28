@@ -2583,6 +2583,13 @@ function shoveOff(creep, tiles) {
             if (traffic.yieldOccupant(creep, contested, {forbidden: forbidden})) return true;
         } catch (e) { /* node tests have no RoomPosition; step aside locally */ }
     }
+    // Dojo SB-24: a waller parked on its rampart tile was "shoved" onto a
+    // wall or another creep, move() said OK, and nobody moved; the squad
+    // then sat broken for 50 ticks. Only step onto a tile it can enter.
+    let passable = null;
+    try {
+        passable = costFor(tiles[0].room || (creep.pos && creep.pos.roomName), null);
+    } catch (e) { passable = null; }
     let best = 0;
     let bestScore = -1;
     for (let d = 1; d <= 8; d++) {
@@ -2590,6 +2597,7 @@ function shoveOff(creep, tiles) {
         const ny = creep.pos.y + DY[d];
         if (nx < 1 || ny < 1 || nx > 48 || ny > 48) continue;
         if (forbid[nx + ',' + ny]) continue;
+        if (passable && passable(nx, ny) >= BLOCKED) continue;
         let score = 0;
         for (let t = 0; t < tiles.length; t++) {
             const dx = nx > tiles[t].x ? nx - tiles[t].x : tiles[t].x - nx;
@@ -5926,6 +5934,7 @@ function intentDisagrees(intent, phase, why, pullFlag) {
 
 module.exports = {
     sideSlideDir: sideSlideDir,
+    shoveOff: shoveOff,
     scriptedCross: scriptedCross,
     costFor: costFor,
     packAnchor: packAnchor,

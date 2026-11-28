@@ -112,6 +112,27 @@ function testCrossShovesOwn() {
     assert(i > 0 && src.indexOf('yieldTiles(members, byRoom[rn])', i) > i, 'the exit cross asks own creeps on the next tiles to step aside');
 }
 
+function testShoveOntoOpenTile() {
+    // Seed 1 home: waller on 32,15 beside the broken square. Its far side is
+    // wall and another creep; the only free tile is 31,16. The shove must use
+    // it, not report OK for a step into a wall.
+    const open = {'32,15': 1, '31,16': 1, '32,16': 1, '31,14': 1, '32,14': 1, '31,15': 1, '30,15': 1};
+    let moved = 0;
+    const wal = {id: 'w1', my: true, pos: {x: 32, y: 15, roomName: 'W9N9'}, fatigue: 0, memory: {role: 'waller'},
+        hasActiveBodyparts: () => true, move: (d) => { moved = d; return 0; }};
+    const other = {id: 'h1', my: true, pos: {x: 32, y: 16, roomName: 'W9N9'}, fatigue: 0, memory: {role: 'hauler'}};
+    const squad = [[31, 14], [32, 14], [31, 15], [30, 15]].map((p, i) => ({id: 'q' + i, my: true, pos: {x: p[0], y: p[1], roomName: 'W9N9'}, memory: {grouped: true}}));
+    global.FIND_CREEPS = global.FIND_CREEPS || 101;
+    global.FIND_CONSTRUCTION_SITES = global.FIND_CONSTRUCTION_SITES || 111;
+    global.Game = {time: 1,
+        map: {getRoomTerrain: () => ({get: (x, y) => (open[x + ',' + y] ? 0 : 1)})},
+        rooms: {W9N9: {find: (t) => (t === global.FIND_CREEPS ? [wal, other].concat(squad) : [])}}};
+    const ok = engine.shoveOff(wal, [{x: 32, y: 15, room: 'W9N9'}, {x: 31, y: 15, room: 'W9N9'}, {x: 32, y: 14, room: 'W9N9'}]);
+    assert(ok && moved === 6, 'waller steps to the one open tile 31,16 (dir 6), got ok=' + ok + ' dir=' + moved);
+    delete global.Game;
+}
+
+testShoveOntoOpenTile();
 testCrossShovesOwn();
 testDoorColumns();
 testNoLatchBack();
