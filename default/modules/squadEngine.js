@@ -1816,6 +1816,15 @@ function pullbackPark(members, costAt, towers, threats, heal) {
 // A partial step onto the combat-room exit bounces. All four are still in
 // the room and all four take that step, or nobody is parked on the tile.
 // Bodies already in the safe room do not step back.
+// On the room edge that dir leaves through (1 top, 3 right, 5 bottom, 7 left).
+function onFacingEdge(x, y, dir) {
+    if (dir === 1) return y === 0;
+    if (dir === 5) return y === 49;
+    if (dir === 3) return x === 49;
+    if (dir === 7) return x === 0;
+    return false;
+}
+
 function guardCombatExit(intents, members, combatRoom, safeRoom, exitDir) {
     if (!combatRoom || !members || members.length !== 4) return;
     const onto = [];
@@ -1844,7 +1853,14 @@ function guardCombatExit(intents, members, combatRoom, safeRoom, exitDir) {
             const step = intents[m.name];
             const dir = step && step.dir || 0;
             if (dir !== back.dir) continue;
-            if (!edgeExitStep(m.x, m.y, dir) && !onEdge(m.x, m.y)) continue;
+            // Dojo SB-24: only the edge that faces the combat room counts. A
+            // body that had just rolled into the safe room on its far edge
+            // (W0N3 south, from W0N2) stepping inland was "latched" back over
+            // the exit it came in on, and the crossing reopened every few ticks.
+            const nx = m.x + DX[dir];
+            const ny = m.y + DY[dir];
+            if (!edgeExitStep(m.x, m.y, dir) && !onFacingEdge(m.x, m.y, back.dir)
+                && !onFacingEdge(nx, ny, back.dir)) continue;
             const inland = oppositeDir(back.dir) || inlandDir(m.x, m.y);
             intents[m.name] = inland
                 ? {dir: inland, source: 'pack', action: 'inland', reason: 'latch'}
@@ -5855,6 +5871,10 @@ function intentDisagrees(intent, phase, why, pullFlag) {
 }
 
 module.exports = {
+    findPortal: findPortal,
+    stagingSlots: stagingSlots,
+    doorRun: doorRun,
+    onFacingEdge: onFacingEdge,
     MASKS: MASKS,
     FILE_MASK: FILE_MASK,
     PLAIN: PLAIN,
