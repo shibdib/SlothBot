@@ -1120,10 +1120,20 @@ function claimRemoteForColony(colonyName, remoteName) {
     }
 }
 
-/** Parked by the energy-per-CPU floor (Memory._netPark floor). Not re-kept by the prune. */
+/**
+ * Parked by a floor hold (Memory._netPark floor): the energy-per-CPU floor, or
+ * a dead / long-blocked keeper remote. Not re-kept by the prune. The flag only
+ * parks while the hold is live (probe window not open yet, or a CPU drop
+ * active). A stale flag left after the probe must not keep a returning room out.
+ */
 function remoteFloorParked(roomName) {
     const park = typeof Memory !== 'undefined' && Memory._netPark ? Memory._netPark[roomName] : null;
-    return !!(park && park.floor);
+    if (!(park && park.floor)) return false;
+    try {
+        return !!require('remoteBudget').netHeld(roomName);
+    } catch (e) {
+        return true;
+    }
 }
 
 function pruneRemoteRoomCount(colonyName, colonyRoom) {

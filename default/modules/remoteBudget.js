@@ -113,6 +113,14 @@ function floorBelow(wasOut, opts) {
     return (+o.epc || 0) < line;
 }
 
+// A keeper remote with no staffed harvester is dead, not merely unmeasured,
+// when a full window delivered less than this many energy per tick and the
+// net is negative. Such a window is judged like a measured one.
+const DEAD_DELIVERED = 0.5;
+// Budget passes (about INTERVAL ticks each) a keeper remote may stay blocked
+// by a CPU drop with no staffed harvester before it is parked and dropped.
+const IDLE_BLOCKED_PASSES = 3;
+
 function netStaff(wasOut, net, opts) {
     const o = opts || {};
     if (stickyExempt(o, net)) return true;
@@ -125,6 +133,13 @@ function netStaff(wasOut, net, opts) {
  * One remote, one budget pass. held is null or {probe, reset}. A probe
  * that has come due resets the sample so the old negative window cannot
  * veto the remote again before it has run.
+ *
+ * Source-keeper remotes are not left out when they die. row.dead (a keeper
+ * remote with no staffed harvester and a full, empty, negative window) is
+ * judged like a measured window and parked with the floor flag. While a CPU
+ * drop blocks the room, row.keeper && row.unstaffed counts consecutive passes
+ * (row.heldPasses in, result.passes out); after IDLE_BLOCKED_PASSES the room
+ * is parked with the floor flag so dropUnchosen removes it.
  */
 function applyNetDecision(held, row, now) {
     const o = row || {};
@@ -149,10 +164,17 @@ function applyNetDecision(held, row, now) {
         // Drop active: the sample is not evidence. Defer the probe, keep any
         // hold, and clear the window so the next clean sample starts after the
         // drop. A dropped-period sample never renews the veto.
-        if (!held) return {veto: false, hold: null, resetWindow: true};
-        const deferred = {probe: now + 1, reset: 0};
-        if (held.floor) deferred.floor = 1;
-        return {veto: true, hold: deferred, resetWindow: true};
+        // A keeper remote with no staffed harvester that stays blocked for
+        // IDLE_BLOCKED_PASSES consecutive passes is dead, not paused. It is
+        // parked with the floor flag so dropUnchosen removes it, and its probe
+        // is a full MIN_SAMPLE away. The caller persists the returned passes.
+        const idle = !!(o.keeper && o.unstaffed);
+        const passes = idle ? (o.heldPasses > 0 ? o.heldPasses : 0) + 1 : 0;
+        const dead = passes >= IDLE_BLOCKED_PASSES;
+        if (!held && !dead) return {veto: false, hold: null, resetWindow: true, passes: passes};
+        const deferred = {probe: dead ? now + MIN_SAMPLE : now + 1, reset: 0};
+        if ((held && held.floor) || dead) deferred.floor = 1;
+        return {veto: true, hold: deferred, resetWindow: true, passes: dead ? 0 : passes};
     }
     const probing = !!(held && probe <= now);
     let resetWindow = false;
@@ -181,7 +203,9 @@ function applyNetDecision(held, row, now) {
     if (!staff || low) {
         const renew = !held || (probing && measured);
         const next = renew ? {probe: now + MIN_SAMPLE, reset: 0} : {probe: probe, reset: reset};
-        if (low || (!renew && held && held.floor)) next.floor = 1;
+        // A dead keeper window (measured here only after a probe reset has
+        // been ruled out above) is parked with the floor flag too.
+        if (low || (o.dead && measured) || (!renew && held && held.floor)) next.floor = 1;
         return {veto: true, hold: next, resetWindow: false};
     }
     if (held && measured && !netVeto(true, net, {measured: true, restore: o.restore})) {
@@ -300,6 +324,42 @@ function yieldPerCpu() {
     return 0;
 }
 
+/**
+ * A keeper remote nobody is mining: no live remoteHarvester, a full window,
+ * almost nothing delivered home and a negative net (the SKAttacker upkeep).
+ * Without this it is never "measured", so no veto ever runs on it.
+ */
+function deadWindow(stat, full, staffed, keeper) {
+    if (!keeper || staffed || !full || !stat) return false;
+    return (+stat.delivered || 0) < DEAD_DELIVERED && (+stat.net || 0) < 0;
+}
+
+/**
+ * Consecutive budget passes in which a keeper remote was CPU-drop-blocked
+ * with no staffed harvester. Memory._netIdle[room] = {n, tick}. A gap longer
+ * than two budget intervals breaks the run.
+ */
+function idlePassesOf(roomName, now) {
+    if (!roomName || typeof Memory === 'undefined' || !Memory._netIdle) return 0;
+    const row = Memory._netIdle[roomName];
+    if (!row || !(row.n > 0)) return 0;
+    if (now - row.tick > INTERVAL * 2) return 0;
+    return row.n;
+}
+
+function writeIdlePasses(roomName, n, now) {
+    if (!roomName || typeof Memory === 'undefined') return;
+    if (!(n > 0)) {
+        if (Memory._netIdle) {
+            delete Memory._netIdle[roomName];
+            if (!Object.keys(Memory._netIdle).length) delete Memory._netIdle;
+        }
+        return;
+    }
+    if (!Memory._netIdle) Memory._netIdle = {};
+    Memory._netIdle[roomName] = {n: n, tick: now};
+}
+
 function collectRows(prev) {
     const held = Object.create(null);
     if (prev && prev.rooms) {
@@ -348,18 +408,26 @@ function collectRows(prev) {
             const keeper = !!(mining && mining.isKeeperYieldRoom(name));
             const sticky = !!(neighbor && !keeper);
             const now = (typeof Game !== 'undefined' && Game.time) || 0;
+            const isStaffed = !!staffed[name];
+            // A dead keeper remote is never staffed, so it was never measured
+            // and never judged. A full empty negative window counts as measured.
+            const dead = deadWindow(stat, measured, isStaffed, keeper);
             const decision = applyNetDecision(holdOf(name), {
                 net: stat ? stat.net : 0,
-                measured: measured && !!staffed[name],
+                measured: (measured && isStaffed) || dead,
                 // Energy per CPU is judged only on a full, measured window.
                 epc: measured && stat.cpu > 0.01 ? stat.energyPerCpu : null,
                 blocked: cpuDropHeld(name),
                 sticky: sticky,
                 keeper: keeper,
                 bootstrap: bootstrap,
+                unstaffed: !isStaffed,
+                dead: dead,
+                heldPasses: idlePassesOf(name, now),
             }, now);
             if (decision.resetWindow && cpuMod && cpuMod.resetWindow) cpuMod.resetWindow(name);
             writeHold(name, decision.hold);
+            writeIdlePasses(name, decision.passes, now);
             rows.push({
                 room: name,
                 cpu: measured && stat.cpu > 0 ? stat.cpu : 0,
@@ -512,6 +580,9 @@ function stats() {
 
 module.exports = {
     INTERVAL: INTERVAL,
+    DEAD_DELIVERED: DEAD_DELIVERED,
+    IDLE_BLOCKED_PASSES: IDLE_BLOCKED_PASSES,
+    deadWindow: deadWindow,
     BUDGET_SHARE: BUDGET_SHARE,
     LOW_BUCKET: LOW_BUCKET,
     LOW_BUCKET_SHARE: LOW_BUCKET_SHARE,
