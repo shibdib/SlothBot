@@ -9,7 +9,10 @@
  * for harvester and hauler size.
  *
  * Exit-neighbor mines (not source keepers) are kept and still spend budget,
- * unless a full measured net is strictly negative.
+ * unless a full measured net is strictly negative or a full measured window
+ * is under the energy-per-CPU floor. The one exemption kept is the bootstrap
+ * guard: a colony with no storage of its own yet keeps its neighbors
+ * regardless of the floor, because new claims feed their spawn from remotes.
  * Memory._cpuDrop and room cpuOverage stay in place as the reactive backstop.
  *
  * A second veto uses the same 1500-tick sample. Net energy is energy
@@ -17,16 +20,18 @@
  * it is harvest minus ground decay minus those costs. A full sample under
  * 0 drops the remote.
  * It comes back only when a later full sample is at or above NET_RESTORE.
- * Exit-neighbor mines stay unless a full sample is strictly negative.
+ * Exit-neighbor mines stay unless a full sample is strictly negative (or
+ * under the energy-per-CPU floor below).
  * Source-keeper rooms are not protected,
  * but a parked keeper room still queues its SKAttacker until the probe.
  * Memory._netPark[room] = {probe, reset, floor} while the veto holds.
  *
- * An energy-per-CPU floor (remoteCpu.ENERGY_PER_CPU_FLOOR, 1.5) parks a
- * non-neighbor remote on a full measured window. It returns only at
- * ENERGY_PER_CPU_RESTORE (2.0). A floor hold is marked floor:1, so dropUnchosen
- * may drop that remote. Exit-neighbor non-keepers are exempt unless the #198
- * net rule already parks them.
+ * An energy-per-CPU floor (remoteCpu.ENERGY_PER_CPU_FLOOR, 1.5) parks any
+ * remote on a full measured window, exit neighbors included. It returns only
+ * at ENERGY_PER_CPU_RESTORE (2.0). A floor hold is marked floor:1, so
+ * dropUnchosen drops that remote through the normal recycle path and the
+ * remoteMining prune does not re-keep it. The only exemption is the bootstrap
+ * guard: an exit-neighbor non-keeper of a home with no own storage.
  */
 
 // One energy-per-CPU floor, owned by remoteCpu. remoteCpu has no requires,
@@ -85,14 +90,24 @@ function netVeto(wasOut, net, opts) {
 }
 
 /**
- * Energy-per-CPU floor for a non-neighbor remote. A full measured window under
+ * Bootstrap guard. An exit-neighbor non-keeper of a colony with no own storage
+ * (o.bootstrap) is not judged on the energy-per-CPU floor. Nothing else is.
+ */
+function floorExempt(opts) {
+    const o = opts || {};
+    return !!(o.sticky && !o.keeper && o.bootstrap);
+}
+
+/**
+ * Energy-per-CPU floor for any remote. A full measured window under
  * ENERGY_PER_CPU_FLOOR parks it. A parked remote needs ENERGY_PER_CPU_RESTORE
- * to come back. Exit-neighbor non-keepers are exempt here (the #198 net rule
- * still applies). An unmeasured sample is never judged on this floor.
+ * to come back. Only the bootstrap guard is exempt here (the #198 net rule
+ * still applies to neighbors). An unmeasured sample is never judged on this
+ * floor.
  */
 function floorBelow(wasOut, opts) {
     const o = opts || {};
-    if (o.sticky && !o.keeper) return false;
+    if (floorExempt(o)) return false;
     if (!o.measured || o.epc == null) return false;
     const line = wasOut ? ENERGY_PER_CPU_RESTORE : ENERGY_PER_CPU_FLOOR;
     return (+o.epc || 0) < line;
@@ -113,7 +128,21 @@ function netStaff(wasOut, net, opts) {
  */
 function applyNetDecision(held, row, now) {
     const o = row || {};
-    if (stickyExempt(o, o.net)) return {veto: false, hold: null, resetWindow: false};
+    if (stickyExempt(o, o.net)) {
+        // An exit neighbor is kept on the net rule alone, unless the floor
+        // applies: a full measured window under it, or a floor hold already
+        // in place. Those go through the general path below.
+        const judged = !floorExempt(o);
+        const floorLive = judged && !o.blocked && floorBelow(!!held, {
+            measured: !!o.measured,
+            epc: o.epc,
+            sticky: o.sticky,
+            keeper: o.keeper,
+            bootstrap: o.bootstrap,
+        });
+        const floorHeld = judged && !!(held && held.floor);
+        if (!floorLive && !floorHeld) return {veto: false, hold: null, resetWindow: false};
+    }
     const probe = held && held.probe;
     let reset = held && held.reset ? 1 : 0;
     if (o.blocked) {
@@ -121,7 +150,9 @@ function applyNetDecision(held, row, now) {
         // hold, and clear the window so the next clean sample starts after the
         // drop. A dropped-period sample never renews the veto.
         if (!held) return {veto: false, hold: null, resetWindow: true};
-        return {veto: true, hold: {probe: now + 1, reset: 0}, resetWindow: true};
+        const deferred = {probe: now + 1, reset: 0};
+        if (held.floor) deferred.floor = 1;
+        return {veto: true, hold: deferred, resetWindow: true};
     }
     const probing = !!(held && probe <= now);
     let resetWindow = false;
@@ -138,13 +169,19 @@ function applyNetDecision(held, row, now) {
         probing: probing && !measured,
         restore: o.restore,
     });
-    // Energy-per-CPU floor. Judged only on a full measured window, and never for
-    // an exit-neighbor non-keeper (floorBelow handles that exemption).
-    const low = floorBelow(!!held, {measured: measured, epc: o.epc, sticky: o.sticky, keeper: o.keeper});
+    // Energy-per-CPU floor. Judged only on a full measured window. The bootstrap
+    // guard is the only exemption (floorBelow handles it).
+    const low = floorBelow(!!held, {
+        measured: measured,
+        epc: o.epc,
+        sticky: o.sticky,
+        keeper: o.keeper,
+        bootstrap: o.bootstrap,
+    });
     if (!staff || low) {
         const renew = !held || (probing && measured);
         const next = renew ? {probe: now + MIN_SAMPLE, reset: 0} : {probe: probe, reset: reset};
-        if (low) next.floor = 1;
+        if (low || (!renew && held && held.floor)) next.floor = 1;
         return {veto: true, hold: next, resetWindow: false};
     }
     if (held && measured && !netVeto(true, net, {measured: true, restore: o.restore})) {
@@ -294,6 +331,10 @@ function collectRows(prev) {
         } catch (e) {
             homeRecovery = false;
         }
+        // Bootstrap guard: a home with no storage of its own yet feeds its
+        // spawn from remotes, so its exit neighbors keep the floor exemption.
+        const homeRoom = typeof Game !== 'undefined' && Game.rooms ? Game.rooms[homes[i]] : null;
+        const bootstrap = !(homeRoom && homeRoom.storage && homeRoom.storage.my);
         for (let j = 0; j < list.length; j++) {
             const name = list[j] && list[j].room;
             if (!name || seen[name]) continue;
@@ -315,6 +356,7 @@ function collectRows(prev) {
                 blocked: cpuDropHeld(name),
                 sticky: sticky,
                 keeper: keeper,
+                bootstrap: bootstrap,
             }, now);
             if (decision.resetWindow && cpuMod && cpuMod.resetWindow) cpuMod.resetWindow(name);
             writeHold(name, decision.hold);
@@ -437,10 +479,10 @@ function dropUnchosen(colonyName) {
         const park = typeof Memory !== 'undefined' && Memory._netPark ? Memory._netPark[name] : null;
         const floorLow = !!(park && park.floor);
         // A net-parked room keeps its paper so the probe can run. An unchosen
-        // room drops only when the set closed. A floor-parked non-neighbor
-        // always drops.
+        // room drops only when the set closed. A floor-parked remote always
+        // drops, exit neighbors included (the bootstrap guard never parks one).
         if (!floorLow && (park || !saved.closed)) continue;
-        if (mining.isExitNeighbor(colonyName, name) && !mining.isKeeperYieldRoom(name)) continue;
+        if (!floorLow && mining.isExitNeighbor(colonyName, name) && !mining.isKeeperYieldRoom(name)) continue;
         if (floorLow) {
             // Hold the drop until the probe window opens, so it is not re-added at once.
             const now = (typeof Game !== 'undefined' && Game.time) || 0;
