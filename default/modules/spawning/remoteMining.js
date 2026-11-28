@@ -1108,6 +1108,10 @@ function stripRemoteFromOtherColonies(remoteName, keepColony) {
     }
 }
 
+function bumpEstimate(remoteName) {
+    try { require('remoteEstimate').invalidate(remoteName); } catch (e) { /* estimator optional */ }
+}
+
 /** Assign remoteSourceData ownership and strip other colonies' targets for this room. */
 function claimRemoteForColony(colonyName, remoteName) {
     const intel = INTEL[remoteName];
@@ -1133,6 +1137,7 @@ function claimRemoteForColony(colonyName, remoteName) {
         if (claimed.remoteRoom.indexOf(colonyName) === -1) claimed.remoteRoom.push(colonyName);
         noteRemoteParent(remoteName, colonyName);
     }
+    bumpEstimate(remoteName);
 }
 
 /**
@@ -1182,14 +1187,21 @@ function pruneRemoteRoomCount(colonyName, colonyRoom) {
 
     // Rank by blended energy per CPU, then live work, then haul score.
     // Floor-parked rooms sort last so they are the ones dropped. Exit
-    // neighbors and keeper rooms compete in the same order.
+    // neighbors and keeper rooms compete in the same order. Park flags
+    // and estimates are computed once; the sort must not call forRemote
+    // or netHeld per comparison.
     ensureClaimIndex();
+    const park = Object.create(null);
+    const epc = Object.create(null);
+    for (let i = 0; i < rooms.length; i++) {
+        const name = rooms[i];
+        park[name] = remoteFloorParked(name) ? 1 : 0;
+        epc[name] = remoteBlendedEpc(colonyRoom, name);
+    }
     rooms.sort((a, b) => {
-        const parkA = remoteFloorParked(a) ? 1 : 0;
-        const parkB = remoteFloorParked(b) ? 1 : 0;
-        if (parkA !== parkB) return parkA - parkB;
-        const epcA = remoteBlendedEpc(colonyRoom, a);
-        const epcB = remoteBlendedEpc(colonyRoom, b);
+        if (park[a] !== park[b]) return park[a] - park[b];
+        const epcA = epc[a];
+        const epcB = epc[b];
         if (epcA != null && epcB != null && epcA !== epcB) return epcB - epcA;
         if (epcA != null && epcB == null) return -1;
         if (epcA == null && epcB != null) return 1;
@@ -1621,6 +1633,7 @@ function dropRemoteFromColony(colonyName, remoteName) {
     if (!removed.length && next.length === targets.length) return;
     ROOM_REMOTE_TARGETS[colonyName] = next;
     unindexColonyRemote(colonyName, remoteName, removed);
+    bumpEstimate(remoteName);
 }
 
 function skSourceCount(remoteName) {
@@ -3394,8 +3407,10 @@ function noteRemoteIdle(name, signals, now) {
     } else {
         row.lostSince = 0;
     }
+    const wasHostile = row.hostileSince > 0;
     stampIdle(row, !!sig.hostile, 'hostileSince', t);
     stampIdle(row, !!sig.denied, 'deniedSince', t);
+    if (sig.hostile && !wasHostile) bumpEstimate(name);
     const age = (since) => (since > 0 ? t - since : 0);
     return {
         incomeKnown: !!sig.incomeKnown,
