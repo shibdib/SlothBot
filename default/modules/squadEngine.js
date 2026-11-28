@@ -1001,6 +1001,23 @@ function assembleSquad(members, goal, costAt, saved, opts) {
 // detour: the route already left the pocket, and greedy walks back in.
 // With no closer step, the route's first step is the move.
 function squareTravelDir(ax, ay, goal, costAt, prevDir) {
+    // Dojo SB-24 seed 4: leaving the lab apron at 38,19 the closer step is
+    // north-east, into the swamp cul-de-sac under the cliff at 39-41,16. Greedy
+    // walked in, the route walked it out, and the pair repeated for 500 ticks
+    // (the undo check never fires across the swamp's fatigue waits). When the
+    // route to the goal is complete its first step is the move; greedy is only
+    // for goals the search cannot finish.
+    if (goal && costAt) {
+        const whole = searchPath(
+            {x: ax, y: ay}, goal, costAt, SQUARE_MASK, goal.range || 0, 2000
+        );
+        if (whole.path && whole.path.length > 1 && !whole.incomplete) {
+            const tile = whole.path[1];
+            const beside = tile && Math.max(Math.abs(tile.x - ax), Math.abs(tile.y - ay)) === 1;
+            const first = beside ? dirFromDelta(tile.x - ax, tile.y - ay) : 0;
+            if (first && squareCanAdvance({x: ax, y: ay}, first, costAt)) return first;
+        }
+    }
     const direct = squareStepToward(ax, ay, goal, costAt);
     const undo = !!(prevDir && direct && direct === oppositeDir(prevDir));
     // Open ground does not search. The search is the detour, and the check

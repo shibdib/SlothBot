@@ -208,6 +208,34 @@ function testTravelThroughOwnHaulers() {
     delete global.Game;
 }
 
+function testNoCulDeSacHeading() {
+    // Seed 4: from the lab apron at 38,19 the closer step is NE into the swamp
+    // pocket under 39-41,16. The route to the exit must never enter it.
+    const rows = require('./fixtures/w0n1-home-map.json');
+    const wallCh = 'XeSTMWLkFPNO#';
+    global.FIND_CREEPS = global.FIND_CREEPS || 101;
+    global.FIND_CONSTRUCTION_SITES = global.FIND_CONSTRUCTION_SITES || 111;
+    global.Game = {time: 1,
+        map: {getRoomTerrain: () => ({get: (x, y) => (wallCh.indexOf((rows[y] || '')[x] || 'X') >= 0 ? 1 : 0)})},
+        rooms: {W0N1: {find: () => []}}};
+    const goal = {x: 26, y: 0, range: 0};
+    const soft = engine.costFor('W0N1', {}, {ownPass: true});
+    const starts = [[38, 19], [37, 20], [35, 28]];
+    for (let s = 0; s < starts.length; s++) {
+        let ax = starts[s][0], ay = starts[s][1], prev = 0, pocket = 0, steps = 0;
+        for (; steps < 80; steps++) {
+            const d = engine.squareTravelDir(ax, ay, goal, soft, prev);
+            if (!d) break;
+            ax += [0, 0, 1, 1, 1, 0, -1, -1, -1][d]; ay += [0, -1, -1, 0, 1, 1, 1, 0, -1][d];
+            prev = d;
+            if (ax >= 39 && ay <= 17) pocket++;
+        }
+        assert(ay <= 1 && pocket === 0 && steps < 60, 'start ' + starts[s] + ' reaches the exit without the pocket: ended ' + ax + ',' + ay + ' pocket=' + pocket + ' steps=' + steps);
+    }
+    delete global.Game;
+}
+
+testNoCulDeSacHeading();
 testTravelThroughOwnHaulers();
 testRollIntoCombatRoom();
 testInlandLatchNoFatigueHold();
