@@ -668,15 +668,44 @@ function boostMoveTarget(view) {
     return next;
 }
 
-function pinCovered(mem, resource) {
+function familyTiers(partOrResource) {
+    const use = typeof BOOST_USE !== 'undefined' ? BOOST_USE : null;
+    if (!use || !partOrResource) return null;
+    if (use[partOrResource]) return use[partOrResource];
+    for (const key in use) {
+        const tiers = use[key];
+        if (tiers && tiers.indexOf(partOrResource) >= 0) return tiers;
+    }
+    return null;
+}
+
+function pinCovered(mem, resource, part, boosted) {
     if (!resource) return true;
+    if (part && boosted && boosted[part]) return true;
     const has = mem && mem.hasBoosted;
-    return !!(has && has.indexOf(resource) >= 0);
+    if (has && has.indexOf(resource) >= 0) return true;
+    const tiers = familyTiers(part) || familyTiers(resource);
+    if (has && tiers) {
+        for (let i = 0; i < tiers.length; i++) if (has.indexOf(tiers[i]) >= 0) return true;
+    }
+    return false;
 }
 
 function partCount(counts, part) {
     if (!counts || !part) return -1;
     return counts[part] || 0;
+}
+
+const BOOSTABLE_PARTS = ['heal', 'tough', 'move', 'work', 'ranged_attack', 'attack', 'carry'];
+
+// Live body: every boostable part type this creep carries already has a boost.
+function allBoostableBoosted(counts, boosted) {
+    if (!counts || !boosted) return false;
+    for (let i = 0; i < BOOSTABLE_PARTS.length; i++) {
+        const part = BOOSTABLE_PARTS[i];
+        if ((counts[part] || 0) > 0 && !boosted[part]) return false;
+    }
+    return true;
 }
 
 // MOVE/RA/ATTACK are opportunistic on a siege. Heal, tough, and work are not.
@@ -685,10 +714,12 @@ function optionalBoostPart(part) {
 }
 
 // Pins for parts this body does not carry are not its plan. A resource
-// already in hasBoosted is done. optionalBoostReleased closes pinned MOVE.
-// requiredOnly skips opportunistic MOVE/RA so a forming squad is not
-// recycled for a missing optional boost (dojo SB-24 seeds 7-9).
-function boostGaps(mem, counts, requiredOnly) {
+// already in hasBoosted is done. A lower-tier compound of the same family,
+// or the part already boosted on the live body, also closes the pin.
+// optionalBoostReleased closes pinned MOVE. requiredOnly skips opportunistic
+// MOVE/RA so a forming squad is not recycled for a missing optional boost
+// (dojo SB-24 seeds 7-9).
+function boostGaps(mem, counts, requiredOnly, boosted) {
     const missing = [];
     if (!mem) return missing;
     const nb = mem.neededBoosts;
@@ -701,17 +732,19 @@ function boostGaps(mem, counts, requiredOnly) {
     };
     const chainOpen = (part, tiers, label) => {
         if (skip(part) || partCount(counts, part) <= 0) return;
+        if (boosted && boosted[part]) return;
         const has = mem.hasBoosted || [];
         for (let i = 0; i < tiers.length; i++) if (has.indexOf(tiers[i]) >= 0) return;
         if (missing.indexOf(label) < 0) missing.push(label);
     };
     if (nb) {
         if (nb.boost && nb.boostPart !== 'ranged_attack' && nb.boostPart !== 'move' && nb.boostPart !== 'attack'
-            && !skip(nb.boostPart) && !pinCovered(mem, nb.boost)) {
+            && !skip(nb.boostPart) && !pinCovered(mem, nb.boost, nb.boostPart, boosted)) {
             missing.push(nb.boost);
         }
-        if (nb.toughBoost && !skip('tough') && !pinCovered(mem, nb.toughBoost)) missing.push(nb.toughBoost);
-        if (nb.moveBoost && !requiredOnly && !mem.optionalBoostReleased && !skip('move') && !pinCovered(mem, nb.moveBoost)) {
+        if (nb.toughBoost && !skip('tough') && !pinCovered(mem, nb.toughBoost, 'tough', boosted)) missing.push(nb.toughBoost);
+        if (nb.moveBoost && !requiredOnly && !mem.optionalBoostReleased && !skip('move')
+            && !pinCovered(mem, nb.moveBoost, 'move', boosted)) {
             missing.push(nb.moveBoost);
         }
     }
@@ -723,7 +756,7 @@ function boostGaps(mem, counts, requiredOnly) {
             const part = row && row.type;
             if (optionalBoostPart(part)) continue;
             if (skip(part)) continue;
-            if (!pinCovered(mem, compound) && missing.indexOf(compound) < 0) missing.push(compound);
+            if (!pinCovered(mem, compound, part, boosted) && missing.indexOf(compound) < 0) missing.push(compound);
         }
     }
     chainOpen('heal', ['XLHO2', 'LHO2', 'LO'], 'XLHO2');
@@ -734,47 +767,49 @@ function boostGaps(mem, counts, requiredOnly) {
 
 // One answer for this creep and for a mate read on another tick.
 // Satisfied pins are dropped so a leftover neededBoosts record cannot
-// keep a finished body looking incomplete.
-function reconcileBoosts(mem, counts) {
+// keep a finished body looking incomplete. boosted is an optional map of
+// part types that already have a boost on the live body.
+function reconcileBoosts(mem, counts, boosted) {
     if (!mem || !mem.neededBoosts) return;
     const nb = mem.neededBoosts;
-    const has = mem.hasBoosted || [];
     const gone = (part) => partCount(counts, part) === 0;
-    if (nb.boost && (has.indexOf(nb.boost) >= 0 || gone(nb.boostPart))) {
+    const covered = (resource, part) => pinCovered(mem, resource, part, boosted) || gone(part);
+    if (nb.boost && covered(nb.boost, nb.boostPart)) {
         delete nb.boost;
         delete nb.boostPart;
         delete nb.boostTier;
         delete nb.amount;
     }
-    if (nb.toughBoost && (has.indexOf(nb.toughBoost) >= 0 || gone('tough'))) {
+    if (nb.toughBoost && covered(nb.toughBoost, 'tough')) {
         delete nb.toughBoost;
         delete nb.toughCount;
     }
-    if (nb.moveBoost && (has.indexOf(nb.moveBoost) >= 0 || mem.optionalBoostReleased || gone('move'))) {
+    if (nb.moveBoost && (covered(nb.moveBoost, 'move') || mem.optionalBoostReleased)) {
         delete nb.moveBoost;
         delete nb.moveFactor;
     }
     if (!nb.boost && !nb.toughBoost && !nb.moveBoost) mem.neededBoosts = undefined;
+    else if (allBoostableBoosted(counts, boosted)) mem.neededBoosts = undefined;
 }
 
 // Optional give-up or a recycle: close pinned MOVE so a leftover
 // neededBoosts record cannot keep the squad waiting or recycle it.
-function giveUpOptional(mem, counts) {
+function giveUpOptional(mem, counts, boosted) {
     if (!mem) return;
     mem.optionalBoostReleased = 1;
-    reconcileBoosts(mem, counts);
+    reconcileBoosts(mem, counts, boosted);
 }
 
-function boostComplete(mem, counts) {
+function boostComplete(mem, counts, boosted) {
     if (!mem) return false;
-    reconcileBoosts(mem, counts);
-    return boostGaps(mem, counts).length === 0;
+    reconcileBoosts(mem, counts, boosted);
+    return boostGaps(mem, counts, false, boosted).length === 0;
 }
 
-function requiredComplete(mem, counts) {
+function requiredComplete(mem, counts, boosted) {
     if (!mem) return false;
-    reconcileBoosts(mem, counts);
-    return boostGaps(mem, counts, true).length === 0;
+    reconcileBoosts(mem, counts, boosted);
+    return boostGaps(mem, counts, true, boosted).length === 0;
 }
 
 // complete + the wave is fully spawned + paired → commit now.
@@ -868,6 +903,7 @@ module.exports = {
     requiredComplete,
     giveUpOptional,
     reconcileBoosts,
+    allBoostableBoosted,
     formCommit,
     claimRejectsResource,
     boostMoveTarget,

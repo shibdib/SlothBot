@@ -23,5 +23,7 @@ assert.strictEqual(labTechNeedsStand({x: 35, y: 30}, lab, [{x: 31, y: 30, loaded
 assert.strictEqual(labTechNeedsStand({x: 35, y: 30}, lab, [{x: 41, y: 31, loaded: true}]), false, 'labTech far from the lab');
 assert.strictEqual(labTechNeedsStand({x: 35, y: 30}, lab, []), false, 'no labTech');
 const src = require('fs').readFileSync(path.join(dir, 'prototypes', 'prototype.creep.js'), 'utf8');
-assert.ok(/labTechWantsIn\(creep, lab\)/.test(src) && /stepOffBoostLab\(creep, lab, true\)/.test(src), 'applyBoost wires the yield');
+assert.ok(/labTechWantsIn\(creep, lab\)/.test(src) && /parkForLab\(creep, lab\)/.test(src), 'applyBoost wires the yield');
+assert.ok(/function parkForLab\(/.test(src) && /function moveToLabPad\(/.test(src),
+    'waiting bodies park off the stand until the lab is ready');
 console.log('lab-yield-harness: PASS');

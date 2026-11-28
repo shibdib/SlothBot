@@ -884,6 +884,12 @@ function labStand(lab, from, blocked, range) {
     return best;
 }
 
+// Stand is range 1. Wait at range 2 (off the stand and its approach) until
+// the lab is ready, then step on. Pure so a harness can check the park.
+function boostParkRange(ready) {
+    return ready ? 1 : 2;
+}
+
 // Chebyshev-2 pad around a lab, nearest to the creep so one step clears the pad.
 function labPad(lab, from, blocked) {
     if (!lab || !from) return null;
@@ -1001,6 +1007,9 @@ function dojoFault(view) {
     if (v.kind === 'blocked-pad') return 'blocked-pad';
     if (v.kind === 'move-stuck') {
         if (v.rc !== 0 || v.fatigue || v.swap || !v.issued || v.moved) return '';
+        // Parked for a lab fill is a chosen hold. The body is off the stand
+        // until the dose is in; sitting still there is not a stall.
+        if (v.labWait || v.hold) return '';
         if (v.blocked && !v.creepBlock) return 'move-stuck';
         if ((v.streak || 0) >= 3) return 'move-stuck';
         return '';
@@ -1295,6 +1304,7 @@ module.exports = {
     labStand: labStand,
     labTechNeedsStand: labTechNeedsStand,
     labPad: labPad,
+    boostParkRange: boostParkRange,
     winningMove: winningMove,
     retreatLatch: retreatLatch,
     survivorRecycle: survivorRecycle,

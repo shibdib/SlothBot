@@ -97,6 +97,8 @@ function trackDbg(creep) {
                 via: rec.via || '',
             };
             rec.stuckStreak = 0;
+        } else if (rec.labWait) {
+            rec.stuckStreak = 0;
         } else if (rec.hadMove && rec.lastRc === 0 && !(rec.lastFat > 0) && rec.pos && !shape.posChanged(rec.pos, now)) {
             if (rec.tileBlocked && !rec.swap) {
                 rec.stuckStreak = (rec.stuckStreak || 0) + 1;
@@ -119,6 +121,7 @@ function trackDbg(creep) {
         rec.intents = 0;
         rec.sites = [];
         rec.hadMove = false;
+        rec.labWait = false;
     }
     return rec;
 }
@@ -521,6 +524,8 @@ class RoleLongbowSquad {
             rec.path = entry.path;
             rec.via = via;
             rec.issuedCaller = entry.issuer || entry.path || via || '';
+            const issuer = rec.issuedCaller;
+            rec.labWait = !!(creep._labWait) || issuer === 'lab-wait' || issuer === 'hold';
         }
         const label = (entry.path || via) + ':' + via + (nested ? ' (inside)' : '');
         rec.sites.push(label);
@@ -586,6 +591,7 @@ class RoleLongbowSquad {
             this.raiseDojo(creep, 'move-stuck', {
                 kind: 'move-stuck', rc: 0, fatigue: 0, swap: false, issued: true, moved: false,
                 streak: rec.stuck.streak || 0, blocked: !!rec.stuck.blocked, creepBlock: false,
+                labWait: !!rec.labWait, hold: rec.stuck.path === 'lab-wait' || rec.stuck.via === 'lab-wait',
             }, (rec.stuck.path || '') + ' ' + (rec.stuck.via || '') + ' ' + (rec.stuck.tile || ''));
         }
         rec.stuck = null;
@@ -2515,11 +2521,22 @@ class RoleLongbowSquad {
         return counts;
     }
 
+    boostedParts(c) {
+        const boosted = {};
+        const body = c && c.body;
+        if (!body) return boosted;
+        for (let i = 0; i < body.length; i++) {
+            const p = body[i];
+            if (p && p.type && p.boost) boosted[p.type] = 1;
+        }
+        return boosted;
+    }
+
     // Memory only. A mate read on this tick may not carry the prototype
     // methods, and a leftover neededBoosts pin is not "still missing".
     memberHasRequiredSiegeBoosts(c) {
         if (!c || !c.memory) return false;
-        return require('module.boostClaim').requiredComplete(c.memory, this.partCounts(c));
+        return require('module.boostClaim').requiredComplete(c.memory, this.partCounts(c), this.boostedParts(c));
     }
 
     memberHasPinnedMoveBoost(c) {
@@ -2527,7 +2544,7 @@ class RoleLongbowSquad {
         if (c.memory.optionalBoostReleased) return true;
         const nb = c.memory.neededBoosts;
         if (!nb || !nb.moveBoost) return true;
-        const gaps = require('module.boostClaim').boostGaps(c.memory, this.partCounts(c));
+        const gaps = require('module.boostClaim').boostGaps(c.memory, this.partCounts(c), false, this.boostedParts(c));
         return gaps.indexOf(nb.moveBoost) < 0;
     }
 
@@ -2568,9 +2585,11 @@ class RoleLongbowSquad {
         for (let i = 0; i < wave.length; i++) {
             const member = wave[i];
             if (!member || !member.memory) continue;
-            const missing = require('module.boostClaim').boostGaps(member.memory, this.partCounts(member));
+            const missing = require('module.boostClaim').boostGaps(
+                member.memory, this.partCounts(member), false, this.boostedParts(member));
             if (missing.length) gaps.push({name: member.name, compounds: missing});
-            else require('module.boostClaim').boostComplete(member.memory, this.partCounts(member));
+            else require('module.boostClaim').boostComplete(
+                member.memory, this.partCounts(member), this.boostedParts(member));
         }
         return {complete: gaps.length === 0 && wave.length > 0, gaps: gaps};
     }

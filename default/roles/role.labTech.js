@@ -1638,6 +1638,26 @@ class RoleLabTech {
         this.creep.shibMove(target, offRoad ? {offRoad: true} : undefined);
     }
 
+    // After a boost fill, step off the stand so the waiting body can boost.
+    // Idling adjacent is what parked four squad bodies around the labs.
+    leaveBoostStand(lab) {
+        if (!lab || !this.creep || !this.creep.pos || !lab.pos) return false;
+        if (lab.structureType !== STRUCTURE_LAB) return false;
+        if (this.creep.pos.getRangeTo(lab) > 1) return false;
+        const mem = (lab.room && lab.room.memory && lab.room.memory._structureMemory
+            && lab.room.memory._structureMemory[lab.id]) || lab.memory;
+        if (!(mem && mem.neededBoost)) return false;
+        const shape = require('siegeSquad');
+        const pad = shape.labPad(
+            {x: lab.pos.x, y: lab.pos.y},
+            {x: this.creep.pos.x, y: this.creep.pos.y}
+        );
+        if (!pad) return false;
+        const roomName = lab.pos.roomName || (this.creep.pos && this.creep.pos.roomName);
+        this.creep.shibMove(new RoomPosition(pad.x, pad.y, roomName), {range: 0});
+        return true;
+    }
+
     pickStoreTarget(storage, terminal) {
         const sFree = storage ? storage.store.getFreeCapacity() : 0;
         const tFree = terminal ? terminal.store.getFreeCapacity() : 0;
@@ -2819,6 +2839,8 @@ class RoleLabTech {
             if (next) {
                 const target = Game.getObjectById(next.deliveryTarget);
                 if (target) this.moveToTaskTarget(target, next.resource);
+            } else {
+                this.leaveBoostStand(deliveryTarget);
             }
             return true;
         }

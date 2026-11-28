@@ -549,6 +549,7 @@ testFormingGuardKeepsRecycling();
 testPrefilledWaveAssignment();
 testBoostedWaveCommits();
 testOptionalPinsAndRequiredComplete();
+testNeededBoostsClearWhenBodyDone();
 testFormUpCommits();
 testExitCross();
 testQuadLabBudget();
@@ -1015,6 +1016,56 @@ function testOptionalPinsAndRequiredComplete() {
     const proto = fs.readFileSync(path.join(ROOT, 'default/prototypes/prototype.creep.js'), 'utf8');
     assert(/giveUpOptional\(this\.memory/.test(proto) && /neededBoosts = undefined/.test(proto),
         'recycle and give-up clear leftover neededBoosts');
+}
+
+// A fully boosted body drops neededBoosts even when the pin name does not
+// match hasBoosted (T2 landed, T3 was pinned). Waiting on optional MOVE
+// still keeps that pin until give-up.
+function testNeededBoostsClearWhenBodyDone() {
+    const counts = {heal: 10, tough: 6, move: 10, ranged_attack: 10};
+    const t2Move = {
+        neededBoosts: {boost: 'XLHO2', boostPart: 'heal', toughBoost: 'XGHO2', moveBoost: 'XZHO2'},
+        hasBoosted: ['XLHO2', 'XGHO2', 'ZHO2'],
+    };
+    const prevMove = BOOST_USE.move;
+    BOOST_USE.move = ['XZHO2', 'ZHO2', 'ZO'];
+    claims.reconcileBoosts(t2Move, counts);
+    BOOST_USE.move = prevMove;
+    assert(!t2Move.neededBoosts, 'a lower-tier MOVE on the body clears the T3 pin');
+
+    const bodyDone = {
+        neededBoosts: {boost: 'XLHO2', boostPart: 'heal', toughBoost: 'XGHO2', moveBoost: 'XZHO2'},
+        hasBoosted: ['LHO2', 'GHO2'],
+    };
+    claims.reconcileBoosts(bodyDone, counts, {heal: 1, tough: 1, move: 1, ranged_attack: 1});
+    assert(!bodyDone.neededBoosts, 'every boostable part boosted clears neededBoosts');
+
+    const stillWaiting = {
+        neededBoosts: {boost: 'XLHO2', boostPart: 'heal', toughBoost: 'XGHO2', moveBoost: 'XZHO2'},
+        hasBoosted: ['XLHO2', 'XGHO2'],
+    };
+    claims.reconcileBoosts(stillWaiting, counts, {heal: 1, tough: 1});
+    assert(stillWaiting.neededBoosts && stillWaiting.neededBoosts.moveBoost === 'XZHO2',
+        'unboosted optional MOVE keeps the pin until give-up');
+
+    const given = {
+        neededBoosts: {boost: 'XLHO2', boostPart: 'heal', toughBoost: 'XGHO2', moveBoost: 'XZHO2'},
+        hasBoosted: ['XLHO2', 'XGHO2'],
+        optionalBoostReleased: 1,
+    };
+    claims.reconcileBoosts(given, counts, {heal: 1, tough: 1});
+    assert(!given.neededBoosts, 'give-up plus required parts on the body drops neededBoosts');
+
+    assert(claims.allBoostableBoosted(counts, {heal: 1, tough: 1, move: 1, ranged_attack: 1}) === true,
+        'allBoostableBoosted is true when every carried part is boosted');
+    assert(claims.allBoostableBoosted(counts, {heal: 1, tough: 1}) === false,
+        'allBoostableBoosted is false while MOVE/RA are still open');
+
+    const proto = fs.readFileSync(path.join(ROOT, 'default/prototypes/prototype.creep.js'), 'utf8');
+    assert(/function clearBoostPinsIfDone\(/.test(proto) && /function parkForLab\(/.test(proto),
+        'tryToBoost clears pins when the body is done and parks off the stand while waiting');
+    assert(/clearBoostPinsIfDone\(this\)/.test(proto) && /parkForLab\(creep, lab\)/.test(proto),
+        'tryToBoost and applyBoost wire pin-clear and the lab park');
 }
 
 function asMembers(pos, kinds) {
