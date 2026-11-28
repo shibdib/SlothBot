@@ -1120,6 +1120,12 @@ function claimRemoteForColony(colonyName, remoteName) {
     }
 }
 
+/** Parked by the energy-per-CPU floor (Memory._netPark floor). Not re-kept by the prune. */
+function remoteFloorParked(roomName) {
+    const park = typeof Memory !== 'undefined' && Memory._netPark ? Memory._netPark[roomName] : null;
+    return !!(park && park.floor);
+}
+
 function pruneRemoteRoomCount(colonyName, colonyRoom) {
     const targets = ROOM_REMOTE_TARGETS[colonyName];
     if (!targets || !targets.length) return;
@@ -1153,10 +1159,10 @@ function pruneRemoteRoomCount(colonyName, colonyRoom) {
 
     const keep = new Set();
     for (let i = 0; i < rooms.length; i++) {
-        if (isExitNeighbor(colonyName, rooms[i])) keep.add(rooms[i]);
+        if (isExitNeighbor(colonyName, rooms[i]) && !remoteFloorParked(rooms[i])) keep.add(rooms[i]);
     }
     for (let i = 0; i < rooms.length && keep.size < maxRooms; i++) {
-        keep.add(rooms[i]);
+        if (!remoteFloorParked(rooms[i])) keep.add(rooms[i]);
     }
     for (const remoteName in byRoom) {
         if (isSectorCenterRoomName(remoteName)) keep.add(remoteName);
@@ -2673,11 +2679,12 @@ function canIngestRemoteSource(colonyRoom, sourceEntry) {
         if (targets[i] && targets[i].source === sourceEntry.source) return true;
     }
     if (colonyHomeHaulBacklogged(colonyRoom)) return false;
-    if (!(isExitNeighbor(colonyName, remoteName) && !isKeeperYieldRoom(remoteName))) {
-        try {
-            if (!require('remoteBudget').admit(remoteName)) return false;
-        } catch (e) { /* budget is optional until the module loads */
-        }
+    // A next-door remote skips the budget set, but a net or floor park still holds it.
+    const exitNeighbor = isExitNeighbor(colonyName, remoteName) && !isKeeperYieldRoom(remoteName);
+    try {
+        const budget = require('remoteBudget');
+        if (exitNeighbor ? budget.netHeld(remoteName) : !budget.admit(remoteName)) return false;
+    } catch (e) { /* budget is optional until the module loads */
     }
     if (isExitNeighbor(colonyName, remoteName) || isKeeperYieldRoom(remoteName)) return true;
     for (let i = 0; i < targets.length; i++) {
