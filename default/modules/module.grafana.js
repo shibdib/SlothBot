@@ -21,6 +21,7 @@ const energyTracker = require('module.energyTracker');
 const {getEmpireReadiness} = require('hcReadiness');
 const state = require('hcState');
 const cpuPhases = require('cpuPhases');
+const memoryPersist = require('module.memoryPersist');
 
 const ROLE_CODE = {core: 0, frontier: 1, launch: 2, outpost: 3};
 const OP_CODE = {
@@ -154,7 +155,7 @@ function lastSpawnMap() {
 
 function shouldRun() {
     if (!enabled()) return false;
-    if (Game.time % interval() !== 0) return false;
+    if (Game.time % interval() !== memoryPersist.statsPhase(interval())) return false;
     if (global.ticksSinceLastGlobalReset && global.ticksSinceLastGlobalReset() < 10) return false;
     return true;
 }

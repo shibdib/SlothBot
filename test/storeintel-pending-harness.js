@@ -32,7 +32,10 @@ function load(roomCount) {
     const sandbox = {
         console: console,
         module: {exports: {}},
-        require: () => { throw new Error('require not stubbed'); },
+        require: (name) => {
+            if (name === 'module.memoryPersist') return require(path.join(__dirname, '..', 'default', 'modules', 'module.memoryPersist.js'));
+            throw new Error('require not stubbed');
+        },
         _: {size: (o) => (o ? Object.keys(o).length : 0)},
         log: {d() {}, a() {}, e() {}},
         INTEL_VERSION: 7,

@@ -20,10 +20,23 @@ const LOW_BUCKET = 2000;
 let lastSaveTick = -1;
 let epochTick = -1;
 
+const STATS_PHASE_DEFAULT = 13;
+
+/**
+ * Stats write offset inside the interval. 13 is not a multiple of 5, so the
+ * stats tick never lands on the % 5 / % 10 / % 20 / % 50 / % 100 === 0
+ * gameplay cadences. GRAFANA_PHASE overrides it.
+ */
+function statsPhase(interval) {
+    const n = interval > 0 ? interval : 20;
+    const raw = typeof GRAFANA_PHASE === 'number' ? GRAFANA_PHASE : STATS_PHASE_DEFAULT;
+    return ((raw | 0) % n + n) % n;
+}
+
 function statsWriteDue(time, sinceReset, enabled, interval) {
     if (!enabled) return false;
     const n = interval > 0 ? interval : 20;
-    if ((time | 0) % n !== 0) return false;
+    if ((time | 0) % n !== statsPhase(n)) return false;
     if (sinceReset != null && sinceReset < 10) return false;
     return true;
 }
@@ -125,6 +138,7 @@ module.exports = {
     TIMEOUT_HEADROOM,
     LOW_BUCKET,
     statsWriteDue,
+    statsPhase,
     shouldSerialize,
     sinceSave,
     finishTick,

@@ -41,10 +41,11 @@ function testGate() {
     assert.strictEqual(persist.shouldSerialize(hot({bucket: persist.LOW_BUCKET})), false,
         'bucket at the floor does not force a hot save');
 
-    assert.strictEqual(persist.statsWriteDue(40, 50, true, 20), true);
-    assert.strictEqual(persist.statsWriteDue(41, 50, true, 20), false);
-    assert.strictEqual(persist.statsWriteDue(40, 5, true, 20), false, 'stats stay quiet for 10 ticks after reset');
-    assert.strictEqual(persist.statsWriteDue(40, 50, false, 20), false);
+    const phase = persist.statsPhase(20);
+    assert.strictEqual(persist.statsWriteDue(phase, 50, true, 20), true);
+    assert.strictEqual(persist.statsWriteDue(phase + 1, 50, true, 20), false);
+    assert.strictEqual(persist.statsWriteDue(phase, 5, true, 20), false, 'stats stay quiet for 10 ticks after reset');
+    assert.strictEqual(persist.statsWriteDue(phase, 50, false, 20), false);
 }
 
 function testFinish() {
