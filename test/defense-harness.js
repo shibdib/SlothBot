@@ -574,12 +574,12 @@ function barrierRoom(overrides) {
 const peaceCap = flow.barrierHitsTarget(barrierRoom({
     time: 9100, safeMode: 0
 }), false);
-assert(peaceCap === 2000000, 'peace rampart cap stays on the energy-state table');
+assert(peaceCap === 10000000, 'peace rampart cap is the 10M RCL8 baseline');
 
 const safeCap = flow.barrierHitsTarget(barrierRoom({
     time: 9101, safeMode: 5000
 }), false);
-assert(safeCap === 3000000, 'safe mode adds the hits half the surplus can buy');
+assert(safeCap === 11000000, 'safe mode adds the hits half the surplus can buy on the 10M base');
 
 const hungry = flow.barrierHitsTarget(barrierRoom({
     time: 9102, safeMode: 5000, energyState: 1, stock: 100000
@@ -589,7 +589,7 @@ assert(hungry === flow.RCL8_BARRIER_FLOOR, 'safe mode does not raise ramparts wh
 const noSurplus = flow.barrierHitsTarget(barrierRoom({
     time: 9103, safeMode: 5000, raw: 180000
 }), false);
-assert(noSurplus === 2000000, 'safe mode does not spend the operating reserve');
+assert(noSurplus === 10000000, 'safe mode does not spend the operating reserve');
 
 const rich = flow.barrierHitsTarget(barrierRoom({
     time: 9104, safeMode: 20000, energyState: 3, stock: 2000000,
