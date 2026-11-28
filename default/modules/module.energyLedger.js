@@ -4,9 +4,11 @@
  * Per tracked room (owned rooms plus visible assigned remotes):
  *   stock(now) - stock(prev tick) = income - spend, residual ~ 0
  *
- * Sampling: only on Game.time % 20 === 19 (snapshot stock) and
- * Game.time % 20 === 0 (snapshot again, read the event log of the tick
- * between, accumulate). Skipped entirely when the bucket is under 3000.
+ * Sampling: only on Game.time % 20 === 6 (snapshot stock) and
+ * Game.time % 20 === 7 (snapshot again, read the event log of the tick
+ * between, accumulate). Both ticks sit off the stats tick (13) and off the
+ * % 5 / % 10 / % 20 === 0 gameplay cadences. Skipped entirely when the bucket
+ * is under 3000.
  *
  * Stock = energy in storage, terminal, containers, links, spawns, extensions,
  * towers, labs, nuker, power spawn, factory, plus creep stores in the room,
@@ -40,6 +42,10 @@
 
 const ENERGY = 'energy';
 const PERIOD = 20;
+// Close tick of the sample pair. The snapshot runs on LEDGER_PHASE - 1.
+// 7 is not a multiple of 5 and is not the stats phase (13).
+const LEDGER_PHASE = 7;
+const SNAP_PHASE = LEDGER_PHASE - 1;
 const WINDOW = 50;
 const MIN_BUCKET = 3000;
 const SIZE_LIMIT = 1200;
@@ -707,9 +713,9 @@ function run() {
         const cpu = Game.cpu;
         if (cpu && cpu.bucket != null && cpu.bucket < MIN_BUCKET) return false;
         const phase = Game.time % PERIOD;
-        if (phase !== PERIOD - 1 && phase !== 0) return false;
+        if (phase !== SNAP_PHASE && phase !== LEDGER_PHASE) return false;
         const t0 = cpu && cpu.getUsed ? cpu.getUsed() : 0;
-        const did = phase === PERIOD - 1 ? takeSnapshots() : closeSample();
+        const did = phase === SNAP_PHASE ? takeSnapshots() : closeSample();
         if (cpu && cpu.getUsed) heap.lastCpu = cpu.getUsed() - t0;
         return did;
     } catch (e) {

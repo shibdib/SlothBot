@@ -16,9 +16,11 @@ const pcStub = {
     exportPathCache: (c) => ({e: c}),
     PATH_CACHE_MAX: 1e9,
 };
+const memoryPersist = require(path.join(__dirname, '../default/modules/module.memoryPersist.js'));
 const origResolve = Module._resolveFilename;
 Module._resolveFilename = function (req, ...rest) {
     if (req === 'pathPathCache') return 'pathPathCache';
+    if (req === 'module.memoryPersist') return path.join(__dirname, '../default/modules/module.memoryPersist.js');
     return origResolve.call(this, req, ...rest);
 };
 require.cache.pathPathCache = {id: 'pathPathCache', filename: 'pathPathCache', loaded: true, exports: pcStub};
@@ -85,7 +87,7 @@ function freshModule() {
 const grafanaWrites = {30: 0, 31: 0, 32: 0};
 let grafanaMisses = 0;
 function grafanaTick(sm) {
-    if (Game.time % 20 !== 0) return;
+    if (Game.time % 20 !== memoryPersist.statsPhase(20)) return;
     for (const id of [30, 31, 32]) {
         if (RawMemory.segments[id] === undefined) {
             grafanaMisses++;
@@ -156,7 +158,7 @@ for (let t = 1002; t < 4000; t++) {
             }
         },
     });
-    if (t % 20 === 0) {
+    if (t % 20 === memoryPersist.statsPhase(20)) {
         assert.ok(RawMemory.segments[30] !== undefined, '30 loaded on stats tick ' + t);
     } else if (t % 15 === 7 || t % 500 === 250) {
         // rotation ticks
