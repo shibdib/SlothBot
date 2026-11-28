@@ -120,7 +120,7 @@ assert(open.rooms.indexOf('W1N3') === 0, 'a positive remote still takes a budget
 const sticky = budget.selectRows([
     {room: 'W9N9', cpu: 3, energyPerCpu: 1, measured: true, sticky: true, veto: false},
 ], 1, {hysteresis: 0.15, holdSlack: 1.15, defaultCpu: 1.2});
-assert(sticky.rooms.indexOf('W9N9') !== -1, 'an exit neighbor still spends budget');
+assert(sticky.rooms.indexOf('W9N9') === -1, 'an exit neighbor that does not fit the budget is not force-kept');
 const stickyVetoed = budget.selectRows([
     {room: 'W9N8', cpu: 3, energyPerCpu: 1, measured: true, sticky: true, veto: true},
 ], 10, {hysteresis: 0.15, holdSlack: 1.15, defaultCpu: 1.2});
