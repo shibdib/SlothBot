@@ -5814,7 +5814,10 @@ function run(role) {
         if (waveOpen) continue;
         let dir = intent.dir || 0;
         let source = intent.source || decided.source;
-        const roomCost = body.creep.pos.roomName === creep.pos.roomName ? costAt : costFor(body.creep.pos.roomName, ids);
+        // A shove-able own creep on the landing was asked to step aside above;
+        // it is still on the tile until the tick resolves, so it must not veto
+        // this body's step (a partial step breaks the square).
+        const roomCost = body.creep.pos.roomName === creep.pos.roomName ? (doorCost || costAt) : costFor(body.creep.pos.roomName, ids);
         if (dir && source === 'kite') {
             const nx = body.creep.pos.x + DX[dir];
             const ny = body.creep.pos.y + DY[dir];
