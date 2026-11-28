@@ -8,7 +8,6 @@
 
  */
 
-
 const profiler = require('tools.profiler');
 const {MATRIX_CACHE, ROOM_BASE_MATRIX_CACHE, notePath} = require('pathState');
 
@@ -1086,7 +1085,6 @@ function skStepOut(creep) {
     return true;
 }
 
-
 let routeHashTick = -1;
 const routeHashByRoom = Object.create(null);
 
@@ -1121,20 +1119,6 @@ function routeStructureHash(room) {
     return stamp;
 }
 
-function getOutsideHubMatrix(roomName, matrix, options) {
-    const room = Game.rooms[roomName];
-    if (!room || !MY_ROOMS.includes(room.name)) return matrix;
-    for (let x = 0; x < 50; x++) {
-        for (let y = 0; y < 50; y++) {
-            const pos = new RoomPosition(x, y, room.name);
-            if (!pos.isInBunker()) {
-                matrix.set(x, y, 250);
-            }
-        }
-    }
-    return matrix;
-}
-
 getMatrix = profiler.registerFN(getMatrix, 'shibMove.getMatrix');
 getBaseMatrix = profiler.registerFN(getBaseMatrix, 'shibMove.getBaseMatrix');
 
@@ -1147,7 +1131,6 @@ module.exports = {
     addCreepsToMatrix,
     addHostilesToMatrix,
     addSksToMatrix,
-    getOutsideHubMatrix,
     skAvoidCenters,
     skRoutePoints,
     skAdviseStep,

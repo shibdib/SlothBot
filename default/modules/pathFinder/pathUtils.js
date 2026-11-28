@@ -370,10 +370,6 @@ function isParkedWorkTile(creep) {
     return !!(mem.other && mem.other.stationary);
 }
 
-function canTowCreep(puller, trailer) {
-    return canMoveTrailer(puller, trailer);
-}
-
 function canPullCreep(puller, pullee) {
     if (!puller || !pullee || puller.className || !puller.pos.isNearTo(pullee)) return false;
     if (pullee.memory?.trailer) return false;
@@ -723,11 +719,6 @@ function applyLookObstaclesToMatrix(matrix, room, impassibleCost = 256) {
     }
 }
 
-function clearLookObstacleCache(roomName) {
-    if (roomName) delete lookObstacleCache[roomName];
-    else lookObstacleCache = {};
-}
-
 let structureHashTick = -1;
 const structureHashCache = Object.create(null);
 
@@ -996,7 +987,6 @@ module.exports = {
     nextHaulRoom,
     isPullSwapBlocker,
     isImmobileBlocker,
-    canTowCreep,
     canActAsTowTruck,
     isCombatTowExempt,
     canPullCreep,
@@ -1014,7 +1004,6 @@ module.exports = {
     hashRoomStructures,
     lookObstacleHash,
     applyLookObstaclesToMatrix,
-    clearLookObstacleCache,
     getMoveWeight,
     findMultiHeadingPos,
     getPosKey,

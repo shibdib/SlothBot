@@ -493,15 +493,6 @@ class RoleWaller {
         return getBarrierRepairList(this.room, maintenance);
     }
 
-    barriersNeedUrgentRepair(maintenance = false) {
-        return barriersNeedUrgentRepair(this.room);
-    }
-
-    barriersNeedRepair(maintenance = false) {
-        if (this.barriersNeedUrgentRepair(maintenance)) return true;
-        return this.barriersNeedingRepair(maintenance).length > 0;
-    }
-
     // Hungry RCL8: drop a rampart target far above the lowest rampart so the waller re-picks.
     dropOverlargeHungryTarget() {
         const id = this.creep.memory.currentTarget;

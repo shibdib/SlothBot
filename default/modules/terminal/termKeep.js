@@ -598,15 +598,6 @@ function empireHasSpareBoost(resource, minAmount = 100) {
     return false;
 }
 
-function empireHasSpareBoostType(boostType, minAmount = 100) {
-    if (!boostType || typeof BOOST_USE === 'undefined' || !BOOST_USE || !BOOST_USE[boostType]) return false;
-    const tiers = BOOST_USE[boostType];
-    for (let i = 0; i < tiers.length; i++) {
-        if (empireHasSpareBoost(tiers[i], minAmount)) return true;
-    }
-    return false;
-}
-
 module.exports = {
     UPGRADE_BOOST_WORKING_STOCK,
     boostSet,
@@ -623,7 +614,6 @@ module.exports = {
     getRoomOperationalNeed,
     getRoomUpgradeBoostNeed,
     empireHasSpareBoost,
-    empireHasSpareBoostType,
     isStorageCapacityCritical,
     isHubRoom,
     isCombatT3Boost,

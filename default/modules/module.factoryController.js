@@ -335,17 +335,6 @@ class FactoryControl {
         return roomUsableEnergyState(room);
     }
 
-    static unpackEnergyState(room) {
-        if (room && room._usableEnergyTick === Game.time) return room._usableEnergyState;
-        const energy = warehouseAmount(room, RESOURCE_ENERGY);
-        const target = FactoryControl.rawEnergyTarget(room);
-        if (!(target > 0)) return 2;
-        if (energy > target * 1.5) return 3;
-        if (energy >= target) return 2;
-        if (energy > target * 0.5) return 1;
-        return 0;
-    }
-
     static roomInEnergyRecovery(room) {
         if (!room) return false;
         // Named latch (Memory._energyRecovery). Stays on through a rescue
@@ -524,17 +513,6 @@ class FactoryControl {
             return false;
         }
         return true;
-    }
-
-    static factoryNeedsBatteryFeed(room, factory) {
-        if (!factory) return false;
-        try {
-            if (!factory.isActive()) return false;
-        } catch (e) {
-            return false;
-        }
-        if (!FactoryControl.needsBatteryUnpack(room)) return false;
-        return (factory.store[RESOURCE_BATTERY] || 0) < BATTERY_FEED_STOCK;
     }
 
     static factoryBatteryInboundNeed(room) {

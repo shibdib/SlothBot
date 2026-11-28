@@ -8,7 +8,6 @@
 
  */
 
-
 const state = require('hcState');
 const {
     empireNeedsPower,
@@ -198,10 +197,6 @@ function powerPlanMult() {
     return powerPlanBoostMult(0);
 }
 
-function powerAttackDps() {
-    return POWER_ATTACK_PARTS * POWER_ATTACK_POWER * powerPlanMult();
-}
-
 function forEachPowerRoom(cb) {
     const seen = {};
     const idx = global.getIntelIndexes ? global.getIntelIndexes() : null;
@@ -232,10 +227,6 @@ function powerOriginSkipReason() {
     if (!rcl8) return 'no RCL 8';
     if (!spawnCap) return `RCL8 energy cap < ${POWER_HEALER_COST}`;
     return `no RCL8 within ${POWER_MAX_RANGE} rooms`;
-}
-
-function powerTravelTicks(linear) {
-    return (linear + POWER_EXIT_HOP) * POWER_TRAVEL_PER_ROOM;
 }
 
 /**

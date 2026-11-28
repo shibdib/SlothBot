@@ -47,8 +47,7 @@ const EXTENSION_CONTROLLER_CLEARANCE = 3;
 const EXTENSION_MINERAL_CLEARANCE = 2;
 // Keep ring around spawns open so new creeps can spawn onto a free tile.
 const EXTENSION_SPAWN_CLEARANCE = 1;
-// Legacy alias used by older call sites / audits.
-const EXTENSION_ANCHOR_CLEARANCE = EXTENSION_SOURCE_CLEARANCE;
+
 // 8-connected walk == cheby on open ground. Extra steps mean the flood wrapped
 // around a terrain wall — drop those tiles so the blob cannot jump the barrier.
 const EXTENSION_MAX_WRAP = 4;
@@ -504,7 +503,6 @@ function tileHoldsExtension(room, pos) {
     return false;
 }
 
-
 function classifySourceAccessTile(room, pos) {
     if (pos.checkForWall()) return false;
     if (pos.checkForImpassible()) return false;
@@ -584,7 +582,6 @@ function countOwnedOrSites(room, structureType) {
     }
     return n;
 }
-
 
 function specialsExcludedSet(hub, room) {
     const excluded = reservedHubTileKeys(hub);
@@ -1133,50 +1130,6 @@ function exitGapKeys(terrain) {
     return keys;
 }
 
-function structureAnchors(room) {
-    const out = [];
-    const structs = room.structures || [];
-    for (let i = 0; i < structs.length; i++) {
-        const s = structs[i];
-        if (!s || !s.pos) continue;
-        const type = s.structureType;
-        if (type === STRUCTURE_TOWER || type === STRUCTURE_SPAWN || type === STRUCTURE_STORAGE
-            || type === STRUCTURE_TERMINAL || type === STRUCTURE_LINK || type === STRUCTURE_LAB
-            || type === STRUCTURE_FACTORY || type === STRUCTURE_OBSERVER || type === STRUCTURE_NUKER
-            || type === STRUCTURE_POWER_SPAWN) {
-            out.push(s.pos);
-        }
-    }
-    return out;
-}
-
-/** Leave every sealed structure one open neighbor. The last gap is not an extension. */
-function sealsReachableStructure(open, anchors, x, y) {
-    for (let i = 0; i < anchors.length; i++) {
-        const s = anchors[i];
-        if (Math.max(Math.abs(s.x - x), Math.abs(s.y - y)) > 1) continue;
-        let others = 0;
-        for (let dy = -1; dy <= 1; dy++) {
-            for (let dx = -1; dx <= 1; dx++) {
-                if (!dx && !dy) continue;
-                if (s.x + dx === x && s.y + dy === y) continue;
-                if (open(s.x + dx, s.y + dy)) others++;
-            }
-        }
-        if (others < 1) return true;
-    }
-    return false;
-}
-
-function nearPath(x, y, onPath) {
-    for (let dy = -1; dy <= 1; dy++) {
-        for (let dx = -1; dx <= 1; dx++) {
-            if (onPath.has((x + dx) + ',' + (y + dy))) return true;
-        }
-    }
-    return false;
-}
-
 function chebyNear(x, y, points, range) {
     for (let i = 0; i < points.length; i++) {
         const p = points[i];
@@ -1194,83 +1147,6 @@ function backfillResult(tiles, added, achievable) {
             ? {have, want: DYNAMIC_EXTENSION_TARGET}
             : null,
     };
-}
-
-function extensionTileUnbuildable(room, x, y, roads) {
-    const terrain = Game.map.getRoomTerrain(room.name);
-    if (terrain.get(x, y) === TERRAIN_MASK_WALL) return true;
-    if (roads && roads.has(x + ',' + y)) return true;
-    if (room.controller && room.controller.pos
-        && room.controller.pos.x === x && room.controller.pos.y === y) return true;
-    if (room.mineral && room.mineral.pos && room.mineral.pos.x === x && room.mineral.pos.y === y) return true;
-    const sources = room.sources || [];
-    for (let i = 0; i < sources.length; i++) {
-        const s = sources[i] && (sources[i].pos || sources[i]);
-        if (s && s.x === x && s.y === y) return true;
-    }
-    const stay = {
-        [STRUCTURE_LINK]: 1,
-        [STRUCTURE_TOWER]: 1,
-        [STRUCTURE_SPAWN]: 1,
-        [STRUCTURE_STORAGE]: 1,
-        [STRUCTURE_TERMINAL]: 1,
-        [STRUCTURE_CONTAINER]: 1,
-        [STRUCTURE_LAB]: 1,
-        [STRUCTURE_FACTORY]: 1,
-        [STRUCTURE_OBSERVER]: 1,
-        [STRUCTURE_NUKER]: 1,
-        [STRUCTURE_POWER_SPAWN]: 1,
-        [STRUCTURE_WALL]: 1,
-    };
-    const structs = room.structures || [];
-    for (let i = 0; i < structs.length; i++) {
-        const s = structs[i];
-        if (!s || !s.pos || s.pos.x !== x || s.pos.y !== y) continue;
-        if (stay[s.structureType]) return true;
-    }
-    return false;
-}
-
-function countAchievableExtensions(room, tiles) {
-    const terrain = Game.map.getRoomTerrain(room.name);
-    const roads = extensionRoadAvoid(room);
-    const stay = {
-        [STRUCTURE_LINK]: 1,
-        [STRUCTURE_TOWER]: 1,
-        [STRUCTURE_SPAWN]: 1,
-        [STRUCTURE_STORAGE]: 1,
-        [STRUCTURE_TERMINAL]: 1,
-        [STRUCTURE_CONTAINER]: 1,
-        [STRUCTURE_LAB]: 1,
-        [STRUCTURE_FACTORY]: 1,
-        [STRUCTURE_OBSERVER]: 1,
-        [STRUCTURE_NUKER]: 1,
-        [STRUCTURE_POWER_SPAWN]: 1,
-        [STRUCTURE_WALL]: 1,
-    };
-    const blocked = new Set();
-    const structs = room.structures || [];
-    for (let i = 0; i < structs.length; i++) {
-        const s = structs[i];
-        if (s && s.pos && stay[s.structureType]) blocked.add(s.pos.x + ',' + s.pos.y);
-    }
-    const sources = room.sources || [];
-    for (let i = 0; i < sources.length; i++) {
-        const s = sources[i] && (sources[i].pos || sources[i]);
-        if (s) blocked.add(s.x + ',' + s.y);
-    }
-    if (room.mineral && room.mineral.pos) blocked.add(room.mineral.pos.x + ',' + room.mineral.pos.y);
-    if (room.controller && room.controller.pos) {
-        blocked.add(room.controller.pos.x + ',' + room.controller.pos.y);
-    }
-    let n = 0;
-    for (let i = 0; i < tiles.length; i++) {
-        const key = tiles[i].x + ',' + tiles[i].y;
-        if (terrain.get(tiles[i].x, tiles[i].y) === TERRAIN_MASK_WALL) continue;
-        if (blocked.has(key) || roads.has(key)) continue;
-        n++;
-    }
-    return n;
 }
 
 function towerAnchorList(room) {
@@ -1656,58 +1532,6 @@ function extensionRoadAvoid(room) {
     room._extRoadAvoid = keys;
     room._extRoadAvoidTick = Game.time;
     return keys;
-}
-
-/**
- * The road plan owns these tiles, including the widened shoulder. Drop any
- * extension that landed on one and fill the deficit from other open tiles.
- */
-function dropExtensionsOnRoadTiles(room, desired) {
-    if (!room || !desired || !desired.size) return;
-    room._roadDesiredPeek = desired;
-    room._extRoadAvoidTick = -1;
-    const onRoad = (x, y) => desired.has(x + 'x' + y);
-    const sites = room.constructionSites || [];
-    for (let i = 0; i < sites.length; i++) {
-        const site = sites[i];
-        if (!site || site.structureType !== STRUCTURE_EXTENSION || !site.pos) continue;
-        if (!onRoad(site.pos.x, site.pos.y)) continue;
-        try { site.remove(); } catch (e) { /* ignore */ }
-    }
-    const structs = room.structures || [];
-    for (let i = 0; i < structs.length; i++) {
-        const s = structs[i];
-        if (!s || s.structureType !== STRUCTURE_EXTENSION || !s.pos) continue;
-        if (!onRoad(s.pos.x, s.pos.y)) continue;
-        try {
-            if (!require('planRoads').mayRemoveBuilt(room, s, 'extension-on-road')) continue;
-            s.destroy();
-        } catch (e) { /* ignore */ }
-    }
-    room._bunkerExtTilesTick = -1;
-    let plan = null;
-    try {
-        plan = require('planDoc').getPlan(room);
-    } catch (e) {
-        plan = room.memory && room.memory.plan;
-    }
-    const layer = plan && plan.layers && plan.layers.extensions;
-    if (!layer || !layer.packed || !layer.packed.length) return;
-    const keep = [];
-    for (let i = 0; i < layer.packed.length; i++) {
-        const n = layer.packed[i];
-        const x = n % 50;
-        const y = Math.floor(n / 50);
-        if (!onRoad(x, y)) keep.push({x, y});
-    }
-    const hub = resolveHubXY(room);
-    let tiles = keep;
-    if (hub && keep.length < DYNAMIC_EXTENSION_TARGET) {
-        const parity = roomLayoutMode(room) === 'dynamic';
-        const extras = walkableFillTiles(room, hub, buildLayoutExcluded(room), parity);
-        tiles = planAccess.takeTiles(keep, extras, null, DYNAMIC_EXTENSION_TARGET);
-    }
-    layer.packed = tiles.map(p => p.x + p.y * 50);
 }
 
 function walkableFillTiles(room, hub, excluded, parity) {
@@ -2844,7 +2668,6 @@ module.exports = {
     EXTENSION_CONTROLLER_CLEARANCE,
     EXTENSION_MINERAL_CLEARANCE,
     EXTENSION_SPAWN_CLEARANCE,
-    EXTENSION_ANCHOR_CLEARANCE,
     DYNAMIC_SPECIAL_STRUCTURES,
     DYNAMIC_SPECIAL_SITE_TYPES,
     DYNAMIC_SPECIAL_EXTENSION_DEFICIT_GATE,
@@ -2855,7 +2678,6 @@ module.exports = {
     roomAccessSpec,
     reservedAccessKeys,
     extensionTilesForBunker,
-    dropExtensionsOnRoadTiles,
     topUpExtensionTiles,
     buildLayoutExcluded,
     getExtensionClearanceViolation,

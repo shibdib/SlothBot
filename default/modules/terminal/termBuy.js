@@ -8,7 +8,6 @@
 
  */
 
-
 const {getEffectiveSupply} = require('termNetwork');
 const {
     recordMarketEnergyCost,
@@ -265,10 +264,6 @@ function syncOwnAllyRequests() {
     bucket.resource = rows;
 }
 
-function syncAllyBoostRequests() {
-    syncOwnAllyRequests();
-}
-
 Object.assign(TerminalControl.prototype, {
 
     placeBuyOrders(terminal, globalOrders, myOrders) {
@@ -432,4 +427,4 @@ Object.assign(TerminalControl.prototype, {
 
 });
 
-module.exports = {syncOwnAllyRequests, syncAllyBoostRequests, roomWantsMarketEnergy};
+module.exports = {syncOwnAllyRequests, roomWantsMarketEnergy};
