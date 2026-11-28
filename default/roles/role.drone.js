@@ -330,6 +330,7 @@ class RoleDrone {
             const assigned = droneSourceCounts(this.room, this.creep.id);
 
             if (sitterSourceId) {
+                noteDroneAssigned(this.room, this.creep, sitterSourceId);
                 this.creep.memory.source = sitterSourceId;
                 source = Game.getObjectById(sitterSourceId) || source;
             } else {
@@ -342,6 +343,7 @@ class RoleDrone {
 
                 if (needsReeval) {
                     source = selectBestDroneSource(this.creep, sources, assigned);
+                    noteDroneAssigned(this.room, this.creep, source ? source.id : undefined);
                     this.creep.memory.source = source ? source.id : undefined;
                 }
             }
@@ -1078,6 +1080,26 @@ function droneHarvestIndex(room) {
     return idx;
 }
 
+// A drone that picks a source this tick must be visible to the drones that run
+// after it, as the old per-call recount allowed. Keep this tick's index in step
+// with the assignment (counts and the per-creep source) instead of rebuilding it.
+function noteDroneAssigned(room, creep, newSourceId) {
+    if (!room || !creep || room._droneHarvestTick !== Game.time) return;
+    const idx = room._droneHarvestIndex;
+    if (!idx) return;
+    const old = idx.droneSource[creep.id];
+    if (old === newSourceId) return;
+    if (old) {
+        if (idx.counts[old] > 1) idx.counts[old]--;
+        else delete idx.counts[old];
+        delete idx.droneSource[creep.id];
+    }
+    if (newSourceId) {
+        idx.counts[newSourceId] = (idx.counts[newSourceId] || 0) + 1;
+        idx.droneSource[creep.id] = newSourceId;
+    }
+}
+
 function droneSourceCounts(room, exceptId) {
     const idx = droneHarvestIndex(room);
     if (!exceptId) return idx.counts;
@@ -1147,5 +1169,6 @@ function findRemoteSource(creep) {
 }
 
 RoleDrone.droneSourceCounts = droneSourceCounts;
+RoleDrone.noteDroneAssigned = noteDroneAssigned;
 RoleDrone.sourceHasStationaryHarvester = sourceHasStationaryHarvester;
 RoleDrone.selectBestDroneSource = selectBestDroneSource;

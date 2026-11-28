@@ -157,6 +157,42 @@ assert(sameMap(next, naiveCounts(room, 'd1')), 'next tick recounts after a reass
 assert(RoleDrone.sourceHasStationaryHarvester(room, sA) === naiveStationary(room, sA),
     'next tick stationary still matches');
 
+// Same-tick assignment: a drone that picks a source is seen by the drones after it.
+{
+    const sC = src('sc', 25, 40);
+    const r2 = {
+        name: 'W2N2',
+        sources: [sA, sC],
+        myCreeps: [
+            {id: 'e1', spawning: false, memory: {role: 'drone'}, pos: nearPos(5, 5), hasActiveBodyparts: () => true},
+            {id: 'e2', spawning: false, memory: {role: 'drone', source: 'sa'}, pos: nearPos(5, 6), hasActiveBodyparts: () => true},
+            {id: 'e3', spawning: false, memory: {role: 'drone'}, pos: nearPos(5, 7), hasActiveBodyparts: () => true},
+        ],
+    };
+    Game.time += 1;
+    assert(sameMap(RoleDrone.droneSourceCounts(r2, 'e1'), naiveCounts(r2, 'e1')), 'r2 baseline matches naive');
+    // e1 (no source) picks sc, e2 moves sa -> sc, in the same tick.
+    RoleDrone.noteDroneAssigned(r2, r2.myCreeps[0], 'sc');
+    r2.myCreeps[0].memory.source = 'sc';
+    RoleDrone.noteDroneAssigned(r2, r2.myCreeps[1], 'sc');
+    r2.myCreeps[1].memory.source = 'sc';
+    const seen = RoleDrone.droneSourceCounts(r2, 'e3');
+    assert(sameMap(seen, naiveCounts(r2, 'e3')), 'later drone sees same-tick assignments, got ' + JSON.stringify(seen)
+        + ' naive=' + JSON.stringify(naiveCounts(r2, 'e3')));
+    assert(seen.sc === 2 && !seen.sa, 'sc has both reassigned drones, sa is empty');
+    // excluding a drone that was assigned this tick uses its new source
+    assert(sameMap(RoleDrone.droneSourceCounts(r2, 'e1'), naiveCounts(r2, 'e1')),
+        'exclude of a same-tick assigned drone uses the new source');
+    // clearing a source
+    RoleDrone.noteDroneAssigned(r2, r2.myCreeps[1], undefined);
+    r2.myCreeps[1].memory.source = undefined;
+    assert(sameMap(RoleDrone.droneSourceCounts(r2, 'e3'), naiveCounts(r2, 'e3')), 'cleared assignment is removed from counts');
+    // a stale-tick index is not patched
+    Game.time += 1;
+    RoleDrone.noteDroneAssigned(r2, r2.myCreeps[2], 'sa');
+    r2.myCreeps[2].memory.source = 'sa';
+    assert(sameMap(RoleDrone.droneSourceCounts(r2, 'e1'), naiveCounts(r2, 'e1')), 'next tick rebuilds from memory');
+}
 if (failed) {
     console.error('drone-source-census-harness: ' + failed + ' failed');
     process.exit(1);
