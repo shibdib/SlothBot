@@ -1990,7 +1990,20 @@ function roomNeedsRoadWorkByName(roomName, colony) {
     if (!context) return false;
     const room = Game.rooms[roomName];
     if (room) return remoteRoomNeedsRoadWork(room, colony, context);
-    return !intel.roadsBuilt;
+    // Built rooms cannot show decay without vision. Open a short verify window
+    // once per creep life so a builder goes in, sees the room, and repairs it.
+    // The window is a sweep, not a whole creep life: it closes after
+    // ROAD_SWEEP_WINDOW ticks and the next one opens after ROAD_SWEEP_PERIOD.
+    const ROAD_SWEEP_WINDOW = 200;
+    const ROAD_SWEEP_PERIOD = CREEP_LIFE_TIME;
+    if (!intel.roadsBuilt) return true;
+    if (intel.roadSweepUntil && Game.time < intel.roadSweepUntil) return true;
+    if (!intel.roadSweepNext || Game.time >= intel.roadSweepNext) {
+        intel.roadSweepUntil = Game.time + ROAD_SWEEP_WINDOW;
+        intel.roadSweepNext = Game.time + ROAD_SWEEP_PERIOD;
+        return true;
+    }
+    return false;
 }
 
 function getColonyRoadWorkRooms(colony) {
@@ -2107,6 +2120,16 @@ function remoteRoomNeedsRoadWork(room, colony, context = {}) {
     if (!needsWork) {
         for (const road of room.roads) {
             if (road.hits < road.hitsMax * 0.75) {
+                needsWork = true;
+                break;
+            }
+        }
+    }
+    if (!needsWork) {
+        // Containers decay too. Haulers no longer repair, so the crew must see them.
+        const containers = room.containers || [];
+        for (const c of containers) {
+            if (c.hits < c.hitsMax * 0.75) {
                 needsWork = true;
                 break;
             }
