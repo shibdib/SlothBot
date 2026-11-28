@@ -526,15 +526,21 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
 
     // Traveler: after 2 ticks on the same tile, repath half the time, and
     // always on the third. Squads and tunnels keep the slower around-creeps
-    // path so a blocked quad step is not thrown away.
+    // path so a blocked quad step is not thrown away. Economy creeps back off
+    // after a forced useCache:false search that fails or repeats, so a jam
+    // does not PathFinder every tick. Military is not throttled.
     if (pathState && pathState.path && pathState.path.length
-        && shouldTravelerRepath(pathState.pathPosTime || 0, Math.random(), creep, options)) {
+        && shouldTravelerRepath(pathState.pathPosTime || 0, Math.random(), creep, options)
+        && !skipForcedRepath(creep)) {
         notePath('stuckRepaths');
+        const prevPath = pathState.path;
         delete pathState.path;
         delete pathState.pathPos;
         pathState.pathPosTime = 0;
         options.ignoreCreeps = false;
         options.useCache = false;
+        options._forcedRepath = true;
+        markForcedRepath(creep, prevPath);
     }
 
     // PathFinder around creeps only after local bump/swap/step-around has failed.
@@ -1029,6 +1035,7 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
     if (!result.incomplete) {
         pathInfo.target = {x: target.x, y: target.y, roomName: target.roomName};
         pathInfo.path = serializePath(creep.pos, result.path);
+        if (options._forcedRepath) settleForcedRepath(creep, pathInfo.path, false);
         if (options.sameRoomDetour) {
             pathInfo.sameRoomDetour = true;
             if (options.sameRoomDetourRooms && options.sameRoomDetourRooms.length) {
@@ -1055,6 +1062,8 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
 
         return executePath(creep, pathInfo, options, origin, heading, target);
     }
+
+    if (options._forcedRepath) settleForcedRepath(creep, '', true);
 
     // Stamp the dest so next tick is not treated as a target change (that
     // wipe would reset maze/range retries and loop 1500-op searches).
@@ -1183,6 +1192,59 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
 }
 
 
+// Forced useCache:false searches. Economy creeps back off after a failed or
+// identical result so a jam does not PathFinder every tick. Heap-only; lost
+// on global reset. Military (squads, longbow, defenders, COMBAT_ROLES) skip
+// the throttle and keep today's search cadence.
+const FORCED_REPATH_MIN = 2;
+const FORCED_REPATH_CAP = 16;
+const forcedRepathBackoff = Object.create(null);
+
+function resetForcedRepathBackoff() {
+    for (const k in forcedRepathBackoff) delete forcedRepathBackoff[k];
+}
+
+function forcedRepathId(creep) {
+    return (creep && (creep.id || creep.name)) || '';
+}
+
+function skipForcedRepath(creep) {
+    if (!isEconomyPathMover(creep)) return false;
+    const row = forcedRepathBackoff[forcedRepathId(creep)];
+    if (row && Game.time < row.until) {
+        notePath('repathBackoffSkips');
+        return true;
+    }
+    return false;
+}
+
+function markForcedRepath(creep, prevPath) {
+    notePath('forcedRepaths');
+    if (!isEconomyPathMover(creep)) return;
+    const id = forcedRepathId(creep);
+    if (!id) return;
+    const row = forcedRepathBackoff[id] || (forcedRepathBackoff[id] = {delay: FORCED_REPATH_MIN, until: 0, prev: ''});
+    row.prev = prevPath || '';
+}
+
+function settleForcedRepath(creep, newPath, incomplete) {
+    if (!isEconomyPathMover(creep)) return;
+    const id = forcedRepathId(creep);
+    const row = id && forcedRepathBackoff[id];
+    if (!row) return;
+    const failed = !!incomplete || !newPath;
+    const same = !!row.prev && newPath === row.prev;
+    if (failed || same) {
+        const delay = row.delay || FORCED_REPATH_MIN;
+        row.until = Game.time + delay;
+        row.delay = delay >= FORCED_REPATH_CAP ? FORCED_REPATH_CAP : delay * 2;
+    } else {
+        row.delay = FORCED_REPATH_MIN;
+        row.until = 0;
+        row.prev = '';
+    }
+}
+
 // Economy movers only: haulers, remote haulers, pre-haulers and other non-military
 // walkers. Military, squad and quad movement keeps the existing incomplete tail.
 function isEconomyPathMover(creep) {
@@ -1244,6 +1306,7 @@ function repathAroundCreeps(creep, heading, pathInfo, origin, target, options) {
     if (creep.memory._shibStuckRepath && creep.memory._shibStuckRepath + 10 >= Game.time) {
         return false;
     }
+    if (skipForcedRepath(creep)) return false;
 
     // Packed bunkers: several haulers/drones stalling on a movable friendly
     // used to each fire ignoreCreeps:false PathFinder (10–40 CPU, billed as
@@ -1262,10 +1325,12 @@ function repathAroundCreeps(creep, heading, pathInfo, origin, target, options) {
 
     creep.memory._shibStuckRepath = Game.time;
     pathInfo.pathPosTime = 0;
+    const prevPath = pathInfo.path;
     delete pathInfo.path;
     delete pathInfo.pathPos;
     notePath('stuckRepaths');
-    const around = Object.assign({}, options, {ignoreCreeps: false, useCache: false});
+    const around = Object.assign({}, options, {ignoreCreeps: false, useCache: false, _forcedRepath: true});
+    markForcedRepath(creep, prevPath);
     return shibPath(creep, heading, pathInfo, origin, target || heading, around);
 }
 
@@ -1410,4 +1475,10 @@ module.exports = {
     searchHeuristic,
     shouldTravelerRepath,
     networkEligibleMove,
+    skipForcedRepath,
+    markForcedRepath,
+    settleForcedRepath,
+    resetForcedRepathBackoff,
+    FORCED_REPATH_MIN,
+    FORCED_REPATH_CAP,
 };

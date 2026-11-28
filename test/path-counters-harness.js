@@ -61,12 +61,23 @@ check(pathMoveSrc.includes("notePath('cacheLookupSkipped')"), 'pathMove.js count
 check(pathMoveSrc.includes('if (options.ignoreCreeps) cached = getPath('),
     'pathMove.js only looks up the cache when ignoreCreeps is set');
 
+const PATH_MATRIX = path.join(ROOT, 'default/modules/pathFinder/pathMatrix.js');
+const pathMatrixSrc = fs.readFileSync(PATH_MATRIX, 'utf8');
+check(pathMatrixSrc.includes("notePath('matrixBuilds')"), 'pathMatrix.js counts live matrix builds');
+check(pathMatrixSrc.includes("notePath('matrixReuses')"), 'pathMatrix.js counts live matrix reuses');
+check(pathMoveSrc.includes("notePath('forcedRepaths')"), 'pathMove.js counts forced repaths');
+check(pathMoveSrc.includes("notePath('repathBackoffSkips')"), 'pathMove.js counts backoff skips');
+
 const cpuWatchSrc = fs.readFileSync(CPU_WATCH, 'utf8');
 check(cpuWatchSrc.includes('extra: extra ? extraCounts(extra)'), 'cpuWatch snapshot exposes extra counters');
+check(cpuWatchSrc.includes('matrixBuilds: extra ? extra.matrixBuilds : 0'), 'cpuWatch snapshot exposes matrixBuilds');
+check(cpuWatchSrc.includes('forcedRepaths: extra ? extra.forcedRepaths : 0'), 'cpuWatch snapshot exposes forcedRepaths');
 
 const grafanaSrc = fs.readFileSync(GRAFANA, 'utf8');
 check(grafanaSrc.includes('p.x[k] = (p.x[k] || 0)'), 'grafana accumulates extra counters');
 check(grafanaSrc.includes('out[k] = avg(p.x[k])'), 'grafana emits extra counters as averages');
+check(grafanaSrc.includes('matrixBuilds: avg(p.matrixBuilds)'), 'grafana emits matrixBuilds');
+check(grafanaSrc.includes('repathBackoffSkips: avg(p.repathBackoffSkips)'), 'grafana emits repathBackoffSkips');
 
 if (failed) {
     console.error(failed + ' failed');

@@ -337,8 +337,27 @@ function getBaseMatrix(roomName, creep, options) {
     return matrix;
 }
 
+// Creep-aware live matrices are built at most once per key per room per tick
+// and shared across every mover that hits that key. Tick rollover drops the
+// bag. invalidateLiveMatrix marks it dirty sooner (whole bag, or one room).
 let liveMatrixTick = -1;
 let LIVE_MATRIX = Object.create(null);
+
+function invalidateLiveMatrix(roomName) {
+    if (liveMatrixTick !== Game.time) {
+        liveMatrixTick = Game.time;
+        LIVE_MATRIX = Object.create(null);
+        return;
+    }
+    if (!roomName) {
+        LIVE_MATRIX = Object.create(null);
+        return;
+    }
+    const prefix = roomName + '_';
+    for (const k in LIVE_MATRIX) {
+        if (k.indexOf(prefix) === 0) delete LIVE_MATRIX[k];
+    }
+}
 
 // Painted matrices survive across ticks while nothing painted on them changed.
 // Never reset per tick. Entries are only ever handed out behind cowMatrix.
@@ -472,21 +491,31 @@ function getMatrix(roomName, creep, options) {
     }
     const key = liveMatrixKey(roomName, creep, options);
     let matrix = LIVE_MATRIX[key];
-    if (!matrix) {
+    if (matrix) {
+        notePath('matrixReuses');
+    } else {
         const room = Game.rooms[roomName];
         const base = getBaseMatrix(roomName, creep, options);
         const build = () => paintLiveMatrix(roomName, creep, options, base);
         // Reusable across ticks only when the paint depends on nothing live:
         // creeps ignored (truthy, because addCreepsToMatrix paints all creeps
         // on a falsy value), not a fast filler, not a keeper room, no armed
-        // hostiles.
+        // hostiles. ignoreCreeps:false stays on the per-tick LIVE bag.
         let stamp = null;
         if (room && options.ignoreCreeps
             && !(creep && creep.memory && creep.memory.role === 'fastFiller')
             && !roomIsSkName(roomName, typeof INTEL !== 'undefined' ? INTEL[roomName] : undefined)) {
             stamp = paintStamp(room);
         }
-        matrix = stamp !== null ? paintedMatrix(key, base, stamp, build) : build();
+        if (stamp !== null) {
+            const prev = PAINTED[key];
+            const hit = !!(prev && prev.base === base && prev.stamp === stamp);
+            matrix = paintedMatrix(key, base, stamp, build);
+            notePath(hit ? 'matrixReuses' : 'matrixBuilds');
+        } else {
+            matrix = build();
+            notePath('matrixBuilds');
+        }
         LIVE_MATRIX[key] = matrix;
     }
     // Runs for cache hits and misses. The shared matrix is never written.
@@ -1163,4 +1192,5 @@ module.exports = {
     paintStamp,
     paintedMatrix,
     prunePainted,
+    invalidateLiveMatrix,
 };
