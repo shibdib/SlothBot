@@ -311,7 +311,7 @@ function economySearchHeld(creep, origin, target) {
     return rec.key === searchFailKey(origin, target);
 }
 
-function noteEconomySearchFail(creep, origin, target) {
+function noteEconomySearchFail(creep, origin, target, dropWork) {
     if (!isEconomyPathMover(creep)) return;
     const rec = pfFailRow(creep);
     if (!rec) return;
@@ -320,7 +320,10 @@ function noteEconomySearchFail(creep, origin, target) {
     rec.key = key;
     const wait = SEARCH_FAIL_BACKOFF[Math.min(rec.n, SEARCH_FAIL_BACKOFF.length) - 1];
     rec.until = Game.time + wait;
-    if (rec.n >= 3) dropUnreachableWorkDest(creep);
+    // Maze-ops misses drop the work id after 3 (the tile will not open this trip).
+    // Forced useCache:false repaths share this ladder and hold, but do not drop:
+    // a bunker jam is congestion, not an unreachable dest.
+    if (dropWork !== false && rec.n >= 3) dropUnreachableWorkDest(creep);
 }
 
 function economySearchFailCount(creep) {
@@ -655,15 +658,24 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
     // Economy movers in search-fail backoff keep the last path: deleting it
     // here is how a stuck hauler/builder paid maze-ops PathFinder every 2–3
     // ticks (E48S22 rb@79 / pf:78, E31S16 ha.pk:63, E49S24 rh.pk:33).
+    // A failed or identical forced repath uses the same backoff (one
+    // mechanism), so traveler does not PathFinder every 2–3 ticks in a jam.
     if (pathState && pathState.path && pathState.path.length
+        && shouldTravelerRepath(pathState.pathPosTime || 0, Math.random(), creep, options)
+        && economySearchHeld(creep, origin, target)) {
+        notePath('repathBackoffSkips');
+    } else if (pathState && pathState.path && pathState.path.length
         && shouldTravelerRepath(pathState.pathPosTime || 0, Math.random(), creep, options)
         && !economySearchHeld(creep, origin, target)) {
         notePath('stuckRepaths');
+        options._prevPath = pathState.path;
         delete pathState.path;
         delete pathState.pathPos;
         pathState.pathPosTime = 0;
         options.ignoreCreeps = false;
         options.useCache = false;
+        options._forcedRepath = true;
+        notePath('forcedRepaths');
     }
 
     // PathFinder around creeps only after local bump/swap/step-around has failed.
@@ -1193,12 +1205,18 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
         if (options.ignoreCreeps) cachePath(creep, origin, target, pathInfo);
         if (options.getPath) return pathInfo.path;
 
-        // Success - clear failure state
+        // Success - clear failure state. An identical forced repath is not
+        // success: it shares #236's search-fail hold so traveler does not
+        // PathFinder again every 2–3 ticks. A new path clears the hold.
         delete creep.memory.repathAttempt;
         delete creep.memory.badPathing;
         delete creep.memory._mazeOpsRetry;
         delete creep.memory._pathRangeBump;
-        clearEconomySearchFail(creep);
+        if (options._forcedRepath && options._prevPath && pathInfo.path === options._prevPath) {
+            noteEconomySearchFail(creep, origin, target, false);
+        } else {
+            clearEconomySearchFail(creep);
+        }
 
         return executePath(creep, pathInfo, options, origin, heading, target);
     }
@@ -1219,6 +1237,9 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
     if (isEconomyPathMover(creep) && usedMaze) {
         noteEconomySearchFail(creep, origin, target);
         if (creep.memory) delete creep.memory._mazeOpsRetry;
+    } else if (options._forcedRepath && isEconomyPathMover(creep)) {
+        // Incomplete forced repath (not maze-ops): same hold, no dest drop.
+        noteEconomySearchFail(creep, origin, target, false);
     }
     if (!creep.memory._mazeOpsRetry && (options.maxOps || 0) < MAZE_MAXOPS) {
         creep.memory._mazeOpsRetry = Game.time;
@@ -1399,6 +1420,10 @@ function repathAroundCreeps(creep, heading, pathInfo, origin, target, options) {
     if (creep.memory._shibStuckRepath && creep.memory._shibStuckRepath + 10 >= Game.time) {
         return false;
     }
+    if (economySearchHeld(creep, origin, target || heading)) {
+        notePath('repathBackoffSkips');
+        return false;
+    }
 
     // Packed bunkers: several haulers/drones stalling on a movable friendly
     // used to each fire ignoreCreeps:false PathFinder (10–40 CPU, billed as
@@ -1417,10 +1442,14 @@ function repathAroundCreeps(creep, heading, pathInfo, origin, target, options) {
 
     creep.memory._shibStuckRepath = Game.time;
     pathInfo.pathPosTime = 0;
+    const prevPath = pathInfo.path;
     delete pathInfo.path;
     delete pathInfo.pathPos;
     notePath('stuckRepaths');
-    const around = Object.assign({}, options, {ignoreCreeps: false, useCache: false});
+    const around = Object.assign({}, options, {
+        ignoreCreeps: false, useCache: false, _forcedRepath: true, _prevPath: prevPath,
+    });
+    notePath('forcedRepaths');
     return shibPath(creep, heading, pathInfo, origin, target || heading, around);
 }
 

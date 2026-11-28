@@ -322,7 +322,7 @@ function noteIntelCpu(room, spent, tag) {
     intelNotes.push({r: room, c: Math.round(spent), t: tag});
 }
 
-const KNOWN_PATH_TICKS = {tick: 1, cacheHits: 1, cacheMisses: 1, routeHits: 1, routeFinds: 1, stuckRepaths: 1, matrixClones: 1, arrived: 1, hauledPathHits: 1, hauledPathInvalidations: 1, suffixHits: 1, towerMatrix: 1, breachMatrix: 1};
+const KNOWN_PATH_TICKS = {tick: 1, cacheHits: 1, cacheMisses: 1, routeHits: 1, routeFinds: 1, stuckRepaths: 1, matrixClones: 1, matrixBuilds: 1, matrixReuses: 1, forcedRepaths: 1, repathBackoffSkips: 1, arrived: 1, hauledPathHits: 1, hauledPathInvalidations: 1, suffixHits: 1, towerMatrix: 1, breachMatrix: 1};
 function extraCounts(t) {
     const out = {};
     for (const k in t) {
@@ -347,6 +347,10 @@ function pathingSnapshot() {
         routeFinds: extra ? extra.routeFinds : 0,
         stuckRepaths: extra ? extra.stuckRepaths : 0,
         matrixClones: extra ? extra.matrixClones : 0,
+        matrixBuilds: extra ? extra.matrixBuilds : 0,
+        matrixReuses: extra ? extra.matrixReuses : 0,
+        forcedRepaths: extra ? extra.forcedRepaths : 0,
+        repathBackoffSkips: extra ? extra.repathBackoffSkips : 0,
         arrived: extra ? extra.arrived : 0,
         hauledPathHits: extra ? extra.hauledPathHits : 0,
         hauledPathInvalidations: extra ? extra.hauledPathInvalidations : 0,
