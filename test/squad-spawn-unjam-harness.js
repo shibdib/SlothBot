@@ -30,5 +30,6 @@ assert(src.indexOf('this.unjamSpawnApron();') > 0 && src.indexOf('this.unjamSpaw
 assert(/role === 'longbowSquad'\) continue;/.test(src), 'squad mates are never shoved');
 assert(/let near = this\.isSquadCommitted\(creep\);/.test(src), 'a committed wave is unjammed anywhere, not only beside a spawn');
 
+assert(/if \(role === 'labTech'\) continue;/.test(require('fs').readFileSync(require('path').join(__dirname, '..', 'default', 'roles', 'role.longbowSquad.js'), 'utf8')), 'unjam never shoves the labTech');
 if (failed) { console.error(failed + ' failed'); process.exit(1); }
 console.log('squad-spawn-unjam-harness ok');

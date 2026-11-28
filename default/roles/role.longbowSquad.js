@@ -318,6 +318,11 @@ class RoleLongbowSquad {
             if (!other || other.id === creep.id) continue;
             const role = other.memory && other.memory.role;
             if (role === 'longbowSquad') continue;
+            // Dojo SB-24 seed 5: a body waiting on a lab shoved the labTech that
+            // carried its XZHO2 off the lab every time it came close, so the move
+            // boost never landed and the body was recycled. The labTech is the
+            // fill this body waits for; never ask it to step off.
+            if (role === 'labTech') continue;
             if (vacatePos(other.pos, {reason: 'want', requester: creep, room: creep.room})) asked++;
         }
         if (asked && typeof Memory !== 'undefined' && Memory.dojoDebug === true) {
