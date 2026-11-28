@@ -1,13 +1,12 @@
 'use strict';
 
 /*
- * epcf1 harness: absolute energy-per-CPU floor for non-neighbor remotes.
- * A full 1500-tick window under ENERGY_PER_CPU_FLOOR (1.5) parks the remote.
- * It comes back only at ENERGY_PER_CPU_RESTORE (2.0). Exit neighbors are judged
- * on the same floor; the one exemption is the bootstrap guard (a neighbor of a
- * home with no own storage), which is kept unless a full measured net is
- * strictly negative (the #198 rule). The pre-harvest gate in remoteMining needs game globals, so
- * it is not run here. No Screeps VM. Run: node test/remote-epc-floor-harness.js
+ * epcf1 harness: absolute energy-per-CPU floor for remotes.
+ * A blended energy-per-CPU under ENERGY_PER_CPU_FLOOR (1.5) parks the remote.
+ * It comes back only at ENERGY_PER_CPU_RESTORE (2.0). Exit neighbors and
+ * keeper rooms use the same floor; there is no bootstrap exemption.
+ * The pre-harvest estimator math lives in test/remote-estimate-harness.js.
+ * No Screeps VM. Run: node test/remote-epc-floor-harness.js
  */
 
 const path = require('path');
@@ -42,12 +41,11 @@ assert(a.hold && a.hold.probe === NOW + MIN, '(a) the floor hold waits a full MI
 const aKeeper = rb.applyNetDecision(null, {net: 2, measured: true, epc: 0.88, sticky: false, keeper: true}, NOW);
 assert(aKeeper.veto === true, '(a) a source-keeper remote at epc 0.88 is vetoed by the floor');
 
-// (b) measured epc 0.88 with net +2 does not veto a bootstrap exit-neighbor non-keeper
-// (its home has no storage yet).
+// (b) measured epc 0.88 with net +2 vetoes a bootstrap exit-neighbor non-keeper.
 const b = rb.applyNetDecision(null,
     {net: 2, measured: true, epc: 0.88, sticky: true, keeper: false, bootstrap: true}, NOW);
-assert(b.veto === false, '(b) a bootstrap exit-neighbor non-keeper at epc 0.88 with net +2 is kept');
-assert(b.hold === null, '(b) the exempt neighbor carries no hold');
+assert(b.veto === true, '(b) a bootstrap exit-neighbor non-keeper at epc 0.88 is floor-parked');
+assert(b.hold && b.hold.floor === 1, '(b) the neighbor carries a floor hold');
 
 // (c) epc 1.72 is kept, epc 1.49 is vetoed (both with net +2).
 const c1 = rb.applyNetDecision(null, {net: 2, measured: true, epc: 1.72, sticky: false, keeper: false}, NOW);
@@ -63,24 +61,24 @@ assert(d1.hold && d1.hold.floor === 1, '(d) the parked hold keeps its floor flag
 const d2 = rb.applyNetDecision(parkedHold, {net: 5, measured: true, epc: 2.0, sticky: false, keeper: false}, 1200);
 assert(d2.veto === false && d2.hold === null, '(d) a parked non-neighbor at epc 2.0 unparks');
 
-// (e) a short or unmeasured sample does not veto on the energy-per-CPU floor,
-// and an already-held room with a short sample is not evicted by the estimate.
+// (e) a fresh estimate under the floor is vetoed before harvest. A probe that
+// has not produced a sample is not re-judged on the stale estimate.
 const e1 = rb.applyNetDecision(null, {net: 0, measured: false, epc: 0.5, sticky: false, keeper: false}, NOW);
-assert(e1.veto === false, '(e) an unmeasured fresh non-neighbor is not vetoed by epc alone');
+assert(e1.veto === true, '(e) a fresh remote with estimated epc 0.5 is vetoed before harvest');
 const e2 = rb.applyNetDecision({probe: 1000, reset: 1},
     {net: 0, measured: false, epc: 0.5, sticky: false, keeper: false}, 1200);
-assert(e2.veto === false, '(e) an already-held room with a short sample is not evicted by epc alone');
+assert(e2.veto === false, '(e) a probe with a short sample is not evicted by the estimate');
 
-// (f) pickRemoteToDrop selects a non-neighbor below the floor with no CPU pressure,
-// and never a net-positive exit neighbor for low epc alone.
+// (f) pickRemoteToDrop selects the lowest below-floor remote with no CPU pressure,
+// exit neighbors included.
 const rowsF = [
     {room: 'E1N1', cpu: 1, energyPerCpu: 0.9, ticks: 2000, energyTicks: 2000, exitNeighbor: false, badSince: 0, badSeen: 0},
     {room: 'E2N1', cpu: 1, energyPerCpu: 0.4, ticks: 2000, energyTicks: 2000, exitNeighbor: true, badSince: 0, badSeen: 0},
 ];
 const pf = rc.pickRemoteToDrop(rowsF, {pressure: false, now: 5000, lastDrop: 0});
-assert(pf.room === 'E1N1', '(f) the floor drops a below-floor non-neighbor without CPU pressure');
+assert(pf.room === 'E2N1', '(f) the floor drops the worst below-floor remote, neighbor included');
 const pn = rc.pickRemoteToDrop([rowsF[1]], {pressure: false, now: 5000, lastDrop: 0});
-assert(pn.room === null, '(f) a low-epc exit neighbor is not dropped by the floor alone');
+assert(pn.room === 'E2N1', '(f) a low-epc exit neighbor is dropped by the floor');
 const pAbove = rc.pickRemoteToDrop([
     {room: 'E3N1', cpu: 1, energyPerCpu: 1.6, ticks: 2000, energyTicks: 2000, exitNeighbor: false, badSince: 0, badSeen: 0},
 ], {pressure: false, now: 5000, lastDrop: 0});
@@ -105,8 +103,8 @@ assert(h2.veto === false && h2.hold === null, '(h) a neighbor at epc 2.5 is kept
 const h3 = rb.applyNetDecision(null, Object.assign({net: 0, measured: false, epc: null}, nbr), NOW);
 assert(h3.veto === false && h3.hold === null, '(h) an unmeasured neighbor is kept');
 const h4 = rb.applyNetDecision(null, Object.assign({net: 0.4, measured: true, epc: 0.2}, nbr, {bootstrap: true}), NOW);
-assert(h4.veto === false && h4.hold === null,
-    '(h) a neighbor of a home without storage at epc 0.2 is kept (bootstrap guard)');
+assert(h4.veto === true && h4.hold && h4.hold.floor === 1,
+    '(h) a neighbor of a home without storage at epc 0.2 is floor-parked');
 const h5 = rb.applyNetDecision(null, Object.assign({net: 0.4, measured: true, epc: 1.72}, nbr), NOW);
 assert(h5.veto === false, '(h) a neighbor at epc 1.72 is above the floor and kept');
 
@@ -156,7 +154,7 @@ assert(i3.veto === true && i3.hold && i3.hold.floor === 1 && i3.hold.probe === 5
 
         world({storage: {my: true}}, true);
         let rows = rb.collectRows(null);
-        assert(rows.length === 1 && rows[0].veto === true && rows[0].sticky === true,
+        assert(rows.length === 1 && rows[0].veto === true,
             '(j) a measured neighbor of a storage home at epc 0.19 is vetoed');
         const park = global.Memory._netPark && global.Memory._netPark.E2S1;
         assert(park && park.floor === 1, '(j) the veto is written as a floor hold');
@@ -168,26 +166,27 @@ assert(i3.veto === true && i3.hold && i3.hold.floor === 1 && i3.hold.probe === 5
         dropped.length = 0;
         world({}, true);
         rows = rb.collectRows(null);
-        assert(rows[0].veto === false && !global.Memory._netPark,
-            '(j) a neighbor of a home with no storage is kept (bootstrap guard)');
+        assert(rows.length === 1 && rows[0].veto === true,
+            '(j) a neighbor of a home with no storage is still floor-parked at epc 0.19');
 
         world({storage: {my: false}}, true);
         rows = rb.collectRows(null);
-        assert(rows[0].veto === false, '(j) a home whose storage is not ours counts as bootstrap');
+        assert(rows[0].veto === true, '(j) a home whose storage is not ours is not exempt');
 
         world({storage: {my: true}}, false);
         rows = rb.collectRows(null);
-        assert(rows[0].veto === false && !global.Memory._netPark,
-            '(j) a neighbor with no harvester staffed is not judged');
+        assert(rows[0].veto === true, '(j) an unstaffed neighbor with a full low-epc window is still judged');
 
         world({storage: {my: true}}, true);
         global.Memory._netPark = {E2S1: {probe: 30000, reset: 0, floor: 0}};
         global.Memory._remoteBudget = {rooms: [], closed: 1, tick: 20000};
         rb.dropUnchosen('E1S1');
-        assert(dropped.length === 0, '(j) a non-floor neighbor still keeps its paper in dropUnchosen');
+        assert(dropped.length === 0, '(j) a non-floor parked neighbor still keeps its paper in dropUnchosen');
+        dropped.length = 0;
         global.Memory._netPark = null;
         rb.dropUnchosen('E1S1');
-        assert(dropped.length === 0, '(j) an unparked neighbor is not dropped by dropUnchosen');
+        assert(dropped.length === 1 && dropped[0] === 'E1S1:E2S1',
+            '(j) an unparked neighbor not in a closed set is dropped');
     } finally {
         Module._load = origLoad;
         if (prev.Game === undefined) delete global.Game; else global.Game = prev.Game;

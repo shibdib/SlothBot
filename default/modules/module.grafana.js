@@ -1446,7 +1446,12 @@ function collectRemote(roomName) {
         haul = require('remoteMining').haulBalanceFor(roomName);
     } catch (e) { /* boot */
     }
-    return {
+    let est = null;
+    try {
+        est = require('remoteEstimate').statsFor(roomName);
+    } catch (e) { /* boot */
+    }
+    const out = {
         income: round1(snap.income),
         expense: round1(snap.expense),
         harvestPot: round1(snap.harvestPot),
@@ -1464,6 +1469,12 @@ function collectRemote(roomName) {
         haulHave: haul ? round1(haul.have) : 0,
         haulNeed: haul ? round1(haul.need) : 0,
     };
+    if (est) {
+        out.estNet = est.estNet;
+        out.estCpu = est.estCpu;
+        out.estEpc = est.estEpc;
+    }
+    return out;
 }
 
 function collectOps(cache, byType, targets, targetCount, military, assigned) {

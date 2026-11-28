@@ -310,12 +310,21 @@ function haulWalkTicks(colonyName, destName, score, opts) {
     return Math.max(effectiveHaulScore(colonyName, destName, score) || 0, floor);
 }
 
+/** A colony counts as having its own storage only when that storage is ours. */
+function colonyHasOwnStorage(colonyRoom) {
+    return !!(colonyRoom && colonyRoom.storage && colonyRoom.storage.my);
+}
+
+/**
+ * A colony with no storage of its own yet keeps one remote room (REMOTE_MAX_ROOMS_LOW).
+ * Exit neighbors do not bypass this cap; the cap lifts when its storage exists.
+ */
 function maxRemoteRoomsForColony(colonyRoom) {
     const level = colonyRoom.level || 0;
     let max;
     if (level >= 8) max = cfg('REMOTE_MAX_ROOMS_RCL8', 5);
     else if (level >= 7) max = cfg('REMOTE_MAX_ROOMS_RCL7', 4);
-    else if (level >= 6 || colonyRoom.storage) max = cfg('REMOTE_MAX_ROOMS_RCL6', 2);
+    else if (level >= 6 || colonyHasOwnStorage(colonyRoom)) max = cfg('REMOTE_MAX_ROOMS_RCL6', 2);
     else max = cfg('REMOTE_MAX_ROOMS_LOW', 1);
     return applyCpuOverageCap(colonyRoom, max);
 }
@@ -712,11 +721,19 @@ function sourceNetEnergyPerTick(colonyRoom, sourceEntry, haulers) {
 }
 
 /**
- * Pre-harvest energy per CPU for a remote not yet mined. Net energy uses the
- * same source and hauler math as sourceNetEnergyPerTick. CPU is the flat
- * DEFAULT_CPU estimate from remoteBudget until a real window exists.
+ * Pre-harvest energy per CPU for a remote not yet mined. Uses the
+ * remoteEstimate heap cache (gross regen, amortized spawn, roads,
+ * containers, invader/keeper loss, role CPU + pathing).
  */
 function preHarvestEpc(colonyRoom, sourceEntry) {
+    try {
+        const est = require('remoteEstimate').forRemote(colonyRoom, sourceEntry && sourceEntry.room, {
+            score: sourceEntry && sourceEntry.score,
+        });
+        if (est && est.bEpc != null) return est.bEpc;
+        if (est) return est.epc;
+    } catch (e) { /* estimator optional until the module loads */
+    }
     const budget = require('remoteBudget');
     const haulers = Math.min(sourceHaulersNeeded(colonyRoom, sourceEntry), 2);
     const net = sourceNetEnergyPerTick(colonyRoom, sourceEntry, haulers);
@@ -725,19 +742,17 @@ function preHarvestEpc(colonyRoom, sourceEntry) {
 
 function isRemoteSourceWorthMining(colonyRoom, sourceEntry, options = {}) {
     if (!sourceEntry || !colonyRoom) return false;
-    // A NEW non-neighbor remote must clear the energy-per-CPU floor before its
-    // first harvester. Assigned remotes stay on the measured window and
-    // hysteresis path. Exit neighbors are exempt from this estimate.
-    if (!options.assigned && !isExitNeighbor(colonyRoom.name, sourceEntry.room)) {
+    // A NEW remote must clear the energy-per-CPU floor before its first
+    // harvester. Assigned remotes stay on the measured window and
+    // hysteresis path in remoteBudget. Exit neighbors and keeper rooms
+    // use the same estimate as every other remote.
+    if (!options.assigned) {
         const budget = require('remoteBudget');
         if (preHarvestEpc(colonyRoom, sourceEntry) < budget.ENERGY_PER_CPU_FLOOR) return false;
     }
     // SK rooms compete on keeper net value, including an exit neighbor.
     // A weak adjacent room must be able to lose to a stronger 2-hop room.
     if (isSkRoomName(sourceEntry.room)) return skRoomPickable(colonyRoom, sourceEntry.room);
-    // Next-door remotes are always worth a harvester. Energy state, haul math,
-    // and score caps must not unassign an exit neighbor.
-    if (isExitNeighbor(colonyRoom.name, sourceEntry.room)) return true;
     const keeper = isKeeperYieldRoom(sourceEntry.room);
     // Keeper 4000-energy sources are a package with the SKAttacker. Inflated
     // walk scores (keeper blankets) used to fail the estimate*mult check and
@@ -1121,10 +1136,11 @@ function claimRemoteForColony(colonyName, remoteName) {
 }
 
 /**
- * Parked by a floor hold (Memory._netPark floor): the energy-per-CPU floor, or
- * a dead / long-blocked keeper remote. Not re-kept by the prune. The flag only
- * parks while the hold is live (probe window not open yet, or a CPU drop
- * active). A stale flag left after the probe must not keep a returning room out.
+ * Parked by a floor hold (Memory._netPark floor): the energy-per-CPU floor, a
+ * pre-harvest estimate under it, or a dead / long-blocked keeper remote.
+ * Not re-kept by the prune. The flag only parks while the hold is live
+ * (probe window not open yet, or a CPU drop active). A stale flag left
+ * after the probe must not keep a returning room out.
  */
 function remoteFloorParked(roomName) {
     const park = typeof Memory !== 'undefined' && Memory._netPark ? Memory._netPark[roomName] : null;
@@ -1134,6 +1150,17 @@ function remoteFloorParked(roomName) {
     } catch (e) {
         return true;
     }
+}
+
+function remoteBlendedEpc(colonyRoom, roomName) {
+    try {
+        const row = require('remoteEstimate').cached(roomName)
+            || require('remoteEstimate').forRemote(colonyRoom, roomName);
+        if (row && row.bEpc != null) return row.bEpc;
+        if (row) return row.epc;
+    } catch (e) { /* estimator optional */
+    }
+    return null;
 }
 
 function pruneRemoteRoomCount(colonyName, colonyRoom) {
@@ -1148,17 +1175,24 @@ function pruneRemoteRoomCount(colonyName, colonyRoom) {
 
     // Sector-center rooms ride along with an adjacent SK remote and do not consume a slot.
     const rooms = Object.keys(byRoom).filter(r => !isSectorCenterRoomName(r));
-    const maxRooms = maxRemoteRoomsForColony(colonyRoom);
+    // A colony with no storage of its own keeps one remote room, exit
+    // neighbors and SK rooms included, until its storage is built.
+    const maxRooms = colonyHasOwnStorage(colonyRoom) ? maxRemoteRoomsForColony(colonyRoom) : 1;
     if (rooms.length <= maxRooms) return;
 
-    // Prefer live work, then best (lowest) haul scores. Higher scores are worse.
-    // SK rooms stay assigned across a guard TTL gap — dropping them stranded
-    // the room with no attacker, no harvesters, and no way to re-queue.
+    // Rank by blended energy per CPU, then live work, then haul score.
+    // Floor-parked rooms sort last so they are the ones dropped. Exit
+    // neighbors and keeper rooms compete in the same order.
     ensureClaimIndex();
     rooms.sort((a, b) => {
-        const skA = isSkRoomName(a) ? 0 : 1;
-        const skB = isSkRoomName(b) ? 0 : 1;
-        if (skA !== skB) return skA - skB;
+        const parkA = remoteFloorParked(a) ? 1 : 0;
+        const parkB = remoteFloorParked(b) ? 1 : 0;
+        if (parkA !== parkB) return parkA - parkB;
+        const epcA = remoteBlendedEpc(colonyRoom, a);
+        const epcB = remoteBlendedEpc(colonyRoom, b);
+        if (epcA != null && epcB != null && epcA !== epcB) return epcB - epcA;
+        if (epcA != null && epcB == null) return -1;
+        if (epcA == null && epcB != null) return 1;
         const liveA = !!(liveWorkIndex[colonyName] && liveWorkIndex[colonyName][a]);
         const liveB = !!(liveWorkIndex[colonyName] && liveWorkIndex[colonyName][b]);
         if (liveA !== liveB) return liveA ? -1 : 1;
@@ -1168,30 +1202,21 @@ function pruneRemoteRoomCount(colonyName, colonyRoom) {
     });
 
     const keep = new Set();
-    for (let i = 0; i < rooms.length; i++) {
-        if (isExitNeighbor(colonyName, rooms[i]) && !remoteFloorParked(rooms[i])) keep.add(rooms[i]);
-    }
     for (let i = 0; i < rooms.length && keep.size < maxRooms; i++) {
         if (!remoteFloorParked(rooms[i])) keep.add(rooms[i]);
     }
     for (const remoteName in byRoom) {
         if (isSectorCenterRoomName(remoteName)) keep.add(remoteName);
     }
-    const next = [];
-    const removedByRoom = {};
+    const drop = [];
+    const seenDrop = Object.create(null);
     for (let i = 0; i < targets.length; i++) {
-        const s = targets[i];
-        if (keep.has(s.room)) {
-            next.push(s);
-        } else {
-            if (!removedByRoom[s.room]) removedByRoom[s.room] = [];
-            if (s.source) removedByRoom[s.room].push(s.source);
-        }
+        const name = targets[i] && targets[i].room;
+        if (!name || keep.has(name) || seenDrop[name]) continue;
+        seenDrop[name] = 1;
+        drop.push(name);
     }
-    ROOM_REMOTE_TARGETS[colonyName] = next;
-    for (const remoteName in removedByRoom) {
-        unindexColonyRemote(colonyName, remoteName, removedByRoom[remoteName]);
-    }
+    for (let i = 0; i < drop.length; i++) dropRemoteFromColony(colonyName, drop[i]);
 }
 
 function getColonySkRooms(colonyName) {
@@ -2676,9 +2701,9 @@ function countAssignedRemoteRooms(colonyName, exceptRoom) {
 }
 
 /**
- * New far remotes must beat the current worst assignment by SCORE_BORDERLINE_MARGIN
- * when the colony is at room or staff cap. Adjacent / SK ingest unless home pads
- * are already backing up.
+ * New remotes must beat the current worst assignment by SCORE_BORDERLINE_MARGIN
+ * when the colony is at room or staff cap. Adjacent / SK rooms use the same
+ * pre-harvest energy-per-CPU floor as every other remote.
  */
 function canIngestRemoteSource(colonyRoom, sourceEntry) {
     if (!colonyRoom || !sourceEntry || !sourceEntry.room) return false;
@@ -2688,15 +2713,20 @@ function canIngestRemoteSource(colonyRoom, sourceEntry) {
     for (let i = 0; i < targets.length; i++) {
         if (targets[i] && targets[i].source === sourceEntry.source) return true;
     }
+    // A colony with no storage of its own keeps one remote room. A second
+    // room is refused here; more sources in the kept room still ingest.
+    if (!colonyHasOwnStorage(colonyRoom) && countAssignedRemoteRooms(colonyName, remoteName) >= 1) {
+        return false;
+    }
     if (colonyHomeHaulBacklogged(colonyRoom)) return false;
-    // A next-door remote skips the budget set, but a net or floor park still holds it.
-    const exitNeighbor = isExitNeighbor(colonyName, remoteName) && !isKeeperYieldRoom(remoteName);
+    // Net or floor park holds the remote. Exit neighbors and keeper rooms
+    // go through admit like every other remote.
     try {
         const budget = require('remoteBudget');
-        if (exitNeighbor ? budget.netHeld(remoteName) : !budget.admit(remoteName)) return false;
+        if (budget.netHeld(remoteName) || !budget.admit(remoteName)) return false;
+        if (preHarvestEpc(colonyRoom, sourceEntry) < budget.ENERGY_PER_CPU_FLOOR) return false;
     } catch (e) { /* budget is optional until the module loads */
     }
-    if (isExitNeighbor(colonyName, remoteName) || isKeeperYieldRoom(remoteName)) return true;
     for (let i = 0; i < targets.length; i++) {
         if (targets[i] && targets[i].room === remoteName) return true;
     }
@@ -3871,6 +3901,8 @@ module.exports = {
     cpuOverageThrottle,
     sourceHaulUrgent,
     pruneRoomRemoteTargets,
+    pruneRemoteRoomCount,
+    colonyHasOwnStorage,
     getCandidateRemotesForProbe,
     bootstrapRemoteRoomOnVision,
     maybeRefreshRemoteIntel,
