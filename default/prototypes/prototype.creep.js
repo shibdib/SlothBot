@@ -938,12 +938,19 @@ Creep.prototype.idleFor = function (ticks = 0) {
 
 Creep.prototype.getActiveBodyparts = function (type) {
     if (this.className || !this.body) return 0;
+    let cache = this._activePartCounts;
+    if (!cache || cache.t !== Game.time) {
+        cache = this._activePartCounts = {t: Game.time};
+    }
+    const hit = cache[type];
+    if (hit !== undefined) return hit;
     let count = 0;
     for (let i = this.body.length; i-- > 0;) {
         if (this.body[i].hits > 0) {
             if (this.body[i].type === type) count++;
         } else break;
     }
+    cache[type] = count;
     return count;
 };
 
