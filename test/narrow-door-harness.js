@@ -235,6 +235,29 @@ function testNoCulDeSacHeading() {
     delete global.Game;
 }
 
+function testAlignIgnoresShoveableScouts() {
+    // Seed 2: scouts on the lanes beside the north door were hard walls to the align
+    // search, so the square at the corridor top walked a 60-tile detour round home.
+    const rows = require('./fixtures/w0n1-home-map.json');
+    const wallCh = 'XeSTMWLkFPNO#';
+    const mk = (id, x, y) => ({id: id, name: id, my: true, pos: {x: x, y: y, roomName: 'W0N1'}, fatigue: 0, memory: {role: 'scout'},
+        hasActiveBodyparts: () => true, move: () => 0});
+    const own = [];
+    global.FIND_CREEPS = global.FIND_CREEPS || 101;
+    global.FIND_CONSTRUCTION_SITES = global.FIND_CONSTRUCTION_SITES || 111;
+    global.Game = {time: 1,
+        map: {getRoomTerrain: () => ({get: (x, y) => (wallCh.indexOf((rows[y] || '')[x] || 'X') >= 0 ? 1 : 0)})},
+        rooms: {W0N1: {find: (t) => (t === global.FIND_CREEPS ? own : [])}}};
+    [[29, 1], [29, 2], [29, 3]].forEach((b, i) => own.push(mk('b' + i, b[0], b[1])));
+    const hard = engine.costFor('W0N1', {});
+    const soft = engine.costFor('W0N1', {}, {ownPass: true});
+    const q = [[0, 0], [1, 0], [0, 1], [1, 1]].map((o, i) => ({name: 'm' + i, x: 33 + o[0], y: 4 + o[1], room: 'W0N1', fatigue: 0}));
+    const cross = engine.scriptedCross(q, 1, 25, 'W0N1', 'W0N2', hard, null, null, false, 0, soft);
+    assert(cross.sub === 'align' && cross.intents.m0.dir === 8, 'align heads west to the door past shove-able scouts, got dir ' + cross.intents.m0.dir);
+    delete global.Game;
+}
+
+testAlignIgnoresShoveableScouts();
 testNoCulDeSacHeading();
 testTravelThroughOwnHaulers();
 testRollIntoCombatRoom();

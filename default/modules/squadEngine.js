@@ -2895,7 +2895,7 @@ function sideSlideDir(min, dir, anchor, costAt) {
     return step;
 }
 
-function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, costAtFar, forced, holdTicks) {
+function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, costAtFar, forced, holdTicks, alignCost) {
     let bodyNote = '';
     const arrived = [];
     const here = [];
@@ -2933,8 +2933,12 @@ function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, cos
     if (here.length === members.length && !packed) {
         const anchor = packAnchor(dir, along);
         const min = squareMin(here);
+        // Dojo SB-24 seed 2: two scouts and a hauler on the lanes beside the door were hard
+        // walls to this search, so the square at the corridor top found a complete 60-tile
+        // route round through the home room and walked it, then came back 20 ticks later.
+        // Own creeps that can step aside do not block the align route; run() shoves them.
         const fitted = searchPath(
-            min, {x: anchor.x, y: anchor.y}, costAt,
+            min, {x: anchor.x, y: anchor.y}, alignCost || costAt,
             [[0, 0], [1, 0], [0, 1], [1, 1]], 0, 2000
         );
         // Dojo SB-24: near the door, slide straight sideways onto the door
@@ -4343,7 +4347,7 @@ function plan(input) {
     if (!gap && !duo && members.length === 4 && !facts.pullback && o.intent !== 'pullback') {
         const latched = !giveUp && sq.cross && sq.cross.from && sq.cross.to && sq.cross.along != null;
         if (latched) {
-            cross = scriptedCross(members, sq.cross.dir, sq.cross.along, sq.cross.from, sq.cross.to, costAt, sq.reform, o.costAtFar, !!sq.cross.forced, sq.fatigueHold || 0);
+            cross = scriptedCross(members, sq.cross.dir, sq.cross.along, sq.cross.from, sq.cross.to, costAt, sq.reform, o.costAtFar, !!sq.cross.forced, sq.fatigueHold || 0, travelCost);
             if (cross) {
                 cross.forced = !!sq.cross.forced;
                 cross.scan = sq.cross.scan || '';
@@ -4351,7 +4355,7 @@ function plan(input) {
         } else if (hop && nearLeave && square) {
             const along = exitAlong != null ? exitAlong : null;
             if (along != null) {
-                cross = scriptedCross(members, hop.dir, along, here, neighborRoom(here, hop.dir), costAt, giveUp ? null : sq.reform, o.costAtFar, !!(portal && portal.forced), sq.fatigueHold || 0);
+                cross = scriptedCross(members, hop.dir, along, here, neighborRoom(here, hop.dir), costAt, giveUp ? null : sq.reform, o.costAtFar, !!(portal && portal.forced), sq.fatigueHold || 0, travelCost);
                 if (cross) {
                     cross.forced = !!(portal && portal.forced);
                     cross.scan = portal && portal.scan || '';
