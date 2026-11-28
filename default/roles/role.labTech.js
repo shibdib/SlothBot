@@ -296,11 +296,13 @@ class RoleLabTech {
 
         const pendingPickup = this.creep.memory.tasks.find(t => !t.pickedUp);
         if (pendingPickup && this.creep.store.getFreeCapacity() > 0) {
+            if (this.dumpUnrelatedBeforeBoost(pendingPickup)) return true;
             return this.executePickup(pendingPickup);
         }
 
         const pendingDelivery = this.creep.memory.tasks.find(t => t.pickedUp && this.creep.store[t.resource] > 0);
         if (pendingDelivery) {
+            if (this.dumpUnrelatedBeforeBoost(pendingDelivery)) return true;
             return this.executeDelivery(pendingDelivery);
         }
 
@@ -383,6 +385,74 @@ class RoleLabTech {
         return this.isLabHaul(task);
     }
 
+    // Boost fill or emptying a claim lab. Other minerals in carry must be
+    // deposited first so the fill is one reagent (dojo SB-24 seed 5).
+    dumpUnrelatedBeforeBoost(task) {
+        if (!task || !this.servesLiveClaim(task)) return false;
+        const keep = task.resource;
+        if (!this.unrelatedCarry(keep)) return false;
+        return this.depositUnrelated(keep);
+    }
+
+    unrelatedCarry(keep) {
+        const store = this.creep && this.creep.store;
+        if (!store) return false;
+        for (const res in store) {
+            if (res === keep) continue;
+            if ((store[res] || 0) > 0) return true;
+        }
+        return false;
+    }
+
+    depositUnrelated(keep) {
+        const store = this.creep && this.creep.store;
+        if (!store) return false;
+        let resource;
+        for (const res in store) {
+            if (res === keep) continue;
+            if ((store[res] || 0) > 0) {
+                resource = res;
+                break;
+            }
+        }
+        if (!resource) return false;
+        const labStructMem = this.room.memory && this.room.memory._structureMemory;
+        const labs = this.room.labs || [];
+        let deliveryTarget = null;
+        for (let i = 0; i < labs.length; i++) {
+            const s = labs[i];
+            const mem = labStructMem && s && labStructMem[s.id];
+            if (mem && mem.neededBoost === resource
+                && this.labCanAcceptResource(s, resource)
+                && (s.store.getUsedCapacity(resource) || 0) < (mem.amount || 0)) {
+                deliveryTarget = s;
+                break;
+            }
+        }
+        if (!deliveryTarget) {
+            const piles = [this.room.storage, this.room.terminal];
+            for (let i = 0; i < piles.length; i++) {
+                const s = piles[i];
+                if (s && s.store && (s.store.getFreeCapacity() || 0) >= BALANCE_MIN_TRANSFER
+                    && !(s.structureType === STRUCTURE_TERMINAL && this.isStructureNearFull(s))) {
+                    deliveryTarget = s;
+                    break;
+                }
+            }
+            if (!deliveryTarget) deliveryTarget = this.room.storage || this.room.terminal;
+        }
+        if (!deliveryTarget) {
+            this.creep.drop(resource);
+            return true;
+        }
+        if (this.creep.pos.isNearTo(deliveryTarget)) {
+            this.creep.transfer(deliveryTarget, resource);
+        } else {
+            this.creep.shibMove(deliveryTarget);
+        }
+        return true;
+    }
+
     haulIsForced(haul) {
         if (!haul) return false;
         const lab = Game.getObjectById(haul.deliveryTarget) || Game.getObjectById(haul.withdrawTarget);
@@ -421,6 +491,7 @@ class RoleLabTech {
         delete this.creep.memory._haulSigTick;
         this.creep.memory.tasks = this.batchTasks(haul);
         const pending = this.creep.memory.tasks && this.creep.memory.tasks.find(t => !t.pickedUp);
+        if (pending && this.dumpUnrelatedBeforeBoost(pending)) return;
         if (pending && this.creep.store.getFreeCapacity() > 0) this.executePickup(pending);
     }
 
@@ -458,6 +529,7 @@ class RoleLabTech {
         }
         this.creep.memory.tasks = this.batchTasks(initial);
         const pendingPickup = this.creep.memory.tasks.find(t => !t.pickedUp);
+        if (pendingPickup && this.dumpUnrelatedBeforeBoost(pendingPickup)) return true;
         if (pendingPickup && this.creep.store.getFreeCapacity() > 0) {
             this.executePickup(pendingPickup);
         }
@@ -2421,7 +2493,11 @@ class RoleLabTech {
             // eat the load and skip the other hub mineral sitting in the same store.
             this.batchLabFills(tasks, source, capacity);
         } else if (remaining > 0 && source.structureType === STRUCTURE_LAB && destination.store) {
-            this.batchLabEmpties(tasks, destination, remaining);
+            // A live boost claim: empty that one lab only. Batching other dirty
+            // labs mixed XKHO2+LO+XLHO2 onto the tech, then a fill pickup added
+            // XZHO2 (dojo SB-24 seed 5: 1,240 mixed, move lab never filled).
+            const claims = this.liveClaimState(this.room.labs || []);
+            if (!claims.any) this.batchLabEmpties(tasks, destination, remaining);
         }
         return tasks;
     }
@@ -2453,14 +2529,19 @@ class RoleLabTech {
         // still share the load so both reactions stay fed.
         const greedyBoost = !primaryIsEnergy && !!(destMem && destMem.neededBoost);
 
-        this.allocateFillAmounts([primary, ...first], source, capacity, greedyBoost);
-        for (const t of first) {
+        // One reagent per boost fill. Leftover carry used to pick up the next
+        // wave mineral from the same store (mixed 1,240 load, seed 5).
+        const fillExtras = greedyBoost
+            ? first.filter(t => t.resource === primary.resource)
+            : first;
+        this.allocateFillAmounts([primary, ...fillExtras], source, capacity, greedyBoost);
+        for (const t of fillExtras) {
             if (t.amount > 0) tasks.push(t);
         }
 
         const used = tasks.reduce((sum, t) => sum + (t.amount || 0), 0);
         const leftover = capacity - used;
-        if (leftover > 0 && second.length) {
+        if (leftover > 0 && second.length && !greedyBoost) {
             this.allocateFillAmounts(second, source, leftover);
             for (const t of second) {
                 if (t.amount > 0) tasks.push(t);

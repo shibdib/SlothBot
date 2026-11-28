@@ -335,6 +335,21 @@ class ModuleBodyGenerator {
             generatedBody.splice(cut, 1);
         }
 
+        // labTech walks the lab collar. A 0-MOVE body never drops fatigue
+        // and is pulled (needsTow); a broken tow freezes it in place.
+        if (this.role === 'labTech') {
+            let moves = 0;
+            for (let p = 0; p < generatedBody.length; p++) {
+                if (generatedBody[p] === MOVE) moves++;
+            }
+            if (moves < 1) {
+                if (generatedBody.length < 50
+                    && this.bodyCost(generatedBody.concat([MOVE])) <= this.energyAmount) {
+                    generatedBody.push(MOVE);
+                } else return false;
+            }
+        }
+
         if (!generatedBody.length || this.bodyCost(generatedBody) > this.energyAmount) return false;
 
         bodyCache[cacheKey] = generatedBody;
