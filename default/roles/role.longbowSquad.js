@@ -3973,6 +3973,12 @@ class RoleLongbowSquad {
     catchUpRoute(creep, leader) {
         if (!this.isSquadCommitted(creep) || !leader || !leader.pos || !creep.pos || !Game.map) return false;
         const gap = Game.map.getRoomLinearDistance(creep.pos.roomName, leader.pos.roomName);
+        // Dojo SB-24: a follower on the arrival edge of the leader's own room
+        // took this solo walk as well as the engine's pack move the same tick
+        // (440 multi-move asserts in one batch) and bounced back over the exit.
+        // In the leader's room the engine moves the body; only stragglers in
+        // another room walk alone.
+        if (gap === 0 && creep.pos.roomName === leader.pos.roomName) return false;
         const destRoom = creep.memory && creep.memory.destination;
         const onSide = this.edgeDepth(creep.pos) <= 1 && !(destRoom && this.oneOffForward(creep.pos, destRoom));
         if (gap <= 1 && !onSide) return false;
