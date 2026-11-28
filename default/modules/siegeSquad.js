@@ -732,6 +732,24 @@ function boostsPending(mem) {
 }
 
 // Sealed into the wave. The post-boost pad step stops here, not at grouping.
+// Dojo SB-24 (dirty labs): four boosting bodies filled every tile beside
+// the labs while the labTech carrying the fill stood one step away, and
+// nobody moved for 385+ ticks. A loaded labTech within 2 tiles of this body
+// that is not yet beside the lab (but is close to it) needs the stand.
+// me, lab: {x, y}; techs: [{x, y, loaded}]. Pure so a harness can test it.
+function labTechNeedsStand(me, lab, techs) {
+    if (!me || !lab || !techs) return false;
+    const cheb = (a, b) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
+    for (let i = 0; i < techs.length; i++) {
+        const t = techs[i];
+        if (!t || !t.loaded) continue;
+        const dLab = cheb(t, lab);
+        if (dLab <= 1 || dLab > 4) continue;
+        if (cheb(t, me) <= 2) return true;
+    }
+    return false;
+}
+
 function squadCommitted(mem) {
     if (!mem) return false;
     return !!(mem.initialFormUp || (mem.misc && mem.misc.sealed));
@@ -1275,6 +1293,7 @@ module.exports = {
     pickWaveLeader: pickWaveLeader,
     oscillateFault: oscillateFault,
     labStand: labStand,
+    labTechNeedsStand: labTechNeedsStand,
     labPad: labPad,
     winningMove: winningMove,
     retreatLatch: retreatLatch,

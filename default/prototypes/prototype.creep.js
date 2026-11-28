@@ -3054,8 +3054,23 @@ function moveNearLab(creep, lab, range) {
     return true;
 }
 
-function stepOffBoostLab(creep, lab) {
-    if (creep && creep.memory && require('siegeSquad').squadCommitted(creep.memory)) {
+const LAB_YIELD_TICKS = 6;
+
+function labTechWantsIn(creep, lab) {
+    if (!creep || !lab || !lab.pos || !creep.pos || !creep.pos.findInRange) return false;
+    let techs = [];
+    try {
+        techs = creep.pos.findInRange(FIND_MY_CREEPS, 2, {
+            filter: c => c.id !== creep.id && c.memory && c.memory.role === 'labTech',
+        }).map(c => ({x: c.pos.x, y: c.pos.y, loaded: !!(c.store && c.store.getUsedCapacity() > 0)}));
+    } catch (e) { return false; }
+    if (!techs.length) return false;
+    return require('siegeSquad').labTechNeedsStand(
+        {x: creep.pos.x, y: creep.pos.y}, {x: lab.pos.x, y: lab.pos.y}, techs);
+}
+
+function stepOffBoostLab(creep, lab, force) {
+    if (!force && creep && creep.memory && require('siegeSquad').squadCommitted(creep.memory)) {
         // The squad already owns this body. Log the site and do not move.
         if (typeof Memory !== 'undefined' && Memory.dojoDebug === true) {
             let site = 'stepOffBoostLab';
@@ -3357,6 +3372,15 @@ function applyBoost(creep, entryKey) {
             creep.say(ICONS.boost);
             return moveNearLab(creep, lab, 2);
         }
+        // Dojo SB-24 (dirty labs): yield the stand to a loaded labTech that
+        // cannot reach the lab, and stay off it for a few ticks so the fill
+        // lands instead of the body stepping straight back.
+        if (labTechWantsIn(creep, lab)) creep.memory.labYield = Game.time + LAB_YIELD_TICKS;
+        if (creep.memory.labYield && Game.time < creep.memory.labYield) {
+            if (creep.pos.getRangeTo(lab) >= 2) return true;
+            return stepOffBoostLab(creep, lab, true);
+        }
+        if (creep.memory.labYield) delete creep.memory.labYield;
         if (!creep.pos.isNearTo(lab)) {
             creep.say(ICONS.boost);
             return moveNearLab(creep, lab, 1);
