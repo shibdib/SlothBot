@@ -528,6 +528,28 @@ const idleFor = loadIdleFor();
     global._pfFail = Object.create(null);
 }
 
+{
+    global.INTEL[HOME] = {obstacles: 1};
+    global._pfFail = Object.create(null);
+    global._pfSkipWork = Object.create(null);
+    const h = makeCreep('hau-drop', 25, 25, {
+        role: 'hauler',
+        colony: HOME,
+        destination: 'E37S16',
+        energyDestination: 'pile1',
+        constructionSite: 'site1',
+        task: 'build',
+    });
+    for (let i = 0; i < 20; i++) step(h, hopTarget(), {range: 22});
+    assert(!h.memory.energyDestination, 'three maze misses drop energyDestination');
+    assert(!h.memory.constructionSite, 'three maze misses drop constructionSite');
+    assert(h.memory.destination === 'E37S16', 'three maze misses keep the room destination');
+    assert(h.idleCalls.length === 0, 'dest drop is not idleFor');
+    delete global.INTEL[HOME];
+    global._pfFail = Object.create(null);
+    global._pfSkipWork = Object.create(null);
+}
+
 if (failed) {
     console.error(failed + ' failed');
     process.exit(1);

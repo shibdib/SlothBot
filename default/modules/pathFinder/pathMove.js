@@ -320,6 +320,7 @@ function noteEconomySearchFail(creep, origin, target) {
     rec.key = key;
     const wait = SEARCH_FAIL_BACKOFF[Math.min(rec.n, SEARCH_FAIL_BACKOFF.length) - 1];
     rec.until = Game.time + wait;
+    if (rec.n >= 3) dropUnreachableWorkDest(creep);
 }
 
 function economySearchFailCount(creep) {
@@ -330,6 +331,44 @@ function economySearchFailCount(creep) {
 function economySearchFailUntil(creep) {
     const rec = creep && creep.name && global._pfFail && global._pfFail[creep.name];
     return rec && rec.until ? rec.until : 0;
+}
+
+// After three maze-ops misses the tile is not going to open this trip.
+// Drop the work id (not the room destination) and skip it for a bit so
+// constructionWork can pick another site. Energy dest is dropped the
+// same way; locateEnergy may re-pick the pile, backoff still holds.
+const SKIP_WORK_TICKS = 50;
+
+function skipWorkDest(id) {
+    if (!id) return;
+    if (!global._pfSkipWork) global._pfSkipWork = Object.create(null);
+    global._pfSkipWork[id] = Game.time + SKIP_WORK_TICKS;
+}
+
+function workDestSkipped(id) {
+    const bag = global._pfSkipWork;
+    return !!(bag && id && bag[id] > Game.time);
+}
+
+function dropUnreachableWorkDest(creep) {
+    const mem = creep && creep.memory;
+    if (!mem) return false;
+    let dropped = false;
+    if (mem.constructionSite) {
+        skipWorkDest(mem.constructionSite);
+        mem.constructionSite = undefined;
+        mem.task = undefined;
+        mem.sitePos = undefined;
+        mem.siteRoom = undefined;
+        mem.targetHits = undefined;
+        dropped = true;
+    }
+    if (mem.energyDestination) {
+        skipWorkDest(mem.energyDestination);
+        mem.energyDestination = undefined;
+        dropped = true;
+    }
+    return dropped;
 }
 // END economySearchFail
 
@@ -1520,4 +1559,7 @@ module.exports = {
     economySearchFailUntil,
     clearEconomySearchFail,
     isEconomyPathMover,
+    dropUnreachableWorkDest,
+    workDestSkipped,
+    skipWorkDest,
 };
