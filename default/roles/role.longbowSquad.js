@@ -296,7 +296,9 @@ class RoleLongbowSquad {
     // the boost stall recycled it, so the quad left a body short. After a few
     // idle ticks next to our own spawn, ask each neighbouring non-squad creep
     // to step off. vacatePos refuses fast-filler seats, the hub anchor and
-    // packed squads.
+    // packed squads. A committed (sealed) wave jammed behind a working
+    // economy creep on its way out (a wall builder stood in the 2-wide egress
+    // for 500 ticks in the dojo) gets the same ask anywhere in the room.
     unjamSpawnApron() {
         const creep = this.creep;
         if (!creep || creep.spawning || !creep.room || !creep.pos) return false;
@@ -304,8 +306,8 @@ class RoleLongbowSquad {
         const n = shape.trackJam(creep.memory, creep.pos.x, creep.pos.y, creep.room.name, Game.time);
         if (!shape.jamDue(n) || creep.fatigue > 0) return false;
         const spawns = creep.room.spawns || [];
-        let near = false;
-        for (let i = 0; i < spawns.length; i++) {
+        let near = this.isSquadCommitted(creep);
+        for (let i = 0; !near && i < spawns.length; i++) {
             if (spawns[i] && spawns[i].my !== false && creep.pos.getRangeTo(spawns[i]) <= 2) { near = true; break; }
         }
         if (!near) return false;

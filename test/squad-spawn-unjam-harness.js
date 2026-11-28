@@ -28,6 +28,7 @@ const src = fs.readFileSync(path.join(__dirname, '../default/roles/role.longbowS
 assert(/vacatePos\s*\}\s*=\s*require\("pathTraffic"\)/.test(src), 'role imports vacatePos');
 assert(src.indexOf('this.unjamSpawnApron();') > 0 && src.indexOf('this.unjamSpawnApron();') < src.indexOf('this.creep.memory.idleMil) {'), 'role runs unjam before idle handling');
 assert(/role === 'longbowSquad'\) continue;/.test(src), 'squad mates are never shoved');
+assert(/let near = this\.isSquadCommitted\(creep\);/.test(src), 'a committed wave is unjammed anywhere, not only beside a spawn');
 
 if (failed) { console.error(failed + ' failed'); process.exit(1); }
 console.log('squad-spawn-unjam-harness ok');
