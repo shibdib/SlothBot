@@ -30,8 +30,17 @@
  */
 
 // One energy-per-CPU floor, owned by remoteCpu. remoteCpu has no requires,
-// so this does not create a load cycle.
-const {ENERGY_PER_CPU_FLOOR, ENERGY_PER_CPU_RESTORE} = require('remoteCpu');
+// so this does not create a load cycle. Under Node the harness loads files by
+// path, so the name lookup can fail. The fallback matches remoteCpu's values
+// (the harness asserts they agree).
+let ENERGY_PER_CPU_FLOOR = 1.5;
+let ENERGY_PER_CPU_RESTORE = 2.0;
+try {
+    const cpuFloor = require('remoteCpu');
+    ENERGY_PER_CPU_FLOOR = cpuFloor.ENERGY_PER_CPU_FLOOR;
+    ENERGY_PER_CPU_RESTORE = cpuFloor.ENERGY_PER_CPU_RESTORE;
+} catch (e) { /* node test harness: remoteCpu is not resolvable by name */
+}
 const INTERVAL = 1000;
 const BUDGET_SHARE = 0.35;
 // Same bucket line as the military gate. A low bucket shrinks the share
