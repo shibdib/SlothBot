@@ -2643,6 +2643,7 @@ function settleWaveClaim(creep, lab, resource, dose) {
         nextNames: next,
         resource: resource,
         amount: budget.amount,
+        incoming: !!(creep.waveStillIncoming && creep.waveStillIncoming(true)),
     });
 }
 
@@ -3054,7 +3055,10 @@ function pruneUnusableBoosts(creep) {
         const usedHere = !!(creep.memory.boostedFromLab && lab && creep.memory.boostedFromLab[lab.id] === boost);
         if (lab) {
             releaseBoostLab(creep, lab, usedHere ? (entry.amount || 0) : 0);
-            settleWaveClaim(creep, lab, boost, entry.amount || 0);
+            // Only rewrite/clear the wave claim after this body used the lab.
+            // A healer dropping a WORK row used to settle remain 0 and empty
+            // the mineral before the dismantlers spawned (dojo r12).
+            if (usedHere) settleWaveClaim(creep, lab, boost, entry.amount || 0);
         }
         if (creep.memory.boosts.labs) delete creep.memory.boosts.labs[key];
         delete requested[key];
@@ -3124,7 +3128,10 @@ function moveNearLab(creep, lab, range) {
         function (x, y) { return labTileBlocked(creep, x, y, terrain); },
         range
     );
-    if (!stand) return false;
+    if (!stand) {
+        markLabWait(creep);
+        return false;
+    }
     if (creep.pos.x === stand.x && creep.pos.y === stand.y && creep.pos.roomName === lab.pos.roomName) return true;
     creep.shibMove(new RoomPosition(stand.x, stand.y, lab.pos.roomName), {range: 0, forceSolo: true});
     return true;
@@ -3255,6 +3262,7 @@ function stepOffBoostLab(creep, lab, force) {
     }
     creep.say(ICONS.boost);
     if (best) return creep.shibMove(best, {range: 0, forceSolo: true});
+    markLabWait(creep);
     return true;
 }
 
@@ -3470,7 +3478,9 @@ function applyBoost(creep, entryKey) {
         // is the one that boosted us — otherwise the last WORK body of a
         // waitFor wave is starved of XZH2O (dojo r11).
         releaseBoostLab(creep, lab, usedHere ? amountNeeded : 0);
-        settleWaveClaim(creep, lab, boostNeeded, amountNeeded);
+        // A healer dropping a WORK row used to settle remain 0 and empty
+        // the mineral before the dismantlers spawned (dojo r12).
+        if (usedHere) settleWaveClaim(creep, lab, boostNeeded, amountNeeded);
         delete creep.memory.boosts.requestedBoosts[entryKey];
         if (creep.memory.boosts.labs) delete creep.memory.boosts.labs[entryKey];
         creep.say(ICONS.greenCheck);
@@ -3534,7 +3544,13 @@ function applyBoost(creep, entryKey) {
                 if (creep.pos.getRangeTo(lab) <= 2) return true;
                 return creep.shibMove(lab, {range: 2, forceSolo: true});
             }
-            moveNearLab(creep, lab, 1);
+            // Lab is ready: step to range 1. No free stand is a hold, not a
+            // doomed move onto an occupied pad (dojo r12 / m5 move-stuck).
+            if (!moveNearLab(creep, lab, 1)) {
+                markLabWait(creep);
+                if (creep.pos.getRangeTo(lab) <= 2) return true;
+                return moveToLabPad(creep, lab) || true;
+            }
             return true;
         default:
             creep.say('Error');
@@ -3606,10 +3622,15 @@ function finishBoosting(creep) {
     noteDojoBoost(creep, 'finish', {boosts: creep.memory && creep.memory.hasBoosted});
     releaseAllBoostLabs(creep);
     creep.memory.boostAttempt = true;
+    const counts = partCountsForBoost(creep);
+    const boosted = boostedPartsOnBody(creep).boosted;
     if (!clearBoostPinsIfDone(creep) && requiredSiegeDone(creep)) {
-        require('module.boostClaim').giveUpOptional(
-            creep.memory, partCountsForBoost(creep), boostedPartsOnBody(creep).boosted);
+        require('module.boostClaim').giveUpOptional(creep.memory, counts, boosted);
     }
+    // Exit paths drop pins and the lab map together. r12 left boosts.labs
+    // set after neededBoosts was cleared, then recycled the wave ~400 ticks later.
+    creep.memory.neededBoosts = undefined;
+    creep.memory.boosts = undefined;
 }
 
 function bodyPartCount(creep, part) {
@@ -3819,6 +3840,14 @@ Creep.prototype.tryToBoost = function (bodyPart = []) {
         finishBoosting(this);
         return false;
     }
+    {
+        const counts = partCountsForBoost(this);
+        const boosted = boostedPartsOnBody(this).boosted;
+        if (require('module.boostClaim').staleBoostClaim(this.memory, counts, boosted)) {
+            finishBoosting(this);
+            return false;
+        }
+    }
 
     if (this.ticksToLive < BOOST_TTL_FLOOR && !isWaitForWave(this)) {
         finishBoosting(this);
@@ -3841,6 +3870,15 @@ Creep.prototype.tryToBoost = function (bodyPart = []) {
     if (!this.memory.boosts) {
         const plan = buildBoostPlan(this, bodyPart);
         if (!_.size(plan)) {
+            const counts = partCountsForBoost(this);
+            const boosted = boostedPartsOnBody(this).boosted;
+            // Pins gone is not an exit. r12 finished here after reconcile
+            // dropped a heal pin the dismantler never carried, then left
+            // with 0 boosted parts.
+            if (require('module.boostClaim').shouldFinishBoosting(this.memory, counts, boosted)) {
+                finishBoosting(this);
+                return false;
+            }
             if (this.memory.neededBoosts && !this.memory.hasBoosted) {
                 if (isWaitForWave(this)) return false;
                 if (!this.memory.boostWaitTick) this.memory.boostWaitTick = Game.time;
@@ -3850,9 +3888,10 @@ Creep.prototype.tryToBoost = function (bodyPart = []) {
                     this.recycleCreep();
                     return true;
                 }
-                finishBoosting(this);
-                return false;
             }
+            if (isWaitForWave(this)) return false;
+            if (!this.memory.boostWaitTick) this.memory.boostWaitTick = Game.time;
+            if (Game.time - this.memory.boostWaitTick < SOLO_BOOST_WAIT_TICKS) return true;
             finishBoosting(this);
             return false;
         }
@@ -3902,12 +3941,22 @@ Creep.prototype.tryToBoost = function (bodyPart = []) {
         requested: planRows,
     });
     if (planStep.action === 'finish') {
-        finishBoosting(this);
-        return false;
+        const counts = partCountsForBoost(this);
+        const boosted = boostedPartsOnBody(this).boosted;
+        const claim = require('module.boostClaim');
+        if (claim.shouldFinishBoosting(this.memory, counts, boosted)
+            || claim.staleBoostClaim(this.memory, counts, boosted)) {
+            finishBoosting(this);
+            return false;
+        }
     }
 
     if (!_.size(this.memory.boosts.requestedBoosts)) {
-        if (planStep.action !== 'reopen') {
+        const counts = partCountsForBoost(this);
+        const boosted = boostedPartsOnBody(this).boosted;
+        const claim = require('module.boostClaim');
+        if (claim.shouldFinishBoosting(this.memory, counts, boosted)
+            || claim.staleBoostClaim(this.memory, counts, boosted)) {
             finishBoosting(this);
             return false;
         }
@@ -3925,22 +3974,25 @@ Creep.prototype.tryToBoost = function (bodyPart = []) {
                 this.memory.boosts.requestedBoosts = leftover;
                 this.memory.boosts.labs = labs;
             } else {
-                if (isWaitForWave(this) && (!planCoversExpectedBoosts(this, {}) || !waitForMayFinishBoosting(this))) {
-                    if (!waitForMayFinishBoosting(this)) {
-                        // Required HEAL/TOUGH are on; leftover optional pins
-                        // (neededBoosts.moveBoost with no claim) must not loop
-                        // or recycle the forming wave (dojo SB-24 seeds 7-9).
-                        if (requiredSiegeDone(this)) {
-                            require('module.boostClaim').giveUpOptional(this.memory, partCountsForBoost(this));
-                            finishBoosting(this);
-                            return false;
-                        }
-                        this.memory.boosts = undefined;
-                        return false;
-                    }
+                // Rebuild onto the labs we still hold. Dropping boosts here
+                // released the claim before boostCreep (dojo r12, 0 boosted parts).
+                const plan = buildBoostPlan(this, bodyPart);
+                if (_.size(plan)) {
+                    this.memory.boosts.requestedBoosts = plan;
+                    attachReservedLabs(this);
+                    return applyBoost(this, pickActiveEntry(this));
+                }
+                // Required HEAL/TOUGH are on; leftover optional pins
+                // (neededBoosts.moveBoost with no claim) must not loop
+                // or recycle the forming wave (dojo SB-24 seeds 7-9).
+                if (requiredSiegeDone(this)) {
+                    claim.giveUpOptional(this.memory, counts, boosted);
                     finishBoosting(this);
                     return false;
                 }
+                if (isWaitForWave(this)) return false;
+                if (!this.memory.boostWaitTick) this.memory.boostWaitTick = Game.time;
+                if (Game.time - this.memory.boostWaitTick < SOLO_BOOST_WAIT_TICKS) return true;
                 finishBoosting(this);
                 return false;
             }

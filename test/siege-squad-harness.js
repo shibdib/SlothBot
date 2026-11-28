@@ -404,6 +404,8 @@ function testMoveGuards() {
     }, 1);
     assert(occupied && !(occupied.x === 19 && occupied.y === 33),
         'boost travel does not stand on a tile an unmoved creep still holds, ' + JSON.stringify(occupied));
+    const packed = shape.labStand({x: 18, y: 34}, {x: 20, y: 34}, function () { return true; }, 1);
+    assert(!packed, 'no stand when every adjacent tile is occupied — do not issue a doomed move');
     const boosting = [
         {name: 'a', leader: true, pending: true},
         {name: 'b', pending: false},
