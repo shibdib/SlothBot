@@ -38,7 +38,7 @@ const {
     planRevertSteps,
     planPadSteps
 } = require("module.pathFinder");
-const {isBumperCandidate, yieldOccupant} = require("pathTraffic");
+const {isBumperCandidate, yieldOccupant, vacatePos} = require("pathTraffic");
 const {
     squadCanTankTowerDumps,
     squadSurvivesIncoming,
@@ -291,6 +291,39 @@ class RoleLongbowSquad {
         return true;
     }
 
+    // Dojo SB-24: a freshly spawned body boxed in by economy creeps (haulers,
+    // labTech, shuttles) got an incomplete path, never reached the labs, and
+    // the boost stall recycled it, so the quad left a body short. After a few
+    // idle ticks next to our own spawn, ask each neighbouring non-squad creep
+    // to step off. vacatePos refuses fast-filler seats, the hub anchor and
+    // packed squads.
+    unjamSpawnApron() {
+        const creep = this.creep;
+        if (!creep || creep.spawning || !creep.room || !creep.pos) return false;
+        const shape = require('siegeSquad');
+        const n = shape.trackJam(creep.memory, creep.pos.x, creep.pos.y, creep.room.name, Game.time);
+        if (!shape.jamDue(n) || creep.fatigue > 0) return false;
+        const spawns = creep.room.spawns || [];
+        let near = false;
+        for (let i = 0; i < spawns.length; i++) {
+            if (spawns[i] && spawns[i].my !== false && creep.pos.getRangeTo(spawns[i]) <= 2) { near = true; break; }
+        }
+        if (!near) return false;
+        const mates = creep.pos.findInRange(FIND_MY_CREEPS, 1);
+        let asked = 0;
+        for (let i = 0; i < mates.length; i++) {
+            const other = mates[i];
+            if (!other || other.id === creep.id) continue;
+            const role = other.memory && other.memory.role;
+            if (role === 'longbowSquad') continue;
+            if (vacatePos(other.pos, {reason: 'want', requester: creep, room: creep.room})) asked++;
+        }
+        if (asked && typeof Memory !== 'undefined' && Memory.dojoDebug === true) {
+            require('dojoDebug').dbg('squad', {phase: 'spawn-unjam', name: creep.name, asked: asked, x: creep.pos.x, y: creep.pos.y});
+        }
+        return asked > 0;
+    }
+
     performRoleActions() {
         try {
         this.rememberSiegePos();
@@ -301,6 +334,7 @@ class RoleLongbowSquad {
         }
         // Last tick's freeze must not count again if this tick shoots or moves.
         this.creep._siegeIdle = undefined;
+        this.unjamSpawnApron();
         if (this.creep.memory.idleMil) {
             idleMilitary.run(this.creep);
             return;

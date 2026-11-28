@@ -749,6 +749,28 @@ function waveBoostOpen(mems) {
 // Engine rule (movement.checkObstacleAtXY): a creep cannot step onto its own
 // player's construction site for an obstacle structure (extension, lab, ...).
 // A lab stand on such a site is unreachable; the body re-picks it forever.
+// A big squad body spawns onto an apron crowded by economy creeps. When its
+// position has not changed for SPAWN_JAM_TICKS ticks next to its own spawn it
+// asks the neighbours to step off (pathTraffic.vacatePos). Pure counter so the
+// rule is testable: returns the number of consecutive ticks on one tile.
+const SPAWN_JAM_TICKS = 3;
+function trackJam(mem, x, y, roomName, tick) {
+    if (!mem) return 0;
+    const j = mem._jam;
+    if (j && j.x === x && j.y === y && j.r === roomName && j.t === tick - 1) {
+        j.n += 1;
+        j.t = tick;
+    } else if (j && j.x === x && j.y === y && j.r === roomName && j.t === tick) {
+        // same tick twice (role run twice): keep the count
+    } else {
+        mem._jam = {x: x, y: y, r: roomName, t: tick, n: 0};
+    }
+    return mem._jam.n;
+}
+function jamDue(count) {
+    return count >= SPAWN_JAM_TICKS;
+}
+
 const STAND_OBSTACLE_SITES = ['spawn', 'extension', 'link', 'storage', 'tower', 'observer',
     'powerSpawn', 'extractor', 'lab', 'terminal', 'nuker', 'factory', 'constructedWall'];
 function siteBlocksStand(site) {
@@ -1247,6 +1269,9 @@ module.exports = {
     waveBoostOpen: waveBoostOpen,
     creepBlocksStand: creepBlocksStand,
     siteBlocksStand: siteBlocksStand,
+    trackJam: trackJam,
+    jamDue: jamDue,
+    SPAWN_JAM_TICKS: SPAWN_JAM_TICKS,
     pickWaveLeader: pickWaveLeader,
     oscillateFault: oscillateFault,
     labStand: labStand,
