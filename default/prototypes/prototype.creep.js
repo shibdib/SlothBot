@@ -505,7 +505,35 @@ function spawnApronRange(room, x, y) {
     return min;
 }
 
-function parkTileScore(pos, hub, room, ignoreId, goal) {
+// BEGIN spawnExitPark
+function onSpawnExitTile(room, x, y) {
+    return spawnApronRange(room, x, y) === 1;
+}
+
+function spawnExitParkScore(spawnRange, allowSpawnExit) {
+    if (spawnRange === 1 && !allowSpawnExit) return -Infinity;
+    if (spawnRange <= 2) return -12;
+    return 0;
+}
+
+function spawnParkExempt(creep) {
+    const mem = creep && creep.memory;
+    if (!mem) return false;
+    if (mem.military || mem.grouped || mem.holdPortal) return true;
+    if (isSquadCreep(creep) || isQuadCreep(creep)) return true;
+    if (mem.role === 'hubManager') return true;
+    if (isIdleParked(creep)) return true;
+    if (mem.role === 'fastFiller') {
+        if (mem.inPlace) return true;
+        const seat = mem.seat || (mem.other && mem.other.seatX != null
+            ? {x: mem.other.seatX, y: mem.other.seatY} : null);
+        if (seat && creep.pos && creep.pos.x === seat.x && creep.pos.y === seat.y) return true;
+    }
+    return false;
+}
+// END spawnExitPark
+
+function parkTileScore(pos, hub, room, ignoreId, goal, allowSpawnExit) {
     if (!pos) return -Infinity;
     if (pos.checkForWall && pos.checkForWall()) return -Infinity;
     if (pos.checkForObstacleStructure && pos.checkForObstacleStructure()) return -Infinity;
@@ -517,8 +545,9 @@ function parkTileScore(pos, hub, room, ignoreId, goal) {
     if (goal) score += (thisRangeDelta(pos, goal, hub)) * 8;
     if (pos.checkForRoad && pos.checkForRoad()) score -= 6;
     else score += 4;
-    if (spawnApronRange(room, pos.x, pos.y) <= 2) score -= 12;
-    return score;
+    const spawnScore = spawnExitParkScore(spawnApronRange(room, pos.x, pos.y), allowSpawnExit);
+    if (spawnScore === -Infinity) return -Infinity;
+    return score + spawnScore;
 }
 
 function thisRangeDelta(pos, goal, hub) {
@@ -622,19 +651,22 @@ Creep.prototype.parkOffBunkerTraffic = function (allowPath) {
     const {x, y} = this.pos;
     const nearEdge = x <= 2 || x >= 47 || y <= 2 || y >= 47;
     const onApron = spawnApronRange(room, x, y) <= 2;
+    const allowSpawnExit = spawnParkExempt(this);
+    const onSpawnExit = !allowSpawnExit && onSpawnExitTile(room, x, y);
     // Cheap exit first: the road look and both goal builds are only needed
     // when the creep is not already clear of the bunker. Same decision as before.
-    if (milCpu.parkEarlyExit(hubRange, nearEdge, onApron,
+    // A creep on a spawn's 8 tiles is not clear — spawning needs that exit.
+    if (!onSpawnExit && milCpu.parkEarlyExit(hubRange, nearEdge, onApron,
         () => !!(this.pos.checkForRoad && this.pos.checkForRoad()))) return false;
     const dest = this.memory && this.memory.destination;
     const goal = parkExitGoal(room, dest, this.name) || radialParkGoal(room, this.pos, hub, this.name);
-    if (goal && this.pos.getRangeTo(goal) <= 1 && hubRange > 6 && !onApron) return false;
+    if (!onSpawnExit && goal && this.pos.getRangeTo(goal) <= 1 && hubRange > 6 && !onApron) return false;
 
     let bestDir = 0;
-    let bestScore = parkTileScore(this.pos, hub, room, this.id, goal);
+    let bestScore = parkTileScore(this.pos, hub, room, this.id, goal, allowSpawnExit);
     for (let dir = 1; dir <= 8; dir++) {
         const pos = this.pos.getAdjacentPosition(dir);
-        const score = parkTileScore(pos, hub, room, this.id, goal);
+        const score = parkTileScore(pos, hub, room, this.id, goal, allowSpawnExit);
         if (score > bestScore) {
             bestScore = score;
             bestDir = dir;
@@ -796,7 +828,9 @@ Object.defineProperty(Creep.prototype, "idle", {
             return 0;
         }
 
-        if (!heap.idleSet) {
+        const onSpawnExit = this.pos && !spawnParkExempt(this)
+            && onSpawnExitTile(this.room, this.pos.x, this.pos.y);
+        if (!heap.idleSet || onSpawnExit) {
             const militaryCreep = this.hasActiveBodyparts(ATTACK) || this.hasActiveBodyparts(RANGED_ATTACK);
             const noMove = !this.hasActiveBodyparts(MOVE);
             const parked = isIdleParked(this);
@@ -823,6 +857,16 @@ Object.defineProperty(Creep.prototype, "idle", {
             // can reach storage.
             // Colony haulers idle near the hub. parkOffBunkerTraffic pushes
             // waiting remotes to the edge, which left haulers on exits.
+            // Idle creeps on a spawn's 8 tiles jam the egg. Step off first,
+            // even if idleSet was already true. Military / hub / fastfill seats
+            // are spawnParkExempt.
+            if (onSpawnExit && this.parkOffBunkerTraffic(true)) {
+                return heap.idle || 1;
+            }
+            if (onSpawnExit) {
+                this.say(_.sample([ICONS.wait23, ICONS.wait21, ICONS.wait19, ICONS.wait17, ICONS.wait13, ICONS.wait11, ICONS.wait7, ICONS.wait10, ICONS.wait3, ICONS.wait1]), true);
+                return heap.idle;
+            }
             if ((militaryCreep && this.pos.checkForRampart()) || (noMove && parked)) {
                 heap.idleSet = true;
             } else if (!(this.memory && this.memory.role === 'hauler') && this.parkOffBunkerTraffic(false)) {
