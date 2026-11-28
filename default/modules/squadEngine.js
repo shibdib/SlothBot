@@ -1598,7 +1598,18 @@ function holdTiredExit(intents, members, costAt, costAtFrom, costAtFar, leader, 
     const release = info && (info.forced || info.body);
     if (!anyoneAcross && dir && !release) {
         if (anyFatigue(list)) squadBlock = true;
-        for (let i = 0; i < list.length && !squadBlock; i++) {
+        // Dojo SB-24 seed 4: a latched cross kept dir while the square was
+        // still 9 rows inland. Every plain step leaves a heavy body some
+        // fatigue, so all four held at fatigue 0 for 50 ticks. Only the roll
+        // itself (a body on the ring or stepping onto it) must be clean.
+        let rolling = false;
+        for (let i = 0; i < list.length; i++) {
+            const m = list[i];
+            if (!m || (info.to && m.room === info.to)) continue;
+            const st = intents[m.name];
+            if (onEdge(m.x, m.y) || stepsOntoRing(m, (st && st.dir) || dir)) rolling = true;
+        }
+        for (let i = 0; i < list.length && !squadBlock && rolling; i++) {
             const m = list[i];
             if (!m || (info.to && m.room === info.to)) continue;
             const here = roomCost(m, leader, costAt, costAtFrom);
@@ -5935,6 +5946,7 @@ function intentDisagrees(intent, phase, why, pullFlag) {
 module.exports = {
     sideSlideDir: sideSlideDir,
     shoveOff: shoveOff,
+    holdTiredExit: holdTiredExit,
     scriptedCross: scriptedCross,
     costFor: costFor,
     packAnchor: packAnchor,

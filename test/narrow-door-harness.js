@@ -132,6 +132,25 @@ function testShoveOntoOpenTile() {
     delete global.Game;
 }
 
+function testInlandLatchNoFatigueHold() {
+    // Seed 4: latched north cross, square still at 18..19,10..11, all fatigue 0.
+    // A plain step leaves this heavy body fatigue, but it is not the roll.
+    const swampy = () => 1; // plain everywhere
+    const mk = (n, x, y) => ({name: n, x: x, y: y, room: 'W0N1', fatigue: 0, movePower: 4, weight: 20});
+    const members = [mk('a', 18, 10), mk('b', 19, 10), mk('c', 18, 11), mk('d', 19, 11)];
+    const intents = {};
+    for (const m of members) intents[m.name] = {dir: 1, source: 'cross', action: 'align'};
+    engine.holdTiredExit(intents, members, swampy, null, swampy, members[0], {dir: 1, to: 'W0N2', along: 25});
+    for (const m of members) assert(intents[m.name].dir === 1, 'inland body ' + m.name + ' keeps moving, got ' + JSON.stringify(intents[m.name]));
+    // At the ring the same body still holds the roll.
+    const ring = [mk('a', 25, 1), mk('b', 26, 1), mk('c', 25, 2), mk('d', 26, 2)];
+    const ri = {};
+    for (const m of ring) ri[m.name] = {dir: 1, source: 'cross', action: 'roll'};
+    engine.holdTiredExit(ri, ring, swampy, null, swampy, ring[0], {dir: 1, to: 'W0N2', along: 25});
+    assert(ring.some((m) => ri[m.name].dir !== 1 || ri[m.name].reason === 'fatigue'), 'a roll that leaves fatigue still holds');
+}
+
+testInlandLatchNoFatigueHold();
 testShoveOntoOpenTile();
 testCrossShovesOwn();
 testDoorColumns();
