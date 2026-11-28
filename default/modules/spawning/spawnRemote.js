@@ -435,6 +435,12 @@ function colonyAlreadyIngestedRemote(colonyName, rName) {
 
 function ingestColonyRemoteSources(colonyRoom, rName, options = {}) {
     ensureSkIntel(rName);
+    // A remote parked by netHeld (clearly negative measured net, energy-per-CPU
+    // floor, or a CPU drop) is not re-papered by refresh or ingest. The probe
+    // window reopens it. Exit-neighbor net parks are covered here too.
+    let parked = false;
+    try { parked = require('remoteBudget').netHeld(rName); } catch (e) { parked = false; }
+    if (parked) return false;
     if (isSkRoom(rName) && !remoteMining.isAllowedSkRoom(colonyRoom.name, rName)) return false;
     const adjacent = options.adjacent || remoteMining.isExitNeighbor(colonyRoom.name, rName);
     if (adjacent) remoteMining.ensureAdjacentMiningRoute(colonyRoom.name, rName);
