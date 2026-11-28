@@ -63,7 +63,52 @@ function testNoLatchBack() {
     assert(li.a.dir !== 1, 'a lone step onto the combat exit is still latched, got ' + JSON.stringify(li.a));
 }
 
+
+function quad(minX, minY, fat) {
+    return [
+        {name: 'a', room: 'W0N2', x: minX, y: minY, fatigue: fat || 0},
+        {name: 'b', room: 'W0N2', x: minX + 1, y: minY, fatigue: fat || 0},
+        {name: 'c', room: 'W0N2', x: minX, y: minY + 1, fatigue: fat || 0},
+        {name: 'd', room: 'W0N2', x: minX + 1, y: minY + 1, fatigue: fat || 0},
+    ];
+}
+
+function testSidewaysFirst() {
+    const cost = w0n2North();
+    const anchor = engine.packAnchor(1, 25);
+    assert(anchor.x === 25 && anchor.y === 1, 'pack anchor for the 25,26 door is 25,1, got ' + JSON.stringify(anchor));
+    // The r6 failure: square at 26-27,1-2 (and one row back) beside the wall.
+    assert(engine.sideSlideDir({x: 26, y: 1}, 1, anchor, cost) === 7, 'front row on y=1 off-column slides straight left');
+    assert(engine.sideSlideDir({x: 27, y: 2}, 1, anchor, cost) === 7, 'two rows back still slides left first');
+    assert(engine.sideSlideDir({x: 23, y: 3}, 1, anchor, cost) === 3, 'off-column on the other side slides right');
+    assert(engine.sideSlideDir({x: 25, y: 2}, 1, anchor, cost) === 0, 'already on the door columns: no slide');
+    assert(engine.sideSlideDir({x: 28, y: 6}, 1, anchor, cost) === 0, 'far from the door: normal approach');
+    // Through the scripted cross: every body takes the same sideways step.
+    const cross = engine.scriptedCross(quad(26, 2), 1, 25, 'W0N2', 'W0N3', cost, null, null, false, 0);
+    const dirs = ['a', 'b', 'c', 'd'].map((n) => cross && cross.intents && cross.intents[n] && cross.intents[n].dir);
+    assert(dirs.every((d) => d === 7), 'scripted cross slides the whole 2x2 left, got ' + JSON.stringify(dirs));
+    assert(dirs.every((d) => d !== 1 && d !== 8), 'no body steps toward the exit while off-column');
+}
+
+function testDoorIgnoresOwnScouts() {
+    // Our scouts on 25,1 and 26,0 must not hide the only 2-wide lane.
+    const scouts = [
+        {id: 's1', my: true, pos: {x: 25, y: 1, roomName: 'W0N2'}, fatigue: 0, memory: {role: 'scout'}, hasActiveBodyparts: () => true, move: () => 0},
+        {id: 's2', my: true, pos: {x: 26, y: 0, roomName: 'W0N2'}, fatigue: 0, memory: {role: 'scout'}, hasActiveBodyparts: () => true, move: () => 0},
+    ];
+    global.FIND_CREEPS = global.FIND_CREEPS || 101;
+    global.FIND_CONSTRUCTION_SITES = global.FIND_CONSTRUCTION_SITES || 111;
+    global.Game = {time: 1, rooms: {W0N2: {find: (t) => (t === global.FIND_CREEPS ? scouts : [])}}};
+    const hard = engine.costFor('W0N2', {});
+    const soft = engine.costFor('W0N2', {}, {ownPass: true});
+    assert(hard(25, 1) >= engine.BLOCKED, 'squad step cost still treats a scout as an obstacle');
+    assert(soft(25, 1) < engine.BLOCKED && soft(26, 0) < engine.BLOCKED, 'door cost lets shove-able own creeps through');
+    delete global.Game;
+}
+
 testDoorColumns();
 testNoLatchBack();
+testSidewaysFirst();
+testDoorIgnoresOwnScouts();
 if (failed) { console.error('narrow-door-harness: ' + failed + ' failure(s)'); process.exit(1); }
 console.log('narrow-door-harness: PASS');

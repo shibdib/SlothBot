@@ -2807,6 +2807,22 @@ function touchesEdge(members) {
 // onto the tile the front left. The same step continues until all four are
 // inland in the next room as a 2×2. A tired body holds the whole roll:
 // the front stays on the arrival edge and the back stays put.
+// Front row of the 2x2 within SIDE_SLIDE_DEPTH of the exit edge and its
+// columns off the door pair: the straight sideways step toward the door
+// columns, when that 2x2 is open. 0 otherwise.
+const SIDE_SLIDE_DEPTH = 3;
+function sideSlideDir(min, dir, anchor, costAt) {
+    if (!min || !anchor || !dir) return 0;
+    const horizontal = dir === 1 || dir === 5;
+    const depth = dir === 1 ? min.y : dir === 5 ? 48 - min.y : dir === 7 ? min.x : 48 - min.x;
+    if (depth > SIDE_SLIDE_DEPTH) return 0;
+    const off = horizontal ? anchor.x - min.x : anchor.y - min.y;
+    if (!off) return 0;
+    const step = horizontal ? (off > 0 ? 3 : 7) : (off > 0 ? 5 : 1);
+    if (!slotsOpen(min.x + DX[step], min.y + DY[step], costAt)) return 0;
+    return step;
+}
+
 function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, costAtFar, forced, holdTicks) {
     let bodyNote = '';
     const arrived = [];
@@ -2849,7 +2865,11 @@ function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, cos
             min, {x: anchor.x, y: anchor.y}, costAt,
             [[0, 0], [1, 0], [0, 1], [1, 1]], 0, 2000
         );
-        let step = !fitted.incomplete && fitted.dir && staysOffExit(here, fitted.dir) ? fitted.dir : 0;
+        // Dojo SB-24: near the door, slide straight sideways onto the door
+        // columns first. A diagonal that reaches the row next to the exit
+        // off-column leaves a body facing a wall (W0N2 north, 27,0).
+        let step = sideSlideDir(min, dir, anchor, costAt);
+        if (!step) step = !fitted.incomplete && fitted.dir && staysOffExit(here, fitted.dir) ? fitted.dir : 0;
         if (!step) step = groupSlide(here, anchor, costAt);
         if (!staysOffExit(here, step)) step = 0;
         return {
@@ -4065,7 +4085,7 @@ function plan(input) {
         }
         prefer = n ? prefer / n : 25;
         const skipped = giveUp && sq.cross ? sq.cross.along : null;
-        portal = findPortal(costAt, hop.dir, prefer, o.costAtFar, giveUp ? null : sq.crossAlong, skipped);
+        portal = findPortal(o.doorCost || costAt, hop.dir, prefer, o.doorCostFar || o.costAtFar, giveUp ? null : sq.crossAlong, skipped);
         if (portal.along != null) {
             const anchor = packAnchor(hop.dir, portal.along);
             goal.x = anchor.x;
@@ -4920,7 +4940,12 @@ function isOwnObstacleSite(site) {
     return false;
 }
 
-function costFor(roomName, squadIds) {
+// opts.ownPass: own creeps that can be shoved aside do not block. Used for
+// the door choice only (dojo SB-24: two of our scouts bouncing on the W0N2
+// north exit made the only 2-wide lane look blocked, so the quad filed
+// through one column and staged on x=26-27 beside the walled 27,0).
+function costFor(roomName, squadIds, opts) {
+    const ownPass = !!(opts && opts.ownPass);
     const grid = plainTiles(roomName);
     const tired = Object.create(null);
     const obstacle = Object.create(null);
@@ -4930,6 +4955,7 @@ function costFor(roomName, squadIds) {
         for (let i = 0; i < creeps.length; i++) {
             const c = creeps[i];
             if (!c || !c.pos || (squadIds && squadIds[c.id])) continue;
+            if (ownPass && c.my && canShove(c)) continue;
             tired[c.pos.x + ',' + c.pos.y] = 1;
         }
         const findSites = typeof FIND_CONSTRUCTION_SITES !== 'undefined' ? FIND_CONSTRUCTION_SITES : 111;
@@ -5274,6 +5300,13 @@ function run(role) {
         const farName = out ? neighborRoom(creep.pos.roomName, out.dir) : '';
         if (farName) costAtFar = costFor(farName, ids);
     }
+    const doorCost = costFor(creep.pos.roomName, ids, {ownPass: true});
+    let doorCostFar = null;
+    if (costAtFar && creep.pos && goalRoom) {
+        const outD = exitToward(creep.pos.roomName, goalRoom);
+        const farD = outD ? neighborRoom(creep.pos.roomName, outD.dir) : '';
+        if (farD) doorCostFar = costFor(farD, ids, {ownPass: true});
+    }
     const towers = [];
     const threats = [];
     let critical = false;
@@ -5362,6 +5395,8 @@ function run(role) {
         })(),
         costAtFar: costAtFar,
         costAtFrom: costAtFrom,
+        doorCost: doorCost,
+        doorCostFar: doorCostFar,
         facing: mem.squadOrientation || 0,
         choke: mem.sq && mem.sq.shape === 'file',
         intent: intent,
@@ -5871,6 +5906,10 @@ function intentDisagrees(intent, phase, why, pullFlag) {
 }
 
 module.exports = {
+    sideSlideDir: sideSlideDir,
+    scriptedCross: scriptedCross,
+    costFor: costFor,
+    packAnchor: packAnchor,
     findPortal: findPortal,
     stagingSlots: stagingSlots,
     doorRun: doorRun,
