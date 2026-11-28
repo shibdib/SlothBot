@@ -5715,6 +5715,29 @@ function run(role) {
             (byRoom[m.room] = byRoom[m.room] || []).push({x: nx, y: ny, room: m.room});
         }
         for (const rn in byRoom) yieldTiles(members, byRoom[rn]);
+        // Dojo SB-24 seed 5: a scout parked on the landing in the next room held the
+        // whole square one tick at the door (cross-hold, fatigue 0). Ask own creeps
+        // on the two tiles beyond the border to step aside while the square is still
+        // on its last rows, so the landing is already free when the roll starts.
+        if (crossDir && crossDir % 2 === 1) {
+            const ahead = [];
+            const into = neighborRoom(members[0] && members[0].room, crossDir);
+            for (let i = 0; i < members.length && into; i++) {
+                const m = members[i];
+                if (!m || edgeDepth(m.x, m.y) > 3) continue;
+                for (let k = 1; k <= 3; k++) {
+                    let nx = m.x + DX[crossDir] * k;
+                    let ny = m.y + DY[crossDir] * k;
+                    if (nx >= 0 && ny >= 0 && nx <= 49 && ny <= 49) continue;
+                    if (nx < 0) nx += 50;
+                    if (nx > 49) nx -= 50;
+                    if (ny < 0) ny += 50;
+                    if (ny > 49) ny -= 50;
+                    ahead.push({x: nx, y: ny, room: into});
+                }
+            }
+            if (ahead.length) yieldTiles(members, ahead);
+        }
     }
     // A drone within one tile of a landing can step onto it the same tick
     // the squad vacates it. Shove our own creeps aside; otherwise hold.
