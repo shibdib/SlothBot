@@ -711,8 +711,27 @@ function sourceNetEnergyPerTick(colonyRoom, sourceEntry, haulers) {
     return rate - HARVESTER_E_PER_TICK - haulers * HAULER_E_PER_TICK - reserverShare;
 }
 
+/**
+ * Pre-harvest energy per CPU for a remote not yet mined. Net energy uses the
+ * same source and hauler math as sourceNetEnergyPerTick. CPU is the flat
+ * DEFAULT_CPU estimate from remoteBudget until a real window exists.
+ */
+function preHarvestEpc(colonyRoom, sourceEntry) {
+    const budget = require('remoteBudget');
+    const haulers = Math.min(sourceHaulersNeeded(colonyRoom, sourceEntry), 2);
+    const net = sourceNetEnergyPerTick(colonyRoom, sourceEntry, haulers);
+    return net / budget.DEFAULT_CPU;
+}
+
 function isRemoteSourceWorthMining(colonyRoom, sourceEntry, options = {}) {
     if (!sourceEntry || !colonyRoom) return false;
+    // A NEW non-neighbor remote must clear the energy-per-CPU floor before its
+    // first harvester. Assigned remotes stay on the measured window and
+    // hysteresis path. Exit neighbors are exempt from this estimate.
+    if (!options.assigned && !isExitNeighbor(colonyRoom.name, sourceEntry.room)) {
+        const budget = require('remoteBudget');
+        if (preHarvestEpc(colonyRoom, sourceEntry) < budget.ENERGY_PER_CPU_FLOOR) return false;
+    }
     // SK rooms compete on keeper net value, including an exit neighbor.
     // A weak adjacent room must be able to lose to a stronger 2-hop room.
     if (isSkRoomName(sourceEntry.room)) return skRoomPickable(colonyRoom, sourceEntry.room);
