@@ -257,6 +257,20 @@ function testAlignIgnoresShoveableScouts() {
     delete global.Game;
 }
 
+function testNoSidestepWobble() {
+    // Seeds 1/4/6/8: the shared step north is not takeable this tick (a creep on the landing). A
+    // sidestep that gets no closer to the goal is a wobble, so the square holds.
+    const cost = (x, y) => (y < 10 ? 255 : 1);
+    const quad = [[10, 10], [11, 10], [10, 11], [11, 11]].map((o, i) => ({name: 'm' + i, x: o[0], y: o[1], room: 'W0N1', fatigue: 0}));
+    const intents = {};
+    quad.forEach((m) => { intents[m.name] = {dir: 1, source: 'pack', action: 'square'}; });
+    engine.lockFormedSquare(intents, quad, cost, false, {x: 10, y: 0, range: 0});
+    quad.forEach((m) => {
+        assert(!intents[m.name].dir, 'a zero-progress sidestep is a hold, got dir ' + intents[m.name].dir);
+    });
+}
+
+testNoSidestepWobble();
 testAlignIgnoresShoveableScouts();
 testNoCulDeSacHeading();
 testTravelThroughOwnHaulers();

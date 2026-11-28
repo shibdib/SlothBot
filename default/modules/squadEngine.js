@@ -2750,7 +2750,10 @@ function otherClearDir(members, shared, costAt, stayInRoom, goal) {
             best = dir;
         }
     }
-    if (goal && goal.x != null && bestScore < 0) return 0;
+    // Dojo SB-24 seeds 1/4/6/8: a sidestep that does not get closer is an A-B-A-B wobble
+    // across the swamp band while a creep sits on the landing. Only a clear step that makes
+    // progress is worth taking; otherwise the square holds and the shove clears the tile.
+    if (goal && goal.x != null && bestScore <= 0) return 0;
     return best;
 }
 
@@ -6028,6 +6031,7 @@ module.exports = {
     shoveOff: shoveOff,
     holdTiredExit: holdTiredExit,
     squareTravelDir: squareTravelDir,
+    lockFormedSquare: lockFormedSquare,
     scriptedCross: scriptedCross,
     costFor: costFor,
     packAnchor: packAnchor,
