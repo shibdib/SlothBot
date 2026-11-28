@@ -83,7 +83,8 @@ function freshModule() {
     return require(FILE);
 }
 
-// Mirror of the grafana writers: write only when loaded, on tick % 20 === 0.
+// Mirror of the grafana writers: write only when loaded, on tick % 20 === statsPhase(20)
+// (13 by default, off the shared % 20 === 0 gameplay tick).
 const grafanaWrites = {30: 0, 31: 0, 32: 0};
 let grafanaMisses = 0;
 function grafanaTick(sm) {
