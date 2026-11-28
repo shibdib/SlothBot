@@ -194,7 +194,14 @@ class RoleFastFiller {
             return;
         }
         if (action.act === 'transfer' || action.act === 'withdraw') {
-            const target = Game.getObjectById(action.id);
+            let target = null;
+            for (let i = 0; i < adjacent.length; i++) {
+                if (adjacent[i] && adjacent[i].id === action.id) {
+                    target = adjacent[i].obj || null;
+                    break;
+                }
+            }
+            if (!target) target = Game.getObjectById(action.id);
             if (!target) {
                 creep.memory.other.ffAdj = 0;
                 return;
