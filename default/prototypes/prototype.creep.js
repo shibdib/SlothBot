@@ -3023,6 +3023,17 @@ function labTileBlocked(creep, x, y, roomTerrain) {
         if (kind === 'rampart' && (structs[i].my || structs[i].isPublic)) continue;
         return true;
     }
+    // Own obstacle construction sites block movement too (dojo SB-24: an
+    // extension site on the nearest lab stand parked a quad body for 1300 ticks).
+    try {
+        const lookS = typeof LOOK_CONSTRUCTION_SITES !== 'undefined' ? LOOK_CONSTRUCTION_SITES : 'constructionSite';
+        const pos = new RoomPosition(x, y, creep.pos.roomName);
+        const sites = pos.lookFor ? (pos.lookFor(lookS) || []) : [];
+        const shape = require('siegeSquad');
+        for (let i = 0; i < sites.length; i++) {
+            if (shape.siteBlocksStand(sites[i])) return true;
+        }
+    } catch (e4) { /* no site list */ }
     return false;
 }
 

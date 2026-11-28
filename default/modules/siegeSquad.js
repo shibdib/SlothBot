@@ -746,6 +746,18 @@ function waveBoostOpen(mems) {
 
 // A creep that has not left the tile yet blocks a lab stand. One that
 // already issued a move this tick is stepping off and does not.
+// Engine rule (movement.checkObstacleAtXY): a creep cannot step onto its own
+// player's construction site for an obstacle structure (extension, lab, ...).
+// A lab stand on such a site is unreachable; the body re-picks it forever.
+const STAND_OBSTACLE_SITES = ['spawn', 'extension', 'link', 'storage', 'tower', 'observer',
+    'powerSpawn', 'extractor', 'lab', 'terminal', 'nuker', 'factory', 'constructedWall'];
+function siteBlocksStand(site) {
+    if (!site || !site.my) return false;
+    const types = typeof OBSTACLE_OBJECT_TYPES !== 'undefined' && OBSTACLE_OBJECT_TYPES
+        ? OBSTACLE_OBJECT_TYPES : STAND_OBSTACLE_SITES;
+    return types.indexOf(site.structureType) >= 0;
+}
+
 function creepBlocksStand(body, selfId) {
     if (!body || body.id === selfId) return false;
     if ((body.fatigue || 0) > 0) return true;
@@ -1234,6 +1246,7 @@ module.exports = {
     squadOwnsBody: squadOwnsBody,
     waveBoostOpen: waveBoostOpen,
     creepBlocksStand: creepBlocksStand,
+    siteBlocksStand: siteBlocksStand,
     pickWaveLeader: pickWaveLeader,
     oscillateFault: oscillateFault,
     labStand: labStand,
