@@ -3065,6 +3065,51 @@ function moveNearLab(creep, lab, range) {
     return true;
 }
 
+function markLabWait(creep) {
+    if (!creep) return;
+    creep._labWait = true;
+    creep._moveIssuer = 'lab-wait';
+    creep._moveReason = 'lab-wait';
+}
+
+// Chebyshev-2 ring, not the range-1 stand. moveNearLab(range 2) still
+// accepts a stand tile and is how waiting bodies used to camp the pad.
+function moveToLabPad(creep, lab) {
+    if (!creep || !lab || !lab.pos || !creep.pos) return false;
+    let terrain = null;
+    try { terrain = creep.room && creep.room.getTerrain ? creep.room.getTerrain() : null; } catch (e) { terrain = null; }
+    const pad = require('siegeSquad').labPad(
+        {x: lab.pos.x, y: lab.pos.y},
+        {x: creep.pos.x, y: creep.pos.y},
+        function (x, y) { return labTileBlocked(creep, x, y, terrain); }
+    );
+    if (!pad) return false;
+    if (creep.pos.x === pad.x && creep.pos.y === pad.y && creep.pos.roomName === lab.pos.roomName) return true;
+    creep.shibMove(new RoomPosition(pad.x, pad.y, lab.pos.roomName), {range: 0, forceSolo: true});
+    return true;
+}
+
+// Wait off the stand until this lab is ready. A move onto an occupied
+// stand is what fired move-stuck while the fill was still walking in.
+function parkForLab(creep, lab) {
+    markLabWait(creep);
+    if (!creep || !lab || !creep.pos) return true;
+    const range = creep.pos.getRangeTo(lab);
+    if (!creep.hasActiveBodyparts(MOVE)) {
+        if (range <= 1) return stepOffBoostLab(creep, lab, true);
+        if (range <= 2) {
+            if (creep.memory.towDestination) clearTrailerTowState(creep);
+            return true;
+        }
+        creep.say(ICONS.boost);
+        return moveToLabPad(creep, lab) || moveNearLab(creep, lab, 2);
+    }
+    if (range <= 1) return stepOffBoostLab(creep, lab, true);
+    if (range === 2) return true;
+    creep.say(ICONS.boost);
+    return moveToLabPad(creep, lab) || true;
+}
+
 const LAB_YIELD_TICKS = 6;
 
 function labTechWantsIn(creep, lab) {
@@ -3347,17 +3392,13 @@ function applyBoost(creep, entryKey) {
     if (!lab) return true;
 
     const unboostedPart = creep.body.find(p => p.type === boostType && !p.boost);
-    const alreadyBoosted = creep.memory.hasBoosted && creep.memory.hasBoosted.includes(boostNeeded);
-    // Attribution: only mark this lab done if it's the one that actually boosted us.
-    // Otherwise a creep with the same body part boosted by another lab would
-    // decrement this lab's reservation and starve still-waiting creeps.
-    const boostedFromHere = creep.memory.boostedFromLab && creep.memory.boostedFromLab[lab.id] === boostNeeded;
 
-    if (!unboostedPart && alreadyBoosted && boostedFromHere) {
+    if (!unboostedPart) {
         releaseBoostLab(creep, lab, amountNeeded);
         delete creep.memory.boosts.requestedBoosts[entryKey];
         if (creep.memory.boosts.labs) delete creep.memory.boosts.labs[entryKey];
         creep.say(ICONS.greenCheck);
+        if (clearBoostPinsIfDone(creep)) finishBoosting(creep);
         return true;
     }
 
@@ -3370,32 +3411,11 @@ function applyBoost(creep, entryKey) {
         const waitFor = creep.memory.misc && creep.memory.misc.waitFor;
         if (!(waitFor > 1) && !creep.memory.hasBoosted && creep.hasActiveBodyparts(MOVE) &&
             creep.handleRenewing(BOOST_RENEW_WAITING)) return true;
-        // 0-MOVE on the access pad blocks fill. Step to range 2 and sit until
-        // the lab is ready — pathing back (or to a spawn) re-blocks labTech.
-        if (!creep.hasActiveBodyparts(MOVE)) {
-            if (creep.pos.isNearTo(lab)) return stepOffBoostLab(creep, lab);
-            // Sit at range 2 once there so labTech can fill. Clearing dest
-            // while still at spawn left 0-MOVE boosters stranded on the apron.
-            if (creep.pos.getRangeTo(lab) <= 2) {
-                if (creep.memory.towDestination) clearTrailerTowState(creep);
-                return true;
-            }
-            creep.say(ICONS.boost);
-            return moveNearLab(creep, lab, 2);
-        }
         // Dojo SB-24 (dirty labs): yield the stand to a loaded labTech that
         // cannot reach the lab, and stay off it for a few ticks so the fill
         // lands instead of the body stepping straight back.
         if (labTechWantsIn(creep, lab)) creep.memory.labYield = Game.time + LAB_YIELD_TICKS;
-        if (creep.memory.labYield && Game.time < creep.memory.labYield) {
-            if (creep.pos.getRangeTo(lab) >= 2) return true;
-            return stepOffBoostLab(creep, lab, true);
-        }
-        if (creep.memory.labYield) delete creep.memory.labYield;
-        if (!creep.pos.isNearTo(lab)) {
-            creep.say(ICONS.boost);
-            return moveNearLab(creep, lab, 1);
-        }
+        if (creep.memory.labYield && Game.time >= creep.memory.labYield) delete creep.memory.labYield;
         creep.memory.boostNotReady = (creep.memory.boostNotReady || 0) + 1;
         if (creep.memory.boostNotReady === 1 || creep.memory.boostNotReady % 25 === 0) {
             const have = (lab.store && lab.store[boostNeeded]) || 0;
@@ -3403,7 +3423,9 @@ function applyBoost(creep, entryKey) {
                 log.a(`${creep.name} waiting at lab for ${boostNeeded} (${have}/${amountNeeded}), tick ${creep.memory.boostNotReady}`, 'BOOST:');
             }
         }
-        return true;
+        // 0-MOVE and MOVE both wait off the stand. Sitting on it blocked
+        // labTech and issued a move that never left the tile (dojo r10).
+        return parkForLab(creep, lab);
     }
 
     creep.memory.boostNotReady = undefined;
@@ -3445,12 +3467,14 @@ function applyBoost(creep, entryKey) {
             delete creep.memory.boosts.requestedBoosts[entryKey];
             if (creep.memory.boosts.labs) delete creep.memory.boosts.labs[entryKey];
             creep.say(ICONS.testFinished);
+            if (clearBoostPinsIfDone(creep)) finishBoosting(creep);
             return true;
         }
         case ERR_NOT_IN_RANGE:
         case ERR_NOT_ENOUGH_RESOURCES:
             creep.say(ICONS.boost);
             if (waitForMateOnLab(creep, lab)) {
+                markLabWait(creep);
                 if (creep.pos.getRangeTo(lab) <= 2) return true;
                 return creep.shibMove(lab, {range: 2, forceSolo: true});
             }
@@ -3481,13 +3505,55 @@ function releaseAllBoostLabs(creep) {
     dropBoostReservations(creep);
 }
 
+function boostedPartsOnBody(creep) {
+    const boosted = {};
+    const unboosted = {};
+    const body = creep && creep.body;
+    if (!body) return {boosted: boosted, unboosted: unboosted, done: false};
+    for (let i = 0; i < body.length; i++) {
+        const p = body[i];
+        if (!p) continue;
+        const type = p.type || p;
+        if (!type || typeof type !== 'string') continue;
+        if (p.boost) boosted[type] = 1;
+        else unboosted[type] = 1;
+    }
+    const parts = ['heal', 'tough', 'move', 'work', 'ranged_attack', 'attack', 'carry'];
+    let open = 0;
+    for (let i = 0; i < parts.length; i++) {
+        const part = parts[i];
+        if (!unboosted[part]) continue;
+        if (isDemotedPart(creep, part)) continue;
+        if (creep.memory && creep.memory.optionalBoostReleased && isOptionalSiegeBoost(part)) continue;
+        open++;
+    }
+    return {boosted: boosted, unboosted: unboosted, done: open === 0};
+}
+
+// Drop leftover neededBoosts as soon as every boostable part is boosted,
+// or the remaining unboosted parts are optionals that were given up.
+function clearBoostPinsIfDone(creep) {
+    if (!creep || !creep.memory) return false;
+    const claim = require('module.boostClaim');
+    const counts = partCountsForBoost(creep);
+    const parts = boostedPartsOnBody(creep);
+    if (parts.done) {
+        claim.giveUpOptional(creep.memory, counts, parts.boosted);
+        creep.memory.neededBoosts = undefined;
+        return true;
+    }
+    claim.reconcileBoosts(creep.memory, counts, parts.boosted);
+    return false;
+}
+
 function finishBoosting(creep) {
     noteDojoBoost(creep, 'finish', {boosts: creep.memory && creep.memory.hasBoosted});
     releaseAllBoostLabs(creep);
     creep.memory.boostAttempt = true;
-    const claim = require('module.boostClaim');
-    if (requiredSiegeDone(creep)) claim.giveUpOptional(creep.memory, partCountsForBoost(creep));
-    else claim.reconcileBoosts(creep.memory, partCountsForBoost(creep));
+    if (!clearBoostPinsIfDone(creep) && requiredSiegeDone(creep)) {
+        require('module.boostClaim').giveUpOptional(
+            creep.memory, partCountsForBoost(creep), boostedPartsOnBody(creep).boosted);
+    }
 }
 
 function bodyPartCount(creep, part) {
@@ -3673,6 +3739,10 @@ Creep.prototype.reserveWaveBoosts = function () {
 
 Creep.prototype.tryToBoost = function (bodyPart = []) {
     if (this.memory.boostAttempt) return false;
+    if (clearBoostPinsIfDone(this)) {
+        finishBoosting(this);
+        return false;
+    }
 
     if (this.ticksToLive < BOOST_TTL_FLOOR && !isWaitForWave(this)) {
         finishBoosting(this);

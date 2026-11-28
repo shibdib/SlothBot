@@ -314,6 +314,12 @@ function testMoveGuards() {
     assert(shape.dojoFault({kind: 'dir-wall', blocks: [{kind: 'wall'}]}) === 'dir-wall', 'a wall step is an assertion');
     assert(shape.dojoFault({kind: 'move-stuck', rc: 0, fatigue: 0, swap: true, issued: true, moved: false, streak: 1}) === '',
         'one tick blocked by a squadmate who is leaving is traffic, not a stall');
+    assert(shape.dojoFault({kind: 'move-stuck', rc: 0, fatigue: 0, swap: false, issued: true, moved: false, streak: 3, labWait: true}) === '',
+        'a lab wait is a chosen hold, not a stall');
+    assert(shape.dojoFault({kind: 'move-stuck', rc: 0, fatigue: 0, swap: false, issued: true, moved: false, streak: 3, hold: true}) === '',
+        'an explicit hold is not a stall');
+    assert(shape.boostParkRange(false) === 2 && shape.boostParkRange(true) === 1,
+        'wait off the stand until the lab is ready, then step on');
     assert(shape.dojoFault({kind: 'move-stuck', rc: 0, fatigue: 0, swap: false, issued: true, moved: false, streak: 3}) === 'move-stuck',
         'three OK moves that do not change position are a stall');
     assert(shape.dojoFault({kind: 'move-stuck', rc: 0, fatigue: 0, swap: false, issued: true, moved: false, blocked: true, creepBlock: false, streak: 1}) === 'move-stuck',

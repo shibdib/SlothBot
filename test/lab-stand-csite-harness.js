@@ -29,6 +29,11 @@ const stand = shape.labStand({x: 17, y: 32}, {x: 16, y: 30}, blocked, 1);
 assert(stand && !(stand.x === 17 && stand.y === 31), 'stand skips the site tile, got ' + JSON.stringify(stand));
 assert(stand && Math.max(Math.abs(stand.x - 17), Math.abs(stand.y - 32)) === 1, 'stand is adjacent to the lab');
 
+const pad = shape.labPad({x: 17, y: 32}, {x: 16, y: 30}, blocked);
+assert(pad && Math.max(Math.abs(pad.x - 17), Math.abs(pad.y - 32)) === 2, 'the wait pad is off the stand');
+assert(shape.boostParkRange(false) === 2 && shape.boostParkRange(true) === 1,
+    'wait at range 2, step on at range 1');
+
 // Wiring: labTileBlocked consults construction sites through siteBlocksStand.
 const src = fs.readFileSync(path.join(__dirname, '../default/prototypes/prototype.creep.js'), 'utf8');
 const fn = src.slice(src.indexOf('function labTileBlocked('), src.indexOf('function moveNearLab('));

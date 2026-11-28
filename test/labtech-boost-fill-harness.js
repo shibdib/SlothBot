@@ -307,6 +307,34 @@ function testNoBatchEmptyDuringClaim() {
         'a live claim empty is one lab, not a mixed dirty-lab batch, got ' + JSON.stringify(tasks));
 }
 
+function testLeaveBoostStandAfterFill() {
+    Game.time = 1103;
+    const room = makeRoom('W0N4');
+    const lab = makeLab(room, 's0', 36, 31, {
+        neededBoost: 'XZHO2', amount: 300, requestors: ['bow'], paused: true, requested: Game.time,
+    }, pile({energy: 1600}), null);
+    const tech = makeTech(room, {});
+    tech.creep.pos = pos(35, 31);
+    const dests = [];
+    const PrevRP = global.RoomPosition;
+    global.RoomPosition = function (x, y, roomName) { this.x = x; this.y = y; this.roomName = roomName; };
+    tech.creep.shibMove = function (target) {
+        dests.push({x: target && target.x, y: target && target.y});
+        return 0;
+    };
+    try {
+        assert(tech.planner.leaveBoostStand(lab) === true, 'labTech steps off after a boost fill');
+        assert(dests.length === 1 && Math.max(Math.abs(dests[0].x - 36), Math.abs(dests[0].y - 31)) === 2,
+            'the step is onto the range-2 pad, got ' + JSON.stringify(dests[0]));
+        tech.creep.pos = pos(34, 31);
+        assert(tech.planner.leaveBoostStand(lab) === false, 'already off the stand');
+        const src = fs.readFileSync(path.join(ROOT, 'default/roles/role.labTech.js'), 'utf8');
+        assert(/leaveBoostStand\(deliveryTarget\)/.test(src), 'executeDelivery leaves the stand after a boost fill');
+    } finally {
+        global.RoomPosition = PrevRP;
+    }
+}
+
 function testLabTechBodyHasMove() {
     const econ = fs.readFileSync(path.join(ROOT, 'default/modules/bodies/bodyEconomic.js'), 'utf8');
     const start = econ.indexOf('labTech(gen)');
@@ -328,6 +356,7 @@ function testLabTechBodyHasMove() {
 testDumpUnrelatedBeforeFill();
 testNoMixedBoostFillBatch();
 testNoBatchEmptyDuringClaim();
+testLeaveBoostStandAfterFill();
 testLabTechBodyHasMove();
 
 if (failed) {
