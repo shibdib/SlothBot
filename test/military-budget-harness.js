@@ -126,7 +126,7 @@ function testWaves() {
     const quad = mb.borderDecision(patrol);
     assert(quad.queue === 'squad' && quad.waitFor === 4, 'border patrol still sends a quad when open');
     const heldPatrol = mb.borderDecision(Object.assign({}, patrol, {gated: true}));
-    assert(heldPatrol.queue === 'solo' && heldPatrol.waitFor === 1, 'a gated patrol does not start a squad wave');
+    assert(heldPatrol.queue === 'squad' && heldPatrol.waitFor === 2, 'a gated patrol still sends a duo; a solo flees a healer group');
     const finish = mb.borderDecision(Object.assign({}, patrol, {gated: true, forming: 1}));
     assert(finish.queue === 'squad' && finish.waitFor === 2, 'a forming patrol duo finishes as a duo');
     const busy = mb.borderDecision(Object.assign({}, patrol, {gated: true, committed: 4}));

@@ -63,6 +63,17 @@ function testIntelGate() {
     const intel = {microUpdate: 1, cached: 1, threatLevel: 3};
     assert.strictEqual(sched.ownedIntelDue('W1N1', intel, 200, 1500), true, 'threat bypasses a spent intel budget');
     assert.strictEqual(sched.ownedIntelDue('W1N1', null, 200, 1500), true, 'first vision bypasses a spent intel budget');
+
+    const freshRemote = {microUpdate: 50, cached: 50, threatLevel: 0};
+    assert.strictEqual(sched.remoteIntelDue({hostileCreeps: [{id: 'inv'}]}, freshRemote, 50), true,
+        'live hostiles bypass a fresh remote intel window');
+    assert.strictEqual(sched.remoteIntelDue({invaderCore: {level: 0}, hostileCreeps: []}, freshRemote, 50), true,
+        'an invader core bypasses a fresh remote intel window');
+    assert.strictEqual(sched.remoteIntelDue({hostileCreeps: []}, freshRemote, 50), false,
+        'a peaceful fresh remote still waits for the light window');
+    const leftover = {microUpdate: 50, cached: 50, threatLevel: 2, invaderTTL: 400};
+    assert.strictEqual(sched.remoteIntelDue({hostileCreeps: []}, leftover, 50), true,
+        'leftover invaderTTL still runs intel so an empty look can resume the remote');
     delete global.Game;
 }
 

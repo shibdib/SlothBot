@@ -2178,8 +2178,9 @@ function visHasInvaderCore(room) {
 }
 
 /**
- * A level-0 invader core has no towers and no owner, so a regular attacker can
- * kill it before it levels up. Prune keeps the claim while it is clearable.
+ * A level-0 or level-1 invader core has no towers, so a regular attacker can
+ * kill it. Level 2+ (or any core with towers) is skipped and the remote
+ * suspends. Prune keeps the claim while it is clearable.
  */
 function clearableInvaderCore(remoteName) {
     if (!remoteName || typeof INTEL === 'undefined') return false;
@@ -2190,10 +2191,12 @@ function clearableInvaderCore(remoteName) {
     const vis = Game.rooms[remoteName];
     if (vis) {
         if (visHasHostileTower(vis)) return false;
-        if (vis.invaderCore && (vis.invaderCore.level || 0) !== 0) return false;
-        return true;
+        const level = vis.invaderCore ? (vis.invaderCore.level || 0) : (intel.invaderCoreLevel || 0);
+        return level <= 1;
     }
-    return intel.invaderCoreLevel === 0;
+    const level = intel.invaderCoreLevel;
+    if (level == null) return true;
+    return level <= 1;
 }
 
 /** Towers/cores are not a short invader wave — paper claims sit in [Er] until dropped. */

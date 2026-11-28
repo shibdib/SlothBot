@@ -852,6 +852,12 @@ function handleThreatLevel(room, remoteName) {
     if (!remoteName || !INTEL[remoteName]) return;
     if (remoteMining.isKeeperYieldRoom(remoteName) || INTEL[remoteName].sk) return;
     room.memory.borderPatrol = remoteName;
+    // Queue on the remote pass (every 5 ticks) instead of waiting on misc
+    // (every 12). Civilians have already fled; the body has to start now.
+    try {
+        require('spawnMisc').queueBorderPatrol(room, remoteName);
+    } catch (e) { /* spawnMisc optional in harness extracts */
+    }
 }
 
 function remoteCreepArmed(creep) {
@@ -919,6 +925,8 @@ function assignedRemoteNeedsPatrol(remoteName, homeName) {
         player,
         threatLevel: player ? Math.max(intel.threatLevel || 0, 3) : (intel.threatLevel || 2),
         hostilePower: intel.hostilePower || 1,
+        parts: intel.hostileParts,
+        boosted: !!intel.hostileBoosted,
         ttl,
         distance,
     });
@@ -1529,7 +1537,7 @@ function processRemoteSpecificTasks(room, remoteName) {
     remoteMining.trackRemoteRoom(remoteName, room);
     remoteMining.noteRemoteRoom(remoteName);
     if (!isSkRoom(remoteName)) handleReservation(room, remoteName);
-    if (INTEL[remoteName].invaderCore) handleInvaderCore(room, remoteName);
+    if (INTEL[remoteName].invaderCore > Game.time) handleInvaderCore(room, remoteName);
 }
 
 let skipRemoteTick = -1;
@@ -1630,8 +1638,7 @@ function coreClearColony(remoteName) {
     return pick;
 }
 
-/** Level-0 invader cores in our owned rooms or on our remote lists (not allied) get a clearing attacker. */
-const coreClearScanTick = Object.create(null);
+/** Level 0–1 invader cores in our owned rooms or on our remote lists (not allied) get a clearing attacker. */
 let coreClearAssignTick = -1;
 let coreClearByColony = Object.create(null);
 
@@ -1658,9 +1665,8 @@ function coreClearAssignments() {
 }
 
 function queueLevelZeroCoreClears(room, activeRemotes) {
-    // remoteCreepQueue is already throttled per room, so a Game.time modulo would never line up.
-    if (coreClearScanTick[room.name] && Game.time - coreClearScanTick[room.name] < 10) return;
-    coreClearScanTick[room.name] = Game.time;
+    // remoteCreepQueue is already throttled per room (REMOTE_INTERVAL). A
+    // second 10-tick skip meant every other remote pass ignored a new core.
     const active = activeRemotes || [];
     const assigned = coreClearAssignments()[room.name] || [];
     for (let i = 0; i < assigned.length; i++) {
@@ -1676,6 +1682,13 @@ function handleInvaderCore(room, remoteName) {
     // SK cores sit on keeper pads. A generic attacker dies to keepers; abandon
     // like an invader wave (skCombatBlocksMining) until the core is gone.
     if (isSkRoom(remoteName)) return;
+    // L2+ / towers are a skip, not a suicide attacker.
+    if (!remoteMining.clearableInvaderCore(remoteName)) return;
+    // Armed guards are a patrol, not a second body on the same core.
+    const vis = Game.rooms[remoteName];
+    if (vis && vis.hostileCreeps && vis.hostileCreeps.length) return;
+    const coreIntel = INTEL[remoteName];
+    if ((coreIntel.threatLevel || 0) > 1 && (coreIntel.invaderTTL || 0) > Game.time) return;
     queueCreepIfNeeded({
         room, role: 'attacker', priority: PRIORITIES.drone - 0.5,
         numberNeeded: 1, destination: remoteName
@@ -1928,4 +1941,7 @@ function remoteCreepQueue(room) {
     noteSpent('rq.st', room, tStaff);
 }
 
-module.exports = {remoteCreepQueue, haulCarryCap, fitHaulBody, sourceNeedsHaulerSpawn};
+module.exports = {
+    remoteCreepQueue, haulCarryCap, fitHaulBody, sourceNeedsHaulerSpawn,
+    assignedRemoteNeedsPatrol, handleInvaderCore,
+};

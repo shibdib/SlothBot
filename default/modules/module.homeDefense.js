@@ -679,6 +679,20 @@ function classifyHostileBody(body, owner) {
 }
 
 /**
+ * Combat-part totals for remote sizing. `ranged_attack` and `ranged` both
+ * count. Used by invaderCheck (stamp) and remoteThreatView (live or INTEL).
+ */
+function tallyCombatParts(body, into) {
+    const out = into || {attack: 0, ranged: 0, heal: 0, work: 0};
+    const c = bodyPartCounts(body);
+    out.attack += c.attack || 0;
+    out.ranged += (c.rangedattack || c.ranged || 0);
+    out.heal += c.heal || 0;
+    out.work += c.work || 0;
+    return out;
+}
+
+/**
  * Remote patrol size. Players and threat 3+ keep a squad. An invader wave
  * is one longbow when the parts fit, a squad or quad when they do not.
  * A creep that dies before the walk plus the spawn lead is not a spawn.
@@ -706,15 +720,48 @@ function remoteResponsePlan(view) {
     }
     const parts = v.parts || {};
     const heal = parts.heal || 0;
+    const attackParts = (parts.attack || 0) + (parts.ranged || 0);
+    // A healer backing melee/ranged is never a solo job. One longbow
+    // dies to the pair and flees, which is how remotes stay dead.
+    const healedWave = heal > 0 && attackParts > 0;
     const solo = v.soloPower > 0 ? v.soloPower : SOLO_POWER_FALLBACK;
     const quad = !!(level >= 4 || hostile > solo * 2.5 || heal > 12);
     if (v.escalate || v.player || level >= 3) {
         return {queue: quad ? 'quad' : 'squad', reason: v.player || level >= 3 ? 'player' : 'escalate'};
     }
-    const heavy = !!(v.boosted || (parts.attack || 0) + (parts.ranged || 0) > 10
-        || heal > 4 || (parts.work || 0) > 4 || (hostile > solo));
+    const heavy = !!(v.boosted || attackParts > 10
+        || heal > 4 || healedWave || (parts.work || 0) > 4 || (hostile > solo));
     if (!heavy) return {queue: 'solo', reason: 'sized'};
     return {queue: quad ? 'quad' : 'squad', reason: 'sized'};
+}
+
+/**
+ * Whether invaderCheck should classify hostiles in this room.
+ * Invader reservations are still our fight. Player-owned or player-reserved
+ * rooms are not. Assigned remotes stamp even past linear 2.
+ */
+function remoteInvaderCheckApplies(view) {
+    const v = view || {};
+    const me = v.myUser;
+    const owner = v.owner;
+    const res = v.reservation;
+    if (owner && owner !== me && owner !== 'Invader') return {ok: false, reason: 'foreign'};
+    if (res && res !== me && res !== 'Invader') return {ok: false, reason: 'foreign'};
+    if (v.owned || v.assigned || v.nearby) {
+        return {ok: true, reason: v.assigned ? 'assigned' : (v.owned ? 'owned' : 'nearby')};
+    }
+    return {ok: false, reason: 'far'};
+}
+
+/**
+ * invaderCheck cadence. Live hostiles skip the empty-room wait so a
+ * harvester that flees this tick still leaves threat intel behind.
+ */
+function invaderCheckCooldownTicks(view) {
+    const v = view || {};
+    if ((v.hostiles || 0) > 0) return 0;
+    if (v.numberOfHostiles || v.threatLevel) return 3;
+    return 15;
 }
 
 function partCounts(creep) {
@@ -825,10 +872,13 @@ module.exports = {
     BOOST_STOCK,
     combatThreat,
     classifyHostileBody,
+    tallyCombatParts,
     scoreHostile,
     waveIsLowRisk,
     homeSpawnPlan,
     remoteResponsePlan,
+    remoteInvaderCheckApplies,
+    invaderCheckCooldownTicks,
     selectRampartStation,
     neighborRamboPlan,
     exitCampPlan,

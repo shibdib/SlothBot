@@ -217,6 +217,9 @@ class ObserverControl {
 
         const observed = Game.rooms[previous];
         if (observed) {
+            // Vision lasts this tick. Stamp threat even when heavy intel is
+            // skipped, so a gone invader wave can drop invaderTTL and resume.
+            if (typeof observed.invaderCheck === 'function') observed.invaderCheck();
             // Never force=true here. cacheRoomIntel already does heavy work when
             // `cached` is stale; force re-runs areExitsReachable (multi-PathFinder)
             // on every ancient-room observe even when obstacles is already known.
@@ -464,7 +467,11 @@ class ObserverControl {
         for (const rName of (idx.activeRemotes || [])) {
             const r = INTEL[rName];
             if (r && r.activeRemote && r.activeRemote + TUNING.ACTIVE_REMOTE_WINDOW > ct &&
-                (r.threatLevel > 0 || r.armedHostile) && isIntelStale(r, ct)) {
+                (r.threatLevel > 0 || r.armedHostile
+                    || (r.invaderTTL && r.invaderTTL > ct)
+                    || (r.lastInvaderSighting && r.lastInvaderSighting + 200 > ct)
+                    || (r.invaderCore && r.invaderCore > ct))
+                && isIntelStale(r, ct)) {
                 add(rName, 76);
             }
         }

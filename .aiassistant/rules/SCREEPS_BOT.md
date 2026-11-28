@@ -209,7 +209,12 @@ invader that one tower volley out-damages is left to the towers. An Invader in a
 intel, or a sized remote patrol when that room is an active remote, not a defender queued at home.
 A player on the exit is still a picket. The remote patrol is skipped when the hostile dies before the
 walk plus a 50-tick spawn lead, and an existing patrol that already outguns the wave is reused. Players
-and threat 3+ keep a squad. The local defender is not boosted; the neighbor rambo is. A player warning
+and threat 3+ keep a squad. One small NPC invader is a solo longbow. A 2–3 invader group with a
+healer is a duo even when the military gate is up; a solo flees that fight. Invader reservations still
+stamp threat. Assigned remotes stamp even past linear 2. Live hostiles skip the empty-room
+`invaderCheck` wait, leftover `invaderTTL` / cores still refresh intel so an empty look can resume,
+and observers run `invaderCheck` on the observe tick. L0–1 Invader cores with no towers get an
+attacker; L2+ or towers skip and the remote suspends. The patrol queues on the 5-tick remote pass. The local defender is not boosted; the neighbor rambo is. A player warning
 next door keeps a home defender for 25 ticks, not the 200-tick tower line. Towers keep a 25-tick edge-dancer history and skip a border creep that keeps
 stepping out, unless the volley kills them before they leave or they are on a structure. When several
 hostiles are in the room, non-kill scores get ±10% noise and a target whose hits are falling stays
@@ -834,6 +839,7 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
 
 ## Changelog
 
+- **2026-11-28** — Remote NPC invader defense. Detection no longer waits on a fresh 150-tick intel window or the 15-tick empty `invaderCheck` cooldown; Invader reservations still stamp; assigned remotes stamp past linear 2. A healer-backed invader wave is a duo (including gated), not a solo that flees. Part counts stamp on INTEL so sizing survives after civilians leave. Observers run `invaderCheck` so a gone wave or a dead L0 core can resume. L1 cores with no towers are clearable; L2+ still skip. Patrol queues on the remote pass. `test/remote-invader-defense-harness.js`.
 - **2026-11-17** — Room planner keeps a walk to every source, mineral, controller upgrade tile, and exit that open terrain could reach. The hub stamp is rejected when it sits on a harvest tile or walls those paths off. A fastfill stamp within two tiles of 60 does not scan for backfill. A shorter stamp collects candidates once and checks that batch once, after roads exist, replacing tiles a tower, link, or the map edge will never build. Owned roads are a single lane again so the global road placer is not walking a doubled net. `plan.meta.extensionBackfillShort` is updated only when the extension count changes. Walkways do not replace a planned extension, and widening a road no longer deletes one. Rampart seeds are the fastfill footprint plus template extensions. `report.profile` accumulates PathFinder searches, ops, floods, and min-cuts per room across every `buildRoom` return, including throttle skips. `test/construction-direct/` is the official-engine checker. `test/planner-access-harness.js`.
 - **2026-11-15** — Defense spawns. An Invader in a neighbor that is not an active remote no longer queues a home defender or a picket. Home defenders spawn for hostiles in the room; towers keep a lone unboosted invader they out-damage. Remote patrols are sized to parts, boosts, and time-to-arrival, and a stale `threatLevel` without a live body or `invaderTTL` does not keep one queued. Towers shoot a player the volley is actually damaging. `test/home-defense-harness.js`, `test/defense-harness.js`.
 - **2026-11-14** — Intel audit (`docs/intel-audit.md`). Enemy light scans now record tower energy, RCL, spawn count, defender boost tier, defense sightings, and a cost-versus-value pair (`easeC` / `easeV`). Exit barrier hits are sampled only when the existing face search finishes inside its CPU budget. Dead keys (`shardName`, `extensions`, `roadCount`, `pathingPenalty`, `alertEmail`, `claimClear`) are no longer written. Portal decay is an absolute tick. Target selection is unchanged.

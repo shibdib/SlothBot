@@ -42,7 +42,7 @@ if (fnMatch) {
 
     INTEL = {R1: {invaderCore: 200, invaderCoreLevel: 1}};
     clearable = makeClearable(Game, INTEL);
-    assert(clearable('R1') === false, 'invaderCoreLevel 1 -> false');
+    assert(clearable('R1') === true, 'invaderCoreLevel 1 with no towers is still clearable');
 
     INTEL = {R1: {invaderCore: 200, invaderCoreLevel: 0, towers: 2}};
     clearable = makeClearable(Game, INTEL);
@@ -60,6 +60,10 @@ if (fnMatch) {
     Game.rooms.R2 = {towers: [], invaderCore: {level: 0}};
     clearable = makeClearable(Game, INTEL);
     assert(clearable('R2') === true, 'visible level 0 core, no towers -> true');
+
+    Game.rooms.R2 = {towers: [], invaderCore: {level: 1}};
+    clearable = makeClearable(Game, INTEL);
+    assert(clearable('R2') === true, 'visible level 1 core, no towers -> true');
 
     Game.rooms.R2 = {towers: [], invaderCore: {level: 2}};
     clearable = makeClearable(Game, INTEL);

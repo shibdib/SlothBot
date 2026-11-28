@@ -179,14 +179,22 @@ function ownedIntelDue(roomName, intel, now, life) {
 }
 
 /**
- * Remote / military vision. Live hostiles bypass the budget so a new invader
- * is not waiting on a peaceful room's intel slot.
+ * Remote / military vision. Live hostiles and an invader core bypass both
+ * the 150-tick freshness window and the budget, so a new invader is not
+ * waiting on a peaceful room's intel slot after civilians flee. Leftover
+ * threat / invaderTTL / invaderCore also bypass so an empty look can clear
+ * a stamp that would otherwise keep the remote dead until TTL expires.
  */
 function remoteIntelDue(room, intel, now) {
+    if (room && (roomHasHostiles(room) || roomHasInvaderCore(room))) return true;
+    if (intel && (
+        (intel.threatLevel || 0) > 0
+        || ((intel.invaderTTL || 0) > now)
+        || ((intel.invaderCore || 0) > now)
+    )) return true;
     const need = intelNeedsRefresh(intel, now, 0, 150);
     if (!need.due) return false;
     if (need.firstVision || need.threat) return true;
-    if (room && roomHasHostiles(room)) return true;
     return allowNonThreatIntel();
 }
 
@@ -204,6 +212,18 @@ function roomHasHostiles(room) {
     room._schedThreatTick = Game.time;
     room._schedThreat = threat;
     return threat;
+}
+
+function roomHasInvaderCore(room) {
+    if (!room) return false;
+    if (room.invaderCore) return true;
+    const structures = room.structures;
+    if (!structures || !structures.length) return false;
+    const coreType = typeof STRUCTURE_INVADER_CORE !== 'undefined' ? STRUCTURE_INVADER_CORE : 'invaderCore';
+    for (let i = 0; i < structures.length; i++) {
+        if (structures[i] && structures[i].structureType === coreType) return true;
+    }
+    return false;
 }
 
 function roleMustRun(role) {
