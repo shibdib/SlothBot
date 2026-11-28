@@ -124,18 +124,34 @@ class RoleRemoteHarvester {
 
     performRoleActions() {
         const t0 = Game.cpu.getUsed();
+        // Armed for a few ticks after a spike/timeout only. Null (no getUsed) otherwise.
+        // mark() returns undefined, so `(fs && fs.mark(..)) || pred()` still runs pred().
+        const fs = typeof fineSampler === 'function' ? fineSampler(this.room.name) : null;
         let tag;
-        if (this.combatFlee()) tag = 'rm.fl';
-        else if (this.suspendedRemote()) tag = 'rm.hk';
-        else if (this.stationaryHarvest()) tag = 'rm.sh';
-        else if (this.housekeeping()) tag = 'rm.hk';
-        else {
+        let step;
+        if (this.combatFlee()) {
+            tag = 'rm.fl';
+            step = 'rm.fl';
+        } else if ((fs && fs.mark('rm.fl.chk')) || this.suspendedRemote()) {
+            tag = 'rm.hk';
+            step = 'rm.sus';
+        } else if ((fs && fs.mark('rm.sus.chk')) || this.stationaryHarvest()) {
+            tag = 'rm.sh';
+            step = 'rm.sh';
+        } else if ((fs && fs.mark('rm.sh.chk')) || this.housekeeping()) {
+            tag = 'rm.hk';
+            step = 'rm.hk';
+        } else {
+            if (fs) fs.mark('rm.hk.chk');
             this.harvestSource();
             tag = 'rm.hv';
+            step = 'rm.hv';
         }
-        if (tag && typeof noteHot === 'function') {
+        if (fs) fs.mark(step);
+        if (tag) {
             const spent = Game.cpu.getUsed() - t0;
-            if (spent >= 6) noteHot(tag, this.room.name, spent);
+            if (typeof noteSubStep === 'function') noteSubStep(tag, this.room.name, spent);
+            if (spent >= 6 && typeof noteHot === 'function') noteHot(tag, this.room.name, spent);
         }
     }
 

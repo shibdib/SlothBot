@@ -61,9 +61,10 @@ class RoleRemoteHauler {
             this.findResource();
             tag = 'rh.pk';
         }
-        if (tag && typeof noteHot === 'function') {
+        if (tag) {
             const spent = Game.cpu.getUsed() - t0;
-            if (spent >= 6) noteHot(tag, this.room.name, spent);
+            if (typeof noteSubStep === 'function') noteSubStep(tag, this.room.name, spent);
+            if (spent >= 6 && typeof noteHot === 'function') noteHot(tag, this.room.name, spent);
         }
     }
 
@@ -146,12 +147,19 @@ class RoleRemoteHauler {
             return;
         }
 
+        // Armed for a few ticks after a spike/timeout only. Null (no getUsed) otherwise.
+        const fs = typeof fineSampler === 'function' ? fineSampler(this.room.name) : null;
         const colony = this.memory.colony;
         if (colony && this.room.name !== colony) {
             const remoteRoom = (this.memory.other && this.memory.other.remoteRoom) || this.room.name;
-            if (tryFixedHaul(this.creep, 'home')) return;
+            if (tryFixedHaul(this.creep, 'home')) {
+                if (fs) fs.mark('rh.dl.move');
+                return;
+            }
             const route = getMiningRouteRooms(colony, remoteRoom);
-            return travelRouteHops(this.creep, colony, route, {range: 23});
+            const hopped = travelRouteHops(this.creep, colony, route, {range: 23});
+            if (fs) fs.mark('rh.dl.move');
+            return hopped;
         }
 
         // Minerals and boosts never dump into a link, tower, pad, or container.
@@ -174,12 +182,20 @@ class RoleRemoteHauler {
                 this.memory.storageDestination = undefined;
             }
         }
+        if (fs) fs.mark('rh.dl.pre');
         if (!this.memory.storageDestination) dropOff(this.creep);
+        if (fs) fs.mark('rh.dl.drop');
         let dest = Game.getObjectById(this.memory.storageDestination);
-        if (dest && dumpTo(this.creep, dest)) return;
+        if (dest && dumpTo(this.creep, dest)) {
+            if (fs) fs.mark('rh.dl.dump');
+            return;
+        }
+        if (fs) fs.mark('rh.dl.dump');
         if (!this.memory.storageDestination) dropOff(this.creep);
+        if (fs) fs.mark('rh.dl.drop');
         dest = Game.getObjectById(this.memory.storageDestination);
         if (dest) dumpTo(this.creep, dest);
+        if (fs) fs.mark('rh.dl.dump');
     }
 
     findResource() {

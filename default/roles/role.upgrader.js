@@ -121,23 +121,35 @@ class RoleUpgrader {
     }
 
     performRoleActions() {
-        if (this.housekeeping()) return;
+        // Armed for a few ticks after a spike/timeout only. Null (no getUsed) otherwise.
+        const fs = typeof fineSampler === 'function' ? fineSampler(this.room.name) : null;
+        if (this.housekeeping()) {
+            if (fs) fs.mark('up.hk');
+            return;
+        }
+        if (fs) fs.mark('up.hk');
         if (!this.creep.memory.other) this.creep.memory.other = {};
         const canStation = !!(this.link || this.container);
         const expectsPad = this.room._upgraderPadExpects;
         const noMove = this.creep.memory.other.noMove || !this.creep.hasActiveBodyparts(MOVE);
         // Pad rooms park on a stand even with 1 MOVE (walk-in extras).
+        let step;
         if (canStation) {
             this.stationaryUpgrading();
+            step = 'up.stat';
         } else if (!canStation && expectsPad) {
             // Pad is down. Do not haul as a moving upgrader — drones rebuild
             // the container/link and cover downgrade. Recycle this slot.
             this.retireForPadRebuild();
+            step = 'up.ret';
         } else if (!canStation && noMove) {
             this.creep.recycleCreep();
+            step = 'up.rec';
         } else {
             this.mobileUpgrading();
+            step = 'up.mob';
         }
+        if (fs) fs.mark(step);
     }
 
     housekeeping() {
