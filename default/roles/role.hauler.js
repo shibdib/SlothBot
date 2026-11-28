@@ -15,6 +15,12 @@ function haulerAwayFromColony(roomName, memory) {
 }
 // END haulerAwayFromColony
 
+// BEGIN haulerShouldWalkToHub
+function haulerShouldWalkToHub(range) {
+    return range > 8;
+}
+// END haulerShouldWalkToHub
+
 class RoleHauler {
     constructor(creep) {
         this.creep = creep;
@@ -43,7 +49,11 @@ class RoleHauler {
         // Towers and an empty spawn still get this creep. A full room does
         // not spend it scanning pads to pack more energy into storage.
         if (lowPower.workerShouldIdle(this.idleView())) {
-            this.creep.idleFor(10);
+            if (this.creep.store.getUsedCapacity() > 0) {
+                this.deliverResource();
+                return;
+            }
+            this.parkIdle();
             return;
         }
         if (this.runLabDuty()) return;
@@ -70,8 +80,9 @@ class RoleHauler {
     }
 
     deliverResource() {
+        if (this.creep.memory.energyDestination) delete this.creep.memory.energyDestination;
         if (!this.creep.haulerDelivery() && this.creep.store.getUsedCapacity() > 0) {
-            this.creep.idleFor(5);
+            this.parkIdle();
         }
     }
 
@@ -94,8 +105,29 @@ class RoleHauler {
         if (this.creep.locateEnergy()) {
             this.creep.withdrawResource()
         } else {
-            this.creep.idleFor(5);
+            this.parkIdle();
         }
+    }
+
+    // Empty, or loaded with nowhere to stand: off the exit, then off-road
+    // near the hub. Never sit on an exit or a road chokepoint.
+    parkIdle() {
+        const creep = this.creep;
+        const pos = creep.pos;
+        if (pos && pos.isExit && pos.isExit()) {
+            return creep.idleFor(5);
+        }
+        const room = creep.room;
+        const hub = room && (room.hub
+            || (room.storage && room.storage.pos)
+            || (room.terminal && room.terminal.pos)
+            || (room.spawns && room.spawns[0] && room.spawns[0].pos));
+        const range = hub && pos && pos.getRangeTo ? pos.getRangeTo(hub) : 0;
+        if (hub && haulerShouldWalkToHub(range)) {
+            creep.shibMove(hub, {range: 4, offRoad: true});
+            return true;
+        }
+        return creep.idleFor(5);
     }
 
     // Lab-side duties moved off labTech (power feed, factory, ghodium, cleanup,
@@ -216,3 +248,4 @@ class RoleHauler {
 profiler.registerClass(RoleHauler, 'Hauler');
 module.exports = RoleHauler;
 module.exports.haulerAwayFromColony = haulerAwayFromColony;
+module.exports.haulerShouldWalkToHub = haulerShouldWalkToHub;
