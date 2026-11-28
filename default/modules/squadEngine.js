@@ -1858,6 +1858,24 @@ function guardCombatExit(intents, members, combatRoom, safeRoom, exitDir) {
     }
     if (inSafe > 0 && safeRoom) {
         const back = exitToward(safeRoom, combatRoom);
+        // Dojo SB-24 seeds 5-10: the whole square rolling into the combat
+        // room is the cross, not a body stepping back. Bodies already over
+        // (and not heading back out) plus safe-room bodies all taking the
+        // exit dir make four: let the roll through. A lone or partial step
+        // onto the combat exit is still latched.
+        if (back) {
+            const out = oppositeDir(back.dir);
+            let rolling = 0;
+            for (let i = 0; i < members.length; i++) {
+                const m = members[i];
+                if (!m) continue;
+                const step = intents[m.name];
+                const dir = step && step.dir || 0;
+                if (m.room === combatRoom && dir !== out) rolling++;
+                else if (m.room === safeRoom && dir === back.dir) rolling++;
+            }
+            if (rolling === 4) return;
+        }
         for (let i = 0; i < members.length; i++) {
             const m = members[i];
             if (!m || m.room !== safeRoom || !back) continue;

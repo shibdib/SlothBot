@@ -150,6 +150,34 @@ function testInlandLatchNoFatigueHold() {
     assert(ring.some((m) => ri[m.name].dir !== 1 || ri[m.name].reason === 'fatigue'), 'a roll that leaves fatigue still holds');
 }
 
+function testRollIntoCombatRoom() {
+    // Seeds 5-10: square staged at W0N3 25..26,1..2 rolls north into W0N4.
+    const sq = [
+        {name: 'a', room: 'W0N3', x: 25, y: 1, fatigue: 0},
+        {name: 'b', room: 'W0N3', x: 26, y: 1, fatigue: 0},
+        {name: 'c', room: 'W0N3', x: 25, y: 2, fatigue: 0},
+        {name: 'd', room: 'W0N3', x: 26, y: 2, fatigue: 0},
+    ];
+    const i1 = {a: {dir: 1, source: 'pack'}, b: {dir: 1, source: 'pack'}, c: {dir: 1, source: 'pack'}, d: {dir: 1, source: 'pack'}};
+    engine.guardCombatExit(i1, sq, 'W0N4', 'W0N3', 5);
+    for (const k of 'abcd') assert(i1[k].dir === 1, 'whole-square roll start: ' + k + ' keeps dir 1, got ' + JSON.stringify(i1[k]));
+    // Next tick: front landed in W0N4, rear steps onto the exit.
+    const half = [
+        {name: 'a', room: 'W0N4', x: 25, y: 49, fatigue: 0},
+        {name: 'b', room: 'W0N4', x: 26, y: 49, fatigue: 0},
+        {name: 'c', room: 'W0N3', x: 25, y: 1, fatigue: 0},
+        {name: 'd', room: 'W0N3', x: 26, y: 1, fatigue: 0},
+    ];
+    const i2 = {a: {dir: 1, source: 'pack'}, b: {dir: 1, source: 'pack'}, c: {dir: 1, source: 'pack'}, d: {dir: 1, source: 'pack'}};
+    engine.guardCombatExit(i2, half, 'W0N4', 'W0N3', 5);
+    assert(i2.c.dir === 1 && i2.d.dir === 1, 'rear finishes the roll, got ' + JSON.stringify([i2.c, i2.d]));
+    // Front heading back out while the rear steps in is not a roll.
+    const i3 = {a: {dir: 5, source: 'pack'}, b: {dir: 5, source: 'pack'}, c: {dir: 1, source: 'pack'}, d: {dir: 1, source: 'pack'}};
+    engine.guardCombatExit(i3, half, 'W0N4', 'W0N3', 5);
+    assert(i3.c.dir !== 1 && i3.d.dir !== 1, 'retreat: rear is latched, got ' + JSON.stringify([i3.c, i3.d]));
+}
+
+testRollIntoCombatRoom();
 testInlandLatchNoFatigueHold();
 testShoveOntoOpenTile();
 testCrossShovesOwn();
