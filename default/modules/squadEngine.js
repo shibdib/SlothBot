@@ -2573,6 +2573,24 @@ function threatsOn(members, tiles) {
     return out;
 }
 
+// Creeps (not the squad) standing exactly on one of these tiles.
+function creepsOnTiles(members, tiles) {
+    const out = [];
+    if (!tiles || !tiles.length) return out;
+    const creeps = roomCreeps(tiles[0].room);
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (!c || !c.pos || isSquadBody(members, c)) continue;
+        for (let t = 0; t < tiles.length; t++) {
+            if (c.pos.x === tiles[t].x && c.pos.y === tiles[t].y && c.pos.roomName === tiles[t].room) {
+                out.push(c);
+                break;
+            }
+        }
+    }
+    return out;
+}
+
 function threatsNear(members, dir) {
     return threatsOn(members, landingTiles(members, dir));
 }
@@ -5678,7 +5696,22 @@ function run(role) {
     // the squad vacates it. Shove our own creeps aside; otherwise hold.
     if (isSquare(members) && decided.phase !== 'exit-cross') {
         const step = squareStepDir(decided.intents, members);
-        if (step && !yieldThreats(members, step)) {
+        // Dojo SB-24 seed 6: the route now runs through own creeps that can step
+        // aside. A body whose landing tile still holds one cannot move this tick
+        // while its three mates do, and the square breaks. Shove them off the
+        // landing and hold one tick; the next step is clean for all four.
+        let occupied = false;
+        if (step) {
+            const land = landingTiles(members, step);
+            if (land.length) {
+                const on = creepsOnTiles(members, land);
+                if (on.length) {
+                    occupied = true;
+                    yieldTiles(members, land);
+                }
+            }
+        }
+        if (step && (occupied || !yieldThreats(members, step))) {
             for (let i = 0; i < members.length; i++) {
                 decided.intents[members[i].name] = {dir: 0, source: 'hold', action: 'wait', reason: 'contended'};
             }

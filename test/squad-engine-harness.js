@@ -3962,9 +3962,10 @@ function testFormedLandingYield() {
     const dirs = squad.map(function (c) { return c._dir || 0; });
     const same = dirs.every(function (d) { return d === dirs[0]; });
     assert(same, 'a formed step stays one dir when a drone is on the landing, got ' + dirs.join(','));
-    if (dirs[0] === 1) {
-        assert(drone._dir, 'our drone is shoved off the landing the squad is taking');
-    }
+    // The drone stands ON the landing: it is asked to leave and the whole
+    // square holds this tick (no body steps while its mates cannot).
+    assert(drone._dir, 'our drone is shoved off the landing the squad is taking');
+    assert(dirs.every(function (d) { return d === 0; }) || dirs[0] === 1, 'a landing still holding a creep means the square holds, got ' + dirs.join(','));
 }
 
 if (failed) {
