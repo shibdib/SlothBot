@@ -1448,6 +1448,8 @@ function collectRemote(roomName) {
     }
     let est = null;
     try {
+        // Heap cache only. collectRemote runs on GRAFANA_INTERVAL (20 ticks);
+        // this must not recompute the estimator.
         est = require('remoteEstimate').statsFor(roomName);
     } catch (e) { /* boot */
     }

@@ -8,7 +8,8 @@
  *   - hysteresis: drop below 1.5, re-admit at 2.0;
  *   - a measured 0.88 remote is dropped, a strong 2-source is kept;
  *   - a storage-less colony keeps at most one remote;
- *   - exit neighbors and keeper rooms use the same math.
+ *   - exit neighbors and keeper rooms use the same math;
+ *   - the heavy estimator is not called on consecutive ticks.
  * No Screeps VM. Run: node test/remote-estimate-harness.js
  */
 
@@ -324,6 +325,42 @@ const stats = est.statsFor('E2N2');
 assert(stats && typeof stats.estNet === 'number' && typeof stats.estCpu === 'number' && typeof stats.estEpc === 'number',
     '(h) statsFor exposes compact estNet/estCpu/estEpc');
 assert(stats.estEpc >= FLOOR, '(h) the compact epc matches the estimate');
+
+// (i) consecutive ticks do not re-run the heavy estimator (inputsOf + estimate).
+(function ttlCache() {
+    delete global._remoteEst;
+    const prevGame = global.Game;
+    const prevIntel = global.INTEL;
+    global.INTEL = {E1N1: {name: 'E1N1', sources: 1, reservation: 'Sloth'}};
+    global.Game = {
+        time: 500,
+        cpu: {bucket: 10000, limit: 20, getUsed() { return 0; }},
+        rooms: {},
+        map: {getRoomLinearDistance() { return 1; }},
+    };
+    const room = {name: 'E1S1', level: 7, energyCapacityAvailable: 5600, controller: {level: 7}};
+    const opts = {sources: 1, keeper: false, reserved: true, hops: 1, walk: 50, roads: true};
+    const first = est.forRemote(room, 'E1N1', opts);
+    assert(first && first.epc > 0, '(i) first tick computes an estimate');
+    const n1 = est.heavyCount();
+    assert(n1 >= 1, '(i) the heavy path ran once, got ' + n1);
+    global.Game.time = 501;
+    const second = est.forRemote(room, 'E1N1', opts);
+    assert(second === first, '(i) the next tick returns the same cached row');
+    assert(est.heavyCount() === n1, '(i) consecutive ticks do not re-run the heavy estimator');
+    const statsN = est.heavyCount();
+    est.statsFor('E1N1');
+    assert(est.heavyCount() === statsN, '(i) statsFor is a cache read, not a recompute');
+    global.Game.time = 500 + est.EST_TTL;
+    est.forRemote(room, 'E1N1', opts);
+    assert(est.heavyCount() === n1 + 1, '(i) EST_TTL expiry recomputes, got ' + est.heavyCount());
+    est.invalidate('E1N1');
+    est.forRemote(room, 'E1N1', opts);
+    assert(est.heavyCount() === n1 + 2, '(i) invalidate forces a recompute on add/drop/hostile');
+    assert(est.EST_TTL >= 100 && est.EST_TTL <= 500, '(i) EST_TTL is in the 100-500 tick band');
+    if (prevGame === undefined) delete global.Game; else global.Game = prevGame;
+    if (prevIntel === undefined) delete global.INTEL; else global.INTEL = prevIntel;
+})();
 
 if (failed) {
     console.error(failed + ' failed');

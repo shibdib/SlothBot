@@ -128,7 +128,8 @@ try {
     park = global.Memory._netPark && global.Memory._netPark.E2S1;
     assert(park && park.floor === 1, '(a2) a dead keeper window with no epc still gets floor:1');
 
-    // (a3) unstaffed but delivering, or flat net, is not dead.
+    // (a3) unstaffed but delivering is not dead. A flat-net full window is
+    // not dead either, but blended epc 0 is under the floor, so it parks.
     world({time: 20000, staffed: false});
     stat = {ticks: 1500, energyTicks: 1500, cpu: 0.6, energyPerCpu: 5, net: 3, delivered: 3};
     rb.refresh();
@@ -136,7 +137,8 @@ try {
     world({time: 20000, staffed: false});
     stat = {ticks: 1500, energyTicks: 1500, cpu: 0.6, energyPerCpu: 0, net: 0, delivered: 0};
     rb.refresh();
-    assert(!global.Memory._netPark, '(a3) an unstaffed keeper with flat net is not parked');
+    park = global.Memory._netPark && global.Memory._netPark.E2S1;
+    assert(park && park.floor === 1, '(a3) an unstaffed keeper with blended epc 0 is floor-parked');
 
     // (b) staffed keeper remote, epc 0.8: floor hold and drop.
     world({time: 20000, staffed: true});
@@ -225,7 +227,8 @@ try {
     world({time: 20000, staffed: false});
     stat = {ticks: 100, energyTicks: 100, cpu: 0.6, energyPerCpu: -8, net: -4.8, delivered: 0};
     rb.refresh();
-    assert(!global.Memory._netPark, '(e) a short window after a reset is not judged');
+    park = global.Memory._netPark && global.Memory._netPark.E2S1;
+    assert(park && park.floor === 1, '(e) a short low-epc window still parks on the blended estimate');
 
     // (g) probe return only at epc >= ENERGY_PER_CPU_RESTORE.
     const parked = {probe: 1000, reset: 1, floor: 1};
@@ -238,7 +241,7 @@ try {
     assert(rb.floorBelow(true, {measured: true, epc: 2.0, keeper: true}) === false, '(g) epc 2.0 clears the restore line');
     assert(rb.floorBelow(false, {measured: true, epc: 1.49, keeper: true}) === true, '(g) a keeper under 1.5 is below the floor');
 
-    // (h) non-keeper, neighbor, and bootstrap guard unchanged.
+    // (h) non-keeper dead windows are not judged; neighbors use the same floor.
     const h1 = rb.applyNetDecision(null,
         {blocked: true, keeper: false, unstaffed: true, heldPasses: 5, net: 0, measured: false}, 1200);
     assert(h1.veto === false && h1.hold === null && !h1.passes, '(h) a non-keeper is never counted blocked');
@@ -247,12 +250,14 @@ try {
     world({time: 20000, staffed: false});
     stat = {ticks: 1500, energyTicks: 1500, cpu: 0.6, energyPerCpu: -8, net: -4.8, delivered: 0};
     rb.refresh();
-    assert(!global.Memory._netPark, '(h) an unstaffed non-keeper dead-looking window is not judged');
+    park = global.Memory._netPark && global.Memory._netPark.E2S1;
+    assert(park && park.floor === 1, '(h) an unstaffed non-keeper with blended epc under the floor is parked');
     neighborRooms = {E2S1: true};
     world({time: 20000, staffed: true, noStorage: true});
     stat = {ticks: 1500, energyTicks: 1500, cpu: 2.16, energyPerCpu: 0.19, net: 0.4, delivered: 3};
     rb.refresh();
-    assert(!global.Memory._netPark, '(h) a neighbor of a home without storage is kept (bootstrap guard)');
+    park = global.Memory._netPark && global.Memory._netPark.E2S1;
+    assert(park && park.floor === 1, '(h) a neighbor of a home without storage is still floor-parked at epc 0.19');
     world({time: 20000, staffed: true});
     stat = {ticks: 1500, energyTicks: 1500, cpu: 2.16, energyPerCpu: 0.19, net: 0.4, delivered: 3};
     rb.refresh();

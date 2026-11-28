@@ -20,6 +20,11 @@
  * A full window is measured data. The energy-per-CPU floor (1.5) and
  * restore line (2.0) live on remoteCpu; this module only produces the
  * number those gates read.
+ *
+ * The heavy path (route walk, road check, estimate math) runs at most
+ * every EST_TTL ticks per remote, or when a remote is added, dropped, or
+ * first marked hostile. A live window can still blend in on a cache hit.
+ * Segment 30 reads statsFor, which never recomputes.
  */
 
 const LIFE = typeof CREEP_LIFE_TIME === 'number' && CREEP_LIFE_TIME > 0 ? CREEP_LIFE_TIME : 1500;
@@ -29,6 +34,8 @@ const CAP_NEUT = typeof SOURCE_ENERGY_NEUTRAL_CAPACITY === 'number' ? SOURCE_ENE
 const CAP_KEEP = typeof SOURCE_ENERGY_KEEPER_CAPACITY === 'number' ? SOURCE_ENERGY_KEEPER_CAPACITY : 4000;
 const CARRY_E = typeof CARRY_CAPACITY === 'number' ? CARRY_CAPACITY : 50;
 const MIN_SAMPLE = 1500;
+// Selection and prune recompute on this cadence, not every spawn/prune tick.
+const EST_TTL = 250;
 
 const HARVESTER_E = 0.85;
 const CLAIM_COST = 600;
@@ -62,9 +69,19 @@ const ROLE_CPU = {
 
 function bag() {
     if (!global._remoteEst) {
-        global._remoteEst = {tick: -1, rooms: Object.create(null), role: Object.create(null)};
+        global._remoteEst = {tick: -1, rooms: Object.create(null), role: Object.create(null), heavy: 0};
     }
     return global._remoteEst;
+}
+
+function heavyCount() {
+    return bag().heavy || 0;
+}
+
+/** Drop a cached row so the next forRemote rebuilds it (add / drop / hostile). */
+function invalidate(remoteName) {
+    if (!remoteName) return;
+    delete bag().rooms[remoteName];
 }
 
 function roleCpu(role) {
@@ -330,29 +347,39 @@ function cachePut(remoteName, row) {
     return row;
 }
 
+function blendInto(row, stat) {
+    if (!row || !stat) return row;
+    const b = blend(row, stat);
+    row.bNet = b.net;
+    row.bCpu = b.cpu;
+    row.bEpc = b.epc;
+    row.w = b.w;
+    return row;
+}
+
 /**
  * Estimate plus optional live blend for one remote. Heap-cached by remote
- * name. Recomputes when the input key changes or the budget interval has
- * passed. Safe to call from the prune / budget pass, not from creep roles.
+ * name. The heavy path (inputsOf + estimate) runs at most every EST_TTL
+ * ticks, or when force / invalidate says the world changed. A live window
+ * still blends in on a cache hit. Safe to call from prune / budget / ingest,
+ * not from creep roles.
  */
 function forRemote(colonyRoom, remoteName, opts) {
     if (!remoteName) return null;
     const o = opts || {};
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    const prev = bag().rooms[remoteName];
+    if (prev && !o.force && now - prev.tick < EST_TTL) {
+        return o.stat ? blendInto(prev, o.stat) : prev;
+    }
+    bag().heavy = (bag().heavy || 0) + 1;
     const input = inputsOf(colonyRoom, remoteName, o);
     const key = input.sources + '|' + (input.keeper ? 1 : 0) + '|' + (input.reserved ? 1 : 0)
         + '|' + input.hops + '|' + Math.round(input.walk) + '|' + (input.roads ? 1 : 0)
         + '|' + input.level + '|' + Math.round(input.energy / 100);
-    const now = (typeof Game !== 'undefined' && Game.time) || 0;
-    const prev = bag().rooms[remoteName];
     if (prev && prev.key === key && now - prev.tick < MIN_SAMPLE && !o.force) {
-        if (o.stat) {
-            const b = blend(prev, o.stat);
-            prev.bNet = b.net;
-            prev.bCpu = b.cpu;
-            prev.bEpc = b.epc;
-            prev.w = b.w;
-        }
-        return prev;
+        prev.tick = now;
+        return o.stat ? blendInto(prev, o.stat) : prev;
     }
     const est = estimate(input);
     est.key = key;
@@ -371,7 +398,7 @@ function cached(remoteName) {
     return bag().rooms[remoteName] || null;
 }
 
-/** Compact numbers for segment 30. Omitted fields stay off the payload. */
+/** Compact numbers for segment 30. Cache read only; never recomputes. */
 function statsFor(remoteName) {
     const row = cached(remoteName);
     if (!row) return null;
@@ -393,6 +420,7 @@ function noteRoleCpu(role, spent, n) {
 
 module.exports = {
     MIN_SAMPLE: MIN_SAMPLE,
+    EST_TTL: EST_TTL,
     ROLE_CPU: ROLE_CPU,
     PATH_CPU: PATH_CPU,
     estimate: estimate,
@@ -400,6 +428,8 @@ module.exports = {
     forRemote: forRemote,
     cached: cached,
     statsFor: statsFor,
+    invalidate: invalidate,
+    heavyCount: heavyCount,
     roleCpu: roleCpu,
     noteRoleCpu: noteRoleCpu,
     coverHaulers: coverHaulers,

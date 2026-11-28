@@ -3,7 +3,10 @@
  *
  * About every 1000 ticks, assigned remotes are ranked by blended
  * energy per CPU (pre-harvest estimate, mixed with the remoteCpu window
- * as it fills). The best fill REMOTE_BUDGET_SHARE of the account limit
+ * as it fills). refresh() is invoked every tick from main, but collectRows
+ * and the autoprune applyNetDecision only run on that interval (or when
+ * the bucket first goes low). The estimator itself is heap-TTL'd at 250
+ * ticks. The best fill REMOTE_BUDGET_SHARE of the account limit
  * (a smaller share while the bucket is under 7000). A room already held
  * stays ahead of a slightly better new one so the set does not swap every
  * pass. The best room that did not fit becomes yieldPerCPU for harvester
