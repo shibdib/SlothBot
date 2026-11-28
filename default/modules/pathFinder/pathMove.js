@@ -267,6 +267,72 @@ function applyPortalShortcut(creep, origin, target, options) {
 
 const {getPath, cachePath, serializePath} = require('pathPathCache');
 
+// BEGIN economySearchFail
+// After a maze-ops incomplete search, economy movers wait 4/8/16/32 ticks
+// before PathFinder.search on the same origin→target. Heap-only so
+// clearShibMove does not wipe it. Military / squad / quad never enter.
+const SEARCH_FAIL_BACKOFF = [4, 8, 16, 32];
+let pfFailSweep = -1;
+
+function pfFailBag() {
+    if (!global._pfFail) global._pfFail = Object.create(null);
+    const bag = global._pfFail;
+    if (pfFailSweep !== Game.time && Game.time % 100 === 0) {
+        pfFailSweep = Game.time;
+        const live = Game.creeps;
+        if (live) {
+            for (const name in bag) if (!live[name]) delete bag[name];
+        }
+    }
+    return bag;
+}
+
+function searchFailKey(origin, target) {
+    if (!origin || !target) return '';
+    return origin.x + ',' + origin.y + ',' + origin.roomName + '>'
+        + target.x + ',' + target.y + ',' + target.roomName;
+}
+
+function pfFailRow(creep) {
+    if (!creep || !creep.name) return null;
+    const bag = pfFailBag();
+    return bag[creep.name] || (bag[creep.name] = {key: '', n: 0, until: 0});
+}
+
+function clearEconomySearchFail(creep) {
+    if (!creep || !creep.name || !global._pfFail) return;
+    delete global._pfFail[creep.name];
+}
+
+function economySearchHeld(creep, origin, target) {
+    if (!isEconomyPathMover(creep)) return false;
+    const rec = creep && creep.name && global._pfFail && global._pfFail[creep.name];
+    if (!rec || Game.time > rec.until) return false;
+    return rec.key === searchFailKey(origin, target);
+}
+
+function noteEconomySearchFail(creep, origin, target) {
+    if (!isEconomyPathMover(creep)) return;
+    const rec = pfFailRow(creep);
+    if (!rec) return;
+    const key = searchFailKey(origin, target);
+    rec.n = rec.key === key ? (rec.n || 0) + 1 : 1;
+    rec.key = key;
+    const wait = SEARCH_FAIL_BACKOFF[Math.min(rec.n, SEARCH_FAIL_BACKOFF.length) - 1];
+    rec.until = Game.time + wait;
+}
+
+function economySearchFailCount(creep) {
+    const rec = creep && creep.name && global._pfFail && global._pfFail[creep.name];
+    return rec && rec.n ? rec.n : 0;
+}
+
+function economySearchFailUntil(creep) {
+    const rec = creep && creep.name && global._pfFail && global._pfFail[creep.name];
+    return rec && rec.until ? rec.until : 0;
+}
+// END economySearchFail
+
 const {getMatrix, skAdviseStep, skStepOut, roomIsSkName} = require('pathMatrix');
 
 const {
@@ -498,6 +564,13 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
             delete creep.memory._mazeOpsRetry;
             delete creep.memory._pathRangeBump;
         }
+        // recoverIncompletePath clears pathState. That is not a dest change —
+        // treating it as one wiped the backoff and maze-searched every tick.
+        const destMoved = !!(pathState && pathState.target
+            && (pathState.targetRoom !== target.roomName
+                || pathState.target.x !== target.x
+                || pathState.target.y !== target.y));
+        if (destMoved) clearEconomySearchFail(creep);
         if (pathState && pathHeadsToward(creep, pathState, target, options.range ?? 1)) {
             pathState.target = {x: target.x, y: target.y, roomName: target.roomName};
             pathState.targetRoom = target.roomName;
@@ -527,8 +600,12 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
     // Traveler: after 2 ticks on the same tile, repath half the time, and
     // always on the third. Squads and tunnels keep the slower around-creeps
     // path so a blocked quad step is not thrown away.
+    // Economy movers in search-fail backoff keep the last path: deleting it
+    // here is how a stuck hauler/builder paid maze-ops PathFinder every 2–3
+    // ticks (E48S22 rb@79 / pf:78, E31S16 ha.pk:63, E49S24 rh.pk:33).
     if (pathState && pathState.path && pathState.path.length
-        && shouldTravelerRepath(pathState.pathPosTime || 0, Math.random(), creep, options)) {
+        && shouldTravelerRepath(pathState.pathPosTime || 0, Math.random(), creep, options)
+        && !economySearchHeld(creep, origin, target)) {
         notePath('stuckRepaths');
         delete pathState.path;
         delete pathState.pathPos;
@@ -987,6 +1064,23 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
         noteUnhookedSearch(result);
         return result;
     };
+    // Economy maze-ops miss: do not PathFinder.search again this origin→target
+    // until the backoff expires. Follow a cached incomplete tail if we have one.
+    // The creep still runs (bump / execute / recover) — this is not idleFor.
+    if (economySearchHeld(creep, origin, target)) {
+        notePath('searchBackoff');
+        const cachedIncomplete = getPath(creep, origin, target, pathInfo);
+        if (cachedIncomplete) {
+            pathInfo.target = {x: target.x, y: target.y, roomName: target.roomName};
+            pathInfo.path = cachedIncomplete;
+            pathInfo.usingCached = true;
+            pathInfo.pathPos = undefined;
+            pathInfo.pathPosTime = 0;
+            setShibMove(creep, pathInfo);
+            return executePath(creep, pathInfo, options, origin, heading, target);
+        }
+        return recoverIncompletePath(creep, pathInfo);
+    }
     // Same-room: stay in-room first. Neighbor corridors retry next tick
     // (applySameRoomDetour used to chain a second search this tick).
     // Multi-room: never cap below the allowed list (Math.min with maxRooms=7
@@ -1052,6 +1146,7 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
         delete creep.memory.badPathing;
         delete creep.memory._mazeOpsRetry;
         delete creep.memory._pathRangeBump;
+        clearEconomySearchFail(creep);
 
         return executePath(creep, pathInfo, options, origin, heading, target);
     }
@@ -1065,6 +1160,14 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
     // Incomplete often means the tunnel was not explored. Retry with maze ops
     // next tick — chaining PathFinder.search here (1500 + 4000 detour + 12000
     // maze + another detour) is how one stuck creep burns several CPU.
+    // After the maze search itself is still incomplete, stop leaving
+    // _mazeOpsRetry set: that used 12000 ops on every later tick for the
+    // same dest (spike pf:E48S22:78). Economy movers back off instead.
+    const usedMaze = (options.maxOps || 0) >= MAZE_MAXOPS;
+    if (isEconomyPathMover(creep) && usedMaze) {
+        noteEconomySearchFail(creep, origin, target);
+        if (creep.memory) delete creep.memory._mazeOpsRetry;
+    }
     if (!creep.memory._mazeOpsRetry && (options.maxOps || 0) < MAZE_MAXOPS) {
         creep.memory._mazeOpsRetry = Game.time;
         return false;
@@ -1410,4 +1513,11 @@ module.exports = {
     searchHeuristic,
     shouldTravelerRepath,
     networkEligibleMove,
+    SEARCH_FAIL_BACKOFF,
+    economySearchHeld,
+    noteEconomySearchFail,
+    economySearchFailCount,
+    economySearchFailUntil,
+    clearEconomySearchFail,
+    isEconomyPathMover,
 };
