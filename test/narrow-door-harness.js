@@ -106,6 +106,13 @@ function testDoorIgnoresOwnScouts() {
     delete global.Game;
 }
 
+function testCrossShovesOwn() {
+    const src = require('fs').readFileSync(path.join(__dirname, '../default/modules/squadEngine.js'), 'utf8');
+    const i = src.indexOf("if (decided.phase === 'exit-cross') {");
+    assert(i > 0 && src.indexOf('yieldTiles(members, byRoom[rn])', i) > i, 'the exit cross asks own creeps on the next tiles to step aside');
+}
+
+testCrossShovesOwn();
 testDoorColumns();
 testNoLatchBack();
 testSidewaysFirst();

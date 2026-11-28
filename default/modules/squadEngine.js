@@ -5613,6 +5613,25 @@ function run(role) {
             }
         }
     }
+    // Dojo SB-24: the door lane may now run through our own creeps (scouts
+    // bouncing on a narrow exit). During the cross, ask any own non-squad
+    // creep on or beside the tile each body steps to next to move aside.
+    if (decided.phase === 'exit-cross') {
+        const crossDir = (decided.sq && decided.sq.cross && decided.sq.cross.dir) || (decided.hop && decided.hop.dir) || 0;
+        const byRoom = Object.create(null);
+        for (let i = 0; i < members.length; i++) {
+            const m = members[i];
+            if (!m) continue;
+            const step = decided.intents[m.name];
+            const d = (step && step.dir) || crossDir;
+            if (!d || edgeExitStep(m.x, m.y, d)) continue;
+            const nx = m.x + DX[d];
+            const ny = m.y + DY[d];
+            if (nx < 0 || ny < 0 || nx > 49 || ny > 49) continue;
+            (byRoom[m.room] = byRoom[m.room] || []).push({x: nx, y: ny, room: m.room});
+        }
+        for (const rn in byRoom) yieldTiles(members, byRoom[rn]);
+    }
     // A drone within one tile of a landing can step onto it the same tick
     // the squad vacates it. Shove our own creeps aside; otherwise hold.
     if (isSquare(members) && decided.phase !== 'exit-cross') {
