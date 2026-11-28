@@ -169,11 +169,11 @@ function release(mem, creepId, creepName, amount, abandon) {
         mem.preReservedFor = keep.length ? keep : undefined;
     }
     if (mem.requestors || mem.preReservedFor) return false;
-    // A wave may still need the pooled mineral after this body is done.
-    if (!abandon && (mem.amount || 0) > 0 && mem.neededBoost) {
-        mem.paused = true;
-        return false;
-    }
+    // No owners left. Leftover pooled mineral used to keep the claim
+    // paused, so the last body of a waitFor wave never dropped XZH2O
+    // (dojo r11). Remaining bodies are rewritten onto preReservedFor
+    // before this returns; an empty owner list means everyone boosted
+    // or gave up.
     clearClaim(mem);
     return true;
 }
@@ -679,6 +679,81 @@ function familyTiers(partOrResource) {
     return null;
 }
 
+const PART_OF = {
+    XZH2O: 'work', ZH2O: 'work', ZH: 'work',
+    XGHO2: 'tough', GHO2: 'tough', GO: 'tough',
+    XLHO2: 'heal', LHO2: 'heal', LO: 'heal',
+    XZHO2: 'move', ZHO2: 'move', ZO: 'move',
+    XKHO2: 'ranged_attack', KHO2: 'ranged_attack', KO: 'ranged_attack',
+    XUH2O: 'attack', UH2O: 'attack', UH: 'attack',
+};
+
+// True while this body still owes `resource`. A healer with no WORK does
+// not keep an XZH2O claim, and a dismantler that already landed the boost
+// (hasBoosted, or the part is boosted on the body) does not either.
+function stillNeedsBoost(view) {
+    if (!view || !view.resource) return false;
+    const resource = view.resource;
+    const part = view.part || PART_OF[resource];
+    const demoted = view.demoted || [];
+    if (part && demoted.indexOf(part) >= 0) return false;
+    const has = view.hasBoosted || [];
+    if (has.indexOf(resource) >= 0) return false;
+    const tiers = familyTiers(part) || familyTiers(resource);
+    if (tiers) {
+        for (let i = 0; i < tiers.length; i++) if (has.indexOf(tiers[i]) >= 0) return false;
+    }
+    if (part && view.boostedParts && view.boostedParts[part]) return false;
+    if (view.optionalReleased && optionalBoostPart(part)) return false;
+    const counts = view.counts;
+    if (part && counts && (counts[part] || 0) === 0) return false;
+    const body = view.body;
+    if (part && body && body.length) {
+        let unboosted = 0;
+        for (let i = 0; i < body.length; i++) {
+            const p = body[i];
+            if (!p) continue;
+            const type = p.type || p;
+            if (type !== part) continue;
+            if (!p.boost) unboosted++;
+        }
+        if (!unboosted) return false;
+        return true;
+    }
+    const req = view.requested;
+    if (req) {
+        for (const key in req) {
+            const row = req[key];
+            if ((row && row.boost) === resource || key === resource) {
+                if (part && counts && (counts[part] || 0) === 0) return false;
+                return true;
+            }
+        }
+    }
+    if (part && counts && (counts[part] || 0) > 0) return true;
+    return false;
+}
+
+// After a body boosts or gives up: keep the claim only for names that
+// still need this mineral. remain 0 (or no such names) clears it, even
+// when pooled amount or healer names are still on the record.
+function settleClaim(mem, view) {
+    if (!mem) return false;
+    const remain = (view && view.remain) || 0;
+    const next = (view && view.nextNames) || [];
+    if (remain > 0 && next.length) {
+        noteClaimWrite();
+        if (view.resource) mem.neededBoost = view.resource;
+        if (view.amount != null) mem.amount = view.amount;
+        mem.paused = true;
+        mem.forceFill = true;
+        mem.preReservedFor = next.slice();
+        return true;
+    }
+    clearClaim(mem);
+    return false;
+}
+
 function pinCovered(mem, resource, part, boosted) {
     if (!resource) return true;
     if (part && boosted && boosted[part]) return true;
@@ -829,7 +904,17 @@ function boostStillOpen(mem) {
     for (const key in req) {
         const row = req[key];
         const boost = (row && (row.boost || key)) || key;
-        if (has.indexOf(boost) < 0) return true;
+        if (has.indexOf(boost) >= 0) continue;
+        const part = row && row.type;
+        if (mem.optionalBoostReleased && optionalBoostPart(part)) continue;
+        if (!stillNeedsBoost({
+            resource: boost,
+            part: part,
+            hasBoosted: has,
+            requested: req,
+            optionalReleased: mem.optionalBoostReleased,
+        })) continue;
+        return true;
     }
     return false;
 }
@@ -898,6 +983,8 @@ module.exports = {
     shouldWalkToLab,
     abortFormingTarget,
     boostStillOpen,
+    stillNeedsBoost,
+    settleClaim,
     boostGaps,
     boostComplete,
     requiredComplete,
