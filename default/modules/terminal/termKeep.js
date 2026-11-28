@@ -60,28 +60,42 @@ function structureTypesFilled(room) {
 
 function warehouseBag(room) {
     if (!room) return null;
-    if (room._whBagTick === Game.time) return room._whBag;
+    const filled = structureTypesFilled(room);
+    if (room._whBagTick === Game.time && room._whBag) {
+        if (room._whBagFull || !filled) return room._whBag;
+        addFactoryLabs(room, room._whBag);
+        room._whBagFull = true;
+        return room._whBag;
+    }
     const bag = Object.create(null);
-    const add = (store) => {
-        if (!store) return;
-        for (const res in store) {
-            const amt = store[res];
-            if (amt) bag[res] = (bag[res] || 0) + amt;
-        }
-    };
-    if (room.storage) add(room.storage.store);
-    if (room.terminal) add(room.terminal.store);
+    if (room.storage) addStore(bag, room.storage.store);
+    if (room.terminal) addStore(bag, room.terminal.store);
     // factory/labs getters FIND_STRUCTURES. A cold walk of all 26 rooms from
     // hubManager.planWarehouseTask billed 40–80 as hm. Skip until this room
-    // already grouped structures this tick.
-    if (structureTypesFilled(room)) {
-        if (room.factory) add(room.factory.store);
-        const labs = room.labs || [];
-        for (let i = 0; i < labs.length; i++) add(labs[i].store);
-        room._whBag = bag;
-        room._whBagTick = Game.time;
+    // already grouped structures this tick. Storage+terminal still cache.
+    if (filled) {
+        addFactoryLabs(room, bag);
+        room._whBagFull = true;
+    } else {
+        room._whBagFull = false;
     }
+    room._whBag = bag;
+    room._whBagTick = Game.time;
     return bag;
+}
+
+function addStore(bag, store) {
+    if (!store) return;
+    for (const res in store) {
+        const amt = store[res];
+        if (amt) bag[res] = (bag[res] || 0) + amt;
+    }
+}
+
+function addFactoryLabs(room, bag) {
+    if (room.factory) addStore(bag, room.factory.store);
+    const labs = room.labs || [];
+    for (let i = 0; i < labs.length; i++) addStore(bag, labs[i].store);
 }
 
 function warehouseAmount(room, resource) {
