@@ -301,6 +301,19 @@ function scanRampartHits(room, dyingHits, unsafeHits, thinHits) {
     return {min, dying, unsafe, thin};
 }
 
+/**
+ * Peaceful RCL8 at or above the 10M baseline (no threat, no armed hostiles,
+ * no nuke plan) needs one pumping waller, not a pack. Checked on rampart hits.
+ */
+function peacefulRcl8AtBaseline(room, nukePlan, minHits) {
+    if (nukePlan) return false;
+    if (!(room.controller && room.controller.level >= 8)) return false;
+    if (!(minHits < Infinity) || minHits < RCL8_BARRIER_FLOOR) return false;
+    if (countArmedHostiles(room) > 0) return false;
+    const intel = (typeof INTEL !== 'undefined' && INTEL) ? INTEL[room.name] : undefined;
+    return !(readThreat(intel, Game.time) > 0);
+}
+
 function resolveWallerNeed(room, barrierSites, spareIncome) {
     // RCL8 below the barrier floor keeps a waller; a hole well under it gets two.
     // One rampart walk feeds min hits and every threshold count.
@@ -354,6 +367,8 @@ function resolveWallerNeed(room, barrierSites, spareIncome) {
     // already at the operating target, cap to one waller and let the body drip.
     const atTarget = dying === 0 && unsafe === 0 && thin === 0;
     wallerCount = applyLowIncomeWallerCap(wallerCount, spendState, spareIncome, nukePlan, atTarget);
+    // Peaceful RCL8 at the 10M baseline keeps one waller pumping (never 0).
+    if (peacefulRcl8AtBaseline(room, nukePlan, minHits)) wallerCount = Math.min(wallerCount, 1);
     if (nukePlan) wallerCount = Math.max(wallerCount, nukePlan.count);
     if (rcl8Hungry) wallerCount = Math.max(wallerCount, 1);
     return {

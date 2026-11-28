@@ -209,10 +209,11 @@ function rampartHitsMax(rcl) {
 }
 
 /**
- * Minimum rampart pump target for an RCL8 room that is not spending from a
- * surplus. Below this, wallers drip at 2 WORK and the seal never climbs.
+ * RCL8 baseline rampart pump target (10M) for a room that is not spending
+ * from a surplus. Below this, wallers drip at 2 WORK and the seal never
+ * climbs. A peaceful room at or above it keeps one pumping waller.
  */
-const RCL8_BARRIER_FLOOR = 2000000;
+const RCL8_BARRIER_FLOOR = 10000000;
 
 /** Pump cap for wallers/drones. Maintenance goes to hitsMax separately. */
 function barrierHitsTarget(room, maintenance) {
@@ -228,7 +229,7 @@ function barrierHitsTarget(room, maintenance) {
             if (stock >= 2000000) target = 50000000;
             else if (stock >= 1000000) target = 20000000;
             else target = 10000000;
-        } else if (energyState >= 2) target = 2000000;
+        } else if (energyState >= 2) target = RCL8_BARRIER_FLOOR;
         else target = RCL8_BARRIER_FLOOR;
     } else {
         target = 100000;
