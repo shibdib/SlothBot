@@ -177,6 +177,38 @@ function testRollIntoCombatRoom() {
     assert(i3.c.dir !== 1 && i3.d.dir !== 1, 'retreat: rear is latched, got ' + JSON.stringify([i3.c, i3.d]));
 }
 
+function testTravelThroughOwnHaulers() {
+    // Seed 10: remote haulers and a waller parked in the 2-wide corridor north
+    // of home (x=34..35, y=6..9). The square at 33,9 must keep its route.
+    const rows = require('./fixtures/w0n1-home-map.json');
+    const wallCh = 'XeSTMWLkFPNO#';
+    const mk = (id, x, y, role) => ({id: id, my: true, pos: {x: x, y: y, roomName: 'W0N1'}, fatigue: 0, memory: {role: role},
+        hasActiveBodyparts: () => true, move: () => 0});
+    const own = [mk('h1', 34, 8, 'remoteHauler'), mk('h2', 35, 9, 'remoteHauler'), mk('h3', 34, 6, 'remoteHauler'), mk('w1', 36, 9, 'waller'), mk('s1', 35, 7, 'hauler')];
+    global.FIND_CREEPS = global.FIND_CREEPS || 101;
+    global.FIND_CONSTRUCTION_SITES = global.FIND_CONSTRUCTION_SITES || 111;
+    global.Game = {time: 1,
+        map: {getRoomTerrain: () => ({get: (x, y) => (wallCh.indexOf((rows[y] || '')[x] || 'X') >= 0 ? 1 : 0)})},
+        rooms: {W0N1: {find: (t) => (t === global.FIND_CREEPS ? own : [])}}};
+    const goal = {x: 26, y: 0, range: 0};
+    const hard = engine.costFor('W0N1', {});
+    const soft = engine.costFor('W0N1', {}, {ownPass: true});
+    assert(engine.squareTravelDir(33, 9, goal, soft, 0) === 2, 'square at the corridor mouth steps NE through shove-able haulers, got ' + engine.squareTravelDir(33, 9, goal, soft, 0));
+    assert(engine.squareTravelDir(33, 9, goal, hard, 0) !== 2, 'hard cost still treats them as walls (the old hold)');
+    // From the south the whole route reaches the exit without a hold or a detour into the 27,12 pocket.
+    let ax = 34, ay = 20, prev = 0, seen = 0;
+    for (let t = 0; t < 80; t++) {
+        const d = engine.squareTravelDir(ax, ay, goal, soft, prev);
+        if (!d) break;
+        ax += [0, 0, 1, 1, 1, 0, -1, -1, -1][d]; ay += [0, -1, -1, 0, 1, 1, 1, 0, -1][d];
+        prev = d;
+        if (ax <= 28 && ay >= 12) seen++;
+    }
+    assert(ay <= 1 && seen === 0, 'route reaches the exit mouth, ended at ' + ax + ',' + ay + ' pocketVisits=' + seen);
+    delete global.Game;
+}
+
+testTravelThroughOwnHaulers();
 testRollIntoCombatRoom();
 testInlandLatchNoFatigueHold();
 testShoveOntoOpenTile();

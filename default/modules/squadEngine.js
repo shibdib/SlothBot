@@ -4243,11 +4243,16 @@ function plan(input) {
             anchorOpts.pin = formOrigin;
         }
     }
+    // Dojo SB-24 seed 10: remote haulers and a waller parked in the 2-wide corridor
+    // north of home were obstacles to the route, so the square held at its mouth
+    // for 50 ticks (and cycled before that). Own creeps that can step aside do not
+    // block the way; run() shoves them off the next footprint tiles.
+    const travelCost = o.doorCost || costAt;
     // Both square sites ask for the same anchor. One search per plan.
     let travelMemo = null;
     function memoTravel(ax, ay) {
         if (travelMemo && travelMemo.x === ax && travelMemo.y === ay) return travelMemo.dir;
-        let dir = squareTravelDir(ax, ay, goal, costAt, sq.stepDir);
+        let dir = squareTravelDir(ax, ay, goal, travelCost, sq.stepDir);
         if (dir && pastFormStart(sameRoom, formOrigin, dir)) dir = 0;
         travelMemo = {x: ax, y: ay, dir: dir};
         return dir;
@@ -4282,7 +4287,7 @@ function plan(input) {
         }
     }
     const routeOpen = !leader ? false : !searchPath(
-        {x: routeX, y: routeY}, goal, costAt, SQUARE_MASK, goal.range || 0, 2000
+        {x: routeX, y: routeY}, goal, travelCost, SQUARE_MASK, goal.range || 0, 2000
     ).incomplete;
     // A 2×2 that cannot reach the goal stays in file until the route is open
     // again. Packing after one step walks the square off to the side of the gap.
@@ -5965,6 +5970,7 @@ module.exports = {
     sideSlideDir: sideSlideDir,
     shoveOff: shoveOff,
     holdTiredExit: holdTiredExit,
+    squareTravelDir: squareTravelDir,
     scriptedCross: scriptedCross,
     costFor: costFor,
     packAnchor: packAnchor,
