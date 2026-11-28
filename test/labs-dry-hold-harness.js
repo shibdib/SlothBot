@@ -323,7 +323,8 @@ function setEmpire(bag) {
     assert(room.memory.labProductionWaiting === undefined || room.memory.labProductionWaiting.boost !== 'G', 'the G wait is cleared');
 }
 
-// 2. Fresh dry hold with reachable inputs: kept, then sleeps until checkAt.
+// 2. Fresh dry hold with reachable inputs: does not hold the pass (G2 lets
+//    the caller retarget), keeps the recipe, then sleeps until checkAt.
 {
     Game.rooms = {};
     MY_ROOMS = ['E48S23'];
@@ -333,7 +334,7 @@ function setEmpire(bag) {
         labProductionWaiting: {boost: 'XUH2O', since: Game.time - 50, until: Game.time + 5},
     }});
     const mgr = manager(room, {assignedTarget() { return 'XUH2O'; }, productionHeldForBoost() { return false; }});
-    assert(mgr.dryHold(room, room.labs) === true, 'a fresh reachable wait holds the pass');
+    assert(mgr.dryHold(room, room.labs) === false, 'a fresh reachable wait lets the caller retarget');
     assert(mgr.calls.setup.length === 0 && room.memory.producingBoost === 'XUH2O', 'a reachable fresh wait keeps its recipe');
     const w = room.memory.labProductionWaiting;
     assert(w.checkAt === Game.time + LabManager.DRY_RECHECK, 'next judgement is DRY_RECHECK ticks out');
