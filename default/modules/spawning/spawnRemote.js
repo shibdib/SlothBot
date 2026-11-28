@@ -497,10 +497,10 @@ function ingestColonyRemoteSources(colonyRoom, rName, options = {}) {
                     continue;
                 }
             }
-            if (!remoteMining.isRemoteSourceWorthMining(colonyRoom, {room: rName, source: sd.source, score})) continue;
         } else if (!score) {
             score = rec.estimateScore || 32;
         }
+        if (!remoteMining.isRemoteSourceWorthMining(colonyRoom, {room: rName, source: sd.source, score})) continue;
         if (!remoteMining.canIngestRemoteSource(colonyRoom, {room: rName, source: sd.source, score})) continue;
 
         if (sd.colony !== colonyRoom.name) {
@@ -580,7 +580,7 @@ function roomReadyForRemotes(room) {
     return true;
 }
 
-/** Exit neighbors are always assigned. Own-room split, ally skip, else compete. */
+/** Exit neighbors ingest through the same estimator and admit gate as far remotes. */
 function roomExitValues(roomName) {
     const exits = (typeof roomExits === 'function' ? roomExits(roomName) : Game.map.describeExits(roomName));
     if (!exits) return [];
