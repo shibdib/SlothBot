@@ -215,6 +215,22 @@ function rampartHitsMax(rcl) {
  */
 const RCL8_BARRIER_FLOOR = 10000000;
 
+/** Rampart hits for each threat band (module.rampartThreat). Band 0 is the peaceful baseline. */
+const RAMPART_THREAT_TARGET = [0, 30000000, 100000000];
+
+/**
+ * Threat floor for an RCL8 room. Reads the cached band only; the INTEL walk
+ * runs on the waller cadence, not here.
+ */
+function threatBarrierFloor(room) {
+    try {
+        const level = require('module.rampartThreat').rampartThreatLevel(room);
+        return RAMPART_THREAT_TARGET[level] || 0;
+    } catch (e) {
+        return 0;
+    }
+}
+
 /** Pump cap for wallers/drones. Maintenance goes to hitsMax separately. */
 function barrierHitsTarget(room, maintenance) {
     const rcl = (room && room.controller && room.controller.level != null)
@@ -231,6 +247,9 @@ function barrierHitsTarget(room, maintenance) {
             else target = 10000000;
         } else if (energyState >= 2) target = RCL8_BARRIER_FLOOR;
         else target = RCL8_BARRIER_FLOOR;
+        // Threat band lifts the peaceful 10M baseline to 30M or 100M. Stock caps stay if higher.
+        const threatFloor = threatBarrierFloor(room);
+        if (threatFloor > target) target = threatFloor;
     } else {
         target = 100000;
         if (rcl >= 6) target = 5000000;
