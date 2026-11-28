@@ -3979,6 +3979,11 @@ class RoleLongbowSquad {
         // In the leader's room the engine moves the body; only stragglers in
         // another room walk alone.
         if (gap === 0 && creep.pos.roomName === leader.pos.roomName) return false;
+        // Mid-crossing (one room apart) the engine drives the split quad too.
+        // The solo walk sent bodies that had just landed in W0N3 on to its far
+        // exit while the pack pulled them back: 263 multi-moves and a crossing
+        // that reopened every ~10 ticks at the narrow W0N2 north exit.
+        if (gap === 1) return false;
         const destRoom = creep.memory && creep.memory.destination;
         const onSide = this.edgeDepth(creep.pos) <= 1 && !(destRoom && this.oneOffForward(creep.pos, destRoom));
         if (gap <= 1 && !onSide) return false;
