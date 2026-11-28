@@ -8,6 +8,32 @@ const {towerFillFloor, closestTowerUnder, spawnEnergyHungry} = require('spawnFlo
 const {roomHaulerBurstCount, burstTenderRole} = require('spawnHub');
 const RoleLabTech = require('role.labTech');
 
+// Same-tick "no energy" share for owned-room locateEnergy misses.
+// Claims only grow within a tick, so a hauler with at least as much free
+// capacity as one that already found nothing would also find nothing.
+let noEnergyTick = -1;
+const noEnergyFloor = Object.create(null);
+
+function resetNoEnergyShare() {
+    if (noEnergyTick === Game.time) return;
+    noEnergyTick = Game.time;
+    for (const k in noEnergyFloor) delete noEnergyFloor[k];
+}
+
+function knownNoEnergy(room, free) {
+    if (!room || typeof free !== 'number') return false;
+    resetNoEnergyShare();
+    const floor = noEnergyFloor[room.name];
+    return floor !== undefined && free >= floor;
+}
+
+function noteNoEnergy(room, free) {
+    if (!room || typeof free !== 'number') return;
+    resetNoEnergyShare();
+    const prev = noEnergyFloor[room.name];
+    if (prev === undefined || free < prev) noEnergyFloor[room.name] = free;
+}
+
 // BEGIN haulerAwayFromColony
 function haulerAwayFromColony(roomName, memory) {
     return !!(memory && memory.colony && roomName && roomName !== memory.colony &&
@@ -102,9 +128,23 @@ class RoleHauler {
     }
 
     findResource() {
-        if (this.creep.locateEnergy()) {
-            this.creep.withdrawResource()
+        const creep = this.creep;
+        const room = creep.room;
+        // Owned rooms only: locateEnergy has side effects (hostile loot
+        // destroy) elsewhere. The final pick is claim-weighted, so it is
+        // not shared — only a search that found nothing is.
+        const shareable = !!(room && room.controller && room.controller.my
+            && !creep.memory.energyDestination);
+        const free = creep.store.getFreeCapacity();
+        if (shareable && knownNoEnergy(room, free)) {
+            // Same park as a fresh miss: off exits / roads near the hub.
+            this.parkIdle();
+            return;
+        }
+        if (creep.locateEnergy()) {
+            creep.withdrawResource();
         } else {
+            if (shareable) noteNoEnergy(room, free);
             this.parkIdle();
         }
     }
@@ -249,3 +289,5 @@ profiler.registerClass(RoleHauler, 'Hauler');
 module.exports = RoleHauler;
 module.exports.haulerAwayFromColony = haulerAwayFromColony;
 module.exports.haulerShouldWalkToHub = haulerShouldWalkToHub;
+module.exports.knownNoEnergy = knownNoEnergy;
+module.exports.noteNoEnergy = noteNoEnergy;
