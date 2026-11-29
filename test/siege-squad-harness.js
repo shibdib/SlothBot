@@ -353,6 +353,12 @@ function testMoveGuards() {
         'a later=1 call the wrapper dropped is not a second intent');
     assert(shape.engineIntent('move', false, 0, 1) === false,
         'engineIntent itself ignores a dropped later call');
+    assert(shape.engineIssueBlocked({
+        waveOpen: false, committed: false, waitFor: 4, live: 3,
+    }) === true, 'an incomplete waitFor wave is not an engine write');
+    assert(shape.engineIssueBlocked({
+        waveOpen: false, committed: true, waitFor: 4, live: 3,
+    }) === false, 'a committed remnant below waitFor is still the engine');
     assert(shape.dojoFault({kind: 'path', incomplete: true, squadDest: true}) === 'path-incomplete',
         'an incomplete path to the squad destination is an assertion');
     assert(shape.dojoFault({kind: 'recycle', boosted: true, opLive: true, recycled: true}) === 'boost-recycle',

@@ -3258,6 +3258,7 @@ function testFormOriginFollowsJoiner() {
 
 testFormOriginFollowsJoiner();
 testFormedLandingYield();
+testR18FormingOneIntent();
 
 // A2 is tired on the landing column. A0 waits at y=48 instead of stepping
 // onto the exit. Once A0 is on y=0, both it and the body on y=1 roll inland.
@@ -4097,6 +4098,95 @@ function testAssembleThroughOwnHaulers() {
 }
 
 testAssembleThroughOwnHaulers();
+
+// Dojo SB-24 r18: while waitFor is still filling, vacate/boost already moved
+// the body. Assemble file:move was a second intent; hold cancelOrder stuck
+// it for 90-200 ticks (default/s1/s2/s7/s9).
+function testR18FormingOneIntent() {
+    function boot() {
+        engine.resetHeap();
+        global.OK = 0;
+        global.FIND_CREEPS = 2;
+        global.FIND_STRUCTURES = 1;
+        global.TERRAIN_MASK_WALL = 1;
+        global.TERRAIN_MASK_SWAMP = 2;
+        global.Memory = {};
+        global.Game = {
+            time: 538,
+            rooms: {
+                W0N1: {name: 'W0N1', find: function () { return []; }},
+            },
+            map: {getRoomTerrain: function () { return {get: function () { return 0; }}; }},
+            getObjectById: function () { return null; },
+        };
+    }
+    function body(spec) {
+        const c = {
+            id: spec.name,
+            name: spec.name,
+            hits: 1000,
+            hitsMax: 1000,
+            fatigue: 0,
+            spawning: false,
+            body: [{type: 'move', hits: 100}, {type: 'work', hits: 100}],
+            memory: {
+                leader: !!spec.leader,
+                destination: 'W0N4',
+                colony: 'W0N1',
+                sq: {},
+                misc: {waitFor: spec.waitFor || 4, formColony: 'W0N1'},
+            },
+            pos: {x: spec.x, y: spec.y, roomName: 'W0N1'},
+            _dir: 0,
+            _cancels: 0,
+            move: function (dir) { this._dir = dir; return 0; },
+            cancelOrder: function () { this._cancels++; return 0; },
+        };
+        return c;
+    }
+
+    boot();
+    const incoming = [
+        body({name: 'lsq8460', x: 34, y: 29, leader: true}),
+        body({name: 'lsq8412', x: 34, y: 30}),
+        body({name: 'lsq8536', x: 35, y: 29}),
+    ];
+    engine.run({
+        creep: incoming[0],
+        squadForWave: function () { return incoming; },
+        isSquadCommitted: function () { return false; },
+    });
+    for (let i = 0; i < incoming.length; i++) {
+        assert(!incoming[i]._dir, incoming[i].name + ' must not take assemble file:move while waitFor is filling, got ' + incoming[i]._dir);
+        assert(incoming[i]._cancels === 0, incoming[i].name + ' hold must not cancelOrder a forming walk, got ' + incoming[i]._cancels);
+    }
+
+    boot();
+    const full = [
+        body({name: 'L', x: 34, y: 29, leader: true}),
+        body({name: 'a', x: 34, y: 30}),
+        body({name: 'b', x: 35, y: 29}),
+        body({name: 'c', x: 32, y: 29}),
+    ];
+    full[3]._movedThisTick = Game.time;
+    engine.run({
+        creep: full[0],
+        squadForWave: function () { return full; },
+        isSquadCommitted: function () { return false; },
+    });
+    assert(full[3]._dir === 0, 'a body that already shibMoved this tick must not also take file:move, got ' + full[3]._dir);
+    assert(full[3]._cancels === 0, 'that body must not be cancelOrdered either');
+    for (let i = 0; i < full.length; i++) {
+        assert(full[i]._cancels === 0, full[i].name + ' hold must not cancelOrder, got ' + full[i]._cancels);
+    }
+
+    assert(shape.engineIssueBlocked({
+        waveOpen: false, committed: false, waitFor: 4, live: 3,
+    }) === true, 'engineIssueBlocked matches the incoming waitFor skip');
+    assert(shape.engineIssueBlocked({
+        waveOpen: false, committed: false, waitFor: 4, live: 4, movedTick: 538, now: 538,
+    }) === true, 'engineIssueBlocked matches the already-moved skip');
+}
 
 if (failed) {
     console.error(failed + ' failed');

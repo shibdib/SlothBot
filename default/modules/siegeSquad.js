@@ -757,6 +757,20 @@ function waveBoostOpen(mems) {
     return false;
 }
 
+// The engine does not write a move (or cancel one) while a body already has
+// this tick's intent, a mate is still boosting, or waitFor is still filling.
+// r18: vacate/boost shibMove plus assemble file:move was
+// "creep:move (inside) | creep:shibMove | file:move"; a hold cancelOrder
+// then stuck those bodies 90-200 ticks (s1/s2/s7/s9/default). A committed
+// remnant below waitFor still needs the engine.
+function engineIssueBlocked(view) {
+    const v = view || {};
+    if (v.waveOpen) return true;
+    if (!v.committed && (v.waitFor || 0) > 1 && (v.live || 0) < v.waitFor) return true;
+    if (v.movedTick && v.now && v.movedTick === v.now) return true;
+    return false;
+}
+
 // A creep that has not left the tile yet blocks a lab stand. One that
 // already issued a move this tick is stepping off and does not.
 // Engine rule (movement.checkObstacleAtXY): a creep cannot step onto its own
@@ -1342,6 +1356,7 @@ module.exports = {
     squadCommitted: squadCommitted,
     squadOwnsBody: squadOwnsBody,
     waveBoostOpen: waveBoostOpen,
+    engineIssueBlocked: engineIssueBlocked,
     creepBlocksStand: creepBlocksStand,
     siteBlocksStand: siteBlocksStand,
     trackJam: trackJam,
