@@ -42,6 +42,7 @@ const BALANCE_MIN_TRANSFER = 100;
 // A haul that does not change tile or carry is not walking. Drop it so the
 // next pass can take the boost fill. Long enough for one fatigue tick.
 const TASK_STALL_TICKS = 20;
+const SUPPLY_AVOID_TICKS = 60;
 const STORAGE_ENERGY_RESERVE = 25000;
 const BALANCE_KEEP_HYSTERESIS = 500;
 const BATTERY_TERMINAL_SOFT_CAP = 2000;
@@ -509,6 +510,13 @@ class RoleLabTech {
             return false;
         }
         if (!(mem._haulSigTick > 0) || Game.time - mem._haulSigTick < TASK_STALL_TICKS) return false;
+        // A pickup that never started means the walk to that supplier is blocked
+        // (every tile beside it held by parked creeps). The same supplier was
+        // re-picked each time and the tech stood still ~120 ticks while boost
+        // claims starved (dojo SB-24 r14 s3/s8). Try the other warehouse first.
+        if (!tasks[0].pickedUp && tasks[0].withdrawTarget) {
+            mem._deadSupply = {id: tasks[0].withdrawTarget, until: Game.time + SUPPLY_AVOID_TICKS};
+        }
         mem.tasks = undefined;
         delete mem._haulSig;
         delete mem._haulSigTick;
@@ -1029,17 +1037,26 @@ class RoleLabTech {
     // Pick the structure that actually holds a useful amount, not the first
     // with a leftover nibble (storage:3 vs terminal:50k).
     pickBestSupplier(resource, extraSources = []) {
-        const seen = new Set();
-        const candidates = [];
-        const consider = (s) => {
-            if (!s || !s.id || seen.has(s.id) || !s.store) return;
-            if ((s.store[resource] || 0) <= 0) return;
-            seen.add(s.id);
-            candidates.push(s);
+        const dead = this.creep && this.creep.memory && this.creep.memory._deadSupply;
+        const avoid = dead && dead.until > Game.time ? dead.id : null;
+        const gather = (skipAvoided) => {
+            const seen = new Set();
+            const out = [];
+            const consider = (s) => {
+                if (!s || !s.id || seen.has(s.id) || !s.store) return;
+                if ((s.store[resource] || 0) <= 0) return;
+                if (skipAvoided && avoid && s.id === avoid) return;
+                seen.add(s.id);
+                out.push(s);
+            };
+            consider(this.room.storage);
+            consider(this.room.terminal);
+            for (let i = 0; i < extraSources.length; i++) consider(extraSources[i]);
+            return out;
         };
-        consider(this.room.storage);
-        consider(this.room.terminal);
-        for (let i = 0; i < extraSources.length; i++) consider(extraSources[i]);
+        // A supplier this tech just failed to reach is last choice, not no choice.
+        let candidates = gather(true);
+        if (!candidates.length) candidates = gather(false);
         if (!candidates.length) return null;
         let best = candidates[0];
         let bestAmt = best.store[resource] || 0;

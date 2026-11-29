@@ -335,6 +335,32 @@ function testLeaveBoostStandAfterFill() {
     }
 }
 
+// Dojo SB-24 r14 s3/s8: every tile beside the terminal was held by parked
+// creeps, so the tech stood 120 ticks at 27,22 re-picking the same terminal
+// while the XZHO2 claim lab stayed empty. A pickup that never started
+// (abandonStalledHaul) marks that supplier; the next pick is the other warehouse.
+function testStalledSupplierIsNotRepicked() {
+    Game.time = 1200;
+    const room = makeRoom('W0N4');
+    room.storage.store = pile({XLHO2: 4000, energy: 40000}, 'warehouse');
+    room.terminal.store = pile({XLHO2: 4500, energy: 10000}, 'warehouse');
+    const tech = makeTech(room, {});
+    assert(tech.planner.pickBestSupplier('XLHO2') === room.terminal,
+        'the larger pile (terminal) is the first pick');
+    const task = {withdrawTarget: room.terminal.id, deliveryTarget: 's0', resource: 'XLHO2', amount: 1250};
+    tech.creep.memory.tasks = [task];
+    assert(tech.planner.abandonStalledHaul() === false, 'first sighting only records the signature');
+    Game.time += 25;
+    assert(tech.planner.abandonStalledHaul() === true, 'a pickup parked 25 ticks on one tile is abandoned');
+    assert(tech.planner.pickBestSupplier('XLHO2') === room.storage,
+        'the unreachable terminal is skipped for the next pick, got ' + (tech.planner.pickBestSupplier('XLHO2') || {}).id);
+    room.storage.store = pile({energy: 40000}, 'warehouse');
+    assert(tech.planner.pickBestSupplier('XLHO2') === room.terminal,
+        'with no other supplier the avoided one is still used');
+    Game.time += 100;
+    room.storage.store = pile({XLHO2: 4000, energy: 40000}, 'warehouse');
+    assert(tech.planner.pickBestSupplier('XLHO2') === room.terminal, 'the mark expires');
+}
 function testLabTechBodyHasMove() {
     const econ = fs.readFileSync(path.join(ROOT, 'default/modules/bodies/bodyEconomic.js'), 'utf8');
     const start = econ.indexOf('labTech(gen)');
@@ -358,6 +384,7 @@ testNoMixedBoostFillBatch();
 testNoBatchEmptyDuringClaim();
 testLeaveBoostStandAfterFill();
 testLabTechBodyHasMove();
+testStalledSupplierIsNotRepicked();
 
 if (failed) {
     console.error(failed + ' failed');
