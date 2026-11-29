@@ -467,6 +467,26 @@ assert(!noShard || !noShard.shard, 'a cross-shard portal is not taken by default
 const withShard = pathRoute.considerPortalShortcut(from, to, {crossShard: true});
 assert(withShard && withShard.shard === 'shard2', 'cross-shard is available when asked');
 
+// Dojo SB-24 r14/r15 move-stuck (s1/s5/s9): a squad body whose boosts are all
+// landed kept a leftover boosts map, which pinned it as un-shoveable and walled
+// the lab stand in for its mate. Only an OPEN claim pins; a finished one yields.
+(function finishedBoostBodyYields() {
+    function squadBody(extra) {
+        const mem = {
+            role: 'longbowSquad', grouped: true, colony: room.name,
+            misc: {waitFor: 5, formColony: room.name},
+            boosts: {requestedBoosts: {XZHO2: {boost: 'XZHO2', amount: 300, type: 'move'}}},
+        };
+        Object.assign(mem, extra);
+        return {my: true, room, memory: mem, name: 'sq'};
+    }
+    assert(traffic.isHomeRoomYieldingSquad(squadBody({})) === false,
+        'a body with an open boost claim stays pinned to the labs');
+    assert(traffic.isHomeRoomYieldingSquad(squadBody({hasBoosted: ['XZHO2']})) === true,
+        'a body whose claim is finished yields like any forming squad body');
+    assert(traffic.isHomeRoomYieldingSquad(squadBody({boosts: undefined})) === true,
+        'a body with no claim yields');
+})();
 if (failed) {
     console.error(failed + ' failed');
     process.exit(1);

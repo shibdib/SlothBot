@@ -46,7 +46,12 @@ function isHomeRoomYieldingSquad(creep) {
     const home = (creep.memory.misc && creep.memory.misc.formColony) || creep.memory.colony;
     if (!home || creep.room.name !== home) return false;
     if (creep.memory.needsRenewal) return false;
-    if (creep.memory.boosts && !creep.memory.boostAttempt) return false;
+    // Only an OPEN claim pins the body to the labs. A finished body (boosts
+    // gone, or a leftover map with nothing it still needs) yields like any
+    // forming squad body, so it cannot wall in a mate that still has to
+    // reach a lab stand (dojo SB-24 r14 s1/s5/s9 move-stuck 'cancelOrder').
+    if (creep.memory.boosts && !creep.memory.boostAttempt
+        && require('module.boostClaim').boostStillOpen(creep.memory)) return false;
     // Forming waves yield. Committed ones are leaving the bunker — haulers
     // path around them instead of shoving them back onto the pad.
     if (creep.memory.initialFormUp || (creep.memory.misc && creep.memory.misc.sealed)) return false;
