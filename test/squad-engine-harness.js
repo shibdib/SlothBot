@@ -3998,6 +3998,106 @@ function testFormedLandingYield() {
     assert(dirs.every(function (d) { return d === 0; }) || dirs[0] === 1, 'a landing still holding a creep means the square holds, got ' + dirs.join(','));
 }
 
+function testAssembleThroughOwnHaulers() {
+    // Dojo SB-24 r18 seed 10: form-up / reform oscillate / squad-still at
+    // W0N1 31,3 29,3 30,2 25,2. Travel already treated shove-able own creeps
+    // as passable (#264 then stopped yielding finished bodies, so those
+    // haulers stayed on the nearby 2×2). Assemble still used hard cost, so
+    // every nearby square looked walled and the wave reversed for 150 ticks.
+    // run() already passes doorCost=ownPass; forming must use it too.
+    const rows = require('./fixtures/w0n1-home-map.json');
+    const wallCh = 'XeSTMWLkFPNO#';
+    const swampCh = '.';
+    const DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+    const DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+    function mkHau(id, x, y) {
+        return {
+            id: id, name: id, my: true, pos: {x: x, y: y, roomName: 'W0N1'}, fatigue: 0,
+            memory: {role: 'remoteHauler'},
+            hasActiveBodyparts: function () { return true; },
+            move: function () { return 0; },
+        };
+    }
+    const own = [
+        mkHau('h1', 28, 2), mkHau('h2', 29, 2), mkHau('h3', 30, 3),
+        mkHau('h4', 31, 2), mkHau('h5', 28, 3),
+    ];
+    const prevGame = global.Game;
+    const prevFind = global.FIND_CREEPS;
+    const prevSites = global.FIND_CONSTRUCTION_SITES;
+    const prevWall = global.TERRAIN_MASK_WALL;
+    const prevSwamp = global.TERRAIN_MASK_SWAMP;
+    global.FIND_CREEPS = 101;
+    global.FIND_CONSTRUCTION_SITES = 111;
+    global.TERRAIN_MASK_WALL = 1;
+    global.TERRAIN_MASK_SWAMP = 2;
+    global.Game = {
+        time: 900,
+        map: {getRoomTerrain: function () {
+            return {get: function (x, y) {
+                const ch = (rows[y] || '')[x] || 'X';
+                if (wallCh.indexOf(ch) >= 0) return 1;
+                if (swampCh.indexOf(ch) >= 0) return 2;
+                return 0;
+            }};
+        }},
+        rooms: {W0N1: {find: function (t) { return t === 101 ? own : []; }}},
+    };
+    engine.resetHeap();
+    const hard = engine.costFor('W0N1', {});
+    const soft = engine.costFor('W0N1', {}, {ownPass: true});
+    const members = [
+        {name: 'lsq8755', x: 31, y: 3, room: 'W0N1', leader: true},
+        {name: 'lsq8862', x: 29, y: 3, room: 'W0N1'},
+        {name: 'lsq8717', x: 30, y: 2, room: 'W0N1'},
+        {name: 'lsq8527', x: 25, y: 2, room: 'W0N1'},
+    ];
+    let sq = {phase: 'forming', since: 1};
+    let squareAt = -1;
+    let reversed = 0;
+    const hist = [];
+    for (let t = 0; t < 20 && squareAt < 0; t++) {
+        const planned = engine.plan({
+            members: members, time: 900 + t, sq: sq,
+            committed: false, dest: 'W0N4', goalRoom: 'W0N1', colony: 'W0N1',
+            costAt: hard, doorCost: soft, facing: 0,
+        });
+        sq = planned.sq || sq;
+        const snap = members.map(function (m) { return m.x + ',' + m.y; });
+        for (let i = 0; i < members.length; i++) {
+            const step = planned.intents[members[i].name];
+            const dir = step && step.dir || 0;
+            if (!dir) continue;
+            members[i].x += DX[dir];
+            members[i].y += DY[dir];
+        }
+        if (hist.length >= 2) {
+            const back = hist[hist.length - 2];
+            const prev = hist[hist.length - 1];
+            let flip = 0;
+            for (let i = 0; i < snap.length; i++) {
+                if (snap[i] === back[i] && snap[i] !== prev[i]) flip++;
+            }
+            if (flip) reversed++;
+        }
+        hist.push(snap);
+        if (engine.isSquare(members)) squareAt = t;
+    }
+    global.Game = prevGame;
+    global.FIND_CREEPS = prevFind;
+    global.FIND_CONSTRUCTION_SITES = prevSites;
+    global.TERRAIN_MASK_WALL = prevWall;
+    global.TERRAIN_MASK_SWAMP = prevSwamp;
+    assert(squareAt >= 0 && squareAt <= 8,
+        'r18 seed 10 forms a 2x2 through shove-able haulers, squareAt=' + squareAt
+        + ' reversed=' + reversed + ' end=' + members.map(function (m) {
+            return m.name + '@' + m.x + ',' + m.y;
+        }).join(' '));
+    assert(reversed <= 2, 'assemble does not reverse through those haulers, reversed=' + reversed);
+}
+
+testAssembleThroughOwnHaulers();
+
 if (failed) {
     console.error(failed + ' failed');
     process.exit(1);
