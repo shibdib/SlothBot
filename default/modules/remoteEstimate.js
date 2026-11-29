@@ -24,7 +24,9 @@
  * The heavy path (route walk, road check, estimate math) runs at most
  * every EST_TTL ticks per remote, or when a remote is added, dropped, or
  * first marked hostile. A live window can still blend in on a cache hit.
- * Segment 30 reads statsFor, which never recomputes.
+ * The cache key includes threat and the live window (ticks, energyTicks,
+ * net, cpu, energyPerCpu) so a sample update in the same tick is not a
+ * hit on a stale blend. Segment 30 reads statsFor, which never recomputes.
  */
 
 const LIFE = typeof CREEP_LIFE_TIME === 'number' && CREEP_LIFE_TIME > 0 ? CREEP_LIFE_TIME : 1500;
@@ -347,6 +349,23 @@ function cachePut(remoteName, row) {
     return row;
 }
 
+function windowKey(stat) {
+    if (!stat) return '';
+    return (stat.energyTicks > 0 ? stat.energyTicks : 0) + '|'
+        + (stat.ticks > 0 ? stat.ticks : 0) + '|'
+        + Math.round((+stat.net || 0) * 10) + '|'
+        + Math.round((stat.cpu > 0 ? stat.cpu : 0) * 10) + '|'
+        + Math.round((+stat.energyPerCpu || 0) * 10);
+}
+
+function inputKey(input) {
+    const o = input || {};
+    return (o.sources > 0 ? o.sources : 0) + '|' + (o.keeper ? 1 : 0) + '|' + (o.reserved ? 1 : 0)
+        + '|' + (o.hops > 0 ? o.hops : 0) + '|' + Math.round(o.walk || 0) + '|' + (o.roads ? 1 : 0)
+        + '|' + (o.level || 0) + '|' + Math.round((o.energy || 0) / 100)
+        + '|' + Math.round((+o.threat || 0) * 10);
+}
+
 function blendInto(row, stat) {
     if (!row || !stat) return row;
     const b = blend(row, stat);
@@ -357,32 +376,47 @@ function blendInto(row, stat) {
     return row;
 }
 
+function clearBlend(row) {
+    if (!row) return row;
+    row.bNet = row.net;
+    row.bCpu = row.cpu;
+    row.bEpc = row.epc;
+    row.w = 0;
+    return row;
+}
+
 /**
  * Estimate plus optional live blend for one remote. Heap-cached by remote
  * name. The heavy path (inputsOf + estimate) runs at most every EST_TTL
  * ticks, or when force / invalidate says the world changed. A live window
- * still blends in on a cache hit. Safe to call from prune / budget / ingest,
- * not from creep roles.
+ * still blends in on a cache hit. The key covers threat and the window, so
+ * a same-tick sample change is not served as a stale blend. Safe to call
+ * from prune / budget / ingest, not from creep roles.
  */
 function forRemote(colonyRoom, remoteName, opts) {
     if (!remoteName) return null;
     const o = opts || {};
     const now = (typeof Game !== 'undefined' && Game.time) || 0;
     const prev = bag().rooms[remoteName];
+    const wkey = windowKey(o.stat);
+    if (prev && !o.force && now - prev.tick < EST_TTL && prev.wkey === wkey) {
+        return prev;
+    }
     if (prev && !o.force && now - prev.tick < EST_TTL) {
-        return o.stat ? blendInto(prev, o.stat) : prev;
+        prev.wkey = wkey;
+        return o.stat ? blendInto(prev, o.stat) : clearBlend(prev);
     }
     bag().heavy = (bag().heavy || 0) + 1;
     const input = inputsOf(colonyRoom, remoteName, o);
-    const key = input.sources + '|' + (input.keeper ? 1 : 0) + '|' + (input.reserved ? 1 : 0)
-        + '|' + input.hops + '|' + Math.round(input.walk) + '|' + (input.roads ? 1 : 0)
-        + '|' + input.level + '|' + Math.round(input.energy / 100);
+    const key = inputKey(input) + '|' + wkey;
     if (prev && prev.key === key && now - prev.tick < MIN_SAMPLE && !o.force) {
         prev.tick = now;
-        return o.stat ? blendInto(prev, o.stat) : prev;
+        prev.wkey = wkey;
+        return o.stat ? blendInto(prev, o.stat) : clearBlend(prev);
     }
     const est = estimate(input);
     est.key = key;
+    est.wkey = wkey;
     est.tick = now;
     est.room = remoteName;
     const b = blend(est, o.stat);

@@ -227,8 +227,10 @@ try {
     world({time: 20000, staffed: false});
     stat = {ticks: 100, energyTicks: 100, cpu: 0.6, energyPerCpu: -8, net: -4.8, delivered: 0};
     rb.refresh();
-    park = global.Memory._netPark && global.Memory._netPark.E2S1;
-    assert(park && park.floor === 1, '(e) a short low-epc window still parks on the blended estimate');
+    // A 100-tick window weights 100/1500, so blend stays on the pre-harvest
+    // estimate. This 1-hop keeper is above the floor (~3.6 epc); parking
+    // here would re-evict a probe that has not produced a sample.
+    assert(!global.Memory._netPark, '(e) a short window after a reset is not judged');
 
     // (g) probe return only at epc >= ENERGY_PER_CPU_RESTORE.
     const parked = {probe: 1000, reset: 1, floor: 1};

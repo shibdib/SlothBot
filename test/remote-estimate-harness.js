@@ -344,10 +344,17 @@ assert(stats.estEpc >= FLOOR, '(h) the compact epc matches the estimate');
     assert(first && first.epc > 0, '(i) first tick computes an estimate');
     const n1 = est.heavyCount();
     assert(n1 >= 1, '(i) the heavy path ran once, got ' + n1);
+    const lowWin = {ticks: 100, energyTicks: 100, cpu: 0.6, net: -4.8, energyPerCpu: -8};
+    const blended = est.forRemote(room, 'E1N1', Object.assign({stat: lowWin}, opts));
+    assert(blended === first && blended.w > 0 && blended.bEpc !== first.epc,
+        '(i) a same-tick window change re-blends instead of returning the stale estimate');
+    assert(est.heavyCount() === n1, '(i) re-blend does not re-run the heavy estimator');
     global.Game.time = 501;
     const second = est.forRemote(room, 'E1N1', opts);
     assert(second === first, '(i) the next tick returns the same cached row');
     assert(est.heavyCount() === n1, '(i) consecutive ticks do not re-run the heavy estimator');
+    assert(second.w === 0 && Math.abs(second.bEpc - first.epc) < 1e-9,
+        '(i) a cleared window drops the live blend off the cached row');
     const statsN = est.heavyCount();
     est.statsFor('E1N1');
     assert(est.heavyCount() === statsN, '(i) statsFor is a cache read, not a recompute');
