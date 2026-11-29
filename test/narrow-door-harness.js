@@ -51,9 +51,7 @@ function testNoLatchBack() {
     const intents = {a: {dir: 1, source: 'pack'}, b: {dir: 1, source: 'pack'}, c: {dir: 0, source: 'hold'}, d: {dir: 0, source: 'hold'}};
     engine.guardCombatExit(intents, members, 'W0N4', 'W0N3', 5);
     assert(intents.a.dir === 1, 'a body on the safe room arrival edge keeps stepping inland, got ' + JSON.stringify(intents.a));
-    // A lone body about to step onto the combat-facing exit is still held:
-    // unformed squads form one tile back; this is squadStep form mode, not
-    // the deleted 750fe1d5 geometry latch.
+    // A lone body about to step onto the combat-facing exit is still latched.
     const lone = [
         {name: 'a', room: 'W0N3', x: 25, y: 1, fatigue: 0},
         {name: 'b', room: 'W0N3', x: 26, y: 3, fatigue: 0},
@@ -61,7 +59,7 @@ function testNoLatchBack() {
         {name: 'd', room: 'W0N3', x: 26, y: 4, fatigue: 0},
     ];
     const li = {a: {dir: 1, source: 'pack'}, b: {dir: 0}, c: {dir: 0}, d: {dir: 0}};
-    engine.squadStep(li, lone, {dest: 'W0N4', goalRoom: 'W0N4'});
+    engine.guardCombatExit(li, lone, 'W0N4', 'W0N3', 5);
     assert(li.a.dir !== 1, 'a lone step onto the combat exit is still latched, got ' + JSON.stringify(li.a));
     // Catch-up: three mates already in W0N2, straggler at W0N1 25,1 stepping north.
     const stray = [

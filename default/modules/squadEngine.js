@@ -1900,14 +1900,6 @@ function majorityRoom(members, goalRoom) {
     return best;
 }
 
-function stepTowardHop(dir, hopDir) {
-    if (!dir || !hopDir) return false;
-    if (dir === hopDir) return true;
-    if (DX[hopDir] && DX[dir] === DX[hopDir]) return true;
-    if (DY[hopDir] && DY[dir] === DY[hopDir]) return true;
-    return false;
-}
-
 function doorBandSplit(members, cross) {
     if (!cross || !cross.dir || !cross.to) return false;
     const list = members || [];
@@ -1929,11 +1921,25 @@ function doorBandSplit(members, cross) {
     return here > 0 && there > 0 && hereDoor === here && thereDoor === there;
 }
 
-// formed: 2x2 in one room. roll: that square is on the door this tick.
-// catchup: at least one body is not on the target square. file: a gap
-// under 2 wide, per-body steps. form: assembling onto a 2x2 in one room.
-// A retreat split whose cross.to is not the goal room is catch-up toward
-// staging, not a roll into dest.
+// True when any body is on the door this cross is using (approach, exit,
+// or first inland tiles in dest). A live door-band is a roll even if the
+// four are already a 2x2 in one room.
+function inDoorBand(members, cross) {
+    if (!cross || !cross.dir) return false;
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m) continue;
+        if (cross.to && m.room === cross.to && entryDepth(m, cross.dir) <= 2) return true;
+        if ((!cross.from || m.room === cross.from) && exitDistance(m, cross.dir) <= 2) return true;
+    }
+    return false;
+}
+
+// formed: 2x2 in one room, not on a live door. roll: door-band this tick
+// (split or still on the exit). catchup: at least one body is not in the
+// target room. file: a gap under 2 wide. form: assembling a 2x2. A retreat
+// split whose cross.to is not the goal room is catch-up toward staging.
 function squadMoveMode(members, cross, facts) {
     const f = facts || {};
     const list = members || [];
@@ -1947,8 +1953,8 @@ function squadMoveMode(members, cross, facts) {
         }
         return doorBandSplit(list, cross) ? 'roll' : 'catchup';
     }
+    if (cross && inDoorBand(list, cross)) return 'roll';
     if (isSquare(list)) return 'formed';
-    if (cross && cross.to && list[0] && list[0].room === cross.from) return 'form';
     return 'form';
 }
 
@@ -2009,75 +2015,52 @@ function formedLeaveTogether(intents, members, combatRoom, exitDir) {
     }
 }
 
-function restoreCatchupHop(intents, members, wantRoom) {
-    if (!wantRoom) return;
-    const list = members || [];
-    for (let i = 0; i < list.length; i++) {
-        const m = list[i];
-        if (!m || m.room === wantRoom) continue;
-        const hop = exitToward(m.room, wantRoom);
-        if (!hop) continue;
-        const step = intents[m.name];
-        const dir = step && step.dir || 0;
-        if (stepTowardHop(dir, hop.dir)) continue;
-        if ((m.fatigue || 0) > 0 && !dir) continue;
-        intents[m.name] = {dir: hop.dir, source: 'pack', action: 'cross', reason: 'catchup'};
-    }
+function copyIntent(step) {
+    if (!step) return {dir: 0, source: 'hold', action: 'hold'};
+    const out = Object.create(null);
+    const keys = Object.keys(step);
+    for (let i = 0; i < keys.length; i++) out[keys[i]] = step[keys[i]];
+    if (out.dir == null) out.dir = 0;
+    return out;
 }
 
-// True when this step leaves the body's room toward destDir: already on
-// that exit walking off it, or the landing tile is that exit. Used for
-// "the target square is this room" — not a colony-edge combat latch.
-function stepLeavesToward(m, dir, destDir) {
-    if (!m || !dir || !destDir || dir !== destDir) return false;
-    if (edgeExitStep(m.x, m.y, dir)) return true;
-    const nx = m.x + DX[dir];
-    const ny = m.y + DY[dir];
-    return onFacingEdge(nx, ny, destDir);
-}
-
-// Bodies already in the target room do not recross toward dest. The
-// target is squad state (goalRoom on retreat); a straggler whose target
-// is still dest is not rewritten.
-function stayOnTargetRoom(intents, members, targetRoom, dest) {
-    if (!targetRoom || !dest || targetRoom === dest) return;
-    const leave = exitToward(targetRoom, dest);
-    if (!leave) return;
-    const list = members || [];
-    for (let i = 0; i < list.length; i++) {
-        const m = list[i];
-        if (!m || m.room !== targetRoom) continue;
-        const step = intents[m.name];
-        const dir = step && step.dir || 0;
-        if (!stepLeavesToward(m, dir, leave.dir)) continue;
-        const inland = oppositeDir(leave.dir) || inlandDir(m.x, m.y);
-        intents[m.name] = inland
-            ? {dir: inland, source: 'pack', action: 'inland', reason: 'stay'}
-            : {dir: 0, source: 'hold', action: 'hold', reason: 'stay'};
-    }
-}
-
-// Unformed: form one tile back from the dest exit. A body that would
-// land on that exit holds (or steps inland if already on it). A formed
-// square is a roll and is not held here.
-function holdUnformedOffDestExit(intents, members, destDir) {
-    if (!destDir || isSquare(members)) return;
+function takeProposed(members, proposed) {
+    const intents = Object.create(null);
     const list = members || [];
     for (let i = 0; i < list.length; i++) {
         const m = list[i];
         if (!m) continue;
-        const step = intents[m.name];
-        const dir = step && step.dir || 0;
-        if (!stepLeavesToward(m, dir, destDir)) continue;
-        if (onEdge(m.x, m.y)) {
-            const inland = inlandDir(m.x, m.y);
-            intents[m.name] = inland
-                ? {dir: inland, source: 'pack', action: 'inland', reason: 'stage'}
-                : {dir: 0, source: 'hold', action: 'stage', reason: 'stage'};
-        } else {
-            intents[m.name] = {dir: 0, source: 'hold', action: 'stage', reason: 'stage'};
-        }
+        intents[m.name] = copyIntent(proposed && proposed[m.name]);
     }
+    return intents;
+}
+
+function replaceIntents(dst, src) {
+    if (!dst || !src) return;
+    const old = Object.keys(dst);
+    for (let i = 0; i < old.length; i++) delete dst[old[i]];
+    const names = Object.keys(src);
+    for (let i = 0; i < names.length; i++) dst[names[i]] = src[names[i]];
+}
+
+function holdIntent(reason, fat) {
+    const step = {dir: 0, source: 'hold', action: 'wait', reason: reason || 'hold'};
+    if (fat) step.fat = fat;
+    return step;
+}
+
+function inlandIntent(m, reason) {
+    const inland = inlandDir(m.x, m.y);
+    return inland
+        ? {dir: inland, source: 'pack', action: 'inland', reason: reason || 'inland'}
+        : holdIntent(reason);
+}
+
+function landsOnExit(m, dir) {
+    if (!m || !dir) return false;
+    const nx = m.x + DX[dir];
+    const ny = m.y + DY[dir];
+    return nx <= 0 || ny <= 0 || nx >= 49 || ny >= 49;
 }
 
 function markCrossReason(intents, members, cross) {
@@ -2098,74 +2081,172 @@ function markCrossReason(intents, members, cross) {
     }
 }
 
-// One step function. `facts` is the squad's state this tick (rooms,
-// isSquare, retreating, fatigue, door/cross, dest). Draft intents name
-// the target square; this derives each body's final intent. Old rewrite
-// passes (holdTiredExit, forceArrivalInland, holdAheadUntilSquare,
-// holdOffEdge, formedLeaveTogether) run as the matching mode, not as a
-// stack after every generation. A body off the square is never latched
-// off an exit that leads to its mates.
+// File: per-body steps through a gap under 2 wide. Stay in this room
+// until the gap is clear — do not step onto an exit.
+function deriveFile(members, facts) {
+    const f = facts || {};
+    const intents = takeProposed(members, f.proposed);
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        const step = m && intents[m.name];
+        const dir = step && step.dir;
+        if (!m || !dir || onEdge(m.x, m.y)) continue;
+        if (landsOnExit(m, dir)) intents[m.name] = holdIntent('wait');
+    }
+    return {intents: intents, cross: null};
+}
+
+// Roll: door-band split. Front pair crosses, back pair moves up, arrivals
+// step inland. Fatigue holds the square before anyone is across. Never
+// sit on an exit. Column must be free before the next body steps onto it.
+function deriveRoll(members, facts) {
+    const f = facts || {};
+    const intents = takeProposed(members, f.proposed);
+    const goalRoom = f.goalRoom || f.safeRoom;
+    let nextCross = f.cross;
+    if (!f.rollHold && !f.squareSwamp) {
+        const rolled = continueRoll(intents, members, f.cross, goalRoom);
+        if (rolled && !f.cross) nextCross = rolled;
+    }
+    gateExitColumn(intents, members, nextCross, goalRoom);
+    if (f.costAt) {
+        holdTiredExit(intents, members, f.costAt, f.costAtFrom, f.costAtFar, f.leader, nextCross);
+    }
+    markCrossReason(intents, members, nextCross);
+    forceArrivalInland(intents, members, nextCross, goalRoom);
+    holdAheadUntilSquare(intents, members, nextCross);
+    return {intents: intents, cross: nextCross};
+}
+
+// Catch-up: at least one body is not in the target room. Each body not
+// there hops toward it. Bodies already there wait, or step inland if
+// they are on an exit. Target room is goalRoom when retreating, else
+// the majority room. A straggler is never rewritten off an exit it
+// still needs. No facing-edge test.
+function deriveCatchup(members, facts) {
+    const f = facts || {};
+    const list = members || [];
+    const goalRoom = f.goalRoom || f.safeRoom;
+    const want = (f.retreating && goalRoom) ? goalRoom : majorityRoom(list, goalRoom);
+    const intents = Object.create(null);
+    let fromRoom = '';
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m) continue;
+        if (m.room !== want) {
+            fromRoom = m.room;
+            if ((m.fatigue || 0) > 0) {
+                intents[m.name] = holdIntent('tired', m.fatigue);
+                continue;
+            }
+            const hop = exitToward(m.room, want);
+            intents[m.name] = hop
+                ? {dir: hop.dir, source: 'pack', action: 'cross', reason: 'catchup'}
+                : holdIntent('catchup');
+        }
+    }
+    const into = fromRoom ? exitToward(fromRoom, want) : null;
+    const arrival = into ? {dir: into.dir, from: fromRoom, to: want} : f.cross;
+    forceArrivalInland(intents, list, arrival, want);
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m || m.room !== want || intents[m.name]) continue;
+        intents[m.name] = onEdge(m.x, m.y) && (m.fatigue || 0) === 0
+            ? inlandIntent(m, 'stay')
+            : holdIntent('room', m.fatigue || 0);
+    }
+    return {intents: intents, cross: f.cross};
+}
+
+// Form: assembling a 2x2 in this room. Keep proposed slot steps. Do not
+// land on an exit (form one tile back). A body already on an exit steps
+// inland. Dest-leave-together if all four are already in dest.
+function deriveForm(members, facts) {
+    const f = facts || {};
+    const intents = takeProposed(members, f.proposed);
+    const list = members || [];
+    const dest = f.dest;
+    const here = list[0] && list[0].room;
+    forceArrivalInland(intents, list, f.cross, here || f.goalRoom || f.safeRoom);
+    holdAheadUntilSquare(intents, list, f.cross);
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m) continue;
+        if (onEdge(m.x, m.y) && (m.fatigue || 0) === 0) {
+            const step = intents[m.name];
+            if (!step || !step.dir) intents[m.name] = inlandIntent(m, 'roll-in');
+            continue;
+        }
+        const step = intents[m.name];
+        const dir = step && step.dir || 0;
+        if (dest && m.room !== dest && landsOnExit(m, dir)) {
+            intents[m.name] = holdIntent('stage');
+        }
+    }
+    if (dest) formedLeaveTogether(intents, list, dest, f.exitDir);
+    return {intents: intents, cross: f.cross};
+}
+
+// Formed: 2x2 in one room. Shared step or all hold. In dest, all four
+// leave together or none do. Retreating in the goal room: dest-ward is
+// not the target, so those bodies hold or step inland.
+function deriveFormed(members, facts) {
+    const f = facts || {};
+    const intents = takeProposed(members, f.proposed);
+    const list = members || [];
+    const dest = f.dest;
+    const goalRoom = f.goalRoom || f.safeRoom;
+    if (dest) formedLeaveTogether(intents, list, dest, f.exitDir);
+    if (f.retreating && goalRoom && dest && goalRoom !== dest) {
+        const leave = exitToward(goalRoom, dest);
+        for (let i = 0; i < list.length; i++) {
+            const m = list[i];
+            if (!m || m.room !== goalRoom) continue;
+            const step = intents[m.name];
+            const dir = step && step.dir || 0;
+            if (!leave || dir !== leave.dir) continue;
+            intents[m.name] = onEdge(m.x, m.y) ? inlandIntent(m, 'stay') : holdIntent('stay');
+        }
+    }
+    return {intents: intents, cross: f.cross};
+}
+
+// Classify once, then each mode writes every body's intent from squad
+// state. plan() may pass a proposed target (travel dir, assemble slots,
+// file path); modes that need it copy it, they do not stack rewrites on
+// a shared draft. Catch-up ignores proposed dest-ward dirs.
 function squadStep(intents, members, facts) {
     const f = facts || {};
     const list = members || [];
     if (!intents || list.length !== 4) return f.cross;
-    const cross = f.cross;
-    const mode = squadMoveMode(list, cross, f);
-    const dest = f.dest;
-    const goalRoom = f.goalRoom || f.safeRoom;
-    const majority = majorityRoom(list, goalRoom);
-
-    let filing = false;
-    let mixed = false;
-    for (let i = 0; i < list.length; i++) {
-        const step = list[i] && intents[list[i].name];
-        const dir = step && step.dir || 0;
-        if (dir && step && step.source === 'file') filing = true;
-        if (i === 0) continue;
-        const prev = list[0] && intents[list[0].name];
-        if ((dir || 0) !== ((prev && prev.dir) || 0)) mixed = true;
-    }
-    if (mode === 'file' || f.gap) holdOffEdge(intents, list);
-
-    let nextCross = cross;
-    if (!f.rollHold && !f.squareSwamp) {
-        const rolled = continueRoll(intents, list, cross, goalRoom);
-        if (rolled && !cross) nextCross = rolled;
-    }
-    gateExitColumn(intents, list, nextCross, goalRoom);
-    if (f.costAt) {
-        holdTiredExit(intents, list, f.costAt, f.costAtFrom, f.costAtFar, f.leader, nextCross);
-    }
-    markCrossReason(intents, list, nextCross);
-    forceArrivalInland(intents, list, nextCross, goalRoom);
-    holdAheadUntilSquare(intents, list, nextCross);
-
-    // A mixed file keeps per-body steps; do not overlay square/catch-up.
-    if (filing && mixed) return nextCross;
-
-    if (mode === 'catchup') {
-        restoreCatchupHop(intents, list, majority);
-    } else if (mode === 'form') {
-        let destDir = f.exitDir;
-        if (dest && list[0] && list[0].room && dest !== list[0].room) {
-            const hop = exitToward(list[0].room, dest);
-            if (hop) destDir = hop.dir;
-        }
-        holdUnformedOffDestExit(intents, list, destDir);
-    }
-    if (dest) formedLeaveTogether(intents, list, dest, f.exitDir);
-    if (f.retreating) stayOnTargetRoom(intents, list, goalRoom, dest);
-    return nextCross;
+    f.proposed = intents;
+    const mode = squadMoveMode(list, f.cross, f);
+    let derived;
+    if (mode === 'file') derived = deriveFile(list, f);
+    else if (mode === 'roll') derived = deriveRoll(list, f);
+    else if (mode === 'catchup') derived = deriveCatchup(list, f);
+    else if (mode === 'form') derived = deriveForm(list, f);
+    else derived = deriveFormed(list, f);
+    replaceIntents(intents, derived.intents);
+    return derived.cross;
 }
 
 function applySquadMove(intents, members, opts) {
     return squadStep(intents, members, opts);
 }
 
-// Kept for harnesses that still call it. The safe-room geometry latch is
-// gone: catch-up and a roll into dest are squadStep, not room edges.
+// Harness entry. Formed leave-together, plus form-mode staging (unformed
+// bodies do not step onto the dest exit). Catch-up and roll are squadStep.
 function guardCombatExit(intents, members, combatRoom, safeRoom, exitDir) {
     formedLeaveTogether(intents, members, combatRoom, exitDir);
+    const facts = {
+        dest: combatRoom, goalRoom: combatRoom, safeRoom: safeRoom, exitDir: exitDir, proposed: intents,
+    };
+    if (squadMoveMode(members, null, facts) === 'form') {
+        const derived = deriveForm(members, facts);
+        replaceIntents(intents, derived.intents);
+    }
 }
 
 // Quietest 2×2 that does not touch the exit ring. A tile inside tower range

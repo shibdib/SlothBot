@@ -2206,7 +2206,7 @@ function testInRoomPullback() {
     engine.squadStep(bounced, across, {
         dest: 'W0N2', safeRoom: 'W0N1', goalRoom: 'W0N1', exitDir: 5, retreating: true,
     });
-    assert(bounced.A2.dir === 5,
+    assert(bounced.A2.reason === 'roll-in' && bounced.A2.dir === 5,
         'bodies already home do not step back into the fight, ' + JSON.stringify(bounced));
 
     assert(engine.chooseIntent({hurt: true, inDest: true, kite: true}) === 'pullback', 'tower focus with a step out is pullback');
