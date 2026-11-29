@@ -257,6 +257,39 @@ function testAlignIgnoresShoveableScouts() {
     delete global.Game;
 }
 
+function testAlignThroughApproachHaulers() {
+    // r19 seed 1: remote haulers on the W0N1 north approach. Align used hard
+    // cost so the pack-move was not realized; doorCost walks through them.
+    const rows = require('./fixtures/w0n1-home-map.json');
+    const wallCh = 'XeSTMWLkFPNO#';
+    const swampCh = '.';
+    const mk = (id, x, y) => ({id: id, name: id, my: true, pos: {x: x, y: y, roomName: 'W0N1'}, fatigue: 0, memory: {role: 'remoteHauler'},
+        hasActiveBodyparts: () => true, move: () => 0});
+    const own = [mk('rHu8179', 28, 2), mk('rHu8606', 29, 2), mk('rHu8183', 30, 3)];
+    global.FIND_CREEPS = global.FIND_CREEPS || 101;
+    global.FIND_CONSTRUCTION_SITES = global.FIND_CONSTRUCTION_SITES || 111;
+    global.TERRAIN_MASK_WALL = 1;
+    global.TERRAIN_MASK_SWAMP = 2;
+    global.Game = {time: 891,
+        map: {getRoomTerrain: () => ({get: (x, y) => {
+            const ch = (rows[y] || '')[x] || 'X';
+            if (wallCh.indexOf(ch) >= 0) return 1;
+            if (swampCh.indexOf(ch) >= 0) return 2;
+            return 0;
+        }})},
+        rooms: {W0N1: {find: (t) => (t === global.FIND_CREEPS ? own : [])}}};
+    engine.resetHeap();
+    const hard = engine.costFor('W0N1', {});
+    const soft = engine.costFor('W0N1', {}, {ownPass: true});
+    const q = [[0, 0], [1, 0], [0, 1], [1, 1]].map((o, i) => ({name: 'm' + i, x: 32 + o[0], y: 3 + o[1], room: 'W0N1', fatigue: 0}));
+    const cross = engine.scriptedCross(q, 1, 25, 'W0N1', 'W0N2', hard, null, null, false, 0, soft);
+    const dir = cross && cross.intents && cross.intents.m0 && cross.intents.m0.dir;
+    assert(cross.sub === 'align' && dir && dir !== 5 && dir !== 6,
+        'align steps toward the door through shove-able haulers, not inland, got dir ' + dir);
+    engine.resetHeap();
+    delete global.Game;
+}
+
 function testNoSidestepWobble() {
     // Seeds 1/4/6/8: the shared step north is not takeable this tick (a creep on the landing). A
     // sidestep that gets no closer to the goal is a wobble, so the square holds.
@@ -274,6 +307,7 @@ testNoSidestepWobble();
 testAlignIgnoresShoveableScouts();
 testNoCulDeSacHeading();
 testTravelThroughOwnHaulers();
+testAlignThroughApproachHaulers();
 testRollIntoCombatRoom();
 testInlandLatchNoFatigueHold();
 testShoveOntoOpenTile();
