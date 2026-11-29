@@ -343,22 +343,134 @@ function forgetCreeps(names) {
     return cleared;
 }
 
-function rank(mem) {
-    if (!mem || !mem.neededBoost) return 99;
-    if (mem.forceFill) return -1;
+function bodyPartCount(creep, part) {
+    if (!creep || !part) return 0;
+    const body = creep.body;
+    if (!body || !body.length) return 0;
+    let n = 0;
+    for (let i = 0; i < body.length; i++) {
+        const p = body[i];
+        const type = p && (p.type || p);
+        if (type === part) n++;
+    }
+    return n;
+}
+
+function ownerDose(creep, resource) {
+    const mem = (creep && creep.memory) || {};
+    const req = mem.boosts && mem.boosts.requestedBoosts;
+    if (req) {
+        const row = req[resource];
+        if (row && row.amount > 0) return row.amount;
+        for (const key in req) {
+            const other = req[key];
+            if (other && other.boost === resource && other.amount > 0) return other.amount;
+        }
+    }
+    const part = PART_OF[resource];
+    const n = bodyPartCount(creep, part);
+    if (n > 0) return n * ((typeof LAB_BOOST_MINERAL === 'number' && LAB_BOOST_MINERAL) || 30);
+    const nb = mem.neededBoosts;
+    if (nb && nb.boost === resource && nb.amount > 0) return nb.amount;
+    return 0;
+}
+
+function ownerStillNeeds(creep, resource) {
+    if (!creep || creep.egg) return false;
+    const mem = creep.memory || {};
+    const has = mem.hasBoosted;
+    if (has && has.indexOf(resource) >= 0) return false;
+    const part = PART_OF[resource];
+    if (part && creep.body && creep.body.length && bodyPartCount(creep, part) === 0) return false;
+    return true;
+}
+
+function ownerAge(creep, mem) {
+    const m = (creep && creep.memory) || {};
+    if (m._eb > 0) return m._eb;
+    if (creep && creep.ticksToLive > 0) {
+        const life = (typeof CREEP_LIFE_TIME === 'number' && CREEP_LIFE_TIME) || 1500;
+        return nowTick() - (life - creep.ticksToLive);
+    }
+    if (mem && mem.requested > 0) return mem.requested;
+    return nowTick();
+}
+
+function ownerPri(creep, resource) {
+    if (!creep) return 2;
+    if (creep.egg) return 2;
+    if (!ownerStillNeeds(creep, resource)) return 2;
+    if (creep.spawning) return 1;
+    return 0;
+}
+
+function visitClaimOwners(mem, fn) {
+    const seen = {};
     const names = mem.preReservedFor;
-    if (names && typeof Game !== 'undefined' && Game.creeps) {
+    if (names) {
         for (let i = 0; i < names.length; i++) {
-            if (names[i] && Game.creeps[names[i]]) return 0;
+            const name = names[i];
+            if (!name || seen['n:' + name]) continue;
+            seen['n:' + name] = 1;
+            fn(creepByName(name), name);
         }
     }
     const ids = mem.requestors;
     if (ids) {
         for (let i = 0; i < ids.length; i++) {
-            if (creepById(ids[i])) return 1;
+            const id = ids[i];
+            if (!id || seen['i:' + id]) continue;
+            const creep = creepById(id);
+            const name = creep && creep.name;
+            if (name && seen['n:' + name]) continue;
+            seen['i:' + id] = 1;
+            if (name) seen['n:' + name] = 1;
+            fn(creep, name || id);
         }
     }
-    return 2;
+}
+
+// 0: a spawned body still owes this mineral. 1: still spawning. 2: egg or
+// already boosted. forceFill stays -1 only while a live body still needs it,
+// so a leftover fill flag cannot beat a waiting claim. Age is the oldest
+// live (then spawning) owner's spawn tick.
+function claimHaulState(mem) {
+    if (!mem || !mem.neededBoost) return {pri: 99, age: Infinity, cap: 0};
+    const resource = mem.neededBoost;
+    let pri = 2;
+    let age = Infinity;
+    let liveNeed = 0;
+    let spawnNeed = 0;
+    let liveKnown = true;
+    let spawnKnown = true;
+    visitClaimOwners(mem, (creep) => {
+        const ownerPriNow = ownerPri(creep, resource);
+        if (ownerPriNow > pri) return;
+        const dose = ownerDose(creep, resource);
+        const born = ownerAge(creep, mem);
+        if (ownerPriNow < pri) {
+            pri = ownerPriNow;
+            age = born;
+        } else if (born < age) age = born;
+        if (ownerPriNow === 0) {
+            if (dose > 0) liveNeed += dose;
+            else liveKnown = false;
+        } else if (ownerPriNow === 1) {
+            if (dose > 0) spawnNeed += dose;
+            else spawnKnown = false;
+        }
+    });
+    if (age === Infinity && mem.requested > 0) age = mem.requested;
+    if (mem.forceFill && pri === 0) pri = -1;
+    const filled = fillAmount(mem);
+    let cap = filled;
+    if (pri <= 0) cap = liveKnown && liveNeed > 0 ? liveNeed : filled;
+    else if (pri === 1) cap = spawnKnown && spawnNeed > 0 ? spawnNeed : filled;
+    return {pri: pri, age: age, cap: cap};
+}
+
+function rank(mem) {
+    return claimHaulState(mem).pri;
 }
 
 function fillAmount(mem) {
@@ -366,20 +478,26 @@ function fillAmount(mem) {
     return (typeof LAB_BOOST_MINERAL === 'number' && LAB_BOOST_MINERAL) || 30;
 }
 
-// One walk. Wrong mineral first, then the live claim furthest short of its
-// mineral (largest shortfall within the same rank; this is the haul order the
-// bot has always used), then energy.
+// One walk. Wrong mineral first, then the oldest live claim (a spawned body
+// that still needs this mineral). Unspawned or already-boosted owners do not
+// outrank that, and the haul is capped at what those live owners still need.
+// Same age still prefers the larger shortfall. Then energy.
+// Largest-shortfall-first used to fill a 1250 pre-reserve for a body that had
+// not spawned yet while a 300 dose sat empty (dojo SB-24 r15 s3/s8).
 // A lab the engine already refused (boostReject) is not hauled again while
 // its capacity is only assumed.
 function planHaul(labs, roomName) {
     const list = labs || [];
     let empty = null;
     let emptyPri = 99;
+    let emptyAge = Infinity;
     let mineral = null;
     let mineralPri = 99;
+    let mineralAge = Infinity;
     let mineralShort = 0;
     let energy = null;
     let energyPri = 99;
+    let energyAge = Infinity;
     for (let i = 0; i < list.length; i++) {
         const lab = list[i];
         if (!lab) continue;
@@ -387,11 +505,14 @@ function planHaul(labs, roomName) {
         if (!mem || !mem.neededBoost) continue;
         sweep(mem, roomName, {dropMissing: false});
         if (!mem.neededBoost) continue;
-        const pri = rank(mem);
+        const state = claimHaulState(mem);
+        const pri = state.pri;
+        const age = state.age;
         if (lab.mineralType && lab.mineralType !== mem.neededBoost) {
             const amount = (lab.store && lab.store[lab.mineralType]) || 0;
-            if (amount > 0 && pri < emptyPri) {
+            if (amount > 0 && (pri < emptyPri || (pri === emptyPri && age < emptyAge))) {
                 emptyPri = pri;
+                emptyAge = age;
                 empty = {kind: 'empty', id: lab.id, resource: lab.mineralType, amount: amount};
             }
             continue;
@@ -403,24 +524,28 @@ function planHaul(labs, roomName) {
             const rejected = mem.boostReject && slot.assumed;
             if (!rejected && slot.free > 0) {
                 const short = need - have;
-                if (pri < mineralPri || (pri === mineralPri && short > mineralShort)) {
+                if (pri < mineralPri || (pri === mineralPri && (age < mineralAge
+                    || (age === mineralAge && short > mineralShort)))) {
                     mineralPri = pri;
+                    mineralAge = age;
                     mineralShort = short;
+                    const want = state.cap > 0 ? Math.min(short, state.cap) : short;
                     mineral = {
                         kind: 'mineral',
                         id: lab.id,
                         resource: mem.neededBoost,
-                        amount: Math.min(short, slot.free),
+                        amount: Math.min(want, slot.free),
                     };
                 }
             }
         }
         const energyHave = (lab.store && lab.store[energyName()]) || 0;
         const energyGoal = energyNeed(lab, mem);
-        if (energyHave < energyGoal && pri < energyPri) {
+        if (energyHave < energyGoal && (pri < energyPri || (pri === energyPri && age < energyAge))) {
             const energyFree = lab.store && lab.store.getFreeCapacity && lab.store.getFreeCapacity(energyName());
             if (energyFree > 0) {
                 energyPri = pri;
+                energyAge = age;
                 energy = {
                     kind: 'energy',
                     id: lab.id,
