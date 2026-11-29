@@ -256,15 +256,30 @@ class RoleRemoteHauler {
             }
         }
 
-        if (this.lootAbandonedStores()) return true;
+        // Full loot scans cost CPU. An empty hauler waiting at its remote pad
+        // skips them between scans (padLootScanDue). Every other case scans,
+        // and the cheap pad path below always runs.
+        // energyWaitingAtAssignment is a pure read, so it is computed up front.
+        const energyWaiting = energyWaitingAtAssignment(this.creep);
+        const padWait = this.padWaitingEmpty(this.creep, remoteRoom);
+        const scanDue = !padWait || this.padLootScanDue(this.creep, energyWaiting);
+        if (scanDue && this.lootAbandonedStores()) {
+            this.notePadLootScan(this.creep, padWait, true);
+            return true;
+        }
 
         // Standing piles decay whether or not the container still holds a load.
         // Drain the largest (then the soonest to vanish) before the pad, unless
         // this creep is already on a container that has energy.
         if (remoteRoom && this.room.name === remoteRoom && drainStandingPile(this.creep)) return true;
 
-        const energyWaiting = energyWaitingAtAssignment(this.creep);
-        if (this.fieldLoot(energyWaiting)) return true;
+        if (scanDue) {
+            if (this.fieldLoot(energyWaiting)) {
+                this.notePadLootScan(this.creep, padWait, true);
+                return true;
+            }
+            this.notePadLootScan(this.creep, padWait, false);
+        }
 
         const container = Game.getObjectById(this.memory.containerID);
         if (container && container.store) {
@@ -397,6 +412,54 @@ class RoleRemoteHauler {
         if (!bestStruct) return false;
         aimWithdraw(this.creep, bestStruct.id, bestResource);
         return this.creep.withdrawResource(bestStruct, bestResource);
+    }
+
+    /** Full scan interval for an empty hauler waiting at its pad (ticks). */
+    static get PAD_LOOT_SCAN_INTERVAL() { return 5; }
+
+    /** Assigned container energy fraction that forces an immediate re-scan. */
+    static get PAD_NEAR_FULL() { return 0.8; }
+
+    /** Chebyshev range from the assignment anchor that counts as waiting at the pad. */
+    static get PAD_WAIT_RANGE() { return 5; }
+
+    /**
+     * Empty hauler at its remote pad, or within PAD_WAIT_RANGE of the assignment
+     * (or adjacent to its container). Loaded haulers, haulers still in the
+     * colony, and haulers further out are never pad-waiting.
+     */
+    padWaitingEmpty(creep, remoteRoom) {
+        if (!creep || creep.spawning || !remoteRoom) return false;
+        if (creep.room.name !== remoteRoom) return false;
+        if (creep.store.getUsedCapacity()) return false;
+        const anchor = assignmentAnchor(creep.memory.other, creep.room);
+        if (anchor && chebyshev(creep.pos, anchor) <= RoleRemoteHauler.PAD_WAIT_RANGE) return true;
+        const container = Game.getObjectById(creep.memory.containerID);
+        return !!(container && container.pos && chebyshev(creep.pos, container.pos) <= 1);
+    }
+
+    /**
+     * Whether the full loot scan (fieldLoot / lootAbandonedStores) runs this tick
+     * for a pad-waiting hauler. Due when there is no recorded miss, energy is
+     * waiting at the assignment, the interval has elapsed, or the assigned
+     * container is near full. A hit clears the record (notePadLootScan), so the
+     * next tick searches again instead of reusing a stale result.
+     */
+    padLootScanDue(creep, energyWaiting) {
+        const scan = creep.memory.padLootScan;
+        if (!scan || energyWaiting) return true;
+        if (Game.time < scan.t || Game.time - scan.t >= RoleRemoteHauler.PAD_LOOT_SCAN_INTERVAL) return true;
+        const container = Game.getObjectById(creep.memory.containerID);
+        const cap = (typeof CONTAINER_CAPACITY === 'number' && CONTAINER_CAPACITY) || 2000;
+        return !!(container && container.store
+            && (container.store[RESOURCE_ENERGY] || 0) >= cap * RoleRemoteHauler.PAD_NEAR_FULL);
+    }
+
+    /** Record a miss (starts the interval) or clear on a hit so the next tick searches again. */
+    notePadLootScan(creep, padWait, hit) {
+        if (!padWait) return;
+        if (hit) delete creep.memory.padLootScan;
+        else creep.memory.padLootScan = {t: Game.time};
     }
 
     fieldLoot(energyWaiting) {
