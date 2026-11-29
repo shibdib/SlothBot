@@ -1,16 +1,17 @@
 /*
  * Copyright for Bob "Shibdib" Sardinia - See license file for more information,(c) 2023.
  *
- * Distance-map (flow-field) movement for remote haulers. Behind PATH_FIELDS_RH.
- * Never calls PathFinder. A missed field falls back to today's movement this tick.
+ * Distance-map (flow-field) movement for remote haulers (PATH_FIELDS_RH) and
+ * owned-room economy (PATH_FIELDS_ECON). Never calls PathFinder. A missed
+ * field falls back to today's movement this tick.
  */
 
 const profiler = require('tools.profiler');
-const {notePath} = require('pathState');
+const {notePath, PATH_TICKS} = require('pathState');
 const {roomObstacleVersion} = require('pathPathCache');
 const {getWalkableExits, exitDirToNeighbor} = require('pathRoute');
 const {isParkedWorkTile, isImmobileBlocker} = require('pathUtils');
-const {findOccupyingCreep} = require('pathTraffic');
+const {findOccupyingCreep, occupantIsLeaving, isOccupancyWallCreep} = require('pathTraffic');
 
 const UNREACHABLE = 0xFFFF;
 const FIELD_CAP = 300;
@@ -21,6 +22,7 @@ const COST_SWAMP = 10;
 const COST_ROAD = 1;
 const COST_CONTAINER = 3;
 const COST_WALL = 255;
+const FILL_CHEB = 2;
 const SWAMP_MASK = typeof TERRAIN_MASK_SWAMP === 'number' ? TERRAIN_MASK_SWAMP : 2;
 const WALL_MASK = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
 
@@ -42,6 +44,8 @@ function fieldHeap() {
             fields: Object.create(null),
             order: [],
             stuck: Object.create(null),
+            registry: Object.create(null),
+            registrySize: 0,
             builds: 0,
             buildCpu: 0,
             tick: -1,
@@ -158,7 +162,9 @@ function isExitTile(x, y) {
 
 function goalKeyOf(goal) {
     if (!goal) return '';
+    if (goal.key) return 'k|' + goal.key;
     if (goal.kind === 'pos') return 'p|' + goal.x + '|' + goal.y + '|' + (goal.range | 0);
+    if (goal.kind === 'cluster') return 'c|' + (goal.range | 0);
     if (goal.kind === 'exit') return 'e|' + (goal.dir | 0);
     return '';
 }
@@ -186,14 +192,12 @@ function seedGoals(field, grid, goal, marks) {
         n++;
     };
     if (goal.kind === 'pos') {
-        const range = goal.range | 0;
-        const gx = goal.x | 0;
-        const gy = goal.y | 0;
-        for (let dy = -range; dy <= range; dy++) {
-            for (let dx = -range; dx <= range; dx++) {
-                if (Math.max(Math.abs(dx), Math.abs(dy)) > range) continue;
-                push(gx + dx, gy + dy);
-            }
+        seedRange(push, goal.x | 0, goal.y | 0, goal.range | 0);
+    } else if (goal.kind === 'cluster' && goal.tiles) {
+        const range = goal.range | 0 || 1;
+        for (let i = 0; i < goal.tiles.length; i++) {
+            const t = goal.tiles[i];
+            if (t) seedRange(push, t.x | 0, t.y | 0, range);
         }
     } else if (goal.kind === 'exit' && goal.tiles) {
         for (let i = 0; i < goal.tiles.length; i++) {
@@ -202,6 +206,15 @@ function seedGoals(field, grid, goal, marks) {
         }
     }
     return n;
+}
+
+function seedRange(push, gx, gy, range) {
+    for (let dy = -range; dy <= range; dy++) {
+        for (let dx = -range; dx <= range; dx++) {
+            if (Math.max(Math.abs(dx), Math.abs(dy)) > range) continue;
+            push(gx + dx, gy + dy);
+        }
+    }
 }
 
 function dijkstra(field, grid, marks) {
@@ -282,7 +295,9 @@ function buildField(roomName, goal, profile) {
     const heap = fieldHeap();
     const room = Game.rooms[roomName];
     const ver = room ? roomObstacleVersion(room) : 0;
-    const key = roomName + '|' + goalKeyOf(goal) + '|' + ver + '|' + (profile || 'rh');
+    const kind = profile || 'rh';
+    const seatSig = kind === 'econ' ? fastfillSeatSig(room) : 0;
+    const key = roomName + '|' + goalKeyOf(goal) + '|' + ver + '|' + kind + (seatSig ? '|' + seatSig : '');
     const hit = heap.fields[key];
     if (hit) {
         rememberField(key, hit);
@@ -291,7 +306,8 @@ function buildField(roomName, goal, profile) {
     if (!canBuild(heap)) return null;
 
     const t0 = Game.cpu.getUsed();
-    const grid = costGrid(roomName);
+    let grid = costGrid(roomName);
+    if (kind === 'econ') grid = overlayFastfillSeats(grid, room, goal);
     const values = new Uint16Array(2500);
     for (let i = 0; i < 2500; i++) values[i] = UNREACHABLE;
     const marks = markGoalExits(goal);
@@ -304,7 +320,7 @@ function buildField(roomName, goal, profile) {
     }
     dijkstra(values, grid, marks);
     fillEntryExits(values, grid, marks);
-    const rec = {values: values, grid: grid, goal: goal, roomName: roomName, ver: ver};
+    const rec = {values: values, grid: grid, goal: goal, roomName: roomName, ver: ver, profile: kind};
     rememberField(key, rec);
     const spent = Math.max(0, Game.cpu.getUsed() - t0);
     heap.builds++;
@@ -339,6 +355,73 @@ function isHostileCreep(c) {
     return true;
 }
 
+function planFastfillSeats(room) {
+    const plan = room && room.memory && room.memory.plan;
+    const seats = plan && plan.mode === 'fastfill' && plan.anchors && plan.anchors.seats;
+    return seats && seats.length ? seats : null;
+}
+
+function fastfillSeatSig(room) {
+    const seats = planFastfillSeats(room);
+    if (!seats) return 0;
+    let sig = seats.length;
+    for (let i = 0; i < seats.length; i++) {
+        const s = seats[i];
+        if (!s) continue;
+        sig = (sig * 53 + ((s.x | 0) * 50 + (s.y | 0))) | 0;
+    }
+    return sig;
+}
+
+function tileIsGoalSeed(goal, x, y) {
+    if (!goal) return false;
+    if (goal.kind === 'pos') {
+        return Math.max(Math.abs(x - (goal.x | 0)), Math.abs(y - (goal.y | 0))) <= (goal.range | 0);
+    }
+    if (goal.kind === 'cluster' && goal.tiles) {
+        const r = goal.range | 0 || 1;
+        for (let i = 0; i < goal.tiles.length; i++) {
+            const t = goal.tiles[i];
+            if (t && Math.max(Math.abs(x - t.x), Math.abs(y - t.y)) <= r) return true;
+        }
+    }
+    return false;
+}
+
+function overlayFastfillSeats(grid, room, goal) {
+    const seats = planFastfillSeats(room);
+    if (!seats) return grid;
+    const copy = new Uint8Array(grid);
+    let wrote = false;
+    for (let i = 0; i < seats.length; i++) {
+        const s = seats[i];
+        if (!s || s.x == null || s.y == null) continue;
+        if (s.x < 0 || s.x > 49 || s.y < 0 || s.y > 49) continue;
+        if (tileIsGoalSeed(goal, s.x, s.y)) continue;
+        copy[idx(s.x, s.y)] = COST_WALL;
+        wrote = true;
+    }
+    return wrote ? copy : grid;
+}
+
+function seatBlockedFor(creep, x, y) {
+    const seats = planFastfillSeats(creep && creep.room);
+    if (!seats) return false;
+    let hit = false;
+    for (let i = 0; i < seats.length; i++) {
+        const s = seats[i];
+        if (s && s.x === x && s.y === y) { hit = true; break; }
+    }
+    if (!hit) return false;
+    const mem = creep && creep.memory;
+    if (mem && mem.role === 'fastFiller') {
+        const own = (mem.seat && mem.seat.x != null) ? mem.seat
+            : (mem.other && mem.other.seatX != null ? {x: mem.other.seatX, y: mem.other.seatY} : null);
+        if (own && own.x === x && own.y === y) return false;
+    }
+    return true;
+}
+
 function occupantAt(creep, x, y) {
     const room = creep.room;
     if (!room || !room.creeps) return null;
@@ -349,12 +432,19 @@ function occupantAt(creep, x, y) {
     }
 }
 
-function neighborBlocked(creep, x, y) {
+function neighborBlocked(creep, x, y, field) {
+    const econ = field && field.profile === 'econ';
+    if (econ && seatBlockedFor(creep, x, y)) return true;
     const occ = occupantAt(creep, x, y);
     if (!occ) return false;
     if (isHostileCreep(occ)) return true;
     if (isParkedWorkTile(occ) || isImmobileBlocker(occ)) return true;
-    return false;
+    if (!econ) return false;
+    if (isOccupancyWallCreep(occ)) return true;
+    try {
+        if (occupantIsLeaving(occ, {x: x, y: y, roomName: creep.room.name}, creep)) return false;
+    } catch (e) { /* treat as blocked */ }
+    return true;
 }
 
 function stuckRow(creep) {
@@ -415,7 +505,7 @@ function pickNeighbor(creep, field, current, mode, x, y) {
         if (mode === 'lower') {
             if (!(val < current)) continue;
         } else if (!(val <= current)) continue;
-        if (neighborBlocked(creep, nx, ny)) continue;
+        if (neighborBlocked(creep, nx, ny, field)) continue;
         const road = grid[ni] === COST_ROAD;
         const straight = !!STRAIGHT[dir];
         let better = false;
@@ -510,7 +600,7 @@ function hasInlandLowerFree(creep, field, current, x, y) {
         if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
         if (!isInlandFrom(x, y, nx, ny)) continue;
         if (!(values[idx(nx, ny)] < current)) continue;
-        if (neighborBlocked(creep, nx, ny)) continue;
+        if (neighborBlocked(creep, nx, ny, field)) continue;
         return true;
     }
     return false;
@@ -640,8 +730,238 @@ function fieldTravel(creep, toward) {
     return true;
 }
 
+function xyOf(obj) {
+    if (!obj) return null;
+    if (obj.pos && obj.pos.x != null) return obj.pos;
+    if (obj.x != null && obj.y != null) return obj;
+    return null;
+}
+
+function structsOf(room, type) {
+    if (!room) return [];
+    if (type === 'spawn' && room.spawns) return room.spawns;
+    if (type === 'extension' && room.extensions) return room.extensions;
+    if (type === 'tower' && room.towers) return room.towers;
+    if (type === 'lab' && room.labs) return room.labs;
+    if (type === 'container' && room.containers) return room.containers;
+    const all = room.structures || [];
+    const out = [];
+    for (let i = 0; i < all.length; i++) {
+        if (all[i] && all[i].structureType === type) out.push(all[i]);
+    }
+    return out;
+}
+
+function clusterByCheb(points, maxD) {
+    const n = points.length;
+    if (!n) return [];
+    const parent = new Array(n);
+    for (let i = 0; i < n; i++) parent[i] = i;
+    const find = (i) => {
+        while (parent[i] !== i) {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        return i;
+    };
+    for (let i = 0; i < n; i++) {
+        for (let j = i + 1; j < n; j++) {
+            if (Math.max(Math.abs(points[i].x - points[j].x), Math.abs(points[i].y - points[j].y)) <= maxD) {
+                const a = find(i);
+                const b = find(j);
+                if (a !== b) parent[b] = a;
+            }
+        }
+    }
+    const groups = Object.create(null);
+    for (let i = 0; i < n; i++) {
+        const r = find(i);
+        (groups[r] || (groups[r] = [])).push(points[i]);
+    }
+    const out = [];
+    for (const k in groups) out.push(groups[k]);
+    return out;
+}
+
+function entryPos(key, x, y, range, members) {
+    const tiles = members || [{x: x, y: y}];
+    const kind = members && members.length > 1 ? 'cluster' : 'pos';
+    const goal = kind === 'cluster'
+        ? {kind: 'cluster', tiles: tiles, range: range, key: key}
+        : {kind: 'pos', x: x, y: y, range: range, key: key};
+    return {key: key, x: x, y: y, range: range, members: tiles, goal: goal};
+}
+
+function pushPosEntry(list, key, obj, range) {
+    const p = xyOf(obj);
+    if (!p) return;
+    list.push(entryPos(key, p.x | 0, p.y | 0, range));
+}
+
+function minXY(tiles) {
+    let x = tiles[0].x;
+    let y = tiles[0].y;
+    for (let i = 1; i < tiles.length; i++) {
+        const t = tiles[i];
+        if (t.x < x || (t.x === x && t.y < y)) {
+            x = t.x;
+            y = t.y;
+        }
+    }
+    return {x: x, y: y};
+}
+
+function publishRegSize(heap) {
+    if (PATH_TICKS.tick !== Game.time) notePath('fieldRegistrySize', 0);
+    PATH_TICKS.fieldRegistrySize = heap.registrySize;
+}
+
+function recountRegSize(heap) {
+    let n = 0;
+    const bag = heap.registry;
+    for (const name in bag) {
+        const rec = bag[name];
+        if (rec && rec.list) n += rec.list.length;
+    }
+    heap.registrySize = n;
+}
+
+function buildRegistry(room, ver) {
+    const list = [];
+    pushPosEntry(list, 'storage', room.storage, 1);
+    pushPosEntry(list, 'hub', room.hub, 1);
+    pushPosEntry(list, 'terminal', room.terminal, 1);
+    pushPosEntry(list, 'factory', room.factory, 1);
+
+    const fillPts = [];
+    const addFill = (arr) => {
+        for (let i = 0; i < arr.length; i++) {
+            const p = xyOf(arr[i]);
+            if (p) fillPts.push({x: p.x | 0, y: p.y | 0});
+        }
+    };
+    addFill(structsOf(room, 'spawn'));
+    addFill(structsOf(room, 'extension'));
+    const fills = clusterByCheb(fillPts, FILL_CHEB);
+    for (let i = 0; i < fills.length; i++) {
+        const tiles = fills[i];
+        const origin = minXY(tiles);
+        const key = 'fill|' + origin.x + '|' + origin.y;
+        list.push(entryPos(key, origin.x, origin.y, 1, tiles));
+    }
+
+    const towers = structsOf(room, 'tower');
+    for (let i = 0; i < towers.length; i++) {
+        const p = xyOf(towers[i]);
+        if (p) list.push(entryPos('tower|' + (p.x | 0) + '|' + (p.y | 0), p.x | 0, p.y | 0, 1));
+    }
+
+    const ctrl = room.controller;
+    if (ctrl && ctrl.pos) pushPosEntry(list, 'upgrade', ctrl, 3);
+
+    const labs = structsOf(room, 'lab');
+    const labTiles = [];
+    for (let i = 0; i < labs.length; i++) {
+        const p = xyOf(labs[i]);
+        if (p) labTiles.push({x: p.x | 0, y: p.y | 0});
+    }
+    if (labTiles.length) {
+        const origin = minXY(labTiles);
+        list.push(entryPos('lab', origin.x, origin.y, 1, labTiles));
+    }
+
+    const sources = room.sources || [];
+    for (let i = 0; i < sources.length; i++) {
+        const p = xyOf(sources[i]);
+        if (p) list.push(entryPos('source|' + (p.x | 0) + '|' + (p.y | 0), p.x | 0, p.y | 0, 1));
+    }
+
+    const containers = structsOf(room, 'container');
+    for (let i = 0; i < containers.length; i++) {
+        const p = xyOf(containers[i]);
+        if (p) list.push(entryPos('container|' + (p.x | 0) + '|' + (p.y | 0), p.x | 0, p.y | 0, 1));
+    }
+
+    const mineral = room.mineral || room.extractor;
+    if (mineral) pushPosEntry(list, 'mineral', mineral, 1);
+
+    const byKey = Object.create(null);
+    for (let i = 0; i < list.length; i++) byKey[list[i].key] = list[i];
+    return {ver: ver, list: list, byKey: byKey};
+}
+
+function getRoomTargets(room) {
+    if (!room || !room.controller || !room.controller.my) return null;
+    const heap = fieldHeap();
+    const ver = roomObstacleVersion(room);
+    const hit = heap.registry[room.name];
+    if (hit && hit.ver === ver) {
+        publishRegSize(heap);
+        return hit;
+    }
+    const built = buildRegistry(room, ver);
+    heap.registry[room.name] = built;
+    recountRegSize(heap);
+    publishRegSize(heap);
+    return built;
+}
+
+function matchRoomTarget(room, target, range) {
+    const rec = getRoomTargets(room);
+    if (!rec || !target) return null;
+    const tx = target.x | 0;
+    const ty = target.y | 0;
+    const want = range == null ? 1 : range | 0;
+    const list = rec.list;
+    for (let i = 0; i < list.length; i++) {
+        const e = list[i];
+        if (want < (e.range | 0)) continue;
+        if (e.x === tx && e.y === ty) return e;
+        const members = e.members;
+        if (!members) continue;
+        for (let j = 0; j < members.length; j++) {
+            if (members[j].x === tx && members[j].y === ty) return e;
+        }
+    }
+    return null;
+}
+
+function fieldEconEligible(creep) {
+    const mem = creep && creep.memory;
+    if (!mem) return false;
+    if (mem.military || mem.grouped) return false;
+    if (typeof COMBAT_ROLES !== 'undefined' && COMBAT_ROLES.includes(mem.role)) return false;
+    return true;
+}
+
+function econFallback(reason) {
+    notePath('fieldEconFallback_' + reason);
+    return false;
+}
+
+function tryFieldEcon(creep, origin, target, options) {
+    if (!fieldEconEligible(creep)) return econFallback('role');
+    if (!origin || !target) return econFallback('args');
+    if (origin.roomName !== target.roomName) return econFallback('room');
+    const room = (creep.room && creep.room.name === origin.roomName) ? creep.room : Game.rooms[origin.roomName];
+    if (!room || !room.controller || !room.controller.my) return econFallback('unowned');
+    const range = options && options.range != null ? options.range : 1;
+    const entry = matchRoomTarget(room, target, range);
+    if (!entry) return econFallback('noTarget');
+    const field = buildField(origin.roomName, entry.goal, 'econ');
+    if (!field) return econFallback('budget');
+    const value = field.values[idx(origin.x, origin.y)];
+    if (value === UNREACHABLE) return econFallback('unreachable');
+    if (value === 0) return false;
+    const moved = creep._movedTick;
+    if (!fieldStep(creep, field)) return econFallback('step');
+    if (creep._movedTick === Game.time && creep._movedTick !== moved) notePath('fieldEconSteps');
+    return true;
+}
+
 buildField = profiler.registerFN(buildField, 'pathField.buildField');
 fieldStep = profiler.registerFN(fieldStep, 'pathField.fieldStep');
+tryFieldEcon = profiler.registerFN(tryFieldEcon, 'pathField.tryFieldEcon');
 
 module.exports = {
     UNREACHABLE,
@@ -652,4 +972,8 @@ module.exports = {
     fieldTravel,
     resetPathFields,
     idx,
+    getRoomTargets,
+    matchRoomTarget,
+    fieldEconEligible,
+    tryFieldEcon,
 };

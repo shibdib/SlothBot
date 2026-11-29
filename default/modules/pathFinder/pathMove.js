@@ -10,7 +10,7 @@
 
 
 const profiler = require('tools.profiler');
-const {DEFAULT_MAXOPS, MAZE_MAXOPS, STATE_REPATH, notePath} = require('pathState');
+const {DEFAULT_MAXOPS, MAZE_MAXOPS, STATE_REPATH, notePath, pathFlagOn} = require('pathState');
 
 const {
     normalizePos, clearTrailerTowState,
@@ -449,6 +449,19 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
         if (creep.memory && creep.memory._shibMove !== undefined) delete creep.memory._shibMove;
         notePath('arrived');
         return false;
+    }
+
+    // C3: same-room owned-room fields. Flag off never loads pathField.js.
+    // Military, squads, grouped, flee, tunnel, portal, and pathOnly keep today's path.
+    if (!pathOnly && !options.flee && !options.tunnel && !options.portal
+        && pathFlagOn('PATH_FIELDS_ECON')) {
+        const mem = creep.memory;
+        if (mem && !mem.military && !mem.grouped
+            && !(typeof COMBAT_ROLES !== 'undefined' && COMBAT_ROLES.includes(mem.role))
+            && !isSquadCreep(creep)) {
+            const {tryFieldEcon} = require('pathField');
+            if (tryFieldEcon(creep, origin, target, options)) return true;
+        }
     }
 
     if (typeof creep.getActiveBodyparts === 'function') getMoveWeight(creep, options);
