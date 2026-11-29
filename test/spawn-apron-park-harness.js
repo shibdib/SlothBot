@@ -107,8 +107,10 @@ for (let i = 0; i < eight.length; i++) {
         'idle park never takes spawn exit ' + eight[i].x + ',' + eight[i].y);
 }
 
-assert(creepSrc.indexOf('if (onSpawnExit && this.parkOffBunkerTraffic(true))') !== -1,
+assert(creepSrc.indexOf('if (onSpawnExit && this.parkOffBunkerTraffic(true))') !== -1
+    || creepSrc.indexOf('if (onSpawnExit && creep.parkOffBunkerTraffic(true))') !== -1,
     'idle getter steps off a spawn exit even after idleSet');
+
 assert(creepSrc.indexOf('const allowSpawnExit = spawnParkExempt(this);') !== -1,
     'parkOffBunkerTraffic exempts hub / fastfill / military');
 assert(creepSrc.indexOf('if (!onSpawnExit && milCpu.parkEarlyExit') !== -1,

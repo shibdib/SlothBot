@@ -111,8 +111,10 @@ const leftover = creepSrc.slice(creepSrc.indexOf('Leftover after a cancelled fil
 assert(leftover.indexOf('if (!holdEnergy && fallback') === -1,
     'leftover dump is no longer skipped when low-power holdEnergy is on');
 
-assert(creepSrc.indexOf("!(this.memory && this.memory.role === 'hauler') && this.parkOffBunkerTraffic(false)") !== -1,
+assert(creepSrc.indexOf("!(this.memory && this.memory.role === 'hauler') && this.parkOffBunkerTraffic(false)") !== -1
+    || creepSrc.indexOf("!(creep.memory && creep.memory.role === 'hauler') && creep.parkOffBunkerTraffic(false)") !== -1,
     'idle getter does not push colony haulers to the edge');
+
 
 assert(haulerSrc.indexOf('this.creep.store.getUsedCapacity() > 0') !== -1
     && haulerSrc.indexOf('this.deliverResource()') !== -1
