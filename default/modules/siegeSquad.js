@@ -885,6 +885,54 @@ function boostParkRange(ready) {
     return ready ? 1 : 2;
 }
 
+// Finished bodies wait this far from every lab. The wait pad is
+// boostParkRange(false); one step beyond that is off the ring.
+function boostClearRange() {
+    return boostParkRange(false) + 1;
+}
+
+// On a lab stand (range 1) or the Chebyshev-2 wait ring. Finished
+// bodies camping here pin later boosts (dojo SB-24 r15/r16).
+function onBoostPad(range) {
+    return range > 0 && range <= boostParkRange(false);
+}
+
+// Nearest walkable tile at least boostClearRange from every lab.
+function labClearTile(from, labs, blocked) {
+    if (!from || !labs || !labs.length) return null;
+    const min = boostClearRange();
+    for (let r = 1; r <= 6; r++) {
+        let best = null;
+        let bestD = 99;
+        for (let dx = -r; dx <= r; dx++) {
+            for (let dy = -r; dy <= r; dy++) {
+                const dist = Math.max(Math.abs(dx), Math.abs(dy));
+                if (dist !== r) continue;
+                const x = from.x + dx;
+                const y = from.y + dy;
+                if (x < 1 || y < 1 || x > 48 || y > 48) continue;
+                let close = false;
+                for (let i = 0; i < labs.length; i++) {
+                    const p = labs[i];
+                    if (!p) continue;
+                    if (Math.max(Math.abs(p.x - x), Math.abs(p.y - y)) < min) {
+                        close = true;
+                        break;
+                    }
+                }
+                if (close) continue;
+                if (blocked && blocked(x, y)) continue;
+                if (dist < bestD) {
+                    bestD = dist;
+                    best = {x: x, y: y};
+                }
+            }
+        }
+        if (best) return best;
+    }
+    return null;
+}
+
 // Chebyshev-2 pad around a lab, nearest to the creep so one step clears the pad.
 function labPad(lab, from, blocked) {
     if (!lab || !from) return null;
@@ -1003,8 +1051,10 @@ function dojoFault(view) {
     if (v.kind === 'move-stuck') {
         if (v.rc !== 0 || v.fatigue || v.swap || !v.issued || v.moved) return '';
         // Parked for a lab fill is a chosen hold. The body is off the stand
-        // until the dose is in; sitting still there is not a stall.
-        if (v.labWait || v.hold) return '';
+        // until the dose is in; sitting still there is not a stall. A
+        // finished body camping the ring is not still boosting: boostOpen
+        // false (dojo SB-24 r15/r16) must not hide the stall.
+        if ((v.labWait || v.hold) && v.boostOpen !== false) return '';
         if (v.blocked && !v.creepBlock) return 'move-stuck';
         if ((v.streak || 0) >= 3) return 'move-stuck';
         return '';
@@ -1300,6 +1350,9 @@ module.exports = {
     labTechNeedsStand: labTechNeedsStand,
     labPad: labPad,
     boostParkRange: boostParkRange,
+    boostClearRange: boostClearRange,
+    onBoostPad: onBoostPad,
+    labClearTile: labClearTile,
     winningMove: winningMove,
     retreatLatch: retreatLatch,
     survivorRecycle: survivorRecycle,

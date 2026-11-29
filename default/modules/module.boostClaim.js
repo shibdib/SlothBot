@@ -573,8 +573,13 @@ function boostQueueWait(view) {
 }
 
 // Finished booster standing on a pad a squadmate still has to use.
+// The wait ring is Chebyshev 2, not only the adjacent stand — a body
+// parked there still walls in the next dose (dojo SB-24 r15/r16).
 function shouldVacatePad(view) {
-    return !!(view && view.done && view.adjacent && view.mateNeeds);
+    if (!view || !view.done) return false;
+    if (!view.mateNeeds && !view.incoming) return false;
+    if (view.range != null) return view.range > 0 && view.range <= 2;
+    return !!view.adjacent;
 }
 
 // Required boost still in the room: extend the stall once. Recycle only
