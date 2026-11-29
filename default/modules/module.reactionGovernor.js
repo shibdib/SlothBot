@@ -34,6 +34,14 @@ let sellBag = null;
 let supplyTick = -1;
 let supplyBag = null;
 let supplyRooms = null;
+// True while rebuild() is running. Nested calls (supply check -> termKeep ->
+// intermediateInDemand -> rebuild) must not start another full build.
+let rebuilding = false;
+// Jobs/byBoost published mid-build, before the supply-based feasibility pass.
+// A re-entered rebuild() with no previous cache reads this so termKeep still
+// sees which intermediates are in demand (an empty ledger made it fall back to
+// the full core stockpile floor and cache that for the tick).
+let partial = null;
 
 function clearReactionCache() {
     cacheTick = -1;
@@ -152,6 +160,7 @@ function reagentSupply(resource) {
     if (!supplyBag || supplyTick + SUPPLY_TTL < now) {
         exportRooms();
     }
+    if (!supplyBag) supplyBag = Object.create(null);
     if (supplyBag[resource] !== undefined) return supplyBag[resource];
     let total = 0;
     try {
@@ -308,6 +317,15 @@ function buildJobs(staging) {
         }
         cursor += 1;
     }
+    // Feasibility asks reagentSupply, which can re-enter rebuild() through
+    // termKeep. Expose the job list first so that nested call sees real demand.
+    partial = {
+        jobs: jobs,
+        byBoost: byBoost,
+        assignments: Object.create(null),
+        staging: staging,
+        labRooms: 0,
+    };
     const memo = Object.create(null);
     const supplyOf = (res) => reagentSupply(res);
     for (let i = 0; i < jobs.length; i++) {
@@ -334,24 +352,44 @@ function buildRooms() {
     return rooms;
 }
 
+function emptyLedger() {
+    return {
+        jobs: [],
+        byBoost: Object.create(null),
+        assignments: Object.create(null),
+        staging: {},
+        labRooms: 0,
+    };
+}
+
 function rebuild() {
     const now = (typeof Game !== 'undefined' && Game.time) || 0;
     if (cache && cacheTick === now) return cache;
-    // One storage/terminal/factory/lab walk for the whole ledger.
-    warehouseEmpireBag();
-    const staging = stagingDeficits();
-    const built = buildJobs(staging);
-    const rooms = buildRooms();
-    const assignments = plan.assignLabTargets(rooms, built.jobs);
-    cache = {
-        jobs: built.jobs,
-        byBoost: built.byBoost,
-        assignments: assignments,
-        staging: staging,
-        labRooms: rooms.length,
-    };
-    cacheTick = now;
-    return cache;
+    // Re-entered from the supply check while building: hand back the last
+    // ledger (or an empty one) instead of recursing into another full build.
+    if (rebuilding) return cache || partial || emptyLedger();
+    rebuilding = true;
+    partial = null;
+    try {
+        // One storage/terminal/factory/lab walk for the whole ledger.
+        warehouseEmpireBag();
+        const staging = stagingDeficits();
+        const built = buildJobs(staging);
+        const rooms = buildRooms();
+        const assignments = plan.assignLabTargets(rooms, built.jobs);
+        cache = {
+            jobs: built.jobs,
+            byBoost: built.byBoost,
+            assignments: assignments,
+            staging: staging,
+            labRooms: rooms.length,
+        };
+        cacheTick = now;
+        return cache;
+    } finally {
+        rebuilding = false;
+        partial = null;
+    }
 }
 
 function assignedBoost(roomName) {
