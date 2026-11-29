@@ -1,6 +1,6 @@
 # Straggler regression on the SB-24 dojo branch (bisect + root cause)
 
-Scenario `straggler` (dojo `scripts/unit-suite` unit, `lib/unitScenarios.js`): pre-boosted, pre-spawned 2x2 already sealed. Three bodies (lsqA0-2) start in W0N2 at 24-25,46-47; the fourth (lsqA3) starts one room behind in W0N1 at 25,5 and has to walk north through the W0N1 north exit (y=0) into W0N2 (y=49) to reunite. Squad destination W0N3. Pass = all 4 alive, all 4 in the same room, straggler caught up, no bot asserts.
+Scenario `straggler` (dojo `scripts/unit-suite` unit, `lib/unitScenarios.js`): pre-boosted, pre-spawned 2x2 already sealed. Three bodies (lsqA0-2) start in W0N2 at 24-25,46-47; the fourth (lsqA3) starts one room behind in W0N1 near 25,4-5 and has to walk north through the W0N1 north exit (y=0) into W0N2 (y=49) to reunite. Squad destination W0N3. Pass = all 4 alive, all 4 in the same room, straggler caught up, no bot asserts.
 
 ## Result
 - bot\SlothBot (dev line, 3f8614d7): 11/11 PASS, default+1-10.
@@ -79,3 +79,28 @@ Why only 5/11 fail on a714c0b0: seeds 1-5,7 place the straggler/threat such that
 - No per-seed or special-case fix is wanted. The intended model: one general square-step decision (what tile each body should occupy this tick given the squad's state: forming, rolling together across an exit, catching up, holding) so that latch/hold/guard are expressed in that one model, not as post-hoc rewrites of intents (`guardCombatExit` rewrites already-computed intents).
 - Regression guards that must keep passing: test/narrow-door-harness.js (added by 750fe1d5: W0N2 north exit crossing oscillation), squad-engine, siege-squad, squad-attack, catchup-route harnesses.
 - Harness baseline on a714c0b0: 156 pass + 7 known fails (grafana-ledger, labs-dry-hold, plan-store, recycle-cheap, report-segment, shared-matrix, snap-store).
+
+## Full movement-suite baseline (default + seeds 1, 5, 9; one run per seed)
+Bots: **a714c0b0** = fixes branch head (bot dir SlothBot-sb24-a714c0b0); **dev** = bot\SlothBot on the dojo host (pipeline copy of SlothBot-b @ 3f8614d7, dev line). `+` pass, `-` fail. Run via scripts/run-quad-boost.ps1 -Scenario <unit> (cpu-scale lock), tags fs-<unit>-a714 / fs-<unit>-dev. run-protocol.ps1 was not used (it hardcodes bot\SlothBot and would write the stability ledger under the wrong SHA).
+
+| unit | a714c0b0 | dev (bot\SlothBot) |
+|---|---|---|
+| straggler | 2/4 (def- s1+ s5+ s9-) | 4/4 (def+ s1+ s5+ s9+) |
+| door-cross | 3/4 (def+ s1- s5+ s9+) | 4/4 (def+ s1+ s5+ s9+) |
+| reform-after-exit | 4/4 (def+ s1+ s5+ s9+) | 4/4 (def+ s1+ s5+ s9+) |
+| retreat-path | 4/4 (def+ s1+ s5+ s9+) | 4/4 (def+ s1+ s5+ s9+) |
+| blocked-tile | 4/4 (def+ s1+ s5+ s9+) | 4/4 (def+ s1+ s5+ s9+) |
+| choke-file | 4/4 (def+ s1+ s5+ s9+) | 4/4 (def+ s1+ s5+ s9+) |
+| target-door-hold | 4/4 (def+ s1+ s5+ s9+) | 4/4 (def+ s1+ s5+ s9+) |
+| open-field | 4/4 (def+ s1+ s5+ s9+) | 4/4 (def+ s1+ s5+ s9+) |
+| tower-sideslip | 4/4 (def+ s1+ s5+ s9+) | 4/4 (def+ s1+ s5+ s9+) |
+| in-room-pullback | 4/4 (def+ s1+ s5+ s9+) | 4/4 (def+ s1+ s5+ s9+) |
+| rotate-in-place | 4/4 (def+ s1+ s5+ s9+) | 4/4 (def+ s1+ s5+ s9+) |
+| quad-boost-formup | 4/4 (def+ s1+ s5+ s9+) | 0/4 (def- s1- s5- s9-) |
+
+Notes:
+- straggler: a714c0b0 fails default and s9 (and s6/s8/s10 in the earlier default+1-10 run); same root cause as above (guardCombatExit latch on the approach step).
+- door-cross s1 on a714c0b0: `crossing quality: split=4>3 (lane-forced cap)`. The unit itself succeeded (re-formed inland at t12); this is a crossing-quality metric miss, dev passes it. Not bisected; may or may not share a cause with straggler.
+- quad-boost-formup on dev: every seed fails `arrive` with baseStop=stall no-queue-after-220 (the dev bot never queues the quad in this scenario: no boost/form-up flow), so there is no usable dev baseline for that unit. On a714c0b0 it passes default+1,5,9 (and 1-30 earlier: r20/r20b).
+- reform-after-exit, retreat-path, blocked-tile, choke-file, target-door-hold, open-field, tower-sideslip, in-room-pullback, rotate-in-place: 4/4 on both bots.
+- civilian-boost (default only, not a movement unit): PASS on a714c0b0 (r21civ).
