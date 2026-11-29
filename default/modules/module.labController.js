@@ -996,6 +996,14 @@ class LabManager {
     }
 
     getProductionCutoff(boost) {
+        const room = this.room;
+        const over = goOverCap[room.name] ? 1 : 0;
+        if (room._labCutTick !== Game.time) {
+            room._labCutTick = Game.time;
+            room._labCut = Object.create(null);
+        }
+        const key = (boost || '') + '|' + over;
+        if (Object.prototype.hasOwnProperty.call(room._labCut, key)) return room._labCut[key];
         const capNoncombatT3 = (resource, amount) => {
             if (!(amount > 0) || !resource) return amount;
             if (typeof BOOST_COMPONENTS === 'undefined' || !BOOST_COMPONENTS[resource]) return amount;
@@ -1022,13 +1030,15 @@ class LabManager {
                 const set = gov.setpoint(boost);
                 if (set > 0) base = set;
             } else if (gov.intermediateInDemand(boost)) {
-                const listed = BOOST_AMOUNT(this.room, boost);
+                const listed = BOOST_AMOUNT(room, boost);
                 base = Math.min(listed > 0 ? listed : WORKING_STOCK, WORKING_STOCK);
             }
         } catch (e) { /* stockpile cutoff below */
         }
-        if (!(base > 0)) base = capNoncombatT3(boost, BOOST_AMOUNT(this.room, boost));
-        return goOverCap[this.room.name] ? base * GO_OVER_CAP_MULT : base;
+        if (!(base > 0)) base = capNoncombatT3(boost, BOOST_AMOUNT(room, boost));
+        const cutoff = over ? base * GO_OVER_CAP_MULT : base;
+        room._labCut[key] = cutoff;
+        return cutoff;
     }
 
     // Ticks until an in-range output lab can accept runReaction. Busy boost

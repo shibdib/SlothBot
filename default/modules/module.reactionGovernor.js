@@ -42,6 +42,12 @@ let rebuilding = false;
 // sees which intermediates are in demand (an empty ledger made it fall back to
 // the full core stockpile floor and cache that for the tick).
 let partial = null;
+let labCountTick = -1;
+let labCountCached = 0;
+let setpointTick = -1;
+let setpointBag = null;
+let stagingTick = -1;
+let stagingCached = null;
 
 function clearReactionCache() {
     cacheTick = -1;
@@ -51,6 +57,12 @@ function clearReactionCache() {
     supplyTick = -1;
     supplyBag = null;
     supplyRooms = null;
+    labCountTick = -1;
+    labCountCached = 0;
+    setpointTick = -1;
+    setpointBag = null;
+    stagingTick = -1;
+    stagingCached = null;
 }
 
 function isCombatResource(resource) {
@@ -66,12 +78,16 @@ function roomCanCook(room) {
 }
 
 function countLabRooms() {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (labCountTick === now) return labCountCached;
     const names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
     let n = 0;
     for (let i = 0; i < names.length; i++) {
         const room = typeof Game !== 'undefined' && Game.rooms && Game.rooms[names[i]];
         if (roomCanCook(room)) n++;
     }
+    labCountTick = now;
+    labCountCached = n;
     return n;
 }
 
@@ -83,7 +99,15 @@ function oneWave(resource) {
 
 function setpoint(resource) {
     if (!isCombatT3Boost(resource)) return 0;
-    return plan.globalCombatSetpoint(oneWave(resource), countLabRooms());
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (setpointTick !== now || !setpointBag) {
+        setpointTick = now;
+        setpointBag = Object.create(null);
+    }
+    if (Object.prototype.hasOwnProperty.call(setpointBag, resource)) return setpointBag[resource];
+    const value = plan.globalCombatSetpoint(oneWave(resource), countLabRooms());
+    setpointBag[resource] = value;
+    return value;
 }
 
 function localKeep(resource) {
@@ -185,12 +209,19 @@ function siegeApi() {
 }
 
 function stagingDeficits() {
+    const tick = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (stagingTick === tick && stagingCached) return stagingCached;
     const map = Object.create(null);
+    const remember = () => {
+        stagingTick = tick;
+        stagingCached = map;
+        return map;
+    };
     const siege = siegeApi();
-    if (!siege || typeof Game === 'undefined' || !Game.rooms) return map;
+    if (!siege || typeof Game === 'undefined' || !Game.rooms) return remember();
     const name = siege.activeStagingRoom && siege.activeStagingRoom();
     const room = name && Game.rooms[name];
-    if (!room) return map;
+    if (!room) return remember();
     const hold = typeof Memory !== 'undefined' && Memory._boostHold;
     const now = Game.time || 0;
     const fresh = hold && hold.need && hold.room === name
@@ -213,7 +244,7 @@ function stagingDeficits() {
             if (need > 0 && (warehouseAmount(room, boost) || 0) < need) map[boost] = need;
         }
     }
-    return map;
+    return remember();
 }
 
 function priorityRoots() {
