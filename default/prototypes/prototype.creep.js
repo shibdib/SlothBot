@@ -2388,7 +2388,8 @@ function buildBoostPlan(creep, requestedBodyParts) {
 
         const amount = unboosted.length * BOOST_AMOUNT_PER_PART;
         const resource = findAvailableBoostTier(creep.room, boostType, amount) || tierOrShip(creep, bodyPart);
-        if (resource) plan[resource] = {boost: resource, amount, type: boostType};
+        // type is the body part applyBoost matches. boostType is only the BOOST_USE key.
+        if (resource) plan[resource] = {boost: resource, amount, type: bodyPart};
     }
     return addAvailableOptionalBoosts(creep, plan);
 }
