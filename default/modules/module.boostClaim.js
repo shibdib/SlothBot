@@ -366,7 +366,9 @@ function fillAmount(mem) {
     return (typeof LAB_BOOST_MINERAL === 'number' && LAB_BOOST_MINERAL) || 30;
 }
 
-// One walk. Wrong mineral first, then the shortest live claim, then energy.
+// One walk. Wrong mineral first, then the live claim furthest short of its
+// mineral (largest shortfall within the same rank; this is the haul order the
+// bot has always used), then energy.
 // A lab the engine already refused (boostReject) is not hauled again while
 // its capacity is only assumed.
 function planHaul(labs, roomName) {
