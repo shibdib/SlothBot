@@ -114,8 +114,8 @@ function testBudget() {
         row('W9N9', 1, 3, {sticky: true}),
         row('W8N8', 30, 6),
     ], 4, {hysteresis: 0.15, holdSlack: 1.15, defaultCpu: 1.2});
-    assert(neighbor.rooms.indexOf('W9N9') !== -1, 'an exit neighbor is kept');
-    assert(neighbor.rooms.indexOf('W8N8') === -1, 'the neighbor spends the budget first');
+    assert(neighbor.rooms.indexOf('W9N9') !== -1, 'an exit neighbor that fits leftover budget is kept');
+    assert(neighbor.rooms.indexOf('W8N8') === -1, 'a richer remote that does not fit is left out');
     assert(neighbor.yieldPerCPU === 30, 'the excluded remote still sets yield');
 
     const fresh = budget.selectRows([
