@@ -1861,7 +1861,9 @@ Creep.prototype.constructionWork = function (scope) {
     const claimedIds = scan.claimedIds;
     const damage = scan.damage;
     const sites = scan.sites;
-    const available = (list) => list.filter(s => !claimedIds.has(s.id));
+    const skipBag = global._pfSkipWork;
+    const available = (list) => list.filter(s => !claimedIds.has(s.id)
+        && !(skipBag && skipBag[s.id] > Game.time));
 
     const assign = (site, task, targetHits) => {
         this.memory.constructionSite = site.id;
