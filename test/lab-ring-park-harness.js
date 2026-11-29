@@ -91,6 +91,8 @@ assert(/boostParkRange\(false\)/.test(proto), 'leaveBoostPad uses the wait-pad r
 const role = fs.readFileSync(path.join(__dirname, '../default/roles/role.longbowSquad.js'), 'utf8');
 const vacate = role.slice(role.indexOf('vacateBoostPad(creep)'), role.indexOf('bindWaveHere('));
 assert(vacate.indexOf('boostsPending') >= 0, 'vacateBoostPad treats a finished claim as done, not boostAttempt alone');
+assert(vacate.indexOf('closeFinishedBoostClaim') >= 0,
+    'vacateBoostPad drops leftover boosts.labs when boostsPending is already false');
 assert(vacate.indexOf('boostParkRange(false)') >= 0, 'vacateBoostPad scans the wait ring, not only range 1');
 assert(vacate.indexOf('incoming') >= 0, 'vacateBoostPad leaves while later bodies are still spawning');
 assert(/boostOpen: require\('siegeSquad'\)\.boostsPending/.test(role),

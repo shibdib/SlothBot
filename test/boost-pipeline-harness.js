@@ -557,6 +557,7 @@ testQuadLabBudget();
 testLastBodyXzh2oClaimClears();
 testR12LeftoverLabsAndEmptyPlan();
 testR13WorkRowIsBodyPart();
+testR17LeftoverClaimAfterFullBoost();
 
 function testTwoCreepsShareLab() {
     const mem = {
@@ -1073,7 +1074,7 @@ function testNeededBoostsClearWhenBodyDone() {
     const proto = fs.readFileSync(path.join(ROOT, 'default/prototypes/prototype.creep.js'), 'utf8');
     assert(/function clearBoostPinsIfDone\(/.test(proto) && /function parkForLab\(/.test(proto),
         'tryToBoost clears pins when the body is done and parks off the stand while waiting');
-    assert(/clearBoostPinsIfDone\(this\)/.test(proto) && /parkForLab\(creep, lab\)/.test(proto),
+    assert(/closeFinishedBoostClaim\(this\)/.test(proto) && /parkForLab\(creep, lab\)/.test(proto),
         'tryToBoost and applyBoost wire pin-clear and the lab park');
 }
 
@@ -1539,6 +1540,87 @@ function testR13WorkRowIsBodyPart() {
     const role = fs.readFileSync(path.join(ROOT, 'default/roles/role.longbowSquad.js'), 'utf8');
     assert(/boostStillOpen\(creep && creep\.memory, counts, boostedParts\)/.test(role),
         'the squad role reads the claim with the live body counts');
+}
+
+// Dojo SB-24 r17: body fully boosted, neededBoosts already null, but
+// boosts.labs (claim) stays set 21 ticks later. boostsPending is false
+// once every mapped compound is in hasBoosted, so vacate skipped
+// tryToBoost and finishBoosting never ran. Empty labs {} is the same
+// leftover: dojo claim is !!labs.
+function testR17LeftoverClaimAfterFullBoost() {
+    const healCounts = {heal: 32, tough: 8, move: 10};
+    const healBoosted = {heal: 1, tough: 1, move: 1};
+    const workCounts = {work: 32, tough: 8, move: 10};
+    const workBoosted = {work: 1, tough: 1, move: 1};
+
+    const s3 = {
+        hasBoosted: ['XLHO2', 'XGHO2', 'XZHO2'],
+        neededBoosts: undefined,
+        boosts: {labs: {XLHO2: 'lab1', XGHO2: 'lab2', XZHO2: 'lab3'}, requestedBoosts: {}},
+    };
+    assert(claims.boostStillOpen(s3, healCounts, healBoosted) === false,
+        'r17 healer: every mapped compound is already in hasBoosted');
+    assert(shape.boostsPending(s3) === false,
+        'r17 healer: boostsPending is false, so vacate used to skip tryToBoost');
+    assert(claims.leftoverBoostRecord(s3) === true,
+        'r17 healer: boosts.labs is leftover bookkeeping');
+    assert(claims.shouldFinishBoosting(s3, healCounts, healBoosted) === true,
+        'r17 healer: the body is done');
+    assert(claims.staleBoostClaim(s3, healCounts, healBoosted) === true,
+        'r17 healer: leftover labs after the body is done are a stale claim');
+
+    const s2 = {
+        hasBoosted: ['XGHO2', 'XZH2O', 'XZHO2'],
+        neededBoosts: undefined,
+        boosts: {labs: {XGHO2: 'lab1', XZH2O: 'lab2', XZHO2: 'lab3'}, requestedBoosts: {}},
+    };
+    assert(claims.boostStillOpen(s2, workCounts, workBoosted) === false
+        && shape.boostsPending(s2) === false,
+        'r17 dismantler: claim is leftover, not an open walk');
+    assert(claims.staleBoostClaim(s2, workCounts, workBoosted) === true,
+        'r17 dismantler: leftover labs after WORK/tough/move are stale');
+
+    const emptyLabs = {
+        hasBoosted: ['XLHO2', 'XGHO2', 'XZHO2'],
+        neededBoosts: undefined,
+        boosts: {labs: {}, requestedBoosts: {}},
+    };
+    assert(claims.leftoverBoostRecord(emptyLabs) === true,
+        'dojo claim is !!labs, including {}');
+    assert(claims.staleBoostClaim(emptyLabs, healCounts, healBoosted) === true,
+        'empty leftover labs {} on a done body is stale');
+    assert(shape.boostsPending(emptyLabs) === false,
+        'empty leftover labs do not keep boostsPending');
+
+    const healerWorkRow = {
+        hasBoosted: ['XLHO2', 'XGHO2', 'XZHO2'],
+        neededBoosts: undefined,
+        boosts: {
+            labs: {XZH2O: 'lab1'},
+            requestedBoosts: {XZH2O: {boost: 'XZH2O', amount: 960, type: 'work'}},
+        },
+    };
+    assert(claims.boostStillOpen(healerWorkRow, healCounts, healBoosted) === false,
+        'r17 healer leftover XZH2O row is not open');
+    assert(claims.staleBoostClaim(healerWorkRow, healCounts, healBoosted) === true,
+        'r17 healer leftover XZH2O row is stale once heal/tough/move are on the body');
+
+    const proto = fs.readFileSync(path.join(ROOT, 'default/prototypes/prototype.creep.js'), 'utf8');
+    assert(/function closeFinishedBoostClaim\(/.test(proto),
+        'one closer drops leftover boosts.labs after the body is done');
+    assert(/staleBoostClaim\(creep\.memory, counts, boosted\)/.test(proto)
+        && /finishBoosting\(creep\)/.test(proto),
+        'the closer finishes a leftover labs map, not only parts.done');
+    assert(/Creep\.prototype\.closeFinishedBoostClaim/.test(proto),
+        'the closer is on the creep so vacate/form-up can call it');
+
+    const role = fs.readFileSync(path.join(ROOT, 'default/roles/role.longbowSquad.js'), 'utf8');
+    const perform = role.slice(role.indexOf('performRoleActions()'), role.indexOf('vacateBoostPad(creep)'));
+    assert(/closeFinishedBoostClaim/.test(perform),
+        'performRoleActions closes leftover claims before vacate can skip tryToBoost');
+    const vacate = role.slice(role.indexOf('vacateBoostPad(creep)'), role.indexOf('bindWaveHere('));
+    assert(/closeFinishedBoostClaim/.test(vacate),
+        'vacateBoostPad closes leftover claims when boostsPending is already false');
 }
 if (failed) {
     console.error(failed + ' failed');
