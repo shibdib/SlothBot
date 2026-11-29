@@ -119,6 +119,10 @@ function pathingOut(win) {
         routeFinds: avg(p.routeFinds),
         stuckRepaths: avg(p.stuckRepaths),
         matrixClones: avg(p.matrixClones),
+        matrixBuilds: avg(p.matrixBuilds),
+        matrixReuses: avg(p.matrixReuses),
+        forcedRepaths: avg(p.forcedRepaths),
+        repathBackoffSkips: avg(p.repathBackoffSkips),
         arrived: avg(p.arrived),
         hauledPathHits: avg(p.hauledPathHits),
         hauledPathInvalidations: avg(p.hauledPathInvalidations),
@@ -190,7 +194,8 @@ function emptyPathing() {
     return {
         n: 0, searchCpu: 0, searches: 0, ops: 0, incomplete: 0, skipped: 0,
         cacheHits: 0, cacheMisses: 0, routeHits: 0, routeFinds: 0,
-        stuckRepaths: 0, matrixClones: 0, arrived: 0,
+        stuckRepaths: 0, matrixClones: 0, matrixBuilds: 0, matrixReuses: 0,
+        forcedRepaths: 0, repathBackoffSkips: 0, arrived: 0,
         hauledPathHits: 0, hauledPathInvalidations: 0, suffixHits: 0,
         towerMatrix: 0, breachMatrix: 0,
         x: {},
@@ -352,6 +357,10 @@ function sample() {
         p.routeFinds += snap.routeFinds || 0;
         p.stuckRepaths += snap.stuckRepaths || 0;
         p.matrixClones += snap.matrixClones || 0;
+        p.matrixBuilds += snap.matrixBuilds || 0;
+        p.matrixReuses += snap.matrixReuses || 0;
+        p.forcedRepaths += snap.forcedRepaths || 0;
+        p.repathBackoffSkips += snap.repathBackoffSkips || 0;
         p.arrived += snap.arrived || 0;
         p.hauledPathHits += snap.hauledPathHits || 0;
         p.hauledPathInvalidations += snap.hauledPathInvalidations || 0;

@@ -117,7 +117,8 @@ function pos(x, y, roomName) {
     const window = creepSrc.slice(availAt, availAt + 220);
     assert(window.includes('skipBag') && window.includes('Game.time'),
         'constructionWork available() skips maze-failed site ids');
-    assert(src.includes('if (rec.n >= 3) dropUnreachableWorkDest(creep)'),
+    assert(src.includes('if (rec.n >= 3) dropUnreachableWorkDest(creep)')
+        || src.includes('if (dropWork !== false && rec.n >= 3) dropUnreachableWorkDest(creep)'),
         'the third maze miss is the dest drop');
     assert(src.includes('Drop the work id (not the room destination)'),
         'room destination is documented as kept');
