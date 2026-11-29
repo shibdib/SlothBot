@@ -1193,6 +1193,7 @@ function stepsToSlots(members, assign, costAt, allowEdge) {
     const pref = Object.create(null);
     const dir = Object.create(null);
     const why = Object.create(null);
+    const taken = Object.create(null);
     for (let i = 0; i < list.length; i++) {
         const m = list[i];
         const slot = assign && assign[m.name];
@@ -1242,7 +1243,11 @@ function stepsToSlots(members, assign, costAt, allowEdge) {
             }
             const occ = at[nx + ',' + ny];
             if (!occ || occ.name === m.name) {
+                // Two bodies onto one empty (or shove-able) tile is the
+                // overlap/oscillate: the move onto plain is not realized.
+                if (taken[nx + ',' + ny] && taken[nx + ',' + ny] !== m.name) continue;
                 dir[m.name] = step;
+                taken[nx + ',' + ny] = m.name;
                 why[m.name] = 'free';
                 continue;
             }
@@ -1251,6 +1256,7 @@ function stepsToSlots(members, assign, costAt, allowEdge) {
             const gone = occDir && (occ.x + DX[occDir] !== nx || occ.y + DY[occDir] !== ny);
             if (swap || gone) {
                 dir[m.name] = step;
+                taken[nx + ',' + ny] = m.name;
                 why[m.name] = swap ? 'swap' : 'chain';
                 continue;
             }
@@ -1272,7 +1278,9 @@ function stepsToSlots(members, assign, costAt, allowEdge) {
             }
             dir[occ.name] = vac;
             why[occ.name] = 'yield';
+            taken[(occ.x + DX[vac]) + ',' + (occ.y + DY[vac])] = occ.name;
             dir[m.name] = step;
+            taken[nx + ',' + ny] = m.name;
             why[m.name] = 'chain';
         }
     }
@@ -2496,6 +2504,25 @@ function staysOffExit(members, dir) {
     return true;
 }
 
+// Depth of the 2×2 from the exit it is lining up on. Align may side-slide
+// or close on that edge; a step that walks inland is the plains detour
+// that left the door line and froze against the W0N1 wall pocket.
+function approachDepth(min, hopDir) {
+    if (!min || !hopDir) return 99;
+    if (hopDir === 1) return min.y;
+    if (hopDir === 5) return 48 - min.y;
+    if (hopDir === 7) return min.x;
+    if (hopDir === 3) return 48 - min.x;
+    return 99;
+}
+
+function staysOnApproach(members, step, hopDir) {
+    if (!step || !hopDir) return true;
+    const min = squareMin(members);
+    const next = {x: min.x + DX[step], y: min.y + DY[step]};
+    return approachDepth(next, hopDir) <= approachDepth(min, hopDir);
+}
+
 // One shared step that moves a formed square toward the off-door anchor.
 function groupSlide(members, anchor, costAt) {
     const min = squareMin(members);
@@ -2921,9 +2948,14 @@ function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, cos
     const packed = here.length === members.length
         && isSquare(here)
         && countAt(here, fromRoom, packSlots(dir, along)) === 4;
+    // Align walks through shove-able own creeps the same way travel does.
+    // Hard cost here was the leftover hole after forming switched to doorCost
+    // (dojo SB-24 r19 s1: haulers on the north approach, healer pack-move
+    // onto a mate, then oscillate). File and combat stay on hard cost.
+    const walk = alignCost || costAt;
     if (here.length === members.length && !packed && !isSquare(here)) {
         const assign = assignPack(here, dir, along, saved);
-        const intents = stepsToSlots(here, assign, costAt, false);
+        const intents = stepsToSlots(here, assign, walk, false);
         const names = Object.keys(intents);
         for (let i = 0; i < names.length; i++) {
             if (intents[names[i]] && intents[names[i]].dir) intents[names[i]].source = 'pack';
@@ -2946,16 +2978,23 @@ function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, cos
         // route round through the home room and walked it, then came back 20 ticks later.
         // Own creeps that can step aside do not block the align route; run() shoves them.
         const fitted = searchPath(
-            min, {x: anchor.x, y: anchor.y}, alignCost || costAt,
+            min, {x: anchor.x, y: anchor.y}, walk,
             [[0, 0], [1, 0], [0, 1], [1, 1]], 0, 2000
         );
         // Dojo SB-24: near the door, slide straight sideways onto the door
         // columns first. A diagonal that reaches the row next to the exit
         // off-column leaves a body facing a wall (W0N2 north, 27,0).
-        let step = sideSlideDir(min, dir, anchor, costAt);
-        if (!step) step = !fitted.incomplete && fitted.dir && staysOffExit(here, fitted.dir) ? fitted.dir : 0;
-        if (!step) step = groupSlide(here, anchor, costAt);
-        if (!staysOffExit(here, step)) step = 0;
+        // A cheaper plains path that walks inland is the r19 s2 freeze:
+        // west then SW off the lined-up door into the wall pocket, then
+        // catchup holds into 28,4 / 23,8 that never recover.
+        let step = sideSlideDir(min, dir, anchor, walk);
+        if (!step) {
+            const fit = !fitted.incomplete && fitted.dir
+                && staysOffExit(here, fitted.dir) && staysOnApproach(here, fitted.dir, dir);
+            step = fit ? fitted.dir : 0;
+        }
+        if (!step) step = groupSlide(here, anchor, walk);
+        if (!staysOffExit(here, step) || !staysOnApproach(here, step, dir)) step = 0;
         return {
             intents: uniformDir(here, step || 0, step ? 'square' : 'hold'),
             sub: 'align',
@@ -3100,7 +3139,7 @@ function commitExit(intents, members, goalRoom) {
 // The three who completed last tick's step wait. The body still behind
 // takes that same dir until the 2×2 exists again. A creep that is not in
 // the squad and will not leave the landing means all four hold and re-form.
-function catchUpSquare(intents, members, dir) {
+function catchUpSquare(intents, members, dir, costAt) {
     if (!dir) return '';
     let front = -1e9;
     const score = function (m) { return m.x * DX[dir] + m.y * DY[dir]; };
@@ -3126,6 +3165,20 @@ function catchUpSquare(intents, members, dir) {
             intents[members[i].name] = {dir: 0, source: 'hold', action: 'wait', reason: 'reform'};
         }
         return 'reform';
+    }
+    // A catch-up step into a terrain wall cannot close the 2×2. Holding
+    // that dir forever is dojo SB-24 r19 seed 2 (squad-still into 28,4 / 23,8
+    // after #268 stopped cancelOrder on a blocked hold). Own creeps on the
+    // landing are not walls; yieldTiles already shoved them.
+    if (costAt) {
+        for (let i = 0; i < tiles.length; i++) {
+            const t = tiles[i];
+            if (!terrainWall(t.room, t.x, t.y, costAt, members)) continue;
+            for (let j = 0; j < members.length; j++) {
+                intents[members[j].name] = {dir: 0, source: 'hold', action: 'wait', reason: 'reform'};
+            }
+            return 'reform';
+        }
     }
     for (let i = 0; i < members.length; i++) {
         const m = members[i];
@@ -4794,7 +4847,7 @@ function plan(input) {
     // wait; the one still behind takes the same dir. Same idea as a swamp hold.
     let dropStep = false;
     if (!split && sameRoom.length === 4 && !isSquare(sameRoom) && sq.stepDir) {
-        if (catchUpSquare(intents, sameRoom, sq.stepDir) === 'reform') dropStep = true;
+        if (catchUpSquare(intents, sameRoom, sq.stepDir, costAt) === 'reform') dropStep = true;
     }
     // Last, so a hold at y=1 cannot replace the inland step. Swamp fatigue
     // still freezes the whole roll: that hold is the one continueRoll skips.
