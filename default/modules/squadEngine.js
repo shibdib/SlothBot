@@ -4294,6 +4294,9 @@ function plan(input) {
     // north of home were obstacles to the route, so the square held at its mouth
     // for 50 ticks (and cycled before that). Own creeps that can step aside do not
     // block the way; run() shoves them off the next footprint tiles.
+    // r18: the same parked bodies made every nearby 2×2 look walled to assemble
+    // (form-up / reform oscillate / squad-still at W0N1 25-31,2-3). Travel already
+    // used this cost; forming must too, or the wave never finishes a square.
     const travelCost = o.doorCost || costAt;
     // Both square sites ask for the same anchor. One search per plan.
     let travelMemo = null;
@@ -4415,7 +4418,7 @@ function plan(input) {
         phase.changed = true;
     } else if ((phase.phase === 'regroup' || ((phase.phase === 'reform' || reformHere) && !(square && o.committed && o.colony && here === o.colony))) && !gaveUp) {
         const inlandDepth = phase.phase === 'regroup' ? 2 : 3;
-        const squared = squareInland(sameRoom, costAt, inlandDepth, sq.reform, anchorOpts);
+        const squared = squareInland(sameRoom, travelCost, inlandDepth, sq.reform, anchorOpts);
         reformSave = {ax: squared.anchor.x, ay: squared.anchor.y, assign: squared.assign};
         intents = squared.intents;
         for (let i = 0; i < members.length; i++) {
@@ -4497,7 +4500,7 @@ function plan(input) {
             source = 'file';
         }
     } else if (!gaveUp && !stayFile && !duo && !square && !gap && !split && sameRoom.length === 4) {
-        const packed = assembleSquad(sameRoom, goal, costAt, packSaved(sq, gap, goal, costAt), anchorOpts);
+        const packed = assembleSquad(sameRoom, goal, travelCost, packSaved(sq, gap, goal, costAt), anchorOpts);
         reformSave = {ax: packed.anchor.x, ay: packed.anchor.y, assign: packed.assign};
         intents = packed.intents;
         source = 'reform';
@@ -4598,7 +4601,7 @@ function plan(input) {
         nudgeBehind(intents, members, costAt, gap, goal);
         holdOffEdge(intents, members);
     } else if ((sq.gapped || (sq.needFile && routeOpen)) && !square && sameRoom.length === 4 && !split && !gap) {
-        const packed = assembleSquad(sameRoom, goal, costAt, packSaved(sq, gap, goal, costAt), anchorOpts);
+        const packed = assembleSquad(sameRoom, goal, travelCost, packSaved(sq, gap, goal, costAt), anchorOpts);
         reformSave = {ax: packed.anchor.x, ay: packed.anchor.y, assign: packed.assign};
         intents = packed.intents;
         source = 'reform';
@@ -4718,14 +4721,14 @@ function plan(input) {
     // the exit instead, and re-square only when the next 2×2 is actually closing.
     if (!gaveUp && !split && !gap && !stayFile && !choke && sameRoom.length === 4 && !isSquare(sameRoom) && (!cross || cross.done)) {
         const gapSaved = !gap && sq.fileGap ? packSaved(sq, gap, goal, costAt) : null;
-        const packed = assembleSquad(sameRoom, goal, costAt, gapSaved || reformSave || sq.reform, anchorOpts);
+        const packed = assembleSquad(sameRoom, goal, travelCost, gapSaved || reformSave || sq.reform, anchorOpts);
         reformSave = {ax: packed.anchor.x, ay: packed.anchor.y, assign: packed.assign};
         intents = packed.intents;
         source = 'reform';
         shape = 'pack';
         choke = false;
     } else if (gaveUp && !hop && !split && !gap && sameRoom.length === 4 && !isSquare(sameRoom) && (!cross || cross.done)) {
-        const packed = assembleSquad(sameRoom, goal, costAt, null, anchorOpts);
+        const packed = assembleSquad(sameRoom, goal, travelCost, null, anchorOpts);
         let closing = true;
         let off = 0;
         for (let i = 0; i < sameRoom.length; i++) {
@@ -4769,7 +4772,7 @@ function plan(input) {
         keepOffSquad(intents, members);
     }
     if (!gaveUp && !split && !gap && !stayFile && !choke && sameRoom.length === 4 && !isSquare(sameRoom) && (!cross || cross.done)) {
-        ensureSlotSteps(intents, sameRoom, reformSave && reformSave.assign, costAt);
+        ensureSlotSteps(intents, sameRoom, reformSave && reformSave.assign, travelCost);
     }
     // A formed square in open ground takes one delta, or it holds.
     // A file through a gap is allowed to use a different step per body.
