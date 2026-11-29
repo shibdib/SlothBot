@@ -79,6 +79,11 @@ let upgraderWork = null;
 
 function eachWorldCreep(fn) {
     const world = typeof global !== 'undefined' ? global.world : null;
+    if (world && world.allCreeps) {
+        const list = world.allCreeps;
+        for (let i = 0; i < list.length; i++) fn(list[i]);
+        return;
+    }
     if (world && world.colonyCreeps) {
         for (const name in world.colonyCreeps) {
             const list = world.colonyCreeps[name];
@@ -960,11 +965,10 @@ function snapshotCoverage() {
     const skaByDest = Object.create(null);
     const skaOnByDest = Object.create(null);
 
-    for (const name in Game.creeps) {
-        const c = Game.creeps[name];
-        if (!c || !c.my || c.spawning) continue;
+    eachWorldCreep((c) => {
+        if (!c || !c.my || c.spawning) return;
         const mem = c.memory;
-        if (!mem) continue;
+        if (!mem) return;
         if (mem.role === 'stationaryHarvester') {
             shLive++;
             const home = mem.colony || (c.room && c.room.name);
@@ -1037,7 +1041,7 @@ function snapshotCoverage() {
                 }
             }
         }
-    }
+    });
 
     let rmNeed = 0;
     let rmMiss = 0;

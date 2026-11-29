@@ -30,6 +30,16 @@ function ensureTickCaches() {
     _ownedExitRoadCache = {};
 }
 
+function eachLiveCreep(fn) {
+    const list = typeof global !== 'undefined' && global.world && global.world.allCreeps;
+    if (list) {
+        for (let i = 0; i < list.length; i++) fn(list[i]);
+        return;
+    }
+    if (typeof Game === 'undefined' || !Game.creeps) return;
+    for (const name in Game.creeps) fn(Game.creeps[name]);
+}
+
 function colonyRoadsBuilt(roomName) {
     ensureTickCaches();
     if (!Object.prototype.hasOwnProperty.call(_roadsBuiltCache, roomName)) {
@@ -875,15 +885,14 @@ function getHaulersBySource() {
     if (_haulersScanned) return _haulersBySource;
     _haulersScanned = true;
 
-    for (const name in Game.creeps) {
-        const c = Game.creeps[name];
+    eachLiveCreep((c) => {
         if (c.my && !c.memory.recycling && c.memory.role === 'remoteHauler'
             && c.memory.other && c.memory.other.source) {
             const sid = c.memory.other.source;
             if (!_haulersBySource[sid]) _haulersBySource[sid] = [];
             _haulersBySource[sid].push(c);
         }
-    }
+    });
     return _haulersBySource;
 }
 
@@ -967,30 +976,29 @@ function getSiegeDuoUnpaired(dest) {
 
     let unpairedHealers = 0;
     let unpairedAttackers = 0;
-    for (const name in Game.creeps) {
-        const c = Game.creeps[name];
-        if (!c.my || c.memory.destination !== dest) continue;
-        if (!isMeleeSquadCreep(c)) continue;
+    eachLiveCreep((c) => {
+        if (!c.my || c.memory.destination !== dest) return;
+        if (!isMeleeSquadCreep(c)) return;
         // A committed wave already has its attackers. Counting it made every
         // later spawn a healer, and longbow melee never sets memory.partner.
-        if (c.memory.role === 'siegeDuo' && c.memory.partner && Game.getObjectById(c.memory.partner)) continue;
-        if (!meleeStillForming(c)) continue;
+        if (c.memory.role === 'siegeDuo' && c.memory.partner && Game.getObjectById(c.memory.partner)) return;
+        if (!meleeStillForming(c)) return;
         // Spawned this tick. pendingAdds already counts that body. Counting
         // it here as well turned the next slot into a second healer.
-        if (c.memory._eb === Game.time) continue;
+        if (c.memory._eb === Game.time) return;
         const slot = c.memory.misc && c.memory.misc.squadSlot;
         if (slot === 'weapon') {
             unpairedAttackers++;
-            continue;
+            return;
         }
         if (slot === 'heal') {
             unpairedHealers++;
-            continue;
+            return;
         }
         const weapon = creepBodyHas(c, ATTACK) || (creepBodyHas(c, WORK) && !creepBodyHas(c, HEAL));
         if (weapon) unpairedAttackers++;
         else if (creepBodyHas(c, HEAL)) unpairedHealers++;
-    }
+    });
 
     _siegeDuoCache[dest] = {unpairedHealers, unpairedAttackers};
     return _siegeDuoCache[dest];
@@ -1001,17 +1009,16 @@ function countRoleForDestination(dest, role, operation) {
     const key = `${role || ''}|${dest || ''}|${operation || ''}`;
     if (_roleDestCache[key] !== undefined) return _roleDestCache[key];
     let n = 0;
-    for (const name in Game.creeps) {
-        const c = Game.creeps[name];
-        if (!c.my) continue;
+    eachLiveCreep((c) => {
+        if (!c.my) return;
         const r = c.memory.oldRole || c.memory.role;
-        if (role && r !== role) continue;
-        if (dest && c.memory.destination !== dest) continue;
-        if (operation && c.memory.operation !== operation) continue;
-        if (c.memory.misc && c.memory.misc.sealed) continue;
-        if (c.memory.initialFormUp) continue;
+        if (role && r !== role) return;
+        if (dest && c.memory.destination !== dest) return;
+        if (operation && c.memory.operation !== operation) return;
+        if (c.memory.misc && c.memory.misc.sealed) return;
+        if (c.memory.initialFormUp) return;
         n++;
-    }
+    });
     _roleDestCache[key] = n;
     return n;
 }
@@ -1019,6 +1026,7 @@ function countRoleForDestination(dest, role, operation) {
 module.exports = {
     CRITICAL_BUILD_STRUCTURE_TYPES,
     colonyRoadsBuilt,
+    eachLiveCreep,
     isSkRoom,
     stableCreepInfoKey,
     maxBodyNonMoveParts,
