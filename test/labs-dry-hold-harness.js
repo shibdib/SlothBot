@@ -296,10 +296,13 @@ function manager(room, stubs) {
     return mgr;
 }
 
-function setEmpire(bag) {
+function setEmpire(bag, exportable) {
     // empireAmount() caches for 25 ticks; reset by moving time well past it.
     Game.time += 100;
     LabManager.prototype.empireAmount = function (res) { return bag[res] || 0; };
+    // Reachability now uses exportable supply, not empire warehouse totals.
+    const exp = exportable || bag;
+    gov.reagentSupply = function (res) { return exp[res] || 0; };
 }
 
 // 1. Old dry G hold: UL is "in the empire" (1,771) but never arrived in ~143k
@@ -308,7 +311,7 @@ function setEmpire(bag) {
     logs.length = 0;
     Game.rooms = {};
     MY_ROOMS = ['E31S16'];
-    setEmpire({UL: 1771, ZK: 377000, LHO2: 22883, X: 43136});
+    setEmpire({UL: 1771, ZK: 377000, LHO2: 22883, X: 43136}, {UL: 0, LHO2: 22883, X: 43136});
     const room = makeRoom('E31S16', {storage: {ZK: 3265}, memory: {
         producingBoost: 'G',
         labProductionWaiting: {boost: 'G', since: Game.time - 143000, until: Game.time + 5},
