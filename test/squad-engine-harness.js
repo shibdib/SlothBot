@@ -653,6 +653,11 @@ function testSingleIntent() {
         {via: 'shibMove', nested: false, rc: 0},
     ];
     assert(shape.engineIntentCount(wrapped) === 1, 'a wrapped move is still one intent');
+    const dropped = [
+        {via: 'move', nested: false, rc: 0},
+        {via: 'move', nested: false, rc: 0, later: 1},
+    ];
+    assert(shape.engineIntentCount(dropped) === 1, 'a dropped later move is not a second intent');
     assert(shape.dojoFault({kind: 'dir-wall', blocks: [{kind: 'wall'}], edgeExit: true}) === '',
         'an edge exit that samples as wall is not dir-wall');
     assert(shape.dojoFault({kind: 'dir-wall', blocks: [{kind: 'wall'}]}) === 'dir-wall',

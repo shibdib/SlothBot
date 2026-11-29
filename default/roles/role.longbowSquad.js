@@ -367,7 +367,14 @@ class RoleLongbowSquad {
         if (!this.creep.spawning && (!formHome || this.creep.room.name === formHome) && this.shouldAttemptBoost()) {
             if (this.creep.reserveWaveBoosts) this.creep.reserveWaveBoosts();
             const boosting = this.creep.tryToBoost();
-            if (boosting || this.creepBoostOpen(this.creep)) {
+            if (boosting) {
+                this.healSquad(this.creep);
+                return;
+            }
+            // Leftover labs with nothing still owed must not skip the engine
+            // once the wave is sealed (dojo SB-24 r17 s10 squad-still). An
+            // uncommitted body still parks; the claim-clear is a separate fix.
+            if (this.creepBoostOpen(this.creep) && !this.isSquadCommitted(this.creep)) {
                 this.healSquad(this.creep);
                 return;
             }
@@ -530,7 +537,7 @@ class RoleLongbowSquad {
         const label = (entry.path || via) + ':' + via + (nested ? ' (inside)' : '');
         rec.sites.push(label);
         const rcNum = typeof rc === 'number' ? rc : undefined;
-        if (require('siegeSquad').engineIntent(via, nested, rcNum)) {
+        if (require('siegeSquad').engineIntent(via, nested, rcNum, entry.later)) {
             rec.intents = (rec.intents || 0) + 1;
             if (rec.intents > 1) {
                 this.raiseDojo(creep, 'multi-move', {kind: 'multi', count: rec.intents}, rec.sites.join(' | '));
@@ -4018,19 +4025,10 @@ class RoleLongbowSquad {
     }
 
     holdInsideTarget(creep) {
-        const dest = creep.memory && creep.memory.destination;
-        const leader = this.quadLeader(creep);
-        const leaving = this.squadLeaving(creep, leader);
-        if (!require('siegeSquad').mayLeaveTarget(!!(dest && creep.room && creep.room.name === dest), leaving)) {
-        if (!this.onRoomExitTile(creep.pos)) return false;
-        // A body on the arrival edge waits until every squadmate has landed.
-        // Stepping inland here used to run after the engine's hold.
-        const wave = this.squadForWave ? this.squadForWave(creep) : [];
-        if (!require('siegeSquad').allInRoom(wave, dest)) return false;
-        const inland = this.inlandDir(creep.pos);
-        if (inland && !creep.fatigue) this.moveOpen(creep, inland);
-        return true;
-        }
+        // The engine inlands anyone on the arrival edge (issueOne pack on
+        // x/y 0 or 49). A follower moveOpen here was a second engine intent
+        // on every room hop (dojo SB-24 r17 seed 1: 3 multi-moves, one per
+        // crossing). Followers do not move; the leader's run issues the step.
         return false;
     }
 
@@ -4059,25 +4057,10 @@ class RoleLongbowSquad {
     }
 
     // A committed or forming body on the west wall is not on the way north.
-    // The move that put it there was a path to 25,25, or a route that stepped
-    // around the corridor. Step back inside and drop that path.
+    // The engine owns that step. A follower inland / shibMove here plus the
+    // assemble or pack intent is a multi-move (dojo SB-24 r17).
     steerOffSideEdge(creep) {
-        if (!creep || !creep.pos || !this.inHomeColony(creep)) return false;
-        const dest = creep.memory && creep.memory.destination;
-        if (!dest || creep.pos.roomName === dest) return false;
-        if (this.edgeDepth(creep.pos) > 1) return false;
-        if (this.oneOffForward(creep.pos, dest)) return false;
-        const next = this.forwardNeighbor(creep.pos.roomName, dest);
-        const dir = next && exitDirectionTo(creep.pos.roomName, next);
-        if (dir && this.posFacesDest(creep.pos, next)) return false;
-        const inland = this.inlandDir(creep.pos);
-        if (!inland) return false;
-        if (creep.clearShibMove) creep.clearShibMove();
-        if (!this.moveOpen(creep, inland)) {
-            const tile = this.routeExitTile(creep);
-            if (tile) creep.shibMove(tile, {range: 0, forceSolo: true, ignoreCreeps: false});
-        }
-        return true;
+        return false;
     }
 
     // An exit tile with no creep on it, nearest to this body. The last
