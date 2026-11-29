@@ -409,6 +409,45 @@ function warehouseResource(room, resource) {
     }
 }
 
+// FIND_MY_SPAWNS (or the already-filled spawn bucket). Do not call
+// roomMySpawns here: that walks every structure to filter spawns, and
+// energyState used to pay that on the first read of every owned room.
+function firstMySpawn(room) {
+    if (!room) return null;
+    const byType = room._structuresByType;
+    if (byType && room._structuresByType_ts === Game.time && byType[STRUCTURE_SPAWN]) {
+        return byType[STRUCTURE_SPAWN][0] || null;
+    }
+    if (typeof room.find === 'function' && typeof FIND_MY_SPAWNS !== 'undefined') {
+        try {
+            const found = room.find(FIND_MY_SPAWNS);
+            if (Array.isArray(found)) return found[0] || null;
+        } catch (e) { /* corrupt find */
+        }
+    }
+    if (typeof global !== 'undefined' && global.roomMySpawns) {
+        const mine = global.roomMySpawns(room);
+        return (mine && mine[0]) || null;
+    }
+    if (room.spawns) return _.find(room.spawns, s => safeStructureMy(s));
+    return null;
+}
+
+function warehouseEnergyAndBatteries(room) {
+    try {
+        const bag = require('termKeep').warehouseBag(room);
+        return {
+            energy: (bag && bag[RESOURCE_ENERGY]) || 0,
+            battery: (bag && bag[RESOURCE_BATTERY]) || 0,
+        };
+    } catch (e) {
+        return {
+            energy: warehouseResource(room, RESOURCE_ENERGY),
+            battery: warehouseResource(room, RESOURCE_BATTERY),
+        };
+    }
+}
+
 // Wealth grade for the HUD and barrier targets. Counts batteries against the
 // stockpile. Sends, burns, packing, and upgrade sizing use the liquid spend
 // grade instead, so this value must not authorize one.
@@ -421,9 +460,7 @@ Object.defineProperty(Room.prototype, 'energyState', {
         }
         if (this._energyStateTick === Game.time) return this._energyStateCached;
 
-        const spawn = global.roomMySpawns
-            ? global.roomMySpawns(this)[0]
-            : _.find(this.spawns, s => safeStructureMy(s));
+        const spawn = firstMySpawn(this);
         if (!this.controller || !spawn) {
             this._energyStateTick = Game.time;
             this._energyStateCached = 2;
@@ -451,8 +488,9 @@ Object.defineProperty(Room.prototype, 'energyState', {
                 yieldPer = require('module.energyGovernor').batteryUnpackYield();
             } catch (e) { /* unpack yield is 10 energy */
             }
-            const batteryEquiv = Math.floor((warehouseResource(this, RESOURCE_BATTERY) || 0) * yieldPer);
-            let energy = warehouseResource(this, RESOURCE_ENERGY) + batteryEquiv;
+            const wealth = warehouseEnergyAndBatteries(this);
+            const batteryEquiv = Math.floor((wealth.battery || 0) * yieldPer);
+            let energy = wealth.energy + batteryEquiv;
         let target;
         try {
             target = require('module.colonyProfile').stockpileTarget(this);
