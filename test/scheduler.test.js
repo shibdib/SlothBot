@@ -87,11 +87,26 @@ function testIdle() {
     assert.strictEqual(sched.idleSkipAllowed(Object.assign({}, parked, {military: true})), false);
     assert.strictEqual(sched.idleSkipAllowed(Object.assign({}, parked, {threat: true})), false);
     assert.strictEqual(sched.idleSkipAllowed(Object.assign({}, parked, {onExit: true})), false);
+    assert.strictEqual(sched.idleSkipAllowed(Object.assign({}, parked, {onSpawnExit: true})), false,
+        'idle on a spawn exit still runs the getter');
+    assert.strictEqual(sched.idleSkipAllowed(Object.assign({}, parked, {onSpawnExit: true, spawnJob: true})), true,
+        'hub / fastfill on a spawn seat may stay skipped');
     assert.strictEqual(sched.idleSkipAllowed(Object.assign({}, parked, {hits: 90})), false);
     assert.strictEqual(sched.idleSkipAllowed(Object.assign({}, parked, {ttl: 1490})), false);
     assert.strictEqual(sched.idleSkipAllowed(Object.assign({}, parked, {idleSet: false})), false);
     assert.strictEqual(sched.idleSkipAllowed(Object.assign({}, parked, {trailer: true})), false);
     assert.strictEqual(sched.nameCode('hauler1'), sched.nameCode('hauler1'));
+
+    const spawn = {my: true, pos: {x: 21, y: 25}};
+    assert.strictEqual(sched.onSpawnEight({spawns: [spawn]}, 21, 26), true, 'tile south of the spawn is an exit');
+    assert.strictEqual(sched.onSpawnEight({spawns: [spawn]}, 21, 25), false, 'the spawn tile itself is not an exit');
+    assert.strictEqual(sched.onSpawnEight({spawns: [spawn]}, 21, 27), false, 'range 2 is not one of the 8');
+    assert.strictEqual(sched.onSpawnEight({spawns: [spawn]}, 25, 25), false, 'far tile is not an exit');
+    assert.strictEqual(sched.spawnJobExempt({role: 'hubManager'}, {x: 21, y: 24}), true);
+    assert.strictEqual(sched.spawnJobExempt({role: 'fastFiller', inPlace: 1}, {x: 22, y: 25}), true);
+    assert.strictEqual(sched.spawnJobExempt({role: 'hauler'}, {x: 21, y: 26}), false);
+    assert.strictEqual(sched.spawnJobExempt({role: 'longbow', grouped: true}, {x: 21, y: 26}), true);
+    assert.strictEqual(sched.spawnJobExempt({role: 'attacker', military: true}, {x: 21, y: 26}), true);
 }
 
 function testRoomPhase() {
