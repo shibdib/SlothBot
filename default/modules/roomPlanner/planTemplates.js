@@ -104,9 +104,6 @@ let labTemplate = [{"x": 0, "y": 0}, {"x": 0, "y": 1}, {"x": 1, "y": 0}, {"x": -
     "y": -1
 }, {"x": 1, "y": 1}, {"x": 0, "y": 2}, {"x": -1, "y": 1}, {"x": -1, "y": 2}];
 
-// Reaction input pair only — production also needs ≥1 output lab (see searchLabHubByRing).
-const labHubPairTemplate = [labTemplate[0], labTemplate[1]];
-
 /** 8-adjacent collar around labTemplate (18 tiles). labTech is half-move. */
 function offsetsAround(tiles) {
     const inner = new Set();
@@ -605,7 +602,6 @@ module.exports = {
     hubLinkOffset,
     reservedHubTileKeys,
     labTemplate,
-    labHubPairTemplate,
     labRoadTemplate,
     protectedStructureTypes,
     fastfillTemplate,

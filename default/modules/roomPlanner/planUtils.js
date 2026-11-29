@@ -8,7 +8,6 @@
 
  */
 
-
 function isAttackRecoveryMode(room) {
     const intel = INTEL[room.name];
     const inSafeMode = (room.controller.safeMode > 0) || !!(intel && intel.safemode);
@@ -547,7 +546,6 @@ function roomHasHostileNeighbor(room) {
     return false;
 }
 
-
 function getUndefendedExits(roomName) {
     // roomExits (global) is the cached map-exit lookup, same as roomHasHostileNeighbor.
     // Raw describeExits only when the cache is not loaded.
@@ -566,7 +564,6 @@ function getUndefendedExits(roomName) {
     }
     return undefended;
 }
-
 
 // Helper function to check if the position is valid for a rampart
 function isValidRampartPosition(position) {
@@ -909,41 +906,6 @@ function canPlaceConstructedWall(pos) {
     return true;
 }
 
-const ROAD_CACHE_TTL = 5000;
-
-function cacheRoad(room, from, to, path, profile = 'owned') {
-    const {cachePath} = require('planGeomRoads');
-    cachePath(room, from, to, path, profile);
-}
-
-function getRoadCacheEntry(room, from, to, profile = 'owned') {
-    const {getCachedPath} = require('planGeomRoads');
-    const path = getCachedPath(room, from, to, profile);
-    if (!path) return;
-    return {path: JSON.stringify(path), tick: Game.time};
-}
-
-function getRoad(room, from, to, profile = 'owned') {
-    const {getCachedPath} = require('planGeomRoads');
-    const path = getCachedPath(room, from, to, profile);
-    return path ? JSON.stringify(path) : undefined;
-}
-
-function isRoadPathComplete(room, from, to, profile = 'remote') {
-    const {getCachedPath, pathTilesNeedRoads} = require('planGeomRoads');
-    const path = getCachedPath(room, from, to, profile);
-    if (!path) return false;
-    return !pathTilesNeedRoads(room, path, to);
-}
-
-function markRoadPathComplete() {
-    // No-op: completion is derived from room tiles, not cache flags.
-}
-
-function getPathKey(from, to) {
-    return getPosKey(from) + '$' + getPosKey(to);
-}
-
 function getPosKey(pos) {
     return pos.x + 'x' + pos.y;
 }
@@ -1117,7 +1079,6 @@ function determineTowerDamage(range) {
     return Math.round(TOWER_POWER_ATTACK * (1 - falloff));
 }
 
-
 function roomMinerals(room) {
     if (!room) return [];
     if (room._mineralsTick === Game.time && room._minerals) return room._minerals;
@@ -1142,16 +1103,6 @@ function isNearAnyMineral(pos, room, range = 1) {
     }
     return false;
 }
-
-function isCoreHubTileValid(pos, room) {
-    if (!pos || pos.x < 1 || pos.x > 48 || pos.y < 1 || pos.y > 48) return false;
-    const terrain = Game.map.getRoomTerrain(pos.roomName);
-    if (terrain.get(pos.x, pos.y) === TERRAIN_MASK_WALL) return false;
-    if (room && room.controller && pos.isNearTo(room.controller)) return false;
-    if (isNearAnyMineral(pos, room, 1)) return false;
-    return !isNearAnySource(pos, room, 1);
-}
-
 
 function isNearAnySource(pos, room, range = 1) {
     const sources = (room && room.sources) || [];
@@ -1467,7 +1418,6 @@ function resolveControllerContainer(room, syncMemory = false) {
     return null;
 }
 
-
 let sourceAdjTick = -1;
 const sourceAdjContainers = Object.create(null);
 const sourceAdjSites = Object.create(null);
@@ -1599,21 +1549,6 @@ function roomHasUnbuiltSourcePad(room) {
         if (!sourceHasBuiltContainer(room.sources[i], room)) return true;
     }
     return false;
-}
-
-function sourceContainerSitesInRoom(room) {
-    if (!room || !room.sources) return [];
-    const out = [];
-    const seen = new Set();
-    for (let i = 0; i < room.sources.length; i++) {
-        const sites = sourceContainerSitesAdjacent(room.sources[i]);
-        for (let j = 0; j < sites.length; j++) {
-            if (seen.has(sites[j].id)) continue;
-            seen.add(sites[j].id);
-            out.push(sites[j]);
-        }
-    }
-    return out;
 }
 
 function containerCandidatePositions(source) {
@@ -1762,18 +1697,6 @@ module.exports = {
     alreadyFreedSiteSlots,
     markFreedSiteSlots,
 
-    cacheRoad,
-
-    getRoad,
-
-    getRoadCacheEntry,
-
-    isRoadPathComplete,
-
-    markRoadPathComplete,
-
-    getPathKey,
-
     getPosKey,
 
     isRoadSatisfied,
@@ -1789,7 +1712,6 @@ module.exports = {
 
     determineTowerDamage,
 
-    isCoreHubTileValid,
     roomMinerals,
     isNearAnyMineral,
 
@@ -1836,7 +1758,6 @@ module.exports = {
     hasSourceContainerSite,
     sourceHasBuiltContainer,
     roomHasUnbuiltSourcePad,
-    sourceContainerSitesInRoom,
     ensureSourceContainerSite,
 
     sourceContainersAdjacent,

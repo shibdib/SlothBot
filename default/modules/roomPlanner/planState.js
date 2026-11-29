@@ -18,9 +18,7 @@ const walkwayCache = {};
 // on those ticks from the plan already stored. Skipping on Game.cpu.getUsed
 // changed which phase observed which structures.
 
-let plannerStartCpu = 0;
 let plannerMinCuts = 0;
-let plannerCpuTick = -1;
 let extensionWork = false;
 let heavySolve = false;
 
@@ -28,18 +26,6 @@ function beginPlannerCpu() {
     plannerMinCuts = 0;
     extensionWork = false;
     heavySolve = false;
-    plannerCpuTick = (typeof Game !== 'undefined') ? Game.time : -1;
-    if (typeof Game === 'undefined' || !Game.cpu || !Game.cpu.getUsed) {
-        plannerStartCpu = 0;
-        return;
-    }
-    plannerStartCpu = Game.cpu.getUsed();
-}
-
-function plannerCpuSpent() {
-    if (typeof Game === 'undefined' || !Game.cpu || !Game.cpu.getUsed) return 0;
-    if (plannerCpuTick !== Game.time) return 0;
-    return Game.cpu.getUsed() - plannerStartCpu;
 }
 
 function noteExtensionWork() {
@@ -101,7 +87,6 @@ module.exports = {
     quadTraps,
     walkwayCache,
     beginPlannerCpu,
-    plannerCpuSpent,
     plannerShouldStop,
     canAffordMinCut,
     noteMinCut,

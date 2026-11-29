@@ -912,17 +912,6 @@ function remoteHaulerMinCarry(roomLevel, onRoads, padBuilt) {
     return Math.min(normal, pad);
 }
 
-function countQueuedHaulersForSource(roomName, sourceId) {
-    const queue = CREEP_QUEUES[roomName];
-    if (!queue) return 0;
-    let n = 0;
-    for (const key in queue) {
-        const entry = queue[key];
-        if (entry.role === 'remoteHauler' && entry.other && entry.other.source === sourceId) n++;
-    }
-    return n;
-}
-
 function haulerExpiringSoon(creep, remoteRoom) {
     if (!creep || creep.spawning) return false;
     const ttl = creep.ticksToLive;
@@ -996,26 +985,6 @@ function getSiegeDuoUnpaired(dest) {
     return _siegeDuoCache[dest];
 }
 
-function countRoleForDestination(dest, role, operation) {
-    ensureTickCaches();
-    const key = `${role || ''}|${dest || ''}|${operation || ''}`;
-    if (_roleDestCache[key] !== undefined) return _roleDestCache[key];
-    let n = 0;
-    for (const name in Game.creeps) {
-        const c = Game.creeps[name];
-        if (!c.my) continue;
-        const r = c.memory.oldRole || c.memory.role;
-        if (role && r !== role) continue;
-        if (dest && c.memory.destination !== dest) continue;
-        if (operation && c.memory.operation !== operation) continue;
-        if (c.memory.misc && c.memory.misc.sealed) continue;
-        if (c.memory.initialFormUp) continue;
-        n++;
-    }
-    _roleDestCache[key] = n;
-    return n;
-}
-
 module.exports = {
     CRITICAL_BUILD_STRUCTURE_TYPES,
     colonyRoadsBuilt,
@@ -1071,10 +1040,8 @@ module.exports = {
     remoteSourcePadBuilt,
     remoteHaulerMinCarry,
     getHaulersBySource,
-    countQueuedHaulersForSource,
     haulerExpiringSoon,
     creepBodyHas,
     getSiegeDuoUnpaired,
-    countRoleForDestination,
     ownedSpawnCount,
 };

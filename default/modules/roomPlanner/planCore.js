@@ -956,16 +956,6 @@ function placeSpecials(room, options) {
 }
 
 /**
- * Combined core + specials pass.
- * @param {Room} room
- */
-function placeCoreAndSpecials(room) {
-    const core = placeCoreStamps(room);
-    const specials = placeSpecials(room);
-    return {core, specials};
-}
-
-/**
  * @param {Room} room
  */
 function inspectCore(room) {
@@ -997,7 +987,6 @@ module.exports = {
     syncCorePlanToDoc,
     placeCoreStamps,
     placeSpecials,
-    placeCoreAndSpecials,
     relocateHubObserver,
     inspectCore,
     MAX_CORE_SITES_PER_TICK,

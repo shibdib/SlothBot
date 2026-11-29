@@ -375,22 +375,6 @@ function accessGroups(terrain, spec) {
     return groups;
 }
 
-function groupsHit(dist, groups) {
-    const failed = [];
-    for (let g = 0; g < groups.length; g++) {
-        const tiles = groups[g].tiles;
-        let hit = false;
-        for (let t = 0; t < tiles.length; t++) {
-            if (dist[tiles[t].key] != null) {
-                hit = true;
-                break;
-            }
-        }
-        if (!hit) failed.push(groups[g].id);
-    }
-    return failed;
-}
-
 /**
  * Walk the path back to the hub. A diagonal step stays legal only while at
  * least one side tile is open, so that side is reserved too. Otherwise a
@@ -432,20 +416,6 @@ function reserveChain(reserved, parent, blocked, tileKey) {
         }
         k = prev;
     }
-}
-
-function closestTile(dist, tiles) {
-    let best = null;
-    let bestD = Infinity;
-    for (let i = 0; i < tiles.length; i++) {
-        const d = dist[tiles[i].key];
-        if (d == null) continue;
-        if (d < bestD || (d === bestD && best && (tiles[i].y < best.y || (tiles[i].y === best.y && tiles[i].x < best.x)))) {
-            bestD = d;
-            best = tiles[i];
-        }
-    }
-    return best;
 }
 
 /**
@@ -734,7 +704,6 @@ function towerFillTiles(terrain, options) {
     }
     return out;
 }
-
 
 /**
  * Packed corridor / reserved-walk tiles (x + y*50). Used so tower hub

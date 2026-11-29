@@ -341,22 +341,6 @@ function filterHubReachableSpots(spots, flood) {
     return out;
 }
 
-/**
- * How many min-cut tiles a hub+stamp would need. Dead-end / one-exit
- * rooms score a choke; open field scores a larger ring.
- */
-function estimateHubSealCost(room, hubXY, template) {
-    if (!room || !hubXY) return Infinity;
-    if (!canAffordMinCut()) {
-        const terrain = Game.map.getRoomTerrain(room.name);
-        return countOpenStampRing(terrain, hubXY.x, hubXY.y, templateStampRadius(template));
-    }
-    const seeds = collectTemplateSeeds(hubXY, template);
-    const spots = computeMinCutSpots(room.name, seeds.length ? seeds : [hubXY]);
-    if (!spots) return Infinity;
-    return spots.length;
-}
-
 function getHubWalkableSet(room) {
     return getHubWalkableFlood(room).set;
 }
@@ -1888,28 +1872,6 @@ function isOrphanedUncachedBarrier(pos, room, newSpotSet, ctx) {
     return false;
 }
 
-/** Bounding box of the flooded interior — audit/compat only, not a min-cut input. */
-function getProtectedAreaBounds(layout, room) {
-    if (!room.hub) return [];
-    const result = computeFloodfillPerimeter(room, layout);
-    let x1 = 49;
-    let y1 = 49;
-    let x2 = 0;
-    let y2 = 0;
-    let any = false;
-    for (const key of result.interior) {
-        const comma = key.indexOf(',');
-        const x = Number(key.slice(0, comma));
-        const y = Number(key.slice(comma + 1));
-        if (x < x1) x1 = x;
-        if (y < y1) y1 = y;
-        if (x > x2) x2 = x;
-        if (y > y2) y2 = y;
-        any = true;
-    }
-    return any ? [{x1, y1, x2, y2}] : [];
-}
-
 function shouldComputeBunkerRampartSpots(room) {
     return roomAllowsBunkerPerimeter(room);
 }
@@ -2597,11 +2559,9 @@ module.exports = {
     shouldBuildPerimeterTile,
     choosePerimeterBarrierType,
     getRampartWalkCorridors,
-    getProtectedAreaBounds,
     resolveTowerHubList,
     resolveLabHubXY,
     floodExteriorFromExits,
-    estimateHubSealCost,
     countOpenStampRing,
     countOpenExitSectors,
     templateStampRadius,

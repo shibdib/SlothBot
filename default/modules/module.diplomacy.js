@@ -321,10 +321,6 @@ class DiplomacyControl {
         if (owned && room.hostileCreeps.length) applyOwnedHostileStanding(room, currentTime);
     }
 
-    static getWarTargets() {
-        return global.WAR_TARGETS || [];
-    }
-
     static isEnemy(username) {
         return ENEMIES.includes(username) || THREATS.includes(username);
     }

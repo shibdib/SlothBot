@@ -840,12 +840,6 @@ function rampartBuilder(room, layout = undefined, count = false, options = {}) {
         }
     }
 
-
-
-    function isNearProtectedStructure(pos, room) {
-        return pos.isNearTo(room.controller) || pos.isNearTo(room.mineral) || pos.isNearTo(pos.findClosestByRange(FIND_SOURCES));
-    }
-
     function buildRampartAround(position) {
         for (let xOff = -1; xOff <= 1; xOff++) {
             for (let yOff = -1; yOff <= 1; yOff++) {
