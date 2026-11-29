@@ -348,6 +348,11 @@ function testMoveGuards() {
         'the wrapped inner move is not a multi-move');
     assert(shape.dojoFault({kind: 'multi', count: shape.engineIntentCount(twice)}) === 'multi-move',
         'two engine-level moves in one tick are an assertion');
+    const dropped = [{via: 'move', nested: false, rc: 0}, {via: 'move', nested: false, rc: 0, later: 1}];
+    assert(shape.engineIntentCount(dropped) === 1,
+        'a later=1 call the wrapper dropped is not a second intent');
+    assert(shape.engineIntent('move', false, 0, 1) === false,
+        'engineIntent itself ignores a dropped later call');
     assert(shape.dojoFault({kind: 'path', incomplete: true, squadDest: true}) === 'path-incomplete',
         'an incomplete path to the squad destination is an assertion');
     assert(shape.dojoFault({kind: 'recycle', boosted: true, opLive: true, recycled: true}) === 'boost-recycle',

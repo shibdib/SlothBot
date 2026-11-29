@@ -1026,7 +1026,10 @@ function squadMoveDecision(currentRank, nextRank) {
     return {apply: false, later: true, rank: cur};
 }
 
-function engineIntent(via, nested, rc) {
+function engineIntent(via, nested, rc, later) {
+    // A dropped later=1 call never reached the engine. Counting it was
+    // r17's multi-move on a yield or follower step the wrapper already threw away.
+    if (later) return false;
     if (rc != null && rc !== 0) return false;
     const direct = via === 'move' || via === 'moveTo' || via === 'moveByPath';
     if (direct) return !nested;
@@ -1038,7 +1041,7 @@ function engineIntentCount(calls) {
     const list = calls || [];
     for (let i = 0; i < list.length; i++) {
         const call = list[i];
-        if (call && engineIntent(call.via, call.nested, call.rc)) n++;
+        if (call && engineIntent(call.via, call.nested, call.rc, call.later)) n++;
     }
     return n;
 }

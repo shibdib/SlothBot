@@ -467,10 +467,10 @@ assert(!noShard || !noShard.shard, 'a cross-shard portal is not taken by default
 const withShard = pathRoute.considerPortalShortcut(from, to, {crossShard: true});
 assert(withShard && withShard.shard === 'shard2', 'cross-shard is available when asked');
 
-// Dojo SB-24 r14/r15 move-stuck (s1/s5/s9): a squad body whose boosts are all
-// landed kept a leftover boosts map, which pinned it as un-shoveable and walled
-// the lab stand in for its mate. Only an OPEN claim pins; a finished one yields.
-(function finishedBoostBodyYields() {
+// Dojo SB-24 r14/r15: only an OPEN claim pins. r17: a finished body is not
+// shoved either — vacateBoostPad / the assemble engine already move it, and
+// a hauler yield the same tick is a multi-move (seeds 1/2/7/9/10).
+(function finishedBoostBodyDoesNotYield() {
     function squadBody(extra) {
         const mem = {
             role: 'longbowSquad', grouped: true, colony: room.name,
@@ -482,10 +482,28 @@ assert(withShard && withShard.shard === 'shard2', 'cross-shard is available when
     }
     assert(traffic.isHomeRoomYieldingSquad(squadBody({})) === false,
         'a body with an open boost claim stays pinned to the labs');
-    assert(traffic.isHomeRoomYieldingSquad(squadBody({hasBoosted: ['XZHO2']})) === true,
-        'a body whose claim is finished yields like any forming squad body');
+    assert(traffic.isHomeRoomYieldingSquad(squadBody({hasBoosted: ['XZHO2']})) === false,
+        'a finished body is not shoved; vacate and the engine own the step');
+    assert(traffic.isHomeRoomYieldingSquad(squadBody({boostAttempt: true, boosts: undefined})) === false,
+        'a body that finished boosting is not shoved');
     assert(traffic.isHomeRoomYieldingSquad(squadBody({boosts: undefined})) === true,
-        'a body with no claim yields');
+        'an unboosted forming body still yields');
+
+    openTiles(['20,20', '20,21', '21,20', '19,20', '20,19']);
+    const done = makeCreep('lsqDone', 20, 20, {
+        role: 'longbowSquad', grouped: true, colony: room.name,
+        misc: {waitFor: 4, formColony: room.name},
+        hasBoosted: ['XZHO2'],
+        boosts: {requestedBoosts: {XZHO2: {boost: 'XZHO2', amount: 300, type: 'move'}}},
+    });
+    const hau = makeCreep('hau', 21, 20, {role: 'hauler'});
+    fresh([done, hau]);
+    const contested = {x: 20, y: 20, roomName: room.name, isEqualTo: function (o) {
+        return !!(o && o.x === 20 && o.y === 20);
+    }};
+    assert(traffic.yieldOccupant(done, contested) === false,
+        'traffic does not move a finished squad body');
+    assert(done.moves.length === 0, 'the finished body issued no yield step');
 })();
 if (failed) {
     console.error(failed + ' failed');
