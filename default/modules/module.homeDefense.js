@@ -756,6 +756,55 @@ function coreSpots(room) {
     return out;
 }
 
+function rampartOccupantId(rampart) {
+    if (!rampart.pos || !rampart.pos.checkForCreep) return null;
+    const occ = rampart.pos.checkForCreep();
+    return occ && occ.id ? occ.id : null;
+}
+
+/**
+ * Cores, hostile combatThreat, and rampart obstacle/occupant looks are the
+ * same for every defender in the room this tick. Assignment (`taken`) is not:
+ * a caller writes assignedRampart before the next defender runs.
+ */
+function stationContext(room) {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (room._stationTick === now && room._stationCtx) return room._stationCtx;
+    const hostiles = room.hostileCreeps || [];
+    const raw = [];
+    for (let i = 0; i < hostiles.length; i++) {
+        const hostile = hostiles[i];
+        if (!hostile || !hostile.pos) continue;
+        const row = combatThreat({
+            id: hostile.id,
+            x: hostile.pos.x,
+            y: hostile.pos.y,
+            parts: hostile.body,
+        });
+        row._scored = true;
+        raw.push(row);
+    }
+    const src = room.ramparts && room.ramparts.length ? room.ramparts : [];
+    const ramparts = [];
+    for (let i = 0; i < src.length; i++) {
+        const rampart = src[i];
+        if (!rampart || !(rampart.hits > 0) || !rampart.pos) continue;
+        ramparts.push({
+            id: rampart.id,
+            x: rampart.pos.x,
+            y: rampart.pos.y,
+            hits: rampart.hits,
+            obstacle: !!(rampart.pos.checkForObstacleStructure && rampart.pos.checkForObstacleStructure()),
+            occId: rampartOccupantId(rampart),
+            _obj: rampart,
+        });
+    }
+    const ctx = {hostiles: raw, cores: coreSpots(room), ramparts};
+    room._stationTick = now;
+    room._stationCtx = ctx;
+    return ctx;
+}
+
 /**
  * Live station for a defender. Returns null when there is nothing to station
  * against, so idle creeps keep the old nearest-rampart fallback.
@@ -765,21 +814,9 @@ function stationForCreep(creep) {
     const room = creep.room;
     const hostiles = room.hostileCreeps || [];
     if (!hostiles.length) return null;
-    const raw = [];
-    for (let i = 0; i < hostiles.length; i++) {
-        const hostile = hostiles[i];
-        if (!hostile || !hostile.pos) continue;
-        raw.push({
-            id: hostile.id,
-            x: hostile.pos.x,
-            y: hostile.pos.y,
-            parts: hostile.body,
-        });
-    }
-    if (!raw.length) return null;
+    const ctx = stationContext(room);
+    if (!ctx.hostiles.length) return null;
 
-    const src = room.ramparts && room.ramparts.length ? room.ramparts : [];
-    const ramparts = [];
     const taken = Object.create(null);
     const mine = room.myCreeps || [];
     for (let i = 0; i < mine.length; i++) {
@@ -787,16 +824,19 @@ function stationForCreep(creep) {
         if (!other || other.id === creep.id || !other.memory || !other.memory.assignedRampart) continue;
         taken[other.memory.assignedRampart] = other.id;
     }
+    const ramparts = [];
+    const src = ctx.ramparts;
     for (let i = 0; i < src.length; i++) {
         const rampart = src[i];
-        if (!standableRampart(rampart, creep)) continue;
+        if (rampart.obstacle) continue;
+        if (rampart.occId && rampart.occId !== creep.id) continue;
         ramparts.push({
             id: rampart.id,
-            x: rampart.pos.x,
-            y: rampart.pos.y,
+            x: rampart.x,
+            y: rampart.y,
             hits: rampart.hits,
             assignedTo: taken[rampart.id],
-            _obj: rampart,
+            _obj: rampart._obj,
         });
     }
     const counts = partCounts(creep);
@@ -807,7 +847,7 @@ function stationForCreep(creep) {
         attack: counts.attack,
         ranged: counts.ranged,
         rampartId: creep.memory && creep.memory.assignedRampart,
-    }, ramparts, raw, {cores: coreSpots(room)});
+    }, ramparts, ctx.hostiles, {cores: ctx.cores});
     if (!decision || decision.reason === 'quiet') return null;
     if (decision.stepOut || !decision.rampartId) return {rampart: null, stepOut: !!decision.stepOut};
     for (let i = 0; i < ramparts.length; i++) {
