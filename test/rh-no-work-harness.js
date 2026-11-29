@@ -180,10 +180,10 @@ test('(a) top-up case (explicit 1 CARRY below minCarry): work is 0', () => {
 });
 
 // (b) hauler road maintenance is gone.
-test('(b) role.remoteHauler.js has no repairRouteRoad, checkForRoad, or repair call', () => {
+test('(b) role.remoteHauler.js has no repairRouteRoad or repair call (road repair is the builder/harvester job)', () => {
     const src = readSrc('default/roles/role.remoteHauler.js');
     assert.ok(!src.includes('repairRouteRoad'), 'repairRouteRoad still referenced');
-    assert.ok(!src.includes('checkForRoad'), 'checkForRoad still referenced');
+    // checkForRoad alone is a position query (the idle-yield step-off in #218), not maintenance.
     assert.ok(!/\.repair\(/.test(src), 'creep.repair still called from hauler');
 });
 
