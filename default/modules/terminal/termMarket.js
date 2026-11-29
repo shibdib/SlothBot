@@ -12,6 +12,9 @@ const profiler = require('tools.profiler');
 
 const RESOURCE_SEND_MIN = 100;
 const EXTREME_SHORTAGE_RATIO = 0.25;
+// A mined mineral is still bought when its empire surplus over keep demand is
+// under this share of demand. The mine is not keeping up with the labs.
+const MINED_SHORTAGE_RATIO = 0.25;
 
 function isValidMarketHub(name) {
     const room = Game.rooms[name];
@@ -208,9 +211,19 @@ function barCoveredByMineralStock(resource) {
 }
 
 /**
- * Market procurement is minerals and bars only. Buy when we need it and
- * nobody is currently mining the source mineral. An empty satellite is a
- * transfer, not a market buy. Boosts are never bought.
+ * True when empire surplus over keep demand for a mineral is under
+ * MINED_SHORTAGE_RATIO of that demand (the mine is not keeping up).
+ */
+function isMinedShortage(mineral) {
+    const demand = getEmpireDemand(mineral) || 0;
+    const surplus = (getEffectiveSupply(mineral) || 0) - demand;
+    return surplus < MINED_SHORTAGE_RATIO * demand;
+}
+
+/**
+ * Market procurement is minerals and bars only. Buy when we need it. A mineral
+ * that someone is mining is skipped unless its empire supply is short of demand.
+ * An empty satellite is a transfer, not a market buy. Boosts are never bought.
  */
 function shouldProcureResource(resource, entry = null) {
     if (!isMarketProcureResource(resource)) return false;
@@ -218,7 +231,7 @@ function shouldProcureResource(resource, entry = null) {
     const deficit = entry || getEmpireResourceDeficit(resource);
     if (!deficit) return false;
     const source = getSourceMineral(resource);
-    if (source && isActivelyMiningMineral(source)) return false;
+    if (source && isActivelyMiningMineral(source) && !isMinedShortage(source)) return false;
     return true;
 }
 
@@ -353,6 +366,7 @@ module.exports = {
     maxBarBuyPrice,
     barPriceBeatsRaw,
     EXTREME_SHORTAGE_RATIO,
+    MINED_SHORTAGE_RATIO,
     runHousekeeping,
     runActiveMarket,
     runPassiveMarket,
