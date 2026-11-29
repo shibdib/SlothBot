@@ -84,6 +84,7 @@ const stubs = {
     },
     pathRoute: {travelRouteHops() { return false; }},
     pathPathCache: {tryFixedHaul() { return false; }},
+    pathState: {pathFlagOn() { return false; }},
     spawnFlow: {
         towerFillFloor() { return 0; },
         closestTowerUnder() { return null; },
