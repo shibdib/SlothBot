@@ -1413,7 +1413,22 @@ class RoleLongbowSquad {
     // boostAttempt and committed used to return false while labs.XZH2O was
     // still set, so the creep finished the tick on the muster path.
     creepBoostOpen(creep) {
-        return require('module.boostClaim').boostStillOpen(creep && creep.memory);
+        // Live body counts let a leftover row for a part this body lacks
+        // (healer, XZH2O) close instead of holding the wave open.
+        let counts;
+        let boostedParts;
+        const body = creep && creep.body;
+        if (body && body.length) {
+            counts = {};
+            boostedParts = {};
+            for (let i = 0; i < body.length; i++) {
+                const t = body[i] && body[i].type;
+                if (!t) continue;
+                counts[t] = (counts[t] || 0) + 1;
+                if (body[i].boost) boostedParts[t] = 1;
+            }
+        }
+        return require('module.boostClaim').boostStillOpen(creep && creep.memory, counts, boostedParts);
     }
 
     pendingBoostWalk(creep) {

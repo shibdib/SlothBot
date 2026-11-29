@@ -2345,7 +2345,11 @@ function buildBoostPlan(creep, requestedBodyParts) {
 
         const amount = unboosted.length * BOOST_AMOUNT_PER_PART;
         const resource = findAvailableBoostTier(creep.room, boostType, amount) || tierOrShip(creep, bodyPart);
-        if (resource) plan[resource] = {boost: resource, amount, type: boostType};
+        // type is the BODY PART, like every other plan row. WORK used to carry
+        // its boost type here ('dismantle'), so applyBoost found no unboosted
+        // part, dropped the row as landed, and the XZH2O never reached the body
+        // (dojo SB-24 r13: work 0/32 in every seed, claim left as {}).
+        if (resource) plan[resource] = {boost: resource, amount, type: bodyPart};
     }
     return addAvailableOptionalBoosts(creep, plan);
 }

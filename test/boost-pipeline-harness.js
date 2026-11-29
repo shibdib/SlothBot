@@ -555,6 +555,7 @@ testExitCross();
 testQuadLabBudget();
 testLastBodyXzh2oClaimClears();
 testR12LeftoverLabsAndEmptyPlan();
+testR13WorkRowIsBodyPart();
 
 function testTwoCreepsShareLab() {
     const mem = {
@@ -1426,6 +1427,46 @@ function testR12LeftoverLabsAndEmptyPlan() {
         'forming recycle skips a boosted body with a stale claim');
 }
 
+// dojo SB-24 r13: a WORK plan row carried type 'dismantle' (the boost type),
+// so applyBoost found no unboosted part and dropped the XZH2O row as landed.
+// Every dismantler left with work 0/32 and an empty claim map. Rows are keyed
+// by body part like every other row, and a row for a part the live body
+// lacks does not hold the wave open.
+function testR13WorkRowIsBodyPart() {
+    const proto = fs.readFileSync(path.join(ROOT, 'default/prototypes/prototype.creep.js'), 'utf8');
+    assert(/plan\[resource\] = \{boost: resource, amount, type: bodyPart\}/.test(proto),
+        'a WORK plan row carries the body part, not the boost type (dismantle/build/harvest)');
+    assert(!/plan\[resource\] = \{boost: resource, amount, type: boostType\}/.test(proto),
+        'no plan row is typed by its boost type');
+
+    const dismantler = {
+        hasBoosted: ['XGHO2', 'XZHO2'],
+        boosts: {
+            labs: {XZH2O: 'lab1'},
+            requestedBoosts: {XZH2O: {boost: 'XZH2O', amount: 960, type: 'work'}},
+        },
+    };
+    const workCounts = {work: 32, tough: 8, move: 10};
+    assert(claims.boostStillOpen(dismantler, workCounts, {tough: 1, move: 1}) === true,
+        'a dismantler still owes XZH2O');
+
+    // The healer keeps the XZH2O row (requestedBoosts still holds it).
+    const healer = {
+        hasBoosted: ['XLHO2', 'XGHO2', 'XZHO2'],
+        boosts: {
+            labs: {XZH2O: 'lab1'},
+            requestedBoosts: {XZH2O: {boost: 'XZH2O', amount: 960, type: 'work'}},
+        },
+    };
+    const healCounts = {heal: 32, tough: 8, move: 10};
+    const healBoosted = {heal: 1, tough: 1, move: 1};
+    assert(claims.boostStillOpen(healer, healCounts, healBoosted) === false,
+        'a healer holding a requested XZH2O row (no WORK) does not keep the wave open');
+
+    const role = fs.readFileSync(path.join(ROOT, 'default/roles/role.longbowSquad.js'), 'utf8');
+    assert(/boostStillOpen\(creep && creep\.memory, counts, boostedParts\)/.test(role),
+        'the squad role reads the claim with the live body counts');
+}
 if (failed) {
     console.error(failed + ' failed');
     process.exit(1);

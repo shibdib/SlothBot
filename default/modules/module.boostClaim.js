@@ -957,7 +957,10 @@ function formCommit(view) {
     return 'wait';
 }
 
-function boostStillOpen(mem) {
+// counts (part -> n on the live body) is optional. A requested or lab-mapped
+// row for a part this body does not carry (healer with a leftover XZH2O row)
+// is not open. Without counts the memory alone cannot tell.
+function boostStillOpen(mem, counts, boostedParts) {
     if (!mem || !mem.boosts) return false;
     const has = mem.hasBoosted || [];
     const req = mem.boosts.requestedBoosts || {};
@@ -973,6 +976,8 @@ function boostStillOpen(mem) {
             hasBoosted: has,
             requested: req,
             optionalReleased: mem.optionalBoostReleased,
+            counts: counts,
+            boostedParts: boostedParts,
         })) continue;
         return true;
     }
@@ -988,6 +993,8 @@ function boostStillOpen(mem) {
                 hasBoosted: has,
                 requested: req,
                 optionalReleased: mem.optionalBoostReleased,
+                counts: counts,
+                boostedParts: boostedParts,
             })) continue;
             return true;
         }
