@@ -34,6 +34,9 @@ let sellBag = null;
 let supplyTick = -1;
 let supplyBag = null;
 let supplyRooms = null;
+// True while rebuild() is running. Nested calls (supply check -> termKeep ->
+// intermediateInDemand -> rebuild) must not start another full build.
+let rebuilding = false;
 
 function clearReactionCache() {
     cacheTick = -1;
@@ -152,6 +155,7 @@ function reagentSupply(resource) {
     if (!supplyBag || supplyTick + SUPPLY_TTL < now) {
         exportRooms();
     }
+    if (!supplyBag) supplyBag = Object.create(null);
     if (supplyBag[resource] !== undefined) return supplyBag[resource];
     let total = 0;
     try {
@@ -334,24 +338,42 @@ function buildRooms() {
     return rooms;
 }
 
+function emptyLedger() {
+    return {
+        jobs: [],
+        byBoost: Object.create(null),
+        assignments: Object.create(null),
+        staging: {},
+        labRooms: 0,
+    };
+}
+
 function rebuild() {
     const now = (typeof Game !== 'undefined' && Game.time) || 0;
     if (cache && cacheTick === now) return cache;
-    // One storage/terminal/factory/lab walk for the whole ledger.
-    warehouseEmpireBag();
-    const staging = stagingDeficits();
-    const built = buildJobs(staging);
-    const rooms = buildRooms();
-    const assignments = plan.assignLabTargets(rooms, built.jobs);
-    cache = {
-        jobs: built.jobs,
-        byBoost: built.byBoost,
-        assignments: assignments,
-        staging: staging,
-        labRooms: rooms.length,
-    };
-    cacheTick = now;
-    return cache;
+    // Re-entered from the supply check while building: hand back the last
+    // ledger (or an empty one) instead of recursing into another full build.
+    if (rebuilding) return cache || emptyLedger();
+    rebuilding = true;
+    try {
+        // One storage/terminal/factory/lab walk for the whole ledger.
+        warehouseEmpireBag();
+        const staging = stagingDeficits();
+        const built = buildJobs(staging);
+        const rooms = buildRooms();
+        const assignments = plan.assignLabTargets(rooms, built.jobs);
+        cache = {
+            jobs: built.jobs,
+            byBoost: built.byBoost,
+            assignments: assignments,
+            staging: staging,
+            labRooms: rooms.length,
+        };
+        cacheTick = now;
+        return cache;
+    } finally {
+        rebuilding = false;
+    }
 }
 
 function assignedBoost(roomName) {
