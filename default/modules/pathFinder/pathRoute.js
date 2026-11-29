@@ -1192,6 +1192,8 @@ module.exports = {
 
     exitDirToNeighbor,
 
+    getWalkableExits,
+
     cardinalToward,
 
     roomCoords,
