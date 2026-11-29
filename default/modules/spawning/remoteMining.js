@@ -7,6 +7,16 @@
 const {getRoute, nativeFindRoute} = require('pathRoute');
 const {ENERGY_ACCRUAL_FLOOR, usableEnergyState} = require('spawnFlow');
 
+function eachLiveCreep(fn) {
+    const list = typeof global !== 'undefined' && global.world && global.world.allCreeps;
+    if (list) {
+        for (let i = 0; i < list.length; i++) fn(list[i]);
+        return;
+    }
+    if (typeof Game === 'undefined' || !Game.creeps) return;
+    for (const name in Game.creeps) fn(Game.creeps[name]);
+}
+
 const MINING_ROUTE_TTL = 1500;
 const DEFAULT_ROUTE_MAX = 3;
 const DEFAULT_PROBE_MAX = 8;
@@ -690,10 +700,9 @@ function haulBalanceFor(roomName) {
     if (!roomName || typeof Game === 'undefined' || !Game.creeps) return out;
     const carryPart = typeof CARRY !== 'undefined' ? CARRY : 'carry';
     const packet = typeof CARRY_CAPACITY === 'number' ? CARRY_CAPACITY : 50;
-    for (const name in Game.creeps) {
-        const creep = Game.creeps[name];
+    eachLiveCreep((creep) => {
         const mem = creep && creep.memory;
-        if (!mem) continue;
+        if (!mem) return;
         if (mem.role === 'remoteHarvester' && mem.destination === roomName && mem.other) {
             if (mem.other.haulingRequired > 0) out.need += mem.other.haulingRequired;
         } else if (mem.role === 'remoteHauler' && mem.other && mem.other.remoteRoom === roomName) {
@@ -708,7 +717,7 @@ function haulBalanceFor(roomName) {
             }
             out.have += parts * packet;
         }
-    }
+    });
     return out;
 }
 
@@ -904,26 +913,25 @@ function ensureClaimIndex() {
     roomOwnersIndex = {};
     sourceOwnersIndex = {};
 
-    // Live creeps — single pass over Game.creeps
-    for (const name in Game.creeps) {
-        const c = Game.creeps[name];
-        if (!c.my) continue;
+    // Live creeps — single pass over the tick census (Game.creeps once)
+    eachLiveCreep((c) => {
+        if (!c.my) return;
         const mem = c.memory;
         const colony = mem.colony;
-        if (!colony) continue;
+        if (!colony) return;
         const role = mem.role;
         if (role === 'remoteHauler') {
             if (mem.other && mem.other.remoteRoom) {
                 markLiveWork(colony, mem.other.remoteRoom);
                 markLiveStaff(colony, mem.other.remoteRoom);
             }
-            continue;
+            return;
         }
         if (LIVE_REMOTE_ROLES[role] && mem.destination) {
             markLiveWork(colony, mem.destination);
             if (LIVE_REMOTE_STAFF_ROLES[role]) markLiveStaff(colony, mem.destination);
         }
-    }
+    });
 
     // Spawn queues
     for (const colony in CREEP_QUEUES) {
@@ -2589,9 +2597,8 @@ function seedTargetsFromLiveWorkers(colonyName) {
     for (let i = 0; i < targets.length; i++) {
         if (targets[i] && targets[i].source) have.add(targets[i].source);
     }
-    for (const name in Game.creeps) {
-        const c = Game.creeps[name];
-        if (!c.my || !c.memory || c.memory.colony !== colonyName || c.memory.recycling) continue;
+    eachLiveCreep((c) => {
+        if (!c.my || !c.memory || c.memory.colony !== colonyName || c.memory.recycling) return;
         const role = c.memory.role;
         let source;
         let remote;
@@ -2601,8 +2608,8 @@ function seedTargetsFromLiveWorkers(colonyName) {
         } else if (role === 'remoteHarvester') {
             source = (c.memory.other && c.memory.other.source) || c.memory.assignment;
             remote = c.memory.destination;
-        } else continue;
-        if (!source || !remote || have.has(source)) continue;
+        } else return;
+        if (!source || !remote || have.has(source)) return;
         let score = 99;
         const data = INTEL[remote] && INTEL[remote].remoteSourceData;
         if (data) {
@@ -2615,7 +2622,7 @@ function seedTargetsFromLiveWorkers(colonyName) {
         }
         targets.push({room: remote, source, score});
         have.add(source);
-    }
+    });
 }
 
 function pruneRoomRemoteTargets(colonyName, colonyRoom) {
@@ -3188,17 +3195,16 @@ function refreshLiveSkAttackers() {
     for (const key in onSiteSkByDest) delete onSiteSkByDest[key];
     // Only spawned creeps. A queued SKAttacker used to count as coverage, so
     // cheap harvesters/haulers spawned while the guard body never did.
-    for (const name in Game.creeps) {
-        const creep = Game.creeps[name];
-        if (!creep.my || creep.memory.role !== 'SKAttacker') continue;
-        if (creep.memory.recycling) continue;
+    eachLiveCreep((creep) => {
+        if (!creep.my || creep.memory.role !== 'SKAttacker') return;
+        if (creep.memory.recycling) return;
         const dest = creep.memory.destination || creep.room.name;
-        if (!dest) continue;
+        if (!dest) return;
         liveSkByDest[dest] = true;
         if (!creep.spawning && creep.room.name === dest && creep.memory.arrived) {
             onSiteSkByDest[dest] = true;
         }
-    }
+    });
 }
 
 function hasLiveSkAttacker(remoteName) {
