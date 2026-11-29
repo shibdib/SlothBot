@@ -327,15 +327,22 @@ function testHomeSpawnPlan() {
 function testRemoteResponse() {
     const small = hd.remoteResponsePlan({
         armed: true, threatLevel: 2, hostilePower: 80,
-        parts: {attack: 2, ranged: 1, heal: 1, work: 0},
+        parts: {attack: 2, ranged: 1, heal: 0, work: 0},
         ttl: 400, distance: 1, soloPower: 300,
     });
     assert.strictEqual(small.queue, 'solo');
     assert.strictEqual(small.reason, 'sized');
 
+    const healerGroup = hd.remoteResponsePlan({
+        armed: true, threatLevel: 2, hostilePower: 220,
+        parts: {attack: 6, ranged: 4, heal: 4, work: 0},
+        ttl: 800, distance: 1, soloPower: 300,
+    });
+    assert.strictEqual(healerGroup.queue, 'squad', 'a 2-3 invader group with a healer is not one longbow');
+
     const dying = hd.remoteResponsePlan({
         armed: true, threatLevel: 2, hostilePower: 80,
-        parts: {attack: 2, ranged: 1, heal: 1},
+        parts: {attack: 2, ranged: 1, heal: 0},
         ttl: 40, distance: 1, soloPower: 300,
     });
     assert.strictEqual(dying.queue, 'none');
@@ -350,7 +357,7 @@ function testRemoteResponse() {
 
     const covered = hd.remoteResponsePlan({
         armed: true, threatLevel: 2, hostilePower: 80,
-        parts: {attack: 2, ranged: 1, heal: 1},
+        parts: {attack: 2, ranged: 1, heal: 0},
         ttl: 400, distance: 1, existingCreeps: 1, existingPower: 300, soloPower: 300,
     });
     assert.strictEqual(covered.queue, 'none');
