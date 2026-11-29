@@ -1473,7 +1473,7 @@ function predictRoll(members, dir, costAt, costAtFar) {
 
 // 'go', 'tired', or 'blocked'. A roll whose approach step leaves fatigue
 // is not started: the square holds until live MOVE can make every step
-// before the roll-in leave 0. A lane-forced door is the terrain exception.
+// before the roll-in leave 0. A body that never clears still goes.
 function rollGate(members, dir, along, costAt, costAtFar, forced) {
     const inland = pairCoords(dir, along, 'in1');
     if (costAtFar && inland && inland[0] && inland[1]
@@ -1940,6 +1940,8 @@ function inDoorBand(members, cross) {
 // (split or still on the exit). catchup: at least one body is not in the
 // target room. file: a gap under 2 wide. form: assembling a 2x2. A retreat
 // split whose cross.to is not the goal room is catch-up toward staging.
+// Formed and roll are the 2x2: any tired member holds the whole square.
+// A straggler is not that square.
 function squadMoveMode(members, cross, facts) {
     const f = facts || {};
     const list = members || [];
@@ -2098,24 +2100,39 @@ function deriveFile(members, facts) {
 }
 
 // Roll: door-band split. Front pair crosses, back pair moves up, arrivals
-// step inland. Fatigue holds the square before anyone is across. Never
-// sit on an exit. Column must be free before the next body steps onto it.
+// step inland. Any tired member holds the whole 2x2. Never sit on an
+// exit. Column must be free before the next body steps onto it.
 function deriveRoll(members, facts) {
     const f = facts || {};
-    const intents = takeProposed(members, f.proposed);
+    const list = members || [];
+    const intents = takeProposed(list, f.proposed);
     const goalRoom = f.goalRoom || f.safeRoom;
     let nextCross = f.cross;
+    if (anyFatigue(list) || f.squareSwamp || f.rollHold) {
+        for (let i = 0; i < list.length; i++) {
+            const m = list[i];
+            if (!m) continue;
+            if (onEdge(m.x, m.y) && (m.fatigue || 0) === 0) {
+                const step = intents[m.name];
+                if (!step || !step.dir) intents[m.name] = inlandIntent(m, 'roll-in');
+                continue;
+            }
+            intents[m.name] = holdIntent('tired', m.fatigue);
+        }
+        forceArrivalInland(intents, list, nextCross, goalRoom);
+        return {intents: intents, cross: nextCross};
+    }
     if (!f.rollHold && !f.squareSwamp) {
-        const rolled = continueRoll(intents, members, f.cross, goalRoom);
+        const rolled = continueRoll(intents, list, f.cross, goalRoom);
         if (rolled && !f.cross) nextCross = rolled;
     }
-    gateExitColumn(intents, members, nextCross, goalRoom);
+    gateExitColumn(intents, list, nextCross, goalRoom);
     if (f.costAt) {
-        holdTiredExit(intents, members, f.costAt, f.costAtFrom, f.costAtFar, f.leader, nextCross);
+        holdTiredExit(intents, list, f.costAt, f.costAtFrom, f.costAtFar, f.leader, nextCross);
     }
-    markCrossReason(intents, members, nextCross);
-    forceArrivalInland(intents, members, nextCross, goalRoom);
-    holdAheadUntilSquare(intents, members, nextCross);
+    markCrossReason(intents, list, nextCross);
+    forceArrivalInland(intents, list, nextCross, goalRoom);
+    holdAheadUntilSquare(intents, list, nextCross);
     return {intents: intents, cross: nextCross};
 }
 
@@ -2188,13 +2205,27 @@ function deriveForm(members, facts) {
     return {intents: intents, cross: f.cross};
 }
 
-// Formed: 2x2 in one room. Shared step or all hold. In dest, all four
-// leave together or none do. Retreating in the goal room: dest-ward is
-// not the target, so those bodies hold or step inland.
+// Formed: 2x2 in one room. Shared step or all hold. Any tired member
+// holds the whole square. In dest, all four leave together or none do.
+// Retreating in the goal room: dest-ward is not the target, so those
+// bodies hold or step inland.
 function deriveFormed(members, facts) {
     const f = facts || {};
-    const intents = takeProposed(members, f.proposed);
     const list = members || [];
+    if (anyFatigue(list) || f.squareSwamp) {
+        const held = Object.create(null);
+        for (let i = 0; i < list.length; i++) {
+            const m = list[i];
+            if (!m) continue;
+            if (onEdge(m.x, m.y) && (m.fatigue || 0) === 0) {
+                held[m.name] = inlandIntent(m, 'roll-in');
+            } else {
+                held[m.name] = holdIntent('tired', m.fatigue);
+            }
+        }
+        return {intents: held, cross: f.cross};
+    }
+    const intents = takeProposed(list, f.proposed);
     const dest = f.dest;
     const goalRoom = f.goalRoom || f.safeRoom;
     if (dest) formedLeaveTogether(intents, list, dest, f.exitDir);
@@ -2687,12 +2718,14 @@ function findPortal(costAt, dir, prefer, costAtFar, savedAlong, skip) {
         && pairFits(costAt, dir, savedAlong, costAtFar)) {
         const savedWhy = laneReject(costAt, costAtFar, dir, savedAlong);
         if (!savedWhy) return {width: width, dir: dir, along: savedAlong, forced: false, scan: text};
+        // Swamp is a 2x2 roll, same as any other 2-wide. pairFits already
+        // dropped blocked pairs, so a saved swamp lane is not a file.
         if (bestClean == null && savedAlong === bestAny) {
-            return {width: width, dir: dir, along: savedAlong, forced: true, scan: text};
+            return {width: width, dir: dir, along: savedAlong, forced: false, scan: text};
         }
     }
     if (bestClean != null) return {width: width, dir: dir, along: bestClean, forced: false, scan: text};
-    if (bestAny != null) return {width: width, dir: dir, along: bestAny, forced: true, scan: text};
+    if (bestAny != null) return {width: width, dir: dir, along: bestAny, forced: false, scan: text};
     return {width: 0, dir: dir, scan: text};
 }
 
@@ -4952,77 +4985,13 @@ function plan(input) {
         phase.changed = true;
         cross = null;
     }
-    // A swamp landing's fatigue can show up a tick late. The tick after that
-    // step, nobody moves — the front does not step inland alone. The roll
-    // itself still starts. A blocked door still stalls.
+    // A swamp landing's fatigue can show up a tick late. Formed and roll
+    // read that as the square being tired; intents are not rewritten here.
     const lateSwamp = !!(cross && sq.rollSwamp && !cross.blocked);
     const swampArrival = !!(cross && !cross.blocked && justReachedSwamp(members, sq.posKey, leader, costAt, o.costAtFrom));
-    const rollHold = lateSwamp || swampArrival || !!(cross && anyFatigue(members) && !cross.blocked && !cross.body);
-    // Open ground: one body on a swamp is tired a tick before fatigue shows.
-    // The other three wait, or the square steps apart.
+    const rollHold = lateSwamp || swampArrival || !!(cross && anyFatigue(members) && !cross.blocked);
     const squareSwamp = !cross && isSquare(sameRoom) && justReachedSwamp(sameRoom, sq.posKey, leader, costAt, o.costAtFrom);
     const fatigueWait = rollHold || squareSwamp || !!(cross && cross.wait && !cross.blocked) || squareFatigued(sameRoom);
-    const anyoneAcross = !!(cross && cross.to && members.some(function (m) {
-        return m && m.room === cross.to;
-    }));
-    if (rollHold || squareSwamp) {
-        for (let i = 0; i < members.length; i++) {
-            const m = members[i];
-            if (!m) continue;
-            // A tired-squad hold on the exit tile is a bounce. The body moves
-            // off the ring, or it should not have stepped there.
-            if (onEdge(m.x, m.y) && (m.fatigue || 0) === 0) continue;
-            const step = intents[m.name];
-            const stepDir = step && step.dir || 0;
-            // Once someone has crossed, a fresh body keeps its step, including
-            // the exit. Before that, one tired body still holds the squad.
-            if (anyoneAcross && (m.fatigue || 0) === 0 && !lateSwamp && !swampArrival && !squareSwamp) continue;
-            intents[m.name] = {dir: 0, source: 'hold', action: 'wait', reason: 'tired', fat: m.fatigue || 0};
-        }
-    } else if (squareFatigued(sameRoom) && !(cross && cross.body)) {
-        for (let i = 0; i < sameRoom.length; i++) {
-            const m = sameRoom[i];
-            if (onEdge(m.x, m.y) && (m.fatigue || 0) === 0) continue;
-            intents[m.name] = {dir: 0, source: 'hold', action: 'wait', reason: 'tired', fat: m.fatigue || 0};
-        }
-    }
-    // A member already in the destination holds on any tick a member still
-    // outside is not stepping. The plains side must not step inland first.
-    if (cross && cross.to && !cross.blocked) {
-        const outside = [];
-        const inside = [];
-        for (let i = 0; i < members.length; i++) {
-            const m = members[i];
-            if (!m) continue;
-            if (m.room === cross.to) inside.push(m);
-            else outside.push(m);
-        }
-        if (outside.length && inside.length) {
-            // No exception for a landed body while anyone outside is holding.
-            // When every outsider is stepping, the roll continues together.
-            let outsideHeld = false;
-            for (let i = 0; i < outside.length; i++) {
-                const intent = intents[outside[i].name];
-                if (!intent || !intent.dir) outsideHeld = true;
-            }
-            if (outsideHeld || anyFatigue(members) || lateSwamp || swampArrival) {
-                for (let i = 0; i < inside.length; i++) {
-                    const m = inside[i];
-                    if (onEdge(m.x, m.y) && (m.fatigue || 0) === 0) continue;
-                    intents[m.name] = {dir: 0, source: 'hold', action: 'wait', reason: 'tired', fat: m.fatigue || 0};
-                }
-                if (anyFatigue(members) || lateSwamp || swampArrival) {
-                    for (let i = 0; i < outside.length; i++) {
-                        const m = outside[i];
-                        const step = intents[m.name];
-                        const stepDir = step && step.dir || 0;
-                        if (anyoneAcross && (m.fatigue || 0) === 0 && !lateSwamp && !swampArrival) continue;
-                        intents[m.name] = {dir: 0, source: 'hold', action: 'wait', reason: 'tired', fat: m.fatigue || 0};
-                    }
-                }
-            }
-        }
-    }
     const inlandDepth = phase.phase === 'regroup' ? 2 : 3;
     // Squared at depth 2 used to stop on the staging edge. Keep walking to a
     // rally until depth 8 so a retreat-home does not sit there.

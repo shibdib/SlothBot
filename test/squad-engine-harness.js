@@ -1662,10 +1662,8 @@ function testRollFatigueHold() {
         sq = planned.sq;
         assertRollHold(members, planned.intents, 'W0N2');
         const dirs = dirsOf(planned, names);
-        assert(dirs[0] === 1 && dirs[1] === 1 && dirs[3] === 0,
-            'tick ' + t + ' the edge steps off and the tired body waits, got ' + dirs.join(','));
-        assert(dirs[2] === (t === 2 ? 0 : 1),
-            'tick ' + t + ' the fresh rear follows once the swamp landing has registered, got ' + dirs.join(','));
+        assert(dirs[0] === 1 && dirs[1] === 1 && dirs[2] === 0 && dirs[3] === 0,
+            'tick ' + t + ' the edge steps off the exit and the 2x2 waits for the tired body, got ' + dirs.join(','));
         assert(planned.phase === 'exit-cross' && planned.shape !== 'file' && planned.why !== 'choke',
             'tick ' + t + ' a fatigue hold stays in the roll, got ' + planned.phase + ' ' + planned.why);
         if ((planned.sq.stall || 0) > 0) filed = true;
@@ -3488,9 +3486,8 @@ function testFrontWaitsOneRank() {
     assert(members[0].y === 48 && members[2].y === 1, 'the ranks do not separate, ' + JSON.stringify(members));
 }
 
-// Front is parked one rank inland. The fresh rear must step onto the exit
-// behind them. A tired partner does not veto that step, and does not freeze
-// a file step that is not on the ring.
+// Front is parked one rank inland. A tired partner holds the whole 2x2,
+// including the fresh rear. A file step that is not the square is not frozen.
 function testHalfCrossFollows() {
     const members = [
         {name: 'A0', x: 24, y: 48, room: 'W0N2', leader: true},
@@ -3513,8 +3510,8 @@ function testHalfCrossFollows() {
     });
     assert(planned.intents.A0.dir === 0 && planned.intents.A0.reason === 'room',
         'the front holds one rank inland, got ' + JSON.stringify(planned.intents.A0));
-    assert(planned.intents.A2.dir === 1,
-        'the fresh rear steps onto the free exit, got ' + JSON.stringify(planned.intents.A2));
+    assert(planned.intents.A2.dir === 0,
+        'the fresh rear waits with the tired 2x2, got ' + JSON.stringify(planned.intents.A2));
     assert(planned.intents.A3.dir === 0,
         'the tired rear waits for its own fatigue, got ' + JSON.stringify(planned.intents.A3));
     const filing = [
@@ -3748,19 +3745,18 @@ function testCrossingLanes() {
     assert(s1dir && s1dir !== 1, 'the square slides along the edge to a clean lane, dir ' + s1dir + ' ' + JSON.stringify(s1plan.goal));
     assert(s1plan.intents.A3.dir === s1dir, 'the rear slides with the square, got ' + JSON.stringify(s1plan.intents.A3));
 
-    // Same terrain, but the doorway is only the swamp columns. Cross and mark it.
+    // Same terrain, but the doorway is only the swamp columns. Still a 2x2 roll.
     const forced = engine.plan({
         members: squad(boosted, 'W0N1', 1), time: 4,
         sq: {phase: 'travel', since: 1, shape: 'pack', why: 'route', squareTicks: 4},
         committed: true, dest: 'W0N2', goalRoom: 'W0N2',
         costAt: door(0, 24, 25, [[25, 1]]), facing: 0,
     });
-    assert(forced.intents.A0.dir === 1 && forced.intents.A0.reason === 'lane-forced',
-        'no clean lane crosses and says so, got ' + JSON.stringify(forced.intents.A0));
-    assert(forced.intents.A3.dir === 1 && forced.intents.A3.reason === 'lane-forced',
-        'the rear crosses with the front, got ' + JSON.stringify(forced.intents.A3));
-    assert(forced.sq.lane === 'lane-forced' && forced.sq.laneScan && forced.sq.laneScan.indexOf('approach25,1=swamp') !== -1,
-        'the scan names the swamp approach, got ' + forced.sq.laneScan);
+    assert(forced.intents.A0.dir === 1 && forced.intents.A3.dir === 1,
+        'a swamp-only 2-wide still rolls as a 2x2, got ' + JSON.stringify(forced.intents.A0) + ' ' + JSON.stringify(forced.intents.A3));
+    assert(forced.intents.A0.reason !== 'lane-forced' && forced.intents.A3.reason !== 'lane-forced'
+        && forced.sq.lane !== 'lane-forced',
+        'swamp is a 2x2 roll, not a lane-forced file, got ' + JSON.stringify(forced.intents.A0) + ' lane=' + forced.sq.lane);
 
     // s7. Swamp on both approach columns, and a clean pair in a wider door.
     const s7 = squad(boosted, 'W0N1', 1);
@@ -3779,10 +3775,9 @@ function testCrossingLanes() {
         committed: true, dest: 'W0N2', goalRoom: 'W0N2',
         costAt: door(0, 24, 25, [[24, 1], [25, 1]]), facing: 0,
     });
-    assert(s7forced.intents.A0.reason === 'lane-forced'
-        && s7forced.sq.laneScan.indexOf('approach24,1=swamp') !== -1
-        && s7forced.sq.laneScan.indexOf('approach25,1=swamp') !== -1,
-        'a door of only swamp columns is lane-forced, scan ' + s7forced.sq.laneScan);
+    assert(s7forced.intents.A0.dir === 1 && s7forced.intents.A3.dir === 1
+        && s7forced.intents.A0.reason !== 'lane-forced' && s7forced.sq.lane !== 'lane-forced',
+        'a door of only swamp columns still rolls as a 2x2, got ' + JSON.stringify(s7forced.intents.A0) + ' lane=' + s7forced.sq.lane);
 
     // The boosted body, once it is standing on a clean pair, rolls.
     const clean = [
