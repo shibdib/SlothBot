@@ -47,6 +47,29 @@ function haulerShouldWalkToHub(range) {
 }
 // END haulerShouldWalkToHub
 
+// One myCreeps walk per room per tick. Each hauler used to rebuild this list.
+function roomBurstHaulerSnapshot(room) {
+    if (room._burstHaulerTick === Game.time && room._burstHaulerSnap) {
+        return room._burstHaulerSnap;
+    }
+    const haulers = [];
+    const creeps = room.myCreeps || [];
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        if (c && c.memory && c.memory.role === 'hauler') haulers.push(c);
+    }
+    let burst = false;
+    try {
+        burst = roomHaulerBurstCount(room) > 1;
+    } catch (e) {
+        burst = false;
+    }
+    const snap = {haulers: haulers, burst: burst};
+    room._burstHaulerTick = Game.time;
+    room._burstHaulerSnap = snap;
+    return snap;
+}
+
 class RoleHauler {
     constructor(creep) {
         this.creep = creep;
@@ -260,19 +283,8 @@ class RoleHauler {
         const room = creep.room;
         if (!creep.memory || creep.spawning || !room) return false;
         if (creep.memory.colony && room.name !== creep.memory.colony) return false;
-        const haulers = [];
-        const creeps = room.myCreeps || [];
-        for (let i = 0; i < creeps.length; i++) {
-            const c = creeps[i];
-            if (c && c.memory && c.memory.role === 'hauler') haulers.push(c);
-        }
-        let burst = false;
-        try {
-            burst = roomHaulerBurstCount(room) > 1;
-        } catch (e) {
-            burst = false;
-        }
-        const duty = burstTenderRole(creep, haulers, burst);
+        const snap = roomBurstHaulerSnapshot(room);
+        const duty = burstTenderRole(creep, snap.haulers, snap.burst);
         if (duty === 'keep') {
             if (creep.memory.tender) delete creep.memory.tender;
             return false;
@@ -290,3 +302,4 @@ module.exports.haulerAwayFromColony = haulerAwayFromColony;
 module.exports.haulerShouldWalkToHub = haulerShouldWalkToHub;
 module.exports.knownNoEnergy = knownNoEnergy;
 module.exports.noteNoEnergy = noteNoEnergy;
+module.exports.roomBurstHaulerSnapshot = roomBurstHaulerSnapshot;
