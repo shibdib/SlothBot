@@ -542,6 +542,7 @@ class RoleLongbowSquad {
         const rcNum = typeof rc === 'number' ? rc : undefined;
         if (require('siegeSquad').engineIntent(via, nested, rcNum, entry.later)) {
             rec.intents = (rec.intents || 0) + 1;
+            if (typeof Game !== 'undefined') creep._movedThisTick = Game.time;
             if (rec.intents > 1) {
                 this.raiseDojo(creep, 'multi-move', {kind: 'multi', count: rec.intents}, rec.sites.join(' | '));
             }
@@ -1186,9 +1187,10 @@ class RoleLongbowSquad {
             // holdForWave so bind/commit/abort can fire while bodies sit at labs.
             if (!(waitFor > 1) || this.isSquadCommitted(this.creep)) return true;
         }
-        // A finished body must not keep a stand or the wait ring. The move
-        // is this tick's intent; holdForWave still decides commit vs wait.
-        this.vacateBoostPad(this.creep);
+        // A finished body must not keep a stand or the wait ring. That walk
+        // is this tick's intent; falling through to assemble file:move was
+        // r18's remaining multi-move. holdForWave runs next tick.
+        if (this.vacateBoostPad(this.creep)) return true;
         return false;
     }
 

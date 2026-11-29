@@ -15,6 +15,11 @@ try { _squadHeal = require('squadHeal'); } catch (e) {
 }
 const {squadHealAction, squadHealOutput} = _squadHeal;
 
+let _siegeSquad;
+try { _siegeSquad = require('siegeSquad'); } catch (e) {
+    try { _siegeSquad = require('./siegeSquad.js'); } catch (e2) { _siegeSquad = require('./siegeSquad'); }
+}
+
 const DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
 const DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
 
@@ -5886,21 +5891,29 @@ function run(role) {
     const issuedSteps = [];
     let waveOpen = false;
     try {
-        const shape = require('siegeSquad');
         const mems = [];
         for (let i = 0; i < members.length; i++) {
             if (members[i] && members[i].creep && members[i].creep.memory) mems.push(members[i].creep.memory);
         }
-        waveOpen = shape.waveBoostOpen(mems);
+        waveOpen = _siegeSquad.waveBoostOpen(mems);
     } catch (e) { waveOpen = false; }
+    const waitFor = (mem.misc && mem.misc.waitFor) || 0;
     for (let i = 0; i < names.length; i++) {
         const name = names[i];
         const intent = decided.intents[name];
         const body = byName[name];
         if (!body || !body.creep) continue;
-        // Any open claim in the wave: each body walks its own lab. A hold
-        // here is what pinned the finished body on the stand.
-        if (waveOpen) continue;
+        // Open claim, incomplete waitFor, or a vacate/boost walk already
+        // issued this tick: the engine must not add file:move or cancel that
+        // walk (dojo SB-24 r18 multi-move / cancelOrder move-stuck).
+        if (_siegeSquad.engineIssueBlocked({
+            waveOpen: waveOpen,
+            committed: committed,
+            waitFor: waitFor,
+            live: members.length,
+            movedTick: body.creep._movedThisTick,
+            now: now,
+        })) continue;
         let dir = intent.dir || 0;
         let source = intent.source || decided.source;
         // A shove-able own creep on the landing was asked to step aside above;
@@ -5923,17 +5936,12 @@ function run(role) {
             }
         }
         if (!dir) {
-            // A hold does not own the move. It only blocks a later non-squad path.
-            // A formed square's hold must not cancel a move another squad path
-            // already issued this tick (ERR_BUSY from cancelOrder).
+            // A hold is not an intent. cancelOrder here undid a same-tick
+            // vacate/boost shibMove (dojo SB-24 r18 move-stuck 'creep cancelOrder'
+            // for 90-200 ticks while waitFor was still filling). Rank 1 still
+            // blocks a later non-squad path; it must not erase this tick's walk.
             const owned = body.creep._moveRank || 0;
-            const formed = isSquare(members);
-            if (owned <= 1 && !formed) {
-                body.creep._moveRank = 1;
-                if (owned < 1 && typeof body.creep.cancelOrder === 'function') body.creep.cancelOrder('move');
-            } else if (owned <= 1) {
-                body.creep._moveRank = 1;
-            }
+            if (owned <= 1) body.creep._moveRank = 1;
             dbg('move', {
                 name: name, path: 'hold', issuer: 'hold',
                 reason: (intent && intent.reason) || (intent && intent.action) || 'hold',

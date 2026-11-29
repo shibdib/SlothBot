@@ -333,7 +333,10 @@ function mkRole(opts) {
     r.healSquad = () => log.push('healSquad');
     r.shouldAttemptBoost = () => true;
     r.isSquadCommitted = () => !!o.committed;
-    r.vacateBoostPad = () => log.push('vacateBoostPad');
+    r.vacateBoostPad = () => {
+        log.push('vacateBoostPad');
+        return !!o.vacate;
+    };
     r.offerReuse = () => log.push('offerReuse');
     return {r, log, creep};
 }
@@ -360,8 +363,8 @@ function mkRole(opts) {
     t = mkRole({boosting: true, memory: {misc: {waitFor: 4}}, committed: true});
     assert(t.r.housekeeping() === true, 'housekeeping: committed wave in boost returns true');
 
-    t = mkRole({boosting: false, memory: {boostAttempt: true}});
-    assert(t.r.housekeeping() === false, 'housekeeping: finished boost falls through');
+    t = mkRole({boosting: false, memory: {boostAttempt: true}, vacate: true});
+    assert(t.r.housekeeping() === true, 'housekeeping: a pad vacate is this tick\'s intent, not a prelude to file:move');
     assert(t.log.indexOf('vacateBoostPad') >= 0, 'housekeeping: a finished body vacates the boost pad');
 
     t = mkRole({boosting: false});
