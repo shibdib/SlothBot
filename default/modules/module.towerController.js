@@ -315,6 +315,19 @@ function selectHealCandidates(injured, hasHostiles) {
     return list.slice().sort((a, b) => (a.hits / a.hitsMax) - (b.hits / b.hitsMax));
 }
 
+/** Attack/ranged friendlies only. Haulers and other civilians never set cover or damage. */
+function combatFriendlies(friendlies) {
+    const out = [];
+    if (!friendlies) return out;
+    for (let i = 0; i < friendlies.length; i++) {
+        const friendly = friendlies[i];
+        if (!friendly || !friendly.pos) continue;
+        const profile = combatProfile(friendly);
+        if (profile.attack || profile.ranged) out.push(friendly);
+    }
+    return out;
+}
+
 /** Melee in range 1 and ranged in range 3. One pass: cover flag plus damage. */
 function friendlyFight(hostile, friendlies) {
     let cover = false;
@@ -339,21 +352,32 @@ function isInvader(hostile) {
 }
 
 function nearAnchors(hostile, room, range) {
-    const pos = hostile.pos;
+    const pos = hostile && hostile.pos;
+    if (!pos) return false;
+    // isStructureThreat asks range 5, then isInContact asks 1. A miss at 5
+    // is a miss at 1; do not walk labs/spawns/towers twice for a border kite.
+    if (hostile._anchorMissTick === Game.time && hostile._anchorMiss >= range) return false;
     const check = (s) => s && pos.getRangeTo(s) <= range;
-    if (check(room.storage) || check(room.terminal) || check(room.factory)
-        || check(room.nuker) || check(room.powerSpawn) || check(room.controller)) {
-        return true;
-    }
-    const lists = [room.spawns, room.towers, room.labs];
-    for (let l = 0; l < lists.length; l++) {
-        const list = lists[l];
-        if (!list) continue;
-        for (let i = 0; i < list.length; i++) {
-            if (check(list[i])) return true;
+    let hit = !!(check(room.storage) || check(room.terminal) || check(room.factory)
+        || check(room.nuker) || check(room.powerSpawn) || check(room.controller));
+    if (!hit) {
+        const lists = [room.spawns, room.towers, room.labs];
+        for (let l = 0; l < lists.length && !hit; l++) {
+            const list = lists[l];
+            if (!list) continue;
+            for (let i = 0; i < list.length; i++) {
+                if (check(list[i])) {
+                    hit = true;
+                    break;
+                }
+            }
         }
     }
-    return false;
+    if (!hit) {
+        hostile._anchorMissTick = Game.time;
+        hostile._anchorMiss = range;
+    }
+    return hit;
 }
 
 /** WORK/ATTACK/RANGED/CLAIM about to hit the base. Idle border kites are not this. */
@@ -722,6 +746,7 @@ function findBestTarget(room, towers, hostiles, roomDrain, friendlies) {
     let bestDefendNet = 0;
     const eligible = [];
     const defendById = Object.create(null);
+    const fighters = combatFriendlies(friendlies);
 
     for (let n = 0; n < hostiles.length; n++) {
         const hostile = hostiles[n];
@@ -729,7 +754,7 @@ function findBestTarget(room, towers, hostiles, roomDrain, friendlies) {
         const ds = roomDrain[hostile.id];
         const blacklisted = !!(ds && ds.blacklistedUntil > currentTime);
 
-        const fight = friendlyFight(hostile, friendlies);
+        const fight = friendlyFight(hostile, fighters);
         const towerRaw = computeTowerDamageTo(hostile, towers);
         const rawDamage = towerRaw + fight.damage;
         const applied = appliedTowerDamage(hostile, rawDamage);
@@ -942,10 +967,16 @@ function towerVolleyPower(towers, targets) {
 }
 
 function getTowerBoost(tower) {
-    if (!tower.effects || !tower.effects.length) return 1;
-    const op = tower.effects.find(e => e.effect === PWR_OPERATE_TOWER);
-    if (!op || !op.level) return 1;
-    return 1 + (POWER_INFO[PWR_OPERATE_TOWER].effect[op.level - 1] / 100);
+    if (!tower) return 1;
+    if (tower._boostTick === Game.time && tower._boost != null) return tower._boost;
+    let boost = 1;
+    if (tower.effects && tower.effects.length) {
+        const op = tower.effects.find(e => e.effect === PWR_OPERATE_TOWER);
+        if (op && op.level) boost = 1 + (POWER_INFO[PWR_OPERATE_TOWER].effect[op.level - 1] / 100);
+    }
+    tower._boostTick = Game.time;
+    tower._boost = boost;
+    return boost;
 }
 
 function partMultiplier(partType, boost, stat) {
@@ -1093,3 +1124,5 @@ module.exports.towerVolleyPower = towerVolleyPower;
 module.exports.findBestTarget = findBestTarget;
 module.exports.noteHealerFocus = noteHealerFocus;
 module.exports.healsOthersFirst = healsOthersFirst;
+module.exports.getTowerBoost = getTowerBoost;
+module.exports.nearAnchors = nearAnchors;
