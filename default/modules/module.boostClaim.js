@@ -750,6 +750,9 @@ function settleClaim(mem, view) {
         mem.preReservedFor = next.slice();
         return true;
     }
+    // Eggs still incoming need the pooled mineral. remain 0 with only
+    // live names used to empty the lab before the last WORK body spawned (r12).
+    if (view && view.incoming) return true;
     clearClaim(mem);
     return false;
 }
@@ -881,6 +884,63 @@ function boostComplete(mem, counts, boosted) {
     return boostGaps(mem, counts, false, boosted).length === 0;
 }
 
+// Pins gone is not an exit. r12 finished the plan after reconcile dropped
+// a heal pin the dismantler never carried, then left with 0 boosted parts.
+function shouldFinishBoosting(mem, counts, boosted) {
+    if (!mem) return false;
+    if (mem.boostAttempt) return true;
+    if (allBoostableBoosted(counts, boosted)) return true;
+    if (mem.optionalBoostReleased && counts && requiredComplete(mem, counts, boosted)) return true;
+    return false;
+}
+
+function hasLabMap(mem) {
+    const labs = mem && mem.boosts && mem.boosts.labs;
+    if (!labs) return false;
+    for (const key in labs) if (labs[key]) return true;
+    return false;
+}
+
+// Leftover boosts.labs after the body is done (boosted, same-family, given
+// up). Not stale while a required part is still unboosted — that claim still
+// has to land. Recycle is the wrong answer for a stale map.
+function staleBoostClaim(mem, counts, boosted) {
+    if (!mem || !mem.boosts) return false;
+    if (!hasLabMap(mem) && !(mem.boosts.requestedBoosts && Object.keys(mem.boosts.requestedBoosts).length)) {
+        return false;
+    }
+    if (mem.boostAttempt) return true;
+    if (allBoostableBoosted(counts, boosted)) return true;
+    const has = mem.hasBoosted || [];
+    if (has.length && shouldFinishBoosting(mem, counts, boosted)) return true;
+    const labs = mem.boosts.labs || {};
+    const req = mem.boosts.requestedBoosts || {};
+    let any = false;
+    for (const key in labs) {
+        if (!labs[key]) continue;
+        any = true;
+        const row = req[key];
+        const boost = (row && row.boost) || key;
+        const part = row && row.type;
+        if (has.indexOf(boost) >= 0) continue;
+        if (part && boosted && boosted[part]) continue;
+        return false;
+    }
+    return any;
+}
+
+function skipBoostRecycle(mem, counts, boosted) {
+    if (!mem) return false;
+    if (staleBoostClaim(mem, counts, boosted)) return true;
+    let hasParts = !!(mem.hasBoosted && mem.hasBoosted.length);
+    if (!hasParts && boosted) {
+        for (const part in boosted) if (boosted[part]) { hasParts = true; break; }
+    }
+    if (!hasParts) return false;
+    if (shouldFinishBoosting(mem, counts, boosted)) return true;
+    return requiredComplete(mem, counts, boosted);
+}
+
 function requiredComplete(mem, counts, boosted) {
     if (!mem) return false;
     reconcileBoosts(mem, counts, boosted);
@@ -898,9 +958,9 @@ function formCommit(view) {
 }
 
 function boostStillOpen(mem) {
-    if (!mem || !mem.boosts || !mem.boosts.requestedBoosts) return false;
+    if (!mem || !mem.boosts) return false;
     const has = mem.hasBoosted || [];
-    const req = mem.boosts.requestedBoosts;
+    const req = mem.boosts.requestedBoosts || {};
     for (const key in req) {
         const row = req[key];
         const boost = (row && (row.boost || key)) || key;
@@ -915,6 +975,22 @@ function boostStillOpen(mem) {
             optionalReleased: mem.optionalBoostReleased,
         })) continue;
         return true;
+    }
+    const labs = mem.boosts.labs;
+    if (labs) {
+        for (const key in labs) {
+            if (!labs[key]) continue;
+            const row = req[key];
+            const boost = (row && row.boost) || key;
+            if (!stillNeedsBoost({
+                resource: boost,
+                part: row && row.type,
+                hasBoosted: has,
+                requested: req,
+                optionalReleased: mem.optionalBoostReleased,
+            })) continue;
+            return true;
+        }
     }
     return false;
 }
@@ -987,6 +1063,9 @@ module.exports = {
     settleClaim,
     boostGaps,
     boostComplete,
+    shouldFinishBoosting,
+    staleBoostClaim,
+    skipBoostRecycle,
     requiredComplete,
     giveUpOptional,
     reconcileBoosts,

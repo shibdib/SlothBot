@@ -26,4 +26,8 @@ const src = require('fs').readFileSync(path.join(dir, 'prototypes', 'prototype.c
 assert.ok(/labTechWantsIn\(creep, lab\)/.test(src) && /parkForLab\(creep, lab\)/.test(src), 'applyBoost wires the yield');
 assert.ok(/function parkForLab\(/.test(src) && /function moveToLabPad\(/.test(src),
     'waiting bodies park off the stand until the lab is ready');
+assert.ok(/if \(!stand\)/.test(src) && /markLabWait\(creep\)/.test(src),
+    'no free stand is a lab wait, not a move onto an occupied pad');
+assert.ok(/moveNearLab\(creep, lab, 1\)/.test(src),
+    'a ready lab steps to range 1 instead of camping the pad');
 console.log('lab-yield-harness: PASS');

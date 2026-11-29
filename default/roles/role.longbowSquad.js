@@ -3298,6 +3298,25 @@ class RoleLongbowSquad {
             return;
         }
         if (creep.memory) creep.memory.recycleAsk = undefined;
+        const claim = require('module.boostClaim');
+        const counts = {};
+        const boosted = {};
+        const body = creep.body;
+        if (body) {
+            for (let i = 0; i < body.length; i++) {
+                const p = body[i];
+                if (!p) continue;
+                const type = p.type || p;
+                if (type) counts[type] = (counts[type] || 0) + 1;
+                if (p.boost) boosted[type] = 1;
+            }
+        }
+        // Leftover boosts.labs after the body is done is a stale claim, not
+        // a recycle. r12 recycled boosted military ~400 ticks after boosting.
+        if (claim.skipBoostRecycle(creep.memory, counts, boosted)) {
+            if (creep.clearBoostLabs) creep.clearBoostLabs();
+            return;
+        }
         if (idleMilitary.park(creep)) return;
         const mem = creep.memory;
         if (mem && mem.misc) {
