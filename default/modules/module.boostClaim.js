@@ -780,19 +780,47 @@ function claimRejectsResource(mem, resource) {
     return resource !== mem.neededBoost;
 }
 
-// Ready lab first. Otherwise the claim that is next, not a second
-// destination in the same tick.
-function boostMoveTarget(view) {
+function visitRange(from, row) {
+    if (!from || row.x == null || row.y == null) return 0;
+    return Math.max(Math.abs(from.x - row.x), Math.abs(from.y - row.y));
+}
+
+// One short tour: every reserved lab that already holds its mineral is a
+// stop; the nearest of those is next. A lab whose mineral is not there is
+// not visited while any ready lab is pending (dojo SB-24 r15 s8: XZH2O was
+// in 37,31 from t400 but the body waited on other claims and applied it
+// 26 ticks after XGHO2/XZHO2). Untaken ready beats a mate already on a
+// ready lab. No positions keeps the old first-ready order.
+function pickBoostVisit(view) {
     const req = (view && view.requested) || [];
     const has = (view && view.has) || [];
-    let next = null;
+    const from = view && view.from;
+    let best = null;
+    let bestTaken = 2;
+    let bestRange = Infinity;
+    let fallback = null;
     for (let i = 0; i < req.length; i++) {
         const row = req[i];
-        if (!row || has.indexOf(row.boost) >= 0) continue;
-        if (row.ready) return row.labId || null;
-        if (!next) next = row.labId || null;
+        if (!row || (row.boost && has.indexOf(row.boost) >= 0)) continue;
+        if (row.ready) {
+            const taken = row.taken ? 1 : 0;
+            const range = visitRange(from, row);
+            if (taken < bestTaken || (taken === bestTaken && range < bestRange)) {
+                bestTaken = taken;
+                bestRange = range;
+                best = row;
+            }
+            continue;
+        }
+        if (!fallback) fallback = row;
     }
-    return next;
+    return best || fallback;
+}
+
+function boostMoveTarget(view) {
+    const row = pickBoostVisit(view);
+    if (!row) return null;
+    return row.labId || row.key || null;
 }
 
 function familyTiers(partOrResource) {
@@ -993,8 +1021,17 @@ function reconcileBoosts(mem, counts, boosted) {
         delete nb.moveBoost;
         delete nb.moveFactor;
     }
-    if (!nb.boost && !nb.toughBoost && !nb.moveBoost) mem.neededBoosts = undefined;
-    else if (allBoostableBoosted(counts, boosted)) mem.neededBoosts = undefined;
+    if (!nb.boost && !nb.toughBoost && !nb.moveBoost) {
+        // Siege pins are heal/tough/move. A dismantler carries WORK, and
+        // dropping the empty pin while XZH2O is still open is the dojo
+        // needed-boosts miss (r15 s8: neededBoosts=null, claim still set).
+        if (counts && (counts.work || 0) > 0 && !covered('XZH2O', 'work')) {
+            nb.boost = 'XZH2O';
+            nb.boostPart = 'work';
+            return;
+        }
+        mem.neededBoosts = undefined;
+    } else if (allBoostableBoosted(counts, boosted)) mem.neededBoosts = undefined;
 }
 
 // Optional give-up or a recycle: close pinned MOVE so a leftover
@@ -1206,6 +1243,7 @@ module.exports = {
     allBoostableBoosted,
     formCommit,
     claimRejectsResource,
+    pickBoostVisit,
     boostMoveTarget,
     countsAsForming,
     adoptClaim,

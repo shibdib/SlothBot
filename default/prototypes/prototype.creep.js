@@ -3069,10 +3069,18 @@ function pruneUnusableBoosts(creep) {
     }
 }
 
+function labHasMineral(lab, boostNeeded, amountNeeded) {
+    if (!lab || !boostNeeded) return false;
+    const have = (lab.store && lab.store[boostNeeded])
+        || (lab.mineralType === boostNeeded ? lab.mineralAmount : 0)
+        || 0;
+    return have >= (amountNeeded || 0);
+}
+
 function labReadyForBoost(lab, boostNeeded, amountNeeded) {
-    if (!lab || lab.mineralType !== boostNeeded) return false;
+    if (!labHasMineral(lab, boostNeeded, amountNeeded)) return false;
     if ((lab.store[RESOURCE_ENERGY] || 0) < boostEnergyNeeded(amountNeeded)) return false;
-    return lab.mineralAmount >= amountNeeded;
+    return true;
 }
 
 // 0-MOVE on the lab pad blocks labTech. Park at Chebyshev 2 until the lab is
@@ -3334,14 +3342,14 @@ function getEntryLab(creep, entryKey, boostNeeded) {
 // Returns the entry key the creep should act on this tick. Preference:
 //   1. an entry whose boost is already in hasBoosted — release ASAP so
 //      labtech stops refilling the now-empty reservation,
-//   2. a ready lab no squadmate picked this tick (4 boosts × 4 bodies in parallel),
-//   3. waitFor waves: a ready lab another mate is already on (dump that type
-//      for the whole quad instead of camping an empty lab),
-//   4. a claimed but not-ready lab (wait in place for labtech),
-//   5. a ready lab another creep already took (solo last resort),
-//   6. an unclaimed entry.
-// Without this, a non-ready first entry would block ready later ones —
-// killing the whole point of parallel claims.
+//   2. nearest reserved lab that already holds this body's mineral
+//      (untaken, then a mate already on it),
+//   3. a claimed but empty lab (wait for labtech) only when nothing ready
+//      is pending,
+//   4. an unclaimed entry.
+// Object-key order used to walk XGHO2 then XZHO2 then XZH2O even when the
+// WORK lab already had mineral (dojo SB-24 r15 s8). Energy is not required
+// to count as a visit stop — parking for energy happens at that lab.
 let boostLabTick = -1;
 let boostLabsTaken = new Set();
 
@@ -3358,33 +3366,37 @@ function pickActiveEntry(creep) {
             if (boosted.includes(requested[key].boost)) return key;
         }
     }
-    const readyFree = [];
-    const readyTaken = [];
-    const claimed = [];
-    let firstClaimed = null;
+    const rows = [];
     let firstUnclaimed = null;
-    for (const key of Object.keys(requested)) {
-        const {boost, amount} = requested[key];
+    const keys = Object.keys(requested);
+    for (let i = 0; i < keys.length; i++) {
+        const key = keys[i];
+        const row = requested[key];
+        if (!row) continue;
+        const boost = row.boost;
         const lab = getEntryLab(creep, key, boost);
-        if (labReadyForBoost(lab, boost, amount)) {
-            if (boostLabsTaken.has(lab.id)) readyTaken.push(key);
-            else readyFree.push(key);
+        if (!lab) {
+            if (!firstUnclaimed) firstUnclaimed = key;
+            rows.push({key: key, boost: boost, ready: false});
             continue;
         }
-        if (lab) {
-            claimed.push(key);
-            if (!firstClaimed) firstClaimed = key;
-        }
-        if (!lab && !firstUnclaimed) firstUnclaimed = key;
+        rows.push({
+            key: key,
+            boost: boost,
+            labId: lab.id,
+            ready: labHasMineral(lab, boost, row.amount),
+            taken: boostLabsTaken.has(lab.id),
+            x: lab.pos && lab.pos.x,
+            y: lab.pos && lab.pos.y,
+        });
     }
-    let pick;
-    if (isWaitForWave(creep)) {
-        // Stack on a ready lab (even if a mate is already on it) instead of
-        // hashing across empty labs. Optional boosts only move when ready.
-        pick = readyFree[0] || readyTaken[0] || firstClaimed || firstUnclaimed || Object.keys(requested)[0];
-    } else {
-        pick = readyFree[0] || firstClaimed || readyTaken[0] || firstUnclaimed || Object.keys(requested)[0];
-    }
+    if (!boostClaimMod) boostClaimMod = require('module.boostClaim');
+    const pickRow = boostClaimMod.pickBoostVisit({
+        requested: rows,
+        has: boosted || [],
+        from: creep.pos,
+    });
+    const pick = (pickRow && pickRow.key) || firstUnclaimed || keys[0];
     const labs = creep.memory.boosts && creep.memory.boosts.labs;
     const pickedLab = pick && labs && Game.getObjectById(labs[pick]);
     if (pickedLab) boostLabsTaken.add(pickedLab.id);
@@ -3498,6 +3510,18 @@ function applyBoost(creep, entryKey) {
     const labReady = labReadyForBoost(lab, boostNeeded, amountNeeded);
 
     if (!labReady) {
+        // Another reserved lab already holds its mineral. Do not camp this
+        // empty one (dojo SB-24 r15 s8).
+        if (!labHasMineral(lab, boostNeeded, amountNeeded)) {
+            const other = pickActiveEntry(creep);
+            const otherRow = other && creep.memory.boosts && creep.memory.boosts.requestedBoosts
+                && creep.memory.boosts.requestedBoosts[other];
+            const otherLab = otherRow && getEntryLab(creep, other, otherRow.boost);
+            if (other && other !== entryKey && otherLab
+                && labHasMineral(otherLab, otherRow.boost, otherRow.amount)) {
+                return applyBoost(creep, other);
+            }
+        }
         const waitFor = creep.memory.misc && creep.memory.misc.waitFor;
         if (!(waitFor > 1) && !creep.memory.hasBoosted && creep.hasActiveBodyparts(MOVE) &&
             creep.handleRenewing(BOOST_RENEW_WAITING)) return true;

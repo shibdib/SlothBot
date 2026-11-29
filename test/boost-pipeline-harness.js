@@ -550,6 +550,7 @@ testPrefilledWaveAssignment();
 testBoostedWaveCommits();
 testOptionalPinsAndRequiredComplete();
 testNeededBoostsClearWhenBodyDone();
+testS8BoostVisitTour();
 testFormUpCommits();
 testExitCross();
 testQuadLabBudget();
@@ -1068,6 +1069,72 @@ function testNeededBoostsClearWhenBodyDone() {
         'tryToBoost clears pins when the body is done and parks off the stand while waiting');
     assert(/clearBoostPinsIfDone\(this\)/.test(proto) && /parkForLab\(creep, lab\)/.test(proto),
         'tryToBoost and applyBoost wire pin-clear and the lab park');
+}
+
+// Dojo SB-24 r15 s8: body #4 (lsq8343) at 34,27 t800. XGHO2 36,31 and
+// XZHO2 37,30 were the first claims; XZH2O had been in 37,31 since ~t400
+// but landed at t838, 26 ticks after the others, missing the 21-tick
+// needed-boosts window. Visit every reserved lab that already holds its
+// mineral, nearest first. Do not camp an empty claim while a ready lab
+// is pending. After tough+move, neededBoosts must keep a WORK pin.
+function testS8BoostVisitTour() {
+    const from = {x: 34, y: 27};
+    const s8 = [
+        {key: 'XGHO2', boost: 'XGHO2', ready: true, labId: 'd1175', x: 36, y: 31},
+        {key: 'XZHO2', boost: 'XZHO2', ready: false, labId: 'bde85', x: 37, y: 30},
+        {key: 'XZH2O', boost: 'XZH2O', ready: true, labId: '4dbc5', x: 37, y: 31},
+    ];
+    const afterTough = claims.pickBoostVisit({
+        requested: s8,
+        has: ['XGHO2'],
+        from: from,
+    });
+    assert(afterTough && afterTough.boost === 'XZH2O',
+        's8: skip empty XZHO2 while XZH2O is already in 37,31, got ' + (afterTough && afterTough.boost));
+
+    const allReady = [
+        {key: 'XGHO2', boost: 'XGHO2', ready: true, labId: 'd1175', x: 36, y: 31},
+        {key: 'XZHO2', boost: 'XZHO2', ready: true, labId: 'bde85', x: 37, y: 30},
+        {key: 'XZH2O', boost: 'XZH2O', ready: true, labId: '4dbc5', x: 37, y: 31},
+    ];
+    const nearest = claims.pickBoostVisit({requested: allReady, has: [], from: from});
+    assert(nearest && nearest.boost === 'XZHO2',
+        's8: nearest ready lab from 34,27 is 37,30 XZHO2, not key-order XGHO2, got '
+            + (nearest && nearest.boost));
+
+    const closerWork = claims.pickBoostVisit({
+        requested: allReady,
+        has: ['XZHO2'],
+        from: {x: 38, y: 31},
+    });
+    assert(closerWork && closerWork.boost === 'XZH2O',
+        's8: remaining tour picks nearer XZH2O at 37,31 over XGHO2 at 36,31, got '
+            + (closerWork && closerWork.boost));
+
+    const dest = claims.boostMoveTarget({
+        requested: [
+            {boost: 'XGHO2', ready: false, labId: 'empty'},
+            {boost: 'XZH2O', ready: true, labId: '4dbc5', x: 37, y: 31},
+        ],
+        has: [],
+        from: from,
+    });
+    assert(dest === '4dbc5',
+        'boostMoveTarget skips an empty first claim for a mineral-ready lab, got ' + dest);
+
+    const dismantler = {
+        neededBoosts: {boost: 'XLHO2', boostPart: 'heal', toughBoost: 'XGHO2', moveBoost: 'XZHO2'},
+        hasBoosted: ['XGHO2', 'XZHO2'],
+    };
+    claims.reconcileBoosts(dismantler, {tough: 8, work: 32, move: 10}, {tough: 1, move: 1});
+    assert(dismantler.neededBoosts && dismantler.neededBoosts.boost === 'XZH2O'
+        && dismantler.neededBoosts.boostPart === 'work',
+        's8: dismantler keeps a WORK pin after heal/tough/move pins drop, got '
+            + JSON.stringify(dismantler.neededBoosts));
+
+    const proto = fs.readFileSync(path.join(ROOT, 'default/prototypes/prototype.creep.js'), 'utf8');
+    assert(/labHasMineral/.test(proto) && /pickBoostVisit/.test(proto),
+        'pickActiveEntry counts mineral-ready labs and uses pickBoostVisit');
 }
 
 function asMembers(pos, kinds) {
