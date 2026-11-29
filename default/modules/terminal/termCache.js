@@ -90,6 +90,47 @@ function ordersFor(resource, type, foreignOnly) {
     return out;
 }
 
+function roomOrderKey(roomName, resourceType, type) {
+    return roomName + '\0' + type + '\0' + resourceType;
+}
+
+function empireOrderKey(resourceType, type) {
+    return type + '\0' + resourceType;
+}
+
+function ownedOrderRoom(name) {
+    return !!(name && typeof MY_ROOMS !== 'undefined' && MY_ROOMS && MY_ROOMS.includes(name));
+}
+
+function indexMyOrders(orders) {
+    const roomHits = Object.create(null);
+    const empireHits = Object.create(null);
+    if (orders) {
+        for (const id in orders) {
+            const order = orders[id];
+            if (!order) continue;
+            roomHits[roomOrderKey(order.roomName, order.resourceType, order.type)] = 1;
+            if (ownedOrderRoom(order.roomName)) {
+                empireHits[empireOrderKey(order.resourceType, order.type)] = 1;
+            }
+        }
+    }
+    const cache = state.myOrdersCache;
+    cache.roomHits = roomHits;
+    cache.empireHits = empireHits;
+}
+
+function noteIndexedOrder(order) {
+    if (!order) return;
+    const cache = state.myOrdersCache;
+    if (!cache.roomHits) cache.roomHits = Object.create(null);
+    cache.roomHits[roomOrderKey(order.roomName, order.resourceType, order.type)] = 1;
+    if (ownedOrderRoom(order.roomName)) {
+        if (!cache.empireHits) cache.empireHits = Object.create(null);
+        cache.empireHits[empireOrderKey(order.resourceType, order.type)] = 1;
+    }
+}
+
 function getCachedMyOrders() {
     if (state.myOrdersCache.tick !== Game.time) {
         state.myOrdersCache.tick = Game.time;
@@ -99,6 +140,7 @@ function getCachedMyOrders() {
         const live = Game.market.orders;
         for (const id in live) orders[id] = live[id];
         state.myOrdersCache.orders = orders;
+        indexMyOrders(orders);
     }
     return state.myOrdersCache.orders;
 }
@@ -106,6 +148,10 @@ function getCachedMyOrders() {
 function hasRoomOrder(myOrders, roomName, resourceType, type) {
     const orders = myOrders || getCachedMyOrders();
     if (!orders) return false;
+    const cache = state.myOrdersCache;
+    if (orders === cache.orders && cache.roomHits) {
+        return !!cache.roomHits[roomOrderKey(roomName, resourceType, type)];
+    }
     for (const id in orders) {
         const order = orders[id];
         if (order && order.roomName === roomName && order.resourceType === resourceType && order.type === type) {
@@ -118,6 +164,10 @@ function hasRoomOrder(myOrders, roomName, resourceType, type) {
 function hasEmpireOrder(myOrders, resourceType, type) {
     const orders = myOrders || getCachedMyOrders();
     if (!orders) return false;
+    const cache = state.myOrdersCache;
+    if (orders === cache.orders && cache.empireHits) {
+        return !!cache.empireHits[empireOrderKey(resourceType, type)];
+    }
     for (const id in orders) {
         const order = orders[id];
         if (order && order.resourceType === resourceType && order.type === type
@@ -132,7 +182,7 @@ function recordCreatedOrder(order) {
     if (!order || !order.roomName || !order.resourceType || !order.type) return;
     const orders = getCachedMyOrders();
     const id = `pending_${order.roomName}_${order.type}_${order.resourceType}`;
-    orders[id] = {
+    const row = {
         id,
         type: order.type,
         resourceType: order.resourceType,
@@ -145,6 +195,8 @@ function recordCreatedOrder(order) {
         pending: true,
         created: Game.time
     };
+    orders[id] = row;
+    noteIndexedOrder(row);
 }
 
 function pruneTerminalCaches() {
