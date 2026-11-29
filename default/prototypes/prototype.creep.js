@@ -3637,6 +3637,24 @@ function clearBoostPinsIfDone(creep) {
     return false;
 }
 
+// One closer for leftover boosts.labs after the body is done. Vacate, form-up,
+// and commit used to skip tryToBoost and leave the claim set (dojo SB-24 r17:
+// neededBoosts=null, claim=true 21 ticks later).
+function closeFinishedBoostClaim(creep) {
+    if (!creep || !creep.memory || creep.memory.boostAttempt) return false;
+    if (clearBoostPinsIfDone(creep)) {
+        finishBoosting(creep);
+        return true;
+    }
+    const counts = partCountsForBoost(creep);
+    const boosted = boostedPartsOnBody(creep).boosted;
+    if (require('module.boostClaim').staleBoostClaim(creep.memory, counts, boosted)) {
+        finishBoosting(creep);
+        return true;
+    }
+    return false;
+}
+
 function finishBoosting(creep) {
     noteDojoBoost(creep, 'finish', {boosts: creep.memory && creep.memory.hasBoosted});
     releaseAllBoostLabs(creep);
@@ -3855,18 +3873,7 @@ Creep.prototype.reserveWaveBoosts = function () {
 
 Creep.prototype.tryToBoost = function (bodyPart = []) {
     if (this.memory.boostAttempt) return false;
-    if (clearBoostPinsIfDone(this)) {
-        finishBoosting(this);
-        return false;
-    }
-    {
-        const counts = partCountsForBoost(this);
-        const boosted = boostedPartsOnBody(this).boosted;
-        if (require('module.boostClaim').staleBoostClaim(this.memory, counts, boosted)) {
-            finishBoosting(this);
-            return false;
-        }
-    }
+    if (closeFinishedBoostClaim(this)) return false;
 
     if (this.ticksToLive < BOOST_TTL_FLOOR && !isWaitForWave(this)) {
         finishBoosting(this);
@@ -4042,6 +4049,10 @@ Creep.prototype.leaveBoostPad = function (lab) {
 
 Creep.prototype.clearBoostLabs = function () {
     finishBoosting(this);
+};
+
+Creep.prototype.closeFinishedBoostClaim = function () {
+    return closeFinishedBoostClaim(this);
 };
 
 // 3-char name prefixes. Keep every value unique so inferRoleFromName is unambiguous.

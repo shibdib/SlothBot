@@ -1070,18 +1070,34 @@ function hasLabMap(mem) {
     return false;
 }
 
+function hasRequestedBoosts(mem) {
+    const req = mem && mem.boosts && mem.boosts.requestedBoosts;
+    if (!req) return false;
+    for (const key in req) if (req[key]) return true;
+    return false;
+}
+
+// Dojo needed-boosts is !!boosts.labs, including {}. Rows already in
+// hasBoosted are leftover bookkeeping, not an open walk.
+function leftoverBoostRecord(mem) {
+    if (!mem || !mem.boosts) return false;
+    if (mem.boosts.labs) return true;
+    return hasLabMap(mem) || hasRequestedBoosts(mem);
+}
+
 // Leftover boosts.labs after the body is done (boosted, same-family, given
 // up). Not stale while a required part is still unboosted — that claim still
 // has to land. Recycle is the wrong answer for a stale map.
+// Empty labs {} used to bail out before the body-done checks, so r17 kept
+// claim=true 21 ticks after neededBoosts was already cleared.
 function staleBoostClaim(mem, counts, boosted) {
     if (!mem || !mem.boosts) return false;
-    if (!hasLabMap(mem) && !(mem.boosts.requestedBoosts && Object.keys(mem.boosts.requestedBoosts).length)) {
-        return false;
-    }
     if (mem.boostAttempt) return true;
-    if (allBoostableBoosted(counts, boosted)) return true;
+    // Body-done first so leftover labs {} is stale, not an empty-map bail-out.
+    if (allBoostableBoosted(counts, boosted)) return leftoverBoostRecord(mem);
     const has = mem.hasBoosted || [];
-    if (has.length && shouldFinishBoosting(mem, counts, boosted)) return true;
+    if (has.length && shouldFinishBoosting(mem, counts, boosted)) return leftoverBoostRecord(mem);
+    if (!hasLabMap(mem) && !hasRequestedBoosts(mem)) return false;
     const labs = mem.boosts.labs || {};
     const req = mem.boosts.requestedBoosts || {};
     let any = false;
@@ -1240,6 +1256,7 @@ module.exports = {
     boostGaps,
     boostComplete,
     shouldFinishBoosting,
+    leftoverBoostRecord,
     staleBoostClaim,
     skipBoostRecycle,
     requiredComplete,

@@ -359,6 +359,9 @@ class RoleLongbowSquad {
         // used to run after tryToBoost and leave the creep on the pad.
         // One move per tick, and it is tryToBoost's. walkOpenClaim used to
         // run second and send the creep at the first unready lab.
+        // Vacate/commit used to return before tryToBoost, so a fully
+        // boosted body kept boosts.labs (dojo SB-24 r17 needed-boosts).
+        if (this.creep.closeFinishedBoostClaim) this.creep.closeFinishedBoostClaim();
         const formHome = (this.creep.memory.misc && this.creep.memory.misc.formColony) || this.creep.memory.colony;
         if (this.vacateBoostPad(this.creep)) {
             this.healSquad(this.creep);
@@ -3175,6 +3178,10 @@ class RoleLongbowSquad {
         if (shape.squadCommitted(creep.memory)) return false;
         // Still owed a boost: this body's lab walk owns the tile.
         if (shape.boostsPending(creep.memory)) return false;
+        // boostsPending is false once every mapped compound is in
+        // hasBoosted, even while boosts.labs remains. Drop that leftover
+        // claim here so skipping tryToBoost cannot keep it for 21 ticks.
+        if (creep.closeFinishedBoostClaim) creep.closeFinishedBoostClaim();
         // The wait ring is Chebyshev 2. A finished body on it still walls
         // in a mate that has to reach a stand (dojo SB-24 r15/r16:
         // 34,29 / 35,28 / 36,28 for 300+ ticks).
