@@ -9,6 +9,23 @@
 
 const fs = require('fs');
 const path = require('path');
+const Module = require('module');
+
+// The bot requires its modules by flat name ('module.reactionPlan'); resolve
+// those the way the other harnesses do so boostClaim loads under plain node.
+const ROOT = path.resolve(__dirname, '..');
+const DIRS = ['default', 'default/modules', 'default/misc', 'default/roles', 'default/prototypes'];
+const resolveFilename = Module._resolveFilename;
+Module._resolveFilename = function (request, parent, isMain, options) {
+    if (!request.startsWith('.') && !path.isAbsolute(request)) {
+        for (let i = 0; i < DIRS.length; i++) {
+            const file = path.join(ROOT, DIRS[i], request + '.js');
+            if (fs.existsSync(file)) return file;
+        }
+    }
+    return resolveFilename.call(this, request, parent, isMain, options);
+};
+
 const shape = require(path.join(__dirname, '../default/modules/siegeSquad.js'));
 const claims = require(path.join(__dirname, '../default/modules/module.boostClaim.js'));
 
