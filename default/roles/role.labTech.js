@@ -1037,12 +1037,41 @@ class RoleLabTech {
         return haul;
     }
 
+    // Cheap identity for the claim walk. Store amounts on the warehouse are
+    // not in this string: pickBestSupplier still runs after a hit.
+    liveBoostPlanFingerprint(labs) {
+        let s = '';
+        for (let i = 0; i < labs.length; i++) {
+            const lab = labs[i];
+            if (!lab) continue;
+            const mem = this.claimRecord(lab);
+            const mineral = lab.mineralType || '';
+            const amt = (lab.store && mineral && lab.store[mineral]) || 0;
+            const energy = (lab.store && lab.store[RESOURCE_ENERGY]) || 0;
+            const need = (mem && mem.neededBoost) || '';
+            s += lab.id + ':' + mineral + ':' + amt + ':' + energy + ':' + need + ';';
+        }
+        return s;
+    }
+
     // Mineral first, then the energy that boostCreep spends (20 per part).
     // The claim module picks the lab. Storage, the terminal, and a hub that
     // already holds the mineral are suppliers.
     findLiveBoostTask(labs, labStructMem, storage, terminal, storeTarget) {
         if (!labs || !labs.length) return null;
-        const haul = boostClaim.planHaul(labs, this.room && this.room.name);
+        const room = this.room;
+        const fp = this.liveBoostPlanFingerprint(labs);
+        let haul;
+        if (room && room._boostPlanHaulTick === Game.time && room._boostPlanHaulFp === fp) {
+            haul = room._boostPlanHaul;
+        } else {
+            haul = boostClaim.planHaul(labs, room && room.name);
+            if (room) {
+                room._boostPlanHaul = haul;
+                room._boostPlanHaulTick = Game.time;
+                room._boostPlanHaulFp = fp;
+            }
+        }
         if (haul.empty && storeTarget) {
             return {
                 withdrawTarget: haul.empty.id,
