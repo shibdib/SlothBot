@@ -121,6 +121,7 @@ global.INTEL = {};
 global._byId = {};
 
 const RoleLabTech = require(path.join(ROOT, 'default/roles/role.labTech.js'));
+const boostClaim = require(path.join(ROOT, 'default/modules/module.boostClaim.js'));
 
 function pile(contents, mode) {
     const data = Object.assign({}, contents);
@@ -379,12 +380,126 @@ function testLabTechBodyHasMove() {
     assert(move >= 1, 'labTech always has a working MOVE part so fatigue decays');
 }
 
+// Dojo SB-24 r15 s3/s8: planHaul used to pick the largest shortfall, so
+// XLHO2 1250 into a lab reserved for a body that had not spawned yet beat
+// the 300 XZHO2 the first live body had been waiting on since t162.
+function testOldestLiveClaimBeatsPrefill() {
+    const prevCreeps = Game.creeps;
+    const prevMem = Memory.creeps;
+    const prevById = global._byId;
+    Game.time = 400;
+    Game.creeps = {};
+    Memory.creeps = {};
+    global._byId = {};
+    try {
+        const room = makeRoom('W0N1');
+        room.storage.store = pile({XZHO2: 4000, XZH2O: 4000, XLHO2: 4000, energy: 40000}, 'warehouse');
+        room.terminal.store = pile({XZHO2: 4000, XZH2O: 4000, XLHO2: 4000, energy: 10000}, 'warehouse');
+
+        const body1 = {
+            id: 'bow1',
+            name: 'lsq1',
+            spawning: false,
+            ticksToLive: 1400,
+            memory: {
+                _eb: 161,
+                hasBoosted: ['XLHO2', 'XGHO2'],
+                neededBoosts: {moveBoost: 'XZHO2', moveFactor: 4},
+                boosts: {
+                    labs: {XZHO2: 'labMove'},
+                    requestedBoosts: {XZHO2: {boost: 'XZHO2', amount: 300, type: 'move'}},
+                },
+            },
+            body: [],
+        };
+        for (let i = 0; i < 10; i++) body1.body.push('move');
+        for (let i = 0; i < 8; i++) body1.body.push('tough');
+        for (let i = 0; i < 32; i++) body1.body.push('heal');
+        const body2 = {
+            id: 'bow2',
+            name: 'lsq2',
+            spawning: true,
+            memory: {
+                _eb: 311,
+                neededBoosts: {boost: 'XZH2O', boostPart: 'work', moveBoost: 'XZHO2'},
+                boosts: {
+                    requestedBoosts: {XZH2O: {boost: 'XZH2O', amount: 960, type: 'work'}},
+                },
+            },
+        };
+        Game.creeps.lsq1 = body1;
+        Game.creeps.lsq2 = body2;
+        Memory.creeps.lsq3 = {role: 'longbowSquad'};
+        global._byId.bow1 = body1;
+        global._byId.bow2 = body2;
+        global._byId[room.storage.id] = room.storage;
+        global._byId[room.terminal.id] = room.terminal;
+
+        makeLab(room, 'labMove', 37, 30, {
+            neededBoost: 'XZHO2', amount: 900, requested: 162, paused: true,
+            preReservedFor: ['lsq1', 'lsq2'],
+            requestors: ['bow1'],
+        }, pile({energy: 2000}), null);
+        makeLab(room, 'labWork', 37, 31, {
+            neededBoost: 'XZH2O', amount: 960, requested: 312, paused: true,
+            preReservedFor: ['lsq2'],
+            requestors: ['bow2'],
+        }, pile({energy: 2000}), null);
+        makeLab(room, 'labHeal', 36, 32, {
+            neededBoost: 'XLHO2', amount: 3000, requested: 162, paused: true,
+            preReservedFor: ['lsq1', 'lsq3'],
+        }, pile({XLHO2: 1250, energy: 2000}), 'XLHO2');
+
+        const haul = boostClaim.planHaul(room.labs, room.name);
+        assert(haul.mineral && haul.mineral.resource === 'XZHO2' && haul.mineral.id === 'labMove',
+            'oldest live claim is XZHO2 for body 1, got ' + JSON.stringify(haul.mineral));
+        assert(haul.mineral.amount === 300,
+            'haul is capped at the live body dose, got ' + haul.mineral.amount);
+
+        const tech = makeTech(room, {});
+        const task = tech.planner.findLiveBoostTask(
+            room.labs, room.memory._structureMemory, room.storage, room.terminal, room.storage);
+        assert(task && task.resource === 'XZHO2' && task.deliveryTarget === 'labMove',
+            'findLiveBoostTask serves XZHO2 first, got ' + JSON.stringify(task));
+        assert(task.amount === 300, 'the live task is 300 XZHO2, got ' + task.amount);
+
+        body2.spawning = false;
+        body2.ticksToLive = 1250;
+        body2.body = [];
+        for (let i = 0; i < 32; i++) body2.body.push('work');
+        for (let i = 0; i < 8; i++) body2.body.push('tough');
+        for (let i = 0; i < 10; i++) body2.body.push('move');
+        const bothLive = boostClaim.planHaul(room.labs, room.name);
+        assert(bothLive.mineral && bothLive.mineral.resource === 'XZHO2' && bothLive.mineral.id === 'labMove',
+            'once both are spawned, older body 1 still wins over 960 XZH2O, got '
+            + JSON.stringify(bothLive.mineral));
+
+        delete Game.creeps.lsq1;
+        delete Game.creeps.lsq2;
+        room.labs[0].memory.neededBoost = undefined;
+        room.labs[0].memory.preReservedFor = undefined;
+        room.labs[0].memory.requestors = undefined;
+        room.labs[1].memory.neededBoost = undefined;
+        room.labs[1].memory.preReservedFor = undefined;
+        room.labs[1].memory.requestors = undefined;
+        const prefill = boostClaim.planHaul(room.labs, room.name);
+        assert(prefill.mineral && prefill.mineral.resource === 'XLHO2' && prefill.mineral.id === 'labHeal',
+            'with no live claim, the unspawned XLHO2 pre-fill still hauls, got '
+            + JSON.stringify(prefill.mineral));
+    } finally {
+        Game.creeps = prevCreeps;
+        Memory.creeps = prevMem;
+        global._byId = prevById;
+    }
+}
+
 testDumpUnrelatedBeforeFill();
 testNoMixedBoostFillBatch();
 testNoBatchEmptyDuringClaim();
 testLeaveBoostStandAfterFill();
 testLabTechBodyHasMove();
 testStalledSupplierIsNotRepicked();
+testOldestLiveClaimBeatsPrefill();
 
 if (failed) {
     console.error(failed + ' failed');
