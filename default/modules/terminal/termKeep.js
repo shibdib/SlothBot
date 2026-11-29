@@ -18,6 +18,12 @@ function powerKeepAmount(room) {
 // One lab load. Enough to pre-reserve upgrader WORK boosts so spawn/claim can start.
 const UPGRADE_BOOST_WORKING_STOCK = 3000;
 const CORE_BAR_KEEP = 10000;
+// A hub or core keeps about one lab fill of a base mineral. A lab room only
+// needs one fill of its reagent, not a 10k pile.
+const BASE_MINERAL_KEEP = 3000;
+// A sole-source room (its own mineral feeds its own commodity) keeps only a
+// small working stock, so the rest of the mineral can leave for labs elsewhere.
+const SELF_MINERAL_KEEP = 5000;
 const COMBAT_BOOST_TYPES = ['attack', 'ranged_attack', 'heal', 'tough', 'dismantle', 'move'];
 
 let ALL_BOOSTS_SET = null;
@@ -330,7 +336,8 @@ function getRoomOperationalNeed(room, resource) {
     for (let i = 0; i < labs.length; i++) {
         const mem = labs[i].memory;
         if (!mem) continue;
-        if (mem.itemNeeded === resource) need = Math.max(need, REACTION_AMOUNT);
+        // A lab need is one fill, not a full reaction batch.
+        if (mem.itemNeeded === resource) need = Math.max(need, BASE_MINERAL_KEEP);
         if (mem.neededBoost === resource) need = Math.max(need, mem.amount || 0);
     }
     if (isUpgradeBoost(resource)) {
@@ -355,7 +362,10 @@ function getOperationalProtectAmount(room, resource) {
     if (room.memory.commodityProduction) {
         const comm = COMMODITIES[room.memory.commodityProduction];
         if (comm && comm.components && comm.components[resource]) {
-            protect = Math.max(protect, REACTION_AMOUNT);
+            // A sole-source room protects only its working stock of its own
+            // mineral; other recipe components keep the full reaction amount.
+            const own = !!room.mineral && room.mineral.mineralType === resource;
+            protect = Math.max(protect, own ? SELF_MINERAL_KEEP : REACTION_AMOUNT);
         }
     }
     return protect;
@@ -498,6 +508,47 @@ function addRoomKeepDemand(room, demand, resourceSet) {
     }
 }
 
+// Compounds that some lab room is waiting on. Rebuilt at most every
+// OPEN_NEED_TTL ticks by one walk of MY_ROOMS, so the core/hub shelf check
+// adds no per-call room scans.
+const OPEN_NEED_TTL = 20;
+let openNeedTick = -Infinity;
+let openNeedMap = null;
+
+function openLabNeedMap() {
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (openNeedMap && now - openNeedTick < OPEN_NEED_TTL) return openNeedMap;
+    const map = Object.create(null);
+    const names = (typeof MY_ROOMS !== 'undefined' && MY_ROOMS) || [];
+    for (let i = 0; i < names.length; i++) {
+        const room = Game.rooms[names[i]];
+        const labs = room && room.labs;
+        if (!labs) continue;
+        const seen = Object.create(null);
+        for (let j = 0; j < labs.length; j++) {
+            const need = labs[j].memory && labs[j].memory.itemNeeded;
+            if (!need || seen[need]) continue;
+            seen[need] = true;
+            // A room already stocked above one fill is not waiting on this lab.
+            if (warehouseAmount(room, need) >= BASE_MINERAL_KEEP) continue;
+            (map[need] || (map[need] = [])).push(room.name);
+        }
+    }
+    openNeedMap = map;
+    openNeedTick = now;
+    return map;
+}
+
+/** True when a room other than `room` has a lab waiting on this resource. */
+function otherRoomNeedsLab(room, resource) {
+    const list = openLabNeedMap()[resource];
+    if (!list || !room) return false;
+    for (let i = 0; i < list.length; i++) {
+        if (list[i] !== room.name) return true;
+    }
+    return false;
+}
+
 function computeRoomKeepAmount(room, resource) {
     if (typeof IS_SEASON !== 'undefined' && IS_SEASON
         && typeof RESOURCE_THORIUM !== 'undefined' && resource === RESOURCE_THORIUM) {
@@ -533,15 +584,22 @@ function computeRoomKeepAmount(room, resource) {
         // An open T3 chain ships its intermediates. A core's BOOST_AMOUNT
         // shelf would pin the pile in the wrong room.
         if (precursorInDemand(resource)) return getRoomOperationalNeed(room, resource);
-        if (isCoreRoom(room) || isHubRoom(room)) return BOOST_AMOUNT(room, resource);
+        if (isCoreRoom(room) || isHubRoom(room)) {
+            // Another room has a lab waiting on this compound: ship the surplus
+            // instead of pinning the global shelf here.
+            if (otherRoomNeedsLab(room, resource)) return getRoomOperationalNeed(room, resource);
+            return BOOST_AMOUNT(room, resource);
+        }
         return getRoomOperationalNeed(room, resource);
     }
     if (resource === RESOURCE_BATTERY) return 1000;
-    if (room.memory.commodityProduction && room.mineral && room.mineral.mineralType === resource) return REACTION_AMOUNT * 2;
+    // Sole-source room: keep only a small working stock of its own mineral.
+    if (room.memory.commodityProduction && room.mineral && room.mineral.mineralType === resource) return SELF_MINERAL_KEEP;
     const minerals = mineralSet();
     if (minerals && minerals.has(resource)) {
         if (!room.terminal) return 0;
-        if (isHubRoom(room) || isCoreRoom(room) || roomUsesResource(room, resource)) return REACTION_AMOUNT;
+        // Base minerals: one lab fill per hub/core/using room, not a 10k pile.
+        if (isHubRoom(room) || isCoreRoom(room) || roomUsesResource(room, resource)) return BASE_MINERAL_KEEP;
         return 0;
     }
     if (compressed && compressed.has(resource)) {

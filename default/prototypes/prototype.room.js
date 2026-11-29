@@ -498,7 +498,14 @@ Object.defineProperty(Room.prototype, 'hostileStructures', {
 
 Object.defineProperty(Room.prototype, 'droppedResources', {
     get: function () {
-        if (!this._droppedResources) this._droppedResources = this.find(FIND_DROPPED_RESOURCES, {filter: r => r.resourceType !== RESOURCE_ENERGY});
+        if (!this._droppedResources) {
+            const raw = this.find(FIND_DROPPED_RESOURCES);
+            const out = [];
+            for (let i = 0; i < raw.length; i++) {
+                if (raw[i].resourceType !== RESOURCE_ENERGY) out.push(raw[i]);
+            }
+            this._droppedResources = out;
+        }
         return this._droppedResources;
     },
     enumerable: false,
@@ -509,27 +516,18 @@ Object.defineProperty(Room.prototype, 'droppedEnergy', {
     get: function () {
         if (!this._droppedEnergy) {
             const hostiles = this.hostileCreeps;
-            if (this._skCreepsTick !== Game.time) {
-                this._skCreeps = this.creeps.filter(c => c.owner && c.owner.username === 'Source Keeper');
-                this._skCreepsTick = Game.time;
-            }
+            if (this._skCreepsTick !== Game.time) classifyRoomCreeps(this);
             const keepers = this._skCreeps || [];
-            if (hostiles.length || keepers.length) {
-                this._droppedEnergy = this.find(FIND_DROPPED_RESOURCES, {
-                    filter: r => {
-                        if (r.resourceType !== RESOURCE_ENERGY) return false;
-                        for (let i = 0; i < hostiles.length; i++) {
-                            if (r.pos.getRangeTo(hostiles[i]) <= 3) return false;
-                        }
-                        for (let i = 0; i < keepers.length; i++) {
-                            if (r.pos.getRangeTo(keepers[i]) <= 3) return false;
-                        }
-                        return true;
-                    },
-                });
-            } else {
-                this._droppedEnergy = this.find(FIND_DROPPED_RESOURCES, {filter: r => r.resourceType === RESOURCE_ENERGY});
+            const raw = this.find(FIND_DROPPED_RESOURCES);
+            const out = [];
+            const avoid = hostiles.length || keepers.length;
+            for (let i = 0; i < raw.length; i++) {
+                const r = raw[i];
+                if (r.resourceType !== RESOURCE_ENERGY) continue;
+                if (avoid && (rangeToAny(r.pos, hostiles, 3) || rangeToAny(r.pos, keepers, 3))) continue;
+                out.push(r);
             }
+            this._droppedEnergy = out;
         }
         return this._droppedEnergy;
     },
@@ -578,38 +576,62 @@ function nameInList(name, set, list) {
     return !!(list && list.includes(name));
 }
 
+function rangeToAny(pos, list, maxRange) {
+    for (let i = 0; i < list.length; i++) {
+        if (pos.getRangeTo(list[i]) <= maxRange) return true;
+    }
+    return false;
+}
+
+// One walk of room.creeps fills hostile / friendly / allied / SK. Power creeps
+// still join hostiles only, matching the previous getters.
+function classifyRoomCreeps(room) {
+    if (room._creepClassified) return;
+    room._creepClassified = true;
+    const hostiles = [];
+    const friendly = [];
+    const allied = [];
+    const sk = [];
+    const friendSet = typeof FRIENDLIES_SET !== 'undefined' ? FRIENDLIES_SET : null;
+    const hostileSet = typeof HOSTILES_SET !== 'undefined' ? HOSTILES_SET : null;
+    const friendList = typeof FRIENDLIES !== 'undefined' ? FRIENDLIES : null;
+    const hostileList = typeof HOSTILES !== 'undefined' ? HOSTILES : null;
+    const threatList = typeof THREATS !== 'undefined' ? THREATS : null;
+    const creeps = room.creeps;
+    for (let i = 0; i < creeps.length; i++) {
+        const c = creeps[i];
+        const owner = safeOwnerName(c);
+        if (owner === 'Source Keeper') sk.push(c);
+        const mine = safeIsMy(c);
+        const isFriend = nameInList(owner, friendSet, friendList);
+        const isThreat = nameInList(owner, null, threatList);
+        const isHostileName = nameInList(owner, hostileSet, hostileList);
+        if (owner && !mine && owner !== 'Source Keeper'
+            && !(isFriend && !isHostileName)) {
+            hostiles.push(c);
+        }
+        if ((isFriend || mine) && (!owner || !isThreat)) friendly.push(c);
+        if (owner && !mine && isFriend && !isThreat) allied.push(c);
+    }
+    const power = room.powerCreeps;
+    for (let i = 0; i < power.length; i++) {
+        const c = power[i];
+        const owner = safeOwnerName(c);
+        if (!owner || safeIsMy(c)) continue;
+        if (nameInList(owner, friendSet, friendList)
+            && !nameInList(owner, hostileSet, hostileList)) continue;
+        hostiles.push(c);
+    }
+    room._Hostilecreeps = hostiles;
+    room._friendlyCreeps = friendly;
+    room._alliedCreeps = allied;
+    room._skCreeps = sk;
+    room._skCreepsTick = Game.time;
+}
+
 Object.defineProperty(Room.prototype, 'hostileCreeps', {
     get: function () {
-        if (!this._Hostilecreeps) {
-            const out = [];
-            const friendSet = typeof FRIENDLIES_SET !== 'undefined' ? FRIENDLIES_SET : null;
-            const hostileSet = typeof HOSTILES_SET !== 'undefined' ? HOSTILES_SET : null;
-            const isEnemy = (owner) => {
-                if (!owner || owner === 'Source Keeper') return false;
-                if (nameInList(owner, friendSet, typeof FRIENDLIES !== 'undefined' ? FRIENDLIES : null)
-                    && !nameInList(owner, hostileSet, typeof HOSTILES !== 'undefined' ? HOSTILES : null)) {
-                    return false;
-                }
-                return true;
-            };
-            const creeps = this.creeps;
-            for (let i = 0; i < creeps.length; i++) {
-                const c = creeps[i];
-                const owner = safeOwnerName(c);
-                if (!owner || safeIsMy(c) || !isEnemy(owner)) continue;
-                out.push(c);
-            }
-            const power = this.powerCreeps;
-            for (let i = 0; i < power.length; i++) {
-                const c = power[i];
-                const owner = safeOwnerName(c);
-                if (!owner || safeIsMy(c)) continue;
-                if (nameInList(owner, friendSet, typeof FRIENDLIES !== 'undefined' ? FRIENDLIES : null)
-                    && !nameInList(owner, hostileSet, typeof HOSTILES !== 'undefined' ? HOSTILES : null)) continue;
-                out.push(c);
-            }
-            this._Hostilecreeps = out;
-        }
+        if (!this._Hostilecreeps) classifyRoomCreeps(this);
         return this._Hostilecreeps;
     },
     enumerable: false,
@@ -618,12 +640,7 @@ Object.defineProperty(Room.prototype, 'hostileCreeps', {
 
 Object.defineProperty(Room.prototype, 'friendlyCreeps', {
     get: function () {
-        if (!this._friendlyCreeps) {
-            this._friendlyCreeps = _.filter(this.creeps, c => {
-                const owner = safeOwnerName(c);
-                return (owner && _.includes(FRIENDLIES, owner) || safeIsMy(c)) && (!owner || !_.includes(THREATS, owner));
-            });
-        }
+        if (!this._friendlyCreeps) classifyRoomCreeps(this);
         return this._friendlyCreeps;
     },
     enumerable: false,
@@ -632,12 +649,7 @@ Object.defineProperty(Room.prototype, 'friendlyCreeps', {
 
 Object.defineProperty(Room.prototype, 'alliedCreeps', {
     get: function () {
-        if (!this._alliedCreeps) {
-            this._alliedCreeps = _.filter(this.creeps, c => {
-                const owner = safeOwnerName(c);
-                return owner && !safeIsMy(c) && _.includes(FRIENDLIES, owner) && !_.includes(THREATS, owner);
-            });
-        }
+        if (!this._alliedCreeps) classifyRoomCreeps(this);
         return this._alliedCreeps;
     },
     enumerable: false,
@@ -662,9 +674,16 @@ Object.defineProperty(Room.prototype, 'tombstones', {
     get: function () {
         if (!this._tombstones) {
             const hostiles = this.hostileCreeps;
-            this._tombstones = hostiles.length
-                ? this.find(FIND_TOMBSTONES, {filter: r => hostiles.every(h => r.pos.getRangeTo(h) > 3)})
-                : this.find(FIND_TOMBSTONES);
+            const raw = this.find(FIND_TOMBSTONES);
+            if (!hostiles.length) {
+                this._tombstones = raw;
+            } else {
+                const out = [];
+                for (let i = 0; i < raw.length; i++) {
+                    if (!rangeToAny(raw[i].pos, hostiles, 3)) out.push(raw[i]);
+                }
+                this._tombstones = out;
+            }
         }
         return this._tombstones;
     },
@@ -676,9 +695,16 @@ Object.defineProperty(Room.prototype, 'ruins', {
     get: function () {
         if (!this._ruins) {
             const hostiles = this.hostileCreeps;
-            this._ruins = hostiles.length
-                ? this.find(FIND_RUINS, {filter: r => hostiles.every(h => r.pos.getRangeTo(h) > 3)})
-                : this.find(FIND_RUINS);
+            const raw = this.find(FIND_RUINS);
+            if (!hostiles.length) {
+                this._ruins = raw;
+            } else {
+                const out = [];
+                for (let i = 0; i < raw.length; i++) {
+                    if (!rangeToAny(raw[i].pos, hostiles, 3)) out.push(raw[i]);
+                }
+                this._ruins = out;
+            }
         }
         return this._ruins;
     },

@@ -502,6 +502,54 @@ const idleFor = loadIdleFor();
     partialPath = false;
 }
 
+// --- Economy maze-ops miss: PathFinder backs off; military does not ---
+
+{
+    global.INTEL[HOME] = {obstacles: 1};
+    global._pfFail = Object.create(null);
+    searches = 0;
+    const h = makeCreep('hau-maze-back', 25, 25, {role: 'hauler', colony: HOME});
+    for (let i = 0; i < 20; i++) step(h, hopTarget(), {range: 22});
+    assert(searches >= 2, 'maze-room economy hop still retries after backoff, got ' + searches);
+    assert(searches <= 6, 'maze-room economy hop does not search every tick, got ' + searches);
+    assert(h.idleCalls.length === 0, 'search backoff is not idleFor');
+    delete global.INTEL[HOME];
+    global._pfFail = Object.create(null);
+}
+
+{
+    global.INTEL[HOME] = {obstacles: 1};
+    global._pfFail = Object.create(null);
+    searches = 0;
+    const m = makeCreep('att-maze-back', 25, 25, {role: 'attacker', military: true});
+    for (let i = 0; i < 8; i++) step(m, hopTarget(), {range: 22});
+    assert(searches >= 6, 'military maze searches are not backed off, got ' + searches);
+    delete global.INTEL[HOME];
+    global._pfFail = Object.create(null);
+}
+
+{
+    global.INTEL[HOME] = {obstacles: 1};
+    global._pfFail = Object.create(null);
+    global._pfSkipWork = Object.create(null);
+    const h = makeCreep('hau-drop', 25, 25, {
+        role: 'hauler',
+        colony: HOME,
+        destination: 'E37S16',
+        energyDestination: 'pile1',
+        constructionSite: 'site1',
+        task: 'build',
+    });
+    for (let i = 0; i < 20; i++) step(h, hopTarget(), {range: 22});
+    assert(!h.memory.energyDestination, 'three maze misses drop energyDestination');
+    assert(!h.memory.constructionSite, 'three maze misses drop constructionSite');
+    assert(h.memory.destination === 'E37S16', 'three maze misses keep the room destination');
+    assert(h.idleCalls.length === 0, 'dest drop is not idleFor');
+    delete global.INTEL[HOME];
+    global._pfFail = Object.create(null);
+    global._pfSkipWork = Object.create(null);
+}
+
 if (failed) {
     console.error(failed + ' failed');
     process.exit(1);

@@ -2806,9 +2806,18 @@ function planNukerEnergyDuty(room, storage, cap) {
 
 // Duties labTech hands to a live colony hauler, in run order. Reuses the
 // labTech finders so both paths plan the same work. Null when nothing is due.
+let haulerDutyTick = -1;
+const haulerDutyMemo = Object.create(null);
+
 RoleLabTech.planHaulerDuty = function (room, creep) {
     if (!room) return null;
     const cap = (creep && creep.store && creep.store.getCapacity()) || 0;
+    if (haulerDutyTick !== Game.time) {
+        haulerDutyTick = Game.time;
+        for (const k in haulerDutyMemo) delete haulerDutyMemo[k];
+    }
+    const key = room.name + '|' + cap;
+    if (Object.prototype.hasOwnProperty.call(haulerDutyMemo, key)) return haulerDutyMemo[key];
     const planner = Object.create(RoleLabTech.prototype);
     planner.room = room;
     planner.haulerDutyPlanner = true;
@@ -2842,7 +2851,9 @@ RoleLabTech.planHaulerDuty = function (room, creep) {
         if (relief && !relief.swapReverse) task = relief;
     }
     if (!task && storage && terminal) task = planner.findAllyEnergyExport(storage, terminal);
-    return task || null;
+    const planned = task || null;
+    haulerDutyMemo[key] = planned;
+    return planned;
 };
 
 RoleLabTech.planAllyExportTask = function (room, carry) {

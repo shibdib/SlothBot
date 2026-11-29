@@ -302,22 +302,39 @@ function scanRampartHits(room, dyingHits, unsafeHits, thinHits) {
 }
 
 /**
- * Peaceful RCL8 at or above the 10M baseline (no threat, no armed hostiles,
+ * Peaceful RCL8 at or above its rampart target (no threat, no armed hostiles,
  * no nuke plan) needs one pumping waller, not a pack. Checked on rampart hits.
+ * The target is the 10M baseline, or the threat-scaled band when one is set.
  */
-function peacefulRcl8AtBaseline(room, nukePlan, minHits) {
+function peacefulRcl8AtBaseline(room, nukePlan, minHits, hitsTarget) {
     if (nukePlan) return false;
     if (!(room.controller && room.controller.level >= 8)) return false;
-    if (!(minHits < Infinity) || minHits < RCL8_BARRIER_FLOOR) return false;
+    if (!(minHits < Infinity) || minHits < hitsTarget) return false;
     if (countArmedHostiles(room) > 0) return false;
     const intel = (typeof INTEL !== 'undefined' && INTEL) ? INTEL[room.name] : undefined;
     return !(readThreat(intel, Game.time) > 0);
 }
 
+function roomHasLiveThreat(room) {
+    if (countArmedHostiles(room) > 0) return true;
+    const intel = (typeof INTEL !== 'undefined' && INTEL) ? INTEL[room.name] : undefined;
+    return readThreat(intel, Game.time) > 0;
+}
+
 function resolveWallerNeed(room, barrierSites, spareIncome) {
+    // Refresh the threat band on its own cadence (INTEL walk), then read the cache.
+    let band = 0;
+    try {
+        const rampartThreat = require('module.rampartThreat');
+        rampartThreat.refreshRampartThreat(room);
+        band = rampartThreat.rampartThreatLevel(room);
+    } catch (e) {
+        band = 0;
+    }
     // RCL8 below the barrier floor keeps a waller; a hole well under it gets two.
     // One rampart walk feeds min hits and every threshold count.
-    const scan = scanRampartHits(room, rampartHitsFloor(), rampartSafeHits(), barrierHitsTarget(room, false));
+    const hitsTarget = barrierHitsTarget(room, false);
+    const scan = scanRampartHits(room, rampartHitsFloor(), rampartSafeHits(), hitsTarget);
     const minHits = scan.min;
     const rcl8Hungry = !!(room.controller && room.controller.level >= 8 && minHits < RCL8_BARRIER_FLOOR);
     const hungryCount = rcl8Hungry ? (minHits < RCL8_BARRIER_FLOOR / 2 ? 2 : 1) : 0;
@@ -328,11 +345,15 @@ function resolveWallerNeed(room, barrierSites, spareIncome) {
         allowsSeal = !!(room.controller && room.controller.level >= 6 && room.towers && room.towers.length);
     }
     const nuke = nukeDefenseStatus(room);
-    const nukePlan = wallerNukePlan(nuke.short, nuke.eta, barrierEnergyState(room));
+    const spendNow = barrierEnergyState(room);
+    const nukePlan = wallerNukePlan(nuke.short, nuke.eta, spendNow);
+    // Above the threat-scaled target with a surplus, one waller keeps pumping toward hitsMax.
+    const pumpAbove = !!(room.controller && room.controller.level >= 8)
+        && minHits < Infinity && minHits >= hitsTarget && spendNow >= 3;
     if (!allowsSeal) {
-        if (!nukePlan && !rcl8Hungry) return {wallerCount: 0, urgentWalls: false, pumping: false, nukeBand: null, hungry: false};
+        if (!nukePlan && !rcl8Hungry && !pumpAbove) return {wallerCount: 0, urgentWalls: false, pumping: false, nukeBand: null, hungry: false};
         return {
-            wallerCount: Math.max(nukePlan ? nukePlan.count : 0, hungryCount),
+            wallerCount: Math.max(nukePlan ? nukePlan.count : 0, hungryCount, pumpAbove ? 1 : 0),
             urgentWalls: true,
             pumping: false,
             nukeBand: nukePlan ? nukePlan.band : null,
@@ -367,8 +388,14 @@ function resolveWallerNeed(room, barrierSites, spareIncome) {
     // already at the operating target, cap to one waller and let the body drip.
     const atTarget = dying === 0 && unsafe === 0 && thin === 0;
     wallerCount = applyLowIncomeWallerCap(wallerCount, spendState, spareIncome, nukePlan, atTarget);
-    // Peaceful RCL8 at the 10M baseline keeps one waller pumping (never 0).
-    if (peacefulRcl8AtBaseline(room, nukePlan, minHits)) wallerCount = Math.min(wallerCount, 1);
+    // A frontline room still under its 100M target gets one extra waller on top of today's count.
+    // A live in-room threat or armed hostile already runs at urgent priority with today's count; no extra there.
+    const liveRoomThreat = roomHasLiveThreat(room);
+    if (band >= 2 && minHits < hitsTarget && wallerCount > 0 && !liveRoomThreat) wallerCount += 1;
+    // Peaceful RCL8 at the 10M baseline keeps one waller pumping (never 0). Threat bands skip this cap.
+    if (band === 0 && peacefulRcl8AtBaseline(room, nukePlan, minHits, RCL8_BARRIER_FLOOR)) wallerCount = Math.min(wallerCount, 1);
+    // Above target with a surplus: one pumping waller, never 0.
+    if (pumpAbove) wallerCount = Math.max(wallerCount, 1);
     if (nukePlan) wallerCount = Math.max(wallerCount, nukePlan.count);
     if (rcl8Hungry) wallerCount = Math.max(wallerCount, 1);
     return {

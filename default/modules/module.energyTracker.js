@@ -77,18 +77,34 @@ function roomSlot(name, buckets) {
 let upgraderWorkTick = -1;
 let upgraderWork = null;
 
+function eachWorldCreep(fn) {
+    const world = typeof global !== 'undefined' ? global.world : null;
+    if (world && world.colonyCreeps) {
+        for (const name in world.colonyCreeps) {
+            const list = world.colonyCreeps[name];
+            if (!list) continue;
+            for (let i = 0; i < list.length; i++) fn(list[i]);
+        }
+        const mil = world.militaryCreeps;
+        if (mil) {
+            for (let i = 0; i < mil.length; i++) fn(mil[i]);
+        }
+        return;
+    }
+    const creeps = Game.creeps;
+    for (const creepName in creeps) fn(creeps[creepName]);
+}
+
 function upgraderWorkIn(roomName) {
     if (upgraderWorkTick !== Game.time) {
         upgraderWorkTick = Game.time;
         upgraderWork = Object.create(null);
-        const creeps = Game.creeps;
-        for (const creepName in creeps) {
-            const c = creeps[creepName];
-            if (!c || c.spawning || !c.pos) continue;
+        eachWorldCreep((c) => {
+            if (!c || c.spawning || !c.pos) return;
             const mem = c.memory;
-            if (!mem || mem.role !== 'upgrader') continue;
+            if (!mem || mem.role !== 'upgrader') return;
             upgraderWork[c.pos.roomName] = (upgraderWork[c.pos.roomName] || 0) + c.getActiveBodyparts(WORK);
-        }
+        });
     }
     return (upgraderWork && upgraderWork[roomName]) || 0;
 }
@@ -172,12 +188,26 @@ function colonyGetOrInit(homeName) {
     return c;
 }
 
+function containerById(room) {
+    if (room._etContTick === Game.time) return room._etContMap;
+    const map = Object.create(null);
+    const list = room.containers || [];
+    for (let i = 0; i < list.length; i++) {
+        const s = list[i];
+        if (s && s.id) map[s.id] = s;
+    }
+    room._etContTick = Game.time;
+    room._etContMap = map;
+    return map;
+}
+
 function sourceAudit(room, harvestedIds, assignedIds) {
     const sources = room.sources || [];
     const regen = (typeof ENERGY_REGEN_TIME === 'number' && ENERGY_REGEN_TIME) || 300;
     const fallbackCap = (typeof SOURCE_ENERGY_CAPACITY === 'number' && SOURCE_ENERGY_CAPACITY) || 3000;
     const padCap = (typeof CONTAINER_CAPACITY === 'number' && CONTAINER_CAPACITY) || 2000;
     const padFullAt = padCap * 0.9;
+    const cmap = containerById(room);
     let pot = 0;
     let idle = 0;
     let waste = 0;
@@ -195,7 +225,7 @@ function sourceAudit(room, harvestedIds, assignedIds) {
         const mem = src.memory;
         const cid = mem && mem.container;
         if (cid) {
-            const container = Game.getObjectById(cid);
+            const container = cmap[cid] || Game.getObjectById(cid);
             if (container && container.store) {
                 const e = container.store[RESOURCE_ENERGY] || 0;
                 cont += e;
@@ -1587,4 +1617,5 @@ profiler.registerObject({
 module.exports = {
     tickRoom, snapshot, colonySnapshot, colonyTrend, runAll, roomSlot, finishTick,
     noteSpawn, status, testNotify, remoteLeakReason,
+    sourceAudit, upgraderWorkIn,
 };
