@@ -318,8 +318,12 @@ function testMoveGuards() {
         'a lab wait is a chosen hold, not a stall');
     assert(shape.dojoFault({kind: 'move-stuck', rc: 0, fatigue: 0, swap: false, issued: true, moved: false, streak: 3, hold: true}) === '',
         'an explicit hold is not a stall');
+    assert(shape.dojoFault({kind: 'move-stuck', rc: 0, fatigue: 0, swap: false, issued: true, moved: false, streak: 3, labWait: true, boostOpen: false}) === 'move-stuck',
+        'a finished body holding a stand is a stall, not a lab wait');
     assert(shape.boostParkRange(false) === 2 && shape.boostParkRange(true) === 1,
         'wait off the stand until the lab is ready, then step on');
+    assert(shape.boostClearRange() === 3 && shape.onBoostPad(2) === true && shape.onBoostPad(3) === false,
+        'a finished body must leave the Chebyshev-2 wait ring');
     assert(shape.dojoFault({kind: 'move-stuck', rc: 0, fatigue: 0, swap: false, issued: true, moved: false, streak: 3}) === 'move-stuck',
         'three OK moves that do not change position are a stall');
     assert(shape.dojoFault({kind: 'move-stuck', rc: 0, fatigue: 0, swap: false, issued: true, moved: false, blocked: true, creepBlock: false, streak: 1}) === 'move-stuck',

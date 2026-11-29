@@ -590,6 +590,12 @@ function testBlockedLabTile() {
         'the creep that still needs the dose keeps the tile');
     assert(claims.shouldVacatePad({done: true, adjacent: false, mateNeeds: true}) === false,
         'a finished creep that is not on the pad does not move for it');
+    assert(claims.shouldVacatePad({done: true, range: 2, mateNeeds: true}) === true,
+        'a finished body on the Chebyshev-2 wait ring vacates');
+    assert(claims.shouldVacatePad({done: true, range: 2, incoming: true}) === true,
+        'a finished body leaves the ring while later wave bodies are still spawning');
+    assert(claims.shouldVacatePad({done: true, range: 3, mateNeeds: true}) === false,
+        'a finished body already off the ring stays put');
     assert(claims.boostQueueWait({
         range: 2,
         mates: [{needsLab: true, done: false, adjacent: true}],

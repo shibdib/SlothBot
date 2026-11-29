@@ -97,7 +97,7 @@ function trackDbg(creep) {
                 via: rec.via || '',
             };
             rec.stuckStreak = 0;
-        } else if (rec.labWait) {
+        } else if (rec.labWait && require('siegeSquad').boostsPending(creep.memory)) {
             rec.stuckStreak = 0;
         } else if (rec.hadMove && rec.lastRc === 0 && !(rec.lastFat > 0) && rec.pos && !shape.posChanged(rec.pos, now)) {
             if (rec.tileBlocked && !rec.swap) {
@@ -592,6 +592,7 @@ class RoleLongbowSquad {
                 kind: 'move-stuck', rc: 0, fatigue: 0, swap: false, issued: true, moved: false,
                 streak: rec.stuck.streak || 0, blocked: !!rec.stuck.blocked, creepBlock: false,
                 labWait: !!rec.labWait, hold: rec.stuck.path === 'lab-wait' || rec.stuck.via === 'lab-wait',
+                boostOpen: require('siegeSquad').boostsPending(creep.memory),
             }, (rec.stuck.path || '') + ' ' + (rec.stuck.via || '') + ' ' + (rec.stuck.tile || ''));
         }
         rec.stuck = null;
@@ -1175,9 +1176,9 @@ class RoleLongbowSquad {
             // holdForWave so bind/commit/abort can fire while bodies sit at labs.
             if (!(waitFor > 1) || this.isSquadCommitted(this.creep)) return true;
         }
-        // A finished body must not keep the only adjacent tile. The move is
-        // this tick's intent; holdForWave still decides commit vs wait.
-        if (this.creep.memory.boostAttempt) this.vacateBoostPad(this.creep);
+        // A finished body must not keep a stand or the wait ring. The move
+        // is this tick's intent; holdForWave still decides commit vs wait.
+        this.vacateBoostPad(this.creep);
         return false;
     }
 
@@ -3168,18 +3169,21 @@ class RoleLongbowSquad {
     }
 
     vacateBoostPad(creep) {
-        if (!creep || !creep.memory || !creep.memory.boostAttempt || !creep.pos || !creep.room) return false;
+        if (!creep || !creep.memory || !creep.pos || !creep.room) return false;
         const shape = require('siegeSquad');
         // Committed squads do not walk back to the pad at all.
         if (shape.squadCommitted(creep.memory)) return false;
-        // Cheap range test first. Only a body within range 1 of a lab can
-        // block a pad, and the wave scan below walks every wave creep
-        // (twice per tick per body). Same result, fewer scans.
+        // Still owed a boost: this body's lab walk owns the tile.
+        if (shape.boostsPending(creep.memory)) return false;
+        // The wait ring is Chebyshev 2. A finished body on it still walls
+        // in a mate that has to reach a stand (dojo SB-24 r15/r16:
+        // 34,29 / 35,28 / 36,28 for 300+ ticks).
+        const padRange = shape.boostParkRange(false);
         const labs = creep.room.labs || [];
         let padLab = null;
         for (let i = 0; i < labs.length; i++) {
             const lab = labs[i];
-            if (!lab || !lab.pos || creep.pos.getRangeTo(lab) >= 2) continue;
+            if (!lab || !lab.pos || creep.pos.getRangeTo(lab) > padRange) continue;
             padLab = lab;
             break;
         }
@@ -3187,9 +3191,12 @@ class RoleLongbowSquad {
         const wave = this.sameWaveLive(creep);
         const mems = [];
         for (let i = 0; i < wave.length; i++) if (wave[i] && wave[i].memory) mems.push(wave[i].memory);
-        // While a mate still has a claim, a finished body walks itself at
-        // least two tiles off every lab. The engine does not issue that step.
-        if (!shape.waveBoostOpen(mems)) return false;
+        // Leave while a mate still has a claim, or while the rest of the
+        // waitFor wave has not spawned yet. Waiting for a live claim left
+        // the first body on the ring until body #2 popped.
+        const waitFor = (creep.memory.misc && creep.memory.misc.waitFor) || 0;
+        const incoming = waitFor > 1 && wave.length < waitFor;
+        if (!shape.waveBoostOpen(mems) && !incoming) return false;
         if (creep.leaveBoostPad) creep.leaveBoostPad(padLab);
         else {
             creep._padBlocked = padLab.id;

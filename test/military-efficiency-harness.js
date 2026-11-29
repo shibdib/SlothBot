@@ -366,7 +366,8 @@ function mkRole(opts) {
 
     t = mkRole({boosting: false});
     t.r.housekeeping();
-    assert(t.log.indexOf('vacateBoostPad') < 0, 'housekeeping: no pad vacate before boosting is attempted');
+    assert(t.log.indexOf('vacateBoostPad') >= 0,
+        'housekeeping: always asks the pad to vacate; the helper no-ops if still boosting');
 })();
 
 (function testOperations() {

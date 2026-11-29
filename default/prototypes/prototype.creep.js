@@ -3241,39 +3241,30 @@ function stepOffBoostLab(creep, lab, force) {
     }
     const room = creep.room;
     const terrain = room.getTerrain();
-    const labs = room.labs && room.labs.length ? room.labs : [lab];
-    let best = null;
-    let bestDist = Infinity;
-    // At least two tiles from every lab, so a finished body is not a stand.
-    for (let r = 2; r <= 6 && !best; r++) {
-        for (let dx = -r; dx <= r; dx++) {
-            for (let dy = -r; dy <= r; dy++) {
-                if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
-                const x = creep.pos.x + dx;
-                const y = creep.pos.y + dy;
-                if (x < 1 || x > 48 || y < 1 || y > 48) continue;
-                let close = false;
-                for (let i = 0; i < labs.length; i++) {
-                    const p = labs[i] && labs[i].pos;
-                    if (!p) continue;
-                    if (Math.max(Math.abs(p.x - x), Math.abs(p.y - y)) < 2) { close = true; break; }
-                }
-                if (close) continue;
-                if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
-                const pos = new RoomPosition(x, y, room.name);
-                if (pos.checkForObstacleStructure && pos.checkForObstacleStructure()) continue;
-                const occ = pos.checkForCreep && pos.checkForCreep();
-                if (occ && occ.id !== creep.id) continue;
-                const d = creep.pos.getRangeTo(pos);
-                if (d < bestDist) {
-                    bestDist = d;
-                    best = pos;
-                }
-            }
-        }
+    const raw = room.labs && room.labs.length ? room.labs : [lab];
+    const labs = [];
+    for (let i = 0; i < raw.length; i++) {
+        const p = raw[i] && raw[i].pos;
+        if (p) labs.push({x: p.x, y: p.y});
     }
+    // Off the Chebyshev-2 wait ring, not only the adjacent stand. Finished
+    // bodies that parked on 34,29 / 35,28 pinned later boosts for 300+
+    // ticks (dojo SB-24 r15/r16).
+    const tile = require('siegeSquad').labClearTile(
+        {x: creep.pos.x, y: creep.pos.y},
+        labs,
+        function (x, y) {
+            if (terrain.get(x, y) === TERRAIN_MASK_WALL) return true;
+            const pos = new RoomPosition(x, y, room.name);
+            if (pos.checkForObstacleStructure && pos.checkForObstacleStructure()) return true;
+            const occ = pos.checkForCreep && pos.checkForCreep();
+            return !!(occ && occ.id !== creep.id);
+        }
+    );
     creep.say(ICONS.boost);
-    if (best) return creep.shibMove(best, {range: 0, forceSolo: true});
+    if (tile) {
+        return creep.shibMove(new RoomPosition(tile.x, tile.y, room.name), {range: 0, forceSolo: true});
+    }
     markLabWait(creep);
     return true;
 }
@@ -4044,7 +4035,8 @@ Creep.prototype.moveNearLab = function (lab, range) {
 };
 
 Creep.prototype.leaveBoostPad = function (lab) {
-    if (!lab || !this.pos || this.pos.getRangeTo(lab) > 1) return false;
+    const pad = require('siegeSquad').boostParkRange(false);
+    if (!lab || !this.pos || this.pos.getRangeTo(lab) > pad) return false;
     return stepOffBoostLab(this, lab);
 };
 
