@@ -6,14 +6,22 @@
  * A 2x2 mask paths as one footprint. A step that does not fit drops the
  * mask and the squad snakes until a 2x2 step has fit for two ticks.
  *
- * Move model (squadStep): each tick, compute squad state once (rooms,
- * isSquare, retreating, fatigue, door geometry) and derive every body's
- * intent from it. Formed bodies all step toward the target square or all
- * hold. A body not on that square paths toward its slot — including
- * across an exit — and is never rewritten inland off a door it still
- * needs. Exit crossing is the same model with the next square one step
- * through the door. Swamp that tires one body holds the other three so
- * the square stays a square.
+ * Move model: squadMoveMode reads the world once (rooms, door band,
+ * fatigue, swamp landing) and classifies. Each mode writes every body's
+ * intent once from those facts. Formed bodies all step toward the target
+ * square or all hold. A body not on that square paths toward its slot —
+ * including across an exit — and is never rewritten inland off a door it
+ * still needs. Exit crossing is the same model with the next square one
+ * step through the door. Swamp that tires one body holds the other three
+ * so the square stays a square.
+ *
+ * Invariants (not intent rules — cost grids, traffic, issue time):
+ *   ownPass  — shove-able own creeps are passable on the target-square grid
+ *   yieldTiles / shoveOff — own creeps step off a landing; shove onto
+ *              passable tiles only
+ *   one engine intent per body
+ *   _movedThisTick / engineIssueBlocked — at most one move() per body per
+ *              tick; a prior hold/reform does not cancel the issued step
  */
 
 'use strict';
@@ -1941,10 +1949,32 @@ function inDoorBand(members, cross) {
 // target room. file: a gap under 2 wide. form: assembling a 2x2. A retreat
 // split whose cross.to is not the goal room is catch-up toward staging.
 // Formed and roll are the 2x2: any tired member holds the whole square.
-// A straggler is not that square.
+// A straggler is not that square. Fatigue facts are filled here so the
+// classifier is the only place that reads swamp/fatigue from the world.
 function squadMoveMode(members, cross, facts) {
     const f = facts || {};
     const list = members || [];
+    const live = cross && !cross.done ? cross : null;
+    const sq = f.sq || {};
+    const leader = f.leader;
+    let same = f.sameRoom;
+    if (!same) {
+        same = [];
+        const room = (leader && leader.room) || (list[0] && list[0].room);
+        for (let i = 0; i < list.length; i++) {
+            if (list[i] && list[i].room === room) same.push(list[i]);
+        }
+    }
+    const lateSwamp = !!(live && sq.rollSwamp && !live.blocked);
+    const swampArrival = !!(live && !live.blocked
+        && justReachedSwamp(list, sq.posKey, leader, f.costAt, f.costAtFrom));
+    f.lateSwamp = lateSwamp;
+    f.swampArrival = swampArrival;
+    f.rollHold = lateSwamp || swampArrival || !!(live && anyFatigue(list) && !live.blocked);
+    f.squareSwamp = !live && isSquare(same)
+        && justReachedSwamp(same, sq.posKey, leader, f.costAt, f.costAtFrom);
+    f.fatigueWait = f.rollHold || f.squareSwamp
+        || !!(live && live.wait && !live.blocked) || squareFatigued(same);
     if (list.length !== 4) return list.length ? 'form' : '';
     if (f.gap) return 'file';
     const counts = roomsOf(list);
@@ -1962,8 +1992,8 @@ function squadMoveMode(members, cross, facts) {
 
 // A formed square in dest leaves together or not at all. This is the
 // all-four-or-hold rule applied to the exit, not a geometry latch.
-function formedLeaveTogether(intents, members, combatRoom, exitDir) {
-    if (!combatRoom || !members || members.length !== 4) return;
+function leaveTogetherIntents(intents, members, combatRoom, exitDir) {
+    if (!combatRoom || !members || members.length !== 4) return null;
     const onto = [];
     let inCombat = 0;
     for (let i = 0; i < members.length; i++) {
@@ -1979,7 +2009,7 @@ function formedLeaveTogether(intents, members, combatRoom, exitDir) {
         const touch = (dir && (edgeExitStep(m.x, m.y, dir) || landRow)) || onRow;
         if (touch) onto.push(m);
     }
-    if (inCombat !== 4 || !onto.length || onto.length === 4) return;
+    if (inCombat !== 4 || !onto.length || onto.length === 4) return null;
     let shared = -1;
     let same = true;
     for (let i = 0; i < members.length; i++) {
@@ -1990,7 +2020,8 @@ function formedLeaveTogether(intents, members, combatRoom, exitDir) {
         if (shared < 0) shared = dir;
         else if (dir !== shared) same = false;
     }
-    if (same && shared > 0) return;
+    if (same && shared > 0) return null;
+    const over = Object.create(null);
     for (let i = 0; i < onto.length; i++) {
         const m = onto[i];
         const step = intents[m.name];
@@ -2006,15 +2037,23 @@ function formedLeaveTogether(intents, members, combatRoom, exitDir) {
         }
         const onExit = m.x === 0 || m.y === 0 || m.x === 49 || m.y === 49;
         if (onExit && inland) {
-            intents[m.name] = {dir: inland, source: 'pack', action: 'inland', reason: 'together'};
+            over[m.name] = {dir: inland, source: 'pack', action: 'inland', reason: 'together'};
         } else if (filing || worsens) {
-            intents[m.name] = {dir: 0, source: 'hold', action: 'stage', reason: 'together'};
+            over[m.name] = {dir: 0, source: 'hold', action: 'stage', reason: 'together'};
         } else {
-            intents[m.name] = inland
+            over[m.name] = inland
                 ? {dir: inland, source: 'pack', action: 'inland', reason: 'together'}
                 : {dir: 0, source: 'hold', action: 'hold', reason: 'together'};
         }
     }
+    return over;
+}
+
+function formedLeaveTogether(intents, members, combatRoom, exitDir) {
+    const over = leaveTogetherIntents(intents, members, combatRoom, exitDir);
+    if (!over) return;
+    const names = Object.keys(over);
+    for (let i = 0; i < names.length; i++) intents[names[i]] = over[names[i]];
 }
 
 function copyIntent(step) {
@@ -2065,22 +2104,266 @@ function landsOnExit(m, dir) {
     return nx <= 0 || ny <= 0 || nx >= 49 || ny >= 49;
 }
 
-function markCrossReason(intents, members, cross) {
-    if (!cross || cross.sub !== 'cross') return;
+function stampCrossReason(step, m, cross) {
+    if (!step || !cross || cross.sub !== 'cross' || step.dir !== cross.dir) return step;
+    if (cross.to && m && m.room === cross.to) return step;
+    if (cross.forced) {
+        step.reason = 'lane-forced';
+        step.scan = cross.scan || '';
+    } else if (cross.body) {
+        step.reason = 'body-forced';
+        step.predict = cross.predict || '';
+    }
+    return step;
+}
+
+function markChain(chain, list, m, inward) {
+    if (!m || chain[m.name]) return;
+    chain[m.name] = 1;
+    if (edgeExitStep(m.x, m.y, inward)) return;
+    const nx = m.x + DX[inward];
+    const ny = m.y + DY[inward];
+    if (nx < 0 || ny < 0 || nx > 49 || ny > 49 || onEdge(nx, ny)) return;
+    const occ = memberOn(list, m.room, nx, ny);
+    if (occ) markChain(chain, list, occ, inward);
+}
+
+// Dest-room geometry for a roll: who is outside, rear depth, inland chain,
+// and whether the four across are still unformed. Each dest body reads this
+// once; nothing later overwrites it.
+function destGeometry(members, cross, goalRoom) {
     const list = members || [];
+    const info = cross && cross.dir && cross.to ? cross : inferCross(list, goalRoom);
+    const g = {
+        info: info, inward: 0, outside: false, rear: 99, skip: false,
+        unformed: false, back: 0, dir: 0, chain: Object.create(null),
+        noInfo: false, room: '',
+    };
+    if (info && info.to) {
+        const backHop = info.from ? exitToward(info.to, info.from) : null;
+        g.inward = backHop ? oppositeDir(backHop.dir) : info.dir;
+        if (!g.inward) return g;
+        for (let i = 0; i < list.length; i++) {
+            const m = list[i];
+            if (!m) continue;
+            if (m.room !== info.to) g.outside = true;
+            else {
+                const depth = entryDepth(m, g.inward);
+                if (depth < g.rear) g.rear = depth;
+            }
+        }
+        if (!g.outside && g.rear >= 3 && !(cross && cross.to)) g.skip = true;
+        if (!g.skip) {
+            for (let i = 0; i < list.length; i++) {
+                const m = list[i];
+                if (!m || (m.fatigue || 0) > 0 || m.room !== info.to) continue;
+                const depth = entryDepth(m, g.inward);
+                if (g.outside && depth > 0) continue;
+                if (depth !== 0 && (g.outside || depth !== g.rear)) continue;
+                markChain(g.chain, list, m, g.inward);
+            }
+        }
+        if (cross && cross.to && cross.dir && !g.outside) {
+            const inside = [];
+            for (let i = 0; i < list.length; i++) {
+                if (list[i] && list[i].room === cross.to) inside.push(list[i]);
+            }
+            if (inside.length === 4 && !isSquare(inside)) {
+                g.unformed = true;
+                g.dir = cross.dir;
+                g.back = 1e9;
+                for (let i = 0; i < inside.length; i++) {
+                    const s = inside[i].x * DX[g.dir] + inside[i].y * DY[g.dir];
+                    if (s < g.back) g.back = s;
+                }
+            }
+        }
+        return g;
+    }
+    g.noInfo = true;
+    let inward = 0;
+    let room = goalRoom || '';
     for (let i = 0; i < list.length; i++) {
         const m = list[i];
-        const step = m && intents[m.name];
-        if (!step || step.dir !== cross.dir) continue;
-        if (cross.to && m.room === cross.to) continue;
-        if (cross.forced) {
-            step.reason = 'lane-forced';
-            step.scan = cross.scan || '';
-        } else if (cross.body) {
-            step.reason = 'body-forced';
-            step.predict = cross.predict || '';
+        if (!m || !onEdge(m.x, m.y)) continue;
+        if (goalRoom && m.room !== goalRoom) continue;
+        inward = inlandDir(m.x, m.y);
+        room = m.room;
+        break;
+    }
+    if (!inward) return g;
+    g.inward = inward;
+    g.room = room;
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m || m.room !== room) continue;
+        const depth = entryDepth(m, inward);
+        if (depth < g.rear) g.rear = depth;
+    }
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m || (m.fatigue || 0) > 0 || m.room !== room) continue;
+        if (entryDepth(m, inward) !== 0) continue;
+        markChain(g.chain, list, m, inward);
+    }
+    return g;
+}
+
+function destBodyIntent(m, g) {
+    if (!m || !g) return null;
+    if (g.info && g.info.to) {
+        if (m.room !== g.info.to) return null;
+        if (g.unformed && (m.x * DX[g.dir] + m.y * DY[g.dir]) > g.back + 1 && !onEdge(m.x, m.y)) {
+            return holdIntent('reform', m.fatigue || 0);
+        }
+        if (g.skip) return null;
+        if ((m.fatigue || 0) > 0) return holdIntent('tired', m.fatigue);
+        const depth = entryDepth(m, g.inward);
+        if (g.chain[m.name] || depth === 0 || (!g.outside && depth === g.rear)) {
+            return {dir: g.inward, source: 'pack', action: 'inland', reason: 'roll-in'};
+        }
+        if (g.outside || depth > g.rear) {
+            return holdIntent(g.outside ? 'room' : 'reform', m.fatigue || 0);
+        }
+        return null;
+    }
+    if (g.noInfo && g.inward && m.room === g.room) {
+        if ((m.fatigue || 0) > 0) return null;
+        const depth = entryDepth(m, g.inward);
+        if (g.chain[m.name] || depth === 0) {
+            return {dir: g.inward, source: 'pack', action: 'inland', reason: 'roll-in'};
+        }
+        if (depth > g.rear) return holdIntent('reform', m.fatigue || 0);
+    }
+    return null;
+}
+
+// One rule for a formed or rolling 2x2: any tired member holds the square.
+// Dest-room arrivals still step inland off an exit. A straggler is not this square.
+function tiredSquareIntents(members, facts) {
+    const f = facts || {};
+    const list = members || [];
+    if (!(anyFatigue(list) || f.squareSwamp || f.rollHold)) return null;
+    const geom = destGeometry(list, f.cross, f.goalRoom || f.safeRoom);
+    const intents = Object.create(null);
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m) continue;
+        const dest = destBodyIntent(m, geom);
+        if (dest) intents[m.name] = dest;
+        else if (onEdge(m.x, m.y) && (m.fatigue || 0) === 0) {
+            intents[m.name] = inlandIntent(m, 'roll-in');
+        } else {
+            intents[m.name] = holdIntent('tired', m.fatigue);
         }
     }
+    return intents;
+}
+
+function continueRollCross(members, cross, goalRoom) {
+    if (anyFatigue(members)) return null;
+    const info = cross && cross.dir && cross.to ? cross : inferCross(members, goalRoom);
+    if (!info || !info.dir || !info.to) return null;
+    const dir = info.dir;
+    const back = info.from ? exitToward(info.to, info.from) : null;
+    const list = members || [];
+    let inside = 0;
+    let outside = 0;
+    let shallow = false;
+    let stepped = false;
+    let along = 49;
+    const horizontal = dir === 1 || dir === 5;
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m) continue;
+        if (m.room === info.to) {
+            inside++;
+            if (entryDepth(m, dir) <= 1) shallow = true;
+            const column = horizontal ? m.x : m.y;
+            if (column < along) along = column;
+            if (entryDepth(m, dir) !== 0) continue;
+            if (back && dir === back.dir) continue;
+            if (edgeExitStep(m.x, m.y, dir)) continue;
+            const nx = m.x + DX[dir];
+            const ny = m.y + DY[dir];
+            if (nx < 0 || ny < 0 || nx > 49 || ny > 49 || onEdge(nx, ny)) continue;
+            stepped = true;
+        } else outside++;
+    }
+    if (!inside || (!outside && !shallow) || !stepped) return null;
+    return {dir: dir, from: info.from, to: info.to, along: info.along != null ? info.along : along};
+}
+
+function columnHoldIntent(m, list, step, cross, destIntents, goalRoom) {
+    const info = cross && cross.dir && cross.to ? cross : inferCross(list, goalRoom);
+    if (!m || !info || !info.to || m.room === info.to) return null;
+    const dir = step && step.dir || 0;
+    if (!dir) return null;
+    const hop = exitToward(m.room, info.to);
+    if (!hop || dir !== hop.dir) return null;
+    const nx = m.x + DX[dir];
+    const ny = m.y + DY[dir];
+    if (!(edgeExitStep(m.x, m.y, dir) || onEdge(nx, ny))) return null;
+    const col = destColumn(m, dir);
+    if (!col || columnReady(list, col.tiles, info.to, col.inward, destIntents)) return null;
+    if (onEdge(m.x, m.y)) {
+        const back = oppositeDir(dir);
+        return back
+            ? {dir: back, source: 'hold', action: 'wait', reason: 'column'}
+            : holdIntent('column');
+    }
+    return holdIntent('column');
+}
+
+function rollFatigueFacts(list, nearSteps, cross, facts) {
+    const info = cross && cross.dir ? cross : null;
+    const dir = info && info.dir;
+    let anyoneAcross = false;
+    const members = list || [];
+    for (let i = 0; i < members.length; i++) {
+        if (members[i] && info && info.to && members[i].room === info.to) anyoneAcross = true;
+    }
+    let squadBlock = false;
+    const release = info && (info.forced || info.body);
+    if (!anyoneAcross && dir && !release) {
+        if (anyFatigue(members)) squadBlock = true;
+        let rolling = false;
+        for (let i = 0; i < members.length; i++) {
+            const b = members[i];
+            if (!b || (info.to && b.room === info.to)) continue;
+            const st = nearSteps && nearSteps[b.name];
+            if (onEdge(b.x, b.y) || stepsOntoRing(b, (st && st.dir) || dir)) rolling = true;
+        }
+        for (let i = 0; i < members.length && !squadBlock && rolling; i++) {
+            const b = members[i];
+            if (!b || (info.to && b.room === info.to)) continue;
+            const here = roomCost(b, facts.leader, facts.costAt, facts.costAtFrom);
+            if (stepLeavesFatigue(b, dir, here, facts.costAtFar)) squadBlock = true;
+        }
+    }
+    return {info: info, dir: dir, squadBlock: squadBlock, release: release};
+}
+
+function fatigueNearIntent(m, step, fat, facts) {
+    const info = fat.info;
+    if (!m || (info && info.to && m.room === info.to)) return null;
+    const dir = fat.dir;
+    const stepDir = step && step.dir || 0;
+    const along = dir && stepDir === dir;
+    const onto = stepsOntoRing(m, stepDir) || (onEdge(m.x, m.y) && along);
+    if (!fat.squadBlock && !onto) return null;
+    if (fat.squadBlock && !along && !onto && !onEdge(m.x, m.y)) return null;
+    const here = roomCost(m, facts.leader, facts.costAt, facts.costAtFrom);
+    const own = (m.fatigue || 0) > 0
+        || (!fat.release && dir && stepLeavesFatigue(m, dir, here, facts.costAtFar));
+    if (!fat.squadBlock && !own) return null;
+    if (onEdge(m.x, m.y) && (m.fatigue || 0) === 0) {
+        const back = inlandDir(m.x, m.y);
+        return back
+            ? {dir: back, source: 'hold', action: 'wait', reason: 'fatigue', fat: m.fatigue || 0}
+            : holdIntent('fatigue', m.fatigue || 0);
+    }
+    return {dir: 0, source: 'hold', action: 'wait', reason: 'fatigue', fat: m.fatigue || 0};
 }
 
 // File: per-body steps through a gap under 2 wide. Stay in this room
@@ -2105,34 +2388,45 @@ function deriveFile(members, facts) {
 function deriveRoll(members, facts) {
     const f = facts || {};
     const list = members || [];
-    const intents = takeProposed(list, f.proposed);
+    const held = tiredSquareIntents(list, f);
+    if (held) return {intents: held, cross: f.cross};
     const goalRoom = f.goalRoom || f.safeRoom;
     let nextCross = f.cross;
-    if (anyFatigue(list) || f.squareSwamp || f.rollHold) {
-        for (let i = 0; i < list.length; i++) {
-            const m = list[i];
-            if (!m) continue;
-            if (onEdge(m.x, m.y) && (m.fatigue || 0) === 0) {
-                const step = intents[m.name];
-                if (!step || !step.dir) intents[m.name] = inlandIntent(m, 'roll-in');
-                continue;
-            }
-            intents[m.name] = holdIntent('tired', m.fatigue);
+    if (!nextCross) {
+        const inferred = continueRollCross(list, f.cross, goalRoom);
+        if (inferred) nextCross = inferred;
+    }
+    const geom = destGeometry(list, nextCross, goalRoom);
+    const destRoom = (geom.info && geom.info.to) || (geom.noInfo && geom.room) || '';
+    const destIntents = Object.create(null);
+    const nearSteps = Object.create(null);
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m) continue;
+        if (destRoom && m.room === destRoom) {
+            destIntents[m.name] = destBodyIntent(m, geom) || copyIntent(f.proposed && f.proposed[m.name]);
         }
-        forceArrivalInland(intents, list, nextCross, goalRoom);
-        return {intents: intents, cross: nextCross};
     }
-    if (!f.rollHold && !f.squareSwamp) {
-        const rolled = continueRoll(intents, list, f.cross, goalRoom);
-        if (rolled && !f.cross) nextCross = rolled;
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m || destIntents[m.name]) continue;
+        const proposed = f.proposed && f.proposed[m.name];
+        nearSteps[m.name] = columnHoldIntent(m, list, proposed, nextCross, destIntents, goalRoom)
+            || copyIntent(proposed);
     }
-    gateExitColumn(intents, list, nextCross, goalRoom);
-    if (f.costAt) {
-        holdTiredExit(intents, list, f.costAt, f.costAtFrom, f.costAtFar, f.leader, nextCross);
+    const fat = f.costAt ? rollFatigueFacts(list, nearSteps, nextCross, f) : null;
+    const intents = Object.create(null);
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m) continue;
+        if (destIntents[m.name]) {
+            intents[m.name] = destIntents[m.name];
+            continue;
+        }
+        const candidate = nearSteps[m.name];
+        const tired = fat && fatigueNearIntent(m, candidate, fat, f);
+        intents[m.name] = tired || stampCrossReason(candidate, m, nextCross);
     }
-    markCrossReason(intents, list, nextCross);
-    forceArrivalInland(intents, list, nextCross, goalRoom);
-    holdAheadUntilSquare(intents, list, nextCross);
     return {intents: intents, cross: nextCross};
 }
 
@@ -2146,13 +2440,18 @@ function deriveCatchup(members, facts) {
     const list = members || [];
     const goalRoom = f.goalRoom || f.safeRoom;
     const want = (f.retreating && goalRoom) ? goalRoom : majorityRoom(list, goalRoom);
-    const intents = Object.create(null);
     let fromRoom = '';
+    for (let i = 0; i < list.length; i++) {
+        if (list[i] && list[i].room !== want) fromRoom = list[i].room;
+    }
+    const into = fromRoom ? exitToward(fromRoom, want) : null;
+    const arrival = into ? {dir: into.dir, from: fromRoom, to: want} : f.cross;
+    const geom = destGeometry(list, arrival, want);
+    const intents = Object.create(null);
     for (let i = 0; i < list.length; i++) {
         const m = list[i];
         if (!m) continue;
         if (m.room !== want) {
-            fromRoom = m.room;
             if ((m.fatigue || 0) > 0) {
                 intents[m.name] = holdIntent('tired', m.fatigue);
                 continue;
@@ -2161,17 +2460,12 @@ function deriveCatchup(members, facts) {
             intents[m.name] = hop
                 ? {dir: hop.dir, source: 'pack', action: 'cross', reason: 'catchup'}
                 : holdIntent('catchup');
+            continue;
         }
-    }
-    const into = fromRoom ? exitToward(fromRoom, want) : null;
-    const arrival = into ? {dir: into.dir, from: fromRoom, to: want} : f.cross;
-    forceArrivalInland(intents, list, arrival, want);
-    for (let i = 0; i < list.length; i++) {
-        const m = list[i];
-        if (!m || m.room !== want || intents[m.name]) continue;
-        intents[m.name] = onEdge(m.x, m.y) && (m.fatigue || 0) === 0
+        const dest = destBodyIntent(m, geom);
+        intents[m.name] = dest || (onEdge(m.x, m.y) && (m.fatigue || 0) === 0
             ? inlandIntent(m, 'stay')
-            : holdIntent('room', m.fatigue || 0);
+            : holdIntent('room', m.fatigue || 0));
     }
     return {intents: intents, cross: f.cross};
 }
@@ -2181,27 +2475,30 @@ function deriveCatchup(members, facts) {
 // inland. Dest-leave-together if all four are already in dest.
 function deriveForm(members, facts) {
     const f = facts || {};
-    const intents = takeProposed(members, f.proposed);
     const list = members || [];
     const dest = f.dest;
     const here = list[0] && list[0].room;
-    forceArrivalInland(intents, list, f.cross, here || f.goalRoom || f.safeRoom);
-    holdAheadUntilSquare(intents, list, f.cross);
+    const geom = destGeometry(list, f.cross, here || f.goalRoom || f.safeRoom);
+    const draft = Object.create(null);
     for (let i = 0; i < list.length; i++) {
         const m = list[i];
         if (!m) continue;
-        if (onEdge(m.x, m.y) && (m.fatigue || 0) === 0) {
-            const step = intents[m.name];
-            if (!step || !step.dir) intents[m.name] = inlandIntent(m, 'roll-in');
-            continue;
+        const fromDest = destBodyIntent(m, geom);
+        let step = fromDest || copyIntent(f.proposed && f.proposed[m.name]);
+        if (onEdge(m.x, m.y) && (m.fatigue || 0) === 0 && (!step || !step.dir)) {
+            step = inlandIntent(m, 'roll-in');
         }
-        const step = intents[m.name];
         const dir = step && step.dir || 0;
-        if (dest && m.room !== dest && landsOnExit(m, dir)) {
-            intents[m.name] = holdIntent('stage');
-        }
+        if (dest && m.room !== dest && landsOnExit(m, dir)) step = holdIntent('stage');
+        draft[m.name] = step;
     }
-    if (dest) formedLeaveTogether(intents, list, dest, f.exitDir);
+    const together = dest ? leaveTogetherIntents(draft, list, dest, f.exitDir) : null;
+    const intents = Object.create(null);
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m) continue;
+        intents[m.name] = (together && together[m.name]) || draft[m.name];
+    }
     return {intents: intents, cross: f.cross};
 }
 
@@ -2212,41 +2509,34 @@ function deriveForm(members, facts) {
 function deriveFormed(members, facts) {
     const f = facts || {};
     const list = members || [];
-    if (anyFatigue(list) || f.squareSwamp) {
-        const held = Object.create(null);
-        for (let i = 0; i < list.length; i++) {
-            const m = list[i];
-            if (!m) continue;
-            if (onEdge(m.x, m.y) && (m.fatigue || 0) === 0) {
-                held[m.name] = inlandIntent(m, 'roll-in');
-            } else {
-                held[m.name] = holdIntent('tired', m.fatigue);
-            }
-        }
-        return {intents: held, cross: f.cross};
-    }
-    const intents = takeProposed(list, f.proposed);
+    const held = tiredSquareIntents(list, f);
+    if (held) return {intents: held, cross: f.cross};
     const dest = f.dest;
     const goalRoom = f.goalRoom || f.safeRoom;
-    if (dest) formedLeaveTogether(intents, list, dest, f.exitDir);
-    if (f.retreating && goalRoom && dest && goalRoom !== dest) {
-        const leave = exitToward(goalRoom, dest);
-        for (let i = 0; i < list.length; i++) {
-            const m = list[i];
-            if (!m || m.room !== goalRoom) continue;
-            const step = intents[m.name];
-            const dir = step && step.dir || 0;
-            if (!leave || dir !== leave.dir) continue;
+    const proposed = takeProposed(list, f.proposed);
+    const together = dest ? leaveTogetherIntents(proposed, list, dest, f.exitDir) : null;
+    const leave = (f.retreating && goalRoom && dest && goalRoom !== dest)
+        ? exitToward(goalRoom, dest) : null;
+    const intents = Object.create(null);
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m) continue;
+        const step = proposed[m.name];
+        const dir = step && step.dir || 0;
+        if (leave && m.room === goalRoom && dir === leave.dir) {
             intents[m.name] = onEdge(m.x, m.y) ? inlandIntent(m, 'stay') : holdIntent('stay');
+        } else {
+            intents[m.name] = (together && together[m.name]) || step;
         }
     }
     return {intents: intents, cross: f.cross};
 }
 
-// Classify once, then each mode writes every body's intent from squad
-// state. plan() may pass a proposed target (travel dir, assemble slots,
-// file path); modes that need it copy it, they do not stack rewrites on
-// a shared draft. Catch-up ignores proposed dest-ward dirs.
+// Classify once (squadMoveMode reads the world), then each mode writes
+// every body's intent once from those facts. plan() may pass a proposed
+// target (travel dir, assemble slots, file path); modes copy it into the
+// write, they do not stack rewrites on a shared draft. Catch-up ignores
+// proposed dest-ward dirs.
 function squadStep(intents, members, facts) {
     const f = facts || {};
     const list = members || [];
@@ -3541,53 +3831,6 @@ function inferCross(members, goalRoom) {
     return {dir: hop.dir, from: from, to: to};
 }
 
-// forbidExitHold only steps a body that is standing on the exit itself, so
-// the arrival row stops at y=1 and the next pair lands on a blocked door.
-// While anyone is still on that ring or still in the other room, bodies
-// already across keep taking the cross dir (y=2, then y=3) and never the
-// direction back through the door.
-function continueRoll(intents, members, cross, goalRoom) {
-    if (anyFatigue(members)) return;
-    const info = cross && cross.dir && cross.to ? cross : inferCross(members, goalRoom);
-    if (!info || !info.dir || !info.to) return;
-    const dir = info.dir;
-    const back = info.from ? exitToward(info.to, info.from) : null;
-    const outside = [];
-    const inside = [];
-    const list = members || [];
-    for (let i = 0; i < list.length; i++) {
-        const m = list[i];
-        if (!m) continue;
-        if (m.room === info.to) inside.push(m);
-        else outside.push(m);
-    }
-    if (!inside.length) return null;
-    let shallow = false;
-    for (let i = 0; i < inside.length; i++) {
-        if (entryDepth(inside[i], dir) <= 1) shallow = true;
-    }
-    if (!outside.length && !shallow) return null;
-    let stepped = false;
-    let along = 49;
-    const horizontal = dir === 1 || dir === 5;
-    for (let i = 0; i < inside.length; i++) {
-        const m = inside[i];
-        const column = horizontal ? m.x : m.y;
-        if (column < along) along = column;
-        if (entryDepth(m, dir) !== 0) continue;
-        if (back && dir === back.dir) continue;
-        if (edgeExitStep(m.x, m.y, dir)) continue;
-        const nx = m.x + DX[dir];
-        const ny = m.y + DY[dir];
-        if (nx < 0 || ny < 0 || nx > 49 || ny > 49) continue;
-        if (onEdge(nx, ny)) continue;
-        intents[m.name] = {dir: dir, source: 'pack', action: 'inland', reason: 'roll-in'};
-        stepped = true;
-    }
-    if (!stepped) return null;
-    return {dir: dir, from: info.from, to: info.to, along: info.along != null ? info.along : along};
-}
-
 function oppositeDir(dir) {
     if (!(dir >= 1 && dir <= 8)) return 0;
     return ((dir + 3) % 8) + 1;
@@ -3630,180 +3873,6 @@ function columnReady(members, tiles, room, inward, intents) {
     const step = intents[occ.name];
     const dir = step && step.dir || 0;
     return dir === inward;
-}
-
-// Do not step onto the exit unless y=0 and y=1 (the landing column) are
-// already clear or leaving this tick. A body already on the ring steps
-// back to the near side instead of sitting there.
-function gateExitColumn(intents, members, cross, goalRoom) {
-    const info = cross && cross.dir && cross.to ? cross : inferCross(members, goalRoom);
-    if (!info || !info.to) return;
-    const list = members || [];
-    for (let i = 0; i < list.length; i++) {
-        const m = list[i];
-        if (!m || m.room === info.to) continue;
-        const step = intents[m.name];
-        const dir = step && step.dir || 0;
-        if (!dir) continue;
-        const hop = exitToward(m.room, info.to);
-        if (!hop || dir !== hop.dir) continue;
-        const nx = m.x + DX[dir];
-        const ny = m.y + DY[dir];
-        const ontoRing = edgeExitStep(m.x, m.y, dir) || onEdge(nx, ny);
-        if (!ontoRing) continue;
-        const col = destColumn(m, dir);
-        if (!col || columnReady(list, col.tiles, info.to, col.inward, intents)) continue;
-        if (onEdge(m.x, m.y)) {
-            const back = oppositeDir(dir);
-            intents[m.name] = back
-                ? {dir: back, source: 'hold', action: 'wait', reason: 'column'}
-                : {dir: 0, source: 'hold', action: 'wait', reason: 'column'};
-        } else {
-            intents[m.name] = {dir: 0, source: 'hold', action: 'wait', reason: 'column'};
-        }
-    }
-}
-
-function chainInland(intents, list, m, inward, seen) {
-    if (!m || seen[m.name]) return;
-    seen[m.name] = 1;
-    if (edgeExitStep(m.x, m.y, inward)) return;
-    const nx = m.x + DX[inward];
-    const ny = m.y + DY[inward];
-    if (nx < 0 || ny < 0 || nx > 49 || ny > 49 || onEdge(nx, ny)) return;
-    intents[m.name] = {dir: inward, source: 'pack', action: 'inland', reason: 'roll-in'};
-    const occ = memberOn(list, m.room, nx, ny);
-    if (occ) chainInland(intents, list, occ, inward, seen);
-}
-
-// Every body on the arrival edge steps inland, after every hold. The
-// squadmate on the tile they need steps too, and so on down the column.
-function forceArrivalInland(intents, members, cross, goalRoom) {
-    const list = members || [];
-    const info = cross && cross.dir && cross.to ? cross : inferCross(list, goalRoom);
-    const seen = Object.create(null);
-    if (info && info.to) {
-        const back = info.from ? exitToward(info.to, info.from) : null;
-        const inward = back ? oppositeDir(back.dir) : info.dir;
-        if (!inward) return;
-        let outside = false;
-        let rear = 99;
-        for (let i = 0; i < list.length; i++) {
-            const m = list[i];
-            if (!m) continue;
-            if (m.room !== info.to) outside = true;
-            else {
-                const depth = entryDepth(m, inward);
-                if (depth < rear) rear = depth;
-            }
-        }
-        if (!outside && rear >= 3 && !(cross && cross.to)) return;
-        for (let i = 0; i < list.length; i++) {
-            const m = list[i];
-            if (!m || m.room !== info.to) continue;
-            const depth = entryDepth(m, inward);
-            if ((m.fatigue || 0) > 0) {
-                intents[m.name] = {dir: 0, source: 'hold', action: 'wait', reason: 'tired', fat: m.fatigue || 0};
-                continue;
-            }
-            if (depth === 0) {
-                intents[m.name] = {dir: inward, source: 'pack', action: 'inland', reason: 'roll-in'};
-                continue;
-            }
-            // Ahead of the rear, or still waiting on the other room: hold.
-            // The chain below steps the one tile the arrival edge needs.
-            if (outside || depth > rear) {
-                intents[m.name] = {
-                    dir: 0, source: 'hold', action: 'wait',
-                    reason: outside ? 'room' : 'reform', fat: m.fatigue || 0,
-                };
-                continue;
-            }
-            if (depth === rear) {
-                intents[m.name] = {dir: inward, source: 'pack', action: 'inland', reason: 'roll-in'};
-            }
-        }
-        // The rear's inland step lands on the front. The front has to take
-        // the same dir, or the rear moves onto a body that was told to hold.
-        // While someone is still outside, only the edge tile starts that chain.
-        for (let i = 0; i < list.length; i++) {
-            const m = list[i];
-            if (!m || (m.fatigue || 0) > 0 || m.room !== info.to) continue;
-            if (outside && entryDepth(m, inward) > 0) continue;
-            const step = intents[m.name];
-            if (!step || step.dir !== inward || step.reason !== 'roll-in') continue;
-            chainInland(intents, list, m, inward, seen);
-        }
-        return;
-    }
-    // The cross latch is gone. Same rule: the edge steps in, anyone more
-    // than one rank ahead of that edge holds so the square can re-form.
-    let inward = 0;
-    let room = goalRoom || '';
-    for (let i = 0; i < list.length; i++) {
-        const m = list[i];
-        if (!m || !onEdge(m.x, m.y)) continue;
-        if (goalRoom && m.room !== goalRoom) continue;
-        inward = inlandDir(m.x, m.y);
-        room = m.room;
-        break;
-    }
-    if (!inward) return;
-    let rear = 99;
-    for (let i = 0; i < list.length; i++) {
-        const m = list[i];
-        if (!m || m.room !== room) continue;
-        const depth = entryDepth(m, inward);
-        if (depth < rear) rear = depth;
-    }
-    for (let i = 0; i < list.length; i++) {
-        const m = list[i];
-        if (!m || m.room !== room) continue;
-        const depth = entryDepth(m, inward);
-        if ((m.fatigue || 0) > 0) continue;
-        if (depth === 0) {
-            intents[m.name] = {dir: inward, source: 'pack', action: 'inland', reason: 'roll-in'};
-            continue;
-        }
-        if (depth > rear) {
-            intents[m.name] = {dir: 0, source: 'hold', action: 'wait', reason: 'reform', fat: m.fatigue || 0};
-        }
-    }
-    for (let i = 0; i < list.length; i++) {
-        const m = list[i];
-        if (!m || (m.fatigue || 0) > 0 || m.room !== room) continue;
-        const step = intents[m.name];
-        if (!step || step.dir !== inward || step.reason !== 'roll-in') continue;
-        chainInland(intents, list, m, inward, seen);
-    }
-}
-
-// All four are across and not a 2×2. The bodies already ahead wait.
-// The trailing rank, and the one tile it steps into, keep closing up.
-function holdAheadUntilSquare(intents, members, cross) {
-    if (!cross || !cross.to || !cross.dir) return;
-    const dir = cross.dir;
-    const inside = [];
-    const list = members || [];
-    for (let i = 0; i < list.length; i++) {
-        const m = list[i];
-        if (!m) continue;
-        if (m.room !== cross.to) return;
-        inside.push(m);
-    }
-    if (inside.length !== 4 || isSquare(inside)) return;
-    const score = function (m) { return m.x * DX[dir] + m.y * DY[dir]; };
-    let back = 1e9;
-    for (let i = 0; i < inside.length; i++) {
-        const s = score(inside[i]);
-        if (s < back) back = s;
-    }
-    for (let i = 0; i < inside.length; i++) {
-        const m = inside[i];
-        if (score(m) <= back + 1) continue;
-        if (onEdge(m.x, m.y)) continue;
-        intents[m.name] = {dir: 0, source: 'hold', action: 'wait', reason: 'reform', fat: m.fatigue || 0};
-    }
 }
 
 // Terrain only. A creep standing on open ground is not a wall, so a drone
@@ -4985,13 +5054,6 @@ function plan(input) {
         phase.changed = true;
         cross = null;
     }
-    // A swamp landing's fatigue can show up a tick late. Formed and roll
-    // read that as the square being tired; intents are not rewritten here.
-    const lateSwamp = !!(cross && sq.rollSwamp && !cross.blocked);
-    const swampArrival = !!(cross && !cross.blocked && justReachedSwamp(members, sq.posKey, leader, costAt, o.costAtFrom));
-    const rollHold = lateSwamp || swampArrival || !!(cross && anyFatigue(members) && !cross.blocked);
-    const squareSwamp = !cross && isSquare(sameRoom) && justReachedSwamp(sameRoom, sq.posKey, leader, costAt, o.costAtFrom);
-    const fatigueWait = rollHold || squareSwamp || !!(cross && cross.wait && !cross.blocked) || squareFatigued(sameRoom);
     const inlandDepth = phase.phase === 'regroup' ? 2 : 3;
     // Squared at depth 2 used to stop on the staging edge. Keep walking to a
     // rally until depth 8 so a retreat-home does not sit there.
@@ -5144,7 +5206,7 @@ function plan(input) {
             if (phase.phase === 'travel') phase.why = 'route';
         }
     }
-    const stepped = squadStep(intents, members, {
+    const moveFacts = {
         cross: cross && !cross.done ? cross : null,
         goalRoom: goalRoom,
         dest: o.dest,
@@ -5152,13 +5214,17 @@ function plan(input) {
         retreating: !!(o.retreating || o.latch),
         safeRoom: o.safeRoom,
         gap: gap,
-        rollHold: rollHold,
-        squareSwamp: squareSwamp,
         costAt: costAt,
         costAtFrom: o.costAtFrom,
         costAtFar: o.costAtFar,
         leader: leader,
-    });
+        sq: sq,
+        sameRoom: sameRoom,
+    };
+    squadMoveMode(members, moveFacts.cross, moveFacts);
+    const fatigueWait = moveFacts.fatigueWait;
+    const rollHold = moveFacts.rollHold;
+    const stepped = squadStep(intents, members, moveFacts);
     if (stepped) cross = stepped;
     // The staging row is the goal of a cross-room file. Log the door edge.
     if (gaveUp && hop && goalRoom !== here && !isSquare(sameRoom) && (!cross || cross.done)) {
@@ -5417,9 +5483,11 @@ function issueOne(creep, dir, source, costAt) {
         return false;
     }
     if (creep.fatigue > 0) return false;
+    // Issuance invariant, not an intent rule: the engine accepts one move()
+    // per body per tick (_movedThisTick / engineIssueBlocked). A same-tick
+    // hold or reform may already have marked the body; pack/cross is the
+    // squad's issued step and replaces it. Other sources do not issue twice.
     if (creep._movedThisTick === Game.time && source !== 'pack' && source !== 'cross') return false;
-    // A hold or a reform step earlier this tick must not block the exit roll.
-    // The wrapper keeps the higher-priority move and drops the other.
     const nx = creep.pos.x + DX[dir];
     const ny = creep.pos.y + DY[dir];
     const leaving = edgeExitStep(creep.pos.x, creep.pos.y, dir);
