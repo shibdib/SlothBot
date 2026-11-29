@@ -1671,7 +1671,17 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   liquid room and skips rooms at or above 20k while a poorer room is
   asking. `test/spawn-starve-harness.js`.
 >>>>>>> d41fc77b
+- **2026-11-29** — Spawn queue cannot starve. Each free spawn walks the
+  queue until it starts an egg: an item that is skipped, refused, or fails
+  `spawnCreep` this tick is passed over for the rest of the tick, so it
+  never blocks the items behind it (E36S13 sat on a full 12.9k bank with
+  two harvesters missing). A non-energy `spawnCreep` error is kept in
+  `Memory._spawnFail[room]` for 5000 ticks. A renew hold needs a
+  `renewCreep` on that spawn this tick, or last tick while the same creep
+  is still adjacent and asking; a stale `needsRenewal` flag holds nothing.
+  An idle military body that takes a wave slot spends no spawn and no
+  energy. `test/spawn-gate-starvation-harness.js`.
 
 ---
 
-**Last updated:** 2026-11-14
+**Last updated:** 2026-11-29
