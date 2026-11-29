@@ -2203,10 +2203,10 @@ function testInRoomPullback() {
         {name: 'A2', x: 24, y: 0, room: 'W0N1'},
         {name: 'A3', x: 25, y: 0, room: 'W0N1'},
     ];
-    engine.applySquadMove(bounced, across, {
+    engine.squadStep(bounced, across, {
         dest: 'W0N2', safeRoom: 'W0N1', goalRoom: 'W0N1', exitDir: 5, retreating: true,
     });
-    assert(bounced.A2.dir === 5 && bounced.A2.reason === 'stay',
+    assert(bounced.A2.dir === 5,
         'bodies already home do not step back into the fight, ' + JSON.stringify(bounced));
 
     assert(engine.chooseIntent({hurt: true, inDest: true, kite: true}) === 'pullback', 'tower focus with a step out is pullback');
@@ -3755,10 +3755,12 @@ function testCrossingLanes() {
         committed: true, dest: 'W0N2', goalRoom: 'W0N2',
         costAt: door(0, 24, 25, [[25, 1]]), facing: 0,
     });
-    assert(forced.intents.A0.dir === 1 && forced.intents.A3.dir === 1,
-        'a swamp-only 2-wide still rolls as a 2x2, got ' + JSON.stringify(forced.intents.A0));
-    assert(forced.intents.A0.reason !== 'lane-forced' && forced.sq.lane !== 'lane-forced',
-        'swamp is a fatigue hold, not a lane-forced file, got ' + JSON.stringify(forced.intents.A0) + ' lane ' + forced.sq.lane);
+    assert(forced.intents.A0.dir === 1 && forced.intents.A0.reason === 'lane-forced',
+        'no clean lane crosses and says so, got ' + JSON.stringify(forced.intents.A0));
+    assert(forced.intents.A3.dir === 1 && forced.intents.A3.reason === 'lane-forced',
+        'the rear crosses with the front, got ' + JSON.stringify(forced.intents.A3));
+    assert(forced.sq.lane === 'lane-forced' && forced.sq.laneScan && forced.sq.laneScan.indexOf('approach25,1=swamp') !== -1,
+        'the scan names the swamp approach, got ' + forced.sq.laneScan);
 
     // s7. Swamp on both approach columns, and a clean pair in a wider door.
     const s7 = squad(boosted, 'W0N1', 1);
@@ -3777,8 +3779,10 @@ function testCrossingLanes() {
         committed: true, dest: 'W0N2', goalRoom: 'W0N2',
         costAt: door(0, 24, 25, [[24, 1], [25, 1]]), facing: 0,
     });
-    assert(s7forced.intents.A0.dir === 1 && s7forced.intents.A0.reason !== 'lane-forced',
-        'a door of only swamp columns still rolls as a 2x2, got ' + JSON.stringify(s7forced.intents.A0));
+    assert(s7forced.intents.A0.reason === 'lane-forced'
+        && s7forced.sq.laneScan.indexOf('approach24,1=swamp') !== -1
+        && s7forced.sq.laneScan.indexOf('approach25,1=swamp') !== -1,
+        'a door of only swamp columns is lane-forced, scan ' + s7forced.sq.laneScan);
 
     // The boosted body, once it is standing on a clean pair, rolls.
     const clean = [

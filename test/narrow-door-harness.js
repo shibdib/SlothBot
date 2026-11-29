@@ -51,8 +51,19 @@ function testNoLatchBack() {
     const intents = {a: {dir: 1, source: 'pack'}, b: {dir: 1, source: 'pack'}, c: {dir: 0, source: 'hold'}, d: {dir: 0, source: 'hold'}};
     engine.guardCombatExit(intents, members, 'W0N4', 'W0N3', 5);
     assert(intents.a.dir === 1, 'a body on the safe room arrival edge keeps stepping inland, got ' + JSON.stringify(intents.a));
+    // A lone body about to step onto the combat-facing exit is still held:
+    // unformed squads form one tile back; this is squadStep form mode, not
+    // the deleted 750fe1d5 geometry latch.
+    const lone = [
+        {name: 'a', room: 'W0N3', x: 25, y: 1, fatigue: 0},
+        {name: 'b', room: 'W0N3', x: 26, y: 3, fatigue: 0},
+        {name: 'c', room: 'W0N3', x: 25, y: 4, fatigue: 0},
+        {name: 'd', room: 'W0N3', x: 26, y: 4, fatigue: 0},
+    ];
+    const li = {a: {dir: 1, source: 'pack'}, b: {dir: 0}, c: {dir: 0}, d: {dir: 0}};
+    engine.squadStep(li, lone, {dest: 'W0N4', goalRoom: 'W0N4'});
+    assert(li.a.dir !== 1, 'a lone step onto the combat exit is still latched, got ' + JSON.stringify(li.a));
     // Catch-up: three mates already in W0N2, straggler at W0N1 25,1 stepping north.
-    // The deleted geometry latch used to rewrite this to inland 'latch'.
     const stray = [
         {name: 'a', room: 'W0N1', x: 25, y: 1, fatigue: 0},
         {name: 'b', room: 'W0N2', x: 24, y: 46, fatigue: 0},
@@ -60,7 +71,7 @@ function testNoLatchBack() {
         {name: 'd', room: 'W0N2', x: 24, y: 47, fatigue: 0},
     ];
     const si = {a: {dir: 1, source: 'pack', action: 'cross'}, b: {dir: 0}, c: {dir: 0}, d: {dir: 0}};
-    engine.applySquadMove(si, stray, {goalRoom: 'W0N3', dest: 'W0N3', safeRoom: 'W0N1'});
+    engine.squadStep(si, stray, {goalRoom: 'W0N3', dest: 'W0N3', safeRoom: 'W0N1'});
     assert(si.a.dir === 1 && si.a.reason !== 'latch',
         'a straggler stepping onto the exit toward its mates is not latched, got ' + JSON.stringify(si.a));
 }
@@ -176,11 +187,11 @@ function testRollIntoCombatRoom() {
     // Retreat: the target square is already in the safe room. Bodies there
     // do not recross toward dest. That is squad state, not an edge latch.
     const i3 = {a: {dir: 5, source: 'pack'}, b: {dir: 5, source: 'pack'}, c: {dir: 1, source: 'pack'}, d: {dir: 1, source: 'pack'}};
-    engine.applySquadMove(i3, half, {
+    engine.squadStep(i3, half, {
         dest: 'W0N4', safeRoom: 'W0N3', goalRoom: 'W0N3', exitDir: 5, retreating: true,
         cross: {dir: 1, from: 'W0N3', to: 'W0N4'},
     });
-    assert(i3.c.dir !== 1 && i3.d.dir !== 1, 'retreat: rear stays in the safe room, got ' + JSON.stringify([i3.c, i3.d]));
+    assert(i3.c.dir !== 1 && i3.d.dir !== 1, 'retreat: rear is latched, got ' + JSON.stringify([i3.c, i3.d]));
 }
 
 function testTravelThroughOwnHaulers() {
