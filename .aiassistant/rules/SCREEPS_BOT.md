@@ -412,6 +412,8 @@ expensive operations in frequently called code.
   progress/assigned/losses, expansion, labs/factory/power, terminal queues,
   remotes reserved/haulerUtil, `remotes.<room>.cpu` / `.energy` /
   `.energyPerCpu` (creep CPU, net of amortized spawn, over a long window),
+  `remotes.<room>.estNet` / `.estCpu` / `.estEpc` (pre-harvest estimate,
+  blended with the live window as it fills),
   `trade.*`, `allies.*`, `requests.*`, `market.book` /
   `dealsToday` / `prices` (cached history). Player and resource keys sanitized to `[A-Za-z0-9_]`.
   Lifetime trade totals live in `Memory._grafana` (last transactionId + counters).
@@ -470,14 +472,16 @@ expensive operations in frequently called code.
 - `Memory._remoteBudget` — empire remote CPU pick, refreshed about every 1000
   ticks: `{tick, budget, used, yieldPerCPU, rooms[], closed, low}`. `rooms` is the
   set that fit. `yieldPerCPU` sizes harvesters and the extra price on a second
-  hauler. `closed` blocks new far remotes until the next pass. `low` is 1 when
+  hauler. `closed` blocks new remotes until the next pass. `low` is 1 when
   the bucket was under 7000, and the share drops from 0.35 to 0.2. Exit-neighbor
-  mines stay. `Memory._cpuDrop` and `room.memory.cpuOverage` are still the
+  and keeper rooms use the same estimate and floor as every other remote.
+  `Memory._cpuDrop` and `room.memory.cpuOverage` are still the
   reactive backstop.
-- `Memory._netPark` — remote rooms parked for a negative net over the 1500-tick
-  sample (`{probe, reset}`). Net is harvest in minus spawn, haul, and defense.
-  A room comes back only when a later full sample is at or above 2 energy per
-  tick. Exit-neighbor mines are not parked. Source-keeper rooms are.
+- `Memory._netPark` — remote rooms parked for a negative net or energy-per-CPU
+  floor over the 1500-tick sample (`{probe, reset, floor}`). Net is harvest in
+  minus spawn, haul, and defense. A room comes back only when a later full
+  sample is at or above 2 energy per tick, or blended energy per CPU at 2.0.
+  Exit-neighbor and keeper rooms use the same park as every other remote.
 - `Memory._commodityPause` — commodity rooms paused for a rising loss count or
   a negative net return. They stay paused until losses are quiet and, when a
   net is known, that net is at or above the same restore line.
@@ -1671,6 +1675,14 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   liquid room and skips rooms at or above 20k while a poorer room is
   asking. `test/spawn-starve-harness.js`.
 >>>>>>> d41fc77b
+- **2026-11-28** — Pre-harvest remote estimator. Candidates are ranked by
+  expected net energy per CPU (source regen × uptime, amortized spawn,
+  roads/containers, invader/keeper loss, role CPU + pathing) before any
+  harvest. Floor 1.5 / restore 2.0, blended with the live window as it
+  fills. Exit neighbors and keeper rooms use the same math; drops go
+  through `dropRemoteFromColony`. Storage-less colonies keep one remote.
+  Heap-cached on the budget/prune cadence. Segment 30 `estNet` / `estCpu`
+  / `estEpc`. `test/remote-estimate-harness.js`.
 - **2026-11-29** — Spawn queue cannot starve. Each free spawn walks the
   queue until it starts an egg: an item that is skipped, refused, or fails
   `spawnCreep` this tick is passed over for the rest of the tick, so it

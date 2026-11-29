@@ -64,6 +64,25 @@ function notePath(field, n) {
     PATH_TICKS[field] = (PATH_TICKS[field] || 0) + (typeof n === 'number' ? n : 1);
 }
 
+// PATH_FIELDS_RH and later stages. True only for an explicit boolean true.
+// Memoized so a tick of remote haulers does not re-read Memory.pathFlags.
+let flagMemoTick = -1;
+let flagMemo = Object.create(null);
+
+function pathFlagOn(name) {
+    if (flagMemoTick !== Game.time) {
+        flagMemoTick = Game.time;
+        flagMemo = Object.create(null);
+    }
+    const cached = flagMemo[name];
+    if (cached !== undefined) return cached;
+    let on = false;
+    if (typeof Memory !== 'undefined' && Memory.pathFlags && Memory.pathFlags[name] === true) on = true;
+    else if (typeof global !== 'undefined' && global.PATH_FLAGS && global.PATH_FLAGS[name] === true) on = true;
+    flagMemo[name] = on;
+    return on;
+}
+
 module.exports = {
 
     DEFAULT_MAXOPS,
@@ -86,6 +105,8 @@ module.exports = {
     routeSafetyCache,
 
     notePath,
+
+    pathFlagOn,
 
     PATH_TICKS,
 

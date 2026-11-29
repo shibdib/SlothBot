@@ -11,8 +11,9 @@
  *
  * A far remote is dropped only while the account is under CPU pressure, only
  * after its energy per CPU has stayed under REMOTE_CPU_DROP_RATIO of the
- * empire median for a long window, and never when it shares an exit with an
- * owned room. One drop per cooldown. Holds stay until pressure has been gone.
+ * empire median for a long window. Exit neighbors and keeper rooms use the
+ * same floor and median math. One drop per cooldown. Holds stay until
+ * pressure has been gone.
  */
 
 const WINDOW_TICKS = 100;
@@ -30,9 +31,9 @@ const HOLD_TICKS = 3000;
 const CALM_TICKS = 500;
 const SAMPLE_CAP = 30;
 // Absolute energy-per-CPU floor (net energy/tick per CPU/tick, the same unit as
-// windowStats().energyPerCpu). A non-neighbor with a full window under FLOOR is
-// parked. It is admitted again only at RESTORE. Exit neighbors are never
-// picked by this floor (see belowFloorWorst).
+// windowStats().energyPerCpu). A full window under FLOOR is parked. It is
+// admitted again only at RESTORE. Exit neighbors and keeper rooms use the
+// same floor (see belowFloorWorst).
 const ENERGY_PER_CPU_FLOOR = 1.5;
 const ENERGY_PER_CPU_RESTORE = 2.0;
 
@@ -509,15 +510,15 @@ function exitNeighborOfOwned(remoteName) {
  * badSince/badSeen updates to persist (one evaluation, not one per colony).
  */
 /**
- * Absolute floor pick: the lowest-energy-per-CPU non-neighbor whose full window
- * sits under ENERGY_PER_CPU_FLOOR. Exit neighbors are never returned here, so the
- * floor cannot drop a net-positive next-door mine on its own.
+ * Absolute floor pick: the lowest-energy-per-CPU remote whose full window
+ * sits under ENERGY_PER_CPU_FLOOR. Exit neighbors and keeper rooms are
+ * judged the same way as every other remote.
  */
 function belowFloorWorst(rows, minTicks, minCpu) {
     let worst = null;
     for (let i = 0; i < rows.length; i++) {
         const row = rows[i];
-        if (!row || !row.room || row.exitNeighbor) continue;
+        if (!row || !row.room) continue;
         if (!(row.ticks >= minTicks) || !(row.energyTicks >= minTicks)) continue;
         if (!(row.cpu >= minCpu)) continue;
         if (!(row.energyPerCpu < ENERGY_PER_CPU_FLOOR)) continue;
@@ -567,7 +568,6 @@ function pickRemoteToDrop(rows, opts) {
         const since = under ? (row.badSince || now) : 0;
         const seen = under ? now : 0;
         updates[row.room] = {badSince: since, badSeen: seen};
-        if (row.exitNeighbor) continue;
         if (!under || !(since > 0) || now - since < hysteresis) continue;
         if (row.badSeen && now - row.badSeen > hysteresis) continue;
         if (!worst || row.energyPerCpu < worst.energyPerCpu) worst = row;
@@ -623,7 +623,6 @@ function ownerOf(remoteName) {
 }
 
 function applyDrop(roomName) {
-    if (exitNeighborOfOwned(roomName)) return false;
     if (typeof Memory !== 'undefined') {
         if (!Memory._cpuDrop) Memory._cpuDrop = {};
         Memory._cpuDrop[roomName] = Game.time + HOLD_TICKS;

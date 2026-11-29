@@ -1446,7 +1446,14 @@ function collectRemote(roomName) {
         haul = require('remoteMining').haulBalanceFor(roomName);
     } catch (e) { /* boot */
     }
-    return {
+    let est = null;
+    try {
+        // Heap cache only. collectRemote runs on GRAFANA_INTERVAL (20 ticks);
+        // this must not recompute the estimator.
+        est = require('remoteEstimate').statsFor(roomName);
+    } catch (e) { /* boot */
+    }
+    const out = {
         income: round1(snap.income),
         expense: round1(snap.expense),
         harvestPot: round1(snap.harvestPot),
@@ -1464,6 +1471,12 @@ function collectRemote(roomName) {
         haulHave: haul ? round1(haul.have) : 0,
         haulNeed: haul ? round1(haul.need) : 0,
     };
+    if (est) {
+        out.estNet = est.estNet;
+        out.estCpu = est.estCpu;
+        out.estEpc = est.estEpc;
+    }
+    return out;
 }
 
 function collectOps(cache, byType, targets, targetCount, military, assigned) {
