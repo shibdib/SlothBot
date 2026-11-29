@@ -300,8 +300,7 @@ function request(roomOrName, layer, want, options) {
         logDenial(name, layer, code, need, 0);
     }
 
-    const snap = snapshot(roomOrName, options);
-    return {
+    const result = {
         ok: allowed > 0 || need === 0,
         allowed,
         want: need,
@@ -311,8 +310,18 @@ function request(roomOrName, layer, want, options) {
         reservedHigher: higher,
         policyReserve: policy,
         available: avail,
-        snapshot: snap,
     };
+    // Diagnostic only. tryPlace / roadLimit / rampartLimit never read this.
+    // Building it here walked every layer's available() on each placement attempt.
+    Object.defineProperty(result, 'snapshot', {
+        enumerable: true,
+        configurable: true,
+        get() {
+            if (!this._snapshotCache) this._snapshotCache = snapshot(roomOrName, options);
+            return this._snapshotCache;
+        },
+    });
+    return result;
 }
 
 function logDenial(roomName, layer, code, want, allowed) {
