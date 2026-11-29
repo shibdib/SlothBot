@@ -301,6 +301,38 @@ Creep.prototype.handleMilitaryCreep = function (barrier = false, rampart = true,
     }
 };
 
+// Per-room, per-tick hostile snapshot shared by every military creep. Only
+// argument-independent facts live here (rampart cover, combat-hostile
+// structures, the structure under each rampart). Per-creep range/guard
+// filtering and scoring still happen in findClosestEnemy.
+function roomCombatCache(room) {
+    if (room._combatCache && room._combatCache.tick === Game.time) return room._combatCache;
+    const rampartOf = new Map();
+    for (const c of room.hostileCreeps) rampartOf.set(c, c.pos.checkForRampart() || null);
+    const cache = {
+        tick: Game.time,
+        hostiles: room.hostileCreeps.slice(),
+        rampartOf,
+        structures: room.impassibleStructures.filter(s =>
+            isStructureCombatHostile(s) &&
+            ![STRUCTURE_KEEPER_LAIR, STRUCTURE_CONTROLLER, STRUCTURE_POWER_BANK].includes(s.structureType)
+        ),
+        beneath: new Map(),
+    };
+    room._combatCache = cache;
+    return cache;
+}
+
+// The important structure under a rampart, cached per rampart per tick.
+function roomBeneathRampart(cache, rampart) {
+    if (!cache.beneath.has(rampart.id)) {
+        const beneath = rampart.pos.lookFor(LOOK_STRUCTURES)
+            .find(o => o.id !== rampart.id && IMPORTANT_UNDER_RAMPART.has(o.structureType));
+        cache.beneath.set(rampart.id, beneath || null);
+    }
+    return cache.beneath.get(rampart.id);
+}
+
 Creep.prototype.findClosestEnemy = function (structuresOnly = false, ignoreBorder = false, guardLocation = undefined, guardRange = 50, includeRampart = false) {
     // If creep role is 'test' treat flag named 'd' as a target
     if (this.memory.role === 'test') {
@@ -314,38 +346,19 @@ Creep.prototype.findClosestEnemy = function (structuresOnly = false, ignoreBorde
     const inRange = c => !guardLocation || c.pos.getRangeTo(guardLocation) <= guardRange;
     const onBorder = pos => pos.x <= 0 || pos.x >= 49 || pos.y <= 0 || pos.y >= 49;
 
-    const hostileCacheKey = [
-        Game.time,
-        structuresOnly ? 1 : 0,
-        ignoreBorder ? 1 : 0,
-        guardLocation ? `${guardLocation.x},${guardLocation.y},${guardLocation.roomName}` : '',
-        guardRange,
-    ].join(':');
-
-    // === TICK CACHE for hostiles (big CPU win) ===
-    // Split hostile creeps by rampart cover at cache time so we only pay
-    // checkForRampart once per hostile per tick. The two lists feed the
-    // priority chain below — direct hostiles first, then structures, then
-    // the ramparts protecting any hostiles we couldn't otherwise reach.
-    if (this._hostileCache_key !== hostileCacheKey) {
-        this._directHostileCreeps = [];
-        this._rampartedHostileCreeps = [];
-        for (const c of this.room.hostileCreeps) {
-            if (!inRange(c)) continue;
-            if (c.pos.checkForRampart()) this._rampartedHostileCreeps.push(c);
-            else this._directHostileCreeps.push(c);
-        }
-        this._hostileStructures = this.room.impassibleStructures.filter(s =>
-            isStructureCombatHostile(s) &&
-            inRange(s) &&
-            ![STRUCTURE_KEEPER_LAIR, STRUCTURE_CONTROLLER, STRUCTURE_POWER_BANK].includes(s.structureType)
-        );
-        this._hostileCache_key = hostileCacheKey;
+    // === ROOM TICK CACHE for hostiles (big CPU win) ===
+    // Argument-independent facts (rampart cover, combat-hostile structures) are
+    // computed once per room per tick. Only the per-creep range/guard filter
+    // happens here, so every creep still gets its own result.
+    const combatCache = roomCombatCache(this.room);
+    const hostileCreeps = [];
+    const rampartedHostiles = [];
+    for (const c of combatCache.hostiles) {
+        if (!inRange(c)) continue;
+        if (combatCache.rampartOf.get(c)) rampartedHostiles.push(c);
+        else hostileCreeps.push(c);
     }
-
-    const hostileCreeps = this._directHostileCreeps;
-    const hostileStructures = this._hostileStructures;
-    const rampartedHostiles = this._rampartedHostileCreeps;
+    const hostileStructures = combatCache.structures.filter(s => inRange(s));
     const armedHostile = hostileCreeps.find(isArmed);
 
     if (this.memory.blockingCreep) {
@@ -402,8 +415,7 @@ Creep.prototype.findClosestEnemy = function (structuresOnly = false, ignoreBorde
     // resolved by handleMilitaryCreep's swap — either way, damage lands on the
     // rampart first, which is what has to die before we touch the structure.
     const scoreRampartProxy = (rampart) => {
-        const beneath = rampart.pos.lookFor(LOOK_STRUCTURES)
-            .find(o => o.id !== rampart.id && IMPORTANT_UNDER_RAMPART.has(o.structureType));
+        const beneath = roomBeneathRampart(combatCache, rampart);
         if (!beneath) return null; // bare rampart — handled in priority 5
         // Score the rampart at the underlying structure's value, but keep the
         // rampart as the actual target so callers without a swap step (e.g. ops
@@ -465,7 +477,7 @@ Creep.prototype.findClosestEnemy = function (structuresOnly = false, ignoreBorde
     const visitedRamparts = new Set();
     for (const c of rampartedHostiles) {
         if (ignoreBorder && onBorder(c.pos)) continue;
-        const rampart = c.pos.checkForRampart();
+        const rampart = combatCache.rampartOf.get(c);
         if (!rampart || visitedRamparts.has(rampart.id)) continue;
         visitedRamparts.add(rampart.id);
         let sc = scoreTarget(rampart);
