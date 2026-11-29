@@ -188,7 +188,11 @@ const builders = {
         // A top-up is sized to uncovered regen. Flooring it to minCarry made
         // the body cost more than the energy it would pick up.
         const topUp = padBuilt && explicitParts > 0 && explicitParts < minCarryParts;
-        const work = (padBuilt && gen.room.level >= 7 && !topUp) ? 1 : 0;
+        // Haulers never repair and carry no WORK. Roads and containers are
+        // maintained by remoteBuilder (planGeomRoads remoteRoomNeedsRoadWork
+        // covers decay) and by the parked harvester on empty-source ticks.
+        // Freed energy goes to CARRY via the sizing below.
+        const work = 0;
         let desiredCarry = explicitParts > 0
             ? (topUp ? Math.max(2, explicitParts) : Math.max(minCarryParts, explicitParts))
             : minCarryParts;
