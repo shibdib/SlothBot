@@ -330,6 +330,108 @@ function caseReverseSendBlock() {
     }
 }
 
+function withStoreApi(room) {
+    for (const key of ['terminal', 'storage']) {
+        const holder = room[key];
+        if (!holder) continue;
+        const store = holder.store;
+        Object.defineProperty(store, 'getUsedCapacity', {
+            enumerable: false, value: () => Object.keys(store).reduce((n, k) => n + (store[k] || 0), 0),
+        });
+        Object.defineProperty(store, 'getFreeCapacity', {
+            enumerable: false,
+            value: () => (key === 'terminal' ? TERMINAL_CAPACITY : STORAGE_CAPACITY) - store.getUsedCapacity(),
+        });
+    }
+    return room;
+}
+
+// (h) A lab-input boost is never exported below the room's own import demand.
+function caseLabInputExportFloor() {
+    reset();
+    const a = makeRoom('E36S13', {labs: [{itemNeeded: 'GH'}], terminal: {GH: 6000}});
+    const b = makeRoom('E42S27', {labs: [{itemNeeded: 'GH'}], terminal: {GH: 4000}});
+    global.MY_ROOMS = ['E36S13', 'E42S27'];
+    newTick(100);
+    assert(transfers.getRoomResourceDemand(a, 'GH') === 10000, 'a lab input imports up to REACTION_AMOUNT');
+    assert(transfers.getExportFloor(a, 'GH') >= 10000,
+        'the export floor of a lab input is at least its import demand, got ' + transfers.getExportFloor(a, 'GH'));
+    assert(transfers.getTerminalExportable(a, 'GH') === 0,
+        'a room still short of its own lab demand exports nothing, got ' + transfers.getTerminalExportable(a, 'GH'));
+    a.terminal.store.GH = 13000;
+    newTick(1);
+    assert(transfers.getTerminalExportable(a, 'GH') === 3000,
+        'only the surplus above the lab demand exports, got ' + transfers.getTerminalExportable(a, 'GH'));
+    // Two rooms on the same reagent, both under demand: no transfer either way.
+    a.terminal.store.GH = 6000;
+    withStoreApi(a);
+    withStoreApi(b);
+    Game.map = {getRoomLinearDistance: () => 5};
+    Game.market = {calcTransactionCost: (amt) => Math.ceil(amt * 0.15)};
+    newTick(1);
+    const planned = [];
+    transfers.planResourceTransfers(planned, 'GH', [{name: 'E36S13'}, {name: 'E42S27'}]);
+    assert(planned.length === 0, 'two short lab rooms do not trade the same reagent, got ' + JSON.stringify(planned));
+    delete Game.map;
+    delete Game.market;
+    // A room with no lab need still donates down to its keep.
+    const idle = makeRoom('E43S22', {terminal: {GH: 6000}});
+    global.MY_ROOMS = ['E36S13', 'E42S27', 'E43S22'];
+    newTick(100);
+    assert(transfers.getTerminalExportable(idle, 'GH') > 0, 'a room with no lab need still exports GH');
+}
+
+// (i) A planned transfer fires once per ledger, not again on the next terminal run.
+function casePlannedSendOnce() {
+    reset();
+    const govPath = path.join(__dirname, '..', 'default', 'modules', 'module.energyGovernor.js');
+    stubs['module.energyGovernor'] = require(govPath);
+    stubs.termBudget = require(path.join(TERM, 'termBudget.js'));
+    const sends = [];
+    const hadLog = global.log;
+    const hadLink = global.roomLink;
+    global.log = hadLog || {a() {}, w() {}, i() {}, d() {}, e() {}};
+    global.roomLink = hadLink || ((n) => n);
+    try {
+        global.OK = 0;
+        Game.market = {calcTransactionCost: (amt) => Math.ceil(amt * 0.1)};
+        Game.map = {getRoomLinearDistance: () => 3};
+        const src = makeRoom('E5S5', {storage: {energy: 200000}, terminal: {energy: 50000, GH: 9000}});
+        makeRoom('E6S5', {terminal: {}});
+        src.terminal.room = src;
+        src.terminal.pos = {roomName: 'E5S5'};
+        src.terminal.send = (res, amt, to) => {
+            sends.push([res, amt, to]);
+            src.terminal.store[res] -= amt;
+            return 0;
+        };
+        withStoreApi(src);
+        withStoreApi(Game.rooms.E6S5);
+        global.MY_ROOMS = ['E5S5', 'E6S5'];
+        const st = stubs.termState;
+        st.usedTerminals = {};
+        st.ledger = {tick: Game.time, plannedTransfers: [
+            {from: 'E5S5', to: 'E6S5', resource: 'GH', amount: 2000, kind: 'resource', score: 1},
+        ]};
+        newTick(1);
+        const ctrl = {room: src};
+        transfers.executePlannedTransfers.call(ctrl, src.terminal);
+        newTick(25);
+        transfers.executePlannedTransfers.call(ctrl, src.terminal);
+        assert(sends.length === 1, 'a plan entry sends once inside the ledger TTL, got ' + JSON.stringify(sends));
+        assert(market.getInboundPlannedAmount('E6S5', 'GH') === 0,
+            'a sent entry no longer counts as inbound');
+    } finally {
+        delete stubs['module.energyGovernor'];
+        delete Game.market;
+        delete Game.map;
+        delete stubs.termBudget;
+        stubs.termState.ledger = undefined;
+        global.log = hadLog;
+        global.roomLink = hadLink;
+    }
+}
+
 function run(name, fn) {
     try {
         fn();
@@ -348,6 +450,8 @@ run('mined mineral procurement follows shortage', caseProcurement);
 run('combat T3 and neededBoost regressions', caseRegressions);
 run('mineral fee gate needs storage and combined floors', caseMineralFeeFloors);
 run('reverse sends are blocked for every kind but emergencies', caseReverseSendBlock);
+run('lab-input boost export floor matches import demand', caseLabInputExportFloor);
+run('planned transfer fires once per ledger', casePlannedSendOnce);
 
 if (failed) {
     console.error(failed + ' failed');
