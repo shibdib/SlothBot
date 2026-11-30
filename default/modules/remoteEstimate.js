@@ -21,12 +21,12 @@
  * restore line (2.0) live on remoteCpu; this module only produces the
  * number those gates read.
  *
- * The heavy path (route walk, road check, estimate math) runs at most
- * every EST_TTL ticks per remote, or when a remote is added, dropped, or
- * first marked hostile. A live window can still blend in on a cache hit.
- * The cache key includes threat and the live window (ticks, energyTicks,
- * net, cpu, energyPerCpu) so a sample update in the same tick is not a
- * hit on a stale blend. Segment 30 reads statsFor, which never recomputes.
+ * The cache key is derived from the estimator's inputs: every field that
+ * inputsOf returns and the role-CPU values staffScore reads. Any change to
+ * that key is a miss, even inside EST_TTL, so the heavy path runs. The live
+ * window is keyed only by the fields blend() reads, and a window-only change
+ * reblends without the heavy path. The heavy path also runs at least every
+ * EST_TTL ticks per remote. Segment 30 reads statsFor, which never recomputes.
  */
 
 const LIFE = typeof CREEP_LIFE_TIME === 'number' && CREEP_LIFE_TIME > 0 ? CREEP_LIFE_TIME : 1500;
@@ -349,21 +349,42 @@ function cachePut(remoteName, row) {
     return row;
 }
 
-function windowKey(stat) {
-    if (!stat) return '';
-    return (stat.energyTicks > 0 ? stat.energyTicks : 0) + '|'
-        + (stat.ticks > 0 ? stat.ticks : 0) + '|'
-        + Math.round((+stat.net || 0) * 10) + '|'
-        + Math.round((stat.cpu > 0 ? stat.cpu : 0) * 10) + '|'
-        + Math.round((+stat.energyPerCpu || 0) * 10);
+/** The four window fields blend() reads. Nothing else in the window is keyed. */
+const WINDOW_FIELDS = ['energyTicks', 'ticks', 'net', 'cpu'];
+
+/** Every field of the object, sorted by name. One serializer for every key. */
+function keyOf(obj) {
+    const o = obj || {};
+    const names = Object.keys(o).sort();
+    let s = '';
+    for (let i = 0; i < names.length; i++) {
+        const v = o[names[i]];
+        s += names[i] + '=' + (v === undefined ? '' : String(v)) + ';';
+    }
+    return s;
 }
 
-function inputKey(input) {
-    const o = input || {};
-    return (o.sources > 0 ? o.sources : 0) + '|' + (o.keeper ? 1 : 0) + '|' + (o.reserved ? 1 : 0)
-        + '|' + (o.hops > 0 ? o.hops : 0) + '|' + Math.round(o.walk || 0) + '|' + (o.roads ? 1 : 0)
-        + '|' + (o.level || 0) + '|' + Math.round((o.energy || 0) / 100)
-        + '|' + Math.round((+o.threat || 0) * 10);
+function windowKey(stat) {
+    if (!stat) return '';
+    const picked = {};
+    for (let i = 0; i < WINDOW_FIELDS.length; i++) picked[WINDOW_FIELDS[i]] = stat[WINDOW_FIELDS[i]];
+    return keyOf(picked);
+}
+
+/** Role CPU values that staffScore reads through roleCpu(). */
+function roleCpuSnapshot() {
+    const out = {};
+    const roles = Object.keys(ROLE_CPU);
+    for (let i = 0; i < roles.length; i++) out['cpu.' + roles[i]] = roleCpu(roles[i]);
+    return out;
+}
+
+/**
+ * Cache key for the heavy estimate: every estimate() input from inputsOf,
+ * plus the role-CPU values staffScore reads. Any change is a miss.
+ */
+function estimateKey(input) {
+    return keyOf(Object.assign({}, input, roleCpuSnapshot()));
 }
 
 function blendInto(row, stat) {
@@ -387,11 +408,12 @@ function clearBlend(row) {
 
 /**
  * Estimate plus optional live blend for one remote. Heap-cached by remote
- * name. The heavy path (inputsOf + estimate) runs at most every EST_TTL
- * ticks, or when force / invalidate says the world changed. A live window
- * still blends in on a cache hit. The key covers threat and the window, so
- * a same-tick sample change is not served as a stale blend. Safe to call
- * from prune / budget / ingest, not from creep roles.
+ * name. Inputs are gathered on every call; the cache hits only when the
+ * derived estimate key is unchanged. A key change runs the heavy path even
+ * inside EST_TTL. The heavy path also runs once EST_TTL has passed, or when
+ * force / invalidate says the world changed. A window-only change reblends
+ * without the heavy path. Safe to call from prune / budget / ingest, not
+ * from creep roles.
  */
 function forRemote(colonyRoom, remoteName, opts) {
     if (!remoteName) return null;
@@ -399,21 +421,17 @@ function forRemote(colonyRoom, remoteName, opts) {
     const now = (typeof Game !== 'undefined' && Game.time) || 0;
     const prev = bag().rooms[remoteName];
     const wkey = windowKey(o.stat);
-    if (prev && !o.force && now - prev.tick < EST_TTL && prev.wkey === wkey) {
-        return prev;
-    }
-    if (prev && !o.force && now - prev.tick < EST_TTL) {
+    const input = inputsOf(colonyRoom, remoteName, o);
+    const key = estimateKey(input);
+    // A row stamped after `now` (clock rewind, harness reset, or a reused heap)
+    // has no valid age. It is treated as due, not as fresh for EST_TTL ticks.
+    const due = !prev || !!o.force || now < prev.tick || now - prev.tick >= EST_TTL;
+    if (!due && prev.key === key) {
+        if (prev.wkey === wkey) return prev;
         prev.wkey = wkey;
         return o.stat ? blendInto(prev, o.stat) : clearBlend(prev);
     }
     bag().heavy = (bag().heavy || 0) + 1;
-    const input = inputsOf(colonyRoom, remoteName, o);
-    const key = inputKey(input) + '|' + wkey;
-    if (prev && prev.key === key && now - prev.tick < MIN_SAMPLE && !o.force) {
-        prev.tick = now;
-        prev.wkey = wkey;
-        return o.stat ? blendInto(prev, o.stat) : clearBlend(prev);
-    }
     const est = estimate(input);
     est.key = key;
     est.wkey = wkey;
@@ -459,6 +477,7 @@ module.exports = {
     PATH_CPU: PATH_CPU,
     estimate: estimate,
     blend: blend,
+    estimateKey: estimateKey,
     forRemote: forRemote,
     cached: cached,
     statsFor: statsFor,
