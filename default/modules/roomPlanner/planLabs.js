@@ -258,6 +258,101 @@ function labBudgetNote(room, key) {
     return state;
 }
 
+/**
+ * Search and trial wait on plan layers, not Game.time. A room with no road
+ * layer (tests, brand-new claim) is ready. A road or extension layer that
+ * exists but has not packed yet is still moving.
+ */
+function labSnapshotReady(room) {
+    const layers = room && room.memory && room.memory.plan && room.memory.plan.layers;
+    if (!layers) return true;
+    const roads = layers.roads;
+    if (roads && (!roads.packed || !roads.packed.length)) return false;
+    const ext = layers.extensions;
+    if (ext && ext.packed == null) return false;
+    return true;
+}
+
+function labLayersFinger(room) {
+    const layers = room && room.memory && room.memory.plan && room.memory.plan.layers;
+    const roads = layers && layers.roads && layers.roads.packed;
+    const ext = layers && layers.extensions && layers.extensions.packed;
+    const walls = room.constructedWalls || room.walls || [];
+    let roadH = roads ? roads.length : 0;
+    if (roads) {
+        for (let i = 0; i < roads.length; i += 8) roadH = (roadH + (roads[i] | 0)) | 0;
+    }
+    let extH = ext ? ext.length : 0;
+    if (ext) {
+        for (let i = 0; i < ext.length; i += 8) extH = (extH + (ext[i] | 0)) | 0;
+    }
+    return roadH + '|' + extH + '|' + walls.length;
+}
+
+/**
+ * True once packed roads/extensions and constructed walls have held still
+ * for two planner visits. Accepting against a still-growing plan is how
+ * labs landed on tiles the finished traffic check later flagged.
+ */
+function labPlanQuiet(room) {
+    if (!labSnapshotReady(room)) return false;
+    const finger = labLayersFinger(room);
+    const state = labState(room);
+    if (state.finger !== finger) {
+        state.finger = finger;
+        state.quiet = 0;
+        return false;
+    }
+    state.quiet = (state.quiet || 0) + 1;
+    return state.quiet >= 2;
+}
+
+function labClearPre(room) {
+    const state = labState(room);
+    state.preReady = 0;
+    state.preStep = '';
+    state.preFinger = '';
+    state.quiet = 0;
+    state.finger = '';
+}
+
+/**
+ * Path/traffic fail counts from the world before a cluster is committed.
+ * Comparing a candidate to the post-lab road plan hid chokes the labs caused.
+ */
+function labFreezePre(room, hub) {
+    const layers = room && room.memory && room.memory.plan && room.memory.plan.layers;
+    const state = labState(room);
+    if (!layers || !layers.roads || !layers.roads.packed || !layers.roads.packed.length) {
+        state.preReady = 1;
+        state.prePath = 0;
+        state.preTraffic = 0;
+        return true;
+    }
+    const finger = labLayersFinger(room);
+    if (state.preReady && state.preFinger === finger) return true;
+    if (state.preFinger !== finger) {
+        state.preReady = 0;
+        state.preStep = '';
+        state.preFinger = finger;
+    }
+    const live = livePack(room, hub);
+    if (state.preStep !== 'path') {
+        state.prePath = trialFails('path', live);
+        state.preStep = 'path';
+        return false;
+    }
+    state.preTraffic = trialFails('traffic', live);
+    state.preReady = 1;
+    return true;
+}
+
+function labPreFails(room, name) {
+    const state = labState(room);
+    if (name === 'traffic') return state.preTraffic || 0;
+    return state.prePath || 0;
+}
+
 function terrainWall(terrain, x, y) {
     if (x < 0 || y < 0 || x > 49 || y > 49 || !terrain) return true;
     const ch = terrain[y * 50 + x];
@@ -729,6 +824,19 @@ function trialFails(name, pack) {
     return (result && result.failures) ? result.failures.length : 0;
 }
 
+function injectPacked(objects, have, packed, type) {
+    if (!packed || !packed.length) return;
+    for (let i = 0; i < packed.length; i++) {
+        const n = packed[i] | 0;
+        const x = n % 50;
+        const y = (n / 50) | 0;
+        const k = type + ':' + n;
+        if (have[k]) continue;
+        have[k] = 1;
+        objects.push({type: type, structureType: type, x: x, y: y});
+    }
+}
+
 function livePack(room, hub) {
     const terrainSrc = Game.map.getRoomTerrain(room.name);
     const terrain = new Array(2500);
@@ -736,20 +844,54 @@ function livePack(room, hub) {
         for (let x = 0; x < 50; x++) terrain[y * 50 + x] = terrainSrc.get(x, y) & 3;
     }
     const objects = [];
+    const have = {};
     const lists = [room.structures, room.constructionSites];
     for (let L = 0; L < lists.length; L++) {
         const list = lists[L] || [];
         for (let i = 0; i < list.length; i++) {
             const s = list[i];
             if (!s || !s.pos) continue;
+            const type = s.structureType || s.type;
+            if (type === 'lab') continue;
+            const n = s.pos.y * 50 + s.pos.x;
+            have[type + ':' + n] = 1;
             objects.push({
-                type: s.structureType || s.type,
+                type: type,
                 structureType: s.structureType,
                 x: s.pos.x,
                 y: s.pos.y,
             });
         }
     }
+    // Planned tiles the world has not built yet. Trial against the live
+    // snapshot alone accepted packs that later failed path/traffic.
+    const layers = room.memory && room.memory.plan && room.memory.plan.layers;
+    if (layers) {
+        injectPacked(objects, have, layers.roads && layers.roads.packed, 'road');
+        injectPacked(objects, have, layers.extensions && layers.extensions.packed, 'extension');
+    }
+    const towers = room.memory && room.memory.plan && room.memory.plan.anchors
+        && room.memory.plan.anchors.towers || room.memory && room.memory.towerHubs;
+    if (towers) {
+        for (let i = 0; i < towers.length; i++) {
+            const t = towers[i];
+            if (!t || t.x == null) continue;
+            const n = t.y * 50 + t.x;
+            if (have['tower:' + n]) continue;
+            have['tower:' + n] = 1;
+            objects.push({type: 'tower', structureType: 'tower', x: t.x, y: t.y});
+        }
+    }
+    try {
+        const spots = require('planGeomRamparts').getPerimeterSpots(room.name) || [];
+        for (let i = 0; i < spots.length; i++) {
+            const p = spots[i];
+            const n = p.y * 50 + p.x;
+            if (have['constructedWall:' + n] || have['rampart:' + n]) continue;
+            have['rampart:' + n] = 1;
+            objects.push({type: 'rampart', structureType: 'rampart', x: p.x, y: p.y});
+        }
+    } catch (e) { /* seal is optional for the trial */ }
     const sources = room.sources || [];
     for (let i = 0; i < sources.length; i++) {
         const p = sources[i] && sources[i].pos;
@@ -788,6 +930,11 @@ module.exports = {
     labState,
     labBudgetAllow,
     labBudgetNote,
+    labSnapshotReady,
+    labPlanQuiet,
+    labFreezePre,
+    labPreFails,
+    labClearPre,
     checkPathability,
     checkTraffic,
     checkSeal,

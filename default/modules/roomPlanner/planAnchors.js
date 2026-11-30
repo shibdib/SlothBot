@@ -1141,8 +1141,9 @@ function labPlanKey(room) {
         roadN = roads.length;
         for (let i = 0; i < roads.length; i += 8) roadH = (roadH + roads[i]) | 0;
     }
+    const walls = (room.constructedWalls || room.walls || []).length;
     return hub.x + ',' + hub.y + '|' + ext + '|' + towersVer + '|' + spotN + '|' + spotH + '|' + th
-        + '|' + roadN + '|' + roadH;
+        + '|' + roadN + '|' + roadH + '|' + walls;
 }
 
 function labMaskAt(mask, x, y) {
@@ -1197,6 +1198,14 @@ function buildLabPlaceMask(room, hub) {
             markRoad(n % 50, Math.floor(n / 50));
         }
     }
+    const extPacked = room.memory && room.memory.plan && room.memory.plan.layers
+        && room.memory.plan.layers.extensions && room.memory.plan.layers.extensions.packed;
+    if (extPacked) {
+        for (let i = 0; i < extPacked.length; i++) {
+            const n = extPacked[i] | 0;
+            mark(n % 50, Math.floor(n / 50), LAB_M_SOLID | LAB_M_PLACE);
+        }
+    }
     for (let dx = -1; dx <= 1; dx++) {
         for (let dy = -1; dy <= 1; dy++) mark(hub.x + dx, hub.y + dy, LAB_M_PLACE);
     }
@@ -1207,7 +1216,7 @@ function buildLabPlaceMask(room, hub) {
             const s = list[i];
             if (!s || !s.pos) continue;
             if (s.structureType === STRUCTURE_RAMPART || s.structureType === STRUCTURE_ROAD) continue;
-            if (s.structureType === STRUCTURE_EXTENSION || s.structureType === STRUCTURE_CONTAINER) continue;
+            if (s.structureType === STRUCTURE_CONTAINER) continue;
             if (s.structureType === STRUCTURE_LAB) {
                 labHere[s.pos.y * 50 + s.pos.x] = 1;
                 continue;
@@ -2327,7 +2336,6 @@ function stepLabScan(room, hub, started, cursor) {
         if (labSearchOver(started)) return {more: true, cursor: {at: at + 1, cands: cands}};
     }
     planLabs.sortCandidates(cands);
-    if (cands.length > 64) cands.length = 64;
     if (!cands.length) return {chosen: null, cands: cands};
     return {
         chosen: chosenFromCand(cands[0]),
@@ -2737,7 +2745,9 @@ function seedBuiltLabCluster(room) {
     const cache = room.memory && room.memory.labClusterCache;
     // A cluster this planner already accepted keeps its tiles. Rebuilding from
     // the labs that happen to be finished swaps in a tile that boxes one in.
-    if (cache && cache.accepted) return !!cache.built;
+    // If the haul plan moved after accept, fall through so the trial can drop it.
+    if (cache && cache.accepted && cache.key === labPlanKey(room)) return true;
+    if (cache && cache.accepted) return false;
     if (cache && cache.built && cache.tiles && cache.tiles.length >= labs.length) return true;
     let bestA = 0;
     let bestB = 1;
@@ -2831,10 +2841,34 @@ function seedBuiltLabCluster(room) {
     return true;
 }
 
+function dropLabCandidate(room, cache) {
+    const hub = resolveLabHub(room);
+    if (hub && hub.hub) removeLabSitesOnHub(room, hub.hub);
+    destroyLabsNotIn(room, []);
+    clearLabHubAnchor(room);
+    planLabs.labClearPre(room);
+    if (cache) {
+        cache.accepted = 0;
+        cache.pending = 0;
+        cache.built = 0;
+    }
+}
+
 function findLabHub(room) {
     if (!room.memory) room.memory = {};
     // A cluster that is already built is the plan. Do not score it away.
     if (seedBuiltLabCluster(room)) return true;
+    const nowKey = resolveHub(room) ? labPlanKey(room) : '';
+    const held = room.memory.labClusterCache;
+    if (held && held.accepted && held.x != null && nowKey && held.key !== nowKey) {
+        held.pending = 1;
+        held.accepted = 0;
+        held.scored = 0;
+        held.holdStep = '';
+        held.withHold = null;
+        held.prepKey = '';
+        held.key = nowKey;
+    }
     if (room.memory.labClusterCache && room.memory.labClusterCache.pending) {
         if (!labTrialStep(room)) return false;
     }
@@ -2873,6 +2907,8 @@ function findLabHub(room) {
     // The haul plan and the seal settle first. Searching before they exist
     // paid the lab budget on every heavy road tick in gen-controller-against-wall.
     if (!sealReady) return false;
+    if (!planLabs.labPlanQuiet(room)) return false;
+    if (!planLabs.labFreezePre(room, hub)) return false;
     if (!planLabs.labBudgetAllow(room, key)) return false;
     if (cpuBudgetExhausted(LAB_HUB_SEARCH_CPU_RESERVE)) return false;
     labSearchBegin();
@@ -2941,7 +2977,6 @@ function findLabHub(room) {
     }
     const cands = scanned.cands || [];
     planLabs.sortCandidates(cands);
-    if (cands.length > 64) cands.length = 64;
     if (!cands.length) {
         labDbgFlush(room);
         const d = room.memory && room.memory.labDbg;
@@ -3293,6 +3328,7 @@ function labTrialStep(room) {
     // Scoring a placed cluster made them recompute around the labs all run.
     if (room._heavyPlan === Game.time) return false;
     if (!planLabs.labBudgetAllow(room, cache.key)) return false;
+    if (!planLabs.labPlanQuiet(room)) return false;
     const packedRoads = room.memory.plan && room.memory.plan.layers
         && room.memory.plan.layers.roads && room.memory.plan.layers.roads.packed;
     let worse = false;
@@ -3328,30 +3364,10 @@ function labTrialStep(room) {
             }
             const withPack = {layout: live.layout, objects: withObjs, plan: live.plan};
             const stepName = (cache.scored || 0) === 0 ? 'path' : 'traffic';
-            const bareKey = labPlanKey(room);
-            if (!room._labBareScore || room._labBareKey !== bareKey) {
-                room._labBareScore = {};
-                room._labBareKey = bareKey;
-            }
-            // One trial call per tick. The with-labs score and the baseline
-            // score never share a tick, so a traffic pass cannot set the max.
-            if (cache.holdStep === stepName && cache.withHold != null) {
-                if (room._labBareScore[stepName] == null) {
-                    room._labBareScore[stepName] = planLabs.trialFails(stepName, live);
-                }
-                if (cache.withHold > room._labBareScore[stepName]) {
-                    worse = true;
-                    whyName = stepName;
-                }
-                cache.holdStep = '';
-                cache.withHold = null;
-            } else {
-                const withFails = planLabs.trialFails(stepName, withPack);
-                if (withFails > 0) {
-                    cache.withHold = withFails;
-                    cache.holdStep = stepName;
-                    return false;
-                }
+            const withFails = planLabs.trialFails(stepName, withPack);
+            if (withFails > planLabs.labPreFails(room, stepName)) {
+                worse = true;
+                whyName = stepName;
             }
             if (!worse) {
                 cache.scored = (cache.scored || 0) + 1;
@@ -3366,6 +3382,10 @@ function labTrialStep(room) {
         room.memory.labDrop = why;
         const nextAt = (cache.candAt || 0) + 1;
         planLabs.labBudgetNote(room, cache.key);
+        if ((room.labs || []).length || (room.memory && room.memory.labHub)
+            || (room.memory.plan && room.memory.plan.anchors && room.memory.plan.anchors.lab)) {
+            dropLabCandidate(room, cache);
+        }
         if (!labPendingFromCand(cache, nextAt)) {
             console.log('[lab] ' + room.name + ' none ' + why.join('; '));
             room.memory.labClusterCache = {key: cache.key, none: 1, phase: 'direct'};
