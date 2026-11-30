@@ -526,6 +526,7 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
             return false;
         }
         clearShibMove(creep);
+        creep._shibMovedTick = Game.time;
         creep.move(options.hopExitDir);
         return true;
     }
@@ -905,9 +906,6 @@ function executePath(creep, pathInfo, options, origin, heading, target) {
     const nextDirection = parseInt(pathInfo.path[0], 10);
     if (!nextDirection) return false;
 
-    // Stamp the tick so a second shibMove this tick returns early (see shibMove).
-    creep._shibMovedTick = Game.time;
-
     const nextXY = stepXY(creep.pos, nextDirection);
     const intel = typeof INTEL !== 'undefined' ? INTEL[creep.room.name] : undefined;
     if (nextXY && roomIsSkName(creep.room.name, intel)) {
@@ -915,6 +913,8 @@ function executePath(creep, pathInfo, options, origin, heading, target) {
         if (advice) {
             const acted = applySkAdvice(creep, pathInfo, advice);
             if (acted === 'repath') return shibPath(creep, heading, pathInfo, origin, target || heading, options);
+            // A step-out or hold issued this tick's intent; a second call must not add another.
+            creep._shibMovedTick = Game.time;
             return true;
         }
     }
@@ -948,6 +948,8 @@ function executePath(creep, pathInfo, options, origin, heading, target) {
             }
         }
         if (refuseSquadWall(creep, nextDirection)) return false;
+        // Stamp the tick so a second shibMove this tick returns early (see shibMove).
+        creep._shibMovedTick = Game.time;
         const exitMove = creep.move(nextDirection);
         if (exitMove === OK || exitMove === ERR_TIRED || exitMove === ERR_BUSY) return true;
         return false;
@@ -964,6 +966,7 @@ function executePath(creep, pathInfo, options, origin, heading, target) {
     if (occupant && (!mem || mem.trailer !== occupant.id)) {
         if (!occupantSkipBump(occupant)
             && creepBumping(creep, pathInfo, options, nextDirection, nextXY, occupant)) {
+            creep._shibMovedTick = Game.time;
             return true;
         }
         // Bump/swap failed or unbumpable: still issue the path step. Engine
@@ -971,6 +974,8 @@ function executePath(creep, pathInfo, options, origin, heading, target) {
     }
 
     if (refuseSquadWall(creep, nextDirection)) return false;
+    // Stamp the tick so a second shibMove this tick returns early (see shibMove).
+    creep._shibMovedTick = Game.time;
     const moveResult = creep.move(nextDirection);
     if (moveResult === OK || moveResult === ERR_TIRED) {
         return true;
@@ -1029,11 +1034,13 @@ function shibPath(creep, heading, pathInfo, origin, target, options) {
             if (occupant && (!creep.memory || creep.memory.trailer !== occupant.id)
                 && !occupantSkipBump(occupant)
                 && creepBumping(creep, {path: String(dir)}, options, dir, nextXY, occupant)) {
+                creep._shibMovedTick = Game.time;
                 return true;
             }
         }
         clearShibMove(creep);
         if (refuseSquadWall(creep, dir)) return false;
+        creep._shibMovedTick = Game.time;
         return creep.move(dir);
     }
 
