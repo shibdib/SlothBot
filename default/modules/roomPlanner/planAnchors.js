@@ -22,7 +22,9 @@ const {
     fastfillStampFits,
     FASTFILL_SEAT_OFFSETS,
     FASTFILL_BUFFER_OFFSETS,
+    FASTFILL_ROAD_OFFSETS,
     stampForRoom,
+    roomLayoutMode,
 } = require('planTemplates');
 const planAccess = require('planAccess');
 
@@ -947,6 +949,14 @@ function findHub(room, isHubCheck) {
     const terrain = anchors.terrain;
     const possiblePos = [];
 
+    // A timeout here never reached commitCoreHub or the fail cooldown, so
+    // the next tick repeated the 7..42 walk. Bail while we can still return.
+    // Do not stamp the 500-tick fail: that is "no fit", not "CPU was tight".
+    if (!isHubCheck && Game.cpu && Game.cpu.tickLimit
+        && Game.cpu.getUsed() > Game.cpu.tickLimit - 40) {
+        return finishHubSearch(room, t0, false, false);
+    }
+
     for (let y = HUB_SEARCH_MIN; y <= HUB_SEARCH_MAX; y++) {
         for (let x = HUB_SEARCH_MIN; x <= HUB_SEARCH_MAX; x++) {
             if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
@@ -957,6 +967,9 @@ function findHub(room, isHubCheck) {
     }
 
     if (possiblePos.length) {
+        // Stamp scoring is terrain/clearance/structures only. The 2-wide
+        // trunk is applied after commitCoreHub; flooding it per candidate
+        // timed out the tick before the hub was stored.
         for (let i = 0; i < possiblePos.length; i++) {
             const p = possiblePos[i];
             p.placeable = countPlaceableBunkerExtensionsAt(room, p.x, p.y).placeable;
@@ -3700,6 +3713,21 @@ function collectTowerBlockedKeys(room, hubX, hubY) {
     labTowerReserveKeys(room).forEach(function (key) {
         blocked.add(key);
     });
+    // Fastfill stamp roads and filler seats stay walkable. A tower on
+    // those tiles is an impassable cut next to the 0-MOVE stands.
+    try {
+        if (roomLayoutMode(room) === 'fastfill') {
+            const roads = FASTFILL_ROAD_OFFSETS || [];
+            for (let i = 0; i < roads.length; i++) {
+                blocked.add(towerTileKey(hubX + roads[i].x, hubY + roads[i].y));
+            }
+            const seats = FASTFILL_SEAT_OFFSETS || [];
+            for (let i = 0; i < seats.length; i++) {
+                blocked.add(towerTileKey(hubX + seats[i].x, hubY + seats[i].y));
+            }
+        }
+    } catch (e) { /* optional */
+    }
     return blocked;
 }
 

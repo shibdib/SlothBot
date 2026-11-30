@@ -222,9 +222,12 @@ const RAMPART_THREAT_TARGET = [0, 30000000, 100000000];
  * Threat floor for an RCL8 room. Reads the cached band only; the INTEL walk
  * runs on the waller cadence, not here.
  */
-function threatBarrierFloor(room) {
+function threatBarrierFloor(room, exclude) {
     try {
-        const level = require('module.rampartThreat').rampartThreatLevel(room);
+        const rt = require('module.rampartThreat');
+        const level = exclude
+            ? rt.rampartThreatLevelExcluding(room, exclude)
+            : rt.rampartThreatLevel(room);
         return RAMPART_THREAT_TARGET[level] || 0;
     } catch (e) {
         return 0;
@@ -232,7 +235,7 @@ function threatBarrierFloor(room) {
 }
 
 /** Pump cap for wallers/drones. Maintenance goes to hitsMax separately. */
-function barrierHitsTarget(room, maintenance) {
+function barrierHitsTarget(room, maintenance, options) {
     const rcl = (room && room.controller && room.controller.level != null)
         ? room.controller.level
         : ((room && room.level) || 0);
@@ -248,7 +251,8 @@ function barrierHitsTarget(room, maintenance) {
         } else if (energyState >= 2) target = RCL8_BARRIER_FLOOR;
         else target = RCL8_BARRIER_FLOOR;
         // Threat band lifts the peaceful 10M baseline to 30M or 100M. Stock caps stay if higher.
-        const threatFloor = threatBarrierFloor(room);
+        // The offensive gate may exclude the attack dest; wallers still use the cached band.
+        const threatFloor = threatBarrierFloor(room, options && options.excludeThreatDests);
         if (threatFloor > target) target = threatFloor;
     } else {
         target = 100000;
@@ -1479,6 +1483,7 @@ module.exports = {
     barrierHitsTarget,
     barrierHitsFor,
     RCL8_BARRIER_FLOOR,
+    RAMPART_THREAT_TARGET,
     nukeHitsAt,
     nukeGap,
     nukeDefenseStatus,

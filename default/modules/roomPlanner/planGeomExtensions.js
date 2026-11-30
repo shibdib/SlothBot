@@ -477,13 +477,24 @@ function classifyExtensionTile(room, pos, excluded, options) {
     // The extractor has to sit on the mineral. A fill tile here is why several
     // rooms report extractor 0/1.
     if (tileIsMineralSourceOrController(room, pos)) return 'anchor';
-    // Hub-to-exit owner paths (one per side) stay walkable even if the stamp
-    // listed the tile: a wall or extension here is the only cut remotes have.
-    try {
-        if (require('planGeomRamparts').getExitOwnerCorridorKeys(room).has(tileKey(pos.x, pos.y))) {
-            return 'protected';
+    // Bunker candidate scoring must not flood the 2-wide trunk per stamp tile.
+    // The extension plan applies this veto after commitCoreHub, when the
+    // avoid set is tick-cached from a stored hub.
+    if (!(options && options.skipRoadAvoid)) {
+        // Haul-trunk roads (2-wide) stay walkable. Fastfill cluster tiles on
+        // that path are the single-tile chokes the traffic check scores.
+        try {
+            if (extensionRoadAvoid(room).has(tileKey(pos.x, pos.y))) return 'protected';
+        } catch (e) { /* roads optional */
         }
-    } catch (e) { /* optional during hub search */ }
+        // Hub-to-exit owner paths (one per side) stay walkable even if the stamp
+        // listed the tile: a wall or extension here is the only cut remotes have.
+        try {
+            if (require('planGeomRamparts').getExitOwnerCorridorKeys(room).has(tileKey(pos.x, pos.y))) {
+                return 'protected';
+            }
+        } catch (e) { /* optional during hub search */ }
+    }
     // The fastfill extension list is the plan. A reserved walk must go around
     // it, not veto the tiles the stamp is supposed to build.
     if (reservedAccessKeys(room).has(tileKey(pos.x, pos.y))
@@ -856,9 +867,13 @@ function countPlaceableBunkerExtensionsAt(room, hubX, hubY) {
     const excluded = buildLayoutExcluded(room, {x: hubX, y: hubY});
     let placeable = 0;
     const blocked = [];
+    // Terrain / clearance / existing structures only. Ranking candidates
+    // must not depend on a per-candidate trunk flood; the 2-wide veto
+    // lands in extensionTilesForBunker after the hub is committed.
+    const scoreOpts = {skipRoadAvoid: true};
     for (const buildPos of entry.pos) {
         const pos = new RoomPosition(hubX + buildPos.x, hubY + buildPos.y, room.name);
-        const reason = classifyExtensionTile(room, pos, excluded);
+        const reason = classifyExtensionTile(room, pos, excluded, scoreOpts);
         if (reason === 'ok') placeable++;
         else if (blocked.length < 8) blocked.push({x: pos.x, y: pos.y, reason});
     }
@@ -1556,14 +1571,34 @@ function roadKeyToTile(key) {
 }
 
 /**
- * Road tiles extensions must not occupy. Layout roads, plus the desired set
- * once the road plan exists. Does not call PathFinder — that call from
- * backfill was a second cold road+min-cut plan on tick 1.
+ * Road tiles extensions must not occupy. Layout roads, the 2-wide haul
+ * trunk, plus the desired set once the road plan exists. Does not call
+ * PathFinder — that call from backfill was a second cold road+min-cut
+ * plan on tick 1. The trunk set is a cheap flood.
  * Keyed as "x,y".
  */
 function extensionRoadAvoid(room) {
     if (!room || room._planningRoads) return new Set();
-    if (room._extRoadAvoidTick === Game.time && room._extRoadAvoid) return room._extRoadAvoid;
+    const hub = room.hub;
+    let mode = '';
+    try {
+        mode = roomLayoutMode(room);
+    } catch (e) { /* ignore */
+    }
+    // Spawn/origin when the hub is not committed yet, so hub search can
+    // reuse the set for the rest of the tick instead of flooding per tile.
+    let originKey = '';
+    if (hub && hub.x != null) originKey = hub.x + ',' + hub.y;
+    else {
+        const spawn = room.spawns && room.spawns[0];
+        if (spawn && spawn.pos) originKey = spawn.pos.x + ',' + spawn.pos.y;
+    }
+    const cacheKey = originKey + ':' + mode;
+    if (room._extRoadAvoidTick === Game.time
+        && room._extRoadAvoidKey === cacheKey
+        && room._extRoadAvoid) {
+        return room._extRoadAvoid;
+    }
     const keys = new Set();
     const addSet = (set) => {
         if (!set || !set.forEach) return;
@@ -1575,6 +1610,10 @@ function extensionRoadAvoid(room) {
     try {
         addSet(require('planGeomRoads').getLayoutRoadTiles(room));
     } catch (e) { /* layout optional */
+    }
+    try {
+        addSet(require('planGeomRoads').getTrunkRoadTiles(room));
+    } catch (e) { /* trunk optional */
     }
     addSet(room._roadDesiredPeek);
     try {
@@ -1588,8 +1627,12 @@ function extensionRoadAvoid(room) {
         }
     } catch (e) { /* plan optional */
     }
+    // Always store, including the no-hub case. Skipping the write used to
+    // recompute the trunk on every stamp tile. A later hub commit changes
+    // originKey, so this cannot hide a post-commit trunk behind an empty set.
     room._extRoadAvoid = keys;
     room._extRoadAvoidTick = Game.time;
+    room._extRoadAvoidKey = cacheKey;
     return keys;
 }
 
@@ -2759,6 +2802,7 @@ module.exports = {
     getExtensionBatchMax,
     getExtensionPlacementLimit,
     classifyExtensionTile,
+    extensionRoadAvoid,
     countPlaceableBunkerExtensions,
     countPlaceableBunkerExtensionsAt,
     assessHubExtensionCapacity,
