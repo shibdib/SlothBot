@@ -45,7 +45,7 @@ const MATRIX_HEAP = {owned: Object.create(null), remote: Object.create(null)};
 const TERRAIN_MATRIX = Object.create(null);
 const FAILED_PATH_RETRY = 50;
 /** Bump when desired-set geometry changes (lab collar, walkway, extension spurs, …) so packed plans rebuild. */
-const OWNED_ROAD_PLAN_REV = 9;
+const OWNED_ROAD_PLAN_REV = 10;
 const ROAD_CARDINALS = [[0, -1], [0, 1], [-1, 0], [1, 0]];
 const ROAD_OCT = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
 /** PathFinder surcharge on a tile whose removal disconnects the haul trunk. */
@@ -356,7 +356,11 @@ function addTrunkShoulder(keys, x, y, px, py, blocked, terrain, seats, origin, l
         dy = y === py ? 0 : (y > py ? 1 : -1);
     }
     const perps = (dx && dy) ? [[dx, 0], [0, dy]] : (dx ? [[0, 1], [0, -1]] : [[1, 0], [-1, 0]]);
-    const tryPerp = (skipLayout) => {
+    const onLayout = !!(layoutRoads && layoutRoads.has(x + 'x' + y)
+        && origin
+        && Math.max(Math.abs(x - origin.x), Math.abs(y - origin.y)) <= 3);
+    const tryPerp = (skipLayout, addAll) => {
+        let added = false;
         for (let i = 0; i < perps.length; i++) {
             const sx = x + perps[i][0];
             const sy = y + perps[i][1];
@@ -367,14 +371,20 @@ function addTrunkShoulder(keys, x, y, px, py, blocked, terrain, seats, origin, l
             if (origin && sx === origin.x && sy === origin.y) continue;
             if (skipLayout && layoutRoads && layoutRoads.has(key)) continue;
             keys.add(key);
-            return true;
+            if (!addAll) return true;
+            added = true;
         }
-        return false;
+        return added;
     };
-    // Prefer a plains/cluster shoulder over the stamp's own road column
-    // so the unique walk is not a 1-wide punch beside that column.
-    if (tryPerp(true)) return true;
-    return tryPerp(false);
+    // The stamp road column is 1-wide against packed cluster. Take both
+    // perpendiculars there so the hub-side neighbour stays a bypass.
+    // Elsewhere prefer a plains/cluster shoulder over that same column.
+    if (onLayout) {
+        if (tryPerp(true, true) || tryPerp(false, true)) return true;
+        return false;
+    }
+    if (tryPerp(true, false)) return true;
+    return tryPerp(false, false);
 }
 
 function floodReach(origin, blocked, terrain) {
@@ -470,9 +480,36 @@ function floodTrunkTo(origin, blocked, terrain, extraBlock, goalSet) {
 }
 
 /**
- * Hub-to-source/controller/mineral tiles plus one walkable shoulder.
- * Filler seats and their 8-neighbours stay out so the 0-MOVE stand is
- * not on the trunk. Cached per room/origin/mode/goals across ticks.
+ * Keep the tile east of the stamp road column open at the hub apron so
+ * that column is not a unique cut once the cluster packs around it.
+ */
+function addFastfillSeatBypass(keys, origin, blocked, terrain, seats) {
+    if (!origin) return;
+    let seatOff = [];
+    try {
+        seatOff = require('planTemplates').FASTFILL_SEAT_OFFSETS || [];
+    } catch (e) {
+        return;
+    }
+    if (!seatOff.length) return;
+    const seatX = origin.x + seatOff[0].x;
+    const roadX = seatX - 1;
+    const tryAdd = (x, y) => {
+        if (x < 1 || x > 48 || y < 1 || y > 48) return;
+        const key = x + 'x' + y;
+        if (seats.has(key) || blocked.has(key)) return;
+        if (terrain.get(x, y) === TERRAIN_MASK_WALL) return;
+        if (x === origin.x && y === origin.y) return;
+        keys.add(key);
+    };
+    // East of the stamp road column at the hub apron: the packed cluster
+    // otherwise makes that road a unique cut (hub+2, hub+1).
+    for (let dy = -1; dy <= 1; dy++) tryAdd(roadX, origin.y + dy);
+}
+
+/**
+ * Hub-to-source/controller/mineral tiles plus a walkable shoulder.
+ * Cached per room/origin/mode/goals across ticks.
  */
 function collectTrunkTwoWideKeys(room) {
     const empty = new Set();
@@ -637,6 +674,10 @@ function collectTrunkTwoWideKeys(room) {
             addAdjGoals(room.thorium.pos, reach2.seen, reach2.parent, blocked2, false);
         }
     }
+
+    if (mode === 'fastfill') {
+        addFastfillSeatBypass(keys, origin, blocked, terrain, seats);
+    } // seat-column gaps: eastbound BFS otherwise uses 0-MOVE stands.
 
     if (keys.size) TRUNK_TWO_WIDE_CACHE[cacheKey] = {keys, cuts};
     return keys;
