@@ -290,6 +290,19 @@ const RECOVERY_HEALTHY_ENERGY = 60000;
 const SPAWN_REGEN_ENERGY = 300;
 const EXTENSION_BANK_ENERGY = 550;
 
+/**
+ * Storage at or under this is depleted for the enter rule, even when the
+ * terminal can still pay fees. Combined liquid must also stay under
+ * RECOVERY_HEALTHY_ENERGY for the latch to enter.
+ */
+const STORAGE_DEPLETED_ENERGY = STORAGE_ENERGY_RESERVE;
+
+function storageDepleted(view) {
+    const v = view || {};
+    if (!v.hasStorage) return false;
+    return (v.storageEnergy || 0) <= STORAGE_DEPLETED_ENERGY;
+}
+
 function recoveryLiquid(view) {
     const v = view || {};
     if (typeof v.liquid === 'number') return v.liquid;
@@ -313,6 +326,7 @@ function stepRecovery(wasOn, view) {
     if (!wasOn) {
         if (liquid <= RECOVERY_ENTER_ENERGY) return true;
         if (v.spawnCrisis && liquid < STORAGE_ENERGY_RESERVE) return true;
+        if (storageDepleted(v)) return true;
         return false;
     }
     return liquid < RECOVERY_EXIT_ENERGY;
@@ -705,6 +719,7 @@ module.exports = {
     packAllowed: packAllowed,
     stepUnpack: stepUnpack,
     STORAGE_ENERGY_RESERVE: STORAGE_ENERGY_RESERVE,
+    STORAGE_DEPLETED_ENERGY: STORAGE_DEPLETED_ENERGY,
     RECOVERY_ENTER_ENERGY: RECOVERY_ENTER_ENERGY,
     RECOVERY_EXIT_ENERGY: RECOVERY_EXIT_ENERGY,
     RECOVERY_HEALTHY_ENERGY: RECOVERY_HEALTHY_ENERGY,
