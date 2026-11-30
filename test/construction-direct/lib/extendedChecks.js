@@ -24,20 +24,75 @@ function xy(k) { return {x: k & 0xff, y: k >> 8}; }
 function cheb(ax, ay, bx, by) { return Math.max(Math.abs(ax - bx), Math.abs(ay - by)); }
 
 const HUB_LINK_OFFSET = {x: 0, y: 1};
-const FASTFILL_SEAT_OFFSETS = [{x: 4, y: 2}, {x: 4, y: 4}, {x: 4, y: 6}, {x: 4, y: 8}];
-const FASTFILL_BUFFER_OFFSETS = [
-    {x: 5, y: 3, structureType: 'container'},
-    {x: 5, y: 7, structureType: 'container'},
-    {x: 5, y: 5, structureType: 'link'},
-];
-const FASTFILL_CORE_OFFSETS = [
-    {x: -1, y: -1, structureType: 'spawn'},
-    {x: 0, y: -1, structureType: 'spawn'},
-    {x: 1, y: -1, structureType: 'spawn'},
-    {x: -1, y: 0, structureType: 'terminal'},
-    {x: 1, y: 0, structureType: 'storage'},
-    {x: 0, y: 1, structureType: 'link'},
-];
+const STANDOFF_CORE = 4;
+const STANDOFF_OUTER = 3;
+const HAULER_WALK_MAX = 12;
+const CORE_STANDOFF_TYPES = ['spawn', 'storage', 'terminal', 'factory', 'nuker', 'lab', 'observer', 'link'];
+const OUTER_STANDOFF_TYPES = ['tower', 'powerSpawn', 'extension'];
+
+let _ffTemplates = null;
+function fastfillTemplates() {
+    if (_ffTemplates) return _ffTemplates;
+    try {
+        if (typeof STRUCTURE_SPAWN === 'undefined') {
+            global.STRUCTURE_SPAWN = 'spawn';
+            global.STRUCTURE_STORAGE = 'storage';
+            global.STRUCTURE_TERMINAL = 'terminal';
+            global.STRUCTURE_TOWER = 'tower';
+            global.STRUCTURE_EXTENSION = 'extension';
+            global.STRUCTURE_ROAD = 'road';
+            global.STRUCTURE_LINK = 'link';
+            global.STRUCTURE_CONTAINER = 'container';
+            global.STRUCTURE_OBSERVER = 'observer';
+            global.STRUCTURE_FACTORY = 'factory';
+            global.STRUCTURE_POWER_SPAWN = 'powerSpawn';
+            global.STRUCTURE_NUKER = 'nuker';
+            global.STRUCTURE_LAB = 'lab';
+            global.STRUCTURE_RAMPART = 'rampart';
+            global.STRUCTURE_WALL = 'constructedWall';
+            global.TERRAIN_MASK_WALL = 1;
+        }
+        _ffTemplates = require('../../../default/modules/roomPlanner/planTemplates.js');
+    } catch (e) {
+        _ffTemplates = null;
+    }
+    return _ffTemplates;
+}
+
+function fastfillGeom(plan) {
+    const t = fastfillTemplates();
+    if (!t || !t.geomFor) return null;
+    const rot = plan && plan.anchors && plan.anchors.fastfillRot;
+    return t.geomFor(rot);
+}
+
+function FASTFILL_SEAT_OFFSETS_OF(plan) {
+    const geom = fastfillGeom(plan);
+    if (geom) return geom.seats;
+    if (plan && plan.anchors && plan.anchors.seats && plan.anchors.hub) {
+        const hub = plan.anchors.hub;
+        return plan.anchors.seats.map((s) => ({x: s.x - hub.x, y: s.y - hub.y}));
+    }
+    return [];
+}
+
+function FASTFILL_BUFFER_OFFSETS_OF(plan) {
+    const geom = fastfillGeom(plan);
+    if (geom) return geom.buffers;
+    return (plan && plan.anchors && plan.anchors.buffers) || [];
+}
+
+function FASTFILL_CORE_OFFSETS_OF(plan) {
+    const geom = fastfillGeom(plan);
+    if (geom) return geom.core;
+    return [
+        {x: -1, y: -1, structureType: 'storage'},
+        {x: -1, y: 0, structureType: 'link'},
+        {x: -1, y: 1, structureType: 'terminal'},
+        {x: 1, y: 0, structureType: 'factory'},
+        {x: 1, y: 1, structureType: 'spawn'},
+    ];
+}
 const BUNKER_CORE_OFFSETS = [
     {x: -1, y: -1, structureType: 'spawn'},
     {x: 0, y: -1, structureType: 'spawn'},
@@ -163,11 +218,18 @@ function planMode(plan) {
     return (plan && (plan.mode || (plan.anchors && plan.anchors.mode))) || null;
 }
 
-function stampOffsets(mode) {
+function stampOffsets(mode, plan) {
     if (mode === 'fastfill') {
-        return FASTFILL_CORE_OFFSETS.concat(
-            FASTFILL_SEAT_OFFSETS.map((o) => ({x: o.x, y: o.y, structureType: 'seat'})),
-            FASTFILL_BUFFER_OFFSETS
+        const geom = fastfillGeom(plan);
+        if (geom && geom.required) {
+            return geom.required.map((t) => ({
+                x: t.x, y: t.y,
+                structureType: t.kind === 'extension' ? 'extension' : t.kind,
+            }));
+        }
+        return FASTFILL_CORE_OFFSETS_OF(plan).concat(
+            FASTFILL_SEAT_OFFSETS_OF(plan).map((o) => ({x: o.x, y: o.y, structureType: 'seat'})),
+            FASTFILL_BUFFER_OFFSETS_OF(plan)
         );
     }
     // bunker and dynamic share the compact core; bunker also needs the cheby-5 extension field
@@ -190,8 +252,14 @@ function bunkerFits(terrain, hub) {
     return {ok: misses.length === 0, misses};
 }
 
-function fastfillFits(terrain, hub) {
-    const offs = stampOffsets('fastfill');
+function fastfillFits(terrain, hub, plan) {
+    const t = fastfillTemplates();
+    if (t && t.fastfillStampFits && hub) {
+        const rot = plan && plan.anchors && plan.anchors.fastfillRot;
+        const ok = t.fastfillStampFits(terrain, hub.x, hub.y, null, rot);
+        return {ok, misses: ok ? [] : [{x: hub.x, y: hub.y, structureType: 'stamp'}]};
+    }
+    const offs = stampOffsets('fastfill', plan);
     const misses = [];
     for (const o of offs) {
         const x = hub.x + o.x, y = hub.y + o.y;
@@ -199,7 +267,6 @@ function fastfillFits(terrain, hub) {
             misses.push({x, y, structureType: o.structureType});
         }
     }
-    // hub tile itself
     if (hub.x < 1 || hub.y < 1 || hub.x > 48 || hub.y > 48 || isTerrainWall(terrain, hub.x, hub.y)) {
         misses.push({x: hub.x, y: hub.y, structureType: 'hub-stand'});
     }
@@ -310,11 +377,11 @@ function checkHub(layout, objects, plan, extra) {
 
     const mode = metrics.mode;
     const bunker = bunkerFits(terrain, hub);
-    const ff = fastfillFits(terrain, hub);
+    const ff = fastfillFits(terrain, hub, plan);
     metrics.bunkerFits = bunker.ok;
     metrics.fastfillFits = ff.ok;
     if (mode) {
-        const stamp = stampOffsets(mode === 'fastfill' ? 'fastfill' : 'bunker');
+        const stamp = stampOffsets(mode === 'fastfill' ? 'fastfill' : 'bunker', plan);
         const stampMiss = [];
         for (const o of stamp) {
             const x = hub.x + o.x, y = hub.y + o.y;
@@ -753,7 +820,14 @@ function checkTraffic(layout, objects, plan) {
     const stands = [{x: hub.x, y: hub.y, kind: 'hub-filler'}];
     const mode = planMode(plan);
     if (mode === 'fastfill') {
-        for (const o of FASTFILL_SEAT_OFFSETS) stands.push({x: hub.x + o.x, y: hub.y + o.y, kind: 'filler-seat'});
+        const seats = (plan && plan.anchors && plan.anchors.seats) || [];
+        if (seats.length) {
+            for (const s of seats) stands.push({x: s.x, y: s.y, kind: 'filler-seat'});
+        } else {
+            for (const o of FASTFILL_SEAT_OFFSETS_OF(plan)) {
+                stands.push({x: hub.x + o.x, y: hub.y + o.y, kind: 'filler-seat'});
+            }
+        }
     }
     const flagged = new Set();
     for (const s of stands) {
@@ -986,6 +1060,181 @@ function checkNukeReplan(extra) {
     return {name: 'nuke-replan', ok: failures.length === 0, failures, metrics};
 }
 
+function isSourceAdjacent(layout, x, y) {
+    for (const s of layout.sources || []) {
+        if (cheb(x, y, s.x, s.y) <= 2) return true;
+    }
+    return false;
+}
+
+function isControllerLink(layout, o) {
+    return o && o.type === 'link' && layout.controller && cheb(o.x, o.y, layout.controller.x, layout.controller.y) <= 4;
+}
+
+function isSourceLink(layout, o) {
+    return o && o.type === 'link' && isSourceAdjacent(layout, o.x, o.y);
+}
+
+function documentedSealException(layout, o) {
+    if (!o) return false;
+    if (o.type === 'link' && (isControllerLink(layout, o) || isSourceLink(layout, o))) return true;
+    if ((o.type === 'container' || o.type === 'extension') && isSourceAdjacent(layout, o.x, o.y)) return true;
+    return false;
+}
+
+function sealRampartTiles(layout, objects, outside) {
+    const tileObjs = new Map();
+    for (const o of objects || []) {
+        if (!o || o.x == null) continue;
+        const k = key(o.x, o.y);
+        if (!tileObjs.has(k)) tileObjs.set(k, []);
+        tileObjs.get(k).push(o);
+    }
+    const line = [];
+    for (const o of objects || []) {
+        if (!o || (o.type !== 'rampart' && o.type !== 'constructedWall')) continue;
+        let touch = outside.has(key(o.x, o.y));
+        for (const [dx, dy] of DIRS8) {
+            if (touch) break;
+            const nx = o.x + dx, ny = o.y + dy;
+            if (nx >= 0 && ny >= 0 && nx <= 49 && ny <= 49 && outside.has(key(nx, ny))) touch = true;
+        }
+        if (touch) line.push(o);
+    }
+    return line;
+}
+
+function checkInsideSeal(layout, objects, plan) {
+    const failures = [];
+    const metrics = {checked: 0, outside: 0, skipped: 0};
+    if (planMode(plan) !== 'fastfill') {
+        return {name: 'inside-seal', ok: true, failures, metrics: Object.assign(metrics, {skippedMode: true})};
+    }
+    const {outside} = interiorFromExits(layout, objects);
+    const types = CORE_STANDOFF_TYPES.concat(OUTER_STANDOFF_TYPES);
+    for (const o of objects || []) {
+        if (!o || types.indexOf(o.type) < 0) continue;
+        if (documentedSealException(layout, o)) { metrics.skipped++; continue; }
+        metrics.checked++;
+        if (outside.has(key(o.x, o.y))) {
+            metrics.outside++;
+            failures.push({reason: `${o.type} at (${o.x},${o.y}) is outside the seal`, x: o.x, y: o.y});
+        }
+    }
+    return {name: 'inside-seal', ok: failures.length === 0, failures, metrics};
+}
+
+function checkRampartStandoff(layout, objects, plan) {
+    const failures = [];
+    const metrics = {byType: {}, skipped: 0};
+    if (planMode(plan) !== 'fastfill') {
+        return {name: 'rampart-standoff', ok: true, failures, metrics: Object.assign(metrics, {skippedMode: true})};
+    }
+    const {outside} = interiorFromExits(layout, objects);
+    const line = sealRampartTiles(layout, objects, outside);
+    metrics.line = line.length;
+    if (!line.length) {
+        return {name: 'rampart-standoff', ok: true, failures, metrics};
+    }
+    const minFor = (type) => CORE_STANDOFF_TYPES.indexOf(type) >= 0 ? STANDOFF_CORE : STANDOFF_OUTER;
+    const types = CORE_STANDOFF_TYPES.concat(OUTER_STANDOFF_TYPES);
+    for (const o of objects || []) {
+        if (!o || types.indexOf(o.type) < 0) continue;
+        if (documentedSealException(layout, o)) { metrics.skipped++; continue; }
+        let best = 99;
+        for (const p of line) {
+            const d = cheb(o.x, o.y, p.x, p.y);
+            if (d < best) best = d;
+        }
+        const need = minFor(o.type);
+        if (!metrics.byType[o.type]) metrics.byType[o.type] = {min: best, n: 0};
+        metrics.byType[o.type].n++;
+        if (best < metrics.byType[o.type].min) metrics.byType[o.type].min = best;
+        if (best < need) {
+            failures.push({
+                reason: `${o.type} at (${o.x},${o.y}) is ${best} from the outer rampart line (need ≥${need})`,
+                x: o.x, y: o.y,
+            });
+        }
+    }
+    return {name: 'rampart-standoff', ok: failures.length === 0, failures, metrics};
+}
+
+function checkHaulerAccess(layout, objects, plan) {
+    const failures = [];
+    const metrics = {maxHops: 0, unreachable: 0, extensions: 0};
+    if (planMode(plan) !== 'fastfill') {
+        return {name: 'hauler-access', ok: true, failures, metrics: Object.assign(metrics, {skippedMode: true})};
+    }
+    const by = checks.indexByType(objects || []);
+    const storage = (by.storage || [])[0];
+    const exts = by.extension || [];
+    metrics.extensions = exts.length;
+    if (!storage) {
+        return {name: 'hauler-access', ok: false, failures: [{reason: 'no storage to score hauler walk', x: null, y: null}], metrics};
+    }
+    const terrain = layout.terrain;
+    const tileObjs = new Map();
+    for (const o of objects || []) {
+        if (!o || o.x == null) continue;
+        const k = key(o.x, o.y);
+        if (!tileObjs.has(k)) tileObjs.set(k, []);
+        tileObjs.get(k).push(o);
+    }
+    const walk = checks.isOwnerWalkable;
+    const dist = new Map();
+    const q = [];
+    for (const [dx, dy] of DIRS8) {
+        const x = storage.x + dx, y = storage.y + dy;
+        if (!walk(terrain, tileObjs, x, y)) continue;
+        const k = key(x, y);
+        if (dist.has(k)) continue;
+        dist.set(k, 0);
+        q.push(k);
+    }
+    let qi = 0;
+    while (qi < q.length) {
+        const k = q[qi++];
+        const d = dist.get(k);
+        const {x, y} = xy(k);
+        for (const [dx, dy] of DIRS8) {
+            const nx = x + dx, ny = y + dy;
+            if (nx < 0 || ny < 0 || nx > 49 || ny > 49) continue;
+            if (!walk(terrain, tileObjs, nx, ny)) continue;
+            const nk = key(nx, ny);
+            if (dist.has(nk)) continue;
+            dist.set(nk, d + 1);
+            q.push(nk);
+        }
+    }
+    function hopsTo(x, y) {
+        let best = Infinity;
+        if (dist.has(key(x, y))) best = dist.get(key(x, y));
+        for (const [dx, dy] of DIRS8) {
+            const d = dist.get(key(x + dx, y + dy));
+            if (d != null && d < best) best = d;
+        }
+        return best;
+    }
+    for (const e of exts) {
+        if (isSourceAdjacent(layout, e.x, e.y)) {
+            metrics.skipped = (metrics.skipped || 0) + 1;
+            continue;
+        }
+        const h = hopsTo(e.x, e.y);
+        if (!isFinite(h)) {
+            metrics.unreachable++;
+            failures.push({reason: `extension at (${e.x},${e.y}) is unreachable from storage`, x: e.x, y: e.y});
+            continue;
+        }
+        if (h > metrics.maxHops) metrics.maxHops = h;
+        if (h > HAULER_WALK_MAX) {
+            failures.push({reason: `extension at (${e.x},${e.y}) is ${h} hops from storage (max ${HAULER_WALK_MAX})`, x: e.x, y: e.y});
+        }
+    }
+    return {name: 'hauler-access', ok: failures.length === 0, failures, metrics};
+}
+
 function runExtended(layout, objects, plan, C, extra) {
     const list = [
         checkHub(layout, objects, plan, extra),
@@ -996,6 +1245,9 @@ function runExtended(layout, objects, plan, C, extra) {
         checkUpgraderArea(layout, objects),
         checkLinks(layout, objects, plan),
         checkLabs(layout, objects),
+        checkInsideSeal(layout, objects, plan),
+        checkRampartStandoff(layout, objects, plan),
+        checkHaulerAccess(layout, objects, plan),
         checkCpu(extra && extra.cpuProbe, extra && extra.errors, extra && extra.replanCpuProbe),
         checkNukeReplan(extra),
     ];
@@ -1008,6 +1260,8 @@ module.exports = {
     runExtended,
     checkHub, checkBuildOrder, checkRampartsKey, checkSealExposure, checkTraffic,
     checkUpgraderArea, checkLinks, checkLabs, checkCpu, checkNukeReplan,
+    checkInsideSeal, checkRampartStandoff, checkHaulerAccess,
     inferHub, fingerprint, NUKE_DAMAGE, CONTROLLER_STRUCTURES,
     TICK_LIMIT_OFFICIAL, bunkerFits, fastfillFits,
+    STANDOFF_CORE, STANDOFF_OUTER, HAULER_WALK_MAX,
 };

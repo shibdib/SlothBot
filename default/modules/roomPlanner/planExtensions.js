@@ -682,6 +682,10 @@ function fastfillTileOpen(room, x, y) {
     const terrain = Game.map.getRoomTerrain(room.name);
     if (terrain.get(x, y) === TERRAIN_MASK_WALL) return false;
     try {
+        if (geom.fastfillPlannedExtension(room, x, y)) return true;
+    } catch (e) { /* optional */
+    }
+    try {
         const roads = geom.extensionRoadAvoid(room);
         if (roads && roads.has(x + ',' + y)) return false;
     } catch (e) { /* roads optional */
@@ -704,7 +708,9 @@ function computeExtensionPlan(room) {
                 return null;
             }
         })();
-        const planned = hub ? fastfillExtensionTiles(hub.x, hub.y, (x, y) => fastfillTileOpen(room, x, y)) : [];
+        const rot = hub ? require('planTemplates').fastfillRotationOf(room) : 0;
+        const terrain = hub ? Game.map.getRoomTerrain(room.name) : null;
+        const planned = hub ? fastfillExtensionTiles(hub.x, hub.y, (x, y) => fastfillTileOpen(room, x, y), rot, terrain) : [];
         const filled = topUpExtensionTiles(room, planned);
         return {
             mode,
@@ -1142,7 +1148,8 @@ function retireOffPlanFastfillExtensions(room) {
     if (getPlanMode(room) !== 'fastfill') return {destroyed: 0};
     const hub = room.hub;
     if (!hub || hub.x == null) return {destroyed: 0};
-    const tiles = fastfillExtensionTiles(hub.x, hub.y);
+    const rot = require('planTemplates').fastfillRotationOf(room);
+    const tiles = fastfillExtensionTiles(hub.x, hub.y, null, rot);
     const keep = Object.create(null);
     for (let i = 0; i < tiles.length; i++) {
         keep[tiles[i].x + ',' + tiles[i].y] = 1;

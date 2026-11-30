@@ -31,9 +31,10 @@
 const {
     labTemplate,
     hubLinkOffset,
+    hubLinkOffsetForRoom,
     coreTemplate,
     reservedHubTileKeys,
-    fastfillBatteryPos,
+    fastfillSquareLinkPositions,
 } = require('planTemplates');
 const {
     findBestContainerPos,
@@ -1032,8 +1033,9 @@ function countLinksAndSites(room) {
 
 function hubLinkPreferredPos(room) {
     if (!room || !room.hub) return null;
-    const x = room.hub.x + hubLinkOffset.x;
-    const y = room.hub.y + hubLinkOffset.y;
+    const off = hubLinkOffsetForRoom(room);
+    const x = room.hub.x + off.x;
+    const y = room.hub.y + off.y;
     if (x < 0 || x > 49 || y < 0 || y > 49) return null;
     return new RoomPosition(x, y, room.name);
 }
@@ -1155,28 +1157,35 @@ function bindHubLinkMemory(room) {
     return null;
 }
 
-function bindBatteryLinkMemory(room) {
-    if (!room || !room.memory) return null;
-    const pos = fastfillBatteryPos(room);
-    if (!pos) {
+function bindSquareLinkMemory(room) {
+    if (!room || !room.memory) return [];
+    const positions = fastfillSquareLinkPositions(room);
+    if (!positions.length) {
         if (room.memory.batteryLink) room.memory.batteryLink = undefined;
-        return null;
+        if (room.memory.squareLinks) room.memory.squareLinks = undefined;
+        return [];
     }
-    const tile = typeof RoomPosition === 'function'
-        ? new RoomPosition(pos.x, pos.y, room.name)
-        : pos;
-    const existing = linkOnTile(tile, room);
-    if (existing && existing.store) {
-        if (room.memory.batteryLink !== existing.id) room.memory.batteryLink = existing.id;
-        return existing;
+    const found = [];
+    const ids = [];
+    for (let i = 0; i < positions.length; i++) {
+        const pos = positions[i];
+        const tile = typeof RoomPosition === 'function'
+            ? new RoomPosition(pos.x, pos.y, room.name)
+            : pos;
+        const existing = linkOnTile(tile, room);
+        if (existing && existing.store) {
+            found.push(existing);
+            ids.push(existing.id);
+        }
     }
-    const remembered = Game.getObjectById(room.memory.batteryLink);
-    if (remembered && remembered.structureType === STRUCTURE_LINK && remembered.store
-        && remembered.pos && remembered.pos.x === pos.x && remembered.pos.y === pos.y) {
-        return remembered;
-    }
-    if (room.memory.batteryLink) room.memory.batteryLink = undefined;
-    return null;
+    room.memory.squareLinks = ids.length ? ids : undefined;
+    room.memory.batteryLink = ids[0] || undefined;
+    return found;
+}
+
+function bindBatteryLinkMemory(room) {
+    const list = bindSquareLinkMemory(room);
+    return list.length ? list[0] : null;
 }
 
 function sourceDumpContainer(source, room) {
@@ -1332,10 +1341,11 @@ function classifyRoomLinks(room) {
     }
     if (hubKeep) keep[hubKeep.id] = 'hub';
 
-    const batteryPos = fastfillBatteryPos(room);
-    if (batteryPos) {
-        const battery = linkOnTile(new RoomPosition(batteryPos.x, batteryPos.y, room.name), room);
-        if (battery && !keep[battery.id]) keep[battery.id] = 'battery';
+    const squarePos = fastfillSquareLinkPositions(room);
+    for (let i = 0; i < squarePos.length; i++) {
+        const p = squarePos[i];
+        const square = linkOnTile(new RoomPosition(p.x, p.y, room.name), room);
+        if (square && !keep[square.id]) keep[square.id] = i === 0 ? 'battery' : 'square';
     }
 
     for (let s = 0; s < sources.length; s++) {
@@ -1500,7 +1510,8 @@ function sourceHasKeptDump(classified, source, room) {
     const links = room.links || [];
     for (let i = 0; i < links.length; i++) {
         const l = links[i];
-        if (!classified.keep[l.id] || classified.keep[l.id] === 'hub' || classified.keep[l.id] === 'battery') continue;
+        if (!classified.keep[l.id] || classified.keep[l.id] === 'hub'
+            || classified.keep[l.id] === 'battery' || classified.keep[l.id] === 'square') continue;
         if (isSourceDumpAt(l, source, room)) return true;
     }
     return false;
@@ -1511,7 +1522,8 @@ function hasKeptControllerLink(classified, room) {
     const links = room.links || [];
     for (let i = 0; i < links.length; i++) {
         const l = links[i];
-        if (!classified.keep[l.id] || classified.keep[l.id] === 'hub' || classified.keep[l.id] === 'battery') continue;
+        if (!classified.keep[l.id] || classified.keep[l.id] === 'hub'
+            || classified.keep[l.id] === 'battery' || classified.keep[l.id] === 'square') continue;
         if (isControllerLinkPos(l.pos, room)) return true;
     }
     return false;
@@ -1529,8 +1541,10 @@ function remoteExitCovered(room, anchor, classified) {
 
 function isWantedLinkSite(pos, room, classified) {
     if (!pos) return false;
-    const batteryPos = fastfillBatteryPos(room);
-    if (batteryPos && pos.x === batteryPos.x && pos.y === batteryPos.y) return true;
+    const squares = fastfillSquareLinkPositions(room);
+    for (let i = 0; i < squares.length; i++) {
+        if (pos.x === squares[i].x && pos.y === squares[i].y) return true;
+    }
     const preferred = hubLinkPreferredPos(room);
     if (classified.hubMissing && preferred && pos.x === preferred.x && pos.y === preferred.y) {
         return true;
@@ -2748,6 +2762,7 @@ module.exports = {
     isControllerLinkSkippedNearHub,
     bindHubLinkMemory,
     bindBatteryLinkMemory,
+    bindSquareLinkMemory,
     cleanupMisplacedLinks,
     classifyRoomLinks,
     ECONOMY_PARITY_NOTES,

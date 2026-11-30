@@ -23,6 +23,15 @@ function clearStaleLinkMemory(room) {
     if (room.memory.batteryLink && !Game.getObjectById(room.memory.batteryLink)) {
         room.memory.batteryLink = undefined;
     }
+    const squares = room.memory.squareLinks;
+    if (squares && squares.length) {
+        const live = [];
+        for (let i = 0; i < squares.length; i++) {
+            if (Game.getObjectById(squares[i])) live.push(squares[i]);
+        }
+        room.memory.squareLinks = live.length ? live : undefined;
+        if (!room.memory.batteryLink && live.length) room.memory.batteryLink = live[0];
+    }
 }
 
 /**

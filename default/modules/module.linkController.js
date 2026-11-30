@@ -19,6 +19,19 @@ const LINK_SEND_MIN = 200;
 // Working stock for the fastfill battery. Leave headroom for a 200 send.
 const BATTERY_LINK_TARGET = 600;
 
+function hungriestSquareLink(links) {
+    if (!links || !links.length) return null;
+    let best = null;
+    for (let i = 0; i < links.length; i++) {
+        const link = links[i];
+        if (!link || !link.store) continue;
+        const energy = link.store.getUsedCapacity(RESOURCE_ENERGY);
+        const free = link.store.getFreeCapacity(RESOURCE_ENERGY);
+        if (!best || energy < best.energy) best = {link, energy, free};
+    }
+    return best;
+}
+
 function linkSendWorth(amount, urgent) {
     if (!(amount > 0)) return false;
     if (amount >= LINK_SEND_MIN) return true;
@@ -129,7 +142,7 @@ class LinkControl {
             return;
         }
 
-        const {hubLink, controllerLink, batteryLink} = this.resolveSpecialLinks(room, allLinks);
+        const {hubLink, controllerLink, batteryLink, squareLinks} = this.resolveSpecialLinks(room, allLinks);
 
         if (!allLinks.some(l => l.store[RESOURCE_ENERGY] > 0)) {
             room.memory.linkCooldown = undefined;
@@ -179,34 +192,49 @@ class LinkControl {
             }
         }
 
-        let batteryEnergy = batteryLink ? batteryLink.store.getUsedCapacity(RESOURCE_ENERGY) : 0;
-        let batteryFree = batteryLink ? batteryLink.store.getFreeCapacity(RESOURCE_ENERGY) : 0;
+        const receivers = (squareLinks && squareLinks.length) ? squareLinks
+            : (batteryLink ? [batteryLink] : []);
+        let hungriest = hungriestSquareLink(receivers);
+        let batteryLinkLive = hungriest ? hungriest.link : batteryLink;
+        let batteryEnergy = hungriest ? hungriest.energy : 0;
+        let batteryFree = hungriest ? hungriest.free : 0;
         const controllerFed = !controllerLink || (!policy.needsControllerDrip
             && policy.controllerEnergy >= policy.controllerMin);
-        // Hub tops the battery only after the controller drip is safe. Fillers
-        // still withdraw from containers while the link is catching up.
-        if (!hubBusy && batteryLink && hubLink && !hubLink.cooldown && controllerFed
-            && batteryFree > 0 && batteryEnergy < BATTERY_LINK_TARGET) {
+        // Hub tops square-center links only after the controller drip is safe.
+        // Fillers still withdraw from containers while a link is catching up.
+        if (!hubBusy && hungriest && hubLink && !hubLink.cooldown && controllerFed
+            && hungriest.free > 0 && hungriest.energy < BATTERY_LINK_TARGET) {
             const heldNow = hubLink.store.getUsedCapacity(RESOURCE_ENERGY);
             const keep = hubMin;
             const send = Math.min(
                 Math.max(0, heldNow - keep),
-                batteryFree,
-                BATTERY_LINK_TARGET - batteryEnergy
+                hungriest.free,
+                BATTERY_LINK_TARGET - hungriest.energy
             );
-            if (linkSendWorth(send, false) && hubLink.transferEnergy(batteryLink, send) === OK) {
+            if (linkSendWorth(send, false) && hubLink.transferEnergy(hungriest.link, send) === OK) {
                 hubFreeRemaining = hubLink.store.getFreeCapacity(RESOURCE_ENERGY);
-                batteryFree = Math.max(0, batteryFree - send);
-                batteryEnergy += send;
+                hungriest.free = Math.max(0, hungriest.free - send);
+                hungriest.energy += send;
+                batteryEnergy = hungriest.energy;
+                batteryFree = hungriest.free;
+                batteryLinkLive = hungriest.link;
                 hubBusy = true;
             }
         }
 
-        const batteryId = batteryLink ? batteryLink.id : room.memory.batteryLink;
+        const squareIds = Object.create(null);
+        if (room.memory.batteryLink) squareIds[room.memory.batteryLink] = 1;
+        const memSquares = room.memory.squareLinks;
+        if (memSquares) {
+            for (let i = 0; i < memSquares.length; i++) squareIds[memSquares[i]] = 1;
+        }
+        for (let i = 0; i < receivers.length; i++) {
+            if (receivers[i] && receivers[i].id) squareIds[receivers[i].id] = 1;
+        }
         const sourceLinks = allLinks.filter(l =>
             l.id !== room.memory.hubLink &&
             l.id !== room.memory.controllerLink &&
-            l.id !== batteryId &&
+            !squareIds[l.id] &&
             !l.cooldown &&
             l.store[RESOURCE_ENERGY] > 0
         ).sort((a, b) => b.store[RESOURCE_ENERGY] - a.store[RESOURCE_ENERGY]);
@@ -214,11 +242,15 @@ class LinkControl {
         let controllerFreeRemaining = controllerLink ? controllerLink.store.getFreeCapacity(RESOURCE_ENERGY) : 0;
         const cap = linkCapacity();
         for (const link of sourceLinks) {
+            hungriest = hungriestSquareLink(receivers);
+            batteryLinkLive = hungriest ? hungriest.link : batteryLink;
+            batteryEnergy = hungriest ? hungriest.energy : batteryEnergy;
+            batteryFree = hungriest ? hungriest.free : batteryFree;
             let target = this.pickSourceDestination(link, controllerLink, hubLink, room, policy, {
                 hubFreeRemaining,
                 controllerFreeRemaining,
                 allowHubInbound: !hubInboundThisTick && !hubBusy,
-                batteryLink,
+                batteryLink: batteryLinkLive,
                 batteryFreeRemaining: batteryFree,
                 allowBattery: controllerFed && batteryEnergy < BATTERY_LINK_TARGET,
             });
@@ -230,7 +262,7 @@ class LinkControl {
                 const cUsed = cap - controllerFreeRemaining;
                 sendAmount = Math.min(amount, controllerFreeRemaining,
                     Math.max(0, policy.controllerTarget - cUsed));
-            } else if (target === batteryLink) {
+            } else if (target === batteryLinkLive) {
                 sendAmount = Math.min(amount, batteryFree,
                     Math.max(0, BATTERY_LINK_TARGET - batteryEnergy));
             }
@@ -248,9 +280,11 @@ class LinkControl {
                 hubFreeRemaining = Math.max(0, hubFreeRemaining - sendAmount);
             } else if (target === controllerLink) {
                 controllerFreeRemaining = Math.max(0, controllerFreeRemaining - sendAmount);
-            } else if (target === batteryLink) {
-                batteryFree = Math.max(0, batteryFree - sendAmount);
-                batteryEnergy += sendAmount;
+            } else if (hungriest && target === hungriest.link) {
+                hungriest.free = Math.max(0, hungriest.free - sendAmount);
+                hungriest.energy += sendAmount;
+                batteryFree = hungriest.free;
+                batteryEnergy = hungriest.energy;
             }
         }
     }
@@ -361,20 +395,36 @@ class LinkControl {
             }
         }
 
-        let batteryLink = Game.getObjectById(room.memory.batteryLink);
-        if (!batteryLink || batteryLink.structureType !== STRUCTURE_LINK || !batteryLink.store) {
-            try {
-                require('planEconomy').bindBatteryLinkMemory(room);
-            } catch (e) { /* ignore */
-            }
-            batteryLink = Game.getObjectById(room.memory.batteryLink);
+        let squareLinks = [];
+        try {
+            squareLinks = require('planEconomy').bindSquareLinkMemory(room) || [];
+        } catch (e) { /* ignore */
         }
-        if (batteryLink && (batteryLink.id === (hubLink && hubLink.id)
-            || batteryLink.id === (controllerLink && controllerLink.id))) {
-            batteryLink = undefined;
+        if (!squareLinks.length) {
+            const mem = room.memory.squareLinks;
+            if (mem && mem.length) {
+                for (let i = 0; i < mem.length; i++) {
+                    const found = Game.getObjectById(mem[i]);
+                    if (found && found.structureType === STRUCTURE_LINK && found.store) {
+                        squareLinks.push(found);
+                    }
+                }
+            }
+        }
+        if (!squareLinks.length && room.memory.batteryLink) {
+            const one = Game.getObjectById(room.memory.batteryLink);
+            if (one && one.structureType === STRUCTURE_LINK && one.store) squareLinks.push(one);
+        }
+        const hubId = hubLink && hubLink.id;
+        const controllerId = controllerLink && controllerLink.id;
+        squareLinks = squareLinks.filter(l => l && l.id !== hubId && l.id !== controllerId);
+        const batteryLink = squareLinks.length ? squareLinks[0] : undefined;
+        if (batteryLink) room.memory.batteryLink = batteryLink.id;
+        else if (room.memory.batteryLink && !Game.getObjectById(room.memory.batteryLink)) {
+            delete room.memory.batteryLink;
         }
 
-        return {hubLink, controllerLink, batteryLink};
+        return {hubLink, controllerLink, batteryLink, squareLinks};
     }
 }
 

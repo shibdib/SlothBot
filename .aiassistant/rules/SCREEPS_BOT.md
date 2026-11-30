@@ -843,6 +843,17 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
 
 ## Changelog
 
+- **2026-11-30** — Fastfill square redesign. The stamp is two link-centered
+  squares flanking a 10-lab pack plus a storage hub fill (RCL8: 60
+  extensions, 3 spawns, 6 towers, 10 filler seats). Square-center links
+  and their containers generalize the battery-link feed: haulers fill
+  every hungry buffer, `linkController` never drains square receivers
+  and tops the hungriest after the controller drip, hub/square links
+  stay bound in `room.memory.squareLinks`. Convert/`forceFastfill`
+  keep-alive is unchanged. Core standoff 4 / outer 3; no outside-seal
+  extension backfill; hauler walk from storage ≤12. Checkers:
+  `inside-seal`, `rampart-standoff`, `hauler-access`. Render:
+  `test/layout-render.js`. Includes the energy-feed work from PR #311.
 - **2026-11-30** — Fastfill energy feed. Hungry fastfill containers and the
   battery link are hauler sinks (storage withdraw when the spawn bank is
   short). Seat-covered spawn/extension skip is gated per seat: a seated
@@ -1305,8 +1316,9 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   under `TERMINAL_ENERGY_BUFFER`. `test/energy-phase3-harness.js`.
 - **2026-11-13** — Fastfill layout for new claims only. A fresh room with no plan hub,
   no `bunkerHub` / `dynamicLayout`, and no storage, terminal, or spawns may
-  stamp `plan.mode = 'fastfill'`: four non-road sitter seats, a container/link
-  battery in range 1, and up to 60 extensions. `remigratePlan` keeps an
+  stamp `plan.mode = 'fastfill'`: two link-centered squares plus a storage
+  hub fill (ten non-road sitter seats, square-center links and containers,
+  60 extensions). `remigratePlan` keeps an
   existing bunker or dynamic mode and does not invent fastfill. Stationary
   `fastFiller` creeps (1 MOVE) stand on `plan.anchors.seats`. Haulers skip
   extensions those seats already cover. If the footprint hits a wall, the

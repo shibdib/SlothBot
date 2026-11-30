@@ -27,8 +27,10 @@ const {
     stampForRoom,
     fastfillBlockedKeys,
     fastfillInteriorKeys,
-    FASTFILL_SEAT_OFFSETS,
-    FASTFILL_ROAD_OFFSETS,
+    geomForRoom,
+    fastfillRotationOf,
+    fastfillHaulerWalkOk,
+    FASTFILL_HAULER_WALK_MAX,
 } = require('planTemplates');
 
 const {
@@ -315,7 +317,7 @@ function buildLayoutExcluded(room, hubOverride) {
     const hub = hubOverride || resolveHubXY(room);
     if (!hub || hub.x === undefined) return new Set();
     if (roomLayoutMode(room) === 'fastfill') {
-        const excluded = fastfillBlockedKeys(hub.x, hub.y);
+        const excluded = fastfillBlockedKeys(hub.x, hub.y, fastfillRotationOf(room));
         if (!hubOverride) {
             try {
                 const towers = require('planDoc').getTowerHubs(room) || [];
@@ -450,7 +452,8 @@ function fastfillPlannedExtension(room, x, y) {
     }
     const keys = new Set();
     try {
-        const tiles = require('planTemplates').fastfillExtensionTiles(hub.x, hub.y);
+        const rot = fastfillRotationOf(room);
+        const tiles = require('planTemplates').fastfillExtensionTiles(hub.x, hub.y, null, rot);
         for (let i = 0; i < tiles.length; i++) keys.add(tileKey(tiles[i].x, tiles[i].y));
     } catch (e) { /* template optional */
     }
@@ -484,13 +487,15 @@ function classifyExtensionTile(room, pos, excluded, options) {
         // Haul-trunk roads (2-wide) stay walkable. Fastfill cluster tiles on
         // that path are the single-tile chokes the traffic check scores.
         try {
-            if (extensionRoadAvoid(room).has(tileKey(pos.x, pos.y))) return 'protected';
+            if (extensionRoadAvoid(room).has(tileKey(pos.x, pos.y))
+                && !fastfillPlannedExtension(room, pos.x, pos.y)) return 'protected';
         } catch (e) { /* roads optional */
         }
         // Hub-to-exit owner paths (one per side) stay walkable even if the stamp
         // listed the tile: a wall or extension here is the only cut remotes have.
         try {
-            if (require('planGeomRamparts').getExitOwnerCorridorKeys(room).has(tileKey(pos.x, pos.y))) {
+            if (require('planGeomRamparts').getExitOwnerCorridorKeys(room).has(tileKey(pos.x, pos.y))
+                && !fastfillPlannedExtension(room, pos.x, pos.y)) {
                 return 'protected';
             }
         } catch (e) { /* optional during hub search */ }
@@ -604,7 +609,7 @@ function countOwnedOrSites(room, structureType) {
 function specialsExcludedSet(hub, room) {
     const excluded = reservedHubTileKeys(hub);
     if (room && roomLayoutMode(room) === 'fastfill') {
-        const footprint = fastfillInteriorKeys(hub.x, hub.y);
+        const footprint = fastfillInteriorKeys(hub.x, hub.y, fastfillRotationOf(room));
         footprint.forEach(key => excluded.add(key));
         return excluded;
     }
@@ -716,6 +721,7 @@ function computeDynamicSpecialSlotTiles(room) {
     // diagonal lanes, but the fastfill pack does not, so in fastfill rooms a
     // slot must touch a planned or built road. Without a road plan yet, offer
     // nothing (specials are RCL7+; the road layer exists long before).
+    if (roomLayoutMode(room) === 'fastfill') return [];
     const roadKeys = specialAccessRoadKeys(room);
     if (roadKeys && !roadKeys.size) return [];
     for (let r = 1; r <= 8 && candidates.length < 12; r++) {
@@ -1276,12 +1282,25 @@ function collectBackfillCandidates(room, hub, have) {
     const interior = sealInteriorKeySet(room);
     if (!interior) return null;
     const terrain = Game.map.getRoomTerrain(room.name);
+    const fastfill = roomLayoutMode(room) === 'fastfill';
+    let hopMap = null;
+    let storagePos = hub;
+    if (fastfill) {
+        try {
+            const templates = require('planTemplates');
+            const rot = templates.fastfillRotationOf(room);
+            hopMap = templates.fastfillHaulerHopMap(terrain, hub.x, hub.y, rot);
+            const st = templates.fastfillStorageOffset(rot);
+            storagePos = {x: hub.x + st.x, y: hub.y + st.y};
+        } catch (e) { hopMap = null; }
+    }
     const seen = new Set();
     for (let i = 0; i < have.length; i++) seen.add(have[i].x + ',' + have[i].y);
     const roads = new Set(extensionRoadAvoid(room));
     if (roomLayoutMode(room) === 'fastfill') {
-        for (let i = 0; i < FASTFILL_ROAD_OFFSETS.length; i++) {
-            roads.add((hub.x + FASTFILL_ROAD_OFFSETS[i].x) + ',' + (hub.y + FASTFILL_ROAD_OFFSETS[i].y));
+        const roadsOff = geomForRoom(room).roads;
+        for (let i = 0; i < roadsOff.length; i++) {
+            roads.add((hub.x + roadsOff[i].x) + ',' + (hub.y + roadsOff[i].y));
         }
     }
     const shoulder = new Set();
@@ -1298,11 +1317,12 @@ function collectBackfillCandidates(room, hub, have) {
     const stands = [{x: hub.x, y: hub.y}];
     const lane = [];
     if (roomLayoutMode(room) === 'fastfill') {
-        for (let i = 0; i < FASTFILL_SEAT_OFFSETS.length; i++) {
-            stands.push({x: hub.x + FASTFILL_SEAT_OFFSETS[i].x, y: hub.y + FASTFILL_SEAT_OFFSETS[i].y});
+        const geom = geomForRoom(room);
+        for (let i = 0; i < geom.seats.length; i++) {
+            stands.push({x: hub.x + geom.seats[i].x, y: hub.y + geom.seats[i].y});
         }
-        for (let i = 0; i < FASTFILL_ROAD_OFFSETS.length; i++) {
-            lane.push({x: hub.x + FASTFILL_ROAD_OFFSETS[i].x, y: hub.y + FASTFILL_ROAD_OFFSETS[i].y});
+        for (let i = 0; i < geom.roads.length; i++) {
+            lane.push({x: hub.x + geom.roads[i].x, y: hub.y + geom.roads[i].y});
         }
     }
     const harvest = [];
@@ -1321,12 +1341,15 @@ function collectBackfillCandidates(room, hub, have) {
         const key = nx + ',' + ny;
         if (seen.has(key)) return;
         if (terrain.get(nx, ny) === TERRAIN_MASK_WALL) return;
-        if (Math.max(Math.abs(nx - hub.x), Math.abs(ny - hub.y)) <= 4) return;
+        if (Math.max(Math.abs(nx - hub.x), Math.abs(ny - hub.y)) <= (fastfill ? 2 : 4)) return;
         if (Math.max(Math.abs(nx - hub.x), Math.abs(ny - hub.y)) > 14) return;
+        if (fastfill && Math.max(Math.abs(nx - storagePos.x), Math.abs(ny - storagePos.y)) > FASTFILL_HAULER_WALK_MAX) return;
+        if (fastfill && hopMap && !fastfillHaulerWalkOk(nx, ny, hopMap)) return;
         if (!inside && interior.has(key)) return;
         if (inside && !interior.has(key)) return;
-        if (roads.has(key) || shoulder.has(key) || exitBand.has(key)) return;
-        if (chebyNear(nx, ny, stands, 1) || chebyNear(nx, ny, lane, 1)) return;
+        if (roads.has(key) || exitBand.has(key)) return;
+        if (!fastfill && shoulder.has(key)) return;
+        if (chebyNear(nx, ny, stands, 1) || (!fastfill && chebyNear(nx, ny, lane, 1))) return;
         if (chebyNear(nx, ny, harvest, 1)) return;
         if (controller && Math.max(Math.abs(nx - controller.x), Math.abs(ny - controller.y)) <= 3) return;
         seen.add(key);
@@ -1351,7 +1374,7 @@ function collectBackfillCandidates(room, hub, have) {
             consider(nx, ny, true);
         }
     }
-    if (order.length < 24) {
+    if (order.length < 24 && roomLayoutMode(room) !== 'fastfill') {
         for (let dy = -14; dy <= 14 && order.length < 24; dy++) {
             for (let dx = -14; dx <= 14 && order.length < 24; dx++) {
                 consider(hub.x + dx, hub.y + dy, false);
@@ -1423,10 +1446,9 @@ function sealSafeBackfill(room, tiles) {
         root._extBackfillByRoom[stateKey] = state;
     }
     if (state.step === 3 && state.result) return state.result;
-    // Nearly full stamps skip the walk once we know the tiles can actually
-    // be built. The structure scan happens once, after roads exist, not on
-    // every buildRoom (that scan was W5N2's extra cost).
-    if (have.length >= DYNAMIC_EXTENSION_TARGET - 2 && state.step === 0) {
+    // A full stamp skips the walk once we know the tiles can actually be
+    // built. Short of 60, collect inside-seal replacements (never outside).
+    if (have.length >= DYNAMIC_EXTENSION_TARGET && state.step === 0) {
         if (countSealBarriers(room) < 8 || extensionRoadAvoid(room).size < 1) {
             return {tiles: have, added: [], shortfall: null};
         }
@@ -1438,13 +1460,9 @@ function sealSafeBackfill(room, tiles) {
             if (!blocked.has(t.x + ',' + t.y)) live++;
         }
         state.live = live;
-        if (live >= DYNAMIC_EXTENSION_TARGET - 2) {
+        if (live >= DYNAMIC_EXTENSION_TARGET) {
             state.step = 3;
-            state.result = {
-                tiles: have,
-                added: [],
-                shortfall: live < DYNAMIC_EXTENSION_TARGET ? {have: live, want: DYNAMIC_EXTENSION_TARGET} : null,
-            };
+            state.result = {tiles: have, added: [], shortfall: null};
             return state.result;
         }
     }
@@ -2802,6 +2820,7 @@ module.exports = {
     getExtensionBatchMax,
     getExtensionPlacementLimit,
     classifyExtensionTile,
+    fastfillPlannedExtension,
     extensionRoadAvoid,
     countPlaceableBunkerExtensions,
     countPlaceableBunkerExtensionsAt,

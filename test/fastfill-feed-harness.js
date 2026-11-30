@@ -107,6 +107,18 @@ const stubs = {
         },
         bindBatteryLinkMemory: function (room) {
             if (room._battery) room.memory.batteryLink = room._battery.id;
+            return room._battery || null;
+        },
+        bindSquareLinkMemory: function (room) {
+            const list = [];
+            if (room._squares && room._squares.length) {
+                for (let i = 0; i < room._squares.length; i++) list.push(room._squares[i]);
+            } else if (room._battery) {
+                list.push(room._battery);
+            }
+            room.memory.squareLinks = list.map(l => l.id);
+            if (list[0]) room.memory.batteryLink = list[0].id;
+            return list;
         },
     },
 };
@@ -141,9 +153,10 @@ function testQueueFastFillers() {
     cleared = [];
     ess.queueFastFillers(fastfillRoom(8), false, false);
     assert.strictEqual(cleared.some(c => c.role === 'fastFiller'), true, 'old filler queue is cleared');
-    assert.strictEqual(queued.length, 4, 'RCL8 queues one filler per seat');
+    assert.strictEqual(queued.length, 10, 'RCL8 queues one filler per seat');
+    const want = templates.FASTFILL_SEAT_OFFSETS.map(o => (20 + o.x) + ',' + (20 + o.y)).sort();
     const assignments = queued.map(q => q.assignment).sort();
-    assert.deepStrictEqual(assignments, ['24,22', '24,24', '24,26', '24,28']);
+    assert.deepStrictEqual(assignments, want);
     queued.forEach(q => {
         assert.strictEqual(q.role, 'fastFiller');
         assert.strictEqual(q.numberNeeded, 1);
@@ -291,6 +304,50 @@ function testBatteryLink() {
     assert.notStrictEqual(starved && starved.id, 'bat', 'battery fill does not steal a controller drip');
 }
 
+function testSquareLinks() {
+    const hubLink = makeLink('hub2', 800, 0, {pos: {x: 20, y: 21, getRangeTo: function () { return 1; }}});
+    const controller = makeLink('ctrl2', 400, 400, {
+        pos: {x: 40, y: 40, getRangeTo: function () { return 2; }},
+    });
+    const sq0 = makeLink('sq0', 0, 800, {pos: {x: 15, y: 14, getRangeTo: function () { return 6; }}});
+    const sq1 = makeLink('sq1', 200, 600, {pos: {x: 25, y: 14, getRangeTo: function () { return 6; }}});
+    const source = makeLink('src2', 800, 0, {pos: {x: 10, y: 10, getRangeTo: function () { return 20; }}});
+    const ctrlObj = {
+        level: 8,
+        my: true,
+        pos: {x: 40, y: 40, findInRange: function () { return [controller]; }, getRangeTo: function () { return 2; }},
+        ticksToDowngrade: 200000,
+    };
+    controller.pos.getRangeTo = function () { return 2; };
+    const room = {
+        name: 'W4N4',
+        links: [hubLink, controller, sq0, sq1, source],
+        controller: ctrlObj,
+        memory: {
+            hubLink: 'hub2',
+            controllerLink: 'ctrl2',
+            batteryLink: undefined,
+            squareLinks: undefined,
+            linkCooldown: true,
+        },
+        _hubLink: hubLink,
+        _battery: sq0,
+        _squares: [sq0, sq1],
+        energyInfo: {upgraderDuty: 1},
+        energyDiag: {upgradeExpense: 1},
+        myCreeps: [],
+        energyState: 2,
+    };
+    Game.time = 200;
+    const ctl = new LinkControl();
+    ctl.run(room);
+    assert.deepStrictEqual(room.memory.squareLinks, ['sq0', 'sq1'], 'both square links are bound');
+    assert.ok(hubLink.lastSend && hubLink.lastSend.id === 'sq0', 'hub tops the hungriest square link');
+    assert.ok(!sq0.lastSend, 'square link 0 is never a source');
+    assert.ok(!sq1.lastSend, 'square link 1 is never a source');
+}
+
 testQueueFastFillers();
 testBatteryLink();
+testSquareLinks();
 console.log('fastfill-feed-harness ok');

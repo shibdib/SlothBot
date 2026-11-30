@@ -47,7 +47,7 @@ function queueFastFillers(room, spawnReboot, recovery) {
         if (plan && plan.mode === 'fastfill' && !spawnReboot && !recovery) {
             const templates = require('planTemplates');
             const level = (room.controller && room.controller.level) || 0;
-            quota = templates.fastfillFillerQuota(level);
+            quota = templates.fastfillFillerQuota(level, templates.fastfillRotationOf(room));
             seats = templates.fastfillSeatsFromRoom(room);
         }
     } catch (e) {

@@ -20,6 +20,10 @@ const {
     hubLinkOffset,
     reservedHubTileKeys,
     fastfillStampFits,
+    fastfillFitRotation,
+    applyFastfillAnchors,
+    geomFor,
+    geomForRoom,
     FASTFILL_SEAT_OFFSETS,
     FASTFILL_BUFFER_OFFSETS,
     FASTFILL_ROAD_OFFSETS,
@@ -191,7 +195,8 @@ function commitCoreHub(room, hub, options) {
     let fastfill = !!(options && options.fastfill);
     // A bunker/dynamic room, or any room that already has economy buildings,
     // cannot be flipped into fastfill from this writer unless forceFastfill.
-    if (fastfill && getPlanMode(room) !== 'fastfill' && !roomEligibleForFastfill(room)) {
+    if (fastfill && getPlanMode(room) !== 'fastfill' && !roomEligibleForFastfill(room)
+        && !(options && options.recoverFastfill)) {
         fastfill = false;
     }
     const dynamic = !!(options && options.dynamicLayout) && !fastfill;
@@ -201,13 +206,13 @@ function commitCoreHub(room, hub, options) {
         plan.anchors.hub = {x: hub.x, y: hub.y};
         plan.mode = fastfill ? 'fastfill' : (dynamic ? 'dynamic' : 'bunker');
         if (fastfill) {
-            plan.anchors.seats = FASTFILL_SEAT_OFFSETS.map(o => ({x: hub.x + o.x, y: hub.y + o.y}));
-            plan.anchors.buffers = FASTFILL_BUFFER_OFFSETS.map(o => ({
-                x: hub.x + o.x, y: hub.y + o.y, structureType: o.structureType,
-            }));
+            const rot = options && options.fastfillRot;
+            applyFastfillAnchors(plan, hub, rot);
+            pinFastfillLabsAndTowers(room, hub, rot);
         } else {
             delete plan.anchors.seats;
             delete plan.anchors.buffers;
+            delete plan.anchors.fastfillRot;
         }
         plan.meta.authority = 'plan';
         // Packs only — anchors stay plan-only (C5).
@@ -836,6 +841,71 @@ function clearHubSearchFail(room) {
     if (room && room.memory && room.memory.hubSearchFailTick) delete room.memory.hubSearchFailTick;
 }
 
+function pinFastfillLabsAndTowers(room, hub, rot) {
+    const geom = geomFor(rot);
+    if (!room.memory) room.memory = {};
+    const tiles = [];
+    for (let i = 0; i < geom.labs.length; i++) {
+        tiles.push((hub.x + geom.labs[i].x) + (hub.y + geom.labs[i].y) * 50);
+    }
+    room.memory.labClusterCache = {
+        key: 'fastfill:' + hub.x + ',' + hub.y + ':' + ((rot === 1 || rot === 2 || rot === 3) ? rot : 0),
+        accepted: 1,
+        x: hub.x + geom.lab.x,
+        y: hub.y + geom.lab.y,
+        tiles,
+        phase: 'stamp',
+    };
+    commitLabHub(room, {x: hub.x + geom.lab.x, y: hub.y + geom.lab.y}, false);
+    const towers = [];
+    for (let i = 0; i < geom.towers.length; i++) {
+        towers.push({x: hub.x + geom.towers[i].x, y: hub.y + geom.towers[i].y});
+    }
+    commitTowerHubs(room, towers);
+}
+
+function buildExitDist(terrain) {
+    const wall = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
+    const dist = new Uint8Array(2500);
+    for (let i = 0; i < 2500; i++) dist[i] = 255;
+    const q = [];
+    const push = (x, y) => {
+        if (x < 0 || y < 0 || x > 49 || y > 49) return;
+        const i = y * 50 + x;
+        if (dist[i] !== 255) return;
+        if (terrain.get(x, y) === wall) return;
+        dist[i] = 0;
+        q.push(x, y);
+    };
+    for (let i = 0; i < 50; i++) {
+        push(i, 0);
+        push(i, 49);
+        push(0, i);
+        push(49, i);
+    }
+    let qi = 0;
+    while (qi < q.length) {
+        const x = q[qi++];
+        const y = q[qi++];
+        const d = dist[y * 50 + x];
+        for (let dx = -1; dx <= 1; dx++) {
+            for (let dy = -1; dy <= 1; dy++) {
+                if (!dx && !dy) continue;
+                const nx = x + dx;
+                const ny = y + dy;
+                if (nx < 0 || ny < 0 || nx > 49 || ny > 49) continue;
+                if (terrain.get(nx, ny) === wall) continue;
+                const ni = ny * 50 + nx;
+                const nd = d + 1;
+                if (dist[ni] <= nd) continue;
+                dist[ni] = nd;
+                q.push(nx, ny);
+            }
+        }
+    }
+    return dist;
+}
+
 function fastfillAnchorScore(room, x, y, sources) {
     let score = 0;
     const list = sources || [];
@@ -853,6 +923,99 @@ function fastfillAnchorScore(room, x, y, sources) {
  * or no open patch holds the fastfill footprint. Caller falls back to bunker,
  * then dynamic. selectFreshPlanMode is the same policy the harness checks.
  */
+function liveStampPositions(list) {
+    const out = [];
+    for (let i = 0; i < (list || []).length; i++) {
+        const p = list[i] && (list[i].pos || list[i]);
+        if (p && p.x != null && p.y != null) out.push(p);
+    }
+    return out;
+}
+
+function countStampHits(live, hubX, hubY, offsets) {
+    if (!offsets || !offsets.length || !live.length) return 0;
+    const keys = new Set();
+    for (let i = 0; i < live.length; i++) keys.add(live[i].x + ',' + live[i].y);
+    let n = 0;
+    for (let i = 0; i < offsets.length; i++) {
+        if (keys.has((hubX + offsets[i].x) + ',' + (hubY + offsets[i].y))) n++;
+    }
+    return n;
+}
+
+function spawnOffsetsOf(geom) {
+    const out = [];
+    const core = (geom && geom.core) || [];
+    for (let i = 0; i < core.length; i++) {
+        if (core[i].structureType === STRUCTURE_SPAWN) out.push(core[i]);
+    }
+    return out;
+}
+
+/**
+ * Recover a fastfill hub from surviving stamp structures after a nuke.
+ * Square-corner spawns and labs sit outside blast range 2, so bunker
+ * collar infer misses them and a fresh bunker search would move the hub.
+ */
+function inferFastfillHubFromLive(room) {
+    if (!room) return null;
+    const labs = liveStampPositions(room.labs);
+    const spawns = liveStampPositions(room.spawns);
+    const links = liveStampPositions(room.links);
+    if (labs.length < 3 && spawns.length < 2 && links.length < 2) return null;
+    const sources = room.sources && room.sources.length ? room.sources
+        : (room.find ? room.find(FIND_SOURCES) : []);
+    const anchors = hubSearchAnchors(room, sources);
+    const terrain = anchors.terrain;
+    if (!terrain) return null;
+    const tileOk = (x, y) => coreTileTerrainOk(anchors, x, y);
+    const exitDist = buildExitDist(terrain);
+    let best = null;
+    let bestHits = 0;
+    const seen = new Set();
+    const consider = (hubX, hubY, rot, hits) => {
+        if (hits < 3 || hits < bestHits) return;
+        const key = hubX + ',' + hubY + ':' + rot;
+        if (seen.has(key)) return;
+        seen.add(key);
+        if (!coreCandidateDistanceOk(room, hubX, hubY, sources)) return;
+        if (!fastfillStampFits(terrain, hubX, hubY, tileOk, rot, exitDist)) return;
+        if (hits === bestHits && best
+            && (hubX > best.x || (hubX === best.x && hubY > best.y))) return;
+        bestHits = hits;
+        best = {x: hubX, y: hubY, rot};
+    };
+    for (let rot = 0; rot < 4; rot++) {
+        const geom = geomFor(rot);
+        const spawnOff = spawnOffsetsOf(geom);
+        const squareSpawns = [];
+        for (let s = 0; s < spawnOff.length; s++) {
+            if (Math.max(Math.abs(spawnOff[s].x), Math.abs(spawnOff[s].y)) > 2) {
+                squareSpawns.push(spawnOff[s]);
+            }
+        }
+        const probe = (origin, offsets, minHits) => {
+            for (let i = 0; i < origin.length; i++) {
+                for (let j = 0; j < offsets.length; j++) {
+                    const hx = origin[i].x - offsets[j].x;
+                    const hy = origin[i].y - offsets[j].y;
+                    const squareHits = countStampHits(links, hx, hy, geom.squareLinks)
+                        + countStampHits(spawns, hx, hy, squareSpawns);
+                    if (squareHits < 1) continue;
+                    const hits = countStampHits(labs, hx, hy, geom.labs)
+                        + countStampHits(spawns, hx, hy, spawnOff)
+                        + countStampHits(links, hx, hy, geom.squareLinks);
+                    if (hits >= minHits) consider(hx, hy, rot, hits);
+                }
+            }
+        };
+        if (labs.length >= 3) probe(labs, geom.labs, 6);
+        if (spawns.length) probe(spawns, spawnOff, 2);
+        if (links.length >= 2) probe(links, geom.squareLinks, 2);
+    }
+    return best;
+}
+
 function findFastfillAnchor(room) {
     if (!roomEligibleForFastfill(room)) return null;
     const sources = room.sources && room.sources.length ? room.sources : room.find(FIND_SOURCES);
@@ -860,24 +1023,37 @@ function findFastfillAnchor(room) {
     const terrain = anchors.terrain;
     if (!terrain) return null;
     const tileOk = (x, y) => coreTileTerrainOk(anchors, x, y);
+    const exitDist = buildExitDist(terrain);
     const ranked = [];
     for (let y = HUB_SEARCH_MIN; y <= HUB_SEARCH_MAX; y++) {
         for (let x = HUB_SEARCH_MIN; x <= HUB_SEARCH_MAX; x++) {
-            if (!fastfillStampFits(terrain, x, y, tileOk)) continue;
             if (!coreCandidateDistanceOk(room, x, y, sources)) continue;
-            ranked.push({x, y, score: fastfillAnchorScore(room, x, y, sources)});
+            for (let rot = 0; rot < 4; rot++) {
+                if (!fastfillStampFits(terrain, x, y, tileOk, rot, exitDist, true)) continue;
+                ranked.push({x, y, rot, score: fastfillAnchorScore(room, x, y, sources)});
+                break;
+            }
         }
     }
     ranked.sort((a, b) => a.score - b.score || a.x - b.x || a.y - b.y);
     // Do not flood here. Access is reserved once, after the hub is committed.
+    // Skip the hauler hop flood on the 36×36×4 grid; re-check hop on the
+    // best-scoring hubs so a first-tick search stays near bunker cost.
+    const VERIFY = 12;
+    for (let i = 0; i < ranked.length && i < VERIFY; i++) {
+        const c = ranked[i];
+        if (fastfillStampFits(terrain, c.x, c.y, tileOk, c.rot, exitDist)) {
+            return {x: c.x, y: c.y, rot: c.rot};
+        }
+    }
     if (!ranked.length) return null;
-    return {x: ranked[0].x, y: ranked[0].y};
+    return {x: ranked[0].x, y: ranked[0].y, rot: ranked[0].rot};
 }
 
 /**
  * Staged rebuild of an existing owned room onto the fastfill stamp.
  * Requires room.memory.forceFastfill (or sets it). Prefers the current hub
- * when the east cluster fits; otherwise searches. Packed layers are wiped so
+ * when a stamp rotation fits; otherwise searches. Packed layers are wiped so
  * extensions/roads replan. Spawn/storage/terminal/controller container stay
  * until shouldKeepEconomyAnchor releases them.
  */
@@ -889,21 +1065,30 @@ function convertRoomToFastfill(room) {
     const anchors = hubSearchAnchors(room, sources);
     const terrain = anchors.terrain;
     const tileOk = (x, y) => coreTileTerrainOk(anchors, x, y);
+    const exitDist = terrain ? buildExitDist(terrain) : null;
     const current = resolveHub(room);
     let hub = null;
     let reused = false;
-    if (current && fastfillStampFits(terrain, current.x, current.y, tileOk)
-        && coreCandidateDistanceOk(room, current.x, current.y, sources)) {
-        hub = {x: current.x, y: current.y};
-        reused = true;
-    } else {
+    let rot = 0;
+    if (current) {
+        const fitRot = fastfillFitRotation(terrain, current.x, current.y, tileOk, exitDist);
+        if (fitRot >= 0 && coreCandidateDistanceOk(room, current.x, current.y, sources)) {
+            hub = {x: current.x, y: current.y};
+            rot = fitRot;
+            reused = true;
+        }
+    }
+    if (!hub) {
         const spot = findFastfillAnchor(room);
-        if (spot) hub = {x: spot.x, y: spot.y};
+        if (spot) {
+            hub = {x: spot.x, y: spot.y};
+            rot = spot.rot || 0;
+        }
     }
     if (!hub) {
         return {ok: false, error: 'stamp-unfit', hub: current || null};
     }
-    commitCoreHub(room, hub, {fastfill: true});
+    commitCoreHub(room, hub, {fastfill: true, fastfillRot: rot});
     const plan = getPlan(room) || applyFastfillConvert(room, hub);
     if (plan) wipePackedLayoutLayers(plan);
     if (typeof log !== 'undefined' && log.a) {
@@ -956,6 +1141,21 @@ function findHub(room, isHubCheck) {
             }
         }
 
+        const inferredFastfill = inferFastfillHubFromLive(room);
+        if (inferredFastfill) {
+            commitCoreHub(room, inferredFastfill, {
+                fastfill: true,
+                fastfillRot: inferredFastfill.rot,
+                recoverFastfill: true,
+            });
+            if (typeof log !== 'undefined' && log.a) {
+                log.a(room.name + ' fastfill hub recovered from stamp at ('
+                    + inferredFastfill.x + ', ' + inferredFastfill.y + ')');
+            }
+            validateHubExtensionCapacity(room);
+            return finishHubSearch(room, t0, true, false);
+        }
+
         const inferred = inferHubFromLiveCollar(room);
         if (inferred && inferred.hub && hubTileClearOfObstacles(room, inferred.hub.x, inferred.hub.y)) {
             const dynamic = !!(room.memory.dynamicLayout || inferred.dynamic);
@@ -978,7 +1178,7 @@ function findHub(room, isHubCheck) {
         const spot = findFastfillAnchor(room);
         const decision = selectFreshPlanMode(room, {fastfillFits: !!spot, bunkerFits: false});
         if (decision.mode === 'fastfill' && spot) {
-            commitCoreHub(room, spot, {fastfill: true});
+            commitCoreHub(room, spot, {fastfill: true, fastfillRot: spot.rot});
             if (typeof log !== 'undefined' && log.a) {
                 log.a(room.name + ' fastfill hub at (' + spot.x + ', ' + spot.y + ')');
             }
@@ -3783,11 +3983,12 @@ function collectTowerBlockedKeys(room, hubX, hubY) {
     // those tiles is an impassable cut next to the 0-MOVE stands.
     try {
         if (roomLayoutMode(room) === 'fastfill') {
-            const roads = FASTFILL_ROAD_OFFSETS || [];
+            const geom = geomForRoom(room);
+            const roads = geom.roads || FASTFILL_ROAD_OFFSETS || [];
             for (let i = 0; i < roads.length; i++) {
                 blocked.add(towerTileKey(hubX + roads[i].x, hubY + roads[i].y));
             }
-            const seats = FASTFILL_SEAT_OFFSETS || [];
+            const seats = geom.seats || FASTFILL_SEAT_OFFSETS || [];
             for (let i = 0; i < seats.length; i++) {
                 blocked.add(towerTileKey(hubX + seats[i].x, hubY + seats[i].y));
             }
@@ -4573,6 +4774,22 @@ function ensureTowerHubs(room, options) {
     if (!resolveHub(room)) {
         return {ok: false, hubs: [], reason: 'no_hub'};
     }
+    if (roomLayoutMode(room) === 'fastfill' && !opts.forceSearch) {
+        const hub = resolveHub(room);
+        const geom = geomForRoom(room);
+        const towers = [];
+        for (let i = 0; i < geom.towers.length; i++) {
+            towers.push({x: hub.x + geom.towers[i].x, y: hub.y + geom.towers[i].y});
+        }
+        if (towers.length) {
+            commitTowerHubs(room, towers);
+            if (!isPlannerShadow(room)) {
+                placeTowerSites(room, Math.min(2, getTowerDeficit(room) || 2));
+                ensureTowerRamparts(room, towers);
+            }
+            return {ok: true, hubs: towers, reason: 'fastfill-stamp'};
+        }
+    }
 
     const existingNow = resolveTowerHubs(room);
     const reseatSpawn = existingNow.length && towerHubsTooCloseToSpawn(room, existingNow);
@@ -4961,7 +5178,8 @@ function placeTowerSites(room, maxPerCall) {
     let hubs = resolveTowerHubs(room);
     let search = null;
     const coreHub = resolveHub(room);
-    if (hubs && hubs.length
+    const fastfillPinned = roomLayoutMode(room) === 'fastfill';
+    if (!fastfillPinned && hubs && hubs.length
         && (towerHubsTooCloseToSpawn(room, hubs) || towerHubsOnBlockedTiles(room, hubs))) {
         hubs = [];
     }
@@ -4983,7 +5201,7 @@ function placeTowerSites(room, maxPerCall) {
             };
         }
     }
-    if (coreHub) {
+    if (coreHub && !fastfillPinned) {
         const spawnTiles = spawnTilesForTowers(room, coreHub);
         hubs = hubs.filter(h => !tooCloseToSpawn(h.x, h.y, spawnTiles));
         if (!hubs.length) {
@@ -5568,6 +5786,7 @@ module.exports = {
     scoreHubTile,
     reseatHub,
     convertRoomToFastfill,
+    inferFastfillHubFromLive,
     // Lab
     findLabHub,
     ensureLabHub,

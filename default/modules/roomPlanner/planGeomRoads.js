@@ -235,21 +235,11 @@ function collectPlannedExtensionKeys(room) {
     if (mode === 'fastfill') {
         let tiles = [];
         try {
-            tiles = require('planTemplates').fastfillExtensionTiles(hub.x, hub.y) || [];
+            const rot = require('planTemplates').fastfillRotationOf(room);
+            tiles = require('planTemplates').fastfillExtensionTiles(hub.x, hub.y, null, rot) || [];
         } catch (e) { /* ignore */
         }
-        const trunk = reserveTrunkLanes(room);
-        for (let i = 0; i < tiles.length; i++) {
-            const key = getPosKey(tiles[i]);
-            // The 2-wide haul trunk wins past the hub apron. Chebyshev 1
-            // stays the stamp: opening those tiles makes the shortest walk
-            // go through the 0-MOVE hub stand.
-            if (trunk.has(key)
-                && Math.max(Math.abs(tiles[i].x - hub.x), Math.abs(tiles[i].y - hub.y)) > 1) {
-                continue;
-            }
-            keys.add(key);
-        }
+        for (let i = 0; i < tiles.length; i++) keys.add(getPosKey(tiles[i]));
         return keys;
     }
     if (mode === 'dynamic') return keys;
@@ -274,7 +264,13 @@ function collectFillerSeatKeys(room) {
     if (mode !== 'fastfill') return keys;
     let seats = [];
     try {
-        seats = require('planTemplates').FASTFILL_SEAT_OFFSETS || [];
+        const templates = require('planTemplates');
+        const stored = templates.fastfillSeatsFromRoom(room);
+        if (stored && stored.length) {
+            for (let i = 0; i < stored.length; i++) keys.add(getPosKey(stored[i]));
+            return keys;
+        }
+        seats = templates.geomForRoom(room).seats || templates.FASTFILL_SEAT_OFFSETS || [];
     } catch (e) { /* ignore */
     }
     for (let i = 0; i < seats.length; i++) {
@@ -527,6 +523,10 @@ function addFastfillSeatBypass(keys, origin, blocked, terrain, seats) {
         return;
     }
     if (!seatOff.length) return;
+    let sharedX = seatOff[0].x;
+    for (let i = 1; i < seatOff.length; i++) {
+        if (seatOff[i].x !== sharedX) return;
+    }
     const seatX = origin.x + seatOff[0].x;
     const roadX = seatX - 1;
     const tryAdd = (x, y) => {
@@ -608,7 +608,8 @@ function reserveTrunkLanes(room) {
     if (mode === 'fastfill') {
         try {
             const stampAt = room.hub || origin;
-            const tiles = require('planTemplates').fastfillExtensionTiles(stampAt.x, stampAt.y) || [];
+            const rot = require('planTemplates').fastfillRotationOf(room);
+            const tiles = require('planTemplates').fastfillExtensionTiles(stampAt.x, stampAt.y, null, rot) || [];
             for (let i = 0; i < tiles.length; i++) stampExt.add(getPosKey(tiles[i]));
         } catch (e) { /* optional */
         }
@@ -728,10 +729,10 @@ function reserveTrunkLanes(room) {
             const parts = cur.split('x');
             const x = Number(parts[0]);
             const y = Number(parts[1]);
-            // Stamp tiles in the cheby-3 ring around seats stay packed
-            // unless this goal's packed around-path is a far terrain cut
-            // and the through-stamp path does not 8-touch a seat.
-            if (packSeatRing && stampExt.has(cur) && tileNearSeats(x, y, seats, 3)) {
+            // Stamp extensions stay packed. The square stamp already has
+            // its own roads; a haul trunk through an extension tile drops
+            // that extension (55/60) and pulls traffic through filler seats.
+            if (stampExt.has(cur)) {
                 prevX = x;
                 prevY = y;
                 continue;

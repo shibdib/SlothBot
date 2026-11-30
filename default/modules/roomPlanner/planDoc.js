@@ -274,25 +274,20 @@ function applyFastfillConvert(room, hub) {
     let buffers;
     try {
         const templates = require('planTemplates');
-        seats = templates.FASTFILL_SEAT_OFFSETS.map(o => ({x: hub.x + o.x, y: hub.y + o.y}));
-        buffers = templates.FASTFILL_BUFFER_OFFSETS.map(o => ({
+        const rot = plan.anchors.fastfillRot;
+        templates.applyFastfillAnchors(plan, hub, rot);
+        seats = plan.anchors.seats;
+        buffers = plan.anchors.buffers;
+    } catch (e) {
+        const templates = require('planTemplates');
+        const geom = templates.geomFor(0);
+        seats = geom.seats.map(o => ({x: hub.x + o.x, y: hub.y + o.y}));
+        buffers = geom.buffers.map(o => ({
             x: hub.x + o.x, y: hub.y + o.y, structureType: o.structureType,
         }));
-    } catch (e) {
-        seats = [
-            {x: hub.x + 4, y: hub.y + 2},
-            {x: hub.x + 4, y: hub.y + 4},
-            {x: hub.x + 4, y: hub.y + 6},
-            {x: hub.x + 4, y: hub.y + 8},
-        ];
-        buffers = [
-            {x: hub.x + 5, y: hub.y + 3, structureType: 'container'},
-            {x: hub.x + 5, y: hub.y + 7, structureType: 'container'},
-            {x: hub.x + 5, y: hub.y + 5, structureType: 'link'},
-        ];
+        plan.anchors.seats = seats;
+        plan.anchors.buffers = buffers;
     }
-    plan.anchors.seats = seats;
-    plan.anchors.buffers = buffers;
     plan.meta.authority = 'plan';
     wipePackedLayoutLayers(plan);
     try {
@@ -317,31 +312,34 @@ function hasOnPlanCore(room, structureType) {
     const hub = getHub(room);
     if (!hub) return false;
     let isOn = null;
+    let rot = 0;
     try {
-        isOn = require('planTemplates').isOnFastfillStamp;
+        const templates = require('planTemplates');
+        isOn = templates.isOnFastfillStamp;
+        rot = templates.fastfillRotationOf(room);
     } catch (e) {
         return false;
     }
     if (structureType === STRUCTURE_SPAWN || structureType === 'spawn') {
         const spawns = room.spawns || [];
         for (let i = 0; i < spawns.length; i++) {
-            if (spawns[i] && isOn(hub, spawns[i].pos, STRUCTURE_SPAWN || 'spawn')) return true;
+            if (spawns[i] && isOn(hub, spawns[i].pos, STRUCTURE_SPAWN || 'spawn', rot)) return true;
         }
         const sites = room.constructionSites || [];
         for (let i = 0; i < sites.length; i++) {
             const s = sites[i];
             if (s && (s.structureType === STRUCTURE_SPAWN || s.structureType === 'spawn')
-                && isOn(hub, s.pos, STRUCTURE_SPAWN || 'spawn')) return true;
+                && isOn(hub, s.pos, STRUCTURE_SPAWN || 'spawn', rot)) return true;
         }
         return false;
     }
     if (structureType === STRUCTURE_STORAGE || structureType === 'storage') {
         const storage = room.storage;
-        return !!(storage && isOn(hub, storage.pos, STRUCTURE_STORAGE || 'storage'));
+        return !!(storage && isOn(hub, storage.pos, STRUCTURE_STORAGE || 'storage', rot));
     }
     if (structureType === STRUCTURE_TERMINAL || structureType === 'terminal') {
         const terminal = room.terminal;
-        return !!(terminal && isOn(hub, terminal.pos, STRUCTURE_TERMINAL || 'terminal'));
+        return !!(terminal && isOn(hub, terminal.pos, STRUCTURE_TERMINAL || 'terminal', rot));
     }
     return false;
 }

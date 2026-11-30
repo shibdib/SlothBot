@@ -36,10 +36,9 @@ const {
     labTemplate,
     roomLayoutMode,
     fastfillProtectSeeds,
-    FASTFILL_CORE_OFFSETS,
-    FASTFILL_SEAT_OFFSETS,
-    FASTFILL_CLUSTER_OFFSETS,
-    FASTFILL_OUTER_OFFSETS,
+    fastfillRotationOf,
+    FASTFILL_PERIMETER_PAD,
+    geomForRoom,
     stampForRoom,
 } = require('planTemplates');
 const mincut = require('util.minCut');
@@ -65,6 +64,14 @@ const SEAL_MAX_INTERIOR = 2000;
 // rule), not PERIMETER_EDGE, so a cut on the x/y 1 or 48 line is kept.
 const barrierLegalXY = isBarrierLegalXY;
 const PERIMETER_PAD = 1;
+
+function perimeterPadFor(room) {
+    try {
+        if (roomLayoutMode(room) === 'fastfill') return FASTFILL_PERIMETER_PAD;
+    } catch (e) { /* bunker */
+    }
+    return PERIMETER_PAD;
+}
 const PERIMETER_MAX_CHEBY = 14;
 const PERIMETER_MAX_PATH = 20;
 // 8-connected path == cheby on open ground. Extra steps mean the flood wrapped
@@ -120,7 +127,7 @@ function resolveLabHubXY(room) {
 /**
  * Bump when the perimeter algorithm changes so owned rooms replan.
  */
-const PERIMETER_PLAN_REV = 14;
+const PERIMETER_PLAN_REV = 15;
 
 function chebyDistance(ax, ay, bx, by) {
     return Math.max(Math.abs(ax - bx), Math.abs(ay - by));
@@ -391,6 +398,23 @@ function addSeed(seeds, seen, x, y) {
     seeds.push({x, y});
 }
 
+function dilateProtectSeeds(seeds, seen, pad) {
+    if (!(pad > 0) || !seeds || !seeds.length) return;
+    const origin = seeds.slice();
+    for (let i = 0; i < origin.length; i++) {
+        const s = origin[i];
+        for (let dy = -pad; dy <= pad; dy++) {
+            for (let dx = -pad; dx <= pad; dx++) {
+                if (!dx && !dy) continue;
+                const x = s.x + dx;
+                const y = s.y + dy;
+                if (x < 2 || y < 2 || x > 47 || y > 47) continue;
+                addSeed(seeds, seen, x, y);
+            }
+        }
+    }
+}
+
 function unpackPackedXY(packed) {
     if (!packed || !packed.length) return [];
     const tiles = [];
@@ -507,14 +531,15 @@ function collectProtectSeeds(room, layout) {
     addSeed(seeds, seen, hub.x, hub.y);
 
     if (roomLayoutMode(room) === 'fastfill') {
-        const footprint = fastfillProtectSeeds(hub.x, hub.y);
+        const rot = fastfillRotationOf(room);
+        const footprint = fastfillProtectSeeds(hub.x, hub.y, rot);
         for (let i = 0; i < footprint.length; i++) {
             addSeed(seeds, seen, footprint[i].x, footprint[i].y);
         }
         // Only the fastfill template extensions. Backfill tiles inside the
         // same chebyshev still pulled the seal out (E8N1, E12S5).
         try {
-            const planned = require('planTemplates').fastfillExtensionTiles(hub.x, hub.y) || [];
+            const planned = require('planTemplates').fastfillExtensionTiles(hub.x, hub.y, null, rot) || [];
             const allowed = new Set();
             for (let i = 0; i < planned.length; i++) {
                 allowed.add(planned[i].x + ',' + planned[i].y);
@@ -531,6 +556,7 @@ function collectProtectSeeds(room, layout) {
             }
         } catch (e) { /* plan doc optional */
         }
+        dilateProtectSeeds(seeds, seen, FASTFILL_PERIMETER_PAD);
     } else {
         const tmpl = layout || (room.memory.dynamicLayout ? coreTemplate : bunkerTemplate);
         if (tmpl) {
@@ -625,9 +651,10 @@ function coreSealTiles(room) {
     if (!hub) return tiles;
     tiles.push({x: hub.x, y: hub.y});
     const mode = roomLayoutMode(room);
-    if (mode === 'fastfill' && FASTFILL_CORE_OFFSETS) {
-        for (let i = 0; i < FASTFILL_CORE_OFFSETS.length; i++) {
-            const o = FASTFILL_CORE_OFFSETS[i];
+    if (mode === 'fastfill') {
+        const core = geomForRoom(room).core || [];
+        for (let i = 0; i < core.length; i++) {
+            const o = core[i];
             if (!o) continue;
             if (o.structureType !== STRUCTURE_SPAWN && o.structureType !== STRUCTURE_STORAGE
                 && o.structureType !== STRUCTURE_TERMINAL) continue;
@@ -1155,7 +1182,7 @@ function interiorBounds(interior, hub) {
 }
 
 function contourFallbackPerimeter(room, hub, valid, flood, terrain) {
-    const wrap = computeSeedWrapInterior(hub, valid, flood, PERIMETER_PAD);
+    const wrap = computeSeedWrapInterior(hub, valid, flood, perimeterPadFor(room));
     const interior = wrap.interior;
     const exterior = floodExteriorFromExits(terrain, interior);
     let spots = computeContourSpots(interior, terrain, exterior);
@@ -1194,7 +1221,7 @@ function computeFloodfillPerimeter(room, layout) {
     }
 
     const terrain = Game.map.getRoomTerrain(room.name);
-    const flood = getHubWalkableFlood(room, PERIMETER_MAX_PATH + PERIMETER_PAD + 2);
+    const flood = getHubWalkableFlood(room, PERIMETER_MAX_PATH + perimeterPadFor(room) + 2);
     const seeds = collectProtectSeeds(room, layout);
     const valid = filterValidSeeds(room, seeds, flood);
     const protect = valid.length ? valid : [{x: hub.x, y: hub.y}];
@@ -1660,12 +1687,13 @@ function addExitOwnerCorridors(room, keys) {
     const blocked = exitPathNaturalBlocked(room);
     const harvestKeys = exitPathHarvestBlocked(room);
     const seatKeys = new Set();
-    const seats = FASTFILL_SEAT_OFFSETS || [];
+    const geom = geomForRoom(room);
+    const seats = geom.seats || [];
     for (let i = 0; i < seats.length; i++) {
         seatKeys.add(xyKey(hub.x + seats[i].x, hub.y + seats[i].y));
     }
     const stampExtKeys = new Set();
-    const stampExt = (FASTFILL_CLUSTER_OFFSETS || []).concat(FASTFILL_OUTER_OFFSETS || []);
+    const stampExt = (geom.cluster || []).concat(geom.outer || []);
     for (let i = 0; i < stampExt.length; i++) {
         stampExtKeys.add(xyKey(hub.x + stampExt[i].x, hub.y + stampExt[i].y));
     }

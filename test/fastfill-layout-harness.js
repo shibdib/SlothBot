@@ -60,12 +60,19 @@ function testStamp() {
     const buffers = templates.FASTFILL_BUFFER_OFFSETS;
     const roadKeys = new Set(roads.map(p => p.x + ',' + p.y));
 
-    assert.strictEqual(seats.length, 4, 'four sitter seats');
-    assert.ok(cluster.length >= 15 && cluster.length <= 51, 'cluster size ' + cluster.length);
+    assert.strictEqual(seats.length, 10, 'ten sitter seats (4 per square + 2 hub)');
+    assert.strictEqual(cluster.length, 38, 'cluster size ' + cluster.length);
+    assert.ok(templates.FASTFILL_OUTER_OFFSETS.length >= 22, 'outer pool covers the 60 cap');
+    const geom = templates.geomFor(0);
+    assert.strictEqual(geom.towers.length, 6, 'six towers');
+    assert.strictEqual(geom.labs.length, 10, 'ten labs');
+    assert.strictEqual(geom.core.filter(c => c.structureType === 'spawn').length, 3, 'three spawns');
+    assert.strictEqual(geom.squareLinks.length, 2, 'two square-center links');
     for (let i = 0; i < seats.length; i++) {
         assert.ok(!roadKeys.has(seats[i].x + ',' + seats[i].y), 'seat is not a road');
-        const nearBuffer = buffers.some(b => cheby(seats[i], b) <= 1);
-        assert.ok(nearBuffer, 'seat ' + i + ' touches a container or link');
+        const nearWork = cluster.some(c => cheby(seats[i], c) <= 1)
+            || buffers.some(b => cheby(seats[i], b) <= 1);
+        assert.ok(nearWork, 'seat ' + i + ' touches an extension, container, or link');
     }
     for (let i = 0; i < cluster.length; i++) {
         const nearSeat = seats.some(s => cheby(cluster[i], s) <= 1);
@@ -73,18 +80,76 @@ function testStamp() {
         assert.ok(!roadKeys.has(cluster[i].x + ',' + cluster[i].y), 'cluster tile is not a road');
     }
     const all = templates.fastfillExtensionTiles(20, 20);
-    assert.ok(all.length <= 60, 'extension cap');
+    assert.strictEqual(all.length, 60, 'extension cap');
     assert.ok(all.length > cluster.length, 'outer ring adds extensions up to the cap');
     assert.strictEqual(templates.fastfillFillerQuota(1), 0);
-    assert.strictEqual(templates.fastfillFillerQuota(2), 1);
+    assert.strictEqual(templates.fastfillFillerQuota(2), 2);
     assert.ok(templates.fastfillFillerQuota(3) >= 2);
-    assert.strictEqual(templates.fastfillFillerQuota(8), 4);
+    assert.strictEqual(templates.fastfillFillerQuota(8), 10);
+    assert.ok(templates.fastfillStampFits({get() { return 0; }}, 25, 25));
+    assert.ok(!templates.fastfillStampFits({get() { return 0; }}, 8, 8), 'standoff rejects a wall-hugging hub');
 
     const roadEntry = templates.fastfillTemplate.find(e => e.structureType === 'road');
     for (let i = 0; i < roadEntry.pos.length; i++) {
         const p = roadEntry.pos[i];
         assert.ok(!seats.some(s => s.x === p.x && s.y === p.y), 'template road misses seats');
     }
+
+    const sq = geom.squareLinks;
+    assert.strictEqual(Math.max(Math.abs(sq[0].x - sq[1].x), Math.abs(sq[0].y - sq[1].y)), 10,
+        'square-center links are 10 apart so a surviving pair recovers the hub');
+}
+
+function testStampRecovery() {
+    const hub = {x: 16, y: 20};
+    const geom = templates.geomFor(0);
+    function at(list) {
+        return list.map(o => ({x: hub.x + o.x, y: hub.y + o.y}));
+    }
+    const labs = at(geom.labs);
+    const links = at(geom.squareLinks);
+    const spawns = at(geom.core.filter(c => c.structureType === 'spawn'))
+        .filter(p => Math.max(Math.abs(p.x - hub.x), Math.abs(p.y - hub.y)) > 2);
+    assert.ok(spawns.length >= 1, 'a square-corner spawn sits outside nuke range 2');
+    assert.ok(labs.every(p => Math.max(Math.abs(p.x - hub.x), Math.abs(p.y - hub.y)) > 2),
+        'labs sit outside nuke range 2');
+    assert.ok(links.every(p => Math.max(Math.abs(p.x - hub.x), Math.abs(p.y - hub.y)) > 2),
+        'square links sit outside nuke range 2');
+
+    function recover(liveLabs, liveLinks, liveSpawns) {
+        const labKeys = new Set(liveLabs.map(p => p.x + ',' + p.y));
+        const linkKeys = new Set(liveLinks.map(p => p.x + ',' + p.y));
+        const spawnKeys = new Set(liveSpawns.map(p => p.x + ',' + p.y));
+        for (let rot = 0; rot < 4; rot++) {
+            const g = templates.geomFor(rot);
+            const spawnOff = g.core.filter(c => c.structureType === 'spawn');
+            for (let i = 0; i < liveLinks.length; i++) {
+                for (let j = 0; j < g.squareLinks.length; j++) {
+                    const hx = liveLinks[i].x - g.squareLinks[j].x;
+                    const hy = liveLinks[i].y - g.squareLinks[j].y;
+                    let labHits = 0;
+                    for (let k = 0; k < g.labs.length; k++) {
+                        if (labKeys.has((hx + g.labs[k].x) + ',' + (hy + g.labs[k].y))) labHits++;
+                    }
+                    let linkHits = 0;
+                    for (let k = 0; k < g.squareLinks.length; k++) {
+                        if (linkKeys.has((hx + g.squareLinks[k].x) + ',' + (hy + g.squareLinks[k].y))) linkHits++;
+                    }
+                    let spawnHits = 0;
+                    for (let k = 0; k < spawnOff.length; k++) {
+                        if (spawnKeys.has((hx + spawnOff[k].x) + ',' + (hy + spawnOff[k].y))) spawnHits++;
+                    }
+                    if (linkHits >= 2 && labHits >= 6) return {x: hx, y: hy, rot};
+                }
+            }
+        }
+        return null;
+    }
+    const found = recover(labs, links, spawns);
+    assert.ok(found, 'surviving square links and labs recover a hub');
+    assert.strictEqual(found.x, hub.x);
+    assert.strictEqual(found.y, hub.y);
+    assert.strictEqual(found.rot, 0);
 }
 
 function testFitAndFallback() {
@@ -243,25 +308,35 @@ function testFiller() {
         ],
     });
     assert.strictEqual(pull.act, 'withdraw');
-    assert.strictEqual(pull.id, 'box', 'container before link before storage');
+    assert.strictEqual(pull.id, 'link', 'link before container before storage');
 
-    const linkNext = filler.planFastFillerAction({
+    const boxNext = filler.planFastFillerAction({
         x: 24, y: 22, seatX: 24, seatY: 22, energy: 0, free: 150,
         adjacent: [
-            {id: 'box', type: 'container', energy: 0, freeEnergy: 2000},
+            {id: 'box', type: 'container', energy: 200, freeEnergy: 1800},
+            {id: 'link', type: 'link', energy: 0, freeEnergy: 800},
+        ],
+    });
+    assert.strictEqual(boxNext.id, 'box');
+
+    const refill = filler.planFastFillerAction({
+        x: 24, y: 22, seatX: 24, seatY: 22, energy: 50, free: 0,
+        adjacent: [
+            {id: 'box', type: 'container', energy: 200, freeEnergy: 1800},
             {id: 'link', type: 'link', energy: 400, freeEnergy: 0},
         ],
     });
-    assert.strictEqual(linkNext.id, 'link');
+    assert.strictEqual(refill.act, 'transfer');
+    assert.strictEqual(refill.id, 'box', 'idle energy refills the container');
 
     const idle = filler.planFastFillerAction({
         x: 24, y: 22, seatX: 24, seatY: 22, energy: 0, free: 0, adjacent: [],
     });
     assert.strictEqual(idle.act, 'idle');
 
-    assert.deepStrictEqual(filler.fastFillerBody(300), {carry: 5, move: 1});
+    assert.deepStrictEqual(filler.fastFillerBody(300), {carry: 2, move: 1});
     assert.deepStrictEqual(filler.fastFillerBody(50), {carry: 1, move: 1});
-    assert.strictEqual(filler.fastFillerBody(5000).carry, 8);
+    assert.strictEqual(filler.fastFillerBody(5000).carry, 2);
     assert.strictEqual(filler.fastFillerBody(5000).move, 1);
 
     const stranger = {memory: {role: 'hauler'}, pos: {x: 1, y: 1}};
@@ -410,7 +485,7 @@ function testForceConvert() {
 
     const converted = planDoc.applyFastfillConvert(room, {x: 10, y: 12});
     assert.strictEqual(converted.mode, 'fastfill');
-    assert.strictEqual(converted.anchors.seats.length, 4);
+    assert.strictEqual(converted.anchors.seats.length, 10);
     assert.ok(!converted.layers.extensions.packed, 'packed layers wipe so the stamp replans');
     assert.ok(room.storage && room.spawns.length === 1 && room.terminal, 'live structures are not deleted');
     assert.ok(room.containers[0].id === 'cc', 'controller container stays');
@@ -418,7 +493,12 @@ function testForceConvert() {
     const offSpawn = room.spawns[0];
     assert.strictEqual(planDoc.shouldKeepEconomyAnchor(room, offSpawn, 'off-plan'), true,
         'last spawn is kept until a stamp spawn exists');
-    room.spawns.push({id: 'on', pos: {x: 10, y: 11}, structureType: 'spawn'});
+    const spawnOff = templates.geomFor(0).core.find(c => c.structureType === 'spawn');
+    room.spawns.push({
+        id: 'on',
+        pos: {x: 10 + spawnOff.x, y: 12 + spawnOff.y},
+        structureType: 'spawn',
+    });
     assert.strictEqual(planDoc.shouldKeepEconomyAnchor(room, offSpawn, 'off-plan'), false,
         'an on-plan spawn releases extra off-plan spawns');
     assert.strictEqual(planDoc.shouldKeepEconomyAnchor(room, room.storage, 'off-plan'), true,
@@ -432,6 +512,7 @@ function testForceConvert() {
 }
 
 testStamp();
+testStampRecovery();
 testFitAndFallback();
 testFrozenRooms();
 testRemigrate();
