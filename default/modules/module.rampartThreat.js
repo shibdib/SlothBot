@@ -70,12 +70,32 @@ function linearDistance(a, b) {
     }
 }
 
+function excludeSet(exclude) {
+    const skip = Object.create(null);
+    if (!exclude) return skip;
+    if (typeof exclude === 'string') {
+        skip[exclude] = true;
+        return skip;
+    }
+    if (Array.isArray(exclude)) {
+        for (let i = 0; i < exclude.length; i++) {
+            if (exclude[i]) skip[exclude[i]] = true;
+        }
+        return skip;
+    }
+    for (const k in exclude) {
+        if (exclude[k]) skip[k] = true;
+    }
+    return skip;
+}
+
 /** One pass over INTEL: is a hostile player within NEAR_RANGE, and is one exit-adjacent. */
-function scanNeighbors(name) {
+function scanNeighbors(name, exclude) {
     const out = {near: false, border: false};
     if (typeof INTEL === 'undefined' || !INTEL) return out;
+    const skip = excludeSet(exclude);
     for (const other in INTEL) {
-        if (other === name) continue;
+        if (other === name || skip[other]) continue;
         const intel = INTEL[other];
         if (!hostilePlayer(intel)) continue;
         const d = linearDistance(name, other);
@@ -116,9 +136,28 @@ function rampartThreatLevel(room, now) {
     return bandFromHeap(heapOf(room), nowOf(now));
 }
 
+
+/**
+ * Live band for the offensive spawn gate. Does not read or write the waller
+ * cache, so a pump target of 30M/100M is unchanged. `exclude` is destinations
+ * that must not count as near-threat when gating that same attack.
+ */
+function rampartThreatLevelExcluding(room, exclude, now) {
+    const t = nowOf(now);
+    if (!room || !room.controller || !room.controller.my || !(room.controller.level >= 8)) return 0;
+    const own = (typeof INTEL !== 'undefined' && INTEL) ? INTEL[room.name] : undefined;
+    const scan = scanNeighbors(room.name, exclude);
+    const threat = threatOf(own, t);
+    const scouting = !!(own && (own.hostilePower || 0) > 0 && scan.near);
+    if (threat >= THREAT_PLAYER || scan.border || scouting) return 2;
+    if (scan.near) return 1;
+    return 0;
+}
+
 module.exports = {
     refreshRampartThreat,
     rampartThreatLevel,
+    rampartThreatLevelExcluding,
     NEAR_RANGE,
     REFRESH_EVERY,
     BAND_FRONT_TTL,
