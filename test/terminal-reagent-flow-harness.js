@@ -95,7 +95,7 @@ const stubs = {
         getDerivedCommodityAmount: () => 0,
         ordersFor: () => [],
     },
-    termState: {lastRun: {}},
+    termState: {lastRun: {}, usedTerminals: {}},
     termNetwork: {
         getEffectiveSupply: (r) => S.supply[r] || 0,
         getEmpireDemand: (r) => S.demand[r] || 0,
@@ -283,6 +283,53 @@ function caseRegressions() {
     assert(boost === 2000, 'neededBoost operational need is unchanged at 2000, got ' + boost);
 }
 
+// (f) Non-emergency mineral fees need terminal, storage, and combined floors.
+function caseMineralFeeFloors() {
+    reset();
+    const budgetMod = require(path.join(TERM, 'termBudget.js'));
+    const govPath = path.join(__dirname, '..', 'default', 'modules', 'module.energyGovernor.js');
+    stubs['module.energyGovernor'] = require(govPath);
+    try {
+        const masked = makeRoom('E7S7', {storage: {energy: 8662}, terminal: {energy: 23424}});
+        assert(budgetMod.mineralFeeAllowed(23424, 1800, {room: masked}) === false,
+            'a 1800 fee is refused when storage is 8662 and terminal is 23424');
+        assert(budgetMod.mineralFeeAllowed(23424, 1800, {storageEnergy: 8662, liquid: 32086}) === false,
+            'the same fee is refused when the numbers are passed directly');
+        const healthy = makeRoom('E7S8', {storage: {energy: 100000}, terminal: {energy: 30000}});
+        assert(budgetMod.mineralFeeAllowed(30000, 1800, {room: healthy}) === true,
+            'a 1800 fee is allowed when storage and combined floors are healthy');
+        assert(budgetMod.mineralFeeAllowed(23424, 1800, {room: masked, emergency: true}) === true,
+            'an emergency fee is still allowed');
+        assert(budgetMod.mineralFeeAllowed(15000, 500, {}) === false,
+            'a terminal on the buffer is still refused with no room');
+    } finally {
+        delete stubs['module.energyGovernor'];
+    }
+}
+
+// (g) After A sends R to B, B->A of R is blocked for every kind but a tagged emergency.
+function caseReverseSendBlock() {
+    reset();
+    global.MY_ROOMS = ['E5S5', 'E6S5'];
+    newTick(1);
+    const kinds = ['urgent', 'pressure', 'hub', 'resource'];
+    for (let i = 0; i < kinds.length; i++) {
+        const res = 'RX' + i;
+        transfers.markTerminalsUsed('E5S5', 'E6S5', res, kinds[i]);
+        for (let j = 0; j < kinds.length; j++) {
+            const back = {from: 'E6S5', to: 'E5S5', resource: res, kind: kinds[j], amount: 1000};
+            assert(transfers.transferReverseBlocked(back) === true,
+                'B->A of ' + res + ' is blocked for kind ' + kinds[j] + ' after an A->B ' + kinds[i] + ' send');
+        }
+        assert(transfers.transferReverseBlocked(
+            {from: 'E6S5', to: 'E5S5', resource: res, kind: 'urgent', emergency: true, amount: 1000}) === false,
+        'a tagged emergency may reverse ' + res);
+        assert(transfers.transferReverseBlocked(
+            {from: 'E5S5', to: 'E6S5', resource: res, kind: kinds[i], amount: 1000}) === false,
+        'the same direction as the first send is not a reverse');
+    }
+}
+
 function run(name, fn) {
     try {
         fn();
@@ -299,6 +346,8 @@ run('core compound shelf releases on open lab need', caseCoreShelf);
 run('core upgrader compound keeps working stock', caseUpgradeWorkingStock);
 run('mined mineral procurement follows shortage', caseProcurement);
 run('combat T3 and neededBoost regressions', caseRegressions);
+run('mineral fee gate needs storage and combined floors', caseMineralFeeFloors);
+run('reverse sends are blocked for every kind but emergencies', caseReverseSendBlock);
 
 if (failed) {
     console.error(failed + ' failed');

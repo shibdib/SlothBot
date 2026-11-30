@@ -130,20 +130,31 @@ function mineralFeeAllowed(terminalEnergy, fee, opts) {
     const cost = fee > 0 ? fee : 0;
     if (energy <= buffer) return false;
     if (energy - cost < buffer) return false;
-    // Storage and combined liquid floors, when the caller supplies them.
-    if (typeof o.storageEnergy === 'number' || typeof o.liquid === 'number') {
+    // Storage and combined liquid floors. Callers pass a room, or the numbers.
+    const hasNumbers = typeof o.storageEnergy === 'number' || typeof o.liquid === 'number';
+    if (hasNumbers || o.room || o.recovery) {
         let gov = null;
         try {
             gov = require('module.energyGovernor');
         } catch (e) { /* floors optional */
         }
         if (gov && gov.lowLiquidAllows) {
+            let view = {storageEnergy: o.storageEnergy, liquid: o.liquid, recovery: !!o.recovery};
+            if (!hasNumbers && o.room && gov.roomLiquidView) {
+                const seen = gov.roomLiquidView(o.room);
+                view = {
+                    storageEnergy: seen.storageEnergy,
+                    liquid: seen.liquid,
+                    recovery: !!o.recovery || !!seen.recovery,
+                };
+            }
             return gov.lowLiquidAllows({
                 fee: cost,
                 terminalEnergy: energy,
                 terminalFloor: buffer,
-                storageEnergy: o.storageEnergy,
-                liquid: o.liquid,
+                storageEnergy: view.storageEnergy,
+                liquid: view.liquid,
+                recovery: view.recovery,
             });
         }
     }

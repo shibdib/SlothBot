@@ -323,6 +323,8 @@ function storageDepleted(view) {
  */
 function lowLiquidAllows(opts) {
     const o = opts || {};
+    // A room already in named recovery pays no discretionary fee.
+    if (o.recovery) return false;
     const fee = o.fee > 0 ? o.fee : 0;
     const terminalEnergy = typeof o.terminalEnergy === 'number' ? o.terminalEnergy : 0;
     const termFloor = o.terminalFloor > 0 ? o.terminalFloor : LOW_LIQUID_TERMINAL_FLOOR;
@@ -417,6 +419,25 @@ function recoverySignals(room) {
         spawnCrisis: cap >= EXTENSION_BANK_ENERGY && avail < SPAWN_REGEN_ENERGY,
         armed: !!(storage || terminal),
     };
+}
+
+/**
+ * Shared view for fee gates. Terminal energy always; storage and combined
+ * liquid only when the room has storage. Reads the recovery latch without
+ * stepping it. Feed this to lowLiquidAllows.
+ */
+function roomLiquidView(room) {
+    const sig = recoverySignals(room);
+    const map = recoveryMap(false);
+    const view = {
+        terminalEnergy: sig.terminalEnergy,
+        recovery: !!(map && room && map[room.name]),
+    };
+    if (sig.hasStorage) {
+        view.storageEnergy = sig.storageEnergy;
+        view.liquid = sig.liquid;
+    }
+    return view;
 }
 
 function logRecovery(name, on) {
@@ -763,6 +784,7 @@ module.exports = {
     LOW_LIQUID_STORAGE_FLOOR: LOW_LIQUID_STORAGE_FLOOR,
     LOW_LIQUID_COMBINED_FLOOR: LOW_LIQUID_COMBINED_FLOOR,
     lowLiquidAllows: lowLiquidAllows,
+    roomLiquidView: roomLiquidView,
     storageDepleted: storageDepleted,
     stepRecovery: stepRecovery,
     roomInEnergyRecovery: roomInEnergyRecovery,
