@@ -577,6 +577,7 @@ function captureMissingLiveSnapshots(room) {
         if (anchorsMod.rememberLiveTowers && !mem.liveTowerSnapshot) {
             anchorsMod.rememberLiveTowers(room);
         }
+        if (roads.purgeInheritedRoadSnapshot) roads.purgeInheritedRoadSnapshot(room);
         if (!mem.liveRoadSnapshot) roads.rememberLiveRoads(room);
         if (require('snapStore').ready(room.name) && !mem.liveStructSnapshot) {
             const structs = [];
