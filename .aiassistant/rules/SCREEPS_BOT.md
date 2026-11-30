@@ -849,12 +849,12 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   (the economy/defence winner is still committed so a cheap fastfill does
   not fall through to a heavy stamp); later layers skip a slot that would
   cut the walk. Harvest reserved is the source/controller/mineral corridor
-  plus the 2-wide haul trunk; lab pack `tileOk` skips those tiles so a
+  plus its 2-wide halo; lab pack search skips the reserved chain so a
   cluster never seats on the strip. The flood is cached per room and
   updated per placed tile (re-flood only on a new key structure). Fillers
-  may not shrink a still-wide harvest lane to a unique tile, sit on a
-  controller range-1 stand, or take a key structure's last walkable
-  neighbor. A source or mineral with no plains harvest ring gets a short
+  may not sit on a through-lane reserved tile, shrink a still-wide harvest
+  lane to a unique tile, sit on a controller range-1 stand, or take a key
+  structure's last walkable neighbor. A source or mineral with no plains harvest ring gets a short
   wall-road stub so the stand stays walkable. Traffic treats a single-tile
   choke that is unique even with structures ignored as a documented
   terrain exception. RCL 8 spends all 6 link slots (hub, sources,

@@ -1372,13 +1372,13 @@ function buildLabPlaceMask(room, hub) {
         }
     }
     const ctrl = room.controller && room.controller.pos;
-    // Harvest reserved + 2-wide haul trunk are not lab tiles. Pack search
-    // uses this mask, so a cluster never seats on the strip and then fails
-    // accessGuard after the fact.
+    // Harvest/exit reserved chain is not a lab tile. Pack search uses this
+    // mask, so a cluster never seats on the strip. Do not flood here: the
+    // cache is warmed by earlier tryPlace, and a cold cache just keeps the
+    // core corridor.
     const reserve = room._coreReserve ? room._coreReserve.slice() : new Uint8Array(2500);
     try {
-        require('planAccess').accessGuard(room, []);
-        const harvest = require('planAccess').harvestReservedKeys(room);
+        const harvest = require('planAccess').harvestLaneKeys(room);
         harvest.forEach(function (k) {
             const comma = k.indexOf(',');
             const x = +k.slice(0, comma);
@@ -2350,13 +2350,7 @@ function stepLabScan(room, hub, started, cursor) {
     if (at < 0) at = 0;
     const seen = {};
     for (let i = 0; i < cands.length; i++) seen[labCandSig(cands[i])] = 1;
-    const tileOk = (x, y) => {
-        if (!(built.freeBit && x >= 0 && y >= 0 && x <= 49 && y <= 49 && built.freeBit[y * 50 + x])) return false;
-        try {
-            if (require('planAccess').isHarvestWidthTile(room, x, y)) return false;
-        } catch (e) { /* optional */ }
-        return true;
-    };
+    const tileOk = (x, y) => !!(built.freeBit && x >= 0 && y >= 0 && x <= 49 && y <= 49 && built.freeBit[y * 50 + x]);
     const extras = (ax, ay, bx, by) => labPickExtras(built, ax, ay, bx, by, hub);
     for (; at < pairs.length; at++) {
         if ((at & 15) === 0 && labSearchOver(started)) {
