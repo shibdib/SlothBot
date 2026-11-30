@@ -1137,6 +1137,32 @@ function repairDynamicExtensionAccess(room) {
     };
 }
 
+function retireOffPlanFastfillExtensions(room) {
+    if (!room || !room.memory || !room.memory.forceFastfill) return {destroyed: 0};
+    if (getPlanMode(room) !== 'fastfill') return {destroyed: 0};
+    const hub = room.hub;
+    if (!hub || hub.x == null) return {destroyed: 0};
+    const tiles = fastfillExtensionTiles(hub.x, hub.y);
+    const keep = Object.create(null);
+    for (let i = 0; i < tiles.length; i++) {
+        keep[tiles[i].x + ',' + tiles[i].y] = 1;
+    }
+    let destroyed = 0;
+    const MAX = 2;
+    const exts = room.extensions || [];
+    for (let i = 0; i < exts.length && destroyed < MAX; i++) {
+        const ext = exts[i];
+        if (!ext || !ext.pos) continue;
+        if (keep[ext.pos.x + ',' + ext.pos.y]) continue;
+        try {
+            if (!require('planRoads').mayRemoveBuilt(room, ext, 'fastfill-replace')) continue;
+            if (ext.destroy() === OK) destroyed++;
+        } catch (e) { /* ignore */ }
+    }
+    if (destroyed && room._invalidateStructureCaches) room._invalidateStructureCaches();
+    return {destroyed};
+}
+
 function placeExtensions(room, options) {
     const opts = options || {};
 
@@ -1157,6 +1183,9 @@ function placeExtensions(room, options) {
     }
 
     const shadow = isPlannerShadow(room);
+    const convertRetire = (!shadow && room.memory && room.memory.forceFastfill)
+        ? retireOffPlanFastfillExtensions(room)
+        : undefined;
     // Clearance can destroy wrong-type sites/structures — skip in shadow.
     const clearance = shadow ? {skipped: 'shadow'} : ensureExtensionClearance(room);
     const accessRepair = (!shadow && room.memory.dynamicLayout)
@@ -1176,6 +1205,7 @@ function placeExtensions(room, options) {
             reason: 'none-needed',
             clearance,
             accessRepair,
+            convertRetire,
             shadow: shadow || undefined,
         };
     }
@@ -1467,4 +1497,5 @@ module.exports = Object.assign({}, geom, {
     ensureExtensionClearance,
     ensureDynamicSpecialStructures,
     freeSiteSlotsForExtensions,
+    retireOffPlanFastfillExtensions,
 });

@@ -22,6 +22,8 @@ global.STRUCTURE_NUKER = 'nuker';
 global.STRUCTURE_LAB = 'lab';
 global.STRUCTURE_RAMPART = 'rampart';
 global.STRUCTURE_WALL = 'constructedWall';
+global.RESOURCE_ENERGY = 'energy';
+global.Game = {time: 1, getObjectById: function () { return null; }};
 global.TERRAIN_MASK_WALL = 1;
 global.TERRAIN_MASK_SWAMP = 2;
 global.TOP = 1;
@@ -277,21 +279,29 @@ function testFiller() {
     assert.strictEqual(templates.fastfillSeatPathCost({x: 24, y: 22}, seated), 255);
 }
 
+function store(energy, free) {
+    const s = {energy: energy};
+    s[RESOURCE_ENERGY] = energy;
+    s.getFreeCapacity = function () { return free; };
+    s.getUsedCapacity = function () { return energy; };
+    return s;
+}
+
 function testHaulerExclusion() {
     const seats = [{x: 24, y: 22}, {x: 24, y: 24}, {x: 24, y: 26}, {x: 24, y: 28}];
     const structures = [
         {id: 'near', structureType: 'extension', pos: {x: 25, y: 22}},
         {id: 'spawn', structureType: 'spawn', pos: {x: 23, y: 22}},
-        {id: 'box', structureType: 'container', pos: {x: 25, y: 23}},
-        {id: 'link', structureType: 'link', pos: {x: 25, y: 25}},
+        {id: 'box', structureType: 'container', pos: {x: 25, y: 23}, store: store(400, 1600)},
+        {id: 'link', structureType: 'link', pos: {x: 25, y: 25}, store: store(0, 800)},
         {id: 'far', structureType: 'extension', pos: {x: 40, y: 40}},
         {id: 'hubExt', structureType: 'extension', pos: {x: 10, y: 10}},
     ];
     const hubTile = {x: 10, y: 10};
     const covered = hub.filterStructuresCoveredByHub(structures, hubTile, false, seats);
     const ids = covered.map(s => s.id);
-    assert.ok(ids.indexOf('near') === -1, 'sitter-covered extension is not hauled');
-    assert.ok(ids.indexOf('spawn') === -1, 'sitter-covered spawn is not hauled');
+    assert.ok(ids.indexOf('near') === -1, 'ready-seat extension is not hauled');
+    assert.ok(ids.indexOf('spawn') === -1, 'ready-seat spawn is not hauled');
     assert.ok(ids.indexOf('box') !== -1, 'the battery container stays a drop');
     assert.ok(ids.indexOf('link') !== -1, 'the battery link stays a drop');
     assert.ok(ids.indexOf('far') !== -1);
@@ -303,9 +313,122 @@ function testHaulerExclusion() {
     const untouched = hub.filterStructuresCoveredByHub(structures, hubTile, false);
     assert.strictEqual(untouched.length, structures.length, 'no seats leaves the old list alone');
 
+    const emptySeats = hub.filterStructuresCoveredByHub(structures, hubTile, false, []);
+    assert.ok(emptySeats.map(s => s.id).indexOf('near') !== -1, 'unready seats keep the extension on the haul list');
+    assert.ok(emptySeats.map(s => s.id).indexOf('spawn') !== -1, 'unready seats keep the spawn on the haul list');
+
     const step = hub.planHaulerFillStep({x: 20, y: 20}, structures, hubTile, false, [], seats);
     assert.notStrictEqual(step.targetId, 'near');
     assert.notStrictEqual(step.targetId, 'spawn');
+
+    const plan = planDoc.createEmptyPlan({mode: 'fastfill'});
+    plan.anchors.hub = {x: 20, y: 20};
+    plan.anchors.seats = seats;
+    plan.anchors.buffers = [
+        {x: 25, y: 23, structureType: 'container'},
+        {x: 25, y: 27, structureType: 'container'},
+        {x: 25, y: 25, structureType: 'link'},
+    ];
+    function makeRoom(over) {
+        Game.time++;
+        return Object.assign({
+            name: 'W1N1',
+            hub: {x: 20, y: 20},
+            memory: {plan: plan},
+            energyAvailable: 300,
+            energyCapacityAvailable: 1300,
+            myCreeps: [],
+            containers: [structures[2]],
+            links: [structures[3]],
+            structures: structures,
+        }, over);
+    }
+
+    const bootstrap = makeRoom();
+    const bootIds = hub.haulerEnergyStructures(bootstrap, structures).map(s => s.id);
+    assert.ok(bootIds.indexOf('near') !== -1, 'no seated filler: extension stays hauled');
+    assert.ok(bootIds.indexOf('spawn') !== -1, 'no seated filler: spawn stays hauled');
+
+    const seatedDry = makeRoom({
+        myCreeps: [{
+            memory: {role: 'fastFiller'}, pos: {x: 24, y: 22}, spawning: false,
+        }],
+        containers: [{id: 'box', structureType: 'container', pos: {x: 25, y: 23}, store: store(0, 2000)}],
+    });
+    const dryIds = hub.haulerEnergyStructures(seatedDry, structures).map(s => s.id);
+    assert.ok(dryIds.indexOf('near') !== -1, 'seated filler + empty buffer: extension stays hauled');
+
+    const seatedLive = makeRoom({
+        myCreeps: [{
+            memory: {role: 'fastFiller'}, pos: {x: 24, y: 22}, spawning: false,
+        }],
+        containers: [{id: 'box', structureType: 'container', pos: {x: 25, y: 23}, store: store(400, 1600)}],
+    });
+    const liveIds = hub.haulerEnergyStructures(seatedLive, structures).map(s => s.id);
+    assert.ok(liveIds.indexOf('near') === -1, 'seated filler + buffer energy: extension is skipped');
+    assert.ok(liveIds.indexOf('spawn') === -1, 'seated filler + buffer energy: spawn is skipped');
+    assert.ok(liveIds.indexOf('far') !== -1, 'uncovered extension stays hauled');
+
+    const hungry = makeRoom({
+        energyAvailable: 300,
+        energyCapacityAvailable: 1300,
+        containers: [{id: 'box', structureType: 'container', pos: {x: 25, y: 23}, store: store(0, 2000)}],
+        links: [{id: 'link', structureType: 'link', pos: {x: 25, y: 25}, store: store(0, 800)}],
+    });
+    const buffers = hub.hungryFastfillBuffers(hungry);
+    assert.strictEqual(buffers.length, 2, 'hungry containers and battery link are sinks when the bank is short');
+    const filled = hub.haulerFillTargets(hungry, []);
+    assert.ok(filled.some(s => s.id === 'box'), 'haulers deliver to the fastfill container');
+    assert.ok(filled.some(s => s.id === 'link'), 'haulers deliver to the hungry battery link');
+
+    const fullBank = makeRoom({
+        energyAvailable: 1300,
+        energyCapacityAvailable: 1300,
+        containers: [{id: 'box', structureType: 'container', pos: {x: 25, y: 23}, store: store(0, 2000)}],
+    });
+    assert.strictEqual(hub.hungryFastfillBuffers(fullBank).length, 0,
+        'a full spawn bank does not pull storage just to top buffers');
+}
+
+function testForceConvert() {
+    const bunkerPlan = planDoc.createEmptyPlan({mode: 'bunker'});
+    bunkerPlan.anchors.hub = {x: 10, y: 12};
+    bunkerPlan.layers.extensions.packed = [250, 251];
+    const room = emptyRoom({plan: bunkerPlan, bunkerHub: {x: 10, y: 12}});
+    room.storage = {id: 'store', pos: {x: 20, y: 20}, structureType: 'storage'};
+    room.spawns = [{id: 'sp', pos: {x: 5, y: 5}, structureType: 'spawn'}];
+    room.terminal = {id: 'term', pos: {x: 22, y: 22}, structureType: 'terminal'};
+    room.controller = {pos: {x: 40, y: 40}};
+    room.containers = [{
+        id: 'cc', structureType: 'container', pos: {x: 40, y: 41},
+    }];
+
+    assert.strictEqual(planDoc.roomEligibleForFastfill(room), false, 'developed room stays frozen');
+    room.memory.forceFastfill = true;
+    assert.strictEqual(planDoc.roomEligibleForFastfill(room), true, 'forceFastfill bypasses eligibility');
+    assert.strictEqual(planDoc.selectFreshPlanMode(room, {fastfillFits: true}).mode, 'fastfill');
+
+    const converted = planDoc.applyFastfillConvert(room, {x: 10, y: 12});
+    assert.strictEqual(converted.mode, 'fastfill');
+    assert.strictEqual(converted.anchors.seats.length, 4);
+    assert.ok(!converted.layers.extensions.packed, 'packed layers wipe so the stamp replans');
+    assert.ok(room.storage && room.spawns.length === 1 && room.terminal, 'live structures are not deleted');
+    assert.ok(room.containers[0].id === 'cc', 'controller container stays');
+
+    const offSpawn = room.spawns[0];
+    assert.strictEqual(planDoc.shouldKeepEconomyAnchor(room, offSpawn, 'off-plan'), true,
+        'last spawn is kept until a stamp spawn exists');
+    room.spawns.push({id: 'on', pos: {x: 10, y: 11}, structureType: 'spawn'});
+    assert.strictEqual(planDoc.shouldKeepEconomyAnchor(room, offSpawn, 'off-plan'), false,
+        'an on-plan spawn releases extra off-plan spawns');
+    assert.strictEqual(planDoc.shouldKeepEconomyAnchor(room, room.storage, 'off-plan'), true,
+        'storage is kept while it is off the new stamp');
+    assert.strictEqual(planDoc.shouldKeepEconomyAnchor(room, room.storage, 'fastfill-replace'), false,
+        'staged replace may destroy storage to place the stamp tile');
+    assert.strictEqual(planDoc.shouldKeepEconomyAnchor(room, room.containers[0], 'wipe'), true,
+        'the only controller container is kept');
+    assert.strictEqual(planDoc.shouldKeepEconomyAnchor(room, room.containers[0], 'container-dup'), false,
+        'duplicate controller containers may still be pruned');
 }
 
 testStamp();
@@ -315,4 +438,5 @@ testRemigrate();
 testRampartSeeds();
 testFiller();
 testHaulerExclusion();
+testForceConvert();
 console.log('fastfill-layout-harness ok');

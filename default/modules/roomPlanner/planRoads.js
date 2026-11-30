@@ -7,7 +7,7 @@
  * plan.layers.roads.packed; PathFinder only reruns when the fingerprint changes.
  */
 
-const {getPlan, pushFailure, FailureCodes} = require('planDoc');
+const {getPlan, pushFailure, FailureCodes, shouldKeepEconomyAnchor} = require('planDoc');
 const siteBudget = require('planSiteBudget');
 const {isPlannerShadow} = require('planFlag');
 const {computeLayoutPending} = require('planLayout');
@@ -277,6 +277,7 @@ function plannerAlreadyLogged(room, id) {
 
 function mayRemoveBuilt(room, obj, reason) {
     if (!room || !obj || !obj.pos || !room.memory) return true;
+    if (shouldKeepEconomyAnchor(room, obj, reason)) return false;
     // Snapshot not loaded: keep everything this tick.
     if (!snapReady(room)) return false;
     const sets = room._builtKeep || builtKeep(room);

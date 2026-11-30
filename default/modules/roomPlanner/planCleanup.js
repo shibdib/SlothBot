@@ -20,6 +20,9 @@ function clearStaleLinkMemory(room) {
     if (room.memory.hubLink && !Game.getObjectById(room.memory.hubLink)) {
         room.memory.hubLink = undefined;
     }
+    if (room.memory.batteryLink && !Game.getObjectById(room.memory.batteryLink)) {
+        room.memory.batteryLink = undefined;
+    }
 }
 
 /**

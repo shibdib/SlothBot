@@ -843,6 +843,16 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
 
 ## Changelog
 
+- **2026-11-30** — Fastfill energy feed. Hungry fastfill containers and the
+  battery link are hauler sinks (storage withdraw when the spawn bank is
+  short). Seat-covered spawn/extension skip is gated per seat: a seated
+  filler *and* an adjacent buffer with energy. `linkController` binds
+  `room.memory.batteryLink`, never treats it as a source, and tops it from
+  the hub after the controller link is fed. `room.memory.forceFastfill` plus
+  `planner.convertToFastfill(roomName)` converts an existing owned room; the
+  planner keeps at least one spawn, storage, terminal, and the controller
+  container until on-plan replacements exist. `test/fastfill-feed-harness.js`,
+  `test/fastfill-layout-harness.js`.
 - **2026-11-28** — Remote NPC invader defense. Detection no longer waits on a fresh 150-tick intel window or the 15-tick empty `invaderCheck` cooldown; Invader reservations still stamp; assigned remotes stamp past linear 2. A healer-backed invader wave is a duo (including gated), not a solo that flees. Part counts stamp on INTEL so sizing survives after civilians leave. Observers run `invaderCheck` so a gone wave or a dead L0 core can resume. L1 cores with no towers are clearable; L2+ still skip. Patrol queues on the remote pass. `test/remote-invader-defense-harness.js`.
 - **2026-11-17** — Room planner keeps a walk to every source, mineral, controller upgrade tile, and exit that open terrain could reach. The hub stamp is rejected when it sits on a harvest tile or walls those paths off. A fastfill stamp within two tiles of 60 does not scan for backfill. A shorter stamp collects candidates once and checks that batch once, after roads exist, replacing tiles a tower, link, or the map edge will never build. Owned roads are a single lane again so the global road placer is not walking a doubled net. `plan.meta.extensionBackfillShort` is updated only when the extension count changes. Walkways do not replace a planned extension, and widening a road no longer deletes one. Rampart seeds are the fastfill footprint plus template extensions. `report.profile` accumulates PathFinder searches, ops, floods, and min-cuts per room across every `buildRoom` return, including throttle skips. `test/construction-direct/` is the official-engine checker. `test/planner-access-harness.js`.
 - **2026-11-15** — Defense spawns. An Invader in a neighbor that is not an active remote no longer queues a home defender or a picket. Home defenders spawn for hostiles in the room; towers keep a lone unboosted invader they out-damage. Remote patrols are sized to parts, boosts, and time-to-arrival, and a stale `threatLevel` without a live body or `invaderTTL` does not keep one queued. Towers shoot a player the volley is actually damaging. `test/home-defense-harness.js`, `test/defense-harness.js`.

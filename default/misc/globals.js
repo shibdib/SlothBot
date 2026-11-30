@@ -405,6 +405,17 @@ let globals = function () {
             if (r.error) return r;
             return _plannerMod().reseatHub(r.room, opts);
         },
+        /**
+         * Staged rebuild onto the fastfill stamp. Sets room.memory.forceFastfill,
+         * replans, and keeps spawn/storage/terminal/controller container until
+         * their stamp replacements exist. No room-name special cases.
+         */
+        convertToFastfill(roomName) {
+            const r = _plannerRoom(roomName);
+            if (r.error) return r;
+            if (r.room.memory) r.room.memory.forceFastfill = true;
+            return _plannerMod().convertToFastfill(r.room);
+        },
 
         // ── Inspect ───────────────────────────────────────────────────────
         anchors(roomName) {

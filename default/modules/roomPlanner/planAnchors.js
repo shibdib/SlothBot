@@ -63,6 +63,9 @@ const {
     isValidHub,
     syncToLegacy,
     roomEligibleForFastfill,
+    roomForcedFastfill,
+    wipePackedLayoutLayers,
+    applyFastfillConvert,
     selectFreshPlanMode,
 } = require('planDoc');
 const siteBudget = require('planSiteBudget');
@@ -187,7 +190,7 @@ function commitCoreHub(room, hub, options) {
     const prev = resolveHub(room);
     let fastfill = !!(options && options.fastfill);
     // A bunker/dynamic room, or any room that already has economy buildings,
-    // cannot be flipped into fastfill from this writer.
+    // cannot be flipped into fastfill from this writer unless forceFastfill.
     if (fastfill && getPlanMode(room) !== 'fastfill' && !roomEligibleForFastfill(room)) {
         fastfill = false;
     }
@@ -871,6 +874,45 @@ function findFastfillAnchor(room) {
     return {x: ranked[0].x, y: ranked[0].y};
 }
 
+/**
+ * Staged rebuild of an existing owned room onto the fastfill stamp.
+ * Requires room.memory.forceFastfill (or sets it). Prefers the current hub
+ * when the east cluster fits; otherwise searches. Packed layers are wiped so
+ * extensions/roads replan. Spawn/storage/terminal/controller container stay
+ * until shouldKeepEconomyAnchor releases them.
+ */
+function convertRoomToFastfill(room) {
+    if (!room || !room.memory) return {ok: false, error: 'no-room'};
+    if (!room.controller || !room.controller.my) return {ok: false, error: 'not-owned'};
+    room.memory.forceFastfill = true;
+    const sources = room.sources && room.sources.length ? room.sources : (room.find ? room.find(FIND_SOURCES) : []);
+    const anchors = hubSearchAnchors(room, sources);
+    const terrain = anchors.terrain;
+    const tileOk = (x, y) => coreTileTerrainOk(anchors, x, y);
+    const current = resolveHub(room);
+    let hub = null;
+    let reused = false;
+    if (current && fastfillStampFits(terrain, current.x, current.y, tileOk)
+        && coreCandidateDistanceOk(room, current.x, current.y, sources)) {
+        hub = {x: current.x, y: current.y};
+        reused = true;
+    } else {
+        const spot = findFastfillAnchor(room);
+        if (spot) hub = {x: spot.x, y: spot.y};
+    }
+    if (!hub) {
+        return {ok: false, error: 'stamp-unfit', hub: current || null};
+    }
+    commitCoreHub(room, hub, {fastfill: true});
+    const plan = getPlan(room) || applyFastfillConvert(room, hub);
+    if (plan) wipePackedLayoutLayers(plan);
+    if (typeof log !== 'undefined' && log.a) {
+        log.a(room.name + ' converting to fastfill at (' + hub.x + ',' + hub.y + ')'
+            + (reused ? ' (kept hub)' : ' (new hub)'), 'PLANNER');
+    }
+    return {ok: true, hub, reused, mode: getPlanMode(room)};
+}
+
 function finishHubSearch(room, t0, ok, stampFail) {
     const spent = Game.cpu.getUsed() - t0;
     if (typeof noteHot === 'function') noteHot('hub', room && room.name, spent);
@@ -1034,6 +1076,30 @@ function ensureCoreHub(room, options) {
     const beforeMode = getPlanMode(room);
 
     if (existed) {
+        if (roomForcedFastfill(room) && getPlanMode(room) !== 'fastfill') {
+            if (!hubSearchCoolingDown(room)) {
+                const converted = convertRoomToFastfill(room);
+                if (converted && converted.ok) {
+                    syncAnchorsToPlan(room);
+                    return {
+                        ok: true,
+                        hub: converted.hub,
+                        existed: true,
+                        source: 'force-fastfill',
+                        switched: true,
+                        reused: converted.reused,
+                    };
+                }
+                stampHubSearchFail(room);
+                return {
+                    ok: !!before,
+                    hub: before,
+                    existed: true,
+                    source: 'force-fastfill-fail',
+                    error: converted && converted.error,
+                };
+            }
+        }
         // Existing hub: do not findHub. That scan is 50–150 CPU and was the
         // planner hub:72 spike on rooms that already had a bunker.
         let after = resolveHub(room);
@@ -5501,6 +5567,7 @@ module.exports = {
     inspectHub,
     scoreHubTile,
     reseatHub,
+    convertRoomToFastfill,
     // Lab
     findLabHub,
     ensureLabHub,

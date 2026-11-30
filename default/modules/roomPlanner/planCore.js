@@ -13,7 +13,9 @@ const {
     stampForRoom,
     roomLayoutMode,
     FASTFILL_BUFFER_OFFSETS,
+    FASTFILL_CORE_OFFSETS,
     fastfillBatteryLinkAllowed,
+    isOnFastfillStamp,
 } = require('planTemplates');
 const {
     isAttackRecoveryMode,
@@ -607,6 +609,58 @@ function placeFastfillBuffers(room, hub, placed, max, details, shadow) {
     return placed;
 }
 
+function coreOffsetOf(structureType) {
+    for (let i = 0; i < FASTFILL_CORE_OFFSETS.length; i++) {
+        if (FASTFILL_CORE_OFFSETS[i].structureType === structureType) return FASTFILL_CORE_OFFSETS[i];
+    }
+    return null;
+}
+
+/**
+ * During force-fastfill, swap off-plan storage/terminal once the stamp tile is
+ * free, and drop extra off-plan spawns after an on-plan spawn exists.
+ */
+function replaceOffPlanFastfillCore(room, hub) {
+    if (!room || !room.memory || !room.memory.forceFastfill) return {destroyed: 0};
+    if (getPlanMode(room) !== 'fastfill' || isPlannerShadow(room) || !hub) return {destroyed: 0};
+    let destroyed = 0;
+    const swap = (existing, type) => {
+        if (!existing || !existing.pos || !existing.destroy) return;
+        if (isOnFastfillStamp(hub, existing.pos, type)) return;
+        const off = coreOffsetOf(type);
+        if (!off) return;
+        const dest = new RoomPosition(hub.x + off.x, hub.y + off.y, room.name);
+        if (tileAlreadyHas(dest, type)) return;
+        const freed = freeTileForSpecial(room, dest, type);
+        if (freed && freed.already) return;
+        if (!freed || freed.ok === false) return;
+        try {
+            if (!require('planRoads').mayRemoveBuilt(room, existing, 'fastfill-replace')) return;
+            if (existing.destroy() === OK) destroyed++;
+        } catch (e) { /* ignore */ }
+    };
+    if (room.storage) swap(room.storage, STRUCTURE_STORAGE);
+    if (room.terminal) swap(room.terminal, STRUCTURE_TERMINAL);
+
+    const spawns = room.spawns || [];
+    let onPlanSpawn = false;
+    const offPlan = [];
+    for (let i = 0; i < spawns.length; i++) {
+        const s = spawns[i];
+        if (!s || !s.pos) continue;
+        if (isOnFastfillStamp(hub, s.pos, STRUCTURE_SPAWN)) onPlanSpawn = true;
+        else offPlan.push(s);
+    }
+    if (onPlanSpawn && offPlan.length) {
+        const extra = offPlan[0];
+        try {
+            if (require('planRoads').mayRemoveBuilt(room, extra, 'fastfill-replace')
+                && extra.destroy && extra.destroy() === OK) destroyed++;
+        } catch (e) { /* ignore */ }
+    }
+    return {destroyed};
+}
+
 /**
  * Place missing core stamp structures.
  * @param {Room} room
@@ -691,6 +745,8 @@ function placeCoreStamps(room, options) {
         }
     })();
     if (!hub) return {placed: 0, details, reason: 'no-hub'};
+
+    if (!shadow) replaceOffPlanFastfillCore(room, hub);
 
     outer:
         for (let i = 0; i < stampPlan.length; i++) {
@@ -987,6 +1043,7 @@ module.exports = {
     syncCorePlanToDoc,
     placeCoreStamps,
     placeSpecials,
+    replaceOffPlanFastfillCore,
     relocateHubObserver,
     inspectCore,
     MAX_CORE_SITES_PER_TICK,

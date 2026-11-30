@@ -824,6 +824,7 @@ function essentialCreepQueue(room) {
 
 module.exports = {
     essentialCreepQueue,
+    queueFastFillers,
     queueRoomDefenders,
     neighborDefenseThreat,
     resolveWallerNeed,

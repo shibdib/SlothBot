@@ -545,6 +545,52 @@ function fastfillSeatsFromRoom(room) {
     return seats;
 }
 
+function fastfillHubOf(room) {
+    const plan = room && room.memory && room.memory.plan;
+    const hub = (plan && plan.anchors && plan.anchors.hub) || (room && room.hub);
+    if (!hub || hub.x == null || hub.y == null) return null;
+    return hub;
+}
+
+function fastfillBuffersFromRoom(room) {
+    const plan = room && room.memory && room.memory.plan;
+    if (!plan || plan.mode !== 'fastfill') return null;
+    const stored = plan.anchors && plan.anchors.buffers;
+    if (stored && stored.length) return stored;
+    const hub = fastfillHubOf(room);
+    if (!hub) return null;
+    const buffers = [];
+    for (let i = 0; i < FASTFILL_BUFFER_OFFSETS.length; i++) {
+        const off = FASTFILL_BUFFER_OFFSETS[i];
+        buffers.push({
+            x: hub.x + off.x,
+            y: hub.y + off.y,
+            structureType: off.structureType,
+        });
+    }
+    return buffers;
+}
+
+function isOnFastfillStamp(hub, pos, structureType) {
+    if (!hub || !pos || pos.x == null || pos.y == null) return false;
+    const dx = pos.x - hub.x;
+    const dy = pos.y - hub.y;
+    for (let i = 0; i < FASTFILL_CORE_OFFSETS.length; i++) {
+        const off = FASTFILL_CORE_OFFSETS[i];
+        if (off.x === dx && off.y === dy) {
+            if (!structureType || off.structureType === structureType) return true;
+        }
+    }
+    if (structureType === STRUCTURE_CONTAINER || structureType === STRUCTURE_LINK) {
+        for (let i = 0; i < FASTFILL_BUFFER_OFFSETS.length; i++) {
+            const off = FASTFILL_BUFFER_OFFSETS[i];
+            if (off.x === dx && off.y === dy
+                && (!structureType || off.structureType === structureType)) return true;
+        }
+    }
+    return false;
+}
+
 function fillerOwnSeat(creep) {
     if (!creep || !creep.memory || creep.memory.role !== 'fastFiller') return null;
     const mem = creep.memory;
@@ -625,6 +671,8 @@ module.exports = {
     roomLayoutMode,
     stampForRoom,
     fastfillSeatsFromRoom,
+    fastfillBuffersFromRoom,
+    isOnFastfillStamp,
     fastfillSeatPathCost,
     fastfillLinkBufferOffset,
     fastfillBatteryPos,

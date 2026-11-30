@@ -1155,6 +1155,30 @@ function bindHubLinkMemory(room) {
     return null;
 }
 
+function bindBatteryLinkMemory(room) {
+    if (!room || !room.memory) return null;
+    const pos = fastfillBatteryPos(room);
+    if (!pos) {
+        if (room.memory.batteryLink) room.memory.batteryLink = undefined;
+        return null;
+    }
+    const tile = typeof RoomPosition === 'function'
+        ? new RoomPosition(pos.x, pos.y, room.name)
+        : pos;
+    const existing = linkOnTile(tile, room);
+    if (existing && existing.store) {
+        if (room.memory.batteryLink !== existing.id) room.memory.batteryLink = existing.id;
+        return existing;
+    }
+    const remembered = Game.getObjectById(room.memory.batteryLink);
+    if (remembered && remembered.structureType === STRUCTURE_LINK && remembered.store
+        && remembered.pos && remembered.pos.x === pos.x && remembered.pos.y === pos.y) {
+        return remembered;
+    }
+    if (room.memory.batteryLink) room.memory.batteryLink = undefined;
+    return null;
+}
+
 function sourceDumpContainer(source, room) {
     return resolveSourceContainer(source, room, false)
         || Game.getObjectById(source.memory && source.memory.container)
@@ -1177,6 +1201,7 @@ function forgetLinkId(room, id) {
     if (!id || !room || !room.memory) return;
     if (room.memory.hubLink === id) room.memory.hubLink = undefined;
     if (room.memory.controllerLink === id) room.memory.controllerLink = undefined;
+    if (room.memory.batteryLink === id) room.memory.batteryLink = undefined;
     const sources = room.sources || [];
     for (let i = 0; i < sources.length; i++) {
         const mem = sources[i].memory;
@@ -2722,6 +2747,7 @@ module.exports = {
     diagnoseControllerContainer,
     isControllerLinkSkippedNearHub,
     bindHubLinkMemory,
+    bindBatteryLinkMemory,
     cleanupMisplacedLinks,
     classifyRoomLinks,
     ECONOMY_PARITY_NOTES,

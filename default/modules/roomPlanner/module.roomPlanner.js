@@ -515,6 +515,7 @@ module.exports.inspectAnchors = anchors.inspectAnchors;
 module.exports.inspectHub = anchors.inspectHub;
 module.exports.scoreHubTile = anchors.scoreHubTile;
 module.exports.reseatHub = anchors.reseatHub;
+module.exports.convertToFastfill = anchors.convertRoomToFastfill;
 module.exports.reclassifyHub = anchors.reclassifyHub;
 module.exports.maybePromoteUnfitStampToDynamic = anchors.maybePromoteUnfitStampToDynamic;
 module.exports.placeTowerSites = anchors.placeTowerSites;
