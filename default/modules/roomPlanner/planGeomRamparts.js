@@ -37,6 +37,9 @@ const {
     roomLayoutMode,
     fastfillProtectSeeds,
     FASTFILL_CORE_OFFSETS,
+    FASTFILL_SEAT_OFFSETS,
+    FASTFILL_CLUSTER_OFFSETS,
+    FASTFILL_OUTER_OFFSETS,
     stampForRoom,
 } = require('planTemplates');
 const mincut = require('util.minCut');
@@ -1527,6 +1530,7 @@ function getBorderRampartTiles(room, layout) {
 
 // Tick-local corridor cache — findPathTo per source every ensure was a CPU bomb.
 const rampartCorridorCache = Object.create(null);
+const rampartExitCorridorCache = Object.create(null);
 const rampartCorridorTick = Object.create(null);
 
 function getRampartWalkCorridors(room) {
@@ -1538,6 +1542,7 @@ function getRampartWalkCorridors(room) {
     const hub = room.hub;
     if (!hub) {
         rampartCorridorCache[name] = keys;
+        rampartExitCorridorCache[name] = new Set();
         rampartCorridorTick[name] = Game.time;
         return keys;
     }
@@ -1575,51 +1580,52 @@ function getRampartWalkCorridors(room) {
 }
 
 /**
- * Non-barrier tiles owners cannot walk. Walls and ramparts are ignored so
- * the intended remote path still shows up when the seal already has a wall
- * on it — those cut tiles then become ramparts.
+ * Natural tiles owners cannot stand on. Structures are ignored so the
+ * intended remote path is the open-terrain walk; cut tiles on it become
+ * ramparts, and the stamp must not put an extension on it.
  */
-function ownerPathBlockedKeys(room) {
+function exitPathNaturalBlocked(room) {
     const blocked = new Set();
-    const add = (x, y) => {
-        if (x == null || y == null) return;
-        blocked.add(xyKey(x, y));
+    const add = (p) => {
+        if (!p || p.x == null) return;
+        blocked.add(xyKey(p.x, p.y));
     };
-    const skipBarrier = (t) => t === STRUCTURE_RAMPART || t === STRUCTURE_WALL
-        || t === STRUCTURE_ROAD || t === STRUCTURE_CONTAINER;
-    const isObstacle = (t) => typeof OBSTACLE_OBJECT_TYPES !== 'undefined'
-        && OBSTACLE_OBJECT_TYPES.includes(t);
-    const structs = room.structures || [];
-    for (let i = 0; i < structs.length; i++) {
-        const s = structs[i];
-        if (!s || !s.pos) continue;
-        if (skipBarrier(s.structureType) || !isObstacle(s.structureType)) continue;
-        add(s.pos.x, s.pos.y);
-    }
-    const sites = room.constructionSites || [];
-    for (let i = 0; i < sites.length; i++) {
-        const s = sites[i];
-        if (!s || !s.pos) continue;
-        if (skipBarrier(s.structureType) || !isObstacle(s.structureType)) continue;
-        add(s.pos.x, s.pos.y);
-    }
     const sources = room.sources || [];
-    for (let i = 0; i < sources.length; i++) {
-        const p = sources[i] && sources[i].pos;
-        if (p) add(p.x, p.y);
-    }
-    if (room.mineral && room.mineral.pos) add(room.mineral.pos.x, room.mineral.pos.y);
-    if (room.controller && room.controller.pos) add(room.controller.pos.x, room.controller.pos.y);
-    if (room.thorium && room.thorium.pos) add(room.thorium.pos.x, room.thorium.pos.y);
+    for (let i = 0; i < sources.length; i++) add(sources[i] && sources[i].pos);
+    if (room.mineral) add(room.mineral.pos);
+    if (room.controller) add(room.controller.pos);
+    if (room.thorium) add(room.thorium.pos);
+    return blocked;
+}
+
+/** Harvest stands are not a remote through-path. */
+function exitPathHarvestBlocked(room) {
+    const blocked = new Set();
+    const addRing = (p) => {
+        if (!p || p.x == null) return;
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                blocked.add(xyKey(p.x + dx, p.y + dy));
+            }
+        }
+    };
+    const sources = room.sources || [];
+    for (let i = 0; i < sources.length; i++) addRing(sources[i] && sources[i].pos);
+    if (room.mineral) addRing(room.mineral.pos);
     return blocked;
 }
 
 /**
- * One shortest 8-connected owner path from the hub to each exit side that
- * open terrain actually has. Cut tiles on these paths are ramparts (see
- * choosePerimeterBarrierType); outer teeth must not wall them either.
+ * One shortest 8-connected open-terrain path from the hub to each exit side.
+ * Cut tiles on these paths are ramparts (see choosePerimeterBarrierType).
+ * Prefer a walk that already exists in the fastfill stamp (roads, not
+ * cluster tiles). Only punch an extension hole when that walk cannot
+ * reach the exit. A 1-tile terrain gate gets a shoulder so it is not
+ * a traffic choke. Filler seats are never the path.
  */
 function addExitOwnerCorridors(room, keys) {
+    const exitKeys = new Set();
+    rampartExitCorridorCache[room.name] = exitKeys;
     const hub = room.hub;
     if (!hub || !keys) return;
     const terrain = Game.map.getRoomTerrain(room.name);
@@ -1630,53 +1636,139 @@ function addExitOwnerCorridors(room, keys) {
         if (!isTerrainWall(terrain, 0, i)) want.W = 1;
         if (!isTerrainWall(terrain, 49, i)) want.E = 1;
     }
-    let remaining = want.N + want.S + want.W + want.E;
-    if (!remaining) return;
-    const blocked = ownerPathBlockedKeys(room);
+    if (!(want.N + want.S + want.W + want.E)) return;
+    const blocked = exitPathNaturalBlocked(room);
+    const harvestKeys = exitPathHarvestBlocked(room);
+    const seatKeys = new Set();
+    const seats = FASTFILL_SEAT_OFFSETS || [];
+    for (let i = 0; i < seats.length; i++) {
+        seatKeys.add(xyKey(hub.x + seats[i].x, hub.y + seats[i].y));
+    }
+    const stampExtKeys = new Set();
+    const stampExt = (FASTFILL_CLUSTER_OFFSETS || []).concat(FASTFILL_OUTER_OFFSETS || []);
+    for (let i = 0; i < stampExt.length; i++) {
+        stampExtKeys.add(xyKey(hub.x + stampExt[i].x, hub.y + stampExt[i].y));
+    }
     const hubKey = xyKey(hub.x, hub.y);
-    const seen = new Set([hubKey]);
-    const parent = Object.create(null);
-    const found = Object.create(null);
-    const q = [hub.x, hub.y];
-    let qi = 0;
-    const markSide = (side, key) => {
-        if (!side || !want[side] || found[side]) return;
-        found[side] = key;
-        remaining--;
+    const flood = (extraAvoid) => {
+        const seen = new Set([hubKey]);
+        const parent = Object.create(null);
+        const found = Object.create(null);
+        let remaining = want.N + want.S + want.W + want.E;
+        const q = [hub.x, hub.y];
+        let qi = 0;
+        const markSide = (side, key) => {
+            if (!side || !want[side] || found[side]) return;
+            found[side] = key;
+            remaining--;
+        };
+        while (qi < q.length && remaining) {
+            const x = q[qi++];
+            const y = q[qi++];
+            const key = xyKey(x, y);
+            if (y === 0) markSide('N', key);
+            if (y === 49) markSide('S', key);
+            if (x === 0) markSide('W', key);
+            if (x === 49) markSide('E', key);
+            if (!remaining) break;
+            for (let i = 0; i < 8; i++) {
+                const nx = x + OCTALS[i][0];
+                const ny = y + OCTALS[i][1];
+                if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
+                const nkey = xyKey(nx, ny);
+                if (seen.has(nkey) || extraAvoid.has(nkey)) continue;
+                if (isTerrainWall(terrain, nx, ny)) continue;
+                if (blocked.has(nkey)) continue;
+                seen.add(nkey);
+                parent[nkey] = key;
+                q.push(nx, ny);
+            }
+        }
+        return {found, parent};
     };
-    while (qi < q.length && remaining) {
-        const x = q[qi++];
-        const y = q[qi++];
-        const key = xyKey(x, y);
-        if (y === 0) markSide('N', key);
-        if (y === 49) markSide('S', key);
-        if (x === 0) markSide('W', key);
-        if (x === 49) markSide('E', key);
-        if (!remaining) break;
-        for (let i = 0; i < 8; i++) {
-            const nx = x + OCTALS[i][0];
-            const ny = y + OCTALS[i][1];
-            if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
-            const nkey = xyKey(nx, ny);
-            if (seen.has(nkey)) continue;
-            if (isTerrainWall(terrain, nx, ny)) continue;
-            if (blocked.has(nkey)) continue;
-            seen.add(nkey);
-            parent[nkey] = key;
-            q.push(nx, ny);
+    const avoidStamp = new Set(seatKeys);
+    for (const k of stampExtKeys) avoidStamp.add(k);
+    for (const k of harvestKeys) avoidStamp.add(k);
+    const preferred = flood(avoidStamp);
+    const sides = ['N', 'S', 'W', 'E'];
+    let missing = false;
+    for (let s = 0; s < sides.length; s++) {
+        if (want[sides[s]] && !preferred.found[sides[s]]) missing = true;
+    }
+    const avoidHarvest = new Set(seatKeys);
+    for (const k of harvestKeys) avoidHarvest.add(k);
+    const viaStamp = missing ? flood(avoidHarvest) : null;
+    if (viaStamp) {
+        missing = false;
+        for (let s = 0; s < sides.length; s++) {
+            if (want[sides[s]] && !preferred.found[sides[s]] && !viaStamp.found[sides[s]]) missing = true;
         }
     }
-    const sides = ['N', 'S', 'W', 'E'];
+    const fallback = missing ? flood(new Set()) : null;
+    const walkable = (x, y, allowStamp) => {
+        if (x < 0 || x > 49 || y < 0 || y > 49) return false;
+        if (isTerrainWall(terrain, x, y)) return false;
+        const k = xyKey(x, y);
+        if (blocked.has(k) || seatKeys.has(k)) return false;
+        if (!allowStamp && stampExtKeys.has(k)) return false;
+        return true;
+    };
+    const addExit = (key) => {
+        if (!key || seatKeys.has(key)) return;
+        keys.add(key);
+        exitKeys.add(key);
+    };
+    // Same 2-wide shoulder as planAccess.reserveChain. Stamp cluster
+    // tiles are only used when the remote path has to punch the stamp.
+    const addShoulder = (key, prev, allowStamp) => {
+        if (!prev) return;
+        const comma = key.indexOf(',');
+        const x = +key.slice(0, comma);
+        const y = +key.slice(comma + 1);
+        const pc = prev.indexOf(',');
+        const px = +prev.slice(0, pc);
+        const py = +prev.slice(pc + 1);
+        const dx = x - px;
+        const dy = y - py;
+        if (dx && dy) {
+            if (walkable(px, y, allowStamp)) addExit(xyKey(px, y));
+            if (walkable(x, py, allowStamp)) addExit(xyKey(x, py));
+            return;
+        }
+        const perps = dx ? [[0, 1], [0, -1]] : [[1, 0], [-1, 0]];
+        for (let p = 0; p < perps.length; p++) {
+            const sx = x + perps[p][0];
+            const sy = y + perps[p][1];
+            if (!walkable(sx, sy, allowStamp)) continue;
+            addExit(xyKey(sx, sy));
+            break;
+        }
+    };
     for (let s = 0; s < sides.length; s++) {
-        let cur = found[sides[s]];
+        const side = sides[s];
+        let layer = preferred;
+        if (!layer.found[side] && viaStamp && viaStamp.found[side]) layer = viaStamp;
+        if (!layer.found[side] && fallback && fallback.found[side]) layer = fallback;
+        let cur = layer.found[side];
+        const parent = layer.parent;
+        const allowStamp = layer !== preferred;
         if (!cur) continue;
         let guard = 0;
         while (cur && guard++ < 2500) {
             keys.add(cur);
+            addExit(cur);
+            const prev = parent[cur];
+            addShoulder(cur, prev, allowStamp);
             if (cur === hubKey) break;
-            cur = parent[cur];
+            cur = prev;
         }
     }
+}
+
+function getExitOwnerCorridorKeys(room) {
+    if (!room || !room.name) return new Set();
+    getRampartWalkCorridors(room);
+    return rampartExitCorridorCache[room.name] || new Set();
 }
 
 function isLiveBarrier(s) {
@@ -2714,6 +2806,7 @@ module.exports = {
     shouldBuildPerimeterTile,
     choosePerimeterBarrierType,
     getRampartWalkCorridors,
+    getExitOwnerCorridorKeys,
     resolveTowerHubList,
     resolveLabHubXY,
     floodExteriorFromExits,

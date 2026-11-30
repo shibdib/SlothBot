@@ -477,6 +477,13 @@ function classifyExtensionTile(room, pos, excluded, options) {
     // The extractor has to sit on the mineral. A fill tile here is why several
     // rooms report extractor 0/1.
     if (tileIsMineralSourceOrController(room, pos)) return 'anchor';
+    // Hub-to-exit owner paths (one per side) stay walkable even if the stamp
+    // listed the tile: a wall or extension here is the only cut remotes have.
+    try {
+        if (require('planGeomRamparts').getExitOwnerCorridorKeys(room).has(tileKey(pos.x, pos.y))) {
+            return 'protected';
+        }
+    } catch (e) { /* optional during hub search */ }
     // The fastfill extension list is the plan. A reserved walk must go around
     // it, not veto the tiles the stamp is supposed to build.
     if (reservedAccessKeys(room).has(tileKey(pos.x, pos.y))
@@ -852,7 +859,15 @@ function extensionTilesForBunker(room) {
     if (legal.length < DYNAMIC_EXTENSION_TARGET) {
         extras = walkableFillTiles(room, hub, excluded, false);
     }
-    const tiles = planAccess.takeTiles(legal, extras, null, DYNAMIC_EXTENSION_TARGET);
+    let reserved = reservedAccessKeys(room);
+    try {
+        const exits = require('planGeomRamparts').getExitOwnerCorridorKeys(room);
+        if (exits && exits.size) {
+            reserved = new Set(reserved);
+            exits.forEach(function (k) { reserved.add(k); });
+        }
+    } catch (e) { /* optional */ }
+    const tiles = planAccess.takeTiles(legal, extras, reserved, DYNAMIC_EXTENSION_TARGET);
     room._bunkerExtTiles = tiles;
     room._bunkerExtHub = cacheKey;
     room._bunkerExtTilesTick = Game.time;
@@ -2473,7 +2488,15 @@ function computeDynamicLayoutTiles(room) {
     // the real connected component; reserved paths are already excluded by classify.
     if (extensions.length < DYNAMIC_EXTENSION_TARGET) {
         const wide = walkableFillTiles(room, hub, excluded, true);
-        const more = planAccess.takeTiles(extensions, wide, null, DYNAMIC_EXTENSION_TARGET);
+        let reserved = reservedAccessKeys(room);
+        try {
+            const exits = require('planGeomRamparts').getExitOwnerCorridorKeys(room);
+            if (exits && exits.size) {
+                reserved = new Set(reserved);
+                exits.forEach(function (k) { reserved.add(k); });
+            }
+        } catch (e) { /* optional */ }
+        const more = planAccess.takeTiles(extensions, wide, reserved, DYNAMIC_EXTENSION_TARGET);
         if (more.length > extensions.length) extensions = more;
     }
     const extensionSet = new Set(extensions.map(p => tileKey(p.x, p.y)));
