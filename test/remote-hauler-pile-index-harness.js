@@ -23,6 +23,8 @@ function assert(cond, msg) {
 
 const COLONY = 'W1N1';
 const REMOTE = 'W3N1';
+const SK_REMOTE = 'W4N4';
+let keeperRemote = false;
 
 global.RESOURCE_ENERGY = 'energy';
 global.CARRY = 'carry';
@@ -32,6 +34,7 @@ global.FIND_DROPPED_RESOURCES = 106;
 global.STRUCTURE_TERMINAL = 'terminal';
 global.STRUCTURE_STORAGE = 'storage';
 global.STRUCTURE_TOWER = 'tower';
+global.STRUCTURE_CONTAINER = 'container';
 global.STRUCTURE_RAMPART = 'rampart';
 global.TERRAIN_MASK_WALL = 1;
 global.OK = 0;
@@ -63,7 +66,13 @@ const stubs = {
         getRemoteHarvesterForSource() { return null; },
         getColonyRemoteCreepScan() { return null; },
     },
-    remoteMining: {getMiningRouteRooms() { return []; }},
+    remoteMining: {
+        getMiningRouteRooms() { return []; },
+        isKeeperYieldRoom() { return keeperRemote; },
+        notePoolFill() {},
+        notePoolLap() {},
+        bestEnergyPile() { return null; },
+    },
     bodyHelpers: {
         getHaulersBySource() { return {}; },
         remoteSourcePadBuilt() { return false; },
@@ -89,7 +98,8 @@ const stubs = {
 
 // Test-only hook appended in memory; the source file itself is not changed.
 const EXPORT_HOOK = '\n;module.exports.__t = {energyPilesFor, energyPileAt, nearestEnergyPile, '
-    + 'energyWaitingAtAssignment, nearAssignment, ttlTooLowToWait, shouldDeliver};\n';
+    + 'energyWaitingAtAssignment, energyWaitingInPool, nearAssignment, ttlTooLowToWait, '
+    + 'shouldDeliver, retargetPoolPickup, bestPoolEnergy};\n';
 const source = fs.readFileSync(FILE, 'utf8');
 const wrapper = vm.runInThisContext(
     '(function (exports, require, module, __filename, __dirname) {\n' + source + EXPORT_HOOK + '\n})',
@@ -369,6 +379,79 @@ forEachCombo({
     shouldCases++;
 });
 assert(trues > 0 && falses > 0, 'the shouldDeliver grid covers both outcomes');
+
+// Pooled keeper: leave only when the pool has nothing worth taking.
+global.ROOM_REMOTE_TARGETS = {};
+global.ROOM_REMOTE_TARGETS[COLONY] = [
+    {room: SK_REMOTE, source: 'skA'},
+    {room: SK_REMOTE, source: 'skB'},
+];
+function skSource(id, x, y) {
+    const src = {
+        id, pos: new RoomPosition(x, y, SK_REMOTE),
+        memory: {},
+        room: {name: SK_REMOTE},
+    };
+    objects[id] = src;
+    return src;
+}
+skSource('skA', 10, 10);
+skSource('skB', 30, 30);
+
+function pooledHauler(over) {
+    keeperRemote = true;
+    Game.time += 1;
+    const used = over.used;
+    const cap = over.cap || 1000;
+    const piles = over.piles || [];
+    const room = makeRoom(SK_REMOTE, piles);
+    const other = {remoteRoom: SK_REMOTE, source: 'skA', pickupX: 10, pickupY: 10};
+    const creep = {
+        id: 'pk1',
+        name: 'pk1',
+        room,
+        pos: {
+            x: over.x || 11, y: over.y || 10,
+            getRangeTo(t) {
+                const p = t.pos || t;
+                return Math.max(Math.abs(this.x - p.x), Math.abs(this.y - p.y));
+            },
+        },
+        isFull: !!over.isFull,
+        ticksToLive: over.ttl || 1400,
+        memory: {other, colony: COLONY, containerID: over.containerID},
+        store: {
+            getUsedCapacity() { return used; },
+            getCapacity() { return cap; },
+        },
+    };
+    creep.store[RESOURCE_ENERGY] = used;
+    return creep;
+}
+
+const halfEmpty = pooledHauler({
+    used: 400, cap: 1000,
+    piles: [pile('otherPad', RESOURCE_ENERGY, 1500, 30, 30, SK_REMOTE)],
+});
+assert(T.shouldDeliver(halfEmpty) === false,
+    'a pooled hauler at 40% with 1500 at another pad does not deliver');
+assert(halfEmpty.memory.other.pickupX === 30 && halfEmpty.memory.other.pickupY === 30,
+    'the pooled hauler retargets pickup to the other pad, got '
+        + halfEmpty.memory.other.pickupX + ',' + halfEmpty.memory.other.pickupY);
+
+const fullPooled = pooledHauler({
+    used: 1000, cap: 1000, isFull: true,
+    piles: [pile('otherPad2', RESOURCE_ENERGY, 1500, 30, 30, SK_REMOTE)],
+});
+assert(T.shouldDeliver(fullPooled) === true, 'a full pooled hauler still delivers');
+
+keeperRemote = false;
+const normalHalf = buildShouldCase({
+    used: 50, energy: 50, isFull: false, cap: 200, inRemote: true, ttl: 1400,
+    near: true, pickup: true, harvester: false, harvesterEnergy: 0, pile: 0,
+});
+assert(T.shouldDeliver(normalHalf) === true,
+    'a normal remote at 40% with no pile still delivers');
 
 if (failed) {
     console.error(failed + ' failed of ' + checks + ' checks');

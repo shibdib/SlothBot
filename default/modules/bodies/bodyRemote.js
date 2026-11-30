@@ -8,7 +8,7 @@ const {
     routeHasBuiltRoads,
     maxBodyNonMoveParts,
     remoteSourcePadBuilt,
-    remoteHaulerMinCarry,
+    remoteHaulerBodyCarry,
 } = require('bodyHelpers');
 const {reserverClaimFloor, keeperSourceRate} = require('remoteMining');
 const {usableEnergyState} = require('spawnFlow');
@@ -53,6 +53,7 @@ function remoteHaulerBodyCarry(opts) {
     const halfMove = onRoads ? true : undefined;
     let carry = Math.floor((energyAmount - (work * BODYPART_COST[WORK])) / (BODYPART_COST[CARRY] + moveCost)) || 1;
     carry = Math.min(carry, desiredCarry);
+    if (opts.maxCarry > 0) carry = Math.min(carry, opts.maxCarry);
 
     // Affordable carry comes from energyAmount above. A level*2 cap
     // (10 CARRY at RCL5) spawned extra creeps the room could have merged.

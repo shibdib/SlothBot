@@ -1006,6 +1006,35 @@ assert(fleet48.n >= fleet32.n && fleet48.n <= 6,
 assert(fleet32.bodies.every((p) => p > 4) && fleet48.bodies.every((p) => p > 4),
     'no 4-CARRY scoop in the pooled fleet, bodies ' + fleet32.bodies.join(',') + ' / ' + fleet48.bodies.join(','));
 
+['skA', 'skB', 'skC'].forEach((id) => {
+    remote.rememberHaulTicks('E23N44', id, true, 60);
+    remote.rememberHaulTicks('E23N44', id, false, 60);
+});
+remote.resetPoolHaulStats();
+const paper60 = remote.carryEnergyForRate(skRate * 3, 60, {pooled: true, onRoads: false});
+const coldNeed = remote.roomHaulingRequired(fleetHome, 'E24N44');
+assert(Math.abs(coldNeed - paper60) < 1,
+    'a cold pooled room matches the model, got ' + coldNeed + ' vs ' + paper60);
+
+remote.seedPoolHaul('E24N44', {lap: 153, fill: 0.9, harvest: 31, ticks: 400});
+const measuredNeed = remote.roomHaulingRequired(fleetHome, 'E24N44');
+const expectMeasured = 31 * 153 / 0.9 * remote.HAUL_POOL_MEASURED_MARGIN;
+assert(Math.abs(measuredNeed - expectMeasured) < 1,
+    'a recorded 153/0.9 lap sizes from the measurements, got ' + measuredNeed + ' vs ' + expectMeasured);
+
+remote.resetPoolHaulStats();
+remote.roomHaulingRequired(fleetHome, 'E24N44');
+remote.notePoolLap('E24N44', 800);
+remote.notePoolFill('E24N44', 0.2);
+const outlier = remote.roomHaulingRequired(fleetHome, 'E24N44');
+assert(outlier <= paper60 * remote.HAUL_POOL_BOUND_HI + 1
+    && outlier >= paper60 * remote.HAUL_POOL_BOUND_LO - 1,
+    'one outlier lap stays inside the feedback bound, got ' + outlier + ' model ' + paper60);
+const locked = remote.roomHaulingRequired(fleetHome, 'E24N44');
+remote.notePoolLap('E24N44', 800);
+const stillLocked = remote.roomHaulingRequired(fleetHome, 'E24N44');
+assert(stillLocked === locked, 'a second sample within 300 ticks does not restep the target');
+
 if (failed) {
     console.error(failed + ' failed');
     process.exit(1);

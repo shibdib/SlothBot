@@ -12,6 +12,8 @@ const {
     keeperTombstoneShare,
     getMiningRouteRooms,
     skGuardRoom,
+    isKeeperYieldRoom,
+    noteKeeperHarvest: noteKeeperHarvestPool,
     skGuardBlocksWork,
     remoteCombatBlocksMining,
     remoteEconomySuspended,
@@ -226,6 +228,7 @@ class RoleRemoteHarvester {
         if (this.handleContainer()) return true;
         const result = this.creep.harvest(this.source);
         if (result === OK) noteKeeperHarvest(this.creep);
+        noteKeeperHarvestResult(this.creep, this.source, result);
         if (result === ERR_NOT_IN_RANGE) {
             setHarvestLock(this.creep, false, false);
         } else if (result === ERR_NOT_ENOUGH_RESOURCES) {
@@ -381,6 +384,7 @@ class RoleRemoteHarvester {
         }
 
         const result = this.creep.harvest(this.source);
+        noteKeeperHarvestResult(this.creep, this.source, result);
         if (result === OK) {
             noteKeeperHarvest(this.creep);
             if (!this.creep.memory.other.haulingRequired) {
@@ -597,6 +601,7 @@ class RoleRemoteHarvester {
         this.handleDroppedResources();
 
         const result = this.creep.harvest(this.source);
+        noteKeeperHarvestResult(this.creep, this.source, result);
         if (result === OK) {
             noteKeeperHarvest(this.creep);
             this.handleDroppedResources();
@@ -830,6 +835,15 @@ function padBuilderActive(room, siteId) {
     }
     room._padBuilderActive = false;
     return false;
+}
+
+function noteKeeperHarvestResult(creep, _source, result) {
+    if (result !== OK || !creep || !creep.memory) return;
+    const dest = creep.memory.destination;
+    if (!dest || !isKeeperYieldRoom(dest)) return;
+    const work = creep.getActiveBodyparts ? creep.getActiveBodyparts(WORK) : 0;
+    const taken = work * ((typeof HARVEST_POWER === 'number' && HARVEST_POWER) || 2);
+    if (taken > 0) noteKeeperHarvestPool(dest, taken);
 }
 
 function updateHaulingRequired(creep, sourceInfo, onlyIfChanged) {
