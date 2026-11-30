@@ -286,6 +286,12 @@ const STORAGE_ENERGY_RESERVE = 25000;
 const RECOVERY_ENTER_ENERGY = 10000;
 const RECOVERY_EXIT_ENERGY = 50000;
 const RECOVERY_HEALTHY_ENERGY = 60000;
+/** Terminal energy a non-emergency fee gate must leave behind. */
+const LOW_LIQUID_TERMINAL_FLOOR = 15000;
+/** Storage energy a non-emergency fee gate must leave behind. */
+const LOW_LIQUID_STORAGE_FLOOR = 25000;
+/** Combined storage + terminal energy a non-emergency fee gate must leave behind. */
+const LOW_LIQUID_COMBINED_FLOOR = 50000;
 /** One spawn regenerates this much. Extensions above it are a real bank. */
 const SPAWN_REGEN_ENERGY = 300;
 const EXTENSION_BANK_ENERGY = 550;
@@ -300,7 +306,37 @@ const STORAGE_DEPLETED_ENERGY = STORAGE_ENERGY_RESERVE;
 function storageDepleted(view) {
     const v = view || {};
     if (!v.hasStorage) return false;
-    return (v.storageEnergy || 0) <= STORAGE_DEPLETED_ENERGY;
+    if (typeof v.storageEnergy !== 'number' || isNaN(v.storageEnergy)) return false;
+    if (v.storageEnergy > STORAGE_DEPLETED_ENERGY) return false;
+    // Storage is only depleted when the terminal can still fund a send.
+    // An empty terminal with a low storage is a working spawn bank, not a collapse.
+    if (typeof v.terminalEnergy !== 'number' || isNaN(v.terminalEnergy)) return false;
+    return v.terminalEnergy >= LOW_LIQUID_TERMINAL_FLOOR;
+}
+
+/**
+ * Shared low-liquid gate for non-emergency fee-paying sends and deals.
+ * Returns true only when the room would still hold all three floors after
+ * paying `fee`: terminal energy, storage energy, and combined storage +
+ * terminal liquid. Missing storage numbers fail closed for that floor only
+ * when storage is known to exist.
+ */
+function lowLiquidAllows(opts) {
+    const o = opts || {};
+    const fee = o.fee > 0 ? o.fee : 0;
+    const terminalEnergy = typeof o.terminalEnergy === 'number' ? o.terminalEnergy : 0;
+    const termFloor = o.terminalFloor > 0 ? o.terminalFloor : LOW_LIQUID_TERMINAL_FLOOR;
+    if (terminalEnergy - fee < termFloor) return false;
+    if (typeof o.storageEnergy === 'number') {
+        if (o.storageEnergy - fee < 0) return false;
+        const storageFloor = o.storageFloor > 0 ? o.storageFloor : LOW_LIQUID_STORAGE_FLOOR;
+        if (o.storageEnergy < storageFloor) return false;
+    }
+    if (typeof o.liquid === 'number') {
+        const combinedFloor = o.combinedFloor > 0 ? o.combinedFloor : LOW_LIQUID_COMBINED_FLOOR;
+        if (o.liquid - fee < combinedFloor) return false;
+    }
+    return true;
 }
 
 function recoveryLiquid(view) {
@@ -723,6 +759,11 @@ module.exports = {
     RECOVERY_ENTER_ENERGY: RECOVERY_ENTER_ENERGY,
     RECOVERY_EXIT_ENERGY: RECOVERY_EXIT_ENERGY,
     RECOVERY_HEALTHY_ENERGY: RECOVERY_HEALTHY_ENERGY,
+    LOW_LIQUID_TERMINAL_FLOOR: LOW_LIQUID_TERMINAL_FLOOR,
+    LOW_LIQUID_STORAGE_FLOOR: LOW_LIQUID_STORAGE_FLOOR,
+    LOW_LIQUID_COMBINED_FLOOR: LOW_LIQUID_COMBINED_FLOOR,
+    lowLiquidAllows: lowLiquidAllows,
+    storageDepleted: storageDepleted,
     stepRecovery: stepRecovery,
     roomInEnergyRecovery: roomInEnergyRecovery,
     recoveryCount: recoveryCount,

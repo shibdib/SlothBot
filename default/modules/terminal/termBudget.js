@@ -129,7 +129,25 @@ function mineralFeeAllowed(terminalEnergy, fee, opts) {
     const energy = +terminalEnergy || 0;
     const cost = fee > 0 ? fee : 0;
     if (energy <= buffer) return false;
-    return energy - cost >= buffer;
+    if (energy - cost < buffer) return false;
+    // Storage and combined liquid floors, when the caller supplies them.
+    if (typeof o.storageEnergy === 'number' || typeof o.liquid === 'number') {
+        let gov = null;
+        try {
+            gov = require('module.energyGovernor');
+        } catch (e) { /* floors optional */
+        }
+        if (gov && gov.lowLiquidAllows) {
+            return gov.lowLiquidAllows({
+                fee: cost,
+                terminalEnergy: energy,
+                terminalFloor: buffer,
+                storageEnergy: o.storageEnergy,
+                liquid: o.liquid,
+            });
+        }
+    }
+    return true;
 }
 
 function canAffordSend(energyCost, options = {}) {
