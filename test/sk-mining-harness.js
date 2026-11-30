@@ -258,6 +258,128 @@ assert(remote.skRoomPickable(home, 'E24N24') === false, 'level 2 core is skipped
 global.INTEL.E24N24.invaderCoreLevel = 0;
 assert(remote.skRoomPickable(home, 'E24N24') === true, 'level 0 core is still mineable');
 
+function skCoreRoom(name, opts) {
+    opts = opts || {};
+    global.Game.time += 1;
+    skIntel(name, opts.sources != null ? opts.sources : 3);
+    const intel = global.INTEL[name];
+    if (opts.coreUntil) intel.invaderCore = opts.coreUntil;
+    if (opts.level !== undefined) intel.invaderCoreLevel = opts.level;
+    if (opts.towers !== undefined) intel.towers = opts.towers;
+    if (opts.vision) {
+        global.Game.rooms[name] = {
+            name,
+            towers: opts.visTowers || [],
+            invaderCore: opts.visCore,
+            hostileCreeps: opts.hostiles || [],
+        };
+    } else if (global.Game.rooms[name] && global.Game.rooms[name].controller && global.Game.rooms[name].controller.my) {
+        // leave owned colony rooms
+    } else {
+        delete global.Game.rooms[name];
+    }
+    return {
+        block: remote.coreBlocksRoom(name),
+        persistent: remote.remotePersistentBlock(name),
+        combat: remote.skCombatBlocksMining(name),
+        pickable: remote.skRoomPickable(home, name),
+        clearable: remote.clearableInvaderCore(name),
+        suspended: remote.remoteEconomySuspended(name),
+    };
+}
+
+function dropSkVision(name) {
+    if (global.Game.rooms[name] && !(global.Game.rooms[name].controller && global.Game.rooms[name].controller.my)) {
+        delete global.Game.rooms[name];
+    }
+}
+
+// (1) SK room + visible L0 core: persistent/combat open, pickable.
+global.Game.time = 30400;
+let g = skCoreRoom('E24N24', {
+    coreUntil: global.Game.time + 10000, level: 0, vision: true,
+    visCore: {level: 0},
+});
+assert(g.block.block === false && g.block.reason === 'l0', '(1) visible L0 core does not block');
+assert(g.persistent === false, '(1) SK visible L0 is not a persistent block');
+assert(g.combat === false, '(1) SK visible L0 is not a combat block');
+assert(g.pickable === true, '(1) SK visible L0 stays pickable');
+assert(g.suspended === false, '(1) SK visible L0 does not suspend economy');
+assert(remote.skCoreCivilianAction('E24N24') === 'stay', '(1) civilians stay next to a visible L0 core');
+g = skCoreRoom('E24N24', {
+    coreUntil: global.Game.time + 10000, level: 0, vision: true,
+    visCore: {level: 0},
+    hostiles: [{owner: {username: 'Invader'}, hasActiveBodyparts: (p) => p === 'attack'}],
+});
+assert(g.persistent === false, '(1) armed invaders are not a persistent (core) block');
+assert(g.combat === true, '(1) armed invaders still combat-block next to an L0 core');
+
+// (2) L1 core: blocked.
+g = skCoreRoom('E24N24', {
+    coreUntil: global.Game.time + 10000, level: 1, vision: true,
+    visCore: {level: 1},
+});
+assert(g.block.block === true && g.block.reason === 'core', '(2) visible L1 core blocks');
+assert(g.combat === true, '(2) SK L1 is a combat block');
+assert(g.pickable === false, '(2) SK L1 is not pickable');
+assert(g.suspended === true, '(2) SK L1 suspends economy');
+assert(remote.skCoreCivilianAction('E24N24') === 'flee', '(2) civilians flee a formed core');
+
+// (3) any core + hostile tower: blocked.
+g = skCoreRoom('E24N24', {
+    coreUntil: global.Game.time + 10000, level: 0, vision: true,
+    visCore: {level: 0}, visTowers: [{my: false}],
+});
+assert(g.block.block === true && g.block.reason === 'tower', '(3) L0 + visible hostile tower blocks');
+assert(g.persistent === true, '(3) towers are a persistent block');
+assert(g.combat === true, '(3) towers are a combat block');
+assert(g.pickable === false, '(3) SK with a hostile tower is not pickable');
+g = skCoreRoom('E24N24', {
+    coreUntil: global.Game.time + 10000, level: 1, towers: 2,
+});
+assert(g.block.block === true && g.block.reason === 'tower', '(3) intel towers block any core');
+
+// (4) intel-only L0 (no vision): not blocked; level unknown: blocked (safe).
+dropSkVision('E24N24');
+g = skCoreRoom('E24N24', {coreUntil: global.Game.time + 10000, level: 0});
+assert(g.block.block === false && g.block.reason === 'l0', '(4) intel-only L0 does not block');
+assert(g.persistent === false, '(4) intel-only L0 is not a persistent block');
+assert(g.combat === false, '(4) intel-only L0 is not a combat block');
+assert(g.pickable === true, '(4) intel-only L0 stays pickable');
+g = skCoreRoom('E24N24', {coreUntil: global.Game.time + 10000});
+assert(g.block.block === true && g.block.reason === 'unknown', '(4) unknown core level blocks (safe)');
+assert(g.persistent === true, '(4) unknown core level is a persistent block');
+assert(g.pickable === false, '(4) unknown core level is not pickable');
+
+// (5) normal remote behaviour unchanged: L0/L1 without towers stay clearable.
+const normal = 'E22N24';
+global.Game.time = 30500;
+global.INTEL[normal] = {name: normal, sources: 2, shardName: 'shard'};
+global.INTEL[normal].invaderCore = global.Game.time + 10000;
+global.INTEL[normal].invaderCoreLevel = 0;
+assert(remote.clearableInvaderCore(normal) === true, '(5) normal remote L0 is still clearable');
+assert(remote.remotePersistentBlock(normal) === false, '(5) clearable L0 is not a persistent block');
+global.Game.time += 1;
+global.INTEL[normal].invaderCore = global.Game.time + 10000;
+global.INTEL[normal].invaderCoreLevel = 1;
+assert(remote.clearableInvaderCore(normal) === true, '(5) normal remote L1 with no towers is still clearable');
+assert(remote.remotePersistentBlock(normal) === false, '(5) clearable L1 is not a persistent block');
+global.Game.time += 1;
+global.INTEL[normal].invaderCore = global.Game.time + 10000;
+global.INTEL[normal].invaderCoreLevel = 2;
+assert(remote.clearableInvaderCore(normal) === false, '(5) normal remote L2 is not clearable');
+assert(remote.remotePersistentBlock(normal) === true, '(5) L2 is a persistent block');
+delete global.INTEL[normal];
+dropSkVision('E24N24');
+skIntel('E24N24', 3);
+
+const skaSrc = fs.readFileSync(path.join(ROOT, 'default/roles/role.SKAttacker.js'), 'utf8');
+assert(skaSrc.indexOf('coreBlocksRoom(this.room.name).block') !== -1,
+    'SKAttacker only recycles on a core that actually shuts the room');
+const creepSrc = fs.readFileSync(path.join(ROOT, 'default/prototypes/prototype.creep.js'), 'utf8');
+assert(creepSrc.indexOf('skCoreCivilianAction(this.room.name)') !== -1,
+    'civilians ask coreBlocksRoom via skCoreCivilianAction(roomName)');
+
 // Ally and a neighbor stronghold.
 global.Game.time = 30030;
 global.INTEL.E24N24.owner = 'Pal';

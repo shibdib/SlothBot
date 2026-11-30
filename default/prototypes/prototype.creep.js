@@ -1110,7 +1110,8 @@ Creep.prototype.skSafety = function (opts) {
 
     // Civilians used to suicide on a core. Walk home instead. Transit roles
     // pass noSuicide so a core on the ring does not turn them around.
-    if (this.room.invaderCore && !opts.noSuicide && remoteMining.skCoreCivilianAction() === 'flee') {
+    if (this.room.invaderCore && !opts.noSuicide
+        && remoteMining.skCoreCivilianAction(this.room.name) === 'flee') {
         this.fleeHome(true);
         return true;
     }
