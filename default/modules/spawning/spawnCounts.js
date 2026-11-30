@@ -807,6 +807,7 @@ module.exports = {
     getColonyRemoteCreepScan,
     primeCreepCounts,
     creepExpiringSoon,
+    replacementLeadTime,
     getBodyAbilityPower,
     haulerCarryCapacity,
     invalidateCreepCountCache,
