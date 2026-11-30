@@ -70,6 +70,16 @@ function roomBurstHaulerSnapshot(room) {
     return snap;
 }
 
+// hau5728 (TTL 6) withdrew 867 from a tombstone and died holding 950 beside
+// the E43S9 spawn: a load picked up this late is a load lost.
+const HAULER_PICKUP_MIN_TTL = 30;
+
+function haulerTooOldToPickup(creep) {
+    return !!(creep && typeof creep.ticksToLive === 'number'
+        && creep.ticksToLive < HAULER_PICKUP_MIN_TTL
+        && creep.store && !creep.store.getUsedCapacity());
+}
+
 class RoleHauler {
     constructor(creep) {
         this.creep = creep;
@@ -153,6 +163,13 @@ class RoleHauler {
     findResource() {
         const creep = this.creep;
         const room = creep.room;
+        // Too close to death to carry a new load anywhere. Not a room miss, so
+        // it skips noteNoEnergy and leaves the pile for the next hauler.
+        if (haulerTooOldToPickup(creep)) {
+            if (creep.memory.energyDestination) delete creep.memory.energyDestination;
+            this.parkIdle();
+            return;
+        }
         // Owned rooms only: locateEnergy has side effects (hostile loot
         // destroy) elsewhere. The final pick is claim-weighted, so it is
         // not shared — only a search that found nothing is.
@@ -303,3 +320,4 @@ module.exports.haulerShouldWalkToHub = haulerShouldWalkToHub;
 module.exports.knownNoEnergy = knownNoEnergy;
 module.exports.noteNoEnergy = noteNoEnergy;
 module.exports.roomBurstHaulerSnapshot = roomBurstHaulerSnapshot;
+module.exports.haulerTooOldToPickup = haulerTooOldToPickup;
