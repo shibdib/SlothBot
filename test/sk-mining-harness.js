@@ -582,6 +582,18 @@ remote.notePoolLap('E24N44', 800);
 const stillLocked = remote.roomHaulingRequired(fleetHome, 'E24N44');
 assert(stillLocked === locked, 'a second sample within 300 ticks does not restep the target');
 
+remote.resetPoolHaulStats();
+remote.seedPoolHaul('E24N44', {lap: 153, fill: 0.5});
+const fillBefore = remote.poolHaulFill('E24N44');
+for (let i = 0; i < 12; i++) remote.notePoolFill('E24N44', 1);
+const fillAfter = remote.poolHaulFill('E24N44');
+assert(fillBefore === 0.5 && fillAfter > fillBefore && fillAfter > 0.85,
+    'the fill EMA moves toward 1.0 when all departures are full, got ' + fillBefore + ' -> ' + fillAfter);
+remote.seedPoolHaul('E24N44', {lap: 153, fill: 0.9, applied: 5500, stepAt: Game.time});
+Game.time += 500;
+assert(remote.peekPooledCarryNeed('E24N44') === 5500,
+    'peekPooledCarryNeed does not step applied, got ' + remote.peekPooledCarryNeed('E24N44'));
+
 if (failed) {
     console.error(failed + ' failed');
     process.exit(1);

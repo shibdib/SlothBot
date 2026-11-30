@@ -13,7 +13,7 @@ const {
     getMiningRouteRooms,
     skGuardRoom,
     isKeeperYieldRoom,
-    noteKeeperHarvest,
+    noteKeeperHarvest: noteKeeperHarvestPool,
     skGuardBlocksWork,
     remoteCombatBlocksMining,
     remoteEconomySuspended,
@@ -801,7 +801,7 @@ function noteKeeperHarvestResult(creep, _source, result) {
     if (!dest || !isKeeperYieldRoom(dest)) return;
     const work = creep.getActiveBodyparts ? creep.getActiveBodyparts(WORK) : 0;
     const taken = work * ((typeof HARVEST_POWER === 'number' && HARVEST_POWER) || 2);
-    if (taken > 0) noteKeeperHarvest(dest, taken);
+    if (taken > 0) noteKeeperHarvestPool(dest, taken);
 }
 
 function updateHaulingRequired(creep, sourceInfo, onlyIfChanged) {
