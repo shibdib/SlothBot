@@ -1757,6 +1757,10 @@ function recordTransferEnergyCost(terminal, resource, amount, destRoom) {
     }
     const {recordSendCost} = require('termBudget');
     recordSendCost(energyCost);
+    try {
+        require('module.energyLedger').noteSendFee(terminal.room.name, txCost);
+    } catch (e) { /* ledger optional */
+    }
     return txCost;
 }
 
