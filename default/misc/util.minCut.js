@@ -253,7 +253,12 @@ var util_mincut = {
         }
         return util_mincut._build_graph(room_array);
     },
-    _build_graph: function (room_array) {
+    /**
+     * noCut (optional Uint8Array[2500], index y*50+x): walkable tiles that
+     * must not hold the barrier. They still carry flow, but their in->out
+     * edge is infinite so the solver has to cut somewhere else.
+     */
+    _build_graph: function (room_array, noCut) {
         let g = new Graph(2 * 50 * 50 + 2);
         let infini = Number.MAX_VALUE;
         let surr = [[0, -1], [-1, -1], [-1, 0], [-1, 1], [0, 1], [1, 1], [1, 0], [1, -1]];
@@ -271,8 +276,9 @@ var util_mincut = {
             for (; y < max; y++) {
                 top = y * 50 + x;
                 bot = top + 2500;
+                const cap = noCut && noCut[top] ? infini : 1;
                 if (room_array[x][y] === NORMAL) {
-                    g.New_edge(top, bot, 1);
+                    g.New_edge(top, bot, cap);
                     for (let i = 0; i < 8; i++) {
                         dx = x + surr[i][0];
                         dy = y + surr[i][1];
@@ -281,7 +287,7 @@ var util_mincut = {
                     }
                 } else if (room_array[x][y] === PROTECTED) {
                     g.New_edge(source, top, infini);
-                    g.New_edge(top, bot, 1);
+                    g.New_edge(top, bot, cap);
                     for (let i = 0; i < 8; i++) {
                         dx = x + surr[i][0];
                         dy = y + surr[i][1];
@@ -300,13 +306,22 @@ var util_mincut = {
      * cannot sit on the bunker; walkable 8-neighbors are the source ring.
      * Whole-room min-cut then sits at terrain chokes, not a box around the hub.
      */
-    create_graph_from_tiles: function (roomname, tiles, bounds) {
+    create_graph_from_tiles: function (roomname, tiles, bounds, opts) {
         bounds = bounds || {x1: 0, y1: 0, x2: 49, y2: 49};
         if (bounds.x1 >= bounds.x2 || bounds.y1 >= bounds.y2 ||
             bounds.x1 < 0 || bounds.y1 < 0 || bounds.x2 > 49 || bounds.y2 > 49) {
             return undefined;
         }
         let room_array = room_2d_array(roomname, bounds);
+        // Optional region limit: walkable tiles outside it act as exits, so
+        // the cut stays within the region (a terrain-shaped bounds rect).
+        if (opts && typeof opts.sink === 'function') {
+            for (let x = 1; x < 49; x++) {
+                for (let y = 1; y < 49; y++) {
+                    if (room_array[x][y] === NORMAL && opts.sink(x, y)) room_array[x][y] = TO_EXIT;
+                }
+            }
+        }
         const list = tiles || [];
         const surr = [[0, -1], [-1, -1], [-1, 0], [-1, 1], [0, 1], [1, 1], [1, 0], [1, -1]];
         for (let i = 0; i < list.length; i++) {
@@ -326,7 +341,20 @@ var util_mincut = {
                 if (room_array[x][y] === NORMAL) room_array[x][y] = PROTECTED;
             }
         }
-        return util_mincut._build_graph(room_array);
+        // Constrain the solver instead of filtering its answer: a cut tile the
+        // caller drops afterwards (edge margin, source/controller/mineral)
+        // leaves a hole that post-filtering cannot repair.
+        let noCut = null;
+        if (opts && typeof opts.noCut === 'function') {
+            noCut = new Uint8Array(2500);
+            for (let x = 1; x < 49; x++) {
+                for (let y = 1; y < 49; y++) {
+                    const c = room_array[x][y];
+                    if ((c === NORMAL || c === PROTECTED) && opts.noCut(x, y)) noCut[y * 50 + x] = 1;
+                }
+            }
+        }
+        return util_mincut._build_graph(room_array, noCut);
     },
     delete_tiles_to_dead_ends: function (roomname, cut_tiles_array) {
         let room_array = room_2d_array(roomname);
@@ -425,12 +453,15 @@ var util_mincut = {
         y1: 0,
         x2: 49,
         y2: 49
-    }) {
-        let graph = util_mincut.create_graph_from_tiles(roomname, tiles, bounds);
+    }, opts) {
+        let graph = util_mincut.create_graph_from_tiles(roomname, tiles, bounds, opts);
         if (!graph) return undefined;
         let source = 2 * 50 * 50;
         let sink = 2 * 50 * 50 + 1;
         let count = graph.Calcmincut(source, sink);
+        // Only uncuttable tiles between a seed and an exit: no finite cut.
+        // Report failure so the caller uses its fallback, not a holed ring.
+        if (count >= 2500) return undefined;
         let positions = [];
         if (count > 0) {
             let cut_edges = graph.Bfsthecut(source);
