@@ -25,6 +25,14 @@ const COLONY = 'W1N1';
 const REMOTE = 'W3N1';
 const SK_REMOTE = 'W4N4';
 let keeperRemote = false;
+let poolNeed = 0;
+let noteFills = [];
+let haulersBySource = {};
+const coveringHarvester = {
+    spawning: false,
+    room: {name: SK_REMOTE},
+    memory: {destination: SK_REMOTE, recycling: false, other: {source: 'skA', remoteRoom: SK_REMOTE}},
+};
 
 global.RESOURCE_ENERGY = 'energy';
 global.CARRY = 'carry';
@@ -63,18 +71,21 @@ global.Game = {
 const stubs = {
     'tools.profiler': {registerClass() {}},
     spawnCounts: {
-        getRemoteHarvesterForSource() { return null; },
+        getRemoteHarvesterForSource() { return coveringHarvester; },
         getColonyRemoteCreepScan() { return null; },
     },
     remoteMining: {
         getMiningRouteRooms() { return []; },
         isKeeperYieldRoom() { return keeperRemote; },
-        notePoolFill() {},
+        notePoolFill(remote, fill) { noteFills.push(fill); },
         notePoolLap() {},
         bestEnergyPile() { return null; },
+        peekPooledCarryNeed() { return poolNeed; },
+        sourceHaulUrgent() { return false; },
+        harvesterCoversSource(h) { return !!(h && h.room && h.room.name === SK_REMOTE); },
     },
     bodyHelpers: {
-        getHaulersBySource() { return {}; },
+        getHaulersBySource() { return haulersBySource; },
         remoteSourcePadBuilt() { return false; },
         haulerExpiringSoon() { return false; },
     },
@@ -99,7 +110,8 @@ const stubs = {
 // Test-only hook appended in memory; the source file itself is not changed.
 const EXPORT_HOOK = '\n;module.exports.__t = {energyPilesFor, energyPileAt, nearestEnergyPile, '
     + 'energyWaitingAtAssignment, energyWaitingInPool, nearAssignment, ttlTooLowToWait, '
-    + 'shouldDeliver, retargetPoolPickup, bestPoolEnergy};\n';
+    + 'shouldDeliver, retargetPoolPickup, bestPoolEnergy, shouldRecycleSurplusHauler, '
+    + 'shouldRecycleUndersizedHauler};\n';
 const source = fs.readFileSync(FILE, 'utf8');
 const wrapper = vm.runInThisContext(
     '(function (exports, require, module, __filename, __dirname) {\n' + source + EXPORT_HOOK + '\n})',
@@ -444,6 +456,8 @@ const fullPooled = pooledHauler({
     piles: [pile('otherPad2', RESOURCE_ENERGY, 1500, 30, 30, SK_REMOTE)],
 });
 assert(T.shouldDeliver(fullPooled) === true, 'a full pooled hauler still delivers');
+assert(noteFills.length > 0 && noteFills[noteFills.length - 1] === 1,
+    'an isFull departure in the remote samples fill, got ' + noteFills[noteFills.length - 1]);
 
 keeperRemote = false;
 const normalHalf = buildShouldCase({
@@ -452,6 +466,70 @@ const normalHalf = buildShouldCase({
 });
 assert(T.shouldDeliver(normalHalf) === true,
     'a normal remote at 40% with no pile still delivers');
+
+function carryBody(n) {
+    const body = [];
+    for (let i = 0; i < n; i++) body.push({type: CARRY});
+    return body;
+}
+
+function poolHaulerCreep(id, name, source, parts) {
+    return {
+        id: id,
+        name: name,
+        spawning: false,
+        body: carryBody(parts),
+        store: {getUsedCapacity() { return 0; }},
+        memory: {colony: COLONY, other: {source: source, remoteRoom: SK_REMOTE}},
+        getActiveBodyparts(p) { return p === CARRY ? parts : 0; },
+    };
+}
+
+function recycleOf(list) {
+    const hits = [];
+    for (let i = 0; i < list.length; i++) {
+        if (T.shouldRecycleSurplusHauler(list[i])) hits.push(list[i].id);
+    }
+    return hits;
+}
+
+keeperRemote = true;
+poolNeed = 5500;
+const under = [
+    poolHaulerCreep('u1', 'a', 'skA', 24),
+    poolHaulerCreep('u2', 'b', 'skB', 24),
+    poolHaulerCreep('u3', 'c', 'skC', 24),
+    poolHaulerCreep('u4', 'd', 'skA', 24),
+];
+haulersBySource = {skA: [under[0], under[3]], skB: [under[1]], skC: [under[2]]};
+assert(recycleOf(under).length === 0,
+    'a keeper pool at 4800 carry against measured 5500 does not recycle a fresh empty hauler');
+
+const over = [
+    poolHaulerCreep('o1', 'a', 'skA', 24),
+    poolHaulerCreep('o2', 'b', 'skB', 24),
+    poolHaulerCreep('o3', 'c', 'skC', 24),
+    poolHaulerCreep('o4', 'd', 'skA', 24),
+    poolHaulerCreep('o5', 'e', 'skB', 24),
+    poolHaulerCreep('o6', 'f', 'skC', 24),
+];
+haulersBySource = {skA: [over[0], over[3]], skB: [over[1], over[4]], skC: [over[2], over[5]]};
+const overHits = recycleOf(over);
+assert(overHits.length === 1 && overHits[0] === 'o6',
+    'once the pool is above target by more than one body, exactly the lowest-ranked extra recycles, got ' + overHits.join(','));
+
+keeperRemote = false;
+coveringHarvester.memory.other.haulingRequired = 1500;
+const normalPeers = [
+    poolHaulerCreep('n1', 'a', 'src1', 16),
+    poolHaulerCreep('n2', 'b', 'src1', 16),
+    poolHaulerCreep('n3', 'c', 'src1', 16),
+];
+normalPeers.forEach((h) => { h.memory.other.remoteRoom = REMOTE; });
+haulersBySource = {src1: normalPeers};
+const normalHits = recycleOf(normalPeers);
+assert(normalHits.length === 1 && normalHits[0] === 'n3',
+    'a normal remote still recycles per-source surplus, got ' + normalHits.join(','));
 
 if (failed) {
     console.error(failed + ' failed of ' + checks + ' checks');

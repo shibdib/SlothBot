@@ -79,6 +79,7 @@ const stubs = {
         isKeeperYieldRoom() { return false; },
         notePoolFill() {},
         notePoolLap() {},
+        peekPooledCarryNeed() { return 0; },
     },
     bodyHelpers: {
         getHaulersBySource() { return {}; },

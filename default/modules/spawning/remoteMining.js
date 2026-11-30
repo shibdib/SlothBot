@@ -843,6 +843,17 @@ function poolHarvestRate(remote, cap) {
  * rate × lap / max(fill, 0.6) × 1.1, clamped to [0.75×, 1.5×] of the model,
  * at most one applied step per ~300 ticks.
  */
+/** Last applied pool carry target. Recycle reads this so it cannot step spawn. */
+function peekPooledCarryNeed(remoteName) {
+    const row = remoteName && poolHaul[remoteName];
+    return (row && row.applied > 0) ? row.applied : 0;
+}
+
+function poolHaulFill(remoteName) {
+    const row = remoteName && poolHaul[remoteName];
+    return (row && row.fill > 0) ? row.fill : 0;
+}
+
 function applyPooledMeasure(remote, rate, walk, modelNeed) {
     const model = modelNeed > 0
         ? modelNeed
@@ -4378,6 +4389,8 @@ module.exports = {
     noteKeeperHarvest,
     poolHarvestRate,
     applyPooledMeasure,
+    peekPooledCarryNeed,
+    poolHaulFill,
     resetPoolHaulStats,
     seedPoolHaul,
     maxHaulerCarryParts,

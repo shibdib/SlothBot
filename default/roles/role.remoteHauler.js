@@ -17,6 +17,7 @@ const {
     bestEnergyPile,
     isKeeperYieldRoom,
     notePoolFill,
+    peekPooledCarryNeed,
 } = require('remoteMining');
 const {getHaulersBySource, remoteSourcePadBuilt, haulerExpiringSoon} = require('bodyHelpers');
 const {travelRouteHops} = require('pathRoute');
@@ -660,6 +661,86 @@ function emptyHaulerIsSurplus(creep, other) {
     return best.id !== creep.id;
 }
 
+function poolHaulersFor(remote) {
+    const bySource = getHaulersBySource();
+    const out = [];
+    for (const sid in bySource) {
+        const list = bySource[sid] || [];
+        for (let i = 0; i < list.length; i++) {
+            const h = list[i];
+            if (h && h.memory && h.memory.other && h.memory.other.remoteRoom === remote) out.push(h);
+        }
+    }
+    return out;
+}
+
+function rankHaulersByCarry(list, dest) {
+    const ranked = [];
+    for (let i = 0; i < list.length; i++) {
+        const peer = list[i];
+        if (!peer || haulerExpiringSoon(peer, dest)) continue;
+        ranked.push(peer);
+    }
+    ranked.sort((a, b) => {
+        const d = bodyCarryEnergy(b) - bodyCarryEnergy(a);
+        if (d) return d;
+        if (a.name === b.name) return 0;
+        return a.name < b.name ? -1 : 1;
+    });
+    return ranked;
+}
+
+function poolHasCoveringHarvester(creep, remote) {
+    const colony = creep.memory.colony;
+    const scan = getColonyRemoteCreepScan();
+    const bucket = scan && scan[colony];
+    const list = bucket && bucket.harvesters;
+    if (list) {
+        for (let i = 0; i < list.length; i++) {
+            const h = list[i];
+            if (h && h.memory && h.memory.destination === remote && harvesterCoversSource(h)) return true;
+        }
+        return false;
+    }
+    const targets = (typeof ROOM_REMOTE_TARGETS !== 'undefined' && ROOM_REMOTE_TARGETS[colony]) || [];
+    for (let i = 0; i < targets.length; i++) {
+        const entry = targets[i];
+        if (!entry || entry.room !== remote || !entry.source) continue;
+        if (harvesterCoversSource(getRemoteHarvesterForSource(entry.source))) return true;
+    }
+    return sourceHasCoveringHarvester(creep);
+}
+
+function poolHaulUrgent(creep, remote) {
+    const colony = creep.memory.colony;
+    const targets = (typeof ROOM_REMOTE_TARGETS !== 'undefined' && ROOM_REMOTE_TARGETS[colony]) || [];
+    for (let i = 0; i < targets.length; i++) {
+        const entry = targets[i];
+        if (!entry || entry.room !== remote || !entry.source) continue;
+        const src = Game.getObjectById(entry.source);
+        if (src && sourceHaulUrgent(src, 1000)) return true;
+    }
+    const src = creep.memory.other && creep.memory.other.source && Game.getObjectById(creep.memory.other.source);
+    return !!(src && sourceHaulUrgent(src, 1000));
+}
+
+function emptyHaulerIsSurplusPool(creep, remote) {
+    const peers = poolHaulersFor(remote);
+    let best = creep;
+    let bestCarry = bodyCarryEnergy(creep);
+    for (let i = 0; i < peers.length; i++) {
+        const peer = peers[i];
+        if (!peer || peer.spawning || peer.id === creep.id) continue;
+        if (peer.store && peer.store.getUsedCapacity()) continue;
+        const carry = bodyCarryEnergy(peer);
+        if (carry > bestCarry || (carry === bestCarry && peer.name < best.name)) {
+            best = peer;
+            bestCarry = carry;
+        }
+    }
+    return best.id !== creep.id;
+}
+
 /**
  * Two max bodies were spawned for a neighbor that needs one. Once the stored
  * need drops, the empty extra recycles. Keep the largest lasting bodies that
@@ -671,6 +752,8 @@ function shouldRecycleSurplusHauler(creep) {
     if (creep.store && creep.store.getUsedCapacity()) return false;
     const other = creep.memory.other || {};
     if (!other.source) return false;
+    const remote = other.remoteRoom;
+    if (remote && isKeeperYieldRoom(remote)) return shouldRecycleSurplusPoolHauler(creep, remote);
     if (!sourceHasCoveringHarvester(creep)) return emptyHaulerIsSurplus(creep, other);
     // A full pad means the clock is short. Keep the extra body until it drains.
     const src = Game.getObjectById(other.source);
@@ -679,25 +762,36 @@ function shouldRecycleSurplusHauler(creep) {
     const mem = harvester && harvester.memory.other;
     const need = mem && mem.haulingRequired;
     if (!(need > 0)) return false;
-    const peers = getHaulersBySource()[other.source] || [];
-    const ranked = [];
-    for (let i = 0; i < peers.length; i++) {
-        const peer = peers[i];
-        if (!peer || haulerExpiringSoon(peer, other.remoteRoom)) continue;
-        ranked.push(peer);
-    }
-    ranked.sort((a, b) => {
-        const d = bodyCarryEnergy(b) - bodyCarryEnergy(a);
-        if (d) return d;
-        if (a.name === b.name) return 0;
-        return a.name < b.name ? -1 : 1;
-    });
+    const ranked = rankHaulersByCarry(getHaulersBySource()[other.source] || [], other.remoteRoom);
     let kept = 0;
     for (let i = 0; i < ranked.length; i++) {
         if (ranked[i].id === creep.id) return kept >= need;
         kept += bodyCarryEnergy(ranked[i]);
     }
     return false;
+}
+
+function shouldRecycleSurplusPoolHauler(creep, remote) {
+    if (!poolHasCoveringHarvester(creep, remote)) return emptyHaulerIsSurplusPool(creep, remote);
+    if (poolHaulUrgent(creep, remote)) return false;
+    const need = peekPooledCarryNeed(remote);
+    if (!(need > 0)) return false;
+    const ranked = rankHaulersByCarry(poolHaulersFor(remote), remote);
+    let have = 0;
+    for (let i = 0; i < ranked.length; i++) have += bodyCarryEnergy(ranked[i]);
+    const one = bodyCarryEnergy(creep);
+    // Spawn fills to `need`. Recycle only when the pool is above need by more
+    // than this body so the two edges cannot touch.
+    if (have <= need + one) return false;
+    let kept = 0;
+    let lastKeep = -1;
+    for (let i = 0; i < ranked.length; i++) {
+        kept += bodyCarryEnergy(ranked[i]);
+        lastKeep = i;
+        if (kept >= need) break;
+    }
+    const victim = ranked[ranked.length - 1];
+    return lastKeep + 1 < ranked.length && victim && victim.id === creep.id;
 }
 
 function shouldRecycleUndersizedHauler(creep) {
@@ -709,10 +803,11 @@ function shouldRecycleUndersizedHauler(creep) {
     if (src && sourceHaulUrgent(src, 1000)) return false;
     const colony = Game.rooms[creep.memory.colony];
     if (!colony || (colony.level || 0) < 7) return false;
-    if (!remoteSourcePadBuilt(other.source)) return false;
     if (creep.getActiveBodyparts(CARRY) >= USEFUL_CARRY_PARTS) return false;
-    const peers = getHaulersBySource()[other.source] || [];
     const dest = other.remoteRoom;
+    const keeper = dest && isKeeperYieldRoom(dest);
+    if (!keeper && !remoteSourcePadBuilt(other.source)) return false;
+    const peers = keeper ? poolHaulersFor(dest) : (getHaulersBySource()[other.source] || []);
     let fatCarry = 0;
     let fat = false;
     for (let i = 0; i < peers.length; i++) {
@@ -727,6 +822,11 @@ function shouldRecycleUndersizedHauler(creep) {
     if (!fat) return false;
     // A 8-CARRY top-up is the regen that did not fit in the big body.
     // Recycle it only once the fat peers cover that regen on their own.
+    if (keeper) {
+        const need = peekPooledCarryNeed(dest);
+        if (!(need > 0)) return false;
+        return fatCarry >= need;
+    }
     const harvester = getRemoteHarvesterForSource(other.source);
     const mem = harvester && harvester.memory.other;
     const need = mem && mem.haulingRequired;
@@ -745,12 +845,13 @@ function pooledKeeperHauler(creep) {
 function shouldDeliver(creep) {
     const used = creep.store.getUsedCapacity();
     if (!used) return false;
-    if (used > (creep.store[RESOURCE_ENERGY] || 0)) return true;
-    if (creep.isFull) return true;
     const cap = (creep.store.getCapacity && creep.store.getCapacity()) || 0;
-    // isFull is 98%. A body a few units under that still leaves.
-    if (cap > 0 && used >= cap * 0.9) return true;
     const remoteRoom = creep.memory.other && creep.memory.other.remoteRoom;
+    let leave = false;
+    if (used > (creep.store[RESOURCE_ENERGY] || 0)) leave = true;
+    else if (creep.isFull) leave = true;
+    // isFull is 98%. A body a few units under that still leaves.
+    else if (cap > 0 && used >= cap * 0.9) leave = true;
     // Off dest (including SK flee): any cargo goes home. Do not scoop in the hallway.
     if (!remoteRoom || creep.room.name !== remoteRoom) return true;
     // The budget parked this remote (net or energy-per-CPU floor). Nothing
@@ -767,25 +868,7 @@ function shouldDeliver(creep) {
         if (waiting === undefined) {
             waiting = pooled ? energyWaitingInPool(creep) : energyWaitingAtAssignment(creep);
         }
-        return waiting;
-    };
-    if (!nearAssignment(creep) && waitingAt()) {
-        if (pooled) retargetPoolPickup(creep);
-        return false;
     }
-    if (pooled && waitingAt()) {
-        const best = bestPoolEnergy(creep);
-        const fill = cap > 0 ? used / cap : 1;
-        const range = best && creep.pos && creep.pos.getRangeTo(best.pos);
-        if (fill >= POOL_LEAVE_FILL && range > POOL_CROSS_RANGE) {
-            noteHaulerDepartFill(creep, used, cap);
-            return true;
-        }
-        retargetPoolPickup(creep, best);
-        return false;
-    }
-    // Source empty / no pile: don't sit a regen cycle on a half load.
-    const leave = used >= CARRY_CAPACITY && !waitingAt();
     if (leave) noteHaulerDepartFill(creep, used, cap);
     return leave;
 }
