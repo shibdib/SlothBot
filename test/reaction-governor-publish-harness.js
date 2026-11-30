@@ -47,6 +47,7 @@ function assert(cond, msg) {
 // Hooks the fixture calls while the governor is mid-build.
 const hooks = {
     onExport: null,
+    onAssign: null,
 };
 
 const empire = Object.create(null);
@@ -145,12 +146,22 @@ stubModule('termTransfers', {
 
 const gov = require(path.join(ROOT, 'default/modules/module.reactionGovernor.js'));
 
+// Wrap assignLabTargets so case (2) can read the governor mid-assignment.
+// The governor already holds this exports object, so the wrap is visible to it.
+const plan = require('module.reactionPlan');
+const assignLabs = plan.assignLabTargets;
+plan.assignLabTargets = function (rooms, jobs) {
+    if (hooks.onAssign) hooks.onAssign(rooms, jobs);
+    return assignLabs(rooms, jobs);
+};
+
 function reset(time) {
     Game.time = time;
     gov.clearReactionCache();
     exportCalls = 0;
     warehouseBuilds = 0;
     hooks.onExport = null;
+    hooks.onAssign = null;
 }
 
 // Ledger shape check: a finished ledger has every field and every job graded.
@@ -163,6 +174,27 @@ function finished(ledger) {
         if (ledger.jobs[i].feasible === undefined) return false;
     }
     return true;
+}
+
+// A half-built published object: jobs or byBoost already filled, but
+// assignments / feasible / labRooms are not the finished set. An empty
+// ledger (no jobs yet) or a previously finished cache is not partial.
+function isPartial(ledger) {
+    if (!ledger || !Array.isArray(ledger.jobs) || !ledger.byBoost) return false;
+    const hasWork = ledger.jobs.length > 0 || Object.keys(ledger.byBoost).length > 0;
+    if (!hasWork) return false;
+    return !finished(ledger);
+}
+
+// termKeep-style keep memo: an in-demand intermediate uses the operational
+// floor; a core/hub otherwise keeps the BOOST_AMOUNT stockpile shelf.
+const KEEP_SHELF = 25000;
+const KEEP_IN_DEMAND = 0;
+function keepLikeTermKeep(memo, resource) {
+    if (memo[resource] !== undefined) return memo[resource];
+    const amount = gov.intermediateInDemand(resource) ? KEEP_IN_DEMAND : KEEP_SHELF;
+    memo[resource] = amount;
+    return amount;
 }
 
 // (1) Mid-build read during feasibility: nested reads see the previous complete
@@ -188,8 +220,9 @@ function finished(ledger) {
     const data = gov.rebuild();
     assert(seen.length === 1, 'the feasibility pass read the governor at least once');
     const mid = seen[0];
-    assert(mid && mid.rebuilt && finished(mid.rebuilt) === false
-        ? true : true, 'mid-build read returned something');
+    assert(mid && mid.rebuilt, 'mid-build rebuild() returned a ledger');
+    assert(!isPartial(mid.rebuilt),
+        'mid-build rebuild() is not a partial ledger (jobs/byBoost without finished assignments/feasible/labRooms)');
     assert(mid.rebuilt !== data, 'a nested rebuild does not hand back the object published later');
     assert(finished(data), 'the outer rebuild publishes a finished ledger (jobs, feasible, assignments, staging, labRooms)');
     assert(data.labRooms === ROOM_NAMES.length, 'labRooms is set on the published ledger, got ' + data.labRooms);
@@ -197,21 +230,24 @@ function finished(ledger) {
 }
 
 // (2) Mid-build read during assignLabTargets: the published cache is only the
-// finished object. Hook the reagent supply inside assignment via a later export.
+// finished object. Hook the planner so the read happens in assignment, not
+// only during the feasibility export callback.
 {
     reset(8100);
     empire.OH = 900;
     empire.LH2O = 0;
     const midAssign = [];
-    hooks.onExport = function () {
+    hooks.onAssign = function () {
         if (midAssign.length) return;
         midAssign.push(gov.rebuild());
     };
     const data = gov.rebuild();
-    assert(midAssign.length === 1, 'a nested read happened during assignment');
+    assert(midAssign.length === 1, 'assignLabTargets was hooked mid-build');
+    assert(!isPartial(midAssign[0]), 'mid-assign rebuild() is not a partial ledger');
     assert(midAssign[0] !== data, 'the nested read did not get the object published later');
     assert(finished(data), 'the finished ledger is the only published object after assignment');
-    assert(gov.assignedBoost(ROOM_NAMES[0]) === data.assignments[ROOM_NAMES[0]] || gov.assignedBoost(ROOM_NAMES[0]) === null,
+    const published = data.assignments[ROOM_NAMES[0]] || null;
+    assert(gov.assignedBoost(ROOM_NAMES[0]) === published,
         'assignedBoost reads the published assignments');
 }
 
@@ -230,20 +266,29 @@ function finished(ledger) {
     assert(exportCalls <= bound, 'export calls stay bounded (<= ' + bound + '), got ' + exportCalls);
 }
 
-// (4) termKeep poison: a nested intermediate demand read during a first-tick
-// rebuild reports the finished ledger's answer after publish, not a stale or
-// empty one. A keep memo filled mid-build must not survive to the finished ledger.
+// (4) termKeep poison: a mid-build demand/keep read during a first-tick
+// rebuild must match the finished in-demand answer, and must not memo
+// BOOST_AMOUNT for an intermediate the finished ledger marks in demand.
 {
     reset(8300);
     empire.OH = 900;
     let midDemand = null;
+    let midKeep = null;
+    const keepMemo = Object.create(null);
     hooks.onExport = function () {
-        if (midDemand === null) midDemand = gov.intermediateInDemand('OH');
+        if (midDemand !== null) return;
+        midDemand = gov.intermediateInDemand('OH');
+        midKeep = keepLikeTermKeep(keepMemo, 'OH');
     };
     const data = gov.rebuild();
-    assert(midDemand === false || midDemand === true, 'mid-build demand read returned a boolean');
-    assert(gov.intermediateInDemand('OH') === !!(data.byBoost.OH && !data.byBoost.OH.root),
-        'after the build, intermediateInDemand matches the finished ledger');
+    const want = !!(data.byBoost.OH && !data.byBoost.OH.root);
+    assert(want === true, 'OH is in demand in the finished ledger');
+    assert(midDemand === want,
+        'mid-build intermediateInDemand matches the finished in-demand answer, got ' + midDemand);
+    assert(midKeep === KEEP_IN_DEMAND,
+        'mid-build keep memo is the in-demand floor, not BOOST_AMOUNT, got ' + midKeep);
+    assert(keepMemo.OH !== KEEP_SHELF,
+        'no BOOST_AMOUNT keep memo comes from the mid-build read, got ' + keepMemo.OH);
     if (data.byBoost.OH) {
         assert(data.byBoost.OH.feasible !== undefined, 'the OH intermediate is graded before publish');
     }
