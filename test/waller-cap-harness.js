@@ -23,7 +23,7 @@ global.INTEL = {};
 
 const RCL8_FLOOR = 10000000;
 
-const cfg = {target: 0, spend: 0, short: 0};
+const cfg = {target: 0, spend: 0, short: 0, band: 0};
 
 const stubs = {
     spawnState: {},
@@ -53,6 +53,10 @@ const stubs = {
         threatHolds() { return false; },
     },
     'module.homeDefense': {},
+    'module.rampartThreat': {
+        refreshRampartThreat() { return cfg.band; },
+        rampartThreatLevel() { return cfg.band; },
+    },
     planGeomRamparts: {
         roomAllowsBunkerPerimeter() { return true; },
         perimeterHasMissingBuilt() { return false; },
@@ -115,16 +119,17 @@ function reset() {
     cfg.target = 0;
     cfg.spend = 0;
     cfg.short = 0;
+    cfg.band = 0;
     global.INTEL = {};
 }
 
-check('(a) peaceful RCL8 at 10M+, high spend, thin vs 20M target -> 1 waller (still pumping)', () => {
+check('(a) peaceful RCL8 at 10M+, high spend, thin vs 20M target -> 2 wallers (general cap, still pumping)', () => {
     reset();
     cfg.target = 20000000;
     cfg.spend = 3;
     const r = room({ramparts: ramparts([10500000, 12000000, 11000000])});
     const res = need(r, 0, 0);
-    assert.strictEqual(res.wallerCount, 1);
+    assert.strictEqual(res.wallerCount, 2);
     assert.ok(res.wallerCount > 0, 'never 0 at the baseline');
 });
 
@@ -191,6 +196,38 @@ check('(f) applyLowIncomeWallerCap still caps a low-spare at-target room to 1', 
     cfg.spend = 1;
     const r = room({ramparts: ramparts([6000000, 6000000])});
     assert.strictEqual(need(r, 5, 5).wallerCount, 1);
+});
+
+check('(g) peaceful RCL8 at 10M+, not low storage, band bump 3 -> 2 and still pumping', () => {
+    reset();
+    cfg.target = 20000000;
+    cfg.spend = 3;
+    cfg.band = 2;
+    const r = room({ramparts: ramparts([12000000, 12000000])});
+    const res = need(r, 0, 0);
+    assert.strictEqual(res.wallerCount, 2);
+    assert.strictEqual(res.pumping, true);
+    assert.ok(res.wallerCount > 0, 'still pumping');
+});
+
+check('(h) peaceful RCL8 at 10M+, low storage -> 1 waller, never 0', () => {
+    reset();
+    cfg.target = 10000000;
+    cfg.spend = 1;
+    const r = room({ramparts: ramparts([12000000, 12000000])});
+    const res = need(r, 0, 0);
+    assert.strictEqual(res.wallerCount, 1);
+    assert.ok(res.wallerCount > 0, 'never 0 at the baseline');
+});
+
+check('(i) peaceful RCL8 under 10M, low storage -> still 2 (hungry), not forced to 1', () => {
+    reset();
+    cfg.target = 10000000;
+    cfg.spend = 1;
+    const r = room({ramparts: ramparts([2000000, 12000000])});
+    const res = need(r, 0, 0);
+    assert.strictEqual(res.hungry, true);
+    assert.strictEqual(res.wallerCount, 2);
 });
 
 console.log(failed ? 'FAILED ' + failed : 'ALL TESTS PASSED');

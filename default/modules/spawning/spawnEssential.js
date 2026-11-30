@@ -393,11 +393,24 @@ function resolveWallerNeed(room, barrierSites, spareIncome) {
     const liveRoomThreat = roomHasLiveThreat(room);
     if (band >= 2 && minHits < hitsTarget && wallerCount > 0 && !liveRoomThreat) wallerCount += 1;
     // Peaceful RCL8 at the 10M baseline keeps one waller pumping (never 0). Threat bands skip this cap.
-    if (band === 0 && peacefulRcl8AtBaseline(room, nukePlan, minHits, RCL8_BARRIER_FLOOR)) wallerCount = Math.min(wallerCount, 1);
+    if (band === 0 && peacefulRcl8AtBaseline(room, nukePlan, minHits, hitsTarget)) wallerCount = Math.min(wallerCount, 1);
     // Above target with a surplus: one pumping waller, never 0.
     if (pumpAbove) wallerCount = Math.max(wallerCount, 1);
     if (nukePlan) wallerCount = Math.max(wallerCount, nukePlan.count);
     if (rcl8Hungry) wallerCount = Math.max(wallerCount, 1);
+    // General cap for rooms that are not threatened and have no nuke plan:
+    // 2 wallers per room, or 1 for an RCL8 room at the 10M floor with low
+    // storage (spendState < 2). Below the floor the cap stays at 2 so a hungry
+    // room keeps its count. Threatened or nuke-planned rooms keep their urgent
+    // counts. The waller still pumps, so it never drops to 0 at the floor.
+    if (!nukePlan && !roomHasLiveThreat(room)) {
+        const rcl8Room = !!(room.controller && room.controller.level >= 8);
+        const atFloor = minHits < Infinity && minHits >= RCL8_BARRIER_FLOOR;
+        let cap = 2;
+        if (atFloor && rcl8Room && spendState < 2) cap = 1;
+        wallerCount = Math.min(wallerCount, cap);
+        if (atFloor && rcl8Room) wallerCount = Math.max(wallerCount, 1);
+    }
     return {
         wallerCount,
         urgentWalls: bootstrap || sealUnsafe || !!nukePlan,
