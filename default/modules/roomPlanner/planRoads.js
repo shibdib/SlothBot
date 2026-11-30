@@ -163,11 +163,93 @@ function builtKeep(room) {
     return keep;
 }
 
+/**
+ * Built-road snapshots (#103) protect roads this bot laid before the planner
+ * owned the room. A room claimed after that has been planned since its first
+ * tick, so every road it should keep is in the plan and every other road was
+ * left by the previous owner or a neutral room (E43S9: 82 inherited roads,
+ * frozen as "built" at claim and never pruned).
+ */
+const ROAD_SNAPSHOT_EPOCH = 8290000;
+const ROAD_SNAP_REV = 1;
+
+function claimTick(room) {
+    const stats = room && room.memory && room.memory.stats;
+    const t = stats && stats.levelInfo && stats.levelInfo['1'];
+    return typeof t === 'number' ? t : null;
+}
+
+/** First ticks of a claim: anything already standing is not ours. */
+function isFreshClaim(room) {
+    const c = room && room.controller;
+    if (!c || !c.my || c.level > 2) return false;
+    const stats = room.memory && room.memory.stats;
+    return !(stats && stats.highestRCL > 2);
+}
+
+/**
+ * One-time fix for rooms whose snapshot was taken at claim: drop the snapshot
+ * roads from the keep list and the packed plan, then force a seeded replan so
+ * off-plan pruning can remove them. Roads the plan still wants (exits used by
+ * remote routes, source/controller paths) get repainted by the replan.
+ */
+function purgeInheritedRoadSnapshot(room) {
+    if (!room || !room.memory || !snapReady(room)) return false;
+    const mem = room.memory;
+    if (mem.roadSnapRev === ROAD_SNAP_REV) return false;
+    const claimed = claimTick(room);
+    const snap = mem.liveRoadSnapshot;
+    const inherited = claimed != null && claimed > ROAD_SNAPSHOT_EPOCH
+        && claimed <= Game.time && snap && snap.length;
+    if (!inherited) {
+        mem.roadSnapRev = ROAD_SNAP_REV;
+        return false;
+    }
+    const doc = getPlan(room);
+    // Plan doc not loaded yet: try again next tick rather than leave stale packed.
+    if (!doc || !doc.layers || !doc.layers.roads) return false;
+    const drop = {};
+    for (let i = 0; i < snap.length; i++) {
+        const comma = snap[i].indexOf(',');
+        drop[(+snap[i].slice(comma + 1)) * 50 + (+snap[i].slice(0, comma))] = 1;
+    }
+    const layer = doc.layers.roads;
+    if (layer.packed && layer.packed.length) {
+        layer.packed = layer.packed.filter((n) => !drop[n]);
+        layer.rev = (layer.rev || 0) + 1;
+    }
+    if (layer.extra) {
+        delete layer.extra.fingerprint;
+        delete layer.extra.complete;
+    }
+    const count = snap.length;
+    mem.liveRoadSnapshot = [];
+    mem.roadSnapRev = ROAD_SNAP_REV;
+    room._builtKeep = null;
+    room._roadKeepTick = undefined;
+    room._roadKeepSet = undefined;
+    room._needsRoadWorkTick = undefined;
+    room._roadPlanFrozen = undefined;
+    if (geom.clearRoomPlanCache) geom.clearRoomPlanCache(room.name);
+    if (typeof log !== 'undefined' && log.a) {
+        log.a(room.name + ' dropped ' + count + ' inherited road(s) from the built-road snapshot (claimed '
+            + claimed + ')', 'PLANNER');
+    }
+    return true;
+}
+
 function liveRoadSnapshot(room) {
     if (!room || !room.memory) return new Set();
     if (!snapReady(room)) return new Set();
     if (!room.memory.liveRoadSnapshot) {
         const keys = [];
+        // A new claim keeps nothing it found: those roads are not ours.
+        if (isFreshClaim(room)) {
+            room.memory.liveRoadSnapshot = keys;
+            room.memory.roadSnapRev = ROAD_SNAP_REV;
+            room._builtKeep = null;
+            return (room._builtKeep || builtKeep(room)).roads;
+        }
         const roads = room.roads || [];
         for (let i = 0; i < roads.length; i++) {
             const road = roads[i];
@@ -733,6 +815,7 @@ module.exports = Object.assign({}, geom, {
     tryPlaceNextRemoteRoad,
     removeRoadsUnderObstacles,
     rememberLiveRoads: liveRoadSnapshot,
+    purgeInheritedRoadSnapshot,
     mayRemoveBuilt,
     keepLiveRoadsInPacked,
     removeOffPlanOwnedRoads,

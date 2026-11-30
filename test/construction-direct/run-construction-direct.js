@@ -215,7 +215,7 @@ function loadLiveDir(dir) {
 
 const TERRAIN_CACHE = process.env.TERRAIN_CACHE || '/dojo/construction/cache/room-terrain';
 const TERRAIN_DEPENDENT = new Set([
-    'pathability', 'walls-ramparts', 'ramparts-key', 'traffic', 'overlaps-placement',
+    'pathability', 'walls-ramparts', 'ramparts-key', 'seal-exposure', 'traffic', 'overlaps-placement',
     'build-order', 'hub', 'towers', 'links', 'upgrader-area', 'labs', 'completeness',
 ]);
 

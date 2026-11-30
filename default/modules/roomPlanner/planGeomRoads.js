@@ -57,6 +57,12 @@ const TRUNK_TWO_WIDE_CACHE = Object.create(null);
 const emptyTrunkCuts = new Set();
 /** One-shot: recompute packed without adopting leftover live roads, then prune extras. */
 const OWNED_ROAD_CLEANUP_REV = 1;
+/**
+ * Bump when the connector solve changes but the persisted net must stay the
+ * seed (OWNED_ROAD_PLAN_REV would drop the seed and redraw every corridor).
+ * 1: anchors and extension spurs only count roads that reach the origin.
+ */
+const OWNED_ROAD_LINK_REV = 1;
 
 const TARGET_ORDER = {controller: 0, source: 1, thorium: 2, mineral: 3, exit: 4};
 
@@ -1471,6 +1477,91 @@ function collectDynamicExtensionRoadGoals(room) {
     return out;
 }
 
+/** Chebyshev range from the origin that counts as the core (hub ring + its doors). */
+const CORE_LINK_RANGE = 2;
+
+/**
+ * Network tiles joined to the core through other network tiles (8-way).
+ * The core is the origin (hub stand or spawn) and the structure ring around
+ * it, so every net tile within CORE_LINK_RANGE of the origin is a root: a
+ * dynamic core puts spawns, storage and terminal on ring 1 and its roads on
+ * ring 2. Seeded tiles (persisted packed, kept live roads) that do not join
+ * a root are fragments: an extension or wall landed on the corridor between
+ * them and the core. Anchoring to a fragment is how a room kept "complete"
+ * roads that do not connect (E43S22: 16 pieces, 6 of 136 tiles on the core).
+ */
+function createLinkedNet(network, origin) {
+    const linked = new Set();
+    const absorb = (startKey) => {
+        if (!network.has(startKey) || linked.has(startKey)) return;
+        linked.add(startKey);
+        const stack = [startKey];
+        while (stack.length) {
+            const key = stack.pop();
+            const split = key.indexOf('x');
+            const x = Number(key.slice(0, split));
+            const y = Number(key.slice(split + 1));
+            for (let dx = -1; dx <= 1; dx++) {
+                for (let dy = -1; dy <= 1; dy++) {
+                    if (!dx && !dy) continue;
+                    const n = (x + dx) + 'x' + (y + dy);
+                    if (network.has(n) && !linked.has(n)) {
+                        linked.add(n);
+                        stack.push(n);
+                    }
+                }
+            }
+        }
+    };
+    if (origin) {
+        for (let dx = -CORE_LINK_RANGE; dx <= CORE_LINK_RANGE; dx++) {
+            for (let dy = -CORE_LINK_RANGE; dy <= CORE_LINK_RANGE; dy++) {
+                absorb((origin.x + dx) + 'x' + (origin.y + dy));
+            }
+        }
+    }
+    return {
+        set: linked,
+        absorb,
+        /** After a path is painted: pull in its tiles and any fragment they touch. */
+        absorbPath(path, roomName) {
+            for (let i = 0; i < path.length; i++) {
+                const step = path[i];
+                if ((step.roomName || roomName) !== roomName) continue;
+                absorb(step.x + 'x' + step.y);
+            }
+        },
+    };
+}
+
+/**
+ * Walkable tile on the core ring nearest to target: where a path leaves the
+ * core when no linked road exists yet. Starting at the origin itself fails
+ * when the ring is all structures (a dynamic core), and the old fallback then
+ * read that as "walled off" and painted nothing.
+ */
+function nearestCoreDoor(target, origin, matrix, avoid) {
+    if (!origin) return null;
+    let best = null;
+    let bestRange = Infinity;
+    for (let dx = -CORE_LINK_RANGE; dx <= CORE_LINK_RANGE; dx++) {
+        for (let dy = -CORE_LINK_RANGE; dy <= CORE_LINK_RANGE; dy++) {
+            if (!dx && !dy) continue;
+            const x = origin.x + dx;
+            const y = origin.y + dy;
+            if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+            if (avoid && avoid.has(x + 'x' + y)) continue;
+            if (matrix.get(x, y) >= 255) continue;
+            const range = Math.max(Math.abs(x - target.x), Math.abs(y - target.y));
+            if (range < bestRange) {
+                bestRange = range;
+                best = new RoomPosition(x, y, origin.roomName);
+            }
+        }
+    }
+    return best;
+}
+
 function extensionHasNetworkRoad(x, y, network) {
     for (let i = 0; i < ROAD_CARDINALS.length; i++) {
         const nx = x + ROAD_CARDINALS[i][0];
@@ -1589,7 +1680,7 @@ function commitOwnedRoadPath(room, path, network, connector, layout, matrix, avo
     }
 }
 
-function addDynamicExtensionSpurs(room, network, connector, layout, matrix, avoid, origin) {
+function addDynamicExtensionSpurs(room, network, connector, layout, matrix, avoid, origin, linkedNet) {
     if (ownedRoadNetIsSpineOnly(room)) return;
     if (!room.memory || !room.memory.dynamicLayout) return;
     const goals = collectDynamicExtensionRoadGoals(room);
@@ -1601,17 +1692,23 @@ function addDynamicExtensionSpurs(room, network, connector, layout, matrix, avoi
         - Math.max(Math.abs(b.x - anchorPos.x), Math.abs(b.y - anchorPos.y))
         || a.y - b.y || a.x - b.x);
 
+    // A spur counts only if its road reaches the origin. A road beside the
+    // extension that is a cut-off fragment does not let a filler in.
+    const reach = linkedNet ? linkedNet.set : network;
     for (let i = 0; i < goals.length; i++) {
         const g = goals[i];
-        if (extensionHasNetworkRoad(g.x, g.y, network)) continue;
+        if (extensionHasNetworkRoad(g.x, g.y, reach)) continue;
         const stands = extensionSpurStandTiles(room, g.x, g.y, avoid);
         if (!stands.length) continue;
         const target = new RoomPosition(g.x, g.y, room.name);
-        const anchor = nearestNetworkPos(target, network, room.name, avoid) || origin || anchorPos;
+        const anchor = nearestNetworkPos(target, reach, room.name, avoid)
+            || (linkedNet ? nearestCoreDoor(target, anchorPos, matrix, avoid) : null)
+            || origin || anchorPos;
         if (!anchor) continue;
         const path = searchOnMatrix(anchor, target, matrix, {goals: stands});
         if (!path) continue;
         commitOwnedRoadPath(room, path, network, connector, layout, matrix, avoid);
+        if (linkedNet) linkedNet.absorbPath(path, room.name);
     }
 }
 
@@ -1659,9 +1756,17 @@ function buildConnectorTilesInner(room, layout) {
     const anchorPos = origin || (room.spawns[0] && room.spawns[0].pos);
     if (!anchorPos) return {connector, pathFailures: 1, pathsAttempted: 1};
 
+    // Paths start from roads that reach the origin, never from a seeded
+    // fragment. Fragments still lower path cost (they are painted on the
+    // matrix), so a corridor that is only broken in one place is mended
+    // through that gap instead of being redrawn.
+    const linkedNet = createLinkedNet(network, anchorPos);
+
     for (const target of sortTargets(room, anchorPos, getRoadTargets(room))) {
         const goalRange = roadGoalRange(target);
-        const anchor = nearestNetworkPos(target, network, room.name, avoid) || origin || anchorPos;
+        const anchor = nearestNetworkPos(target, linkedNet.set, room.name, avoid)
+            || nearestCoreDoor(target, anchorPos, matrix, avoid)
+            || origin || anchorPos;
         if (!anchor) {
             pathsAttempted++;
             pathFailures++;
@@ -1716,9 +1821,10 @@ function buildConnectorTilesInner(room, layout) {
         const widen = kind === 'source' || kind === 'controller'
             || kind === 'mineral' || kind === 'thorium';
         commitOwnedRoadPath(room, path, network, connector, layout, matrix, avoid, widen);
+        linkedNet.absorbPath(path, room.name);
     }
 
-    addDynamicExtensionSpurs(room, network, connector, layout, matrix, avoid, origin);
+    addDynamicExtensionSpurs(room, network, connector, layout, matrix, avoid, origin, linkedNet);
 
     // The search may step on the hub or a filler seat. Those tiles stay out
     // of the published net so a 0-MOVE creep is not standing on the road.
@@ -1785,7 +1891,7 @@ function ownedRoadFingerprint(room) {
     if (room && room._roadFpTick === Game.time) return room._roadFp;
     const origin = getRoadOrigin(room);
     const parts = [
-        'r' + OWNED_ROAD_PLAN_REV,
+        'r' + OWNED_ROAD_PLAN_REV + (OWNED_ROAD_LINK_REV ? 'l' + OWNED_ROAD_LINK_REV : ''),
         origin ? `${origin.x},${origin.y}` : 'no',
         room.memory && room.memory.dynamicLayout ? 'd' : 'b',
         ownedRoadNetIsSpineOnly(room) ? 'sp' : 'full',
@@ -3026,6 +3132,7 @@ module.exports = {
     packedOwnedRoadsNeedPlacement,
     hasOffPlanOwnedRoads,
     getOwnedRoadKeepSet,
+    createLinkedNet,
     OWNED_ROAD_PLAN_REV,
     OWNED_ROAD_CLEANUP_REV,
     countRoadConstructionSites,

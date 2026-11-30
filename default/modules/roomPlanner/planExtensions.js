@@ -686,6 +686,9 @@ function fastfillTileOpen(room, x, y) {
         if (roads && roads.has(x + ',' + y)) return false;
     } catch (e) { /* roads optional */
     }
+    try {
+        if (require('planGeomRamparts').getExitOwnerCorridorKeys(room).has(x + ',' + y)) return false;
+    } catch (e) { /* optional during hub search */ }
     return true;
 }
 

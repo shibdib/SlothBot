@@ -483,6 +483,13 @@ function classifyExtensionTile(room, pos, excluded, options) {
         if (extensionRoadAvoid(room).has(tileKey(pos.x, pos.y))) return 'protected';
     } catch (e) { /* roads optional */
     }
+    // Hub-to-exit owner paths (one per side) stay walkable even if the stamp
+    // listed the tile: a wall or extension here is the only cut remotes have.
+    try {
+        if (require('planGeomRamparts').getExitOwnerCorridorKeys(room).has(tileKey(pos.x, pos.y))) {
+            return 'protected';
+        }
+    } catch (e) { /* optional during hub search */ }
     // The fastfill extension list is the plan. A reserved walk must go around
     // it, not veto the tiles the stamp is supposed to build.
     if (reservedAccessKeys(room).has(tileKey(pos.x, pos.y))
@@ -652,6 +659,40 @@ function findExistingSpecialPos(room, structureType) {
  * are never candidates. Returns more tiles than types so a blocked slot
  * can fall through to the next ring tile.
  */
+/**
+ * Road tiles (planned + built) that give a special an access stand, or null
+ * when the layout does not need the check (dynamic checkerboard rooms).
+ * @param {Room} room
+ * @returns {Set<string>|null}
+ */
+function specialAccessRoadKeys(room) {
+    if (roomLayoutMode(room) !== 'fastfill') return null;
+    const keys = new Set();
+    const layer = room.memory && room.memory.plan && room.memory.plan.layers
+        && room.memory.plan.layers.roads;
+    const packed = layer && layer.packed;
+    if (packed) {
+        for (let i = 0; i < packed.length; i++) {
+            const n = packed[i] | 0;
+            keys.add(`${n % 50},${(n / 50) | 0}`);
+        }
+    }
+    const structs = room.structures || [];
+    for (let i = 0; i < structs.length; i++) {
+        if (structs[i].structureType === STRUCTURE_ROAD) keys.add(`${structs[i].pos.x},${structs[i].pos.y}`);
+    }
+    return keys;
+}
+
+function touchesKey(keys, x, y) {
+    for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+            if ((dx || dy) && keys.has(`${x + dx},${y + dy}`)) return true;
+        }
+    }
+    return false;
+}
+
 function computeDynamicSpecialSlotTiles(room) {
     const hub = resolveHubXY(room);
     if (!hub || hub.x === undefined) return [];
@@ -666,6 +707,12 @@ function computeDynamicSpecialSlotTiles(room) {
         terrain = null;
     }
 
+    // A special needs a hauler/filler stand. The dynamic checkerboard leaves
+    // diagonal lanes, but the fastfill pack does not, so in fastfill rooms a
+    // slot must touch a planned or built road. Without a road plan yet, offer
+    // nothing (specials are RCL7+; the road layer exists long before).
+    const roadKeys = specialAccessRoadKeys(room);
+    if (roadKeys && !roadKeys.size) return [];
     for (let r = 1; r <= 8 && candidates.length < 12; r++) {
         for (let dx = -r; dx <= r; dx++) {
             for (let dy = -r; dy <= r; dy++) {
@@ -678,6 +725,8 @@ function computeDynamicSpecialSlotTiles(room) {
                 // Factory is the first ring tile. A wall here is the W3N5/W4N1
                 // site; do not offer it even if a later filter is skipped.
                 if (terrain && (terrain.get(x, y) & 1) !== 0) continue;
+                if (roadKeys && roadKeys.has(key)) continue;
+                if (roadKeys && !touchesKey(roadKeys, x, y)) continue;
                 if (!isUsableSpecialTile(room, x, y, hub, excluded)) continue;
                 candidates.push({x, y, range: r});
             }
@@ -795,7 +844,9 @@ function getDynamicSpecialAssignments(room) {
 
 function getDynamicSpecialReservedKeys(room) {
     const keys = new Set();
-    if (!room.memory.dynamicLayout) return keys;
+    // Same mode rule as placement (dynamic and fastfill both plan specials),
+    // so the extension fill cannot eat the special ring in fastfill rooms.
+    if (!wantsPlannedSpecials(room)) return keys;
     // Always hold the ring so the RCL8 50→60 extension fill cannot eat
     // power-spawn / nuker / observer tiles. Placement may still refuse to
     // destroy an extension for a special while deficit is high.
@@ -858,7 +909,15 @@ function extensionTilesForBunker(room) {
     if (legal.length < DYNAMIC_EXTENSION_TARGET) {
         extras = walkableFillTiles(room, hub, excluded, false);
     }
-    const tiles = planAccess.takeTiles(legal, extras, null, DYNAMIC_EXTENSION_TARGET);
+    let reserved = reservedAccessKeys(room);
+    try {
+        const exits = require('planGeomRamparts').getExitOwnerCorridorKeys(room);
+        if (exits && exits.size) {
+            reserved = new Set(reserved);
+            exits.forEach(function (k) { reserved.add(k); });
+        }
+    } catch (e) { /* optional */ }
+    const tiles = planAccess.takeTiles(legal, extras, reserved, DYNAMIC_EXTENSION_TARGET);
     room._bunkerExtTiles = tiles;
     room._bunkerExtHub = cacheKey;
     room._bunkerExtTilesTick = Game.time;
@@ -2499,7 +2558,15 @@ function computeDynamicLayoutTiles(room) {
     // the real connected component; reserved paths are already excluded by classify.
     if (extensions.length < DYNAMIC_EXTENSION_TARGET) {
         const wide = walkableFillTiles(room, hub, excluded, true);
-        const more = planAccess.takeTiles(extensions, wide, null, DYNAMIC_EXTENSION_TARGET);
+        let reserved = reservedAccessKeys(room);
+        try {
+            const exits = require('planGeomRamparts').getExitOwnerCorridorKeys(room);
+            if (exits && exits.size) {
+                reserved = new Set(reserved);
+                exits.forEach(function (k) { reserved.add(k); });
+            }
+        } catch (e) { /* optional */ }
+        const more = planAccess.takeTiles(extensions, wide, reserved, DYNAMIC_EXTENSION_TARGET);
         if (more.length > extensions.length) extensions = more;
     }
     const extensionSet = new Set(extensions.map(p => tileKey(p.x, p.y)));
@@ -2697,6 +2764,7 @@ module.exports = {
     DYNAMIC_SPECIAL_STRUCTURES,
     DYNAMIC_SPECIAL_SITE_TYPES,
     DYNAMIC_SPECIAL_EXTENSION_DEFICIT_GATE,
+    wantsPlannedSpecials,
     DYNAMIC_ACCESS_REPAIR_INTERVAL,
     isHubRelativeExtensionParity,
 

@@ -30,7 +30,6 @@ const {
 } = require('module.colonyProfile');
 const {ENERGY_ACCRUAL_FLOOR, liquidSpend} = require('spawnFlow');
 const profiler = require('tools.profiler');
-const {armsReverseCooldown} = require('termMarketMath');
 
 const RESOURCE_SEND_MAX = 5000;
 const PRESSURE_SEND_MAX = 25000;
@@ -55,9 +54,9 @@ const FRONTIER_EVAC_STORAGE_FREE = 0.2;
 // A room that just sent stays a donor; a room that just asked keeps asking
 // until the exit. Battery-padded energyState does not open either side.
 // Heap only. Blocks the reverse of an owned send for 1200 ticks.
-// Energy and battery always arm it. Other resources arm it only for
-// kind 'resource', so urgent, pressure, and hub dumps can still be refilled.
-// Urgent and pressure planners do not consult it.
+// Every owned-room send of any resource and kind arms it, and every planner
+// and executeTransfer consult it. Only a transfer tagged emergency (the
+// energy rescue planners) may reverse a recent send.
 const ENERGY_FLOW_COOLDOWN = 1200;
 
 // Pressure outranks hub/ally consolidation so overfull rooms evacuate first.
@@ -311,10 +310,9 @@ function isOwnedRoomName(name) {
     return typeof MY_ROOMS !== 'undefined' && MY_ROOMS.includes(name);
 }
 
-function noteOwnedFlow(from, to, resource, kind) {
+function noteOwnedFlow(from, to, resource) {
     if (!from || !to || from === to || !resource) return;
     if (!isOwnedRoomName(from) || !isOwnedRoomName(to)) return;
-    if (!armsReverseCooldown(resource, kind)) return;
     energyFlow[resource + '|' + from + '>' + to] = Game.time;
 }
 
@@ -340,6 +338,15 @@ function recentReverseSend(from, to, resource) {
 function balancePairBlocked(from, to, resource, destRoom) {
     if (resource === RESOURCE_ENERGY && destRoom && liquidGrade(destRoom) <= 0) return false;
     return recentReverseSend(from, to, resource);
+}
+
+/**
+ * True when this transfer would reverse a recent owned send. Applies to every
+ * kind. Only a transfer tagged emergency passes.
+ */
+function transferReverseBlocked(transfer) {
+    if (!transfer || transfer.emergency) return false;
+    return balancePairBlocked(transfer.from, transfer.to, transfer.resource, Game.rooms[transfer.to]);
 }
 
 function roomsHoldingInTerminal(resource) {
@@ -450,7 +457,7 @@ function addTransfer(transfers, transfer) {
         } else if (!emergency) {
             let allowed = true;
             try {
-                allowed = require('termBudget').mineralFeeAllowed(energy, fee, {emergency: false});
+                allowed = require('termBudget').mineralFeeAllowed(energy, fee, {emergency: false, room: room});
             } catch (e) { /* budget module optional */
             }
             if (!allowed) return false;
@@ -580,6 +587,7 @@ function planUrgentTransfers(transfers, ledger, profiles) {
                 if (profile.name === entry.room) continue;
                 const room = Game.rooms[profile.name];
                 if (!room?.terminal || !canUseTerminal(profile.name)) continue;
+                if (balancePairBlocked(profile.name, entry.room, sendResource, destRoom)) continue;
                 const available = getTerminalExportable(room, sendResource);
                 if (available < RESOURCE_SEND_MIN) continue;
                 const amount = Math.min(sendNeed, available, RESOURCE_SEND_MAX, free);
@@ -1337,6 +1345,7 @@ function planHubConsolidation(transfers, ledger, profiles) {
                 }
             }
             if (!dest) continue;
+            if (balancePairBlocked(profile.name, dest.name, resource, Game.rooms[dest.name])) continue;
 
             const sendAmount = Math.min(amount, dest.free, evacuate ? PRESSURE_SEND_MAX : RESOURCE_SEND_MAX);
             const cost = txCost(profile.name, dest.name, sendAmount);
@@ -1400,6 +1409,8 @@ function planPressureTransfers(transfers, profiles) {
                 const destRoom = Game.rooms[profile.name];
                 if (!destRoom?.terminal || !canUseTerminal(profile.name)) continue;
                 if (isRoomCapacityPressured(destRoom)) continue;
+
+                if (balancePairBlocked(srcName, profile.name, resource, destRoom)) continue;
 
                 const inbound = inboundOf(profile.name, resource);
                 const destFree = destRoom.terminal.store.getFreeCapacity(resource) - inbound;
@@ -1496,6 +1507,7 @@ function planPressureTransfers(transfers, profiles) {
             if (isRoomCapacityPressured(destRoom)) continue;
             // Only ship energy to rooms that actually need it — not free-space parking.
             if (liquidGrade(destRoom) >= 2) continue;
+            if (balancePairBlocked(srcName, profile.name, RESOURCE_ENERGY, destRoom)) continue;
 
             const destFree = destRoom.terminal.store.getFreeCapacity(RESOURCE_ENERGY);
             const inboundFloor = energyInboundFloor(destRoom);
@@ -1563,6 +1575,7 @@ function planEnergyRescue(transfers, profiles) {
                 resource: RESOURCE_ENERGY,
                 amount,
                 kind: 'urgent',
+                emergency: true,
                 score: scoreTransfer(need, cost, 4),
             });
         }
@@ -1665,6 +1678,7 @@ function planRecoveryRescue(transfers, profiles) {
                 resource: RESOURCE_ENERGY,
                 amount,
                 kind: 'urgent',
+                emergency: true,
                 score: scoreTransfer(need, cost, bonus),
             });
         }
@@ -1747,7 +1761,7 @@ function recordTransferEnergyCost(terminal, resource, amount, destRoom) {
 }
 
 function markTerminalsUsed(from, to, resource, kind) {
-    noteOwnedFlow(from, to, resource, kind);
+    noteOwnedFlow(from, to, resource);
     state.usedTerminals[from] = {tick: Game.time};
     // Every dest takes the 10-tick terminal cooldown. A battery send to an
     // energy-OK dest also paces later battery sends through batteryDestLock.
@@ -1766,9 +1780,9 @@ function executeTransfer(terminal, transfer) {
 
     const destRoom = Game.rooms[to];
     // Ledger plans live ~50 ticks, so a reverse can already be queued when the
-    // forward send lands. Drop it and let this terminal try its next transfer.
-    if ((transfer.kind === 'energy' || transfer.kind === 'battery' || transfer.kind === 'resource')
-        && balancePairBlocked(transfer.from, to, resource, destRoom)) return false;
+    // forward send lands. Drop it (any kind except a tagged emergency) and let
+    // this terminal try its next transfer.
+    if (transferReverseBlocked(transfer)) return false;
     const destFree = destRoom?.terminal
         ? destRoom.terminal.store.getFreeCapacity(resource)
         : transfer.amount;
@@ -1779,9 +1793,12 @@ function executeTransfer(terminal, transfer) {
 
     const fee = Game.market.calcTransactionCost(amount, terminal.room.name, to);
     const energyCost = (resource === RESOURCE_ENERGY ? amount : 0) + fee;
-    const {canAffordSend} = require('termBudget');
+    const {canAffordSend, mineralFeeAllowed} = require('termBudget');
     const emergency = transfer.kind === 'pressure' || transfer.kind === 'urgent' || transfer.kind === 'siege';
     if (!canAffordSend(energyCost, {emergency})) return false;
+    const feeGated = resource !== RESOURCE_ENERGY && resource !== RESOURCE_BATTERY && resource !== RESOURCE_OPS
+        && !emergency && !transfer.emergency;
+    if (feeGated && !mineralFeeAllowed(energy, fee, {room: terminal.room})) return false;
 
     if (terminal.send(resource, amount, to) !== OK) return false;
 
@@ -1839,6 +1856,8 @@ module.exports = {
     allyNeedAmount,
     allyNeedFingerprint,
     shouldStageAllyEnergy,
+    transferReverseBlocked,
+    balancePairBlocked,
     recoveryRescueSortKey,
     recoveryRescueSkipped,
     RESCUE_LIQUID_CAP,
