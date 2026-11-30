@@ -1,4 +1,18 @@
-gen-narrow-valley hub=22,22 mode=fastfill
+gen-narrow-valley hub=22,22 mode=fastfill scale=16px
+legend:
+L link
+C container
+s filler seat
+e extension
+P spawn
+T tower
+S storage
+M terminal
+B lab
+# rampart
+x wall
+. road
+
                                                   
                   ~~#        #~~                  
                   ~.##########.~                  
@@ -8,40 +22,40 @@ gen-narrow-valley hub=22,22 mode=fastfill
                   ~L          ~~                  
                   ~~C         ~~                  
                   ~~ s        ~~                  
-                  ~~.         ~~                  
-                  ~~ .        ~~                  
+                  ~~  .       ~~                  
+                  ~~  .       ~~                  
                   ~~  .       ~~                  
                   ~~   .      ~~                  
                   ~~    .   eeee                  
                   ~~    e.......                  
-                  ~~     .TeeeP.                  
-                  ~~BBBB .e e e.                  
-                  ~~BB B .CeLeC.                  
-                  ~~BBB  .e e e.                  
-                  ~~   eT.eeeeT.                  
-                  ~~e..e .......                  
+                  ~~    e.TeeeP.                  
+                  ~~    e.esese.                  
+                  B~BB  e.CeLeC.                  
+                  BBBB  e.esese.                  
+                  BBeeeeT.eeeeT.                  
+                  ~Be..es.......                  
                   ~~eMLS.e   ..e                  
-                  ~~W.@e e    .e                  
+                  ~~W.@ese    .e                  
                   ~~ePFeTe.   .e                  
-                  C.ON  e.......                  
-                 e..    e.TeeeP.                  
-                  .~    e.e e e.                  
+                  C~ON  e.......                  
+                 e~~    e.TeeeP.                  
+                  ~~    e.esese.                  
                   ~~    e. eLe~.                  
-                  ~~    e.e e e.                  
+                  ~~    e.esese.                  
                   ~~     .eeeeT.                  
                   ~~   L .......                  
-                  ~~    .     ~~                  
-                  ~~    .c    ~~                  
-                  ~~     .    ~~                  
                   ~~      .   ~~                  
-                  ~~       .  ~~                  
+                  ~~     c .  ~~                  
                   ~~        . ~~                  
-                  ~~        . ~~                  
-                  ~~        . ~~                  
-                  ~~        . ~~                  
-                  ~~      Le. ~~                  
-                  ~~       C. ~~                  
-                  ~~      ees ~~                  
+                  ~~         .~~                  
+                  ~~         .~~                  
+                  ~~         .~~                  
+                  ~~         .~~                  
+                  ~~         .~~                  
+                  ~~         .~~                  
+                  ~~      L  .~~                  
+                  ~~       C .~~                  
+                  ~~        s ~~                  
                   ~~          ~~                  
                   ~~          ~~                  
                   ~~          ~~                  

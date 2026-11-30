@@ -14,6 +14,7 @@ const zlib = require('zlib');
 const ROOT = path.join(__dirname, '..');
 const OUT = path.join(__dirname, 'renders');
 const DEFAULTS = ['shard0-E7N7', 'shard0-W1N1', 'gen-narrow-valley'];
+const SCALE = 16;
 
 const COLOR = {
     wall: [28, 28, 28],
@@ -35,14 +36,30 @@ const COLOR = {
     nuker: [230, 50, 50],
     observer: [180, 180, 230],
     hub: [255, 255, 255],
+    seat: [255, 160, 220],
 };
 
 const GLYPH = {
     spawn: 'P', storage: 'S', terminal: 'M', link: 'L', container: 'C',
     factory: 'F', tower: 'T', lab: 'B', powerSpawn: 'W', nuker: 'N',
     observer: 'O', extension: 'e', road: '.', rampart: '#',
-    constructedWall: 'x', hub: '@',
+    constructedWall: 'x', hub: '@', seat: 's',
 };
+
+const LEGEND = [
+    ['link', 'link'],
+    ['container', 'container'],
+    ['seat', 'filler seat'],
+    ['extension', 'extension'],
+    ['spawn', 'spawn'],
+    ['tower', 'tower'],
+    ['storage', 'storage'],
+    ['terminal', 'terminal'],
+    ['lab', 'lab'],
+    ['rampart', 'rampart'],
+    ['constructedWall', 'wall'],
+    ['road', 'road'],
+];
 
 function parseArgs(argv) {
     const opts = {fromDir: null, ids: []};
@@ -97,42 +114,95 @@ function terrainAt(terrain, x, y) {
     return 0;
 }
 
+// 5x7 caps for legend labels. Bits are rows, LSB is the left pixel.
+const FONT = {
+    ' ': [0, 0, 0, 0, 0, 0, 0],
+    A: [0x0e, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11],
+    B: [0x1e, 0x11, 0x11, 0x1e, 0x11, 0x11, 0x1e],
+    C: [0x0e, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0e],
+    D: [0x1e, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1e],
+    E: [0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x1f],
+    F: [0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x10],
+    G: [0x0e, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0e],
+    H: [0x11, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11],
+    I: [0x1f, 0x04, 0x04, 0x04, 0x04, 0x04, 0x1f],
+    K: [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
+    L: [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1f],
+    M: [0x11, 0x1b, 0x15, 0x15, 0x11, 0x11, 0x11],
+    N: [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
+    O: [0x0e, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e],
+    P: [0x1e, 0x11, 0x11, 0x1e, 0x10, 0x10, 0x10],
+    R: [0x1e, 0x11, 0x11, 0x1e, 0x14, 0x12, 0x11],
+    S: [0x0e, 0x11, 0x10, 0x0e, 0x01, 0x11, 0x0e],
+    T: [0x1f, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
+    U: [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e],
+    W: [0x11, 0x11, 0x11, 0x15, 0x15, 0x1b, 0x11],
+    X: [0x11, 0x11, 0x0a, 0x04, 0x0a, 0x11, 0x11],
+    Y: [0x11, 0x11, 0x0a, 0x04, 0x04, 0x04, 0x04],
+};
+
+function drawChar(setPx, x0, y0, ch, rgb) {
+    const glyph = FONT[ch] || FONT[ch.toUpperCase()] || FONT.X;
+    for (let row = 0; row < 7; row++) {
+        const bits = glyph[row];
+        for (let col = 0; col < 5; col++) {
+            if (bits & (1 << (4 - col))) setPx(x0 + col, y0 + row, rgb);
+        }
+    }
+}
+
+function drawLabel(setPx, x0, y0, text, rgb) {
+    let x = x0;
+    const s = String(text).toUpperCase();
+    for (let i = 0; i < s.length; i++) {
+        drawChar(setPx, x, y0, s[i], rgb);
+        x += 6;
+    }
+}
+
 function render(planned, catalog) {
     const src = (catalog || []).find((l) => l.id === planned.layoutId || l.room === planned.room) || {};
     const terrain = src.terrain || planned.terrain;
     const objects = planned.objects || [];
     const hub = planned.hub || (planned.plan && planned.plan.anchors && planned.plan.anchors.hub);
-    const scale = 8;
-    const pixels = Buffer.alloc(50 * 50 * 3 * scale * scale);
+    const seats = (planned.plan && planned.plan.anchors && planned.plan.anchors.seats) || [];
+    const scale = SCALE;
+    const mapW = 50 * scale;
+    const mapH = 50 * scale;
+    const legendW = 160;
+    const w = mapW + legendW;
+    const h = mapH;
+    const pixels = Buffer.alloc(w * h * 3, 18);
+    const setPx = (x, y, rgb) => {
+        if (x < 0 || y < 0 || x >= w || y >= h) return;
+        const i = (y * w + x) * 3;
+        pixels[i] = rgb[0];
+        pixels[i + 1] = rgb[1];
+        pixels[i + 2] = rgb[2];
+    };
     const put = (x, y, rgb) => {
         for (let sy = 0; sy < scale; sy++) {
             for (let sx = 0; sx < scale; sx++) {
-                const px = x * scale + sx;
-                const py = y * scale + sy;
-                const i = (py * 50 * scale + px) * 3;
-                pixels[i] = rgb[0];
-                pixels[i + 1] = rgb[1];
-                pixels[i + 2] = rgb[2];
+                setPx(x * scale + sx, y * scale + sy, rgb);
             }
         }
     };
-    const grid = [];
     for (let y = 0; y < 50; y++) {
-        let row = '';
         for (let x = 0; x < 50; x++) {
             const code = terrainAt(terrain, x, y);
             let rgb = COLOR.plain;
-            let ch = ' ';
-            if (code === 1) { rgb = COLOR.wall; ch = ' '; }
-            else if (code === 2) { rgb = COLOR.swamp; ch = '~'; }
+            if (code === 1) rgb = COLOR.wall;
+            else if (code === 2) rgb = COLOR.swamp;
             put(x, y, rgb);
-            grid.push({x, y, ch});
-            row += ch;
         }
-        grid[grid.length - 1].row = row;
     }
-    const pri = {rampart: 1, constructedWall: 2, road: 3, extension: 4};
+    const pri = {rampart: 1, constructedWall: 2, road: 3, extension: 4, seat: 5};
     const cell = Array(2500);
+    for (let i = 0; i < seats.length; i++) {
+        const s = seats[i];
+        if (!s || s.x == null) continue;
+        cell[s.y * 50 + s.x] = {type: 'seat', x: s.x, y: s.y};
+    }
     for (let i = 0; i < objects.length; i++) {
         const o = objects[i];
         if (!o || o.x == null) continue;
@@ -156,7 +226,20 @@ function render(planned, catalog) {
         }
         lines.push(row);
     }
-    return {pixels, w: 50 * scale, h: 50 * scale, lines, hub, plan: planned.plan};
+    const white = [230, 230, 230];
+    drawLabel(setPx, mapW + 8, 8, 'LEGEND', white);
+    for (let i = 0; i < LEGEND.length; i++) {
+        const key = LEGEND[i][0];
+        const label = LEGEND[i][1];
+        const y = 24 + i * 20;
+        const rgb = COLOR[key] || [180, 180, 180];
+        for (let dy = 0; dy < 12; dy++) {
+            for (let dx = 0; dx < 12; dx++) setPx(mapW + 8 + dx, y + dy, rgb);
+        }
+        drawLabel(setPx, mapW + 24, y + 2, label, white);
+    }
+    const legendTxt = LEGEND.map((e) => GLYPH[e[0]] + ' ' + e[1]).join('\n');
+    return {pixels, w, h, lines, hub, plan: planned.plan, legendTxt, scale};
 }
 
 function main() {
@@ -182,8 +265,9 @@ function main() {
         const mode = (view.plan && view.plan.mode) || '-';
         const variant = view.plan && view.plan.anchors && view.plan.anchors.fastfillVariant;
         fs.writeFileSync(txt, id + ' hub=' + hub + ' mode=' + mode
-            + (variant ? ' compact' : '') + '\n' + view.lines.join('\n') + '\n');
-        console.log('wrote', png, txt, 'hub=' + hub, 'mode=' + mode);
+            + (variant ? ' compact' : '') + ' scale=' + view.scale + 'px\n'
+            + 'legend:\n' + view.legendTxt + '\n\n' + view.lines.join('\n') + '\n');
+        console.log('wrote', png, txt, 'hub=' + hub, 'mode=' + mode, 'scale=' + view.scale);
     }
 }
 

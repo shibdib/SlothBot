@@ -1,4 +1,18 @@
-shard0-E7N7 hub=16,20 mode=fastfill
+shard0-E7N7 hub=16,20 mode=fastfill scale=16px
+legend:
+L link
+C container
+s filler seat
+e extension
+P spawn
+T tower
+S storage
+M terminal
+B lab
+# rampart
+x wall
+. road
+
                                                   
                       ~~                          
              ~~      ~~~~~~~~~~~~~~   ~~          
@@ -12,16 +26,16 @@ shard0-E7N7 hub=16,20 mode=fastfill
    ~~~~~~~~~  ~~~~          .#x~~~  ~~~~~~        
   ~~~~~e.......eee.......   .#~~~~~~  ~~~~        
   ~~~~~e.PeCeT.....Pe~eT..  .#x~~~~    ~~~        
-   ~~~~e.e~e~e..~~.e~e~e. . .#~~~~~    ~~~~       
+   ~~~~e.esese..~~.esese. . .#~~~~~    ~~~~       
     ~~~e.eeLee. ~~.eeLee.  ...~~~~~     ~~~~      
-     ~~~.e~e e. ~~.e~e~e.~    ..L.... L ~~~~~     
-     ~~~.TeCee.~~..Te~ee.~~    ..~   .C ~~~~~     
+     ~~~.esese. ~~.esese.~    ..L.... Le~~~~~     
+     ~~~.TeCee.~~..Te~ee.~~    ..~   .Ce~~~~~     
     ~~~~.......eee.......~~~   c     s   ~~~      
-    ~~~.eeeeeT~.~Teeeee~.~~~~                     
+    ~~~.eeeeeTs.sTeeeee~.~~~~                     
     ~~~~.~~~~eeSee     ~~.~~~~                    
    .~~~~.~~~~e.L@F       ~.~~~~                   
-  #.~L~~.~~BBe.M.PN       ~.~~~~  .###            
- ~#.~~C~.~~BBeeeWeO       ~~.~~~~~....            
+  #.~L~~.~~BB~.M.PN       ~.~~~~  .###            
+ ~#.~~C~.~~BB~eeWeO       ~~.~~~~~....            
   #.~~ s ~~~BBB          ~~~C..~~~~~              
   #.~     ~BBB          ~~~  e~~~~~~              
   #.~     ~~~~           ~     ~~~~~      ~       

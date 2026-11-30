@@ -1,33 +1,47 @@
-shard0-W1N1 hub=27,22 mode=fastfill
+shard0-W1N1 hub=27,22 mode=fastfill scale=16px
+legend:
+L link
+C container
+s filler seat
+e extension
+P spawn
+T tower
+S storage
+M terminal
+B lab
+# rampart
+x wall
+. road
+
                                                   
                                                   
                                                   
                                                   
               s                          ~        
-             C                         .#x        
-             L                         .#         
-                ~                      .#         
-               ~~~                     ..   x     
-       ~         ~                          ###   
-                 ~                         ....   
-       L                                  ~       
-        C                     c                   
-         s                    .  eeee             
-                            Le.......             
-    ~~                       e.TeeeP.         .   
-    ~~      ~                e.e e~e.         .#  
-    ~     ~ ~                e.CeLeC.         .#  
-        ~ ~ ~                e.e e~e.       ~~.#  
-       ~~                eeeeT.eeeeT.     ~~~ .#  
-                         e..e~....... ~   ~~~ .#  
-                         eMLS.eBBB..e~~~~ ~   .#  
-                         W.@e~eBBBB.e         .#  
-                         ePFeTe.BBB.e         .#  
-                ~~~      ON  e.......         .#  
-        ~~      ~~~      C   e.TeeeP.~~~      .#  
-    ~   ~~~~~~   ~   ~ ~  e  e.e e e. ~       .#  
+             C.                        .#x        
+             L.                        .#         
+              . ~                      .#         
+             . ~~~                     ..   x     
+       ~    .    ~                          ###   
+           .     ~                         ....   
+       L  ......                          ~       
+        C.      .             c                   
+         s       .    .........  eeee             
+                  .  .      Le.......             
+    ~~             ..        e.TeeeP.         .   
+    ~~      ~       .        e.esese.         .#  
+    ~     ~ ~        .       e.CeLeC.         .#  
+        ~ ~ ~        ..      e.esese.       ~~.#  
+       ~~             .. eeeeT.eeeeT.     ~~~ .#  
+                        .e..es....... ~   ~~~ .#  
+                        .eMLS.e~  ..e~~~~ ~   .#  
+                         W.@ese    .e         .#  
+                      BB ePFeTe.   .e         .#  
+                ~~~  BBB.ON. e.......         .#  
+        ~~      ~~~   BB C.. e.TeeeP.~~~      .#  
+    ~   ~~~~~~   ~   ~BBB e  e.esese. ~       .#  
         ~~         ~         e. eLe . ~       .## 
-                   ~~~       e.e e e.         ..  
+                   ~~~       e.esese.         ..  
                    ~~         .eeeeT.             
                          ~~   .......     ~~      
                        ~ ~~~             ~~~      

@@ -306,7 +306,13 @@ function labCollarKeys(room) {
     const hub = resolveLabHubXY(room);
     if (hub && labRoadTemplate) {
         for (let i = 0; i < labRoadTemplate.length; i++) {
-            keys.add(`${hub.x + labRoadTemplate[i].x},${hub.y + labRoadTemplate[i].y}`);
+            const x = hub.x + labRoadTemplate[i].x;
+            const y = hub.y + labRoadTemplate[i].y;
+            // Stamp extras are the plan. A lab walk that needs those tiles
+            // stands on another collar road instead of punching a 1-wide
+            // hub-ring hole.
+            if (fastfillPlannedExtension(room, x, y)) continue;
+            keys.add(`${x},${y}`);
         }
     }
     room._labCollarKeys = keys;
@@ -489,22 +495,21 @@ function classifyExtensionTile(room, pos, excluded, options) {
     const plannedFastfill = fastfillPlannedExtension(room, pos.x, pos.y);
     // Bunker candidate scoring must not flood the 2-wide trunk per stamp tile.
     // The extension plan applies this veto after commitCoreHub, when the
-    // avoid set is tick-cached from a stored hub. Fastfill extras still yield
-    // to the 2-wide haul trunk. Exit-corridor keys go through rampart floods
-    // and stay off the planned-first path (hub search already dropped stamps
-    // that wall a side).
-    if (!(options && options.skipRoadAvoid)) {
+    // avoid set is tick-cached from a stored hub. Fastfill extras on the stamp
+    // list are the plan — a haul trunk that needs those tiles must pick a
+    // different hub, not punch a single collar hole through the extra ring.
+    // Exit-corridor keys go through rampart floods and stay off the
+    // planned-first path (hub search already dropped stamps that wall a side).
+    if (!(options && options.skipRoadAvoid) && !plannedFastfill) {
         try {
             if (extensionRoadAvoid(room).has(tileKey(pos.x, pos.y))) return 'protected';
         } catch (e) { /* roads optional */
         }
-        if (!plannedFastfill) {
-            try {
-                if (require('planGeomRamparts').getExitOwnerCorridorKeys(room).has(tileKey(pos.x, pos.y))) {
-                    return 'protected';
-                }
-            } catch (e) { /* optional during hub search */ }
-        }
+        try {
+            if (require('planGeomRamparts').getExitOwnerCorridorKeys(room).has(tileKey(pos.x, pos.y))) {
+                return 'protected';
+            }
+        } catch (e) { /* optional during hub search */ }
     }
     // The fastfill extension list is the plan. A reserved walk must go around
     // it, not veto the tiles the stamp is supposed to build.

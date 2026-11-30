@@ -482,8 +482,17 @@ function finalizeGeom(base, rot) {
         }
         return pos;
     };
+    // Hub spawn (cheby 1) before square/ring spawns so an off-stamp bootstrap
+    // spawn cannot consume the RCL cap and leave the hub-ring spawn tile as a
+    // haul road — that opens a single collar exit after extras land.
+    const spawnPos = offsetsBy(core, STRUCTURE_SPAWN);
+    spawnPos.sort((a, b) => {
+        const da = Math.max(Math.abs(a.x), Math.abs(a.y));
+        const db = Math.max(Math.abs(b.x), Math.abs(b.y));
+        return (da - db) || (a.y - b.y) || (a.x - b.x);
+    });
     const template = [
-        {structureType: STRUCTURE_SPAWN, pos: offsetsBy(core, STRUCTURE_SPAWN)},
+        {structureType: STRUCTURE_SPAWN, pos: spawnPos},
         {structureType: STRUCTURE_TERMINAL, pos: offsetsBy(core, STRUCTURE_TERMINAL)},
         {structureType: STRUCTURE_STORAGE, pos: offsetsBy(core, STRUCTURE_STORAGE)},
         {structureType: STRUCTURE_FACTORY, pos: offsetsBy(core, STRUCTURE_FACTORY)},
@@ -1078,11 +1087,16 @@ function fastfillStampPinchesCardinal(terrain, hubX, hubY, rot, variant) {
     return false;
 }
 
+function stampTrafficWalkableKind(kind) {
+    return kind === 'road' || kind === 'seat' || kind === 'hub'
+        || kind === STRUCTURE_CONTAINER || kind === 'container';
+}
+
 /**
- * False when required stamp tiles pinch hub-to-goal traffic to a single
- * walkable tile. Same cut-vertex idea as the construction traffic check,
- * limited to the stamp collar so pick-time stays one flood plus a few
- * blocked re-floods.
+ * False when the required stamp + cluster pinch hub-to-goal traffic to a
+ * single cheby-1–4 tile. Roads stay walkable. Starts at the first DIRS8
+ * hub neighbor, matching the construction traffic check. Unreachable
+ * goals (boxed start) are allowed.
  */
 function fastfillStampTrafficOk(terrain, hubX, hubY, rot, variant, goals) {
     if (!terrain || typeof terrain.get !== 'function') return true;
@@ -1091,37 +1105,24 @@ function fastfillStampTrafficOk(terrain, hubX, hubY, rot, variant, goals) {
     const geom = geomFor(rot, variant);
     const wall = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
     const blocked = new Uint8Array(2500);
-    const specialAdj = new Uint8Array(2500);
-    const markBlocked = (off, special) => {
-        const x = hubX + off.x;
-        const y = hubY + off.y;
+    const markXY = (x, y) => {
         if (x < 0 || x > 49 || y < 0 || y > 49) return;
         blocked[hopIndex(x, y)] = 1;
-        if (!special) return;
-        for (let oy = -1; oy <= 1; oy++) {
-            for (let ox = -1; ox <= 1; ox++) {
-                const nx = x + ox;
-                const ny = y + oy;
-                if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
-                specialAdj[hopIndex(nx, ny)] = 1;
-            }
-        }
+    };
+    const markOff = (off) => {
+        if (!off) return;
+        const k = off.kind || off.structureType;
+        if (stampTrafficWalkableKind(k)) return;
+        markXY(hubX + off.x, hubY + off.y);
     };
     const req = geom.requiredFit || geom.required || [];
-    for (let i = 0; i < req.length; i++) markBlocked(req[i], false);
+    for (let i = 0; i < req.length; i++) markOff(req[i]);
     const specials = geom.specials || [];
-    for (let i = 0; i < specials.length; i++) markBlocked(specials[i], true);
+    for (let i = 0; i < specials.length; i++) markOff(specials[i]);
+    const towers = geom.towers || [];
+    for (let i = 0; i < towers.length; i++) markXY(hubX + towers[i].x, hubY + towers[i].y);
     const cluster = geom.cluster || [];
-    for (let i = 0; i < cluster.length; i++) markBlocked(cluster[i], false);
-    const outer = geom.outer || [];
-    for (let i = 0; i < outer.length; i++) {
-        const x = hubX + outer[i].x;
-        const y = hubY + outer[i].y;
-        if (x < 1 || x > 48 || y < 1 || y > 48) continue;
-        if (terrain.get(x, y) === wall) continue;
-        if (!tileStandoffOk(x, y, 'extension', ensureTerrainExitDist(terrain))) continue;
-        markBlocked(outer[i], false);
-    }
+    for (let i = 0; i < cluster.length; i++) markXY(hubX + cluster[i].x, hubY + cluster[i].y);
     const parent = new Int16Array(2500);
     const dist = new Int16Array(2500);
     for (let i = 0; i < 2500; i++) {
@@ -1138,15 +1139,14 @@ function fastfillStampTrafficOk(terrain, hubX, hubY, rot, variant, goals) {
         parent[i] = from;
         q.push(x, y);
     };
-    push(hubX, hubY, -1);
-    if (!q.length) {
-        for (let dy = -1; dy <= 1; dy++) {
-            for (let dx = -1; dx <= 1; dx++) {
-                if (!dx && !dy) continue;
-                push(hubX + dx, hubY + dy, -1);
-            }
-        }
+    // Construction starts at the first DIRS8 walkable neighbor of the hub.
+    const d8 = [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1]];
+    for (let i = 0; i < d8.length && !q.length; i++) {
+        push(hubX + d8[i][0], hubY + d8[i][1], -1);
     }
+    if (!q.length) push(hubX, hubY, -1);
+    const sx = q.length ? q[0] : hubX;
+    const sy = q.length ? q[1] : hubY;
     let qi = 0;
     while (qi < q.length) {
         const x = q[qi++];
@@ -1169,15 +1169,7 @@ function fastfillStampTrafficOk(terrain, hubX, hubY, rot, variant, goals) {
             seen[i] = 1;
             qq.push(x, y);
         };
-        tryPush(hubX, hubY);
-        if (!qq.length) {
-            for (let dy = -1; dy <= 1; dy++) {
-                for (let dx = -1; dx <= 1; dx++) {
-                    if (!dx && !dy) continue;
-                    tryPush(hubX + dx, hubY + dy);
-                }
-            }
-        }
+        tryPush(sx, sy);
         let qj = 0;
         while (qj < qq.length) {
             const x = qq[qj++];
@@ -1209,11 +1201,12 @@ function fastfillStampTrafficOk(terrain, hubX, hubY, rot, variant, goals) {
             }
         }
         if (bestI < 0) continue;
-        let cur = bestI;
+        let cur = parent[bestI];
         let guard = 0;
         while (cur >= 0 && guard++ < 80) {
             const x = cur % 50;
             const y = (cur / 50) | 0;
+            if (x === sx && y === sy) break;
             const cheby = Math.max(Math.abs(x - hubX), Math.abs(y - hubY));
             if (cheby >= 1 && cheby <= 4) {
                 const seen = reachWith(cur);

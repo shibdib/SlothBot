@@ -735,7 +735,9 @@ function computeExtensionPlan(room) {
         const variant = hub ? require('planTemplates').fastfillVariantOf(room) : 0;
         const terrain = hub ? Game.map.getRoomTerrain(room.name) : null;
         let planned = hub ? fastfillExtensionTiles(hub.x, hub.y, null, rot, terrain, variant) : [];
-        planned = dropLabCollarExtensions(room, planned);
+        // Stamp extras stay even when a lab pack overlaps. Dropping them
+        // punched a 1-wide hub-ring hole that followed whichever lab
+        // cluster the CPU slice committed.
         const filled = topUpExtensionTiles(room, planned);
         return {
             mode,
