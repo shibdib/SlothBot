@@ -9,6 +9,8 @@
  * if min-cut fails. Placement stays in planRamparts.
  *
  * RCL5–7 seal: checkerboard wall/rampart.
+ * Cut tiles on a shortest owner path from the hub to an exit (one path per
+ * side) are always rampart, never wall, so remotes can leave through the seal.
  * RCL8 fighting layer (not stored in ROOM_RAMPART_SPOTS):
  *  - seal tiles are all rampart so defenders can walk the line
  *  - inner walkway ramparts on interior tiles 8-adjacent to the contour
@@ -1566,9 +1568,115 @@ function getRampartWalkCorridors(room) {
     if (room.controller) addFullPath(room.controller.pos);
     if (room.thorium) addFullPath(room.thorium.pos);
     if (room.mineral) addFullPath(room.mineral.pos);
+    addExitOwnerCorridors(room, keys);
     rampartCorridorCache[name] = keys;
     rampartCorridorTick[name] = Game.time;
     return keys;
+}
+
+/**
+ * Non-barrier tiles owners cannot walk. Walls and ramparts are ignored so
+ * the intended remote path still shows up when the seal already has a wall
+ * on it — those cut tiles then become ramparts.
+ */
+function ownerPathBlockedKeys(room) {
+    const blocked = new Set();
+    const add = (x, y) => {
+        if (x == null || y == null) return;
+        blocked.add(xyKey(x, y));
+    };
+    const skipBarrier = (t) => t === STRUCTURE_RAMPART || t === STRUCTURE_WALL
+        || t === STRUCTURE_ROAD || t === STRUCTURE_CONTAINER;
+    const isObstacle = (t) => typeof OBSTACLE_OBJECT_TYPES !== 'undefined'
+        && OBSTACLE_OBJECT_TYPES.includes(t);
+    const structs = room.structures || [];
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (!s || !s.pos) continue;
+        if (skipBarrier(s.structureType) || !isObstacle(s.structureType)) continue;
+        add(s.pos.x, s.pos.y);
+    }
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        const s = sites[i];
+        if (!s || !s.pos) continue;
+        if (skipBarrier(s.structureType) || !isObstacle(s.structureType)) continue;
+        add(s.pos.x, s.pos.y);
+    }
+    const sources = room.sources || [];
+    for (let i = 0; i < sources.length; i++) {
+        const p = sources[i] && sources[i].pos;
+        if (p) add(p.x, p.y);
+    }
+    if (room.mineral && room.mineral.pos) add(room.mineral.pos.x, room.mineral.pos.y);
+    if (room.controller && room.controller.pos) add(room.controller.pos.x, room.controller.pos.y);
+    if (room.thorium && room.thorium.pos) add(room.thorium.pos.x, room.thorium.pos.y);
+    return blocked;
+}
+
+/**
+ * One shortest 8-connected owner path from the hub to each exit side that
+ * open terrain actually has. Cut tiles on these paths are ramparts (see
+ * choosePerimeterBarrierType); outer teeth must not wall them either.
+ */
+function addExitOwnerCorridors(room, keys) {
+    const hub = room.hub;
+    if (!hub || !keys) return;
+    const terrain = Game.map.getRoomTerrain(room.name);
+    const want = {N: 0, S: 0, W: 0, E: 0};
+    for (let i = 0; i < 50; i++) {
+        if (!isTerrainWall(terrain, i, 0)) want.N = 1;
+        if (!isTerrainWall(terrain, i, 49)) want.S = 1;
+        if (!isTerrainWall(terrain, 0, i)) want.W = 1;
+        if (!isTerrainWall(terrain, 49, i)) want.E = 1;
+    }
+    let remaining = want.N + want.S + want.W + want.E;
+    if (!remaining) return;
+    const blocked = ownerPathBlockedKeys(room);
+    const hubKey = xyKey(hub.x, hub.y);
+    const seen = new Set([hubKey]);
+    const parent = Object.create(null);
+    const found = Object.create(null);
+    const q = [hub.x, hub.y];
+    let qi = 0;
+    const markSide = (side, key) => {
+        if (!side || !want[side] || found[side]) return;
+        found[side] = key;
+        remaining--;
+    };
+    while (qi < q.length && remaining) {
+        const x = q[qi++];
+        const y = q[qi++];
+        const key = xyKey(x, y);
+        if (y === 0) markSide('N', key);
+        if (y === 49) markSide('S', key);
+        if (x === 0) markSide('W', key);
+        if (x === 49) markSide('E', key);
+        if (!remaining) break;
+        for (let i = 0; i < 8; i++) {
+            const nx = x + OCTALS[i][0];
+            const ny = y + OCTALS[i][1];
+            if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
+            const nkey = xyKey(nx, ny);
+            if (seen.has(nkey)) continue;
+            if (isTerrainWall(terrain, nx, ny)) continue;
+            if (blocked.has(nkey)) continue;
+            seen.add(nkey);
+            parent[nkey] = key;
+            q.push(nx, ny);
+        }
+    }
+    const sides = ['N', 'S', 'W', 'E'];
+    for (let s = 0; s < sides.length; s++) {
+        let cur = found[sides[s]];
+        if (!cur) continue;
+        let guard = 0;
+        while (cur && guard++ < 2500) {
+            keys.add(cur);
+            if (cur === hubKey) break;
+            cur = parent[cur];
+        }
+    }
 }
 
 function isLiveBarrier(s) {
@@ -2150,8 +2258,9 @@ function isSingletonChoke(pos) {
  * Classic perimeter checkerboard (RCL5–7):
  *  - (x+y) even → constructed wall (when tile allows)
  *  - (x+y) odd  → rampart
- * Wall tiles that sit on roads, walk corridors, structures, chokes, or otherwise
- * can't take a wall get a rampart instead so the seal stays continuous and walkable.
+ * Wall tiles that sit on roads, walk corridors (including the hub-to-exit
+ * owner paths), structures, chokes, or otherwise can't take a wall get a
+ * rampart instead so the seal stays continuous and remotes can leave.
  *
  * RCL8: always rampart. Constructed walls move to outer quad-trap teeth so
  * defenders can walk the fighting line without dropping cover.
