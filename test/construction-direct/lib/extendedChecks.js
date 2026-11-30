@@ -681,7 +681,7 @@ function checkTraffic(layout, objects, plan) {
     }
     const hub = inferHub(plan, objects);
     const walk = checks.isOwnerWalkable;
-    const metrics = {chokes: [], standHits: []};
+    const metrics = {chokes: [], standHits: [], terrainChokes: []};
     if (!hub) {
         return {name: 'traffic', ok: false, failures: [{reason: 'no hub to score traffic from', x: null, y: null}], metrics};
     }
@@ -710,8 +710,29 @@ function checkTraffic(layout, objects, plan) {
             };
             const alt = shortestPathTiles(terrain, tileObjs, start, adj, blockedWalk);
             if (!alt) {
-                metrics.chokes.push({x: p.x, y: p.y, kind: g.kind});
-                failures.push({reason: `single-tile choke on hub-to-${g.kind} road at (${p.x},${p.y})`, x: p.x, y: p.y});
+                // Unique even with obstacle structures ignored is a terrain
+                // canyon (or a 1-wide wall-road stub). The planner cannot
+                // open a second lane there; record it, do not fail.
+                const terrainWalk = (t, objs, x, y) => {
+                    if (x < 0 || y < 0 || x > 49 || y > 49) return false;
+                    if (x === p.x && y === p.y) return false;
+                    if (rules.isTerrainWall(t, x, y)) {
+                        const list = objs.get(key(x, y)) || [];
+                        return list.some((o) => o.type === 'road');
+                    }
+                    return true;
+                };
+                const terrainAlt = shortestPathTiles(terrain, tileObjs, start, adj, terrainWalk);
+                if (!terrainAlt) {
+                    metrics.terrainChokes.push({
+                        x: p.x, y: p.y, kind: g.kind,
+                        reason: `terrain-only unique path hub-to-${g.kind}; no second walkable lane`,
+                    });
+                    metrics.chokes.push({x: p.x, y: p.y, kind: g.kind, terrain: true});
+                } else {
+                    metrics.chokes.push({x: p.x, y: p.y, kind: g.kind});
+                    failures.push({reason: `single-tile choke on hub-to-${g.kind} road at (${p.x},${p.y})`, x: p.x, y: p.y});
+                }
             }
         }
     }

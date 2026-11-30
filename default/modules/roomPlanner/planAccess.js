@@ -888,7 +888,17 @@ function extraIsFiller(extra) {
  * tile. Dead-end side branches (the other reserved tile still has ≥3
  * neighbors) stay buildable.
  */
-function extraShrinksHarvest(blocked, extra, cache) {
+function shrinkBlocked(blocked, terrain, obstacles, extraKeys, x, y, roads) {
+    if (blocked) return blockedAt(blocked, x, y) && !(extraKeys && extraKeys.has(keyOf(x, y)));
+    if (!inBounds(x, y)) return true;
+    const k = keyOf(x, y);
+    if (extraKeys && extraKeys.has(k)) return false;
+    if (roads && roads.has(k)) return false;
+    if (obstacles && obstacles.has(k)) return true;
+    return !!(terrain && isTerrainWall(terrain, x, y));
+}
+
+function extraShrinksHarvest(blocked, extra, cache, terrain, obstacles) {
     if (!cache || !extraIsFiller(extra) || !extra.keys || !extra.keys.size) return false;
     const reserved = cache.reserved;
     const wide = cache.wide;
@@ -906,10 +916,11 @@ function extraShrinksHarvest(blocked, extra, cache) {
         const x = +k.slice(0, comma);
         const y = +k.slice(comma + 1);
         let extraOpen = 0;
+        const roads = cache.roads;
         for (let e = 0; e < CARD.length; e++) {
             const ox = x + CARD[e][0];
             const oy = y + CARD[e][1];
-            if (blockedAt(blocked, ox, oy) && !extra.keys.has(keyOf(ox, oy))) continue;
+            if (shrinkBlocked(blocked, terrain, obstacles, extra.keys, ox, oy, roads)) continue;
             extraOpen++;
         }
         // A dead-end spur (≤2 cardinal walks) is not the second harvest lane.
@@ -921,7 +932,8 @@ function extraShrinksHarvest(blocked, extra, cache) {
             const nx = x + CARD[d][0];
             const ny = y + CARD[d][1];
             if (!onStrip(keyOf(nx, ny))) continue;
-            if (blockedAt(blocked, nx, ny)) continue;
+            if (shrinkBlocked(blocked, terrain, obstacles, extra.keys, nx, ny, roads)
+                && !extra.keys.has(keyOf(nx, ny))) continue;
             let before = 0;
             let after = 0;
             for (let e = 0; e < CARD.length; e++) {
@@ -929,7 +941,7 @@ function extraShrinksHarvest(blocked, extra, cache) {
                 const oy = ny + CARD[e][1];
                 const ok = keyOf(ox, oy);
                 const isExtra = extra.keys.has(ok);
-                if (!isExtra && blockedAt(blocked, ox, oy)) continue;
+                if (!isExtra && shrinkBlocked(blocked, terrain, obstacles, extra.keys, ox, oy, roads)) continue;
                 before++;
                 if (!isExtra) after++;
             }
@@ -942,11 +954,27 @@ function extraShrinksHarvest(blocked, extra, cache) {
     return false;
 }
 
-/**
- * Upgraders need the controller ring. A filler on a range-1 tile boxes
- * the controller behind RCL 5–7 checkerboard walls even when RCL 8
- * ramparts still look open to pathability.
- */
+function extraTakesHarvestStand(terrain, spec, extra) {
+    if (!extra || !extra.keys || !extra.keys.size) return false;
+    const groups = accessGroups(terrain, spec);
+    for (let g = 0; g < groups.length; g++) {
+        const id = groups[g].id || '';
+        if (id.indexOf('exit:') === 0) continue;
+        const tiles = groups[g].tiles || [];
+        let remain = 0;
+        let took = false;
+        for (let t = 0; t < tiles.length; t++) {
+            if (extra.keys.has(tiles[t].key)) {
+                took = true;
+                continue;
+            }
+            remain++;
+        }
+        if (took && remain === 0) return true;
+    }
+    return false;
+}
+
 function extraOnControllerAdj(spec, extra) {
     if (!spec || !spec.controller || !extraIsFiller(extra) || !extra.keys.size) return false;
     const cx = spec.controller.x;
@@ -1134,10 +1162,6 @@ function accessGuard(room, plannedTiles) {
     }
     const extraNew = extraNewKeys(extra.keys, cache && cache.obstacles);
     const addsKey = extraAddsKeyGoal(live.keyTiles, extra.tiles);
-    const hitsHarvest = cache && extraNew.some(function (k) {
-        return (cache.reserved && cache.reserved.has(k))
-            || (cache.wide && cache.wide.has(k));
-    });
     if (!extra.keys.size) {
         for (let i = 0; i < extra.tiles.length; i++) {
             const t = extra.tiles[i];
@@ -1158,10 +1182,21 @@ function accessGuard(room, plannedTiles) {
         if (cache) rememberFailed(cache, extraNew);
         return false;
     }
+    if (extraTakesHarvestStand(terrain, spec, extra)) {
+        if (cache) rememberFailed(cache, extraNew);
+        return false;
+    }
     // Harvest reserved is only the source/controller/mineral walk, not every
-    // tower path: that filled the room and made every tryPlace re-flood.
-    // Re-flood when this placement is on that walk or adds a key structure.
-    if (cache && !addsKey && !hitsHarvest) {
+    // tower path. A filler on that strip is decided from the cached 2-wide
+    // set (no room flood). Re-flood only when a new key structure lands or
+    // the cache is cold. Trunk 2-wide keys join the same reserved set.
+    if (cache) mergeTrunkReserved(room, cache.reserved, cache.wide);
+    if (cache && extraIsFiller(extra)
+        && extraShrinksHarvest(null, extra, cache, terrain, cache.obstacles)) {
+        rememberFailed(cache, extraNew);
+        return false;
+    }
+    if (cache && !addsKey) {
         extra.keys.forEach(function (k) { cache.obstacles.add(k); });
         live.keys.forEach(function (k) { cache.obstacles.add(k); });
         return true;
@@ -1225,15 +1260,19 @@ function accessGuard(room, plannedTiles) {
     }
     const wide = new Set(reserved);
     inflateNarrowReserved(wide, blocked);
-    if (!harvestCut && !keyCut && extraShrinksHarvest(blocked, extra, cache)) {
+    mergeTrunkReserved(room, reserved, wide);
+    if (!harvestCut && !keyCut && extraShrinksHarvest(blocked, extra, cache, terrain, obstacles)) {
         if (cache) rememberFailed(cache, extraNew);
         return false;
     }
+    const roads = new Set(live.roads);
+    extra.roads.forEach(function (k) { roads.add(k); });
     ACCESS_GUARD_CACHE[cacheKey] = {
         origin: {x: origin.x, y: origin.y},
         obstacles: harvestCut || keyCut ? new Set(live.keys) : obstacles,
         reserved: reserved,
         wide: wide,
+        roads: roads,
         reached: reached,
         ok: !harvestCut && !keyCut,
         failed: (cache && cache.keyCount === keyCount && cache.failed) || new Set(),
@@ -1503,19 +1542,71 @@ function isAccessReservedTile(reserved, x, y) {
     return !!(reserved && reserved.has(keyOf(x, y)));
 }
 
+function trunkKeyToComma(k) {
+    if (!k || k.indexOf(',') >= 0) return k;
+    const i = k.indexOf('x');
+    if (i < 1) return k;
+    return k.slice(0, i) + ',' + k.slice(i + 1);
+}
+
+function mergeTrunkReserved(room, reserved, wide) {
+    if (!room || !reserved) return;
+    try {
+        const trunk = require('planGeomRoads').getTrunkRoadTiles(room);
+        if (!trunk || !trunk.size) return;
+        trunk.forEach(function (k) {
+            const nk = trunkKeyToComma(k);
+            reserved.add(nk);
+            if (wide) wide.add(nk);
+        });
+    } catch (e) { /* trunk optional until the road layer exists */ }
+}
+
 /**
- * True when (x,y) sits on the harvest walk or its narrow-canyon halo.
- * Fill-link candidates skip these so a mineral/intake link does not pinch
- * the last source or controller road.
+ * Harvest walk + canyon halo + the 2-wide haul trunk from planGeomRoads.
+ * Lab pack search and fill-link ranking treat these as a hard skip.
+ */
+function harvestReservedKeys(room) {
+    const out = new Set();
+    if (!room) return out;
+    const cache = ACCESS_GUARD_CACHE[room.name || '_'];
+    if (cache) {
+        if (cache.reserved) cache.reserved.forEach(function (k) { out.add(k); });
+        if (cache.wide) cache.wide.forEach(function (k) { out.add(k); });
+    }
+    try {
+        const trunk = require('planGeomRoads').getTrunkRoadTiles(room);
+        if (trunk) {
+            trunk.forEach(function (k) { out.add(trunkKeyToComma(k)); });
+        }
+    } catch (e) { /* optional */ }
+    return out;
+}
+
+function trunkHasTile(room, x, y) {
+    try {
+        const trunk = require('planGeomRoads').getTrunkRoadTiles(room);
+        if (!trunk || !trunk.size) return false;
+        if (trunk.has(keyOf(x, y))) return true;
+        return trunk.has(x + 'x' + y);
+    } catch (e) {
+        return false;
+    }
+}
+
+/**
+ * True when (x,y) sits on the harvest walk, its narrow-canyon halo, or
+ * the 2-wide hub-to-harvest trunk.
  */
 function isHarvestWidthTile(room, x, y) {
     if (!room) return false;
-    const cache = ACCESS_GUARD_CACHE[room.name || '_'];
-    if (!cache) return false;
     const k = keyOf(x, y);
-    if (cache.reserved && cache.reserved.has(k)) return true;
-    if (cache.wide && cache.wide.has(k)) return true;
-    return false;
+    const cache = ACCESS_GUARD_CACHE[room.name || '_'];
+    if (cache) {
+        if (cache.reserved && cache.reserved.has(k)) return true;
+        if (cache.wide && cache.wide.has(k)) return true;
+    }
+    return trunkHasTile(room, x, y);
 }
 
 /** Drop hubs that sit on reserved harvest / upgrade / exit walk tiles. */
@@ -1553,5 +1644,6 @@ module.exports = {
     reservedKeysFromPackedCorridors,
     isAccessReservedTile,
     isHarvestWidthTile,
+    harvestReservedKeys,
     filterHubsOffReserved,
 };

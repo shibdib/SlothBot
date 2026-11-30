@@ -849,11 +849,15 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   (the economy/defence winner is still committed so a cheap fastfill does
   not fall through to a heavy stamp); later layers skip a slot that would
   cut the walk. Harvest reserved is the source/controller/mineral corridor
-  only, so tryPlace does not re-flood on every tower path. Fillers may not
-  shrink a still-wide harvest lane to a unique tile, sit on a controller
-  range-1 stand, or take a key structure's last walkable neighbor. A source
-  or mineral with no plains harvest ring gets a short wall-road stub so the
-  stand stays walkable. RCL 8 spends all 6 link slots (hub, sources,
+  plus the 2-wide haul trunk; lab pack `tileOk` skips those tiles so a
+  cluster never seats on the strip. The flood is cached per room and
+  updated per placed tile (re-flood only on a new key structure). Fillers
+  may not shrink a still-wide harvest lane to a unique tile, sit on a
+  controller range-1 stand, or take a key structure's last walkable
+  neighbor. A source or mineral with no plains harvest ring gets a short
+  wall-road stub so the stand stays walkable. Traffic treats a single-tile
+  choke that is unique even with structures ignored as a documented
+  terrain exception. RCL 8 spends all 6 link slots (hub, sources,
   controller, then mineral / shortest-haul exit-intake off the harvest
   canyon). `test/planner-access-harness.js`.
 - **2026-11-28** — Remote NPC invader defense. Detection no longer waits on a fresh 150-tick intel window or the 15-tick empty `invaderCheck` cooldown; Invader reservations still stamp; assigned remotes stamp past linear 2. A healer-backed invader wave is a duo (including gated), not a solo that flees. Part counts stamp on INTEL so sizing survives after civilians leave. Observers run `invaderCheck` so a gone wave or a dead L0 core can resume. L1 cores with no towers are clearable; L2+ still skip. Patrol queues on the remote pass. `test/remote-invader-defense-harness.js`.
