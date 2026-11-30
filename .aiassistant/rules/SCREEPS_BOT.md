@@ -849,8 +849,10 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   (the economy/defence winner is still committed so a cheap fastfill does
   not fall through to a heavy stamp); later layers skip a slot that would
   cut the walk. Harvest reserved is the source/controller/mineral corridor
-  only, so tryPlace does not re-flood on every tower path. A source or
-  mineral with no plains harvest ring gets a short wall-road stub so the
+  only, so tryPlace does not re-flood on every tower path. Fillers may not
+  shrink a still-wide harvest lane to a unique tile, sit on a controller
+  range-1 stand, or take a key structure's last walkable neighbor. A source
+  or mineral with no plains harvest ring gets a short wall-road stub so the
   stand stays walkable. RCL 8 spends all 6 link slots (hub, sources,
   controller, then mineral / shortest-haul exit-intake off the harvest
   canyon). `test/planner-access-harness.js`.

@@ -12,6 +12,7 @@
  */
 
 const OCT = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
+const CARD = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const SPAWN_LEAVE_CHEBY = 3;
 const UPGRADE_RANGE = 3;
 const TOWER_SEPARATION = 2;
@@ -845,7 +846,147 @@ function extraAddsKeyGoal(liveTiles, extraTiles) {
     for (let i = 0; i < tiles.length; i++) {
         const t = tiles[i];
         if (!t || !KEY_STRUCTURE_TYPES[t.structureType]) continue;
-        if (!seen.has(keyOf(t.x, t.y))) return true;
+        if (seen.has(keyOf(t.x, t.y))) continue;
+        // Growing a lab cluster: the first lab already proved the pocket
+        // is open. Re-flooding every mate boxed the rest of the 10.
+        if (t.structureType === 'lab') {
+            let nextToLab = false;
+            for (let j = 0; j < live.length; j++) {
+                if (live[j].structureType !== 'lab') continue;
+                if (cheby(live[j].x, live[j].y, t.x, t.y) === 1) {
+                    nextToLab = true;
+                    break;
+                }
+            }
+            if (nextToLab) continue;
+        }
+        return true;
+    }
+    return false;
+}
+
+/**
+ * True when extra occupies the last owner-walkable stand next to a live
+ * key structure. Cheap reject: no flood. Catches a later extension/link
+ * boxing a tower or lab that the harvest reserved set does not cover.
+ */
+function extraIsFiller(extra) {
+    const tiles = (extra && extra.tiles) || [];
+    for (let i = 0; i < tiles.length; i++) {
+        const st = tiles[i] && tiles[i].structureType;
+        if (st === 'extension' || st === 'observer' || st === 'nuker'
+            || st === 'powerSpawn' || st === 'factory') {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * True when a filler sits on the harvest strip and leaves a reserved
+ * neighbor with ≤2 open walks — shrinking a 2-wide corridor to a unique
+ * tile. Dead-end side branches (the other reserved tile still has ≥3
+ * neighbors) stay buildable.
+ */
+function extraShrinksHarvest(blocked, extra, cache) {
+    if (!cache || !extraIsFiller(extra) || !extra.keys || !extra.keys.size) return false;
+    const reserved = cache.reserved;
+    const wide = cache.wide;
+    if ((!reserved || !reserved.size) && (!wide || !wide.size)) return false;
+    const onStrip = (k) => (reserved && reserved.has(k)) || (wide && wide.has(k));
+    const it = extra.keys.values();
+    let step = it.next();
+    while (!step.done) {
+        const k = step.value;
+        if (!onStrip(k)) {
+            step = it.next();
+            continue;
+        }
+        const comma = k.indexOf(',');
+        const x = +k.slice(0, comma);
+        const y = +k.slice(comma + 1);
+        let extraOpen = 0;
+        for (let e = 0; e < CARD.length; e++) {
+            const ox = x + CARD[e][0];
+            const oy = y + CARD[e][1];
+            if (blockedAt(blocked, ox, oy) && !extra.keys.has(keyOf(ox, oy))) continue;
+            extraOpen++;
+        }
+        // A dead-end spur (≤2 cardinal walks) is not the second harvest lane.
+        if (extraOpen <= 2) {
+            step = it.next();
+            continue;
+        }
+        for (let d = 0; d < CARD.length; d++) {
+            const nx = x + CARD[d][0];
+            const ny = y + CARD[d][1];
+            if (!onStrip(keyOf(nx, ny))) continue;
+            if (blockedAt(blocked, nx, ny)) continue;
+            let before = 0;
+            let after = 0;
+            for (let e = 0; e < CARD.length; e++) {
+                const ox = nx + CARD[e][0];
+                const oy = ny + CARD[e][1];
+                const ok = keyOf(ox, oy);
+                const isExtra = extra.keys.has(ok);
+                if (!isExtra && blockedAt(blocked, ox, oy)) continue;
+                before++;
+                if (!isExtra) after++;
+            }
+            // Dead-end spurs already have <3 walks. Only refuse shrinking
+            // a still-wide corridor tile down to a unique path.
+            if (before >= 3 && after <= 2) return true;
+        }
+        step = it.next();
+    }
+    return false;
+}
+
+/**
+ * Upgraders need the controller ring. A filler on a range-1 tile boxes
+ * the controller behind RCL 5–7 checkerboard walls even when RCL 8
+ * ramparts still look open to pathability.
+ */
+function extraOnControllerAdj(spec, extra) {
+    if (!spec || !spec.controller || !extraIsFiller(extra) || !extra.keys.size) return false;
+    const cx = spec.controller.x;
+    const cy = spec.controller.y;
+    const it = extra.keys.values();
+    let step = it.next();
+    while (!step.done) {
+        const comma = step.value.indexOf(',');
+        const x = +step.value.slice(0, comma);
+        const y = +step.value.slice(comma + 1);
+        if (cheby(x, y, cx, cy) === 1) return true;
+        step = it.next();
+    }
+    return false;
+}
+
+function extraTakesLastStand(terrain, live, extra) {
+    if (!extra || !extra.keys || !extra.keys.size) return false;
+    // Stamp keys (lab/link/tower) sit next to each other on purpose.
+    // Only leftover fillers (extensions and RCL8 specials) box a stand.
+    if (!extraIsFiller(extra)) return false;
+    const tiles = (live && live.keyTiles) || [];
+    for (let i = 0; i < tiles.length; i++) {
+        const t = tiles[i];
+        let remain = 0;
+        let took = false;
+        for (let d = 0; d < OCT.length; d++) {
+            const nx = t.x + OCT[d][0];
+            const ny = t.y + OCT[d][1];
+            if (!inBounds(nx, ny)) continue;
+            if (isTerrainWall(terrain, nx, ny)) continue;
+            const k = keyOf(nx, ny);
+            if (live.keys && live.keys.has(k) && !(live.roads && live.roads.has(k))) continue;
+            if (extra.keys.has(k)) {
+                took = true;
+                continue;
+            }
+            remain++;
+        }
+        if (took && remain === 0) return true;
     }
     return false;
 }
@@ -994,7 +1135,8 @@ function accessGuard(room, plannedTiles) {
     const extraNew = extraNewKeys(extra.keys, cache && cache.obstacles);
     const addsKey = extraAddsKeyGoal(live.keyTiles, extra.tiles);
     const hitsHarvest = cache && extraNew.some(function (k) {
-        return cache.reserved && cache.reserved.has(k);
+        return (cache.reserved && cache.reserved.has(k))
+            || (cache.wide && cache.wide.has(k));
     });
     if (!extra.keys.size) {
         for (let i = 0; i < extra.tiles.length; i++) {
@@ -1008,6 +1150,14 @@ function accessGuard(room, plannedTiles) {
 
     const keyCount = (live.keyTiles && live.keyTiles.length) || 0;
     if (cache && extraAlreadyFailed(cache, extraNew, keyCount)) return false;
+    if (extraTakesLastStand(terrain, live, extra)) {
+        if (cache) rememberFailed(cache, extraNew);
+        return false;
+    }
+    if (extraOnControllerAdj(spec, extra)) {
+        if (cache) rememberFailed(cache, extraNew);
+        return false;
+    }
     // Harvest reserved is only the source/controller/mineral walk, not every
     // tower path: that filled the room and made every tryPlace re-flood.
     // Re-flood when this placement is on that walk or adds a key structure.
@@ -1075,6 +1225,10 @@ function accessGuard(room, plannedTiles) {
     }
     const wide = new Set(reserved);
     inflateNarrowReserved(wide, blocked);
+    if (!harvestCut && !keyCut && extraShrinksHarvest(blocked, extra, cache)) {
+        if (cache) rememberFailed(cache, extraNew);
+        return false;
+    }
     ACCESS_GUARD_CACHE[cacheKey] = {
         origin: {x: origin.x, y: origin.y},
         obstacles: harvestCut || keyCut ? new Set(live.keys) : obstacles,
