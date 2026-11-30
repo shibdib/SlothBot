@@ -6,14 +6,14 @@
  * A 2x2 mask paths as one footprint. A step that does not fit drops the
  * mask and the squad snakes until a 2x2 step has fit for two ticks.
  *
- * Move model: squadMoveMode reads the world once (rooms, door band,
- * fatigue, swamp landing) and classifies. Each mode writes every body's
- * intent once from those facts. Formed bodies all step toward the target
- * square or all hold. A body not on that square paths toward its slot —
- * including across an exit — and is never rewritten inland off a door it
- * still needs. Exit crossing is the same model with the next square one
- * step through the door. Swamp that tires one body holds the other three
- * so the square stays a square.
+ * Move model: world facts (rooms, door band, live fatigue, swamp landing)
+ * are read once. squadMoveMode classifies from those facts and returns a
+ * mode. Each mode writes every body's intent once. Formed bodies all step
+ * toward the target square or all hold. A body not on that square paths
+ * toward its slot — including across an exit — and is never rewritten
+ * inland off a door it still needs. Exit crossing is the same model with
+ * the next square one step through the door. Any tired member holds the
+ * whole 2x2 so the square stays a square.
  *
  * Invariants (not intent rules — cost grids, traffic, issue time):
  *   ownPass  — shove-able own creeps are passable on the target-square grid
@@ -54,9 +54,6 @@ const ROAD = 3;
 const SWAMP = 5;
 const BLOCKED = 255;
 const FAR_BLOCK_TICKS = 10;
-// A pre-ring fatigue hold is only useful while current fatigue is decaying
-// toward a roll that is actually clean. A few ticks is the whole budget.
-const FATIGUE_HOLD_CAP = 3;
 const STRAGGLER_TICKS = 40;
 const REFORM_TICKS = 15;
 const LATCH_TICKS = 2;
@@ -959,7 +956,7 @@ function assignMinTotal(members, slots) {
         }
     }
     walk(0, 0, '');
-    return best || Object.create(null);
+    return occupyOwnSlots(list, best || Object.create(null));
 }
 
 function packSaved(sq, gap, goal, costAt) {
@@ -1123,11 +1120,57 @@ function squareStepToward(ax, ay, goal, costAt) {
     return best;
 }
 
+// Two bodies already standing on each other's assigned slots hold a legal
+// square. Give them those tiles instead of issuing a swap.
+function occupyOwnSlots(members, assign) {
+    if (!assign) return assign;
+    const list = members || [];
+    for (let i = 0; i < list.length; i++) {
+        const a = list[i];
+        if (!a) continue;
+        const sa = assign[a.name];
+        if (!sa || (a.x === sa.x && a.y === sa.y)) continue;
+        for (let j = i + 1; j < list.length; j++) {
+            const b = list[j];
+            if (!b) continue;
+            const sb = assign[b.name];
+            if (!sb) continue;
+            if (a.x === sb.x && a.y === sb.y && b.x === sa.x && b.y === sa.y) {
+                assign[a.name] = sb;
+                assign[b.name] = sa;
+            }
+        }
+    }
+    return assign;
+}
+
 function assignSlots(members, slots, saved, anchor) {
-    if (sameAnchor(saved, anchor) && assignmentCovers(saved.assign, members)) return saved.assign;
-    const left = (members || []).slice();
+    if (sameAnchor(saved, anchor) && assignmentCovers(saved.assign, members)) {
+        return occupyOwnSlots(members, saved.assign);
+    }
+    const list = members || [];
     const assign = Object.create(null);
+    const taken = Object.create(null);
+    const left = [];
+    for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m) continue;
+        let sit = -1;
+        for (let s = 0; s < slots.length; s++) {
+            if (!taken[s] && slots[s].x === m.x && slots[s].y === m.y) {
+                sit = s;
+                break;
+            }
+        }
+        if (sit >= 0) {
+            assign[m.name] = slots[sit];
+            taken[sit] = 1;
+        } else {
+            left.push(m);
+        }
+    }
     for (let s = 0; s < slots.length && left.length; s++) {
+        if (taken[s]) continue;
         let best = 0;
         let bd = 99;
         for (let i = 0; i < left.length; i++) {
@@ -1138,30 +1181,36 @@ function assignSlots(members, slots, saved, anchor) {
             }
         }
         assign[left[best].name] = slots[s];
+        taken[s] = 1;
         left.splice(best, 1);
     }
-    return assign;
+    return occupyOwnSlots(list, assign);
 }
 
-// A seated mate steps off the tile someone needs. Own creeps swap and chain
-// in one tick, so a hold on an occupied next step is a missed move.
+// A seated mate steps off the tile someone needs. The yield is a step
+// that closes range to the blocker's own slot (same Chebyshev / euclidean
+// measure as closestAnyStep). Swap onto the mover only when neither body
+// has a progress step that is not the other's tile.
 function yieldDir(blocker, mover, assign, costAt, claimed) {
-    const want = assign && mover && assign[mover.name];
-    const options = [];
-    if (want && chebyshev(blocker.x, blocker.y, want.x, want.y) === 1) options.push(want);
-    if (mover) options.push({x: mover.x, y: mover.y});
-    for (let d = 1; d <= 8; d++) {
-        options.push({x: blocker.x + DX[d], y: blocker.y + DY[d]});
+    const own = assign && assign[blocker.name];
+    const avoid = mover ? {x: mover.x, y: mover.y} : null;
+    if (own) {
+        const toward = closestAnyStep(blocker, own, costAt, claimed, avoid);
+        if (toward) return toward;
     }
-    for (let i = 0; i < options.length; i++) {
-        const tile = options[i];
-        if (tile.x < 0 || tile.y < 0 || tile.x > 49 || tile.y > 49) continue;
-        if (costAt && costAt(tile.x, tile.y) >= BLOCKED) continue;
-        const key = tile.x + ',' + tile.y;
-        if (claimed[key] && claimed[key] !== blocker.name) continue;
-        const dir = dirFromDelta(tile.x - blocker.x, tile.y - blocker.y);
-        if (!dir) continue;
-        return dir;
+    const moverSlot = assign && mover && assign[mover.name];
+    const moverProgress = mover && moverSlot
+        ? closestAnyStep(mover, moverSlot, costAt, claimed, {x: blocker.x, y: blocker.y})
+        : 0;
+    if (mover && !moverProgress && avoid) {
+        if (avoid.x >= 0 && avoid.y >= 0 && avoid.x <= 49 && avoid.y <= 49
+            && !(costAt && costAt(avoid.x, avoid.y) >= BLOCKED)) {
+            const key = avoid.x + ',' + avoid.y;
+            if (!(claimed[key] && claimed[key] !== blocker.name)) {
+                const dir = dirFromDelta(avoid.x - blocker.x, avoid.y - blocker.y);
+                if (dir) return dir;
+            }
+        }
     }
     return 0;
 }
@@ -1171,7 +1220,7 @@ function yieldDir(blocker, mover, assign, costAt, claimed) {
 // tie-break. Only empty walkable tiles qualify. A tile occupied by a
 // non-squad creep is not a step: issuing move() onto it does not advance the
 // body, so the square would repeat a doomed step instead of re-forming.
-function closestAnyStep(m, slot, costAt) {
+function closestAnyStep(m, slot, costAt, claimed, avoid) {
     if (!m || !slot) return 0;
     const now = chebyshev(m.x, m.y, slot.x, slot.y);
     const nowSq = (m.x - slot.x) * (m.x - slot.x) + (m.y - slot.y) * (m.y - slot.y);
@@ -1182,7 +1231,9 @@ function closestAnyStep(m, slot, costAt) {
         const nx = m.x + DX[dir];
         const ny = m.y + DY[dir];
         if (nx < 1 || ny < 1 || nx > 48 || ny > 48) continue;
+        if (avoid && nx === avoid.x && ny === avoid.y) continue;
         if (costAt && costAt(nx, ny) >= BLOCKED) continue;
+        if (claimed && claimed[nx + ',' + ny] && claimed[nx + ',' + ny] !== m.name) continue;
         const d = chebyshev(nx, ny, slot.x, slot.y);
         const sq = (nx - slot.x) * (nx - slot.x) + (ny - slot.y) * (ny - slot.y);
         if (d < bestD || (d === bestD && sq < bestSq)) {
@@ -1290,6 +1341,22 @@ function stepsToSlots(members, assign, costAt, allowEdge) {
             }
             const vac = yieldDir(occ, m, assign, costAt, claimed);
             if (!vac) {
+                const own = assign && assign[m.name];
+                const around = own
+                    ? closestAnyStep(m, own, costAt, claimed, {x: occ.x, y: occ.y})
+                    : 0;
+                if (around) {
+                    const ax = m.x + DX[around];
+                    const ay = m.y + DY[around];
+                    if (!(taken[ax + ',' + ay] && taken[ax + ',' + ay] !== m.name)) {
+                        dir[m.name] = around;
+                        taken[ax + ',' + ay] = m.name;
+                        why[m.name] = 'free';
+                    } else {
+                        why[m.name] = 'blocked';
+                    }
+                    continue;
+                }
                 why[m.name] = 'blocked';
                 continue;
             }
@@ -1479,23 +1546,6 @@ function predictRoll(members, dir, costAt, costAtFar) {
     };
 }
 
-// 'go', 'tired', or 'blocked'. A roll whose approach step leaves fatigue
-// is not started: the square holds until live MOVE can make every step
-// before the roll-in leave 0. A body that never clears still goes.
-function rollGate(members, dir, along, costAt, costAtFar, forced) {
-    const inland = pairCoords(dir, along, 'in1');
-    if (costAtFar && inland && inland[0] && inland[1]
-        && (!tileOpen(costAtFar, inland[0].x, inland[0].y) || !tileOpen(costAtFar, inland[1].x, inland[1].y))) {
-        return {result: 'blocked', predict: ''};
-    }
-    const pred = predictRoll(members, dir, costAt, costAtFar);
-    if (forced || pred.clean) return {result: 'go', predict: pred.text};
-    // Current fatigue will decay into a clean roll. A plain step that still
-    // leaves fatigue at 0 will never clear under fire, so the cross is forced.
-    if (pred.waitHelps) return {result: 'tired', predict: pred.text};
-    return {result: 'body', predict: pred.text};
-}
-
 // A formed square moves on a tick only when every body can move.
 function squareFatigued(members) {
     if (!members || members.length !== 4 || !isSquare(members)) return false;
@@ -1567,15 +1617,6 @@ function stepWouldTire(members, intents, leader, costAt, costAtFrom) {
     return false;
 }
 
-function tileFactor(costAt, x, y) {
-    if (!costAt) return 2;
-    const c = costAt(x, y);
-    if (c >= BLOCKED) return 2;
-    if (c >= SWAMP) return 10;
-    if (c === ROAD) return 1;
-    return 2;
-}
-
 // Fatigue still on the creep when the next tick's user code runs.
 // movement.js sets fatigue to (non-MOVE parts, plus filled CARRY) times the
 // DESTINATION terrain: road 1, plain 2, swamp 10. It does not divide by MOVE.
@@ -1589,101 +1630,6 @@ function fatigueAfterStep(m, factor) {
     if (move <= 0) return weight > 0 ? 99 : 0;
     const left = weight * factor - 2 * move;
     return left > 0 ? left : 0;
-}
-
-function stepsOntoRing(m, dir) {
-    if (!m || !dir || onEdge(m.x, m.y)) return false;
-    const nx = m.x + DX[dir];
-    const ny = m.y + DY[dir];
-    return nx < 0 || ny < 0 || nx > 49 || ny > 49 || onEdge(nx, ny);
-}
-
-function landingRate(m, dir, costFar) {
-    if (!m || !dir || !costFar) return 0;
-    const col = (dir === 1 || dir === 5) ? m.x : m.y;
-    const land = farInland(dir, col, 1);
-    if (!land) return 0;
-    const rate = terrainRate(costFar, land.x, land.y);
-    return rate < 0 ? 0 : rate;
-}
-
-function roomCost(m, leader, costAt, costAtFrom) {
-    if (costAtFrom && leader && m && m.room !== leader.room) return costAtFrom;
-    return costAt;
-}
-
-// Fatigue left by this step. The tile that matters is the one the body
-// steps onto. Stepping onto the exit from inside the room clears fatigue
-// (movement.js isAtEdge). The far landing is the step after that.
-function stepLeavesFatigue(m, dir, costHere, costFar) {
-    if (!m || !dir || (m.fatigue || 0) > 0) return (m && (m.fatigue || 0) > 0);
-    const nx = m.x + DX[dir];
-    const ny = m.y + DY[dir];
-    const leaves = nx < 0 || ny < 0 || nx > 49 || ny > 49 || onEdge(nx, ny) || edgeExitStep(m.x, m.y, dir);
-    // Stepping onto the exit from inside clears fatigue. The roll-in is the
-    // next tick, and it must not keep a fresh rear off the door.
-    if (leaves) return false;
-    return fatigueAfterStep(m, tileFactor(costHere, nx, ny)) > 0;
-}
-
-// Before anyone has crossed, the whole roll has to be fatigue-feasible:
-// the tile each body steps onto now, and the exit it takes next, must leave
-// fatigue 0. Otherwise nobody steps onto the ring. After the first body is
-// across, a tired body only holds itself. Steps that are not the cross are
-// left alone.
-function holdTiredExit(intents, members, costAt, costAtFrom, costAtFar, leader, cross) {
-    const list = members || [];
-    const info = cross && cross.dir ? cross : null;
-    const dir = info && info.dir;
-    let anyoneAcross = false;
-    for (let i = 0; i < list.length; i++) {
-        if (list[i] && info && info.to && list[i].room === info.to) anyoneAcross = true;
-    }
-    let squadBlock = false;
-    // Lane-forced and body-forced crosses are already the split we accepted.
-    // Holding them waits forever: the terrain or the body never becomes clean.
-    const release = info && (info.forced || info.body);
-    if (!anyoneAcross && dir && !release) {
-        if (anyFatigue(list)) squadBlock = true;
-        // Dojo SB-24 seed 4: a latched cross kept dir while the square was
-        // still 9 rows inland. Every plain step leaves a heavy body some
-        // fatigue, so all four held at fatigue 0 for 50 ticks. Only the roll
-        // itself (a body on the ring or stepping onto it) must be clean.
-        let rolling = false;
-        for (let i = 0; i < list.length; i++) {
-            const m = list[i];
-            if (!m || (info.to && m.room === info.to)) continue;
-            const st = intents[m.name];
-            if (onEdge(m.x, m.y) || stepsOntoRing(m, (st && st.dir) || dir)) rolling = true;
-        }
-        for (let i = 0; i < list.length && !squadBlock && rolling; i++) {
-            const m = list[i];
-            if (!m || (info.to && m.room === info.to)) continue;
-            const here = roomCost(m, leader, costAt, costAtFrom);
-            if (stepLeavesFatigue(m, dir, here, costAtFar)) squadBlock = true;
-        }
-    }
-    for (let i = 0; i < list.length; i++) {
-        const m = list[i];
-        if (!m || (info && info.to && m.room === info.to)) continue;
-        const step = intents[m.name];
-        const stepDir = step && step.dir || 0;
-        const along = dir && stepDir === dir;
-        const onto = stepsOntoRing(m, stepDir) || (onEdge(m.x, m.y) && along);
-        if (!squadBlock && !onto) continue;
-        if (squadBlock && !along && !onto && !onEdge(m.x, m.y)) continue;
-        const here = roomCost(m, leader, costAt, costAtFrom);
-        const own = (m.fatigue || 0) > 0 || (!release && dir && stepLeavesFatigue(m, dir, here, costAtFar));
-        if (!squadBlock && !own) continue;
-        if (onEdge(m.x, m.y) && (m.fatigue || 0) === 0) {
-            const back = inlandDir(m.x, m.y);
-            intents[m.name] = back
-                ? {dir: back, source: 'hold', action: 'wait', reason: 'fatigue', fat: m.fatigue || 0}
-                : {dir: 0, source: 'hold', action: 'wait', reason: 'fatigue', fat: m.fatigue || 0};
-        } else {
-            intents[m.name] = {dir: 0, source: 'hold', action: 'wait', reason: 'fatigue', fat: m.fatigue || 0};
-        }
-    }
 }
 
 // Tower shot at Chebyshev range. Same falloff the game uses: 600 inside 5,
@@ -1944,17 +1890,13 @@ function inDoorBand(members, cross) {
     return false;
 }
 
-// formed: 2x2 in one room, not on a live door. roll: door-band this tick
-// (split or still on the exit). catchup: at least one body is not in the
-// target room. file: a gap under 2 wide. form: assembling a 2x2. A retreat
-// split whose cross.to is not the goal room is catch-up toward staging.
-// Formed and roll are the 2x2: any tired member holds the whole square.
-// A straggler is not that square. Fatigue facts are filled here so the
-// classifier is the only place that reads swamp/fatigue from the world.
-function squadMoveMode(members, cross, facts) {
+// Read swamp and fatigue once. derive* and the stall clock consume these
+// fields; they do not walk the cost grid again.
+function fillSquadFacts(members, facts) {
     const f = facts || {};
+    if (f.worldReady) return f;
     const list = members || [];
-    const live = cross && !cross.done ? cross : null;
+    const live = f.cross && !f.cross.done ? f.cross : null;
     const sq = f.sq || {};
     const leader = f.leader;
     let same = f.sameRoom;
@@ -1964,17 +1906,31 @@ function squadMoveMode(members, cross, facts) {
         for (let i = 0; i < list.length; i++) {
             if (list[i] && list[i].room === room) same.push(list[i]);
         }
+        f.sameRoom = same;
     }
-    const lateSwamp = !!(live && sq.rollSwamp && !live.blocked);
-    const swampArrival = !!(live && !live.blocked
+    const tired = anyFatigue(list);
+    f.anyFatigue = tired;
+    f.lateSwamp = !!(live && sq.rollSwamp && !live.blocked);
+    f.swampArrival = !!(live && !live.blocked
         && justReachedSwamp(list, sq.posKey, leader, f.costAt, f.costAtFrom));
-    f.lateSwamp = lateSwamp;
-    f.swampArrival = swampArrival;
-    f.rollHold = lateSwamp || swampArrival || !!(live && anyFatigue(list) && !live.blocked);
+    f.rollHold = f.lateSwamp || f.swampArrival || !!(live && tired && !live.blocked);
     f.squareSwamp = !live && isSquare(same)
         && justReachedSwamp(same, sq.posKey, leader, f.costAt, f.costAtFrom);
     f.fatigueWait = f.rollHold || f.squareSwamp
         || !!(live && live.wait && !live.blocked) || squareFatigued(same);
+    f.worldReady = 1;
+    return f;
+}
+
+// formed: 2x2 in one room, not on a live door. roll: door-band this tick
+// (split or still on the exit). catchup: at least one body is not in the
+// target room. file: a gap under 2 wide. form: assembling a 2x2. A retreat
+// split whose cross.to is not the goal room is catch-up toward staging.
+// Formed and roll are the 2x2: any tired member holds the whole square.
+// A straggler is not that square. Pure: facts are already filled.
+function squadMoveMode(members, cross, facts) {
+    const f = facts || {};
+    const list = members || [];
     if (list.length !== 4) return list.length ? 'form' : '';
     if (f.gap) return 'file';
     const counts = roomsOf(list);
@@ -2315,57 +2271,6 @@ function columnHoldIntent(m, list, step, cross, destIntents, goalRoom) {
     return holdIntent('column');
 }
 
-function rollFatigueFacts(list, nearSteps, cross, facts) {
-    const info = cross && cross.dir ? cross : null;
-    const dir = info && info.dir;
-    let anyoneAcross = false;
-    const members = list || [];
-    for (let i = 0; i < members.length; i++) {
-        if (members[i] && info && info.to && members[i].room === info.to) anyoneAcross = true;
-    }
-    let squadBlock = false;
-    const release = info && (info.forced || info.body);
-    if (!anyoneAcross && dir && !release) {
-        if (anyFatigue(members)) squadBlock = true;
-        let rolling = false;
-        for (let i = 0; i < members.length; i++) {
-            const b = members[i];
-            if (!b || (info.to && b.room === info.to)) continue;
-            const st = nearSteps && nearSteps[b.name];
-            if (onEdge(b.x, b.y) || stepsOntoRing(b, (st && st.dir) || dir)) rolling = true;
-        }
-        for (let i = 0; i < members.length && !squadBlock && rolling; i++) {
-            const b = members[i];
-            if (!b || (info.to && b.room === info.to)) continue;
-            const here = roomCost(b, facts.leader, facts.costAt, facts.costAtFrom);
-            if (stepLeavesFatigue(b, dir, here, facts.costAtFar)) squadBlock = true;
-        }
-    }
-    return {info: info, dir: dir, squadBlock: squadBlock, release: release};
-}
-
-function fatigueNearIntent(m, step, fat, facts) {
-    const info = fat.info;
-    if (!m || (info && info.to && m.room === info.to)) return null;
-    const dir = fat.dir;
-    const stepDir = step && step.dir || 0;
-    const along = dir && stepDir === dir;
-    const onto = stepsOntoRing(m, stepDir) || (onEdge(m.x, m.y) && along);
-    if (!fat.squadBlock && !onto) return null;
-    if (fat.squadBlock && !along && !onto && !onEdge(m.x, m.y)) return null;
-    const here = roomCost(m, facts.leader, facts.costAt, facts.costAtFrom);
-    const own = (m.fatigue || 0) > 0
-        || (!fat.release && dir && stepLeavesFatigue(m, dir, here, facts.costAtFar));
-    if (!fat.squadBlock && !own) return null;
-    if (onEdge(m.x, m.y) && (m.fatigue || 0) === 0) {
-        const back = inlandDir(m.x, m.y);
-        return back
-            ? {dir: back, source: 'hold', action: 'wait', reason: 'fatigue', fat: m.fatigue || 0}
-            : holdIntent('fatigue', m.fatigue || 0);
-    }
-    return {dir: 0, source: 'hold', action: 'wait', reason: 'fatigue', fat: m.fatigue || 0};
-}
-
 // File: per-body steps through a gap under 2 wide. Stay in this room
 // until the gap is clear — do not step onto an exit.
 function deriveFile(members, facts) {
@@ -2384,48 +2289,52 @@ function deriveFile(members, facts) {
 
 // Roll: door-band split. Front pair crosses, back pair moves up, arrivals
 // step inland. Any tired member holds the whole 2x2. Never sit on an
-// exit. Column must be free before the next body steps onto it.
+// exit. Column must be free before the next body steps onto it. Far-side
+// landing walls hold the packed square until plan() gives up that door.
 function deriveRoll(members, facts) {
     const f = facts || {};
     const list = members || [];
-    const held = tiredSquareIntents(list, f);
-    if (held) return {intents: held, cross: f.cross};
     const goalRoom = f.goalRoom || f.safeRoom;
     let nextCross = f.cross;
-    if (!nextCross) {
+    const tired = !!(f.anyFatigue || f.squareSwamp || f.rollHold);
+    if (!tired && !nextCross) {
         const inferred = continueRollCross(list, f.cross, goalRoom);
         if (inferred) nextCross = inferred;
     }
     const geom = destGeometry(list, nextCross, goalRoom);
     const destRoom = (geom.info && geom.info.to) || (geom.noInfo && geom.room) || '';
     const destIntents = Object.create(null);
-    const nearSteps = Object.create(null);
     for (let i = 0; i < list.length; i++) {
         const m = list[i];
-        if (!m) continue;
-        if (destRoom && m.room === destRoom) {
-            destIntents[m.name] = destBodyIntent(m, geom) || copyIntent(f.proposed && f.proposed[m.name]);
-        }
+        if (!m || !destRoom || m.room !== destRoom) continue;
+        destIntents[m.name] = destBodyIntent(m, geom) || copyIntent(f.proposed && f.proposed[m.name]);
     }
-    for (let i = 0; i < list.length; i++) {
-        const m = list[i];
-        if (!m || destIntents[m.name]) continue;
-        const proposed = f.proposed && f.proposed[m.name];
-        nearSteps[m.name] = columnHoldIntent(m, list, proposed, nextCross, destIntents, goalRoom)
-            || copyIntent(proposed);
-    }
-    const fat = f.costAt ? rollFatigueFacts(list, nearSteps, nextCross, f) : null;
+    const blocked = !!(nextCross && nextCross.blocked && !nextCross.forced);
     const intents = Object.create(null);
     for (let i = 0; i < list.length; i++) {
         const m = list[i];
         if (!m) continue;
+        if (tired) {
+            const dest = destBodyIntent(m, geom);
+            if (dest) intents[m.name] = dest;
+            else if (onEdge(m.x, m.y) && (m.fatigue || 0) === 0) {
+                intents[m.name] = inlandIntent(m, 'roll-in');
+            } else {
+                intents[m.name] = holdIntent('tired', m.fatigue);
+            }
+            continue;
+        }
         if (destIntents[m.name]) {
             intents[m.name] = destIntents[m.name];
             continue;
         }
-        const candidate = nearSteps[m.name];
-        const tired = fat && fatigueNearIntent(m, candidate, fat, f);
-        intents[m.name] = tired || stampCrossReason(candidate, m, nextCross);
+        if (blocked) {
+            intents[m.name] = holdIntent('blocked');
+            continue;
+        }
+        const proposed = f.proposed && f.proposed[m.name];
+        const held = columnHoldIntent(m, list, proposed, nextCross, destIntents, goalRoom);
+        intents[m.name] = stampCrossReason(held || copyIntent(proposed), m, nextCross);
     }
     return {intents: intents, cross: nextCross};
 }
@@ -2532,13 +2441,12 @@ function deriveFormed(members, facts) {
     return {intents: intents, cross: f.cross};
 }
 
-// Classify once (squadMoveMode reads the world), then each mode writes
-// every body's intent once from those facts. plan() may pass a proposed
-// target (travel dir, assemble slots, file path); modes copy it into the
-// write, they do not stack rewrites on a shared draft. Catch-up ignores
-// proposed dest-ward dirs.
+// Classify once from filled facts, then each mode writes every body's
+// intent once. plan() may pass a proposed target (travel dir, assemble
+// slots, file path); modes copy it into the write, they do not stack
+// rewrites on a shared draft. Catch-up ignores proposed dest-ward dirs.
 function squadStep(intents, members, facts) {
-    const f = facts || {};
+    const f = fillSquadFacts(members, facts || {});
     const list = members || [];
     if (!intents || list.length !== 4) return f.cross;
     f.proposed = intents;
@@ -2894,22 +2802,6 @@ function closerOpen(m, opening, costAt, occupied) {
         }
     }
     return best;
-}
-
-// Filing through a choke stays in this room until the gap is clear.
-function holdOffEdge(intents, members) {
-    const list = members || [];
-    for (let i = 0; i < list.length; i++) {
-        const m = list[i];
-        const intent = m && intents[m.name];
-        const dir = intent && intent.dir;
-        if (!m || !dir || onEdge(m.x, m.y)) continue;
-        const nx = m.x + DX[dir];
-        const ny = m.y + DY[dir];
-        if (nx <= 0 || ny <= 0 || nx >= 49 || ny >= 49) {
-            intents[m.name] = {dir: 0, source: 'hold', action: 'wait'};
-        }
-    }
 }
 
 function portalWidth(costAt, dir) {
@@ -3610,26 +3502,28 @@ function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, cos
         };
     }
     if (here.length === members.length) {
-        const gate = rollGate(here, dir, along, costAt, costAtFar, forced);
-        if (gate.result === 'tired' || gate.result === 'blocked') {
-            const intents = uniformDir(here, 0, 'hold');
-            if (gate.result === 'tired') {
-                const names = Object.keys(intents);
-                for (let n = 0; n < names.length; n++) intents[names[n]].reason = 'fatigue';
-            }
-            return {
-                intents: intents,
-                sub: 'align',
-                along: along,
-                from: fromRoom,
-                to: toRoom,
-                dir: dir,
-                assign: saved && saved.assign,
-                blocked: gate.result === 'blocked',
-                wait: true,
-            };
+        const inland = pairCoords(dir, along, 'in1');
+        let blocked = false;
+        if (costAtFar && inland && inland[0] && inland[1]
+            && (!tileOpen(costAtFar, inland[0].x, inland[0].y)
+                || !tileOpen(costAtFar, inland[1].x, inland[1].y))) {
+            blocked = true;
         }
-        if (gate.result === 'body') bodyNote = gate.predict || 'body';
+        const pred = predictRoll(here, dir, costAt, costAtFar);
+        if (!forced && !pred.clean && !pred.waitHelps) bodyNote = pred.text || 'body';
+        return {
+            intents: uniformDir(here, dir, 'cross'),
+            sub: 'cross',
+            along: along,
+            from: fromRoom,
+            to: toRoom,
+            dir: dir,
+            assign: saved && saved.assign,
+            blocked: blocked || undefined,
+            wait: (!forced && pred.waitHelps) || blocked || undefined,
+            body: bodyNote ? 1 : undefined,
+            predict: bodyNote || pred.text || undefined,
+        };
     }
     if (here.length && arrived.length) {
         const intents = Object.create(null);
@@ -5221,7 +5115,7 @@ function plan(input) {
         sq: sq,
         sameRoom: sameRoom,
     };
-    squadMoveMode(members, moveFacts.cross, moveFacts);
+    fillSquadFacts(members, moveFacts);
     const fatigueWait = moveFacts.fatigueWait;
     const rollHold = moveFacts.rollHold;
     const stepped = squadStep(intents, members, moveFacts);
@@ -6415,7 +6309,6 @@ function intentDisagrees(intent, phase, why, pullFlag) {
 module.exports = {
     sideSlideDir: sideSlideDir,
     shoveOff: shoveOff,
-    holdTiredExit: holdTiredExit,
     squareTravelDir: squareTravelDir,
     lockFormedSquare: lockFormedSquare,
     scriptedCross: scriptedCross,

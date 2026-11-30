@@ -1456,6 +1456,66 @@ function testFarBlockReroute() {
     assert(left, 'after 10 blocked ticks the squad picks another exit or files, along ' + (sq.cross && sq.cross.along));
 }
 
+// Form-up jam: two bodies on the north approach swap (23,1)<->(24,1) forever
+// when yield prefers the mover's tile. The blocker must step toward its own
+// slot; assignment must not lock a crossed pair that already holds slots.
+function testYieldTowardOwnSlot() {
+    const DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+    const DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+    function run(label, cost) {
+        const members = [
+            {name: 'lsq8712', x: 23, y: 1, room: 'W0N1', leader: true, fatigue: 0},
+            {name: 'lsq8715', x: 24, y: 1, room: 'W0N1', fatigue: 0},
+            {name: 'lsqA', x: 27, y: 1, room: 'W0N1', fatigue: 0},
+            {name: 'lsqB', x: 27, y: 2, room: 'W0N1', fatigue: 0},
+        ];
+        let sq = {
+            phase: 'exit-cross', since: 1, shape: 'pack', why: 'align',
+            cross: {dir: 1, along: 26, from: 'W0N1', to: 'W0N2'},
+        };
+        const seen = Object.create(null);
+        let seated = false;
+        for (let t = 1; t <= 8; t++) {
+            const planned = engine.plan({
+                members: members, time: t, sq: sq, committed: true,
+                dest: 'W0N2', goalRoom: 'W0N2', costAt: cost, facing: 0,
+            });
+            sq = planned.sq;
+            const key = members.map(function (m) { return m.name + '@' + m.x + ',' + m.y; }).sort().join('|');
+            assert(!seen[key], label + ' oscillated at t' + t + ' ' + key + ' after t' + seen[key]);
+            seen[key] = t;
+            const intents = planned.intents || {};
+            let moved = false;
+            for (let i = 0; i < members.length; i++) {
+                const m = members[i];
+                const dir = intents[m.name] && intents[m.name].dir || 0;
+                if (!dir) continue;
+                const nx = m.x + DX[dir];
+                const ny = m.y + DY[dir];
+                if (ny < 0 || ny > 49 || nx < 0 || nx > 49) continue;
+                m.x = nx;
+                m.y = ny;
+                moved = true;
+            }
+            const on = Object.create(null);
+            for (let i = 0; i < members.length; i++) on[members[i].x + ',' + members[i].y] = 1;
+            if (on['26,1'] && on['26,2'] && on['27,1'] && on['27,2']) {
+                seated = true;
+                break;
+            }
+            if (!moved) break;
+        }
+        assert(seated, label + ' did not seat the 2x2, '
+            + members.map(function (m) { return m.name + '@' + m.x + ',' + m.y; }).join(' '));
+    }
+    run('open', doorWalls(26, 27));
+    run('wall-column', engine.openCost(function (x, y) {
+        if (x === 25 && y <= 1) return 'wall';
+        if (y === 0) return (x === 26 || x === 27) ? 'plain' : 'wall';
+        return 'plain';
+    }));
+}
+
 function testNarrowExitFiles() {
     const blocks = [];
     for (let x = 0; x < 50; x++) {
@@ -2444,6 +2504,7 @@ testInRoomPullback();
 testBlockedTileReform();
 testRetreatFileExit();
 testFarBlockReroute();
+testYieldTowardOwnSlot();
 testNarrowExitFiles();
 testDiagonalWideDoor();
 testPermutedSquare();

@@ -145,20 +145,52 @@ function testShoveOntoOpenTile() {
 
 function testInlandLatchNoFatigueHold() {
     // Seed 4: latched north cross, square still at 18..19,10..11, all fatigue 0.
-    // A plain step leaves this heavy body fatigue, but it is not the roll.
-    const swampy = () => 1; // plain everywhere
-    const mk = (n, x, y) => ({name: n, x: x, y: y, room: 'W0N1', fatigue: 0, movePower: 4, weight: 20});
-    const members = [mk('a', 18, 10), mk('b', 19, 10), mk('c', 18, 11), mk('d', 19, 11)];
-    const intents = {};
-    for (const m of members) intents[m.name] = {dir: 1, source: 'cross', action: 'align'};
-    engine.holdTiredExit(intents, members, swampy, null, swampy, members[0], {dir: 1, to: 'W0N2', along: 25});
-    for (const m of members) assert(intents[m.name].dir === 1, 'inland body ' + m.name + ' keeps moving, got ' + JSON.stringify(intents[m.name]));
-    // At the ring the same body still holds the roll.
+    // A plain step leaves this heavy body fatigue, but it is not the roll:
+    // live fatigue holds the 2x2, predicted leftover does not.
+    const swampy = engine.openCost(null);
+    const mk = (n, x, y, fat) => ({
+        name: n, x: x, y: y, room: 'W0N1', leader: n === 'a',
+        fatigue: fat || 0, movePower: 4, weight: 20,
+    });
+    const inland = [mk('a', 18, 10), mk('b', 19, 10), mk('c', 18, 11), mk('d', 19, 11)];
+    const inlandPlan = engine.plan({
+        members: inland, time: 4, committed: true, dest: 'W0N2', goalRoom: 'W0N2',
+        costAt: swampy,
+        sq: {
+            phase: 'exit-cross', since: 1, shape: 'pack', why: 'cross',
+            cross: {dir: 1, along: 25, from: 'W0N1', to: 'W0N2'},
+        },
+    });
+    for (const m of inland) {
+        assert(inlandPlan.intents[m.name] && inlandPlan.intents[m.name].dir,
+            'inland body ' + m.name + ' keeps moving, got ' + JSON.stringify(inlandPlan.intents[m.name]));
+    }
     const ring = [mk('a', 25, 1), mk('b', 26, 1), mk('c', 25, 2), mk('d', 26, 2)];
-    const ri = {};
-    for (const m of ring) ri[m.name] = {dir: 1, source: 'cross', action: 'roll'};
-    engine.holdTiredExit(ri, ring, swampy, null, swampy, ring[0], {dir: 1, to: 'W0N2', along: 25});
-    assert(ring.some((m) => ri[m.name].dir !== 1 || ri[m.name].reason === 'fatigue'), 'a roll that leaves fatigue still holds');
+    const fresh = engine.plan({
+        members: ring, time: 5, committed: true, dest: 'W0N2', goalRoom: 'W0N2',
+        costAt: swampy,
+        sq: {
+            phase: 'exit-cross', since: 1, shape: 'pack', why: 'cross',
+            cross: {dir: 1, along: 25, from: 'W0N1', to: 'W0N2'},
+        },
+    });
+    for (const m of ring) {
+        assert(fresh.intents[m.name] && fresh.intents[m.name].dir === 1,
+            'a fresh roll steps together, got ' + JSON.stringify(fresh.intents[m.name]));
+    }
+    ring[0].fatigue = 8;
+    const tired = engine.plan({
+        members: ring, time: 6, committed: true, dest: 'W0N2', goalRoom: 'W0N2',
+        costAt: swampy,
+        sq: {
+            phase: 'exit-cross', since: 1, shape: 'pack', why: 'cross',
+            cross: {dir: 1, along: 25, from: 'W0N1', to: 'W0N2'},
+        },
+    });
+    for (const m of ring) {
+        assert(!tired.intents[m.name] || !tired.intents[m.name].dir,
+            'live fatigue holds the whole 2x2, got ' + JSON.stringify(tired.intents[m.name]));
+    }
 }
 
 function testRollIntoCombatRoom() {
