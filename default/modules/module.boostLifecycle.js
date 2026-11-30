@@ -300,7 +300,10 @@ function sweep(opts) {
             let stillOwned = false;
             for (let n = 0; n < names2.length; n++) {
                 const cm = memCreeps[names2[n]];
-                if (cm && (cm.neededBoosts || cm.boosts)) stillOwned = true;
+                if (!cm) continue;
+                // A creep that exists and has not finished boosting still owns
+                // its pre-reservation (a spawning wave body has no pins yet).
+                if (cm.neededBoosts || cm.boosts || !cm.boostAttempt) stillOwned = true;
             }
             if (!stillOwned && names2.length) {
                 boostClaim.clearClaim(rec);

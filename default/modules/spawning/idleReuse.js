@@ -572,9 +572,21 @@ function assignReuse(creep, spawnRoom, queued, body) {
     mem.other = queued.other ? Object.assign({}, queued.other) : {};
     mem.misc = queued.misc ? Object.assign({}, queued.misc) : {};
     if (mem.misc.boosts) mem.misc.boosts = mem.misc.boosts.slice();
-    const lifecycle = require('module.boostLifecycle');
-    if (queued.neededBoosts) lifecycle.open(creep, {neededBoosts: queued.neededBoosts});
-    else if (mem.neededBoosts || mem.boosts) lifecycle.close(creep, 'recycled', {force: true});
+    let lifecycle = null;
+    try {
+        lifecycle = require('module.boostLifecycle');
+    } catch (e) { /* bare node harness: no module resolver */
+    }
+    if (queued.neededBoosts) {
+        if (lifecycle) lifecycle.open(creep, {neededBoosts: queued.neededBoosts});
+        else mem.neededBoosts = Object.assign({}, queued.neededBoosts);
+    } else if (mem.neededBoosts || mem.boosts) {
+        if (lifecycle) lifecycle.close(creep, 'recycled', {force: true});
+        else {
+            mem.neededBoosts = undefined;
+            mem.boosts = undefined;
+        }
+    }
     const counts = partCounts(body);
     const attack = (counts.attack || 0) + (counts.ranged_attack || 0);
     mem.canTow = (counts.move || 0) >= 2 && !attack && !counts.heal && !counts.claim;

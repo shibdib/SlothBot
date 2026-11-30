@@ -3877,7 +3877,12 @@ Creep.prototype.leaveBoostPad = function (lab) {
     return stepOffBoostLab(this, lab);
 };
 
-Creep.prototype.clearBoostLabs = function () {
+Creep.prototype.clearBoostLabs = function (reason) {
+    if (reason === 'recycled') {
+        // Terminal exit for a body that is being given up. Same single owner.
+        require('module.boostLifecycle').close(this, 'recycled', {force: true});
+        return;
+    }
     finishBoosting(this);
 };
 
@@ -4123,7 +4128,7 @@ Creep.prototype.recycleCreep = function () {
     // back. Repeating it every tick walked every lab (twice with a home
     // room) for every recycling creep; the death sweep still clears names.
     if (!this.memory.recycling || this.memory.boosts || !this.memory.boostAttempt) {
-        require('module.boostLifecycle').close(this, 'recycled', {force: true});
+        this.clearBoostLabs('recycled');
     }
     if (!this.hasActiveBodyparts(MOVE) && !MY_ROOMS.includes(this.room.name)) return this.suicide();
     this.memory.recycling = true;

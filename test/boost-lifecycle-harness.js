@@ -255,6 +255,21 @@ function leftoverOnLab(rec, name) {
     assert(second.swept === 0, 'a second sweep is a no-op, swept=' + second.swept);
 })();
 
+// A spawning wave body has a pre-reservation but no pins yet. The leak sweep
+// must not clear its claim while the creep still exists and has not boosted.
+(function testLeakSweepKeepsLiveWaveClaim() {
+    reset();
+    const room = makeRoom('W2N1');
+    makeCreep('lsq12', 'W2N1', {});
+    const lab = makeLab(room, 'lab-wave', {
+        neededBoost: 'XLHO2', amount: 300, preReservedFor: ['lsq12'], paused: true,
+    });
+    owner.sweep({now: Game.time, force: true});
+    assert(lab.memory.neededBoost === 'XLHO2', 'leak sweep keeps the claim of a live unboosted creep');
+    owner.close(Game.creeps.lsq12, 'give-up-timeout', {force: true});
+    assert(!leftoverOnLab(lab.memory, 'lsq12'), 'close releases that wave claim');
+})();
+
 // Owner idempotence: open twice with the same pins records once.
 (function testOpenIdempotent() {
     reset();
