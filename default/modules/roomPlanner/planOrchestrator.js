@@ -27,7 +27,7 @@ const {
 // Wave D: pure signals from geom facades
 const {needsOwnedRoadWork} = require('planGeomRoads');
 // planRoads / planRamparts loaded lazily in phases to avoid circular requires
-const {getExtensionDeficit, DYNAMIC_ACCESS_REPAIR_INTERVAL} = require('planGeomExtensions');
+const {getExtensionDeficit, DYNAMIC_ACCESS_REPAIR_INTERVAL, wantsPlannedSpecials} = require('planGeomExtensions');
 
 const {
     isPlannerEnabled,
@@ -791,7 +791,11 @@ function runRoomPhases(room, lastRun, ctx, report) {
             report.coreDetail = coreRes;
             report.corePlaced = placedCount(coreRes);
         }, report);
-        if (room.memory.dynamicLayout && room.controller.level >= 7) {
+        // Factory / power spawn / nuker / observer are not in the core stamps
+        // for dynamic AND fastfill rooms. Gate on the layout mode, not the
+        // legacy dynamicLayout flag (commitCoreHub never sets it for fastfill,
+        // so fastfill rooms never placed their RCL7-8 specials).
+        if (wantsPlannedSpecials(room) && room.controller.level >= 7) {
             safeRun(PHASE.SPECIALS, () => {
                 const specRes = coreLayer.placeSpecials(room);
                 report.specialsDetail = specRes;
