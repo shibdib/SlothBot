@@ -1505,6 +1505,26 @@ function getBorderRampartTiles(room, layout) {
     for (const site of room.constructionSites) {
         if (site.structureType === STRUCTURE_EXTENSION) add(site.pos.x, site.pos.y);
     }
+    // Fastfill/dynamic specials are placed after the seal freezes. A nuker
+    // or factory on that line with no rampart is a melee-reachable hole.
+    const specialTypes = {};
+    specialTypes[STRUCTURE_FACTORY] = 1;
+    specialTypes[STRUCTURE_NUKER] = 1;
+    specialTypes[STRUCTURE_POWER_SPAWN] = 1;
+    const structs = room.structures || [];
+    for (let i = 0; i < structs.length; i++) {
+        if (specialTypes[structs[i].structureType]) add(structs[i].pos.x, structs[i].pos.y);
+    }
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        if (specialTypes[sites[i].structureType]) add(sites[i].pos.x, sites[i].pos.y);
+    }
+    try {
+        const assignments = require('planGeomExtensions').getDynamicSpecialAssignments(room) || [];
+        for (let i = 0; i < assignments.length; i++) {
+            if (specialTypes[assignments[i].structureType]) add(assignments[i].x, assignments[i].y);
+        }
+    } catch (e) { /* optional */ }
 
     const hub = room.hub;
     if (layout && hub) {

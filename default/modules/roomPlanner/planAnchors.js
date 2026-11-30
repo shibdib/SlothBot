@@ -22,7 +22,9 @@ const {
     fastfillStampFits,
     FASTFILL_SEAT_OFFSETS,
     FASTFILL_BUFFER_OFFSETS,
+    FASTFILL_ROAD_OFFSETS,
     stampForRoom,
+    roomLayoutMode,
 } = require('planTemplates');
 const planAccess = require('planAccess');
 
@@ -3700,6 +3702,21 @@ function collectTowerBlockedKeys(room, hubX, hubY) {
     labTowerReserveKeys(room).forEach(function (key) {
         blocked.add(key);
     });
+    // Fastfill stamp roads and filler seats stay walkable. A tower on
+    // those tiles is an impassable cut next to the 0-MOVE stands.
+    try {
+        if (roomLayoutMode(room) === 'fastfill') {
+            const roads = FASTFILL_ROAD_OFFSETS || [];
+            for (let i = 0; i < roads.length; i++) {
+                blocked.add(towerTileKey(hubX + roads[i].x, hubY + roads[i].y));
+            }
+            const seats = FASTFILL_SEAT_OFFSETS || [];
+            for (let i = 0; i < seats.length; i++) {
+                blocked.add(towerTileKey(hubX + seats[i].x, hubY + seats[i].y));
+            }
+        }
+    } catch (e) { /* optional */
+    }
     return blocked;
 }
 
