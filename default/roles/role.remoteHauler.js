@@ -15,6 +15,8 @@ const {
     obstaclesBlockMining,
     sourceHaulUrgent,
     bestEnergyPile,
+    isKeeperYieldRoom,
+    notePoolFill,
 } = require('remoteMining');
 const {getHaulersBySource, remoteSourcePadBuilt, haulerExpiringSoon} = require('bodyHelpers');
 const {travelRouteHops} = require('pathRoute');
@@ -720,6 +722,14 @@ function shouldRecycleUndersizedHauler(creep) {
     return fatCarry >= need;
 }
 
+const POOL_CROSS_RANGE = 15;
+const POOL_LEAVE_FILL = 0.7;
+
+function pooledKeeperHauler(creep) {
+    const remote = creep.memory.other && creep.memory.other.remoteRoom;
+    return !!(remote && creep.room && creep.room.name === remote && isKeeperYieldRoom(remote));
+}
+
 function shouldDeliver(creep) {
     const used = creep.store.getUsedCapacity();
     if (!used) return false;
@@ -736,14 +746,43 @@ function shouldDeliver(creep) {
     // dumping a trickle home from the portal. Nothing worth taking is not
     // a reason to keep walking.
     // energyWaitingAtAssignment is computed at most once per call, lazily.
+    const pooled = pooledKeeperHauler(creep);
     let waiting;
-    const waitingAtAssignment = () => {
-        if (waiting === undefined) waiting = energyWaitingAtAssignment(creep);
+    const waitingAt = () => {
+        if (waiting === undefined) {
+            waiting = pooled ? energyWaitingInPool(creep) : energyWaitingAtAssignment(creep);
+        }
         return waiting;
     };
-    if (!nearAssignment(creep) && waitingAtAssignment()) return false;
+    if (!nearAssignment(creep) && waitingAt()) {
+        if (pooled) retargetPoolPickup(creep);
+        return false;
+    }
+    if (pooled && waitingAt()) {
+        const best = bestPoolEnergy(creep);
+        const fill = cap > 0 ? used / cap : 1;
+        const range = best && creep.pos && creep.pos.getRangeTo(best.pos);
+        if (fill >= POOL_LEAVE_FILL && range > POOL_CROSS_RANGE) {
+            noteHaulerDepartFill(creep, used, cap);
+            return true;
+        }
+        retargetPoolPickup(creep, best);
+        return false;
+    }
     // Source empty / no pile: don't sit a regen cycle on a half load.
-    return used >= CARRY_CAPACITY && !waitingAtAssignment();
+    const leave = used >= CARRY_CAPACITY && !waitingAt();
+    if (leave) noteHaulerDepartFill(creep, used, cap);
+    return leave;
+}
+
+function noteHaulerDepartFill(creep, used, cap) {
+    const other = creep.memory.other;
+    if (!other || other._df) return;
+    const remote = other.remoteRoom;
+    if (!remote || !creep.room || creep.room.name !== remote) return;
+    other._df = 1;
+    const fill = cap > 0 ? used / cap : 1;
+    notePoolFill(remote, fill);
 }
 
 function nearAssignment(creep) {
@@ -872,6 +911,106 @@ function energyWaitingAtAssignment(creep) {
         || (harvester && harvester.pos);
     if (anchor && energyPileAt(anchor, creep.room, 3, worth)) return true;
     return false;
+}
+
+let poolAnchorTick = -1;
+const poolAnchorCache = Object.create(null);
+
+function poolAnchorsFor(creep) {
+    const colony = creep.memory.colony;
+    const remote = creep.memory.other && creep.memory.other.remoteRoom;
+    const room = creep.room;
+    if (!colony || !remote || !room) return [];
+    if (poolAnchorTick !== Game.time) {
+        poolAnchorTick = Game.time;
+        for (const k in poolAnchorCache) delete poolAnchorCache[k];
+    }
+    const key = colony + '|' + remote;
+    let list = poolAnchorCache[key];
+    if (list) return list;
+    list = [];
+    const targets = (typeof ROOM_REMOTE_TARGETS !== 'undefined' && ROOM_REMOTE_TARGETS[colony]) || [];
+    for (let i = 0; i < targets.length; i++) {
+        const entry = targets[i];
+        if (!entry || entry.room !== remote || !entry.source) continue;
+        const src = Game.getObjectById(entry.source);
+        if (src && src.pos && src.pos.roomName === room.name) list.push(src.pos);
+        const hid = src && src.memory && (src.memory.container || src.memory.containerID);
+        const pad = hid && Game.getObjectById(hid);
+        if (pad && pad.pos && pad.pos.roomName === room.name) list.push(pad.pos);
+    }
+    const other = creep.memory.other || {};
+    if (other.pickupX != null && other.pickupY != null) {
+        list.push({x: other.pickupX, y: other.pickupY, roomName: room.name});
+    }
+    poolAnchorCache[key] = list;
+    return list;
+}
+
+function bestPoolEnergy(creep) {
+    const room = creep.room;
+    if (!room) return null;
+    const worth = CARRY_CAPACITY || 50;
+    const anchors = poolAnchorsFor(creep);
+    let best = null;
+    let bestAmount = -1;
+    let bestRange = Infinity;
+    let bestTtl = Infinity;
+    const consider = (obj, amount, pos, ttl) => {
+        if (!(amount >= worth) || !pos) return;
+        const range = creep.pos && creep.pos.getRangeTo ? creep.pos.getRangeTo(pos) : 0;
+        const life = ttl != null ? ttl : Infinity;
+        if (amount > bestAmount
+            || (amount === bestAmount && range < bestRange)
+            || (amount === bestAmount && range === bestRange && life < bestTtl)) {
+            best = obj;
+            bestAmount = amount;
+            bestRange = range;
+            bestTtl = life;
+        }
+    };
+    for (let i = 0; i < anchors.length; i++) {
+        const pos = anchors[i];
+        const pile = energyPileAt(pos, room, 3, worth);
+        if (pile) consider(pile, pile.amount, pile.pos, pile.ticksToLive);
+    }
+    const targets = (typeof ROOM_REMOTE_TARGETS !== 'undefined' && ROOM_REMOTE_TARGETS[creep.memory.colony]) || [];
+    const remote = creep.memory.other && creep.memory.other.remoteRoom;
+    for (let i = 0; i < targets.length; i++) {
+        const entry = targets[i];
+        if (!entry || entry.room !== remote || !entry.source) continue;
+        const src = Game.getObjectById(entry.source);
+        const hid = src && src.memory && (src.memory.container || src.memory.containerID);
+        const pad = hid && Game.getObjectById(hid);
+        if (pad && pad.store && pickupInRoom(pad, room.name)) {
+            consider(pad, pad.store[RESOURCE_ENERGY] || 0, pad.pos, Infinity);
+        }
+    }
+    const assigned = Game.getObjectById(creep.memory.containerID);
+    if (assigned && assigned.store && pickupInRoom(assigned, room.name)) {
+        consider(assigned, assigned.store[RESOURCE_ENERGY] || 0, assigned.pos, Infinity);
+    }
+    return best;
+}
+
+function energyWaitingInPool(creep) {
+    return !!bestPoolEnergy(creep);
+}
+
+function retargetPoolPickup(creep, best) {
+    const hit = best || bestPoolEnergy(creep);
+    if (!hit || !hit.pos) return false;
+    const other = creep.memory.other || (creep.memory.other = {});
+    stampPickup(other, hit.pos);
+    if (hit.structureType === STRUCTURE_CONTAINER) {
+        creep.memory.containerID = hit.id;
+    } else if (hit.id) {
+        if (creep.memory.containerID && creep.memory.containerID !== hit.id) {
+            delete creep.memory.containerID;
+        }
+        aimWithdraw(creep, hit.id);
+    }
+    return true;
 }
 
 function pileAtAssignment(creep, other, harvester) {

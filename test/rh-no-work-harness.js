@@ -48,6 +48,7 @@ global.Game = {time: 1000, rooms: {}, creeps: {}, map: {}};
 let padBuilt = true;
 let minCarry = 2;
 let skRoom = false;
+let onRoads = false;
 
 const stubs = {
     pathRoute: {
@@ -56,10 +57,32 @@ const stubs = {
     },
     bodyHelpers: {
         isSkRoom: () => skRoom,
-        routeHasBuiltRoads: () => false,
-        maxBodyNonMoveParts: () => 20,
+        routeHasBuiltRoads: () => onRoads,
+        maxBodyNonMoveParts: () => 25,
         remoteSourcePadBuilt: () => padBuilt,
         remoteHaulerMinCarry: () => minCarry,
+        remoteHaulerBodyCarry(room, sourceId, remoteRoom, harvestAmount, opts) {
+            const o = opts || {};
+            const roads = o.onRoads != null ? !!o.onRoads : onRoads;
+            const pad = o.padBuilt != null ? !!o.padBuilt : padBuilt;
+            const keeper = skRoom || !!o.skRoom || !!o.keeper;
+            const minParts = minCarry;
+            const amount = harvestAmount || 0;
+            const explicit = amount > 0 ? Math.ceil(amount / CARRY_CAPACITY) : 0;
+            const topUp = pad && explicit > 0 && explicit < minParts;
+            let desired = explicit > 0
+                ? (topUp ? Math.max(2, explicit) : Math.max(minParts, explicit))
+                : minParts;
+            const energy = o.energyAmount > 0 ? o.energyAmount : 2000;
+            const moveCost = roads ? 25 : 50;
+            let carry = Math.floor(energy / (50 + moveCost)) || 1;
+            carry = Math.min(carry, desired);
+            if (o.maxCarry > 0) carry = Math.min(carry, o.maxCarry);
+            carry = Math.min(carry, 25);
+            if (!pad && !keeper) carry = Math.min(carry, minParts);
+            if (!topUp) carry = Math.max(minParts, carry);
+            return carry;
+        },
     },
     remoteMining: {
         reserverClaimFloor: () => 1,
@@ -96,7 +119,7 @@ Module._load = function (request) {
     return originalLoad.apply(this, arguments);
 };
 
-const {build} = require(path.join(ROOT, 'default', 'modules', 'bodies', 'bodyRemote.js'));
+const {build, remoteHaulerBodyCarry} = require(path.join(ROOT, 'default', 'modules', 'bodies', 'bodyRemote.js'));
 const planGeomRoads = require(path.join(ROOT, 'default', 'modules', 'roomPlanner', 'planGeomRoads.js'));
 
 const rhSrc = readSrc('default/roles/role.remoteHarvester.js');
@@ -108,16 +131,21 @@ const padIdle = new Function(
     '; return {PAD_REPAIR_RATIO, REPAIR_RANGE, hitsBelowRatio, pickPadIdleWork, decayingRoadInRange};'
 )();
 
-function haulerGen(level, harvestAmount) {
+function haulerGen(level, harvestAmount, energyAmount) {
     return {
-        room: {name: 'W1N1', level: level},
-        energyAmount: 2000,
+        room: {name: 'W1N1', level: level, energyCapacityAvailable: energyAmount || 2000},
+        energyAmount: energyAmount || 2000,
         trend: 0,
         flowScale: () => 1,
         creepInfo: {
             destination: 'W1N2',
             assignment: 'src1',
-            other: {remoteRoom: 'W1N2', source: 'src1', harvestAmount: harvestAmount || 0},
+            other: {
+                remoteRoom: 'W1N2',
+                source: 'src1',
+                harvestAmount: harvestAmount || 0,
+                skRoom: skRoom ? 'W1N2' : undefined,
+            },
         },
     };
 }
@@ -144,8 +172,8 @@ function test(name, fn) {
     }
 }
 
-function haulerBody(level, harvestAmount) {
-    return build('remoteHauler', haulerGen(level, harvestAmount));
+function haulerBody(level, harvestAmount, energyAmount) {
+    return build('remoteHauler', haulerGen(level, harvestAmount, energyAmount));
 }
 
 // (a) remoteHauler bodies: always 0 WORK.
@@ -180,6 +208,48 @@ test('(a) keeper room with no container still spawns the requested carry, not th
     const body = haulerBody(8, 1200);
     assert.strictEqual(body.work, 0);
     assert.ok(body.carry >= 16, 'keeper no-pad hauler is full-size, got ' + body.carry);
+    padBuilt = true;
+    skRoom = false;
+    minCarry = 2;
+});
+
+test('(a) queued carry equals spawned carry: container-less normal is 4 off-road / 6 on roads', () => {
+    padBuilt = false;
+    skRoom = false;
+    minCarry = 4;
+    onRoads = false;
+    const room = {name: 'W1N1', level: 8, energyCapacityAvailable: 12900};
+    const countedOff = remoteHaulerBodyCarry(room, 'src1', 'W1N2', 1200, {
+        energyAmount: 12900, padBuilt: false, onRoads: false,
+    });
+    const bodyOff = haulerBody(8, 1200, 12900);
+    assert.strictEqual(countedOff, 4, 'off-road no-pad counts 4, got ' + countedOff);
+    assert.strictEqual(bodyOff.carry, countedOff, 'spawned off-road carry matches queue');
+    minCarry = 6;
+    onRoads = true;
+    const countedRoad = remoteHaulerBodyCarry(room, 'src1', 'W1N2', 1200, {
+        energyAmount: 12900, padBuilt: false, onRoads: true,
+    });
+    const bodyRoad = haulerBody(8, 1200, 12900);
+    assert.strictEqual(countedRoad, 6, 'on-road no-pad counts 6, got ' + countedRoad);
+    assert.strictEqual(bodyRoad.carry, countedRoad, 'spawned on-road carry matches queue');
+    padBuilt = true;
+    minCarry = 2;
+    onRoads = false;
+});
+
+test('(a) queued carry equals spawned carry: keeper pool with harvestAmount 1200 is 24', () => {
+    padBuilt = false;
+    skRoom = true;
+    minCarry = 4;
+    onRoads = false;
+    const room = {name: 'W1N1', level: 8, energyCapacityAvailable: 12900};
+    const counted = remoteHaulerBodyCarry(room, 'src1', 'W1N2', 1200, {
+        energyAmount: 12900, padBuilt: false, onRoads: false, skRoom: 'W1N2',
+    });
+    const body = haulerBody(8, 1200, 12900);
+    assert.strictEqual(counted, 24, 'keeper no-pad counts 24, got ' + counted);
+    assert.strictEqual(body.carry, counted, 'spawned keeper carry matches queue');
     padBuilt = true;
     skRoom = false;
     minCarry = 2;

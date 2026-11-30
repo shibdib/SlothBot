@@ -13,6 +13,7 @@ const {
     routeHasBuiltRoads,
     remoteSourcePadBuilt,
     remoteHaulerMinCarry,
+    remoteHaulerBodyCarry,
     haulerExpiringSoon,
     roomNeedsSpawnReboot,
     roomInSpawnRecovery,
@@ -278,18 +279,18 @@ function queuedHaulPlan(roomName, sourceId, padBuilt, maxCarry, minCarry) {
         if (!entry || entry.role !== 'remoteHauler') continue;
         if (!entry.other || !haulPlanMatchesSource(entry.other.source, sourceId)) continue;
         plan.n++;
-        const amount = entry.other.harvestAmount || 0;
-        let parts = minCarry;
-        if (amount > 0) {
-            const wanted = Math.ceil(amount / CARRY_CAPACITY);
-            // Honor the queued body even with no pad. Counting a 24-CARRY
-            // keeper hauler as the 4-CARRY scoop kept spawning a convoy.
-            parts = wanted < minCarry && padBuilt
-                ? Math.max(1, Math.min(maxCarry, wanted))
-                : Math.min(maxCarry, Math.max(1, wanted));
-        } else if (padBuilt) {
-            parts = maxCarry;
-        }
+        const other = entry.other;
+        const room = typeof Game !== 'undefined' && Game.rooms && Game.rooms[roomName];
+        // Same helper the live body uses, so a container-less normal remote
+        // with harvestAmount 1200 counts as 4/6 CARRY, not 24.
+        let parts = remoteHaulerBodyCarry(room, other.source, other.remoteRoom, other.harvestAmount || 0, {
+            skRoom: other.skRoom,
+            padBuilt: padBuilt,
+            maxCarry: maxCarry,
+            energyAmount: (room && room.energyCapacityAvailable) || 0,
+            harvestRate: other.harvestRate,
+        });
+        if (!(parts > 0)) parts = minCarry;
         plan.carry += parts * CARRY_CAPACITY;
     }
     return plan;
@@ -1470,9 +1471,9 @@ function handleRemoteHaulers(room) {
         let walk = 0;
         if (poolIds) {
             const pooled = remoteMining.pooledHaulFromHarvesters(scan.harvesters, dest);
-            targetCapacity = pooled.need > 0 ? pooled.need : remoteMining.roomHaulingRequired(room, dest);
-            rate = pooled.rate;
+            rate = remoteMining.poolHarvestRate(dest, pooled.rate) || pooled.rate;
             walk = pooled.walk;
+            targetCapacity = pooled.need > 0 ? pooled.need : remoteMining.roomHaulingRequired(room, dest);
             for (let h = 0; h < poolIds.length; h++) {
                 const hid = poolIds[h];
                 const srcInfo = srcById.get(hid);

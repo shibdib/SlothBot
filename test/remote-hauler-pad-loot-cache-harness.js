@@ -76,6 +76,9 @@ const stubs = {
         obstaclesBlockMining() { return false; },
         sourceHaulUrgent() { return false; },
         bestEnergyPile() { return null; },
+        isKeeperYieldRoom() { return false; },
+        notePoolFill() {},
+        notePoolLap() {},
     },
     bodyHelpers: {
         getHaulersBySource() { return {}; },

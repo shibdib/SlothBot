@@ -137,6 +137,16 @@ const HAUL_TICK_TTL = 5000;
 // Keeper rooms size one fleet for the whole room. 15% covers pickup/traffic
 // without the old per-source 1.55/1.27 stack that fielded a convoy per pad.
 const HAUL_POOL_MARGIN = 1.15;
+// Measured keeper laps are longer than 2*walk+6 (blocking, in-room pile hops).
+// Fill at departure is often < 1. Size off those EMAs, then clamp to the model.
+const HAUL_POOL_MEASURED_MARGIN = 1.1;
+const HAUL_POOL_FILL_FLOOR = 0.6;
+const HAUL_POOL_BOUND_LO = 0.75;
+const HAUL_POOL_BOUND_HI = 1.5;
+const HAUL_POOL_STEP_TICKS = 300;
+const HAUL_POOL_EMA = 0.2;
+const HAUL_POOL_HARVEST_TICKS = 50;
+const poolHaul = Object.create(null);
 
 /**
  * Ticks one step costs the body we actually spawn.
@@ -695,18 +705,122 @@ function sourceHaulersNeeded(colonyRoom, sourceEntry) {
     return planHaulerCount(rate, walk, required, carryParts, roads, level);
 }
 
+function poolHaulRow(remote) {
+    let row = poolHaul[remote];
+    if (!row) {
+        row = poolHaul[remote] = {
+            lap: 0, fill: 0, modelLap: 0, noted: 0, seeded: 0,
+            applied: 0, stepAt: 0, hSum: 0, hFrom: 0,
+        };
+    }
+    return row;
+}
+
+function resetPoolHaulStats() {
+    for (const k in poolHaul) delete poolHaul[k];
+}
+
+function seedPoolHaul(remote, opts) {
+    if (!remote) return;
+    const o = opts || {};
+    const row = poolHaulRow(remote);
+    if (o.lap > 0) row.lap = o.lap;
+    if (o.fill > 0) row.fill = o.fill;
+    if (o.modelLap > 0) row.modelLap = o.modelLap;
+    if (o.harvest >= 0 && o.ticks > 0) {
+        row.hSum = o.harvest * o.ticks;
+        const now = (typeof Game !== 'undefined' && Game.time) || 0;
+        row.hFrom = now - o.ticks;
+    }
+    row.noted = o.noted != null ? o.noted : 1;
+    row.seeded = 1;
+    row.applied = o.applied != null ? o.applied : 0;
+    row.stepAt = o.stepAt != null ? o.stepAt : 0;
+}
+
+/** Delivery-end to delivery-end ticks. Cold rooms keep the model lap. */
+function notePoolLap(remote, ticks) {
+    if (!remote || !(ticks > 20) || ticks > 2500 || !isFinite(ticks)) return;
+    const row = poolHaulRow(remote);
+    if (!(row.lap > 0)) row.lap = ticks;
+    else row.lap = row.lap * (1 - HAUL_POOL_EMA) + ticks * HAUL_POOL_EMA;
+    row.noted = 1;
+}
+
+/** used/cap when the hauler leaves the remote. */
+function notePoolFill(remote, fill) {
+    if (!remote || !(fill > 0) || !isFinite(fill)) return;
+    const f = fill > 1 ? 1 : fill;
+    const row = poolHaulRow(remote);
+    if (!(row.fill > 0)) row.fill = f;
+    else row.fill = row.fill * (1 - HAUL_POOL_EMA) + f * HAUL_POOL_EMA;
+    row.noted = 1;
+}
+
+/** Harvested energy in a keeper pool this tick. Rate is totals / elapsed ticks. */
+function noteKeeperHarvest(remote, amount) {
+    if (!remote || !(amount > 0) || !isFinite(amount)) return;
+    const row = poolHaulRow(remote);
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (!row.hFrom) row.hFrom = now;
+    row.hSum += amount;
+}
+
+function poolHarvestRate(remote, cap) {
+    const row = remote && poolHaul[remote];
+    if (!row || !row.hFrom) return cap;
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    const ticks = now - row.hFrom;
+    if (!(ticks >= HAUL_POOL_HARVEST_TICKS)) return cap;
+    const rate = row.hSum / ticks;
+    if (!(rate > 0)) return cap;
+    return cap > 0 ? Math.min(rate, cap) : rate;
+}
+
 /**
- * One fleet for a keeper room: sum of source rates, one measured walk, one
- * 1.15 margin, then planHaulerCount on that total. Per-source ceil and
- * top-up bodies were 9 haulers where ~4–8 cover the same 3 pads.
+ * Model is rate × (2×walk+6) × 1.15. Once laps/fill exist, size off
+ * rate × lap / max(fill, 0.6) × 1.1, clamped to [0.75×, 1.5×] of the model,
+ * at most one applied step per ~300 ticks.
  */
-function roomHaulersNeeded(colonyRoom, remoteName) {
+function applyPooledMeasure(remote, rate, walk, modelNeed) {
+    const model = modelNeed > 0
+        ? modelNeed
+        : carryEnergyForRate(rate, walk, {pooled: true});
+    if (!(remote && rate > 0 && walk > 0 && model > 0)) return model;
+    const modelLap = haulRoundTrip(walk);
+    const row = poolHaulRow(remote);
+    if (!row.seeded) {
+        if (!(row.lap > 0)) row.lap = modelLap;
+        if (!(row.fill > 0)) row.fill = 1;
+        row.modelLap = modelLap;
+        row.seeded = 1;
+    } else if (!(row.modelLap > 0)) {
+        row.modelLap = modelLap;
+    }
+    if (!row.noted) return model;
+    const useRate = poolHarvestRate(remote, rate);
+    const lap = row.lap > 0 ? row.lap : modelLap;
+    const fill = Math.max(row.fill > 0 ? row.fill : 1, HAUL_POOL_FILL_FLOOR);
+    let measured = useRate * lap / fill * HAUL_POOL_MEASURED_MARGIN;
+    const lo = model * HAUL_POOL_BOUND_LO;
+    const hi = model * HAUL_POOL_BOUND_HI;
+    if (measured < lo) measured = lo;
+    if (measured > hi) measured = hi;
+    const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    if (!(row.applied > 0)) {
+        row.applied = measured;
+        row.stepAt = now;
+        return row.applied;
+    }
+    if (now - row.stepAt < HAUL_POOL_STEP_TICKS) return row.applied;
+    row.applied = measured;
+    row.stepAt = now;
+    return row.applied;
+}
+
+function poolRateAndWalk(colonyRoom, remoteName) {
     const colonyName = colonyRoom && colonyRoom.name;
-    if (!colonyName || !remoteName) return 1;
     const roads = miningRouteHasRoads(colonyName, remoteName);
-    const level = (colonyRoom && colonyRoom.level) || 0;
-    const carryParts = maxHaulerCarryParts(level, roads, colonyRoom.energyCapacityAvailable);
-    if (!carryParts) return 1;
     const targets = (typeof ROOM_REMOTE_TARGETS !== 'undefined' && ROOM_REMOTE_TARGETS[colonyName]) || [];
     let totalRate = 0;
     let walk = 0;
@@ -728,9 +842,26 @@ function roomHaulersNeeded(colonyRoom, remoteName) {
         walk = haulWalkTicks(colonyName, remoteName, 0, {onRoads: roads});
         n = 1;
     }
-    if (!(totalRate > 0) || !(walk > 0)) return Math.max(1, n);
-    const required = carryEnergyForRate(totalRate, walk, {pooled: true, onRoads: roads});
-    return planHaulerCount(totalRate, walk, required, carryParts, roads, level);
+    return {rate: totalRate, walk: walk, n: n, roads: roads};
+}
+
+/**
+ * One fleet for a keeper room: sum of source rates, one measured walk, one
+ * 1.15 margin, then planHaulerCount on that total. Per-source ceil and
+ * top-up bodies were 9 haulers where ~4–8 cover the same 3 pads.
+ */
+function roomHaulersNeeded(colonyRoom, remoteName) {
+    const colonyName = colonyRoom && colonyRoom.name;
+    if (!colonyName || !remoteName) return 1;
+    const bag = poolRateAndWalk(colonyRoom, remoteName);
+    const level = (colonyRoom && colonyRoom.level) || 0;
+    const carryParts = maxHaulerCarryParts(level, bag.roads, colonyRoom.energyCapacityAvailable);
+    if (!carryParts) return 1;
+    if (!(bag.rate > 0) || !(bag.walk > 0)) return Math.max(1, bag.n);
+    const required = applyPooledMeasure(
+        remoteName, bag.rate, bag.walk,
+        carryEnergyForRate(bag.rate, bag.walk, {pooled: true, onRoads: bag.roads}));
+    return planHaulerCount(bag.rate, bag.walk, required, carryParts, bag.roads, level);
 }
 
 /**
@@ -775,6 +906,12 @@ function pooledHaulFromHarvesters(creeps, dest) {
         if (row.walk > out.walk) out.walk = row.walk;
         out.sources++;
     }
+    if (out.rate > 0 && out.walk > 0) {
+        const model = out.need > 0
+            ? out.need
+            : carryEnergyForRate(out.rate, out.walk, {pooled: true});
+        out.need = applyPooledMeasure(dest, out.rate, out.walk, model);
+    }
     return out;
 }
 
@@ -782,26 +919,10 @@ function pooledHaulFromHarvesters(creeps, dest) {
 function roomHaulingRequired(colonyRoom, remoteName) {
     const colonyName = colonyRoom && colonyRoom.name;
     if (!colonyName || !remoteName) return 0;
-    const roads = miningRouteHasRoads(colonyName, remoteName);
-    const targets = (typeof ROOM_REMOTE_TARGETS !== 'undefined' && ROOM_REMOTE_TARGETS[colonyName]) || [];
-    let totalRate = 0;
-    let walk = 0;
-    for (let i = 0; i < targets.length; i++) {
-        const entry = targets[i];
-        if (!entry || entry.room !== remoteName) continue;
-        totalRate += sourceHarvestRate(colonyRoom, entry, true);
-        const sourceId = entry.source;
-        const measured = cachedHaulTicks(colonyName, sourceId, roads);
-        const one = measured > 0
-            ? measured
-            : haulWalkTicks(colonyName, remoteName, entry.score, {sourceId: sourceId, onRoads: roads});
-        if (one > walk) walk = one;
-    }
-    if (!(totalRate > 0)) {
-        totalRate = sourceHarvestRate(colonyRoom, {room: remoteName}, true);
-        walk = haulWalkTicks(colonyName, remoteName, 0, {onRoads: roads});
-    }
-    return carryEnergyForRate(totalRate, walk, {pooled: true, onRoads: roads});
+    const bag = poolRateAndWalk(colonyRoom, remoteName);
+    if (!(bag.rate > 0) || !(bag.walk > 0)) return 0;
+    const model = carryEnergyForRate(bag.rate, bag.walk, {pooled: true, onRoads: bag.roads});
+    return applyPooledMeasure(remoteName, bag.rate, bag.walk, model);
 }
 
 /** Carry on the road versus carry the sources in this remote asked for. */
@@ -4071,7 +4192,19 @@ module.exports = {
     bestEnergyPile,
     HAUL_MARGIN,
     HAUL_POOL_MARGIN,
+    HAUL_POOL_MEASURED_MARGIN,
+    HAUL_POOL_FILL_FLOOR,
+    HAUL_POOL_BOUND_LO,
+    HAUL_POOL_BOUND_HI,
+    HAUL_POOL_STEP_TICKS,
     HAUL_OVERHEAD,
+    notePoolLap,
+    notePoolFill,
+    noteKeeperHarvest,
+    poolHarvestRate,
+    applyPooledMeasure,
+    resetPoolHaulStats,
+    seedPoolHaul,
     maxHaulerCarryParts,
     nextHaulerCarryParts,
     nextHaulerPays,

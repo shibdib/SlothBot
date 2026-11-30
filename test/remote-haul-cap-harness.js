@@ -10,7 +10,10 @@ const Module = require('module');
 // Stubs for bare-name modules the functions under test touch.
 const stubs = {
     spawnCounts: {haulerCarryCapacity: (creep) => creep.capacity || 0},
-    bodyHelpers: {remoteHaulerMinCarry: () => 4},
+    bodyHelpers: {
+        remoteHaulerMinCarry: () => 4,
+        remoteHaulerBodyCarry: () => 4,
+    },
     remoteMining: {
         nextHaulerCarryParts: () => 25,
         planHaulerCount: () => 2,
