@@ -1021,7 +1021,7 @@ function ensureClaimIndex() {
     for (let i = 0; i < MY_ROOMS.length; i++) {
         const colony = MY_ROOMS[i];
         const room = Game.rooms[colony];
-        if (room && room.memory.noRemote) continue;
+        if (room && room.memory && room.memory.noRemote) continue;
         const targets = ROOM_REMOTE_TARGETS[colony];
         if (!targets || !targets.length) continue;
         for (let j = 0; j < targets.length; j++) {

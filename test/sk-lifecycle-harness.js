@@ -22,9 +22,13 @@ function assert(cond, msg) {
 }
 
 const MIN = rb.MIN_SAMPLE;
+let remoteImpl = null;
 const origLoad = Module._load;
 Module._load = function (request) {
     if (request === 'remoteBudget') return rb;
+    // Same module the harness already loaded by path, so dropUnchosen's
+    // require('remoteMining') hits this even without the gate resolver.
+    if (request === 'remoteMining' && remoteImpl) return remoteImpl;
     if (request === 'pathRoute') return {getRoute() { return null; }, nativeFindRoute() { return []; }};
     if (request === 'spawnFlow') return {ENERGY_ACCRUAL_FLOOR: 4, usableEnergyState() { return 2; }};
     if (request === 'remoteCpu') return {
@@ -37,6 +41,7 @@ Module._load = function (request) {
 };
 
 const remote = require(path.join(MOD, 'spawning', 'remoteMining.js'));
+remoteImpl = remote;
 
 function world(opts) {
     const o = opts || {};
@@ -46,7 +51,7 @@ function world(opts) {
     global.Game = {
         time: o.time || 20000,
         cpu: {bucket: 10000, limit: 20, getUsed() { return 0; }},
-        rooms: {E1S1: {name: 'E1S1', level: 8, energyCapacityAvailable: 12900, storage: {my: true}}},
+        rooms: {E1S1: {name: 'E1S1', level: 8, energyCapacityAvailable: 12900, storage: {my: true}, memory: {}}},
         creeps: o.creeps || {},
         map: {
             describeExits(name) {
