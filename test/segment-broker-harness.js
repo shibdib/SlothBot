@@ -144,7 +144,7 @@ assert.strictEqual(Object.keys(INTEL).length, 40, 'intel read on tick 2');
 assert.deepStrictEqual(CACHE.ROUTE_CACHE, {r1: {route: ['A'], tick: 1}}, 'routes read');
 assert.ok(CACHE.PATH_CACHE.p1, 'paths read');
 assert.ok(!activeDb.includes(0), 'intel released after the read: ' + activeDb);
-assert.ok(activeDb.includes(69) && activeDb.includes(70), '69/70 always');
+assert.ok(!activeDb.includes(69) && !activeDb.includes(70), '69/70 released after the read: ' + activeDb);
 assert.ok(!activeDb.includes(33), '33 dropped after reportParsed: ' + activeDb);
 
 // ---- 2. long run: caps hold, stats segments loaded on every stats tick ----
@@ -161,10 +161,15 @@ for (let t = 1002; t < 4000; t++) {
     });
     if (t % 20 === memoryPersist.statsPhase(20)) {
         assert.ok(RawMemory.segments[30] !== undefined, '30 loaded on stats tick ' + t);
-    } else if (t % 15 === 7 || t % 500 === 250) {
-        // rotation ticks
-    } else {
-        assert.strictEqual(Object.keys(RawMemory.segments).length >= 2, true);
+    }
+    const nextList = sm.plan(t + 1).list;
+    if (!sm.intelStoreDue(t + 1)) {
+        assert.ok(![0, 1, 2, 3].some((id) => nextList.includes(id)),
+            'intel not planned when no store is due at ' + (t + 1) + ': ' + nextList);
+    }
+    if (!sm.pathingStoreDue(t + 1)) {
+        assert.ok(!nextList.includes(69) && !nextList.includes(70),
+            'path not planned when no store is due at ' + (t + 1) + ': ' + nextList);
     }
 }
 assert.strictEqual(saveThrows, 0, 'never more than 10 saved keys');
@@ -172,27 +177,49 @@ assert.ok(maxSaved <= 10 && maxActive <= 10, `caps ${maxSaved}/${maxActive}`);
 assert.strictEqual(grafanaMisses, 0, 'no grafana misses');
 assert.ok(grafanaWrites[30] >= 145 && grafanaWrites[31] === grafanaWrites[30] && grafanaWrites[32] === grafanaWrites[30], 'stats written every 20: ' + JSON.stringify(grafanaWrites));
 const st = sm.stats();
-assert.ok(st.freeSlots.avg > 7 && st.freeSlots.avg < 8.1, 'free slots avg ' + st.freeSlots.avg);
+assert.ok(st.freeSlots.avg > 9, 'free slots avg ' + st.freeSlots.avg);
 assert.ok(st.freeSlots.min >= 3, 'free slots min ' + st.freeSlots.min);
 assert.strictEqual(st.missedReads, 0, 'no misses');
 assert.strictEqual(st.intelRead, 1);
 // stats() resets the window
 assert.strictEqual(sm.stats().freeSlots.min, 0, 'empty window after reset');
 
-// rotation: 90 loaded on tick%15==7, intel on tick%500==250
+// rotation: 90 loaded on tick%15==7. Intel/path stay off except when a store is due.
 {
-    const save = startTick(5000);
+    for (let t = 4000; t < 4050; t++) runTick(sm, t);
+    const save = startTick(4100);
     sm.pinActive();
     save();
     assert.ok(!activeDb.includes(90));
-    let s2 = startTick(15 * 400 + 6);
+    let s2 = startTick(15 * 280 + 6);
     sm.pinActive();
     s2();
     assert.ok(activeDb.includes(90), '90 on rotation');
-    s2 = startTick(5249);
+    let idleAt = 0;
+    for (let t = 4101; t < 4300; t++) {
+        if (!sm.intelStoreDue(t + 1) && !sm.pathingStoreDue(t + 1) && ((t + 1) % 15 !== 7)) {
+            idleAt = t;
+            break;
+        }
+    }
+    assert.ok(idleAt, 'found an idle tick after stores landed');
+    s2 = startTick(idleAt);
     sm.pinActive();
     s2();
-    assert.ok([0, 1, 2, 3].every((i) => activeDb.includes(i)), 'intel on rotation ' + activeDb);
+    assert.ok(![0, 1, 2, 3, 69, 70].some((id) => activeDb.includes(id)),
+        'idle caches stay off when no store is due: ' + activeDb);
+    let dueAt = 0;
+    for (let t = idleAt + 1; t < idleAt + 600; t++) {
+        if (sm.intelStoreDue(t)) {
+            dueAt = t;
+            break;
+        }
+    }
+    assert.ok(dueAt, 'intel store eventually due');
+    s2 = startTick(dueAt - 1);
+    sm.pinActive();
+    s2();
+    assert.ok([0, 1, 2, 3].every((i) => activeDb.includes(i)), 'intel requested the tick a store is due: ' + activeDb);
 }
 
 // ---- 3. intel survives a global reset (all four written together) ----

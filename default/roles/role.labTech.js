@@ -1126,12 +1126,41 @@ class RoleLabTech {
         return haul;
     }
 
+    // Cheap identity for the claim walk. Store amounts on the warehouse are
+    // not in this string: pickBestSupplier still runs after a hit.
+    liveBoostPlanFingerprint(labs) {
+        let s = '';
+        for (let i = 0; i < labs.length; i++) {
+            const lab = labs[i];
+            if (!lab) continue;
+            const mem = this.claimRecord(lab);
+            const mineral = lab.mineralType || '';
+            const amt = (lab.store && mineral && lab.store[mineral]) || 0;
+            const energy = (lab.store && lab.store[RESOURCE_ENERGY]) || 0;
+            const need = (mem && mem.neededBoost) || '';
+            s += lab.id + ':' + mineral + ':' + amt + ':' + energy + ':' + need + ';';
+        }
+        return s;
+    }
+
     // Mineral first, then the energy that boostCreep spends (20 per part).
     // The claim module picks the lab. Storage, the terminal, and a hub that
     // already holds the mineral are suppliers.
     findLiveBoostTask(labs, labStructMem, storage, terminal, storeTarget) {
         if (!labs || !labs.length) return null;
-        const haul = boostClaim.planHaul(labs, this.room && this.room.name);
+        const room = this.room;
+        const fp = this.liveBoostPlanFingerprint(labs);
+        let haul;
+        if (room && room._boostPlanHaulTick === Game.time && room._boostPlanHaulFp === fp) {
+            haul = room._boostPlanHaul;
+        } else {
+            haul = boostClaim.planHaul(labs, room && room.name);
+            if (room) {
+                room._boostPlanHaul = haul;
+                room._boostPlanHaulTick = Game.time;
+                room._boostPlanHaulFp = fp;
+            }
+        }
         if (haul.empty && storeTarget) {
             return {
                 withdrawTarget: haul.empty.id,
@@ -2926,9 +2955,18 @@ function planNukerEnergyDuty(room, storage, cap) {
 
 // Duties labTech hands to a live colony hauler, in run order. Reuses the
 // labTech finders so both paths plan the same work. Null when nothing is due.
+let haulerDutyTick = -1;
+const haulerDutyMemo = Object.create(null);
+
 RoleLabTech.planHaulerDuty = function (room, creep) {
     if (!room) return null;
     const cap = (creep && creep.store && creep.store.getCapacity()) || 0;
+    if (haulerDutyTick !== Game.time) {
+        haulerDutyTick = Game.time;
+        for (const k in haulerDutyMemo) delete haulerDutyMemo[k];
+    }
+    const key = room.name + '|' + cap;
+    if (Object.prototype.hasOwnProperty.call(haulerDutyMemo, key)) return haulerDutyMemo[key];
     const planner = Object.create(RoleLabTech.prototype);
     planner.room = room;
     planner.haulerDutyPlanner = true;
@@ -2962,7 +3000,9 @@ RoleLabTech.planHaulerDuty = function (room, creep) {
         if (relief && !relief.swapReverse) task = relief;
     }
     if (!task && storage && terminal) task = planner.findAllyEnergyExport(storage, terminal);
-    return task || null;
+    const planned = task || null;
+    haulerDutyMemo[key] = planned;
+    return planned;
 };
 
 RoleLabTech.planAllyExportTask = function (room, carry) {

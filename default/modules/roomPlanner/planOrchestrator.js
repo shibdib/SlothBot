@@ -27,7 +27,7 @@ const {
 // Wave D: pure signals from geom facades
 const {needsOwnedRoadWork} = require('planGeomRoads');
 // planRoads / planRamparts loaded lazily in phases to avoid circular requires
-const {getExtensionDeficit, DYNAMIC_ACCESS_REPAIR_INTERVAL} = require('planGeomExtensions');
+const {getExtensionDeficit, DYNAMIC_ACCESS_REPAIR_INTERVAL, wantsPlannedSpecials} = require('planGeomExtensions');
 
 const {
     isPlannerEnabled,
@@ -562,6 +562,44 @@ function runGlobalPhases(report) {
 }
 
 /**
+ * Keep-lists for demolish gates. Heap-authoritative after snapStore loads;
+ * capturing every owned room on the first planner tick after a reset walked
+ * FIND_STRUCTURES / room.roads for the whole empire at once. Take them on
+ * the room this tick actually plans. Rooms that already have a snapshot
+ * are left alone so a rebuild cannot freeze newly built tiles as "original".
+ */
+function captureMissingLiveSnapshots(room) {
+    if (!room || !room.memory) return;
+    const mem = room.memory;
+    try {
+        const roads = require('planRoads');
+        const anchorsMod = require('planAnchors');
+        if (anchorsMod.rememberLiveTowers && !mem.liveTowerSnapshot) {
+            anchorsMod.rememberLiveTowers(room);
+        }
+        if (roads.purgeInheritedRoadSnapshot) roads.purgeInheritedRoadSnapshot(room);
+        if (!mem.liveRoadSnapshot) roads.rememberLiveRoads(room);
+        if (require('snapStore').ready(room.name) && !mem.liveStructSnapshot) {
+            const structs = [];
+            const exts = [];
+            const list = room.structures || [];
+            for (let s = 0; s < list.length; s++) {
+                const obj = list[s];
+                if (!obj || !obj.pos || obj.structureType === 'road') continue;
+                const owner = obj.owner && (obj.owner.username || obj.owner);
+                if (owner && typeof MY_USERNAME !== 'undefined' && owner !== MY_USERNAME) continue;
+                const key = obj.pos.x + ',' + obj.pos.y;
+                structs.push((obj.structureType || obj.type) + '@' + key);
+                if (obj.structureType === 'extension') exts.push(key);
+            }
+            mem.liveStructSnapshot = structs;
+            mem.liveExtSnapshot = exts;
+            room._builtKeep = null;
+        }
+    } catch (e) { /* road module optional during boot */ }
+}
+
+/**
  * Per-room phase pipeline — single V2 placement path (Chunk 9).
  * @param {Room} room
  * @param {object} lastRun tickTracker entry (mutated)
@@ -569,6 +607,7 @@ function runGlobalPhases(report) {
  * @param {object} report
  */
 function runRoomPhases(room, lastRun, ctx, report) {
+    captureMissingLiveSnapshots(room);
     const earlyRush = !!(ctx && ctx.earlyRush);
     const shadow = isPlannerShadow(room);
     report.v2Anchors = true;
@@ -753,7 +792,11 @@ function runRoomPhases(room, lastRun, ctx, report) {
             report.coreDetail = coreRes;
             report.corePlaced = placedCount(coreRes);
         }, report);
-        if (room.memory.dynamicLayout && room.controller.level >= 7) {
+        // Factory / power spawn / nuker / observer are not in the core stamps
+        // for dynamic AND fastfill rooms. Gate on the layout mode, not the
+        // legacy dynamicLayout flag (commitCoreHub never sets it for fastfill,
+        // so fastfill rooms never placed their RCL7-8 specials).
+        if (wantsPlannedSpecials(room) && room.controller.level >= 7) {
             safeRun(PHASE.SPECIALS, () => {
                 const specRes = coreLayer.placeSpecials(room);
                 report.specialsDetail = specRes;
@@ -973,34 +1016,6 @@ function buildRoom() {
 
     const rooms = getVisibleOwnedRooms();
     report.ownedCount = rooms.length;
-    // Roads already in the room when planning starts are the live network.
-    // Later solves may add an access road; they must not delete these.
-    try {
-        const roads = require('planRoads');
-        const anchorsMod = require('planAnchors');
-        for (let i = 0; i < rooms.length; i++) {
-            if (anchorsMod.rememberLiveTowers) anchorsMod.rememberLiveTowers(rooms[i]);
-            roads.rememberLiveRoads(rooms[i]);
-            const room = rooms[i];
-            if (room.memory && require('snapStore').ready(room.name) && !room.memory.liveStructSnapshot) {
-                const structs = [];
-                const exts = [];
-                const list = room.structures || [];
-                for (let s = 0; s < list.length; s++) {
-                    const obj = list[s];
-                    if (!obj || !obj.pos || obj.structureType === 'road') continue;
-                    const owner = obj.owner && (obj.owner.username || obj.owner);
-                    if (owner && typeof MY_USERNAME !== 'undefined' && owner !== MY_USERNAME) continue;
-                    const key = obj.pos.x + ',' + obj.pos.y;
-                    structs.push((obj.structureType || obj.type) + '@' + key);
-                    if (obj.structureType === 'extension') exts.push(key);
-                }
-                room.memory.liveStructSnapshot = structs;
-                room.memory.liveExtSnapshot = exts;
-                room._builtKeep = null;
-            }
-        }
-    } catch (e) { /* road module optional during boot */ }
 
     // Hub bootstrap — bypass every-other-tick throttle (same as V1).
     // Do NOT empire-wide plan-sync first: that dirtied every room.memory.plan every tick.

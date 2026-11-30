@@ -21,6 +21,9 @@ global.RANGED_ATTACK = 'ranged_attack';
 global.WORK = 'work';
 global.CLAIM = 'claim';
 global.PRIORITIES = {};
+// Read by peacefulRcl8AtBaseline() via readThreat(intel, Game.time).
+global.Game = {time: 1000};
+global.INTEL = {};
 
 // Mutable config read by the stubs below, one per fixture.
 const cfg = {spend: 0, thin: 0};

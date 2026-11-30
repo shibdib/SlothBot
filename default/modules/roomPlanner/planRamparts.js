@@ -739,11 +739,13 @@ function rampartBuilder(room, layout = undefined, count = false, options = {}) {
         let counter = 0;
         const newWallPositions = room.memory.quadTrapWalls ? new Set(room.memory.quadTrapWalls.map(p => `${p.x},${p.y}`)) : new Set();
         const sealSet = new Set(getPerimeterSpots(room.name).map(p => p.x + ',' + p.y));
+        const corridors = getRampartWalkCorridors(room);
 
         for (const trap of quadTraps[room.name]) {
             if (counter >= 3) return true;
             const pos = new RoomPosition(trap.x, trap.y, room.name);
             if (sealSet.has(trap.x + ',' + trap.y)) continue;
+            if (corridors.has(trap.x + ',' + trap.y)) continue;
             if (isWalkwayTile(pos, room)) continue;
             if (pos.isInBunker && pos.isInBunker()) continue;
             if (pos.checkForWall()) continue;
@@ -788,6 +790,7 @@ function rampartBuilder(room, layout = undefined, count = false, options = {}) {
         const terrain = Game.map.getRoomTerrain(room.name);
         const sealSet = new Set();
         for (let i = 0; i < spots.length; i++) sealSet.add(spots[i].x + ',' + spots[i].y);
+        const corridors = getRampartWalkCorridors(room);
         const dirs = [[0, -1], [0, 1], [-1, 0], [1, 0], [-1, -1], [-1, 1], [1, -1], [1, 1]];
         const trapLocations = [];
         const used = new Set();
@@ -803,7 +806,7 @@ function rampartBuilder(room, layout = undefined, count = false, options = {}) {
                 const ny = y + dirs[d][1];
                 if (nx < 1 || nx > 48 || ny < 1 || ny > 48) continue;
                 const key = nx + ',' + ny;
-                if (used.has(key) || sealSet.has(key)) continue;
+                if (used.has(key) || sealSet.has(key) || corridors.has(key)) continue;
                 if (terrain.get(nx, ny) & TERRAIN_MASK_WALL) continue;
                 const pos = new RoomPosition(nx, ny, room.name);
                 if (isWalkwayTile(pos, room)) continue;
@@ -838,12 +841,6 @@ function rampartBuilder(room, layout = undefined, count = false, options = {}) {
         } catch (e) {
             room.memory.quadTrapCombatFaces = [];
         }
-    }
-
-
-
-    function isNearProtectedStructure(pos, room) {
-        return pos.isNearTo(room.controller) || pos.isNearTo(room.mineral) || pos.isNearTo(pos.findClosestByRange(FIND_SOURCES));
     }
 
     function buildRampartAround(position) {

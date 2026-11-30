@@ -394,7 +394,7 @@ function testTryPriority() {
         E38S13: {type: 'roomDenial', assignedRoom: 'E37S16'},
     };
     makeRoom('E41S23', 'launch', {
-        terminal: {energy: 40000},
+        terminal: {energy: 40000, LHO2: 5000, X: 5000},
         storage: {XLHO2: 5000, LHO2: 5000},
     });
     makeRoom('E37S16', 'frontier', {terminal: {energy: 20000}, storage: {}});
@@ -452,12 +452,15 @@ function testDeficitPreshship() {
         E38S13: {type: 'roomDenial', assignedRoom: 'E37S16'},
     };
     makeRoom('E37S16', 'frontier', {
-        terminal: {energy: 20000},
+        terminal: {energy: 20000, GH2O: 3000, X: 3000},
         storage: {XLHO2: 5000, LHO2: 5000},
     });
     const labRoom = makeRoom('E35S11', 'frontier', {
         terminal: {energy: 40000},
-        storage: {XLHO2: 5000, LHO2: 5000, XGHO2: 1000, XZHO2: 1000, XUH2O: 1000, XZH2O: 1000, XLH2O: 1000},
+        storage: {
+            XLHO2: 5000, LHO2: 5000, XGHO2: 1000, XZHO2: 1000, XUH2O: 1000, XZH2O: 1000, XLH2O: 1000,
+            XKHO2: 15000,
+        },
     });
     const hub = [lab('d0', labRoom), lab('d1', labRoom)];
     labRoom.labs = hub;
@@ -475,7 +478,7 @@ function testDeficitPreshship() {
     Game.time += 1;
     labRoom.storage.store = store({
         XLHO2: 5000, LHO2: 5000, XGHO2: 1000, XZHO2: 1000, XUH2O: 1000, XZH2O: 1000, XLH2O: 1000,
-        KHO2: 2000, X: 2000,
+        XKHO2: 15000, KHO2: 2000, X: 2000,
     });
     delete labRoom._whBag;
     delete labRoom._boostPickTick;

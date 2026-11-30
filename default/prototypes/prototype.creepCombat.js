@@ -112,15 +112,52 @@ function allyAttackersOn(room, target) {
             map[id].push(c);
         }
         room._allyAtk = map;
+        room._allyAtkCount = Object.create(null);
         room._allyAtkTick = Game.time;
     }
+    const cached = room._allyAtkCount[target.id];
+    if (cached !== undefined) return cached;
     const list = room._allyAtk[target.id];
-    if (!list || !list.length) return 0;
+    if (!list || !list.length) return room._allyAtkCount[target.id] = 0;
     let n = 0;
     for (let i = 0; i < list.length; i++) {
         if (list[i].pos.getRangeTo(target) <= 5) n++;
     }
-    return n;
+    return room._allyAtkCount[target.id] = n;
+}
+
+// abilityPower only depends on the target's body, not the calling creep.
+function cachedAbilityPower(target) {
+    if (!target || !target.body) return abilityPower(target && target.body);
+    if (target._apTick === Game.time) return target._apCache;
+    const ap = abilityPower(target.body);
+    target._apTick = Game.time;
+    return target._apCache = ap;
+}
+
+// Room-level hostile lists: checkForRampart + isStructureCombatHostile once per
+// hostile/structure per room per tick, shared by every military creep. Keyed by
+// Game.time plus the same structuresOnly/ignoreBorder flags as the old creep
+// cache. Guard range is applied per creep after this returns.
+function getRoomHostileCache(room, cacheKey) {
+    if (room._hostileCache_key === cacheKey) return room._hostileCache;
+    const direct = [];
+    const ramparted = [];
+    for (const c of room.hostileCreeps) {
+        if (c.pos.checkForRampart()) ramparted.push(c);
+        else direct.push(c);
+    }
+    const cache = {
+        directHostileCreeps: direct,
+        rampartedHostileCreeps: ramparted,
+        hostileStructures: room.impassibleStructures.filter(s =>
+            isStructureCombatHostile(s) &&
+            ![STRUCTURE_KEEPER_LAIR, STRUCTURE_CONTROLLER, STRUCTURE_POWER_BANK].includes(s.structureType)
+        ),
+    };
+    room._hostileCache = cache;
+    room._hostileCache_key = cacheKey;
+    return cache;
 }
 
 function combatTargetDebug(creep, message) {
@@ -183,7 +220,7 @@ function clearAssignedRampart(creep) {
  * Version 3.0 - Major CPU + Deadliness Improvements
  *
  * CPU Wins:
- * - Tick-cached hostileCreeps + hostileStructures on creep
+ * - Tick-cached hostileCreeps + hostileStructures on the room (shared across creeps)
  * - Fewer findClosestByPath calls (use range when possible)
  * - Reused cached lists in heal/attack/canIWin
  *
@@ -314,10 +351,13 @@ Creep.prototype.findClosestEnemy = function (structuresOnly = false, ignoreBorde
     const inRange = c => !guardLocation || c.pos.getRangeTo(guardLocation) <= guardRange;
     const onBorder = pos => pos.x <= 0 || pos.x >= 49 || pos.y <= 0 || pos.y >= 49;
 
-    const hostileCacheKey = [
+    const roomCacheKey = [
         Game.time,
         structuresOnly ? 1 : 0,
         ignoreBorder ? 1 : 0,
+    ].join(':');
+    const hostileCacheKey = [
+        roomCacheKey,
         guardLocation ? `${guardLocation.x},${guardLocation.y},${guardLocation.roomName}` : '',
         guardRange,
     ].join(':');
@@ -327,19 +367,19 @@ Creep.prototype.findClosestEnemy = function (structuresOnly = false, ignoreBorde
     // checkForRampart once per hostile per tick. The two lists feed the
     // priority chain below — direct hostiles first, then structures, then
     // the ramparts protecting any hostiles we couldn't otherwise reach.
+    // Room-level lists live on the room (shared by every creep this tick);
+    // range/guard filtering stays per creep.
     if (this._hostileCache_key !== hostileCacheKey) {
-        this._directHostileCreeps = [];
-        this._rampartedHostileCreeps = [];
-        for (const c of this.room.hostileCreeps) {
-            if (!inRange(c)) continue;
-            if (c.pos.checkForRampart()) this._rampartedHostileCreeps.push(c);
-            else this._directHostileCreeps.push(c);
+        const roomCache = getRoomHostileCache(this.room, roomCacheKey);
+        if (!guardLocation) {
+            this._directHostileCreeps = roomCache.directHostileCreeps;
+            this._rampartedHostileCreeps = roomCache.rampartedHostileCreeps;
+            this._hostileStructures = roomCache.hostileStructures;
+        } else {
+            this._directHostileCreeps = roomCache.directHostileCreeps.filter(inRange);
+            this._rampartedHostileCreeps = roomCache.rampartedHostileCreeps.filter(inRange);
+            this._hostileStructures = roomCache.hostileStructures.filter(inRange);
         }
-        this._hostileStructures = this.room.impassibleStructures.filter(s =>
-            isStructureCombatHostile(s) &&
-            inRange(s) &&
-            ![STRUCTURE_KEEPER_LAIR, STRUCTURE_CONTROLLER, STRUCTURE_POWER_BANK].includes(s.structureType)
-        );
         this._hostileCache_key = hostileCacheKey;
     }
 
@@ -369,7 +409,7 @@ Creep.prototype.findClosestEnemy = function (structuresOnly = false, ignoreBorde
         const range = this.pos.getRangeTo(target);
 
         if (target instanceof Creep) {
-            const ap = abilityPower(target.body);
+            const ap = cachedAbilityPower(target);
             // Healers
             if (ap.effectiveHeal > 0) score += 1000;
             // Ranged attackers next

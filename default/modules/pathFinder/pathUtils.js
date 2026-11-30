@@ -357,6 +357,14 @@ function creepTravelRoom(creep) {
         }
         if (remote && !carrying) return remote;
     }
+    // preHauler keeps the child room in destination for its whole life. Empty,
+    // it is walking back to the colony to refill; reading destination made
+    // borderCheck yank it inland on the child's exit and let it sit (and get
+    // carried back) on the neighbor's exit that faces the child.
+    if (mem.role === 'preHauler' && mem.colony) {
+        const carrying = !!(creep.store && creep.store.getUsedCapacity && creep.store.getUsedCapacity());
+        return carrying ? (mem.destination || mem.colony) : mem.colony;
+    }
     return mem.destination;
 }
 
@@ -368,10 +376,6 @@ function isParkedWorkTile(creep) {
     if (isOffAssignedRemote(creep)) return false;
     if (mem.onContainer || mem.inPlace || mem.role === 'hubManager') return true;
     return !!(mem.other && mem.other.stationary);
-}
-
-function canTowCreep(puller, trailer) {
-    return canMoveTrailer(puller, trailer);
 }
 
 function canPullCreep(puller, pullee) {
@@ -723,11 +727,6 @@ function applyLookObstaclesToMatrix(matrix, room, impassibleCost = 256) {
     }
 }
 
-function clearLookObstacleCache(roomName) {
-    if (roomName) delete lookObstacleCache[roomName];
-    else lookObstacleCache = {};
-}
-
 let structureHashTick = -1;
 const structureHashCache = Object.create(null);
 
@@ -996,7 +995,6 @@ module.exports = {
     nextHaulRoom,
     isPullSwapBlocker,
     isImmobileBlocker,
-    canTowCreep,
     canActAsTowTruck,
     isCombatTowExempt,
     canPullCreep,
@@ -1014,7 +1012,6 @@ module.exports = {
     hashRoomStructures,
     lookObstacleHash,
     applyLookObstaclesToMatrix,
-    clearLookObstacleCache,
     getMoveWeight,
     findMultiHeadingPos,
     getPosKey,

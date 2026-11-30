@@ -505,7 +505,35 @@ function spawnApronRange(room, x, y) {
     return min;
 }
 
-function parkTileScore(pos, hub, room, ignoreId, goal) {
+// BEGIN spawnExitPark
+function onSpawnExitTile(room, x, y) {
+    return spawnApronRange(room, x, y) === 1;
+}
+
+function spawnExitParkScore(spawnRange, allowSpawnExit) {
+    if (spawnRange === 1 && !allowSpawnExit) return -Infinity;
+    if (spawnRange <= 2) return -12;
+    return 0;
+}
+
+function spawnParkExempt(creep) {
+    const mem = creep && creep.memory;
+    if (!mem) return false;
+    if (mem.military || mem.grouped || mem.holdPortal) return true;
+    if (isSquadCreep(creep) || isQuadCreep(creep)) return true;
+    if (mem.role === 'hubManager') return true;
+    if (isIdleParked(creep)) return true;
+    if (mem.role === 'fastFiller') {
+        if (mem.inPlace) return true;
+        const seat = mem.seat || (mem.other && mem.other.seatX != null
+            ? {x: mem.other.seatX, y: mem.other.seatY} : null);
+        if (seat && creep.pos && creep.pos.x === seat.x && creep.pos.y === seat.y) return true;
+    }
+    return false;
+}
+// END spawnExitPark
+
+function parkTileScore(pos, hub, room, ignoreId, goal, allowSpawnExit) {
     if (!pos) return -Infinity;
     if (pos.checkForWall && pos.checkForWall()) return -Infinity;
     if (pos.checkForObstacleStructure && pos.checkForObstacleStructure()) return -Infinity;
@@ -517,8 +545,9 @@ function parkTileScore(pos, hub, room, ignoreId, goal) {
     if (goal) score += (thisRangeDelta(pos, goal, hub)) * 8;
     if (pos.checkForRoad && pos.checkForRoad()) score -= 6;
     else score += 4;
-    if (spawnApronRange(room, pos.x, pos.y) <= 2) score -= 12;
-    return score;
+    const spawnScore = spawnExitParkScore(spawnApronRange(room, pos.x, pos.y), allowSpawnExit);
+    if (spawnScore === -Infinity) return -Infinity;
+    return score + spawnScore;
 }
 
 function thisRangeDelta(pos, goal, hub) {
@@ -622,19 +651,22 @@ Creep.prototype.parkOffBunkerTraffic = function (allowPath) {
     const {x, y} = this.pos;
     const nearEdge = x <= 2 || x >= 47 || y <= 2 || y >= 47;
     const onApron = spawnApronRange(room, x, y) <= 2;
+    const allowSpawnExit = spawnParkExempt(this);
+    const onSpawnExit = !allowSpawnExit && onSpawnExitTile(room, x, y);
     // Cheap exit first: the road look and both goal builds are only needed
     // when the creep is not already clear of the bunker. Same decision as before.
-    if (milCpu.parkEarlyExit(hubRange, nearEdge, onApron,
+    // A creep on a spawn's 8 tiles is not clear — spawning needs that exit.
+    if (!onSpawnExit && milCpu.parkEarlyExit(hubRange, nearEdge, onApron,
         () => !!(this.pos.checkForRoad && this.pos.checkForRoad()))) return false;
     const dest = this.memory && this.memory.destination;
     const goal = parkExitGoal(room, dest, this.name) || radialParkGoal(room, this.pos, hub, this.name);
-    if (goal && this.pos.getRangeTo(goal) <= 1 && hubRange > 6 && !onApron) return false;
+    if (!onSpawnExit && goal && this.pos.getRangeTo(goal) <= 1 && hubRange > 6 && !onApron) return false;
 
     let bestDir = 0;
-    let bestScore = parkTileScore(this.pos, hub, room, this.id, goal);
+    let bestScore = parkTileScore(this.pos, hub, room, this.id, goal, allowSpawnExit);
     for (let dir = 1; dir <= 8; dir++) {
         const pos = this.pos.getAdjacentPosition(dir);
-        const score = parkTileScore(pos, hub, room, this.id, goal);
+        const score = parkTileScore(pos, hub, room, this.id, goal, allowSpawnExit);
         if (score > bestScore) {
             bestScore = score;
             bestDir = dir;
@@ -748,29 +780,50 @@ Object.defineProperty(Creep.prototype, "idle", {
     configurable: true,
     get: function () {
         const heap = creepIdleState(this);
+        if (heap.idleReadTick === Game.time) return heap.idleReadValue;
+        const value = readIdle(this, heap);
+        heap.idleReadTick = Game.time;
+        heap.idleReadValue = value || 0;
+        return heap.idleReadValue;
+    },
+    set: function (val) {
+        const heap = creepIdleState(this);
+        heap.idleReadTick = undefined;
+        heap.idleReadValue = undefined;
+        if (!val) {
+            clearIdle(this);
+            delete heap.idle;
+            return;
+        }
+        noteIdle(this);
+        heap.idle = val;
+    }
+});
+
+function readIdle(creep, heap) {
         if (heap.idle === undefined) return 0;
         // A squad body must reach its role. Idle used to move it back to the
         // boost pad and then skip the squad step entirely.
-        if (this.memory && (require('siegeSquad').squadOwnsBody(this.memory) || require('siegeSquad').boostsPending(this.memory))) {
+        if (creep.memory && (require('siegeSquad').squadOwnsBody(creep.memory) || require('siegeSquad').boostsPending(creep.memory))) {
             delete heap.idle;
             delete heap.idleSet;
             return 0;
         }
 
         const now = Game.time;
-        const hostiles = this.room.hostileCreeps;
+        const hostiles = creep.room.hostileCreeps;
         if (heap.idle <= now ||
-            (this.ticksToLive >= 1485 || this.hasActiveBodyparts(CLAIM)) ||
+            (creep.ticksToLive >= 1485 || creep.hasActiveBodyparts(CLAIM)) ||
             (hostiles && hostiles.length) ||
-            (INTEL[this.room.name] && INTEL[this.room.name].threatLevel)) {
+            (INTEL[creep.room.name] && INTEL[creep.room.name].threatLevel)) {
             // A timer that simply ran out can be refreshed by the role this
             // tick. Hostiles, a fresh spawn, or a claim part drop the listing.
-            if (heap.idle <= now && this.ticksToLive < 1485
+            if (heap.idle <= now && creep.ticksToLive < 1485
                 && !(hostiles && hostiles.length)
-                && !(INTEL[this.room.name] && INTEL[this.room.name].threatLevel)) {
-                expireIdle(this);
+                && !(INTEL[creep.room.name] && INTEL[creep.room.name].threatLevel)) {
+                expireIdle(creep);
             } else {
-                clearIdle(this);
+                clearIdle(creep);
             }
             delete heap.idle;
             delete heap.idleSet;
@@ -778,39 +831,49 @@ Object.defineProperty(Creep.prototype, "idle", {
         }
 
         // Sitting on an exit skips borderCheck and bounces between rooms.
-        if (this.pos.isExit()) {
+        if (creep.pos.isExit()) {
             delete heap.idleSet;
             return 0;
         }
 
-        if (this.memory.moveBlocked === Game.time) {
+        if (creep.memory.moveBlocked === Game.time) {
             return heap.idle;
         }
 
         // 0-MOVE off a work tile must keep running so they can request a tow.
         // idleFor used to park them on the spawn apron and block eggs.
-        if (!this.className && !this.hasActiveBodyparts(MOVE) && !isIdleParked(this)) {
-            clearIdle(this);
+        if (!creep.className && !creep.hasActiveBodyparts(MOVE) && !isIdleParked(creep)) {
+            clearIdle(creep);
             delete heap.idle;
             delete heap.idleSet;
             return 0;
         }
 
-        if (!heap.idleSet) {
-            const militaryCreep = this.hasActiveBodyparts(ATTACK) || this.hasActiveBodyparts(RANGED_ATTACK);
-            const noMove = !this.hasActiveBodyparts(MOVE);
-            const parked = isIdleParked(this);
-            const role = (this.memory && this.memory.role) || '';
+        const onSpawnExit = creep.pos && !spawnParkExempt(creep)
+            && onSpawnExitTile(creep.room, creep.pos.x, creep.pos.y);
+        if (!heap.idleSet || onSpawnExit) {
+            const militaryCreep = creep.hasActiveBodyparts(ATTACK) || creep.hasActiveBodyparts(RANGED_ATTACK);
+            const noMove = !creep.hasActiveBodyparts(MOVE);
+            const parked = isIdleParked(creep);
+            const role = (creep.memory && creep.memory.role) || '';
             const harvestRole = role.includes('Harvester');
             const harvestParked = parked && harvestRole;
-            const dest = this.memory && this.memory.destination;
-            const ownedHome = this.room.controller && this.room.controller.my;
-            const offAssignedRemote = (role === 'remoteHarvester' && dest && this.room.name !== dest)
+            const dest = creep.memory && creep.memory.destination;
+            const ownedHome = creep.room.controller && creep.room.controller.my;
+            const offAssignedRemote = (role === 'remoteHarvester' && dest && creep.room.name !== dest)
                 || ((role === 'remoteBuilder' || role === 'roadBuilder' || role === 'reserver') && ownedHome);
             let nearSource = false;
+            // room.sources is already cached; lookForNearby walked the room look table every idle read.
             try {
-                const nearby = this.pos.lookForNearby(LOOK_SOURCES, true, 2);
-                nearSource = !!(nearby && nearby[0]);
+                const sources = creep.room && creep.room.sources;
+                if (sources) {
+                    for (let i = 0; i < sources.length; i++) {
+                        if (creep.pos.getRangeTo(sources[i]) <= 2) {
+                            nearSource = true;
+                            break;
+                        }
+                    }
+                }
             } catch (e) { /* look can throw on some servers */
             }
             // Harvesters idle on the pad through regen. Forcing them off
@@ -821,23 +884,35 @@ Object.defineProperty(Creep.prototype, "idle", {
             // (harvesters, upgraders, hub). Military holding a rampart stays put.
             // Off-pad remote harvesters still step off bunker roads so haul
             // can reach storage.
-            if ((militaryCreep && this.pos.checkForRampart()) || (noMove && parked)) {
-                heap.idleSet = true;
-            } else if (this.parkOffBunkerTraffic(false)) {
+            // Colony haulers idle near the hub. parkOffBunkerTraffic pushes
+            // waiting remotes to the edge, which left haulers on exits.
+            // Idle creeps on a spawn's 8 tiles jam the egg. Step off first,
+            // even if idleSet was already true. Military / hub / fastfill seats
+            // are spawnParkExempt.
+            if (onSpawnExit && creep.parkOffBunkerTraffic(true)) {
                 return heap.idle || 1;
-            } else if ((!parked && nearIdleBlockingStructure(this)) ||
-                (!stayForHarvest && (this.pos.checkForRoad() || this.pos.checkForContainer() || nearSource))) {
+            }
+            if (onSpawnExit) {
+                creep.say(_.sample([ICONS.wait23, ICONS.wait21, ICONS.wait19, ICONS.wait17, ICONS.wait13, ICONS.wait11, ICONS.wait7, ICONS.wait10, ICONS.wait3, ICONS.wait1]), true);
+                return heap.idle;
+            }
+            if ((militaryCreep && creep.pos.checkForRampart()) || (noMove && parked)) {
+                heap.idleSet = true;
+            } else if (!(creep.memory && creep.memory.role === 'hauler') && creep.parkOffBunkerTraffic(false)) {
+                return heap.idle || 1;
+            } else if ((!parked && nearIdleBlockingStructure(creep)) ||
+                (!stayForHarvest && (creep.pos.checkForRoad() || creep.pos.checkForContainer() || nearSource))) {
                 // 0-MOVE and not on a work tile: keep the role running so they can be towed.
                 if (noMove) {
-                    clearIdle(this);
+                    clearIdle(creep);
                     delete heap.idle;
                     delete heap.idleSet;
                     return 0;
                 }
-                const dir = findYieldDirection(this, null, {improve: true});
+                const dir = findYieldDirection(creep, null, {improve: true});
                 if (dir) {
-                    this.move(dir);
-                    markMoveBlocked(this);
+                    creep.move(dir);
+                    markMoveBlocked(creep);
                     return heap.idle || 1;
                 }
                 heap.idleSet = true;
@@ -846,20 +921,9 @@ Object.defineProperty(Creep.prototype, "idle", {
             }
         }
 
-        this.say(_.sample([ICONS.wait23, ICONS.wait21, ICONS.wait19, ICONS.wait17, ICONS.wait13, ICONS.wait11, ICONS.wait7, ICONS.wait10, ICONS.wait3, ICONS.wait1]), true);
+        creep.say(_.sample([ICONS.wait23, ICONS.wait21, ICONS.wait19, ICONS.wait17, ICONS.wait13, ICONS.wait11, ICONS.wait7, ICONS.wait10, ICONS.wait3, ICONS.wait1]), true);
         return heap.idle;
-    },
-    set: function (val) {
-        const heap = creepIdleState(this);
-        if (!val) {
-            clearIdle(this);
-            delete heap.idle;
-            return;
-        }
-        noteIdle(this);
-        heap.idle = val;
-    }
-});
+}
 
 Object.defineProperty(Creep.prototype, 'isFull', {
     get: function () {
@@ -938,12 +1002,19 @@ Creep.prototype.idleFor = function (ticks = 0) {
 
 Creep.prototype.getActiveBodyparts = function (type) {
     if (this.className || !this.body) return 0;
+    let cache = this._activePartCounts;
+    if (!cache || cache.t !== Game.time) {
+        cache = this._activePartCounts = {t: Game.time};
+    }
+    const hit = cache[type];
+    if (hit !== undefined) return hit;
     let count = 0;
     for (let i = this.body.length; i-- > 0;) {
         if (this.body[i].hits > 0) {
             if (this.body[i].type === type) count++;
         } else break;
     }
+    cache[type] = count;
     return count;
 };
 
@@ -1141,6 +1212,13 @@ Creep.prototype.withdrawResource = function (destination = undefined, resourceTy
 
     if (!destination) {
         this.memory.energyDestination = undefined;
+        return false;
+    }
+    // Withdraw is same-room only. A stale id in another room walks the
+    // creep onto an exit and holds energyDestination forever.
+    if (destination.pos && this.pos && destination.pos.roomName
+        && destination.pos.roomName !== this.pos.roomName) {
+        delete this.memory.energyDestination;
         return false;
     }
 
@@ -1342,24 +1420,49 @@ function hostileLootTargets(room) {
     return out;
 }
 
+// BEGIN pickupDestLive
+function pickupDestLive(dest, roomName) {
+    if (!dest) return false;
+    if (roomName && dest.pos && dest.pos.roomName && dest.pos.roomName !== roomName) return false;
+    if (dest.amount > 0) return true;
+    return !!(dest.store && dest.store.getUsedCapacity(RESOURCE_ENERGY) > 0);
+}
+// END pickupDestLive
+
+// Pile size one claim needs, for carriers bigger than 400 free.
+const DROPPED_SHARE_CAP = 100;
+
+/**
+ * Dropped pile worth one more claim. A quarter of free capacity alone meant a
+ * 1500 hauler ignored anything under 375, so tombstone leftovers beside the
+ * spawn (E43S9: 228, 279, 202 energy) decayed to nothing. The capped share
+ * keeps small carriers on the old rule; closest-by-range still prefers
+ * storage over a far pile.
+ */
+function droppedPileWorthClaim(amount, claimedCount, penalty, freeCapacity) {
+    const share = Math.min(freeCapacity * 0.25, DROPPED_SHARE_CAP);
+    return amount >= ((claimedCount || 0) + (penalty || 1)) * share;
+}
+
 Creep.prototype.locateEnergy = function (room = this.room) {
     if (this.memory.energyDestination) {
         const dest = Game.getObjectById(this.memory.energyDestination);
-        // The hub link is claimed explicitly by the hauler path, so it is exempt here.
-        if (dest && dest.structureType === STRUCTURE_LINK
+        // Drop a dest that is gone, empty, or in another room. Withdraw is
+        // same-room only; a stale id walks the creep onto an exit.
+        if (!pickupDestLive(dest, room && room.name)) {
+            delete this.memory.energyDestination;
+            clearShibMove(this);
+        } else if (dest.structureType === STRUCTURE_LINK
+            // The hub link is claimed explicitly by the hauler path, so it is exempt here.
             && !(room.memory && dest.id === room.memory.hubLink)
             && !linkWorthPickup(this, room, dest)) {
             delete this.memory.energyDestination;
             clearShibMove(this);
-        } else if (dest && (dest.amount || (dest.store && dest.store.getUsedCapacity(RESOURCE_ENERGY) > 0))) {
-            if (this.memory.role === 'hauler' && isRoomStockpile(room, dest) && !haulerNeedsStockpileEnergy(room)) {
-                delete this.memory.energyDestination;
-                clearShibMove(this);
-            } else {
-                return true;
-            }
-        } else {
+        } else if (this.memory.role === 'hauler' && isRoomStockpile(room, dest) && !haulerNeedsStockpileEnergy(room)) {
             delete this.memory.energyDestination;
+            clearShibMove(this);
+        } else {
+            return true;
         }
     }
 
@@ -1463,7 +1566,7 @@ Creep.prototype.locateEnergy = function (room = this.room) {
     const filterPenalty = role === 'drone' ? 2 : 1;
     for (let i = 0; i < idx.dropped.length; i++) {
         const r = idx.dropped[i];
-        if (r.amount >= (claimed(r.id) + filterPenalty) * (freeCapacity * 0.25)) potentialEnergy.push(r);
+        if (droppedPileWorthClaim(r.amount, claimed(r.id), filterPenalty, freeCapacity)) potentialEnergy.push(r);
     }
 
     if (CONTAINER_ENERGY_ROLES.has(role) || idx.includeContainers) {
@@ -1756,14 +1859,31 @@ Creep.prototype.haulerDelivery = function () {
     }
 
     // Leftover after a cancelled fill. locateEnergy will not pull this back
-    // out of storage unless a real sink exists.
-    const fallback = this.room.storage || this.room.terminal;
-    if (!holdEnergy && fallback && fallback.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
-        this.memory.storageDestination = fallback.id;
+    // out of storage unless a real sink exists. A loaded hauler with nothing
+    // to fill still dumps to storage or terminal — sitting with a tank is
+    // worse than one deposit, including in a full (low-power) room.
+    const dump = warehouseEnergyDump(this.room);
+    if (dump) {
+        this.memory.storageDestination = dump.id;
         return true;
     }
     return false;
 };
+
+// BEGIN warehouseEnergyDump
+function warehouseEnergyDump(room) {
+    if (!room) return null;
+    const storage = room.storage;
+    if (storage && storage.store && (storage.store.getFreeCapacity(RESOURCE_ENERGY) || 0) > 0) {
+        return storage;
+    }
+    const terminal = room.terminal;
+    if (terminal && terminal.store && (terminal.store.getFreeCapacity(RESOURCE_ENERGY) || 0) > 0) {
+        return terminal;
+    }
+    return null;
+}
+// END warehouseEnergyDump
 
 Creep.prototype.constructionWork = function (scope) {
     const barriersOnly = scope === 'barriers';
@@ -1774,7 +1894,9 @@ Creep.prototype.constructionWork = function (scope) {
     const claimedIds = scan.claimedIds;
     const damage = scan.damage;
     const sites = scan.sites;
-    const available = (list) => list.filter(s => !claimedIds.has(s.id));
+    const skipBag = global._pfSkipWork;
+    const available = (list) => list.filter(s => !claimedIds.has(s.id)
+        && !(skipBag && skipBag[s.id] > Game.time));
 
     const assign = (site, task, targetHits) => {
         this.memory.constructionSite = site.id;
@@ -2345,10 +2467,10 @@ function buildBoostPlan(creep, requestedBodyParts) {
 
         const amount = unboosted.length * BOOST_AMOUNT_PER_PART;
         const resource = findAvailableBoostTier(creep.room, boostType, amount) || tierOrShip(creep, bodyPart);
-        // type is the BODY PART, like every other plan row. WORK used to carry
-        // its boost type here ('dismantle'), so applyBoost found no unboosted
-        // part, dropped the row as landed, and the XZH2O never reached the body
-        // (dojo SB-24 r13: work 0/32 in every seed, claim left as {}).
+        // type is the body part applyBoost matches, like every other plan row.
+        // boostType is only the BOOST_USE key. WORK used to carry its boost type
+        // here ('dismantle'), so applyBoost found no unboosted part, dropped the
+        // row as landed, and the XZH2O never reached the body.
         if (resource) plan[resource] = {boost: resource, amount, type: bodyPart};
     }
     return addAvailableOptionalBoosts(creep, plan);

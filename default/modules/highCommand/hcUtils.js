@@ -8,12 +8,10 @@
 
  */
 
-
 function intelOwner(intel) {
     if (!intel) return undefined;
     return intel.owner || intel.user;
 }
-
 
 function warPriorityMap() {
     const map = {};
@@ -169,10 +167,6 @@ function minEmpireDist(owners) {
         if (Number.isFinite(d) && d < min) min = d;
     }
     return min;
-}
-
-function ownerMinEmpireDist(owner) {
-    return minEmpireDist(owner);
 }
 
 function inSiegeRing(roomName, dMin) {
@@ -336,7 +330,6 @@ function scoreTarget(roomName, type) {
     return score;
 }
 
-
 function getAllianceData() {
     if (typeof ALLIANCE_DATA === 'undefined' || !ALLIANCE_DATA) return null;
     if (typeof ALLIANCE_DATA === 'object') return ALLIANCE_DATA;
@@ -380,7 +373,6 @@ function getPriority(room, type) {
     }
     return empirePriority(scoreOriginDistance(room, type));
 }
-
 
 function siegeLevel(towerCount) {
     if (towerCount >= 3) return MAX_LEVEL >= 8;
@@ -566,10 +558,6 @@ function empireDistance(roomName) {
     return Math.abs(xy.x - center.x) + Math.abs(xy.y - center.y);
 }
 
-function empireLinearDistance(roomName) {
-    return empireDistance(roomName);
-}
-
 if (typeof global !== 'undefined') {
     global.empireCenter = function (force) {
         const c = refreshEmpireCenter(!!force);
@@ -620,15 +608,11 @@ module.exports = {
 
     empireDistance,
 
-    empireLinearDistance,
-
     closestOwnedManhattan,
 
     SIEGE_RING,
 
     minEmpireDist,
-
-    ownerMinEmpireDist,
 
     inSiegeRing,
 

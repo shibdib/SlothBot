@@ -209,7 +209,12 @@ invader that one tower volley out-damages is left to the towers. An Invader in a
 intel, or a sized remote patrol when that room is an active remote, not a defender queued at home.
 A player on the exit is still a picket. The remote patrol is skipped when the hostile dies before the
 walk plus a 50-tick spawn lead, and an existing patrol that already outguns the wave is reused. Players
-and threat 3+ keep a squad. The local defender is not boosted; the neighbor rambo is. A player warning
+and threat 3+ keep a squad. One small NPC invader is a solo longbow. A 2–3 invader group with a
+healer is a duo even when the military gate is up; a solo flees that fight. Invader reservations still
+stamp threat. Assigned remotes stamp even past linear 2. Live hostiles skip the empty-room
+`invaderCheck` wait, leftover `invaderTTL` / cores still refresh intel so an empty look can resume,
+and observers run `invaderCheck` on the observe tick. L0–1 Invader cores with no towers get an
+attacker; L2+ or towers skip and the remote suspends. The patrol queues on the 5-tick remote pass. The local defender is not boosted; the neighbor rambo is. A player warning
 next door keeps a home defender for 25 ticks, not the 200-tick tower line. Towers keep a 25-tick edge-dancer history and skip a border creep that keeps
 stepping out, unless the volley kills them before they leave or they are on a structure. When several
 hostiles are in the room, non-kill scores get ±10% noise and a target whose hits are falling stays
@@ -412,6 +417,8 @@ expensive operations in frequently called code.
   progress/assigned/losses, expansion, labs/factory/power, terminal queues,
   remotes reserved/haulerUtil, `remotes.<room>.cpu` / `.energy` /
   `.energyPerCpu` (creep CPU, net of amortized spawn, over a long window),
+  `remotes.<room>.estNet` / `.estCpu` / `.estEpc` (pre-harvest estimate,
+  blended with the live window as it fills),
   `trade.*`, `allies.*`, `requests.*`, `market.book` /
   `dealsToday` / `prices` (cached history). Player and resource keys sanitized to `[A-Za-z0-9_]`.
   Lifetime trade totals live in `Memory._grafana` (last transactionId + counters).
@@ -470,14 +477,16 @@ expensive operations in frequently called code.
 - `Memory._remoteBudget` — empire remote CPU pick, refreshed about every 1000
   ticks: `{tick, budget, used, yieldPerCPU, rooms[], closed, low}`. `rooms` is the
   set that fit. `yieldPerCPU` sizes harvesters and the extra price on a second
-  hauler. `closed` blocks new far remotes until the next pass. `low` is 1 when
+  hauler. `closed` blocks new remotes until the next pass. `low` is 1 when
   the bucket was under 7000, and the share drops from 0.35 to 0.2. Exit-neighbor
-  mines stay. `Memory._cpuDrop` and `room.memory.cpuOverage` are still the
+  and keeper rooms use the same estimate and floor as every other remote.
+  `Memory._cpuDrop` and `room.memory.cpuOverage` are still the
   reactive backstop.
-- `Memory._netPark` — remote rooms parked for a negative net over the 1500-tick
-  sample (`{probe, reset}`). Net is harvest in minus spawn, haul, and defense.
-  A room comes back only when a later full sample is at or above 2 energy per
-  tick. Exit-neighbor mines are not parked. Source-keeper rooms are.
+- `Memory._netPark` — remote rooms parked for a negative net or energy-per-CPU
+  floor over the 1500-tick sample (`{probe, reset, floor}`). Net is harvest in
+  minus spawn, haul, and defense. A room comes back only when a later full
+  sample is at or above 2 energy per tick, or blended energy per CPU at 2.0.
+  Exit-neighbor and keeper rooms use the same park as every other remote.
 - `Memory._commodityPause` — commodity rooms paused for a rising loss count or
   a negative net return. They stay paused until losses are quiet and, when a
   net is known, that net is at or above the same restore line.
@@ -834,6 +843,7 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
 
 ## Changelog
 
+- **2026-11-28** — Remote NPC invader defense. Detection no longer waits on a fresh 150-tick intel window or the 15-tick empty `invaderCheck` cooldown; Invader reservations still stamp; assigned remotes stamp past linear 2. A healer-backed invader wave is a duo (including gated), not a solo that flees. Part counts stamp on INTEL so sizing survives after civilians leave. Observers run `invaderCheck` so a gone wave or a dead L0 core can resume. L1 cores with no towers are clearable; L2+ still skip. Patrol queues on the remote pass. `test/remote-invader-defense-harness.js`.
 - **2026-11-17** — Room planner keeps a walk to every source, mineral, controller upgrade tile, and exit that open terrain could reach. The hub stamp is rejected when it sits on a harvest tile or walls those paths off. A fastfill stamp within two tiles of 60 does not scan for backfill. A shorter stamp collects candidates once and checks that batch once, after roads exist, replacing tiles a tower, link, or the map edge will never build. Owned roads are a single lane again so the global road placer is not walking a doubled net. `plan.meta.extensionBackfillShort` is updated only when the extension count changes. Walkways do not replace a planned extension, and widening a road no longer deletes one. Rampart seeds are the fastfill footprint plus template extensions. `report.profile` accumulates PathFinder searches, ops, floods, and min-cuts per room across every `buildRoom` return, including throttle skips. `test/construction-direct/` is the official-engine checker. `test/planner-access-harness.js`.
 - **2026-11-15** — Defense spawns. An Invader in a neighbor that is not an active remote no longer queues a home defender or a picket. Home defenders spawn for hostiles in the room; towers keep a lone unboosted invader they out-damage. Remote patrols are sized to parts, boosts, and time-to-arrival, and a stale `threatLevel` without a live body or `invaderTTL` does not keep one queued. Towers shoot a player the volley is actually damaging. `test/home-defense-harness.js`, `test/defense-harness.js`.
 - **2026-11-14** — Intel audit (`docs/intel-audit.md`). Enemy light scans now record tower energy, RCL, spawn count, defender boost tier, defense sightings, and a cost-versus-value pair (`easeC` / `easeV`). Exit barrier hits are sampled only when the existing face search finishes inside its CPU budget. Dead keys (`shardName`, `extensions`, `roadCount`, `pathingPenalty`, `alertEmail`, `claimClear`) are no longer written. Portal decay is an absolute tick. Target selection is unchanged.
@@ -1671,7 +1681,25 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   liquid room and skips rooms at or above 20k while a poorer room is
   asking. `test/spawn-starve-harness.js`.
 >>>>>>> d41fc77b
+- **2026-11-28** — Pre-harvest remote estimator. Candidates are ranked by
+  expected net energy per CPU (source regen × uptime, amortized spawn,
+  roads/containers, invader/keeper loss, role CPU + pathing) before any
+  harvest. Floor 1.5 / restore 2.0, blended with the live window as it
+  fills. Exit neighbors and keeper rooms use the same math; drops go
+  through `dropRemoteFromColony`. Storage-less colonies keep one remote.
+  Heap-cached on the budget/prune cadence. Segment 30 `estNet` / `estCpu`
+  / `estEpc`. `test/remote-estimate-harness.js`.
+- **2026-11-29** — Spawn queue cannot starve. Each free spawn walks the
+  queue until it starts an egg: an item that is skipped, refused, or fails
+  `spawnCreep` this tick is passed over for the rest of the tick, so it
+  never blocks the items behind it (E36S13 sat on a full 12.9k bank with
+  two harvesters missing). A non-energy `spawnCreep` error is kept in
+  `Memory._spawnFail[room]` for 5000 ticks. A renew hold needs a
+  `renewCreep` on that spawn this tick, or last tick while the same creep
+  is still adjacent and asking; a stale `needsRenewal` flag holds nothing.
+  An idle military body that takes a wave slot spends no spawn and no
+  energy. `test/spawn-gate-starvation-harness.js`.
 
 ---
 
-**Last updated:** 2026-11-14
+**Last updated:** 2026-11-29

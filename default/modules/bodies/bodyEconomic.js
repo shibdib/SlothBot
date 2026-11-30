@@ -95,7 +95,7 @@ function minRampartHits(room) {
 
 /**
  * Once-per-tick waller body stats on Memory._ed: drip vs full bodies, and the
- * min rampart hits for RCL8 rooms still under the 2M floor.
+ * min rampart hits for RCL8 rooms still under the 10M floor.
  */
 function noteWallerBody(room, work, dripped) {
     if (typeof Memory === 'undefined' || !Memory || !room) return;

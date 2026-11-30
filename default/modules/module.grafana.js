@@ -119,6 +119,10 @@ function pathingOut(win) {
         routeFinds: avg(p.routeFinds),
         stuckRepaths: avg(p.stuckRepaths),
         matrixClones: avg(p.matrixClones),
+        matrixBuilds: avg(p.matrixBuilds),
+        matrixReuses: avg(p.matrixReuses),
+        forcedRepaths: avg(p.forcedRepaths),
+        repathBackoffSkips: avg(p.repathBackoffSkips),
         arrived: avg(p.arrived),
         hauledPathHits: avg(p.hauledPathHits),
         hauledPathInvalidations: avg(p.hauledPathInvalidations),
@@ -190,7 +194,8 @@ function emptyPathing() {
     return {
         n: 0, searchCpu: 0, searches: 0, ops: 0, incomplete: 0, skipped: 0,
         cacheHits: 0, cacheMisses: 0, routeHits: 0, routeFinds: 0,
-        stuckRepaths: 0, matrixClones: 0, arrived: 0,
+        stuckRepaths: 0, matrixClones: 0, matrixBuilds: 0, matrixReuses: 0,
+        forcedRepaths: 0, repathBackoffSkips: 0, arrived: 0,
         hauledPathHits: 0, hauledPathInvalidations: 0, suffixHits: 0,
         towerMatrix: 0, breachMatrix: 0,
         x: {},
@@ -352,6 +357,10 @@ function sample() {
         p.routeFinds += snap.routeFinds || 0;
         p.stuckRepaths += snap.stuckRepaths || 0;
         p.matrixClones += snap.matrixClones || 0;
+        p.matrixBuilds += snap.matrixBuilds || 0;
+        p.matrixReuses += snap.matrixReuses || 0;
+        p.forcedRepaths += snap.forcedRepaths || 0;
+        p.repathBackoffSkips += snap.repathBackoffSkips || 0;
         p.arrived += snap.arrived || 0;
         p.hauledPathHits += snap.hauledPathHits || 0;
         p.hauledPathInvalidations += snap.hauledPathInvalidations || 0;
@@ -809,7 +818,7 @@ function sendQueueLen(roomName) {
         if (!list) return 0;
         let n = 0;
         for (let i = 0; i < list.length; i++) {
-            if (list[i] && list[i].from === roomName) n++;
+            if (list[i] && list[i].from === roomName && !list[i].sentAt) n++;
         }
         return n;
     } catch (e) {
@@ -1446,7 +1455,14 @@ function collectRemote(roomName) {
         haul = require('remoteMining').haulBalanceFor(roomName);
     } catch (e) { /* boot */
     }
-    return {
+    let est = null;
+    try {
+        // Heap cache only. collectRemote runs on GRAFANA_INTERVAL (20 ticks);
+        // this must not recompute the estimator.
+        est = require('remoteEstimate').statsFor(roomName);
+    } catch (e) { /* boot */
+    }
+    const out = {
         income: round1(snap.income),
         expense: round1(snap.expense),
         harvestPot: round1(snap.harvestPot),
@@ -1464,6 +1480,12 @@ function collectRemote(roomName) {
         haulHave: haul ? round1(haul.have) : 0,
         haulNeed: haul ? round1(haul.need) : 0,
     };
+    if (est) {
+        out.estNet = est.estNet;
+        out.estCpu = est.estCpu;
+        out.estEpc = est.estEpc;
+    }
+    return out;
 }
 
 function collectOps(cache, byType, targets, targetCount, military, assigned) {

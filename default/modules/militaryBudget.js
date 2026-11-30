@@ -228,7 +228,9 @@ function borderDecision(input) {
     if (!needSquad) return {queue: 'solo', waitFor: 1};
     if (gated && forming > 0 && committed === 0) return {queue: 'squad', waitFor: 2};
     if (gated && committed > 0) return {queue: 'none', waitFor: 2};
-    if (gated) return {queue: 'solo', waitFor: 1};
+    // A solo flees a healer group and never resumes. A gated patrol still
+    // sends the duo; only a live committed group blocks another wave.
+    if (gated) return {queue: 'squad', waitFor: 2};
     return {queue: 'squad', waitFor: waitFor};
 }
 

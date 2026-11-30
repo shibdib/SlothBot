@@ -106,9 +106,9 @@ const roomCap = {
     _barrierReserve: 180000
 };
 flow.noteNukeRepair(roomCap, [nuke(8, 8, 5000)]);
-assert(flow.barrierHitsTarget(roomCap, false) === 2000000, 'the room-wide cap stays on the energy table');
+assert(flow.barrierHitsTarget(roomCap, false) === 10000000, 'the room-wide cap is the 10M RCL8 baseline');
 assert(flow.barrierHitsFor(roomCap, false, pos(8, 8), 1000000) === 10015000, 'the blast tile rises above the room cap');
-assert(flow.barrierHitsFor(roomCap, false, pos(20, 20), 1000000) === 2000000, 'a tile outside the blast keeps the room cap');
+assert(flow.barrierHitsFor(roomCap, false, pos(20, 20), 1000000) === 10000000, 'a tile outside the blast keeps the 10M room cap');
 
 const statusRoom = {
     memory: {nuke: 8000},

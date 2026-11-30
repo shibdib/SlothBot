@@ -62,6 +62,7 @@ const STUBS = {
     planGeomRoads: {needsOwnedRoadWork() { return false; }},
     planGeomExtensions: {
         getExtensionDeficit() { return 0; },
+        wantsPlannedSpecials() { return false; },
         DYNAMIC_ACCESS_REPAIR_INTERVAL: 100,
     },
     planFlag: {
