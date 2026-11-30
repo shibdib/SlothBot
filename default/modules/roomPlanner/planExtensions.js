@@ -681,6 +681,11 @@ function fastfillTileOpen(room, x, y) {
     if (x < 1 || x > 48 || y < 1 || y > 48) return false;
     const terrain = Game.map.getRoomTerrain(room.name);
     if (terrain.get(x, y) === TERRAIN_MASK_WALL) return false;
+    try {
+        const roads = geom.extensionRoadAvoid(room);
+        if (roads && roads.has(x + ',' + y)) return false;
+    } catch (e) { /* roads optional */
+    }
     return true;
 }
 
