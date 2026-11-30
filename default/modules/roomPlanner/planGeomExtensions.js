@@ -29,6 +29,7 @@ const {
     fastfillInteriorKeys,
     geomForRoom,
     fastfillRotationOf,
+    fastfillVariantOf,
     fastfillHaulerWalkOk,
     FASTFILL_HAULER_WALK_MAX,
 } = require('planTemplates');
@@ -317,7 +318,7 @@ function buildLayoutExcluded(room, hubOverride) {
     const hub = hubOverride || resolveHubXY(room);
     if (!hub || hub.x === undefined) return new Set();
     if (roomLayoutMode(room) === 'fastfill') {
-        const excluded = fastfillBlockedKeys(hub.x, hub.y, fastfillRotationOf(room));
+        const excluded = fastfillBlockedKeys(hub.x, hub.y, fastfillRotationOf(room), fastfillVariantOf(room));
         if (!hubOverride) {
             try {
                 const towers = require('planDoc').getTowerHubs(room) || [];
@@ -453,7 +454,12 @@ function fastfillPlannedExtension(room, x, y) {
     const keys = new Set();
     try {
         const rot = fastfillRotationOf(room);
-        const tiles = require('planTemplates').fastfillExtensionTiles(hub.x, hub.y, null, rot);
+        const variant = fastfillVariantOf(room);
+        let terrain = null;
+        try {
+            terrain = Game.map.getRoomTerrain(room.name);
+        } catch (e) { terrain = null; }
+        const tiles = require('planTemplates').fastfillExtensionTiles(hub.x, hub.y, null, rot, terrain, variant);
         for (let i = 0; i < tiles.length; i++) keys.add(tileKey(tiles[i].x, tiles[i].y));
     } catch (e) { /* template optional */
     }
@@ -480,30 +486,29 @@ function classifyExtensionTile(room, pos, excluded, options) {
     // The extractor has to sit on the mineral. A fill tile here is why several
     // rooms report extractor 0/1.
     if (tileIsMineralSourceOrController(room, pos)) return 'anchor';
+    const plannedFastfill = fastfillPlannedExtension(room, pos.x, pos.y);
     // Bunker candidate scoring must not flood the 2-wide trunk per stamp tile.
     // The extension plan applies this veto after commitCoreHub, when the
-    // avoid set is tick-cached from a stored hub.
+    // avoid set is tick-cached from a stored hub. Fastfill extras still yield
+    // to the 2-wide haul trunk. Exit-corridor keys go through rampart floods
+    // and stay off the planned-first path (hub search already dropped stamps
+    // that wall a side).
     if (!(options && options.skipRoadAvoid)) {
-        // Haul-trunk roads (2-wide) stay walkable. Fastfill cluster tiles on
-        // that path are the single-tile chokes the traffic check scores.
         try {
-            if (extensionRoadAvoid(room).has(tileKey(pos.x, pos.y))
-                && !fastfillPlannedExtension(room, pos.x, pos.y)) return 'protected';
+            if (extensionRoadAvoid(room).has(tileKey(pos.x, pos.y))) return 'protected';
         } catch (e) { /* roads optional */
         }
-        // Hub-to-exit owner paths (one per side) stay walkable even if the stamp
-        // listed the tile: a wall or extension here is the only cut remotes have.
-        try {
-            if (require('planGeomRamparts').getExitOwnerCorridorKeys(room).has(tileKey(pos.x, pos.y))
-                && !fastfillPlannedExtension(room, pos.x, pos.y)) {
-                return 'protected';
-            }
-        } catch (e) { /* optional during hub search */ }
+        if (!plannedFastfill) {
+            try {
+                if (require('planGeomRamparts').getExitOwnerCorridorKeys(room).has(tileKey(pos.x, pos.y))) {
+                    return 'protected';
+                }
+            } catch (e) { /* optional during hub search */ }
+        }
     }
     // The fastfill extension list is the plan. A reserved walk must go around
     // it, not veto the tiles the stamp is supposed to build.
-    if (reservedAccessKeys(room).has(tileKey(pos.x, pos.y))
-        && !fastfillPlannedExtension(room, pos.x, pos.y)) return 'protected';
+    if (!plannedFastfill && reservedAccessKeys(room).has(tileKey(pos.x, pos.y))) return 'protected';
     // ignoreWall + ignoreCreep — creeps must not block construction planning.
     if (pos.checkForImpassible(true, true)) return 'impassible';
     if (pos.checkForConstructionSites()) return 'site';
@@ -609,7 +614,7 @@ function countOwnedOrSites(room, structureType) {
 function specialsExcludedSet(hub, room) {
     const excluded = reservedHubTileKeys(hub);
     if (room && roomLayoutMode(room) === 'fastfill') {
-        const footprint = fastfillInteriorKeys(hub.x, hub.y, fastfillRotationOf(room));
+        const footprint = fastfillInteriorKeys(hub.x, hub.y, fastfillRotationOf(room), fastfillVariantOf(room));
         footprint.forEach(key => excluded.add(key));
         return excluded;
     }
@@ -945,6 +950,13 @@ function extensionTilesForBunker(room) {
  */
 /** Bring a short stamp up to 60. Fastfill uses the seal-safe pass only. */
 function topUpExtensionTiles(room, tiles) {
+    if (room && roomLayoutMode(room) === 'fastfill') {
+        const have = tiles || [];
+        const shortfall = have.length < 60
+            ? {have: have.length, want: 60}
+            : null;
+        return {tiles: have, added: [], shortfall};
+    }
     return sealSafeBackfill(room, tiles);
 }
 
@@ -1289,8 +1301,9 @@ function collectBackfillCandidates(room, hub, have) {
         try {
             const templates = require('planTemplates');
             const rot = templates.fastfillRotationOf(room);
-            hopMap = templates.fastfillHaulerHopMap(terrain, hub.x, hub.y, rot);
-            const st = templates.fastfillStorageOffset(rot);
+            const variant = templates.fastfillVariantOf(room);
+            hopMap = templates.fastfillHaulerHopMap(terrain, hub.x, hub.y, rot, null, variant);
+            const st = templates.fastfillStorageOffset(rot, variant);
             storagePos = {x: hub.x + st.x, y: hub.y + st.y};
         } catch (e) { hopMap = null; }
     }

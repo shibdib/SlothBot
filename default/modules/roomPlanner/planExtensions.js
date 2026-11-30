@@ -696,6 +696,29 @@ function fastfillTileOpen(room, x, y) {
     return true;
 }
 
+function dropLabCollarExtensions(room, tiles) {
+    const cache = room && room.memory && room.memory.labClusterCache;
+    const labs = (cache && cache.tiles) || [];
+    if (!labs.length || !tiles || !tiles.length) return tiles;
+    const block = new Set();
+    for (let i = 0; i < labs.length; i++) {
+        const t = labs[i] | 0;
+        const lx = t % 50;
+        const ly = (t / 50) | 0;
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                block.add((lx + dx) + ',' + (ly + dy));
+            }
+        }
+    }
+    const out = [];
+    for (let i = 0; i < tiles.length; i++) {
+        if (block.has(tiles[i].x + ',' + tiles[i].y)) continue;
+        out.push(tiles[i]);
+    }
+    return out;
+}
+
 function computeExtensionPlan(room) {
     const deficit = getExtensionDeficit(room);
     const mode = getPlanMode(room);
@@ -709,8 +732,10 @@ function computeExtensionPlan(room) {
             }
         })();
         const rot = hub ? require('planTemplates').fastfillRotationOf(room) : 0;
+        const variant = hub ? require('planTemplates').fastfillVariantOf(room) : 0;
         const terrain = hub ? Game.map.getRoomTerrain(room.name) : null;
-        const planned = hub ? fastfillExtensionTiles(hub.x, hub.y, (x, y) => fastfillTileOpen(room, x, y), rot, terrain) : [];
+        let planned = hub ? fastfillExtensionTiles(hub.x, hub.y, null, rot, terrain, variant) : [];
+        planned = dropLabCollarExtensions(room, planned);
         const filled = topUpExtensionTiles(room, planned);
         return {
             mode,
@@ -1149,7 +1174,9 @@ function retireOffPlanFastfillExtensions(room) {
     const hub = room.hub;
     if (!hub || hub.x == null) return {destroyed: 0};
     const rot = require('planTemplates').fastfillRotationOf(room);
-    const tiles = fastfillExtensionTiles(hub.x, hub.y, null, rot);
+    const variant = require('planTemplates').fastfillVariantOf(room);
+    const terrain = Game.map.getRoomTerrain(room.name);
+    const tiles = fastfillExtensionTiles(hub.x, hub.y, null, rot, terrain, variant);
     const keep = Object.create(null);
     for (let i = 0; i < tiles.length; i++) {
         keep[tiles[i].x + ',' + tiles[i].y] = 1;

@@ -63,7 +63,8 @@ function fastfillGeom(plan) {
     const t = fastfillTemplates();
     if (!t || !t.geomFor) return null;
     const rot = plan && plan.anchors && plan.anchors.fastfillRot;
-    return t.geomFor(rot);
+    const variant = plan && plan.anchors && plan.anchors.fastfillVariant;
+    return t.geomFor(rot, variant);
 }
 
 function FASTFILL_SEAT_OFFSETS_OF(plan) {
@@ -221,8 +222,9 @@ function planMode(plan) {
 function stampOffsets(mode, plan) {
     if (mode === 'fastfill') {
         const geom = fastfillGeom(plan);
-        if (geom && geom.required) {
-            return geom.required.map((t) => ({
+        const req = geom && (geom.requiredFit || geom.required);
+        if (req) {
+            return req.map((t) => ({
                 x: t.x, y: t.y,
                 structureType: t.kind === 'extension' ? 'extension' : t.kind,
             }));
@@ -256,7 +258,8 @@ function fastfillFits(terrain, hub, plan) {
     const t = fastfillTemplates();
     if (t && t.fastfillStampFits && hub) {
         const rot = plan && plan.anchors && plan.anchors.fastfillRot;
-        const ok = t.fastfillStampFits(terrain, hub.x, hub.y, null, rot);
+        const variant = plan && plan.anchors && plan.anchors.fastfillVariant;
+        const ok = t.fastfillStampFits(terrain, hub.x, hub.y, null, rot, null, true, variant, true);
         return {ok, misses: ok ? [] : [{x: hub.x, y: hub.y, structureType: 'stamp'}]};
     }
     const offs = stampOffsets('fastfill', plan);

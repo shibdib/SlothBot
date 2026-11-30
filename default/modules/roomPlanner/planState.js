@@ -42,7 +42,10 @@ function plannerShouldStop(phase) {
     // A road solve or a cut already filled this tick. Don't also run the
     // big extension pass. Ramparts still place queued sites; they just
     // don't start another cut (canAffordMinCut).
-    if (heavySolve && phase === 'extensions') return true;
+    if (heavySolve && (phase === 'extensions'
+        || phase === 'global_roads'
+        || phase === 'global_perimeter')) return true;
+    if (extensionWork && (phase === 'global_roads' || phase === 'global_perimeter')) return true;
     return false;
 }
 

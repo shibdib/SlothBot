@@ -61,7 +61,7 @@ function testStamp() {
     const roadKeys = new Set(roads.map(p => p.x + ',' + p.y));
 
     assert.strictEqual(seats.length, 10, 'ten sitter seats (4 per square + 2 hub)');
-    assert.strictEqual(cluster.length, 38, 'cluster size ' + cluster.length);
+    assert.strictEqual(cluster.length, 37, 'cluster size ' + cluster.length);
     assert.ok(templates.FASTFILL_OUTER_OFFSETS.length >= 22, 'outer pool covers the 60 cap');
     const geom = templates.geomFor(0);
     assert.strictEqual(geom.towers.length, 6, 'six towers');
@@ -150,6 +150,27 @@ function testStampRecovery() {
     assert.strictEqual(found.x, hub.x);
     assert.strictEqual(found.y, hub.y);
     assert.strictEqual(found.rot, 0);
+}
+
+function testCompactStamp() {
+    const geom = templates.geomFor(0, 1);
+    assert.strictEqual(geom.variant, 1);
+    assert.strictEqual(geom.squareLinks.length, 1, 'compact is one square');
+    assert.strictEqual(geom.labs.length, 10, 'compact keeps the 10-lab pack');
+    assert.strictEqual(geom.core.filter(c => c.structureType === 'spawn').length, 3);
+    assert.strictEqual(geom.towers.length, 6);
+    const tiles = templates.fastfillExtensionTiles(20, 20, null, 0, null, 1);
+    assert.ok(tiles.length >= 60 || geom.cluster.length + geom.outer.length >= 60,
+        'compact ring still reaches 60 extensions');
+    assert.ok(templates.fastfillStampFits(openTerrain(), 20, 20, null, 0, null, true, 1, true));
+    assert.ok(!templates.fastfillStampFits(openTerrain(), 6, 6, null, 0, null, true, 1, true),
+        'compact still respects standoff');
+    const ring = templates.geomFor(0, 2);
+    assert.strictEqual(ring.variant, 2);
+    assert.strictEqual(ring.squareLinks.length, 0, 'ring has no GT500 square');
+    assert.strictEqual(ring.labs.length, 10);
+    assert.strictEqual(ring.towers.length, 6);
+    assert.ok(templates.fastfillStampFits(openTerrain(), 20, 20, null, 0, null, true, 2, true));
 }
 
 function testFitAndFallback() {
@@ -262,12 +283,17 @@ function testRampartSeeds() {
     }
     const roads = templates.FASTFILL_ROAD_OFFSETS;
     for (let i = 0; i < roads.length; i++) {
+        if (roads[i].group === 'lab') continue;
         assert.ok(keys.has((hubX + roads[i].x) + ',' + (hubY + roads[i].y)), 'road lane is inside the seal');
     }
     const cluster = templates.FASTFILL_CLUSTER_OFFSETS;
     for (let i = 0; i < cluster.length; i++) {
         assert.ok(keys.has((hubX + cluster[i].x) + ',' + (hubY + cluster[i].y)));
     }
+    assert.strictEqual(templates.geomFor(0).labs.length, 10, 'stamp still describes a 10-lab pack');
+    const goals = [{x: 20, y: 5}, {x: 20, y: 45}];
+    assert.ok(templates.fastfillStampTrafficOk(openTerrain(), 20, 20, 0, 0, goals),
+        'open terrain keeps an alternate haul path around the stamp');
     const flood = templates.fastfillFloodCut(() => 0, seeds);
     assert.ok(flood.cut.length > 0, 'flood finds a rampart ring');
     assert.ok(!flood.exterior.has(hubX + ',' + hubY), 'the edge flood cannot reach the hub');
@@ -512,6 +538,7 @@ function testForceConvert() {
 }
 
 testStamp();
+testCompactStamp();
 testStampRecovery();
 testFitAndFallback();
 testFrozenRooms();

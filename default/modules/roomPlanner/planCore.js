@@ -20,6 +20,7 @@ const {
     hubLinkOffsetForRoom,
     geomForRoom,
     fastfillRotationOf,
+    fastfillVariantOf,
 } = require('planTemplates');
 const {
     isAttackRecoveryMode,
@@ -635,9 +636,10 @@ function replaceOffPlanFastfillCore(room, hub) {
     if (getPlanMode(room) !== 'fastfill' || isPlannerShadow(room) || !hub) return {destroyed: 0};
     let destroyed = 0;
     const rot = fastfillRotationOf(room);
+    const variant = fastfillVariantOf(room);
     const swap = (existing, type) => {
         if (!existing || !existing.pos || !existing.destroy) return;
-        if (isOnFastfillStamp(hub, existing.pos, type, rot)) return;
+        if (isOnFastfillStamp(hub, existing.pos, type, rot, variant)) return;
         const off = coreOffsetOf(type, room);
         if (!off) return;
         const dest = new RoomPosition(hub.x + off.x, hub.y + off.y, room.name);
@@ -659,7 +661,7 @@ function replaceOffPlanFastfillCore(room, hub) {
     for (let i = 0; i < spawns.length; i++) {
         const s = spawns[i];
         if (!s || !s.pos) continue;
-        if (isOnFastfillStamp(hub, s.pos, STRUCTURE_SPAWN, rot)) onPlanSpawn = true;
+        if (isOnFastfillStamp(hub, s.pos, STRUCTURE_SPAWN, rot, variant)) onPlanSpawn = true;
         else offPlan.push(s);
     }
     if (onPlanSpawn && offPlan.length) {

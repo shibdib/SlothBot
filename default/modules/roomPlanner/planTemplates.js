@@ -162,6 +162,7 @@ const FASTFILL_EXT_CAP = [0, 0, 5, 10, 20, 30, 40, 50, 60];
 const FASTFILL_EXTENSION_LIMIT = 60;
 const FASTFILL_STANDOFF_CORE = 4;
 const FASTFILL_STANDOFF_OUTER = 3;
+const FASTFILL_STANDOFF_TOWER = FASTFILL_STANDOFF_OUTER;
 const FASTFILL_HAULER_WALK_MAX = 12;
 const FASTFILL_PERIMETER_PAD = 4;
 const FASTFILL_HUB_OFFSET = {x: 0, y: 0};
@@ -207,7 +208,9 @@ function rotPt(p, r) {
     return out;
 }
 
-function buildFastfillBase() {
+function buildFastfillBase(mode) {
+    const compact = mode === 1 || mode === 'compact';
+    const ring = mode === 2 || mode === 'ring';
     const reserved = new Map();
     const hold = (x, y, kind, extra) => {
         const k = fastfillKey(x, y);
@@ -263,8 +266,23 @@ function buildFastfillBase() {
         }
     }
 
-    addSquare(-5, -6, 'sq0', [STRUCTURE_SPAWN, STRUCTURE_TOWER, STRUCTURE_TOWER, 'ext']);
-    addSquare(5, -6, 'sq1', [STRUCTURE_SPAWN, STRUCTURE_TOWER, STRUCTURE_TOWER, 'ext']);
+    if (ring) {
+        // Hub fill + ring only. Tight maps keep labs via a separate pack.
+        hold(3, 1, STRUCTURE_SPAWN, {role: 'hubSpawn2'});
+        hold(-1, 3, STRUCTURE_SPAWN, {role: 'hubSpawn3'});
+        hold(3, -2, STRUCTURE_TOWER, {group: 'hub'});
+        hold(-3, 1, STRUCTURE_TOWER, {group: 'hub'});
+        hold(2, 3, STRUCTURE_TOWER, {group: 'hub'});
+        hold(-2, 1, STRUCTURE_TOWER, {group: 'hub'});
+    } else if (compact) {
+        addSquare(-5, -6, 'sq0', [STRUCTURE_SPAWN, STRUCTURE_TOWER, STRUCTURE_TOWER, 'ext']);
+        hold(3, 1, STRUCTURE_SPAWN, {role: 'hubSpawn2'});
+        hold(3, -2, STRUCTURE_TOWER, {group: 'hub'});
+        hold(-3, 1, STRUCTURE_TOWER, {group: 'hub'});
+    } else {
+        addSquare(-5, -6, 'sq0', [STRUCTURE_SPAWN, STRUCTURE_TOWER, STRUCTURE_TOWER, 'ext']);
+        addSquare(5, -6, 'sq1', [STRUCTURE_SPAWN, STRUCTURE_TOWER, STRUCTURE_TOWER, 'ext']);
+    }
 
     for (let s = 0; s < hubSeats.length; s++) {
         const seat = hubSeats[s];
@@ -273,6 +291,31 @@ function buildFastfillBase() {
                 if (!dx && !dy) continue;
                 hold(seat.x + dx, seat.y + dy, 'ext', {group: 'hub'});
             }
+        }
+    }
+    const blocking = (v) => v && v.kind !== 'road' && v.kind !== 'seat' && v.kind !== 'hub'
+        && v.kind !== STRUCTURE_CONTAINER;
+    const cards = [[0, -2], [0, 2], [-2, 0], [2, 0]];
+    const sidePairs = [
+        [[-1, -2], [1, -2]],
+        [[-1, 2], [1, 2]],
+        [[-2, -1], [-2, 1]],
+        [[2, -1], [2, 1]],
+    ];
+    for (let i = 0; i < 4; i++) {
+        const c = reserved.get(fastfillKey(cards[i][0], cards[i][1]));
+        if (blocking(c)) continue;
+        const aKey = fastfillKey(sidePairs[i][0][0], sidePairs[i][0][1]);
+        const bKey = fastfillKey(sidePairs[i][1][0], sidePairs[i][1][1]);
+        const a = reserved.get(aKey);
+        const b = reserved.get(bKey);
+        if (!blocking(a) || !blocking(b)) continue;
+        if (a && a.kind === 'ext') {
+            reserved.delete(aKey);
+            hold(sidePairs[i][0][0], sidePairs[i][0][1], 'road', {group: 'hub'});
+        } else if (b && b.kind === 'ext') {
+            reserved.delete(bKey);
+            hold(sidePairs[i][1][0], sidePairs[i][1][1], 'road', {group: 'hub'});
         }
     }
 
@@ -317,7 +360,7 @@ function buildFastfillBase() {
     for (let y = y1 - 2; y <= y2 + 2; y++) {
         for (let x = x1 - 2; x <= x2 + 2; x++) {
             if (reserved.has(fastfillKey(x, y))) continue;
-            if (fastfillCheby(x, y, -1, -1) > 10) continue;
+            if (fastfillCheby(x, y, -1, -1) > (compact || ring ? 14 : 10)) continue;
             let near = false;
             for (let dy = -1; dy <= 1 && !near; dy++) {
                 for (let dx = -1; dx <= 1; dx++) {
@@ -370,9 +413,15 @@ function buildFastfillBase() {
     ];
 
     const required = [];
+    const requiredFit = [];
     reserved.forEach(v => {
         if (v.kind === 'ext' && v.group === 'extra') return;
-        required.push({x: v.x, y: v.y, kind: v.kind === 'ext' ? 'extension' : v.kind});
+        const tile = {x: v.x, y: v.y, kind: v.kind === 'ext' ? 'extension' : v.kind};
+        required.push(tile);
+        if (v.kind === STRUCTURE_LAB || (v.kind === 'road' && v.group === 'lab')) return;
+        if (v.kind === STRUCTURE_FACTORY || v.kind === STRUCTURE_POWER_SPAWN
+            || v.kind === STRUCTURE_NUKER || v.kind === STRUCTURE_OBSERVER) return;
+        requiredFit.push(tile);
     });
 
     return {
@@ -387,6 +436,7 @@ function buildFastfillBase() {
         lab: labHub,
         specials,
         required,
+        requiredFit,
         hubLink: {x: -1, y: 0},
         squareLinks: buffers.filter(b => b.structureType === STRUCTURE_LINK),
     };
@@ -404,6 +454,7 @@ function finalizeGeom(base, rot) {
     const labs = mapList(base.labs);
     const specials = mapList(base.specials);
     const required = mapList(base.required);
+    const requiredFit = mapList(base.requiredFit);
     const hubLink = rotPt(base.hubLink, rot);
     const squareLinks = mapList(base.squareLinks);
     const lab = rotPt(base.lab, rot);
@@ -450,20 +501,45 @@ function finalizeGeom(base, rot) {
     ];
     return {
         rot, seats, roads, core, buffers, cluster, outer, towers, labs, specials, required,
-        hubLink, squareLinks, lab, cumulative: cum, template,
+        requiredFit, hubLink, squareLinks, lab, cumulative: cum, template,
     };
 }
 
-const FASTFILL_BASE = buildFastfillBase();
+const FASTFILL_BASE = buildFastfillBase(0);
+const FASTFILL_COMPACT_BASE = buildFastfillBase(1);
+const FASTFILL_RING_BASE = buildFastfillBase(2);
 const FASTFILL_GEOMS = [
     finalizeGeom(FASTFILL_BASE, 0),
     finalizeGeom(FASTFILL_BASE, 1),
     finalizeGeom(FASTFILL_BASE, 2),
     finalizeGeom(FASTFILL_BASE, 3),
 ];
+const FASTFILL_COMPACT_GEOMS = [
+    finalizeGeom(FASTFILL_COMPACT_BASE, 0),
+    finalizeGeom(FASTFILL_COMPACT_BASE, 1),
+    finalizeGeom(FASTFILL_COMPACT_BASE, 2),
+    finalizeGeom(FASTFILL_COMPACT_BASE, 3),
+];
+const FASTFILL_RING_GEOMS = [
+    finalizeGeom(FASTFILL_RING_BASE, 0),
+    finalizeGeom(FASTFILL_RING_BASE, 1),
+    finalizeGeom(FASTFILL_RING_BASE, 2),
+    finalizeGeom(FASTFILL_RING_BASE, 3),
+];
+FASTFILL_GEOMS.forEach((g) => { g.variant = 0; });
+FASTFILL_COMPACT_GEOMS.forEach((g) => { g.variant = 1; });
+FASTFILL_RING_GEOMS.forEach((g) => { g.variant = 2; });
 
-function geomFor(rot) {
-    return FASTFILL_GEOMS[(rot === 1 || rot === 2 || rot === 3) ? rot : 0];
+function variantId(variant) {
+    if (variant === 2 || variant === 'ring') return 2;
+    if (variant === 1 || variant === 'compact') return 1;
+    return 0;
+}
+
+function geomFor(rot, variant) {
+    const packs = [FASTFILL_GEOMS, FASTFILL_COMPACT_GEOMS, FASTFILL_RING_GEOMS];
+    const pack = packs[variantId(variant)] || FASTFILL_GEOMS;
+    return pack[(rot === 1 || rot === 2 || rot === 3) ? rot : 0];
 }
 
 function fastfillRotationOf(room) {
@@ -472,8 +548,13 @@ function fastfillRotationOf(room) {
     return (rot === 1 || rot === 2 || rot === 3) ? rot : 0;
 }
 
+function fastfillVariantOf(room) {
+    const plan = room && room.memory && room.memory.plan;
+    return variantId(plan && plan.anchors && plan.anchors.fastfillVariant);
+}
+
 function geomForRoom(room) {
-    return geomFor(fastfillRotationOf(room));
+    return geomFor(fastfillRotationOf(room), fastfillVariantOf(room));
 }
 
 const G0 = FASTFILL_GEOMS[0];
@@ -516,35 +597,98 @@ function exitDistAt(x, y, exitDist) {
     return Math.min(x, y, 49 - x, 49 - y);
 }
 
+function buildExitDistMap(terrain) {
+    const wall = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
+    const dist = new Uint8Array(2500);
+    for (let i = 0; i < 2500; i++) dist[i] = 255;
+    const q = [];
+    const push = (x, y) => {
+        if (x < 0 || y < 0 || x > 49 || y > 49) return;
+        const i = y * 50 + x;
+        if (dist[i] !== 255) return;
+        if (terrain.get(x, y) === wall) return;
+        dist[i] = 0;
+        q.push(x, y);
+    };
+    for (let i = 0; i < 50; i++) {
+        push(i, 0);
+        push(i, 49);
+        push(0, i);
+        push(49, i);
+    }
+    let qi = 0;
+    while (qi < q.length) {
+        const x = q[qi++];
+        const y = q[qi++];
+        const d = dist[y * 50 + x];
+        for (let dx = -1; dx <= 1; dx++) {
+            for (let dy = -1; dy <= 1; dy++) {
+                if (!dx && !dy) continue;
+                const nx = x + dx;
+                const ny = y + dy;
+                if (nx < 0 || ny < 0 || nx > 49 || ny > 49) continue;
+                if (terrain.get(nx, ny) === wall) continue;
+                const ni = ny * 50 + nx;
+                const nd = d + 1;
+                if (dist[ni] <= nd) continue;
+                dist[ni] = nd;
+                q.push(nx, ny);
+            }
+        }
+    }
+    return dist;
+}
+
+function ensureTerrainExitDist(terrain) {
+    if (!terrain || typeof terrain.get !== 'function') return null;
+    if (terrain._ffExitDist) return terrain._ffExitDist;
+    terrain._ffExitDist = buildExitDistMap(terrain);
+    return terrain._ffExitDist;
+}
+
+function tileStandoffNeed(kind) {
+    if (kind === STRUCTURE_TOWER || kind === 'tower') return FASTFILL_STANDOFF_TOWER;
+    if (FASTFILL_CORE_KINDS[kind]) return FASTFILL_STANDOFF_CORE;
+    if (FASTFILL_OUTER_KINDS[kind] || kind === 'extension') return FASTFILL_STANDOFF_OUTER;
+    return 0;
+}
+
 function tileStandoffOk(x, y, kind, exitDist) {
-    const d = exitDistAt(x, y, exitDist);
-    if (FASTFILL_CORE_KINDS[kind]) return d >= FASTFILL_STANDOFF_CORE;
-    if (FASTFILL_OUTER_KINDS[kind] || kind === 'extension') return d >= FASTFILL_STANDOFF_OUTER;
-    return true;
+    const need = tileStandoffNeed(kind);
+    if (!need) return true;
+    // Seal contour is clipped off the 0/1/48/49 barrier strip, so a structure
+    // needs two extra tiles of map-edge room beyond the Cheby need.
+    const edge = Math.min(x, y, 49 - x, 49 - y);
+    if (edge < need + 2) return false;
+    const walk = exitDistAt(x, y, exitDist);
+    return walk >= need;
 }
 
 /**
- * True when the required stamp (squares, hub, labs, roads, cluster) sits
- * in-bounds on open terrain with exit standoff. Extra extensions may skip
- * a wall; the open cluster+outer set must still reach 60.
+ * True when the square/hub stamp sits in-bounds on open terrain with exit
+ * standoff. Labs are scored separately so a tight map can keep the squares
+ * and let the 10-lab pack pick its own anchor. Extra extensions are not
+ * required to fit — a short outer ring must not reject the hub.
  */
-function fastfillStampFits(terrain, hubX, hubY, tileOk, rot, exitDist, skipHop) {
+function fastfillStampFits(terrain, hubX, hubY, tileOk, rot, exitDist, skipHop, variant, relaxExtras, skipStandoff) {
     if (!terrain || typeof terrain.get !== 'function') return false;
     if (typeof hubX !== 'number' || typeof hubY !== 'number') return false;
-    const geom = geomFor(rot);
+    const geom = geomFor(rot, variant);
     const wall = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
     const open = (x, y, kind) => {
         if (x < 1 || x > 48 || y < 1 || y > 48) return false;
         if (terrain.get(x, y) === wall) return false;
         if (tileOk && !tileOk(x, y)) return false;
-        if (!tileStandoffOk(x, y, kind, exitDist)) return false;
+        if (!skipStandoff && !tileStandoffOk(x, y, kind, exitDist)) return false;
         return true;
     };
-    for (let i = 0; i < geom.required.length; i++) {
-        const t = geom.required[i];
+    const req = geom.requiredFit || geom.required;
+    for (let i = 0; i < req.length; i++) {
+        const t = req[i];
         if (!open(hubX + t.x, hubY + t.y, t.kind)) return false;
     }
-    const hopMap = skipHop ? null : fastfillHaulerHopMap(terrain, hubX, hubY, rot);
+    if (skipHop || relaxExtras) return true;
+    const hopMap = cachedHaulerHopMap(terrain, hubX, hubY, rot, null, variant);
     let extra = 0;
     for (let i = 0; i < geom.outer.length; i++) {
         const t = geom.outer[i];
@@ -554,8 +698,80 @@ function fastfillStampFits(terrain, hubX, hubY, tileOk, rot, exitDist, skipHop) 
         if (hopMap && !fastfillHaulerWalkOk(x, y, hopMap)) continue;
         extra++;
     }
-    if (geom.cluster.length + extra < FASTFILL_EXTENSION_LIMIT) return false;
+    return geom.cluster.length + extra >= FASTFILL_EXTENSION_LIMIT;
+}
+
+function fastfillLabsFit(terrain, hubX, hubY, tileOk, rot, exitDist, variant) {
+    if (!terrain || typeof terrain.get !== 'function') return false;
+    const geom = geomFor(rot, variant);
+    const wall = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
+    const labs = geom.labs || [];
+    if (!labs.length) return false;
+    const open = (off, kind) => {
+        const x = hubX + off.x;
+        const y = hubY + off.y;
+        if (x < 1 || x > 48 || y < 1 || y > 48) return false;
+        if (terrain.get(x, y) === wall) return false;
+        if (tileOk && !tileOk(x, y)) return false;
+        if (kind && !tileStandoffOk(x, y, kind, exitDist)) return false;
+        return true;
+    };
+    for (let i = 0; i < labs.length; i++) {
+        if (!open(labs[i], STRUCTURE_LAB)) return false;
+    }
+    const roads = geom.roads || [];
+    for (let i = 0; i < roads.length; i++) {
+        if (roads[i].group !== 'lab') continue;
+        if (!open(roads[i], null)) return false;
+    }
     return true;
+}
+
+function extraTier(n) {
+    if (n >= 60) return 0;
+    if (n >= 50) return 1;
+    if (n >= 40) return 2;
+    return 3;
+}
+
+function fastfillCountHopExtensions(terrain, hubX, hubY, tileOk, rot, exitDist, variant) {
+    if (!terrain || typeof terrain.get !== 'function') return 0;
+    const geom = geomFor(rot, variant);
+    const hopMap = cachedHaulerHopMap(terrain, hubX, hubY, rot, null, variant);
+    const wall = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
+    let n = 0;
+    const consider = (off) => {
+        const x = hubX + off.x;
+        const y = hubY + off.y;
+        if (x < 1 || x > 48 || y < 1 || y > 48) return;
+        if (terrain.get(x, y) === wall) return;
+        if (tileOk && !tileOk(x, y)) return;
+        if (!tileStandoffOk(x, y, 'extension', exitDist)) return;
+        if (hopMap && !fastfillHaulerWalkOk(x, y, hopMap)) return;
+        n++;
+    };
+    for (let i = 0; i < geom.cluster.length; i++) consider(geom.cluster[i]);
+    for (let i = 0; i < geom.outer.length; i++) consider(geom.outer[i]);
+    return n > FASTFILL_EXTENSION_LIMIT ? FASTFILL_EXTENSION_LIMIT : n;
+}
+
+function fastfillCountOpenExtensions(terrain, hubX, hubY, tileOk, rot, exitDist, variant) {
+    if (!terrain || typeof terrain.get !== 'function') return 0;
+    const geom = geomFor(rot, variant);
+    const wall = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
+    let n = 0;
+    const consider = (off) => {
+        const x = hubX + off.x;
+        const y = hubY + off.y;
+        if (x < 1 || x > 48 || y < 1 || y > 48) return;
+        if (terrain.get(x, y) === wall) return;
+        if (tileOk && !tileOk(x, y)) return;
+        if (!tileStandoffOk(x, y, 'extension', exitDist)) return;
+        n++;
+    };
+    for (let i = 0; i < geom.cluster.length; i++) consider(geom.cluster[i]);
+    for (let i = 0; i < geom.outer.length; i++) consider(geom.outer[i]);
+    return n > FASTFILL_EXTENSION_LIMIT ? FASTFILL_EXTENSION_LIMIT : n;
 }
 
 function fastfillFitRotation(terrain, hubX, hubY, tileOk, exitDist) {
@@ -565,8 +781,19 @@ function fastfillFitRotation(terrain, hubX, hubY, tileOk, exitDist) {
     return -1;
 }
 
-function fastfillStorageOffset(rot) {
-    const core = geomFor(rot).core;
+function fastfillFitStamp(terrain, hubX, hubY, tileOk, exitDist) {
+    for (let variant = 0; variant < 3; variant++) {
+        for (let rot = 0; rot < 4; rot++) {
+            if (fastfillStampFits(terrain, hubX, hubY, tileOk, rot, exitDist, true, variant, true)) {
+                return {rot, variant};
+            }
+        }
+    }
+    return null;
+}
+
+function fastfillStorageOffset(rot, variant) {
+    const core = geomFor(rot, variant).core;
     for (let i = 0; i < core.length; i++) {
         if (core[i].structureType === STRUCTURE_STORAGE) return core[i];
     }
@@ -593,38 +820,70 @@ const FASTFILL_HAULER_BLOCK = {
     ext: 1,
 };
 
-function fastfillHaulerHopMap(terrain, hubX, hubY, rot, maxHops) {
+function hopMapKey(hubX, hubY, rot, maxHops, variant) {
+    return hubX + ',' + hubY + ':' + ((rot === 1 || rot === 2 || rot === 3) ? rot : 0)
+        + ':' + variantId(variant) + ':' + (maxHops == null ? '' : maxHops);
+}
+
+const _hopStore = Object.create(null);
+
+function hopIndex(x, y) {
+    return y * 50 + x;
+}
+
+function cachedHaulerHopMap(terrain, hubX, hubY, rot, maxHops, variant) {
+    const key = hopMapKey(hubX, hubY, rot, maxHops, variant);
+    if (_hopStore[key]) return _hopStore[key];
+    if (terrain && terrain._ffHop && terrain._ffHop[key]) {
+        _hopStore[key] = terrain._ffHop[key];
+        return _hopStore[key];
+    }
+    const dist = fastfillHaulerHopMap(terrain, hubX, hubY, rot, maxHops, variant);
+    _hopStore[key] = dist;
+    if (terrain) {
+        if (!terrain._ffHop) terrain._ffHop = Object.create(null);
+        terrain._ffHop[key] = dist;
+    }
+    return dist;
+}
+
+function fastfillHaulerHopMap(terrain, hubX, hubY, rot, maxHops, variant) {
     const cap = maxHops != null ? maxHops : FASTFILL_HAULER_WALK_MAX;
-    const geom = geomFor(rot);
-    const blocked = new Set();
+    const geom = geomFor(rot, variant);
+    const blocked = new Uint8Array(2500);
     const addObstacles = (list) => {
-        for (let i = 0; i < list.length; i++) {
+        for (let i = 0; i < (list || []).length; i++) {
             const p = list[i];
             const kind = p.kind || p.structureType;
             if (!FASTFILL_HAULER_BLOCK[kind]) continue;
-            blocked.add(fastfillKey(hubX + p.x, hubY + p.y));
+            const x = hubX + p.x;
+            const y = hubY + p.y;
+            if (x < 0 || x > 49 || y < 0 || y > 49) continue;
+            blocked[hopIndex(x, y)] = 1;
         }
     };
     addObstacles(geom.required);
     addObstacles(geom.cluster);
+    addObstacles(geom.outer);
     addObstacles(geom.core);
     addObstacles(geom.towers);
     addObstacles(geom.labs);
     addObstacles(geom.specials);
     addObstacles(geom.buffers);
-    const st = fastfillStorageOffset(rot);
+    const st = fastfillStorageOffset(rot, variant);
     const sx = hubX + st.x;
     const sy = hubY + st.y;
     const wall = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
     const get = terrain && typeof terrain.get === 'function' ? terrain.get.bind(terrain) : () => 0;
-    const dist = Object.create(null);
+    const dist = new Int16Array(2500);
+    for (let i = 0; i < 2500; i++) dist[i] = -1;
     const q = [];
     const tryStart = (x, y) => {
         if (x < 0 || x > 49 || y < 0 || y > 49) return;
-        const k = fastfillKey(x, y);
-        if (blocked.has(k) || dist[k] != null) return;
+        const i = hopIndex(x, y);
+        if (blocked[i] || dist[i] >= 0) return;
         if (get(x, y) === wall) return;
-        dist[k] = 0;
+        dist[i] = 0;
         q.push(x, y);
     };
     for (let dy = -1; dy <= 1; dy++) {
@@ -637,7 +896,7 @@ function fastfillHaulerHopMap(terrain, hubX, hubY, rot, maxHops) {
     while (qi < q.length) {
         const x = q[qi++];
         const y = q[qi++];
-        const d = dist[fastfillKey(x, y)];
+        const d = dist[hopIndex(x, y)];
         if (d >= cap) continue;
         for (let oy = -1; oy <= 1; oy++) {
             for (let ox = -1; ox <= 1; ox++) {
@@ -645,10 +904,10 @@ function fastfillHaulerHopMap(terrain, hubX, hubY, rot, maxHops) {
                 const nx = x + ox;
                 const ny = y + oy;
                 if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
-                const k = fastfillKey(nx, ny);
-                if (dist[k] != null || blocked.has(k)) continue;
+                const ni = hopIndex(nx, ny);
+                if (dist[ni] >= 0 || blocked[ni]) continue;
                 if (get(nx, ny) === wall) continue;
-                dist[k] = d + 1;
+                dist[ni] = d + 1;
                 q.push(nx, ny);
             }
         }
@@ -658,23 +917,335 @@ function fastfillHaulerHopMap(terrain, hubX, hubY, rot, maxHops) {
 
 function fastfillHaulerWalkOk(x, y, hopMap, maxHops) {
     const cap = maxHops != null ? maxHops : FASTFILL_HAULER_WALK_MAX;
+    if (!hopMap) return true;
     for (let dy = -1; dy <= 1; dy++) {
         for (let dx = -1; dx <= 1; dx++) {
-            const d = hopMap[fastfillKey(x + dx, y + dy)];
-            if (d != null && d <= cap) return true;
+            const nx = x + dx;
+            const ny = y + dy;
+            if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
+            const d = hopMap[hopIndex(nx, ny)];
+            if (d >= 0 && d <= cap) return true;
         }
     }
     return false;
 }
 
-function fastfillExtensionTiles(hubX, hubY, tileOpen, rot, terrain) {
-    const geom = geomFor(rot);
+/**
+ * True when the required stamp sits in a narrow corridor that is the
+ * remaining walk to an exit. Cheap scan-time reject; pick-time still
+ * flood-checks full exit access.
+ */
+function fastfillStampBlocksCorridor(terrain, hubX, hubY, rot, variant, exitDist) {
+    if (!terrain || typeof terrain.get !== 'function') return false;
+    const geom = geomFor(rot, variant);
+    const wall = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
+    const req = geom.requiredFit || geom.required || [];
+    for (let i = 0; i < req.length; i++) {
+        const x = hubX + req[i].x;
+        const y = hubY + req[i].y;
+        if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+        const ed = exitDistAt(x, y, exitDist);
+        if (ed > 10) continue;
+        let open = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                const nx = x + dx;
+                const ny = y + dy;
+                if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
+                if (terrain.get(nx, ny) === wall) continue;
+                open++;
+            }
+        }
+        if (open <= 3) return true;
+    }
+    return false;
+}
+
+/**
+ * Owner-walkable path from the hub stand to every populated exit side,
+ * treating the required stamp as walls. Extra extensions may still yield
+ * to those corridors at placement time.
+ */
+function fastfillStampLeavesExits(terrain, hubX, hubY, rot, variant) {
+    if (!terrain || typeof terrain.get !== 'function') return true;
+    if (hubX < 0 || hubX > 49 || hubY < 0 || hubY > 49) return false;
+    const geom = geomFor(rot, variant);
+    const wall = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
+    const blocked = new Uint8Array(2500);
+    const req = geom.requiredFit || geom.required || [];
+    for (let i = 0; i < req.length; i++) {
+        const x = hubX + req[i].x;
+        const y = hubY + req[i].y;
+        if (x < 0 || x > 49 || y < 0 || y > 49) continue;
+        blocked[hopIndex(x, y)] = 1;
+    }
+    const seen = new Uint8Array(2500);
+    const q = [];
+    const push = (x, y) => {
+        if (x < 0 || x > 49 || y < 0 || y > 49) return;
+        const i = hopIndex(x, y);
+        if (seen[i] || blocked[i]) return;
+        if (terrain.get(x, y) === wall) return;
+        seen[i] = 1;
+        q.push(x, y);
+    };
+    push(hubX, hubY);
+    if (!q.length) {
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                push(hubX + dx, hubY + dy);
+            }
+        }
+    }
+    let qi = 0;
+    while (qi < q.length) {
+        const x = q[qi++];
+        const y = q[qi++];
+        for (let oy = -1; oy <= 1; oy++) {
+            for (let ox = -1; ox <= 1; ox++) {
+                if (!ox && !oy) continue;
+                push(x + ox, y + oy);
+            }
+        }
+    }
+    const sideHas = [false, false, false, false];
+    const sideReach = [false, false, false, false];
+    for (let i = 0; i < 50; i++) {
+        if (terrain.get(i, 0) !== wall) {
+            sideHas[0] = true;
+            if (seen[hopIndex(i, 0)]) sideReach[0] = true;
+        }
+        if (terrain.get(i, 49) !== wall) {
+            sideHas[1] = true;
+            if (seen[hopIndex(i, 49)]) sideReach[1] = true;
+        }
+        if (terrain.get(0, i) !== wall) {
+            sideHas[2] = true;
+            if (seen[hopIndex(0, i)]) sideReach[2] = true;
+        }
+        if (terrain.get(49, i) !== wall) {
+            sideHas[3] = true;
+            if (seen[hopIndex(49, i)]) sideReach[3] = true;
+        }
+    }
+    for (let s = 0; s < 4; s++) {
+        if (sideHas[s] && !sideReach[s]) return false;
+    }
+    return true;
+}
+
+/**
+ * True when a walkable cheby-2 cardinal tile is walled in by the required
+ * stamp and specials — a 1-wide haul collar after rotation.
+ */
+function fastfillStampPinchesCardinal(terrain, hubX, hubY, rot, variant) {
+    if (!terrain || typeof terrain.get !== 'function') return false;
+    const geom = geomFor(rot, variant);
+    const wall = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
+    const blocked = new Uint8Array(2500);
+    const mark = (list) => {
+        for (let i = 0; i < (list || []).length; i++) {
+            const x = hubX + list[i].x;
+            const y = hubY + list[i].y;
+            if (x < 0 || x > 49 || y < 0 || y > 49) continue;
+            blocked[hopIndex(x, y)] = 1;
+        }
+    };
+    mark(geom.requiredFit || geom.required);
+    mark(geom.specials);
+    const card = [[0, -2], [0, 2], [-2, 0], [2, 0]];
+    const sides = [
+        [[-1, -2], [1, -2]],
+        [[-1, 2], [1, 2]],
+        [[-2, -1], [-2, 1]],
+        [[2, -1], [2, 1]],
+    ];
+    const open = (dx, dy) => {
+        const x = hubX + dx;
+        const y = hubY + dy;
+        if (x < 0 || x > 49 || y < 0 || y > 49) return false;
+        if (blocked[hopIndex(x, y)]) return false;
+        return terrain.get(x, y) !== wall;
+    };
+    for (let i = 0; i < 4; i++) {
+        if (!open(card[i][0], card[i][1])) continue;
+        if (open(sides[i][0][0], sides[i][0][1])) continue;
+        if (open(sides[i][1][0], sides[i][1][1])) continue;
+        return true;
+    }
+    return false;
+}
+
+/**
+ * False when required stamp tiles pinch hub-to-goal traffic to a single
+ * walkable tile. Same cut-vertex idea as the construction traffic check,
+ * limited to the stamp collar so pick-time stays one flood plus a few
+ * blocked re-floods.
+ */
+function fastfillStampTrafficOk(terrain, hubX, hubY, rot, variant, goals) {
+    if (!terrain || typeof terrain.get !== 'function') return true;
+    const list = goals || [];
+    if (!list.length) return true;
+    const geom = geomFor(rot, variant);
+    const wall = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
+    const blocked = new Uint8Array(2500);
+    const specialAdj = new Uint8Array(2500);
+    const markBlocked = (off, special) => {
+        const x = hubX + off.x;
+        const y = hubY + off.y;
+        if (x < 0 || x > 49 || y < 0 || y > 49) return;
+        blocked[hopIndex(x, y)] = 1;
+        if (!special) return;
+        for (let oy = -1; oy <= 1; oy++) {
+            for (let ox = -1; ox <= 1; ox++) {
+                const nx = x + ox;
+                const ny = y + oy;
+                if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
+                specialAdj[hopIndex(nx, ny)] = 1;
+            }
+        }
+    };
+    const req = geom.requiredFit || geom.required || [];
+    for (let i = 0; i < req.length; i++) markBlocked(req[i], false);
+    const specials = geom.specials || [];
+    for (let i = 0; i < specials.length; i++) markBlocked(specials[i], true);
+    const cluster = geom.cluster || [];
+    for (let i = 0; i < cluster.length; i++) markBlocked(cluster[i], false);
+    const outer = geom.outer || [];
+    for (let i = 0; i < outer.length; i++) {
+        const x = hubX + outer[i].x;
+        const y = hubY + outer[i].y;
+        if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+        if (terrain.get(x, y) === wall) continue;
+        if (!tileStandoffOk(x, y, 'extension', ensureTerrainExitDist(terrain))) continue;
+        markBlocked(outer[i], false);
+    }
+    const parent = new Int16Array(2500);
+    const dist = new Int16Array(2500);
+    for (let i = 0; i < 2500; i++) {
+        parent[i] = -1;
+        dist[i] = -1;
+    }
+    const q = [];
+    const push = (x, y, from) => {
+        if (x < 0 || x > 49 || y < 0 || y > 49) return;
+        const i = hopIndex(x, y);
+        if (dist[i] >= 0 || blocked[i]) return;
+        if (terrain.get(x, y) === wall) return;
+        dist[i] = from < 0 ? 0 : dist[from] + 1;
+        parent[i] = from;
+        q.push(x, y);
+    };
+    push(hubX, hubY, -1);
+    if (!q.length) {
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                push(hubX + dx, hubY + dy, -1);
+            }
+        }
+    }
+    let qi = 0;
+    while (qi < q.length) {
+        const x = q[qi++];
+        const y = q[qi++];
+        for (let oy = -1; oy <= 1; oy++) {
+            for (let ox = -1; ox <= 1; ox++) {
+                if (!ox && !oy) continue;
+                push(x + ox, y + oy, hopIndex(x, y));
+            }
+        }
+    }
+    const reachWith = (extraI) => {
+        const seen = new Uint8Array(2500);
+        const qq = [];
+        const tryPush = (x, y) => {
+            if (x < 0 || x > 49 || y < 0 || y > 49) return;
+            const i = hopIndex(x, y);
+            if (seen[i] || blocked[i] || i === extraI) return;
+            if (terrain.get(x, y) === wall) return;
+            seen[i] = 1;
+            qq.push(x, y);
+        };
+        tryPush(hubX, hubY);
+        if (!qq.length) {
+            for (let dy = -1; dy <= 1; dy++) {
+                for (let dx = -1; dx <= 1; dx++) {
+                    if (!dx && !dy) continue;
+                    tryPush(hubX + dx, hubY + dy);
+                }
+            }
+        }
+        let qj = 0;
+        while (qj < qq.length) {
+            const x = qq[qj++];
+            const y = qq[qj++];
+            for (let oy = -1; oy <= 1; oy++) {
+                for (let ox = -1; ox <= 1; ox++) {
+                    if (!ox && !oy) continue;
+                    tryPush(x + ox, y + oy);
+                }
+            }
+        }
+        return seen;
+    };
+    for (let g = 0; g < list.length; g++) {
+        const goal = list[g];
+        if (!goal || goal.x == null) continue;
+        let bestI = -1;
+        let bestD = 32767;
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                const x = goal.x + dx;
+                const y = goal.y + dy;
+                if (x < 0 || x > 49 || y < 0 || y > 49) continue;
+                const i = hopIndex(x, y);
+                if (dist[i] >= 0 && dist[i] < bestD) {
+                    bestD = dist[i];
+                    bestI = i;
+                }
+            }
+        }
+        if (bestI < 0) continue;
+        let cur = bestI;
+        let guard = 0;
+        while (cur >= 0 && guard++ < 80) {
+            const x = cur % 50;
+            const y = (cur / 50) | 0;
+            const cheby = Math.max(Math.abs(x - hubX), Math.abs(y - hubY));
+            if (cheby >= 1 && cheby <= 4) {
+                const seen = reachWith(cur);
+                let alt = false;
+                for (let dy = -1; dy <= 1 && !alt; dy++) {
+                    for (let dx = -1; dx <= 1; dx++) {
+                        const nx = goal.x + dx;
+                        const ny = goal.y + dy;
+                        if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
+                        if (seen[hopIndex(nx, ny)]) { alt = true; break; }
+                    }
+                }
+                if (!alt) return false;
+            }
+            cur = parent[cur];
+        }
+    }
+    return true;
+}
+
+function fastfillExtensionTiles(hubX, hubY, tileOpen, rot, terrain, variant, exitDist) {
+    const geom = geomFor(rot, variant);
     const out = [];
-    const hopMap = terrain ? fastfillHaulerHopMap(terrain, hubX, hubY, rot) : null;
+    const hopMap = terrain ? cachedHaulerHopMap(terrain, hubX, hubY, rot, null, variant) : null;
+    const dist = exitDist || ensureTerrainExitDist(terrain);
+    const wall = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
     const pushCluster = (off) => {
         const x = hubX + off.x;
         const y = hubY + off.y;
         if (x < 1 || x > 48 || y < 1 || y > 48) return;
+        if (terrain && terrain.get(x, y) === wall) return;
+        if (!tileStandoffOk(x, y, 'extension', dist)) return;
         if (hopMap && !fastfillHaulerWalkOk(x, y, hopMap)) return;
         if (out.length >= FASTFILL_EXTENSION_LIMIT) return;
         out.push({x, y});
@@ -683,6 +1254,8 @@ function fastfillExtensionTiles(hubX, hubY, tileOpen, rot, terrain) {
         const x = hubX + off.x;
         const y = hubY + off.y;
         if (x < 1 || x > 48 || y < 1 || y > 48) return;
+        if (terrain && terrain.get(x, y) === wall) return;
+        if (!tileStandoffOk(x, y, 'extension', dist)) return;
         if (tileOpen && !tileOpen(x, y)) return;
         if (hopMap && !fastfillHaulerWalkOk(x, y, hopMap)) return;
         if (out.length >= FASTFILL_EXTENSION_LIMIT) return;
@@ -693,10 +1266,10 @@ function fastfillExtensionTiles(hubX, hubY, tileOpen, rot, terrain) {
     return out;
 }
 
-function fastfillFillerQuota(level, rot) {
+function fastfillFillerQuota(level, rot, variant) {
     const cap = FASTFILL_EXT_CAP[level] || 0;
     if (cap <= 0) return 0;
-    const geom = geomFor(rot);
+    const geom = geomFor(rot, variant);
     const taken = geom.cluster.concat(geom.outer);
     const n = Math.min(cap, taken.length);
     const keys = new Set();
@@ -719,8 +1292,8 @@ function fastfillFillerQuota(level, rot) {
     return seats;
 }
 
-function fastfillInteriorTiles(hubX, hubY, rot) {
-    const geom = geomFor(rot);
+function fastfillInteriorTiles(hubX, hubY, rot, variant) {
+    const geom = geomFor(rot, variant);
     const tiles = [];
     const seen = new Set();
     const push = (off, kind) => {
@@ -738,13 +1311,36 @@ function fastfillInteriorTiles(hubX, hubY, rot) {
     return tiles;
 }
 
-function fastfillProtectSeeds(hubX, hubY, rot) {
-    return fastfillInteriorTiles(hubX, hubY, rot).map(t => ({x: t.x, y: t.y}));
+function fastfillProtectSeeds(hubX, hubY, rot, variant) {
+    const geom = geomFor(rot, variant);
+    const tiles = [];
+    const seen = new Set();
+    const push = (off, kind) => {
+        if (!off) return;
+        const x = hubX + off.x;
+        const y = hubY + off.y;
+        const k = fastfillKey(x, y);
+        if (seen.has(k)) return;
+        seen.add(k);
+        tiles.push({x, y, kind: kind || off.kind || off.structureType});
+    };
+    push(FASTFILL_HUB_OFFSET, 'hub');
+    const lists = [geom.core, geom.seats, geom.buffers, geom.towers, geom.specials, geom.cluster];
+    for (let l = 0; l < lists.length; l++) {
+        const list = lists[l] || [];
+        for (let i = 0; i < list.length; i++) push(list[i]);
+    }
+    const roads = geom.roads || [];
+    for (let i = 0; i < roads.length; i++) {
+        if (roads[i].group === 'lab') continue;
+        push(roads[i], 'road');
+    }
+    return tiles;
 }
 
-function fastfillBlockedKeys(hubX, hubY, rot) {
+function fastfillBlockedKeys(hubX, hubY, rot, variant) {
     const keys = new Set();
-    const tiles = fastfillInteriorTiles(hubX, hubY, rot);
+    const tiles = fastfillInteriorTiles(hubX, hubY, rot, variant);
     for (let i = 0; i < tiles.length; i++) {
         if (tiles[i].kind === 'extension' || tiles[i].kind === 'ext') continue;
         keys.add(fastfillKey(tiles[i].x, tiles[i].y));
@@ -752,9 +1348,9 @@ function fastfillBlockedKeys(hubX, hubY, rot) {
     return keys;
 }
 
-function fastfillInteriorKeys(hubX, hubY, rot) {
+function fastfillInteriorKeys(hubX, hubY, rot, variant) {
     const keys = new Set();
-    const tiles = fastfillInteriorTiles(hubX, hubY, rot);
+    const tiles = fastfillInteriorTiles(hubX, hubY, rot, variant);
     for (let i = 0; i < tiles.length; i++) keys.add(fastfillKey(tiles[i].x, tiles[i].y));
     return keys;
 }
@@ -884,9 +1480,9 @@ function fastfillSquareLinkPositions(room) {
     return out;
 }
 
-function isOnFastfillStamp(hub, pos, structureType, rot) {
+function isOnFastfillStamp(hub, pos, structureType, rot, variant) {
     if (!hub || !pos || pos.x == null || pos.y == null) return false;
-    const geom = geomFor(rot);
+    const geom = geomFor(rot, variant);
     const dx = pos.x - hub.x;
     const dy = pos.y - hub.y;
     for (let i = 0; i < geom.core.length; i++) {
@@ -957,15 +1553,15 @@ function fastfillSquareLinkAllowed(room, index) {
     return fastfillSquareLinkBudget(room) > (index || 0);
 }
 
-function applyFastfillAnchors(plan, hub, rot) {
-    const geom = geomFor(rot);
+function applyFastfillAnchors(plan, hub, rot, variant) {
+    const geom = geomFor(rot, variant);
     plan.anchors.hub = {x: hub.x, y: hub.y};
     plan.anchors.fastfillRot = (rot === 1 || rot === 2 || rot === 3) ? rot : 0;
+    plan.anchors.fastfillVariant = variantId(variant);
     plan.anchors.seats = geom.seats.map(o => ({x: hub.x + o.x, y: hub.y + o.y}));
     plan.anchors.buffers = geom.buffers.map(o => ({
         x: hub.x + o.x, y: hub.y + o.y, structureType: o.structureType,
     }));
-    plan.anchors.lab = {x: hub.x + geom.lab.x, y: hub.y + geom.lab.y};
     plan.anchors.towers = geom.towers.map(o => ({x: hub.x + o.x, y: hub.y + o.y}));
     return plan;
 }
@@ -994,15 +1590,26 @@ module.exports = {
     FASTFILL_EXTENSION_LIMIT,
     FASTFILL_STANDOFF_CORE,
     FASTFILL_STANDOFF_OUTER,
+    FASTFILL_STANDOFF_TOWER,
     FASTFILL_HAULER_WALK_MAX,
     FASTFILL_PERIMETER_PAD,
     FASTFILL_EXT_CAP,
     geomFor,
     geomForRoom,
     fastfillRotationOf,
+    fastfillVariantOf,
     fastfillRequiredOffsets,
     fastfillStampFits,
+    fastfillStampLeavesExits,
+    fastfillStampBlocksCorridor,
+    fastfillStampPinchesCardinal,
+    fastfillStampTrafficOk,
+    fastfillLabsFit,
+    fastfillCountOpenExtensions,
+    fastfillCountHopExtensions,
+    extraTier,
     fastfillFitRotation,
+    fastfillFitStamp,
     fastfillStorageOffset,
     fastfillHaulerHopMap,
     fastfillHaulerWalkOk,

@@ -235,8 +235,11 @@ function collectPlannedExtensionKeys(room) {
     if (mode === 'fastfill') {
         let tiles = [];
         try {
-            const rot = require('planTemplates').fastfillRotationOf(room);
-            tiles = require('planTemplates').fastfillExtensionTiles(hub.x, hub.y, null, rot) || [];
+            const t = require('planTemplates');
+            const rot = t.fastfillRotationOf(room);
+            const terrain = (typeof Game !== 'undefined' && Game.map && Game.map.getRoomTerrain)
+                ? Game.map.getRoomTerrain(room.name) : null;
+            tiles = t.fastfillExtensionTiles(hub.x, hub.y, null, rot, terrain, t.fastfillVariantOf(room)) || [];
         } catch (e) { /* ignore */
         }
         for (let i = 0; i < tiles.length; i++) keys.add(getPosKey(tiles[i]));
@@ -608,8 +611,11 @@ function reserveTrunkLanes(room) {
     if (mode === 'fastfill') {
         try {
             const stampAt = room.hub || origin;
-            const rot = require('planTemplates').fastfillRotationOf(room);
-            const tiles = require('planTemplates').fastfillExtensionTiles(stampAt.x, stampAt.y, null, rot) || [];
+            const t = require('planTemplates');
+            const rot = t.fastfillRotationOf(room);
+            const terrain = (typeof Game !== 'undefined' && Game.map && Game.map.getRoomTerrain)
+                ? Game.map.getRoomTerrain(room.name) : null;
+            const tiles = t.fastfillExtensionTiles(stampAt.x, stampAt.y, null, rot, terrain, t.fastfillVariantOf(room)) || [];
             for (let i = 0; i < tiles.length; i++) stampExt.add(getPosKey(tiles[i]));
         } catch (e) { /* optional */
         }

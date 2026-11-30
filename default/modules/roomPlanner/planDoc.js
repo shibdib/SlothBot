@@ -313,33 +313,35 @@ function hasOnPlanCore(room, structureType) {
     if (!hub) return false;
     let isOn = null;
     let rot = 0;
+    let variant = 0;
     try {
         const templates = require('planTemplates');
         isOn = templates.isOnFastfillStamp;
         rot = templates.fastfillRotationOf(room);
+        variant = templates.fastfillVariantOf(room);
     } catch (e) {
         return false;
     }
     if (structureType === STRUCTURE_SPAWN || structureType === 'spawn') {
         const spawns = room.spawns || [];
         for (let i = 0; i < spawns.length; i++) {
-            if (spawns[i] && isOn(hub, spawns[i].pos, STRUCTURE_SPAWN || 'spawn', rot)) return true;
+            if (spawns[i] && isOn(hub, spawns[i].pos, STRUCTURE_SPAWN || 'spawn', rot, variant)) return true;
         }
         const sites = room.constructionSites || [];
         for (let i = 0; i < sites.length; i++) {
             const s = sites[i];
             if (s && (s.structureType === STRUCTURE_SPAWN || s.structureType === 'spawn')
-                && isOn(hub, s.pos, STRUCTURE_SPAWN || 'spawn', rot)) return true;
+                && isOn(hub, s.pos, STRUCTURE_SPAWN || 'spawn', rot, variant)) return true;
         }
         return false;
     }
     if (structureType === STRUCTURE_STORAGE || structureType === 'storage') {
         const storage = room.storage;
-        return !!(storage && isOn(hub, storage.pos, STRUCTURE_STORAGE || 'storage', rot));
+        return !!(storage && isOn(hub, storage.pos, STRUCTURE_STORAGE || 'storage', rot, variant));
     }
     if (structureType === STRUCTURE_TERMINAL || structureType === 'terminal') {
         const terminal = room.terminal;
-        return !!(terminal && isOn(hub, terminal.pos, STRUCTURE_TERMINAL || 'terminal', rot));
+        return !!(terminal && isOn(hub, terminal.pos, STRUCTURE_TERMINAL || 'terminal', rot, variant));
     }
     return false;
 }

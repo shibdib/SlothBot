@@ -37,7 +37,8 @@ const {
     roomLayoutMode,
     fastfillProtectSeeds,
     fastfillRotationOf,
-    FASTFILL_PERIMETER_PAD,
+    fastfillVariantOf,
+    FASTFILL_STANDOFF_CORE,
     geomForRoom,
     stampForRoom,
 } = require('planTemplates');
@@ -66,10 +67,6 @@ const barrierLegalXY = isBarrierLegalXY;
 const PERIMETER_PAD = 1;
 
 function perimeterPadFor(room) {
-    try {
-        if (roomLayoutMode(room) === 'fastfill') return FASTFILL_PERIMETER_PAD;
-    } catch (e) { /* bunker */
-    }
     return PERIMETER_PAD;
 }
 const PERIMETER_MAX_CHEBY = 14;
@@ -532,31 +529,40 @@ function collectProtectSeeds(room, layout) {
 
     if (roomLayoutMode(room) === 'fastfill') {
         const rot = fastfillRotationOf(room);
-        const footprint = fastfillProtectSeeds(hub.x, hub.y, rot);
+        const variant = fastfillVariantOf(room);
+        const footprint = fastfillProtectSeeds(hub.x, hub.y, rot, variant);
+        const extraCap = PERIMETER_MAX_CHEBY - FASTFILL_STANDOFF_CORE;
         for (let i = 0; i < footprint.length; i++) {
-            addSeed(seeds, seen, footprint[i].x, footprint[i].y);
+            const t = footprint[i];
+            const kind = t.kind;
+            if ((kind === 'ext' || kind === 'extension' || kind === STRUCTURE_EXTENSION)
+                && chebyDistance(t.x, t.y, hub.x, hub.y) > extraCap) continue;
+            addSeed(seeds, seen, t.x, t.y);
         }
         // Only the fastfill template extensions. Backfill tiles inside the
         // same chebyshev still pulled the seal out (E8N1, E12S5).
         try {
-            const planned = require('planTemplates').fastfillExtensionTiles(hub.x, hub.y, null, rot) || [];
+            const terrain = typeof Game !== 'undefined' && Game.map && Game.map.getRoomTerrain
+                ? Game.map.getRoomTerrain(room.name) : null;
+            const planned = require('planTemplates').fastfillExtensionTiles(hub.x, hub.y, null, rot, terrain, variant) || [];
             const allowed = new Set();
             for (let i = 0; i < planned.length; i++) {
                 allowed.add(planned[i].x + ',' + planned[i].y);
             }
             const packed = require('planDoc').getLayerPacked(room, 'extensions');
+            const extraCap = PERIMETER_MAX_CHEBY - FASTFILL_STANDOFF_CORE;
             if (packed && packed.length) {
                 for (let i = 0; i < packed.length; i++) {
                     const n = packed[i];
                     const x = n % 50;
                     const y = Math.floor(n / 50);
                     if (!allowed.has(x + ',' + y)) continue;
+                    if (chebyDistance(x, y, hub.x, hub.y) > extraCap) continue;
                     addSeed(seeds, seen, x, y);
                 }
             }
         } catch (e) { /* plan doc optional */
         }
-        dilateProtectSeeds(seeds, seen, FASTFILL_PERIMETER_PAD);
     } else {
         const tmpl = layout || (room.memory.dynamicLayout ? coreTemplate : bunkerTemplate);
         if (tmpl) {
@@ -613,6 +619,29 @@ function collectProtectSeeds(room, layout) {
         if (baseLabs && s.structureType === STRUCTURE_LAB) continue;
         if (s.structureType === STRUCTURE_LINK && chebyDistance(s.pos.x, s.pos.y, hub.x, hub.y) > 4) continue;
         addSeed(seeds, seen, s.pos.x, s.pos.y);
+    }
+
+    if (roomLayoutMode(room) === 'fastfill') {
+        // Grow the hub blob so core/towers/extensions sit behind the seal,
+        // but never seed the exit strip — that is how open maps ballooned
+        // to a room-sized interior and tight maps walled remotes in.
+        const kept = [];
+        const keptSeen = new Set();
+        for (let i = 0; i < seeds.length; i++) {
+            const s = seeds[i];
+            if (Math.min(s.x, s.y, 49 - s.x, 49 - s.y) < PERIMETER_EDGE + 1) continue;
+            addSeed(kept, keptSeen, s.x, s.y);
+        }
+        seeds.length = 0;
+        seen.clear();
+        for (let i = 0; i < kept.length; i++) addSeed(seeds, seen, kept[i].x, kept[i].y);
+        dilateProtectSeeds(seeds, seen, FASTFILL_STANDOFF_CORE);
+        for (let i = seeds.length - 1; i >= 0; i--) {
+            const s = seeds[i];
+            if (Math.min(s.x, s.y, 49 - s.x, 49 - s.y) >= PERIMETER_EDGE + 1) continue;
+            seen.delete(xyKey(s.x, s.y));
+            seeds.splice(i, 1);
+        }
     }
 
     return seeds;
@@ -1240,8 +1269,38 @@ function computeFloodfillPerimeter(room, layout) {
         const wholeCut = new Set();
         for (let i = 0; i < spots.length; i++) wholeCut.add(xyKey(spots[i].x, spots[i].y));
         if (floodInteriorFromHub(terrain, hub, wholeCut).size > SEAL_MAX_INTERIOR) {
-            const bounded = computeMinCutSpots(room.name, protect, flood.set);
-            if (bounded && bounded.length) spots = bounded;
+            let x1 = 50, y1 = 50, x2 = 0, y2 = 0;
+            for (let i = 0; i < protect.length; i++) {
+                const s = protect[i];
+                if (s.x < x1) x1 = s.x;
+                if (s.y < y1) y1 = s.y;
+                if (s.x > x2) x2 = s.x;
+                if (s.y > y2) y2 = s.y;
+            }
+            const span = Math.max(x2 - x1, y2 - y1);
+            const hubEdge = Math.min(hub.x, hub.y, 49 - hub.x, 49 - hub.y);
+            const wrap = computeSeedWrapInterior(hub, protect, flood, PERIMETER_PAD);
+            let bounded = null;
+            if (hubEdge >= 16 && span <= 28 && wrap.interior && wrap.interior.size) {
+                bounded = computeMinCutSpots(room.name, protect, wrap.interior);
+            }
+            if (!bounded || !bounded.length) {
+                bounded = computeMinCutSpots(room.name, protect, flood.set);
+            }
+            if (bounded && bounded.length) {
+                const boundCut = new Set();
+                for (let i = 0; i < bounded.length; i++) boundCut.add(xyKey(bounded[i].x, bounded[i].y));
+                const boundInterior = floodInteriorFromHub(terrain, hub, boundCut);
+                if (boundInterior.size <= SEAL_MAX_INTERIOR
+                    && boundInterior.size >= 40
+                    && !hubLeaksToExit(terrain, hub, boundCut)) {
+                    spots = bounded;
+                } else {
+                    spots = null;
+                }
+            } else {
+                spots = null;
+            }
         }
     }
     let interior = new Set();
