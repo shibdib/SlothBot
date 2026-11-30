@@ -180,10 +180,13 @@ const builders = {
 
         const fullRouteHasRoads = routeHasBuiltRoads(gen.room.name, remoteRoomName);
         const padBuilt = remoteSourcePadBuilt(sourceId);
+        const other = gen.creepInfo.other || {};
+        const keeper = isSkRoom(remoteRoomName) || !!other.skRoom;
         // Until the source pad exists, spawn a drop-scoop body. A 1-CARRY
         // harvester used to drip the 5k site; haulers were full-size and late.
-        const minCarryParts = remoteHaulerMinCarry(gen.room.level, fullRouteHasRoads, padBuilt);
-        const harvestAmount = gen.creepInfo.other.harvestAmount || 0;
+        // Keeper rooms often never get a container — that scoop is not the fleet.
+        const minCarryParts = remoteHaulerMinCarry(gen.room.level, fullRouteHasRoads, padBuilt || keeper);
+        const harvestAmount = other.harvestAmount || 0;
         const explicitParts = harvestAmount > 0 ? Math.ceil(harvestAmount / CARRY_CAPACITY) : 0;
         // A top-up is sized to uncovered regen. Flooring it to minCarry made
         // the body cost more than the energy it would pick up.
@@ -225,7 +228,7 @@ const builders = {
         const maxNonMove = maxBodyNonMoveParts(!!halfMove);
         const maxCarry = Math.max(1, maxNonMove - (work || 0));
         carry = Math.min(carry, maxCarry);
-        if (!padBuilt) carry = Math.min(carry, minCarryParts);
+        if (!padBuilt && !keeper) carry = Math.min(carry, minCarryParts);
         if (!topUp) carry = Math.max(minCarryParts, carry);
         return {work, carry, halfMove};
     },
