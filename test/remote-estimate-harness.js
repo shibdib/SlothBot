@@ -76,6 +76,33 @@ const keeper = est.estimate({
 assert(keeper.defense > 2, '(a) a keeper room pays for the SKAttacker, defense ' + keeper.defense);
 assert(keeper.epc >= FLOOR, '(a) a 1-hop 3-source keeper room clears the floor, epc ' + keeper.epc);
 
+// coverHaulers sizes the fleet for every source, not one source's rate.
+(function coverAllSources() {
+    function hauledShare(p) {
+        const u = est.uptime(p.walk, p.keeper);
+        const cap = p.keeper ? 4000 : 3000;
+        const tomb = p.keeper ? 8 : 0;
+        const afterUptime = p.sources * (cap / 300) * u + tomb;
+        const row = est.estimate(p);
+        return {row: row, share: afterUptime > 0 ? row.produced / afterUptime : 0, afterUptime: afterUptime};
+    }
+    const sk3 = hauledShare({
+        sources: 3, keeper: true, reserved: false, hops: 1, walk: 75,
+        roads: true, level: 8, energy: 12900, threat: 0,
+    });
+    assert(sk3.share >= 0.95, '(cover) 3-source SK hauls >= 95% of gross minus uptime, got '
+        + sk3.share + ' haulers ' + sk3.row.haulers + ' produced ' + sk3.row.produced);
+    const n2 = hauledShare({
+        sources: 2, keeper: false, reserved: true, hops: 1, walk: 60,
+        roads: true, level: 8, energy: 12900, threat: 0,
+    });
+    assert(n2.share >= 0.95, '(cover) 2-source normal hauls >= 95% of gross minus uptime, got '
+        + n2.share + ' haulers ' + n2.row.haulers + ' produced ' + n2.row.produced);
+    const oneRate = est.coverHaulers(10, 50, true, false, 16, 1);
+    const threeRate = est.coverHaulers(30, 50, true, false, 16, 3);
+    assert(threeRate > oneRate, '(cover) hauler cap scales with sources, ' + threeRate + ' > ' + oneRate);
+})();
+
 // (b) blend: no window stays on the estimate; a full window is the measurement.
 const mixed = est.blend(near1, {net: 0.88, cpu: 2.16, energyTicks: 1500, ticks: 1500});
 assert(Math.abs(mixed.epc - 0.88 / 2.16) < 0.05, '(b) a full window is the measured epc, got ' + mixed.epc);

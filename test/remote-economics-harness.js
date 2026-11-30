@@ -168,16 +168,24 @@ assert(remote.reserverClaimFloor('E47S21', 'E47S22') === 2, 'one stand tile need
 global.INTEL.E47S22.reservationExpires = global.Game.time + 100;
 assert(remote.reserverClaimFloor('E47S21', 'E47S22') === 3, 'a dying reservation sizes a 3 CLAIM refill');
 
-// Neighbor stronghold (core + towers) suspends the remote. The core room itself
-// is not required to be the mine. A level-1 core (no towers) does not.
+// Stronghold (core + towers) suspends the stronghold room itself and remotes
+// whose mining route crosses it. A neighbour whose route does not is pickable.
 global.Game.time = 20000;
 global.INTEL.E34S16 = {invaderCore: global.Game.time + 50000, towers: 2, sk: true};
-assert(remote.neighborStrongholdSuspends('E34S17') === true, 'E34S17 pauses for the E34S16 stronghold');
-assert(remote.neighborStrongholdSuspends('E33S16') === true, 'E33S16 pauses for the same stronghold');
-assert(remote.neighborStrongholdSuspends('E32S16') === false, 'a room two hops away is not a neighbor pause');
+assert(remote.neighborStrongholdSuspends('E34S16') === true, 'the stronghold room itself is suspended');
+assert(remote.neighborStrongholdSuspends('E34S17') === false,
+    'E34S17 stays pickable when its route does not cross E34S16');
+assert(remote.neighborStrongholdSuspends('E33S16') === false,
+    'E33S16 stays pickable when its route does not cross E34S16');
+assert(remote.neighborStrongholdSuspends('E32S16') === false, 'a room two hops away is not a route pause');
+remote.storeMiningRoute('E34S17', 'E35S17', ['E34S16', 'E34S17'], true);
+global.Game.time = 20003;
+assert(remote.neighborStrongholdSuspends('E34S17') === true,
+    'E34S17 pauses when the mining route passes through the stronghold');
+delete global.INTEL.E34S17;
 global.Game.time = 20001;
 global.INTEL.E34S16.towers = undefined;
-assert(remote.neighborStrongholdSuspends('E34S17') === false, 'a tower-less core does not pause neighbors');
+assert(remote.neighborStrongholdSuspends('E34S16') === false, 'a tower-less core is not a formed stronghold');
 global.Game.time = 20002;
 global.INTEL.E34S16.towers = 2;
 

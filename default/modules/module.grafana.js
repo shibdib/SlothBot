@@ -1485,6 +1485,15 @@ function collectRemote(roomName) {
         out.estCpu = est.estCpu;
         out.estEpc = est.estEpc;
     }
+    try {
+        const saved = typeof Memory !== 'undefined' && Memory._remoteBudget;
+        if (saved && saved.estEpc && saved.estEpc[roomName] != null && out.estEpc == null) {
+            out.estEpc = saved.estEpc[roomName];
+        }
+        if (saved && saved.skip && saved.skip[roomName]) out.skip = saved.skip[roomName];
+        if (saved && saved.rooms && saved.rooms.indexOf(roomName) !== -1) out.held = 1;
+    } catch (e) { /* optional */
+    }
     return out;
 }
 
@@ -1876,6 +1885,21 @@ function collect() {
             remoteCount++;
             remotes[rName] = collectRemote(rName);
         }
+    }
+    try {
+        const saved = typeof Memory !== 'undefined' && Memory._remoteBudget;
+        const extra = saved && (saved.estEpc || saved.skip);
+        if (extra) {
+            const names = Object.keys(saved.estEpc || {}).concat(Object.keys(saved.skip || {}));
+            for (let i = 0; i < names.length && remoteCount < MAX_REMOTES; i++) {
+                const rName = names[i];
+                if (!rName || seenRemote[rName] || rooms[rName]) continue;
+                seenRemote[rName] = 1;
+                remoteCount++;
+                remotes[rName] = collectRemote(rName);
+            }
+        }
+    } catch (e) { /* optional */
     }
 
     let readiness = {};
