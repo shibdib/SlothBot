@@ -334,8 +334,8 @@ function blendedRow(colonyRoom, name, stat) {
             net: est.bNet != null ? est.bNet : est.net,
         };
     }
-    // Without the estimator, only a full window is evidence. A short window
-    // (for example right after a probe reset) must not be judged on its own.
+    // Without the estimator only a full window is evidence. A short window
+    // (for example right after a probe reset) is not judged on its own.
     const full = !!(stat && stat.ticks >= MIN_SAMPLE && stat.energyTicks >= MIN_SAMPLE);
     if (full && stat.cpu > 0.01) {
         return {epc: stat.energyPerCpu, cpu: stat.cpu, net: stat.net};
