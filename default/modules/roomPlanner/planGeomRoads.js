@@ -447,12 +447,11 @@ function trunkGoalFingerprint(room) {
     if (room && room.thorium && room.thorium.pos) {
         s += 't' + room.thorium.pos.x + 'x' + room.thorium.pos.y;
     }
-    let blockedN = 0;
-    const structs = (room && room.structures) || [];
-    for (let i = 0; i < structs.length; i++) {
-        if (isBlockingRoadStructureType(structs[i].structureType)) blockedN++;
-    }
-    return s + ':' + blockedN;
+    // Lengths only. Walking every structure to classify blockers was
+    // thousands of extra visits per call even on a cache hit.
+    const structN = (room && room.structures && room.structures.length) || 0;
+    const siteN = (room && room.constructionSites && room.constructionSites.length) || 0;
+    return s + ':' + structN + 'x' + siteN;
 }
 
 function floodTrunkTo(origin, blocked, terrain, extraBlock, goalSet) {
@@ -544,6 +543,15 @@ function addFastfillSeatBypass(keys, origin, blocked, terrain, seats) {
     for (let dy = -1; dy <= 1; dy++) tryAdd(roadX, origin.y + dy);
 }
 
+function rememberTrunkLanes(room, originKey, cacheKey, keys, cuts) {
+    TRUNK_TWO_WIDE_CACHE[cacheKey] = {keys, cuts};
+    room._trunkLanes = keys;
+    room._trunkLanesTick = Game.time;
+    room._trunkLanesOrigin = originKey;
+    room._trunkLanesCuts = cuts;
+    room._trunkLanesKey = cacheKey;
+}
+
 /**
  * Hub-to-source/controller/mineral tiles plus a walkable shoulder.
  * Filler seats are reserved first and treated as walls for uniqueness:
@@ -557,8 +565,8 @@ function reserveTrunkLanes(room) {
     const empty = new Set();
     if (!room) return empty;
     const origin = getRoadOrigin(room);
-    // Do not cache a miss. Hub search and extension classify run before
-    // the hub is committed; an empty cache would hide the trunk all tick.
+    // No origin yet: do not write a miss that would hide a later spawn/hub
+    // this tick. That path does not flood.
     if (!origin) return empty;
     const sources = room.sources || [];
     if (!sources.length) return empty;
@@ -567,9 +575,20 @@ function reserveTrunkLanes(room) {
         mode = roomLayoutMode(room);
     } catch (e) { /* bunker */
     }
-    const cacheKey = room.name + ':' + origin.x + 'x' + origin.y + ':' + mode + ':' + trunkGoalFingerprint(room);
+    const laneOriginKey = origin.x + 'x' + origin.y + ':' + mode;
+    // Tick-scoped: later calls skip the fingerprint and the flood. A timeout
+    // mid-function never stores the module cache; this is the only miss then.
+    if (room._trunkLanesTick === Game.time
+        && room._trunkLanesOrigin === laneOriginKey
+        && room._trunkLanes) {
+        return room._trunkLanes;
+    }
+    const cacheKey = room.name + ':' + laneOriginKey + ':' + trunkGoalFingerprint(room);
     const cached = TRUNK_TWO_WIDE_CACHE[cacheKey];
-    if (cached && cached.keys) return cached.keys;
+    if (cached && cached.keys) {
+        rememberTrunkLanes(room, laneOriginKey, cacheKey, cached.keys, cached.cuts || emptyTrunkCuts);
+        return cached.keys;
+    }
     const keys = new Set();
     const cuts = new Set();
     const terrain = Game.map.getRoomTerrain(room.name);
@@ -813,7 +832,9 @@ function reserveTrunkLanes(room) {
         addFastfillSeatBypass(keys, origin, blocked, terrain, seats);
     } // seat-column gaps: eastbound BFS otherwise uses 0-MOVE stands.
 
-    if (keys.size) TRUNK_TWO_WIDE_CACHE[cacheKey] = {keys, cuts};
+    // Store empty floods too. A 2-wide that takeTile'd nothing past cheby-1
+    // of the spawn used to recompute on every classify during hub search.
+    rememberTrunkLanes(room, laneOriginKey, cacheKey, keys, cuts);
     return keys;
 }
 
@@ -846,13 +867,8 @@ function applyTrunkTrafficBias(matrix, room, origin) {
     // on the corridor made PathFinder abandon it. Re-flooding the matrix
     // per tile was a second room walk on every buildRoom.
     reserveTrunkLanes(room);
-    let mode = 'bunker';
-    try {
-        mode = roomLayoutMode(room);
-    } catch (e) { /* bunker */
-    }
-    const cacheKey = room.name + ':' + origin.x + 'x' + origin.y + ':' + mode + ':' + trunkGoalFingerprint(room);
-    const cuts = (TRUNK_TWO_WIDE_CACHE[cacheKey] && TRUNK_TWO_WIDE_CACHE[cacheKey].cuts) || emptyTrunkCuts;
+    const cuts = (room._trunkLanesTick === Game.time && room._trunkLanesCuts)
+        || emptyTrunkCuts;
     for (const key of cuts) {
         const parts = key.split('x');
         const x = Number(parts[0]);

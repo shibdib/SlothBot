@@ -202,8 +202,14 @@ function getExportFloor(room, resource, pressureRelief = false) {
     // Rooms whose keep is only operational still donate surplus to labs elsewhere.
     const boosts = boostSet();
     if (boosts && boosts.has(resource)) {
+        // A room never exports below what it would import. Lab inputs pull a
+        // full REACTION_AMOUNT (getRoomResourceDemand), so the export floor
+        // holds that too. With the old 3k floor a room between 3k and 10k
+        // was a sink and a source at once, and rooms sharing a reagent
+        // relayed it in loops (A->B->C->A), paying fees each hop.
+        const labHold = getRoomLabNeeds(room).has(resource) ? REACTION_AMOUNT : 0;
         if (isCombatT3Boost(resource) && isLaunchRoom(room)) {
-            return combatExportFloor(room, resource);
+            return Math.max(combatExportFloor(room, resource), labHold);
         }
         const protect = getOperationalProtectAmount(room, resource) || 0;
         // A reserved siege wave outranks this room's own stockpile until
@@ -213,14 +219,14 @@ function getExportFloor(room, resource, pressureRelief = false) {
         // still under that shelf. An attacked hub keeps its defense reserve.
         try {
             const siege = require('siegeReserve');
-            if (siege.reservedElsewhere(room.name, resource)) return protect;
+            if (siege.reservedElsewhere(room.name, resource)) return Math.max(protect, labHold);
             if (isCombatT3Boost(resource) && isCombatBufferRoom(room)
                 && siege.remoteCombatShort(room.name, resource)) {
-                return combatDefenseReserve(room, resource);
+                return Math.max(combatDefenseReserve(room, resource), labHold);
             }
         } catch (e) { /* reservation optional */
         }
-        return Math.max(getRoomKeepAmount(room, resource) || 0, protect);
+        return Math.max(getRoomKeepAmount(room, resource) || 0, protect, labHold);
     }
     return getRoomResourceDemand(room, resource) || 0;
 }
@@ -1806,6 +1812,10 @@ function executeTransfer(terminal, transfer) {
 
     if (terminal.send(resource, amount, to) !== OK) return false;
 
+    // One plan entry is one send. The ledger lives LEDGER_TTL (50) ticks and
+    // terminals run every 25, so an unmarked entry fired again on the next
+    // run and overshot the dest, which then exported the surplus onward.
+    transfer.sentAt = Game.time;
     recordTransferEnergyCost(terminal, resource, amount, to);
     markTerminalsUsed(terminal.room.name, to, resource, transfer.kind);
 
@@ -1829,6 +1839,7 @@ function executePlannedTransfers(terminal, options = {}) {
     const allowedKinds = options.kinds;
     const myTransfers = transfers.filter(t => {
         if (t.from !== terminal.room.name) return false;
+        if (t.sentAt) return false;
         if (allowedKinds && !allowedKinds.includes(t.kind)) return false;
         return true;
     });

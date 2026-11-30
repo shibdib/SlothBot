@@ -103,7 +103,7 @@ Object.assign(TerminalControl.prototype, {
             const NETWORK_PRIORITY = ['siege', 'urgent', 'pressure', 'battery', 'energy', 'ally'];
             const planned = state.ledger?.plannedTransfers || [];
             const hasPriorityOutbound = planned.some(t =>
-                t.from === roomName && NETWORK_PRIORITY.concat('resource').includes(t.kind)
+                t.from === roomName && !t.sentAt && NETWORK_PRIORITY.concat('resource').includes(t.kind)
             );
             return {NETWORK_PRIORITY, hasPriorityOutbound};
         });
