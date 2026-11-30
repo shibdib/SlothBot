@@ -406,6 +406,14 @@ function shibMove(creep, heading, options = {}, pathOnly = false) {
         return true;
     }
 
+    // A second non-path shibMove in the same tick would issue another move
+    // intent (Screeps keeps only the last one) and waste a full path pass.
+    // The first move of the tick already set the intent; reuse it.
+    if (!pathOnly && creep._shibMovedTick === Game.time) {
+        notePath('shibDoubleCalls');
+        return true;
+    }
+
     // Handle multi-heading (find shared position)
     if (Array.isArray(heading)) {
         let multiHeading = findMultiHeadingPos(heading, options.range);
@@ -884,14 +892,21 @@ function executePath(creep, pathInfo, options, origin, heading, target) {
                 return false;
             }
             pathInfo.pathPosTime = 0;
-        } else {
+            pathInfo.pathPosTick = Game.time;
+        } else if (pathInfo.pathPosTick !== Game.time) {
+            // Bump stuck time once per game tick. A second call on the same
+            // tile in the same tick must not count as another stuck tick.
             pathInfo.pathPosTime = (pathInfo.pathPosTime || 0) + 1;
+            pathInfo.pathPosTick = Game.time;
         }
     }
     pathInfo.pathPos = posKey;
 
     const nextDirection = parseInt(pathInfo.path[0], 10);
     if (!nextDirection) return false;
+
+    // Stamp the tick so a second shibMove this tick returns early (see shibMove).
+    creep._shibMovedTick = Game.time;
 
     const nextXY = stepXY(creep.pos, nextDirection);
     const intel = typeof INTEL !== 'undefined' ? INTEL[creep.room.name] : undefined;
