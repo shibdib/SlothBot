@@ -1429,6 +1429,21 @@ function pickupDestLive(dest, roomName) {
 }
 // END pickupDestLive
 
+// Pile size one claim needs, for carriers bigger than 400 free.
+const DROPPED_SHARE_CAP = 100;
+
+/**
+ * Dropped pile worth one more claim. A quarter of free capacity alone meant a
+ * 1500 hauler ignored anything under 375, so tombstone leftovers beside the
+ * spawn (E43S9: 228, 279, 202 energy) decayed to nothing. The capped share
+ * keeps small carriers on the old rule; closest-by-range still prefers
+ * storage over a far pile.
+ */
+function droppedPileWorthClaim(amount, claimedCount, penalty, freeCapacity) {
+    const share = Math.min(freeCapacity * 0.25, DROPPED_SHARE_CAP);
+    return amount >= ((claimedCount || 0) + (penalty || 1)) * share;
+}
+
 Creep.prototype.locateEnergy = function (room = this.room) {
     if (this.memory.energyDestination) {
         const dest = Game.getObjectById(this.memory.energyDestination);
@@ -1551,7 +1566,7 @@ Creep.prototype.locateEnergy = function (room = this.room) {
     const filterPenalty = role === 'drone' ? 2 : 1;
     for (let i = 0; i < idx.dropped.length; i++) {
         const r = idx.dropped[i];
-        if (r.amount >= (claimed(r.id) + filterPenalty) * (freeCapacity * 0.25)) potentialEnergy.push(r);
+        if (droppedPileWorthClaim(r.amount, claimed(r.id), filterPenalty, freeCapacity)) potentialEnergy.push(r);
     }
 
     if (CONTAINER_ENERGY_ROLES.has(role) || idx.includeContainers) {
