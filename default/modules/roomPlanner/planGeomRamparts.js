@@ -42,7 +42,7 @@ const mincut = require('util.minCut');
 const {
     canPlaceConstructionSite, tryCreateConstructionSite, canPlaceConstructedWall,
     filterPerimeterBarrierSpots, isPerimeterPlanTile, roomConstructionSiteBudget,
-    isNaturalUnbuildableTile, isNaturalUnbuildableXY, isSiteDenylisted,
+    isNaturalUnbuildableTile, isNaturalUnbuildableXY, isSiteDenylisted, isBarrierLegalXY,
     isExtraClaimRoom, roomHasHostileNeighbor,
 } = require('planUtils');
 
@@ -53,6 +53,12 @@ const RAMPART_CPU_HOT_FRACTION = 0.6;
 const RAMPART_CPU_HOT_BUCKET = 3000;
 const PERIMETER_BUILD_INSET = 3;
 const PERIMETER_EDGE = 2;
+// Interior (walkable tiles) above which a whole-room cut is treated as an exit
+// wall rather than a core seal. A 50x50 room has at most ~2300 walkable tiles.
+const SEAL_MAX_INTERIOR = 2000;
+// The seal solver and leak plug use planUtils.isBarrierLegalXY (official
+// rule), not PERIMETER_EDGE, so a cut on the x/y 1 or 48 line is kept.
+const barrierLegalXY = isBarrierLegalXY;
 const PERIMETER_PAD = 1;
 const PERIMETER_MAX_CHEBY = 14;
 const PERIMETER_MAX_PATH = 20;
@@ -942,7 +948,14 @@ function stripEdgeInterior(interior, inset, keepKey) {
     for (let i = 0; i < drop.length; i++) interior.delete(drop[i]);
 }
 
-function computeMinCutSpots(roomName, protectTiles) {
+/**
+ * @param {string} roomName
+ * @param {Array<{x:number,y:number}>} protectTiles
+ * @param {Set<string>} [region] 'x,y' keys the seal must stay inside (hub
+ *   walk flood). Tiles outside act as exits, so an open room gets a core ring
+ *   instead of a whole-room exit wall that drags tower hubs across the room.
+ */
+function computeMinCutSpots(roomName, protectTiles, region) {
     if (!roomName || !protectTiles || !protectTiles.length) return [];
     const tiles = [];
     const seen = new Set();
@@ -960,19 +973,31 @@ function computeMinCutSpots(roomName, protectTiles) {
     const cutRoom = typeof Game !== 'undefined' && Game.rooms && Game.rooms[roomName];
     if (cutRoom) cutRoom._heavyPlan = Game.time;
     let positions;
+    // The seal may only use tiles a barrier can legally go on. Tell the
+    // solver up front instead of dropping illegal tiles after the solve:
+    // dropping the old PERIMETER_EDGE margin tiles (x/y 1 and 48) and
+    // source/controller/mineral tiles left holes beside exits that the leak
+    // plug could not close either, so leaking 'mincut-tiles-plugged' seals were
+    // cached. Natural tiles stay walkable in the model so the solver agrees with
+    // findHubLeakPath / floodInteriorFromHub.
+    const room = typeof Game !== 'undefined' && Game.rooms ? Game.rooms[roomName] : null;
+    const terrain = Game.map.getRoomTerrain(roomName);
+    const cutOpts = {
+        noCut: (x, y) => !barrierLegalXY(terrain, x, y) || !!(room && isNaturalUnbuildableXY(room, x, y)),
+        sink: region && region.size ? (x, y) => !region.has(xyKey(x, y)) : null,
+    };
     try {
-        positions = mincut.GetCutTilesFromTiles(roomName, tiles);
+        positions = mincut.GetCutTilesFromTiles(roomName, tiles, undefined, cutOpts);
     } catch (e) {
         return null;
     }
     if (!positions) return null;
     const spots = [];
     const used = new Set();
-    const edgeMax = 49 - PERIMETER_EDGE;
     for (let i = 0; i < positions.length; i++) {
         const p = positions[i];
         if (!p) continue;
-        if (p.x < PERIMETER_EDGE || p.x > edgeMax || p.y < PERIMETER_EDGE || p.y > edgeMax) continue;
+        if (!barrierLegalXY(terrain, p.x, p.y)) continue;
         const k = xyKey(p.x, p.y);
         if (used.has(k)) continue;
         used.add(k);
@@ -1089,8 +1114,7 @@ function plugHubLeaks(terrain, hub, spots, room) {
         let added = false;
         for (let i = 0; i < path.length; i++) {
             const t = path[i];
-            if (t.x < PERIMETER_EDGE || t.x > 49 - PERIMETER_EDGE
-                || t.y < PERIMETER_EDGE || t.y > 49 - PERIMETER_EDGE) continue;
+            if (!barrierLegalXY(terrain, t.x, t.y)) continue;
             const k = xyKey(t.x, t.y);
             if (spotSet.has(k) || k === hubKey) continue;
             if (isTerrainWall(terrain, t.x, t.y)) continue;
@@ -1175,7 +1199,19 @@ function computeFloodfillPerimeter(room, layout) {
         empty.deferred = 'cpu';
         return empty;
     }
+    // Whole-room cut first so the seal can use natural chokes. If that cut
+    // only closes the exits (open room, interior ~ whole room), redo it inside
+    // the hub walk region so the seal is a core ring. A whole-room wall drags
+    // tower hubs out to the exits and leaves the core towers/labs unplaced.
     let spots = computeMinCutSpots(room.name, protect);
+    if (spots && spots.length) {
+        const wholeCut = new Set();
+        for (let i = 0; i < spots.length; i++) wholeCut.add(xyKey(spots[i].x, spots[i].y));
+        if (floodInteriorFromHub(terrain, hub, wholeCut).size > SEAL_MAX_INTERIOR) {
+            const bounded = computeMinCutSpots(room.name, protect, flood.set);
+            if (bounded && bounded.length) spots = bounded;
+        }
+    }
     let interior = new Set();
     let bounds = null;
     let radius = 0;
@@ -1205,12 +1241,22 @@ function computeFloodfillPerimeter(room, layout) {
         for (let i = 0; i < spots.length; i++) cutSet.add(xyKey(spots[i].x, spots[i].y));
         interior = floodInteriorFromHub(terrain, hub, cutSet);
         const exterior = floodExteriorFromExits(terrain, interior);
+        // Snapping to existing barriers is a reuse optimisation; it must not
+        // open the ring. Keep the closed ring so a snap/plug pass that leaks
+        // never replaces it (that is how 'mincut-tiles-plugged' seals with
+        // holes got cached).
+        const closedBeforeSnap = hubLeaksToExit(terrain, hub, cutSet) ? null : spots.slice();
         spots = snapSpotsToExisting(room, spots, interior, terrain, exterior, null);
         spots = filterPerimeterBarrierSpots(room, spots);
         spots = plugHubLeaks(terrain, hub, spots, room);
         spots = filterPerimeterBarrierSpots(room, spots);
-        const sealed = new Set();
+        let sealed = new Set();
         for (let i = 0; i < spots.length; i++) sealed.add(xyKey(spots[i].x, spots[i].y));
+        if (closedBeforeSnap && hubLeaksToExit(terrain, hub, sealed)) {
+            spots = closedBeforeSnap;
+            sealed = new Set();
+            for (let i = 0; i < spots.length; i++) sealed.add(xyKey(spots[i].x, spots[i].y));
+        }
         if (sealBudgetSpent(room)) {
             empty.aborted = true;
             empty.deferred = 'cpu';
