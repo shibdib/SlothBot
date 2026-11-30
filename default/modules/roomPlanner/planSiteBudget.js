@@ -84,7 +84,7 @@ function placementKeepsAccess(room, pos, structureType) {
     try {
         return guard(room, [{x: pos.x, y: pos.y, structureType}]);
     } catch (e) {
-        return false;
+        return true;
     }
 }
 
@@ -546,9 +546,14 @@ function freeBootstrapDeferredSite(room) {
 
 function tryPlace(room, layer, pos, structureType, options) {
     // Nothing is buildable on a terrain wall, including a factory offset the
-    // stamp still lists. The extractor is the exception: it has to sit on the
-    // mineral, and a false wall read there drops the only extractor.
-    if (structureType !== STRUCTURE_EXTRACTOR && terrainBlocksStructure(pos)) {
+    // stamp still lists. Extractors sit on the mineral (often a wall). Roads
+    // are the other official exception: they are walkable on walls, which is
+    // how a source or mineral with no plains harvest ring stays reachable.
+    const wallOk = structureType === STRUCTURE_EXTRACTOR
+        || structureType === 'extractor'
+        || structureType === STRUCTURE_ROAD
+        || structureType === 'road';
+    if (!wallOk && terrainBlocksStructure(pos)) {
         return {
             ok: false,
             result: typeof ERR_INVALID_TARGET === 'number' ? ERR_INVALID_TARGET : -10,

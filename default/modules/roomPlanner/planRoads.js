@@ -46,6 +46,7 @@ const {
 const {
     setRoadsBuiltFlag,
     getPosKey,
+    isRoadSatisfied,
     canPlaceRoadInRoom,
     tryCreateConstructionSite,
     listVisibleOwnedRooms,
@@ -468,6 +469,34 @@ function reportFrom(room, report, extra) {
     }, extra || {});
 }
 
+function injectHarvestWallRoads(room, plan) {
+    if (!room || !plan || !plan.desired) return;
+    let tiles;
+    try {
+        tiles = require('planAccess').harvestWallRoads(room);
+    } catch (e) {
+        return;
+    }
+    if (!tiles || !tiles.length) return;
+    for (let i = 0; i < tiles.length; i++) {
+        const pos = new RoomPosition(tiles[i].x, tiles[i].y, room.name);
+        const key = getPosKey(pos);
+        plan.desired.add(key);
+        if (isRoadSatisfied(pos)) continue;
+        const missing = plan.missing || [];
+        let already = false;
+        for (let m = 0; m < missing.length; m++) {
+            if (missing[m].x === pos.x && missing[m].y === pos.y) {
+                already = true;
+                break;
+            }
+        }
+        if (!already) missing.push(pos);
+        plan.missing = missing;
+        plan.complete = false;
+    }
+}
+
 /**
  * Place owned-room roads via siteBudget from the persisted desired set.
  * @param {Room} room
@@ -550,6 +579,7 @@ function placeOwnedRoads(room, options) {
     }
 
     const plan = getRoadPlan(room, {force: forceRebuild || stale});
+    injectHarvestWallRoads(room, plan);
     const pruned = removeOffPlanOwnedRoads(room, {
         plan,
         isolatedOnly: !plan.complete || layoutPending,

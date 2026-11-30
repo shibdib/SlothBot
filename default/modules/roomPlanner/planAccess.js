@@ -626,6 +626,8 @@ function stampPlannedTiles(hub, template) {
     return tiles;
 }
 
+const ACCESS_GUARD_CACHE = Object.create(null);
+
 const KEY_STRUCTURE_TYPES = {
     spawn: 1,
     storage: 1,
@@ -763,40 +765,37 @@ function eachRoomStructure(room, fn) {
     }
 }
 
-function liveObstacleKeys(room, terrain) {
+const LIVE_SCAN_CACHE = Object.create(null);
+
+function liveAccessScan(room, terrain) {
+    const tick = typeof Game !== 'undefined' ? Game.time : -1;
+    const cacheKey = (room && room.name) || '_';
+    const hit = LIVE_SCAN_CACHE[cacheKey];
+    if (hit && hit.tick === tick) return hit.scan;
+    if (typeof Game !== 'undefined' && room._accessLiveTick === Game.time && room._accessLiveScan) {
+        return room._accessLiveScan;
+    }
     const keys = new Set();
     const roads = new Set();
+    const keyTiles = [];
     eachRoomStructure(room, function (s, p) {
         const type = s.structureType || s.type;
-        if (type === 'road') {
-            roads.add(keyOf(p.x, p.y));
-            return;
-        }
-        if (s.type === 'constructionSite' && s.structureType === 'road') {
+        if (type === 'road' || (s.type === 'constructionSite' && s.structureType === 'road')) {
             roads.add(keyOf(p.x, p.y));
             return;
         }
         pushObstacleKey(keys, terrain, p.x, p.y, type);
-    });
-    return {keys, roads};
-}
-
-function packedPlanObstacles(room) {
-    const keys = new Set();
-    const plan = room && room.memory && room.memory.plan;
-    const layers = plan && plan.layers;
-    if (!layers) return keys;
-    const names = ['extensions', 'labs', 'towers', 'specials', 'core', 'spawn', 'links'];
-    for (let i = 0; i < names.length; i++) {
-        const packed = layers[names[i]] && layers[names[i]].packed;
-        if (!packed || !packed.length) continue;
-        for (let p = 0; p < packed.length; p++) {
-            const n = packed[p] | 0;
-            if (n < 0) continue;
-            keys.add(keyOf(n % 50, (n / 50) | 0));
+        if (KEY_STRUCTURE_TYPES[type]) {
+            keyTiles.push({x: p.x | 0, y: p.y | 0, structureType: type});
         }
+    });
+    const scan = {keys, roads, keyTiles};
+    LIVE_SCAN_CACHE[cacheKey] = {tick, scan};
+    if (typeof Game !== 'undefined') {
+        room._accessLiveTick = Game.time;
+        room._accessLiveScan = scan;
     }
-    return keys;
+    return scan;
 }
 
 function plannedObstacleKeys(terrain, plannedTiles) {
@@ -805,13 +804,91 @@ function plannedObstacleKeys(terrain, plannedTiles) {
     const tiles = normalizePlanned(plannedTiles);
     for (let i = 0; i < tiles.length; i++) {
         const t = tiles[i];
-        if (t.structureType === STRUCTURE_ROAD) {
+        if (t.structureType === 'road') {
             roads.add(keyOf(t.x, t.y));
             continue;
         }
         pushObstacleKey(keys, terrain, t.x, t.y, t.structureType);
     }
     return {keys, roads, tiles};
+}
+
+function extraNewKeys(current, previous) {
+    const out = [];
+    if (!current) return out;
+    const it = current.values();
+    let step = it.next();
+    while (!step.done) {
+        const k = step.value;
+        if (!previous || !previous.has(k)) out.push(k);
+        step = it.next();
+    }
+    return out;
+}
+
+function newKeysHitReserved(current, previous, reserved) {
+    if (!reserved || !reserved.size) return false;
+    const extra = extraNewKeys(current, previous);
+    for (let i = 0; i < extra.length; i++) {
+        if (reserved.has(extra[i])) return true;
+    }
+    return false;
+}
+
+function extraAddsKeyGoal(liveTiles, extraTiles) {
+    const seen = new Set();
+    const live = liveTiles || [];
+    for (let i = 0; i < live.length; i++) {
+        seen.add(keyOf(live[i].x, live[i].y));
+    }
+    const tiles = extraTiles || [];
+    for (let i = 0; i < tiles.length; i++) {
+        const t = tiles[i];
+        if (!t || !KEY_STRUCTURE_TYPES[t.structureType]) continue;
+        if (!seen.has(keyOf(t.x, t.y))) return true;
+    }
+    return false;
+}
+
+function rememberFailed(cache, keys) {
+    if (!cache || !keys || !keys.length) return;
+    if (!cache.failed) cache.failed = new Set();
+    for (let i = 0; i < keys.length; i++) cache.failed.add(keys[i]);
+}
+
+function extraAlreadyFailed(cache, extra, keyCount) {
+    if (!cache || !cache.failed || !extra.length) return false;
+    if (keyCount != null && cache.keyCount !== keyCount) return false;
+    for (let i = 0; i < extra.length; i++) {
+        if (!cache.failed.has(extra[i])) return false;
+    }
+    return extra.length > 0;
+}
+
+/**
+ * In a canyon the shortest walk is already 1–2 tiles wide. Reserve the
+ * remaining open neighbors so a later link or extension cannot turn it
+ * into a unique choke. Open-field tiles (many neighbors) stay free for
+ * the 60-extension fill.
+ */
+function inflateNarrowReserved(reserved, blocked) {
+    if (!reserved || !reserved.size) return;
+    const extra = [];
+    reserved.forEach(function (k) {
+        const comma = k.indexOf(',');
+        const x = +k.slice(0, comma);
+        const y = +k.slice(comma + 1);
+        const neigh = [];
+        for (let i = 0; i < OCT.length; i++) {
+            const nx = x + OCT[i][0];
+            const ny = y + OCT[i][1];
+            if (blockedAt(blocked, nx, ny)) continue;
+            neigh.push(keyOf(nx, ny));
+        }
+        if (neigh.length > 4) return;
+        for (let i = 0; i < neigh.length; i++) extra.push(neigh[i]);
+    });
+    for (let i = 0; i < extra.length; i++) reserved.add(extra[i]);
 }
 
 function guardOrigin(room, plannedTiles) {
@@ -843,7 +920,7 @@ function structureGoalTiles(terrain, x, y) {
     return [{x, y, key: keyOf(x, y)}];
 }
 
-function keyStructureGroups(room, terrain, plannedTiles) {
+function keyStructureGroups(terrain, liveTiles, plannedTiles) {
     const groups = [];
     const seen = new Set();
     const add = (x, y, id) => {
@@ -854,11 +931,11 @@ function keyStructureGroups(room, terrain, plannedTiles) {
         if (!tiles.length) return;
         groups.push({id: id || ('key:' + k), tiles});
     };
-    eachRoomStructure(room, function (s, p) {
-        const type = s.structureType || s.type;
-        if (!KEY_STRUCTURE_TYPES[type]) return;
-        add(p.x | 0, p.y | 0, type + ':' + keyOf(p.x, p.y));
-    });
+    const live = liveTiles || [];
+    for (let i = 0; i < live.length; i++) {
+        const t = live[i];
+        add(t.x, t.y, (t.structureType || 'key') + ':' + keyOf(t.x, t.y));
+    }
     const tiles = normalizePlanned(plannedTiles);
     for (let i = 0; i < tiles.length; i++) {
         const t = tiles[i];
@@ -893,8 +970,7 @@ function accessGuard(room, plannedTiles) {
     if (!terrain) return true;
 
     const spec = specFromRoom(room);
-    const live = liveObstacleKeys(room, terrain);
-    const packed = packedPlanObstacles(room);
+    const live = liveAccessScan(room, terrain);
     let combined = plannedTiles;
     if (typeof Game !== 'undefined'
         && room._accessPlacedTick === Game.time
@@ -904,29 +980,248 @@ function accessGuard(room, plannedTiles) {
     }
     const extra = plannedObstacleKeys(terrain, combined);
     const obstacles = new Set(live.keys);
-    packed.forEach(function (k) { obstacles.add(k); });
     extra.keys.forEach(function (k) { obstacles.add(k); });
-    const blocked = blockedSet(terrain, obstacles, spec);
-    live.roads.forEach(function (k) { blocked.delete(k); });
-    extra.roads.forEach(function (k) { blocked.delete(k); });
 
     const origin = guardOrigin(room, extra.tiles);
     if (!origin) return true;
 
+    const cacheKey = room.name || '_';
+    let cache = ACCESS_GUARD_CACHE[cacheKey];
+    if (cache && (cache.origin.x !== origin.x || cache.origin.y !== origin.y)) {
+        cache = null;
+        delete ACCESS_GUARD_CACHE[cacheKey];
+    }
+    const extraNew = extraNewKeys(extra.keys, cache && cache.obstacles);
+    const addsKey = extraAddsKeyGoal(live.keyTiles, extra.tiles);
+    const hitsHarvest = cache && extraNew.some(function (k) {
+        return cache.reserved && cache.reserved.has(k);
+    });
+    if (!extra.keys.size) {
+        for (let i = 0; i < extra.tiles.length; i++) {
+            const t = extra.tiles[i];
+            if (!t || !KEY_STRUCTURE_TYPES[t.structureType]) continue;
+            if (adjacentOpen(terrain, t.x, t.y).length) continue;
+            if (cache) rememberFailed(cache, extraNew);
+            return false;
+        }
+    }
+
+    const keyCount = (live.keyTiles && live.keyTiles.length) || 0;
+    if (cache && extraAlreadyFailed(cache, extraNew, keyCount)) return false;
+    // Harvest reserved is only the source/controller/mineral walk, not every
+    // tower path: that filled the room and made every tryPlace re-flood.
+    // Re-flood when this placement is on that walk or adds a key structure.
+    if (cache && !addsKey && !hitsHarvest) {
+        extra.keys.forEach(function (k) { cache.obstacles.add(k); });
+        live.keys.forEach(function (k) { cache.obstacles.add(k); });
+        return true;
+    }
+
+    const blocked = blockedSet(terrain, obstacles, spec);
+    live.roads.forEach(function (k) { blocked.delete(k); });
+    extra.roads.forEach(function (k) { blocked.delete(k); });
+
+    const harvest = accessGroups(terrain, spec);
     const groups = [];
-    const targets = accessGroups(terrain, spec);
-    for (let g = 0; g < targets.length; g++) groups.push(targets[g]);
-    const keys = keyStructureGroups(room, terrain, extra.tiles);
+    for (let g = 0; g < harvest.length; g++) groups.push(harvest[g]);
+    const harvestN = groups.length;
+    const keys = keyStructureGroups(terrain, live.keyTiles, extra.tiles);
     for (let g = 0; g < keys.length; g++) groups.push(keys[g]);
     if (!groups.length) return true;
 
     const seeds = coreSeeds(origin, blocked);
-    if (!seeds.length) return false;
+    if (!seeds.length) {
+        if (cache) rememberFailed(cache, extraNew);
+        return false;
+    }
     const placed = floodMeta(seeds, blocked, groups);
+    let harvestCut = false;
+    let keyCut = false;
     for (let g = 0; g < groups.length; g++) {
-        if (!(placed.first && placed.first[g])) return false;
+        if (placed.first && placed.first[g]) continue;
+        if (g < harvestN) {
+            harvestCut = true;
+            continue;
+        }
+        keyCut = true;
+    }
+    const reserved = new Set();
+    const reached = new Set();
+    for (let g = 0; g < harvestN; g++) {
+        const tile = placed.first && placed.first[g];
+        if (!tile) continue;
+        reached.add(groups[g].id);
+        reserveChain(reserved, placed.parent, blocked, tile.key);
+    }
+    if (harvestCut) {
+        // Stamp already pinched a harvest group. Reserve the open-terrain
+        // walk so later layers skip that door instead of filling it.
+        const missed = [];
+        for (let g = 0; g < harvestN; g++) {
+            if (placed.first && placed.first[g]) continue;
+            missed.push(groups[g]);
+        }
+        if (missed.length) {
+            const openBlocked = blockedSet(terrain, live.keys, spec);
+            live.roads.forEach(function (k) { openBlocked.delete(k); });
+            extra.roads.forEach(function (k) { openBlocked.delete(k); });
+            const open = floodMeta(coreSeeds(origin, openBlocked), openBlocked, missed);
+            for (let g = 0; g < missed.length; g++) {
+                const tile = open.first && open.first[g];
+                if (!tile) continue;
+                reserveChain(reserved, open.parent, openBlocked, tile.key);
+            }
+        }
+    }
+    const wide = new Set(reserved);
+    inflateNarrowReserved(wide, blocked);
+    ACCESS_GUARD_CACHE[cacheKey] = {
+        origin: {x: origin.x, y: origin.y},
+        obstacles: harvestCut || keyCut ? new Set(live.keys) : obstacles,
+        reserved: reserved,
+        wide: wide,
+        reached: reached,
+        ok: !harvestCut && !keyCut,
+        failed: (cache && cache.keyCount === keyCount && cache.failed) || new Set(),
+        keyCount: keyCount,
+    };
+    if (harvestCut || keyCut) {
+        rememberFailed(ACCESS_GUARD_CACHE[cacheKey], extraNew);
+        return false;
     }
     return true;
+}
+
+function hasWalkableHarvest(terrain, live, x, y) {
+    for (let i = 0; i < OCT.length; i++) {
+        const nx = x + OCT[i][0];
+        const ny = y + OCT[i][1];
+        if (!inBounds(nx, ny)) continue;
+        const k = keyOf(nx, ny);
+        if (live && live.roads && live.roads.has(k)) return true;
+        if (!isTerrainWall(terrain, nx, ny)) return true;
+    }
+    return false;
+}
+
+function isExitEdgeTile(x, y) {
+    return x === 0 || x === 49 || y === 0 || y === 49;
+}
+
+/**
+ * Wall tiles that must be paved so a source or mineral with no plains
+ * harvest ring still has an owner-walkable stand. PathFinder's owned net
+ * will not walk terrain walls (cost 255), so this is a short stub from
+ * open ground to the harvest tile.
+ */
+function harvestWallRoads(room) {
+    if (!room) return [];
+    let terrain = null;
+    try {
+        terrain = room.getTerrain ? room.getTerrain() : Game.map.getRoomTerrain(room.name);
+    } catch (e) {
+        terrain = null;
+    }
+    if (!terrain) return [];
+    const live = liveAccessScan(room, terrain);
+    const resources = [];
+    const sources = room.sources || [];
+    for (let i = 0; i < sources.length; i++) {
+        const p = posOf(sources[i]);
+        if (p) resources.push(p);
+    }
+    const mins = [];
+    if (room.mineral) mins.push(room.mineral);
+    if (room.thorium) mins.push(room.thorium);
+    for (let i = 0; i < mins.length; i++) {
+        const p = posOf(mins[i]);
+        if (p) resources.push(p);
+    }
+    const out = [];
+    const seen = new Set();
+    for (let r = 0; r < resources.length; r++) {
+        const t = resources[r];
+        if (hasWalkableHarvest(terrain, live, t.x, t.y)) continue;
+        const walls = wallStubToHarvest(terrain, live, t);
+        for (let i = 0; i < walls.length; i++) {
+            const k = keyOf(walls[i].x, walls[i].y);
+            if (seen.has(k)) continue;
+            seen.add(k);
+            out.push(walls[i]);
+        }
+    }
+    return out;
+}
+
+function wallStubToHarvest(terrain, live, target) {
+    const tx = target.x | 0;
+    const ty = target.y | 0;
+    const harvest = Object.create(null);
+    for (let i = 0; i < OCT.length; i++) {
+        const x = tx + OCT[i][0];
+        const y = ty + OCT[i][1];
+        if (!inBounds(x, y) || isExitEdgeTile(x, y)) continue;
+        harvest[keyOf(x, y)] = 1;
+    }
+    const dist = Object.create(null);
+    const parent = Object.create(null);
+    const q = [];
+    for (let y = 0; y < 50; y++) {
+        for (let x = 0; x < 50; x++) {
+            if (x === tx && y === ty) continue;
+            if (isExitEdgeTile(x, y)) continue;
+            const k = keyOf(x, y);
+            if (live && live.keys && live.keys.has(k) && !(live.roads && live.roads.has(k))) continue;
+            if (live && live.roads && live.roads.has(k)) {
+                dist[k] = 0;
+                parent[k] = '';
+                q.push(x, y);
+                continue;
+            }
+            if (!isTerrainWall(terrain, x, y)) {
+                dist[k] = 0;
+                parent[k] = '';
+                q.push(x, y);
+            }
+        }
+    }
+    let hit = null;
+    let qi = 0;
+    while (qi < q.length) {
+        const x = q[qi++];
+        const y = q[qi++];
+        const k = keyOf(x, y);
+        if (harvest[k]) {
+            hit = k;
+            break;
+        }
+        for (let i = 0; i < OCT.length; i++) {
+            const nx = x + OCT[i][0];
+            const ny = y + OCT[i][1];
+            if (!inBounds(nx, ny) || isExitEdgeTile(nx, ny)) continue;
+            if (nx === tx && ny === ty) continue;
+            const nk = keyOf(nx, ny);
+            if (dist[nk] != null) continue;
+            if (live && live.keys && live.keys.has(nk) && !(live.roads && live.roads.has(nk))) continue;
+            dist[nk] = dist[k] + 1;
+            parent[nk] = k;
+            q.push(nx, ny);
+        }
+    }
+    if (!hit) return [];
+    const walls = [];
+    let k = hit;
+    let guard = 0;
+    while (k && guard++ < 3000) {
+        const comma = k.indexOf(',');
+        const x = +k.slice(0, comma);
+        const y = +k.slice(comma + 1);
+        if (isTerrainWall(terrain, x, y) && !(live && live.roads && live.roads.has(k))) {
+            walls.push({x, y});
+        }
+        k = parent[k];
+    }
+    return walls;
 }
 
 /**
@@ -1054,6 +1349,21 @@ function isAccessReservedTile(reserved, x, y) {
     return !!(reserved && reserved.has(keyOf(x, y)));
 }
 
+/**
+ * True when (x,y) sits on the harvest walk or its narrow-canyon halo.
+ * Fill-link candidates skip these so a mineral/intake link does not pinch
+ * the last source or controller road.
+ */
+function isHarvestWidthTile(room, x, y) {
+    if (!room) return false;
+    const cache = ACCESS_GUARD_CACHE[room.name || '_'];
+    if (!cache) return false;
+    const k = keyOf(x, y);
+    if (cache.reserved && cache.reserved.has(k)) return true;
+    if (cache.wide && cache.wide.has(k)) return true;
+    return false;
+}
+
 /** Drop hubs that sit on reserved harvest / upgrade / exit walk tiles. */
 function filterHubsOffReserved(hubs, reserved) {
     if (!hubs || !hubs.length) return [];
@@ -1077,6 +1387,7 @@ module.exports = {
     stampKeepsAccess,
     stampPlannedTiles,
     accessGuard,
+    harvestWallRoads,
     hubSitsOnHarvest,
     coreSeeds,
     spawnsCanLeave,
@@ -1087,5 +1398,6 @@ module.exports = {
     unpackCorridorKey,
     reservedKeysFromPackedCorridors,
     isAccessReservedTile,
+    isHarvestWidthTile,
     filterHubsOffReserved,
 };

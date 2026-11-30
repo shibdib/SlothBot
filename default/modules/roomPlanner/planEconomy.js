@@ -1303,24 +1303,35 @@ function allExitAnchors(room) {
         return room._allExitAnchors;
     }
     const out = [];
-    if (!room || !Game.map || !Game.map.describeExits) {
+    if (!room || typeof room.find !== 'function') {
         if (room) {
             room._allExitAnchors = out;
             room._allExitAnchorsTick = Game.time;
         }
         return out;
     }
-    const neighboring = Object.values(Game.map.describeExits(room.name) || {});
-    for (let n = 0; n < neighboring.length; n++) {
-        const neighbor = neighboring[n];
-        const exit = Game.map.findExit(room.name, neighbor);
-        if (!(exit > 0)) continue;
-        const exitTiles = room.find(exit);
-        if (!exitTiles || !exitTiles.length) continue;
-        out.push({
-            pos: exitTiles[Math.floor(exitTiles.length / 2)],
-            neighbor,
-        });
+    // Terrain exits, not Game.map.describeExits: the direct engine and some
+    // sims stub describeExits as {} even when the room has open edges, and
+    // RCL8 still needs those mid-edge tiles for the remaining link slots.
+    const sides = [
+        [typeof FIND_EXIT_TOP === 'number' ? FIND_EXIT_TOP : 1, 'N'],
+        [typeof FIND_EXIT_RIGHT === 'number' ? FIND_EXIT_RIGHT : 3, 'E'],
+        [typeof FIND_EXIT_BOTTOM === 'number' ? FIND_EXIT_BOTTOM : 5, 'S'],
+        [typeof FIND_EXIT_LEFT === 'number' ? FIND_EXIT_LEFT : 7, 'W'],
+    ];
+    const seen = new Set();
+    for (let s = 0; s < sides.length; s++) {
+        let tiles = [];
+        try {
+            tiles = room.find(sides[s][0]) || [];
+        } catch (e) { continue; }
+        if (!tiles.length) continue;
+        const pos = tiles[Math.floor(tiles.length / 2)];
+        if (!pos || pos.x == null) continue;
+        const k = pos.x + ',' + pos.y;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        out.push({pos, neighbor: sides[s][1]});
     }
     room._allExitAnchors = out;
     room._allExitAnchorsTick = Game.time;
@@ -1512,11 +1523,9 @@ function classifyRoomLinks(room) {
                 else nearby.push(l);
             }
             if (covered) {
-                for (let i = 0; i < nearby.length; i++) {
-                    if (!extraHasLink(extras, nearby[i])) {
-                        extras.push({link: nearby[i], reason: 'duplicate-remote'});
-                    }
-                }
+                // Leave unmarked neighbors for the remaining-slot intake fill
+                // so a mineral/controller link near an exit does not eat the
+                // last RCL8 slot and leave the room at 5/6.
                 continue;
             }
             if (!nearby.length) continue;
@@ -1887,6 +1896,9 @@ function collectMineralLinkCandidates(room) {
     const seen = new Set();
     const add = (pos) => {
         if (!pos || fillLinkOccupied(pos, room)) return;
+        try {
+            if (require('planAccess').isHarvestWidthTile(room, pos.x, pos.y)) return;
+        } catch (e) { /* optional */ }
         if (pos.getRangeTo && pos.getRangeTo(mineral) > 2) return;
         const k = pos.x + ',' + pos.y;
         if (seen.has(k)) return;
@@ -1926,22 +1938,22 @@ function collectIntakeLinkCandidates(room) {
     const seen = new Set();
     for (let n = 0; n < anchors.length; n++) {
         const startPos = anchors[n].pos;
-        let covered = false;
+        let covered = 0;
         for (let i = 0; i < existing.length; i++) {
             if (existing[i].pos.getRangeTo(startPos) <= 4) {
-                covered = true;
+                covered = 1;
                 break;
             }
         }
-        if (covered) continue;
-        for (let i = 0; i < sites.length; i++) {
-            if (sites[i].structureType !== STRUCTURE_LINK) continue;
-            if (sites[i].pos.getRangeTo(startPos) <= 4) {
-                covered = true;
-                break;
+        if (!covered) {
+            for (let i = 0; i < sites.length; i++) {
+                if (sites[i].structureType !== STRUCTURE_LINK) continue;
+                if (sites[i].pos.getRangeTo(startPos) <= 4) {
+                    covered = 1;
+                    break;
+                }
             }
         }
-        if (covered) continue;
         for (let xOff = -3; xOff <= 3; xOff++) {
             for (let yOff = -3; yOff <= 3; yOff++) {
                 if (!xOff && !yOff) continue;
@@ -1952,15 +1964,19 @@ function collectIntakeLinkCandidates(room) {
                 if (seen.has(k)) continue;
                 const pos = new RoomPosition(x, y, room.name);
                 if (fillLinkOccupied(pos, room)) continue;
+                try {
+                    if (require('planAccess').isHarvestWidthTile(room, x, y)) continue;
+                } catch (e) { /* optional */ }
                 seen.add(k);
                 out.push({
                     pos,
+                    covered,
                     haul: haulRange(pos, room) + (linkTileOnRoadNet(pos, room) ? LINK_ON_ROAD_PENALTY : 0),
                 });
             }
         }
     }
-    out.sort((a, b) => a.haul - b.haul || a.pos.x - b.pos.x || a.pos.y - b.pos.y);
+    out.sort((a, b) => a.covered - b.covered || a.haul - b.haul || a.pos.x - b.pos.x || a.pos.y - b.pos.y);
     const tiles = [];
     for (let i = 0; i < out.length; i++) tiles.push(out[i].pos);
     return tiles;
@@ -2226,6 +2242,9 @@ function placeLinks(room) {
                     const pos = new RoomPosition(x, y, room.name);
                     if (pos.checkForWall && pos.checkForWall()) continue;
                     if (pos.checkForAllStructure && pos.checkForAllStructure()) continue;
+                    try {
+                        if (require('planAccess').isHarvestWidthTile(room, x, y)) continue;
+                    } catch (e) { /* optional */ }
                     remotePos.push(pos);
                 }
             }

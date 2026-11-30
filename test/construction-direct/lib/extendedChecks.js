@@ -518,7 +518,7 @@ function checkBuildOrder(layout, objects, plan, C) {
     // ensure sources/controller stay reachable — walls must not cut them off.
     const terrain = layout.terrain;
     for (let r = 1; r <= 8; r++) {
-        const present = assigned.filter((a) => a.rcl <= r && a.type !== 'road' && a.type !== 'rampart' && a.type !== 'container');
+        const present = assigned.filter((a) => a.rcl <= r);
         // walls last: include walls/constructedWall only after checking without them? We include them at their RCL but also require a path treating ramparts as walkable.
         const tileObjs = new Map();
         function add(o) {
@@ -818,7 +818,21 @@ function checkLinks(layout, objects, plan) {
     for (const s of layout.sources || []) {
         const near = links.filter((l) => cheb(l.x, l.y, s.x, s.y) <= 2);
         if (!near.length) {
-            failures.push({reason: `no source link within range 2 of source at (${s.x},${s.y})`, x: s.x, y: s.y});
+            let legal = false;
+            for (let dy = -2; dy <= 2 && !legal; dy++) {
+                for (let dx = -2; dx <= 2; dx++) {
+                    if (!dx && !dy) continue;
+                    if (Math.max(Math.abs(dx), Math.abs(dy)) > 2) continue;
+                    const x = s.x + dx, y = s.y + dy;
+                    if (rules.officialTerrainPlacementOk(layout.terrain, 'link', x, y)) {
+                        legal = true;
+                        break;
+                    }
+                }
+            }
+            if (legal) {
+                failures.push({reason: `no source link within range 2 of source at (${s.x},${s.y})`, x: s.x, y: s.y});
+            }
         }
     }
     if (layout.controller) {

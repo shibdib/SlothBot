@@ -286,7 +286,7 @@ function testAccessGuard() {
         for (let x = 0; x < 50; x++) walls.push(key(x, y));
     }
     const open = [
-        [25, 25], [26, 25], [25, 26], [24, 26], [25, 27], [25, 28], [26, 28], [27, 28],
+        [25, 25], [26, 25], [25, 26], [24, 26], [23, 26], [25, 27], [25, 28], [26, 28], [27, 28],
     ];
     for (let i = 0; i < open.length; i++) {
         const idx = walls.indexOf(key(open[i][0], open[i][1]));
@@ -314,12 +314,32 @@ function testAccessGuard() {
         access.accessGuard(room, [{x: 24, y: 26, structureType: 'extension'}]),
         true,
         'a side tile off the corridor is allowed');
+    assert.strictEqual(
+        access.accessGuard(room, [{x: 23, y: 26, structureType: 'extension'}]),
+        true,
+        'a tile off the reserved strip is allowed');
     const stamp = access.stampPlannedTiles({x: 25, y: 25}, [
         {structureType: 'storage', pos: [{x: 1, y: 0}]},
         {structureType: 'extension', pos: [{x: 2, y: 3}]},
     ]);
     assert.strictEqual(stamp.length, 2);
     assert.strictEqual(access.accessGuard(room, stamp), false, 'stamp harvest plug is rejected');
+
+    const pocket = {
+        name: 'SIM-POCKET',
+        sources: [{pos: {x: 28, y: 28}}],
+        mineral: null,
+        controller: null,
+        hub: {x: 25, y: 25},
+        storage: {pos: {x: 26, y: 25}},
+        structures: [],
+        constructionSites: [],
+        getTerrain() { return terrain; },
+    };
+    assert.strictEqual(
+        access.accessGuard(pocket, [{x: 10, y: 10, structureType: 'lab'}]),
+        false,
+        'a lab boxed by terrain walls is not owner-walkable from the hub');
 }
 
 function testSwampTowers() {
@@ -371,6 +391,32 @@ function testSwampTowers() {
     }
 }
 
+function testHarvestWallRoads() {
+    const walls = [];
+    // 3x3 wall island around a mineral, plains everywhere else.
+    for (let y = 10; y <= 12; y++) {
+        for (let x = 10; x <= 12; x++) walls.push(key(x, y));
+    }
+    const terrain = terrainFrom(0, walls);
+    global.Game = global.Game || {};
+    Game.map = {getRoomTerrain() { return terrain; }};
+    const room = {
+        name: 'SIM',
+        sources: [],
+        mineral: {pos: {x: 11, y: 11}},
+        structures: [],
+        constructionSites: [],
+        getTerrain() { return terrain; },
+    };
+    const tiles = access.harvestWallRoads(room);
+    assert.ok(tiles.length >= 1, 'a 3x3 wall mineral still gets a harvest road');
+    for (let i = 0; i < tiles.length; i++) {
+        const d = Math.max(Math.abs(tiles[i].x - 11), Math.abs(tiles[i].y - 11));
+        assert.ok(d === 1, 'the harvest road sits on a wall adjacent to the mineral');
+        assert.strictEqual(terrain.get(tiles[i].x, tiles[i].y), 1);
+    }
+}
+
 function main() {
     testHubCannotSitOnHarvest();
     testOnlyHarvestTileStaysOpen();
@@ -380,6 +426,7 @@ function main() {
     testDoorBlockedByBunkerEdge();
     testAccessGuard();
     testSwampTowers();
+    testHarvestWallRoads();
     console.log('planner-access-harness: ok');
 }
 

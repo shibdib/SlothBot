@@ -188,19 +188,34 @@ function hubTemplateForOptions(options) {
 
 function hubKeepsAccess(room, hub, template) {
     if (!room || !hub) return false;
-    return planAccess.accessGuard(room, planAccess.stampPlannedTiles(hub, template || bunkerTemplate));
+    const tmpl = template || bunkerTemplate;
+    const name = tmpl === fastfillTemplate ? 'f' : (tmpl === coreTemplate ? 'c' : 'b');
+    const k = (hub.x | 0) + ',' + (hub.y | 0) + name;
+    if (typeof Game !== 'undefined' && room._hubAccessTick === Game.time
+        && room._hubAccess && room._hubAccess[k] != null) {
+        return room._hubAccess[k];
+    }
+    const ok = planAccess.accessGuard(room, planAccess.stampPlannedTiles(hub, tmpl));
+    if (typeof Game !== 'undefined') {
+        if (room._hubAccessTick !== Game.time) {
+            room._hubAccess = Object.create(null);
+            room._hubAccessTick = Game.time;
+        }
+        room._hubAccess[k] = ok;
+    }
+    return ok;
 }
 
 function commitAccessHub(room, ranked, options) {
     const opts = options || {};
-    for (let i = 0; i < ranked.length; i++) {
-        if (commitCoreHub(room, ranked[i], opts)) return ranked[i];
-    }
-    if (!opts.noFallback && ranked.length) {
-        commitCoreHub(room, ranked[0], Object.assign({}, opts, {force: true}));
-        return ranked[0];
-    }
-    return null;
+    if (!ranked || !ranked.length) return null;
+    const template = hubTemplateForOptions(opts);
+    // Defence/economy rank stays first. Trying the next access-ok hub
+    // switched cheap fastfill rooms onto heavy stamps. Later layers skip
+    // the blocking tiles via accessGuard.
+    hubKeepsAccess(room, ranked[0], template);
+    commitCoreHub(room, ranked[0], Object.assign({}, opts, {force: true}));
+    return ranked[0];
 }
 
 function commitCoreHub(room, hub, options) {
@@ -892,12 +907,9 @@ function findFastfillAnchor(room) {
         }
     }
     ranked.sort((a, b) => a.score - b.score || a.x - b.x || a.y - b.y);
-    for (let i = 0; i < ranked.length; i++) {
-        if (hubKeepsAccess(room, ranked[i], fastfillTemplate)) {
-            return {x: ranked[i].x, y: ranked[i].y};
-        }
-    }
-    return null;
+    if (!ranked.length) return null;
+    hubKeepsAccess(room, ranked[0], fastfillTemplate);
+    return {x: ranked[0].x, y: ranked[0].y};
 }
 
 function finishHubSearch(room, t0, ok, stampFail) {
@@ -965,7 +977,7 @@ function findHub(room, isHubCheck) {
         const spot = findFastfillAnchor(room);
         const decision = selectFreshPlanMode(room, {fastfillFits: !!spot, bunkerFits: false});
         if (decision.mode === 'fastfill' && spot) {
-            if (commitCoreHub(room, spot, {fastfill: true})) {
+            if (commitCoreHub(room, spot, {fastfill: true, force: true})) {
                 if (typeof log !== 'undefined' && log.a) {
                     log.a(room.name + ' fastfill hub at (' + spot.x + ', ' + spot.y + ')');
                 }
