@@ -280,6 +280,48 @@ function testDoorBlockedByBunkerEdge() {
         'the smaller core leaves the door open');
 }
 
+function testAccessGuard() {
+    const walls = [];
+    for (let y = 0; y < 50; y++) {
+        for (let x = 0; x < 50; x++) walls.push(key(x, y));
+    }
+    const open = [
+        [25, 25], [26, 25], [25, 26], [24, 26], [25, 27], [25, 28], [26, 28], [27, 28],
+    ];
+    for (let i = 0; i < open.length; i++) {
+        const idx = walls.indexOf(key(open[i][0], open[i][1]));
+        if (idx >= 0) walls.splice(idx, 1);
+    }
+    const terrain = terrainFrom(0, walls);
+    global.Game = global.Game || {};
+    Game.map = {getRoomTerrain() { return terrain; }};
+    const room = {
+        name: 'SIM',
+        sources: [{pos: {x: 28, y: 28}}],
+        mineral: null,
+        controller: null,
+        hub: {x: 25, y: 25},
+        storage: {pos: {x: 26, y: 25}},
+        structures: [],
+        constructionSites: [],
+    };
+    assert.strictEqual(access.accessGuard(room, []), true, 'open corridor keeps source access');
+    assert.strictEqual(
+        access.accessGuard(room, [{x: 27, y: 28, structureType: 'extension'}]),
+        false,
+        'an extension on the only harvest tile is rejected');
+    assert.strictEqual(
+        access.accessGuard(room, [{x: 24, y: 26, structureType: 'extension'}]),
+        true,
+        'a side tile off the corridor is allowed');
+    const stamp = access.stampPlannedTiles({x: 25, y: 25}, [
+        {structureType: 'storage', pos: [{x: 1, y: 0}]},
+        {structureType: 'extension', pos: [{x: 2, y: 3}]},
+    ]);
+    assert.strictEqual(stamp.length, 2);
+    assert.strictEqual(access.accessGuard(room, stamp), false, 'stamp harvest plug is rejected');
+}
+
 function testSwampTowers() {
     const swamp = terrainFrom(2, []);
     const blocked = new Set();
@@ -336,6 +378,7 @@ function main() {
     testDiagonalSqueeze();
     testRealBunkerKeepsPaths();
     testDoorBlockedByBunkerEdge();
+    testAccessGuard();
     testSwampTowers();
     console.log('planner-access-harness: ok');
 }

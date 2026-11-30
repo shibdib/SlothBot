@@ -798,10 +798,13 @@ function checkLinks(layout, objects, plan) {
     const by = checks.indexByType(objects || []);
     const links = by.link || [];
     const storage = (by.storage || [])[0];
-    const metrics = {links: links.length};
+    const metrics = {links: links.length, want: 6};
     const hub = inferHub(plan, objects);
+    if (links.length < 6) {
+        failures.push({reason: `links ${links.length}/6 (RCL8 cap is 6)`, x: hub && hub.x, y: hub && hub.y});
+    }
     if (!links.length) {
-        return {name: 'links', ok: false, failures: [{reason: 'no links planned', x: null, y: null}], metrics};
+        return {name: 'links', ok: false, failures, metrics};
     }
     if (storage) {
         const adj = links.filter((l) => cheb(l.x, l.y, storage.x, storage.y) <= 1);

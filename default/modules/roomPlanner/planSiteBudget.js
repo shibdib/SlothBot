@@ -60,6 +60,34 @@ const MAX_ROAD_SITES_QUEUED = 4;
 /** Match planRamparts ensure hot path (maxPlace 3). */
 const MAX_RAMPART_SITES_PER_TICK = 3;
 
+/** Layers that must not cut storage→source/controller/mineral (or key structures). */
+const ACCESS_GUARD_TYPES = {
+    extension: 1,
+    tower: 1,
+    lab: 1,
+    link: 1,
+    factory: 1,
+    powerSpawn: 1,
+    nuker: 1,
+    observer: 1,
+};
+
+function placementKeepsAccess(room, pos, structureType) {
+    if (!room || !pos || !ACCESS_GUARD_TYPES[structureType]) return true;
+    let guard;
+    try {
+        guard = require('planAccess').accessGuard;
+    } catch (e) {
+        return true;
+    }
+    if (typeof guard !== 'function') return true;
+    try {
+        return guard(room, [{x: pos.x, y: pos.y, structureType}]);
+    } catch (e) {
+        return false;
+    }
+}
+
 // --- same-tick soft state ---
 let budgetTick = -1;
 /** @type {Object.<string, {byLayer: Object.<string, number>}>} */
@@ -565,6 +593,15 @@ function tryPlace(room, layer, pos, structureType, options) {
         };
     }
 
+    if (!placementKeepsAccess(liveRoom || room, pos, structureType)) {
+        return {
+            ok: false,
+            result: typeof ERR_INVALID_TARGET === 'number' ? ERR_INVALID_TARGET : -10,
+            code: FailureCodes.ACCESS_FAILED,
+            request: req,
+        };
+    }
+
     if (isPlannerShadow(room)) {
         // Pause / shadow: report success path without world mutates.
         return {
@@ -579,6 +616,14 @@ function tryPlace(room, layer, pos, structureType, options) {
     const result = tryCreateConstructionSite(pos, structureType);
     if (result === OK) {
         noteCommit(room, layer, structureType);
+        const live = liveRoom || room;
+        if (live && ACCESS_GUARD_TYPES[structureType]) {
+            if (live._accessPlacedTick !== Game.time) {
+                live._accessPlaced = [];
+                live._accessPlacedTick = Game.time;
+            }
+            live._accessPlaced.push({x: pos.x, y: pos.y, structureType});
+        }
         return {ok: true, result, code: null, request: req};
     }
 

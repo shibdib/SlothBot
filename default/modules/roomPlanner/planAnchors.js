@@ -180,8 +180,35 @@ function resetSealAndTowersForHubMove(room) {
     clearLabHubAnchor(room);
 }
 
+function hubTemplateForOptions(options) {
+    if (options && options.fastfill) return fastfillTemplate;
+    if (options && options.dynamicLayout) return coreTemplate;
+    return bunkerTemplate;
+}
+
+function hubKeepsAccess(room, hub, template) {
+    if (!room || !hub) return false;
+    return planAccess.accessGuard(room, planAccess.stampPlannedTiles(hub, template || bunkerTemplate));
+}
+
+function commitAccessHub(room, ranked, options) {
+    const opts = options || {};
+    for (let i = 0; i < ranked.length; i++) {
+        if (commitCoreHub(room, ranked[i], opts)) return ranked[i];
+    }
+    if (!opts.noFallback && ranked.length) {
+        commitCoreHub(room, ranked[0], Object.assign({}, opts, {force: true}));
+        return ranked[0];
+    }
+    return null;
+}
+
 function commitCoreHub(room, hub, options) {
     if (!isValidXY(hub)) return false;
+    if (!(options && options.force)) {
+        const template = hubTemplateForOptions(options);
+        if (!hubKeepsAccess(room, hub, template)) return false;
+    }
     const prev = resolveHub(room);
     let fastfill = !!(options && options.fastfill);
     // A bunker/dynamic room, or any room that already has economy buildings,
@@ -307,7 +334,7 @@ function validateHubExtensionCapacity(room) {
     // Keep the live collar. findCoreHub used to treat spawn/storage as impassible
     // and teleport the hub off the built base.
     if (hub && coreHubFitsAt(room, hub)) {
-        return commitCoreHub(room, hub, {dynamicLayout: true});
+        return commitCoreHub(room, hub, {dynamicLayout: true, force: true});
     }
     return findCoreHub(room, {preferHub: hub});
 }
@@ -617,7 +644,7 @@ function maybeSnapHubToLiveCollar(room) {
         return false;
     }
     if (keepDynamic) clearDynamicLayoutMemory(room);
-    commitCoreHub(room, inferred.hub, keepDynamic ? {dynamicLayout: true} : undefined);
+    commitCoreHub(room, inferred.hub, keepDynamic ? {dynamicLayout: true, force: true} : {force: true});
     if (typeof log !== 'undefined' && log.a) {
         log.a(room.name + ' hub snapped to live collar at (' + inferred.hub.x + ',' + inferred.hub.y
             + ') from ' + inferred.from + (keepDynamic ? ' (dynamic)' : ''), 'PLANNER');
@@ -654,7 +681,7 @@ function maybePromoteUnfitStampToDynamic(room) {
     if (!hub || isValidHubPosition(hub, room)) return false;
     if (!coreBlockOpen(hub, hubSearchAnchors(room))) return false;
     clearDynamicLayoutMemory(room);
-    const ok = commitCoreHub(room, hub, {dynamicLayout: true});
+    const ok = commitCoreHub(room, hub, {dynamicLayout: true, force: true});
     if (ok && typeof log !== 'undefined' && log.a) {
         log.a(room.name + ' bunker stamp cannot fit at (' + hub.x + ',' + hub.y
             + ') — switching to dynamic layout.', 'PLANNER');
@@ -753,6 +780,8 @@ function hubDefenseBand(sectors) {
  * Rank hub candidates: choke band first (1–3 exit sectors tie, so a far
  * 1-sector corner cannot beat a 2–3 sector pocket between sources and
  * controller), then centroid economy, then tighter stamp ring.
+ * Access is applied at commitCoreHub: a stamp (plus the live seal) that
+ * cuts storage from a source, the controller, or the mineral is rejected.
  */
 function rankDefensibleHubs(room, candidates, template, sources) {
     if (!candidates || !candidates.length) return [];
@@ -786,7 +815,7 @@ function findCoreHub(room, options) {
     // An already-placed hub stays on its tile. Re-ranking after a nuke picks
     // a different coordinate and orphans the collar.
     if (prefer) {
-        commitCoreHub(room, prefer, {dynamicLayout: true});
+        commitCoreHub(room, prefer, {dynamicLayout: true, force: true});
         if (typeof log !== 'undefined' && log.a) {
             log.a(room.name + ' cannot fit full bunker — keeping hub at (' + prefer.x + ', ' + prefer.y
                 + ') for dynamic layout.');
@@ -805,9 +834,8 @@ function findCoreHub(room, options) {
         }
     }
     const ranked = rankDefensibleHubs(room, possiblePos, coreTemplate, sources);
-    const bestPos = ranked.length ? ranked[0] : null;
+    const bestPos = commitAccessHub(room, ranked, {dynamicLayout: true});
     if (!bestPos) return false;
-    commitCoreHub(room, bestPos, {dynamicLayout: true});
     if (typeof log !== 'undefined' && log.a) {
         log.a(room.name + ' cannot fit full bunker — using dynamic layout at (' + bestPos.x + ', ' + bestPos.y
             + ') band=' + (bestPos._band != null ? bestPos._band : '?')
@@ -864,9 +892,12 @@ function findFastfillAnchor(room) {
         }
     }
     ranked.sort((a, b) => a.score - b.score || a.x - b.x || a.y - b.y);
-    // Do not flood here. Access is reserved once, after the hub is committed.
-    if (!ranked.length) return null;
-    return {x: ranked[0].x, y: ranked[0].y};
+    for (let i = 0; i < ranked.length; i++) {
+        if (hubKeepsAccess(room, ranked[i], fastfillTemplate)) {
+            return {x: ranked[i].x, y: ranked[i].y};
+        }
+    }
+    return null;
 }
 
 function finishHubSearch(room, t0, ok, stampFail) {
@@ -919,7 +950,7 @@ function findHub(room, isHubCheck) {
                 && !coreBlockOpen(inferred.hub, hubSearchAnchors(room));
             if (!boxedSpawn) {
                 if (dynamic) clearDynamicLayoutMemory(room);
-                commitCoreHub(room, inferred.hub, dynamic ? {dynamicLayout: true} : undefined);
+                commitCoreHub(room, inferred.hub, dynamic ? {dynamicLayout: true, force: true} : {force: true});
                 if (typeof log !== 'undefined' && log.a) {
                     log.a(room.name + ' hub recovered from ' + inferred.from
                         + (dynamic ? ' (dynamic)' : '') + '.');
@@ -934,11 +965,12 @@ function findHub(room, isHubCheck) {
         const spot = findFastfillAnchor(room);
         const decision = selectFreshPlanMode(room, {fastfillFits: !!spot, bunkerFits: false});
         if (decision.mode === 'fastfill' && spot) {
-            commitCoreHub(room, spot, {fastfill: true});
-            if (typeof log !== 'undefined' && log.a) {
-                log.a(room.name + ' fastfill hub at (' + spot.x + ', ' + spot.y + ')');
+            if (commitCoreHub(room, spot, {fastfill: true})) {
+                if (typeof log !== 'undefined' && log.a) {
+                    log.a(room.name + ' fastfill hub at (' + spot.x + ', ' + spot.y + ')');
+                }
+                return finishHubSearch(room, t0, true, false);
             }
-            return finishHubSearch(room, t0, true, false);
         }
     }
 
@@ -970,16 +1002,12 @@ function findHub(room, isHubCheck) {
                 + maxPlaceable + '/' + extensionTotal);
         }
         const ranked = rankDefensibleHubs(room, tier, bunkerTemplate, sources);
-        // Same tile the ranker would have committed before the access gate.
-        // Rejecting it and falling through to a full dynamic scan both moved
-        // the hub and paid for a second room-wide search.
-        const choice = ranked.length ? ranked[0] : null;
+        const choice = commitAccessHub(room, ranked, {noFallback: true});
         if (!choice) {
             if (typeof log !== 'undefined' && log.a) {
-                log.a(room.name + ' bunker search had no ranked hub — trying dynamic.');
+                log.a(room.name + ' bunker search had no access-safe hub — trying dynamic.');
             }
         } else {
-            commitCoreHub(room, {x: choice.x, y: choice.y});
             if (typeof log !== 'undefined' && log.a) {
                 log.a('Hub at (' + choice.x + ', ' + choice.y + ') in ' + room.name
                     + ' — ' + choice.placeable + ' bunker extension slots'
@@ -1038,11 +1066,11 @@ function ensureCoreHub(room, options) {
                 && !coreBlockOpen(inferred.hub, hubSearchAnchors(room));
             if (inferredOk && !inferredBoxed) {
                 if (inferredDynamic) clearDynamicLayoutMemory(room);
-                commitCoreHub(room, inferred.hub, inferredDynamic ? {dynamicLayout: true} : undefined);
+                commitCoreHub(room, inferred.hub, inferredDynamic ? {dynamicLayout: true, force: true} : {force: true});
             } else if (!findCoreHub(room, {preferHub: after})) {
                 const spawn = room.spawns && (room.spawns.find(s => s.name !== 'auto') || room.spawns[0]);
                 const near = pickHubNearSpawn(room, spawn);
-                if (near) commitCoreHub(room, near.hub, {dynamicLayout: true});
+                if (near) commitCoreHub(room, near.hub, {dynamicLayout: true, force: true});
             }
             after = resolveHub(room);
         }
@@ -5309,6 +5337,7 @@ function hubScoreSnapshot(room, hub) {
         stampFits: isValidHubPosition(hub, room, sources, anchors),
         block4x4: coreBlockOpen(hub, anchors),
         spawnEgress: coreHasSpawnEgress(hub, anchors),
+        access: hubKeepsAccess(room, hub, tmpl),
         spawnTiles,
     };
 }

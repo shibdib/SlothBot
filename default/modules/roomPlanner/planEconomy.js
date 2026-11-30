@@ -10,6 +10,8 @@
  * Chunk 5 parity notes (intentional V2 deltas vs V1):
  *   - All act paths use siteBudget (shadow-safe; soft priority).
  *   - Remote exit links only at RCL8 (V1 comment said RCL8; code had no gate).
+ *   - RCL8 spends the 6-link cap: hub, one per source (up to 2), controller,
+ *     then mineral and/or the shortest-haul exit-side / remote-intake tiles.
  *   - Second source link only at RCL7+ (matches V1 comment; V1 relied on link cap).
  *   - Controller-within-5-of-hub used to skip the dedicated controller link
  *     (V1 stalled later links; V2 stopped stalling but still skipped placement).
@@ -1261,6 +1263,78 @@ function activeRemoteExitAnchors(room, opts) {
     return out;
 }
 
+function haulAnchorPos(room) {
+    if (room && room.storage && room.storage.pos) return room.storage.pos;
+    if (room && room.hub) return room.hub;
+    return null;
+}
+
+function haulRange(pos, room) {
+    const a = haulAnchorPos(room);
+    if (!a || !pos) return 99;
+    if (pos.getRangeTo) return pos.getRangeTo(a);
+    return Math.max(Math.abs(pos.x - a.x), Math.abs(pos.y - a.y));
+}
+
+function mineralDumpContainer(room) {
+    const mineral = room && room.mineral;
+    if (!mineral || !mineral.pos) return null;
+    if (mineral.pos.findInRange) {
+        const near = mineral.pos.findInRange(FIND_STRUCTURES, 1) || [];
+        for (let i = 0; i < near.length; i++) {
+            if (near[i].structureType === STRUCTURE_CONTAINER) return near[i];
+        }
+    }
+    return null;
+}
+
+function isMineralLinkAt(pos, room) {
+    const mineral = room && room.mineral;
+    if (!mineral || !pos) return false;
+    const container = mineralDumpContainer(room);
+    if (container && pos.isNearTo && pos.isNearTo(container)) return true;
+    if (pos.getRangeTo) return pos.getRangeTo(mineral) <= 2;
+    const mp = mineral.pos || mineral;
+    return Math.max(Math.abs(pos.x - mp.x), Math.abs(pos.y - mp.y)) <= 2;
+}
+
+function allExitAnchors(room) {
+    if (room && room._allExitAnchorsTick === Game.time && room._allExitAnchors) {
+        return room._allExitAnchors;
+    }
+    const out = [];
+    if (!room || !Game.map || !Game.map.describeExits) {
+        if (room) {
+            room._allExitAnchors = out;
+            room._allExitAnchorsTick = Game.time;
+        }
+        return out;
+    }
+    const neighboring = Object.values(Game.map.describeExits(room.name) || {});
+    for (let n = 0; n < neighboring.length; n++) {
+        const neighbor = neighboring[n];
+        const exit = Game.map.findExit(room.name, neighbor);
+        if (!(exit > 0)) continue;
+        const exitTiles = room.find(exit);
+        if (!exitTiles || !exitTiles.length) continue;
+        out.push({
+            pos: exitTiles[Math.floor(exitTiles.length / 2)],
+            neighbor,
+        });
+    }
+    room._allExitAnchors = out;
+    room._allExitAnchorsTick = Game.time;
+    return out;
+}
+
+function exitAnchorCoveredBy(pos, anchors) {
+    if (!pos || !anchors) return false;
+    for (let i = 0; i < anchors.length; i++) {
+        if (pos.getRangeTo(anchors[i].pos) <= 4) return true;
+    }
+    return false;
+}
+
 function extraHasLink(extras, link) {
     for (let i = 0; i < extras.length; i++) {
         if (extras[i].link.id === link.id) return true;
@@ -1271,7 +1345,8 @@ function extraHasLink(extras, link) {
 /**
  * Keep at most: 1 hub (stamp tile, or a ring fallback only if the stamp is a
  * wall), 1 dump per source, 1 controller-area (hub receiver is never this slot),
- * 1 remote per active exit. Everything else is extra.
+ * 1 mineral dump, then remaining RCL8 slots on shortest-haul exit/intake
+ * (including a remote per active exit). Everything else is extra.
  * @param {Room} room
  */
 function classifyRoomLinks(room) {
@@ -1401,6 +1476,29 @@ function classifyRoomLinks(room) {
         }
     }
 
+    if (room.mineral) {
+        const area = [];
+        for (let i = 0; i < links.length; i++) {
+            const l = links[i];
+            if (keep[l.id]) continue;
+            if (isMineralLinkAt(l.pos, room)) area.push(l);
+        }
+        if (area.length) {
+            const chosen = pickBestLink(area, (l) => {
+                let score = 20 - l.pos.getRangeTo(room.mineral);
+                const container = mineralDumpContainer(room);
+                if (container && l.pos.isNearTo(container)) score += 10;
+                return score;
+            });
+            if (chosen && !keep[chosen.id]) keep[chosen.id] = 'mineral';
+            for (let i = 0; i < area.length; i++) {
+                if (!keep[area[i].id] && !extraHasLink(extras, area[i])) {
+                    extras.push({link: area[i], reason: 'duplicate-mineral'});
+                }
+            }
+        }
+    }
+
     if (rcl >= 8) {
         const anchors = activeRemoteExitAnchors(room);
         for (let a = 0; a < anchors.length; a++) {
@@ -1427,6 +1525,29 @@ function classifyRoomLinks(room) {
             for (let i = 0; i < nearby.length; i++) {
                 if (!keep[nearby[i].id] && !extraHasLink(extras, nearby[i])) {
                     extras.push({link: nearby[i], reason: 'duplicate-remote'});
+                }
+            }
+        }
+
+        const keptN = Object.keys(keep).length;
+        let slots = cap - keptN;
+        if (slots > 0) {
+            const intakeAnchors = allExitAnchors(room);
+            const ranked = [];
+            for (let i = 0; i < links.length; i++) {
+                const l = links[i];
+                if (keep[l.id] || extraHasLink(extras, l)) continue;
+                if (!exitAnchorCoveredBy(l.pos, intakeAnchors)) continue;
+                ranked.push({link: l, haul: haulRange(l.pos, room)});
+            }
+            ranked.sort((a, b) => a.haul - b.haul);
+            for (let i = 0; i < ranked.length && slots > 0; i++) {
+                keep[ranked[i].link.id] = 'intake';
+                slots--;
+            }
+            for (let i = 0; i < ranked.length; i++) {
+                if (!keep[ranked[i].link.id] && !extraHasLink(extras, ranked[i].link)) {
+                    extras.push({link: ranked[i].link, reason: 'duplicate-intake'});
                 }
             }
         }
@@ -1502,6 +1623,17 @@ function remoteExitCovered(room, anchor, classified) {
     return false;
 }
 
+function hasKeptMineralLink(classified, room) {
+    if (!room || !room.mineral) return true;
+    const links = room.links || [];
+    for (let i = 0; i < links.length; i++) {
+        const l = links[i];
+        if (!classified.keep[l.id] || classified.keep[l.id] === 'hub' || classified.keep[l.id] === 'battery') continue;
+        if (isMineralLinkAt(l.pos, room)) return true;
+    }
+    return false;
+}
+
 function isWantedLinkSite(pos, room, classified) {
     if (!pos) return false;
     const batteryPos = fastfillBatteryPos(room);
@@ -1537,6 +1669,22 @@ function isWantedLinkSite(pos, room, classified) {
             if (pos.getRangeTo(anchors[a].pos) > 4) continue;
             if (remoteExitCovered(room, anchors[a], classified)) continue;
             return true;
+        }
+        if (isMineralLinkAt(pos, room) && !hasKeptMineralLink(classified, room)) {
+            return true;
+        }
+        const intake = allExitAnchors(room);
+        const kept = Object.keys(classified.keep || {}).length;
+        if (kept < classified.cap && exitAnchorCoveredBy(pos, intake)) {
+            let covered = false;
+            for (let a = 0; a < intake.length; a++) {
+                if (pos.getRangeTo(intake[a].pos) > 4) continue;
+                if (remoteExitCovered(room, intake[a], classified)) {
+                    covered = true;
+                    break;
+                }
+            }
+            if (!covered) return true;
         }
     }
     return false;
@@ -1722,6 +1870,144 @@ function ensureHubLink(room) {
         }
     }
     return {ok: false, reason: 'fail'};
+}
+
+function fillLinkOccupied(pos, room) {
+    if (!pos) return true;
+    if (linkTileBlocked(pos)) return true;
+    const preferred = hubLinkPreferredPos(room);
+    if (preferred && pos.x === preferred.x && pos.y === preferred.y) return true;
+    return false;
+}
+
+function collectMineralLinkCandidates(room) {
+    const mineral = room && room.mineral;
+    const list = [];
+    if (!mineral) return list;
+    const seen = new Set();
+    const add = (pos) => {
+        if (!pos || fillLinkOccupied(pos, room)) return;
+        if (pos.getRangeTo && pos.getRangeTo(mineral) > 2) return;
+        const k = pos.x + ',' + pos.y;
+        if (seen.has(k)) return;
+        seen.add(k);
+        list.push(pos);
+    };
+    const container = mineralDumpContainer(room);
+    if (container) {
+        const around = adjacentPositions(container.pos || container);
+        for (let i = 0; i < around.length; i++) add(around[i]);
+    }
+    const origin = mineral.pos || mineral;
+    for (let dy = -2; dy <= 2; dy++) {
+        for (let dx = -2; dx <= 2; dx++) {
+            if (!dx && !dy) continue;
+            if (Math.max(Math.abs(dx), Math.abs(dy)) > 2) continue;
+            const x = origin.x + dx;
+            const y = origin.y + dy;
+            if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+            add(new RoomPosition(x, y, room.name));
+        }
+    }
+    list.sort((a, b) => {
+        const ra = linkTileOnRoadNet(a, room) ? 1 : 0;
+        const rb = linkTileOnRoadNet(b, room) ? 1 : 0;
+        if (ra !== rb) return ra - rb;
+        return haulRange(a, room) - haulRange(b, room);
+    });
+    return list;
+}
+
+function collectIntakeLinkCandidates(room) {
+    const anchors = allExitAnchors(room);
+    const existing = room.links || [];
+    const sites = room.constructionSites || [];
+    const out = [];
+    const seen = new Set();
+    for (let n = 0; n < anchors.length; n++) {
+        const startPos = anchors[n].pos;
+        let covered = false;
+        for (let i = 0; i < existing.length; i++) {
+            if (existing[i].pos.getRangeTo(startPos) <= 4) {
+                covered = true;
+                break;
+            }
+        }
+        if (covered) continue;
+        for (let i = 0; i < sites.length; i++) {
+            if (sites[i].structureType !== STRUCTURE_LINK) continue;
+            if (sites[i].pos.getRangeTo(startPos) <= 4) {
+                covered = true;
+                break;
+            }
+        }
+        if (covered) continue;
+        for (let xOff = -3; xOff <= 3; xOff++) {
+            for (let yOff = -3; yOff <= 3; yOff++) {
+                if (!xOff && !yOff) continue;
+                const x = startPos.x + xOff;
+                const y = startPos.y + yOff;
+                if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+                const k = x + ',' + y;
+                if (seen.has(k)) continue;
+                const pos = new RoomPosition(x, y, room.name);
+                if (fillLinkOccupied(pos, room)) continue;
+                seen.add(k);
+                out.push({
+                    pos,
+                    haul: haulRange(pos, room) + (linkTileOnRoadNet(pos, room) ? LINK_ON_ROAD_PENALTY : 0),
+                });
+            }
+        }
+    }
+    out.sort((a, b) => a.haul - b.haul || a.pos.x - b.pos.x || a.pos.y - b.pos.y);
+    const tiles = [];
+    for (let i = 0; i < out.length; i++) tiles.push(out[i].pos);
+    return tiles;
+}
+
+function tryFillLinkCandidates(room, candidates) {
+    for (let i = 0; i < candidates.length; i++) {
+        const pos = candidates[i];
+        const res = tryPlaceLink(room, pos);
+        if (res.ok) {
+            noteLayerTile(room, 'links', pos);
+            try {
+                invalidateRampartSpots(room, {soft: true});
+            } catch (e) { /* optional */
+            }
+            return {ok: true, x: pos.x, y: pos.y, shadow: res.shadow};
+        }
+        if (res.code === FailureCodes.SITE_BUDGET_ROOM
+            || res.code === FailureCodes.SITE_BUDGET_GLOBAL
+            || res.code === FailureCodes.BUDGET_RESERVED_FOR_HIGHER) {
+            return {ok: false, reason: 'no-budget', code: res.code};
+        }
+    }
+    return {ok: false, reason: 'no-pos'};
+}
+
+function placeFillLink(room) {
+    const mineral = room.mineral;
+    let hasMineral = false;
+    if (mineral) {
+        const links = room.links || [];
+        for (let i = 0; i < links.length; i++) {
+            if (links[i].id === room.memory.hubLink) continue;
+            if (isMineralLinkAt(links[i].pos, room)) {
+                hasMineral = true;
+                break;
+            }
+        }
+    }
+    if (mineral && !hasMineral) {
+        const r = tryFillLinkCandidates(room, collectMineralLinkCandidates(room));
+        if (r.ok) return Object.assign({kind: 'mineral'}, r);
+        if (r.reason === 'no-budget') return r;
+    }
+    const r = tryFillLinkCandidates(room, collectIntakeLinkCandidates(room));
+    if (r.ok) return Object.assign({kind: 'intake'}, r);
+    return r;
 }
 
 function placeLinks(room) {
@@ -1964,6 +2250,14 @@ function placeLinks(room) {
                 }
             }
         }
+    }
+
+    // 6. Remaining RCL8 cap: mineral dump, then shortest-haul exit/intake.
+    if (placed < MAX_SITES_PER_SUBPHASE && canPlaceNonHub()
+        && currentLinks + placed < linkLimit && rcl >= 8) {
+        const r = placeFillLink(room);
+        details.push(Object.assign({step: 'fill'}, r));
+        if (r.ok) placed++;
     }
 
     return {

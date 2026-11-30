@@ -33,9 +33,7 @@ function isTerrainWall(terrain, x, y) {
 }
 
 function isPassableStructure(structureType) {
-    return structureType === STRUCTURE_ROAD
-        || structureType === STRUCTURE_RAMPART
-        || structureType === STRUCTURE_CONTAINER;
+    return structureType === 'road' || structureType === 'rampart' || structureType === 'container';
 }
 
 const terrainCache = new WeakMap();
@@ -605,6 +603,333 @@ function stampKeepsAccess(terrain, hub, template, spec) {
 }
 
 /**
+ * Obstacle tiles of a stamp as plannedTiles for accessGuard.
+ * Roads / ramparts / containers are omitted — they stay walkable.
+ */
+function stampPlannedTiles(hub, template) {
+    const tiles = [];
+    if (!hub || !template) return tiles;
+    const hx = hub.x | 0;
+    const hy = hub.y | 0;
+    for (let e = 0; e < template.length; e++) {
+        const entry = template[e];
+        if (!entry || isPassableStructure(entry.structureType)) continue;
+        const pos = entry.pos || [];
+        for (let i = 0; i < pos.length; i++) {
+            tiles.push({
+                x: hx + pos[i].x,
+                y: hy + pos[i].y,
+                structureType: entry.structureType,
+            });
+        }
+    }
+    return tiles;
+}
+
+const KEY_STRUCTURE_TYPES = {
+    spawn: 1,
+    storage: 1,
+    terminal: 1,
+    tower: 1,
+    lab: 1,
+    factory: 1,
+    link: 1,
+    nuker: 1,
+    powerSpawn: 1,
+    observer: 1,
+};
+
+function posOf(obj) {
+    if (!obj) return null;
+    if (obj.x != null && obj.y != null) return obj;
+    if (obj.pos && obj.pos.x != null) return obj.pos;
+    return null;
+}
+
+function specFromRoom(room) {
+    const sources = [];
+    const list = (room && room.sources) || [];
+    for (let i = 0; i < list.length; i++) {
+        const p = posOf(list[i]);
+        if (p) sources.push({x: p.x | 0, y: p.y | 0});
+    }
+    const minerals = [];
+    const mins = [];
+    if (room && room.mineral) mins.push(room.mineral);
+    if (room && room.thorium) mins.push(room.thorium);
+    for (let i = 0; i < mins.length; i++) {
+        const p = posOf(mins[i]);
+        if (p) minerals.push({x: p.x | 0, y: p.y | 0});
+    }
+    const ctrl = room && room.controller && posOf(room.controller);
+    return {
+        sources,
+        minerals,
+        controller: ctrl ? {x: ctrl.x | 0, y: ctrl.y | 0} : null,
+        exits: {},
+    };
+}
+
+function normalizePlanned(plannedTiles) {
+    const out = [];
+    if (!plannedTiles) return out;
+    if (typeof plannedTiles.forEach === 'function' && plannedTiles.length == null) {
+        plannedTiles.forEach(function (k) {
+            if (typeof k === 'string') {
+                const comma = k.indexOf(',');
+                out.push({x: +k.slice(0, comma), y: +k.slice(comma + 1), structureType: 'extension'});
+            } else if (k && k.x != null) {
+                out.push({
+                    x: k.x | 0,
+                    y: k.y | 0,
+                    structureType: k.structureType || k.type || 'extension',
+                });
+            }
+        });
+        return out;
+    }
+    const list = plannedTiles;
+    for (let i = 0; i < list.length; i++) {
+        const t = list[i];
+        if (t == null) continue;
+        if (typeof t === 'number') {
+            out.push({x: t % 50, y: (t / 50) | 0, structureType: 'extension'});
+            continue;
+        }
+        if (t.x == null) continue;
+        out.push({
+            x: t.x | 0,
+            y: t.y | 0,
+            structureType: t.structureType || t.type || 'extension',
+        });
+    }
+    return out;
+}
+
+function pushObstacleKey(keys, terrain, x, y, structureType) {
+    if (!inBounds(x, y)) return;
+    if (isPassableStructure(structureType)) return;
+    if (structureType === 'extractor') return;
+    if (isTerrainWall(terrain, x, y) && structureType !== STRUCTURE_ROAD) return;
+    keys.add(keyOf(x, y));
+}
+
+function eachRoomStructure(room, fn) {
+    if (!room) return;
+    const seen = new Set();
+    const visit = (s) => {
+        if (!s) return;
+        const p = posOf(s);
+        if (!p) return;
+        const k = keyOf(p.x, p.y) + ':' + (s.structureType || s.type || '');
+        if (seen.has(k)) return;
+        seen.add(k);
+        fn(s, p);
+    };
+    const lists = [];
+    if (room.structures) lists.push(room.structures);
+    else if (typeof room.find === 'function') {
+        try {
+            lists.push(room.find(FIND_STRUCTURES));
+        } catch (e) { /* optional */
+        }
+    }
+    if (room.constructionSites) lists.push(room.constructionSites);
+    else if (typeof room.find === 'function') {
+        try {
+            lists.push(room.find(FIND_MY_CONSTRUCTION_SITES) || room.find(FIND_CONSTRUCTION_SITES));
+        } catch (e) { /* optional */
+        }
+    }
+    const typed = [
+        room.spawns, room.extensions, room.towers, room.links, room.labs,
+        room.constructedWalls, room.walls,
+    ];
+    if (room.storage) typed.push([room.storage]);
+    if (room.terminal) typed.push([room.terminal]);
+    if (room.factory) typed.push([room.factory]);
+    if (room.nuker) typed.push([room.nuker]);
+    if (room.powerSpawn) typed.push([room.powerSpawn]);
+    if (room.observer) typed.push([room.observer]);
+    for (let i = 0; i < lists.length; i++) {
+        const list = lists[i];
+        if (!list) continue;
+        for (let j = 0; j < list.length; j++) visit(list[j]);
+    }
+    for (let i = 0; i < typed.length; i++) {
+        const list = typed[i];
+        if (!list) continue;
+        for (let j = 0; j < list.length; j++) visit(list[j]);
+    }
+}
+
+function liveObstacleKeys(room, terrain) {
+    const keys = new Set();
+    const roads = new Set();
+    eachRoomStructure(room, function (s, p) {
+        const type = s.structureType || s.type;
+        if (type === 'road') {
+            roads.add(keyOf(p.x, p.y));
+            return;
+        }
+        if (s.type === 'constructionSite' && s.structureType === 'road') {
+            roads.add(keyOf(p.x, p.y));
+            return;
+        }
+        pushObstacleKey(keys, terrain, p.x, p.y, type);
+    });
+    return {keys, roads};
+}
+
+function packedPlanObstacles(room) {
+    const keys = new Set();
+    const plan = room && room.memory && room.memory.plan;
+    const layers = plan && plan.layers;
+    if (!layers) return keys;
+    const names = ['extensions', 'labs', 'towers', 'specials', 'core', 'spawn', 'links'];
+    for (let i = 0; i < names.length; i++) {
+        const packed = layers[names[i]] && layers[names[i]].packed;
+        if (!packed || !packed.length) continue;
+        for (let p = 0; p < packed.length; p++) {
+            const n = packed[p] | 0;
+            if (n < 0) continue;
+            keys.add(keyOf(n % 50, (n / 50) | 0));
+        }
+    }
+    return keys;
+}
+
+function plannedObstacleKeys(terrain, plannedTiles) {
+    const keys = new Set();
+    const roads = new Set();
+    const tiles = normalizePlanned(plannedTiles);
+    for (let i = 0; i < tiles.length; i++) {
+        const t = tiles[i];
+        if (t.structureType === STRUCTURE_ROAD) {
+            roads.add(keyOf(t.x, t.y));
+            continue;
+        }
+        pushObstacleKey(keys, terrain, t.x, t.y, t.structureType);
+    }
+    return {keys, roads, tiles};
+}
+
+function guardOrigin(room, plannedTiles) {
+    const tiles = normalizePlanned(plannedTiles);
+    for (let i = 0; i < tiles.length; i++) {
+        if (tiles[i].structureType === 'storage') {
+            return {x: tiles[i].x, y: tiles[i].y};
+        }
+    }
+    const storage = room && room.storage && posOf(room.storage);
+    if (storage) return {x: storage.x | 0, y: storage.y | 0};
+    const hub = (room && room.hub)
+        || (room && room.memory && room.memory.plan && room.memory.plan.anchors && room.memory.plan.anchors.hub)
+        || (room && room.memory && room.memory.bunkerHub);
+    if (hub && hub.x != null) return {x: hub.x | 0, y: hub.y | 0};
+    for (let i = 0; i < tiles.length; i++) {
+        if (tiles[i].structureType === 'spawn') {
+            return {x: tiles[i].x, y: tiles[i].y};
+        }
+    }
+    const spawn = room && room.spawns && room.spawns[0] && posOf(room.spawns[0]);
+    if (spawn) return {x: spawn.x | 0, y: spawn.y | 0};
+    return null;
+}
+
+function structureGoalTiles(terrain, x, y) {
+    const tiles = adjacentOpen(terrain, x, y);
+    if (tiles.length) return tiles;
+    return [{x, y, key: keyOf(x, y)}];
+}
+
+function keyStructureGroups(room, terrain, plannedTiles) {
+    const groups = [];
+    const seen = new Set();
+    const add = (x, y, id) => {
+        const k = keyOf(x, y);
+        if (seen.has(k)) return;
+        seen.add(k);
+        const tiles = structureGoalTiles(terrain, x, y);
+        if (!tiles.length) return;
+        groups.push({id: id || ('key:' + k), tiles});
+    };
+    eachRoomStructure(room, function (s, p) {
+        const type = s.structureType || s.type;
+        if (!KEY_STRUCTURE_TYPES[type]) return;
+        add(p.x | 0, p.y | 0, type + ':' + keyOf(p.x, p.y));
+    });
+    const tiles = normalizePlanned(plannedTiles);
+    for (let i = 0; i < tiles.length; i++) {
+        const t = tiles[i];
+        if (!KEY_STRUCTURE_TYPES[t.structureType]) continue;
+        add(t.x, t.y, t.structureType + ':' + keyOf(t.x, t.y));
+    }
+    return groups;
+}
+
+/**
+ * Shared access check used by hub scoring and every later placer.
+ *
+ * True when plannedTiles, together with live obstacle structures and walls
+ * (the seal), still leave an owner-walkable path from storage (or the hub)
+ * to every source harvest tile, the controller, and the mineral — and every
+ * key structure (spawn/storage/terminal/tower/lab/link/factory/nuker/
+ * powerSpawn/observer) stays reachable. Roads, ramparts, and containers
+ * are walkable. Exits are not required: that is the seal/remote check.
+ *
+ * @param {Room} room
+ * @param {Array|{forEach:Function}|null} plannedTiles
+ * @returns {boolean}
+ */
+function accessGuard(room, plannedTiles) {
+    if (!room) return false;
+    let terrain = null;
+    try {
+        terrain = room.getTerrain ? room.getTerrain() : Game.map.getRoomTerrain(room.name);
+    } catch (e) {
+        terrain = null;
+    }
+    if (!terrain) return true;
+
+    const spec = specFromRoom(room);
+    const live = liveObstacleKeys(room, terrain);
+    const packed = packedPlanObstacles(room);
+    let combined = plannedTiles;
+    if (typeof Game !== 'undefined'
+        && room._accessPlacedTick === Game.time
+        && room._accessPlaced
+        && room._accessPlaced.length) {
+        combined = normalizePlanned(plannedTiles).concat(room._accessPlaced);
+    }
+    const extra = plannedObstacleKeys(terrain, combined);
+    const obstacles = new Set(live.keys);
+    packed.forEach(function (k) { obstacles.add(k); });
+    extra.keys.forEach(function (k) { obstacles.add(k); });
+    const blocked = blockedSet(terrain, obstacles, spec);
+    live.roads.forEach(function (k) { blocked.delete(k); });
+    extra.roads.forEach(function (k) { blocked.delete(k); });
+
+    const origin = guardOrigin(room, extra.tiles);
+    if (!origin) return true;
+
+    const groups = [];
+    const targets = accessGroups(terrain, spec);
+    for (let g = 0; g < targets.length; g++) groups.push(targets[g]);
+    const keys = keyStructureGroups(room, terrain, extra.tiles);
+    for (let g = 0; g < keys.length; g++) groups.push(keys[g]);
+    if (!groups.length) return true;
+
+    const seeds = coreSeeds(origin, blocked);
+    if (!seeds.length) return false;
+    const placed = floodMeta(seeds, blocked, groups);
+    for (let g = 0; g < groups.length; g++) {
+        if (!(placed.first && placed.first[g])) return false;
+    }
+    return true;
+}
+
+/**
  * Prefer `preferred` (the stamp), then `extras`, skipping reserved walk tiles.
  * Both lists may include swamp. Stops at `limit` (60).
  */
@@ -750,6 +1075,8 @@ module.exports = {
     reservePaths,
     cachedAccess,
     stampKeepsAccess,
+    stampPlannedTiles,
+    accessGuard,
     hubSitsOnHarvest,
     coreSeeds,
     spawnsCanLeave,
