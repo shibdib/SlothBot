@@ -161,10 +161,10 @@ setDist('W0N1', 'W0N4', 3);
 INTEL.W0N4 = {owner: 'Enemy'};
 Memory.targetRooms.W0N4 = {type: 'roomDenial', assignedRoom: 'W0N1'};
 rampartThreat.refreshRampartThreat(home, 154);
-check(rampartThreat.rampartThreatLevel(home, 154) === 1,
-    'waller cache is still band 1 when the dest is a hostile 3 rooms away');
-check(flow.barrierHitsTarget(home, false) === 30000000,
-    'waller pump target is still 30M (cached band, dest not excluded)');
+check(rampartThreat.rampartThreatLevel(home, 154) === 0,
+    'waller cache stays band 0 when the only nearby hostile is the attack dest');
+check(flow.barrierHitsTarget(home, false) === 10000000,
+    'waller pump stays on the 10M floor when the dest is excluded from the scan');
 check(flow.barrierHitsTarget(home, false, {excludeThreatDests: ['W0N4']}) === 10000000,
     'gate target ignores the attack dest and stays on the 10M floor');
 check(rampartThreat.rampartThreatLevelExcluding(home, ['W0N4'], 154) === 0,
@@ -183,7 +183,12 @@ setDist('W0N1', 'W0N2', 2);
 INTEL.W0N2 = {owner: 'Other'};
 home._offViewTick = 0;
 home._offViews = {};
-check(rampartThreat.rampartThreatLevelExcluding(home, ['W0N4'], 154) === 1,
+Game.time = 180;
+check(rampartThreat.refreshRampartThreat(home, 180) === 1,
+    'a third-party hostile still lifts the waller cache to band 1');
+check(flow.barrierHitsTarget(home, false) === 30000000,
+    'a third-party hostile still lifts the waller pump to 30M');
+check(rampartThreat.rampartThreatLevelExcluding(home, ['W0N4'], 180) === 1,
     'a second hostile within 5 rooms still lifts the gate band to 1');
 check(gate.roomView(home, item).rampartTarget === 30000000,
     'a third-party hostile still 30M-gates a new (uncommitted) attack');

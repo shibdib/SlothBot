@@ -106,9 +106,29 @@ function scanNeighbors(name, exclude) {
     return out;
 }
 
+const ATTACK_OPS = {roomDenial: 1, stronghold: 1, harass: 1, remoteDenial: 1};
+
+/** Destinations of active attacks. Those rooms are not near-threat for this origin. */
+function activeAttackDests() {
+    const dests = [];
+    if (typeof Memory === 'undefined' || !Memory) return dests;
+    const take = (map) => {
+        if (!map) return;
+        for (const dest in map) {
+            const op = map[dest];
+            const typ = op && (op.type || op.operation);
+            if (typ && ATTACK_OPS[typ]) dests.push(dest);
+        }
+    };
+    take(Memory.targetRooms);
+    take(Memory.auxiliaryTargets);
+    return dests;
+}
+
 /**
  * Cadence-gated refresh. Call from the waller queue, not per barrier call.
- * Returns the band after the refresh.
+ * Returns the band after the refresh. Active attack dests are excluded so
+ * sieging a nearby room does not itself lift this origin to the 30M/100M band.
  */
 function refreshRampartThreat(room, now) {
     const t = nowOf(now);
@@ -118,7 +138,7 @@ function refreshRampartThreat(room, now) {
     heap._rtNext = t + REFRESH_EVERY;
 
     const own = (typeof INTEL !== 'undefined' && INTEL) ? INTEL[room.name] : undefined;
-    const scan = scanNeighbors(room.name);
+    const scan = scanNeighbors(room.name, activeAttackDests());
     const threat = threatOf(own, t);
     const scouting = !!(own && (own.hostilePower || 0) > 0 && scan.near);
 
@@ -139,8 +159,9 @@ function rampartThreatLevel(room, now) {
 
 /**
  * Live band for the offensive spawn gate. Does not read or write the waller
- * cache, so a pump target of 30M/100M is unchanged. `exclude` is destinations
- * that must not count as near-threat when gating that same attack.
+ * cache. `exclude` is destinations that must not count as near-threat when
+ * gating that same attack. The waller refresh applies the same dest exclusion
+ * via activeAttackDests(); the 10M/30M/100M constants are unchanged.
  */
 function rampartThreatLevelExcluding(room, exclude, now) {
     const t = nowOf(now);
@@ -158,6 +179,7 @@ module.exports = {
     refreshRampartThreat,
     rampartThreatLevel,
     rampartThreatLevelExcluding,
+    activeAttackDests,
     NEAR_RANGE,
     REFRESH_EVERY,
     BAND_FRONT_TTL,
