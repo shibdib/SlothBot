@@ -45,7 +45,7 @@ const MATRIX_HEAP = {owned: Object.create(null), remote: Object.create(null)};
 const TERRAIN_MATRIX = Object.create(null);
 const FAILED_PATH_RETRY = 50;
 /** Bump when desired-set geometry changes (lab collar, walkway, extension spurs, …) so packed plans rebuild. */
-const OWNED_ROAD_PLAN_REV = 10;
+const OWNED_ROAD_PLAN_REV = 13;
 const ROAD_CARDINALS = [[0, -1], [0, 1], [-1, 0], [1, 0]];
 const ROAD_OCT = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
 /** PathFinder surcharge on a tile whose removal disconnects the haul trunk. */
@@ -232,7 +232,7 @@ function collectPlannedExtensionKeys(room) {
             tiles = require('planTemplates').fastfillExtensionTiles(hub.x, hub.y) || [];
         } catch (e) { /* ignore */
         }
-        const trunk = collectTrunkTwoWideKeys(room);
+        const trunk = reserveTrunkLanes(room);
         for (let i = 0; i < tiles.length; i++) {
             const key = getPosKey(tiles[i]);
             // The 2-wide haul trunk wins past the hub apron. Chebyshev 1
@@ -255,12 +255,11 @@ function collectPlannedExtensionKeys(room) {
     return keys;
 }
 
-/** Hub stand and fastfill seats are where a 0-MOVE creep sits, not a road. */
-function collectStandRoadKeys(room) {
+/** Fastfill 0-MOVE filler seats. Reserved before any haul-lane flood. */
+function collectFillerSeatKeys(room) {
     const keys = new Set();
     const hub = room && room.hub;
     if (!hub) return keys;
-    keys.add(getPosKey(hub));
     let mode = 'bunker';
     try {
         mode = roomLayoutMode(room);
@@ -275,6 +274,14 @@ function collectStandRoadKeys(room) {
     for (let i = 0; i < seats.length; i++) {
         keys.add(getPosKey({x: hub.x + seats[i].x, y: hub.y + seats[i].y}));
     }
+    return keys;
+}
+
+/** Hub stand and fastfill seats are where a 0-MOVE creep sits, not a road. */
+function collectStandRoadKeys(room) {
+    const keys = collectFillerSeatKeys(room);
+    const hub = room && room.hub;
+    if (hub) keys.add(getPosKey(hub));
     return keys;
 }
 
@@ -348,7 +355,7 @@ function collectCoreStampBlockKeys(room) {
     return keys;
 }
 
-function addTrunkShoulder(keys, x, y, px, py, blocked, terrain, seats, origin, layoutRoads) {
+function addTrunkShoulder(keys, x, y, px, py, blocked, terrain, seats, origin, layoutRoads, allowSeatTouch) {
     let dx = 0;
     let dy = 0;
     if (px != null) {
@@ -367,6 +374,11 @@ function addTrunkShoulder(keys, x, y, px, py, blocked, terrain, seats, origin, l
             if (sx < 1 || sx > 48 || sy < 1 || sy > 48) continue;
             const key = sx + 'x' + sy;
             if (blocked.has(key) || seats.has(key)) continue;
+            // A shoulder that 8-touches a seat is a shortcut through the
+            // 0-MOVE stand. Never treat the seat as the second lane.
+            const nearHub = origin
+                && Math.max(Math.abs(x - origin.x), Math.abs(y - origin.y)) <= 4;
+            if (tileNearSeats(sx, sy, seats, nearHub ? 2 : 1) && !allowSeatTouch) continue;
             if (terrain.get(sx, sy) === TERRAIN_MASK_WALL) continue;
             if (origin && sx === origin.x && sy === origin.y) continue;
             if (skipLayout && layoutRoads && layoutRoads.has(key)) continue;
@@ -480,6 +492,24 @@ function floodTrunkTo(origin, blocked, terrain, extraBlock, goalSet) {
 }
 
 /**
+ * True when extraKey is a cut of the hub-to-goal walk with seats already
+ * in `blocked` (non-walkable). A seat must not count as the second lane.
+ */
+function isUniqueTrunkCut(origin, blocked, terrain, extraKey, goalSet) {
+    if (!extraKey || !goalSet || !goalSet.size) return false;
+    return !floodTrunkTo(origin, blocked, terrain, extraKey, goalSet);
+}
+
+function tileNearSeats(x, y, seats, range) {
+    if (!seats || !seats.size) return false;
+    for (const key of seats) {
+        const parts = key.split('x');
+        if (Math.max(Math.abs(x - Number(parts[0])), Math.abs(y - Number(parts[1]))) <= range) return true;
+    }
+    return false;
+}
+
+/**
  * Keep the tile east of the stamp road column open at the hub apron so
  * that column is not a unique cut once the cluster packs around it.
  */
@@ -500,6 +530,7 @@ function addFastfillSeatBypass(keys, origin, blocked, terrain, seats) {
         if (seats.has(key) || blocked.has(key)) return;
         if (terrain.get(x, y) === TERRAIN_MASK_WALL) return;
         if (x === origin.x && y === origin.y) return;
+        if (tileNearSeats(x, y, seats, 2)) return;
         keys.add(key);
     };
     // East of the stamp road column at the hub apron: the packed cluster
@@ -509,9 +540,14 @@ function addFastfillSeatBypass(keys, origin, blocked, terrain, seats) {
 
 /**
  * Hub-to-source/controller/mineral tiles plus a walkable shoulder.
- * Cached per room/origin/mode/goals across ticks.
+ * Filler seats are reserved first and treated as walls for uniqueness:
+ * punching a stamp tile beside a seat opens a shortcut the checker walks
+ * through the 0-MOVE stand. Cached per room/origin/mode/goals.
+ *
+ * Reusable helper for later access-guard work: returns the reserved
+ * walkable lane set (seats themselves are not in the set).
  */
-function collectTrunkTwoWideKeys(room) {
+function reserveTrunkLanes(room) {
     const empty = new Set();
     if (!room) return empty;
     const origin = getRoadOrigin(room);
@@ -531,7 +567,9 @@ function collectTrunkTwoWideKeys(room) {
     const keys = new Set();
     const cuts = new Set();
     const terrain = Game.map.getRoomTerrain(room.name);
+    const seats = collectFillerSeatKeys(room);
     const blocked = collectBlockedRoadKeys(room);
+    for (const key of seats) blocked.add(key);
     const harvestAdj = collectHarvestAdjKeys(room);
     const containers = collectContainerRoadKeys(room);
     for (const key of containers) {
@@ -539,14 +577,7 @@ function collectTrunkTwoWideKeys(room) {
     }
     const core = collectCoreStampBlockKeys(room);
     for (const key of core) blocked.add(key);
-    const stands = collectStandRoadKeys(room);
     const hubKey = getPosKey(origin);
-    const seats = new Set();
-    for (const key of stands) {
-        if (key === hubKey) continue;
-        blocked.add(key);
-        seats.add(key);
-    }
 
     const stampExt = new Set();
     if (mode === 'fastfill') {
@@ -572,20 +603,119 @@ function collectTrunkTwoWideKeys(room) {
         keys.add(cur);
     };
 
-    const markStack = (stack) => {
+    const stackHasNarrow = (stack) => {
+        if (!stack || !stack.length) return false;
+        const probe = new Set();
+        let prevX = origin.x;
+        let prevY = origin.y;
+        for (let i = 0; i < stack.length; i++) {
+            const cur = stack[i];
+            const parts = cur.split('x');
+            const x = Number(parts[0]);
+            const y = Number(parts[1]);
+            const wide = addTrunkShoulder(
+                probe, x, y, prevX, prevY, blocked, terrain, seats, origin, layoutRoads, false);
+            // A 1-wide against the packed stamp is expected. A 1-wide
+            // far from seats is a terrain cut the through-stamp path
+            // should replace.
+            if (!wide && !tileNearSeats(x, y, seats, 4)) return true;
+            prevX = x;
+            prevY = y;
+        }
+        return false;
+    };
+
+    const pathStack = (endKey, parentMap) => {
+        if (!endKey) return [];
+        let k = endKey;
+        let guard = 0;
+        const stack = [];
+        while (k && k !== originKey && guard++ < 3000) {
+            stack.push(k);
+            k = parentMap[k];
+        }
+        stack.reverse();
+        return stack;
+    };
+
+    // Packed around (stamp as walls) is 1-wide on a terrain cut: punch
+    // the through-stamp path for that goal unless that path 8-touches a
+    // seat. Otherwise keep the cheby-3 seat ring packed.
+    const punchGoals = new Set();
+    let reach2 = null;
+    let blocked2 = null;
+    if (mode === 'fastfill' && stampExt.size) {
+        blocked2 = new Set(blocked);
+        for (const key of stampExt) blocked2.add(key);
+        reach2 = floodReach(origin, blocked2, terrain);
+        const nearestAdj = (pos, seenMap) => {
+            if (!pos) return null;
+            let best = null;
+            let bestRange = Infinity;
+            for (let dy = -1; dy <= 1; dy++) {
+                for (let dx = -1; dx <= 1; dx++) {
+                    if (!dx && !dy) continue;
+                    const x = pos.x + dx;
+                    const y = pos.y + dy;
+                    if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+                    const key = x + 'x' + y;
+                    if (!seenMap.has(key)) continue;
+                    const range = Math.max(Math.abs(x - origin.x), Math.abs(y - origin.y));
+                    if (range < bestRange) {
+                        bestRange = range;
+                        best = key;
+                    }
+                }
+            }
+            return best;
+        };
+        const stackTouchesSeats = (stack) => {
+            for (let i = 0; i < stack.length; i++) {
+                const parts = stack[i].split('x');
+                if (tileNearSeats(Number(parts[0]), Number(parts[1]), seats, 1)) return true;
+            }
+            return false;
+        };
+        const probeGoal = (pos) => {
+            const around = nearestAdj(pos, reach2.seen);
+            if (!around || !stackHasNarrow(pathStack(around, reach2.parent))) return;
+            const through = nearestAdj(pos, seen);
+            const throughStack = pathStack(through, parent);
+            if (throughStack.length && !stackTouchesSeats(throughStack)) {
+                punchGoals.add(pos.x + 'x' + pos.y);
+            }
+        };
+        for (let i = 0; i < sources.length; i++) {
+            probeGoal(sources[i] && (sources[i].pos || sources[i]));
+        }
+        if (room.controller && room.controller.pos) probeGoal(room.controller.pos);
+        if (room.mineral && room.mineral.pos) probeGoal(room.mineral.pos);
+        if (room.thorium && room.thorium.pos) probeGoal(room.thorium.pos);
+    }
+
+    const markStack = (stack, packSeatRing) => {
         if (!stack || !stack.length) return [];
         let prevX = origin.x;
         let prevY = origin.y;
         const needBypass = [];
         for (let i = 0; i < stack.length; i++) {
             const cur = stack[i];
-            takeTile(cur);
             const parts = cur.split('x');
             const x = Number(parts[0]);
             const y = Number(parts[1]);
+            // Stamp tiles in the cheby-3 ring around seats stay packed
+            // unless this goal's packed around-path is a far terrain cut
+            // and the through-stamp path does not 8-touch a seat.
+            if (packSeatRing && stampExt.has(cur) && tileNearSeats(x, y, seats, 3)) {
+                prevX = x;
+                prevY = y;
+                continue;
+            }
+            takeTile(cur);
             // Width-2 on the haul path; a later stamp/backfill fill of the
             // shoulder is what turns an open corridor into a cut.
-            const wide = addTrunkShoulder(keys, x, y, prevX, prevY, blocked, terrain, seats, origin, layoutRoads);
+            const wide = addTrunkShoulder(
+                keys, x, y, prevX, prevY, blocked, terrain, seats, origin, layoutRoads, false);
             if (!wide) {
                 needBypass.push(cur);
                 cuts.add(cur);
@@ -596,7 +726,7 @@ function collectTrunkTwoWideKeys(room) {
         return needBypass;
     };
 
-    const markPath = (endKey, seenMap, parentMap, extraBlocked, goalSet, allowBypass) => {
+    const markPath = (endKey, seenMap, parentMap, extraBlocked, goalSet, allowBypass, packSeatRing) => {
         if (!endKey || !seenMap.has(endKey)) return;
         let k = endKey;
         let guard = 0;
@@ -606,18 +736,19 @@ function collectTrunkTwoWideKeys(room) {
             k = parentMap[k];
         }
         stack.reverse();
-        const needBypass = markStack(stack);
-        if (!allowBypass) return;
         const wall = extraBlocked || blocked;
+        const needBypass = markStack(stack, packSeatRing);
+        if (!allowBypass) return;
         const bypassN = needBypass.length < 2 ? needBypass.length : 2;
         for (let i = 0; i < bypassN; i++) {
             const alt = floodTrunkTo(origin, wall, terrain, needBypass[i], goalSet);
-            if (alt) markStack(alt);
+            if (alt) markStack(alt, packSeatRing);
         }
     };
 
     const addAdjGoals = (pos, seenMap, parentMap, extraBlocked, allowBypass) => {
         if (!pos) return;
+        const packSeatRing = !punchGoals.has(pos.x + 'x' + pos.y);
         const goalSet = new Set();
         let best = null;
         let bestRange = Infinity;
@@ -637,7 +768,7 @@ function collectTrunkTwoWideKeys(room) {
                 }
             }
         }
-        markPath(best, seenMap, parentMap, extraBlocked, goalSet, allowBypass);
+        markPath(best, seenMap, parentMap, extraBlocked, goalSet, allowBypass, packSeatRing);
     };
 
     for (let i = 0; i < sources.length; i++) {
@@ -656,10 +787,7 @@ function collectTrunkTwoWideKeys(room) {
 
     // Second flood: stamp extensions will be built, so also 2-wide the
     // corridor that remains after they land.
-    if (mode === 'fastfill' && stampExt.size) {
-        const blocked2 = new Set(blocked);
-        for (const key of stampExt) blocked2.add(key);
-        const reach2 = floodReach(origin, blocked2, terrain);
+    if (reach2 && blocked2) {
         for (let i = 0; i < sources.length; i++) {
             const s = sources[i] && (sources[i].pos || sources[i]);
             addAdjGoals(s, reach2.seen, reach2.parent, blocked2, false);
@@ -684,7 +812,7 @@ function collectTrunkTwoWideKeys(room) {
 }
 
 function getTrunkRoadTiles(room) {
-    return collectTrunkTwoWideKeys(room);
+    return reserveTrunkLanes(room);
 }
 
 /**
@@ -711,7 +839,7 @@ function applyTrunkTrafficBias(matrix, room, origin) {
     // Penalize the 1-wide cuts, not the whole 2-wide corridor: adding cost
     // on the corridor made PathFinder abandon it. Re-flooding the matrix
     // per tile was a second room walk on every buildRoom.
-    collectTrunkTwoWideKeys(room);
+    reserveTrunkLanes(room);
     let mode = 'bunker';
     try {
         mode = roomLayoutMode(room);
@@ -2930,4 +3058,7 @@ module.exports = {
     clearOwnedMatrixHeap,
     pruneOwnedPlannedBlocked,
     getTrunkRoadTiles,
+    reserveTrunkLanes,
+    collectFillerSeatKeys,
+    isUniqueTrunkCut,
 };
