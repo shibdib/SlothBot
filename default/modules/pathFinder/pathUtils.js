@@ -357,6 +357,14 @@ function creepTravelRoom(creep) {
         }
         if (remote && !carrying) return remote;
     }
+    // preHauler keeps the child room in destination for its whole life. Empty,
+    // it is walking back to the colony to refill; reading destination made
+    // borderCheck yank it inland on the child's exit and let it sit (and get
+    // carried back) on the neighbor's exit that faces the child.
+    if (mem.role === 'preHauler' && mem.colony) {
+        const carrying = !!(creep.store && creep.store.getUsedCapacity && creep.store.getUsedCapacity());
+        return carrying ? (mem.destination || mem.colony) : mem.colony;
+    }
     return mem.destination;
 }
 

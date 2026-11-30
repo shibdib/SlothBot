@@ -429,6 +429,23 @@ const hopTarget = () => new RoomPosition(25, 25, 'E37S16');
     assert(e.moves.length === 1 && e.moves[0] === RIGHT, 'hauler on the west exit steps inland');
 }
 
+// Arrival exit + "retry with maze ops next tick": a no-move return on 0/49
+// lets the engine carry the creep back out (ptH8724 bounced E42S9 (49,28) <->
+// E43S9 (0,28) until it died). The deferral steps inland first.
+{
+    const a = makeCreep('ptH-arrive', 49, 20, {role: 'preHauler', colony: 'E37S16', destination: 'E38S18'});
+    step(a, hopTarget(), {range: 22});
+    assert(a.memory._mazeOpsRetry === Game.time, 'arrival tick defers to a maze-ops retry');
+    assert(a.moves.length === 1 && a.moves[0] === LEFT,
+        'arrival-exit retry steps inland instead of sitting on the east exit, got ' + JSON.stringify(a.moves));
+}
+
+{
+    const m = makeCreep('att-arrive', 49, 20, {role: 'attacker', military: true});
+    step(m, hopTarget(), {range: 22});
+    assert(m.moves.length === 0, 'military arrival keeps its own exit rules');
+}
+
 // --- idleFor: never end an idle tick on the exit edge (civilians only) ---
 
 const idleFor = loadIdleFor();
@@ -469,6 +486,29 @@ const idleFor = loadIdleFor();
     const c = idleCreep(49, 20, {role: 'hauler', destination: 'E38S18'});
     idleFor.call(c, 5);
     assert(c.moves.length === 0, 'dest-facing exit is exempt, same as borderCheck');
+}
+
+{
+    // preHauler: destination is the child room for the whole life. An empty one
+    // is walking home, so an exit facing the child is not its crossing.
+    const c = idleCreep(49, 20, {role: 'preHauler', colony: 'E36S18', destination: 'E38S18'});
+    c.store = {getUsedCapacity() { return 0; }};
+    idleFor.call(c, 5);
+    assert(c.moves.length === 1 && c.moves[0] === LEFT, 'empty preHauler steps off the exit that faces its child room');
+}
+
+{
+    const c = idleCreep(49, 20, {role: 'preHauler', colony: 'E36S18', destination: 'E38S18'});
+    c.store = {getUsedCapacity() { return 1250; }};
+    idleFor.call(c, 5);
+    assert(c.moves.length === 0, 'loaded preHauler keeps the exit toward its child room');
+}
+
+{
+    const c = idleCreep(0, 20, {role: 'preHauler', colony: 'E36S18', destination: 'E38S18'});
+    c.store = {getUsedCapacity() { return 0; }};
+    idleFor.call(c, 5);
+    assert(c.moves.length === 0, 'empty preHauler keeps the exit toward its colony');
 }
 
 // --- Economy partial result: cached, reused, creep still steps ---
