@@ -273,11 +273,35 @@ function labSnapshotReady(room) {
     return true;
 }
 
+function structXY(s) {
+    if (!s) return null;
+    if (s.pos && s.pos.x != null) return s.pos;
+    if (s.x != null && s.y != null) return s;
+    return null;
+}
+
+function trapWallList(room) {
+    return (room && room.memory && room.memory.quadTrapWalls) || [];
+}
+
+function wallCount(room) {
+    const listed = room.constructedWalls || room.walls || [];
+    if (listed.length) return listed.length;
+    const structs = room.structures || [];
+    let n = 0;
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (s && (s.structureType === STRUCTURE_WALL || s.type === 'constructedWall')) n++;
+    }
+    return n;
+}
+
 function labLayersFinger(room) {
     const layers = room && room.memory && room.memory.plan && room.memory.plan.layers;
     const roads = layers && layers.roads && layers.roads.packed;
     const ext = layers && layers.extensions && layers.extensions.packed;
-    const walls = room.constructedWalls || room.walls || [];
+    const walls = wallCount(room);
+    const traps = trapWallList(room).length;
     let roadH = roads ? roads.length : 0;
     if (roads) {
         for (let i = 0; i < roads.length; i += 8) roadH = (roadH + (roads[i] | 0)) | 0;
@@ -286,7 +310,7 @@ function labLayersFinger(room) {
     if (ext) {
         for (let i = 0; i < ext.length; i += 8) extH = (extH + (ext[i] | 0)) | 0;
     }
-    return roadH + '|' + extH + '|' + walls.length;
+    return roadH + '|' + extH + '|' + walls + '|' + traps;
 }
 
 /**
@@ -312,8 +336,248 @@ function labClearPre(room) {
     state.preReady = 0;
     state.preStep = '';
     state.preFinger = '';
+    state.preOverlayPath = 0;
+    state.preOverlayTraffic = 0;
     state.quiet = 0;
     state.finger = '';
+}
+
+function chainHits(parent, n, p) {
+    let guard = 0;
+    while (n >= 0 && guard++ < 80) {
+        if (n === p) return true;
+        const prev = parent[n];
+        if (prev === n || prev < 0) return false;
+        n = prev;
+    }
+    return false;
+}
+
+function pathTileCut(parent, path, pi, blocked) {
+    const p = path[pi];
+    for (let j = pi + 1; j < path.length; j++) {
+        const t = path[j];
+        const x = t % 50;
+        const y = (t / 50) | 0;
+        for (let d = 0; d < DIRS8.length; d++) {
+            const nx = x + DIRS8[d][0];
+            const ny = y + DIRS8[d][1];
+            if (nx < 0 || ny < 0 || nx > 49 || ny > 49) continue;
+            const ni = ny * 50 + nx;
+            if (ni === p || blocked[ni] || parent[ni] === -1) continue;
+            if (!chainHits(parent, ni, p)) return false;
+        }
+    }
+    return true;
+}
+
+function reachedAdj(parent, blocked, x, y) {
+    for (let d = 0; d < DIRS8.length; d++) {
+        const nx = x + DIRS8[d][0];
+        const ny = y + DIRS8[d][1];
+        if (nx < 0 || ny < 0 || nx > 49 || ny > 49) continue;
+        const ni = ny * 50 + nx;
+        if (blocked[ni] || parent[ni] === -1) continue;
+        return true;
+    }
+    return false;
+}
+
+function floodStart(parent) {
+    if (!parent) return -1;
+    for (let i = 0; i < 2500; i++) if (parent[i] === i) return i;
+    return -1;
+}
+
+function paintGoals(parent, room) {
+    const path = new Uint8Array(2500);
+    const paths = [];
+    const paint = (gx, gy) => {
+        let best = -1;
+        let bestD = 99;
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                const nx = gx + dx;
+                const ny = gy + dy;
+                if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
+                const ni = ny * 50 + nx;
+                if (parent[ni] === -1) continue;
+                const d = Math.max(Math.abs(dx), Math.abs(dy));
+                if (d < bestD) { bestD = d; best = ni; }
+            }
+        }
+        const one = [];
+        let cur = best;
+        let guard = 0;
+        while (cur >= 0 && guard++ < 80) {
+            one.push(cur);
+            path[cur] = 1;
+            const prev = parent[cur];
+            if (prev === cur || prev < 0) break;
+            cur = prev;
+        }
+        one.reverse();
+        if (one.length) paths.push(one);
+    };
+    const sources = room.sources || [];
+    for (let i = 0; i < sources.length; i++) {
+        const p = sources[i] && sources[i].pos;
+        if (p) paint(p.x, p.y);
+    }
+    if (room.controller && room.controller.pos) paint(room.controller.pos.x, room.controller.pos.y);
+    return {path: path, paths: paths};
+}
+
+/**
+ * One BFS with the pack marked solid, seeded at the same start as the
+ * cached haul flood. Per-path-tile searches were the trial cost.
+ */
+function overlayFlood(room, labTiles) {
+    const baseBlocked = room._labWalkBlocked;
+    const roads = room._labRoads;
+    const baseParent = room._labParent;
+    if (!baseBlocked || !baseParent) return null;
+    const blocked = new Uint8Array(baseBlocked);
+    if (labTiles) {
+        for (let i = 0; i < labTiles.length; i++) blocked[labTiles[i] | 0] = 1;
+    }
+    const terrain = Game.map.getRoomTerrain(room.name);
+    const walk = (i) => {
+        if (i < 0 || i >= 2500 || blocked[i]) return false;
+        const x = i % 50;
+        const y = (i / 50) | 0;
+        if (terrain.get(x, y) & TERRAIN_MASK_WALL) return !!(roads && roads[i]);
+        return true;
+    };
+    const parent = new Int32Array(2500);
+    parent.fill(-1);
+    const start = floodStart(baseParent);
+    if (start < 0 || !walk(start)) return {parent: parent, blocked: blocked, paths: []};
+    parent[start] = start;
+    const q = [start];
+    let qi = 0;
+    while (qi < q.length) {
+        const cur = q[qi++];
+        const x = cur % 50;
+        const y = (cur / 50) | 0;
+        for (let d = 0; d < DIRS8.length; d++) {
+            const nx = x + DIRS8[d][0];
+            const ny = y + DIRS8[d][1];
+            if (nx < 0 || ny < 0 || nx > 49 || ny > 49) continue;
+            const ni = ny * 50 + nx;
+            if (parent[ni] !== -1 || !walk(ni)) continue;
+            parent[ni] = cur;
+            q.push(ni);
+        }
+    }
+    const painted = paintGoals(parent, room);
+    return {parent: parent, blocked: blocked, paths: painted.paths, path: painted.path};
+}
+
+/**
+ * Path and traffic fails on one flood. Pre-score uses the cached haul
+ * tree; a candidate is the same walk with that pack solid.
+ */
+function scoreFlood(room, hub, labTiles) {
+    const snap = labTiles && labTiles.length ? overlayFlood(room, labTiles)
+        : {parent: room._labParent, blocked: room._labWalkBlocked, paths: room._labGoalPaths};
+    const parent = snap && snap.parent;
+    const blocked = snap && snap.blocked;
+    const paths = snap && snap.paths;
+    if (!parent || !blocked) return {path: 0, traffic: 0};
+    const labs = new Uint8Array(2500);
+    if (labTiles) {
+        for (let i = 0; i < labTiles.length; i++) labs[labTiles[i] | 0] = 1;
+    }
+    let pathFails = 0;
+    const seal = new Uint8Array(2500);
+    if (labTiles) {
+        try {
+            const spots = require('planGeomRamparts').getPerimeterSpots(room.name) || [];
+            for (let i = 0; i < spots.length; i++) {
+                const p = spots[i];
+                if (p) seal[p.y * 50 + p.x] = 1;
+            }
+        } catch (e) { /* seal is optional */ }
+        for (let i = 0; i < labTiles.length; i++) {
+            const t = labTiles[i] | 0;
+            const x = t % 50;
+            const y = (t / 50) | 0;
+            if (!reachedAdj(parent, blocked, x, y)) pathFails++;
+            let open = 0;
+            let sealOnly = 0;
+            for (let d = 0; d < DIRS8.length; d++) {
+                const nx = x + DIRS8[d][0];
+                const ny = y + DIRS8[d][1];
+                if (nx < 0 || ny < 0 || nx > 49 || ny > 49) continue;
+                const ni = ny * 50 + nx;
+                if (labs[ni] || blocked[ni]) continue;
+                if (parent[ni] === -1 && !seal[ni]) continue;
+                open++;
+                if (seal[ni]) sealOnly++;
+            }
+            if (open === 0) pathFails++;
+        }
+    }
+    const sources = room.sources || [];
+    for (let i = 0; i < sources.length; i++) {
+        const p = sources[i] && sources[i].pos;
+        if (p && !reachedAdj(parent, blocked, p.x, p.y)) pathFails++;
+    }
+    if (room.mineral && room.mineral.pos) {
+        const p = room.mineral.pos;
+        if (!reachedAdj(parent, blocked, p.x, p.y)) pathFails++;
+    }
+    if (room.controller && room.controller.pos) {
+        const c = room.controller.pos;
+        let spots = 0;
+        for (let y = c.y - 3; y <= c.y + 3; y++) {
+            for (let x = c.x - 3; x <= c.x + 3; x++) {
+                if (x === c.x && y === c.y) continue;
+                if (x < 0 || y < 0 || x > 49 || y > 49) continue;
+                const ni = y * 50 + x;
+                if (blocked[ni] || parent[ni] === -1) continue;
+                spots++;
+            }
+        }
+        if (!spots) pathFails++;
+    }
+
+    let traffic = 0;
+    const main = new Uint8Array(2500);
+    const goalPaths = paths || [];
+    for (let g = 0; g < goalPaths.length; g++) {
+        const one = goalPaths[g];
+        if (!one || one.length < 3) continue;
+        for (let i = 1; i < one.length - 1; i++) {
+            const p = one[i];
+            main[p] = 1;
+            if (labs[p] || pathTileCut(parent, one, i, blocked)) traffic++;
+        }
+    }
+    if (hub && main[hub.y * 50 + hub.x]) traffic++;
+    const mode = room.memory && room.memory.plan && room.memory.plan.mode;
+    if (mode === 'fastfill' && FASTFILL_SEAT_OFFSETS && hub) {
+        for (let i = 0; i < FASTFILL_SEAT_OFFSETS.length; i++) {
+            const o = FASTFILL_SEAT_OFFSETS[i];
+            if (main[(hub.y + o.y) * 50 + (hub.x + o.x)]) traffic++;
+        }
+    }
+    if (room.controller && room.controller.pos) {
+        const c = room.controller.pos;
+        let offRoad = 0;
+        for (let y = c.y - 3; y <= c.y + 3; y++) {
+            for (let x = c.x - 3; x <= c.x + 3; x++) {
+                if (x === c.x && y === c.y) continue;
+                if (x < 0 || y < 0 || x > 49 || y > 49) continue;
+                const ni = y * 50 + x;
+                if (blocked[ni] || parent[ni] === -1) continue;
+                if (!main[ni]) offRoad++;
+            }
+        }
+        if (offRoad < 3) traffic++;
+    }
+    return {path: pathFails, traffic: traffic};
 }
 
 /**
@@ -327,6 +591,8 @@ function labFreezePre(room, hub) {
         state.preReady = 1;
         state.prePath = 0;
         state.preTraffic = 0;
+        state.preOverlayPath = 0;
+        state.preOverlayTraffic = 0;
         return true;
     }
     const finger = labLayersFinger(room);
@@ -336,7 +602,11 @@ function labFreezePre(room, hub) {
         state.preStep = '';
         state.preFinger = finger;
     }
-    const live = livePack(room, hub);
+    if (!room._labParent || !room._labPath) return false;
+    const overlay = scoreFlood(room, hub, null);
+    state.preOverlayPath = overlay.path;
+    state.preOverlayTraffic = overlay.traffic;
+    const live = cachedLive(room, hub);
     if (state.preStep !== 'path') {
         state.prePath = trialFails('path', live);
         state.preStep = 'path';
@@ -350,7 +620,38 @@ function labFreezePre(room, hub) {
 function labPreFails(room, name) {
     const state = labState(room);
     if (name === 'traffic') return state.preTraffic || 0;
+    if (name === 'overlayPath') return state.preOverlayPath || 0;
+    if (name === 'overlayTraffic') return state.preOverlayTraffic || 0;
     return state.prePath || 0;
+}
+
+function cachedLive(room, hub) {
+    if (room._labLiveTick === Game.time && room._labLive) {
+        return {
+            layout: room._labLive.layout,
+            objects: room._labLive.objects.slice(),
+            plan: room._labLive.plan,
+        };
+    }
+    const live = livePack(room, hub);
+    room._labLive = live;
+    room._labLiveTick = Game.time;
+    return {
+        layout: live.layout,
+        objects: live.objects.slice(),
+        plan: live.plan,
+    };
+}
+
+function trialPack(room, hub, labTiles) {
+    const live = cachedLive(room, hub);
+    if (labTiles) {
+        for (let i = 0; i < labTiles.length; i++) {
+            const t = labTiles[i] | 0;
+            live.objects.push({type: 'lab', x: t % 50, y: (t / 50) | 0});
+        }
+    }
+    return live;
 }
 
 function terrainWall(terrain, x, y) {
@@ -845,23 +1146,38 @@ function livePack(room, hub) {
     }
     const objects = [];
     const have = {};
-    const lists = [room.structures, room.constructionSites];
+    const lists = [
+        room.structures,
+        room.constructionSites,
+        room.constructedWalls || room.walls,
+        room.ramparts,
+    ];
     for (let L = 0; L < lists.length; L++) {
         const list = lists[L] || [];
         for (let i = 0; i < list.length; i++) {
             const s = list[i];
-            if (!s || !s.pos) continue;
+            const p = structXY(s);
+            if (!s || !p) continue;
             const type = s.structureType || s.type;
             if (type === 'lab') continue;
-            const n = s.pos.y * 50 + s.pos.x;
+            const n = p.y * 50 + p.x;
             have[type + ':' + n] = 1;
             objects.push({
                 type: type,
-                structureType: s.structureType,
-                x: s.pos.x,
-                y: s.pos.y,
+                structureType: s.structureType || type,
+                x: p.x,
+                y: p.y,
             });
         }
+    }
+    const traps = trapWallList(room);
+    for (let i = 0; i < traps.length; i++) {
+        const p = traps[i];
+        if (!p || p.x == null) continue;
+        const n = p.y * 50 + p.x;
+        if (have['constructedWall:' + n]) continue;
+        have['constructedWall:' + n] = 1;
+        objects.push({type: 'constructedWall', structureType: 'constructedWall', x: p.x, y: p.y});
     }
     // Planned tiles the world has not built yet. Trial against the live
     // snapshot alone accepted packs that later failed path/traffic.
@@ -931,10 +1247,13 @@ module.exports = {
     labBudgetAllow,
     labBudgetNote,
     labSnapshotReady,
+    labLayersFinger,
     labPlanQuiet,
     labFreezePre,
     labPreFails,
     labClearPre,
+    scoreFlood,
+    trialPack,
     checkPathability,
     checkTraffic,
     checkSeal,
