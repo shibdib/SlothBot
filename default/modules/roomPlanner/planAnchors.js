@@ -65,10 +65,11 @@ const {
 } = require('planDoc');
 const siteBudget = require('planSiteBudget');
 const {isPlannerShadow} = require('planFlag');
-const {plannerShouldStop, canAffordMinCut} = require('planState');
+const {plannerShouldStop, canAffordMinCut, cpuBudgetExhausted} = require('planState');
+const planLabs = require('planLabs');
 
 const LAB_HUB_SEARCH_COOLDOWN = 500;
-const LAB_HUB_SEARCH_CPU_RESERVE = 10;
+const LAB_HUB_SEARCH_CPU_RESERVE = planLabs.LAB_CPU_RESERVE;
 const LAB_OCTALS = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
 const HUB_EXTENSION_VALIDATE_COOLDOWN = 500;
 const HUB_COLLAR_SNAP_COOLDOWN = 50;
@@ -2206,72 +2207,70 @@ function labOnCorridor(built, tiles) {
 function stepLabStamp(room, hub, started, cursor) {
     const built = room._labBuilt;
     if (!built || !built.hasSeal) return {waiting: true};
-    if (labFreeCount(built) < labTemplate.length) return {chosen: null};
-    const job = room._labJob;
-    if (job && job.stamp && job.cursor >= cursor) {
-        const status = pumpLabJob(room, hub, started);
-        if (status === 'more') return {more: true, cursor: job.cursor};
-        if (status === 'yes') {
-            if (labOnCorridor(built, job.tiles) || labBlacklisted(room, job.cx, job.cy)) {
-                labBlacklistAdd(room, job.cx, job.cy);
-                room._labJob = null;
-            } else {
-                return {
-                    chosen: {x: job.cx, y: job.cy, rot: job.rot, score: job.score, tiles: job.tiles, partial: false},
-                    cursor: job.cursor + 1,
-                };
-            }
-        }
-        room._labJob = null;
-        cursor = job.cursor + 1;
-        if (labSearchOver(started)) return {more: true, cursor: cursor};
-    }
-    const maxR = Math.min(32, Math.max(hub.x, hub.y, 49 - hub.x, 49 - hub.y));
+    const cands = (cursor && cursor.cands) ? cursor.cands.slice() : [];
+    if (labFreeCount(built) < labTemplate.length) return {chosen: null, cands: cands};
+    const startIndex = typeof cursor === 'number' ? cursor : (cursor && cursor.stampAt) || 0;
+    const seen = {};
+    for (let i = 0; i < cands.length; i++) seen[labCandSig(cands[i])] = 1;
+    // Near-hub diamonds only. Pair/pack scan covers the rest of the seal.
+    const maxR = Math.min(8, Math.max(hub.x, hub.y, 49 - hub.x, 49 - hub.y));
     let index = 0;
     let stop = null;
     for (let r = 0; r <= maxR && !stop; r++) {
         forEachChebyshevRing(hub.x, hub.y, r, 1, 48, 1, 48, function (cx, cy) {
             if (stop) return;
             const my = index++;
-            if (my < cursor) return;
+            if (my < startIndex) return;
             if ((my & 15) === 0 && labSearchOver(started)) {
-                stop = {more: true, cursor: my};
+                stop = {more: true, cursor: {stampAt: my, cands: cands}};
                 return;
             }
             const fit = fitLabAnchor(built, cx, cy);
             if (!fit) return;
+            if (labOnCorridor(built, fit.tiles) || labBlacklisted(room, cx, cy)) {
+                labBlacklistAdd(room, cx, cy);
+                labDbgAdd(room, 'choke');
+                return;
+            }
+            if (!labClusterFillable(built, fit.tiles)) {
+                labDbgAdd(room, 'noStand');
+                return;
+            }
+            const cand = planLabs.candFromTiles('diamond', fit.tiles, hub);
+            if (!cand) return;
+            const sig = labCandSig(cand);
+            if (seen[sig]) return;
+            seen[sig] = 1;
+            cands.push(cand);
+            labDbgAdd(room, 'ok');
+            if (cands.length >= 8) {
+                stop = {done: true, cands: cands};
+                return;
+            }
             if (labSearchOver(started)) {
-                stop = {more: true, cursor: my};
-                return;
-            }
-            room._labJob = startLabJob(my, cx, cy, fit.rot, r, fit.tiles, built, hub);
-            room._labJob.stamp = 1;
-            const status = pumpLabJob(room, hub, started);
-            if (status === 'more') {
-                stop = {more: true, cursor: my};
-                return;
-            }
-            if (status === 'yes') {
-                if (labOnCorridor(built, fit.tiles) || labBlacklisted(room, cx, cy)) {
-                    labBlacklistAdd(room, cx, cy);
-                    room._labJob = null;
-                    return;
-                }
-                stop = {
-                    chosen: {x: cx, y: cy, rot: fit.rot, score: r, tiles: fit.tiles, partial: false},
-                    cursor: my + 1,
-                };
-                return;
-            }
-            room._labJob = null;
-            if (labSearchOver(started)) {
-                stop = {more: true, cursor: my + 1};
-                return;
+                stop = {more: true, cursor: {stampAt: my + 1, cands: cands}};
             }
         });
     }
-    if (stop) return stop;
-    return {chosen: null};
+    if (stop && stop.more) return stop;
+    planLabs.sortCandidates(cands);
+    return {chosen: chosenFromCand(cands[0]), cands: cands, cursor: {stampAt: index, cands: cands}};
+}
+
+function labCandSig(cand) {
+    const tiles = cand && cand.tiles || [];
+    const packed = tiles.slice();
+    packed.sort(function (a, b) { return a - b; });
+    return packed.join(',');
+}
+
+function chosenFromCand(cand) {
+    if (!cand) return null;
+    return {
+        x: cand.x, y: cand.y, rot: 0, score: cand.score,
+        tiles: planLabs.unpackCand(cand),
+        partial: false, base: cand.base ? 1 : 0, kind: cand.kind,
+    };
 }
 
 function stepLabScan(room, hub, started, cursor) {
@@ -2282,41 +2281,59 @@ function stepLabScan(room, hub, started, cursor) {
     const dbg = room._labDbg || (room._labDbg = {free: free.idx.length, pairs: 0, short: 0, noStand: 0, choke: 0, ok: 0});
     dbg.free = free.idx.length;
     dbg.pairList = pairs.length;
-    if (free.idx.length < 10 || !pairs.length) return {chosen: null};
+    const cands = (cursor && cursor.cands) ? cursor.cands.slice() : [];
+    if (free.idx.length < 10 || !pairs.length) return {chosen: null, cands: cands};
     let at = cursor && cursor.at != null ? cursor.at : 0;
     if (at < 0) at = 0;
+    const seen = {};
+    for (let i = 0; i < cands.length; i++) seen[labCandSig(cands[i])] = 1;
+    const tileOk = (x, y) => !!(built.freeBit && x >= 0 && y >= 0 && x <= 49 && y <= 49 && built.freeBit[y * 50 + x]);
+    const extras = (ax, ay, bx, by) => labPickExtras(built, ax, ay, bx, by, hub);
     for (; at < pairs.length; at++) {
         if ((at & 15) === 0 && labSearchOver(started)) {
-            return {more: true, cursor: {at: at}};
+            return {more: true, cursor: {at: at, cands: cands}};
         }
         const pair = pairs[at];
-        if (labBlacklisted(room, pair.bx, pair.by)) continue;
+        if (labBlacklisted(room, pair.bx, pair.by) && labBlacklisted(room, pair.ax, pair.ay)) continue;
         labDbgAdd(room, 'pairs');
-        const tiles = labPickExtras(built, pair.ax, pair.ay, pair.bx, pair.by, hub);
-        if (!tiles) {
+        const variants = planLabs.variantsForPair(pair.ax, pair.ay, pair.bx, pair.by, tileOk, extras);
+        if (!variants.length) {
             labDbgAdd(room, 'short');
             continue;
         }
-        if (labOnCorridor(built, tiles)) {
-            labBlacklistAdd(room, pair.bx, pair.by);
-            labDbgAdd(room, 'choke');
-            continue;
+        let any = false;
+        for (let v = 0; v < variants.length; v++) {
+            const tiles = variants[v].tiles;
+            if (labOnCorridor(built, tiles)) {
+                labBlacklistAdd(room, pair.bx, pair.by);
+                labDbgAdd(room, 'choke');
+                continue;
+            }
+            if (!labClusterFillable(built, tiles)) {
+                labDbgAdd(room, 'noStand');
+                continue;
+            }
+            const cand = planLabs.candFromTiles(variants[v].kind, tiles, hub);
+            if (!cand) continue;
+            const sig = labCandSig(cand);
+            if (seen[sig]) continue;
+            seen[sig] = 1;
+            cand.base = free.base ? 1 : 0;
+            cands.push(cand);
+            any = true;
         }
-        if (!labClusterFillable(built, tiles)) {
-            labDbgAdd(room, 'noStand');
-            continue;
-        }
-        if (labSearchOver(started)) return {more: true, cursor: {at: at}};
-        labDbgAdd(room, 'ok');
-        return {
-            chosen: {
-                x: pair.bx, y: pair.by, rot: 0, score: pair.d, tiles: tiles,
-                partial: false, base: free.base ? 1 : 0, nextAt: at + 1,
-            },
-            cursor: {at: at + 1},
-        };
+        if (any) labDbgAdd(room, 'ok');
+        else if (!dbg.choke && !dbg.noStand) labDbgAdd(room, 'short');
+        if (labSearchOver(started)) return {more: true, cursor: {at: at + 1, cands: cands}};
     }
-    return {chosen: null};
+    planLabs.sortCandidates(cands);
+    if (cands.length > 64) cands.length = 64;
+    if (!cands.length) return {chosen: null, cands: cands};
+    return {
+        chosen: chosenFromCand(cands[0]),
+        cands: cands,
+        cursor: {at: pairs.length, cands: cands},
+    };
 }
 
 /** Keep a committed hub while the plan revision it was chosen under still matches. */
@@ -2830,14 +2847,11 @@ function findLabHub(room) {
     // An early miss is not final: the road plan is still moving, and a later
     // pass has to be allowed to find the cluster the settled plan can hold.
     if (cache && cache.none && cache.key === key) return false;
-    if (cache && cache.wait && cache.key === key && Game.time < 260) return false;
     // Towers are seated before labs. Searching while a tower is still a site
     // lets the lab stamp steal the tile and the tower plan moves.
     const towerHubs = resolveTowerHubs(room) || [];
     const builtTowers = (room.towers || []).length;
-    if (!towerHubs.length) {
-        if (Game.time < 40) return false;
-    } else if (builtTowers < towerHubs.length) return false;
+    if (towerHubs.length && builtTowers < towerHubs.length) return false;
     if (cache && cache.accepted && cache.x != null) {
         return commitFoundLabHub(room, cache, !!cache.partial);
     }
@@ -2849,7 +2863,6 @@ function findLabHub(room) {
     const roadLayer = room.memory && room.memory.plan && room.memory.plan.layers
         && room.memory.plan.layers.roads;
     if (roadLayer && (!roadLayer.packed || !roadLayer.packed.length)) return false;
-    if (Game.time < 12) return false;
     let sealReady = true;
     try {
         const spots = require('planGeomRamparts').getPerimeterSpots(room.name) || [];
@@ -2857,15 +2870,18 @@ function findLabHub(room) {
     } catch (e) {
         sealReady = false;
     }
-    // The haul plan and the seal settle first. Searching from tick 40 paid
-    // the lab budget on every heavy road tick in gen-controller-against-wall.
-    if (Game.time < 220) return false;
+    // The haul plan and the seal settle first. Searching before they exist
+    // paid the lab budget on every heavy road tick in gen-controller-against-wall.
+    if (!sealReady) return false;
+    if (!planLabs.labBudgetAllow(room, key)) return false;
+    if (cpuBudgetExhausted(LAB_HUB_SEARCH_CPU_RESERVE)) return false;
     labSearchBegin();
     const started = 0;
     room._labScanTick = Game.time;
     reserveCoreCorridor(room);
-    const direct = cache && cache.phase === 'direct';
-    if (!direct && room._labMaskKey !== key) {
+    const same = cache && cache.key === key;
+    const phase = same && cache.phase ? cache.phase : 'stamp';
+    if (!same || room._labMaskKey !== key) {
         room._labJob = null;
         room._labDbg = null;
         room._labFree = null;
@@ -2876,52 +2892,57 @@ function findLabHub(room) {
         room._labBuilt = buildLabPlaceMask(room, hub);
         room._labMaskKey = key;
     }
-    const same = cache && (cache.key === key || direct);
-    const phase = direct ? 'direct' : 'stamp';
     if (labSearchOver(started)) {
-        if (phase === 'stamp') {
-            room.memory.labClusterCache = {key: key, phase: 'stamp', cursor: same && cache.cursor ? cache.cursor : 0};
-        } else {
-            room.memory.labClusterCache = {
-                key: key, phase: 'direct',
-                at: same && cache.at != null ? cache.at : 0,
-                retries: cache && cache.retries || 0,
-            };
-        }
+        room.memory.labClusterCache = {
+            key: key, phase: phase,
+            cursor: same && cache.cursor ? cache.cursor : 0,
+            at: same && cache.at != null ? cache.at : 0,
+            cands: same && cache.cands || [],
+            candAt: same && cache.candAt || 0,
+        };
         return false;
     }
     let scanned;
     if (phase === 'stamp') {
-        const cursor = cache && cache.cursor ? cache.cursor : 0;
-        scanned = stepLabStamp(room, hub, started, cursor);
+        scanned = stepLabStamp(room, hub, started, same && cache.cursor ? cache.cursor : {stampAt: 0, cands: same && cache.cands || []});
         if (scanned.waiting) return false;
         if (scanned.more) {
-            const ticks = (cache && cache.stampTicks || 0) + 1;
-            if (ticks < 6) {
-                room.memory.labClusterCache = {key: key, phase: 'stamp', cursor: scanned.cursor, stampTicks: ticks};
-                return false;
-            }
-            room._labJob = null;
-            scanned = stepLabScan(room, hub, started, {at: 0});
+            room.memory.labClusterCache = {
+                key: key, phase: 'stamp', cursor: scanned.cursor,
+                cands: scanned.cands || (scanned.cursor && scanned.cursor.cands) || [],
+            };
+            return false;
         }
-        if (!scanned.chosen) {
-            room._labJob = null;
-            scanned = stepLabScan(room, hub, started, {at: 0});
+        room.memory.labClusterCache = {
+            key: key, phase: 'direct', at: 0,
+            cands: scanned.cands || [],
+        };
+        scanned = stepLabScan(room, hub, started, {at: 0, cands: scanned.cands || []});
+    } else if (cache && cache.candsReady) {
+        if (!labPendingFromCand(cache, cache.candAt || 0)) {
+            room.memory.labClusterCache = {key: key, none: 1, phase: 'direct'};
+            room.memory.labHubSearchFailed = Game.time + LAB_HUB_SEARCH_COOLDOWN;
         }
+        return false;
     } else {
         scanned = stepLabScan(room, hub, started, {
             at: same && cache.at != null ? cache.at : 0,
+            cands: same && cache.cands || [],
         });
     }
     if (!scanned || scanned.waiting) return false;
     if (scanned.more) {
         room.memory.labClusterCache = {
-            key: key, phase: 'direct', at: scanned.cursor.at,
-            retries: cache && cache.retries || 0,
+            key: key, phase: 'direct',
+            at: scanned.cursor && scanned.cursor.at != null ? scanned.cursor.at : 0,
+            cands: scanned.cands || (scanned.cursor && scanned.cursor.cands) || [],
         };
         return false;
     }
-    if (!scanned.chosen) {
+    const cands = scanned.cands || [];
+    planLabs.sortCandidates(cands);
+    if (cands.length > 64) cands.length = 64;
+    if (!cands.length) {
         labDbgFlush(room);
         const d = room.memory && room.memory.labDbg;
         if (d && typeof console !== 'undefined' && console.log) {
@@ -2930,33 +2951,17 @@ function findLabHub(room) {
                 + ' choke=' + (d.choke || 0) + ' ok=' + (d.ok || 0));
         }
         room._labJob = null;
-        if (Game.time < 260) {
-            room.memory.labClusterCache = {key: key, phase: 'direct', wait: 1};
-            return false;
-        }
         room.memory.labClusterCache = {key: key, none: 1, phase: 'direct'};
         // Same cooldown dev uses when no cluster fits, so the checker still
         // jumps to the lab retry instead of ending the run early.
         room.memory.labHubSearchFailed = Game.time + LAB_HUB_SEARCH_COOLDOWN;
         return false;
     }
-    const chosen = scanned.chosen;
+    const candAt = 0;
+    const chosen = chosenFromCand(cands[candAt]);
     labDbgFlush(room);
-    const attempts = (room.memory.labAttempts || 0) + 1;
-    room.memory.labAttempts = attempts;
-    if (attempts > 3) {
-        const why = room.memory.labDrop || [];
-        console.log('[lab] ' + room.name + ' none ' + (why.join('; ') || 'attempts'));
-        room.memory.labClusterCache = {key: key, none: 1, phase: 'direct'};
-        room.memory.labHubSearchFailed = Game.time + LAB_HUB_SEARCH_COOLDOWN;
-        room._labJob = null;
-        return false;
-    }
-    const packed = [];
-    for (let i = 0; i < chosen.tiles.length; i++) {
-        packed.push(chosen.tiles[i].x + chosen.tiles[i].y * 50);
-    }
-    const useStamp = chosen.nextAt == null && phase === 'stamp' && !chosen.base;
+    const budget = planLabs.labBudgetNote(room, key);
+    const packed = (cands[candAt] && cands[candAt].tiles) || [];
     room.memory.labClusterCache = {
         key: key,
         x: chosen.x,
@@ -2966,13 +2971,13 @@ function findLabHub(room) {
         partial: false,
         score: chosen.score,
         base: chosen.base ? 1 : 0,
-        phase: useStamp ? 'stamp' : 'direct',
-        resumePhase: chosen.nextAt != null ? 'direct' : 'stamp',
-        resumeAt: chosen.nextAt != null ? chosen.nextAt : 0,
-        resumeCursor: chosen.nextAt != null ? 0 : (scanned.cursor || 0),
+        phase: 'direct',
+        cands: cands,
+        candAt: candAt,
+        candsReady: 1,
         pending: 1,
         checkAt: 0,
-        attempts: attempts,
+        attempts: budget.attempts,
     };
     room._labJob = null;
     return false;
@@ -2992,17 +2997,6 @@ function rampartBaseLabs(room) {
         }
     }
     return n;
-}
-
-function labCheckerApi() {
-    if (labCheckerApi.v !== undefined) return labCheckerApi.v;
-    try {
-        labCheckerApi.v = require('checker.bundle');
-    } catch (e) {
-        console.log('[lab] checker ' + (e && e.message));
-        labCheckerApi.v = null;
-    }
-    return labCheckerApi.v;
 }
 
 function labAccessPacked(room, hub, tileNums) {
@@ -3122,60 +3116,6 @@ function labWriteAccess(room, access) {
     }
     next.sort(function (a, b) { return a - b; });
     layer.packed = next;
-}
-
-function labTrialFails(api, name, pack) {
-    let result;
-    if (name === 'path') result = api.checkPathability(pack.layout, pack.objects, pack.plan);
-    else if (name === 'traffic') result = api.checkTraffic(pack.layout, pack.objects, pack.plan);
-    else if (name === 'walls') result = api.checkSeal(pack.layout, pack.objects, pack.plan);
-    else result = api.checkBuildOrder(pack.layout, pack.objects, pack.plan);
-    return (result && result.failures) ? result.failures.length : 0;
-}
-
-function labLivePack(room, hub) {
-    const terrainSrc = Game.map.getRoomTerrain(room.name);
-    const terrain = new Array(2500);
-    for (let y = 0; y < 50; y++) {
-        for (let x = 0; x < 50; x++) terrain[y * 50 + x] = terrainSrc.get(x, y) & 3;
-    }
-    const objects = [];
-    const lists = [room.structures, room.constructionSites];
-    for (let L = 0; L < lists.length; L++) {
-        const list = lists[L] || [];
-        for (let i = 0; i < list.length; i++) {
-            const s = list[i];
-            if (!s || !s.pos) continue;
-            objects.push({
-                type: s.structureType || s.type,
-                structureType: s.structureType,
-                x: s.pos.x,
-                y: s.pos.y,
-            });
-        }
-    }
-    const sources = room.sources || [];
-    for (let i = 0; i < sources.length; i++) {
-        const p = sources[i] && sources[i].pos;
-        if (p) objects.push({type: 'source', x: p.x, y: p.y});
-    }
-    if (room.controller && room.controller.pos) {
-        objects.push({type: 'controller', x: room.controller.pos.x, y: room.controller.pos.y});
-    }
-    if (room.mineral && room.mineral.pos) {
-        objects.push({type: 'mineral', x: room.mineral.pos.x, y: room.mineral.pos.y});
-    }
-    const layout = {
-        terrain: terrain,
-        sources: sources.filter(function (s) { return s && s.pos; }).map(function (s) {
-            return {x: s.pos.x, y: s.pos.y};
-        }),
-        controller: room.controller && room.controller.pos
-            ? {x: room.controller.pos.x, y: room.controller.pos.y} : null,
-        mineral: room.mineral && room.mineral.pos
-            ? {x: room.mineral.pos.x, y: room.mineral.pos.y} : null,
-    };
-    return {layout: layout, objects: objects, plan: {anchors: {hub: {x: hub.x, y: hub.y}}}};
 }
 
 function labPathTiles(room, hub) {
@@ -3317,6 +3257,28 @@ function labStandReached(room, tileNums) {
     return false;
 }
 
+function labPendingFromCand(cache, candAt) {
+    const cands = cache.cands || [];
+    const cand = cands[candAt];
+    if (!cand) return false;
+    cache.x = cand.x;
+    cache.y = cand.y;
+    cache.tiles = cand.tiles;
+    cache.score = cand.score;
+    cache.base = cand.base ? 1 : 0;
+    cache.candAt = candAt;
+    cache.pending = 1;
+    cache.accepted = 0;
+    cache.scored = 0;
+    cache.holdStep = '';
+    cache.withHold = null;
+    cache.prepKey = '';
+    cache.access = null;
+    cache.phase = 'direct';
+    cache.candsReady = 1;
+    return true;
+}
+
 function labTrialStep(room) {
     const cache = room.memory && room.memory.labClusterCache;
     const hub = resolveHub(room);
@@ -3329,28 +3291,26 @@ function labTrialStep(room) {
     }
     // Leave the road and rampart planners alone until the plan has settled.
     // Scoring a placed cluster made them recompute around the labs all run.
-    if (Game.time < 282) return false;
+    if (room._heavyPlan === Game.time) return false;
+    if (!planLabs.labBudgetAllow(room, cache.key)) return false;
     const packedRoads = room.memory.plan && room.memory.plan.layers
         && room.memory.plan.layers.roads && room.memory.plan.layers.roads.packed;
     let worse = false;
     let whyName = 'path';
     if (packedRoads && packedRoads.length) {
-        // The walk and the checker are separate ticks. Together they were
-        // large enough to stack past the max-tick gate.
+        // The walk and the path/traffic trial are separate ticks. Together they
+        // were large enough to stack past the max-tick gate.
         if (cache.prepKey !== cache.key + ':' + cache.x + ':' + cache.y) {
             labPathTiles(room, hub);
-            if (cache.phase !== 'stamp') cache.access = labAccessPacked(room, hub, cache.tiles);
+            cache.access = labAccessPacked(room, hub, cache.tiles);
             cache.prepKey = cache.key + ':' + cache.x + ':' + cache.y;
             return false;
         }
-        const api = labCheckerApi();
-        if (!api) {
-            if (cache.phase !== 'stamp' && !cache.access.length && !labStandReached(room, cache.tiles)) {
-                worse = true;
-                whyName = 'path';
-            }
+        if ((!cache.access || !cache.access.length) && !labStandReached(room, cache.tiles)) {
+            worse = true;
+            whyName = 'path';
         } else {
-            const live = labLivePack(room, hub);
+            const live = planLabs.livePack(room, hub);
             const haveRoad = new Set();
             for (let i = 0; i < live.objects.length; i++) {
                 const o = live.objects[i];
@@ -3373,11 +3333,11 @@ function labTrialStep(room) {
                 room._labBareScore = {};
                 room._labBareKey = bareKey;
             }
-            // One checker call per tick. The with-labs score and the baseline
+            // One trial call per tick. The with-labs score and the baseline
             // score never share a tick, so a traffic pass cannot set the max.
             if (cache.holdStep === stepName && cache.withHold != null) {
                 if (room._labBareScore[stepName] == null) {
-                    room._labBareScore[stepName] = labTrialFails(api, stepName, live);
+                    room._labBareScore[stepName] = planLabs.trialFails(stepName, live);
                 }
                 if (cache.withHold > room._labBareScore[stepName]) {
                     worse = true;
@@ -3386,7 +3346,7 @@ function labTrialStep(room) {
                 cache.holdStep = '';
                 cache.withHold = null;
             } else {
-                const withFails = labTrialFails(api, stepName, withPack);
+                const withFails = planLabs.trialFails(stepName, withPack);
                 if (withFails > 0) {
                     cache.withHold = withFails;
                     cache.holdStep = stepName;
@@ -3404,19 +3364,14 @@ function labTrialStep(room) {
         const why = room.memory.labDrop || [];
         why.push(cache.x + ',' + cache.y + ' ' + whyName);
         room.memory.labDrop = why;
-        if ((cache.attempts || 1) >= 2 || Game.time > 290) {
+        const nextAt = (cache.candAt || 0) + 1;
+        planLabs.labBudgetNote(room, cache.key);
+        if (!labPendingFromCand(cache, nextAt)) {
             console.log('[lab] ' + room.name + ' none ' + why.join('; '));
             room.memory.labClusterCache = {key: cache.key, none: 1, phase: 'direct'};
             room.memory.labHubSearchFailed = Game.time + LAB_HUB_SEARCH_COOLDOWN;
             return true;
         }
-        room.memory.labClusterCache = {
-            key: cache.key,
-            phase: cache.resumePhase || 'direct',
-            at: cache.resumeAt || 0,
-            cursor: cache.resumeCursor || 0,
-            attempts: cache.attempts || 1,
-        };
         room._labPath = null;
         return false;
     }
@@ -3433,6 +3388,8 @@ function labTrialStep(room) {
     }
     cache.pending = 0;
     cache.accepted = 1;
+    cache.cands = null;
+    cache.candsReady = 0;
     commitFoundLabHub(room, {x: cache.x, y: cache.y}, false);
     try { require('planEconomy').placeLabs(room); } catch (e) { /* place on the next visit */ }
     if (cache.base) rampartBaseLabs(room);
