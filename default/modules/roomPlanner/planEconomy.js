@@ -44,7 +44,13 @@ const {
     hasControllerContainerSite,
     controllerContainersAdjacent,
     resolveSourceContainer,
+    resolveSourceContainerSite,
     hasSourceContainerSite,
+    harvestStandPos,
+    sourceDumpLink,
+    sourceDumpLinkSite,
+    dumpLinkEnergized,
+    sourceNeedsHarvestPad,
     isControllerLinkPos,
     isControllerAreaLink,
     CONTROLLER_LINK_MAX_RANGE,
@@ -282,6 +288,46 @@ function noteLayerTile(room, layerName, pos) {
 // Sources
 // ---------------------------------------------------------------------------
 
+/**
+ * Fastfill (and GT500) spend the 5-container cap on square pads + mineral.
+ * A source pad is only kept until that source's dump link is built and has
+ * taken energy (or there is no harvester to feed it, so the planner can
+ * free the slot). Never destroy the pad while the source has neither.
+ */
+function teardownLinkedSourceContainers(room) {
+    if (!room || isPlannerShadow(room)) return {removed: 0};
+    const sources = room.sources || [];
+    let removed = 0;
+    for (let i = 0; i < sources.length; i++) {
+        const source = sources[i];
+        const link = sourceDumpLink(source, room);
+        if (!link || !dumpLinkEnergized(link, room, source)) continue;
+        const site = resolveSourceContainerSite(source);
+        if (site && site.remove) {
+            try { site.remove(); } catch (e) { /* ignore */ }
+        }
+        const pad = resolveSourceContainer(source, room, false);
+        if (!pad) {
+            if (source.memory) {
+                source.memory.container = undefined;
+                delete source.memory.containerID;
+            }
+            continue;
+        }
+        try {
+            if (!require('planRoads').mayRemoveBuilt(room, pad, 'source-link')) continue;
+            if (pad.destroy && pad.destroy() === OK) {
+                removed++;
+                if (source.memory) {
+                    source.memory.container = undefined;
+                    delete source.memory.containerID;
+                }
+            }
+        } catch (e) { /* ignore */ }
+    }
+    return {removed};
+}
+
 function placeSourceContainers(room) {
     // Site at RCL2 after extensions. Drones skip these pads until RCL3 so
     // harvest overflow still feeds the controller.
@@ -300,13 +346,18 @@ function placeSourceContainers(room) {
         }
         if (extDeficit > 0) return {placed: 0, reason: 'extensions'};
     }
+    const torn = teardownLinkedSourceContainers(room);
     let placed = 0;
-    const details = [];
+    const details = torn.removed ? [{status: 'teardown', removed: torn.removed}] : [];
     const sources = room.sources || [];
 
     for (let i = 0; i < sources.length; i++) {
         if (placed >= MAX_SITES_PER_SUBPHASE) break;
         const source = sources[i];
+        if (!sourceNeedsHarvestPad(source, room)) {
+            details.push({source: source.id, status: 'linked'});
+            continue;
+        }
         const existing = resolveSourceContainer(source, room, true);
         if (existing) {
             // V1 always wrote distanceToHub when missing (assumes hub). Guard hub.
@@ -821,13 +872,9 @@ function scoreControllerLinkCandidate(pos, room, sourceContainer) {
 function bindNeighborSourceToLink(room, link) {
     const source = getControllerNeighborSource(room);
     if (!source || !link || !link.pos) return false;
-    const container = resolveSourceContainer(source, room, false)
-        || Game.getObjectById(source.memory && source.memory.container);
-    if (container && link.pos.isNearTo(container)) {
-        source.memory.link = link.id;
-        return true;
-    }
-    return false;
+    if (!harvestStandPos(source, link)) return false;
+    source.memory.link = link.id;
+    return true;
 }
 
 function linkTileBlocked(pos) {
@@ -885,41 +932,31 @@ function buildSourceLink(room, source) {
     // skipped links after wipe/stale memory even when a container existed.
     const sourceContainer = resolveSourceContainer(source, room, true)
         || Game.getObjectById(source.memory && source.memory.container);
-    if (!sourceContainer) return {ok: false, reason: 'no-container'};
 
     if (source.memory.link && source.memory.link === room.memory.hubLink) {
         source.memory.link = undefined;
     }
-    const existingLinks = sourceContainer.pos.findInRange(room.links, 1)
-        .filter(l => l.id !== room.memory.hubLink);
+    const existingDump = sourceDumpLink(source, room);
     const shared = isControllerNeighborSource(source, room);
-    if (existingLinks.length) {
-        existingLinks.sort((a, b) => {
-            if (shared) {
-                const sa = isControllerLinkPos(a.pos, room) ? 0 : 1;
-                const sb = isControllerLinkPos(b.pos, room) ? 0 : 1;
-                if (sa !== sb) return sa - sb;
-            }
-            return a.pos.getRangeTo(sourceContainer) - b.pos.getRangeTo(sourceContainer);
-        });
-        const existingLink = existingLinks[0];
-        source.memory.link = existingLink.id;
-        if (shared && isControllerLinkPos(existingLink.pos, room)) {
-            room.memory.controllerLink = existingLink.id;
+    if (existingDump) {
+        source.memory.link = existingDump.id;
+        if (shared && isControllerLinkPos(existingDump.pos, room)) {
+            room.memory.controllerLink = existingDump.id;
             return {ok: false, reason: 'shared-controller'};
         }
         return {ok: false, reason: 'have'};
     }
     const ctrlLink = Game.getObjectById(room.memory.controllerLink);
-    if (shared && ctrlLink && ctrlLink.pos.isNearTo(sourceContainer)) {
+    if (shared && ctrlLink && harvestStandPos(source, ctrlLink)) {
         source.memory.link = ctrlLink.id;
         return {ok: false, reason: 'shared-controller'};
     }
 
-    const site = _.find(
-        sourceContainer.pos.findInRange(FIND_CONSTRUCTION_SITES, 1),
-        s => s.structureType === STRUCTURE_LINK
-    );
+    const site = sourceDumpLinkSite(source, room)
+        || (sourceContainer && _.find(
+            sourceContainer.pos.findInRange(FIND_CONSTRUCTION_SITES, 1),
+            s => s.structureType === STRUCTURE_LINK
+        ));
     // Neighbor source: pull a site that cannot serve as the controller link so
     // the shared tile can be sited instead.
     if (site && shared && !isControllerLinkPos(site.pos, room) && !isPlannerShadow(room)) {
@@ -944,8 +981,10 @@ function buildSourceLink(room, source) {
         seen.add(key);
         around.push(pos);
     };
-    const nearContainer = adjacentPositions(sourceContainer.pos);
-    for (let i = 0; i < nearContainer.length; i++) pushAround(nearContainer[i]);
+    if (sourceContainer) {
+        const nearContainer = adjacentPositions(sourceContainer.pos);
+        for (let i = 0; i < nearContainer.length; i++) pushAround(nearContainer[i]);
+    }
     const origin = source.pos || source;
     for (let dy = -2; dy <= 2; dy++) {
         for (let dx = -2; dx <= 2; dx++) {
@@ -961,6 +1000,7 @@ function buildSourceLink(room, source) {
     for (let i = 0; i < around.length; i++) {
         const position = around[i];
         if (linkTileBlocked(position)) continue;
+        if (!harvestStandPos(source, position)) continue;
         if (!shared && room.controller && position.isNearTo(room.controller)) continue;
         let score = position.countOpenTerrainAround ? (position.countOpenTerrainAround(true, true) || 0) : 0;
         if (sourceContainer && position.isNearTo(sourceContainer)) score += 50;
@@ -2625,6 +2665,7 @@ const ECONOMY_PARITY_NOTES = [
     'order: controller → sources → mineral (RCL6, no storage gate) → [storage] labs → links',
     'missing containers: early phase before core/extensions + site-slot reclaim of idle roads/barriers',
     'source pads site at RCL2 after extensions; drones skip them until RCL3 (harvester regen build)',
+    'source pad yields to a dump link with a harvest stand; 5-cap prefers 4 square containers + mineral',
     'source within 2 of controller: shared controller/source link; controller container avoids that tile',
     'stray/duplicate links destroyed (one/tick) so hub/source/controller can use the cap',
     'hub stamp tile (0,1) wins over ring fallbacks; fallbacks only when that tile is a wall',
@@ -2752,6 +2793,7 @@ function inspectEconomy(room) {
 
 module.exports = {
     placeSourceContainers,
+    teardownLinkedSourceContainers,
     placeControllerContainer,
     placeLinks,
     placeLabs,

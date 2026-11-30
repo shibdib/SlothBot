@@ -921,10 +921,82 @@ function checkLinks(layout, objects, plan) {
     } else {
         failures.push({reason: 'no storage to anchor a hub link', x: hub && hub.x, y: hub && hub.y});
     }
+    const tileObjs = new Map();
+    for (const o of objects || []) {
+        if (!o || o.x == null) continue;
+        const k = key(o.x, o.y);
+        if (!tileObjs.has(k)) tileObjs.set(k, []);
+        tileObjs.get(k).push(o);
+    }
+    const terrain = layout.terrain;
+    const containers = by.container || [];
+    metrics.containers = containers.length;
+    const cap = capAt(structTable(typeof global !== 'undefined' && global.C), 'container', 8) || 5;
+    if (containers.length > cap) {
+        failures.push({reason: `${containers.length} containers planned, over the RCL8 cap of ${cap}`, x: null, y: null});
+    }
     for (const s of layout.sources || []) {
         const near = links.filter((l) => cheb(l.x, l.y, s.x, s.y) <= 2);
         if (!near.length) {
             failures.push({reason: `no source link within range 2 of source at (${s.x},${s.y})`, x: s.x, y: s.y});
+            continue;
+        }
+        const pad = containers.filter((c) => cheb(c.x, c.y, s.x, s.y) <= 1);
+        const dumpCands = near.filter((l) => !(storage && cheb(l.x, l.y, storage.x, storage.y) <= 1));
+        const dumpLinks = dumpCands.length ? dumpCands : near;
+        let stand = false;
+        for (const l of dumpLinks) {
+            for (const [dx, dy] of DIRS8) {
+                const x = s.x + dx;
+                const y = s.y + dy;
+                if (x === l.x && y === l.y) continue;
+                if (cheb(x, y, l.x, l.y) > 1) continue;
+                if (checks.isOwnerWalkable(terrain, tileObjs, x, y)
+                    || pad.some((c) => c.x === x && c.y === y)) {
+                    stand = true;
+                    break;
+                }
+            }
+            if (stand) break;
+        }
+        metrics.harvestStands = (metrics.harvestStands || 0) + (stand ? 1 : 0);
+        if (!stand) {
+            failures.push({
+                reason: `no walkable harvest stand adjacent to source (${s.x},${s.y}) and its dump link`,
+                x: s.x, y: s.y,
+            });
+        }
+    }
+    if (plan && plan.mode === 'fastfill') {
+        const geom = fastfillGeom(plan);
+        const hub = plan.anchors && plan.anchors.hub;
+        if (geom && hub && geom.buffers) {
+            const groups = {};
+            for (const b of geom.buffers) {
+                if ((b.structureType || b.kind) !== 'container') continue;
+                const g = b.group || 'sq';
+                if (!groups[g]) groups[g] = [];
+                groups[g].push({x: hub.x + b.x, y: hub.y + b.y});
+            }
+            const squareGroups = Object.keys(groups);
+            metrics.squareContainerGroups = squareGroups.length;
+            if (squareGroups.length >= 2) {
+                for (let i = 0; i < squareGroups.length; i++) {
+                    const g = squareGroups[i];
+                    const tiles = groups[g];
+                    let have = 0;
+                    for (const t of tiles) {
+                        if (containers.some((c) => c.x === t.x && c.y === t.y)) have++;
+                    }
+                    if (have < 2) {
+                        const miss = tiles[0];
+                        failures.push({
+                            reason: `fastfill square ${g} has ${have}/2 containers at RCL8`,
+                            x: miss && miss.x, y: miss && miss.y,
+                        });
+                    }
+                }
+            }
         }
     }
     if (layout.controller) {

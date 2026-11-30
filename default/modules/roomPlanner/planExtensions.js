@@ -50,6 +50,7 @@ const {
     invalidateRoomConstructionSiteCache,
     resolveSourceContainer,
     hasSourceContainerSite,
+    sourceNeedsHarvestPad,
     resolveControllerContainer,
     hasControllerContainerSite,
     shouldSkipControllerContainer,
@@ -622,6 +623,7 @@ function economySiteReserve(room) {
         const sources = room.sources || [];
         for (let i = 0; i < sources.length; i++) {
             const s = sources[i];
+            if (!sourceNeedsHarvestPad(s, room)) continue;
             if (!resolveSourceContainer(s, room, false) && !hasSourceContainerSite(s)) {
                 need++;
                 // One shared hold is enough to break monopoly; avoid starving

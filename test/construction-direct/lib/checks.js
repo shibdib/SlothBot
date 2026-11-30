@@ -546,12 +546,19 @@ function checkCompleteness(layout, objects, C, plan) {
         ['observer', 1],
         ['powerSpawn', 1],
         ['nuker', 1],
+        ['container', 5],
     ];
     const metrics = {};
     for (const [type, want] of expect) {
         const cap = rules.rcl8Count(type, C) || want;
         const n = (by[type] || []).length;
         metrics[type] = n;
+        if (type === 'container') {
+            if (n > cap) {
+                failures.push({reason: `${n} containers planned, over the RCL8 cap of ${cap}`, x: null, y: null});
+            }
+            continue;
+        }
         if (n < cap) {
             let reason = `${type} incomplete: ${n}/${cap}`;
             if (type === 'extension' && plan && plan.meta && plan.meta.extensionBackfillShort) {

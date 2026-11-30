@@ -18,29 +18,29 @@ x wall
                                                   
                                                   
               s                          ~        
-             C.                        .#x        
-             L.                        .#         
-              . ~                      .#         
-             . ~~~                     ..   x     
-       ~    .    ~                          ###   
-           .     ~                         ....   
-       L  ......                          ~       
-        C.      .             c                   
-         s       .    .........  eeee             
-                  .  .      Le.......             
-    ~~             ..        e.TeeeP.         .   
-    ~~      ~       .        e.esese.         .#  
-    ~     ~ ~        .       e.CeLeC.         .#  
-        ~ ~ ~        ..      e.esese.       ~~.#  
-       ~~             .. eeeeT.eeeeT.     ~~~ .#  
-                        .e..es....... ~   ~~~ .#  
-                        .eMLS.e~  ..e~~~~ ~   .#  
-                         W.@ese    .e         .#  
-                      BB ePFeTe.   .e         .#  
-                ~~~  BBB.ON. e.......         .#  
-        ~~      ~~~   BB C.. e.TeeeP.~~~      .#  
-    ~   ~~~~~~   ~   ~BBB e  e.esese. ~       .#  
-        ~~         ~         e. eLe . ~       .## 
+                                       .#x        
+             L                         .#         
+                ~                      .#         
+               ~~~                     ..   x     
+       ~         ~                          ###   
+                 ~                         ....   
+       L                                  ~       
+                              c                   
+         s                    .  eeee             
+                            Le.......             
+    ~~                       e.TeeeP.         .   
+    ~~      ~                e.esese.         .#  
+    ~     ~ ~                e.CeLeC.         .#  
+        ~ ~ ~                e.esese.       ~~.#  
+       ~~                eeeeT.eeeeT.     ~~~ .#  
+                         e..es....... ~   ~~~ .#  
+                         eMLS.eBBB..e~~~~ ~   .#  
+                         W.@eseBBBB.e         .#  
+                         ePFeTe.BBB.e         .#  
+                ~~~      ON  e.......         .#  
+        ~~      ~~~      C   e.TeeeP.~~~      .#  
+    ~   ~~~~~~   ~   ~ ~  e  e.esese. ~       .#  
+        ~~         ~         e.CeLeC. ~       .## 
                    ~~~       e.esese.         ..  
                    ~~         .eeeeT.             
                          ~~   .......     ~~      

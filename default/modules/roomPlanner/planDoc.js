@@ -368,7 +368,7 @@ function shouldKeepEconomyAnchor(room, obj, reason) {
         return true;
     }
     if (type === STRUCTURE_CONTAINER || type === 'container') {
-        if (reason === 'controller-container' || reason === 'container-dup') return false;
+        if (reason === 'controller-container' || reason === 'container-dup' || reason === 'source-link') return false;
         if (!isControllerAreaKeep(room, obj)) return false;
         const containers = room.containers || room.structures || [];
         let others = 0;

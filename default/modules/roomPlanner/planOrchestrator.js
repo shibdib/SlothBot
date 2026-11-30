@@ -208,6 +208,7 @@ function needsEarlyEconomy(room) {
             resolveControllerContainer,
             hasControllerContainerSite,
             shouldSkipControllerContainer,
+            sourceNeedsHarvestPad,
         } = require('planUtils');
 
         if (level >= 2 && level < 8 && !shouldSkipControllerContainer(room)) {
@@ -219,6 +220,7 @@ function needsEarlyEconomy(room) {
             const sources = room.sources || [];
             for (let i = 0; i < sources.length; i++) {
                 const s = sources[i];
+                if (!sourceNeedsHarvestPad(s, room)) continue;
                 if (!resolveSourceContainer(s, room, false) && !hasSourceContainerSite(s)) {
                     result = true;
                     break;
