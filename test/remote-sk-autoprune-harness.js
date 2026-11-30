@@ -64,6 +64,7 @@ Module._load = function (request) {
     if (request === 'remoteBudget') return rb;
     if (request === 'pathRoute') return {getRoute() { return null; }, nativeFindRoute() { return []; }};
     if (request === 'spawnFlow') return {ENERGY_ACCRUAL_FLOOR: 4, usableEnergyState() { return 2; }};
+    if (request === 'skThreat') return origLoad.apply(this, [path.join(MOD, 'skThreat.js')]);
     return origLoad.apply(this, arguments);
 };
 
