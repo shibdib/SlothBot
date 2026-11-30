@@ -878,14 +878,14 @@ function updateHaulingRequired(creep, sourceInfo, onlyIfChanged) {
     // to cover that round trip plus pickup/dropoff, with 12% margin.
     // Until the search lands, keep the hop-floor buffer.
     const measured = cachedHaulTicks(creep.memory.colony, sourceId, roadsBuilt) > 0;
-    if (measured) {
+    if (measured || keeperYield) {
         creep.memory.other.haulingRequired = carryEnergyForRate(actualRate, walk, {
             keeper: keeperYield,
             onRoads: roadsBuilt,
+            pooled: !!keeperYield,
         });
     } else {
-        let roundTripBuffer = roadsBuilt ? 1.25 : 1.4;
-        if (keeperYield) roundTripBuffer += 0.15;
+        const roundTripBuffer = roadsBuilt ? 1.25 : 1.4;
         creep.memory.other.haulingRequired = actualRate * walk * 2 * roundTripBuffer;
     }
 }

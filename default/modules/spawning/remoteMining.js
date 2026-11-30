@@ -132,6 +132,9 @@ function effectiveHaulScore(colonyName, remoteName, score) {
 const HAUL_MARGIN = 1.12;
 const HAUL_OVERHEAD = 6;
 const HAUL_TICK_TTL = 5000;
+// Keeper rooms size one fleet for the whole room. 15% covers pickup/traffic
+// without the old per-source 1.55/1.27 stack that fielded a convoy per pad.
+const HAUL_POOL_MARGIN = 1.15;
 
 /**
  * Ticks one step costs the body we actually spawn.
@@ -163,8 +166,8 @@ function haulRoundTrip(oneWay) {
 function carryEnergyForRate(rate, oneWay, opts) {
     const o = opts || {};
     if (!(rate > 0) || !(oneWay > 0)) return 0;
-    let margin = o.margin > 0 ? o.margin : HAUL_MARGIN;
-    if (o.keeper) margin += 0.15;
+    let margin = o.margin > 0 ? o.margin : (o.pooled ? HAUL_POOL_MARGIN : HAUL_MARGIN);
+    if (o.keeper && !o.pooled) margin += 0.15;
     const overhead = o.overhead != null ? o.overhead : HAUL_OVERHEAD;
     return rate * (oneWay * 2 + overhead) * margin;
 }
@@ -721,11 +724,10 @@ function estimateHaulingRequired(colonyName, destName, score, harvestPower, opts
         tombShare: share,
     }).actualRate;
     const keeper = isKeeperYieldRoom(destName);
-    if (measured > 0) {
-        return carryEnergyForRate(actualRate, walk, {keeper: keeper, onRoads: roads});
+    if (measured > 0 || keeper) {
+        return carryEnergyForRate(actualRate, walk, {keeper: keeper, onRoads: roads, pooled: keeper});
     }
-    let buffer = roads ? 1.25 : 1.4;
-    if (keeper) buffer += 0.15;
+    const buffer = roads ? 1.25 : 1.4;
     return actualRate * walk * 2 * buffer;
 }
 
@@ -741,18 +743,81 @@ function sourceHaulersNeeded(colonyRoom, sourceEntry) {
         : haulWalkTicks(colonyName, remoteName, sourceEntry.score, {sourceId: sourceId, onRoads: roads});
     const rate = sourceHarvestRate(colonyRoom, sourceEntry, true);
     const keeper = isKeeperYieldRoom(remoteName);
+    if (keeper) return roomHaulersNeeded(colonyRoom, remoteName);
     let required;
     if (measured > 0) {
-        required = carryEnergyForRate(rate, walk, {keeper: keeper, onRoads: roads});
+        required = carryEnergyForRate(rate, walk, {onRoads: roads});
     } else {
-        let buffer = roads ? 1.25 : 1.4;
-        if (keeper) buffer += 0.15;
-        required = rate * walk * 2 * buffer;
+        required = rate * walk * 2 * (roads ? 1.25 : 1.4);
     }
     const level = colonyRoom.level || 0;
     const carryParts = maxHaulerCarryParts(level, roads, colonyRoom.energyCapacityAvailable);
     if (!carryParts) return 1;
     return planHaulerCount(rate, walk, required, carryParts, roads, level);
+}
+
+/**
+ * One fleet for a keeper room: sum of source rates, one measured walk, one
+ * 1.15 margin, then planHaulerCount on that total. Per-source ceil and
+ * top-up bodies were 9 haulers where ~4–8 cover the same 3 pads.
+ */
+function roomHaulersNeeded(colonyRoom, remoteName) {
+    const colonyName = colonyRoom && colonyRoom.name;
+    if (!colonyName || !remoteName) return 1;
+    const roads = miningRouteHasRoads(colonyName, remoteName);
+    const level = (colonyRoom && colonyRoom.level) || 0;
+    const carryParts = maxHaulerCarryParts(level, roads, colonyRoom.energyCapacityAvailable);
+    if (!carryParts) return 1;
+    const targets = (typeof ROOM_REMOTE_TARGETS !== 'undefined' && ROOM_REMOTE_TARGETS[colonyName]) || [];
+    let totalRate = 0;
+    let walk = 0;
+    let n = 0;
+    for (let i = 0; i < targets.length; i++) {
+        const entry = targets[i];
+        if (!entry || entry.room !== remoteName) continue;
+        totalRate += sourceHarvestRate(colonyRoom, entry, true);
+        const sourceId = entry.source;
+        const measured = cachedHaulTicks(colonyName, sourceId, roads);
+        const one = measured > 0
+            ? measured
+            : haulWalkTicks(colonyName, remoteName, entry.score, {sourceId: sourceId, onRoads: roads});
+        if (one > walk) walk = one;
+        n++;
+    }
+    if (!n) {
+        totalRate = sourceHarvestRate(colonyRoom, {room: remoteName}, true);
+        walk = haulWalkTicks(colonyName, remoteName, 0, {onRoads: roads});
+        n = 1;
+    }
+    if (!(totalRate > 0) || !(walk > 0)) return Math.max(1, n);
+    const required = carryEnergyForRate(totalRate, walk, {pooled: true, onRoads: roads});
+    return planHaulerCount(totalRate, walk, required, carryParts, roads, level);
+}
+
+/** Carry the whole keeper room owes, not one source. */
+function roomHaulingRequired(colonyRoom, remoteName) {
+    const colonyName = colonyRoom && colonyRoom.name;
+    if (!colonyName || !remoteName) return 0;
+    const roads = miningRouteHasRoads(colonyName, remoteName);
+    const targets = (typeof ROOM_REMOTE_TARGETS !== 'undefined' && ROOM_REMOTE_TARGETS[colonyName]) || [];
+    let totalRate = 0;
+    let walk = 0;
+    for (let i = 0; i < targets.length; i++) {
+        const entry = targets[i];
+        if (!entry || entry.room !== remoteName) continue;
+        totalRate += sourceHarvestRate(colonyRoom, entry, true);
+        const sourceId = entry.source;
+        const measured = cachedHaulTicks(colonyName, sourceId, roads);
+        const one = measured > 0
+            ? measured
+            : haulWalkTicks(colonyName, remoteName, entry.score, {sourceId: sourceId, onRoads: roads});
+        if (one > walk) walk = one;
+    }
+    if (!(totalRate > 0)) {
+        totalRate = sourceHarvestRate(colonyRoom, {room: remoteName}, true);
+        walk = haulWalkTicks(colonyName, remoteName, 0, {onRoads: roads});
+    }
+    return carryEnergyForRate(totalRate, walk, {pooled: true, onRoads: roads});
 }
 
 /** Carry on the road versus carry the sources in this remote asked for. */
@@ -3800,35 +3865,92 @@ function skHostileTotals(hostiles) {
     return totals;
 }
 
-/**
- * The melee guard can catch lone melee, or a melee group with no heal,
- * and only when its ATTACK still wins after their heal.
- * Any RANGED_ATTACK, or two or more invaders that heal, kites this body.
- */
-function guardHoldsInvaders(totals) {
-    if (!totals || totals.n <= 0) return false;
-    if (totals.ranged > 0) return false;
-    if (totals.n >= 2 && totals.heal > 0) return false;
-    const power = skCombatPowers();
-    const ourMelee = SK_GUARD_ATTACK * power.attack;
-    const ourHeal = SK_GUARD_HEAL * power.heal;
-    const theirDmg = totals.attack * power.attack;
-    const theirHeal = totals.heal * power.heal;
-    if (theirHeal >= ourMelee) return false;
-    if (theirDmg > ourHeal + ourMelee) return false;
-    return true;
+function skGuardBody() {
+    return {attack: SK_GUARD_ATTACK, ranged: SK_GUARD_RANGED, heal: SK_GUARD_HEAL};
+}
+
+function skBodyHits(body) {
+    const n = (body.attack || 0) + (body.ranged || 0) + (body.heal || 0);
+    return n > 0 ? n * 200 : SK_GUARD_BODY_PARTS * 100;
+}
+
+function skHostileHits(h) {
+    if (h && h.hits > 0) return h.hits;
+    if (h && h.hitsMax > 0) return h.hitsMax;
+    const n = (h && ((h.attack || 0) + (h.ranged || 0) + (h.heal || 0))) || 0;
+    return n > 0 ? n * 100 : 1600;
+}
+
+function skHostileTtl(h) {
+    if (h && h.ticksToLive > 0) return h.ticksToLive;
+    return typeof CREEP_LIFE_TIME === 'number' ? CREEP_LIFE_TIME : 1500;
+}
+
+/** Ticks to drop `hp` at `dmg` after `heal`. Infinity if heal holds. */
+function skTimeToKill(hp, dmg, heal) {
+    const net = dmg - (heal > 0 ? heal : 0);
+    if (!(net > 0) || !(hp > 0)) return Infinity;
+    return Math.ceil(hp / net);
+}
+
+function skHealerTarget(hostiles) {
+    const list = hostiles || [];
+    let best = null;
+    let bestHeal = -1;
+    let bestHits = Infinity;
+    for (let i = 0; i < list.length; i++) {
+        const h = list[i];
+        if (!h || h.owner === 'Source Keeper') continue;
+        if (h.owner && h.owner !== 'Invader') continue;
+        const heal = h.heal || 0;
+        const hits = skHostileHits(h);
+        if (heal > bestHeal || (heal === bestHeal && hits < bestHits)) {
+            best = h;
+            bestHeal = heal;
+            bestHits = hits;
+        }
+    }
+    return best;
 }
 
 /**
- * Leave a player, any ranged pack, or a healing group of 2+.
- * Hold melee we can catch and out-trade. Retreat from keepers under 1/3 HP.
+ * Fight when our TTK on their healer (pack heal, boosts in the part counts)
+ * is less than their TTK on us and less than remaining TTL. One rule for the
+ * melee guard and the ranged follower. A per-tick heal-vs-damage check
+ * refused a 22-RA / 2-HEAL body that kills a 1600-hp healer in ~8 ticks.
+ */
+function skShouldFight(hostiles, ourBody, ourHits) {
+    const totals = skHostileTotals(hostiles);
+    if (!ourBody || totals.player || totals.n <= 0) return false;
+    const power = skCombatPowers();
+    const ourDmg = (ourBody.attack || 0) * power.attack + (ourBody.ranged || 0) * power.ranged;
+    const ourHeal = (ourBody.heal || 0) * power.heal;
+    const theirDmg = totals.attack * power.attack + totals.ranged * power.ranged;
+    const theirHeal = totals.heal * power.heal;
+    const target = skHealerTarget(hostiles);
+    const ttkThem = skTimeToKill(skHostileHits(target), ourDmg, theirHeal);
+    const hp = ourHits > 0 ? ourHits : skBodyHits(ourBody);
+    const ttkUs = skTimeToKill(hp, theirDmg, ourHeal);
+    return ttkThem < ttkUs && ttkThem < skHostileTtl(target);
+}
+
+function guardHoldsInvaders(hostiles, hits) {
+    if (hostiles && !Array.isArray(hostiles) && hostiles.n != null) {
+        return false;
+    }
+    return skShouldFight(hostiles, skGuardBody(), hits);
+}
+
+/**
+ * Leave a player. Fight invaders we out-TTK. Wait (stay in room) otherwise.
+ * Retreat from keepers under 1/3 HP.
  * `attack`/`ranged`/`heal` are boost-weighted part counts.
  */
 function guardCombatDecision(hostiles, hits, hitsMax) {
     const totals = skHostileTotals(hostiles);
     if (totals.player) return 'leave';
     if (totals.n > 0) {
-        if (!guardHoldsInvaders(totals)) return 'leave';
+        if (!skShouldFight(hostiles, skGuardBody(), hits)) return 'wait';
         if (skGuardShouldRetreat(hits, hitsMax)) return 'retreat';
         return 'hold';
     }
@@ -3843,21 +3965,11 @@ function skRangedFleeRange(hostiles) {
     return totals.ranged > 0 ? 4 : 0;
 }
 
-/**
- * One ranged follower. Its shot has to beat their heal, and its heal has
- * to cover their ranged damage. A kiting squad fails both.
- */
-function skFollowerCanBeat(hostiles, body) {
-    const totals = skHostileTotals(hostiles);
-    if (!body || totals.player || totals.n <= 0) return false;
-    const power = skCombatPowers();
-    const ourDmg = (body.ranged || 0) * power.ranged;
-    const ourHeal = (body.heal || 0) * power.heal;
-    const theirHeal = totals.heal * power.heal;
-    const theirRanged = totals.ranged * power.ranged;
-    if (!(ourDmg > theirHeal)) return false;
-    if (theirRanged > ourHeal) return false;
-    return true;
+/** One ranged follower. Same TTK rule as the guard, with this body. */
+function skFollowerCanBeat(hostiles, body, ourHits) {
+    if (!body) return false;
+    const hp = ourHits > 0 ? ourHits : skBodyHits({ranged: body.ranged, heal: body.heal});
+    return skShouldFight(hostiles, {attack: 0, ranged: body.ranged, heal: body.heal}, hp);
 }
 
 /** Parts the invaderKillerSk builder fields at this energy. */
@@ -3882,7 +3994,7 @@ function skFollowerBody(energy) {
 }
 
 function skFollowerShouldSpawn(hostiles, energy) {
-    if (guardHoldsInvaders(skHostileTotals(hostiles))) return false;
+    if (skShouldFight(hostiles, skGuardBody(), skBodyHits(skGuardBody()))) return false;
     const body = skFollowerBody(energy);
     if (!body) return false;
     return skFollowerCanBeat(hostiles, body);
@@ -3892,7 +4004,7 @@ function skFollowerShouldSpawn(hostiles, energy) {
 function skInvadersNeedPatrol(hostiles) {
     const totals = skHostileTotals(hostiles);
     if (totals.player || totals.n <= 0) return false;
-    return !guardHoldsInvaders(totals);
+    return !skShouldFight(hostiles, skGuardBody(), skBodyHits(skGuardBody()));
 }
 
 let skWaveLog = Object.create(null);
@@ -4088,12 +4200,15 @@ module.exports = {
     haulBalanceMap,
     bestEnergyPile,
     HAUL_MARGIN,
+    HAUL_POOL_MARGIN,
     HAUL_OVERHEAD,
     maxHaulerCarryParts,
     nextHaulerCarryParts,
     nextHaulerPays,
     planHaulerCount,
     sourceHaulersNeeded,
+    roomHaulersNeeded,
+    roomHaulingRequired,
     isRemoteSourceWorthMining,
     remoteSourceStaffCap,
     applyCpuOverageCap,
@@ -4177,6 +4292,9 @@ module.exports = {
     skHostileTotals,
     skBoostedParts,
     skRangedFleeRange,
+    skShouldFight,
+    skTimeToKill,
+    skGuardBody,
     skFollowerCanBeat,
     skFollowerBody,
     skFollowerShouldSpawn,

@@ -24,10 +24,13 @@ class RoleInvaderKillerSk {
         if (this.room.name !== dest) {
             this.creep.memory.arrived = undefined;
             const vis = Game.rooms[dest];
-            if (vis && this.mustLeave(this.partsIn(vis))) {
-                this.healSelf();
-                this.walkHome();
-                return;
+            if (vis) {
+                const parts = this.partsIn(vis);
+                if (this.mustLeave(parts) && !this.shouldWait(parts)) {
+                    this.healSelf();
+                    this.walkHome();
+                    return;
+                }
             }
             this.healSelf();
             this.creep.shibMove(new RoomPosition(25, 25, dest), {range: 20});
@@ -38,6 +41,11 @@ class RoleInvaderKillerSk {
         }
         const here = this.partsIn(this.room);
         if (this.mustLeave(here)) {
+            if (this.shouldWait(here)) {
+                remoteMining.logSkWave(this.room.name, 'wait');
+                this.holdVision();
+                return;
+            }
             remoteMining.logSkWave(this.room.name, 'leave');
             if (this.escapeRanged()) return;
             this.walkHome();
@@ -69,6 +77,8 @@ class RoleInvaderKillerSk {
                 attack: remoteMining.skBoostedParts(c, ATTACK),
                 ranged: remoteMining.skBoostedParts(c, RANGED_ATTACK),
                 heal: remoteMining.skBoostedParts(c, HEAL),
+                hits: c.hits || 0,
+                ticksToLive: c.ticksToLive || 0,
             });
         }
         return out;
@@ -78,10 +88,16 @@ class RoleInvaderKillerSk {
         const totals = remoteMining.skHostileTotals(hostiles);
         if (totals.player) return true;
         if (totals.n <= 0) return false;
-        return !remoteMining.skFollowerCanBeat(hostiles, this.ownBody());
+        return !remoteMining.skFollowerCanBeat(hostiles, this.ownBody(), this.creep.hits);
     }
 
-    escapeRanged() {
+    shouldWait(hostiles) {
+        const totals = remoteMining.skHostileTotals(hostiles);
+        if (totals.player || totals.n <= 0) return false;
+        return !remoteMining.skFollowerCanBeat(hostiles, this.ownBody(), this.creep.hits);
+    }
+
+    escapeRanged(stay) {
         if (remoteMining.skRangedFleeRange(this.partsIn(this.room)) < 4) return false;
         const hostiles = this.room.hostileCreeps || [];
         let close = false;
@@ -93,8 +109,23 @@ class RoleInvaderKillerSk {
         }
         if (!close) return false;
         if (typeof this.creep.shibKite === 'function' && this.creep.shibKite(2)) return true;
+        if (stay) {
+            this.creep.shibMove(new RoomPosition(25, 25, this.room.name), {range: 10});
+            return true;
+        }
         this.walkHome();
         return true;
+    }
+
+    holdVision() {
+        this.healSelf();
+        if (this.escapeRanged(true)) return;
+        const pos = this.creep.pos;
+        if (pos && pos.isExit && pos.isExit()) {
+            this.creep.shibMove(new RoomPosition(25, 25, this.room.name), {range: 10});
+            return;
+        }
+        this.creep.idleFor(3);
     }
 
     walkHome() {

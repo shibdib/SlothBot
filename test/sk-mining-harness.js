@@ -227,9 +227,9 @@ assert(Math.abs(share - 8 / 3) < 1e-9, 'tombstone credit is 8 e/t split across s
 const haul = remote.estimateHaulingRequired('E23N24', 'E25N24', 50, 10);
 const sourceOnly = 10;
 const expectedHaulRate = sourceOnly + 8 / 3;
-// Off-road keeper buffer is 1.55. Walk floors at 2 hops * 50.
+// Keeper rooms use the pooled 1.15 margin on the round trip (walk floors at 2 hops * 50).
 const walk = 100;
-const expectedCarry = expectedHaulRate * walk * 2 * 1.55;
+const expectedCarry = remote.carryEnergyForRate(expectedHaulRate, walk, {pooled: true});
 assert(Math.abs(haul - expectedCarry) < 1, 'haulers include tombstone energy, got ' + haul + ' want ' + expectedCarry);
 
 global.Game.time = 30010;
@@ -479,30 +479,28 @@ assert(remote.skGuardHealsInMelee(3000, 3000, 1) === false, 'full HP in melee do
 const lone = [{owner: 'Invader', attack: 6, ranged: 0, heal: 0}];
 assert(remote.guardCombatDecision(lone, 3000, 3000) === 'hold', 'a lone melee invader is held');
 const kite = [
-    {owner: 'Invader', attack: 0, ranged: 8, heal: 4},
-    {owner: 'Invader', attack: 0, ranged: 8, heal: 4},
-    {owner: 'Invader', attack: 0, ranged: 6, heal: 2},
+    {owner: 'Invader', attack: 0, ranged: 8, heal: 4, hits: 2400, ticksToLive: 1400},
+    {owner: 'Invader', attack: 0, ranged: 8, heal: 4, hits: 2400, ticksToLive: 1400},
+    {owner: 'Invader', attack: 0, ranged: 6, heal: 2, hits: 1600, ticksToLive: 1400},
 ];
-assert(remote.guardCombatDecision(kite, 3000, 3000) === 'leave', 'a ranged+heal kite squad is left');
 assert(remote.skRangedFleeRange(kite) === 4, 'ranged hostiles are fled to range 4');
 assert(remote.skRangedFleeRange(lone) === 0, 'a melee hold is not a flee');
-assert(remote.skInvadersNeedPatrol(kite) === true, 'a kite wave goes to remote defense');
-assert(remote.skFollowerShouldSpawn(kite, 5600) === false, 'one ranged follower does not take a kite squad');
 const meleePack = [
     {owner: 'Invader', attack: 5, ranged: 0, heal: 0},
     {owner: 'Invader', attack: 4, ranged: 0, heal: 0},
 ];
 assert(remote.guardCombatDecision(meleePack, 3000, 3000) === 'hold', 'a melee group with no heal is held');
 const healedPair = [
-    {owner: 'Invader', attack: 4, ranged: 0, heal: 2},
-    {owner: 'Invader', attack: 4, ranged: 0, heal: 1},
+    {owner: 'Invader', attack: 4, ranged: 0, heal: 2, hits: 1600, ticksToLive: 1400},
+    {owner: 'Invader', attack: 4, ranged: 0, heal: 1, hits: 1600, ticksToLive: 1400},
 ];
-assert(remote.guardCombatDecision(healedPair, 3000, 3000) === 'leave', 'two invaders that heal are not chased');
+assert(remote.guardCombatDecision(healedPair, 3000, 3000) === 'hold',
+    'two melee invaders that heal are held when TTK still wins');
 const boosted = {body: [{type: 'ranged_attack', hits: 100, boost: 'XKHO2'}]};
 global.BOOSTS = {ranged_attack: {XKHO2: {rangedAttack: 4}}};
 assert(remote.skBoostedParts(boosted, 'ranged_attack') === 4, 'a T3 ranged part counts as four');
-assert(remote.guardCombatDecision([{owner: 'Invader', attack: 0, ranged: 4, heal: 0}], 3000, 3000) === 'leave',
-    'boosted ranged parts still count as ranged');
+assert(remote.guardCombatDecision([{owner: 'Invader', attack: 0, ranged: 4, heal: 0, hits: 1600, ticksToLive: 1400}], 3000, 3000) === 'hold',
+    'boosted ranged that cannot break guard heal is still a fight');
 global.Game.time = 30050;
 assert(remote.logSkWave('E24N24', 'leave') === true, 'the first wave decision is logged');
 assert(remote.logSkWave('E24N24', 'leave') === false, 'the same wave is not logged again');
@@ -884,6 +882,83 @@ assert(remote.skShouldPrespawn('SKAttacker', guardRoom, 200, 50, hop) === false,
 assert(remote.skDestinationAdmitted(guardRoom) === false,
     'a floor-parked keeper room is not admitted');
 delete global.Memory._netPark;
+// Time-to-kill: one rule for the guard and the ranged follower.
+const follower = {ranged: 22, heal: 2};
+const healerPair = [
+    {owner: 'Invader', attack: 0, ranged: 6, heal: 0, hits: 1600, ticksToLive: 1400},
+    {owner: 'Invader', attack: 0, ranged: 0, heal: 2, hits: 1600, ticksToLive: 1400},
+];
+assert(remote.skTimeToKill(1600, 220, 24) === 9, '22 RA vs 2 HEAL drops 1600 hp in 9 ticks');
+assert(remote.skFollowerCanBeat(healerPair, follower, 5000) === true,
+    'a 22/2 follower fights a ranged+heal pair');
+assert(remote.guardCombatDecision(healerPair, 5000, 5000) === 'hold',
+    'the melee guard also fights a pair it out-TTKs');
+assert(remote.skFollowerShouldSpawn(healerPair, 5600) === false,
+    'the follower is not spawned when the guard already wins');
+
+const waitHeal = [{owner: 'Invader', attack: 0, ranged: 6, heal: 25, hits: 1600, ticksToLive: 1400}];
+assert(remote.skShouldFight(waitHeal, follower, 5000) === false,
+    'heal that holds our damage is a wait');
+const waitGuard = [{owner: 'Invader', attack: 0, ranged: 6, heal: 45, hits: 1600, ticksToLive: 1400}];
+assert(remote.guardCombatDecision(waitGuard, 5000, 5000) === 'wait',
+    'a pack we cannot break heal on is a wait, not a leave');
+
+const shortTtl = [{owner: 'Invader', attack: 0, ranged: 6, heal: 2, hits: 1600, ticksToLive: 3}];
+assert(remote.skShouldFight(shortTtl, follower, 5000) === false,
+    'TTK longer than remaining TTL is a wait');
+
+const boostedHeal = [{owner: 'Invader', attack: 0, ranged: 6, heal: 20, hits: 1600, ticksToLive: 1400}];
+assert(remote.skShouldFight(boostedHeal, follower, 5000) === false,
+    'T3-weighted heal that exceeds our shot is a wait');
+const boostedRanger = [{owner: 'Invader', attack: 0, ranged: 16, heal: 0, hits: 1600, ticksToLive: 1400}];
+assert(remote.skShouldFight(boostedRanger, follower, 5000) === true,
+    'boosted ranged we still out-TTK is a fight');
+
+assert(remote.skInvadersNeedPatrol(waitGuard) === true, 'a wait wave can still go to remote defense');
+
+// Pooled SK fleet vs per-source top-ups. 3-source keeper, 110-tick one-way
+// (round trip 226 with overhead), RCL8 road body 32 CARRY.
+const fleetHome = colony('E23N44', 8);
+skIntel('E24N44', 3);
+remote.storeMiningRoute('E24N44', 'E23N44', ['E24N44'], true);
+global.ROOM_REMOTE_TARGETS.E23N44 = [
+    {room: 'E24N44', source: 'skA', score: 40},
+    {room: 'E24N44', source: 'skB', score: 40},
+    {room: 'E24N44', source: 'skC', score: 40},
+];
+['skA', 'skB', 'skC'].forEach((id) => {
+    remote.rememberHaulTicks('E23N44', id, true, 110);
+    remote.rememberHaulTicks('E23N44', id, false, 110);
+});
+const skRate = global.SOURCE_ENERGY_KEEPER_CAPACITY / global.ENERGY_REGEN_TIME
+    + remote.keeperTombstoneShare('E24N44');
+const perNeed = remote.carryEnergyForRate(skRate, 110, {keeper: true, onRoads: true});
+const beforeEach = remote.planHaulerCount(skRate, 110, perNeed, 32, true, 8);
+const beforeFleet = beforeEach * 3;
+const pooledNeed = remote.carryEnergyForRate(skRate * 3, 110, {pooled: true, onRoads: true});
+const after32 = remote.planHaulerCount(skRate * 3, 110, pooledNeed, 32, true, 8);
+const afterFleet = remote.roomHaulersNeeded(fleetHome, 'E24N44');
+assert(beforeFleet === 9, 'per-source top-ups field 9 haulers, got ' + beforeFleet + ' (each ' + beforeEach + ')');
+assert(after32 >= 4 && after32 <= 8 && after32 < beforeFleet,
+    'pooled 32-CARRY fleet is 4-8 and under 9, got ' + after32);
+assert(afterFleet === after32 || afterFleet === remote.planHaulerCount(skRate * 3, 110,
+    remote.carryEnergyForRate(skRate * 3, 110, {pooled: true}), 24, false, 8),
+    'roomHaulersNeeded matches the pooled count, got ' + afterFleet);
+
+// Normal remotes stay per-source: a 1-hop reserved pair matches pooling to rounding,
+// a far pair does not, so pooling is keeper-only.
+const nearNeed = remote.carryEnergyForRate(10, 50, {onRoads: true});
+const nearEach = remote.planHaulerCount(10, 50, nearNeed, 32, true, 8);
+const nearPooledNeed = remote.carryEnergyForRate(20, 50, {pooled: true, onRoads: true});
+const nearPooled = remote.planHaulerCount(20, 50, nearPooledNeed, 32, true, 8);
+assert(nearEach * 2 === nearPooled || Math.abs(nearEach * 2 - nearPooled) <= 1,
+    'near normal remotes match pooled counts to rounding, ' + (nearEach * 2) + ' vs ' + nearPooled);
+const midNeedN = remote.carryEnergyForRate(10, 80, {onRoads: true});
+const midEachN = remote.planHaulerCount(10, 80, midNeedN, 32, true, 8);
+const midPooledNeed = remote.carryEnergyForRate(20, 80, {pooled: true, onRoads: true});
+const midPooled = remote.planHaulerCount(20, 80, midPooledNeed, 32, true, 8);
+assert(midEachN * 2 !== midPooled,
+    'a 2-source normal remote at 80-tick walk would change count (' + (midEachN * 2) + ' vs ' + midPooled + '), so pooling stays on keeper rooms');
 
 if (failed) {
     console.error(failed + ' failed');
