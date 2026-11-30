@@ -709,15 +709,41 @@ function markFreedSiteSlots(room) {
 }
 
 /**
+ * Official barrier rule (terrain only): x/y 1..48, not a terrain wall, and no
+ * exit tile within range 1. Shared by the seal solver, the leak plug and the
+ * plan filter so all three agree on where a rampart can go. The old filter
+ * used checkIfOutOfBounds (x/y <= 1 out, 48 in) and the solver used a 2-tile
+ * margin, so cuts on the 1/48 line were dropped and left holes beside exits.
+ * @param {RoomTerrain} terrain
+ * @param {number} x
+ * @param {number} y
+ * @returns {boolean}
+ */
+function isBarrierLegalXY(terrain, x, y) {
+    if (x < 1 || x > 48 || y < 1 || y > 48) return false;
+    if (terrain.get(x, y) === TERRAIN_MASK_WALL) return false;
+    if (x > 1 && x < 48 && y > 1 && y < 48) return true;
+    for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+            const nx = x + dx;
+            const ny = y + dy;
+            if (nx < 0 || nx > 49 || ny < 0 || ny > 49) continue;
+            if (nx !== 0 && nx !== 49 && ny !== 0 && ny !== 49) continue;
+            if (terrain.get(nx, ny) !== TERRAIN_MASK_WALL) return false;
+        }
+    }
+    return true;
+}
+
+/**
  * Terrain-only: can this tile be part of the perimeter *plan*?
  * Structure-occupied tiles stay in the plan — placement uses a rampart on top
  * (old filter dropped them and left permanent seal gaps through extensions).
  * Natural objects (source/mineral/controller) cannot take any site.
  */
 function isPerimeterPlanTile(pos) {
-    if (!pos || pos.checkIfOutOfBounds()) return false;
-    if (pos.isExit()) return false;
-    if (pos.checkForWall()) return false; // terrain wall
+    if (!pos) return false;
+    if (!isBarrierLegalXY(Game.map.getRoomTerrain(pos.roomName), pos.x, pos.y)) return false;
     if (isNaturalUnbuildableTile(pos)) return false;
     return true;
 }
@@ -1685,6 +1711,7 @@ module.exports = {
 
     isValidRampartPosition,
     isPerimeterPlanTile,
+    isBarrierLegalXY,
     isPerimeterBarrierTile,
     filterPerimeterBarrierSpots,
     bridgePerimeterGaps,

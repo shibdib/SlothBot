@@ -326,6 +326,28 @@ function haulerSpawnTick(creep) {
  * 'retire' sends it home once the bank has caught up, 'keep' is everyone else.
  * Spawn tick (`_eb`) is the age, so a renew does not swap who leaves.
  */
+/**
+ * Ticks before death at which the spawner queues this hauler's replacement
+ * (spawnCounts.creepExpiringSoon). Inside that window the hauler is already
+ * being replaced, so it is not a second body.
+ */
+function haulerReplaceLead(creep) {
+    const bodyLen = (creep && creep.body && creep.body.length) || 1;
+    try {
+        const counts = require('spawnCounts');
+        if (counts.replacementLeadTime) {
+            const home = (creep.memory && creep.memory.colony) || (creep.room && creep.room.name);
+            return counts.replacementLeadTime('hauler', bodyLen, home, undefined);
+        }
+    } catch (e) { /* harness / boot: same formula below */ }
+    return 3 * bodyLen + 50 + 80;
+}
+
+function expiringHauler(creep) {
+    const ttl = creep && creep.ticksToLive;
+    return typeof ttl === 'number' && ttl <= haulerReplaceLead(creep);
+}
+
 function burstTenderRole(self, haulers, burstWanted) {
     if (!self) return 'keep';
     const live = [];
@@ -336,6 +358,11 @@ function burstTenderRole(self, haulers, burstWanted) {
         if (!c || c.spawning) continue;
         if (c.memory && c.memory.recycling) continue;
         if (c.memory && c.memory.role && c.memory.role !== 'hauler') continue;
+        // The veteran inside its replacement window is the one leaving. Counting
+        // it made the prespawned replacement the "tender", and it recycled on
+        // its first tick (E43S9: hau5811/hau5962 born and recycled 100 ticks
+        // apart beside hau5728 at TTL 130, each leaving a 1499-energy tombstone).
+        if (c !== self && c.name !== self.name && expiringHauler(c)) continue;
         live.push(c);
         if (c === self || (self.name && c.name === self.name)) seen = true;
     }
