@@ -669,6 +669,38 @@ function checkRampartsKey(layout, objects) {
     return {name: 'ramparts-key', ok: failures.length === 0, failures, metrics};
 }
 
+// Key structures the seal must cover. ramparts-key only checks the tile itself;
+// this also fails a structure with no rampart that sits on the seal line, where
+// a melee/dismantle creep can stand next to it without crossing the seal. It
+// catches structures planned after the seal froze (labs, late towers, specials).
+const SEAL_EXPOSURE_TYPES = ['spawn', 'storage', 'terminal', 'tower', 'lab',
+    'factory', 'nuker', 'powerSpawn'];
+
+function checkSealExposure(layout, objects) {
+    const failures = [];
+    const {outside, tileObjs} = interiorFromExits(layout, objects);
+    const by = checks.indexByType(objects || []);
+    const metrics = {total: 0, exposed: 0, byType: {}};
+    for (const typ of SEAL_EXPOSURE_TYPES) {
+        for (const o of by[typ] || []) {
+            metrics.total++;
+            const here = tileObjs.get(key(o.x, o.y)) || [];
+            if (here.some((x) => x.type === 'rampart')) continue;
+            let touch = outside.has(key(o.x, o.y));
+            for (const [dx, dy] of DIRS8) {
+                if (touch) break;
+                const nx = o.x + dx, ny = o.y + dy;
+                if (nx >= 0 && ny >= 0 && nx <= 49 && ny <= 49 && outside.has(key(nx, ny))) touch = true;
+            }
+            if (!touch) continue;
+            metrics.exposed++;
+            metrics.byType[typ] = (metrics.byType[typ] || 0) + 1;
+            failures.push({reason: `${typ} at (${o.x},${o.y}) has no rampart and touches the outside of the seal`, x: o.x, y: o.y});
+        }
+    }
+    return {name: 'seal-exposure', ok: failures.length === 0, failures, metrics};
+}
+
 function checkTraffic(layout, objects, plan) {
     const failures = [];
     const terrain = layout.terrain;
@@ -959,6 +991,7 @@ function runExtended(layout, objects, plan, C, extra) {
         checkHub(layout, objects, plan, extra),
         checkBuildOrder(layout, objects, plan, C),
         checkRampartsKey(layout, objects),
+        checkSealExposure(layout, objects),
         checkTraffic(layout, objects, plan),
         checkUpgraderArea(layout, objects),
         checkLinks(layout, objects, plan),
@@ -973,7 +1006,7 @@ function runExtended(layout, objects, plan, C, extra) {
 
 module.exports = {
     runExtended,
-    checkHub, checkBuildOrder, checkRampartsKey, checkTraffic,
+    checkHub, checkBuildOrder, checkRampartsKey, checkSealExposure, checkTraffic,
     checkUpgraderArea, checkLinks, checkLabs, checkCpu, checkNukeReplan,
     inferHub, fingerprint, NUKE_DAMAGE, CONTROLLER_STRUCTURES,
     TICK_LIMIT_OFFICIAL, bunkerFits, fastfillFits,
