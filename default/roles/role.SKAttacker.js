@@ -47,6 +47,31 @@ class RoleSKAttacker {
             this.creep.recycleCreep();
             return true;
         }
+        const admit = remoteMining.skGuardAdmissionAction(this.creep);
+        if (admit.action !== 'keep') {
+            if (admit.action === 'reassign' && admit.dest) {
+                this.creep.memory.destination = admit.dest;
+                this.creep.memory.arrived = undefined;
+                this.creep.memory.keeper = undefined;
+                this.creep.memory.lair = undefined;
+                this.creep.memory.skDoneTask = true;
+                return false;
+            }
+            if (admit.action === 'finish') return false;
+            if (admit.action === 'task') {
+                // First useful task: walk to dest (vision / a kill), never
+                // recycle a fresh body at home.
+                return false;
+            }
+            if (admit.action === 'home') {
+                this.waitOutCombat(false);
+                return true;
+            }
+            if (admit.action === 'recycle') {
+                this.creep.recycleCreep();
+                return true;
+            }
+        }
         // Cores/towers last a TTL. Recycle the unboosted body at home so labs
         // do not fill a creep that cannot enter. Invader waves are short —
         // keep the body, wait at colony, walk back when dest clears.
@@ -125,6 +150,7 @@ class RoleSKAttacker {
         // arrived keeps its age off INTEL.skTravel.
         if (this.creep.memory.skTravel || this.creep.memory.arrived) return;
         remoteMining.noteSkArrival(this.creep);
+        this.creep.memory.skDoneTask = true;
     }
 
     partsIn(room) {

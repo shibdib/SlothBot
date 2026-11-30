@@ -40,6 +40,12 @@ assert(a.hold && a.hold.probe === NOW + MIN, '(a) the floor hold waits a full MI
 
 const aKeeper = rb.applyNetDecision(null, {net: 2, measured: true, epc: 0.88, sticky: false, keeper: true}, NOW);
 assert(aKeeper.veto === true, '(a) a source-keeper remote at epc 0.88 is vetoed by the floor');
+// Staffing (no first harvest) is not this path. A keeper ramp is judged
+// only after firstHarvestTick; see test/sk-lifecycle-harness.js. Direct
+// applyNetDecision without staffing still uses the same floor as every remote.
+const aStaff = rb.applyNetDecision(null,
+    {net: 2, measured: true, epc: 0.88, keeper: true, staffing: true, staffingSince: NOW, staffTimeout: 600}, NOW);
+assert(aStaff.veto === false, '(a) a staffing keeper is not floor-judged on the guard-only ramp');
 
 // (b) measured epc 0.88 with net +2 vetoes a bootstrap exit-neighbor non-keeper.
 const b = rb.applyNetDecision(null,

@@ -400,6 +400,13 @@ function purgeUnguardedSkQueue(room) {
         }
         if (entry.role === 'SKAttacker') {
             if (remoteMining.remotePersistentBlock(guard)) delete queue[key];
+            else {
+                try {
+                    const budget = require('remoteBudget');
+                    if (budget.netHeld(guard) || !budget.admit(guard)) delete queue[key];
+                } catch (e) { /* budget optional */
+                }
+            }
             continue;
         }
         if (entry.role === 'scout') {
@@ -1084,6 +1091,33 @@ function skVisibleHostiles(remoteName) {
     return out;
 }
 
+function skCivilianPaper(colonyName, remoteName) {
+    const targets = ROOM_REMOTE_TARGETS[colonyName] || [];
+    const out = [];
+    for (let i = 0; i < targets.length; i++) {
+        const t = targets[i];
+        if (t && t.room === remoteName && t.source) out.push(t);
+    }
+    return out;
+}
+
+/**
+ * Guard only when the room is admitted and has source paper so miners and
+ * haulers queue in the same pass. A parked or unknown-source room never
+ * buys a 4410-energy SKAttacker on its own.
+ */
+function skShouldQueueGuard(room, remoteName) {
+    if (!room || !remoteName || !isSkRoom(remoteName)) return false;
+    if (!remoteMining.isAllowedSkRoom(room.name, remoteName)) return false;
+    try {
+        const budget = require('remoteBudget');
+        if (budget.netHeldBlocksRole('SKAttacker', remoteName)) return false;
+        if (!budget.admit(remoteName)) return false;
+    } catch (e) { /* budget optional */
+    }
+    return skCivilianPaper(room.name, remoteName).length > 0;
+}
+
 function handleSkCreeps(room, remoteName, opts) {
     const live = getCreepCount(undefined, 'SKAttacker', remoteName);
     // Missing attacker is the bottleneck for SK/center income: beat drones so
@@ -1115,7 +1149,6 @@ function handleSkCreeps(room, remoteName, opts) {
         remoteMining.logSkWave(remoteName, 'patrol');
         if (!room.memory.borderPatrol) room.memory.borderPatrol = remoteName;
     }
-    // A netHeld park pauses civilian SK work, not the attacker / wave follower.
     if (opts && opts.guardOnly) return;
     if (!hasSkAttackerCoverage(remoteName)) return;
     queueCreepIfNeeded({
@@ -1125,6 +1158,43 @@ function handleSkCreeps(room, remoteName, opts) {
     });
     handleSectorCenterMineral(room, remoteName);
     attachSectorCenter(room, remoteName);
+}
+
+/**
+ * One staffing pass: guard first, then a harvester and hauler per source.
+ * Miners wait at home (skGuardBlocksWork) until the guard is on site, so
+ * they enter with it rather than dying in the hallway.
+ */
+function staffSkRoom(room, remoteName) {
+    if (!skShouldQueueGuard(room, remoteName)) return false;
+    try { require('remoteBudget').beginStaffing(remoteName, Game.time); } catch (e) { /* optional */
+    }
+    handleSkCreeps(room, remoteName);
+    const sources = skCivilianPaper(room.name, remoteName);
+    for (let i = 0; i < sources.length; i++) {
+        const s = sources[i];
+        if (!s || !s.source) continue;
+        queueCreepIfNeeded({
+            room, role: 'remoteHarvester',
+            priority: PRIORITIES.remoteHarvester,
+            numberNeeded: 1, destination: remoteName,
+            assignment: s.source,
+            other: {source: s.source, score: s.score, skRoom: remoteName},
+        });
+        queueCreepIfNeeded({
+            room, role: 'remoteHauler',
+            priority: PRIORITIES.remoteHauler,
+            numberNeeded: 1, destination: room.name,
+            assignment: s.source,
+            other: {
+                source: s.source,
+                remoteRoom: remoteName,
+                harvestAmount: Math.max(CARRY_CAPACITY, 8 * CARRY_CAPACITY),
+                skRoom: remoteName,
+            },
+        });
+    }
+    return true;
 }
 
 function attachSectorCenter(room, skRoomName) {
@@ -1866,8 +1936,9 @@ function remoteCreepQueue(room) {
     queueLevelZeroCoreClears(room, activeRemotes);
     noteSpent('rq.proc', room, t);
 
-    // SK guard is independent of harvest vision/threat gates. If the assignment
-    // survived prune, always queue the attacker so the room can restaff.
+    // SK guard follows admission. Paper the room first so miners and haulers
+    // queue in the same staffing pass as the attacker. A parked or
+    // unknown-source room never gets a guard on its own.
     t = Game.cpu.getUsed();
     if (skMiningAllowed(room)) {
         const guarded = new Set();
@@ -1878,19 +1949,14 @@ function remoteCreepQueue(room) {
             // Cores/towers stay blocked for a TTL — do not spawn the guard.
             // Invader waves: still queue the attacker so it is ready when dest clears.
             if (remoteMining.remotePersistentBlock(name)) return;
-            // netHeld pauses civilian staff (shouldSkipRemote). The attacker
-            // still queues so a parked keeper room can restaff and the next
-            // probe sample is fair. Commodity and source ingest stay parked.
-            let parked = false;
-            try { parked = require('remoteBudget').netHeld(name); } catch (e) { parked = false; }
-            handleSkCreeps(room, name, {guardOnly: parked});
-            if (parked || skTowersOrCombatBlock(name)) return;
+            if (skTowersOrCombatBlock(name)) return;
             if (!remoteMining.getMiningRouteRecord(name, room.name)) {
                 remoteMining.probeMiningRoute(room.name, name, {allowLive: false});
             }
             if (!colonyAlreadyIngestedRemote(room.name, name)) {
                 ingestColonyRemoteSources(room, name);
             }
+            staffSkRoom(room, name);
         };
         const assignedSk = remoteMining.getColonySkGuardRooms(room.name);
         for (let i = 0; i < assignedSk.length; i++) queueGuard(assignedSk[i]);
@@ -1950,4 +2016,5 @@ function remoteCreepQueue(room) {
 module.exports = {
     remoteCreepQueue, haulCarryCap, fitHaulBody, sourceNeedsHaulerSpawn,
     assignedRemoteNeedsPatrol, handleInvaderCore,
+    skShouldQueueGuard, staffSkRoom, skCivilianPaper,
 };

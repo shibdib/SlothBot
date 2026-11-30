@@ -168,6 +168,12 @@ assert(remote.reserverClaimFloor('E47S21', 'E47S22') === 2, 'one stand tile need
 global.INTEL.E47S22.reservationExpires = global.Game.time + 100;
 assert(remote.reserverClaimFloor('E47S21', 'E47S22') === 3, 'a dying reservation sizes a 3 CLAIM refill');
 
+// SK-2: a parked keeper room is not admitted, so it gets no successor guard.
+global.Memory._netPark = {E24N24: {probe: global.Game.time + 5000, reset: 0, floor: 1}};
+assert(remote.skDestinationAdmitted('E24N24', 'E23N24') === false,
+    'a floor-parked keeper room is not admitted for a guard');
+delete global.Memory._netPark;
+
 // Stronghold (core + towers) suspends the stronghold room itself and remotes
 // whose mining route crosses it. A neighbour whose route does not is pickable.
 global.Game.time = 20000;

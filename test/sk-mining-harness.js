@@ -669,6 +669,17 @@ global.Game.creeps = {
 assert(remote.skShouldPrespawn('invaderKillerSk', guardRoom, 200, 50, hop) === false,
     'a spawning invader follower blocks its own second body');
 
+// SK-2: no successor for a parked / unadmitted room. The live body is
+// reassigned or recycled after its current kill, never replaced.
+global.Game.creeps = {};
+global.CREEP_QUEUES = {};
+global.Memory._netPark = {[guardRoom]: {probe: 99999, reset: 0, floor: 1}};
+assert(remote.skShouldPrespawn('SKAttacker', guardRoom, 200, 50, hop) === false,
+    'a parked keeper room does not pre-spawn a successor');
+assert(remote.skDestinationAdmitted(guardRoom) === false,
+    'a floor-parked keeper room is not admitted');
+delete global.Memory._netPark;
+
 if (failed) {
     console.error(failed + ' failed');
     process.exit(1);

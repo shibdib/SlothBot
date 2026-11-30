@@ -1504,6 +1504,17 @@ function collectRemote(roomName) {
         if (saved && saved.rooms && saved.rooms.indexOf(roomName) !== -1) out.held = 1;
     } catch (e) { /* optional */
     }
+    try {
+        const sk = require('remoteBudget').skLifePublish(roomName);
+        if (sk && sk.state) {
+            out.skState = sk.state;
+            if (sk.staffingSince) out.staffingSince = sk.staffingSince;
+            if (sk.firstHarvestTick) out.firstHarvestTick = sk.firstHarvestTick;
+            if (sk.parkReason) out.parkReason = sk.parkReason;
+            if (sk.guard) out.guard = sk.guard;
+        }
+    } catch (e) { /* optional */
+    }
     return out;
 }
 
