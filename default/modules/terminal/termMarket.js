@@ -91,6 +91,8 @@ function getInboundPlannedAmount(roomName, resource, plannedTransfers = null) {
     const transfers = plannedTransfers || state.ledger?.plannedTransfers || [];
     let total = 0;
     for (const transfer of transfers) {
+        // A sent entry already sits in the dest terminal.
+        if (transfer.sentAt) continue;
         if (transfer.to === roomName && transfer.resource === resource) total += transfer.amount;
     }
     return total;
