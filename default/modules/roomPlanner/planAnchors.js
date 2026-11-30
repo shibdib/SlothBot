@@ -1372,20 +1372,25 @@ function buildLabPlaceMask(room, hub) {
         }
     }
     const ctrl = room.controller && room.controller.pos;
-    // Harvest/exit reserved chain is not a lab tile. Pack search uses this
-    // mask, so a cluster never seats on the strip. Do not flood here: the
-    // cache is warmed by earlier tryPlace, and a cold cache just keeps the
-    // core corridor.
+    // Harvest stands (source/mineral Chebyshev ≤2) are not lab tiles.
+    // Pack search uses this mask, so a cluster never seats on the strip.
+    // The haul path stays in _coreReserve; painting the whole reserved
+    // chain boxed packs into unreachable pockets.
     const reserve = room._coreReserve ? room._coreReserve.slice() : new Uint8Array(2500);
-    try {
-        const harvest = require('planAccess').harvestLaneKeys(room);
-        harvest.forEach(function (k) {
-            const comma = k.indexOf(',');
-            const x = +k.slice(0, comma);
-            const y = +k.slice(comma + 1);
-            if (x >= 0 && x <= 49 && y >= 0 && y <= 49) reserve[y * 50 + x] = 1;
-        });
-    } catch (e) { /* optional until access/roads exist */ }
+    const markNear = (pos, r) => {
+        if (!pos || pos.x == null) return;
+        for (let dy = -r; dy <= r; dy++) {
+            for (let dx = -r; dx <= r; dx++) {
+                const x = (pos.x | 0) + dx;
+                const y = (pos.y | 0) + dy;
+                if (x >= 0 && x <= 49 && y >= 0 && y <= 49) reserve[y * 50 + x] = 1;
+            }
+        }
+    };
+    for (let s = 0; s < sources.length; s++) {
+        markNear(sources[s] && (sources[s].pos || sources[s]), 2);
+    }
+    if (room.mineral) markNear(room.mineral.pos || room.mineral, 2);
     return {
         mask: mask, hasSeal: spotN > 0, labHere: labHere,
         controller: ctrl ? {x: ctrl.x, y: ctrl.y} : null,
