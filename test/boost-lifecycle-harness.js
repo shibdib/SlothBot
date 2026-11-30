@@ -266,6 +266,20 @@ function leftoverOnLab(rec, name) {
     assert(boostClaim && typeof boostClaim.release === 'function', 'owner uses the boostClaim module');
 })();
 
+// Open then close pairs: open adopts the lab, close releases it and clears pins.
+(function testOpenThenCloseIsPaired() {
+    reset();
+    const w = setupWave('lsq11', 'W1N11');
+    owner.open(w.creep, {neededBoosts: pins()});
+    const v = owner.close(w.creep, 'give-up-timeout', {force: true});
+    assert(v.closed === true, 'paired close closes');
+    assert(!w.creep.memory.neededBoosts && !w.creep.memory.boosts, 'paired close clears pins and boosts map');
+    assert(!leftoverOnLab(w.labA.memory, 'lsq11') && !leftoverOnLab(w.labB.memory, 'lsq11'),
+        'paired close releases both labs');
+    const again = owner.close(w.creep, 'give-up-timeout', {force: true});
+    assert(again.closed === true, 'a second close on a clean creep is harmless');
+})();
+
 if (failed) {
     console.error(failed + ' failed, ' + passed + ' passed');
     process.exit(1);

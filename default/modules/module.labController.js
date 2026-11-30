@@ -1211,16 +1211,8 @@ class LabManager {
     }
 
     cleanLabs(labs) {
-        const claims = require('module.boostClaim');
-        labs.forEach(lab => {
-            const structMem = lab.room.memory._structureMemory;
-            const mem = structMem && structMem[lab.id];
-            if (!mem || !mem.neededBoost) return;
-            // Dead ids, departed creeps, and a boostUntil that has passed.
-            // An egg (Memory.creeps, no Game.creeps yet) keeps the lab.
-            const state = claims.sweep(mem, lab.room && lab.room.name, {dropMissing: true, refresh: true, now: Game.time});
-            if (state === 'clear') lab.memory = undefined;
-        });
+        // Leaked claims close through the lifecycle owner on its own cadence.
+        require('module.boostLifecycle').sweep();
     }
 
     reactionTimeOf(boost) {

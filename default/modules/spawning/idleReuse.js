@@ -572,8 +572,9 @@ function assignReuse(creep, spawnRoom, queued, body) {
     mem.other = queued.other ? Object.assign({}, queued.other) : {};
     mem.misc = queued.misc ? Object.assign({}, queued.misc) : {};
     if (mem.misc.boosts) mem.misc.boosts = mem.misc.boosts.slice();
-    if (queued.neededBoosts) mem.neededBoosts = Object.assign({}, queued.neededBoosts);
-    else delete mem.neededBoosts;
+    const lifecycle = require('module.boostLifecycle');
+    if (queued.neededBoosts) lifecycle.open(creep, {neededBoosts: queued.neededBoosts});
+    else if (mem.neededBoosts || mem.boosts) lifecycle.close(creep, 'recycled', {force: true});
     const counts = partCounts(body);
     const attack = (counts.attack || 0) + (counts.ranged_attack || 0);
     mem.canTow = (counts.move || 0) >= 2 && !attack && !counts.heal && !counts.claim;
