@@ -303,6 +303,8 @@ let g = skCoreRoom('E24N24', {
 assert(g.block.block === false && g.block.reason === 'l0', '(1) visible L0 core does not block');
 assert(g.persistent === false, '(1) SK visible L0 is not a persistent block');
 assert(g.combat === false, '(1) SK visible L0 is not a combat block');
+assert(remote.remoteCombatBlocksMining('E24N24') === false,
+    '(1) SK visible L0 does not combat-block haulers');
 assert(g.pickable === true, '(1) SK visible L0 stays pickable');
 assert(g.suspended === false, '(1) SK visible L0 does not suspend economy');
 assert(remote.skCoreCivilianAction('E24N24') === 'stay', '(1) civilians stay next to a visible L0 core');
@@ -321,6 +323,7 @@ g = skCoreRoom('E24N24', {
 });
 assert(g.block.block === true && g.block.reason === 'core', '(2) visible L1 core blocks');
 assert(g.combat === true, '(2) SK L1 is a combat block');
+assert(remote.remoteCombatBlocksMining('E24N24') === true, '(2) SK L1 combat-blocks haulers');
 assert(g.pickable === false, '(2) SK L1 is not pickable');
 assert(g.suspended === true, '(2) SK L1 suspends economy');
 assert(remote.skCoreCivilianAction('E24N24') === 'flee', '(2) civilians flee a formed core');
@@ -369,16 +372,65 @@ global.INTEL[normal].invaderCore = global.Game.time + 10000;
 global.INTEL[normal].invaderCoreLevel = 2;
 assert(remote.clearableInvaderCore(normal) === false, '(5) normal remote L2 is not clearable');
 assert(remote.remotePersistentBlock(normal) === true, '(5) L2 is a persistent block');
+global.Game.time += 1;
+global.INTEL[normal].invaderCore = global.Game.time + 10000;
+global.INTEL[normal].invaderCoreLevel = 0;
+assert(remote.remoteCombatBlocksMining(normal) === false,
+    '(5) normal remote L0 does not combat-block haulers');
 delete global.INTEL[normal];
 dropSkVision('E24N24');
 skIntel('E24N24', 3);
 
-const skaSrc = fs.readFileSync(path.join(ROOT, 'default/roles/role.SKAttacker.js'), 'utf8');
-assert(skaSrc.indexOf('coreBlocksRoom(this.room.name).block') !== -1,
+// Dojo #301: harvesters mined next to the L0 core but haulers never entered
+// (remoteCombatBlocksMining treated any visible core as closed).
+global.Game.time = 30510;
+global.Game.creeps = global.Game.creeps || {};
+global.Game.creeps.skaL0haul = {
+    my: true,
+    spawning: false,
+    room: {name: 'E24N24'},
+    memory: {role: 'SKAttacker', destination: 'E24N24', arrived: true},
+};
+g = skCoreRoom('E24N24', {
+    coreUntil: global.Game.time + 10000, level: 0, vision: true,
+    visCore: {level: 0},
+});
+assert(remote.remoteCombatBlocksMining('E24N24') === false,
+    'hauler dest: visible L0 SK is not combat-closed');
+assert(remote.remoteEconomySuspended('E24N24') === false,
+    'hauler dest: visible L0 SK is not economy-suspended');
+assert(remote.skGuardBlocksWork('E23N24', 'E24N24') === false,
+    'hauler dest: on-site guard + L0 is not a work block');
+assert(remote.remoteHaulerCap('E24N24', 2) === 2,
+    'hauler spawn demand stays on an L0 SK, got ' + remote.remoteHaulerCap('E24N24', 2));
+assert(!remote.remoteCombatBlocksMining('E24N24')
+    && !remote.remoteEconomySuspended('E24N24')
+    && !remote.skGuardBlocksWork('E23N24', 'E24N24')
+    && remote.remoteHaulerCap('E24N24', 2) > 0,
+    'haulers are assigned to and admitted into an SK room with a level-0 core');
+delete global.Game.creeps.skaL0haul;
+dropSkVision('E24N24');
+skIntel('E24N24', 3);
+
+const skaSrcCore = fs.readFileSync(path.join(ROOT, 'default/roles/role.SKAttacker.js'), 'utf8');
+assert(skaSrcCore.indexOf('coreBlocksRoom(this.room.name).block') !== -1,
     'SKAttacker only recycles on a core that actually shuts the room');
 const creepSrc = fs.readFileSync(path.join(ROOT, 'default/prototypes/prototype.creep.js'), 'utf8');
-assert(creepSrc.indexOf('skCoreCivilianAction(this.room.name)') !== -1,
-    'civilians ask coreBlocksRoom via skCoreCivilianAction(roomName)');
+assert(creepSrc.indexOf('coreBlocksRoom(this.room.name).block') !== -1,
+    'skSafety flee uses coreBlocksRoom so an L0 core does not send civilians home');
+const haulerSrc = fs.readFileSync(path.join(ROOT, 'default/roles/role.remoteHauler.js'), 'utf8');
+assert(haulerSrc.indexOf('remoteCombatBlocksMining(remoteRoom)') !== -1,
+    'hauler destination selection still goes through remoteCombatBlocksMining');
+const miningSrc = fs.readFileSync(path.join(ROOT, 'default/modules/spawning/remoteMining.js'), 'utf8');
+assert(miningSrc.indexOf('let blocked = coreBlocksRoom(remoteName).block;') !== -1,
+    'remoteCombatBlocksMining uses coreBlocksRoom, not visHasInvaderCore');
+const routeSrc = fs.readFileSync(path.join(ROOT, 'default/modules/pathFinder/pathRoute.js'), 'utf8');
+assert(routeSrc.indexOf('coreBlocksRoom') !== -1, 'SK transit uses coreBlocksRoom');
+const cacheSrc = fs.readFileSync(path.join(ROOT, 'default/modules/pathFinder/pathPathCache.js'), 'utf8');
+assert(cacheSrc.indexOf('coreBlocksRoom') !== -1, 'haul threatOnRoute uses coreBlocksRoom');
+const spawnSrc = fs.readFileSync(path.join(ROOT, 'default/modules/spawning/spawnRemote.js'), 'utf8');
+assert(spawnSrc.indexOf('coreBlocksRoom(remoteName).block') !== -1,
+    'scout/spawn threat uses coreBlocksRoom, not any-core');
 
 // Ally and a neighbor stronghold.
 global.Game.time = 30030;

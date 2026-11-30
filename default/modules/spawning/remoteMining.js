@@ -2548,12 +2548,12 @@ function remoteCombatBlocksMining(remoteName) {
     }
     const vis = Game.rooms[remoteName];
     if (vis) {
-        let blocked = visHasHostileTower(vis) || visHasInvaderCore(vis);
+        let blocked = coreBlocksRoom(remoteName).block;
         if (!blocked && visionHasArmedHostiles(vis)) blocked = !visionCombatCovered(vis);
         remoteCombatBlockCache[remoteName] = blocked;
         return blocked;
     }
-    const blocked = !!(intel.invaderCore && intel.invaderCore > Game.time)
+    const blocked = coreBlocksRoom(remoteName).block
         || !!(intel.invaderTTL && intel.invaderTTL > Game.time)
         || !!(intel.threatLevel > 1 && intelObservationTick(intel) + 300 > Game.time);
     remoteCombatBlockCache[remoteName] = blocked;
