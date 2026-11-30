@@ -477,6 +477,12 @@ function classifyExtensionTile(room, pos, excluded, options) {
     // The extractor has to sit on the mineral. A fill tile here is why several
     // rooms report extractor 0/1.
     if (tileIsMineralSourceOrController(room, pos)) return 'anchor';
+    // Haul-trunk roads (2-wide) stay walkable. Fastfill cluster tiles on
+    // that path are the single-tile chokes the traffic check scores.
+    try {
+        if (extensionRoadAvoid(room).has(tileKey(pos.x, pos.y))) return 'protected';
+    } catch (e) { /* roads optional */
+    }
     // Hub-to-exit owner paths (one per side) stay walkable even if the stamp
     // listed the tile: a wall or extension here is the only cut remotes have.
     try {
@@ -1556,14 +1562,26 @@ function roadKeyToTile(key) {
 }
 
 /**
- * Road tiles extensions must not occupy. Layout roads, plus the desired set
- * once the road plan exists. Does not call PathFinder — that call from
- * backfill was a second cold road+min-cut plan on tick 1.
+ * Road tiles extensions must not occupy. Layout roads, the 2-wide haul
+ * trunk, plus the desired set once the road plan exists. Does not call
+ * PathFinder — that call from backfill was a second cold road+min-cut
+ * plan on tick 1. The trunk set is a cheap flood.
  * Keyed as "x,y".
  */
 function extensionRoadAvoid(room) {
     if (!room || room._planningRoads) return new Set();
-    if (room._extRoadAvoidTick === Game.time && room._extRoadAvoid) return room._extRoadAvoid;
+    const hub = room.hub;
+    let mode = '';
+    try {
+        mode = roomLayoutMode(room);
+    } catch (e) { /* ignore */
+    }
+    const cacheKey = (hub ? hub.x + ',' + hub.y : '') + ':' + mode;
+    if (room._extRoadAvoidTick === Game.time
+        && room._extRoadAvoidKey === cacheKey
+        && room._extRoadAvoid) {
+        return room._extRoadAvoid;
+    }
     const keys = new Set();
     const addSet = (set) => {
         if (!set || !set.forEach) return;
@@ -1575,6 +1593,10 @@ function extensionRoadAvoid(room) {
     try {
         addSet(require('planGeomRoads').getLayoutRoadTiles(room));
     } catch (e) { /* layout optional */
+    }
+    try {
+        addSet(require('planGeomRoads').getTrunkRoadTiles(room));
+    } catch (e) { /* trunk optional */
     }
     addSet(room._roadDesiredPeek);
     try {
@@ -1588,8 +1610,12 @@ function extensionRoadAvoid(room) {
         }
     } catch (e) { /* plan optional */
     }
+    // Hub search classifies tiles before the hub is committed. Caching that
+    // empty set would hide the 2-wide trunk for the rest of the tick.
+    if (!hub) return keys;
     room._extRoadAvoid = keys;
     room._extRoadAvoidTick = Game.time;
+    room._extRoadAvoidKey = cacheKey;
     return keys;
 }
 
@@ -2759,6 +2785,7 @@ module.exports = {
     getExtensionBatchMax,
     getExtensionPlacementLimit,
     classifyExtensionTile,
+    extensionRoadAvoid,
     countPlaceableBunkerExtensions,
     countPlaceableBunkerExtensionsAt,
     assessHubExtensionCapacity,
