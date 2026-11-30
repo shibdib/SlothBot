@@ -22,6 +22,8 @@
  *   one engine intent per body
  *   _movedThisTick / engineIssueBlocked — at most one move() per body per
  *              tick; a prior hold/reform does not cancel the issued step
+ *   searchPath uses the same legality as the later step filter (without
+ *              allowEdge, exit tiles are impassable in the search itself)
  */
 
 'use strict';
@@ -93,6 +95,24 @@ function edgeDepth(x, y) {
 
 function onEdge(x, y) {
     return x === 0 || x === 49 || y === 0 || y === 49;
+}
+
+// Search cost that matches whether a step is allowed. Without allowEdge,
+// exit tiles are impassable, so search never returns a step the filter
+// would reject. With allowEdge, only the destination slot on the ring
+// is walkable — not a path along the exit row.
+function inRoomCost(costAt, allowEdge, slot) {
+    return function (x, y) {
+        if (onEdge(x, y) && !(allowEdge && slot && x === slot.x && y === slot.y)) return BLOCKED;
+        return costAt ? costAt(x, y) : PLAIN;
+    };
+}
+
+function slotStepLegal(nx, ny, slot, costAt, allowEdge) {
+    if (nx < 0 || ny < 0 || nx > 49 || ny > 49) return false;
+    if (costAt && costAt(nx, ny) >= BLOCKED) return false;
+    if (onEdge(nx, ny) && !(allowEdge && slot && nx === slot.x && ny === slot.y)) return false;
+    return true;
 }
 
 // A step off the tile the creep is standing on. The other room's terrain
@@ -795,7 +815,7 @@ function slotReachable(member, slot, costAt) {
     const found = searchPath(
         {x: member.x, y: member.y},
         {x: slot.x, y: slot.y},
-        costAt,
+        inRoomCost(costAt, false, slot),
         FILE_MASK,
         0,
         800
@@ -1027,6 +1047,7 @@ function squareTravelDir(ax, ay, goal, costAt, prevDir) {
     // route to the goal is complete its first step is the move; greedy is only
     // for goals the search cannot finish.
     if (goal && costAt) {
+        // squareCanAdvance is the same stepCost grid searchPath already used.
         const whole = searchPath(
             {x: ax, y: ay}, goal, costAt, SQUARE_MASK, goal.range || 0, 2000
         );
@@ -1120,26 +1141,42 @@ function squareStepToward(ax, ay, goal, costAt) {
     return best;
 }
 
-// Two bodies already standing on each other's assigned slots hold a legal
-// square. Give them those tiles instead of issuing a swap.
+// Bodies already standing on assigned slots hold a legal square. If they
+// occupy a permutation of their own assignments (2-cycle or longer), give
+// each the tile it holds instead of issuing a rotation.
 function occupyOwnSlots(members, assign) {
     if (!assign) return assign;
     const list = members || [];
+    const names = Object.keys(assign);
+    const slotOwner = Object.create(null);
+    for (let i = 0; i < names.length; i++) {
+        const s = assign[names[i]];
+        if (s) slotOwner[s.x + ',' + s.y] = names[i];
+    }
+    const sitting = [];
     for (let i = 0; i < list.length; i++) {
-        const a = list[i];
-        if (!a) continue;
-        const sa = assign[a.name];
-        if (!sa || (a.x === sa.x && a.y === sa.y)) continue;
-        for (let j = i + 1; j < list.length; j++) {
-            const b = list[j];
-            if (!b) continue;
-            const sb = assign[b.name];
-            if (!sb) continue;
-            if (a.x === sb.x && a.y === sb.y && b.x === sa.x && b.y === sa.y) {
-                assign[a.name] = sb;
-                assign[b.name] = sa;
-            }
-        }
+        const m = list[i];
+        if (!m || !assign[m.name]) continue;
+        if (slotOwner[m.x + ',' + m.y]) sitting.push(m);
+    }
+    if (sitting.length < 2) return assign;
+    const occupied = Object.create(null);
+    const claimed = Object.create(null);
+    for (let i = 0; i < sitting.length; i++) {
+        const m = sitting[i];
+        occupied[m.x + ',' + m.y] = 1;
+        const s = assign[m.name];
+        claimed[s.x + ',' + s.y] = 1;
+    }
+    for (let i = 0; i < sitting.length; i++) {
+        const m = sitting[i];
+        if (!claimed[m.x + ',' + m.y]) return assign;
+        const s = assign[m.name];
+        if (!occupied[s.x + ',' + s.y]) return assign;
+    }
+    for (let i = 0; i < sitting.length; i++) {
+        const m = sitting[i];
+        assign[m.name] = {x: m.x, y: m.y};
     }
     return assign;
 }
@@ -1276,10 +1313,12 @@ function stepsToSlots(members, assign, costAt, allowEdge) {
         let step = 0;
         if (costAt) {
             const found = searchPath(
-                {x: m.x, y: m.y}, {x: slot.x, y: slot.y}, costAt, FILE_MASK, 0, 800
+                {x: m.x, y: m.y}, {x: slot.x, y: slot.y},
+                inRoomCost(costAt, allowEdge, slot), FILE_MASK, 0, 800
             );
             if (found && !found.incomplete) step = found.dir || 0;
         }
+        if (step && !slotStepLegal(m.x + DX[step], m.y + DY[step], slot, costAt, allowEdge)) step = 0;
         if (!step) step = stepTowardSlot(m, slot, Object.create(null), costAt, allowEdge, list);
         // Last resort for an off-slot body: any walkable tile that closes the
         // range. Collisions are settled by the swap and yield pass below.
@@ -1291,23 +1330,32 @@ function stepsToSlots(members, assign, costAt, allowEdge) {
         for (let i = 0; i < list.length; i++) {
             const m = list[i];
             if (!m || dir[m.name] || why[m.name] === 'seated') continue;
-            const step = pref[m.name] || 0;
+            let step = pref[m.name] || 0;
             if (!step) {
                 why[m.name] = 'no-step';
                 continue;
             }
-            const nx = m.x + DX[step];
-            const ny = m.y + DY[step];
-            if (nx < 0 || ny < 0 || nx > 49 || ny > 49) continue;
-            if (costAt && costAt(nx, ny) >= BLOCKED) {
-                why[m.name] = 'wall';
-                continue;
-            }
-            const exitRow = nx === 0 || ny === 0 || nx === 49 || ny === 49;
+            let nx = m.x + DX[step];
+            let ny = m.y + DY[step];
             const slot = assign && assign[m.name];
-            if (exitRow && !(allowEdge && slot && nx === slot.x && ny === slot.y)) {
-                why[m.name] = 'edge';
-                continue;
+            if (!slotStepLegal(nx, ny, slot, costAt, allowEdge)) {
+                step = slot
+                    ? (closerOpen(m, slot, costAt, Object.create(null))
+                        || closestAnyStep(m, slot, costAt) || 0)
+                    : 0;
+                pref[m.name] = step;
+                if (!step) {
+                    why[m.name] = (costAt && nx >= 0 && ny >= 0 && nx <= 49 && ny <= 49
+                        && costAt(nx, ny) >= BLOCKED) ? 'wall' : 'edge';
+                    continue;
+                }
+                nx = m.x + DX[step];
+                ny = m.y + DY[step];
+                if (!slotStepLegal(nx, ny, slot, costAt, allowEdge)) {
+                    pref[m.name] = 0;
+                    why[m.name] = 'edge';
+                    continue;
+                }
             }
             const occ = at[nx + ',' + ny];
             if (!occ || occ.name === m.name) {
@@ -3474,8 +3522,14 @@ function scriptedCross(members, dir, along, fromRoom, toRoom, costAt, saved, cos
         // walls to this search, so the square at the corridor top found a complete 60-tile
         // route round through the home room and walked it, then came back 20 ticks later.
         // Own creeps that can step aside do not block the align route; run() shoves them.
+        const depth = approachDepth(min, dir);
+        const inland = inRoomCost(walk, false, null);
+        const alignWalk = function (x, y) {
+            if (approachDepth({x: x, y: y}, dir) > depth) return BLOCKED;
+            return inland(x, y);
+        };
         const fitted = searchPath(
-            min, {x: anchor.x, y: anchor.y}, walk,
+            min, {x: anchor.x, y: anchor.y}, alignWalk,
             [[0, 0], [1, 0], [0, 1], [1, 1]], 0, 2000
         );
         // Dojo SB-24: near the door, slide straight sideways onto the door
@@ -4409,6 +4463,7 @@ function packIntents(leader, members, goal, costAt, facing) {
         2000
     );
     const intents = Object.create(null);
+    // stepCost is the same grid searchPath used; formed travel may cross.
     const fits = found.dir && stepCost(leader.x, leader.y, found.dir, mask, costAt);
     if (!found.dir || found.incomplete || !fits) {
         return {ok: false, incomplete: true, dir: 0, path: found.path};

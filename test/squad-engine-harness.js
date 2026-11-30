@@ -1516,6 +1516,199 @@ function testYieldTowardOwnSlot() {
     }));
 }
 
+// Default-map formup deadlock: swamp on the slot row makes the equal-length
+// shortest path run along y=0. Search used to pick that step, the pass loop
+// rejected it as edge, and nobody re-picked. Seated mates at (26,1)/(26,2),
+// movers at (25,1)/(24,1) toward (27,1)/(27,2).
+function testExitRowSearchMatchesFilter() {
+    const prevGame = global.Game;
+    const prevFind = global.FIND_CREEPS;
+    const prevSites = global.FIND_CONSTRUCTION_SITES;
+    const prevWall = global.TERRAIN_MASK_WALL;
+    const prevSwamp = global.TERRAIN_MASK_SWAMP;
+    const costs = bootW0N1([]);
+    const DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+    const DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+    const members = [
+        {name: 'lsq8890', x: 25, y: 1, room: 'W0N1', leader: true, fatigue: 0},
+        {name: 'lsq8299', x: 24, y: 1, room: 'W0N1', fatigue: 0},
+        {name: 'lsq8349', x: 26, y: 1, room: 'W0N1', fatigue: 0},
+        {name: 'lsq8134', x: 26, y: 2, room: 'W0N1', fatigue: 0},
+    ];
+    let sq = {
+        phase: 'exit-cross', since: 1, shape: 'pack', why: 'align',
+        cross: {dir: 1, along: 26, from: 'W0N1', to: 'W0N2'},
+    };
+    const hist = [];
+    let seated = false;
+    let edgeHold = 0;
+    let reversed = 0;
+    for (let t = 1; t <= 12; t++) {
+        const planned = engine.plan({
+            members: members, time: 900 + t, sq: sq, committed: true,
+            dest: 'W0N4', goalRoom: 'W0N4', colony: 'W0N1',
+            costAt: costs.hard, doorCost: costs.soft, facing: 0,
+        });
+        sq = planned.sq;
+        const key = members.map(function (m) { return m.name + '@' + m.x + ',' + m.y; }).sort().join('|');
+        if (hist.length >= 2 && hist[hist.length - 2] === key && hist[hist.length - 1] !== key) reversed++;
+        hist.push(key);
+        const intents = planned.intents || {};
+        let offSlotHeld = 0;
+        for (let i = 0; i < members.length; i++) {
+            const m = members[i];
+            const intent = intents[m.name] || {};
+            const dir = intent.dir || 0;
+            if (m.y === 0 || m.x === 0 || m.x === 49) {
+                assert(false, 'align must not sit on an exit tile, ' + m.name + '@' + m.x + ',' + m.y);
+            }
+            if (!dir && intent.reason === 'edge') offSlotHeld++;
+            if (!dir) continue;
+            const nx = m.x + DX[dir];
+            const ny = m.y + DY[dir];
+            if (ny < 0 || ny > 49 || nx < 0 || nx > 49) continue;
+            if (costs.hard(nx, ny) >= 255) continue;
+            m.x = nx;
+            m.y = ny;
+        }
+        if (offSlotHeld) edgeHold++;
+        const on = Object.create(null);
+        for (let i = 0; i < members.length; i++) on[members[i].x + ',' + members[i].y] = 1;
+        if (on['26,1'] && on['26,2'] && on['27,1'] && on['27,2']) {
+            seated = true;
+            break;
+        }
+    }
+    global.Game = prevGame;
+    global.FIND_CREEPS = prevFind;
+    global.FIND_CONSTRUCTION_SITES = prevSites;
+    global.TERRAIN_MASK_WALL = prevWall;
+    global.TERRAIN_MASK_SWAMP = prevSwamp;
+    assert(!edgeHold, 'search must not pick an exit-row step the filter rejects, edge-holds=' + edgeHold);
+    assert(reversed === 0, 'exit-row formup oscillated, reversed=' + reversed);
+    assert(seated, 'W0N1 formup seats the off-door 2x2, '
+        + members.map(function (m) { return m.name + '@' + m.x + ',' + m.y; }).join(' '));
+}
+
+function testNearEdgeFormProgress() {
+    const DX = [0, 0, 1, 1, 1, 0, -1, -1, -1];
+    const DY = [0, -1, -1, 0, 1, 1, 1, 0, -1];
+    function lcg(seed) {
+        let s = seed >>> 0;
+        return function () {
+            s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+            return s / 4294967296;
+        };
+    }
+    function swampDoor(along) {
+        return engine.openCost(function (x, y) {
+            if (y === 0) return (x === along || x === along + 1) ? 'plain' : 'wall';
+            if ((x === along || x === along + 1) && y >= 1 && y <= 2) return 'swamp';
+            return 'plain';
+        });
+    }
+    for (let seed = 1; seed <= 30; seed++) {
+        const rand = lcg(seed * 997);
+        const along = 24 + (seed % 4);
+        const cost = swampDoor(along);
+        const ax = along;
+        const ay = 1;
+        const slots = [
+            {x: ax, y: ay}, {x: ax + 1, y: ay},
+            {x: ax, y: ay + 1}, {x: ax + 1, y: ay + 1},
+        ];
+        const seatA = slots[seed % 4];
+        const seatB = slots[(seed + 1) % 4];
+        const used = Object.create(null);
+        used[seatA.x + ',' + seatA.y] = 1;
+        used[seatB.x + ',' + seatB.y] = 1;
+        function placeLoose() {
+            for (let n = 0; n < 20; n++) {
+                const x = along - 3 + (rand() * 7 | 0);
+                const y = 1 + (rand() * 3 | 0);
+                if (x < 1 || x > 48 || y < 1 || y > 4) continue;
+                if (used[x + ',' + y]) continue;
+                if (cost(x, y) >= 255) continue;
+                used[x + ',' + y] = 1;
+                return {x: x, y: y};
+            }
+            return null;
+        }
+        const looseA = placeLoose();
+        const looseB = placeLoose();
+        if (!looseA || !looseB) continue;
+        const members = [
+            {name: 'A0', x: looseA.x, y: looseA.y, room: 'W0N1', leader: true, fatigue: 0},
+            {name: 'A1', x: looseB.x, y: looseB.y, room: 'W0N1', fatigue: 0},
+            {name: 'A2', x: seatA.x, y: seatA.y, room: 'W0N1', fatigue: 0},
+            {name: 'A3', x: seatB.x, y: seatB.y, room: 'W0N1', fatigue: 0},
+        ];
+        function slotDist() {
+            let sum = 0;
+            for (let i = 0; i < members.length; i++) {
+                const m = members[i];
+                let best = 99;
+                for (let s = 0; s < slots.length; s++) {
+                    const d = Math.max(Math.abs(m.x - slots[s].x), Math.abs(m.y - slots[s].y));
+                    if (d < best) best = d;
+                }
+                sum += best;
+            }
+            return sum;
+        }
+        const start = slotDist();
+        let sq = {
+            phase: 'exit-cross', since: 1, shape: 'pack', why: 'align',
+            cross: {dir: 1, along: along, from: 'W0N1', to: 'W0N2'},
+        };
+        const hist = [];
+        let seated = false;
+        let progressed = start === 0;
+        let reversed = 0;
+        let best = start;
+        for (let t = 1; t <= 12; t++) {
+            const planned = engine.plan({
+                members: members, time: t, sq: sq, committed: true,
+                dest: 'W0N4', goalRoom: 'W0N4', colony: 'W0N1',
+                costAt: cost, doorCost: cost, facing: 0,
+            });
+            sq = planned.sq;
+            const key = members.map(function (m) { return m.name + '@' + m.x + ',' + m.y; }).sort().join('|');
+            if (hist.length >= 2 && hist[hist.length - 2] === key && hist[hist.length - 1] !== key) reversed++;
+            hist.push(key);
+            const intents = planned.intents || {};
+            for (let i = 0; i < members.length; i++) {
+                const m = members[i];
+                const dir = intents[m.name] && intents[m.name].dir || 0;
+                if (!dir) continue;
+                const nx = m.x + DX[dir];
+                const ny = m.y + DY[dir];
+                if (ny < 1 || ny > 48 || nx < 1 || nx > 48) continue;
+                if (cost(nx, ny) >= 255) continue;
+                m.x = nx;
+                m.y = ny;
+            }
+            const now = slotDist();
+            if (now < best) {
+                best = now;
+                progressed = true;
+            }
+            const on = Object.create(null);
+            for (let i = 0; i < members.length; i++) on[members[i].x + ',' + members[i].y] = 1;
+            if (on[slots[0].x + ',' + slots[0].y] && on[slots[1].x + ',' + slots[1].y]
+                && on[slots[2].x + ',' + slots[2].y] && on[slots[3].x + ',' + slots[3].y]) {
+                seated = true;
+                progressed = true;
+                break;
+            }
+        }
+        assert(reversed <= 2, 'seed ' + seed + ' oscillated, reversed=' + reversed
+            + ' end=' + members.map(function (m) { return m.name + '@' + m.x + ',' + m.y; }).join(' '));
+        assert(progressed || seated, 'seed ' + seed + ' near-edge form made no progress, startDist=' + start
+            + ' end=' + members.map(function (m) { return m.name + '@' + m.x + ',' + m.y; }).join(' '));
+    }
+}
+
 function testNarrowExitFiles() {
     const blocks = [];
     for (let x = 0; x < 50; x++) {
@@ -2505,6 +2698,8 @@ testBlockedTileReform();
 testRetreatFileExit();
 testFarBlockReroute();
 testYieldTowardOwnSlot();
+testExitRowSearchMatchesFilter();
+testNearEdgeFormProgress();
 testNarrowExitFiles();
 testDiagonalWideDoor();
 testPermutedSquare();
