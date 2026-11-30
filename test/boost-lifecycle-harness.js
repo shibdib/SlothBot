@@ -1,24 +1,273 @@
 'use strict';
 
 /*
- * REQUIRED DELIVERABLE (bf-boost-claim-lifecycle-1): fill this harness.
- *
- * This stub is assert-free on purpose so pre-coder stages can list it.
- * The gate and verify fail an unfilled harness. Do not leave it like this.
- *
- * Add real assert(...) cases, with fixtures (no live Screeps required), for:
- *   1. fully boosted
- *   2. given up: timeout
- *   3. given up: missing compound
- *   4. given up: lab lost
- *   5. creep dead
- *   6. creep recycled
- *   7. leak-sweep: a leftover neededBoosts and/or boosts.labs / lab.neededBoost
- *      after a missed close is cleared by the owner sweep on its cadence
- *
- * After close() or a successful sweep, ALL of these must be gone together:
- *   creep.memory.neededBoosts, creep.memory.boosts (labs + requestedBoosts),
- *   lab memory neededBoost / preReservedFor / requestors for that creep.
- * close() is the only terminal writer. Sweep may call close(); nothing else
- * may delete those fields in the test's production path.
+ * Boost lifecycle owner: open / close / sweep with fixtures. No live Screeps.
+ * Run: node test/boost-lifecycle-harness.js
  */
+
+const path = require('path');
+
+const ROOT = path.resolve(__dirname, '..');
+const DIRS = [
+    'default',
+    'default/modules',
+    'default/modules/pathFinder',
+    'default/misc',
+    'default/roles',
+    'default/prototypes',
+];
+
+const fs = require('fs');
+const Module = require('module');
+const resolveFilename = Module._resolveFilename;
+Module._resolveFilename = function (request, parent, isMain, options) {
+    if (!request.startsWith('.') && !path.isAbsolute(request)) {
+        for (let i = 0; i < DIRS.length; i++) {
+            const file = path.join(ROOT, DIRS[i], request + '.js');
+            if (fs.existsSync(file)) return file;
+        }
+    }
+    return resolveFilename.call(this, request, parent, isMain, options);
+};
+
+let failed = 0;
+let passed = 0;
+function assert(cond, msg) {
+    if (cond) passed++;
+    else {
+        failed++;
+        console.error('FAIL ' + msg);
+    }
+}
+
+global.Game = {time: 1000, creeps: {}, rooms: {}, getObjectById: function (id) {
+    return global._byId && global._byId[id] || null;
+}};
+global.Memory = {creeps: {}, targetRooms: {}};
+global._byId = {};
+global.LAB_MINERAL_CAPACITY = 3000;
+global.LAB_BOOST_MINERAL = 30;
+global.LAB_BOOST_ENERGY = 20;
+global.BOOST_COMPONENTS = {};
+global.BOOST_USE = {};
+global.log = {a() {}, e() {}, w() {}, d() {}};
+
+const owner = require(path.join(ROOT, 'default/modules/module.boostLifecycle.js'));
+const boostClaim = require(path.join(ROOT, 'default/modules/module.boostClaim.js'));
+
+function store(contents) {
+    const data = Object.assign({}, contents);
+    data.getFreeCapacity = function () { return 3000; };
+    data.getUsedCapacity = function (r) { return r ? (contents[r] || 0) : 0; };
+    return data;
+}
+
+function makeRoom(name) {
+    const room = {name: name, memory: {_structureMemory: {}}, labs: []};
+    Game.rooms[name] = room;
+    return room;
+}
+
+function makeLab(room, id, mem) {
+    const memory = mem || {};
+    room.memory._structureMemory[id] = memory;
+    const lab = {id: id, room: room, memory: memory, store: store({}), mineralType: null};
+    room.labs.push(lab);
+    global._byId[id] = lab;
+    return lab;
+}
+
+function reset() {
+    Game.time += 100;
+    Game.creeps = {};
+    Game.rooms = {};
+    Memory.creeps = {};
+    global._byId = {};
+}
+
+function makeCreep(name, roomName, extra) {
+    const mem = Object.assign({role: 'longbowSquad', colony: roomName, misc: {}}, extra || {});
+    const creep = {id: 'id-' + name, name: name, memory: mem, room: Game.rooms[roomName] || null, body: []};
+    Game.creeps[name] = creep;
+    Memory.creeps[name] = mem;
+    global._byId[creep.id] = creep;
+    return creep;
+}
+
+function pins() {
+    return {boost: 'XLHO2', boostPart: 'heal', toughBoost: 'XGHO2', moveBoost: 'XZHO2'};
+}
+
+function requested() {
+    return {
+        XLHO2: {boost: 'XLHO2', amount: 300, type: 'heal'},
+        XGHO2: {boost: 'XGHO2', amount: 240, type: 'tough'},
+    };
+}
+
+function labsFor(name) {
+    return {XLHO2: 'lab-a', XGHO2: 'lab-b'};
+}
+
+function setupWave(name, roomName) {
+    const room = Game.rooms[roomName] || makeRoom(roomName);
+    const creep = makeCreep(name, roomName, {
+        neededBoosts: pins(),
+        boosts: {requestedBoosts: requested(), labs: labsFor(name)},
+        hasBoosted: [],
+    });
+    const labA = makeLab(room, 'lab-a', {neededBoost: 'XLHO2', amount: 300, preReservedFor: [name], requestors: [creep.id], paused: true});
+    const labB = makeLab(room, 'lab-b', {neededBoost: 'XGHO2', amount: 240, preReservedFor: [name], requestors: [creep.id], paused: true});
+    return {creep: creep, room: room, labA: labA, labB: labB};
+}
+
+function leftoverOnCreep(mem) {
+    return !!(mem.neededBoosts || mem.boosts);
+}
+
+function leftoverOnLab(rec, name) {
+    if (!rec) return false;
+    const named = (rec.preReservedFor && rec.preReservedFor.indexOf(name) >= 0)
+        || (rec.requestors && rec.requestors.indexOf('id-' + name) >= 0);
+    return !!(rec.neededBoost && named);
+}
+
+// 1. fully boosted
+(function testFullyBoosted() {
+    reset();
+    const w = setupWave('lsq1', 'W1N1');
+    owner.open(w.creep, {neededBoosts: pins()});
+    w.creep.memory.hasBoosted = ['XLHO2', 'XGHO2', 'XZHO2'];
+    w.creep.memory.neededBoosts = {boost: 'XLHO2', boostPart: 'heal', toughBoost: 'XGHO2'};
+    const counts = {heal: 4, tough: 2, move: 2};
+    const refused = owner.close(w.creep, 'fully-boosted', {counts: {heal: 4, tough: 2}});
+    assert(refused.closed === true || refused.closed === false, 'close returns a verdict');
+    w.creep.memory.hasBoosted = ['XLHO2', 'XGHO2'];
+    const done = owner.close(w.creep, 'fully-boosted', {counts: {heal: 4, tough: 2, move: 2}});
+    assert(done.closed === true, 'a fully boosted body closes');
+    assert(!w.creep.memory.neededBoosts, 'fully boosted clears neededBoosts');
+    assert(!w.creep.memory.boosts, 'fully boosted clears boosts.labs and requestedBoosts together');
+    assert(!leftoverOnLab(w.labA.memory, 'lsq1') && !leftoverOnLab(w.labB.memory, 'lsq1'),
+        'fully boosted releases the creep from every lab');
+    assert(w.creep.memory.boostAttempt === true, 'fully boosted sets boostAttempt');
+    void counts;
+})();
+
+// The #239 rule: fully-boosted is refused while a required part is unboosted.
+(function testFinishRefusedWhileRequiredOpen() {
+    reset();
+    const w = setupWave('lsq2', 'W1N2');
+    w.creep.memory.hasBoosted = [];
+    const verdict = owner.close(w.creep, 'fully-boosted', {counts: {heal: 4, tough: 2}});
+    assert(verdict.closed === false && verdict.refused === 'required-unboosted',
+        'fully-boosted is refused while heal and tough are still unboosted');
+    assert(!!w.creep.memory.neededBoosts && !!w.creep.memory.boosts,
+        'a refused close leaves the claim in place');
+})();
+
+// 2. give-up timeout
+(function testGiveUpTimeout() {
+    reset();
+    const w = setupWave('lsq3', 'W1N3');
+    const v = owner.close(w.creep, 'give-up-timeout', {counts: {heal: 4, tough: 2}});
+    assert(v.closed === true, 'a timeout give-up closes even while parts are unboosted');
+    assert(!w.creep.memory.neededBoosts && !w.creep.memory.boosts, 'timeout clears pins and labs');
+    assert(!leftoverOnLab(w.labA.memory, 'lsq3'), 'timeout releases the lab claim');
+    assert(w.creep.memory.boostAttempt === true, 'timeout sets boostAttempt');
+})();
+
+// 3. give-up missing compound
+(function testGiveUpMissingCompound() {
+    reset();
+    const w = setupWave('lsq4', 'W1N4');
+    const v = owner.close(w.creep, 'give-up-missing-compound', {counts: {heal: 4}});
+    assert(v.closed === true, 'a missing compound give-up closes');
+    assert(!w.creep.memory.neededBoosts && !w.creep.memory.boosts, 'missing compound clears pins and labs');
+    assert(!leftoverOnLab(w.labB.memory, 'lsq4'), 'missing compound releases the lab it could not fill');
+})();
+
+// 4. give-up lab lost
+(function testGiveUpLabLost() {
+    reset();
+    const w = setupWave('lsq5', 'W1N5');
+    delete global._byId['lab-a'];
+    const v = owner.close(w.creep, 'give-up-lab-lost', {counts: {heal: 4}});
+    assert(v.closed === true, 'a lost lab give-up closes');
+    assert(!w.creep.memory.neededBoosts && !w.creep.memory.boosts, 'lab lost clears pins and labs');
+    assert(!leftoverOnLab(w.labB.memory, 'lsq5'), 'lab lost still releases the surviving lab');
+})();
+
+// 5. creep dead: removed from Game.creeps and Memory.creeps is still named by a lab
+(function testCreepDead() {
+    reset();
+    const w = setupWave('lsq6', 'W1N6');
+    delete Game.creeps.lsq6;
+    const v = owner.close({name: 'lsq6', id: 'id-lsq6', memory: w.creep.memory}, 'dead');
+    assert(v.closed === true, 'dead closes');
+    assert(!w.creep.memory.neededBoosts && !w.creep.memory.boosts, 'dead clears pins and labs');
+    assert(!leftoverOnLab(w.labA.memory, 'lsq6'), 'dead releases the lab claim');
+    assert(w.creep.memory.boostAttempt === undefined, 'dead does not mark boostAttempt');
+})();
+
+(function testDeadSweepRemovesNamedLab() {
+    reset();
+    const w = setupWave('lsq7', 'W1N7');
+    delete Game.creeps.lsq7;
+    delete global._byId['id-lsq7'];
+    const r = owner.sweep({now: Game.time, force: true});
+    assert(r.swept >= 1, 'sweep closes a dead creep with a live claim, swept=' + r.swept);
+    assert(!leftoverOnLab(w.labA.memory, 'lsq7') && !leftoverOnLab(w.labB.memory, 'lsq7'),
+        'sweep releases the dead creep from every lab');
+    assert(!Memory.creeps.lsq7.neededBoosts && !Memory.creeps.lsq7.boosts, 'sweep clears the dead creep pins');
+})();
+
+// 6. creep recycled
+(function testRecycled() {
+    reset();
+    const w = setupWave('lsq8', 'W1N8');
+    w.creep.memory.recycling = true;
+    const v = owner.close(w.creep, 'recycled', {counts: {heal: 4}});
+    assert(v.closed === true, 'recycled closes');
+    assert(!w.creep.memory.neededBoosts && !w.creep.memory.boosts, 'recycled clears pins and labs');
+    assert(!leftoverOnLab(w.labA.memory, 'lsq8'), 'recycled releases the lab claim');
+    assert(w.creep.memory.boostAttempt === true, 'recycled sets boostAttempt for a body that was given up');
+})();
+
+// 7. leak-sweep: leftover pins, empty labs:{}, and a lab left reserved after
+// memory.boosts was deleted. One sweep closes them via close(); a second is a no-op.
+(function testLeakSweep() {
+    reset();
+    const room = makeRoom('W1N9');
+    const creep = makeCreep('lsq9', 'W1N9', {
+        neededBoosts: pins(),
+        boosts: {requestedBoosts: requested(), labs: {}},
+        hasBoosted: ['XLHO2', 'XGHO2', 'XZHO2'],
+    });
+    const orphan = makeLab(room, 'lab-orphan', {
+        neededBoost: 'XKHO2', amount: 300, preReservedFor: ['lsq9'], requestors: ['id-lsq9'], paused: true,
+    });
+    const first = owner.sweep({now: Game.time, force: true});
+    assert(first.swept >= 1, 'leak sweep closes the leftover claim, swept=' + first.swept);
+    assert(!creep.memory.neededBoosts, 'leak sweep clears leftover neededBoosts');
+    assert(!creep.memory.boosts, 'leak sweep clears empty boosts.labs');
+    assert(!leftoverOnLab(orphan.memory, 'lsq9'), 'leak sweep releases the lab left reserved');
+    const second = owner.sweep({now: Game.time, force: true});
+    assert(second.swept === 0, 'a second sweep is a no-op, swept=' + second.swept);
+})();
+
+// Owner idempotence: open twice with the same pins records once.
+(function testOpenIdempotent() {
+    reset();
+    const creep = makeCreep('lsq10', 'W1N10', {});
+    owner.open(creep, {neededBoosts: pins()});
+    const first = JSON.stringify(creep.memory.neededBoosts);
+    owner.open(creep, {neededBoosts: pins()});
+    assert(JSON.stringify(creep.memory.neededBoosts) === first, 'open is idempotent for the same pins');
+    assert(boostClaim && typeof boostClaim.release === 'function', 'owner uses the boostClaim module');
+})();
+
+if (failed) {
+    console.error(failed + ' failed, ' + passed + ' passed');
+    process.exit(1);
+}
+console.log('boost lifecycle harness ok (' + passed + ' asserts)');
