@@ -794,6 +794,51 @@ function roomHaulersNeeded(colonyRoom, remoteName) {
     return planHaulerCount(totalRate, walk, required, carryParts, roads, level);
 }
 
+/**
+ * Full-size bodies until the room carry target, then the remainder.
+ * Never the no-container 4-CARRY scoop — that is a drop-pad body, not a fleet.
+ */
+function pooledHaulerCarryParts(have, target, maxCarry) {
+    if (!(target > 0) || !(maxCarry > 0)) return 0;
+    const gap = target - (have > 0 ? have : 0);
+    if (!(gap > 0)) return 0;
+    let parts = Math.ceil(gap / CARRY_CAPACITY);
+    if (parts > maxCarry) parts = maxCarry;
+    return Math.max(1, parts);
+}
+
+/**
+ * One row per source. A replacement harvester overlapping the old one
+ * must not double the room carry target or the harvest rate.
+ */
+function pooledHaulFromHarvesters(creeps, dest) {
+    const bySource = Object.create(null);
+    const list = creeps || [];
+    for (let i = 0; i < list.length; i++) {
+        const mem = list[i] && list[i].memory;
+        if (!mem || mem.destination !== dest) continue;
+        const other = mem.other || {};
+        const sid = other.source;
+        if (!sid) continue;
+        let row = bySource[sid];
+        if (!row) {
+            row = bySource[sid] = {need: 0, rate: 0, walk: 0};
+        }
+        if (other.haulingRequired > row.need) row.need = other.haulingRequired;
+        if (other.harvestRate > row.rate) row.rate = other.harvestRate;
+        if (other.haulingWalk > row.walk) row.walk = other.haulingWalk;
+    }
+    const out = {need: 0, rate: 0, walk: 0, sources: 0};
+    for (const sid in bySource) {
+        const row = bySource[sid];
+        out.need += row.need;
+        out.rate += row.rate;
+        if (row.walk > out.walk) out.walk = row.walk;
+        out.sources++;
+    }
+    return out;
+}
+
 /** Carry the whole keeper room owes, not one source. */
 function roomHaulingRequired(colonyRoom, remoteName) {
     const colonyName = colonyRoom && colonyRoom.name;
@@ -4209,6 +4254,8 @@ module.exports = {
     sourceHaulersNeeded,
     roomHaulersNeeded,
     roomHaulingRequired,
+    pooledHaulerCarryParts,
+    pooledHaulFromHarvesters,
     isRemoteSourceWorthMining,
     remoteSourceStaffCap,
     applyCpuOverageCap,

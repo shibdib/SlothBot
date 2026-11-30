@@ -295,15 +295,17 @@ function queuedHaulPlan(roomName, sourceId, padBuilt, maxCarry, minCarry) {
         if (!entry || entry.role !== 'remoteHauler') continue;
         if (!entry.other || !haulPlanMatchesSource(entry.other.source, sourceId)) continue;
         plan.n++;
+        const amount = entry.other.harvestAmount || 0;
         let parts = minCarry;
-        if (padBuilt) {
-            const amount = entry.other.harvestAmount || 0;
-            const wanted = amount > 0 ? Math.ceil(amount / CARRY_CAPACITY) : maxCarry;
-            // A 2-CARRY top-up is intentional. Counting it as minCarry made
-            // the source look full and skipped the creep that was queued.
-            parts = wanted < minCarry
+        if (amount > 0) {
+            const wanted = Math.ceil(amount / CARRY_CAPACITY);
+            // Honor the queued body even with no pad. Counting a 24-CARRY
+            // keeper hauler as the 4-CARRY scoop kept spawning a convoy.
+            parts = wanted < minCarry && padBuilt
                 ? Math.max(1, Math.min(maxCarry, wanted))
-                : Math.min(maxCarry, Math.max(minCarry, wanted));
+                : Math.min(maxCarry, Math.max(1, wanted));
+        } else if (padBuilt) {
+            parts = maxCarry;
         }
         plan.carry += parts * CARRY_CAPACITY;
     }
@@ -327,12 +329,18 @@ function sourceHaulTally(opts) {
 function sourceNeedsHaulerSpawn(opts) {
     const {
         expiring, targetCapacity, maxCarryPerHauler, maxHaulers, padBuilt,
-        rate, walk, onRoads, level, slots, allowed, urgent,
+        rate, walk, onRoads, level, slots, allowed, urgent, pooled,
     } = opts;
     const tally = sourceHaulTally(opts);
-    if (tally.have > 0 && tally.have >= haulCarryCap(targetCapacity)) {
-        logHaulCap(opts.dest, opts.sourceId, tally.have, targetCapacity, haulCarryCap(targetCapacity), 0);
+    const carryCap = pooled ? (targetCapacity || 0) : haulCarryCap(targetCapacity);
+    if (tally.have > 0 && tally.have >= carryCap) {
+        logHaulCap(opts.dest, opts.sourceId, tally.have, targetCapacity, carryCap, 0);
         return false;
+    }
+    if (pooled) {
+        if (opts.starved && (tally.slots > 0 || tally.have > 0)) return false;
+        if (slots > allowed) return tally.slots === 0;
+        return true;
     }
     // A small live hauler is not "missing". Queueing a near-max replacement
     // while the bank is short leaves every spawn idle. One affordable body
@@ -1522,32 +1530,16 @@ function handleRemoteHaulers(room) {
         let rate = 0;
         let walk = 0;
         if (poolIds) {
-            let summed = 0;
-            const miners = scan.harvesters;
-            for (let m = 0; m < miners.length; m++) {
-                const mem = miners[m].memory;
-                if (!mem || mem.destination !== dest) continue;
-                const need = mem.other && mem.other.haulingRequired;
-                if (need > 0) summed += need;
-            }
-            targetCapacity = summed > 0 ? summed : remoteMining.roomHaulingRequired(room, dest);
+            const pooled = remoteMining.pooledHaulFromHarvesters(scan.harvesters, dest);
+            targetCapacity = pooled.need > 0 ? pooled.need : remoteMining.roomHaulingRequired(room, dest);
+            rate = pooled.rate;
+            walk = pooled.walk;
             for (let h = 0; h < poolIds.length; h++) {
                 const hid = poolIds[h];
                 const srcInfo = srcById.get(hid);
-                let other = {};
-                for (let m = 0; m < miners.length; m++) {
-                    const mem = miners[m].memory;
-                    if (!mem || mem.destination !== dest) continue;
-                    const o = mem.other || {};
-                    if (o.source === hid || o.pair === hid) {
-                        other = o;
-                        break;
-                    }
-                }
-                if (other.harvestRate > 0) rate += other.harvestRate;
                 const measured = remoteMining.cachedHaulTicks(room.name, hid, onRoads);
-                const one = measured > 0 ? measured : (other.haulingWalk || remoteMining.haulWalkTicks(
-                    room.name, dest, (srcInfo && srcInfo.score) || other.score || 0, {sourceId: hid, onRoads: onRoads}));
+                const one = measured > 0 ? measured : remoteMining.haulWalkTicks(
+                    room.name, dest, (srcInfo && srcInfo.score) || 0, {sourceId: hid, onRoads: onRoads});
                 if (one > walk) walk = one;
             }
             if (!(rate > 0)) {
@@ -1581,7 +1573,8 @@ function handleRemoteHaulers(room) {
         // Zero income, a lost reservation, or a long hostile/denied spell
         // stops the replacement. Existing bodies finish their lives.
         const haulLimit = remoteMining.remoteHaulerCap(dest, maxHaulers);
-        if (!(haulLimit > 0) || assignedHaulers.length >= haulLimit) continue;
+        if (!(haulLimit > 0)) continue;
+        if (!poolIds && assignedHaulers.length >= haulLimit) continue;
         const padBuilt = remoteSourcePadBuilt(sourceId);
         const minCarryPerHauler = remoteHaulerMinCarry(room.level, onRoads, padBuilt);
         const haulOther = harvester.memory.other || {};
@@ -1624,7 +1617,7 @@ function handleRemoteHaulers(room) {
             maxCarryPerHauler, maxHaulers: haulLimit, padBuilt,
             rate, walk, onRoads, level: room.level,
             slots, allowed, urgent, starved,
-            dest, sourceId,
+            dest, sourceId, pooled: !!poolIds,
         };
         while (targetCapacity && sourceNeedsHaulerSpawn(Object.assign(haulOpts, {
             queuedHaulers: plan.n, queuedCarry: plan.carry, slots,
@@ -1633,15 +1626,21 @@ function handleRemoteHaulers(room) {
             const tally = sourceHaulTally(Object.assign(haulOpts, {
                 queuedHaulers: plan.n, queuedCarry: plan.carry, slots,
             }));
-            // No full-size body yet: this creep carries the buffered round trip.
-            // Later creeps carry only regen that does not already fit.
-            const haveForSize = tally.properN > 0 ? tally.have : 0;
-            const parts = remoteMining.nextHaulerCarryParts(
-                haveForSize, targetCapacity, maxCarryPerHauler, onRoads, room.level, rate, walk);
-            // parts is 0 when paper regen already fits. The pad is full anyway,
-            // so this creep is a minCarry drain, not a 1-CARRY drip.
+            // Pooled keeper: size off live carry, full bodies up to the room
+            // target. A 0 from nextHaulerCarryParts used to fall through to
+            // the no-container 4-CARRY scoop.
+            let parts;
+            if (poolIds) {
+                parts = remoteMining.pooledHaulerCarryParts(
+                    tally.have, targetCapacity, maxCarryPerHauler);
+                if (!(parts > 0)) break;
+            } else {
+                const haveForSize = tally.properN > 0 ? tally.have : 0;
+                parts = remoteMining.nextHaulerCarryParts(
+                    haveForSize, targetCapacity, maxCarryPerHauler, onRoads, room.level, rate, walk);
+            }
             const minParts = parts > 0 ? parts : minCarryPerHauler;
-            const cap = haulCarryCap(targetCapacity);
+            const cap = poolIds ? targetCapacity : haulCarryCap(targetCapacity);
             const spawnParts = fitHaulBody(tally.have, targetCapacity, cap, minParts);
             if (!spawnParts) {
                 logHaulCap(dest, sourceId, tally.have, targetCapacity, cap, minParts);

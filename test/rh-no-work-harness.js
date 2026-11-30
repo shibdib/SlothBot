@@ -47,6 +47,7 @@ global.Game = {time: 1000, rooms: {}, creeps: {}, map: {}};
 
 let padBuilt = true;
 let minCarry = 2;
+let skRoom = false;
 
 const stubs = {
     pathRoute: {
@@ -54,7 +55,7 @@ const stubs = {
         travelRouteHops: () => {},
     },
     bodyHelpers: {
-        isSkRoom: () => false,
+        isSkRoom: () => skRoom,
         routeHasBuiltRoads: () => false,
         maxBodyNonMoveParts: () => 20,
         remoteSourcePadBuilt: () => padBuilt,
@@ -170,6 +171,18 @@ test('(a) no pad built (drop scoop): work is 0', () => {
     const body = haulerBody(7, 0);
     assert.strictEqual(body.work, 0);
     padBuilt = true;
+});
+
+test('(a) keeper room with no container still spawns the requested carry, not the 4-CARRY scoop', () => {
+    padBuilt = false;
+    skRoom = true;
+    minCarry = 4;
+    const body = haulerBody(8, 1200);
+    assert.strictEqual(body.work, 0);
+    assert.ok(body.carry >= 16, 'keeper no-pad hauler is full-size, got ' + body.carry);
+    padBuilt = true;
+    skRoom = false;
+    minCarry = 2;
 });
 
 test('(a) top-up case (explicit 1 CARRY below minCarry): work is 0', () => {

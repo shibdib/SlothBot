@@ -960,6 +960,52 @@ const midPooled = remote.planHaulerCount(20, 80, midPooledNeed, 32, true, 8);
 assert(midEachN * 2 !== midPooled,
     'a 2-source normal remote at 80-tick walk would change count (' + (midEachN * 2) + ' vs ' + midPooled + '), so pooling stays on keeper rooms');
 
+// Pooled keeper fleet is total CARRY, full-size bodies, never the 4-CARRY scoop.
+const offCarry = remote.maxHaulerCarryParts(8, false, 12900);
+assert(offCarry >= 16, 'RCL8 off-road max carry is a real body, got ' + offCarry);
+assert(remote.pooledHaulerCarryParts(0, 4600, offCarry) === offCarry,
+    'first pooled body is full-size, got ' + remote.pooledHaulerCarryParts(0, 4600, offCarry));
+const remain = remote.pooledHaulerCarryParts(offCarry * CARRY_CAPACITY * 3, 4600, offCarry);
+assert(remain > 4 && remain <= offCarry,
+    'last pooled body is the remainder, not the 4-CARRY scoop, got ' + remain);
+assert(remote.pooledHaulerCarryParts(4600, 4600, offCarry) === 0,
+    'pooled spawn stops once live carry meets the target');
+
+const overlap = [
+    {memory: {destination: 'E24N44', other: {source: 'skA', haulingRequired: 1500, harvestRate: 16, haulingWalk: 60}}},
+    {memory: {destination: 'E24N44', other: {source: 'skA', haulingRequired: 1500, harvestRate: 16, haulingWalk: 60}}},
+    {memory: {destination: 'E24N44', other: {source: 'skB', haulingRequired: 1500, harvestRate: 16, haulingWalk: 60}}},
+    {memory: {destination: 'E24N44', other: {source: 'skC', haulingRequired: 1500, harvestRate: 16, haulingWalk: 60}}},
+];
+const folded = remote.pooledHaulFromHarvesters(overlap, 'E24N44');
+assert(folded.sources === 3 && folded.need === 4500 && folded.rate === 48,
+    'overlapping replacement harvesters do not double a source, got sources=' + folded.sources
+        + ' need=' + folded.need + ' rate=' + folded.rate);
+
+const walk60 = 60;
+function pooledFleet(rate) {
+    const need = remote.carryEnergyForRate(rate, walk60, {pooled: true});
+    const n = remote.planHaulerCount(rate, walk60, need, offCarry, false, 8);
+    const first = remote.pooledHaulerCarryParts(0, need, offCarry);
+    let have = 0;
+    const bodies = [];
+    for (let i = 0; i < n; i++) {
+        const parts = remote.pooledHaulerCarryParts(have, need, offCarry);
+        if (!(parts > 0)) break;
+        bodies.push(parts);
+        have += parts * CARRY_CAPACITY;
+    }
+    return {need: need, n: n, bodies: bodies, carry: have, first: first};
+}
+const fleet32 = pooledFleet(32);
+const fleet48 = pooledFleet(48);
+assert(fleet32.first === offCarry && fleet32.n >= 3 && fleet32.n <= 5,
+    '32 e/t at 60-tick off-road is a handful of full bodies, got n=' + fleet32.n + ' first=' + fleet32.first);
+assert(fleet48.n >= fleet32.n && fleet48.n <= 6,
+    '48 e/t at 60-tick off-road stays a small full-size fleet, got n=' + fleet48.n);
+assert(fleet32.bodies.every((p) => p > 4) && fleet48.bodies.every((p) => p > 4),
+    'no 4-CARRY scoop in the pooled fleet, bodies ' + fleet32.bodies.join(',') + ' / ' + fleet48.bodies.join(','));
+
 if (failed) {
     console.error(failed + ' failed');
     process.exit(1);
