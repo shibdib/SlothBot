@@ -818,7 +818,7 @@ function sendQueueLen(roomName) {
         if (!list) return 0;
         let n = 0;
         for (let i = 0; i < list.length; i++) {
-            if (list[i] && list[i].from === roomName) n++;
+            if (list[i] && list[i].from === roomName && !list[i].sentAt) n++;
         }
         return n;
     } catch (e) {
