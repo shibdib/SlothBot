@@ -466,7 +466,7 @@ function liveRouteHash(rooms) {
     return stamp;
 }
 
-function threatOnRoute(rooms) {
+function threatOnRouteUncached(rooms) {
     if (!rooms) return '';
     const core = typeof STRUCTURE_INVADER_CORE !== 'undefined' ? STRUCTURE_INVADER_CORE : 'invaderCore';
     for (let i = 0; i < rooms.length; i++) {
@@ -489,6 +489,26 @@ function threatOnRoute(rooms) {
         if (intel && intel.threatLevel >= 2) return 'hostile';
     }
     return '';
+}
+
+// Per-tick memo keyed by the room list. A fixed-haul follow calls this for
+// every remote hauler every tick, and each uncached call walks every route
+// room's creeps and structures.
+let threatMemoTick = -1;
+let threatMemo = Object.create(null);
+
+function threatOnRoute(rooms) {
+    if (!rooms || !rooms.length) return '';
+    if (threatMemoTick !== Game.time) {
+        threatMemoTick = Game.time;
+        threatMemo = Object.create(null);
+    }
+    const key = rooms.join(',');
+    const hit = threatMemo[key];
+    if (hit !== undefined) return hit;
+    const result = threatOnRouteUncached(rooms);
+    threatMemo[key] = result;
+    return result;
 }
 
 function haulRouteRooms(colony, remote) {
