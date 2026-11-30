@@ -614,7 +614,8 @@ function labFreezePre(room, hub) {
     }
     state.preTraffic = trialFails('traffic', live);
     state.preReady = 1;
-    return true;
+    // This tick already paid the checker. Trial waits for the next visit.
+    return false;
 }
 
 function labPreFails(room, name) {
