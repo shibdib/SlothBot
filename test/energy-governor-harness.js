@@ -172,6 +172,39 @@ assert(gov.stepUnpack(true, packTarget, packTarget, false) === false, 'unpacking
 assert(gov.stepUnpack(false, packTarget * 0.9, packTarget, true) === true, 'recovery unpacks above the 0.8 line');
 assert(gov.batterySpendEnergy(50) === 500, '50 batteries are 500 spendable energy, not 540');
 
+// Shared low-liquid gate for non-emergency fee-paying sends and deals.
+assert(gov.LOW_LIQUID_TERMINAL_FLOOR === 15000, 'terminal fee floor is 15k');
+assert(gov.LOW_LIQUID_STORAGE_FLOOR === 25000, 'storage fee floor is 25k');
+assert(gov.LOW_LIQUID_COMBINED_FLOOR === 50000, 'combined fee floor is 50k');
+assert(gov.lowLiquidAllows({fee: 1800, terminalEnergy: 30000, storageEnergy: 100000, liquid: 130000}) === true,
+    'a healthy room can pay a mineral fee');
+assert(gov.lowLiquidAllows({fee: 1800, terminalEnergy: 23424, storageEnergy: 8662, liquid: 32086}) === false,
+    'a terminal that masks a drained storage cannot pay a fee');
+assert(gov.lowLiquidAllows({fee: 1800, terminalEnergy: 16000, storageEnergy: 100000, liquid: 116000}) === false,
+    'a fee that lands under the terminal floor is refused');
+assert(gov.lowLiquidAllows({fee: 1800, terminalEnergy: 30000, storageEnergy: 24000, liquid: 54000}) === false,
+    'storage under its floor refuses the fee');
+assert(gov.lowLiquidAllows({fee: 1800, terminalEnergy: 21000, storageEnergy: 30000, liquid: 51000}) === false,
+    'combined liquid under its floor after the fee refuses it');
+assert(gov.lowLiquidAllows({fee: 1800, terminalEnergy: 21000, storageEnergy: 40000, liquid: 61000}) === true,
+    'combined liquid above its floor after the fee allows it');
+assert(gov.lowLiquidAllows({fee: 1800, terminalEnergy: 30000}) === true,
+    'a room with no storage numbers is gated on the terminal only');
+assert(gov.lowLiquidAllows({fee: 1800, terminalEnergy: 30000, storageEnergy: 100000, liquid: 130000, recovery: true}) === false,
+    'a room in named recovery pays no discretionary fee');
+
+const feeView = gov.roomLiquidView({
+    name: 'E1S1',
+    storage: {store: {energy: 8662}},
+    terminal: {store: {energy: 23424}},
+});
+assert(feeView.storageEnergy === 8662 && feeView.terminalEnergy === 23424 && feeView.liquid === 32086,
+    'roomLiquidView reports storage, terminal, and combined liquid');
+assert(feeView.recovery === false, 'roomLiquidView reads no latch when none is set');
+const bareView = gov.roomLiquidView({name: 'E1S2', terminal: {store: {energy: 20000}}});
+assert(bareView.storageEnergy === undefined && bareView.liquid === undefined && bareView.terminalEnergy === 20000,
+    'a room with no storage reports terminal energy only');
+
 if (failed) {
     console.error(failed + ' failed');
     process.exit(1);
