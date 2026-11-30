@@ -371,6 +371,15 @@ assert(remote.skCoreCivilianAction() === 'flee', 'an invader core sends civilian
 global.Game.time = 30200;
 global.INTEL.E24N24 = {name: 'E24N24', sk: true};
 assert(estimate.sourceCount('E24N24') === 3, 'keeper rooms default to 3 sources until vision stamps INTEL.sources');
+// One lair is the mineral, so 3 lairs is 2 energy sources, not 3.
+global.INTEL.E24N25 = {name: 'E24N25', sk: true, skLairs: 3};
+assert(estimate.sourceCount('E24N25') === 2, '3 keeper lairs default to 2 sources (mineral lair excluded)');
+assert(estimate.defaultKeeperSources('E24N25') === 2, 'defaultKeeperSources is lairs minus 1');
+global.INTEL.E24N26 = {name: 'E24N26', sk: true, skLairs: 4};
+assert(estimate.sourceCount('E24N26') === 3, '4 keeper lairs default to 3 sources');
+const twoSrcEst = estimate.forRemote(home, 'E24N25', {force: true, keeper: true, hops: 1, walk: 50});
+assert(twoSrcEst && twoSrcEst.sources === 2,
+    'a 3-lair keeper room ranks on 2 sources, got ' + (twoSrcEst && twoSrcEst.sources));
 assert(remote.skRoomPickable(home, 'E24N24') === true, 'an unscored adjacent SK stays pickable on hard filters');
 const unknownEst = estimate.forRemote(home, 'E24N24', {force: true, keeper: true, hops: 1, walk: 50});
 assert(unknownEst && unknownEst.sources === 3 && unknownEst.epc >= budget.ENERGY_PER_CPU_FLOOR,

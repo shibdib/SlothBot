@@ -329,13 +329,18 @@ function roadsOf(colonyName, remoteName) {
     }
 }
 
-/** Keeper rooms: lair count (mineral lair extra at 4+), else 3 for the ring. */
+/** One lair is the mineral. Cap at 3 energy sources. */
+function sourcesFromLairs(n) {
+    return Math.min(3, Math.max(1, n - 1));
+}
+
+/** Keeper rooms: lairs minus 1, else 3 for the ring. */
 function defaultKeeperSources(remoteName) {
     const intel = typeof INTEL !== 'undefined' && INTEL[remoteName];
     if (intel) {
-        if (intel.skLairs > 0) return intel.skLairs >= 4 ? 3 : intel.skLairs;
+        if (intel.skLairs > 0) return sourcesFromLairs(intel.skLairs);
         const pts = intel.skDangerPoints;
-        if (pts && pts.length) return pts.length >= 4 ? 3 : Math.max(1, pts.length);
+        if (pts && pts.length) return sourcesFromLairs(pts.length);
     }
     return 3;
 }
