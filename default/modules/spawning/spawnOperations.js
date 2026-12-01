@@ -568,8 +568,8 @@ function resolveAssignment(target, opMemory, levelTarget, entry, intel) {
         } else if (entry && offensiveGate.isShortOpRequest(entry)
             && offensiveGate.committedAttackOrigin(assigned, entry)
             && offensiveGate.recordShortOpWait(assigned, entry)) {
-            // Committed harass/remoteDenial home: keep it while energy, ramparts,
-            // or readiness hold the wave. The reason is on Memory._spawnWhy.
+            // Committed harass/remoteDenial home: keep it while energy, origin
+            // threat, or readiness hold the wave. The reason is on Memory._spawnWhy.
             // Skips the 100-tick unassign/steal in handleAssignmentReadinessWait.
             return opMemory.assignedRoom;
         } else {
@@ -592,7 +592,7 @@ function resolveAssignment(target, opMemory, levelTarget, entry, intel) {
             }
 
             if (entry && offensiveGate.isOffensiveRequest(entry) && offensiveGate.roomBlocked(assigned, entry)) {
-                unassignRoom(target, 'Offensive origin is short on energy or ramparts.', {excludeRoom: true});
+                unassignRoom(target, 'Offensive origin is short on energy or under threat.', {excludeRoom: true});
             } else {
                 clearAssignmentWaitState(opMemory);
 
