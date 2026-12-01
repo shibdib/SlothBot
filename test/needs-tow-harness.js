@@ -144,6 +144,232 @@ results.push(test('scan collects same trailers and busyTrucks as old loop', () =
     assert.ok(newRes.busy.includes(paired.id), 'paired truck should be busy');
 }));
 
+// ---------------------------------------------------------------------------
+// Per-room, per-tick tow truck pool (pathTow.js roomTowTruckPool).
+// Drives the real assignTowsForRoom with mock creeps and counts how often
+// room.myCreeps is read.
+// ---------------------------------------------------------------------------
+const fs = require('fs');
+const vm = require('vm');
+
+global.OK = 0;
+global.ERR_NOT_IN_RANGE = -9;
+global.ERR_BUSY = -4;
+
+const poolRegistry = Object.create(null);
+global.Game.getObjectById = function (id) { return poolRegistry[id] || null; };
+
+function PoolPos(x, y, roomName) {
+    this.x = x;
+    this.y = y;
+    this.roomName = roomName;
+}
+PoolPos.prototype.getRangeTo = function (other) {
+    const p = other && other.pos ? other.pos : other;
+    if (!p || p.roomName !== this.roomName) return Infinity;
+    return Math.max(Math.abs(this.x - p.x), Math.abs(this.y - p.y));
+};
+PoolPos.prototype.isNearTo = function (other) { return this.getRangeTo(other) <= 1; };
+PoolPos.prototype.isEqualTo = function (other) {
+    const p = other && other.pos ? other.pos : other;
+    return !!p && p.x === this.x && p.y === this.y && p.roomName === this.roomName;
+};
+PoolPos.prototype.getDirectionTo = function () { return 1; };
+PoolPos.prototype.checkForCreep = function () { return null; };
+global.RoomPosition = PoolPos;
+
+function loadPathTow() {
+    const dir = path.join(__dirname, '..', 'default', 'modules', 'pathFinder');
+    const file = path.join(dir, 'pathTow.js');
+    const src = fs.readFileSync(file, 'utf8');
+    const mod = {exports: {}};
+    const wrapper = vm.runInThisContext(
+        '(function (exports, require, module, __filename, __dirname) {\n' + src + '\n})',
+        {filename: file}
+    );
+    wrapper(mod.exports, (name) => {
+        if (name === 'pathUtils') return pathUtils;
+        if (name === 'pathRoute') return {exitDirToNeighbor() { return 0; }, cardinalToward() { return 0; }};
+        throw new Error('unexpected require ' + name);
+    }, mod, file, dir);
+    return mod.exports;
+}
+
+const {assignTowsForRoom} = loadPathTow();
+
+let poolTick = 1000;
+function poolNextTick() {
+    poolTick++;
+    while (poolTick % 50 === 0) poolTick++;
+    global.Game.time = poolTick;
+}
+
+let poolIdSeq = 0;
+
+function poolRoom(name) {
+    const room = {name, list: [], walks: 0};
+    Object.defineProperty(room, 'myCreeps', {
+        get() {
+            room.walks++;
+            return room.list;
+        },
+    });
+    return room;
+}
+
+function poolCreep(room, parts, memory, x, y, extra) {
+    const id = 'pool' + (++poolIdSeq);
+    const body = parts.map(type => ({type, hits: 100}));
+    const count = type => body.filter(p => p.type === type).length;
+    const creep = Object.assign({
+        id,
+        name: id,
+        my: true,
+        spawning: false,
+        fatigue: 0,
+        body,
+        memory,
+        room,
+        pos: new PoolPos(x, y, room.name),
+        store: {getUsedCapacity() { return 0; }},
+        pulls: [],
+        getActiveBodyparts(type) { return count(type); },
+        hasActiveBodyparts(type) { return count(type) > 0; },
+        pull(target) {
+            this.pulls.push(target.id);
+            return global.OK;
+        },
+        move() { return global.OK; },
+        shibMove() { return global.OK; },
+    }, extra || {});
+    room.list.push(creep);
+    poolRegistry[id] = creep;
+    return creep;
+}
+
+function poolTrailer(room, x, y, extra) {
+    const mem = Object.assign({
+        role: 'drone',
+        towDestination: {x: 45, y: 45, roomName: room.name},
+        towOptions: {range: 1},
+    }, extra || {});
+    return poolCreep(room, ['carry'], mem, x, y);
+}
+
+function poolTruck(room, x, y, extra) {
+    return poolCreep(room, ['move', 'move'], Object.assign({role: 'drone'}, extra || {}), x, y);
+}
+
+function poolScenario(n) {
+    poolNextTick();
+    const room = poolRoom('W1N1');
+    const trailers = [];
+    const trucks = [];
+    for (let i = 0; i < n; i++) {
+        const y = 2 + i * 10;
+        trailers.push(poolTrailer(room, 2, y));
+        trucks.push(poolTruck(room, 3, y + 1));
+    }
+    assignTowsForRoom(room);
+    return {room, trailers, trucks};
+}
+
+results.push(test('two trailers in one room reuse one pool and one myCreeps walk', () => {
+    const s = poolScenario(3);
+    for (let i = 0; i < 3; i++) {
+        assert.strictEqual(s.trailers[i].memory.towCreep, s.trucks[i].id, 'trailer ' + i + ' truck');
+        assert.strictEqual(s.trucks[i].memory.trailer, s.trailers[i].id, 'truck ' + i + ' trailer');
+    }
+    const pool = s.room._towPool;
+    assert.ok(Array.isArray(pool), 'pool is built');
+    assert.strictEqual(s.room._towPoolTick, global.Game.time, 'pool is stamped with this tick');
+    assert.strictEqual(pool.length, 3, 'pool holds the three trucks, got ' + pool.length);
+    const truckIds = s.trucks.map(t => t.id);
+    for (const creep of pool) {
+        assert.ok(truckIds.includes(creep.id), 'only trucks are pooled, got ' + creep.id);
+    }
+
+    const walks = s.room.walks;
+    assignTowsForRoom(s.room);
+    assert.strictEqual(s.room._towPool, pool, 'same tick keeps the same pool object');
+    // assignTowsForRoom reads myCreeps twice itself (length guard + scan).
+    // A pool rebuild would add a third read.
+    assert.strictEqual(s.room.walks, walks + 2, 'second pass only does the scan reads, not a pool rescan');
+
+    const two = poolScenario(2);
+    const four = poolScenario(4);
+    assert.strictEqual(two.room.walks, four.room.walks,
+        'walks with 2 trailers (' + two.room.walks + ') equal walks with 4 (' + four.room.walks + ')');
+    assert.ok(four.room.walks <= 3, 'at most 3 myCreeps reads per tick, got ' + four.room.walks);
+}));
+
+results.push(test('a new tick rebuilds the pool', () => {
+    poolNextTick();
+    const room = poolRoom('W2N2');
+    poolTrailer(room, 2, 2);
+    poolTruck(room, 3, 3);
+    assignTowsForRoom(room);
+    const first = room._towPool;
+    const firstTick = room._towPoolTick;
+    assert.ok(first, 'first tick builds a pool');
+
+    poolNextTick();
+    const late = poolTruck(room, 3, 23);
+    const waiting = poolTrailer(room, 2, 22);
+    assignTowsForRoom(room);
+    assert.notStrictEqual(room._towPool, first, 'a new tick builds a new pool object');
+    assert.ok(room._towPoolTick > firstTick, 'pool tick advances');
+    assert.strictEqual(waiting.memory.towCreep, late.id, 'a truck added on the new tick is found');
+}));
+
+results.push(test('busy and ineligible creeps are never assigned', () => {
+    poolNextTick();
+    const room = poolRoom('W3N3');
+    const trailer = poolTrailer(room, 2, 2);
+    const busy = poolTruck(room, 3, 3, {trailer: 'someone-else'});
+    const combat = poolCreep(room, ['move', 'attack'], {role: 'drone'}, 3, 2);
+    const parked = poolTruck(room, 2, 3, {other: {stationary: true}});
+    const spawning = poolTruck(room, 3, 4);
+    spawning.spawning = true;
+    const free = poolTruck(room, 30, 30);
+
+    assignTowsForRoom(room);
+
+    assert.strictEqual(trailer.memory.towCreep, free.id, 'the only eligible truck is taken');
+    assert.strictEqual(free.memory.trailer, trailer.id);
+    assert.strictEqual(busy.memory.trailer, 'someone-else', 'busy truck is untouched');
+    assert.ok(!combat.memory.trailer, 'combat creep is not a truck');
+    assert.ok(!parked.memory.trailer, 'parked creep is not a truck');
+    assert.ok(!spawning.memory.trailer, 'spawning creep is not a truck');
+    assert.deepStrictEqual(busy.pulls.concat(combat.pulls, parked.pulls, spawning.pulls), [],
+        'no ineligible creep pulled');
+    const pooled = room._towPool.map(c => c.id);
+    assert.ok(!pooled.includes(busy.id), 'busy truck is not in the pool');
+    assert.ok(!pooled.includes(combat.id), 'combat creep is not in the pool');
+    assert.ok(!pooled.includes(parked.id), 'parked creep is not in the pool');
+    assert.ok(!pooled.includes(spawning.id), 'spawning creep is not in the pool');
+}));
+
+results.push(test('a truck freed in the tick is considered for a later trailer', () => {
+    poolNextTick();
+    const room = poolRoom('W4N4');
+    const arrived = poolTrailer(room, 44, 45);
+    const truck = poolTruck(room, 43, 44);
+    arrived.memory.towCreep = truck.id;
+    truck.memory.trailer = arrived.id;
+    const later = poolTrailer(room, 20, 20);
+    // Nearer to the waiting trailer, but not allowed to tow.
+    const decoy = poolCreep(room, ['move', 'attack'], {role: 'drone'}, 21, 21);
+
+    assignTowsForRoom(room);
+
+    assert.ok(!arrived.memory.towCreep, 'arrived trailer is released');
+    assert.strictEqual(later.memory.towCreep, truck.id, 'the freed truck serves the later trailer');
+    assert.strictEqual(truck.memory.trailer, later.id);
+    assert.ok(!decoy.memory.trailer, 'the ineligible decoy is skipped');
+    assert.deepStrictEqual(truck.pulls, [later.id], 'freed truck pulls the later trailer once');
+}));
+
 const failures = results.filter(ok => !ok).length;
 if (failures) {
     console.log(failures + ' test(s) failed');
