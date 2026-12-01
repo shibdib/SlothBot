@@ -2578,6 +2578,17 @@ function isWaitForWave(creep) {
     return !!(creep.memory.misc && creep.memory.misc.waitFor > 1);
 }
 
+// A boost request from pins, a wave, spawn misc.boosts, or the caller's
+// parts. Without one an empty plan is not worth SOLO_BOOST_WAIT_TICKS.
+function creepWantsBoosts(creep, bodyPart) {
+    const mem = creep && creep.memory;
+    if (!mem) return false;
+    if (mem.neededBoosts) return true;
+    if (isWaitForWave(creep)) return true;
+    if (mem.misc && mem.misc.boosts && mem.misc.boosts.length) return true;
+    return !!(bodyPart && bodyPart.length);
+}
+
 function isSiegeBoostOp(creep) {
     const op = creep && creep.memory && creep.memory.operation;
     return op === 'roomDenial' || op === 'stronghold';
@@ -3764,6 +3775,12 @@ function clearBoostPinsIfDone(creep) {
 // neededBoosts=null, claim=true 21 ticks later).
 function closeFinishedBoostClaim(creep) {
     if (!creep || !creep.memory || creep.memory.boostAttempt) return false;
+    // No lab map and no pins: reconcile and staleBoostClaim are no-ops, so
+    // only a body that is already done can close here. Same result, no
+    // count/claim work on every eco creep every tick.
+    if (!creep.memory.boosts && !creep.memory.neededBoosts) {
+        if (!boostedPartsOnBody(creep).done) return false;
+    }
     if (clearBoostPinsIfDone(creep)) {
         finishBoosting(creep);
         return true;
@@ -3800,13 +3817,27 @@ function bodyPartCount(creep, part) {
     return n;
 }
 
+// Part types do not change inside a tick (a boost lands on the type, not
+// the count), so tryToBoost, closeFinishedBoostClaim and finishBoosting share
+// one scan per creep per tick. Callers only read the map.
 function partCountsForBoost(creep) {
-    const counts = {};
     const body = creep && creep.body;
-    if (!body) return counts;
+    if (!body) return {};
+    const tick = (typeof Game !== 'undefined' && Game) ? Game.time : undefined;
+    if (tick !== undefined && creep._boostCountsTick === tick
+        && creep._boostCountsBody === body && creep._boostCountsLen === body.length) {
+        return creep._boostCounts;
+    }
+    const counts = {};
     for (let i = 0; i < body.length; i++) {
         const part = body[i] && body[i].type;
         if (part) counts[part] = (counts[part] || 0) + 1;
+    }
+    if (tick !== undefined) {
+        creep._boostCounts = counts;
+        creep._boostCountsTick = tick;
+        creep._boostCountsBody = body;
+        creep._boostCountsLen = body.length;
     }
     return counts;
 }
@@ -4036,6 +4067,13 @@ Creep.prototype.tryToBoost = function (bodyPart = []) {
                     this.recycleCreep();
                     return true;
                 }
+            }
+            // Nothing asked for (fresh eco creep, no pins, no misc.boosts,
+            // no requested parts): leave now, as bc88ff4a did. The solo wait
+            // is only for a creep that actually wants a boost.
+            if (!creepWantsBoosts(this, bodyPart)) {
+                finishBoosting(this);
+                return false;
             }
             if (isWaitForWave(this)) return false;
             if (!this.memory.boostWaitTick) this.memory.boostWaitTick = Game.time;
