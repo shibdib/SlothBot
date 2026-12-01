@@ -85,7 +85,8 @@ function performCleanup(room, options) {
     const opts = options || {};
     clearStaleLinkMemory(room);
     let scrubbed = 0;
-    if (opts.force || Math.random() > 0.9) {
+    if (opts.force || (!(typeof Memory !== 'undefined' && Memory.constructionCheck)
+        && Math.random() > 0.9)) {
         scrubbed = removeBadStructures(room);
     }
     return {scrubbed, linksCleared: true};

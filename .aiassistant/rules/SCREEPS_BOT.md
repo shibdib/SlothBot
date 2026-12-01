@@ -870,6 +870,8 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   the core haul lane is 2-wide. Filler seats are not through-tiles: haul
   bypasses them. Hub pick treats stamp extras as obstacles on key paths
   and hard-rejects a stamp that boxes a source, mineral, or controller.
+  Hub search slices on a tile cap, not wall-clock CPU; construction-direct
+  (`Memory.constructionCheck`) does not skip lab/seal work on getUsed.
   Fastfill still fills a missing economy link off the road net. Generated
   harvestables keep a walkable adj tile.
 - **2026-11-30** — Fastfill unfilled extras are road-lined stamps (plus /

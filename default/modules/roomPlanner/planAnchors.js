@@ -85,7 +85,7 @@ const {
 } = require('planDoc');
 const siteBudget = require('planSiteBudget');
 const {isPlannerShadow} = require('planFlag');
-const {plannerShouldStop, canAffordMinCut, cpuBudgetExhausted, noteHeavySolve} = require('planState');
+const {plannerShouldStop, canAffordMinCut, cpuBudgetExhausted, noteHeavySolve, constructionLayoutRun} = require('planState');
 const planLabs = require('planLabs');
 
 const LAB_HUB_SEARCH_COOLDOWN = 500;
@@ -96,7 +96,6 @@ const HUB_COLLAR_SNAP_COOLDOWN = 50;
 const HUB_SEARCH_MIN = 7;
 const HUB_SEARCH_MAX = 42;
 const HUB_SEARCH_FAIL_COOLDOWN = 500;
-const FASTFILL_SEARCH_SLICE_MS = 4;
 const FASTFILL_SEARCH_TILES = 120;
 const FASTFILL_SEARCH_KEEP = 16;
 const FASTFILL_PICK_PER_TICK = 2;
@@ -1089,16 +1088,13 @@ function findFastfillAnchor(room, opts) {
     if (!room.memory) room.memory = {};
     const mem = room.memory;
     const scan = mem._ffScan || {y: HUB_SEARCH_MIN, x: HUB_SEARCH_MIN, ranked: []};
-    const t0 = (typeof Game !== 'undefined' && Game.cpu && Game.cpu.getUsed) ? Game.cpu.getUsed() : 0;
     const complete = !!(opts && opts.complete);
-    const slice = complete ? 1e9 : FASTFILL_SEARCH_SLICE_MS;
     const tileCap = complete ? 1e9 : FASTFILL_SEARCH_TILES;
     let scanned = 0;
-    const over = () => {
-        if (scanned >= tileCap) return true;
-        if (typeof Game === 'undefined' || !Game.cpu || !Game.cpu.getUsed) return false;
-        return Game.cpu.getUsed() - t0 > slice;
-    };
+    // Tile cap only. A millisecond slice stopped the raster at a different
+    // (x,y) when the host was loaded, so keepBest dropped a different set
+    // and later ticks had a different hub (E2N2 / gen-many-exits flakes).
+    const over = () => scanned >= tileCap;
     const keepBest = (ranked) => {
         if (ranked.length <= FASTFILL_SEARCH_KEEP) return ranked;
         ranked.sort((a, b) => {
@@ -1172,10 +1168,6 @@ function findFastfillAnchor(room, opts) {
         const pick = mem._ffPick;
         let n = 0;
         while (pick.i < pick.ranked.length && n < FASTFILL_PICK_PER_TICK) {
-            if (over()) {
-                mem._ffPick = pick;
-                return {pending: true};
-            }
             const c = pick.ranked[pick.i++];
             n++;
             if (!fastfillStampLeavesExits(terrain, c.x, c.y, c.rot, c.variant)) continue;
@@ -1186,10 +1178,6 @@ function findFastfillAnchor(room, opts) {
             if (betterKeyPick(pick.best, c)) pick.best = c;
         }
         if (pick.i < pick.ranked.length) {
-            if (over()) {
-                mem._ffPick = pick;
-                return {pending: true};
-            }
             mem._ffPick = pick;
             return {pending: true};
         }
@@ -1433,7 +1421,7 @@ function findHub(room, isHubCheck) {
     // A timeout here never reached commitCoreHub or the fail cooldown, so
     // the next tick repeated the 7..42 walk. Bail while we can still return.
     // Do not stamp the 500-tick fail: that is "no fit", not "CPU was tight".
-    if (!isHubCheck && Game.cpu && Game.cpu.tickLimit
+    if (!isHubCheck && !constructionLayoutRun() && Game.cpu && Game.cpu.tickLimit
         && Game.cpu.getUsed() > Game.cpu.tickLimit - 40) {
         return finishHubSearch(room, t0, false, false);
     }

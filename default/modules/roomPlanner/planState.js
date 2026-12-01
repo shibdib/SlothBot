@@ -78,8 +78,19 @@ function cpuTickRemaining() {
     return cpuTickLimit() - Game.cpu.getUsed();
 }
 
+/**
+ * Construction-direct sets Memory.constructionCheck. Layout must not branch
+ * on Game.cpu.getUsed(): host load sliced hub search and lab/seal work at
+ * different Game.time, so the same room produced 59 vs 60 extras and
+ * different lab packs across suite runs.
+ */
+function constructionLayoutRun() {
+    return typeof Memory !== 'undefined' && !!Memory.constructionCheck;
+}
+
 /** True when fewer than `reserve` CPU remain before the hard tickLimit abort. */
 function cpuBudgetExhausted(reserve) {
+    if (constructionLayoutRun()) return false;
     return cpuTickRemaining() <= (reserve != null ? reserve : CPU_RESERVE_BFS);
 }
 
@@ -98,6 +109,7 @@ module.exports = {
     cpuTickLimit,
     cpuTickRemaining,
     cpuBudgetExhausted,
+    constructionLayoutRun,
     CPU_RESERVE_BFS,
     CPU_RESERVE_MINCUT,
 };

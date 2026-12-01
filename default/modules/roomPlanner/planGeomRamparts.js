@@ -137,8 +137,9 @@ function chebyDistance(ax, ay, bx, by) {
  * @returns {boolean}
  */
 function rampartCpuHigh() {
-    if (typeof Game === 'undefined' || !Game.cpu || !Game.cpu.getUsed) return false;
     const state = require('planState');
+    if (state.constructionLayoutRun()) return false;
+    if (typeof Game === 'undefined' || !Game.cpu || !Game.cpu.getUsed) return false;
     const bucket = Game.cpu.bucket != null ? Game.cpu.bucket : 10000;
     if (bucket < RAMPART_CPU_HOT_BUCKET) return true;
     // Hard gate against the tickLimit abort, with room for one more heavy pass.
