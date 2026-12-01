@@ -771,8 +771,8 @@ module.exports.storePathing = function () {
                 let stringified = JSON.stringify(exported);
                 if (stringified.length >= SEGMENT_CAP_BYTES) {
                     // One trim pass sized from the measured length. No re-stringify loop.
-                    const keep = shrinkKeepCount(_.size(CACHE.PATH_CACHE), stringified.length);
-                    exported = pc.exportPathCache(CACHE.PATH_CACHE, keep);
+                    const limit = shrinkKeepCount(_.size(CACHE.PATH_CACHE), stringified.length);
+                    exported = pc.exportPathCache(CACHE.PATH_CACHE, limit);
                     stringified = JSON.stringify(exported);
                 }
                 if (stringified.length < 100000) {

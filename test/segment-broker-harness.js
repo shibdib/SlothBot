@@ -414,4 +414,32 @@ function storeOnce(t, fill) {
     assert.ok(sm.pathingStoreDue(10801), 'store due again after CREEP_LIFE_TIME');
 }
 
+{
+    // (d) an oversized path export asks exportPathCache for a capped subset once, not in a loop
+    const realExport = pcStub.exportPathCache;
+    const limits = [];
+    pcStub.exportPathCache = (c, limit) => {
+        limits.push(limit);
+        return realExport(c, limit);
+    };
+    try {
+        sm = freshModule();
+        global.INTEL = {};
+        global.CACHE = {};
+        Memory.pathingVersion = 1;
+        activeDb = [69, 70];
+        db[69] = '';
+        db[70] = '';
+        const n = storeOnce(9500, () => { CACHE.PATH_CACHE = bigPaths(60); });
+        assert.strictEqual(limits.length, 2, 'export called once uncapped and once capped, got ' + limits.length);
+        assert.strictEqual(limits[0], undefined, 'first export is uncapped');
+        assert.ok(typeof limits[1] === 'number' && limits[1] > 0 && limits[1] < 60,
+            'second export is capped below the entry count: ' + limits[1]);
+        assert.ok(n <= 2, 'capped path store stringifies at most twice, got ' + n);
+        assert.ok(db[69].length > 0 && db[69].length < 100000, 'capped path export stored');
+    } finally {
+        pcStub.exportPathCache = realExport;
+    }
+}
+
 console.log('segment-broker-harness: ok');

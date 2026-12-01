@@ -194,6 +194,18 @@ test('report segment is not requested again after a successful flush', () => {
     assert.ok(list.indexOf(REPORT_ID) < 0, 'clean report segment must leave the active set');
 });
 
+// The path store trims once through exportPathCache(limit); no shrink loop over the heap cache.
+test('storePathing exports a capped subset once and never loops cleanStore', () => {
+    const src = fs.readFileSync(SEG, 'utf8');
+    assert.ok(src.includes('pc.exportPathCache(CACHE.PATH_CACHE, limit)'), 'capped export call missing');
+    const start = src.indexOf('module.exports.storePathing');
+    const end = src.indexOf('function cleanStore');
+    assert.ok(start >= 0 && end > start, 'storePathing body not found');
+    const body = src.slice(start, end);
+    assert.ok(!body.includes('cleanStore(CACHE.PATH_CACHE)'), 'storePathing must not clean the heap cache');
+    assert.ok(!/while\s*\(/.test(body), 'storePathing must not contain a shrink loop');
+});
+
 let failed = 0;
 for (const t of tests) {
     try {
