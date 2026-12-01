@@ -843,6 +843,17 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
 
 ## Changelog
 
+- **2026-12-01** — Dual-square fastfill only. Rooms that cannot fit both
+  squares fall back to the existing dynamic extension layout (no compact
+  / ring pack, no trim-to-17). `planTemplates.fastfillFit(room)` is the
+  layout-quality score; `calculateRoomScore` subtracts 1500 when
+  `INTEL.fastfillFit === false` or the sample fit misses. Hub extras stay
+  on seat-adjacent cluster tiles or through-roads — nothing packed
+  against storage/terminal. Checker `no-enclosed-roads`: every road 8-
+  connects along roads to the storage net. Dynamic gets the same key-
+  path / enclosed-road / 60-extension bar plus unfilled road spurs.
+  Relocate extras off key corridors; extra spur roads are not
+  `requiredFit`. Unfilled extras/spawns get storage-net roads.
 - **2026-11-30** — Fastfill unfilled extras are road-lined stamps (plus /
   diagonal fields, ≤6 extras per road, plus-road spurs if short). Seat-
   adjacent cluster tiles skip the hauler hop filter. After extras land,

@@ -23,6 +23,7 @@ const {
     fastfillStampLeavesExits,
     fastfillStampBlocksCorridor,
     fastfillStampTrafficOk,
+    fastfillStampKeyPaths,
     fastfillLabsFit,
     fastfillCountOpenExtensions,
     fastfillCountHopExtensions,
@@ -1131,6 +1132,38 @@ function findFastfillAnchor(room, opts) {
     if (room.controller && room.controller.pos) {
         trafficGoals.push({x: room.controller.pos.x, y: room.controller.pos.y});
     }
+    let accessSpec = null;
+    try {
+        accessSpec = require('planGeomExtensions').roomAccessSpec(room);
+    } catch (e) {
+        accessSpec = {sources: trafficGoals.slice(), minerals: [], controller: null, exits: {}};
+    }
+    const keyGrowthOf = (info) => {
+        let max = 0;
+        const metrics = (info && info.metrics) || [];
+        for (let i = 0; i < metrics.length; i++) {
+            const emptyDist = metrics[i].emptyDist;
+            const plannedDist = metrics[i].plannedDist;
+            if (emptyDist == null) continue;
+            const growth = plannedDist == null ? 99 : plannedDist - emptyDist;
+            if (growth > max) max = growth;
+        }
+        return max;
+    };
+    const scoreKeyPaths = (c) => {
+        if (c.keyGrowth != null) return c;
+        const info = fastfillStampKeyPaths(terrain, c.x, c.y, c.rot, c.variant, accessSpec);
+        c.keyOk = !!(info && info.ok);
+        c.keyGrowth = keyGrowthOf(info);
+        return c;
+    };
+    const betterKeyPick = (a, b) => {
+        if (!a) return true;
+        if (!!b.keyOk !== !!a.keyOk) return !!b.keyOk;
+        if (a.keyOk) return betterPick(a, b);
+        if (b.keyGrowth !== a.keyGrowth) return b.keyGrowth < a.keyGrowth;
+        return betterPick(a, b);
+    };
     if (mem._ffPick && mem._ffPick.ranked) {
         const pick = mem._ffPick;
         let n = 0;
@@ -1143,8 +1176,9 @@ function findFastfillAnchor(room, opts) {
             n++;
             if (!fastfillStampLeavesExits(terrain, c.x, c.y, c.rot, c.variant)) continue;
             if (!fastfillStampTrafficOk(terrain, c.x, c.y, c.rot, c.variant, trafficGoals)) continue;
+            scoreKeyPaths(c);
             c.hopN = fastfillCountHopExtensions(terrain, c.x, c.y, tileOk, c.rot, exitDist, c.variant);
-            if (betterPick(pick.best, c)) pick.best = c;
+            if (betterKeyPick(pick.best, c)) pick.best = c;
         }
         if (pick.i < pick.ranked.length) {
             if (over()) {
@@ -1174,22 +1208,23 @@ function findFastfillAnchor(room, opts) {
             const ed = exitDist[y * 50 + x];
             if (ed != null && ed < FASTFILL_STANDOFF_CORE) continue;
             let best = null;
-            for (let variant = 0; variant < 3; variant++) {
-                for (let rot = 0; rot < 4; rot++) {
-                    if (!fastfillStampFits(terrain, x, y, tileOk, rot, exitDist, true, variant, true)) continue;
-                    if (fastfillStampBlocksCorridor(terrain, x, y, rot, variant, exitDist)) continue;
-                    const labs = fastfillLabsFit(terrain, x, y, tileOk, rot, exitDist, variant);
-                    const extras = fastfillCountOpenExtensions(terrain, x, y, tileOk, rot, exitDist, variant);
-                    const score = fastfillAnchorScore(room, x, y, sources)
-                        - (labs ? 8 : 0) - (variant === 0 ? 4 : variant === 1 ? 2 : 0);
-                    if (!best
-                        || (!!labs && !best.labs)
-                        || ((!!labs === !!best.labs) && (extras > best.extras
-                            || (extras === best.extras && score < best.score)))) {
-                        best = {x, y, rot, variant, score, extras, labs: !!labs};
-                    }
-                    break;
+            // Dual-square only. Compact/ring used to force a skinny room
+            // onto 17 extras; those rooms fall through to dynamic.
+            const variant = 0;
+            for (let rot = 0; rot < 4; rot++) {
+                if (!fastfillStampFits(terrain, x, y, tileOk, rot, exitDist, true, variant, true)) continue;
+                if (fastfillStampBlocksCorridor(terrain, x, y, rot, variant, exitDist)) continue;
+                const labs = fastfillLabsFit(terrain, x, y, tileOk, rot, exitDist, variant);
+                const extras = fastfillCountOpenExtensions(terrain, x, y, tileOk, rot, exitDist, variant);
+                const score = fastfillAnchorScore(room, x, y, sources)
+                    - (labs ? 8 : 0) - 4;
+                if (!best
+                    || (!!labs && !best.labs)
+                    || ((!!labs === !!best.labs) && (extras > best.extras
+                        || (extras === best.extras && score < best.score)))) {
+                    best = {x, y, rot, variant, score, extras, labs: !!labs};
                 }
+                break;
             }
             if (best) {
                 ranked.push(best);
@@ -1206,8 +1241,9 @@ function findFastfillAnchor(room, opts) {
             const c = ranked[i];
             if (!fastfillStampLeavesExits(terrain, c.x, c.y, c.rot, c.variant)) continue;
             if (!fastfillStampTrafficOk(terrain, c.x, c.y, c.rot, c.variant, trafficGoals)) continue;
+            scoreKeyPaths(c);
             c.hopN = fastfillCountHopExtensions(terrain, c.x, c.y, tileOk, c.rot, exitDist, c.variant);
-            if (betterPick(best, c)) best = c;
+            if (betterKeyPick(best, c)) best = c;
         }
         if (!best) return null;
         return {x: best.x, y: best.y, rot: best.rot, variant: best.variant};
@@ -1373,8 +1409,14 @@ function findHub(room, isHubCheck) {
             delete room.memory._ffPick;
             room.memory._ffNone = 1;
         }
-        // Bunker search next tick so this tick's stamp scan does not stack.
+        // Dual-square miss: skip bunker and pick a dynamic hub next tick
+        // so this tick's stamp scan does not stack.
         return finishHubSearch(room, t0, false, false);
+    }
+
+    if (!isHubCheck && room.memory && room.memory._ffNone) {
+        if (findCoreHub(room)) return finishHubSearch(room, t0, true, false);
+        return finishHubSearch(room, t0, false, true);
     }
 
     const sources = room.sources && room.sources.length ? room.sources : room.find(FIND_SOURCES);

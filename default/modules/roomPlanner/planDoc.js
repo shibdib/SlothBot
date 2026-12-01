@@ -421,8 +421,8 @@ function roomEligibleForFastfill(room) {
 
 /**
  * Mode to commit on a brand-new room. Frozen rooms keep their current mode
- * and are never moved to fastfill. When the stamp cannot fit, bunker is
- * next, then dynamic.
+ * and are never moved to fastfill. Dual-square fastfill only; when both
+ * squares cannot fit, skip bunker and use the dynamic extension layout.
  * @param {{fastfillFits?: boolean, bunkerFits?: boolean}} [fits]
  */
 function selectFreshPlanMode(room, fits) {

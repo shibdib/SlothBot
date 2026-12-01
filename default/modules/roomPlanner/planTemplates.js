@@ -351,9 +351,9 @@ function buildFastfillBase(mode) {
     const cluster = sq0Ext.concat(hubExt, sq1Ext).map(p => ({x: p.x, y: p.y, group: p.group}));
 
     const extras = [];
-    const storageCheby = compact || ring ? 14 : 10;
+    const storageCheby = 14;
     const want = FASTFILL_EXTENSION_LIMIT - cluster.length;
-    const poolCap = want + 16;
+    const poolCap = want + 24;
     const CARD = [[0, -1], [0, 1], [-1, 0], [1, 0]];
     function roadAdj(x, y) {
         for (let dy = -1; dy <= 1; dy++) {
@@ -365,14 +365,45 @@ function buildFastfillBase(mode) {
         }
         return false;
     }
+    // Extra hub spawns sit off the seat ring. One road toward the hub, and
+    // do not pack extras on it — that walled the collar.
+    reserved.forEach(v => {
+        if (v.kind !== STRUCTURE_SPAWN) return;
+        if (roadAdj(v.x, v.y)) return;
+        const nbs = [];
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                nbs.push({
+                    x: v.x + dx,
+                    y: v.y + dy,
+                    d: fastfillCheby(v.x + dx, v.y + dy, 0, 0),
+                });
+            }
+        }
+        nbs.sort((a, b) => a.d - b.d || a.y - b.y || a.x - b.x);
+        for (let i = 0; i < nbs.length; i++) {
+            if (reserved.has(fastfillKey(nbs[i].x, nbs[i].y))) continue;
+            hold(nbs[i].x, nbs[i].y, 'road', {group: 'spawnRoad'});
+            break;
+        }
+    });
     function extraOk(x, y) {
         if (reserved.has(fastfillKey(x, y))) return false;
         if (fastfillCheby(x, y, -1, -1) > storageCheby) return false;
+        // Hub sitters cannot reach extras packed against storage/terminal;
+        // those tiles boxed collar roads into dead-end pockets.
+        if (fastfillCheby(x, y, -1, -1) <= 1) return false;
+        if (fastfillCheby(x, y, -1, 1) <= 1) return false;
         return roadAdj(x, y);
     }
     // Road-lined stamps: each road serves up to 4–6 extras (plus, then
     // diagonals). Loose seat-adjacent backfill is not a hauler stand.
+    // Hub/apron roads stay through-roads: cluster extras already sit on
+    // the seats. Packing more here enclosed the storage collar.
     function takeAroundRoad(rx, ry, cap) {
+        const road = reserved.get(fastfillKey(rx, ry));
+        if (road && (road.group === 'spawnRoad' || road.group === 'hub')) return 0;
         const around = [];
         for (let dy = -1; dy <= 1; dy++) {
             for (let dx = -1; dx <= 1; dx++) {
@@ -432,6 +463,70 @@ function buildFastfillBase(mode) {
             takeAroundRoad(s.x, s.y, 4);
         }
     }
+    function rebuildExtras() {
+        extras.length = 0;
+        reserved.forEach(v => {
+            if (v.kind === 'ext' && v.group === 'extra') extras.push({x: v.x, y: v.y});
+        });
+        extras.sort((a, b) => fastfillCheby(a.x, a.y, -1, -1) - fastfillCheby(b.x, b.y, -1, -1)
+            || a.y - b.y || a.x - b.x);
+    }
+    // Every stamp road must 8-connect along roads to a storage-adjacent
+    // road. Drop extra-group tiles that enclose a pocket, then drop extra
+    // spur roads that still sit off the net.
+    function pruneEnclosedRoadExtras() {
+        const st = {x: -1, y: -1};
+        for (let guard = 0; guard < 8; guard++) {
+            const reached = new Set();
+            const q = [];
+            reserved.forEach(v => {
+                if (v.kind !== 'road') return;
+                if (fastfillCheby(v.x, v.y, st.x, st.y) !== 1) return;
+                const k = fastfillKey(v.x, v.y);
+                if (reached.has(k)) return;
+                reached.add(k);
+                q.push(v);
+            });
+            let qi = 0;
+            while (qi < q.length) {
+                const t = q[qi++];
+                for (let dy = -1; dy <= 1; dy++) {
+                    for (let dx = -1; dx <= 1; dx++) {
+                        if (!dx && !dy) continue;
+                        const n = reserved.get(fastfillKey(t.x + dx, t.y + dy));
+                        if (!n || n.kind !== 'road') continue;
+                        const k = fastfillKey(n.x, n.y);
+                        if (reached.has(k)) continue;
+                        reached.add(k);
+                        q.push(n);
+                    }
+                }
+            }
+            const drop = [];
+            reserved.forEach(v => {
+                if (v.kind !== 'road') return;
+                if (reached.has(fastfillKey(v.x, v.y))) return;
+                // Stamp hub/lab/square roads are reached by walking the
+                // hub stand. Spawn spur roads stay for hauler access.
+                // Only extra spur pockets get extras dropped.
+                if (v.group !== 'extra') return;
+                drop.push(fastfillKey(v.x, v.y));
+                for (let dy = -1; dy <= 1; dy++) {
+                    for (let dx = -1; dx <= 1; dx++) {
+                        if (!dx && !dy) continue;
+                        const k = fastfillKey(v.x + dx, v.y + dy);
+                        const n = reserved.get(k);
+                        if (!n || n.kind !== 'ext' || n.group !== 'extra') continue;
+                        drop.push(k);
+                    }
+                }
+            });
+            if (!drop.length) break;
+            for (let i = 0; i < drop.length; i++) reserved.delete(drop[i]);
+        }
+        rebuildExtras();
+    }
+    pruneEnclosedRoadExtras();
 
     const list = (kind) => {
         const out = [];
@@ -470,6 +565,10 @@ function buildFastfillBase(mode) {
     const requiredFit = [];
     reserved.forEach(v => {
         if (v.kind === 'ext' && v.group === 'extra') return;
+        // Extra spur roads are optional. Putting them in requiredFit made
+        // stamp-fit fail whenever a spur sat on a wall, so tight rooms
+        // kept only pocket hubs.
+        if (v.kind === 'road' && v.group === 'extra') return;
         const tile = {x: v.x, y: v.y, kind: v.kind === 'ext' ? 'extension' : v.kind};
         required.push(tile);
         if (v.kind === STRUCTURE_LAB || (v.kind === 'road' && v.group === 'lab')) return;
@@ -847,14 +946,73 @@ function fastfillFitRotation(terrain, hubX, hubY, tileOk, exitDist) {
 }
 
 function fastfillFitStamp(terrain, hubX, hubY, tileOk, exitDist) {
-    for (let variant = 0; variant < 3; variant++) {
-        for (let rot = 0; rot < 4; rot++) {
-            if (fastfillStampFits(terrain, hubX, hubY, tileOk, rot, exitDist, true, variant, true)) {
-                return {rot, variant};
-            }
+    // Fresh rooms and convert only dual-square. Compact/ring remain for
+    // inferFastfillHubFromLive of rooms that already built those variants.
+    for (let rot = 0; rot < 4; rot++) {
+        if (fastfillStampFits(terrain, hubX, hubY, tileOk, rot, exitDist, true, 0, true)) {
+            return {rot, variant: 0};
         }
     }
     return null;
+}
+
+const _fitCache = Object.create(null);
+const FASTFILL_FIT_SAMPLES = [
+    [25, 25], [20, 20], [30, 30], [20, 30], [30, 20],
+    [15, 25], [35, 25], [25, 15], [25, 35],
+    [18, 22], [32, 22], [22, 32], [28, 18],
+];
+
+function fastfillFitTerrain(terrain) {
+    if (!terrain || typeof terrain.get !== 'function') {
+        return {ok: false, score: 0, hopN: 0, reason: 'no-terrain'};
+    }
+    const exitDist = ensureTerrainExitDist(terrain);
+    let bestHop = 0;
+    let ok = false;
+    for (let i = 0; i < FASTFILL_FIT_SAMPLES.length; i++) {
+        const x = FASTFILL_FIT_SAMPLES[i][0];
+        const y = FASTFILL_FIT_SAMPLES[i][1];
+        for (let rot = 0; rot < 4; rot++) {
+            if (!fastfillStampFits(terrain, x, y, null, rot, exitDist, true, 0, true)) continue;
+            ok = true;
+            const n = fastfillCountHopExtensions(terrain, x, y, null, rot, exitDist, 0);
+            if (n > bestHop) bestHop = n;
+        }
+    }
+    return {
+        ok,
+        hopN: bestHop,
+        score: ok ? Math.min(2000, 400 + bestHop * 25) : 0,
+        reason: ok ? 'dual-square' : 'no-dual-square',
+    };
+}
+
+/**
+ * Cheap dual-square fit for claim/expansion ranking. Samples a handful of
+ * hub tiles; the planner still does the full search when the room is owned.
+ * Skinny rooms that cannot fit both squares score 0 so they rank below
+ * open dual-square rooms. Cached per room name like swamp penalty.
+ */
+function fastfillFit(roomOrName) {
+    if (roomOrName && typeof roomOrName.get === 'function' && roomOrName.name == null) {
+        return fastfillFitTerrain(roomOrName);
+    }
+    const name = typeof roomOrName === 'string' ? roomOrName
+        : (roomOrName && roomOrName.name);
+    if (!name) return {ok: false, score: 0, hopN: 0, reason: 'no-room'};
+    if (_fitCache[name]) return _fitCache[name];
+    let terrain = null;
+    try {
+        if (typeof Game !== 'undefined' && Game.map && Game.map.getRoomTerrain) {
+            terrain = Game.map.getRoomTerrain(name);
+        }
+    } catch (e) {
+        terrain = null;
+    }
+    const out = fastfillFitTerrain(terrain);
+    _fitCache[name] = out;
+    return out;
 }
 
 function fastfillStorageOffset(rot, variant) {
@@ -1295,6 +1453,56 @@ function fastfillStampTrafficOk(terrain, hubX, hubY, rot, variant, goals) {
     return true;
 }
 
+/**
+ * Cluster + required stamp vs empty-room walks to sources, mineral,
+ * controller, and exits. Used at hub pick so a stamp that already grows
+ * a key path past slack never wins, extras or not.
+ */
+function fastfillStampKeyPaths(terrain, hubX, hubY, rot, variant, spec) {
+    const empty = {ok: true, failed: [], metrics: [], emptyPath: new Set()};
+    if (!terrain || typeof terrain.get !== 'function') return empty;
+    let access;
+    try {
+        access = require('planAccess');
+    } catch (e) {
+        return empty;
+    }
+    const geom = geomFor(rot, variant);
+    const hub = {x: hubX | 0, y: hubY | 0};
+    const obstacles = new Set();
+    const add = (list) => {
+        for (let i = 0; i < (list || []).length; i++) {
+            const p = list[i];
+            const kind = p.kind || p.structureType;
+            if (kind === 'road' || kind === 'seat' || kind === 'hub'
+                || kind === STRUCTURE_CONTAINER || kind === 'container') continue;
+            const x = hub.x + p.x;
+            const y = hub.y + p.y;
+            if (x < 0 || x > 49 || y < 0 || y > 49) continue;
+            obstacles.add(x + ',' + y);
+        }
+    };
+    add(geom.requiredFit || geom.required);
+    add(geom.cluster);
+    add(geom.specials);
+    add(geom.towers);
+    add(geom.labs);
+    const local = spec ? Object.assign({}, spec) : {};
+    local.core = [];
+    const core = geom.core || [];
+    for (let i = 0; i < core.length; i++) {
+        const c = core[i];
+        if (c.structureType === STRUCTURE_STORAGE || c.structureType === STRUCTURE_SPAWN) {
+            local.core.push({x: hub.x + c.x, y: hub.y + c.y});
+        }
+    }
+    return access.keyPathsStayOpen(terrain, hub, obstacles, local, FASTFILL_KEY_PATH_SLACK);
+}
+
+function fastfillStampKeyPathsOk(terrain, hubX, hubY, rot, variant, spec) {
+    return fastfillStampKeyPaths(terrain, hubX, hubY, rot, variant, spec).ok;
+}
+
 function fastfillExtensionTiles(hubX, hubY, tileOpen, rot, terrain, variant, exitDist) {
     const cacheKey = hubX + ',' + hubY + ':' + ((rot === 1 || rot === 2 || rot === 3) ? rot : 0)
         + ':' + variantId(variant) + ':' + (tileOpen ? 'o' : '');
@@ -1706,12 +1914,17 @@ module.exports = {
     fastfillStampBlocksCorridor,
     fastfillStampPinchesCardinal,
     fastfillStampTrafficOk,
+    fastfillStampKeyPaths,
+    fastfillStampKeyPathsOk,
     fastfillLabsFit,
+    ensureTerrainExitDist,
+    tileStandoffOk,
     fastfillCountOpenExtensions,
     fastfillCountHopExtensions,
     extraTier,
     fastfillFitRotation,
     fastfillFitStamp,
+    fastfillFit,
     fastfillStorageOffset,
     fastfillHaulerHopMap,
     fastfillHaulerWalkOk,

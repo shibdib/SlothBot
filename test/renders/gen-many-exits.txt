@@ -22,33 +22,33 @@ x wall
                                                   
                                                   
                                                   
-                                                  
-        x       x x x x x x x x x x x             
+         x     x x x                              
+        ##   ###### x x x x x x x x x             
        x## e #######################              
-        #.   .................######x             
-        ##                        .#              
+        #.       ..................#x             
+       x##                        .#              
         ##                        .#x             
-        ##   .                    .#              
-        ##  .e.......eee.......   .#              
-       x## . e.PeCeT.....PeCeT.   .#              
-      L ##.  e.esese..  .esese.   .#x             
-       ###   e.eeLee.   .eeLee.   .#              
-       #s#   e.esese.   .esese.   .#x             
+       x##   ee                   .#              
+        ##   e.......eee.......   .#              
+       x##   ..PeCeT.....PeCeT.   .#              
+      L ##  .e.esese..  .esese.   .#              
+       ### . e.eeLee.   .eeLee.   .#              
+       #s#.  e.esese.   .esese.   .#x             
        ###   e.TeCee.  ..TeCee.   .#              
-        ##    .......eee........  .#x             
-       x##    eeeeeTs.sTeee     . .#              
+        ##   e.......eee........  .#x             
+        ##   eeeeeeTs.sTeeeeee  . .#              
         ##         eeSeL         ..#x             
-       x##.      BBe.L@F c        .#              
-        ##.       Be.M.PN     ......x             
-       x #...... BBeeeWeO   ...#####..            
-        x####. . BBB        .###x x x.L           
-         x x#x .  BB        .# x     ..           
-            #. .            .#x        .s         
-           x#x ..............#                    
-            #..        .######x                   
-           x##.....x.x.x#x x x                    
-            x############                         
-                 x x x x x                        
+       x##       BB .L@F c        .#              
+        ##       BBB.M.PN .      ...x             
+       x##...... BBB  W.O.  ......##..            
+        #####. .. BB    .   .###### x.L           
+       x x x#x  .           .# x x x ...          
+            #.x ...         .#x         s         
+           x#..   ...........#                    
+            ##..........######x                   
+           x ############x x x                    
+                x x x x x                         
+                                                  
                                                   
                                                   
                                                   

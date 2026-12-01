@@ -32,6 +32,9 @@ const {
     fastfillRotationOf,
     fastfillVariantOf,
     fastfillHaulerWalkOk,
+    fastfillHaulerHopMap,
+    ensureTerrainExitDist,
+    tileStandoffOk,
     FASTFILL_HAULER_WALK_MAX,
     FASTFILL_KEY_PATH_SLACK,
 } = require('planTemplates');
@@ -65,7 +68,9 @@ const EXTENSION_MAX_WRAP = 4;
 // short plan is filled from the whole walkable component (swamp included).
 // Access repair (planned stamps in the blocked set + relocate 1–2 live
 // extensions) does not bump this — a bump would reshuffle every packed blob.
-const EXTENSION_LAYOUT_VERSION = 11;
+// v12: dual-square fastfill only; hub extras stay seat-reachable or on a
+// through road; enclosed-road prune. Skinny rooms fall back to dynamic.
+const EXTENSION_LAYOUT_VERSION = 12;
 
 /** C4: plan.anchors.hub first, then room.hub / legacy bunkerHub. */
 function resolveHubXY(room) {
@@ -977,10 +982,183 @@ function topUpExtensionTiles(room, tiles) {
     return filled;
 }
 
+function pruneExtrasEnclosingRoads(tiles, cluster, roadSet, storage, skipRoads) {
+    if (!storage || !roadSet || !roadSet.size) return tiles;
+    const extraSet = new Set();
+    for (let i = 0; i < tiles.length; i++) {
+        const k = tiles[i].x + ',' + tiles[i].y;
+        if (!cluster.has(k)) extraSet.add(k);
+    }
+    const skip = skipRoads || new Set();
+    const floodRoads = () => {
+        const reached = new Set();
+        const q = [];
+        roadSet.forEach(function (k) {
+            const comma = k.indexOf(',');
+            const x = +k.slice(0, comma);
+            const y = +k.slice(comma + 1);
+            if (Math.max(Math.abs(x - storage.x), Math.abs(y - storage.y)) !== 1) return;
+            if (reached.has(k)) return;
+            reached.add(k);
+            q.push(k);
+        });
+        let qi = 0;
+        while (qi < q.length) {
+            const k = q[qi++];
+            const comma = k.indexOf(',');
+            const x = +k.slice(0, comma);
+            const y = +k.slice(comma + 1);
+            for (let dy = -1; dy <= 1; dy++) {
+                for (let dx = -1; dx <= 1; dx++) {
+                    if (!dx && !dy) continue;
+                    const nk = (x + dx) + ',' + (y + dy);
+                    if (!roadSet.has(nk) || reached.has(nk)) continue;
+                    reached.add(nk);
+                    q.push(nk);
+                }
+            }
+        }
+        return reached;
+    };
+    for (let guard = 0; guard < 8; guard++) {
+        const reached = floodRoads();
+        const drop = [];
+        extraSet.forEach(function (k) {
+            const comma = k.indexOf(',');
+            const x = +k.slice(0, comma);
+            const y = +k.slice(comma + 1);
+            let encloses = false;
+            for (let dy = -1; dy <= 1 && !encloses; dy++) {
+                for (let dx = -1; dx <= 1; dx++) {
+                    if (!dx && !dy) continue;
+                    const nk = (x + dx) + ',' + (y + dy);
+                    if (skip.has(nk)) continue;
+                    if (roadSet.has(nk) && !reached.has(nk)) {
+                        encloses = true;
+                        break;
+                    }
+                }
+            }
+            if (encloses) drop.push(k);
+        });
+        if (!drop.length) break;
+        for (let i = 0; i < drop.length; i++) extraSet.delete(drop[i]);
+    }
+    const out = [];
+    for (let i = 0; i < tiles.length; i++) {
+        const k = tiles[i].x + ',' + tiles[i].y;
+        if (cluster.has(k) || extraSet.has(k)) out.push(tiles[i]);
+    }
+    return out;
+}
+
+function pruneEnclosedWalkables(extensions, hub, terrain, blockedBase) {
+    if (!hub || !terrain || !extensions || !extensions.length) return extensions;
+    const wall = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
+    const extSet = new Set();
+    for (let i = 0; i < extensions.length; i++) {
+        extSet.add(extensions[i].x + ',' + extensions[i].y);
+    }
+    const walkable = (x, y) => {
+        if (x < 1 || x > 48 || y < 1 || y > 48) return false;
+        if (terrain.get(x, y) === wall) return false;
+        const k = x + ',' + y;
+        if (extSet.has(k) || (blockedBase && blockedBase.has(k))) return false;
+        return true;
+    };
+    const flood = () => {
+        const seen = new Set();
+        const q = [];
+        const tryAdd = (x, y) => {
+            if (!walkable(x, y)) return;
+            const k = x + ',' + y;
+            if (seen.has(k)) return;
+            seen.add(k);
+            q.push({x, y});
+        };
+        tryAdd(hub.x, hub.y);
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                tryAdd(hub.x + dx, hub.y + dy);
+            }
+        }
+        let qi = 0;
+        while (qi < q.length) {
+            const t = q[qi++];
+            for (let dy = -1; dy <= 1; dy++) {
+                for (let dx = -1; dx <= 1; dx++) {
+                    if (!dx && !dy) continue;
+                    tryAdd(t.x + dx, t.y + dy);
+                }
+            }
+        }
+        return seen;
+    };
+    for (let guard = 0; guard < 8; guard++) {
+        const reached = flood();
+        const next = [];
+        let dropped = 0;
+        for (let i = 0; i < extensions.length; i++) {
+            const t = extensions[i];
+            const k = t.x + ',' + t.y;
+            if (!extSet.has(k)) continue;
+            let encloses = false;
+            for (let dy = -1; dy <= 1 && !encloses; dy++) {
+                for (let dx = -1; dx <= 1; dx++) {
+                    if (!dx && !dy) continue;
+                    const x = t.x + dx;
+                    const y = t.y + dy;
+                    if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+                    if (terrain.get(x, y) === wall) continue;
+                    const nk = x + ',' + y;
+                    if (extSet.has(nk) || (blockedBase && blockedBase.has(nk))) continue;
+                    if (!reached.has(nk)) {
+                        let pocket = 1;
+                        const seen = new Set([nk]);
+                        const pq = [{x, y}];
+                        let pi = 0;
+                        while (pi < pq.length && pocket <= 6) {
+                            const p = pq[pi++];
+                            for (let ey = -1; ey <= 1; ey++) {
+                                for (let ex = -1; ex <= 1; ex++) {
+                                    if (!ex && !ey) continue;
+                                    const px = p.x + ex;
+                                    const py = p.y + ey;
+                                    const pk = px + ',' + py;
+                                    if (seen.has(pk) || reached.has(pk)) continue;
+                                    if (!walkable(px, py)) continue;
+                                    seen.add(pk);
+                                    pocket++;
+                                    pq.push({x: px, y: py});
+                                }
+                            }
+                        }
+                        if (pocket <= 6) {
+                            encloses = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (encloses) {
+                extSet.delete(k);
+                dropped++;
+            } else {
+                next.push(t);
+            }
+        }
+        extensions = next;
+        if (!dropped) break;
+    }
+    return extensions;
+}
+
 /**
- * Drop unfilled extras that sit on a reserved corridor or that lengthen
- * a key walk (source / mineral / controller / exit) past the empty-room
- * slack. Cluster (filled) tiles stay.
+ * Keep filled cluster tiles. Move unfilled extras off empty-room key paths
+ * onto other walkable tiles within the hauler hop cap, instead of only
+ * dropping them. Cluster tiles stay even when they already grow a path;
+ * hub pick is what rejects a stamp that walls an exit.
  */
 function keepFastfillKeyPaths(room, filled) {
     const have = (filled && filled.tiles) || [];
@@ -1025,53 +1203,218 @@ function keepFastfillKeyPaths(room, filled) {
         if (!terrain) return {ok: true, emptyPath: new Set()};
         return planAccess.keyPathsStayOpen(terrain, hub, obstaclesOf(tiles), spec, slack);
     };
-    let tiles = have.slice();
-    let info = score(tiles);
-    if (!info.ok && tiles.length) {
-        const extras = [];
-        const core = [];
-        for (let i = 0; i < tiles.length; i++) {
-            if (cluster.has(tiles[i].x + ',' + tiles[i].y)) core.push(tiles[i]);
-            else extras.push(tiles[i]);
+    const clusterTiles = [];
+    const extras = [];
+    for (let i = 0; i < have.length; i++) {
+        if (cluster.has(have[i].x + ',' + have[i].y)) clusterTiles.push(have[i]);
+        else extras.push(have[i]);
+    }
+    let info = score(clusterTiles);
+    const emptyPath = info.emptyPath || new Set();
+    const kept = [];
+    for (let i = 0; i < extras.length; i++) {
+        if (emptyPath.has(extras[i].x + ',' + extras[i].y)) continue;
+        kept.push(extras[i]);
+    }
+    let tiles = clusterTiles.concat(kept);
+    const haveSet = new Set();
+    for (let i = 0; i < tiles.length; i++) haveSet.add(tiles[i].x + ',' + tiles[i].y);
+
+    if (tiles.length < DYNAMIC_EXTENSION_TARGET && terrain) {
+        const rot = fastfillRotationOf(room);
+        const variant = fastfillVariantOf(room);
+        const exitDist = ensureTerrainExitDist(terrain);
+        const wall = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
+        const blocked = obstaclesOf(clusterTiles);
+        for (let i = 0; i < tiles.length; i++) blocked.add(tiles[i].x + ',' + tiles[i].y);
+        const harvest = new Set();
+        const markAdj = (pos, range) => {
+            if (!pos || pos.x == null) return;
+            const r = range || 1;
+            for (let dy = -r; dy <= r; dy++) {
+                for (let dx = -r; dx <= r; dx++) {
+                    harvest.add((pos.x + dx) + ',' + (pos.y + dy));
+                }
+            }
+        };
+        const sources = spec.sources || [];
+        for (let i = 0; i < sources.length; i++) markAdj(sources[i], 1);
+        const mins = spec.minerals || [];
+        for (let i = 0; i < mins.length; i++) markAdj(mins[i], 1);
+        if (spec.controller) markAdj(spec.controller, 3);
+        harvest.add(hub.x + ',' + hub.y);
+        for (let i = 0; i < geom.seats.length; i++) {
+            harvest.add((hub.x + geom.seats[i].x) + ',' + (hub.y + geom.seats[i].y));
         }
-        const onPath = info.emptyPath || new Set();
-        extras.sort((a, b) => {
-            const ak = a.x + ',' + a.y;
-            const bk = b.x + ',' + b.y;
-            const ap = onPath.has(ak) ? 1 : 0;
-            const bp = onPath.has(bk) ? 1 : 0;
-            // Pop from the end: drop empty-path extras first, then farthest.
+        let sx = hub.x - 1;
+        let sy = hub.y - 1;
+        let tx = hub.x - 1;
+        let ty = hub.y + 1;
+        for (let i = 0; i < (geom.core || []).length; i++) {
+            const c = geom.core[i];
+            if (c.structureType === STRUCTURE_STORAGE) {
+                sx = hub.x + c.x;
+                sy = hub.y + c.y;
+            }
+            if (c.structureType === STRUCTURE_TERMINAL) {
+                tx = hub.x + c.x;
+                ty = hub.y + c.y;
+            }
+        }
+        const roadSet = new Set();
+        const hubRoad = new Set();
+        for (let i = 0; i < geom.roads.length; i++) {
+            const rx = hub.x + geom.roads[i].x;
+            const ry = hub.y + geom.roads[i].y;
+            if (rx < 1 || rx > 48 || ry < 1 || ry > 48) continue;
+            if (terrain.get(rx, ry) === wall) continue;
+            const rk = rx + ',' + ry;
+            roadSet.add(rk);
+            if (geom.roads[i].group === 'hub') hubRoad.add(rk);
+        }
+        const extraOff = () => {
+            const out = [];
+            for (let i = 0; i < tiles.length; i++) {
+                const t = tiles[i];
+                if (cluster.has(t.x + ',' + t.y)) continue;
+                out.push({x: t.x - hub.x, y: t.y - hub.y});
+            }
+            return out;
+        };
+        let hopMap = fastfillHaulerHopMap(terrain, hub.x, hub.y, rot, null, variant, extraOff());
+        const hopOk = (x, y) => fastfillHaulerWalkOk(x, y, hopMap, FASTFILL_HAULER_WALK_MAX);
+        const refreshHop = () => {
+            hopMap = fastfillHaulerHopMap(terrain, hub.x, hub.y, rot, null, variant, extraOff());
+        };
+        const extraLegal = (x, y) => {
+            if (x < 2 || x > 47 || y < 2 || y > 47) return false;
+            const k = x + ',' + y;
+            if (haveSet.has(k) || cluster.has(k) || blocked.has(k)) return false;
+            if (emptyPath.has(k) || harvest.has(k) || roadSet.has(k)) return false;
+            if (terrain.get(x, y) === wall) return false;
+            if (!tileStandoffOk(x, y, 'extension', exitDist)) return false;
+            if (Math.max(Math.abs(x - sx), Math.abs(y - sy)) <= 1) return false;
+            if (Math.max(Math.abs(x - tx), Math.abs(y - ty)) <= 1) return false;
+            let nearRoad = false;
+            for (let dy = -1; dy <= 1 && !nearRoad; dy++) {
+                for (let dx = -1; dx <= 1; dx++) {
+                    if (!dx && !dy) continue;
+                    if (roadSet.has((x + dx) + ',' + (y + dy))) nearRoad = true;
+                }
+            }
+            if (!nearRoad) return false;
+            return hopOk(x, y);
+        };
+        const takeAround = (rx, ry, cap) => {
+            if (hubRoad.has(rx + ',' + ry)) return 0;
+            const around = [];
+            for (let dy = -1; dy <= 1; dy++) {
+                for (let dx = -1; dx <= 1; dx++) {
+                    if (!dx && !dy) continue;
+                    const x = rx + dx;
+                    const y = ry + dy;
+                    if (!extraLegal(x, y)) continue;
+                    around.push({
+                        x, y, diag: !!(dx && dy),
+                        d: Math.max(Math.abs(x - hub.x), Math.abs(y - hub.y)),
+                    });
+                }
+            }
+            around.sort((a, b) => (a.diag - b.diag) || a.d - b.d || a.y - b.y || a.x - b.x);
+            let n = 0;
+            const limit = cap || 6;
+            for (let i = 0; i < around.length && n < limit && tiles.length < DYNAMIC_EXTENSION_TARGET; i++) {
+                const t = around[i];
+                if (!extraLegal(t.x, t.y)) continue;
+                const k = t.x + ',' + t.y;
+                haveSet.add(k);
+                blocked.add(k);
+                tiles.push({x: t.x, y: t.y});
+                n++;
+            }
+            if (n) refreshHop();
+            return n;
+        };
+        const pool = geom.outerPool && geom.outerPool.length ? geom.outerPool : geom.outer;
+        let poolN = 0;
+        for (let i = 0; i < (pool || []).length && tiles.length < DYNAMIC_EXTENSION_TARGET; i++) {
+            const x = hub.x + pool[i].x;
+            const y = hub.y + pool[i].y;
+            if (!extraLegal(x, y)) continue;
+            const k = x + ',' + y;
+            haveSet.add(k);
+            blocked.add(k);
+            tiles.push({x, y});
+            poolN++;
+        }
+        if (poolN) refreshHop();
+        const roadList = [];
+        roadSet.forEach(function (k) {
+            const comma = k.indexOf(',');
+            roadList.push({x: +k.slice(0, comma), y: +k.slice(comma + 1)});
+        });
+        roadList.sort((a, b) => Math.max(Math.abs(a.x - hub.x), Math.abs(a.y - hub.y))
+            - Math.max(Math.abs(b.x - hub.x), Math.abs(b.y - hub.y))
+            || a.y - b.y || a.x - b.x);
+        for (let i = 0; i < roadList.length && tiles.length < DYNAMIC_EXTENSION_TARGET; i++) {
+            takeAround(roadList[i].x, roadList[i].y, 6);
+        }
+        const CARD = [[0, -1], [0, 1], [-1, 0], [1, 0]];
+        let spurGuard = 0;
+        while (tiles.length < DYNAMIC_EXTENSION_TARGET && spurGuard++ < 16) {
+            let placed = 0;
+            const current = [];
+            roadSet.forEach(function (k) {
+                const comma = k.indexOf(',');
+                current.push({x: +k.slice(0, comma), y: +k.slice(comma + 1)});
+            });
+            current.sort((a, b) => Math.max(Math.abs(a.x - hub.x), Math.abs(a.y - hub.y))
+                - Math.max(Math.abs(b.x - hub.x), Math.abs(b.y - hub.y))
+                || a.y - b.y || a.x - b.x);
+            for (let i = 0; i < current.length && tiles.length < DYNAMIC_EXTENSION_TARGET; i++) {
+                const r = current[i];
+                for (let c = 0; c < 4 && tiles.length < DYNAMIC_EXTENSION_TARGET; c++) {
+                    const sx = r.x + CARD[c][0];
+                    const sy = r.y + CARD[c][1];
+                    const sk = sx + ',' + sy;
+                    if (sx < 2 || sx > 47 || sy < 2 || sy > 47) continue;
+                    if (blocked.has(sk) || haveSet.has(sk) || emptyPath.has(sk) || harvest.has(sk)) continue;
+                    if (roadSet.has(sk) || terrain.get(sx, sy) === wall) continue;
+                    if (!tileStandoffOk(sx, sy, 'road', exitDist)) continue;
+                    if (!hopOk(sx, sy)) continue;
+                    roadSet.add(sk);
+                    placed += takeAround(sx, sy, 4);
+                }
+            }
+            if (!placed) break;
+        }
+        tiles = pruneExtrasEnclosingRoads(tiles, cluster, roadSet, {x: sx, y: sy}, hubRoad);
+        haveSet.clear();
+        for (let i = 0; i < tiles.length; i++) haveSet.add(tiles[i].x + ',' + tiles[i].y);
+        for (let i = 0; i < roadList.length && tiles.length < DYNAMIC_EXTENSION_TARGET; i++) {
+            takeAround(roadList[i].x, roadList[i].y, 6);
+        }
+    }
+
+    info = score(tiles);
+    if (!info.ok && tiles.length > clusterTiles.length) {
+        const rest = [];
+        for (let i = 0; i < tiles.length; i++) {
+            if (cluster.has(tiles[i].x + ',' + tiles[i].y)) continue;
+            rest.push(tiles[i]);
+        }
+        const onPath = info.plannedPath || info.emptyPath || new Set();
+        rest.sort((a, b) => {
+            const ap = onPath.has(a.x + ',' + a.y) ? 1 : 0;
+            const bp = onPath.has(b.x + ',' + b.y) ? 1 : 0;
             if (ap !== bp) return ap - bp;
             const da = Math.max(Math.abs(a.x - hub.x), Math.abs(a.y - hub.y));
             const db = Math.max(Math.abs(b.x - hub.x), Math.abs(b.y - hub.y));
             return da - db;
         });
-        while (extras.length && !score(core.concat(extras)).ok) extras.pop();
-        tiles = core.concat(extras);
+        while (rest.length && !score(clusterTiles.concat(rest)).ok) rest.pop();
+        tiles = clusterTiles.concat(rest);
         info = score(tiles);
-    }
-    if (tiles.length < DYNAMIC_EXTENSION_TARGET && terrain) {
-        const pool = geom.outerPool && geom.outerPool.length ? geom.outerPool : geom.outer;
-        const haveSet = new Set();
-        for (let i = 0; i < tiles.length; i++) haveSet.add(tiles[i].x + ',' + tiles[i].y);
-        const onPath = info.emptyPath || new Set();
-        const wall = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
-        let tries = 0;
-        for (let i = 0; i < (pool || []).length && tiles.length < DYNAMIC_EXTENSION_TARGET && tries < 12; i++) {
-            const x = hub.x + pool[i].x;
-            const y = hub.y + pool[i].y;
-            if (x < 1 || x > 48 || y < 1 || y > 48) continue;
-            const k = x + ',' + y;
-            if (haveSet.has(k) || cluster.has(k) || onPath.has(k)) continue;
-            if (terrain.get(x, y) === wall) continue;
-            tries++;
-            const trial = tiles.concat([{x, y}]);
-            const next = score(trial);
-            if (!next.ok) continue;
-            tiles = trial;
-            haveSet.add(k);
-            info = next;
-        }
     }
     const live = tiles.length;
     const added = (filled.added || []).filter(function (k) {
@@ -2763,6 +3106,7 @@ function computeDynamicLayoutTiles(room) {
         const more = planAccess.takeTiles(extensions, wide, reserved, DYNAMIC_EXTENSION_TARGET);
         if (more.length > extensions.length) extensions = more;
     }
+    extensions = pruneEnclosedWalkables(extensions, hub, terrain, blocked);
     const extensionSet = new Set(extensions.map(p => tileKey(p.x, p.y)));
 
     const corridors = [];

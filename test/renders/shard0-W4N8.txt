@@ -23,23 +23,23 @@ x wall
                                                   
                                                   
    ~      ~~~                                     
-   ~      ~  ~                                    
-   ~                                eeeeee        
-    ~                             e.......        
-                                  e.TeeeP.        
-     ~                 L    BBB   e.esese.        
-     ~                       B B  e.CeLeC.        
-     ~~                  s   BBB  e.esese.        
-     ~~       e              BeeeeT.eeeeT.        
-     ~       C               Be..es.......        
-                   ~          eMLS.e   ..e        
-                   ~~         W.@ese    .e        
-                   ~          ePFeTe.   .e   .    
-                              LN  e.......   .#   
-                                 .e.TeeeP.   .#   
+   ~      ~  ~                    ......          
+   ~                             .eeeeee.ee       
+    ~                           . e.......e       
+                               .  e.TeeeP.e       
+     ~        .......  L      B.  e.esese.e       
+     ~      ..       .        BB Be.CeLeC.        
+     ~~     .         . .s    BBB e.esese.        
+     ~~     . e        .      BBBeT.eeeeT.        
+     ~       C         .       ..es.......        
+                   ~   ..    ..MLS.e   ..e        
+                   ~~    .....W.@ese    .e        
+                   ~         ..PFeTe.   .e   .    
+                             .LN  e.......   .#   
+                              ..  e.TeeeP.   .#   
                                 c.e.esese.   .#   
-     ~~                           ..CeLeC.   .#x  
-     ~~                           ..esese.   .#   
+     ~~                           e.CeLeC.   .#x  
+     ~~                            .esese.   .#   
     ~~~                            .eeeeT.   .#x  
      ~                             .......   .#   
                                     .        .#x  

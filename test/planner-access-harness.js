@@ -7,6 +7,7 @@
 
 const assert = require('assert');
 const path = require('path');
+require('./screeps-resolve');
 
 global.STRUCTURE_SPAWN = 'spawn';
 global.STRUCTURE_STORAGE = 'storage';
@@ -23,6 +24,7 @@ global.STRUCTURE_NUKER = 'nuker';
 global.STRUCTURE_LAB = 'lab';
 global.STRUCTURE_RAMPART = 'rampart';
 global.STRUCTURE_WALL = 'constructedWall';
+global.STRUCTURE_EXTRACTOR = 'extractor';
 global.TERRAIN_MASK_WALL = 1;
 global.TERRAIN_MASK_SWAMP = 2;
 
@@ -329,6 +331,40 @@ function testSwampTowers() {
     }
 }
 
+function testStampExtrasRelocateOffKeyPath() {
+    global.Game = global.Game || {time: 1};
+    const terrain = terrainFrom(0, []);
+    Game.map = {
+        getRoomTerrain() { return terrain; },
+        describeExits() { return {1: 'N', 3: 'E', 5: 'S', 7: 'W'}; },
+    };
+    const geomExt = require(path.join(__dirname, '../default/modules/roomPlanner/planGeomExtensions.js'));
+    const hub = {x: 25, y: 25};
+    const room = {
+        name: 'W1N1',
+        hub,
+        memory: {plan: {mode: 'fastfill', anchors: {hub, fastfillRot: 0, fastfillVariant: 0}}},
+        sources: [{pos: {x: 8, y: 25}}],
+        mineral: {pos: {x: 42, y: 25}},
+        controller: {pos: {x: 25, y: 8}},
+    };
+    const planned = templates.fastfillExtensionTiles(hub.x, hub.y, null, 0, terrain, 0);
+    const filled = geomExt.topUpExtensionTiles(room, planned);
+    const tiles = filled.tiles || filled;
+    assert.ok(tiles.length >= 60, 'open terrain still reaches 60 after key-path keep');
+    const obst = new Set();
+    for (let i = 0; i < tiles.length; i++) obst.add(tiles[i].x + ',' + tiles[i].y);
+    const spec = {
+        sources: [{x: 8, y: 25}],
+        minerals: [{x: 42, y: 25}],
+        controller: {x: 25, y: 8},
+        exits: {1: true, 3: true, 5: true, 7: true},
+        core: [{x: hub.x - 1, y: hub.y - 1}],
+    };
+    const info = access.keyPathsStayOpen(terrain, hub, obst, spec, 12);
+    assert.ok(info.ok, 'relocated extras keep key paths open');
+}
+
 function testKeyPathsStayOpen() {
     const terrain = terrainFrom(0, []);
     const spec = {
@@ -370,6 +406,7 @@ function main() {
     testDoorBlockedByBunkerEdge();
     testSwampTowers();
     testKeyPathsStayOpen();
+    testStampExtrasRelocateOffKeyPath();
     console.log('planner-access-harness: ok');
 }
 

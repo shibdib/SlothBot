@@ -1,4 +1,4 @@
-gen-narrow-valley hub=22,22 mode=fastfill scale=16px
+gen-narrow-valley hub=19,22 mode=fastfill scale=16px
 legend:
 L link
 C container
@@ -24,26 +24,26 @@ x wall
                   ~~ s        ~~                  
                   ~~ .        ~~                  
                   ~~ .        ~~                  
-                  ~~  .       ~~                  
-                  ~~   .      ~~                  
-                  ~~    . eeeeee                  
-                  ~~    e.......                  
-                  ~~    e.TeeeP.                  
-                  ~BB   e.esese.                  
-                  ~BB B e.CeLeC.                  
-                  ~BBBB e.esese.                  
-                  ~B eeeT.eeeeT.                  
-                  ~~ ..es.......                  
-                  ~~eMLS.e   ..e                  
-                  ~~W.@ese    .e                  
-                  ~~ePFeTe.   .e                  
-                  C.ON  e.......                  
-                 e..    e.TeeeP.                  
-                  .~    e.esese.                  
-                  ~~     .CeLeC.                  
-                  ~~     .esese.                  
-                  ~~     .eeeeT.                  
-                  ~~   L .......                  
+                  ~~ .        ~~                  
+                  ~~ .        ~~                  
+                  ~~ eeeee  ee~~                  
+                  ~~ e.......e~~                  
+                  ~~ e.TeeeP.e~~                  
+                  ~~ e.esese.e~~                  
+                  ~~ e.CeLeC.e~~                  
+                  ~~ e.esese.e~~                  
+                  ~~eT.eeeeT. ~~                  
+                  ..es....... ~~                  
+                  MLS.eBBB..e ~~                  
+                  .@eseBBBB.e ~~                  
+                  PFeTe.BBB.e ~~                  
+                  C. e....... ~~                  
+                 e.. e.TeeeP. ~~                  
+                  .~ e.esese. ~~                  
+                  ~~  .CeLeC. ~~                  
+                  ~~  .esese. ~~                  
+                  ~~  .eeeeT. ~~                  
+                  ~~  .L..... ~~                  
                   ~~     .    ~~                  
                   ~~     c.   ~~                  
                   ~~       .  ~~                  

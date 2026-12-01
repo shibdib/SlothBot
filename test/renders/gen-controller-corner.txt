@@ -23,36 +23,36 @@ x wall
         .                                         
          .                                        
           .                            C          
-           .            x x x           e         
-            .          x###############.          
-             .        ###..............#          
-              .   L   #...           ..#          
-               .      #.            . .#          
-                .   s #.           .  .#          
-                 . .  #.     eeeeee.  .#          
-                  .####.   e.......   .#          
-                  #.....   e.TeeeP.   .#          
-                 x#..      e.esese.   .#          
-                  #. .     e.CeLeC.   .#          
-               ####.  .    e.esese.   .#          
-              x#....   eeeeT.eeeeT.   .#          
-               #.  .   e..es.......   .#          
-              x#.  .   eMLS.e   ..e   .#          
-               #.  .   W.@ese    .e   .#          
-              x#.  .BB ePFeTe.   .e   .#          
-               #.  .BB ON  e.......   .#          
-               #.  .BB     e.TeeeP.   .#          
-               #.  .BBBB   e.esese.   .#          
-               #.  .        .CeLeC.   .#          
-               #.  .....    .esese.   .#          
-               #.      .    .eeeeT.   .#          
-               #.........   .......   .#          
-               #########.        L .  .#          
-                 x x x #.          s  .#          
-                      x#.             .#          
-                       #...............#          
-                      x#################          
-                       x x x                      
+           .          x x x x x x x x x e         
+            .        x#################.#         
+             .        #.................#         
+              .   L   #.             . .#         
+               .   ####.            .  .#         
+                .###s...           .   .#         
+                 ....  .   eeeeee .e   .#         
+                 #.    .   e.......e   .#x        
+                x#..  ..   e.TeeeP.    .#         
+                 #. ...    e.esese.    .#x        
+                x#. ..BBBB e.CeLeC.   ..#         
+                 #... .BBB e.esese.   .##x        
+                x#..  B.BBeT.eeeeT.   .#x         
+                 #..    ..es.......   .#          
+                x#..    MLS.e   ..e   .#x         
+                 #..   W.@ese    .e   .#          
+                x#..    PFeTe.   .e   .#x         
+                 ##.   ON  e.......   .#          
+                x #.       e.TeeeP.   .#x         
+                 x#.       e.esese.   .#          
+                  #.       e.CeLeC.   .#x         
+                 x#.....   e.esese.   .#          
+                  #####.   e.eeeeT.   .#x         
+                   x x#.    .....L.   .#          
+                      #.           .  .#x         
+                     x#.           s  .#          
+                      #..             .#x         
+                     x##...............#          
+                      x#################x         
+                       x x x x x x x x x          
                                                   
                                                   
                                                   

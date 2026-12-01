@@ -6,6 +6,7 @@
 
 const assert = require('assert');
 const path = require('path');
+require('./screeps-resolve');
 
 global.STRUCTURE_SPAWN = 'spawn';
 global.STRUCTURE_STORAGE = 'storage';
@@ -190,8 +191,8 @@ function testCompactStamp() {
     assert.strictEqual(geom.core.filter(c => c.structureType === 'spawn').length, 3);
     assert.strictEqual(geom.towers.length, 6);
     const tiles = templates.fastfillExtensionTiles(20, 20, null, 0, null, 1);
-    assert.ok(tiles.length >= 60 || geom.cluster.length + geom.outer.length >= 60,
-        'compact ring still reaches 60 extensions');
+    assert.ok(tiles.length >= geom.cluster.length,
+        'compact keeps its cluster; skinny rooms fall back to dynamic instead');
     assert.ok(templates.fastfillStampFits(openTerrain(), 20, 20, null, 0, null, true, 1, true));
     assert.ok(!templates.fastfillStampFits(openTerrain(), 6, 6, null, 0, null, true, 1, true),
         'compact still respects standoff');
@@ -567,6 +568,86 @@ function testForceConvert() {
         'duplicate controller containers may still be pruned');
 }
 
+function testDualSquareOnlyAndHubCollar() {
+    const open = openTerrain();
+    const fit = templates.fastfillFitStamp(open, 20, 20);
+    assert.ok(fit, 'open terrain fits a stamp');
+    assert.strictEqual(fit.variant, 0, 'fresh fit is dual-square only');
+    assert.ok(templates.fastfillFit(open).ok, 'open terrain fastfillFit is dual-square');
+    const skinny = {
+        get(x) {
+            return (x < 22 || x > 28) ? 1 : 0;
+        },
+    };
+    assert.ok(!templates.fastfillFit(skinny).ok, 'a 7-wide strip cannot fit both squares');
+
+    const geom = templates.geomFor(0, 0);
+    const storage = {x: -1, y: -1};
+    const terminal = {x: -1, y: 1};
+    for (let i = 0; i < geom.outer.length; i++) {
+        const t = geom.outer[i];
+        assert.ok(cheby(t, storage) > 1, 'unfilled extra not packed against storage ' + t.x + ',' + t.y);
+        assert.ok(cheby(t, terminal) > 1, 'unfilled extra not packed against terminal ' + t.x + ',' + t.y);
+    }
+    const roadKeys = new Set(geom.roads.map(p => p.x + ',' + p.y));
+    const extraRoads = geom.roads.filter(r => r.group === 'extra' || r.group === 'spawnRoad');
+    const reached = new Set();
+    const q = [];
+    for (let i = 0; i < geom.roads.length; i++) {
+        const r = geom.roads[i];
+        if (cheby(r, storage) !== 1) continue;
+        const k = r.x + ',' + r.y;
+        if (reached.has(k)) continue;
+        reached.add(k);
+        q.push(r);
+    }
+    assert.ok(q.length, 'storage has a road neighbor');
+    while (q.length) {
+        const t = q.pop();
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                const k = (t.x + dx) + ',' + (t.y + dy);
+                if (!roadKeys.has(k) || reached.has(k)) continue;
+                reached.add(k);
+                q.push({x: t.x + dx, y: t.y + dy});
+            }
+        }
+    }
+    for (let i = 0; i < extraRoads.length; i++) {
+        const r = extraRoads[i];
+        assert.ok(reached.has(r.x + ',' + r.y),
+            'extra road ' + r.x + ',' + r.y + ' is on the storage road net');
+    }
+}
+
+function testUnfilledAccessAndRelocate() {
+    for (let variant = 0; variant < 3; variant++) {
+        const geom = templates.geomFor(0, variant);
+        const roadKeys = new Set(geom.roads.map(p => p.x + ',' + p.y));
+        const reqFit = new Set((geom.requiredFit || []).map(p => p.x + ',' + p.y));
+        for (let i = 0; i < geom.roads.length; i++) {
+            if (geom.roads[i].group !== 'extra') continue;
+            assert.ok(!reqFit.has(geom.roads[i].x + ',' + geom.roads[i].y),
+                'extra spur road is not requiredFit v' + variant);
+        }
+        if (variant !== 0) continue;
+        const spawns = geom.core.filter(c => c.structureType === 'spawn');
+        assert.ok(spawns.length >= 2, 'stamp has extra spawns v' + variant);
+        for (let i = 0; i < spawns.length; i++) {
+            const s = spawns[i];
+            let near = false;
+            for (let dy = -1; dy <= 1 && !near; dy++) {
+                for (let dx = -1; dx <= 1; dx++) {
+                    if (!dx && !dy) continue;
+                    if (roadKeys.has((s.x + dx) + ',' + (s.y + dy))) near = true;
+                }
+            }
+            assert.ok(near, 'spawn ' + s.x + ',' + s.y + ' v' + variant + ' has a road neighbor');
+        }
+    }
+}
+
 testStamp();
 testCompactStamp();
 testStampRecovery();
@@ -577,4 +658,6 @@ testRampartSeeds();
 testFiller();
 testHaulerExclusion();
 testForceConvert();
+testUnfilledAccessAndRelocate();
+testDualSquareOnlyAndHubCollar();
 console.log('fastfill-layout-harness ok');

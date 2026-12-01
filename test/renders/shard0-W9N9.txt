@@ -1,4 +1,4 @@
-shard0-W9N9 hub=33,28 mode=fastfill compact scale=16px
+shard0-W9N9 hub=19,29 mode=fastfill scale=16px
 legend:
 L link
 C container
@@ -25,41 +25,41 @@ x wall
                                                   
                                                   
                                                   
-                                              .#  
-              s                           ~   .#  
-               .....                          .#  
-            L       .       ~~~         ~~~   .#  
-                     .      ~~~~              .#  
-                  ~~  .                       .#  
-                   ~~  .           .........  .#  
-          ~~    ~       .         .eeeeeeeee. .#  
-                ~        .       . e.......e. .#  
-                ~ ~    ~. ...   .  e.TeeeP.e. .#  
-                       .   BB.B.   e.esese.e. .#  
-                      .    BBB.    e.CeLeC.e. .#  
-                     .      BB.    e.esese.e. .#  
-                    .       BB.eTeeT.eeeeT.e. .#  
-                   .        ~ .e..es.......e.     
-                  .        ~~~.eMLS.e   ..e..     
-                 .            .W.@ese   ~.e       
-                .             .ePFeTe.   .e       
-               .              .ON  e......e       
-              .                .P  Teeeeeee       
-             .                 ..                 
-            .                    . ~              
-           .                      .~              
-          .                        . ~            
-         .                         .              
-         .                         .              
-        .        ~                 . ~            
+                                                  
+              s                           ~       
+             .            .                       
+            L.            .#~~~         ~~~       
+             .            .#x~~~                  
+             .    ~~      .#                      
+             .     ~~     .#x       ~             
+          ~~.   ~                   ~~            
+           .    ~        .             ~          
+          ....... ~    ~ .#x                      
+          .Teeee.e     ~ .#                       
+          .esese.e       .#x                      
+          .CeLeC.e       .#             ~ ~       
+          .esese.e        #x~           ~ ~       
+          .PeeeT.e          ~           ~         
+          .......e  NO     ~~~~~                  
+          e.BBB.eTPFP    .#             ~~        
+          e.BBBBese@.W   .#     ~                 
+          e..BBBe.SLM..  ...                      
+          .......se.. .....x...                   
+          .Teeee.Te            ..                 
+          .esese.e              .. ~              
+          .CeLeC.e               ..~              
+          .esese.e                .. ~            
+          . eeeT.e                 .              
+          .......e                 .              
+        ..eeeeeee~                 . ~            
       e .         ~             c .  ~            
        C                         ..               
                                  .L               
+                     .                            
+                     .#x                          
+                     .#                           
                                                   
                                                   
                                                   
-                                                  
-                                   .......        
-                                    ######        
                                                   
                                                   

@@ -1,4 +1,4 @@
-shard0-W8N3 hub=15,16 mode=fastfill compact scale=16px
+shard0-W8N3 hub=19,43 mode=dynamic scale=16px
 legend:
 L link
 C container
@@ -16,50 +16,50 @@ x wall
                                                   
                                                   
                               ~                   
-              ####           ~~~              ~~  
-              .....          ~                 ~  
-                    .####                         
-                    .....                         
+                             ~~~              ~~  
+                             ~                 ~  
                                                   
                                                   
                                                   
-                      ...                         
-                      .##                         
-                ...   .#     Ce                   
-              TeeTe.ee.e  ~~..                    
-              T..se....#e~~.~                     
-            PeMLS.e   .. ~.~                      
-             W.@ese     ..~                       
-             ePFeTe.     .                        
-          B TON  e..    .                         
-         BB   P  Te    ..          ~~~            
-         BBBB          .          ~~~~            
-       ~  BBB          .          ~~~~~           
-      ~~               .          ~~~~~           
-     ~~                .         ~~~~~            
-     ~~~               .                          
-                       .                          
-                       .                          
-                       .           ~              
-                       .           ~~             
-                       .                          
-                       .                          
-                       .             ~            
-                       .              ~           
-                       .              ~           
-                      .                           
-                     .                            
-                    .                             
-                   .                              
-                   .                              
-                  c.                              
-                 s ..     ~                       
-          ...     .L                              
-          .# s   ..                               
-          .   ...~                                
-              L~~~                       ~        
-               ~~~~     ~~             ~~~~       
-                ~~     ~~~         ~  ~~~~~       
-                       ~~~            ~~~~        
-                        ~              ~~         
+                                                  
+                                                  
+                                                  
+                                                  
+                             Ce                   
+                          ~~~.                    
+               ~         ~~~~.                    
+               ~         ~~~  .                   
+                          ~    .                  
+                              .                   
+                               .                  
+                                .  ~~~            
+                                 .~~~~            
+       ~                          .~~~~           
+      ~~                          ~.~~~           
+     ~~                          ~.~~~            
+     ~~~                         .                
+                                .                 
+                               .                  
+                              .    ~              
+                             .     ~~             
+                         e ..                     
+                         ...e                     
+                         ..e         ~            
+                        ..e.e         ~           
+                       ..e.e          ~           
+                     ...e e                       
+                   T ..e.e                        
+      e e            .                            
+      .e.           .                             
+      e.e          .                              
+       e.e e      c .    e.e                      
+      e.e.e.     s ..   T.T                       
+       e e. .      L..  .e.e                      
+        e.e. s    PPP.B.T T                       
+       e.e  ... ~~M@SB. .e.e                      
+        e.   .L.~~ L .BBB.T.e.e          ~        
+       e.e     ~.~. .BBBB~.e.e.e.e     ~~~~       
+       .e.    ..........B~e.e.e.e.e~  ~~~~~       
+       e e    #########.~~ e    .e.e  ~~~~        
+                      # ~              ~~         
                                                   

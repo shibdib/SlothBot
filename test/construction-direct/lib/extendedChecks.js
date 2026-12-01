@@ -458,7 +458,7 @@ function checkHub(layout, objects, plan, extra) {
     const ff = fastfillFits(terrain, hub, plan);
     metrics.bunkerFits = bunker.ok;
     metrics.fastfillFits = ff.ok;
-    if (mode) {
+    if (mode && mode !== 'dynamic') {
         const stamp = stampOffsets(mode === 'fastfill' ? 'fastfill' : 'bunker', plan);
         const stampMiss = [];
         for (const o of stamp) {
@@ -1446,12 +1446,57 @@ function checkUnfilledHaulerAccess(layout, objects, plan) {
     return {name: 'unfilled-hauler-access', ok: failures.length === 0, failures, metrics};
 }
 
+function checkNoEnclosedRoads(layout, objects, plan) {
+    const failures = [];
+    const metrics = {roads: 0, enclosed: 0};
+    const by = checks.indexByType(objects || []);
+    const storage = (by.storage || [])[0];
+    const roads = by.road || [];
+    metrics.roads = roads.length;
+    if (!storage || !roads.length) {
+        return {name: 'no-enclosed-roads', ok: true, failures, metrics};
+    }
+    const terrain = layout.terrain;
+    const tileObjs = new Map();
+    const roadKeys = new Set();
+    for (const o of objects || []) {
+        if (!o || o.x == null) continue;
+        const k = key(o.x, o.y);
+        if (!tileObjs.has(k)) tileObjs.set(k, []);
+        tileObjs.get(k).push(o);
+        if (o.type === 'road') roadKeys.add(k);
+    }
+    const starts = [];
+    for (const [dx, dy] of DIRS8) {
+        const x = storage.x + dx, y = storage.y + dy;
+        if (checks.isOwnerWalkable(terrain, tileObjs, x, y)) starts.push({x, y});
+    }
+    if (!starts.length) {
+        return {name: 'no-enclosed-roads', ok: true, failures, metrics: Object.assign(metrics, {skipped: 'no-storage-walk'})};
+    }
+    const dist = distFlood(terrain, tileObjs, starts, checks.isOwnerWalkable);
+    for (const r of roads) {
+        if (dist.has(key(r.x, r.y))) continue;
+        metrics.enclosed++;
+        if (metrics.enclosed <= 12) {
+            failures.push({
+                reason: `road at (${r.x},${r.y}) is off the storage road network (enclosed pocket)`,
+                x: r.x, y: r.y,
+            });
+        }
+    }
+    if (metrics.enclosed > 12) {
+        failures.push({
+            reason: `${metrics.enclosed} roads off the storage road network`,
+            x: null, y: null,
+        });
+    }
+    return {name: 'no-enclosed-roads', ok: failures.length === 0, failures, metrics};
+}
+
 function checkKeyPathsOpen(layout, objects, plan) {
     const failures = [];
     const metrics = {checked: 0, maxGrowth: 0, slack: KEY_PATH_SLACK};
-    if (planMode(plan) !== 'fastfill') {
-        return {name: 'key-paths-open', ok: true, failures, metrics: Object.assign(metrics, {skippedMode: true})};
-    }
     const terrain = layout.terrain;
     const tileObjs = new Map();
     for (const o of objects || []) {
@@ -1585,6 +1630,7 @@ function runExtended(layout, objects, plan, C, extra) {
         checkHaulerAccess(layout, objects, plan),
         checkUnfilledHaulerAccess(layout, objects, plan),
         checkKeyPathsOpen(layout, objects, plan),
+        checkNoEnclosedRoads(layout, objects, plan),
         checkCpu(extra && extra.cpuProbe, extra && extra.errors, extra && extra.replanCpuProbe),
         checkNukeReplan(extra),
     ];
@@ -1598,7 +1644,7 @@ module.exports = {
     checkHub, checkBuildOrder, checkRampartsKey, checkSealExposure, checkTraffic,
     checkUpgraderArea, checkLinks, checkLabs, checkCpu, checkNukeReplan,
     checkInsideSeal, checkRampartStandoff, checkHaulerAccess,
-    checkUnfilledHaulerAccess, checkKeyPathsOpen,
+    checkUnfilledHaulerAccess, checkKeyPathsOpen, checkNoEnclosedRoads,
     inferHub, fingerprint, NUKE_DAMAGE, CONTROLLER_STRUCTURES,
     TICK_LIMIT_OFFICIAL, bunkerFits, fastfillFits,
     STANDOFF_CORE, STANDOFF_OUTER, HAULER_WALK_MAX, KEY_PATH_SLACK,

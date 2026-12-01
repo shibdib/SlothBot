@@ -29,23 +29,23 @@ x wall
                                                   
                                          ~        
              .......                     ~        
-             .Teeee.                              
-             .esese.                              
-             .CeLeC.                              
+             .Teeee.e                             
+             .esese.e                             
+             .CeLeC.e                             
              .esese.e                             
             ~.PeeeT.e                             
              .......e  NO                         
-             e.  ~.eTPFPe                         
-             e.    ese@.W                         
-             e..   e.SLMe                         
-             .......se..e..B                      
-             .Teeee.Teee B.B                      
-            L.esese.e   BBB...                    
-             .CeLeC.e  B BBB  ..                  
+             e.  ~.eTPFP                          
+             e.    ese@.W   BBB                   
+             e..   e.SLM.    BB                   
+             .......se.. .  B B                   
+             .Teeee.Te    . BB                    
+            L.esese.e      ...B                   
+             .CeLeC.e         ..                  
   ..       s..esese.e          .                  
    #        .. eeeT.e           .                 
-   x         .......e            ...              
-             eeeeee                 .             
+   x         .......             ...              
+             e eeeeee               .             
                                      .            
       x#.                           .L.           
        #.                          .   ..         
@@ -54,9 +54,9 @@ x wall
       x#.                    .# x x x      .####  
         ..... ....           ..x           . x x  
         ####   ##      ......C ..         .       
-               x       ###### e           .       
-                        x x x          L  .       
-                                          .       
+       x x     x       ###### e          ..       
+                          x x          L .        
+                                         .        
                                          s        
                                                   
                                         ~         

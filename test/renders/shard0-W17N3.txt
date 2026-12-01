@@ -1,4 +1,4 @@
-shard0-W17N3 hub=22,22 mode=fastfill compact scale=16px
+shard0-W17N3 hub=10,26 mode=fastfill scale=16px
 legend:
 L link
 C container
@@ -24,33 +24,33 @@ x wall
               ~                                   
              ~~~                                  
               ~                         L s       
-                                                  
-                 ~~~                              
-                ~~~~~                             
-           ~~    ~~~~                             
-          ~~~     ~~                              
-          ~~                                      
-           ~                                      
-                                                  
-            ~eeeeeeeT  P                          
-            ~e......e  NO                         
-             e.BBB.eTPFPe                         
-             e.BBBBese@.W    ~                    
-           ..e..BBBe.SLMe    ~                    
-           .e.......se..e                         
-          . e.Teeee.TeeTe                         
-         .  e.esese.e                             
-        .   e.CeLeC.e         L                   
-       .    e.esese.e                             
-      .     e. eeeT.e           s                 
-     .      e.......e          .                  
-     .      eeeeeeeee         .                   
-     .                       .                    
-     .       ............   .                     
-     .      .   .        . .                      
-      .    .     C        .                 ....  
-       ....       e        .                .#### 
-                            .                     
+                                          .       
+                 ~~~                     .        
+                ~~~~~                   .         
+           ~~    ~~~~                  .          
+          ~~~     ~~                  .           
+          ~~                         .            
+           ~eeeeee e                .             
+            e.......               .              
+            e.TeeeP.              .               
+            e.esese.e            .                
+            e.CeLeC.e            .                
+            e.esese.         ~   .                
+           eT.eeeeT.e        ~   .                
+         ..es.......             .                
+         MLS.e   ..e             .                
+        W.@ese    .e             .                
+         PFeTe.   .e          L ..                
+        ON  e.......            .                 
+            e.TeeeP..         ..s                 
+            e.esese. .         .                  
+            e.CeLeC.  .       .                   
+             .esese.   .     .                    
+             .eeeeT.    .   .                     
+           B .......     . .                      
+            BBB  C        .                 ....  
+           BBBB   e        .                .#### 
+          BB                .                     
                              .L                   
                              ~..                  
                            ~~~  c                 

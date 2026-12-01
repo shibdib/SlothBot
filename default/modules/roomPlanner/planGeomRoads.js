@@ -45,7 +45,7 @@ const MATRIX_HEAP = {owned: Object.create(null), remote: Object.create(null)};
 const TERRAIN_MATRIX = Object.create(null);
 const FAILED_PATH_RETRY = 50;
 /** Bump when desired-set geometry changes (lab collar, walkway, extension spurs, …) so packed plans rebuild. */
-const OWNED_ROAD_PLAN_REV = 13;
+const OWNED_ROAD_PLAN_REV = 15;
 const ROAD_CARDINALS = [[0, -1], [0, 1], [-1, 0], [1, 0]];
 const ROAD_OCT = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
 /** PathFinder surcharge on a tile whose removal disconnects the haul trunk. */
@@ -240,12 +240,24 @@ function collectPlannedExtensionKeys(room) {
             const terrain = (typeof Game !== 'undefined' && Game.map && Game.map.getRoomTerrain)
                 ? Game.map.getRoomTerrain(room.name) : null;
             tiles = t.fastfillExtensionTiles(hub.x, hub.y, null, rot, terrain, t.fastfillVariantOf(room)) || [];
+            try {
+                const geom = require('planGeomExtensions');
+                const filled = geom.topUpExtensionTiles(room, tiles);
+                if (filled && filled.tiles) tiles = filled.tiles;
+            } catch (e) { /* keep stamp tiles */
+            }
         } catch (e) { /* ignore */
         }
         for (let i = 0; i < tiles.length; i++) keys.add(getPosKey(tiles[i]));
         return keys;
     }
-    if (mode === 'dynamic') return keys;
+    if (mode === 'dynamic') {
+        try {
+            const tiles = require('planGeomExtensions').getExtensionPositions(room) || [];
+            for (let i = 0; i < tiles.length; i++) keys.add(getPosKey(tiles[i]));
+        } catch (e) { /* ignore */ }
+        return keys;
+    }
     const entry = bunkerTemplate.find(s => s.structureType === STRUCTURE_EXTENSION);
     const pos = (entry && entry.pos) || [];
     for (let i = 0; i < pos.length; i++) {
@@ -1585,20 +1597,22 @@ function nearestCoreDoor(target, origin, matrix, avoid) {
     return best;
 }
 
-function extensionHasNetworkRoad(x, y, network) {
-    for (let i = 0; i < ROAD_CARDINALS.length; i++) {
-        const nx = x + ROAD_CARDINALS[i][0];
-        const ny = y + ROAD_CARDINALS[i][1];
+function extensionHasNetworkRoad(x, y, network, oct) {
+    const dirs = oct ? ROAD_OCT : ROAD_CARDINALS;
+    for (let i = 0; i < dirs.length; i++) {
+        const nx = x + dirs[i][0];
+        const ny = y + dirs[i][1];
         if (network.has(nx + 'x' + ny)) return true;
     }
     return false;
 }
 
-function extensionSpurStandTiles(room, x, y, avoid) {
+function extensionSpurStandTiles(room, x, y, avoid, oct) {
     const goals = [];
-    for (let i = 0; i < ROAD_CARDINALS.length; i++) {
-        const nx = x + ROAD_CARDINALS[i][0];
-        const ny = y + ROAD_CARDINALS[i][1];
+    const dirs = oct ? ROAD_OCT : ROAD_CARDINALS;
+    for (let i = 0; i < dirs.length; i++) {
+        const nx = x + dirs[i][0];
+        const ny = y + dirs[i][1];
         if (nx < 1 || nx > 48 || ny < 1 || ny > 48) continue;
         const key = nx + 'x' + ny;
         if (avoid.has(key)) continue;
@@ -1609,6 +1623,113 @@ function extensionSpurStandTiles(room, x, y, avoid) {
         goals.push({pos, range: 0});
     }
     return goals;
+}
+
+function adjToFillerSeat(x, y, seats) {
+    for (let i = 0; i < seats.length; i++) {
+        if (Math.max(Math.abs(seats[i].x - x), Math.abs(seats[i].y - y)) <= 1) return true;
+    }
+    return false;
+}
+
+/**
+ * Unfilled fastfill extras and extra hub spawns. Filled (seat-adjacent)
+ * tiles are served by sitters. Each goal gets a spur onto the storage net.
+ */
+function collectFastfillUnfilledRoadGoals(room) {
+    const out = [];
+    if (!room || !room.hub) return out;
+    let mode = 'bunker';
+    try {
+        mode = roomLayoutMode(room);
+    } catch (e) {
+        return out;
+    }
+    if (mode !== 'fastfill' && mode !== 'dynamic') return out;
+    const hub = room.hub;
+    const seen = new Set();
+    const add = (x, y) => {
+        if (x < 2 || x > 47 || y < 2 || y > 47) return;
+        const key = x + 'x' + y;
+        if (seen.has(key)) return;
+        seen.add(key);
+        out.push({x, y});
+    };
+    const seats = [{x: hub.x, y: hub.y}];
+    if (mode === 'fastfill') {
+        try {
+            const stored = require('planTemplates').fastfillSeatsFromRoom(room);
+            if (stored && stored.length) {
+                for (let i = 0; i < stored.length; i++) seats.push(stored[i]);
+            } else {
+                const geom = require('planTemplates').geomForRoom(room);
+                const offs = (geom && geom.seats) || [];
+                for (let i = 0; i < offs.length; i++) {
+                    seats.push({x: hub.x + offs[i].x, y: hub.y + offs[i].y});
+                }
+            }
+        } catch (e) { /* optional */
+        }
+    }
+    const keys = collectPlannedExtensionKeys(room);
+    keys.forEach(function (key) {
+        const parts = key.split('x');
+        const x = Number(parts[0]);
+        const y = Number(parts[1]);
+        if (adjToFillerSeat(x, y, seats)) return;
+        add(x, y);
+    });
+    if (mode === 'fastfill') {
+        try {
+            const geom = require('planTemplates').geomForRoom(room);
+            const core = (geom && geom.core) || [];
+            for (let i = 0; i < core.length; i++) {
+                if (core[i].structureType !== STRUCTURE_SPAWN) continue;
+                const x = hub.x + core[i].x;
+                const y = hub.y + core[i].y;
+                if (adjToFillerSeat(x, y, seats)) continue;
+                add(x, y);
+            }
+        } catch (e) { /* optional */
+        }
+    }
+    return out;
+}
+
+function addFastfillUnfilledSpurs(room, network, connector, layout, matrix, avoid, origin, linkedNet) {
+    if (ownedRoadNetIsSpineOnly(room)) return;
+    let mode = 'bunker';
+    try {
+        mode = roomLayoutMode(room);
+    } catch (e) {
+        return;
+    }
+    if (mode !== 'fastfill' && mode !== 'dynamic') return;
+    const goals = collectFastfillUnfilledRoadGoals(room);
+    if (!goals.length) return;
+    const anchorPos = origin || (room.spawns[0] && room.spawns[0].pos);
+    if (!anchorPos) return;
+    goals.sort((a, b) =>
+        Math.max(Math.abs(a.x - anchorPos.x), Math.abs(a.y - anchorPos.y))
+        - Math.max(Math.abs(b.x - anchorPos.x), Math.abs(b.y - anchorPos.y))
+        || a.y - b.y || a.x - b.x);
+    const reach = linkedNet ? linkedNet.set : network;
+    const cap = Math.min(goals.length, 28);
+    for (let i = 0; i < cap; i++) {
+        const g = goals[i];
+        if (extensionHasNetworkRoad(g.x, g.y, reach, true)) continue;
+        const stands = extensionSpurStandTiles(room, g.x, g.y, avoid, true);
+        if (!stands.length) continue;
+        const target = new RoomPosition(g.x, g.y, room.name);
+        const anchor = nearestNetworkPos(target, reach, room.name, avoid)
+            || (linkedNet ? nearestCoreDoor(target, anchorPos, matrix, avoid) : null)
+            || origin || anchorPos;
+        if (!anchor) continue;
+        const path = searchOnMatrix(anchor, target, matrix, {goals: stands});
+        if (!path) continue;
+        commitOwnedRoadPath(room, path, network, connector, layout, matrix, avoid);
+        if (linkedNet) linkedNet.absorbPath(path, room.name);
+    }
 }
 
 function paintOwnedRoad(room, x, y, network, connector, layout, matrix, avoid) {
@@ -1848,6 +1969,7 @@ function buildConnectorTilesInner(room, layout) {
     }
 
     addDynamicExtensionSpurs(room, network, connector, layout, matrix, avoid, origin, linkedNet);
+    addFastfillUnfilledSpurs(room, network, connector, layout, matrix, avoid, origin, linkedNet);
 
     // The search may step on the hub or a filler seat. Those tiles stay out
     // of the published net so a 0-MOVE creep is not standing on the road.
@@ -1906,6 +2028,18 @@ function dynamicExtRoadFingerprint(room) {
     return String(collectDynamicExtensionRoadGoals(room).length);
 }
 
+function fastfillExtRoadFingerprint(room) {
+    if (!room) return '0';
+    let mode = 'bunker';
+    try {
+        mode = roomLayoutMode(room);
+    } catch (e) {
+        return '0';
+    }
+    if (mode !== 'fastfill') return '0';
+    return String(collectFastfillUnfilledRoadGoals(room).length);
+}
+
 /**
  * Stable identity of the owned desired-set inputs. Existing roads are excluded
  * so placing a site does not force a PathFinder recompute.
@@ -1921,6 +2055,7 @@ function ownedRoadFingerprint(room) {
         room.controller && room.controller.level >= 8 ? 'w8' : 'w0',
         'ww' + walkwayRoadFingerprint(room),
         'ex' + dynamicExtRoadFingerprint(room),
+        'ff' + fastfillExtRoadFingerprint(room),
     ];
     const targets = getRoadTargets(room);
     const targetKeys = [];

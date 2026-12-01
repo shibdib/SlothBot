@@ -1,4 +1,4 @@
-shard0-E2N2 hub=35,12 mode=fastfill compact scale=16px
+shard0-E2N2 hub=29,22 mode=dynamic scale=16px
 legend:
 L link
 C container
@@ -23,40 +23,40 @@ x wall
                                                   
                                     c             
                                      .L           
-                                     ee           
-                                PNP.M.T           
-                                  F@L.e           
-                            .     eeSee           
-                            .   TeTs.sTeeeeee     
-                                e.eee.......e     
-                                e..  .eeCeT.e     
-        .                      .e.   .esese.e     
-       #...                   ..e.   .eeLee.e     
-         #                   ..Be.  ..esese.e     
-                            ..BBe.....TeCeP.e     
-                           ..BBBeeeee.......e     
-             ..           . .BBB    eeee e ee     
-             #.          .  ..B        ...        
-            x#.  s.......     .      ..           
-             #.   .            .    ..            
-             #.  L            . .   .             
-                             .   . .              
-                 ....       .     .               
-                 ###       .       .              
-                          .         .             
-                         .           .            
-                        ..            .           
-                       .#.            .           
-                      .               .           
-                    ..                .           
+                                      .           
+                     x               .            
+                      #.            .             
+                     x#.           . .e           
+                      #.          . .e.e.e        
+                      #.         .e.e.e.e         
+                      #T        .e   e.e.e        
+                         T     ...e  .e.e         
+                              .. e.e.e.e.e        
+                             .N O  .e.e.e         
+                            ... .e e.e.e.e        
+                          ..PPP.  T.e.e.e.        
+                          .#M@S .e.e.e.e e        
+                   . . . .  FLW  .T.e.e.e         
+                 s. . . .      B e.e.e            
+                  .           BBB T.e             
+                 L.           BBB  e.    e        
+                   .         BBB   .e.  e.        
+                    .             .e e.e.e        
+                   .               .e e.e         
+                  .                 .e e.         
+                 .       .           .e e         
+                  .     #.            .e          
+                   .    #.            e T         
+                    .                             
+                     .                            
                     .                ...          
-                    .                 .           
-                     .                x           
-                      .              .            
-                       .........  s..      ....   
-                       C..      .  .L       ##    
-                        e        ..         x     
-                                                  
+                   .                  #           
+                    . .               x           
+                     . .   .                      
+                        . . .     s.       ....   
+                       C..   .     .L       ##    
+                        e     . . .         x     
+                               . .                
                                                   
                                                   
                                                   

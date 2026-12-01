@@ -217,6 +217,7 @@ const TERRAIN_CACHE = process.env.TERRAIN_CACHE || '/dojo/construction/cache/roo
 const TERRAIN_DEPENDENT = new Set([
     'pathability', 'walls-ramparts', 'ramparts-key', 'seal-exposure', 'traffic', 'overlaps-placement',
     'build-order', 'hub', 'towers', 'links', 'upgrader-area', 'labs', 'completeness',
+    'key-paths-open', 'hauler-access', 'unfilled-hauler-access', 'no-enclosed-roads',
 ]);
 
 function parseLiveRoom(snap) {
