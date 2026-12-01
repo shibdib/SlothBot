@@ -3115,8 +3115,14 @@ function destroyLabsNotIn(room, tiles, force) {
     const keep = new Set();
     for (let i = 0; i < tiles.length; i++) keep.add(tiles[i].x + ',' + tiles[i].y);
     let n = 0;
-    eachLabObject(room, function (s) {
+    eachLabObject(room, function (s, isSite) {
         if (keep.has(s.pos.x + ',' + s.pos.y)) return;
+        // The planner never destroys a built lab. A dropped, moved or
+        // re-fingerprinted stamp re-adopts the labs that stand (see
+        // seedBuiltLabCluster / recoverLabHubFromLabs); only unbuilt lab
+        // sites off the plan are cleared. `force` used to bypass
+        // mayRemoveBuilt and wiped whole clusters live (#293).
+        if (!isSite) return;
         try {
             if (!force && !require('planRoads').mayRemoveBuilt(room, s, 'lab-not-in-plan')) return;
             if (typeof s.destroy === 'function' && s.destroy() === OK) n++;
@@ -3427,7 +3433,11 @@ function seedBuiltLabCluster(room) {
 function dropLabCandidate(room, cache) {
     const hub = resolveLabHub(room);
     if (hub && hub.hub) removeLabSitesOnHub(room, hub.hub);
-    destroyLabsNotIn(room, [], true);
+    // Built labs stay. force=true bypassed mayRemoveBuilt and wiped working
+    // clusters when verify or a pending trial dropped the candidate.
+    if (!(room.labs && room.labs.length)) {
+        destroyLabsNotIn(room, [], true);
+    }
     clearLabHubAnchor(room);
     planLabs.labClearPre(room);
     if (cache) {
@@ -3445,6 +3455,11 @@ function labVerifyAccepted(room) {
     const finger = planLabs.labLayersFinger(room);
     if (held.verifyFinger === finger) return;
     held.verifyFinger = finger;
+    // Built labs are the plan. seedBuiltLabCluster pads a 3- or 6-lab cluster
+    // to 10 tiles; treating that as a stalled stamp, or a later path trial as
+    // "worse", used to force-destroy every lab in the room (live RCL6/7 and
+    // dojo formup).
+    if ((room.labs || []).length >= 3) return;
     let have = (room.labs || []).length;
     const sites = room.constructionSites || [];
     for (let i = 0; i < sites.length; i++) {
@@ -3484,6 +3499,43 @@ function tryCommitProvisionalLabHub(room) {
     return commitFoundLabHub(room, {x: prov.x, y: prov.y, score: 0}, false);
 }
 
+/**
+ * A room that should have labs (RCL6+) but has none built, none as sites,
+ * and a recorded miss for this plan key can be stuck behind its own
+ * blocked-tile list: tiles blacklisted when an earlier cluster was dropped
+ * (E44S23 after #293). Clear the list and allow one fresh search. The memo
+ * (labRecoverKey) allows one attempt per plan key, so a search that still
+ * misses does not repeat; a later plan change may try once more.
+ * Returns true when it reset the search.
+ */
+function labEmptyRoomRetry(room, key) {
+    if (!room || !room.memory || !key) return false;
+    const ctrl = room.controller;
+    if (!ctrl || !ctrl.my || (ctrl.level | 0) < 6) return false;
+    if ((room.labs || []).length) return false;
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        const s = sites[i];
+        if (s && (s.structureType === STRUCTURE_LAB || s.type === 'lab')) return false;
+    }
+    const mem = room.memory;
+    if (mem.labRecoverKey === key) return false;
+    if (!(mem.labBlacklist && mem.labBlacklist.length)) return false;
+    mem.labRecoverKey = key;
+    mem.labRecoverAt = typeof Game !== 'undefined' ? Game.time : 0;
+    const cleared = mem.labBlacklist.length;
+    mem.labBlacklist = [];
+    mem.labClusterCache = {key: key};
+    delete mem.labHubSearchFailed;
+    room._labJob = null;
+    room._labMaskKey = null;
+    room._labBuilt = null;
+    if (typeof log !== 'undefined' && log.a) {
+        log.a(room.name + ' no labs and no lab spot: cleared ' + cleared + ' blocked lab tile(s), searching once more', 'PLANNER');
+    }
+    return true;
+}
+
 function findLabHub(room) {
     if (!room.memory) room.memory = {};
     labVerifyAccepted(room);
@@ -3513,7 +3565,9 @@ function findLabHub(room) {
     // pass has to be allowed to find the cluster the settled plan can hold.
     if (cache && cache.none && cache.key === key) {
         if (tryCommitProvisionalLabHub(room)) return true;
+        labEmptyRoomRetry(room, key);
         if (cache.loose) return false;
+        return false;
     }
     // Towers are seated before labs. Searching while a tower is still a site
     // lets the lab stamp steal the tile and the tower plan moves.
@@ -6153,6 +6207,9 @@ module.exports = {
     isLabTemplateTileOpen,
     labPlacementTiles,
     abandonLabCluster,
+    destroyLabsNotIn,
+    labEmptyRoomRetry,
+    labPlanKey,
     // Towers
     selectTowerHubs,
     recoverTowerHubsFromWorld,

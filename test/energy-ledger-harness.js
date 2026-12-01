@@ -582,6 +582,97 @@ function live(c) {
     check('hidden pile residual', roomRes('W22N10'), 0);
 }
 
+// Terminal send fees. Each sender pays its own fee; the payload is counted once.
+function terminalRoom(name, energy) {
+    const room = mkRoom(name);
+    room.terminal = {id: name + '-term', structureType: 'terminal', store: store(energy)};
+    return room;
+}
+
+// xi) A 10k send with an 1800 fee: sender moves by 11800, dest by 10000, residual 0.
+{
+    const a = terminalRoom('W23N10', 20000);
+    const b = terminalRoom('W24N10', 0);
+    world(26, 10000, [a, b]);
+    ledger.run();
+    a.terminal.store.energy = 8200;
+    b.terminal.store.energy = 10000;
+    ledger.noteSendFee('W23N10', 1800);
+    Game.market.outgoingTransactions = [
+        {time: 27, resourceType: 'energy', amount: 10000, from: 'W23N10', to: 'W24N10', order: null},
+    ];
+    Game.market.incomingTransactions = [
+        {time: 27, resourceType: 'energy', amount: 10000, from: 'W23N10', to: 'W24N10', order: null},
+    ];
+    Game.time = 27;
+    ledger.run();
+    check('fee send sender trm', roomSum('W23N10').sp.trm, 11800);
+    check('fee send dest tr', roomSum('W24N10').inc.tr, 10000);
+    check('fee send sender residual', roomRes('W23N10'), 0);
+    check('fee send dest residual', roomRes('W24N10'), 0);
+}
+
+// xii) Round trip: each sender pays its own 1800 fee; each side nets -1800.
+{
+    const a = terminalRoom('W25N10', 20000);
+    const b = terminalRoom('W26N10', 20000);
+    world(26, 10000, [a, b]);
+    ledger.run();
+    a.terminal.store.energy = 18200;
+    b.terminal.store.energy = 18200;
+    ledger.noteSendFee('W25N10', 1800);
+    ledger.noteSendFee('W26N10', 1800);
+    Game.market.outgoingTransactions = [
+        {time: 27, resourceType: 'energy', amount: 10000, from: 'W25N10', to: 'W26N10', order: null},
+        {time: 27, resourceType: 'energy', amount: 10000, from: 'W26N10', to: 'W25N10', order: null},
+    ];
+    Game.market.incomingTransactions = [
+        {time: 27, resourceType: 'energy', amount: 10000, from: 'W25N10', to: 'W26N10', order: null},
+        {time: 27, resourceType: 'energy', amount: 10000, from: 'W26N10', to: 'W25N10', order: null},
+    ];
+    Game.time = 27;
+    ledger.run();
+    check('bounce A trm', roomSum('W25N10').sp.trm, 11800);
+    check('bounce B trm', roomSum('W26N10').sp.trm, 11800);
+    check('bounce A tr', roomSum('W25N10').inc.tr, 10000);
+    check('bounce B tr', roomSum('W26N10').inc.tr, 10000);
+    check('bounce A residual', roomRes('W25N10'), 0);
+    check('bounce B residual', roomRes('W26N10'), 0);
+}
+
+// xiii) Payload with no fee recorded is counted exactly once.
+{
+    const a = terminalRoom('W27N10', 20000);
+    const b = terminalRoom('W28N10', 0);
+    world(26, 10000, [a, b]);
+    ledger.run();
+    a.terminal.store.energy = 10000;
+    b.terminal.store.energy = 10000;
+    Game.market.outgoingTransactions = [
+        {time: 27, resourceType: 'energy', amount: 10000, from: 'W27N10', to: 'W28N10', order: null},
+    ];
+    Game.market.incomingTransactions = [
+        {time: 27, resourceType: 'energy', amount: 10000, from: 'W27N10', to: 'W28N10', order: null},
+    ];
+    Game.time = 27;
+    ledger.run();
+    check('payload once sender trm', roomSum('W27N10').sp.trm, 10000);
+    check('payload once dest tr', roomSum('W28N10').inc.tr, 10000);
+    check('payload once sender residual', roomRes('W27N10'), 0);
+    check('payload once dest residual', roomRes('W28N10'), 0);
+}
+
+// xiv) A fee noted before the snapshot belongs to an earlier window and is not counted.
+{
+    const a = terminalRoom('W29N10', 20000);
+    world(26, 10000, [a]);
+    ledger.noteSendFee('W29N10', 500);
+    ledger.run();
+    Game.time = 27;
+    ledger.run();
+    check('pre-snapshot fee not counted', roomSum('W29N10').sp.trm, 0);
+}
+
 if (failed) {
     process.exit(1);
 }
