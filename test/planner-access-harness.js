@@ -329,6 +329,38 @@ function testSwampTowers() {
     }
 }
 
+function testKeyPathsStayOpen() {
+    const terrain = terrainFrom(0, []);
+    const spec = {
+        sources: [{x: 10, y: 25}],
+        minerals: [{x: 40, y: 25}],
+        controller: {x: 25, y: 10},
+        exits: {1: true, 3: true, 5: true, 7: true},
+    };
+    const hub = {x: 25, y: 25};
+    const open = access.keyPathsStayOpen(terrain, hub, new Set(), spec, 12);
+    assert.strictEqual(open.ok, true, 'empty room keeps every key path');
+
+    const wall = new Set();
+    for (let y = 20; y <= 30; y++) {
+        for (let x = 20; x <= 30; x++) {
+            if (x === 25 && y === 25) continue;
+            wall.add(key(x, y));
+        }
+    }
+    const sealed = access.keyPathsStayOpen(terrain, hub, wall, spec, 12);
+    assert.strictEqual(sealed.ok, false, 'a solid wall around the hub cuts key paths');
+
+    const plug = new Set([key(24, 25), key(25, 24), key(26, 25), key(25, 26)]);
+    const ring = access.keyPathsStayOpen(terrain, hub, plug, spec, 12);
+    assert.strictEqual(ring.ok, true, 'a one-tile collar still leaves diagonal walks');
+
+    const barrier = new Set();
+    for (let y = 0; y <= 47; y++) barrier.add(key(20, y));
+    const detour = access.keyPathsStayOpen(terrain, hub, barrier, spec, 8);
+    assert.strictEqual(detour.ok, false, 'a near-solid wall between hub and source grows the walk past slack');
+}
+
 function main() {
     testHubCannotSitOnHarvest();
     testOnlyHarvestTileStaysOpen();
@@ -337,6 +369,7 @@ function main() {
     testRealBunkerKeepsPaths();
     testDoorBlockedByBunkerEdge();
     testSwampTowers();
+    testKeyPathsStayOpen();
     console.log('planner-access-harness: ok');
 }
 

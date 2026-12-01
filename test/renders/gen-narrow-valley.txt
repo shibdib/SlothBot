@@ -22,32 +22,32 @@ x wall
                   ~L          ~~                  
                   ~~          ~~                  
                   ~~ s        ~~                  
-                  ~~.         ~~                  
+                  ~~ .        ~~                  
                   ~~ .        ~~                  
                   ~~  .       ~~                  
                   ~~   .      ~~                  
-                  ~~    .   eeee                  
+                  ~~    . eeeeee                  
                   ~~    e.......                  
                   ~~    e.TeeeP.                  
-                  ~~    e.esese.                  
-                  B~BB  e.CeLeC.                  
-                  BBBB  e.esese.                  
-                  BBeeeeT.eeeeT.                  
-                  ~Be..es.......                  
+                  ~BB   e.esese.                  
+                  ~BB B e.CeLeC.                  
+                  ~BBBB e.esese.                  
+                  ~B eeeT.eeeeT.                  
+                  ~~ ..es.......                  
                   ~~eMLS.e   ..e                  
                   ~~W.@ese    .e                  
                   ~~ePFeTe.   .e                  
-                  C~ON  e.......                  
-                 e~~    e.TeeeP.                  
-                  ~~    e.esese.                  
-                  ~~    e.CeLeC.                  
-                  ~~    e.esese.                  
+                  C.ON  e.......                  
+                 e..    e.TeeeP.                  
+                  .~    e.esese.                  
+                  ~~     .CeLeC.                  
+                  ~~     .esese.                  
                   ~~     .eeeeT.                  
                   ~~   L .......                  
-                  ~~      .   ~~                  
-                  ~~     c .  ~~                  
+                  ~~     .    ~~                  
+                  ~~     c.   ~~                  
+                  ~~       .  ~~                  
                   ~~        . ~~                  
-                  ~~         .~~                  
                   ~~         .~~                  
                   ~~         .~~                  
                   ~~         .~~                  

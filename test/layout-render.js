@@ -202,6 +202,8 @@ function writePpm(file, lines) {
 function printStandoff(layout, objects, plan) {
     const r = ext.checkRampartStandoff(layout, objects, plan);
     const a = ext.checkHaulerAccess(layout, objects, plan);
+    const u = ext.checkUnfilledHaulerAccess(layout, objects, plan);
+    const k = ext.checkKeyPathsOpen(layout, objects, plan);
     const s = ext.checkInsideSeal(layout, objects, plan);
     console.log('inside-seal', s.ok ? 'PASS' : 'FAIL', JSON.stringify(s.metrics));
     console.log('rampart-standoff', r.ok ? 'PASS' : 'FAIL');
@@ -215,7 +217,13 @@ function printStandoff(layout, objects, plan) {
     }
     console.log('hauler-access', a.ok ? 'PASS' : 'FAIL',
         'maxHops=' + a.metrics.maxHops, 'unreachable=' + a.metrics.unreachable,
-        'extensions=' + a.metrics.extensions);
+        'extensions=' + a.metrics.extensions, 'filled=' + a.metrics.filled);
+    console.log('unfilled-hauler-access', u.ok ? 'PASS' : 'FAIL',
+        'checked=' + u.metrics.checked, 'maxHops=' + u.metrics.maxHops,
+        'noRoad=' + u.metrics.noRoad, 'unreachable=' + u.metrics.unreachable);
+    console.log('key-paths-open', k.ok ? 'PASS' : 'FAIL',
+        'checked=' + k.metrics.checked, 'maxGrowth=' + k.metrics.maxGrowth,
+        'slack=' + k.metrics.slack);
 }
 
 function main() {

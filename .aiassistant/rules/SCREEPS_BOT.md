@@ -843,6 +843,17 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
 
 ## Changelog
 
+- **2026-11-30** — Fastfill unfilled extras are road-lined stamps (plus /
+  diagonal fields, ≤6 extras per road, plus-road spurs if short). Seat-
+  adjacent cluster tiles skip the hauler hop filter. After extras land,
+  `keepFastfillKeyPaths` drops any that cut or lengthen core walks to a
+  source, mineral, controller, or exit past slack 12
+  (`planAccess.keyPathsStayOpen`; 8-connected, no walking through
+  structures). Seal-safe backfill is road-adjacent only. Checkers:
+  `unfilled-hauler-access` (unfilled spawn/extension must touch a
+  storage-net road within 12 hops), `key-paths-open`. `hauler-access`
+  skips filled tiles. Offline design compare:
+  `test/fastfill-design-compare.js`.
 - **2026-11-30** — Fastfill square redesign. The stamp is two link-centered
   squares flanking a 10-lab pack plus a storage hub fill (RCL8: 60
   extensions, 3 spawns, 6 towers, 10 filler seats). Square-center links

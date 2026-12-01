@@ -1,0 +1,65 @@
+shard0-E4S2 hub=22,23 mode=fastfill scale=16px
+legend:
+L link
+C container
+s filler seat
+e extension
+P spawn
+T tower
+S storage
+M terminal
+B lab
+# rampart
+x wall
+. road
+
+                                                  
+                                                  
+      .                                           
+     #.                                           
+    x#.                                           
+     #.                                           
+    x#.                                           
+     #.                                           
+     #.                                           
+     #.                                           
+      .                                           
+                                                  
+                                                  
+                                                  
+                                         ~        
+             .......                     ~        
+             .Teeee.                              
+             .esese.                              
+             .CeLeC.                              
+             .esese.e                             
+            ~.PeeeT.e                             
+             .......e  NO                         
+             e.  ~.eTPFPe                         
+             e.    ese@.W                         
+             e..   e.SLMe                         
+             .......se..e..B                      
+             .Teeee.Teee B.B                      
+            L.esese.e   BBB...                    
+             .CeLeC.e  B BBB  ..                  
+  ..       s..esese.e          .                  
+   #        .. eeeT.e           .                 
+   x         .......e            ...              
+             eeeeee                 .             
+                                     .            
+      x#.                           .L.           
+       #.                          .   ..         
+      x#.                    ......... c ..       
+       #.                    .###.###     ......  
+      x#.                    .# x x x      .####  
+        ..... ....           ..x           . x x  
+        ####   ##      ......C ..         .       
+               x       ###### e           .       
+                        x x x          L  .       
+                                          .       
+                                         s        
+                                                  
+                                        ~         
+                                        ~~        
+                                                  
+                                                  

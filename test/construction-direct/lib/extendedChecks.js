@@ -27,6 +27,7 @@ const HUB_LINK_OFFSET = {x: 0, y: 1};
 const STANDOFF_CORE = 4;
 const STANDOFF_OUTER = 3;
 const HAULER_WALK_MAX = 12;
+const KEY_PATH_SLACK = 12;
 const CORE_STANDOFF_TYPES = ['spawn', 'storage', 'terminal', 'factory', 'nuker', 'lab', 'observer', 'link'];
 const OUTER_STANDOFF_TYPES = ['tower', 'powerSpawn', 'extension'];
 
@@ -217,6 +218,80 @@ function coreWalkableStarts(terrain, tileObjs, hub, objects) {
 
 function planMode(plan) {
     return (plan && (plan.mode || (plan.anchors && plan.anchors.mode))) || null;
+}
+
+function fillerSeats(plan, objects) {
+    const hub = inferHub(plan, objects);
+    const seats = [];
+    if (hub) {
+        seats.push({x: hub.x, y: hub.y});
+        for (const o of FASTFILL_SEAT_OFFSETS_OF(plan)) {
+            seats.push({x: hub.x + o.x, y: hub.y + o.y});
+        }
+        if (plan && plan.anchors && plan.anchors.seats) {
+            for (const s of plan.anchors.seats) {
+                if (s && s.x != null) seats.push({x: s.x, y: s.y});
+            }
+        }
+    }
+    return seats;
+}
+
+function adjToSeat(x, y, seats) {
+    for (const s of seats) {
+        if (cheb(x, y, s.x, s.y) <= 1) return true;
+    }
+    return false;
+}
+
+function distFlood(terrain, tileObjs, starts, walkableFn) {
+    const dist = new Map();
+    const q = [];
+    for (const s of starts) {
+        if (!s || s.x == null) continue;
+        if (!walkableFn(terrain, tileObjs, s.x, s.y)) continue;
+        const k = key(s.x, s.y);
+        if (dist.has(k)) continue;
+        dist.set(k, 0);
+        q.push(k);
+    }
+    let qi = 0;
+    while (qi < q.length) {
+        const k = q[qi++];
+        const d = dist.get(k);
+        const {x, y} = xy(k);
+        for (const [dx, dy] of DIRS8) {
+            const nx = x + dx, ny = y + dy;
+            if (nx < 0 || ny < 0 || nx > 49 || ny > 49) continue;
+            if (!walkableFn(terrain, tileObjs, nx, ny)) continue;
+            const nk = key(nx, ny);
+            if (dist.has(nk)) continue;
+            dist.set(nk, d + 1);
+            q.push(nk);
+        }
+    }
+    return dist;
+}
+
+function emptyWalkable(_terrain, _tileObjs, x, y) {
+    if (x < 0 || y < 0 || x > 49 || y > 49) return false;
+    return !rules.isTerrainWall(_terrain, x, y);
+}
+
+function minAdjDist(dist, x, y, extra) {
+    let best = Infinity;
+    if (dist.has(key(x, y))) best = dist.get(key(x, y));
+    for (const [dx, dy] of DIRS8) {
+        const d = dist.get(key(x + dx, y + dy));
+        if (d != null && d < best) best = d;
+    }
+    if (extra) {
+        for (const t of extra) {
+            const d = dist.get(key(t.x, t.y));
+            if (d != null && d < best) best = d;
+        }
+    }
+    return best;
 }
 
 function stampOffsets(mode, plan) {
@@ -1237,7 +1312,7 @@ function checkRampartStandoff(layout, objects, plan) {
 
 function checkHaulerAccess(layout, objects, plan) {
     const failures = [];
-    const metrics = {maxHops: 0, unreachable: 0, extensions: 0};
+    const metrics = {maxHops: 0, unreachable: 0, extensions: 0, filled: 0};
     if (planMode(plan) !== 'fastfill') {
         return {name: 'hauler-access', ok: true, failures, metrics: Object.assign(metrics, {skippedMode: true})};
     }
@@ -1256,44 +1331,23 @@ function checkHaulerAccess(layout, objects, plan) {
         if (!tileObjs.has(k)) tileObjs.set(k, []);
         tileObjs.get(k).push(o);
     }
+    const seats = fillerSeats(plan, objects);
     const walk = checks.isOwnerWalkable;
-    const dist = new Map();
-    const q = [];
+    const starts = [];
     for (const [dx, dy] of DIRS8) {
-        const x = storage.x + dx, y = storage.y + dy;
-        if (!walk(terrain, tileObjs, x, y)) continue;
-        const k = key(x, y);
-        if (dist.has(k)) continue;
-        dist.set(k, 0);
-        q.push(k);
+        starts.push({x: storage.x + dx, y: storage.y + dy});
     }
-    let qi = 0;
-    while (qi < q.length) {
-        const k = q[qi++];
-        const d = dist.get(k);
-        const {x, y} = xy(k);
-        for (const [dx, dy] of DIRS8) {
-            const nx = x + dx, ny = y + dy;
-            if (nx < 0 || ny < 0 || nx > 49 || ny > 49) continue;
-            if (!walk(terrain, tileObjs, nx, ny)) continue;
-            const nk = key(nx, ny);
-            if (dist.has(nk)) continue;
-            dist.set(nk, d + 1);
-            q.push(nk);
-        }
-    }
+    const dist = distFlood(terrain, tileObjs, starts, walk);
     function hopsTo(x, y) {
-        let best = Infinity;
-        if (dist.has(key(x, y))) best = dist.get(key(x, y));
-        for (const [dx, dy] of DIRS8) {
-            const d = dist.get(key(x + dx, y + dy));
-            if (d != null && d < best) best = d;
-        }
-        return best;
+        return minAdjDist(dist, x, y);
     }
     for (const e of exts) {
         if (isSourceAdjacent(layout, e.x, e.y)) {
             metrics.skipped = (metrics.skipped || 0) + 1;
+            continue;
+        }
+        if (adjToSeat(e.x, e.y, seats)) {
+            metrics.filled++;
             continue;
         }
         const h = hopsTo(e.x, e.y);
@@ -1310,6 +1364,212 @@ function checkHaulerAccess(layout, objects, plan) {
     return {name: 'hauler-access', ok: failures.length === 0, failures, metrics};
 }
 
+function checkUnfilledHaulerAccess(layout, objects, plan) {
+    const failures = [];
+    const metrics = {checked: 0, maxHops: 0, noRoad: 0, unreachable: 0};
+    if (planMode(plan) !== 'fastfill') {
+        return {name: 'unfilled-hauler-access', ok: true, failures, metrics: Object.assign(metrics, {skippedMode: true})};
+    }
+    const by = checks.indexByType(objects || []);
+    const storage = (by.storage || [])[0];
+    if (!storage) {
+        return {name: 'unfilled-hauler-access', ok: false, failures: [{reason: 'no storage to score hauler walk', x: null, y: null}], metrics};
+    }
+    const terrain = layout.terrain;
+    const tileObjs = new Map();
+    const roadKeys = new Set();
+    for (const o of objects || []) {
+        if (!o || o.x == null) continue;
+        const k = key(o.x, o.y);
+        if (!tileObjs.has(k)) tileObjs.set(k, []);
+        tileObjs.get(k).push(o);
+        if (o.type === 'road') roadKeys.add(k);
+    }
+    const seats = fillerSeats(plan, objects);
+    const walk = checks.isOwnerWalkable;
+    const starts = [];
+    for (const [dx, dy] of DIRS8) {
+        starts.push({x: storage.x + dx, y: storage.y + dy});
+    }
+    const dist = distFlood(terrain, tileObjs, starts, walk);
+    const roadWalk = (t, objs, x, y) => roadKeys.has(key(x, y)) && walk(t, objs, x, y);
+    const roadStarts = [];
+    for (const [dx, dy] of DIRS8) {
+        const x = storage.x + dx, y = storage.y + dy;
+        if (roadKeys.has(key(x, y))) roadStarts.push({x, y});
+    }
+    const roadDist = distFlood(terrain, tileObjs, roadStarts, roadWalk);
+    const targets = (by.extension || []).concat(by.spawn || []);
+    for (const e of targets) {
+        if (!e || e.x == null) continue;
+        if (isSourceAdjacent(layout, e.x, e.y)) continue;
+        if (adjToSeat(e.x, e.y, seats)) continue;
+        metrics.checked++;
+        let roadNeighbor = null;
+        let best = Infinity;
+        for (const [dx, dy] of DIRS8) {
+            const nx = e.x + dx, ny = e.y + dy;
+            const nk = key(nx, ny);
+            if (!roadKeys.has(nk)) continue;
+            const dRoad = roadDist.has(nk) ? roadDist.get(nk) : Infinity;
+            const dWalk = dist.has(nk) ? dist.get(nk) : Infinity;
+            const d = Math.min(dRoad, dWalk);
+            if (d < best) {
+                best = d;
+                roadNeighbor = {x: nx, y: ny};
+            }
+        }
+        if (!roadNeighbor) {
+            metrics.noRoad++;
+            failures.push({
+                reason: `${e.type || 'structure'} at (${e.x},${e.y}) has no road neighbor on the storage net`,
+                x: e.x, y: e.y,
+            });
+            continue;
+        }
+        if (!isFinite(best)) {
+            metrics.unreachable++;
+            failures.push({
+                reason: `${e.type || 'structure'} at (${e.x},${e.y}) road neighbor (${roadNeighbor.x},${roadNeighbor.y}) is off the storage road net`,
+                x: e.x, y: e.y,
+            });
+            continue;
+        }
+        if (best > metrics.maxHops) metrics.maxHops = best;
+        if (best > HAULER_WALK_MAX) {
+            failures.push({
+                reason: `${e.type || 'structure'} at (${e.x},${e.y}) is ${best} road hops from storage (max ${HAULER_WALK_MAX})`,
+                x: e.x, y: e.y,
+            });
+        }
+    }
+    return {name: 'unfilled-hauler-access', ok: failures.length === 0, failures, metrics};
+}
+
+function checkKeyPathsOpen(layout, objects, plan) {
+    const failures = [];
+    const metrics = {checked: 0, maxGrowth: 0, slack: KEY_PATH_SLACK};
+    if (planMode(plan) !== 'fastfill') {
+        return {name: 'key-paths-open', ok: true, failures, metrics: Object.assign(metrics, {skippedMode: true})};
+    }
+    const terrain = layout.terrain;
+    const tileObjs = new Map();
+    for (const o of objects || []) {
+        if (!o || o.x == null) continue;
+        const k = key(o.x, o.y);
+        if (!tileObjs.has(k)) tileObjs.set(k, []);
+        tileObjs.get(k).push(o);
+    }
+    const by = checks.indexByType(objects || []);
+    const hub = inferHub(plan, objects);
+    const seeds = [];
+    if (hub) seeds.push(hub);
+    for (const t of ['storage', 'spawn']) {
+        for (const o of by[t] || []) seeds.push(o);
+    }
+    const starts = [];
+    const seenStart = new Set();
+    const pushAdj = (s, walkableFn) => {
+        if (!s || s.x == null) return;
+        for (const [dx, dy] of DIRS8) {
+            const x = s.x + dx, y = s.y + dy;
+            if (!walkableFn(terrain, tileObjs, x, y)) continue;
+            const k = key(x, y);
+            if (seenStart.has(k)) continue;
+            seenStart.add(k);
+            starts.push({x, y});
+        }
+    };
+    const emptyStarts = [];
+    const seenEmpty = new Set();
+    const pushEmpty = (s) => {
+        if (!s || s.x == null) return;
+        for (const [dx, dy] of DIRS8) {
+            const x = s.x + dx, y = s.y + dy;
+            if (!emptyWalkable(terrain, tileObjs, x, y)) continue;
+            const k = key(x, y);
+            if (seenEmpty.has(k)) continue;
+            seenEmpty.add(k);
+            emptyStarts.push({x, y});
+        }
+    };
+    for (const s of seeds) {
+        pushAdj(s, checks.isOwnerWalkable);
+        pushEmpty(s);
+    }
+    if (hub && checks.isOwnerWalkable(terrain, tileObjs, hub.x, hub.y)) {
+        const k = key(hub.x, hub.y);
+        if (!seenStart.has(k)) {
+            seenStart.add(k);
+            starts.push({x: hub.x, y: hub.y});
+        }
+    }
+    if (hub && emptyWalkable(terrain, tileObjs, hub.x, hub.y)) {
+        const k = key(hub.x, hub.y);
+        if (!seenEmpty.has(k)) {
+            seenEmpty.add(k);
+            emptyStarts.push({x: hub.x, y: hub.y});
+        }
+    }
+    const emptyDist = distFlood(terrain, tileObjs, emptyStarts, emptyWalkable);
+    const plannedDist = distFlood(terrain, tileObjs, starts, checks.isOwnerWalkable);
+
+    function destGroup(label, tiles, x, y) {
+        metrics.checked++;
+        let emptyBest = Infinity;
+        let plannedBest = Infinity;
+        for (const t of tiles) {
+            const ed = emptyDist.get(key(t.x, t.y));
+            const pd = plannedDist.get(key(t.x, t.y));
+            if (ed != null && ed < emptyBest) emptyBest = ed;
+            if (pd != null && pd < plannedBest) plannedBest = pd;
+        }
+        if (!isFinite(emptyBest)) return;
+        if (!isFinite(plannedBest)) {
+            failures.push({reason: `${label} is unreachable from the core after extensions`, x, y});
+            return;
+        }
+        const growth = plannedBest - emptyBest;
+        if (growth > metrics.maxGrowth) metrics.maxGrowth = growth;
+        if (growth > KEY_PATH_SLACK) {
+            failures.push({
+                reason: `${label} path grew by ${growth} hops vs empty-room (max ${KEY_PATH_SLACK}; empty ${emptyBest} planned ${plannedBest})`,
+                x, y,
+            });
+        }
+    }
+
+    for (const s of layout.sources || []) {
+        const tiles = [];
+        for (const [dx, dy] of DIRS8) tiles.push({x: s.x + dx, y: s.y + dy});
+        destGroup(`source at (${s.x},${s.y})`, tiles, s.x, s.y);
+    }
+    if (layout.mineral) {
+        const m = layout.mineral;
+        const tiles = [];
+        for (const [dx, dy] of DIRS8) tiles.push({x: m.x + dx, y: m.y + dy});
+        destGroup(`mineral at (${m.x},${m.y})`, tiles, m.x, m.y);
+    }
+    if (layout.controller) {
+        const c = layout.controller;
+        const tiles = [];
+        for (let y = c.y - 3; y <= c.y + 3; y++) {
+            for (let x = c.x - 3; x <= c.x + 3; x++) {
+                if (x === c.x && y === c.y) continue;
+                if (x < 0 || y < 0 || x > 49 || y > 49) continue;
+                tiles.push({x, y});
+            }
+        }
+        destGroup('controller', tiles, c.x, c.y);
+    }
+    const exits = checks.exitTiles(terrain);
+    for (const side of ['N', 'S', 'W', 'E']) {
+        if (!exits[side].length) continue;
+        destGroup(`${side} exit`, exits[side], exits[side][0].x, exits[side][0].y);
+    }
+    return {name: 'key-paths-open', ok: failures.length === 0, failures, metrics};
+}
+
 function runExtended(layout, objects, plan, C, extra) {
     const list = [
         checkHub(layout, objects, plan, extra),
@@ -1323,6 +1583,8 @@ function runExtended(layout, objects, plan, C, extra) {
         checkInsideSeal(layout, objects, plan),
         checkRampartStandoff(layout, objects, plan),
         checkHaulerAccess(layout, objects, plan),
+        checkUnfilledHaulerAccess(layout, objects, plan),
+        checkKeyPathsOpen(layout, objects, plan),
         checkCpu(extra && extra.cpuProbe, extra && extra.errors, extra && extra.replanCpuProbe),
         checkNukeReplan(extra),
     ];
@@ -1336,7 +1598,8 @@ module.exports = {
     checkHub, checkBuildOrder, checkRampartsKey, checkSealExposure, checkTraffic,
     checkUpgraderArea, checkLinks, checkLabs, checkCpu, checkNukeReplan,
     checkInsideSeal, checkRampartStandoff, checkHaulerAccess,
+    checkUnfilledHaulerAccess, checkKeyPathsOpen,
     inferHub, fingerprint, NUKE_DAMAGE, CONTROLLER_STRUCTURES,
     TICK_LIMIT_OFFICIAL, bunkerFits, fastfillFits,
-    STANDOFF_CORE, STANDOFF_OUTER, HAULER_WALK_MAX,
+    STANDOFF_CORE, STANDOFF_OUTER, HAULER_WALK_MAX, KEY_PATH_SLACK,
 };

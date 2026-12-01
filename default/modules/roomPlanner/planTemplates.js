@@ -164,6 +164,8 @@ const FASTFILL_STANDOFF_CORE = 4;
 const FASTFILL_STANDOFF_OUTER = 3;
 const FASTFILL_STANDOFF_TOWER = FASTFILL_STANDOFF_OUTER;
 const FASTFILL_HAULER_WALK_MAX = 12;
+/** Planned walk vs empty-room walk to a key dest may grow by this many hops. */
+const FASTFILL_KEY_PATH_SLACK = 12;
 const FASTFILL_PERIMETER_PAD = 4;
 const FASTFILL_HUB_OFFSET = {x: 0, y: 0};
 
@@ -348,35 +350,87 @@ function buildFastfillBase(mode) {
     sq1Ext.sort(byPos);
     const cluster = sq0Ext.concat(hubExt, sq1Ext).map(p => ({x: p.x, y: p.y, group: p.group}));
 
-    let x1 = 50, y1 = 50, x2 = -50, y2 = -50;
-    reserved.forEach(v => {
-        if (v.x < x1) x1 = v.x;
-        if (v.y < y1) y1 = v.y;
-        if (v.x > x2) x2 = v.x;
-        if (v.y > y2) y2 = v.y;
-    });
     const extras = [];
-    const cands = [];
-    for (let y = y1 - 2; y <= y2 + 2; y++) {
-        for (let x = x1 - 2; x <= x2 + 2; x++) {
-            if (reserved.has(fastfillKey(x, y))) continue;
-            if (fastfillCheby(x, y, -1, -1) > (compact || ring ? 14 : 10)) continue;
-            let near = false;
-            for (let dy = -1; dy <= 1 && !near; dy++) {
-                for (let dx = -1; dx <= 1; dx++) {
-                    const n = reserved.get(fastfillKey(x + dx, y + dy));
-                    if (n && (n.kind === 'road' || n.kind === 'seat')) near = true;
-                }
-            }
-            if (near) cands.push({x, y, d: fastfillCheby(x, y, -1, -1)});
-        }
-    }
-    cands.sort((a, b) => a.d - b.d || a.y - b.y || a.x - b.x);
+    const storageCheby = compact || ring ? 14 : 10;
     const want = FASTFILL_EXTENSION_LIMIT - cluster.length;
-    for (let i = 0; i < cands.length && extras.length < want; i++) {
-        const c = cands[i];
-        hold(c.x, c.y, 'ext', {group: 'extra'});
-        extras.push({x: c.x, y: c.y});
+    const poolCap = want + 16;
+    const CARD = [[0, -1], [0, 1], [-1, 0], [1, 0]];
+    function roadAdj(x, y) {
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                const n = reserved.get(fastfillKey(x + dx, y + dy));
+                if (n && n.kind === 'road') return true;
+            }
+        }
+        return false;
+    }
+    function extraOk(x, y) {
+        if (reserved.has(fastfillKey(x, y))) return false;
+        if (fastfillCheby(x, y, -1, -1) > storageCheby) return false;
+        return roadAdj(x, y);
+    }
+    // Road-lined stamps: each road serves up to 4–6 extras (plus, then
+    // diagonals). Loose seat-adjacent backfill is not a hauler stand.
+    function takeAroundRoad(rx, ry, cap) {
+        const around = [];
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                const x = rx + dx;
+                const y = ry + dy;
+                if (!extraOk(x, y)) continue;
+                around.push({x, y, d: fastfillCheby(x, y, -1, -1), diag: !!(dx && dy)});
+            }
+        }
+        around.sort((a, b) => (a.diag - b.diag) || a.d - b.d || a.y - b.y || a.x - b.x);
+        let n = 0;
+        const limit = cap || 6;
+        for (let i = 0; i < around.length && n < limit && extras.length < poolCap; i++) {
+            const t = around[i];
+            if (!extraOk(t.x, t.y)) continue;
+            hold(t.x, t.y, 'ext', {group: 'extra'});
+            extras.push({x: t.x, y: t.y});
+            n++;
+        }
+        return n;
+    }
+    const roadList = [];
+    reserved.forEach(v => { if (v.kind === 'road') roadList.push(v); });
+    roadList.sort((a, b) => fastfillCheby(a.x, a.y, -1, -1) - fastfillCheby(b.x, b.y, -1, -1)
+        || a.y - b.y || a.x - b.x);
+    for (let i = 0; i < roadList.length && extras.length < poolCap; i++) {
+        takeAroundRoad(roadList[i].x, roadList[i].y, 6);
+    }
+    // Plus-road spurs: one extra road + up to 4 cardinal extras, closer
+    // to storage first, so the unfilled field stays on the road net.
+    if (extras.length < want) {
+        const spurs = [];
+        for (let i = 0; i < roadList.length; i++) {
+            const r = roadList[i];
+            for (let c = 0; c < 4; c++) {
+                const sx = r.x + CARD[c][0];
+                const sy = r.y + CARD[c][1];
+                if (reserved.has(fastfillKey(sx, sy))) continue;
+                if (fastfillCheby(sx, sy, -1, -1) > storageCheby + 1) continue;
+                let free = 0;
+                for (let k = 0; k < 4; k++) {
+                    const ex = sx + CARD[k][0];
+                    const ey = sy + CARD[k][1];
+                    if (reserved.has(fastfillKey(ex, ey))) continue;
+                    if (fastfillCheby(ex, ey, -1, -1) > storageCheby) continue;
+                    free++;
+                }
+                if (free >= 3) spurs.push({x: sx, y: sy, d: fastfillCheby(sx, sy, -1, -1)});
+            }
+        }
+        spurs.sort((a, b) => a.d - b.d || a.y - b.y || a.x - b.x);
+        for (let i = 0; i < spurs.length && extras.length < poolCap; i++) {
+            const s = spurs[i];
+            if (reserved.has(fastfillKey(s.x, s.y))) continue;
+            if (!hold(s.x, s.y, 'road', {group: 'extra'})) continue;
+            takeAroundRoad(s.x, s.y, 4);
+        }
     }
 
     const list = (kind) => {
@@ -430,7 +484,8 @@ function buildFastfillBase(mode) {
         core,
         buffers,
         cluster,
-        outer: extras,
+        outer: extras.slice(0, want),
+        outerPool: extras,
         towers: list(STRUCTURE_TOWER),
         labs: list(STRUCTURE_LAB),
         lab: labHub,
@@ -450,6 +505,7 @@ function finalizeGeom(base, rot) {
     const buffers = mapList(base.buffers);
     const cluster = mapList(base.cluster);
     const outer = mapList(base.outer);
+    const outerPool = mapList(base.outerPool && base.outerPool.length ? base.outerPool : base.outer);
     const towers = mapList(base.towers);
     const labs = mapList(base.labs);
     const specials = mapList(base.specials);
@@ -509,7 +565,7 @@ function finalizeGeom(base, rot) {
         {structureType: STRUCTURE_ROAD, pos: roads.map(p => ({x: p.x, y: p.y}))},
     ];
     return {
-        rot, seats, roads, core, buffers, cluster, outer, towers, labs, specials, required,
+        rot, seats, roads, core, buffers, cluster, outer, outerPool, towers, labs, specials, required,
         requiredFit, hubLink, squareLinks, lab, cumulative: cum, template,
     };
 }
@@ -749,18 +805,18 @@ function fastfillCountHopExtensions(terrain, hubX, hubY, tileOk, rot, exitDist, 
     const hopMap = cachedHaulerHopMap(terrain, hubX, hubY, rot, null, variant);
     const wall = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
     let n = 0;
-    const consider = (off) => {
+    const consider = (off, hop) => {
         const x = hubX + off.x;
         const y = hubY + off.y;
         if (x < 1 || x > 48 || y < 1 || y > 48) return;
         if (terrain.get(x, y) === wall) return;
         if (tileOk && !tileOk(x, y)) return;
         if (!tileStandoffOk(x, y, 'extension', exitDist)) return;
-        if (hopMap && !fastfillHaulerWalkOk(x, y, hopMap)) return;
+        if (hop && hopMap && !fastfillHaulerWalkOk(x, y, hopMap)) return;
         n++;
     };
-    for (let i = 0; i < geom.cluster.length; i++) consider(geom.cluster[i]);
-    for (let i = 0; i < geom.outer.length; i++) consider(geom.outer[i]);
+    for (let i = 0; i < geom.cluster.length; i++) consider(geom.cluster[i], false);
+    for (let i = 0; i < geom.outer.length; i++) consider(geom.outer[i], true);
     return n > FASTFILL_EXTENSION_LIMIT ? FASTFILL_EXTENSION_LIMIT : n;
 }
 
@@ -812,7 +868,8 @@ function fastfillStorageOffset(rot, variant) {
 /**
  * 8-connected hops from tiles adjacent to storage, treating stamp structures
  * (including planned extensions) as walls. Roads, seats, containers, and the
- * empty hub stand stay walkable.
+ * empty hub stand stay walkable. Used for unfilled extras: filled cluster
+ * tiles skip this check because sitters feed them.
  */
 const FASTFILL_HAULER_BLOCK = {
     [STRUCTURE_SPAWN]: 1,
@@ -856,7 +913,7 @@ function cachedHaulerHopMap(terrain, hubX, hubY, rot, maxHops, variant) {
     return dist;
 }
 
-function fastfillHaulerHopMap(terrain, hubX, hubY, rot, maxHops, variant) {
+function fastfillHaulerHopMap(terrain, hubX, hubY, rot, maxHops, variant, extraOffsets) {
     const cap = maxHops != null ? maxHops : FASTFILL_HAULER_WALK_MAX;
     const geom = geomFor(rot, variant);
     const blocked = new Uint8Array(2500);
@@ -872,13 +929,22 @@ function fastfillHaulerHopMap(terrain, hubX, hubY, rot, maxHops, variant) {
         }
     };
     addObstacles(geom.required);
-    addObstacles(geom.cluster);
-    addObstacles(geom.outer);
     addObstacles(geom.core);
     addObstacles(geom.towers);
     addObstacles(geom.labs);
     addObstacles(geom.specials);
     addObstacles(geom.buffers);
+    const addXY = (list) => {
+        for (let i = 0; i < (list || []).length; i++) {
+            const p = list[i];
+            const x = hubX + p.x;
+            const y = hubY + p.y;
+            if (x < 0 || x > 49 || y < 0 || y > 49) continue;
+            blocked[hopIndex(x, y)] = 1;
+        }
+    };
+    addXY(geom.cluster);
+    if (extraOffsets) addXY(extraOffsets);
     const st = fastfillStorageOffset(rot, variant);
     const sx = hubX + st.x;
     const sy = hubY + st.y;
@@ -1123,6 +1189,8 @@ function fastfillStampTrafficOk(terrain, hubX, hubY, rot, variant, goals) {
     for (let i = 0; i < towers.length; i++) markXY(hubX + towers[i].x, hubY + towers[i].y);
     const cluster = geom.cluster || [];
     for (let i = 0; i < cluster.length; i++) markXY(hubX + cluster[i].x, hubY + cluster[i].y);
+    const outer = geom.outer || [];
+    for (let i = 0; i < outer.length; i++) markXY(hubX + outer[i].x, hubY + outer[i].y);
     const parent = new Int16Array(2500);
     const dist = new Int16Array(2500);
     for (let i = 0; i < 2500; i++) {
@@ -1228,9 +1296,13 @@ function fastfillStampTrafficOk(terrain, hubX, hubY, rot, variant, goals) {
 }
 
 function fastfillExtensionTiles(hubX, hubY, tileOpen, rot, terrain, variant, exitDist) {
+    const cacheKey = hubX + ',' + hubY + ':' + ((rot === 1 || rot === 2 || rot === 3) ? rot : 0)
+        + ':' + variantId(variant) + ':' + (tileOpen ? 'o' : '');
+    if (terrain && terrain._ffExtTiles && terrain._ffExtTiles[cacheKey]) {
+        return terrain._ffExtTiles[cacheKey];
+    }
     const geom = geomFor(rot, variant);
     const out = [];
-    const hopMap = terrain ? cachedHaulerHopMap(terrain, hubX, hubY, rot, null, variant) : null;
     const dist = exitDist || ensureTerrainExitDist(terrain);
     const wall = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
     const pushCluster = (off) => {
@@ -1239,10 +1311,11 @@ function fastfillExtensionTiles(hubX, hubY, tileOpen, rot, terrain, variant, exi
         if (x < 1 || x > 48 || y < 1 || y > 48) return;
         if (terrain && terrain.get(x, y) === wall) return;
         if (!tileStandoffOk(x, y, 'extension', dist)) return;
-        if (hopMap && !fastfillHaulerWalkOk(x, y, hopMap)) return;
+        // Filled (seat-adjacent) tiles are served by sitters, not haulers.
         if (out.length >= FASTFILL_EXTENSION_LIMIT) return;
         out.push({x, y});
     };
+    const placedOuter = [];
     const pushOuter = (off) => {
         const x = hubX + off.x;
         const y = hubY + off.y;
@@ -1250,12 +1323,21 @@ function fastfillExtensionTiles(hubX, hubY, tileOpen, rot, terrain, variant, exi
         if (terrain && terrain.get(x, y) === wall) return;
         if (!tileStandoffOk(x, y, 'extension', dist)) return;
         if (tileOpen && !tileOpen(x, y)) return;
-        if (hopMap && !fastfillHaulerWalkOk(x, y, hopMap)) return;
+        if (terrain) {
+            const hopMap = fastfillHaulerHopMap(terrain, hubX, hubY, rot, null, variant, placedOuter);
+            if (!fastfillHaulerWalkOk(x, y, hopMap)) return;
+        }
         if (out.length >= FASTFILL_EXTENSION_LIMIT) return;
+        placedOuter.push(off);
         out.push({x, y});
     };
     for (let i = 0; i < geom.cluster.length; i++) pushCluster(geom.cluster[i]);
-    for (let i = 0; i < geom.outer.length; i++) pushOuter(geom.outer[i]);
+    const outerList = geom.outerPool && geom.outerPool.length ? geom.outerPool : geom.outer;
+    for (let i = 0; i < outerList.length; i++) pushOuter(outerList[i]);
+    if (terrain) {
+        if (!terrain._ffExtTiles) terrain._ffExtTiles = Object.create(null);
+        terrain._ffExtTiles[cacheKey] = out;
+    }
     return out;
 }
 
@@ -1422,6 +1504,32 @@ function stampForRoom(room) {
     return bunkerTemplate;
 }
 
+/**
+ * Stamp used to reserve walk corridors before extras land. Cluster
+ * extensions stay; extras must not sit on those reserved tiles.
+ */
+function stampForAccessReserve(room) {
+    const mode = roomLayoutMode(room);
+    if (mode !== 'fastfill') return stampForRoom(room);
+    const geom = geomForRoom(room);
+    const tpl = geom.template || [];
+    const out = [];
+    for (let i = 0; i < tpl.length; i++) {
+        const entry = tpl[i];
+        if (!entry) continue;
+        if (entry.structureType === STRUCTURE_EXTENSION) {
+            const pos = [];
+            for (let c = 0; c < geom.cluster.length; c++) {
+                pos.push({x: geom.cluster[c].x, y: geom.cluster[c].y});
+            }
+            out.push({structureType: STRUCTURE_EXTENSION, pos});
+        } else {
+            out.push(entry);
+        }
+    }
+    return out;
+}
+
 function hubLinkOffsetForRoom(room) {
     if (roomLayoutMode(room) === 'fastfill') return geomForRoom(room).hubLink;
     return hubLinkOffset;
@@ -1585,6 +1693,7 @@ module.exports = {
     FASTFILL_STANDOFF_OUTER,
     FASTFILL_STANDOFF_TOWER,
     FASTFILL_HAULER_WALK_MAX,
+    FASTFILL_KEY_PATH_SLACK,
     FASTFILL_PERIMETER_PAD,
     FASTFILL_EXT_CAP,
     geomFor,
@@ -1615,6 +1724,7 @@ module.exports = {
     fastfillFloodCut,
     roomLayoutMode,
     stampForRoom,
+    stampForAccessReserve,
     fastfillSeatsFromRoom,
     fastfillBuffersFromRoom,
     fastfillSquareLinkPositions,

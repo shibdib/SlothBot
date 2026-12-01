@@ -1,0 +1,65 @@
+gen-controller-against-wall hub=35,24 mode=fastfill scale=16px
+legend:
+L link
+C container
+s filler seat
+e extension
+P spawn
+T tower
+S storage
+M terminal
+B lab
+# rampart
+x wall
+. road
+
+                                                  
+                            #                     
+                            #.                    
+                           x#.                    
+                            #.                    
+                           x#.                    
+                            #.                    
+                           x#.                    
+        L                   #.                    
+                           x#.                    
+          s                 #.                    
+           ................ #.                    
+            .              .#.                    
+             .             x..                    
+              .             #.                    
+               .           x#..      . eeeeee     
+                .           #. .    .e.......     
+                .           #.  .  . e.TeeeP.     
+                .                ..  e.esese.     
+                .C               .   e.CeLeC.     
+                 .e              ..  e.esese.     
+                 .               eeeeT.eeeeT. ..  
+                                 e..es....... .## 
+                                 eMLS.eBBB..e .#  
+                               ..W.@eseBBBB.e .#  
+                              c.LePFeTe.BBB.e .#  
+                               . ON  e....... .#  
+                                     e.TeeeP. .## 
+                                     e.esese. ..  
+                                      .CeLeC.     
+                                      .esese.     
+                                      .eeeeT.     
+                                 ..   .......     
+                                ##.    .          
+                                 #.     .         
+                                 #.     .         
+                                x#..............  
+                                 #######.######## 
+                                  x x L .   x x x 
+                                        .         
+                                        s         
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  

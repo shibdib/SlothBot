@@ -82,6 +82,36 @@ function testStamp() {
     const all = templates.fastfillExtensionTiles(20, 20);
     assert.strictEqual(all.length, 60, 'extension cap');
     assert.ok(all.length > cluster.length, 'outer ring adds extensions up to the cap');
+    const geomRoads = new Set(geom.roads.map(p => p.x + ',' + p.y));
+    const outer = templates.FASTFILL_OUTER_OFFSETS;
+    for (let i = 0; i < outer.length; i++) {
+        let nearRoad = false;
+        for (let dy = -1; dy <= 1 && !nearRoad; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                if (geomRoads.has((outer[i].x + dx) + ',' + (outer[i].y + dy))) nearRoad = true;
+            }
+        }
+        assert.ok(nearRoad, 'extra ' + outer[i].x + ',' + outer[i].y + ' is road-lined');
+        const nearSeat = seats.some(s => cheby(outer[i], s) <= 1);
+        assert.ok(!nearSeat, 'extra is unfilled (not a seat neighbor)');
+    }
+    const perRoad = {};
+    for (let i = 0; i < outer.length; i++) {
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                const rk = (outer[i].x + dx) + ',' + (outer[i].y + dy);
+                if (!geomRoads.has(rk)) continue;
+                perRoad[rk] = (perRoad[rk] || 0) + 1;
+            }
+        }
+    }
+    const served = Object.keys(perRoad);
+    assert.ok(served.length > 0, 'at least one road serves extras');
+    for (let i = 0; i < served.length; i++) {
+        assert.ok(perRoad[served[i]] <= 8, 'a road stamp serves at most the 8-neighbor field');
+    }
     assert.strictEqual(templates.fastfillFillerQuota(1), 0);
     assert.strictEqual(templates.fastfillFillerQuota(2), 2);
     assert.ok(templates.fastfillFillerQuota(3) >= 2);

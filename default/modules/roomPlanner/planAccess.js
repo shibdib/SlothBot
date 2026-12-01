@@ -178,7 +178,7 @@ function goalIndex(groups) {
  * hit is the closest tile, and the rest of the room is not walked.
  * @returns {{dist: Object, parent: Object, first: Array|null}}
  */
-function floodMeta(seeds, blocked, groups) {
+function floodMeta(seeds, blocked, groups, loose) {
     if (global._plannerStats) global._plannerStats.flood = (global._plannerStats.flood || 0) + 1;
     const dist = Object.create(null);
     const parent = Object.create(null);
@@ -186,6 +186,12 @@ function floodMeta(seeds, blocked, groups) {
     const first = groups ? new Array(groups.length) : null;
     let left = groups ? groups.length : 0;
     const q = [];
+    const stepOk = (x, y, dx, dy) => {
+        if (!loose) return canStep(blocked, x, y, dx, dy);
+        const nx = x + dx;
+        const ny = y + dy;
+        return inBounds(nx, ny) && !blockedAt(blocked, nx, ny);
+    };
     const note = (k, x, y) => {
         if (!left || !goal[k]) return;
         const gs = goal[k];
@@ -215,7 +221,7 @@ function floodMeta(seeds, blocked, groups) {
         for (let i = 0; i < OCT.length; i++) {
             const dx = OCT[i][0];
             const dy = OCT[i][1];
-            if (!canStep(blocked, x, y, dx, dy)) continue;
+            if (!stepOk(x, y, dx, dy)) continue;
             const nx = x + dx;
             const ny = y + dy;
             const nk = keyOf(nx, ny);
@@ -236,7 +242,7 @@ function floodMeta(seeds, blocked, groups) {
             for (let i = 0; i < OCT.length; i++) {
                 const dx = OCT[i][0];
                 const dy = OCT[i][1];
-                if (!canStep(blocked, x, y, dx, dy)) continue;
+                if (!stepOk(x, y, dx, dy)) continue;
                 const nx = x + dx;
                 const ny = y + dy;
                 const nk = keyOf(nx, ny);
@@ -604,6 +610,97 @@ function stampKeepsAccess(terrain, hub, template, spec) {
     return cachedAccess(terrain, hub, template, spec).ok;
 }
 
+const KEY_PATH_SLACK = 12;
+
+/**
+ * After extras land, every empty-room destination (source harvest, mineral,
+ * controller upgrade, exit) must stay reachable without walking through
+ * structures, and the walk may grow by at most `slack` hops vs terrain-only.
+ */
+function walkSeeds(hub, blocked, spec) {
+    const anchors = [{x: hub.x | 0, y: hub.y | 0}];
+    const extra = (spec && spec.core) || [];
+    for (let i = 0; i < extra.length; i++) {
+        if (extra[i] && extra[i].x != null) anchors.push({x: extra[i].x | 0, y: extra[i].y | 0});
+    }
+    const seeds = [];
+    const seen = new Set();
+    const add = (x, y) => {
+        if (blockedAt(blocked, x, y)) return;
+        const k = keyOf(x, y);
+        if (seen.has(k)) return;
+        seen.add(k);
+        seeds.push({x, y});
+    };
+    for (let a = 0; a < anchors.length; a++) {
+        add(anchors[a].x, anchors[a].y);
+        for (let i = 0; i < OCT.length; i++) {
+            add(anchors[a].x + OCT[i][0], anchors[a].y + OCT[i][1]);
+        }
+    }
+    return seeds.length ? seeds : coreSeeds(hub, blocked);
+}
+
+function keyPathsStayOpen(terrain, hub, obstacles, spec, slack) {
+    const cap = slack != null ? slack : KEY_PATH_SLACK;
+    const empty = {ok: false, failed: ['no-hub'], groups: []};
+    if (!terrain || !hub) return empty;
+    const index = terrainAccess(terrain);
+    const all = accessGroups(terrain, spec);
+    const groups = [];
+    for (let g = 0; g < all.length; g++) {
+        const open = groupSharesComponent(index, hub, all[g]);
+        if (all[g].id.indexOf('exit:') === 0 && !open) continue;
+        if (!open && all[g].id.indexOf('exit:') !== 0) {
+            // Source/mineral/controller on another component is not this hub's.
+            continue;
+        }
+        groups.push(all[g]);
+    }
+    const walls = wallKeys(terrain, spec);
+    const emptyFlood = floodMeta(walkSeeds(hub, walls, spec), walls, groups, true);
+    const blocked = blockedSet(terrain, obstacles, spec);
+    const plannedFlood = floodMeta(walkSeeds(hub, blocked, spec), blocked, groups, true);
+    const failed = [];
+    const metrics = [];
+    for (let g = 0; g < groups.length; g++) {
+        const emptyHit = emptyFlood.first && emptyFlood.first[g];
+        const plannedHit = plannedFlood.first && plannedFlood.first[g];
+        const emptyDist = emptyHit ? emptyFlood.dist[emptyHit.key] : null;
+        const plannedDist = plannedHit ? plannedFlood.dist[plannedHit.key] : null;
+        metrics.push({id: groups[g].id, emptyDist, plannedDist});
+        if (emptyDist == null) continue;
+        if (plannedDist == null) {
+            failed.push(groups[g].id);
+            continue;
+        }
+        if (plannedDist > emptyDist + cap) failed.push(groups[g].id);
+    }
+    const emptyPath = new Set();
+    for (let g = 0; g < groups.length; g++) {
+        const emptyHit = emptyFlood.first && emptyFlood.first[g];
+        if (!emptyHit) continue;
+        let k = emptyHit.key;
+        let guard = 0;
+        while (k && guard++ < 3000) {
+            emptyPath.add(k);
+            k = emptyFlood.parent[k];
+        }
+    }
+    const plannedPath = new Set();
+    for (let g = 0; g < groups.length; g++) {
+        const hit = plannedFlood.first && plannedFlood.first[g];
+        if (!hit) continue;
+        let k = hit.key;
+        let guard = 0;
+        while (k && guard++ < 3000) {
+            plannedPath.add(k);
+            k = plannedFlood.parent[k];
+        }
+    }
+    return {ok: failed.length === 0, failed, groups, metrics, slack: cap, emptyPath, plannedPath};
+}
+
 /**
  * Prefer `preferred` (the stamp), then `extras`, skipping reserved walk tiles.
  * Both lists may include swamp. Stops at `limit` (60).
@@ -750,6 +847,8 @@ module.exports = {
     reservePaths,
     cachedAccess,
     stampKeepsAccess,
+    keyPathsStayOpen,
+    KEY_PATH_SLACK,
     hubSitsOnHarvest,
     coreSeeds,
     spawnsCanLeave,

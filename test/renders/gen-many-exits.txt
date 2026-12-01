@@ -1,0 +1,65 @@
+gen-many-exits hub=22,25 mode=fastfill scale=16px
+legend:
+L link
+C container
+s filler seat
+e extension
+P spawn
+T tower
+S storage
+M terminal
+B lab
+# rampart
+x wall
+. road
+
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+        x       x x x x x x x x x x x             
+       x## e #######################              
+        #.   .................######x             
+        ##                        .#              
+        ##                        .#x             
+        ##   .                    .#              
+        ##  .e.......eee.......   .#              
+       x## . e.PeCeT.....PeCeT.   .#              
+      L ##.  e.esese..  .esese.   .#x             
+       ###   e.eeLee.   .eeLee.   .#              
+       #s#   e.esese.   .esese.   .#x             
+       ###   e.TeCee.  ..TeCee.   .#              
+        ##    .......eee........  .#x             
+       x##    eeeeeTs.sTeee     . .#              
+        ##         eeSeL         ..#x             
+       x##.      BBe.L@F c        .#              
+        ##.       Be.M.PN     ......x             
+       x #...... BBeeeWeO   ...#####..            
+        x####. . BBB        .###x x x.L           
+         x x#x .  BB        .# x     ..           
+            #. .            .#x        .s         
+           x#x ..............#                    
+            #..        .######x                   
+           x##.....x.x.x#x x x                    
+            x############                         
+                 x x x x x                        
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
+                                                  
