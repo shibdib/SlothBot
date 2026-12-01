@@ -428,7 +428,9 @@ global.resetMemory = function () {
 global.lastMemoryTick = undefined;
 
 function tryInitSameMemory() {
-    if (lastMemoryTick && global.LastMemory && Game.time === (lastMemoryTick + 1)) {
+    // A tick gap with the same global keeps the heap copy, including writes
+    // the skipped save never stored. Only a new global parses RawMemory.
+    if (memoryPersist.memorySourceFor(global.LastMemory, lastMemoryTick, Game.time) === 'heap') {
         delete global.Memory
         global.Memory = global.LastMemory
         RawMemory._parsed = global.LastMemory

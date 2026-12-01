@@ -122,6 +122,18 @@ function slimPlan(plan) {
     return n;
 }
 
+/**
+ * Which Memory object this tick should use. The heap copy (LastMemory) is
+ * reused on any later tick of the same global, so unsaved writes survive a
+ * skipped save. A fresh global has no heap copy and parses RawMemory.
+ * @returns {'heap'|'raw'}
+ */
+function memorySourceFor(lastMemory, lastMemoryTick, gameTime) {
+    if (!lastMemory || typeof lastMemoryTick !== 'number') return 'raw';
+    if (!(gameTime > lastMemoryTick)) return 'raw';
+    return 'heap';
+}
+
 function _resetForTest() {
     lastSaveTick = -1;
     epochTick = -1;
@@ -144,5 +156,6 @@ module.exports = {
     finishTick,
     slimPlan,
     dropNullFields,
+    memorySourceFor,
     _resetForTest,
 };
