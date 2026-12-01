@@ -97,6 +97,14 @@ function testStamp() {
         const nearSeat = seats.some(s => cheby(outer[i], s) <= 1);
         assert.ok(!nearSeat, 'extra is unfilled (not a seat neighbor)');
     }
+    const hop = templates.fastfillGeomRoadHopMap(geom, 20, 20, 0, 0);
+    for (let i = 0; i < all.length; i++) {
+        const t = all[i];
+        const filled = seats.some(s => cheby(t, {x: 20 + s.x, y: 20 + s.y}) <= 1);
+        if (filled) continue;
+        assert.ok(templates.fastfillGeomRoadHopOk(t.x, t.y, hop),
+            'unfilled extra ' + t.x + ',' + t.y + ' is on a hop-cap stamp road');
+    }
     const perRoad = {};
     for (let i = 0; i < outer.length; i++) {
         for (let dy = -1; dy <= 1; dy++) {

@@ -865,7 +865,13 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   Storage-net roads follow each exit-side key path (not only remote/owned
   neighbors). Checker `exit-roads`: a key-path exit side must touch a
   storage-net road; that road also satisfies `key-paths-open` for the
-  side. Unfilled extras must sit on a hop-cap storage-net road or move.
+  side.   Unfilled extras are accepted only when they already 8-touch a
+  hop-cap storage-net road (filter at placement, refill from the pool;
+  no post-hoc hop-relocate). Hop is min(live-road, walk) to that
+  neighbor, matching `unfilled-hauler-access`. Empty-room key paths
+  are reserved before dynamic extras land. The south hub apron stays
+  a through-road (powerSpawn sits at (1,2)) so the core haul lane is
+  2-wide.
   Fastfill still fills a missing economy link off the road net. Generated
   harvestables keep a walkable adj tile.
 - **2026-11-30** — Fastfill unfilled extras are road-lined stamps (plus /

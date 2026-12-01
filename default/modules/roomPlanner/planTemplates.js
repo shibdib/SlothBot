@@ -233,7 +233,10 @@ function buildFastfillBase(mode) {
     hold(hubSeats[1].x, hubSeats[1].y, 'seat', {group: 'hub'});
     hold(-3, -2, STRUCTURE_TOWER, {group: 'hub'});
     hold(1, -2, STRUCTURE_TOWER, {group: 'hub'});
-    hold(0, 2, STRUCTURE_POWER_SPAWN);
+    // (0,2) is the south apron continuation. Parking powerSpawn there made
+    // (0,1) a unique cut (gen-sources 21,24). Keep that tile a through-road.
+    hold(0, 2, 'road', {group: 'hub'});
+    hold(1, 2, STRUCTURE_POWER_SPAWN);
     hold(2, 1, STRUCTURE_NUKER);
     hold(2, 2, STRUCTURE_OBSERVER);
 
@@ -556,7 +559,7 @@ function buildFastfillBase(mode) {
 
     const specials = [
         {x: 1, y: 0, structureType: STRUCTURE_FACTORY, minRcl: 7},
-        {x: 0, y: 2, structureType: STRUCTURE_POWER_SPAWN, minRcl: 8},
+        {x: 1, y: 2, structureType: STRUCTURE_POWER_SPAWN, minRcl: 8},
         {x: 2, y: 1, structureType: STRUCTURE_NUKER, minRcl: 8},
         {x: 2, y: 2, structureType: STRUCTURE_OBSERVER, minRcl: 8},
     ];
@@ -1164,6 +1167,69 @@ function fastfillHaulerWalkOk(x, y, hopMap, maxHops) {
 }
 
 /**
+ * Storage-net hops along stamp roads only. Walk-hop treated extras as
+ * open ground, so unfilled tiles past hop 12 still landed (E8N1) and
+ * tiles with no live road neighbor slipped through (W8N6).
+ */
+function fastfillGeomRoadHopMap(geom, hubX, hubY, rot, variant) {
+    const cap = FASTFILL_HAULER_WALK_MAX;
+    const st = fastfillStorageOffset(rot, variant);
+    const sx = hubX + st.x;
+    const sy = hubY + st.y;
+    const roads = new Set();
+    const list = (geom && geom.roads) || [];
+    for (let i = 0; i < list.length; i++) {
+        const x = hubX + list[i].x;
+        const y = hubY + list[i].y;
+        if (x < 0 || x > 49 || y < 0 || y > 49) continue;
+        roads.add(fastfillKey(x, y));
+    }
+    const dist = new Map();
+    const q = [];
+    roads.forEach(function (k) {
+        const comma = k.indexOf(',');
+        const x = +k.slice(0, comma);
+        const y = +k.slice(comma + 1);
+        if (fastfillCheby(x, y, sx, sy) !== 1) return;
+        dist.set(k, 0);
+        q.push(k);
+    });
+    let qi = 0;
+    while (qi < q.length) {
+        const k = q[qi++];
+        const d = dist.get(k);
+        if (d >= cap) continue;
+        const comma = k.indexOf(',');
+        const x = +k.slice(0, comma);
+        const y = +k.slice(comma + 1);
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                const nk = fastfillKey(x + dx, y + dy);
+                if (!roads.has(nk) || dist.has(nk)) continue;
+                dist.set(nk, d + 1);
+                q.push(nk);
+            }
+        }
+    }
+    return dist;
+}
+
+function fastfillGeomRoadHopOk(x, y, hopDist, maxHops) {
+    const cap = maxHops != null ? maxHops : FASTFILL_HAULER_WALK_MAX;
+    if (!hopDist || !hopDist.size) return true;
+    let best = Infinity;
+    for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+            if (!dx && !dy) continue;
+            const d = hopDist.get(fastfillKey(x + dx, y + dy));
+            if (d != null && d < best) best = d;
+        }
+    }
+    return best <= cap;
+}
+
+/**
  * True when the required stamp sits in a narrow corridor that is the
  * remaining walk to an exit. Cheap scan-time reject; pick-time still
  * flood-checks full exit access.
@@ -1531,6 +1597,7 @@ function fastfillExtensionTiles(hubX, hubY, tileOpen, rot, terrain, variant, exi
         out.push({x, y});
     };
     const placedOuter = [];
+    const roadHop = fastfillGeomRoadHopMap(geom, hubX, hubY, rot, variant);
     const pushOuter = (off) => {
         const x = hubX + off.x;
         const y = hubY + off.y;
@@ -1538,10 +1605,7 @@ function fastfillExtensionTiles(hubX, hubY, tileOpen, rot, terrain, variant, exi
         if (terrain && terrain.get(x, y) === wall) return;
         if (!tileStandoffOk(x, y, 'extension', dist)) return;
         if (tileOpen && !tileOpen(x, y)) return;
-        if (terrain) {
-            const hopMap = fastfillHaulerHopMap(terrain, hubX, hubY, rot, null, variant, placedOuter);
-            if (!fastfillHaulerWalkOk(x, y, hopMap)) return;
-        }
+        if (!fastfillGeomRoadHopOk(x, y, roadHop)) return;
         if (out.length >= FASTFILL_EXTENSION_LIMIT) return;
         placedOuter.push(off);
         out.push({x, y});
@@ -1935,6 +1999,8 @@ module.exports = {
     fastfillStorageOffset,
     fastfillHaulerHopMap,
     fastfillHaulerWalkOk,
+    fastfillGeomRoadHopMap,
+    fastfillGeomRoadHopOk,
     fastfillExtensionTiles,
     fastfillFillerQuota,
     fastfillInteriorTiles,

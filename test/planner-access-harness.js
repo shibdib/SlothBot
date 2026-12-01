@@ -351,7 +351,7 @@ function testStampExtrasRelocateOffKeyPath() {
     const planned = templates.fastfillExtensionTiles(hub.x, hub.y, null, 0, terrain, 0);
     const filled = geomExt.topUpExtensionTiles(room, planned);
     const tiles = filled.tiles || filled;
-    assert.ok(tiles.length >= 60, 'open terrain still reaches 60 after key-path keep');
+    assert.ok(tiles.length >= 60, 'open terrain still reaches 60 after key-path filter');
     const obst = new Set();
     for (let i = 0; i < tiles.length; i++) obst.add(tiles[i].x + ',' + tiles[i].y);
     const spec = {

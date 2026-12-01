@@ -80,7 +80,11 @@ const EXTENSION_MAX_WRAP = 4;
 // both lanes; dynamic lab stamp is reserved before fill.
 // v17: extras skip 2-wide exit corridors, lab stamp/collar, and spare-link
 // seats so skinny dynamic rooms still place 6 links / 10 labs.
-const EXTENSION_LAYOUT_VERSION = 18;
+// v19: unfilled extras are accepted only when they already 8-touch a
+// storage-net road within the hop cap (filter at placement, refill from
+// the pool). Empty-room key paths and 2-wide core lanes are reserved
+// before extras land; no post-hoc hop-relocate.
+const EXTENSION_LAYOUT_VERSION = 20;
 
 /** C4: plan.anchors.hub first, then room.hub / legacy bunkerHub. */
 function resolveHubXY(room) {
@@ -1365,16 +1369,207 @@ function roadHopMap(roadSet, storage) {
     return dist;
 }
 
-function extraTouchesHopRoad(x, y, hopDist, maxHops) {
+function extraTouchesHopRoad(x, y, hopDist, maxHops, walkDist, roadSet) {
     let best = Infinity;
     for (let dy = -1; dy <= 1; dy++) {
         for (let dx = -1; dx <= 1; dx++) {
             if (!dx && !dy) continue;
-            const d = hopDist.get((x + dx) + ',' + (y + dy));
-            if (d != null && d < best) best = d;
+            const nk = (x + dx) + ',' + (y + dy);
+            const isRoad = (roadSet && roadSet.has(nk)) || (hopDist && hopDist.has(nk));
+            if (!isRoad) continue;
+            let d = Infinity;
+            if (hopDist && hopDist.has(nk)) d = hopDist.get(nk);
+            if (walkDist && walkDist.has(nk) && walkDist.get(nk) < d) d = walkDist.get(nk);
+            if (d < best) best = d;
         }
     }
     return best <= maxHops;
+}
+
+/**
+ * Walk hops from storage-adjacent tiles. Same start as the unfilled-hauler
+ * checker: min(road, walk) to a road neighbor is the extra's hop.
+ */
+function walkHopMap(terrain, storage, blocked, wall, hopCap) {
+    const dist = new Map();
+    if (!terrain || !storage) return dist;
+    const cap = hopCap != null ? hopCap : 12;
+    const q = [];
+    for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+            if (!dx && !dy) continue;
+            const x = storage.x + dx;
+            const y = storage.y + dy;
+            if (x < 0 || y < 0 || x > 49 || y > 49) continue;
+            if (terrain.get(x, y) === wall) continue;
+            const k = x + ',' + y;
+            if (blocked && blocked.has(k)) continue;
+            dist.set(k, 0);
+            q.push(k);
+        }
+    }
+    let qi = 0;
+    while (qi < q.length) {
+        const k = q[qi++];
+        const d = dist.get(k);
+        if (d >= cap) continue;
+        const comma = k.indexOf(',');
+        const x = +k.slice(0, comma);
+        const y = +k.slice(comma + 1);
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                const nx = x + dx;
+                const ny = y + dy;
+                if (nx < 0 || ny < 0 || nx > 49 || ny > 49) continue;
+                if (terrain.get(nx, ny) === wall) continue;
+                const nk = nx + ',' + ny;
+                if (dist.has(nk) || (blocked && blocked.has(nk))) continue;
+                dist.set(nk, d + 1);
+                q.push(nk);
+            }
+        }
+    }
+    return dist;
+}
+
+function liveRoadKeys(room) {
+    const keys = new Set();
+    const structs = (room && room.structures) || [];
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (s && s.pos && s.structureType === STRUCTURE_ROAD) {
+            keys.add(s.pos.x + ',' + s.pos.y);
+        }
+    }
+    return keys;
+}
+
+function roadFingerprint(room) {
+    let n = 0;
+    let sig = 0;
+    const structs = (room && room.structures) || [];
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (!s || !s.pos || s.structureType !== STRUCTURE_ROAD) continue;
+        n++;
+        sig = (sig * 33 + s.pos.x + s.pos.y * 50) | 0;
+    }
+    return n + ':' + sig;
+}
+
+/**
+ * Terrain-only key path from the hub, 2-wide on core lanes. Computed before
+ * extras land so fill can skip those tiles instead of relocating after.
+ */
+function emptyRoomKeyPathKeys(room, hub, terrain, geom) {
+    const out = new Set();
+    if (!terrain || !hub) return out;
+    const cacheKey = (room && room.name ? room.name : '') + ':' + hub.x + ',' + hub.y;
+    if (room && room._emptyKeyPathKey === cacheKey && room._emptyKeyPath && room._emptyKeyPath.size) {
+        return room._emptyKeyPath;
+    }
+    const spec = roomAccessSpec(room);
+    spec.core = [{x: hub.x, y: hub.y}];
+    if (geom) {
+        const core = geom.core || [];
+        for (let i = 0; i < core.length; i++) {
+            const c = core[i];
+            if (c.structureType === STRUCTURE_STORAGE || c.structureType === STRUCTURE_SPAWN) {
+                spec.core.push({x: hub.x + c.x, y: hub.y + c.y});
+            }
+        }
+    }
+    let info;
+    try {
+        info = planAccess.keyPathsStayOpen(terrain, hub, new Set(), spec, FASTFILL_KEY_PATH_SLACK);
+    } catch (e) {
+        return out;
+    }
+    const path = (info && info.emptyPath) || out;
+    const widened = widenPathTwoWide(path, terrain);
+    if (room) {
+        if (widened && widened.size) {
+            room._emptyKeyPath = widened;
+            room._emptyKeyPathKey = cacheKey;
+        }
+    }
+    return widened;
+}
+
+function widenPathTwoWide(path, terrain) {
+    const out = new Set(path);
+    if (!path || !path.size || !terrain) return out;
+    const wall = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
+    const walk = (x, y) => {
+        if (x < 0 || y < 0 || x > 49 || y > 49) return false;
+        return terrain.get(x, y) !== wall;
+    };
+    const CARD = [[0, -1], [0, 1], [-1, 0], [1, 0]];
+    path.forEach(function (k) {
+        const comma = k.indexOf(',');
+        const x = +k.slice(0, comma);
+        const y = +k.slice(comma + 1);
+        const open = [];
+        for (let i = 0; i < 4; i++) {
+            const nx = x + CARD[i][0];
+            const ny = y + CARD[i][1];
+            if (!walk(nx, ny)) continue;
+            const nk = nx + ',' + ny;
+            if (path.has(nk)) continue;
+            open.push(nk);
+        }
+        if (open.length === 1) out.add(open[0]);
+    });
+    return out;
+}
+
+function filledSeatNeighborKeys(hub, geom, cluster) {
+    const filled = new Set(cluster || []);
+    if (!hub || !geom) return filled;
+    const seats = geom.seats || [];
+    for (let i = 0; i < seats.length; i++) {
+        const sx = hub.x + seats[i].x;
+        const sy = hub.y + seats[i].y;
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                filled.add((sx + dx) + ',' + (sy + dy));
+            }
+        }
+    }
+    const cl = geom.cluster || [];
+    for (let i = 0; i < cl.length; i++) {
+        filled.add((hub.x + cl[i].x) + ',' + (hub.y + cl[i].y));
+    }
+    return filled;
+}
+
+function pinchesCoreLane(terrain, x, y, wall, laneKeys, blocked) {
+    if (!laneKeys || !laneKeys.size) return false;
+    const k = x + ',' + y;
+    if (laneKeys.has(k)) return true;
+    const walk = (tx, ty) => {
+        if (tx < 0 || ty < 0 || tx > 49 || ty > 49) return false;
+        if (terrain.get(tx, ty) === wall) return false;
+        if (blocked && blocked.has(tx + ',' + ty)) return false;
+        return true;
+    };
+    const CARD = [[0, -1], [0, 1], [-1, 0], [1, 0]];
+    for (let i = 0; i < 4; i++) {
+        const lx = x + CARD[i][0];
+        const ly = y + CARD[i][1];
+        if (!laneKeys.has(lx + ',' + ly)) continue;
+        let open = 0;
+        for (let j = 0; j < 4; j++) {
+            const nx = lx + CARD[j][0];
+            const ny = ly + CARD[j][1];
+            if (nx === x && ny === y) continue;
+            if (walk(nx, ny)) open++;
+        }
+        if (open < 2) return true;
+    }
+    return false;
 }
 
 /**
@@ -1466,7 +1661,6 @@ function fillRoadAdjacentExtras(room, tiles, opts) {
         haveSet.add(k);
     }
     tiles = cleaned;
-    if (tiles.length >= DYNAMIC_EXTENSION_TARGET) return tiles;
     let sx = hub.x + 1;
     let sy = hub.y;
     let tx = hub.x - 1;
@@ -1491,9 +1685,40 @@ function fillRoadAdjacentExtras(room, tiles, opts) {
     const parity = o.parity != null ? o.parity : !fastfill;
     const roadSet = o.roadSet || plannedRoadKeysForFill(room, hub, geom);
     const hopCap = o.hopCap != null ? o.hopCap : FASTFILL_HAULER_WALK_MAX;
-    let hopDist = roadHopMap(roadSet, storage);
-    const refreshHop = () => { hopDist = roadHopMap(roadSet, storage); };
-    const reservedWalk = o.reserved !== undefined ? o.reserved : reservedAccessKeys(room);
+    const liveRoads = liveRoadKeys(room);
+    const liveHop = roadHopMap(liveRoads, storage);
+    let hopDist = liveHop.size ? liveHop : roadHopMap(roadSet, storage);
+    const walkBlocked = new Set(occupied);
+    // Unfilled-hauler hop is a fastfill check. Dynamic skip saves the walk
+    // flood (E2N2 replan CPU).
+    let walkDist = new Map();
+    const loadWalkHop = () => {
+        if (parity) { walkDist = new Map(); return; }
+        const wk = storage.x + ',' + storage.y + ':' + liveRoads.size;
+        if (room._walkHopTick === Game.time && room._walkHopKey === wk && room._walkHop) {
+            walkDist = room._walkHop;
+            return;
+        }
+        walkDist = walkHopMap(terrain, storage, walkBlocked, wall, hopCap);
+        room._walkHop = walkDist;
+        room._walkHopKey = wk;
+        room._walkHopTick = Game.time;
+    };
+    loadWalkHop();
+    const refreshHop = () => {
+        const live = roadHopMap(liveRoadKeys(room), storage);
+        hopDist = live.size ? live : roadHopMap(roadSet, storage);
+        loadWalkHop();
+    };
+    const reservedWalk = new Set(o.reserved !== undefined ? o.reserved : reservedAccessKeys(room));
+    // Dynamic extras reserve the empty-room key path so E2N2 source walks
+    // stay inside slack 12. Fastfill stamp extras do not: skipping that
+    // whole path was the only way rooms stayed at 60, and blocking it
+    // shuffled E8N1 onto the rampart line.
+    if (parity) {
+        emptyRoomKeyPathKeys(room, hub, terrain, geom).forEach(function (k) { emptyPath.add(k); });
+    }
+    const filledSeats = filledSeatNeighborKeys(hub, geom, cluster);
 
     const extraLegal = (x, y, ignoreHop, ignoreParity, ignoreInterior) => {
         if (x < 2 || x > 47 || y < 2 || y > 47) return false;
@@ -1501,38 +1726,49 @@ function fillRoadAdjacentExtras(room, tiles, opts) {
         if (haveSet.has(k) || cluster.has(k) || blocked.has(k)) return false;
         if (emptyPath.has(k) || harvest.has(k) || roadSet.has(k)) return false;
         if (reservedWalk && reservedWalk.has(k)) return false;
+        if (pinchesCoreLane(terrain, x, y, wall, reservedWalk, blocked)
+            || pinchesCoreLane(terrain, x, y, wall, emptyPath, blocked)) {
+            return false;
+        }
         if (!parity && pinchesExitCorridor(terrain, x, y, wall)) return false;
         if (!ignoreInterior && interior && interior.size && !interior.has(k)) return false;
+        if (!ignoreInterior && interior && interior.size) {
+            let nearOut = false;
+            for (let dy = -2; dy <= 2 && !nearOut; dy++) {
+                for (let dx = -2; dx <= 2; dx++) {
+                    if (Math.max(Math.abs(dx), Math.abs(dy)) >= 3) continue;
+                    const ix = x + dx;
+                    const iy = y + dy;
+                    if (ix < 0 || iy < 0 || ix > 49 || iy > 49) { nearOut = true; break; }
+                    if (terrain.get(ix, iy) === wall) continue;
+                    if (!interior.has(ix + ',' + iy)) { nearOut = true; break; }
+                }
+            }
+            if (nearOut) return false;
+        }
         if (terrain.get(x, y) === wall) return false;
         if (!tileStandoffOk(x, y, 'extension', exitDist)) return false;
         if (Math.max(Math.abs(x - sx), Math.abs(y - sy)) <= 1) return false;
         if (Math.max(Math.abs(x - tx), Math.abs(y - ty)) <= 1) return false;
         if (parity && !ignoreParity && hub && !isHubRelativeExtensionParity(hub, x, y)) return false;
-        if (skipRoads.size) {
-            for (let dy = -1; dy <= 1; dy++) {
-                for (let dx = -1; dx <= 1; dx++) {
-                    if (!dx && !dy) continue;
-                    if (skipRoads.has((x + dx) + ',' + (y + dy))) {
-                        // Hub-collar packing boxed storage roads. Still allow
-                        // the tile when another through-road also touches it.
-                    }
-                }
-            }
-        }
         let nearRoad = false;
         let nearSkipOnly = true;
         for (let dy = -1; dy <= 1 && !nearRoad; dy++) {
             for (let dx = -1; dx <= 1; dx++) {
                 if (!dx && !dy) continue;
                 const rk = (x + dx) + ',' + (y + dy);
-                if (!roadSet.has(rk)) continue;
+                if (!hopDist.has(rk) && !roadSet.has(rk) && !liveRoads.has(rk)) continue;
                 nearRoad = true;
                 if (!skipRoads.has(rk)) nearSkipOnly = false;
             }
         }
         if (!nearRoad) return false;
         if (skipRoads.size && nearSkipOnly) return false;
-        if (!ignoreHop && hopDist.size && !extraTouchesHopRoad(x, y, hopDist, hopCap)) return false;
+        // Checker hop is min(road, walk) to a road neighbor. Live-road-only
+        // dropped W8N6 to 59; walk-only let E8N1 extras land at hop 13.
+        const hopRoads = liveRoads.size ? liveRoads : roadSet;
+        if (!parity && !ignoreHop && (hopDist.size || walkDist.size)
+            && !extraTouchesHopRoad(x, y, hopDist, hopCap, walkDist, hopRoads)) return false;
         if (parity) {
             const walk = exitDist && exitDist.length ? (exitDist[y * 50 + x] || 0)
                 : Math.min(x, y, 49 - x, 49 - y);
@@ -1541,6 +1777,30 @@ function fillRoadAdjacentExtras(room, tiles, opts) {
         }
         return true;
     };
+
+    // Filter unfilled extras that fail hop/road/key-path/2-wide at this
+    // tick. Cluster/seat tiles stay. Dropped slots refill from the pool;
+    // do not hop-relocate.
+    {
+        const kept = [];
+        haveSet.clear();
+        for (let i = 0; i < tiles.length; i++) {
+            const t = tiles[i];
+            const k = t.x + ',' + t.y;
+            if (filledSeats.has(k) || cluster.has(k)) {
+                kept.push(t);
+                haveSet.add(k);
+                continue;
+            }
+            blocked.delete(k);
+            if (extraLegal(t.x, t.y, false, true, true)) {
+                kept.push(t);
+                haveSet.add(k);
+                blocked.add(k);
+            }
+        }
+        tiles = kept;
+    }
 
     const takeAround = (rx, ry, cap) => {
         if (skipRoads.has(rx + ',' + ry)) return 0;
@@ -1574,11 +1834,25 @@ function fillRoadAdjacentExtras(room, tiles, opts) {
 
     const scanRoads = () => {
         const list = [];
-        roadSet.forEach(function (k) {
-            if (skipRoads.has(k)) return;
+        const seen = new Set();
+        const push = (k) => {
+            if (!k || skipRoads.has(k) || seen.has(k)) return;
+            seen.add(k);
             const comma = k.indexOf(',');
             list.push({x: +k.slice(0, comma), y: +k.slice(comma + 1)});
-        });
+        };
+        if (hopDist.size) {
+            hopDist.forEach(function (d, k) {
+                if (d <= hopCap) push(k);
+            });
+        }
+        const considerWalk = (k) => {
+            if (!walkDist.size || !walkDist.has(k)) return;
+            if (walkDist.get(k) <= hopCap) push(k);
+        };
+        roadSet.forEach(considerWalk);
+        liveRoads.forEach(considerWalk);
+        if (!list.length) roadSet.forEach(push);
         list.sort((a, b) => Math.max(Math.abs(a.x - hub.x), Math.abs(a.y - hub.y))
             - Math.max(Math.abs(b.x - hub.x), Math.abs(b.y - hub.y))
             || a.y - b.y || a.x - b.x);
@@ -1591,7 +1865,7 @@ function fillRoadAdjacentExtras(room, tiles, opts) {
 
     const CARD = [[0, -1], [0, 1], [-1, 0], [1, 0]];
     let spurGuard = 0;
-    while (tiles.length < DYNAMIC_EXTENSION_TARGET && o.allowSpurs !== false && spurGuard++ < 24) {
+    while (tiles.length < DYNAMIC_EXTENSION_TARGET && o.allowSpurs !== false && !liveHop.size && spurGuard++ < 24) {
         let placed = 0;
         let addedRoad = 0;
         const current = [];
@@ -1627,13 +1901,12 @@ function fillRoadAdjacentExtras(room, tiles, opts) {
     }
 
     if (tiles.length < DYNAMIC_EXTENSION_TARGET && !parity && o.allowLastPass !== false) {
-        // Last pass: any legal road-adjacent tile. Ignore hop/parity/interior
-        // that left 56–59 with open shoulders still empty. Reserved exit
-        // corridors still skip, so a 2-wide notch is not packed.
+        // Last pass: hop-legal road-adjacent tiles. When the seal exists,
+        // stay ≥3 inside it so extras do not hug the outer rampart line.
+        const ignoreInterior = !(interior && interior.size);
         for (let y = 2; y <= 47 && tiles.length < DYNAMIC_EXTENSION_TARGET; y++) {
             for (let x = 2; x <= 47 && tiles.length < DYNAMIC_EXTENSION_TARGET; x++) {
-                if (!extraLegal(x, y, true, true, true)) continue;
-                if (!hopDist.size || !extraTouchesHopRoad(x, y, hopDist, hopCap)) continue;
+                if (!extraLegal(x, y, false, true, ignoreInterior)) continue;
                 const k = x + ',' + y;
                 haveSet.add(k);
                 blocked.add(k);
@@ -1646,14 +1919,9 @@ function fillRoadAdjacentExtras(room, tiles, opts) {
         // (reserved walks, hop 12, wrap) and left rooms at 17–56 with open
         // road shoulders Bob could see. Take any tile placement would accept.
         const excluded = o.excluded || buildLayoutExcluded(room);
+        const ignoreInterior = !(interior && interior.size);
         const takeClassified = (x, y) => {
-            const k = x + ',' + y;
-            if (haveSet.has(k) || cluster.has(k) || blocked.has(k) || roadSet.has(k)) return false;
-            if (emptyPath.has(k) || harvest.has(k)) return false;
-            if (reservedWalk && reservedWalk.has(k)) return false;
-            if (x < 2 || x > 47 || y < 2 || y > 47) return false;
-            if (!parity && pinchesExitCorridor(terrain, x, y, wall)) return false;
-            if (terrain.get(x, y) === wall) return false;
+            if (!extraLegal(x, y, false, true, ignoreInterior)) return false;
             try {
                 const classOpts = parity ? {exitClearance: EXTENSION_EXIT_CLEARANCE_MIN} : undefined;
                 if (classifyExtensionTile(room, new RoomPosition(x, y, room.name), excluded, classOpts) !== 'ok') {
@@ -1662,6 +1930,7 @@ function fillRoadAdjacentExtras(room, tiles, opts) {
             } catch (e) {
                 return false;
             }
+            const k = x + ',' + y;
             haveSet.add(k);
             blocked.add(k);
             tiles.push({x, y});
@@ -1790,9 +2059,8 @@ function harvestKeysForFill(room, hub) {
 }
 
 /**
- * Dynamic extras can sit one tile off the reserved chain and grow a source
- * walk past slack 12. Relocate only when keyPathsStayOpen actually fails so
- * rooms that already pass keep their packed tiles.
+ * Dynamic extras skip the empty-room key path and hop-cap storage-net
+ * shoulders at placement (fillRoadAdjacentExtras). No post-hoc relocate.
  */
 function keepDynamicKeyPaths(room, tiles) {
     if (!tiles || !tiles.length) return tiles || [];
@@ -1805,77 +2073,18 @@ function keepDynamicKeyPaths(room, tiles) {
     if (mode === 'fastfill') return tiles;
     const hub = resolveHubXY(room);
     if (!hub) return tiles;
-    let terrain = null;
-    try {
-        terrain = Game.map.getRoomTerrain(room.name);
-    } catch (e) {
-        return tiles;
-    }
-    if (!terrain) return tiles;
-    let sig = tiles.length + ':';
+    let sig = tiles.length + ':R' + roadFingerprint(room) + ':';
     for (let i = 0; i < tiles.length; i++) sig += tiles[i].x + ',' + tiles[i].y + ';';
     if (room._dynKeepKey === sig && room._dynKeepTick === Game.time && room._dynKeepResult) {
         return room._dynKeepResult;
     }
-    const spec = roomAccessSpec(room);
-    spec.core = [{x: hub.x, y: hub.y}];
-    const obstaclesOf = (list) => {
-        const keys = new Set();
-        const tpl = stampForAccessReserve(room);
-        planAccess.obstacleKeys(terrain, hub, tpl).forEach(function (k) { keys.add(k); });
-        const live = room.structures || [];
-        for (let i = 0; i < live.length; i++) {
-            const s = live[i];
-            if (!s || !s.pos) continue;
-            const t = s.structureType;
-            if (t === STRUCTURE_ROAD || t === STRUCTURE_RAMPART || t === STRUCTURE_CONTAINER
-                || t === STRUCTURE_EXTENSION) continue;
-            keys.add(s.pos.x + ',' + s.pos.y);
-        }
-        for (let i = 0; i < list.length; i++) keys.add(list[i].x + ',' + list[i].y);
-        return keys;
-    };
-    const score = (list) => planAccess.keyPathsStayOpen(terrain, hub, obstaclesOf(list), spec, FASTFILL_KEY_PATH_SLACK);
-    let info = score(tiles);
-    if (info.ok) {
-        room._dynKeepKey = sig;
-        room._dynKeepTick = Game.time;
-        room._dynKeepResult = tiles;
-        return tiles;
-    }
     const harvest = harvestKeysForFill(room, hub);
-    const cluster = new Set();
-    const widenPath = (set) => {
-        const out = new Set(set);
-        set.forEach(function (k) {
-            const comma = k.indexOf(',');
-            const x = +k.slice(0, comma);
-            const y = +k.slice(comma + 1);
-            for (let dy = -1; dy <= 1; dy++) {
-                for (let dx = -1; dx <= 1; dx++) out.add((x + dx) + ',' + (y + dy));
-            }
-        });
-        return out;
-    };
-    let next = tiles;
-    for (let guard = 0; !info.ok && next.length && guard < 3; guard++) {
-        const onPath = widenPath(info.plannedPath || info.emptyPath || new Set());
-        const relocated = [];
-        for (let i = 0; i < next.length; i++) {
-            const t = next[i];
-            if (!onPath.has(t.x + ',' + t.y)) relocated.push(t);
-        }
-        if (relocated.length === next.length) break;
-        const blocked2 = obstaclesOf([]);
-        for (let i = 0; i < relocated.length; i++) blocked2.add(relocated[i].x + ',' + relocated[i].y);
-        const filled = fillRoadAdjacentExtras(room, relocated, {
-            hub, cluster, emptyPath: onPath, harvest, blocked: blocked2, parity: true,
-        });
-        if (filled.length < DYNAMIC_EXTENSION_TARGET) break;
-        next = filled;
-        info = score(next);
-    }
-    room._dynKeepKey = next.length + ':';
+    const blocked2 = new Set();
+    for (let i = 0; i < tiles.length; i++) blocked2.add(tiles[i].x + ',' + tiles[i].y);
+    const next = fillRoadAdjacentExtras(room, tiles, {
+        hub, cluster: new Set(), harvest, blocked: blocked2, parity: true,
+    });
+    room._dynKeepKey = next.length + ':R' + roadFingerprint(room) + ':';
     for (let i = 0; i < next.length; i++) room._dynKeepKey += next[i].x + ',' + next[i].y + ';';
     room._dynKeepTick = Game.time;
     room._dynKeepResult = next;
@@ -1909,9 +2118,10 @@ function applyRoadAdjacentFill(room, extensions, hub, extraBlocked) {
 }
 
 /**
- * Keep filled cluster tiles. Move unfilled extras off empty-room key paths
- * onto other walkable tiles within the hauler hop cap, instead of only
- * dropping them. Cluster tiles stay even when they already grow a path;
+ * Keep filled cluster tiles. Unfilled extras must already 8-touch a
+ * hop-cap storage-net road; illegal tiles are dropped and the pool
+ * refills to 60. Empty-room key paths and 2-wide core lanes are reserved
+ * before extras land. Cluster tiles stay even when they sit on a path;
  * hub pick is what rejects a stamp that walls an exit.
  */
 function keepFastfillKeyPaths(room, filled) {
@@ -1920,7 +2130,7 @@ function keepFastfillKeyPaths(room, filled) {
     if (!hub) return filled;
     let sig = have.length + ':';
     for (let i = 0; i < have.length; i++) sig += have[i].x + ',' + have[i].y + ';';
-    let occ = '';
+    let occ = 'R' + roadFingerprint(room) + ';';
     const structs = room.structures || [];
     for (let i = 0; i < structs.length; i++) {
         const s = structs[i];
@@ -1953,7 +2163,6 @@ function keepFastfillKeyPaths(room, filled) {
             spec.core.push({x: hub.x + c.x, y: hub.y + c.y});
         }
     }
-    const slack = FASTFILL_KEY_PATH_SLACK;
     const obstaclesOf = (tiles) => {
         const keys = new Set();
         const tpl = stampForAccessReserve(room);
@@ -1964,10 +2173,6 @@ function keepFastfillKeyPaths(room, filled) {
             keys.add(t.x + ',' + t.y);
         }
         return keys;
-    };
-    const score = (tiles) => {
-        if (!terrain) return {ok: true, emptyPath: new Set()};
-        return planAccess.keyPathsStayOpen(terrain, hub, obstaclesOf(tiles), spec, slack);
     };
     const clusterTiles = [];
     const extras = [];
@@ -2027,43 +2232,13 @@ function keepFastfillKeyPaths(room, filled) {
         if (kept.length !== tiles.length) {
             const blocked3 = obstaclesOf(clusterTiles);
             for (let i = 0; i < kept.length; i++) blocked3.add(kept[i].x + ',' + kept[i].y);
-            tiles = fillRoadAdjacentExtras(room, kept, {
+            const refilled = fillRoadAdjacentExtras(room, kept, {
                 hub, geom, cluster, harvest, blocked: blocked3, skipRoads: hubRoad, parity: false,
-                allowClassified: false,
-                allowLastPass: false,
             });
-        }
-    }
-
-    let info = score(tiles);
-    const widenPath = (set) => {
-        const out = new Set(set);
-        set.forEach(function (k) {
-            const comma = k.indexOf(',');
-            const x = +k.slice(0, comma);
-            const y = +k.slice(comma + 1);
-            for (let dy = -1; dy <= 1; dy++) {
-                for (let dx = -1; dx <= 1; dx++) out.add((x + dx) + ',' + (y + dy));
-            }
-        });
-        return out;
-    };
-    for (let guard = 0; !info.ok && tiles.length > clusterTiles.length && guard < 3; guard++) {
-        const onPath = widenPath(info.plannedPath || info.emptyPath || new Set());
-        const relocated = [];
-        for (let i = 0; i < tiles.length; i++) {
-            const t = tiles[i];
-            if (cluster.has(t.x + ',' + t.y) || !onPath.has(t.x + ',' + t.y)) {
-                relocated.push(t);
+            if (refilled.length >= DYNAMIC_EXTENSION_TARGET || refilled.length >= tiles.length) {
+                tiles = refilled;
             }
         }
-        if (relocated.length === tiles.length) break;
-        const blocked2 = obstaclesOf(clusterTiles);
-        for (let i = 0; i < relocated.length; i++) blocked2.add(relocated[i].x + ',' + relocated[i].y);
-        tiles = fillRoadAdjacentExtras(room, relocated, {
-            hub, geom, cluster, emptyPath: onPath, harvest, blocked: blocked2, skipRoads: hubRoad, parity: false,
-        });
-        info = score(tiles);
     }
 
     const live = tiles.length;
