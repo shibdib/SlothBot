@@ -345,6 +345,23 @@ assert(sixRoom.memory.labBlacklist.length === 1, 'built-lab room lost its blocke
 delete sixRoom.memory.labBlacklist;
 console.log('empty lab room re-searches once with blocked tiles cleared');
 
+// Lab padding keeps every lab reachable from the core: a lab ringed by other
+// labs and fixed structures (boxed in) is rejected.
+const reachRoom = {name: 'W0N3', memory: {bunkerHub: {x: 25, y: 25}},
+    controller: {my: true, level: 8, pos: {x: 20, y: 20, roomName: 'W0N3'}},
+    structures: [], constructionSites: [], labs: [], towers: [], sources: []};
+Game.rooms.W0N3 = reachRoom;
+const boxRing = [];
+for (let y = 29; y <= 31; y++) for (let x = 29; x <= 31; x++) boxRing.push({x: x, y: y});
+assert(anchors.labTilesReachable(reachRoom, boxRing) === false, 'boxed-in centre lab accepted');
+assert(anchors.labTilesReachable(reachRoom, boxRing.filter(function (t) { return !(t.x === 31 && t.y === 30); })) === true, 'lab with an open side rejected');
+const twoRows = [];
+for (let x = 29; x <= 33; x++) { twoRows.push({x: x, y: 30}); twoRows.push({x: x, y: 31}); }
+assert(anchors.labTilesReachable(reachRoom, twoRows) === true, 'two-row lab block rejected');
+reachRoom.structures.push({structureType: 'constructedWall', pos: {x: 31, y: 30, roomName: 'W0N3'}});
+assert(anchors.labTilesReachable(reachRoom, boxRing.filter(function (t) { return !(t.x === 31 && t.y === 30); })) === false, 'lab sealed by a wall accepted');
+console.log('lab padding rejects boxed-in labs');
+
 // Towers dev already planned stay off the lab stamp and the access road.
 const towerXY = [[13, 41], [16, 43], [17, 31], [19, 31]];
 let towersDestroyed = 0;
