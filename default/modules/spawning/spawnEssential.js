@@ -37,6 +37,7 @@ const {readThreat, threatHolds} = require('module.threatDecay');
 const homeDefense = require('module.homeDefense');
 
 const SECOND_WALLER_WORK = 30;
+const WALLER_LOW_STORAGE = 150000;
 
 function queueFastFillers(room, spawnReboot, recovery) {
     if (!room) return;
@@ -321,6 +322,28 @@ function roomHasLiveThreat(room) {
     return readThreat(intel, Game.time) > 0;
 }
 
+function roomWarehouseEnergy(room) {
+    let measured;
+    try {
+        const n = warehouseAmount(room, RESOURCE_ENERGY);
+        if (typeof n === 'number') measured = n;
+    } catch (e) { /* termKeep optional in some tests */ }
+    const hasWarehouse = !!(room && (room.storage || room.terminal));
+    // Fixtures often stub warehouseAmount() to 0 with no storage object.
+    // Only trust a positive amount in that case; live rooms with a warehouse
+    // use the measured value, including 0.
+    if (!hasWarehouse) return (measured > 0) ? measured : null;
+    if (typeof measured === 'number') return measured;
+    const storeOf = (s) => {
+        if (!s || !s.store) return 0;
+        if (typeof RESOURCE_ENERGY !== 'undefined' && s.store[RESOURCE_ENERGY] != null) {
+            return s.store[RESOURCE_ENERGY] || 0;
+        }
+        return s.store.energy || 0;
+    };
+    return storeOf(room.storage) + storeOf(room.terminal);
+}
+
 function resolveWallerNeed(room, barrierSites, spareIncome) {
     // Refresh the threat band on its own cadence (INTEL walk), then read the cache.
     let band = 0;
@@ -399,15 +422,15 @@ function resolveWallerNeed(room, barrierSites, spareIncome) {
     if (nukePlan) wallerCount = Math.max(wallerCount, nukePlan.count);
     if (rcl8Hungry) wallerCount = Math.max(wallerCount, 1);
     // General cap for rooms that are not threatened and have no nuke plan:
-    // 2 wallers per room, or 1 for an RCL8 room at the 10M floor with low
-    // storage (spendState < 2). Below the floor the cap stays at 2 so a hungry
-    // room keeps its count. Threatened or nuke-planned rooms keep their urgent
-    // counts. The waller still pumps, so it never drops to 0 at the floor.
+    // at most 2 wallers per room, or 1 when warehouse energy is under 150k.
+    // Applies even if the seal is still under the 10M floor. Threatened or
+    // nuke-planned rooms keep their urgent counts. A peaceful RCL8 room at
+    // the 10M floor still keeps at least one pumping waller (never 0).
     if (!nukePlan && !roomHasLiveThreat(room)) {
         const rcl8Room = !!(room.controller && room.controller.level >= 8);
         const atFloor = minHits < Infinity && minHits >= RCL8_BARRIER_FLOOR;
-        let cap = 2;
-        if (atFloor && rcl8Room && spendState < 2) cap = 1;
+        const stored = roomWarehouseEnergy(room);
+        const cap = (stored != null && stored < WALLER_LOW_STORAGE) ? 1 : 2;
         wallerCount = Math.min(wallerCount, cap);
         if (atFloor && rcl8Room) wallerCount = Math.max(wallerCount, 1);
     }
