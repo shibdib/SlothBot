@@ -565,6 +565,13 @@ function resolveAssignment(target, opMemory, levelTarget, entry, intel) {
         } else if (!assigned) {
             if (hasInflightOpCreeps(target, opMemory.type)) return opMemory.assignedRoom;
             if (handleInvisibleAssignmentWait(target, opMemory)) return opMemory.assignedRoom;
+        } else if (entry && offensiveGate.isShortOpRequest(entry)
+            && offensiveGate.committedAttackOrigin(assigned, entry)
+            && offensiveGate.recordShortOpWait(assigned, entry)) {
+            // Committed harass/remoteDenial home: keep it while energy, ramparts,
+            // or readiness hold the wave. The reason is on Memory._spawnWhy.
+            // Skips the 100-tick unassign/steal in handleAssignmentReadinessWait.
+            return opMemory.assignedRoom;
         } else {
             if (Memory.targetRooms[target]) {
                 const tier = getOpTier(opMemory, entry);

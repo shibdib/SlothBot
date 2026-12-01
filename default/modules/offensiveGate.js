@@ -2,9 +2,12 @@
  * Per-room offensive spawn gate, siege abort, and invader-core squad size.
  *
  * A room under 150k stored energy, or whose weakest rampart is still under
- * the waller target, does not spawn room-denial, stronghold, or harass
- * bodies. Remote defense (border patrol) is defense, so it is never gated
- * here. Owned rooms under attack still spawn defenders.
+ * the waller target, does not spawn room-denial or stronghold bodies.
+ * Harass, remoteDenial, and contestRemote judge ramparts against the 10M
+ * floor instead, so the waller pump near an enemy room does not gate them.
+ * A harass or remote op already assigned to a room keeps that home and
+ * records its wait reason. Remote defense (border patrol) is defense, so it
+ * is never gated here. Owned rooms under attack still spawn defenders.
  * One room keeps at most one spawn on that work so a 3-spawn colony cannot
  * spend the whole queue on squads.
  *
@@ -24,6 +27,10 @@ const BODY_FAIL_ABORT = 20;
 const BACKOFF_BASE = 1500;
 const BACKOFF_CAP = 24000;
 const SPREAD_PENALTY = 5;
+// Remote ops judge ramparts against this absolute floor (the RCL8 barrier
+// floor), capped by the waller target. The waller pump's 30M/100M threat
+// bands protect the home, not a remote harass or denial squad.
+const SHORT_OP_RAMPART_FLOOR = 10000000;
 
 const OFFENSIVE_OPS = {
     roomDenial: 1,
@@ -31,6 +38,14 @@ const OFFENSIVE_OPS = {
     harass: 1,
     remoteDenial: 1,
     guard: 1,
+    contestRemote: 1,
+};
+
+// Remote ops: committed-home ops that judge ramparts against the short floor.
+const SHORT_OPS = {
+    harass: 1,
+    remoteDenial: 1,
+    contestRemote: 1,
 };
 
 const NON_COMBAT = {
@@ -118,6 +133,25 @@ function attackDest(item) {
     return (item && (item.destination || item.target)) || '';
 }
 
+/** Harass, remoteDenial, contestRemote: committed-home ops with the short rampart rule. */
+function isShortOpItem(item) {
+    return !!(item && SHORT_OPS[item.operation]);
+}
+
+function isShortOpRequest(item) {
+    return isShortOpItem(item) && isOffensiveRequest(item);
+}
+
+/**
+ * Waller target for a remote op. Capped at the 10M floor so a 30M/100M threat
+ * band on the home does not gate a harass or denial squad against a 12M wall.
+ */
+function shortOpRampartTarget(wallerTarget) {
+    const waller = +wallerTarget || 0;
+    if (!(waller > 0)) return 0;
+    return Math.min(waller, SHORT_OP_RAMPART_FLOOR);
+}
+
 /**
  * An origin already committed to this dest (boost hold or a forming wave)
  * must not be unassigned by the rampart / energy gate.
@@ -129,6 +163,9 @@ function committedAttackOrigin(room, item) {
     const op = (Memory.targetRooms && Memory.targetRooms[dest])
         || (Memory.auxiliaryTargets && Memory.auxiliaryTargets[dest]);
     if (!op || op.assignedRoom !== roomName) return false;
+    // A harass or remote op already assigned here keeps its home. Its waits
+    // are recorded by recordShortOpWait instead of unassigning it.
+    if (isShortOpItem(item)) return true;
 
     const now = (typeof Game !== 'undefined' && Game.time) || 0;
     let holdTicks = 3000;
@@ -152,9 +189,11 @@ function committedAttackOrigin(room, item) {
 function roomView(room, item) {
     if (!room) return {energy: 0, rampartMin: 0, rampartTarget: 0};
     const dest = attackDest(item);
+    // Remote ops cache apart from siege ops on the same dest: their target differs.
+    const cacheKey = isShortOpItem(item) ? dest + '|short' : dest;
     const tick = (typeof Game !== 'undefined') ? Game.time : 0;
     if (!room._offViews) room._offViews = {};
-    if (tick && room._offViewTick === tick && room._offViews[dest]) return room._offViews[dest];
+    if (tick && room._offViewTick === tick && room._offViews[cacheKey]) return room._offViews[cacheKey];
     let target = 0;
     try {
         const opts = dest ? {excludeThreatDests: [dest]} : undefined;
@@ -162,6 +201,7 @@ function roomView(room, item) {
     } catch (e) {
         target = 0;
     }
+    if (isShortOpItem(item)) target = shortOpRampartTarget(target);
     const view = {
         energy: storedEnergy(room),
         rampartMin: weakestRampart(room),
@@ -170,7 +210,7 @@ function roomView(room, item) {
     if (tick) {
         if (room._offViewTick !== tick) room._offViews = {};
         room._offViewTick = tick;
-        room._offViews[dest] = view;
+        room._offViews[cacheKey] = view;
         if (!dest) room._offView = view;
     }
     return view;
@@ -198,6 +238,43 @@ function roomBlocked(room, item) {
     } catch (e) { /* readiness optional in a harness */
     }
     return false;
+}
+
+/**
+ * Why a committed remote op is waiting, or '' when it can proceed. Uses the
+ * same energy, rampart, and readiness rules as roomBlocked, without the
+ * committed-home bypass.
+ */
+function shortOpWaitReason(room, item) {
+    if (!room || !item) return '';
+    if (!empireOffenseOpen()) return 'energy governor';
+    const view = roomView(room, item);
+    if ((+view.energy || 0) < ENERGY_FLOOR) {
+        return 'stored energy ' + Math.round(view.energy || 0) + ' under ' + ENERGY_FLOOR;
+    }
+    if (!roomEligible(view)) {
+        return 'ramparts ' + (view.rampartMin || 0) + ' under ' + view.rampartTarget;
+    }
+    try {
+        if (require('hcReadiness').militarySpawnHeld(room, item)) return 'spawn readiness';
+    } catch (e) { /* readiness optional in a harness */
+    }
+    return '';
+}
+
+/**
+ * Stamps the wait reason on Memory._spawnWhy for the attack dest. Returns the
+ * reason, or '' when the origin can proceed.
+ */
+function recordShortOpWait(room, item) {
+    const why = shortOpWaitReason(room, item);
+    if (!why) return '';
+    const dest = attackDest(item);
+    if (dest && typeof Memory !== 'undefined' && Memory) {
+        if (!Memory._spawnWhy) Memory._spawnWhy = {};
+        Memory._spawnWhy[dest] = 'origin wait: ' + why;
+    }
+    return why;
 }
 
 function militaryRenewAllowed(room) {
@@ -380,6 +457,11 @@ module.exports = {
     weakestRampart: weakestRampart,
     roomView: roomView,
     roomBlocked: roomBlocked,
+    isShortOpItem: isShortOpItem,
+    isShortOpRequest: isShortOpRequest,
+    shortOpRampartTarget: shortOpRampartTarget,
+    shortOpWaitReason: shortOpWaitReason,
+    recordShortOpWait: recordShortOpWait,
     militaryRenewAllowed: militaryRenewAllowed,
     offensiveSpawnBusy: offensiveSpawnBusy,
     coreSquadPlan: coreSquadPlan,

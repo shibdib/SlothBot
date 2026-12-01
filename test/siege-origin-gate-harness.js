@@ -227,6 +227,83 @@ check(gate.roomBlocked(home, item) === true, 'uncommitted origin under the 150k 
 Memory._boostHold = {room: 'W0N1', dest: 'W0N4', tick: 154, since: 154, need: {}};
 check(gate.roomBlocked(home, item) === false, 'a committed origin is not unassigned for a low energy floor either');
 
+// --- remote ops: a 30M waller pump near an enemy must not gate a 12M home ---
+function remoteItem(op, dest) {
+    return {role: op === 'harass' ? 'harasser' : 'longbow', operation: op, destination: dest};
+}
+
+resetWorld();
+const remoteHome = makeRoom('W0N1', {_storedE: 540000});
+setDist('W0N1', 'W0N4', 3);
+INTEL.W0N4 = {owner: 'Enemy'};
+rampartThreat.refreshRampartThreat(remoteHome, 154);
+check(flow.barrierHitsTarget(remoteHome, false, {excludeThreatDests: ['W0N3']}) === 30000000,
+    'a nearby enemy room lifts the waller pump to 30M for a remote dest');
+['harass', 'remoteDenial'].forEach((op) => {
+    const ri = remoteItem(op, 'W0N3');
+    const v = gate.roomView(remoteHome, ri);
+    check(v.rampartTarget === 10000000, op + ' gates ramparts on the 10M floor, not the 30M waller pump');
+    check(gate.roomEligible(v) === true, op + ' with 12M ramparts and 540k energy is eligible');
+    check(gate.roomBlocked(remoteHome, ri) === false,
+        op + ' is not blocked by the waller pump near an enemy room');
+});
+const siegeItem = {role: 'longbowSquad', operation: 'roomDenial', destination: 'W0N3'};
+const strongholdItem = {role: 'longbowSquad', operation: 'stronghold', destination: 'W0N3'};
+check(gate.roomView(remoteHome, siegeItem).rampartTarget === 30000000,
+    'roomDenial still uses the 30M waller target');
+check(gate.roomBlocked(remoteHome, siegeItem) === true,
+    'uncommitted roomDenial stays blocked by the 30M target');
+check(gate.roomBlocked(remoteHome, strongholdItem) === true,
+    'uncommitted stronghold stays blocked by the 30M target');
+
+// --- weak uncommitted origins still do not start work ---
+resetWorld();
+const weak = makeRoom('W0N1', {ramparts: [{id: 'r0', hits: 5000000}], _storedE: 540000});
+check(gate.roomBlocked(weak, remoteItem('harass', 'W0N3')) === true,
+    'a harass origin under the 10M floor is still blocked');
+check(gate.roomBlocked(weak, remoteItem('remoteDenial', 'W0N3')) === true,
+    'a remoteDenial origin under the 10M floor is still blocked');
+check(gate.roomBlocked(weak, {role: 'longbowSquad', operation: 'roomDenial', destination: 'W0N3'}) === true,
+    'uncommitted roomDenial from a weak room is blocked');
+
+resetWorld();
+const lowE = makeRoom('W0N1', {_storedE: 100000});
+check(gate.roomBlocked(lowE, {role: 'longbowSquad', operation: 'roomDenial', destination: 'W0N3'}) === true,
+    'uncommitted roomDenial from a room at 100k energy is blocked');
+
+// --- an assigned remote op with no hold or wave keeps its home ---
+resetWorld();
+const committed = makeRoom('W0N1', {_storedE: 540000});
+setDist('W0N1', 'W0N4', 3);
+INTEL.W0N4 = {owner: 'Enemy'};
+Memory.auxiliaryTargets.W0N3 = {type: 'harass', assignedRoom: 'W0N1'};
+const hItem = remoteItem('harass', 'W0N3');
+check(gate.committedAttackOrigin(committed, hItem) === true,
+    'an assigned harass origin with no hold or wave is committed');
+check(gate.committedAttackOrigin(committed, remoteItem('remoteDenial', 'W0N3')) === true,
+    'an assigned remoteDenial origin with no hold or wave is committed');
+
+committed._storedE = 100000;
+committed._offViewTick = 0;
+committed._offViews = {};
+check(gate.roomEligible(gate.roomView(committed, hItem)) === false,
+    'a harass origin under 150k energy is not eligible');
+check(gate.roomBlocked(committed, hItem) === false,
+    'a committed harass origin is not unassigned for low energy');
+const energyWhy = gate.recordShortOpWait(committed, hItem);
+check(/energy/.test(energyWhy), 'low energy records a harass wait reason');
+check(Memory._spawnWhy && /energy/.test(Memory._spawnWhy.W0N3),
+    'the energy wait reason is stamped on Memory._spawnWhy for the dest');
+
+committed._storedE = 540000;
+committed.ramparts = [{id: 'r0', hits: 5000000}];
+committed._offViewTick = 0;
+committed._offViews = {};
+check(gate.roomBlocked(committed, hItem) === false,
+    'a committed harass origin under the rampart floor is not unassigned');
+const rampWhy = gate.recordShortOpWait(committed, hItem);
+check(/ramparts/.test(rampWhy), 'weak ramparts record a harass wait reason');
+
 if (failed) {
     console.error(failed + ' failure(s)');
     process.exit(1);
