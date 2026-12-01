@@ -964,6 +964,7 @@ function rawEnergyNow(room) {
  */
 function roomCanFillNuker(room) {
     if (!room || !room.nuker) return false;
+    if (room.memory && room.memory.evacuate) return false;
     try {
         if (require('module.energyGovernor').roomInEnergyRecovery(room)) return false;
     } catch (e) { /* governor optional */
@@ -1211,6 +1212,7 @@ function powerSinkKeepAmount(room) {
 
 function roomCanProcessPower(room) {
     if (!room || !room.name) return false;
+    if (room.memory && room.memory.evacuate) return false;
     refreshPowerSinks();
     return powerProcessNames.has(room.name);
 }
