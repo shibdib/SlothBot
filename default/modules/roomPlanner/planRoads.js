@@ -7,7 +7,7 @@
  * plan.layers.roads.packed; PathFinder only reruns when the fingerprint changes.
  */
 
-const {getPlan, pushFailure, FailureCodes, shouldKeepEconomyAnchor} = require('planDoc');
+const {getPlan, pushFailure, FailureCodes, shouldKeepEconomyAnchor, rebuildActive, rebuildGate} = require('planDoc');
 const siteBudget = require('planSiteBudget');
 const {isPlannerShadow} = require('planFlag');
 const {computeLayoutPending} = require('planLayout');
@@ -284,6 +284,17 @@ function mayRemoveBuilt(room, obj, reason) {
         && !require('module.evacuate').rebuildMayDemolish(room, obj)) return false;
     if (room.memory.keepLiveLayout && reason !== 'hostile') return false;
     if (shouldKeepEconomyAnchor(room, obj, reason)) return false;
+    // Staged rebuild: the seal stays up, and extension retirement is paced.
+    // Rebuild reasons are exempt from the built-structure snapshot below, so
+    // an off-plan structure can come down without freezing new stamp tiles.
+    const rebuildOn = rebuildActive(room) && obj.my !== false;
+    const rebuildReason = rebuildOn && (reason === 'fastfill-replace' || reason === 'rebuild-retire');
+    if (rebuildOn) {
+        const t0 = obj.structureType || obj.type;
+        if (t0 === STRUCTURE_RAMPART && reason !== 'hostile') return false;
+        // Any extension removal (clearance included) is paced and floored while the layout moves.
+        if (t0 === STRUCTURE_EXTENSION && reason !== 'hostile' && !rebuildGate(room, obj, reason).ok) return false;
+    }
     // Snapshot not loaded: keep everything this tick.
     if (!snapReady(room)) return false;
     const sets = room._builtKeep || builtKeep(room);
@@ -297,7 +308,9 @@ function mayRemoveBuilt(room, obj, reason) {
         && !labOnTile(room, obj.pos.x, obj.pos.y)) {
         keep = true;
     }
-    if (type !== STRUCTURE_ROAD && sets.structs.has(type + '@' + key)) {
+    const exempt = rebuildReason && (type === STRUCTURE_EXTENSION || type === STRUCTURE_SPAWN
+        || type === STRUCTURE_STORAGE || type === STRUCTURE_TERMINAL || type === STRUCTURE_TOWER);
+    if (type !== STRUCTURE_ROAD && !exempt && sets.structs.has(type + '@' + key)) {
         keep = true;
     }
     const id = (keep ? 'keep:' : 'drop:') + type + ':' + key + ':' + reason;
