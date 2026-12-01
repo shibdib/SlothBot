@@ -1385,7 +1385,9 @@ function fastfillStampPinchesCardinal(terrain, hubX, hubY, rot, variant) {
 }
 
 function stampTrafficWalkableKind(kind) {
-    return kind === 'road' || kind === 'seat' || kind === 'hub'
+    // Seats are not through-tiles. Haul goes around the square; seating
+    // a filler on the shortest path fails construction traffic.
+    return kind === 'road' || kind === 'hub'
         || kind === STRUCTURE_CONTAINER || kind === 'container';
 }
 
@@ -1560,6 +1562,15 @@ function fastfillStampKeyPaths(terrain, hubX, hubY, rot, variant, spec) {
     add(geom.specials);
     add(geom.towers);
     add(geom.labs);
+    // Stamp extras are committed at pick. Leaving them out let a hub win
+    // whose outer ring boxed a source (W8N6 22,5). These tiles are already
+    // room-absolute (hub + offset).
+    const placed = fastfillExtensionTiles(hubX, hubY, null, rot, terrain, variant);
+    for (let i = 0; i < (placed || []).length; i++) {
+        const p = placed[i];
+        if (!p || p.x == null) continue;
+        obstacles.add(p.x + ',' + p.y);
+    }
     const local = spec ? Object.assign({}, spec) : {};
     local.core = [];
     const core = geom.core || [];
@@ -1574,6 +1585,33 @@ function fastfillStampKeyPaths(terrain, hubX, hubY, rot, variant, spec) {
 
 function fastfillStampKeyPathsOk(terrain, hubX, hubY, rot, variant, spec) {
     return fastfillStampKeyPaths(terrain, hubX, hubY, rot, variant, spec).ok;
+}
+
+/**
+ * Source, mineral, and controller walks that open terrain already reached
+ * must stay reachable after the stamp. Slack growth still ranks; boxing
+ * (plannedDist null) is a hard reject.
+ */
+function fastfillStampHarvestOk(info) {
+    if (!info) return true;
+    const metrics = info.metrics || [];
+    if (metrics.length) {
+        for (let i = 0; i < metrics.length; i++) {
+            const m = metrics[i];
+            if (!m || !m.id || String(m.id).indexOf('exit:') === 0) continue;
+            if (m.emptyDist == null) continue;
+            if (m.plannedDist == null) return false;
+        }
+        return true;
+    }
+    const failed = info.failed || [];
+    for (let i = 0; i < failed.length; i++) {
+        const id = failed[i];
+        if (!id) continue;
+        if (String(id).indexOf('exit:') === 0) continue;
+        return false;
+    }
+    return true;
 }
 
 function fastfillExtensionTiles(hubX, hubY, tileOpen, rot, terrain, variant, exitDist) {
@@ -1987,6 +2025,7 @@ module.exports = {
     fastfillStampTrafficOk,
     fastfillStampKeyPaths,
     fastfillStampKeyPathsOk,
+    fastfillStampHarvestOk,
     fastfillLabsFit,
     ensureTerrainExitDist,
     tileStandoffOk,

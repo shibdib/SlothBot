@@ -629,6 +629,23 @@ function testDualSquareOnlyAndHubCollar() {
     }
 }
 
+function testApronAndHarvestReject() {
+    const geom = templates.geomFor(0);
+    const roads = new Set(geom.roads.map(p => p.x + ',' + p.y));
+    assert.ok(roads.has('0,2'), 'south apron is a stamp through-road');
+    assert.ok(templates.fastfillStampHarvestOk({failed: []}));
+    assert.ok(templates.fastfillStampHarvestOk({failed: ['exit:1']}), 'exit growth is not a harvest reject');
+    assert.ok(!templates.fastfillStampHarvestOk({failed: ['source:0']}), 'a boxed source rejects the stamp');
+    assert.ok(!templates.fastfillStampHarvestOk({failed: ['mineral:0', 'exit:3']}));
+    assert.ok(!templates.fastfillStampHarvestOk({failed: ['controller']}));
+    assert.ok(templates.fastfillStampHarvestOk({
+        metrics: [{id: 'source:0', emptyDist: 10, plannedDist: 22}],
+    }), 'slack growth still ranks; it does not hard-reject');
+    assert.ok(!templates.fastfillStampHarvestOk({
+        metrics: [{id: 'source:0', emptyDist: 10, plannedDist: null}],
+    }), 'an unreachable source hard-rejects');
+}
+
 function testUnfilledAccessAndRelocate() {
     for (let variant = 0; variant < 3; variant++) {
         const geom = templates.geomFor(0, variant);
@@ -666,6 +683,7 @@ testRampartSeeds();
 testFiller();
 testHaulerExclusion();
 testForceConvert();
+testApronAndHarvestReject();
 testUnfilledAccessAndRelocate();
 testDualSquareOnlyAndHubCollar();
 console.log('fastfill-layout-harness ok');

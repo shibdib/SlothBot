@@ -24,6 +24,7 @@ const {
     fastfillStampBlocksCorridor,
     fastfillStampTrafficOk,
     fastfillStampKeyPaths,
+    fastfillStampHarvestOk,
     fastfillLabsFit,
     fastfillCountOpenExtensions,
     fastfillCountHopExtensions,
@@ -1156,6 +1157,7 @@ function findFastfillAnchor(room, opts) {
         if (c.keyGrowth != null) return c;
         const info = fastfillStampKeyPaths(terrain, c.x, c.y, c.rot, c.variant, accessSpec);
         c.keyOk = !!(info && info.ok);
+        c.harvestOk = fastfillStampHarvestOk(info);
         c.keyGrowth = keyGrowthOf(info);
         return c;
     };
@@ -1179,6 +1181,7 @@ function findFastfillAnchor(room, opts) {
             if (!fastfillStampLeavesExits(terrain, c.x, c.y, c.rot, c.variant)) continue;
             if (!fastfillStampTrafficOk(terrain, c.x, c.y, c.rot, c.variant, trafficGoals)) continue;
             scoreKeyPaths(c);
+            if (!c.harvestOk) continue;
             c.hopN = fastfillCountHopExtensions(terrain, c.x, c.y, tileOk, c.rot, exitDist, c.variant);
             if (betterKeyPick(pick.best, c)) pick.best = c;
         }
@@ -1244,6 +1247,7 @@ function findFastfillAnchor(room, opts) {
             if (!fastfillStampLeavesExits(terrain, c.x, c.y, c.rot, c.variant)) continue;
             if (!fastfillStampTrafficOk(terrain, c.x, c.y, c.rot, c.variant, trafficGoals)) continue;
             scoreKeyPaths(c);
+            if (!c.harvestOk) continue;
             c.hopN = fastfillCountHopExtensions(terrain, c.x, c.y, tileOk, c.rot, exitDist, c.variant);
             if (betterKeyPick(best, c)) best = c;
         }

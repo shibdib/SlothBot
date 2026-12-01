@@ -963,6 +963,22 @@ function checkTraffic(layout, objects, plan) {
     if (!hub) {
         return {name: 'traffic', ok: false, failures: [{reason: 'no hub to score traffic from', x: null, y: null}], metrics};
     }
+    const seatKeys = new Set();
+    if (planMode(plan) === 'fastfill') {
+        const seats = (plan && plan.anchors && plan.anchors.seats) || [];
+        if (seats.length) {
+            for (const s of seats) seatKeys.add(key(s.x, s.y));
+        } else {
+            for (const o of FASTFILL_SEAT_OFFSETS_OF(plan)) {
+                seatKeys.add(key(hub.x + o.x, hub.y + o.y));
+            }
+        }
+    }
+    const walkAroundSeats = (t, objs, x, y) => {
+        if (seatKeys.has(key(x, y))) return false;
+        return walk(t, objs, x, y);
+    };
+    const pathWalk = seatKeys.size ? walkAroundSeats : walk;
     const coreStarts = coreWalkableStarts(terrain, tileObjs, hub, objects);
     const start = coreStarts[0] || {x: hub.x, y: hub.y};
     const goals = [];
@@ -975,7 +991,13 @@ function checkTraffic(layout, objects, plan) {
             const x = g.x + dx, y = g.y + dy;
             if (walk(terrain, tileObjs, x, y)) adj.push({x, y});
         }
-        const path = shortestPathTiles(terrain, tileObjs, start, adj, walk);
+        // Prefer a haul that bypasses filler seats. Fall back to walking
+        // through them only when that is the remaining corridor, so those
+        // seats still fail the stand-on-through-traffic check.
+        let path = shortestPathTiles(terrain, tileObjs, start, adj, pathWalk);
+        if (!path || path.length < 3) {
+            path = shortestPathTiles(terrain, tileObjs, start, adj, walk);
+        }
         if (!path || path.length < 3) continue;
         // Skip endpoints (hub and harvest/upgrade tile).
         for (let i = 1; i < path.length - 1; i++) {

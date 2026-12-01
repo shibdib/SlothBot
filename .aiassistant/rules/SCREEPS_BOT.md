@@ -867,7 +867,9 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   storage-net road; that road also satisfies `key-paths-open` for the
   side.   Stamp extras skip any tile whose geom-road neighbor is past hop 12.
   The south hub apron stays a through-road (powerSpawn sits at (1,2)) so
-  the core haul lane is 2-wide.
+  the core haul lane is 2-wide. Filler seats are not through-tiles: haul
+  bypasses them. Hub pick treats stamp extras as obstacles on key paths
+  and hard-rejects a stamp that boxes a source, mineral, or controller.
   Fastfill still fills a missing economy link off the road net. Generated
   harvestables keep a walkable adj tile.
 - **2026-11-30** — Fastfill unfilled extras are road-lined stamps (plus /
@@ -1586,7 +1588,6 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   A claim that is still short after 100 ticks, while stock exists, is
   logged and moved onto a lab that already holds the boost.
   `test/labs-phase3-harness.js`.
-<<<<<<< HEAD
 - **2026-11-13** — One owner for boost claims. `module.boostClaim` writes
   the lab record, decides the haul, and ends the claim. An energy-only
   satellite (mineral capacity null) is still filled from storage. A wrong
@@ -1728,7 +1729,6 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   timeout instead of waiting on range 3.
   A siege with a boost hold sorts ahead of shuttles, wallers, and
   remotes, and other spawns do not spend the energy it needs.
-=======
 - **2026-11-13** — Funnel drain and idle remotes. `Memory._funnelRoom` clears when the controller is RCL 8 or the room is no longer a valid sink. Spawn energy level does not keep the job. That room's factory stops unpacking batteries for the funnel. While empire free liquid is negative, funnel upgrade spend stays at 1 WORK and funnel battery unpack stays off. Empire batteries stay at least the energy reserve divided by unpack yield, and never under 5000. A finished RCL 8 sink keeps that unpack hold until free liquid recovers; the room refills from its own harvest. A remote with 0 income, a lost reservation, or 500 ticks hostile or denied stops spawning haulers and builders. An active claim keeps one. Reservers stay when a reservation would restore income. Defenders stay while the room is hostile.   `test/funnel-drain-harness.js`, `test/remote-economics-harness.js`.
 - **2026-11-14** — Spawn stall. A 3C hauler no longer ends spawn recovery.
   Named recovery with the bank under a quarter of capacity is spawn
@@ -1740,7 +1740,6 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   is latched, or the bank is short. Recovery rescue prefers the lowest
   liquid room and skips rooms at or above 20k while a poorer room is
   asking. `test/spawn-starve-harness.js`.
->>>>>>> d41fc77b
 - **2026-11-28** — Pre-harvest remote estimator. Candidates are ranked by
   expected net energy per CPU (source regen × uptime, amortized spawn,
   roads/containers, invader/keeper loss, role CPU + pathing) before any
