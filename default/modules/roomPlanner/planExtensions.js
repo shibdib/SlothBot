@@ -7,7 +7,7 @@
  * These helpers remain for console / wipe recovery.
  */
 
-const {ensurePlan, getPlan, pushFailure, FailureCodes, packTiles, getPlanMode} = require('planDoc');
+const {ensurePlan, getPlan, pushFailure, FailureCodes, packTiles, getPlanMode, rebuildActive, getLayerPacked} = require('planDoc');
 const siteBudget = require('planSiteBudget');
 const {isPlannerShadow} = require('planFlag');
 const {hasSpawnOrSpawnSite} = require('planActors');
@@ -1173,18 +1173,30 @@ function repairDynamicExtensionAccess(room) {
 }
 
 function retireOffPlanFastfillExtensions(room) {
-    if (!room || !room.memory || !room.memory.forceFastfill) return {destroyed: 0};
+    if (!room || !room.memory) return {destroyed: 0};
     if (room.memory.keepLiveLayout) return {destroyed: 0};
-    if (getPlanMode(room) !== 'fastfill') return {destroyed: 0};
+    const fastfill = getPlanMode(room) === 'fastfill';
+    const rb = rebuildActive(room);
+    if (!rb && !(fastfill && room.memory.forceFastfill)) return {destroyed: 0};
     const hub = room.hub;
     if (!hub || hub.x == null) return {destroyed: 0};
-    const rot = require('planTemplates').fastfillRotationOf(room);
-    const variant = require('planTemplates').fastfillVariantOf(room);
-    const terrain = Game.map.getRoomTerrain(room.name);
-    const tiles = fastfillExtensionTiles(hub.x, hub.y, null, rot, terrain, variant);
     const keep = Object.create(null);
-    for (let i = 0; i < tiles.length; i++) {
-        keep[tiles[i].x + ',' + tiles[i].y] = 1;
+    if (fastfill) {
+        const rot = require('planTemplates').fastfillRotationOf(room);
+        const variant = require('planTemplates').fastfillVariantOf(room);
+        const terrain = Game.map.getRoomTerrain(room.name);
+        const tiles = fastfillExtensionTiles(hub.x, hub.y, null, rot, terrain, variant);
+        for (let i = 0; i < tiles.length; i++) {
+            keep[tiles[i].x + ',' + tiles[i].y] = 1;
+        }
+    } else {
+        // Dynamic/bunker rebuild: the committed extension layer is the plan.
+        // Nothing retires until it has been computed.
+        const packed = getLayerPacked(room, 'extensions');
+        if (!packed || !packed.length) return {destroyed: 0, reason: 'plan-pending'};
+        for (let i = 0; i < packed.length; i++) {
+            keep[(packed[i] % 50) + ',' + Math.floor(packed[i] / 50)] = 1;
+        }
     }
     let destroyed = 0;
     const MAX = 2;
@@ -1222,7 +1234,7 @@ function placeExtensions(room, options) {
     }
 
     const shadow = isPlannerShadow(room);
-    const convertRetire = (!shadow && room.memory && room.memory.forceFastfill)
+    const convertRetire = (!shadow && room.memory && (room.memory.forceFastfill || rebuildActive(room)))
         ? retireOffPlanFastfillExtensions(room)
         : undefined;
     // Clearance can destroy wrong-type sites/structures — skip in shadow.

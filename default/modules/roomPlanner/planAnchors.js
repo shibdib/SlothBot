@@ -635,6 +635,8 @@ function inferHubFromLiveCollar(room) {
 
 function maybeSnapHubToLiveCollar(room) {
     if (getPlanMode(room) === 'fastfill') return false;
+    // A staged rebuild moved the hub on purpose; the old collar is off-plan.
+    if (rebuildActive(room)) return false;
     const current = resolveHub(room);
     if (hubMatchesLiveCollar(room, current)) {
         return maybePromoteUnfitStampToDynamic(room);
@@ -814,6 +816,40 @@ function rankDefensibleHubs(room, candidates, template, sources) {
     return candidates;
 }
 
+/**
+ * Dynamic-layout hub search: terrain + anchors only, ranked by
+ * rankDefensibleHubs. Returns the best tile (with rank fields) or null.
+ * Commits nothing.
+ */
+const NEW_HUB_MIN_SHIFT = 2;
+
+function dynamicHubTileOk(room, x, y, sources, anchors) {
+    if (x < 3 || x > 46 || y < 3 || y > 46) return false;
+    if (anchors.terrain.get(x, y) === TERRAIN_MASK_WALL) return false;
+    if (!hubLinkTileBuildable(room, {x, y})) return false;
+    if (!coreStampsTerrainValid(room, x, y, {requireLink: true}, anchors)) return false;
+    if (!coreCandidateDistanceOk(room, x, y, sources)) return false;
+    return coreBlockOpen({x, y}, anchors);
+}
+
+function searchDynamicHub(room, sourcesIn, anchorsIn, options) {
+    const sources = sourcesIn || (room.sources && room.sources.length ? room.sources : room.find(FIND_SOURCES));
+    const anchors = anchorsIn || hubSearchAnchors(room, sources);
+    const exclude = options && options.exclude;
+    const possiblePos = [];
+    for (let x = 3; x <= 46; x++) {
+        for (let y = 3; y <= 46; y++) {
+            if (exclude && Math.max(Math.abs(exclude.x - x), Math.abs(exclude.y - y)) <= (exclude.range || 0)) continue;
+            if (dynamicHubTileOk(room, x, y, sources, anchors)) possiblePos.push({x, y});
+        }
+    }
+    const ranked = rankDefensibleHubs(room, possiblePos, coreTemplate, sources);
+    if (!ranked.length) return null;
+    const best = ranked[0];
+    best._candidates = possiblePos.length;
+    return best;
+}
+
 function findCoreHub(room, options) {
     const prefer = options && options.preferHub;
     const sources = room.sources && room.sources.length ? room.sources : room.find(FIND_SOURCES);
@@ -829,19 +865,7 @@ function findCoreHub(room, options) {
         }
         return true;
     }
-    const possiblePos = [];
-    for (let x = 3; x <= 46; x++) {
-        for (let y = 3; y <= 46; y++) {
-            if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
-            if (!hubLinkTileBuildable(room, {x, y})) continue;
-            if (!coreStampsTerrainValid(room, x, y, {requireLink: true}, anchors)) continue;
-            if (!coreCandidateDistanceOk(room, x, y, sources)) continue;
-            if (!coreBlockOpen({x, y}, anchors)) continue;
-            possiblePos.push({x, y});
-        }
-    }
-    const ranked = rankDefensibleHubs(room, possiblePos, coreTemplate, sources);
-    const bestPos = ranked.length ? ranked[0] : null;
+    const bestPos = searchDynamicHub(room, sources, anchors);
     if (!bestPos) return false;
     commitCoreHub(room, bestPos, {dynamicLayout: true});
     if (typeof log !== 'undefined' && log.a) {
@@ -1381,10 +1405,100 @@ function convertRoomToFastfill(room, opts) {
 function rebuildRoom(room, opts) {
     const o = opts || {};
     const mode = o.mode || 'fastfill';
+    if (mode === 'dynamic') return rebuildRoomDynamic(room, o);
     if (mode !== 'fastfill') {
-        return {ok: false, error: 'mode-unsupported', mode, supported: ['fastfill']};
+        return {ok: false, error: 'mode-unsupported', mode, supported: ['fastfill', 'dynamic']};
     }
     return convertRoomToFastfill(room, o);
+}
+
+/**
+ * Staged rebuild onto a fresh dynamic layout. The hub search is the dynamic
+ * one (terrain/anchors only; live structures are ignored). With newHub the
+ * current hub is never kept; otherwise it is kept when it is still a valid
+ * dynamic hub and the search ranks nothing better.
+ *
+ * opts.dryRun  report the pick, change nothing.
+ * opts.force   re-run on a room that already has an active rebuild.
+ *
+ * Commit: drops force-fastfill and stale layout memory, commits the hub with
+ * dynamicLayout, wipes packed layers so extensions/roads/specials/labs/towers
+ * replan, and starts room.memory.rebuild (same rebuildGate as fastfill).
+ */
+function rebuildRoomDynamic(room, o) {
+    if (!room || !room.memory) return {ok: false, error: 'no-room'};
+    if (!room.controller || !room.controller.my) return {ok: false, error: 'not-owned'};
+    const mem = room.memory;
+    if (!o.force && !o.dryRun && rebuildActive(room) && mem.rebuild.mode === 'dynamic') {
+        return {ok: true, already: true, mode: 'dynamic', hub: resolveHub(room), rebuild: mem.rebuild};
+    }
+    const sources = room.sources && room.sources.length ? room.sources : (room.find ? room.find(FIND_SOURCES) : []);
+    const anchors = hubSearchAnchors(room, sources);
+    let current = resolveHub(room);
+    if (!current) {
+        const live = inferHubFromLiveCollar(room);
+        if (live && live.hub) current = {x: live.hub.x, y: live.hub.y};
+    }
+    let best = null;
+    if (o.newHub && typeof o.newHub === 'object') {
+        // explicit tile: must pass the same terrain checks as the search
+        const h = o.newHub;
+        if (!isValidXY(h) || !dynamicHubTileOk(room, h.x, h.y, sources, anchors)) {
+            return {ok: false, error: 'hub-invalid', hub: {x: h.x, y: h.y}, current: current || null};
+        }
+        best = {x: h.x, y: h.y, _candidates: 1};
+    } else {
+        best = searchDynamicHub(room, sources, anchors);
+        // newHub:true never keeps the hub in use: take the best tile clear of
+        // the current core block (a shifted-by-one hub is not a new core)
+        if (o.newHub && best && current
+            && Math.max(Math.abs(best.x - current.x), Math.abs(best.y - current.y)) <= NEW_HUB_MIN_SHIFT) {
+            best = searchDynamicHub(room, sources, anchors,
+                {exclude: {x: current.x, y: current.y, range: NEW_HUB_MIN_SHIFT}});
+        }
+    }
+    const pick = best ? {x: best.x, y: best.y} : null;
+    if (!pick) return {ok: false, error: 'no-dynamic-hub', hub: current || null};
+    const reused = !!(current && current.x === pick.x && current.y === pick.y);
+    const summary = {
+        mode: 'dynamic', hub: pick, reused, current: current || null,
+        candidates: best._candidates,
+        rank: {band: best._band, sectors: best._sectors, ring: best._ring,
+            centroid: best._centroidDist, economy: best._economy != null ? Math.round(best._economy) : undefined},
+    };
+    if (o.dryRun) return Object.assign({ok: true, dryRun: true}, summary);
+    delete mem.forceFastfill;
+    delete mem._ffScan;
+    delete mem._ffPick;
+    delete mem._ffNone;
+    delete mem.keepLiveLayout;
+    delete mem.planFallback;
+    delete mem.planCheck;
+    delete mem.hubSearchFailTick;
+    delete mem.hubCollarSnapTick;
+    clearDynamicLayoutMemory(room);
+    const plan = getPlan(room);
+    if (plan && plan.anchors) {
+        delete plan.anchors.fastfillRot;
+        delete plan.anchors.fastfillVariant;
+        delete plan.anchors.seats;
+        delete plan.anchors.buffers;
+    }
+    commitCoreHub(room, pick, {dynamicLayout: true});
+    // Seal, towers and the lab stamp are chosen from the hub: replan them.
+    resetSealAndTowersForHubMove(room);
+    const after = getPlan(room);
+    if (after) {
+        after.mode = 'dynamic';
+        wipePackedLayoutLayers(after);
+    }
+    room._hub = undefined;
+    startRebuild(room, {mode: 'dynamic', hub: pick});
+    if (typeof log !== 'undefined' && log.a) {
+        log.a(room.name + ' staged rebuild: dynamic layout at (' + pick.x + ',' + pick.y + ')'
+            + (reused ? ' (kept hub)' : ' (new hub)'), 'PLANNER');
+    }
+    return Object.assign({ok: true}, summary, {rebuild: mem.rebuild});
 }
 
 function finishHubSearch(room, t0, ok, stampFail) {
@@ -6346,6 +6460,7 @@ module.exports = {
     reseatHub,
     convertRoomToFastfill,
     rebuildRoom,
+    searchDynamicHub,
     inferFastfillHubFromLive,
     // Lab
     findLabHub,

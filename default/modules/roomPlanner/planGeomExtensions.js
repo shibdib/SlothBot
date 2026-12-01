@@ -681,9 +681,14 @@ function classifyExtensionTile(room, pos, excluded, options) {
     // it, not veto the tiles the stamp is supposed to build.
     if (!plannedFastfill && reservedAccessKeys(room).has(tileKey(pos.x, pos.y))) return 'protected';
     // ignoreWall + ignoreCreep — creeps must not block construction planning.
-    if (pos.checkForImpassible(true, true)) return 'impassible';
-    if (pos.checkForConstructionSites()) return 'site';
-    if (pos.checkForAllStructure()) return 'structure';
+    // A fresh dynamic rebuild may re-choose a tile that already holds an
+    // extension (it stays put if chosen, retires if not).
+    const liveExt = !!(options && options.liveExtOk) && tileHoldsExtension(room, pos);
+    if (!liveExt) {
+        if (pos.checkForImpassible(true, true)) return 'impassible';
+        if (pos.checkForConstructionSites()) return 'site';
+        if (pos.checkForAllStructure()) return 'structure';
+    }
     const violation = getExtensionClearanceViolation(room, pos, excluded, options);
     if (violation) return violation;
     return 'ok';
@@ -3081,7 +3086,7 @@ function collectHubComponentExtensionCandidates(room, hub, excluded, flood, cap,
     const seen = new Set();
     const addFrom = (exitClearance) => {
         const tiles = flood.tiles || [];
-        const opts = {exitClearance, skipWrap: true};
+        const opts = {exitClearance, skipWrap: true, liveExtOk: freshDynamicRebuild(room)};
         for (let i = 0; i < tiles.length && candidates.length < cap; i++) {
             const t = tiles[i];
             const key = tileKey(t.x, t.y);
@@ -3371,6 +3376,12 @@ function listFailedAccessGroups(seeds, blocked, extensionSet, groups) {
     return failed;
 }
 
+/** Staged dynamic rebuild: plan extensions as if the room were empty. */
+function freshDynamicRebuild(room) {
+    const rb = room && room.memory && room.memory.rebuild;
+    return !!(rb && rb.on && rb.mode === 'dynamic');
+}
+
 function existingExtensionTiles(room) {
     const out = [];
     const seen = new Set();
@@ -3510,7 +3521,9 @@ function selectConnectivitySafeExtensions(room, candidates, seeds, groups, block
 
     // Keep what is already built so regen does not pretend those tiles are walkable.
     // Seed them all, then flood once — per-tile floods here were ~130 CPU.
-    const existing = existingExtensionTiles(room);
+    // A dynamic staged rebuild plans fresh: built extensions are not seeds, so
+    // the ones the new layout does not choose become off-plan and retire.
+    const existing = freshDynamicRebuild(room) ? [] : existingExtensionTiles(room);
     for (let i = 0; i < existing.length; i++) {
         const e = existing[i];
         if (!e.key) e.key = tileKey(e.x, e.y);

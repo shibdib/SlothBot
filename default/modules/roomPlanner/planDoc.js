@@ -356,7 +356,8 @@ function shouldKeepEconomyAnchor(room, obj, reason) {
     if (rebuildActive(room) && obj.my !== false) {
         const t = obj.structureType;
         if (t === STRUCTURE_SPAWN || t === 'spawn' || t === STRUCTURE_STORAGE || t === 'storage'
-            || t === STRUCTURE_TERMINAL || t === 'terminal' || t === STRUCTURE_TOWER || t === 'tower') {
+            || t === STRUCTURE_TERMINAL || t === 'terminal' || t === STRUCTURE_TOWER || t === 'tower'
+            || REBUILD_SPECIALS.indexOf(t) !== -1) {
             // Every reason goes through the gate, fastfill-replace included.
             return !rebuildGate(room, obj, reason).ok;
         }
@@ -430,11 +431,74 @@ function endRebuild(room) {
     if (room && room.memory && room.memory.rebuild) room.memory.rebuild.on = 0;
 }
 
+function packedHas(room, layer, pos) {
+    const packed = getLayerPacked(room, layer);
+    if (!packed || !packed.length) return null;
+    const n = pos.y * 50 + pos.x;
+    for (let i = 0; i < packed.length; i++) if (packed[i] === n) return true;
+    return false;
+}
+
+/**
+ * Non-fastfill plans (dynamic, bunker). Core types from the room's core
+ * stamp; towers from the committed tower anchors; extensions from the
+ * extension layer. null while that part of the plan is not computed yet.
+ */
+function rebuildOnPlanCore(room, hub, type, pos) {
+    if (type === STRUCTURE_TOWER || type === 'tower') {
+        const towers = getTowerHubs(room);
+        if (!towers.length) return null;
+        for (let i = 0; i < towers.length; i++) {
+            if (towers[i].x === pos.x && towers[i].y === pos.y) return true;
+        }
+        return false;
+    }
+    if (type === STRUCTURE_EXTENSION || type === 'extension') {
+        return packedHas(room, 'extensions', pos);
+    }
+    if (type === STRUCTURE_LAB || type === 'lab') {
+        const plan = getPlan(room);
+        const lab = plan && plan.anchors && plan.anchors.lab;
+        if (!lab) return null;
+        try {
+            const tiles = require('planAnchors').labPlacementTiles(room, lab);
+            for (let i = 0; i < tiles.length; i++) {
+                if (tiles[i].x === pos.x && tiles[i].y === pos.y) return true;
+            }
+            return false;
+        } catch (e) {
+            return null;
+        }
+    }
+    // Links belong to hub/source/controller plans this check does not model.
+    if (type === STRUCTURE_LINK || type === 'link') return null;
+    let tpl = null;
+    try {
+        tpl = require('planTemplates').stampForRoom(room);
+    } catch (e) {
+        return null;
+    }
+    if (!tpl) return null;
+    let listed = false;
+    for (let i = 0; i < tpl.length; i++) {
+        const entry = tpl[i];
+        if (!entry || entry.structureType !== type) continue;
+        listed = true;
+        const list = entry.pos || [];
+        for (let p = 0; p < list.length; p++) {
+            if (hub.x + list[p].x === pos.x && hub.y + list[p].y === pos.y) return true;
+        }
+    }
+    if (listed) return false;
+    // A dynamic core does not stamp every type; specials sit on their layer.
+    return packedHas(room, 'specials', pos);
+}
+
 function rebuildOnPlan(room, type, pos) {
     if (!room || !pos) return null;
-    if (getPlanMode(room) !== 'fastfill') return null;
     const hub = getHub(room);
     if (!hub) return null;
+    if (getPlanMode(room) !== 'fastfill') return rebuildOnPlanCore(room, hub, type, pos);
     try {
         const t = require('planTemplates');
         const rot = t.fastfillRotationOf(room);
@@ -523,6 +587,7 @@ function rebuildGate(room, obj, reason, opts) {
     if (type === STRUCTURE_RAMPART || type === 'rampart') {
         return reason === 'hostile' ? {ok: true, why: 'hostile'} : {ok: false, why: 'seal-held'};
     }
+    if (REBUILD_SPECIALS.indexOf(type) !== -1) return rebuildGateSpecial(room, obj, type, opts);
     const watched = type === STRUCTURE_SPAWN || type === 'spawn'
         || type === STRUCTURE_STORAGE || type === 'storage'
         || type === STRUCTURE_TERMINAL || type === 'terminal'
@@ -540,7 +605,12 @@ function rebuildGate(room, obj, reason, opts) {
             const active = typeof others[i].isActive === 'function' ? others[i].isActive() : true;
             if (active && rebuildOnPlan(room, 'spawn', others[i].pos)) ready++;
         }
-        return ready ? {ok: true, why: 'replaced'} : {ok: false, why: 'no-built-replacement-spawn'};
+        if (ready) return {ok: true, why: 'replaced'};
+        // At the controller cap no on-plan spawn can be built until a slot
+        // frees: retire one off-plan spawn while another built working spawn
+        // stays up. Below RCL7 (cap 1) that never holds, so the room waits.
+        if (rebuildCapSwapOk(room, 'spawn', obj, others)) return {ok: true, why: 'cap-swap'};
+        return {ok: false, why: 'no-built-replacement-spawn'};
     }
     if (type === STRUCTURE_STORAGE || type === 'storage' || type === STRUCTURE_TERMINAL || type === 'terminal') {
         // Stock leaves first. module.evacuate owns that: above its residue it
@@ -568,9 +638,10 @@ function rebuildGate(room, obj, reason, opts) {
             if (rebuildOnPlan(room, 'tower', others[i].pos)) ready++;
         }
         const keep = Math.min(rb.towers0 || 0, REBUILD_TOWER_KEEP);
-        if (!ready) return {ok: false, why: 'no-built-replacement-tower'};
-        if (others.length < keep) return {ok: false, why: 'tower-floor'};
-        return {ok: true, why: 'replaced'};
+        if (others.length < keep) return {ok: false, why: ready ? 'tower-floor' : 'no-built-replacement-tower'};
+        if (ready) return {ok: true, why: 'replaced'};
+        if (rebuildCapSwapOk(room, 'tower', obj, others)) return {ok: true, why: 'cap-swap'};
+        return {ok: false, why: 'no-built-replacement-tower'};
     }
     // extension
     const exts = builtList(room.extensions, obj);
@@ -590,6 +661,68 @@ function rebuildGate(room, obj, reason, opts) {
     return {ok: true, why: 'bounded'};
 }
 
+/** Specials a staged rebuild moves; one of each, so the old one goes first. */
+const REBUILD_SPECIALS = ['factory', 'powerSpawn'];
+
+/**
+ * Factory / power spawn: off the committed specials plan, nothing above the
+ * demolish residue inside, no hostiles. The new one is placed after the old
+ * one is gone (controller cap 1), so the room loses it for one build.
+ */
+function rebuildGateSpecial(room, obj, type, opts) {
+    // Fastfill rebuilds leave specials to the existing specials pass.
+    if (getPlanMode(room) === 'fastfill') return {ok: true, why: 'unwatched'};
+    const onPlan = rebuildOnPlan(room, type, obj.pos);
+    if (onPlan === null) return {ok: false, why: 'plan-unknown'};
+    if (onPlan) return {ok: false, why: 'on-plan'};
+    if (hostilesPresent(room)) return {ok: false, why: 'hostiles'};
+    const used = storeUsed(obj);
+    if (used > REBUILD_DEMOLISH_RESIDUE) {
+        const em = room.memory.evacuate;
+        if (!(em && em.allowDemolish)) return {ok: false, why: 'not-empty'};
+    }
+    return {ok: true, why: 'special-moved'};
+}
+
+function controllerCap(room, type) {
+    const table = typeof CONTROLLER_STRUCTURES !== 'undefined' ? CONTROLLER_STRUCTURES[type] : null;
+    const level = room && room.controller ? room.controller.level || 0 : 0;
+    return table ? table[level] || 0 : 0;
+}
+
+function hostilesPresent(room) {
+    if (typeof FIND_HOSTILE_CREEPS === 'undefined' || !room || typeof room.find !== 'function') return false;
+    try {
+        return (room.find(FIND_HOSTILE_CREEPS) || []).length > 0;
+    } catch (e) {
+        return false;
+    }
+}
+
+/**
+ * Cap swap: every slot is taken by built off-plan structures of this type, so
+ * the on-plan one can never be placed. One goes when no on-plan site is
+ * pending, no hostiles are in the room, at least one other built working one
+ * stays, and the one leaving is not mid-spawn.
+ */
+function rebuildCapSwapOk(room, type, obj, others) {
+    const cap = controllerCap(room, type);
+    if (cap < 2 || others.length + 1 < cap) return false;
+    if (hostilesPresent(room)) return false;
+    if (type === 'spawn' && obj && obj.spawning) return false;
+    let working = 0;
+    for (let i = 0; i < others.length; i++) {
+        const active = typeof others[i].isActive === 'function' ? others[i].isActive() : true;
+        if (active) working++;
+    }
+    if (!working) return false;
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        if (sites[i] && sites[i].structureType === type) return false;
+    }
+    return true;
+}
+
 /** Off-plan leftovers and what is holding them, for the console. */
 function rebuildStatus(room) {
     if (!room || !room.memory) return {error: 'no-room'};
@@ -600,6 +733,13 @@ function rebuildStatus(room) {
         spawn: room.spawns, storage: room.storage ? [room.storage] : [],
         terminal: room.terminal ? [room.terminal] : [], tower: room.towers, extension: room.extensions,
     };
+    if (getPlanMode(room) !== 'fastfill') {
+        const structs = room.structures || [];
+        for (let i = 0; i < REBUILD_SPECIALS.length; i++) {
+            const t = REBUILD_SPECIALS[i];
+            groups[t] = structs.filter((s) => s && s.structureType === t);
+        }
+    }
     out.offPlan = {};
     out.onPlanBuilt = {};
     out.blocked = {};

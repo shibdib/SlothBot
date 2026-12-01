@@ -692,17 +692,33 @@ function coreOffsetOf(structureType, room) {
  * During force-fastfill, swap off-plan storage/terminal once the stamp tile is
  * free, and drop extra off-plan spawns after an on-plan spawn exists.
  */
+function stampCoreOffsetOf(structureType, room) {
+    const tpl = require('planTemplates').stampForRoom(room) || [];
+    for (let i = 0; i < tpl.length; i++) {
+        const entry = tpl[i];
+        if (entry && entry.structureType === structureType && entry.pos && entry.pos.length) return entry.pos[0];
+    }
+    return null;
+}
+
 function replaceOffPlanFastfillCore(room, hub) {
-    if (!room || !room.memory || !room.memory.forceFastfill) return {destroyed: 0};
+    if (!room || !room.memory) return {destroyed: 0};
     if (room.memory.keepLiveLayout) return {destroyed: 0};
-    if (getPlanMode(room) !== 'fastfill' || isPlannerShadow(room) || !hub) return {destroyed: 0};
+    if (isPlannerShadow(room) || !hub) return {destroyed: 0};
+    const fastfill = getPlanMode(room) === 'fastfill';
+    const rb = rebuildActive(room);
+    // Force-fastfill conversion, or any staged rebuild (fastfill or dynamic).
+    if (!rb && !(fastfill && room.memory.forceFastfill)) return {destroyed: 0};
     let destroyed = 0;
-    const rot = fastfillRotationOf(room);
-    const variant = fastfillVariantOf(room);
+    const rot = fastfill ? fastfillRotationOf(room) : 0;
+    const variant = fastfill ? fastfillVariantOf(room) : null;
+    const onPlan = (pos, type) => (fastfill
+        ? isOnFastfillStamp(hub, pos, type, rot, variant)
+        : rebuildOnPlan(room, type, pos) !== false);
     const swap = (existing, type) => {
         if (!existing || !existing.pos || !existing.destroy) return;
-        if (isOnFastfillStamp(hub, existing.pos, type, rot, variant)) return;
-        const off = coreOffsetOf(type, room);
+        if (onPlan(existing.pos, type)) return;
+        const off = fastfill ? coreOffsetOf(type, room) : stampCoreOffsetOf(type, room);
         if (!off) return;
         const dest = new RoomPosition(hub.x + off.x, hub.y + off.y, room.name);
         if (tileAlreadyHas(dest, type)) return;
@@ -723,10 +739,12 @@ function replaceOffPlanFastfillCore(room, hub) {
     for (let i = 0; i < spawns.length; i++) {
         const s = spawns[i];
         if (!s || !s.pos) continue;
-        if (isOnFastfillStamp(hub, s.pos, STRUCTURE_SPAWN, rot, variant)) onPlanSpawn = true;
+        if (onPlan(s.pos, STRUCTURE_SPAWN)) onPlanSpawn = true;
         else offPlan.push(s);
     }
-    if (onPlanSpawn && offPlan.length) {
+    // During a rebuild rebuildGate decides (replacement, or a cap swap).
+    if ((onPlanSpawn || rb) && offPlan.length) {
+        offPlan.sort((a, b) => (a.spawning ? 1 : 0) - (b.spawning ? 1 : 0));
         const extra = offPlan[0];
         try {
             if (require('planRoads').mayRemoveBuilt(room, extra, 'fastfill-replace')
@@ -746,6 +764,17 @@ function replaceOffPlanFastfillCore(room, hub) {
                     destroyed++;
                     break;
                 }
+            } catch (e) { /* ignore */ }
+        }
+        // Factory / power spawn off the specials plan (rebuildGate checks stock).
+        const specials = fastfill ? [] : (room.structures || []).filter((s) => s && s.pos
+            && (s.structureType === STRUCTURE_FACTORY || s.structureType === STRUCTURE_POWER_SPAWN));
+        for (let i = 0; i < specials.length; i++) {
+            const sp = specials[i];
+            if (rebuildOnPlan(room, sp.structureType, sp.pos) !== false) continue;
+            try {
+                if (require('planRoads').mayRemoveBuilt(room, sp, 'fastfill-replace')
+                    && sp.destroy && sp.destroy() === OK) destroyed++;
             } catch (e) { /* ignore */ }
         }
         try {

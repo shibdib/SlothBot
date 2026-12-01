@@ -6,6 +6,9 @@
  *
  *   node --no-node-snapshot rebuild-replay.js --bot <repo> --room E43S9 \
  *        [--rcl 8] [--ticks 600] [--opts '{"minExt":40}'] [--json out.json]
+ *        [--render out.txt]
+ *
+ * --opts '{"mode":"dynamic"}' replays a dynamic-layout rebuild (new hub).
  *
  * Reports every 50 ticks: built spawn/storage/tower/extension counts, how many
  * are off plan, and rebuildStatus blockers. Fails the run when the room ever
@@ -44,7 +47,8 @@ function run(botDir, roomName, rcl, ticks, opts) {
     for (const f of ['liveStructSnapshot', 'liveExtSnapshot', 'liveRoadSnapshot']) {
         if (fx.snapshots && fx.snapshots[f]) mem[f] = fx.snapshots[f].slice();
     }
-    const {planner} = loadPlanner(botDir);
+    const {planner, botRequire} = loadPlanner(botDir);
+    const doc = botRequire('planDoc');
     Memory.constructionCheck = true;
     Memory.planner = true;
     Memory.constructionCpuLimit = 300;
@@ -54,6 +58,14 @@ function run(botDir, roomName, rcl, ticks, opts) {
     let spawnsAtStart = 0;
     let spawnGap = 0;
     let result = null;
+    let spawnUp = 0;
+    let towersMin = Infinity;
+    let rampartsMin = Infinity;
+    let planSummary = null;
+    let planRender = null;
+    const towers0 = count(world, 'tower');
+    const ramparts0 = count(world, 'rampart');
+    let ran = 0;
     for (let i = 0; i < ticks; i++) {
         world.beginTick();
         const room = Game.rooms[world.roomName];
@@ -73,7 +85,20 @@ function run(botDir, roomName, rcl, ticks, opts) {
             errors.push(String((e && e.stack) || e).split('\n').slice(0, 3).join(' | '));
         }
         world.completeSites();
-        if (started && spawnsAtStart && count(world, 'spawn') === 0) spawnGap++;
+        ran++;
+        const nSpawn = count(world, 'spawn');
+        if (started && spawnsAtStart && nSpawn === 0) spawnGap++;
+        if (nSpawn > 0) spawnUp++;
+        towersMin = Math.min(towersMin, count(world, 'tower'));
+        rampartsMin = Math.min(rampartsMin, count(world, 'rampart'));
+        if (!planSummary && started) {
+            const r = Game.rooms[world.roomName];
+            const ext = doc.getLayerPacked(r, 'extensions');
+            if (ext && ext.length && doc.getTowerHubs(r).length) {
+                planSummary = summarizePlan(r, doc, i);
+                planRender = render(r, doc, world);
+            }
+        }
         if (i % 50 === 0 || i === ticks - 1) {
             const st = planner.rebuildStatus(Game.rooms[world.roomName]);
             log.push({tick: i, spawn: count(world, 'spawn'), storage: count(world, 'storage'),
@@ -82,8 +107,69 @@ function run(botDir, roomName, rcl, ticks, opts) {
                 active: st && st.active});
         }
     }
+    const endRoom = Game.rooms[world.roomName];
     return {room: roomName, rcl: level, opts: opts || {}, result, spawnsAtStart, spawnGapTicks: spawnGap,
+        spawnUptime: ran ? +(spawnUp / ran).toFixed(4) : 0,
+        defenses: {towers0, towersMin: towersMin === Infinity ? null : towersMin, towersEnd: count(world, 'tower'),
+            ramparts0, rampartsMin: rampartsMin === Infinity ? null : rampartsMin, rampartsEnd: count(world, 'rampart')},
+        planSummary, finalSummary: started ? summarizePlan(endRoom, doc, ran) : null,
+        planRender, finalRender: started ? render(endRoom, doc, world) : null,
         log, errors: errors.slice(0, 5).concat(world.errors.slice(0, 5))};
+}
+
+const KEY_TYPES = ['spawn', 'storage', 'terminal', 'tower', 'extension', 'lab', 'factory', 'powerSpawn',
+    'nuker', 'observer', 'link'];
+
+function summarizePlan(room, doc, tick) {
+    const plan = doc.getPlan(room) || {};
+    const layers = {};
+    for (const k of Object.keys(plan.layers || {})) {
+        const p = doc.getLayerPacked(room, k);
+        layers[k] = p ? p.length : 0;
+    }
+    const offPlan = {};
+    const onPlan = {};
+    for (const s of room.find(FIND_STRUCTURES)) {
+        if (KEY_TYPES.indexOf(s.structureType) === -1) continue;
+        const v = doc.rebuildOnPlan(room, s.structureType, s.pos);
+        const bucket = v === false ? offPlan : (v === true ? onPlan : null);
+        if (!bucket) continue;
+        (bucket[s.structureType] = bucket[s.structureType] || []).push(s.pos.x + ',' + s.pos.y);
+    }
+    return {tick, hub: doc.getHub(room), mode: doc.getPlanMode(room), layers,
+        towers: doc.getTowerHubs(room), lab: plan.anchors && plan.anchors.lab,
+        extPlanned: layers.extensions || 0, offPlan, onPlanCount: Object.fromEntries(Object.entries(onPlan).map(([k, v]) => [k, v.length])),
+        status: doc.rebuildStatus(room)};
+}
+
+const GLYPH = {spawn: 'S', storage: 'O', terminal: 'T', tower: 'W', extension: 'e', lab: 'L', factory: 'F',
+    powerSpawn: 'P', nuker: 'N', observer: 'V', link: 'k', road: '.', rampart: 'r', container: 'c', extractor: 'x'};
+
+/** Built structures (upper case = off plan) plus planned-but-missing extensions (+), towers (w), hub (H). */
+function render(room, doc, world) {
+    const terrain = Game.map.getRoomTerrain(room.name);
+    const grid = [];
+    for (let y = 0; y < 50; y++) {
+        const row = [];
+        for (let x = 0; x < 50; x++) row.push(terrain.get(x, y) & 1 ? '#' : ' ');
+        grid.push(row);
+    }
+    const ext = doc.getLayerPacked(room, 'extensions') || [];
+    for (const n of ext) grid[Math.floor(n / 50)][n % 50] = '+';
+    for (const t of doc.getTowerHubs(room)) grid[t.y][t.x] = 'w';
+    const prio = (t) => (t === 'road' ? 0 : t === 'rampart' ? 1 : 2);
+    const objs = room.find(FIND_STRUCTURES).filter((s) => GLYPH[s.structureType])
+        .sort((a, b) => prio(a.structureType) - prio(b.structureType));
+    for (const s of objs) {
+        let g = GLYPH[s.structureType];
+        if (KEY_TYPES.indexOf(s.structureType) !== -1 && doc.rebuildOnPlan(room, s.structureType, s.pos) === false) {
+            g = g === 'e' ? 'X' : '!';
+        }
+        grid[s.pos.y][s.pos.x] = g;
+    }
+    const hub = doc.getHub(room);
+    if (hub) grid[hub.y][hub.x] = 'H';
+    return grid.map((r, y) => String(y).padStart(2, '0') + ' ' + r.join('')).join('\n');
 }
 
 if (require.main === module) {
@@ -91,6 +177,13 @@ if (require.main === module) {
     const res = run(bot, arg('room', 'E43S9'), Number(arg('rcl', 0)) || 0, Number(arg('ticks', 600)),
         JSON.parse(arg('opts', '{}')));
     console.log(JSON.stringify(res, null, 1));
+    const rnd = arg('render', null);
+    if (rnd) {
+        fs.writeFileSync(rnd, ['LEGEND S spawn O storage T terminal W tower e ext L lab F factory P powerSpawn k link'
+            + ' . road r rampart c container | X off-plan ext, ! off-plan other | + planned ext, w planned tower, H hub',
+        '', 'PLAN @ tick ' + (res.planSummary ? res.planSummary.tick : '?'), res.planRender || '(none)', '',
+        'FINAL', res.finalRender || '(none)'].join('\n'));
+    }
     const out = arg('json', null);
     if (out) fs.writeFileSync(out, JSON.stringify(res, null, 1));
     process.exit(res.errors.length || res.spawnGapTicks ? 1 : 0);

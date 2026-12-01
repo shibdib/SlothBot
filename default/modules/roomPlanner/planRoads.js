@@ -309,7 +309,8 @@ function mayRemoveBuilt(room, obj, reason) {
         keep = true;
     }
     const exempt = rebuildReason && (type === STRUCTURE_EXTENSION || type === STRUCTURE_SPAWN
-        || type === STRUCTURE_STORAGE || type === STRUCTURE_TERMINAL || type === STRUCTURE_TOWER);
+        || type === STRUCTURE_STORAGE || type === STRUCTURE_TERMINAL || type === STRUCTURE_TOWER
+        || type === STRUCTURE_FACTORY || type === STRUCTURE_POWER_SPAWN);
     if (type !== STRUCTURE_ROAD && !exempt && sets.structs.has(type + '@' + key)) {
         keep = true;
     }

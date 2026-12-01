@@ -6,6 +6,9 @@
  *     structure the snapshot froze, and still keeps on-plan and unrelated ones.
  *  C. safety gate: >=1 built spawn, empty storage/terminal, towers and ramparts
  *     held, bounded extension retirement.
+ *  D. dynamic mode: rebuildRoom({mode:'dynamic'}) dry run and commit, on-plan
+ *     detection from the dynamic core/tower/extension plan, same gate, specials
+ *     (factory/power spawn) and the controller-cap swap for spawns/towers.
  * No Screeps VM. Run: node test/staged-rebuild-harness.js
  */
 'use strict';
@@ -111,11 +114,67 @@ installGame(E44);
     room.memory.forceFastfill = true;
     A.convertRoomToFastfill(room, {allowVariants: [0]});
     assert.strictEqual(room.memory.forceFastfill, true);
-    // other modes refuse structurally
-    const dyn = A.rebuildRoom(room, {mode: 'dynamic'});
-    assert.strictEqual(dyn.ok, false);
-    assert.strictEqual(dyn.error, 'mode-unsupported');
+    // unknown modes refuse structurally
+    const bad = A.rebuildRoom(room, {mode: 'bunker'});
+    assert.strictEqual(bad.ok, false);
+    assert.strictEqual(bad.error, 'mode-unsupported');
+    assert.deepStrictEqual(bad.supported, ['fastfill', 'dynamic']);
 }
+
+// ---- D. dynamic staged rebuild ------------------------------------------
+installGame(E44);
+{
+    const room = mockRoom(E44);
+    room.controller.level = 8;
+    room.memory.forceFastfill = true;
+    const before = JSON.stringify(room.memory);
+    const dry = A.rebuildRoom(room, {mode: 'dynamic', dryRun: true});
+    assert.strictEqual(dry.ok, true, JSON.stringify(dry));
+    assert.strictEqual(dry.dryRun, true);
+    assert.strictEqual(dry.mode, 'dynamic');
+    assert.ok(dry.hub && dry.hub.x >= 3 && dry.hub.x <= 46, 'dynamic hub picked');
+    assert.ok(dry.candidates > 0);
+    assert.strictEqual(JSON.stringify(room.memory), before, 'dry run leaves memory untouched');
+    const bad = A.rebuildRoom(room, {mode: 'dynamic', dryRun: true, newHub: {x: 1, y: 1}});
+    assert.strictEqual(bad.error, 'hub-invalid', 'explicit hub goes through the same tile checks');
+    room.storage = {structureType: 'storage', pos: {x: dry.hub.x + 1, y: dry.hub.y}};
+    const moved = A.rebuildRoom(room, {mode: 'dynamic', dryRun: true, newHub: true});
+    assert.strictEqual(moved.ok, true);
+    assert.deepStrictEqual(moved.current, dry.hub, 'live collar counts as the current hub');
+    assert.ok(Math.max(Math.abs(moved.hub.x - dry.hub.x), Math.abs(moved.hub.y - dry.hub.y)) > 2,
+        'newHub:true moves clear of the current core');
+    const kept = A.rebuildRoom(room, {mode: 'dynamic', dryRun: true});
+    assert.strictEqual(kept.reused, true, 'default keeps a hub the search still ranks first');
+    delete room.storage;
+    assert.strictEqual(JSON.stringify(room.memory), before);
+    const pick = A.searchDynamicHub(room);
+    assert.deepStrictEqual({x: pick.x, y: pick.y}, dry.hub, 'dry run reports the search pick');
+
+    const res = A.rebuildRoom(room, {mode: 'dynamic'});
+    assert.strictEqual(res.ok, true, JSON.stringify(res));
+    assert.deepStrictEqual(res.hub, dry.hub, 'commit lands on the dry-run hub');
+    assert.strictEqual(room.memory.forceFastfill, undefined, 'force-fastfill dropped');
+    assert.strictEqual(room.memory.dynamicLayout, true);
+    assert.ok(doc.rebuildActive(room));
+    assert.strictEqual(room.memory.rebuild.mode, 'dynamic');
+    assert.strictEqual(doc.getPlanMode(room), 'dynamic');
+    assert.deepStrictEqual(doc.getHub(room), dry.hub);
+    assert.strictEqual(doc.getTowerHubs(room).length, 0, 'towers replan from the new hub');
+    assert.strictEqual(A.rebuildRoom(room, {mode: 'dynamic'}).already, true, 'no redo while active');
+
+    // on-plan detection for a dynamic plan
+    const hub = dry.hub;
+    assert.strictEqual(doc.rebuildOnPlan(room, 'storage', {x: hub.x + 1, y: hub.y}), true);
+    assert.strictEqual(doc.rebuildOnPlan(room, 'terminal', {x: hub.x - 1, y: hub.y}), true);
+    assert.strictEqual(doc.rebuildOnPlan(room, 'spawn', {x: hub.x, y: hub.y - 1}), true);
+    assert.strictEqual(doc.rebuildOnPlan(room, 'storage', {x: hub.x + 9, y: hub.y}), false);
+    assert.strictEqual(doc.rebuildOnPlan(room, 'tower', {x: 5, y: 5}), null, 'tower plan pending');
+    assert.strictEqual(doc.rebuildOnPlan(room, 'extension', {x: 5, y: 5}), null, 'extension plan pending');
+    // the snapping to the old live collar is off while the rebuild runs
+    room.storage = {structureType: 'storage', pos: {x: 30, y: 30}};
+    assert.deepStrictEqual(doc.getHub(room), dry.hub);
+}
+
 
 // commit path: sets the rebuild record and a fastfill plan
 installGame(E43);
@@ -305,6 +364,83 @@ function rebuiltRoom() {
     assert.ok(st.blocked.spawnCap, 'RCL<7 cannot hold a second spawn');
     room.controller.level = 7;
     assert.ok(!doc.rebuildStatus(room).blocked.spawnCap);
+}
+
+// D. the same gate on a dynamic rebuild
+{
+    installGame(E44, 9000);
+    const room = mockRoom(E44);
+    room.controller.level = 8;
+    const res = A.rebuildRoom(room, {mode: 'dynamic'});
+    assert.ok(res.ok);
+    const hub = res.hub;
+    const oldSpawn = obj('spawn', 10, 10, {isActive: () => true});
+    const oldStorage = obj('storage', 11, 11, {store: {getUsedCapacity: () => 0}});
+    const oldTower = obj('tower', 12, 12);
+    room.spawns = [oldSpawn];
+    room.towers = [oldTower];
+    room.storage = oldStorage;
+    room.memory.rebuild.towers0 = 1;
+    const gate = (o, reason) => doc.rebuildGate(room, o, reason || 'fastfill-replace', {dry: true});
+    assert.strictEqual(gate(oldSpawn).why, 'no-built-replacement-spawn');
+    const newSpawn = obj('spawn', hub.x, hub.y - 1, {isActive: () => true});
+    room.spawns = [oldSpawn, newSpawn];
+    assert.strictEqual(gate(oldSpawn).ok, true, 'built on-plan dynamic spawn releases the old one');
+    assert.strictEqual(gate(newSpawn).ok, false);
+    assert.strictEqual(gate(oldStorage).ok, true, 'empty off-plan storage may go');
+    oldStorage.store.getUsedCapacity = () => 9000;
+    assert.strictEqual(gate(oldStorage).ok, false, 'stocked storage held');
+    // towers: unknown until the tower anchors are committed
+    assert.strictEqual(gate(oldTower).ok, false);
+    const plan = doc.getPlan(room);
+    plan.anchors.towers = [{x: hub.x + 3, y: hub.y + 3}];
+    assert.strictEqual(gate(oldTower).why, 'no-built-replacement-tower');
+    room.towers = [oldTower, obj('tower', hub.x + 3, hub.y + 3)];
+    assert.strictEqual(gate(oldTower).ok, true);
+    assert.strictEqual(gate(obj('rampart', 20, 20)).why, 'seal-held');
+    const st = doc.rebuildStatus(room);
+    assert.strictEqual(st.active, true);
+    assert.strictEqual(st.mode, 'dynamic');
+
+    // specials: factory / power spawn off the specials plan, stock and hostiles hold them
+    const factory = obj('factory', 30, 30, {store: {getUsedCapacity: () => 0}});
+    assert.strictEqual(gate(factory).why, 'plan-unknown', 'specials plan not computed yet');
+    plan.layers = plan.layers || {};
+    plan.layers.specials = {packed: [(hub.y + 2) * 50 + hub.x + 2]};
+    assert.strictEqual(gate(factory).ok, true, 'empty off-plan factory may move');
+    factory.store.getUsedCapacity = () => 5000;
+    assert.strictEqual(gate(factory).why, 'not-empty');
+    const ps = obj('powerSpawn', hub.x + 2, hub.y + 2);
+    assert.strictEqual(gate(ps).why, 'on-plan');
+    room.structures = [factory, ps];
+    assert.strictEqual(doc.rebuildStatus(room).offPlan.factory, 1, 'status counts specials');
+
+    // cap swap: every spawn/tower slot is off-plan, one goes while another works
+    global.CONTROLLER_STRUCTURES = {spawn: {8: 3, 6: 1}, tower: {8: 6}};
+    plan.anchors.towers = [{x: hub.x + 3, y: hub.y + 3}];
+    const sp = [0, 1, 2].map((i) => obj('spawn', 5 + i, 5, {isActive: () => true}));
+    room.spawns = sp;
+    assert.strictEqual(gate(sp[0]).why, 'cap-swap', 'at cap: one off-plan spawn frees a slot');
+    sp[0].spawning = {name: 'x'};
+    assert.strictEqual(gate(sp[0]).ok, false, 'never mid-spawn');
+    delete sp[0].spawning;
+    room.constructionSites = [{structureType: 'spawn', pos: {x: hub.x, y: hub.y - 1}}];
+    assert.strictEqual(gate(sp[0]).ok, false, 'one swap at a time');
+    room.constructionSites = [];
+    room.spawns = sp.slice(0, 2);
+    assert.strictEqual(gate(sp[0]).ok, false, 'below cap: wait for the on-plan spawn');
+    room.controller.level = 6;
+    room.spawns = [sp[0]];
+    assert.strictEqual(gate(sp[0]).ok, false, 'RCL<7 cap 1 never swaps');
+    room.controller.level = 8;
+    const tw = [0, 1, 2, 3, 4, 5].map((i) => obj('tower', 20 + i, 5));
+    room.towers = tw;
+    assert.strictEqual(gate(tw[0]).why, 'cap-swap');
+    room.find = (k) => (k === 'hostiles' ? [{}] : []);
+    global.FIND_HOSTILE_CREEPS = 'hostiles';
+    assert.strictEqual(gate(tw[0]).ok, false, 'no swap with hostiles in the room');
+    delete global.FIND_HOSTILE_CREEPS;
+    delete global.CONTROLLER_STRUCTURES;
 }
 
 console.log('staged-rebuild-harness ok');
