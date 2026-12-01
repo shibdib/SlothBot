@@ -141,7 +141,21 @@ function siegeWaveReady(key, operation, loadout, waitFor) {
     return false;
 }
 
-function queueSiegeClose(key, priority, waitFor, operation, loadout) {
+// Boost requirement from the tower/heal model (siegeReserve). Falls back to
+// the full T3 requirement when the model cannot run.
+function assignBoostTier(operation, intel, key) {
+    try {
+        return require('siegeReserve').assignSiegeBoosts(
+            operation, intel, key, SIEGE_REQUIRED_BOOSTS, SIEGE_OPTIONAL_BOOSTS);
+    } catch (e) {
+        operation.boostTier = 't3';
+        operation.boosts = SIEGE_REQUIRED_BOOSTS.slice();
+        operation.optionalBoosts = SIEGE_OPTIONAL_BOOSTS.slice();
+        return null;
+    }
+}
+
+function queueSiegeClose(key, priority, waitFor, operation, loadout, unboosted) {
     const dismantle = loadout === 'dismantle';
     queueCreepIfNeeded({
         role: 'longbowSquad',
@@ -152,7 +166,7 @@ function queueSiegeClose(key, priority, waitFor, operation, loadout) {
         operation: operation,
         misc: {
             waitFor: waitFor,
-            boosts: dismantle ? siegeDismantleLabBoosts() : siegeMeleeLabBoosts(),
+            boosts: unboosted ? [] : (dismantle ? siegeDismantleLabBoosts() : siegeMeleeLabBoosts()),
             loadout: dismantle ? 'dismantle' : 'melee',
         }
     });
@@ -774,8 +788,10 @@ function globalCreepQueue() {
                     break;
                 }
                 if (rdTowers) {
-                    operation.boosts = SIEGE_REQUIRED_BOOSTS.slice();
-                    operation.optionalBoosts = SIEGE_OPTIONAL_BOOSTS.slice();
+                    // Minimal boost tier from the tower/heal model. Unboosted
+                    // when plain heal out-sustains the towers.
+                    assignBoostTier(operation, rdIntel, key);
+                    const unboosted = operation.boostTier === 'none';
                     const siegeDamage = modeledDump(key, closeTowerDump(rdIntel) || rdTowers * 600);
                     // Solos need a recent dest look with no armed hostiles. Missing
                     // that used to keep sending boosted singles into unseen defenders.
@@ -794,7 +810,7 @@ function globalCreepQueue() {
                         } catch (e) { /* solo stays */
                         }
                     }
-                    const labBoosts = siegeLabBoosts();
+                    const labBoosts = unboosted ? [] : siegeLabBoosts();
                     const gateOn = militaryBudget.blocked();
                     const rdForming = militaryBudget.opCounts(key, 'roomDenial').forming;
                     const holdFresh = militaryBudget.holdFreshWave(gateOn, rdForming);
@@ -864,7 +880,7 @@ function globalCreepQueue() {
                         clearOpQueueRole('longbow', key, 'roomDenial');
                         const close = closeLoadout(defenders);
                         if (close !== 'ranged') {
-                            if (close === 'melee' && !operation.optionalBoosts.includes(ATTACK)) operation.optionalBoosts.push(ATTACK);
+                            if (close === 'melee' && operation.optionalBoosts && !operation.optionalBoosts.includes(ATTACK)) operation.optionalBoosts.push(ATTACK);
                             const closeBase = (rdTowers >= 3 || siegeDamage >= 1800) ? 4 : 2;
                             let closeWait = militaryBudget.cappedWait(closeBase, escalatedWaitFor(closeBase, esc), gateOn);
                             try {
@@ -875,7 +891,7 @@ function globalCreepQueue() {
                             clearOpQueueRole('longbowSquad', key, 'roomDenial');
                             militaryBudget.noteWave('roomDenial', key, {mode: close, waitFor: closeWait});
                             if (siegeWaveReady(key, 'roomDenial', close, closeWait)) {
-                                queueSiegeClose(key, priority, closeWait, 'roomDenial', close);
+                                queueSiegeClose(key, priority, closeWait, 'roomDenial', close, unboosted);
                             }
                         } else {
                             clearOpQueueRole('siegeDuo', key, 'roomDenial');
@@ -908,7 +924,7 @@ function globalCreepQueue() {
                                     } catch (e) { /* keep the budget size */
                                     }
                                     if (siegeWaveReady(key, 'roomDenial', alt, altWait)) {
-                                        queueSiegeClose(key, priority, altWait, 'roomDenial', alt);
+                                        queueSiegeClose(key, priority, altWait, 'roomDenial', alt, unboosted);
                                     }
                                 }
                             }
@@ -999,9 +1015,9 @@ function globalCreepQueue() {
                 }
                 break;
             case 'stronghold': {
-                const shBoosts = siegeLabBoosts();
-                operation.boosts = SIEGE_REQUIRED_BOOSTS.slice();
-                operation.optionalBoosts = SIEGE_OPTIONAL_BOOSTS.slice();
+                assignBoostTier(operation, intel, key);
+                const shUnboosted = operation.boostTier === 'none';
+                const shBoosts = shUnboosted ? [] : siegeLabBoosts();
                 const shTowers = (intel && intel.towers) || 0;
                 const shDamage = modeledDump(key, closeTowerDump(intel) || shTowers * 600);
                 // Auto-open is 1–3 towers at RCL 8 T3. A duo tanks 1800 dump
@@ -1046,7 +1062,7 @@ function globalCreepQueue() {
                                 misc: {waitFor: shWait, boosts: shBoosts}
                             });
                         } else {
-                            queueSiegeClose(key, priority, shWait, 'stronghold', shLoad);
+                            queueSiegeClose(key, priority, shWait, 'stronghold', shLoad, shUnboosted);
                         }
                     }
                 }
