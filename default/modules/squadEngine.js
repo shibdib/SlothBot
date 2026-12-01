@@ -3690,9 +3690,21 @@ function commitExit(intents, members, goalRoom) {
     }
 }
 
-// The three who completed last tick's step wait. The body still behind
-// takes that same dir until the 2×2 exists again. A creep that is not in
-// the squad and will not leave the landing means all four hold and re-form.
+// Last tick's square step landed short: some bodies moved, some did not.
+// Catch-up closes the 2×2 without ever moving its front. The front row
+// along `dir` is where the bodies that completed the step stand, and a body
+// already on it holds. For a straight dir each lane (the line of tiles along
+// `dir`) keeps its own bodies: the lane's lead closes up to the front row and
+// the body behind it to the row behind that, so a whole lane that lagged
+// moves up together (its lead vacates the tile its mate needs). For a
+// diagonal dir every body behind the front takes the step. Nobody steps
+// past the front row or onto an edge tile, so catch-up cannot carry a body
+// over an exit or out ahead of the square. Dojo SB-24 #271 s8: a parked
+// hauler held the west column of an align step at the W0N1 door; the old
+// rule counted the east column's back body as a straggler too, so the east
+// front body "vacated" off y=1 onto the exit and the quad crossed unsquared.
+// A creep that is not in the squad and will not leave a landing means all
+// four hold and re-form.
 function catchUpSquare(intents, members, dir, costAt) {
     if (!dir) return '';
     let front = -1e9;
@@ -3701,10 +3713,59 @@ function catchUpSquare(intents, members, dir, costAt) {
         const s = score(members[i]);
         if (s > front) front = s;
     }
+    const gain = DX[dir] * DX[dir] + DY[dir] * DY[dir];
+    const straight = gain === 1;
+    // How far along `dir` each body should end up. A body moves this tick
+    // only while it is short of that.
+    const target = Object.create(null);
+    if (straight) {
+        const lanes = Object.create(null);
+        for (let i = 0; i < members.length; i++) {
+            const m = members[i];
+            const lane = DX[dir] === 0 ? m.x : m.y;
+            if (!lanes[lane]) lanes[lane] = [];
+            lanes[lane].push(m);
+        }
+        const keys = Object.keys(lanes);
+        for (let k = 0; k < keys.length; k++) {
+            const lane = lanes[keys[k]];
+            lane.sort(function (a, b) { return score(b) - score(a); });
+            for (let j = 0; j < lane.length; j++) target[lane[j].name] = front - j;
+        }
+    } else {
+        for (let i = 0; i < members.length; i++) target[members[i].name] = front;
+    }
+    const occupied = Object.create(null);
+    for (let i = 0; i < members.length; i++) occupied[members[i].x + ',' + members[i].y] = members[i];
+    const moving = Object.create(null);
+    for (let i = 0; i < members.length; i++) {
+        const m = members[i];
+        if (score(m) + gain > target[m.name]) continue;
+        const nx = m.x + DX[dir];
+        const ny = m.y + DY[dir];
+        // Never onto an edge: that is a crossing, and only a packed square crosses.
+        if (onEdge(nx, ny) || edgeExitStep(m.x, m.y, dir)) continue;
+        moving[m.name] = 1;
+    }
+    // Diagonal: a body whose landing holds a mate that is not moving would
+    // only bump into it. It waits for the 2×2 like the rest.
+    let changed = true;
+    while (changed) {
+        changed = false;
+        for (let i = 0; i < members.length; i++) {
+            const m = members[i];
+            if (!moving[m.name]) continue;
+            const ahead = occupied[(m.x + DX[dir]) + ',' + (m.y + DY[dir])];
+            if (ahead && !moving[ahead.name]) {
+                moving[m.name] = 0;
+                changed = true;
+            }
+        }
+    }
     const landing = Object.create(null);
     for (let i = 0; i < members.length; i++) {
         const m = members[i];
-        if (score(m) >= front) continue;
+        if (!moving[m.name]) continue;
         landing[(m.x + DX[dir]) + ',' + (m.y + DY[dir])] = 1;
     }
     const tiles = [];
@@ -3736,9 +3797,9 @@ function catchUpSquare(intents, members, dir, costAt) {
     }
     for (let i = 0; i < members.length; i++) {
         const m = members[i];
-        const onLanding = landing[m.x + ',' + m.y];
-        if (score(m) < front || onLanding) {
-            // The body on the straggler's tile has to leave it this tick.
+        if (moving[m.name]) {
+            // A body on a mate's landing has to leave it this tick.
+            const onLanding = landing[m.x + ',' + m.y];
             intents[m.name] = {dir: dir, source: 'catchup', action: 'catchup', reason: onLanding ? 'vacate' : 'catchup'};
         } else {
             intents[m.name] = {dir: 0, source: 'hold', action: 'wait', reason: 'square-broken'};
@@ -6396,6 +6457,7 @@ module.exports = {
     stepCost: stepCost,
     searchPath: searchPath,
     isSquare: isSquare,
+    catchUpSquare: catchUpSquare,
     stepPhase: stepPhase,
     plan: plan,
     fatigueAfterStep: fatigueAfterStep,
