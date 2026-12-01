@@ -204,6 +204,13 @@ function resetSealAndTowersForHubMove(room) {
     } catch (e) { /* optional */
     }
     commitTowerHubs(room, []);
+    // The accepted lab cluster belongs to the old seal and hub: search again
+    // inside the new seal (live labs are not a plan during a dynamic rebuild).
+    delete room.memory.labClusterCache;
+    delete room.memory.labHubSearchFailed;
+    room._labJob = null;
+    room._labBuilt = null;
+    room._labMaskKey = null;
     // Lab stamp is chosen from the core hub. Drop the planned hub so the next
     // ensureLabHub recovers from live labs or re-searches at the new origin.
     clearLabHubAnchor(room);
@@ -831,6 +838,49 @@ const COMPACT_TOPK = 12;
 const COMPACT_SPACING = 3;
 const COMPACT_SWITCH_MARGIN = 5;
 const COMPACT_W = {ramparts: 3, meanWalk: 4, econWalk: 2, short: 10};
+// Required structures must fit inside the cut: a lab pack (10 labs) that
+// fits nowhere inside costs LAB_MISS; the cut area must hold the core, 60
+// extensions on a checkerboard, towers, specials and labs (CAP_NEED tiles).
+const COMPACT_LAB_MISS = 40;
+const COMPACT_CAP_NEED = 173;
+const COMPACT_CAP_W = 2;
+// A staged rebuild pays for every live core structure the new base leaves
+// outside its blob (it has to be rebuilt, not reused).
+const COMPACT_MOVE_W = 1.5;
+const MOVE_TYPES = ['lab', 'tower', 'spawn', 'storage', 'terminal', 'factory', 'powerSpawn', 'nuker', 'observer'];
+
+function labPackFits(inside, hub) {
+    const tpl = labTemplate || [];
+    if (!tpl.length) return 1;
+    let n = 0;
+    for (let rot = 0; rot < 4; rot++) {
+        const pts = tpl.map((t) => {
+            let x = t.x;
+            let y = t.y;
+            for (let r = 0; r < rot; r++) {
+                const nx = -y;
+                y = x;
+                x = nx;
+            }
+            return {x, y};
+        });
+        // One placement is enough: the planner scores the real pack later.
+        for (const k of inside) {
+            const ox = k % 50;
+            const oy = (k / 50) | 0;
+            if (Math.max(Math.abs(ox - hub.x), Math.abs(oy - hub.y)) <= 3) continue;
+            let fit = true;
+            for (let i = 0; i < pts.length && fit; i++) {
+                const px = ox + pts[i].x;
+                const py = oy + pts[i].y;
+                if (!inside.has(px + py * 50)
+                    || Math.max(Math.abs(px - hub.x), Math.abs(py - hub.y)) <= 2) fit = false;
+            }
+            if (fit) return 1;
+        }
+    }
+    return n;
+}
 const FASTFILL_SITE_EPS = 3;
 
 function walkFlood(terrain, start, limit) {
@@ -861,7 +911,7 @@ function walkFlood(terrain, start, limit) {
     return {dist, order};
 }
 
-function hubCompactness(room, hub, terrainIn, sources) {
+function hubCompactness(room, hub, terrainIn, sources, opts) {
     const terrain = terrainIn || Game.map.getRoomTerrain(room.name);
     const full = walkFlood(terrain, hub, 0);
     const blob = [];
@@ -877,10 +927,48 @@ function hubCompactness(room, hub, terrainIn, sources) {
     const short = Math.max(0, COMPACT_BLOB - blob.length);
     const meanWalk = blob.length ? walkSum / blob.length : 50;
     let ramparts = 99;
+    let cutSet = null;
     try {
         const cut = require('planGeomRamparts').computeMinCutSpots(room.name, blob);
-        if (cut) ramparts = cut.length;
+        if (cut) {
+            ramparts = cut.length;
+            cutSet = new Set(cut.map((p) => p.x + p.y * 50));
+        }
     } catch (e) { /* keep the penalty */ }
+    // Area the cut keeps with the hub, and whether the lab pack fits in it.
+    const blobSet = new Set(blob.map((t) => t.x + t.y * 50));
+    const inside = new Set();
+    const hk = hub.x + hub.y * 50;
+    if (blobSet.has(hk) && !(cutSet && cutSet.has(hk))) {
+        inside.add(hk);
+        const q = [hk];
+        for (let qi = 0; qi < q.length; qi++) {
+            const k = q[qi];
+            const x = k % 50;
+            const y = (k / 50) | 0;
+            for (let dx = -1; dx <= 1; dx++) {
+                for (let dy = -1; dy <= 1; dy++) {
+                    const nk = (x + dx) + (y + dy) * 50;
+                    if (inside.has(nk) || !blobSet.has(nk) || (cutSet && cutSet.has(nk))) continue;
+                    inside.add(nk);
+                    q.push(nk);
+                }
+            }
+        }
+    }
+    const labFit = labPackFits(inside, hub);
+    const capMiss = Math.max(0, COMPACT_CAP_NEED - inside.size);
+    let move = 0;
+    if (opts && opts.live) {
+        const lists = [room.structures || [], room.constructionSites || []];
+        for (let L = 0; L < lists.length; L++) {
+            for (let i = 0; i < lists[L].length; i++) {
+                const st = lists[L][i];
+                if (!st || !st.pos || MOVE_TYPES.indexOf(st.structureType) === -1 || st.my === false) continue;
+                if (!blobSet.has(st.pos.x + st.pos.y * 50)) move++;
+            }
+        }
+    }
     const targets = (sources || []).map((s) => s.pos || s);
     if (room.controller && room.controller.pos) targets.push(room.controller.pos);
     let econ = 0;
@@ -896,9 +984,10 @@ function hubCompactness(room, hub, terrainIn, sources) {
     }
     const econWalk = targets.length ? econ / targets.length : 0;
     const score = COMPACT_W.ramparts * ramparts + COMPACT_W.meanWalk * meanWalk
-        + COMPACT_W.econWalk * econWalk + COMPACT_W.short * short;
+        + COMPACT_W.econWalk * econWalk + COMPACT_W.short * short
+        + (labFit ? 0 : COMPACT_LAB_MISS) + COMPACT_CAP_W * capMiss + COMPACT_MOVE_W * move;
     return {ramparts, meanWalk: Math.round(meanWalk * 10) / 10, econWalk: Math.round(econWalk * 10) / 10,
-        short, score: Math.round(score * 10) / 10};
+        short, area: inside.size, labFit: labFit, move, score: Math.round(score * 10) / 10};
 }
 
 /**
@@ -906,7 +995,7 @@ function hubCompactness(room, hub, terrainIn, sources) {
  * one per COMPACT_SPACING tiles (in rank order) so the whole open area is
  * sampled, not just the economy-best pocket; at most COMPACT_TOPK min-cuts.
  */
-function rankCompactHubs(room, ranked, sources) {
+function rankCompactHubs(room, ranked, sources, opts) {
     if (!ranked.length) return ranked;
     const band = ranked[0]._band;
     const terrain = Game.map.getRoomTerrain(room.name);
@@ -922,7 +1011,7 @@ function rankCompactHubs(room, ranked, sources) {
             }
         }
         if (near) continue;
-        c._compact = hubCompactness(room, c, terrain, sources);
+        c._compact = hubCompactness(room, c, terrain, sources, opts);
         picked.push(c);
     }
     const econBest = picked[0];
@@ -968,7 +1057,7 @@ function searchDynamicHub(room, sourcesIn, anchorsIn, options) {
     }
     let ranked = rankDefensibleHubs(room, possiblePos, coreTemplate, sources);
     if (!ranked.length) return null;
-    if (!(options && options.compact === false)) ranked = rankCompactHubs(room, ranked, sources);
+    if (!(options && options.compact === false)) ranked = rankCompactHubs(room, ranked, sources, options);
     const best = ranked[0];
     best._candidates = possiblePos.length;
     if (options && options.list) best._ranked = ranked.slice(0, options.list);
@@ -1591,13 +1680,13 @@ function rebuildRoomDynamic(room, o) {
         }
         best = {x: h.x, y: h.y, _candidates: 1};
     } else {
-        best = searchDynamicHub(room, sources, anchors);
+        best = searchDynamicHub(room, sources, anchors, {live: true});
         // newHub:true never keeps the hub in use: take the best tile clear of
         // the current core block (a shifted-by-one hub is not a new core)
         if (o.newHub && best && current
             && Math.max(Math.abs(best.x - current.x), Math.abs(best.y - current.y)) <= NEW_HUB_MIN_SHIFT) {
             best = searchDynamicHub(room, sources, anchors,
-                {exclude: {x: current.x, y: current.y, range: NEW_HUB_MIN_SHIFT}});
+                {live: true, exclude: {x: current.x, y: current.y, range: NEW_HUB_MIN_SHIFT}});
         }
     }
     const pick = best ? {x: best.x, y: best.y} : null;
@@ -3727,6 +3816,7 @@ function labTilesReachable(room, tiles) {
 }
 
 function seedBuiltLabCluster(room) {
+    if (dynamicRebuildOn(room)) return false;
     const cache0 = room.memory && room.memory.labClusterCache;
     if (cache0 && cache0.skipSeed) return false;
     const list = room.labs || [];
@@ -5584,6 +5674,16 @@ function stampTowerLayout(room) {
     }
 }
 
+/**
+ * A staged rebuild ends with the towers it built on the plan. Record the seal
+ * as it stands then, or the cooldown running out afterwards reads the
+ * rebuild's own seal change as drift and reseats the towers without the gate.
+ */
+function restampTowerSealKey(room) {
+    if (!room || !room.memory || !room.memory.towerSealLocked) return;
+    if (hasCachedSealSpots(room)) room.memory.towerSealKey = currentSealKey(room);
+}
+
 function keepExistingTowerHubs(room, hubs, reason) {
     stampTowerLayoutMeta(room);
     if (hasCachedSealSpots(room) && !room.memory.towerSealLocked) {
@@ -6586,6 +6686,7 @@ function inspectAnchors(room) {
 }
 
 module.exports = {
+    restampTowerSealKey,
     rememberLiveTowers,
     TOWER_LAYOUT_VERSION,
     TOWER_HUB_MAX_DIST,

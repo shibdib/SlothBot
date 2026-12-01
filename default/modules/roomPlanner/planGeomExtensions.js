@@ -3412,7 +3412,7 @@ function compactPackEnabled(room) {
     return !!room.memory.compactPack || freshDynamicRebuild(room);
 }
 
-function selectCompactExtensions(room, hub, seeds, groups, blocked, excluded) {
+function selectCompactExtensions(room, hub, seeds, groups, blocked, excluded, keep) {
     if (!hub) return [];
     const activeGroups = filterCurrentlyReachableGroups(seeds, blocked, groups);
     const fresh = freshDynamicRebuild(room);
@@ -3457,6 +3457,14 @@ function selectCompactExtensions(room, hub, seeds, groups, blocked, excluded) {
     const byKey = new Map(order.map((t) => [t.key, t]));
     const chosenSet = new Set();
     const chosen = [];
+    // A top-up keeps the tiles it is given and adds the missing ones.
+    if (keep) {
+        for (let i = 0; i < keep.length; i++) {
+            const kt = {x: keep[i].x, y: keep[i].y, key: tileKey(keep[i].x, keep[i].y)};
+            chosenSet.add(kt.key);
+            chosen.push({x: kt.x, y: kt.y});
+        }
+    }
     // Stands must be reachable from the core without leaving the compact
     // area: a room-wide flood let a stand count as reached by a walk out of
     // the base and back in through the (future) seal.
@@ -3554,6 +3562,26 @@ function selectCompactExtensions(room, hub, seeds, groups, blocked, excluded) {
         }
     }
     return chosen;
+}
+
+/**
+ * Add compact tiles to a plan that fell short (see computeDynamicLayoutTiles).
+ * Guarded to one pass per lab hub so a plan that cannot reach the target does
+ * not repeat the search every planner visit.
+ */
+function compactTopUp(room, extensions) {
+    const lab = room.memory.plan && room.memory.plan.anchors && room.memory.plan.anchors.lab;
+    const key = (lab ? lab.x + ',' + lab.y : 'none') + ':' + extensions.length;
+    if (room.memory.compactTopUp === key) return extensions;
+    room.memory.compactTopUp = key;
+    const hub = room.hub;
+    const excluded = buildLayoutExcluded(room);
+    const terrain = Game.map.getRoomTerrain(room.name);
+    const blocked = buildLayoutBlockedSet(room, terrain);
+    const groups = collectCriticalAccessGroups(room, terrain, blocked);
+    const seeds = collectLayoutPathSeeds(room, terrain, blocked);
+    const out = selectCompactExtensions(room, hub, seeds, groups, blocked, excluded, extensions);
+    return out.length > extensions.length ? out : extensions;
 }
 
 /** Staged dynamic rebuild: plan extensions as if the room were empty. */
@@ -3963,6 +3991,12 @@ function computeDynamicLayoutTiles(room) {
             clearDynamicExtensionPlanOnly(room);
         } else {
             let extensions = filterValidExtensionTiles(room, raw);
+            if (extensions.length < DYNAMIC_EXTENSION_TARGET && compactPackEnabled(room)) {
+                // The lab pack landed on some of the compact tiles. Keep the
+                // rest of the plan (so the seal does not move) and pack the
+                // missing ones from the hub outward, once per lab hub.
+                extensions = compactTopUp(room, extensions);
+            }
             if (extensions.length < DYNAMIC_EXTENSION_TARGET) {
                 const excludedFill = buildLayoutExcluded(room);
                 extensions = applyRoadAdjacentFill(room, extensions, hub, excludedFill);

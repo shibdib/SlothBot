@@ -72,6 +72,10 @@ function run(botDir, roomName, rcl, ticks, opts) {
     let sealBuiltTick = null;
     let oldSealGoneTick = null;
     let structsAtPlan = null;
+    let labsMin = Infinity;
+    let labs0 = count(world, 'lab');
+    let labDropsBeforeSeal = 0;
+    let labsPrev = labs0;
     let ran = 0;
     for (let i = 0; i < ticks; i++) {
         world.beginTick();
@@ -97,6 +101,12 @@ function run(botDir, roomName, rcl, ticks, opts) {
         if (started && spawnsAtStart && nSpawn === 0) spawnGap++;
         if (nSpawn > 0) spawnUp++;
         towersMin = Math.min(towersMin, count(world, 'tower'));
+        {
+            const nl = count(world, 'lab');
+            labsMin = Math.min(labsMin, nl);
+            if (nl < labsPrev && sealBuiltTick === null) labDropsBeforeSeal++;
+            labsPrev = nl;
+        }
         rampartsMin = Math.min(rampartsMin, count(world, 'rampart'));
         if (!planSummary && started) {
             const r = Game.rooms[world.roomName];
@@ -127,7 +137,8 @@ function run(botDir, roomName, rcl, ticks, opts) {
             const st = planner.rebuildStatus(Game.rooms[world.roomName]);
             log.push({tick: i, spawn: count(world, 'spawn'), storage: count(world, 'storage'),
                 tower: count(world, 'tower'), extension: count(world, 'extension'),
-                rampart: count(world, 'rampart'), offPlan: st && st.offPlan, blocked: st && st.blocked,
+                rampart: count(world, 'rampart'), extPlan: (doc.getLayerPacked(Game.rooms[world.roomName], 'extensions') || []).length,
+                lab: count(world, 'lab'), offPlan: st && st.offPlan, blocked: st && st.blocked,
                 active: st && st.active});
         }
     }
@@ -137,6 +148,7 @@ function run(botDir, roomName, rcl, ticks, opts) {
         defenses: {towers0, towersMin: towersMin === Infinity ? null : towersMin, towersEnd: count(world, 'tower'),
             ramparts0, rampartsMin: rampartsMin === Infinity ? null : rampartsMin, rampartsEnd: count(world, 'rampart')},
         planSummary, finalSummary: started ? summarizePlan(endRoom, doc, ran) : null,
+        labs: {labs0, labsMin: labsMin === Infinity ? null : labsMin, labsEnd: count(world, 'lab'), dropsBeforeSeal: labDropsBeforeSeal},
         oldSeal, sealPlanned, sealBuiltTick, oldSealGoneTick, structsAtPlan,
         finalStructs: endRoom.find(FIND_STRUCTURES).map((o) => ({type: o.structureType, x: o.pos.x, y: o.pos.y})),
         planRender, finalRender: started ? render(endRoom, doc, world) : null,

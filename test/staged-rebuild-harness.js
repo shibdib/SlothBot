@@ -460,3 +460,85 @@ function rebuiltRoom() {
 }
 
 console.log('staged-rebuild-harness ok');
+
+// E. labs and the tower floor on a dynamic rebuild
+{
+    installGame(E44, 9100);
+    const room = mockRoom(E44);
+    room.controller.level = 8;
+    const res = A.rebuildRoom(room, {mode: 'dynamic'});
+    assert.ok(res.ok);
+    const hub = res.hub;
+    const plan = doc.getPlan(room);
+    const gate = (o, reason) => doc.rebuildGate(room, o, reason || 'rebuild-retire', {dry: true});
+    global.CONTROLLER_STRUCTURES = {lab: {8: 10, 6: 6}, tower: {8: 6}, spawn: {8: 3}};
+
+    // towers: floor 5 of 6; at the cap one swap costs one, never two
+    plan.anchors.towers = [{x: hub.x + 3, y: hub.y + 3}];
+    room.memory.rebuild.towers0 = 6;
+    const tw = [0, 1, 2, 3, 4, 5].map((i) => obj('tower', 20 + i, 5));
+    room.towers = tw;
+    assert.strictEqual(gate(tw[0]).why, 'cap-swap', '6 of 6 built: one swap, 5 stay');
+    room.towers = tw.slice(0, 5);
+    assert.strictEqual(gate(tw[0]).ok, false, 'never below 5 of 6');
+    assert.ok(['tower-floor', 'no-built-replacement-tower'].indexOf(gate(tw[0]).why) !== -1);
+
+    // several off-plan towers asked in one pass: removals granted earlier in
+    // the tick still show in room.towers, so the second one is refused
+    room.towers = tw;
+    room.memory.rebuild.twT = undefined;
+    assert.strictEqual(gate(tw[0]).ok, true, 'first removal allowed');
+    doc.rebuildChargeTower(room);
+    assert.strictEqual(gate(tw[1]).ok, false, 'second removal in the same tick is refused');
+    assert.strictEqual(gate(tw[1]).why, 'no-built-replacement-tower');
+    room.memory.rebuild.twT = undefined;
+    room.towers = tw.slice(0, 5);
+    room.memory.rebuild.twT = undefined;
+
+    // labs: held until the plan, the new seal, a drained lab and the pack say go
+    const lab = obj('lab', 3, 3, {store: {energy: 2000}, cooldown: 0});
+    room.labs = [lab];
+    assert.strictEqual(gate(lab).why, 'plan-unknown', 'no lab pack planned yet');
+    plan.anchors.lab = {x: hub.x + 6, y: hub.y};
+    const tiles = A.labPlacementTiles(room, plan.anchors.lab);
+    assert.ok(tiles.length >= 6, 'lab pack planned');
+    const onPlanLab = obj('lab', tiles[0].x, tiles[0].y);
+    assert.strictEqual(gate(onPlanLab).why, 'on-plan');
+    assert.strictEqual(gate(lab).why, 'seal-held', 'new seal not built: labs stay');
+    global.ROOM_RAMPART_SPOTS = {};
+    global.ROOM_RAMPART_SPOTS[room.name] = JSON.stringify([{x: 30, y: 30}]);
+    room.structures = [obj('rampart', 30, 30)];
+    lab.store = {energy: 2000, XGH2O: 500};
+    assert.strictEqual(gate(lab).why, 'evacuating', 'minerals move out first');
+    room.memory.evacuate = {reason: 'rebuild', since: 1};
+    lab.store = {energy: 2000, XGH2O: 40};
+    assert.notStrictEqual(gate(lab).why, 'evacuating', 'dust below the residue may stay');
+    delete room.memory.evacuate;
+    lab.store = {energy: 2000};
+    room.memory.producingBoost = 'XGH2O';
+    lab.cooldown = 5;
+    assert.strictEqual(gate(lab).why, 'reaction-duty', 'mid reaction');
+    lab.cooldown = 0;
+    delete room.memory.producingBoost;
+    // free slot: the new pack fills first
+    assert.strictEqual(gate(lab).why, 'new-pack-pending', 'free lab slot: build the new pack first');
+    // at the cap: migrate one at a time
+    room.labs = [lab].concat([1, 2, 3, 4, 5, 6, 7, 8, 9].map((i) => obj('lab', 40 + i, 40)));
+    room.constructionSites = [{structureType: 'lab', pos: {x: tiles[0].x, y: tiles[0].y}}];
+    assert.strictEqual(gate(lab).why, 'new-lab-site-pending', 'one swap at a time');
+    room.constructionSites = [];
+    assert.strictEqual(gate(lab).ok, true, 'cap swap: seal built, drained, no duty');
+    room.find = (k) => (k === 'hostiles' ? [{}] : []);
+    global.FIND_HOSTILE_CREEPS = 'hostiles';
+    assert.strictEqual(gate(lab).why, 'hostiles');
+    delete global.FIND_HOSTILE_CREEPS;
+    // pace: REBUILD_LAB_MAX per window, charged only when granted
+    const live = (o) => doc.rebuildGate(room, o, 'rebuild-retire');
+    assert.strictEqual(live(lab).ok, true);
+    assert.strictEqual(live(room.labs[1]).ok, true);
+    assert.strictEqual(live(room.labs[2]).why, 'rate');
+    assert.strictEqual(roads.mayRemoveBuilt(room, room.labs[3], 'rebuild-retire'), false, 'removal path obeys the gate');
+    assert.strictEqual(doc.rebuildStatus(room).offPlan.lab, 10, 'status counts labs');
+    delete global.CONTROLLER_STRUCTURES;
+    delete global.ROOM_RAMPART_SPOTS;
+}

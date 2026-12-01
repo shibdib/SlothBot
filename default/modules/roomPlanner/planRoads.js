@@ -7,7 +7,7 @@
  * plan.layers.roads.packed; PathFinder only reruns when the fingerprint changes.
  */
 
-const {getPlan, pushFailure, FailureCodes, shouldKeepEconomyAnchor, rebuildActive, rebuildGate} = require('planDoc');
+const {getPlan, pushFailure, FailureCodes, shouldKeepEconomyAnchor, rebuildActive, rebuildGate, rebuildChargeTower} = require('planDoc');
 const siteBudget = require('planSiteBudget');
 const {isPlannerShadow} = require('planFlag');
 const {computeLayoutPending} = require('planLayout');
@@ -296,14 +296,16 @@ function mayRemoveBuilt(room, obj, reason) {
             && !rebuildGate(room, obj, reason).ok) return false;
         // Any extension removal (clearance included) is paced and floored while the layout moves.
         // Dry here; the retire window is charged only when the removal is granted.
-        if (t0 === STRUCTURE_EXTENSION && reason !== 'hostile' && !rebuildGate(room, obj, reason, {dry: true}).ok) return false;
+        if ((t0 === STRUCTURE_EXTENSION || t0 === STRUCTURE_LAB) && reason !== 'hostile'
+            && !rebuildGate(room, obj, reason, {dry: true}).ok) return false;
     }
     // Snapshot not loaded: keep everything this tick.
     if (!snapReady(room)) return false;
     const sets = room._builtKeep || builtKeep(room);
     const type = obj.structureType || obj.type;
     if (sets.empty) {
-        if (rebuildOn && type === STRUCTURE_EXTENSION && reason !== 'hostile') return rebuildGate(room, obj, reason).ok;
+        if (rebuildOn && (type === STRUCTURE_EXTENSION || type === STRUCTURE_LAB) && reason !== 'hostile') return rebuildGate(room, obj, reason).ok;
+        if (rebuildOn && type === STRUCTURE_TOWER) rebuildChargeTower(room);
         return true;
     }
     const key = obj.pos.x + ',' + obj.pos.y;
@@ -316,7 +318,7 @@ function mayRemoveBuilt(room, obj, reason) {
     }
     const barrier = type === STRUCTURE_RAMPART || type === STRUCTURE_WALL;
     // During a rebuild the gate owns extensions (off-plan only, paced, floored).
-    const exempt = (rebuildOn && barrier) || (rebuildOn && type === STRUCTURE_EXTENSION)
+    const exempt = (rebuildOn && barrier) || (rebuildOn && (type === STRUCTURE_EXTENSION || type === STRUCTURE_LAB))
         || rebuildReason && (type === STRUCTURE_SPAWN
         || type === STRUCTURE_STORAGE || type === STRUCTURE_TERMINAL || type === STRUCTURE_TOWER
         || type === STRUCTURE_FACTORY || type === STRUCTURE_POWER_SPAWN);
@@ -334,7 +336,8 @@ function mayRemoveBuilt(room, obj, reason) {
         && typeof log !== 'undefined' && log.a && !plannerAlreadyLogged(room, id)) {
         log.a(room.name + ' removed built road ' + key + ' (' + reason + ')', 'PLANNER');
     }
-    if (rebuildOn && type === STRUCTURE_EXTENSION && reason !== 'hostile') return rebuildGate(room, obj, reason).ok;
+    if (rebuildOn && (type === STRUCTURE_EXTENSION || type === STRUCTURE_LAB) && reason !== 'hostile') return rebuildGate(room, obj, reason).ok;
+    if (rebuildOn && type === STRUCTURE_TOWER) rebuildChargeTower(room);
     return true;
 }
 

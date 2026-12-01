@@ -822,6 +822,21 @@ function replaceOffPlanFastfillCore(room, hub) {
                 retireOffPlanExtension(room, hub);
             } catch (e) { /* ignore */ }
         }
+        // Labs: an off-plan lab goes once the gate says the new pack is on
+        // its way (seal built, drained, no duty, paced).
+        if (!fastfill) {
+            try {
+                const labs = room.labs || [];
+                for (let i = 0; i < labs.length; i++) {
+                    const l = labs[i];
+                    if (!l || !l.pos || rebuildOnPlan(room, 'lab', l.pos) !== false) continue;
+                    if (require('planRoads').mayRemoveBuilt(room, l, 'rebuild-retire') && l.destroy() === OK) {
+                        destroyed++;
+                        break;
+                    }
+                }
+            } catch (e) { /* ignore */ }
+        }
         // Old seal: once the replanned seal is fully built, retire its strays
         // a few per beat (rebuildGate holds everything before that).
         if (!fastfill) {
