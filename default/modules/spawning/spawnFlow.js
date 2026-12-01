@@ -1108,9 +1108,23 @@ let powerProcessSticky = new Set();
  */
 function roomCanAffordPowerProcess(room) {
     if (!room) return false;
+    // Empire governor on, or warehouse power already at the bank cap: stop the
+    // burn and the fill. Holding stations keep their OPERATE_POWER assignment.
+    if (!powerProcessGateOpen()) return false;
     const state = usableEnergyState(room);
     if (state >= 2) return true;
     return state >= 1 && powerProcessSticky.has(room.name);
+}
+
+/**
+ * processPower and the fills behind it stay off while the empire governor
+ * flag is on or stock is at/above POWER_STOCK_TARGET. Assignments are
+ * untouched; only the burn stops.
+ */
+function powerProcessGateOpen() {
+    if (typeof Memory !== 'undefined' && Memory && Memory._energyGov === 1) return false;
+    if (empirePowerStock() >= POWER_STOCK_TARGET) return false;
+    return true;
 }
 
 /**

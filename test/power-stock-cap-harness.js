@@ -120,6 +120,44 @@ assert(processing.indexOf('E1N1') >= 0 && processing.indexOf('E3N1') >= 0,
 assert(!flow.roomCanProcessPower(Game.rooms.E2N1), 'third ready station does not process');
 assert(flow.roomIsPowerSink(Game.rooms.E2N1), 'third ready station still holds power');
 
+// Governor on: no processPower and no fill, even with high usable energy and stock below target.
+Game.time = 20;
+stock = 10000;
+Memory._energyGov = 1;
+Game.rooms = {
+    E1N1: makeRoom('E1N1', 900000, 3),
+    E2N1: makeRoom('E2N1', 300000, 2),
+};
+assignedPowerRooms = ['E1N1', 'E2N1'];
+global.MY_ROOMS = assignedPowerRooms.slice();
+flow.refreshPowerSinks();
+assert(!flow.roomCanProcessPower(Game.rooms.E1N1), 'governor on blocks processPower in a rich room');
+assert(!flow.roomCanProcessPower(Game.rooms.E2N1), 'governor on blocks processPower in every station');
+assert(flow.roomIsPowerSink(Game.rooms.E1N1), 'governor on keeps OPERATE_POWER assignment');
+delete Memory._energyGov;
+
+// Governor off, stock at the cap: burn and fill stop.
+Game.time = 21;
+stock = 100000;
+Game.rooms = {
+    E1N1: makeRoom('E1N1', 900000, 3),
+    E2N1: makeRoom('E2N1', 300000, 2),
+};
+assignedPowerRooms = ['E1N1', 'E2N1'];
+flow.refreshPowerSinks();
+assert(!flow.roomCanProcessPower(Game.rooms.E1N1), 'stock at target blocks processPower');
+
+// Governor off, stock below target: existing usable-energy rules still allow processing.
+Game.time = 22;
+stock = 40000;
+Game.rooms = {
+    E1N1: makeRoom('E1N1', 900000, 3),
+    E2N1: makeRoom('E2N1', 300000, 2),
+};
+assignedPowerRooms = ['E1N1', 'E2N1'];
+flow.refreshPowerSinks();
+assert(flow.roomCanProcessPower(Game.rooms.E1N1), 'stock below target with usable energy still processes');
+
 if (failed) {
     console.error(failed + ' failed');
     console.error('power-stock-cap-harness: FAIL');
