@@ -218,6 +218,65 @@ builtLabs.forEach(function (xy) {
 const e43cache = e43.memory.labClusterCache;
 assert(e43cache && e43cache.built, 'built cluster was sent through keep-if-no-worse');
 console.log('built labs kept ' + e43.labs.length);
+// A later road-layer fingerprint must not wipe the cluster. #293's
+// labVerifyAccepted treated a padded 10-tile stamp with <10 finished labs
+// as stalled and force-destroyed them.
+if (!e43.memory.plan) e43.memory.plan = {};
+if (!e43.memory.plan.layers) e43.memory.plan.layers = {};
+e43.memory.plan.layers.roads = {packed: [100, 200, 300, 400, 500, 600, 700, 800, 900]};
+e43.memory.plan.layers.extensions = {packed: [1, 2, 3, 4, 5, 6, 7, 8]};
+Game.time += 1;
+anchors.findLabHub(e43);
+assert(labsDestroyed === 0, 'built labs were removed after fingerprint change');
+assert(e43.labs.length >= 8, 'built lab cluster was dropped after fingerprint change');
+assert(!(e43.memory.labClusterCache && e43.memory.labClusterCache.skipSeed), 'skipSeed set on a built cluster');
+assert(e43.memory.labClusterCache && e43.memory.labClusterCache.accepted, 'built cluster lost accepted after fingerprint change');
+console.log('built labs kept after fingerprint change');
+
+// Dojo formup / RCL7: six labs, then a road-plan fingerprint change.
+const sixXY = [
+    [36, 30], [36, 31], [36, 32],
+    [37, 30], [37, 31], [37, 32],
+];
+let sixDestroyed = 0;
+const sixRoom = {
+    name: 'W0N1',
+    memory: {bunkerHub: {x: 25, y: 25}},
+    controller: {my: true, level: 7, pos: {x: 20, y: 20, roomName: 'W0N1'}},
+    sources: [
+        {pos: {x: 10, y: 30, roomName: 'W0N1'}},
+        {pos: {x: 40, y: 12, roomName: 'W0N1'}},
+    ],
+    structures: [],
+    constructionSites: [],
+    labs: [],
+    towers: [],
+};
+sixXY.forEach(function (xy) {
+    const lab = {
+        structureType: 'lab',
+        pos: {x: xy[0], y: xy[1], roomName: 'W0N1'},
+        destroy: function () { sixDestroyed++; return 0; },
+        remove: function () { sixDestroyed++; return 0; },
+    };
+    sixRoom.labs.push(lab);
+    sixRoom.structures.push(lab);
+});
+Game.rooms.W0N1 = sixRoom;
+sixRoom._planLabsAfterSeal = true;
+Game.time += 1;
+anchors.findLabHub(sixRoom);
+if (!sixRoom.memory.plan) sixRoom.memory.plan = {};
+if (!sixRoom.memory.plan.layers) sixRoom.memory.plan.layers = {};
+sixRoom.memory.plan.layers.roads = {packed: [100, 200, 300, 400, 500, 600, 700, 800, 900]};
+sixRoom.memory.plan.layers.extensions = {packed: [1, 2, 3, 4, 5, 6, 7, 8]};
+Game.time += 1;
+anchors.findLabHub(sixRoom);
+assert(sixDestroyed === 0, 'six-lab cluster was removed after fingerprint change');
+assert(sixRoom.labs.length === 6, 'six-lab cluster length changed');
+assert(!(sixRoom.memory.labClusterCache && sixRoom.memory.labClusterCache.skipSeed), 'skipSeed set on a six-lab cluster');
+assert(sixRoom.memory.labClusterCache && sixRoom.memory.labClusterCache.accepted, 'six-lab cluster lost accepted after fingerprint change');
+console.log('six built labs kept after fingerprint change');
 
 // Towers dev already planned stay off the lab stamp and the access road.
 const towerXY = [[13, 41], [16, 43], [17, 31], [19, 31]];
