@@ -7,6 +7,7 @@
 
 const assert = require('assert');
 const path = require('path');
+require('./screeps-resolve');
 
 global.STRUCTURE_SPAWN = 'spawn';
 global.STRUCTURE_STORAGE = 'storage';
@@ -23,6 +24,7 @@ global.STRUCTURE_NUKER = 'nuker';
 global.STRUCTURE_LAB = 'lab';
 global.STRUCTURE_RAMPART = 'rampart';
 global.STRUCTURE_WALL = 'constructedWall';
+global.STRUCTURE_EXTRACTOR = 'extractor';
 global.TERRAIN_MASK_WALL = 1;
 global.TERRAIN_MASK_SWAMP = 2;
 
@@ -329,6 +331,96 @@ function testSwampTowers() {
     }
 }
 
+function testStampExtrasRelocateOffKeyPath() {
+    global.Game = global.Game || {time: 1};
+    const terrain = terrainFrom(0, []);
+    Game.map = {
+        getRoomTerrain() { return terrain; },
+        describeExits() { return {1: 'N', 3: 'E', 5: 'S', 7: 'W'}; },
+    };
+    const geomExt = require(path.join(__dirname, '../default/modules/roomPlanner/planGeomExtensions.js'));
+    const hub = {x: 25, y: 25};
+    const room = {
+        name: 'W1N1',
+        hub,
+        memory: {plan: {mode: 'fastfill', anchors: {hub, fastfillRot: 0, fastfillVariant: 0}}},
+        sources: [{pos: {x: 8, y: 25}}],
+        mineral: {pos: {x: 42, y: 25}},
+        controller: {pos: {x: 25, y: 8}},
+    };
+    const planned = templates.fastfillExtensionTiles(hub.x, hub.y, null, 0, terrain, 0);
+    const filled = geomExt.topUpExtensionTiles(room, planned);
+    const tiles = filled.tiles || filled;
+    assert.ok(tiles.length >= 60, 'open terrain still reaches 60 after key-path filter');
+    const obst = new Set();
+    for (let i = 0; i < tiles.length; i++) obst.add(tiles[i].x + ',' + tiles[i].y);
+    const spec = {
+        sources: [{x: 8, y: 25}],
+        minerals: [{x: 42, y: 25}],
+        controller: {x: 25, y: 8},
+        exits: {1: true, 3: true, 5: true, 7: true},
+        core: [{x: hub.x - 1, y: hub.y - 1}],
+    };
+    const info = access.keyPathsStayOpen(terrain, hub, obst, spec, 12);
+    assert.ok(info.ok, 'relocated extras keep key paths open');
+}
+
+function testKeyPathsStayOpen() {
+    const terrain = terrainFrom(0, []);
+    const spec = {
+        sources: [{x: 10, y: 25}],
+        minerals: [{x: 40, y: 25}],
+        controller: {x: 25, y: 10},
+        exits: {1: true, 3: true, 5: true, 7: true},
+    };
+    const hub = {x: 25, y: 25};
+    const open = access.keyPathsStayOpen(terrain, hub, new Set(), spec, 12);
+    assert.strictEqual(open.ok, true, 'empty room keeps every key path');
+
+    const wall = new Set();
+    for (let y = 20; y <= 30; y++) {
+        for (let x = 20; x <= 30; x++) {
+            if (x === 25 && y === 25) continue;
+            wall.add(key(x, y));
+        }
+    }
+    const sealed = access.keyPathsStayOpen(terrain, hub, wall, spec, 12);
+    assert.strictEqual(sealed.ok, false, 'a solid wall around the hub cuts key paths');
+
+    const plug = new Set([key(24, 25), key(25, 24), key(26, 25), key(25, 26)]);
+    const ring = access.keyPathsStayOpen(terrain, hub, plug, spec, 12);
+    assert.strictEqual(ring.ok, true, 'a one-tile collar still leaves diagonal walks');
+
+    const barrier = new Set();
+    for (let y = 0; y <= 47; y++) barrier.add(key(20, y));
+    const detour = access.keyPathsStayOpen(terrain, hub, barrier, spec, 8);
+    assert.strictEqual(detour.ok, false, 'a near-solid wall between hub and source grows the walk past slack');
+}
+
+function testExitKeyPaths() {
+    const terrain = terrainFrom(0, []);
+    const spec = {
+        sources: [],
+        minerals: [],
+        controller: null,
+        exits: {1: true, 3: true, 5: true, 7: true},
+    };
+    const hub = {x: 25, y: 25};
+    const paths = access.exitKeyPaths(terrain, hub, spec);
+    const sides = paths.map((p) => p.side).sort();
+    assert.deepStrictEqual(sides, ['E', 'N', 'S', 'W'], 'open terrain has a key path to every exit side');
+    for (let i = 0; i < paths.length; i++) {
+        assert.ok(paths[i].goal, 'each exit path has an inward road goal');
+        assert.ok(paths[i].goal.x >= 1 && paths[i].goal.x <= 48, 'goal is interior');
+        assert.ok(paths[i].goal.y >= 1 && paths[i].goal.y <= 48, 'goal is interior');
+        assert.ok(paths[i].tiles.length > 1, 'path reaches from the exit to the hub');
+    }
+
+    const boxed = terrainFrom(0, boxWalls(20, 20, 30, 30));
+    const none = access.exitKeyPaths(boxed, hub, spec);
+    assert.strictEqual(none.length, 0, 'a walled pocket has no exit key path');
+}
+
 function main() {
     testHubCannotSitOnHarvest();
     testOnlyHarvestTileStaysOpen();
@@ -337,6 +429,9 @@ function main() {
     testRealBunkerKeepsPaths();
     testDoorBlockedByBunkerEdge();
     testSwampTowers();
+    testKeyPathsStayOpen();
+    testExitKeyPaths();
+    testStampExtrasRelocateOffKeyPath();
     console.log('planner-access-harness: ok');
 }
 

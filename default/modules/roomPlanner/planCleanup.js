@@ -20,6 +20,18 @@ function clearStaleLinkMemory(room) {
     if (room.memory.hubLink && !Game.getObjectById(room.memory.hubLink)) {
         room.memory.hubLink = undefined;
     }
+    if (room.memory.batteryLink && !Game.getObjectById(room.memory.batteryLink)) {
+        room.memory.batteryLink = undefined;
+    }
+    const squares = room.memory.squareLinks;
+    if (squares && squares.length) {
+        const live = [];
+        for (let i = 0; i < squares.length; i++) {
+            if (Game.getObjectById(squares[i])) live.push(squares[i]);
+        }
+        room.memory.squareLinks = live.length ? live : undefined;
+        if (!room.memory.batteryLink && live.length) room.memory.batteryLink = live[0];
+    }
 }
 
 /**
@@ -73,7 +85,8 @@ function performCleanup(room, options) {
     const opts = options || {};
     clearStaleLinkMemory(room);
     let scrubbed = 0;
-    if (opts.force || Math.random() > 0.9) {
+    if (opts.force || (!(typeof Memory !== 'undefined' && Memory.constructionCheck)
+        && Math.random() > 0.9)) {
         scrubbed = removeBadStructures(room);
     }
     return {scrubbed, linksCleared: true};

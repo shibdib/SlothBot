@@ -51,7 +51,7 @@ const {
     barrierHitsTarget,
 } = require('spawnFlow');
 const {isOptionalSiegeBoost} = require('bodySiegeBoosts');
-const {hasLiveHubManager, haulerEnergyStructures, stepExtensionFill} = require('spawnHub');
+const {hasLiveHubManager, stepExtensionFill, haulerFillTargets} = require('spawnHub');
 const {noteIdle, expireIdle, clearIdle, noteRecycling} = require('idleReuse');
 
 
@@ -165,7 +165,7 @@ function haulerShouldFillNuker(room) {
 function computeHaulerNeedsStockpileEnergy(room) {
     // Hub-adjacent spawn/extensions belong to the hub manager. Pulling storage
     // for those tiles makes the hauler withdraw and dump back into storage.
-    if (haulerEnergyStructures(room, hungrySpawnEnergy(room)).length) return true;
+    if (haulerFillTargets(room, hungrySpawnEnergy(room)).length) return true;
     if (lowestTowerUnder(room, towerFillFloor(room))) return true;
 
     const storageEnergy = room.storage ? (room.storage.store[RESOURCE_ENERGY] || 0) : 0;
@@ -1712,7 +1712,7 @@ Creep.prototype.haulerDelivery = function () {
         }
     }
 
-    let targets = haulerEnergyStructures(this.room, hungrySpawnEnergy(this.room));
+    let targets = haulerFillTargets(this.room, hungrySpawnEnergy(this.room));
     const allLabs = this.room.labs || [];
 
     if (targets.length) {
@@ -2467,7 +2467,10 @@ function buildBoostPlan(creep, requestedBodyParts) {
 
         const amount = unboosted.length * BOOST_AMOUNT_PER_PART;
         const resource = findAvailableBoostTier(creep.room, boostType, amount) || tierOrShip(creep, bodyPart);
-        // type is the body part applyBoost matches. boostType is only the BOOST_USE key.
+        // type is the body part applyBoost matches, like every other plan row.
+        // boostType is only the BOOST_USE key. WORK used to carry its boost type
+        // here ('dismantle'), so applyBoost found no unboosted part, dropped the
+        // row as landed, and the XZH2O never reached the body.
         if (resource) plan[resource] = {boost: resource, amount, type: bodyPart};
     }
     return addAvailableOptionalBoosts(creep, plan);
@@ -2575,6 +2578,18 @@ function isWaitForWave(creep) {
     return !!(creep.memory.misc && creep.memory.misc.waitFor > 1);
 }
 
+// Only a pinned boost (neededBoosts) or a wave member is worth holding on
+// an empty plan. Opportunistic misc.boosts / requested parts (upgrader,
+// waller, longbow...) leave at once, as bc88ff4a did: holding them re-ran
+// buildBoostPlan every tick for SOLO_BOOST_WAIT_TICKS (cpu-scale steady p95
+// +12%) and kept eco creeps idle with no mineral in the room.
+function creepWantsBoosts(creep) {
+    const mem = creep && creep.memory;
+    if (!mem) return false;
+    if (mem.neededBoosts) return true;
+    return isWaitForWave(creep);
+}
+
 function isSiegeBoostOp(creep) {
     const op = creep && creep.memory && creep.memory.operation;
     return op === 'roomDenial' || op === 'stronghold';
@@ -2680,14 +2695,13 @@ function waveBoostMates(creep) {
 
 function waveRemainingForBoost(creep, resource) {
     if (!isWaitForWave(creep)) return 1;
-    const waitFor = creep.memory.misc.waitFor;
-    const {names, boosted} = waveBoostMates(creep);
-    let already = 0;
+    const {names} = waveBoostMates(creep);
+    let n = 0;
     for (let i = 0; i < names.length; i++) {
         const c = Game.creeps[names[i]];
-        if (c && c.memory.hasBoosted && c.memory.hasBoosted.includes(resource)) already++;
+        if (c && mateStillNeedsBoost(c, resource)) n++;
     }
-    return Math.max(1, waitFor - boosted - already);
+    return n;
 }
 
 const BOOST_PART = {
@@ -2700,21 +2714,32 @@ const BOOST_PART = {
 };
 
 function mateStillNeedsBoost(creep, resource) {
-    const has = creep.memory && creep.memory.hasBoosted;
-    if (has && has.indexOf(resource) >= 0) return false;
-    const req = creep.memory && creep.memory.boosts && creep.memory.boosts.requestedBoosts;
-    if (req) {
-        for (const key in req) {
-            const row = req[key];
-            if ((row && row.boost) === resource || key === resource) return true;
+    if (!creep || !creep.memory || !resource) return false;
+    const part = BOOST_PART[resource];
+    const counts = {};
+    const boostedParts = {};
+    const body = creep.body;
+    if (body) {
+        for (let i = 0; i < body.length; i++) {
+            const p = body[i];
+            if (!p) continue;
+            const type = p.type || p;
+            if (!type) continue;
+            counts[type] = (counts[type] || 0) + 1;
+            if (p.boost) boostedParts[type] = 1;
         }
     }
-    const part = BOOST_PART[resource];
-    if (!part || !creep.body) return false;
-    for (let i = 0; i < creep.body.length; i++) {
-        if (creep.body[i] && creep.body[i].type === part) return true;
-    }
-    return false;
+    return require('module.boostClaim').stillNeedsBoost({
+        resource: resource,
+        part: part,
+        hasBoosted: creep.memory.hasBoosted,
+        requested: creep.memory.boosts && creep.memory.boosts.requestedBoosts,
+        optionalReleased: creep.memory.optionalBoostReleased,
+        counts: counts,
+        boostedParts: boostedParts,
+        body: body,
+        demoted: creep.memory.misc && creep.memory.misc.demotedBoosts,
+    });
 }
 
 function waveStillNeedBoost(creep, resource) {
@@ -2728,6 +2753,36 @@ function waveStillNeedBoost(creep, resource) {
         if (mateStillNeedsBoost(c, resource)) n++;
     }
     return n;
+}
+
+function waveNextNames(creep, resource) {
+    const next = [];
+    if (!isWaitForWave(creep) || !resource) return next;
+    const names = (waveBoostMates(creep).names) || [];
+    for (let i = 0; i < names.length; i++) {
+        const other = Game.creeps[names[i]];
+        if (!other || other.id === creep.id) continue;
+        if (mateStillNeedsBoost(other, resource)) next.push(other.name);
+    }
+    return next;
+}
+
+function settleWaveClaim(creep, lab, resource, dose) {
+    if (!lab) return;
+    const struct = lab.room && lab.room.memory && lab.room.memory._structureMemory;
+    const kept = (struct && struct[lab.id]) || lab.memory;
+    if (!kept) return;
+    const remain = waveStillNeedBoost(creep, resource);
+    const next = waveNextNames(creep, resource);
+    const cap = labMineralCap(lab, resource);
+    const budget = remain > 0 ? require('siegeSquad').claimBudget(dose, remain, cap) : {amount: 0};
+    require('module.boostClaim').settleClaim(kept, {
+        remain: remain,
+        nextNames: next,
+        resource: resource,
+        amount: budget.amount,
+        incoming: !!(creep.waveStillIncoming && creep.waveStillIncoming(true)),
+    });
 }
 
 function wavePooledAmount(creep, perBody, resource) {
@@ -3027,7 +3082,7 @@ function escalateStalledBoost(creep, entryKey, lab, boostNeeded, amountNeeded, b
         if (creep.memory.boosts && creep.memory.boosts.requestedBoosts) {
             delete creep.memory.boosts.requestedBoosts[entryKey];
         }
-        creep.memory.optionalBoostReleased = 1;
+        require('module.boostClaim').giveUpOptional(creep.memory, partCountsForBoost(creep));
         noteDojoBoost(creep, 'give-up', {res: boostNeeded, waited: waited});
         if (verdict.log && typeof log !== 'undefined' && log.a) {
             log.a(`${creep.room.name} ${creep.name} dropping optional boost ${boostNeeded} after ${waited} ticks`);
@@ -3082,7 +3137,18 @@ function dropOptionalBoosts(creep) {
             ready: labReadyForBoost(lab, entry.boost, entry.amount),
         });
     }
-    const verdict = require('module.boostClaim').optionalRelease({
+    // neededBoosts.moveBoost is optional even when it never became a claim.
+    const nb = creep.memory.neededBoosts;
+    if (nb && nb.moveBoost && !boostPartCovered(creep, MOVE, nb.moveBoost)) {
+        entries.push({
+            key: '_neededMove',
+            optional: true,
+            covered: false,
+            ready: false,
+        });
+    }
+    const claim = require('module.boostClaim');
+    const verdict = claim.optionalRelease({
         now: Game.time,
         ttl: creep.ticksToLive,
         requiredDone: requiredSiegeDone(creep),
@@ -3097,21 +3163,58 @@ function dropOptionalBoosts(creep) {
         const entry = requested[key];
         if (!entry) continue;
         const lab = getEntryLab(creep, key, entry.boost);
-        if (lab) releaseBoostLab(creep, lab, entry.amount, true);
+        if (lab) {
+            releaseBoostLab(creep, lab, entry.amount, true);
+            settleWaveClaim(creep, lab, entry.boost, entry.amount);
+        }
         if (creep.memory.boosts.labs) delete creep.memory.boosts.labs[key];
         delete requested[key];
     }
-    creep.memory.optionalBoostReleased = 1;
+    claim.giveUpOptional(creep.memory, partCountsForBoost(creep));
     if (verdict.log && typeof log !== 'undefined' && log.a) {
         log.a(`${creep.room.name} ${creep.name} leaving without optional boosts`);
         creep.memory._optBoostLog = 1;
     }
 }
 
+// Requested boosts this body cannot apply (no parts) or already landed.
+// Drop the entry without subtracting mineral unless this lab boosted us.
+function pruneUnusableBoosts(creep) {
+    const requested = creep.memory && creep.memory.boosts && creep.memory.boosts.requestedBoosts;
+    if (!requested) return;
+    const keys = Object.keys(requested);
+    for (let i = 0; i < keys.length; i++) {
+        const key = keys[i];
+        const entry = requested[key];
+        if (!entry) continue;
+        const boost = entry.boost || key;
+        if (mateStillNeedsBoost(creep, boost)) continue;
+        const lab = getEntryLab(creep, key, boost) || reservedLabFor(creep, boost);
+        const usedHere = !!(creep.memory.boostedFromLab && lab && creep.memory.boostedFromLab[lab.id] === boost);
+        if (lab) {
+            releaseBoostLab(creep, lab, usedHere ? (entry.amount || 0) : 0);
+            // Only rewrite/clear the wave claim after this body used the lab.
+            // A healer dropping a WORK row used to settle remain 0 and empty
+            // the mineral before the dismantlers spawned (dojo r12).
+            if (usedHere) settleWaveClaim(creep, lab, boost, entry.amount || 0);
+        }
+        if (creep.memory.boosts.labs) delete creep.memory.boosts.labs[key];
+        delete requested[key];
+    }
+}
+
+function labHasMineral(lab, boostNeeded, amountNeeded) {
+    if (!lab || !boostNeeded) return false;
+    const have = (lab.store && lab.store[boostNeeded])
+        || (lab.mineralType === boostNeeded ? lab.mineralAmount : 0)
+        || 0;
+    return have >= (amountNeeded || 0);
+}
+
 function labReadyForBoost(lab, boostNeeded, amountNeeded) {
-    if (!lab || lab.mineralType !== boostNeeded) return false;
+    if (!labHasMineral(lab, boostNeeded, amountNeeded)) return false;
     if ((lab.store[RESOURCE_ENERGY] || 0) < boostEnergyNeeded(amountNeeded)) return false;
-    return lab.mineralAmount >= amountNeeded;
+    return true;
 }
 
 // 0-MOVE on the lab pad blocks labTech. Park at Chebyshev 2 until the lab is
@@ -3146,6 +3249,17 @@ function labTileBlocked(creep, x, y, roomTerrain) {
         if (kind === 'rampart' && (structs[i].my || structs[i].isPublic)) continue;
         return true;
     }
+    // Own obstacle construction sites block movement too (dojo SB-24: an
+    // extension site on the nearest lab stand parked a quad body for 1300 ticks).
+    try {
+        const lookS = typeof LOOK_CONSTRUCTION_SITES !== 'undefined' ? LOOK_CONSTRUCTION_SITES : 'constructionSite';
+        const pos = new RoomPosition(x, y, creep.pos.roomName);
+        const sites = pos.lookFor ? (pos.lookFor(lookS) || []) : [];
+        const shape = require('siegeSquad');
+        for (let i = 0; i < sites.length; i++) {
+            if (shape.siteBlocksStand(sites[i])) return true;
+        }
+    } catch (e4) { /* no site list */ }
     return false;
 }
 
@@ -3160,14 +3274,77 @@ function moveNearLab(creep, lab, range) {
         function (x, y) { return labTileBlocked(creep, x, y, terrain); },
         range
     );
-    if (!stand) return false;
+    if (!stand) {
+        markLabWait(creep);
+        return false;
+    }
     if (creep.pos.x === stand.x && creep.pos.y === stand.y && creep.pos.roomName === lab.pos.roomName) return true;
     creep.shibMove(new RoomPosition(stand.x, stand.y, lab.pos.roomName), {range: 0, forceSolo: true});
     return true;
 }
 
-function stepOffBoostLab(creep, lab) {
-    if (creep && creep.memory && require('siegeSquad').squadCommitted(creep.memory)) {
+function markLabWait(creep) {
+    if (!creep) return;
+    creep._labWait = true;
+    creep._moveIssuer = 'lab-wait';
+    creep._moveReason = 'lab-wait';
+}
+
+// Chebyshev-2 ring, not the range-1 stand. moveNearLab(range 2) still
+// accepts a stand tile and is how waiting bodies used to camp the pad.
+function moveToLabPad(creep, lab) {
+    if (!creep || !lab || !lab.pos || !creep.pos) return false;
+    let terrain = null;
+    try { terrain = creep.room && creep.room.getTerrain ? creep.room.getTerrain() : null; } catch (e) { terrain = null; }
+    const pad = require('siegeSquad').labPad(
+        {x: lab.pos.x, y: lab.pos.y},
+        {x: creep.pos.x, y: creep.pos.y},
+        function (x, y) { return labTileBlocked(creep, x, y, terrain); }
+    );
+    if (!pad) return false;
+    if (creep.pos.x === pad.x && creep.pos.y === pad.y && creep.pos.roomName === lab.pos.roomName) return true;
+    creep.shibMove(new RoomPosition(pad.x, pad.y, lab.pos.roomName), {range: 0, forceSolo: true});
+    return true;
+}
+
+// Wait off the stand until this lab is ready. A move onto an occupied
+// stand is what fired move-stuck while the fill was still walking in.
+function parkForLab(creep, lab) {
+    markLabWait(creep);
+    if (!creep || !lab || !creep.pos) return true;
+    const range = creep.pos.getRangeTo(lab);
+    if (!creep.hasActiveBodyparts(MOVE)) {
+        if (range <= 1) return stepOffBoostLab(creep, lab, true);
+        if (range <= 2) {
+            if (creep.memory.towDestination) clearTrailerTowState(creep);
+            return true;
+        }
+        creep.say(ICONS.boost);
+        return moveToLabPad(creep, lab) || moveNearLab(creep, lab, 2);
+    }
+    if (range <= 1) return stepOffBoostLab(creep, lab, true);
+    if (range === 2) return true;
+    creep.say(ICONS.boost);
+    return moveToLabPad(creep, lab) || true;
+}
+
+const LAB_YIELD_TICKS = 6;
+
+function labTechWantsIn(creep, lab) {
+    if (!creep || !lab || !lab.pos || !creep.pos || !creep.pos.findInRange) return false;
+    let techs = [];
+    try {
+        techs = creep.pos.findInRange(FIND_MY_CREEPS, 2, {
+            filter: c => c.id !== creep.id && c.memory && c.memory.role === 'labTech',
+        }).map(c => ({x: c.pos.x, y: c.pos.y, loaded: !!(c.store && c.store.getUsedCapacity() > 0)}));
+    } catch (e) { return false; }
+    if (!techs.length) return false;
+    return require('siegeSquad').labTechNeedsStand(
+        {x: creep.pos.x, y: creep.pos.y}, {x: lab.pos.x, y: lab.pos.y}, techs);
+}
+
+function stepOffBoostLab(creep, lab, force) {
+    if (!force && creep && creep.memory && require('siegeSquad').squadCommitted(creep.memory)) {
         // The squad already owns this body. Log the site and do not move.
         if (typeof Memory !== 'undefined' && Memory.dojoDebug === true) {
             let site = 'stepOffBoostLab';
@@ -3198,39 +3375,31 @@ function stepOffBoostLab(creep, lab) {
     }
     const room = creep.room;
     const terrain = room.getTerrain();
-    const labs = room.labs && room.labs.length ? room.labs : [lab];
-    let best = null;
-    let bestDist = Infinity;
-    // At least two tiles from every lab, so a finished body is not a stand.
-    for (let r = 2; r <= 6 && !best; r++) {
-        for (let dx = -r; dx <= r; dx++) {
-            for (let dy = -r; dy <= r; dy++) {
-                if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
-                const x = creep.pos.x + dx;
-                const y = creep.pos.y + dy;
-                if (x < 1 || x > 48 || y < 1 || y > 48) continue;
-                let close = false;
-                for (let i = 0; i < labs.length; i++) {
-                    const p = labs[i] && labs[i].pos;
-                    if (!p) continue;
-                    if (Math.max(Math.abs(p.x - x), Math.abs(p.y - y)) < 2) { close = true; break; }
-                }
-                if (close) continue;
-                if (terrain.get(x, y) === TERRAIN_MASK_WALL) continue;
-                const pos = new RoomPosition(x, y, room.name);
-                if (pos.checkForObstacleStructure && pos.checkForObstacleStructure()) continue;
-                const occ = pos.checkForCreep && pos.checkForCreep();
-                if (occ && occ.id !== creep.id) continue;
-                const d = creep.pos.getRangeTo(pos);
-                if (d < bestDist) {
-                    bestDist = d;
-                    best = pos;
-                }
-            }
-        }
+    const raw = room.labs && room.labs.length ? room.labs : [lab];
+    const labs = [];
+    for (let i = 0; i < raw.length; i++) {
+        const p = raw[i] && raw[i].pos;
+        if (p) labs.push({x: p.x, y: p.y});
     }
+    // Off the Chebyshev-2 wait ring, not only the adjacent stand. Finished
+    // bodies that parked on 34,29 / 35,28 pinned later boosts for 300+
+    // ticks (dojo SB-24 r15/r16).
+    const tile = require('siegeSquad').labClearTile(
+        {x: creep.pos.x, y: creep.pos.y},
+        labs,
+        function (x, y) {
+            if (terrain.get(x, y) === TERRAIN_MASK_WALL) return true;
+            const pos = new RoomPosition(x, y, room.name);
+            if (pos.checkForObstacleStructure && pos.checkForObstacleStructure()) return true;
+            const occ = pos.checkForCreep && pos.checkForCreep();
+            return !!(occ && occ.id !== creep.id);
+        }
+    );
     creep.say(ICONS.boost);
-    if (best) return creep.shibMove(best, {range: 0, forceSolo: true});
+    if (tile) {
+        return creep.shibMove(new RoomPosition(tile.x, tile.y, room.name), {range: 0, forceSolo: true});
+    }
+    markLabWait(creep);
     return true;
 }
 
@@ -3298,14 +3467,14 @@ function getEntryLab(creep, entryKey, boostNeeded) {
 // Returns the entry key the creep should act on this tick. Preference:
 //   1. an entry whose boost is already in hasBoosted — release ASAP so
 //      labtech stops refilling the now-empty reservation,
-//   2. a ready lab no squadmate picked this tick (4 boosts × 4 bodies in parallel),
-//   3. waitFor waves: a ready lab another mate is already on (dump that type
-//      for the whole quad instead of camping an empty lab),
-//   4. a claimed but not-ready lab (wait in place for labtech),
-//   5. a ready lab another creep already took (solo last resort),
-//   6. an unclaimed entry.
-// Without this, a non-ready first entry would block ready later ones —
-// killing the whole point of parallel claims.
+//   2. nearest reserved lab that already holds this body's mineral
+//      (untaken, then a mate already on it),
+//   3. a claimed but empty lab (wait for labtech) only when nothing ready
+//      is pending,
+//   4. an unclaimed entry.
+// Object-key order used to walk XGHO2 then XZHO2 then XZH2O even when the
+// WORK lab already had mineral (dojo SB-24 r15 s8). Energy is not required
+// to count as a visit stop — parking for energy happens at that lab.
 let boostLabTick = -1;
 let boostLabsTaken = new Set();
 
@@ -3322,33 +3491,37 @@ function pickActiveEntry(creep) {
             if (boosted.includes(requested[key].boost)) return key;
         }
     }
-    const readyFree = [];
-    const readyTaken = [];
-    const claimed = [];
-    let firstClaimed = null;
+    const rows = [];
     let firstUnclaimed = null;
-    for (const key of Object.keys(requested)) {
-        const {boost, amount} = requested[key];
+    const keys = Object.keys(requested);
+    for (let i = 0; i < keys.length; i++) {
+        const key = keys[i];
+        const row = requested[key];
+        if (!row) continue;
+        const boost = row.boost;
         const lab = getEntryLab(creep, key, boost);
-        if (labReadyForBoost(lab, boost, amount)) {
-            if (boostLabsTaken.has(lab.id)) readyTaken.push(key);
-            else readyFree.push(key);
+        if (!lab) {
+            if (!firstUnclaimed) firstUnclaimed = key;
+            rows.push({key: key, boost: boost, ready: false});
             continue;
         }
-        if (lab) {
-            claimed.push(key);
-            if (!firstClaimed) firstClaimed = key;
-        }
-        if (!lab && !firstUnclaimed) firstUnclaimed = key;
+        rows.push({
+            key: key,
+            boost: boost,
+            labId: lab.id,
+            ready: labHasMineral(lab, boost, row.amount),
+            taken: boostLabsTaken.has(lab.id),
+            x: lab.pos && lab.pos.x,
+            y: lab.pos && lab.pos.y,
+        });
     }
-    let pick;
-    if (isWaitForWave(creep)) {
-        // Stack on a ready lab (even if a mate is already on it) instead of
-        // hashing across empty labs. Optional boosts only move when ready.
-        pick = readyFree[0] || readyTaken[0] || firstClaimed || firstUnclaimed || Object.keys(requested)[0];
-    } else {
-        pick = readyFree[0] || firstClaimed || readyTaken[0] || firstUnclaimed || Object.keys(requested)[0];
-    }
+    if (!boostClaimMod) boostClaimMod = require('module.boostClaim');
+    const pickRow = boostClaimMod.pickBoostVisit({
+        requested: rows,
+        has: boosted || [],
+        from: creep.pos,
+    });
+    const pick = (pickRow && pickRow.key) || firstUnclaimed || keys[0];
     const labs = creep.memory.boosts && creep.memory.boosts.labs;
     const pickedLab = pick && labs && Game.getObjectById(labs[pick]);
     if (pickedLab) boostLabsTaken.add(pickedLab.id);
@@ -3361,6 +3534,7 @@ function boostQueueMates(creep, lab) {
     const dest = creep.memory.destination || '';
     const op = creep.memory.operation || '';
     const waitFor = (creep.memory.misc && creep.memory.misc.waitFor) || 0;
+    const labBoost = labMem(lab) && labMem(lab).neededBoost;
     const list = creep.room.myCreeps || [];
     for (let i = 0; i < list.length; i++) {
         const c = list[i];
@@ -3370,10 +3544,15 @@ function boostQueueMates(creep, lab) {
         if (((c.memory.misc && c.memory.misc.waitFor) || 0) !== waitFor) continue;
         const labs = c.memory.boosts && c.memory.boosts.labs;
         const req = c.memory.boosts && c.memory.boosts.requestedBoosts;
+        const has = c.memory.hasBoosted || [];
         let needs = false;
         if (labs && req) {
             for (const key in labs) {
-                if (labs[key] === lab.id && req[key]) needs = true;
+                if (labs[key] !== lab.id || !req[key]) continue;
+                const boost = (req[key] && req[key].boost) || key || labBoost;
+                if (boost && has.indexOf(boost) >= 0) continue;
+                if (boost && !mateStillNeedsBoost(c, boost)) continue;
+                needs = true;
             }
         }
         out.push({
@@ -3433,17 +3612,20 @@ function applyBoost(creep, entryKey) {
     if (!lab) return true;
 
     const unboostedPart = creep.body.find(p => p.type === boostType && !p.boost);
-    const alreadyBoosted = creep.memory.hasBoosted && creep.memory.hasBoosted.includes(boostNeeded);
-    // Attribution: only mark this lab done if it's the one that actually boosted us.
-    // Otherwise a creep with the same body part boosted by another lab would
-    // decrement this lab's reservation and starve still-waiting creeps.
-    const boostedFromHere = creep.memory.boostedFromLab && creep.memory.boostedFromLab[lab.id] === boostNeeded;
+    const usedHere = !!(creep.memory.boostedFromLab && creep.memory.boostedFromLab[lab.id] === boostNeeded);
 
-    if (!unboostedPart && alreadyBoosted && boostedFromHere) {
-        releaseBoostLab(creep, lab, amountNeeded);
+    if (!unboostedPart) {
+        // Drop this body from the claim. Only subtract mineral if this lab
+        // is the one that boosted us — otherwise the last WORK body of a
+        // waitFor wave is starved of XZH2O (dojo r11).
+        releaseBoostLab(creep, lab, usedHere ? amountNeeded : 0);
+        // A healer dropping a WORK row used to settle remain 0 and empty
+        // the mineral before the dismantlers spawned (dojo r12).
+        if (usedHere) settleWaveClaim(creep, lab, boostNeeded, amountNeeded);
         delete creep.memory.boosts.requestedBoosts[entryKey];
         if (creep.memory.boosts.labs) delete creep.memory.boosts.labs[entryKey];
         creep.say(ICONS.greenCheck);
+        if (clearBoostPinsIfDone(creep)) finishBoosting(creep);
         return true;
     }
 
@@ -3453,26 +3635,26 @@ function applyBoost(creep, entryKey) {
     const labReady = labReadyForBoost(lab, boostNeeded, amountNeeded);
 
     if (!labReady) {
+        // Another reserved lab already holds its mineral. Do not camp this
+        // empty one (dojo SB-24 r15 s8).
+        if (!labHasMineral(lab, boostNeeded, amountNeeded)) {
+            const other = pickActiveEntry(creep);
+            const otherRow = other && creep.memory.boosts && creep.memory.boosts.requestedBoosts
+                && creep.memory.boosts.requestedBoosts[other];
+            const otherLab = otherRow && getEntryLab(creep, other, otherRow.boost);
+            if (other && other !== entryKey && otherLab
+                && labHasMineral(otherLab, otherRow.boost, otherRow.amount)) {
+                return applyBoost(creep, other);
+            }
+        }
         const waitFor = creep.memory.misc && creep.memory.misc.waitFor;
         if (!(waitFor > 1) && !creep.memory.hasBoosted && creep.hasActiveBodyparts(MOVE) &&
             creep.handleRenewing(BOOST_RENEW_WAITING)) return true;
-        // 0-MOVE on the access pad blocks fill. Step to range 2 and sit until
-        // the lab is ready — pathing back (or to a spawn) re-blocks labTech.
-        if (!creep.hasActiveBodyparts(MOVE)) {
-            if (creep.pos.isNearTo(lab)) return stepOffBoostLab(creep, lab);
-            // Sit at range 2 once there so labTech can fill. Clearing dest
-            // while still at spawn left 0-MOVE boosters stranded on the apron.
-            if (creep.pos.getRangeTo(lab) <= 2) {
-                if (creep.memory.towDestination) clearTrailerTowState(creep);
-                return true;
-            }
-            creep.say(ICONS.boost);
-            return moveNearLab(creep, lab, 2);
-        }
-        if (!creep.pos.isNearTo(lab)) {
-            creep.say(ICONS.boost);
-            return moveNearLab(creep, lab, 1);
-        }
+        // Dojo SB-24 (dirty labs): yield the stand to a loaded labTech that
+        // cannot reach the lab, and stay off it for a few ticks so the fill
+        // lands instead of the body stepping straight back.
+        if (labTechWantsIn(creep, lab)) creep.memory.labYield = Game.time + LAB_YIELD_TICKS;
+        if (creep.memory.labYield && Game.time >= creep.memory.labYield) delete creep.memory.labYield;
         creep.memory.boostNotReady = (creep.memory.boostNotReady || 0) + 1;
         if (creep.memory.boostNotReady === 1 || creep.memory.boostNotReady % 25 === 0) {
             const have = (lab.store && lab.store[boostNeeded]) || 0;
@@ -3480,7 +3662,9 @@ function applyBoost(creep, entryKey) {
                 log.a(`${creep.name} waiting at lab for ${boostNeeded} (${have}/${amountNeeded}), tick ${creep.memory.boostNotReady}`, 'BOOST:');
             }
         }
-        return true;
+        // 0-MOVE and MOVE both wait off the stand. Sitting on it blocked
+        // labTech and issued a move that never left the tile (dojo r10).
+        return parkForLab(creep, lab);
     }
 
     creep.memory.boostNotReady = undefined;
@@ -3495,43 +3679,31 @@ function applyBoost(creep, entryKey) {
             noteDojoBoost(creep, 'applied', {res: boostNeeded, lab: lab.id, boosts: creep.memory.hasBoosted});
             (creep.memory.boostedFromLab = creep.memory.boostedFromLab || {})[lab.id] = boostNeeded;
             // Drop our share now so the next body in the wave can take the
-            // same lab. Other requestors stay on the claim.
+            // same lab. If nobody else still needs this mineral, the claim
+            // clears even when healer names or pooled amount remain.
             releaseBoostLab(creep, lab, amountNeeded);
-            const remain = waveStillNeedBoost(creep, boostNeeded);
-            if (remain > 0) {
-                const struct = lab.room && lab.room.memory && lab.room.memory._structureMemory;
-                const kept = (struct && struct[lab.id]) || lab.memory;
-                if (kept) {
-                    const cap = labMineralCap(lab, boostNeeded);
-                    const budget = require('siegeSquad').claimBudget(amountNeeded, remain, cap);
-                    const next = [];
-                    const mates = waveBoostMates(creep);
-                    const mateNames = mates.names || [];
-                    for (let i = 0; i < mateNames.length; i++) {
-                        const other = Game.creeps[mateNames[i]];
-                        if (!other || other.id === creep.id) continue;
-                        if (mateStillNeedsBoost(other, boostNeeded)) next.push(other.name);
-                    }
-                    kept.neededBoost = boostNeeded;
-                    kept.amount = budget.amount;
-                    kept.paused = true;
-                    kept.forceFill = true;
-                    if (next.length) kept.preReservedFor = next;
-                }
-            }
+            settleWaveClaim(creep, lab, boostNeeded, amountNeeded);
             delete creep.memory.boosts.requestedBoosts[entryKey];
             if (creep.memory.boosts.labs) delete creep.memory.boosts.labs[entryKey];
             creep.say(ICONS.testFinished);
+            if (clearBoostPinsIfDone(creep)) finishBoosting(creep);
             return true;
         }
         case ERR_NOT_IN_RANGE:
         case ERR_NOT_ENOUGH_RESOURCES:
             creep.say(ICONS.boost);
             if (waitForMateOnLab(creep, lab)) {
+                markLabWait(creep);
                 if (creep.pos.getRangeTo(lab) <= 2) return true;
                 return creep.shibMove(lab, {range: 2, forceSolo: true});
             }
-            moveNearLab(creep, lab, 1);
+            // Lab is ready: step to range 1. No free stand is a hold, not a
+            // doomed move onto an occupied pad (dojo r12 / m5 move-stuck).
+            if (!moveNearLab(creep, lab, 1)) {
+                markLabWait(creep);
+                if (creep.pos.getRangeTo(lab) <= 2) return true;
+                return moveToLabPad(creep, lab) || true;
+            }
             return true;
         default:
             creep.say('Error');
@@ -3558,10 +3730,84 @@ function releaseAllBoostLabs(creep) {
     dropBoostReservations(creep);
 }
 
+function boostedPartsOnBody(creep) {
+    const boosted = {};
+    const unboosted = {};
+    const body = creep && creep.body;
+    if (!body) return {boosted: boosted, unboosted: unboosted, done: false};
+    for (let i = 0; i < body.length; i++) {
+        const p = body[i];
+        if (!p) continue;
+        const type = p.type || p;
+        if (!type || typeof type !== 'string') continue;
+        if (p.boost) boosted[type] = 1;
+        else unboosted[type] = 1;
+    }
+    const parts = ['heal', 'tough', 'move', 'work', 'ranged_attack', 'attack', 'carry'];
+    let open = 0;
+    for (let i = 0; i < parts.length; i++) {
+        const part = parts[i];
+        if (!unboosted[part]) continue;
+        if (isDemotedPart(creep, part)) continue;
+        if (creep.memory && creep.memory.optionalBoostReleased && isOptionalSiegeBoost(part)) continue;
+        open++;
+    }
+    return {boosted: boosted, unboosted: unboosted, done: open === 0};
+}
+
+// Drop leftover neededBoosts as soon as every boostable part is boosted,
+// or the remaining unboosted parts are optionals that were given up.
+function clearBoostPinsIfDone(creep) {
+    if (!creep || !creep.memory) return false;
+    const claim = require('module.boostClaim');
+    const counts = partCountsForBoost(creep);
+    const parts = boostedPartsOnBody(creep);
+    if (parts.done) {
+        claim.giveUpOptional(creep.memory, counts, parts.boosted);
+        creep.memory.neededBoosts = undefined;
+        return true;
+    }
+    claim.reconcileBoosts(creep.memory, counts, parts.boosted);
+    return false;
+}
+
+// One closer for leftover boosts.labs after the body is done. Vacate, form-up,
+// and commit used to skip tryToBoost and leave the claim set (dojo SB-24 r17:
+// neededBoosts=null, claim=true 21 ticks later).
+function closeFinishedBoostClaim(creep) {
+    if (!creep || !creep.memory || creep.memory.boostAttempt) return false;
+    // No lab map and no pins: reconcile and staleBoostClaim are no-ops, so
+    // only a body that is already done can close here. Same result, no
+    // count/claim work on every eco creep every tick.
+    if (!creep.memory.boosts && !creep.memory.neededBoosts) {
+        if (!boostedPartsOnBody(creep).done) return false;
+    }
+    if (clearBoostPinsIfDone(creep)) {
+        finishBoosting(creep);
+        return true;
+    }
+    const counts = partCountsForBoost(creep);
+    const boosted = boostedPartsOnBody(creep).boosted;
+    if (require('module.boostClaim').staleBoostClaim(creep.memory, counts, boosted)) {
+        finishBoosting(creep);
+        return true;
+    }
+    return false;
+}
+
 function finishBoosting(creep) {
     noteDojoBoost(creep, 'finish', {boosts: creep.memory && creep.memory.hasBoosted});
     releaseAllBoostLabs(creep);
     creep.memory.boostAttempt = true;
+    const counts = partCountsForBoost(creep);
+    const boosted = boostedPartsOnBody(creep).boosted;
+    if (!clearBoostPinsIfDone(creep) && requiredSiegeDone(creep)) {
+        require('module.boostClaim').giveUpOptional(creep.memory, counts, boosted);
+    }
+    // Exit paths drop pins and the lab map together. r12 left boosts.labs
+    // set after neededBoosts was cleared, then recycled the wave ~400 ticks later.
+    creep.memory.neededBoosts = undefined;
+    creep.memory.boosts = undefined;
 }
 
 function bodyPartCount(creep, part) {
@@ -3570,6 +3816,31 @@ function bodyPartCount(creep, part) {
         if (creep.body[i].type === part) n++;
     }
     return n;
+}
+
+// Part types do not change inside a tick (a boost lands on the type, not
+// the count), so tryToBoost, closeFinishedBoostClaim and finishBoosting share
+// one scan per creep per tick. Callers only read the map.
+function partCountsForBoost(creep) {
+    const body = creep && creep.body;
+    if (!body) return {};
+    const tick = (typeof Game !== 'undefined' && Game) ? Game.time : undefined;
+    if (tick !== undefined && creep._boostCountsTick === tick
+        && creep._boostCountsBody === body && creep._boostCountsLen === body.length) {
+        return creep._boostCounts;
+    }
+    const counts = {};
+    for (let i = 0; i < body.length; i++) {
+        const part = body[i] && body[i].type;
+        if (part) counts[part] = (counts[part] || 0) + 1;
+    }
+    if (tick !== undefined) {
+        creep._boostCounts = counts;
+        creep._boostCountsTick = tick;
+        creep._boostCountsBody = body;
+        creep._boostCountsLen = body.length;
+    }
+    return counts;
 }
 
 function resourceForBoostPart(creep, bodyPart, preferred) {
@@ -3586,14 +3857,23 @@ function resourceForBoostPart(creep, bodyPart, preferred) {
     return findAvailableBoostTier(creep.room, boostType, amount);
 }
 
-// Full-body plan (including already-boosted parts) so a boosted mate still
-// stages the same labs for the rest of the waitFor wave.
+// Still-unboosted parts only. A mate that already landed XZH2O must not
+// keep staging that lab; the last WORK body that still needs it does.
 function addCreepWaveBoosts(plan, creep) {
     if (!creep) return;
     const reservedParts = new Set();
     const nb = creep.memory.neededBoosts;
+    const has = creep.memory && creep.memory.hasBoosted;
     const add = (resource, part) => {
         if (!resource || !part || isDemotedPart(creep, part)) return;
+        if (has && has.indexOf(resource) >= 0) return;
+        if (creep.body) {
+            let unboosted = 0;
+            for (let i = 0; i < creep.body.length; i++) {
+                if (creep.body[i] && creep.body[i].type === part && !creep.body[i].boost) unboosted++;
+            }
+            if (!unboosted) return;
+        }
         const amount = bodyPartCount(creep, part) * BOOST_AMOUNT_PER_PART;
         if (!amount) return;
         const prev = plan[resource];
@@ -3699,14 +3979,25 @@ Creep.prototype.reserveWaveBoosts = function () {
 
     const keys = Object.keys(plan);
     const needs = [];
+    const namesByBoost = {};
     for (let i = 0; i < keys.length; i++) {
         const resource = keys[i];
+        const remain = waveRemainingForBoost(this, resource);
+        if (!remain) continue;
+        const needNames = [];
+        for (let n = 0; n < names.length; n++) {
+            const mate = Game.creeps[names[n]];
+            if (mate && mateStillNeedsBoost(mate, resource)) needNames.push(names[n]);
+        }
+        if (!needNames.length) continue;
+        namesByBoost[resource] = needNames;
         needs.push({
             boost: resource,
-            amount: plan[resource].amount * waveRemainingForBoost(this, resource),
+            amount: plan[resource].amount * remain,
             combat: true,
         });
     }
+    if (!needs.length) return;
     const rows = [];
     const byId = Object.create(null);
     const structMem = this.room.memory._structureMemory;
@@ -3730,12 +4021,13 @@ Creep.prototype.reserveWaveBoosts = function () {
     for (let i = 0; i < needs.length; i++) {
         const need = needs[i];
         const lab = byId[assigned[need.boost]];
-        if (lab) bindBoostLab(lab, need.boost, need.amount, names, true);
+        if (lab) bindBoostLab(lab, need.boost, need.amount, namesByBoost[need.boost] || names, true);
     }
 };
 
 Creep.prototype.tryToBoost = function (bodyPart = []) {
     if (this.memory.boostAttempt) return false;
+    if (closeFinishedBoostClaim(this)) return false;
 
     if (this.ticksToLive < BOOST_TTL_FLOOR && !isWaitForWave(this)) {
         finishBoosting(this);
@@ -3758,6 +4050,15 @@ Creep.prototype.tryToBoost = function (bodyPart = []) {
     if (!this.memory.boosts) {
         const plan = buildBoostPlan(this, bodyPart);
         if (!_.size(plan)) {
+            const counts = partCountsForBoost(this);
+            const boosted = boostedPartsOnBody(this).boosted;
+            // Pins gone is not an exit. r12 finished here after reconcile
+            // dropped a heal pin the dismantler never carried, then left
+            // with 0 boosted parts.
+            if (require('module.boostClaim').shouldFinishBoosting(this.memory, counts, boosted)) {
+                finishBoosting(this);
+                return false;
+            }
             if (this.memory.neededBoosts && !this.memory.hasBoosted) {
                 if (isWaitForWave(this)) return false;
                 if (!this.memory.boostWaitTick) this.memory.boostWaitTick = Game.time;
@@ -3767,9 +4068,17 @@ Creep.prototype.tryToBoost = function (bodyPart = []) {
                     this.recycleCreep();
                     return true;
                 }
+            }
+            // No pin and no wave (fresh eco creep, opportunistic misc.boosts
+            // or requested parts): leave now, as bc88ff4a did. The solo wait
+            // is only for a creep whose boost is required.
+            if (!creepWantsBoosts(this)) {
                 finishBoosting(this);
                 return false;
             }
+            if (isWaitForWave(this)) return false;
+            if (!this.memory.boostWaitTick) this.memory.boostWaitTick = Game.time;
+            if (Game.time - this.memory.boostWaitTick < SOLO_BOOST_WAIT_TICKS) return true;
             finishBoosting(this);
             return false;
         }
@@ -3805,6 +4114,7 @@ Creep.prototype.tryToBoost = function (bodyPart = []) {
     }
 
     dropOptionalBoosts(this);
+    pruneUnusableBoosts(this);
 
     const requestedNow = (this.memory.boosts && this.memory.boosts.requestedBoosts) || {};
     const planRows = [];
@@ -3818,40 +4128,61 @@ Creep.prototype.tryToBoost = function (bodyPart = []) {
         requested: planRows,
     });
     if (planStep.action === 'finish') {
-        finishBoosting(this);
-        return false;
+        const counts = partCountsForBoost(this);
+        const boosted = boostedPartsOnBody(this).boosted;
+        const claim = require('module.boostClaim');
+        if (claim.shouldFinishBoosting(this.memory, counts, boosted)
+            || claim.staleBoostClaim(this.memory, counts, boosted)) {
+            finishBoosting(this);
+            return false;
+        }
     }
 
     if (!_.size(this.memory.boosts.requestedBoosts)) {
-        if (planStep.action !== 'reopen') {
+        const counts = partCountsForBoost(this);
+        const boosted = boostedPartsOnBody(this).boosted;
+        const claim = require('module.boostClaim');
+        if (claim.shouldFinishBoosting(this.memory, counts, boosted)
+            || claim.staleBoostClaim(this.memory, counts, boosted)) {
             finishBoosting(this);
             return false;
         }
-        const leftover = addAvailableOptionalBoosts(this, {});
-        if (_.size(leftover)) {
-            const labs = this.memory.boosts.labs || {};
-            const reserved = new Set(Object.values(labs));
-            for (const resource of Object.keys(leftover)) {
-                const lab = claimBoostLab(this, resource, leftover[resource].amount, reserved);
-                if (lab) {
-                    labs[resource] = lab.id;
-                    reserved.add(lab.id);
+            const leftover = addAvailableOptionalBoosts(this, {});
+            if (_.size(leftover)) {
+                const labs = this.memory.boosts.labs || {};
+                const reserved = new Set(Object.values(labs));
+                for (const resource of Object.keys(leftover)) {
+                    const lab = claimBoostLab(this, resource, leftover[resource].amount, reserved);
+                    if (lab) {
+                        labs[resource] = lab.id;
+                        reserved.add(lab.id);
+                    }
                 }
-            }
-            this.memory.boosts.requestedBoosts = leftover;
-            this.memory.boosts.labs = labs;
-        } else {
-            if (isWaitForWave(this) && (!planCoversExpectedBoosts(this, {}) || !waitForMayFinishBoosting(this))) {
-                if (!waitForMayFinishBoosting(this)) {
-                    this.memory.boosts = undefined;
+                this.memory.boosts.requestedBoosts = leftover;
+                this.memory.boosts.labs = labs;
+            } else {
+                // Rebuild onto the labs we still hold. Dropping boosts here
+                // released the claim before boostCreep (dojo r12, 0 boosted parts).
+                const plan = buildBoostPlan(this, bodyPart);
+                if (_.size(plan)) {
+                    this.memory.boosts.requestedBoosts = plan;
+                    attachReservedLabs(this);
+                    return applyBoost(this, pickActiveEntry(this));
+                }
+                // Required HEAL/TOUGH are on; leftover optional pins
+                // (neededBoosts.moveBoost with no claim) must not loop
+                // or recycle the forming wave (dojo SB-24 seeds 7-9).
+                if (requiredSiegeDone(this)) {
+                    claim.giveUpOptional(this.memory, counts, boosted);
+                    finishBoosting(this);
                     return false;
                 }
+                if (isWaitForWave(this)) return false;
+                if (!this.memory.boostWaitTick) this.memory.boostWaitTick = Game.time;
+                if (Game.time - this.memory.boostWaitTick < SOLO_BOOST_WAIT_TICKS) return true;
                 finishBoosting(this);
                 return false;
             }
-            finishBoosting(this);
-            return false;
-        }
     }
 
     const waitFor = this.memory.misc && this.memory.misc.waitFor;
@@ -3872,12 +4203,17 @@ Creep.prototype.moveNearLab = function (lab, range) {
 };
 
 Creep.prototype.leaveBoostPad = function (lab) {
-    if (!lab || !this.pos || this.pos.getRangeTo(lab) > 1) return false;
+    const pad = require('siegeSquad').boostParkRange(false);
+    if (!lab || !this.pos || this.pos.getRangeTo(lab) > pad) return false;
     return stepOffBoostLab(this, lab);
 };
 
 Creep.prototype.clearBoostLabs = function () {
     finishBoosting(this);
+};
+
+Creep.prototype.closeFinishedBoostClaim = function () {
+    return closeFinishedBoostClaim(this);
 };
 
 // 3-char name prefixes. Keep every value unique so inferRoleFromName is unambiguous.
@@ -4124,6 +4460,12 @@ Creep.prototype.recycleCreep = function () {
     if (!this.memory.recycling || this.memory.boosts || !this.memory.boostAttempt) this.clearBoostLabs();
     if (!this.hasActiveBodyparts(MOVE) && !MY_ROOMS.includes(this.room.name)) return this.suicide();
     this.memory.recycling = true;
+    // Recycle is terminal for this body's boost plan. A leftover MOVE pin
+    // kept mates waiting (dojo SB-24 seeds 5, 7-9).
+    if (this.memory.neededBoosts) {
+        require('module.boostClaim').giveUpOptional(this.memory, partCountsForBoost(this));
+        this.memory.neededBoosts = undefined;
+    }
     noteRecycling(this);
     this.memory.onContainer = undefined;
     if (this.memory.other) this.memory.other.stationary = undefined;

@@ -7,7 +7,7 @@
  * plan.layers.roads.packed; PathFinder only reruns when the fingerprint changes.
  */
 
-const {getPlan, pushFailure, FailureCodes} = require('planDoc');
+const {getPlan, pushFailure, FailureCodes, shouldKeepEconomyAnchor} = require('planDoc');
 const siteBudget = require('planSiteBudget');
 const {isPlannerShadow} = require('planFlag');
 const {computeLayoutPending} = require('planLayout');
@@ -277,6 +277,13 @@ function plannerAlreadyLogged(room, id) {
 
 function mayRemoveBuilt(room, obj, reason) {
     if (!room || !obj || !obj.pos || !room.memory) return true;
+    // Storage and terminal stock leaves first (room evacuation). Hostile
+    // structures are not ours to drain.
+    if (reason !== 'hostile' && obj.my !== false && obj.store
+        && (obj.structureType === STRUCTURE_STORAGE || obj.structureType === STRUCTURE_TERMINAL)
+        && !require('module.evacuate').rebuildMayDemolish(room, obj)) return false;
+    if (room.memory.keepLiveLayout && reason !== 'hostile') return false;
+    if (shouldKeepEconomyAnchor(room, obj, reason)) return false;
     // Snapshot not loaded: keep everything this tick.
     if (!snapReady(room)) return false;
     const sets = room._builtKeep || builtKeep(room);
@@ -286,7 +293,8 @@ function mayRemoveBuilt(room, obj, reason) {
     const mem = room.memory;
     let keep = false;
     if (type === STRUCTURE_ROAD && sets.roads.has(key)
-        && reason !== 'lab-tile' && !labOnTile(room, obj.pos.x, obj.pos.y)) {
+        && reason !== 'lab-tile' && reason !== 'enclosed-road'
+        && !labOnTile(room, obj.pos.x, obj.pos.y)) {
         keep = true;
     }
     if (type !== STRUCTURE_ROAD && sets.structs.has(type + '@' + key)) {
