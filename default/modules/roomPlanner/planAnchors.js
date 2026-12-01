@@ -2572,8 +2572,14 @@ function destroyLabsNotIn(room, tiles, force) {
     const keep = new Set();
     for (let i = 0; i < tiles.length; i++) keep.add(tiles[i].x + ',' + tiles[i].y);
     let n = 0;
-    eachLabObject(room, function (s) {
+    eachLabObject(room, function (s, isSite) {
         if (keep.has(s.pos.x + ',' + s.pos.y)) return;
+        // The planner never destroys a built lab. A dropped, moved or
+        // re-fingerprinted stamp re-adopts the labs that stand (see
+        // seedBuiltLabCluster / recoverLabHubFromLabs); only unbuilt lab
+        // sites off the plan are cleared. `force` used to bypass
+        // mayRemoveBuilt and wiped whole clusters live (#293).
+        if (!isSite) return;
         try {
             if (!force && !require('planRoads').mayRemoveBuilt(room, s, 'lab-not-in-plan')) return;
             if (typeof s.destroy === 'function' && s.destroy() === OK) n++;
@@ -2884,7 +2890,11 @@ function seedBuiltLabCluster(room) {
 function dropLabCandidate(room, cache) {
     const hub = resolveLabHub(room);
     if (hub && hub.hub) removeLabSitesOnHub(room, hub.hub);
-    destroyLabsNotIn(room, [], true);
+    // Built labs stay. force=true bypassed mayRemoveBuilt and wiped working
+    // clusters when verify or a pending trial dropped the candidate.
+    if (!(room.labs && room.labs.length)) {
+        destroyLabsNotIn(room, [], true);
+    }
     clearLabHubAnchor(room);
     planLabs.labClearPre(room);
     if (cache) {
@@ -2902,6 +2912,11 @@ function labVerifyAccepted(room) {
     const finger = planLabs.labLayersFinger(room);
     if (held.verifyFinger === finger) return;
     held.verifyFinger = finger;
+    // Built labs are the plan. seedBuiltLabCluster pads a 3- or 6-lab cluster
+    // to 10 tiles; treating that as a stalled stamp, or a later path trial as
+    // "worse", used to force-destroy every lab in the room (live RCL6/7 and
+    // dojo formup).
+    if ((room.labs || []).length >= 3) return;
     let have = (room.labs || []).length;
     const sites = room.constructionSites || [];
     for (let i = 0; i < sites.length; i++) {
@@ -5514,6 +5529,7 @@ module.exports = {
     isLabTemplateTileOpen,
     labPlacementTiles,
     abandonLabCluster,
+    destroyLabsNotIn,
     // Towers
     selectTowerHubs,
     recoverTowerHubsFromWorld,
