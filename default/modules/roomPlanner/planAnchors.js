@@ -2777,6 +2777,68 @@ function tileHasFixedStructure(room, x, y) {
     return false;
 }
 
+/**
+ * True when every lab tile touches a tile a creep can reach from the core
+ * hub without crossing a lab, a wall or a fixed structure. A lab with no
+ * reachable neighbour cannot be filled or emptied (boxed in).
+ */
+function labTilesReachable(room, tiles) {
+    if (!room || !tiles || !tiles.length) return true;
+    const hub = resolveHub(room);
+    if (!hub || typeof Game === 'undefined' || !Game.map || !Game.map.getRoomTerrain) return true;
+    const terrain = Game.map.getRoomTerrain(room.name);
+    const blocked = new Uint8Array(2500);
+    for (let i = 0; i < tiles.length; i++) blocked[tiles[i].x + tiles[i].y * 50] = 1;
+    const lists = [room.structures, room.constructionSites];
+    for (let L = 0; L < lists.length; L++) {
+        const list = lists[L] || [];
+        for (let i = 0; i < list.length; i++) {
+            const o = list[i];
+            if (!o || !o.pos) continue;
+            const t = o.structureType || o.type;
+            if (t === STRUCTURE_ROAD || t === STRUCTURE_RAMPART || t === STRUCTURE_CONTAINER) continue;
+            blocked[o.pos.x + o.pos.y * 50] = 1;
+        }
+    }
+    const seen = new Uint8Array(2500);
+    const queue = [];
+    const start = hub.x + hub.y * 50;
+    seen[start] = 1;
+    queue.push(start);
+    for (let q = 0; q < queue.length; q++) {
+        const c = queue[q];
+        const cx = c % 50;
+        const cy = (c / 50) | 0;
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                const x = cx + dx;
+                const y = cy + dy;
+                if (x < 1 || y < 1 || x > 48 || y > 48) continue;
+                const n = x + y * 50;
+                if (seen[n] || blocked[n]) continue;
+                if (terrain.get(x, y) & TERRAIN_MASK_WALL) continue;
+                seen[n] = 1;
+                queue.push(n);
+            }
+        }
+    }
+    for (let i = 0; i < tiles.length; i++) {
+        const t = tiles[i];
+        let ok = false;
+        for (let dy = -1; dy <= 1 && !ok; dy++) {
+            for (let dx = -1; dx <= 1 && !ok; dx++) {
+                if (!dx && !dy) continue;
+                const x = t.x + dx;
+                const y = t.y + dy;
+                if (x < 0 || y < 0 || x > 49 || y > 49) continue;
+                if (seen[x + y * 50] && (x !== hub.x || y !== hub.y)) ok = true;
+            }
+        }
+        if (!ok) return false;
+    }
+    return true;
+}
+
 function seedBuiltLabCluster(room) {
     const cache0 = room.memory && room.memory.labClusterCache;
     if (cache0 && cache0.skipSeed) return false;
@@ -2867,7 +2929,13 @@ function seedBuiltLabCluster(room) {
             if (p.y !== q.y) return p.y - q.y;
             return p.x - q.x;
         });
-        for (let i = 0; i < extra.length && tiles.length < 10; i++) tiles.push(extra[i]);
+        // Pad only with tiles that keep every lab reachable from the core.
+        // Packing the nearest free tiles boxed a lab in behind its
+        // neighbours (gen-controller-against-wall 35,21; shard0-W9N9 23,20).
+        for (let i = 0; i < extra.length && tiles.length < 10; i++) {
+            tiles.push(extra[i]);
+            if (!labTilesReachable(room, tiles)) tiles.pop();
+        }
     }
     const packed = [];
     for (let i = 0; i < tiles.length; i++) packed.push(tiles[i].x + tiles[i].y * 50);
@@ -5572,6 +5640,7 @@ module.exports = {
     destroyLabsNotIn,
     labEmptyRoomRetry,
     labPlanKey,
+    labTilesReachable,
     // Towers
     selectTowerHubs,
     recoverTowerHubsFromWorld,
