@@ -244,8 +244,10 @@ class DiplomacyControl {
         const {room, hits, hitsMax, memory} = creep;
         const currentTime = Game.time;
 
-        const damaged = hits < (memory._lastHits || hitsMax);
-        memory._lastHits = hits;
+        // Write only when hits change: the first sighting and every hit change still store.
+        const prevHits = memory._lastHits;
+        const damaged = hits < (prevHits || hitsMax);
+        if (prevHits !== hits) memory._lastHits = hits;
 
         if (!INTEL[room.name]) INTEL[room.name] = {name: room.name};
 
