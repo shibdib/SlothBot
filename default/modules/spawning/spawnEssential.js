@@ -771,6 +771,8 @@ function essentialCreepQueue(room) {
         }
     }
     if (missingUpgradePad) upgraderAmount = 0;
+    // An evacuating room does not start new upgraders.
+    if (room.memory && room.memory.evacuate) upgraderAmount = 0;
     if (upgraderAmount > 0 && typeof IS_SEASON !== 'undefined' && IS_SEASON) {
         try {
             if (require('module.season').shouldStarveHubUpgraders(room)) upgraderAmount = 0;
