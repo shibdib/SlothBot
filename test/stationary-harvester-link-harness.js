@@ -334,6 +334,7 @@ function makeCreep(source, link, container, opts) {
             return OK;
         },
         drop() { actions.push('drop'); return OK; },
+        findSource() { return false; },
         repair() { actions.push('repair'); return OK; },
         idleFor() { actions.push('idle'); },
         withdraw() { actions.push('withdraw'); return OK; },
@@ -487,6 +488,81 @@ function tickHarvester(creep, source, link, container) {
     };
     const audit = etBox.sourceAudit(room, new Set(['SG', 'SK']), null);
     assert(audit.cont === 900, 'sourceAudit ignores a missing source container, got ' + audit.cont);
+}
+
+// --- unassigned harvesters claim an uncovered home source ---
+function claimRoomTick(creep, sources, links, peers) {
+    const room = {
+        name: 'W1N1',
+        memory: {hubLink: 'HUB', controllerLink: 'CTRL'},
+        links: links,
+        constructionSites: [],
+        myCreeps: [creep].concat(peers || []),
+        controller: {pos: pos(40, 40), level: 8},
+        sources: sources,
+        containers: [],
+        spawns: [],
+        extensions: [],
+    };
+    Game.rooms.W1N1 = room;
+    creep.room = room;
+    Game.time += 1;
+    new RoleStationaryHarvester(creep);
+    return creep.actions;
+}
+
+function homeSite(srcId, x, y, linkId, lx, ly) {
+    const src = makeSource(srcId, x, y);
+    const link = makeLink(linkId, lx, ly, 0);
+    src.memory.link = link.id;
+    const stand = harvestStandPos(src, link);
+    return {src: src, link: link, stand: pos(stand.x, stand.y)};
+}
+
+function unassignedAt(home, id) {
+    const c = makeCreep(home.src, home.link, null, {id: id, pos: home.stand, energy: 0, cap: 50, onContainer: false});
+    c.memory.other.source = undefined;
+    c.memory.assignment = undefined;
+    return c;
+}
+
+// (a) empty home source next to a staffed one: the new harvester claims the empty one.
+{
+    const A = homeSite('UA', 10, 10, 'ULA', 12, 10);
+    const B = homeSite('UB', 30, 30, 'ULB', 32, 30);
+    const peer = makeCreep(A.src, A.link, null, {id: 'UP', pos: A.stand, energy: 0, cap: 50, onContainer: false});
+    const fresh = unassignedAt(B, 'UN');
+    const actions = claimRoomTick(fresh, [A.src, B.src], [A.link, B.link], [peer]);
+    assert(fresh.memory.other.source === 'UB',
+        'unassigned harvester claims the empty home source, got ' + fresh.memory.other.source);
+    assert(fresh.memory.assignment === 'UB', 'claim keeps assignment in sync with other.source');
+    assert(actions.indexOf('harvest') !== -1, 'claimed harvester harvests its new source this tick');
+}
+
+// (b) stale other.source is cleared and the harvester reclaims an uncovered source.
+{
+    const A = homeSite('VA', 10, 10, 'VLA', 12, 10);
+    const B = homeSite('VB', 30, 30, 'VLB', 32, 30);
+    const peer = makeCreep(A.src, A.link, null, {id: 'VP', pos: A.stand, energy: 0, cap: 50, onContainer: false});
+    const fresh = unassignedAt(B, 'VN');
+    fresh.memory.other.source = 'VGONE';
+    fresh.memory.assignment = 'VGONE';
+    claimRoomTick(fresh, [A.src, B.src], [A.link, B.link], [peer]);
+    assert(fresh.memory.other.source === 'VB',
+        'stale other.source is cleared then reclaimed, got ' + fresh.memory.other.source);
+    assert(fresh.memory.assignment === 'VB', 'stale assignment is replaced by the reclaimed source');
+}
+
+// (c) no double-claim: a source already seated by a peer is skipped.
+{
+    const A = homeSite('WA', 10, 10, 'WLA', 12, 10);
+    const B = homeSite('WB', 30, 30, 'WLB', 32, 30);
+    const peerB = makeCreep(B.src, B.link, null, {id: 'WP', pos: B.stand, energy: 0, cap: 50, onContainer: false});
+    const fresh = unassignedAt(A, 'WN');
+    claimRoomTick(fresh, [B.src, A.src], [B.link, A.link], [peerB]);
+    assert(fresh.memory.other.source === 'WA',
+        'unassigned harvester does not double-claim the seated source, got ' + fresh.memory.other.source);
+    assert(peerB.memory.other.source === 'WB', 'seated peer keeps its source');
 }
 
 if (failed) {
