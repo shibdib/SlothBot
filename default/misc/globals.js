@@ -550,6 +550,20 @@ let globals = function () {
     /** @deprecated same object as planner */
     global.plannerV2 = global.planner;
 
+    // Room evacuation (module.evacuate). evacuateRoom('E1N1') or
+    // evacuateRoom('E1N1', {reason: 'rebuild', keep: 0, ticks: 5000}) or
+    // evacuateRoom('E1N1', 30000) (energy to keep). cancelEvacuate('E1N1').
+    // evacStatus('E1N1') for one room, evacStatus() for every evacuating room.
+    global.evacuateRoom = function (roomName, opts) {
+        return require('module.evacuate').consoleBegin(roomName, opts);
+    };
+    global.cancelEvacuate = function (roomName) {
+        return require('module.evacuate').consoleCancel(roomName);
+    };
+    global.evacStatus = function (roomName) {
+        return require('module.evacuate').consoleStatus(roomName);
+    };
+
     global.inspectExtensions = function (roomName) {
         const room = Game.rooms[roomName];
         if (!room) return {error: 'no vision', roomName};
