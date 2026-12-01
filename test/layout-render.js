@@ -204,6 +204,7 @@ function printStandoff(layout, objects, plan) {
     const a = ext.checkHaulerAccess(layout, objects, plan);
     const u = ext.checkUnfilledHaulerAccess(layout, objects, plan);
     const k = ext.checkKeyPathsOpen(layout, objects, plan);
+    const e = ext.checkExitRoads(layout, objects, plan);
     const n = ext.checkNoEnclosedRoads(layout, objects, plan);
     const s = ext.checkInsideSeal(layout, objects, plan);
     console.log('inside-seal', s.ok ? 'PASS' : 'FAIL', JSON.stringify(s.metrics));
@@ -225,6 +226,8 @@ function printStandoff(layout, objects, plan) {
     console.log('key-paths-open', k.ok ? 'PASS' : 'FAIL',
         'checked=' + k.metrics.checked, 'maxGrowth=' + k.metrics.maxGrowth,
         'slack=' + k.metrics.slack);
+    console.log('exit-roads', e.ok ? 'PASS' : 'FAIL',
+        'sides=' + e.metrics.sides, 'paved=' + e.metrics.paved);
     console.log('no-enclosed-roads', n.ok ? 'PASS' : 'FAIL',
         'roads=' + n.metrics.roads, 'enclosed=' + n.metrics.enclosed);
 }

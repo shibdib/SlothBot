@@ -38,16 +38,16 @@ x wall
           .Teeee.e.    ~ .#                       
           .esese.e.      .#x                      
           .CeLeC.e.      .#             ~ ~       
-          .esese.e.       #x~           ~ ~       
-          .PeeeT.ee         ~           ~         
-          .......e  NO     ~~~~~                  
-          e.BBBBeTPFP    .#             ~~        
-          e.BBBBese@.W.  .#     ~                 
-          e..B Be.SLM..  ...                      
-          .......se.. .....x...                   
-          .Teeee.Te            ..                 
-          .esese.e              .. ~              
-          .CeLeC.e               ..~              
+          .esese.e.       #x~           ~ ~  .... 
+          .PeeeT.ee         ~           ~   .     
+          .......e  NO     ~~~~~           .      
+          e.BBBBeTPFP    .#             ~~.       
+          e.BBBBese@.W.  .#     ~        .        
+          e..B Be.SLM..  ...            .         
+          .......se.. .....x...        .          
+          .Teeee.Te            ..     .           
+          .esese.e              .. ~ .            
+          .CeLeC.e               ..~.             
           .esese.e                .. ~            
           . eeeT.e                 .              
          ........e                 .              
@@ -55,11 +55,11 @@ x wall
       e .         ~             c .  ~            
        C                         ..               
                                  .L               
-                     .                            
-                     .#                           
-                     .#                           
-                                                  
-                                                  
-                                                  
-                                                  
+                     .            .               
+                     .#            .              
+                     .#             .             
+                                     .            
+                                     .            
+                                     .            
+                                     .            
                                                   

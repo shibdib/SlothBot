@@ -38,10 +38,10 @@ x wall
              ..     .    e. M@SL.BB  e.e          
              #.    ... .e.e FLWL .B  .e           
             x#.  s. . . .e     N  ...e            
-             #.     T.T.T       e.e.e             
-            x#.  L   e e       ..e e.             
-                    T          .    e.            
-                 ....       T..e    .e.e          
+ . .     . ..... .  T.T.T       e.e.e             
+  . .   . . x#. .L   e e       ..e e.             
+     . .            T          .    e.            
+      .          ....       T..e    .e.e          
                  ###        ..e.e   e.e..         
                   x        ..T e.e   e  .         
                          . .e.e e     e.          
@@ -54,12 +54,12 @@ x wall
                     .      ..         x           
                      . .   . .       .            
                       . . .   .   s..      ....   
-                       C..     .   .L       ##    
-                        e       . ..        x     
-                                 .                
-                                                  
-                                                  
-                                                  
-                                                  
-                                                  
+                     . C..     .   .L       ##    
+                    .   e       . ..        x     
+                   .             .                
+                    .                             
+                   .                              
+                    .                             
+                   .                              
+                    .                             
                                                   

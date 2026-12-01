@@ -1547,6 +1547,110 @@ function checkUnfilledHaulerAccess(layout, objects, plan) {
     return {name: 'unfilled-hauler-access', ok: failures.length === 0, failures, metrics};
 }
 
+function storageNetRoadDist(layout, objects) {
+    const by = checks.indexByType(objects || []);
+    const storage = (by.storage || [])[0];
+    if (!storage) {
+        return {storage: null, roadKeys: new Set(), roadDist: new Map(), walkDist: new Map()};
+    }
+    const terrain = layout.terrain;
+    const tileObjs = new Map();
+    const roadKeys = new Set();
+    for (const o of objects || []) {
+        if (!o || o.x == null) continue;
+        const k = key(o.x, o.y);
+        if (!tileObjs.has(k)) tileObjs.set(k, []);
+        tileObjs.get(k).push(o);
+        if (o.type === 'road') roadKeys.add(k);
+    }
+    const walk = checks.isOwnerWalkable;
+    const roadWalk = (t, objs, x, y) => roadKeys.has(key(x, y)) && walk(t, objs, x, y);
+    const walkStarts = [];
+    const roadStarts = [];
+    for (const [dx, dy] of DIRS8) {
+        const x = storage.x + dx, y = storage.y + dy;
+        walkStarts.push({x, y});
+        if (roadKeys.has(key(x, y))) roadStarts.push({x, y});
+    }
+    if (!roadStarts.length) {
+        for (let dy = -2; dy <= 2; dy++) {
+            for (let dx = -2; dx <= 2; dx++) {
+                if (Math.max(Math.abs(dx), Math.abs(dy)) !== 2) continue;
+                const x = storage.x + dx, y = storage.y + dy;
+                if (roadKeys.has(key(x, y))) roadStarts.push({x, y});
+            }
+        }
+    }
+    return {
+        storage,
+        roadKeys,
+        roadDist: distFlood(terrain, tileObjs, roadStarts, roadWalk),
+        walkDist: distFlood(terrain, tileObjs, walkStarts, walk),
+    };
+}
+
+function exitSideHasStorageRoad(exitTiles, roadKeys, roadDist, walkDist) {
+    for (const t of exitTiles || []) {
+        for (const [dx, dy] of DIRS8) {
+            const nx = t.x + dx, ny = t.y + dy;
+            const nk = key(nx, ny);
+            if (!roadKeys.has(nk)) continue;
+            if (roadDist && roadDist.has(nk)) return true;
+            if (walkDist && walkDist.has(nk)) return true;
+        }
+    }
+    return false;
+}
+
+function checkExitRoads(layout, objects, plan) {
+    const failures = [];
+    const metrics = {sides: 0, paved: 0};
+    const terrain = layout.terrain;
+    const hub = inferHub(plan, objects);
+    const net = storageNetRoadDist(layout, objects);
+    if (!hub || !net.storage) {
+        return {name: 'exit-roads', ok: true, failures, metrics: Object.assign(metrics, {skipped: 'no-hub'})};
+    }
+    const emptyStarts = [];
+    const seenEmpty = new Set();
+    const seeds = [hub];
+    const by = checks.indexByType(objects || []);
+    for (const o of (by.storage || []).concat(by.spawn || [])) seeds.push(o);
+    for (const s of seeds) {
+        if (!s || s.x == null) continue;
+        for (const [dx, dy] of DIRS8) {
+            const x = s.x + dx, y = s.y + dy;
+            if (!emptyWalkable(terrain, null, x, y)) continue;
+            const k = key(x, y);
+            if (seenEmpty.has(k)) continue;
+            seenEmpty.add(k);
+            emptyStarts.push({x, y});
+        }
+    }
+    const emptyDist = distFlood(terrain, new Map(), emptyStarts, emptyWalkable);
+    const exits = checks.exitTiles(terrain);
+    for (const side of ['N', 'S', 'W', 'E']) {
+        if (!exits[side].length) continue;
+        let emptyBest = Infinity;
+        for (const t of exits[side]) {
+            const d = emptyDist.get(key(t.x, t.y));
+            if (d != null && d < emptyBest) emptyBest = d;
+        }
+        if (!isFinite(emptyBest)) continue;
+        metrics.sides++;
+        if (exitSideHasStorageRoad(exits[side], net.roadKeys, net.roadDist, net.walkDist)) {
+            metrics.paved++;
+            continue;
+        }
+        failures.push({
+            reason: `${side} exit has a key path but no storage-net road`,
+            x: exits[side][0].x,
+            y: exits[side][0].y,
+        });
+    }
+    return {name: 'exit-roads', ok: failures.length === 0, failures, metrics};
+}
+
 function checkNoEnclosedRoads(layout, objects, plan) {
     const failures = [];
     const metrics = {roads: 0, enclosed: 0};
@@ -1710,9 +1814,14 @@ function checkKeyPathsOpen(layout, objects, plan) {
     }
     const exits = checks.exitTiles(terrain);
     metrics.exitWidth = {};
+    const net = storageNetRoadDist(layout, objects);
     for (const side of ['N', 'S', 'W', 'E']) {
         if (!exits[side].length) continue;
-        destGroup(`${side} exit`, exits[side], exits[side][0].x, exits[side][0].y);
+        if (exitSideHasStorageRoad(exits[side], net.roadKeys, net.roadDist, net.walkDist)) {
+            metrics.checked++;
+        } else {
+            destGroup(`${side} exit`, exits[side], exits[side][0].x, exits[side][0].y);
+        }
         const emptyN = exitApproachWidth(terrain, tileObjs, emptyStarts, exits[side], emptyWalkable, side);
         const plannedN = exitApproachWidth(terrain, tileObjs, starts, exits[side], checks.isOwnerWalkable, side);
         metrics.exitWidth[side] = {empty: emptyN, planned: plannedN};
@@ -1742,6 +1851,7 @@ function runExtended(layout, objects, plan, C, extra) {
         checkHaulerAccess(layout, objects, plan),
         checkUnfilledHaulerAccess(layout, objects, plan),
         checkKeyPathsOpen(layout, objects, plan),
+        checkExitRoads(layout, objects, plan),
         checkNoEnclosedRoads(layout, objects, plan),
         checkCpu(extra && extra.cpuProbe, extra && extra.errors, extra && extra.replanCpuProbe),
         checkNukeReplan(extra),
@@ -1756,7 +1866,7 @@ module.exports = {
     checkHub, checkBuildOrder, checkRampartsKey, checkSealExposure, checkTraffic,
     checkUpgraderArea, checkLinks, checkLabs, checkCpu, checkNukeReplan,
     checkInsideSeal, checkRampartStandoff, checkHaulerAccess,
-    checkUnfilledHaulerAccess, checkKeyPathsOpen, checkNoEnclosedRoads,
+    checkUnfilledHaulerAccess, checkKeyPathsOpen, checkExitRoads, checkNoEnclosedRoads,
     inferHub, fingerprint, NUKE_DAMAGE, CONTROLLER_STRUCTURES,
     TICK_LIMIT_OFFICIAL, bunkerFits, fastfillFits,
     STANDOFF_CORE, STANDOFF_OUTER, HAULER_WALK_MAX, KEY_PATH_SLACK,

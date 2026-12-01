@@ -14,52 +14,52 @@ x wall
 . road
 
                                                   
-                                                  
-                                                  
-                                                  
-                                                  
-                                                  
-                                                  
-                                                  
-                                                  
-                                                  
-                                                  
-                        ##                        
+                        .                         
+                        .                         
+                        .                         
+                        .                         
+                        .                         
+                        .                         
+                        .                         
+                        .                         
+                        .                         
+                        .                         
+                        .#                        
                         ..                        
-                                                  
-                                                  
-                e                                 
-                C.    ee  eeeee                   
-                  .   e.......                    
-                 Ls   e.TeeeP.                    
-                   .  e.esese. BB                 
-                   .  e.CeLeC.B B                 
-                 e..  e.esese.BB                  
-                e. . eT.eeeeT.BB                  
-                   ..esL......BB  .               
-             #.    MLS.e   ..e    .#              
-             #.   W.@ese c  .e    .#              
-                   PFeTe.   .e    .               
-                  ON  e.......                    
-                      e.TeeeP.                    
-                      e.esese.                    
-                      e.CeLeC.L                   
-                      e.esese...                  
-                      e.eeeeT.  s                 
-                       .......                    
-                                                  
-                                                  
-                                                  
+                        .                         
+                        .                         
+                e       .                         
+                C..   ee. eeeee                   
+                 .    e.......                    
+                .Ls   e.TeeeP.                    
+                 .    e.esese. BB                 
+                 .    e.CeLeC.B B                 
+                 e.   e.esese.BB                  
+                 e.  eT.eeeeT.BB                  
+                 . .LesL......BB  .               
+             #. .  MLS.e   ..e    .#              
+ ...............  W.@ese c  .e    ............... 
+                .  PFeTe.   .e    .               
+                 .ON  e.......    .               
+                  .   e.TeeeP.    .               
+                   .  e.esese.   .                
+                    . e.Ce eC.L .                 
+                     .e.esese...                  
+                     .e.eeeeT.  s                 
+                      ........                    
+                        .                         
+                        .                         
+                        .                         
                         ..                        
-                        ##                        
-                                                  
-                                                  
-                                                  
-                                                  
-                                                  
-                                                  
-                                                  
-                                                  
-                                                  
-                                                  
+                        .#                        
+                        .                         
+                        .                         
+                        .                         
+                        .                         
+                        .                         
+                        .                         
+                        .                         
+                        .                         
+                        .                         
+                        .                         
                                                   

@@ -1591,7 +1591,7 @@ function fillRoadAdjacentExtras(room, tiles, opts) {
 
     const CARD = [[0, -1], [0, 1], [-1, 0], [1, 0]];
     let spurGuard = 0;
-    while (tiles.length < DYNAMIC_EXTENSION_TARGET && spurGuard++ < 24) {
+    while (tiles.length < DYNAMIC_EXTENSION_TARGET && o.allowSpurs !== false && spurGuard++ < 24) {
         let placed = 0;
         let addedRoad = 0;
         const current = [];
@@ -1789,6 +1789,99 @@ function harvestKeysForFill(room, hub) {
     return harvest;
 }
 
+/**
+ * Dynamic extras can sit one tile off the reserved chain and grow a source
+ * walk past slack 12. Relocate only when keyPathsStayOpen actually fails so
+ * rooms that already pass keep their packed tiles.
+ */
+function keepDynamicKeyPaths(room, tiles) {
+    if (!tiles || !tiles.length) return tiles || [];
+    let mode = '';
+    try {
+        mode = roomLayoutMode(room);
+    } catch (e) {
+        return tiles;
+    }
+    if (mode === 'fastfill') return tiles;
+    const hub = resolveHubXY(room);
+    if (!hub) return tiles;
+    let terrain = null;
+    try {
+        terrain = Game.map.getRoomTerrain(room.name);
+    } catch (e) {
+        return tiles;
+    }
+    if (!terrain) return tiles;
+    let sig = tiles.length + ':';
+    for (let i = 0; i < tiles.length; i++) sig += tiles[i].x + ',' + tiles[i].y + ';';
+    if (room._dynKeepKey === sig && room._dynKeepTick === Game.time && room._dynKeepResult) {
+        return room._dynKeepResult;
+    }
+    const spec = roomAccessSpec(room);
+    spec.core = [{x: hub.x, y: hub.y}];
+    const obstaclesOf = (list) => {
+        const keys = new Set();
+        const tpl = stampForAccessReserve(room);
+        planAccess.obstacleKeys(terrain, hub, tpl).forEach(function (k) { keys.add(k); });
+        const live = room.structures || [];
+        for (let i = 0; i < live.length; i++) {
+            const s = live[i];
+            if (!s || !s.pos) continue;
+            const t = s.structureType;
+            if (t === STRUCTURE_ROAD || t === STRUCTURE_RAMPART || t === STRUCTURE_CONTAINER
+                || t === STRUCTURE_EXTENSION) continue;
+            keys.add(s.pos.x + ',' + s.pos.y);
+        }
+        for (let i = 0; i < list.length; i++) keys.add(list[i].x + ',' + list[i].y);
+        return keys;
+    };
+    const score = (list) => planAccess.keyPathsStayOpen(terrain, hub, obstaclesOf(list), spec, FASTFILL_KEY_PATH_SLACK);
+    let info = score(tiles);
+    if (info.ok) {
+        room._dynKeepKey = sig;
+        room._dynKeepTick = Game.time;
+        room._dynKeepResult = tiles;
+        return tiles;
+    }
+    const harvest = harvestKeysForFill(room, hub);
+    const cluster = new Set();
+    const widenPath = (set) => {
+        const out = new Set(set);
+        set.forEach(function (k) {
+            const comma = k.indexOf(',');
+            const x = +k.slice(0, comma);
+            const y = +k.slice(comma + 1);
+            for (let dy = -1; dy <= 1; dy++) {
+                for (let dx = -1; dx <= 1; dx++) out.add((x + dx) + ',' + (y + dy));
+            }
+        });
+        return out;
+    };
+    let next = tiles;
+    for (let guard = 0; !info.ok && next.length && guard < 3; guard++) {
+        const onPath = widenPath(info.plannedPath || info.emptyPath || new Set());
+        const relocated = [];
+        for (let i = 0; i < next.length; i++) {
+            const t = next[i];
+            if (!onPath.has(t.x + ',' + t.y)) relocated.push(t);
+        }
+        if (relocated.length === next.length) break;
+        const blocked2 = obstaclesOf([]);
+        for (let i = 0; i < relocated.length; i++) blocked2.add(relocated[i].x + ',' + relocated[i].y);
+        const filled = fillRoadAdjacentExtras(room, relocated, {
+            hub, cluster, emptyPath: onPath, harvest, blocked: blocked2, parity: true,
+        });
+        if (filled.length < DYNAMIC_EXTENSION_TARGET) break;
+        next = filled;
+        info = score(next);
+    }
+    room._dynKeepKey = next.length + ':';
+    for (let i = 0; i < next.length; i++) room._dynKeepKey += next[i].x + ',' + next[i].y + ';';
+    room._dynKeepTick = Game.time;
+    room._dynKeepResult = next;
+    return next;
+}
+
 /** Displace special slots, then fill remaining extras on the storage road net. */
 function applyRoadAdjacentFill(room, extensions, hub, extraBlocked) {
     const specialKeys = getDynamicSpecialReservedKeys(room);
@@ -1797,19 +1890,22 @@ function applyRoadAdjacentFill(room, extensions, hub, extraBlocked) {
             return !specialKeys.has(t.x + ',' + t.y);
         });
     }
-    if (extensions.length >= DYNAMIC_EXTENSION_TARGET) return extensions;
+    if (extensions.length >= DYNAMIC_EXTENSION_TARGET) {
+        return keepDynamicKeyPaths(room, extensions);
+    }
     const blockedFill = extraBlocked ? new Set(extraBlocked) : new Set();
     for (let i = 0; i < extensions.length; i++) {
         blockedFill.add(extensions[i].x + ',' + extensions[i].y);
     }
     specialKeys.forEach(function (k) { blockedFill.add(k); });
-    return fillRoadAdjacentExtras(room, extensions, {
+    const filled = fillRoadAdjacentExtras(room, extensions, {
         hub,
         cluster: new Set(),
         harvest: harvestKeysForFill(room, hub),
         blocked: blockedFill,
         parity: true,
     });
+    return keepDynamicKeyPaths(room, filled);
 }
 
 /**
@@ -1969,6 +2065,7 @@ function keepFastfillKeyPaths(room, filled) {
         });
         info = score(tiles);
     }
+
     const live = tiles.length;
     const added = (filled.added || []).filter(function (k) {
         return tiles.some(function (t) { return (t.x + ',' + t.y) === k; });
@@ -3601,6 +3698,8 @@ function computeDynamicLayoutTiles(room) {
             if (extensions.length < DYNAMIC_EXTENSION_TARGET) {
                 const excludedFill = buildLayoutExcluded(room);
                 extensions = applyRoadAdjacentFill(room, extensions, hub, excludedFill);
+            } else {
+                extensions = keepDynamicKeyPaths(room, extensions);
             }
             const nextPacked = packTiles(extensions);
             let same = nextPacked.length === stored.extPacked.length;

@@ -708,6 +708,58 @@ function keyPathsStayOpen(terrain, hub, obstacles, spec, slack) {
 }
 
 /**
+ * Empty-room shortest walk from the hub to each exit side that open terrain
+ * already reaches. Used to pave a storage-net road along the same key path
+ * keyPathsStayOpen scores (inward tile, not a neighbor-room midpoint).
+ * @returns {{id:string, side:string, goal:{x:number,y:number}|null, tiles:{x:number,y:number}[]}[]}
+ */
+function exitKeyPaths(terrain, hub, spec) {
+    const out = [];
+    if (!terrain || !hub) return out;
+    const index = terrainAccess(terrain);
+    const all = accessGroups(terrain, spec);
+    const groups = [];
+    for (let g = 0; g < all.length; g++) {
+        if (all[g].id.indexOf('exit:') !== 0) continue;
+        if (!groupSharesComponent(index, hub, all[g])) continue;
+        groups.push(all[g]);
+    }
+    if (!groups.length) return out;
+    const walls = wallKeys(terrain, spec);
+    const flood = floodMeta(walkSeeds(hub, walls, spec), walls, groups, true);
+    const sideOf = (id) => {
+        const d = +String(id).slice(5);
+        if (d === 1) return 'N';
+        if (d === 5) return 'S';
+        if (d === 7) return 'W';
+        if (d === 3) return 'E';
+        return '?';
+    };
+    for (let g = 0; g < groups.length; g++) {
+        const hit = flood.first && flood.first[g];
+        if (!hit) continue;
+        const tiles = [];
+        let k = hit.key;
+        let guard = 0;
+        while (k && guard++ < 3000) {
+            const comma = k.indexOf(',');
+            tiles.push({x: +k.slice(0, comma), y: +k.slice(comma + 1)});
+            k = flood.parent[k];
+        }
+        let goal = null;
+        for (let i = 0; i < tiles.length; i++) {
+            const t = tiles[i];
+            if (t.x >= 1 && t.x <= 48 && t.y >= 1 && t.y <= 48) {
+                goal = t;
+                break;
+            }
+        }
+        out.push({id: groups[g].id, side: sideOf(groups[g].id), goal, tiles});
+    }
+    return out;
+}
+
+/**
  * Prefer `preferred` (the stamp), then `extras`, skipping reserved walk tiles.
  * Both lists may include swamp. Stops at `limit` (60).
  */
@@ -854,6 +906,7 @@ module.exports = {
     cachedAccess,
     stampKeepsAccess,
     keyPathsStayOpen,
+    exitKeyPaths,
     KEY_PATH_SLACK,
     hubSitsOnHarvest,
     coreSeeds,

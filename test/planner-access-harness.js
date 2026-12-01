@@ -397,6 +397,30 @@ function testKeyPathsStayOpen() {
     assert.strictEqual(detour.ok, false, 'a near-solid wall between hub and source grows the walk past slack');
 }
 
+function testExitKeyPaths() {
+    const terrain = terrainFrom(0, []);
+    const spec = {
+        sources: [],
+        minerals: [],
+        controller: null,
+        exits: {1: true, 3: true, 5: true, 7: true},
+    };
+    const hub = {x: 25, y: 25};
+    const paths = access.exitKeyPaths(terrain, hub, spec);
+    const sides = paths.map((p) => p.side).sort();
+    assert.deepStrictEqual(sides, ['E', 'N', 'S', 'W'], 'open terrain has a key path to every exit side');
+    for (let i = 0; i < paths.length; i++) {
+        assert.ok(paths[i].goal, 'each exit path has an inward road goal');
+        assert.ok(paths[i].goal.x >= 1 && paths[i].goal.x <= 48, 'goal is interior');
+        assert.ok(paths[i].goal.y >= 1 && paths[i].goal.y <= 48, 'goal is interior');
+        assert.ok(paths[i].tiles.length > 1, 'path reaches from the exit to the hub');
+    }
+
+    const boxed = terrainFrom(0, boxWalls(20, 20, 30, 30));
+    const none = access.exitKeyPaths(boxed, hub, spec);
+    assert.strictEqual(none.length, 0, 'a walled pocket has no exit key path');
+}
+
 function main() {
     testHubCannotSitOnHarvest();
     testOnlyHarvestTileStaysOpen();
@@ -406,6 +430,7 @@ function main() {
     testDoorBlockedByBunkerEdge();
     testSwampTowers();
     testKeyPathsStayOpen();
+    testExitKeyPaths();
     testStampExtrasRelocateOffKeyPath();
     console.log('planner-access-harness: ok');
 }

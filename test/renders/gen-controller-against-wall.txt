@@ -14,14 +14,14 @@ x wall
 . road
 
                                                   
-                                                  
-                                                  
-                                                  
-                                                  
-                                                  
-                                                  
-                                                  
-        L                                         
+                           .                      
+                          .                       
+                         .                        
+                        .                         
+                       .                          
+                      .                           
+                     .                            
+        L           .                             
            ..............                         
           s              .                        
                         . .                       
@@ -32,14 +32,14 @@ x wall
                    .           ..                 
                   .            #.                 
                 ..               .                
-                .C                . eeeeeeeee     
-                 .e              e .e.......e     
-                 .                 .e.TeeeP.e ..  
-                                  . e.esese.e .## 
-                                 .  e.CeLeC.  .#  
-                               ...  e.esese.  .#  
-                              c.L. eT.eeeeT.  .#  
-                               .O..es.......  .#  
+               ..C                . eeeeeeeee     
+              .  .e              e .e.......e     
+             .   .                 .e.TeeeP.e ..  
+            .                     . e.esese.e .## 
+           .                     .  e.CeLeC....#  
+          .                    ...  e.esese.  .#  
+         .                    c.L. eT.eeeeT.  ..  
+ ........                      .O..es.......  .#. 
                                  MLS.eBBBB.e  .## 
                                  .@eseBBBB.e  ..  
                                  PFWTeB B .e      
@@ -51,15 +51,15 @@ x wall
                            ##.       .eeeeT.      
                             #.       .......      
                             #.        .           
-                            #.        L..         
-                            #.          .         
-                            #.          s         
-                           x#.                    
+                            #.       .L..         
+                            #.      .   .         
+                            #.     .    s         
+                           x#.    .               
+                            #.   .                
+                           x#.  .                 
+                            #. .                  
+                           x#..                   
                             #.                    
-                           x#.                    
-                            #.                    
-                           x#.                    
-                            #.                    
-                           x#.                    
-                            #                     
+                           x..                    
+                           .#                     
                                                   

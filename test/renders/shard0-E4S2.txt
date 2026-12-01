@@ -22,44 +22,44 @@ x wall
     x#.                                           
      #.                                           
      #.                                           
-     #.                                           
-      .                                           
-                                                  
-                                                  
-                                                  
-                                         ~        
+ .......                                          
+      . .                                         
+         .                                        
+          .                                       
+           .                                      
+            .                            ~        
              ........                    ~        
              .Teeee.e.                            
-             .esese.e.                            
-             .CeLeC.e. .                          
-             .esese.e..                           
-            ~.PeeeT.ee                            
-             .......e  NO                         
-             eBBB~BeTPFP                          
-             e.B BBese@.W                         
-             e..BBBe.SLM.                         
+             .esese.e.BBB                         
+             .CeLeC.eB BBB                        
+             .esese.e.B BB                        
+            ~.PeeeT.e.                            
+             .......ee NO                         
+             e.  ~.eTPFP                          
+             e.    ese@.W                         
+             e..   e.SLM.                         
              .......se.. .                        
              .Teeee.Te    .                       
             L.esese.e      ...                    
-            ..CeLeC.e         ..                  
-  ..       s~.esese.e          .                  
-   #         . eeeT.e           .                 
+             .CeLeC.e         ..                  
+  ..       s..esese.e          .                  
+   #        .. eeeT.e           .                 
    x         .......e            ...              
             eeeeeeeee               .             
                                      .            
-      x#.                           .L.           
-       #.                          .   ..         
-      x#.                    ......... c ..       
-       #.                    .###.###     ......  
-      x#.                    .# x x x      .####  
-        ..... ....           ..x           . x x  
-        ####   ##      ......C ..         .       
-       x x     x       ###### e          ..       
-                          x x          L.         
-                                        .         
-                                         s        
-                                                  
-                                        ~         
-                                        ~~        
-                                                  
+      x#.                            L.           
+       #.                             .           
+      x#.                    ......... c          
+       #.                    .#####..     ......  
+      x#.                    .# x x x.     #####  
+        ..... ....           ..x .   ..      x x  
+        ####   ##      ......C ..     ..          
+       x x     x       ###### e .      ..         
+                          x x  .       L .        
+                              .           .       
+                             .           s        
+                            .                     
+                           .            ~         
+                          .             ~~        
+                          .                       
                                                   

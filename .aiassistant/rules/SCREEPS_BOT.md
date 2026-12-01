@@ -862,6 +862,12 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   ring are pruned. Nuke replan keeps `plan.anchors.hub`. 1-source rooms
   expect 5 links (not a padded 6th). Skinny dynamic rooms still place
   6 links / 10 labs / 6 towers. Exit corridors stay 2-wide (gen-tiny N).
+  Storage-net roads follow each exit-side key path (not only remote/owned
+  neighbors). Checker `exit-roads`: a key-path exit side must touch a
+  storage-net road; that road also satisfies `key-paths-open` for the
+  side. Unfilled extras must sit on a hop-cap storage-net road or move.
+  Fastfill still fills a missing economy link off the road net. Generated
+  harvestables keep a walkable adj tile.
 - **2026-11-30** — Fastfill unfilled extras are road-lined stamps (plus /
   diagonal fields, ≤6 extras per road, plus-road spurs if short). Seat-
   adjacent cluster tiles skip the hauler hop filter. After extras land,

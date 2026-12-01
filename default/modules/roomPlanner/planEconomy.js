@@ -2108,10 +2108,9 @@ function placeLinks(room) {
 
     // Fill remaining owned-link slots (square-equivalent economy links) so
     // skinny dynamic rooms still hit 5/6 rather than stopping at hub+sources.
-    // Fastfill squares already are those seats; a storage pad on a through-road
-    // splits the hauler net (gen-sources hop-21 extras).
-    if (roomLayoutMode(room) !== 'fastfill'
-        && placed < MAX_SITES_PER_SUBPHASE && canPlaceNonHub()
+    // Fastfill squares already are those seats; skip through-road pads so a
+    // 6th economy link cannot split the hauler net (gen-sources hop-21).
+    if (placed < MAX_SITES_PER_SUBPHASE && canPlaceNonHub()
         && currentLinks + placed < expectedOwnedLinks(room)
         && currentLinks + placed < linkLimit) {
         const origin = (room.storage && room.storage.pos) || room.hub;

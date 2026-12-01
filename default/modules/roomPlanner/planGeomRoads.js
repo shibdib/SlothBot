@@ -26,6 +26,7 @@ const {
     isExtraClaimRoom,
 } = require('planUtils');
 const {getMiningRouteRooms, skGuardBlocksWork, remoteCombatBlocksMining} = require('remoteMining');
+const planAccess = require('planAccess');
 
 const COSTS = {
     // Swamp matches plain: a paved swamp tile is the same move cost as a paved
@@ -45,7 +46,7 @@ const MATRIX_HEAP = {owned: Object.create(null), remote: Object.create(null)};
 const TERRAIN_MATRIX = Object.create(null);
 const FAILED_PATH_RETRY = 50;
 /** Bump when desired-set geometry changes (lab collar, walkway, extension spurs, …) so packed plans rebuild. */
-const OWNED_ROAD_PLAN_REV = 17;
+const OWNED_ROAD_PLAN_REV = 18;
 const ROAD_CARDINALS = [[0, -1], [0, 1], [-1, 0], [1, 0]];
 const ROAD_OCT = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
 /** PathFinder surcharge on a tile whose removal disconnects the haul trunk. */
@@ -1334,6 +1335,41 @@ function inwardFromExit(pos) {
 }
 
 /**
+ * One inward tile per exit side the hub can already reach on open terrain.
+ * Same flood as keyPathsStayOpen, so the paved lane is the scored key path.
+ */
+function collectExitKeyPathGoals(room) {
+    const hub = (room && room.hub) || getRoadOrigin(room);
+    const out = [];
+    if (!hub || !room) return out;
+    if (room._exitKeyPathTick === Game.time && room._exitKeyPaths) return room._exitKeyPaths;
+    let terrain = null;
+    try {
+        terrain = Game.map.getRoomTerrain(room.name);
+    } catch (e) {
+        return out;
+    }
+    if (!terrain) return out;
+    const wall = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
+    const exits = {};
+    for (let i = 0; i < 50; i++) {
+        if (terrain.get(i, 0) !== wall) exits[1] = true;
+        if (terrain.get(i, 49) !== wall) exits[5] = true;
+        if (terrain.get(0, i) !== wall) exits[7] = true;
+        if (terrain.get(49, i) !== wall) exits[3] = true;
+    }
+    if (!Object.keys(exits).length) return out;
+    try {
+        const paths = planAccess.exitKeyPaths(terrain, hub, {sources: [], minerals: [], controller: null, exits});
+        room._exitKeyPathTick = Game.time;
+        room._exitKeyPaths = paths;
+        return paths;
+    } catch (e) {
+        return out;
+    }
+}
+
+/**
  * Interior tile just inside the chosen exit. PathFinder targeting the edge
  * itself often goes incomplete under maxRooms:1 (it wants to step into the
  * next room). Range 0 on this tile places the last road against the exit.
@@ -1399,6 +1435,17 @@ function getRoadTargets(room) {
         // is the PathFinder maxRooms:1 incomplete-path case.
         if (!(goal.isExit && goal.isExit())) goal._exitRoadGoal = true;
         add(goal);
+    }
+
+    // Every exit side with a key path gets a storage-net road, even when no
+    // remote/owned neighbor exists (construction-direct and early claims).
+    const keyExits = collectExitKeyPathGoals(room);
+    for (let i = 0; i < keyExits.length; i++) {
+        const g = keyExits[i] && keyExits[i].goal;
+        if (!g || g.x == null) continue;
+        const pos = new RoomPosition(g.x, g.y, room.name);
+        pos._exitRoadGoal = true;
+        add(pos);
     }
 
     if (!spineOnly) {
@@ -1905,6 +1952,11 @@ function buildConnectorTilesInner(room, layout) {
     // matrix), so a corridor that is only broken in one place is mended
     // through that gap instead of being redrawn.
     const linkedNet = createLinkedNet(network, anchorPos);
+    const exitGoals = collectExitKeyPathGoals(room);
+    for (let i = 0; i < exitGoals.length; i++) {
+        const g = exitGoals[i] && exitGoals[i].goal;
+        if (g) clearExtensionForRoad(room, g.x, g.y);
+    }
 
     for (const target of sortTargets(room, anchorPos, getRoadTargets(room))) {
         const goalRange = roadGoalRange(target);

@@ -14,7 +14,7 @@ x wall
 . road
 
                                                   
-                         s.                       
+                         s. .                     
                        L   .                      
                             .                     
                             .                     
@@ -32,34 +32,34 @@ x wall
           x#.   e.......eee.......   .#           
            #.   e.PeCeT.....PeCeT.   .#x          
           x#.   e.esese..  .esese.   .#           
-           #.   e.eeLee.   .eeLee.   .#x          
+           #.   e.eeLee.   .ee ee.   .#x          
           x#.   e.esese.   .esese.   .#           
            #.   e.TeCee.  ..TeCee.   .#x          
           x#.   e.......eee.......   .#           
-           #.   eeeeeeTs.sTeeeeee    .#x          
-          x#.  .      eeSee          .#           
-           #.  .       .L@F          .#x          
-          x#.  .    BBB.M.PN        ..#           
-           #....... BBB  W.O   ......##x          
-          x##L#.  .. BB    .L  ..#####x           
-           x  #.   . B B   ... ..# x x            
-              #s.  ...       .c..#x               
-              ##..   ............#                
+           #.   eeeeeeTL.sTeeeeee    .#x          
+          x#.   .     eeSee          .#           
+           #.   .      .L@F          .#x          
+          x#.   .   BBB.M.PN        ..#           
+           #.....   BBB  W.O    .....##x          
+          x##L#..    BB    .L   .#####x           
+           x  #..    B B   ...  .# x x            
+              #s.            .c .#x               
+              ##..            . .#                
                ##.         ......#x               
                x#...........####.#                
                 ############# x x.                
                  x x x x x x x    .               
                                    .              
-                                    .             
-                                     .            
-                                      .C          
-                                       .e         
-                                                  
-                                                  
-                                                  
-                                                  
-                                                  
-                                                  
-                                                  
-                                                  
+                                  . .             
+                                 .   .            
+                                .     .C          
+                               .       .e         
+                              .                   
+                             .                    
+                            .                     
+                           .                      
+                          .                       
+                         .                        
+                        .                         
+                       .                          
                                                   

@@ -29,14 +29,14 @@ x wall
          s       .             .......   .        
                   .         Leeeeeeeee  ..        
     ~~             .         e..........      .   
-    ~~      ~       .        e.TeeeP.         .#  
-    ~     ~ ~        .       e.esese.         .#  
-        ~ ~ ~        ..      e.CeLeC.       ~~.#  
-       ~~             ..     e.esese.     ~~~ .#  
-                        .. ~eT.eeeeT. ~   ~~~ .#  
-                          ..es.......~~~~ ~   .#  
+    ~~      ~       .        e.TeeeP.   .     .#  
+    ~     ~ ~        .       e.esese.    .    .#  
+        ~ ~ ~        ..      e.CeLeC.     . ~~.#  
+       ~~             ..     e.esese.     ~.~ .#  
+                        .. ~eT.eeeeT. ~   ~~. .#  
+                          ..es.......~~~~ ~  ..#  
                           MLS.eBBB..e         .#  
-                         W.@eseBBBB.e         .#  
+                         W.@eseBBBB.e         ... 
                 ~~~     ..PFOTeB~BB.e         .#  
         ~~      ~~~    ..CN  e.......~~~      .#  
     ~   ~~~~~~   ~   ~ ~e.e  e.TeeeP. ~       .#  
