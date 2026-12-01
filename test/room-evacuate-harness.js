@@ -135,6 +135,55 @@ function testPlanSend() {
     assert.strictEqual(ev.planSend([], 100000, destsFor, feeFor), null);
 }
 
+function testFeeKeep() {
+    const feeFor = (amount) => Math.ceil(amount * 0.1);
+    const destsFor = () => [{name: 'a', role: '', free: 100000, self: false, evacuating: false, dangerous: false, nuked: false, pressured: false}];
+    const mem = {reason: 'manual', keep: 20000};
+
+    // Live bug on E44S23: spare was offered as the payload, and the fee came out of the keep.
+    // terminal 25000 + storage 5000 = 30000, keep 20000, spare 10000. A 10000 energy send
+    // at 10% fee would leave 19000. Spendable is 10000, so payload + fee must stay <= 10000.
+    const termE = 25000;
+    const storE = 5000;
+    const budget = ev.spendableEnergy(termE, storE, mem);
+    assert.strictEqual(budget, 10000, 'spendable is storage+terminal minus keep, capped at terminal');
+
+    const offered = ev.sendCandidates({energy: termE}, {energy: storE}, mem, false);
+    assert.deepStrictEqual(offered, [{resource: 'energy', amount: 10000}]);
+
+    const p = ev.planSend(offered, budget, destsFor, feeFor);
+    assert.ok(p, 'an energy send still goes out when there is spare above keep');
+    assert.strictEqual(p.resource, 'energy');
+    assert.ok(p.amount + Math.ceil(p.amount * 0.1) <= budget,
+        'payload plus fee stays within energy above keep: ' + JSON.stringify(p));
+    assert.ok(termE + storE - p.amount - Math.ceil(p.amount * 0.1) >= 20000,
+        'room energy does not fall below keep');
+
+    // At exactly keep, no energy send, and a mineral send cannot spend keep on its fee.
+    const atKeep = ev.spendableEnergy(15000, 5000, mem);
+    assert.strictEqual(atKeep, 0);
+    assert.strictEqual(ev.planSend([{resource: 'energy', amount: 5000}], atKeep, destsFor, feeFor), null,
+        'no energy send when the room is at keep');
+    assert.strictEqual(ev.planSend([{resource: 'H', amount: 5000}], atKeep, destsFor, feeFor), null,
+        'a non-energy send does not spend keep energy on the fee');
+
+    // Mineral send is allowed when there is enough energy above keep to pay the fee.
+    const mineralBudget = ev.spendableEnergy(22000, 0, mem);
+    assert.strictEqual(mineralBudget, 2000);
+    const m = ev.planSend([{resource: 'H', amount: 5000}], mineralBudget, destsFor, feeFor);
+    assert.ok(m && m.resource === 'H', 'mineral still ships when the fee fits in energy above keep');
+    assert.ok(Math.ceil(m.amount * 0.1) <= mineralBudget, 'mineral fee stays within energy above keep: ' + JSON.stringify(m));
+
+    // Storage energy counts toward keep, so a full terminal cannot spend past it.
+    assert.strictEqual(ev.spendableEnergy(30000, 0, mem), 10000);
+    assert.strictEqual(ev.spendableEnergy(10000, 20000, mem), 10000);
+    assert.strictEqual(ev.spendableEnergy(5000, 25000, mem), 5000, 'cannot spend more than the terminal holds');
+    assert.strictEqual(ev.spendableEnergy(5000, 10000, mem), 0, 'terminal energy is held when the room is under keep');
+
+    // Rebuild default keep is 0: the whole terminal energy is spendable.
+    assert.strictEqual(ev.spendableEnergy(9000, 1000, {reason: 'rebuild'}), 9000);
+}
+
 // ---- storage onto terminal ---------------------------------------------------
 function testStoreMove() {
     const mem = {reason: 'siege', keep: 30000};
@@ -500,6 +549,7 @@ testPriority();
 testKeep();
 testReceiver();
 testPlanSend();
+testFeeKeep();
 testStoreMove();
 testStoreMoveEnergyPhase();
 testRemaining();

@@ -48,8 +48,9 @@ const NUKE_ETA = 1500;
 const LOAD_ROLES = {hauler: 1, remoteHauler: 1, miscHauler: 1, drone: 1, fuelTruck: 1};
 const LOG_TAG = 'EVAC';
 
-// Energy left in storage + terminal, by reason. Fees are paid out of the
-// terminal first and are not held back by this.
+// Energy left in storage + terminal, by reason. A send payload (when it is
+// energy) plus its fee cannot drop this below the keep; a non-energy send fee
+// is paid only from energy above the keep.
 const DEFAULT_KEEP = {manual: 20000, rebuild: 0, siege: 30000, nuke: 20000};
 const REASONS = {manual: 1, rebuild: 1, siege: 1, nuke: 1};
 
@@ -83,6 +84,15 @@ function energyKeep(mem) {
     if (keep && typeof keep.energy === 'number') return Math.max(0, keep.energy);
     const reason = mem && mem.reason;
     return DEFAULT_KEEP[reason] != null ? DEFAULT_KEEP[reason] : DEFAULT_KEEP.manual;
+}
+
+// Energy the terminal may spend on a send (payload when the payload is energy,
+// plus the fee for any resource). It has to be sitting in the terminal, and it
+// cannot take storage + terminal energy below keep.
+function spendableEnergy(terminalEnergy, storageEnergy, mem) {
+    const have = terminalEnergy || 0;
+    const spare = have + (storageEnergy || 0) - energyKeep(mem);
+    return Math.min(have, Math.max(0, spare));
 }
 
 function resourceKeep(mem, resource) {
@@ -134,8 +144,8 @@ function sendCandidates(terminalStore, storageStore, mem, otherPending) {
     return out;
 }
 
-// Shrink a shipment until the terminal can pay the fee (and the payload when
-// the payload is energy).
+// Shrink a shipment until spendable energy can pay the fee (and the payload
+// when the payload is energy). `energy` is that spendable budget.
 function clampToFee(amount, resource, energy, feeFor) {
     const floor = minSend(resource);
     let n = Math.floor(amount || 0);
@@ -472,7 +482,9 @@ function sendStep(room, mem, otherPending) {
         return out;
     };
     const feeFor = (amount, dest) => Game.market.calcTransactionCost(amount, room.name, dest);
-    const energy = usedOf(terminal.store, ENERGY);
+    const terminalEnergy = usedOf(terminal.store, ENERGY);
+    const storageEnergy = usedOf(storageStore, ENERGY);
+    const energy = spendableEnergy(terminalEnergy, storageEnergy, mem);
     const plan = planSend(cands, energy, destsFor, feeFor);
     if (!plan) return false;
     if (terminal.send(plan.resource, plan.amount, plan.dest) !== (typeof OK !== 'undefined' ? OK : 0)) return false;
@@ -801,6 +813,7 @@ module.exports = {
     NUKE_ETA,
     resourceClass,
     energyKeep,
+    spendableEnergy,
     resourceKeep,
     sortedEntries,
     sendCandidates,
