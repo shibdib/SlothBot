@@ -351,7 +351,7 @@ function buildFastfillBase(mode) {
     const cluster = sq0Ext.concat(hubExt, sq1Ext).map(p => ({x: p.x, y: p.y, group: p.group}));
 
     const extras = [];
-    const storageCheby = 14;
+    const storageCheby = 22;
     const want = FASTFILL_EXTENSION_LIMIT - cluster.length;
     const poolCap = want + 24;
     const CARD = [[0, -1], [0, 1], [-1, 0], [1, 0]];

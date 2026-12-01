@@ -45,7 +45,7 @@ const MATRIX_HEAP = {owned: Object.create(null), remote: Object.create(null)};
 const TERRAIN_MATRIX = Object.create(null);
 const FAILED_PATH_RETRY = 50;
 /** Bump when desired-set geometry changes (lab collar, walkway, extension spurs, …) so packed plans rebuild. */
-const OWNED_ROAD_PLAN_REV = 15;
+const OWNED_ROAD_PLAN_REV = 17;
 const ROAD_CARDINALS = [[0, -1], [0, 1], [-1, 0], [1, 0]];
 const ROAD_OCT = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]];
 /** PathFinder surcharge on a tile whose removal disconnects the haul trunk. */
@@ -2196,8 +2196,20 @@ function persistOwnedRoadPlan(room, plan, extraMeta) {
         const doc = ensurePlan(room, {resync: false}) || getPlan(room);
         if (!doc || !doc.layers || !doc.layers.roads) return null;
         const tiles = desiredTilesForPack(room, plan.desired);
-        const packed = require('planRoads').keepLiveRoadsInPacked(room, packTiles(tiles))
+        let packed = require('planRoads').keepLiveRoadsInPacked(room, packTiles(tiles))
             .sort((a, b) => a - b);
+        const packedSet = new Set();
+        const unpacked = unpackTiles(packed);
+        for (let i = 0; i < unpacked.length; i++) packedSet.add(getPosKey(unpacked[i]));
+        if (pruneEnclosedOwnedRoads(room, packedSet, plan.connector)) {
+            const kept = [];
+            packedSet.forEach(function (k) {
+                const parts = k.split('x');
+                kept.push({x: +parts[0], y: +parts[1]});
+            });
+            packed = packTiles(kept).sort((a, b) => a - b);
+            plan.desired = packedSet;
+        }
         const packedChanged = !packedNumsSame(doc.layers.roads.packed, packed);
         doc.layers.roads.packed = packed.length ? packed : [];
         if (packedChanged) doc.layers.roads.rev = (doc.layers.roads.rev || 0) + 1;
@@ -2362,7 +2374,125 @@ function getRoadPlan(room, options) {
     return rememberRoadPlan(room, plan);
 }
 
+/**
+ * Drop planned roads the storage flood cannot reach once constructedWalls
+ * close the seal. Harvest spurs that punched through an exit notch used to
+ * sit behind the wall ring (no-enclosed-roads fails). Matches the checker:
+ * owner-walk (ramparts ok, walls and obstacle structs not).
+ */
+function pruneEnclosedOwnedRoads(room, desired, connector) {
+    if (!room || !desired || !desired.size) return 0;
+    const storage = room.storage && room.storage.pos;
+    if (!storage) return 0;
+    const terrain = Game.map.getRoomTerrain(room.name);
+    const wallBit = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
+    const blocked = new Set();
+    const liveRoad = new Set();
+    const structs = room.structures || [];
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (!s || !s.pos) continue;
+        const t = s.structureType;
+        const k = getPosKey(s.pos);
+        if (t === STRUCTURE_ROAD) {
+            liveRoad.add(k);
+            continue;
+        }
+        if (t === STRUCTURE_RAMPART || t === STRUCTURE_CONTAINER) continue;
+        blocked.add(k);
+    }
+    const walk = (x, y) => {
+        if (x < 0 || y < 0 || x > 49 || y > 49) return false;
+        const k = getPosKey({x, y});
+        if (blocked.has(k)) return false;
+        if ((terrain.get(x, y) & wallBit) !== 0 && !desired.has(k) && !liveRoad.has(k)) {
+            return false;
+        }
+        return true;
+    };
+    const seen = new Set();
+    const q = [];
+    for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+            if (!dx && !dy) continue;
+            const x = storage.x + dx;
+            const y = storage.y + dy;
+            if (!walk(x, y)) continue;
+            const k = getPosKey({x, y});
+            if (seen.has(k)) continue;
+            seen.add(k);
+            q.push(x, y);
+        }
+    }
+    let qi = 0;
+    while (qi < q.length) {
+        const x = q[qi++];
+        const y = q[qi++];
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                const nx = x + dx;
+                const ny = y + dy;
+                if (!walk(nx, ny)) continue;
+                const nk = getPosKey({x: nx, y: ny});
+                if (seen.has(nk)) continue;
+                seen.add(nk);
+                q.push(nx, ny);
+            }
+        }
+    }
+    const drop = [];
+    desired.forEach(function (k) {
+        if (!seen.has(k)) drop.push(k);
+    });
+    const dropSet = new Set(drop);
+    for (let i = 0; i < drop.length; i++) {
+        desired.delete(drop[i]);
+        if (connector) connector.delete(drop[i]);
+    }
+    const blockedAnchor = new Set();
+    const markAnchor = (pos) => {
+        if (pos && pos.x != null) blockedAnchor.add(getPosKey(pos));
+    };
+    const sources = room.sources || [];
+    for (let i = 0; i < sources.length; i++) {
+        const s = sources[i] && (sources[i].pos || sources[i]);
+        markAnchor(s);
+    }
+    if (room.mineral && room.mineral.pos) markAnchor(room.mineral.pos);
+    if (room.controller && room.controller.pos) markAnchor(room.controller.pos);
+
+    let destroyed = 0;
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (!s || !s.pos || s.structureType !== STRUCTURE_ROAD) continue;
+        const k = getPosKey(s.pos);
+        if (seen.has(k) && !blockedAnchor.has(k)) continue;
+        desired.delete(k);
+        if (connector) connector.delete(k);
+        dropSet.add(k);
+        try {
+            if (!require('planRoads').mayRemoveBuilt(room, s, 'enclosed-road')) continue;
+            if (s.destroy() === OK) destroyed++;
+        } catch (e) { /* already gone */ }
+    }
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        const s = sites[i];
+        if (!s || !s.pos || s.structureType !== STRUCTURE_ROAD) continue;
+        const k = getPosKey(s.pos);
+        if (seen.has(k) && !blockedAnchor.has(k)) continue;
+        try { s.remove(); } catch (e) { /* already gone */ }
+    }
+    if (destroyed && room._invalidateStructureCaches) room._invalidateStructureCaches();
+    return dropSet.size || destroyed;
+}
+
 function rememberRoadPlan(room, plan) {
+    if (plan && plan.desired && pruneEnclosedOwnedRoads(room, plan.desired, plan.connector)) {
+        refreshRoadPlanMissing(room, plan);
+        persistOwnedRoadPlan(room, plan);
+    }
     if (room) {
         room._roadPlanTick = Game.time;
         room._roadPlanFrozen = plan;

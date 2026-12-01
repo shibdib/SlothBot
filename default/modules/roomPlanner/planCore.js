@@ -54,6 +54,60 @@ const CORE_PLACE_PRIORITY = {
 };
 const MAX_CORE_SITES_PER_TICK = 3;
 const MAX_SPECIAL_SITES_PER_TICK = 2;
+const STAMP_SPECIAL_FALLBACK = {
+    [STRUCTURE_FACTORY]: 1,
+    [STRUCTURE_OBSERVER]: 1,
+    [STRUCTURE_NUKER]: 1,
+    [STRUCTURE_POWER_SPAWN]: 1,
+};
+
+function stampSpecialTileOpen(room, x, y, type) {
+    if (x < 2 || x > 47 || y < 2 || y > 47) return false;
+    const terrain = Game.map.getRoomTerrain(room.name);
+    const wallBit = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
+    if ((terrain.get(x, y) & wallBit) !== 0) return false;
+    const pos = new RoomPosition(x, y, room.name);
+    const structs = pos.lookFor(LOOK_STRUCTURES) || [];
+    for (let i = 0; i < structs.length; i++) {
+        const t = structs[i].structureType;
+        if (t === STRUCTURE_ROAD || t === STRUCTURE_RAMPART) continue;
+        if (t === STRUCTURE_EXTENSION) continue;
+        return false;
+    }
+    const sites = pos.lookFor(LOOK_CONSTRUCTION_SITES) || [];
+    for (let i = 0; i < sites.length; i++) {
+        const t = sites[i].structureType;
+        if (t === STRUCTURE_ROAD || t === STRUCTURE_RAMPART || t === STRUCTURE_EXTENSION) continue;
+        if (t === type) return false;
+        return false;
+    }
+    return true;
+}
+
+/** When the stamp tile is a wall, take the next hub-ring extension-color tile. */
+function findStampSpecialFallback(room, hub, type, need) {
+    const out = [];
+    if (!hub || !need) return out;
+    const reserved = reservedHubTileKeys(hub);
+    const take = (wantParity) => {
+        for (let r = 1; r <= 8 && out.length < need; r++) {
+            for (let dy = -r; dy <= r && out.length < need; dy++) {
+                for (let dx = -r; dx <= r && out.length < need; dx++) {
+                    if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+                    const x = hub.x + dx;
+                    const y = hub.y + dy;
+                    if (reserved.has(`${x},${y}`)) continue;
+                    if (!!isHubRelativeExtensionParity(hub, x, y) !== wantParity) continue;
+                    if (!stampSpecialTileOpen(room, x, y, type)) continue;
+                    out.push({x, y});
+                }
+            }
+        }
+    };
+    take(true);
+    if (out.length < need) take(false);
+    return out;
+}
 
 function getStructureCounts(room) {
     const counts = {};
@@ -162,7 +216,14 @@ function computeCoreStampPlan(room) {
                 const onSite = (pos.lookFor(LOOK_CONSTRUCTION_SITES) || [])
                     .some(s => s.structureType === type);
                 if (onSite) continue;
+                // A link/spawn already on the stamp observer tile is not a
+                // wall, so pushing it here skipped fallback and left 0/1.
+                if (STAMP_SPECIAL_FALLBACK[type] && !stampSpecialTileOpen(room, x, y, type)) continue;
                 tiles.push({x, y});
+            }
+            if (!tiles.length && remaining > 0 && STAMP_SPECIAL_FALLBACK[type]) {
+                const alt = findStampSpecialFallback(room, hub, type, remaining);
+                for (let a = 0; a < alt.length; a++) tiles.push(alt[a]);
             }
         }
         if (!tiles.length) continue;
@@ -783,7 +844,9 @@ function placeCoreStamps(room, options) {
                 // Storage/terminal unlock roads + economy — clear extension/container
                 // blockers the way dynamic specials do (live only).
                 const isCriticalStamp = type === STRUCTURE_STORAGE || type === STRUCTURE_TERMINAL
-                    || type === STRUCTURE_OBSERVER || type === STRUCTURE_LINK;
+                    || type === STRUCTURE_OBSERVER || type === STRUCTURE_LINK
+                    || type === STRUCTURE_FACTORY || type === STRUCTURE_NUKER
+                    || type === STRUCTURE_POWER_SPAWN;
                 if (isCriticalStamp && !shadow) {
                     const freed = freeTileForSpecial(room, pos, type);
                     if (freed && freed.already) {

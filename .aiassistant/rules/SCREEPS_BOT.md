@@ -853,7 +853,13 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   connects along roads to the storage net. Dynamic gets the same key-
   path / enclosed-road / 60-extension bar plus unfilled road spurs.
   Relocate extras off key corridors; extra spur roads are not
-  `requiredFit`. Unfilled extras/spawns get storage-net roads.
+  `requiredFit`. Unfilled extras/spawns get storage-net roads. 60/60 is
+  hard: extras fill any storage-net road-adjacent tile (not the stamp
+  pool / Chebyshev-14 / 24-candidate cap), extending spur roads as
+  needed; key-path trim relocates instead of dropping. Dynamic specials
+  (factory / observer / nuker / powerSpawn) take hub extension slots at
+  RCL 8; displaced extras land elsewhere. Harvest roads behind the wall
+  ring are pruned. Nuke replan keeps `plan.anchors.hub`.
 - **2026-11-30** — Fastfill unfilled extras are road-lined stamps (plus /
   diagonal fields, ≤6 extras per road, plus-road spurs if short). Seat-
   adjacent cluster tiles skip the hauler hop filter. After extras land,

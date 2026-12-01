@@ -287,7 +287,8 @@ function mayRemoveBuilt(room, obj, reason) {
     const mem = room.memory;
     let keep = false;
     if (type === STRUCTURE_ROAD && sets.roads.has(key)
-        && reason !== 'lab-tile' && !labOnTile(room, obj.pos.x, obj.pos.y)) {
+        && reason !== 'lab-tile' && reason !== 'enclosed-road'
+        && !labOnTile(room, obj.pos.x, obj.pos.y)) {
         keep = true;
     }
     if (type !== STRUCTURE_ROAD && sets.structs.has(type + '@' + key)) {

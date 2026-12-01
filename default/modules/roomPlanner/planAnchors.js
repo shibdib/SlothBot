@@ -230,8 +230,9 @@ function commitCoreHub(room, hub, options) {
             delete plan.anchors.fastfillVariant;
         }
         plan.meta.authority = 'plan';
-        // Packs only — anchors stay plan-only (C5).
-        syncToLegacy(room, plan);
+        // Mirror bunkerHub so a Memory-wiped nuke replan (and inferHubFromLiveCollar
+        // after the collar is gone) still has the committed origin.
+        syncToLegacy(room, plan, {anchors: true});
     } else {
         room.memory.bunkerHub = {x: hub.x, y: hub.y};
     }
