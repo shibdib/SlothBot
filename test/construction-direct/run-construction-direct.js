@@ -136,17 +136,24 @@ function writeTables(outDir, rows, meta) {
     for (const r of rows) for (const c of r.checks || []) if (!checkNames.includes(c.name)) checkNames.push(c.name);
     md.push('## Per-layout results');
     md.push('');
-    md.push('| Layout | Result | Ticks | CPU ms | Fails | Hub | Mode | ' + checkNames.join(' | ') + ' |');
-    md.push('|---|---|---:|---:|---:|---|---| ' + checkNames.map(() => '---').join(' | ') + ' |');
+    md.push('| Layout | Result | Ticks | CPU ms | Fails | Hub | Mode | Ext | ' + checkNames.join(' | ') + ' |');
+    md.push('|---|---|---:|---:|---:|---|---|---:| ' + checkNames.map(() => '---').join(' | ') + ' |');
     for (const r of rows) {
         const hub = r.hub ? `${r.hub.x},${r.hub.y}` : '—';
         const mode = (r.plan && r.plan.mode) || (r.hub && r.hub.mode) || '—';
+        const fit = (r.checks || []).find((x) => x.name === 'extension-fit');
+        const complete = (r.checks || []).find((x) => x.name === 'completeness');
+        const extN = (fit && fit.metrics && fit.metrics.extensionCount != null)
+            ? fit.metrics.extensionCount
+            : (complete && complete.metrics && complete.metrics.extensionCount != null)
+                ? complete.metrics.extensionCount
+                : (r.counts && r.counts.extension) || '—';
         const cells = checkNames.map((n) => {
             const c = (r.checks || []).find((x) => x.name === n);
             if (!c) return '—';
             return c.ok ? 'PASS' : 'FAIL(' + ((c.failures && c.failures.length) || 1) + ')';
         });
-        md.push(`| ${r.layoutId} | ${r.ok ? 'PASS' : 'FAIL'} | ${r.ticks || '-'} | ${r.cpuMs != null ? r.cpuMs.toFixed(1) : '-'} | ${r.failureCount || 0} | ${hub} | ${mode} | ${cells.join(' | ')} |`);
+        md.push(`| ${r.layoutId} | ${r.ok ? 'PASS' : 'FAIL'} | ${r.ticks || '-'} | ${r.cpuMs != null ? r.cpuMs.toFixed(1) : '-'} | ${r.failureCount || 0} | ${hub} | ${mode} | ${extN} | ${cells.join(' | ')} |`);
     }
     md.push('');
     md.push('## Failures by check');
@@ -217,7 +224,7 @@ const TERRAIN_CACHE = process.env.TERRAIN_CACHE || '/dojo/construction/cache/roo
 const TERRAIN_DEPENDENT = new Set([
     'pathability', 'walls-ramparts', 'ramparts-key', 'seal-exposure', 'traffic', 'overlaps-placement',
     'build-order', 'hub', 'towers', 'links', 'upgrader-area', 'labs', 'completeness',
-    'key-paths-open', 'hauler-access', 'unfilled-hauler-access', 'exit-roads', 'no-enclosed-roads',
+    'key-paths-open', 'hauler-access', 'unfilled-hauler-access', 'extension-fit', 'exit-roads', 'no-enclosed-roads',
 ]);
 
 function parseLiveRoom(snap) {

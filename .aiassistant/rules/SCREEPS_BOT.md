@@ -873,7 +873,11 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   Hub search slices on a tile cap, not wall-clock CPU; construction-direct
   (`Memory.constructionCheck`) does not skip lab/seal work on getUsed.
   Fastfill still fills a missing economy link off the road net. Generated
-  harvestables keep a walkable adj tile.
+  harvestables keep a walkable adj tile. Every extra stays inside the seal
+  and within 12 storage-net road hops. Rooms that cannot pack 60 keep at
+  least 40; 40–59 is legal only when no hop-12 in-seal storage-net tile
+  remains. Checker `extension-fit` reports the count. Hop 12 and the seal
+  stay hard — extras do not overflow past the walk cap.
 - **2026-11-30** — Fastfill unfilled extras are road-lined stamps (plus /
   diagonal fields, ≤6 extras per road, plus-road spurs if short). Seat-
   adjacent cluster tiles skip the hauler hop filter. After extras land,

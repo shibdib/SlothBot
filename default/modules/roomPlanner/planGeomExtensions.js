@@ -199,6 +199,8 @@ function reservedAccessKeys(room) {
 }
 
 const DYNAMIC_EXTENSION_TARGET = 60;
+/** Cramped rooms keep at least this many extras. Hop 12 and the seal stay hard. */
+const DYNAMIC_EXTENSION_FLOOR = 40;
 const DYNAMIC_EXTENSION_CANDIDATE_CAP = 240;
 /** Live access repair: one cheap BFS most ticks; relocate at most two extensions. */
 const DYNAMIC_ACCESS_REPAIR_INTERVAL = 25;
@@ -1489,10 +1491,35 @@ function fillRoadAdjacentExtras(room, tiles, opts) {
     const exitDist = ensureTerrainExitDist(terrain);
     const fastfill = roomLayoutMode(room) === 'fastfill';
     const parity = o.parity != null ? o.parity : !fastfill;
-    const roadSet = o.roadSet || plannedRoadKeysForFill(room, hub, geom);
+    const baseRoads = o.roadSet || plannedRoadKeysForFill(room, hub, geom);
+    const roadSet = new Set(baseRoads);
     const hopCap = o.hopCap != null ? o.hopCap : FASTFILL_HAULER_WALK_MAX;
-    let hopDist = roadHopMap(roadSet, storage);
-    const refreshHop = () => { hopDist = roadHopMap(roadSet, storage); };
+    // Hop follows geom + live roads, not harvest/avoid tiles that are not
+    // on the built storage net. Those inflated hops past 12 (W4N8).
+    const hopRoads = new Set();
+    if (geom && hub) {
+        for (let i = 0; i < (geom.roads || []).length; i++) {
+            const rx = hub.x + geom.roads[i].x;
+            const ry = hub.y + geom.roads[i].y;
+            if (rx < 1 || rx > 48 || ry < 1 || ry > 48) continue;
+            hopRoads.add(rx + ',' + ry);
+        }
+    }
+    for (let i = 0; i < structs.length; i++) {
+        if (structs[i].structureType === STRUCTURE_ROAD && structs[i].pos) {
+            hopRoads.add(structs[i].pos.x + ',' + structs[i].pos.y);
+        }
+    }
+    for (let i = 0; i < sites.length; i++) {
+        if (sites[i].structureType === STRUCTURE_ROAD && sites[i].pos) {
+            hopRoads.add(sites[i].pos.x + ',' + sites[i].pos.y);
+        }
+    }
+    if (!hopRoads.size) {
+        baseRoads.forEach(function (k) { hopRoads.add(k); });
+    }
+    let hopDist = roadHopMap(hopRoads, storage);
+    const refreshHop = () => { hopDist = roadHopMap(hopRoads, storage); };
     const reservedWalk = o.reserved !== undefined ? o.reserved : reservedAccessKeys(room);
 
     const extraLegal = (x, y, ignoreHop, ignoreParity, ignoreInterior) => {
@@ -1616,7 +1643,6 @@ function fillRoadAdjacentExtras(room, tiles, opts) {
                 if (interior && interior.size && !interior.has(sk)) continue;
                 if (!tileStandoffOk(sx2, sy2, 'road', exitDist)) continue;
                 roadSet.add(sk);
-                hopDist.set(sk, rd + 1);
                 addedRoad++;
                 placed += takeAround(sx2, sy2, 4);
             }
@@ -1627,13 +1653,11 @@ function fillRoadAdjacentExtras(room, tiles, opts) {
     }
 
     if (tiles.length < DYNAMIC_EXTENSION_TARGET && !parity && o.allowLastPass !== false) {
-        // Last pass: any legal road-adjacent tile. Ignore hop/parity/interior
-        // that left 56–59 with open shoulders still empty. Reserved exit
-        // corridors still skip, so a 2-wide notch is not packed.
+        // Last pass still requires hop 12 and the seal. Ignoring those packed
+        // extras past the hauler walk or outside the ring.
         for (let y = 2; y <= 47 && tiles.length < DYNAMIC_EXTENSION_TARGET; y++) {
             for (let x = 2; x <= 47 && tiles.length < DYNAMIC_EXTENSION_TARGET; x++) {
-                if (!extraLegal(x, y, true, true, true)) continue;
-                if (!hopDist.size || !extraTouchesHopRoad(x, y, hopDist, hopCap)) continue;
+                if (!extraLegal(x, y, false, true, false)) continue;
                 const k = x + ',' + y;
                 haveSet.add(k);
                 blocked.add(k);
@@ -1642,9 +1666,8 @@ function fillRoadAdjacentExtras(room, tiles, opts) {
         }
     }
     if (tiles.length < DYNAMIC_EXTENSION_TARGET && o.allowClassified !== false) {
-        // Placement uses classifyExtensionTile. extraLegal is stricter
-        // (reserved walks, hop 12, wrap) and left rooms at 17–56 with open
-        // road shoulders Bob could see. Take any tile placement would accept.
+        // Classified fill still has to sit on a hop-12 storage-net road
+        // inside the seal. Skipping hop here placed extras at 14–16.
         const excluded = o.excluded || buildLayoutExcluded(room);
         const takeClassified = (x, y) => {
             const k = x + ',' + y;
@@ -1653,7 +1676,9 @@ function fillRoadAdjacentExtras(room, tiles, opts) {
             if (reservedWalk && reservedWalk.has(k)) return false;
             if (x < 2 || x > 47 || y < 2 || y > 47) return false;
             if (!parity && pinchesExitCorridor(terrain, x, y, wall)) return false;
+            if (interior && interior.size && !interior.has(k)) return false;
             if (terrain.get(x, y) === wall) return false;
+            if (hopDist.size && !extraTouchesHopRoad(x, y, hopDist, hopCap)) return false;
             try {
                 const classOpts = parity ? {exitClearance: EXTENSION_EXIT_CLEARANCE_MIN} : undefined;
                 if (classifyExtensionTile(room, new RoomPosition(x, y, room.name), excluded, classOpts) !== 'ok') {
@@ -1681,6 +1706,26 @@ function fillRoadAdjacentExtras(room, tiles, opts) {
                     takeClassified(r.x + dx, r.y + dy);
                 }
             }
+        }
+    }
+
+    // Fastfill cluster tiles are filled stands. Drop only unfilled extras
+    // whose storage-net road hop is past 12. Dynamic has no cluster, so a
+    // prune here would wipe the blob.
+    if (hopDist.size && cluster.size) {
+        const keptHop = [];
+        haveSet.clear();
+        for (let i = 0; i < tiles.length; i++) {
+            const t = tiles[i];
+            const k = t.x + ',' + t.y;
+            if (cluster.has(k) || extraTouchesHopRoad(t.x, t.y, hopDist, hopCap)) {
+                keptHop.push(t);
+                haveSet.add(k);
+            }
+        }
+        if (keptHop.length !== tiles.length) {
+            tiles.length = 0;
+            for (let i = 0; i < keptHop.length; i++) tiles.push(keptHop[i]);
         }
     }
 
@@ -1871,7 +1916,7 @@ function keepDynamicKeyPaths(room, tiles) {
         const filled = fillRoadAdjacentExtras(room, relocated, {
             hub, cluster, emptyPath: onPath, harvest, blocked: blocked2, parity: true,
         });
-        if (filled.length < DYNAMIC_EXTENSION_TARGET) break;
+        if (filled.length < DYNAMIC_EXTENSION_FLOOR) break;
         next = filled;
         info = score(next);
     }
@@ -2432,6 +2477,35 @@ function collectBackfillCandidates(room, hub, have) {
         }
     }
     const reservedWalk = fastfill ? reservedAccessKeys(room) : null;
+    let sx = hub.x + 1;
+    let sy = hub.y;
+    try {
+        const geom = fastfill ? geomForRoom(room) : null;
+        const core = geom && geom.core || [];
+        for (let i = 0; i < core.length; i++) {
+            if (core[i].structureType === STRUCTURE_STORAGE) {
+                sx = hub.x + core[i].x;
+                sy = hub.y + core[i].y;
+            }
+        }
+    } catch (e) { /* hub+1,0 */
+    }
+    const hopRoads = new Set();
+    try {
+        const geom = fastfill ? geomForRoom(room) : null;
+        const roadsOff = geom && geom.roads || [];
+        for (let i = 0; i < roadsOff.length; i++) {
+            hopRoads.add((hub.x + roadsOff[i].x) + ',' + (hub.y + roadsOff[i].y));
+        }
+    } catch (e) { /* geom optional */
+    }
+    const live = room.structures || [];
+    for (let i = 0; i < live.length; i++) {
+        if (live[i].structureType === STRUCTURE_ROAD && live[i].pos) {
+            hopRoads.add(live[i].pos.x + ',' + live[i].pos.y);
+        }
+    }
+    const hopDist = roadHopMap(hopRoads.size ? hopRoads : roads, {x: sx, y: sy});
     const shoulder = new Set();
     roads.forEach(function (key) {
         const comma = key.indexOf(',');
@@ -2489,6 +2563,7 @@ function collectBackfillCandidates(room, hub, have) {
             }
             if (!roadTouch) return;
         }
+        if (hopDist.size && !extraTouchesHopRoad(nx, ny, hopDist, FASTFILL_HAULER_WALK_MAX)) return;
         if (chebyNear(nx, ny, stands, 1) || (!fastfill && chebyNear(nx, ny, lane, 1))) return;
         if (chebyNear(nx, ny, harvest, 1)) return;
         if (controller && Math.max(Math.abs(nx - controller.x), Math.abs(ny - controller.y)) <= 3) return;
@@ -3962,6 +4037,8 @@ module.exports = {
     EXTENSION_SPAWN_CLEARANCE,
     DYNAMIC_SPECIAL_STRUCTURES,
     DYNAMIC_SPECIAL_SITE_TYPES,
+    DYNAMIC_EXTENSION_TARGET,
+    DYNAMIC_EXTENSION_FLOOR,
     DYNAMIC_SPECIAL_EXTENSION_DEFICIT_GATE,
     wantsPlannedSpecials,
     DYNAMIC_ACCESS_REPAIR_INTERVAL,

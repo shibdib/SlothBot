@@ -567,14 +567,21 @@ function checkCompleteness(layout, objects, C, plan) {
             }
             continue;
         }
-        if (n < cap) {
-            let reason = `${type} incomplete: ${n}/${cap}`;
-            if (type === 'extension' && plan && plan.meta && plan.meta.extensionBackfillShort) {
-                const short = plan.meta.extensionBackfillShort;
-                reason += ` (backfill short: no seal-safe tile left, plan ${short.have}/${short.want})`;
-                metrics.extensionBackfillShort = short;
+        if (type === 'extension') {
+            metrics.extensionCount = n;
+            if (n < 40) {
+                let reason = `extension incomplete: ${n}/40 (need at least 40)`;
+                if (plan && plan.meta && plan.meta.extensionBackfillShort) {
+                    const short = plan.meta.extensionBackfillShort;
+                    reason += ` (backfill short: plan ${short.have}/${short.want})`;
+                    metrics.extensionBackfillShort = short;
+                }
+                failures.push({reason, x: null, y: null});
             }
-            failures.push({reason, x: null, y: null});
+            continue;
+        }
+        if (n < cap) {
+            failures.push({reason: `${type} incomplete: ${n}/${cap}`, x: null, y: null});
         }
     }
     const roads = (by.road || []).length;

@@ -273,6 +273,95 @@ function distFlood(terrain, tileObjs, starts, walkableFn) {
     return dist;
 }
 
+/** Empty-room shortest paths to sources / mineral / controller — extras stay off these. */
+function emptyHarvestPathKeys(layout, objects, plan) {
+    const reserved = new Set();
+    const terrain = layout && layout.terrain;
+    if (!terrain) return reserved;
+    const hub = inferHub(plan, objects);
+    const by = checks.indexByType(objects || []);
+    const seeds = [];
+    if (hub) seeds.push(hub);
+    for (const o of (by.storage || []).concat(by.spawn || [])) seeds.push(o);
+    const starts = [];
+    const seen = new Set();
+    for (const s of seeds) {
+        if (!s || s.x == null) continue;
+        for (const [dx, dy] of DIRS8) {
+            const x = s.x + dx, y = s.y + dy;
+            if (!emptyWalkable(terrain, null, x, y)) continue;
+            const k = key(x, y);
+            if (seen.has(k)) continue;
+            seen.add(k);
+            starts.push({x, y});
+        }
+    }
+    const parent = new Map();
+    const dist = new Map();
+    const q = [];
+    for (const s of starts) {
+        const k = key(s.x, s.y);
+        dist.set(k, 0);
+        q.push(k);
+    }
+    let qi = 0;
+    while (qi < q.length) {
+        const k = q[qi++];
+        const d = dist.get(k);
+        const {x, y} = xy(k);
+        for (const [dx, dy] of DIRS8) {
+            const nx = x + dx, ny = y + dy;
+            if (!emptyWalkable(terrain, null, nx, ny)) continue;
+            const nk = key(nx, ny);
+            if (dist.has(nk)) continue;
+            dist.set(nk, d + 1);
+            parent.set(nk, k);
+            q.push(nk);
+        }
+    }
+    const markPathTo = (tiles) => {
+        let best = Infinity;
+        let bestK = null;
+        for (const t of tiles) {
+            if (!t || t.x == null) continue;
+            const k = key(t.x, t.y);
+            const d = dist.get(k);
+            if (d != null && d < best) {
+                best = d;
+                bestK = k;
+            }
+        }
+        let k = bestK;
+        while (k != null) {
+            reserved.add(k);
+            k = parent.get(k);
+        }
+    };
+    for (const s of layout.sources || []) {
+        const tiles = [];
+        for (const [dx, dy] of DIRS8) tiles.push({x: s.x + dx, y: s.y + dy});
+        markPathTo(tiles);
+    }
+    if (layout.mineral) {
+        const m = layout.mineral;
+        const tiles = [];
+        for (const [dx, dy] of DIRS8) tiles.push({x: m.x + dx, y: m.y + dy});
+        markPathTo(tiles);
+    }
+    if (layout.controller) {
+        const c = layout.controller;
+        const tiles = [];
+        for (let y = c.y - 3; y <= c.y + 3; y++) {
+            for (let x = c.x - 3; x <= c.x + 3; x++) {
+                if (x === c.x && y === c.y) continue;
+                tiles.push({x, y});
+            }
+        }
+        markPathTo(tiles);
+    }
+    return reserved;
+}
+
 function emptyWalkable(_terrain, _tileObjs, x, y) {
     if (x < 0 || y < 0 || x > 49 || y > 49) return false;
     return !rules.isTerrainWall(_terrain, x, y);
@@ -1433,6 +1522,113 @@ function checkRampartStandoff(layout, objects, plan) {
     return {name: 'rampart-standoff', ok: failures.length === 0, failures, metrics};
 }
 
+const EXTENSION_FLOOR = 40;
+const EXTENSION_CAP = 60;
+
+/**
+ * Remaining hop-12, in-seal, road-adjacent tiles an extra could still take.
+ * Used so 40–59 extras pass only when the room is genuinely packed.
+ */
+function legalExtraVacancies(layout, objects, plan) {
+    const by = checks.indexByType(objects || []);
+    const storage = (by.storage || [])[0];
+    const hub = inferHub(plan, objects) || storage;
+    const terminal = (by.terminal || [])[0];
+    if (!storage || !layout || !layout.terrain) return [];
+    const {outside, tileObjs, terrain} = interiorFromExits(layout, objects);
+    const barriers = ((by.rampart || []).length) + ((by.constructedWall || []).length);
+    const requireInterior = barriers >= 8;
+    const walk = checks.isOwnerWalkable;
+    const roadKeys = new Set();
+    for (const o of objects || []) {
+        if (o && o.type === 'road') roadKeys.add(key(o.x, o.y));
+    }
+    const roadWalk = (t, objs, x, y) => roadKeys.has(key(x, y)) && walk(t, objs, x, y);
+    const roadStarts = [];
+    for (const [dx, dy] of DIRS8) {
+        const x = storage.x + dx, y = storage.y + dy;
+        if (roadKeys.has(key(x, y))) roadStarts.push({x, y});
+    }
+    const roadDist = distFlood(terrain, tileObjs, roadStarts, roadWalk);
+    const blocked = new Set();
+    for (const o of objects || []) {
+        if (!o || o.x == null) continue;
+        // Ramparts can share a tile with an extra. Everything else is taken.
+        if (o.type === 'rampart') continue;
+        blocked.add(key(o.x, o.y));
+    }
+    const harvest = new Set();
+    const markAdj = (pos, range) => {
+        if (!pos || pos.x == null) return;
+        for (let dy = -range; dy <= range; dy++) {
+            for (let dx = -range; dx <= range; dx++) harvest.add(key(pos.x + dx, pos.y + dy));
+        }
+    };
+    for (const s of layout.sources || []) markAdj(s, 1);
+    if (layout.mineral) markAdj(layout.mineral, 1);
+    if (layout.controller) markAdj(layout.controller, 3);
+    const seats = fillerSeats(plan, objects);
+    for (const s of seats) harvest.add(key(s.x, s.y));
+    emptyHarvestPathKeys(layout, objects, plan).forEach(function (k) { harvest.add(k); });
+    for (const lab of by.lab || []) {
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) harvest.add(key(lab.x + dx, lab.y + dy));
+        }
+    }
+    const fastfill = planMode(plan) === 'fastfill';
+    const vacancies = [];
+    for (let y = 2; y <= 47 && vacancies.length < 8; y++) {
+        for (let x = 2; x <= 47 && vacancies.length < 8; x++) {
+            const k = key(x, y);
+            if (blocked.has(k) || harvest.has(k)) continue;
+            if (isTerrainWall(terrain, x, y)) continue;
+            if (requireInterior && outside.has(k)) continue;
+            if (Math.min(x, y, 49 - x, 49 - y) < 5) continue;
+            if (cheb(x, y, storage.x, storage.y) <= 1) continue;
+            if (terminal && cheb(x, y, terminal.x, terminal.y) <= 1) continue;
+            if (hub && cheb(x, y, hub.x, hub.y) <= 1) continue;
+            if (!fastfill && hub && ((((x - hub.x) + (y - hub.y)) & 1) !== 0)) continue;
+            let best = Infinity;
+            for (const [dx, dy] of DIRS8) {
+                const nk = key(x + dx, y + dy);
+                if (!roadKeys.has(nk)) continue;
+                const dRoad = roadDist.has(nk) ? roadDist.get(nk) : Infinity;
+                if (dRoad < best) best = dRoad;
+            }
+            if (!isFinite(best) || best > HAULER_WALK_MAX) continue;
+            vacancies.push({x, y});
+        }
+    }
+    return vacancies;
+}
+
+function checkExtensionFit(layout, objects, plan) {
+    const failures = [];
+    const by = checks.indexByType(objects || []);
+    const n = (by.extension || []).length;
+    const metrics = {extensionCount: n, legalRemaining: 0};
+    if (n < EXTENSION_FLOOR) {
+        failures.push({
+            reason: `extension count ${n} is below the cramped-room floor of ${EXTENSION_FLOOR}`,
+            x: null, y: null,
+        });
+        return {name: 'extension-fit', ok: false, failures, metrics};
+    }
+    if (n >= EXTENSION_CAP) {
+        return {name: 'extension-fit', ok: true, failures, metrics};
+    }
+    const free = legalExtraVacancies(layout, objects, plan);
+    metrics.legalRemaining = free.length;
+    if (free.length) {
+        const t = free[0];
+        failures.push({
+            reason: `${n}/${EXTENSION_CAP} extensions but a legal hop-${HAULER_WALK_MAX} in-seal tile remains at (${t.x},${t.y})`,
+            x: t.x, y: t.y,
+        });
+    }
+    return {name: 'extension-fit', ok: failures.length === 0, failures, metrics};
+}
+
 function checkHaulerAccess(layout, objects, plan) {
     const failures = [];
     const metrics = {maxHops: 0, unreachable: 0, extensions: 0, filled: 0};
@@ -1872,6 +2068,7 @@ function runExtended(layout, objects, plan, C, extra) {
         checkRampartStandoff(layout, objects, plan),
         checkHaulerAccess(layout, objects, plan),
         checkUnfilledHaulerAccess(layout, objects, plan),
+        checkExtensionFit(layout, objects, plan),
         checkKeyPathsOpen(layout, objects, plan),
         checkExitRoads(layout, objects, plan),
         checkNoEnclosedRoads(layout, objects, plan),
@@ -1888,7 +2085,7 @@ module.exports = {
     checkHub, checkBuildOrder, checkRampartsKey, checkSealExposure, checkTraffic,
     checkUpgraderArea, checkLinks, checkLabs, checkCpu, checkNukeReplan,
     checkInsideSeal, checkRampartStandoff, checkHaulerAccess,
-    checkUnfilledHaulerAccess, checkKeyPathsOpen, checkExitRoads, checkNoEnclosedRoads,
+    checkUnfilledHaulerAccess, checkExtensionFit, checkKeyPathsOpen, checkExitRoads, checkNoEnclosedRoads,
     inferHub, fingerprint, NUKE_DAMAGE, CONTROLLER_STRUCTURES,
     TICK_LIMIT_OFFICIAL, bunkerFits, fastfillFits,
     STANDOFF_CORE, STANDOFF_OUTER, HAULER_WALK_MAX, KEY_PATH_SLACK,
