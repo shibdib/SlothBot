@@ -42,6 +42,7 @@ const BALANCE_MIN_TRANSFER = 100;
 // A haul that does not change tile or carry is not walking. Drop it so the
 // next pass can take the boost fill. Long enough for one fatigue tick.
 const TASK_STALL_TICKS = 20;
+const SUPPLY_AVOID_TICKS = 60;
 const STORAGE_ENERGY_RESERVE = 25000;
 const BALANCE_KEEP_HYSTERESIS = 500;
 const BATTERY_TERMINAL_SOFT_CAP = 2000;
@@ -296,11 +297,13 @@ class RoleLabTech {
 
         const pendingPickup = this.creep.memory.tasks.find(t => !t.pickedUp);
         if (pendingPickup && this.creep.store.getFreeCapacity() > 0) {
+            if (this.dumpUnrelatedBeforeBoost(pendingPickup)) return true;
             return this.executePickup(pendingPickup);
         }
 
         const pendingDelivery = this.creep.memory.tasks.find(t => t.pickedUp && this.creep.store[t.resource] > 0);
         if (pendingDelivery) {
+            if (this.dumpUnrelatedBeforeBoost(pendingDelivery)) return true;
             return this.executeDelivery(pendingDelivery);
         }
 
@@ -383,6 +386,74 @@ class RoleLabTech {
         return this.isLabHaul(task);
     }
 
+    // Boost fill or emptying a claim lab. Other minerals in carry must be
+    // deposited first so the fill is one reagent (dojo SB-24 seed 5).
+    dumpUnrelatedBeforeBoost(task) {
+        if (!task || !this.servesLiveClaim(task)) return false;
+        const keep = task.resource;
+        if (!this.unrelatedCarry(keep)) return false;
+        return this.depositUnrelated(keep);
+    }
+
+    unrelatedCarry(keep) {
+        const store = this.creep && this.creep.store;
+        if (!store) return false;
+        for (const res in store) {
+            if (res === keep) continue;
+            if ((store[res] || 0) > 0) return true;
+        }
+        return false;
+    }
+
+    depositUnrelated(keep) {
+        const store = this.creep && this.creep.store;
+        if (!store) return false;
+        let resource;
+        for (const res in store) {
+            if (res === keep) continue;
+            if ((store[res] || 0) > 0) {
+                resource = res;
+                break;
+            }
+        }
+        if (!resource) return false;
+        const labStructMem = this.room.memory && this.room.memory._structureMemory;
+        const labs = this.room.labs || [];
+        let deliveryTarget = null;
+        for (let i = 0; i < labs.length; i++) {
+            const s = labs[i];
+            const mem = labStructMem && s && labStructMem[s.id];
+            if (mem && mem.neededBoost === resource
+                && this.labCanAcceptResource(s, resource)
+                && (s.store.getUsedCapacity(resource) || 0) < (mem.amount || 0)) {
+                deliveryTarget = s;
+                break;
+            }
+        }
+        if (!deliveryTarget) {
+            const piles = [this.room.storage, this.room.terminal];
+            for (let i = 0; i < piles.length; i++) {
+                const s = piles[i];
+                if (s && s.store && (s.store.getFreeCapacity() || 0) >= BALANCE_MIN_TRANSFER
+                    && !(s.structureType === STRUCTURE_TERMINAL && this.isStructureNearFull(s))) {
+                    deliveryTarget = s;
+                    break;
+                }
+            }
+            if (!deliveryTarget) deliveryTarget = this.room.storage || this.room.terminal;
+        }
+        if (!deliveryTarget) {
+            this.creep.drop(resource);
+            return true;
+        }
+        if (this.creep.pos.isNearTo(deliveryTarget)) {
+            this.creep.transfer(deliveryTarget, resource);
+        } else {
+            this.creep.shibMove(deliveryTarget);
+        }
+        return true;
+    }
+
     haulIsForced(haul) {
         if (!haul) return false;
         const lab = Game.getObjectById(haul.deliveryTarget) || Game.getObjectById(haul.withdrawTarget);
@@ -421,6 +492,7 @@ class RoleLabTech {
         delete this.creep.memory._haulSigTick;
         this.creep.memory.tasks = this.batchTasks(haul);
         const pending = this.creep.memory.tasks && this.creep.memory.tasks.find(t => !t.pickedUp);
+        if (pending && this.dumpUnrelatedBeforeBoost(pending)) return;
         if (pending && this.creep.store.getFreeCapacity() > 0) this.executePickup(pending);
     }
 
@@ -438,6 +510,13 @@ class RoleLabTech {
             return false;
         }
         if (!(mem._haulSigTick > 0) || Game.time - mem._haulSigTick < TASK_STALL_TICKS) return false;
+        // A pickup that never started means the walk to that supplier is blocked
+        // (every tile beside it held by parked creeps). The same supplier was
+        // re-picked each time and the tech stood still ~120 ticks while boost
+        // claims starved (dojo SB-24 r14 s3/s8). Try the other warehouse first.
+        if (!tasks[0].pickedUp && tasks[0].withdrawTarget) {
+            mem._deadSupply = {id: tasks[0].withdrawTarget, until: Game.time + SUPPLY_AVOID_TICKS};
+        }
         mem.tasks = undefined;
         delete mem._haulSig;
         delete mem._haulSigTick;
@@ -458,6 +537,7 @@ class RoleLabTech {
         }
         this.creep.memory.tasks = this.batchTasks(initial);
         const pendingPickup = this.creep.memory.tasks.find(t => !t.pickedUp);
+        if (pendingPickup && this.dumpUnrelatedBeforeBoost(pendingPickup)) return true;
         if (pendingPickup && this.creep.store.getFreeCapacity() > 0) {
             this.executePickup(pendingPickup);
         }
@@ -957,17 +1037,26 @@ class RoleLabTech {
     // Pick the structure that actually holds a useful amount, not the first
     // with a leftover nibble (storage:3 vs terminal:50k).
     pickBestSupplier(resource, extraSources = []) {
-        const seen = new Set();
-        const candidates = [];
-        const consider = (s) => {
-            if (!s || !s.id || seen.has(s.id) || !s.store) return;
-            if ((s.store[resource] || 0) <= 0) return;
-            seen.add(s.id);
-            candidates.push(s);
+        const dead = this.creep && this.creep.memory && this.creep.memory._deadSupply;
+        const avoid = dead && dead.until > Game.time ? dead.id : null;
+        const gather = (skipAvoided) => {
+            const seen = new Set();
+            const out = [];
+            const consider = (s) => {
+                if (!s || !s.id || seen.has(s.id) || !s.store) return;
+                if ((s.store[resource] || 0) <= 0) return;
+                if (skipAvoided && avoid && s.id === avoid) return;
+                seen.add(s.id);
+                out.push(s);
+            };
+            consider(this.room.storage);
+            consider(this.room.terminal);
+            for (let i = 0; i < extraSources.length; i++) consider(extraSources[i]);
+            return out;
         };
-        consider(this.room.storage);
-        consider(this.room.terminal);
-        for (let i = 0; i < extraSources.length; i++) consider(extraSources[i]);
+        // A supplier this tech just failed to reach is last choice, not no choice.
+        let candidates = gather(true);
+        if (!candidates.length) candidates = gather(false);
         if (!candidates.length) return null;
         let best = candidates[0];
         let bestAmt = best.store[resource] || 0;
@@ -1593,6 +1682,26 @@ class RoleLabTech {
         const t = typeof RESOURCE_THORIUM !== 'undefined' ? RESOURCE_THORIUM : 'T';
         const offRoad = resource === t || ((this.creep.store[t] || 0) > 0);
         this.creep.shibMove(target, offRoad ? {offRoad: true} : undefined);
+    }
+
+    // After a boost fill, step off the stand so the waiting body can boost.
+    // Idling adjacent is what parked four squad bodies around the labs.
+    leaveBoostStand(lab) {
+        if (!lab || !this.creep || !this.creep.pos || !lab.pos) return false;
+        if (lab.structureType !== STRUCTURE_LAB) return false;
+        if (this.creep.pos.getRangeTo(lab) > 1) return false;
+        const mem = (lab.room && lab.room.memory && lab.room.memory._structureMemory
+            && lab.room.memory._structureMemory[lab.id]) || lab.memory;
+        if (!(mem && mem.neededBoost)) return false;
+        const shape = require('siegeSquad');
+        const pad = shape.labPad(
+            {x: lab.pos.x, y: lab.pos.y},
+            {x: this.creep.pos.x, y: this.creep.pos.y}
+        );
+        if (!pad) return false;
+        const roomName = lab.pos.roomName || (this.creep.pos && this.creep.pos.roomName);
+        this.creep.shibMove(new RoomPosition(pad.x, pad.y, roomName), {range: 0});
+        return true;
     }
 
     pickStoreTarget(storage, terminal) {
@@ -2450,7 +2559,11 @@ class RoleLabTech {
             // eat the load and skip the other hub mineral sitting in the same store.
             this.batchLabFills(tasks, source, capacity);
         } else if (remaining > 0 && source.structureType === STRUCTURE_LAB && destination.store) {
-            this.batchLabEmpties(tasks, destination, remaining);
+            // A live boost claim: empty that one lab only. Batching other dirty
+            // labs mixed XKHO2+LO+XLHO2 onto the tech, then a fill pickup added
+            // XZHO2 (dojo SB-24 seed 5: 1,240 mixed, move lab never filled).
+            const claims = this.liveClaimState(this.room.labs || []);
+            if (!claims.any) this.batchLabEmpties(tasks, destination, remaining);
         }
         return tasks;
     }
@@ -2482,14 +2595,19 @@ class RoleLabTech {
         // still share the load so both reactions stay fed.
         const greedyBoost = !primaryIsEnergy && !!(destMem && destMem.neededBoost);
 
-        this.allocateFillAmounts([primary, ...first], source, capacity, greedyBoost);
-        for (const t of first) {
+        // One reagent per boost fill. Leftover carry used to pick up the next
+        // wave mineral from the same store (mixed 1,240 load, seed 5).
+        const fillExtras = greedyBoost
+            ? first.filter(t => t.resource === primary.resource)
+            : first;
+        this.allocateFillAmounts([primary, ...fillExtras], source, capacity, greedyBoost);
+        for (const t of fillExtras) {
             if (t.amount > 0) tasks.push(t);
         }
 
         const used = tasks.reduce((sum, t) => sum + (t.amount || 0), 0);
         const leftover = capacity - used;
-        if (leftover > 0 && second.length) {
+        if (leftover > 0 && second.length && !greedyBoost) {
             this.allocateFillAmounts(second, source, leftover);
             for (const t of second) {
                 if (t.amount > 0) tasks.push(t);
@@ -2767,6 +2885,8 @@ class RoleLabTech {
             if (next) {
                 const target = Game.getObjectById(next.deliveryTarget);
                 if (target) this.moveToTaskTarget(target, next.resource);
+            } else {
+                this.leaveBoostStand(deliveryTarget);
             }
             return true;
         }
