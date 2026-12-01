@@ -41,14 +41,24 @@ const T3 = {
     move: 'XZHO2',
 };
 
-function waveNeed(loadout, waitFor) {
+// Lower-tier stand-ins for the heal and tough T3 when the tower/heal model
+// says a cheaper boost is enough. Other parts stay on their T3 name.
+const TIER_RES = {
+    tough: {t2: 'GHO2', t1: 'GO'},
+    heal: {t2: 'LHO2', t1: 'LO'},
+};
+
+function waveNeed(loadout, waitFor, tier) {
+    // An unboosted wave reserves nothing.
+    if (tier === 'none') return {};
     const parts = loadout === 'melee' ? MELEE : (loadout === 'dismantle' ? DISMANTLE : RANGED);
     const scale = Math.max(1, waitFor || 1) / 4;
     const need = {};
     for (let i = 0; i < parts.length; i++) {
         const part = parts[i];
         const amt = Math.ceil((WAVE[part] || 0) * scale);
-        if (amt > 0) need[T3[part]] = amt;
+        const lower = tier && TIER_RES[part] && TIER_RES[part][tier];
+        if (amt > 0) need[lower || T3[part]] = amt;
     }
     return need;
 }
@@ -86,7 +96,7 @@ function holdFresh(hold, now) {
 function decide(input) {
     const now = (input && input.now) || 0;
     const dest = input && input.dest;
-    const need = waveNeed(input && input.loadout, input && input.waitFor);
+    const need = waveNeed(input && input.loadout, input && input.waitFor, input && input.tier);
     const hold = input && input.hold;
     const fresh = holdFresh(hold, now);
     if (!dest) return {hold: fresh ? hold : null, queue: false, reason: 'no dest'};
@@ -243,6 +253,17 @@ function stampQueueWhy(dest, reason) {
 
 function readyToQueue(dest, loadout, waitFor) {
     const now = (typeof Game !== 'undefined' && Game.time) || 0;
+    // The op carries the tier the tower/heal model picked. Ops that never
+    // went through the model (manual, older) keep the T3 requirement.
+    const op = opFor(dest);
+    const tier = (op && op.boostTier) || 't3';
+    if (tier === 'none') {
+        // Unboosted heal out-sustains the towers: nothing to reserve or wait on.
+        clearHold(dest);
+        clearBoostDecision(op);
+        stampQueueWhy(dest, 'queue unboosted (model: heal out-sustains towers)');
+        return true;
+    }
     const hold = readHold();
     const fresh = holdFresh(hold, now) && hold.dest === dest;
     const decision = decide({
@@ -251,6 +272,7 @@ function readyToQueue(dest, loadout, waitFor) {
         waitFor: waitFor,
         now: now,
         hold: hold,
+        tier: tier,
         rooms: fresh ? [] : listRooms(dest),
         spawnRoom: spawnRoomFor(dest),
         stocksOf: stocksOf,
@@ -267,13 +289,35 @@ function readyToQueue(dest, loadout, waitFor) {
             for (const res in stocks) empire[res] = (empire[res] || 0) + (stocks[res] || 0);
         }
         const local = stocksOf(roomName);
-        const relaxed = require('module.boostClaim').relaxHold(decision.hold.need, (res) => ({
-            room: (local && local[res]) || 0,
-            empire: empire[res] || 0,
-        }));
-        decision.hold.need = relaxed.need;
-        if (relaxed.produce.length) decision.hold.produce = relaxed.produce;
-        if (relaxed.queue) decision.queue = true;
+        let relaxed = null;
+        try {
+            relaxed = require('module.boostClaim').relaxHold(decision.hold.need, (res) => ({
+                room: (local && local[res]) || 0,
+                empire: empire[res] || 0,
+            }));
+        } catch (e) {
+            relaxed = null;
+        }
+        if (relaxed) {
+            decision.hold.need = relaxed.need;
+            if (relaxed.produce.length) decision.hold.produce = relaxed.produce;
+            if (relaxed.queue) decision.queue = true;
+        }
+    }
+    // Heal or tough that is neither on the pad nor shippable from anywhere
+    // is a decision, not a wait: record it so the op can downgrade or abort
+    // after HOLD_TICKS instead of clearing the queue every tick forever.
+    let noStock = false;
+    if (decision.queue) {
+        clearBoostDecision(op);
+    } else if (decision.reason === 'pull' && decision.hold && decision.hold.need) {
+        const dry = dryBoosts(decision.hold.room, decision.hold.need);
+        if (dry.length) {
+            noStock = true;
+            noteNoBoostStock(dest, dry, now);
+        } else {
+            clearBoostDecision(op);
+        }
     }
     publish(decision.hold);
     const roomName = decision.hold && decision.hold.room;
@@ -284,11 +328,128 @@ function readyToQueue(dest, loadout, waitFor) {
         const got = (have && have[res]) || 0;
         if (got < need[res]) miss.push(res + ' ' + got + '/' + need[res]);
     }
-    stampQueueWhy(dest, (decision.queue ? 'queue' : 'blocked')
+    stampQueueWhy(dest, (noStock ? 'no-boost-stock ' : '') + (decision.queue ? 'queue' : 'blocked')
         + ' ' + (decision.reason || '')
         + ' room=' + (roomName || 'none')
         + (miss.length ? ' short=' + miss.join(',') : ' covered'));
     return !!decision.queue;
+}
+
+const SURVIVE_MARGIN = 0.1;
+const TIER_ORDER = ['none', 't1', 't2', 't3'];
+// BOOST_USE lists heal/tough boosts as [T3, T2, T1].
+const TIER_INDEX = {t3: 0, t2: 1, t1: 2};
+// Heal multiplier per tier (LO, LHO2, XLHO2) when game constants are absent.
+const HEAL_MULT_FALLBACK = {none: 1, t1: 2, t2: 3, t3: 4};
+
+function healMultiplier(tier) {
+    if (tier === 'none') return 1;
+    try {
+        const boost = BOOST_USE[HEAL][TIER_INDEX[tier]];
+        const entry = BOOSTS[HEAL][boost];
+        if (entry && entry.heal > 0) return entry.heal;
+    } catch (e) { /* constants not loaded: use the game values */
+    }
+    return HEAL_MULT_FALLBACK[tier];
+}
+
+/**
+ * Minimal boost tier for a siege body, from the existing tower/defender
+ * model (bodySiegeBoosts.getSiegeTowerDamage). Towers focus one body, so
+ * the squad's heal is pooled: healParts * bodies at each tier, less the
+ * same survive margin the squad checks use. 'none' means unboosted heal
+ * out-sustains the dump. When no tier covers it, or the model has no
+ * damage, T3 stays the requirement (today's behavior).
+ * opts: {damage, healParts, bodies} override the model inputs.
+ */
+function siegeBoostPlan(intel, dest, opts) {
+    const o = opts || {};
+    let damage = o.damage;
+    if (damage == null) {
+        try {
+            damage = require('bodySiegeBoosts').getSiegeTowerDamage(intel, dest);
+        } catch (e) {
+            damage = null;
+        }
+    }
+    if (damage == null || !(damage > 0)) return {tier: 't3', damage: 0, reason: 'no modeled damage'};
+
+    let healParts = o.healParts;
+    if (!(healParts > 0)) {
+        try {
+            healParts = require('bodySiegeBoosts').getMaxSiegeHealParts(0, 5, 1);
+        } catch (e) {
+            healParts = 0;
+        }
+    }
+    // 50 parts at 1 MOVE each: 25 combat parts, less 5 ranged.
+    if (!(healParts > 0)) healParts = 20;
+    // One body is the conservative pool: if it holds, any larger squad does.
+    const bodies = o.bodies > 0 ? o.bodies : 1;
+    const healPower = typeof HEAL_POWER !== 'undefined' ? HEAL_POWER : 12;
+
+    for (let i = 0; i < TIER_ORDER.length; i++) {
+        const tier = TIER_ORDER[i];
+        const heal = healParts * bodies * healPower * healMultiplier(tier) * (1 - SURVIVE_MARGIN);
+        if (heal >= damage) return {tier: tier, damage: damage, heal: heal};
+    }
+    return {tier: 't3', damage: damage, reason: 'no tier covers the dump'};
+}
+
+// The single place that sets an op's boost requirement. An unboosted plan
+// leaves boosts/optionalBoosts undefined and drops any stale stock decision.
+function assignSiegeBoosts(op, intel, dest, required, optional, opts) {
+    if (!op) return null;
+    const result = siegeBoostPlan(intel, dest, opts);
+    op.boostTier = result.tier;
+    if (result.tier === 'none') {
+        op.boosts = undefined;
+        op.optionalBoosts = undefined;
+        clearBoostDecision(op);
+    } else {
+        op.boosts = (required || []).slice();
+        op.optionalBoosts = (optional || []).slice();
+    }
+    return result;
+}
+
+function clearBoostDecision(op) {
+    if (!op || !op.boostDecision) return;
+    delete op.boostDecision;
+    delete op.boostDecisionTick;
+    delete op.boostShort;
+}
+
+// Needed minerals the pad lacks and no other room can ship.
+function dryBoosts(roomName, need) {
+    const have = stocksOf(roomName);
+    const out = [];
+    for (const res in need) {
+        const want = need[res] || 0;
+        if (!(want > 0)) continue;
+        const got = (have && have[res]) || 0;
+        if (got >= want) continue;
+        if (amountElsewhere(res, roomName) >= SHIP_MIN) continue;
+        out.push(res + ' ' + got + '/' + want);
+    }
+    return out;
+}
+
+function noteNoBoostStock(dest, short, now) {
+    const op = opFor(dest);
+    if (op) {
+        // The tick marks when the decision began; it does not move while
+        // the shortage lasts, so the bounded wait can run out.
+        if (op.boostDecision !== 'no-boost-stock') {
+            op.boostDecision = 'no-boost-stock';
+            op.boostDecisionTick = now;
+        }
+        op.boostShort = short;
+    }
+    if (typeof Memory !== 'undefined') {
+        if (!Memory._spawnWhy) Memory._spawnWhy = {};
+        Memory._spawnWhy[dest] = 'no-boost-stock ' + short.join(',');
+    }
 }
 
 function keepFor(roomName) {
@@ -954,6 +1115,12 @@ function noteMissingBoost(dest, room, reason, waitFor) {
 function boostWaitState(dest, now) {
     const hold = readHold();
     const tick = now != null ? now : ((typeof Game !== 'undefined' && Game.time) || 0);
+    // No stock anywhere for a required tier: the bounded wait is HOLD_TICKS
+    // from the decision. The abort gate reads 'timeout' as 'body', which
+    // downgrades to remoteDenial (dest has remotes) or aborts.
+    const stockOp = opFor(dest);
+    if (stockOp && stockOp.boostDecision === 'no-boost-stock'
+        && tick - (stockOp.boostDecisionTick || 0) >= HOLD_TICKS) return 'timeout';
     if (!hold || !dest || hold.dest !== dest || !(hold.since > 0)) return '';
     const covered = !!(hold.need && roomCovers(stocksOf(hold.room), hold.need));
     if (tick - hold.since >= HOLD_TICKS) return covered ? '' : 'timeout';
@@ -998,6 +1165,8 @@ module.exports = {
     noteMissingBoost: noteMissingBoost,
     boostWaitState: boostWaitState,
     spawnBoostStocked: spawnBoostStocked,
+    siegeBoostPlan: siegeBoostPlan,
+    assignSiegeBoosts: assignSiegeBoosts,
     markSpawnWait: markSpawnWait,
     spawnWaited: spawnWaited,
     stagingRooms: stagingRooms,
