@@ -5417,7 +5417,8 @@ class RoleLongbowSquad {
         if (inland) {
             const next = posAfterMove(creep.pos, inland);
             if (next && next.roomName === creep.pos.roomName && !onExitTile(next)
-                && !(next.checkForImpassible && next.checkForImpassible(false, true))) {
+                && !(next.checkForImpassible && next.checkForImpassible(false, true))
+                && !(next.checkForCreep && next.checkForCreep())) {
                 let ontoMelee = false;
                 for (let i = 0; i < meleeThreats.length; i++) {
                     if (next.isEqualTo(meleeThreats[i].pos)) {

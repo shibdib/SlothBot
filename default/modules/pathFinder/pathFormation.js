@@ -571,17 +571,115 @@ function inlandExitDirections(pos) {
     return [];
 }
 
-// Step off an exit into this room. Last move() wins — call after combat fire.
-function stepInlandOffExit(creep) {
-    if (!creep || creep.fatigue) return false;
-    const dirs = inlandExitDirections(creep.pos);
+// Creep (ours, hostile, ally or power creep) standing on an in-room tile, or null.
+function creepOnTile(pos) {
+    if (!pos || typeof pos.lookFor !== 'function') return null;
+    if (!(typeof Game !== 'undefined' && Game.rooms && Game.rooms[pos.roomName])) return null;
+    const creeps = pos.lookFor(LOOK_CREEPS);
+    if (creeps && creeps.length) return creeps[0];
+    if (typeof LOOK_POWER_CREEPS !== 'undefined') {
+        const power = pos.lookFor(LOOK_POWER_CREEPS);
+        if (power && power.length) return power[0];
+    }
+    return null;
+}
+
+function trafficApi() {
+    try {
+        return require('pathTraffic');
+    } catch (e) {
+        return null;
+    }
+}
+
+// Friendly creep that may be asked to leave a tile this tick. `polite` is the
+// regular traffic rule (idle waiters and movers yield). The forced pass also
+// takes parked / stationary creeps, but never a squad member, a creep in a
+// tow, one that cannot move, or one that already acted on a move this tick.
+function canBeAskedToStep(occupant, creep, traffic, forced) {
+    if (!occupant || occupant === creep || !occupant.my || occupant.spawning) return false;
+    if ((occupant.fatigue || 0) > 0) return false;
+    if (typeof occupant.hasActiveBodyparts === 'function' && !occupant.hasActiveBodyparts(MOVE)) return false;
+    if (typeof occupant.move !== 'function') return false;
+    const mem = occupant.memory || {};
+    if (mem.trailer || mem.towCreep || mem.towDestination) return false;
+    if (traffic && typeof traffic.isBumperCandidate === 'function' && traffic.isBumperCandidate(occupant)) return true;
+    if (!forced) return false;
+    if (mem.grouped) return false;
+    return true;
+}
+
+// Ask `occupant` to step off `tilePos`. True when a move was issued.
+function shoveOffTile(occupant, tilePos, traffic) {
+    if (!traffic || typeof traffic.findYieldDirection !== 'function') return false;
+    let dir = null;
+    try {
+        dir = traffic.findYieldDirection(occupant, tilePos);
+    } catch (e) {
+        dir = null;
+    }
+    if (!dir) return false;
+    if (occupant.move(dir) !== OK) return false;
+    if (typeof traffic.markMoveBlocked === 'function') traffic.markMoveBlocked(occupant);
+    return true;
+}
+
+/**
+ * One rule for every "leave the border" step. Walk `dirs` in preference order and
+ * only issue a move that can actually happen:
+ *   1. the first tile that is in-room, not an exit, passable and holds no creep;
+ *   2. otherwise ask a friendly creep standing on one of those tiles to step off
+ *      (polite traffic yield first, then a parked / stationary one), then step in;
+ *   3. otherwise issue nothing. A move into an occupied tile fails silently and
+ *      the engine carries a creep left on a border tile back across it.
+ * Returns true only when this creep's move was issued.
+ */
+function stepInlandVia(creep, dirs) {
+    if (!creep || creep.fatigue || !dirs || !dirs.length) return false;
+    const blocked = [];
     for (let i = 0; i < dirs.length; i++) {
         const next = posAfterMove(creep.pos, dirs[i]);
         if (!next || next.roomName !== creep.pos.roomName || onExitTile(next)) continue;
         if (next.checkForImpassible && next.checkForImpassible(false, true)) continue;
-        if (creep.move(dirs[i]) === OK) return true;
+        const occupant = creepOnTile(next);
+        if (!occupant) {
+            if (creep.move(dirs[i]) === OK) return true;
+            continue;
+        }
+        blocked.push({dir: dirs[i], next, occupant});
     }
+    if (!blocked.length) return false;
+    const traffic = trafficApi();
+    for (let pass = 0; pass < 2; pass++) {
+        for (let i = 0; i < blocked.length; i++) {
+            const b = blocked[i];
+            if (!canBeAskedToStep(b.occupant, creep, traffic, pass === 1)) continue;
+            if (!shoveOffTile(b.occupant, b.next, traffic)) continue;
+            if (creep.move(b.dir) === OK) return true;
+        }
+    }
+    creep._inlandStepBlocked = Game.time;
     return false;
+}
+
+// Step off an exit into this room. Last move() wins — call after combat fire.
+function stepInlandOffExit(creep) {
+    if (!creep) return false;
+    return stepInlandVia(creep, inlandExitDirections(creep.pos));
+}
+
+// Directions that keep `dir` and lean either side of it. A creep a tile or two
+// inside the border steps this way when its first choice is held.
+function inlandStepDirections(dir) {
+    if (!(dir >= TOP && dir <= TOP_LEFT)) return [];
+    const left = dir === TOP ? TOP_LEFT : dir - 1;
+    const right = dir === TOP_LEFT ? TOP : dir + 1;
+    return [dir, left, right];
+}
+
+// Step one tile inland (or along `dir`) with the same occupancy rule.
+function stepInland(creep, dir) {
+    return stepInlandVia(creep, inlandStepDirections(dir));
 }
 
 // One engine step, including a diagonal exit ((49,25) → (0,24)). A cross that
@@ -1514,6 +1612,8 @@ module.exports = {
     inlandOffExit,
 
     stepInlandOffExit,
+    stepInland,
+    stepInlandVia,
 
     formationRange,
 

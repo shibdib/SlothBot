@@ -35,6 +35,7 @@ module.exports = {
     onExitTile: pathFormation.onExitTile,
     inlandOffExit: pathFormation.inlandOffExit,
     stepInlandOffExit: pathFormation.stepInlandOffExit,
+    stepInland: pathFormation.stepInland,
     findRoute: pathRoute.findRoute,
     deleteRoute: pathRoute.deleteRoute,
     getRoute: pathRoute.getRoute,
