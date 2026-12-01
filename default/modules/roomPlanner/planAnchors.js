@@ -2572,8 +2572,14 @@ function destroyLabsNotIn(room, tiles, force) {
     const keep = new Set();
     for (let i = 0; i < tiles.length; i++) keep.add(tiles[i].x + ',' + tiles[i].y);
     let n = 0;
-    eachLabObject(room, function (s) {
+    eachLabObject(room, function (s, isSite) {
         if (keep.has(s.pos.x + ',' + s.pos.y)) return;
+        // The planner never destroys a built lab. A dropped, moved or
+        // re-fingerprinted stamp re-adopts the labs that stand (see
+        // seedBuiltLabCluster / recoverLabHubFromLabs); only unbuilt lab
+        // sites off the plan are cleared. `force` used to bypass
+        // mayRemoveBuilt and wiped whole clusters live (#293).
+        if (!isSite) return;
         try {
             if (!force && !require('planRoads').mayRemoveBuilt(room, s, 'lab-not-in-plan')) return;
             if (typeof s.destroy === 'function' && s.destroy() === OK) n++;
@@ -5523,6 +5529,7 @@ module.exports = {
     isLabTemplateTileOpen,
     labPlacementTiles,
     abandonLabCluster,
+    destroyLabsNotIn,
     // Towers
     selectTowerHubs,
     recoverTowerHubsFromWorld,

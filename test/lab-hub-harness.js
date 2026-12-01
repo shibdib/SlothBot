@@ -278,6 +278,29 @@ assert(!(sixRoom.memory.labClusterCache && sixRoom.memory.labClusterCache.skipSe
 assert(sixRoom.memory.labClusterCache && sixRoom.memory.labClusterCache.accepted, 'six-lab cluster lost accepted after fingerprint change');
 console.log('six built labs kept after fingerprint change');
 
+// No planner path destroys a built lab: dropLabCandidate used to call
+// destroyLabsNotIn(room, [], true), which bypassed mayRemoveBuilt and wiped
+// a whole live cluster (E44S23, 10 labs). Forced or not, only unbuilt lab
+// sites off the plan are cleared; standing labs are re-adopted next pass.
+let sixSiteRemoved = 0;
+sixRoom.constructionSites = [{structureType: 'lab', pos: {x: 40, y: 40, roomName: 'W0N1'},
+    remove: function () { sixSiteRemoved++; return 0; }}];
+anchors.destroyLabsNotIn(sixRoom, [], true);
+anchors.destroyLabsNotIn(sixRoom, []);
+assert(sixDestroyed === 0, 'destroyLabsNotIn destroyed built labs');
+assert(sixSiteRemoved >= 1, 'off-plan lab site was not cleared');
+sixRoom.constructionSites = [];
+Game.time += 1;
+anchors.abandonLabCluster(sixRoom);
+Game.time += 1;
+anchors.findLabHub(sixRoom);
+assert(sixDestroyed === 0, 'built labs destroyed after abandon + re-plan');
+assert(sixRoom.labs.length === 6, 'built lab count changed after abandon');
+const sixCache = sixRoom.memory.labClusterCache || {};
+assert(!sixCache.skipSeed, 'skipSeed set after abandon');
+assert(sixCache.built || sixCache.accepted, 'six built labs not re-adopted after abandon');
+console.log('built labs survive forced drop and are re-adopted');
+
 // Towers dev already planned stay off the lab stamp and the access road.
 const towerXY = [[13, 41], [16, 43], [17, 31], [19, 31]];
 let towersDestroyed = 0;
