@@ -278,6 +278,73 @@ assert(!(sixRoom.memory.labClusterCache && sixRoom.memory.labClusterCache.skipSe
 assert(sixRoom.memory.labClusterCache && sixRoom.memory.labClusterCache.accepted, 'six-lab cluster lost accepted after fingerprint change');
 console.log('six built labs kept after fingerprint change');
 
+// No planner path destroys a built lab: dropLabCandidate used to call
+// destroyLabsNotIn(room, [], true), which bypassed mayRemoveBuilt and wiped
+// a whole live cluster (E44S23, 10 labs). Forced or not, only unbuilt lab
+// sites off the plan are cleared; standing labs are re-adopted next pass.
+let sixSiteRemoved = 0;
+sixRoom.constructionSites = [{structureType: 'lab', pos: {x: 40, y: 40, roomName: 'W0N1'},
+    remove: function () { sixSiteRemoved++; return 0; }}];
+anchors.destroyLabsNotIn(sixRoom, [], true);
+anchors.destroyLabsNotIn(sixRoom, []);
+assert(sixDestroyed === 0, 'destroyLabsNotIn destroyed built labs');
+assert(sixSiteRemoved >= 1, 'off-plan lab site was not cleared');
+sixRoom.constructionSites = [];
+Game.time += 1;
+anchors.abandonLabCluster(sixRoom);
+Game.time += 1;
+anchors.findLabHub(sixRoom);
+assert(sixDestroyed === 0, 'built labs destroyed after abandon + re-plan');
+assert(sixRoom.labs.length === 6, 'built lab count changed after abandon');
+const sixCache = sixRoom.memory.labClusterCache || {};
+assert(!sixCache.skipSeed, 'skipSeed set after abandon');
+assert(sixCache.built || sixCache.accepted, 'six built labs not re-adopted after abandon');
+console.log('built labs survive forced drop and are re-adopted');
+
+// Recovery: an RCL6+ room with no labs, no lab sites and a recorded miss
+// (cache.none) for this plan key, stuck behind its own blocked-tile list,
+// clears the list and searches once more. One attempt per plan key.
+const emptyRoom = {
+    name: 'W0N2',
+    memory: {bunkerHub: {x: 25, y: 25}},
+    controller: {my: true, level: 8, pos: {x: 20, y: 20, roomName: 'W0N2'}},
+    sources: [{pos: {x: 10, y: 30, roomName: 'W0N2'}}, {pos: {x: 40, y: 12, roomName: 'W0N2'}}],
+    structures: [], constructionSites: [], labs: [], towers: [],
+};
+Game.rooms.W0N2 = emptyRoom;
+const emptyKey = anchors.labPlanKey(emptyRoom);
+assert(!!emptyKey, 'empty room has no lab plan key');
+emptyRoom.memory.labBlacklist = ['6,36', '6,37', '7,36'];
+emptyRoom.memory.labClusterCache = {key: emptyKey, none: 1, phase: 'direct'};
+emptyRoom.memory.labHubSearchFailed = Game.time - 1;
+Game.time += 1;
+anchors.findLabHub(emptyRoom);
+assert(emptyRoom.memory.labBlacklist.length === 0, 'empty room kept its blocked lab tiles');
+assert(!(emptyRoom.memory.labClusterCache && emptyRoom.memory.labClusterCache.none), 'empty room still marked no lab spot');
+assert(emptyRoom.memory.labRecoverKey === emptyKey, 'recovery attempt not memoised');
+// The fresh search may run now; it must not be blocked by the old miss.
+Game.time += 1;
+anchors.findLabHub(emptyRoom);
+// Same key misses again: no second clear (no thrash).
+emptyRoom.memory.labBlacklist = ['9,9'];
+emptyRoom.memory.labClusterCache = {key: emptyKey, none: 1, phase: 'direct'};
+Game.time += 1;
+anchors.findLabHub(emptyRoom);
+assert(emptyRoom.memory.labBlacklist.length === 1, 'recovery repeated on the same plan key');
+// Low RCL, or a room with built labs or lab sites, is left alone.
+emptyRoom.memory.labRecoverKey = '';
+emptyRoom.controller.level = 5;
+assert(anchors.labEmptyRoomRetry(emptyRoom, emptyKey) === false, 'recovery ran below RCL6');
+emptyRoom.controller.level = 8;
+emptyRoom.constructionSites = [{structureType: 'lab', pos: {x: 30, y: 30, roomName: 'W0N2'}}];
+assert(anchors.labEmptyRoomRetry(emptyRoom, emptyKey) === false, 'recovery ran with a lab site');
+emptyRoom.constructionSites = [];
+sixRoom.memory.labBlacklist = ['1,1'];
+assert(anchors.labEmptyRoomRetry(sixRoom, anchors.labPlanKey(sixRoom)) === false, 'recovery ran in a room with built labs');
+assert(sixRoom.memory.labBlacklist.length === 1, 'built-lab room lost its blocked tiles');
+delete sixRoom.memory.labBlacklist;
+console.log('empty lab room re-searches once with blocked tiles cleared');
+
 // Towers dev already planned stay off the lab stamp and the access road.
 const towerXY = [[13, 41], [16, 43], [17, 31], [19, 31]];
 let towersDestroyed = 0;
