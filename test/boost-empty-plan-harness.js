@@ -5,7 +5,8 @@
  * SOLO_BOOST_WAIT_TICKS (300), including fresh eco creeps with no boost
  * request. bc88ff4a released those on the first call. This harness pins:
  *   - fresh eco creep (no pins, no misc.boosts, no parts): finishes on tick 0
- *   - boost-requesting solo creep (misc.boosts, no stock): solo wait, then finish
+ *   - opportunistic solo creep (misc.boosts or requested parts, no stock):
+ *     finishes on tick 0, as bc88ff4a (holding it cost a plan rebuild per tick)
  *   - neededBoosts solo creep: solo wait, then finish
  *   - quad member (misc.waitFor > 1): never held, never finished, waits for wave
  *   - body already done with no claim: still closes on tick 0
@@ -145,21 +146,21 @@ const WAIT = 300;
     assert(c.tryToBoost() === false, 'finished drone stays released');
 }
 
-// 2. Upgrader-style solo creep that asks for WORK boosts but no stock: solo wait.
+// 2. Upgrader-style solo creep with opportunistic misc.boosts, no stock: released at once.
 {
     const c = makeCreep({role: 'upgrader', colony: 'W1N1', misc: {boosts: [WORK]}},
         [part(WORK), part(WORK), part(CARRY), part(MOVE)]);
     const r = run(c, WAIT + 50);
-    assert(r.held === WAIT, 'misc.boosts solo creep waits SOLO_BOOST_WAIT_TICKS (held=' + r.held + ')');
-    assert(r.done, 'misc.boosts solo creep finishes after the wait');
+    assert(r.held === 0, 'misc.boosts solo creep is not held on an empty plan (held=' + r.held + ')');
+    assert(r.firstFree === 0 && r.done, 'misc.boosts solo creep finishes on tick 0');
 }
 
-// 3. Requested parts from the caller: solo wait.
+// 3. Requested parts from the caller, no pin, no stock: released at once.
 {
     const c = makeCreep({role: 'longbow', colony: 'W1N1'}, [part(RANGED_ATTACK), part(HEAL), part(MOVE)]);
     const r = run(c, WAIT + 50, [[RANGED_ATTACK]]);
-    assert(r.held === WAIT, 'requested-parts solo creep waits (held=' + r.held + ')');
-    assert(r.done, 'requested-parts solo creep finishes after the wait');
+    assert(r.held === 0, 'requested-parts solo creep is not held (held=' + r.held + ')');
+    assert(r.firstFree === 0 && r.done, 'requested-parts solo creep finishes on tick 0');
 }
 
 // 4. neededBoosts pin with no stock: solo wait then finish (not a siege op, no recycle).
@@ -199,7 +200,7 @@ const WAIT = 300;
 // 7. Part counts: one scan per creep per tick, fresh on a new tick or body change.
 {
     const body = [part(WORK), part(CARRY), part(MOVE)];
-    const c = makeCreep({role: 'upgrader', colony: 'W1N1', misc: {boosts: [WORK]}}, body);
+    const c = makeCreep({role: 'cleaner', colony: 'W1N1', neededBoosts: {boost: 'XZH2O', boostPart: WORK}}, body);
     Game.time++;
     c.tryToBoost();
     const first = c._boostCounts;

@@ -2578,15 +2578,16 @@ function isWaitForWave(creep) {
     return !!(creep.memory.misc && creep.memory.misc.waitFor > 1);
 }
 
-// A boost request from pins, a wave, spawn misc.boosts, or the caller's
-// parts. Without one an empty plan is not worth SOLO_BOOST_WAIT_TICKS.
-function creepWantsBoosts(creep, bodyPart) {
+// Only a pinned boost (neededBoosts) or a wave member is worth holding on
+// an empty plan. Opportunistic misc.boosts / requested parts (upgrader,
+// waller, longbow...) leave at once, as bc88ff4a did: holding them re-ran
+// buildBoostPlan every tick for SOLO_BOOST_WAIT_TICKS (cpu-scale steady p95
+// +12%) and kept eco creeps idle with no mineral in the room.
+function creepWantsBoosts(creep) {
     const mem = creep && creep.memory;
     if (!mem) return false;
     if (mem.neededBoosts) return true;
-    if (isWaitForWave(creep)) return true;
-    if (mem.misc && mem.misc.boosts && mem.misc.boosts.length) return true;
-    return !!(bodyPart && bodyPart.length);
+    return isWaitForWave(creep);
 }
 
 function isSiegeBoostOp(creep) {
@@ -4068,10 +4069,10 @@ Creep.prototype.tryToBoost = function (bodyPart = []) {
                     return true;
                 }
             }
-            // Nothing asked for (fresh eco creep, no pins, no misc.boosts,
-            // no requested parts): leave now, as bc88ff4a did. The solo wait
-            // is only for a creep that actually wants a boost.
-            if (!creepWantsBoosts(this, bodyPart)) {
+            // No pin and no wave (fresh eco creep, opportunistic misc.boosts
+            // or requested parts): leave now, as bc88ff4a did. The solo wait
+            // is only for a creep whose boost is required.
+            if (!creepWantsBoosts(this)) {
                 finishBoosting(this);
                 return false;
             }
