@@ -3762,6 +3762,21 @@ function catchUpSquare(intents, members, dir, costAt) {
             }
         }
     }
+    // Nobody can take the step (a skewed diagonal: the body behind would land
+    // on a mate that is already at the front). Holding 'square-broken' with
+    // the same stepDir every tick never closes the 2x2: dojo 266da681
+    // quad-boost-formup s9 froze at 33,4 32,2 32,3 31,3 (dir 8) until
+    // stall-abort, and 57ee18bc s1 at home. Drop the step and re-form.
+    let anyMoving = false;
+    for (let i = 0; i < members.length; i++) {
+        if (moving[members[i].name]) { anyMoving = true; break; }
+    }
+    if (!anyMoving) {
+        for (let i = 0; i < members.length; i++) {
+            intents[members[i].name] = {dir: 0, source: 'hold', action: 'wait', reason: 'reform'};
+        }
+        return 'reform';
+    }
     const landing = Object.create(null);
     for (let i = 0; i < members.length; i++) {
         const m = members[i];
