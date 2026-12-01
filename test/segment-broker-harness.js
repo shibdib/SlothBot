@@ -13,7 +13,12 @@ const Module = require('module');
 const FILE = path.join(__dirname, '../default/modules/module.segmentManager.js');
 const pcStub = {
     importPathCache: (x) => x.e || {},
-    exportPathCache: (c) => ({e: c}),
+    exportPathCache: (c, limit) => {
+        if (limit == null) return {e: c};
+        const e = {};
+        Object.keys(c).slice(0, limit).forEach((k) => { e[k] = c[k]; });
+        return {e};
+    },
     PATH_CACHE_MAX: 1e9,
 };
 const memoryPersist = require(path.join(__dirname, '../default/modules/module.memoryPersist.js'));
@@ -286,6 +291,127 @@ assert.strictEqual(JSON.stringify(Object.keys(INTEL).sort()), before, 'intel rou
     assert.strictEqual(s1.intelRead, 0);
     runTick(sm, 8002);
     assert.ok(Object.keys(INTEL).length > 0, 'intel read next tick');
+}
+
+// ---- 7. path/route store: empty caches leave the active set; big exports shrink in one pass ----
+const realStringify = JSON.stringify;
+function countStringify(fn) {
+    let n = 0;
+    JSON.stringify = function (...args) {
+        n++;
+        return realStringify.apply(JSON, args);
+    };
+    try {
+        fn();
+    } finally {
+        JSON.stringify = realStringify;
+    }
+    return n;
+}
+function bigPaths(n) {
+    const c = {};
+    for (let i = 0; i < n; i++) c['k' + i] = {path: 'x'.repeat(3000), tick: 9000 + i, key: 'k' + i};
+    return c;
+}
+function bigRoutes(n) {
+    const c = {};
+    for (let i = 0; i < n; i++) c['r' + i] = {route: ['W1N1'], tick: 9000 + i, pad: 'y'.repeat(4000)};
+    return c;
+}
+// Read the pathing segments, run the path/route store once, then plan and land the writes.
+function storeOnce(t, fill) {
+    const save = startTick(t);
+    sm.retrievePathing();
+    fill();
+    const n = countStringify(() => sm.storePathing());
+    sm.pinActive();
+    save();
+    return n;
+}
+
+{
+    // (a) after the first read an empty cache does not keep 69/70 active; a due store pins them
+    sm = freshModule();
+    global.INTEL = {};
+    global.CACHE = {};
+    Memory.pathingVersion = 1;
+    activeDb = [69, 70];
+    db[69] = '';
+    db[70] = '';
+    storeOnce(9400, () => {});
+    assert.ok(!activeDb.includes(69) && !activeDb.includes(70), 'empty path/route not kept active: ' + activeDb);
+    assert.ok(!sm.plan(9401).list.includes(69), '69 not planned right after its store');
+    assert.ok(sm.plan(10901).list.includes(69) && sm.plan(10901).list.includes(70), 'due store pins 69/70');
+}
+
+{
+    // (b) an oversized path export is trimmed in one pass and stored
+    sm = freshModule();
+    global.INTEL = {};
+    global.CACHE = {};
+    Memory.pathingVersion = 1;
+    activeDb = [69, 70];
+    db[69] = '';
+    db[70] = '';
+    const n = storeOnce(9000, () => { CACHE.PATH_CACHE = bigPaths(60); });
+    assert.ok(n <= 2, 'path store stringifies at most twice, got ' + n);
+    assert.ok(db[69].length > 0 && db[69].length < 100000, 'trimmed path export stored');
+    const kept = Object.keys(JSON.parse(db[69]).e).length;
+    assert.ok(kept > 0 && kept < 60, 'trim kept some but not all entries: ' + kept);
+}
+
+{
+    // (b2) a path export that cannot fit after one trim pass is cleared, still with <= 2 stringifies
+    const realExport = pcStub.exportPathCache;
+    pcStub.exportPathCache = (c) => ({e: c});
+    try {
+        sm = freshModule();
+        global.INTEL = {};
+        global.CACHE = {};
+        Memory.pathingVersion = 1;
+        activeDb = [69, 70];
+        db[69] = '';
+        db[70] = '';
+        const n = storeOnce(9100, () => { CACHE.PATH_CACHE = bigPaths(60); });
+        assert.ok(n <= 2, 'unfittable path store stringifies at most twice, got ' + n);
+        assert.strictEqual(db[69], '', 'path payload that cannot fit is cleared');
+    } finally {
+        pcStub.exportPathCache = realExport;
+    }
+}
+
+{
+    // (b3) an oversized route cache is trimmed in one pass, keeping the newest entries
+    sm = freshModule();
+    global.INTEL = {};
+    global.CACHE = {};
+    Memory.pathingVersion = 1;
+    activeDb = [69, 70];
+    db[69] = '';
+    db[70] = '';
+    const n = storeOnce(9200, () => { CACHE.ROUTE_CACHE = bigRoutes(40); });
+    assert.ok(n <= 2, 'route store stringifies at most twice, got ' + n);
+    assert.ok(db[70].length > 0 && db[70].length < 100000, 'trimmed route cache stored');
+    const routes = JSON.parse(db[70]);
+    const kept = Object.keys(routes).length;
+    assert.ok(kept > 0 && kept < 40, 'route trim kept some but not all entries: ' + kept);
+    assert.ok(routes.r39, 'newest route entry kept');
+}
+
+{
+    // (c) a small payload stores on schedule and the CREEP_LIFE_TIME cadence is unchanged
+    sm = freshModule();
+    global.INTEL = {};
+    global.CACHE = {};
+    Memory.pathingVersion = 1;
+    activeDb = [69, 70];
+    db[69] = '';
+    db[70] = '';
+    storeOnce(9300, () => { CACHE.PATH_CACHE = bigPaths(3); });
+    const stored = JSON.parse(db[69]);
+    assert.strictEqual(Object.keys(stored.e).length, 3, 'small path payload stored unchanged');
+    assert.ok(!sm.pathingStoreDue(10800), 'cadence holds until CREEP_LIFE_TIME passes');
+    assert.ok(sm.pathingStoreDue(10801), 'store due again after CREEP_LIFE_TIME');
 }
 
 console.log('segment-broker-harness: ok');

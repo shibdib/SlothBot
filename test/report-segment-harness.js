@@ -5,8 +5,15 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+const Module = require('module');
 
 const SEG = path.join(__dirname, '..', 'default', 'modules', 'module.segmentManager.js');
+const MEMORY_PERSIST = path.join(__dirname, '..', 'default', 'modules', 'module.memoryPersist.js');
+const origResolve = Module._resolveFilename;
+Module._resolveFilename = function (req, ...rest) {
+    if (req === 'module.memoryPersist') return MEMORY_PERSIST;
+    return origResolve.call(this, req, ...rest);
+};
 const CPU_WATCH = path.join(__dirname, '..', 'default', 'modules', 'module.cpuWatch.js');
 const ENERGY_TRACKER = path.join(__dirname, '..', 'default', 'modules', 'module.energyTracker.js');
 const REPORT_ID = 33;
@@ -174,6 +181,17 @@ test('no second write after a successful flush', () => {
     global.Game.time = 601;
     seg.pinActive();
     assert.strictEqual(writes.length, 1, 'clean buffer must not write on a later tick');
+});
+
+// A flushed report leaves the active set until new lines arrive.
+test('report segment is not requested again after a successful flush', () => {
+    const seg = fresh(700);
+    seg.reportLog('E', '[E] t700 x');
+    seg.pinActive();
+    assert.strictEqual(writes.length, 1, 'flush wrote once');
+    global.Game.time = 701;
+    const list = seg.pinActive();
+    assert.ok(list.indexOf(REPORT_ID) < 0, 'clean report segment must leave the active set');
 });
 
 let failed = 0;
