@@ -873,12 +873,7 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   Hub search slices on a tile cap, not wall-clock CPU; construction-direct
   (`Memory.constructionCheck`) does not skip lab/seal work on getUsed.
   Fastfill still fills a missing economy link off the road net. Generated
-  harvestables keep a walkable adj tile. Extra fill reserves hub key paths,
-  1-wide choke shoulders, and the lab pack first, then places all 60 extras
-  in one constrained pass (hop ≤12 by checker walk, road neighbor, not on a
-  reserved path or choke shoulder, inside the seal) with ranked swap rather
-  than post-hoc relocate. The lab pack is re-planned after the seal settles;
-  a provisional lab stamp is never built.
+  harvestables keep a walkable adj tile.
 - **2026-11-30** — Fastfill unfilled extras are road-lined stamps (plus /
   diagonal fields, ≤6 extras per road, plus-road spurs if short). Seat-
   adjacent cluster tiles skip the hauler hop filter. After extras land,
