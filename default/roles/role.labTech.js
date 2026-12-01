@@ -2960,6 +2960,7 @@ const haulerDutyMemo = Object.create(null);
 
 RoleLabTech.planHaulerDuty = function (room, creep) {
     if (!room) return null;
+    if (room.memory && room.memory.evacuate) return null;
     const cap = (creep && creep.store && creep.store.getCapacity()) || 0;
     if (haulerDutyTick !== Game.time) {
         haulerDutyTick = Game.time;
@@ -3026,6 +3027,9 @@ RoleLabTech.planAllyExportTask = function (room, carry) {
 
 RoleLabTech.planWarehouseTask = function (room, carry) {
     if (!room || !room.storage || !room.terminal) return null;
+    // Evacuating rooms do not rebalance storage and terminal. module.evacuate
+    // plans the only moves (storage onto the terminal).
+    if (room.memory && room.memory.evacuate) return null;
     const cap = carry || 0;
     const heap = global.roomHeap ? global.roomHeap(room.name) : null;
     const reuse = (cached) => warehouseTaskFromCache(cached, cap);

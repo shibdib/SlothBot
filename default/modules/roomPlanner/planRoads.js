@@ -277,6 +277,11 @@ function plannerAlreadyLogged(room, id) {
 
 function mayRemoveBuilt(room, obj, reason) {
     if (!room || !obj || !obj.pos || !room.memory) return true;
+    // Storage and terminal stock leaves first (room evacuation). Hostile
+    // structures are not ours to drain.
+    if (reason !== 'hostile' && obj.my !== false && obj.store
+        && (obj.structureType === STRUCTURE_STORAGE || obj.structureType === STRUCTURE_TERMINAL)
+        && !require('module.evacuate').rebuildMayDemolish(room, obj)) return false;
     if (room.memory.keepLiveLayout && reason !== 'hostile') return false;
     if (shouldKeepEconomyAnchor(room, obj, reason)) return false;
     // Snapshot not loaded: keep everything this tick.

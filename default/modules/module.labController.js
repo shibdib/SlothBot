@@ -143,8 +143,8 @@ class LabManager {
         this.hub = this.getLabHub(room);
         this.anchor = this.hub;
 
-        if (room.memory.dangerousAttack) {
-            this.pauseProduction(room, 'Room under attack.');
+        if (room.memory.dangerousAttack || room.memory.evacuate) {
+            this.pauseProduction(room, room.memory.evacuate ? 'Room evacuating.' : 'Room under attack.');
             return;
         }
         this.resumeProduction(room);
