@@ -683,13 +683,16 @@ function keyPathsStayOpen(terrain, hub, obstacles, spec, slack) {
         if (plannedDist > emptyDist + cap) failed.push(groups[g].id);
     }
     const emptyPath = new Set();
+    const harvestPath = new Set();
     for (let g = 0; g < groups.length; g++) {
         const emptyHit = emptyFlood.first && emptyFlood.first[g];
         if (!emptyHit) continue;
+        const harvest = groups[g].id.indexOf('exit:') !== 0;
         let k = emptyHit.key;
         let guard = 0;
         while (k && guard++ < 3000) {
             emptyPath.add(k);
+            if (harvest) harvestPath.add(k);
             k = emptyFlood.parent[k];
         }
     }
@@ -704,7 +707,7 @@ function keyPathsStayOpen(terrain, hub, obstacles, spec, slack) {
             k = plannedFlood.parent[k];
         }
     }
-    return {ok: failed.length === 0, failed, groups, metrics, slack: cap, emptyPath, plannedPath};
+    return {ok: failed.length === 0, failed, groups, metrics, slack: cap, emptyPath, harvestPath, plannedPath};
 }
 
 /**
