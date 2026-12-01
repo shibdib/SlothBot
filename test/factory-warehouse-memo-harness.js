@@ -32,6 +32,8 @@ global.RESOURCE_ENERGY = 'energy';
 global.RESOURCE_BATTERY = 'battery';
 global.RESOURCE_GHODIUM = 'G';
 global.REACTION_AMOUNT = 5;
+global.log = {i() {}, w() {}, a() {}, e() {}};
+global.roomLink = (name) => name;
 global.DUMP_AMOUNT = 1000; // productionCap for non-minerals = 900
 global.BASE_MINERALS = ['U', 'L', 'K', 'Z', 'X', 'O', 'H'];
 global.COMMODITIES = {
@@ -74,6 +76,11 @@ const src = fs.readFileSync(modPath, 'utf8');
 const moduleObj = {exports: {}};
 new Function('require', 'module', 'exports', src)(stubRequire, moduleObj, moduleObj.exports);
 const FactoryControl = moduleObj.exports;
+// shouldStopProduction is an instance method. Use the export when it is callable
+// directly, otherwise construct the class.
+const StopCtl = typeof FactoryControl.shouldStopProduction === 'function'
+    ? FactoryControl
+    : new FactoryControl();
 
 function room(name) {
     return {name, memory: {}, rawEnergy: 0};
@@ -116,6 +123,38 @@ memo(W1, 'Q');
 memo(W1, 'X');
 assert(callsFor('W1', 'Q') === 2, 'advancing Game.time invalidates the memo (W1 Q re-aggregated)');
 assert(callsFor('W1', 'X') === 2, 'advancing Game.time invalidates the memo (W1 X re-aggregated)');
+
+// shouldStopProduction cooldown memo. Battery reads are counted per room.
+function stopRoom(name) {
+    return {name, memory: {}, nukes: []};
+}
+function stopFactory(cooldown) {
+    return {isActive: () => true, cooldown, level: 0, store: {}, memory: {producing: 'Q'}};
+}
+
+const cdRoom = stopRoom('W3');
+stock.W3 = {Q: 10, X: 10};
+const cdFactory = stopFactory(5);
+
+Game.time = 200;
+const cdFirst = StopCtl.shouldStopProduction(cdRoom, cdFactory);
+const cdAfterFirst = callsFor('W3', RESOURCE_BATTERY);
+Game.time = 201;
+const cdSecond = StopCtl.shouldStopProduction(cdRoom, cdFactory);
+assert(cdFirst === cdSecond, 'same cooldown window returns the same stop decision');
+assert(callsFor('W3', RESOURCE_BATTERY) === cdAfterFirst,
+    'same cooldown window skips the stop-decision work (no extra store reads)');
+
+cdRoom.memory.dangerousAttack = true;
+assert(StopCtl.shouldStopProduction(cdRoom, cdFactory) === true,
+    'dangerousAttack stops immediately even mid-cooldown');
+delete cdRoom.memory.dangerousAttack;
+
+Game.time = 206;
+cdFactory.cooldown = 0;
+StopCtl.shouldStopProduction(cdRoom, cdFactory);
+assert(callsFor('W3', RESOURCE_BATTERY) > cdAfterFirst,
+    'cooldown reaching 0 recomputes the stop decision');
 
 if (failed) {
     console.error(failed + ' assertion(s) failed');
