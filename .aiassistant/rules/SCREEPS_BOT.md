@@ -843,6 +843,13 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
 
 ## Changelog
 
+- **2026-12-01** — After a new layout is produced, `planValidate` runs the
+  hop-12, seal, lab range-2, traffic unique-cut, and key-path checks once
+  per plan (cached). A fail tags `room.memory.planFallback` / `plan.meta.fallback`,
+  logs, and writes a report-segment line. The room keeps that family; a
+  live rebuild (`forceFastfill`) does not destroy existing built structures
+  unless the new plan passes. Construction-direct scores a room whose only
+  failures are those redesign self-checks as `PASS-fallback`.
 - **2026-12-01** — Dual-square fastfill only. Rooms that cannot fit both
   squares fall back to the existing dynamic extension layout (no compact
   / ring pack, no trim-to-17). `planTemplates.fastfillFit(room)` is the

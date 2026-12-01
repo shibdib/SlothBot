@@ -1174,6 +1174,7 @@ function repairDynamicExtensionAccess(room) {
 
 function retireOffPlanFastfillExtensions(room) {
     if (!room || !room.memory || !room.memory.forceFastfill) return {destroyed: 0};
+    if (room.memory.keepLiveLayout) return {destroyed: 0};
     if (getPlanMode(room) !== 'fastfill') return {destroyed: 0};
     const hub = room.hub;
     if (!hub || hub.x == null) return {destroyed: 0};

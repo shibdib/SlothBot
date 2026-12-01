@@ -694,6 +694,7 @@ function coreOffsetOf(structureType, room) {
  */
 function replaceOffPlanFastfillCore(room, hub) {
     if (!room || !room.memory || !room.memory.forceFastfill) return {destroyed: 0};
+    if (room.memory.keepLiveLayout) return {destroyed: 0};
     if (getPlanMode(room) !== 'fastfill' || isPlannerShadow(room) || !hub) return {destroyed: 0};
     let destroyed = 0;
     const rot = fastfillRotationOf(room);

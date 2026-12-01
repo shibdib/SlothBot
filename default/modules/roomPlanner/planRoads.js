@@ -277,6 +277,7 @@ function plannerAlreadyLogged(room, id) {
 
 function mayRemoveBuilt(room, obj, reason) {
     if (!room || !obj || !obj.pos || !room.memory) return true;
+    if (room.memory.keepLiveLayout && reason !== 'hostile') return false;
     if (shouldKeepEconomyAnchor(room, obj, reason)) return false;
     // Snapshot not loaded: keep everything this tick.
     if (!snapReady(room)) return false;

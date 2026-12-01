@@ -916,6 +916,10 @@ function runRoomPhases(room, lastRun, ctx, report) {
             require('planAnchors').planLabsAfterSeal(room);
         } catch (e) { /* a miss must not fail the rest of the plan */
         }
+        try {
+            require('planValidate').validateRoomPlan(room);
+        } catch (e) { /* self-check must not fail the rest of the plan */
+        }
     }
 
     if (typeof Memory !== 'undefined' && Memory.plannerDebug) {

@@ -556,3 +556,6 @@ module.exports.ramparts = rampartsLayer;
 module.exports.placePerimeter = rampartsLayer.placePerimeter;
 module.exports.placeRamparts = rampartsLayer.placeRamparts;
 module.exports.inspectRamparts = rampartsLayer.inspectRamparts;
+module.exports.validateRoomPlan = function (room) {
+    return require('planValidate').validateRoomPlan(room);
+};
