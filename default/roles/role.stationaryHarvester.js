@@ -3,6 +3,7 @@
  */
 
 const profiler = require("tools.profiler");
+const {harvestStandPos, sourceDumpLink: liveSourceDumpLink} = require('planUtils');
 
 function homeHarvestersBySource(room) {
     if (room._shBySourceTick === Game.time) return room._shBySource;
@@ -76,12 +77,14 @@ class RoleStationaryHarvester {
         const myWork = creep.getActiveBodyparts(WORK);
         const pad = Game.getObjectById(creep.memory.containerID)
             || (source.memory && source.memory.container && Game.getObjectById(source.memory.container));
+        const link = cachedParkedLink(creep, source) || liveSourceDumpLink(source, this.room);
+        const stand = (pad && pad.pos) || harvestStandPos(source, link);
         const peers = homeHarvestersOnSource(this.room, sourceId);
         for (let i = 0; i < peers.length; i++) {
             const other = peers[i];
             if (!other || other.id === creep.id || other.spawning) continue;
             if ((other.ticksToLive || 0) <= myTtl) continue;
-            if (!replacementInPosition(other.pos, source.pos, pad && pad.pos)) continue;
+            if (!replacementInPosition(other.pos, source.pos, stand)) continue;
             const work = other.getActiveBodyparts(WORK);
             if (work < myWork && work < 5) continue;
             padYields++;
@@ -103,12 +106,18 @@ class RoleStationaryHarvester {
         if (!source) return false;
 
         const container = Game.getObjectById(this.creep.memory.containerID);
-        if (!container || !container.hits) {
-            this.creep.memory.onContainer = undefined;
+        if (container && !container.hits) {
             this.creep.memory.containerID = undefined;
+        }
+        const liveContainer = container && container.hits ? container : null;
+        if (!liveContainer) this.creep.memory.containerID = undefined;
+        const link = cachedParkedLink(this.creep, source) || liveSourceDumpLink(source, this.room);
+        const stand = (liveContainer && liveContainer.pos) || harvestStandPos(source, link);
+        if (!stand || !this.creep.pos.isEqualTo(stand)) {
+            this.creep.memory.onContainer = undefined;
             return false;
         }
-        if (!this.creep.pos.isEqualTo(container.pos)) {
+        if (!liveContainer && !link) {
             this.creep.memory.onContainer = undefined;
             return false;
         }
@@ -118,22 +127,23 @@ class RoleStationaryHarvester {
         }
         if (!this.creep.memory.other.stationary) this.creep.memory.other.stationary = true;
         if (!this.creep.memory.other.linkCheck || !this.creep.memory.extensionsFound || Game.time % 50 === 0) {
-            ensureParkedSetup(this.creep, source, container);
+            ensureParkedSetup(this.creep, source, liveContainer);
         }
 
         if (!source.energy) {
-            onSourceEmpty(this.creep, source, container);
+            onSourceEmpty(this.creep, source, liveContainer);
             return true;
         }
 
         // Transfer+harvest are different intents. Drop shares the transfer
         // intent, so only drop when deposit did not already queue one —
-        // store does not update until end of tick.
+        // store does not update until end of tick. A dump link is the pad
+        // now: never drop-mine beside it.
         const energy = this.creep.store[RESOURCE_ENERGY];
         const full = !this.creep.store.getFreeCapacity();
         if (energy) {
-            const deposited = parkedDeposit(this.creep, source, container, full);
-            if (full && !deposited) this.creep.drop(RESOURCE_ENERGY);
+            const deposited = parkedDeposit(this.creep, source, liveContainer, full);
+            if (full && !deposited && !link) this.creep.drop(RESOURCE_ENERGY);
         }
 
         const harvestResult = this.creep.harvest(source);
@@ -143,10 +153,10 @@ class RoleStationaryHarvester {
             return false;
         }
 
-        if (!energy && container.store && container.store[RESOURCE_ENERGY] > 0) {
-            const link = cachedParkedLink(this.creep, source);
-            if (link && link.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
-                this.creep.withdraw(container, RESOURCE_ENERGY);
+        if (!energy && liveContainer && liveContainer.store && liveContainer.store[RESOURCE_ENERGY] > 0) {
+            const dump = cachedParkedLink(this.creep, source) || link;
+            if (dump && dump.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
+                this.creep.withdraw(liveContainer, RESOURCE_ENERGY);
             }
         }
         return true;
@@ -246,24 +256,26 @@ class RoleStationaryHarvester {
         this.creep.memory.assignment = this.creep.memory.other.source;
 
         const container = cachedSourceContainer(this.creep, source, this.room);
-        const site = !container && global.resolveSourceContainerSite
+        const dump = cachedParkedLink(this.creep, source) || liveSourceDumpLink(source, this.room);
+        const site = !container && !dump && global.resolveSourceContainerSite
             ? global.resolveSourceContainerSite(source) : null;
-        const standPos = container || site;
-        if (standPos && !this.creep.pos.isEqualTo(standPos.pos)) {
+        const standObj = container || site || (dump && harvestStandPos(source, dump));
+        const standPos = standObj && standObj.pos ? standObj : standObj;
+        if (standPos && !this.creep.pos.isEqualTo(standPos)) {
             this.creep.memory.onContainer = undefined;
         }
 
         if (!this.creep.memory.onContainer) {
             if (standPos) {
-                if (this.creep.pos.isEqualTo(standPos.pos)) {
-                    // Lock only on a finished pad. A site has no hits; stay
-                    // unlocked so regen ticks still build (same as remotes).
-                    if (container) {
+                if (this.creep.pos.isEqualTo(standPos)) {
+                    // Lock only on a finished pad or a dump-link stand. A site
+                    // has no hits; stay unlocked so regen ticks still build.
+                    if (container || dump) {
                         this.creep.memory.onContainer = true;
                         ensureParkedSetup(this.creep, source, container);
                     } else this.creep.memory.other.stationary = true;
                 } else {
-                    const occupant = standPos.pos.checkForCreep && standPos.pos.checkForCreep();
+                    const occupant = standPos.checkForCreep && standPos.checkForCreep();
                     const blocked = occupant && occupant.id !== this.creep.id;
                     if (blocked && !this.creep.pos.isNearTo(standPos)) {
                         harvestIfInRange(this.creep, source, container);
@@ -281,7 +293,7 @@ class RoleStationaryHarvester {
                 }
             } else if (this.creep.pos.getRangeTo(source) > 1) {
                 return this.creep.shibMove(source);
-            } else if (container) {
+            } else if (container || dump) {
                 this.creep.memory.onContainer = true;
                 ensureParkedSetup(this.creep, source, container);
             }
@@ -319,17 +331,18 @@ class RoleStationaryHarvester {
         // Full carry + full pad is ERR_FULL until a truck visits. Drop only
         // when deposit did not already queue a transfer (drop replaces it).
         let deposited = false;
-        if (!this.creep.store.getFreeCapacity() && (container || !site)) {
+        if (!this.creep.store.getFreeCapacity() && (container || dump || !site)) {
             deposited = depositEnergy(this.creep, source, container);
-            if (!deposited && this.creep.store[RESOURCE_ENERGY]) {
+            if (!deposited && this.creep.store[RESOURCE_ENERGY] && !dump) {
                 this.creep.drop(RESOURCE_ENERGY);
             }
         }
 
         const harvestResult = this.creep.harvest(source);
         if (harvestResult === ERR_NOT_IN_RANGE) {
-            const standPos = container || global.resolveSourceContainerSite(source);
-            if (standPos) this.creep.shibMove(standPos, {range: 0});
+            const moveTo = standPos || container || (dump && harvestStandPos(source, dump))
+                || global.resolveSourceContainerSite(source);
+            if (moveTo) this.creep.shibMove(moveTo, {range: 0});
             this.creep.memory.onContainer = undefined;
             return;
         }
@@ -339,7 +352,7 @@ class RoleStationaryHarvester {
 
         // Transfer/withdraw is a different intent — never skip harvest for it.
         if (!deposited && this.creep.store[RESOURCE_ENERGY]) {
-            if (container || !site) depositEnergy(this.creep, source, container);
+            if (container || dump || !site) depositEnergy(this.creep, source, container);
         } else if (!this.creep.store[RESOURCE_ENERGY] && container && container.store[RESOURCE_ENERGY] > 0) {
             const link = sourceDumpLink(this.room, source, container);
             if (link && link.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
@@ -413,8 +426,7 @@ function sourceDumpLink(room, source, container) {
 }
 
 function bindSourceLink(creep, source, container) {
-    if (!container) return;
-    // Re-scan every 50 ticks so a link built after parking still binds.
+    // Re-scan every 50 ticks so a pad that gains a link still dumps.
     if (creep.memory.other && creep.memory.other.linkCheck && Game.time % 50 !== 0) return;
     let link = source.memory ? Game.getObjectById(source.memory.link) : undefined;
     if (link && !isSourceDumpLink(creep.room, source, link, container)) {
@@ -423,21 +435,31 @@ function bindSourceLink(creep, source, container) {
         creep.memory.link = undefined;
     }
     if (!link) {
-        const nearby = container.pos.findInRange(creep.room.links, 1);
+        link = liveSourceDumpLink(source, creep.room);
+    }
+    if (!link) {
+        const origin = (container && container.pos) || (source && source.pos);
+        const nearby = origin && origin.findInRange
+            ? origin.findInRange(creep.room.links || [], container ? 1 : 2)
+            : [];
         for (let i = 0; i < nearby.length; i++) {
             if (isSourceDumpLink(creep.room, source, nearby[i], container)) {
                 link = nearby[i];
-                source.memory.link = link.id;
+                if (source.memory) source.memory.link = link.id;
                 break;
             }
         }
     }
-    if (link) creep.memory.link = link.id;
+    if (link) {
+        creep.memory.link = link.id;
+        if (source.memory) source.memory.link = link.id;
+    }
     creep.memory.other.linkCheck = true;
 }
 
 function onSourceEmpty(creep, source, container) {
-    const damaged = container && container.hits && container.hits < container.hitsMax;
+    const dump = liveSourceDumpLink(source, creep.room);
+    const damaged = !dump && container && container.hits && container.hits < container.hitsMax;
     if (damaged) {
         if (creep.store[RESOURCE_ENERGY]) {
             creep.repair(container);
@@ -471,7 +493,8 @@ function harvestIfInRange(creep, source, container) {
     if (!creep.store.getFreeCapacity()) {
         const deposited = depositEnergy(creep, source, container);
         if (!deposited && creep.store[RESOURCE_ENERGY]) {
-            creep.drop(RESOURCE_ENERGY);
+            const dump = cachedParkedLink(creep, source) || liveSourceDumpLink(source, creep.room);
+            if (!dump) creep.drop(RESOURCE_ENERGY);
         }
         return true;
     }
@@ -486,7 +509,9 @@ function depositEnergy(creep, source, container) {
 
     if (extensionFiller(creep)) return true;
 
-    const link = sourceDumpLink(creep.room, source, container);
+    const link = sourceDumpLink(creep.room, source, container)
+        || cachedParkedLink(creep, source)
+        || liveSourceDumpLink(source, creep.room);
     if (link && link.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
         if (source.memory) source.memory.link = link.id;
         return creep.transfer(link, RESOURCE_ENERGY) === OK;
@@ -505,7 +530,7 @@ function depositEnergy(creep, source, container) {
 function isSourceDumpLink(room, source, link, container) {
     if (!link || (link.isActive && !link.isActive())) return false;
     if (room.memory.hubLink && link.id === room.memory.hubLink) return false;
-    if (container && !link.pos.isNearTo(container)) return false;
+    if (!harvestStandPos(source, link)) return false;
     if (room.memory.controllerLink && link.id === room.memory.controllerLink) {
         return !!(source && room.controller && source.pos.getRangeTo(room.controller) <= 2);
     }

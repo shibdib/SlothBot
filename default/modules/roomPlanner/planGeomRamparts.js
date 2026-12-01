@@ -36,10 +36,10 @@ const {
     labTemplate,
     roomLayoutMode,
     fastfillProtectSeeds,
-    FASTFILL_CORE_OFFSETS,
-    FASTFILL_SEAT_OFFSETS,
-    FASTFILL_CLUSTER_OFFSETS,
-    FASTFILL_OUTER_OFFSETS,
+    fastfillRotationOf,
+    fastfillVariantOf,
+    FASTFILL_STANDOFF_CORE,
+    geomForRoom,
     stampForRoom,
 } = require('planTemplates');
 const mincut = require('util.minCut');
@@ -65,6 +65,10 @@ const SEAL_MAX_INTERIOR = 2000;
 // rule), not PERIMETER_EDGE, so a cut on the x/y 1 or 48 line is kept.
 const barrierLegalXY = isBarrierLegalXY;
 const PERIMETER_PAD = 1;
+
+function perimeterPadFor(room) {
+    return PERIMETER_PAD;
+}
 const PERIMETER_MAX_CHEBY = 14;
 const PERIMETER_MAX_PATH = 20;
 // 8-connected path == cheby on open ground. Extra steps mean the flood wrapped
@@ -120,7 +124,7 @@ function resolveLabHubXY(room) {
 /**
  * Bump when the perimeter algorithm changes so owned rooms replan.
  */
-const PERIMETER_PLAN_REV = 14;
+const PERIMETER_PLAN_REV = 15;
 
 function chebyDistance(ax, ay, bx, by) {
     return Math.max(Math.abs(ax - bx), Math.abs(ay - by));
@@ -133,8 +137,9 @@ function chebyDistance(ax, ay, bx, by) {
  * @returns {boolean}
  */
 function rampartCpuHigh() {
-    if (typeof Game === 'undefined' || !Game.cpu || !Game.cpu.getUsed) return false;
     const state = require('planState');
+    if (state.constructionLayoutRun()) return false;
+    if (typeof Game === 'undefined' || !Game.cpu || !Game.cpu.getUsed) return false;
     const bucket = Game.cpu.bucket != null ? Game.cpu.bucket : 10000;
     if (bucket < RAMPART_CPU_HOT_BUCKET) return true;
     // Hard gate against the tickLimit abort, with room for one more heavy pass.
@@ -391,6 +396,23 @@ function addSeed(seeds, seen, x, y) {
     seeds.push({x, y});
 }
 
+function dilateProtectSeeds(seeds, seen, pad) {
+    if (!(pad > 0) || !seeds || !seeds.length) return;
+    const origin = seeds.slice();
+    for (let i = 0; i < origin.length; i++) {
+        const s = origin[i];
+        for (let dy = -pad; dy <= pad; dy++) {
+            for (let dx = -pad; dx <= pad; dx++) {
+                if (!dx && !dy) continue;
+                const x = s.x + dx;
+                const y = s.y + dy;
+                if (x < 2 || y < 2 || x > 47 || y > 47) continue;
+                addSeed(seeds, seen, x, y);
+            }
+        }
+    }
+}
+
 function unpackPackedXY(packed) {
     if (!packed || !packed.length) return [];
     const tiles = [];
@@ -507,25 +529,36 @@ function collectProtectSeeds(room, layout) {
     addSeed(seeds, seen, hub.x, hub.y);
 
     if (roomLayoutMode(room) === 'fastfill') {
-        const footprint = fastfillProtectSeeds(hub.x, hub.y);
+        const rot = fastfillRotationOf(room);
+        const variant = fastfillVariantOf(room);
+        const footprint = fastfillProtectSeeds(hub.x, hub.y, rot, variant);
+        const extraCap = PERIMETER_MAX_CHEBY - FASTFILL_STANDOFF_CORE;
         for (let i = 0; i < footprint.length; i++) {
-            addSeed(seeds, seen, footprint[i].x, footprint[i].y);
+            const t = footprint[i];
+            const kind = t.kind;
+            if ((kind === 'ext' || kind === 'extension' || kind === STRUCTURE_EXTENSION)
+                && chebyDistance(t.x, t.y, hub.x, hub.y) > extraCap) continue;
+            addSeed(seeds, seen, t.x, t.y);
         }
         // Only the fastfill template extensions. Backfill tiles inside the
         // same chebyshev still pulled the seal out (E8N1, E12S5).
         try {
-            const planned = require('planTemplates').fastfillExtensionTiles(hub.x, hub.y) || [];
+            const terrain = typeof Game !== 'undefined' && Game.map && Game.map.getRoomTerrain
+                ? Game.map.getRoomTerrain(room.name) : null;
+            const planned = require('planTemplates').fastfillExtensionTiles(hub.x, hub.y, null, rot, terrain, variant) || [];
             const allowed = new Set();
             for (let i = 0; i < planned.length; i++) {
                 allowed.add(planned[i].x + ',' + planned[i].y);
             }
             const packed = require('planDoc').getLayerPacked(room, 'extensions');
+            const extraCap = PERIMETER_MAX_CHEBY - FASTFILL_STANDOFF_CORE;
             if (packed && packed.length) {
                 for (let i = 0; i < packed.length; i++) {
                     const n = packed[i];
                     const x = n % 50;
                     const y = Math.floor(n / 50);
                     if (!allowed.has(x + ',' + y)) continue;
+                    if (chebyDistance(x, y, hub.x, hub.y) > extraCap) continue;
                     addSeed(seeds, seen, x, y);
                 }
             }
@@ -589,6 +622,29 @@ function collectProtectSeeds(room, layout) {
         addSeed(seeds, seen, s.pos.x, s.pos.y);
     }
 
+    if (roomLayoutMode(room) === 'fastfill') {
+        // Grow the hub blob so core/towers/extensions sit behind the seal,
+        // but never seed the exit strip — that is how open maps ballooned
+        // to a room-sized interior and tight maps walled remotes in.
+        const kept = [];
+        const keptSeen = new Set();
+        for (let i = 0; i < seeds.length; i++) {
+            const s = seeds[i];
+            if (Math.min(s.x, s.y, 49 - s.x, 49 - s.y) < PERIMETER_EDGE + 1) continue;
+            addSeed(kept, keptSeen, s.x, s.y);
+        }
+        seeds.length = 0;
+        seen.clear();
+        for (let i = 0; i < kept.length; i++) addSeed(seeds, seen, kept[i].x, kept[i].y);
+        dilateProtectSeeds(seeds, seen, FASTFILL_STANDOFF_CORE);
+        for (let i = seeds.length - 1; i >= 0; i--) {
+            const s = seeds[i];
+            if (Math.min(s.x, s.y, 49 - s.x, 49 - s.y) >= PERIMETER_EDGE + 1) continue;
+            seen.delete(xyKey(s.x, s.y));
+            seeds.splice(i, 1);
+        }
+    }
+
     return seeds;
 }
 
@@ -625,9 +681,10 @@ function coreSealTiles(room) {
     if (!hub) return tiles;
     tiles.push({x: hub.x, y: hub.y});
     const mode = roomLayoutMode(room);
-    if (mode === 'fastfill' && FASTFILL_CORE_OFFSETS) {
-        for (let i = 0; i < FASTFILL_CORE_OFFSETS.length; i++) {
-            const o = FASTFILL_CORE_OFFSETS[i];
+    if (mode === 'fastfill') {
+        const core = geomForRoom(room).core || [];
+        for (let i = 0; i < core.length; i++) {
+            const o = core[i];
             if (!o) continue;
             if (o.structureType !== STRUCTURE_SPAWN && o.structureType !== STRUCTURE_STORAGE
                 && o.structureType !== STRUCTURE_TERMINAL) continue;
@@ -1155,7 +1212,7 @@ function interiorBounds(interior, hub) {
 }
 
 function contourFallbackPerimeter(room, hub, valid, flood, terrain) {
-    const wrap = computeSeedWrapInterior(hub, valid, flood, PERIMETER_PAD);
+    const wrap = computeSeedWrapInterior(hub, valid, flood, perimeterPadFor(room));
     const interior = wrap.interior;
     const exterior = floodExteriorFromExits(terrain, interior);
     let spots = computeContourSpots(interior, terrain, exterior);
@@ -1194,7 +1251,7 @@ function computeFloodfillPerimeter(room, layout) {
     }
 
     const terrain = Game.map.getRoomTerrain(room.name);
-    const flood = getHubWalkableFlood(room, PERIMETER_MAX_PATH + PERIMETER_PAD + 2);
+    const flood = getHubWalkableFlood(room, PERIMETER_MAX_PATH + perimeterPadFor(room) + 2);
     const seeds = collectProtectSeeds(room, layout);
     const valid = filterValidSeeds(room, seeds, flood);
     const protect = valid.length ? valid : [{x: hub.x, y: hub.y}];
@@ -1213,8 +1270,38 @@ function computeFloodfillPerimeter(room, layout) {
         const wholeCut = new Set();
         for (let i = 0; i < spots.length; i++) wholeCut.add(xyKey(spots[i].x, spots[i].y));
         if (floodInteriorFromHub(terrain, hub, wholeCut).size > SEAL_MAX_INTERIOR) {
-            const bounded = computeMinCutSpots(room.name, protect, flood.set);
-            if (bounded && bounded.length) spots = bounded;
+            let x1 = 50, y1 = 50, x2 = 0, y2 = 0;
+            for (let i = 0; i < protect.length; i++) {
+                const s = protect[i];
+                if (s.x < x1) x1 = s.x;
+                if (s.y < y1) y1 = s.y;
+                if (s.x > x2) x2 = s.x;
+                if (s.y > y2) y2 = s.y;
+            }
+            const span = Math.max(x2 - x1, y2 - y1);
+            const hubEdge = Math.min(hub.x, hub.y, 49 - hub.x, 49 - hub.y);
+            const wrap = computeSeedWrapInterior(hub, protect, flood, PERIMETER_PAD);
+            let bounded = null;
+            if (hubEdge >= 16 && span <= 28 && wrap.interior && wrap.interior.size) {
+                bounded = computeMinCutSpots(room.name, protect, wrap.interior);
+            }
+            if (!bounded || !bounded.length) {
+                bounded = computeMinCutSpots(room.name, protect, flood.set);
+            }
+            if (bounded && bounded.length) {
+                const boundCut = new Set();
+                for (let i = 0; i < bounded.length; i++) boundCut.add(xyKey(bounded[i].x, bounded[i].y));
+                const boundInterior = floodInteriorFromHub(terrain, hub, boundCut);
+                if (boundInterior.size <= SEAL_MAX_INTERIOR
+                    && boundInterior.size >= 40
+                    && !hubLeaksToExit(terrain, hub, boundCut)) {
+                    spots = bounded;
+                } else {
+                    spots = null;
+                }
+            } else {
+                spots = null;
+            }
         }
     }
     let interior = new Set();
@@ -1660,12 +1747,13 @@ function addExitOwnerCorridors(room, keys) {
     const blocked = exitPathNaturalBlocked(room);
     const harvestKeys = exitPathHarvestBlocked(room);
     const seatKeys = new Set();
-    const seats = FASTFILL_SEAT_OFFSETS || [];
+    const geom = geomForRoom(room);
+    const seats = geom.seats || [];
     for (let i = 0; i < seats.length; i++) {
         seatKeys.add(xyKey(hub.x + seats[i].x, hub.y + seats[i].y));
     }
     const stampExtKeys = new Set();
-    const stampExt = (FASTFILL_CLUSTER_OFFSETS || []).concat(FASTFILL_OUTER_OFFSETS || []);
+    const stampExt = (geom.cluster || []).concat(geom.outer || []);
     for (let i = 0; i < stampExt.length; i++) {
         stampExtKeys.add(xyKey(hub.x + stampExt[i].x, hub.y + stampExt[i].y));
     }

@@ -417,6 +417,7 @@ function recalculateRampartsForRoom(room, layout, options = {}) {
     const canDestroyOffPlan = destroyOffPlan
         && !restoredFromOld
         && computedOk
+        && !(room.memory && room.memory.keepLiveLayout)
         && (newSpotSet.size > 0 || interiorSize >= 3)
         && shouldComputeBunkerRampartSpots(room);
 

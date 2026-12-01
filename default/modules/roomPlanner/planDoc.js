@@ -242,6 +242,147 @@ function planIsCommittedLayout(plan) {
     return false;
 }
 
+function roomForcedFastfill(room) {
+    return !!(room && room.memory && room.memory.forceFastfill);
+}
+
+function wipePackedLayoutLayers(plan) {
+    if (!plan || !plan.layers) return plan;
+    for (let i = 0; i < LAYER_NAMES.length; i++) {
+        const layer = plan.layers[LAYER_NAMES[i]];
+        if (!layer) continue;
+        layer.packed = null;
+        layer.rev = (layer.rev || 0) + 1;
+        layer.access = null;
+        layer.extra = null;
+    }
+    return plan;
+}
+
+function applyFastfillConvert(room, hub) {
+    if (!room || !room.memory || !isValidHub(hub)) return null;
+    room.memory.forceFastfill = true;
+    delete room.memory.dynamicLayout;
+    let plan = getPlan(room);
+    if (!plan) {
+        plan = createEmptyPlan({mode: 'fastfill'});
+        room.memory[PLAN_MEMORY_KEY] = plan;
+    }
+    plan.mode = 'fastfill';
+    plan.anchors.hub = {x: hub.x, y: hub.y};
+    let seats;
+    let buffers;
+    try {
+        const templates = require('planTemplates');
+        const rot = plan.anchors.fastfillRot;
+        templates.applyFastfillAnchors(plan, hub, rot);
+        seats = plan.anchors.seats;
+        buffers = plan.anchors.buffers;
+    } catch (e) {
+        const templates = require('planTemplates');
+        const geom = templates.geomFor(0);
+        seats = geom.seats.map(o => ({x: hub.x + o.x, y: hub.y + o.y}));
+        buffers = geom.buffers.map(o => ({
+            x: hub.x + o.x, y: hub.y + o.y, structureType: o.structureType,
+        }));
+        plan.anchors.seats = seats;
+        plan.anchors.buffers = buffers;
+    }
+    plan.meta.authority = 'plan';
+    wipePackedLayoutLayers(plan);
+    try {
+        syncToLegacy(room, plan);
+    } catch (e) { /* optional at convert time */ }
+    return plan;
+}
+
+function chebyPos(a, b) {
+    if (!a || !b || a.x == null || b.x == null) return 99;
+    return Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
+}
+
+function isControllerAreaKeep(room, obj) {
+    if (!obj || (obj.structureType !== STRUCTURE_CONTAINER && obj.structureType !== 'container')) return false;
+    const ctrl = room && room.controller && room.controller.pos;
+    if (!ctrl) return false;
+    return chebyPos(obj.pos, ctrl) <= 2;
+}
+
+function hasOnPlanCore(room, structureType) {
+    const hub = getHub(room);
+    if (!hub) return false;
+    let isOn = null;
+    let rot = 0;
+    let variant = 0;
+    try {
+        const templates = require('planTemplates');
+        isOn = templates.isOnFastfillStamp;
+        rot = templates.fastfillRotationOf(room);
+        variant = templates.fastfillVariantOf(room);
+    } catch (e) {
+        return false;
+    }
+    if (structureType === STRUCTURE_SPAWN || structureType === 'spawn') {
+        const spawns = room.spawns || [];
+        for (let i = 0; i < spawns.length; i++) {
+            if (spawns[i] && isOn(hub, spawns[i].pos, STRUCTURE_SPAWN || 'spawn', rot, variant)) return true;
+        }
+        const sites = room.constructionSites || [];
+        for (let i = 0; i < sites.length; i++) {
+            const s = sites[i];
+            if (s && (s.structureType === STRUCTURE_SPAWN || s.structureType === 'spawn')
+                && isOn(hub, s.pos, STRUCTURE_SPAWN || 'spawn', rot, variant)) return true;
+        }
+        return false;
+    }
+    if (structureType === STRUCTURE_STORAGE || structureType === 'storage') {
+        const storage = room.storage;
+        return !!(storage && isOn(hub, storage.pos, STRUCTURE_STORAGE || 'storage', rot, variant));
+    }
+    if (structureType === STRUCTURE_TERMINAL || structureType === 'terminal') {
+        const terminal = room.terminal;
+        return !!(terminal && isOn(hub, terminal.pos, STRUCTURE_TERMINAL || 'terminal', rot, variant));
+    }
+    return false;
+}
+
+/**
+ * During a force-fastfill rebuild, do not destroy the last spawn, the storage,
+ * the terminal, or the controller container until a stamp replacement exists.
+ * `fastfill-replace` is the staged swap that places the new tile next.
+ */
+function shouldKeepEconomyAnchor(room, obj, reason) {
+    if (!room || !obj || !room.memory || !room.memory.forceFastfill) return false;
+    if (reason === 'fastfill-replace') return false;
+    const type = obj.structureType;
+    if (type === STRUCTURE_SPAWN || type === 'spawn') {
+        if (hasOnPlanCore(room, STRUCTURE_SPAWN || 'spawn')) return false;
+        return true;
+    }
+    if (type === STRUCTURE_STORAGE || type === 'storage') {
+        if (hasOnPlanCore(room, STRUCTURE_STORAGE || 'storage')) return false;
+        return true;
+    }
+    if (type === STRUCTURE_TERMINAL || type === 'terminal') {
+        if (hasOnPlanCore(room, STRUCTURE_TERMINAL || 'terminal')) return false;
+        return true;
+    }
+    if (type === STRUCTURE_CONTAINER || type === 'container') {
+        if (reason === 'controller-container' || reason === 'container-dup' || reason === 'source-link') return false;
+        if (!isControllerAreaKeep(room, obj)) return false;
+        const containers = room.containers || room.structures || [];
+        let others = 0;
+        for (let i = 0; i < containers.length; i++) {
+            const c = containers[i];
+            if (!c || c === obj || (obj.id && c.id === obj.id)) continue;
+            if ((c.structureType === STRUCTURE_CONTAINER || c.structureType === 'container')
+                && isControllerAreaKeep(room, c)) others++;
+        }
+        return others === 0;
+    }
+    return false;
+}
+
 function roomHasFastfillBlocker(room) {
     if (!room) return false;
     if (room.storage || room.terminal) return true;
@@ -261,13 +402,15 @@ function roomHasFastfillBlocker(room) {
 }
 
 /**
- * Fastfill is only for a room that has never been planned or built.
+ * Fastfill is only for a room that has never been planned or built, unless
+ * room.memory.forceFastfill is set (explicit staged rebuild).
  * An empty bootstrap plan (mode bunker, no hub, no packed layers) still qualifies.
  * Existing bunker/dynamic plans, bunkerHub, dynamicLayout, storage, terminal,
- * and built spawns never qualify.
+ * and built spawns never qualify without that flag.
  */
 function roomEligibleForFastfill(room) {
     if (!room || !room.memory) return false;
+    if (roomForcedFastfill(room)) return true;
     const mem = room.memory;
     if (isValidHub(mem.bunkerHub)) return false;
     if (mem.dynamicLayout) return false;
@@ -278,8 +421,8 @@ function roomEligibleForFastfill(room) {
 
 /**
  * Mode to commit on a brand-new room. Frozen rooms keep their current mode
- * and are never moved to fastfill. When the stamp cannot fit, bunker is
- * next, then dynamic.
+ * and are never moved to fastfill. Dual-square fastfill only; when both
+ * squares cannot fit, skip bunker and use the dynamic extension layout.
  * @param {{fastfillFits?: boolean, bunkerFits?: boolean}} [fits]
  */
 function selectFreshPlanMode(room, fits) {
@@ -918,6 +1061,10 @@ module.exports = {
     getPlanMode,
     planIsCommittedLayout,
     roomEligibleForFastfill,
+    roomForcedFastfill,
+    wipePackedLayoutLayers,
+    applyFastfillConvert,
+    shouldKeepEconomyAnchor,
     selectFreshPlanMode,
     getLayerPacked,
     cloneHub,
