@@ -39,6 +39,8 @@ const {
     FASTFILL_ROAD_OFFSETS,
     stampForRoom,
     roomLayoutMode,
+    fastfillRotationOf,
+    fastfillVariantOf,
 } = require('planTemplates');
 const planAccess = require('planAccess');
 
@@ -64,6 +66,7 @@ const {
     countPlaceableBunkerExtensionsAt,
     getDynamicSpecialAssignments,
     provisionalLabCenter,
+    DYNAMIC_EXTENSION_FLOOR,
 } = require('planGeomExtensions');
 
 const {
@@ -79,6 +82,8 @@ const {
     syncToLegacy,
     roomEligibleForFastfill,
     roomForcedFastfill,
+    rebuildActive,
+    startRebuild,
     wipePackedLayoutLayers,
     applyFastfillConvert,
     selectFreshPlanMode,
@@ -1089,6 +1094,7 @@ function findFastfillAnchor(room, opts) {
     const mem = room.memory;
     const scan = mem._ffScan || {y: HUB_SEARCH_MIN, x: HUB_SEARCH_MIN, ranked: []};
     const complete = !!(opts && opts.complete);
+    const variants = (opts && Array.isArray(opts.variants) && opts.variants.length) ? opts.variants : [0];
     const tileCap = complete ? 1e9 : FASTFILL_SEARCH_TILES;
     let scanned = 0;
     // Tile cap only. A millisecond slice stopped the raster at a different
@@ -1184,7 +1190,7 @@ function findFastfillAnchor(room, opts) {
         delete mem._ffPick;
         const c = pick.best;
         if (!c) return null;
-        return {x: c.x, y: c.y, rot: c.rot, variant: c.variant};
+        return {x: c.x, y: c.y, rot: c.rot, variant: c.variant, extras: c.extras, hopN: c.hopN};
     }
     const ranked = scan.ranked || [];
     const y0 = scan.y != null ? scan.y : HUB_SEARCH_MIN;
@@ -1201,23 +1207,26 @@ function findFastfillAnchor(room, opts) {
             const ed = exitDist[y * 50 + x];
             if (ed != null && ed < FASTFILL_STANDOFF_CORE) continue;
             let best = null;
-            // Dual-square only. Compact/ring used to force a skinny room
-            // onto 17 extras; those rooms fall through to dynamic.
-            const variant = 0;
-            for (let rot = 0; rot < 4; rot++) {
-                if (!fastfillStampFits(terrain, x, y, tileOk, rot, exitDist, true, variant, true)) continue;
-                if (fastfillStampBlocksCorridor(terrain, x, y, rot, variant, exitDist)) continue;
-                const labs = fastfillLabsFit(terrain, x, y, tileOk, rot, exitDist, variant);
-                const extras = fastfillCountOpenExtensions(terrain, x, y, tileOk, rot, exitDist, variant);
-                const score = fastfillAnchorScore(room, x, y, sources)
-                    - (labs ? 8 : 0) - 4;
-                if (!best
-                    || (!!labs && !best.labs)
-                    || ((!!labs === !!best.labs) && (extras > best.extras
-                        || (extras === best.extras && score < best.score)))) {
-                    best = {x, y, rot, variant, score, extras, labs: !!labs};
+            // Dual-square only unless the caller opts in (explicit staged
+            // rebuild). Compact/ring used to force a skinny room onto 17-26
+            // extras; automatic searches still fall through to dynamic.
+            for (let vi = 0; vi < variants.length && !best; vi++) {
+                const variant = variants[vi];
+                for (let rot = 0; rot < 4; rot++) {
+                    if (!fastfillStampFits(terrain, x, y, tileOk, rot, exitDist, true, variant, true)) continue;
+                    if (fastfillStampBlocksCorridor(terrain, x, y, rot, variant, exitDist)) continue;
+                    const labs = fastfillLabsFit(terrain, x, y, tileOk, rot, exitDist, variant);
+                    const extras = fastfillCountOpenExtensions(terrain, x, y, tileOk, rot, exitDist, variant);
+                    const score = fastfillAnchorScore(room, x, y, sources)
+                        - (labs ? 8 : 0) - 4;
+                    if (!best
+                        || (!!labs && !best.labs)
+                        || ((!!labs === !!best.labs) && (extras > best.extras
+                            || (extras === best.extras && score < best.score)))) {
+                        best = {x, y, rot, variant, score, extras, labs: !!labs};
+                    }
+                    break;
                 }
-                break;
             }
             if (best) {
                 ranked.push(best);
@@ -1240,64 +1249,142 @@ function findFastfillAnchor(room, opts) {
             if (betterKeyPick(best, c)) best = c;
         }
         if (!best) return null;
-        return {x: best.x, y: best.y, rot: best.rot, variant: best.variant};
+        return {x: best.x, y: best.y, rot: best.rot, variant: best.variant, extras: best.extras, hopN: best.hopN};
     }
     mem._ffPick = {ranked, i: 0, best: null};
     return {pending: true};
 }
 
+const FASTFILL_VARIANT_NAMES = ['dual-square', 'compact', 'ring'];
+
+function normalizeConvertVariants(list) {
+    const out = [];
+    const src = Array.isArray(list) && list.length ? list : [0, 1, 2];
+    for (let i = 0; i < src.length; i++) {
+        const v = src[i] === 'ring' ? 2 : src[i] === 'compact' ? 1
+            : (src[i] === 'dual-square' || src[i] === 'dual' ? 0 : +src[i]);
+        if ((v === 0 || v === 1 || v === 2) && out.indexOf(v) === -1) out.push(v);
+    }
+    return out.length ? out : [0];
+}
+
 /**
  * Staged rebuild of an existing owned room onto the fastfill stamp.
- * Requires room.memory.forceFastfill (or sets it). Prefers the current hub
- * when a stamp rotation fits; otherwise searches. Packed layers are wiped so
- * extensions/roads replan. Spawn/storage/terminal/controller container stay
- * until shouldKeepEconomyAnchor releases them.
+ *
+ * opts.allowVariants  variant search order, default [0,1,2] (dual-square, then
+ *                     compact, then ring). The first family that fits wins.
+ * opts.minExt         refuse when the winning stamp holds fewer extensions
+ *                     than this (default DYNAMIC_EXTENSION_FLOOR). 0 disables.
+ * opts.newHub         never keep the current hub (full rebuild on a new hub).
+ * opts.dryRun         search only: report the pick and change nothing.
+ * opts.force          re-run on a room that already has an active rebuild.
+ *
+ * A refusal is a structured {ok:false, error, tried:[...]} and leaves
+ * room.memory.forceFastfill as it was. A commit starts room.memory.rebuild
+ * (staged retire gates in planDoc.rebuildGate) and wipes packed layers so
+ * extensions/roads replan. Spawn/storage/terminal/towers/ramparts stay until
+ * their replacements are built (see rebuildGate).
  */
-function convertRoomToFastfill(room) {
+function convertRoomToFastfill(room, opts) {
     if (!room || !room.memory) return {ok: false, error: 'no-room'};
     if (!room.controller || !room.controller.my) return {ok: false, error: 'not-owned'};
-    room.memory.forceFastfill = true;
-    delete room.memory._ffScan;
-    delete room.memory._ffPick;
-    delete room.memory._ffNone;
+    const o = opts || {};
+    const mem = room.memory;
+    const variants = normalizeConvertVariants(o.allowVariants);
+    const minExt = o.minExt != null ? Math.max(0, +o.minExt || 0) : DYNAMIC_EXTENSION_FLOOR;
+    if (!o.force && !o.dryRun && rebuildActive(room) && getPlanMode(room) === 'fastfill') {
+        const hubNow = resolveHub(room);
+        return {ok: true, already: true, hub: hubNow, mode: 'fastfill',
+            variant: fastfillVariantOf(room), rot: fastfillRotationOf(room), rebuild: mem.rebuild};
+    }
+    const hadForce = mem.forceFastfill;
+    const hadPick = mem._ffPick;
+    const hadScan = mem._ffScan;
+    const hadNone = mem._ffNone;
+    const restore = () => {
+        if (hadForce === undefined) delete mem.forceFastfill;
+        else mem.forceFastfill = hadForce;
+        if (hadPick === undefined) delete mem._ffPick; else mem._ffPick = hadPick;
+        if (hadScan === undefined) delete mem._ffScan; else mem._ffScan = hadScan;
+        if (hadNone === undefined) delete mem._ffNone; else mem._ffNone = hadNone;
+    };
+    mem.forceFastfill = true;
+    delete mem._ffScan;
+    delete mem._ffPick;
+    delete mem._ffNone;
     const sources = room.sources && room.sources.length ? room.sources : (room.find ? room.find(FIND_SOURCES) : []);
     const anchors = hubSearchAnchors(room, sources);
     const terrain = anchors.terrain;
     const tileOk = (x, y) => coreTileTerrainOk(anchors, x, y);
     const exitDist = terrain ? cachedExitDist(room, terrain) : null;
     const current = resolveHub(room);
-    let hub = null;
-    let reused = false;
-    let rot = 0;
-    let variant = 0;
-    if (current) {
+    const tried = [];
+    let pick = null;
+    if (current && !o.newHub && variants.indexOf(0) !== -1) {
         const fit = fastfillFitStamp(terrain, current.x, current.y, tileOk, exitDist);
         if (fit && coreCandidateDistanceOk(room, current.x, current.y, sources)) {
-            hub = {x: current.x, y: current.y};
-            rot = fit.rot;
-            variant = fit.variant;
-            reused = true;
+            const hopN = fastfillCountHopExtensions(terrain, current.x, current.y, tileOk, fit.rot, exitDist, fit.variant);
+            pick = {x: current.x, y: current.y, rot: fit.rot, variant: fit.variant, hopN, extras: hopN, reused: true};
         }
     }
-    if (!hub) {
-        const spot = findFastfillAnchor(room, {complete: true});
+    for (let i = 0; i < variants.length && !pick; i++) {
+        const v = variants[i];
+        delete mem._ffScan;
+        delete mem._ffPick;
+        const spot = findFastfillAnchor(room, {complete: true, variants: [v]});
         if (spot && !spot.pending) {
-            hub = {x: spot.x, y: spot.y};
-            rot = spot.rot || 0;
-            variant = spot.variant || 0;
+            pick = {x: spot.x, y: spot.y, rot: spot.rot || 0, variant: spot.variant || 0,
+                hopN: spot.hopN, extras: spot.extras, reused: false};
+        } else {
+            tried.push({variant: v, name: FASTFILL_VARIANT_NAMES[v], fits: false});
         }
     }
-    if (!hub) {
-        return {ok: false, error: 'stamp-unfit', hub: current || null};
+    delete mem._ffScan;
+    delete mem._ffPick;
+    if (!pick) {
+        restore();
+        return {ok: false, error: 'stamp-unfit', hub: current || null, tried, variants};
     }
-    commitCoreHub(room, hub, {fastfill: true, fastfillRot: rot, fastfillVariant: variant});
-    const plan = getPlan(room) || applyFastfillConvert(room, hub);
+    const stampExt = pick.hopN != null ? pick.hopN : pick.extras;
+    const summary = {
+        hub: {x: pick.x, y: pick.y}, rot: pick.rot, variant: pick.variant,
+        variantName: FASTFILL_VARIANT_NAMES[pick.variant], stampExt, reused: !!pick.reused,
+        minExt, tried,
+        note: 'stampExt counts stamp extension tiles only; fastfill backfill (planGeomExtensions.sealSafeBackfill) may add more outside the stamp at plan time',
+    };
+    if (minExt > 0 && stampExt < minExt) {
+        restore();
+        return Object.assign({ok: false, error: 'ext-cap-below-floor'}, summary);
+    }
+    if (o.dryRun) {
+        restore();
+        return Object.assign({ok: true, dryRun: true}, summary);
+    }
+    commitCoreHub(room, pick, {fastfill: true, fastfillRot: pick.rot, fastfillVariant: pick.variant});
+    const plan = getPlan(room) || applyFastfillConvert(room, pick);
     if (plan) wipePackedLayoutLayers(plan);
+    startRebuild(room, {mode: 'fastfill', hub: pick, variant: pick.variant, rot: pick.rot, stampExt});
     if (typeof log !== 'undefined' && log.a) {
-        log.a(room.name + ' converting to fastfill at (' + hub.x + ',' + hub.y + ')'
-            + (reused ? ' (kept hub)' : ' (new hub)'), 'PLANNER');
+        log.a(room.name + ' converting to fastfill at (' + pick.x + ',' + pick.y + ') '
+            + FASTFILL_VARIANT_NAMES[pick.variant] + ' stampExt=' + stampExt
+            + (pick.reused ? ' (kept hub)' : ' (new hub)'), 'PLANNER');
     }
-    return {ok: true, hub, reused, mode: getPlanMode(room)};
+    return Object.assign({ok: true, mode: getPlanMode(room)}, summary, {rebuild: mem.rebuild});
+}
+
+/**
+ * Console entry for a staged rebuild. mode 'fastfill' runs the forced convert
+ * (see convertRoomToFastfill for opts). Other modes refuse with a structured
+ * error until their hub relocation exists; the retire gates in planDoc
+ * (rebuildGate) do not depend on the mode.
+ */
+function rebuildRoom(room, opts) {
+    const o = opts || {};
+    const mode = o.mode || 'fastfill';
+    if (mode !== 'fastfill') {
+        return {ok: false, error: 'mode-unsupported', mode, supported: ['fastfill']};
+    }
+    return convertRoomToFastfill(room, o);
 }
 
 function finishHubSearch(room, t0, ok, stampFail) {
@@ -6258,6 +6345,7 @@ module.exports = {
     scoreHubTile,
     reseatHub,
     convertRoomToFastfill,
+    rebuildRoom,
     inferFastfillHubFromLive,
     // Lab
     findLabHub,

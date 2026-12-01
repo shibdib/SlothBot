@@ -352,7 +352,16 @@ function hasOnPlanCore(room, structureType) {
  * `fastfill-replace` is the staged swap that places the new tile next.
  */
 function shouldKeepEconomyAnchor(room, obj, reason) {
-    if (!room || !obj || !room.memory || !room.memory.forceFastfill) return false;
+    if (!room || !obj || !room.memory) return false;
+    if (rebuildActive(room) && obj.my !== false) {
+        const t = obj.structureType;
+        if (t === STRUCTURE_SPAWN || t === 'spawn' || t === STRUCTURE_STORAGE || t === 'storage'
+            || t === STRUCTURE_TERMINAL || t === 'terminal' || t === STRUCTURE_TOWER || t === 'tower') {
+            // Every reason goes through the gate, fastfill-replace included.
+            return !rebuildGate(room, obj, reason).ok;
+        }
+    }
+    if (!room.memory.forceFastfill) return false;
     if (reason === 'fastfill-replace') return false;
     const type = obj.structureType;
     if (type === STRUCTURE_SPAWN || type === 'spawn') {
@@ -379,6 +388,258 @@ function shouldKeepEconomyAnchor(room, obj, reason) {
                 && isControllerAreaKeep(room, c)) others++;
         }
         return others === 0;
+    }
+    return false;
+}
+
+// ── Staged rebuild (room.memory.rebuild) ────────────────────────────────────
+// A staged rebuild moves a live room onto a new plan one safe step at a time.
+// rebuildGate is the single decision: nothing the room needs to keep running
+// comes down before its replacement is built.
+const REBUILD_RETIRE_WINDOW = 50;   // ticks
+const REBUILD_RETIRE_EXT_MAX = 6;   // off-plan extensions retired per window
+const REBUILD_EXT_KEEP_FRAC = 0.6;  // built extensions kept vs. rebuild start
+const REBUILD_TOWER_KEEP = 2;       // towers kept (or all, if fewer) until replaced
+
+function rebuildActive(room) {
+    return !!(room && room.memory && room.memory.rebuild && room.memory.rebuild.on);
+}
+
+function startRebuild(room, info) {
+    if (!room || !room.memory) return null;
+    const i = info || {};
+    const cnt = (list) => (list && list.length) || 0;
+    room.memory.rebuild = {
+        on: 1,
+        mode: i.mode || 'fastfill',
+        at: typeof Game !== 'undefined' ? Game.time : 0,
+        hub: i.hub ? {x: i.hub.x, y: i.hub.y} : null,
+        variant: i.variant,
+        rot: i.rot,
+        stampExt: i.stampExt,
+        ext0: cnt(room.extensions),
+        towers0: cnt(room.towers),
+        spawns0: cnt(room.spawns),
+        win: 0,
+        winN: 0,
+    };
+    return room.memory.rebuild;
+}
+
+function endRebuild(room) {
+    if (room && room.memory && room.memory.rebuild) room.memory.rebuild.on = 0;
+}
+
+function rebuildOnPlan(room, type, pos) {
+    if (!room || !pos) return null;
+    if (getPlanMode(room) !== 'fastfill') return null;
+    const hub = getHub(room);
+    if (!hub) return null;
+    try {
+        const t = require('planTemplates');
+        const rot = t.fastfillRotationOf(room);
+        const variant = t.fastfillVariantOf(room);
+        if (type === STRUCTURE_TOWER || type === 'tower') {
+            // Stamp towers carry no structureType in the geometry.
+            const towers = t.geomFor(rot, variant).towers || [];
+            for (let i = 0; i < towers.length; i++) {
+                if (hub.x + towers[i].x === pos.x && hub.y + towers[i].y === pos.y) return true;
+            }
+            return false;
+        }
+        if (type === STRUCTURE_EXTENSION || type === 'extension') {
+            // Stamp extension tiles plus whatever the extension layer planned
+            // outside the stamp (backfill).
+            const key = hub.x + ',' + hub.y + ',' + rot + ',' + variant + ',' + Game.time;
+            let set = room._rbExtKeep && room._rbExtKeep.key === key ? room._rbExtKeep.set : null;
+            if (!set) {
+                set = new Set();
+                const tiles = t.fastfillExtensionTiles(hub.x, hub.y, null, rot, Game.map.getRoomTerrain(room.name), variant) || [];
+                for (let i = 0; i < tiles.length; i++) set.add(tiles[i].x + ',' + tiles[i].y);
+                const packed = getLayerPacked(room, 'extensions') || [];
+                for (let i = 0; i < packed.length; i++) set.add((packed[i] % 50) + ',' + Math.floor(packed[i] / 50));
+                room._rbExtKeep = {key, set};
+            }
+            return set.has(pos.x + ',' + pos.y);
+        }
+        return !!t.isOnFastfillStamp(hub, pos, type, rot, variant);
+    } catch (e) {
+        return null;
+    }
+}
+
+const REBUILD_DEMOLISH_RESIDUE = 2000; // module.evacuate.DEMOLISH_RESIDUE
+
+function evacuateModule() {
+    try {
+        return require('module.evacuate');
+    } catch (e) {
+        return null;
+    }
+}
+
+function storeUsed(obj) {
+    const st = obj && obj.store;
+    if (!st) return 0;
+    if (typeof st.getUsedCapacity === 'function') return st.getUsedCapacity() || 0;
+    let n = 0;
+    for (const k in st) {
+        if (typeof st[k] === 'number') n += st[k];
+    }
+    return n;
+}
+
+function builtList(list, exclude) {
+    const out = [];
+    for (let i = 0; i < (list || []).length; i++) {
+        const o = list[i];
+        if (!o || !o.pos || o === exclude || (exclude && exclude.id && o.id === exclude.id)) continue;
+        if (o.my === false) continue;
+        out.push(o);
+    }
+    return out;
+}
+
+function sameObj(a, b) {
+    return a === b || !!(a && b && a.id && a.id === b.id);
+}
+
+/**
+ * Safety gate for taking an existing structure down during a staged rebuild.
+ * Returns {ok, why}. With opts.dry the retire-rate window is not charged.
+ *  - spawn: only an off-plan spawn, only while another BUILT, active spawn
+ *    that is on the new plan exists (a spawn site never counts).
+ *  - storage/terminal: only off-plan, only when the store is empty.
+ *  - tower: only off-plan, and not below min(start towers, 2) built towers
+ *    while at least one built tower is on the new plan.
+ *  - rampart: never during a rebuild (the seal stays up).
+ *  - extension: only off-plan, keeping 60% of the start-of-rebuild count
+ *    built, at most 6 per 50 ticks.
+ * Unknown on-plan status (non-fastfill mode) denies: no guessing.
+ */
+function rebuildGate(room, obj, reason, opts) {
+    if (!rebuildActive(room)) return {ok: true, why: 'no-rebuild'};
+    const type = obj && (obj.structureType || obj.type);
+    if (type === STRUCTURE_RAMPART || type === 'rampart') {
+        return reason === 'hostile' ? {ok: true, why: 'hostile'} : {ok: false, why: 'seal-held'};
+    }
+    const watched = type === STRUCTURE_SPAWN || type === 'spawn'
+        || type === STRUCTURE_STORAGE || type === 'storage'
+        || type === STRUCTURE_TERMINAL || type === 'terminal'
+        || type === STRUCTURE_TOWER || type === 'tower'
+        || type === STRUCTURE_EXTENSION || type === 'extension';
+    if (!watched) return {ok: true, why: 'unwatched'};
+    const onPlan = rebuildOnPlan(room, type, obj.pos);
+    if (onPlan === null) return {ok: false, why: 'plan-unknown'};
+    if (onPlan) return {ok: false, why: 'on-plan'};
+    const rb = room.memory.rebuild;
+    if (type === STRUCTURE_SPAWN || type === 'spawn') {
+        const others = builtList(room.spawns, obj);
+        let ready = 0;
+        for (let i = 0; i < others.length; i++) {
+            const active = typeof others[i].isActive === 'function' ? others[i].isActive() : true;
+            if (active && rebuildOnPlan(room, 'spawn', others[i].pos)) ready++;
+        }
+        return ready ? {ok: true, why: 'replaced'} : {ok: false, why: 'no-built-replacement-spawn'};
+    }
+    if (type === STRUCTURE_STORAGE || type === 'storage' || type === STRUCTURE_TERMINAL || type === 'terminal') {
+        // Stock leaves first. module.evacuate owns that: above its residue it
+        // starts a 'rebuild' evacuation (keep 0) and refuses until the
+        // structure is dust; allowDemolish overrides. Without the module the
+        // gate itself requires an empty store.
+        const used = storeUsed(obj);
+        const ev = evacuateModule();
+        if (ev && typeof ev.rebuildMayDemolish === 'function') {
+            const em = room.memory.evacuate;
+            if (used <= REBUILD_DEMOLISH_RESIDUE || (em && em.allowDemolish)) return {ok: true, why: 'drained'};
+            // Stock above the residue: start the rebuild evacuation (the hook
+            // does it) and hold. The hook alone would release a room that
+            // cannot evacuate (no terminal); the gate keeps the stock unless
+            // allowDemolish says it may go.
+            if (!(opts && opts.dry)) ev.rebuildMayDemolish(room, obj);
+            return {ok: false, why: 'evacuating'};
+        }
+        return used > 0 ? {ok: false, why: 'not-empty'} : {ok: true, why: 'empty'};
+    }
+    if (type === STRUCTURE_TOWER || type === 'tower') {
+        const others = builtList(room.towers, obj);
+        let ready = 0;
+        for (let i = 0; i < others.length; i++) {
+            if (rebuildOnPlan(room, 'tower', others[i].pos)) ready++;
+        }
+        const keep = Math.min(rb.towers0 || 0, REBUILD_TOWER_KEEP);
+        if (!ready) return {ok: false, why: 'no-built-replacement-tower'};
+        if (others.length < keep) return {ok: false, why: 'tower-floor'};
+        return {ok: true, why: 'replaced'};
+    }
+    // extension
+    const exts = builtList(room.extensions, obj);
+    const floor = Math.ceil((rb.ext0 || 0) * REBUILD_EXT_KEEP_FRAC);
+    if (exts.length < floor) return {ok: false, why: 'ext-floor'};
+    const now = typeof Game !== 'undefined' ? Game.time : 0;
+    let used = rb.winN || 0;
+    if (!rb.win || now - rb.win >= REBUILD_RETIRE_WINDOW) {
+        used = 0;
+        if (!(opts && opts.dry)) {
+            rb.win = now;
+            rb.winN = 0;
+        }
+    }
+    if (used >= REBUILD_RETIRE_EXT_MAX) return {ok: false, why: 'rate'};
+    if (!(opts && opts.dry)) rb.winN = used + 1;
+    return {ok: true, why: 'bounded'};
+}
+
+/** Off-plan leftovers and what is holding them, for the console. */
+function rebuildStatus(room) {
+    if (!room || !room.memory) return {error: 'no-room'};
+    const rb = room.memory.rebuild;
+    if (!rb) return {active: false};
+    const out = {active: !!rb.on, mode: rb.mode, at: rb.at, hub: rb.hub, variant: rb.variant, stampExt: rb.stampExt};
+    const groups = {
+        spawn: room.spawns, storage: room.storage ? [room.storage] : [],
+        terminal: room.terminal ? [room.terminal] : [], tower: room.towers, extension: room.extensions,
+    };
+    out.offPlan = {};
+    out.onPlanBuilt = {};
+    out.blocked = {};
+    let remaining = 0;
+    for (const type in groups) {
+        const list = groups[type] || [];
+        let off = 0;
+        let on = 0;
+        for (let i = 0; i < list.length; i++) {
+            if (!list[i] || !list[i].pos) continue;
+            const p = rebuildOnPlan(room, type, list[i].pos);
+            if (p) on++;
+            else {
+                off++;
+                if (!out.blocked[type]) {
+                    const g = rebuildGate(room, list[i], 'fastfill-replace', {dry: true});
+                    if (!g.ok) out.blocked[type] = g.why;
+                }
+            }
+        }
+        out.offPlan[type] = off;
+        out.onPlanBuilt[type] = on;
+        remaining += off;
+    }
+    out.remaining = remaining;
+    const rcl = room.controller && room.controller.level;
+    if (out.offPlan.spawn && rcl != null && rcl < 7 && (room.spawns || []).length >= 1
+        && !out.onPlanBuilt.spawn) {
+        out.blocked.spawnCap = 'RCL<7 allows one spawn: the off-plan spawn cannot be replaced while it stands';
+    }
+    return out;
+}
+
+/** Close the rebuild once every watched off-plan structure is gone. */
+function finishRebuildIfDone(room) {
+    if (!rebuildActive(room)) return false;
+    const st = rebuildStatus(room);
+    if (st.remaining === 0 && (room.spawns || []).length) {
+        endRebuild(room);
+        return true;
     }
     return false;
 }
@@ -1065,6 +1326,13 @@ module.exports = {
     wipePackedLayoutLayers,
     applyFastfillConvert,
     shouldKeepEconomyAnchor,
+    rebuildActive,
+    startRebuild,
+    endRebuild,
+    rebuildGate,
+    rebuildStatus,
+    rebuildOnPlan,
+    finishRebuildIfDone,
     selectFreshPlanMode,
     getLayerPacked,
     cloneHub,

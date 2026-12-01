@@ -37,7 +37,7 @@ const {
     isHubRelativeExtensionParity,
 } = require('planGeomExtensions');
 
-const {ensurePlan, getPlan, pushFailure, FailureCodes, packTiles, getPlanMode} = require('planDoc');
+const {ensurePlan, getPlan, pushFailure, FailureCodes, packTiles, getPlanMode, rebuildActive, rebuildOnPlan, finishRebuildIfDone} = require('planDoc');
 const siteBudget = require('planSiteBudget');
 const {isPlannerShadow} = require('planFlag');
 const {hasSpawnOrSpawnSite} = require('planActors');
@@ -731,6 +731,25 @@ function replaceOffPlanFastfillCore(room, hub) {
         try {
             if (require('planRoads').mayRemoveBuilt(room, extra, 'fastfill-replace')
                 && extra.destroy && extra.destroy() === OK) destroyed++;
+        } catch (e) { /* ignore */ }
+    }
+    // Staged rebuild only: an off-plan tower goes once a built on-plan tower
+    // exists (rebuildGate holds the floor). One per call.
+    if (rebuildActive(room)) {
+        const towers = room.towers || [];
+        for (let i = 0; i < towers.length; i++) {
+            const t = towers[i];
+            if (!t || !t.pos || rebuildOnPlan(room, 'tower', t.pos)) continue;
+            try {
+                if (require('planRoads').mayRemoveBuilt(room, t, 'fastfill-replace')
+                    && t.destroy && t.destroy() === OK) {
+                    destroyed++;
+                    break;
+                }
+            } catch (e) { /* ignore */ }
+        }
+        try {
+            finishRebuildIfDone(room);
         } catch (e) { /* ignore */ }
     }
     return {destroyed};
