@@ -41,14 +41,32 @@ const T3 = {
     move: 'XZHO2',
 };
 
-// Lower-tier stand-ins for the heal and tough T3 when the tower/heal model
-// says a cheaper boost is enough. Other parts stay on their T3 name.
-const TIER_RES = {
-    tough: {t2: 'GHO2', t1: 'GO'},
-    heal: {t2: 'LHO2', t1: 'LO'},
+// Heal and tough boosts by tier, best first. The tower/heal model asks for a
+// minimum tier; any stocked tier at or above it covers the need.
+const TIER_CHAIN = {
+    tough: ['XGHO2', 'GHO2', 'GO'],
+    heal: ['XLHO2', 'LHO2', 'LO'],
 };
+const TIER_POS = {t3: 0, t2: 1, t1: 2};
 
-function waveNeed(loadout, waitFor, tier) {
+// The resource that stands in for a heal or tough part at the model's tier.
+// The asked tier is preferred; when the pad is short of it but holds enough
+// of a better tier, that better tier covers the need, so a T3-only pad is not
+// held for a T2 mineral nobody makes. With no stock to go on (or none
+// sufficient) it names the asked tier, which is what a shortfall reports.
+function tierResource(part, tier, amt, stocks) {
+    const chain = TIER_CHAIN[part];
+    const pos = TIER_POS[tier];
+    if (!chain || pos == null) return T3[part];
+    if (stocks) {
+        for (let i = pos; i >= 0; i--) {
+            if ((stocks[chain[i]] || 0) >= amt) return chain[i];
+        }
+    }
+    return chain[pos];
+}
+
+function waveNeed(loadout, waitFor, tier, stocks) {
     // An unboosted wave reserves nothing.
     if (tier === 'none') return {};
     const parts = loadout === 'melee' ? MELEE : (loadout === 'dismantle' ? DISMANTLE : RANGED);
@@ -57,8 +75,7 @@ function waveNeed(loadout, waitFor, tier) {
     for (let i = 0; i < parts.length; i++) {
         const part = parts[i];
         const amt = Math.ceil((WAVE[part] || 0) * scale);
-        const lower = tier && TIER_RES[part] && TIER_RES[part][tier];
-        if (amt > 0) need[lower || T3[part]] = amt;
+        if (amt > 0) need[tierResource(part, tier, amt, stocks)] = amt;
     }
     return need;
 }
@@ -71,7 +88,8 @@ function roomCovers(stocks, need) {
     return true;
 }
 
-function pickRoom(rooms, need, stocksOf) {
+// needArg is a need bag, or a function of a room's stocks that returns one.
+function pickRoom(rooms, needArg, stocksOf) {
     let best = null;
     let bestScore = Infinity;
     const list = rooms || [];
@@ -79,6 +97,7 @@ function pickRoom(rooms, need, stocksOf) {
         const room = list[i];
         if (!room || !room.name) continue;
         const stocks = stocksOf ? stocksOf(room.name) : null;
+        const need = typeof needArg === 'function' ? needArg(stocks) : needArg;
         const covers = roomCovers(stocks, need) ? 0 : 1;
         const score = covers * 1000 + (room.launch ? 0 : 100) + (room.dist || 0);
         if (score < bestScore || (score === bestScore && best && room.name < best.name)) {
@@ -96,7 +115,7 @@ function holdFresh(hold, now) {
 function decide(input) {
     const now = (input && input.now) || 0;
     const dest = input && input.dest;
-    const need = waveNeed(input && input.loadout, input && input.waitFor, input && input.tier);
+    const needOf = (stocks) => waveNeed(input && input.loadout, input && input.waitFor, input && input.tier, stocks);
     const hold = input && input.hold;
     const fresh = holdFresh(hold, now);
     if (!dest) return {hold: fresh ? hold : null, queue: false, reason: 'no dest'};
@@ -107,12 +126,13 @@ function decide(input) {
     // reaches the labs that boost it.
     if (input.spawnRoom) room = input.spawnRoom;
     if (!room) {
-        const picked = pickRoom(input.rooms, need, input.stocksOf);
+        const picked = pickRoom(input.rooms, needOf, input.stocksOf);
         room = picked && picked.name;
     }
     if (!room) return {hold: null, queue: false, reason: 'no room'};
 
     const stocks = input.stocksOf ? input.stocksOf(room) : null;
+    const need = needOf(stocks);
     const covered = roomCovers(stocks, need);
     const same = fresh && hold.dest === dest && hold.room === room;
     // A stocked pad keeps its original tick. A pad that is still short
