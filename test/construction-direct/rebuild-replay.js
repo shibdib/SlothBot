@@ -65,6 +65,13 @@ function run(botDir, roomName, rcl, ticks, opts) {
     let planRender = null;
     const towers0 = count(world, 'tower');
     const ramparts0 = count(world, 'rampart');
+    const xyOf = (o) => (o.pos ? o.pos.x + ',' + o.pos.y : o.x + ',' + o.y);
+    const oldSeal = world.snapshotObjects().filter((o) => o.structureType === 'rampart'
+        || o.structureType === 'constructedWall').map(xyOf);
+    let sealPlanned = null;
+    let sealBuiltTick = null;
+    let oldSealGoneTick = null;
+    let structsAtPlan = null;
     let ran = 0;
     for (let i = 0; i < ticks; i++) {
         world.beginTick();
@@ -97,6 +104,23 @@ function run(botDir, roomName, rcl, ticks, opts) {
             if (ext && ext.length && doc.getTowerHubs(r).length) {
                 planSummary = summarizePlan(r, doc, i);
                 planRender = render(r, doc, world);
+                structsAtPlan = r.find(FIND_STRUCTURES).map((o) => ({type: o.structureType, x: o.pos.x, y: o.pos.y,
+                    off: KEY_TYPES.indexOf(o.structureType) !== -1 && doc.rebuildOnPlan(r, o.structureType, o.pos) === false}));
+            }
+        }
+        if (started && planSummary) {
+            const r = Game.rooms[world.roomName];
+            try {
+                const rs = botRequire('planGeomRamparts').rebuildSealState(r);
+                if (rs && rs.spots) sealPlanned = Array.from(rs.set);
+                if (rs && rs.complete && sealBuiltTick === null) sealBuiltTick = i;
+            } catch (e) { /* older bots */ }
+            if (oldSealGoneTick === null && sealPlanned) {
+                const now = new Set(r.find(FIND_STRUCTURES).filter((o) => o.structureType === 'rampart'
+                    || o.structureType === 'constructedWall').map(xyOf));
+                const seal = new Set(sealPlanned);
+                const stray = oldSeal.filter((k) => !seal.has(k));
+                if (stray.length && stray.every((k) => !now.has(k))) oldSealGoneTick = i;
             }
         }
         if (i % 50 === 0 || i === ticks - 1) {
@@ -113,6 +137,8 @@ function run(botDir, roomName, rcl, ticks, opts) {
         defenses: {towers0, towersMin: towersMin === Infinity ? null : towersMin, towersEnd: count(world, 'tower'),
             ramparts0, rampartsMin: rampartsMin === Infinity ? null : rampartsMin, rampartsEnd: count(world, 'rampart')},
         planSummary, finalSummary: started ? summarizePlan(endRoom, doc, ran) : null,
+        oldSeal, sealPlanned, sealBuiltTick, oldSealGoneTick, structsAtPlan,
+        finalStructs: endRoom.find(FIND_STRUCTURES).map((o) => ({type: o.structureType, x: o.pos.x, y: o.pos.y})),
         planRender, finalRender: started ? render(endRoom, doc, world) : null,
         log, errors: errors.slice(0, 5).concat(world.errors.slice(0, 5))};
 }

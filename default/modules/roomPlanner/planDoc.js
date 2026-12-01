@@ -584,8 +584,9 @@ function sameObj(a, b) {
 function rebuildGate(room, obj, reason, opts) {
     if (!rebuildActive(room)) return {ok: true, why: 'no-rebuild'};
     const type = obj && (obj.structureType || obj.type);
-    if (type === STRUCTURE_RAMPART || type === 'rampart') {
-        return reason === 'hostile' ? {ok: true, why: 'hostile'} : {ok: false, why: 'seal-held'};
+    if (type === STRUCTURE_RAMPART || type === 'rampart' || type === STRUCTURE_WALL || type === 'constructedWall') {
+        if (reason === 'hostile') return {ok: true, why: 'hostile'};
+        return rebuildBarrierGate(room, obj);
     }
     if (REBUILD_SPECIALS.indexOf(type) !== -1) return rebuildGateSpecial(room, obj, type, opts);
     const watched = type === STRUCTURE_SPAWN || type === 'spawn'
@@ -659,6 +660,39 @@ function rebuildGate(room, obj, reason, opts) {
     if (used >= REBUILD_RETIRE_EXT_MAX) return {ok: false, why: 'rate'};
     if (!(opts && opts.dry)) rb.winN = used + 1;
     return {ok: true, why: 'bounded'};
+}
+
+/**
+ * Barriers during a staged rebuild: nothing comes down until the new seal
+ * (replanned around the new layout) is fully built; after that only barriers
+ * that are strays of the new plan (not on the seal, not covering a
+ * structure, not a walkway/trap/pad) retire, and never with hostiles in the room.
+ */
+function rebuildBarrierGate(room, obj) {
+    let geom = null;
+    try {
+        geom = require('planGeomRamparts');
+    } catch (e) {
+        return {ok: false, why: 'seal-held'};
+    }
+    if (!geom.rebuildSealState || !geom.isRemovableStrayBarrier) return {ok: false, why: 'seal-held'};
+    let st = null;
+    try {
+        st = geom.rebuildSealState(room);
+    } catch (e) {
+        return {ok: false, why: 'seal-held'};
+    }
+    if (!st.spots) return {ok: false, why: 'seal-unplanned'};
+    if (st.set.has(obj.pos.x + ',' + obj.pos.y)) return {ok: false, why: 'on-seal'};
+    if (!st.complete) return {ok: false, why: 'seal-held'};
+    if (hostilesPresent(room)) return {ok: false, why: 'hostiles'};
+    let stray = false;
+    try {
+        stray = geom.isRemovableStrayBarrier(obj.pos, room, st.set);
+    } catch (e) {
+        stray = false;
+    }
+    return stray ? {ok: true, why: 'old-seal'} : {ok: false, why: 'kept-barrier'};
 }
 
 /** Specials a staged rebuild moves; one of each, so the old one goes first. */
@@ -735,6 +769,17 @@ function rebuildStatus(room) {
     };
     if (getPlanMode(room) !== 'fastfill') {
         const structs = room.structures || [];
+        // old seal: barriers the new plan does not keep
+        try {
+            const geom = require('planGeomRamparts');
+            const st = geom.rebuildSealState(room);
+            if (st.spots) {
+                out.seal = {spots: st.spots, built: st.built, complete: st.complete};
+                groups.rampart = structs.filter((s) => s && s.pos
+                    && (s.structureType === STRUCTURE_RAMPART || s.structureType === STRUCTURE_WALL)
+                    && geom.isRemovableStrayBarrier(s.pos, room, st.set));
+            }
+        } catch (e) { /* optional */ }
         for (let i = 0; i < REBUILD_SPECIALS.length; i++) {
             const t = REBUILD_SPECIALS[i];
             groups[t] = structs.filter((s) => s && s.structureType === t);

@@ -74,7 +74,8 @@ installGame(E43);
     assert.strictEqual(r.ok, true);
     assert.strictEqual(r.dryRun, true);
     assert.strictEqual(r.variant, 0, 'dual-square fits E43S9');
-    assert.deepStrictEqual(r.hub, {x: 13, y: 32});
+    // Shared hub scorer tie-break: 14,32 seals with fewer ramparts than 13,32.
+    assert.deepStrictEqual(r.hub, {x: 14, y: 32});
     assert.strictEqual(r.rot, 2);
     assert.ok(r.stampExt >= 55, 'dual-square holds ~60 stamp extensions: ' + r.stampExt);
     assert.deepStrictEqual(room.memory, {}, 'dry run leaves memory untouched');
@@ -191,7 +192,7 @@ installGame(E43);
     assert.strictEqual(room.memory.forceFastfill, true);
     assert.ok(doc.rebuildActive(room), 'rebuild record started');
     assert.strictEqual(room.memory.rebuild.mode, 'fastfill');
-    assert.deepStrictEqual(room.memory.rebuild.hub, {x: 13, y: 32});
+    assert.deepStrictEqual(room.memory.rebuild.hub, {x: 14, y: 32});
     const again = A.convertRoomToFastfill(room);
     assert.strictEqual(again.already, true, 'second run does not redo an active rebuild');
 }
@@ -291,7 +292,16 @@ function rebuiltRoom() {
     }
 
     // C. ramparts: the seal stays for every reason but hostile
-    assert.strictEqual(gate(oldRampart, 'fastfill-replace').why, 'seal-held');
+    assert.strictEqual(gate(oldRampart, 'fastfill-replace').ok, false);
+    assert.ok(['seal-held', 'seal-unplanned'].indexOf(gate(oldRampart, 'fastfill-replace').why) !== -1);
+    // A replanned seal that is not fully built holds every old barrier;
+    // a barrier on the new seal is never retired.
+    global.ROOM_RAMPART_SPOTS = global.ROOM_RAMPART_SPOTS || {};
+    global.ROOM_RAMPART_SPOTS[room.name] = JSON.stringify([{x: 20, y: 21}, {x: 21, y: 21}]);
+    assert.strictEqual(gate(oldRampart, 'fastfill-replace').why, 'seal-held', 'new seal unbuilt: old ring stays');
+    const onSeal = obj('rampart', 20, 21);
+    assert.strictEqual(gate(onSeal, 'fastfill-replace').why, 'on-seal');
+    delete global.ROOM_RAMPART_SPOTS[room.name];
     assert.strictEqual(roads.mayRemoveBuilt(room, oldRampart, 'rampart-off-plan'), false);
     assert.strictEqual(gate(oldRampart, 'hostile').ok, true);
 
@@ -337,8 +347,14 @@ function rebuiltRoom() {
     assert.strictEqual(roads.mayRemoveBuilt(room, onExt, 'fastfill-replace'), false, 'on-plan tile kept');
     assert.strictEqual(roads.mayRemoveBuilt(room, other, 'rebuild-retire'), false, 'snapshot still holds other types');
     room._builtKeep = null;
-    assert.strictEqual(roads.mayRemoveBuilt(room, offExt, 'extension-clearance'), false,
-        'only rebuild reasons are exempt');
+    // During a rebuild the gate owns extensions for every reason (tower-hub,
+    // free-special, clearance...): off-plan only, paced, floored. The window
+    // is charged only when the removal is granted.
+    const n0 = room.memory.rebuild.winN || 0;
+    assert.strictEqual(roads.mayRemoveBuilt(room, onExt, 'tower-hub'), false, 'on-plan extension kept for any reason');
+    assert.strictEqual(room.memory.rebuild.winN || 0, n0, 'a refused removal does not use the retire window');
+    assert.strictEqual(roads.mayRemoveBuilt(room, offExt, 'extension-clearance'), true,
+        'off-plan extension: the rebuild gate decides, not the snapshot');
     // an ended rebuild restores the snapshot freeze
     doc.endRebuild(room);
     room._builtKeep = null;
@@ -397,7 +413,7 @@ function rebuiltRoom() {
     assert.strictEqual(gate(oldTower).why, 'no-built-replacement-tower');
     room.towers = [oldTower, obj('tower', hub.x + 3, hub.y + 3)];
     assert.strictEqual(gate(oldTower).ok, true);
-    assert.strictEqual(gate(obj('rampart', 20, 20)).why, 'seal-held');
+    assert.strictEqual(gate(obj('rampart', 20, 20)).ok, false, 'no seal planned yet: barriers held');
     const st = doc.rebuildStatus(room);
     assert.strictEqual(st.active, true);
     assert.strictEqual(st.mode, 'dynamic');

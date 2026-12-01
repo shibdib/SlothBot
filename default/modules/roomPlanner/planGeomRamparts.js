@@ -494,12 +494,21 @@ function addDynamicExtensionSeeds(room, seeds, seen) {
     if (!room.memory || !room.memory.dynamicLayout) return;
     const flood = room.hub ? getHubWalkableFlood(room) : null;
     const hub = room.hub;
-    const nearHub = (x, y) => !hub || chebyDistance(x, y, hub.x, hub.y) <= 6;
+    // Compact packs are bounded by walk order (selectCompactExtensions), so
+    // the whole planned pack goes inside the seal. The older sprawling packs
+    // keep the cheby-6 cap that stopped them dragging the seal down corridors.
+    let compact = false;
+    try {
+        compact = require('planGeomExtensions').compactPackEnabled(room);
+    } catch (e) { compact = false; }
+    const nearHub = (x, y) => !hub || compact || chebyDistance(x, y, hub.x, hub.y) <= 6;
     const planned = getDynamicExtensionProtectTiles(room);
     for (let i = 0; i < planned.length; i++) {
         if (!nearHub(planned[i].x, planned[i].y)) continue;
         addHubComponentSeed(seeds, seen, planned[i].x, planned[i].y, flood);
     }
+    // a staged rebuild seals the new pack, not the retiring extensions
+    if (room.memory.rebuild && room.memory.rebuild.on) return;
     const exts = room.extensions || [];
     for (let i = 0; i < exts.length; i++) {
         const e = exts[i];
@@ -604,11 +613,19 @@ function collectProtectSeeds(room, layout) {
         addSeed(seeds, seen, towers[i].x, towers[i].y);
     }
 
+    // A staged rebuild seals the new layout: retiring off-plan structures do
+    // not pull the min-cut out to the old core.
+    let offPlan = null;
+    try {
+        const pd = require('planDoc');
+        if (pd.rebuildActive(room)) offPlan = (s) => pd.rebuildOnPlan(room, s.structureType, s.pos) === false;
+    } catch (e) { offPlan = null; }
     const structs = room.structures || [];
     for (let i = 0; i < structs.length; i++) {
         const s = structs[i];
         if (!s || !s.pos || !isPrimaryHubType(s.structureType)) continue;
         if (baseLabs && s.structureType === STRUCTURE_LAB) continue;
+        if (offPlan && offPlan(s)) continue;
         if (s.structureType === STRUCTURE_LINK && chebyDistance(s.pos.x, s.pos.y, hub.x, hub.y) > 4) continue;
         addSeed(seeds, seen, s.pos.x, s.pos.y);
     }
@@ -907,6 +924,8 @@ function collectExistingBarrierKeys(room) {
  */
 function snapSpotsToExisting(room, spots, interior, terrain, exterior, hubWalkable) {
     if (!spots || !spots.length) return spots || [];
+    // The old ring must not pin a staged rebuild's new seal.
+    if (room && room.memory && room.memory.rebuild && room.memory.rebuild.on) return spots;
     const existing = collectExistingBarrierKeys(room);
     if (!existing.size) return spots;
 
@@ -2080,6 +2099,26 @@ function isQuadTrapTile(pos, room) {
     return getQuadTrapKeySet(room).has(xyKey(pos.x, pos.y));
 }
 
+/**
+ * Staged rebuild: the new seal is up when every planned perimeter spot holds
+ * a built rampart or wall. Old barriers retire only after that.
+ */
+function rebuildSealState(room) {
+    const spots = getPerimeterSpots(room.name) || [];
+    if (!spots.length) return {complete: false, spots: 0, built: 0, set: new Set()};
+    const set = new Set(spots.map((p) => p.x + ',' + p.y));
+    const have = new Set();
+    const structs = room.structures || [];
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (!s || !s.pos) continue;
+        if (s.structureType !== STRUCTURE_RAMPART && s.structureType !== STRUCTURE_WALL) continue;
+        const k = s.pos.x + ',' + s.pos.y;
+        if (set.has(k)) have.add(k);
+    }
+    return {complete: have.size === set.size, spots: set.size, built: have.size, set};
+}
+
 function isRemovableStrayBarrier(pos, room, perimeterSpotSet) {
     if (perimeterSpotSet.has(`${pos.x},${pos.y}`)) return false;
     if (hasBarrierUnderlay(pos)) return false;
@@ -2869,6 +2908,9 @@ function debugBarriers(room, options = {}) {
 }
 
 module.exports = {
+    computeMinCutSpots,
+    rebuildSealState,
+    isRemovableStrayBarrier,
     PERIMETER_PLAN_REV,
     QUAD_TRAP_TRIPWIRE_HITS,
     rampartCpuHigh,

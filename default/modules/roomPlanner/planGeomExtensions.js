@@ -585,8 +585,10 @@ function getExtensionClearanceViolation(room, pos, excluded, options) {
     if (excluded.has(`${pos.x},${pos.y}`)) return 'bunkerCore';
     if (!room.memory || !room.memory.dynamicLayout) return null;
     const hub = resolveHubXY(room);
-    if (hub && !isHubRelativeExtensionParity(hub, pos.x, pos.y)) return 'wrongParity';
     const planned = packedExtensionTile(room, pos.x, pos.y);
+    // compact packs use crosses (adjacent arms), so a planned tile is not held to parity
+    const parityFree = (options && options.skipParity) || (planned && compactPackEnabled(room));
+    if (hub && !parityFree && !isHubRelativeExtensionParity(hub, pos.x, pos.y)) return 'wrongParity';
     const exitClearance = options && options.exitClearance != null
         ? options.exitClearance
         : (planned ? EXTENSION_EXIT_CLEARANCE_MIN : EXTENSION_EXIT_CLEARANCE);
@@ -671,7 +673,7 @@ function classifyExtensionTile(room, pos, excluded, options) {
             if (extensionRoadAvoid(room).has(tileKey(pos.x, pos.y))) return 'protected';
         } catch (e) { /* roads optional */
         }
-        try {
+        if (!(options && options.skipExitCorridor)) try {
             if (require('planGeomRamparts').getExitOwnerCorridorKeys(room).has(tileKey(pos.x, pos.y))) {
                 return 'protected';
             }
@@ -679,11 +681,12 @@ function classifyExtensionTile(room, pos, excluded, options) {
     }
     // The fastfill extension list is the plan. A reserved walk must go around
     // it, not veto the tiles the stamp is supposed to build.
-    if (!plannedFastfill && reservedAccessKeys(room).has(tileKey(pos.x, pos.y))) return 'protected';
+    if (!plannedFastfill && !(options && options.skipReserved)
+        && reservedAccessKeys(room).has(tileKey(pos.x, pos.y))) return 'protected';
     // ignoreWall + ignoreCreep — creeps must not block construction planning.
     // A fresh dynamic rebuild may re-choose a tile that already holds an
     // extension (it stays put if chosen, retires if not).
-    const liveExt = !!(options && options.liveExtOk) && tileHoldsExtension(room, pos);
+    const liveExt = !!(options && (options.ignoreLive || (options.liveExtOk && tileHoldsExtension(room, pos))));
     if (!liveExt) {
         if (pos.checkForImpassible(true, true)) return 'impassible';
         if (pos.checkForConstructionSites()) return 'site';
@@ -3005,7 +3008,10 @@ function filterValidExtensionTiles(room, tiles) {
         // Built / sited extensions are impassible, but they still belong in the
         // packed plan. Dropping them used to shrink the pack every place tick.
         if (reason === 'impassible' || reason === 'structure' || reason === 'site') {
-            return tileHoldsExtension(room, pos) && !getExtensionClearanceViolation(room, pos, excluded);
+            // During a fresh dynamic rebuild a planned tile may still hold a
+            // retiring structure; it stays in the plan.
+            return (tileHoldsExtension(room, pos) || freshDynamicRebuild(room))
+                && !getExtensionClearanceViolation(room, pos, excluded);
         }
         return false;
     });
@@ -3158,7 +3164,10 @@ function buildLayoutBlockedSet(room, terrain) {
             if (terrain.get(x, y) === TERRAIN_MASK_WALL) blocked.add(tileKey(x, y));
         }
     }
-    const structs = room.structures || [];
+    // A fresh dynamic rebuild plans as if the room were empty: the old core
+    // is retiring, so its tiles are not obstacles (planned tiles still are).
+    const fresh = freshDynamicRebuild(room);
+    const structs = fresh ? [] : (room.structures || []);
     for (let i = 0; i < structs.length; i++) {
         const s = structs[i];
         if (!s || !s.pos) continue;
@@ -3170,7 +3179,7 @@ function buildLayoutBlockedSet(room, terrain) {
             blocked.add(tileKey(s.pos.x, s.pos.y));
         }
     }
-    const sites = room.constructionSites || [];
+    const sites = fresh ? [] : (room.constructionSites || []);
     for (let i = 0; i < sites.length; i++) {
         const s = sites[i];
         if (!s || !s.pos) continue;
@@ -3374,6 +3383,177 @@ function listFailedAccessGroups(seeds, blocked, extensionSet, groups) {
         if (!groups[g].tiles.some(t => reached.has(t.key))) failed.push(groups[g].id);
     }
     return failed;
+}
+
+/**
+ * Compact dynamic packing (E9S9 style): extensions go into the open tiles
+ * nearest the hub in walk order, as plus-shaped crosses first (centre + 4
+ * arms, fillers stand on the diagonals), then hub-parity checkerboard, then
+ * any tile. The access rules are the ones selectConnectivitySafeExtensions
+ * enforces (critical groups stay reachable, every extension keeps a reached
+ * stand), and haul-road/reserved-walk tiles keep their veto. The exit-owner
+ * corridor keys are not a veto here: they routed straight through small
+ * cores and pushed the whole pack down long corridors, and inside a seal
+ * nobody walks them. Candidate area grows only when the nearer tiles
+ * cannot hold the target, so there are no long runs.
+ */
+const COMPACT_PACK = true;
+const COMPACT_AREA_STEPS = [200, 280, 400];
+
+/**
+ * Compact packing is used by dynamic staged rebuilds and by rooms whose hub
+ * the shared scorer moved for compactness (room.memory.compactPack, kept so a
+ * later replan does not re-sprawl). A room whose economy-best hub stood keeps
+ * the wide fill: there the compact pack cost CPU and crowded the lab stamp
+ * (shard0-W8N3).
+ */
+function compactPackEnabled(room) {
+    if (!COMPACT_PACK || !room || !room.memory || !room.memory.dynamicLayout) return false;
+    return !!room.memory.compactPack || freshDynamicRebuild(room);
+}
+
+function selectCompactExtensions(room, hub, seeds, groups, blocked, excluded) {
+    if (!hub) return [];
+    const activeGroups = filterCurrentlyReachableGroups(seeds, blocked, groups);
+    const fresh = freshDynamicRebuild(room);
+    // Haul roads and reserved hub/source/controller walks keep their veto;
+    // the exit-owner corridors do not (inside a seal they are not walked).
+    const opts = {skipWrap: true, skipExitCorridor: true, skipParity: true,
+        liveExtOk: true, ignoreLive: fresh};
+    // walk order from the hub through tiles the layout leaves open
+    const dist = new Map();
+    const order = [];
+    const k0 = tileKey(hub.x, hub.y);
+    dist.set(k0, 0);
+    const q = [{x: hub.x, y: hub.y, key: k0}];
+    for (let qi = 0; qi < q.length; qi++) {
+        const c = q[qi];
+        const d = dist.get(c.key);
+        for (const [dx, dy] of OCTALS) {
+            const nx = c.x + dx;
+            const ny = c.y + dy;
+            if (nx < 1 || nx > 48 || ny < 1 || ny > 48) continue;
+            const key = tileKey(nx, ny);
+            if (dist.has(key)) continue;
+            // the core block around the hub is planned solid; walk out of it
+            const core = Math.max(Math.abs(nx - hub.x), Math.abs(ny - hub.y)) <= 2;
+            if (blocked.has(key) && (!core || Game.map.getRoomTerrain(room.name).get(nx, ny) === TERRAIN_MASK_WALL)) continue;
+            dist.set(key, d + 1);
+            const t = {x: nx, y: ny, key, walk: d + 1};
+            q.push(t);
+            if (!blocked.has(key)) order.push(t);
+        }
+    }
+    const validCache = new Map();
+    const valid = (t) => {
+        if (!t) return false;
+        if (validCache.has(t.key)) return validCache.get(t.key);
+        let ok = t.x >= 2 && t.x <= 47 && t.y >= 2 && t.y <= 47 && !excluded.has(t.key);
+        if (ok) ok = classifyExtensionTile(room, new RoomPosition(t.x, t.y, room.name), excluded, opts) === 'ok';
+        validCache.set(t.key, ok);
+        return ok;
+    };
+    let fails = 0;
+    const byKey = new Map(order.map((t) => [t.key, t]));
+    const chosenSet = new Set();
+    const chosen = [];
+    // Stands must be reachable from the core without leaving the compact
+    // area: a room-wide flood let a stand count as reached by a walk out of
+    // the base and back in through the (future) seal.
+    let areaKeys = null;
+    // One root on the core ring: a flood from every ring tile would count a
+    // pocket sealed off from the core as reached through its own ring tile.
+    // The hub collar (cheby <= 2) is left to links, towers and specials that
+    // are placed after the extensions, so the flood treats it as solid and
+    // roots on the cheby-3 ring.
+    const cheb = (t) => Math.max(Math.abs(t.x - hub.x), Math.abs(t.y - hub.y));
+    const coreSeeds = order.filter((t) => cheb(t) === 3);
+    const root = coreSeeds[0] || null;
+    const inner = (ext) => {
+        const seen = new Set();
+        const qq = [];
+        if (root && !ext.has(root.key)) {
+            seen.add(root.key);
+            qq.push(root);
+        }
+        for (let qi = 0; qi < qq.length; qi++) {
+            const c = qq[qi];
+            for (const [dx, dy] of OCTALS) {
+                const n = byKey.get(tileKey(c.x + dx, c.y + dy));
+                if (!n || seen.has(n.key) || ext.has(n.key) || cheb(n) <= 2 || (areaKeys && !areaKeys.has(n.key))) continue;
+                seen.add(n.key);
+                qq.push(n);
+            }
+        }
+        return seen;
+    };
+    const ringKeys = (function () {
+        const first = inner(new Set());
+        return coreSeeds.filter((t) => first.has(t.key)).map((t) => t.key);
+    })();
+    let reached = floodWalkReached(seeds, blocked, chosenSet);
+    const tryAdd = (tiles) => {
+        for (let i = 0; i < tiles.length; i++) chosenSet.add(tiles[i].key);
+        let ok = true;
+        for (let i = 0; i < tiles.length && ok; i++) {
+            if (!extensionHasWalkAccess(tiles[i].x, tiles[i].y, blocked, chosenSet)) ok = false;
+        }
+        let next = null;
+        if (ok) {
+            next = floodWalkReached(seeds, blocked, chosenSet);
+            if (activeGroups.length && !groupsHitFromReached(next, activeGroups)) ok = false;
+        }
+        if (ok) {
+            // every extension placed so far keeps a stand on the core-side walk
+            // and the ring around the core stays one connected walk
+            const core = inner(chosenSet);
+            for (let i = 0; i < ringKeys.length && ok; i++) {
+                if (!core.has(ringKeys[i]) && !chosenSet.has(ringKeys[i])) ok = false;
+            }
+            for (let i = 0; i < chosen.length && ok; i++) {
+                if (!extensionHasReachedStand(chosen[i].x, chosen[i].y, core)) ok = false;
+            }
+            for (let i = 0; i < tiles.length && ok; i++) {
+                if (!extensionHasReachedStand(tiles[i].x, tiles[i].y, core)) ok = false;
+            }
+        }
+        if (!ok) {
+            fails++;
+            for (let i = 0; i < tiles.length; i++) chosenSet.delete(tiles[i].key);
+            return false;
+        }
+        reached = next;
+        for (let i = 0; i < tiles.length; i++) chosen.push({x: tiles[i].x, y: tiles[i].y});
+        return true;
+    };
+    const TARGET = DYNAMIC_EXTENSION_TARGET;
+    for (let step = 0; step < COMPACT_AREA_STEPS.length && chosen.length < TARGET; step++) {
+        const area = order.slice(0, COMPACT_AREA_STEPS[step]);
+        const inArea = new Set(area.map((t) => t.key));
+        areaKeys = new Set(order.slice(0, COMPACT_AREA_STEPS[step] + 60).map((t) => t.key));
+        // crosses
+        for (let i = 0; i < area.length && chosen.length + 5 <= TARGET; i++) {
+            const c = area[i];
+            if (chosenSet.has(c.key)) continue;
+            const arm = [c];
+            for (const [dx, dy] of [[0, -1], [-1, 0], [1, 0], [0, 1]]) arm.push(byKey.get(tileKey(c.x + dx, c.y + dy)));
+            if (!arm.every((t) => t && inArea.has(t.key) && !chosenSet.has(t.key) && valid(t))) continue;
+            tryAdd(arm);
+        }
+        // hub-parity checkerboard
+        for (let i = 0; i < area.length && chosen.length < TARGET; i++) {
+            const t = area[i];
+            if (chosenSet.has(t.key) || !isHubRelativeExtensionParity(hub, t.x, t.y) || !valid(t)) continue;
+            tryAdd([t]);
+        }
+        // any tile
+        for (let i = 0; i < area.length && chosen.length < TARGET; i++) {
+            const t = area[i];
+            if (chosenSet.has(t.key) || !valid(t)) continue;
+            tryAdd([t]);
+        }
+    }
+    return chosen;
 }
 
 /** Staged dynamic rebuild: plan extensions as if the room were empty. */
@@ -3836,10 +4016,17 @@ function computeDynamicLayoutTiles(room) {
     const candidates = collectHubComponentExtensionCandidates(
         room, hub, excluded, flood, DYNAMIC_EXTENSION_CANDIDATE_CAP, true);
 
-    let extensions = selectConnectivitySafeExtensions(room, candidates, seeds, groups, blocked);
+    let extensions = null;
+    let compact = false;
+    if (compactPackEnabled(room)) {
+        extensions = selectCompactExtensions(room, hub, seeds, groups, blocked, excluded);
+        compact = extensions.length >= DYNAMIC_EXTENSION_TARGET;
+        if (!compact) extensions = null;
+    }
+    if (!extensions) extensions = selectConnectivitySafeExtensions(room, candidates, seeds, groups, blocked);
     // The wrap-pruned blob can run out of tiles in a maze or a swamp. Fill from
     // the real connected component; reserved paths are already excluded by classify.
-    if (extensions.length < DYNAMIC_EXTENSION_TARGET) {
+    if (!compact && extensions.length < DYNAMIC_EXTENSION_TARGET) {
         const wide = walkableFillTiles(room, hub, excluded, true);
         let reserved = reservedAccessKeys(room);
         try {
@@ -3852,10 +4039,12 @@ function computeDynamicLayoutTiles(room) {
         const more = planAccess.takeTiles(extensions, wide, reserved, DYNAMIC_EXTENSION_TARGET);
         if (more.length > extensions.length) extensions = more;
     }
-    extensions = pruneEnclosedWalkables(extensions, hub, terrain, blocked);
-    const blockedFill = new Set(blocked);
-    excluded.forEach(function (k) { blockedFill.add(k); });
-    extensions = applyRoadAdjacentFill(room, extensions, hub, blockedFill);
+    if (!compact) {
+        extensions = pruneEnclosedWalkables(extensions, hub, terrain, blocked);
+        const blockedFill = new Set(blocked);
+        excluded.forEach(function (k) { blockedFill.add(k); });
+        extensions = applyRoadAdjacentFill(room, extensions, hub, blockedFill);
+    }
     const extensionSet = new Set(extensions.map(p => tileKey(p.x, p.y)));
 
     const corridors = [];
@@ -4074,6 +4263,7 @@ module.exports = {
     getExtensionBatchMax,
     getExtensionPlacementLimit,
     classifyExtensionTile,
+    compactPackEnabled,
     fastfillPlannedExtension,
     extensionRoadAvoid,
     countPlaceableBunkerExtensions,

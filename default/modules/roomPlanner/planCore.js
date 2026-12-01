@@ -701,6 +701,41 @@ function stampCoreOffsetOf(structureType, room) {
     return null;
 }
 
+function retireOffPlanExtension(room, hub) {
+    const exts = room.extensions || [];
+    if (!exts.length) return false;
+    const level = (room.controller && room.controller.level) | 0;
+    const cap = (typeof CONTROLLER_STRUCTURES !== 'undefined' && CONTROLLER_STRUCTURES.extension
+        && CONTROLLER_STRUCTURES.extension[level]) | 0;
+    const sites = (room.constructionSites || []).filter((c) => c && c.structureType === STRUCTURE_EXTENSION).length;
+    const off = [];
+    let blocking = null;
+    for (let i = 0; i < exts.length; i++) {
+        const e = exts[i];
+        if (!e || !e.pos || rebuildOnPlan(room, 'extension', e.pos) !== false) continue;
+        off.push(e);
+        if (!blocking && (rebuildOnPlan(room, 'spawn', e.pos) === true || rebuildOnPlan(room, 'tower', e.pos) === true
+            || rebuildOnPlan(room, 'storage', e.pos) === true || rebuildOnPlan(room, 'terminal', e.pos) === true)) {
+            blocking = e;
+        }
+    }
+    if (!off.length) return false;
+    let pick = blocking;
+    if (!pick) {
+        if (!cap || exts.length + sites < cap) return false;
+        let best = -1;
+        for (let i = 0; i < off.length; i++) {
+            const d = Math.max(Math.abs(off[i].pos.x - hub.x), Math.abs(off[i].pos.y - hub.y));
+            if (d > best) {
+                best = d;
+                pick = off[i];
+            }
+        }
+    }
+    if (!pick || !require('planRoads').mayRemoveBuilt(room, pick, 'rebuild-retire')) return false;
+    return pick.destroy() === OK;
+}
+
 function replaceOffPlanFastfillCore(room, hub) {
     if (!room || !room.memory) return {destroyed: 0};
     if (room.memory.keepLiveLayout) return {destroyed: 0};
@@ -775,6 +810,27 @@ function replaceOffPlanFastfillCore(room, hub) {
             try {
                 if (require('planRoads').mayRemoveBuilt(room, sp, 'fastfill-replace')
                     && sp.destroy && sp.destroy() === OK) destroyed++;
+            } catch (e) { /* ignore */ }
+        }
+        // Dynamic rebuild: old extensions only came down when something else
+        // wanted their tile, so a moved base sat at the cap with the new tiles
+        // unbuilt. Retire one off-plan extension per beat (rebuildGate paces
+        // and floors it): first any on a planned core/tower tile, then, at the
+        // cap, the one farthest from the new hub.
+        if (!fastfill) {
+            try {
+                retireOffPlanExtension(room, hub);
+            } catch (e) { /* ignore */ }
+        }
+        // Old seal: once the replanned seal is fully built, retire its strays
+        // a few per beat (rebuildGate holds everything before that).
+        if (!fastfill) {
+            try {
+                const st = require('planGeomRamparts').rebuildSealState(room);
+                if (st.complete) {
+                    const r = require('planRamparts').cleanupOffPlanBarriers(room, {maxDestroy: 3, force: true});
+                    if (r && r.removed) destroyed += r.removed;
+                }
             } catch (e) { /* ignore */ }
         }
         try {
