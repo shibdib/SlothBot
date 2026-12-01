@@ -24,33 +24,33 @@ x wall
               ~                                   
              ~~~                                  
               ~                         L s       
-                                          .       
+                                         .        
                  ~~~                     .        
                 ~~~~~                   .         
            ~~    ~~~~                  .          
           ~~~     ~~                  .           
           ~~                         .            
-           ~eeeeee e                .             
+           ~eeeeeeee                .             
             e.......               .              
-            e.TeeeP.              .               
+            e.TeeeP.e             .               
             e.esese.e            .                
             e.CeLeC.e            .                
             e.esese.         ~   .                
-           eT.eeeeT.e        ~   .                
+           eT.eeeeT.         ~   .                
          ..es.......             .                
-         MLS.e   ..e             .                
-        W.@ese    .e             .                
-         PFeTe.   .e          L ..                
+         MLS.eBB BBe             .                
+        W.@eseBBB .e             .                
+         PFeTeB BB.e          L ..                
         ON  e.......            .                 
-            e.TeeeP..         ..s                 
+            e.TeeeP..          .s                 
             e.esese. .         .                  
             e.CeLeC.  .       .                   
              .esese.   .     .                    
              .eeeeT.    .   .                     
-           B .......     . .                      
-            BBB  C        .                 ....  
-           BBBB   e        .                .#### 
-          BB                .                     
+             .......     . .                      
+                 C        .                 ....  
+                  e        .                .#### 
+                            .                     
                              .L                   
                              ~..                  
                            ~~~  c                 

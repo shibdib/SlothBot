@@ -278,6 +278,107 @@ function emptyWalkable(_terrain, _tileObjs, x, y) {
     return !rules.isTerrainWall(_terrain, x, y);
 }
 
+function bfsPath(terrain, tileObjs, starts, goals, walkableFn, blocked) {
+    const goalSet = new Set();
+    for (const g of goals) {
+        if (g && g.x != null) goalSet.add(key(g.x, g.y));
+    }
+    const q = [];
+    const seen = new Set();
+    const parent = new Map();
+    for (const s of starts) {
+        if (!s || s.x == null) continue;
+        const k = key(s.x, s.y);
+        if (seen.has(k)) continue;
+        if (blocked && blocked.has(k)) continue;
+        if (!walkableFn(terrain, tileObjs, s.x, s.y) && !goalSet.has(k)) continue;
+        seen.add(k);
+        q.push(k);
+        if (goalSet.has(k)) return [{x: s.x, y: s.y}];
+    }
+    let qi = 0;
+    while (qi < q.length) {
+        const k = q[qi++];
+        const {x, y} = xy(k);
+        for (const [dx, dy] of DIRS8) {
+            const nx = x + dx;
+            const ny = y + dy;
+            if (nx < 0 || ny < 0 || nx > 49 || ny > 49) continue;
+            const nk = key(nx, ny);
+            if (seen.has(nk) || (blocked && blocked.has(nk))) continue;
+            if (!walkableFn(terrain, tileObjs, nx, ny) && !goalSet.has(nk)) continue;
+            seen.add(nk);
+            parent.set(nk, k);
+            if (goalSet.has(nk)) {
+                const path = [{x: nx, y: ny}];
+                let at = nk;
+                while (parent.has(at)) {
+                    at = parent.get(at);
+                    const p = xy(at);
+                    path.push(p);
+                }
+                return path;
+            }
+            if (!walkableFn(terrain, tileObjs, nx, ny)) continue;
+            q.push(nk);
+        }
+    }
+    return null;
+}
+
+function disjointPathCount(terrain, tileObjs, starts, goals, walkableFn, want) {
+    const blocked = new Set();
+    const startSet = new Set();
+    for (const s of starts) {
+        if (s && s.x != null) startSet.add(key(s.x, s.y));
+    }
+    const goalSet = new Set();
+    for (const g of goals) {
+        if (g && g.x != null) goalSet.add(key(g.x, g.y));
+    }
+    let n = 0;
+    const cap = want || 2;
+    for (let i = 0; i < cap; i++) {
+        const path = bfsPath(terrain, tileObjs, starts, goals, walkableFn, blocked);
+        if (!path) break;
+        n++;
+        for (const t of path) {
+            const k = key(t.x, t.y);
+            if (startSet.has(k) || goalSet.has(k)) continue;
+            blocked.add(k);
+        }
+    }
+    return n;
+}
+
+function exitApproachWidth(terrain, tileObjs, starts, exitTiles, walkFn, side) {
+    const fromCore = checks.flood(terrain, tileObjs, starts, walkFn);
+    const fromExit = checks.flood(terrain, tileObjs, exitTiles, walkFn);
+    let min = 99;
+    const onPath = (x, y) => {
+        const k = key(x, y);
+        return fromCore.has(k) && fromExit.has(k);
+    };
+    if (side === 'N' || side === 'S') {
+        const y0 = side === 'N' ? 1 : 33;
+        const y1 = side === 'N' ? 16 : 48;
+        for (let y = y0; y <= y1; y++) {
+            let w = 0;
+            for (let x = 1; x <= 48; x++) if (onPath(x, y)) w++;
+            if (w > 0 && w < min) min = w;
+        }
+    } else {
+        const x0 = side === 'W' ? 1 : 33;
+        const x1 = side === 'W' ? 16 : 48;
+        for (let x = x0; x <= x1; x++) {
+            let w = 0;
+            for (let y = 1; y <= 48; y++) if (onPath(x, y)) w++;
+            if (w > 0 && w < min) min = w;
+        }
+    }
+    return min === 99 ? 0 : min;
+}
+
 function minAdjDist(dist, x, y, extra) {
     let best = Infinity;
     if (dist.has(key(x, y))) best = dist.get(key(x, y));
@@ -1608,9 +1709,20 @@ function checkKeyPathsOpen(layout, objects, plan) {
         destGroup('controller', tiles, c.x, c.y);
     }
     const exits = checks.exitTiles(terrain);
+    metrics.exitWidth = {};
     for (const side of ['N', 'S', 'W', 'E']) {
         if (!exits[side].length) continue;
         destGroup(`${side} exit`, exits[side], exits[side][0].x, exits[side][0].y);
+        const emptyN = exitApproachWidth(terrain, tileObjs, emptyStarts, exits[side], emptyWalkable, side);
+        const plannedN = exitApproachWidth(terrain, tileObjs, starts, exits[side], checks.isOwnerWalkable, side);
+        metrics.exitWidth[side] = {empty: emptyN, planned: plannedN};
+        if (emptyN >= 2 && plannedN < 2) {
+            failures.push({
+                reason: `${side} exit corridor is ${plannedN}-wide (empty-room had ${emptyN})`,
+                x: exits[side][0].x,
+                y: exits[side][0].y,
+            });
+        }
     }
     return {name: 'key-paths-open', ok: failures.length === 0, failures, metrics};
 }

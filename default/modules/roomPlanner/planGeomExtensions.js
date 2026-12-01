@@ -76,7 +76,11 @@ const EXTENSION_MAX_WRAP = 4;
 // v15: never pack extras onto stamp/core/special tiles (rotation overlap and
 // special fallback used to leave 59/60 with open road shoulders). Fill any
 // placeable storage-net shoulder; persist replaced packs even at length 60.
-const EXTENSION_LAYOUT_VERSION = 15;
+// v16: last-pass extras stay inside the seal; reserved exit corridors keep
+// both lanes; dynamic lab stamp is reserved before fill.
+// v17: extras skip 2-wide exit corridors, lab stamp/collar, and spare-link
+// seats so skinny dynamic rooms still place 6 links / 10 labs.
+const EXTENSION_LAYOUT_VERSION = 18;
 
 /** C4: plan.anchors.hub first, then room.hub / legacy bunkerHub. */
 function resolveHubXY(room) {
@@ -313,11 +317,53 @@ function resolveLabHubXY(room) {
     return room.memory && room.memory.labHub ? room.memory.labHub : null;
 }
 
+function provisionalLabCenter(room) {
+    if (!room || !room.memory || !room.memory.dynamicLayout) return null;
+    if (room.memory._provLab && room.memory._provLab.x != null) return room.memory._provLab;
+    const hub = resolveHubXY(room);
+    if (!hub || !labTemplate) return null;
+    let terrain = null;
+    try {
+        terrain = Game.map.getRoomTerrain(room.name);
+    } catch (e) {
+        return null;
+    }
+    const wall = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
+    const core = reservedHubTileKeys(hub);
+    const ctrl = room.controller && room.controller.pos;
+    const openAt = (cx, cy) => {
+        for (let i = 0; i < labTemplate.length; i++) {
+            const x = cx + labTemplate[i].x;
+            const y = cy + labTemplate[i].y;
+            if (x < 2 || x > 47 || y < 2 || y > 47) return false;
+            if (terrain.get(x, y) === wall) return false;
+            if (core.has(x + ',' + y)) return false;
+            if (Math.max(Math.abs(x - hub.x), Math.abs(y - hub.y)) <= 3) return false;
+            if (ctrl && Math.max(Math.abs(x - ctrl.x), Math.abs(y - ctrl.y)) <= 3) return false;
+        }
+        return true;
+    };
+    for (let r = 4; r <= 12; r++) {
+        for (let dy = -r; dy <= r; dy++) {
+            for (let dx = -r; dx <= r; dx++) {
+                if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+                const cx = hub.x + dx;
+                const cy = hub.y + dy;
+                if (!openAt(cx, cy)) continue;
+                const found = {x: cx, y: cy};
+                room.memory._provLab = found;
+                return found;
+            }
+        }
+    }
+    return null;
+}
+
 function labStampKeys(room) {
     if (!room) return new Set();
     if (room._labStampKeysTick === Game.time && room._labStampKeys) return room._labStampKeys;
     const keys = new Set();
-    const hub = resolveLabHubXY(room);
+    const hub = resolveLabHubXY(room) || provisionalLabCenter(room);
     if (hub && labTemplate) {
         for (let i = 0; i < labTemplate.length; i++) {
             keys.add(`${hub.x + labTemplate[i].x},${hub.y + labTemplate[i].y}`);
@@ -333,7 +379,7 @@ function labCollarKeys(room) {
     if (!room) return new Set();
     if (room._labCollarKeysTick === Game.time && room._labCollarKeys) return room._labCollarKeys;
     const keys = new Set();
-    const hub = resolveLabHubXY(room);
+    const hub = resolveLabHubXY(room) || provisionalLabCenter(room);
     if (hub && labRoadTemplate) {
         for (let i = 0; i < labRoadTemplate.length; i++) {
             const x = hub.x + labRoadTemplate[i].x;
@@ -347,6 +393,68 @@ function labCollarKeys(room) {
     }
     room._labCollarKeys = keys;
     room._labCollarKeysTick = Game.time;
+    return keys;
+}
+
+/**
+ * Two economy-link seats next to storage. Dynamic rooms stop at hub+sources
+ * without these, so extras must not pack them.
+ */
+function spareLinkKeys(room) {
+    const keys = new Set();
+    if (!room || !room.memory || !room.memory.dynamicLayout) return keys;
+    if (roomLayoutMode(room) === 'fastfill') return keys;
+    if (room._spareLinkKeysTick === Game.time && room._spareLinkKeys) return room._spareLinkKeys;
+    let have = (room.links || []).length;
+    const sites = room.constructionSites || [];
+    for (let i = 0; i < sites.length; i++) {
+        if (sites[i] && sites[i].structureType === STRUCTURE_LINK) have++;
+    }
+    const sourceN = (room.sources && room.sources.length) || 0;
+    const linkWant = Math.min(6, 4 + sourceN);
+    const need = Math.max(0, Math.min(2, linkWant - have));
+    if (need === 0) {
+        room._spareLinkKeys = keys;
+        room._spareLinkKeysTick = Game.time;
+        return keys;
+    }
+    const hub = resolveHubXY(room);
+    if (!hub) return keys;
+    let terrain = null;
+    try {
+        terrain = Game.map.getRoomTerrain(room.name);
+    } catch (e) {
+        return keys;
+    }
+    const wall = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
+    const skip = reservedHubTileKeys(hub);
+    const labs = labStampKeys(room);
+    labs.forEach(function (k) { skip.add(k); });
+    const core = coreTemplate || [];
+    for (let e = 0; e < core.length; e++) {
+        const posList = core[e].pos || [];
+        for (let p = 0; p < posList.length; p++) {
+            skip.add((hub.x + posList[p].x) + ',' + (hub.y + posList[p].y));
+        }
+    }
+    const sx = hub.x + 1;
+    const sy = hub.y;
+    for (let r = 1; r <= 4 && keys.size < need; r++) {
+        for (let dy = -r; dy <= r && keys.size < need; dy++) {
+            for (let dx = -r; dx <= r && keys.size < need; dx++) {
+                if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+                const x = sx + dx;
+                const y = sy + dy;
+                if (x < 2 || x > 47 || y < 2 || y > 47) continue;
+                if (terrain.get(x, y) === wall) continue;
+                const k = x + ',' + y;
+                if (skip.has(k) || keys.has(k)) continue;
+                keys.add(k);
+            }
+        }
+    }
+    room._spareLinkKeys = keys;
+    room._spareLinkKeysTick = Game.time;
     return keys;
 }
 
@@ -367,6 +475,8 @@ function buildLayoutExcluded(room, hubOverride) {
             for (const k of labKeys) excluded.add(k);
             const collar = labCollarKeys(room);
             for (const k of collar) excluded.add(k);
+            const spare = spareLinkKeys(room);
+            for (const k of spare) excluded.add(k);
         }
         return excluded;
     }
@@ -410,6 +520,8 @@ function buildLayoutExcluded(room, hubOverride) {
         for (const k of labKeys) excluded.add(k);
         const collar = labCollarKeys(room);
         for (const k of collar) excluded.add(k);
+        const spare = spareLinkKeys(room);
+        for (const k of spare) excluded.add(k);
     }
     return excluded;
 }
@@ -467,6 +579,7 @@ function getExtensionClearanceViolation(room, pos, excluded, options) {
     if (!excluded) excluded = buildLayoutExcluded(room);
     if (labStampKeys(room).has(`${pos.x},${pos.y}`)) return 'labStamp';
     if (labCollarKeys(room).has(`${pos.x},${pos.y}`)) return 'labCollar';
+    if (spareLinkKeys(room).has(`${pos.x},${pos.y}`)) return 'spareLink';
     if (excluded.has(`${pos.x},${pos.y}`)) return 'bunkerCore';
     if (!room.memory || !room.memory.dynamicLayout) return null;
     const hub = resolveHubXY(room);
@@ -1337,6 +1450,13 @@ function fillRoadAdjacentExtras(room, tiles, opts) {
     try {
         getDynamicSpecialReservedKeys(room).forEach(function (k) { occupied.add(k); });
     } catch (e) { /* optional */ }
+    try {
+        if (room.memory && room.memory.dynamicLayout) {
+            labStampKeys(room).forEach(function (k) { occupied.add(k); });
+            labCollarKeys(room).forEach(function (k) { occupied.add(k); });
+            spareLinkKeys(room).forEach(function (k) { occupied.add(k); });
+        }
+    } catch (e) { /* optional */ }
     occupied.forEach(function (k) { blocked.add(k); });
     const cleaned = [];
     for (let i = 0; i < tiles.length; i++) {
@@ -1381,6 +1501,7 @@ function fillRoadAdjacentExtras(room, tiles, opts) {
         if (haveSet.has(k) || cluster.has(k) || blocked.has(k)) return false;
         if (emptyPath.has(k) || harvest.has(k) || roadSet.has(k)) return false;
         if (reservedWalk && reservedWalk.has(k)) return false;
+        if (!parity && pinchesExitCorridor(terrain, x, y, wall)) return false;
         if (!ignoreInterior && interior && interior.size && !interior.has(k)) return false;
         if (terrain.get(x, y) === wall) return false;
         if (!tileStandoffOk(x, y, 'extension', exitDist)) return false;
@@ -1505,10 +1626,10 @@ function fillRoadAdjacentExtras(room, tiles, opts) {
         if (!placed) scanRoads();
     }
 
-    if (tiles.length < DYNAMIC_EXTENSION_TARGET && !parity) {
+    if (tiles.length < DYNAMIC_EXTENSION_TARGET && !parity && o.allowLastPass !== false) {
         // Last pass: any legal road-adjacent tile. Ignore hop/parity/interior
-        // filters that left 56–59 with open shoulders still empty. Hop-cap
-        // still applies when the storage road flood exists.
+        // that left 56–59 with open shoulders still empty. Reserved exit
+        // corridors still skip, so a 2-wide notch is not packed.
         for (let y = 2; y <= 47 && tiles.length < DYNAMIC_EXTENSION_TARGET; y++) {
             for (let x = 2; x <= 47 && tiles.length < DYNAMIC_EXTENSION_TARGET; x++) {
                 if (!extraLegal(x, y, true, true, true)) continue;
@@ -1520,7 +1641,7 @@ function fillRoadAdjacentExtras(room, tiles, opts) {
             }
         }
     }
-    if (tiles.length < DYNAMIC_EXTENSION_TARGET) {
+    if (tiles.length < DYNAMIC_EXTENSION_TARGET && o.allowClassified !== false) {
         // Placement uses classifyExtensionTile. extraLegal is stricter
         // (reserved walks, hop 12, wrap) and left rooms at 17–56 with open
         // road shoulders Bob could see. Take any tile placement would accept.
@@ -1531,6 +1652,7 @@ function fillRoadAdjacentExtras(room, tiles, opts) {
             if (emptyPath.has(k) || harvest.has(k)) return false;
             if (reservedWalk && reservedWalk.has(k)) return false;
             if (x < 2 || x > 47 || y < 2 || y > 47) return false;
+            if (!parity && pinchesExitCorridor(terrain, x, y, wall)) return false;
             if (terrain.get(x, y) === wall) return false;
             try {
                 const classOpts = parity ? {exitClearance: EXTENSION_EXIT_CLEARANCE_MIN} : undefined;
@@ -1574,6 +1696,75 @@ function fillRoadAdjacentExtras(room, tiles, opts) {
         scanRoads();
     }
     return tiles;
+}
+
+function isTwoWideCorridorTile(terrain, x, y, wall) {
+    if (!terrain || typeof terrain.get !== 'function') return false;
+    const walk = (tx, ty) => {
+        if (tx < 0 || ty < 0 || tx > 49 || ty > 49) return false;
+        return terrain.get(tx, ty) !== wall;
+    };
+    if (!walk(x, y)) return false;
+    let col = 0;
+    let row = 0;
+    for (let i = -1; i <= 1; i++) {
+        if (walk(x + i, y)) col++;
+        if (walk(x, y + i)) row++;
+    }
+    return col === 2 || row === 2;
+}
+
+function pinchesExitCorridor(terrain, x, y, wall) {
+    if (!terrain || typeof terrain.get !== 'function') return false;
+    const walk = (tx, ty) => {
+        if (tx < 0 || ty < 0 || tx > 49 || ty > 49) return false;
+        return terrain.get(tx, ty) !== wall;
+    };
+    const pairAt = (ax, ay, horiz) => {
+        for (let d = -1; d <= 0; d++) {
+            const a = horiz ? ax + d : ax;
+            const b = horiz ? ay : ay + d;
+            const a2 = horiz ? a + 1 : a;
+            const b2 = horiz ? b : b + 1;
+            const left = horiz ? walk(a - 1, b) : walk(a, b - 1);
+            const right = horiz ? walk(a + 2, b) : walk(a, b + 2);
+            if (walk(a, b) && walk(a2, b2) && !left && !right) return horiz ? a : b;
+        }
+        return -1;
+    };
+    const runsToEdge = (a, horiz, dir) => {
+        if (horiz) {
+            const y0 = y + dir;
+            const yEdge = dir < 0 ? 1 : 48;
+            for (let ty = y0; dir < 0 ? ty >= yEdge : ty <= yEdge; ty += dir) {
+                if (!walk(a, ty) || !walk(a + 1, ty)) return false;
+            }
+            return true;
+        }
+        const x0 = x + dir;
+        const xEdge = dir < 0 ? 1 : 48;
+        for (let tx = x0; dir < 0 ? tx >= xEdge : tx <= xEdge; tx += dir) {
+            if (!walk(tx, a) || !walk(tx, a + 1)) return false;
+        }
+        return true;
+    };
+    if (y <= 16) {
+        const a = pairAt(x, y - 1, true);
+        if (a >= 0 && runsToEdge(a, true, -1) && (x === a || x === a + 1)) return true;
+    }
+    if (y >= 33) {
+        const a = pairAt(x, y + 1, true);
+        if (a >= 0 && runsToEdge(a, true, 1) && (x === a || x === a + 1)) return true;
+    }
+    if (x <= 16) {
+        const a = pairAt(x - 1, y, false);
+        if (a >= 0 && runsToEdge(a, false, -1) && (y === a || y === a + 1)) return true;
+    }
+    if (x >= 33) {
+        const a = pairAt(x + 1, y, false);
+        if (a >= 0 && runsToEdge(a, false, 1) && (y === a || y === a + 1)) return true;
+    }
+    return false;
 }
 
 function harvestKeysForFill(room, hub) {
@@ -1730,10 +1921,39 @@ function keepFastfillKeyPaths(room, filled) {
     tiles = fillRoadAdjacentExtras(room, tiles, {
         hub, geom, cluster, harvest, blocked, skipRoads: hubRoad, parity: false,
     });
+    if (terrain) {
+        const wallMask = typeof TERRAIN_MASK_WALL === 'number' ? TERRAIN_MASK_WALL : 1;
+        const kept = [];
+        for (let i = 0; i < tiles.length; i++) {
+            if (pinchesExitCorridor(terrain, tiles[i].x, tiles[i].y, wallMask)) continue;
+            kept.push(tiles[i]);
+        }
+        if (kept.length !== tiles.length) {
+            const blocked3 = obstaclesOf(clusterTiles);
+            for (let i = 0; i < kept.length; i++) blocked3.add(kept[i].x + ',' + kept[i].y);
+            tiles = fillRoadAdjacentExtras(room, kept, {
+                hub, geom, cluster, harvest, blocked: blocked3, skipRoads: hubRoad, parity: false,
+                allowClassified: false,
+                allowLastPass: false,
+            });
+        }
+    }
 
     let info = score(tiles);
+    const widenPath = (set) => {
+        const out = new Set(set);
+        set.forEach(function (k) {
+            const comma = k.indexOf(',');
+            const x = +k.slice(0, comma);
+            const y = +k.slice(comma + 1);
+            for (let dy = -1; dy <= 1; dy++) {
+                for (let dx = -1; dx <= 1; dx++) out.add((x + dx) + ',' + (y + dy));
+            }
+        });
+        return out;
+    };
     for (let guard = 0; !info.ok && tiles.length > clusterTiles.length && guard < 3; guard++) {
-        const onPath = info.plannedPath || info.emptyPath || new Set();
+        const onPath = widenPath(info.plannedPath || info.emptyPath || new Set());
         const relocated = [];
         for (let i = 0; i < tiles.length; i++) {
             const t = tiles[i];
@@ -3673,6 +3893,8 @@ module.exports = {
     shouldDeferDynamicSpecials,
     getDynamicSpecialAssignments,
     collectCriticalAccessGroups,
+    provisionalLabCenter,
+    spareLinkKeys,
     pickDynamicAccessRepair,
     clearDynamicExtensionPlanOnly,
     auditExtensionClearance,

@@ -29,16 +29,16 @@ x wall
                                                   
                                                   
                 e                                 
-                C..   eeee eeee                   
-                 .    e.......e                   
-                .Ls   e.TeeeP.                    
-                 .  B e.esese.                    
-                 .BBB e.CeLeC.                    
-                 .BBB e.esese.                    
-                 B.BBeT.eeeeT.                    
-                   ..esL......    .               
-            ##.    MLS.e   ..e    .#              
-            ##.   W.@ese c  .e    .#              
+                C.    ee  eeeee                   
+                  .   e.......                    
+                 Ls   e.TeeeP.                    
+                   .  e.esese. BB                 
+                   .  e.CeLeC.B B                 
+                 e..  e.esese.BB                  
+                e. . eT.eeeeT.BB                  
+                   ..esL......BB  .               
+             #.    MLS.e   ..e    .#              
+             #.   W.@ese c  .e    .#              
                    PFeTe.   .e    .               
                   ON  e.......                    
                       e.TeeeP.                    

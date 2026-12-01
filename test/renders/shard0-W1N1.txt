@@ -18,10 +18,10 @@ x wall
                                                   
                                                   
               s                          ~        
-            ..                         .#x        
-             L.                        .#         
-              . ~                      .#         
-             . ~~~                     ..   x     
+             ..                        .#x        
+            .L                         .#         
+            .   ~                      .#         
+            .  ~~~                     ..   x     
        ~    .    ~                          ###   
            .     ~                         ....   
        L  ......                       .. ~       
@@ -35,11 +35,11 @@ x wall
        ~~             ..     e.esese.     ~~~ .#  
                         .. ~eT.eeeeT. ~   ~~~ .#  
                           ..es.......~~~~ ~   .#  
-                          MLS.e   ..e         .#  
-                      BB W.@ese    .e         .#  
-                ~~~  BBB..PFeTe.~~~.e         .#  
-        ~~      ~~~   BB.ONC e.......~~~      .#  
-    ~   ~~~~~~   ~   BBB .e  e.TeeeP. ~       .#  
+                          MLS.eBBB..e         .#  
+                         W.@eseBBBB.e         .#  
+                ~~~     ..PFOTeB~BB.e         .#  
+        ~~      ~~~    ..CN  e.......~~~      .#  
+    ~   ~~~~~~   ~   ~ ~e.e  e.TeeeP. ~       .#  
         ~~         ~     .   e.esese. ~       .## 
                    ~~~       e.CeLeC.         ..  
                    ~~        e.esese.             

@@ -32,17 +32,17 @@ x wall
                    .           ..                 
                   .            #.                 
                 ..               .                
-                .C               .  eeeeee ee     
-                 .e              .  e.......e     
-                 .               .   .TeeeP.  ..  
-                                 .  e.esese.e .## 
+                .C                . eeeeeeeee     
+                 .e              e .e.......e     
+                 .                 .e.TeeeP.e ..  
+                                  . e.esese.e .## 
                                  .  e.CeLeC.  .#  
-                                ..  e.esese.  .#  
-                              c.L  eT.eeeeT.e .#  
-                               ....es.......  .#  
-                                 MLS.eBBB..e  .## 
+                               ...  e.esese.  .#  
+                              c.L. eT.eeeeT.  .#  
+                               .O..es.......  .#  
+                                 MLS.eBBBB.e  .## 
                                  .@eseBBBB.e  ..  
-                                 PFeTe.BBB.e      
+                                 PFWTeB B .e      
                                  N  e.......      
                                     e.TeeeP.      
                                     e.esese.      
@@ -51,7 +51,7 @@ x wall
                            ##.       .eeeeT.      
                             #.       .......      
                             #.        .           
-                            #.        L.          
+                            #.        L..         
                             #.          .         
                             #.          s         
                            x#.                    

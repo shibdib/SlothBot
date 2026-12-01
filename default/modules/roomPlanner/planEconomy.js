@@ -35,6 +35,7 @@ const {
     coreTemplate,
     reservedHubTileKeys,
     fastfillSquareLinkPositions,
+    roomLayoutMode,
 } = require('planTemplates');
 const {
     findBestContainerPos,
@@ -1343,6 +1344,17 @@ function extraHasLink(extras, link) {
 }
 
 /**
+ * Hub + controller + two economy slots + one dump per source.
+ * 1-source rooms want 5; 2-source rooms want the RCL8 cap of 6.
+ */
+function expectedOwnedLinks(room) {
+    const rcl = controllerRcl(room);
+    const cap = CONTROLLER_STRUCTURES[STRUCTURE_LINK][rcl] || 0;
+    const sources = (room.sources && room.sources.length) || 0;
+    return Math.min(cap, 4 + sources);
+}
+
+/**
  * Keep at most: 1 hub (stamp tile, or a ring fallback only if the stamp is a
  * wall), 1 dump per source, 1 controller-area (hub receiver is never this slot),
  * 1 remote per active exit. Everything else is extra.
@@ -1507,10 +1519,50 @@ function classifyRoomLinks(room) {
         }
     }
 
+    const want = Math.min(cap, 4 + sources.length);
+    let keptN = 0;
+    for (const id in keep) keptN++;
+    const leftover = [];
     for (let i = 0; i < links.length; i++) {
         const l = links[i];
         if (keep[l.id] || extraHasLink(extras, l)) continue;
-        extras.push({link: l, reason: 'stray'});
+        leftover.push(l);
+    }
+    const origin = (room.storage && room.storage.pos) || room.hub;
+    leftover.sort((a, b) => {
+        if (!origin) return 0;
+        const da = Math.max(Math.abs(a.pos.x - origin.x), Math.abs(a.pos.y - origin.y));
+        const db = Math.max(Math.abs(b.pos.x - origin.x), Math.abs(b.pos.y - origin.y));
+        return da - db;
+    });
+    for (let i = 0; i < leftover.length; i++) {
+        if (keptN < want) {
+            keep[leftover[i].id] = 'storage';
+            keptN++;
+        } else {
+            extras.push({link: leftover[i], reason: 'stray'});
+        }
+    }
+    // Economy seats next to storage are not a second controller link.
+    // Destroying them as duplicate-controller left skinny rooms at 4/6.
+    if (origin) {
+        const keptExtras = [];
+        for (let i = 0; i < extras.length; i++) {
+            const ex = extras[i];
+            if (!ex || !ex.link || keep[ex.link.id]) continue;
+            const reason = ex.reason;
+            const p = ex.link.pos;
+            if ((reason === 'duplicate-controller' || reason === 'duplicate-remote')
+                && keptN < want && p
+                && Math.max(Math.abs(p.x - origin.x), Math.abs(p.y - origin.y)) <= 8) {
+                keep[ex.link.id] = 'storage';
+                keptN++;
+                continue;
+            }
+            keptExtras.push(ex);
+        }
+        extras.length = 0;
+        for (let i = 0; i < keptExtras.length; i++) extras.push(keptExtras[i]);
     }
 
     if (!hubKeep && cap > 0 && links.length >= cap && !extras.length) {
@@ -1617,6 +1669,21 @@ function isWantedLinkSite(pos, room, classified) {
             if (remoteExitCovered(room, anchors[a], classified)) continue;
             return true;
         }
+    }
+    const sourceN = (room.sources || []).length;
+    const want = Math.min(classified.cap, 4 + sourceN);
+    let keptN = 0;
+    for (const id in classified.keep) keptN++;
+    if (keptN < want) {
+        const origin = (room.storage && room.storage.pos) || room.hub;
+        if (origin && Math.max(Math.abs(pos.x - origin.x), Math.abs(pos.y - origin.y)) <= 8) {
+            return true;
+        }
+        try {
+            if (require('planGeomExtensions').spareLinkKeys(room).has(pos.x + ',' + pos.y)) {
+                return true;
+            }
+        } catch (e) { /* optional */ }
     }
     return false;
 }
@@ -1892,8 +1959,7 @@ function placeLinks(room) {
                 }
                 if (site) {
                     details.push({step: 'controller', reason: 'site', busy: true});
-                    return {placed, details, reason: 'controller-site'};
-                }
+                } else {
 
                 let candidates = collectControllerLinkCandidates(room, srcCont, false);
                 if (!candidates.length && shareWithNeighbor) {
@@ -1933,6 +1999,7 @@ function placeLinks(room) {
                         break;
                     }
                 }
+                }
             }
         } else {
             const srcCont = neighborSourceContainer(room);
@@ -1962,9 +2029,6 @@ function placeLinks(room) {
             const r = buildSourceLink(room, neighborSource);
             details.push(Object.assign({step: 'source-neighbor'}, r));
             if (r.ok) placed++;
-            if (r.busy) {
-                return {placed, details, reason: 'source-neighbor-site'};
-            }
         }
     }
 
@@ -1978,9 +2042,6 @@ function placeLinks(room) {
             const r = buildSourceLink(room, sortedSources[1]);
             details.push(Object.assign({step: 'source1'}, r));
             if (r.ok) placed++;
-            if (r.busy) {
-                return {placed, details, reason: 'source1-site'};
-            }
         }
     }
 
@@ -2039,6 +2100,80 @@ function placeLinks(room) {
                 if (res.code === FailureCodes.SITE_BUDGET_ROOM
                     || res.code === FailureCodes.SITE_BUDGET_GLOBAL
                     || res.code === FailureCodes.BUDGET_RESERVED_FOR_HIGHER) {
+                    break;
+                }
+            }
+        }
+    }
+
+    // Fill remaining owned-link slots (square-equivalent economy links) so
+    // skinny dynamic rooms still hit 5/6 rather than stopping at hub+sources.
+    // Fastfill squares already are those seats; a storage pad on a through-road
+    // splits the hauler net (gen-sources hop-21 extras).
+    if (roomLayoutMode(room) !== 'fastfill'
+        && placed < MAX_SITES_PER_SUBPHASE && canPlaceNonHub()
+        && currentLinks + placed < expectedOwnedLinks(room)
+        && currentLinks + placed < linkLimit) {
+        const origin = (room.storage && room.storage.pos) || room.hub;
+        if (origin) {
+            const skip = reservedHubTileKeys(room.hub || origin);
+            const core = coreTemplate || [];
+            if (room.hub) {
+                for (let e = 0; e < core.length; e++) {
+                    const posList = core[e].pos || [];
+                    for (let p = 0; p < posList.length; p++) {
+                        skip.add((room.hub.x + posList[p].x) + ',' + (room.hub.y + posList[p].y));
+                    }
+                }
+            }
+            const candidates = [];
+            const reserved = new Set();
+            try {
+                require('planGeomExtensions').spareLinkKeys(room).forEach(function (k) {
+                    if (skip.has(k)) return;
+                    const comma = k.indexOf(',');
+                    const x = +k.slice(0, comma);
+                    const y = +k.slice(comma + 1);
+                    reserved.add(k);
+                    candidates.push(new RoomPosition(x, y, room.name));
+                });
+            } catch (e) { /* optional */ }
+            for (let r = 1; r <= 8; r++) {
+                for (let dy = -r; dy <= r; dy++) {
+                    for (let dx = -r; dx <= r; dx++) {
+                        if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+                        const x = origin.x + dx;
+                        const y = origin.y + dy;
+                        if (x < 2 || x > 47 || y < 2 || y > 47) continue;
+                        if (skip.has(x + ',' + y) || reserved.has(x + ',' + y)) continue;
+                        candidates.push(new RoomPosition(x, y, room.name));
+                    }
+                }
+            }
+            for (let i = 0; i < candidates.length && placed < MAX_SITES_PER_SUBPHASE
+                && currentLinks + placed < expectedOwnedLinks(room); i++) {
+                const pos = candidates[i];
+                if (!pos || (pos.checkForWall && pos.checkForWall())) continue;
+                if (linkTileOnRoadNet(pos, room)) continue;
+                if (!isPlannerShadow(room) && reserved.has(pos.x + ',' + pos.y)) {
+                    const structs = pos.lookFor(LOOK_STRUCTURES) || [];
+                    for (let b = 0; b < structs.length; b++) {
+                        if (structs[b].structureType !== STRUCTURE_EXTENSION) continue;
+                        try {
+                            if (!require('planRoads').mayRemoveBuilt(room, structs[b], 'link')) continue;
+                            structs[b].destroy();
+                        } catch (e) { /* ignore */ }
+                    }
+                }
+                const res = tryPlaceLink(room, pos);
+                if (res.ok) {
+                    placed++;
+                    noteLayerTile(room, 'links', pos);
+                    details.push({step: 'storage', status: 'placed', x: pos.x, y: pos.y});
+                    break;
+                }
+                if (res.code === FailureCodes.SITE_BUDGET_ROOM
+                    || res.code === FailureCodes.SITE_BUDGET_GLOBAL) {
                     break;
                 }
             }

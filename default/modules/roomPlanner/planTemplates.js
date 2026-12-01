@@ -1213,6 +1213,13 @@ function fastfillStampLeavesExits(terrain, hubX, hubY, rot, variant) {
         if (x < 0 || x > 49 || y < 0 || y > 49) continue;
         blocked[hopIndex(x, y)] = 1;
     }
+    const cluster = geom.cluster || [];
+    for (let i = 0; i < cluster.length; i++) {
+        const x = hubX + cluster[i].x;
+        const y = hubY + cluster[i].y;
+        if (x < 0 || x > 49 || y < 0 || y > 49) continue;
+        blocked[hopIndex(x, y)] = 1;
+    }
     const seen = new Uint8Array(2500);
     const q = [];
     const push = (x, y) => {

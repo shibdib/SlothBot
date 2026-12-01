@@ -559,6 +559,14 @@ function checkCompleteness(layout, objects, C, plan) {
             }
             continue;
         }
+        if (type === 'link') {
+            const sources = (layout && layout.sources && layout.sources.length) || 0;
+            const wantLinks = rules.expectedLinkCount(sources, C);
+            if (n < wantLinks) {
+                failures.push({reason: `${type} incomplete: ${n}/${wantLinks}`, x: null, y: null});
+            }
+            continue;
+        }
         if (n < cap) {
             let reason = `${type} incomplete: ${n}/${cap}`;
             if (type === 'extension' && plan && plan.meta && plan.meta.extensionBackfillShort) {
@@ -606,4 +614,5 @@ module.exports = {
     EPHEMERAL_TYPES,
     exitTiles,
     isOwnerWalkable,
+    flood,
 };

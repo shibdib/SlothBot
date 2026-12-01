@@ -28,24 +28,24 @@ x wall
                                                   
                                                   
                                          ~        
-             .......                     ~        
-             .Teeee.e                             
-             .esese.e                             
-             .CeLeC.e                             
-             .esese.e                             
-            ~.PeeeT.e                             
+             ........                    ~        
+             .Teeee.e.                            
+             .esese.e.                            
+             .CeLeC.e. .                          
+             .esese.e..                           
+            ~.PeeeT.ee                            
              .......e  NO                         
-             e.  ~.eTPFP                          
-             e.    ese@.W   BBB                   
-             e..   e.SLM.    BB                   
-             .......se.. .  B B                   
-             .Teeee.Te    . BB                    
-            L.esese.e      ...B                   
-             .CeLeC.e         ..                  
-  ..       s..esese.e          .                  
-   #        .. eeeT.e           .                 
-   x         .......             ...              
-             e eeeeee               .             
+             eBBB~BeTPFP                          
+             e.B BBese@.W                         
+             e..BBBe.SLM.                         
+             .......se.. .                        
+             .Teeee.Te    .                       
+            L.esese.e      ...                    
+            ..CeLeC.e         ..                  
+  ..       s~.esese.e          .                  
+   #         . eeeT.e           .                 
+   x         .......e            ...              
+            eeeeeeeee               .             
                                      .            
       x#.                           .L.           
        #.                          .   ..         
@@ -55,8 +55,8 @@ x wall
         ..... ....           ..x           . x x  
         ####   ##      ......C ..         .       
        x x     x       ###### e          ..       
-                          x x          L .        
-                                         .        
+                          x x          L.         
+                                        .         
                                          s        
                                                   
                                         ~         

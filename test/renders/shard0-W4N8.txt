@@ -23,29 +23,29 @@ x wall
                                                   
                                                   
    ~      ~~~                                     
-   ~      ~  ~                    ......          
-   ~                             .eeeeee.ee       
-    ~                           . e.......e       
-                               .  e.TeeeP.e       
-     ~        .......  L      B.  e.esese.e       
+   ~      ~  ~                                    
+   ~                              eeeeeeeee       
+    ~                             e.......e       
+                                  e.TeeeP.e       
+     ~        .......  L      B   e.esese.        
      ~      ..       .        BB Be.CeLeC.        
      ~~     .         . .s    BBB e.esese.        
-     ~~     . e        .      BBBeT.eeeeT.        
-     ~       C         .       ..es.......        
+     ~~     . e        .     .BBBeT.eeeeT.        
+     ~       C         .    .  ..es.......        
                    ~   ..    ..MLS.e   ..e        
                    ~~    .....W.@ese    .e        
-                   ~         ..PFeTe.   .e   .    
-                             .LN  e.......   .#   
-                              ..  e.TeeeP.   .#   
-                                c.e.esese.   .#   
-     ~~                           e.CeLeC.   .#x  
-     ~~                            .esese.   .#   
-    ~~~                            .eeeeT.   .#x  
-     ~                             .......   .#   
-                                    .        .#x  
-                                     .       .#   
-                                      .      .#x  
-                   ~                   .      #   
+                   ~      .    PFOTe.   .e   .    
+                           .. LN  e.......   .#   
+                          . e...  e.TeeeP.   .#   
+                        ..      c.e.esese.   .#   
+     ~~                 .         e.CeLeC.   .#x  
+     ~~                .          ..esese.   .#   
+    ~~~                .         ...eeeeT.   .#x  
+     ~                 .        .. .......   .#   
+                        .      .    .        .#x  
+                        ..    .      .       .#   
+                         ..  .        .      .#x  
+                   ~       ...         .      #   
                    ~~                   .      x  
                                          .        
                                           .       

@@ -407,16 +407,22 @@ function reserveChain(reserved, parent, blocked, tileKey) {
                 if (!blocked.has(sideA)) reserved.add(sideA);
                 else if (!blocked.has(sideB)) reserved.add(sideB);
             } else {
-                // Cardinal step: keep one perpendicular tile so the road can
-                // be two wide. A single-tile road is a choke.
+                // Cardinal step: keep the remaining lane of a 2-wide corridor
+                // (only one perp is open). In open terrain both sides are open
+                // — reserve one shoulder, not a 3-wide strip through the base.
                 const perps = dx ? [[0, 1], [0, -1]] : [[1, 0], [-1, 0]];
+                const openPerps = [];
                 for (let p = 0; p < perps.length; p++) {
                     const sx = x + perps[p][0];
                     const sy = y + perps[p][1];
                     const side = keyOf(sx, sy);
                     if (!inBounds(sx, sy) || blocked.has(side)) continue;
-                    reserved.add(side);
-                    break;
+                    openPerps.push(side);
+                }
+                if (openPerps.length <= 1) {
+                    for (let p = 0; p < openPerps.length; p++) reserved.add(openPerps[p]);
+                } else {
+                    reserved.add(openPerps[0]);
                 }
             }
         }

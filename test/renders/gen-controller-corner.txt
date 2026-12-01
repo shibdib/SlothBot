@@ -16,8 +16,8 @@ x wall
                                                   
                                                   
                                                   
-   c.                                             
-     .                                            
+   c                                              
+    ..                                            
     L .                                           
        .                                          
         .                                         
@@ -29,13 +29,13 @@ x wall
               .   L   #.             . .#         
                .   ####.            .  .#         
                 .###s...           .   .#         
-                 ....  .   eeeeee .e   .#         
-                 #.    .   e.......e   .#x        
+                 ....  .   eeeeeeeee   .#         
+                 #.    .   e.......    .#x        
                 x#..  ..   e.TeeeP.    .#         
                  #. ...    e.esese.    .#x        
-                x#. ..BBBB e.CeLeC.   ..#         
-                 #... .BBB e.esese.   .##x        
-                x#..  B.BBeT.eeeeT.   .#x         
+                x#. ..BB   e.CeLeC.   ..#         
+                 #... BBBB e.esese.   .##x        
+                x#..  BBBBeT.eeeeT.   .#x         
                  #..    ..es.......   .#          
                 x#..    MLS.e   ..e   .#x         
                  #..   W.@ese    .e   .#          
@@ -52,7 +52,7 @@ x wall
                       #..             .#x         
                      x##...............#          
                       x#################x         
-                       x x x x x x x x x          
+                       x x x x x x x x            
                                                   
                                                   
                                                   

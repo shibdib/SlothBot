@@ -858,8 +858,10 @@ points = 1 + Math.floor(Math.log10(ticksOfContinuousOperation))
   pool / Chebyshev-14 / 24-candidate cap), extending spur roads as
   needed; key-path trim relocates instead of dropping. Dynamic specials
   (factory / observer / nuker / powerSpawn) take hub extension slots at
-  RCL 8; displaced extras land elsewhere. Harvest roads behind the wall
-  ring are pruned. Nuke replan keeps `plan.anchors.hub`.
+  RCL 8; displaced extras land elsewhere.   Harvest roads behind the wall
+  ring are pruned. Nuke replan keeps `plan.anchors.hub`. 1-source rooms
+  expect 5 links (not a padded 6th). Skinny dynamic rooms still place
+  6 links / 10 labs / 6 towers. Exit corridors stay 2-wide (gen-tiny N).
 - **2026-11-30** — Fastfill unfilled extras are road-lined stamps (plus /
   diagonal fields, ≤6 extras per road, plus-road spurs if short). Seat-
   adjacent cluster tiles skip the hauler hop filter. After extras land,

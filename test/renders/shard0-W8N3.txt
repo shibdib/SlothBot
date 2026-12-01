@@ -30,7 +30,7 @@ x wall
                ~         ~~~~.                    
                ~         ~~~  .                   
                           ~    .                  
-                              .                   
+                                .                 
                                .                  
                                 .  ~~~            
                                  .~~~~            
@@ -40,26 +40,26 @@ x wall
      ~~~                         .                
                                 .                 
                                .                  
-                              .    ~              
-                             .     ~~             
-                         e ..                     
+                      .       .    ~              
+                       .    ..     ~~             
+                        .  ..e                    
                          ...e                     
-                         ..e         ~            
-                        ..e.e         ~           
+                         ..e.e       ~            
+                        ..e e         ~           
                        ..e.e          ~           
                      ...e e                       
-                   T ..e.e                        
-      e e            .                            
-      .e.           .                             
-      e.e          .                              
-       e.e e      c .    e.e                      
-      e.e.e.     s ..   T.T                       
-       e e. .      L..  .e.e                      
-        e.e. s    PPP.B.T T                       
-       e.e  ... ~~M@SB. .e.e                      
-        e.   .L.~~ L .BBB.T.e.e          ~        
-       e.e     ~.~. .BBBB~.e.e.e.e     ~~~~       
-       .e.    ..........B~e.e.e.e.e~  ~~~~~       
-       e e    #########.~~ e    .e.e  ~~~~        
+     e e           T ..e.e                        
+     .e.e            .                            
+     e.e.           .                             
+     .e.e            .                            
+    .e e.e e      c .     .e                      
+    e e.e.e.     s ...FT T~.                      
+     e.e e. .     .L  .N. .e                      
+        e.e. s   .PPPLW.T.            BBBB        
+       e e. ... ..M@SLTO  .e           BBB        
+       .e.   .L.~~ LL   T e.e.e        B ~        
+       e.e     ~.~~     ~~ e.e.e.e     BB~~       
+       .e.    ..........~~e.e.e.e.e~  ~~~~~       
+       e e    #########e~~ e    .e.e  ~~~~        
                       # ~              ~~         
                                                   

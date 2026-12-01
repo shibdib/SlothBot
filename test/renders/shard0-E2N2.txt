@@ -24,39 +24,39 @@ x wall
                                     c             
                                      .L           
                                       .           
-                     x               .            
-                      #.            .             
-                     x#.           . .e           
-                      #.          . .e.e.e        
-                      #.         .e.e.e.e         
-                      #T        .e   e.e.e        
-                         T     ...e  .e.e         
-                              .. e.e.e.e.e        
-                             .N O  .e.e.e         
-                            ... .e e.e.e.e        
-                          ..PPP.  T.e.e.e.        
-                          .#M@S .e.e.e.e e        
-                   . . . .  FLW  .T.e.e.e         
-                 s. . . .      B e.e.e            
-                  .           BBB T.e             
-                 L.           BBB  e.    e        
-                   .         BBB   .e.  e.        
-                    .             .e e.e.e        
-                   .               .e e.e         
-                  .                 .e e.         
-                 .       .           .e e         
-                  .     #.            .e          
-                   .    #.            e T         
-                    .                             
-                     .                            
+                                    ..            
+                               e   ..e            
+                              e.  ..e.e           
+                                . .e.e            
+                                 .e.e.e           
+                   e e          .    e.e          
+        .          .e.         ...e  .e           
+       #...        e.e        .. e.e.e.e          
+         #          e.e      .O  B . .e           
+                     e.     ...  BBB.e.e          
+                     .    ..PPP. BBB .e           
+             ..     .    e. M@SL.BB  e.e          
+             #.    ... .e.e FLWL .B  .e           
+            x#.  s. . . .e     N  ...e            
+             #.     T.T.T       e.e.e             
+            x#.  L   e e       ..e e.             
+                    T          .    e.            
+                 ....       T..e    .e.e          
+                 ###        ..e.e   e.e..         
+                  x        ..T e.e   e  .         
+                         . .e.e e     e.          
+                        ...             .         
+                       .#.             .          
+                      .                 .         
+                    ..                 .          
                     .                ...          
-                   .                  #           
-                    . .               x           
-                     . .   .                      
-                        . . .     s.       ....   
-                       C..   .     .L       ##    
-                        e     . . .         x     
-                               . .                
+                   .                  .           
+                    .      ..         x           
+                     . .   . .       .            
+                      . . .   .   s..      ....   
+                       C..     .   .L       ##    
+                        e       . ..        x     
+                                 .                
                                                   
                                                   
                                                   

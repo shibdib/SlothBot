@@ -34,29 +34,29 @@ x wall
              .     ~~     .#x       ~             
           ~~.   ~                   ~~            
            .    ~        .             ~          
-          ....... ~    ~ .#x                      
-          .Teeee.e     ~ .#                       
-          .esese.e       .#x                      
-          .CeLeC.e       .#             ~ ~       
-          .esese.e        #x~           ~ ~       
-          .PeeeT.e          ~           ~         
+          ........~    ~ .#x                      
+          .Teeee.e.    ~ .#                       
+          .esese.e.      .#x                      
+          .CeLeC.e.      .#             ~ ~       
+          .esese.e.       #x~           ~ ~       
+          .PeeeT.ee         ~           ~         
           .......e  NO     ~~~~~                  
-          e.BBB.eTPFP    .#             ~~        
-          e.BBBBese@.W   .#     ~                 
-          e..BBBe.SLM..  ...                      
+          e.BBBBeTPFP    .#             ~~        
+          e.BBBBese@.W.  .#     ~                 
+          e..B Be.SLM..  ...                      
           .......se.. .....x...                   
           .Teeee.Te            ..                 
           .esese.e              .. ~              
           .CeLeC.e               ..~              
           .esese.e                .. ~            
           . eeeT.e                 .              
-          .......e                 .              
-        ..eeeeeee~                 . ~            
+         ........e                 .              
+        .eeeeeeeee                 . ~            
       e .         ~             c .  ~            
        C                         ..               
                                  .L               
                      .                            
-                     .#x                          
+                     .#                           
                      .#                           
                                                   
                                                   
