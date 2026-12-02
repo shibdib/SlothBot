@@ -209,6 +209,10 @@ function floodWalkableFrom(terrain, origin, maxDist) {
     while (qi < q.length) {
         const x = q[qi++];
         const y = q[qi++];
+        // Mid-flood CPU gate, checked every 64 pops. Uses the same budget as
+        // sealBudgetSpent without touching room state. Construction-direct runs
+        // bypass it inside cpuBudgetExhausted, so layout stays deterministic.
+        if ((qi & 127) === 0 && require('planState').cpuBudgetExhausted(require('planState').CPU_RESERVE_MINCUT)) break;
         const d = dist[xyKey(x, y)];
         if (d >= cap) continue;
         for (let i = 0; i < 8; i++) {
@@ -225,7 +229,8 @@ function floodWalkableFrom(terrain, origin, maxDist) {
             q.push(nx, ny);
         }
     }
-    return {set, dist};
+    // partial: the walk stopped on the CPU gate before its queue drained.
+    return {set, dist, partial: qi < q.length};
 }
 
 function getHubWalkableFlood(room, maxDist) {
@@ -240,6 +245,12 @@ function getHubWalkableFlood(room, maxDist) {
         return empty;
     }
     const result = floodWalkableFrom(Game.map.getRoomTerrain(room.name), hub, cap);
+    if (result.partial) {
+        // CPU ran out mid-flood. Never cache a partial walk set; mark the seal deferred
+        // so the caller keeps the last complete ring.
+        sealBudgetSpent(room);
+        return result;
+    }
     room[cacheKey] = result;
     room._hubWalkTick = Game.time;
     return result;
@@ -494,12 +505,21 @@ function addDynamicExtensionSeeds(room, seeds, seen) {
     if (!room.memory || !room.memory.dynamicLayout) return;
     const flood = room.hub ? getHubWalkableFlood(room) : null;
     const hub = room.hub;
-    const nearHub = (x, y) => !hub || chebyDistance(x, y, hub.x, hub.y) <= 6;
+    // Compact packs are bounded by walk order (selectCompactExtensions), so
+    // the whole planned pack goes inside the seal. The older sprawling packs
+    // keep the cheby-6 cap that stopped them dragging the seal down corridors.
+    let compact = false;
+    try {
+        compact = require('planGeomExtensions').compactPackEnabled(room);
+    } catch (e) { compact = false; }
+    const nearHub = (x, y) => !hub || compact || chebyDistance(x, y, hub.x, hub.y) <= 6;
     const planned = getDynamicExtensionProtectTiles(room);
     for (let i = 0; i < planned.length; i++) {
         if (!nearHub(planned[i].x, planned[i].y)) continue;
         addHubComponentSeed(seeds, seen, planned[i].x, planned[i].y, flood);
     }
+    // a staged rebuild seals the new pack, not the retiring extensions
+    if (room.memory.rebuild && room.memory.rebuild.on) return;
     const exts = room.extensions || [];
     for (let i = 0; i < exts.length; i++) {
         const e = exts[i];
@@ -589,7 +609,11 @@ function collectProtectSeeds(room, layout) {
             }
         } else {
             const labHub = resolveLabHubXY(room);
-            if (labHub && labTemplate) {
+            let cap = 10;
+            const plan = room.memory && room.memory.plan;
+            if (plan && plan.anchors && plan.anchors.labCap != null) cap = plan.anchors.labCap | 0;
+            else if (room.memory && room.memory.labCap != null) cap = room.memory.labCap | 0;
+            if (labHub && labTemplate && cap >= 10) {
                 for (let i = 0; i < labTemplate.length; i++) {
                     addSeed(seeds, seen, labHub.x + labTemplate[i].x, labHub.y + labTemplate[i].y);
                 }
@@ -604,11 +628,19 @@ function collectProtectSeeds(room, layout) {
         addSeed(seeds, seen, towers[i].x, towers[i].y);
     }
 
+    // A staged rebuild seals the new layout: retiring off-plan structures do
+    // not pull the min-cut out to the old core.
+    let offPlan = null;
+    try {
+        const pd = require('planDoc');
+        if (pd.rebuildActive(room)) offPlan = (s) => pd.rebuildOnPlan(room, s.structureType, s.pos) === false;
+    } catch (e) { offPlan = null; }
     const structs = room.structures || [];
     for (let i = 0; i < structs.length; i++) {
         const s = structs[i];
         if (!s || !s.pos || !isPrimaryHubType(s.structureType)) continue;
         if (baseLabs && s.structureType === STRUCTURE_LAB) continue;
+        if (offPlan && offPlan(s)) continue;
         if (s.structureType === STRUCTURE_LINK && chebyDistance(s.pos.x, s.pos.y, hub.x, hub.y) > 4) continue;
         addSeed(seeds, seen, s.pos.x, s.pos.y);
     }
@@ -907,6 +939,8 @@ function collectExistingBarrierKeys(room) {
  */
 function snapSpotsToExisting(room, spots, interior, terrain, exterior, hubWalkable) {
     if (!spots || !spots.length) return spots || [];
+    // The old ring must not pin a staged rebuild's new seal.
+    if (room && room.memory && room.memory.rebuild && room.memory.rebuild.on) return spots;
     const existing = collectExistingBarrierKeys(room);
     if (!existing.size) return spots;
 
@@ -1120,6 +1154,12 @@ function findHubLeakPath(terrain, hub, spotSet) {
     while (qi < q.length && !leakKey) {
         const x = q[qi++];
         const y = q[qi++];
+        // Mid-BFS CPU gate. An abort is unknown, not "sealed", so return undefined.
+        // Callers treat undefined as an incomplete check and defer the seal.
+        if ((qi & 127) === 0) {
+            const state = require('planState');
+            if (state.cpuBudgetExhausted(state.CPU_RESERVE_MINCUT)) return undefined;
+        }
         if (x === 0 || y === 0 || x === 49 || y === 49) {
             leakKey = xyKey(x, y);
             break;
@@ -1170,6 +1210,11 @@ function plugHubLeaks(terrain, hub, spots, room) {
             break;
         }
         const path = findHubLeakPath(terrain, hub, spotSet);
+        if (path === undefined) {
+            // CPU ran out mid-BFS. Keep the spots placed so far and defer the seal.
+            if (room) room._sealDeferred = Game.time;
+            return out;
+        }
         if (!path) return out;
         // path is exit → hub. First buildable tile closes the hole even if it
         // currently sits in the flooded interior (that is the leak).
@@ -1266,10 +1311,22 @@ function computeFloodfillPerimeter(room, layout) {
     // the hub walk region so the seal is a core ring. A whole-room wall drags
     // tower hubs out to the exits and leaves the core towers/labs unplaced.
     let spots = computeMinCutSpots(room.name, protect);
+    // The min-cut solve cannot be interrupted. If it ran the tick out, drop its result.
+    if (sealBudgetSpent(room)) {
+        empty.aborted = true;
+        empty.deferred = 'cpu';
+        return empty;
+    }
     if (spots && spots.length) {
         const wholeCut = new Set();
         for (let i = 0; i < spots.length; i++) wholeCut.add(xyKey(spots[i].x, spots[i].y));
-        if (floodInteriorFromHub(terrain, hub, wholeCut).size > SEAL_MAX_INTERIOR) {
+        const wholeInterior = floodInteriorFromHub(terrain, hub, wholeCut);
+        if (sealBudgetSpent(room)) {
+            empty.aborted = true;
+            empty.deferred = 'cpu';
+            return empty;
+        }
+        if (wholeInterior.size > SEAL_MAX_INTERIOR) {
             let x1 = 50, y1 = 50, x2 = 0, y2 = 0;
             for (let i = 0; i < protect.length; i++) {
                 const s = protect[i];
@@ -1287,6 +1344,11 @@ function computeFloodfillPerimeter(room, layout) {
             }
             if (!bounded || !bounded.length) {
                 bounded = computeMinCutSpots(room.name, protect, flood.set);
+            }
+            if (sealBudgetSpent(room)) {
+                empty.aborted = true;
+                empty.deferred = 'cpu';
+                return empty;
             }
             if (bounded && bounded.length) {
                 const boundCut = new Set();
@@ -1365,6 +1427,12 @@ function computeFloodfillPerimeter(room, layout) {
 
     if (spots && !spots.length && hubLeaksToExit(terrain, hub, new Set())) {
         spots = null;
+    }
+    // A leak check that aborted mid-BFS reads as "not leaking". Do not trust it.
+    if (sealBudgetSpent(room)) {
+        empty.aborted = true;
+        empty.deferred = 'cpu';
+        return empty;
     }
     if (!spots) {
         if (sealBudgetSpent(room)) {
@@ -2080,7 +2148,30 @@ function isQuadTrapTile(pos, room) {
     return getQuadTrapKeySet(room).has(xyKey(pos.x, pos.y));
 }
 
+/**
+ * Staged rebuild: the new seal is up when every planned perimeter spot holds
+ * a built rampart or wall. Old barriers retire only after that.
+ */
+function rebuildSealState(room) {
+    const spots = getPerimeterSpots(room.name) || [];
+    if (!spots.length) return {complete: false, spots: 0, built: 0, set: new Set()};
+    const set = new Set(spots.map((p) => p.x + ',' + p.y));
+    const have = new Set();
+    const structs = room.structures || [];
+    for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        if (!s || !s.pos) continue;
+        if (s.structureType !== STRUCTURE_RAMPART && s.structureType !== STRUCTURE_WALL) continue;
+        const k = s.pos.x + ',' + s.pos.y;
+        if (set.has(k)) have.add(k);
+    }
+    return {complete: have.size === set.size, spots: set.size, built: have.size, set};
+}
+
 function isRemovableStrayBarrier(pos, room, perimeterSpotSet) {
+    // No seal planned (or the stored spots are momentarily empty): nothing is a
+    // stray, because every barrier would read as off the seal.
+    if (!perimeterSpotSet || !perimeterSpotSet.size) return false;
     if (perimeterSpotSet.has(`${pos.x},${pos.y}`)) return false;
     if (hasBarrierUnderlay(pos)) return false;
     if (isOnSourcePad(pos, room)) return false;
@@ -2869,6 +2960,9 @@ function debugBarriers(room, options = {}) {
 }
 
 module.exports = {
+    computeMinCutSpots,
+    rebuildSealState,
+    isRemovableStrayBarrier,
     PERIMETER_PLAN_REV,
     QUAD_TRAP_TRIPWIRE_HITS,
     rampartCpuHigh,

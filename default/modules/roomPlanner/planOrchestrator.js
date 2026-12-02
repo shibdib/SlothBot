@@ -70,6 +70,7 @@ const PHASE = {
     AUXILIARY: 'auxiliary',
     RAMPARTS: 'ramparts',
     ROADS: 'roads',
+    REBUILD: 'rebuild',
 };
 
 /** @type {object|null} */
@@ -848,6 +849,20 @@ function runRoomPhases(room, lastRun, ctx, report) {
     // Any residual soft holds after both layout layers (e.g. extension reserve when
     // criticalCore path reserved 1 but placed 0) — free for economy/roads/ramparts.
     releaseLayoutSoftReserves(room);
+
+    // Staged rebuild: off-plan retirement runs on its own beat. The layers above
+    // skip a room whose stamp is already satisfied, which is exactly when the old
+    // layout still needs to come down. rebuildGate paces and orders every removal.
+    if (!shadow && room.memory && room.memory.rebuild && room.memory.rebuild.on
+        && (forceLayout || Game.time % 5 === (room.name.charCodeAt(0) % 5))) {
+        safeRun(PHASE.REBUILD, () => {
+            const hub = require('planDoc').getHub(room);
+            report.rebuildSwept = require('planDoc').sweepOffPlanSites(room);
+            const core = hub ? coreLayer.replaceOffPlanFastfillCore(room, hub) : {destroyed: 0};
+            const ext = extLayer.retireOffPlanFastfillExtensions(room);
+            report.rebuildRetired = (core.destroyed || 0) + (ext.destroyed || 0);
+        }, report);
+    }
 
     if (forceLayout || shouldRunLayout(lastRun)) {
         // LAYOUT phase retired — extensions/core are siteBudget phases above.

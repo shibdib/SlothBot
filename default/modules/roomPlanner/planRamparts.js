@@ -1641,6 +1641,13 @@ function placeRamparts(room, options) {
         };
     }
 
+    // Staged rebuild: the new seal goes up after terminal and storage stand
+    // (hostiles lift the hold). Nothing here is lost: the ring is re-cut then.
+    const phaseHold = require('planDoc').rebuildPhaseHold(room, 'ramparts');
+    if (phaseHold) {
+        return {ok: true, placed: 0, layoutPending, reason: 'rebuild-' + phaseHold};
+    }
+
     consumePerimeterDirty(room);
 
     // The stored ring was cut against an earlier core. Recut once the spawn,

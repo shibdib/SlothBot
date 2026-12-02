@@ -14,6 +14,21 @@ function inList(list, v) {
 
 function defaultDeps() {
   return {
+    reserverBodies(dest, room) {
+      try {
+        const lvl = room && room.controller ? room.controller.level : 0;
+        return require('remoteMining').reserverBodiesWanted(dest, lvl >= 7 ? 3 : 2);
+      } catch (e) {
+        return 1;
+      }
+    },
+    reserverLead(dest, room, bodyLen) {
+      try {
+        return require('spawnCounts').replacementLeadTime('reserver', bodyLen, room && room.name, dest);
+      } catch (e) {
+        return 0;
+      }
+    },
     remoteBlocked(r) {
       const i = (global.INTEL || {})[r];
       return !!(i && ((i.invaderCore > Game.time) || i.towers || (i.invaderTTL > Game.time)));
@@ -71,12 +86,25 @@ function gather(ctx) {
   const M = Memory.creeps || {};
   ctx.byRole = {};
   ctx.creeps = [];
-  for (const n in Game.creeps) {
+  // Reuse the walk spawnCounts already did this tick (eachGameCreep reads
+  // world.allCreeps when present, else Game.creeps). Same order, same filter.
+  const addCreep = (n, c) => {
     const m = M[n];
-    if (!m) continue;
-    const e = {c: Game.creeps[n], m: m, name: n};
+    if (!m) return;
+    const e = {c: c, m: m, name: n};
     ctx.creeps.push(e);
     (ctx.byRole[m.role] || (ctx.byRole[m.role] = [])).push(e);
+  };
+  let counts = null;
+  try {
+    counts = require('spawnCounts');
+  } catch (e) {
+    counts = null;
+  }
+  if (counts && typeof counts.eachGameCreep === 'function') {
+    counts.eachGameCreep((n, c) => addCreep(n, c));
+  } else {
+    for (const n in Game.creeps) addCreep(n, Game.creeps[n]);
   }
   ctx.sites = [];
   for (const id in Game.constructionSites) ctx.sites.push(Game.constructionSites[id]);
@@ -139,6 +167,24 @@ function countRh(ctx) {
   }
 }
 
+// Two reservers on one destination are allowed when the second is the keep-up
+// body from the shared helper, or when the older body is inside the replacement
+// window (its TTL is at most travel + spawn + margin). Anything else flags.
+function reserverOverlap(ctx, room, list, dest) {
+  const live = [];
+  for (const e of list) live.push({ttl: e.c.spawning ? Infinity : (e.c.ticksToLive || 0), e: e});
+  if (live.length < 2) return false;
+  live.sort((a, b) => a.ttl - b.ttl);
+  const allowed = Math.max(1, ctx.deps.reserverBodies ? (ctx.deps.reserverBodies(dest, room) || 0) : 1);
+  if (live.length <= allowed) return false;
+  if (live.length === 2 && allowed === 1 && ctx.deps.reserverLead) {
+    const body = live[0].e.c.body || [];
+    const lead = ctx.deps.reserverLead(dest, room, body.length);
+    if (live[0].ttl <= lead) return false;
+  }
+  return true;
+}
+
 function countRo(ctx) {
   const t = {};
   for (const e of roles(ctx, ['stationaryHarvester', 'mineralHarvester', 'hubManager', 'reserver'])) {
@@ -148,7 +194,9 @@ function countRo(ctx) {
     if (m.role === 'stationaryHarvester' && (e.c.spawning || e.c.ticksToLive > 200)) o.sh++;
     else if (m.role === 'mineralHarvester') o.mh++;
     else if (m.role === 'hubManager') o.hm++;
-    else if (m.role === 'reserver' && m.destination) o.rs[m.destination] = (o.rs[m.destination] || 0) + 1;
+    else if (m.role === 'reserver' && m.destination) {
+      (o.rs[m.destination] || (o.rs[m.destination] = [])).push(e);
+    }
   }
   for (const room of ctx.rooms) {
     const o = t[room.name];
@@ -159,7 +207,7 @@ function countRo(ctx) {
     if (o.mh > 1) hit(ctx, 'ro', room.name + ':mineralHarvester');
     if (o.hm > 1) hit(ctx, 'ro', room.name + ':hubManager');
     for (const d in o.rs) {
-      if (o.rs[d] > 1) hit(ctx, 'ro', room.name + ':reserver');
+      if (reserverOverlap(ctx, room, o.rs[d], d)) hit(ctx, 'ro', room.name + ':reserver');
     }
   }
 }

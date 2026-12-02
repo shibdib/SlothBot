@@ -43,25 +43,33 @@ function shouldDropHungryTarget(targetHits, lowestHits) {
     return targetHits - lowestHits > HUNGRY_TARGET_SLACK;
 }
 
-let lowestRampartTick = -1;
-const lowestRampartCache = {};
+let rampartMinTick = -1;
+const rampartMinCache = {};
 
-/** Lowest rampart hits in the room, cached per tick. */
+/**
+ * Lowest rampart hits in the room, one walk per room per tick. Every reader
+ * (hungry target drop, hungry RCL8 check, repair state) shares this value.
+ * Infinity when the room has no ramparts.
+ */
+function roomRampartMin(room) {
+    if (rampartMinTick !== Game.time) {
+        rampartMinTick = Game.time;
+        for (const key in rampartMinCache) delete rampartMinCache[key];
+    }
+    if (rampartMinCache[room.name] !== undefined) return rampartMinCache[room.name];
+    const ram = room.ramparts || [];
+    let min = Infinity;
+    for (let i = 0; i < ram.length; i++) {
+        const h = ram[i].hits;
+        if (h < min) min = h;
+    }
+    rampartMinCache[room.name] = min;
+    return min;
+}
+
+/** Lowest rampart hits in the room (shared per-tick value). */
 function lowestRampartHits(room) {
-    if (lowestRampartTick !== Game.time) {
-        lowestRampartTick = Game.time;
-        for (const key in lowestRampartCache) delete lowestRampartCache[key];
-    }
-    if (lowestRampartCache[room.name] === undefined) {
-        let min = Infinity;
-        const barriers = room.barriers || [];
-        for (let i = 0; i < barriers.length; i++) {
-            const s = barriers[i];
-            if (s.structureType === STRUCTURE_RAMPART && s.hits < min) min = s.hits;
-        }
-        lowestRampartCache[room.name] = min;
-    }
-    return lowestRampartCache[room.name];
+    return roomRampartMin(room);
 }
 
 function bootstrapHits() {
@@ -75,24 +83,9 @@ function roomRcl(room) {
 // Hungry RCL8 rooms give up the boost wait after this many ticks.
 const WALLER_BOOST_GIVE_UP = 50;
 
-// Per-tick cache of the weakest rampart's hits, keyed by room name.
-let minRampartTick = -1;
-const minRampartCache = {};
-
+// Weakest rampart's hits for this room this tick (shared walk with lowestRampartHits).
 function minRampartHitsOf(room) {
-    if (minRampartTick !== Game.time) {
-        minRampartTick = Game.time;
-        for (const key in minRampartCache) delete minRampartCache[key];
-    }
-    if (minRampartCache[room.name] !== undefined) return minRampartCache[room.name];
-    const ram = room.ramparts || [];
-    let min = Infinity;
-    for (let i = 0; i < ram.length; i++) {
-        const h = ram[i].hits;
-        if (h < min) min = h;
-    }
-    minRampartCache[room.name] = min;
-    return min;
+    return roomRampartMin(room);
 }
 
 // RCL8 rooms whose weakest rampart is below the barrier floor.
@@ -201,19 +194,23 @@ function getRampartRepairState(room) {
     if (urgentCache[room.name] !== undefined) return urgentCache[room.name];
 
     const floor = bootstrapHits();
-    const ramparts = room.ramparts || [];
-    let belowFloor = 0;
-    for (let i = 0; i < ramparts.length; i++) {
-        if (ramparts[i].hits < floor) belowFloor++;
-    }
-    const bootstrap = belowFloor > 0;
+    // Bootstrap: any rampart under the floor means the shared minimum is under it.
+    const bootstrap = roomRampartMin(room) < floor;
     let urgent = bootstrap;
     if (!urgent) {
         const threatLevel = roomThreat(room);
-        if (threatLevel) urgent = room.barriers.some((s) => s.hits < 25000);
-        if (!urgent) urgent = room.barriers.some((s) => s.structureType === STRUCTURE_WALL && s.hits < 5000);
+        // One pass over barriers covers the threat band floor and the wall floor.
+        const barriers = room.barriers || [];
+        let lowBarrier = false;
+        let lowWall = false;
+        for (let i = 0; i < barriers.length; i++) {
+            const s = barriers[i];
+            if (s.hits < 25000) lowBarrier = true;
+            if (s.structureType === STRUCTURE_WALL && s.hits < 5000) lowWall = true;
+        }
+        urgent = !!((threatLevel && lowBarrier) || lowWall);
     }
-    const state = {urgent, bootstrap, belowFloor};
+    const state = {urgent, bootstrap};
     urgentCache[room.name] = state;
     return state;
 }
@@ -235,6 +232,7 @@ class RoleWaller {
 
     performRoleActions() {
         this.creep.say('🤖', true);
+        if (this.rebuildRecycle()) return;
         if (this.houseKeeping()) return;
         if (!this.creep.memory.working) {
             if (this.creep.isFull) {
@@ -245,6 +243,18 @@ class RoleWaller {
         } else {
             this.jobManager();
         }
+    }
+
+    // Staged rebuild: the room spawns no wallers (resolveWallerNeed), so a live
+    // one is recycled once. A nuke or a hostile in the room keeps it working.
+    rebuildRecycle() {
+        const room = this.room;
+        if (!room || !room.memory || !room.memory.rebuild || !room.memory.rebuild.on) return false;
+        if (typeof room.memory.nuke === 'number') return false;
+        if (room.hostileCreeps && room.hostileCreeps.length) return false;
+        this.creep.memory.recycling = true;
+        this.creep.recycleCreep();
+        return true;
     }
 
     houseKeeping() {
@@ -607,4 +617,6 @@ profiler.registerClass(RoleWaller, 'Waller');
 RoleWaller.shouldDropHungryTarget = shouldDropHungryTarget;
 RoleWaller.minRampartHitsOf = minRampartHitsOf;
 RoleWaller.barrierSitesOf = barrierSitesOf;
+RoleWaller.lowestRampartHits = lowestRampartHits;
+RoleWaller.rampartRepairState = getRampartRepairState;
 module.exports = RoleWaller;

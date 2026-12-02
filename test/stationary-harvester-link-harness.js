@@ -15,6 +15,8 @@ const UTILS = path.join(ROOT, 'default', 'modules', 'roomPlanner', 'planUtils.js
 const ECONOMY = path.join(ROOT, 'default', 'modules', 'roomPlanner', 'planEconomy.js');
 const SHUTTLE = path.join(ROOT, 'default', 'roles', 'role.shuttle.js');
 const CHECKS = path.join(ROOT, 'test', 'construction-direct', 'lib', 'extendedChecks.js');
+const LINK_CTRL = path.join(ROOT, 'default', 'modules', 'module.linkController.js');
+const UPGRADER = path.join(ROOT, 'default', 'roles', 'role.upgrader.js');
 
 let failed = 0;
 function assert(cond, msg) {
@@ -487,6 +489,40 @@ function tickHarvester(creep, source, link, container) {
     };
     const audit = etBox.sourceAudit(room, new Set(['SG', 'SK']), null);
     assert(audit.cont === 900, 'sourceAudit ignores a missing source container, got ' + audit.cont);
+}
+
+// --- E44S23 rebuild: source-link receiver gap and upgrade funding floor ---
+{
+    const linkSrc = fs.readFileSync(LINK_CTRL, 'utf8');
+    const gapBox = {};
+    vm.createContext(gapBox);
+    vm.runInContext(extractFunction(linkSrc, 'sourceReceiverGap'), gapBox);
+    const srcA = {id: 'SA'};
+    const srcB = {id: 'SB'};
+    assert(gapBox.sourceReceiverGap([srcA, srcB], undefined, undefined, undefined) === 2,
+        'two source links with no hub, controller, or battery receiver need 2 receivers');
+    assert(gapBox.sourceReceiverGap([srcA, srcB], {id: 'HUB'}, undefined, undefined) === 0,
+        'a hub receiver covers the source links');
+    assert(gapBox.sourceReceiverGap([srcA, srcB], undefined, {id: 'CTL'}, undefined) === 0,
+        'a controller link receiver covers the source links');
+    assert(gapBox.sourceReceiverGap([], undefined, undefined, undefined) === 0,
+        'no source links means no receiver gap');
+    assert(linkSrc.includes('policy.rebuildNoHub') && linkSrc.includes('room.memory.linkReceiverGap'),
+        'link controller falls back to the controller link and reports the receiver gap');
+
+    const upSrc = fs.readFileSync(UPGRADER, 'utf8');
+    const starveBox = {RESOURCE_ENERGY: 'energy'};
+    vm.createContext(starveBox);
+    vm.runInContext(extractFunction(upSrc, 'rebuildStockStarved'), starveBox);
+    const starved = starveBox.rebuildStockStarved;
+    assert(starved({memory: {rebuild: {on: 1}}, storage: {store: {energy: 0}}}) === true,
+        'empty storage during a rebuild starves upgrade spend');
+    assert(starved({memory: {rebuild: {on: 1}}}) === true,
+        'no storage during a rebuild starves upgrade spend');
+    assert(starved({memory: {rebuild: {on: 1}}, storage: {store: {energy: 500000}}}) === false,
+        'funded storage keeps upgrade spend');
+    assert(starved({memory: {rebuild: {on: 0}}, storage: {store: {energy: 0}}}) === false,
+        'no rebuild, no funding floor');
 }
 
 if (failed) {

@@ -24,7 +24,7 @@ const stubs = {
         pickLowestRampart: () => null,
         HUNGRY_POOR_WALL_CHUNK: 50000,
     },
-    'module.threatDecay': {readThreat: () => 0},
+    'module.threatDecay': {readThreat: (intel) => (intel && intel.threat) || 0},
 };
 
 const realLoad = Module._load;
@@ -218,6 +218,72 @@ check('barrier-site filter runs once per room per tick across several wallers', 
     Game.time = 801;
     makeWaller(room).walling();
     assert.strictEqual(box.filters, 2, 'rebuilt after the tick advances');
+});
+
+check('one hits walk per room per tick: minRampartHitsOf and lowestRampartHits share the value', () => {
+    Game.time = 900;
+    const reads = {n: 0};
+    const list = [300, 200, 600].map((h, i) => {
+        const o = {id: 'sh' + i, structureType: STRUCTURE_RAMPART};
+        Object.defineProperty(o, 'hits', {get() { reads.n++; return h; }});
+        return o;
+    });
+    const room = makeRoom('SH1', list);
+    assert.strictEqual(RoleWaller.minRampartHitsOf(room), 200);
+    assert.strictEqual(RoleWaller.lowestRampartHits(room), 200);
+    assert.strictEqual(RoleWaller.minRampartHitsOf(room), 200);
+    assert.strictEqual(RoleWaller.lowestRampartHits(room), 200);
+    assert.strictEqual(reads.n, 3, 'each rampart hits read once this tick');
+});
+
+check('shared lowest-rampart value is Infinity with no ramparts for both readers', () => {
+    Game.time = 901;
+    const room = makeRoom('SH2', []);
+    assert.strictEqual(RoleWaller.minRampartHitsOf(room), Infinity);
+    assert.strictEqual(RoleWaller.lowestRampartHits(room), Infinity);
+});
+
+check('hungry drop uses the shared lowest-rampart value', () => {
+    Game.time = 902;
+    const room = makeRoom('SH3', [
+        {hits: 1633891, structureType: STRUCTURE_RAMPART},
+        {hits: 116801, structureType: STRUCTURE_RAMPART},
+    ]);
+    const low = RoleWaller.lowestRampartHits(room);
+    assert.strictEqual(low, 116801);
+    assert.strictEqual(RoleWaller.shouldDropHungryTarget(1633891, low), true);
+    assert.strictEqual(RoleWaller.shouldDropHungryTarget(141000, low), false);
+});
+
+check('repair state keeps the same urgent/bootstrap outcomes on the fixtures', () => {
+    const cases = [
+        {name: 'RS1', t: 910, ramparts: [1000], extra: [], threat: 0, urgent: true, bootstrap: true},
+        {name: 'RS2', t: 911, ramparts: [500000], extra: [], threat: 0, urgent: false, bootstrap: false},
+        {name: 'RS3', t: 912, ramparts: [50000, 20000], extra: [], threat: 5, urgent: true, bootstrap: false},
+        {name: 'RS4', t: 913, ramparts: [50000, 60000], extra: [], threat: 5, urgent: false, bootstrap: false},
+        {
+            name: 'RS5', t: 914, ramparts: [500000],
+            extra: [{structureType: STRUCTURE_WALL, hits: 4000}],
+            threat: 0, urgent: true, bootstrap: false,
+        },
+        {name: 'RS6', t: 915, ramparts: [], extra: [], threat: 0, urgent: false, bootstrap: false},
+    ];
+    for (const c of cases) {
+        Game.time = c.t;
+        if (c.threat) INTEL[c.name] = {threat: c.threat};
+        const rams = c.ramparts.map((h) => ({hits: h, structureType: STRUCTURE_RAMPART}));
+        const room = {
+            name: c.name,
+            controller: {my: true, level: 8},
+            ramparts: rams,
+            barriers: rams.concat(c.extra),
+            memory: {},
+            constructionSites: [],
+        };
+        const st = RoleWaller.rampartRepairState(room);
+        assert.strictEqual(st.urgent, c.urgent, c.name + ' urgent');
+        assert.strictEqual(st.bootstrap, c.bootstrap, c.name + ' bootstrap');
+    }
 });
 
 if (failed) {
