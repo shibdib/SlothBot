@@ -104,11 +104,63 @@ function testNoDropUnchanged() {
     assert(stickyUnmeas.veto === false, '(e) an exit-neighbor non-keeper remote is not vetoed without a measured net');
 }
 
+// (f) A parked remote's residual window is ignored. After the drop clears, the
+// corrected pre-harvest estimate decides: good arms the probe, bad keeps the hold.
+function testParkedResidualIgnored() {
+    setup(1600, {[ROOM]: 1500}, {[ROOM]: {probe: 1000, reset: 0, floor: 1}});
+    const held = {probe: 1000, reset: 0, floor: 1};
+    const residual = {parked: true, measured: true, net: -50, epc: -48.5, keeper: true, blocked: false};
+    const bad = rb.applyNetDecision(held, Object.assign({corrected: {net: 2.4, cpu: 2, epc: 1.2}}, residual), 1600);
+    assert(bad.veto === true && bad.hold && bad.hold.probe === 1600 + MIN && bad.hold.floor === 1,
+        '(f) a bad corrected estimate keeps the hold for a full MIN_SAMPLE');
+    assert(bad.resetWindow === false, '(f) a kept hold does not reset the sample window');
+    const good = rb.applyNetDecision(held, Object.assign({corrected: {net: 6, cpu: 2, epc: 3}}, residual), 1600);
+    assert(good.veto === false && good.hold && good.hold.reset === 1 && good.resetWindow === true,
+        '(f) a good corrected estimate arms the probe even with a negative residual');
+    const early = rb.applyNetDecision({probe: 5000, reset: 0, floor: 1},
+        Object.assign({corrected: {net: 6, cpu: 2, epc: 3}}, residual), 1600);
+    assert(early.veto === true && early.hold.probe === 5000, '(f) a good estimate does not skip the probe wait');
+}
+
+// (g) A CPU drop still pauses the sample. A parked residual after the drop is
+// not a new actual and does not renew a full veto.
+function testResidualAfterDropIsNotActual() {
+    setup(1200, {[ROOM]: 1500}, {[ROOM]: {probe: 1000, reset: 0}});
+    const held = {probe: 1000, reset: 0};
+    const row = {parked: true, measured: true, net: -50, epc: -48, keeper: true};
+    const during = rb.applyNetDecision(held, Object.assign({corrected: {epc: 3}, blocked: true}, row), 1200);
+    assert(during.veto === true && during.hold.probe > 1200 && during.hold.reset === 0 && during.resetWindow === true,
+        '(g) the drop still defers the probe and clears the window');
+    const after = rb.applyNetDecision(during.hold, Object.assign({corrected: {epc: 3}, blocked: false}, row), during.hold.probe);
+    assert(after.veto === false && after.hold.reset === 1, '(g) after the drop a good estimate arms the probe');
+    assert(!(after.hold && after.hold.probe === during.hold.probe + MIN), '(g) the residual does not renew a MIN_SAMPLE veto');
+}
+
+// (h) The snapshot lives with the hold state and drives readmitOk.
+function testSnapshotAndReadmit() {
+    setup(22000, null, {[ROOM]: {probe: 21000, reset: 0, floor: 1}});
+    assert(rb.holdParked({probe: 21000, reset: 0}, 22000) === true, '(h) an unarmed hold is parked');
+    assert(rb.holdParked({probe: 21000, reset: 1}, 22000) === false, '(h) a due armed probe is not parked');
+    assert(rb.readmitOk(ROOM, {net: 6, cpu: 2, epc: 3}) === true, '(h) a snapshot-less 3.0 estimate may return');
+    assert(rb.readmitOk(ROOM, {net: 3.2, cpu: 2, epc: 1.6}) === false, '(h) a snapshot-less 1.6 estimate stays out');
+    rb.writeSnap(ROOM, {an: -5, ac: 2.5, en: 6, ec: 2, t: 22000});
+    assert(global.Memory._netPark._act && global.Memory._netPark._act[ROOM].t === 22000,
+        '(h) the snapshot is stored inside Memory._netPark');
+    assert(rb.readmitOk(ROOM, {net: 6, cpu: 2, epc: 3}) === false, '(h) a fresh loser snapshot keeps a 3.0 estimate out');
+    global.Game.time = 22000 + 60000;
+    global.Memory._netPark[ROOM] = {probe: 21000, reset: 0, floor: 1};
+    assert(rb.readmitOk(ROOM, {net: 6, cpu: 2, epc: 3}) === true, '(h) after enough half-lives the loser may retry');
+    assert(rb.readmitOk('OTHER', {net: 0, cpu: 2, epc: 0}) === true, '(h) a room with no hold is not blocked');
+}
+
 testProbeDeferredDuringDrop();
 testProbeOpensAfterDrop();
 testSampleDoesNotRenewVeto();
 testCleanSampleAfterDrop();
 testNoDropUnchanged();
+testParkedResidualIgnored();
+testResidualAfterDropIsNotActual();
+testSnapshotAndReadmit();
 
 console.log('npdrop2 netpark-cpudrop: ' + passed + ' passed, ' + failed + ' failed');
 if (failed) process.exitCode = 1;
